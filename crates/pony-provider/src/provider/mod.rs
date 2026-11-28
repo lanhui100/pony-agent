@@ -6,7 +6,7 @@ use crate::retry::{
     compute_delay, is_rate_limit_error, BackoffConfig, JitterKind, ProviderRetryPolicy,
     RetryBudget, RetryDecision, SingleHopRetryReport, Sleeper, StdThreadSleeper, StreamState,
 };
-use pony_protocol::runtime_helper::block_on;
+use crate::runtime_helper::block_on;
 use pony_protocol::tool_contract::{builtin_tool_surface, ToolCall, ToolDefinition, ToolResult};
 use crate::tool_pruner::{split_head_tail, PruneBudget};
 use futures_util::StreamExt;

@@ -1955,6 +1955,14 @@ fn run_version_flag_if_requested() -> Option<i32> {
     Some(ExitCode::Success.code())
 }
 
+/// 全局分配器：替代 glibc malloc（只在可执行入口声明，B1795831358054）。
+///
+/// 长驻多线程进程里 glibc 会为每个线程分配独立 malloc arena 且跨线程 free 的内存无法归还 OS；
+/// mimalloc 用线程本地堆并按阈值主动 purge，会话空闲后能把内存还给系统。
+#[cfg(not(test))]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     // `--version` 优先于其余一切：不装 observability、不解析参数、不读配置。
     if let Some(code) = run_version_flag_if_requested() {

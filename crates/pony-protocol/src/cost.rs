@@ -16,7 +16,6 @@
 //! 供应商改价后需同步本表；无法确认时请**删除条目**而不是猜。
 
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 成本精度：USD 小数位（与 NFR `cost_precision_decimals = 6` 对齐）。
 pub const COST_PRECISION_DECIMALS: u32 = 6;
@@ -462,34 +461,6 @@ pub fn is_budget_exceeded(total_cost_usd: f64, budget_usd: Option<f64>) -> bool 
     total_cost_usd >= budget
 }
 
-// ------------------------------------------------------- 进程级预算配置（K3 settings 供给）
-//
-// 说明：预算只用于「软告警」，不参与任何拦截/限流；宿主（Tauri 设置读写路径）注入，
-// 核心只读。`0` 位模式表示「未设置」（与 `budget <= 0` 视为未设置语义一致）。
-static BUDGET_USD_BITS: AtomicU64 = AtomicU64::new(0);
-
-/// 设置会话成本预算（`None` / `<= 0` / 非有限 ⇒ 视为未设置）。
-///
-/// 调用方：`src-tauri` 的 `load_app_settings` / `save_app_settings`（与 OTel 上报开关同构的
-/// 设置桥接约定）。
-pub fn set_budget_usd(budget: Option<f64>) {
-    let bits = match budget {
-        Some(value) if value.is_finite() && value > 0.0 => value.to_bits(),
-        _ => 0,
-    };
-    BUDGET_USD_BITS.store(bits, Ordering::SeqCst);
-}
-
-/// 读取当前生效的会话成本预算；未设置返回 `None`。
-pub fn budget_usd() -> Option<f64> {
-    let bits = BUDGET_USD_BITS.load(Ordering::SeqCst);
-    if bits == 0 {
-        None
-    } else {
-        Some(f64::from_bits(bits))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,18 +582,7 @@ mod tests {
         assert_eq!(openai.input_cost_usd, 0.0015);
     }
 
-    /// 预算桥接：非正/非有限值一律视为未设置；设置后可读回。
-    #[test]
-    fn budget_bridge_treats_non_positive_as_unset() {
-        set_budget_usd(Some(-1.0));
-        assert_eq!(budget_usd(), None);
-        set_budget_usd(Some(f64::NAN));
-        assert_eq!(budget_usd(), None);
-        set_budget_usd(Some(0.0));
-        assert_eq!(budget_usd(), None);
-        set_budget_usd(Some(1.25));
-        assert_eq!(budget_usd(), Some(1.25));
-        set_budget_usd(None);
-        assert_eq!(budget_usd(), None);
-    }
+    // 预算桥接（`set_budget_usd` / `budget_usd`）已随状态下沉到
+    // `pony_storage::cost_budget`（B1795831358054），等价断言由该模块的
+    // `invalid_values_clear_the_budget` 承接——此处不再重复实现。
 }
