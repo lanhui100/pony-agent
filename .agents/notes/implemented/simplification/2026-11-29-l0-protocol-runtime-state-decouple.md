@@ -73,3 +73,19 @@ Status: implemented
 3. **门禁证据**：任何装回都必须同时提供 `crates/pony-protocol/Cargo.toml` 不再持有
    `rt`/`rt-multi-thread` 特性的反向证明失效说明，并重跑 `npm run rust:lint` 与
    `nextest run -p pony-protocol`，否则按「门禁被绕过」处理。
+
+## Addendum：库级 `#[global_allocator]` 下移到可执行入口（同批子批 3 部分）
+
+同一次批准（`backlog:B1795831358054`）还包含「移除库级分配器绑定」，本批一并落地：
+
+- **迁移**：`crates/pony-agent-core/src/lib.rs` 的 `#[global_allocator] static GLOBAL: MiMalloc`
+  下移到三个可执行入口 —— `crates/pony-tui/src/main.rs`、`crates/pony-cli/src/main.rs`、
+  `src-tauri/src/main.rs`，并各自保留「为什么选 mimalloc」的实测理由注释（原注释逐条搬运，
+  不改口径）。`mimalloc` 依赖同步从 `pony-agent-core` 移到这三个 crate。
+- **理由**：库 crate 声明 `#[global_allocator]` 会把分配器选择**强加给所有链接方**（含集成测试、
+  examples 与嵌入宿主），而分配器是进程级决策，归属只能是二进制入口。这也是 `Cargo.toml`
+  层面可机械检查的边界：`pony-agent-core` 现在连 `mimalloc` 依赖都不再持有。
+- **未做**：`ensure_runtime_bridges()` 与 8 处 `OnceLock` 服务定位器的显式 DI 反转仍属子批 2，
+  未在本批改动。
+- **验证**：`cargo check --workspace --all-targets` 0；`nextest -p pony-tui -p pony-cli` 810 passed；
+  `npm run rust:lint` 无新增债；`npm run size:check` 0 new violation。
