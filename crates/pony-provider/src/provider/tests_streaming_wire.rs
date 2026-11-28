@@ -99,7 +99,7 @@ use super::*;
             (format!("http://{}", address), handle)
         }
 
-        let _guard = pony_protocol::runtime_helper::TestRuntimeGuard::new();
+        let _guard = crate::runtime_helper::TestRuntimeGuard::new();
 
         // ① 总耗时 10 × 250ms = 2.5s ≫ idle 1s，但每次间隙只有 250ms → 必须成功。
         let (success_endpoint, success_handle) =
@@ -413,7 +413,7 @@ use super::*;
 
     #[test]
     fn batch_followup_stream_uses_sse_and_preserves_multi_tool_assistant_message() {
-        let _guard = pony_protocol::runtime_helper::TestRuntimeGuard::new();
+        let _guard = crate::runtime_helper::TestRuntimeGuard::new();
         let sse_body = concat!(
             "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"分析\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"next_1\",\"type\":\"function\",\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}]}}]}\n\n",
@@ -494,7 +494,7 @@ use super::*;
 
     #[test]
     fn batch_followup_stream_retries_truncated_sse_without_polluting_transcript() {
-        let _guard = pony_protocol::runtime_helper::TestRuntimeGuard::new();
+        let _guard = crate::runtime_helper::TestRuntimeGuard::new();
         let truncated_sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half";
         let truncated_http = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n{truncated_sse}"
@@ -563,7 +563,7 @@ use super::*;
 
     #[test]
     fn batch_followup_stream_anthropic_and_non_streaming_paths() {
-        let _guard = pony_protocol::runtime_helper::TestRuntimeGuard::new();
+        let _guard = crate::runtime_helper::TestRuntimeGuard::new();
         let anthropic_sse = concat!(
             "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{}}\n\n",
             "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",

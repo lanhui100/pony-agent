@@ -7,5 +7,7 @@ pub mod projection;
 pub mod retry_projection;
 pub mod session;
 pub mod sqlite_session;
+pub mod cost_budget;
+pub mod todo;
 pub mod trace_persistence;
 pub mod usage_governance;
