@@ -9,34 +9,27 @@
   "entries": [
     {
       "path": "crates/pony-agent-core/src/agent/control_plane/mod.rs",
-      "kind": "file-lines",
-      "name": null,
-      "occurrence": 0,
-      "value": 10740
-    },
-    {
-      "path": "crates/pony-agent-core/src/agent/control_plane/mod.rs",
       "kind": "fn-lines",
       "name": "execute_graph_run_stream_step",
       "occurrence": 0,
       "value": 208
     },
     {
-      "path": "crates/pony-agent-core/src/agent/control_plane/mod.rs",
+      "path": "crates/pony-agent-core/src/agent/control_plane/tests/history_and_session.rs",
       "kind": "fn-lines",
       "name": "history_commands_and_runtime_view_follow_persisted_history_graph",
       "occurrence": 0,
       "value": 230
     },
     {
-      "path": "crates/pony-agent-core/src/agent/control_plane/mod.rs",
+      "path": "crates/pony-agent-core/src/agent/control_plane/tests/monitor_and_capability.rs",
       "kind": "fn-lines",
       "name": "load_model_monitor_summary_aggregates_capability_usage_dimensions",
       "occurrence": 0,
       "value": 248
     },
     {
-      "path": "crates/pony-agent-core/src/agent/control_plane/mod.rs",
+      "path": "crates/pony-agent-core/src/agent/control_plane/tests/monitor_and_capability.rs",
       "kind": "fn-lines",
       "name": "model_monitor_session_drilldown_preserves_failed_and_cancelled_terminal_evidence",
       "occurrence": 0,
