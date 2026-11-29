@@ -84,7 +84,7 @@
     "test:tauri:smoke": "node scripts/tauri-smoke.js",
     "secrets:check": "node scripts/check-secrets.mjs --staged",
     "secrets:check:all": "node scripts/check-secrets.mjs --all",
-    "verify": "npm run version:check && npm run git:guard:selftest && npm run git:prune:selftest && npm run release:push:selftest && npm run install-cli:selftest && npm run adr:check && npm run secrets:check:all && npm run backlog:gate && npm run placeholder:selftest && npm run placeholder:check && npm run root:allowlist:selftest && npm run root:allowlist:check && npm run contract:test-evidence:selftest && npm run test:coverage && npm run test:ui-guard && npm run build && npm run contract:check && npm run contract:cli && npm run contract:bin-imports && npm run contract:bin-imports:selftest && npm run size:check && npm run size:check:selftest && npm run lock-scope:selftest && npm run lock-scope:check && npm run rust:lint:selftest && npm run rust:lint && npm run rust:lint:tauri && npm run rust:lint:tui && npm run rust:lint:cli && npm run portable:ps1 && npm run portable:ps1:selftest && npm run cargo:check:shared && npm run ext:check && npm run layering:selftest && npm run layering:check && npm run env:selftest && npm run env:check",
+    "verify": "npm run version:check && npm run git:guard:selftest && npm run git:prune:selftest && npm run release:push:selftest && npm run install-cli:selftest && npm run adr:check && npm run secrets:check:all && npm run backlog:gate && npm run placeholder:selftest && npm run placeholder:check && npm run root:allowlist:selftest && npm run root:allowlist:check && npm run contract:test-evidence:selftest && npm run test:coverage && npm run test:ui-guard && npm run build && npm run contract:check && npm run contract:cli && npm run contract:bin-imports && npm run contract:bin-imports:selftest && npm run size:check && npm run size:check:selftest && npm run lock-scope:selftest && npm run lock-scope:check && npm run rust:lint:selftest && npm run rust:lint && npm run rust:lint:tauri && npm run rust:lint:tui && npm run rust:lint:cli && npm run portable:ps1 && npm run portable:ps1:selftest && npm run cargo:check:shared && npm run ext:check && npm run layering:selftest && npm run layering:check && npm run env:selftest && npm run env:check && npm run frontend:layering:selftest && npm run frontend:layering:check",
     "preview": "vite preview",
     "preview:e2e": "vite preview --host 127.0.0.1 --port 4175",
     "tauri": "set PATH=%USERPROFILE%\\.cargo\\bin;%PATH%&& tauri",
@@ -123,7 +123,9 @@
     "layering:check": "node scripts/check-crate-layering.mjs",
     "layering:selftest": "node scripts/check-crate-layering.spec.mjs",
     "env:check": "node scripts/check-env-registry.mjs",
-    "env:selftest": "node scripts/check-env-registry.spec.mjs"
+    "env:selftest": "node scripts/check-env-registry.spec.mjs",
+    "frontend:layering:check": "node scripts/check-frontend-layering.mjs",
+    "frontend:layering:selftest": "node scripts/check-frontend-layering.spec.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1",
