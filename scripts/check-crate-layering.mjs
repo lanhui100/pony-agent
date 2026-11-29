@@ -65,9 +65,6 @@ const LAYER_REGISTRY = {
 
 // 存量临时豁免（须绑定 backlog 工单号；波次 1/2 落地后逐项摘除）
 const TEMPORARY_EXEMPTIONS = {
-  "crates/pony-tools::rusqlite": "B1795916673521 (波次1：删除0源码引用死依赖)",
-  "crates/pony-tui::reqwest": "B1795916673521 (波次1：更新检查收口至 pony-agent-core::agent::updater)",
-  "crates/pony-cli::rusqlite": "B1795916673521 (波次1：只读查询收口至 pony-storage)",
   "crates/pony-observability::rusqlite": "B1795916673521 (波次2：usage_ledger/frontend_diagnostics SQL迁入 pony-storage)",
 };
 

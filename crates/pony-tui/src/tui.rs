@@ -753,77 +753,11 @@ pub const AVAILABLE_COMMANDS: &[(&str, &str)] = &[
 
 
 /// `/update` 检测结果数据
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpdateCheckOutcome {
-    pub current_version: String,
-    pub latest_version: String,
-    pub has_update: bool,
-    pub release_notes: Option<String>,
-    pub release_url: Option<String>,
-}
+pub use pony_agent_core::agent::updater::ReleaseCheckOutcome as UpdateCheckOutcome;
 
-/// 执行远端发布检查（支持 GitHub Releases API，失败时回退 MinIO/S3）
+/// 执行远端发布检查（委托至 `pony-agent-core::agent::updater::perform_release_check`）
 pub async fn perform_update_check() -> Result<UpdateCheckOutcome, String> {
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let client = reqwest::Client::builder()
-        .user_agent("pony-tui")
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
-
-    // 1. 优先尝试 GitHub Releases API
-    let gh_url = "https://api.github.com/repos/lanhui100/pony-agent/releases/latest";
-    let gh_res = client.get(gh_url).send().await;
-
-    let mut latest_version_opt = None;
-    let mut notes_opt = None;
-    let mut release_url_opt = None;
-
-    if let Ok(resp) = gh_res {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<serde_json::Value>().await {
-                if let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()) {
-                    let clean_tag = tag.trim().trim_start_matches(|c| c == 'v' || c == 'V').to_string();
-                    latest_version_opt = Some(clean_tag);
-                    notes_opt = json.get("body").and_then(|v| v.as_str()).map(|s| s.to_string());
-                    release_url_opt = json.get("html_url").and_then(|v| v.as_str()).map(|s| s.to_string());
-                }
-            }
-        }
-    }
-
-    // 2. 若 GitHub 不可用/被限流，尝试 S3 fallback
-    if latest_version_opt.is_none() {
-        let fallback_url = "https://s3.local.ponyjob.top/pony-agent-releases/latest.json";
-        if let Ok(resp) = client.get(fallback_url).send().await {
-            if resp.status().is_success() {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    if let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()) {
-                        let clean_tag = tag.trim().trim_start_matches(|c| c == 'v' || c == 'V').to_string();
-                        latest_version_opt = Some(clean_tag);
-                    }
-                }
-            }
-        }
-    }
-
-    let latest_version = match latest_version_opt {
-        Some(v) => v,
-        None => return Err("无法获取最新版本信息，请检查网络连接。".to_string()),
-    };
-
-    let has_update = is_newer_semver(&latest_version, &current_version);
-    if release_url_opt.is_none() {
-        release_url_opt = Some(format!("https://github.com/lanhui100/pony-agent/releases/tag/v{}", latest_version));
-    }
-
-    Ok(UpdateCheckOutcome {
-        current_version,
-        latest_version,
-        has_update,
-        release_notes: notes_opt,
-        release_url: release_url_opt,
-    })
+    pony_agent_core::agent::updater::perform_release_check(env!("CARGO_PKG_VERSION")).await
 }
 
 /// 格式化面向用户的 /update 检查与升级反馈文案

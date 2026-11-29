@@ -28,7 +28,6 @@ dirs = "6"
 regex = "1"
 url = "2"
 base64 = "0.22"
-reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "charset", "stream"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
