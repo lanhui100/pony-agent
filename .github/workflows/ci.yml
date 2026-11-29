@@ -261,6 +261,13 @@ jobs:
         run: |
           npm run rust:lint:tui
           npm run rust:lint:cli
+          npm run rust:lint:coverage
+          npm run rust:lint:protocol
+          npm run rust:lint:observability
+          npm run rust:lint:provider
+          npm run rust:lint:storage
+          npm run rust:lint:tools
+          npm run rust:lint:acp
 
       - name: 工作区底层及核心 crate lib 单元测试（Linux-only）
         if: runner.os == 'Linux' && needs.changes.outputs.needs_core == 'true'
