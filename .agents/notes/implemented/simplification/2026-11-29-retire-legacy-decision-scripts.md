@@ -18,6 +18,7 @@ Status: implemented
 
 - `scripts/verify-decisions.ps1`（55 行，PowerShell 薄壳）
 - `scripts/check-decisions.mjs`（302 行，旧决策校验脚本）
+- `tests/decisions-gate.spec.ts`（旧决策校验脚本的 Vitest 单测）
 - 负空间检索收据（删除后生产脚本与工作流零残留）：
   - `grep -rnF 'verify-decisions.ps1' scripts/ .github/ package.json` → 0 命中
   - `grep -rnF 'check-decisions.mjs' scripts/ .github/ package.json` → 0 命中

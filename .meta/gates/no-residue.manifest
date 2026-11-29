@@ -48,3 +48,4 @@ check-decisions.mjs	scripts/
 check-decisions.mjs	.github/
 bump-version.ps1	scripts/
 bump-version.ps1	.github/
+check-decisions.mjs	tests/
