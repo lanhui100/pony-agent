@@ -1,0 +1,1229 @@
+{
+  "version": 2,
+  "note": "Rust lint 棘轮基线（存量冻结，按平台分册）：只许删条目或下调 count；新增/恶化由 npm run rust:lint 判红；重基线须人工 review diff 后提交（含上涨时需 --allow-growth）。",
+  "package": "pony-provider",
+  "targets": [
+    "--lib",
+    "--bins"
+  ],
+  "clippy_toml_sha256": "bd0c5065b386d39b1c34525a6c5e45e41ff27ae74ffeb279d1a0e8eec3320878",
+  "platforms": {
+    "linux": {
+      "toolchain": "rustc 1.91.1 (ed61e7d7e 2025-11-07) / clippy 0.1.91 (ed61e7d7e2 2025-11-07)",
+      "generated_at": "2026-11-29T12:39:17.723Z",
+      "lints_sha256": "0a03b8cf4f934595f7083e327b27f9460e48c0c616f77b08e86afdfccb805913",
+      "entries": [
+        {
+          "lint": "clippy::allow_attributes",
+          "path": "crates/pony-protocol/src/provider_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::allow_attributes",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::allow_attributes",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 21
+        },
+        {
+          "lint": "clippy::allow_attributes",
+          "path": "crates/pony-provider/src/provider/openai_wire.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::allow_attributes",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 5
+        },
+        {
+          "lint": "clippy::allow_attributes_without_reason",
+          "path": "crates/pony-protocol/src/provider_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::allow_attributes_without_reason",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::allow_attributes_without_reason",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 21
+        },
+        {
+          "lint": "clippy::allow_attributes_without_reason",
+          "path": "crates/pony-provider/src/provider/openai_wire.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::allow_attributes_without_reason",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 5
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-observability/src/otel/log.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 29
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-observability/src/otel/spool.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/attempt_window.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/cost.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/input.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/metrics_snapshot.rs",
+          "count": 5
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/path_auth.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/speed.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/spill.rs",
+          "count": 9
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/telemetry.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/tool_contract/contract.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/tool_contract/names.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/turn_flow_registry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-protocol/src/workspace_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-provider/src/compression.rs",
+          "count": 7
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 9
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-provider/src/model_window.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 11
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-provider/src/provider/openai_sse.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::as_conversions",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 15
+        },
+        {
+          "lint": "clippy::assigning_clones",
+          "path": "crates/pony-protocol/src/workspace_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::assigning_clones",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 10
+        },
+        {
+          "lint": "clippy::case_sensitive_file_extension_comparisons",
+          "path": "crates/pony-protocol/src/present.rs",
+          "count": 9
+        },
+        {
+          "lint": "clippy::cast_lossless",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::cast_lossless",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 6
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-observability/src/otel/spool.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-protocol/src/attempt_window.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-protocol/src/metrics_snapshot.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-protocol/src/path_auth.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-protocol/src/spill.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-protocol/src/tool_contract/contract.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-protocol/src/tool_contract/names.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-protocol/src/workspace_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-provider/src/compression.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-provider/src/model_window.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 10
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-provider/src/provider/openai_sse.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::cast_possible_truncation",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 5
+        },
+        {
+          "lint": "clippy::cast_possible_wrap",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 16
+        },
+        {
+          "lint": "clippy::cast_possible_wrap",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::cast_precision_loss",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 8
+        },
+        {
+          "lint": "clippy::cast_precision_loss",
+          "path": "crates/pony-protocol/src/cost.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::cast_precision_loss",
+          "path": "crates/pony-protocol/src/metrics_snapshot.rs",
+          "count": 4
+        },
+        {
+          "lint": "clippy::cast_precision_loss",
+          "path": "crates/pony-protocol/src/speed.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::cast_precision_loss",
+          "path": "crates/pony-protocol/src/telemetry.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::cast_precision_loss",
+          "path": "crates/pony-provider/src/compression.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::cast_precision_loss",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::cast_sign_loss",
+          "path": "crates/pony-provider/src/compression.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::cast_sign_loss",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::cast_sign_loss",
+          "path": "crates/pony-provider/src/model_window.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::cast_sign_loss",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::clone_on_copy",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::default_trait_access",
+          "path": "crates/pony-protocol/src/telemetry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::default_trait_access",
+          "path": "crates/pony-provider/src/model_window.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::derivable_impls",
+          "path": "crates/pony-protocol/src/provider_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::doc_lazy_continuation",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 5
+        },
+        {
+          "lint": "clippy::doc_lazy_continuation",
+          "path": "crates/pony-observability/src/ponysentry/models.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::doc_lazy_continuation",
+          "path": "crates/pony-protocol/src/workspace_types.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::doc_lazy_continuation",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::doc_lazy_continuation",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::elidable_lifetime_names",
+          "path": "crates/pony-protocol/src/tool_pruner.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::empty_line_after_doc_comments",
+          "path": "crates/pony-protocol/src/turn_stream_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::empty_line_after_doc_comments",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::explicit_iter_loop",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::explicit_iter_loop",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::float_cmp",
+          "path": "crates/pony-protocol/src/metrics_snapshot.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-observability/src/otel/log.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 7
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-observability/src/ponysentry/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-protocol/src/provider_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-protocol/src/spill.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-protocol/src/telemetry.rs",
+          "count": 6
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-protocol/src/tool_pruner.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-protocol/src/turn_flow_registry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-protocol/src/workspace_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::fn_params_excessive_bools",
+          "path": "crates/pony-provider/src/secret_store.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::if_not_else",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 4
+        },
+        {
+          "lint": "clippy::if_same_then_else",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::implicit_clone",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::implicit_clone",
+          "path": "crates/pony-provider/src/provider/openai_sse.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::implicit_hasher",
+          "path": "crates/pony-observability/src/ponysentry/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::inefficient_to_string",
+          "path": "crates/pony-observability/src/ponysentry/client.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::items_after_statements",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::items_after_statements",
+          "path": "crates/pony-protocol/src/dsml.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::items_after_statements",
+          "path": "crates/pony-protocol/src/tool_contract/contract.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::large_enum_variant",
+          "path": "crates/pony-observability/src/ponysentry/client.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::large_enum_variant",
+          "path": "crates/pony-protocol/src/turn_event.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::manual_clamp",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::manual_contains",
+          "path": "crates/pony-protocol/src/model_preferences.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::manual_contains",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::manual_contains",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::manual_inspect",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 6
+        },
+        {
+          "lint": "clippy::manual_let_else",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::manual_range_contains",
+          "path": "crates/pony-protocol/src/metrics_snapshot.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 10
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-observability/src/otel/spool.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-observability/src/ponysentry/client.rs",
+          "count": 5
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-protocol/src/hooks.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-protocol/src/tool_contract/contract.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-protocol/src/tool_contract/names.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-provider/src/compression.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 11
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-provider/src/provider/openai_sse.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::map_unwrap_or",
+          "path": "crates/pony-provider/src/secret_store.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::match_like_matches_macro",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::match_same_arms",
+          "path": "crates/pony-protocol/src/cost.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::match_same_arms",
+          "path": "crates/pony-protocol/src/error_code.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::match_same_arms",
+          "path": "crates/pony-protocol/src/hooks.rs",
+          "count": 5
+        },
+        {
+          "lint": "clippy::match_same_arms",
+          "path": "crates/pony-protocol/src/telemetry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::match_same_arms",
+          "path": "crates/pony-protocol/src/tool_contract/names.rs",
+          "count": 15
+        },
+        {
+          "lint": "clippy::match_same_arms",
+          "path": "crates/pony-protocol/src/tool_contract/schema.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::match_same_arms",
+          "path": "crates/pony-protocol/src/turn_event.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::match_same_arms",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::match_same_arms",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 4
+        },
+        {
+          "lint": "clippy::missing_const_for_thread_local",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_as_bytes",
+          "path": "crates/pony-protocol/src/input.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_borrow",
+          "path": "crates/pony-provider/src/model_window.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_borrow",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::needless_continue",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_continue",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_continue",
+          "path": "crates/pony-provider/src/secret_store.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_lifetimes",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_pass_by_value",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::needless_pass_by_value",
+          "path": "crates/pony-observability/src/ponysentry/client.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::needless_pass_by_value",
+          "path": "crates/pony-protocol/src/hooks.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_pass_by_value",
+          "path": "crates/pony-protocol/src/spill.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_pass_by_value",
+          "path": "crates/pony-protocol/src/tool_types.rs",
+          "count": 7
+        },
+        {
+          "lint": "clippy::needless_pass_by_value",
+          "path": "crates/pony-protocol/src/turn_flow_registry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_pass_by_value",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::needless_pass_by_value",
+          "path": "crates/pony-provider/src/provider/fallback_body.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_pass_by_value",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::needless_raw_string_hashes",
+          "path": "crates/pony-provider/src/compression.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::needless_return",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::new_without_default",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::new_without_default",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::ptr_arg",
+          "path": "crates/pony-protocol/src/workspace_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::redundant_clone",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::redundant_clone",
+          "path": "crates/pony-observability/src/ponysentry/client.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::redundant_clone",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 8
+        },
+        {
+          "lint": "clippy::redundant_clone",
+          "path": "crates/pony-provider/src/provider/openai_sse.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::redundant_clone",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::redundant_closure",
+          "path": "crates/pony-observability/src/ponysentry/client.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::redundant_closure",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::redundant_closure_for_method_calls",
+          "path": "crates/pony-observability/src/otel/log.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::redundant_closure_for_method_calls",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 19
+        },
+        {
+          "lint": "clippy::redundant_closure_for_method_calls",
+          "path": "crates/pony-observability/src/ponysentry/client.rs",
+          "count": 9
+        },
+        {
+          "lint": "clippy::redundant_closure_for_method_calls",
+          "path": "crates/pony-observability/src/ponysentry/config.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::redundant_closure_for_method_calls",
+          "path": "crates/pony-observability/src/ponysentry/mod.rs",
+          "count": 5
+        },
+        {
+          "lint": "clippy::redundant_closure_for_method_calls",
+          "path": "crates/pony-protocol/src/telemetry.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::redundant_closure_for_method_calls",
+          "path": "crates/pony-protocol/src/tool_contract/contract.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::redundant_closure_for_method_calls",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 13
+        },
+        {
+          "lint": "clippy::redundant_closure_for_method_calls",
+          "path": "crates/pony-provider/src/provider/openai_wire.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::redundant_closure_for_method_calls",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::ref_option",
+          "path": "crates/pony-protocol/src/session_types.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::return_self_not_must_use",
+          "path": "crates/pony-observability/src/ponysentry/config.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::return_self_not_must_use",
+          "path": "crates/pony-provider/src/compression.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::return_self_not_must_use",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::return_self_not_must_use",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::semicolon_if_nothing_returned",
+          "path": "crates/pony-observability/src/ponysentry/client.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::semicolon_if_nothing_returned",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::should_implement_trait",
+          "path": "crates/pony-protocol/src/error_code.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::single_match_else",
+          "path": "crates/pony-provider/src/provider/openai_sse.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::single_match_else",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::struct_excessive_bools",
+          "path": "crates/pony-protocol/src/hooks.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::too_many_arguments",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 4
+        },
+        {
+          "lint": "clippy::trivially_copy_pass_by_ref",
+          "path": "crates/pony-protocol/src/acp_protocol.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::trivially_copy_pass_by_ref",
+          "path": "crates/pony-protocol/src/session_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::trivially_copy_pass_by_ref",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::type_complexity",
+          "path": "crates/pony-protocol/src/path_auth.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::uninlined_format_args",
+          "path": "crates/pony-protocol/src/telemetry.rs",
+          "count": 4
+        },
+        {
+          "lint": "clippy::uninlined_format_args",
+          "path": "crates/pony-protocol/src/workspace_types.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::uninlined_format_args",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 4
+        },
+        {
+          "lint": "clippy::uninlined_format_args",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 20
+        },
+        {
+          "lint": "clippy::uninlined_format_args",
+          "path": "crates/pony-provider/src/provider/openai_sse.rs",
+          "count": 4
+        },
+        {
+          "lint": "clippy::uninlined_format_args",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 6
+        },
+        {
+          "lint": "clippy::uninlined_format_args",
+          "path": "crates/pony-provider/src/provider/usage.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::uninlined_format_args",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::uninlined_format_args",
+          "path": "crates/pony-provider/src/secret_store.rs",
+          "count": 9
+        },
+        {
+          "lint": "clippy::unnecessary_map_or",
+          "path": "crates/pony-protocol/src/host_hooks.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::unnecessary_map_or",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::unnecessary_map_or",
+          "path": "crates/pony-provider/src/provider/openai_sse.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::unnecessary_semicolon",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::unnecessary_wraps",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::unnecessary_wraps",
+          "path": "crates/pony-provider/src/secret_store.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::unnested_or_patterns",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::unnested_or_patterns",
+          "path": "crates/pony-protocol/src/telemetry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::unnested_or_patterns",
+          "path": "crates/pony-protocol/src/tool_pruner.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::unnested_or_patterns",
+          "path": "crates/pony-provider/src/model_window.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::unnested_or_patterns",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::unused_self",
+          "path": "crates/pony-provider/src/secret_store.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::unwrap_or_default",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 3
+        },
+        {
+          "lint": "clippy::unwrap_used",
+          "path": "crates/pony-observability/src/ponysentry/sanitizer.rs",
+          "count": 12
+        },
+        {
+          "lint": "clippy::unwrap_used",
+          "path": "crates/pony-protocol/src/tool_contract/schema.rs",
+          "count": 2
+        },
+        {
+          "lint": "clippy::unwrap_used",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::used_underscore_binding",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::used_underscore_binding",
+          "path": "crates/pony-protocol/src/turn_flow_registry.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::used_underscore_binding",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::useless_format",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::wildcard_imports",
+          "path": "crates/pony-protocol/src/tool_contract/contract.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::wildcard_imports",
+          "path": "crates/pony-protocol/src/tool_contract/names.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::wildcard_imports",
+          "path": "crates/pony-protocol/src/tool_contract/schema.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::wildcard_imports",
+          "path": "crates/pony-provider/src/provider/model_catalog.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::wildcard_imports",
+          "path": "crates/pony-provider/src/provider/openai_sse.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::wildcard_imports",
+          "path": "crates/pony-provider/src/provider/openai_wire.rs",
+          "count": 1
+        },
+        {
+          "lint": "clippy::wildcard_imports",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 1
+        },
+        {
+          "lint": "elided_lifetimes_in_paths",
+          "path": "crates/pony-observability/src/ponysentry/client.rs",
+          "count": 1
+        },
+        {
+          "lint": "elided_lifetimes_in_paths",
+          "path": "crates/pony-observability/src/ponysentry/mod.rs",
+          "count": 1
+        },
+        {
+          "lint": "elided_lifetimes_in_paths",
+          "path": "crates/pony-observability/src/ponysentry/sanitizer.rs",
+          "count": 1
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-observability/src/otel/mod.rs",
+          "count": 5
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-observability/src/ponysentry/client.rs",
+          "count": 1
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-protocol/src/event_bus.rs",
+          "count": 1
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-protocol/src/hooks.rs",
+          "count": 4
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-protocol/src/model_preferences.rs",
+          "count": 1
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-protocol/src/speed.rs",
+          "count": 1
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-protocol/src/telemetry.rs",
+          "count": 1
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-protocol/src/tool_contract/contract.rs",
+          "count": 1
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-protocol/src/turn_flow_registry.rs",
+          "count": 3
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-protocol/src/turn_stream_types.rs",
+          "count": 2
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-provider/src/config.rs",
+          "count": 5
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-provider/src/provider/mod.rs",
+          "count": 2
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-provider/src/retry.rs",
+          "count": 6
+        },
+        {
+          "lint": "missing_debug_implementations",
+          "path": "crates/pony-provider/src/secret_store.rs",
+          "count": 1
+        },
+        {
+          "lint": "unreachable_pub",
+          "path": "crates/pony-provider/src/provider/openai_sse.rs",
+          "count": 6
+        },
+        {
+          "lint": "unreachable_pub",
+          "path": "crates/pony-provider/src/provider/openai_wire.rs",
+          "count": 1
+        },
+        {
+          "lint": "unreachable_pub",
+          "path": "crates/pony-provider/src/provider/responses_api.rs",
+          "count": 11
+        }
+      ]
+    }
+  }
+}

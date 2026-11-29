@@ -47,6 +47,13 @@ jobs:
       - name: 生成 pony-cli 分册（首建，允许存量）
         run: node scripts/check-clippy-baseline.mjs --package pony-cli --baseline scripts/clippy-baseline-cli.json --update-baseline --allow-growth
 
+      - name: 生成 6 个底层 crate 分册（首建，允许存量）
+        run: |
+          for pkg in pony-protocol pony-observability pony-provider pony-storage pony-tools pony-acp; do
+            short="${pkg#pony-}"
+            node scripts/check-clippy-baseline.mjs --package "$pkg" --baseline "scripts/clippy-baseline-${short}.json" --update-baseline --allow-growth
+          done
+
       - uses: actions/upload-artifact@v4
         with:
           name: clippy-baselines-${{ runner.os }}
@@ -55,4 +62,10 @@ jobs:
             scripts/clippy-baseline-src-tauri.json
             scripts/clippy-baseline-tui.json
             scripts/clippy-baseline-cli.json
+            scripts/clippy-baseline-protocol.json
+            scripts/clippy-baseline-observability.json
+            scripts/clippy-baseline-provider.json
+            scripts/clippy-baseline-storage.json
+            scripts/clippy-baseline-tools.json
+            scripts/clippy-baseline-acp.json
           if-no-files-found: error

@@ -532,6 +532,8 @@ const USAGE = `用法：node scripts/check-clippy-baseline.mjs [选项]
   --package <name>         扫描包（默认 ${DEFAULTS.packageName}）
   --json                   输出机器可读结果（stdout 只有 JSON）
   --print-command          只打印将执行的 cargo 命令
+  --check-coverage         校验 Cargo.toml 全部非测试工作区成员均已接入 rust:lint* 门禁
+  --strict-platforms       配合 --check-coverage，要求每份基线覆盖 linux/win32/darwin 三平台
   -h, --help               本帮助
 
 退出码：0 通过 / 1 新增或恶化（或重基线检出上涨且未 --allow-growth）/ 2 门自身错误`;
@@ -548,6 +550,8 @@ export function parseArgs(argv) {
     updateBaseline: false,
     allowGrowth: false,
     printCommand: false,
+    checkCoverage: false,
+    strictPlatforms: false,
     fromJson: null,
     baselineExplicit: false,
     help: false
@@ -594,6 +598,14 @@ export function parseArgs(argv) {
       options.printCommand = true;
       continue;
     }
+    if (token === "--check-coverage") {
+      options.checkCoverage = true;
+      continue;
+    }
+    if (token === "--strict-platforms") {
+      options.strictPlatforms = true;
+      continue;
+    }
     throw new ConfigError(`未知参数 "${token}"（本门零容错，不做前缀匹配）`);
   }
   if (options.allowGrowth && !options.updateBaseline) {
@@ -617,6 +629,78 @@ function writeBaseline(baselinePath, doc) {
   fs.renameSync(tmp, baselinePath);
 }
 
+
+const COVERAGE_EXCLUDED_PACKAGES = new Set(["pony-test-support"]);
+const REQUIRED_PLATFORMS = ["linux", "win32", "darwin"];
+
+export function parseWorkspaceMemberPackages(repoRoot) {
+  const cargoTomlPath = path.join(repoRoot, "Cargo.toml");
+  const raw = fs.readFileSync(cargoTomlPath, "utf8");
+  const membersMatch = raw.match(/\[workspace\][\s\S]*?members\s*=\s*\[([\s\S]*?)\]/);
+  if (!membersMatch) throw new ConfigError(`无法解析 ${cargoTomlPath} 中的 [workspace].members`);
+  const memberDirs = [...membersMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const packages = [];
+  for (const dir of memberDirs) {
+    const memberCargoPath = path.join(repoRoot, dir, "Cargo.toml");
+    const memberRaw = fs.readFileSync(memberCargoPath, "utf8");
+    const nameMatch = memberRaw.match(/\[package\][\s\S]*?^name\s*=\s*"([^"]+)"/m);
+    if (!nameMatch) throw new ConfigError(`无法解析 ${memberCargoPath} 中的 [package].name`);
+    packages.push({ dir, name: nameMatch[1] });
+  }
+  return packages;
+}
+
+export function checkWorkspaceCoverage({ repoRoot = REPO_ROOT, strictPlatforms = false } = {}) {
+  const members = parseWorkspaceMemberPackages(repoRoot);
+  const pkgJsonPath = path.join(repoRoot, "package.json");
+  const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8"));
+  const scripts = pkgJson.scripts || {};
+
+  const coveredByPkg = new Map();
+  for (const [scriptName, cmd] of Object.entries(scripts)) {
+    if (!scriptName.startsWith("rust:lint")) continue;
+    if (typeof cmd !== "string" || !cmd.includes("check-clippy-baseline.mjs")) continue;
+    if (cmd.includes("--update-baseline") || cmd.includes("--json") || cmd.includes("--check-coverage")) continue;
+    const pkgMatch = cmd.match(/--package\s+([^\s]+)/);
+    const baseMatch = cmd.match(/--baseline\s+([^\s]+)/);
+    const packageName = pkgMatch ? pkgMatch[1] : DEFAULTS.packageName;
+    const baseline = baseMatch ? baseMatch[1] : DEFAULTS.baseline;
+    coveredByPkg.set(packageName, { scriptName, baseline });
+  }
+
+  const missingCoverage = [];
+  const missingBaseline = [];
+  const missingPlatforms = [];
+  const covered = [];
+
+  for (const member of members) {
+    if (COVERAGE_EXCLUDED_PACKAGES.has(member.name)) continue;
+    const entry = coveredByPkg.get(member.name);
+    if (!entry) {
+      missingCoverage.push(member);
+      continue;
+    }
+    const baselinePath = path.resolve(repoRoot, entry.baseline);
+    if (!fs.existsSync(baselinePath)) {
+      missingBaseline.push({ ...member, ...entry });
+      continue;
+    }
+    const doc = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
+    if (doc.package !== member.name) {
+      throw new ConfigError(`基线 ${entry.baseline} 的 package=${doc.package} 与成员 ${member.name} 不符`);
+    }
+    const platforms = Object.keys(doc.platforms || {});
+    const absent = REQUIRED_PLATFORMS.filter((p) => !platforms.includes(p));
+    if (strictPlatforms && absent.length > 0) {
+      missingPlatforms.push({ ...member, ...entry, absent });
+    }
+    covered.push({ ...member, ...entry, platforms, absent });
+  }
+
+  const ok = missingCoverage.length === 0 && missingBaseline.length === 0 && (!strictPlatforms || missingPlatforms.length === 0);
+  return { ok, members, covered, missingCoverage, missingBaseline, missingPlatforms };
+}
+
 function main(argv) {
   const options = parseArgs(argv);
   if (options.help) {
@@ -625,6 +709,28 @@ function main(argv) {
   }
 
   const repoRoot = REPO_ROOT;
+  if (options.checkCoverage) {
+    const cov = checkWorkspaceCoverage({ repoRoot, strictPlatforms: options.strictPlatforms });
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(cov, null, 2)}\n`);
+      return cov.ok ? 0 : 1;
+    }
+    if (!cov.ok) {
+      const errs = [];
+      for (const m of cov.missingCoverage) errs.push(`  - 缺失 rust:lint* 门禁：${m.name} (${m.dir})`);
+      for (const m of cov.missingBaseline) errs.push(`  - 缺失基线文件：${m.name} -> ${m.baseline}`);
+      for (const m of cov.missingPlatforms) errs.push(`  - 缺失平台分册：${m.name} (${m.baseline}) 缺 [${m.absent.join(", ")}]`);
+      emitHuman(["[clippy-baseline] FAIL：工作区 Clippy 覆盖校验未通过：", ...errs]);
+      return 1;
+    }
+    const partial = cov.covered.filter((c) => c.absent.length > 0);
+    const notes = partial.map((c) => `  ⚠ ${c.name} 待补平台分册：[${c.absent.join(", ")}]`);
+    emitHuman([
+      `[clippy-baseline] PASS：工作区覆盖 ${cov.covered.length}/${cov.covered.length} 个生产成员（已排除 pony-test-support）`,
+      ...notes
+    ]);
+    return 0;
+  }
   const lintTablePath = path.resolve(repoRoot, options.lintTable);
   const baselinePath = path.resolve(repoRoot, options.baseline);
   const clippyConfDir = path.resolve(repoRoot, options.clippyConfDir);
