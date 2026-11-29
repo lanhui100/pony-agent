@@ -8621,7 +8621,7 @@ pub fn apply_approval_decision(
                     control_plane,
                     "审批同意失败",
                     &error,
-                    report_handle.clone(),
+                    report_handle,
                 );
                 return None;
             }
@@ -8633,7 +8633,7 @@ pub fn apply_approval_decision(
                     control_plane,
                     "审批拒绝失败",
                     &error,
-                    report_handle.clone(),
+                    report_handle,
                 );
                 return None;
             }
