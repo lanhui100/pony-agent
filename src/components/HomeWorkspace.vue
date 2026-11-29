@@ -5,37 +5,15 @@ import { storeToRefs } from "pinia";
 import { ArrowDown, RotateCcw } from "lucide-vue-next";
 import type { ChatMessage, ConversationCheckpointEntry, HistoryNode, TraceTimelineEntry } from "@/types/runtime";
 import { useRuntimeStore } from "@/stores/runtime";
-import { startGoalRound } from "@/stores/runtime/orchestration";
-import { usePlanStore } from "@/stores/plan";
-import { useGoalStore } from "@/stores/goal";
-import { useTeamStore } from "@/stores/team";
-import { useAskStore } from "@/stores/ask";
-import { useWorkspacePanelsStore } from "@/stores/workspace-panels";
 import { safeInvoke } from "@/lib/tauri";
-import {
-  describeCompactionOutcome,
-  describeGoalOutcome,
-  goalCommandArgs,
-  parseSlashCommand,
-  planCommandArgs,
-  shouldAutoStartGoalRound,
-  shouldCancelGoalInFlight,
-  type DesktopSlashCommand,
-  type GoalCommandOutcome,
-  type ManualCompactionOutcome
-} from "@/lib/chat/slash-commands";
-import { extractErrorMessage } from "@/lib/error-utils";
 import { useTimelineAutoScroll } from "@/lib/useTimelineAutoScroll";
 import { isWorkspaceScrollDebugEnabled } from "@/lib/runtime/utils";
-import { StopSequenceState } from "@/lib/runtime/stop-sequence";
 import { useStreamingPresentationState } from "@/lib/useStreamingPresentationState";
 import { isSimpleTextContent } from "@/lib/markdown";
 
 import ScrollArea from "@/components/ui/ScrollArea.vue";
 import WorkspaceTurnItem, {
-  type AgentTurnEvent,
   type CheckpointRollbackAction,
-  type MergedToolCall,
   type TurnBucket
 } from "@/components/chat/WorkspaceTurnItem.vue";
 import WorkspaceComposer from "@/components/chat/WorkspaceComposer.vue";
@@ -43,6 +21,8 @@ import QueuedMessagesBubble from "@/components/chat/QueuedMessagesBubble.vue";
 import AgentRuntimeStatusBar from "@/components/chat/AgentRuntimeStatusBar.vue";
 import TurnDial from "@/components/chat/TurnDial.vue";
 import ShortcutsHelpModal from "@/components/ShortcutsHelpModal.vue";
+import { useWorkspaceTurnEvents } from "@/components/home-workspace/useWorkspaceTurnEvents";
+import { useWorkspaceCommandsAndShortcuts } from "@/components/home-workspace/useWorkspaceCommandsAndShortcuts";
 
 const props = withDefaults(
   defineProps<{
@@ -56,11 +36,6 @@ const props = withDefaults(
 const SYNTHETIC_KEEP_NODE_PREFIX = "synthetic-keep-";
 
 const runtimeStore = useRuntimeStore();
-const planStore = usePlanStore();
-const goalStore = useGoalStore();
-const teamStore = useTeamStore();
-const askStore = useAskStore();
-const workspacePanelsStore = useWorkspacePanelsStore();
 const runtimeStoreSessionList = storeToRefs(runtimeStore).sessionList;
 const showShortcutsModal = ref(false);
 
@@ -125,7 +100,6 @@ const latestUserMessageRef = ref<HTMLElement | null>(null);
 const latestAgentMessageRef = ref<HTMLElement | null>(null);
 // wave-60 §C8：双击 Esc 的纯判定状态机（窗口 `stop_sequence_ms=500`，可注入语义与 Rust 侧一致）。
 // 上膛/命中只在这里判定，停止态本身由 store 的 `phase="stopping"` 单一真源承载。
-const stopSequenceState = new StopSequenceState();
 const scrollToLatestHovered = ref(false);
 let hoverDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let streamingPresentationTimer: ReturnType<typeof setTimeout> | null = null;
@@ -139,7 +113,6 @@ const STREAMING_PRESENTATION_TICK_MS = 33;
 const COMPOSER_BUFFER_PX = 220;
 const streamDebugState = shallowReactive<Record<string, unknown>>({});
 const streamingRenderOptimizationDisabled = ref(false);
-const terminalTracePhases = new Set(["completed", "failed", "cancelled"]);
 const lastTrustedTraceTimelineByTurnId = new Map<string, TraceTimelineEntry[]>();
 
 const activeTurnIdForDial = ref<string | null>(null);
@@ -511,540 +484,32 @@ const messageIdentitySignature = computed(() =>
   messages.value.map((message) => `${message.id}:${message.turnId}:${message.role}`).join("|")
 );
 
-function extractDescription(detail: string | null | undefined): string {
-  return detail?.split("\n")[0]?.trim() ?? "";
-}
-
-function extractToolDescription(tool: Pick<ChatMessage, "detail" | "content" | "status">): string {
-  if (tool.status === "error") {
-    return extractErrorMessage(tool.content)
-      || extractErrorMessage(tool.detail)
-      || extractDescription(tool.detail)
-      || extractDescription(tool.content);
-  }
-
-  return extractDescription(tool.detail);
-}
-
-function toolMergeKey(tool: Pick<ChatMessage, "canonicalToolName" | "toolName" | "displayNameZh">) {
-  return tool.canonicalToolName?.trim() || tool.toolName?.trim() || tool.displayNameZh?.trim() || "";
-}
-
-function mergeToolCalls(tools: ChatMessage[]): MergedToolCall[] {
-  return tools.map((tool) => ({
-    id: tool.id,
-    toolName: tool.toolName ?? "",
-    canonicalToolName: tool.canonicalToolName ?? null,
-    displayNameZh: tool.displayNameZh ?? null,
-    mergeKey: toolMergeKey(tool),
-    description: extractToolDescription(tool),
-    status: tool.status ?? "done",
-    durationSeconds: tool.durationSeconds ?? null,
-    count: 1,
-    callId: tool.callId ?? null,
-    argumentsText: tool.argumentsText ?? null
-  }));
-}
-
-function messageIndexInTurn(message: ChatMessage | null) {
-  if (!message) {
-    return Number.POSITIVE_INFINITY;
-  }
-
-  const index = messages.value.findIndex((item) => item.id === message.id);
-  return index >= 0 ? index : Number.POSITIVE_INFINITY;
-}
-
-function canonicalTraceKind(entry: TraceTimelineEntry) {
-  if (entry.kind === "model") {
-    return "call_model";
-  }
-  if (entry.kind === "tool") {
-    return "call_tool";
-  }
-  return entry.kind;
-}
-
-function traceToolMatchKey(entry: TraceTimelineEntry) {
-  return entry.toolActivities
-    ?.flatMap((activity) => [activity.canonicalToolName?.trim(), activity.name?.trim()])
-    .filter((value): value is string => Boolean(value)) ?? [entry.label?.trim()].filter((value): value is string => Boolean(value));
-}
-
-function traceSequencesForToolMessages(tools: ChatMessage[], traceTimeline: TraceTimelineEntry[]) {
-  const toolEntries = traceTimeline
-    .filter((entry) => canonicalTraceKind(entry) === "call_tool")
-    .sort((left, right) => left.sequence - right.sequence);
-  const claimedActivityKeys = new Set<string>();
-  const claimedLabelEntryIndexes = new Set<number>();
-  const sequenceByMessageId = new Map<string, number>();
-
-  for (const tool of tools) {
-    const toolIdSuffix = tool.id.startsWith(`tool-${tool.turnId}-`)
-      ? tool.id.slice(`tool-${tool.turnId}-`.length)
-      : tool.id;
-    for (const entry of toolEntries) {
-      const activity = entry.toolActivities?.find(
-        (candidate) =>
-          !claimedActivityKeys.has(`${entry.id}:${candidate.id}`) &&
-          (candidate.id === toolIdSuffix || `tool-${tool.turnId}-${candidate.id}` === tool.id)
-      );
-      if (activity) {
-        claimedActivityKeys.add(`${entry.id}:${activity.id}`);
-        sequenceByMessageId.set(tool.id, entry.sequence);
-        break;
-      }
-    }
-  }
-
-  for (const tool of tools) {
-    if (sequenceByMessageId.has(tool.id)) {
-      continue;
-    }
-    const toolKey = toolMergeKey(tool).toLocaleLowerCase();
-    if (!toolKey) {
-      continue;
-    }
-    for (let index = 0; index < toolEntries.length; index++) {
-      const entry = toolEntries[index]!;
-      const activity = entry.toolActivities?.find(
-        (candidate) =>
-          !claimedActivityKeys.has(`${entry.id}:${candidate.id}`) &&
-          [candidate.canonicalToolName, candidate.name]
-            .filter((value): value is string => Boolean(value?.trim()))
-            .some((value) => value.toLocaleLowerCase() === toolKey)
-      );
-      if (activity) {
-        claimedActivityKeys.add(`${entry.id}:${activity.id}`);
-        sequenceByMessageId.set(tool.id, entry.sequence);
-        break;
-      }
-      if (
-        !entry.toolActivities?.length &&
-        !claimedLabelEntryIndexes.has(index) &&
-        traceToolMatchKey(entry).some((entryToolKey) => entryToolKey.toLocaleLowerCase() === toolKey)
-      ) {
-        claimedLabelEntryIndexes.add(index);
-        sequenceByMessageId.set(tool.id, entry.sequence);
-        break;
-      }
-    }
-  }
-
-  return sequenceByMessageId;
-}
-
-function latestModelTraceEntry(traceTimeline: TraceTimelineEntry[]) {
-  for (let index = traceTimeline.length - 1; index >= 0; index--) {
-    const entry = traceTimeline[index]!;
-    if (canonicalTraceKind(entry) === "call_model") {
-      return entry;
-    }
-  }
-  return null;
-}
-
-function modelTraceEntries(traceTimeline: TraceTimelineEntry[]) {
-  return traceTimeline
-    .filter((entry) => canonicalTraceKind(entry) === "call_model")
-    .sort((left, right) => left.sequence - right.sequence);
-}
-
-// 纯只读函数：渲染路径不写任何共享状态。
-// lastTrustedTraceTimelineByTurnId 缓存的写入由 watch(traceTimeline) 负责，
-// 避免渲染期间修改可变 Map 产生时序竞态。
-function traceTimelineForTurn(turnId: string) {
-  const activeTurnId = runtimeStore.activeTurnId?.trim() || null;
-  if (activeTurnId === turnId && traceTimeline.value.length) {
-    return traceTimeline.value;
-  }
-
-  const historicalTrace = latestTraceForTurn(turnId);
-  const historicalTimeline = historicalTrace?.traceTimeline ?? [];
-  if (historicalTimeline.length) {
-    if (terminalTracePhases.has((historicalTrace?.phase ?? "").trim().toLowerCase())) {
-      return historicalTimeline;
-    }
-
-    const cachedTimeline = lastTrustedTraceTimelineByTurnId.get(turnId);
-    if (cachedTimeline?.length) {
-      return cachedTimeline;
-    }
-
-    return historicalTimeline;
-  }
-
-  const cachedTimeline = lastTrustedTraceTimelineByTurnId.get(turnId);
-  if (cachedTimeline?.length) {
-    return cachedTimeline;
-  }
-
-  return [];
-}
-
-function isLatestModelEntry(entry: TraceTimelineEntry, modelEntries: TraceTimelineEntry[]) {
-  return modelEntries[modelEntries.length - 1]?.id === entry.id;
-}
-
-function isStreamingModelEntry(turn: TurnBucket, entry: TraceTimelineEntry, modelEntries: TraceTimelineEntry[]) {
-  return Boolean(
-    turn.assistant &&
-    isAssistantStreaming(turn.assistant) &&
-    isLatestModelEntry(entry, modelEntries) &&
-    runtimeStore.activeTurnId === turn.turnId
-  );
-}
-
-function currentModelHopContent(
-  cumulativeContent: string,
-  entry: TraceTimelineEntry,
-  modelEntries: TraceTimelineEntry[],
-  selectContent: (modelEntry: TraceTimelineEntry) => string,
-  completeCumulativeContent = cumulativeContent
-) {
-  const currentIndex = modelEntries.findIndex((modelEntry) => modelEntry.id === entry.id);
-  if (currentIndex <= 0) {
-    return cumulativeContent;
-  }
-
-  const completedContents = modelEntries.slice(0, currentIndex).map(selectContent);
-  const completedStartIndex = completedPrefixIndex(completedContents, completeCumulativeContent);
-  const completedPrefix =
-    completedStartIndex >= 0 ? completedContents.slice(completedStartIndex).join("") : "";
-  if (!completedPrefix) {
-    return cumulativeContent;
-  }
-  if (cumulativeContent.startsWith(completedPrefix)) {
-    return cumulativeContent.slice(completedPrefix.length);
-  }
-  if (cumulativeContent.length <= completedPrefix.length) {
-    return "";
-  }
-  if (
-    completeCumulativeContent.startsWith(completedPrefix) &&
-    completedPrefix.startsWith(cumulativeContent)
-  ) {
-    return "";
-  }
-  return cumulativeContent.slice(completedPrefix.length);
-}
-
-// 查找 content 以"从某 index 开始的连续拼接"为前缀的 index（与 findIndex + slice(index).join("")
-// 语义一致，但避免每个候选都重新拼接字符串，消除 trace 推导链上的 O(n²) 分配）。
-function completedPrefixIndex(completedContents: string[], content: string): number {
-  if (!content || completedContents.length === 0) {
-    return -1;
-  }
-  const offsets: number[] = [];
-  let total = 0;
-  for (const part of completedContents) {
-    offsets.push(total);
-    total += part.length;
-  }
-  const joined = completedContents.join("");
-  for (let index = 0; index < completedContents.length; index++) {
-    const candidate = joined.slice(offsets[index]);
-    if (candidate.length > 0 && content.startsWith(candidate)) {
-      return index;
-    }
-  }
-  return -1;
-}
-
-function cleanHopText(text: string): string {
-  if (!text) return "";
-  return text.replace(/^[\r\n]+/, "").replace(/[\r\n]+$/, "");
-}
-
-/**
- * wave-pds-3 §1：**流式正文**的块边界语义依赖尾随空行。
- *
- * `splitMarkdownBlocks` 用「空行」判定「当前块已闭合、内容可移入 stableHtml」；而 `cleanHopText`
- * 会把尾随换行一并剥掉，于是渲染层永远看不到「块已闭合」，`[data-stream-tail]` 在块闭合帧
- * 无法归零（契约 §1：「存在未闭合尾巴文本时 =1；否则 =0」）。
- *
- * 故流式正文只剥**前导**换行（前导空行会让首块凭空多出间距），保留尾随换行 —— 对渲染结果
- * 无影响（`marked` 会忽略尾随空行），只为把「块是否闭合」这一位信息透到渲染层。
- */
-function cleanStreamingHopText(text: string): string {
-  if (!text) return "";
-  return text.replace(/^[\r\n]+/, "");
-}
-
-function modelEntryReasoningContent(
-  turn: TurnBucket,
-  entry: TraceTimelineEntry,
-  modelEntries: TraceTimelineEntry[]
-) {
-  if (isStreamingModelEntry(turn, entry, modelEntries)) {
-    const reasoning = assistantDisplayedReasoning(turn.assistant);
-    const currentReasoning = currentModelHopContent(
-      reasoning,
-      entry,
-      modelEntries,
-      (modelEntry) => modelEntry.reasoningContent ?? ""
-    );
-    return cleanHopText(currentReasoning);
-  }
-
-  const traceReasoning = entry.reasoningContent ?? "";
-  if (traceReasoning.trim()) {
-    return cleanHopText(traceReasoning);
-  }
-
-  if (turn.assistant && isLatestModelEntry(entry, modelEntries)) {
-    const reasoning = assistantReasoning(turn.assistant);
-    return cleanHopText(reasoning);
-  }
-
-  return "";
-}
-
-function modelEntryContent(
-  turn: TurnBucket,
-  entry: TraceTimelineEntry,
-  modelEntries: TraceTimelineEntry[]
-) {
-  if (isStreamingModelEntry(turn, entry, modelEntries)) {
-    const completeContent = turn.assistant?.content ?? "";
-    const content = shouldUseOptimizedAssistantStreaming(turn.assistant)
-      ? assistantDisplayContent(turn.assistant)
-      : completeContent;
-    const currentContent = currentModelHopContent(
-      content,
-      entry,
-      modelEntries,
-      (modelEntry) => modelEntry.text ?? "",
-      completeContent
-    );
-    // wave-pds-3：流式帧保留尾随换行（块闭合位信息透给 MarkdownRenderer 的尾巴切分）。
-    return cleanStreamingHopText(currentContent);
-  }
-
-  const traceText = entry.text ?? "";
-  if (traceText.trim()) {
-    return cleanHopText(traceText);
-  }
-
-  if (turn.assistant && isLatestModelEntry(entry, modelEntries)) {
-    return cleanHopText(turn.assistant.content);
-  }
-
-  return "";
-}
-
-function modelEventKey(
-  prefix: "reasoning" | "content",
-  assistant: ChatMessage,
-  entry: TraceTimelineEntry,
-  index = 0
-) {
-  return index === 0
-    ? `${prefix}-${assistant.id}`
-    : `${prefix}-${assistant.id}-hop-${index}-${entry.id}`;
-}
-
-function streamingReasoningFade(reasoningContent: string, assistant: ChatMessage) {
-  const fade = assistantDisplayedReasoningFade(assistant);
-  return fade && reasoningContent.endsWith(fade) ? fade : "";
-}
-
-function streamingReasoningStable(reasoningContent: string, assistant: ChatMessage) {
-  const fade = streamingReasoningFade(reasoningContent, assistant);
-  return fade ? reasoningContent.slice(0, -fade.length) : reasoningContent;
-}
-
-function agentTurnEvents(turn: TurnBucket): AgentTurnEvent[] {
-  const turnTraceTimeline = traceTimelineForTurn(turn.turnId);
-  const modelEntry = latestModelTraceEntry(turnTraceTimeline);
-  const modelEntries = modelTraceEntries(turnTraceTimeline);
-  const assistantOrder = messageIndexInTurn(turn.assistant);
-  const modelOrder = modelEntry?.sequence ?? assistantOrder;
-  const toolTraceSequenceByMessageId = traceSequencesForToolMessages(turn.tools, turnTraceTimeline);
-  const events: AgentTurnEvent[] = [];
-
-  if (turn.assistant && modelEntries.length > 0) {
-    let entryIndex = 0;
-    for (const entry of modelEntries) {
-      const streaming = isStreamingModelEntry(turn, entry, modelEntries);
-      const reasoningContent = showReasoningContent.value
-        ? modelEntryReasoningContent(turn, entry, modelEntries)
-        : "";
-      if (reasoningContent.trim()) {
-        events.push({
-          kind: "reasoning",
-          key: modelEventKey("reasoning", turn.assistant, entry, entryIndex),
-          order: entry.sequence - 0.2,
-          assistant: turn.assistant,
-          reasoningContent,
-          streaming
-        });
-      }
-
-      const content = modelEntryContent(turn, entry, modelEntries);
-      // wave-64 §2 F2：失败轮已产出的正文照常渲染（不再按错误态抑制正文）。
-      if (content.trim()) {
-        events.push({
-          kind: "content",
-          key: modelEventKey("content", turn.assistant, entry, entryIndex),
-          order: entry.sequence,
-          assistant: turn.assistant,
-          content,
-          streaming
-        });
-      }
-      entryIndex++;
-    }
-  } else if (turn.assistant && shouldShowReasoningBlock(turn.assistant)) {
-    const fallbackReasoning = cleanHopText(assistantDisplayedReasoning(turn.assistant));
-    if (fallbackReasoning.trim()) {
-      // 无 model trace 时展示权重以 assistant 数组下标为锚点：
-      // 工具无条件锚定在 assistantOrder - 0.1（见下方 toolOrder 回退分支），
-      // 故 reasoning 取 assistantOrder - 0.2，保证 Reasoning < Tools < 正文。
-      events.push({
-        kind: "reasoning",
-        key: `reasoning-${turn.assistant.id}`,
-        order: Number.isFinite(modelOrder) ? modelOrder - 0.2 : assistantOrder - 0.2,
-        assistant: turn.assistant,
-        reasoningContent: fallbackReasoning,
-        streaming: isAssistantReasoningStreaming(turn.assistant)
-      });
-    }
-  }
-
-  for (let toolIdx = 0; toolIdx < turn.tools.length; toolIdx++) {
-    const tool = turn.tools[toolIdx]!;
-    const traceSequence = toolTraceSequenceByMessageId.get(tool.id) ?? null;
-    let toolOrder: number;
-
-    if (traceSequence != null) {
-      // 有 call_tool trace 链接：保持多 hop 交错顺序（不变量：Reasoning < Tools < 正文）。
-      toolOrder = traceSequence + toolIdx * 0.001;
-    } else if (modelEntries.length > 0) {
-      // 无 trace 链接但存在 model hop：锚定到最后一个 model 条目的正文之前，
-      // 使工具不依赖数组下标即可稳定落在正文之上。
-      const lastModelSequence = modelEntries[modelEntries.length - 1]!.sequence;
-      toolOrder = lastModelSequence - 0.1 + toolIdx * 0.001;
-    } else {
-      // 无 trace 链接且无 model hop：无条件锚定到正文之前，
-      // 规范化顺序 Reasoning < Tools < 正文 不依赖 reasoning 面板是否渲染。
-      toolOrder = assistantOrder - 0.1 + toolIdx * 0.001;
-    }
-
-    events.push({
-      kind: "tools",
-      key: `tools-${tool.id}`,
-      order: toolOrder,
-      tools: mergeToolCalls([tool])
-    });
-  }
-
-  // Wave-59 F1：`waiting` 事件已删除 —— 「思考中」的唯一指示由底部状态条承载
-  // （workspace-runtime-status-slot），不再向事件流注入三点动画条目。
-
-  if (
-    modelEntries.length === 0 &&
-    turn.assistant &&
-    assistantHasVisibleContent(turn.assistant)
-  ) {
-    const rawContent = shouldUseOptimizedAssistantStreaming(turn.assistant)
-      ? assistantDisplayContent(turn.assistant)
-      : turn.assistant.content;
-    const streamingContent = isAssistantStreaming(turn.assistant);
-    // wave-pds-3：只有在**会走 markdown 渲染路径**时才保留尾随换行（块闭合位信息透给
-    // MarkdownRenderer 的尾巴切分）。纯文本快路径（`whitespace-pre-wrap` 直接渲染）保持原样，
-    // 否则尾随空行会在流式期渲染成底部空行、完成帧又被剥掉 ⇒ 收尾回撤。
-    const keepsTrailingNewlines = streamingContent && !isSimpleTextContent(rawContent);
-    const cleanedContent = keepsTrailingNewlines
-      ? cleanStreamingHopText(rawContent)
-      : cleanHopText(rawContent);
-    if (cleanedContent.trim()) {
-      events.push({
-        kind: "content",
-        key: `content-${turn.assistant.id}`,
-        order: modelOrder,
-        assistant: turn.assistant,
-        content: cleanedContent,
-        streaming: streamingContent
-      });
-    }
-  }
-
-  // wave-64 §2 F2：不再向事件流注入 `error` 条目 —— 消息区的「错误详情」折叠面板已移除，
-  // 错误明细改由唯一的状态消息（`agentRuntimeStatus.mode === "error"`）与右侧 Trace 承载。
-
-  const orderedEvents = events.sort((left, right) => {
-    if (left.order !== right.order) {
-      return left.order - right.order;
-    }
-    return left.key.localeCompare(right.key);
-  });
-
-  return orderedEvents;
-}
-
-// 主对话渲染与 trace 渲染解耦：agentTurnEvents 的推导结果按 turn 缓存，
-// 避免 traceTimeline/turnTraceHistory 每次变化都对所有 turn 全量重推导
-// （traceTimelineForTurn + modelTraceEntries + 多 hop 内容拼接）。
-// 只缓存非活跃 turn：流式中的 turn 内容持续变化且多 hop content 结构复杂，
-// 增量更新易破坏 hop 语义，直接全量重算。
-const turnEventCache = new Map<
-  string,
-  { timelineRef: TraceTimelineEntry[] | null; signature: string; events: AgentTurnEvent[] }
->();
-
-function buildTurnEventSignature(
-  turn: TurnBucket,
-  showReasoning: boolean,
-  activeTurnId: string | null,
-  streamingRenderOptimized: boolean
-) {
-  const assistant = turn.assistant;
-  const assistantPart = assistant
-    ? `${assistant.id}:${assistant.status ?? ""}:${assistant.content.length}:${assistant.reasoningContent?.length ?? ""}:${assistant.modelName ?? ""}`
-    : "-";
-  const toolsPart = turn.tools
-    .map((tool) =>
-      `${tool.id}:${tool.status ?? ""}:${tool.durationSeconds ?? ""}:${tool.content?.length ?? 0}:${tool.detail?.length ?? 0}:${tool.toolName ?? ""}`
-    )
-    .join(",");
-  return [
-    turn.turnId,
-    turn.user?.id ?? "-",
-    assistantPart,
-    toolsPart,
-    `sr:${showReasoning}`,
-    `at:${activeTurnId ?? ""}`,
-    `last:${isLastTurn.value(turn.turnId)}`,
-    `opt:${streamingRenderOptimized}`
-  ].join("|");
-}
-
-const turnEventsByTurnId = computed(() => {
-  const eventsByTurnId = new Map<string, AgentTurnEvent[]>();
-  const activeTurnId = runtimeStore.activeTurnId?.trim() || null;
-  const showReasoning = showReasoningContent.value;
-  const streamingRenderOptimized = !streamingRenderOptimizationDisabled.value;
-
-  for (const turn of turns.value) {
-    const isActiveStreaming =
-      activeTurnId === turn.turnId || turn.assistant?.status === "pending";
-    if (!isActiveStreaming) {
-      const signature = buildTurnEventSignature(turn, showReasoning, activeTurnId, streamingRenderOptimized);
-      const timeline = traceTimelineForTurn(turn.turnId);
-      const cached = turnEventCache.get(turn.turnId);
-      if (cached && cached.signature === signature && cached.timelineRef === timeline) {
-        eventsByTurnId.set(turn.turnId, cached.events);
-        continue;
-      }
-      const events = agentTurnEvents(turn);
-      turnEventCache.set(turn.turnId, { timelineRef: timeline, signature, events });
-      eventsByTurnId.set(turn.turnId, events);
-      continue;
-    }
-    eventsByTurnId.set(turn.turnId, agentTurnEvents(turn));
-  }
-  return eventsByTurnId;
+const {
+  turnEventCache,
+  turnEventsByTurnId,
+  mergeToolCalls,
+  agentTurnEvents,
+  streamingReasoningFade,
+  streamingReasoningStable
+} = useWorkspaceTurnEvents({
+  messages,
+  turns,
+  traceTimeline,
+  activeTurnId,
+  showReasoningContent,
+  streamingRenderOptimizationDisabled,
+  isLastTurn,
+  lastTrustedTraceTimelineByTurnId,
+  latestTraceForTurn: (id) => latestTraceForTurn(id),
+  isAssistantStreaming: (m) => isAssistantStreaming(m),
+  isAssistantReasoningStreaming: (m) => isAssistantReasoningStreaming(m),
+  shouldUseOptimizedAssistantStreaming: (m) => shouldUseOptimizedAssistantStreaming(m),
+  shouldShowReasoningBlock: (m) => shouldShowReasoningBlock(m),
+  assistantHasVisibleContent: (m) => assistantHasVisibleContent(m),
+  assistantReasoning: (m) => assistantReasoning(m),
+  assistantDisplayedReasoning: (m) => assistantDisplayedReasoning(m),
+  assistantDisplayedReasoningFade: (m) => assistantDisplayedReasoningFade(m),
+  assistantDisplayContent: (m) => assistantDisplayContent(m)
 });
 
 function assistantReasoning(message: ChatMessage | null) {
@@ -1534,347 +999,6 @@ async function handleUndoLastTurn() {
   await executeRollback(latestTurn.turnId, "transcript_only");
 }
 
-/** 斜杠命令在运行中被拒绝时的统一文案（Enter 与发送按钮共用）。 */
-const SLASH_COMMAND_BUSY_NOTICE = "当前正在运行，请等待本轮结束后再执行斜杠命令";
-
-/**
- * C-8：桌面端斜杠命令通道 —— **唯一入口**，Enter 与发送按钮共用。
- *
- * 命中已知命令（`/plan`、`/tasks`、`/compact`、`/goal`）时不进入 `submitTurn`：
- * 先清空文本草稿（不动待发送附件），再按命令执行动作，反馈统一走
- * `runtimeStore.setSessionNotice()`（C-9，info 模式），不复用 sessionError。
- *
- * 运行中（isSubmitting）一律拒绝执行并给出统一提示：`/compact` 会在本轮进行中
- * 改写会话历史，`/plan`、`/tasks` 的面板切换也与本轮状态无关，故三条命令同权拦截。
- * 守卫只在此处存在一份，禁止在调用方重复判定。
- */
-async function executeSlashCommand(command: DesktopSlashCommand) {
-  // `/goal` 是唯一带语义参数的命令：必须在清空草稿**之前**留住原文（其余命令不用参数）。
-  const commandInput = runtimeStore.draftMessage;
-
-  if (isSubmitting.value && command !== "goal") {
-    runtimeStore.setSessionNotice(SLASH_COMMAND_BUSY_NOTICE);
-    return;
-  }
-
-  const wasSubmitting = isSubmitting.value;
-  runtimeStore.draftMessage = "";
-  runtimeStore.setSessionNotice(null);
-
-  // `/plan` 与 `/plan off`：真正的 Plan 模式开关（写/执行硬拦截），不是「打开面板」。
-  // 面板只是视图：进入时顺带铺开，退出时保持原样（用户可继续回看最近一次方案）。
-  if (command === "plan") {
-    const args = (planCommandArgs(commandInput) ?? "").trim().toLowerCase();
-    const turnOff = args === "off";
-    await planStore.setMode(runtimeStore.sessionId, !turnOff);
-    if (planStore.error) {
-      runtimeStore.setSessionNotice(planStore.error);
-      return;
-    }
-    // 进入时把方案正文摆到眼前（幂等展开）；退出不收起，便于回看最近一次方案。
-    workspacePanelsStore.openPanel("plan");
-    runtimeStore.setSessionNotice(
-      turnOff
-        ? "已退出 Plan 模式：写/执行工具已解锁"
-        : "已进入 Plan 模式：写/执行锁定，出方案后批准执行"
-    );
-    return;
-  }
-
-  if (command === "tasks") {
-    if (teamStore.tasks.length === 0) {
-      runtimeStore.setSessionNotice("当前暂无 Team 任务");
-      return;
-    }
-    workspacePanelsStore.togglePanel("tasks");
-    return;
-  }
-
-  // /goal：目标命令（语法/状态机真值源在 Rust `agent::goal_command`，前端接线渲染与自动起轮）。
-  if (command === "goal") {
-    try {
-      const args = goalCommandArgs(commandInput);
-      const outcome = await safeInvoke<GoalCommandOutcome>("goal_command", {
-        sessionId: runtimeStore.sessionId,
-        args
-      });
-      const baseNotice = describeGoalOutcome(outcome);
-      runtimeStore.setSessionNotice(baseNotice);
-      // 目标条以后端快照为准（`clear` 后必须归零，续轮随之停止）。
-      await goalStore.fetchGoal(runtimeStore.sessionId);
-      // 若是查看目标（无参数）或创建/编辑目标，自动展开目标面板
-      if (!args || outcome.goal) {
-        workspacePanelsStore.activePanel = "goal";
-      }
-      if (shouldCancelGoalInFlight(outcome) && runtimeStore.isSubmitting) {
-        await runtimeStore.stopTurn();
-      } else if (shouldAutoStartGoalRound(outcome)) {
-        if (wasSubmitting || runtimeStore.isSubmitting) {
-          runtimeStore.setSessionNotice(`${baseNotice} · 将在当前轮次结束后继续推进`);
-        } else if (askStore.hasPending) {
-          runtimeStore.setSessionNotice(`${baseNotice} · 请先回答当前提问后继续`);
-        } else {
-          timelineAutoScroll.setAutoFollowEnabled();
-          const started = await startGoalRound(
-            runtimeStore,
-            outcome.nextRoundPrompt!,
-            outcome.nextRoundDisplay ?? null
-          );
-          if (started) {
-            runtimeStore.setSessionNotice(`${baseNotice} · 自动续轮已启动`);
-          }
-        }
-      }
-    } catch (error) {
-      const reason = extractErrorMessage(String(error)) ?? String(error);
-      runtimeStore.setSessionNotice(`目标命令执行失败：${reason}`);
-    }
-    return;
-  }
-
-  // /compact：强制压缩当前会话上下文（真实压缩由后端 agent/compression.rs 执行）
-  try {
-    const outcome = await safeInvoke<ManualCompactionOutcome>("compact_session", {
-      sessionId: runtimeStore.sessionId,
-      force: true
-    });
-    runtimeStore.setSessionNotice(describeCompactionOutcome(outcome));
-  } catch (error) {
-    const reason = extractErrorMessage(String(error)) ?? String(error);
-    runtimeStore.setSessionNotice(`压缩失败：${reason}`);
-  }
-}
-
-/** 读取当前草稿命中的斜杠命令；未命中返回 null（保持既有普通消息提交行为）。 */
-function resolveSlashCommand(): DesktopSlashCommand | null {
-  return parseSlashCommand(runtimeStore.draftMessage);
-}
-
-function handleComposerKeydown(event: KeyboardEvent) {
-  const isUndoShortcut =
-    event.key.toLowerCase() === "z" &&
-    (event.ctrlKey || event.metaKey) &&
-    !event.shiftKey &&
-    !event.altKey;
-  if (isUndoShortcut) {
-    // PA-135：撤销快捷键不受 IME 组合态影响（组合态守卫只服务 Enter 提交）
-    event.preventDefault();
-    handleUndoLastTurn();
-    return;
-  }
-
-  // 壳层历史回填：仅当输入框为空 + 裸 ArrowUp 时，回填最近一条用户消息。
-  // 输入框非空 / 带修饰键时一律放行，保持原生（桌面=光标移动、多行编辑不受影响）。
-  if (
-    event.key === "ArrowUp" &&
-    !event.shiftKey &&
-    !event.altKey &&
-    !event.ctrlKey &&
-    !event.metaKey
-  ) {
-    if (
-      runtimeStore.draftMessage.length === 0 &&
-      !event.isComposing &&
-      event.keyCode !== 229
-    ) {
-      const recalled = runtimeStore.recallLastUserMessage();
-      if (recalled !== null) {
-        event.preventDefault();
-        runtimeStore.setDraftMessage(recalled);
-        // 受控 textarea 更新后把光标移到末尾，便于继续编辑或直接发送。
-        const target = event.target as HTMLTextAreaElement | null;
-        void nextTick(() => {
-          if (target && typeof target.setSelectionRange === "function") {
-            const end = target.value.length;
-            target.setSelectionRange(end, end);
-          }
-        });
-      }
-    }
-    return;
-  }
-
-  if (event.key === "Enter" && !event.shiftKey) {
-    // IME 组合中（中文候选确认等）不提交，避免误发送；
-    // 旧式 IME 只给 keyCode=229，与 isComposing 同权拦截。
-    if (event.isComposing || event.keyCode === 229) {
-      return;
-    }
-    event.preventDefault();
-    // C-8：斜杠命令与发送按钮共用同一入口（运行中拒绝执行的守卫在 executeSlashCommand 内）。
-    const slashCommand = resolveSlashCommand();
-    if (slashCommand) {
-      void executeSlashCommand(slashCommand);
-      return;
-    }
-    if (!isSubmitting.value) {
-      timelineAutoScroll.setAutoFollowEnabled();
-      runtimeStore.submitTurn();
-    }
-  }
-}
-
-function handleWindowKeydown(event: KeyboardEvent) {
-  const target = event.target as HTMLElement | null;
-  const isEditableTarget =
-    target instanceof HTMLTextAreaElement ||
-    target instanceof HTMLInputElement ||
-    target?.isContentEditable === true;
-
-  if (isEditableTarget && target !== document.activeElement) {
-    return;
-  }
-
-  // wave-60 §C8：流式中双击 Esc ⇒ 停止本轮（窗口 `stop_sequence_ms`=500，同身份）。
-  // 非流式态**不参与**双击判定、不 preventDefault —— 既有 Esc 语义（各弹窗/输入框）保持不变。
-  if (event.key === "Escape") {
-    handleStopSequenceEscape(event);
-    return;
-  }
-
-  const isUndoShortcut =
-    event.key.toLowerCase() === "z" &&
-    (event.ctrlKey || event.metaKey) &&
-    !event.shiftKey &&
-    !event.altKey;
-  if (isUndoShortcut && !isEditableTarget) {
-    event.preventDefault();
-    handleUndoLastTurn();
-    return;
-  }
-
-  // 全局 Alt+S：切换排队 (Queue) 与插队 (Steer) 发送模式
-  if (event.altKey && event.key.toLowerCase() === "s") {
-    event.preventDefault();
-    runtimeStore.toggleQueueDeliveryMode();
-    return;
-  }
-
-  // 会话时间线快速导航（组合键同时可作为「用户滚动意图」，由滚动事件接管自动跟随）：
-  //   Ctrl/Cmd+T：滚动到会话顶部；Ctrl/Cmd+B：滚动到会话底部（最新）；
-  //   Alt+↑：跳到上一轮；Alt+↓：跳到下一轮。
-  // IME 组合态（isComposing / keyCode 229）不参与，避免吞掉候选词输入。
-  if (!event.isComposing && event.keyCode !== 229) {
-    const hasPrimaryModifier = event.ctrlKey || event.metaKey;
-
-    if (hasPrimaryModifier && !event.altKey && !event.shiftKey) {
-      const key = event.key.toLowerCase();
-      // 可编辑区口径：Ctrl/Cmd+G / T / B 与上面的 Ctrl+Z 一致 —— 焦点在输入框内时
-      // 不劫持浏览器/输入法原生行为（如 Ctrl+G「查找下一个」）。
-      // 唯一例外是 Ctrl/Cmd+H：帮助面板必须在**任何焦点**下都能呼出（用户需随时查快捷键），
-      // 这是有意差异，勿按其它组合键口径「对齐」掉。
-      if (isEditableTarget && key !== "h") {
-        return;
-      }
-      if (key === "h") {
-        event.preventDefault();
-        showShortcutsModal.value = !showShortcutsModal.value;
-        return;
-      }
-      if (key === "g") {
-        event.preventDefault();
-        workspacePanelsStore.toggleGoal();
-        if (workspacePanelsStore.activePanel === "goal" && !goalStore.hasGoal) {
-          runtimeStore.setSessionNotice("当前会话暂无目标，可通过 /goal <目标> 创建");
-        }
-        return;
-      }
-      if (key === "t") {
-        event.preventDefault();
-        handleTimelineScrollToTop();
-        return;
-      }
-      if (key === "b") {
-        event.preventDefault();
-        handleTimelineScrollToBottom();
-        return;
-      }
-    }
-
-    if (event.altKey && !hasPrimaryModifier && !event.shiftKey) {
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        handleNavigateTurn(-1);
-        return;
-      }
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        handleNavigateTurn(1);
-        return;
-      }
-    }
-  }
-}
-
-/**
- * wave-60 §C8：「流式」判据（双击 Esc 的准入条件）。
- *
- * 只认**正在流式输出**（思考 / 回复 / 重试）的轮次；工具执行态与非流式态不参与双击停止。
- * 与 Rust 侧 `stop_sequence.rs` 判据表对齐：窗口内同身份第 2 次才发**恰好一次**停止请求。
- */
-const STOP_SEQUENCE_ELIGIBLE_MODES = new Set(["thinking", "responding", "retrying"]);
-
-function canStopByDoubleEscape(): boolean {
-  if (!isSubmitting.value) {
-    return false;
-  }
-  // 已进入 stopping ⇒ 不再重复发请求（幂等由 store 的 phase 单一真源承担）。
-  if (phase.value === "stopping") {
-    return false;
-  }
-  return STOP_SEQUENCE_ELIGIBLE_MODES.has(agentRuntimeStatus.value?.mode ?? "");
-}
-
-/** wave-60 §C8：Esc 双击 → 触发一次 `stopTurn()`；第 1 次仅「上膛」。 */
-function handleStopSequenceEscape(event: KeyboardEvent) {
-  if (!canStopByDoubleEscape()) {
-    // 非流式 Esc 现有行为不变：不参与双击判定，也不拦截事件。
-    stopSequenceState.reset();
-    return;
-  }
-  event.preventDefault();
-  const triggered = stopSequenceState.press(
-    {
-      sessionId: sessionId.value ?? null,
-      turnId: activeTurnId.value ?? null,
-      // generation 用本轮开始时间戳承载身份代次：同一 turnId 被重新拉起时也判为身份变化。
-      generation: runtimeStore.activeTurnStartedAtMs ?? 0
-    },
-    Date.now()
-  );
-  if (!triggered) {
-    return;
-  }
-  // 命中即发**一次**停止请求；`stopping` 态由 store 在同一微任务内落地（单一真源）。
-  void runtimeStore.stopTurn();
-}
-
-async function handlePrimaryAction() {
-  // C-8：发送按钮同样走斜杠命令唯一入口（运行中拒绝执行的守卫在 executeSlashCommand 内）。
-  const slashCommand = resolveSlashCommand();
-  if (slashCommand) {
-    await executeSlashCommand(slashCommand);
-    return;
-  }
-
-  if (isSubmitting.value) {
-    // 正在运行/忙碌时，如果用户在输入框有内容，点击发送/回车视为排队/插队发送
-    if (draftMessage.value.trim().length > 0) {
-      runtimeStore.enqueueMessage(draftMessage.value);
-      draftMessage.value = "";
-      return;
-    }
-
-    // wave-60 §C7：停止请求被受理后 由 store 在同一微任务内置 `phase="stopping"`
-    // （单一真源），此处不再维护第二份「已请求停止」的组件内状态（补遗 v2 A7 死变量已删除）。
-    await runtimeStore.stopTurn();
-    return;
-  }
-
-  timelineAutoScroll.setAutoFollowEnabled();
-  await runtimeStore.submitTurn();
-}
-
 function setComposerShellRef(element: unknown) {
   composerShellRef.value =
     typeof HTMLElement !== "undefined" && element instanceof HTMLElement ? element : null;
@@ -1910,6 +1034,28 @@ const {
   handleSubmittingChange,
   handleMessageCountChange
 } = timelineAutoScroll;
+
+const {
+  handleComposerKeydown,
+  handleWindowKeydown,
+  handlePrimaryAction,
+  resetStopSequence
+} = useWorkspaceCommandsAndShortcuts({
+  invokeCommand: safeInvoke,
+  runtimeStore,
+  isSubmitting,
+  draftMessage,
+  activeTurnId,
+  agentRuntimeStatus,
+  phase,
+  sessionId,
+  showShortcutsModal,
+  handleUndoLastTurn,
+  setAutoFollowEnabled: timelineAutoScroll.setAutoFollowEnabled,
+  handleTimelineScrollToTop,
+  handleTimelineScrollToBottom,
+  handleNavigateTurn
+});
 
 function handleMarkdownRenderComplete(payload: { contentLength: number; streaming: boolean }) {
   const scrollMetrics = payload.streaming ? collectTimelineScrollMetrics() : null;
@@ -2084,7 +1230,7 @@ watch(isSubmitting, (submitting, wasSubmitting) => {
   scheduleStreamingPresentationTimer();
   if (!submitting) {
     // wave-60 §C8：本轮结束（终态/unlock）⇒ 双击 Esc 的上膛失效。
-    stopSequenceState.reset();
+    resetStopSequence();
   }
   handleSubmittingChange(submitting, wasSubmitting);
 });
@@ -2093,7 +1239,7 @@ watch(isSubmitting, (submitting, wasSubmitting) => {
 watch(
   () => [sessionId.value, activeTurnId.value, runtimeStore.activeTurnStartedAtMs ?? 0, isSubmitting.value] as const,
   () => {
-    stopSequenceState.reset();
+    resetStopSequence();
   }
 );
 
