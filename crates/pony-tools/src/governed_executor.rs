@@ -281,8 +281,13 @@ impl GovernedPolicyEvaluator {
         json_arguments: &Value,
     ) -> Option<PermissionDecision> {
         let auth_store = self.authorize_store.as_ref()?;
-        let allow_external_read = tool_authorization_mode.map(str::trim) == Some("full_access")
-            || auth_store.has_session_external_read(session_id);
+        let external_read = if tool_authorization_mode.map(str::trim) == Some("full_access")
+            || auth_store.has_session_external_read(session_id)
+        {
+            crate::path_permission::ExternalRead::Allow
+        } else {
+            crate::path_permission::ExternalRead::Deny
+        };
         let prim = descriptor.identity.primitive_name.as_str();
         let model = descriptor.identity.model_name.as_str();
         let is_file_read_tool = prim == "workspace_read_file"
@@ -293,7 +298,7 @@ impl GovernedPolicyEvaluator {
             || model == "Read"
             || model == "ReadDocument"
             || model == "ViewImage";
-        if !is_file_read_tool || allow_external_read {
+        if !is_file_read_tool || external_read.is_allowed() {
             return None;
         }
         let raw_path = json_arguments
@@ -314,7 +319,7 @@ impl GovernedPolicyEvaluator {
                 &tmp,
                 auth_store,
                 crate::path_permission::PathPurpose::Read,
-                allow_external_read,
+                external_read,
             )
             .err()?;
         if err.code != crate::path_permission::PermissionErrorCode::RequiresAuthorization {
@@ -1304,7 +1309,6 @@ mod tests {
                     reason: Some("deny rule".to_string()),
                 },
             ],
-            None,
         )
         .with_authorize_store(auth_store);
 

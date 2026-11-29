@@ -23,7 +23,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 pub use pony_protocol::path_auth::{
-    ancestor_chain, normalize_canonical, AuthorizeStore, AuthorizedPathEntry,
+    ancestor_chain, normalize_canonical, AuthorizeStore, AuthorizedPathEntry, ExternalRead,
     PathAuthorizationScope, PathPermission, PathPurpose, PermissionError, PermissionErrorCode,
     PermissionZone, component_eq, components_within, normalize_win_prefix,
 };
@@ -81,10 +81,17 @@ impl PathPermissionChecker {
         authorizations: &AuthorizeStore,
         purpose: PathPurpose,
     ) -> Result<PathPermission, PermissionError> {
-        self.classify_with_options(raw_path, root, tmp_dir, authorizations, purpose, false)
+        self.classify_with_options(
+            raw_path,
+            root,
+            tmp_dir,
+            authorizations,
+            purpose,
+            ExternalRead::Deny,
+        )
     }
 
-    /// 扩展判定入口：`allow_external_read == true` 时（例如 `full_access` 模式或本会话已授权工作区外读取），
+    /// 扩展判定入口：[`ExternalRead::Allow`] 时（例如 `full_access` 模式或本会话已授权工作区外读取），
     /// 仅放行工作区外 `PathPurpose::Read`（2A：外部写仍保持现有写边界拒绝）。
     pub fn classify_with_options(
         &self,
@@ -93,7 +100,7 @@ impl PathPermissionChecker {
         tmp_dir: &Path,
         authorizations: &AuthorizeStore,
         purpose: PathPurpose,
-        allow_external_read: bool,
+        external_read: ExternalRead,
     ) -> Result<PathPermission, PermissionError> {
         let trimmed = raw_path.trim();
         if trimmed.is_empty() {
@@ -166,7 +173,7 @@ impl PathPermissionChecker {
                         });
                     }
                 }
-                if allow_external_read {
+                if external_read.is_allowed() {
                     return Ok(PathPermission {
                         zone: PermissionZone::AuthorizedExternal,
                         canonical,
@@ -1233,12 +1240,12 @@ mod tests {
                 &tmp,
                 &auth,
                 PathPurpose::Read,
-                false,
+                ExternalRead::Deny,
             )
             .expect_err("default external read must require authorization");
         assert_eq!(err.code, PermissionErrorCode::RequiresAuthorization);
 
-        // allow_external_read = true ⇒ 放行外部读
+        // ExternalRead::Allow ⇒ 放行外部读
         let perm = checker
             .classify_with_options(
                 &ext_file.display().to_string(),
@@ -1246,12 +1253,12 @@ mod tests {
                 &tmp,
                 &auth,
                 PathPurpose::Read,
-                true,
+                ExternalRead::Allow,
             )
-            .expect("allow_external_read=true must allow external read");
+            .expect("ExternalRead::Allow must allow external read");
         assert_eq!(perm.zone, PermissionZone::AuthorizedExternal);
 
-        // 2A：allow_external_read = true 时外部写仍必须被拒绝
+        // 2A：ExternalRead::Allow 时外部写仍必须被拒绝
         let write_err = checker
             .classify_with_options(
                 &outside.join("new.txt").display().to_string(),
@@ -1259,9 +1266,9 @@ mod tests {
                 &tmp,
                 &auth,
                 PathPurpose::Write,
-                true,
+                ExternalRead::Allow,
             )
-            .expect_err("external write must stay denied even when allow_external_read=true");
+            .expect_err("external write must stay denied even when ExternalRead::Allow");
         assert_eq!(
             write_err.code,
             PermissionErrorCode::OutsideWorkspaceWriteDenied

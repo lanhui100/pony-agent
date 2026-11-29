@@ -21,7 +21,9 @@ Status: implemented
 
 1. **SQLite 路径：规则单源 + 各 crate 只保留构建形态分支**。
    `pony_protocol::sqlite_paths` 新增无 `cfg` 的 `production_sqlite_path()`（唯一一份目录优先级实现），
-   `default_sqlite_path()` 变为"测试隔离 / 生产"二选一的薄壳。
+   `default_sqlite_path()` 变为"测试隔离 / 生产"二选一的薄壳。目录优先级首跳是 `data_dir_root()`
+   （显式 `PONY_AGENT_DATA_DIR` → `test-support` 构建下的进程级临时沙箱 → `None`），
+   之后依次平台数据目录 / `$HOME` / cwd —— 即 test-support 沙箱递补进这一份单源规则，而不是在各调用点再判一次。
    `pony-storage` 的 `sqlite_paths.rs` 从 59 行副本降为薄包装：`default_sqlite_path()` 按本 crate
    的 `cfg(test)` 选分支、`data_dir_override` 直接 re-export。
    **为什么不能整段 re-export**：`cfg(test)` 只对正在编译的 crate 生效；`pony-storage` 跑单测时依赖

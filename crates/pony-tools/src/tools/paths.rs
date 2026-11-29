@@ -147,7 +147,11 @@ impl ToolRouter {
         let ws_id = workspace_id.or(context.workspace_id.as_deref());
         let root = self.resolved_workspace_root(context, ws_id)?;
         let tmp_dirs = self.controlled_tmp_dirs(&root, ws_id);
-        let allow_external_read = self.allow_external_read(context);
+        let external_read = if self.allow_external_read(context) {
+            crate::path_permission::ExternalRead::Allow
+        } else {
+            crate::path_permission::ExternalRead::Deny
+        };
         // 依次对 root + 各受控 tmp 区域判定：命中任一即放行（组件级比较，无 IO 副作用）。
         // 全部未命中时，最后一次判定的错误码（requires_authorization / outside_workspace_write_denied）透出。
         let mut last_error: Option<(String, String)> = None;
@@ -161,7 +165,7 @@ impl ToolRouter {
                 &tmp,
                 &self.authorize_store,
                 purpose,
-                allow_external_read,
+                external_read,
             ) {
                 Ok(permission) => {
                     if matches!(

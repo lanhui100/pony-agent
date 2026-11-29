@@ -77,7 +77,13 @@ pub fn view_workspace_image(
     options: &ImageReadOptions,
     authorizations: &crate::path_permission::AuthorizeStore,
 ) -> Result<ImageArtifact, String> {
-    view_workspace_image_with_options(path, root, options, authorizations, false)
+    view_workspace_image_with_options(
+        path,
+        root,
+        options,
+        authorizations,
+        crate::path_permission::ExternalRead::Deny,
+    )
 }
 
 fn view_workspace_image_with_options(
@@ -85,7 +91,7 @@ fn view_workspace_image_with_options(
     root: &Path,
     options: &ImageReadOptions,
     authorizations: &crate::path_permission::AuthorizeStore,
-    allow_external_read: bool,
+    external_read: crate::path_permission::ExternalRead,
 ) -> Result<ImageArtifact, String> {
     let raw_path = path.trim();
     if raw_path.is_empty() {
@@ -95,7 +101,7 @@ fn view_workspace_image_with_options(
         return Err("image read byte budget cannot be zero".to_string());
     }
 
-    let canonical = resolve_inside_workspace(raw_path, root, authorizations, allow_external_read)?;
+    let canonical = resolve_inside_workspace(raw_path, root, authorizations, external_read)?;
     let metadata = std::fs::metadata(&canonical)
         .map_err(|error| format!("cannot read image metadata for `{raw_path}`: {error}"))?;
     if !metadata.is_file() {
@@ -144,7 +150,7 @@ fn resolve_inside_workspace(
     raw_path: &str,
     root: &Path,
     authorizations: &crate::path_permission::AuthorizeStore,
-    allow_external_read: bool,
+    external_read: crate::path_permission::ExternalRead,
 ) -> Result<PathBuf, String> {
     use crate::path_permission::{PathPermissionChecker, PathPurpose};
     let input = PathBuf::from(raw_path);
@@ -169,7 +175,7 @@ fn resolve_inside_workspace(
             &tmp,
             authorizations,
             PathPurpose::Read,
-            allow_external_read,
+            external_read,
         ) {
             Ok(permission) => Ok(permission.canonical),
             Err(error) => Err(format!("{}: {}", error.code.as_str(), error.message)),
@@ -425,22 +431,26 @@ impl PrimitiveToolHandler for ViewImageHandler {
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(self.default_options.max_bytes),
         };
-        let allow_external_read = request.tool_authorization_mode.as_deref().map(str::trim)
-            == Some("full_access")
-            || self
-                .authorizations
-                .has_session_external_read(request.session_id.as_deref());
+        let external_read =
+            if request.tool_authorization_mode.as_deref().map(str::trim) == Some("full_access")
+                || self
+                    .authorizations
+                    .has_session_external_read(request.session_id.as_deref())
+            {
+                crate::path_permission::ExternalRead::Allow
+            } else {
+                crate::path_permission::ExternalRead::Deny
+            };
         let workspace_root = request
             .workspace_root
             .as_deref()
-            .map(Path::new)
-            .unwrap_or(&self.root);
+            .map_or(self.root.as_path(), Path::new);
         let artifact = view_workspace_image_with_options(
             path,
             workspace_root,
             &options,
             &self.authorizations,
-            allow_external_read,
+            external_read,
         )?;
         serde_json::to_value(&artifact)
             .map_err(|e| format!("handler_error: view_image artifact serialization failed: {e}"))

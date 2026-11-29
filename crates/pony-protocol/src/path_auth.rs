@@ -58,6 +58,26 @@ pub enum PathPurpose {
     Write,
 }
 
+/// 工作区外读取放行开关：取代裸 `bool` 参数（`classify_with_options(..., true)` 在调用点不可读，
+/// 且裸 bool 会诱使调用方塞进第三种含义）。
+///
+/// 只作用于 [`PathPurpose::Read`]：[`ExternalRead::Allow`] 时工作区外读取放行，
+/// 工作区外**写**仍按既有写边界拒绝（2A）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExternalRead {
+    /// 工作区外读取需显式授权（`requires_authorization` 审批语义入口）。
+    Deny,
+    /// `full_access` 模式或本会话已授权：工作区外读取放行。
+    Allow,
+}
+
+impl ExternalRead {
+    /// 是否放行工作区外读取。
+    pub fn is_allowed(self) -> bool {
+        matches!(self, Self::Allow)
+    }
+}
+
 /// 结构化权限错误码（前端审批 UI 可直接消费的共享信封）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PermissionErrorCode {
@@ -288,7 +308,7 @@ impl AuthorizeStore {
         let guard = self
             .entries
             .read()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut values = guard.values().cloned().collect::<Vec<_>>();
         values.sort_by(|a, b| a.path.cmp(&b.path));
         values
@@ -298,7 +318,7 @@ impl AuthorizeStore {
     fn snapshot_map(&self) -> HashMap<PathBuf, AuthorizedPathEntry> {
         self.entries
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -328,7 +348,7 @@ impl AuthorizeStore {
             let mut guard = self
                 .entries
                 .write()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.insert(entry.path.clone(), entry.clone());
         }
         if let Some(persist) = &self.persist {
@@ -348,7 +368,7 @@ impl AuthorizeStore {
             let mut guard = self
                 .entries
                 .write()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.remove(&canonical).is_some()
         };
         if removed {
@@ -367,7 +387,7 @@ impl AuthorizeStore {
         let guard = self
             .entries
             .read()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for ancestor in ancestor_chain(canonical) {
             if let Some(entry) = guard.get(ancestor) {
                 return Some(entry.clone());
@@ -385,7 +405,7 @@ impl AuthorizeStore {
         let mut guard = self
             .session_external_read_all
             .write()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(trimmed.to_string());
         Ok(())
     }
@@ -398,7 +418,7 @@ impl AuthorizeStore {
         let guard = self
             .session_external_read_all
             .read()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.contains(trimmed)
     }
 
@@ -416,7 +436,7 @@ impl AuthorizeStore {
         let mut guard = self
             .session_allowed_descriptors
             .write()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert((s.to_string(), d.to_string()));
         Ok(())
     }
@@ -437,7 +457,7 @@ impl AuthorizeStore {
         let guard = self
             .session_allowed_descriptors
             .read()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.contains(&(s.to_string(), d.to_string()))
     }
 
@@ -451,14 +471,14 @@ impl AuthorizeStore {
             let mut guard = self
                 .session_external_read_all
                 .write()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.remove(trimmed);
         }
         {
             let mut guard = self
                 .session_allowed_descriptors
                 .write()
-                .unwrap_or_else(|e| e.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.retain(|(s, _)| s != trimmed);
         }
     }
