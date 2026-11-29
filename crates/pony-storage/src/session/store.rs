@@ -5374,7 +5374,7 @@ impl SessionStore {
     /// 追加一条账本记录（幂等；失败返回 Err 供调用方忽略，绝不阻塞 turn）。
     pub fn append_usage_ledger_entry(
         &self,
-        entry: &pony_observability::usage_ledger::LedgerEntry,
+        entry: &crate::usage_ledger::LedgerEntry,
     ) -> Result<(), String> {
         self.backend.append_usage_ledger_entry(entry)
     }
@@ -5382,8 +5382,8 @@ impl SessionStore {
     /// 账本窗口聚合（只读）。
     pub fn usage_ledger_window_summary(
         &self,
-        scope: &pony_observability::usage_ledger::LedgerScope,
-    ) -> Result<pony_observability::usage_ledger::WindowSummary, String> {
+        scope: &crate::usage_ledger::LedgerScope,
+    ) -> Result<crate::usage_ledger::WindowSummary, String> {
         self.backend.usage_ledger_window_summary(scope)
     }
 
@@ -5391,7 +5391,7 @@ impl SessionStore {
     pub fn usage_ledger_day_summaries(
         &self,
         session_id: Option<&str>,
-    ) -> Result<Vec<pony_observability::usage_ledger::DaySummary>, String> {
+    ) -> Result<Vec<crate::usage_ledger::DaySummary>, String> {
         self.backend.usage_ledger_day_summaries(session_id)
     }
 }
