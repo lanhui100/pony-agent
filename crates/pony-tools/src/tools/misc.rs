@@ -115,11 +115,15 @@ impl ToolRouter {
 
     pub(super) fn execute_create_goal(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         if let Some(dispatch_ctx) = context.dispatch_context.as_ref() {
-            if !dispatch_ctx.is_direct_human {
+            // O4：权威只看结构化类别（`TurnKind::DirectHuman`），不再读推导布尔。
+            if !dispatch_ctx.turn_kind.is_direct_human() {
                 return error_result(
                     TOOL_CREATE_GOAL,
                     "goal_action_unauthorized",
-                    "create_goal requires direct human authority".to_string(),
+                    format!(
+                        "create_goal requires direct human authority (turn kind `{}`)",
+                        dispatch_ctx.turn_kind.code()
+                    ),
                     None,
                 );
             }
@@ -199,33 +203,41 @@ impl ToolRouter {
         if let Some(dispatch_ctx) = context.dispatch_context.as_ref() {
             match args.action {
                 UpdateGoalAction::Pause | UpdateGoalAction::Edit => {
-                    if !dispatch_ctx.is_direct_human {
+                    if !dispatch_ctx.turn_kind.is_direct_human() {
                         return error_result(
                             TOOL_UPDATE_GOAL,
                             "goal_action_unauthorized",
-                            format!("Action '{:?}' requires direct human authority", args.action),
+                            format!(
+                                "Action '{:?}' requires direct human authority (turn kind `{}`)",
+                                args.action,
+                                dispatch_ctx.turn_kind.code()
+                            ),
                             None,
                         );
                     }
                 }
                 UpdateGoalAction::Resume => {
-                    if !dispatch_ctx.is_direct_human {
+                    if !dispatch_ctx.turn_kind.is_direct_human() {
                         return error_result(
                             TOOL_UPDATE_GOAL,
                             "goal_action_unauthorized",
-                            "resume action requires direct human authority (cannot resume without human initiation)".to_string(),
+                            format!(
+                                "resume action requires direct human authority (cannot resume without human initiation; turn kind `{}`)",
+                                dispatch_ctx.turn_kind.code()
+                            ),
                             None,
                         );
                     }
                 }
                 UpdateGoalAction::Complete | UpdateGoalAction::Blocked => {
-                    if !dispatch_ctx.is_direct_human && !dispatch_ctx.is_goal_round {
+                    if !dispatch_ctx.turn_kind.is_direct_human() && !dispatch_ctx.turn_kind.is_goal_round() {
                         return error_result(
                             TOOL_UPDATE_GOAL,
                             "goal_action_unauthorized",
                             format!(
-                                "Action '{:?}' requires direct human authority or an active goal round",
-                                args.action
+                                "Action '{:?}' requires direct human authority or an active goal round (turn kind `{}`)",
+                                args.action,
+                                dispatch_ctx.turn_kind.code()
                             ),
                             None,
                         );
@@ -255,7 +267,17 @@ impl ToolRouter {
                     duration_ms: 0,
                 }
             }
-            Err(err) => error_result(TOOL_UPDATE_GOAL, "update_goal_failed", err, None),
+            Err(err) => {
+                // O5（2026-11-27）：`blocked` 的最小轮次门槛是**结构性拒绝**（目标还没跑够轮），
+                // 不是工具执行失败——必须给稳定错误码 `goal_block_threshold`，模型/UI 才能据此
+                // 给出「再推进几轮」的指引，而不是当成普通失败盲目重试同一条 blocked 调用。
+                // 前缀契约真源：`pony_storage::goal::update_goal` 的 Blocked 分支。
+                if err.starts_with("goal_block_threshold") {
+                    error_result(TOOL_UPDATE_GOAL, "goal_block_threshold", err, None)
+                } else {
+                    error_result(TOOL_UPDATE_GOAL, "update_goal_failed", err, None)
+                }
+            }
         }
     }
 

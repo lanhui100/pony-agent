@@ -12,6 +12,7 @@ name = "ponycli"
 path = "src/main.rs"
 
 [dependencies]
+mimalloc = { version = "0.1", default-features = false }
 pony-agent-core = { path = "../pony-agent-core" }
 dirs = "6"
 rusqlite = { version = "0.31", features = ["bundled"] }

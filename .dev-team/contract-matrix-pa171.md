@@ -726,7 +726,7 @@ pub fn user_facing_error_summary_at(error: &str, now_unix_ms: u64) -> String;
 | `detail() -> Option<String>` | 可核对的原因细节（计数/轮次） | `visible_line()` 中段 |
 | `action_hint() -> Option<&'static str>` | 下一步动作 | `visible_line()` 末段 |
 | `enters_history() -> bool` | 是否值得写入会话可见历史（core 语义；TUI 侧自 2026-11-22 起**本轮一条都不进消息区**，见 ADR `2026-11-22-turn-end-status-noise`） | 契约判据 / 后续消费方 |
-| `never_started() -> bool` | 续轮是否**从未启动**（非「跑起来后停下」） | 状态条措辞（`·未续` vs `·停`）、面板 |
+| `never_started() -> bool` | 续轮是否**从未启动**（非「跑起来后停下」） | 状态条措辞（`·未续` vs `·停`）、面板 —— **底栏措辞自 2026-11-27 起废止，改状态图标；见 §Amendment: goal-stop-copy-owner** |
 | `visible_line()` | 三段式拼接（`headline｜detail｜action_hint`，`None` 段省略） | 状态行 + Ctrl+G 面板 |
 
 **逐字文案表（十变体，冻结）**
@@ -769,6 +769,7 @@ pub fn user_facing_error_summary_at(error: &str, now_unix_ms: u64) -> String;
   `system_message_severity` 前置枚举短路。
 - `crates/pony-agent-core/src/bin/tui/goal_panel.rs`：删除 `已停止：` 前缀；`row_style` 按枚举严重级着色。
 - `crates/pony-agent-core/src/bin/tui/status_bar.rs`：`·停` 拆为 `·停` / `·未续`（由 `never_started()` 决定）。
+  —— **已被 §Amendment: goal-stop-copy-owner 取代**：底栏 goal 段改状态图标（`◎`/`◌`/`⏸`/`⛔`）且不显示轮次。
 - `crates/pony-agent-core/src/bin/tui.rs`：`goal_round_stop_reason_tag` **删除**（日志 tag 收敛到 `code()`）；
   `GoalRoundsStopped` 处理经 `TuiState::apply_goal_rounds_stopped` 只写状态行与结构化原因，
   **不再 push 消息区**（2026-11-22 修订，ADR `2026-11-22-turn-end-status-noise`：轮末已由
@@ -781,3 +782,128 @@ serde 持久化格式 / 桌面端 `src/types/` / 工具 JSON schema（`agent/too
 改动面远超「停止原因可见性」这一最小必要闭包；且本轮所有缺陷都能在 TUI 投影层闭合。
 dsh 的 `GoalBlockReason { code, message }` 结构化收益（跨进程路由、模型可读）在本仓尚无消费者，
 提前引入等于为「以后可能用得上」立法。
+
+---
+
+### Amendment: goal-stop-copy-owner（2026-11-27，停止原因不冒认阶段 · 底栏 goal 段图标化）
+
+> 只**追加**登记，不改写 §2–§5 与 b193-2 任何冻结断言文字。**本条 supersedes b193-2 的「逐字文案表」
+> 与「`·停` / `·未续`」两处展示层描述**：变体集合、`code()` / `severity()` / `enters_history()` /
+> `never_started()` 四项语义**全部不变**，只换 `headline()` / 一处 `detail()` 的字面量。
+
+**问题**：`headline()` 对 9 个变体返回 `目标已暂停：…`，但目标此时通常仍是 `GoalPhase::Active`
+（续轮循环停了，目标没有被暂停）。Ctrl+T 抽屉的 Goal 页签同屏渲染「阶段 进行中」+「目标已暂停：…」，
+同一状态被两个结论同时声明。
+
+**现行逐字（10 变体，仅换前缀）**：把 b193-2 表中每行首段 `目标已暂停：续轮已停止` 读作
+`自动续轮已停止`，`目标已暂停：本轮未成功` 读作 `自动续轮未启动`；`FirstRoundNotSucceeded` 的
+`detail` 由 `首轮失败，自动续轮未启动` 收窄为 `首轮失败`（与 headline 去重），其余 `detail` /
+`action_hint` 逐字不动。**唯一例外 `TurnSuspended`**（见下方「合并 PR #106 后的补充」）。
+例如：
+
+| 变体 | 现行 `visible_line()` |
+|---|---|
+| `Cancelled` | `自动续轮已停止｜用户取消｜发消息可继续` |
+| `TurnSuspended` | `续轮暂停：等你作答｜本轮在等你作答/审批｜作答后自动继续` |
+| `NoActiveGoal` | `自动续轮已停止｜当前会话没有可续的目标｜/goal 创建目标` |
+| `FirstRoundNotSucceeded` | `自动续轮未启动｜首轮失败｜发「继续」重试` |
+
+**合并 PR #106 后的补充（2026-11-27，O1-B 可见面契约与本条交汇处）**
+
+PR #106 把 `TurnSuspended` 定为 **Pause** 的唯一可见原因（作答后宿主自动重入续轮），
+其 `action_hint` 为 `作答后自动继续`、`detail` 为 `本轮在等你作答/审批`。若 headline 仍取
+`自动续轮已停止`，用户读到的是「续轮停了」，于是不去作答 —— 而作答正是唯一的解锁动作。
+故 headline 取 `续轮暂停：等你作答`，同时满足两条冻结约束：
+
+- **不冒认阶段**：主语是「续轮」，且用「续轮暂停」而非 `GoalPhase::Paused` 的既有译词「已暂停」
+  （`goal_panel::stopped_reason_never_contradicts_active_phase` 断言阶段 Active 时全量行不含「已暂停」）。
+- **不违反 `never_started()` 区分**：`TurnSuspended` 本就是 `never_started() == false`（它确实跑起来过），
+  只有 `FirstRoundNotSucceeded` / `NoActiveGoal` / `LoopAlreadyOwned` 三个「从未启动」变体
+  才不得说「停」，本条未触碰它们。
+
+**展示层（底栏左槽）**：
+
+- goal 段由 `◎ 目标 {round}/{max}{·停|·未续|·暂停|·阻塞}` 改为 `{状态图标} 目标`：
+  `◎` 续轮在跑 / `◌` 续轮未在跑 / `⏸` 阶段暂停 / `⛔` 阻塞。轮次只保留在抽屉 Goal 页签。
+  **B193 的 `never_started()` 语义区分不再由底栏派生文字**，其唯一消费者是 `headline()` 与
+  `never_started_covers_the_three_non_stopped_reasons` 契约测试。
+- 智能体段由 `⚡ 智能体 {running}·✘{attention}` 改为 `⚡ 智能体 {running}(⚠{attention})`，
+  与任务段 `☑ 任务 N(⛔M)` 同语法。
+
+**仍成立的硬约束**（`b193_2_goal_stop_visibility_contract.rs` 9 条判据一字未改且全绿）：
+`FirstRoundNotSucceeded` 含「未启动」且不含「已停止」、十变体以 `headline()` 开头、不含「进行中」、
+不含 `收口`/`落盘`、严重级由枚举给。
+
+**机器凭证**
+
+- `cargo test -p pony-storage --lib goal::` → 18 passed（`goal::b130_event_tests` 全绿）
+- `cargo test -p pony-agent-core --test tools_stop_suite b193_2` → 9 passed
+- `cargo test -p pony-tui --lib` → 298 passed；`cargo test -p pony-tui --test tui_suite` → 487 passed
+- `cargo clippy -p pony-tui -p pony-storage --all-targets` → 通过（存量 warning 未新增）
+
+**决策记录**：`.agents/notes/implemented/bug-fix/2026-11-27-goal-stop-copy-owner-and-status-bar-icon.md`
+
+---
+
+### Amendment: suspended-copy-dedup-and-reset（2026-11-28，挂起文案去重 + 停止留痕复位点收敛）
+
+> 只**追加**登记，不改写 §2–§5、b193-2 与上一条 Amendment 的任何冻结断言文字。
+> 本条 supersedes 上一条 Amendment 中 `TurnSuspended` 的**逐字文案一行**与「`detail` 为
+> `本轮在等你作答/审批`」这一处描述；变体集合、`code()` / `severity()` / `enters_history()` /
+> `never_started()` / `action_hint()` 全部不变。
+
+**问题（用户现场，Ctrl+T → Goal 页签）**：同屏读到
+
+```
+◎ 进行中 · 2/5 轮
+续轮暂停：等你作答｜本轮在等你作答/审批｜作答后自动继续
+```
+
+两处缺陷：
+
+1. **同一行自我复述**：`headline` 的「等你作答」与 `detail` 的「本轮在等你作答/审批」说的是
+   同一件事，三段式把「等什么」说了两遍；且「续轮」是只有实现者才懂的内部机制词
+   （用户侧并无「续轮」这个概念），这句文案因此读不出设计意图。
+2. **作答后留痕不失效**：`TuiState.goal_rounds_stopped` 原先只在「用户提交消息」
+   （`tui.rs` composer 派发点）与「`/goal` 自动起轮」两处置空，而 `UiEvent::AskResumeTurn` /
+   `UiEvent::ApprovalResumeTurn` 两条续轮入口都不经那两处 ⇒ 用户已作答、目标已重新开跑，
+   面板仍宣称「等你作答」，底栏图标也停在 `◌`（续轮未在跑）。
+
+**现行逐字（仅 `TurnSuspended` 一行变更）**：
+
+| 变体 | 现行 `visible_line()` |
+|---|---|
+| `TurnSuspended` | `暂停中，等你作答｜作答后自动继续` |
+
+- `headline()` 改为 `暂停中，等你作答`：①「等什么」只说一次（`detail()` 归 `None`）；
+  ② 去掉实现词「续轮」；③ **不枚举入口**——本变体同时服务 Ask 与审批，但用户此刻只面对
+  屏幕上那一个待回应面板，把两种入口都写进一行会让人去找「另一个审批在哪」；两者的公共动作
+  就是「作答」（同日二次简化：19 字 → 13 字）；④ 仍**不**用 `GoalPhase::Paused` 的既有译词
+  「已暂停」（`goal_panel::stopped_reason_never_contradicts_active_phase` 仍全绿）。
+- `action_hint()` 保持 `作答后自动继续`（承诺不解锁就不作答，O1-B 的可见面不变）。
+
+**复位点收敛（`TuiState`）**：`goal_rounds_stopped = None` 的唯一写点移入
+`begin_turn_usage()` —— 它是「任一轮次起点」的公共锚（用户提交 / Ask 作答 / 审批恢复 /
+goal 自动续轮都经此，`turn:started` 事件也落在这里）。原 composer 派发点与
+`spawn_goal_auto_rounds` 里的两行重复赋值删除。
+
+**仍成立的硬约束**（一字未改且全绿）：`b193_2_goal_stop_visibility_contract.rs` 9 条判据；
+`goal_first_round_pause_contract.rs` 的「含『等你作答』『作答后自动继续』『暂停』、不含
+『首轮失败』『未成功』」；`pa172_legacy_closure_contract.rs` 的 B4/B5 逐字冻结。
+
+**机器凭证**
+
+- `bash scripts/cargo-lane.sh test -p pony-storage --lib` → 353 passed
+- `bash scripts/cargo-lane.sh test -p pony-tui --lib` → **304** passed（含抽屉层新增钉子）
+- `bash scripts/cargo-lane.sh test -p pony-agent-core --test tools_stop_suite -- b193_2` → 9 passed
+- `bash scripts/cargo-lane.sh test -p pony-agent-core --test runtime_suite -- goal_round_gate_contract goal_rounds_stopped_event` → 22 passed
+- `bash scripts/cargo-lane.sh test -p pony-tui --test tui_suite -- goal_first_round_pause_contract pa172_legacy_closure tui_task_visibility` → 33 passed
+- `bash scripts/cargo-lane.sh check -p pony-tui -p pony-storage --all-targets` → 0 error
+- `npm run size:check` → 0 new violation；`npm run rust:lint` → 无新增债；`npm run adr:check` → 全通过
+- 前端（同一文案经 `visibleLine` 透传给 GoalBar）：`npx vitest run tests/GoalBar-events.spec.ts` → 6 passed
+- 新增钉子：`goal::b130_event_tests::suspended_line_states_each_fact_once`（逐字冻结 + 「等你作答」
+  只出现一次 + 不含「续轮」）、`tui::turn_end_status_noise_tests::new_turn_start_clears_stale_goal_stop_reason`、
+  `stop_reason_survives_until_next_turn`、`tui::task_center_panel_tests::goal_tab_suspended_row_is_self_explanatory_once`
+  （锁 Ctrl+T → Goal 页签的**实际渲染行**，含「作答后该行消失」的前后对照）
+
+**决策记录**：`.agents/notes/implemented/bug-fix/2026-11-28-goal-stop-copy-dedup-and-turn-scope-reset.md`

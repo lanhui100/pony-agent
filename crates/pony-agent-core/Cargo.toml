@@ -15,7 +15,6 @@ pony-provider = { path = "../pony-provider" }
 pony-storage = { path = "../pony-storage" }
 pony-tools = { path = "../pony-tools" }
 pony-acp = { path = "../pony-acp" }
-mimalloc = { version = "0.1", default-features = false }
 tracing = "0.1"
 base64 = "0.22"
 dirs = "6"

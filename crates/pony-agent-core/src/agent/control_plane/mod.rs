@@ -24,10 +24,9 @@ use crate::agent::hooks::{
     build_submission_plan_run_control_hook_envelope, CanonicalGraphRunEventType,
     RunControlCheckpointContext, RunControlHookEnvelope,
 };
-use crate::agent::plan_state::PlanStore;
 use crate::agent::planner::{DefaultGraphPlanner, GraphPlanner};
 use crate::agent::runtime::{
-    AgentRuntime, AgentRuntimeBuilder, RunTurnFacts, TurnInput, TurnResult, TurnStreamEvent,
+    AgentRuntime, AgentRuntimeBuilder, TurnInput, TurnResult, TurnStreamEvent,
     SUSPENDED_TURN_PHASE,
 };
 use crate::agent::session::{
@@ -58,6 +57,8 @@ mod capability_commands;
 mod compaction_commands;
 mod title_commands;
 mod graph_projection;
+// O2（2026-11-27）：goal 续轮判据接线独立成文件（mod.rs 已计入文件行数棘轮）。
+mod goal_round_loop;
 mod history_commands;
 mod message_projection;
 mod path_authorization_commands;
@@ -65,6 +66,7 @@ mod query_commands;
 // ADR 0113「撤回」：命令类型与编排独立成文件（mod.rs 已计入文件行数棘轮）。
 pub mod rewind_commands;
 mod trace_commands;
+mod turn_closeout;
 mod workspace_commands;
 
 /// 默认 workspace root：`compute_default_workspace_root()`（Windows Documents~/pony_agent，
@@ -725,6 +727,23 @@ pub fn turn_stream_outcome_from_terminal(
     }
 }
 
+/// O2（2026-11-27）：`GraphRunPhase` → `turn_stream_outcome_from_terminal` 认得的相位字符串。
+///
+/// 为什么不在 `graph.rs` 加 `as_str`：相位→字符串的线缆口径已经由 `serde` 的
+/// `snake_case` 重命名固定，这里只做一次与之一致的映射，避免第二处真值源。
+fn graph_run_phase_wire(phase: &crate::agent::graph::GraphRunPhase) -> &'static str {
+    use crate::agent::graph::GraphRunPhase;
+    match phase {
+        GraphRunPhase::Ready => "ready",
+        GraphRunPhase::Running => "running",
+        GraphRunPhase::WaitingUser => "waiting_user",
+        GraphRunPhase::Paused => "paused",
+        GraphRunPhase::Completed => "completed",
+        GraphRunPhase::Failed => "failed",
+        GraphRunPhase::Cancelled => "cancelled",
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphRunControlResponse {
@@ -767,6 +786,30 @@ pub struct PreparedGraphRunStream {
     pub run_id: String,
     pub turn_id: String,
     pub input: TurnInput,
+    /// O4（2026-11-27）：本轮**结构化权威类别**，由发起方显式声明。
+    ///
+    /// `None` ⇒ 未声明，运行时回落文案嗅探（既有行为）；恢复轮入口
+    /// （Ask/审批续跑）与 goal 续轮循环必须显式写入对应类别，否则恢复轮会被嗅探误判为
+    /// 人类直发轮并拿到 ghost 类 goal 工具权威（审核报告 P1-1）。
+    pub turn_kind: Option<crate::agent::dispatcher::TurnKind>,
+}
+
+/// O4：本 run 一轮的 `RunTurnFacts`（含发起方声明的结构化权威类别）。
+///
+/// 抽成函数而非内联：`execute_graph_run_stream_step` 与 `advance_graph_run_step` 两处
+/// 逐字同构，且该函数已在代码规模棘轮上（`scripts/file-size-baseline.json`）——
+/// 内联 5 行只为拼一个结构体不值得。
+fn graph_run_turn_facts(
+    run_id: &str,
+    turn_id: &str,
+    turn_kind: Option<crate::agent::dispatcher::TurnKind>,
+) -> crate::agent::runtime::RunTurnFacts {
+    crate::agent::runtime::RunTurnFacts {
+        run_id: Some(run_id.to_string()),
+        turn_id: Some(turn_id.to_string()),
+        workspace_root: None,
+        turn_kind,
+    }
 }
 
 #[derive(Default)]
@@ -805,13 +848,18 @@ struct RecordedTurnTerminal {
     error: Option<String>,
 }
 
-struct RecordingTurnEventSink<'a, S> {
+/// PA-171 C1-A1：终态采集 sink（包住宿主 sink）。
+///
+/// `pub(crate)`：`ask_resume_commands.rs` 的 checked 续轮变体必须用**同一个**采集器与
+/// 同一个归约函数（`turn_graph_decision_for`）判定「本轮是否成功收口」。复制第二套会让
+/// 「首轮门」与「恢复轮」的成败口径分叉——正是 O2 要消灭的缺陷类型。
+pub(crate) struct RecordingTurnEventSink<'a, S> {
     inner: &'a S,
     terminal: Mutex<RecordedTurnTerminal>,
 }
 
 impl<'a, S> RecordingTurnEventSink<'a, S> {
-    fn new(inner: &'a S) -> Self {
+    pub(crate) fn new(inner: &'a S) -> Self {
         Self {
             inner,
             terminal: Mutex::new(RecordedTurnTerminal::default()),
@@ -914,7 +962,7 @@ impl<'a, S> RecordingTurnEventSink<'a, S> {
     /// PA-171 C1-A1：终态快照 `(phase, error)`，供宿主归约为 [`TurnStreamOutcome`]。
     ///
     /// `None` ⇒ 本轮**没有可采终态**（视为 `Unknown`，绝不当成功）。
-    fn recorded_terminal_outcome(&self) -> Option<(String, Option<String>)> {
+    pub(crate) fn recorded_terminal_outcome(&self) -> Option<(String, Option<String>)> {
         let terminal = self.terminal.lock().unwrap_or_else(|e| {
             tracing::warn!(target: "control_plane", error = %e, "[pony-agent] recording sink lock poisoned");
             e.into_inner()
@@ -923,7 +971,7 @@ impl<'a, S> RecordingTurnEventSink<'a, S> {
         Some((phase, terminal.error.clone()))
     }
 
-    fn terminal_trace_annotation(
+    pub(crate) fn terminal_trace_annotation(
         &self,
     ) -> Option<(
         Option<String>,
@@ -962,32 +1010,6 @@ impl<'a, S: TurnEventSink> TurnEventSink for RecordingTurnEventSink<'a, S> {
     }
 }
 
-/// wave-60 C5：把「监督者收口」接到该 turn 已注册的事件出口上（`turn:cancelled` 走同一 sink）。
-///
-/// 存在意义：core 不引用任何宿主表面；宿主只注入 sink，收口事件自然经同一条通道下发。
-struct SinkTerminalEmitter<S> {
-    sink: Arc<S>,
-}
-
-impl<S> crate::agent::stop_escalation::TerminalEmitter for SinkTerminalEmitter<S>
-where
-    S: crate::agent::turn_flow::TurnEventSink + Send + Sync + 'static,
-{
-    fn emit_cancelled(
-        &self,
-        turn_id: &str,
-        session_id: Option<&str>,
-        stop_reason: crate::agent::stop_escalation::StopReason,
-    ) {
-        crate::agent::turn_flow::emit_supervisor_cancelled(
-            self.sink.as_ref(),
-            turn_id.to_string(),
-            session_id.map(str::to_string),
-            stop_reason,
-        );
-    }
-}
-
 pub struct HostControlPlane {
     runtime: RwLock<AgentRuntime>,
     sessions_rwlock: Arc<RwLock<SessionStore>>,
@@ -1006,8 +1028,6 @@ pub struct HostControlPlane {
     /// the host wired a non-SQLite session backend and the dispatcher in-memory mirror is the only
     /// source (degraded, never silently claimed as persisted).
     ask_store: Option<Arc<dyn crate::agent::ask_persistence::AskPersistenceStore>>,
-    /// Session-owned revisioned plan store backing the Plan control surface (Decision 6).
-    plan_store: PlanStore,
     /// PA-095 #3：本控制面的事件持久化通道句柄（会话绑定路由用）。
     /// 生产路径经 turn_flow 全局注册表消费；字段本身仅由下方测试面 getter 读取。
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1045,7 +1065,6 @@ pub struct HostControlPlaneBuilder {
     graph_planner: Option<Box<dyn GraphPlanner>>,
     ask_dispatcher: Option<Arc<GovernedDispatcher>>,
     ask_store: Option<Arc<dyn crate::agent::ask_persistence::AskPersistenceStore>>,
-    plan_store: Option<PlanStore>,
     /// wave-60 C5：宽限期收口参数/监督者注入（缺省 2000/250 ms + 共享 registry）。
     stop_escalation: Option<Arc<crate::agent::stop_escalation::StopEscalation>>,
 }
@@ -1060,7 +1079,6 @@ impl HostControlPlaneBuilder {
             graph_planner: None,
             ask_dispatcher: None,
             ask_store: None,
-            plan_store: None,
             stop_escalation: None,
         }
     }
@@ -1115,11 +1133,6 @@ impl HostControlPlaneBuilder {
         self
     }
 
-    pub fn plan_store(mut self, plan_store: PlanStore) -> Self {
-        self.plan_store = Some(plan_store);
-        self
-    }
-
     /// wave-60 C5：注入宽限期收口监督者（测试用毫秒级小值；生产用缺省 2000/250 ms）。
     pub fn stop_escalation(
         mut self,
@@ -1130,10 +1143,9 @@ impl HostControlPlaneBuilder {
     }
 
     pub fn build(self) -> HostControlPlane {
-        let plan_store = self.plan_store.unwrap_or_else(PlanStore::new);
         let mut runtime = match self.runtime {
             Some(rt) => rt,
-            None => AgentRuntimeBuilder::new().plan_store(plan_store.clone()).build(),
+            None => AgentRuntimeBuilder::new().build(),
         };
         let capability_registry = runtime.capability_registry_handle();
         let sessions_rwlock = runtime.sessions_handle();
@@ -1315,7 +1327,6 @@ impl HostControlPlaneBuilder {
             ),
             ask_dispatcher,
             ask_store,
-            plan_store,
             // PA-095 #3：块内必然赋值（通道注册无条件执行）。
             event_persist_channel,
             event_flush_channel,
@@ -2011,88 +2022,43 @@ impl HostControlPlane {
     ) -> Result<GraphRunTurnResponse, String> {
         // T7：本 run 的授权事实来自原始输入，续轮必须继承它（不能丢成 None）。
         let inherited_authorization_mode = prepared.input.tool_authorization_mode.clone();
-        let mut consecutive_continues = 0;
+        let mut state = goal_round_loop::ContinuationState::new();
         loop {
             let response = self.execute_graph_run_stream_step(sink, prepared)?;
-            if response.decision.kind != GraphDecisionKind::Continue {
-                return Ok(response);
-            }
-
-            let Some((session_id, active_goal)) =
-                crate::agent::goal::continuation_goal_for_run(response.run.session_id.as_deref())
-            else {
-                return Ok(response);
-            };
-
-            if consecutive_continues >= crate::agent::planner::MAX_CONSECUTIVE_AUTO_CONTINUES {
-                return Ok(response);
-            }
-
-            if active_goal.rounds_started >= active_goal.max_goal_rounds {
-                return Ok(response);
-            }
-
-            let updated_goal = match crate::agent::goal::advance_goal_round(&active_goal.id) {
-                Ok(goal) => goal,
-                Err(error) => {
-                    // PA-172 §8 B6（遗留 #21）：静默吞掉预算推进失败 ⇒ 补结构化 warn。
-                    // **行为不变**：仍返回 `Ok(response)`（不得改调度语义），只是消除静默。
-                    crate::agent::otel::log::log_json_with_fields(
-                        "warn",
-                        "goal_round_advance_failed",
-                        None,
-                        &[
-                            ("stage", serde_json::json!("after_turn")),
-                            ("session_id", serde_json::json!(session_id)),
-                            ("goal_id", serde_json::json!(&active_goal.id)),
-                            ("error", serde_json::json!(error)),
-                        ],
-                    );
-                    return Ok(response);
+            let pending_session = response.run.session_id.clone();
+            // 判据真值源唯一：见 `goal_round_loop` 模块头注释（O2）。
+            match goal_round_loop::after_goal_round(
+                &response,
+                &mut state,
+                inherited_authorization_mode.as_deref(),
+                move || {
+                    pending_session.as_deref().map_or((0, 0), |session| {
+                        goal_round_loop::pending_host_request_counts(self, session)
+                    })
+                },
+            ) {
+                goal_round_loop::Advance::Stop => return Ok(response),
+                goal_round_loop::Advance::Continue(input) => {
+                    let next_cmd = ContinueGraphRunStreamCommand {
+                        run_id: response.run.id.clone(),
+                        turn_id: format!("{}-turn-{}", response.run.id, response.run.steps.len() + 1),
+                        input: *input,
+                    };
+                    let Ok((_, next_prepared)) = self.prepare_continue_graph_run_stream(next_cmd)
+                    else {
+                        return Ok(response);
+                    };
+                    // O4：自动续轮显式声明类别（不靠文案嗅探）。
+                    prepared = PreparedGraphRunStream {
+                        turn_kind: Some(crate::agent::dispatcher::TurnKind::GoalRound),
+                        ..next_prepared
+                    };
                 }
-            };
-
-            consecutive_continues += 1;
-            let round_num = updated_goal.rounds_started;
-            let goal_msg = crate::agent::goal::build_goal_round_message(
-                &updated_goal.objective,
-                round_num,
-                updated_goal.max_goal_rounds,
-            );
-
-            let next_turn_id = format!("{}-turn-{}", response.run.id, response.run.steps.len() + 1);
-            let next_input = TurnInput {
-                message: goal_msg,
-                session_id: Some(session_id.clone()),
-                node_id: None,
-                history: Vec::new(),
-                images: Vec::new(),
-                display_message: Some(format!("[goal round {round_num}] 推进目标：{}", updated_goal.objective)),
-                workspace_mode: None,
-                provider_id: None,
-                model_id: None,
-                reasoning_effort: None,
-                workspace_id: None,
-                plan_execution_approval: None,
-                // T7：继承原会话授权事实（缺失时 read_only），绝不回落为 None（=Allow）。
-                tool_authorization_mode: Some(continuation_tool_authorization_mode(
-                    inherited_authorization_mode.as_deref(),
-                )),
-            };
-
-            let next_cmd = ContinueGraphRunStreamCommand {
-                run_id: response.run.id.clone(),
-                turn_id: next_turn_id,
-                input: next_input,
-            };
-
-            let Ok((_, next_prepared)) = self.prepare_continue_graph_run_stream(next_cmd) else {
-                return Ok(response);
-            };
-
-            prepared = next_prepared;
+            }
         }
     }
+
+
 
 
     /// wave-65 C4（run-bound）：审批挂起没有 Ask wait，`bind_ask_wait` 不会清 active turn ⇒
@@ -2151,11 +2117,11 @@ impl HostControlPlane {
                 &self.execution_control,
                 prepared.turn_id.clone(),
                 prepared.input.clone(),
-                RunTurnFacts {
-                    run_id: Some(prepared.run_id.clone()),
-                    turn_id: Some(prepared.turn_id.clone()),
-                    workspace_root: None,
-                },
+                graph_run_turn_facts(
+                    &prepared.run_id,
+                    &prepared.turn_id,
+                    prepared.turn_kind,
+                ),
             );
             if let Some((
                 session_id,
@@ -2377,18 +2343,28 @@ impl HostControlPlane {
         let turn_id = command.turn_id.clone();
         let recording = RecordingTurnEventSink::new(sink);
         match self.start_ask_aware_turn_stream(&recording, command) {
-            Ok(()) => {
-                // 契约矩阵 §3.1 C1-A1：终态 phase + **graph 决策**双真值判定。
-                // 只看 phase 会把「WaitUser（模型挂起等用户）」当成 Completed，进而多开一轮。
-                let decision = self.turn_graph_decision_for(&turn_id);
-                Ok(match recording.recorded_terminal_outcome() {
-                    Some((phase, error)) => {
-                        turn_stream_outcome_from_terminal(&phase, error, decision)
-                    }
-                    None => TurnStreamOutcome::Unknown,
-                })
-            }
+            Ok(()) => Ok(self.reduce_turn_outcome(&recording, &turn_id)),
             Err(error) => Err(error),
+        }
+    }
+
+    /// C4（2026-11-27）：把已采集的终态 + 该轮的 graph 决策归约为 [`TurnStreamOutcome`]。
+    ///
+    /// 单一归约点：`start_turn_stream_checked`（首轮）与 `ask_resume_commands` 的 checked
+    /// 续轮变体（恢复轮）必须逐字共用本函数，否则「首轮成功、恢复轮失败」被判成成功，
+    /// goal 循环会在一次 429 后继续烧预算。
+    ///
+    /// 归约口径（契约矩阵 §3.1 C1-A1）：终态 phase + **graph 决策**双真值判定；只看 phase
+    /// 会把「WaitUser（模型挂起等用户）」当成 `Completed`，进而多开一轮。
+    pub(crate) fn reduce_turn_outcome<S: TurnEventSink>(
+        &self,
+        recording: &RecordingTurnEventSink<'_, S>,
+        turn_id: &str,
+    ) -> TurnStreamOutcome {
+        let decision = self.turn_graph_decision_for(turn_id);
+        match recording.recorded_terminal_outcome() {
+            Some((phase, error)) => turn_stream_outcome_from_terminal(&phase, error, decision),
+            None => TurnStreamOutcome::Unknown,
         }
     }
 
@@ -2396,7 +2372,7 @@ impl HostControlPlane {
     ///
     /// 真值来源：`GraphRun.last_decision`（由 `GraphRunner::apply_turn_result` 按
     /// `decide_after_turn` 落库）+ `last_completed_turn_id` 定位本轮。
-    fn turn_graph_decision_for(&self, turn_id: &str) -> Option<GraphDecisionKind> {
+    pub(crate) fn turn_graph_decision_for(&self, turn_id: &str) -> Option<GraphDecisionKind> {
         let graph_runs = self.graph_runs.lock().unwrap_or_else(|e| {
             tracing::warn!(target: "control_plane", error = %e, "[pony-agent] graph run lock poisoned");
             e.into_inner()
@@ -2437,7 +2413,11 @@ impl HostControlPlane {
         }
         self.stop_escalation.register_emitter(
             turn_id,
-            Arc::new(crate::agent::control_plane::SinkTerminalEmitter { sink }),
+            Arc::new(crate::agent::control_plane::turn_closeout::SupervisorCloseoutEmitter {
+                sink,
+                sessions: Arc::clone(&self.sessions_rwlock),
+                execution_control: self.execution_control.clone(),
+            }),
         );
     }
 
@@ -2812,6 +2792,12 @@ impl HostControlPlane {
         self.note_user_message_entry(&input);
         self.execution_control
             .register_turn(&turn_id, input.session_id.as_deref(), Some(&run_id));
+        let checkpoint_user = input
+            .display_message
+            .as_deref()
+            .unwrap_or(input.message.as_str());
+        self.execution_control
+            .set_turn_user_message(&turn_id, checkpoint_user);
 
         let lifecycle = {
             let mut graph_runs = self.graph_runs.lock().unwrap_or_else(|e| {
@@ -2862,6 +2848,8 @@ impl HostControlPlane {
             run_id,
             turn_id,
             input,
+            // 新建/继续/恢复 run 的默认类别：未声明 ⇒ 运行时按文案嗅探兜底。
+            turn_kind: None,
         };
 
         Ok((response, prepared))
@@ -2878,80 +2866,39 @@ impl HostControlPlane {
         self.note_user_message_entry(&input);
         // T7：同上——续轮/推进继承原会话授权事实（无事实时按 read_only 兜底）。
         let inherited_authorization_mode = input.tool_authorization_mode.clone();
-        let mut consecutive_continues = 0;
+        // O2（2026-11-27）：与 `execute_graph_run_stream` 同一套判据（`goal_round_loop` 模块头注释）。
+        let mut state = goal_round_loop::ContinuationState::new();
+        // O4：首轮沿用调用方声明（人类直发轮为 `None` ⇒ 文案嗅探兜底）；一旦进入自动续轮，
+        // 后续轮次恒为 `GoalRound`（只允许 complete/blocked，不授予 ghost 权威）。
+        let mut turn_kind: Option<crate::agent::dispatcher::TurnKind> = None;
         loop {
-            let response = self.advance_graph_run_step(run_id.clone(), input)?;
-            if response.decision.kind != GraphDecisionKind::Continue {
-                return Ok(response);
-            }
-
-            let Some((session_id, active_goal)) =
-                crate::agent::goal::continuation_goal_for_run(response.run.session_id.as_deref())
-            else {
-                return Ok(response);
-            };
-
-            if consecutive_continues >= crate::agent::planner::MAX_CONSECUTIVE_AUTO_CONTINUES {
-                return Ok(response);
-            }
-
-            if active_goal.rounds_started >= active_goal.max_goal_rounds {
-                return Ok(response);
-            }
-
-            let updated_goal = match crate::agent::goal::advance_goal_round(&active_goal.id) {
-                Ok(goal) => goal,
-                Err(error) => {
-                    // PA-172 §8 B6（遗留 #21）：静默吞掉预算推进失败 ⇒ 补结构化 warn。
-                    // **行为不变**：仍返回 `Ok(response)`（不得改调度语义），只是消除静默。
-                    crate::agent::otel::log::log_json_with_fields(
-                        "warn",
-                        "goal_round_advance_failed",
-                        None,
-                        &[
-                            ("stage", serde_json::json!("planner")),
-                            ("session_id", serde_json::json!(session_id)),
-                            ("goal_id", serde_json::json!(&active_goal.id)),
-                            ("error", serde_json::json!(error)),
-                        ],
-                    );
-                    return Ok(response);
+            let response = self.advance_graph_run_step(run_id.clone(), input, turn_kind)?;
+            let pending_session = response.run.session_id.clone();
+            match goal_round_loop::after_goal_round(
+                &response,
+                &mut state,
+                inherited_authorization_mode.as_deref(),
+                move || {
+                    pending_session.as_deref().map_or((0, 0), |session| {
+                        goal_round_loop::pending_host_request_counts(self, session)
+                    })
+                },
+            ) {
+                goal_round_loop::Advance::Stop => return Ok(response),
+                goal_round_loop::Advance::Continue(next_input) => {
+                    input = *next_input;
+                    turn_kind = Some(crate::agent::dispatcher::TurnKind::GoalRound);
                 }
-            };
-
-            consecutive_continues += 1;
-            let round_num = updated_goal.rounds_started;
-            let goal_msg = crate::agent::goal::build_goal_round_message(
-                &updated_goal.objective,
-                round_num,
-                updated_goal.max_goal_rounds,
-            );
-
-            input = TurnInput {
-                message: goal_msg,
-                session_id: Some(session_id.clone()),
-                node_id: None,
-                history: Vec::new(),
-                images: Vec::new(),
-                display_message: Some(format!("[goal round {round_num}] 推进目标：{}", updated_goal.objective)),
-                workspace_mode: None,
-                provider_id: None,
-                model_id: None,
-                reasoning_effort: None,
-                workspace_id: None,
-                plan_execution_approval: None,
-                // T7：继承原会话授权事实（缺失时 read_only），绝不回落为 None（=Allow）。
-                tool_authorization_mode: Some(continuation_tool_authorization_mode(
-                    inherited_authorization_mode.as_deref(),
-                )),
-            };
+            }
         }
     }
+
 
     fn advance_graph_run_step(
         &self,
         run_id: String,
         input: TurnInput,
+        turn_kind: Option<crate::agent::dispatcher::TurnKind>,
     ) -> Result<GraphRunTurnResponse, String> {
         let turn_id = {
             let next_turn_id = {
@@ -2984,11 +2931,7 @@ impl HostControlPlane {
             let runtime = self.runtime.read().expect("runtime lock poisoned");
             let mut turn_result = runtime.run_turn_with_facts(
                 input.clone(),
-                RunTurnFacts {
-                    run_id: Some(run_id.clone()),
-                    turn_id: Some(turn_id.clone()),
-                    workspace_root: None,
-                },
+                graph_run_turn_facts(&run_id, &turn_id, turn_kind),
             );
             let run = {
                 let graph_runs = self.graph_runs.lock().unwrap_or_else(|e| {
@@ -7386,14 +7329,11 @@ mod tests {
                 expected_cursor_version: None,
             })
             .expect("switch back to main should succeed");
-        // The fork command runs ensure_history_graph, which recomputes the
-        // main branch head as the last main-branch node (excluding the
-        // cancelled node).
-        // RC2 新口径（wave-interrupted-turn-resume，Lead 裁决）：分支头 = 该分支**最后一条节点**，
-        // `TurnCancelled` 同样参与（与 `commit_history_node_from_live_state` 的写入一致）。
-        // 旧口径把未完成轮排除在 head 之外，于是"中断节点成了悬挂兄弟"：装载/投影时被排除、
-        // 重启后不可见，且 `visible ≠ head` 漂移会触发下一次隐式 fork。因此切回 main 的落点
-        // 是 main 分支的**最新节点**（本例为分叉前那次未完成轮提交），不再是首轮节点。
+        // `checkout_history_node(first_node_id)` marks the truncated suffix as
+        // `TurnRewound`, so `ensure_history_graph` during `fork_from_history_node`
+        // keeps `branch-main`'s head at `first_node_id` instead of resurrecting
+        // the rewound turn. (Genuine interrupted `TurnCancelled` turns still count
+        // as active branch heads via `resolve_main_branch_head`.)
         let expected_main_head = post_fork_graph
             .branches
             .iter()
@@ -7401,13 +7341,13 @@ mod tests {
             .and_then(|branch| branch.head_node_id.clone());
         assert_eq!(
             switched.node_id, expected_main_head,
-            "切回 main 必须落在该分支头（含 TurnCancelled 节点），实际 = {:?}",
+            "切回 main 必须落在该分支头（first_node_id），实际 = {:?}",
             switched.node_id
         );
-        assert_ne!(
+        assert_eq!(
             switched.node_id.as_deref(),
             Some(first_node_id.as_str()),
-            "新口径下 main head 已推进到未完成轮节点，不再是首轮节点"
+            "已撤回节点标为 TurnRewound 后，branch-main head 保持在首轮节点，不会被重新复活"
         );
 
         let restored = control_plane
@@ -10097,75 +10037,87 @@ mod tests {
         );
     }
 
+    /// Plan 模式控制面：进入 → 提交方案 → 审核批准 → 退出（ADR 2026-11-27）。
+    ///
+    /// 旧用例覆盖的是「create/merge/complete_step/replace」步骤机；步骤进度已归 TodoWrite，
+    /// 这里改为覆盖模式四动作，并锁住「批准后写权限解锁、继续规划保持锁定」两条语义。
     #[test]
-    fn plan_control_plane_surface_creates_reads_mutates_and_lists() {
+    fn plan_mode_control_plane_surface_toggles_and_reviews_the_submitted_plan() {
         let _cp_lock = control_plane_test_lock();
-        let control_plane = HostControlPlaneBuilder::new().runtime(AgentRuntimeBuilder::new().session_store(SessionStore::memory_only()).build()).build();
-
-        let created = control_plane
-            .plan_create(
-                "session-1",
-                json!({
-                    "kind": "implement",
-                    "summary": "Implement the feature",
-                    "steps": [{ "name": "a", "summary": "sa" }, { "name": "b", "summary": "sb" }],
-                }),
+        let control_plane = HostControlPlaneBuilder::new()
+            .runtime(
+                AgentRuntimeBuilder::new()
+                    .session_store(SessionStore::memory_only())
+                    .build(),
             )
-            .expect("create");
-        assert_eq!(created["planId"].as_str(), Some("plan-1"));
-        assert_eq!(created["revision"].as_u64(), Some(1));
-        assert_eq!(created["lifecycle"].as_str(), Some("draft"));
-        assert_eq!(created["steps"].as_array().map(Vec::len), Some(2));
+            .build();
+        // 每例唯一会话 id：`plan_mode` 是**进程级注册表 + 持久 sidecar**，固定 id 会让
+        // 同一进程内其它用例/上一次运行留下的 `plan` 正文污染首断言（"初始无方案"）。
+        let session = format!("session-plan-mode-surface-{}", uuid::Uuid::new_v4());
+        let session = session.as_str();
 
-        let merged = control_plane
-            .plan_merge(
-                "session-1",
-                "plan-1",
-                1,
-                json!({ "name": "c", "summary": "sc" }),
+        // 1. 初始未激活。
+        let initial = control_plane.plan_mode_get(session);
+        assert_eq!(initial["active"].as_bool(), Some(false));
+        assert!(initial["plan"].is_null());
+
+        // 2. 进入（写 pending，未 commit 前 active 已按用户意图回答）。
+        let entered = control_plane.plan_mode_set(session, pony_tools::plan_mode::ModeToggle::Enter).expect("enter");
+        assert_eq!(entered["active"].as_bool(), Some(true));
+        assert_eq!(entered["committedActive"].as_bool(), Some(false));
+
+        // 3. commit 后正式生效。
+        let committed = control_plane.plan_mode_commit(session);
+        assert_eq!(committed["committedActive"].as_bool(), Some(true));
+        assert!(committed["pending"].is_null());
+
+        // 4. 无方案时审核必须 fail-closed（不许空批准解锁写权限）。
+        let no_plan = control_plane
+            .plan_mode_review(session, pony_tools::plan_mode::PlanReviewDecision::Approve)
+            .expect_err("没有提交方案时不得批准");
+        assert!(no_plan.starts_with("plan_review_no_plan:"), "{no_plan}");
+
+        // 5. 模型提交方案（ExitPlanMode handler 的落点）。
+        pony_tools::plan_mode::submit_plan(session, "# 方案\n- 步骤");
+        let submitted = control_plane.plan_mode_get(session);
+        assert_eq!(submitted["plan"].as_str(), Some("# 方案\n- 步骤"));
+        assert_eq!(submitted["planApproved"].as_bool(), Some(false));
+
+        // 6. 批准 → 退出模式并标记方案已批准。
+        let approved = control_plane
+            .plan_mode_review(session, pony_tools::plan_mode::PlanReviewDecision::Approve)
+            .expect("approve");
+        assert_eq!(approved["active"].as_bool(), Some(false));
+        assert_eq!(approved["planApproved"].as_bool(), Some(true));
+
+        // 7. 空会话作用域一律 fail-closed（否则状态会落到空键上无法回读）。
+        assert!(control_plane.plan_mode_set("  ", pony_tools::plan_mode::ModeToggle::Enter).is_err());
+        assert!(control_plane.plan_mode_review("  ", pony_tools::plan_mode::PlanReviewDecision::Approve).is_err());
+    }
+
+    /// 「继续规划」必须保持模式激活且方案仍未批准（默认不放大权限）。
+    #[test]
+    fn plan_mode_review_keep_planning_keeps_the_mode_active() {
+        let _cp_lock = control_plane_test_lock();
+        let control_plane = HostControlPlaneBuilder::new()
+            .runtime(
+                AgentRuntimeBuilder::new()
+                    .session_store(SessionStore::memory_only())
+                    .build(),
             )
-            .expect("merge");
-        assert_eq!(merged["revision"].as_u64(), Some(2));
-        assert_eq!(merged["steps"].as_array().map(Vec::len), Some(3));
+            .build();
+        // 同上：固定 id 会读到 sidecar 里上一轮残留的 `plan`，导致 KeepPlanning 断言不稳。
+        let session = format!("session-plan-mode-keep-{}", uuid::Uuid::new_v4());
+        let session = session.as_str();
+        control_plane.plan_mode_set(session, pony_tools::plan_mode::ModeToggle::Enter).expect("enter");
+        control_plane.plan_mode_commit(session);
+        pony_tools::plan_mode::submit_plan(session, "# 方案");
 
-        let step_id = merged["steps"][0]["stepId"]
-            .as_str()
-            .expect("step id")
-            .to_string();
-        let completed = control_plane
-            .plan_complete_step("session-1", "plan-1", 2, &step_id)
-            .expect("complete step");
-        assert_eq!(completed["steps"][0]["status"].as_str(), Some("completed"));
-        assert_eq!(completed["lifecycle"].as_str(), Some("executing"));
-
-        let replaced = control_plane
-            .plan_replace(
-                "session-1",
-                "plan-1",
-                3,
-                json!({ "kind": "refactor", "summary": "Refactor", "steps": [] }),
-            )
-            .expect("replace");
-        assert_eq!(replaced["planId"].as_str(), Some("plan-1"));
-        assert_eq!(replaced["kind"].as_str(), Some("refactor"));
-        assert_eq!(replaced["revision"].as_u64(), Some(4));
-
-        assert_eq!(
-            control_plane
-                .plan_list("session-1")
-                .as_array()
-                .map(Vec::len),
-            Some(1)
-        );
-        let got = control_plane.plan_get("session-1", "plan-1").expect("get");
-        assert_eq!(got["planId"].as_str(), Some("plan-1"));
-
-        // Cross-session and stale mutations fail closed.
-        assert!(control_plane.plan_get("session-2", "plan-1").is_err());
-        let stale = control_plane
-            .plan_merge("session-1", "plan-1", 1, json!({ "name": "x" }))
-            .expect_err("stale merge must fail closed");
-        assert!(stale.starts_with("stale_revision:"), "{stale}");
+        let kept = control_plane
+            .plan_mode_review(session, pony_tools::plan_mode::PlanReviewDecision::KeepPlanning)
+            .expect("keep planning");
+        assert_eq!(kept["active"].as_bool(), Some(true));
+        assert_eq!(kept["planApproved"].as_bool(), Some(false));
     }
 
     #[test]

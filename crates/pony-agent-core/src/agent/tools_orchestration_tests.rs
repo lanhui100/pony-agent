@@ -514,8 +514,7 @@ fn goal_tools_authority_gate_b128() {
         session_id: Some(session.to_string()),
         dispatch_context: Some(crate::agent::dispatcher::DispatchContext {
             session_id: Some(session.to_string()),
-            is_direct_human: false,
-            is_goal_round: false,
+            turn_kind: crate::agent::dispatcher::TurnKind::SubAgent,
             ..Default::default()
         }),
         ..Default::default()
@@ -536,8 +535,7 @@ fn goal_tools_authority_gate_b128() {
         session_id: Some(session.to_string()),
         dispatch_context: Some(crate::agent::dispatcher::DispatchContext {
             session_id: Some(session.to_string()),
-            is_direct_human: true,
-            is_goal_round: false,
+            turn_kind: crate::agent::dispatcher::TurnKind::DirectHuman,
             ..Default::default()
         }),
         ..Default::default()
@@ -604,8 +602,7 @@ fn goal_tools_authority_gate_b128() {
         session_id: Some(session.to_string()),
         dispatch_context: Some(crate::agent::dispatcher::DispatchContext {
             session_id: Some(session.to_string()),
-            is_direct_human: false,
-            is_goal_round: true,
+            turn_kind: crate::agent::dispatcher::TurnKind::GoalRound,
             ..Default::default()
         }),
         ..Default::default()
@@ -641,8 +638,7 @@ fn terminal_goal_wrapup_is_injected_into_tool_result_b129() {
         session_id: Some(session.to_string()),
         dispatch_context: Some(crate::agent::dispatcher::DispatchContext {
             session_id: Some(session.to_string()),
-            is_direct_human: true,
-            is_goal_round: false,
+            turn_kind: crate::agent::dispatcher::TurnKind::DirectHuman,
             ..Default::default()
         }),
         ..Default::default()
@@ -652,8 +648,7 @@ fn terminal_goal_wrapup_is_injected_into_tool_result_b129() {
         session_id: Some(session.to_string()),
         dispatch_context: Some(crate::agent::dispatcher::DispatchContext {
             session_id: Some(session.to_string()),
-            is_direct_human: false,
-            is_goal_round: true,
+            turn_kind: crate::agent::dispatcher::TurnKind::GoalRound,
             ..Default::default()
         }),
         ..Default::default()
@@ -736,6 +731,37 @@ fn terminal_goal_wrapup_is_injected_into_tool_result_b129() {
         .expect("create_goal 必须返回 goal.id")
         .to_string();
 
+    // O5（2026-11-27）：blocked 有最小轮次门槛（3 轮）——首轮就放弃必须被拒。
+    let premature = router.execute_with_context(
+        &call(
+            "update_goal",
+            json!({
+                "session_id": session,
+                "goal_id": second_goal_id,
+                "revision": 1,
+                "action": "blocked",
+                "blocked_reason": "上游模型连续失败"
+            }),
+        ),
+        &goal_round_ctx,
+    );
+    assert_eq!(
+        premature.status, "error",
+        "首轮 blocked 必须被门槛拒绝: {}",
+        premature.output
+    );
+    let premature_payload: Value =
+        serde_json::from_str(&premature.output).expect("update_goal 输出必须是 JSON");
+    assert_eq!(
+        premature_payload["error"]["code"], "goal_block_threshold",
+        "门槛拒绝必须带稳定错误码: {}",
+        premature.output
+    );
+
+    // 走满 3 轮后 blocked 才被允许（本条只验证 wrapup 注入，轮次由领域层推进，不伪造工具输入）。
+    for _ in 0..3 {
+        crate::agent::goal::advance_goal_round(&second_goal_id).expect("推进轮次必须成功");
+    }
     let blocked = router.execute_with_context(
         &call(
             "update_goal",

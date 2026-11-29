@@ -1,7 +1,7 @@
 //! pony-tui: Claude Code 风格的终端全屏 Agent 交互界面
 //! 基于 ratatui + crossterm 构建，支持对话历史、流式输出、工具状态与多行输入。
 
-// ponylint:file-size-exempt [until 2026-12-31] tui.rs 结构庞大正在实施模块化重构拆分
+// ponylint:file-size-exempt until 2026-12-31 tui.rs 结构庞大正在实施模块化重构拆分（B1795831357716 修正方括号写法）
 
 use crossterm::{
     event::{
@@ -14,9 +14,8 @@ use crossterm::{
 use std::io::Write;
 use pony_agent_core::agent::ask_persistence::AskLifecycleState;
 use pony_agent_core::agent::config::{
-    ProviderCapabilityPreset, ProviderModelCapabilities, ProviderModelConfig, ProviderReasoningEffort,
-    ProviderRegistryStore, ProviderRegistryView, ProviderSelectionResolver, ResolvedProviderSelection,
-    ThinkingParamPattern, UpstreamPolicy,
+    ProviderCapabilityPreset, ProviderModelConfig, ProviderReasoningEffort, ProviderRegistryStore,
+    ProviderRegistryView, ProviderSelectionResolver, ResolvedProviderSelection, UpstreamPolicy,
 };
 use pony_agent_core::agent::control_plane::{
     HostControlPlane, HostControlPlaneBuilder, StartTurnStreamCommand, StopTurnCommand,
@@ -43,7 +42,7 @@ use pony_agent_core::agent::orchestration::{
     list_subagent_runs_for_session, team_task_list, team_task_list_for_session,
     teammate_session_id, TeamTaskItem, TeammateMember, TeammateStatus,
 };
-use pony_agent_core::agent::provider::{ProviderAuthType, ProviderProtocol};
+use pony_agent_core::agent::provider::ProviderProtocol;
 use pony_agent_core::agent::todo::{TodoItem, TodoStatus as StoreTodoStatus};
 use pony_agent_core::agent::runtime::{
     compact_outcome_message, AgentRuntimeBuilder, ManualCompactionOutcome, SessionTitleOutcome,
@@ -324,8 +323,6 @@ pub enum UiEvent {
     /// `run_id` 缺失时**不投递本事件**（决策侧 fail-closed，绝不静默回落新轮）。
     /// 同样**不得** `add_user_message`：这不是用户发言，不能产生用户气泡。
     ApprovalResumeTurn { prompt: String, run_id: String },
-    /// Plan 计划更新通知
-    PlanUpdated(PlanState),
     /// 任务看板更新通知
     TaskBoardUpdated(Vec<TuiTask>),
     /// Goal 状态更新通知
@@ -378,6 +375,8 @@ pub enum UiEvent {
     UpdateCheckFinished {
         result: Result<UpdateCheckOutcome, String>,
     },
+    /// `/goal` 自动启动续轮线程未进入真实 turn 就提前退出（防 `is_streaming` 永真）。
+    GoalAutoStartAborted { session_id: String },
 }
 
 /// wave-40 R1: Composer 中 Enter 键语义 (重构抽离至 core::agent::tui_enter_action 纯函数层)
@@ -633,6 +632,24 @@ mod rewind;
 // `/models` 面板的上下文窗口编辑器（`w`）：逐模型声明的入口（真源 `agent::model_window`）。
 #[path = "tui/model_window_editor.rs"]
 mod model_window_editor;
+// `/resume` 会话列表与 provider/model 面板的视图模型（B1795831358336 Phase 2）：
+// 纯数据 + 纯格式化，不依赖 `TuiState`，从 `tui.rs` 整块切出。
+#[path = "tui/view_models.rs"]
+mod view_models;
+pub use self::view_models::*;
+// 消息区渲染的纯排版层（B1795831358336 Phase 2）：无状态纯函数，跨 `tui` 模块调用。
+#[path = "tui/render_text.rs"]
+mod render_text;
+use self::render_text::{
+    blank, blank_rail, faint, hairline, ink, ink_soft, is_markdown_heading_line, layout_input,
+    muted, pad_line_with_bg, push_blank, push_gap, push_prefixed, push_user_block, push_wrapped,
+    tool_line_spans, wrap_line, CARET, GLYPH_DONE, GLYPH_FAIL, GLYPH_RUNNING,
+};
+// 滚动几何与状态动效字形（B1795831358336 Phase 2）：无状态纯函数。
+#[path = "tui/scroll_motion.rs"]
+mod scroll_motion;
+pub use self::scroll_motion::*;
+use self::view_models::format_session_row_time;
 pub use self::model_window_editor::ModelWindowEditState;
 // 模型面板列表的唯一构建入口：窗口徽标 / 声明来源随行携带，
 // 四个「打开或刷新面板」的路径共用它（各写一份就会有一半行缺字段）。
@@ -717,9 +734,9 @@ pub const AVAILABLE_COMMANDS: &[(&str, &str)] = &[
     ("/thinking", "设置思考强度 (Reasoning Effort)"),
     ("/permission", "查看或切换工具执行权限级别"),
     ("/settings", "设置 TUI 显示与交互偏好"),
-    ("/plan", "切换/查看 Plan 面板（不限制工具执行）"),
+    ("/plan", "进入 Plan 模式：写/执行锁定，出方案后 /approve 批准；/plan off 直接退出"),
     ("/goal", "设置或查看当前会话目标"),
-    ("/approve", "批准当前会话的草稿计划（解除写保护）"),
+    ("/approve", "批准当前会话已提交的 Plan 方案（退出 Plan 模式，解锁写/执行）"),
     ("/panel", "打开任务抽屉：Goal / Plan / Tasks / Agents / Jobs（同 Ctrl+T）"),
     ("/tasks", "切换/查看完整 Team 任务看板（Ctrl+T 打开任务抽屉）"),
     ("/agents", "查看 Team 角色与状态"),
@@ -1249,123 +1266,6 @@ pub const REASONING_EFFORT_OPTIONS: &[(Option<ProviderReasoningEffort>, &str, &s
     (Some(ProviderReasoningEffort::Max), "极高 · max", "最大推理深度"),
 ];
 
-#[derive(Debug, Clone)]
-pub struct SessionItem {
-    pub id: String,
-    pub title: String,
-    /// 已格式化的最近活动时间（同日 `HH:MM` / 同年 `MM-DD HH:MM` / 跨年 `YYYY-MM-DD`）。
-    /// 契约 C1 起时间独占右列、轮次不再展示（轮次只保留在本字段以备其它入口读取）。
-    pub updated_at: String,
-    /// 真实用户轮数（已剔除宿主续轮提示）。
-    pub turn_count: usize,
-    /// 会话归属工作区 id（契约 C1 跨区前缀的判定输入；`None` = 默认工作区/未归属）。
-    pub workspace_id: Option<String>,
-    /// 工作区别名（契约 C1：缺失或空白时跨区前缀回落到 `workspace_id`）。
-    pub workspace_label: Option<String>,
-    /// 是否已归档（契约 C2：默认隐藏，列表内 `a` 切换显示）。
-    pub archived: bool,
-}
-
-/// `/resume` 列表的最近活动时间显示口径：同日只显示时刻，同年显示月日+时刻，
-/// 跨年显示日期。时间戳缺失/越界时回退为 `—`，绝不 panic。
-fn format_session_row_time(updated_at_ms: u64) -> String {
-    use chrono::{Datelike, Local, TimeZone};
-    if updated_at_ms == 0 {
-        return "—".to_string();
-    }
-    let Ok(updated_at_ms) = i64::try_from(updated_at_ms) else {
-        return "—".to_string();
-    };
-    let Some(dt) = Local.timestamp_millis_opt(updated_at_ms).single() else {
-        return "—".to_string();
-    };
-    let now = Local::now();
-    if dt.date_naive() == now.date_naive() {
-        dt.format("%H:%M").to_string()
-    } else if dt.year() == now.year() {
-        dt.format("%m-%d %H:%M").to_string()
-    } else {
-        dt.format("%Y-%m-%d").to_string()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderItem {
-    pub id: String,
-    pub name: String,
-    pub protocol: String,
-    pub base_url: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelItem {
-    pub id: String,
-    pub name: String,
-    /// `providers.json` 里显式声明的上下文窗口（`None` = 未声明，跟随能力预设）。
-    /// 与 `context_window_tokens` 必须分开：面板要能说清「这个数是我填的，还是预设补的」。
-    pub declared_context_window: Option<u32>,
-    /// 生效窗口（声明值 > 预设补缺）；渲染直接用它，不在每帧读盘。
-    pub context_window_tokens: Option<u32>,
-}
-
-impl ModelItem {
-    /// 只带 id/name 的条目（窗口未知）。
-    ///
-    /// 供未接注册表的调用方与测试构造：窗口字段必须显式建模，但这里的「不知道」是合法状态
-    /// （例如面板用空列表占位），不该逼每个调用方各写两个 `None`。
-    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            name: name.into(),
-            declared_context_window: None,
-            context_window_tokens: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AddingProviderStep {
-    Name,
-    BaseUrl,
-    ApiKey,
-    Commit,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct AddProviderForm {
-    pub name: String,
-    pub base_url: String,
-    pub api_key: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AddProviderPayload {
-    pub id: String,
-    pub name: String,
-    pub protocol: String,
-    pub base_url: String,
-    pub api_key: Option<String>,
-}
-
-impl AddProviderPayload {
-    pub fn validate(&self) -> Result<(), &'static str> {
-        if self.id.trim().is_empty() {
-            return Err("Provider ID 不能为空");
-        }
-        if self.name.trim().is_empty() {
-            return Err("Provider 名称不能为空");
-        }
-        let url = self.base_url.trim();
-        if !url.starts_with("http://") && !url.starts_with("https://") {
-            return Err("Base URL 必须是以 http:// 或 https:// 开头的合法地址");
-        }
-        match self.protocol.trim().to_lowercase().as_str() {
-            "openai" | "anthropic" | "gemini" | "ollama" => Ok(()),
-            _ => Err("不支持的协议类型"),
-        }
-    }
-}
-
 // ── 鼠标选择与复制契约模型 ───────────────────────────────────────────────────
 
 
@@ -1650,7 +1550,8 @@ pub struct TuiState {
     // 进阶交互状态
     pub permission_state: Option<PermissionState>,
     pub ask_user_state: Option<AskUserState>,
-    pub plan_state: Option<PlanState>,
+    /// 会话级 Plan 模式投影（模式开关 + 方案正文；步骤进度在 `todos_state`）。
+    pub plan_state: Option<PlanModeState>,
     pub task_board_state: Option<TaskBoardState>,
     /// 当前会话的 **todo 快照**（`todo_write` 工具写入；抽屉 Tasks 页签的唯一数据源）。
     ///
@@ -1672,7 +1573,8 @@ pub struct TuiState {
     /// PA-171 C1-T4：本会话最近一次「goal 续轮停止」的结构化原因（`None` = 未停止）。
     ///
     /// 与 `status_text`（瞬时文案）互补：状态行会被下一轮进度短语覆盖，本字段是
-    /// 「为什么不再自动续轮」的权威留痕，复位点与 `goal_round_cancel.reset()` 同处。
+    /// 「为什么不再自动续轮」的权威留痕。复位点**只有** `begin_turn_usage()`（轮次起点公共锚，
+    /// 覆盖用户提交 / Ask 作答 / 审批恢复 / goal 自动续轮）与 `reset_session_scope()`（换会话）。
     pub goal_rounds_stopped: Option<pony_agent_core::agent::goal::GoalRoundStopReason>,
     /// 波次 43：当前处于待决状态的宿主控制请求（真实 `list_pending_asks` 快照）。
     /// `None` = 没有待决请求；`Some` 时对话框提交/拒绝会回写控制面。
@@ -1946,7 +1848,8 @@ impl TuiState {
     /// 一行终态摘要（`本轮完成 · 用时 … · 工具 N 次` / `本轮失败 · 工具 N 次`），停止原因
     /// 紧跟其后就成了第二行——信息与摘要重复（「本轮在等你作答」正是屏幕上方的提问），
     /// 且把「目标已暂停」这个状态事实塞进对话流。可见性由三条既有通道承担：状态栏 goal 段
-    /// （`·停` / `·未续`）、`/goal` 面板的 `visible_line()`、`goal_rounds_stopped` 结构化日志。
+    /// （`◎` 续轮在跑 / `◌` 续轮未在跑）、`/goal` 面板的 `visible_line()`、`goal_rounds_stopped`
+    /// 结构化日志。
     pub fn apply_goal_rounds_stopped(
         &mut self,
         reason: pony_agent_core::agent::goal::GoalRoundStopReason,
@@ -2332,6 +2235,10 @@ impl TuiState {
     }
 
     /// wave-39 R3：发送新消息前清空本轮 usage 回执（跨轮由累计字段承载）。
+    ///
+    /// 2026-11-28：本方法同时是**续轮停止原因的唯复位点**（见方法体末段）。任一轮次起点
+    /// （用户提交 / Ask 作答 / 审批恢复 / goal 自动续轮）都经此，故「上一轮那句停止原因」
+    /// 在这里一次性作废，不需要每个开轮入口各自复制一行。
     pub fn begin_turn_usage(&mut self) {
         self.turn_usage = None;
         self.turn_cache_hit_tokens = 0;
@@ -2349,6 +2256,14 @@ impl TuiState {
         // 本轮开始的唯一复位点（含 goal 自动续轮等绕过派发点的入口）⇒
         // 上一轮的等待窗口立即失效，本轮要等到真实的 `calling_model` 事件才重新点亮。
         self.upstream_idle.reset();
+        // PA-171 C1-T4（2026-11-28 修正）：续轮停止原因同属**轮次**作用域 —— 任一轮次起点都
+        // 意味着「上一轮那句停止原因」不再成立（新一轮已经开跑）。
+        //
+        // 为什么必须收在这里：旧实现只在「用户提交消息」与「goal 自动起轮」两处置空，
+        // 而 Ask 作答与审批恢复走的是 `UiEvent::AskResumeTurn` / `ApprovalResumeTurn` 分支，
+        // 两者都不经那两处 ⇒ 作答后面板仍挂着「暂停中，等你作答」，与「已经重新开跑」
+        // 的事实互相打脸（底栏图标也还停在 `◌` 续轮未在跑）。
+        self.goal_rounds_stopped = None;
     }
 
     /// P0：应用一条指标结算快照（`TurnStreamEvent.metrics` → `UiEvent::StreamMetrics`）。
@@ -2909,18 +2824,17 @@ impl TuiState {
         self.end_overlay();
     }
 
+    /// 切换 **Plan 模式覆盖层**（`InteractionMode::PlanMode`，纯视图层）。
+    ///
+    /// 注意：真正的 Plan 模式开关在控制面（`/plan` / `/plan off` → `plan_mode_set`），
+    /// 这里只决定是否把方案正文以覆盖层铺开——两者刻意解耦，避免「关掉覆盖层」
+    /// 被误读成「退出 Plan 模式」。
     pub fn toggle_plan_mode(&mut self) {
-        if self.mode == InteractionMode::PlanMode {
-            self.mode = InteractionMode::Normal;
-            if let Some(ref mut plan) = self.plan_state {
-                plan.is_active_plan_mode = false;
-            }
+        self.mode = if self.mode == InteractionMode::PlanMode {
+            InteractionMode::Normal
         } else {
-            self.mode = InteractionMode::PlanMode;
-            if let Some(ref mut plan) = self.plan_state {
-                plan.is_active_plan_mode = true;
-            }
-        }
+            InteractionMode::PlanMode
+        };
     }
 
     /// Ctrl+T：任务抽屉开关（非模态覆盖层，不改 `mode`）。
@@ -2987,8 +2901,13 @@ impl TuiState {
             .map(|entry| entry.target.clone())
     }
 
-    pub fn update_plan(&mut self, plan: PlanState) {
+    pub fn update_plan(&mut self, plan: PlanModeState) {
         self.plan_state = Some(plan);
+    }
+
+    /// 用控制面投影刷新 Plan 模式状态；无状态（未激活且无方案）时清空。
+    pub fn update_plan_from_projection(&mut self, value: &serde_json::Value) {
+        self.plan_state = PlanModeState::from_projection(value);
     }
 
     pub fn update_task_board(&mut self, tasks: Vec<TuiTask>) {
@@ -3100,54 +3019,6 @@ pub fn resolve_context_window_tokens(state: &TuiState) -> u32 {
     DEFAULT_CONTEXT_WINDOW_TOKENS
 }
 
-/// 契约 F-H：可滚动行数（u32 承载）。
-///
-/// 旧实现把 `(total - visible)` 直接 `as u16`：超过 65535 视觉行时回绕，滚动位置会突然跳到顶部
-/// （真实缺陷）。这里改为饱和转换，并把「是否可以再滚」交给调用方比较，语义不变。
-pub fn calculate_scroll_offset(total_lines: usize, visible_height: usize) -> u32 {
-    total_lines
-        .saturating_sub(visible_height)
-        .try_into()
-        .unwrap_or(u32::MAX)
-}
-
-/// 契约 F-H：喂给 ratatui 的滚动偏移必须回到 u16（`Paragraph::scroll` 的入参类型）。
-///
-/// 饱和而不是截断：超过 u16::MAX 的逻辑偏移只能饱和渲染（终端行数上限所限），
-/// 但**内部状态**仍是 u32 真值，不再因为 cast 而回绕。
-pub fn clamp_render_scroll(offset: u32) -> u16 {
-    offset.min(u16::MAX as u32) as u16
-}
-
-// 状态感知动效字形集（精细化点阵与轨道流）：
-// 1. 思考中 (Thinking): 脉冲呼吸星芒 (· ✢ ✦ ✢)
-// 2. 生成中 (Responding): 盲文水滴波动 / 动态字符流 (⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
-// 3. 执行中 (ExecutingTool): 精致平滑弧光流 (◜ ◠ ◝ ◞ ◡ ◟)
-const THINKING_FRAMES: &[&str] = &["·", "✢", "✦", "✢"];
-const RESPONDING_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const EXECUTING_FRAMES: &[&str] = &["◜", "◠", "◝", "◞", "◡", "◟"];
-const DEFAULT_SPINNER_FRAMES: &[&str] = &["·", "•", "●", "•"];
-
-pub fn spinner_frame(tick: usize) -> &'static str {
-    DEFAULT_SPINNER_FRAMES[tick % DEFAULT_SPINNER_FRAMES.len()]
-}
-
-pub fn mode_status_icon(mode: &RuntimeMode, tick: usize) -> &'static str {
-    match mode {
-        RuntimeMode::Thinking => THINKING_FRAMES[tick % THINKING_FRAMES.len()],
-        RuntimeMode::Responding => RESPONDING_FRAMES[tick % RESPONDING_FRAMES.len()],
-        RuntimeMode::ExecutingTool(_) => executing_tool_frame(tick),
-        _ => spinner_frame(tick),
-    }
-}
-
-/// 契约 F-I：执行中工具行的动效帧。
-///
-/// 渲染路径只需要「当前是执行态 + tick」，不需要工具正文；旧调用点为此
-/// `msg.content.clone()` 构造了一个临时 `RuntimeMode::ExecutingTool(String)`（每帧一次正文拷贝）。
-fn executing_tool_frame(tick: usize) -> &'static str {
-    EXECUTING_FRAMES[tick % EXECUTING_FRAMES.len()]
-}
 
 impl TuiState {
     // ── 输入编辑（光标感知，按 char 索引，保证 CJK 安全）──────────────────
@@ -3556,36 +3427,13 @@ impl ProviderSelectionResolver for DynamicProviderResolver {
             return self.registry.resolve_selection(None, model_id);
         }
 
-        let mut base = self.gateway_url.trim_end_matches('/').to_string();
-        if !base.ends_with("/v1") {
-            base.push_str("/v1");
-        }
-
-        ResolvedProviderSelection {
-            requested_name: "ponyllm".to_string(),
-            provider_name: "ponyllm".to_string(),
-            protocol: ProviderProtocol::OpenAiCompletions,
-            base_url: base,
-            auth_type: ProviderAuthType::Auto,
-            api_key_env_var: "PONYLLM_API_KEY".to_string(),
-            api_key: self.api_key.clone(),
-            model: model_id.unwrap_or(&self.model).to_string(),
-            temperature: 0.2,
-            max_output_tokens: 4096,
-            reasoning_effort: None,
-            reasoning_budget_tokens: None,
-            capabilities: ProviderModelCapabilities {
-                supports_tools: true,
-                supports_streaming: true,
-                supports_image_input: true,
-                supports_reasoning: false,
-                context_window_tokens: Some(
-                    pony_agent_core::agent::config::DEFAULT_CONTEXT_WINDOW_TOKENS,
-                ),
-                ..Default::default()
-            },
-            thinking_param_pattern: ThinkingParamPattern::None,
-        }
+        // 兜底形状单源在 `pony_agent_core::agent::config::gateway_fallback_selection`
+        // （与 CLI 共用）；本处只决定「是否走到兜底」这一策略。
+        pony_agent_core::agent::config::gateway_fallback_selection(
+            &self.gateway_url,
+            self.api_key.clone(),
+            model_id.unwrap_or(&self.model),
+        )
     }
 
     /// PA-172 §3.5 W1（生产注入闭环）：上游时限/重试策略**必须**由注册表真实提供。
@@ -4047,58 +3895,41 @@ fn sync_state_with_registry(state: &mut TuiState) {
     }
 }
 
-/// PA-141 / C-141-3 宿主盖章面（TUI 侧唯一合法入口）：把会话内最早的 `draft` 计划推进到
-/// `executing`。
+/// `/approve`：批准当前会话**已提交待审**的 Plan 方案（宿主盖章面，ADR 2026-11-27）。
 ///
-/// 为什么需要它：`draft` 计划存在时，所有写类/执行类工具都会被 `plan_draft_gate` 拒绝，而
-/// 解锁只有两条路——`start_execution`（需要宿主注入 `PlanExecutionApproval`）或 `abort`。
-/// TUI 此前把 `plan_execution_approval` 写死为 `None`，于是用户只能看着模型反复请求批准，
-/// 永远解不开锁。`/approve` 就是那句"宿主盖章"：只有用户显式执行它才会发生，
-/// 模型工具参数永远无法伪造（C-141-3）。
+/// Plan 模式下写/执行工具被硬拦截，唯一解锁路径是「用户批准 ExitPlanMode 提交的方案」
+/// 或 `/plan off`。本函数就是那句"宿主盖章"：只有用户显式执行它才会发生，
+/// 模型工具参数永远无法伪造。
 ///
 /// 返回写入状态行的一次性提示文案（失败也不 panic：面板照常可用）。
-pub fn approve_earliest_draft_plan(control_plane: &HostControlPlane, session_id: &str) -> String {
-    let plans_value = control_plane.plan_list(session_id);
-    let Some(draft) = plans_value.as_array().and_then(|plans| {
-        plans.iter().find(|plan| {
-            plan.get("lifecycle").and_then(|value| value.as_str()) == Some("draft")
-        })
-    }) else {
-        return "当前会话没有待批准的草稿计划（/plan 查看）".to_string();
-    };
-    let plan_id = draft
-        .get("planId")
-        .and_then(|value| value.as_str())
-        .unwrap_or_default();
-    let revision = draft
-        .get("revision")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(0);
-    if plan_id.is_empty() {
-        return "计划投影缺少 planId，无法批准".to_string();
+pub fn approve_pending_plan(control_plane: &HostControlPlane, session_id: &str) -> String {
+    let state = control_plane.plan_mode_get(session_id);
+    let active = state.get("active").and_then(serde_json::Value::as_bool) == Some(true);
+    let has_plan = state
+        .get("plan")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|plan| !plan.trim().is_empty());
+    if !active {
+        return "当前会话不在 Plan 模式（/plan 进入）".to_string();
     }
-    match control_plane.plan_execution_approve(session_id, plan_id, revision) {
-        Ok(approved) => {
-            let next_revision = approved
-                .get("revision")
-                .and_then(|value| value.as_u64())
-                .unwrap_or(revision);
-            format!(
-                "已批准执行计划 {plan_id}（revision {revision} → {next_revision}）：写文件/跑命令已解锁"
-            )
-        }
-        Err(error) => format!("批准计划失败：{error}"),
+    if !has_plan {
+        return "当前会话还没有提交待审方案（模型调用 ExitPlanMode 后即可批准）".to_string();
+    }
+    match control_plane.plan_mode_review(
+        session_id,
+        pony_agent_core::agent::plan_mode::PlanReviewDecision::Approve,
+    ) {
+        Ok(_) => "已批准方案：Plan 模式已退出，写文件/跑命令已解锁".to_string(),
+        Err(error) => format!("批准方案失败：{error}"),
     }
 }
 
-/// `/approve` 的落地实现：先盖宿主章，再把最新计划投影推给面板（失败也不 panic）。
+/// `/approve` 的落地实现：先批准方案，再把最新模式状态推给面板（失败也不 panic）。
 fn handle_approve_command(control_plane: &HostControlPlane, state: &mut TuiState) {
-    let notice = approve_earliest_draft_plan(control_plane, &state.session_id);
+    let notice = approve_pending_plan(control_plane, &state.session_id);
     state.set_status_notice(notice);
-    let plans_val = control_plane.plan_list(&state.session_id);
-    if let Some(plan_state) = tui_plan_from_value(&plans_val) {
-        state.update_plan(plan_state);
-    }
+    let projection = control_plane.plan_mode_get(&state.session_id);
+    state.update_plan_from_projection(&projection);
 }
 
 /// wave-38 R1.4 可测接缝：由 `TuiState` 组装发送给 `start_turn_stream` 的唯一 `TurnInput`。
@@ -4191,27 +4022,9 @@ pub fn resolve_resumed_workspace_binding(
 fn build_control_plane(workspace: &std::path::Path, gateway_url: &str, model: &str) -> HostControlPlane {
     // 彻底复用桌面端体系：直接使用与桌面端相同的生产环境默认 SessionStore（默认加载与写入 ~/.pony-agent/sessions.sqlite 或 sessions.json）
     // 使得 TUI 创建和更新的会话在桌面端无缝可见与互通。
-    let api_key = std::env::var("PONYLLM_API_KEY")
-        .or_else(|_| std::env::var("PONY_API_KEY"))
-        .ok()
-        .or_else(|| {
-            let cfg_path = dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join(".config")
-                .join("ponyllm")
-                .join("ponyllm.toml");
-            if let Ok(content) = std::fs::read_to_string(cfg_path) {
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.starts_with("api_key") {
-                        if let Some(val) = trimmed.split('=').nth(1) {
-                            return Some(val.trim().trim_matches('"').to_string());
-                        }
-                    }
-                }
-            }
-            None
-        });
+    // 网关 key 解析链（env > env 别名 > 遗留 ponyllm.toml）单源在 pony-provider：
+    // 与 `ponycli` 共用同一条链，避免两个 bin 同机同配置拿到不同的 key。
+    let api_key = pony_agent_core::agent::config::gateway_api_key_from_env_or_legacy_config();
 
     let resolver = DynamicProviderResolver {
         gateway_url: gateway_url.to_string(),
@@ -4297,7 +4110,7 @@ const GUTTER: u16 = 3;
 
 /// 消息轨道：左侧 2 列承载角色/工具字形，所有正文从轨道之后起排。
 /// 这样用户正文、助手正文、工具文本共享同一条文本基线。
-const RAIL: usize = 2;
+pub(crate) const RAIL: usize = 2;
 
 /// 契约 C8（`.dev-team/contract-matrix-thinking-bottom-gap.md`）：消息区下缘与 Composer 色带
 /// 之间**恒定保留**的空白行数（阅读呼吸，防止最后一行正文/状态行贴住输入框）。
@@ -4312,274 +4125,6 @@ pub const CHAT_BOTTOM_GAP: u16 = 2;
 /// 恒留 1 行空白后，抽屉与 Composer 是两个清晰的视觉层。
 pub const DRAWER_INPUT_GAP: u16 = 1;
 
-/// 极简字形集：只用三种标记，避免图标噪音。
-const GLYPH_RUNNING: &str = "◦";
-const GLYPH_DONE: &str = "✓";
-const GLYPH_FAIL: &str = "✕";
-const CARET: &str = "▏";
-
-fn ink() -> Style {
-    Style::default().fg(theme::INK)
-}
-
-fn ink_soft() -> Style {
-    Style::default().fg(theme::INK_SOFT)
-}
-
-fn muted() -> Style {
-    Style::default().fg(theme::MUTED)
-}
-
-fn faint() -> Style {
-    Style::default().fg(theme::FAINT)
-}
-
-
-
-
-/// 1px 发丝分隔线（不是边框，只是一条极淡的横线）。
-fn hairline(width: usize) -> Line<'static> {
-    Line::from(Span::styled(
-        "▁".repeat(width.max(1)),
-        Style::default().fg(theme::HAIRLINE),
-    ))
-}
-
-fn blank() -> Line<'static> {
-    Line::raw("")
-}
-
-/// 宽松行距的块边界判定：ATX 标题行（`#`~`######` 后跟空格）。
-///
-/// 口径与 `markdown::render_markdown_line` 的标题分支严格一致（同一判据的两处表达，
-/// 改动必须同提交对齐）：标题是段落级视觉节点，只有它在宽松行距下拿到前后各 1 行呼吸；
-/// 正文相邻行一律不插行。
-fn is_markdown_heading_line(raw: &str) -> bool {
-    let trimmed = raw.trim_start();
-    let hash_count = trimmed.chars().take_while(|&c| c == '#').count();
-    hash_count > 0 && trimmed[hash_count..].starts_with(' ')
-}
-
-/// 按显示宽度折行，保留 span 样式；用于所有正文（CJK 不会错位）。
-fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
-    let width = width.max(1);
-    if line.spans.is_empty() {
-        return vec![blank()];
-    }
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let mut current: Vec<Span<'static>> = Vec::new();
-    let mut col = 0usize;
-    for span in &line.spans {
-        if span.content.is_empty() {
-            continue;
-        }
-        let style = span.style;
-        let mut buf = String::new();
-        for ch in span.content.chars() {
-            let w = char_width(ch);
-            if col + w > width && col > 0 && !is_no_line_start(ch) {
-                if !buf.is_empty() {
-                    current.push(Span::styled(std::mem::take(&mut buf), style));
-                }
-                out.push(Line::from(std::mem::take(&mut current)));
-                col = 0;
-            }
-            buf.push(ch);
-            col += w;
-        }
-        if !buf.is_empty() {
-            current.push(Span::styled(buf, style));
-        }
-    }
-    if !current.is_empty() || out.is_empty() {
-        out.push(Line::from(current));
-    }
-    out
-}
-
-/// 保证末尾恰好有 n 个空行（用于区分「段间距 1 行」与「轮间距 2 行」的节拍）。
-fn push_gap(lines: &mut Vec<Line<'static>>, n: usize) {
-    if lines.is_empty() {
-        return;
-    }
-    let mut blanks = 0usize;
-    for line in lines.iter().rev() {
-        if line.spans.iter().all(|s| s.content.trim().is_empty()) {
-            blanks += 1;
-        } else {
-            break;
-        }
-    }
-    for _ in blanks..n {
-        lines.push(blank());
-    }
-}
-
-fn push_wrapped(lines: &mut Vec<Line<'static>>, line: Line<'static>, width: usize) {
-    let mut wrapped = wrap_line(&line, width);
-    // 行首禁则（跨行）：模型自带换行后若行首是标点，悬挂回上一行行尾。
-    if !lines.is_empty() {
-        let mut pulled: Option<(char, Style)> = None;
-        if let Some(first) = wrapped.first_mut() {
-            if let Some(span) = first.spans.first_mut() {
-                if let Some(ch) = span.content.chars().next() {
-                    if is_no_line_start(ch) {
-                        span.content = span.content.chars().skip(1).collect();
-                        let style = span.style;
-                        pulled = Some((ch, style));
-                    }
-                }
-            }
-        }
-        if let Some((ch, style)) = pulled {
-            if let Some(prev) = lines.last_mut() {
-                if let Some(last) = prev.spans.last_mut() {
-                    let merged = format!("{}{}", last.content, ch);
-                    last.content = merged.into();
-                } else {
-                    prev.spans.push(Span::styled(ch.to_string(), style));
-                }
-            }
-        }
-    }
-    lines.extend(wrapped);
-}
-
-/// 只在不重复的前提下插入空行，保持「行间距呼吸」而不产生连续空行噪音。
-fn push_blank(lines: &mut Vec<Line<'static>>) {
-    if let Some(last) = lines.last() {
-        let is_blank = last.spans.iter().all(|s| s.content.trim().is_empty());
-        if !is_blank {
-            lines.push(blank());
-        }
-    }
-}
-
-
-fn pad_line_with_bg(mut line: Line<'static>, width: usize, bg: ratatui::style::Color) -> Line<'static> {
-    let used = line_display_width(&line);
-    if used < width {
-        line.spans.push(Span::styled(
-            " ".repeat(width - used),
-            Style::default().bg(bg),
-        ));
-    }
-    line
-}
-
-/// 轨道缩进折行：首行用 first 前缀、续行用 cont 前缀，正文宽度统一。
-fn push_prefixed(
-    lines: &mut Vec<Line<'static>>,
-    first: Vec<Span<'static>>,
-    cont: Vec<Span<'static>>,
-    body: Line<'static>,
-    body_width: usize,
-) {
-    for (i, line) in wrap_line(&body, body_width.max(1)).into_iter().enumerate() {
-        let mut spans = if i == 0 { first.clone() } else { cont.clone() };
-        spans.extend(line.spans);
-        lines.push(Line::from(spans));
-    }
-}
-
-fn blank_rail(style: Style) -> Vec<Span<'static>> {
-    vec![Span::styled(" ".repeat(RAIL), style)]
-}
-
-
-
-
-
-
-/// 用户消息：低对比表面块 + 左侧骨色竖条。用「材质」而不是文字标签区分角色。
-/// 块内含 1 行上/下呼吸留白，正文回到与助手/工具相同的文本列。
-fn push_user_block(lines: &mut Vec<Line<'static>>, content: &str, width: usize) {
-    // 用户轮**不再画左侧竖线**：竖线会被终端选中复制带走，粘到剪贴板里污染正文。
-    // 仍然用 `RAIL` 列缩进 + SURFACE 底色区分角色，复制出来的就是纯正文。
-    let bg = theme::SURFACE;
-    let fill_style = Style::default().bg(bg);
-    let gutter = || Span::styled(" ".repeat(RAIL), fill_style);
-    let body_w = width.saturating_sub(RAIL + 1).max(1);
-
-    let block_pad = |lines: &mut Vec<Line<'static>>| {
-        lines.push(pad_line_with_bg(Line::from(vec![gutter()]), width, bg));
-    };
-
-    block_pad(lines);
-    let mut wrote_body = false;
-    for raw in content.lines() {
-        let body = Line::from(Span::styled(
-            raw.to_string(),
-            Style::default().fg(theme::INK_SOFT).bg(bg),
-        ));
-        for wrapped in wrap_line(&body, body_w) {
-            let mut spans = vec![gutter()];
-            spans.extend(
-                wrapped
-                    .spans
-                    .into_iter()
-                    .map(|s| Span::styled(s.content, s.style.bg(bg))),
-            );
-            lines.push(pad_line_with_bg(Line::from(spans), width, bg));
-            wrote_body = true;
-        }
-    }
-    if !wrote_body {
-        let mut spans = vec![gutter()];
-        spans.push(Span::styled(String::new(), Style::default().bg(bg)));
-        lines.push(pad_line_with_bg(Line::from(spans), width, bg));
-    }
-    block_pad(lines);
-}
-
-/// 工具行分层：动作名保留可读性，参数/结果退到次级墨色。
-fn tool_line_spans(
-    glyph: &str,
-    glyph_style: Style,
-    head_style: Style,
-    content: &str,
-) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
-    // 工具描述常带行内 markdown 记号；工具行不是富文本，直接去掉反引号/加粗星号。
-    let cleaned = content.replace('`', "").replace("**", "");
-    let (head, detail) = cleaned
-        .split_once(" · ")
-        .or_else(|| content.split_once("  "))
-        .map(|(h, d)| (h.to_string(), d.to_string()))
-        .unwrap_or_else(|| (content.to_string(), String::new()));
-    let prefix = vec![Span::styled(format!("{} ", glyph), glyph_style)];
-    let mut body = vec![Span::styled(head, head_style)];
-    if !detail.is_empty() {
-        // 参数/结果属于中间过程，压到最暗一档。
-        body.push(Span::styled(format!(" · {}", detail), faint()));
-    }
-    (prefix, body)
-}
-
-/// 输入框视觉折行：按显示宽度硬折行 + 尊重显式换行符，返回字符区间。
-fn layout_input(text: &str, width: usize) -> Vec<(usize, usize)> {
-    let chars: Vec<char> = text.chars().collect();
-    let width = width.max(1);
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    let mut start = 0usize;
-    let mut col = 0usize;
-    for (i, ch) in chars.iter().enumerate() {
-        if *ch == '\n' {
-            ranges.push((start, i));
-            start = i + 1;
-            col = 0;
-            continue;
-        }
-        let w = char_width(*ch);
-        if col + w > width && col > 0 {
-            ranges.push((start, i));
-            start = i;
-            col = 0;
-        }
-        col += w;
-    }
-    ranges.push((start, chars.len()));
-    ranges
-}
 
 /// 输入区**最大显示行数**（含底部 1 行呼吸留白）。
 ///
@@ -7697,19 +7242,8 @@ pub fn render_ask_user_dialog_stub(f: &mut Frame, state: &TuiState) {
     );
 }
 
+/// Plan 模式覆盖层：只展示**模式状态与方案正文**（步骤进度看 Todos 页签）。
 pub fn render_plan_panel_stub(f: &mut Frame, state: &TuiState) {
-    let plan = match &state.plan_state {
-        Some(p) => p,
-        None => {
-            render_pending_empty_state(
-                f,
-                "Plan 计划模式与步骤展示",
-                "当前会话还没有计划；模型调用 Plan 后会实时显示步骤进度",
-                "/plan 或 Esc 退出计划模式",
-            );
-            return;
-        }
-    };
     let area = f.area();
     let pw = 80u16.min(area.width.saturating_sub(4)).max(20);
     let ph = 18u16.min(area.height.saturating_sub(2)).max(6);
@@ -7722,39 +7256,52 @@ pub fn render_plan_panel_stub(f: &mut Frame, state: &TuiState) {
     let body = draw_panel(
         f,
         rect,
-        "Plan 计划模式与步骤展示",
-        "/plan 或 Esc 退出计划模式",
+        "Plan 模式",
+        "/plan off 退出 · /approve 批准方案 · Esc 关闭",
     );
     let inner_w = body.width as usize;
-
     let mut lines: Vec<Line<'static>> = Vec::new();
 
-    // 计划概要/总纲
+    let Some(plan) = state.plan_state.as_ref() else {
+        lines.push(Line::from(Span::styled(
+            "  当前会话未启用 Plan 模式",
+            Style::default().fg(theme::INK),
+        )));
+        lines.push(blank());
+        lines.push(Line::from(Span::styled(
+            "  /plan 进入：先出方案，批准后才解锁写/执行",
+            faint(),
+        )));
+        f.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(theme::SURFACE)),
+            body,
+        );
+        return;
+    };
+
+    let (state_label, state_style) = if plan.plan_approved {
+        ("已批准", Style::default().fg(theme::ACCENT))
+    } else if plan.active {
+        ("规划中 · 写/执行已锁定", Style::default().fg(theme::WARN))
+    } else {
+        ("未激活", Style::default().fg(theme::MUTED))
+    };
     lines.push(Line::from(vec![
-        Span::styled(
-            format!("  实施计划: {}", plan.summary),
-            Style::default().fg(theme::INK).add_modifier(Modifier::BOLD),
-        ),
+        Span::styled("  状态：" , faint()),
+        Span::styled(state_label, state_style.add_modifier(Modifier::BOLD)),
     ]));
     lines.push(blank());
-
-    // 渲染各步骤
-    if plan.steps.is_empty() {
-        lines.push(Line::from(Span::styled("  尚无正在执行的步骤", faint())));
-    } else {
-        for (idx, step) in plan.steps.iter().enumerate() {
-            let is_focused = idx == plan.selected_step_index;
-            let (icon, _icon_style) = match step.status {
-                PlanStepStatus::Completed => ("✔", Style::default().fg(theme::ACCENT)),
-                PlanStepStatus::InProgress => ("●", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
-                PlanStepStatus::Pending => ("○", Style::default().fg(theme::MUTED)),
-                PlanStepStatus::Failed => ("✘", Style::default().fg(theme::MUTED)),
-            };
-
-            let left = format!("  {} {}. {}", icon, idx + 1, step.name);
-            let right = step.summary.as_str();
-            lines.push(list_row(is_focused, &left, right, inner_w));
+    lines.push(Line::from(Span::styled("  方案：", faint())));
+    match plan.plan.as_deref().map(str::trim) {
+        Some(plan_text) if !plan_text.is_empty() => {
+            for line in plan_text.lines().take(ph.saturating_sub(6) as usize) {
+                lines.push(list_row(false, &format!("  {line}"), "", inner_w));
+            }
         }
+        _ => lines.push(Line::from(Span::styled(
+            "  模型尚未提交方案（ExitPlanMode 后出现在这里）",
+            faint(),
+        ))),
     }
 
     f.render_widget(
@@ -9462,6 +9009,64 @@ fn refresh_session_selector(
     };
 }
 
+/// `/plan` 的参数提取：返回 `Some("")`（进入模式）或 `Some("off")`（退出模式）。
+///
+/// `/plan` 允许带参数（`/plan off`），故与 `/goal`、`/archive` 一样必须在**整串匹配**的
+/// `known_command` 分发之前判定。未知参数按「进入模式」处理并原样回传，由
+/// [`apply_plan_mode_switch`] 明确提示（不静默吞掉用户的意图）。
+fn plan_command_arg(input: &str) -> Option<String> {
+    if match_command_token(input) != Some("/plan") {
+        return None;
+    }
+    Some(
+        input
+            .trim()
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim().to_string())
+            .unwrap_or_default(),
+    )
+}
+
+/// `/plan` 的落地实现：切模式 + 同步投影 + 铺开/收起覆盖层 + 状态行回执。
+///
+/// Plan 模式是**会话级协作模式**（写/执行硬拦截），覆盖层只是视图：进入时铺开，
+/// 退出时收起，两者刻意解耦（Esc 关掉覆盖层不等于退出 Plan 模式）。
+fn apply_plan_mode_switch(
+    state: &mut TuiState,
+    control_plane: &HostControlPlane,
+    arg: &str,
+) {
+    let turn_off = arg.trim().eq_ignore_ascii_case("off");
+    match control_plane.plan_mode_set(
+        &state.session_id,
+        if turn_off {
+            pony_agent_core::agent::plan_mode::ModeToggle::Exit
+        } else {
+            pony_agent_core::agent::plan_mode::ModeToggle::Enter
+        },
+    ) {
+        Ok(projection) => {
+            state.update_plan_from_projection(&projection);
+            let entering = state.mode != InteractionMode::PlanMode && !turn_off;
+            let leaving = state.mode == InteractionMode::PlanMode && turn_off;
+            if entering || leaving {
+                state.toggle_plan_mode();
+            }
+            state.set_status_notice(if turn_off {
+                "已退出 Plan 模式：写/执行工具已解锁".to_string()
+            } else if arg.trim().is_empty() {
+                "已进入 Plan 模式：写/执行工具锁定，出方案后 /approve 批准".to_string()
+            } else {
+                format!(
+                    "已进入 Plan 模式（忽略未知参数 `{}`）：出方案后 /approve 批准",
+                    arg.trim()
+                )
+            });
+        }
+        Err(error) => state.set_status_notice(format!("Plan 模式切换失败：{error}")),
+    }
+}
+
 /// C6：`/archive` 的参数提取（`match_command_token` 与命令表同源；`/archivex` 不是命令）。
 ///
 /// `/archive` 允许带参数（`/archive <id>`），故与 `/goal` 一样必须在**整串匹配**的
@@ -10329,6 +9934,85 @@ pub fn session_pending_host_request_count(
     )
 }
 
+/// O1-B（2026-11-27）：宿主作答（Ask / 审批）之后**重入** goal 自动续轮。
+///
+/// 为什么必须有它：本仓把「人类输入」建模成 turn 终态（`WaitingHost` ⇒ `suspended` ⇒ 循环退出），
+/// 于是 Ask/审批与 goal 续轮在同一维度上互斥。作答后的那次 run-bound 单步跑完若没人把循环重新
+/// 拉起来，目标就永久停在 `active + Armed`，而 UI 仍显示「进行中」（审核报告 P0-1）。
+///
+/// 判定口径（单一 gate，与循环内同源）：
+/// - `Completed` ⇒ 继续推进（先确认该会话仍有 Armed 目标、且**没有**新的待作答请求）；
+/// - `Suspended` ⇒ 链式挂起（作答后又撞审批/提问）：**Pause**，可见原因 `TurnSuspended`，
+///   等人继续作答（下一轮作答会再次走到本函数）；
+/// - 其余 ⇒ 按 gate 的停止原因可见上报（绝不静默）。
+///
+/// 注意：这里**不**重置取消令牌（用户按过 Esc 就该停），由 `goal_round_gate` 的 `cancelled` 判据兜住。
+#[allow(clippy::too_many_arguments)]
+fn resume_goal_rounds_after_host_answer(
+    outcome: &pony_agent_core::agent::control_plane::TurnStreamOutcome,
+    turn_control_plane: &Arc<HostControlPlane>,
+    sink: &Arc<TuiTurnSink>,
+    turn_input: &TurnInput,
+    session_id: &str,
+    cancel: &GoalRoundCancelToken,
+    current_turn: &std::sync::Mutex<Option<String>>,
+    loop_lease: &GoalRoundLoopLeaseRegistry,
+) {
+    use pony_agent_core::agent::control_plane::TurnStreamOutcome;
+    use pony_agent_core::agent::goal::{
+        active_goal_for_session, goal_round_outcome_gate, GoalRoundGateDecision,
+        GoalRoundStepOutcome, GoalRoundStopReason,
+    };
+
+    let step = match outcome {
+        TurnStreamOutcome::Completed => GoalRoundStepOutcome::Completed,
+        TurnStreamOutcome::Failed { .. } => GoalRoundStepOutcome::Failed,
+        TurnStreamOutcome::Suspended => GoalRoundStepOutcome::Suspended,
+        TurnStreamOutcome::Cancelled => GoalRoundStepOutcome::Cancelled,
+        TurnStreamOutcome::Unknown => GoalRoundStepOutcome::Unclassified,
+    };
+
+    // 无 Armed 目标 ⇒ 作答只服务了这一轮，没有可续的目标（不冒充「续轮已停止」）。
+    let Some(goal) = active_goal_for_session(session_id) else {
+        return;
+    };
+
+    match goal_round_outcome_gate(step) {
+        GoalRoundGateDecision::Continue => {
+            let _ = run_goal_rounds(
+                turn_control_plane,
+                sink,
+                turn_input,
+                session_id,
+                cancel,
+                current_turn,
+                loop_lease,
+            );
+        }
+        GoalRoundGateDecision::Pause => {
+            // 链式挂起：目标仍 Armed，下一轮作答会再次重入；此处只把「暂停」讲清楚。
+            report_goal_rounds_stopped(
+                sink,
+                session_id,
+                GoalRoundStopReason::TurnSuspended,
+                0,
+                goal.rounds_started,
+                goal.max_goal_rounds,
+            );
+        }
+        GoalRoundGateDecision::Stop(reason) => {
+            report_goal_rounds_stopped(
+                sink,
+                session_id,
+                reason,
+                0,
+                goal.rounds_started,
+                goal.max_goal_rounds,
+            );
+        }
+    }
+}
+
 /// 契约 F-G①/F-G3（ADR 0092）+ PA-171 C1/C2：goal 自动续轮主循环。
 ///
 /// 停止判据（判定顺序冻结于 `.dev-team/contract-matrix-pa171.md` §2.3 C1-T3）：
@@ -10339,6 +10023,8 @@ pub fn session_pending_host_request_count(
 ///
 /// 停止必须**可见**（`UiEvent::GoalRoundsStopped` → 状态行 + 消息区），绝不静默 `break`。
 /// 独立成函数，避免继续把 `tui_event_loop` 撑大（规模门禁是只许降不许升的棘轮）。
+/// 返回 `needs_streaming_reset`：`true` 表示未产生任何终态事件就退出（调用方若预先置了
+/// `is_streaming = true`，须发 `GoalAutoStartAborted` 复位）。
 fn run_goal_rounds(
     turn_control_plane: &Arc<HostControlPlane>,
     sink: &Arc<TuiTurnSink>,
@@ -10347,9 +10033,9 @@ fn run_goal_rounds(
     cancel: &GoalRoundCancelToken,
     current_turn: &std::sync::Mutex<Option<String>>,
     loop_lease: &GoalRoundLoopLeaseRegistry,
-) {
+) -> bool {
     use pony_agent_core::agent::goal::{
-        advance_goal_round_for_outcome, build_goal_round_message, goal_round_stop_reason,
+        advance_goal_round_for_outcome, build_goal_round_message,
         GoalRoundOutcome, GoalRoundStopReason,
     };
 
@@ -10369,12 +10055,13 @@ fn run_goal_rounds(
             rounds_started,
             max_rounds,
         );
-        return;
+        return true;
     };
 
     let mut consecutive: u32 = 0;
     // C1：连续失败计数（本循环局部，随循环消亡；旧实现只数「开了几轮」）。
     let mut failures: u32 = 0;
+    let mut awaiting_terminal = true;
     loop {
         let Some(active_goal) = pony_agent_core::agent::goal::active_goal_for_session(session_id)
         else {
@@ -10391,33 +10078,36 @@ fn run_goal_rounds(
             );
             break;
         };
-        // 既有 F-G3 让位：有待作答 Ask/审批时必须先让人回答（状态由既有面板承担，不新增变体）。
-        if session_has_pending_host_requests(turn_control_plane, session_id) {
-            // PA-172 §8 B5：让位语义**不变**（不新增变体，可见原因仍由 Ask/审批面板承担），
-            // 但原先这里是静默 break ⇒ 补结构化日志（矩阵 G5：不得静默跳过）。
-            let (pending_asks, pending_approvals) =
-                session_pending_host_request_count(turn_control_plane, session_id);
+        // O2（2026-11-27）：轮次边界判定走**唯一** gate（与 core 循环同一函数，不再各写一套）。
+        //
+        // 顺序与语义（真源 `pony_storage::goal::goal_round_gate`）：有待作答 Ask/审批 ⇒ **Pause**
+        // （让位，且不计失败、不烧预算；作答后宿主会重入续轮）→ 连续失败熔断 → 目标预算 →
+        // 每线程自动续轮预算。旧实现在这里先手工判让位、再拼两个判据，正是判据漂移的入口。
+        let (pending_asks, pending_approvals) =
+            session_pending_host_request_count(turn_control_plane, session_id);
+        let decision = pony_agent_core::agent::goal::goal_round_gate(
+            pony_agent_core::agent::goal::GoalRoundGateInput {
+                has_active_goal: true,
+                cancelled: cancel.is_cancelled_for(session_id),
+                pending_asks,
+                pending_approvals,
+                consecutive_failures: failures,
+                rounds_started: active_goal.rounds_started,
+                max_rounds: active_goal.max_goal_rounds,
+                consecutive_auto_continues: consecutive,
+                max_auto_continues:
+                    pony_agent_core::agent::planner::MAX_CONSECUTIVE_AUTO_CONTINUES as u32,
+            },
+        );
+        if decision.is_pause() {
+            // PA-172 §8 B5：让位可见原因由 Ask/审批面板承担，但**必须**留结构化日志
+            // （矩阵 G5：不得静默跳过）。暂停语义：目标仍 Armed，作答后重入续轮。
             log_goal_rounds_yield_pending_requests(
                 session_id,
                 pending_asks.saturating_add(pending_approvals),
             );
-            break;
         }
-        let stop_reason = goal_round_stop_reason(
-            cancel.is_cancelled_for(session_id),
-            failures,
-            active_goal.rounds_started,
-            active_goal.max_goal_rounds,
-        )
-        .or_else(|| {
-            should_abort_goal_rounds(
-                cancel.is_cancelled_for(session_id),
-                consecutive,
-                pony_agent_core::agent::planner::MAX_CONSECUTIVE_AUTO_CONTINUES as u32,
-            )
-            .then_some(GoalRoundStopReason::AutoContinueBudget)
-        });
-        if let Some(reason) = stop_reason {
+        if let Some(reason) = decision.stop_reason() {
             report_goal_rounds_stopped(
                 sink,
                 session_id,
@@ -10450,10 +10140,12 @@ fn run_goal_rounds(
             input: next_input,
         };
         consecutive += 1;
+        awaiting_terminal = true;
         // C1 真值：只拿 `Result` 不够 —— 429 轮是「执行成功 + failed 终态」，
         // 故走检查版入口拿终态归约；`Err` = 该轮已执行过但收口失败（不重跑，按失败轮计）。
         match turn_control_plane.start_turn_stream_checked(sink.as_ref(), next_cmd) {
             Ok(pony_agent_core::agent::control_plane::TurnStreamOutcome::Completed) => {
+                awaiting_terminal = false;
                 failures = 0;
                 // C2：只有成功轮推进 `rounds_started`。
                 match advance_goal_round_for_outcome(&active_goal.id, GoalRoundOutcome::Succeeded) {
@@ -10495,11 +10187,18 @@ fn run_goal_rounds(
             }
             // C2：失败轮**不推进预算**，只累计连续失败。
             Ok(pony_agent_core::agent::control_plane::TurnStreamOutcome::Failed { .. }) => {
+                awaiting_terminal = false;
                 failures = failures.saturating_add(1);
             }
             // 取消 / 挂起 / 无可采终态：本轮不成功 ⇒ 停止续轮（不烧预算、不计失败），
             // 并把自己作为**同一个停止上报路径**（状态行 + 消息区 + 结构化日志），不留静默 break。
             Ok(outcome) => {
+                if !matches!(
+                    outcome,
+                    pony_agent_core::agent::control_plane::TurnStreamOutcome::Unknown
+                ) {
+                    awaiting_terminal = false;
+                }
                 report_goal_rounds_stopped(
                     sink,
                     session_id,
@@ -10535,6 +10234,7 @@ fn run_goal_rounds(
             }
         }
     }
+    awaiting_terminal
 }
 
 // PA-172 §7.1（遗留 #7/#12）：`GoalRoundLoopLease` / `GoalRoundLoopLeaseRegistry` 与
@@ -10576,14 +10276,33 @@ fn report_goal_rounds_stopped(
 fn goal_round_stop_reason_for_outcome(
     outcome: &pony_agent_core::agent::control_plane::TurnStreamOutcome,
 ) -> pony_agent_core::agent::goal::GoalRoundStopReason {
-    use pony_agent_core::agent::control_plane::TurnStreamOutcome;
-    use pony_agent_core::agent::goal::GoalRoundStopReason;
-    match outcome {
-        TurnStreamOutcome::Cancelled => GoalRoundStopReason::Cancelled,
-        TurnStreamOutcome::Suspended => GoalRoundStopReason::TurnSuspended,
-        TurnStreamOutcome::Completed => GoalRoundStopReason::TurnUnclassified,
-        TurnStreamOutcome::Failed { .. } => GoalRoundStopReason::TurnUnclassified,
-        TurnStreamOutcome::Unknown => GoalRoundStopReason::TurnUnclassified,
+    // O2（2026-11-27）：终态 → 停止原因的映射**不再**是本文件自造的第六份真值表，统一走
+    // `goal::goal_round_outcome_gate`（与 core 循环、首轮门同一函数）。
+    //
+    // 语义差别只有一处：旧实现把 `Completed` 映射成 `TurnUnclassified`（因为该分支只会在
+    // 「已确认不是成功收口」时被调用）；新映射对 `Completed` 返回 `Continue`（无停止原因），
+    // 故这里显式保留 `TurnUnclassified` 兜底——调用方只在**非成功**路径上使用本函数。
+    use pony_agent_core::agent::goal::{
+        goal_round_outcome_gate, GoalRoundGateDecision, GoalRoundStepOutcome, GoalRoundStopReason,
+    };
+    let step = match outcome {
+        pony_agent_core::agent::control_plane::TurnStreamOutcome::Cancelled => {
+            GoalRoundStepOutcome::Cancelled
+        }
+        pony_agent_core::agent::control_plane::TurnStreamOutcome::Suspended => {
+            GoalRoundStepOutcome::Suspended
+        }
+        pony_agent_core::agent::control_plane::TurnStreamOutcome::Failed { .. }
+        | pony_agent_core::agent::control_plane::TurnStreamOutcome::Unknown
+        | pony_agent_core::agent::control_plane::TurnStreamOutcome::Completed => {
+            GoalRoundStepOutcome::Unclassified
+        }
+    };
+    match goal_round_outcome_gate(step) {
+        GoalRoundGateDecision::Stop(reason) => reason,
+        // `Pause`（Suspended）在本调用方的契约里读作「续轮让位」的可见原因 ⇒ `TurnSuspended`。
+        GoalRoundGateDecision::Pause => GoalRoundStopReason::TurnSuspended,
+        GoalRoundGateDecision::Continue => GoalRoundStopReason::TurnUnclassified,
     }
 }
 
@@ -11699,29 +11418,9 @@ fn tui_event_loop(
                     // **其余按键必须继续落到通用处理链**（流式裁决 / 普通输入 / Enter 提交）。
                     // 旧实现 `_ => {}` 之后无脑 `continue` ⇒ 计划面板打开时输入框整段失效。
                     if state.mode == InteractionMode::PlanMode && plan_mode_consumes_key(&key) {
-                        match key.code {
-                            KeyCode::Esc => {
-                                state.toggle_plan_mode();
-                            }
-                            KeyCode::Down => {
-                                if let Some(ref mut plan) = state.plan_state {
-                                    if !plan.steps.is_empty() {
-                                        plan.selected_step_index = (plan.selected_step_index + 1) % plan.steps.len();
-                                    }
-                                }
-                            }
-                            KeyCode::Up => {
-                                if let Some(ref mut plan) = state.plan_state {
-                                    if !plan.steps.is_empty() {
-                                        if plan.selected_step_index == 0 {
-                                            plan.selected_step_index = plan.steps.len() - 1;
-                                        } else {
-                                            plan.selected_step_index -= 1;
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {}
+                        // Plan 覆盖层只展示模式与方案正文（无步骤列表 ⇒ 无需 ↑↓ 选择）。
+                        if key.code == KeyCode::Esc {
+                            state.toggle_plan_mode();
                         }
                         continue;
                     }
@@ -12389,11 +12088,29 @@ fn tui_event_loop(
                                     continue;
                                 }
 
-                                // C-6：`/goal` 是唯一「允许带参数且仍算命令」的斜杠命令，
-                                // 故在**整串匹配**的 `known_command` 之前判定；解析/执行/回执全在
-                                // `tui::goal_command`（真值源为 core `agent::goal_command`），
-                                // 不消耗模型轮次、不发起 turn。
-                                if goal_command::handle_goal_command(&mut state, &input) {
+                                // `/plan` 与 `/plan off`：真正的 Plan 模式开关（写/执行硬拦截）。
+                                // 与 `/goal`、`/archive` 同因允许带参数，故在**整串匹配**的
+                                // `known_command` 分发之前判定。
+                                if let Some(arg) = plan_command_arg(&input) {
+                                    apply_plan_mode_switch(&mut state, &control_plane, &arg);
+                                    dirty = true;
+                                    continue;
+                                }
+
+                                // C-6：`/goal` 允许带参数且在流式期可执行；解析/状态机在 core，
+                                // 宿主驱动（`create`/`resume` 自动起轮，`pause`/`clear`/`complete` 中止在飞轮次）
+                                // 由 `tui::goal_command::handle_goal_command_with_driver` 承担。
+                                if goal_command::handle_goal_command_with_driver(
+                                    &mut state,
+                                    &input,
+                                    &control_plane,
+                                    &tx,
+                                    &goal_round_cancel,
+                                    &current_turn_id,
+                                    &goal_round_loop_lease,
+                                    &inflight_turns,
+                                    &turn_loop_in_flight,
+                                ) {
                                     dirty = true;
                                     continue;
                                 }
@@ -12528,11 +12245,6 @@ fn tui_event_loop(
                                     || input_is_alias(&input, "/effort")
                                 {
                                     state.open_reasoning_effort_selector();
-                                    continue;
-                                }
-                                if known_command == Some("/plan") {
-                                    projection::sync_plan_from_store(&mut state, &control_plane);
-                                    state.toggle_plan_mode();
                                     continue;
                                 }
                                 // `/approve`：宿主盖章入口（PA-141），无 Draft 时如实汇报。
@@ -12866,8 +12578,8 @@ fn tui_event_loop(
                                 state.streaming_turn_id = Some(turn_id_str.clone());
                                 // 契约 F-G④：新一轮用户消息 = 新的取消周期，重置 Esc 令牌。
                                 goal_round_cancel.reset_for(&state.session_id);
-                                // PA-171 C1-T4：同一复位点清空上一轮的「续轮停止」留痕。
-                                state.goal_rounds_stopped = None;
+                                // PA-171 C1-T4：上一轮的「续轮停止」留痕已由上方
+                                // `begin_turn_usage()`（唯一复位点）清空，此处不再重复赋值。
 
                                 let mdl_id = state.model.clone();
                                 // wave-38 R1.4：唯一发送点改用 build_turn_input（携带
@@ -12969,7 +12681,7 @@ fn tui_event_loop(
 
                                     // 契约 F-G①/F-G3（ADR 0092）+ PA-171 C1/C2：Esc / 连续失败 /
                                     // 轮次预算 / 待作答宿主请求，任一即停止续轮（并回写可见原因）。
-                                    run_goal_rounds(
+                                    let _ = run_goal_rounds(
                                         &turn_control_plane,
                                         &sink,
                                         &turn_input,
@@ -13534,6 +13246,11 @@ fn tui_event_loop(
                     let tx_turn = tx.clone();
                     let resume_run_id = run_id.clone();
                     let resume_run_for_turn = resume_run_id.clone();
+                    // O1-B（2026-11-27）：作答后重入 goal 续轮所需的三个句柄（与 composer 提交分支
+                    // 同一套：取消令牌 / 当前 turn 槽 / 单循环租约），必须在本线程内可写。
+                    let cancel_for_rounds = goal_round_cancel.clone();
+                    let current_turn_for_rounds = Arc::clone(&current_turn_id);
+                    let lease_for_rounds = Arc::clone(&goal_round_loop_lease);
                     let turn_thread = std::thread::spawn(move || {
                         // 2026-11-14：本线程是 provider 调用所在线程 ⇒ 在此安装重试观察者
                         // （见 `install_tui_retry_observer`），让真实重试进度直达状态行。
@@ -13559,6 +13276,9 @@ fn tui_event_loop(
                                 turn_loop_in_flight_for_thread,
                                 &session_id,
                             );
+                            // O1-B：续跑用的输入需要保留一份给「重入续轮」当基线
+                            // （`run_goal_rounds` 以它克隆 provider/session/授权事实）。
+                            let reentry_input = turn_input.clone();
                             let cmd = StartTurnStreamCommand {
                                 turn_id: turn_id_str,
                                 input: turn_input,
@@ -13566,11 +13286,30 @@ fn tui_event_loop(
                             // F1：续轮**钉死在这个 run 上**——一次性 Ask 注入
                             // （`take_pending_ask_injection`）只存在于刚被 `resume_ask_wait` 恢复的
                             // 那个 run；重新按「最近可续 run」挑选会落到别的 run，答案被静默丢弃。
-                            turn_control_plane.continue_ask_resume_turn_stream(
+                            //
+                            // O1-B（2026-11-27）：改走 **checked** 入口拿本轮终态。作答后必须
+                            // 把 goal 自动续轮**重新接上**——旧实现只跑这一次单步，作答之后没有
+                            // 任何驱动者重启循环，目标就永久停在 active+Armed（审核报告 P0-1）。
+                            match turn_control_plane.continue_ask_resume_turn_stream_checked(
                                 sink.as_ref(),
                                 &resume_run_for_turn,
                                 cmd,
-                            )
+                            ) {
+                                Ok(outcome) => {
+                                    resume_goal_rounds_after_host_answer(
+                                        &outcome,
+                                        &turn_control_plane,
+                                        &sink,
+                                        &reentry_input,
+                                        &session_id,
+                                        &cancel_for_rounds,
+                                        &current_turn_for_rounds,
+                                        &lease_for_rounds,
+                                    );
+                                    Ok(())
+                                }
+                                Err(error) => Err(error),
+                            }
                         }));
                         // F2：无论 panic 还是「无终态事件」的 Err，都必须补发一条终态 ⇒ 否则
                         // `is_streaming` 永久为真，输入与排队派发彻底卡死（sink guard 只 unregister）。
@@ -13653,6 +13392,10 @@ fn tui_event_loop(
                     let inflight_for_turn = Arc::clone(&inflight_turns);
                     let turn_loop_in_flight_for_thread = Arc::clone(&turn_loop_in_flight);
                     let tx_turn = tx.clone();
+                    // O1-B（2026-11-27）：与 Ask 续轮同一套句柄，供审批决策后重入 goal 续轮。
+                    let cancel_for_rounds = goal_round_cancel.clone();
+                    let current_turn_for_rounds = Arc::clone(&current_turn_id);
+                    let lease_for_rounds = Arc::clone(&goal_round_loop_lease);
                     let turn_thread = std::thread::spawn(move || {
                         // 2026-11-14：本线程是 provider 调用所在线程 ⇒ 在此安装重试观察者
                         // （见 `install_tui_retry_observer`），让真实重试进度直达状态行。
@@ -13678,16 +13421,37 @@ fn tui_event_loop(
                                 turn_loop_in_flight_for_thread,
                                 &session_id,
                             );
+                            // O1-B：保留一份输入作重入续轮的基线（同 Ask 分支）。
+                            let reentry_input = turn_input.clone();
                             let cmd = StartTurnStreamCommand {
                                 turn_id: turn_id_str,
                                 input: turn_input,
                             };
                             // run-bound：同 run 续跑；run 不可续 ⇒ Err（fail-closed，不新起轮次）。
-                            turn_control_plane.continue_approval_resume_turn_stream(
+                            //
+                            // O1-B（2026-11-27）：与 Ask 续轮同构——改走 **checked** 入口拿本轮
+                            // 终态，审批决策后同样要把 goal 自动续轮重新接上（否则批准一次就把
+                            // 目标永久停在 active+Armed，桌面/ TUI 行为不一致）。
+                            match turn_control_plane.continue_approval_resume_turn_stream_checked(
                                 sink.as_ref(),
                                 &resume_run_for_turn,
                                 &cmd,
-                            )
+                            ) {
+                                Ok(outcome) => {
+                                    resume_goal_rounds_after_host_answer(
+                                        &outcome,
+                                        &turn_control_plane,
+                                        &sink,
+                                        &reentry_input,
+                                        &session_id,
+                                        &cancel_for_rounds,
+                                        &current_turn_for_rounds,
+                                        &lease_for_rounds,
+                                    );
+                                    Ok(())
+                                }
+                                Err(error) => Err(error),
+                            }
                         }));
                         // 与 Ask 续轮同纪律：panic 或「无终态」的 Err 都必须补发终态，否则
                         // `is_streaming` 永久为真，输入与排队派发彻底卡死。
@@ -13718,9 +13482,6 @@ fn tui_event_loop(
                         run_id, turn_id_for_log, state.session_id
                     );
                     dirty = true;
-                }
-                UiEvent::PlanUpdated(plan) => {
-                    state.update_plan(plan);
                 }
                 UiEvent::TaskBoardUpdated(tasks) => {
                     state.update_task_board(tasks);
@@ -13761,7 +13522,7 @@ fn tui_event_loop(
                     // 后者与前者的信息重复（「本轮在等你作答」正是屏幕上方的提问），且
                     // 把「目标已暂停」这个状态事实塞进对话流，读者只能读到冗余。
                     //
-                    // 可见性不降级：状态栏 goal 段（`·停` / `·未续`）、`/goal` 面板的
+                    // 可见性不降级：状态栏 goal 段（`◎` / `◌` 图标）、`/goal` 面板的
                     // `visible_line()`、以及 `goal_rounds_stopped` 结构化日志三条通道全保留，
                     // `enters_history()` 的历史准入语义仍由 core 与契约测试持有。
                     state.apply_goal_rounds_stopped(reason, status_line);
@@ -13782,6 +13543,17 @@ fn tui_event_loop(
                     // B220：挂起期在等**用户**，不是在等上游 ⇒ 静默窗口退出（否则会误报上游告警）。
                     state.upstream_idle.reset();
                     let _ = sync_pending_control_request(&mut state, &control_plane);
+                }
+                UiEvent::GoalAutoStartAborted { session_id } => {
+                    if session_id == state.session_id {
+                        state.is_streaming = false;
+                        state.stopping_turn_id = None;
+                        state.streaming_turn_id = None;
+                        state.status_dwell.reset();
+                        state.upstream_idle.reset();
+                        stop_sequence.reset();
+                        state.transition_runtime_mode(RuntimeMode::Ready);
+                    }
                 }
                 }
             }
@@ -14200,25 +13972,16 @@ fn run_doctor() -> i32 {
 /// - **上报门禁默认关闭**（`agentTraceReporting` 缺省 `false`），需用户在设置里显式开启
 ///   （写入 `~/.config/pony-agent/settings.json`）才会产生 span 与导出；关闭态零 span 零 egress；
 /// - 失败只降级为 `log_json("warn", ...)`：绝不 panic、绝不阻塞启动（trace 不可用不阻断业务）。
-/// CLI/TUI 的运行日志落盘路径（与 Tauri 的 `<app_data_dir>/logs/pony-agent.log` 同口径）。
 ///
-/// 取舍：**统一**落到 `logs/pony-agent.log`，不复用 TUI 既有的 `~/.pony-agent/tui-logs/` ——
-/// 后者是会话调试产物（整屏 dump），把结构化 JSON 运行日志混进去会让取证面变脏。
-/// 优先级：`dirs::state_dir()`（Linux = `$XDG_STATE_HOME` 或 `~/.local/state`）
-/// > `$HOME/.local/state`；都不可得时返回 `None`（仅 stdout，不阻塞启动）。
-/// 轮转（512KiB）/ 降级 / 脱敏全部复用 `otel::log` 既有实现。
-fn bin_log_file_path() -> Option<std::path::PathBuf> {
-    let base = dirs::state_dir()
-        .or_else(|| dirs::home_dir().map(|home| home.join(".local").join("state")))?;
-    Some(base.join("pony-agent").join("logs").join("pony-agent.log"))
-}
+/// 日志落盘路径取 `otel::log::bin_log_file_path()` 单源（轮转 512KiB / 降级 / 脱敏同样复用
+/// `otel::log` 既有实现），本文件不再自持一份路径规则。
 struct ObservabilityBootstrap;
 
 impl ObservabilityBootstrap {
     fn install() -> Self {
         pony_agent_core::agent::ponysentry::install_panic_hook();
         // Wave-5 P0-A：日志落盘（复用 otel::log 的 512KiB 轮转 / 降级 / 脱敏实现，不另写一套）。
-        if let Some(log_path) = bin_log_file_path() {
+        if let Some(log_path) = pony_agent_core::agent::otel::log::bin_log_file_path() {
             pony_agent_core::agent::otel::log::set_log_file_path(log_path);
         }
         // Wave-5 P0-B：仅 CLI/TUI 打开 core 侧 turn 失败上报（桌面端由前端 `TurnExecutionFailed`
@@ -14555,9 +14318,9 @@ mod b254_plain_copy;
 #[path = "tui/tests/cli_self_update_tests.rs"]
 mod cli_self_update_tests;
 
-/// ADR 0092 单测：`/approve` 宿主盖章入口（Draft 计划解锁的 TUI 侧唯一合法通道）。
+/// ADR 2026-11-27 单测：`/approve` 宿主盖章入口（Plan 模式方案审批的 TUI 侧唯一合法通道）。
 ///
-/// 纪律：用**真实** `HostControlPlane` + 真实 `PlanStore` 驱动（不 mock 成功），
+/// 纪律：用**真实** `HostControlPlane` + 真实 `plan_mode` 注册表驱动（不 mock 成功），
 /// 并先把 HOME/XDG 重定向到临时沙箱，保证单测不读写用户的 `sessions.db`。
 #[cfg(test)]
 #[path = "tui/tests/plan_approve_tests.rs"]

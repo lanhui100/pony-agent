@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import {
   Target,
@@ -10,7 +10,7 @@ import {
   LoaderCircle,
   ChevronRight,
 } from "lucide-vue-next";
-import { safeListen } from "@/lib/tauri";
+import { isTauriAvailable, safeInvoke, safeListen } from "@/lib/tauri";
 import { refreshForTurn, useGoalStore } from "@/stores/goal";
 import Badge from "@/components/ui/Badge.vue";
 import Button from "@/components/ui/Button.vue";
@@ -55,19 +55,59 @@ const shouldRender = computed(() => currentGoal.value !== null || props.open ===
 type GoalChangedEventPayload = { sessionId?: string };
 type GoalRoundEventPayload = { round?: number; status?: string };
 type GoalClearedEventPayload = { sessionId?: string; goalId?: string | null };
+// O6（2026-11-27）：续轮停止/暂停事件。`visibleLine` 由 Rust 侧 `GoalRoundStopReason::visible_line()`
+// 唯一拼装（与 TUI 状态行同源），前端**不得**自行拼措辞。
+type GoalRoundsStoppedEventPayload = {
+  sessionId?: string;
+  goalId?: string;
+  reason?: string;
+  visibleLine?: string;
+  roundsStarted?: number;
+  maxRounds?: number;
+  consecutiveFailures?: number;
+};
 
 const GOAL_CHANGED_EVENT = "goal://changed";
 const GOAL_ROUND_EVENT = "goal://round";
 const GOAL_CLEARED_EVENT = "goal://cleared";
+const GOAL_ROUNDS_STOPPED_EVENT = "goal://rounds_stopped";
 
 function refreshGoal(): void {
   void refreshForTurn(props.sessionId);
+}
+
+// O6：最近一次续轮停止/暂停的可见原因（成功起一轮或目标变更后清空）。
+const roundsStoppedLine = ref<string | null>(null);
+
+// O7（2026-11-27）：双预算展示文案。真源在 Rust `goal::budget_summary_lines`（与 TUI
+// `/goal show` 同源），前端只负责渲染，**不得**自行拼「8 轮 / 50 轮」措辞。
+const budgetLines = ref<{ perInputLine: string; targetBudgetLine: string } | null>(null);
+
+async function refreshBudgetLines(): Promise<void> {
+  if (!isTauriAvailable()) return;
+  try {
+    const payload = await safeInvoke<{ perInputLine?: unknown; targetBudgetLine?: unknown } | null>(
+      "goal_budget_lines",
+      { sessionId: props.sessionId }
+    );
+    // 形状校验：无目标时后端回 null；调用被 mock/降级成别的载荷时宁可少渲染一行，
+    // 也不要把 undefined 渲染成空 li（那会让「预算说明」看起来像故障）。
+    budgetLines.value =
+      payload && typeof payload.perInputLine === "string" && typeof payload.targetBudgetLine === "string"
+        ? { perInputLine: payload.perInputLine, targetBudgetLine: payload.targetBudgetLine }
+        : null;
+  } catch (error) {
+    // 展示面失败不阻断目标条：预算行缺席比整块报错更可用。
+    console.warn("[goal] budget lines unavailable:", error);
+    budgetLines.value = null;
+  }
 }
 
 let unlistenHandlers: Array<() => void> = [];
 
 onMounted(() => {
   refreshGoal();
+  void refreshBudgetLines();
   void (async () => {
     try {
       unlistenHandlers.push(
@@ -76,13 +116,30 @@ onMounted(() => {
           if (eventSessionId && eventSessionId !== props.sessionId) {
             return;
           }
+          roundsStoppedLine.value = null;
           refreshGoal();
         })
       );
       unlistenHandlers.push(
         await safeListen<GoalRoundEventPayload>(GOAL_ROUND_EVENT, () => {
+          // 新的一轮已经起来 ⇒ 上一条「已暂停/已停止」不再成立。
+          roundsStoppedLine.value = null;
           refreshGoal();
         })
+      );
+      unlistenHandlers.push(
+        await safeListen<GoalRoundsStoppedEventPayload>(
+          GOAL_ROUNDS_STOPPED_EVENT,
+          ({ payload }) => {
+            const eventSessionId = payload?.sessionId?.trim();
+            if (eventSessionId && eventSessionId !== props.sessionId) {
+              return;
+            }
+            roundsStoppedLine.value = payload?.visibleLine?.trim() || null;
+            // 停止原因本身可能伴随相位变化（如预算耗尽落 blocked）⇒ 顺带刷新目标条。
+            refreshGoal();
+          }
+        )
       );
       unlistenHandlers.push(
         await safeListen<GoalClearedEventPayload>(GOAL_CLEARED_EVENT, ({ payload }) => {
@@ -114,6 +171,7 @@ watch(
   () => props.sessionId,
   () => {
     refreshGoal();
+    void refreshBudgetLines();
   }
 );
 
@@ -207,6 +265,23 @@ async function handleComplete() {
           </div>
           <div class="text-[10px] text-stone-400">
             轮次: {{ currentGoal.roundsStarted }} / {{ currentGoal.maxGoalRounds }}
+          </div>
+          <!-- O7：双预算分别展示（文案真源在 Rust `goal::budget_summary_lines`）。 -->
+          <div
+            v-if="budgetLines"
+            class="text-[10px] leading-snug text-stone-400"
+            data-testid="goal-budget-lines"
+          >
+            <div>{{ budgetLines.perInputLine }}</div>
+            <div>{{ budgetLines.targetBudgetLine }}</div>
+          </div>
+          <!-- O6：续轮停止/暂停的可见原因（文案真源在 Rust `GoalRoundStopReason::visible_line()`）。 -->
+          <div
+            v-if="roundsStoppedLine"
+            class="text-[10px] leading-snug text-amber-600 dark:text-amber-400"
+            data-testid="goal-rounds-stopped"
+          >
+            {{ roundsStoppedLine }}
           </div>
         </div>
 

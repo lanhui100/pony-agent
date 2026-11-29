@@ -5,9 +5,11 @@ import { storeToRefs } from "pinia";
 import { ArrowDown, RotateCcw } from "lucide-vue-next";
 import type { ChatMessage, ConversationCheckpointEntry, HistoryNode, TraceTimelineEntry } from "@/types/runtime";
 import { useRuntimeStore } from "@/stores/runtime";
+import { startGoalRound } from "@/stores/runtime/orchestration";
 import { usePlanStore } from "@/stores/plan";
 import { useGoalStore } from "@/stores/goal";
 import { useTeamStore } from "@/stores/team";
+import { useAskStore } from "@/stores/ask";
 import { useWorkspacePanelsStore } from "@/stores/workspace-panels";
 import { safeInvoke } from "@/lib/tauri";
 import {
@@ -15,6 +17,9 @@ import {
   describeGoalOutcome,
   goalCommandArgs,
   parseSlashCommand,
+  planCommandArgs,
+  shouldAutoStartGoalRound,
+  shouldCancelGoalInFlight,
   type DesktopSlashCommand,
   type GoalCommandOutcome,
   type ManualCompactionOutcome
@@ -54,6 +59,7 @@ const runtimeStore = useRuntimeStore();
 const planStore = usePlanStore();
 const goalStore = useGoalStore();
 const teamStore = useTeamStore();
+const askStore = useAskStore();
 const workspacePanelsStore = useWorkspacePanelsStore();
 const runtimeStoreSessionList = storeToRefs(runtimeStore).sessionList;
 const showShortcutsModal = ref(false);
@@ -1546,24 +1552,32 @@ async function executeSlashCommand(command: DesktopSlashCommand) {
   // `/goal` 是唯一带语义参数的命令：必须在清空草稿**之前**留住原文（其余命令不用参数）。
   const commandInput = runtimeStore.draftMessage;
 
-  if (isSubmitting.value) {
+  if (isSubmitting.value && command !== "goal") {
     runtimeStore.setSessionNotice(SLASH_COMMAND_BUSY_NOTICE);
     return;
   }
 
+  const wasSubmitting = isSubmitting.value;
   runtimeStore.draftMessage = "";
   runtimeStore.setSessionNotice(null);
 
+  // `/plan` 与 `/plan off`：真正的 Plan 模式开关（写/执行硬拦截），不是「打开面板」。
+  // 面板只是视图：进入时顺带铺开，退出时保持原样（用户可继续回看最近一次方案）。
   if (command === "plan") {
-    const hasPlanData =
-      planStore.plans.length > 0 || planStore.todos.length > 0 || goalStore.hasGoal;
-    if (!hasPlanData) {
-      runtimeStore.setSessionNotice("当前会话暂无计划");
+    const args = (planCommandArgs(commandInput) ?? "").trim().toLowerCase();
+    const turnOff = args === "off";
+    await planStore.setMode(runtimeStore.sessionId, !turnOff);
+    if (planStore.error) {
+      runtimeStore.setSessionNotice(planStore.error);
       return;
     }
-    // 契约 C-8「切换面板」：与 HomeSidebar 点击标题同一 toggle 语义
-    // （同一面板再执行一次即收起，不同面板则切到目标面板）。
-    workspacePanelsStore.togglePanel("plan");
+    // 进入时把方案正文摆到眼前（幂等展开）；退出不收起，便于回看最近一次方案。
+    workspacePanelsStore.openPanel("plan");
+    runtimeStore.setSessionNotice(
+      turnOff
+        ? "已退出 Plan 模式：写/执行工具已解锁"
+        : "已进入 Plan 模式：写/执行锁定，出方案后批准执行"
+    );
     return;
   }
 
@@ -1576,8 +1590,7 @@ async function executeSlashCommand(command: DesktopSlashCommand) {
     return;
   }
 
-  // /goal：目标命令（语法/状态机真值源在 Rust `agent::goal_command`，前端只接线与渲染）。
-  // 不消耗模型轮次、不写会话历史：草稿已清空且不调用 submitTurn。
+  // /goal：目标命令（语法/状态机真值源在 Rust `agent::goal_command`，前端接线渲染与自动起轮）。
   if (command === "goal") {
     try {
       const args = goalCommandArgs(commandInput);
@@ -1585,12 +1598,32 @@ async function executeSlashCommand(command: DesktopSlashCommand) {
         sessionId: runtimeStore.sessionId,
         args
       });
-      runtimeStore.setSessionNotice(describeGoalOutcome(outcome));
+      const baseNotice = describeGoalOutcome(outcome);
+      runtimeStore.setSessionNotice(baseNotice);
       // 目标条以后端快照为准（`clear` 后必须归零，续轮随之停止）。
       await goalStore.fetchGoal(runtimeStore.sessionId);
       // 若是查看目标（无参数）或创建/编辑目标，自动展开目标面板
       if (!args || outcome.goal) {
         workspacePanelsStore.activePanel = "goal";
+      }
+      if (shouldCancelGoalInFlight(outcome) && runtimeStore.isSubmitting) {
+        await runtimeStore.stopTurn();
+      } else if (shouldAutoStartGoalRound(outcome)) {
+        if (wasSubmitting || runtimeStore.isSubmitting) {
+          runtimeStore.setSessionNotice(`${baseNotice} · 将在当前轮次结束后继续推进`);
+        } else if (askStore.hasPending) {
+          runtimeStore.setSessionNotice(`${baseNotice} · 请先回答当前提问后继续`);
+        } else {
+          timelineAutoScroll.setAutoFollowEnabled();
+          const started = await startGoalRound(
+            runtimeStore,
+            outcome.nextRoundPrompt!,
+            outcome.nextRoundDisplay ?? null
+          );
+          if (started) {
+            runtimeStore.setSessionNotice(`${baseNotice} · 自动续轮已启动`);
+          }
+        }
       }
     } catch (error) {
       const reason = extractErrorMessage(String(error)) ?? String(error);

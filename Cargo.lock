@@ -3807,6 +3807,7 @@ dependencies = [
 name = "pony-agent"
 version = "0.1.206"
 dependencies = [
+ "mimalloc",
  "pony-agent-core",
  "raw-window-handle",
  "serde",
@@ -3832,7 +3833,6 @@ dependencies = [
  "futures-util",
  "image",
  "libc",
- "mimalloc",
  "pony-acp",
  "pony-observability",
  "pony-protocol",
@@ -3859,6 +3859,7 @@ name = "pony-cli"
 version = "0.1.179"
 dependencies = [
  "dirs 6.0.0",
+ "mimalloc",
  "pony-agent-core",
  "pony-test-support",
  "rusqlite",
@@ -3998,6 +3999,7 @@ dependencies = [
  "dirs 6.0.0",
  "image",
  "libc",
+ "mimalloc",
  "pony-agent-core",
  "pony-test-support",
  "ratatui",

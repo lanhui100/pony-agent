@@ -191,31 +191,31 @@ fn goal_tab_status_and_hint_are_demoted() {
     assert_eq!(hint_index, lines.len() - 1, "命令提示必须是最后一行：{lines:?}");
 }
 
-/// Plan 页签：终态计划标 `· 已结束`，并在底栏左槽消失（决策 3A）。
+/// Plan 页签：展示**模式状态与方案正文**（Plan 不再是步骤清单）。
 #[test]
-fn terminal_plan_is_marked_in_drawer_and_hidden_in_status_bar() {
+fn plan_tab_shows_mode_state_and_plan_body() {
     let mut state = drawer_state();
     state.task_center.as_mut().expect("抽屉已打开").tab = task_center::TaskCenterTab::Plan;
-    let mut plan = PlanState::new("p-terminal".to_string(), "已结束的计划".to_string());
-    plan.steps.push(PlanStep {
-        step_id: "s1".to_string(),
-        name: "步骤一".to_string(),
-        summary: String::new(),
-        status: PlanStepStatus::Completed,
+    state.update_plan(PlanModeState {
+        active: true,
+        plan: Some("# 方案\n- 第一步".to_string()),
+        plan_approved: false,
+        revision: 3,
     });
-    plan.is_terminal = true;
-    state.update_plan(plan);
 
     let joined = task_center::content_lines(&state)
         .iter()
         .map(|(text, _)| text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(joined.contains("已结束"), "抽屉可回看，但必须标注已结束：{joined}");
     assert!(
-        task_summary(&state).is_none(),
-        "终态计划不得常驻底栏左槽：{:?}",
-        task_summary(&state)
+        joined.contains("规划中"),
+        "激活且未批准时必须显示「规划中」: {joined}"
+    );
+    assert!(joined.contains("# 方案"), "抽屉必须展示方案正文: {joined}");
+    assert!(
+        joined.contains("/approve"),
+        "待批状态必须给出 /approve 入口: {joined}"
     );
 }
 
@@ -263,4 +263,71 @@ fn running_subagent_counts_toward_agents_segment() {
     state.task_glance.subagents_running = 1;
     let summary = task_summary(&state).expect("有运行中子代理时智能体段必须出现");
     assert!(summary.contains("⚡ 智能体 1"), "子代理必须计入智能体段：{summary}");
+}
+
+/// 2026-11-28 回归：Ctrl+T → Goal 页签的挂起行必须是**一句自解释的话**。
+///
+/// 现场：用户报「`续轮暂停：等你作答｜本轮在等你作答/审批｜作答后自动继续` 完全不知道
+/// 这句的设计意图」。三处判据：
+/// 1. 同一事实只说一次（「等你作答」只出现一次，旧实现 headline + detail 各一遍）；
+/// 2. 不外泄实现词「续轮」（用户侧无此概念）；
+/// 3. 仍须表达「暂停 ≠ 终止」+ 解锁动作（`等你作答` + `作答后自动继续`），否则用户不会去作答。
+#[test]
+fn goal_tab_suspended_row_is_self_explanatory_once() {
+    use pony_agent_core::agent::goal::GoalRoundStopReason;
+
+    let mut state = drawer_state();
+    state.task_center.as_mut().expect("抽屉已打开").tab = task_center::TaskCenterTab::Goal;
+    state.set_goal(TuiGoal {
+        id: "goal-suspended".to_string(),
+        objective: "把抽屉里的每一句都写成用户读得懂的话".to_string(),
+        phase: GoalPhase::Active,
+        activation: GoalActivation::Armed,
+        round_count: 2,
+        max_rounds: Some(5),
+        revision: 1,
+    });
+    let reason = GoalRoundStopReason::TurnSuspended;
+    state.apply_goal_rounds_stopped(reason.clone(), reason.visible_line());
+
+    let joined = task_center::content_lines(&state)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(
+        joined.contains("等你作答"),
+        "挂起行必须说清在等什么：{joined}"
+    );
+    assert!(
+        joined.contains("作答后自动继续"),
+        "必须承诺「作答后自动继续」（否则用户以为目标已死）：{joined}"
+    );
+    assert_eq!(
+        joined.matches("等你作答").count(),
+        1,
+        "「等你作答」只允许出现一次（旧实现 headline + detail 各说一遍）：{joined}"
+    );
+    // 不再枚举挂起入口：用户此刻只面对屏幕上那一个待回应面板，Ask 与审批的公共动作都是「作答」。
+    assert!(
+        !joined.contains("审批"),
+        "Goal 页签不再枚举挂起入口（作答即两者的公共动作）：{joined}"
+    );
+    assert!(
+        !joined.contains("续轮"),
+        "Goal 页签不得对用户说「续轮」这类实现词：{joined}"
+    );
+
+    // 用户作答 ⇒ 新一轮起点（`begin_turn_usage`）⇒ 该行立刻消失，不残留过期结论。
+    state.begin_turn_usage();
+    let after = task_center::content_lines(&state)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !after.contains("等你作答"),
+        "作答后挂起行必须失效（否则面板在谎称还在等人）：{after}"
+    );
 }

@@ -16,6 +16,15 @@
 #     agent/ponysentry/client.rs）；metrics / logs 维持结构性 N-A（桌面/TUI 无常驻监听地址、
 #     无 /metrics、pull 模型不成立）。不新增 applicable 判定、不新增 enforcement_point。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 # B202（ADR 2026-11-17-otel-export-failure-spool）归属说明：OTLP 导出失败分类 + 有界本地 spool。
 # (1) 变更面全在**可观测性自身的降级路径**：`agent/otel/mod.rs` 最终失败分支加「先分类再措辞」，
 #     新增 `agent/otel/spool.rs`（失败摘要落 `PonyAgent/otel-spool/export-failures.jsonl`，
@@ -28,6 +37,15 @@
 #     metrics / logs 维持结构性 N-A（桌面/TUI 无常驻监听地址、无 /metrics、pull 模型不成立）；
 #     不新增 applicable 判定、不新增 enforcement_point。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 # B193/B194（2026-11-15，ADR 2026-11-15-tui-goal-round-and-queue-visibility）归属说明：
 # (1) 变更面全在**本地 TUI 呈现层与输入层**：`bin/tui/goal_round_stop.rs`（首轮终态 → 停止原因纯函数）、
 #     `bin/tui/queue_panel.rs`（排队正文内联面板）、`bin/tui.rs` 的 Alt+S 键位分支与覆盖层几何；
@@ -62,6 +80,15 @@
 #     metrics / logs 维持结构性 N-A（桌面/TUI 无常驻监听地址、无 /metrics、pull 模型不成立）；
 #     不新增 applicable 判定、不新增 enforcement_point。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 # TUI header 指标整段降级（ADR 2026-11-14-tui-header-metrics-overflow）归属说明：
 # 纯呈现层变更（`crates/pony-agent-core/src/bin/tui.rs::header_metrics_text_within`）：宽度不足时
 # 按段优先级整段让位，不新增对外接口 / 网络 IO / 后台任务 / LLM 调用，也不新增遥测出口；
@@ -111,6 +138,14 @@
 # (3) metrics / logs 维持结构性 N-A（同上：无常驻监听地址、无 /metrics）；`acp://delegate` 是
 #     窗口事件，不是遥测出口，不参与四维归属。
 # ⇒ 本卡不新增 applicable 判定、不新增 enforcement_point。提交信息须带 [decl-change-approved]。
+# ACP 入站线程生命周期收口（B177 ADVISORY ②，ADR 2026-11-28-acp-inbound-thread-lifecycle）追加说明：
+# (1) 无新增出口：`AcpTransport::close()` 从「丢弃线程句柄」改为「join 三组工作线程」
+#     （`acp-stdout` / `acp-stderr` / `acp-inbound-<n>`），线程仍是进程内既有那三组，
+#     不新建常驻线程、不新增定时器、不新增网络/子进程出口。
+# (2) 无新增 tracing 落点：诊断仍写既有 `stderr_tail` 有界环形缓冲与既有结构化日志行；
+#     issues 落点仍是 `agent/ponysentry/client.rs`。日志字段集不变。
+# (3) metrics / logs 维持结构性 N-A（无常驻监听地址、无 /metrics）。
+# ⇒ 本卡不新增 applicable 判定、不新增 enforcement_point。
 # 上游重试真值面（ADR 2026-11-14-upstream-retry-count-and-status-surface，backlog:B154/B155）与
 # 其桌面端接线（ADR 2026-11-14-desktop-retry-progress-surface）归属说明：
 # (1) 库层：`agent/retry.rs` 新增线程局部观察者（`RetryNotice` / `install_retry_observer` /
@@ -233,6 +268,15 @@ reviewed_at: "2026-11-09"
 # (3) ⇒ 四维归属不变：tracing/issues 仍 applicable（落点不变 agent/otel/mod.rs、agent/ponysentry/client.rs），
 #     metrics/logs 维持结构性 N-A；不新增 applicable 判定、不新增 enforcement_point。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 
 # 子代理会话归属与 trace 父子关系修复（B147 / ADR 2026-11-13-subagent-session-binding-and-trace-parenting）
 # 归属说明：
@@ -248,6 +292,15 @@ reviewed_at: "2026-11-09"
 # (4) ⇒ 四维归属不变：tracing/issues 仍 applicable；metrics/logs 维持结构性 N-A。
 #     不新增 applicable 判定、不新增 enforcement_point。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 
 # B197/B210（ADR 2026-11-16-tui-running-status-visibility）归属说明：TUI 进行中状态行恒显 + 时钟门同源。
 # (1) 变更面全在本地呈现层（`crates/pony-agent-core/src/bin/tui.rs`）：新增
@@ -261,6 +314,15 @@ reviewed_at: "2026-11-09"
 # (3) 行为收口（测试层）：`bin/tui/tests/running_status_visibility_tests.rs`（10 例，含 4 例时钟驱动门）。
 # ⇒ 本卡不新增 applicable 判定、不新增 enforcement_point。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 
 
 # B231（ADR 2026-11-17-tui-status-waiting-copy）归属说明：等待首字节的用户可见文案收敛。
@@ -276,6 +338,15 @@ reviewed_at: "2026-11-09"
 #     `tests/runtime-status.spec.ts`、`tests/acceptance/wave59/wave59-f1-waiting-animation.spec.ts`（F1-2）。
 # ⇒ 本卡不新增 applicable 判定、不新增 enforcement_point。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 
 
 # B241（ADR 2026-11-17-tui-speed-segment-drop-annotations）归属说明：TUI header 速度段去注释文字。
@@ -289,6 +360,15 @@ reviewed_at: "2026-11-09"
 #     （字面量 `120 t/s` + header 不得出现 `e2e` / `剔突` 的反向钉子）。
 # ⇒ 本卡不新增 applicable 判定、不新增 enforcement_point。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 
 
 # B203（ADR 2026-11-16-tui-scrollbar-mouse-drag）归属说明：TUI 滚动条补鼠标命中与拖拽。
@@ -300,6 +380,15 @@ reviewed_at: "2026-11-09"
 # `/metrics`、pull 模型不成立），tracing / issues 判定与落点不变
 # ⇒ 本卡不新增 applicable 判定、不新增 enforcement_point。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 
 
 # 团队面板轮询（ADR 2026-11-16-team-panel-live-polling）归属说明：看板/花名册改为挂载期轮询。
@@ -311,6 +400,15 @@ reviewed_at: "2026-11-09"
 #     （桌面/TUI 无常驻监听地址、无 `/metrics`、pull 模型不成立）。
 # ⇒ 本卡不新增 applicable 判定、不新增 enforcement_point。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 
 
 # B218/B219/B220/B221/B222/B223（ADR 2026-11-16-tui-turn-lifecycle-status-line、
@@ -343,6 +441,15 @@ reviewed_at: "2026-11-09"
 #     `tests/b219_degraded_turn_acceptance.rs`、`tests/b221_fallback_body_acceptance.rs`、
 #     `tests/b222_history_rebuild_idempotent.rs`、`tests/b223_write_denied_hint_acceptance.rs`。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 
 dimensions:
   tracing:
@@ -1805,6 +1912,15 @@ note: >-
 #     T4 list_agents 回传 wait 结果）。
 # ⇒ 本卡不新增 applicable 判定、不新增 enforcement_point。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 
 # B1795582686515（ADR 2026-11-25-tui-drawer-ux-and-subagent-visibility）归属说明：
 # Ctrl+T 抽屉与底栏左槽的面向用户重构（统一折行 / 会话隔离 / 子代理可见性）。
@@ -1845,6 +1961,15 @@ note: >-
 #     `crates/pony-observability/src/ponysentry/client.rs`；四维归属不变（tracing / issues 仍 applicable，
 #     metrics / logs 仍结构性 N-A）。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
 
 # Request Body Gate (128 MiB) + Image Normalization + ToolFollowup Overflow Rescue
 # （ADR 2026-11-26-request-body-gate-align-gateway-limit / 2026-11-26-turn-image-normalization-and-limit-relaxation / 2026-11-26-tool-followup-overflow-rescue）归属说明：
@@ -1873,4 +1998,167 @@ note: >-
 #     无常驻监听地址、无 `/metrics`、Prometheus pull 模型不成立）。不新增 applicable 判定、不新增 enforcement_point。
 # (3) 行为门落在测试层：`crates/pony-agent-core/src/agent/runtime/tests.rs`（`batch_followup_transport_matches_streaming_capability`）
 #     与 `crates/pony-agent-core/tests/session_storage_suite/b254_stream_only_followup.rs`（批量 `N>1` 流式断流重试与真增量验收）。
+# 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
+
+# Goal 续轮判据单点化 / 作答后重入 / 停止可见（ADR 2026-11-27-goal-round-gate-and-ask-resume）归属说明：
+# (1) 变更面：`crates/pony-storage/src/goal.rs`（新增纯函数 `goal_round_gate` /
+#     `goal_round_outcome_gate` / `block_goal_for_round_limit` / `notify_goal_rounds_stopped`，
+#     `GoalEvent` additive 变体 `RoundsStopped`）、`crates/pony-agent-core/src/agent/{planner.rs,
+#     control_plane/mod.rs,control_plane/ask_resume_commands.rs}`（gate 接线 + checked 续轮入口）、
+#     `crates/pony-tui/src/tui.rs`（gate 接线 + 作答后重入）、`src-tauri/src/{goal_events.rs,
+#     goal_resume.rs,lib.rs}`（新领域事件映射 + Rust 侧续轮驱动者）、`src/components/GoalBar.vue`
+#     （消费 `goal://rounds_stopped`）。**无**新增网络出口、常驻后台线程、LLM 调用或新依赖；
+#     桌面续跑仍走既有 `spawn_graph_run_stream`（同一阻塞线程池）。
+# (2) 新增/扩容**本地取证面**（非遥测出口）：
+#     - 结构化日志 `goal_rounds_stopped`（info；字段 session_id / goal_id / reason /
+#       consecutive_failures / rounds_started / max_rounds；桌面侧另有 stage）与
+#       `goal_round_continuation_failed`（warn；stage / session_id / error）、
+#       `goal_round_block_on_round_limit_failed`（warn；session_id / goal_id / error）。
+#       字段只含会话/目标标识、稳定 reason code 与错误串，**不含目标正文与消息正文**。
+#     - 本地 Tauri 窗口事件 `goal://rounds_stopped`（additive；载荷 sessionId / goalId /
+#       reason / visibleLine / roundsStarted / maxRounds / consecutiveFailures）。`visibleLine`
+#       由 `GoalRoundStopReason::visible_line()` 唯一拼装，与 TUI 状态行同源。
+# (3) ⇒ 四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/
+#     otel/mod.rs` 与 `.../ponysentry/client.rs`）；metrics / logs 维持结构性 N-A（桌面/TUI 无常驻
+#     监听地址、无 `/metrics`、pull 模型不成立）。不新增 applicable 判定、不新增 enforcement_point。
+
+# B1795767639536 邻接变更（ADR 2026-11-27-goal-stop-copy-owner-and-status-bar-icon）归属说明：
+# (1) 变更面全部**本地展示层**：`crates/pony-storage/src/goal.rs`（`GoalRoundStopReason::headline()` /
+#     一处 `detail()` 文案：停止原因不再冒认「目标已暂停」阶段）、`crates/pony-tui/src/tui/status_bar.rs`
+#     （底栏 goal 段改为状态图标 `◎`/`◌`/`⏸`/`⛔`、去掉轮次数字；智能体段 `✘N` → `(⚠N)`）。
+#     无新增对外网络接口、无新增后台任务、无新增 LLM 调用、无落盘格式与结构化日志字段变更
+#     （`goal_rounds_stopped.reason` 取值集与 `code()` 十值不变）。
+# (2) 四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`、
+#     `crates/pony-observability/src/ponysentry/client.rs`）；metrics / logs 维持结构性 N-A（桌面/TUI
+#     无常驻监听地址、无 `/metrics`，Prometheus pull 模型不成立）。不新增 applicable 判定、不新增 enforcement_point。
+# (3) 行为门落在测试层：`crates/pony-agent-core/tests/tools_stop_suite/b193_2_goal_stop_visibility_contract.rs`
+#     （9 例全绿，语义区分不回退）、`crates/pony-tui/tests/tui_suite/tui_task_visibility.rs`
+#     （底栏无轮次、Paused/Blocked 图标）、`crates/pony-tui/src/tui/goal_panel.rs`
+#     （`stopped_reason_never_contradicts_active_phase`：进行中与「已暂停」不得同屏）。
+# 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
+
+# B1795745933210 / B1795745933272 结项（ADR 2026-11-27-goal-turn-kind-and-dual-budget）归属说明：
+# (1) 四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`、
+#     `crates/pony-observability/src/ponysentry/client.rs`）；metrics / logs 维持结构性 N-A
+#     （桌面/TUI 进程随用户启停、无常驻监听地址、无 `/metrics`，Prometheus pull 模型不成立）。
+#     不新增 applicable 判定、不新增 enforcement_point。
+# (2) 本轮 N-A 的结构性理由：两处改动分别是**进程内授权判定**（`DispatchContext.turn_kind`
+#     取代 `is_goal_round` / `is_direct_human` 两布尔，类别由宿主经 `RunTurnFacts` 显式声明，
+#     文案嗅探降为「宿主未声明」的兜底）与**纯展示文案**（`goal::budget_summary_lines` 双预算两行 +
+#     additive 只读命令 `goal_budget_lines`）。两者都不产生新的遥测事实：不新增指标、
+#     不新增日志字段、不新增 Loki 上送路径、不改任何落盘格式。
+# (3) 变更性质（仅登记，非遥测变更）：新增枚举 `pony_tools::dispatcher::TurnKind`（五变体，
+#     serde `snake_case`，缺省 `DirectHuman` 与旧默认值等价 ⇒ 向后兼容）；`DispatchContext`
+#     删两布尔加一枚举（进程内结构：无 TS 声明、无 `from_value::<DispatchContext>` 反序列化点，
+#     已检索确认）；`RunTurnFacts` / `PreparedGraphRunStream` 各增 `turn_kind` 载荷（additive）；
+#     新增常量 `goal::MAX_AUTO_CONTINUES_PER_INPUT = 8`（`planner::MAX_CONSECUTIVE_AUTO_CONTINUES`
+#     改为引用它，数值单源）与唯一文案函数 `budget_summary_lines`；新增 Tauri 只读命令
+#     `goal_budget_lines`（无副作用、无网络出口）；`/goal show` 追加两行。
+# (4) 收口点：不新增 enforcement_point（无新的网络出口或异常边界可机械拦截）；既有
+#     `error_boundary` / `http_client` 本次未改动。行为门的机械收口落在测试层——
+#     `crates/pony-agent-core/tests/runtime_suite/goal_o4_turn_kind_authority_contract.rs`
+#     （8 例：变体集合冻结、授权矩阵、Ask/审批恢复轮拒绝 create/pause/resume/edit、
+#     DirectHuman 放行、GoalRound 放行 complete 但拒绝 pause）、
+#     `crates/pony-agent-core/tests/runtime_suite/goal_o7_dual_budget_contract.rs`
+#     （7 例：常量冻结、core 读面单源一致、两预算不等、文案含双预算与进度、`/goal show` 双行共存）、
+#     `tests/GoalBar-budget.spec.ts`（7 例：请求/逐字渲染/旧行共存/空载荷/畸形载荷/失败降级/会话切换）。
+# 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
+
+# Plan 语义对齐 DSH 协作模式 + 任务计数统一 x/x（ADR 2026-11-27-plan-mode-dsh-alignment-and-task-count）归属说明：
+# (1) 变更面：`crates/pony-tools/src/plan_mode.rs`（新增：会话级 Plan 模式注册表 + sidecar 原子写）、
+#     `crates/pony-tools/src/exit_plan_mode.rs`（新增：ExitPlanMode handler，只登记方案并请求审核）、
+#     `crates/pony-tools/src/governed_executor.rs`（Draft 步骤机门禁 → plan_mode_gate）、
+#     `crates/pony-agent-core/src/agent/control_plane/ask_plan_commands.rs`（plan_* 控制面 → plan_mode_*）、
+#     `src-tauri/src/lib.rs`（plan_* IPC → plan_mode_*）、TUI 底栏/抽屉/`/plan`、
+#     桌面 `PlanPanel.vue` / `src/stores/plan.ts` / `HomeWorkspace.vue`。
+#     **无**新增网络出口、常驻后台线程、LLM 调用或新依赖。
+# (2) 新增**本地取证面**（非遥测出口）：
+#     - sidecar `plan_mode_store.json`（`PONY_AGENT_PLAN_MODE_STORE_PATH` 可覆盖；`*.tmp` + rename 原子写，
+#       内容为 session → {active, pending, plan, planApproved, revision}，**不含**用户消息正文）；
+#     - 宿主错误码（结构化、fail-closed）：`plan_mode_inactive` / `invalid_plan` / `missing_session` /
+#       `plan_scope_required` / `plan_review_no_plan`；
+#     - 门禁拒绝来源可追溯：`PermissionDecision.decision_source = "plan_mode_gate"`。
+# (3) ⇒ 四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`
+#     与 `.../ponysentry/client.rs`）；metrics / logs 维持结构性 N-A（桌面/TUI 无常驻监听地址、无 `/metrics`、
+#     Prometheus pull 模型不成立）。不新增 applicable 判定、不新增 enforcement_point。
+# (4) 行为门（机械收口在测试层）：
+#     `crates/pony-tools/src/plan_mode.rs`（pending/commit、批准退出、继续规划、sidecar 落盘 5 例）、
+#     `crates/pony-tools/src/exit_plan_mode.rs`（非激活/无会话/非法方案/登记回执 4 例）、
+#     `tests/wave36_draft_gate_session.rs`（写/执行拦截、跨会话不误锁、读放行、退出解锁、ExitPlanMode 豁免 9 例）、
+#     `tests/wave36_plan_execution_approval.rs`（审批只能宿主产生、一次性、会话隔离 7 例）、
+#     `tests/runtime_suite/wave23_governance_and_plan_sync_contract.rs`（控制面与门禁共享同一状态）、
+#     `tests/tools_stop_suite/wave30b_policy_rules_and_plan_gate_test.rs`（Plan 模式门禁口径）。
+# 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# 收口补录（2026-11-28，rebase 到 main 2db72111 后）：
+# (5) 死代码清理：整文件删除 `crates/pony-tools/src/plan_state.rs`（1308 行，PlanStore/PlanControlHandler/
+#     plan_execution_approve 的旧步骤机），并清掉 `pony-tools/src/lib.rs` 与 `agent/mod.rs` 的两处 `pub use`。
+#     该模块首轮改造后已零消费者（`grep -rn "plan_state::"` 除自身外为空），删除不改变任何遥测面、
+#     不改变四维归属、不新增/删除收口点；`contract_view_tests` 两张模型可见名单同步 `Plan` → `ExitPlanMode`。
+# (6) 遗留项归属：`DispatchContext/TurnInput.plan_execution_approval` 与前端 `runtime.ts` 的
+#     `planExecutionApproval` 已是**惰性线缆字段**（`governed_executor::decide_with_context` 形参改名
+#     `_plan_execution_approval` 且不参与判定）。清理横跨 35 文件 / 166 触点，登记为 P2 Debt
+#     `B1795821777375`，本轮不做；不影响本轮任何遥测事实与门禁语义。
+
+# `/goal` 斜杠命令自动起轮与运行中控制对齐 DSH（ADR 2026-11-28-goal-slash-command-auto-drive）归属说明：
+# (1) 变更面：`crates/pony-storage/src/goal_command.rs`（`GoalCommandOutcome` 新增可选 `next_round_prompt`/
+#     `next_round_display` 及判定方法，`phase_commands` 区分 `activation`）、
+#     `crates/pony-tui/src/tui/{goal_command.rs,goal_panel.rs}` + `tui.rs`（`/goal` 自动拉起 `run_goal_rounds`
+#     及运行中 `pause`/`clear`/`complete` 调 `stop_turn`，新增 `UiEvent::GoalAutoStartAborted` 防假流式卡死）、
+#     `src-tauri/src/lib.rs`（`start_graph_run_stream` 登记 `SessionAuthorizationModes`）、
+#     `src/lib/chat/slash-commands.ts`、`src/stores/runtime/orchestration.ts`（独立导出 `startGoalRound(store, ...)`，不改变 83/18/97 冻结 store 表面）、
+#     `src/components/HomeWorkspace.vue`（放行运行中 `/goal` 并联动 `stopTurn` / `startGoalRound`）。
+#     **无**新增网络出口、常驻监控端点、新依赖或新遥测字段；自动起轮复用的均为既有 `start_turn_stream_checked` /
+#     `*_graph_run_stream` 与 `goal_round_loop` 通道。
+# (2) 四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`
+#     与 `crates/pony-agent-core/src/agent/ponysentry/client.rs`）；metrics / logs 维持结构性 N-A
+#     （桌面/TUI 无常驻监听地址、无 `/metrics`、Prometheus pull 模型不成立）。不新增 enforcement_point。
+# (3) 行为门（机械收口在测试层）：
+#     - `crates/pony-storage/src/goal_command.rs`（`outcome_auto_drive_and_cancel_flags_match_dsh_contract`、
+#       `active_disarmed_goal_hints_resume_instead_of_pause`）；
+#     - `crates/pony-tui/src/tui/goal_command.rs`（`evaluate_tui_auto_drive_covers_all_gates`、
+#       `handle_goal_command_with_driver_defers_when_streaming_and_cancels_on_pause`）；
+#     - `tests/slash-commands-goal.spec.ts`、`tests/workspace-goal-shortcuts.spec.ts`、`tests/slash-commands.spec.ts`。
+# 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+# Goal 挂起文案去重与续轮停止留痕复位点收敛（ADR 2026-11-28-goal-stop-copy-dedup-and-turn-scope-reset）归属说明：
+# (1) 变更面全在**本地 TUI 呈现层与视图状态**：`crates/pony-storage/src/goal.rs`（`TurnSuspended` 的
+#     `headline()` 字面量与 `detail()` 归 None）、`crates/pony-tui/src/tui.rs`（`begin_turn_usage()`
+#     新增 `goal_rounds_stopped = None`，删除 composer 派发点与 `spawn_goal_auto_rounds` 的两行重复赋值）。
+#     **无**新增对外接口、网络 IO、后台任务、LLM 调用与新依赖；`goal_rounds_stopped` 结构化日志
+#     字段与事件名一字未动（唯一落点仍是 `tui.rs::log_goal_rounds_stopped`）。
+# (2) 四维归属不变：tracing / issues 仍 applicable（落点不变）；metrics / logs 维持结构性 N-A
+#     （桌面/TUI 无常驻监听地址、无 `/metrics`、Prometheus pull 模型不成立）。不新增 enforcement_point。
+# (3) 行为门（机械收口在测试层）：
+#     - `crates/pony-storage/src/goal.rs`（`suspended_line_states_each_fact_once`、
+#       `pause_reason_reads_as_paused_not_dead`、`pause_reason_is_turn_suspended_with_resume_copy`）；
+#     - `crates/pony-tui/src/tui/tests/turn_end_status_noise_tests.rs`
+#       （`new_turn_start_clears_stale_goal_stop_reason`、`stop_reason_survives_until_next_turn`）；
+#     - `crates/pony-agent-core/tests/tools_stop_suite/b193_2_goal_stop_visibility_contract.rs`、
+#       `crates/pony-tui/tests/tui_suite/goal_first_round_pause_contract.rs`（判据未改，全绿）。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
