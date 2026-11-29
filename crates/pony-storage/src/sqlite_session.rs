@@ -606,7 +606,7 @@ impl SqliteSessionBackend {
         .map_err(|e| format!("normalized schema: {e}"))?;
         // Wave-7 B001：用量账本纯增量迁移（仅 CREATE ... IF NOT EXISTS；**不 bump** EVENT_SCHEMA_VERSION，
         // 也不触碰任何既有表）。迁移失败只降级告警 + 去重 issue，绝不阻断会话库使用（G1.4/G3）。
-        if let Err(error) = pony_observability::usage_ledger::ensure_ledger_schema(conn) {
+        if let Err(error) = crate::usage_ledger::ensure_ledger_schema(conn) {
             pony_observability::otel::log::log_json_with_fields(
                 "warn",
                 "usage ledger schema migration failed",
@@ -3045,26 +3045,26 @@ impl SessionBackend for SqliteSessionBackend {
     /// Wave-7 B001：账本写入（幂等 UPSERT + 重试 1 次 + spool；失败只返回 Err 由调用方忽略）。
     fn append_usage_ledger_entry(
         &self,
-        entry: &pony_observability::usage_ledger::LedgerEntry,
+        entry: &crate::usage_ledger::LedgerEntry,
     ) -> Result<(), String> {
         let slot = self
             .connection()
             .map_err(|error| format!("sqlite open error: {error}"))?;
         let conn = slot.as_ref().expect("connection initialized");
-        pony_observability::usage_ledger::append_entry_resilient(conn, entry)
+        crate::usage_ledger::append_entry_resilient(conn, entry)
             .map_err(|error| error.to_string())
     }
 
     /// Wave-7 B001：账本窗口聚合（只读）。
     fn usage_ledger_window_summary(
         &self,
-        scope: &pony_observability::usage_ledger::LedgerScope,
-    ) -> Result<pony_observability::usage_ledger::WindowSummary, String> {
+        scope: &crate::usage_ledger::LedgerScope,
+    ) -> Result<crate::usage_ledger::WindowSummary, String> {
         let slot = self
             .connection()
             .map_err(|error| format!("sqlite open error: {error}"))?;
         let conn = slot.as_ref().expect("connection initialized");
-        pony_observability::usage_ledger::window_summary(conn, scope)
+        crate::usage_ledger::window_summary(conn, scope)
             .map_err(|error| error.to_string())
     }
 
@@ -3072,12 +3072,12 @@ impl SessionBackend for SqliteSessionBackend {
     fn usage_ledger_day_summaries(
         &self,
         session_id: Option<&str>,
-    ) -> Result<Vec<pony_observability::usage_ledger::DaySummary>, String> {
+    ) -> Result<Vec<crate::usage_ledger::DaySummary>, String> {
         let slot = self
             .connection()
             .map_err(|error| format!("sqlite open error: {error}"))?;
         let conn = slot.as_ref().expect("connection initialized");
-        pony_observability::usage_ledger::day_summaries(conn, session_id)
+        crate::usage_ledger::day_summaries(conn, session_id)
             .map_err(|error| error.to_string())
     }
 

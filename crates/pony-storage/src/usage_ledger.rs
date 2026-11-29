@@ -192,7 +192,7 @@ pub fn append_entry_resilient(conn: &Connection, entry: &LedgerEntry) -> Result<
             Ok(()) => Ok(()),
             Err(second) => {
                 // 结构化 warn：只带稳定维度，不带金额/阈值（G5.3）。
-                crate::otel::log::log_json_with_fields(
+                pony_observability::otel::log::log_json_with_fields(
                     "warn",
                     "usage ledger append failed after retry",
                     None,

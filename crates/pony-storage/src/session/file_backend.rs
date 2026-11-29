@@ -114,29 +114,29 @@ impl SessionBackend for FileSessionBackend {
 
     fn append_usage_ledger_entry(
         &self,
-        entry: &pony_observability::usage_ledger::LedgerEntry,
+        entry: &crate::usage_ledger::LedgerEntry,
     ) -> Result<(), String> {
         self.with_ledger(|conn| {
-            pony_observability::usage_ledger::append_entry_resilient(conn, entry)
+            crate::usage_ledger::append_entry_resilient(conn, entry)
                 .map_err(|error| error.to_string())
         })
     }
 
     fn usage_ledger_window_summary(
         &self,
-        scope: &pony_observability::usage_ledger::LedgerScope,
-    ) -> Result<pony_observability::usage_ledger::WindowSummary, String> {
+        scope: &crate::usage_ledger::LedgerScope,
+    ) -> Result<crate::usage_ledger::WindowSummary, String> {
         self.with_ledger(|conn| {
-            pony_observability::usage_ledger::window_summary(conn, scope).map_err(|error| error.to_string())
+            crate::usage_ledger::window_summary(conn, scope).map_err(|error| error.to_string())
         })
     }
 
     fn usage_ledger_day_summaries(
         &self,
         session_id: Option<&str>,
-    ) -> Result<Vec<pony_observability::usage_ledger::DaySummary>, String> {
+    ) -> Result<Vec<crate::usage_ledger::DaySummary>, String> {
         self.with_ledger(|conn| {
-            pony_observability::usage_ledger::day_summaries(conn, session_id)
+            crate::usage_ledger::day_summaries(conn, session_id)
                 .map_err(|error| error.to_string())
         })
     }
@@ -227,7 +227,7 @@ impl FileSessionBackend {
                  PRAGMA busy_timeout=5000;",
             )
             .map_err(|error| format!("configure usage ledger sidecar: {error}"))?;
-            pony_observability::usage_ledger::ensure_ledger_schema(&conn)
+            crate::usage_ledger::ensure_ledger_schema(&conn)
                 .map_err(|error| error.to_string())?;
             *slot = Some(conn);
         }

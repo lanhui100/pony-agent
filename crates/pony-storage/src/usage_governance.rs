@@ -310,13 +310,13 @@ pub fn snapshot_for_store(
     session_id: Option<&str>,
     window: PolicyWindow,
 ) -> Result<UsageSnapshot, String> {
-    use pony_observability::usage_ledger::{day_key_for_epoch_ms, now_epoch_ms, LedgerScope};
+    use crate::usage_ledger::{day_key_for_epoch_ms, now_epoch_ms, LedgerScope};
     let day_key = day_key_for_epoch_ms(now_epoch_ms());
     let session_summary = match session_id.filter(|value| !value.trim().is_empty()) {
         Some(session_id) => store.usage_ledger_window_summary(&LedgerScope::Session(
             session_id.to_string(),
         ))?,
-        None => pony_observability::usage_ledger::WindowSummary::zero(),
+        None => crate::usage_ledger::WindowSummary::zero(),
     };
     let day_summary = store.usage_ledger_window_summary(&LedgerScope::Day(day_key))?;
     // L3 ADVISORY 修复：`session` 行天然包含在 `day` 行内，二者相加会重复计数；
@@ -438,7 +438,7 @@ pub fn summary_for_store(
     store: &crate::session::SessionStore,
     session_id: Option<&str>,
 ) -> UsageGovernanceSummaryView {
-    use pony_observability::usage_ledger::LedgerScope;
+    use crate::usage_ledger::LedgerScope;
     let mut degraded = false;
     let session = match session_id.filter(|value| !value.trim().is_empty()) {
         Some(session_id) => match store
@@ -762,13 +762,13 @@ mod tests {
     #[test]
     fn g4_summary_aggregates_ledger_and_counts_unpriced() {
         use crate::session::{SessionStore, SeparateTraceTableMode};
-        use pony_observability::usage_ledger::LedgerEntry;
+        use crate::usage_ledger::LedgerEntry;
 
         let _guard = governance_test_lock();
         let dir = std::env::temp_dir().join(format!(
             "pony-gov-summary-{}-{}",
             std::process::id(),
-            pony_observability::usage_ledger::now_epoch_ms()
+            crate::usage_ledger::now_epoch_ms()
         ));
         std::fs::create_dir_all(&dir).expect("mkdir");
         let store = SessionStore::with_backend(Box::new(
@@ -785,7 +785,7 @@ mod tests {
         assert!(empty.days.is_empty());
         assert!(!empty.governance_degraded);
 
-        let now = pony_observability::usage_ledger::now_epoch_ms();
+        let now = crate::usage_ledger::now_epoch_ms();
         for (turn, cost) in [("turn-1", 0.0125), ("turn-2", 0.0075)] {
             store
                 .append_usage_ledger_entry(&LedgerEntry::priced(
@@ -832,13 +832,13 @@ mod tests {
     #[test]
     fn snapshot_unpriced_turns_follows_window_without_double_counting() {
         use crate::session::{SeparateTraceTableMode, SessionStore};
-        use pony_observability::usage_ledger::LedgerEntry;
+        use crate::usage_ledger::LedgerEntry;
 
         let _guard = governance_test_lock();
         let dir = std::env::temp_dir().join(format!(
             "pony-gov-window-{}-{}",
             std::process::id(),
-            pony_observability::usage_ledger::now_epoch_ms()
+            crate::usage_ledger::now_epoch_ms()
         ));
         std::fs::create_dir_all(&dir).expect("mkdir");
         let store = SessionStore::with_backend(Box::new(
@@ -848,14 +848,14 @@ mod tests {
             ),
         ));
 
-        let now = pony_observability::usage_ledger::now_epoch_ms();
+        let now = crate::usage_ledger::now_epoch_ms();
         let yesterday = now - 86_400_000;
         // 今天 1 条未计价 + 昨天 1 条未计价（同一会话）。
         for (turn, at) in [("turn-today", now), ("turn-yesterday", yesterday)] {
             let mut entry = LedgerEntry::unpriced(
                 "sess-win", turn, at, "openai", "unknown-model", "openai-completions", 10, 5, 0,
             );
-            entry.day_key = pony_observability::usage_ledger::day_key_for_epoch_ms(at);
+            entry.day_key = crate::usage_ledger::day_key_for_epoch_ms(at);
             store.append_usage_ledger_entry(&entry).expect("append");
         }
 

@@ -100,7 +100,7 @@
         },
         {
           "lint": "clippy::allow_attributes",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 2
         },
         {
@@ -285,7 +285,7 @@
         },
         {
           "lint": "clippy::allow_attributes_without_reason",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 2
         },
         {
@@ -515,7 +515,7 @@
         },
         {
           "lint": "clippy::as_conversions",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 6
         },
         {
@@ -535,7 +535,7 @@
         },
         {
           "lint": "clippy::as_conversions",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 8
         },
         {
@@ -935,12 +935,12 @@
         },
         {
           "lint": "clippy::bool_to_int_with_if",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 2
         },
         {
           "lint": "clippy::bool_to_int_with_if",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 1
         },
         {
@@ -1105,7 +1105,7 @@
         },
         {
           "lint": "clippy::cast_possible_truncation",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 3
         },
         {
@@ -1330,7 +1330,7 @@
         },
         {
           "lint": "clippy::cast_possible_wrap",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -1340,7 +1340,7 @@
         },
         {
           "lint": "clippy::cast_possible_wrap",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 3
         },
         {
@@ -1500,12 +1500,12 @@
         },
         {
           "lint": "clippy::cast_sign_loss",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
           "lint": "clippy::cast_sign_loss",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 4
         },
         {
@@ -2610,7 +2610,7 @@
         },
         {
           "lint": "clippy::map_unwrap_or",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -2630,7 +2630,7 @@
         },
         {
           "lint": "clippy::map_unwrap_or",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 2
         },
         {
@@ -3270,7 +3270,7 @@
         },
         {
           "lint": "clippy::needless_pass_by_value",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 4
         },
         {
@@ -3935,7 +3935,7 @@
         },
         {
           "lint": "clippy::redundant_closure_for_method_calls",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 3
         },
         {
@@ -4065,7 +4065,7 @@
         },
         {
           "lint": "clippy::ref_option",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -4660,7 +4660,7 @@
         },
         {
           "lint": "clippy::uninlined_format_args",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -4835,7 +4835,7 @@
         },
         {
           "lint": "clippy::unnecessary_cast",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -5070,7 +5070,7 @@
         },
         {
           "lint": "clippy::unused_self",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -5655,7 +5655,7 @@
         },
         {
           "lint": "missing_debug_implementations",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -6072,7 +6072,7 @@
         },
         {
           "lint": "clippy::allow_attributes",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 2
         },
         {
@@ -6262,7 +6262,7 @@
         },
         {
           "lint": "clippy::allow_attributes_without_reason",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 2
         },
         {
@@ -6497,7 +6497,7 @@
         },
         {
           "lint": "clippy::as_conversions",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 6
         },
         {
@@ -6517,7 +6517,7 @@
         },
         {
           "lint": "clippy::as_conversions",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 8
         },
         {
@@ -6912,12 +6912,12 @@
         },
         {
           "lint": "clippy::bool_to_int_with_if",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 2
         },
         {
           "lint": "clippy::bool_to_int_with_if",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 1
         },
         {
@@ -7107,7 +7107,7 @@
         },
         {
           "lint": "clippy::cast_possible_truncation",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 3
         },
         {
@@ -7342,7 +7342,7 @@
         },
         {
           "lint": "clippy::cast_possible_wrap",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -7352,7 +7352,7 @@
         },
         {
           "lint": "clippy::cast_possible_wrap",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 3
         },
         {
@@ -7492,12 +7492,12 @@
         },
         {
           "lint": "clippy::cast_sign_loss",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
           "lint": "clippy::cast_sign_loss",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 4
         },
         {
@@ -8602,7 +8602,7 @@
         },
         {
           "lint": "clippy::map_unwrap_or",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -8622,7 +8622,7 @@
         },
         {
           "lint": "clippy::map_unwrap_or",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 2
         },
         {
@@ -9247,7 +9247,7 @@
         },
         {
           "lint": "clippy::needless_pass_by_value",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 4
         },
         {
@@ -9917,7 +9917,7 @@
         },
         {
           "lint": "clippy::redundant_closure_for_method_calls",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 3
         },
         {
@@ -10047,7 +10047,7 @@
         },
         {
           "lint": "clippy::ref_option",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -10647,7 +10647,7 @@
         },
         {
           "lint": "clippy::uninlined_format_args",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -10822,7 +10822,7 @@
         },
         {
           "lint": "clippy::unnecessary_cast",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -11072,7 +11072,7 @@
         },
         {
           "lint": "clippy::unused_self",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -11657,7 +11657,7 @@
         },
         {
           "lint": "missing_debug_implementations",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -12064,7 +12064,7 @@
         },
         {
           "lint": "clippy::allow_attributes",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 2
         },
         {
@@ -12254,7 +12254,7 @@
         },
         {
           "lint": "clippy::allow_attributes_without_reason",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 2
         },
         {
@@ -12489,7 +12489,7 @@
         },
         {
           "lint": "clippy::as_conversions",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 6
         },
         {
@@ -12509,7 +12509,7 @@
         },
         {
           "lint": "clippy::as_conversions",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 8
         },
         {
@@ -12909,12 +12909,12 @@
         },
         {
           "lint": "clippy::bool_to_int_with_if",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 2
         },
         {
           "lint": "clippy::bool_to_int_with_if",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 1
         },
         {
@@ -13079,7 +13079,7 @@
         },
         {
           "lint": "clippy::cast_possible_truncation",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 3
         },
         {
@@ -13304,7 +13304,7 @@
         },
         {
           "lint": "clippy::cast_possible_wrap",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -13314,7 +13314,7 @@
         },
         {
           "lint": "clippy::cast_possible_wrap",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 3
         },
         {
@@ -13474,12 +13474,12 @@
         },
         {
           "lint": "clippy::cast_sign_loss",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
           "lint": "clippy::cast_sign_loss",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 4
         },
         {
@@ -14584,7 +14584,7 @@
         },
         {
           "lint": "clippy::map_unwrap_or",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -14604,7 +14604,7 @@
         },
         {
           "lint": "clippy::map_unwrap_or",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 2
         },
         {
@@ -15244,7 +15244,7 @@
         },
         {
           "lint": "clippy::needless_pass_by_value",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 4
         },
         {
@@ -15899,7 +15899,7 @@
         },
         {
           "lint": "clippy::redundant_closure_for_method_calls",
-          "path": "crates/pony-observability/src/usage_ledger.rs",
+          "path": "crates/pony-storage/src/usage_ledger.rs",
           "count": 3
         },
         {
@@ -16029,7 +16029,7 @@
         },
         {
           "lint": "clippy::ref_option",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -16624,7 +16624,7 @@
         },
         {
           "lint": "clippy::uninlined_format_args",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -16799,7 +16799,7 @@
         },
         {
           "lint": "clippy::unnecessary_cast",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -17034,7 +17034,7 @@
         },
         {
           "lint": "clippy::unused_self",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {
@@ -17619,7 +17619,7 @@
         },
         {
           "lint": "missing_debug_implementations",
-          "path": "crates/pony-observability/src/frontend_diagnostics.rs",
+          "path": "crates/pony-storage/src/frontend_diagnostics.rs",
           "count": 1
         },
         {

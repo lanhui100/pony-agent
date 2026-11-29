@@ -550,7 +550,7 @@ pub trait SessionBackend: Send + Sync {
     /// 默认实现：非 SQLite 后端无独立账本表 ⇒ 静默成功（fail-open，不阻断 turn）。
     fn append_usage_ledger_entry(
         &self,
-        _entry: &pony_observability::usage_ledger::LedgerEntry,
+        _entry: &crate::usage_ledger::LedgerEntry,
     ) -> Result<(), String> {
         Ok(())
     }
@@ -558,16 +558,16 @@ pub trait SessionBackend: Send + Sync {
     /// Wave-7 B001：账本窗口聚合（默认零值，非 SQLite 后端无账本）。
     fn usage_ledger_window_summary(
         &self,
-        _scope: &pony_observability::usage_ledger::LedgerScope,
-    ) -> Result<pony_observability::usage_ledger::WindowSummary, String> {
-        Ok(pony_observability::usage_ledger::WindowSummary::zero())
+        _scope: &crate::usage_ledger::LedgerScope,
+    ) -> Result<crate::usage_ledger::WindowSummary, String> {
+        Ok(crate::usage_ledger::WindowSummary::zero())
     }
 
     /// Wave-7 B001：账本天桶聚合（默认空）。
     fn usage_ledger_day_summaries(
         &self,
         _session_id: Option<&str>,
-    ) -> Result<Vec<pony_observability::usage_ledger::DaySummary>, String> {
+    ) -> Result<Vec<crate::usage_ledger::DaySummary>, String> {
         Ok(Vec::new())
     }
     /// PA-093：读取会话事件流 `(seq, branch_id, event)`（seq 升序，可截断）。
