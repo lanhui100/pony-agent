@@ -253,7 +253,7 @@ start-tauri-dev.ps1 接管之前，仓库侧无法消除；改用 `pnpm run dev:
 
 workspace 成员（crates/pony-agent-core、src-tauri）的 `Cargo.toml` 版本变更后，
 根 `Cargo.lock` 必须同一提交内同步，否则 `--locked` 构建失败。`npm run version:*`
-（bump-version.ps1）已自动完成该同步（ADR 0011）；手工改版本号的场景需自行运行
+（`scripts/release.mjs`）已自动完成该同步（ADR 0011）；手工改版本号的场景需自行运行
 `cargo metadata` 刷新。
 
 ### 清理

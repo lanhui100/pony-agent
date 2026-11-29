@@ -13,7 +13,7 @@
   入口仍然是同一个文件，参数由调用点**显式翻译**（命名参数在 PS 里无法从 $args 还原，
   所以不做「猜参数」这种静默错配）。
 
-  没有 POSIX 落点的脚本（当前仅 `bump-version.ps1`）必须由调用点传 `-WindowsOnly`：
+  没有 POSIX 落点的脚本（当前为空白名单）必须由调用点传 `-WindowsOnly`：
   非 Windows 主机上 fail-closed（exit 4）并给出可执行的下一步，绝不「找不到就算过」。
 
   映射表漂移由 `scripts/check-ps1-portability.sh` 机械拦截（新增 ps1 不登记即红）。

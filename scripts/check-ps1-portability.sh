@@ -30,8 +30,8 @@ case "${1:-}" in
 esac
 
 # 白名单：改这里必须同时在 ADR 里说明理由（新增 Windows-only 脚本属技术债，不是默认选项）。
-WINDOWS_ONLY="bump-version"
-SELF_ADAPTING="verify-decisions"
+WINDOWS_ONLY=""
+SELF_ADAPTING=""
 
 FAIL=0
 fail() { echo "[ps1-portability] FAIL $*" >&2; FAIL=1; }
@@ -89,8 +89,8 @@ for ps1 in "$SCRIPTS_DIR"/*.ps1; do
     fi
     [ "$LIST_ONLY" -eq 1 ] && echo "[ps1-portability] OK   $base.ps1 → Windows-only（已登记缺口）"
   elif in_list "$SELF_ADAPTING" "$base"; then
-    if ! strip_comments "$ps1" | grep -qE 'check-decisions\.mjs|verify-note\.sh'; then
-      fail "$base.ps1 属「自身已适配」，但未命中登记的真源（check-decisions.mjs / verify-note.sh）"
+    if ! strip_comments "$ps1" | grep -qE 'verify-note\.sh'; then
+      fail "$base.ps1 属「自身已适配」，但未命中登记的真源（verify-note.sh / verify-note.sh）"
     fi
     [ "$LIST_ONLY" -eq 1 ] && echo "[ps1-portability] OK   $base.ps1 → 自身已适配（node/bash 真源）"
   else

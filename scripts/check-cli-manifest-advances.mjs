@@ -6,7 +6,7 @@
  * 为什么需要它（现场遗留项，2026-11-08）：
  *   客户端 `pony update` 的发现口径是「取第一个含 `pony-cli-latest.json` 的 release，版本以清单
  *   `version` 为准」。清单里的 version 就是**该 tag 那次构建的 core 版本**。若某次发版只 bump
- *   `tauri` 而没 bump `core`（`node scripts/release.mjs --target tauri` / `bump-version.ps1 -Target
+ *   `tauri` 而没 bump `core`（`node scripts/release.mjs --target tauri`（历史旧入口已退役
  *   tauri` 都允许），清单 version 与上一版相同 ⇒ 所有已是最新的机器都判定「已是最新」，新 CLI
  *   永远不会被下载 —— 这种失败在客户端侧无任何报错可看，只能靠发布侧 fail-closed 拦住。
  *

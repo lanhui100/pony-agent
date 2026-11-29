@@ -40,3 +40,12 @@ AGENT.md	scripts/
 # `purity_report` 同时是 .dev-team 历史回执里的 JSON 字段键，登记只会制造假阳性。
 # 这类文件由根目录白名单门看守（新增游离文件直接拒），不需要零残留门重复看守。
 file-size-baseline.json.bak	scripts/
+
+# B1795916673865：退役旧决策双轨脚本（统一收口至 npm run adr:check）
+verify-decisions.ps1	scripts/
+verify-decisions.ps1	.github/
+check-decisions.mjs	scripts/
+check-decisions.mjs	.github/
+bump-version.ps1	scripts/
+bump-version.ps1	.github/
+check-decisions.mjs	tests/

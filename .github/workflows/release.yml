@@ -87,8 +87,7 @@ jobs:
           if ($tag -notmatch "^v$([regex]::Escape($pkg))$") { throw "tag $tag does not match package version $pkg" }
 
       - name: 决策记录校验
-        shell: pwsh
-        run: ./scripts/verify-decisions.ps1
+        run: npm run adr:check
 
       - name: 敏感信息与脱敏扫描
         run: npm run secrets:check:all
