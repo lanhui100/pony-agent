@@ -11,3 +11,5 @@ pub mod cost_budget;
 pub mod todo;
 pub mod trace_persistence;
 pub mod usage_governance;
+pub mod sqlite_inspect;
+pub use sqlite_inspect::verify_session_db_readable;

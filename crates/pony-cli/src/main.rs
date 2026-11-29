@@ -1916,23 +1916,7 @@ fn validate_backfill_db(path: &std::path::Path) -> Result<(), String> {
     if !is_db_suffix {
         return Err(format!("拒绝非 .db 文件（防路径注入）：{}", path.display()));
     }
-    let conn =
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| format!("无法以只读方式打开 {}：{error}", path.display()))?;
-    let has_sessions: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view') AND name = 'sessions'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|error| format!("{} 结构自检失败：{error}", path.display()))?;
-    if has_sessions == 0 {
-        return Err(format!(
-            "{} 不是 PonyAgent 会话库（缺 sessions 表）",
-            path.display()
-        ));
-    }
-    Ok(())
+    pony_agent_core::agent::verify_session_db_readable(path)
 }
 
 /// `ponycli --version` / `-V` 的唯一输出行。

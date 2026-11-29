@@ -457,7 +457,7 @@ pub fn resolve_install_path() -> Result<PathBuf, UpdateError> {
 ///
 /// 失败条件：段数不是 3、任一段非十进制整数、空串 ⇒ `None`（如 `1.2`、`1.2.3.4`、`abc`）。
 pub fn parse_semver_triple(v: &str) -> Option<(u64, u64, u64)> {
-    let clean = v.trim().trim_start_matches(|c| c == 'v' || c == 'V');
+    let clean = v.trim().trim_start_matches(['v', 'V']);
     let mut parts = clean.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
@@ -1414,6 +1414,91 @@ fn write_error(path: &Path, error: std::io::Error) -> UpdateError {
 //  通过 `run_update_action` + `PONY_UPDATE_*` 逃生舱驱动）。
 // 红相事实：此刻实现全是 `unimplemented!()`，A 组用例必须真实失败。
 // ═════════════════════════════════════════════════════════════════════════════
+
+/// 远端发布检查结果（供 TUI `/update` 与其他宿主共享，避免宿主层直连 `reqwest`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseCheckOutcome {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_notes: Option<String>,
+    pub release_url: Option<String>,
+}
+
+/// 执行远端发布检查（支持 GitHub Releases API，失败时回退 MinIO/S3）。
+pub async fn perform_release_check(current_version: &str) -> Result<ReleaseCheckOutcome, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("pony-tui")
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
+
+    let gh_url = format!("{DEFAULT_UPDATE_API_BASE}/repos/{DEFAULT_UPDATE_REPO}/releases/latest");
+    let gh_res = client.get(&gh_url).send().await;
+
+    let mut latest_version_opt = None;
+    let mut notes_opt = None;
+    let mut release_url_opt = None;
+
+    if let Ok(resp) = gh_res {
+        if resp.status().is_success() {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                if let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()) {
+                    let clean_tag = tag
+                        .trim()
+                        .trim_start_matches(['v', 'V'])
+                        .to_string();
+                    latest_version_opt = Some(clean_tag);
+                    notes_opt = json
+                        .get("body")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
+                    release_url_opt = json
+                        .get("html_url")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
+                }
+            }
+        }
+    }
+
+    if latest_version_opt.is_none() {
+        let fallback_url = "https://s3.local.ponyjob.top/pony-agent-releases/latest.json";
+        if let Ok(resp) = client.get(fallback_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()) {
+                        let clean_tag = tag
+                            .trim()
+                            .trim_start_matches(['v', 'V'])
+                            .to_string();
+                        latest_version_opt = Some(clean_tag);
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(latest_version) = latest_version_opt else {
+        return Err("无法获取最新版本信息，请检查网络连接。".to_string());
+    };
+
+    let has_update = is_newer_semver(&latest_version, current_version);
+    if release_url_opt.is_none() {
+        release_url_opt = Some(format!(
+            "https://github.com/{DEFAULT_UPDATE_REPO}/releases/tag/v{latest_version}"
+        ));
+    }
+
+    Ok(ReleaseCheckOutcome {
+        current_version: current_version.to_string(),
+        latest_version,
+        has_update,
+        release_notes: notes_opt,
+        release_url: release_url_opt,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
