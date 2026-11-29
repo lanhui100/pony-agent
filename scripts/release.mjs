@@ -32,11 +32,15 @@ const args = process.argv.slice(2);
 let target = "all";
 let segment = "patch";
 let pushAfter = false;
+let dryRun = false;
+let showOnly = false;
 
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--target" && args[i + 1]) target = args[++i];
   if (args[i] === "--segment" && args[i + 1]) segment = args[++i];
   if (args[i] === "--push") pushAfter = true;
+  if (args[i] === "--dry-run") dryRun = true;
+  if (args[i] === "--show") showOnly = true;
 }
 
 if (!fs.existsSync(versionFile)) {
@@ -141,6 +145,12 @@ function pushTagOnly() {
   console.log(`[release:push] tag ${tagName} 已推送，release workflow 将从该 tag 构建。`);
 }
 
+if (showOnly) {
+  console.log(`core: ${getVersionString(state.core.major, state.core.minor, state.core.patch)}`);
+  console.log(`tauri: ${getVersionString(state.tauri.major, state.tauri.minor, state.tauri.patch)}`);
+  process.exit(0);
+}
+
 if (pushAfter) {
   pushTagOnly();
   process.exit(0);
@@ -165,6 +175,14 @@ for (const comp of bumpTargets) {
   }
   const to = getVersionString(ver.major, ver.minor, ver.patch);
   bumpLog.push({ component: comp, from, to, segment });
+}
+
+if (dryRun) {
+  console.log("[release] DRY RUN — no files were written:");
+  for (const b of bumpLog) {
+    console.log(`  - ${b.component}: ${b.from} -> ${b.to} (${b.segment})`);
+  }
+  process.exit(0);
 }
 
 state.lastBump = now;

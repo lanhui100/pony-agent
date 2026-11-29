@@ -55,11 +55,12 @@ else
   bad "P3 落点缺失未拦截（exit $code）：$out"
 fi
 
-# P4：Windows-only 白名单脚本去掉 -WindowsOnly → 必须红
+# P4：Windows-only 白名单脚本去掉 -WindowsOnly → 必须红（沙箱合成样本，不依赖已退役的旧脚本）
 seed
-sed -i 's/ -WindowsOnly//' "$sandbox/scripts/bump-version.ps1"
+sed -i 's/^WINDOWS_ONLY=.*/WINDOWS_ONLY="win-only-fixture"/' "$sandbox/scripts/check-ps1-portability.sh"
+printf '. "$PSScriptRoot/lib/posix-dispatch.ps1"\nInvoke-PonyPosixTwin -Name '''win-only-fixture''' -ForwardArgs @()\n' > "$sandbox/scripts/win-only-fixture.ps1"
 out="$(run_gate)"; code=$?
-if [ "$code" -ne 0 ] && printf '%s' "$out" | grep -q "bump-version"; then
+if [ "$code" -ne 0 ] && printf '%s' "$out" | grep -q "win-only-fixture"; then
   ok "P4 Windows-only 缺 fail-closed 标记被拦截（exit $code）"
 else
   bad "P4 Windows-only 标记缺失未拦截（exit $code）：$out"

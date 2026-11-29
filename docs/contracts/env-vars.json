@@ -1,0 +1,826 @@
+{
+  "version": 1,
+  "description": "Single source of truth for PONY_* environment variables across crates/, src-tauri/, src/, scripts/. Guarded by scripts/check-env-registry.mjs.",
+  "variables": {
+    "PONY_AGENT_CAPTURE_LLM_PAYLOADS": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/tests/observability_suite/otel_llm_payload_test.rs",
+        "crates/pony-observability/src/otel/mod.rs"
+      ]
+    },
+    "PONY_AGENT_DATA_DIR": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 14,
+      "sample_files": [
+        "crates/pony-agent-core/examples/perf_lazy.rs",
+        "crates/pony-agent-core/examples/perf_probe.rs",
+        "crates/pony-agent-core/tests/runtime_suite/wave2_b070_isolation.rs"
+      ]
+    },
+    "PONY_AGENT_GOAL_STORE_PATH": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/tests/runtime_suite/wave_plan_goal_acceptance.rs",
+        "crates/pony-storage/src/goal.rs"
+      ]
+    },
+    "PONY_AGENT_HOME": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 13,
+      "sample_files": [
+        "crates/pony-acp/src/config.rs",
+        "crates/pony-agent-core/tests/acp_suite/acp_config_regressions.rs",
+        "crates/pony-agent-core/tests/acp_suite/acp_mcp_wiring.rs"
+      ]
+    },
+    "PONY_AGENT_HOME_ENV": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 5,
+      "sample_files": [
+        "crates/pony-agent-core/tests/runtime_suite/skill_root_discovery_contract.rs",
+        "crates/pony-agent-core/tests/runtime_suite/wave42_global_config.rs",
+        "crates/pony-agent-core/tests/runtime_suite/wave42_skill_body.rs"
+      ]
+    },
+    "PONY_AGENT_MAX_CONSECUTIVE_SAME_TOOL_FAILURES": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/runtime/limits.rs"
+      ]
+    },
+    "PONY_AGENT_MAX_CONSECUTIVE_TOOL_FAILURES_PER_TURN": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/runtime/limits.rs",
+        "crates/pony-agent-core/src/agent/runtime/tests.rs"
+      ]
+    },
+    "PONY_AGENT_MAX_SAME_TOOL_SIGNATURE_OCCURRENCES_PER_TURN": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/runtime/limits.rs"
+      ]
+    },
+    "PONY_AGENT_MAX_TOOL_FOLLOWUPS_PER_TURN": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/runtime/limits.rs"
+      ]
+    },
+    "PONY_AGENT_MAX_TOOL_HOPS_PER_TURN": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/runtime/limits.rs"
+      ]
+    },
+    "PONY_AGENT_PARALLEL_TOOLS": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 6,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/runtime/batch_plan.rs",
+        "crates/pony-agent-core/src/agent/runtime/limits.rs",
+        "crates/pony-agent-core/src/agent/runtime/tests.rs"
+      ]
+    },
+    "PONY_AGENT_PLAN_MODE_STORE_PATH": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-tools/src/exit_plan_mode.rs",
+        "crates/pony-tools/src/plan_mode.rs"
+      ]
+    },
+    "PONY_AGENT_RUN_PROMOTE_ON_TIMEOUT": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 9,
+      "sample_files": [
+        "crates/pony-agent-core/tests/tools_stop_suite/harness_optimizations_test.rs",
+        "crates/pony-agent-core/tests/tools_stop_suite/run_timeout_promote_test.rs",
+        "crates/pony-agent-core/tests/tools_stop_suite/timeout_signal_promote_test.rs"
+      ]
+    },
+    "PONY_AGENT_SKILL_DIRS": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 5,
+      "sample_files": [
+        "crates/pony-agent-core/tests/runtime_suite/skill_invocation_policy_contract.rs",
+        "crates/pony-agent-core/tests/runtime_suite/skill_root_discovery_contract.rs",
+        "crates/pony-tools/src/app_settings.rs"
+      ]
+    },
+    "PONY_AGENT_SKILL_DIRS_ENV": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/tests/runtime_suite/skill_root_discovery_contract.rs",
+        "crates/pony-tools/src/workspace_hotloader.rs"
+      ]
+    },
+    "PONY_AGENT_SPILL_DIR": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-protocol/src/spill.rs"
+      ]
+    },
+    "PONY_AGENT_TEST_HELPER": {
+      "domain": "agent-core",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/process.rs"
+      ]
+    },
+    "PONY_ALLOW_UNOBSERVED_EDIT": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "crates/pony-agent-core/tests/session_storage_suite/tui_rewind_capture_seam.rs",
+        "crates/pony-agent-core/tests/tools_stop_suite/wave37_tool_surface.rs",
+        "crates/pony-tools/src/tools/workspace.rs"
+      ]
+    },
+    "PONY_API_KEY": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-provider/src/config/gateway_defaults.rs"
+      ]
+    },
+    "PONY_APP_NAME": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-observability/src/otel/mod.rs",
+        "crates/pony-observability/src/otel/tests.rs"
+      ]
+    },
+    "PONY_AUDIT_ASK_BOOTSTRAP": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-tui/src/tui.rs",
+        "crates/pony-tui/tests/tui_suite/tui_audit_ask_loop_regression.rs"
+      ]
+    },
+    "PONY_AUDIT_GATEWAY": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/audit/replay.sh"
+      ]
+    },
+    "PONY_AUDIT_MODEL": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/audit/replay.sh"
+      ]
+    },
+    "PONY_AUDIT_TIMEOUT_SECS": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/audit/replay.sh"
+      ]
+    },
+    "PONY_B207_SYSTEMCTL_BIN": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/process_range.rs"
+      ]
+    },
+    "PONY_B207_SYSTEMD_RUN_BIN": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/process_range.rs"
+      ]
+    },
+    "PONY_BACKLOG_ROOT": {
+      "domain": "backlog",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "crates/pony-protocol/src/sqlite_paths.rs",
+        "scripts/backlog-migrate-v2-v3.mjs",
+        "scripts/backlog.mjs"
+      ]
+    },
+    "PONY_BACKLOG_SESSION": {
+      "domain": "backlog",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/backlog.mjs"
+      ]
+    },
+    "PONY_BACKLOG_SURFACE": {
+      "domain": "backlog",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/backlog.mjs"
+      ]
+    },
+    "PONY_BUILD_CGROUP": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
+    "PONY_BUILD_CPU_QUOTA": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
+    "PONY_BUILD_FAST_LINK": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "scripts/build-accel-check.sh",
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
+    "PONY_BUILD_IONICE": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
+    "PONY_BUILD_IO_WEIGHT": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/cargo-lane.sh"
+      ]
+    },
+    "PONY_BUILD_JOBS": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "scripts/build-bench.sh",
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
+    "PONY_BUILD_LANE": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/invoke-rust-target.mjs",
+        "scripts/run-test-layer.mjs"
+      ]
+    },
+    "PONY_BUILD_LOAD_FACTOR": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
+    "PONY_BUILD_LOCK": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/cargo-lane.sh"
+      ]
+    },
+    "PONY_BUILD_LOCK_IMPL": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
+    "PONY_BUILD_MEM_HIGH": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/cargo-lane.sh"
+      ]
+    },
+    "PONY_BUILD_MEM_MAX": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
+    "PONY_BUILD_NICE": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/cargo-lane.sh"
+      ]
+    },
+    "PONY_BUILD_SCCACHE": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 4,
+      "sample_files": [
+        "scripts/build-accel-check.sh",
+        "scripts/build-bench.sh",
+        "scripts/cargo-lane.sh"
+      ]
+    },
+    "PONY_BUILD_VERBOSE": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/invoke-rust-target.mjs"
+      ]
+    },
+    "PONY_CONTRACTS_DIR": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/src/bin/conformance.rs"
+      ]
+    },
+    "PONY_DEV_PORT": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/start-tauri-dev.sh"
+      ]
+    },
+    "PONY_GUARD_ALLOW_MAIN_PUSH": {
+      "domain": "git-release",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/git-guard.mjs",
+        "scripts/git-guard.spec.sh"
+      ]
+    },
+    "PONY_HOOKS_ENABLE": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/hook_commands.rs"
+      ]
+    },
+    "PONY_HOOKS_FILE": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/hook_commands.rs"
+      ]
+    },
+    "PONY_KEY": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tui/src/tui/goal_command.rs"
+      ]
+    },
+    "PONY_KEYBOARD_ENHANCEMENT": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tui/tests/tui_suite/tui_startup_input_guard.rs"
+      ]
+    },
+    "PONY_LEGACY_POLICY_ALLOW_ALL": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/tests/runtime_suite/wave22_execution_invariants_contract.rs",
+        "crates/pony-agent-core/tests/tools_stop_suite/permission_fail_closed_contract.rs"
+      ]
+    },
+    "PONY_MCP_": {
+      "domain": "mcp",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/tests/tools_stop_suite/mcp_channel_closure.rs",
+        "crates/pony-tools/src/mcp_config.rs"
+      ]
+    },
+    "PONY_MCP_CONNECT_TIMEOUT_MS": {
+      "domain": "mcp",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/tool_runtime.rs"
+      ]
+    },
+    "PONY_MCP_REQUEST_TIMEOUT_MS": {
+      "domain": "mcp",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/tool_runtime.rs"
+      ]
+    },
+    "PONY_MCP_SECRET": {
+      "domain": "mcp",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/tests/tools_stop_suite/mcp_channel_closure.rs"
+      ]
+    },
+    "PONY_MCP_T2_ALLOWED_TOKEN": {
+      "domain": "mcp",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/tests/tools_stop_suite/mcp_channel_closure.rs"
+      ]
+    },
+    "PONY_MCP_T2_REFERENCE_TOKEN": {
+      "domain": "mcp",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/tests/tools_stop_suite/mcp_channel_closure.rs"
+      ]
+    },
+    "PONY_MCP_TEST_TOKEN": {
+      "domain": "mcp",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/tests/acp_suite/acp_mcp_wiring.rs",
+        "crates/pony-tools/src/mcp_client.rs"
+      ]
+    },
+    "PONY_MCP_TOKEN": {
+      "domain": "mcp",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/tests/acp_suite/acp_proxy_autowire.rs",
+        "crates/pony-agent-core/tests/tools_stop_suite/mcp_channel_closure.rs"
+      ]
+    },
+    "PONY_MCP_TRUST_WORKSPACE": {
+      "domain": "mcp",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "crates/pony-agent-core/tests/acp_suite/acp_config_regressions.rs",
+        "crates/pony-agent-core/tests/tools_stop_suite/mcp_channel_closure.rs",
+        "crates/pony-tools/src/mcp_config.rs"
+      ]
+    },
+    "PONY_OK": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/plugin_host/capability.rs"
+      ]
+    },
+    "PONY_OTEL_BUILD_TOKEN": {
+      "domain": "observability",
+      "in_env_example": true,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/build.rs",
+        "crates/pony-observability/src/otel/mod.rs"
+      ]
+    },
+    "PONY_OTEL_CAPTURE_TOOL_PAYLOADS": {
+      "domain": "observability",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/tests/observability_suite/otel_tool_payload_test.rs",
+        "crates/pony-observability/src/otel/mod.rs"
+      ]
+    },
+    "PONY_OTEL_ENVIRONMENT": {
+      "domain": "observability",
+      "in_env_example": true,
+      "file_count": 5,
+      "sample_files": [
+        "crates/pony-agent-core/tests/observability_suite/otel_resource_env_test.rs",
+        "crates/pony-agent-core/tests/observability_suite/wave49_observability_gaps.rs",
+        "crates/pony-observability/src/otel/mod.rs"
+      ]
+    },
+    "PONY_OTEL_PROBE": {
+      "domain": "observability",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "crates/pony-agent-core/tests/observability_suite/wave48_otel_export_diagnostics.rs",
+        "crates/pony-agent-core/tests/observability_suite/wave49_observability_gaps.rs",
+        "crates/pony-observability/src/otel/mod.rs"
+      ]
+    },
+    "PONY_OTEL_SERVICE_VERSION": {
+      "domain": "observability",
+      "in_env_example": true,
+      "file_count": 5,
+      "sample_files": [
+        "crates/pony-agent-core/tests/observability_suite/observability_reporting_fixes_test.rs",
+        "crates/pony-agent-core/tests/observability_suite/otel_resource_env_test.rs",
+        "crates/pony-observability/src/otel/mod.rs"
+      ]
+    },
+    "PONY_OTEL_TOKEN": {
+      "domain": "observability",
+      "in_env_example": true,
+      "file_count": 4,
+      "sample_files": [
+        "crates/pony-agent-core/tests/observability_suite/otel_trace_migration_test.rs",
+        "crates/pony-agent-core/tests/observability_suite/wave4_observability_chain_test.rs",
+        "crates/pony-observability/src/otel/mod.rs"
+      ]
+    },
+    "PONY_OTEL_USER_ID": {
+      "domain": "observability",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/tests/observability_suite/otel_user_id_acceptance_test.rs",
+        "crates/pony-observability/src/otel/mod.rs"
+      ]
+    },
+    "PONY_PLUGIN_CONTRACT_SECRET": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/tests/tools_stop_suite/plugin_host_contract.rs"
+      ]
+    },
+    "PONY_PLUGIN_SECRET_PROBE": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/plugin_host/capability.rs"
+      ]
+    },
+    "PONY_RELEASE_BUILD": {
+      "domain": "git-release",
+      "in_env_example": true,
+      "file_count": 4,
+      "sample_files": [
+        "crates/pony-agent-core/build.rs",
+        "crates/pony-agent-core/tests/observability_suite/wave49_observability_gaps.rs",
+        "crates/pony-observability/src/otel/mod.rs"
+      ]
+    },
+    "PONY_RELEASE_REPO_ROOT": {
+      "domain": "git-release",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/release-push.spec.mjs",
+        "scripts/release.mjs"
+      ]
+    },
+    "PONY_REWIND_SNAPSHOT_DIR": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-storage/src/session/rewind_files.rs"
+      ]
+    },
+    "PONY_STARTUP_SELF_HEAL_BUDGET_MS": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-storage/src/session/startup_repair.rs"
+      ]
+    },
+    "PONY_TEAM_POLICY_PROBE": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/tests/runtime_suite/wave61_team_activation.rs"
+      ]
+    },
+    "PONY_TEST_ISOLATE_DATA_DIR": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
+    "PONY_TEST_THREADS": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
+    "PONY_TEST_TIMEOUT": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
+    "PONY_TEST_ULIMIT_KB": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/cargo-lane.sh"
+      ]
+    },
+    "PONY_TEST_UNSET_KEY": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-provider/src/config.rs"
+      ]
+    },
+    "PONY_TUI_RUNTIME_LOG": {
+      "domain": "tui",
+      "in_env_example": false,
+      "file_count": 5,
+      "sample_files": [
+        "crates/pony-tui/src/tui.rs",
+        "crates/pony-tui/tests/tui_suite/tui_audit_hermeticity_regression.rs",
+        "crates/pony-tui/tests/tui_suite/tui_audit_no_panic_regression.rs"
+      ]
+    },
+    "PONY_TUI_SPLASH_FONT_PX": {
+      "domain": "tui",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tui/src/tui/splash.rs"
+      ]
+    },
+    "PONY_TUI_SPLASH_IMAGE_PROTOCOL": {
+      "domain": "tui",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "crates/pony-tui/src/tui/splash.rs",
+        "crates/pony-tui/src/tui/tests/splash_gradient_tests.rs",
+        "crates/pony-tui/tests/tui_suite/tui_startup_input_guard.rs"
+      ]
+    },
+    "PONY_UPDATE_": {
+      "domain": "updater",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/updater.rs",
+        "crates/pony-tui/src/tui.rs"
+      ]
+    },
+    "PONY_UPDATE_ALLOW_INSECURE": {
+      "domain": "updater",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/updater.rs",
+        "crates/pony-tui/src/tui.rs",
+        "crates/pony-tui/src/tui/tests/cli_self_update_tests.rs"
+      ]
+    },
+    "PONY_UPDATE_API_BASE": {
+      "domain": "updater",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/updater.rs",
+        "crates/pony-tui/src/tui.rs"
+      ]
+    },
+    "PONY_UPDATE_DOWNLOAD_BUDGET_SECS": {
+      "domain": "updater",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/updater.rs",
+        "crates/pony-tui/src/tui.rs",
+        "crates/pony-tui/src/tui/tests/cli_self_update_tests.rs"
+      ]
+    },
+    "PONY_UPDATE_INSTALL_PATH": {
+      "domain": "updater",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/updater.rs",
+        "crates/pony-tui/src/tui.rs",
+        "crates/pony-tui/src/tui/tests/cli_self_update_tests.rs"
+      ]
+    },
+    "PONY_UPDATE_MANIFEST_URL": {
+      "domain": "updater",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/updater.rs",
+        "crates/pony-tui/src/tui.rs",
+        "crates/pony-tui/src/tui/tests/cli_self_update_tests.rs"
+      ]
+    },
+    "PONY_UPDATE_REPO": {
+      "domain": "updater",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-agent-core/src/agent/updater.rs",
+        "crates/pony-tui/src/tui.rs"
+      ]
+    },
+    "PONY_WAVE61_V13_CHILD": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/tests/runtime_suite/wave61_team_activation.rs"
+      ]
+    },
+    "PONY_WORKSPACE_ROOT": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-tools/src/hook_commands.rs",
+        "crates/pony-tools/src/plugin_host/supervisor.rs"
+      ]
+    }
+  }
+}
