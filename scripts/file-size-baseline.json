@@ -43,35 +43,28 @@
       "value": 236
     },
     {
-      "path": "crates/pony-agent-core/src/agent/runtime/tests.rs",
-      "kind": "file-lines",
-      "name": null,
-      "occurrence": 0,
-      "value": 13811
-    },
-    {
-      "path": "crates/pony-agent-core/src/agent/runtime/tests.rs",
+      "path": "crates/pony-agent-core/src/agent/runtime/tests/tools_and_approval_b.rs",
       "kind": "fn-lines",
       "name": "d2_batch_tool_results_wire_shape_openai_and_anthropic",
       "occurrence": 0,
       "value": 223
     },
     {
-      "path": "crates/pony-agent-core/src/agent/runtime/tests.rs",
+      "path": "crates/pony-agent-core/src/agent/runtime/tests/streaming_and_hops_a.rs",
       "kind": "fn-lines",
       "name": "multi_hop_turn_rebuilds_timeline_with_per_hop_call_model_entries",
       "occurrence": 0,
       "value": 210
     },
     {
-      "path": "crates/pony-agent-core/src/agent/runtime/tests.rs",
+      "path": "crates/pony-agent-core/src/agent/runtime/tests/streaming_and_hops_a.rs",
       "kind": "fn-lines",
       "name": "start_turn_stream_completes_after_multi_hop_followup_stream",
       "occurrence": 0,
       "value": 313
     },
     {
-      "path": "crates/pony-agent-core/src/agent/runtime/tests.rs",
+      "path": "crates/pony-agent-core/src/agent/runtime/tests/streaming_and_hops_b.rs",
       "kind": "fn-lines",
       "name": "wave15_multihop_stream_exposes_per_call_metrics_in_hop_events_and_persisted_timeline",
       "occurrence": 0,
