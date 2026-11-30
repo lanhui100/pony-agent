@@ -79,7 +79,7 @@
     "test:nextest": "node scripts/run-test-layer.mjs nextest",
     "test:layers:selftest": "node scripts/run-test-layer.spec.mjs",
     "test:coverage": "vitest run --coverage",
-    "test:ui-guard": "vitest run --coverage --coverage.include=src/App.vue --coverage.include=src/components/HomeWorkspace.vue --coverage.include=src/components/HomeSessionSidebar.vue --coverage.include=src/stores/runtime.ts --coverage.thresholds.lines=80 --coverage.thresholds.functions=85 --coverage.thresholds.statements=79 --coverage.thresholds.branches=71 tests/App.spec.ts tests/HomeWorkspace.spec.ts tests/HomeSessionSidebar.spec.ts",
+    "test:ui-guard": "vitest run --coverage --coverage.include=src/App.vue --coverage.include=src/components/HomeWorkspace.vue --coverage.include=src/components/home-workspace/useWorkspaceTurnEvents.ts --coverage.include=src/components/home-workspace/useWorkspaceCommandsAndShortcuts.ts --coverage.include=src/components/HomeSessionSidebar.vue --coverage.include=src/stores/runtime.ts --coverage.thresholds.lines=80 --coverage.thresholds.functions=85 --coverage.thresholds.statements=79 --coverage.thresholds.branches=71 tests/App.spec.ts tests/HomeWorkspace.spec.ts tests/HomeSessionSidebar.spec.ts tests/WorkspaceCommandsAndShortcuts.spec.ts",
     "test:e2e": "npm run build && playwright test",
     "test:tauri:smoke": "node scripts/tauri-smoke.js",
     "secrets:check": "node scripts/check-secrets.mjs --staged",

@@ -6,6 +6,7 @@
 // `RuntimeStateW59` 改名 `RuntimeStoreState`（types.ts 的等价迁出物）。
 // 看门狗阈值 `SUBMISSION_WATCHDOG_TIMEOUT_MS` 由 `./turn-execution` 导出（原为同文件模块内常量）。
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import type { ManualCompactionOutcome } from "@/lib/chat/slash-commands";
 import {
   bindFrontendRecorderSession,
   bindFrontendRecorderTurn,
@@ -1467,3 +1468,14 @@ export const orchestrationActions = {
   ...createOrchestrationHistoryActions(),
   ...createOrchestrationPreviewActions(),
 } as OrchestrationActions;
+
+/** 强制压缩指定会话上下文（IPC 收口在 Store 层，供组件/斜杠命令调用）。 */
+export async function compactRuntimeSession(
+  sessionId: string,
+  force = true
+): Promise<ManualCompactionOutcome> {
+  return safeInvoke<ManualCompactionOutcome>("compact_session", {
+    sessionId,
+    force
+  });
+}

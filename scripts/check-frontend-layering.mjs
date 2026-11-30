@@ -27,7 +27,6 @@ const ALLOWED_AGENTS_IMPORTS = new Set([
 
 const ALLOWED_COMPONENT_DIRECT_IPC = new Set([
   "src/components/GoalBar.vue",
-  "src/components/HomeWorkspace.vue",
   "src/components/ModelMonitorPage.vue",
   "src/components/ask/PermissionElevationCard.vue",
   "src/components/config/ConfigGeneralSection.vue",

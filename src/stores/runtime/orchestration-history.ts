@@ -262,7 +262,7 @@ export function createOrchestrationHistoryActions() {
         const ancestorIds = new Set<string>();
         const collectAncestors = (startId: string) => {
           let currentId: string | null = startId;
-          while (currentId) {
+          while (currentId && !ancestorIds.has(currentId)) {
             ancestorIds.add(currentId);
             const node = this.historyNodes.find((n) => n.nodeId === currentId);
             currentId = node?.parentNodeId?.trim() || null;

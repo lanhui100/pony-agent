@@ -612,6 +612,8 @@ export function useProviderConfigEditor() {
 
   // D6（迭代五）：刷新图标按钮拉取 /models 目录；成功后自动展开下拉面板，
   // 失败保持收起——失败语义经选择器旁的 info 图标 + tooltip 呈现。
+  let catalogFetchSeq = 0;
+
   async function fetchModelCatalog() {
     if (!detailProvider.value || catalogLoading.value) {
       return;
@@ -624,12 +626,17 @@ export function useProviderConfigEditor() {
       providerFormContextId.value === detailProvider.value.id
         ? providerForm.apiKeyValue.trim()
         : "";
+    const reqSeq = ++catalogFetchSeq;
+    const requestedProviderId = detailProvider.value.id;
     const models = await providerStore.fetchModelCatalog({
-      providerId: detailProvider.value.id,
+      providerId: requestedProviderId,
       protocol: modelForm.protocol,
       baseUrl: resolvedModelBaseUrl.value,
       apiKey: unsavedApiKey || undefined,
     });
+    if (reqSeq !== catalogFetchSeq || detailProvider.value?.id !== requestedProviderId) {
+      return;
+    }
     catalogPanelOpen.value = models.length > 0 && !providerStore.catalogError;
   }
 
@@ -650,10 +657,18 @@ export function useProviderConfigEditor() {
   }
 
   function toggleSelectAllCatalog() {
-    if (selectedCatalogIds.value.length === filteredCatalogIds.value.length) {
-      selectedCatalogIds.value = [];
+    const filtered = filteredCatalogIds.value;
+    const allFilteredSelected =
+      filtered.length > 0 && filtered.every((id) => selectedCatalogIds.value.includes(id));
+    if (allFilteredSelected) {
+      const filteredSet = new Set(filtered);
+      selectedCatalogIds.value = selectedCatalogIds.value.filter((id) => !filteredSet.has(id));
     } else {
-      selectedCatalogIds.value = [...filteredCatalogIds.value];
+      const merged = new Set(selectedCatalogIds.value);
+      for (const id of filtered) {
+        merged.add(id);
+      }
+      selectedCatalogIds.value = [...merged];
     }
   }
 
@@ -935,8 +950,9 @@ export function useProviderConfigEditor() {
       return;
     }
 
+    const wasCreate = editorState.mode === "create";
     let providerId = editorState.providerId;
-    if (editorState.mode === "create") {
+    if (wasCreate) {
       providerId = providerStore.addProvider() ?? null;
       // P1-2 防护：create 首次落地后切换为 edit，失败重试复用同一 providerId，
       // 不再二次 addProvider 产生孤儿半配置提供商。
@@ -979,7 +995,7 @@ export function useProviderConfigEditor() {
     await providerStore.saveRegistry();
 
     if (!providerStore.error) {
-      providerStore.notice = editorState.mode === "edit" ? "提供商已更新。" : "提供商已新增。";
+      providerStore.notice = wasCreate ? "提供商已新增。" : "提供商已更新。";
       beginViewProvider(providerId);
     }
   }
@@ -1090,9 +1106,9 @@ export function useProviderConfigEditor() {
   }
 
   watch(
-    providers,
-    (providerList) => {
-      if (hasInitializedEditor.value) {
+    [providers, loading],
+    ([providerList, isLoading]) => {
+      if (hasInitializedEditor.value || isLoading) {
         return;
       }
 

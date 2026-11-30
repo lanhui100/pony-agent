@@ -120,19 +120,22 @@ impl PlanModeStore {
         GLOBAL.get_or_init(Self::new)
     }
 
-    /// 读取指定会话的 Plan Mode 状态快照。
+    /// 读取指定会话的 Plan Mode 状态快照（锁中毒时 fail-open 恢复）。
     pub fn get(&self, session_id: &str) -> Option<PlanModeState> {
-        self.inner
+        let map = self
+            .inner
             .lock()
-            .ok()
-            .and_then(|map| map.get(session_id).cloned())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(session_id).cloned()
     }
 
-    /// 写入指定会话的 Plan Mode 状态。
+    /// 写入指定会话的 Plan Mode 状态（锁中毒时 fail-open 恢复）。
     pub fn set(&self, session_id: impl Into<String>, state: PlanModeState) {
-        if let Ok(mut map) = self.inner.lock() {
-            map.insert(session_id.into(), state);
-        }
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.insert(session_id.into(), state);
     }
 
     /// 指定会话当前是否处于有效 Plan Mode。
@@ -141,12 +144,13 @@ impl PlanModeStore {
             .is_some_and(|state| state.effective_active())
     }
 
-    /// 移除指定会话状态。
+    /// 移除指定会话状态（锁中毒时 fail-open 恢复）。
     pub fn remove(&self, session_id: &str) -> Option<PlanModeState> {
-        self.inner
+        let mut map = self
+            .inner
             .lock()
-            .ok()
-            .and_then(|mut map| map.remove(session_id))
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(session_id)
     }
 }
 

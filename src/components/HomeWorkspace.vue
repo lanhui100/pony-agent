@@ -5,7 +5,6 @@ import { storeToRefs } from "pinia";
 import { ArrowDown, RotateCcw } from "lucide-vue-next";
 import type { ChatMessage, ConversationCheckpointEntry, HistoryNode, TraceTimelineEntry } from "@/types/runtime";
 import { useRuntimeStore } from "@/stores/runtime";
-import { safeInvoke } from "@/lib/tauri";
 import { useTimelineAutoScroll } from "@/lib/useTimelineAutoScroll";
 import { isWorkspaceScrollDebugEnabled } from "@/lib/runtime/utils";
 import { useStreamingPresentationState } from "@/lib/useStreamingPresentationState";
@@ -1041,7 +1040,6 @@ const {
   handlePrimaryAction,
   resetStopSequence
 } = useWorkspaceCommandsAndShortcuts({
-  invokeCommand: safeInvoke,
   runtimeStore,
   isSubmitting,
   draftMessage,
@@ -1102,6 +1100,8 @@ function handleScrollToLatestMouseLeave() {
   }, 400);
 }
 
+let boundViewport: HTMLElement | null = null;
+
 onMounted(() => {
   // B098/B105「UI 状态恢复」尚未实现：e3bfca93 只落了本调用而无 resetState 定义，
   // 运行期会抛 ReferenceError 打断挂载。此处按「挂载即初始态」处理，语义与未实现一致。
@@ -1113,9 +1113,9 @@ onMounted(() => {
   scheduleStreamingPresentationTimer();
   window.addEventListener("keydown", handleWindowKeydown);
   window.addEventListener("resize", updateFloatingUiPositions);
-  const viewport = resolveTimelineViewport();
-  if (viewport) {
-    viewport.addEventListener("scroll", updateActiveTurnFromViewport, { passive: true });
+  boundViewport = resolveTimelineViewport();
+  if (boundViewport) {
+    boundViewport.addEventListener("scroll", updateActiveTurnFromViewport, { passive: true });
   }
   window.addEventListener("storage", handleStreamingRenderConfigChanged);
   window.addEventListener(STREAM_RENDER_CONFIG_CHANGED_EVENT, handleStreamingRenderConfigChanged);
@@ -1126,9 +1126,9 @@ onBeforeUnmount(() => {
   stopStreamingPresentationTimer();
   window.removeEventListener("keydown", handleWindowKeydown);
   window.removeEventListener("resize", updateFloatingUiPositions);
-  const viewport = resolveTimelineViewport();
-  if (viewport) {
-    viewport.removeEventListener("scroll", updateActiveTurnFromViewport);
+  if (boundViewport) {
+    boundViewport.removeEventListener("scroll", updateActiveTurnFromViewport);
+    boundViewport = null;
   }
   window.removeEventListener("storage", handleStreamingRenderConfigChanged);
   window.removeEventListener(STREAM_RENDER_CONFIG_CHANGED_EVENT, handleStreamingRenderConfigChanged);
@@ -1228,10 +1228,6 @@ watch(isSubmitting, (submitting, wasSubmitting) => {
   }
   syncStreamingPresentationState();
   scheduleStreamingPresentationTimer();
-  if (!submitting) {
-    // wave-60 §C8：本轮结束（终态/unlock）⇒ 双击 Esc 的上膛失效。
-    resetStopSequence();
-  }
   handleSubmittingChange(submitting, wasSubmitting);
 });
 
