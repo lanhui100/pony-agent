@@ -328,7 +328,7 @@ where
                     let parsed: Value = serde_json::from_str(&raw_input).unwrap_or(Value::Null);
                     let arguments = if parsed.is_null() { json!({}) } else { parsed };
                     acc.tool_call = Some(ToolCall {
-                        call_id: if id.is_empty() { Some(format!("toolu_{index}")) } else { Some(id) },
+                        call_id: Some(id),
                         name,
                         arguments,
                         plan: None,
@@ -336,21 +336,29 @@ where
                 }
             }
         }
+        "message_start" | "message_stop" => {
+            acc.saw_events = true;
+        }
         "message_delta" => {
             acc.saw_events = true;
-            if let Ok(value) = serde_json::from_str::<Value>(data) {
-                if let Some(usage) = value.get("usage") {
-                    acc.token_usage = Some(normalize_token_usage(TokenUsage {
-                        input_tokens: usage.get("input_tokens").and_then(Value::as_u64),
-                        cache_hit_input_tokens: usage.get("cache_read_input_tokens").and_then(Value::as_u64),
-                        cache_hit_source: usage.get("cache_read_input_tokens").and_then(Value::as_u64).map(|_| "usage.cache_read_input_tokens".to_string()),
-                        reasoning_tokens: None,
-                        output_tokens: usage.get("output_tokens").and_then(Value::as_u64),
-                        total_tokens: None,
-                        cache_creation_input_tokens: usage.get("cache_creation_input_tokens").and_then(Value::as_u64),
-                        origin: Some(USAGE_ORIGIN_PROVIDER),
-                    }));
-                }
+            let value: Value = serde_json::from_str(data)
+                .map_err(|e| format!("解析 Anthropic SSE message_delta data 失败: {e}"))?;
+            if let Some(usage) = value.get("usage") {
+                acc.token_usage = Some(normalize_token_usage(TokenUsage {
+                    input_tokens: usage.get("input_tokens").and_then(Value::as_u64),
+                    cache_hit_input_tokens: None,
+                    cache_hit_source: None,
+                    reasoning_tokens: None,
+                    output_tokens: usage.get("output_tokens").and_then(Value::as_u64),
+                    total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
+                    // wave-54 C4：anthropic `input` 不含 cache_read / cache_creation，
+                    // 两者仅用于 context_input 归一（不并入 cache_read 上报）。
+                    cache_creation_input_tokens: usage
+                        .get("cache_creation_input_tokens")
+                        .and_then(Value::as_u64),
+                    // wave-54 C3：上游 usage 真值。
+                    origin: Some(USAGE_ORIGIN_PROVIDER),
+                }));
             }
         }
         "error" => {
@@ -513,4 +521,62 @@ where
         reasoning_content_value: final_reasoning_value,
         token_usage: acc.token_usage,
     })
+}
+
+#[cfg(test)]
+mod anthropic_sse_event_tests {
+    use super::{handle_anthropic_sse_event, AnthropicSseAccumulator};
+    use pony_protocol::provider_types::ProviderStreamChunk;
+
+    #[test]
+    fn message_start_and_stop_mark_saw_events() {
+        let mut acc = AnthropicSseAccumulator::default();
+        let mut chunks: Vec<ProviderStreamChunk> = Vec::new();
+        handle_anthropic_sse_event(&mut acc, "message_start", "{}", &mut |c| chunks.push(c))
+            .expect("message_start should succeed");
+        assert!(acc.saw_events);
+        handle_anthropic_sse_event(&mut acc, "message_stop", "{}", &mut |c| chunks.push(c))
+            .expect("message_stop should succeed");
+        assert!(acc.saw_events);
+    }
+
+    #[test]
+    fn message_delta_propagates_invalid_json_and_preserves_usage_contract() {
+        let mut acc = AnthropicSseAccumulator::default();
+        let err = handle_anthropic_sse_event(&mut acc, "message_delta", "{bad", &mut |_| {})
+            .expect_err("invalid JSON in message_delta must return Err");
+        assert!(err.contains("message_delta"));
+
+        let data = r#"{"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"cache_read_input_tokens":4,"cache_creation_input_tokens":2}}"#;
+        handle_anthropic_sse_event(&mut acc, "message_delta", data, &mut |_| {})
+            .expect("valid message_delta should succeed");
+        let usage = acc.token_usage.expect("token_usage should be populated");
+        assert_eq!(usage.input_tokens, Some(10));
+        assert_eq!(usage.output_tokens, Some(5));
+        assert_eq!(usage.total_tokens, Some(15));
+        assert_eq!(usage.cache_hit_input_tokens, None);
+        assert_eq!(usage.cache_hit_source, None);
+        assert_eq!(usage.cache_creation_input_tokens, Some(2));
+    }
+
+    #[test]
+    fn content_block_stop_preserves_empty_tool_call_id_verbatim() {
+        let mut acc = AnthropicSseAccumulator::default();
+        handle_anthropic_sse_event(
+            &mut acc,
+            "content_block_start",
+            r#"{"index":0,"content_block":{"type":"tool_use","name":"read_file","id":""}}"#,
+            &mut |_| {},
+        )
+        .expect("start should succeed");
+        handle_anthropic_sse_event(
+            &mut acc,
+            "content_block_stop",
+            r#"{"index":0}"#,
+            &mut |_| {},
+        )
+        .expect("stop should succeed");
+        let tc = acc.tool_call.expect("tool_call should be finalized");
+        assert_eq!(tc.call_id.as_deref(), Some(""));
+    }
 }

@@ -59,4 +59,40 @@ function mkTempFe(files) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-console.log("[frontend-layering.spec] PASS（P1 放行 + N1–N3 负样本全部符合预期）");
+
+// N4: 多行 import 绕过必拒
+{
+  const dir = mkTempFe({
+    "src/components/MultiLine.vue": '<script setup lang="ts">\nimport {\n  safeInvoke\n} from "@/lib/tauri";\n</script>\n',
+  });
+  const r = checkFrontendLayering(dir);
+  assert.equal(r.ok, false);
+  assert.match(r.violations[0], /safeInvoke/);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// N5: 相对路径导入 stores / tauri 必拒
+{
+  const dir = mkTempFe({
+    "src/lib/rel.ts": 'import { useRuntimeStore } from "../stores/runtime";\n',
+    "src/components/sub/RelIpc.ts": 'import { safeListen } from "../../lib/tauri";\n',
+  });
+  const r = checkFrontendLayering(dir);
+  assert.equal(r.ok, false);
+  assert.equal(r.violations.length, 2);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// N6: 命名空间导入与动态 import() 必拒
+{
+  const dir = mkTempFe({
+    "src/components/Ns.ts": 'import * as tauri from "@/lib/tauri";\nexport const x = tauri;\n',
+    "src/lib/dyn.ts": 'export const load = () => import("@/stores/runtime");\n',
+  });
+  const r = checkFrontendLayering(dir);
+  assert.equal(r.ok, false);
+  assert.equal(r.violations.length, 2);
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+console.log("[frontend-layering.spec] PASS（P1 放行 + N1–N6 负样本全部符合预期）");

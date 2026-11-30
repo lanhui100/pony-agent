@@ -14,6 +14,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { pathToFileURL } from "node:url";
+import ts from "typescript";
 
 const EXTS = new Set([".ts", ".tsx", ".vue", ".css"]);
 
@@ -32,6 +34,8 @@ const ALLOWED_COMPONENT_DIRECT_IPC = new Set([
   "src/components/telemetry/TelemetryPage.vue",
 ]);
 
+const FORBIDDEN_IPC_NAMES = new Set(["safeInvoke", "safeListen"]);
+
 function walk(dir, out) {
   if (!fs.existsSync(dir)) return;
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -40,6 +44,142 @@ function walk(dir, out) {
       walk(full, out);
     } else if (EXTS.has(path.extname(ent.name))) {
       out.push(full);
+    }
+  }
+}
+
+function normalizeSpecifier(specifier, fileRel) {
+  if (specifier.startsWith("@/")) {
+    return "src/" + specifier.slice(2);
+  }
+  if (specifier.startsWith(".")) {
+    const joined = path.posix.normalize(path.posix.join(path.posix.dirname(fileRel), specifier));
+    return joined;
+  }
+  return specifier;
+}
+
+function isTauriModule(normalized, raw) {
+  return (
+    raw === "@/lib/tauri" ||
+    normalized === "src/lib/tauri" ||
+    normalized === "src/lib/tauri.ts" ||
+    normalized.startsWith("src/lib/tauri/")
+  );
+}
+
+function isStoresModule(normalized, raw) {
+  return (
+    raw === "@/stores" ||
+    raw.startsWith("@/stores/") ||
+    normalized === "src/stores" ||
+    normalized.startsWith("src/stores/")
+  );
+}
+
+function isAgentsModule(normalized, raw) {
+  return raw.includes(".agents/") || normalized.includes(".agents/");
+}
+
+function extractVueScripts(source) {
+  const blocks = [];
+  const regex = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+  let match;
+  while ((match = regex.exec(source)) !== null) {
+    const prefix = source.slice(0, match.index + match[0].indexOf(">") + 1);
+    const startLine = prefix.split(/\r?\n/).length;
+    blocks.push({ code: match[1], startLine });
+  }
+  return blocks;
+}
+
+function inspectScriptBlock(code, startLineOffset, rel, violations) {
+  const sf = ts.createSourceFile(rel, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+
+  function lineOf(node) {
+    return sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + startLineOffset;
+  }
+
+  function checkSpecifier(rawSpec, line, importedNames, isNamespaceOrDynamic) {
+    const normalized = normalizeSpecifier(rawSpec, rel);
+
+    // 1. src/lib/ 严禁导入 @/stores
+    if (rel.startsWith("src/lib/") && isStoresModule(normalized, rawSpec)) {
+      violations.push(`${rel}:${line}: src/lib/ 禁止导入 @/stores（分层倒置）`);
+    }
+
+    // 2. src/ 严禁新增 .agents/ 导入
+    if (isAgentsModule(normalized, rawSpec) && !ALLOWED_AGENTS_IMPORTS.has(rel)) {
+      violations.push(`${rel}:${line}: 禁止前端生产代码导入 .agents/ 目录`);
+    }
+
+    // 3. src/components/ 禁止新增直接导入 safeInvoke/safeListen（含命名空间或动态导入 @/lib/tauri）
+    if (
+      rel.startsWith("src/components/") &&
+      isTauriModule(normalized, rawSpec) &&
+      !ALLOWED_COMPONENT_DIRECT_IPC.has(rel)
+    ) {
+      const touchesForbiddenIpc =
+        isNamespaceOrDynamic || importedNames.some((name) => FORBIDDEN_IPC_NAMES.has(name));
+      if (touchesForbiddenIpc) {
+        violations.push(`${rel}:${line}: 组件禁止新增绕过 Store 的 safeInvoke/safeListen 直调`);
+      }
+    }
+  }
+
+  function visit(node) {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const names = [];
+      let isNamespace = false;
+      const clause = node.importClause;
+      if (clause?.namedBindings) {
+        if (ts.isNamespaceImport(clause.namedBindings)) {
+          isNamespace = true;
+        } else if (ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            names.push((el.propertyName ?? el.name).text);
+          }
+        }
+      }
+      checkSpecifier(node.moduleSpecifier.text, lineOf(node), names, isNamespace);
+    } else if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      const names = [];
+      let isStar = !node.exportClause;
+      if (node.exportClause && ts.isNamedExports(node.exportClause)) {
+        for (const el of node.exportClause.elements) {
+          names.push((el.propertyName ?? el.name).text);
+        }
+      } else if (node.exportClause && ts.isNamespaceExport(node.exportClause)) {
+        isStar = true;
+      }
+      checkSpecifier(node.moduleSpecifier.text, lineOf(node), names, isStar);
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length > 0 &&
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      checkSpecifier(node.arguments[0].text, lineOf(node), [], true);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sf);
+}
+
+function inspectCss(content, rel, violations) {
+  const regex = /@import\s+(?:url\(\s*)?["']([^"']+)["']\s*\)?/g;
+  let match;
+  while ((match = regex.exec(content)) !== null) {
+    const rawSpec = match[1];
+    const normalized = normalizeSpecifier(rawSpec, rel);
+    const line = content.slice(0, match.index).split(/\r?\n/).length;
+    if (isAgentsModule(normalized, rawSpec) && !ALLOWED_AGENTS_IMPORTS.has(rel)) {
+      violations.push(`${rel}:${line}: 禁止前端生产代码导入 .agents/ 目录`);
     }
   }
 }
@@ -56,33 +196,17 @@ export function checkFrontendLayering(repoRoot) {
 
   for (const f of files) {
     const rel = path.relative(repoRoot, f).replace(/\\/g, "/");
-    const lines = fs.readFileSync(f, "utf8").split(/\r?\n/);
+    const content = fs.readFileSync(f, "utf8");
+    const ext = path.extname(f);
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmed = line.trim();
-      const isImportLine = /^(import|export)\b|@import\b/.test(trimmed);
-
-      // 1. src/lib/ 严禁导入 @/stores
-      if (rel.startsWith("src/lib/") && isImportLine && /["']@\/stores/.test(line)) {
-        violations.push(`${rel}:${i + 1}: src/lib/ 禁止导入 @/stores（分层倒置）`);
+    if (ext === ".css") {
+      inspectCss(content, rel, violations);
+    } else if (ext === ".vue") {
+      for (const block of extractVueScripts(content)) {
+        inspectScriptBlock(block.code, block.startLine, rel, violations);
       }
-
-      // 2. src/ 严禁新增 .agents/ 导入
-      if (isImportLine && /\.agents\//.test(line) && !ALLOWED_AGENTS_IMPORTS.has(rel)) {
-        violations.push(`${rel}:${i + 1}: 禁止前端生产代码导入 .agents/ 目录`);
-      }
-
-      // 3. src/components/ 禁止新增直接导入 safeInvoke/safeListen
-      if (
-        rel.startsWith("src/components/") &&
-        isImportLine &&
-        /@\/lib\/tauri/.test(line) &&
-        /\b(safeInvoke|safeListen)\b/.test(line) &&
-        !ALLOWED_COMPONENT_DIRECT_IPC.has(rel)
-      ) {
-        violations.push(`${rel}:${i + 1}: 组件禁止新增绕过 Store 的 safeInvoke/safeListen 直调`);
-      }
+    } else {
+      inspectScriptBlock(content, 1, rel, violations);
     }
   }
 
@@ -114,6 +238,6 @@ function main() {
   console.log(`[frontend-layering] PASS（扫描 ${res.scanned} 个前端源文件，0 新增分层违规）`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   main();
 }
