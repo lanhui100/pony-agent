@@ -196,8 +196,8 @@ fn p1_turn_start_keeps_last_values_and_marks_them_stale() {
         "轮首必须保留上一轮末值（整行消失会造成抖动），实际 {stale:?}"
     );
     assert!(
-        stale.contains("（上轮）"),
-        "沿用上一轮末值时必须自描述（否则被当成当前轮读数），实际 {stale:?}"
+        !stale.contains("（上轮）"),
+        "右上角只显示指标数值，不得显示「（上轮）」等状态标注，实际 {stale:?}"
     );
 
     state.apply_live_metrics(turn_snapshot(9_000, 9_000, 3_000, 100, Some(1.0 / 3.0)));
@@ -365,5 +365,34 @@ fn p0_full_cache_hit_displays_as_100() {
     assert!(
         header.contains("缓存 100%"),
         "真全命中（分子 == 分母）必须显示 100%，实际 {header:?}"
+    );
+}
+
+#[test]
+fn cache_ratio_does_not_fall_through_to_legacy_when_snapshot_has_no_cache() {
+    let mut state = tui::TuiState::default();
+    // 模拟 legacy 字段已有输入，但当前快照未上报缓存命中（未知 != 0%）
+    state.total_input_tokens = 10_000;
+    state.total_cache_hit_tokens = 0;
+    state.apply_live_metrics(turn_snapshot(10_000, 10_000, 0, 200, None));
+
+    let header = header_row(&mut state);
+    assert!(
+        !header.contains("缓存"),
+        "快照未上报缓存命中时不得跌落 legacy 伪造 0%：{header:?}"
+    );
+}
+
+#[test]
+fn context_ratio_fails_closed_when_projected_exceeds_window() {
+    let mut state = tui::TuiState::default();
+    state.apply_live_metrics(turn_snapshot(80_000, 80_000, 0, 200, None));
+    // 工具结果追加 30k，下一跳投影 110k > 窗口 100k ⇒ 必须 fail-closed，不得回退陈旧的 80%
+    state.context_surface.note_surface_append(30_000);
+
+    let header = header_row(&mut state);
+    assert!(
+        !header.contains("上下文 80%"),
+        "投影超过窗口时不得回退陈旧采样比 80%：{header:?}"
     );
 }

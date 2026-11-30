@@ -131,7 +131,7 @@ fn plan_mode_projection_maps_mode_state_and_plan_body() {
     .expect("激活必须投影成功");
     assert!(active.active);
     assert!(active.plan.is_none());
-    assert_eq!(active.marker(), Some("▤ Plan 模式"));
+    assert_eq!(active.marker(), Some("◇ Plan 模式"));
 
     // 已提交方案 ⇒ 正文进抽屉，未批准。
     let submitted = PlanModeState::from_projection(&serde_json::json!({

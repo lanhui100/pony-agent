@@ -1,4 +1,4 @@
-//! 底部**任务抽屉**：`Goal / Plan / Tasks / Agents / Jobs` 五个页签的统一入口。
+//! 底部**任务抽屉**：`Goal / Tasks / Agents / Jobs` 四个页签的统一入口。
 //!
 //! 为什么是抽屉而不是居中弹窗：TUI 的对话正文按 `Paragraph::scroll(offset)` 做窗口切片，
 //! 「保留最新消息可见」若靠顶部下拉就得额外做滚动锚点补偿；而抽屉插在输入框基座之上、
@@ -18,16 +18,14 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskCenterTab {
     Goal,
-    Plan,
     Tasks,
     Agents,
     Jobs,
 }
 
 impl TaskCenterTab {
-    pub const ALL: [TaskCenterTab; 5] = [
+    pub const ALL: [TaskCenterTab; 4] = [
         TaskCenterTab::Goal,
-        TaskCenterTab::Plan,
         TaskCenterTab::Tasks,
         TaskCenterTab::Agents,
         TaskCenterTab::Jobs,
@@ -36,7 +34,6 @@ impl TaskCenterTab {
     pub fn label(self) -> &'static str {
         match self {
             TaskCenterTab::Goal => "Goal",
-            TaskCenterTab::Plan => "Plan",
             TaskCenterTab::Tasks => "Tasks",
             TaskCenterTab::Agents => "Agents",
             TaskCenterTab::Jobs => "Jobs",
@@ -45,8 +42,7 @@ impl TaskCenterTab {
 
     pub fn next(self) -> Self {
         match self {
-            TaskCenterTab::Goal => TaskCenterTab::Plan,
-            TaskCenterTab::Plan => TaskCenterTab::Tasks,
+            TaskCenterTab::Goal => TaskCenterTab::Tasks,
             TaskCenterTab::Tasks => TaskCenterTab::Agents,
             TaskCenterTab::Agents => TaskCenterTab::Jobs,
             TaskCenterTab::Jobs => TaskCenterTab::Goal,
@@ -56,8 +52,7 @@ impl TaskCenterTab {
     pub fn prev(self) -> Self {
         match self {
             TaskCenterTab::Goal => TaskCenterTab::Jobs,
-            TaskCenterTab::Plan => TaskCenterTab::Goal,
-            TaskCenterTab::Tasks => TaskCenterTab::Plan,
+            TaskCenterTab::Tasks => TaskCenterTab::Goal,
             TaskCenterTab::Agents => TaskCenterTab::Tasks,
             TaskCenterTab::Jobs => TaskCenterTab::Agents,
         }
@@ -347,46 +342,6 @@ fn phase_text(phase: GoalPhase) -> &'static str {
 }
 
 // -----------------------------------------------------------------------------
-// Plan 页签
-// -----------------------------------------------------------------------------
-
-fn plan_rows(state: &TuiState) -> Vec<Row> {
-    let Some(plan) = state.plan_state.as_ref() else {
-        // 空态恰好一行（契约：无数据时不得再输出解释性第二行）。
-        return vec![simple_row("当前会话未启用 Plan 模式（/plan 进入）", style_faint())];
-    };
-    let mut rows: Vec<Row> = Vec::new();
-    let (label, style) = if plan.plan_approved {
-        ("已批准", style_success())
-    } else if plan.active {
-        ("规划中 · 写/执行已锁定", style_warn())
-    } else {
-        ("未激活", style_faint())
-    };
-    rows.push(vec![
-        Span::styled("Plan 模式：", style_faint()),
-        Span::styled(label, style.add_modifier(Modifier::BOLD)),
-    ]);
-    rows.push(gap_row());
-    match plan.plan.as_deref().map(str::trim) {
-        Some(plan_text) if !plan_text.is_empty() => {
-            for line in plan_text.lines() {
-                rows.push(simple_row(line.to_string(), style_ink_soft()));
-            }
-        }
-        _ => rows.push(simple_row(
-            "模型尚未提交方案（ExitPlanMode 后出现在这里）",
-            style_faint(),
-        )),
-    }
-    if plan.active && !plan.plan_approved {
-        rows.push(gap_row());
-        rows.push(simple_row("/approve 批准执行 · /plan off 退出", style_faint()));
-    }
-    rows
-}
-
-// -----------------------------------------------------------------------------
 // Tasks 页签（会话 todo + 团队任务）
 // -----------------------------------------------------------------------------
 
@@ -646,7 +601,6 @@ pub(crate) fn rows(state: &TuiState) -> Vec<Row> {
     };
     match center.tab {
         TaskCenterTab::Goal => goal_rows(state),
-        TaskCenterTab::Plan => plan_rows(state),
         TaskCenterTab::Tasks => tasks_rows(state),
         TaskCenterTab::Agents => agents_rows(state),
         TaskCenterTab::Jobs => jobs_rows(state),
@@ -856,7 +810,7 @@ pub fn scroll_by(state: &mut TuiState, delta: isize) {
     center.scroll = next;
 }
 
-/// 页签栏：`▸ Goal  Plan  Tasks  Agents  Jobs` + 右侧键位提示。
+/// 页签栏：`▸ Goal  Tasks  Agents  Jobs` + 右侧键位提示。
 fn tab_bar(state: &TuiState, width: usize) -> Line<'static> {
     let Some(center) = state.task_center.as_ref() else {
         return blank();
@@ -886,7 +840,8 @@ fn tab_bar(state: &TuiState, width: usize) -> Line<'static> {
         + TaskCenterTab::ALL
             .iter()
             .map(|tab| str_width(tab.label()) + 2)
-            .sum::<usize>();
+            .sum::<usize>()
+        + 2 * TaskCenterTab::ALL.len().saturating_sub(1);
     let hint_w = str_width(hint);
     if used + hint_w + 2 <= width {
         spans.push(Span::raw(" ".repeat(width.saturating_sub(used + hint_w))));

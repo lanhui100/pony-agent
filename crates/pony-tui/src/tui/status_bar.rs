@@ -8,7 +8,11 @@
 //! 纪律：
 //! - **每类信息全屏恰好一处**：数值指标在 header 右槽，本行只承载任务摘要、提示/队列、模型与权限；
 //! - **不做分时**：任何一段要么在场，要么因宽度让位（让位顺序固定，写在 [`status_line`] 里）；
+//! - **无 emoji、语义配色**：任务摘要使用极简几何单宽图标（`◎ ◌ ‖ ✕ ◇ ✓ ◆ ◈`）并按当前 TUI
+//!   主题色（`ACCENT / WARN / DANGER / MUTED / GHOST`）分层着色；
 //! - 纯函数、无 `Frame`：本模块可无 TTY 单测。
+
+use std::collections::HashSet;
 
 use super::*;
 
@@ -20,7 +24,7 @@ use super::*;
 pub struct TaskGlance {
     /// 团队共享看板里未完成的任务数（pending + in_progress + blocked）。
     pub team_open: usize,
-    /// 其中被阻塞的任务数。
+    /// 其中被阻塞的任务数（含显式 `blocked/failed` 状态与存在未完成 `blocked_by` 依赖的未完成任务）。
     pub team_blocked: usize,
     /// 团队看板已完成数。
     pub team_done: usize,
@@ -32,9 +36,9 @@ pub struct TaskGlance {
     pub todos_done: usize,
     /// 当前会话 todo 总数。
     pub todos_total: usize,
-    /// 正在跑（`driving`）的队友数。
+    /// 正在跑（`driving` 且非 `failed`，不含宿主 `lead`）的队友数。
     pub agents_running: usize,
-    /// 需要人看一眼的队友数（`failed`）。
+    /// 需要人看一眼的队友数（`failed`，不含宿主 `lead`）。
     pub agents_attention: usize,
     /// 正在跑的子智能体数（`subagent_runs` 中 `Running` 的条目）。
     pub subagents_running: usize,
@@ -70,6 +74,14 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
 
     match team_task_list_for_session(&host) {
         Ok(list) => {
+            let completed_ids: HashSet<&str> = list
+                .tasks
+                .iter()
+                .filter(|task| {
+                    tui_task_status_from_team_status(&task.status) == TuiTaskStatus::Completed
+                })
+                .map(|task| task.task_id.as_str())
+                .collect();
             let mut open = 0usize;
             let mut blocked = 0usize;
             let mut done = 0usize;
@@ -80,7 +92,16 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
                         open += 1;
                         blocked += 1;
                     }
-                    TuiTaskStatus::Pending | TuiTaskStatus::InProgress => open += 1,
+                    TuiTaskStatus::Pending | TuiTaskStatus::InProgress => {
+                        open += 1;
+                        let has_unresolved_dep = task
+                            .blocked_by
+                            .iter()
+                            .any(|dep| !completed_ids.contains(dep.as_str()));
+                        if has_unresolved_dep {
+                            blocked += 1;
+                        }
+                    }
                 }
             }
             state.task_glance.team_open = open;
@@ -91,9 +112,9 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
         Err(error) => state.status_text = format!("任务同步失败: {error}"),
     }
 
-    // 本会话 todo：与团队任务合并计入「☑ 任务」（不重复计数：两者是不同数据源）。
-    projection::sync_todos_from_store(state);
-    // 本会话 todo：与团队任务合并计入「☑ 任务 x/x」。
+    // 抽屉 live 数据源（会话 todo + plan 状态 + 团队任务）：统一只同步一次，避免同周期重复读取。
+    projection::sync_drawer_live_sources(state, control_plane);
+    // 本会话 todo：与团队任务合并计入「✓ 任务 x/x」。
     // 归属口径与抽屉一致——todo 按**当前会话**取（`sync_todos_from_store` 已按 session 过滤），
     // 团队看板按**宿主会话**取（子会话里仍看主会话的团队，不突然变空）。
     let (todos_open, todos_done) = state.todos_state.as_ref().map_or((0, 0), |todos| {
@@ -107,13 +128,20 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
     state.task_glance.todos_done = todos_done;
     state.task_glance.todos_total = state.todos_state.as_ref().map_or(0, Vec::len);
 
+    // 队友名册：剔除宿主 `lead`（与 Agents 页签口径一致），且 `failed` 条目不重复计入 running。
     let roster = agent_roster_state_for_session(&host);
-    state.task_glance.agents_running = roster.entries.iter().filter(|entry| entry.driving).count();
-    state.task_glance.agents_attention = roster
-        .entries
-        .iter()
-        .filter(|entry| entry.status.eq_ignore_ascii_case("failed"))
-        .count();
+    let teammates = roster.entries.iter().filter(|entry| entry.target != "lead");
+    let mut agents_running = 0usize;
+    let mut agents_attention = 0usize;
+    for entry in teammates {
+        if entry.status.eq_ignore_ascii_case("failed") {
+            agents_attention += 1;
+        } else if entry.driving {
+            agents_running += 1;
+        }
+    }
+    state.task_glance.agents_running = agents_running;
+    state.task_glance.agents_attention = agents_attention;
 
     jobs_panel::sync_jobs_from_registry(state);
     // Agents 页签的「ACP 委派」「子智能体」分区：与名册同周期刷新（进程内、无网络）。
@@ -128,121 +156,225 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
         .count();
     state.task_glance.acp_running = state.acp_delegates.len();
 
-    // 抽屉 Plan / Tasks 页签的 live 数据源（plan 存储 + 会话 todo + 团队任务）：
-    // 与摘要同周期刷新，让抽屉开着时也能看到轮内计划/待办推进。
-    projection::sync_drawer_live_sources(state, control_plane);
     // goal 的安全刷新：只认 `Ok`（瞬时错误不得清横幅），与「打开抽屉」的全量同步区分开。
     projection::sync_goal_state_lossless(state);
 }
 
-/// Goal 摘要段（决策 3A，2026-11-27 修订）：`{状态图标} 目标`。
+type StyledSegment = Vec<Span<'static>>;
+
+fn style_muted() -> Style {
+    Style::default().fg(theme::MUTED)
+}
+
+fn style_accent() -> Style {
+    Style::default().fg(theme::ACCENT)
+}
+
+fn style_warn() -> Style {
+    Style::default().fg(theme::WARN)
+}
+
+fn style_danger() -> Style {
+    Style::default().fg(theme::DANGER)
+}
+
+fn style_sep() -> Style {
+    Style::default().fg(theme::GHOST)
+}
+
+/// Goal 摘要段：`{状态图标} 目标`（无 emoji，图标带语义色）。
 ///
-/// 只报**状态**，不报轮次：轮次属于抽屉 Goal 页签（那里有空间写 `轮次 3 / 5`），
+/// 只报**状态**，不报轮次：轮次属于抽屉 Goal 页签（那里有空间写 `2/5 轮`），
 /// 常驻底栏多一个数字只会挤占宽度，且在目标卡住时被读成「进度」。
-/// 状态一律由图标承担（`◎` 续轮在跑 / `◌` 续轮不在跑 / `⏸` 阶段暂停 / `⛔` 阻塞），
-/// 与抽屉的阶段词（`phase_text`）不重复占词。
-fn goal_segment(state: &TuiState) -> Option<String> {
+/// 图标：`◎` 进行中 / `◌` 续轮未在跑 / `‖` 已暂停 / `✕` 已阻塞；完成态隐藏。
+fn goal_segment(state: &TuiState) -> Option<StyledSegment> {
     let goal = state.goal_state.as_ref()?;
-    let glyph = match goal.phase {
-        // 完成态不出段 —— 抽屉 Goal 页签仍可回看；常驻左槽只报活跃/需关注态。
+    let (glyph, glyph_style) = match goal.phase {
         GoalPhase::Completed => return None,
-        // 「续轮不在跑」必须与「进行中」区分：否则横幅会谎称还在自动续轮。
-        // 图标保持中性（「未在跑」），既不说「停」也不说「未续」——B193 的语义区分
-        // （从未启动 ≠ 跑起来后停下）由抽屉的 `visible_line()` 逐字承担，底栏不复制。
         GoalPhase::Active => {
             if state.goal_rounds_stopped.is_some() {
-                "◌"
+                ("◌", style_warn())
             } else {
-                "◎"
+                ("◎", style_accent())
             }
         }
-        GoalPhase::Paused => "⏸",
-        GoalPhase::Blocked => "⛔",
+        GoalPhase::Paused => ("‖", style_muted()),
+        GoalPhase::Blocked => ("✕", style_danger()),
     };
-    Some(format!("{glyph} 目标"))
+    Some(vec![
+        Span::styled(glyph, glyph_style),
+        Span::styled(" 目标", style_muted()),
+    ])
 }
 
-/// Plan 模式标识段：**只在模式激活时**出现，且不带任何数字。
-///
-/// Plan 是会话级协作模式（写/执行锁定），不是任务清单；步骤进度归 `☑ 任务 x/x`。
-/// 旧实现把计划步骤计数画在这里、与 Todo 进度并排出现，直接制造了「Plan 还是 Todo」的混淆
-/// （ADR 2026-11-27-plan-mode-dsh-alignment-and-task-count）。
-fn plan_segment(state: &TuiState) -> Option<String> {
-    state.plan_state.as_ref()?.marker().map(str::to_string)
+/// Plan 模式标识段：**只在模式激活时**出现，且不带任何数字（`◇ Plan 模式`）。
+fn plan_segment(state: &TuiState) -> Option<StyledSegment> {
+    let marker = state.plan_state.as_ref()?.marker()?;
+    if let Some(rest) = marker.strip_prefix("◇") {
+        Some(vec![
+            Span::styled("◇", style_warn()),
+            Span::styled(rest.to_string(), style_muted()),
+        ])
+    } else {
+        Some(vec![Span::styled(marker.to_string(), style_warn())])
+    }
 }
 
-/// 任务摘要段（方案 A）：`☑ 任务 {done}/{total}`（有阻塞补 `⛔N`），全部完成时隐藏。
+/// 任务摘要段：`✓ 任务 {done}/{total}`（有阻塞补 ` (✕N)`），全部完成时隐藏。
 ///
-/// 合并本会话 todo 与团队任务的**已完成/总数**：两者是不同数据源，相加不重复计数
-/// （单人场景只有 todo，团队场景才有 team task）。语法与抽屉 Tasks 页签的 `x/x` 一致。
-fn tasks_segment(glance: &TaskGlance) -> Option<String> {
+/// 合并本会话 todo 与团队任务的**已完成/总数**：两者是不同数据源，相加不重复计数。
+/// 语法与抽屉 Tasks 页签的 `done/total` 一致。
+fn tasks_segment(glance: &TaskGlance) -> Option<StyledSegment> {
     let done = glance.todos_done + glance.team_done;
     let total = glance.todos_total + glance.team_total;
     if total == 0 || done >= total {
         return None;
     }
+    let mut spans = vec![
+        Span::styled("✓", style_accent()),
+        Span::styled(format!(" 任务 {done}/{total}"), style_muted()),
+    ];
     if glance.team_blocked > 0 {
-        Some(format!("☑ 任务 {done}/{total}(⛔{})", glance.team_blocked))
-    } else {
-        Some(format!("☑ 任务 {done}/{total}"))
+        spans.push(Span::styled(
+            format!(" (✕{})", glance.team_blocked),
+            style_danger(),
+        ));
     }
+    Some(spans)
 }
 
-/// 智能体摘要段（决策 3A）：`⚡ 智能体 {running}`（需关注补 `(⚠N)`）。
+/// 智能体摘要段：`◆ 智能体 {running}` / `◆ 智能体 ✕{attention}` / `◆ 智能体 {running} (✕{attention})`。
 ///
-/// 合并三类运行态：Teammate driving + 运行中子代理 + 活跃 ACP 委派；失败数只取
-/// Teammate 与子代理（ACP 委派失败即返回，不在注册表留痕）。
-///
-/// 2026-11-27 修订：需关注数不再以 `✘N` 直接粘在运行数后面（`2·✘1` 会被读成一个数字串，
-/// 且 `✘` 与「失败」的语义权重过高）。改与任务段同语法：括号里挂图标计数 `(⚠1)`。
-fn agents_segment(glance: &TaskGlance) -> Option<String> {
+/// 合并三类运行态：Teammate driving（非 failed、非 lead）+ 运行中子代理 + 活跃 ACP 委派；
+/// 需关注数取 failed Teammate + failed 子代理。
+fn agents_segment(glance: &TaskGlance) -> Option<StyledSegment> {
     let running = glance.agents_running + glance.subagents_running + glance.acp_running;
     let attention = glance.agents_attention + glance.subagents_attention;
     match (running, attention) {
         (0, 0) => None,
-        (running, 0) => Some(format!("⚡ 智能体 {running}")),
-        (0, attention) => Some(format!("⚡ 智能体 (⚠{attention})")),
-        (running, attention) => Some(format!("⚡ 智能体 {running}(⚠{attention})")),
+        (running, 0) => Some(vec![
+            Span::styled("◆", style_accent()),
+            Span::styled(format!(" 智能体 {running}"), style_muted()),
+        ]),
+        (0, attention) => Some(vec![
+            Span::styled("◆", style_danger()),
+            Span::styled(" 智能体 ", style_muted()),
+            Span::styled(format!("✕{attention}"), style_danger()),
+        ]),
+        (running, attention) => Some(vec![
+            Span::styled("◆", style_accent()),
+            Span::styled(format!(" 智能体 {running}"), style_muted()),
+            Span::styled(format!(" (✕{attention})"), style_danger()),
+        ]),
     }
 }
 
-/// 后台任务摘要段（决策 3A）：`⚙ 后台 {running}` / `⚙ 后台 ✘{attention}`。
+/// 后台任务摘要段：`◈ 后台 {running}` / `◈ 后台 ✕{attention}` / `◈ 后台 {running} (✕{attention})`。
 ///
+/// 与智能体、任务段保持统一计数语法（不再使用与段分隔符冲突的 `1·✘1`）。
 /// 只统计当前会话归属的作业（契约 B012，`jobs_state` 已按 `state.session_id` 过滤）。
-fn jobs_segment(state: &TuiState) -> Option<String> {
+fn jobs_segment(state: &TuiState) -> Option<StyledSegment> {
     let view = state.jobs_state.as_ref()?;
     let (running, attention) = view.counts();
     match (running, attention) {
         (0, 0) => None,
-        (running, 0) => Some(format!("⚙ 后台 {running}")),
-        (0, attention) => Some(format!("⚙ 后台 ✘{attention}")),
-        (running, attention) => Some(format!("⚙ 后台 {running}·✘{attention}")),
+        (running, 0) => Some(vec![
+            Span::styled("◈", style_accent()),
+            Span::styled(format!(" 后台 {running}"), style_muted()),
+        ]),
+        (0, attention) => Some(vec![
+            Span::styled("◈", style_danger()),
+            Span::styled(" 后台 ", style_muted()),
+            Span::styled(format!("✕{attention}"), style_danger()),
+        ]),
+        (running, attention) => Some(vec![
+            Span::styled("◈", style_accent()),
+            Span::styled(format!(" 后台 {running}"), style_muted()),
+            Span::styled(format!(" (✕{attention})"), style_danger()),
+        ]),
     }
 }
 
-/// 任务摘要段（左槽）：按固定顺序拼装，任何一段为空即整段省略。
-pub fn task_summary(state: &TuiState) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
+/// 拼装任务摘要的全部带样式分段（纯文本投影 [`task_summary`] 与渲染 [`status_line`] 共用唯一真源）。
+fn task_summary_spans(state: &TuiState) -> Vec<Span<'static>> {
+    let mut segments: Vec<StyledSegment> = Vec::new();
     if let Some(segment) = goal_segment(state) {
-        parts.push(segment);
+        segments.push(segment);
     }
     if let Some(segment) = plan_segment(state) {
-        parts.push(segment);
+        segments.push(segment);
     }
     if let Some(segment) = tasks_segment(&state.task_glance) {
-        parts.push(segment);
+        segments.push(segment);
     }
     if let Some(segment) = agents_segment(&state.task_glance) {
-        parts.push(segment);
+        segments.push(segment);
     }
     if let Some(segment) = jobs_segment(state) {
-        parts.push(segment);
+        segments.push(segment);
     }
-    if parts.is_empty() {
+    let mut out: Vec<Span<'static>> = Vec::new();
+    for (index, segment) in segments.into_iter().enumerate() {
+        if index > 0 {
+            out.push(Span::styled(" · ", style_sep()));
+        }
+        out.extend(segment);
+    }
+    out
+}
+
+/// 任务摘要段（左槽纯文本投影）：按固定顺序拼装，任何一段为空即整段省略。
+pub fn task_summary(state: &TuiState) -> Option<String> {
+    let spans = task_summary_spans(state);
+    if spans.is_empty() {
         None
     } else {
-        Some(parts.join(" · "))
+        Some(
+            spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>(),
+        )
     }
+}
+
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|span| str_width(&span.content)).sum()
+}
+
+/// 按显示宽度截断带样式的 Span 列表，超出时在末尾追加 `…`（保留各段原有配色）。
+fn ellipsize_spans(spans: &[Span<'static>], max_width: usize) -> Vec<Span<'static>> {
+    if spans_width(spans) <= max_width {
+        return spans.to_vec();
+    }
+    if max_width == 0 {
+        return Vec::new();
+    }
+    if max_width == 1 {
+        return vec![Span::styled("…", style_muted())];
+    }
+    let limit = max_width - 1;
+    let mut used = 0usize;
+    let mut out: Vec<Span<'static>> = Vec::new();
+    'outer: for span in spans {
+        let mut buf = String::new();
+        for ch in span.content.chars() {
+            let w = char_width(ch);
+            if used + w > limit {
+                if !buf.is_empty() {
+                    out.push(Span::styled(buf, span.style));
+                }
+                break 'outer;
+            }
+            buf.push(ch);
+            used += w;
+        }
+        if !buf.is_empty() {
+            out.push(Span::styled(buf, span.style));
+        }
+    }
+    out.push(Span::styled("…", style_muted()));
+    out
 }
 
 /// 中槽：一次性提示（TTL 内、非流式）优先，其次排队反馈。
@@ -316,7 +448,8 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
     let sep = " · ";
     let sep_w = str_width(sep);
 
-    let mut summary = task_summary(state);
+    let summary_spans = task_summary_spans(state);
+    let mut summary = (!summary_spans.is_empty()).then_some(summary_spans);
     let mut middle = middle_segment(state);
     let mut identity = identity_segments(state);
 
@@ -327,7 +460,7 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
 
     // 让位循环：只做「整段丢弃」，省略号留给最后一步。
     loop {
-        let left_w = summary.as_ref().map_or(0, |text| str_width(text));
+        let left_w = summary.as_ref().map_or(0, |spans| spans_width(spans));
         let mid_w = middle.as_ref().map_or(0, |(text, _)| str_width(text));
         let right_w = identity_width(&identity);
         let gaps = if left_w > 0 && mid_w > 0 { sep_w } else { 0 };
@@ -336,9 +469,7 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
         }
         if identity.len() > 1 {
             identity.pop();
-        } else if middle.take().is_some() {
-            continue;
-        } else if summary.take().is_some() {
+        } else if middle.take().is_some() || summary.take().is_some() {
             continue;
         } else {
             break;
@@ -354,17 +485,18 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
     let left_budget = content.saturating_sub(
         mid_w + right_w + sep_w * usize::from(mid_w > 0) + usize::from(right_w > 0),
     );
-    if let Some(text) = summary.as_ref() {
-        let trimmed = ellipsize_width(text, left_budget);
-        if str_width(&trimmed) >= 4 {
-            used += str_width(&trimmed);
-            spans.push(Span::styled(trimmed, Style::default().fg(theme::MUTED)));
+    if let Some(summary_spans) = summary.as_ref() {
+        let trimmed = ellipsize_spans(summary_spans, left_budget);
+        let trimmed_w = spans_width(&trimmed);
+        if trimmed_w >= 4 {
+            used += trimmed_w;
+            spans.extend(trimmed);
         }
     }
 
     if let Some((text, style)) = middle.as_ref() {
         if used > RAIL {
-            spans.push(Span::raw(sep));
+            spans.push(Span::styled(sep, style_sep()));
             used += sep_w;
         }
         used += str_width(text);
@@ -374,13 +506,13 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
     if right_w > 0 {
         let pad = width.saturating_sub(used + right_w);
         if pad == 0 && used > RAIL {
-            spans.push(Span::raw(sep));
+            spans.push(Span::styled(sep, style_sep()));
         } else {
             spans.push(Span::raw(" ".repeat(pad)));
         }
         for (index, (text, style)) in identity.iter().enumerate() {
             if index > 0 {
-                spans.push(Span::raw(sep));
+                spans.push(Span::styled(sep, style_sep()));
             }
             spans.push(Span::styled(text.clone(), *style));
         }

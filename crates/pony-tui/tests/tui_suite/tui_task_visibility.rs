@@ -108,7 +108,7 @@ fn summary_lists_goal_plan_tasks_agents_jobs_in_order() {
     state.jobs_state = Some(JobsViewState::from_items(vec![job("running")]));
 
     let summary = tui::task_summary(&state).expect("摘要必须存在");
-    let positions = ["◎ 目标", "▤ Plan", "☑ 任务", "⚡ 智能体", "⚙ 后台"]
+    let positions = ["◎ 目标", "◇ Plan", "✓ 任务", "◆ 智能体", "◈ 后台"]
         .map(|needle| summary.find(needle).unwrap_or_else(|| panic!("缺少 {needle} 段：{summary:?}")));
     assert!(
         positions.windows(2).all(|pair| pair[0] < pair[1]),
@@ -126,11 +126,11 @@ fn summary_lists_goal_plan_tasks_agents_jobs_in_order() {
         "底栏目标段不再显示轮次（轮次只属于抽屉 Goal 页签）：{summary:?}"
     );
     assert!(
-        !summary.contains("2/5") && summary.contains("▤ Plan 模式"),
+        !summary.contains("2/5") && summary.contains("◇ Plan 模式"),
         "Plan 段必须是纯模式标识、不得带任何数字：{summary:?}"
     );
-    assert!(summary.contains("☑ 任务 2/6"), "任务段必须是 done/total：{summary:?}");
-    assert!(summary.contains("⛔1"), "任务段必须标阻塞数：{summary:?}");
+    assert!(summary.contains("✓ 任务 2/6"), "任务段必须是 done/total：{summary:?}");
+    assert!(summary.contains("(✕1)"), "任务段必须标阻塞数：{summary:?}");
 }
 
 #[test]
@@ -152,8 +152,8 @@ fn summary_marks_goal_without_auto_rounds_by_icon_only() {
 #[test]
 fn summary_marks_paused_and_blocked_goal_by_icon() {
     for (phase, glyph) in [
-        (GoalPhase::Paused, "⏸ 目标"),
-        (GoalPhase::Blocked, "⛔ 目标"),
+        (GoalPhase::Paused, "‖ 目标"),
+        (GoalPhase::Blocked, "✕ 目标"),
     ] {
         let mut state = TuiState::default();
         state.set_goal(goal(1, Some(5), phase));
@@ -219,7 +219,7 @@ fn drawer_tabs_cycle_forward_and_backward() {
     let mut center = TaskCenterState::new();
     assert_eq!(center.tab, TaskCenterTab::Goal);
     center.next_tab();
-    assert_eq!(center.tab, TaskCenterTab::Plan);
+    assert_eq!(center.tab, TaskCenterTab::Tasks);
     center.prev_tab();
     assert_eq!(center.tab, TaskCenterTab::Goal);
     center.prev_tab();
@@ -231,21 +231,26 @@ fn drawer_puts_a_breathing_row_between_tabs_and_content() {
     let mut state = TuiState::default();
     let mut center = TaskCenterState::new();
     // 空态首行文案稳定，便于断言「呼吸行之后就是内容第一行」。
-    center.tab = TaskCenterTab::Plan;
+    center.tab = TaskCenterTab::Tasks;
     state.task_center = Some(center);
     let buf = render(&mut state, 110, 30);
     let rows: Vec<String> = (0..buf.area.height).map(|y| row_text(&buf, y)).collect();
     let tab_row = rows
         .iter()
-        .position(|row| row.contains("Goal") && row.contains("Plan") && row.contains("Jobs"))
+        .position(|row| row.contains("Goal") && row.contains("Tasks") && row.contains("Jobs"))
         .expect("页签栏必须渲染");
+    assert!(
+        !rows[tab_row].contains("Plan"),
+        "抽屉页签栏不得再出现 Plan 页签，实际：{:?}",
+        rows[tab_row]
+    );
     assert!(
         rows[tab_row + 1].trim().is_empty(),
         "页签与内容之间必须留一行呼吸区，实际：{:?}",
         rows[tab_row + 1]
     );
     assert!(
-        rows[tab_row + 2].replace(' ', "").contains("当前会话未启用Plan模式"),
+        rows[tab_row + 2].replace(' ', "").contains("当前没有任务"),
         "呼吸行之后应是内容首行，实际：{:?}",
         rows[tab_row + 2]
     );
