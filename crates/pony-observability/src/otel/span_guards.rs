@@ -537,7 +537,7 @@ pub(super) fn take_pending_tool_span(call_id: &str) -> Option<opentelemetry_sdk:
 }
 
 /// 工具执行前的父链 guard：Drop 时把本工具从父链摘除（span 本身留给记账入口结束）。
-#[expect(missing_debug_implementations, reason = "holds OTel SDK Span")]
+#[derive(Debug)]
 pub struct ToolCallSpanGuard {
     call_id: String,
 }

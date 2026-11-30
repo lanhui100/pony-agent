@@ -248,7 +248,7 @@ pub fn llm_request_shape_attributes(
 
 /// `u64 -> i64` 安全饱和（契约 PA51-C3-T3）：超出 `i64::MAX` 钳到 `i64::MAX`。
 ///
-/// 为什么不能用 `as`：`i64::try_from(u64).unwrap_or(i64::MAX)` 对 `u64::MAX` 会产生 **-1**，把用量写成负数会污染
+/// 为什么不能用 `as`：`value as i64` 对 `u64::MAX` 会产生 **-1**，把用量写成负数会污染
 /// Langfuse 成本/用量聚合与阈值判定。
 pub(super) fn saturating_token_count(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)

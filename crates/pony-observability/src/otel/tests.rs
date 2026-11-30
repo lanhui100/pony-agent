@@ -100,7 +100,7 @@ fn exit_flush_budget_covers_worst_case_export() {
 #[test]
 fn concurrent_turns_do_not_share_parent_span() {
     let _guard = test_lock();
-    REPORTING_ENABLED.store(true, Ordering::SeqCst);
+    set_reporting_enabled(true);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -148,7 +148,7 @@ fn concurrent_turns_do_not_share_parent_span() {
         0,
         "F5：并发 turn 的父 span 串线（跨 turn 污染）"
     );
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 }
 
 /// F2 回归：字符串属性必须统一过 PonySentry 脱敏（令牌/家目录不得明文上报）。
@@ -237,7 +237,7 @@ fn config_debug_redacts_headers_and_detects_sensitive_names() {
 #[test]
 fn forced_spans_sample_while_gate_is_closed() {
     let _guard = test_lock();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
     let sampler = GatedSampler { ratio: 1.0 };
     let trace_id = opentelemetry::trace::TraceId::from(7u128);
     let noop_context = Context::new();
@@ -284,7 +284,7 @@ fn forced_spans_sample_while_gate_is_closed() {
 fn closed_gate_manual_upload_exports_only_forced_spans() {
     let _guard = test_lock();
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 
     let (port, sink) = spawn_local_otlp_sink(Duration::from_millis(1_500));
     init(OtelConfig {
@@ -429,7 +429,7 @@ fn http_request_total_len(raw: &[u8]) -> Option<usize> {
 fn blackhole_600_turn_upload_stays_within_flush_budget() {
     let _guard = test_lock();
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 
     let (port, blackhole) = spawn_blackhole_sink(Duration::from_millis(12_000));
     init(OtelConfig {
@@ -481,7 +481,7 @@ fn blackhole_600_turn_upload_stays_within_flush_budget() {
 fn multi_chunk_blackhole_upload_stays_within_total_flush_budget() {
     let _guard = test_lock();
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 
     let (port, blackhole) = spawn_blackhole_sink(Duration::from_millis(15_000));
     init(OtelConfig {
@@ -534,7 +534,7 @@ fn multi_chunk_blackhole_upload_stays_within_total_flush_budget() {
 fn b1_local_context_exposes_current_ids_but_no_exported_trace_id() {
     let _guard = test_lock();
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 
     let scope = begin_turn_trace("sess-b1", "turn-b1", 0);
     assert!(
@@ -569,7 +569,7 @@ fn b1_local_context_exposes_current_ids_but_no_exported_trace_id() {
 fn b1_exported_trace_id_matches_real_span_when_gate_open() {
     let _guard = test_lock();
     shutdown();
-    REPORTING_ENABLED.store(true, Ordering::SeqCst);
+    set_reporting_enabled(true);
     init(OtelConfig {
         endpoint: "http://127.0.0.1:9".to_string(),
         service_name: "unit-b1".to_string(),
@@ -589,7 +589,7 @@ fn b1_exported_trace_id_matches_real_span_when_gate_open() {
     drop(scope);
 
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 }
 
 /// B1b：本地上下文**绝不**作为子 span 的 parent（否则会造出无 root 的孤儿 trace）。
@@ -597,7 +597,7 @@ fn b1_exported_trace_id_matches_real_span_when_gate_open() {
 fn b1b_local_context_never_parents_child_spans() {
     let _guard = test_lock();
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 
     // 1) 门禁关闭时开启 turn ⇒ 本地上下文。
     let scope = begin_turn_trace("sess-b1b", "turn-b1b", 0);
@@ -608,7 +608,7 @@ fn b1b_local_context_never_parents_child_spans() {
     );
 
     // 2) turn 中途打开开关并装配 provider（模拟用户运行中开启上报）。
-    REPORTING_ENABLED.store(true, Ordering::SeqCst);
+    set_reporting_enabled(true);
     init(OtelConfig {
         endpoint: "http://127.0.0.1:9".to_string(),
         service_name: "unit-b1b".to_string(),
@@ -635,7 +635,7 @@ fn b1b_local_context_never_parents_child_spans() {
 
     drop(scope);
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 }
 
 /// A2：嵌套 turn 必须「保存前值 + 精确摘除」，内层结束后恢复外层的上下文。
@@ -643,7 +643,7 @@ fn b1b_local_context_never_parents_child_spans() {
 fn a2_nested_turns_restore_previous_context() {
     let _guard = test_lock();
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 
     let outer = begin_turn_trace("sess-a2", "turn-outer", 0);
     let outer_trace = current_trace_id().expect("外层 turn 必须有上下文");
@@ -666,7 +666,7 @@ fn a2_nested_turns_restore_previous_context() {
 fn k41_child_spans_omit_session_id_without_active_turn() {
     let _guard = test_lock();
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 
     // 1) 无活跃 turn ⇒ 不压入该键。
     let mut attributes: Vec<KeyValue> = Vec::new();
@@ -715,7 +715,7 @@ fn wave6_capture_turn_failure_uses_turn_scoped_trace_id_across_threads() {
     let _guard = test_lock();
     let _sentry_guard = crate::ponysentry::test_sink_lock();
     shutdown();
-    REPORTING_ENABLED.store(true, Ordering::SeqCst);
+    set_reporting_enabled(true);
     init(OtelConfig {
         endpoint: "http://127.0.0.1:9".to_string(),
         service_name: "unit-wave6".to_string(),
@@ -765,7 +765,7 @@ fn wave6_capture_turn_failure_uses_turn_scoped_trace_id_across_threads() {
     crate::ponysentry::init(crate::ponysentry::PonySentryConfig::default());
     drop(scope);
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 }
 
 /// Wave-7 G5 判据 1：`governance.decide` span 的 **5 项白名单属性真实上 wire**，
@@ -782,7 +782,7 @@ fn g5_governance_decide_span_exports_whitelisted_attributes_to_wire() {
         headers: Vec::new(),
     })
     .expect("回环端点必须可装配");
-    REPORTING_ENABLED.store(true, Ordering::SeqCst);
+    set_reporting_enabled(true);
 
     {
         let _turn = begin_turn_trace("sess-gov-wire", "turn-gov-wire", 0);
@@ -799,7 +799,7 @@ fn g5_governance_decide_span_exports_whitelisted_attributes_to_wire() {
     let flushed = force_flush(3_000);
     assert!(flushed.is_ok(), "flush 必须成功：{flushed:?}");
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 
     let wire = sink.join().expect("sink 线程不得 panic");
     let text = String::from_utf8_lossy(&wire).to_string();
@@ -830,7 +830,7 @@ fn g5_governance_decide_span_exports_whitelisted_attributes_to_wire() {
 fn a8_traceparent_injection_replaces_instead_of_appending() {
     let _guard = test_lock();
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 
     let scope = begin_turn_trace("sess-a8", "turn-a8", 0);
     let expected = current_traceparent().expect("本地上下文应可组装 traceparent");
@@ -931,7 +931,7 @@ fn test_deployment_environment_precedence() {
 fn test_turn_root_span_aggregates_usage_and_cost() {
     let _guard = test_lock();
     shutdown();
-    REPORTING_ENABLED.store(true, Ordering::SeqCst);
+    set_reporting_enabled(true);
 
     init(OtelConfig {
         endpoint: "http://127.0.0.1:9".to_string(),
@@ -1519,7 +1519,7 @@ fn llm_payload_preview_is_sanitized_and_truncated_to_4k() {
 fn p3_precreated_tool_span_is_consumed_by_call_id() {
     let _guard = test_lock();
     shutdown();
-    REPORTING_ENABLED.store(true, Ordering::SeqCst);
+    set_reporting_enabled(true);
     init(OtelConfig {
         endpoint: "http://127.0.0.1:9".to_string(),
         service_name: "unit-p3-tool-span".to_string(),
@@ -1575,5 +1575,5 @@ fn p3_precreated_tool_span_is_consumed_by_call_id() {
     drop(guard);
     drop(turn);
     shutdown();
-    REPORTING_ENABLED.store(false, Ordering::SeqCst);
+    set_reporting_enabled(false);
 }

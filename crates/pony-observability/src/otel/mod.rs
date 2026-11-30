@@ -616,7 +616,7 @@ pub fn flush_on_exit(stage: &str) {
 /// 语义：`false` 时不得分配 span、不得产生任何网络出口；`true` 时按采样率上报。
 /// 幂等：并发/重复调用不得 panic，末态等于最后一次写入值。
 pub fn set_reporting_enabled(enabled: bool) {
-    REPORTING_ENABLED.store(enabled, Ordering::SeqCst);
+    OtelRuntimeHandle::global().set_reporting_enabled(enabled);
 }
 
 /// 读取全局上报开关当前值。
@@ -625,7 +625,7 @@ pub fn set_reporting_enabled(enabled: bool) {
 /// 语义：恒等于最近一次 [`set_reporting_enabled`] 的写入值（与是否 [`init`] **无关**，
 /// 写入是纯内存操作）；进程启动缺省为 `false`。不做任何副作用。
 pub fn is_reporting_enabled() -> bool {
-    REPORTING_ENABLED.load(Ordering::SeqCst)
+    OtelRuntimeHandle::global().is_reporting_enabled()
 }
 
 /// 是否允许采集 span 级属性（Wave-5 K4：成本属性零计算短路判定）。
@@ -1715,9 +1715,6 @@ const MAX_FLUSH_WAIT_MS: u64 = 3_000;
 /// 手动上传的分块大小 = 单批导出上限（A8：避免「入队成功但被队列丢弃」被当成已交付）。
 const FORCE_EXPORT_CHUNK_TURNS: usize = BATCH_MAX_EXPORT_BATCH_SIZE;
 
-/// 全局上报开关（唯一门禁位；缺省关闭）。
-static REPORTING_ENABLED: AtomicBool = AtomicBool::new(false);
-
 /// 已装配的全局态；`None` 表示未 init（或已 shutdown）。
 static STATE: Mutex<Option<Arc<OtelState>>> = Mutex::new(None);
 
@@ -1751,7 +1748,7 @@ fn take_state() -> Option<Arc<OtelState>> {
 /// 改为对重放 span 逐个打 `pony.otel.forced` 标：打标 span 由采样器强制采样、
 /// 由导出器在关闭态逐个放行，未打标的 span 在关闭态一律丢弃。
 fn spans_allowed() -> bool {
-    REPORTING_ENABLED.load(Ordering::SeqCst)
+    OtelRuntimeHandle::global().is_reporting_enabled()
 }
 
 /// 手动上传重放 span 的强制标记（仅由 [`force_export_session_trace`] 打标）。
@@ -2428,33 +2425,16 @@ fn push_active_session_attribute(attributes: &mut Vec<KeyValue>) {
     ));
 }
 
-/// turn_id → 该 turn 的**导出态** trace_id（Wave-6 K6/ Issue 互跳修复）。
-///
-/// 为什么需要：`capture_turn_failure` 可能在与 `begin_turn_trace` **不同的任务/线程上下文**
-/// 中执行（或守卫已 Drop），此时 `exported_trace_id()` 取不到 ⇒ issue 丢 trace_id。
-/// 登记在 turn 建立真实 root span 时写入，按 turn 精确回查（不是伪造：就是该 turn 的真实 id）。
-static TURN_EXPORTED_TRACE_IDS: std::sync::LazyLock<Mutex<HashMap<String, String>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// 登记 turn 的导出态 trace_id（有界：超过 [`TURN_TRACE_ID_CAPACITY`] 清空重来）。
+/// 登记 turn 的导出态 trace_id（委托 [`OtelRuntimeHandle::global`]；有界：超过 [`TURN_TRACE_ID_CAPACITY`] 清空重来）。
 fn register_turn_exported_trace_id(turn_id: &str, trace_id: &str) {
-    let mut guard = TURN_EXPORTED_TRACE_IDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if guard.len() >= TURN_TRACE_ID_CAPACITY {
-        guard.clear();
-    }
-    guard.insert(turn_id.to_string(), trace_id.to_string());
+    OtelRuntimeHandle::global().register_turn_exported_trace_id(turn_id, trace_id.to_string());
 }
 
 /// 按 turn_id 回查其**导出态** trace_id；未登记 / 已淘汰 ⇒ `None`。
 ///
 /// 调用方：`ponysentry::capture_turn_failure`（跨上下文补偿，绝不返回本地相关性 id）。
 pub fn exported_trace_id_for_turn(turn_id: &str) -> Option<String> {
-    let guard = TURN_EXPORTED_TRACE_IDS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.get(turn_id).cloned()
+    OtelRuntimeHandle::global().exported_trace_id_for_turn(turn_id)
 }
 
 /// turn → trace_id 登记表的容量上限（进程内最多保留最近这么多轮）。
@@ -2831,19 +2811,25 @@ impl OtelRuntimeHandle {
         self.reporting_enabled.load(Ordering::SeqCst)
     }
 
-    /// 记录 turn 对应的已导出 trace_id。
+    /// 记录 turn 对应的已导出 trace_id（超过 [`TURN_TRACE_ID_CAPACITY`] 时清空重来，poison 时 fail-open 恢复）。
     pub fn register_turn_exported_trace_id(&self, turn_id: &str, trace_id: String) {
-        if let Ok(mut map) = self.exported_trace_ids.lock() {
-            map.insert(turn_id.to_string(), trace_id);
+        let mut map = self
+            .exported_trace_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if map.len() >= TURN_TRACE_ID_CAPACITY {
+            map.clear();
         }
+        map.insert(turn_id.to_string(), trace_id);
     }
 
-    /// 查询指定 turn 的已导出 trace_id。
+    /// 查询指定 turn 的已导出 trace_id（poison 时 fail-open 恢复）。
     pub fn exported_trace_id_for_turn(&self, turn_id: &str) -> Option<String> {
-        self.exported_trace_ids
+        let map = self
+            .exported_trace_ids
             .lock()
-            .ok()
-            .and_then(|map| map.get(turn_id).cloned())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(turn_id).cloned()
     }
 }
 
@@ -2864,6 +2850,21 @@ mod runtime_handle_isolation_tests {
             Some("trace-abc")
         );
         assert!(b.exported_trace_id_for_turn("turn-1").is_none());
+    }
+
+    #[test]
+    fn global_handle_and_module_entrypoints_share_single_state() {
+        let global = OtelRuntimeHandle::global();
+        global.register_turn_exported_trace_id("turn-sync-check", "trace-sync-123".to_string());
+        assert_eq!(
+            super::exported_trace_id_for_turn("turn-sync-check").as_deref(),
+            Some("trace-sync-123")
+        );
+        let prev = super::is_reporting_enabled();
+        global.set_reporting_enabled(!prev);
+        assert_eq!(super::is_reporting_enabled(), !prev);
+        global.set_reporting_enabled(prev);
+        assert_eq!(super::is_reporting_enabled(), prev);
     }
 }
 
