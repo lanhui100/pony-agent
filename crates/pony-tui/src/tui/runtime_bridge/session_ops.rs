@@ -1,0 +1,1057 @@
+//! 会话选择器、归档、子会话导航、TaskCenter 动作与会话恢复（Hydrate）。
+
+use pony_agent_core::agent::control_plane::HostControlPlane;
+
+use crate::tui::{
+    AgentPick, ChatMessage, GoalRoundCancelToken, InteractionMode, MessageRole, QueueFeedbackChannel, SessionItem,
+    SubSessionCandidate, SubSessionContext, SubSessionStep, TaskCenterState, TaskCenterTab,
+    TuiState, agent_roster_state_for_session, effective_host_session_id, format_session_row_time, format_tool_display,
+    history_tool_detail, interrupted_record_status_line, is_main_session_id, jobs_panel,
+    last_context_input_tokens, match_command_token, new_session_id, now_epoch_ms, projection,
+    resolve_context_window_tokens, resume_from_checkpoint, resume_interrupted_status_line,
+    resume_list, sanitize_model_protocol_text, session_usage_totals, step_sub_session_target, sub_session_candidates,
+    subagent_runs_from_runtime, task_center, teammate_session_id, tui_goal_from_goal,
+};
+
+use super::control_requests::{close_pending_request_overlay, sync_pending_control_request};
+use super::goal_runner::{apply_queue_feedback, tui_queue_log};
+use super::turn_sink::{TurnLoopInFlightRegistry, resolve_resumed_workspace_binding};
+
+/// W3：目标会话能否从 SessionStore 加载（`/agents` Enter 的硬前置）。
+///
+/// 只有出现在 `list_sessions()` 里的会话才可 hydrate：teammate 引擎运行在**独立建栈**里，
+/// 其会话不保证落到宿主的 SessionStore；不先判定就 hydrate 会得到一个空会话，
+/// 用户会误以为是「队友没有产出」。
+pub(crate) fn session_is_loadable(
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    session_id: &str,
+) -> bool {
+    control_plane
+        .list_sessions()
+        .iter()
+        .any(|session| session.conversation_id == session_id)
+}
+
+/// W3b：真实运行时 → 可切换子会话候选（teammate 名册 + 本会话的 subagent 运行）。
+///
+/// 两类都可进入：teammate 子会话与 `subagent-*` 会话的真实历史都写在宿主 `SessionStore`
+/// （`HostTurnEngine` 注入了 `shared_sessions`），因此「可加载 ⇒ 能进入」判据对两者同一口径。
+pub(crate) fn sub_session_candidates_from_runtime(
+    state: &TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+) -> Vec<SubSessionCandidate> {
+    let host = effective_host_session_id(state).to_string();
+    let roster = agent_roster_state_for_session(&host);
+    let mut candidates = sub_session_candidates(&roster.entries, |session_id| {
+        session_is_loadable(control_plane, session_id)
+    });
+    // Subagent：`target` 用会话 id（全局唯一）、`name` 用中文描述、`role` 用 `subagent`。
+    for run in subagent_runs_from_runtime(&host) {
+        if !session_is_loadable(control_plane, &run.session_id) {
+            continue;
+        }
+        let name = if run.description.trim().is_empty() {
+            "子智能体".to_string()
+        } else {
+            run.description.trim().to_string()
+        };
+        candidates.push(SubSessionCandidate {
+            target: run.session_id.clone(),
+            name,
+            role: "subagent".to_string(),
+            session_id: run.session_id,
+        });
+    }
+    candidates
+}
+
+/// PA-172 §8 B3 + 跨会话隔离：某会话是否有**在飞轮次线程**。
+///
+/// 比 `is_streaming` 更可靠：两轮之间存在「`StreamCompleted` 已到、下一轮 `turn:started`
+/// 未到」的假阴性窗口，`is_streaming` 在此期间为 false，而轮次线程其实还活着
+/// （正在做 goal 续轮）。会话切换必须用本判据，否则旧会话的续轮会在新会话里继续跑。
+pub(crate) fn is_turn_loop_in_flight(
+    registry: &TurnLoopInFlightRegistry,
+    session_id: &str,
+) -> bool {
+    registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(session_id)
+}
+
+/// 契约 C1/C6：把**目标会话**的 goal 快照装载进横幅。
+///
+/// 旧实现在切会话后不读 goal，且 `reset_session_scope` 会清空横幅 —— 于是目标只在
+/// 「下一轮 `StreamCompleted`」的回读里**突兀地冒出来并自动续跑**，用户来不及确认它
+/// 属于哪个会话。切会话即 hydrate，是消除这种「凭空出现」的唯一收口点。
+pub(crate) fn hydrate_goal_state(state: &mut TuiState, session_id: &str) {
+    let target = session_id.trim();
+    if target.is_empty() {
+        state.clear_goal_banner();
+        return;
+    }
+    match pony_agent_core::agent::goal::get_goal(pony_agent_core::agent::goal::GetGoalArgs {
+        session_id: Some(target.to_string()),
+    }) {
+        Ok(result) => match result.goal {
+            Some(goal) => state.set_goal(tui_goal_from_goal(&goal)),
+            None => state.clear_goal_banner(),
+        },
+        Err(error) => {
+            // fail-closed：读不出目标就**不画**横幅，绝不猜。
+            state.clear_goal_banner();
+            eprintln!("[pony-tui] goal_hydrate_failed: session={target} error={error}");
+        }
+    }
+}
+
+/// `/resume` 列表刷新后的选中索引策略。
+///
+/// 用枚举代替 `bool`：`clippy::fn_params_excessive_bools` 阈值 0，bool 入参一律算命中。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectionReset {
+    /// `/resume` 首次打开：回到首行。
+    Reset,
+    /// `a`（显示归档）/ `d` / `u` 刷新：尽量保持原选中位置（clamp 到界内）。
+    Keep,
+}
+
+/// 归档方向（`/archive <id>` 与面板 `d`/`u` 共用；同上，避免 bool 入参）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchiveToggle {
+    Archive,
+    Unarchive,
+}
+
+impl ArchiveToggle {
+    /// 动作名（结构化日志的 `action` 字段 + 回执文案共用同一取值）。
+    pub(crate) fn action(self) -> &'static str {
+        match self {
+            Self::Archive => "archive",
+            Self::Unarchive => "unarchive",
+        }
+    }
+}
+
+/// 工作区 display name（契约 C1 跨区前缀）：注册表里有且非空白就用它，取不到回落 id。
+///
+/// 只读注册表快照，不造 `ws-` 前缀、不做路径猜测——「显示的标签」与「真实的登记名」必须同源。
+pub(crate) fn workspace_display_label(
+    workspaces: &[pony_agent_core::agent::workspace::WorkspaceRecord],
+    workspace_id: &str,
+) -> String {
+    workspaces
+        .iter()
+        .find(|workspace| workspace.id == workspace_id)
+        .map(|workspace| workspace.name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| workspace_id.to_string())
+}
+
+/// 契约 C2/C3：`/resume` 列表的**唯一取数收口**（`/resume` 打开、面板内 `a` 切换显示归档、
+/// `d`/`u` 归档后刷新共用；不得在调用点各拼一份取数逻辑）。
+///
+/// - 数据面：`list_sessions()` 原始行 → 三条计数（全部 / 当前工作区 / 被隐藏的归档行）；
+/// - 可见面：`resume_list::session_visible(.., show_archived_sessions)` **按输入序**过滤
+///   （只减行不改序：不排序 / 不分组 / 不去重）；
+/// - `reset_selection`：`/resume` 打开时回到首行；刷新（`a`/`d`/`u`）时尽量保持原选中位置。
+pub(crate) fn refresh_session_selector(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    reset: SelectionReset,
+) {
+    let raw = control_plane.list_sessions();
+    let workspaces = control_plane.list_workspaces();
+
+    // 数据面计数（C3）：与可见面分开算，绝不用「过滤后的行数」冒充数据面。
+    let total = raw.len();
+    let current_workspace = raw
+        .iter()
+        .filter(|s| s.workspace_id.as_deref() == state.active_workspace_id.as_deref())
+        .count();
+    // 只有「确实因为归档而没显示」的行才计入 h（`a` 打开后 h 归零，文案随之消失）。
+    let hidden_archived = if state.show_archived_sessions {
+        0
+    } else {
+        raw.iter()
+            .filter(|s| {
+                s.archived && is_main_session_id(&s.conversation_id) && !s.continuation_only
+            })
+            .count()
+    };
+
+    let show_archived = state.show_archived_sessions;
+    let items: Vec<SessionItem> = raw
+        .into_iter()
+        .filter(|s| {
+            resume_list::session_visible(
+                &s.conversation_id,
+                s.archived,
+                s.continuation_only,
+                show_archived,
+            )
+        })
+        .map(|s| SessionItem {
+            workspace_label: s
+                .workspace_id
+                .as_deref()
+                .map(|id| workspace_display_label(&workspaces, id)),
+            workspace_id: s.workspace_id,
+            id: s.conversation_id,
+            title: s.title,
+            updated_at: format_session_row_time(s.updated_at_ms),
+            turn_count: s.turn_count,
+            archived: s.archived,
+        })
+        .collect();
+
+    let previous = state.selected_session_index;
+    state.session_list = items;
+    state.session_data_total = total;
+    state.session_data_current_workspace = current_workspace;
+    state.session_hidden_archived = hidden_archived;
+    state.selected_session_index = match reset {
+        SelectionReset::Reset => 0,
+        SelectionReset::Keep => previous.min(state.session_list.len().saturating_sub(1)),
+    };
+}
+
+/// `/plan` 的参数提取：返回 `Some("")`（进入模式）或 `Some("off")`（退出模式）。
+///
+/// `/plan` 允许带参数（`/plan off`），故与 `/goal`、`/archive` 一样必须在**整串匹配**的
+/// `known_command` 分发之前判定。未知参数按「进入模式」处理并原样回传，由
+/// [`apply_plan_mode_switch`] 明确提示（不静默吞掉用户的意图）。
+pub(crate) fn plan_command_arg(input: &str) -> Option<String> {
+    if match_command_token(input) != Some("/plan") {
+        return None;
+    }
+    Some(
+        input
+            .trim()
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim().to_string())
+            .unwrap_or_default(),
+    )
+}
+
+/// `/plan` 的落地实现：切模式 + 同步投影 + 铺开/收起覆盖层 + 状态行回执。
+///
+/// Plan 模式是**会话级协作模式**（写/执行硬拦截），覆盖层只是视图：进入时铺开，
+/// 退出时收起，两者刻意解耦（Esc 关掉覆盖层不等于退出 Plan 模式）。
+pub(crate) fn apply_plan_mode_switch(
+    state: &mut TuiState,
+    control_plane: &HostControlPlane,
+    arg: &str,
+) {
+    let turn_off = arg.trim().eq_ignore_ascii_case("off");
+    match control_plane.plan_mode_set(
+        &state.session_id,
+        if turn_off {
+            pony_agent_core::agent::plan_mode::ModeToggle::Exit
+        } else {
+            pony_agent_core::agent::plan_mode::ModeToggle::Enter
+        },
+    ) {
+        Ok(projection) => {
+            state.update_plan_from_projection(&projection);
+            let entering = state.mode != InteractionMode::PlanMode && !turn_off;
+            let leaving = state.mode == InteractionMode::PlanMode && turn_off;
+            if entering || leaving {
+                state.toggle_plan_mode();
+            }
+            state.set_status_notice(if turn_off {
+                "已退出 Plan 模式：写/执行工具已解锁".to_string()
+            } else if arg.trim().is_empty() {
+                "已进入 Plan 模式：写/执行工具锁定，出方案后 /approve 批准".to_string()
+            } else {
+                format!(
+                    "已进入 Plan 模式（忽略未知参数 `{}`）：出方案后 /approve 批准",
+                    arg.trim()
+                )
+            });
+        }
+        Err(error) => state.set_status_notice(format!("Plan 模式切换失败：{error}")),
+    }
+}
+
+/// C6：`/archive` 的参数提取（`match_command_token` 与命令表同源；`/archivex` 不是命令）。
+///
+/// `/archive` 允许带参数（`/archive <id>`），故与 `/goal` 一样必须在**整串匹配**的
+/// `known_command` 分发之前判定；返回 `Some("")` = 无参（归档当前会话）。
+pub(crate) fn archive_command_arg(input: &str) -> Option<String> {
+    if match_command_token(input) != Some("/archive") {
+        return None;
+    }
+    Some(
+        input
+            .trim()
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim().to_string())
+            .unwrap_or_default(),
+    )
+}
+
+/// 归档 / 取消归档**单个会话**并给出可见回执（`/archive <id>`、面板 `d`/`u` 共用；
+/// 不得在调用点各写一份 —— 否则一处带回执、一处 `let _ =` 静默，语义立刻漂移）。
+///
+/// 失败必须把错误串进状态行（裁决 R10：纯占位 `let _ =` 视为未完成）。
+pub(crate) fn archive_one_session(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    session_id: &str,
+    toggle: ArchiveToggle,
+) {
+    let action = toggle.action();
+    let outcome = match toggle {
+        ArchiveToggle::Archive => control_plane.archive_session(session_id),
+        ArchiveToggle::Unarchive => control_plane.unarchive_session(session_id),
+    };
+    match outcome {
+        Ok(()) => {
+            tui_queue_log(
+                "info",
+                "session_archive",
+                state,
+                &[
+                    ("target_session_id", serde_json::json!(session_id)),
+                    ("action", serde_json::json!(action)),
+                ],
+            );
+            state.set_status_notice(match toggle {
+                ArchiveToggle::Archive => format!("已归档 {session_id}"),
+                ArchiveToggle::Unarchive => format!("已取消归档 {session_id}"),
+            });
+        }
+        Err(error) => {
+            tui_queue_log(
+                "warn",
+                "session_archive",
+                state,
+                &[
+                    ("target_session_id", serde_json::json!(session_id)),
+                    ("action", serde_json::json!(action)),
+                    ("error", serde_json::json!(error.as_str())),
+                ],
+            );
+            state.set_status_notice(match toggle {
+                ArchiveToggle::Archive => format!("归档 {session_id} 失败：{error}"),
+                ArchiveToggle::Unarchive => format!("取消归档 {session_id} 失败：{error}"),
+            });
+        }
+    }
+}
+
+/// 面板高亮行的会话 id（渲染、`Enter`、`d`/`u` 共用）：先把陈旧索引 clamp 到界内再取 id。
+///
+/// 裁决 R4：索引空间只有一个（`state.session_list` = C2 **过滤后**的视图）；
+/// 三处入口共用本函数，杜绝「渲染按一个索引、Enter 按另一个」的错位。
+pub(crate) fn highlighted_session_id(state: &mut TuiState) -> Option<String> {
+    if state.session_list.is_empty() {
+        state.selected_session_index = 0;
+        return None;
+    }
+    let index = state
+        .selected_session_index
+        .min(state.session_list.len() - 1);
+    state.selected_session_index = index;
+    state.session_list.get(index).map(|item| item.id.clone())
+}
+
+/// 面板 `d` / `u`：归档 / 取消归档高亮行（裁决 R6：**只对非当前会话行生效**）。
+///
+/// 高亮到当前会话时拒绝并提示改用 `/archive` 或 Ctrl+X；操作后刷新列表（clamp 选中索引）。
+pub(crate) fn toggle_archived_session(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    toggle: ArchiveToggle,
+) {
+    let Some(target) = highlighted_session_id(state) else {
+        return;
+    };
+    if target == state.session_id {
+        state.set_status_notice("当前会话请用 /archive 或 Ctrl+X");
+        return;
+    }
+    // A2：记下操作前的行 id 与索引；刷新后**按 id 重锚**，连按两次不会归档到邻行。
+    let previous_index = state.selected_session_index;
+    archive_one_session(state, control_plane, &target, toggle);
+    refresh_session_selector(state, control_plane, SelectionReset::Keep);
+    state.selected_session_index = match state
+        .session_list
+        .iter()
+        .position(|item| item.id == target)
+    {
+        Some(index) => index,
+        None => previous_index.min(state.session_list.len().saturating_sub(1)),
+    };
+}
+
+/// C5/C6：`/archive` 命令与 Ctrl+X 共用的**唯一**归档执行路径（两条入口不得各写一份）。
+///
+/// 三态裁决来自 `resume_list::archive_plan`（阻塞优先 → 指定 id → 归档当前并轮换）：
+/// - 阻塞：可见回执（走 `queue_notice` 通道，流式期同样渲染），**不改任何会话状态**；
+/// - 指定 id：只归档目标，不换当前 `session_id`、不复位作用域；
+/// - 无参：归档当前会话后换新 `session_id`（见 [`archive_current_session`]）。
+pub(crate) fn apply_archive_plan(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    goal_round_cancel: &GoalRoundCancelToken,
+    turn_loop_in_flight: &TurnLoopInFlightRegistry,
+    arg: Option<&str>,
+) {
+    // 「本轮在飞」与其它会话切换守卫同源读取（不在调用点各自算一份 bool）。
+    let turn_in_flight = is_turn_loop_in_flight(turn_loop_in_flight, &state.session_id);
+    match resume_list::archive_plan(state.is_streaming, turn_in_flight, arg) {
+        resume_list::ArchivePlan::BlockedDuringStreaming => {
+            // 契约 C5：阻塞态必须给用户可见回执。`status_notice` 在流式期被 P-5 抑制，
+            // 故走 `queue_notice`（每帧渲染）通道，避免「按了没反应」的静默吞键。
+            apply_queue_feedback(
+                state,
+                QueueFeedbackChannel::SystemMessage,
+                "本轮结束后可用 /archive".to_string(),
+            );
+        }
+        resume_list::ArchivePlan::ArchiveOther(session_id) => {
+            // B2：目标就是**当前活会话**时不得原地归档（否则活会话被标记归档、却仍在用）——
+            // 语义指引到无参路径（它归档后换新 session_id）。
+            if session_id == state.session_id {
+                state.set_status_notice("当前会话请用 /archive 或 Ctrl+X（无参）");
+                return;
+            }
+            // B2/R7：队友 / 子智能体会话不属于用户的历史会话，不得归档。
+            if !is_main_session_id(&session_id) {
+                state.set_status_notice(format!("{session_id} 是子智能体/队友会话，不能归档"));
+                return;
+            }
+            // C5 第 2 条：只归档指定 id，**不**换当前 session_id、**不**复位作用域。
+            archive_one_session(state, control_plane, &session_id, ArchiveToggle::Archive);
+        }
+        resume_list::ArchivePlan::ArchiveCurrentThenRotate => {
+            archive_current_session(state, control_plane, goal_round_cancel);
+        }
+    }
+}
+
+/// C5：无参归档 —— 归档当前会话后**换新 `session_id`**（归档 ≠ 清空：消息与历史留在旧会话里，
+/// 只是换 id 开新会话），回执给出找回方式（`pony resume <id>`）。
+///
+/// 收口步骤与 `/clear` **完全同序**（裁决 R5，不得只抄三步）：
+/// ① 待决请求收口 → ② 停旧会话续轮 → ③ 换新 id + 复位会话作用域 → ④ 重建待决请求面板。
+///
+/// 归档失败时**不轮换**并如实报错：既不谎报成功，也不白丢当前上下文。
+pub(crate) fn archive_current_session(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    goal_round_cancel: &GoalRoundCancelToken,
+) {
+    // 裁决 R7：队友 / 子智能体会话（`subagent-*` / `teammate-*`）不得被归档 ——
+    // 它们不属于用户的「历史会话」，归档会破坏队友会话的可恢复性。
+    if state.return_session_id.is_some() || state.sub_session.is_some() {
+        state.set_status_notice("当前在队友会话：先返回主会话（Ctrl+↑）再归档");
+        return;
+    }
+    let archived_id = state.session_id.clone();
+    if let Err(error) = control_plane.archive_session(&archived_id) {
+        tui_queue_log(
+            "warn",
+            "session_archive",
+            state,
+            &[
+                ("target_session_id", serde_json::json!(archived_id.as_str())),
+                ("action", serde_json::json!("archive")),
+                ("error", serde_json::json!(error.as_str())),
+            ],
+        );
+        state.set_status_notice(format!("归档当前会话失败：{error}"));
+        return;
+    }
+    tui_queue_log(
+        "info",
+        "session_archive",
+        state,
+        &[
+            ("target_session_id", serde_json::json!(archived_id.as_str())),
+            ("action", serde_json::json!("archive")),
+        ],
+    );
+    // ① ADR 0074：旧会话的 Ask/审批面板不得跟到新会话（先收口再复位，与 `/clear` 同序）。
+    state.pending_request = None;
+    close_pending_request_overlay(state);
+    // ② 跨会话隔离：旧会话的 goal 续轮必须停，否则它会在新会话里继续推进旧目标。
+    goal_round_cancel.cancel_for(&archived_id);
+    // ③ 换新 session_id + 复位会话作用域（新会话无目标，无续轮可武装；不 hydrate）。
+    let fresh_session_id = new_session_id();
+    goal_round_cancel.reset_for(&fresh_session_id);
+    state.session_id = fresh_session_id;
+    state.reset_session_scope();
+    // ④ 新会话的未决宿主请求面板重建（与 `/clear` 同一收口点）。
+    let _ = sync_pending_control_request(state, control_plane);
+    state.set_status_notice(format!(
+        "已归档 {archived_id}，可用 pony resume {archived_id} 找回"
+    ));
+}
+
+/// 跨会话隔离 + 契约 P-2/C6：**会话切换的唯一收口**（`/resume` 选择器、队友会话进入/左右切换、
+/// Ctrl+↑ 返回主会话共用）。
+///
+/// 三件事必须同时发生，缺一件就是串话：
+/// 1. 停掉**旧会话**的 goal 续轮（旧循环不得在新会话里继续开轮）；
+/// 2. 复位会话作用域（横幅/用量/计划/排队消息等瞬时态）；
+/// 3. 装载目标会话快照，**含 goal**（否则目标会在下一轮凭空出现并自动续跑）。
+///
+/// `/clear` 不走本函数：它换的是**全新**会话 id（无快照可 hydrate），且必须保留当前
+/// workspace 绑定，故只做「停旧续轮 + 换 id + 复位作用域」。
+pub(crate) fn switch_session_scope(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    target_session_id: &str,
+    goal_cancel: &GoalRoundCancelToken,
+) {
+    let previous = state.session_id.clone();
+    if previous != target_session_id {
+        goal_cancel.cancel_for(&previous);
+        goal_cancel.reset_for(target_session_id);
+    }
+    state.session_id = target_session_id.to_string();
+    state.reset_session_scope();
+    hydrate_state_from_session(state, control_plane, target_session_id);
+    hydrate_goal_state(state, target_session_id);
+}
+
+/// W3b：子会话导航的统一提示出口（`status_text` + 一次性 notice 同写，两处可见性一致）。
+pub(crate) fn sub_session_notice(state: &mut TuiState, message: &str) {
+    state.status_text = message.to_string();
+    state.status_notice = Some((message.to_string(), std::time::Instant::now()));
+}
+
+/// W3b：会话切换守卫 —— 本轮（含 goal 续轮）在飞时不切会话（不动 `session_id`、不 hydrate）。
+///
+/// 判据是「**在飞轮次线程**」而不是 `is_streaming`：两轮之间存在 `is_streaming` 的
+/// 假阴性窗口（`StreamCompleted` 已到、下一轮 `turn:started` 未到），此时切会话会让
+/// 旧会话的续轮把内容继续吐进新会话。
+///
+/// 返回 `true` 表示已拦下并给出提示，调用方直接返回。
+pub(crate) fn sub_session_switch_blocked(
+    state: &mut TuiState,
+    turn_loop_in_flight: &TurnLoopInFlightRegistry,
+) -> bool {
+    if !state.is_streaming && !is_turn_loop_in_flight(turn_loop_in_flight, &state.session_id) {
+        return false;
+    }
+    sub_session_notice(state, "本轮进行中：先停止或等待结束后再切换会话");
+    true
+}
+
+/// W3b：按候选进入子会话（Enter 与 Ctrl+←/→ 共用的**唯一**进入路径）。
+///
+/// `return_session_id` **只在为 None 时写入**：从主会话第一次进入才记录主会话 id；
+/// 子会话之间切换必须保留最初的主会话 id，否则 Ctrl+↑ 会退回到上一个队友会话。
+pub(crate) fn enter_sub_session_at(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    candidates: &[SubSessionCandidate],
+    index: usize,
+    goal_cancel: &GoalRoundCancelToken,
+) {
+    let Some(candidate) = candidates.get(index) else {
+        return;
+    };
+    let session_id = candidate.session_id.clone();
+    let main_session_id = state
+        .return_session_id
+        .clone()
+        .unwrap_or_else(|| state.session_id.clone());
+    let context = SubSessionContext {
+        target: candidate.target.clone(),
+        name: candidate.name.clone(),
+        role: candidate.role.clone(),
+        position: Some((index + 1, candidates.len())),
+    };
+
+    state.mode = InteractionMode::Normal;
+    state.agent_roster_state = None;
+    // 统一收口：停旧会话续轮 → 复位作用域 → hydrate（含 goal）。
+    switch_session_scope(state, control_plane, &session_id, goal_cancel);
+    // 作用域复位会清空这两个字段，故在其后写回（保留最初的主会话 id）。
+    state.return_session_id = Some(main_session_id);
+    state.sub_session = Some(context);
+    // 契约 §6.2：换会话即重建面板 —— 旧会话的面板必须收掉，新会话的未决 Ask 必须立刻出现。
+    let _ = sync_pending_control_request(state, control_plane);
+    let target = candidate.target.clone();
+    let notice = format!("已进入队友 {target} 的会话（Ctrl+↑ 返回主会话）");
+    state.status_text = format!("队友 {target} · {session_id}");
+    state.status_notice = Some((notice, std::time::Instant::now()));
+}
+
+/// W3b：`/agents` Enter —— 进入选中 teammate 的子会话。
+///
+/// 流程（契约）：候选定位 → 保存返回目标（仅首次）→ 切 `session_id` → 作用域复位 → hydrate
+/// → `mode=Normal` + 写 `sub_session` 身份。无会话 / 会话不可加载时给出可读提示并**留在花名册**
+/// （不静默失败、不进入空会话）。
+pub(crate) fn enter_teammate_session(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    target: &str,
+    goal_cancel: &GoalRoundCancelToken,
+    turn_loop_in_flight: &TurnLoopInFlightRegistry,
+) {
+    if sub_session_switch_blocked(state, turn_loop_in_flight) {
+        return;
+    }
+    let candidates = sub_session_candidates_from_runtime(state, control_plane);
+    let Some(index) = candidates
+        .iter()
+        .position(|candidate| candidate.target == target)
+    else {
+        // 候选已剔除不可进入的条目：这里按既有口径还原「为什么进不去」的可读提示。
+        let message = match teammate_session_id(target) {
+            None => "该 teammate 尚无独立会话（未成功运行）".to_string(),
+            // 说明：队友引擎跑在**独立建栈**里（独立 SessionStore 实例），其会话不会自动出现在
+            // 宿主 control plane 的内存会话表里 —— 这里如实提示"宿主暂不可加载"，绝不 hydrate 空会话。
+            Some(session_id) => {
+                format!("该 teammate 会话暂不可由宿主会话存储加载（{session_id}），无法进入")
+            }
+        };
+        sub_session_notice(state, &message);
+        return;
+    };
+    enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
+}
+
+/// W3b：进入选中的**子智能体**子会话（抽屉 Agents 页签的 `Enter`）。
+///
+/// 与 teammate 进入路径同构（候选定位 → 保存返回目标 → 切会话 → 作用域复位 → hydrate），
+/// 只是候选来源换成 `subagent-*` 会话；不可加载时给出可读提示并**留在抽屉**。
+pub(crate) fn enter_subagent_session(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    session_id: &str,
+    goal_cancel: &GoalRoundCancelToken,
+    turn_loop_in_flight: &TurnLoopInFlightRegistry,
+) {
+    if sub_session_switch_blocked(state, turn_loop_in_flight) {
+        return;
+    }
+    let candidates = sub_session_candidates_from_runtime(state, control_plane);
+    let Some(index) = candidates
+        .iter()
+        .position(|candidate| candidate.session_id == session_id)
+    else {
+        sub_session_notice(
+            state,
+            &format!("该子智能体会话暂不可由宿主会话存储加载（{session_id}），无法进入"),
+        );
+        return;
+    };
+    enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
+}
+
+/// 抽屉 `Jobs` 页签：终止选中的运行中作业（决策 1A 的 `x` / `Delete` / `Ctrl+K`）。
+///
+/// 只对**运行中**的作业生效（已完成/失败/被杀的作业 kill 只会得到「已结束」的噪声）。
+/// 终止后立即重刷快照并写一次性提示，避免用户看不到结果。
+pub(crate) fn kill_selected_job(state: &mut TuiState) {
+    let Some(center) = state.task_center.as_ref() else {
+        return;
+    };
+    let selected = center.selected_index;
+    let Some(view) = state.jobs_state.as_ref() else {
+        return;
+    };
+    let Some(job) = view.jobs.get(selected) else {
+        return;
+    };
+    if !job.status.is_running() {
+        sub_session_notice(state, "选中的后台任务已结束，无需终止");
+        return;
+    }
+    let job_id = job.id.clone();
+    let label = job.primary_text();
+    let args = pony_agent_core::agent::jobs::JobKillArgs {
+        job_id,
+        reason: Some("用户从 TUI 抽屉终止".to_string()),
+    };
+    // 契约 B012：kill 与 list 同一归属口径（当前会话），不跨会话终止他人作业。
+    match pony_agent_core::agent::jobs::job_kill_scoped(args, Some(state.session_id.as_str())) {
+        Ok(result) if result.killed => {
+            sub_session_notice(state, &format!("已终止后台任务：{label}"));
+        }
+        Ok(_) => sub_session_notice(state, &format!("后台任务已结束，无需终止：{label}")),
+        Err(error) => sub_session_notice(state, &format!("终止后台任务失败: {error}")),
+    }
+    jobs_panel::sync_jobs_from_registry(state);
+}
+
+/// 决策 2A：`/tasks` 与 `/agents` 的单一入口 —— 抽屉已开且就在目标页签则关闭，否则同步数据源后打开该页签。
+///
+/// 同步顺序是契约（`slash_commands_acceptance.rs` 的 `/panel` 用例用 `include_str!` 断言
+/// `projection::sync_drawer_sources` 早于抽屉开关）：先刷全量数据源，再决定开/关。
+pub(crate) fn open_or_toggle_task_center_tab(
+    state: &mut TuiState,
+    control_plane: &HostControlPlane,
+    tab: TaskCenterTab,
+) {
+    let already_on_tab = state
+        .task_center
+        .as_ref()
+        .is_some_and(|center| center.tab == tab);
+    if already_on_tab {
+        state.close_task_center();
+        return;
+    }
+    projection::sync_drawer_sources(state, control_plane);
+    state.refresh_agent_roster();
+    state.task_center = Some(TaskCenterState::open_tab(tab));
+}
+
+/// 抽屉当前是否在 `Jobs` 页签。
+pub(crate) fn task_center_tab_is_jobs(state: &TuiState) -> bool {    state
+        .task_center
+        .as_ref()
+        .is_some_and(|center| center.tab == TaskCenterTab::Jobs)
+}
+
+/// 抽屉当前是否在 `Agents` 页签。
+pub(crate) fn task_center_tab_is_agents(state: &TuiState) -> bool {
+    state
+        .task_center
+        .as_ref()
+        .is_some_and(|center| center.tab == TaskCenterTab::Agents)
+}
+
+/// 抽屉行焦点移动后，把选中行滚进可见区（否则 `↓` 越过可视底部后用户看不到焦点在哪）。
+pub(crate) fn reveal_task_center_selection(state: &mut TuiState) {
+    let width = state.last_chat_rect.map_or(
+        task_center::DEFAULT_CONTENT_WIDTH,
+        |rect| usize::from(rect.width),
+    );
+    let Some(offset) = task_center::selection_line_offset(state, width) else {
+        return;
+    };
+    // 可见内容行数 = 最近一帧抽屉高度 - 固定开销（发丝线 + 页签 + 呼吸行）。
+    let visible = state
+        .last_drawer_height
+        .map_or(0, usize::from)
+        .saturating_sub(3)
+        .max(1);
+    let Some(center) = state.task_center.as_mut() else {
+        return;
+    };
+    if offset < center.scroll {
+        center.scroll = offset;
+    } else if offset + 1 > center.scroll + visible {
+        center.scroll = offset + 1 - visible;
+    }
+}
+
+/// 决策 1A：`Enter` 进入 Agents 页签选中的会话（Teammate 或 Subagent）。
+pub(crate) fn enter_selected_agent_session(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    goal_cancel: &GoalRoundCancelToken,
+    turn_loop_in_flight: &TurnLoopInFlightRegistry,
+) {
+    let selected = state
+        .task_center
+        .as_ref()
+        .map_or(0, |center| center.selected_index);
+    let Some(pick) = task_center::agent_picks(state).get(selected).cloned() else {
+        return;
+    };
+    // 切换被拦（本轮在飞）时保持抽屉打开并给出提示；成功则先关抽屉，避免挡住新会话正文。
+    if sub_session_switch_blocked(state, turn_loop_in_flight) {
+        return;
+    }
+    state.close_task_center();
+    match pick {
+        AgentPick::Teammate { target, .. } => {
+            enter_teammate_session(state, control_plane, &target, goal_cancel, turn_loop_in_flight);
+        }
+        AgentPick::Subagent { session_id } => {
+            enter_subagent_session(state, control_plane, &session_id, goal_cancel, turn_loop_in_flight);
+        }
+    }
+}
+
+/// W3b：Ctrl+←/→ —— 在当前子智能体之间循环切换（保留最初的主会话返回目标）。
+///
+/// 无候选 / 只有一个候选时给出可读提示而不动会话（避免"按了没反应"）。
+pub(crate) fn switch_sub_session(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    step: SubSessionStep,
+    goal_cancel: &GoalRoundCancelToken,
+    turn_loop_in_flight: &TurnLoopInFlightRegistry,
+) {
+    if sub_session_switch_blocked(state, turn_loop_in_flight) {
+        return;
+    }
+    let candidates = sub_session_candidates_from_runtime(state, control_plane);
+    if candidates.is_empty() {
+        sub_session_notice(state, "没有可切换的子智能体会话");
+        return;
+    }
+    let current = state
+        .sub_session
+        .as_ref()
+        .map(|context| context.target.clone());
+    let Some(next) = step_sub_session_target(&candidates, current.as_deref(), step) else {
+        sub_session_notice(state, "没有可切换的子智能体会话");
+        return;
+    };
+    if Some(next.target.as_str()) == current.as_deref() {
+        sub_session_notice(state, "只有一个子智能体会话，无法切换");
+        return;
+    }
+    let target = next.target.clone();
+    let Some(index) = candidates
+        .iter()
+        .position(|candidate| candidate.target == target)
+    else {
+        return;
+    };
+    enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
+}
+
+/// W3b：Ctrl+↑（花名册内 `r` 同义）—— 返回进入队友会话前保存的主会话。
+///
+/// 无保存目标 / 主会话不可加载时给可读提示；成功则清空返回目标与子会话身份
+/// （避免二次返回回到自身、也避免主会话残留队友徽标）。
+pub(crate) fn return_to_main_session(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    goal_cancel: &GoalRoundCancelToken,
+    turn_loop_in_flight: &TurnLoopInFlightRegistry,
+) {
+    if sub_session_switch_blocked(state, turn_loop_in_flight) {
+        return;
+    }
+    let Some(main_session_id) = state.return_session_id.clone() else {
+        sub_session_notice(state, "没有可返回的主会话（当前不在队友会话）");
+        return;
+    };
+    if !session_is_loadable(control_plane, &main_session_id) {
+        sub_session_notice(state, &format!("主会话 {main_session_id} 已不可加载"));
+        return;
+    }
+
+    state.mode = InteractionMode::Normal;
+    state.agent_roster_state = None;
+    // 统一收口：停旧会话（子会话）续轮 → 复位作用域 → hydrate（含 goal）。
+    switch_session_scope(state, control_plane, &main_session_id, goal_cancel);
+    // 契约：成功则清空返回目标（`reset_session_scope` 已清，这里显式重申唯一真值，
+    // 避免后续改动把两处语义拆散）；子会话身份同属会话作用域一并归 None。
+    state.return_session_id = None;
+    state.sub_session = None;
+    // 契约 §6.2：回到主会话同样重建面板（主会话可能仍有未决 Ask）。
+    let _ = sync_pending_control_request(state, control_plane);
+    state.status_text = format!("已返回主会话 {main_session_id}");
+    state.status_notice = Some(("已返回主会话".to_string(), std::time::Instant::now()));
+}
+
+/// 把目标会话的权威快照装载进 UI 状态（`/resume` 弹窗与启动期 `pony resume <id>` 共用）。
+///
+/// **不改 `session_id`**：目标 id 由调用方在调用前写入 `state.session_id`。
+/// 职责：还原 workspace 归属 → 回放 history（工具结果先于 assistant 行）→ 空 history 时
+/// 回退 `message_state` → 贴底滚动态。会话作用域复位仍由调用方执行（`reset_session_scope`）。
+fn push_trace_tool_messages(
+    state: &mut TuiState,
+    trace: &pony_agent_core::agent::session::TurnTraceRecord,
+) {
+    for tool in &trace.tool_activities {
+        if tool.status == "planned" {
+            continue;
+        }
+        let detail_preview = history_tool_detail(
+            &tool.name,
+            tool.display_name_zh.as_deref(),
+            tool.canonical_tool_name.as_deref(),
+            &tool.description,
+            tool.arguments_text.as_deref(),
+            tool.result_text.as_deref(),
+        );
+        let formatted = format_tool_display(
+            &tool.name,
+            tool.display_name_zh.as_deref(),
+            detail_preview.as_deref(),
+            Some(&tool.status),
+        );
+        state.messages.push(ChatMessage {
+            role: MessageRole::ToolResult,
+            content: formatted,
+            timestamp_ms: now_epoch_ms(),
+        });
+    }
+}
+
+pub(crate) fn hydrate_state_from_session(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    session_id: &str,
+) {
+    // B148：稀疏会话库下先做**单会话定向装载**（全量模式为幂等空操作）。
+    // 未装载就取快照会把「没装载」读成「空会话」——这正是本函数要挡住的顺序错误。
+    let _ = control_plane.hydrate_session(session_id);
+    // 彻底重构历史会话恢复：优先使用权威会话快照 session.history 与 turn_trace_history，确保 1:1 准确恢复
+    let runtime_view = control_plane.load_session_runtime_view(pony_agent_core::agent::control_plane::SessionRuntimeViewQuery {
+        session_id: Some(session_id.to_string()),
+        turn_id: None,
+        node_id: None,
+        run_id: None,
+    });
+    let session_snapshot = runtime_view.session;
+    // wave-38 D1：恢复会话的 workspace 绑定——
+    // 已注册归属保持该归属（header = 会话 env cwd），否则回退启动目录绑定。
+    // 只读决议，不触发任何 owner 改写/静默迁移。
+    let registered_ids = control_plane
+        .list_workspaces()
+        .iter()
+        .map(|workspace| workspace.id.clone())
+        .collect::<Vec<_>>();
+    let (resumed_id, resumed_path) = resolve_resumed_workspace_binding(
+        session_snapshot.workspace_id.as_deref(),
+        session_snapshot
+            .env_info
+            .as_ref()
+            .map(|env| env.cwd.as_str()),
+        &registered_ids,
+        state.startup_workspace_id.as_deref(),
+        &state.startup_workspace_path,
+    );
+    state.active_workspace_id = resumed_id;
+    state.workspace = resumed_path;
+    let mut trace_map: std::collections::HashMap<String, &pony_agent_core::agent::session::TurnTraceRecord> = std::collections::HashMap::new();
+    for trace in &session_snapshot.turn_trace_history {
+        trace_map.insert(trace.turn_id.clone(), trace);
+    }
+
+    for hist in &session_snapshot.history {
+        match hist.role.as_str() {
+            "user" => {
+                // wave-tui-session-resilience C2：历史回放与流式共用同一纯函数清洗，
+                // 阻断已持久化的 DSML 原文再次进入 provider 上下文。
+                let (content, _) = sanitize_model_protocol_text(&hist.content);
+                state.messages.push(ChatMessage {
+                    role: MessageRole::User,
+                    content,
+                    timestamp_ms: now_epoch_ms(),
+                });
+            }
+            "assistant" => {
+                // 如果该轮包含工具调用，先将该轮的工具执行结果反显在 Assistant 之前
+                if let Some(trace) = hist.turn_id.as_ref().and_then(|id| trace_map.get(id)) {
+                    push_trace_tool_messages(state, trace);
+                }
+
+                // wave-tui-session-resilience C2：assistant 历史同样经 S1 清洗。
+                //
+                // L2（dsh 对齐）：合成中断记录（取消/失败轮）的落库文本是**模型上下文载体**
+                // （已渲染正文 + 过程清单），不是给人看的正文——跳过它，只由末尾的单行状态
+                // 承载展示；步骤明细已由上方 trace 工具行逐条渲染。
+                if interrupted_record_status_line(&hist.content, hist.kind).is_some() {
+                    continue;
+                }
+                let (content, _) = sanitize_model_protocol_text(&hist.content);
+                state.messages.push(ChatMessage {
+                    role: MessageRole::Assistant,
+                    content,
+                    timestamp_ms: now_epoch_ms(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    // L2（dsh 对齐）：中断轮只留**一行状态**（"上一轮已停止/中断"），不再把检查点原文
+    // 当正文回放。判定顺序：结构化 `kind` 优先，旧会话回退标记嗅探
+    // （`interrupted_record_status_line`）。
+    //
+    // 判据收在 `resume_interrupted_status_line`：只看**历史末条**。旧实现用
+    // `rev().find_map(..)` 反向逐条匹配，正常完成的末条没有信号 ⇒ 扫描越过它继续往前翻，
+    // 把若干轮之前的旧失败重新贴到末尾（「上一轮明明成功了」却报「因错误终止」）。
+    let last_interrupted_line = resume_interrupted_status_line(&session_snapshot.history);
+    if let Some(line) = last_interrupted_line {
+        // `resume_from_checkpoint` 的幂等判据（已完成文本里已含该行则不重复）在这里就是
+        // 「同一条状态不得出现两次」的守卫。
+        let completed = state
+            .messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let continued = resume_from_checkpoint(&completed, Some(line));
+        if continued.len() > completed.len() {
+            state.messages.push(ChatMessage {
+                role: MessageRole::System,
+                content: line.to_string(),
+                timestamp_ms: now_epoch_ms(),
+            });
+        }
+    }
+
+    // 若 history 为空，再尝试 fallback 到 message_state
+    if state.messages.is_empty() {
+        for entry in runtime_view.message_state.messages {
+            match entry.role.as_str() {
+                "user" => {
+                    // wave-3 L3-B：message_state fallback 与 session.history 回放同口径清洗。
+                    let (content, _) =
+                        sanitize_model_protocol_text(&entry.content);
+                    state.messages.push(ChatMessage {
+                        role: MessageRole::User,
+                        content,
+                        timestamp_ms: now_epoch_ms(),
+                    });
+                }
+                "assistant" => {
+                    let (content, _) =
+                        sanitize_model_protocol_text(&entry.content);
+                    state.messages.push(ChatMessage {
+                        role: MessageRole::Assistant,
+                        content,
+                        timestamp_ms: now_epoch_ms(),
+                    });
+                }
+                "tool" | "tool_call" | "tool_result" => {
+                    let display = format_tool_display(
+                        entry.tool_name.as_deref().unwrap_or("tool"),
+                        entry.display_name_zh.as_deref(),
+                        entry.detail.as_deref(),
+                        entry.status.as_deref(),
+                    );
+                    state.messages.push(ChatMessage {
+                        role: MessageRole::ToolResult,
+                        content: display,
+                        timestamp_ms: now_epoch_ms(),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // P1：用量与上下文恢复 —— 历史会话必须与实时会话同口径，否则 `/resume` 后指标整行空白。
+    // 会话累计取权威快照的**per-call Σ**（`session_usage_totals`，不是末次调用）；
+    // 当前上下文占用取末次已结算调用（ADR 0035 S1）；窗口取注册表真实能力（P2 回退同源）。
+    let restored = session_usage_totals(&session_snapshot);
+    state.session_usage.restore(restored);
+    state.total_output_tokens = restored.output_tokens;
+    state.total_cache_hit_tokens = restored.cache_hit_input_tokens;
+    state.turn_cache_hit_tokens = 0;
+    let restored_context = last_context_input_tokens(&session_snapshot).unwrap_or(0);
+    state.total_input_tokens = restored_context;
+    state.last_context_tokens = restored_context;
+    // B116：恢复会话时用末次已结算采样做锚点（后续工具结果/压缩增量仍会推动投影）。
+    state.context_surface.reset();
+    state.context_surface.note_sample(restored_context);
+    state.context_window_tokens = resolve_context_window_tokens(state);
+    // 历史会话没有「本轮快照」；指标行改由台账 + 恢复的上下文值渲染。
+    state.live_metrics = None;
+    state.live_metrics_stale = false;
+
+    state.scroll_offset = u32::MAX;
+    state.auto_scroll = true; // 确保加载完毕后消息贴底显示
+    state.mode = InteractionMode::Normal;
+    state.status_text = format!("Resumed {session_id}");
+}

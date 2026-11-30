@@ -6,7 +6,11 @@ const FAKE_TERMINAL_MESSAGE: &str = "已中断本轮生成。";
 const TUI_ALL_SOURCES: &[(&str, &str)] = &[
     ("tui.rs", include_str!("../../src/tui.rs")),
     ("state.rs", include_str!("../../src/tui/state.rs")),
-    ("runtime_bridge.rs", include_str!("../../src/tui/runtime_bridge.rs")),
+    ("runtime_bridge/turn_sink.rs", include_str!("../../src/tui/runtime_bridge/turn_sink.rs")),
+    ("runtime_bridge/bootstrap.rs", include_str!("../../src/tui/runtime_bridge/bootstrap.rs")),
+    ("runtime_bridge/control_requests.rs", include_str!("../../src/tui/runtime_bridge/control_requests.rs")),
+    ("runtime_bridge/session_ops.rs", include_str!("../../src/tui/runtime_bridge/session_ops.rs")),
+    ("runtime_bridge/goal_runner.rs", include_str!("../../src/tui/runtime_bridge/goal_runner.rs")),
     ("event_loop/mod.rs", include_str!("../../src/tui/event_loop/mod.rs")),
     ("event_loop/host_events.rs", include_str!("../../src/tui/event_loop/host_events.rs")),
     ("event_loop/keys_modal.rs", include_str!("../../src/tui/event_loop/keys_modal.rs")),
@@ -17,7 +21,7 @@ const TUI_ALL_SOURCES: &[(&str, &str)] = &[
 
 const STATE_SOURCE: &str = include_str!("../../src/tui/state.rs");
 const METRICS_SOURCE: &str = include_str!("../../src/tui/render/metrics.rs");
-const RUNTIME_BRIDGE_SOURCE: &str = include_str!("../../src/tui/runtime_bridge.rs");
+const RUNTIME_BRIDGE_SOURCE: &str = include_str!("../../src/tui/runtime_bridge/turn_sink.rs");
 
 fn code_lines_contain(src: &str, needle: &str) -> bool {
     src.lines()

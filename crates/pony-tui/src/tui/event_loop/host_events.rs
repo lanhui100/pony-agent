@@ -344,7 +344,94 @@ UiEvent::RequestPermission(request) => {
 UiEvent::AskUserPrompt { request_id, questions } => {
     ctx.state.start_ask_user(request_id, questions);
 }
-UiEvent::AskResumeTurn { run_id } => {
+UiEvent::AskResumeTurn { run_id } => handle_ask_resume_turn(ctx, &run_id),
+UiEvent::ApprovalResumeTurn { prompt, run_id } => handle_approval_resume_turn(ctx, &prompt, &run_id),
+UiEvent::TaskBoardUpdated(tasks) => {
+    ctx.state.update_task_board(tasks);
+}
+UiEvent::GoalUpdated { goal, session_id } => {
+    // 跨会话隔离：旧会话轮次线程收口时的横幅更新不得画到当前会话上
+    // （判据与 `GoalRoundsStopped` 同源：目标属于哪个会话，就只更新哪个会话）。
+    if session_id != ctx.state.session_id {
+        return KeyFlow::ContinueLoop;
+    }
+    ctx.state.set_goal(goal);
+}
+// PA-171 C1/C2：续轮停止可见化（旧实现静默 break，横幅仍显示「进行中」）。
+UiEvent::GoalRoundsStopped {
+    reason,
+    status_line,
+    session_id,
+} => {
+    // PA-172 §8 B1（遗留 #13）：跨会话的停止上报**不得**污染当前会话的 UI。
+    //
+    // 场景：轮次线程收口时用户已切走会话（`/resume`、队友切换、返回主会话），
+    // 旧实现照样改写 status_text 并往消息区塞一条 System 消息 ⇒ 新会话里出现
+    // 「别的会话为什么停了」。判据：`Some(id)` 且 `id != ctx.state.session_id`。
+    //
+    // 「只落日志」已由生产侧 [`report_goal_rounds_stopped`] → [`log_goal_rounds_stopped`]
+    // 完成（携带该会话 id 的 `goal_rounds_stopped` 事件，字段集冻结）；此处刻意不重复
+    // 发射同一事件名，避免同一停止在审计面上出现两条互相干扰的记录。
+    if let Some(other_session) = session_id.as_deref() {
+        if other_session != ctx.state.session_id {
+            return KeyFlow::ContinueLoop;
+        }
+    }
+    // 停止原因**只进状态栏 / Ctrl+G 面板 / 结构化日志**，不再往消息区补一行。
+    //
+    // 旧实现在这里 push 一条 System 消息，结果是轮末连续两行：
+    // `本轮完成 · 用时 35分7秒 · 工具 13 次`（B216 轮末摘要）紧跟
+    // `目标已暂停：续轮已停止｜本轮在等你作答/审批｜先回答上面的提问。`——
+    // 后者与前者的信息重复（「本轮在等你作答」正是屏幕上方的提问），且
+    // 把「目标已暂停」这个状态事实塞进对话流，读者只能读到冗余。
+    //
+    // 可见性不降级：状态栏 goal 段（`◎` / `◌` 图标）、`/goal` 面板的
+    // `visible_line()`、以及 `goal_rounds_stopped` 结构化日志三条通道全保留，
+    // `enters_history()` 的历史准入语义仍由 core 与契约测试持有。
+    ctx.state.apply_goal_rounds_stopped(reason, status_line);
+    // 本轮已收口（续轮循环是轮次线程的最后一段），刷新 goal 投影让横幅显示真实轮数。
+    if let Some(goal_data) =
+        pony_agent_core::agent::goal::active_goal_for_session(&ctx.state.session_id)
+    {
+        ctx.state.set_goal(tui_goal_from_goal(&goal_data));
+    }
+}
+UiEvent::TurnSuspended { .. } => {
+    // F-12：挂起瞬间捕获本回合原用户指令（被挂起回合从不 commit ⇒ 续轮
+    // 只能靠这里把意图带回模型面）。Ask 与 Approval 共用本事件，Ask 侧由
+    // `UiEvent::AskResumeTurn` 负责清理。
+    ctx.state.capture_suspended_turn_context();
+    ctx.state.is_streaming = false;
+    ctx.state.status_text = "等待用户输入确认...".to_string();
+    // B220：挂起期在等**用户**，不是在等上游 ⇒ 静默窗口退出（否则会误报上游告警）。
+    ctx.state.upstream_idle.reset();
+    let _ = sync_pending_control_request(&mut ctx.state, &ctx.control_plane);
+}
+UiEvent::GoalAutoStartAborted { session_id } => {
+    if session_id == ctx.state.session_id {
+        ctx.state.is_streaming = false;
+        ctx.state.stopping_turn_id = None;
+        ctx.state.streaming_turn_id = None;
+        ctx.state.status_dwell.reset();
+        ctx.state.upstream_idle.reset();
+        ctx.stop_sequence.reset();
+        ctx.state.transition_runtime_mode(RuntimeMode::Ready);
+    }
+}
+        UiEvent::Resized
+        | UiEvent::ScrollWheel(_)
+        | UiEvent::InputMouse(_)
+        | UiEvent::InputKey(_)
+        | UiEvent::QueuedAutoSubmit
+        | UiEvent::InputPaste(_)
+        | UiEvent::PermissionDecided { .. }
+        | UiEvent::AskUserAnswered { .. } => {}
+    }
+    KeyFlow::Fallthrough
+}
+
+fn handle_ask_resume_turn(ctx: &mut EventLoopCtx<'_>, run_id: &str) {
+    let run_id = run_id.to_string();
     // C2（ask-resume）：作答后的续轮由**事件循环**发起（按键分支只投递事件）。
     // 复用既有轮次线程基建：TuiTurnSink + TuiTurnSinkGuard + ctx.current_turn_id +
     // ctx.turn_loop_in_flight + ctx.inflight_turns；界面进入流式态。
@@ -494,7 +581,13 @@ UiEvent::AskResumeTurn { run_id } => {
     );
     ctx.dirty = true;
 }
-UiEvent::ApprovalResumeTurn { prompt, run_id } => {
+
+fn handle_approval_resume_turn(
+    ctx: &mut EventLoopCtx<'_>,
+    prompt: &str,
+    run_id: &str,
+) {
+    let run_id = run_id.to_string();
     // wave-65 C4：审批决策成功后的续轮同样由**事件循环**发起（按键分支只投递
     // 事件）。整套轮次线程基建与 `UiEvent::AskResumeTurn` 逐项对齐：
     // begin_turn_usage / TuiTurnSink / TuiTurnSinkGuard / ctx.current_turn_id /
@@ -519,7 +612,7 @@ UiEvent::ApprovalResumeTurn { prompt, run_id } => {
     // `message`（模型面 + 落库面），`display_message=None`（见接缝注释）。
     let turn_input = build_approval_resume_turn_input(
         &mut ctx.state,
-        &prompt,
+        prompt,
         resume_provider_id,
         resume_model_id,
     );
@@ -635,87 +728,4 @@ UiEvent::ApprovalResumeTurn { prompt, run_id } => {
         run_id, turn_id_for_log, ctx.state.session_id
     );
     ctx.dirty = true;
-}
-UiEvent::TaskBoardUpdated(tasks) => {
-    ctx.state.update_task_board(tasks);
-}
-UiEvent::GoalUpdated { goal, session_id } => {
-    // 跨会话隔离：旧会话轮次线程收口时的横幅更新不得画到当前会话上
-    // （判据与 `GoalRoundsStopped` 同源：目标属于哪个会话，就只更新哪个会话）。
-    if session_id != ctx.state.session_id {
-        return KeyFlow::ContinueLoop;
-    }
-    ctx.state.set_goal(goal);
-}
-// PA-171 C1/C2：续轮停止可见化（旧实现静默 break，横幅仍显示「进行中」）。
-UiEvent::GoalRoundsStopped {
-    reason,
-    status_line,
-    session_id,
-} => {
-    // PA-172 §8 B1（遗留 #13）：跨会话的停止上报**不得**污染当前会话的 UI。
-    //
-    // 场景：轮次线程收口时用户已切走会话（`/resume`、队友切换、返回主会话），
-    // 旧实现照样改写 status_text 并往消息区塞一条 System 消息 ⇒ 新会话里出现
-    // 「别的会话为什么停了」。判据：`Some(id)` 且 `id != ctx.state.session_id`。
-    //
-    // 「只落日志」已由生产侧 [`report_goal_rounds_stopped`] → [`log_goal_rounds_stopped`]
-    // 完成（携带该会话 id 的 `goal_rounds_stopped` 事件，字段集冻结）；此处刻意不重复
-    // 发射同一事件名，避免同一停止在审计面上出现两条互相干扰的记录。
-    if let Some(other_session) = session_id.as_deref() {
-        if other_session != ctx.state.session_id {
-            return KeyFlow::ContinueLoop;
-        }
-    }
-    // 停止原因**只进状态栏 / Ctrl+G 面板 / 结构化日志**，不再往消息区补一行。
-    //
-    // 旧实现在这里 push 一条 System 消息，结果是轮末连续两行：
-    // `本轮完成 · 用时 35分7秒 · 工具 13 次`（B216 轮末摘要）紧跟
-    // `目标已暂停：续轮已停止｜本轮在等你作答/审批｜先回答上面的提问。`——
-    // 后者与前者的信息重复（「本轮在等你作答」正是屏幕上方的提问），且
-    // 把「目标已暂停」这个状态事实塞进对话流，读者只能读到冗余。
-    //
-    // 可见性不降级：状态栏 goal 段（`◎` / `◌` 图标）、`/goal` 面板的
-    // `visible_line()`、以及 `goal_rounds_stopped` 结构化日志三条通道全保留，
-    // `enters_history()` 的历史准入语义仍由 core 与契约测试持有。
-    ctx.state.apply_goal_rounds_stopped(reason, status_line);
-    // 本轮已收口（续轮循环是轮次线程的最后一段），刷新 goal 投影让横幅显示真实轮数。
-    if let Some(goal_data) =
-        pony_agent_core::agent::goal::active_goal_for_session(&ctx.state.session_id)
-    {
-        ctx.state.set_goal(tui_goal_from_goal(&goal_data));
-    }
-}
-UiEvent::TurnSuspended { .. } => {
-    // F-12：挂起瞬间捕获本回合原用户指令（被挂起回合从不 commit ⇒ 续轮
-    // 只能靠这里把意图带回模型面）。Ask 与 Approval 共用本事件，Ask 侧由
-    // `UiEvent::AskResumeTurn` 负责清理。
-    ctx.state.capture_suspended_turn_context();
-    ctx.state.is_streaming = false;
-    ctx.state.status_text = "等待用户输入确认...".to_string();
-    // B220：挂起期在等**用户**，不是在等上游 ⇒ 静默窗口退出（否则会误报上游告警）。
-    ctx.state.upstream_idle.reset();
-    let _ = sync_pending_control_request(&mut ctx.state, &ctx.control_plane);
-}
-UiEvent::GoalAutoStartAborted { session_id } => {
-    if session_id == ctx.state.session_id {
-        ctx.state.is_streaming = false;
-        ctx.state.stopping_turn_id = None;
-        ctx.state.streaming_turn_id = None;
-        ctx.state.status_dwell.reset();
-        ctx.state.upstream_idle.reset();
-        ctx.stop_sequence.reset();
-        ctx.state.transition_runtime_mode(RuntimeMode::Ready);
-    }
-}
-        UiEvent::Resized
-        | UiEvent::ScrollWheel(_)
-        | UiEvent::InputMouse(_)
-        | UiEvent::InputKey(_)
-        | UiEvent::QueuedAutoSubmit
-        | UiEvent::InputPaste(_)
-        | UiEvent::PermissionDecided { .. }
-        | UiEvent::AskUserAnswered { .. } => {}
-    }
-    KeyFlow::Fallthrough
 }
