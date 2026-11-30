@@ -737,7 +737,7 @@ pub const AVAILABLE_COMMANDS: &[(&str, &str)] = &[
     ("/plan", "进入 Plan 模式：写/执行锁定，出方案后 /approve 批准；/plan off 直接退出"),
     ("/goal", "设置或查看当前会话目标"),
     ("/approve", "批准当前会话已提交的 Plan 方案（退出 Plan 模式，解锁写/执行）"),
-    ("/panel", "打开任务抽屉：Goal / Plan / Tasks / Agents / Jobs（同 Ctrl+T）"),
+    ("/panel", "打开任务抽屉：Goal / Tasks / Agents / Jobs（同 Ctrl+T）"),
     ("/tasks", "切换/查看完整 Team 任务看板（Ctrl+T 打开任务抽屉）"),
     ("/agents", "查看 Team 角色与状态"),
     ("/teams", "查看 Team 角色与状态（同 /agents）"),
@@ -4279,9 +4279,6 @@ fn format_speed_segment(speed: f64, prefix: &str) -> String {
     format!("{prefix}{:.0} t/s", speed.round())
 }
 
-/// P1 自描述后缀：轮首沿用上一轮末值时，必须让读者知道这不是本轮读数。
-const STALE_MARKER_SEGMENT: &str = "（上轮）";
-
 /// 指标段的**整段让位**优先级（`Ord` 越小越先被丢弃）。
 ///
 /// 依据（ADR 2026-11-14-tui-header-metrics-overflow）：宽度不足时先牺牲静态比率
@@ -4294,8 +4291,6 @@ enum MetricsKind {
     Tokens,
     Speed,
     FirstToken,
-    /// 簇级诚实性后缀，固定在右端，不参与让位（单独存在时整簇不渲染）。
-    StaleMarker,
 }
 
 /// 一段指标：文本 + 让位优先级（优先级只用于宽度降级，不改变渲染顺序）。
@@ -4343,7 +4338,9 @@ fn metrics_segments(state: &TuiState) -> Vec<MetricsSegment> {
     // ---- ↑in：当前上下文输入（B116 下一跳投影优先 → 快照采样 → legacy 当前输入）----
     let projected_context = state.context_surface.projected_tokens();
     let current_context = projected_context
-        .or_else(|| snapshot.and_then(|metrics| metrics.context_input_tokens))
+        .or_else(|| {
+            snapshot.and_then(|metrics| metrics.context_input_tokens.or(metrics.input_tokens))
+        })
         .unwrap_or(state.total_input_tokens);
 
     // ---- ↓out：会话累计输出（台账优先 → legacy 会话累计 → 本轮 Σ）----
@@ -4368,21 +4365,24 @@ fn metrics_segments(state: &TuiState) -> Vec<MetricsSegment> {
     }
 
     // ---- 缓存命中率：会话累计优先（Σ命中 / Σ上下文输入，fail-closed）----
-    let cache_ratio = session.cache_hit_ratio().or_else(|| {
-        snapshot
-            .and_then(|metrics| metrics.cache_hit_ratio)
-            .or_else(|| {
-                // legacy 字段：单轮命中 / 当前上下文输入（旧语义；越界 clamp 保留以兼容旧事件）。
-                (state.total_input_tokens > 0).then(|| {
-                    let cache_hits = if state.turn_cache_hit_tokens > 0 {
-                        state.turn_cache_hit_tokens
-                    } else {
-                        state.total_cache_hit_tokens
-                    };
-                    (cache_hits as f64 / state.total_input_tokens as f64).clamp(0.0, 1.0)
-                })
+    // 已有快照或会话台账时禁止跌落到 legacy 估算（避免未知缓存被伪造为 0% 或越界被 clamp 成 100%）。
+    let cache_ratio = session
+        .cache_hit_ratio()
+        .or_else(|| snapshot.and_then(|metrics| metrics.cache_hit_ratio))
+        .or_else(|| {
+            if snapshot.is_some() || !session.is_empty() {
+                return None;
+            }
+            // legacy 字段：单轮命中 / 当前上下文输入（仅在无快照且无会话台账时兼容旧事件）。
+            (state.total_input_tokens > 0).then(|| {
+                let cache_hits = if state.turn_cache_hit_tokens > 0 {
+                    state.turn_cache_hit_tokens
+                } else {
+                    state.total_cache_hit_tokens
+                };
+                (cache_hits as f64 / state.total_input_tokens as f64).clamp(0.0, 1.0)
             })
-    });
+        });
     if let Some(text) = cache_ratio.and_then(format_unit_fraction_percent) {
         segments.push(MetricsSegment::new(MetricsKind::Cache, format!("缓存 {text}%")));
     }
@@ -4393,10 +4393,12 @@ fn metrics_segments(state: &TuiState) -> Vec<MetricsSegment> {
         .filter(|window| *window > 0)
         .or_else(|| (state.context_window_tokens > 0).then_some(u64::from(state.context_window_tokens)));
     let context_ratio = match projected_context {
-        // B116：有投影时按投影重算比例（采样比已被工具结果/压缩推进）；缺窗口则回退快照比。
-        Some(projected) => window_tokens
-            .and_then(|window| context_ratio_for_window(projected, window))
-            .or_else(|| snapshot.and_then(|metrics| metrics.context_ratio)),
+        // B116：有投影且已知窗口时按投影重算比例（越界 fail-closed，不回退陈旧采样比）；
+        // 仅在窗口未知时回退快照比。
+        Some(projected) => match window_tokens {
+            Some(window) => context_ratio_for_window(projected, window),
+            None => snapshot.and_then(|metrics| metrics.context_ratio),
+        },
         None => snapshot.and_then(|metrics| metrics.context_ratio).or_else(|| {
             // P2：快照缺窗口（provider_meta 未注册能力）或走 legacy 事件 ⇒ 用调用方解析出的
             // 注册表真实窗口回退；比例仍由 core `context_ratio_for_window` 算出（同源 fail-closed，
@@ -4434,13 +4436,7 @@ fn metrics_segments(state: &TuiState) -> Vec<MetricsSegment> {
         }
     }
 
-    // P1：轮首沿用上一轮末值时必须自描述 —— 否则读者会把它当成当前轮读数。
-    if state.live_metrics_stale && snapshot.is_some() {
-        segments.push(MetricsSegment::new(
-            MetricsKind::StaleMarker,
-            STALE_MARKER_SEGMENT,
-        ));
-    }
+    // 右上角只展示纯数值指标，不追加「（上轮）」等轮次状态标注。
     segments
 }
 
@@ -4472,20 +4468,11 @@ fn header_metrics_text_within(state: &TuiState, budget: usize) -> String {
         return full;
     }
 
-    // 「上轮」是簇级诚实性后缀：固定在右端，不参与让位；没有可修饰的读数时整簇不渲染。
-    let (content, marker) = match segments.last() {
-        Some(last) if last.kind == MetricsKind::StaleMarker => {
-            (&segments[..segments.len() - 1], Some(last.text.as_str()))
-        }
-        _ => (&segments[..], None),
-    };
-    if content.is_empty() {
+    if segments.is_empty() {
         return String::new();
     }
-    let tail = marker.map(|text| format!(" · {text}")).unwrap_or_default();
-    let content_budget = budget
-        .saturating_sub(str_width(OMITTED_HEAD))
-        .saturating_sub(str_width(&tail));
+    let content = &segments[..];
+    let content_budget = budget.saturating_sub(str_width(OMITTED_HEAD));
 
     let mut keep = vec![true; content.len()];
     loop {
@@ -4497,13 +4484,12 @@ fn header_metrics_text_within(state: &TuiState, budget: usize) -> String {
                 .map(|(segment, _)| segment),
         );
         if str_width(&joined) <= content_budget {
-            return format!("{OMITTED_HEAD}{joined}{tail}");
+            return format!("{OMITTED_HEAD}{joined}");
         }
         let kept = keep.iter().filter(|live| **live).count();
         if kept <= 1 {
             // 极端窄屏：最后一段也只能段内省略；省略号自身即让位标记，故不再加 `… `。
-            let available = budget.saturating_sub(str_width(&tail));
-            if available == 0 {
+            if budget == 0 {
                 return String::new();
             }
             let only = content
@@ -4512,7 +4498,7 @@ fn header_metrics_text_within(state: &TuiState, budget: usize) -> String {
                 .find(|(_, live)| **live)
                 .map(|(segment, _)| segment.text.as_str())
                 .unwrap_or_default();
-            return format!("{}{tail}", ellipsize_width(only, available));
+            return ellipsize_width(only, budget);
         }
         // 丢当前保留段里优先级最低的一段；同优先级丢最左（右侧更新的读数最后退出）。
         let victim = content

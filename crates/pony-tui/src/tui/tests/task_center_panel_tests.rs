@@ -76,7 +76,7 @@ fn arrows_cycle_tabs_with_wraparound_and_reset_scroll() {
     // 切页签必须把滚动偏移归零（否则新页签继承旧偏移，像内容丢失）。
     center.scroll = 9;
     center.next_tab();
-    assert_eq!(center.tab, task_center::TaskCenterTab::Plan);
+    assert_eq!(center.tab, task_center::TaskCenterTab::Tasks);
     assert_eq!(center.scroll, 0);
 }
 
@@ -92,8 +92,8 @@ fn status_bar_uses_icon_and_short_wording_for_jobs() {
     });
     let summary = task_summary(&state).expect("有在跑/失败作业时后台任务段必须出现");
     assert!(
-        summary.contains("⚙ 后台 1·✘1"),
-        "状态栏应报「⚙ 后台 运行中数·✘失败数」：{summary}"
+        summary.contains("◈ 后台 1 (✕1)"),
+        "状态栏应报「◈ 后台 运行中数 (✕失败数)」：{summary}"
     );
     assert!(
         !summary.contains('⚠'),
@@ -191,32 +191,14 @@ fn goal_tab_status_and_hint_are_demoted() {
     assert_eq!(hint_index, lines.len() - 1, "命令提示必须是最后一行：{lines:?}");
 }
 
-/// Plan 页签：展示**模式状态与方案正文**（Plan 不再是步骤清单）。
+/// 抽屉仅保留四个任务相关页签（Goal / Tasks / Agents / Jobs），不包含冗余的 Plan 页签。
 #[test]
-fn plan_tab_shows_mode_state_and_plan_body() {
-    let mut state = drawer_state();
-    state.task_center.as_mut().expect("抽屉已打开").tab = task_center::TaskCenterTab::Plan;
-    state.update_plan(PlanModeState {
-        active: true,
-        plan: Some("# 方案\n- 第一步".to_string()),
-        plan_approved: false,
-        revision: 3,
-    });
-
-    let joined = task_center::content_lines(&state)
+fn drawer_tabs_exclude_plan_tab() {
+    let labels: Vec<&str> = task_center::TaskCenterTab::ALL
         .iter()
-        .map(|(text, _)| text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        joined.contains("规划中"),
-        "激活且未批准时必须显示「规划中」: {joined}"
-    );
-    assert!(joined.contains("# 方案"), "抽屉必须展示方案正文: {joined}");
-    assert!(
-        joined.contains("/approve"),
-        "待批状态必须给出 /approve 入口: {joined}"
-    );
+        .map(|tab| tab.label())
+        .collect();
+    assert_eq!(labels, vec!["Goal", "Tasks", "Agents", "Jobs"]);
 }
 
 /// 底栏 3A：完成态 Goal 从常驻左槽隐藏（抽屉内仍可查看）。
@@ -262,7 +244,7 @@ fn running_subagent_counts_toward_agents_segment() {
     }];
     state.task_glance.subagents_running = 1;
     let summary = task_summary(&state).expect("有运行中子代理时智能体段必须出现");
-    assert!(summary.contains("⚡ 智能体 1"), "子代理必须计入智能体段：{summary}");
+    assert!(summary.contains("◆ 智能体 1"), "子代理必须计入智能体段：{summary}");
 }
 
 /// 2026-11-28 回归：Ctrl+T → Goal 页签的挂起行必须是**一句自解释的话**。

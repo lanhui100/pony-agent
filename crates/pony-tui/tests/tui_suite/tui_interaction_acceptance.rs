@@ -340,7 +340,7 @@ fn plan_segment_shows_mode_marker_without_numbers() {
         revision: 1,
     });
     let summary = tui::task_summary(&state).expect("激活后必须出现 Plan 段");
-    assert!(summary.contains("▤ Plan"), "{summary}");
+    assert!(summary.contains("◇ Plan"), "{summary}");
     assert!(
         !summary.chars().any(|c| c.is_ascii_digit()),
         "Plan 段不得含任何数字（步骤进度归任务段）：{summary}"

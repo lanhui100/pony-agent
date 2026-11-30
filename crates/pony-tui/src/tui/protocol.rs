@@ -301,7 +301,7 @@ impl PlanModeState {
 
     /// 底栏模式标识（仅激活时出现）。
     pub fn marker(&self) -> Option<&'static str> {
-        self.active.then_some("▤ Plan 模式")
+        self.active.then_some("◇ Plan 模式")
     }
 }
 
