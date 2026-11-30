@@ -810,15 +810,42 @@ pub fn scroll_by(state: &mut TuiState, delta: isize) {
     center.scroll = next;
 }
 
-/// 页签栏：`▸ Goal  Tasks  Agents  Jobs` + 右侧键位提示。
+fn tab_badge(state: &TuiState, tab: TaskCenterTab) -> Option<String> {
+    match tab {
+        TaskCenterTab::Goal => None,
+        TaskCenterTab::Tasks => {
+            let done = state.task_glance.todos_done + state.task_glance.team_done;
+            let total = state.task_glance.todos_total + state.task_glance.team_total;
+            (total > 0).then(|| format!("{done}/{total}"))
+        }
+        TaskCenterTab::Agents => {
+            let active = state.task_glance.agents_running
+                + state.task_glance.subagents_running
+                + state.task_glance.acp_running
+                + state.task_glance.agents_attention
+                + state.task_glance.subagents_attention;
+            (active > 0).then(|| active.to_string())
+        }
+        TaskCenterTab::Jobs => {
+            let view = state.jobs_state.as_ref()?;
+            let (running, attention) = view.counts();
+            let active = running + attention;
+            (active > 0).then(|| active.to_string())
+        }
+    }
+}
+
+/// 页签栏：`▸ Goal  Tasks 2/5  Agents 1  Jobs 2` + 右侧键位提示。
 fn tab_bar(state: &TuiState, width: usize) -> Line<'static> {
     let Some(center) = state.task_center.as_ref() else {
         return blank();
     };
     let mut spans: Vec<Span<'static>> = vec![Span::raw(" ".repeat(RAIL))];
+    let mut used = RAIL;
     for (index, tab) in TaskCenterTab::ALL.iter().enumerate() {
         if index > 0 {
             spans.push(Span::raw("  "));
+            used += 2;
         }
         let selected = *tab == center.tab;
         let style = if selected {
@@ -833,15 +860,20 @@ fn tab_bar(state: &TuiState, width: usize) -> Line<'static> {
         } else {
             format!("  {}", tab.label())
         };
+        used += str_width(&text);
         spans.push(Span::styled(text, style));
+        if let Some(badge) = tab_badge(state, *tab) {
+            let badge_txt = format!(" {badge}");
+            used += str_width(&badge_txt);
+            let badge_style = if selected {
+                Style::default().fg(theme::ACCENT_DIM)
+            } else {
+                Style::default().fg(theme::GHOST)
+            };
+            spans.push(Span::styled(badge_txt, badge_style));
+        }
     }
     let hint = "←→ 切页签 · ↑↓ 滚动 · Esc 关闭";
-    let used = RAIL
-        + TaskCenterTab::ALL
-            .iter()
-            .map(|tab| str_width(tab.label()) + 2)
-            .sum::<usize>()
-        + 2 * TaskCenterTab::ALL.len().saturating_sub(1);
     let hint_w = str_width(hint);
     if used + hint_w + 2 <= width {
         spans.push(Span::raw(" ".repeat(width.saturating_sub(used + hint_w))));

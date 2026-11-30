@@ -3,6 +3,56 @@
 
 use super::*;
 
+/// 视觉行与上一行的逻辑衔接方式：硬换行（独立逻辑行）或软折行（同一逻辑行的续行）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineBreakKind {
+    HardBreak,
+    SoftWrap,
+}
+
+/// 单条渲染视觉行的复制元数据：区分逻辑正文区间、软折行续行与纯装饰行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineCopyMeta {
+    /// 可复制正文的起始显示列（跳过 RAIL / CODE_BAND_PAD / 悬挂缩进等布局装饰列）
+    pub content_start_col: usize,
+    /// 可复制正文的结束显示列（半开区间，排除 `pad_line_with_bg` 填充尾随空格）
+    pub content_end_col: usize,
+    /// `true` 表示本行由上一视觉行软折行而来，跨行提取时无缝拼接，不插入 `'\n'`。
+    pub soft_wrapped_from_prev: bool,
+    /// `false` 表示纯装饰留白或合成标签行（如用户块上下内衬、代码块内衬、语言标签行），
+    /// 跨行选区经过时自动跳过，避免粘贴出多余空行或伪注释。
+    pub copyable: bool,
+}
+
+impl LineCopyMeta {
+    pub fn content(start_col: usize, end_col: usize, break_kind: LineBreakKind) -> Self {
+        Self {
+            content_start_col: start_col,
+            content_end_col: end_col.max(start_col),
+            soft_wrapped_from_prev: break_kind == LineBreakKind::SoftWrap,
+            copyable: true,
+        }
+    }
+
+    pub fn blank() -> Self {
+        Self {
+            content_start_col: 0,
+            content_end_col: 0,
+            soft_wrapped_from_prev: false,
+            copyable: true,
+        }
+    }
+
+    pub fn decorative() -> Self {
+        Self {
+            content_start_col: 0,
+            content_end_col: 0,
+            soft_wrapped_from_prev: false,
+            copyable: false,
+        }
+    }
+}
+
 /// 文本字符坐标（行、字符索引）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TextCoord {
@@ -111,6 +161,65 @@ pub fn extract_selection_across(
     );
     let input_part = extract_selected_by_display_cols(
         input_lines,
+        TextCoord { line: 0, col: 0 },
+        TextCoord {
+            line: end.line - INPUT_LINE_BASE,
+            col: end.col,
+        },
+    );
+    match (chat_tail.is_empty(), input_part.is_empty()) {
+        (true, _) => input_part,
+        (false, true) => chat_tail,
+        (false, false) => format!("{chat_tail}\n{input_part}"),
+    }
+}
+
+/// 带逻辑行元数据的跨区域（正文 ↔ 输入框）无损选区提取。
+///
+/// 相比 `extract_selection_across`：
+/// - 软折行续行无缝拼接（不插硬换行 `'\n'`）；
+/// - 跳过续行左轨 `RAIL` / 代码块 `CODE_BAND_PAD` / 悬挂缩进等布局装饰列；
+/// - 跳过 `copyable == false` 的装饰留白与语言标签行；
+/// - 排除 `pad_line_with_bg` 尾随填充空格，同时保留英文软折行处的真实词间空格。
+pub fn extract_selection_across_with_meta(
+    chat_lines: &[String],
+    chat_metas: &[LineCopyMeta],
+    input_lines: &[String],
+    input_metas: &[LineCopyMeta],
+    anchor: TextCoord,
+    head: TextCoord,
+) -> String {
+    let (start, end) = if anchor <= head {
+        (anchor, head)
+    } else {
+        (head, anchor)
+    };
+    if start.line >= INPUT_LINE_BASE {
+        let from = TextCoord {
+            line: start.line - INPUT_LINE_BASE,
+            col: start.col,
+        };
+        let to = TextCoord {
+            line: end.line - INPUT_LINE_BASE,
+            col: end.col,
+        };
+        return extract_selected_by_display_cols_with_meta(input_lines, input_metas, from, to);
+    }
+    if end.line < INPUT_LINE_BASE {
+        return extract_selected_by_display_cols_with_meta(chat_lines, chat_metas, start, end);
+    }
+    let chat_tail = extract_selected_by_display_cols_with_meta(
+        chat_lines,
+        chat_metas,
+        start,
+        TextCoord {
+            line: chat_lines.len().saturating_sub(1),
+            col: usize::MAX,
+        },
+    );
+    let input_part = extract_selected_by_display_cols_with_meta(
+        input_lines,
+        input_metas,
         TextCoord { line: 0, col: 0 },
         TextCoord {
             line: end.line - INPUT_LINE_BASE,
@@ -246,11 +355,107 @@ pub fn extract_selected_by_display_cols(
     out.join("\n")
 }
 
+/// 显示列语义 + 逻辑行元数据驱动的无损选区提取。
+pub fn extract_selected_by_display_cols_with_meta(
+    lines: &[String],
+    metas: &[LineCopyMeta],
+    anchor: TextCoord,
+    head: TextCoord,
+) -> String {
+    let (start, end) = if anchor <= head {
+        (anchor, head)
+    } else {
+        (head, anchor)
+    };
+    if lines.is_empty() || start.line >= lines.len() {
+        return String::new();
+    }
+    let end_line = end.line.min(lines.len() - 1);
+    let mut result = String::new();
+    let mut has_emitted = false;
+
+    for (line_idx, line) in lines.iter().enumerate().take(end_line + 1).skip(start.line) {
+        let meta = metas.get(line_idx).copied();
+        if let Some(m) = meta {
+            if !m.copyable {
+                continue;
+            }
+        }
+        let raw_from = if line_idx == start.line { start.col } else { 0 };
+        let raw_to = if line_idx == end.line {
+            end.col
+        } else {
+            usize::MAX
+        };
+
+        let buf = if let Some(m) = meta {
+            if m.content_end_col <= m.content_start_col {
+                String::new()
+            } else {
+                let col_from = raw_from.max(m.content_start_col);
+                let col_to = raw_to.min(m.content_end_col.saturating_sub(1));
+                if col_from > col_to {
+                    String::new()
+                } else {
+                    slice_line_by_display_cols(line, col_from, col_to)
+                }
+            }
+        } else {
+            slice_line_by_display_cols(line, raw_from, raw_to)
+                .trim_end()
+                .to_string()
+        };
+
+        // 单行空选中（例如只在左轨空白里划过）不产出空内容。
+        if start.line == end_line && buf.is_empty() {
+            continue;
+        }
+
+        if !has_emitted {
+            result.push_str(&buf);
+            has_emitted = true;
+        } else if meta.is_some_and(|m| m.soft_wrapped_from_prev) {
+            result.push_str(&buf);
+        } else {
+            result.push('\n');
+            result.push_str(&buf);
+        }
+    }
+    result
+}
+
+fn slice_line_by_display_cols(line: &str, col_from: usize, col_to: usize) -> String {
+    let mut buf = String::new();
+    let mut display_col = 0usize;
+    for ch in line.chars() {
+        let width = char_width(ch);
+        let ch_start = display_col;
+        let ch_end = display_col + width.saturating_sub(1);
+        display_col += width;
+        if ch_end >= col_from && ch_start <= col_to {
+            buf.push(ch);
+        } else if !buf.is_empty() {
+            break;
+        }
+    }
+    buf
+}
+
 /// 鼠标选区高亮：选区用**绝对行号 + 显示列**表达，窗口可能只是全量行的一段，故需要 `first_line` 偏移。
 pub fn apply_selection_highlight(
     lines: &mut [Line<'static>],
     first_line: usize,
     range: Option<(TextCoord, TextCoord)>,
+) {
+    apply_selection_highlight_with_col_offset(lines, first_line, range, 0);
+}
+
+/// 带水平列偏移的选区高亮（输入框行首含 2 列提示符 `› `，而 `TextCoord.col` 从正文第 0 列起算）。
+pub fn apply_selection_highlight_with_col_offset(
+    lines: &mut [Line<'static>],
+    first_line: usize,
+    range: Option<(TextCoord, TextCoord)>,
+    col_offset: usize,
 ) {
     let Some((start, end)) = range else {
         return;
@@ -264,10 +469,14 @@ pub fn apply_selection_highlight(
         let Some(old_line) = lines.get(local_idx) else {
             continue;
         };
-        // 本行参与的显示列窗口（起行取 start.col，止行取 end.col，中间行全选）。
-        let col_from = if line_idx == start.line { start.col } else { 0 };
+        // 本行参与的显示列窗口（起行取 start.col + col_offset，续行从 col_offset 起以避开提示符）。
+        let col_from = if line_idx == start.line {
+            start.col.saturating_add(col_offset)
+        } else {
+            col_offset
+        };
         let col_to = if line_idx == end.line {
-            end.col
+            end.col.saturating_add(col_offset)
         } else {
             usize::MAX
         };
