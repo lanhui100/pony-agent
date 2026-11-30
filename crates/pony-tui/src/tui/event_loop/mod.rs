@@ -1,0 +1,1367 @@
+//! TUI 主事件循环与分发器（Wave A：从 `tui.rs` 机械外移）。
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::Duration;
+
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyModifiers,
+};
+use crossterm::execute;
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+
+use std::sync::atomic::Ordering;
+
+use crate::tui::{
+    ChatMessage, ComposerControlAction, ComposerEnterAction, CtrlCAction,
+    GoalRoundCancelToken, GoalRoundLoopLeaseRegistry, InputPumpAction, InteractionMode,
+    MessageRole, ProviderRegistryStore, QUEUE_DISPATCH_LATCH_MS, QueueFeedbackChannel,
+    QueueFeedbackKind, QueueImmediateAction, QueuedUserMessage, SHUTDOWN_REQUESTED,
+    STOP_SEQUENCE_MS, StopReason, StopSequenceState, StopTurnCommand, SubSessionShortcut,
+    TurnLoopInFlightRegistry, TuiState, UiEvent, apply_archive_plan, apply_queue_feedback,
+    apply_terminal_reentry, archive_command_arg, classify_input_poll, composer_buffer_for_dispatch,
+    composer_control_action, composer_enter_action, composer_history_recall,
+    composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
+    enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
+    input_is_alias, is_archive_shortcut, is_hide_process_shortcut, is_local_control_command,
+    is_modal_mode, is_panel_command, is_permission_mode_shortcut, is_session_mutating_command,
+    is_suspend_shortcut, is_ui_idle_for_dispatch, key_class_label, kill_selected_job,
+    model_items_for_provider, new_goal_round_loop_lease_registry, next_stop_identity, now_epoch_ms,
+    now_ms, orphan_dispatch_payload, parse_command_input, persist_tui_preferences, projection,
+    push_queued_message, queue_dispatch_fields, queue_dispatch_latch_active, queue_feedback,
+    queue_immediate_action, queued_dispatch_diverged, request_terminal_refresh, requeue_front,
+    resolve_active_provider_id, return_to_main_session, reveal_task_center_selection, rewind,
+    scrollbar_mouse_event, selection_drag_point, selection_point_at, shortcuts,
+    should_drive_running_clock, should_reinject_auto_submit, spawn_model_discovery, status_bar,
+    streaming_enter_pre_action, streaming_key_disposition, sub_session_shortcut, suspend_tui,
+    switch_sub_session, sync_pending_control_request, take_next_queued_for_dispatch,
+    take_refresh_request, task_center, task_center_tab_is_agents, task_center_tab_is_jobs,
+    terminal_reentry_plan, tui_queue_log, ui, unknown_command_notice, unknown_slash_command,
+    StreamingEnterPre, StreamingKeyDisposition,
+};
+
+mod host_events;
+mod keys_modal;
+mod slash_dispatch;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeyFlow {
+    ContinueLoop,
+    Fallthrough,
+    ExitLoop,
+}
+
+pub(super) struct EventLoopCtx<'a> {
+    pub(super) terminal: &'a mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    pub(super) state: TuiState,
+    pub(super) control_plane: Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
+    pub(super) rx: Receiver<UiEvent>,
+    pub(super) tx: Sender<UiEvent>,
+    pub(super) current_turn_id: Arc<std::sync::Mutex<Option<String>>>,
+    pub(super) inflight_turns: Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    pub(super) goal_round_cancel: GoalRoundCancelToken,
+    pub(super) goal_round_loop_lease: GoalRoundLoopLeaseRegistry,
+    pub(super) turn_loop_in_flight: TurnLoopInFlightRegistry,
+    pub(super) dirty: bool,
+    pub(super) queue_dispatch_deadline: Option<std::time::Instant>,
+    pub(super) queue_dispatch_payload: Option<QueuedUserMessage>,
+    pub(super) rewind_esc_arm: rewind::RewindEscArm,
+    pub(super) stop_sequence: StopSequenceState,
+    pub(super) stop_sequence_generation: u64,
+    pub(super) stop_sequence_turn_id: Option<String>,
+}
+
+pub(crate) fn tui_event_loop(
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    state: TuiState,
+    control_plane: Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
+    rx: Receiver<UiEvent>,
+    tx: Sender<UiEvent>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let current_turn_id: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+    // wave-tui-session-resilience C7：在飞 turn 句柄按轮次线程收敛，退出时先取消再等待。
+    let inflight_turns: Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    // 契约 F-G：goal 自动续轮的取消令牌（Esc 置位；新一轮用户消息提交时重置）。
+    let goal_round_cancel = GoalRoundCancelToken::new();
+    // PA-171 C1-T2：goal 续轮**单循环租约**（与 cancel token 同级持有，跨轮次线程共享）。
+    // 每个用户提交各起一个轮次线程（F14），两个线程各自的续轮循环会叠加成「2×8=16 轮」——
+    // 租约保证同一时刻只有一个续轮循环真正推进 goal 轮。
+    // 注册表的构造也走库侧唯一入口（`agent::goal_lease::new_goal_round_loop_lease_registry`），
+    // 避免 bin 与 lib 各写一遍 `Arc::new(Mutex::new(HashSet::new()))`。
+    let goal_round_loop_lease: GoalRoundLoopLeaseRegistry =
+        new_goal_round_loop_lease_registry();
+    // C10 / PA-172 §8 B3：轮次线程在飞注册表（派发闸门第 4 判据）。轮次线程进入时插入本会话
+    // id、线程体结束（含 panic 展开）时由 `TurnLoopInFlightGuard::drop` **只**移除本会话；
+    // 判据是「**本会话**有没有在飞轮次线程」而非「有没有 armed goal」，避免 armed-but-idle
+    // 的会话把排队消息永久卡住；分区后 A 会话的提前 return 不再误清 B 会话的在飞语义。
+    let turn_loop_in_flight: TurnLoopInFlightRegistry =
+        Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+
+    // 键盘与鼠标事件轮询线程。
+    // 契约 F-F：`NO_COLOR` 的进程级环境变量**只在单线程启动期改一次**（run_tui / demo 入口开头）。
+    // 多线程环境里 `env::remove_var` 与 libc 读环境变量竞争是 UB（Rust 2024 起直接标 unsafe），
+    // 故这里不再触碰进程环境。
+    let tx_events = tx.clone();
+    std::thread::spawn(move || {
+        loop {
+            // 契约 F-E：`unwrap_or(false)` 会把 poll 错误伪装成「无事件」⇒ 50ms 热旋且零提示。
+            let poll_result = event::poll(Duration::from_millis(50));
+            let poll_error = poll_result.as_ref().err().map(|error| std::string::ToString::to_string(&error));
+            if classify_input_poll(poll_result) == InputPumpAction::Stop {
+                let _ = tx_events.send(UiEvent::InputPumpFailed {
+                    error: poll_error.unwrap_or_else(|| "input poll failed".to_string()),
+                });
+                break;
+            }
+            let read_result = event::read();
+            let outbound = match read_result {
+                Ok(Event::Key(key)) => {
+                    if key.kind == crossterm::event::KeyEventKind::Press {
+                        Some(UiEvent::InputKey(key))
+                    } else {
+                        None
+                    }
+                }
+                Ok(Event::Resize(_, _)) => Some(UiEvent::Resized),
+                // 契约 F-C：粘贴文本原样交给主循环（插入缓冲，绝不提交）。
+                Ok(Event::Paste(text)) => Some(UiEvent::InputPaste(text)),
+                Ok(Event::Mouse(mouse)) => {
+                    use crossterm::event::MouseEventKind;
+                    match mouse.kind {
+                        MouseEventKind::ScrollUp => Some(UiEvent::ScrollWheel(true)),
+                        MouseEventKind::ScrollDown => Some(UiEvent::ScrollWheel(false)),
+                        _ => Some(UiEvent::InputMouse(mouse)),
+                    }
+                }
+                // FocusGained/FocusLost 等事件：无 UI 语义，忽略。
+                Ok(_) => None,
+                Err(error) => {
+                    // 读失败与 poll 失败同类：输入源不可用 ⇒ 提示后退出，不再热旋。
+                    let _ = tx_events.send(UiEvent::InputPumpFailed {
+                        error: error.to_string(),
+                    });
+                    break;
+                }
+            };
+            // 契约 F-E：通道对端已关闭（事件循环退出）⇒ 立即结束线程，不做无意义热旋。
+            if let Some(event) = outbound {
+                if tx_events.send(event).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    // 辅助函数：根据当前会话消息正文提取行纯文本切片
+    let extract_current_rendered_lines = |st: &TuiState| -> Vec<String> {
+        let mut lines = Vec::new();
+        for msg in &st.messages {
+            for line in msg.content.lines() {
+                lines.push(line.to_string());
+            }
+        }
+        lines
+    };
+
+    let mut last_tick_instant = std::time::Instant::now();
+    let mut last_poll_instant = std::time::Instant::now();
+    let mut cap_poll_ms: Option<u64> = None;
+    // C24 单飞闩（时间窗）：队首派发后置 `now + QUEUE_DISPATCH_LATCH_MS`，窗口内不再派发。
+    // 不再「收到任何 InputKey 就清闩」—— 那会在「派发后、合成 Enter 被消费前」开单飞缺口
+    // （用户按 Esc/Ctrl+U 会同时清掉闩与输入框 ⇒ 闸门立刻再派发第二条 ⇒ 并发 turn）。
+    // 清除点只有三个：提交成功（is_streaming 置真）、合成提交放弃回灌、显式撤销（Esc/Ctrl+U）。
+    let queue_dispatch_deadline: Option<std::time::Instant> = None;
+    // C26 权威载荷：派发时刻的正文快照。窗口内的撤销/回队**一律**用它（而不是此刻的
+    // `input_buffer`）—— 用户可能在窗口内改过输入框，读字节会把已派发正文静默丢掉。
+    let queue_dispatch_payload: Option<QueuedUserMessage> = None;
+    // ADR 0113：非流式「双击 Esc 打开撤回」的上膛状态（会话作用域 + 700ms 窗口）。
+    let rewind_esc_arm = rewind::RewindEscArm::default();
+    // 信号处理器已在 run_tui 进入 raw mode 之前安装（启动期 SIGHUP 也要能还原终端）。
+    // SIGINT/SIGTERM/SIGHUP 只置 SHUTDOWN_REQUESTED 交给主循环。
+    // 挂起有两条路径，二者都必须先还原终端再停进程：
+    //   1) 外部 `kill -TSTP` / 未进 raw 的窗口 → SIGTSTP 处理器内就地还原（async-signal-safe）；
+    //   2) 用户按 Ctrl+Z → raw mode 清掉了 ISIG，**不产生信号**，由按键分支调 suspend_tui。
+    // SIGCONT 只置 REFRESH_REQUESTED，由本循环按 terminal_reentry_plan 重建终端。
+
+    // wave-60 §C8：流式中双击 Esc 的判定状态机（窗口 `stop_sequence_ms`=500，与桌面端同判据）。
+    // generation 承载「同一 turn_id 的一次出现」：turn_id 变化 ⇒ 身份变化 ⇒ 上膛失效。
+    let stop_sequence = StopSequenceState::new(STOP_SEQUENCE_MS);
+    let stop_sequence_generation: u64 = 0;
+    let stop_sequence_turn_id: Option<String> = None;
+
+    // 事件驱动重绘：无输入、无流式时不做无意义的 60fps 全屏重绘（省 CPU / 省电）。
+    let dirty = true;
+    let mut ctx = EventLoopCtx {
+        terminal,
+        state,
+        control_plane,
+        rx,
+        tx,
+        current_turn_id,
+        inflight_turns,
+        goal_round_cancel,
+        goal_round_loop_lease,
+        turn_loop_in_flight,
+        dirty,
+        queue_dispatch_deadline,
+        queue_dispatch_payload,
+        rewind_esc_arm,
+        stop_sequence,
+        stop_sequence_generation,
+        stop_sequence_turn_id,
+    };
+    loop {
+        // T2c：SIGINT/SIGTERM 置位后优雅退出主循环，走统一的终端恢复路径。
+        if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+            break;
+        }
+
+        // SIGCONT 唤醒 / Ctrl+Z 后 `fg`：按计划重建 raw mode、备用屏与输入侧协议。
+        // 挂起时 SIGTSTP 处理器已把终端交还 shell（含退出备用屏），只 enable_raw_mode
+        // 会让后续帧直接画到主屏滚屏区，故必须走完整计划再置 ctx.dirty。
+        if take_refresh_request() {
+            if let Err(error) =
+                apply_terminal_reentry(ctx.terminal, &terminal_reentry_plan(ctx.state.mouse_capture))
+            {
+                eprintln!("[pony-tui] 终端重入重建失败（继续尝试重绘）：{error}");
+            }
+            ctx.state.invalidate_render_cache();
+            ctx.dirty = true;
+        }
+        // 流式态 160ms 驱动动效；运行期静默段 / 问答等待期用 450ms 低频呼吸（不闪、不抢注意力）。
+        // 门与状态行渲染门同源（`should_drive_running_clock`）：goal 自动续轮等入口
+        // `is_streaming` 未必置位，只认它会让状态行「画出来但秒数/动画定格」。
+        let awaiting_answer = matches!(
+            ctx.state.mode,
+            InteractionMode::AskUserQuestion
+                | InteractionMode::AddingProvider
+                | InteractionMode::EditingModelWindow
+        );
+        let tick_ms = if ctx.state.is_streaming { 160 } else { 450 };
+        if should_drive_running_clock(&ctx.state, awaiting_answer)
+            && last_tick_instant.elapsed() >= Duration::from_millis(tick_ms)
+        {
+            ctx.state.spinner_tick = ctx.state.spinner_tick.wrapping_add(1);
+            last_tick_instant = std::time::Instant::now();
+            ctx.dirty = true;
+        }
+
+        // 空闲或间隔约 500ms 时，轮询一次待决的宿主请求
+        if last_poll_instant.elapsed() >= Duration::from_millis(500) {
+            if sync_pending_control_request(&mut ctx.state, &ctx.control_plane) {
+                ctx.dirty = true;
+            }
+            last_poll_instant = std::time::Instant::now();
+        }
+
+        // 存在平滑阻尼过渡（Composer 柔和收拢或平滑滚动追赶）时持续刷新下一帧
+        if ctx.state.has_pending_animation() {
+            ctx.dirty = true;
+        }
+
+        // 信号处理器只置位、不就地还原终端：退出前必须在**画帧之前**再查一次，
+        // 否则退出信号可能在上面的耗时分支（轮询/动画）期间到达，这一帧就会画到
+        // 即将被 Drop 还原的备用屏上（用户看到闪一下再消失）。
+        if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+            break;
+        }
+        // 状态行有被 min-dwell 压制的候选 ⇒ 到点必须重绘：否则只能等下一次 spinner tick，
+        // 切换最多迟 160ms（工具态可见时长的下界会被刷新精度吃掉）。
+        if ctx.state
+            .status_dwell
+            .next_wake_ms()
+            .is_some_and(|wake| now_ms() >= wake)
+        {
+            ctx.dirty = true;
+        }
+        if ctx.dirty {
+            ctx.terminal.draw(|f| ui(f, &mut ctx.state))?;
+            ctx.dirty = false;
+        }
+
+        // 检查鼠标选区防抖与复制
+        if let Some(until) = ctx.state.mouse_selection.debounce_until {
+            if std::time::Instant::now() >= until {
+                ctx.state.mouse_selection.debounce_until = None;
+                if let Some(normalized) = ctx.state.mouse_selection.normalized_range() {
+                    if ctx.state.mouse_selection.copied_range != Some(normalized) {
+                        // 契约（修订11 步骤3）：全量纯文本只在复制/选区路径按需重建。
+                        ctx.state.ensure_full_text();
+                        let lines = if ctx.state.rendered_lines_text.is_empty() {
+                            extract_current_rendered_lines(&ctx.state)
+                        } else {
+                            ctx.state.rendered_lines_text.clone()
+                        };
+                        let selected_text = extract_selection_across_with_meta(
+                            &lines,
+                            &ctx.state.rendered_lines_meta,
+                            &ctx.state.last_input_lines,
+                            &ctx.state.last_input_meta,
+                            normalized.0,
+                            normalized.1,
+                        );
+                        if !selected_text.is_empty() && selected_text.len() <= 1_000_000 {
+                            let osc_seq = encode_osc52_copy(&selected_text);
+                            let mut stdout = std::io::stdout();
+                            let _ = std::io::Write::write_all(&mut stdout, osc_seq.as_bytes());
+                            let _ = std::io::Write::flush(&mut stdout);
+                            let _ = ctx.terminal.backend_mut();
+                            ctx.state.mouse_selection.copied_range = Some(normalized);
+                            ctx.state.set_status_notice("已复制到剪贴板");
+                            ctx.dirty = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 状态行驻留到点唤醒：与 goal 相位共用 `cap_poll_ms`（取最小，互不吞掉）。
+        if let Some(wake) = ctx.state.status_dwell.next_wake_ms() {
+            let remaining = wake.saturating_sub(now_ms()).saturating_add(1);
+            cap_poll_ms = Some(cap_poll_ms.map_or(remaining, |cap| cap.min(remaining)));
+        }
+
+        // 常驻任务摘要 + 后台作业快照 + 抽屉 live 数据源（plan/todo）：全是进程内注册表（无网络），
+        // 按 GLANCE_REFRESH_MS 节流刷新。
+        status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane);
+
+        let mut poll_ms = if ctx.state.is_streaming || ctx.state.has_pending_animation() { 16 } else { 120 };
+        if let Some(cap) = cap_poll_ms {
+            poll_ms = poll_ms.min(cap.max(30));
+            cap_poll_ms = None;
+        }
+        match ctx.rx.recv_timeout(Duration::from_millis(poll_ms)) {
+            Ok(event) => {
+                ctx.dirty = true;
+                match event {
+                UiEvent::Resized => {
+                    // 契约（修订11 步骤2）：尺寸变化必须失效布局缓存。
+                    ctx.state.invalidate_render_cache();
+                    // 尺寸变化后先清空物理终端，避免旧尺寸余晖与新画面叠加成「乱排」。
+                    let _ = ctx.terminal.clear();
+                    ctx.dirty = true;
+                }
+                UiEvent::ScrollWheel(is_up) => {
+                    if is_up {
+                        ctx.state.scroll_up(3);
+                    } else {
+                        ctx.state.scroll_down(3, ctx.state.max_scroll_offset);
+                    }
+                }
+                UiEvent::InputMouse(mouse) => {
+                    use crossterm::event::{MouseButton, MouseEventKind};
+                    if ctx.state.mode == InteractionMode::AskUserQuestion {
+                        // Ask 覆盖正文下部；禁止选中被面板遮住的隐藏历史行。
+                        // 滚动条拖拽会话同理必须收口：面板态没有轨道，留着只会吞后续鼠标事件。
+                        if ctx.state.scrollbar_drag.take().is_some() {
+                            ctx.dirty = true;
+                        }
+                        if ctx.state.mouse_selection.active || ctx.state.mouse_selection.anchor.is_some() {
+                            ctx.state.mouse_selection.clear();
+                            ctx.dirty = true;
+                        }
+                    } else {
+                        let x = mouse.column;
+                        let y = mouse.row;
+                        match mouse.kind {
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                // 滚动条优先：命中轨道 ⇒ 起拖并把滑块吸附到指针（手势互斥）。
+                                if scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y) {
+                                    ctx.dirty = true;
+                                } else if let Some(coord) = selection_point_at(&ctx.state, x, y) {
+                                    ctx.state.mouse_selection.active = true;
+                                    ctx.state.mouse_selection.anchor = Some(coord);
+                                    ctx.state.mouse_selection.head = Some(coord);
+                                    ctx.state.mouse_selection.copied_range = None;
+                                    ctx.state.mouse_selection.debounce_until = None;
+                                    ctx.dirty = true;
+                                } else if ctx.state.mouse_selection.active
+                                    || ctx.state.mouse_selection.anchor.is_some()
+                                {
+                                    ctx.state.mouse_selection.clear();
+                                    ctx.dirty = true;
+                                }
+                            }
+                            MouseEventKind::Drag(MouseButton::Left) => {
+                                if scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y) {
+                                    ctx.dirty = true;
+                                } else if ctx.state.mouse_selection.active {
+                                    // 拖出正文矩形时吸附到边缘行列：继续拖仍能连续扩选，而不是断在半路。
+                                    if let Some(coord) = selection_drag_point(&ctx.state, x, y) {
+                                        ctx.state.mouse_selection.head = Some(coord);
+                                        if ctx.state.mouse_selection.anchor != ctx.state.mouse_selection.head {
+                                            ctx.state.mouse_selection.debounce_until = Some(
+                                                std::time::Instant::now() + Duration::from_millis(200),
+                                            );
+                                        }
+                                        ctx.dirty = true;
+                                    }
+                                }
+                            }
+                            MouseEventKind::Up(MouseButton::Left) => {
+                                if scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y) {
+                                    ctx.dirty = true;
+                                } else if ctx.state.mouse_selection.active {
+                                    ctx.state.mouse_selection.active = false;
+                                    if ctx.state.mouse_selection.anchor == ctx.state.mouse_selection.head {
+                                        ctx.state.mouse_selection.clear();
+                                    } else {
+                                        ctx.state.mouse_selection.debounce_until =
+                                            Some(std::time::Instant::now() + Duration::from_millis(200));
+                                    }
+                                    ctx.dirty = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                UiEvent::InputKey(key) => {
+                    // C24：**不再**在这里清单飞闩 —— 闩按时间窗自然过期，
+                    // 由「提交成功 / 放弃回灌 / 显式撤销」三个语义点显式清除。
+                    // wave-36b：F2 顶层处理（任意模式可用）：裸键切换鼠标捕获，
+                    // 默认关（终端原生拖选/复制可用）；与退出恢复路径统一 DisableMouseCapture 不冲突。
+                    if key.code == KeyCode::F(2) {
+                        ctx.state.mouse_capture = !ctx.state.mouse_capture;
+                        if ctx.state.mouse_capture {
+                            let _ = execute!(ctx.terminal.backend_mut(), EnableMouseCapture);
+                            ctx.state.status_text = "鼠标捕获已开启".to_string();
+                        } else {
+                            let _ = execute!(ctx.terminal.backend_mut(), DisableMouseCapture);
+                            ctx.state.status_text = "鼠标捕获已关闭 · 可选择文本".to_string();
+                        }
+                        ctx.dirty = true;
+                        continue;
+                    }
+
+                    // F3 快捷键：顶层免冲突快速切换思考强度档位
+                    if key.code == KeyCode::F(3) {
+                        ctx.state.cycle_reasoning_effort();
+                        ctx.state.messages.push(ChatMessage {
+                            role: MessageRole::System,
+                            content: format!("已设置思考强度为: {}", ctx.state.reasoning_effort_display()),
+                            timestamp_ms: now_epoch_ms(),
+                        });
+                        ctx.dirty = true;
+                        continue;
+                    }
+
+                    // 全局快捷键（任意模态可用）：Ctrl+O 切换「隐藏 Agent 过程」。
+                    // 必须放在**所有模态分支之前**（设置面板 / 各选择器 / 审批 / 问答等），
+                    // 否则面板态「吸收所有按键」会把它吞掉 —— 这正是「面板/选择器打开时也生效」
+                    // 的实现点。与 /settings 读写同一 `hide_process` 字段并同点落盘（契约 C12）。
+                    if is_hide_process_shortcut(key.code, key.modifiers) {
+                        let hidden = ctx.state.toggle_hide_process();
+                        persist_tui_preferences(&ctx.state);
+                        ctx.state.set_status_notice(if hidden {
+                            "已隐藏 Agent 过程（仅显示状态消息）".to_string()
+                        } else {
+                            "已显示 Agent 过程（思考与工具调用）".to_string()
+                        });
+                        ctx.dirty = true;
+                        continue;
+                    }
+
+                    // 全局快捷键（任意模态可用）：Ctrl+P 轮转切换工具执行权限。
+                    if is_permission_mode_shortcut(key.code, key.modifiers) {
+                        ctx.state.rotate_permission_mode();
+                        persist_tui_preferences(&ctx.state);
+                        let notice = format!("权限模式已切换为: {}", ctx.state.permission_mode_label());
+                        ctx.state.set_status_notice(notice);
+                        ctx.state.messages.push(ChatMessage {
+                            role: MessageRole::System,
+                            content: format!(
+                                "当前执行权限已设置为: {} ({})",
+                                ctx.state.permission_mode_label(),
+                                ctx.state.permission_mode.tool_authorization_mode()
+                            ),
+                            timestamp_ms: now_epoch_ms(),
+                        });
+                        ctx.dirty = true;
+                        continue;
+                    }
+
+                    // 契约 C6（Lead 裁决）：Ctrl+X = 无参归档当前会话，**只在 Normal 模式生效**
+                    // （`SelectingSession` 面板内走 `d`/`u`/`a`；审批/问答等模态不生效）——
+                    // 与 `/archive` 无参路径共用同一个 `apply_archive_plan`，不复制逻辑。
+                    // 非 Normal 模态吞键：既不触发归档，也不让 `x` 漏进 Composer。
+                    if is_archive_shortcut(key.code, key.modifiers) {
+                        if ctx.state.mode == InteractionMode::Normal {
+                            apply_archive_plan(
+                                &mut ctx.state,
+                                &ctx.control_plane,
+                                &ctx.goal_round_cancel,
+                                &ctx.turn_loop_in_flight,
+                                None,
+                            );
+                            ctx.dirty = true;
+                        }
+                        continue;
+                    }
+
+                    // Ctrl+H / Ctrl+G 覆盖层开关（转换规则唯一真源：`tui/shortcuts.rs`）。
+                    if let Some(target) = shortcuts::overlay_target(key.code, key.modifiers) {
+                        if let Some(next) = shortcuts::toggled_mode(&ctx.state.mode, target) {
+                            ctx.state.mode = next;
+                            ctx.dirty = true;
+                        }
+                        continue;
+                    }
+
+                    // Ctrl+Z 挂起：raw mode 清掉了 ISIG，Ctrl+Z 不会产生 SIGTSTP，
+                    // 只能由按键路径主动交还终端再 raise(SIGSTOP)（见 suspend_tui）。
+                    if is_suspend_shortcut(key.code, key.modifiers) {
+                        suspend_tui();
+                        // `fg` 之后从这里继续：SIGCONT 处理器已置位重建请求；这里再置一次
+                        // 兜住「SIGCONT 处理器被外部替换 / 信号被吞」的情形（重建幂等）。
+                        request_terminal_refresh();
+                        ctx.dirty = true;
+                        continue;
+                    }
+
+                    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+                        // 契约 P-4：三态语义（纯函数裁定）——流式中 = 中断本轮（等价 Esc，不退出）；
+                        // 有草稿 = 先清草稿（防误触丢输入）；否则才退出。
+                        match ctrl_c_action(ctx.state.is_streaming, !ctx.state.input_buffer.is_empty()) {
+                            CtrlCAction::InterruptTurn => {
+                                // wave-60 §C9：Ctrl+C 单按保留「立即中断」语义（不要求双击），
+                                // 但同样走「请求 → 事件驱动终态」：此处不置 `is_streaming=false`、
+                                // 不打印任何「已中断」类终态文案（防假终态）。
+                                // 已受理的停止请求在等终态 ⇒ 不重复派发。
+                                // wave-63 §T3：此时按键**不得静默吞** —— `note_stopping_key` 会置
+                                // 「等待安全收口」提示（流式行可见）并返回 false，拦下重复派发。
+                                if ctx.state.note_stopping_key() {
+                                    ctx.goal_round_cancel.cancel_for(&ctx.state.session_id);
+                                    // NFR `lock_scope_bounded`：先取再放 —— 绝不在持锁期间调用
+                                    // `stop_turn`（其会同步回调 sink.emit，存在锁重入/死锁风险）。
+                                    let stopping_turn = { ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() };
+                                    if let Some(turn_id) = stopping_turn {
+                                        ctx.control_plane.stop_turn(StopTurnCommand {
+                                            turn_id: turn_id.clone(),
+                                            stop_reason: Some(StopReason::User),
+                                        });
+                                        ctx.state.apply_stop_requested(&turn_id);
+                                    }
+                                }
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            CtrlCAction::ClearDraft => {
+                                ctx.state.clear_input();
+                                continue;
+                            }
+                            CtrlCAction::Exit => break,
+                        }
+                    }
+
+                    // 1. 会话选择弹窗模式下的按键处理
+                    match keys_modal::handle_modal_key(&mut ctx, key) {
+                        KeyFlow::ContinueLoop => continue,
+                        KeyFlow::ExitLoop => break,
+                        KeyFlow::Fallthrough => {}
+                    }
+                    if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::ALT) {
+                        let turn_in_flight = ctx.turn_loop_in_flight
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .contains(&ctx.state.session_id);
+                        match queue_immediate_action(
+                            ctx.state.queued_count(),
+                            ctx.state.is_streaming,
+                            turn_in_flight,
+                        ) {
+                            QueueImmediateAction::Empty => {
+                                ctx.state.status_notice = Some((
+                                    "排队为空：无需立即发送".to_string(),
+                                    std::time::Instant::now(),
+                                ));
+                            }
+                            QueueImmediateAction::StopThenDispatch => {
+                                // 与 Esc 同一停止通道（先置取消令牌，再取 turn id，绝不持锁调 stop_turn）。
+                                ctx.goal_round_cancel.cancel_for(&ctx.state.session_id);
+                                let stopping_turn = { ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() };
+                                if let Some(turn_id) = stopping_turn {
+                                    ctx.control_plane.stop_turn(StopTurnCommand {
+                                        turn_id: turn_id.clone(),
+                                        stop_reason: Some(StopReason::User),
+                                    });
+                                    ctx.state.apply_stop_requested(&turn_id);
+                                }
+                                // 流式期 `status_notice` 会被抑制，故结论走 status_text。
+                                ctx.state.status_text =
+                                    "已请求停止：收口后立即发送排队首条".to_string();
+                            }
+                            QueueImmediateAction::DispatchNow => {
+                                if !ctx.state.input_buffer.trim().is_empty() {
+                                    // 绝不覆盖用户正在打的草稿（与 C15 派发前哨同口径）。
+                                    ctx.state.status_notice = Some((
+                                        "输入框有草稿：先发送或清空，再立即发送排队消息"
+                                            .to_string(),
+                                        std::time::Instant::now(),
+                                    ));
+                                } else if let Some(next_message) = drain_next_queued(&mut ctx.state) {
+                                    ctx.queue_dispatch_payload = Some(next_message.clone());
+                                    // C14：写回经净化缓冲区（尾部空格），与自动派发逐字一致。
+                                    ctx.state.set_input(&composer_buffer_for_dispatch(&next_message));
+                                    ctx.state.selected_command_index = 0;
+                                    // C24：同样置时间窗闩，避免与常规闸门重复派发。
+                                    ctx.queue_dispatch_deadline = Some(
+                                        std::time::Instant::now()
+                                            + std::time::Duration::from_millis(
+                                                QUEUE_DISPATCH_LATCH_MS,
+                                            ),
+                                    );
+                                    ctx.state.queue_notice = None;
+                                    // C21：不注入 Enter，由带标记事件在空闲态回灌。
+                                    let _ = ctx.tx.send(UiEvent::QueuedAutoSubmit);
+                                }
+                            }
+                        }
+                        ctx.dirty = true;
+                        continue;
+                    }
+
+                    // 1b. 任务抽屉是**非模态**覆盖层：←→/Tab 切页签、↑↓/PgUp/PgDn 滚动、Esc 关闭优先归抽屉，
+                    //     其余按键照常落进 Composer（用户可在抽屉开着时继续输入）。
+                    //     `←→` 只认**裸方向键**：带 Ctrl 的 `Ctrl+←/→` 是子会话切换（W3b），不得被抽屉吞掉。
+                    //
+                    //     决策 1A（空输入优先）：当**输入框为空**且当前页签有可选行（Agents / Jobs）时，
+                    //     `↑↓` 移动行焦点、`Enter`（Agents）进入会话、`x`/`Delete`（Jobs）终止作业；
+                    //     输入框有字符或页签不可选时，`↑↓` 仍滚动抽屉、`Enter`/`x` 正常打字。
+                    if ctx.state.task_center.is_some() {
+                        let bare_arrow = !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT);
+                        let has_selectable = task_center::selectable_count(&ctx.state) > 0;
+                        let input_empty = ctx.state.input_buffer.is_empty();
+                        let list_focus = has_selectable && input_empty;
+                        match key.code {
+                            KeyCode::Esc => {
+                                ctx.state.close_task_center();
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::Tab => {
+                                if let Some(center) = ctx.state.task_center.as_mut() {
+                                    center.next_tab();
+                                }
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::BackTab => {
+                                if let Some(center) = ctx.state.task_center.as_mut() {
+                                    center.prev_tab();
+                                }
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::Left if bare_arrow => {
+                                if let Some(center) = ctx.state.task_center.as_mut() {
+                                    center.prev_tab();
+                                }
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::Right if bare_arrow => {
+                                if let Some(center) = ctx.state.task_center.as_mut() {
+                                    center.next_tab();
+                                }
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::Up if list_focus => {
+                                task_center::move_selection(&mut ctx.state, -1);
+                                reveal_task_center_selection(&mut ctx.state);
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::Down if list_focus => {
+                                task_center::move_selection(&mut ctx.state, 1);
+                                reveal_task_center_selection(&mut ctx.state);
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::Up => {
+                                task_center::scroll_by(&mut ctx.state, -1);
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::Down => {
+                                task_center::scroll_by(&mut ctx.state, 1);
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::PageUp => {
+                                task_center::scroll_by(&mut ctx.state, -10);
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::PageDown => {
+                                task_center::scroll_by(&mut ctx.state, 10);
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            // 决策 1A：Jobs 页签下 `Ctrl+K` 不受输入框内容限制（明确的终止手势）。
+                            KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                if task_center_tab_is_jobs(&ctx.state) {
+                                    kill_selected_job(&mut ctx.state);
+                                    ctx.dirty = true;
+                                    continue;
+                                }
+                            }
+                            KeyCode::Enter if list_focus && task_center_tab_is_agents(&ctx.state) => {
+                                enter_selected_agent_session(
+                                    &mut ctx.state,
+                                    &ctx.control_plane,
+                                    &ctx.goal_round_cancel,
+                                    &ctx.turn_loop_in_flight,
+                                );
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::Char('x') | KeyCode::Delete if list_focus => {
+                                if task_center_tab_is_jobs(&ctx.state) {
+                                    kill_selected_job(&mut ctx.state);
+                                    ctx.dirty = true;
+                                    continue;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    // 2. 流式态 Esc = 停止本轮（双击）；静态下 Esc 仅用于清空输入缓冲区，不退出程序
+                    if key.code == KeyCode::Esc {
+                        if ctx.state.is_streaming {
+                            // 已受理的停止请求在等终态 ⇒ 不重复派发（幂等），也不伪造终态。
+                            // wave-63 §T3：此时按键**不得静默吞** —— `note_stopping_key` 置
+                            // 「等待安全收口」提示（流式行可见）并返回 false。
+                            if ctx.state.note_stopping_key() {
+                                // wave-60 §C8/C9：**双击** Esc（窗口 `stop_sequence_ms`=500，同身份）才发
+                                // **恰好一次**停止请求；第 1 次仅「上膛」。发出请求后只进「正在停止…」，
+                                // 终态一律由 `turn:cancelled` 事件驱动 —— 此处**不得**本地伪造终态。
+                                let current_turn = ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                                let identity = next_stop_identity(
+                                    &mut ctx.stop_sequence_generation,
+                                    &mut ctx.stop_sequence_turn_id,
+                                    ctx.state.session_id.as_str(),
+                                    current_turn.as_deref(),
+                                );
+                                if ctx.stop_sequence.press(identity, now_epoch_ms()) {
+                                    // 契约 F-G③：先置取消令牌 —— goal 续轮循环在**下一轮开始前**看到它即中止；
+                                    // 已经在跑的那一轮仍由 stop_turn 打断。
+                                    ctx.goal_round_cancel.cancel_for(&ctx.state.session_id);
+                                    // NFR `lock_scope_bounded`：先取再放 —— 绝不在持锁期间调用
+                                    // `stop_turn`（其会同步回调 sink.emit，存在锁重入/死锁风险）。
+                                    let stopping_turn = { ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() };
+                                    if let Some(turn_id) = stopping_turn {
+                                        ctx.control_plane.stop_turn(StopTurnCommand {
+                                            turn_id: turn_id.clone(),
+                                            stop_reason: Some(StopReason::User),
+                                        });
+                                        ctx.state.apply_stop_requested(&turn_id);
+                                    }
+                                }
+                            }
+                        } else {
+                            // C24：闩窗口内 Esc = 显式撤销本次派发 ⇒ 已写回的正文**回队队首**
+                            // 再清空输入框，否则「remove(0) 已发生 + 输入框被清」会静默丢正文。
+                            // C26⑥：回队**权威 payload**（窗口内输入框可能已被改，读字节会丢正文）。
+                            if queue_dispatch_latch_active(ctx.queue_dispatch_deadline) {
+                                let pending = ctx.queue_dispatch_payload
+                                    .take()
+                                    .unwrap_or_else(|| ctx.state.input_buffer.trim().to_string());
+                                requeue_front(&mut ctx.state, pending);
+                                ctx.queue_dispatch_deadline = None;
+                            }
+                            // ADR 0113：非流式「双击 Esc」= 打开撤回菜单（Claude Code 心智）。
+                            // 第一次 Esc 仍保持既有语义（撤销本次派发 / 清空草稿）并上膛；
+                            // 同会话 700ms 内的第二次才开面板（不跨会话、不跨长时间）。
+                            if ctx.rewind_esc_arm.press(
+                                &ctx.state.session_id,
+                                now_epoch_ms(),
+                                rewind::REWIND_ESC_WINDOW_MS,
+                            ) {
+                                ctx.state.clear_input();
+                                rewind::open(&mut ctx.state, &ctx.control_plane);
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            // 静态时不退出，只清空输入框
+                            ctx.state.clear_input();
+                        }
+                        continue;
+                    }
+
+                    // W3b：子会话内 Ctrl+↑ 返回主会话 / Ctrl+←/→ 切换子智能体。
+                    // 必须排在文本插入、斜杠菜单与光标移动之前，避免「既移动光标又切会话」；
+                    // 不在子会话时**不消费**这些键（主会话里 Ctrl+←/→ 仍是原光标行为）。
+                    if ctx.state.sub_session.is_some() {
+                        if let Some(shortcut) = sub_session_shortcut(&key) {
+                            match shortcut {
+                                SubSessionShortcut::ReturnToMain => {
+                                    return_to_main_session(
+                                    &mut ctx.state,
+                                    &ctx.control_plane,
+                                    &ctx.goal_round_cancel,
+                                    &ctx.turn_loop_in_flight,
+                                );
+                                }
+                                SubSessionShortcut::Switch(step) => {
+                                    switch_sub_session(
+                                        &mut ctx.state,
+                                        &ctx.control_plane,
+                                        step,
+                                        &ctx.goal_round_cancel,
+                                        &ctx.turn_loop_in_flight,
+                                    );
+                                }
+                            }
+                            ctx.dirty = true;
+                            continue;
+                        }
+                    }
+
+                    // ── C1–C4 裁决面：流式期按键不再被吞 ─────────────────────────────
+                    // 优先级不变：面板/模态分支、双击 Esc 停止、Ctrl+C 三态、F2/F3 都在**本裁决之前**
+                    // 已经生效（上面的分支各自 `continue`），故面板内按键不会被吞。
+                    // 旧实现是 `if ctx.state.is_streaming && should_skip_while_streaming(&key) { continue; }`
+                    // ⇒ 流式中除 Ctrl+U/J/W/A/E 外全部按键被静默丢弃。
+                    if ctx.state.is_streaming {
+                        let composer_text = ctx.state.input_buffer.trim().to_string();
+                        let mut disposition =
+                            streaming_key_disposition(&key, !composer_text.is_empty());
+                        // C3/C4：命令串走命令分发，绝不排成聊天消息（C6 同口径）。
+                        //  - 会话变更类（/clear /compact /resume）⇒ Reject：清空 + 「本轮结束后可用」
+                        //  - 面板/只读类（/agents /tasks /plan /models /thinking /provider /help /update）
+                        //    ⇒ Forward：落到原 Enter 分发分支照常执行
+                        //  - /quit /exit 等其余已登记命令 ⇒ Forward：走原退出/分发分支
+                        if disposition == StreamingKeyDisposition::QueueSubmit {
+                            // C20 前置优先级（BLOCKING）：入队判定**之前**先让两条自救路径优先，
+                            // 否则「行尾 `\` + Enter」会被排成聊天消息、`/he`+Enter 会把命令前缀排进队列。
+                            let completion_visible = !ctx.state.matching_commands().is_empty();
+                            let pre_action = streaming_enter_pre_action(
+                                &ctx.state.input_buffer,
+                                completion_visible,
+                            );
+                            match pre_action {
+                                StreamingEnterPre::Newline | StreamingEnterPre::Complete => {
+                                    // 交给下面的原换行分支 / 原补全分支。
+                                    disposition = StreamingKeyDisposition::Forward;
+                                }
+                                StreamingEnterPre::Submit => {
+                                    if is_session_mutating_command(&composer_text) {
+                                        disposition = StreamingKeyDisposition::Reject;
+                                    } else if is_panel_command(&composer_text)
+                                        || is_local_control_command(&composer_text)
+                                        // B1：`/archive <id>` 带参形态**不是聊天消息** ——
+                                        // 交回命令分发，由 `apply_archive_plan` 的阻塞分支给出
+                                        // 「本轮结束后可用 /archive」回执（不入队、不发送）。
+                                        || archive_command_arg(&composer_text).is_some()
+                                        || parse_command_input(&composer_text).is_some()
+                                        || input_is_alias(&composer_text, "/exit")
+                                        || input_is_alias(&composer_text, "/effort")
+                                    {
+                                        disposition = StreamingKeyDisposition::Forward;
+                                    }
+                                }
+                            }
+                        }
+                        match disposition {
+                            // 编辑/光标/面板快捷键等：继续走既有按键处理链。
+                            StreamingKeyDisposition::Forward => {}
+                            StreamingKeyDisposition::QueueSubmit => {
+                                // 契约 F-D：拼错的斜杠命令在流式期同样**不入队、不发送**。
+                                // 若先入队再被拦，正文会被摘出输入框却永远发不出去（静默丢正文），
+                                // 故必须在入队前拦，并保留原文供用户就地改正。
+                                if let Some(unknown) = unknown_slash_command(&composer_text) {
+                                    let receipt = unknown_command_notice(unknown);
+                                    apply_queue_feedback(
+                                        &mut ctx.state,
+                                        QueueFeedbackChannel::SystemMessage,
+                                        receipt,
+                                    );
+                                    tui_queue_log(
+                                        "warn",
+                                        "composer_command_rejected",
+                                        &ctx.state,
+                                        &[(
+                                            "reason",
+                                            serde_json::json!("unknown_slash_command"),
+                                        )],
+                                    );
+                                    ctx.dirty = true;
+                                    continue;
+                                }
+                                // C2：流式中 Enter = 入队（绝不 spawn 第二个并发 turn）。
+                                let accepted = push_queued_message(
+                                    &mut ctx.state.queued_user_messages,
+                                    &composer_text,
+                                );
+                                if accepted {
+                                    ctx.state.clear_input();
+                                    ctx.state.selected_command_index = 0;
+                                    let count = ctx.state.queued_count();
+                                    // C22：通道 + 文案由 `queue_feedback` 唯一裁定（C2 ⇒ StatusText）。
+                                    let (channel, base) =
+                                        queue_feedback(QueueFeedbackKind::Enqueued);
+                                    let receipt = format!("{base}（{count} 条）");
+                                    // C23：`queue_notice` 保证「与运行态无关」的渲染点。
+                                    apply_queue_feedback(&mut ctx.state, channel, receipt);
+                                    // C16：结构化日志（按键裁决 = 入队）。
+                                    tui_queue_log(
+                                        "info",
+                                        "composer_queue_submit",
+                                        &ctx.state,
+                                        &[
+                                            ("queued", serde_json::json!(count)),
+                                            ("composer_has_text", serde_json::json!(!composer_text.is_empty())),
+                                            (
+                                                "chars",
+                                                serde_json::json!(composer_text.chars().count()),
+                                            ),
+                                        ],
+                                    );
+                                } else {
+                                    // C6：队列已满 ⇒ 拒绝入队，**保留输入正文**（不静默丢弃）。
+                                    // C22：通道 + 文案由 `queue_feedback` 裁定（SystemMessage）。
+                                    let (channel, receipt) =
+                                        queue_feedback(QueueFeedbackKind::QueueFull);
+                                    apply_queue_feedback(&mut ctx.state, channel, receipt);
+                                    // C16：结构化日志（按键裁决 = 拒绝，原因 = 队列满）。
+                                    tui_queue_log(
+                                        "warn",
+                                        "composer_queue_rejected",
+                                        &ctx.state,
+                                        &[
+                                            ("reason", serde_json::json!("queue_full")),
+                                            ("queued", serde_json::json!(ctx.state.queued_count())),
+                                        ],
+                                    );
+                                }
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            StreamingKeyDisposition::Reject => {
+                                // C2/C4：无正文可提交、或会撕裂在飞轮次的会话变更命令 ⇒
+                                // 清空输入 + 提示「本轮结束后可用」。空输入不产生噪声提示。
+                                if !composer_text.is_empty() {
+                                    let session_mutating =
+                                        is_session_mutating_command(&composer_text);
+                                    // C22：C4 拒绝 ⇒ SystemMessage 通道（文案来自 `queue_feedback`）。
+                                    let (channel, base) = if session_mutating {
+                                        queue_feedback(QueueFeedbackKind::SessionMutating)
+                                    } else {
+                                        queue_feedback(QueueFeedbackKind::QueueFull)
+                                    };
+                                    let receipt = if session_mutating {
+                                        format!("「{composer_text}」{base}")
+                                    } else {
+                                        base
+                                    };
+                                    ctx.state.clear_input();
+                                    ctx.state.selected_command_index = 0;
+                                    apply_queue_feedback(&mut ctx.state, channel, receipt);
+                                    // C16：结构化日志（按键裁决 = 拒绝）。
+                                    tui_queue_log(
+                                        "warn",
+                                        "composer_key_rejected",
+                                        &ctx.state,
+                                        &[
+                                            // C25：按键的简化分类（绝不记录用户输入的正文字符）。
+                                            ("key_class", serde_json::json!(key_class_label(&key))),
+                                            (
+                                                "reason",
+                                                serde_json::json!(if session_mutating {
+                                                    "session_mutating_command"
+                                                } else {
+                                                    "unqueueable_text"
+                                                }),
+                                            ),
+                                        ],
+                                    );
+                                }
+                                ctx.dirty = true;
+                                continue;
+                            }
+                        }
+                    }
+
+                    if let Some(action) = composer_control_action(&key) {
+                        // C24：闩窗口内 Ctrl+U（清空输入）同样是「显式撤销派发」——
+                        // 必须先把已写回的正文回队队首，再清空；否则正文被静默丢弃。
+                        // C26⑥：回队**权威 payload**（窗口内输入框可能已被改，读字节会丢正文）。
+                        if action == ComposerControlAction::ClearInput
+                            && queue_dispatch_latch_active(ctx.queue_dispatch_deadline)
+                        {
+                            let pending = ctx.queue_dispatch_payload
+                                .take()
+                                .unwrap_or_else(|| ctx.state.input_buffer.trim().to_string());
+                            requeue_front(&mut ctx.state, pending);
+                            ctx.queue_dispatch_deadline = None;
+                        }
+                        ctx.state.apply_composer_control(action);
+                        continue;
+                    }
+
+                    // 面板类快捷键（Ctrl+T 任务看板 / Ctrl+R 模型面板）在流式期同样可用（C3）。
+                    if key.modifiers.contains(KeyModifiers::CONTROL) {
+                        match key.code {
+                            // 波次 44：Ctrl+T 呼出任务抽屉。
+                            // 不占用裸 `t`，避免无法输入以 t 开头的消息。
+                            KeyCode::Char('t') => {
+                                // 抽屉是五类任务信息的统一入口；打开瞬间同步 plan/todo/goal
+                                // （旧实现只同步团队看板 ⇒ 抽屉里 Plan/Tasks/Goal 页签永远空）。
+                                projection::sync_drawer_sources(&mut ctx.state, &ctx.control_plane);
+                                ctx.state.toggle_task_center();
+                                continue;
+                            }
+                            // wave-35b：Ctrl+R 打开模型面板并远程刷新（与 /models 同路径）。
+                            // 不占用裸 `r`，避免无法输入以 r 开头的消息。
+                            // 别名：Ctrl+M 与 Ctrl+R 同语义。终端层把 Ctrl+M（0x0D）与 Enter
+                            // 区分成 `Char('m')`+CONTROL 上报，只在支持 kitty 键盘协议
+                            // （DISAMBIGUATE_ESCAPE_CODES）的终端生效；其余终端会把 Ctrl+M
+                            // 降级为 Enter（＝提交输入，与按 Enter 等价）——这是接受的回退，
+                            // 不会凭空吞键。不占用裸 `m`，避免无法输入以 m 开头的消息。
+                            KeyCode::Char('r' | 'm') => {
+                                let registry = ProviderRegistryStore::new();
+                                let view = registry.load_view();
+                                let active_id = resolve_active_provider_id(&ctx.state);
+                                let prov = active_id
+                                    .as_ref()
+                                    .and_then(|id| view.providers.iter().find(|p| &p.id == id));
+                                if let Some(p) = prov {
+                                    // 窗口徽标与声明来源随行携带（见 `model_items_for_provider`）。
+                                    let items = model_items_for_provider(&registry, &p.id);
+                                    ctx.state.open_model_selector(items);
+                                    ctx.state.status_text = "正在拉取模型列表…".to_string();
+                                    spawn_model_discovery(&ctx.state, &ctx.tx, &p.id);
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    // wave-40 R4：Enter 语义统一由 composer_enter_action 裁定（Shift/Alt → 换行）。
+                    if composer_enter_action(&key) == ComposerEnterAction::Newline {
+                        ctx.state.insert_newline();
+                        continue;
+                    }
+
+                    match key.code {
+                        KeyCode::Tab => {
+                            let match_cmds = ctx.state.matching_commands();
+                            if !match_cmds.is_empty() {
+                                let idx = ctx.state.selected_command_index.min(match_cmds.len() - 1);
+                                let completed = match_cmds[idx].0.to_string();
+                                ctx.state.set_input(&completed);
+                            }
+                        }
+                        KeyCode::Enter => {
+                            match slash_dispatch::handle_normal_enter(&mut ctx) {
+                                KeyFlow::ContinueLoop => continue,
+                                KeyFlow::ExitLoop => break,
+                                KeyFlow::Fallthrough => {}
+                            }
+                        }
+                        KeyCode::Char(c) => {
+                            if c == '\n' {
+                                ctx.state.insert_newline();
+                            } else if c != '\r' {
+                                ctx.state.insert_char(c);
+                            }
+                        }
+                        KeyCode::Backspace => {
+                            ctx.state.backspace();
+                        }
+                        KeyCode::Delete => {
+                            ctx.state.delete_forward();
+                        }
+                        KeyCode::Left => {
+                            ctx.state.move_cursor_left();
+                        }
+                        KeyCode::Right => {
+                            ctx.state.move_cursor_right();
+                        }
+                        KeyCode::Home => {
+                            ctx.state.cursor_line_home();
+                        }
+                        KeyCode::End => {
+                            if ctx.state.auto_scroll {
+                                ctx.state.cursor_line_end();
+                            } else {
+                                // 手动上翻时 End 回到最新消息；输入编辑仍可用 Ctrl+E。
+                                ctx.state.scroll_to_bottom();
+                            }
+                        }
+                        KeyCode::Up => {
+                            let match_cmds = ctx.state.matching_commands();
+                            if !match_cmds.is_empty() {
+                                if ctx.state.selected_command_index > 0 {
+                                    ctx.state.selected_command_index -= 1;
+                                }
+                            } else if composer_history_recall(&key, ctx.state.input_buffer.is_empty()) {
+                                // 空输入框 + 裸 Up：回填最近一条用户消息（shell 风格），
+                                // 覆盖原有「Up=上翻消息」；无历史可回填时回退到滚动，避免空按丢功能。
+                                if !ctx.state.recall_last_user_message() {
+                                    ctx.state.scroll_up(2);
+                                }
+                            } else if let Some(direction) = composer_vertical_navigation(&key)
+                                .filter(|_| !ctx.state.input_buffer.is_empty())
+                            {
+                                // 非空输入框 + 裸 Up：输入框内跨行移动（首行再按 ⇒ 文字头部）。
+                                ctx.state.move_cursor_vertical(direction);
+                            } else {
+                                ctx.state.scroll_up(2);
+                            }
+                        }
+                        KeyCode::Down => {
+                            let match_cmds = ctx.state.matching_commands();
+                            if !match_cmds.is_empty() {
+                                if ctx.state.selected_command_index + 1 < match_cmds.len() {
+                                    ctx.state.selected_command_index += 1;
+                                }
+                            } else if let Some(direction) = composer_vertical_navigation(&key)
+                                .filter(|_| !ctx.state.input_buffer.is_empty())
+                            {
+                                // 非空输入框 + 裸 Down：输入框内跨行移动（尾行再按 ⇒ 文字末尾）。
+                                ctx.state.move_cursor_vertical(direction);
+                            } else {
+                                ctx.state.scroll_down(2, ctx.state.max_scroll_offset);
+                            }
+                        }
+                        KeyCode::PageUp => {
+                            ctx.state.scroll_up(10);
+                        }
+                        KeyCode::PageDown => {
+                            ctx.state.scroll_down(10, ctx.state.max_scroll_offset);
+                        }
+                        _ => {}
+                    }
+                }
+                // C21：合成自动提交（派发闸门的唯一构造点）。
+                // 与裸 `InputKey(Enter)` 的区别：这里**重新校验**界面此刻是否仍空闲 ——
+                // 派发与消费之间若弹出模态/待作答请求，回灌的 Enter 会被面板吃掉
+                //（极端情况甚至误触发「同意审批」）。被挡下时：释放单飞闩、正文留在输入框，
+                // 用户可见并可自行按 Enter，不会丢消息、也不会与新 run 交叠。
+                UiEvent::QueuedAutoSubmit => {
+                    // C26④：**权威载荷比对**。回队/提交都必须用派发时刻的快照，而不是「此刻
+                    // 输入框里的字节」——用户可能在窗口内用 Ctrl+W / Backspace / Delete 改（甚至
+                    // 擦光）输入框，那时回队 `input_buffer` 会把已派发的正文静默丢掉。
+                    if queued_dispatch_diverged(
+                        ctx.queue_dispatch_payload.as_deref(),
+                        &ctx.state.input_buffer,
+                    ) {
+                        // 输入框已偏离派发快照：把**原 payload** 回队队首，保留用户当前输入不动，
+                        // 清闩 + 清 payload，等下一次空闲再重试（不得停摆）。
+                        if let Some(payload) = ctx.queue_dispatch_payload.take() {
+                            requeue_front(&mut ctx.state, payload);
+                        }
+                        ctx.queue_dispatch_deadline = None;
+                        tui_queue_log(
+                            "warn",
+                            "composer_queue_dispatch_blocked",
+                            &ctx.state,
+                            &[
+                                ("reason", serde_json::json!("composer_diverged")),
+                                ("requeued", serde_json::json!(ctx.state.queued_count())),
+                            ],
+                        );
+                        ctx.dirty = true;
+                        // C26⑤：消费点必须 `continue`，否则同一轮会继续落到派发闸门，
+                        // 在「composer 已空 + 闩已清」时二次派发（1 终态 2 派发）。
+                        continue;
+                    }
+                    let mode_is_modal = is_modal_mode(&ctx.state.mode);
+                    if should_reinject_auto_submit(
+                        mode_is_modal,
+                        ctx.state.pending_request.is_some(),
+                        ctx.state.ask_user_state.is_some(),
+                        ctx.state.permission_state.is_some(),
+                    ) {
+                        let _ = ctx.tx.send(UiEvent::InputKey(crossterm::event::KeyEvent::new(
+                            KeyCode::Enter,
+                            KeyModifiers::NONE,
+                        )));
+                        tui_queue_log("info", "composer_queue_autosubmit", &ctx.state, &[]);
+                    } else {
+                        // C24③：放弃本次回灌时**把消息回队队首**并清空输入框 + 清闩，
+                        // 待下一次空闲重试 —— 只留稿会让整个队列永久停摆（L3-A F6）。
+                        // C26⑦：优先回队权威 payload（无 payload 才回落到输入框内容）。
+                        let pending = ctx.queue_dispatch_payload
+                            .take()
+                            .unwrap_or_else(|| ctx.state.input_buffer.trim().to_string());
+                        requeue_front(&mut ctx.state, pending);
+                        ctx.state.clear_input();
+                        ctx.queue_dispatch_deadline = None;
+                        tui_queue_log(
+                            "warn",
+                            "composer_queue_autosubmit_blocked",
+                            &ctx.state,
+                            &[
+                                ("mode", serde_json::json!(format!("{:?}", ctx.state.mode))),
+                                ("requeued", serde_json::json!(ctx.state.queued_count())),
+                            ],
+                        );
+                    }
+                    ctx.dirty = true;
+                    // C26⑤：无论是否回灌，消费点都必须 `continue`（阻止同轮二次派发）。
+                    continue;
+                }
+                // 契约 F-C：粘贴只插入输入缓冲，**绝不提交**（提交仍由用户按 Enter 决定）。
+                // C9（`tui-streaming-input`）：流式期粘贴与键盘编辑同口径 —— 照样插入缓冲，
+                // 不再早退（旧实现 `if ctx.state.is_streaming { continue; }` 让流式中粘贴被静默丢弃）。
+                UiEvent::InputPaste(text) => {
+                    ctx.state.insert_paste(&text);
+                    ctx.dirty = true;
+                }
+                // 2026-11-14：上游重试进度（唯一真值来源，见 `agent::retry::notify_provider_retry`）。
+                // 只落到状态行的一个进度位，不往消息流里追加行 —— 重试是「当前状态」而非
+                // 「历史事实」，堆 9 行会让消息流被噪音占满。
+                other => {
+                    match host_events::handle_host_ui_event(&mut ctx, other) {
+                        KeyFlow::ContinueLoop => continue,
+                        KeyFlow::ExitLoop => break,
+                        KeyFlow::Fallthrough => {}
+                    }
+                }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        // ── C5/C10/C15/C17：排队消息自动派发闸门（单点、单飞、事件回灌）─────────────
+        // 位置契约：**处理完一个事件之后、下一轮计算 `poll_ms` 之前**只在这里判定一次。
+        // 派发不内联复用提交逻辑，而是把正文写回输入框 + 向同一 `ctx.tx` 回灌一条合成 Enter，
+        // 让提交继续走唯一那条路径（API key 校验 → begin_turn_usage → add_user_message → spawn）。
+        // C15：取件**只能**经 `take_next_queued_for_dispatch`（闸门 + 「输入框为空」前哨 + FIFO
+        // 取件收成一个生产符号，A7 直接断言它，而不是测试内自建的复刻品）。
+        {
+            // C17：`ui_idle` 包含「无待作答/待审批」——挂起期（TurnSuspended 已把
+            // `is_streaming` 置 false 但 run 未收口）派发会让新 turn 与挂起 run 交叠。
+            let ui_idle = is_ui_idle_for_dispatch(&ctx.state);
+            // C10（契约修订 2026-11-06）：判据是「有没有**在飞轮次线程**」，不是「有没有 armed goal」
+            // —— goal armed 但续轮没在跑时，只看 goal 存在会让排队消息永不自动派发（用户感知卡住）。
+            // PA-172 §8 B3：注册表已按 `session_id` 分区 ⇒ 这里读的是「**当前会话**是否在飞」，
+            // 另一会话的在飞线程不再让本会话的排队消息卡住（反之亦然）。
+            let turn_in_flight = ctx.turn_loop_in_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&ctx.state.session_id);
+            let is_streaming = ctx.state.is_streaming;
+            // C24：闩活性 = 时间窗未过期（`now < deadline`），不再依赖「收到 InputKey 就清」。
+            let dispatch_pending = queue_dispatch_latch_active(ctx.queue_dispatch_deadline);
+            // C27：**孤儿载荷收割** —— 闩已过期但 payload 仍非空，说明上一条派发的 QAS 还在飞
+            // （或已被 composer 变更吃掉）。此刻若继续取件会在下面覆盖单槽 payload ⇒ 上一条既未
+            // 提交也未回队（静默丢正文）。故先回队该 payload、清输入框、清 payload，本轮不再派发。
+            if let Some(orphan) =
+                orphan_dispatch_payload(ctx.queue_dispatch_payload.as_deref(), dispatch_pending)
+            {
+                requeue_front(&mut ctx.state, orphan);
+                ctx.state.clear_input();
+                ctx.queue_dispatch_payload = None;
+                tui_queue_log(
+                    "warn",
+                    "composer_queue_dispatch_blocked",
+                    &ctx.state,
+                    &[
+                        ("reason", serde_json::json!("orphan_payload_requeued")),
+                        ("requeued", serde_json::json!(ctx.state.queued_count())),
+                    ],
+                );
+                ctx.dirty = true;
+                continue;
+            }
+            // C25：派发前后队列深度（纯函数 `queue_dispatch_fields` 承载字段名）。
+            let queue_depth_before = ctx.state.queued_count();
+            if let Some(next_message) = take_next_queued_for_dispatch(
+                &mut ctx.state,
+                is_streaming,
+                ui_idle,
+                turn_in_flight,
+                dispatch_pending,
+            ) {
+                // C26②：先留**权威载荷快照**（撤销/回队/分歧比对一律用它，不读输入框字节）。
+                ctx.queue_dispatch_payload = Some(next_message.clone());
+                // C14：写回经纯函数净化（正文 + 一个尾部空格）：既不覆盖正文，也不让
+                // `ends_with('\\')` 或 `/hel` 前缀劫持这次提交。
+                ctx.state.set_input(&composer_buffer_for_dispatch(&next_message));
+                ctx.state.selected_command_index = 0;
+                // C24：置时间窗闩（窗口内闸门一律不派发）。
+                ctx.queue_dispatch_deadline = Some(
+                    std::time::Instant::now() + std::time::Duration::from_millis(QUEUE_DISPATCH_LATCH_MS),
+                );
+                // 派发后队列已消费该条：清掉「已排队…」短时反馈残影，指示行回落到真实计数。
+                ctx.state.queue_notice = None;
+                // C16/C25：结构化日志（派发）。事件名与字段先绑定再一次性写入 ——
+                // 深度字段由纯函数 `queue_dispatch_fields` 承载（避免调用点手写字段名漂移）。
+                let dispatch_event = "composer_queue_dispatch";
+                let mut dispatch_fields =
+                    queue_dispatch_fields(queue_depth_before, ctx.state.queued_count());
+                dispatch_fields.push(("chars", serde_json::json!(next_message.chars().count())));
+                tui_queue_log("info", dispatch_event, &ctx.state, &dispatch_fields);
+                // C21：不直接注入 `InputKey(Enter)`，而是发**带标记的** `QueuedAutoSubmit`；
+                // 由事件循环在校验「此刻仍是空闲态」后才回灌真正的 Enter（见该变体分支）。
+                let _ = ctx.tx.send(UiEvent::QueuedAutoSubmit);
+                ctx.dirty = true;
+            }
+        }
+    }
+
+    // wave-tui-session-resilience C7/C8：退出先取消在飞 turn、有界等待收敛，
+    // 再交还终端。NFR external_call_timeout_ms ≤ 3000，绝不留下持有 tty 的活线程。
+    let inflight_turn_id = ctx.current_turn_id
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let cleanup_plan = exit_cleanup_plan(inflight_turn_id.is_some(), 3000);
+    for step in cleanup_plan {
+        match step {
+            "cancel" => {
+                if let Some(turn_id) = inflight_turn_id.as_deref() {
+                    ctx.control_plane.stop_turn(StopTurnCommand {
+                        turn_id: turn_id.to_string(),
+                        stop_reason: Some(StopReason::User),
+                    });
+                }
+            }
+            "wait" => {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3000);
+                let handles: Vec<std::thread::JoinHandle<()>> = ctx.inflight_turns
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .drain(..)
+                    .collect();
+                for handle in handles {
+                    if handle.is_finished() {
+                        let _ = handle.join();
+                        continue;
+                    }
+                    // 有界等待：预留一个轮询片给取消生效，剩余预算始终 ≤3000ms。
+                    let slice = deadline
+                        .saturating_duration_since(std::time::Instant::now())
+                        .min(std::time::Duration::from_millis(50));
+                    if !slice.is_zero() {
+                        std::thread::sleep(slice);
+                    }
+                    if handle.is_finished() {
+                        let _ = handle.join();
+                    }
+                    // 未结束的 JoinHandle 在此 drop（detach）；进程随后经 restore→hint→exit
+                    // 真正退出，不留下持有 tty 的活线程。
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 终端恢复已统一由 run_tui 的 T2c 保证器执行（catch_unwind 外层）。
+    // 返回最终 session id：退出提示 `pony resume <id>` 必须指向**这一轮真实会话**。
+    Ok(ctx.state.session_id)
+}

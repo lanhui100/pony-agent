@@ -1,0 +1,1077 @@
+//! TUI 渲染子系统入口（Wave B：从 `tui.rs` 外移）。
+
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+
+use crate::tui::{
+    AddingProviderStep, CARET, InteractionMode, REASONING_EFFORT_OPTIONS, TuiState,
+    ascii_logo, blank, blank_rail, calculate_scroll_offset, clamp_render_scroll, faint,
+    goal_panel, hairline, inline_ask_height, inline_queue_height, ink, layout_input,
+    mode_status_icon, model_window_editor, muted, pad_display, permission_panel, push_blank,
+    push_prefixed, push_wrapped, render_ask_inline, render_inline_queue, resume_list, rewind,
+    shortcuts, splash_banner, str_width, task_center, theme, truncate_width,
+    FilterType, ImageResize, StatefulImage, apply_selection_highlight,
+};
+
+pub mod composer;
+pub mod messages;
+pub mod metrics;
+pub mod panels;
+
+pub use self::composer::*;
+pub use self::messages::*;
+pub use self::metrics::*;
+pub use self::panels::*;
+
+const GUTTER: u16 = 3;
+
+/// 消息轨道：左侧 2 列承载角色/工具字形，所有正文从轨道之后起排。
+/// 这样用户正文、助手正文、工具文本共享同一条文本基线。
+pub(crate) const RAIL: usize = 2;
+
+/// 契约 C8（`.dev-team/contract-matrix-thinking-bottom-gap.md`）：消息区下缘与 Composer 色带
+/// 之间**恒定保留**的空白行数（阅读呼吸，防止最后一行正文/状态行贴住输入框）。
+///
+/// 修订 R5（2026-11-06 用户实测）：1 行偏挤 ⇒ 2 行。所有几何推导（`chat_h` 的扣除、Ask 覆盖层
+/// 的下缘补偿、`show_banner` 的阈值补偿）都必须继续引用本常量，禁止在别处写死 1/2。
+pub const CHAT_BOTTOM_GAP: u16 = 2;
+
+/// 任务抽屉下缘与输入框色带之间的**固定呼吸行**（CANVAS 空白）。
+///
+/// 抽屉内容最后一行直接贴住输入区顶部时会与输入框视觉粘连（读起来像输入框的标题）；
+/// 恒留 1 行空白后，抽屉与 Composer 是两个清晰的视觉层。
+pub const DRAWER_INPUT_GAP: u16 = 1;
+
+
+/// 输入区**最大显示行数**（含底部 1 行呼吸留白）。
+///
+/// 口径：输入框最多占 8 行；正文可视行 = `MAX_COMPOSER_ROWS - 1` 时开始出现呼吸行，
+pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
+    const MAX_CONTENT_WIDTH: u16 = 120;
+    const HEADER_BRAND: &str = "PONY";
+    let area = f.area();
+    fill(f, area, theme::CANVAS);
+    // 滚动条命中几何每帧先清空：只有本帧真的画了滚动条才会由 `render_scrollbar` 回写。
+    // 否则面板态 / 不溢出态会残留上一帧的列矩形，鼠标点击最右列就会落到不存在的轨道上。
+    state.last_scrollbar_rect = None;
+
+    // 极小终端降级：不 panic，也不输出半截布局，只给一句可读提示。
+    if area.width < 24 || area.height < 10 {
+        let lines = vec![
+            Line::from(Span::styled("终端窗口过小", muted())),
+            blank(),
+            Line::from(Span::styled("请调整到至少 24 × 10", faint())),
+        ];
+        f.render_widget(
+            Paragraph::new(lines)
+                .alignment(Alignment::Center)
+                .style(Style::default().bg(theme::CANVAS)),
+            area,
+        );
+        return;
+    }
+
+    // 超宽终端下限制正文行宽（约 120 列），并把内容列居中：
+    let content_w = area
+        .width
+        .saturating_sub(GUTTER * 2)
+        .min(MAX_CONTENT_WIDTH);
+    let content = Rect {
+        x: area.x + area.width.saturating_sub(content_w) / 2,
+        y: area.y,
+        width: content_w,
+        height: area.height,
+    };
+
+    // ── Header：一行、无底色带、无徽章 ─────────────────────────────────────
+    // 品牌锚点统一大写；工作区只显示 `~/<文件夹名称>`（全屏仅此一处，ADR 0078）；
+    // 右槽是最新数值指标（token / 缓存 / 上下文 / 速度 / 首 token），无值时留空。
+    let ws_name = workspace_header_label_with_home(&state.workspace, state.home_dir.as_deref());
+    let right_meta = header_metrics_text(state);
+    let left_w = HEADER_BRAND.len() + 5 + str_width(&ws_name);
+    let right_w = str_width(&right_meta);
+    let pad = usize::from(content.width);
+    let header_line = if pad > left_w + right_w {
+        Line::from(vec![
+            Span::styled(
+                HEADER_BRAND,
+                Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ·  ", faint()),
+            Span::styled(ws_name, muted()),
+            Span::raw(" ".repeat(pad - left_w - right_w)),
+            Span::styled(right_meta, faint()),
+        ])
+    } else if pad > left_w + 12 {
+        // 中等宽度：保留右侧指标簇，整段让位而不是整块丢弃
+        // （让位从最左开始，右端速度 / 首 token 最后退出；见 `header_metrics_text_within`）。
+        let meta = header_metrics_text_within(state, pad - left_w - 1);
+        let gap = pad.saturating_sub(left_w + str_width(&meta));
+        Line::from(vec![
+            Span::styled(
+                HEADER_BRAND,
+                Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ·  ", faint()),
+            Span::styled(ws_name, muted()),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(meta, faint()),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled(
+                HEADER_BRAND,
+                Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ·  ", faint()),
+            Span::styled(ws_name, muted()),
+        ])
+    };
+    let header_rect = Rect { height: 1, ..content };
+    f.render_widget(Paragraph::new(header_line), header_rect);
+
+    // ── 发丝线 + 呼吸留白 ─────────────────────────────────────────────────
+    let rule_rect = Rect { y: content.y + 1, height: 1, ..content };
+    f.render_widget(Paragraph::new(hairline(usize::from(content.width))), rule_rect);
+
+    // ── 底部区块尺寸：色带（1 行顶部内边距 + 输入区）+ 紧贴的指标行 ──────────
+    let composer_text_width = usize::from(content.width.saturating_sub(3).max(1));
+    let visual_lines = layout_input(&state.input_buffer, composer_text_width).len();
+    // wave-39 v3 R9：正文 + 1 行呼吸（单行输入 = 2 行）；色带 = input_h + 顶部内边距。
+    // wave-39 v4 R13：删除独立 CANVAS 间距行，input_h 末行即色带内呼吸行 → 间距视觉 2 行收为 1 行。
+    // wave-41：发送时 Composer 高度平滑衰减收拢，正文平滑展开，底部平稳下移。
+    // `MAX_COMPOSER_ROWS`：输入框最多 8 行（含呼吸行），超出后正文窗口跟随光标。
+    let target_input_h = composer_input_height(visual_lines);
+    let input_h = if let Some(anim_h) = state.anim_composer_h {
+        if anim_h > target_input_h {
+            let next_h = anim_h.saturating_sub(1);
+            state.anim_composer_h = if next_h > target_input_h { Some(next_h) } else { None };
+            anim_h
+        } else {
+            state.anim_composer_h = None;
+            target_input_h
+        }
+    } else {
+        target_input_h
+    };
+    // W3b：子会话身份徽标占 1 行（主会话 `badge_h = 0`，几何与改动前完全一致）。
+    // 只在真正绘制徽标的模式（Normal / Ask）占行，面板态不预留空行。
+    let badge_h = u16::from(
+        state.sub_session.is_some()
+            && matches!(
+                state.mode,
+                InteractionMode::Normal | InteractionMode::AskUserQuestion
+            ),
+    );
+    let band_h = input_h + 1 + badge_h;
+    // 底色基座 = 色带 + 状态条。自下而上：状态条 → 输入框色带 → 打断层 → 任务抽屉 → 正文。
+    let bottom_h = input_h + 2 + badge_h;
+    let bottom_top = area.y.saturating_add(area.height).saturating_sub(bottom_h);
+    let chat_top = content.y + 3; // header + rule + 1 行呼吸
+    let ask_inline_h = inline_ask_height(state, usize::from(content.width));
+    // B194：排队面板与 Ask 同构；二者同时在场时让位给 Ask（计数仍在状态条）。
+    let queue_inline_h = if ask_inline_h > 0 {
+        0
+    } else {
+        inline_queue_height(state, usize::from(content.width))
+    };
+    // 权限审批：与 Ask / 排队同构的底部内联打断层（不再是居中弹窗）。
+    let permission_inline_h = permission_panel::inline_permission_height(
+        state,
+        bottom_top.saturating_sub(chat_top),
+    );
+    // 打断层占位：贴基座上缘，永不越过 header。
+    let blocker_h = ask_inline_h
+        .max(queue_inline_h)
+        .max(permission_inline_h)
+        .min(bottom_top.saturating_sub(chat_top));
+    // 打断层下缘 = 基座上缘（它自己就是贴基座的那一段）；抽屉再叠在打断层之上。
+    let inline_bottom = bottom_top;
+    // 抽屉锚点：关闭时**不扣**打断层高度（否则 Ask/Queue 会经由 chat_rect 改变消息几何，
+    // 破坏契约 C8 与既有 O2 用例）；只有抽屉真的打开时才叠到打断层之上。
+    //
+    // 抽屉与输入框色带之间恒定留 `DRAWER_INPUT_GAP` 行 CANVAS 空白：抽屉内容行直接贴住
+    // 输入框顶部色带时，最后一行与输入区视觉粘连、读起来像输入框的标题（2026-11-25 UX 反馈）。
+    let drawer_bottom = if state.task_center.is_some() {
+        inline_bottom
+            .saturating_sub(blocker_h)
+            .saturating_sub(DRAWER_INPUT_GAP)
+            .max(chat_top)
+    } else {
+        inline_bottom
+    };
+    // 任务抽屉：高度按内容自适应（折行后行数）、上限为可用正文区的 2/3。抽屉参与底部几何，
+    // 正文区随之缩短 ⇒ 最新消息始终在抽屉上方可见（无需滚动锚点补偿）。
+    let drawer_h = task_center::height_for_width(
+        state,
+        drawer_bottom.saturating_sub(chat_top),
+        usize::from(content.width),
+    );
+    let drawer_rect = Rect {
+        x: content.x,
+        y: drawer_bottom.saturating_sub(drawer_h),
+        width: content.width,
+        height: drawer_h,
+    };
+    // 行焦点滚动可见性判定需要「最近一帧抽屉真实高度」；关闭时清空，避免陈旧值参与折算。
+    state.last_drawer_height = if drawer_h > 0 { Some(drawer_h) } else { None };
+    let chat_bottom = drawer_rect.y;
+    // 契约 C8（`.dev-team/contract-matrix-thinking-bottom-gap.md`）：消息区下缘与
+    // Composer 色带之间恒定保留 `CHAT_BOTTOM_GAP` 行空白（抽屉在场时即与抽屉之间）。
+    let chat_h = chat_bottom
+        .saturating_sub(chat_top)
+        .saturating_sub(CHAT_BOTTOM_GAP);
+    let chat_rect = Rect {
+        x: content.x,
+        y: chat_top,
+        width: content.width,
+        height: chat_h.max(1),
+    };
+    // 打断层是覆盖层而非布局项：下缘贴 `inline_bottom`（有抽屉时即抽屉顶），不得越过 header。
+    let ask_rect = if ask_inline_h > 0 {
+        let ask_y = chat_rect.y.max(inline_bottom.saturating_sub(ask_inline_h));
+        Rect {
+            x: content.x,
+            y: ask_y,
+            width: content.width,
+            height: inline_bottom.saturating_sub(ask_y).min(ask_inline_h),
+        }
+    } else {
+        Rect::default()
+    };
+    let queue_rect = if queue_inline_h > 0 {
+        let queue_y = chat_rect.y.max(inline_bottom.saturating_sub(queue_inline_h));
+        Rect {
+            x: content.x,
+            y: queue_y,
+            width: content.width,
+            height: inline_bottom.saturating_sub(queue_y).min(queue_inline_h),
+        }
+    } else {
+        Rect::default()
+    };
+    // 权限审批内联面板：与 Ask / 排队同一位置口径（下缘贴 `inline_bottom`）。
+    let permission_rect = if permission_inline_h > 0 {
+        let perm_y = chat_rect.y.max(inline_bottom.saturating_sub(permission_inline_h));
+        Rect {
+            x: content.x,
+            y: perm_y,
+            width: content.width,
+            height: inline_bottom.saturating_sub(perm_y).min(permission_inline_h),
+        }
+    } else {
+        Rect::default()
+    };
+    state.last_chat_rect = Some(chat_rect);
+
+    // ── 会话正文：轨道标记 + 单色正文 + 分层工具行 ─────────────────────────
+    let width = usize::from(chat_rect.width);
+    // 契约（修订11 步骤3）：正文行来自布局缓存，按可见窗口切片后渲染；
+    // `body_lines` 仅承载「空态引导」（行数很少，无需虚拟化），
+    // `trailing_status_lines` 承载正文末尾的流式状态行。
+    let mut body_lines: Vec<Line<'static>> = Vec::new();
+    let mut trailing_status_lines: Vec<Line<'static>> = Vec::new();
+    let rail_blank = || blank_rail(Style::default());
+
+    // 契约 F-I：命令匹配每帧只算一次（空态引导 / 斜杠菜单 / 补全共用同一结果）。
+    let frame_matching_commands = state.matching_commands();
+
+    // 图形协议品牌标在正文中的起始行（渲染位图用；`None` = 字符画路径）。
+    let mut splash_banner_line: Option<usize> = None;
+    if state.messages.is_empty() {
+        let mut splash: Vec<Line<'static>> = Vec::new();
+        // 短终端不硬塞品牌画：尺寸阶梯 / 宽度降档 / 图形协议位图判定全部收敛在
+        // `splash::splash_banner`（单点真值，`None` = 只留定位语 + 命令入口）。
+        let banner = splash_banner(state, width, chat_h);
+        let show_banner = banner.is_some();
+        let mut banner_draw_logo = true;
+        if let Some((banner_lines, use_image)) = banner {
+            banner_draw_logo = !use_image;
+            splash.push(blank());
+            splash.extend(banner_lines);
+            splash.push(blank());
+        }
+        splash.push(Line::from(Span::styled(
+            "  终端里的自主智能体。",
+            Style::default().fg(theme::MUTED),
+        )));
+        if frame_matching_commands.is_empty() {
+            splash.push(blank());
+            splash.extend(ascii_logo());
+        }
+        // 空态留白构图：按正文区 1/3 高度锚定，避免顶部挤、底部空。
+        let top_pad = (usize::from(chat_h)).saturating_sub(splash.len()) / 3;
+        for _ in 0..top_pad {
+            body_lines.push(blank());
+        }
+        // splash[0] 是品牌画上方的留白行，位图从下一行开始铺。
+        if show_banner && !banner_draw_logo {
+            splash_banner_line = Some(top_pad + 1);
+        }
+        for line in splash {
+            push_wrapped(&mut body_lines, line, width);
+        }
+    } else {
+        // 契约（修订11 步骤2）：命中缓存时只重算最后一条；脏则全量重建。
+        // 步骤3：正文行不再整体拷进临时缓冲 —— 渲染时按可见窗口从缓存切片。
+        state.ensure_render_cache(width, state.spinner_tick);
+
+        // 进行中的一行极简状态（不打断阅读节奏，紧凑规整，不晃动）
+        // wave-60 §C9：stopping 是用户此刻唯一关心的进行中态 ⇒ 即便正处于工具执行也保留该行，
+        // 否则「正在停止…」在工具执行期不可见（终态由 turn:cancelled 驱动，见 apply_stop_terminal）。
+        // 本轮 C10 → 对齐 dsh RunningStatus：**整个运行期恒显**（含工具执行期与非折叠态），
+        // 门只在 `should_render_running_status` 一处定义，杜绝「候选算得出、渲染点却不画」。
+        if should_render_running_status(state) {
+            let need_blank = state
+                .render_cache
+                .cache_lines
+                .last()
+                .and_then(|block| block.last())
+                .is_some_and(|line| {
+                    !line.spans.is_empty()
+                        && !line.spans.iter().all(|span| span.content.trim().is_empty())
+                });
+            if need_blank {
+                push_blank(&mut trailing_status_lines);
+            }
+            // 状态行唯一刷新点：受 min-dwell 约束（工具态不再一闪而过），折叠态下
+            // 生成/思考期携带轮内工具活动（「刚做了什么」是折叠后唯一的过程信息）。
+            let elapsed = elapsed_label(state);
+            let budget = width
+                .saturating_sub(16)
+                .saturating_sub(str_width(&elapsed));
+            let (word, style) = status_line_now(state, budget);
+            // B218：文本合成单点（门已由 `should_render_running_status` 判为开，故恒 `Some`；
+            // 防御性回落保证「算不出文案」也不会整行消失）。
+            // B231：只拼「状态词 + 耗时」——状态行不追加「上游 / 首字节 / 已静默」等工程附注。
+            let text = compose_running_status_text(state, &word, &elapsed).unwrap_or(word);
+            let prefix = vec![Span::styled(
+                format!("{} ", mode_status_icon(&state.runtime_mode, state.spinner_tick)),
+                Style::default().fg(theme::ACCENT_DIM),
+            )];
+            push_prefixed(
+                &mut trailing_status_lines,
+                prefix,
+                rail_blank(),
+                Line::from(Span::styled(text, style)),
+                width.saturating_sub(RAIL),
+            );
+        }
+    }
+
+    // 精确滚动：总行数 = 布局缓存行数 + 正文末尾的流式状态行（空态用自身的引导行）。
+    let visible = usize::from(chat_rect.height);
+    let cache_total = if state.messages.is_empty() {
+        0
+    } else {
+        state.render_cache.stats.total_lines
+    };
+    let total = if state.messages.is_empty() {
+        body_lines.len()
+    } else {
+        cache_total + trailing_status_lines.len()
+    };
+    // 契约 C8/C9（`.dev-team/contract-matrix-thinking-bottom-gap.md`）：间距行必须是
+    // 「最后一条内容行之后的第一行」。各消息块自带的尾部空行（如用户块的 SURFACE 下内边距）
+    // 不参与滚动锚定，否则贴底时视口末行落在空白内边距上，内容与间距行之间会凭空多出 1 行空白。
+    let trailing_blanks = {
+        let is_blank_line =
+            |line: &Line<'static>| line.spans.iter().all(|span| span.content.trim().is_empty());
+        let mut count = 0usize;
+        let mut tail_has_content = false;
+        for line in trailing_status_lines.iter().rev() {
+            if is_blank_line(line) {
+                count += 1;
+            } else {
+                tail_has_content = true;
+                break;
+            }
+        }
+        if !tail_has_content {
+            'blocks: for block in state.render_cache.cache_lines.iter().rev() {
+                for line in block.iter().rev() {
+                    if is_blank_line(line) {
+                        count += 1;
+                    } else {
+                        break 'blocks;
+                    }
+                }
+            }
+        }
+        count
+    };
+    let scroll_total = total.saturating_sub(trailing_blanks);
+    let max_offset = scroll_total.saturating_sub(visible);
+    // 契约 F-H：max_scroll_offset 以 u32 承载（>65535 视觉行不再回绕跳顶）。
+    state.max_scroll_offset = calculate_scroll_offset(scroll_total, visible);
+    // usize → u32 的统一饱和口径（仅在 >4G 视觉行的不可能场景触发）。
+    let to_u32 = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+
+    let effective_offset: u32 = if state.auto_scroll {
+        let current = usize::try_from(state.scroll_offset).unwrap_or(0);
+        if current < max_offset {
+            let diff = max_offset - current;
+            // 阻尼平滑跟随：新消息涌入或状态下移时，以阻尼步长平滑推进行，消除画面撕裂
+            let step = if diff > 6 {
+                3
+            } else if diff > 2 {
+                2
+            } else {
+                1
+            };
+            let next = to_u32((current + step).min(max_offset));
+            state.scroll_offset = next;
+            next
+        } else {
+            let clamped = to_u32(current.min(max_offset));
+            state.scroll_offset = clamped;
+            clamped
+        }
+    } else {
+        let clamped = to_u32((usize::try_from(state.scroll_offset).unwrap_or(0)).min(max_offset));
+        state.scroll_offset = clamped;
+        clamped
+    };
+    state.effective_scroll_offset = effective_offset;
+
+    // 契约（修订11 步骤3）：只把窗口 `[start, start + visible)` 喂给 Paragraph，scroll 归零。
+    // 空态引导行很少，仍整份渲染（保留原有滚动语义），因此这里分两条路径。
+    let window_start = (usize::try_from(effective_offset).unwrap_or(0)).min(max_offset);
+    let (mut render_lines, render_scroll, first_line_index) = if state.messages.is_empty() {
+        (
+            body_lines,
+            clamp_render_scroll(effective_offset),
+            0usize,
+        )
+    } else {
+        let window_end = (window_start + visible).min(scroll_total);
+        let mut window = collect_window_lines(&state.render_cache.cache_lines, window_start, window_end);
+        // 末尾流式状态行（逻辑行号从 `cache_total` 起）。
+        if window_end > cache_total {
+            let from = window_start.saturating_sub(cache_total);
+            if from < trailing_status_lines.len() {
+                window.extend(trailing_status_lines[from..].iter().cloned());
+            }
+        }
+        (window, 0u16, window_start)
+    };
+    // 鼠标选区高亮：绝对行号 → 当前窗口行号（窗口只是全量行的一段）。
+    let selection_range = state.mouse_selection.normalized_range();
+    apply_selection_highlight(&mut render_lines, first_line_index, selection_range);
+    f.render_widget(
+        Paragraph::new(render_lines)
+            .style(Style::default().bg(theme::CANVAS))
+            .scroll((render_scroll, 0)),
+        chat_rect,
+    );
+
+    // 契约 C2/C3：右侧滚动条只覆盖消息区。全屏模态面板会整体清场（见下方 Clear），
+    // 故只在消息区真实可见的模式下绘制；面板本身是居中矩形，不依赖该列。
+    if matches!(
+        state.mode,
+        InteractionMode::Normal | InteractionMode::PlanMode
+    ) {
+        render_scrollbar(f, chat_rect, state);
+    }
+
+    // 图形协议品牌标：铺在字符画占位矩形上（位图画布底色不透明，可完整覆盖占位）。
+    if let Some(banner_line) = splash_banner_line {
+        let scroll = i32::try_from(state.effective_scroll_offset).unwrap_or(i32::MAX);
+        let chat_top = i32::from(chat_rect.y);
+        let chat_bottom = chat_top + i32::from(chat_rect.height);
+        let top = chat_top + i32::try_from(banner_line).unwrap_or(i32::MAX) - scroll;
+        if let Some(image) = state.splash_image.as_mut() {
+            if top >= chat_top && top < chat_bottom {
+                let height = image.rows.min(u16::try_from((chat_bottom - top).max(0)).unwrap_or(0));
+                let width = image.cols.min(chat_rect.width.saturating_sub(1));
+                if width > 0 && height > 0 {
+                    let image_rect = Rect {
+                        x: chat_rect.x + 1,
+                        y: u16::try_from(top.max(0)).unwrap_or(0),
+                        width,
+                        height,
+                    };
+                    let widget = StatefulImage::new()
+                        .resize(ImageResize::Fit(Some(FilterType::Lanczos3)));
+                    f.render_stateful_widget(widget, image_rect, &mut image.protocol);
+                }
+            }
+        }
+    }
+
+    // 其他浮层仍先清场；Ask 仅覆盖自身矩形，未遮挡的历史消息保持原样。
+    if !matches!(
+        state.mode,
+        InteractionMode::Normal
+            | InteractionMode::AskUserQuestion
+            | InteractionMode::PermissionApproval
+    ) {
+        f.render_widget(ratatui::widgets::Clear, chat_rect);
+        f.render_widget(
+            Block::default().style(Style::default().bg(theme::CANVAS)),
+            chat_rect,
+        );
+    }
+
+    // ── 权限审批覆盖层（底部内联）：下缘贴 `inline_bottom`，不遮正文 ──────────
+    if permission_rect.height > 0 {
+        f.render_widget(ratatui::widgets::Clear, permission_rect);
+        permission_panel::render_permission_inline(f, permission_rect, state);
+    }
+
+    // ── Ask 覆盖层：下缘贴 Composer 上缘，消息几何不随面板开关变化 ──────────
+    if ask_rect.height > 0 {
+        // 仅清自己的覆盖矩形：既抹掉底层字形/宽字符占位，又不影响未遮挡历史。
+        f.render_widget(ratatui::widgets::Clear, ask_rect);
+        render_ask_inline(f, ask_rect, state);
+    }
+
+    // ── 排队面板覆盖层（B194）：正文逐条可见，Alt+S 立即发送 ────────────────
+    if queue_rect.height > 0 {
+        f.render_widget(ratatui::widgets::Clear, queue_rect);
+        render_inline_queue(f, queue_rect, state);
+    }
+
+    // ── Composer：整宽表面色带 = 1 行顶部内边距 + 输入区；指标行紧贴其下 ──────
+    // 色带与内容列严格同宽：与 header 发丝线共用同一条左右基准。
+    let band_x = content.x;
+    let band_w = content.width;
+    let band = Rect {
+        x: band_x,
+        y: bottom_top,
+        width: band_w,
+        height: band_h,
+    };
+    // 普通态渲染输入区；Ask 态保留色带与指标行，只把输入区换成「等待选择」提示，
+    // 让问答面板成为信息流底部的一段，而不是遮罩式弹窗。
+    if matches!(
+        state.mode,
+        InteractionMode::Normal
+            | InteractionMode::AskUserQuestion
+            | InteractionMode::PermissionApproval
+    ) {
+        fill(f, band, theme::SURFACE);
+        // wave-39 v4 R13：色带末行是呼吸行（整行空白）。v4 起它同时是「输入正文 → 指标行」之间
+        // 唯一的 1 行视觉间距；底色按色带 content 宽铺设，左右沟槽列保持 CANVAS。
+        let breathing_rect = Rect {
+            x: content.x,
+            y: bottom_top.saturating_add(band_h).saturating_sub(1),
+            width: content.width,
+            height: 1,
+        };
+        f.render_widget(
+            Block::default().style(Style::default().bg(theme::SURFACE)),
+            breathing_rect,
+        );
+        if visual_lines > usize::from(MAX_COMPOSER_ROWS) && state.mode == InteractionMode::Normal {
+            let badge = format!("共 {visual_lines} 行 · ↑↓ 滚动编辑 ");
+            let badge_w = str_width(&badge);
+            let pad_w = usize::from(content.width).saturating_sub(badge_w);
+            let top_pad_rect = Rect {
+                x: content.x,
+                y: bottom_top,
+                width: content.width,
+                height: 1,
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(" ".repeat(pad_w), Style::default().bg(theme::SURFACE)),
+                    Span::styled(
+                        truncate_width(&badge, usize::from(content.width)),
+                        Style::default().fg(theme::GHOST).bg(theme::SURFACE),
+                    ),
+                ]))
+                .style(Style::default().bg(theme::SURFACE)),
+                top_pad_rect,
+            );
+        }
+
+        let input_rect = Rect {
+            x: content.x,
+            y: bottom_top.saturating_add(1),
+            width: content.width,
+            height: input_h,
+        };
+        if state.mode == InteractionMode::AskUserQuestion {
+            render_ask_band_hint(f, input_rect, state);
+        } else {
+            render_input(f, input_rect, state);
+        }
+
+        // W3b：子会话身份徽标（输入区正下方 1 行，与色带同一门）。
+        // 主会话 `badge_h = 0` ⇒ 不出现空行。
+        if badge_h > 0 {
+            if let Some(context) = state.sub_session.as_ref() {
+                let badge_rect = Rect {
+                    x: content.x,
+                    y: bottom_top.saturating_add(1).saturating_add(input_h),
+                    width: content.width,
+                    height: 1,
+                };
+                render_sub_session_badge(f, badge_rect, context);
+            }
+        }
+
+        // wave-39 v4 R13：状态行紧贴色带下方（删除 v3 独立 CANVAS 间距行）；
+        // 状态行不在色带内：整行 GHOST 前景 + CANVAS 背景，绝不写出内容列。
+        let status_rect = Rect {
+            x: content.x,
+            y: bottom_top.saturating_add(band_h),
+            width: content.width,
+            height: 1,
+        };
+        f.render_widget(
+            Paragraph::new(status_line(state, usize::from(content.width)))
+                .style(Style::default().bg(theme::CANVAS).fg(theme::GHOST)),
+            status_rect,
+        );
+    }
+
+    // ── 任务抽屉（非模态）：正文区已为其让位，最新消息始终在抽屉上方可见 ────
+    if drawer_rect.height > 0 {
+        task_center::render(f, drawer_rect, state);
+    }
+
+    // ── 斜杠命令面板：浮于输入区之上，两条发丝线夹一段浅表面 ──────────────
+    let match_cmds = &frame_matching_commands;
+    if !match_cmds.is_empty() && state.mode == InteractionMode::Normal {
+        // 契约 C-6：行数上限随命令表与窗口可用行数自适应，不再硬编码 8。
+        // 菜单浮于输入带上方（上下发丝线各 1 + 与输入区呼吸 1），底边不得越过聊天区顶边，
+        // 故可用行数由 `band.y - chat_rect.y` 派生（预留 4 行）；窗口不足才截断，最少 3 行。
+        let available_rows = usize::from(
+            band.y.saturating_sub(chat_rect.y.saturating_add(4)),
+        );
+        let rows = u16::try_from(match_cmds.len().min(available_rows.max(3))).unwrap_or(u16::MAX);
+        let menu_h = rows + 2;
+        let selected = state
+            .selected_command_index
+            .min(match_cmds.len().saturating_sub(1));
+        let (window_start, window_end) = panel_window(match_cmds.len(), selected, usize::from(rows));
+        let desc_w = match_cmds
+            .iter()
+            .take(window_end)
+            .skip(window_start)
+            .map(|(_, d)| str_width(d))
+            .max()
+            .unwrap_or(0);
+        // 几何：竖条 1 + 空格 1 + 命令列 12 + 描述 + 右侧留白 2
+        let need_w = u16::try_from(16usize + desc_w + 2).unwrap_or(u16::MAX);
+        // 契约 F-A：窄终端（24–33 列）下 `clamp(28, content.width.min(64))` 会 min > max
+        // 直接 panic（core cmp.rs:1092 min <= max）。先派生安全区间：max_w 至少 1（极端列宽
+        // 也不越界），min_w 取 28 但永不超过 max_w ⇒ min_w <= max_w 恒成立，结果必落在 [1, max_w]。
+        // 纵向不足时仍由下方 `menu_rect.y > chat_rect.y` 守卫整体跳过（不渲染残缺菜单）。
+        let max_w = content.width.clamp(1, 64);
+        let min_w = 28.min(max_w);
+        let menu_w = need_w.clamp(min_w, max_w);
+        let menu_y = band.y.saturating_sub(menu_h + 1); // 与输入区留一行呼吸
+        let menu_rect = Rect {
+            x: content.x,
+            y: menu_y,
+            width: menu_w,
+            height: menu_h,
+        };
+        if menu_rect.y > chat_rect.y {
+            f.render_widget(ratatui::widgets::Clear, menu_rect);
+            let block = Block::default()
+                .borders(Borders::TOP | Borders::BOTTOM)
+                .border_type(BorderType::Plain)
+                .border_style(Style::default().fg(theme::HAIRLINE))
+                .style(Style::default().bg(theme::SURFACE));
+            let inner = block.inner(menu_rect);
+            f.render_widget(block, menu_rect);
+
+            let inner_w = usize::from(inner.width);
+            let mut menu_lines: Vec<Line<'static>> = Vec::new();
+            for (idx, (cmd, desc)) in match_cmds
+                .iter()
+                .enumerate()
+                .take(window_end)
+                .skip(window_start)
+            {
+                let is_sel = idx == selected;
+                let bg = if is_sel { theme::SURFACE_SEL } else { theme::SURFACE };
+                let cmd_col = pad_display(cmd, 11);
+                let used = 2 + str_width(&cmd_col) + str_width(desc);
+                let mut spans = vec![
+                    Span::styled(
+                        if is_sel { "▏" } else { " " },
+                        if is_sel {
+                            Style::default().fg(theme::ACCENT).bg(bg)
+                        } else {
+                            Style::default().bg(bg)
+                        },
+                    ),
+                    Span::styled(
+                        format!(" {cmd_col}"),
+                        if is_sel {
+                            Style::default()
+                                .fg(theme::INK)
+                                .bg(bg)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default().fg(theme::INK_SOFT).bg(bg)
+                        },
+                    ),
+                    Span::styled(
+                        (*desc).to_string(),
+                        if is_sel {
+                            Style::default().fg(theme::INK_SOFT).bg(bg)
+                        } else {
+                            Style::default().fg(theme::MUTED).bg(bg)
+                        },
+                    ),
+                    Span::styled(
+                        " ".repeat(inner_w.saturating_sub(used)),
+                        Style::default().bg(bg),
+                    ),
+                ];
+                spans.retain(|s| !s.content.is_empty());
+                menu_lines.push(Line::from(spans));
+            }
+            f.render_widget(
+                Paragraph::new(menu_lines).style(Style::default().bg(theme::SURFACE)),
+                inner,
+            );
+        }
+    }
+
+    // ── 模态面板（会话 / 提供商 / 模型 / 新增提供商）──────────────────────
+    let max_rows = usize::from(area.height.saturating_sub(8).max(3));
+    let panel_rect = |w: u16, h: u16| -> Rect {
+        let pw = w.min(area.width.saturating_sub(4)).max(20);
+        let ph = h.min(area.height.saturating_sub(2)).max(6);
+        Rect {
+            x: area.x + (area.width.saturating_sub(pw)) / 2,
+            y: area.y + (area.height.saturating_sub(ph)) / 2,
+            width: pw,
+            height: ph,
+        }
+    };
+
+    if state.mode == InteractionMode::SelectingSession {
+        // 契约 C3：N = **可见行数**（`session_list` 已经过 C2 过滤），不是数据面总数。
+        let total = state.session_list.len();
+        let shown = total.min(10.min(max_rows)).max(1);
+        let selected = state
+            .selected_session_index
+            .min(total.saturating_sub(1));
+        let (start, end) = panel_window(total, selected, shown);
+        // 裁决 R8：`a` 打开归档显示时标题追加 `· 含归档`（归档行本身只 dim，不加右列后缀）。
+        // 全程用 `format!` 拼接（`push_str(&format!(..))` 触 `clippy::format_push_string`）。
+        let shown_suffix = if total > shown {
+            format!("（{}/{}）", selected + 1, total)
+        } else {
+            String::new()
+        };
+        let title = if state.show_archived_sessions {
+            format!("会话 · 共 {total} 条 · 含归档{shown_suffix}")
+        } else {
+            format!("会话 · 共 {total} 条{shown_suffix}")
+        };
+        // 面板宽 `min(96, 终端宽 - 4)`：`panel_rect` 自带 `min(area.width - 4)` 与 20 列下限。
+        let rect = panel_rect(96, u16::try_from(shown).unwrap_or(u16::MAX).saturating_add(4));
+        // A3：面板内宽 < 70 时用短 hint —— 长 hint 与标题同排会把分隔行挤掉（80 列终端可复现）。
+        let hint = if usize::from(rect.width).saturating_sub(2) < 70 {
+            "↑↓ ↵ esc"
+        } else {
+            "↑↓ 选择 · ↵ 确认 · a 显示归档 · d 归档 · u 取消归档 · Esc 取消"
+        };
+        let body = draw_panel(f, rect, &title, hint);
+        // 裁决 R1：行宽一律用**面板内层正文宽度** `body.width`，绝不用面板外宽。
+        // 行结构里固定预留 2 列（选择条 + 呼吸位），故纯函数的 width = `body.width - 2`，
+        // 使 `resume_row_line` 的整行宽度精确等于 `body.width`（不越界、不二次截断）。
+        let inner_w = usize::from(body.width);
+        let row_width = inner_w.saturating_sub(2);
+        let current_workspace_id = state.active_workspace_id.clone();
+        let current_session_id = state.session_id.clone();
+        let mut lines_out: Vec<Line<'static>> = Vec::new();
+        if state.session_list.is_empty() {
+            // 契约 C3：空态首段固定带两个数据面计数；有归档被隐藏时明示「按 a 显示」。
+            let base = format!(
+                "  暂无历史会话（当前工作区 {} 条 · 全部 {} 条）",
+                state.session_data_current_workspace, state.session_data_total
+            );
+            let empty = if state.session_hidden_archived > 0 {
+                format!(
+                    "{base}（归档 {} 条已隐藏 · 按 a 显示）",
+                    state.session_hidden_archived
+                )
+            } else {
+                base
+            };
+            lines_out.push(Line::from(Span::styled(empty, faint())));
+        } else {
+            for (idx, item) in state.session_list.iter().enumerate().take(end).skip(start) {
+                let selected_row = idx == selected;
+                // 契约 C1：行文本（跨区前缀 / 时间 / 当前 / 短 id / 截断）只由纯函数决定。
+                let parts = resume_list::resume_row_parts(
+                    &resume_list::ResumeRowInput {
+                        session_id: &item.id,
+                        title: &item.title,
+                        workspace_id: item.workspace_id.as_deref(),
+                        workspace_label: item.workspace_label.as_deref(),
+                        updated_at: &item.updated_at,
+                        archived: item.archived,
+                        is_active: item.id == current_session_id,
+                        is_selected: selected_row,
+                        current_workspace_id: current_workspace_id.as_deref(),
+                    },
+                    row_width,
+                );
+                // 裁决 R8：归档行只在 `a` 显示时出现（C2），渲染只加 dim，不加右列后缀。
+                lines_out.push(resume_row_line(
+                    ResumeRowFlags {
+                        selected: selected_row,
+                        archived: item.archived,
+                    },
+                    &parts,
+                    inner_w,
+                ));
+            }
+        }
+        f.render_widget(
+            Paragraph::new(lines_out).style(Style::default().bg(theme::SURFACE)),
+            body,
+        );
+    }
+
+    // ADR 0113「撤回」：与其它选择器同层的居中覆盖层（轮次 → 范围两段式）。
+    if state.mode == InteractionMode::Rewind {
+        rewind::render(f, area, state, max_rows);
+    }
+
+    if state.mode == InteractionMode::SelectingProvider {
+        let total = state.provider_list.len();
+        let shown = total.min(10.min(max_rows)).max(1);
+        let selected = state
+            .selected_provider_index
+            .min(total.saturating_sub(1));
+        let (start, end) = panel_window(total, selected, shown);
+        let title = if total > shown {
+            format!("提供商 · {}/{}", selected + 1, total)
+        } else {
+            "提供商".to_string()
+        };
+        let rect = panel_rect(84, u16::try_from(shown).unwrap_or(u16::MAX).saturating_add(4));
+        let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 选模型 · a 新增 · d 删除 · Esc 取消");
+        let inner_w = usize::from(body.width);
+        let mut lines_out: Vec<Line<'static>> = Vec::new();
+        if state.provider_list.is_empty() {
+            lines_out.push(Line::from(Span::styled(
+                "  尚未配置，按 a 新增",
+                faint(),
+            )));
+        } else {
+            for (idx, item) in state.provider_list.iter().enumerate().take(end).skip(start) {
+                let selected_row = idx == selected;
+                let active = item.id == state.current_provider_id;
+                let right = if active {
+                    format!("{} · 当前", item.protocol)
+                } else {
+                    item.protocol.clone()
+                };
+                lines_out.push(list_row(selected_row, &item.name, &right, inner_w));
+            }
+        }
+        f.render_widget(
+            Paragraph::new(lines_out).style(Style::default().bg(theme::SURFACE)),
+            body,
+        );
+    }
+
+    if state.mode == InteractionMode::SelectingModel {
+        // Ctrl+F 优选项整体前置于列表之上，并参与统一导航（ADR 0100）：
+        // 索引空间 = 优选栏行数 + 全部模型行数，高亮 / 确认 / 快捷键共用 model_panel_item_at 映射。
+        let preferred_items = model_preferred_items(state);
+        let pref_count = preferred_items.len();
+        let total = pref_count + state.model_list.len();
+        let shown = state.model_list.len().min(12.min(max_rows)).max(1);
+        let selected = state
+            .selected_model_index
+            .min(total.saturating_sub(1));
+        // 选中落在优选栏时全部模型窗口回顶；否则按偏移锚定滚动窗口。
+        let (start, end) = panel_window(
+            state.model_list.len(),
+            selected.saturating_sub(pref_count),
+            shown,
+        );
+        let title = if total > shown {
+            format!(
+                "模型 · {}/{} · 优选 {}",
+                selected + 1,
+                total,
+                state.model_preferences.preferred.len()
+            )
+        } else {
+            format!("模型 · 优选 {}", state.model_preferences.preferred.len())
+        };
+        // 优选 caption + 优选行 + 1 行分区间距 + 全部模型 caption。
+        let pref_rows = if preferred_items.is_empty() {
+            0
+        } else {
+            preferred_items.len() + 3
+        };
+        let rect = panel_rect(84, u16::try_from(shown + pref_rows).unwrap_or(u16::MAX).saturating_add(4));
+        let body = draw_panel(
+            f,
+            rect,
+            &title,
+            "↑↓ 选择 · ↵ 确认 · ⌃D 设默认 · ⌃F 优选 · w 能力 · r 刷新 · Esc 取消",
+        );
+        let inner_w = usize::from(body.width);
+        let mut lines_out: Vec<Line<'static>> = Vec::new();
+        if !preferred_items.is_empty() {
+            lines_out.push(Line::from(Span::styled(" 优选", faint())));
+            for (idx, item) in preferred_items.iter().enumerate() {
+                lines_out.push(list_row(
+                    idx == selected,
+                    &model_display_name(item),
+                    &model_badges(state, item),
+                    inner_w,
+                ));
+            }
+            // 优选栏与全部模型之间留 1 行页面底色间距（ADR 0100）。
+            lines_out.push(Line::from(""));
+            lines_out.push(Line::from(Span::styled(" 全部模型", faint())));
+        }
+        if state.model_list.is_empty() {
+            lines_out.push(Line::from(Span::styled(
+                "  当前提供商没有可用模型",
+                faint(),
+            )));
+        } else {
+            for (idx, item) in state.model_list.iter().enumerate().take(end).skip(start) {
+                let selected_row = pref_count + idx == selected;
+                let right = model_badges(state, item);
+                lines_out.push(list_row(
+                    selected_row,
+                    &model_display_name(item),
+                    &right,
+                    inner_w,
+                ));
+            }
+        }
+        f.render_widget(
+            Paragraph::new(lines_out).style(Style::default().bg(theme::SURFACE)),
+            body,
+        );
+    }
+
+    if state.mode == InteractionMode::SelectingReasoningEffort {
+        let total = REASONING_EFFORT_OPTIONS.len();
+        let shown = total.min(10.min(max_rows)).max(1);
+        let selected = state
+            .selected_reasoning_effort_index
+            .min(total.saturating_sub(1));
+        let (start, end) = panel_window(total, selected, shown);
+        let title = "思考强度 (Reasoning Effort)".to_string();
+        let rect = panel_rect(76, u16::try_from(shown).unwrap_or(u16::MAX).saturating_add(4));
+        let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 确认 · Esc 取消");
+        let inner_w = usize::from(body.width);
+        let mut lines_out: Vec<Line<'static>> = Vec::new();
+        for (idx, (opt_eff, name, desc)) in REASONING_EFFORT_OPTIONS.iter().enumerate().take(end).skip(start) {
+            let selected_row = idx == selected;
+            let active = opt_eff == &state.reasoning_effort;
+            let right = if active {
+                format!("{desc} · 当前")
+            } else {
+                (*desc).to_string()
+            };
+            lines_out.push(list_row(selected_row, name, &right, inner_w));
+        }
+        f.render_widget(
+            Paragraph::new(lines_out).style(Style::default().bg(theme::SURFACE)),
+            body,
+        );
+    }
+
+    if state.mode == InteractionMode::AddingProvider {
+        let rect = panel_rect(64, 9);
+        let body = draw_panel(f, rect, "新增提供商", "回车 下一步 · Esc 取消");
+        let inner_w = usize::from(body.width);
+        let (step, prompt) = match state.add_provider_step {
+            AddingProviderStep::Name => ("1 / 3  name", "Provider 名称"),
+            AddingProviderStep::BaseUrl => ("2 / 3  base url", "Base URL（http:// 或 https://）"),
+            AddingProviderStep::ApiKey => ("3 / 3  api key", "API Key（本地服务可留空）"),
+            AddingProviderStep::Commit => ("saving", "正在保存…"),
+        };
+        let mut rows: Vec<Line<'static>> = Vec::new();
+        rows.push(Line::from(vec![
+            Span::styled(format!("  {step:<18}"), faint()),
+            Span::styled(prompt.to_string(), muted()),
+        ]));
+        // 已填字段作为上下文回显：分步表单不要求用户记住上一步输入。
+        match state.add_provider_step {
+            AddingProviderStep::Name => {}
+            AddingProviderStep::BaseUrl => {
+                rows.push(Line::from(Span::styled(
+                    truncate_width(&format!("  {}", state.add_provider_form.name), inner_w),
+                    faint(),
+                )));
+            }
+            AddingProviderStep::ApiKey | AddingProviderStep::Commit => {
+                let ctx = format!(
+                    "  {}  ·  {}",
+                    state.add_provider_form.name, state.add_provider_form.base_url
+                );
+                rows.push(Line::from(Span::styled(
+                    truncate_width(&ctx, inner_w),
+                    faint(),
+                )));
+            }
+        }
+        let value = if state.add_provider_step == AddingProviderStep::ApiKey && !state.input_buffer.is_empty()
+        {
+            "•".repeat(state.input_buffer.chars().count())
+        } else {
+            state.input_buffer.clone()
+        };
+        let caret = if state.spinner_tick.is_multiple_of(2) { CARET } else { "" };
+        rows.push(Line::from(vec![
+            Span::styled("  › ", Style::default().fg(theme::ACCENT)),
+            Span::styled(value, ink()),
+            Span::styled(caret, Style::default().fg(theme::ACCENT)),
+        ]));
+        if !state.status_text.is_empty()
+            && (state.status_text.contains("错误") || state.status_text.contains("不能"))
+        {
+            rows.push(Line::from(Span::styled(
+                truncate_width(&format!("  {}", state.status_text), inner_w),
+                Style::default().fg(theme::DANGER),
+            )));
+        }
+        f.render_widget(
+            Paragraph::new(rows).style(Style::default().bg(theme::SURFACE)),
+            body,
+        );
+    }
+
+    // ── 进阶交互组件渲染空桩（由 Executor 在阶段 3 完善实际 UI） ──
+    if state.mode == InteractionMode::PlanMode {
+        render_plan_panel_stub(f, state);
+    }
+    if state.mode == InteractionMode::TaskBoard {
+        render_task_board_stub(f, state);
+    }
+    if state.mode == InteractionMode::AgentRoster {
+        render_agent_roster_panel(f, state);
+    }
+    // 契约 C6/C7：`/settings` 显示偏好面板。
+    if state.mode == InteractionMode::Settings {
+        render_settings_panel(f, state);
+    }
+    if state.mode == InteractionMode::GoalDetail {
+        goal_panel::render(f, area, state);
+    }
+    if state.mode == InteractionMode::ShortcutsHelp {
+        shortcuts::render(f, area);
+    }
+    // `/models` 面板之上的窗口编辑器（模态；`None` 时不画）。
+    if state.mode == InteractionMode::EditingModelWindow {
+        model_window_editor::render(f, state);
+    }
+}
+

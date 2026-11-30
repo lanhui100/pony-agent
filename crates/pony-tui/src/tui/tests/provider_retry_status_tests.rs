@@ -8,6 +8,7 @@
 //!    不再叠加 BOLD 加重。
 
 use super::*;
+use std::sync::mpsc::channel;
 
 fn streaming_state_with_retry(attempt: u32, max_attempts: u32) -> TuiState {
     let mut state = TuiState::default();

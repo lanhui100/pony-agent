@@ -1,0 +1,849 @@
+//! 模态面板与浮层渲染（Settings/Model/Resume/Permission/Ask/Plan/TaskBoard/AgentRoster）。
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+
+use crate::tui::{
+    CARET, KeyCode, KeyModifiers, ModelItem, ModelPreferencesStore, PermissionChoice,
+    PermissionMode, RAIL, TuiState, TuiTaskStatus, ask_pulse_glyph, blank,
+    ellipsize_width, faint, format_context_window, model_panel_index_of, model_panel_item_at,
+    pad_display, resume_list, session_tail, str_width, theme, truncate_chars, truncate_width,
+};
+
+pub(crate) fn draw_panel(f: &mut Frame<'_>, area: Rect, title: &str, hint: &str) -> Rect {
+    // 底图可能含有跨越面板边界的 CJK 宽字符：只用 Clear(area) 时，
+    // 被覆盖的「半个宽字符」会在下次重绘时反覆盖边框。向外扩 1 格清底，
+    // 让边界两侧都回到干净画布，再绘制面板。
+    let screen = f.area();
+    // 只在水平方向外扩：宽字符只会跨列，不会跨行；纵向外扩会误清 header 发丝线/输入区上沿。
+    let left = area.x.saturating_sub(1).max(screen.x);
+    let right = area
+        .x
+        .saturating_add(area.width)
+        .saturating_add(1)
+        .min(screen.x.saturating_add(screen.width));
+    let clear_area = Rect {
+        x: left,
+        y: area.y,
+        width: right.saturating_sub(left),
+        height: area.height,
+    };
+    // 注意：仅用带背景色的 Block 只会改 style、不清 symbol，必须先 Clear 再铺画布色。
+    f.render_widget(ratatui::widgets::Clear, clear_area);
+    f.render_widget(
+        Block::default().style(Style::default().bg(theme::CANVAS)),
+        clear_area,
+    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme::HAIRLINE))
+        .style(Style::default().bg(theme::SURFACE));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let title_w = str_width(title) + 2;
+    let hint_w = str_width(hint);
+    let gap = (usize::from(inner.width))
+        .saturating_sub(title_w + hint_w + 3)
+        .max(1);
+    let head = Line::from(vec![
+        Span::styled(
+            format!("  {title}"),
+            Style::default().fg(theme::INK).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(hint.to_string(), faint()),
+        Span::raw("  "),
+    ]);
+    let divider = Line::from(Span::styled(
+        "─".repeat(usize::from(inner.width)),
+        Style::default().fg(theme::HAIRLINE).bg(theme::SURFACE),
+    ));
+    let head_area = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: inner.width,
+        height: inner.height.min(2),
+    };
+    f.render_widget(
+        Paragraph::new(vec![head, divider]).style(Style::default().bg(theme::SURFACE)),
+        head_area,
+    );
+
+    Rect {
+        x: inner.x,
+        y: inner.y.saturating_add(2),
+        width: inner.width,
+        height: inner.height.saturating_sub(2),
+    }
+}
+
+
+
+
+/// 家目录绝对路径快照（`$HOME` 优先，Windows 退回 `$USERPROFILE`），已去掉尾部路径分隔符。
+pub(crate) fn model_display_name(item: &ModelItem) -> String {
+    if item.name.trim().is_empty() || item.name == item.id {
+        item.id.clone()
+    } else {
+        item.name.clone()
+    }
+}
+
+/// 行右侧徽标：默认（Ctrl+D）/ 优选（Ctrl+F）/ 当前（正在使用），可叠加。
+pub(crate) fn model_badges(state: &TuiState, item: &ModelItem) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if state.model_preferences.default_model.as_deref() == Some(item.id.as_str()) {
+        parts.push("默认".to_string());
+    }
+    if state.model_preferences.is_preferred(&item.id) {
+        parts.push("优选".to_string());
+    }
+    if item.id == state.model {
+        parts.push("当前".to_string());
+    }
+    // 上下文窗口必须显示**来源**：声明值裸写，预设补缺加后缀。
+    // 这是「按当前窗口算的百分比对不对」在界面上唯一可自查的地方（`w` 可直接改）。
+    // 不再写 `ctx` 前缀：列里只有窗口一个数值型徽标，前缀纯占宽（ADR 2026-11-18）。
+    if let Some(window) = item.context_window_tokens {
+        let label = format_context_window(window);
+        parts.push(if item.declared_context_window.is_some() {
+            label
+        } else {
+            format!("{label}·预设")
+        });
+    }
+    parts.join(" · ")
+}
+
+/// 「优选」栏条目：按当前 provider 的模型顺序过滤已优选 id（保持稳定顺序便于对位）。
+pub(crate) fn model_preferred_items(state: &TuiState) -> Vec<ModelItem> {
+    state
+        .model_list
+        .iter()
+        .filter(|item| state.model_preferences.is_preferred(&item.id))
+        .cloned()
+        .collect()
+}
+
+/// 模型面板的 Ctrl+D（设默认）/ Ctrl+F（切换优选）：写盘 + 同步到 `state`。
+///
+/// 抽成函数（store 由调用方注入）是为了让「快捷键 → 持久化 → 面板状态」这条链路
+/// 能被测试直接驱动，而不是只能靠手敲终端验证。
+pub fn apply_model_panel_shortcut(
+    state: &mut TuiState,
+    key: &crossterm::event::KeyEvent,
+    store: &ModelPreferencesStore,
+) -> bool {
+    if !key.modifiers.contains(KeyModifiers::CONTROL) {
+        return false;
+    }
+    let is_set_default = key.code == KeyCode::Char('d');
+    let is_toggle_preferred = key.code == KeyCode::Char('f');
+    if !is_set_default && !is_toggle_preferred {
+        return false;
+    }
+    // 列表为空时仍然消费该按键，避免掉进通用分支产生意外输入。
+    let Some(item) = model_panel_item_at(state, state.selected_model_index) else {
+        return true;
+    };
+    if is_set_default {
+        match store.set_default_model(&item.id) {
+            Ok(prefs) => {
+                state.model_preferences = prefs;
+                state.model.clone_from(&item.id);
+                state.status_text = format!("默认模型已设为 {}", model_display_name(&item));
+            }
+            Err(error) => state.status_text = format!("保存默认模型失败：{error}"),
+        }
+        return true;
+    }
+    match store.toggle_preferred(&item.id) {
+        Ok((prefs, now_preferred)) => {
+            state.model_preferences = prefs;
+            // 优选栏行数 ±1 会平移统一索引空间：把选中重锚回同一模型，避免快捷键连按时漂移。
+            if let Some(index) = model_panel_index_of(state, &item.id) {
+                state.selected_model_index = index;
+            }
+            state.status_text = if now_preferred {
+                format!("已加入优选：{}", model_display_name(&item))
+            } else {
+                format!("已移出优选：{}", model_display_name(&item))
+            };
+        }
+        Err(error) => state.status_text = format!("保存优选出错：{error}"),
+    }
+    true
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "列表行选中态渲染保持布尔参数")]
+pub(crate) fn list_row(selected: bool, left: &str, right: &str, width: usize) -> Line<'static> {
+    let bg = if selected {
+        theme::SURFACE_SEL
+    } else {
+        theme::SURFACE
+    };
+    let bar = if selected { "▏" } else { " " };
+    let left_style = if selected {
+        Style::default()
+            .fg(theme::INK)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::INK_SOFT).bg(bg)
+    };
+    // 右侧状态/次要信息保持可读（FAINT 只留给纯装饰性 chrome）
+    let right_style = Style::default().fg(theme::MUTED).bg(bg);
+
+    // 右侧次要信息也必须截断，否则长 model id 会把左列挤压到不可读。
+    let right_txt = ellipsize_width(right, width.saturating_sub(8));
+    let right_w = str_width(&right_txt);
+    let left_w = width.saturating_sub(3 + right_w);
+    let left_txt = pad_display(&truncate_width(left, left_w), left_w);
+    let used = 2 + left_w + right_w;
+    Line::from(vec![
+        Span::styled(
+            bar,
+            if selected {
+                Style::default().fg(theme::ACCENT).bg(bg)
+            } else {
+                Style::default().bg(bg)
+            },
+        ),
+        Span::styled(format!(" {left_txt}"), left_style),
+        Span::styled(right_txt, right_style),
+        Span::styled(" ".repeat(width.saturating_sub(used)), Style::default().bg(bg)),
+    ])
+}
+
+/// `/resume` 行渲染的两个视图位（选中 / 归档）。
+///
+/// 用结构体而不是两个 `bool` 入参：本仓 `clippy::fn_params_excessive_bools` 阈值为 0，
+/// 任何 bool 入参都算命中（`.meta/lints` 棘轮门）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ResumeRowFlags {
+    pub(crate) selected: bool,
+    pub(crate) archived: bool,
+}
+
+/// `/resume` 面板的一行：选择条 + 左列 + 间隔 + 右列，整行精确铺满 `width`（背景填到行尾）。
+///
+/// 为什么不复用 [`list_row`]（Lead 裁决 R2）：它自带「右列 ≤ `width - 8`」的独立预算，并用
+/// **不补省略号**的 `truncate_width` 收口左列 —— 那会对 C1 已算好的两列文本二次截断、吃掉
+/// `…` 语义。这里左右列文本由 [`resume_list::resume_row_parts`] 按同一宽度预算产出，
+/// 渲染层**不重新截断**，只负责配色、选中条与背景填充；归档行只加 dim，
+/// **不追加任何右列后缀**（保住 C1 的右列 token 白名单）。
+pub(crate) fn resume_row_line(
+    flags: ResumeRowFlags,
+    parts: &resume_list::ResumeRowParts,
+    width: usize,
+) -> Line<'static> {
+    let selected = flags.selected;
+    let archived = flags.archived;
+    let bg = if selected {
+        theme::SURFACE_SEL
+    } else {
+        theme::SURFACE
+    };
+    let left_style = if selected {
+        Style::default()
+            .fg(theme::INK)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::INK_SOFT).bg(bg)
+    };
+    let right_style = Style::default().fg(theme::MUTED).bg(bg);
+    let left_w = str_width(&parts.left);
+    let right_w = str_width(&parts.right);
+    // 行结构固定为「选择条(1) + 呼吸位(1) + 左列 + 间隔(gap) + 右列」：文本预算已在
+    // `resume_row_parts` 里按 `width - 2` 收口，故这里的 pad 只用来铺满背景色。
+    let gap = usize::from(right_w > 0);
+    let pad = width.saturating_sub(2 + left_w + gap + right_w);
+    let mut spans = vec![
+        Span::styled(
+            if selected { "▏" } else { " " },
+            if selected {
+                Style::default().fg(theme::ACCENT).bg(bg)
+            } else {
+                Style::default().bg(bg)
+            },
+        ),
+        Span::styled(" ".to_string(), Style::default().bg(bg)),
+        Span::styled(parts.left.clone(), left_style),
+        Span::styled(" ".repeat(pad + gap), Style::default().bg(bg)),
+    ];
+    if right_w > 0 {
+        spans.push(Span::styled(parts.right.clone(), right_style));
+    }
+    let mut line = Line::from(spans);
+    if archived {
+        for span in &mut line.spans {
+            span.style = span.style.add_modifier(Modifier::DIM);
+        }
+    }
+    line
+}
+
+/// 面板滚动窗口：保证选中项始终可见，并尽量让选中项居中。
+pub(crate) fn panel_window(total: usize, selected: usize, visible: usize) -> (usize, usize) {
+    if total <= visible {
+        return (0, total);
+    }
+    let start = selected
+        .saturating_sub(visible / 2)
+        .min(total.saturating_sub(visible));
+    (start, start + visible)
+}
+
+pub(crate) fn fill(f: &mut Frame<'_>, area: Rect, color: ratatui::style::Color) {
+    f.render_widget(Block::default().style(Style::default().bg(color)), area);
+}
+
+/// 输入框行在鼠标选区坐标空间中的行号基址。
+///
+pub(crate) fn render_settings_panel(f: &mut Frame<'_>, state: &TuiState) {
+    let rows = state.settings_rows();
+    let total = rows.len().max(1);
+    let area = f.area();
+    let pw = 72u16.min(area.width.saturating_sub(4)).max(20);
+    let ph = (u16::try_from(total).unwrap_or(u16::MAX).saturating_add(4))
+        .min(area.height.saturating_sub(2))
+        .max(6);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(pw)) / 2,
+        y: area.y + (area.height.saturating_sub(ph)) / 2,
+        width: pw,
+        height: ph,
+    };
+    let body = draw_panel(f, rect, "设置", "↑↓ 选择 · Space/Enter 切换 · Esc 关闭");
+    let inner_w = usize::from(body.width);
+    let selected = state.settings_selected_index.min(total.saturating_sub(1));
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (idx, (key, label, enabled, desc)) in rows.iter().enumerate() {
+        let mark = if *key == "default_permission_mode" {
+            match state.permission_mode {
+                PermissionMode::ReadOnly => "[只读]",
+                PermissionMode::WorkspaceWrite => "[工作区]",
+                PermissionMode::FullAccess => "[全开]",
+            }
+        } else if *enabled {
+            "[开]"
+        } else {
+            "[关]"
+        };
+        // 名称优先：先按名称实际宽度锁定左列，再让说明只用剩余预算。
+        // 若把完整说明先塞进右侧（`list_row` 只按 width-8 截断），长说明会把左列压到
+        // 「隐藏」两个字，契约 C7 的「名称 + 说明」同时可见即失效。
+        let left = format!("{mark} {label}");
+        let left_min = str_width(&left).min(inner_w.saturating_sub(8));
+        let right = ellipsize_width(desc, inner_w.saturating_sub(3 + left_min));
+        lines.push(list_row(idx == selected, &left, &right, inner_w));
+    }
+    f.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(theme::SURFACE)),
+        body,
+    );
+}
+
+
+pub(crate) fn render_pending_empty_state(f: &mut Frame<'_>, title: &str, body: &str, hint: &str) {
+    let area = f.area();
+    let pw = 72u16.min(area.width.saturating_sub(4)).max(20);
+    let ph = 8u16.min(area.height.saturating_sub(2)).max(6);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(pw)) / 2,
+        y: area.y + (area.height.saturating_sub(ph)) / 2,
+        width: pw,
+        height: ph,
+    };
+    let inner = draw_panel(f, rect, title, hint);
+    f.render_widget(
+        Paragraph::new(vec![
+            blank(),
+            Line::from(Span::styled(format!("  {body}"), faint())),
+        ])
+        .style(Style::default().bg(theme::SURFACE)),
+        inner,
+    );
+}
+
+pub fn render_permission_dialog_stub(f: &mut Frame<'_>, state: &TuiState) {
+    let Some(perm) = state.permission_state.as_ref() else {
+            render_pending_empty_state(
+                f,
+                "权限审批请求 (Permission Request)",
+                "当前没有待审批的工具调用",
+                "Esc 返回",
+            );
+            return;
+    };
+    let area = f.area();
+    let pw = 76u16.min(area.width.saturating_sub(4)).max(20);
+    let ph = 14u16.min(area.height.saturating_sub(2)).max(6);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(pw)) / 2,
+        y: area.y + (area.height.saturating_sub(ph)) / 2,
+        width: pw,
+        height: ph,
+    };
+    let body = draw_panel(
+        f,
+        rect,
+        "权限审批请求 (Permission Request)",
+        "Enter 确认 · Tab 切换 · Esc 拒绝",
+    );
+    let inner_w = usize::from(body.width);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    // 1. 工具与描述
+    let tool_line = Line::from(vec![
+        Span::styled("  工具: ", Style::default().fg(theme::MUTED)),
+        Span::styled(
+            truncate_chars(&perm.request.tool_name, inner_w.saturating_sub(10)),
+            Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+        ),
+    ]);
+    lines.push(tool_line);
+
+    let desc_line = Line::from(vec![
+        Span::styled("  说明: ", Style::default().fg(theme::MUTED)),
+        Span::styled(
+            truncate_chars(&perm.request.description, inner_w.saturating_sub(10)),
+            Style::default().fg(theme::INK),
+        ),
+    ]);
+    lines.push(desc_line);
+
+    // 2. 命令或路径
+    if let Some(ref cmd) = perm.request.command_or_path {
+        let cmd_line = Line::from(vec![
+            Span::styled("  目标: ", Style::default().fg(theme::MUTED)),
+            Span::styled(
+                truncate_chars(cmd, inner_w.saturating_sub(10)),
+                Style::default().fg(theme::INK_SOFT),
+            ),
+        ]);
+        lines.push(cmd_line);
+    }
+    lines.push(blank());
+
+    // 3. 审批选项列表
+    let choices = &perm.choices;
+    for (idx, choice) in choices.iter().enumerate() {
+        let selected = idx == perm.selected_choice_index;
+        let session_desc = if perm.request.approval_path.is_some() {
+            "本会话内放行工作区外读取"
+        } else {
+            "本会话内放行该工具"
+        };
+        let (label, desc) = match choice {
+            PermissionChoice::AllowOnce => ("AllowOnce (允许一次)", "仅允许当前单次工具执行"),
+            PermissionChoice::AllowSession => ("AllowSession (本会话允许)", session_desc),
+            PermissionChoice::Deny => ("Deny (拒绝执行)", "拦截并取消本次工具调用"),
+        };
+        let row = list_row(selected, label, desc, inner_w);
+        lines.push(row);
+    }
+
+    f.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(theme::SURFACE)),
+        body,
+    );
+}
+
+// ADR 0117「Ask 面板」：多选语义 + 版式（上下内边距 / 问题独占一行 / 选项折行）。
+pub(crate) fn render_ask_band_hint(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
+    let pulse = ask_pulse_glyph(state.spinner_tick);
+    let line = Line::from(vec![
+        Span::raw(" ".repeat(RAIL)),
+        Span::styled(
+            pulse,
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled("›", Style::default().fg(theme::ACCENT)),
+        Span::raw(" "),
+        Span::styled("等待你的选择…", Style::default().fg(theme::MUTED)),
+    ]);
+    f.render_widget(
+        Paragraph::new(vec![line, blank()]).style(Style::default().bg(theme::SURFACE)),
+        area,
+    );
+}
+
+pub fn render_ask_user_dialog_stub(f: &mut Frame<'_>, state: &TuiState) {
+    let Some(ask) = state.ask_user_state.as_ref() else {
+            render_pending_empty_state(
+                f,
+                "用户输入确认 (Ask User)",
+                "当前没有待回答的提问",
+                "Esc 返回",
+            );
+            return;
+    };
+    let area = f.area();
+    let pw = 76u16.min(area.width.saturating_sub(4)).max(20);
+    let ph = 16u16.min(area.height.saturating_sub(2)).max(6);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(pw)) / 2,
+        y: area.y + (area.height.saturating_sub(ph)) / 2,
+        width: pw,
+        height: ph,
+    };
+    let body = draw_panel(
+        f,
+        rect,
+        "用户输入确认 (Ask User)",
+        "Space 勾选 · Enter 提交 · Esc 取消",
+    );
+    let inner_w = usize::from(body.width);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    if let Some(q) = ask.current_question() {
+        if let Some(ref header) = q.header {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  [{}]", truncate_chars(header, inner_w.saturating_sub(8))),
+                    Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD),
+                ),
+            ]));
+        }
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("  {}", q.question),
+                Style::default().fg(theme::INK).add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        lines.push(blank());
+
+        // 渲染候选项
+        for (idx, opt) in q.options.iter().enumerate() {
+            let is_focused = idx == ask.selected_option_index;
+            let check_mark = if q.multi_select {
+                if ask.multi_selected_indices.contains(&idx) {
+                    "[x] "
+                } else {
+                    "[ ] "
+                }
+            } else if is_focused {
+                "(●) "
+            } else {
+                "(○) "
+            };
+
+            let left = format!("  {}{}", check_mark, opt.label);
+            let right = opt.description.as_deref().unwrap_or("");
+            lines.push(list_row(is_focused, &left, right, inner_w));
+        }
+
+        // 自定义输入项
+        let custom_idx = q.options.len();
+        let is_custom_focused = ask.selected_option_index == custom_idx;
+        let caret = if is_custom_focused && state.spinner_tick.is_multiple_of(2) {
+            CARET
+        } else {
+            ""
+        };
+        let custom_label = if ask.custom_input.is_empty() {
+            if is_custom_focused {
+                format!("  ✎ 自定义输入{caret}")
+            } else {
+                "  ✎ 自定义输入...".to_string()
+            }
+        } else if is_custom_focused {
+            format!("  ✎ {}{caret}", ask.custom_input)
+        } else {
+            format!("  ✎ {}", ask.custom_input)
+        };
+        lines.push(list_row(
+            is_custom_focused,
+            &custom_label,
+            if is_custom_focused { "直接键入文本" } else { "" },
+            inner_w,
+        ));
+    } else {
+        lines.push(Line::from(Span::styled("  无等待确认的问题", faint())));
+    }
+
+    f.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(theme::SURFACE)),
+        body,
+    );
+}
+
+/// Plan 模式覆盖层：只展示**模式状态与方案正文**（步骤进度看 Todos 页签）。
+pub fn render_plan_panel_stub(f: &mut Frame<'_>, state: &TuiState) {
+    let area = f.area();
+    let pw = 80u16.min(area.width.saturating_sub(4)).max(20);
+    let ph = 18u16.min(area.height.saturating_sub(2)).max(6);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(pw)) / 2,
+        y: area.y + (area.height.saturating_sub(ph)) / 2,
+        width: pw,
+        height: ph,
+    };
+    let body = draw_panel(
+        f,
+        rect,
+        "Plan 模式",
+        "/plan off 退出 · /approve 批准方案 · Esc 关闭",
+    );
+    let inner_w = usize::from(body.width);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    let Some(plan) = state.plan_state.as_ref() else {
+        lines.push(Line::from(Span::styled(
+            "  当前会话未启用 Plan 模式",
+            Style::default().fg(theme::INK),
+        )));
+        lines.push(blank());
+        lines.push(Line::from(Span::styled(
+            "  /plan 进入：先出方案，批准后才解锁写/执行",
+            faint(),
+        )));
+        f.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(theme::SURFACE)),
+            body,
+        );
+        return;
+    };
+
+    let (state_label, state_style) = if plan.plan_approved {
+        ("已批准", Style::default().fg(theme::ACCENT))
+    } else if plan.active {
+        ("规划中 · 写/执行已锁定", Style::default().fg(theme::WARN))
+    } else {
+        ("未激活", Style::default().fg(theme::MUTED))
+    };
+    lines.push(Line::from(vec![
+        Span::styled("  状态：" , faint()),
+        Span::styled(state_label, state_style.add_modifier(Modifier::BOLD)),
+    ]));
+    lines.push(blank());
+    lines.push(Line::from(Span::styled("  方案：", faint())));
+    match plan.plan.as_deref().map(str::trim) {
+        Some(plan_text) if !plan_text.is_empty() => {
+            for line in plan_text.lines().take(usize::from(ph.saturating_sub(6))) {
+                lines.push(list_row(false, &format!("  {line}"), "", inner_w));
+            }
+        }
+        _ => lines.push(Line::from(Span::styled(
+            "  模型尚未提交方案（ExitPlanMode 后出现在这里）",
+            faint(),
+        ))),
+    }
+
+    f.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(theme::SURFACE)),
+        body,
+    );
+}
+
+/// W3：`/tasks`（及 Ctrl+T）的 Team 共享任务看板。
+///
+/// 每行：`<状态符号> <subject> · ⛔n · 写域n`，右列 `@owner`；状态符号
+/// Completed `✔` / InProgress `●` / Pending `○` / Blocked `✕`。
+/// 只展示状态符号与标题，不展示内部 task_id（`TuiTask.id` 仅用于内部排障）。
+pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
+    let Some(board) = state.task_board_state.as_ref() else {
+            render_pending_empty_state(
+                f,
+                "Team 共享任务看板",
+                "当前没有任务；Agent 调用 team_task_create 后会实时汇总到这里",
+                "Tab 折叠/展开 · Esc 退出",
+            );
+            return;
+    };
+    let area = f.area();
+    let pw = 84u16.min(area.width.saturating_sub(4)).max(20);
+    let ph = 20u16.min(area.height.saturating_sub(2)).max(6);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(pw)) / 2,
+        y: area.y + (area.height.saturating_sub(ph)) / 2,
+        width: pw,
+        height: ph,
+    };
+    let body = draw_panel(
+        f,
+        rect,
+        "Team 共享任务看板",
+        "Tab 折叠/展开 · ↑↓ 浏览 · Esc 退出",
+    );
+    let inner_w = usize::from(body.width);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    // 统计各状态数量
+    let total = board.tasks.len();
+    let completed_count = board.tasks.iter().filter(|t| t.status == TuiTaskStatus::Completed).count();
+    let in_progress_count = board.tasks.iter().filter(|t| t.status == TuiTaskStatus::InProgress).count();
+    let pending_count = board.tasks.iter().filter(|t| t.status == TuiTaskStatus::Pending).count();
+    let _blocked_count = board.tasks.iter().filter(|t| t.status == TuiTaskStatus::Blocked).count();
+
+    // 汇总状态头
+    let summary_text = format!(
+        "  任务进度: {completed_count}/{total} · 已完成: {completed_count} · 进行中: {in_progress_count} · 待办: {pending_count}"
+    );
+    lines.push(Line::from(vec![
+        Span::styled(
+            summary_text,
+            Style::default().fg(theme::INK).add_modifier(Modifier::BOLD),
+        ),
+    ]));
+    lines.push(blank());
+
+    if board.tasks.is_empty() {
+        lines.push(Line::from(Span::styled("  暂无共享任务", faint())));
+    } else {
+        // 渲染任务条目
+        let max_visible_items = usize::from(ph.saturating_sub(6));
+        let selected = board.selected_index.min(total.saturating_sub(1));
+        let (start, end) = panel_window(total, selected, max_visible_items.max(1));
+
+        for (idx, task) in board.tasks.iter().enumerate().take(end).skip(start) {
+            let is_focused = idx == selected;
+            let status_mark = match task.status {
+                TuiTaskStatus::Completed => "✔",
+                TuiTaskStatus::InProgress => "●",
+                TuiTaskStatus::Pending => "○",
+                TuiTaskStatus::Blocked => "✕",
+            };
+
+            let owner_str = task.owner.as_deref().unwrap_or("unassigned");
+            // W3：TeamTaskItem 的 blocked_by / write_scopes 也进面板（阻塞数 + 写域数），
+            // 让"团队看板"不再只显示 owner。
+            let blocked_suffix = if task.blocked_by.is_empty() {
+                String::new()
+            } else {
+                format!(" · ⛔{}", task.blocked_by.len())
+            };
+            let scopes_suffix = if task.write_scopes.is_empty() {
+                String::new()
+            } else {
+                format!(" · 写域{}", task.write_scopes.len())
+            };
+            // 只展示状态符号与标题，不展示内部 task_id（uuid 对使用者是纯噪音）。
+            let left = format!(
+                "  {} {}{}{}",
+                status_mark, task.subject, blocked_suffix, scopes_suffix
+            );
+            let right = format!("@{owner_str}");
+            lines.push(list_row(is_focused, &left, &right, inner_w));
+        }
+
+        if total > end {
+            lines.push(Line::from(Span::styled(
+                format!("  ... 另有 {} 个任务项未展开", total - end),
+                faint(),
+            )));
+        }
+    }
+
+    f.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(theme::SURFACE)),
+        body,
+    );
+}
+
+/// W3：`/agents` Team 角色与状态面板。
+///
+/// 每行：`NAME · ROLE · STATUS · 待处理 N · 会话 xxxx`；`driving` 用 `●` 标记后台驱动中。
+/// 空表（无 teammate）→ 明确的「当前没有 teammate」空状态，绝不整屏空白。
+pub fn render_agent_roster_panel(f: &mut Frame<'_>, state: &TuiState) {
+    let Some(roster) = state.agent_roster_state.as_ref() else {
+            render_pending_empty_state(
+                f,
+                "Team 角色与状态 (/agents)",
+                "当前没有 teammate",
+                "使用 spawn_teammate 派生队友后，此处显示真实名册 · Esc 关闭",
+            );
+            return;
+    };
+    let area = f.area();
+    let pw = 84u16.min(area.width.saturating_sub(4)).max(20);
+    let ph = 20u16.min(area.height.saturating_sub(2)).max(6);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(pw)) / 2,
+        y: area.y + (area.height.saturating_sub(ph)) / 2,
+        width: pw,
+        height: ph,
+    };
+    let body = draw_panel(
+        f,
+        rect,
+        "Team 角色与状态 (/agents)",
+        "↑↓ 选择 · Enter 进入队友会话 · Ctrl+↑ 返回主会话 · Ctrl+←/→ 切换 · Esc 关闭",
+    );
+    let inner_w = usize::from(body.width);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let total = roster.entries.len();
+    let driving_count = roster.entries.iter().filter(|entry| entry.driving).count();
+    let pending_total: usize = roster.entries.iter().map(|entry| entry.pending_inbox).sum();
+    lines.push(Line::from(vec![Span::styled(
+        format!(
+            "  队友 {total} · 驱动中 {driving_count} · 待处理消息 {pending_total}"
+        ),
+        Style::default().fg(theme::INK).add_modifier(Modifier::BOLD),
+    )]));
+    lines.push(blank());
+
+    if total == 0 {
+        lines.push(Line::from(Span::styled("  当前没有 teammate", faint())));
+    } else {
+        let max_visible_items = usize::from(ph.saturating_sub(6));
+        let selected = roster.selected.min(total.saturating_sub(1));
+        let (start, end) = panel_window(total, selected, max_visible_items.max(1));
+
+        for (idx, entry) in roster.entries.iter().enumerate().take(end).skip(start) {
+            let is_focused = idx == selected;
+            let drive_mark = if entry.driving { "●" } else { "○" };
+            let left = format!(
+                "  {} {} · {} · {} · 待处理 {}",
+                drive_mark, entry.name, entry.role, entry.status, entry.pending_inbox
+            );
+            let right = match entry.session_id.as_deref() {
+                Some(session_id) => format!("会话 {}", session_tail(session_id)),
+                None => "无会话".to_string(),
+            };
+            lines.push(list_row(is_focused, &left, &right, inner_w));
+        }
+
+        if total > end {
+            lines.push(Line::from(Span::styled(
+                format!("  ... 另有 {} 个队友未展开", total - end),
+                faint(),
+            )));
+        }
+
+        // 选中项详情：target + 完整会话 id（尾号之外的定位信息）。
+        if let Some(entry) = roster.entries.get(selected) {
+            lines.push(blank());
+            let session_detail = entry
+                .session_id
+                .as_deref()
+                .map_or_else(|| "尚无独立会话（未成功运行）".to_string(), |session_id| format!("会话 {session_id}"));
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "  target={} · 待处理消息 {} · {}",
+                    entry.target, entry.pending_inbox, session_detail
+                ),
+                faint(),
+            )));
+        }
+    }
+
+    f.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(theme::SURFACE)),
+        body,
+    );
+}

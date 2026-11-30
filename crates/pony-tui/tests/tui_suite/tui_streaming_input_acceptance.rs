@@ -1074,7 +1074,6 @@ fn a22_requeue_front_restores_fifo_and_never_stalls() {
 // ── A23 · L2-T ─ C25：派发/拒绝日志字段承载（纯函数 + 结构契约）───────────────
 
 /// bin 源码原文（结构契约断言用；这是**源码结构断言**，不是行为断言）。
-const TUI_SRC: &str = include_str!("../../src/tui.rs");
 
 /// `tui/input.rs` 源码原文：`99b3adce` 把输入层从 `tui.rs` 原地拆出，`key_class_label` 随之外移。
 /// 结构契约断言的扫描范围必须显式覆盖被拆出的模块文件，否则函数搬家后断言会静默失配；
@@ -1138,7 +1137,8 @@ fn a23_dispatch_and_rejection_logs_carry_depth_and_key_class() {
     );
 
     // ② 结构契约断言（源码文本）：调用点必须真的用上这些字段，避免函数写了却零引用。
-    let dispatch_window = window_after(TUI_SRC, "\"composer_queue_dispatch\"", 700);
+    let event_loop_src = include_str!("../../src/tui/event_loop/mod.rs");
+    let dispatch_window = window_after(event_loop_src, "\"composer_queue_dispatch\"", 700);
     assert!(
         dispatch_window.contains("tui_queue_log"),
         "C25：composer_queue_dispatch 附近必须有结构化日志调用"
@@ -1148,13 +1148,13 @@ fn a23_dispatch_and_rejection_logs_carry_depth_and_key_class() {
         "C25：composer_queue_dispatch 必须经 queue_dispatch_fields 写入深度字段: {dispatch_window:?}"
     );
     assert!(
-        fn_body(TUI_SRC, "fn tui_queue_log").contains("session_id")
-            && fn_body(TUI_SRC, "fn tui_queue_log").contains("turn_id"),
+        fn_body(include_str!("../../src/tui/runtime_bridge.rs"), "fn tui_queue_log").contains("session_id")
+            && fn_body(include_str!("../../src/tui/runtime_bridge.rs"), "fn tui_queue_log").contains("turn_id"),
         "C16：日志底座必须含 session_id 与 turn_id 标识"
     );
 
     // ③ 拒绝事件必须带按键分类（且不得记录正文字符）。
-    let rejected_window = window_after(TUI_SRC, "\"composer_key_rejected\"", 700);
+    let rejected_window = window_after(event_loop_src, "\"composer_key_rejected\"", 700);
     assert!(
         rejected_window.contains("key_class"),
         "C25：composer_key_rejected 必须带 key_class 字段: {rejected_window:?}"
@@ -1201,7 +1201,8 @@ fn a24_metrics_line_wires_queue_indicator_rendering() {
         "C23：middle_segment 必须读取 state.queue_notice（C4/C6 反馈的流式渲染点）"
     );
     // status_word 不得重复渲染排队指示器（C18 ③ 去重要求）。
-    let status_word_body = fn_body(TUI_SRC, "fn status_word");
+    let metrics_src = include_str!("../../src/tui/render/metrics.rs");
+    let status_word_body = fn_body(metrics_src, "fn status_word");
     assert!(
         !status_word_body.contains("queue_indicator_line("),
         "C18/C23：status_word 不得重复渲染排队指示器（去重口径）"
