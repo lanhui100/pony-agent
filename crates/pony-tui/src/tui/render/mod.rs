@@ -1,13 +1,13 @@
 //! TUI 渲染子系统入口（Wave B：从 `tui.rs` 外移）。
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 
 use crate::tui::{
-    AddingProviderStep, Alignment, CARET, InteractionMode, REASONING_EFFORT_OPTIONS, TuiState,
+    AddingProviderStep, CARET, InteractionMode, REASONING_EFFORT_OPTIONS, TuiState,
     ascii_logo, blank, blank_rail, calculate_scroll_offset, clamp_render_scroll, faint,
     goal_panel, hairline, inline_ask_height, inline_queue_height, ink, layout_input,
     mode_status_icon, model_window_editor, muted, pad_display, permission_panel, push_blank,

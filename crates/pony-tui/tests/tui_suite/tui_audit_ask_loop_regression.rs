@@ -50,7 +50,7 @@ fn env_lock() -> MutexGuard<'static, ()> {
 fn tui_source() -> String {
     std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/tui.rs"
+        "/src/tui/runtime_bridge.rs"
     ))
     .expect("必须能读取 tui.rs")
 }
