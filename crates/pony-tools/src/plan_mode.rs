@@ -100,9 +100,58 @@ impl PlanModeState {
     }
 }
 
+/// 显式 Plan Mode 会话状态句柄（B1795916673642）：支持显式实例隔离，进程级入口保留为薄默认。
+#[derive(Debug, Clone, Default)]
+pub struct PlanModeStore {
+    inner: std::sync::Arc<Mutex<BTreeMap<String, PlanModeState>>>,
+}
+
+impl PlanModeStore {
+    /// 创建独立隔离的 Plan Mode 存储实例。
+    pub fn new() -> Self {
+        Self {
+            inner: std::sync::Arc::new(Mutex::new(BTreeMap::new())),
+        }
+    }
+
+    /// 进程级默认薄入口。
+    pub fn global() -> &'static Self {
+        static GLOBAL: OnceLock<PlanModeStore> = OnceLock::new();
+        GLOBAL.get_or_init(Self::new)
+    }
+
+    /// 读取指定会话的 Plan Mode 状态快照。
+    pub fn get(&self, session_id: &str) -> Option<PlanModeState> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).cloned())
+    }
+
+    /// 写入指定会话的 Plan Mode 状态。
+    pub fn set(&self, session_id: impl Into<String>, state: PlanModeState) {
+        if let Ok(mut map) = self.inner.lock() {
+            map.insert(session_id.into(), state);
+        }
+    }
+
+    /// 指定会话当前是否处于有效 Plan Mode。
+    pub fn is_effective_active(&self, session_id: &str) -> bool {
+        self.get(session_id)
+            .is_some_and(|state| state.effective_active())
+    }
+
+    /// 移除指定会话状态。
+    pub fn remove(&self, session_id: &str) -> Option<PlanModeState> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(session_id))
+    }
+}
+
 fn store() -> &'static Mutex<BTreeMap<String, PlanModeState>> {
-    static STORE: OnceLock<Mutex<BTreeMap<String, PlanModeState>>> = OnceLock::new();
-    STORE.get_or_init(|| Mutex::new(BTreeMap::new()))
+    PlanModeStore::global().inner.as_ref()
 }
 
 /// sidecar 路径真值：env 覆盖优先，缺省落在数据目录旁的 `plan_mode_store.json`。
@@ -376,5 +425,27 @@ mod tests {
         let persisted = parsed.get(session).expect("本会话必须落在 sidecar 里");
         assert!(persisted.active, "模式开关必须写入 sidecar");
         assert_eq!(persisted.plan.as_deref(), Some("# 持久化方案"));
+    }
+}
+
+#[cfg(test)]
+mod store_handle_isolation_tests {
+    use super::{PlanModeState, PlanModeStore};
+
+    #[test]
+    fn isolated_plan_mode_stores_do_not_interfere() {
+        let a = PlanModeStore::new();
+        let b = PlanModeStore::new();
+        a.set(
+            "sess-1",
+            PlanModeState {
+                active: true,
+                ..PlanModeState::default()
+            },
+        );
+        assert!(a.is_effective_active("sess-1"));
+        assert!(!b.is_effective_active("sess-1"));
+        assert!(a.remove("sess-1").is_some());
+        assert!(!a.is_effective_active("sess-1"));
     }
 }
