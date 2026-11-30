@@ -10,7 +10,7 @@
   "platforms": {
     "linux": {
       "toolchain": "rustc 1.91.1 (ed61e7d7e 2025-11-07) / clippy 0.1.91 (ed61e7d7e2 2025-11-07)",
-      "generated_at": "2026-11-29T12:39:12.423Z",
+      "generated_at": "2026-11-30T03:35:47.847Z",
       "lints_sha256": "0a03b8cf4f934595f7083e327b27f9460e48c0c616f77b08e86afdfccb805913",
       "entries": [
         {
@@ -31,7 +31,7 @@
         {
           "lint": "clippy::as_conversions",
           "path": "crates/pony-observability/src/otel/mod.rs",
-          "count": 29
+          "count": 10
         },
         {
           "lint": "clippy::as_conversions",
@@ -161,12 +161,12 @@
         {
           "lint": "clippy::cast_possible_wrap",
           "path": "crates/pony-observability/src/otel/mod.rs",
-          "count": 16
+          "count": 4
         },
         {
           "lint": "clippy::cast_precision_loss",
           "path": "crates/pony-observability/src/otel/mod.rs",
-          "count": 8
+          "count": 2
         },
         {
           "lint": "clippy::cast_precision_loss",
@@ -236,7 +236,7 @@
         {
           "lint": "clippy::fn_params_excessive_bools",
           "path": "crates/pony-observability/src/otel/mod.rs",
-          "count": 7
+          "count": 5
         },
         {
           "lint": "clippy::fn_params_excessive_bools",
@@ -394,11 +394,6 @@
           "count": 1
         },
         {
-          "lint": "clippy::missing_const_for_thread_local",
-          "path": "crates/pony-observability/src/otel/mod.rs",
-          "count": 1
-        },
-        {
           "lint": "clippy::needless_as_bytes",
           "path": "crates/pony-protocol/src/input.rs",
           "count": 1
@@ -406,7 +401,7 @@
         {
           "lint": "clippy::needless_pass_by_value",
           "path": "crates/pony-observability/src/otel/mod.rs",
-          "count": 3
+          "count": 1
         },
         {
           "lint": "clippy::needless_pass_by_value",
@@ -461,7 +456,7 @@
         {
           "lint": "clippy::redundant_closure_for_method_calls",
           "path": "crates/pony-observability/src/otel/mod.rs",
-          "count": 19
+          "count": 18
         },
         {
           "lint": "clippy::redundant_closure_for_method_calls",
@@ -621,7 +616,7 @@
         {
           "lint": "missing_debug_implementations",
           "path": "crates/pony-observability/src/otel/mod.rs",
-          "count": 5
+          "count": 2
         },
         {
           "lint": "missing_debug_implementations",

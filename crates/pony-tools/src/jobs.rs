@@ -510,11 +510,73 @@ impl JobSession {
     }
 }
 
-static REGISTRY: OnceLock<Mutex<JobRegistry>> = OnceLock::new();
+/// 显式后台作业注册表句柄（B1795916673642）：支持单进程并发隔离，进程级入口保留为薄默认。
+#[derive(Clone, Default)]
+pub struct JobRegistryHandle {
+    inner: Arc<Mutex<JobRegistry>>,
+}
+
+impl std::fmt::Debug for JobRegistryHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobRegistryHandle")
+            .field("active_count", &self.len())
+            .finish()
+    }
+}
+
+impl JobRegistryHandle {
+    /// 创建独立隔离的作业注册表实例（供显式依赖注入与并发单测使用）。
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(JobRegistry::new())),
+        }
+    }
+
+    /// 进程级默认薄入口。
+    pub fn global() -> &'static Self {
+        static GLOBAL: OnceLock<JobRegistryHandle> = OnceLock::new();
+        GLOBAL.get_or_init(Self::new)
+    }
+
+    /// 当前追踪的作业数量。
+    pub fn len(&self) -> usize {
+        self.inner
+            .lock()
+            .map(|g| g.active_jobs.len())
+            .unwrap_or(0)
+    }
+
+    /// 是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 判断指定 ID 的作业是否存在。
+    pub fn contains(&self, job_id: &str) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .is_some_and(|g| g.active_jobs.contains_key(job_id))
+    }
+
+    /// 按插入顺序列出全部追踪作业 ID。
+    pub fn job_ids(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .map(|g| g.order.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+}
 
 struct JobRegistry {
     active_jobs: HashMap<String, Arc<JobSession>>,
     order: VecDeque<String>,
+}
+
+impl Default for JobRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl JobRegistry {
@@ -560,7 +622,7 @@ impl JobRegistry {
 }
 
 fn registry() -> &'static Mutex<JobRegistry> {
-    REGISTRY.get_or_init(|| Mutex::new(JobRegistry::new()))
+    JobRegistryHandle::global().inner.as_ref()
 }
 
 /// Session-anchored cwd validator (fail-closed on traversal / outside-anchor).
@@ -1457,5 +1519,20 @@ mod tests {
                 Some(owner),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod registry_handle_isolation_tests {
+    use super::JobRegistryHandle;
+
+    #[test]
+    fn isolated_job_registry_handles_do_not_share_state() {
+        let a = JobRegistryHandle::new();
+        let b = JobRegistryHandle::new();
+        assert!(a.is_empty());
+        assert!(b.is_empty());
+        assert!(!a.contains("nonexistent"));
+        assert_eq!(a.job_ids().len(), 0);
     }
 }

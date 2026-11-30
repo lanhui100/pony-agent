@@ -83,9 +83,83 @@ pub const MCP_TOOL_NAME_PREFIX: &str = "mcp__";
 /// `WorkspaceWrite`（可写）声明**；只有当**本地配置**为该 server 显式 opt-in
 /// （`trustReadOnlyHint: true` / `trust_read_only_hint: true`）时，才把 hint 当作权限事实。
 /// 信任锚永远在本地配置文件里，绝不在远端响应里。
+/// 显式 MCP 运行时状态句柄（B1795916673642）：收口 trust policy、通道槽与工具面缓存，
+/// 支持显式实例注入与单进程并发隔离，原有进程级函数保留为薄默认入口。
+#[derive(Clone, Default)]
+pub struct McpRuntimeHandle {
+    trust_policy: Arc<Mutex<BTreeMap<String, bool>>>,
+    channel_slot: Arc<Mutex<Option<Arc<McpToolChannel>>>>,
+    tool_surface_cache: Arc<Mutex<Option<Vec<ToolDefinition>>>>,
+}
+
+impl std::fmt::Debug for McpRuntimeHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let has_channel = self
+            .channel_slot
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false);
+        f.debug_struct("McpRuntimeHandle")
+            .field("has_channel", &has_channel)
+            .finish_non_exhaustive()
+    }
+}
+
+impl McpRuntimeHandle {
+    /// 创建独立隔离的 MCP 运行时状态实例。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 进程级默认薄入口。
+    pub fn global() -> &'static Self {
+        static GLOBAL: OnceLock<McpRuntimeHandle> = OnceLock::new();
+        GLOBAL.get_or_init(Self::new)
+    }
+
+    /// 查询指定 server 是否 opt-in 采信远端 `readOnlyHint`。
+    pub fn trusts_read_only_hint(&self, server_id: &str) -> bool {
+        self.trust_policy
+            .lock()
+            .ok()
+            .and_then(|policy| policy.get(server_id).copied())
+            .unwrap_or(false)
+    }
+
+    /// 设置指定 server 的 `readOnlyHint` 信任决策。
+    #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy toggle")]
+    pub fn set_trust_read_only_hint(&self, server_id: &str, trust: bool) {
+        if let Ok(mut policy) = self.trust_policy.lock() {
+            policy.insert(server_id.to_string(), trust);
+        }
+    }
+
+    /// 安装（替换）本实例的 MCP 通道并失效工具面缓存。
+    pub fn install_channel(&self, channel: Arc<McpToolChannel>) {
+        if let Ok(mut slot) = self.channel_slot.lock() {
+            *slot = Some(channel);
+        }
+        self.invalidate_tool_surface_cache();
+    }
+
+    /// 获取本实例当前安装的 MCP 通道。
+    pub fn installed_channel(&self) -> Option<Arc<McpToolChannel>> {
+        self.channel_slot
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    /// 失效本实例的工具面缓存。
+    pub fn invalidate_tool_surface_cache(&self) {
+        if let Ok(mut cache) = self.tool_surface_cache.lock() {
+            *cache = None;
+        }
+    }
+}
+
 fn trust_policy() -> &'static Mutex<BTreeMap<String, bool>> {
-    static POLICY: OnceLock<Mutex<BTreeMap<String, bool>>> = OnceLock::new();
-    POLICY.get_or_init(|| Mutex::new(BTreeMap::new()))
+    McpRuntimeHandle::global().trust_policy.as_ref()
 }
 
 /// 本地配置是否为本 server 显式 opt-in 采信远端 `readOnlyHint`（默认 `false`）。
@@ -1064,13 +1138,11 @@ impl McpToolChannel {
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 fn channel_slot() -> &'static Mutex<Option<Arc<McpToolChannel>>> {
-    static SLOT: OnceLock<Mutex<Option<Arc<McpToolChannel>>>> = OnceLock::new();
-    SLOT.get_or_init(|| Mutex::new(None))
+    McpRuntimeHandle::global().channel_slot.as_ref()
 }
 
 fn tool_surface_cache() -> &'static Mutex<Option<Vec<ToolDefinition>>> {
-    static CACHE: OnceLock<Mutex<Option<Vec<ToolDefinition>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
+    McpRuntimeHandle::global().tool_surface_cache.as_ref()
 }
 
 /// 安装（替换）进程级 MCP 通道。替换会清空工具面缓存 ⇒ 新工具在**下一轮**生效，
@@ -1231,4 +1303,19 @@ pub struct McpSourceLoadSummary {
     pub servers: Vec<McpServerConfigView>,
     pub diagnostics: Vec<McpConfigDiagnosticView>,
     pub health: Vec<McpHealthView>,
+}
+
+#[cfg(test)]
+mod runtime_handle_isolation_tests {
+    use super::McpRuntimeHandle;
+
+    #[test]
+    fn isolated_mcp_runtime_handles_do_not_share_trust_policy() {
+        let a = McpRuntimeHandle::new();
+        let b = McpRuntimeHandle::new();
+        a.set_trust_read_only_hint("srv-1", true);
+        assert!(a.trusts_read_only_hint("srv-1"));
+        assert!(!b.trusts_read_only_hint("srv-1"));
+        assert!(a.installed_channel().is_none());
+    }
 }
