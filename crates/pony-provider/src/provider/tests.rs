@@ -1736,6 +1736,67 @@
     }
 
     #[test]
+    fn openai_normalize_fills_reasoning_placeholder_when_tool_call_has_null_or_blank_reasoning() {
+        for raw_reasoning in [json!(null), json!("   \n\t ")] {
+            let message = json!({
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": raw_reasoning,
+                "tool_calls": [
+                    {
+                        "id": "call_commit",
+                        "type": "function",
+                        "function": {
+                            "name": "Run",
+                            "arguments": "{\"command\":\"git commit\"}"
+                        }
+                    }
+                ]
+            });
+
+            let normalized = normalize_openai_assistant_message(&message);
+            assert_eq!(
+                normalized.get("reasoning_content").and_then(Value::as_str),
+                Some(TOOL_CALL_REASONING_PLACEHOLDER)
+            );
+        }
+    }
+
+    #[test]
+    fn openai_normalize_omits_null_or_blank_reasoning_without_tool_calls_and_preserves_non_empty() {
+        for raw_reasoning in [json!(null), json!("  ")] {
+            let message = json!({
+                "role": "assistant",
+                "content": "已合并 PR #63。",
+                "reasoning_content": raw_reasoning
+            });
+
+            let normalized = normalize_openai_assistant_message(&message);
+            assert!(
+                normalized.get("reasoning_content").is_none(),
+                "无 tool_calls 且 reasoning_content 为空/null 时应省略该键：{normalized}"
+            );
+            assert_eq!(
+                normalized.get("content").and_then(Value::as_str),
+                Some("已合并 PR #63。")
+            );
+        }
+
+        let with_reasoning = json!({
+            "role": "assistant",
+            "content": "风险很低。",
+            "reasoning_content": "确认只影响本地 dev server。"
+        });
+        let normalized_with_reasoning = normalize_openai_assistant_message(&with_reasoning);
+        assert_eq!(
+            normalized_with_reasoning
+                .get("reasoning_content")
+                .and_then(Value::as_str),
+            Some("确认只影响本地 dev server。")
+        );
+    }
+
+    #[test]
     fn openai_tool_followup_truncates_large_tool_output() {
         let tool_call = ToolCall {
             call_id: Some("call_large".to_string()),

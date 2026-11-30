@@ -354,15 +354,15 @@ pub(super) fn first_openai_message(payload: &Value) -> Result<&Value, String> {
 
 pub(super) fn normalize_openai_assistant_message(message: &Value) -> Value {
     let tool_calls = message.get("tool_calls").cloned();
+    let has_tool_calls = tool_calls
+        .as_ref()
+        .and_then(Value::as_array)
+        .is_some_and(|calls| !calls.is_empty());
     let content_value = match message.get("content") {
         Some(Value::String(text)) => Value::String(text.clone()),
         Some(Value::Array(items)) => Value::Array(items.clone()),
         Some(Value::Null) | None => {
-            if tool_calls
-                .as_ref()
-                .and_then(Value::as_array)
-                .is_some_and(|calls| !calls.is_empty())
-            {
+            if has_tool_calls {
                 Value::String(extract_openai_message_text(message).unwrap_or_default())
             } else {
                 Value::Null
@@ -371,12 +371,16 @@ pub(super) fn normalize_openai_assistant_message(message: &Value) -> Value {
         Some(other) => other.clone(),
     };
 
-    let reasoning_value = extract_openai_message_reasoning_value(message).unwrap_or(Value::Null);
+    let reasoning_value = extract_openai_message_reasoning_value(message);
+    let reasoning_missing = match reasoning_value.as_ref() {
+        Some(Value::Null) | None => true,
+        Some(Value::String(text)) => text.trim().is_empty(),
+        Some(_) => false,
+    };
 
     let mut normalized = json!({
         "role": "assistant",
         "content": content_value,
-        "reasoning_content": reasoning_value,
     });
 
     if let Some(tool_calls) = tool_calls {
@@ -385,19 +389,12 @@ pub(super) fn normalize_openai_assistant_message(message: &Value) -> Value {
 
     // DeepSeek thinking 模式：带 tool_calls 的 assistant 消息必须回传非空
     // reasoning_content，否则 API 返回 400（实测校验只要求非空，不校验内容一致性）。
-    // 本地 planner 决策等来源没有该字段，这里兜底填充占位文本。
-    // 注意：结构化 reasoning（数组）是合法值，必须原样保留。
-    let reasoning_missing = match normalized.get("reasoning_content") {
-        Some(Value::Null) | None => true,
-        Some(Value::String(text)) => text.trim().is_empty(),
-        Some(_) => false,
-    };
-    if normalized
-        .get("tool_calls")
-        .and_then(Value::as_array)
-        .is_some_and(|calls| !calls.is_empty())
-        && reasoning_missing
-    {
+    // 无 tool_calls 且缺失/为空时省略该键，避免向严格 OpenAI 兼容上游发出 `"reasoning_content": null`。
+    if !reasoning_missing {
+        if let Some(reasoning) = reasoning_value {
+            normalized["reasoning_content"] = reasoning;
+        }
+    } else if has_tool_calls {
         normalized["reasoning_content"] =
             Value::String(TOOL_CALL_REASONING_PLACEHOLDER.to_string());
     }

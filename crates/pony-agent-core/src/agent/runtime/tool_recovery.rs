@@ -656,9 +656,8 @@ pub(super) fn maybe_soft_trim_accumulated_followup_messages(
 ///    但构造层仍严格保持闭合性，杜绝把脏数据推给下游自愈。
 /// 2. **末条 assistant 必须补**：transcript 若以 `tool` 消息结尾，下一请求会出现
 ///    「tool 结果后直接接 user」的非法序列（Anthropic 直接 400）。
-/// 3. **末条 assistant 必须带 reasoning**：`first_legacy_reasoning_gap` 把「`tool` 之后的
-///    无 reasoning assistant」判成 legacy 缺口并清空整段 transcript。这里写入的不是伪造的
-///    模型思考，而是**中断事实本身**（下一轮模型据此知道上一轮为什么停在工具结果）。
+/// 3. **末条 assistant 附带事实性 reasoning**：写入的不是伪造的模型思考，而是**中断事实本身**
+///    （下一轮模型据此知道上一轮为什么停在工具结果，同时对上游 thinking 模式协议友好）。
 ///
 /// 无工具往返 => 返回 `None`（本轮还没产生可恢复的过程事实，交给文本层检查点承载）。
 pub(super) fn native_transcript_for_failed_turn(
@@ -856,9 +855,8 @@ mod failed_turn_transcript_tests {
         }
     }
 
-    /// P0 门禁（真实事故 pa_01a1c4d0）：失败轮 transcript 必须**闭合**且**以带 reasoning
-    /// 的 assistant 收尾**，否则 `sanitize_provider_native_transcript` 会把整段 transcript
-    /// 清空——那比不写更糟（历史被抹掉，会话彻底失忆）。
+    /// P0 门禁（真实事故 pa_01a1c4d0）：失败轮 transcript 必须**闭合**且**以带事实性 reasoning
+    /// 的 assistant 收尾**，避免将未闭合工具调用或空尾游离状态留给下游协议适配层。
     #[test]
     fn failed_turn_transcript_is_closed_and_ends_with_assistant() {
         let protocols = [
