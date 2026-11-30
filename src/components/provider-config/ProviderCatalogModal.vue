@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { AlertTriangle, Plus, RefreshCw, Search, X } from "lucide-vue-next";
 import Button from "@/components/ui/Button.vue";
 
-defineProps<{
+const props = defineProps<{
   open: boolean;
   catalogSearch: string;
   catalogLoading: boolean;
@@ -25,6 +26,12 @@ const emit = defineEmits<{
   addSelected: [];
   manualCreate: [];
 }>();
+const filteredSelectedCount = computed(
+  () => props.filteredCatalogIds.filter((id) => props.selectedCatalogIds.includes(id)).length,
+);
+const allFilteredSelected = computed(
+  () => props.filteredCatalogIds.length > 0 && filteredSelectedCount.value === props.filteredCatalogIds.length,
+);
 </script>
 
 <template>
@@ -103,10 +110,10 @@ const emit = defineEmits<{
             data-testid="model-catalog-modal-select-all"
             @click="emit('toggleSelectAll')"
           >
-            {{ selectedCatalogIds.length === filteredCatalogIds.length ? "取消全选" : "全选" }}
+            {{ allFilteredSelected ? "取消全选" : "全选" }}
           </button>
           <span class="shrink-0 text-[11px] text-stone-400">
-            已选 {{ selectedCatalogIds.length }}/{{ filteredCatalogIds.length }}
+            已选 {{ filteredSelectedCount }}/{{ filteredCatalogIds.length }}
           </span>
         </div>
 
@@ -160,7 +167,7 @@ const emit = defineEmits<{
             <Button
               size="sm"
               variant="secondary"
-              :disabled="selectedCatalogIds.length === 0 || catalogLoading"
+              :disabled="!canAddSelectedCatalogModels || saving || catalogLoading"
               data-testid="model-catalog-modal-add"
               @click="emit('addSelected')"
             >

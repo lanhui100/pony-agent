@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import type { GoalData, CreateGoalPayload, UpdateGoalPayload } from "@/types/goal";
+import type { GoalCommandOutcome } from "@/lib/chat/slash-commands";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
 
 export const useGoalStore = defineStore("goal", {
@@ -89,6 +90,15 @@ export const useGoalStore = defineStore("goal", {
       } finally {
         this.updating = false;
       }
+    },
+
+    async executeGoalCommand(sessionId: string, args: string): Promise<GoalCommandOutcome> {
+      const outcome = await safeInvoke<GoalCommandOutcome>("goal_command", {
+        sessionId,
+        args,
+      });
+      await this.fetchGoal(sessionId);
+      return outcome;
     },
 
     async pause(sessionId: string): Promise<boolean> {

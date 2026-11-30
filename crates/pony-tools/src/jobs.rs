@@ -1530,9 +1530,15 @@ mod registry_handle_isolation_tests {
     fn isolated_job_registry_handles_do_not_share_state() {
         let a = JobRegistryHandle::new();
         let b = JobRegistryHandle::new();
-        assert!(a.is_empty());
+        {
+            let mut guard = a
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.order.push_back("job-iso-1".to_string());
+        }
+        assert_eq!(a.job_ids(), vec!["job-iso-1".to_string()]);
+        assert!(b.job_ids().is_empty());
         assert!(b.is_empty());
-        assert!(!a.contains("nonexistent"));
-        assert_eq!(a.job_ids().len(), 0);
     }
 }

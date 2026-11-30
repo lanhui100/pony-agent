@@ -1,6 +1,6 @@
 import { nextTick, type Ref } from "vue";
 import type { useRuntimeStore } from "@/stores/runtime";
-import { startGoalRound } from "@/stores/runtime/orchestration";
+import { compactRuntimeSession, startGoalRound } from "@/stores/runtime/orchestration";
 import { usePlanStore } from "@/stores/plan";
 import { useGoalStore } from "@/stores/goal";
 import { useTeamStore } from "@/stores/team";
@@ -15,8 +15,6 @@ import {
   shouldAutoStartGoalRound,
   shouldCancelGoalInFlight,
   type DesktopSlashCommand,
-  type GoalCommandOutcome,
-  type ManualCompactionOutcome
 } from "@/lib/chat/slash-commands";
 import { extractErrorMessage } from "@/lib/error-utils";
 import { StopSequenceState } from "@/lib/runtime/stop-sequence";
@@ -33,7 +31,6 @@ export const SLASH_COMMAND_BUSY_NOTICE = "当前正在运行，请等待本轮�
 const STOP_SEQUENCE_ELIGIBLE_MODES = new Set(["thinking", "responding", "retrying"]);
 
 export interface UseWorkspaceCommandsAndShortcutsOptions {
-  invokeCommand: <T>(cmd: string, args: Record<string, unknown>) => Promise<T>;
   runtimeStore: ReturnType<typeof useRuntimeStore>;
   isSubmitting: Ref<boolean>;
   draftMessage: Ref<string>;
@@ -53,7 +50,6 @@ export function useWorkspaceCommandsAndShortcuts(
   options: UseWorkspaceCommandsAndShortcutsOptions
 ) {
   const {
-    invokeCommand,
     runtimeStore,
     isSubmitting,
     draftMessage,
@@ -133,17 +129,12 @@ export function useWorkspaceCommandsAndShortcuts(
     if (command === "goal") {
       try {
         const args = goalCommandArgs(commandInput);
-        const outcome = await invokeCommand<GoalCommandOutcome>("goal_command", {
-          sessionId: runtimeStore.sessionId,
-          args
-        });
+        const outcome = await goalStore.executeGoalCommand(runtimeStore.sessionId, args);
         const baseNotice = describeGoalOutcome(outcome);
         runtimeStore.setSessionNotice(baseNotice);
-        // 目标条以后端快照为准（`clear` 后必须归零，续轮随之停止）。
-        await goalStore.fetchGoal(runtimeStore.sessionId);
         // 若是查看目标（无参数）或创建/编辑目标，自动展开目标面板
         if (!args || outcome.goal) {
-          workspacePanelsStore.activePanel = "goal";
+          workspacePanelsStore.openPanel("goal");
         }
         if (shouldCancelGoalInFlight(outcome) && runtimeStore.isSubmitting) {
           await runtimeStore.stopTurn();
@@ -173,10 +164,7 @@ export function useWorkspaceCommandsAndShortcuts(
 
     // /compact：强制压缩当前会话上下文（真实压缩由后端 agent/compression.rs 执行）
     try {
-      const outcome = await invokeCommand<ManualCompactionOutcome>("compact_session", {
-        sessionId: runtimeStore.sessionId,
-        force: true
-      });
+      const outcome = await compactRuntimeSession(runtimeStore.sessionId, true);
       runtimeStore.setSessionNotice(describeCompactionOutcome(outcome));
     } catch (error) {
       const reason = extractErrorMessage(String(error)) ?? String(error);
@@ -281,10 +269,15 @@ export function useWorkspaceCommandsAndShortcuts(
         void executeSlashCommand(slashCommand);
         return;
       }
-      if (!isSubmitting.value) {
-        setAutoFollowEnabled();
-        runtimeStore.submitTurn();
+      if (isSubmitting.value) {
+        if (draftMessage.value.trim().length > 0) {
+          runtimeStore.enqueueMessage(draftMessage.value);
+          draftMessage.value = "";
+        }
+        return;
       }
+      setAutoFollowEnabled();
+      runtimeStore.submitTurn();
     }
   }
 

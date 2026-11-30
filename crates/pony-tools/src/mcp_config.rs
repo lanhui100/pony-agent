@@ -117,44 +117,53 @@ impl McpRuntimeHandle {
         GLOBAL.get_or_init(Self::new)
     }
 
-    /// 查询指定 server 是否 opt-in 采信远端 `readOnlyHint`。
+    /// 查询指定 server 是否 opt-in 采信远端 `readOnlyHint`（锁中毒时 fail-open 恢复）。
     pub fn trusts_read_only_hint(&self, server_id: &str) -> bool {
-        self.trust_policy
+        let policy = self
+            .trust_policy
             .lock()
-            .ok()
-            .and_then(|policy| policy.get(server_id).copied())
-            .unwrap_or(false)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        policy.get(server_id).copied().unwrap_or(false)
     }
 
-    /// 设置指定 server 的 `readOnlyHint` 信任决策。
+    /// 设置指定 server 的 `readOnlyHint` 信任决策（锁中毒时 fail-open 恢复）。
     #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy toggle")]
     pub fn set_trust_read_only_hint(&self, server_id: &str, trust: bool) {
-        if let Ok(mut policy) = self.trust_policy.lock() {
-            policy.insert(server_id.to_string(), trust);
-        }
+        let mut policy = self
+            .trust_policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        policy.insert(server_id.to_string(), trust);
     }
 
-    /// 安装（替换）本实例的 MCP 通道并失效工具面缓存。
+    /// 安装（替换）本实例的 MCP 通道并失效工具面缓存（锁中毒时 fail-open 恢复）。
     pub fn install_channel(&self, channel: Arc<McpToolChannel>) {
-        if let Ok(mut slot) = self.channel_slot.lock() {
+        {
+            let mut slot = self
+                .channel_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *slot = Some(channel);
         }
         self.invalidate_tool_surface_cache();
     }
 
-    /// 获取本实例当前安装的 MCP 通道。
+    /// 获取本实例当前安装的 MCP 通道（锁中毒时 fail-open 恢复）。
     pub fn installed_channel(&self) -> Option<Arc<McpToolChannel>> {
-        self.channel_slot
+        let slot = self
+            .channel_slot
             .lock()
-            .ok()
-            .and_then(|slot| slot.clone())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.clone()
     }
 
-    /// 失效本实例的工具面缓存。
+    /// 失效本实例的工具面缓存（锁中毒时 fail-open 恢复）。
     pub fn invalidate_tool_surface_cache(&self) {
-        if let Ok(mut cache) = self.tool_surface_cache.lock() {
-            *cache = None;
-        }
+        let mut cache = self
+            .tool_surface_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *cache = None;
     }
 }
 
