@@ -943,11 +943,9 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
         if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             use std::os::unix::io::AsRawFd;
             let fd = file.as_raw_fd();
-            // SAFETY: 仅在单线程 TUI 启动/演示初始化期修改环境变量，无并发读。
-    unsafe {
-                libc::dup2(fd, libc::STDERR_FILENO);
-            }
-            stderr_redirected = true;
+            // SAFETY: `fd` 为本作用域内刚打开且有效的日志文件句柄，单线程启动期将其复制到 STDERR_FILENO。
+            let dup_ok = unsafe { libc::dup2(fd, libc::STDERR_FILENO) } >= 0;
+            stderr_redirected = dup_ok;
         }
     }
     // 结构化 JSON 日志缺省写 stdout；全屏 TUI 下会把内部协议日志直接盖到消息区。
@@ -1145,11 +1143,9 @@ pub(crate) fn run_tui_demo_ask() -> Result<(), Box<dyn std::error::Error>> {
         if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             use std::os::unix::io::AsRawFd;
             let fd = file.as_raw_fd();
-            // SAFETY: 仅在单线程 TUI 启动/演示初始化期修改环境变量，无并发读。
-    unsafe {
-                libc::dup2(fd, libc::STDERR_FILENO);
-            }
-            stderr_redirected = true;
+            // SAFETY: `fd` 为本作用域内刚打开且有效的日志文件句柄，单线程启动期将其复制到 STDERR_FILENO。
+            let dup_ok = unsafe { libc::dup2(fd, libc::STDERR_FILENO) } >= 0;
+            stderr_redirected = dup_ok;
         }
     }
     // 与 run_tui 同一收口：仅在 stderr 已落盘时改道 JSON 日志，严禁污染备用屏。
@@ -1910,7 +1906,7 @@ pub(crate) fn dispatch_approval_resume(
         state.messages.push(ChatMessage {
             role: MessageRole::System,
             content: APPROVAL_RESUME_UNAVAILABLE_NOTICE.to_string(),
-            timestamp_ms: u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0),
+            timestamp_ms: now_epoch_ms(),
         });
     }
 }

@@ -75,6 +75,11 @@ fn global_ctrl_o_handler_runs_before_every_modal_branch() {
         handler < modal_dispatch,
         "Ctrl+O 全局分支（偏移 {handler}）必须早于模态分发（偏移 {modal_dispatch}）"
     );
+    let before_ctrl_o = &event_loop_src[input_key..handler];
+    assert!(
+        !before_ctrl_o.contains("InteractionMode::"),
+        "Ctrl+O 全局分支之前不得出现任何 InteractionMode 模态拦截"
+    );
 
     // 所有会 `ContinueLoop` 吞掉字符键的模态分支锚点（已外移至 keys_modal.rs）。
     let modal_branches = [

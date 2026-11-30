@@ -157,52 +157,7 @@ extern "C" fn handle_sigtstp_signal(_sig: libc::c_int) {
     }
 }
 
-
-
-
-
-
-
-
-
-
-
-/// 契约 F-D 加固：把终端从 TUI 模式彻底还原（幂等，可重复调用）。
-///
-/// 与旧实现的差异（对应"退出 TUI 后终端输入变乱码"缺陷的因果闭包）：
-/// 1) 写通道优先 `/dev/tty`：旧实现只写 `io::stdout()`，stdout 重定向 / EIO 时整串还原丢失；
-/// 2) 还原串无条件写全，不再依赖"push 是否成功"的共享标志——宁可多发一次弹栈；
-/// 3) 失败向 stderr 记一条，不再 `let _ =` 静默吞掉（旧实现失败后用户零线索）。
-///
-/// ── wave-tui-session-resilience 冻结空桩（Protocol 契约，待 Executor 实现）──
-/// 以下签名是红相测试的唯一可编译接缝；测试经 `#[path = "../src/bin/tui.rs"]`
-/// 引入本模块，禁止改名/改签名/删除。实现时只允许替换函数体，不得新增依赖。
-/// 语义见 `.dev-team/contract-matrix-tui-session-resilience.md` C1–C8。
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+/// 命令补全列表（输入 `/` 时按前缀过滤；唯一真值源）。
 pub const AVAILABLE_COMMANDS: &[(&str, &str)] = &[
     ("/resume", "选择并恢复历史会话"),
     ("/archive", "归档当前会话（/archive <id> 归档指定会话）"),
@@ -556,7 +511,7 @@ pub const STOPPING_KEY_HINT: &str = "已请求停止，等待安全收口…";
 pub fn now_epoch_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
 }
 
@@ -809,7 +764,6 @@ pub const REASONING_EFFORT_OPTIONS: &[(Option<ProviderReasoningEffort>, &str, &s
 #[path = "tui/theme.rs"]
 pub mod theme;
 
-/// 左右统一沟槽宽度（视觉留白，禁止内容贴边）。
 mod render;
 pub use self::render::*;
 
@@ -853,7 +807,6 @@ mod relaxed_spacing_tests;
 /// control plane 驱动（绝不 mock 出假的成功），且先把 HOME/XDG 重定向到临时沙箱，
 /// 保证单测绝不读写用户的 `sessions.db` 与 `~/pony_agent`。
 #[cfg(test)]
-#[cfg(test)]
 #[path = "tui/tests/wave65_approval_unit_tests.rs"]
 mod wave65_approval_unit_tests;
 
@@ -861,7 +814,6 @@ mod wave65_approval_unit_tests;
 ///
 /// 覆盖契约 §2 C5「R2 增补」的两个单元判据：`approval_plan` 四分支（有 path/无 path × 批准/拒绝），
 /// 以及「授权路径只取结构化 `options.path`、绝不回退 `callId`」这条假绿回归防线。
-#[cfg(test)]
 #[cfg(test)]
 #[path = "tui/tests/wave65_r2_approval_plan_tests.rs"]
 mod wave65_r2_approval_plan_tests;
@@ -887,7 +839,6 @@ mod unknown_slash_command_tests;
 
 /// wave-65 R3（F3）单测：审批失效**不复用** Ask 文案。
 #[cfg(test)]
-#[cfg(test)]
 #[path = "tui/tests/wave65_r3_approval_stale_notice_tests.rs"]
 mod wave65_r3_approval_stale_notice_tests;
 
@@ -898,12 +849,10 @@ mod ask_lifecycle_settle_tests;
 
 /// W3b 单测：子会话导航纯函数 + 身份徽标的窄终端安全性。
 #[cfg(test)]
-#[cfg(test)]
 #[path = "tui/tests/w3b_sub_session_tests.rs"]
 mod w3b_sub_session_tests;
 
 /// 上游瞬态错误终态呈现：文案不得自称「正在重试」，且必须被判为醒目 Error 级。
-#[cfg(test)]
 #[cfg(test)]
 #[path = "tui/tests/transient_error_terminal_tests.rs"]
 mod transient_error_terminal_tests;
@@ -938,7 +887,6 @@ mod b254_plain_copy;
 // 裁剪（不是运行期 skip）。
 // ═════════════════════════════════════════════════════════════════════════════
 #[cfg(all(test, unix))]
-#[cfg(test)]
 #[path = "tui/tests/cli_self_update_tests.rs"]
 mod cli_self_update_tests;
 

@@ -708,7 +708,14 @@ UiEvent::GoalAutoStartAborted { session_id } => {
         ctx.state.transition_runtime_mode(RuntimeMode::Ready);
     }
 }
-        _ => {}
+        UiEvent::Resized
+        | UiEvent::ScrollWheel(_)
+        | UiEvent::InputMouse(_)
+        | UiEvent::InputKey(_)
+        | UiEvent::QueuedAutoSubmit
+        | UiEvent::InputPaste(_)
+        | UiEvent::PermissionDecided { .. }
+        | UiEvent::AskUserAnswered { .. } => {}
     }
     KeyFlow::Fallthrough
 }
