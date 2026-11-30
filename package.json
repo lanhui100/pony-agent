@@ -126,7 +126,7 @@
     "env:selftest": "node scripts/check-env-registry.spec.mjs",
     "frontend:layering:check": "node scripts/check-frontend-layering.mjs",
     "frontend:layering:selftest": "node scripts/check-frontend-layering.spec.mjs",
-    "rust:lint:coverage": "node scripts/check-clippy-baseline.mjs --check-coverage",
+    "rust:lint:coverage": "node scripts/check-clippy-baseline.mjs --check-coverage --strict-platforms",
     "rust:lint:protocol": "node scripts/check-clippy-baseline.mjs --package pony-protocol --baseline scripts/clippy-baseline-protocol.json",
     "rust:lint:protocol:update": "node scripts/check-clippy-baseline.mjs --package pony-protocol --baseline scripts/clippy-baseline-protocol.json --update-baseline",
     "rust:lint:observability": "node scripts/check-clippy-baseline.mjs --package pony-observability --baseline scripts/clippy-baseline-observability.json",
