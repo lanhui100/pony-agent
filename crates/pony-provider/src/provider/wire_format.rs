@@ -1,0 +1,1823 @@
+use super::{
+    normalize_token_usage, openai_safe_tool_name, preview_text, provider_log,
+    USAGE_ORIGIN_PROVIDER,
+};
+use crate::config::{ProviderReasoningEffort, ResolvedProviderSelection, ThinkingParamPattern};
+use crate::tool_pruner::{split_head_tail, PruneBudget};
+use pony_protocol::input::TurnInputImage;
+use pony_protocol::provider_types::{
+    ProviderAuthType, ProviderMessage, ProviderProtocol, ProviderRequest, ProviderRole,
+    TokenUsage,
+};
+use pony_protocol::tool_contract::{builtin_tool_surface, ToolCall, ToolDefinition, ToolResult};
+use serde_json::{json, Value};
+
+pub(super) fn with_openai_request_options(mut body: Value, config: &ResolvedProviderSelection) -> Value {
+    provider_log(format!(
+        "with_openai_request_options pattern={:?} supports_reasoning={} reasoning_effort={:?}",
+        config.thinking_param_pattern,
+        config.capabilities.supports_reasoning,
+        config.reasoning_effort,
+    ));
+
+    if thinking_param_needs_thinking_toggle(config) {
+        body["thinking"] = json!({
+            "type": "enabled"
+        });
+    }
+
+    match config.thinking_param_pattern {
+        ThinkingParamPattern::EffortWithNone => {
+            let effort = config
+                .reasoning_effort
+                .as_ref()
+                .map_or("medium", deepseek_reasoning_effort_label);
+            body["reasoning_effort"] = Value::String(effort.to_string());
+        }
+        ThinkingParamPattern::EffortStandard => {
+            if let Some(effort) = config.reasoning_effort.as_ref() {
+                body["reasoning_effort"] =
+                    Value::String(reasoning_effort_label(effort).to_string());
+            }
+        }
+        ThinkingParamPattern::AnthropicThinking => {
+            if let Some(budget) = config.reasoning_budget_tokens.filter(|b| *b > 0) {
+                body["thinking"] = json!({
+                    "type": "enabled",
+                    "budget_tokens": budget
+                });
+            }
+        }
+        ThinkingParamPattern::None | ThinkingParamPattern::ThinkingToggle => {}
+    }
+
+    if config.capabilities.supports_reasoning {
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("temperature");
+        }
+    }
+
+    body
+}
+
+/// Resolves the effective auth type for anthropic-protocol requests.
+///
+/// `Auto` derives from the protocol: anthropic → x-api-key, openai → bearer.
+/// This allows providers like SenseNova that expose an Anthropic-compatible
+/// endpoint but require `Authorization: Bearer` instead of `x-api-key`.
+pub(super) fn resolve_anthropic_auth_type(config: &ResolvedProviderSelection) -> ProviderAuthType {
+    match &config.auth_type {
+        ProviderAuthType::Auto => {
+            if config.protocol.is_anthropic() {
+                ProviderAuthType::XApiKey
+            } else {
+                ProviderAuthType::Bearer
+            }
+        }
+        ProviderAuthType::Bearer => ProviderAuthType::Bearer,
+        ProviderAuthType::XApiKey => ProviderAuthType::XApiKey,
+    }
+}
+
+pub(super) fn with_anthropic_request_options(mut body: Value, config: &ResolvedProviderSelection) -> Value {
+    if config.capabilities.supports_reasoning {
+        if let Some(budget_tokens) = config.reasoning_budget_tokens.filter(|budget| *budget > 0) {
+            body["thinking"] = json!({
+                "type": "enabled",
+                "budget_tokens": budget_tokens
+            });
+        }
+    }
+
+    body
+}
+
+pub(super) fn apply_openai_tool_capability(
+    mut body: Value,
+    tools: &[ToolDefinition],
+    config: &ResolvedProviderSelection,
+) -> Value {
+    let supports_tools = config.capabilities.supports_tools && !tools.is_empty();
+    let supports_tool_choice = thinking_param_supports_tool_choice(config);
+
+    if supports_tools {
+        if !supports_tool_choice {
+            if let Some(object) = body.as_object_mut() {
+                object.remove("tool_choice");
+            }
+        }
+        return body;
+    }
+
+    if let Some(object) = body.as_object_mut() {
+        object.remove("tools");
+        object.remove("tool_choice");
+    }
+    body
+}
+
+pub(super) fn apply_anthropic_tool_capability(
+    mut body: Value,
+    tools: &[ToolDefinition],
+    config: &ResolvedProviderSelection,
+) -> Value {
+    if config.capabilities.supports_tools && !tools.is_empty() {
+        return body;
+    }
+
+    if let Some(object) = body.as_object_mut() {
+        object.remove("tools");
+        object.remove("tool_choice");
+    }
+    body
+}
+
+pub(super) fn thinking_param_needs_thinking_toggle(config: &ResolvedProviderSelection) -> bool {
+    config.thinking_param_pattern == ThinkingParamPattern::ThinkingToggle
+}
+
+pub(super) fn thinking_param_supports_tool_choice(config: &ResolvedProviderSelection) -> bool {
+    config.thinking_param_pattern != ThinkingParamPattern::ThinkingToggle
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "shared with Option::map and responses_api")]
+pub(super) fn reasoning_effort_label(effort: &ProviderReasoningEffort) -> &'static str {
+    match effort {
+        ProviderReasoningEffort::Low => "low",
+        ProviderReasoningEffort::Medium => "medium",
+        ProviderReasoningEffort::High => "high",
+        ProviderReasoningEffort::Max => "max",
+    }
+
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "shared with Option::map")]
+pub(super) fn deepseek_reasoning_effort_label(effort: &ProviderReasoningEffort) -> &'static str {
+    match effort {
+        ProviderReasoningEffort::Low => "low",
+        ProviderReasoningEffort::Medium => "medium",
+        ProviderReasoningEffort::High | ProviderReasoningEffort::Max => "high",
+    }
+}
+
+pub(super) fn to_chat_role(role: &ProviderRole) -> &'static str {
+    match role {
+        ProviderRole::System | ProviderRole::Developer => "system",
+        ProviderRole::User => "user",
+    }
+}
+
+/// 工具数组 → provider 契约视图（**唯一**构建入口，5 处 payload 共用）。
+///
+/// ADR 0065 decision 4 / ADR 0066（T2 交界修复）：此前是二选一分支 ——
+/// `is_builtin_tool_definition_set(tools)` 为真走 registry 投影，为假整组掉进逐条 fallback。
+/// 一旦外部 descriptor（MCP / 插件 / 动态工具）进入数组，判定为假 ⇒ 45 个内建工具同时丢掉
+/// registry 投影的去重与顺序（`Run`/`Read` 等产品名重复出现），模型工具面前缀被破坏。
+///
+/// 现在的规则是**分层合并**，而不是二选一：
+/// 1. 名字被内建快照承认的条目 ⇒ 整体替换为 registry 投影（去重、registry 序）。
+///    纯内建数组的输出与旧「is_builtin_tool_definition_set == true」分支**逐字节相同**。
+/// 2. 快照不认识的条目（`mcp__*` / `plugin__*` / 动态名）⇒ 按数组顺序追加在投影之后，
+///    逐条走 legacy `contract_view()`（名字原样透传，绝不伪造内建产品名）。
+/// 3. 两者都没有（旧 fallback 场景：调用方给了全是未知名字且无内建条目的数组）⇒ 保持旧行为。
+///
+/// 工具数组 → provider 契约视图（**唯一**构建入口，5 处 payload 共用）。
+///
+/// **可见性说明**：`pub` 仅为满足契约验收（KV-cache 前缀不变量：追加外部工具后内建 38 项
+/// 视图逐字节不变、顺序不变）——它**不是**对外公共 API 承诺，crate 外消费者不要依赖；
+/// 语义演进以 `docs/decisions/proposed/0065-tool-surface-single-truth.md` 为准。
+pub fn surface_contract_views(
+    tools: &[ToolDefinition],
+) -> Vec<pony_protocol::tool_contract::ToolDefinitionContractView> {
+    if tools.is_empty() {
+        return Vec::new();
+    }
+
+    let Ok(registry) = pony_protocol::tool_contract::ToolRegistrySnapshot::builtin() else {
+        // 内建快照本身不可用属于装配期错误：退回旧 fallback，绝不 panic。
+        return legacy_fallback_contract_views(tools);
+    };
+
+    let mut owned_primitives: Vec<&str> = Vec::new();
+    let mut external_views = Vec::new();
+    for tool in tools {
+        match registry.resolve(tool.name) {
+            Some(descriptor) => owned_primitives.push(descriptor.identity.primitive_name.as_str()),
+            None => {
+                if !is_internal_builtin_tool_name(tool.name) {
+                    // 外部/动态工具：按数组顺序追加，身份仍是调用方给的名字
+                    // （绝不映射成内建产品名）。
+                    external_views.push(tool.contract_view());
+                }
+            }
+        }
+    }
+
+    if owned_primitives.is_empty() {
+        // 全是外部/动态名 ⇒ 旧 fallback 语义（含 internal 过滤），不虚构内建面。
+        return legacy_fallback_contract_views(tools);
+    }
+
+    // 数组是否覆盖了完整的模型可见内建面：只有此时才用 registry 投影（去重 + registry 序）。
+    // 子集调用方（例如给定 [workflow, subagent]）保持旧 fallback 行为——不得把部分工具视图
+    // 静默扩张成完整工具面（frozen 用例 `fallback_tool_payload_...` 锁定这一点）。
+    let full_builtin_surface = {
+        let Ok(views) = builtin_tool_surface().provider_contract_views() else {
+            return legacy_fallback_contract_views(tools);
+        };
+        views.iter().all(|view| {
+            owned_primitives.contains(&view.execution_primitive.as_str())
+        })
+    };
+    if !full_builtin_surface {
+        return legacy_fallback_contract_views(tools);
+    }
+
+    // 内建面 = registry 投影（去重 + registry 序），外部面追加其后（顺序稳定，见
+    // `mcp_config::surface_tool_definitions` 的 (source_id, model_name) 排序）。
+    let mut views = builtin_provider_contract_views();
+    views.extend(external_views);
+    views
+}
+
+/// 旧 fallback：逐条 legacy `contract_view()`，并挡掉已知 internal 的内建名。
+pub(super) fn legacy_fallback_contract_views(
+    tools: &[ToolDefinition],
+) -> Vec<pony_protocol::tool_contract::ToolDefinitionContractView> {
+    tools
+        .iter()
+        .filter(|tool| !is_internal_builtin_tool_name(tool.name))
+        .map(ToolDefinition::contract_view)
+        .collect()
+}
+
+pub(super) fn openai_tools_payload(tools: &[ToolDefinition]) -> Vec<Value> {
+    let contract_views = surface_contract_views(tools);
+
+    contract_views
+        .iter()
+        .map(|tool| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": openai_safe_tool_name(&tool.name),
+                    "description": tool.description,
+                    "parameters": tool.input_schema.clone()
+                }
+            })
+        })
+        .collect()
+}
+
+pub(super) fn anthropic_tools_payload(tools: &[ToolDefinition]) -> Vec<Value> {
+    let contract_views = surface_contract_views(tools);
+
+    contract_views
+        .iter()
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.input_schema.clone()
+            })
+        })
+        .collect()
+}
+
+pub(super) fn provider_tool_contract_views(
+    tools: &[ToolDefinition],
+) -> Vec<pony_protocol::tool_contract::ToolDefinitionContractView> {
+    surface_contract_views(tools)
+}
+
+pub(super) fn builtin_provider_contract_views() -> Vec<pony_protocol::tool_contract::ToolDefinitionContractView> {
+    builtin_tool_surface()
+        .provider_contract_views()
+        .expect("default turn tool view must match its registry snapshot")
+}
+
+/// W28 附带必修：非 builtin 工具集走 fallback 分支时，仍必须挡住「已知 builtin 但
+/// `exposure=Internal`」的名字——否则内部工具（如 `subagent` 桩）可经动态工具通道回流到
+/// 模型可见面，绕过 exposure 策略。未知/动态工具（`mcp__<server>__<tool>` 等）原样透传。
+pub fn is_internal_builtin_tool_name(name: &str) -> bool {
+    use pony_protocol::tool_contract::{canonical_tool_name, tool_exposure_for_name, ToolExposure};
+    canonical_tool_name(name).is_some()
+        && matches!(tool_exposure_for_name(name), ToolExposure::Internal)
+}
+
+/// 工具集合身份判定（ADR 0065 decision 4）：**按 registry 快照事实**判断调用方交来的数组是不是
+/// 内建工具面，不再按数组长度 + 逐字节内容比对。
+///
+/// 旧判据的坑（T1/T2 共有地雷）：一旦外部 descriptor（MCP / 插件）进入数组，长度或内容比对
+/// 立刻失配 ⇒ 静默翻转到 fallback，45 个内建工具同时丢掉 descriptor 事实与 registry 排序，
+/// 而排序是 KV-cache 稳定前缀的一部分 ⇒ 前缀抖动。
+///
+/// 新判据：
+/// 1. 数组非空，且每个条目的名字都被内建快照按名字承认（任一 exposure）——名字是快照事实，
+///    描述/schema 由快照提供，所以数组里手写的描述内容不参与身份判定；
+/// 2. 数组覆盖快照投影的全部模型可见 primitive——子集调用方（planner 只给几个工具）仍走
+///    fallback，不会被静默扩张成完整工具面。
+#[cfg_attr(not(test), expect(dead_code, reason = "used in tests"))]
+pub(super) fn is_builtin_tool_definition_set(tools: &[ToolDefinition]) -> bool {
+    use pony_protocol::tool_contract::{canonical_tool_name, ToolSurface};
+
+    if tools.is_empty() {
+        return false;
+    }
+    let Ok(surface) = ToolSurface::builtin() else {
+        return false;
+    };
+    if !tools
+        .iter()
+        .all(|tool| surface.registry.resolve(tool.name).is_some())
+    {
+        return false;
+    }
+    let Ok(views) = surface.provider_contract_views() else {
+        return false;
+    };
+    views.iter().all(|view| {
+        tools.iter().any(|tool| {
+            canonical_tool_name(tool.name) == Some(view.execution_primitive.as_str())
+        })
+    })
+}
+
+pub(super) fn first_openai_message(payload: &Value) -> Result<&Value, String> {
+    payload
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))
+        .ok_or_else(|| "openai 返回中缺少 message".to_string())
+}
+
+pub(super) fn normalize_openai_assistant_message(message: &Value) -> Value {
+    let tool_calls = message.get("tool_calls").cloned();
+    let content_value = match message.get("content") {
+        Some(Value::String(text)) => Value::String(text.clone()),
+        Some(Value::Array(items)) => Value::Array(items.clone()),
+        Some(Value::Null) | None => {
+            if tool_calls
+                .as_ref()
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty())
+            {
+                Value::String(extract_openai_message_text(message).unwrap_or_default())
+            } else {
+                Value::Null
+            }
+        }
+        Some(other) => other.clone(),
+    };
+
+    let reasoning_value = extract_openai_message_reasoning_value(message).unwrap_or(Value::Null);
+
+    let mut normalized = json!({
+        "role": "assistant",
+        "content": content_value,
+        "reasoning_content": reasoning_value,
+    });
+
+    if let Some(tool_calls) = tool_calls {
+        normalized["tool_calls"] = tool_calls;
+    }
+
+    // DeepSeek thinking 模式：带 tool_calls 的 assistant 消息必须回传非空
+    // reasoning_content，否则 API 返回 400（实测校验只要求非空，不校验内容一致性）。
+    // 本地 planner 决策等来源没有该字段，这里兜底填充占位文本。
+    // 注意：结构化 reasoning（数组）是合法值，必须原样保留。
+    let reasoning_missing = match normalized.get("reasoning_content") {
+        Some(Value::Null) | None => true,
+        Some(Value::String(text)) => text.trim().is_empty(),
+        Some(_) => false,
+    };
+    if normalized
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .is_some_and(|calls| !calls.is_empty())
+        && reasoning_missing
+    {
+        normalized["reasoning_content"] =
+            Value::String(TOOL_CALL_REASONING_PLACEHOLDER.to_string());
+    }
+
+    normalized
+}
+
+pub(super) fn normalize_openai_messages(messages: Vec<Value>) -> Vec<Value> {
+    messages
+        .into_iter()
+        .map(|message| {
+            if message.get("role").and_then(Value::as_str) == Some("assistant") {
+                normalize_openai_assistant_message(&message)
+            } else {
+                message
+            }
+        })
+        .collect()
+}
+
+pub(super) fn extract_openai_message_text(message: &Value) -> Option<String> {
+    let content = message.get("content")?;
+
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => {
+            let parts = items
+                .iter()
+                .filter_map(|item| {
+                    if let Some(text) = item.get("text").and_then(Value::as_str) {
+                        return Some(text.to_string());
+                    }
+                    item.get("text")
+                        .and_then(|value| value.get("value"))
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
+                .collect::<Vec<_>>();
+
+            if parts.is_empty() {
+                None
+            } else {
+                Some(parts.join("\n"))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// P1-1 最小切片（public 纯函数）：解析 OpenAI assistant message 里的**全部** `tool_calls`。
+///
+/// 顺序与上游数组一致；缺失/非数组/单条畸形 ⇒ 该条跳过（绝不 panic）。
+/// 单数版 [`Self::extract_openai_tool_call`] 只是本函数首元素的兼容包装，行为不变。
+pub fn extract_openai_tool_calls(message: &Value) -> Vec<ToolCall> {
+    let Some(raw_calls) = message.get("tool_calls").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    raw_calls
+        .iter()
+        .filter_map(parse_single_openai_tool_call)
+        .collect()
+}
+
+/// P1-1：复数解析的兼容包装（既有调用点语义不变：只取首个）。
+pub(super) fn extract_openai_tool_call(message: &Value) -> Option<ToolCall> {
+    extract_openai_tool_calls(message).into_iter().next()
+}
+
+/// P1-1 最小切片：OpenAI 非流式响应含**多个** `tool_calls` 时不再静默丢弃。
+///
+/// D3a 之后 OpenAI 的三条非流式入口（decision / followup_sync / followup_sync_batch）都已
+/// 整批上报给运行时批执行，**本告警失去真实触发点**（不再有调用被丢弃）；保留纯函数与其单测
+/// 作为 D1a「静默截断」的回归凭证，待 D3b（流式站点批执行）落地后连同单测一并删除。
+#[cfg_attr(not(test), expect(dead_code, reason = "pre-existing helper"))]
+pub(super) fn warn_on_dropped_openai_tool_calls(stage: &str, message: &Value, kept: Option<&ToolCall>) {
+    if let Some(line) = openai_dropped_tool_calls_warning(stage, message, kept) {
+        provider_log(line);
+    }
+}
+
+/// 组装「多调用被丢弃」的结构化告警行（纯函数，便于单测锁字段）。
+///
+/// 格式：`multi_tool_calls_dropped stage=<stage> received=<N> dropped=<N-1> dropped_names=[…] kept=Some("…")`
+/// 语义：`stage` 区分 OpenAl 的两条非流式入口（decision / followup_sync），`dropped_names`
+/// 列出**未执行**的调用名（模型侧可据此判断是不是自己给多了）。
+///
+/// D3a 之后仅由单测调用（生产入口不再丢弃），见 [`warn_on_dropped_openai_tool_calls`] 的说明。
+pub(super) fn openai_dropped_tool_calls_warning(
+    stage: &str,
+    message: &Value,
+    kept: Option<&ToolCall>,
+) -> Option<String> {
+    let calls = extract_openai_tool_calls(message);
+    if calls.len() <= 1 {
+        return None;
+    }
+    let dropped_names: Vec<&str> = calls.iter().skip(1).map(|call| call.name.as_str()).collect();
+    Some(format!(
+        "multi_tool_calls_dropped stage={stage} received={} dropped={} dropped_names={:?} kept={:?}",
+        calls.len(),
+        calls.len() - 1,
+        dropped_names,
+        kept.map(|call| call.name.as_str())
+    ))
+}
+
+pub(super) fn parse_single_openai_tool_call(tool_call: &Value) -> Option<ToolCall> {
+    let id = tool_call
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
+    let function = tool_call.get("function")?;
+    // 空洞防护（46040ae 意图收窄）：仅"空名 + 空参数"的上游空洞 tool call 按无工具调用
+    // 处理，避免构造 name="" 的 ToolCall 向 normalize 抛错整轮失败；空名但参数非空时
+    // 必须保留 name="" 的 ToolCall，交给 normalize_tool_directive 的修复路径
+    // （infer_tool_name_from_arguments）收编，不得在此丢弃（否则修复路径不可达）。
+    let raw_name = function.get("name").and_then(Value::as_str).unwrap_or("");
+    let name = openai_original_tool_name(raw_name);
+    let arguments = function
+        .get("arguments")
+        .and_then(Value::as_str)
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .map_or_else(|| json!({}), |v| if v.is_null() { json!({}) } else { v });
+    if name.trim().is_empty() && is_hollow_tool_arguments(&arguments) {
+        return None;
+    }
+
+    Some(ToolCall {
+        call_id: id,
+        name,
+        arguments,
+        plan: None,
+    })
+}
+
+/// 空洞参数判定：与 runtime/stream_support.rs 的 `is_empty_tool_arguments` 语义一致
+/// （空名 tool call 是否因"无参数"而判定为空洞、应被丢弃）。
+pub(super) fn is_hollow_tool_arguments(arguments: &Value) -> bool {
+    match arguments {
+        Value::Null => true,
+        Value::Object(map) => map.is_empty(),
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            trimmed.is_empty() || trimmed == "{}" || trimmed == "null"
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn text_if_present(text: &str) -> Option<&str> {
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+pub(super) fn is_system_reminder_message(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    trimmed.starts_with("<system-reminder>")
+}
+
+pub(super) fn anthropic_system_text(input: &[ProviderMessage]) -> String {
+    input
+        .iter()
+        .filter(|message| matches!(message.role, ProviderRole::System | ProviderRole::Developer))
+        // 过滤掉 Previous assistant reply（assistant 轮次）与尾部 <system-reminder>（易变提醒进 user 消息，避免打穿 Anthropic system 缓存）
+        .filter(|message| {
+            !message.content.starts_with("Previous assistant reply:")
+                && (!matches!(message.role, ProviderRole::Developer)
+                    || !is_system_reminder_message(&message.content))
+        })
+        .map(|message| message.content.clone())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+pub fn anthropic_system_payload(input: &[ProviderMessage]) -> Value {
+    let text = anthropic_system_text(input);
+    if text.trim().is_empty() {
+        Value::String(String::new())
+    } else {
+        // 声明 cache_control 断点，触发 Anthropic Prompt Caching
+        json!([
+            {
+                "type": "text",
+                "text": text,
+                "cache_control": {
+                    "type": "ephemeral"
+                }
+            }
+        ])
+    }
+}
+
+pub fn build_anthropic_test_request_payload(system: &str, user_text: &str) -> Value {
+    json!({
+        "system": anthropic_system_payload(&[ProviderMessage::system(system)]),
+        "messages": [
+            {
+                "role": "user",
+                "content": user_text
+            }
+        ]
+    })
+}
+
+pub fn extract_anthropic_usage_from_sse_payload(payload_str: &str) -> TokenUsage {
+    for line in payload_str.lines() {
+        if let Some(data) = line.strip_prefix("data: ") {
+            if let Ok(v) = serde_json::from_str::<Value>(data) {
+                if let Some(usage) = extract_anthropic_usage(&v) {
+                    return usage;
+                }
+            }
+        }
+    }
+    TokenUsage::default()
+}
+
+/// 构建 Anthropic API 的 messages 数组，按原始顺序包含：
+/// - user 消息（含图片处理）
+/// - "Previous assistant reply" 作为 assistant 角色消息
+///
+/// 这些消息会按它们在 input 中出现的先后顺序排列，确保对话历史连贯。
+pub(super) fn anthropic_conversation_messages(request: &ProviderRequest) -> Vec<Value> {
+    if !request.native_messages.is_empty()
+        && request.native_messages.iter().all(|message| {
+            matches!(
+                message.get("role").and_then(Value::as_str),
+                Some("user" | "assistant")
+            ) && message.get("tool_calls").is_none()
+                && message.get("reasoning_content").is_none()
+        })
+    {
+        return request.native_messages.clone();
+    }
+
+    let user_indexes: Vec<usize> = request
+        .input
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| matches!(m.role, ProviderRole::User).then_some(i))
+        .collect();
+    let last_user_index = user_indexes.last().copied();
+
+    let mut messages = Vec::new();
+    for (index, message) in request.input.iter().enumerate() {
+        match message.role {
+            ProviderRole::User => {
+                messages.push(json!({
+                    "role": "user",
+                    "content": anthropic_user_content(
+                        message.content.as_str(),
+                        is_last_user_with_images(index, last_user_index, &request.images),
+                        &request.images,
+                    )
+                }));
+            }
+            ProviderRole::Developer => {
+                // "Previous assistant reply" 作为 assistant 角色加入 messages 数组
+                if let Some(reply) = message.content.strip_prefix("Previous assistant reply: ") {
+                    messages.push(json!({
+                        "role": "assistant",
+                        "content": reply
+                    }));
+                } else if is_system_reminder_message(&message.content) {
+                    // 易变运行时提醒作为 user <system-reminder> 加入对话尾部，避免污染 system 前缀缓存
+                    messages.push(json!({
+                        "role": "user",
+                        "content": message.content
+                    }));
+                }
+                // 其他稳定 Developer 消息继续留在 system text 中（由 anthropic_system_text 处理）
+            }
+            ProviderRole::System => {
+                // System 消息留在 system text 中
+            }
+        }
+    }
+    messages
+}
+
+pub(super) fn extract_anthropic_text_blocks(content: &[Value]) -> String {
+    content
+        .iter()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(super) fn extract_anthropic_thinking_value(content: &[Value]) -> Option<Value> {
+    let blocks = content
+        .iter()
+        .filter_map(|block| {
+            if block.get("type").and_then(Value::as_str) != Some("thinking") {
+                return None;
+            }
+
+            block
+                .get("thinking")
+                .and_then(Value::as_str)
+                .or_else(|| block.get("text").and_then(Value::as_str))?;
+            Some(block.clone())
+        })
+        .collect::<Vec<_>>();
+
+    if blocks.is_empty() {
+        None
+    } else {
+        Some(Value::Array(blocks))
+    }
+}
+
+pub(super) fn extract_anthropic_thinking_text(content: &[Value]) -> Option<String> {
+    extract_anthropic_thinking_value(content)
+        .as_ref()
+        .and_then(extract_reasoning_text_from_value)
+}
+
+/// P1-1 最小切片（public 纯函数）：解析 Anthropic content blocks 里的**全部** `tool_use`。
+///
+/// 顺序按出现顺序；`text` / `thinking` 等其它块被忽略；畸形块跳过（绝不 panic）。
+/// 单数版 [`Self::extract_anthropic_tool_call`] 只是本函数首元素的兼容包装，行为不变。
+pub fn extract_anthropic_tool_calls(content: &[Value]) -> Vec<ToolCall> {
+    content
+        .iter()
+        .filter_map(|block| {
+            if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                return None;
+            }
+            Some(ToolCall {
+                call_id: block.get("id").and_then(Value::as_str).map(str::to_string),
+                name: block.get("name").and_then(Value::as_str)?.to_string(),
+                arguments: block.get("input").cloned().unwrap_or_else(|| json!({})),
+                plan: None,
+            })
+        })
+        .collect()
+}
+
+/// P1-1：复数解析的兼容包装（既有调用点语义不变：只取首个）。
+pub(super) fn extract_anthropic_tool_call(content: &[Value]) -> Option<ToolCall> {
+    extract_anthropic_tool_calls(content).into_iter().next()
+}
+
+pub(super) fn openai_messages_with_tool_result(
+    request: &ProviderRequest,
+    accumulated_messages: &mut Vec<Value>,
+    assistant_message: Option<&Value>,
+    tool_call: &ToolCall,
+    tool_result: &ToolResult,
+) -> Vec<Value> {
+    let mut messages = if accumulated_messages.is_empty() {
+        openai_request_messages(request)
+    } else {
+        accumulated_messages.clone()
+    };
+
+    messages.push(openai_assistant_message_for_tool_result(
+        assistant_message,
+        tool_call,
+    ));
+
+    messages.push(openai_followup_tool_result_message(tool_call, tool_result));
+
+    (*accumulated_messages).clone_from(&messages);
+
+    messages
+}
+
+pub(super) fn openai_assistant_message_for_tool_result(
+    assistant_message: Option<&Value>,
+    tool_call: &ToolCall,
+) -> Value {
+    let Some(message) = assistant_message else {
+        // 本地 planner 决策没有 reasoning_content；DeepSeek thinking 模式要求
+        // 带 tool_calls 的 assistant 消息必须回传非空 reasoning_content，
+        // 这里兜底填充占位文本（实测 API 只校验非空，不校验内容一致性）。
+        return provider_native_assistant_tool_call_message_with_reasoning_value(
+            None,
+            Some(&Value::String(TOOL_CALL_REASONING_PLACEHOLDER.to_string())),
+            tool_call,
+        );
+    };
+
+    let mut normalized = normalize_openai_assistant_message(message);
+    let filtered_tool_calls = normalized
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .map(|calls| {
+            calls
+                .iter()
+                .filter(|call| openai_tool_call_matches_executed_call(call, tool_call))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    if filtered_tool_calls.is_empty()
+        || tool_call
+            .call_id
+            .as_deref()
+            .is_none_or(str::is_empty)
+    {
+        return provider_native_assistant_tool_call_message_with_reasoning_value(
+            normalized.get("content").and_then(Value::as_str),
+            Some(&normalized_reasoning_or_placeholder(&normalized)),
+            tool_call,
+        );
+    }
+
+    normalized["tool_calls"] = Value::Array(filtered_tool_calls);
+    normalized
+}
+
+/// 提取 assistant 消息中的 reasoning_content；为空或缺失时用占位文本兜底，
+/// 保证 DeepSeek thinking 模式的工具调用回传始终非空。
+/// 结构化 reasoning（数组）是合法值，原样保留。
+pub(super) fn normalized_reasoning_or_placeholder(normalized: &Value) -> Value {
+    match normalized.get("reasoning_content") {
+        Some(value @ Value::String(text)) if !text.trim().is_empty() => value.clone(),
+        Some(Value::Null | Value::String(_)) | None => Value::String(TOOL_CALL_REASONING_PLACEHOLDER.to_string()),
+        Some(other) => other.clone(),
+    }
+}
+
+pub(super) fn openai_tool_call_matches_executed_call(call: &Value, executed_call: &ToolCall) -> bool {
+    if let Some(executed_call_id) = executed_call.call_id.as_deref() {
+        return call.get("id").and_then(Value::as_str) == Some(executed_call_id);
+    }
+
+    call.get("function")
+        .and_then(|function| function.get("name"))
+        .and_then(Value::as_str)
+        .map(openai_original_tool_name)
+        .as_deref()
+        == Some(executed_call.name.as_str())
+}
+
+pub(super) fn openai_request_messages(request: &ProviderRequest) -> Vec<Value> {
+    if !request.native_messages.is_empty() {
+        return request.native_messages.clone();
+    }
+
+    let user_indexes = request
+        .input
+        .iter()
+        .enumerate()
+        .filter_map(|(index, message)| {
+            if matches!(message.role, ProviderRole::User) {
+                Some(index)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    let last_user_index = user_indexes.last().copied();
+
+    request
+        .input
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            // PA-174 F4：历史 assistant 轮在 `context.rs` 侧被降级成 `Developer` + 文本
+            // 前缀；Anthropic 路径早已剥前缀还原成 `assistant`（见 `anthropic_chat_messages`），
+            // OpenAI 路径此前不还原 ⇒ 历史退化成「一串 system 消息」。此处做**同一还原**，
+            // 顺序不变；不带该前缀的 Developer / System 仍按 system 发送。
+            if let Some(reply) = history_assistant_reply(message) {
+                return json!({
+                    "role": "assistant",
+                    "content": reply
+                });
+            }
+            if matches!(message.role, ProviderRole::Developer)
+                && is_system_reminder_message(&message.content)
+            {
+                return json!({
+                    "role": "user",
+                    "content": message.content
+                });
+            }
+            json!({
+                "role": to_chat_role(&message.role),
+                "content": openai_message_content(message.content.as_str(), is_last_user_with_images(index, last_user_index, &request.images), &request.images)
+            })
+        })
+        .collect::<Vec<_>>()
+}
+
+/// PA-174 F4：历史 assistant 轮的降级形态是 `ProviderRole::Developer` + 前缀文本
+/// （`context.rs` 的 `to_provider_history_message`）；返回**去前缀正文**，非该形态返回 None。
+///
+/// 前缀字面量与 Anthropic 路径（`anthropic_chat_messages`）的剥离点保持一致——两条协议
+/// 必须还原出同一条 assistant 历史，否则同一份历史在 openai-completions / anthropic 下
+/// 会走两套语义。
+pub(super) fn history_assistant_reply(message: &ProviderMessage) -> Option<&str> {
+    if !matches!(message.role, ProviderRole::Developer) {
+        return None;
+    }
+    message.content.strip_prefix("Previous assistant reply: ")
+}
+
+pub(super) fn is_last_user_with_images(
+    index: usize,
+    last_user_index: Option<usize>,
+    images: &[TurnInputImage],
+) -> bool {
+    !images.is_empty() && Some(index) == last_user_index
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn openai_message_content(content: &str, include_images: bool, images: &[TurnInputImage]) -> Value {
+    if !include_images {
+        return Value::String(content.to_string());
+    }
+
+    Value::Array(openai_user_content_blocks(content, images))
+}
+
+pub(super) fn openai_user_content_blocks(content: &str, images: &[TurnInputImage]) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    if !content.trim().is_empty() {
+        blocks.push(json!({
+            "type": "text",
+            "text": content
+        }));
+    }
+
+    blocks.extend(images.iter().map(|image| {
+        json!({
+            "type": "image_url",
+            "image_url": {
+                "url": image.data_url
+            }
+        })
+    }));
+    blocks
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "image inclusion toggle")]
+pub(super) fn anthropic_user_content(content: &str, include_images: bool, images: &[TurnInputImage]) -> Value {
+    if !include_images {
+        return Value::String(content.to_string());
+    }
+
+    let mut blocks = Vec::new();
+    if !content.trim().is_empty() {
+        blocks.push(json!({
+            "type": "text",
+            "text": content
+        }));
+    }
+
+    for image in images {
+        let Some(base64_data) = image.base64_data() else {
+            continue;
+        };
+
+        blocks.push(json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": image.mime_type,
+                "data": base64_data
+            }
+        }));
+    }
+
+    Value::Array(blocks)
+}
+
+pub fn provider_native_user_message(content: &str) -> Value {
+    json!({
+        "role": "user",
+        "content": content
+    })
+}
+
+pub fn provider_native_assistant_message(content: &str) -> Value {
+    provider_native_assistant_message_with_reasoning(content, None)
+}
+
+pub fn provider_native_assistant_message_with_reasoning(
+    content: &str,
+    reasoning_content: Option<&str>,
+) -> Value {
+    provider_native_assistant_message_with_reasoning_value(
+        content,
+        reasoning_content
+            .map(|value| Value::String(value.to_string()))
+            .as_ref(),
+    )
+}
+
+pub fn provider_native_assistant_message_with_reasoning_value(
+    content: &str,
+    reasoning_content: Option<&Value>,
+) -> Value {
+    json!({
+        "role": "assistant",
+        "content": content,
+        "reasoning_content": reasoning_content
+    })
+}
+
+pub fn provider_native_assistant_tool_call_message(
+    content: Option<&str>,
+    reasoning_content: Option<&str>,
+    tool_call: &ToolCall,
+) -> Value {
+    provider_native_assistant_tool_call_message_with_reasoning_value(
+        content,
+        reasoning_content
+            .map(|value| Value::String(value.to_string()))
+            .as_ref(),
+        tool_call,
+    )
+}
+
+pub fn provider_native_assistant_tool_call_message_with_reasoning_value(
+    content: Option<&str>,
+    reasoning_content: Option<&Value>,
+    tool_call: &ToolCall,
+) -> Value {
+    provider_native_assistant_tool_calls_message_with_reasoning_value(
+        content,
+        reasoning_content,
+        std::slice::from_ref(tool_call),
+    )
+}
+
+/// 批量版 OpenAI native assistant tool_calls 消息：单条 assistant 承载整批 `tool_calls`，
+/// 不为并行调用克隆 N 份 `content` 与 `reasoning_content`。
+pub fn provider_native_assistant_tool_calls_message_with_reasoning_value(
+    content: Option<&str>,
+    reasoning_content: Option<&Value>,
+    tool_calls: &[ToolCall],
+) -> Value {
+    json!({
+        "role": "assistant",
+        "content": content,
+        "reasoning_content": reasoning_content,
+        "tool_calls": openai_tool_calls_payload(tool_calls),
+    })
+}
+
+pub fn provider_native_assistant_tool_call_message_for_protocol(
+    protocol: &ProviderProtocol,
+    content: Option<&str>,
+    reasoning_content: Option<&Value>,
+    tool_call: &ToolCall,
+) -> Value {
+    provider_native_assistant_tool_calls_message_for_protocol(
+        protocol,
+        content,
+        reasoning_content,
+        std::slice::from_ref(tool_call),
+    )
+}
+
+/// 批量版按协议构造 native assistant 工具调用消息：
+/// - OpenAI：`role = "assistant"` + `tool_calls: [...]`；
+/// - Anthropic：`role = "assistant"` + `[thinking?, text?, tool_use...]`。
+pub fn provider_native_assistant_tool_calls_message_for_protocol(
+    protocol: &ProviderProtocol,
+    content: Option<&str>,
+    reasoning_content: Option<&Value>,
+    tool_calls: &[ToolCall],
+) -> Value {
+    if !protocol.is_anthropic() {
+        return provider_native_assistant_tool_calls_message_with_reasoning_value(
+            content,
+            reasoning_content,
+            tool_calls,
+        );
+    }
+
+    let mut blocks = reasoning_content
+        .map(anthropic_reasoning_blocks)
+        .unwrap_or_default();
+    if let Some(content) = content.filter(|content| !content.trim().is_empty()) {
+        blocks.push(json!({
+            "type": "text",
+            "text": content
+        }));
+    }
+    for tool_call in tool_calls {
+        blocks.push(json!({
+            "type": "tool_use",
+            "id": tool_call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
+            "name": tool_call.name,
+            "input": tool_call.arguments
+        }));
+    }
+    json!({
+        "role": "assistant",
+        "content": blocks
+    })
+}
+
+pub fn provider_native_tool_result_message(
+    tool_call: &ToolCall,
+    tool_result: &ToolResult,
+) -> Value {
+    json!({
+        "role": "tool",
+        "tool_call_id": tool_call.call_id.clone().unwrap_or_else(|| "tool_call_local".to_string()),
+        "content": tool_result.output.clone()
+    })
+}
+
+pub fn provider_native_tool_result_message_for_protocol(
+    protocol: &ProviderProtocol,
+    tool_call: &ToolCall,
+    tool_result: &ToolResult,
+) -> Value {
+    provider_native_tool_results_messages_for_protocol(protocol, &[(tool_call, tool_result)])
+        .into_iter()
+        .next()
+        .unwrap_or(Value::Null)
+}
+
+/// 批量版按协议构造工具结果回填消息：
+/// - OpenAI：每个 `(call, result)` 产出一条 `role = "tool"`；
+/// - Anthropic：同一批所有 `tool_result` 聚合进**单条** `role = "user"` 消息，满足
+///   `1 assistant(N tool_use) -> 1 user(N tool_result)` 配对约束。
+pub fn provider_native_tool_results_messages_for_protocol(
+    protocol: &ProviderProtocol,
+    pairs: &[(&ToolCall, &ToolResult)],
+) -> Vec<Value> {
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    if !protocol.is_anthropic() {
+        return pairs
+            .iter()
+            .map(|(tool_call, tool_result)| provider_native_tool_result_message(tool_call, tool_result))
+            .collect();
+    }
+
+    let blocks: Vec<Value> = pairs
+        .iter()
+        .map(|(tool_call, tool_result)| {
+            json!({
+                "type": "tool_result",
+                "tool_use_id": tool_call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
+                "content": anthropic_tool_result_content(tool_result),
+                "is_error": tool_result.status != "ok"
+            })
+        })
+        .collect();
+    vec![json!({
+        "role": "user",
+        "content": blocks
+    })]
+}
+
+pub(super) fn anthropic_native_assistant_message(content: &[Value]) -> Value {
+    json!({
+        "role": "assistant",
+        "content": content
+    })
+}
+
+pub(super) fn anthropic_native_assistant_message_from_parts(
+    output_text: &str,
+    reasoning_content: Option<&Value>,
+) -> Value {
+    let mut content = reasoning_content
+        .map(anthropic_reasoning_blocks)
+        .unwrap_or_default();
+    if !output_text.trim().is_empty() {
+        content.push(json!({
+            "type": "text",
+            "text": output_text
+        }));
+    }
+    anthropic_native_assistant_message(&content)
+}
+
+pub(super) fn anthropic_tool_result_content(tool_result: &ToolResult) -> Value {
+    json!([{
+        "type": "text",
+        "text": tool_result.output
+    }])
+}
+
+// 工具结果修剪预算的单一真源在 `crate::tool_pruner::PruneBudget`（ADR 0123），
+// provider 同轮 follow-up 复用其 `PROVIDER_FOLLOWUP` 预设，禁止在此重复硬编码阈值。
+pub(super) const OPENAI_TOOL_RESULT_SUMMARY_PREVIEW_CHARS: usize = 240;
+/// DeepSeek thinking 模式要求带 tool_calls 的 assistant 消息回传非空
+/// reasoning_content（实测 API 只校验非空，不校验内容一致性）。
+/// 本地 planner 决策等来源没有该字段时用此占位文本兜底。
+pub(super) const TOOL_CALL_REASONING_PLACEHOLDER: &str = "工具调用前的思考过程已省略。";
+pub(super) fn openai_followup_tool_result_message(tool_call: &ToolCall, tool_result: &ToolResult) -> Value {
+    json!({
+        "role": "tool",
+        "tool_call_id": tool_call.call_id.clone().unwrap_or_else(|| "tool_call_local".to_string()),
+        "content": openai_followup_tool_result_content(tool_result)
+    })
+}
+
+pub(super) fn openai_followup_tool_result_content(tool_result: &ToolResult) -> String {
+    let Some((head, tail, original_chars)) =
+        split_head_tail(&tool_result.output, PruneBudget::PROVIDER_FOLLOWUP)
+    else {
+        return tool_result.output.clone();
+    };
+
+    let included_head_chars = head.chars().count();
+    let included_tail_chars = tail.chars().count();
+    let total_lines = tool_result.output.lines().count();
+    let payload = json!({
+        "tool_name": tool_result.tool_name,
+        "status": tool_result.status,
+        "compression": {
+            "applied": true,
+            "strategy": "head_tail_excerpt",
+            "reason": "provider_followup_size_guard",
+            "original_chars": original_chars,
+            "original_lines": total_lines,
+            "included_head_chars": included_head_chars,
+            "included_tail_chars": included_tail_chars,
+            "omitted_chars": original_chars.saturating_sub(included_head_chars + included_tail_chars)
+        },
+        "summary": summarize_large_tool_output(&tool_result.output),
+        "head": head,
+        "tail": tail
+    });
+
+    serde_json::to_string(&payload).unwrap_or_else(|_| {
+        format!(
+            "{{\"tool_name\":\"{}\",\"status\":\"{}\",\"compression\":{{\"applied\":true,\"reason\":\"provider_followup_size_guard\",\"original_chars\":{}}}}}",
+            escape_json_fragment(&tool_result.tool_name),
+            escape_json_fragment(&tool_result.status),
+            original_chars
+        )
+    })
+}
+
+pub(super) fn local_tool_followup_summary(tool_result: &ToolResult) -> String {
+    if let Ok(value) = serde_json::from_str::<Value>(&tool_result.output) {
+        if let Some(summary_text) = value
+            .get("summary")
+            .and_then(|summary| summary.get("text"))
+            .and_then(Value::as_str)
+        {
+            return summary_text.to_string();
+        }
+
+        if let Some(plan_summary) = value
+            .get("plan")
+            .and_then(|plan| plan.get("summary"))
+            .and_then(Value::as_str)
+        {
+            return plan_summary.to_string();
+        }
+
+        return summarize_json_value(&value).to_string();
+    }
+
+    format!(
+        "status={}；tool={}；chars={}",
+        tool_result.status,
+        tool_result.tool_name,
+        tool_result.output.chars().count()
+    )
+}
+
+pub(super) fn summarize_large_tool_output(output: &str) -> Value {
+    if let Ok(value) = serde_json::from_str::<Value>(output) {
+        return summarize_json_value(&value);
+    }
+
+    let first_non_empty_line = output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+
+    json!({
+        "kind": "text",
+        "first_line_preview": preview_text(first_non_empty_line, OPENAI_TOOL_RESULT_SUMMARY_PREVIEW_CHARS)
+    })
+}
+
+pub(super) fn summarize_json_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => json!({
+            "kind": "json_object",
+            "key_count": map.len(),
+            "keys": map.keys().take(12).cloned().collect::<Vec<_>>()
+        }),
+        Value::Array(items) => json!({
+            "kind": "json_array",
+            "length": items.len(),
+            "first_item_kind": items.first().map_or("empty", json_value_kind)
+        }),
+        Value::String(_) => json!({ "kind": "json_string" }),
+        Value::Number(_) => json!({ "kind": "json_number" }),
+        Value::Bool(_) => json!({ "kind": "json_boolean" }),
+        Value::Null => json!({ "kind": "json_null" }),
+    }
+}
+
+pub(super) fn json_value_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Object(_) => "object",
+        Value::Array(_) => "array",
+        Value::String(_) => "string",
+        Value::Number(_) => "number",
+        Value::Bool(_) => "boolean",
+        Value::Null => "null",
+    }
+}
+
+pub(super) fn escape_json_fragment(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+pub(super) fn anthropic_messages_with_tool_result(
+    request: &ProviderRequest,
+    accumulated_messages: &mut Vec<Value>,
+    assistant_message: Option<&Value>,
+    tool_call: &ToolCall,
+    tool_result: &ToolResult,
+) -> Vec<Value> {
+    let mut messages = if accumulated_messages.is_empty() {
+        anthropic_conversation_messages(request)
+    } else {
+        accumulated_messages.clone()
+    };
+    let assistant_content =
+        anthropic_assistant_content_for_tool_result(assistant_message, tool_call);
+
+    messages.push(json!({
+        "role": "assistant",
+        "content": assistant_content
+    }));
+
+    messages.push(json!({
+        "role": "user",
+        "content": [
+            {
+                "type": "tool_result",
+                "tool_use_id": tool_call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
+                "content": anthropic_tool_result_content(tool_result),
+                "is_error": tool_result.status != "ok"
+            }
+        ]
+    }));
+
+    (*accumulated_messages).clone_from(&messages);
+
+    messages
+}
+
+// ───────────────────────── D1b（P1-1 切片一）：批量工具结果的**纯函数**回填构造器 ─────────────
+//
+// 为什么单列一套（而不是改旧 1:1 构造器）：旧路径被 8 个 provider 入口与两条运行时循环直接调用，
+// 改签名等于把「批量执行」的风险提前注入当前行为。这里只**新增**纯函数，供后续波次的批量执行
+// 调用；单调用路径继续走旧构造器，行为逐字不变。
+//
+// 回填形态（唯一会让上游 400 的地方，务必按此）：
+// - OpenAI：1 条 assistant（**全部** tool_calls）+ N 条 `role="tool"`（各带 tool_call_id）；
+// - Anthropic：1 条 assistant（**全部** tool_use）+ 1 条 `role="user"`，其 content 为 N 个
+//   `tool_result` 块。**绝不**为每个调用各发一条 assistant。
+
+/// OpenAI 的 `tool_calls` 数组载荷（保序，index 按位置补齐）。
+pub(super) fn openai_tool_calls_payload(calls: &[ToolCall]) -> Vec<Value> {
+    calls
+        .iter()
+        .map(|call| {
+            json!({
+                "id": call.call_id.clone().unwrap_or_else(|| "tool_call_local".to_string()),
+                "type": "function",
+                "function": {
+                    "name": openai_safe_tool_name(&call.name),
+                    "arguments": call.arguments.to_string()
+                }
+            })
+        })
+        .collect()
+}
+
+/// 批量版 assistant 消息：**一条**消息承载全部 `tool_calls`。
+pub(super) fn openai_assistant_message_for_tool_results(
+    assistant_message: Option<&Value>,
+    calls: &[ToolCall],
+) -> Value {
+    let Some(message) = assistant_message else {
+        return json!({
+            "role": "assistant",
+            "content": Value::Null,
+            "reasoning_content": Value::String(TOOL_CALL_REASONING_PLACEHOLDER.to_string()),
+            "tool_calls": openai_tool_calls_payload(calls)
+        });
+    };
+
+    let mut normalized = normalize_openai_assistant_message(message);
+    let matched: Vec<Value> = normalized
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .map(|raw| {
+            raw.iter()
+                .filter(|item| {
+                    calls
+                        .iter()
+                        .any(|call| openai_tool_call_matches_executed_call(item, call))
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // 上游原始消息已含**全部**待回填调用 ⇒ 原样（去掉无关/未执行的调用，防串号）。
+    if matched.len() == calls.len() && !calls.is_empty() {
+        normalized["tool_calls"] = Value::Array(matched);
+        normalized["role"] = Value::String("assistant".to_string());
+        return normalized;
+    }
+
+    // 否则按执行列表重建（顺序 = 执行顺序）。
+    json!({
+        "role": "assistant",
+        "content": normalized.get("content").cloned().unwrap_or(Value::Null),
+        "reasoning_content": normalized_reasoning_or_placeholder(&normalized),
+        "tool_calls": openai_tool_calls_payload(calls)
+    })
+}
+
+/// D1b：构造 **1 assistant + N tool 消息** 的 OpenAI 回填序列（纯函数，不触网、无全局态）。
+///
+/// - `messages`：已经解析好的基础消息（原样前置，函数不读 `ProviderRequest`）；
+/// - `assistant`：上游 assistant 消息（含 tool_calls；缺失时按 `calls` 合成）；
+/// - 长度不匹配（`calls.len() != results.len()`）⇒ `Err`（消息里带两个真实长度）。
+pub fn openai_messages_with_tool_results(
+    messages: &[Value],
+    assistant: &Value,
+    calls: &[ToolCall],
+    results: &[ToolResult],
+) -> Result<Vec<Value>, String> {
+    if calls.len() != results.len() {
+        return Err(format!(
+            "tool_calls/tool_results length mismatch: calls={} results={}",
+            calls.len(),
+            results.len()
+        ));
+    }
+
+    let mut out: Vec<Value> = messages.to_vec();
+    out.push(openai_assistant_message_for_tool_results(
+        Some(assistant),
+        calls,
+    ));
+    for (call, result) in calls.iter().zip(results.iter()) {
+        out.push(openai_followup_tool_result_message(call, result));
+    }
+    Ok(out)
+}
+
+/// Anthropic 批量版 assistant content：一条 assistant 消息的 content 含**全部** tool_use 块。
+pub(super) fn anthropic_assistant_content_for_tool_results(
+    assistant_message: Option<&Value>,
+    calls: &[ToolCall],
+) -> Vec<Value> {
+    let all_ids: Vec<&str> = calls
+        .iter()
+        .map(|call| call.call_id.as_deref().unwrap_or("toolu_local"))
+        .collect();
+
+    // 上游 content 已含全部 tool_use 块 ⇒ 原样使用（保留 text/thinking 块与 id）。
+    if let Some(content) = assistant_message
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)
+        .filter(|content| {
+            all_ids.iter().all(|id| {
+                content.iter().any(|block| {
+                    block.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && block.get("id").and_then(Value::as_str) == Some(*id)
+                })
+            })
+        })
+    {
+        return content.clone();
+    }
+
+    let mut content = assistant_message
+        .and_then(|message| message.get("reasoning_content"))
+        .map(anthropic_reasoning_blocks)
+        .unwrap_or_default();
+    if let Some(text) = assistant_message
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    {
+        content.push(json!({ "type": "text", "text": text }));
+    }
+    if content.is_empty() {
+        content.push(json!({ "type": "text", "text": "" }));
+    }
+    for call in calls {
+        content.push(json!({
+            "type": "tool_use",
+            "id": call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
+            "name": call.name,
+            "input": call.arguments
+        }));
+    }
+    content
+}
+
+/// D1b：构造 **1 assistant（全部 tool_use）+ 1 user（N 个 tool_result）** 的 Anthropic 回填序列。
+///
+/// 红线：**绝不能**为每个调用各发一条 assistant（上游会以「同内容重复 + tool_use id 失配」400）。
+/// 长度不匹配 ⇒ `Err`（消息里带两个真实长度）。
+pub fn anthropic_messages_with_tool_results(
+    messages: &[Value],
+    assistant: &Value,
+    calls: &[ToolCall],
+    results: &[ToolResult],
+) -> Result<Vec<Value>, String> {
+    if calls.len() != results.len() {
+        return Err(format!(
+            "tool_calls/tool_results length mismatch: calls={} results={}",
+            calls.len(),
+            results.len()
+        ));
+    }
+
+    let mut out: Vec<Value> = messages.to_vec();
+    out.push(json!({
+        "role": "assistant",
+        "content": anthropic_assistant_content_for_tool_results(Some(assistant), calls)
+    }));
+    let blocks: Vec<Value> = calls
+        .iter()
+        .zip(results.iter())
+        .map(|(call, result)| {
+            json!({
+                "type": "tool_result",
+                "tool_use_id": call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
+                "content": anthropic_tool_result_content(result),
+                "is_error": result.status != "ok"
+            })
+        })
+        .collect();
+    out.push(json!({ "role": "user", "content": blocks }));
+    Ok(out)
+}
+
+/// D2：批量回填的 OpenAI chat 转录（基础转录 + 1 assistant + N tool），并写回累积转录。
+///
+/// 基础转录口径与 1:1 路径一致：`accumulated_messages` 为空时用请求自带的消息，
+/// 否则在其后追加；构造完成后 `accumulated_messages` 更新为本次完整转录。
+pub(super) fn openai_followup_messages_for_tool_results(
+    request: &ProviderRequest,
+    accumulated_messages: &mut Vec<Value>,
+    assistant_message: Option<&Value>,
+    calls: &[ToolCall],
+    results: &[ToolResult],
+) -> Result<Vec<Value>, String> {
+    let base = if accumulated_messages.is_empty() {
+        openai_request_messages(request)
+    } else {
+        accumulated_messages.clone()
+    };
+    // D1b 构造器要求 `&Value`：缺失 assistant 时用 `Null` 触发「按 calls 重建」分支
+    // （与 1:1 路径 `assistant_message=None` 的合成形态一致）。
+    let assistant = assistant_message.cloned().unwrap_or(Value::Null);
+    let messages = normalize_openai_messages(openai_messages_with_tool_results(
+        &base,
+        &assistant,
+        calls,
+        results,
+    )?);
+    (*accumulated_messages).clone_from(&messages);
+    Ok(messages)
+}
+
+/// D2：批量回填的 Anthropic 转录（基础转录 + 1 assistant 含全部 tool_use + 1 user 含 N 个
+/// `tool_result`），并写回累积转录。基础转录口径与 1:1 路径一致。
+pub(super) fn anthropic_followup_messages_for_tool_results(
+    request: &ProviderRequest,
+    accumulated_messages: &mut Vec<Value>,
+    assistant_message: Option<&Value>,
+    calls: &[ToolCall],
+    results: &[ToolResult],
+) -> Result<Vec<Value>, String> {
+    let base = if accumulated_messages.is_empty() {
+        anthropic_conversation_messages(request)
+    } else {
+        accumulated_messages.clone()
+    };
+    let assistant = assistant_message.cloned().unwrap_or(Value::Null);
+    let messages = anthropic_messages_with_tool_results(&base, &assistant, calls, results)?;
+    (*accumulated_messages).clone_from(&messages);
+    Ok(messages)
+}
+
+pub(super) fn anthropic_assistant_content_for_tool_result(
+    assistant_message: Option<&Value>,
+    tool_call: &ToolCall,
+) -> Vec<Value> {
+    let call_id = tool_call.call_id.as_deref().unwrap_or("toolu_local");
+    if let Some(content) = assistant_message
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)
+        .filter(|content| {
+            content.iter().any(|block| {
+                block.get("type").and_then(Value::as_str) == Some("tool_use")
+                    && block.get("id").and_then(Value::as_str) == Some(call_id)
+            })
+        })
+    {
+        return content.clone();
+    }
+
+    let mut content = assistant_message
+        .and_then(|message| message.get("reasoning_content"))
+        .map(anthropic_reasoning_blocks)
+        .unwrap_or_default();
+    if let Some(text) = assistant_message
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    {
+        content.push(json!({
+            "type": "text",
+            "text": text
+        }));
+    }
+    if content.is_empty() {
+        content.push(json!({
+            "type": "text",
+            "text": ""
+        }));
+    }
+    content.push(json!({
+        "type": "tool_use",
+        "id": tool_call.call_id.clone().unwrap_or_else(|| "toolu_local".to_string()),
+        "name": tool_call.name,
+        "input": tool_call.arguments
+    }));
+    content
+}
+
+pub(super) fn anthropic_reasoning_blocks(reasoning_value: &Value) -> Vec<Value> {
+    match reasoning_value {
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| {
+                if item.get("type").and_then(Value::as_str) == Some("thinking") {
+                    return Some(item.clone());
+                }
+
+                extract_reasoning_text_from_value(item).map(|text| {
+                    json!({
+                        "type": "thinking",
+                        "thinking": text,
+                    })
+                })
+            })
+            .collect(),
+        Value::String(text) if !text.trim().is_empty() => vec![json!({
+            "type": "thinking",
+            "thinking": text
+        })],
+        _ => extract_reasoning_text_from_value(reasoning_value)
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| {
+                vec![json!({
+                    "type": "thinking",
+                    "thinking": text
+                })]
+            })
+            .unwrap_or_default(),
+    }
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "pre-existing helper"))]
+pub(super) fn extract_chat_output_text(payload: &Value) -> Option<String> {
+    let message = payload
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))?;
+    let content = message.get("content")?;
+
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => {
+            let parts = items
+                .iter()
+                .filter_map(|item| {
+                    if let Some(text) = item.get("text").and_then(Value::as_str) {
+                        return Some(text.to_string());
+                    }
+                    item.get("text")
+                        .and_then(|value| value.get("value"))
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
+                .collect::<Vec<_>>();
+
+            if parts.is_empty() {
+                None
+            } else {
+                Some(parts.join("\n"))
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn extract_openai_message_reasoning_content(message: &Value) -> Option<String> {
+    extract_openai_message_reasoning_value(message)
+        .as_ref()
+        .and_then(extract_reasoning_text_from_value)
+}
+
+pub(super) fn extract_openai_message_reasoning_value(message: &Value) -> Option<Value> {
+    message.get("reasoning_content").cloned()
+}
+
+pub(super) fn extract_reasoning_text_from_value(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => {
+            let parts = items
+                .iter()
+                .filter_map(|item| {
+                    if let Some(text) = item.get("text").and_then(Value::as_str) {
+                        return Some(text.to_string());
+                    }
+                    item.get("text")
+                        .and_then(|nested| nested.get("value"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect::<Vec<_>>();
+
+            if parts.is_empty() {
+                None
+            } else {
+                Some(parts.join(""))
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn openai_original_tool_name(name: &str) -> String {
+    name.replace("__dot__", ".")
+}
+
+pub(super) fn extract_anthropic_output_text(payload: &Value) -> Option<String> {
+    let parts = payload
+        .get("content")?
+        .as_array()?
+        .iter()
+        .filter_map(|item| item.get("text").and_then(Value::as_str))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
+}
+
+pub(super) fn extract_anthropic_usage(payload: &Value) -> Option<TokenUsage> {
+    let usage = payload
+        .get("usage")
+        .or_else(|| {
+            payload
+                .get("message")
+                .and_then(|message| message.get("usage"))
+        })
+        .or_else(|| payload.get("delta").and_then(|delta| delta.get("usage")))?;
+
+    let cache_hit = usage
+        .get("cache_read_input_tokens")
+        .and_then(Value::as_u64)
+        .map(|v| (v, "usage.cache_read_input_tokens"));
+    // wave-54 C4：anthropic 的 `input_tokens` 既不含 cache_read 也不含 cache_creation，
+    // 后者仅参与 context_input 归一（不计入 cache 命中上报）。
+    let cache_creation_input_tokens = usage
+        .get("cache_creation_input_tokens")
+        .and_then(Value::as_u64);
+
+    Some(normalize_token_usage(TokenUsage {
+        input_tokens: usage.get("input_tokens").and_then(Value::as_u64),
+        cache_hit_input_tokens: cache_hit.map(|(v, _)| v),
+        cache_hit_source: cache_hit.map(|(_, s)| s.to_string()),
+        reasoning_tokens: None,
+        output_tokens: usage.get("output_tokens").and_then(Value::as_u64),
+        total_tokens: usage.get("total_tokens").and_then(Value::as_u64),
+        cache_creation_input_tokens,
+        // wave-54 C3：上游 usage 真值。
+        origin: Some(USAGE_ORIGIN_PROVIDER),
+    }))
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "pre-existing helper"))]
+pub(super) fn extract_anthropic_delta_text(payload: &Value) -> Option<String> {
+    let delta = payload.get("delta")?;
+    let delta_type = delta.get("type").and_then(Value::as_str)?;
+
+    if delta_type != "text_delta" {
+        return None;
+    }
+
+    delta
+        .get("text")
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+}
