@@ -9,3 +9,8 @@ types
 components
 lib
 assets
+# 前端复用逻辑（composables）与设计令牌（styles/motion）：同属 SPA 前端工程且无独立运行契约；
+# 说明归属：composables 见 docs/architecture/frontend-workbench.md「关键 lib」表，
+# 动效令牌契约见 .agents/skills/streaming-motion/SKILL.md 与 src/styles.css 的引用注释
+composables
+styles

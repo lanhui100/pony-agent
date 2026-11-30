@@ -24,4 +24,4 @@
 2. 凡机械可查的承诺，配一条非零退出的命令；机器到不了的，显式标注「靠 review」。
 3. 删除代码前先搜消费者；恢复条件立法，拒绝「以后可能用得上」式怀旧。
 4. 每个事实一个家：文档治理规则的家是 `docs/AGENTS.md`（agent 自动加载），人读契约是 README；改行为/契约的那次提交同步更新对应文档。
-5. 非平凡交付必须在 backlog 账本留痕（record / start / resolve）；账本一致性与租约对账由 `backlog-gate`（lint + doctor）机械校验，证据成立性靠 review。
+5. 非平凡交付必须在 backlog 账本留痕（record / start / resolve；v3 记账即写本会话批次日志，随 PR 提交 `backlog/log/<批次>.jsonl`）；账本一致性与租约对账由 `backlog-gate`（lint + doctor + verify-archive）机械校验，证据成立性靠 review。

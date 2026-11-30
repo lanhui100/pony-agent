@@ -79,6 +79,46 @@ npm run release:push                 # 只推已存在的 tag（不代替 bump�
 - `backlog/log/<批次>.jsonl`（v3 批次日志）：用 `node scripts/backlog.mjs record/start/resolve` 写入本会话独占批次文件，不要修改他人批次文件（旧 `backlog/tasks.jsonl` 已退役）。
 - 版本四处同步（`package.json` / `src-tauri/Cargo.toml` / `src-tauri/tauri.conf.json` / `.version.json`）：`pre-commit` 已移除 Windows 专属 auto-bump（ADR `2026-11-24-git-flow-guard-hardening`），所有平台统一把版本 bump 收敛到发版 PR（`npm run release`）一次完成。
 
+## 真相源（冲突以它们为准）
+
+按优先级从高到低，任何一条与本文不一致时以它们为准：
+
+1. `scripts/git-guard.mjs` —— 本地守卫**代码**即判定真源（暂存卫生规则表、分支名正则、提交信息正则、`main` 直推拦截条件）。
+2. 远端 Repository Ruleset：`gh api repos/lanhui100/pony-agent/rules/branches/main`（注意旧 `branches/main/protection` 已 404）。远端是最终权威，本地钩子只做快速失败。
+3. `.agents/notes/implemented/process/2026-11-18-multi-session-git-contract.md`（四条硬规则）与
+   `.agents/notes/implemented/process/2026-11-20-worktree-on-demand.md`（worktree 何时建/何时退）、
+   `.agents/notes/implemented/process/2026-11-24-git-flow-guard-hardening.md`（钩子加固与版本 bump 收敛）。
+4. 根 `AGENTS.md` 第 4 节（常载摘要，**摘要与真源冲突时真源赢**）。
+
+## 步骤
+
+开工前先读：`scripts/git-guard.mjs`（规则表）、`.githooks/`（挂载点）、`package.json` 的 `release` / `release:push` / `git:prune` 脚本。
+
+1. **判并发**：`git worktree list` 看是否已有别的会话在写本仓。单会话 → 主工作区直接切分支；≥2 会话 → 后加入者必须 `git worktree add -b <类型>/<主题> ~/pony-agent-worktrees/<主题> origin/main`。
+2. **切分支**：`git fetch origin main` → `git switch -c <类型>/<任务号或主题> origin/main`。
+3. **提交**：`git add <paths>` → `git commit -m "<type>(<scope>): <subject>"`；钩子会自动跑暂存卫生、尾随换行、敏感信息、提交信息规范与 ADR/账本门。
+4. **推送**：`git push -u origin <分支>`；pre-push 会拒绝直推 `main`、拒绝改写远端既有历史、拒绝不合规分支名。
+5. **提 PR**：`gh pr create --fill`，CI `verify` 全绿后**人工**点合并（普通 PR 用 Squash）。
+6. **收口**：切回 `main` 并 `git pull --ff-only` → 删本地分支 → 并发场景另跑 `npm run git:prune`（dry-run）再 `npm run git:prune:apply` 清孤儿 worktree。
+7. **发版**：`chore/release-v*` 分支 → `npm run release` → PR 用 **Merge commit** 合并 → `npm run release:push`（只推 tag）。
+
+## 校准样例
+
+- 正例（单会话）：`git switch -c fix/B1795831359338-root-json-cleanup origin/main` → 改代码 → `git commit -m "chore(repo): 清理根目录一次性报告 JSON"` → `git push -u origin fix/...` → PR → CI 绿 → 人工 Squash。**没有**建 worktree，因为同时只有一个会话在写。
+- 正例（并发）：第二个会话开工前 `git worktree list` 看到主工作区已有未提交改动 → 建 `~/pony-agent-worktrees/B1795831359338`，主工作区索引不被抢；收口后 `git worktree remove`。
+- 反例（钩子拦截的误判）：被拦「禁止直接推送 main」后加 `--no-verify` 或 `PONY_GUARD_ALLOW_MAIN_PUSH=1` 硬推。正确做法是推特性分支走 PR；该环境变量只用于灾备且必须在提交信息里写理由。
+- 反例（发版用错合并方式）：发版 PR 点 Squash —— tag 指向被重写掉的提交，`main` 历史上查不到该 tag；必须用 Merge commit。
+- 反例（批次日志串写）：往别人的 `backlog/log/<批次>.jsonl` 追加事件。v3 契约是**各写各的批次文件**，改他人文件会让两个 PR 冲突。
+- 边界（靠 review）：两人改同一函数不同语义、分支是否该拆——机械门禁看不见，靠 PR 模板自查栏与 review。
+
+## 验证与报告
+
+- **预检（不用真提交）**：`npm run git:guard:selftest`（= `bash scripts/git-guard.spec.sh`，正负样本断言隔离在 mktemp 临时仓库，exit 0 = 守卫未退化）。
+- **钩子是否装配**：`git config core.hooksPath` 应为 `.githooks`；未装配时本地门禁静默失效（git 不克隆该配置，新 clone 跑 `npm run hooks:install`），CI 仍兜底。
+- **远端权威**：`gh api repos/lanhui100/pony-agent/rules/branches/main` 必须返回规则数组。
+- **收口巡检**：`npm run git:prune`（只读）→ `npm run git:prune:apply`。
+- 报告格式：分支名 + 是否建 worktree + 合并方式（Squash / Merge commit）+ `git:guard:selftest` 与 CI `verify` 的结果。**钩子绿 ≠ 分支语义正确**（是否该拆条、是否该建 worktree 属判断项，靠 review）。
+
 ## 不覆盖的边界
 
 - 语义冲突（两人改同一函数的不同行为）机械门禁看不见，靠 review 与 PR 模板自查栏。
