@@ -162,6 +162,19 @@ jobs:
         if: needs.changes.outputs.needs_rust == 'true' && needs.changes.outputs.needs_tauri == 'true'
         run: npm run rust:lint:tauri
 
+      - name: Clippy 棘轮门（全工作区 8 crate 分册；Windows 分册，B1795916673284）
+        if: needs.changes.outputs.needs_rust == 'true'
+        run: |
+          npm run rust:lint:coverage
+          npm run rust:lint:tui
+          npm run rust:lint:cli
+          npm run rust:lint:protocol
+          npm run rust:lint:observability
+          npm run rust:lint:provider
+          npm run rust:lint:storage
+          npm run rust:lint:tools
+          npm run rust:lint:acp
+
       # tools/tui-audit/*.py 需要 Pillow（render_ansi.py: from PIL import Image）。
       # Windows runner 预装 Python 但不带 Pillow ⇒ tui_audit_*_regression 4 例因
       # ModuleNotFoundError: No module named 'PIL' 恒红（既有 Windows 可移植性缺口）。
@@ -256,8 +269,8 @@ jobs:
       # （cfg(windows)/cfg(unix) 让违例集合不同，套用别平台口径必然假红，故缺分册时门 exit 2）。
       # win32/darwin 分册由 lint-baseline-bootstrap 工作流在对应平台生成、review 后合入；
       # 合入后把本步骤的 if 放宽为 runner.os != 'Windows'（与上面 core/src-tauri 两步同口径）。
-      - name: Clippy 棘轮门（pony-tui / pony-cli 分册；B1795831357716 扩面，Linux-only）
-        if: runner.os == 'Linux' && needs.changes.outputs.needs_rust == 'true'
+      - name: Clippy 棘轮门（全工作区 8 crate 分册；Linux/macOS 分册，B1795916673284）
+        if: runner.os != 'Windows' && needs.changes.outputs.needs_rust == 'true'
         run: |
           npm run rust:lint:tui
           npm run rust:lint:cli
