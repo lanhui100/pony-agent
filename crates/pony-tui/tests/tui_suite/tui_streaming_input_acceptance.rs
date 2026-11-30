@@ -1202,7 +1202,8 @@ fn a24_metrics_line_wires_queue_indicator_rendering() {
         "C23：middle_segment 必须读取 state.queue_notice（C4/C6 反馈的流式渲染点）"
     );
     // status_word 不得重复渲染排队指示器（C18 ③ 去重要求）。
-    let status_word_body = fn_body(TUI_SRC, "fn status_word");
+    let metrics_src = include_str!("../../src/tui/render/metrics.rs");
+    let status_word_body = fn_body(metrics_src, "fn status_word");
     assert!(
         !status_word_body.contains("queue_indicator_line("),
         "C18/C23：status_word 不得重复渲染排队指示器（去重口径）"

@@ -37,7 +37,7 @@ fn relaxed_lines(content: &str, width: usize) -> Vec<Line<'static>> {
     message_lines_with_ctx(
         &message(MessageRole::Assistant, content),
         width,
-        MessageRenderCtx {
+        &MessageRenderCtx {
             prev_role: None,
             is_last: false,
             has_preceding_lines: false,

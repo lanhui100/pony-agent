@@ -1,0 +1,270 @@
+//! 输入区（Composer）布局、光标映射与子会话徽标渲染（Wave B：从 `tui.rs` 外移）。
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+use crate::tui::{
+    ComposerVerticalDirection, LineCopyMeta, PlanModeState, SubSessionContext, TuiState,
+    apply_selection_highlight_with_col_offset, char_width, ellipsize_width, faint, ink,
+    layout_input, layout_input_with_breaks, str_width, sub_session_badge_text, theme,
+    truncate_width,
+};
+
+pub const MAX_COMPOSER_ROWS: u16 = 8;
+
+/// 输入区高度（行）：可视行数 + 1 行呼吸，夹在 `[2, MAX_COMPOSER_ROWS]`。
+///
+/// 纯函数，便于在无 TTY 环境断言 8 行上限（见
+/// `tui/tests/composer_multiline_nav_tests.rs`）。
+pub fn composer_input_height(visual_lines: usize) -> u16 {
+    let lines = u16::try_from(visual_lines).unwrap_or(u16::MAX);
+    lines.saturating_add(1).clamp(2, MAX_COMPOSER_ROWS)
+}
+
+/// 光标所在可视行的显示列（字符宽度口径，CJK 算 2 列）。
+pub(crate) fn visual_cursor_col(chars: &[char], range: (usize, usize), cursor: usize) -> usize {
+    let end = cursor.clamp(range.0, range.1);
+    chars[range.0..end].iter().map(|c| char_width(*c)).sum()
+}
+
+/// 可视行内「显示列 → char 索引」：列越过行尾时落到行尾（宽字符不落中间）。
+pub(crate) fn visual_char_at_col(chars: &[char], range: (usize, usize), col: usize) -> usize {
+    let mut used = 0usize;
+    for (offset, ch) in chars[range.0..range.1].iter().enumerate() {
+        let w = char_width(*ch);
+        if used + w > col {
+            return range.0 + offset;
+        }
+        used += w;
+    }
+    range.1
+}
+
+/// ↑/↓ 在输入框内的跨行移动目标：返回 `(新光标 char 索引, 期望显示列)`。
+///
+/// 语义（与快捷键帮助里的 ↑/↓ 条目一一对应）：
+/// - 中间行：移到相邻可视行**同一显示列**；该行更短则落到行尾（不横向漂移，
+///   `desired_col` 由调用方跨连续移动保存）；
+/// - **首行再按 ↑** ⇒ 文字头部（索引 0）；
+/// - **尾行再按 ↓** ⇒ 文字末尾（字符数）；
+/// - `width` 必须与渲染同口径（提示符 2 列 + 右侧 1 列留白之外），否则列映射会错位。
+///
+/// 纯函数，便于在无 TTY 环境断言（见 `tui/tests/composer_multiline_nav_tests.rs`）。
+pub fn vertical_cursor_target(
+    text: &str,
+    cursor: usize,
+    width: usize,
+    direction: ComposerVerticalDirection,
+    desired_col: Option<usize>,
+) -> (usize, Option<usize>) {
+    let chars: Vec<char> = text.chars().collect();
+    let cursor = cursor.min(chars.len());
+    let ranges = layout_input(text, width.max(1));
+    // 与 `render_input` 的 active_line 同一判据（多行边界取靠前那一行），
+    // 否则「光标画在上一行行尾、↑ 却跳到下一行」的错位会立刻被用户看到。
+    let active = ranges
+        .iter()
+        .position(|(s, e)| cursor >= *s && cursor <= *e)
+        .unwrap_or(ranges.len().saturating_sub(1));
+    let target_col = desired_col.unwrap_or_else(|| visual_cursor_col(&chars, ranges[active], cursor));
+
+    match direction {
+        ComposerVerticalDirection::Down if active + 1 >= ranges.len() => (chars.len(), Some(target_col)),
+        ComposerVerticalDirection::Down => (
+            visual_char_at_col(&chars, ranges[active + 1], target_col),
+            Some(target_col),
+        ),
+        ComposerVerticalDirection::Up if active == 0 => (0, Some(target_col)),
+        ComposerVerticalDirection::Up => (
+            visual_char_at_col(&chars, ranges[active - 1], target_col),
+            Some(target_col),
+        ),
+    }
+}
+
+pub const INPUT_LINE_BASE: usize = 1_000_000;
+
+/// W3b：子会话身份徽标行（输入区正下方 1 行）。
+///
+/// 文案真值来自 [`sub_session_badge_text`]，这里只负责分段配色与按内容宽截断：
+/// 极限窄终端先截断 `◆ ` 标记、再吃身份段、最后给快捷键段 `…` 收尾，绝不越界、不 panic。
+pub(crate) fn render_sub_session_badge(f: &mut Frame<'_>, area: Rect, context: &SubSessionContext) {
+    const MARKER: &str = "◆ ";
+    // 快捷键段固定以 ` · Ctrl+` 起（与 `sub_session_badge_text` 的格式契约一一对应）；
+    // 这里只借它分段配色，身份文案仍以徽标文案为唯一真值。
+    const HINT_MARK: &str = " · Ctrl+";
+    if area.width == 0 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let marker = truncate_width(MARKER, width);
+    let identity = sub_session_badge_text(context);
+    let (head, hint) = match identity.split_once(HINT_MARK) {
+        Some((head, tail)) => (head.to_string(), format!("{HINT_MARK}{tail}")),
+        None => (identity, String::new()),
+    };
+    let head = truncate_width(&head, width.saturating_sub(str_width(&marker)));
+    let hint = ellipsize_width(
+        &hint,
+        width.saturating_sub(str_width(&marker) + str_width(&head)),
+    );
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    if !marker.is_empty() {
+        spans.push(Span::styled(
+            marker,
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if !head.is_empty() {
+        spans.push(Span::styled(head, ink()));
+    }
+    if !hint.is_empty() {
+        spans.push(Span::styled(hint, faint()));
+    }
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme::SURFACE)),
+        area,
+    );
+}
+
+/// 渲染带光标的多行输入区（⌘ 提示符 + 软折行 + 细竖线光标）。
+pub(crate) fn render_input(f: &mut Frame<'_>, area: Rect, state: &mut TuiState) {
+    let chars: Vec<char> = state.input_buffer.chars().collect();
+    let cursor = state.input_cursor.min(chars.len());
+    // 提示符 2 列 + 右侧 1 列呼吸留白：正文永不贴边。
+    let text_width = usize::from(area.width.saturating_sub(3).max(1));
+    let ranges_with_breaks = layout_input_with_breaks(&state.input_buffer, text_width);
+    let ranges: Vec<(usize, usize)> = ranges_with_breaks
+        .iter()
+        .map(|(s, e, _)| (*s, *e))
+        .collect();
+    let active_line = ranges
+        .iter()
+        .position(|(s, e)| cursor >= *s && cursor <= *e)
+        .unwrap_or(ranges.len().saturating_sub(1));
+
+    // 输入超过可视高度时，窗口跟随光标，保证正在编辑的行始终可见。
+    let visible = usize::from(area.height);
+    let start_line = if ranges.len() > visible {
+        active_line
+            .saturating_sub(visible.saturating_sub(1))
+            .min(ranges.len() - visible)
+    } else {
+        0
+    };
+
+    // 鼠标选区快照：文本区矩形（提示符 2 列 + 右侧 1 列留白之外）、可视首行、全部逻辑行文本。
+    state.last_input_rect = Some(Rect {
+        x: area.x.saturating_add(2),
+        y: area.y,
+        width: area.width.saturating_sub(3).max(1),
+        height: u16::try_from(visible.min(ranges.len()).max(1)).unwrap_or(u16::MAX),
+    });
+    state.last_input_view_start = start_line;
+    state.last_input_lines = ranges_with_breaks
+        .iter()
+        .map(|(s, e, _)| chars[*s..*e].iter().collect::<String>())
+        .collect();
+    state.last_input_meta = ranges_with_breaks
+        .iter()
+        .zip(state.last_input_lines.iter())
+        .map(|((_, _, break_kind), text)| {
+            LineCopyMeta::content(0, str_width(text), *break_kind)
+        })
+        .collect();
+    let end_line = (start_line + visible).min(ranges.len());
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (idx, (s, e)) in ranges
+        .iter()
+        .enumerate()
+        .take(end_line)
+        .skip(start_line)
+    {
+        let prompt = if idx == 0 {
+            let prompt_fg = if state
+                .plan_state
+                .as_ref()
+                .and_then(PlanModeState::marker)
+                .is_some()
+            {
+                theme::WARN
+            } else if state.is_streaming {
+                theme::ACCENT_DIM
+            } else {
+                theme::ACCENT
+            };
+            Span::styled(
+                "› ",
+                Style::default()
+                    .fg(prompt_fg)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else if idx == start_line && start_line > 0 {
+            Span::styled("↑ ", faint())
+        } else if idx + 1 == end_line && end_line < ranges.len() {
+            Span::styled("↓ ", faint())
+        } else {
+            Span::raw("  ")
+        };
+        let mut spans: Vec<Span<'static>> = vec![prompt];
+
+        let text: String = chars[*s..*e].iter().collect();
+        if idx == active_line {
+            if state.input_buffer.is_empty() {
+                // 块光标压在占位符首字上：光标与正文同列，一敲键不左跳。
+                let placeholder = truncate_width("写下任务，或输入 / 查看命令", text_width);
+                let mut ph = placeholder.chars();
+                if let Some(first) = ph.next() {
+                    spans.push(Span::styled(
+                        first.to_string(),
+                        Style::default().fg(theme::CANVAS).bg(theme::ACCENT),
+                    ));
+                    let rest: String = ph.collect();
+                    if !rest.is_empty() {
+                        spans.push(Span::styled(rest, Style::default().fg(theme::MUTED)));
+                    }
+
+                }
+            } else {
+                let before: String = chars[*s..cursor.min(*e)].iter().collect();
+                if !before.is_empty() {
+                    spans.push(Span::styled(before, ink()));
+                }
+                let on_char = cursor < *e;
+                let cursor_text = if on_char {
+                    chars[cursor].to_string()
+                } else {
+                    " ".to_string()
+                };
+                spans.push(Span::styled(
+                    cursor_text,
+                    Style::default().fg(theme::CANVAS).bg(theme::ACCENT),
+                ));
+                let after_start = if on_char { cursor + 1 } else { cursor };
+                let after: String = chars[after_start.min(*e)..*e].iter().collect();
+                if !after.is_empty() {
+                    spans.push(Span::styled(after, ink()));
+                }
+            }
+        } else if !text.is_empty() {
+            spans.push(Span::styled(text, ink()));
+        }
+
+        lines.push(Line::from(spans));
+    }
+
+    // 输入框文本同样支持鼠标选区高亮：行号映射到 `INPUT_LINE_BASE + 逻辑行号`，
+    // 列号需向右偏移 2 列以跳过行首提示符（`› ` / `  `），保证高亮与复制字符严格对齐。
+    let selection_range = state.mouse_selection.normalized_range();
+    let input_first_line = INPUT_LINE_BASE + start_line;
+    apply_selection_highlight_with_col_offset(&mut lines, input_first_line, selection_range, 2);
+
+    let widget = Paragraph::new(lines).style(Style::default().bg(theme::SURFACE));
+    f.render_widget(widget, area);
+}
