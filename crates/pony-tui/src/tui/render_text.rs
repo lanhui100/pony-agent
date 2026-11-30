@@ -98,24 +98,7 @@ pub(crate) fn wrap_line(line: &Line<'static>, width: usize) -> Vec<Line<'static>
     out
 }
 
-/// 保证末尾恰好有 n 个空行（用于区分「段间距 1 行」与「轮间距 2 行」的节拍）。
-#[allow(dead_code)]
-pub(crate) fn push_gap(lines: &mut Vec<Line<'static>>, n: usize) {
-    if lines.is_empty() {
-        return;
-    }
-    let mut blanks = 0usize;
-    for line in lines.iter().rev() {
-        if line.spans.iter().all(|s| s.content.trim().is_empty()) {
-            blanks += 1;
-        } else {
-            break;
-        }
-    }
-    for _ in blanks..n {
-        lines.push(blank());
-    }
-}
+
 
 pub(crate) fn push_wrapped(lines: &mut Vec<Line<'static>>, line: Line<'static>, width: usize) {
     let mut wrapped = wrap_line(&line, width);
@@ -193,47 +176,7 @@ pub(crate) fn blank_rail(style: Style) -> Vec<Span<'static>> {
 
 
 
-/// 用户消息：低对比表面块 + 左侧骨色竖条。用「材质」而不是文字标签区分角色。
-/// 块内含 1 行上/下呼吸留白，正文回到与助手/工具相同的文本列。
-#[allow(dead_code)]
-pub(crate) fn push_user_block(lines: &mut Vec<Line<'static>>, content: &str, width: usize) {
-    // 用户轮**不再画左侧竖线**：竖线会被终端选中复制带走，粘到剪贴板里污染正文。
-    // 仍然用 `RAIL` 列缩进 + SURFACE 底色区分角色，复制出来的就是纯正文。
-    let bg = theme::SURFACE;
-    let fill_style = Style::default().bg(bg);
-    let gutter = || Span::styled(" ".repeat(RAIL), fill_style);
-    let body_w = width.saturating_sub(RAIL + 1).max(1);
 
-    let block_pad = |lines: &mut Vec<Line<'static>>| {
-        lines.push(pad_line_with_bg(Line::from(vec![gutter()]), width, bg));
-    };
-
-    block_pad(lines);
-    let mut wrote_body = false;
-    for raw in content.lines() {
-        let body = Line::from(Span::styled(
-            raw.to_string(),
-            Style::default().fg(theme::INK_SOFT).bg(bg),
-        ));
-        for wrapped in wrap_line(&body, body_w) {
-            let mut spans = vec![gutter()];
-            spans.extend(
-                wrapped
-                    .spans
-                    .into_iter()
-                    .map(|s| Span::styled(s.content, s.style.bg(bg))),
-            );
-            lines.push(pad_line_with_bg(Line::from(spans), width, bg));
-            wrote_body = true;
-        }
-    }
-    if !wrote_body {
-        let mut spans = vec![gutter()];
-        spans.push(Span::styled(String::new(), Style::default().bg(bg)));
-        lines.push(pad_line_with_bg(Line::from(spans), width, bg));
-    }
-    block_pad(lines);
-}
 
 /// 工具行分层：动作名保留可读性，参数/结果退到次级墨色。
 pub(crate) fn tool_line_spans(
@@ -317,21 +260,21 @@ pub(crate) fn spans_display_width(spans: &[Span<'_>]) -> usize {
 /// 带复制元数据的轨道缩进折行：首行记录前缀语义，续行标记 `SoftWrap` 并跳过续行缩进列。
 pub(crate) fn push_prefixed_with_meta(
     out: &mut RenderedLines,
-    first: Vec<Span<'static>>,
-    cont: Vec<Span<'static>>,
-    body: Line<'static>,
+    first: &[Span<'static>],
+    cont: &[Span<'static>],
+    body: &Line<'static>,
     body_width: usize,
 ) {
-    let first_w = spans_display_width(&first);
-    let cont_w = spans_display_width(&cont);
+    let first_w = spans_display_width(first);
+    let cont_w = spans_display_width(cont);
     let first_is_ws = first.iter().all(|s| s.content.chars().all(|c| c == ' '));
-    for (i, line) in wrap_line(&body, body_width.max(1)).into_iter().enumerate() {
+    for (i, line) in wrap_line(body, body_width.max(1)).into_iter().enumerate() {
         let body_w = line_display_width(&line);
         let (prefix, start_col, end_col, break_kind) = if i == 0 {
             let start = if first_is_ws { first_w } else { 0 };
-            (first.clone(), start, first_w + body_w, LineBreakKind::HardBreak)
+            (first.to_vec(), start, first_w + body_w, LineBreakKind::HardBreak)
         } else {
-            (cont.clone(), cont_w, cont_w + body_w, LineBreakKind::SoftWrap)
+            (cont.to_vec(), cont_w, cont_w + body_w, LineBreakKind::SoftWrap)
         };
         let mut spans = prefix;
         spans.extend(line.spans);

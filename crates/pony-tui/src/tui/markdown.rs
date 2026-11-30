@@ -111,23 +111,23 @@ fn find_markdown_link(s: &str) -> Option<(usize, usize, usize)> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum InlineTokenKind {
+    Bold,
+    Code,
+    Strike,
+    Italic(usize),
+    Link(usize, usize),
+}
+
 pub(super) fn parse_inline_formatting_with_base(text: &str, base: Style) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut rest = text;
     let plain = |s: &str| Span::styled(s.to_string(), base);
 
-    #[derive(Clone, Copy)]
-    enum TokenKind {
-        Bold,
-        Code,
-        Strike,
-        Italic(usize),
-        Link(usize, usize),
-    }
-
     while !rest.is_empty() {
-        let mut earliest: Option<(usize, TokenKind)> = None;
-        let mut consider = |pos: usize, kind: TokenKind| {
+        let mut earliest: Option<(usize, InlineTokenKind)> = None;
+        let mut consider = |pos: usize, kind: InlineTokenKind| {
             if earliest.is_none_or(|(best, _)| pos < best) {
                 earliest = Some((pos, kind));
             }
@@ -135,24 +135,24 @@ pub(super) fn parse_inline_formatting_with_base(text: &str, base: Style) -> Vec<
 
         if let Some(b) = rest.find("**") {
             if rest[b + 2..].find("**").is_some_and(|off| off > 0) {
-                consider(b, TokenKind::Bold);
+                consider(b, InlineTokenKind::Bold);
             }
         }
         if let Some(c) = rest.find('`') {
             if rest[c + 1..].find('`').is_some_and(|off| off > 0) {
-                consider(c, TokenKind::Code);
+                consider(c, InlineTokenKind::Code);
             }
         }
         if let Some(st) = rest.find("~~") {
             if rest[st + 2..].find("~~").is_some_and(|off| off > 0) {
-                consider(st, TokenKind::Strike);
+                consider(st, InlineTokenKind::Strike);
             }
         }
         if let Some((it_start, it_end)) = find_single_italic_marker(rest) {
-            consider(it_start, TokenKind::Italic(it_end));
+            consider(it_start, InlineTokenKind::Italic(it_end));
         }
         if let Some((l_open, l_mid, l_close)) = find_markdown_link(rest) {
-            consider(l_open, TokenKind::Link(l_mid, l_close));
+            consider(l_open, InlineTokenKind::Link(l_mid, l_close));
         }
 
         let Some((pos, kind)) = earliest else {
@@ -163,7 +163,7 @@ pub(super) fn parse_inline_formatting_with_base(text: &str, base: Style) -> Vec<
             spans.push(plain(&rest[..pos]));
         }
         match kind {
-            TokenKind::Bold => {
+            InlineTokenKind::Bold => {
                 if let Some(off) = rest[pos + 2..].find("**") {
                     spans.push(Span::styled(
                         rest[pos + 2..pos + 2 + off].to_string(),
@@ -175,7 +175,7 @@ pub(super) fn parse_inline_formatting_with_base(text: &str, base: Style) -> Vec<
                     continue;
                 }
             }
-            TokenKind::Code => {
+            InlineTokenKind::Code => {
                 if let Some(off) = rest[pos + 1..].find('`') {
                     spans.push(Span::styled(
                         rest[pos + 1..pos + 1 + off].to_string(),
@@ -185,7 +185,7 @@ pub(super) fn parse_inline_formatting_with_base(text: &str, base: Style) -> Vec<
                     continue;
                 }
             }
-            TokenKind::Strike => {
+            InlineTokenKind::Strike => {
                 if let Some(off) = rest[pos + 2..].find("~~") {
                     spans.push(Span::styled(
                         rest[pos + 2..pos + 2 + off].to_string(),
@@ -197,7 +197,7 @@ pub(super) fn parse_inline_formatting_with_base(text: &str, base: Style) -> Vec<
                     continue;
                 }
             }
-            TokenKind::Italic(end) => {
+            InlineTokenKind::Italic(end) => {
                 spans.push(Span::styled(
                     rest[pos + 1..end].to_string(),
                     base.add_modifier(Modifier::ITALIC),
@@ -205,7 +205,7 @@ pub(super) fn parse_inline_formatting_with_base(text: &str, base: Style) -> Vec<
                 rest = &rest[end + 1..];
                 continue;
             }
-            TokenKind::Link(mid, close) => {
+            InlineTokenKind::Link(mid, close) => {
                 let label = &rest[pos + 1..mid];
                 let url = &rest[mid + 2..close];
                 spans.push(Span::styled(
@@ -425,7 +425,7 @@ pub(crate) fn push_code_band_padding_with_meta(out: &mut RenderedLines, width: u
 /// 带复制元数据的代码块正文行：跳过 `RAIL + CODE_BAND_PAD` 左侧内边距与右侧底色填充，软折行无缝拼接。
 pub(crate) fn push_code_band_line_with_meta(
     out: &mut RenderedLines,
-    body: Line<'static>,
+    body: &Line<'static>,
     width: usize,
 ) {
     let band_w = width
@@ -434,7 +434,7 @@ pub(crate) fn push_code_band_line_with_meta(
     let body_w = band_w.saturating_sub(CODE_BAND_PAD * 2).max(1);
     let bg = Style::default().bg(theme::CODE_FILL);
     let start_col = RAIL + CODE_BAND_PAD;
-    for (i, wrapped) in wrap_line(&body, body_w).into_iter().enumerate() {
+    for (i, wrapped) in wrap_line(body, body_w).into_iter().enumerate() {
         let text_w = line_display_width(&wrapped);
         let mut spans = blank_rail(Style::default());
         spans.push(Span::styled(" ".repeat(CODE_BAND_PAD), bg));
@@ -506,7 +506,7 @@ pub(crate) fn push_markdown_line_with_meta(out: &mut RenderedLines, raw: &str, w
         let cont = vec![Span::raw(" ".repeat(cont_w))];
         let list_w = width.saturating_sub(cont_w).max(1);
         let body = Line::from(parse_inline_formatting(rest));
-        push_prefixed_with_meta(out, first, cont, body, list_w);
+        push_prefixed_with_meta(out, &first, &cont, &body, list_w);
         return;
     }
 
@@ -520,20 +520,15 @@ pub(crate) fn push_markdown_line_with_meta(out: &mut RenderedLines, raw: &str, w
             let cont = vec![Span::raw(" ".repeat(cont_w))];
             let list_w = width.saturating_sub(cont_w).max(1);
             let body = Line::from(parse_inline_formatting(&trimmed[dot_idx + 2..]));
-            push_prefixed_with_meta(out, first, cont, body, list_w);
+            push_prefixed_with_meta(out, &first, &cont, &body, list_w);
             return;
         }
     }
 
     // 4. 其余行（标题 / 分割线 / 普通段落）走既有 `render_markdown_line`
     let body = Line::from(render_markdown_line(raw));
-    push_prefixed_with_meta(
-        out,
-        blank_rail(Style::default()),
-        blank_rail(Style::default()),
-        body,
-        body_w,
-    );
+    let rail = blank_rail(Style::default());
+    push_prefixed_with_meta(out, &rail, &rail, &body, body_w);
 }
 
 /// 代码块顶部轻量语言标签行（右对齐纯语言名，不再伪造 `// lang` 注释），且标记为不可复制装饰行。

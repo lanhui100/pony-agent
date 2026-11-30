@@ -4213,7 +4213,7 @@ fn draw_panel(f: &mut Frame, area: Rect, title: &str, hint: &str) -> Rect {
         Span::raw("  "),
     ]);
     let divider = Line::from(Span::styled(
-        "─".repeat(inner.width as usize),
+        "─".repeat(usize::from(inner.width)),
         Style::default().fg(theme::HAIRLINE).bg(theme::SURFACE),
     ));
     let head_area = Rect {
@@ -5436,7 +5436,7 @@ fn message_lines_and_meta_with_ctx(
                 if in_code {
                     push_code_band_line_with_meta(
                         &mut out,
-                        Line::from(highlight_code_line(raw)),
+                        &Line::from(highlight_code_line(raw)),
                         width,
                     );
                     continue;
@@ -5454,7 +5454,8 @@ fn message_lines_and_meta_with_ctx(
                 {
                     out.push_blank_dedup();
                     for line in table_lines {
-                        push_prefixed_with_meta(&mut out, rail_blank(), rail_blank(), line, body_w);
+                        let rail = rail_blank();
+                        push_prefixed_with_meta(&mut out, &rail, &rail, &line, body_w);
                     }
                     out.push_blank_dedup();
                     idx += used.saturating_sub(1);
@@ -5511,9 +5512,9 @@ fn message_lines_and_meta_with_ctx(
             };
             push_prefixed_with_meta(
                 &mut out,
-                prefix,
-                cont_rail,
-                Line::from(body),
+                &prefix,
+                &cont_rail,
+                &Line::from(body),
                 width.saturating_sub(RAIL),
             );
         }
@@ -5529,11 +5530,13 @@ fn message_lines_and_meta_with_ctx(
                 }
                 let label = thinking_fold_label(&message.content);
                 let body = label.strip_prefix("✻ ").unwrap_or(&label).to_string();
+                let head_span = [Span::styled("✻ ", Style::default().fg(theme::ACCENT_DIM))];
+                let rail = rail_blank();
                 push_prefixed_with_meta(
                     &mut out,
-                    vec![Span::styled("✻ ", Style::default().fg(theme::ACCENT_DIM))],
-                    rail_blank(),
-                    Line::from(Span::styled(body, faint())),
+                    &head_span,
+                    &rail,
+                    &Line::from(Span::styled(body, faint())),
                     width.saturating_sub(RAIL),
                 );
                 out.push_blank_line();
@@ -5560,14 +5563,15 @@ fn message_lines_and_meta_with_ctx(
                 };
                 push_prefixed_with_meta(
                     &mut out,
-                    first,
-                    cont,
-                    Line::from(Span::styled(raw.to_string(), body_style)),
+                    &first,
+                    &cont,
+                    &Line::from(Span::styled(raw.to_string(), body_style)),
                     body_w,
                 );
             }
             if message.content.is_empty() {
-                push_prefixed_with_meta(&mut out, head, rail_blank(), Line::from(""), body_w);
+                let rail = rail_blank();
+                push_prefixed_with_meta(&mut out, &head, &rail, &Line::from(""), body_w);
             }
             out.push_blank_line();
         }
@@ -5591,18 +5595,19 @@ fn message_lines_and_meta_with_ctx(
                 };
                 push_prefixed_with_meta(
                     &mut out,
-                    first,
-                    cont,
-                    Line::from(Span::styled(raw.to_string(), text_style)),
+                    &first,
+                    &cont,
+                    &Line::from(Span::styled(raw.to_string(), text_style)),
                     width.saturating_sub(RAIL),
                 );
             }
             if message.content.is_empty() {
+                let rail = rail_blank();
                 push_prefixed_with_meta(
                     &mut out,
-                    prefix,
-                    rail_blank(),
-                    Line::from(""),
+                    &prefix,
+                    &rail,
+                    &Line::from(""),
                     width.saturating_sub(RAIL),
                 );
             }
@@ -6455,10 +6460,10 @@ pub fn ui(f: &mut Frame, state: &mut TuiState) {
             Block::default().style(Style::default().bg(theme::SURFACE)),
             breathing_rect,
         );
-        if visual_lines > MAX_COMPOSER_ROWS as usize && state.mode == InteractionMode::Normal {
+        if visual_lines > usize::from(MAX_COMPOSER_ROWS) && state.mode == InteractionMode::Normal {
             let badge = format!("共 {visual_lines} 行 · ↑↓ 滚动编辑 ");
             let badge_w = str_width(&badge);
-            let pad_w = (content.width as usize).saturating_sub(badge_w);
+            let pad_w = usize::from(content.width).saturating_sub(badge_w);
             let top_pad_rect = Rect {
                 x: content.x,
                 y: bottom_top,
@@ -6469,7 +6474,7 @@ pub fn ui(f: &mut Frame, state: &mut TuiState) {
                 Paragraph::new(Line::from(vec![
                     Span::styled(" ".repeat(pad_w), Style::default().bg(theme::SURFACE)),
                     Span::styled(
-                        truncate_width(&badge, content.width as usize),
+                        truncate_width(&badge, usize::from(content.width)),
                         Style::default().fg(theme::GHOST).bg(theme::SURFACE),
                     ),
                 ]))
