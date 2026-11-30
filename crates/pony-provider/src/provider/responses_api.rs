@@ -740,8 +740,7 @@ pub fn responses_input_from_request(request: &ProviderRequest) -> Vec<Value> {
             return items;
         }
         provider_log(
-            "responses:input foreign transcript shape detected; skip-and-rebuild from request input"
-                .to_string(),
+            "responses:input foreign transcript shape detected; skip-and-rebuild from request input",
         );
     }
 
