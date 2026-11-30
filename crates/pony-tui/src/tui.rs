@@ -4882,7 +4882,7 @@ fn render_input(f: &mut Frame, area: Rect, state: &mut TuiState) {
             let prompt_fg = if state
                 .plan_state
                 .as_ref()
-                .and_then(|p| p.marker())
+                .and_then(PlanModeState::marker)
                 .is_some()
             {
                 theme::WARN
