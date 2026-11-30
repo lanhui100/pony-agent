@@ -1138,7 +1138,8 @@ fn a23_dispatch_and_rejection_logs_carry_depth_and_key_class() {
     );
 
     // ② 结构契约断言（源码文本）：调用点必须真的用上这些字段，避免函数写了却零引用。
-    let dispatch_window = window_after(TUI_SRC, "\"composer_queue_dispatch\"", 700);
+    let event_loop_src = include_str!("../../src/tui/event_loop/mod.rs");
+    let dispatch_window = window_after(event_loop_src, "\"composer_queue_dispatch\"", 700);
     assert!(
         dispatch_window.contains("tui_queue_log"),
         "C25：composer_queue_dispatch 附近必须有结构化日志调用"
@@ -1154,7 +1155,7 @@ fn a23_dispatch_and_rejection_logs_carry_depth_and_key_class() {
     );
 
     // ③ 拒绝事件必须带按键分类（且不得记录正文字符）。
-    let rejected_window = window_after(TUI_SRC, "\"composer_key_rejected\"", 700);
+    let rejected_window = window_after(event_loop_src, "\"composer_key_rejected\"", 700);
     assert!(
         rejected_window.contains("key_class"),
         "C25：composer_key_rejected 必须带 key_class 字段: {rejected_window:?}"

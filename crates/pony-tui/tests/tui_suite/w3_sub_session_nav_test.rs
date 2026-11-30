@@ -23,7 +23,7 @@ const CANVAS: Color = Color::Rgb(18, 16, 14);
 const SURFACE: Color = Color::Rgb(27, 25, 22);
 
 /// 契约 C14/C15 的静态真值：命令分发顺序（`/tasks` 分支必须先于花名册分支）。
-const TUI_SOURCE: &str = include_str!("../../src/tui.rs");
+const TUI_SOURCE: &str = include_str!("../../src/tui/event_loop/slash_dispatch.rs");
 
 // ---------------------------------------------------------------------------
 // 构造与取值工具

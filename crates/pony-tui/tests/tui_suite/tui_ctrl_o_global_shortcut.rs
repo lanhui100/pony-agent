@@ -55,37 +55,46 @@ fn first_after(src: &str, needle: &str, after: usize) -> Option<usize> {
 fn global_ctrl_o_handler_runs_before_every_modal_branch() {
     // 机械护栏（契约 C12 修订 R2）：Ctrl+O 的消费点必须早于所有「吸收所有按键」的模态分支。
     // 若有人把它移回面板快捷键块（模态分支之后），此测试即失败。
-    let input_key = SOURCE
+    let event_loop_src = include_str!("../../src/tui/event_loop/mod.rs");
+    let keys_modal_src = include_str!("../../src/tui/event_loop/keys_modal.rs");
+    let input_key = event_loop_src
         .find("UiEvent::InputKey(key) => {")
         .expect("InputKey 分发表必须存在");
     let handler = first_after(
-        SOURCE,
+        event_loop_src,
         "if is_hide_process_shortcut(key.code, key.modifiers)",
         input_key,
     )
     .expect("InputKey 分发表里必须存在前置的 Ctrl+O 全局处理分支");
+    let modal_dispatch = first_after(
+        event_loop_src,
+        "keys_modal::handle_modal_key(&mut ctx, key)",
+        input_key,
+    )
+    .expect("InputKey 分发表里必须存在 keys_modal::handle_modal_key 调用");
+    assert!(
+        handler < modal_dispatch,
+        "Ctrl+O 全局分支（偏移 {handler}）必须早于模态分发（偏移 {modal_dispatch}）"
+    );
 
-    // 所有会 `continue` 吞掉字符键的模态分支锚点（按事件循环中的原样字符串）。
+    // 所有会 `ContinueLoop` 吞掉字符键的模态分支锚点（已外移至 keys_modal.rs）。
     let modal_branches = [
-        "if state.mode == InteractionMode::SelectingSession {",
-        "if state.mode == InteractionMode::SelectingProvider {",
-        "if state.mode == InteractionMode::SelectingModel {",
-        "if state.mode == InteractionMode::SelectingReasoningEffort {",
-        "if state.mode == InteractionMode::Settings {",
-        "if state.mode == InteractionMode::AddingProvider {",
-        "if state.mode == InteractionMode::PermissionApproval {",
-        "if state.mode == InteractionMode::AskUserQuestion {",
-        "if state.mode == InteractionMode::PlanMode && plan_mode_consumes_key(&key) {",
-        "if state.mode == InteractionMode::AgentRoster {",
-        "if state.mode == InteractionMode::TaskBoard {",
+        "if ctx.state.mode == InteractionMode::SelectingSession {",
+        "if ctx.state.mode == InteractionMode::SelectingProvider {",
+        "if ctx.state.mode == InteractionMode::SelectingModel {",
+        "if ctx.state.mode == InteractionMode::SelectingReasoningEffort {",
+        "if ctx.state.mode == InteractionMode::Settings {",
+        "if ctx.state.mode == InteractionMode::AddingProvider {",
+        "if ctx.state.mode == InteractionMode::PermissionApproval {",
+        "if ctx.state.mode == InteractionMode::AskUserQuestion {",
+        "if ctx.state.mode == InteractionMode::PlanMode && plan_mode_consumes_key(&key) {",
+        "if ctx.state.mode == InteractionMode::AgentRoster {",
+        "if ctx.state.mode == InteractionMode::TaskBoard {",
     ];
     for modal in modal_branches {
-        let pos = first_after(SOURCE, modal, input_key)
-            .unwrap_or_else(|| panic!("事件循环缺少模态分支锚点: {modal}"));
         assert!(
-            handler < pos,
-            "Ctrl+O 全局分支（偏移 {handler}）必须早于模态分支 `{modal}`（偏移 {pos}），\
-             否则面板/选择器打开时会被吞键"
+            keys_modal_src.contains(modal),
+            "keys_modal.rs 缺少模态分支锚点: {modal}"
         );
     }
 }

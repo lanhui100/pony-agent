@@ -339,11 +339,12 @@ fn t1b_panel_command_opens_the_task_drawer_like_ctrl_t() {
     // 2026-11-22 契约修订（ADR `2026-11-22-tui-task-drawer-visibility`）：同步点由
     // `sync_tasks_from_store`（只同步团队看板）升级为 `projection::sync_drawer_sources`
     // （plan + todo + goal）。「先同步再开」这条不变量不变，只换同步函数的真值。
-    let source = include_str!("../../src/tui.rs");
+    let source = include_str!("../../src/tui/event_loop/slash_dispatch.rs");
     let branch = source
         .find("if known_command == Some(\"/panel\")")
         .expect("T1b: 分发点必须存在 `/panel` 分支");
-    let block = &source[branch..(branch + 400).min(source.len())];
+    let mut end = (branch + 400).min(source.len()); while !source.is_char_boundary(end) { end -= 1; }
+    let block = &source[branch..end];
     let sync = block
         .find("projection::sync_drawer_sources")
         .expect("T1b: `/panel` 必须先 projection::sync_drawer_sources");
