@@ -232,9 +232,9 @@ pub fn interrupted_turn_transcript_closure(
             "content": pending_tool_result_note(&call.name),
         }));
     }
-    // 末条 assistant 必须带 reasoning：`first_legacy_reasoning_gap` 会把「tool 之后的无
-    // reasoning assistant」判成 legacy 缺口并整段清空 transcript。这里写入的不是伪造的
-    // 模型思考，而是**中断事实本身**（下一轮据此知道上一轮停在工具往返之后）。
+    // 末条 assistant 写入非空 `reasoning_content` 作为协议友好闭合：这里写入的不是伪造的
+    // 模型思考，而是**中断事实本身**（下一轮据此知道上一轮停在工具往返之后；装载期已不再因
+    // 缺 reasoning 截断历史，缺口兜底统一收口至发送层）。
     //
     // 正文同样经持久化侧清洗：已交付正文里的 DSML 协议块不得经 transcript 二次进入上下文。
     let interrupt_note = crate::session::UPSTREAM_INTERRUPTED_NOTE;
@@ -292,11 +292,8 @@ pub fn append_pending_closures_to_transcript(
 
 /// 单条 assistant 工具调用消息（OpenAI 家族形态：`tool_calls[].function.name/arguments`）。
 ///
-/// 必须同时写 `reasoning_content`：`session::transcript_sanitize::first_legacy_reasoning_gap` 把
-/// 「reasoning 会话里带 tool_calls 却没有 reasoning 的 assistant」判成 legacy 缺口，
-/// 命中即 `provider_native_transcript.clear()` **整段清空**（事故 RC1 的放大器，见 O2）。
-/// 这里写入的不是伪造的模型思考，而是**中断事实本身**——下一轮据此知道这一跳的
-/// 工具调用来自被中断的轮次。
+/// 写入非空 `reasoning_content` 保持协议友好：写入的不是伪造的模型思考，而是**中断事实本身**——
+/// 下一轮据此知道这一跳的工具调用来自被中断的轮次（发送层也会对缺少思维链的 `tool_calls` 兜底）。
 fn tool_call_message(call_id: &str, tool_name: &str) -> Value {
     json!({
         "role": "assistant",

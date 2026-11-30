@@ -269,10 +269,11 @@ fn test_sanitize_transcript_in_place_heals_incomplete_tool_roundtrip() {
 }
 
 #[test]
-fn test_sanitize_transcript_truncates_real_legacy_reasoning_gap() {
+fn test_sanitize_transcript_preserves_tool_call_without_reasoning_in_reasoning_session() {
     let mut store = SessionStore::memory_only();
     let session = store.ensure_session("test-reasoning-session");
-    // 构造一个前面有 reasoning_content，但在后续 tool 往返中缺失 reasoning_content 的破损会话
+    // 构造一个前面有 reasoning_content，但在后续 tool_calls 步骤中 reasoning_content 为 null 的会话
+    // （如 pa_01a22b4e Turn 3 的 git commit / gh pr create 步骤）。
     session.provider_native_transcript = vec![
         serde_json::json!({
             "role": "user",
@@ -290,7 +291,7 @@ fn test_sanitize_transcript_truncates_real_legacy_reasoning_gap() {
         serde_json::json!({
             "role": "assistant",
             "content": "",
-            "reasoning_content": serde_json::Value::Null, // 破损：reasoning 模型缺失思维链
+            "reasoning_content": serde_json::Value::Null,
             "tool_calls": [{
                 "id": "call_reasoning",
                 "type": "function",
@@ -313,34 +314,25 @@ fn test_sanitize_transcript_truncates_real_legacy_reasoning_gap() {
     ];
 
     let mutated = store::sanitize_provider_native_transcript(session);
-    assert!(mutated);
-    // B114：不再整段清空，改为截断到首个缺口之前——缺口前的合法前缀必须保留供续跑复用。
+    // ADR 2026-11-30：不再因 reasoning_content 为 null 在装载期截断历史，缺口兜底收口至发送层。
+    assert!(!mutated);
+    assert_eq!(session.provider_native_transcript.len(), 6);
+    assert!(session.provider_native_transcript.iter().any(|msg| {
+        msg.get("tool_call_id").and_then(serde_json::Value::as_str) == Some("call_reasoning")
+    }));
     assert_eq!(
-        session.provider_native_transcript.len(),
-        3,
-        "只能丢弃首个缺口及其之后的消息，缺口前的合法前缀必须保留"
-    );
-    assert_eq!(
-        session.provider_native_transcript[2]
+        session.provider_native_transcript[5]
             .get("content")
             .and_then(serde_json::Value::as_str),
-        Some("继续工具调用")
-    );
-    assert!(
-        session.provider_native_transcript.iter().all(|msg| {
-            msg.get("tool_call_id")
-                .and_then(serde_json::Value::as_str)
-                != Some("call_reasoning")
-        }),
-        "缺口消息的 assistant 及其 tool 结果必须一并丢弃，不得留下孤儿往返"
+        Some("继续回答")
     );
 }
 
 #[test]
-fn test_sanitize_transcript_truncates_gap_after_tool_and_keeps_closed_roundtrip() {
+fn test_sanitize_transcript_preserves_final_assistant_after_tool_without_reasoning() {
     let mut store = SessionStore::memory_only();
     let session = store.ensure_session("test-reasoning-gap-after-tool");
-    // 缺口落在「tool 结果之后的第一条 assistant」：截断后末尾是已闭合的 tool 往返，必须原样保留。
+    // 末条 final assistant 缺少 reasoning_content：必须完整保留（跨轮次回复不需要思维链）。
     session.provider_native_transcript = vec![
         serde_json::json!({ "role": "user", "content": "第一问" }),
         serde_json::json!({
@@ -364,14 +356,13 @@ fn test_sanitize_transcript_truncates_gap_after_tool_and_keeps_closed_roundtrip(
     ];
 
     let mutated = store::sanitize_provider_native_transcript(session);
-    assert!(mutated);
-    assert_eq!(session.provider_native_transcript.len(), 5);
+    assert!(!mutated);
+    assert_eq!(session.provider_native_transcript.len(), 6);
     assert_eq!(
-        session.provider_native_transcript[4]
-            .get("tool_call_id")
+        session.provider_native_transcript[5]
+            .get("content")
             .and_then(serde_json::Value::as_str),
-        Some("call_closed"),
-        "缺口前已闭合的 tool 往返必须完整保留"
+        Some("缺口回答")
     );
 }
 
@@ -495,7 +486,7 @@ fn snapshot_does_not_persist_tool_result_pruning() {
 }
 
 #[test]
-fn snapshot_truncates_tool_turn_transcript_when_final_assistant_lacks_reasoning() {
+fn snapshot_preserves_tool_turn_transcript_when_final_assistant_lacks_reasoning() {
     let session_id = "legacy-tool-final";
     let mut store = SessionStore::memory_only();
     store.sessions.insert(
@@ -562,14 +553,156 @@ fn snapshot_truncates_tool_turn_transcript_when_final_assistant_lacks_reasoning(
     );
 
     let snapshot = store.snapshot(Some(session_id), &[]);
-    // B114：缺口落在末条 assistant（tool 之后缺 reasoning），只丢弃该条，
-    // 前面已闭合的工具往返必须保留，不得整段清空。
-    assert_eq!(snapshot.provider_native_transcript.len(), 3);
+    // ADR 2026-11-30：末条 assistant 缺少 reasoning_content 属于合法形态，snapshot 必须完整保留。
+    assert_eq!(snapshot.provider_native_transcript.len(), 4);
     assert_eq!(
-        snapshot.provider_native_transcript[2]
-            .get("tool_call_id")
+        snapshot.provider_native_transcript[3]
+            .get("content")
             .and_then(serde_json::Value::as_str),
-        Some("call_tool")
+        Some("这是 Tauri 配置文件。")
     );
 }
 
+#[test]
+fn snapshot_preserves_multi_turn_session_with_null_reasoning_steps_pa01a22b4e() {
+    let session_id = "pa_01a22b4e-regression";
+    let mut store = SessionStore::memory_only();
+    store.sessions.insert(
+        session_id.to_string(),
+        SessionState {
+            conversation_id: session_id.to_string(),
+            title: DEFAULT_SESSION_TITLE.to_string(),
+            ai_title: None,
+            summary: DEFAULT_SESSION_SUMMARY.to_string(),
+            history: vec![
+                TurnHistoryMessage {
+                    role: "user".to_string(),
+                    content: "检查本地和远端的差异".to_string(),
+                    ..Default::default()
+                },
+                TurnHistoryMessage {
+                    role: "assistant".to_string(),
+                    content: "差异只在工作区未提交文件。".to_string(),
+                    ..Default::default()
+                },
+                TurnHistoryMessage {
+                    role: "user".to_string(),
+                    content: "通俗简要说明一下未提交的是什么？".to_string(),
+                    ..Default::default()
+                },
+                TurnHistoryMessage {
+                    role: "assistant".to_string(),
+                    content: "一套 Vite HTTPS + WebSocket 兼容补丁。".to_string(),
+                    ..Default::default()
+                },
+                TurnHistoryMessage {
+                    role: "user".to_string(),
+                    content: "提pr并合并吧".to_string(),
+                    ..Default::default()
+                },
+                TurnHistoryMessage {
+                    role: "assistant".to_string(),
+                    content: "已合并：PR #63；需你知悉的风险：GitHub Actions 账单问题。".to_string(),
+                    ..Default::default()
+                },
+            ],
+            provider_native_transcript: vec![
+                // Turn 1: 工具调用带 reasoning，末步回复 reasoning_content: null
+                serde_json::json!({ "role": "user", "content": "检查本地和远端的差异" }),
+                serde_json::json!({
+                    "role": "assistant",
+                    "content": null,
+                    "reasoning_content": "先检查 git status",
+                    "tool_calls": [{
+                        "id": "call_status",
+                        "type": "function",
+                        "function": { "name": "Run", "arguments": "{\"command\":\"git status\"}" }
+                    }]
+                }),
+                serde_json::json!({ "role": "tool", "tool_call_id": "call_status", "content": "clean" }),
+                serde_json::json!({
+                    "role": "assistant",
+                    "content": "差异只在工作区未提交文件。",
+                    "reasoning_content": serde_json::Value::Null
+                }),
+                // Turn 2: 纯文本轮带 reasoning
+                serde_json::json!({ "role": "user", "content": "通俗简要说明一下未提交的是什么？" }),
+                serde_json::json!({
+                    "role": "assistant",
+                    "content": "一套 Vite HTTPS + WebSocket 兼容补丁。",
+                    "reasoning_content": "简要概括"
+                }),
+                // Turn 3: git add (有 reasoning) -> git commit (null) -> gh pr merge (有 reasoning) -> 终态回复 (null)
+                serde_json::json!({ "role": "user", "content": "提pr并合并吧" }),
+                serde_json::json!({
+                    "role": "assistant",
+                    "content": null,
+                    "reasoning_content": "切分支并暂存",
+                    "tool_calls": [{
+                        "id": "call_add",
+                        "type": "function",
+                        "function": { "name": "Run", "arguments": "{\"command\":\"git add\"}" }
+                    }]
+                }),
+                serde_json::json!({ "role": "tool", "tool_call_id": "call_add", "content": "ok" }),
+                serde_json::json!({
+                    "role": "assistant",
+                    "content": null,
+                    "reasoning_content": serde_json::Value::Null,
+                    "tool_calls": [{
+                        "id": "call_commit",
+                        "type": "function",
+                        "function": { "name": "Run", "arguments": "{\"command\":\"git commit\"}" }
+                    }]
+                }),
+                serde_json::json!({ "role": "tool", "tool_call_id": "call_commit", "content": "committed" }),
+                serde_json::json!({
+                    "role": "assistant",
+                    "content": null,
+                    "reasoning_content": "合并 PR #63",
+                    "tool_calls": [{
+                        "id": "call_merge",
+                        "type": "function",
+                        "function": { "name": "Run", "arguments": "{\"command\":\"gh pr merge 63\"}" }
+                    }]
+                }),
+                serde_json::json!({ "role": "tool", "tool_call_id": "call_merge", "content": "merged cbe6e7a" }),
+                serde_json::json!({
+                    "role": "assistant",
+                    "content": "已合并：PR #63；需你知悉的风险：GitHub Actions 账单问题。",
+                    "reasoning_content": serde_json::Value::Null
+                }),
+            ],
+            turn_trace_history: Vec::new(),
+            trace_migration_state: TraceMigrationState::default(),
+            turn_trace_refs: None,
+            long_term_memory_entries: Vec::new(),
+            memory_write_evidence: Vec::new(),
+            memory_write_hook_trace_records: Vec::new(),
+            history_state_evidence: Vec::new(),
+            turn_count: 3,
+            last_referenced_file: None,
+            updated_at_ms: now_timestamp_ms(),
+            history_nodes: Vec::new(),
+            history_branches: Vec::new(),
+            history_cursor: HistoryCursor::default(),
+            workspace_id: None,
+            title_override: None,
+            archived: false,
+            event_watermark: 0,
+            last_commit_watermark: 0,
+        },
+    );
+
+    let snapshot = store.snapshot(Some(session_id), &[]);
+    assert_eq!(snapshot.provider_native_transcript.len(), 14);
+    assert_eq!(
+        snapshot.provider_native_transcript[13]
+            .get("content")
+            .and_then(serde_json::Value::as_str),
+        Some("已合并：PR #63；需你知悉的风险：GitHub Actions 账单问题。")
+    );
+    assert!(snapshot.provider_native_transcript.iter().any(|msg| {
+        msg.get("tool_call_id").and_then(serde_json::Value::as_str) == Some("call_merge")
+    }));
+}

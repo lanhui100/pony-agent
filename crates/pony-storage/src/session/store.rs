@@ -230,8 +230,7 @@ pub fn failed_turn_checkpoint_text(
 /// 禁止裸子串匹配：模型正文里引用「（本轮由用户终止的原因见 trace）」不是注记，
 /// 误判会让真实 reasoning 空洞逃过清洗（不变量 2）。
 ///
-/// 消费方：`first_legacy_reasoning_gap` 的豁免判定——中断轮 transcript 由这些注记承载
-/// 「本轮未产出最终回复」的事实，**不得**被 reasoning 缺口清洗整段清空。
+/// 消费方：中断注记统一判据（投影/测试与断点识别共用），用于区分合成中断检查点与正常模型正文。
 pub fn is_interrupt_placeholder_text(text: &str) -> bool {
     let trimmed = text.trim();
     trimmed.starts_with("[中断轮次检查点")
@@ -4785,9 +4784,8 @@ fn contains_any_phrase(text: &str, phrases: &[&str]) -> bool {
     phrases.iter().any(|phrase| text.contains(phrase))
 }
 
-// B114 的降级动作在 `transcript_sanitize`（纯搬迁；本模块保留同名 re-export，
+// transcript 装载期自愈在 `transcript_sanitize`（本模块保留同名 re-export，
 // 既有消费者 `store::sanitize_provider_native_transcript` 无需改路径）。
-// 判据 `first_legacy_reasoning_gap` 只被该实现消费，不再向外 re-export。
 pub use super::transcript_sanitize::sanitize_provider_native_transcript;
 
 /// 会话「有内容」判据（列表可见性）。B148 起口径只在 `backend::state_has_content`

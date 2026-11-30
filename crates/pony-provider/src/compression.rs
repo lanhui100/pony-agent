@@ -306,7 +306,7 @@ pub fn retained_user_turns(history: &[TurnHistoryMessage]) -> usize {
 ///
 /// 以 user 消息为切点 ⇒ 天然满足「工具调用与结果成对闭合」：一轮从 user 开始，
 /// 内部所有 `tool_calls` / `tool` 结果都在同一段里，切点两侧不会出现孤儿调用
-/// （`sanitize_provider_native_transcript` 见到未闭合往返会清空整段 transcript）。
+/// （避免出现跨轮孤儿 `tool_calls` 或孤儿 `tool` 结果需要装载期补齐占位）。
 ///
 /// `keep_user_turns == 0` 或轮数不足 ⇒ 原样返回（不制造空 transcript）。
 pub fn compact_native_transcript(transcript: &[Value], keep_user_turns: usize) -> Vec<Value> {

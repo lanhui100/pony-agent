@@ -222,13 +222,60 @@ fn native_last_assistant_text(native_messages: &[Value]) -> Option<String> {
         })
 }
 
-/// 对齐 native transcript 与 history，防止历史混合轮次中纯文本轮次丢失（ADR 0123 / P1-2）。
+/// native 最后一轮是否已以终态 `assistant` 回复闭合（不含 `tool_calls`/`tool_use` 且有非空文本）。
+///
+/// 用于识别「尾部轮次停在 `tool` 结果、缺少最终回复」的半截状态；
+/// 正常回答与 `[中断轮次检查点` 等终态注记均返回 `true`。
+fn native_last_turn_has_final_assistant(native_messages: &[Value]) -> bool {
+    let Some(last_user_idx) = native_messages.iter().rposition(is_native_user_message) else {
+        return true;
+    };
+    native_messages[last_user_idx + 1..]
+        .iter()
+        .any(is_final_assistant_reply)
+}
+
+fn is_final_assistant_reply(message: &Value) -> bool {
+    if message.get("role").and_then(Value::as_str) != Some("assistant") {
+        return false;
+    }
+    let has_tool_calls = message
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .is_some_and(|calls| !calls.is_empty());
+    if has_tool_calls {
+        return false;
+    }
+    match message.get("content") {
+        Some(Value::String(text)) => !text.trim().is_empty(),
+        Some(Value::Array(blocks)) => {
+            let has_tool_use = blocks
+                .iter()
+                .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"));
+            let has_text = blocks.iter().any(|block| {
+                block.get("type").and_then(Value::as_str) == Some("text")
+                    && !block
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .is_empty()
+            });
+            !has_tool_use && has_text
+        }
+        _ => false,
+    }
+}
+
+/// 对齐 native transcript 与 history，防止历史混合轮次中纯文本轮次或尾轮最终回复丢失（ADR 0123 / P1-2）。
 /// 核心契约：
 /// 1. 基于 native_messages 中最后一条 user 消息的内容在 history 中倒序定位锚点（Tail Identity Anchoring）；
 /// 2. 重复文案必须由 native 末条 assistant 内容二次校验消歧，无法消歧时保守不动；
-/// 3. 仅当定位成功且锚点之后存在未落入 native 的尾部新轮次时，才截取并追加；
-/// 4. 天然免疫 400 条滑动窗口截断（不会因绝对轮次计数偏小而误重复注入）；
-/// 5. 多模态/结构异常无法文本锚定时，已有工具交互必须原样保留，绝不整体替换。
+/// 3. 若锚定在 user 上且 native 尾轮未以终态 assistant 回复闭合（如停在 tool 结果），而 history
+///    该轮已有最终 assistant 回复，则补齐该条最终回复；
+/// 4. 仅当定位成功且锚点之后存在未落入 native 的尾部新轮次时，才截取并追加；
+/// 5. 天然免疫 400 条滑动窗口截断（不会因绝对轮次计数偏小而误重复注入）；
+/// 6. 多模态/结构异常无法文本锚定时，已有工具交互必须原样保留，绝不整体替换。
 fn align_native_transcript_with_history(
     native_messages: Vec<Value>,
     history: &[TurnHistoryMessage],
@@ -259,8 +306,8 @@ fn align_native_transcript_with_history(
         .map(|(idx, _)| idx)
         .collect();
 
-    let anchor_idx = if candidates.len() == 1 {
-        candidates[0]
+    let (anchor_idx, anchored_at_user) = if candidates.len() == 1 {
+        (candidates[0], true)
     } else if candidates.is_empty() {
         // Goal 轮次等场景：`history` 存 `display_message`（如 `[goal round 1] ...`）而
         // `provider_native_transcript` 存展开后的 `user_message`，仅靠 user 文本匹配会失败。
@@ -274,7 +321,7 @@ fn align_native_transcript_with_history(
         }) else {
             return native_messages;
         };
-        matched_assistant_idx
+        (matched_assistant_idx, false)
     } else {
         // 重复文案（如「继续」）必须由 native 末条 assistant 内容二次校验消歧；
         // 无法消歧时保守不动——宁可少追加一轮，也不丢中间轮或重复注入。
@@ -293,7 +340,7 @@ fn align_native_transcript_with_history(
         let Some(idx) = matched else {
             return native_messages;
         };
-        idx
+        (idx, true)
     };
 
     // 检查在 anchor_idx 之后是否还有更晚的 user 轮次（未落入 native 的纯文本尾轮）
@@ -301,16 +348,36 @@ fn align_native_transcript_with_history(
         .iter()
         .position(|msg| msg.role == "user");
 
-    if let Some(offset) = next_user_offset {
-        let append_start_idx = anchor_idx + 1 + offset;
-        let tail_native = history_to_native_messages(&history[append_start_idx..]);
-        let mut merged = native_messages;
-        merged.extend(tail_native);
-        return merged;
+    let missing_tail_assistant = if anchored_at_user
+        && !native_last_turn_has_final_assistant(&native_messages)
+    {
+        let turn_end = next_user_offset.map_or(history.len(), |offset| anchor_idx + 1 + offset);
+        history[anchor_idx + 1..turn_end]
+            .iter()
+            .rev()
+            .find(|msg| {
+                msg.role == "assistant"
+                    && !sanitize_dsml_protocol_text(msg.content.trim()).is_empty()
+            })
+            .cloned()
+    } else {
+        None
+    };
+
+    if missing_tail_assistant.is_none() && next_user_offset.is_none() {
+        // 锚点轮已闭合且之后无新 user 消息，说明 native 已包含最新完整交互，无需追加
+        return native_messages;
     }
 
-    // 锚点之后无新 user 消息，说明 native 已包含最新交互，无需追加
-    native_messages
+    let mut merged = native_messages;
+    if let Some(assistant_msg) = missing_tail_assistant {
+        merged.extend(history_to_native_messages(&[assistant_msg]));
+    }
+    if let Some(offset) = next_user_offset {
+        let append_start_idx = anchor_idx + 1 + offset;
+        merged.extend(history_to_native_messages(&history[append_start_idx..]));
+    }
+    merged
 }
 
 /// 读侧唯一入口（ADR 0123）：滑动切窗 → 就地修剪 → 脏数据自愈 → 与纯文本历史尾部对齐。
@@ -598,6 +665,135 @@ mod tests {
         assert_eq!(
             aligned[2].get("content").and_then(Value::as_str),
             Some("继续第二步")
+        );
+    }
+
+    #[test]
+    fn test_align_native_transcript_backfills_missing_final_assistant_for_truncated_tail_turn() {
+        let native_messages = vec![
+            json!({ "role": "user", "content": "提pr并合并吧" }),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "先检查分支",
+                "tool_calls": [{
+                    "id": "call_git_add",
+                    "type": "function",
+                    "function": { "name": "Run", "arguments": "{\"command\":\"git add\"}" }
+                }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "call_git_add", "content": "{\"exitCode\":0}" }),
+        ];
+        let history = vec![
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "提pr并合并吧".to_string(),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "assistant".to_string(),
+                content: "已合并：PR #63；风险：GitHub Actions 账单限制。".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        let aligned = align_native_transcript_with_history(native_messages, &history);
+        assert_eq!(aligned.len(), 4);
+        assert_eq!(aligned[3].get("role").and_then(Value::as_str), Some("assistant"));
+        assert_eq!(
+            aligned[3].get("content").and_then(Value::as_str),
+            Some("已合并：PR #63；风险：GitHub Actions 账单限制。")
+        );
+    }
+
+    #[test]
+    fn test_align_native_transcript_does_not_duplicate_closed_interrupt_checkpoint() {
+        let native_messages = vec![
+            json!({ "role": "user", "content": "提pr并合并" }),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "reasoning_content": "先确认分支",
+                "tool_calls": [{
+                    "id": "call_branch",
+                    "type": "function",
+                    "function": { "name": "Run", "arguments": "{\"command\":\"git branch\"}" }
+                }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "call_branch", "content": "main" }),
+            json!({
+                "role": "assistant",
+                "content": "[中断轮次检查点]\n已执行的工具步骤：\n- Run 确认分支"
+            }),
+        ];
+        let history = vec![
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "提pr并合并".to_string(),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "assistant".to_string(),
+                content: "[中断轮次检查点]\n已执行的工具步骤：\n- Run 确认分支".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        let aligned = align_native_transcript_with_history(native_messages, &history);
+        assert_eq!(aligned.len(), 4, "已闭合的中断检查点不得重复追加");
+    }
+
+    #[test]
+    fn test_align_native_transcript_backfills_tail_assistant_and_subsequent_plain_turns() {
+        let native_messages = vec![
+            json!({ "role": "user", "content": "提pr并合并吧" }),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": { "name": "Run", "arguments": "{}" }
+                }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "call_1", "content": "ok" }),
+        ];
+        let history = vec![
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "提pr并合并吧".to_string(),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "assistant".to_string(),
+                content: "已合并 PR #63。".to_string(),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "通俗解释一下风险".to_string(),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "assistant".to_string(),
+                content: "CI 失败是 GitHub 账单问题。".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        let aligned = align_native_transcript_with_history(native_messages, &history);
+        assert_eq!(aligned.len(), 6);
+        assert_eq!(
+            aligned[3].get("content").and_then(Value::as_str),
+            Some("已合并 PR #63。")
+        );
+        assert_eq!(
+            aligned[4].get("content").and_then(Value::as_str),
+            Some("通俗解释一下风险")
+        );
+        assert_eq!(
+            aligned[5].get("content").and_then(Value::as_str),
+            Some("CI 失败是 GitHub 账单问题。")
         );
     }
 }
