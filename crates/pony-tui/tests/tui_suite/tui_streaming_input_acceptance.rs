@@ -1074,7 +1074,6 @@ fn a22_requeue_front_restores_fifo_and_never_stalls() {
 // ── A23 · L2-T ─ C25：派发/拒绝日志字段承载（纯函数 + 结构契约）───────────────
 
 /// bin 源码原文（结构契约断言用；这是**源码结构断言**，不是行为断言）。
-const TUI_SRC: &str = include_str!("../../src/tui.rs");
 
 /// `tui/input.rs` 源码原文：`99b3adce` 把输入层从 `tui.rs` 原地拆出，`key_class_label` 随之外移。
 /// 结构契约断言的扫描范围必须显式覆盖被拆出的模块文件，否则函数搬家后断言会静默失配；

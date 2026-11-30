@@ -236,7 +236,7 @@
       "kind": "file-lines",
       "name": null,
       "occurrence": 0,
-      "value": 5397
+      "value": 5395
     },
     {
       "path": "crates/pony-storage/src/session/store.rs",
@@ -349,6 +349,90 @@
       "name": "write_file",
       "occurrence": 0,
       "value": 206
+    },
+    {
+      "path": "crates/pony-tui/src/tui/event_loop/host_events.rs",
+      "kind": "fn-lines",
+      "name": "handle_host_ui_event",
+      "occurrence": 0,
+      "value": 695
+    },
+    {
+      "path": "crates/pony-tui/src/tui/event_loop/keys_modal.rs",
+      "kind": "fn-depth",
+      "name": "handle_modal_key",
+      "occurrence": 0,
+      "value": 11
+    },
+    {
+      "path": "crates/pony-tui/src/tui/event_loop/keys_modal.rs",
+      "kind": "fn-lines",
+      "name": "handle_modal_key",
+      "occurrence": 0,
+      "value": 721
+    },
+    {
+      "path": "crates/pony-tui/src/tui/event_loop/mod.rs",
+      "kind": "fn-depth",
+      "name": "tui_event_loop",
+      "occurrence": 0,
+      "value": 12
+    },
+    {
+      "path": "crates/pony-tui/src/tui/event_loop/mod.rs",
+      "kind": "fn-lines",
+      "name": "tui_event_loop",
+      "occurrence": 0,
+      "value": 1293
+    },
+    {
+      "path": "crates/pony-tui/src/tui/event_loop/slash_dispatch.rs",
+      "kind": "fn-lines",
+      "name": "handle_normal_enter",
+      "occurrence": 0,
+      "value": 672
+    },
+    {
+      "path": "crates/pony-tui/src/tui/render/messages.rs",
+      "kind": "fn-lines",
+      "name": "message_lines_and_meta_with_ctx",
+      "occurrence": 0,
+      "value": 238
+    },
+    {
+      "path": "crates/pony-tui/src/tui/render/mod.rs",
+      "kind": "fn-lines",
+      "name": "ui",
+      "occurrence": 0,
+      "value": 1025
+    },
+    {
+      "path": "crates/pony-tui/src/tui/runtime_bridge.rs",
+      "kind": "file-lines",
+      "name": null,
+      "occurrence": 0,
+      "value": 3599
+    },
+    {
+      "path": "crates/pony-tui/src/tui/runtime_bridge.rs",
+      "kind": "fn-depth",
+      "name": "hydrate_state_from_session",
+      "occurrence": 0,
+      "value": 9
+    },
+    {
+      "path": "crates/pony-tui/src/tui/runtime_bridge.rs",
+      "kind": "fn-lines",
+      "name": "run_goal_rounds",
+      "occurrence": 0,
+      "value": 210
+    },
+    {
+      "path": "crates/pony-tui/src/tui/runtime_bridge.rs",
+      "kind": "fn-lines",
+      "name": "run_tui",
+      "occurrence": 0,
+      "value": 215
     }
   ]
 }

@@ -14,7 +14,6 @@ use pony_tui as tui;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
-const SOURCE: &str = include_str!("../../src/tui.rs");
 
 #[test]
 fn ctrl_o_predicate_only_matches_exact_control_o() {
