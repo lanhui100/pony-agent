@@ -9,12 +9,26 @@ pub fn render_markdown_line(line: &str) -> Vec<Span<'static>> {
         // 标题不用符号噪音，只用字重与微小的色阶差异表达层级。
         let clean_text = trimmed[hash_count..].trim_start();
         let style = match hash_count {
-            1 => Style::default().fg(theme::INK).add_modifier(Modifier::BOLD),
+            1 => Style::default()
+                .fg(theme::INK)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
             2 => Style::default().fg(theme::INK).add_modifier(Modifier::BOLD),
             3 => Style::default().fg(theme::INK_SOFT).add_modifier(Modifier::BOLD),
-            _ => Style::default().fg(theme::INK_SOFT),
+            _ => Style::default().fg(theme::MUTED).add_modifier(Modifier::BOLD),
         };
         return vec![Span::styled(clean_text.to_string(), style)];
+    }
+
+    // 引用块 `> text`：左侧次级陶土色细竖条 + 柔化斜体正文
+    if let Some(rest) = trimmed.strip_prefix("> ").or_else(|| trimmed.strip_prefix('>')) {
+        let mut spans = vec![Span::styled("▎ ", Style::default().fg(theme::ACCENT_DIM))];
+        spans.extend(parse_inline_formatting_with_base(
+            rest.trim_start(),
+            Style::default()
+                .fg(theme::MUTED)
+                .add_modifier(Modifier::ITALIC),
+        ));
+        return spans;
     }
 
     if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
@@ -54,45 +68,157 @@ pub fn render_markdown_line(line: &str) -> Vec<Span<'static>> {
 }
 
 pub(super) fn parse_inline_formatting(text: &str) -> Vec<Span<'static>> {
-    let mut spans = Vec::new();
-    let mut rest = text;
-    let plain = |s: &str| Span::styled(s.to_string(), ink_soft());
+    parse_inline_formatting_with_base(text, ink_soft())
+}
 
-    while !rest.is_empty() {
-        let bold = rest.find("**");
-        let code = rest.find('`');
-        // 按「先出现的标记」处理，避免先遇到加粗就把前面的行内代码整段吞成纯文本。
-        let use_bold = match (bold, code) {
-            (Some(b), Some(c)) => b <= c,
-            (Some(_), None) => true,
-            _ => false,
-        };
-        if use_bold {
-            let b = bold.unwrap();
-            if let Some(off) = rest[b + 2..].find("**") {
-                if b > 0 {
-                    spans.push(plain(&rest[..b]));
+fn find_single_italic_marker(s: &str) -> Option<(usize, usize)> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'*' {
+            let prev_star = i > 0 && bytes[i - 1] == b'*';
+            let next_star = i + 1 < bytes.len() && bytes[i + 1] == b'*';
+            let next_space = i + 1 < bytes.len() && bytes[i + 1].is_ascii_whitespace();
+            if !prev_star && !next_star && !next_space {
+                // 查找闭合单 `*`
+                let mut j = i + 1;
+                while j < bytes.len() {
+                    if bytes[j] == b'*' {
+                        let p_star = bytes[j - 1] == b'*';
+                        let n_star = j + 1 < bytes.len() && bytes[j + 1] == b'*';
+                        let p_space = bytes[j - 1].is_ascii_whitespace();
+                        if !p_star && !n_star && !p_space && j > i + 1 {
+                            return Some((i, j));
+                        }
+                    }
+                    j += 1;
                 }
-                spans.push(Span::styled(
-                    rest[b + 2..b + 2 + off].to_string(),
-                    Style::default()
-                        .fg(theme::EMPHASIS)
-                        .add_modifier(Modifier::BOLD),
-                ));
-                rest = &rest[b + 2 + off + 2..];
-                continue;
             }
         }
-        if let Some(c) = code {
-            if let Some(off) = rest[c + 1..].find('`') {
-                if c > 0 {
-                    spans.push(plain(&rest[..c]));
+        i += 1;
+    }
+    None
+}
+
+fn find_markdown_link(s: &str) -> Option<(usize, usize, usize)> {
+    let open = s.find('[')?;
+    let close_bracket = s[open + 1..].find("](")? + open + 1;
+    let close_paren = s[close_bracket + 2..].find(')')? + close_bracket + 2;
+    if close_bracket > open + 1 && close_paren > close_bracket + 2 {
+        Some((open, close_bracket, close_paren))
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+enum InlineTokenKind {
+    Bold,
+    Code,
+    Strike,
+    Italic(usize),
+    Link(usize, usize),
+}
+
+pub(super) fn parse_inline_formatting_with_base(text: &str, base: Style) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    let plain = |s: &str| Span::styled(s.to_string(), base);
+
+    while !rest.is_empty() {
+        let mut earliest: Option<(usize, InlineTokenKind)> = None;
+        let mut consider = |pos: usize, kind: InlineTokenKind| {
+            if earliest.is_none_or(|(best, _)| pos < best) {
+                earliest = Some((pos, kind));
+            }
+        };
+
+        if let Some(b) = rest.find("**") {
+            if rest[b + 2..].find("**").is_some_and(|off| off > 0) {
+                consider(b, InlineTokenKind::Bold);
+            }
+        }
+        if let Some(c) = rest.find('`') {
+            if rest[c + 1..].find('`').is_some_and(|off| off > 0) {
+                consider(c, InlineTokenKind::Code);
+            }
+        }
+        if let Some(st) = rest.find("~~") {
+            if rest[st + 2..].find("~~").is_some_and(|off| off > 0) {
+                consider(st, InlineTokenKind::Strike);
+            }
+        }
+        if let Some((it_start, it_end)) = find_single_italic_marker(rest) {
+            consider(it_start, InlineTokenKind::Italic(it_end));
+        }
+        if let Some((l_open, l_mid, l_close)) = find_markdown_link(rest) {
+            consider(l_open, InlineTokenKind::Link(l_mid, l_close));
+        }
+
+        let Some((pos, kind)) = earliest else {
+            spans.push(plain(rest));
+            break;
+        };
+        if pos > 0 {
+            spans.push(plain(&rest[..pos]));
+        }
+        match kind {
+            InlineTokenKind::Bold => {
+                if let Some(off) = rest[pos + 2..].find("**") {
+                    spans.push(Span::styled(
+                        rest[pos + 2..pos + 2 + off].to_string(),
+                        Style::default()
+                            .fg(theme::EMPHASIS)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    rest = &rest[pos + 2 + off + 2..];
+                    continue;
                 }
+            }
+            InlineTokenKind::Code => {
+                if let Some(off) = rest[pos + 1..].find('`') {
+                    spans.push(Span::styled(
+                        rest[pos + 1..pos + 1 + off].to_string(),
+                        Style::default().fg(theme::VSCODE_STRING).bg(theme::CODE_FILL),
+                    ));
+                    rest = &rest[pos + 1 + off + 1..];
+                    continue;
+                }
+            }
+            InlineTokenKind::Strike => {
+                if let Some(off) = rest[pos + 2..].find("~~") {
+                    spans.push(Span::styled(
+                        rest[pos + 2..pos + 2 + off].to_string(),
+                        Style::default()
+                            .fg(theme::FAINT)
+                            .add_modifier(Modifier::CROSSED_OUT),
+                    ));
+                    rest = &rest[pos + 2 + off + 2..];
+                    continue;
+                }
+            }
+            InlineTokenKind::Italic(end) => {
                 spans.push(Span::styled(
-                    rest[c + 1..c + 1 + off].to_string(),
-                    Style::default().fg(theme::VSCODE_STRING).bg(theme::CODE_FILL),
+                    rest[pos + 1..end].to_string(),
+                    base.add_modifier(Modifier::ITALIC),
                 ));
-                rest = &rest[c + 1 + off + 1..];
+                rest = &rest[end + 1..];
+                continue;
+            }
+            InlineTokenKind::Link(mid, close) => {
+                let label = &rest[pos + 1..mid];
+                let url = &rest[mid + 2..close];
+                spans.push(Span::styled(
+                    label.to_string(),
+                    Style::default()
+                        .fg(theme::ACCENT)
+                        .add_modifier(Modifier::UNDERLINED),
+                ));
+                spans.push(Span::styled(
+                    format!(" ({url})"),
+                    Style::default().fg(theme::FAINT),
+                ));
+                rest = &rest[close + 1..];
                 continue;
             }
         }
@@ -285,4 +411,148 @@ pub fn push_code_band_line(lines: &mut Vec<Line<'static>>, body: Line<'static>, 
             theme::CODE_FILL,
         ));
     }
+}
+
+/// 带复制元数据的代码块上下留白行：标记为非复制装饰行，跨行复制不带出多余空行。
+pub(crate) fn push_code_band_padding_with_meta(out: &mut RenderedLines, width: usize) {
+    let mut tmp = Vec::new();
+    push_code_band_padding(&mut tmp, width);
+    for line in tmp {
+        out.push(line, LineCopyMeta::decorative());
+    }
+}
+
+/// 带复制元数据的代码块正文行：跳过 `RAIL + CODE_BAND_PAD` 左侧内边距与右侧底色填充，软折行无缝拼接。
+pub(crate) fn push_code_band_line_with_meta(
+    out: &mut RenderedLines,
+    body: &Line<'static>,
+    width: usize,
+) {
+    let band_w = width
+        .saturating_sub(RAIL + CODE_BAND_INSET)
+        .max(CODE_BAND_PAD * 2 + 1);
+    let body_w = band_w.saturating_sub(CODE_BAND_PAD * 2).max(1);
+    let bg = Style::default().bg(theme::CODE_FILL);
+    let start_col = RAIL + CODE_BAND_PAD;
+    for (i, wrapped) in wrap_line(body, body_w).into_iter().enumerate() {
+        let text_w = line_display_width(&wrapped);
+        let mut spans = blank_rail(Style::default());
+        spans.push(Span::styled(" ".repeat(CODE_BAND_PAD), bg));
+        spans.extend(
+            wrapped
+                .spans
+                .into_iter()
+                .map(|span| Span::styled(span.content, span.style.bg(theme::CODE_FILL))),
+        );
+        let break_kind = if i == 0 {
+            LineBreakKind::HardBreak
+        } else {
+            LineBreakKind::SoftWrap
+        };
+        out.push(
+            pad_line_with_bg(Line::from(spans), RAIL + band_w, theme::CODE_FILL),
+            LineCopyMeta::content(start_col, start_col + text_w, break_kind),
+        );
+    }
+}
+
+
+
+/// 现代 Markdown 行渲染（支持悬挂缩进列表、引用块竖条与无损跨行复制元数据）。
+pub(crate) fn push_markdown_line_with_meta(out: &mut RenderedLines, raw: &str, width: usize) {
+    let body_w = width.saturating_sub(RAIL).max(1);
+    let trimmed = raw.trim_start();
+    let leading_spaces = raw.len().saturating_sub(trimmed.len()).min(8);
+    let indent_str = " ".repeat(leading_spaces);
+
+    // 1. 引用块 `> text`：每行前置次级陶土色竖条 `▎ `，但复制元数据跳过装饰竖条
+    if let Some(rest) = trimmed.strip_prefix("> ").or_else(|| trimmed.strip_prefix('>')) {
+        let prefix = vec![
+            Span::raw(" ".repeat(RAIL)),
+            Span::styled("▎ ", Style::default().fg(theme::ACCENT_DIM)),
+        ];
+        let quote_body = Line::from(parse_inline_formatting_with_base(
+            rest.trim_start(),
+            Style::default()
+                .fg(theme::MUTED)
+                .add_modifier(Modifier::ITALIC),
+        ));
+        let quote_w = body_w.saturating_sub(2).max(1);
+        let skip_col = RAIL + 2;
+        for (i, wrapped) in wrap_line(&quote_body, quote_w).into_iter().enumerate() {
+            let text_w = line_display_width(&wrapped);
+            let mut spans = prefix.clone();
+            spans.extend(wrapped.spans);
+            let break_kind = if i == 0 {
+                LineBreakKind::HardBreak
+            } else {
+                LineBreakKind::SoftWrap
+            };
+            out.push(
+                Line::from(spans),
+                LineCopyMeta::content(skip_col, skip_col + text_w, break_kind),
+            );
+        }
+        return;
+    }
+
+    // 2. 无序列表（支持嵌套缩进 + 悬挂缩进续行对齐）
+    if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+        let first = vec![
+            Span::raw(" ".repeat(RAIL)),
+            Span::styled(format!("{indent_str}  · "), faint()),
+        ];
+        let cont_w = RAIL + leading_spaces + 4;
+        let cont = vec![Span::raw(" ".repeat(cont_w))];
+        let list_w = width.saturating_sub(cont_w).max(1);
+        let body = Line::from(parse_inline_formatting(rest));
+        push_prefixed_with_meta(out, &first, &cont, &body, list_w);
+        return;
+    }
+
+    // 3. 有序列表（支持嵌套缩进 + 悬挂缩进续行对齐）
+    if let Some(dot_idx) = trimmed.find(". ") {
+        let num_part = &trimmed[..dot_idx];
+        if !num_part.is_empty() && num_part.chars().all(|c| c.is_ascii_digit()) {
+            let marker = format!("{indent_str}  {num_part}. ");
+            let cont_w = RAIL + str_width(&marker);
+            let first = vec![Span::raw(" ".repeat(RAIL)), Span::styled(marker, faint())];
+            let cont = vec![Span::raw(" ".repeat(cont_w))];
+            let list_w = width.saturating_sub(cont_w).max(1);
+            let body = Line::from(parse_inline_formatting(&trimmed[dot_idx + 2..]));
+            push_prefixed_with_meta(out, &first, &cont, &body, list_w);
+            return;
+        }
+    }
+
+    // 4. 其余行（标题 / 分割线 / 普通段落）走既有 `render_markdown_line`
+    let body = Line::from(render_markdown_line(raw));
+    let rail = blank_rail(Style::default());
+    push_prefixed_with_meta(out, &rail, &rail, &body, body_w);
+}
+
+/// 代码块顶部轻量语言标签行（右对齐纯语言名，不再伪造 `// lang` 注释），且标记为不可复制装饰行。
+pub(crate) fn push_code_band_lang_header_with_meta(
+    out: &mut RenderedLines,
+    lang: &str,
+    width: usize,
+) {
+    let band_w = width
+        .saturating_sub(RAIL + CODE_BAND_INSET)
+        .max(CODE_BAND_PAD * 2 + 1);
+    let inner_w = band_w.saturating_sub(CODE_BAND_PAD * 2).max(1);
+    let label = truncate_width(lang.trim(), inner_w);
+    let label_w = str_width(&label);
+    let left_pad = inner_w.saturating_sub(label_w);
+    let bg = Style::default().bg(theme::CODE_FILL);
+    let mut spans = blank_rail(Style::default());
+    spans.push(Span::styled(" ".repeat(CODE_BAND_PAD + left_pad), bg));
+    spans.push(Span::styled(
+        label,
+        Style::default().fg(theme::FAINT).bg(theme::CODE_FILL),
+    ));
+    out.push(
+        pad_line_with_bg(Line::from(spans), RAIL + band_w, theme::CODE_FILL),
+        LineCopyMeta::decorative(),
+    );
 }

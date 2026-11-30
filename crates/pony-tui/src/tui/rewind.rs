@@ -3,8 +3,8 @@
 //! ## 交互（对齐 Claude Code 的心智模型）
 //!
 //! 非流式下**连按两次 Esc** 打开撤回菜单：
-//! 1. **选轮次**（↑↓ 选择 · ↵ 下一步 · esc 取消）——列表是当前会话的用户轮次，新→旧；
-//! 2. **选范围**（↑↓ 选择 · ↵ 确认 · esc 返回）——
+//! 1. **选轮次**（↑↓ 选择 · ↵ 下一步 · Esc 取消）——列表是当前会话的用户轮次，新→旧；
+//! 2. **选范围**（↑↓ 选择 · ↵ 确认 · Esc 返回）——
 //!    `恢复代码与会话`：撤销该轮及之后的工作区文件改动（写工具 pre-image 还原）；
 //!    `仅恢复会话`：只截断会话，已落盘文件保持原样；
 //! 3. 执行成功后：会话回滚到该轮**之前**，输入框回填该轮用户消息（可直接改完重发）。
@@ -280,7 +280,7 @@ pub fn render(f: &mut Frame, area: Rect, state: &TuiState, max_rows: usize) {
             let (start, end) = panel_window(total, selected, shown);
             let title = format!("撤回 · 选择轮次（第 {} 轮，共 {} 轮）", selected + 1, total);
             let rect = panel_rect(88, shown as u16 + 4);
-            let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 下一步 · esc 取消");
+            let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 下一步 · Esc 取消");
             let inner_w = body.width as usize;
             let mut lines_out: Vec<Line<'static>> = Vec::new();
             for (idx, point) in overlay.points.iter().enumerate().take(end).skip(start) {
@@ -305,7 +305,7 @@ pub fn render(f: &mut Frame, area: Rect, state: &TuiState, max_rows: usize) {
             let turn_index = point.map(|point| point.turn_index).unwrap_or(0);
             let title = format!("撤回 · 第 {} 轮之前", turn_index);
             let rect = panel_rect(88, REWIND_SCOPE_ROWS.len() as u16 + 5);
-            let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 确认 · esc 返回");
+            let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 确认 · Esc 返回");
             let inner_w = body.width as usize;
             let files = point.map(|point| point.files_tracked).unwrap_or(0);
             let mut lines_out: Vec<Line<'static>> = Vec::new();

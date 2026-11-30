@@ -291,3 +291,184 @@ fn test_tuistate_initial_mouse_selection_defaults_and_clear() {
     assert_eq!(state.mouse_selection.debounce_until, None);
     assert_eq!(state.mouse_selection.copied_range, None);
 }
+
+
+// ---------------------------------------------------------------------------
+// Wave 1: 跨行软折行无损复制（LineCopyMeta）与输入框选区高亮对齐
+// ---------------------------------------------------------------------------
+
+fn render_tui_buffer(state: &mut TuiState, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let backend = ratatui::backend::TestBackend::new(width, height);
+    let mut terminal = ratatui::Terminal::new(backend).expect("create TestBackend");
+    terminal.draw(|f| tui::ui(f, state)).expect("draw ui");
+    terminal.backend().buffer().clone()
+}
+
+fn push_assistant(state: &mut TuiState, content: &str) {
+    state.messages.push(tui::ChatMessage {
+        role: tui::MessageRole::Assistant,
+        content: content.to_string(),
+        timestamp_ms: 0,
+    });
+}
+
+#[test]
+fn test_cross_line_soft_wrap_url_and_english_copy_is_continuous() {
+    let mut state = TuiState::default();
+    let long_url = "https://github.com/lanhui100/pony-agent/pull/142/files/very-long-segment-for-wrapping";
+    push_assistant(&mut state, long_url);
+    let _ = render_tui_buffer(&mut state, 48, 20);
+    state.ensure_full_text();
+
+    assert!(
+        state.rendered_lines_text.len() >= 2,
+        "48 列宽度下长 URL 应发生软折行: {:?}",
+        state.rendered_lines_text
+    );
+    let copied = tui::extract_selection_across_with_meta(
+        &state.rendered_lines_text,
+        &state.rendered_lines_meta,
+        &state.last_input_lines,
+        &state.last_input_meta,
+        TextCoord { line: 0, col: 0 },
+        TextCoord {
+            line: state.rendered_lines_text.len() - 1,
+            col: usize::MAX,
+        },
+    );
+    assert_eq!(copied, long_url, "跨行软折行复制必须还原连续无断层的完整 URL");
+}
+
+#[test]
+fn test_cross_line_soft_wrap_cjk_paragraph_has_no_rail_gap_or_spurious_newline() {
+    let mut state = TuiState::default();
+    let paragraph = "这是一段用于验证终端跨行鼠标复制不会产生换行断层和多余前导空格的中文长段落测试文本";
+    push_assistant(&mut state, paragraph);
+    let _ = render_tui_buffer(&mut state, 44, 20);
+    state.ensure_full_text();
+
+    assert!(state.rendered_lines_text.len() >= 2, "中文长段落在窄终端应折为多行");
+    let copied = tui::extract_selection_across_with_meta(
+        &state.rendered_lines_text,
+        &state.rendered_lines_meta,
+        &state.last_input_lines,
+        &state.last_input_meta,
+        TextCoord { line: 0, col: 0 },
+        TextCoord {
+            line: state.rendered_lines_text.len() - 1,
+            col: usize::MAX,
+        },
+    );
+    assert_eq!(copied, paragraph, "中文软折行跨行复制不得混入换行符或 RAIL 空格");
+}
+
+#[test]
+fn test_code_block_multiline_copy_strips_padding_and_lang_label_and_joins_soft_wraps() {
+    let mut state = TuiState::default();
+    let code_line_1 = r#"let endpoint = "https://api.example.com/v1/workspaces/pony-agent/sessions";"#;
+    let code_line_2 = r#"println!("{endpoint}");"#;
+    let md = format!("```rust\n{code_line_1}\n{code_line_2}\n```");
+    push_assistant(&mut state, &md);
+    let _ = render_tui_buffer(&mut state, 52, 24);
+    state.ensure_full_text();
+
+    let copied = tui::extract_selection_across_with_meta(
+        &state.rendered_lines_text,
+        &state.rendered_lines_meta,
+        &state.last_input_lines,
+        &state.last_input_meta,
+        TextCoord { line: 0, col: 0 },
+        TextCoord {
+            line: state.rendered_lines_text.len() - 1,
+            col: usize::MAX,
+        },
+    );
+    assert_eq!(
+        copied.trim(),
+        format!("{code_line_1}\n{code_line_2}"),
+        "代码块跨行复制应跳过上下内衬、语言标签与 CODE_BAND_PAD 缩进，并保持硬换行与软折行语义"
+    );
+}
+
+#[test]
+fn test_user_block_soft_wrap_copy_is_continuous_without_padding_lines() {
+    let mut state = TuiState::default();
+    let prompt = "请帮我评估当前终端界面的视觉层级并在跨行复制时保证字符完全连续不出现任何断层";
+    state.add_user_message(prompt);
+    let _ = render_tui_buffer(&mut state, 46, 20);
+    state.ensure_full_text();
+
+    let copied = tui::extract_selection_across_with_meta(
+        &state.rendered_lines_text,
+        &state.rendered_lines_meta,
+        &state.last_input_lines,
+        &state.last_input_meta,
+        TextCoord { line: 0, col: 0 },
+        TextCoord {
+            line: state.rendered_lines_text.len() - 1,
+            col: usize::MAX,
+        },
+    );
+    assert_eq!(copied.trim(), prompt, "用户块跨行复制不得带入上下装饰空行或左轨空白");
+}
+
+#[test]
+fn test_composer_selection_highlight_aligns_after_prompt_columns() {
+    use ratatui::style::Modifier;
+
+    let mut state = TuiState::default();
+    state.input_buffer = "hello world".to_string();
+    state.input_cursor = state.input_buffer.chars().count();
+    let _ = render_tui_buffer(&mut state, 80, 20);
+    let rect = state.last_input_rect.expect("输入框矩形必须已记录");
+
+    // 选中 "world"（正文列 6..=10）
+    let anchor = tui::selection_point_at(&state, rect.x + 6, rect.y).expect("命中 w");
+    let head = tui::selection_point_at(&state, rect.x + 10, rect.y).expect("命中 d");
+    state.mouse_selection.anchor = Some(anchor);
+    state.mouse_selection.head = Some(head);
+    state.mouse_selection.active = true;
+
+    let buf = render_tui_buffer(&mut state, 80, 20);
+    let is_rev = |x: u16| buf[(x, rect.y)].modifier.contains(Modifier::REVERSED);
+
+    assert!(!is_rev(rect.x + 4), "'o' 不应被高亮（修复旧实现左漂 2 列缺陷）");
+    assert!(!is_rev(rect.x + 5), "空格不应被高亮");
+    assert!(is_rev(rect.x + 6), "'w' 必须高亮");
+    assert!(is_rev(rect.x + 10), "'d' 必须高亮");
+}
+
+#[test]
+fn test_composer_soft_wrap_vs_explicit_newline_copy() {
+    let mut state = TuiState::default();
+    let long_first = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let second = "second line";
+    state.input_buffer = format!("{long_first}\n{second}");
+    state.input_cursor = state.input_buffer.chars().count();
+    let _ = render_tui_buffer(&mut state, 40, 20);
+
+    assert!(
+        state.last_input_lines.len() >= 3,
+        "窄终端下首行应软折行，加上第二行至少 3 条视觉行: {:?}",
+        state.last_input_lines
+    );
+    let copied = tui::extract_selection_across_with_meta(
+        &state.rendered_lines_text,
+        &state.rendered_lines_meta,
+        &state.last_input_lines,
+        &state.last_input_meta,
+        TextCoord {
+            line: tui::INPUT_LINE_BASE,
+            col: 0,
+        },
+        TextCoord {
+            line: tui::INPUT_LINE_BASE + state.last_input_lines.len() - 1,
+            col: usize::MAX,
+        },
+    );
+    assert_eq!(
+        copied,
+        format!("{long_first}\n{second}"),
+        "输入框内软折行应无缝拼接，显式换行符应保留"
+    );
+}

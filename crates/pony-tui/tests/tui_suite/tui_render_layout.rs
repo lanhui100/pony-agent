@@ -506,16 +506,16 @@ fn panel_renders_inside_screen_and_keeps_footer() {
         "浮层必须自带键位提示（↑↓ 选择 · ↵ 确认 · esc 取消），实际: {text:?}"
     );
     let panel_top = (0..buf.area.height)
-        .find(|y| row_text(&buf, *y).contains('┌'))
+        .find(|y| row_text(&buf, *y).contains('╭'))
         .expect("浮层必须有上边框");
     let panel_bottom = (0..buf.area.height)
-        .find(|y| row_text(&buf, *y).contains('└'))
+        .find(|y| row_text(&buf, *y).contains('╰'))
         .expect("浮层必须有下边框");
     assert!(panel_bottom > panel_top, "浮层上下边框顺序异常");
     // 浮层必须完整落在内容列内（左右沟槽各 2 列）且不触碰屏幕上下边缘。
     let top_row = row_text(&buf, panel_top);
-    let left = top_row.chars().position(|c| c == '┌').unwrap() as u16;
-    let right = top_row.chars().position(|c| c == '┐').expect("浮层上边框必须闭合") as u16;
+    let left = top_row.chars().position(|c| c == '╭').unwrap() as u16;
+    let right = top_row.chars().position(|c| c == '╮').expect("浮层上边框必须闭合") as u16;
     let gutter = 2u16;
     assert!(
         left >= gutter && right <= buf.area.width - gutter - 1,
@@ -785,5 +785,114 @@ fn header_workspace_label_is_home_folded_folder_name() {
     assert_eq!(
         tui::workspace_header_label_with_home(Path::new("/home/user2/x"), Some("/home/user")),
         "x"
+    );
+}
+
+
+// ---------------------------------------------------------------------------
+// Wave 2: Markdown 排版层级、悬挂缩进无损复制、代码块标签头与抽屉计数角标
+// ---------------------------------------------------------------------------
+
+fn render_to_buffer(state: &mut tui::TuiState, width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let backend = ratatui::backend::TestBackend::new(width, height);
+    let mut terminal = ratatui::Terminal::new(backend).expect("create TestBackend");
+    terminal.draw(|f| tui::ui(f, state)).expect("draw ui");
+    terminal.backend().buffer().clone()
+}
+
+#[test]
+fn wave2_markdown_headings_blockquote_inline_styles_and_hanging_list_copy() {
+    use ratatui::style::Modifier;
+
+    let h1 = tui::render_markdown_line("# 主标题");
+    assert!(h1[0].style.add_modifier.contains(Modifier::BOLD | Modifier::UNDERLINED));
+    let h2 = tui::render_markdown_line("## 二级标题");
+    assert!(h2[0].style.add_modifier.contains(Modifier::BOLD));
+    assert!(!h2[0].style.add_modifier.contains(Modifier::UNDERLINED));
+
+    let quote = tui::render_markdown_line("> 引用正文");
+    assert_eq!(quote[0].content.as_ref(), "▎ ");
+    assert!(quote[1].style.add_modifier.contains(Modifier::ITALIC));
+
+    let rich = tui::render_markdown_line("含 *斜体*、~~删除~~ 与 [链接](https://example.com)");
+    let joined: String = rich.iter().map(|s| s.content.as_ref()).collect();
+    assert!(joined.contains("斜体") && joined.contains("删除") && joined.contains("链接 (https://example.com)"));
+
+    // 悬挂缩进列表：窄终端折行后，跨行复制不得带入续行缩进空格或硬换行
+    let mut state = tui::TuiState::default();
+    state.messages.push(tui::ChatMessage {
+        role: tui::MessageRole::Assistant,
+        content: "- 这是一条很长的列表项用于验证悬挂缩进续行在跨行鼠标复制时保持连续无断层".to_string(),
+        timestamp_ms: 0,
+    });
+    let _ = render_to_buffer(&mut state, 42, 20);
+    state.ensure_full_text();
+    assert!(state.rendered_lines_text.len() >= 2, "长列表项应在窄屏折行");
+    let copied = tui::extract_selection_across_with_meta(
+        &state.rendered_lines_text,
+        &state.rendered_lines_meta,
+        &state.last_input_lines,
+        &state.last_input_meta,
+        tui::TextCoord { line: 0, col: 0 },
+        tui::TextCoord {
+            line: state.rendered_lines_text.len() - 1,
+            col: usize::MAX,
+        },
+    );
+    assert!(
+        copied.ends_with("这是一条很长的列表项用于验证悬挂缩进续行在跨行鼠标复制时保持连续无断层"),
+        "列表悬挂缩进续行复制不得产生断层: {copied:?}"
+    );
+    assert!(!copied.contains('\n'), "单条软折行列表项不应包含硬换行: {copied:?}");
+}
+
+#[test]
+fn wave2_drawer_tab_bar_shows_live_task_and_agent_counts() {
+    let mut state = tui::TuiState::default();
+    state.task_center = Some(tui::TaskCenterState::new());
+    state.task_glance.todos_done = 2;
+    state.task_glance.todos_total = 5;
+    state.task_glance.agents_running = 1;
+    let buf = render_to_buffer(&mut state, 100, 26);
+    let text: String = (0..buf.area.height).map(|y| row_text(&buf, y)).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("Tasks 2/5"), "Tasks 页签应展示完成/总数角标: {text:?}");
+    assert!(text.contains("Agents 1"), "Agents 页签应展示活跃数角标: {text:?}");
+}
+
+
+// ---------------------------------------------------------------------------
+// Wave 3: 工具聚簇语义着色、输入区模式感知与超长粘贴行计数提示
+// ---------------------------------------------------------------------------
+
+#[test]
+fn wave3_composer_prompt_reflects_streaming_and_long_paste_badge() {
+    let mut normal = tui::TuiState::default();
+    let normal_buf = render_to_buffer(&mut normal, 100, 24);
+    let mut streaming = tui::TuiState::default();
+    streaming.is_streaming = true;
+    let streaming_buf = render_to_buffer(&mut streaming, 100, 24);
+
+    let find_prompt_fg = |buf: &ratatui::buffer::Buffer| {
+        (0..buf.area.height).find_map(|y| {
+            (0..buf.area.width)
+                .find(|&x| buf[(x, y)].symbol() == "›")
+                .map(|x| buf[(x, y)].fg)
+        })
+    };
+    let normal_fg = find_prompt_fg(&normal_buf).expect("正常态必须含 › 提示符");
+    let streaming_fg = find_prompt_fg(&streaming_buf).expect("流式态必须保留 › 提示符");
+    assert_ne!(normal_fg, streaming_fg, "流式态提示符颜色应与正常态区分");
+
+    let mut paste_state = tui::TuiState::default();
+    paste_state.input_buffer = (1..=12)
+        .map(|i| format!("pasted log line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    paste_state.input_cursor = paste_state.input_buffer.chars().count();
+    let paste_buf = render_to_buffer(&mut paste_state, 100, 26);
+    let paste_text = squeezed(&paste_buf);
+    assert!(
+        paste_text.contains("共12行"),
+        "超过最大输入高度的多行粘贴应在顶部内衬行显示总行数提示: {paste_text:?}"
     );
 }

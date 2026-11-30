@@ -642,7 +642,8 @@ pub use self::view_models::*;
 mod render_text;
 use self::render_text::{
     blank, blank_rail, faint, hairline, ink, ink_soft, is_markdown_heading_line, layout_input,
-    muted, pad_line_with_bg, push_blank, push_gap, push_prefixed, push_user_block, push_wrapped,
+    layout_input_with_breaks, muted, pad_line_with_bg, push_blank, push_prefixed,
+    push_prefixed_with_meta, push_user_block_with_meta, push_wrapped, RenderedLines,
     tool_line_spans, wrap_line, CARET, GLYPH_DONE, GLYPH_FAIL, GLYPH_RUNNING,
 };
 // 滚动几何与状态动效字形（B1795831358336 Phase 2）：无状态纯函数。
@@ -721,7 +722,7 @@ pub enum InteractionMode {
     /// （① 选轮次 ② 选范围：恢复代码与会话 / 仅恢复会话）。
     Rewind,
     /// `/models` 面板内 `w`：编辑当前高亮模型的上下文窗口与输入模态
-    /// （↵ 保存 · esc 取消 · tab 切字段 · 留空 / `-` 恢复跟随预设）。真值落点 `agent::model_window`。
+    /// （↵ 保存 · Esc 取消 · tab 切字段 · 留空 / `-` 恢复跟随预设）。真值落点 `agent::model_window`。
     EditingModelWindow,
 }
 
@@ -1259,6 +1260,7 @@ pub struct RenderCache {
     cache_width: u16,
     cache_msg_count: usize,
     cache_lines: Vec<Vec<Line<'static>>>,
+    cache_copy_meta: Vec<Vec<LineCopyMeta>>,
     cache_hide_process: bool,
     cache_thinking_collapsed: bool,
     cache_relaxed_spacing: bool,
@@ -1271,6 +1273,7 @@ impl Default for RenderCache {
             cache_width: 0,
             cache_msg_count: usize::MAX,
             cache_lines: Vec::new(),
+            cache_copy_meta: Vec::new(),
             cache_hide_process: false,
             cache_thinking_collapsed: false,
             cache_relaxed_spacing: false,
@@ -1477,10 +1480,14 @@ pub struct TuiState {
     pub last_input_view_start: usize,
     /// 输入框本帧可见行的纯文本快照（行 0 对应 `last_input_view_start`），供选区复制。
     pub last_input_lines: Vec<String>,
+    /// 输入框各逻辑/折行视觉行的复制元数据（与 `last_input_lines` 1:1 对齐）。
+    pub last_input_meta: Vec<LineCopyMeta>,
     /// 最近一次实际生效的滚动 offset（用于鼠标点击映射）
     pub effective_scroll_offset: u32,
     /// 最近一次实际渲染的纯文本行列表（与渲染视觉行严格 1:1 对齐）
     pub rendered_lines_text: Vec<String>,
+    /// 最近一次实际渲染的复制元数据列表（与 `rendered_lines_text` 1:1 对齐）
+    pub rendered_lines_meta: Vec<LineCopyMeta>,
     // 进阶交互状态
     pub permission_state: Option<PermissionState>,
     pub ask_user_state: Option<AskUserState>,
@@ -1658,8 +1665,10 @@ impl Default for TuiState {
             last_input_rect: None,
             last_input_view_start: 0,
             last_input_lines: Vec::new(),
+            last_input_meta: Vec::new(),
             effective_scroll_offset: 0,
             rendered_lines_text: Vec::new(),
+            rendered_lines_meta: Vec::new(),
             permission_state: None,
             ask_user_state: None,
             plan_state: None,
@@ -2014,8 +2023,10 @@ impl TuiState {
         self.render_cache.cache_msg_count = usize::MAX;
         self.render_cache.cache_width = 0;
         self.render_cache.stats = RenderCacheStats::default();
+        self.render_cache.cache_copy_meta.clear();
         // 全量文本与缓存同源，必须一起失效（否则复制路径会拿到旧文本）。
         self.rendered_lines_text.clear();
+        self.rendered_lines_meta.clear();
     }
 
     /// 契约（修订11 步骤2）：当前帧的布局缓存统计（供测试/诊断）。
@@ -2034,18 +2045,27 @@ impl TuiState {
             .unwrap_or_else(|| self.render_cache.cache_width as usize);
         self.ensure_render_cache(width, self.spinner_tick);
         let mut text: Vec<String> = Vec::with_capacity(self.render_cache.stats.total_lines);
-        for block in &self.render_cache.cache_lines {
-            for line in block {
-                text.push(
-                    line.spans
-                        .iter()
-                        .map(|span| span.content.as_ref())
-                        .collect::<Vec<_>>()
-                        .concat(),
-                );
+        let mut metas: Vec<LineCopyMeta> = Vec::with_capacity(self.render_cache.stats.total_lines);
+        for (block_idx, block) in self.render_cache.cache_lines.iter().enumerate() {
+            let block_metas = self.render_cache.cache_copy_meta.get(block_idx);
+            for (line_idx, line) in block.iter().enumerate() {
+                let raw = line
+                    .spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<Vec<_>>()
+                    .concat();
+                let meta = block_metas
+                    .and_then(|bm| bm.get(line_idx).copied())
+                    .unwrap_or_else(|| {
+                        LineCopyMeta::content(0, str_width(&raw), LineBreakKind::HardBreak)
+                    });
+                text.push(raw);
+                metas.push(meta);
             }
         }
         self.rendered_lines_text = text;
+        self.rendered_lines_meta = metas;
     }
 
     /// 契约（修订11 步骤2）：保证布局缓存与「宽度 + 消息列表」一致。
@@ -2069,11 +2089,12 @@ impl TuiState {
             self.render_cache.cache_thinking_collapsed = self.thinking_collapsed;
             self.render_cache.cache_relaxed_spacing = self.relaxed_spacing;
             self.render_cache.cache_lines = Vec::with_capacity(message_count);
+            self.render_cache.cache_copy_meta = Vec::with_capacity(message_count);
             let mut rebuilt_lines = 0usize;
             let mut prev_role: Option<MessageRole> = None;
             let mut has_preceding_lines = false;
             for (idx, message) in self.messages.iter().enumerate() {
-                let block = message_lines_with_ctx(
+                let rendered = message_lines_and_meta_with_ctx(
                     message,
                     width,
                     MessageRenderCtx {
@@ -2086,10 +2107,11 @@ impl TuiState {
                         relaxed_spacing: self.relaxed_spacing,
                     },
                 );
-                has_preceding_lines = has_preceding_lines || !block.is_empty();
-                rebuilt_lines += block.len();
+                has_preceding_lines = has_preceding_lines || !rendered.lines.is_empty();
+                rebuilt_lines += rendered.lines.len();
                 prev_role = Some(message.role.clone());
-                self.render_cache.cache_lines.push(block);
+                self.render_cache.cache_lines.push(rendered.lines);
+                self.render_cache.cache_copy_meta.push(rendered.metas);
             }
             self.render_cache.stats.rebuilt_messages = message_count;
             self.render_cache.stats.reused_messages = 0;
@@ -2104,7 +2126,7 @@ impl TuiState {
             } else {
                 Some(self.messages[idx - 1].role.clone())
             };
-            let block = message_lines_with_ctx(
+            let rendered = message_lines_and_meta_with_ctx(
                 &self.messages[idx],
                 width,
                 MessageRenderCtx {
@@ -2117,8 +2139,14 @@ impl TuiState {
                     relaxed_spacing: self.relaxed_spacing,
                 },
             );
-            let laid_out_lines = block.len();
-            self.render_cache.cache_lines[idx] = block;
+            let laid_out_lines = rendered.lines.len();
+            self.render_cache.cache_lines[idx] = rendered.lines;
+            if self.render_cache.cache_copy_meta.len() == self.render_cache.cache_lines.len() {
+                self.render_cache.cache_copy_meta[idx] = rendered.metas;
+            } else {
+                self.render_cache.cache_copy_meta.resize_with(self.render_cache.cache_lines.len(), Vec::new);
+                self.render_cache.cache_copy_meta[idx] = rendered.metas;
+            }
             self.render_cache.stats.rebuilt_messages = 1;
             self.render_cache.stats.reused_messages = idx;
             self.render_cache.stats.laid_out_lines = laid_out_lines;
@@ -4164,7 +4192,7 @@ fn draw_panel(f: &mut Frame, area: Rect, title: &str, hint: &str) -> Rect {
     );
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Plain)
+        .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(theme::HAIRLINE))
         .style(Style::default().bg(theme::SURFACE));
     let inner = block.inner(area);
@@ -4184,6 +4212,10 @@ fn draw_panel(f: &mut Frame, area: Rect, title: &str, hint: &str) -> Rect {
         Span::styled(hint.to_string(), faint()),
         Span::raw("  "),
     ]);
+    let divider = Line::from(Span::styled(
+        "─".repeat(usize::from(inner.width)),
+        Style::default().fg(theme::HAIRLINE).bg(theme::SURFACE),
+    ));
     let head_area = Rect {
         x: inner.x,
         y: inner.y,
@@ -4191,7 +4223,7 @@ fn draw_panel(f: &mut Frame, area: Rect, title: &str, hint: &str) -> Rect {
         height: inner.height.min(2),
     };
     f.render_widget(
-        Paragraph::new(vec![head, blank()]).style(Style::default().bg(theme::SURFACE)),
+        Paragraph::new(vec![head, divider]).style(Style::default().bg(theme::SURFACE)),
         head_area,
     );
 
@@ -4798,7 +4830,11 @@ fn render_input(f: &mut Frame, area: Rect, state: &mut TuiState) {
     let cursor = state.input_cursor.min(chars.len());
     // 提示符 2 列 + 右侧 1 列呼吸留白：正文永不贴边。
     let text_width = area.width.saturating_sub(3).max(1) as usize;
-    let ranges = layout_input(&state.input_buffer, text_width);
+    let ranges_with_breaks = layout_input_with_breaks(&state.input_buffer, text_width);
+    let ranges: Vec<(usize, usize)> = ranges_with_breaks
+        .iter()
+        .map(|(s, e, _)| (*s, *e))
+        .collect();
     let active_line = ranges
         .iter()
         .position(|(s, e)| cursor >= *s && cursor <= *e)
@@ -4822,9 +4858,16 @@ fn render_input(f: &mut Frame, area: Rect, state: &mut TuiState) {
         height: (visible.min(ranges.len()).max(1)) as u16,
     });
     state.last_input_view_start = start_line;
-    state.last_input_lines = ranges
+    state.last_input_lines = ranges_with_breaks
         .iter()
-        .map(|(s, e)| chars[*s..*e].iter().collect::<String>())
+        .map(|(s, e, _)| chars[*s..*e].iter().collect::<String>())
+        .collect();
+    state.last_input_meta = ranges_with_breaks
+        .iter()
+        .zip(state.last_input_lines.iter())
+        .map(|((_, _, break_kind), text)| {
+            LineCopyMeta::content(0, str_width(text), *break_kind)
+        })
         .collect();
     let end_line = (start_line + visible).min(ranges.len());
 
@@ -4836,10 +4879,22 @@ fn render_input(f: &mut Frame, area: Rect, state: &mut TuiState) {
         .skip(start_line)
     {
         let prompt = if idx == 0 {
+            let prompt_fg = if state
+                .plan_state
+                .as_ref()
+                .and_then(|p| p.marker())
+                .is_some()
+            {
+                theme::WARN
+            } else if state.is_streaming {
+                theme::ACCENT_DIM
+            } else {
+                theme::ACCENT
+            };
             Span::styled(
                 "› ",
                 Style::default()
-                    .fg(theme::ACCENT)
+                    .fg(prompt_fg)
                     .add_modifier(Modifier::BOLD),
             )
         } else if idx == start_line && start_line > 0 {
@@ -4866,6 +4921,7 @@ fn render_input(f: &mut Frame, area: Rect, state: &mut TuiState) {
                     if !rest.is_empty() {
                         spans.push(Span::styled(rest, Style::default().fg(theme::MUTED)));
                     }
+
                 }
             } else {
                 let before: String = chars[*s..cursor.min(*e)].iter().collect();
@@ -4895,10 +4951,11 @@ fn render_input(f: &mut Frame, area: Rect, state: &mut TuiState) {
         lines.push(Line::from(spans));
     }
 
-    // 输入框文本同样支持鼠标选区高亮：行号映射到 `INPUT_LINE_BASE + 逻辑行号`。
+    // 输入框文本同样支持鼠标选区高亮：行号映射到 `INPUT_LINE_BASE + 逻辑行号`，
+    // 列号需向右偏移 2 列以跳过行首提示符（`› ` / `  `），保证高亮与复制字符严格对齐。
     let selection_range = state.mouse_selection.normalized_range();
     let input_first_line = INPUT_LINE_BASE + start_line;
-    apply_selection_highlight(&mut lines, input_first_line, selection_range);
+    apply_selection_highlight_with_col_offset(&mut lines, input_first_line, selection_range, 2);
 
     let widget = Paragraph::new(lines).style(Style::default().bg(theme::SURFACE));
     f.render_widget(widget, area);
@@ -5317,277 +5374,246 @@ fn message_lines_with_ctx(
     width: usize,
     ctx: MessageRenderCtx,
 ) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line<'static>> = Vec::new();
+    message_lines_and_meta_with_ctx(message, width, ctx).lines
+}
+
+fn message_lines_and_meta_with_ctx(
+    message: &ChatMessage,
+    width: usize,
+    ctx: MessageRenderCtx,
+) -> RenderedLines {
+    let mut out = RenderedLines::new();
     let rail_blank = || blank_rail(Style::default());
     // 契约 C9：过程隐藏只作用于**渲染层**（`messages` 与持久化历史保持完整），
     // 因此这里直接返回空块：布局缓存仍与消息一一对齐，窗口切片/选区映射不受影响。
     if should_hide_message(&message.role, ctx.hide_process) {
-        return lines;
+        return out;
     }
-            let prev_is_tool = matches!(
-                ctx.prev_role,
-                Some(MessageRole::ToolCall) | Some(MessageRole::ToolResult)
-            );
-            match message.role {
-                MessageRole::User => {
-                    // 用户轮上下各留 1 行页面底色空白（ADR 0088）：与 agent 正文 / 思考 /
-                    // 工具行 / 状态行之间不再只靠气泡内衬贴边。
-                    // 每条消息各自返回独立 `Vec`，块首 `push_gap` / `push_blank` 在空 Vec 上是
-                    // no-op（`lines.last() == None`），故间距必须由用户块自己承载。
-                    // 上方：仅当前面已有可见内容时才加，会话首条用户消息顶上不得凭空多一行。
-                    if ctx.has_preceding_lines {
-                        lines.push(blank());
-                    }
-                    push_user_block(&mut lines, &message.content, width);
-                    // 下方：无条件加 1 行。若它恰好是会话最后一行，`ui()` 的 `scroll_total`
-                    // 尾部空白剔除（ADR 0076）会让它不参与滚动锚定，不产生悬空留白。
-                    lines.push(blank());
-                }
-                MessageRole::Assistant => {
-                    // 助手正文不再打 "pony" 字标：角色由轨道与留白承担，避免每轮都有一段品牌噪音。
-                    // 工具执行后恢复正文只用一行留白表示节奏。
-                    if prev_is_tool {
-                        push_blank(&mut lines);
-                    } else if matches!(ctx.prev_role, Some(MessageRole::Thinking)) {
-                        // 契约 C7：思考块与随后正文之间恰好 1 行呼吸，这一行由 Thinking 块尾部
-                        // 承担（每块是独立 Vec，块首插行在本实现里不生效）；此处不得再叠加，
-                        // 否则会变成 2 行轮间距。
-                    } else if ctx.prev_role.is_some() {
-                        push_gap(&mut lines, 2);
-                    }
-                    let body_w = width.saturating_sub(RAIL);
-                    let mut in_code = false;
-                    let src: Vec<&str> = message.content.lines().collect();
-                    let mut idx = 0usize;
-                    while idx < src.len() {
-                        let raw = src[idx];
-                        idx += 1;
-                        let trimmed = raw.trim_start();
-                        if trimmed.starts_with("```") {
-                            in_code = !in_code;
-                            if in_code {
-                                // 代码块开始：增加与上方正文文字的 1 行外呼吸留白间距
-                                push_blank(&mut lines);
-                                // 代码块内部：顶部内边距（带有陶土暗底色）
-                                push_code_band_padding(&mut lines, width);
+    let prev_is_tool = matches!(
+        ctx.prev_role,
+        Some(MessageRole::ToolCall) | Some(MessageRole::ToolResult)
+    );
+    match message.role {
+        MessageRole::User => {
+            if ctx.has_preceding_lines {
+                out.push_blank_line();
+            }
+            push_user_block_with_meta(&mut out, &message.content, width);
+            out.push_blank_line();
+        }
+        MessageRole::Assistant => {
+            if prev_is_tool {
+                out.push_blank_dedup();
+            } else if matches!(ctx.prev_role, Some(MessageRole::Thinking)) {
+                // 契约 C7：思考块尾部已承担 1 行呼吸。
+            } else if ctx.prev_role.is_some() {
+                out.push_gap(2);
+            }
+            let body_w = width.saturating_sub(RAIL);
+            let mut in_code = false;
+            let src: Vec<&str> = message.content.lines().collect();
+            let mut idx = 0usize;
+            while idx < src.len() {
+                let raw = src[idx];
+                idx += 1;
+                let trimmed = raw.trim_start();
+                if trimmed.starts_with("```") {
+                    in_code = !in_code;
+                    if in_code {
+                        out.push_blank_dedup();
+                        push_code_band_padding_with_meta(&mut out, width);
 
-                                let lang = trimmed.trim_start_matches('`').trim();
-                                if !lang.is_empty() {
-                                    push_code_band_line(
-                                        &mut lines,
-                                        Line::from(Span::styled(
-                                            format!("// {}", lang),
-                                            Style::default().fg(theme::VSCODE_COMMENT).add_modifier(Modifier::ITALIC),
-                                        )),
-                                        width,
-                                    );
-                                }
-                            } else {
-                                // 代码块内部：底部内边距（带有陶土暗底色）
-                                push_code_band_padding(&mut lines, width);
-                                // 代码块结束：增加与下方后续文字的 1 行外呼吸留白间距（必须无条件插入空行，即便上一行是带底色的内衬行）
-                                lines.push(blank());
-                            }
-                            continue;
+                        let lang = trimmed.trim_start_matches('`').trim();
+                        if !lang.is_empty() {
+                            push_code_band_lang_header_with_meta(&mut out, lang, width);
                         }
-                        if in_code {
-                            // 代码块材质：使用 VS Code 经典暗色配色高亮与增强陶土色底衬
-                            push_code_band_line(
-                                &mut lines,
-                                Line::from(highlight_code_line(raw)),
-                                width,
-                            );
-                            continue;
-                        }
-                        if trimmed.is_empty() {
-                            // 段间呼吸：宽松行距只在**块边界**加厚（紧凑 1 行 → 宽松 2 行）。
-                            // 正文行内不插行，故开启后同屏密度与紧凑口径一致。
-                            if ctx.relaxed_spacing {
-                                push_gap(&mut lines, 2);
-                            } else {
-                                push_blank(&mut lines);
-                            }
-                            continue;
-                        }
-                        // 块级表格：命中则整块输出（表头 / 发丝线 / 折行数据），并在块前后各留 1 行呼吸。
-                        if let Some((table_lines, used)) =
-                            table::render_markdown_table(&src[idx - 1..], body_w)
-                        {
-                            push_blank(&mut lines);
-                            for line in table_lines {
-                                push_prefixed(&mut lines, rail_blank(), rail_blank(), line, body_w);
-                            }
-                            push_blank(&mut lines);
-                            idx += used.saturating_sub(1);
-                            continue;
-                        }
-                        // 宽松行距：ATX 标题是段落级视觉节点，前后各留 1 行呼吸；
-                        // 正文相邻行不插行（`push_blank` 自带去重，段首/已有空行处不会叠行）。
-                        let heading_breath = ctx.relaxed_spacing && is_markdown_heading_line(raw);
-                        if heading_breath {
-                            push_blank(&mut lines);
-                        }
-                        let body = Line::from(render_markdown_line(raw));
-                        push_prefixed(&mut lines, rail_blank(), rail_blank(), body, body_w);
-                        // 标题后只在「下一源行是正文」时补呼吸；下一行是空行时由上面的段间
-                        // 分支统一压成 2 行，避免叠出 3 行。
-                        if heading_breath
-                            && src.get(idx).is_some_and(|line| !line.trim().is_empty())
-                        {
-                            push_blank(&mut lines);
-                        }
+                    } else {
+                        push_code_band_padding_with_meta(&mut out, width);
+                        out.push_blank_line();
                     }
+                    continue;
                 }
-                MessageRole::ToolCall | MessageRole::ToolResult => {
-                    // 工具行本身属于 assistant turn：若无正文先行，此处只留间距、不打字标。
-                    if !prev_is_tool && !matches!(ctx.prev_role, Some(MessageRole::Assistant)) {
-                        push_gap(&mut lines, 2);
-                    }
-                    let is_call = message.role == MessageRole::ToolCall;
-                    let running = is_call && ctx.is_last;
-                    let is_error = message.content.contains("失败")
-                        || message.content.contains("Error")
-                        || message.content.contains("error");
-                    let (glyph, glyph_style) = if is_call {
-                        if running {
-                            (
-                                executing_tool_frame(ctx.spinner_tick).to_string(),
-                                Style::default().fg(theme::ACCENT_DIM),
-                            )
-                        } else {
-                            (GLYPH_RUNNING.to_string(), faint())
-                        }
-                    } else if is_error {
-                        (GLYPH_FAIL.to_string(), Style::default().fg(theme::DANGER))
-                    } else {
-                        (GLYPH_DONE.to_string(), faint())
-                    };
-                    // 工具行是中间过程而非重点：动作名压到 MUTED/FAINT，只有失败回到 DANGER。
-                    let head_style = if is_error {
-                        Style::default().fg(theme::DANGER)
-                    } else if is_call {
-                        muted()
-                    } else {
-                        faint()
-                    };
-                    let (prefix, body) =
-                        tool_line_spans(&glyph, glyph_style, head_style, &message.content);
-                    push_prefixed(
-                        &mut lines,
-                        prefix,
-                        rail_blank(),
-                        Line::from(body),
-                        width.saturating_sub(RAIL),
+                if in_code {
+                    push_code_band_line_with_meta(
+                        &mut out,
+                        &Line::from(highlight_code_line(raw)),
+                        width,
                     );
+                    continue;
                 }
-                MessageRole::Thinking => {
-                    // 契约 C4（本轮）：折叠态只留一行摘要 —— 思考不再占满视口。
-                    // 呼吸口径沿用 C6/C7（前驱侧 1 行、本块尾部 1 行），折叠不改变轮间距。
-                    if ctx.thinking_collapsed {
-                        if ctx.prev_role.is_some()
-                            && !matches!(
-                                ctx.prev_role,
-                                Some(MessageRole::Thinking) | Some(MessageRole::User)
-                            )
-                        {
-                            lines.push(blank());
-                        }
-                        let label = thinking_fold_label(&message.content);
-                        let body = label.strip_prefix("✻ ").unwrap_or(&label).to_string();
-                        push_prefixed(
-                            &mut lines,
-                            vec![Span::styled("✻ ", Style::default().fg(theme::ACCENT_DIM))],
-                            rail_blank(),
-                            Line::from(Span::styled(body, faint())),
-                            width.saturating_sub(RAIL),
-                        );
-                        lines.push(blank());
-                        return lines;
+                if trimmed.is_empty() {
+                    if ctx.relaxed_spacing {
+                        out.push_gap(2);
+                    } else {
+                        out.push_blank_dedup();
                     }
-                    // 契约 C6（`.dev-team/contract-matrix-thinking-bottom-gap.md`）：
-                    // 思考块从属于正文（`✻` 前缀 + FAINT/ITALIC 正文 + RAIL 续行），
-                    // 与前后消息之间只留 1 行呼吸（禁止 2 行轮间距）。
-                    // C6 修订（L3-B F1）：前驱侧呼吸。`push_blank` 在本函数里是空操作——
-                    // 每条消息各自返回一个**新的空 Vec**，`lines.last() == None` 时它直接 return，
-                    // 所以这里必须直接落一行。User 前驱不再加行：用户块自带 1 行 SURFACE 下内边距，
-                    // 再加会变成 2 行轮间距。
-                    if ctx.prev_role.is_some()
-                        && !matches!(
-                            ctx.prev_role,
-                            Some(MessageRole::Thinking) | Some(MessageRole::User)
-                        )
-                    {
-                        lines.push(blank());
-                    }
-                    let head = vec![Span::styled(
-                        "✻ ",
-                        Style::default().fg(theme::ACCENT_DIM),
-                    )];
-                    let body_style = Style::default()
-                        .fg(theme::FAINT)
-                        .add_modifier(Modifier::ITALIC);
-                    let body_w = width.saturating_sub(RAIL);
-                    for (i, raw) in message.content.lines().enumerate() {
-                        let (first, cont) = if i == 0 {
-                            (head.clone(), rail_blank())
-                        } else {
-                            (rail_blank(), rail_blank())
-                        };
-                        push_prefixed(
-                            &mut lines,
-                            first,
-                            cont,
-                            Line::from(Span::styled(raw.to_string(), body_style)),
-                            body_w,
-                        );
-                    }
-                    if message.content.is_empty() {
-                        push_prefixed(&mut lines, head, rail_blank(), Line::from(""), body_w);
-                    }
-                    // C6/C7：思考块与随后消息之间恰好 1 行呼吸。后续块自身是独立 Vec，
-                    // 其块首的 `push_blank` 在空块上不生效，故这一行必须由本块尾部承担。
-                    lines.push(blank());
+                    continue;
                 }
-                MessageRole::System => {
-                    // 判据收敛到 `system_message_severity`（结构化严重级），不再用关键词散判：
-                    // 受控错误摘要（ERROR_SUMMARY_*）此前不含任何关键词 ⇒ 真实终态错误被渲染成灰色。
-                    let severity = system_message_severity(&message.content);
-                    let text_style = severity_style(severity, muted());
-                    let (glyph, glyph_style) = match severity {
-                        SystemMessageSeverity::Error => (GLYPH_FAIL, text_style),
-                        SystemMessageSeverity::Warning => ("!", text_style),
-                        SystemMessageSeverity::Info => ("·", faint()),
-                    };
-                    if ctx.has_preceding_lines && !prev_is_tool {
-                        push_blank(&mut lines);
+                if let Some((table_lines, used)) =
+                    table::render_markdown_table(&src[idx - 1..], body_w)
+                {
+                    out.push_blank_dedup();
+                    for line in table_lines {
+                        let rail = rail_blank();
+                        push_prefixed_with_meta(&mut out, &rail, &rail, &line, body_w);
                     }
-                    let prefix = vec![Span::styled(format!("{} ", glyph), glyph_style)];
-                    for (i, raw) in message.content.lines().enumerate() {
-                        let (first, cont) = if i == 0 {
-                            (prefix.clone(), rail_blank())
-                        } else {
-                            (rail_blank(), rail_blank())
-                        };
-                        push_prefixed(
-                            &mut lines,
-                            first,
-                            cont,
-                            Line::from(Span::styled(raw.to_string(), text_style)),
-                            width.saturating_sub(RAIL),
-                        );
-                    }
-                    if message.content.is_empty() {
-                        push_prefixed(
-                            &mut lines,
-                            prefix,
-                            rail_blank(),
-                            Line::from(""),
-                            width.saturating_sub(RAIL),
-                        );
-                    }
+                    out.push_blank_dedup();
+                    idx += used.saturating_sub(1);
+                    continue;
+                }
+                let heading_breath = ctx.relaxed_spacing && is_markdown_heading_line(raw);
+                if heading_breath {
+                    out.push_blank_dedup();
+                }
+                push_markdown_line_with_meta(&mut out, raw, width);
+                if heading_breath
+                    && src.get(idx).is_some_and(|line| !line.trim().is_empty())
+                {
+                    out.push_blank_dedup();
                 }
             }
-    lines
+        }
+        MessageRole::ToolCall | MessageRole::ToolResult => {
+            if !prev_is_tool && !matches!(ctx.prev_role, Some(MessageRole::Assistant)) {
+                out.push_gap(2);
+            }
+            let is_call = message.role == MessageRole::ToolCall;
+            let running = is_call && ctx.is_last;
+            let is_error = message.content.contains("失败")
+                || message.content.contains("Error")
+                || message.content.contains("error");
+            let (glyph, glyph_style) = if is_call {
+                if running {
+                    (
+                        executing_tool_frame(ctx.spinner_tick).to_string(),
+                        Style::default().fg(theme::ACCENT),
+                    )
+                } else {
+                    (GLYPH_RUNNING.to_string(), faint())
+                }
+            } else if is_error {
+                (GLYPH_FAIL.to_string(), Style::default().fg(theme::DANGER))
+            } else {
+                (GLYPH_DONE.to_string(), Style::default().fg(theme::SUCCESS))
+            };
+            let head_style = if is_error {
+                Style::default().fg(theme::DANGER)
+            } else if is_call {
+                muted()
+            } else {
+                faint()
+            };
+            let (prefix, body) =
+                tool_line_spans(&glyph, glyph_style, head_style, &message.content);
+            let cont_rail = if prev_is_tool {
+                vec![Span::styled("│ ", Style::default().fg(theme::HAIRLINE))]
+            } else {
+                rail_blank()
+            };
+            push_prefixed_with_meta(
+                &mut out,
+                &prefix,
+                &cont_rail,
+                &Line::from(body),
+                width.saturating_sub(RAIL),
+            );
+        }
+        MessageRole::Thinking => {
+            if ctx.thinking_collapsed {
+                if ctx.prev_role.is_some()
+                    && !matches!(
+                        ctx.prev_role,
+                        Some(MessageRole::Thinking) | Some(MessageRole::User)
+                    )
+                {
+                    out.push_blank_line();
+                }
+                let label = thinking_fold_label(&message.content);
+                let body = label.strip_prefix("✻ ").unwrap_or(&label).to_string();
+                let head_span = [Span::styled("✻ ", Style::default().fg(theme::ACCENT_DIM))];
+                let rail = rail_blank();
+                push_prefixed_with_meta(
+                    &mut out,
+                    &head_span,
+                    &rail,
+                    &Line::from(Span::styled(body, faint())),
+                    width.saturating_sub(RAIL),
+                );
+                out.push_blank_line();
+                return out;
+            }
+            if ctx.prev_role.is_some()
+                && !matches!(
+                    ctx.prev_role,
+                    Some(MessageRole::Thinking) | Some(MessageRole::User)
+                )
+            {
+                out.push_blank_line();
+            }
+            let head = vec![Span::styled("✻ ", Style::default().fg(theme::ACCENT_DIM))];
+            let body_style = Style::default()
+                .fg(theme::FAINT)
+                .add_modifier(Modifier::ITALIC);
+            let body_w = width.saturating_sub(RAIL);
+            for (i, raw) in message.content.lines().enumerate() {
+                let (first, cont) = if i == 0 {
+                    (head.clone(), rail_blank())
+                } else {
+                    (rail_blank(), rail_blank())
+                };
+                push_prefixed_with_meta(
+                    &mut out,
+                    &first,
+                    &cont,
+                    &Line::from(Span::styled(raw.to_string(), body_style)),
+                    body_w,
+                );
+            }
+            if message.content.is_empty() {
+                let rail = rail_blank();
+                push_prefixed_with_meta(&mut out, &head, &rail, &Line::from(""), body_w);
+            }
+            out.push_blank_line();
+        }
+        MessageRole::System => {
+            let severity = system_message_severity(&message.content);
+            let text_style = severity_style(severity, muted());
+            let (glyph, glyph_style) = match severity {
+                SystemMessageSeverity::Error => (GLYPH_FAIL, text_style),
+                SystemMessageSeverity::Warning => ("!", text_style),
+                SystemMessageSeverity::Info => ("·", faint()),
+            };
+            if ctx.has_preceding_lines && !prev_is_tool {
+                out.push_blank_dedup();
+            }
+            let prefix = vec![Span::styled(format!("{} ", glyph), glyph_style)];
+            for (i, raw) in message.content.lines().enumerate() {
+                let (first, cont) = if i == 0 {
+                    (prefix.clone(), rail_blank())
+                } else {
+                    (rail_blank(), rail_blank())
+                };
+                push_prefixed_with_meta(
+                    &mut out,
+                    &first,
+                    &cont,
+                    &Line::from(Span::styled(raw.to_string(), text_style)),
+                    width.saturating_sub(RAIL),
+                );
+            }
+            if message.content.is_empty() {
+                let rail = rail_blank();
+                push_prefixed_with_meta(
+                    &mut out,
+                    &prefix,
+                    &rail,
+                    &Line::from(""),
+                    width.saturating_sub(RAIL),
+                );
+            }
+        }
+    }
+    out
 }
 
 /// 契约 P-12（修订11 步骤1）：单条消息 → 渲染行（纯函数，可单测）。
@@ -5885,7 +5911,7 @@ fn render_settings_panel(f: &mut Frame, state: &TuiState) {
         width: pw,
         height: ph,
     };
-    let body = draw_panel(f, rect, "设置", "↑↓ 选择 · Space/Enter 切换 · esc 关闭");
+    let body = draw_panel(f, rect, "设置", "↑↓ 选择 · Space/Enter 切换 · Esc 关闭");
     let inner_w = body.width as usize;
     let selected = state.settings_selected_index.min(total.saturating_sub(1));
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -6132,8 +6158,6 @@ pub fn ui(f: &mut Frame, state: &mut TuiState) {
     } else {
         Rect::default()
     };
-    state.last_chat_rect = Some(chat_rect);
-    state.last_chat_rect = Some(chat_rect);
     state.last_chat_rect = Some(chat_rect);
 
     // ── 会话正文：轨道标记 + 单色正文 + 分层工具行 ─────────────────────────
@@ -6436,6 +6460,28 @@ pub fn ui(f: &mut Frame, state: &mut TuiState) {
             Block::default().style(Style::default().bg(theme::SURFACE)),
             breathing_rect,
         );
+        if visual_lines > usize::from(MAX_COMPOSER_ROWS) && state.mode == InteractionMode::Normal {
+            let badge = format!("共 {visual_lines} 行 · ↑↓ 滚动编辑 ");
+            let badge_w = str_width(&badge);
+            let pad_w = usize::from(content.width).saturating_sub(badge_w);
+            let top_pad_rect = Rect {
+                x: content.x,
+                y: bottom_top,
+                width: content.width,
+                height: 1,
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(" ".repeat(pad_w), Style::default().bg(theme::SURFACE)),
+                    Span::styled(
+                        truncate_width(&badge, usize::from(content.width)),
+                        Style::default().fg(theme::GHOST).bg(theme::SURFACE),
+                    ),
+                ]))
+                .style(Style::default().bg(theme::SURFACE)),
+                top_pad_rect,
+            );
+        }
 
         let input_rect = Rect {
             x: content.x,
@@ -6625,7 +6671,7 @@ pub fn ui(f: &mut Frame, state: &mut TuiState) {
         let hint = if usize::from(rect.width).saturating_sub(2) < 70 {
             "↑↓ ↵ esc"
         } else {
-            "↑↓ 选择 · ↵ 确认 · a 显示归档 · d 归档 · u 取消归档 · esc 取消"
+            "↑↓ 选择 · ↵ 确认 · a 显示归档 · d 归档 · u 取消归档 · Esc 取消"
         };
         let body = draw_panel(f, rect, &title, hint);
         // 裁决 R1：行宽一律用**面板内层正文宽度** `body.width`，绝不用面板外宽。
@@ -6704,7 +6750,7 @@ pub fn ui(f: &mut Frame, state: &mut TuiState) {
             "提供商".to_string()
         };
         let rect = panel_rect(84, shown as u16 + 4);
-        let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 选模型 · a 新增 · d 删除 · esc 取消");
+        let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 选模型 · a 新增 · d 删除 · Esc 取消");
         let inner_w = body.width as usize;
         let mut lines_out: Vec<Line<'static>> = Vec::new();
         if state.provider_list.is_empty() {
@@ -6767,7 +6813,7 @@ pub fn ui(f: &mut Frame, state: &mut TuiState) {
             f,
             rect,
             &title,
-            "↑↓ 选择 · ↵ 确认 · ⌃D 设默认 · ⌃F 优选 · w 能力 · r 刷新 · esc 取消",
+            "↑↓ 选择 · ↵ 确认 · ⌃D 设默认 · ⌃F 优选 · w 能力 · r 刷新 · Esc 取消",
         );
         let inner_w = body.width as usize;
         let mut lines_out: Vec<Line<'static>> = Vec::new();
@@ -6817,7 +6863,7 @@ pub fn ui(f: &mut Frame, state: &mut TuiState) {
         let (start, end) = panel_window(total, selected, shown);
         let title = "思考强度 (Reasoning Effort)".to_string();
         let rect = panel_rect(76, shown as u16 + 4);
-        let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 确认 · esc 取消");
+        let body = draw_panel(f, rect, &title, "↑↓ 选择 · ↵ 确认 · Esc 取消");
         let inner_w = body.width as usize;
         let mut lines_out: Vec<Line<'static>> = Vec::new();
         for (idx, (opt_eff, name, desc)) in REASONING_EFFORT_OPTIONS.iter().enumerate().take(end).skip(start) {
@@ -6838,7 +6884,7 @@ pub fn ui(f: &mut Frame, state: &mut TuiState) {
 
     if state.mode == InteractionMode::AddingProvider {
         let rect = panel_rect(64, 9);
-        let body = draw_panel(f, rect, "新增提供商", "回车 下一步 · esc 取消");
+        let body = draw_panel(f, rect, "新增提供商", "回车 下一步 · Esc 取消");
         let inner_w = body.width as usize;
         let (step, prompt) = match state.add_provider_step {
             AddingProviderStep::Name => ("1 / 3  name", "Provider 名称"),
@@ -10475,9 +10521,11 @@ fn tui_event_loop(
                         } else {
                             extract_current_rendered_lines(&state)
                         };
-                        let selected_text = extract_selection_across(
+                        let selected_text = extract_selection_across_with_meta(
                             &lines,
+                            &state.rendered_lines_meta,
                             &state.last_input_lines,
+                            &state.last_input_meta,
                             normalized.0,
                             normalized.1,
                         );

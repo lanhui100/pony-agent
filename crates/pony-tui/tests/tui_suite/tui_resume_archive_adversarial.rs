@@ -103,8 +103,8 @@ fn border_columns(buf: &Buffer) -> Option<(u16, u16, u16)> {
         let mut right: Option<u16> = None;
         for x in 0..buf.area.width {
             match buf[(x, y)].symbol() {
-                "┌" => left = Some(x),
-                "┐" => right = Some(x),
+                "╭" => left = Some(x),
+                "╮" => right = Some(x),
                 _ => {}
             }
         }
