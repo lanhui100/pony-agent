@@ -48,6 +48,7 @@ jobs:
         run: node scripts/check-clippy-baseline.mjs --package pony-cli --baseline scripts/clippy-baseline-cli.json --update-baseline --allow-growth
 
       - name: 生成 6 个底层 crate 分册（首建，允许存量）
+        shell: bash
         run: |
           for pkg in pony-protocol pony-observability pony-provider pony-storage pony-tools pony-acp; do
             short="${pkg#pony-}"
