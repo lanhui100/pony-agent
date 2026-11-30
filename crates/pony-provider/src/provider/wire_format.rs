@@ -471,7 +471,7 @@ pub(super) fn extract_openai_tool_call(message: &Value) -> Option<ToolCall> {
 /// D3a 之后 OpenAI 的三条非流式入口（decision / followup_sync / followup_sync_batch）都已
 /// 整批上报给运行时批执行，**本告警失去真实触发点**（不再有调用被丢弃）；保留纯函数与其单测
 /// 作为 D1a「静默截断」的回归凭证，待 D3b（流式站点批执行）落地后连同单测一并删除。
-#[cfg_attr(not(test), expect(dead_code, reason = "pre-existing helper"))]
+#[expect(dead_code, reason = "pre-existing helper")]
 pub(super) fn warn_on_dropped_openai_tool_calls(stage: &str, message: &Value, kept: Option<&ToolCall>) {
     if let Some(line) = openai_dropped_tool_calls_warning(stage, message, kept) {
         provider_log(line);
@@ -1682,7 +1682,7 @@ pub(super) fn anthropic_reasoning_blocks(reasoning_value: &Value) -> Vec<Value> 
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "pre-existing helper"))]
+#[expect(dead_code, reason = "pre-existing helper")]
 pub(super) fn extract_chat_output_text(payload: &Value) -> Option<String> {
     let message = payload
         .get("choices")
@@ -1807,7 +1807,7 @@ pub(super) fn extract_anthropic_usage(payload: &Value) -> Option<TokenUsage> {
     }))
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "pre-existing helper"))]
+#[expect(dead_code, reason = "pre-existing helper")]
 pub(super) fn extract_anthropic_delta_text(payload: &Value) -> Option<String> {
     let delta = payload.get("delta")?;
     let delta_type = delta.get("type").and_then(Value::as_str)?;

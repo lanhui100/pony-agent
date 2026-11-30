@@ -2,16 +2,9 @@ use crate::config::{ResolvedProviderSelection, UpstreamPolicy};
 #[cfg(test)]
 use crate::config::{ProviderReasoningEffort, ThinkingParamPattern};
 #[cfg(test)]
-use crate::tool_pruner::{split_head_tail, PruneBudget};
+use crate::tool_pruner::PruneBudget;
 #[cfg(test)]
-use pony_protocol::input::TurnInputImage;
-#[cfg(test)]
-use pony_protocol::tool_contract::builtin_tool_surface;
-#[cfg(test)]
-use crate::retry::{
-    compute_delay, is_rate_limit_error, BackoffConfig, JitterKind, ProviderRetryPolicy,
-    RetryBudget, RetryDecision, SingleHopRetryReport, Sleeper, StdThreadSleeper, StreamState,
-};
+use crate::retry::{is_rate_limit_error, BackoffConfig, ProviderRetryPolicy, SingleHopRetryReport};
 use crate::runtime_helper::block_on;
 use pony_protocol::tool_contract::{ToolCall, ToolDefinition, ToolResult};
 use futures_util::StreamExt;
