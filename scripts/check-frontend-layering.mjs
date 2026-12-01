@@ -14,7 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 const EXTS = new Set([".ts", ".tsx", ".vue", ".css"]);
@@ -237,6 +237,20 @@ function main() {
   console.log(`[frontend-layering] PASS（扫描 ${res.scanned} 个前端源文件，0 新增分层违规）`);
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+function isDirectInvocation() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    const entryUrl = pathToFileURL(fs.realpathSync(entry)).href;
+    const selfUrl = pathToFileURL(fs.realpathSync(fileURLToPath(import.meta.url))).href;
+    return process.platform === "win32"
+      ? entryUrl.toLowerCase() === selfUrl.toLowerCase()
+      : entryUrl === selfUrl;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectInvocation()) {
   main();
 }

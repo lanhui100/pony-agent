@@ -11,12 +11,17 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   enforcement:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,23 +32,33 @@ jobs:
           node-version: 22
 
       - name: 可观测性收口与变更门禁
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
 
-          BASE="HEAD~1"
+          BASE=""
           if [ -n "${GITHUB_BASE_REF:-}" ]; then
             if git rev-parse --verify --quiet "origin/${GITHUB_BASE_REF}" >/dev/null; then
               BASE="origin/${GITHUB_BASE_REF}"
             fi
+          elif [ -n "$EVENT_BEFORE" ] && ! [[ "$EVENT_BEFORE" =~ ^0+$ ]]; then
+            if git rev-parse --verify --quiet "${EVENT_BEFORE}^{commit}" >/dev/null; then
+              BASE="$EVENT_BEFORE"
+            fi
           fi
-          echo "base=${BASE}"
+          if [ -z "$BASE" ] && git rev-parse --verify --quiet "HEAD~1" >/dev/null; then
+            BASE="HEAD~1"
+          fi
+          if [ -n "$BASE" ]; then
+            export GATE_BASE="$BASE"
+          fi
+          echo "base=${BASE:-none}"
 
           # 声明变更的批准口令由提交信息承载，判定对象是「产出当前声明内容的那个提交」
           # ＝区间内最后一次动过声明的提交（与 scripts/observability/gate.mjs 同口径）：
-          #   · 逐提交全查会在引入约定前的历史改动上一次性全红，门禁随后被无视；
-          #   · 只要「任一提交带口令」则可搭便车绕过（实测可绕）。
           FLAG=""
-          if git diff --name-only "${BASE}...HEAD" 2>/dev/null | grep -qx 'docs/observability.yaml'; then
+          if [ -n "$BASE" ] && git diff --name-only "${BASE}...HEAD" 2>/dev/null | grep -qx 'docs/observability.yaml'; then
             LATEST=$(git log "${BASE}..HEAD" -1 --pretty=%H -- docs/observability.yaml)
             if git log -1 --pretty=%B "$LATEST" | grep -q '\[decl-change-approved\]'; then
               FLAG="--decl-approved"

@@ -49,7 +49,7 @@ for (const p of possibleNotesPaths) {
 }
 
 const lines = [
-  `✅ Pony Agent 桌面端发布成功`,
+  `✅ Pony Agent 桌面端与 CLI 发布成功`,
   `────────────────`,
   `🏷️ 版本: ${tag}`,
   `📦 仓库: ${repo}`,

@@ -17,8 +17,13 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       # 与 rust-toolchain.toml / 主 CI 同一 pin：基线口径必须与门一致（B245/B244）。
       - uses: actions-rust-lang/setup-rust-toolchain@v1
