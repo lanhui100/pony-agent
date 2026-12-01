@@ -303,3 +303,96 @@ fn p0_b_pending_ask_yields_waiting_approval_unless_overridden_by_newer_terminal_
         AgentRuntimeStateKind::Failed
     );
 }
+
+#[test]
+fn p0_c_goal_scope_and_provider_manager_cooldown_are_instance_isolated() {
+    use pony_agent_core::agent::config::{ProviderRegistryStore, ProviderSelectionResolver};
+    use pony_agent_core::agent::provider::{cooldown_key_for, ProviderCooldownEntry, ProviderManager};
+    use pony_storage::goal::{CreateGoalArgs, GetGoalArgs, GoalStoreScope};
+
+    let plane_a = HostControlPlane::new();
+    let plane_b = HostControlPlane::new();
+
+    // 1. GoalStoreScope 隔离：plane_a 创建的目标不会串入 plane_b 或进程级全局作用域
+    let created = plane_a
+        .goal_scope()
+        .create_goal(CreateGoalArgs {
+            session_id: Some("sess-goal-iso".to_string()),
+            objective: "verify isolated goal scope".to_string(),
+            max_goal_rounds: Some(3),
+        })
+        .expect("create goal in plane_a");
+    assert_eq!(created.goal.objective, "verify isolated goal scope");
+    assert!(
+        plane_b
+            .goal_scope()
+            .get_goal(GetGoalArgs {
+                session_id: Some("sess-goal-iso".to_string()),
+            })
+            .expect("query plane_b")
+            .goal
+            .is_none()
+    );
+    assert!(
+        GoalStoreScope::global()
+            .get_goal(GetGoalArgs {
+                session_id: Some("sess-goal-iso".to_string()),
+            })
+            .expect("query global")
+            .goal
+            .is_none()
+    );
+
+    // 2. ProviderManager 实例级冷却隔离：仅写入 plane_a 的冷却表，plane_b 的 ProviderManager 不受影响
+    let selection = ProviderRegistryStore::new().resolve_provider_selection(None, None);
+    let key = cooldown_key_for(&selection);
+    let until_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+        + 60_000;
+    plane_a.cooldown_registry().enter(
+        &key,
+        ProviderCooldownEntry {
+            until_unix_ms: until_ms,
+            class: "rate_limited",
+            retry_after_s: Some(60),
+        },
+    );
+
+    let pm_a = ProviderManager::new(selection.clone())
+        .with_cooldown_registry(Arc::clone(plane_a.cooldown_registry()));
+    let pm_b = ProviderManager::new(selection)
+        .with_cooldown_registry(Arc::clone(plane_b.cooldown_registry()));
+    assert!(pm_a.cooldown_remaining().is_some());
+    assert!(pm_b.cooldown_remaining().is_none());
+}
+
+#[test]
+fn p0_c_host_turn_engine_with_cancel_tree_aborts_precancelled_child_and_marks_interrupted() {
+    use pony_agent_core::agent::subagent_runtime::{HostTurnEngine, SubagentRunRequest, SubagentTurnEngine};
+
+    let plane = HostControlPlane::new();
+    plane.cancel_tree().ensure_session_token("parent-sess");
+    plane.cancel_session_tree("parent-sess");
+
+    let engine = HostTurnEngine::new()
+        .with_scope(Arc::clone(plane.subagent_scope()))
+        .with_cancel_tree(Arc::clone(plane.cancel_tree()))
+        .with_state_tracker(Arc::clone(plane.agent_state_tracker()))
+        .with_cooldown_registry(Arc::clone(plane.cooldown_registry()));
+
+    let mut req = SubagentRunRequest::new("hello child", 5_000);
+    req.parent_session_id = Some("parent-sess");
+    req.session_id = Some("child-sess");
+
+    let err = match engine.run_turn_request(&req) {
+        Err(e) => e,
+        Ok(_) => panic!("pre-cancelled parent must abort child subagent immediately"),
+    };
+    assert_eq!(err, "subagent_cancelled");
+    assert_eq!(
+        plane.get_agent_state("child-sess").state,
+        AgentRuntimeStateKind::Interrupted
+    );
+}

@@ -91,6 +91,8 @@ pub struct ProviderManager {
     /// 预算耗尽时用它收口，绝不让合成错误顶替真实失败。`Arc<Mutex>` 是为了让
     /// `#[derive(Clone)]` 派生的执行体与本体共享同一份记录（`post_*` 走 `&self`）。
     last_provider_error: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// P0-C：可选实例级冷却注册表；`None` 时回落进程级 `ProviderCooldownRegistry::global()`。
+    cooldown_registry: Option<std::sync::Arc<ProviderCooldownRegistry>>,
 }
 
 impl ProviderManager {
@@ -102,6 +104,23 @@ impl ProviderManager {
             attempt_deadline: None,
             sleep_deadline: None,
             last_provider_error: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            cooldown_registry: None,
+        }
+    }
+
+    /// P0-C：注入实例级冷却注册表（实现多 `HostControlPlane` 冷却隔离）。
+    pub fn with_cooldown_registry(
+        mut self,
+        registry: std::sync::Arc<ProviderCooldownRegistry>,
+    ) -> Self {
+        self.cooldown_registry = Some(registry);
+        self
+    }
+
+    fn cooldown_registry(&self) -> &ProviderCooldownRegistry {
+        match self.cooldown_registry.as_deref() {
+            Some(reg) => reg,
+            None => ProviderCooldownRegistry::global(),
         }
     }
 
@@ -233,12 +252,12 @@ impl ProviderManager {
 
     /// PA-171 C3：当前 provider 的剩余冷却时长（宿主/测试可观测）。
     pub fn cooldown_remaining(&self) -> Option<Duration> {
-        ProviderCooldownRegistry::global().remaining(&self.cooldown_key())
+        self.cooldown_registry().remaining(&self.cooldown_key())
     }
 
     /// PA-171 C3：显式解除冷却（恢复开关/测试复位）。
     pub fn clear_cooldown(&self) {
-        ProviderCooldownRegistry::global().clear(&self.cooldown_key())
+        self.cooldown_registry().clear(&self.cooldown_key())
     }
 
     /// PA-171 C3-P1：冷却期内**发送前**短路（0 次 HTTP），文案含类别 + 恢复时间。
@@ -247,7 +266,7 @@ impl ProviderManager {
             return Ok(());
         };
         let secs = remaining.as_secs().max(1);
-        let class = ProviderCooldownRegistry::global()
+        let class = self.cooldown_registry()
             .class_for(&self.cooldown_key())
             .unwrap_or("rate_limited");
         // nfr-baseline-wave68 `wave68_logging_events`：冷却期 0 次 HTTP，结构化日志是唯一
@@ -309,7 +328,7 @@ impl ProviderManager {
                 ("until_unix_ms", serde_json::json!(until_unix_ms)),
             ],
         );
-        ProviderCooldownRegistry::global().enter(
+        self.cooldown_registry().enter(
             &self.cooldown_key(),
             ProviderCooldownEntry {
                 until_unix_ms,
@@ -490,7 +509,7 @@ impl ProviderManager {
             }
             // F-b：候选处于冷却期 ⇒ 跳过、**0 次 HTTP**（不得先发请求再判冷却）。
             if let Some(remaining) =
-                ProviderCooldownRegistry::global().remaining(&cooldown_key_for(candidate))
+                self.cooldown_registry().remaining(&cooldown_key_for(candidate))
             {
                 pony_observability::otel::log::log_json_with_fields(
                     "warn",
@@ -538,9 +557,12 @@ impl ProviderManager {
             // F-d：每个候选一个**独立** ProviderManager（独立 RetryBudget），且不带链
             // （候选自身失败不再递归换手 —— hop 上限由本循环统一控制）；策略逐字继承，
             // 只额外带绝对截止时刻（每次 attempt 再按剩余量收紧）。
-            let hop_manager = ProviderManager::new(candidate.clone())
+            let mut hop_manager = ProviderManager::new(candidate.clone())
                 .with_policy(self.policy.clone())
                 .with_attempt_deadline(deadline);
+            if let Some(reg) = &self.cooldown_registry {
+                hop_manager = hop_manager.with_cooldown_registry(std::sync::Arc::clone(reg));
+            }
             match hop_manager.decide_with_tools_single_hop(request, tools).0 {
                 Ok(decision) => {
                     provider_log(format!(

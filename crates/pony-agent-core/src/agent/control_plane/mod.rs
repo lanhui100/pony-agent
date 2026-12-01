@@ -130,6 +130,8 @@ pub struct HostControlPlane {
     cancel_tree: Arc<crate::agent::cancel_tree::CancellationTree>,
     /// P0-3：单 Agent 权威 7 态运行状态与心跳租约追踪器。
     agent_state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker>,
+    /// P0-C：实例级 Goal 存储与观察者作用域。
+    goal_scope: Arc<pony_storage::goal::GoalStoreScope>,
 }
 
 impl HostControlPlane {
@@ -156,6 +158,7 @@ pub struct HostControlPlaneBuilder {
     ask_store: Option<Arc<dyn crate::agent::ask_persistence::AskPersistenceStore>>,
     /// wave-60 C5：宽限期收口参数/监督者注入（缺省 2000/250 ms + 共享 registry）。
     stop_escalation: Option<Arc<crate::agent::stop_escalation::StopEscalation>>,
+    goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
 }
 
 impl HostControlPlaneBuilder {
@@ -169,6 +172,7 @@ impl HostControlPlaneBuilder {
             ask_dispatcher: None,
             ask_store: None,
             stop_escalation: None,
+            goal_scope: None,
         }
     }
 
@@ -231,11 +235,18 @@ impl HostControlPlaneBuilder {
         self
     }
 
+    /// P0-C：注入实例级 Goal 存储作用域。
+    pub fn goal_scope(
+        mut self,
+        goal_scope: Arc<pony_storage::goal::GoalStoreScope>,
+    ) -> Self {
+        self.goal_scope = Some(goal_scope);
+        self
+    }
+
     pub fn build(self) -> HostControlPlane {
-        let mut runtime = match self.runtime {
-            Some(rt) => rt,
-            None => AgentRuntimeBuilder::new().build(),
-        };
+        let (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, mut runtime) =
+            build_p0_infra_and_runtime(self.runtime, self.goal_scope);
         let capability_registry = runtime.capability_registry_handle();
         let sessions_rwlock = runtime.sessions_handle();
         // PA-091：注册事件持久化通道（缓冲 + turn 终态 flush）。
@@ -423,12 +434,47 @@ impl HostControlPlaneBuilder {
             stop_escalation: self.stop_escalation.unwrap_or_else(|| {
                 Arc::new(crate::agent::stop_escalation::StopEscalation::with_registry(Default::default(), execution_control.clone()))
             }),
-            cooldown_registry: Arc::default(),
-            subagent_scope: Arc::default(),
-            cancel_tree: Arc::default(),
-            agent_state_tracker: Arc::default(),
+            cooldown_registry,
+            subagent_scope,
+            cancel_tree,
+            agent_state_tracker,
+            goal_scope,
         }
     }
+}
+
+
+fn build_p0_infra_and_runtime(
+    provided: Option<AgentRuntime>,
+    goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
+) -> (
+    Arc<crate::agent::provider::ProviderCooldownRegistry>,
+    Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>,
+    Arc<crate::agent::cancel_tree::CancellationTree>,
+    Arc<crate::agent::agent_state_tracker::AgentStateTracker>,
+    Arc<pony_storage::goal::GoalStoreScope>,
+    AgentRuntime,
+) {
+    let cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry> = Arc::default();
+    let subagent_scope: Arc<crate::agent::subagent_runtime::SubagentRuntimeScope> = Arc::default();
+    let cancel_tree: Arc<crate::agent::cancel_tree::CancellationTree> = Arc::default();
+    let agent_state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker> = Arc::default();
+    let goal_scope = goal_scope.unwrap_or_else(|| Arc::new(pony_storage::goal::GoalStoreScope::in_memory()));
+    let runtime = match provided {
+        Some(mut rt) => {
+            rt.cooldown_registry = Arc::clone(&cooldown_registry);
+            rt
+        }
+        None => AgentRuntimeBuilder::new()
+            .cooldown_registry(Arc::clone(&cooldown_registry))
+            .subagent_wiring(
+                Arc::clone(&subagent_scope),
+                Arc::clone(&cancel_tree),
+                Arc::clone(&agent_state_tracker),
+            )
+            .build(),
+    };
+    (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, runtime)
 }
 
 impl Default for HostControlPlaneBuilder {
@@ -1970,7 +2016,11 @@ impl HostControlPlane {
         // 后续轮次恒为 `GoalRound`（只允许 complete/blocked，不授予 ghost 权威）。
         let mut turn_kind: Option<crate::agent::dispatcher::TurnKind> = None;
         loop {
-            let response = self.advance_graph_run_step(run_id.clone(), input, turn_kind)?;
+            let response = self.execute_tracked_graph_run_advance_step(
+                run_id.clone(),
+                input,
+                turn_kind,
+            )?;
             let pending_session = response.run.session_id.clone();
             match goal_round_loop::after_goal_round(
                 &response,

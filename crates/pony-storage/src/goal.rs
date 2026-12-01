@@ -150,6 +150,209 @@ pub type GoalEventObserver = dyn Fn(&GoalEvent) + Send + Sync;
 
 static GOAL_EVENT_OBSERVER: Mutex<Option<std::sync::Arc<GoalEventObserver>>> = Mutex::new(None);
 
+/// P0-C：实例级 Goal 存储与事件观察者作用域（消除 `HostControlPlane` 对进程级全局静态的强绑定）。
+///
+/// - `GoalStoreScope::global()` 承载既有自由函数入口（`create_goal`/`get_goal`/`update_goal`/`clear_goal`），
+///   保证现有 TUI / Tauri 命令与存量测试零行为变更；
+/// - `GoalStoreScope::in_memory()` / `GoalStoreScope::with_path(...)` 供多 `HostControlPlane` 实例
+///   独立持有，互不串扰。
+pub struct GoalStoreScope {
+    goals: Mutex<Option<HashMap<String, GoalData>>>,
+    degraded: std::sync::atomic::AtomicBool,
+    observer: Mutex<Option<std::sync::Arc<GoalEventObserver>>>,
+    custom_path: Option<PathBuf>,
+    in_memory_only: bool,
+}
+
+impl std::fmt::Debug for GoalStoreScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoalStoreScope")
+            .field("custom_path", &self.custom_path)
+            .field("in_memory_only", &self.in_memory_only)
+            .finish()
+    }
+}
+
+impl Default for GoalStoreScope {
+    fn default() -> Self {
+        Self::in_memory()
+    }
+}
+
+impl GoalStoreScope {
+    const fn new_global() -> Self {
+        Self {
+            goals: Mutex::new(None),
+            degraded: std::sync::atomic::AtomicBool::new(false),
+            observer: Mutex::new(None),
+            custom_path: None,
+            in_memory_only: false,
+        }
+    }
+
+    pub fn global() -> &'static Self {
+        &GLOBAL_GOAL_SCOPE
+    }
+
+    pub fn in_memory() -> Self {
+        Self {
+            goals: Mutex::new(Some(HashMap::new())),
+            degraded: std::sync::atomic::AtomicBool::new(false),
+            observer: Mutex::new(None),
+            custom_path: None,
+            in_memory_only: true,
+        }
+    }
+
+    pub fn with_path(path: PathBuf) -> Self {
+        Self {
+            goals: Mutex::new(None),
+            degraded: std::sync::atomic::AtomicBool::new(false),
+            observer: Mutex::new(None),
+            custom_path: Some(path),
+            in_memory_only: false,
+        }
+    }
+
+    pub fn install_observer(&self, observer: std::sync::Arc<GoalEventObserver>) {
+        let mut slot = self
+            .observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = Some(observer);
+    }
+
+    pub fn notify_event(&self, event: &GoalEvent) {
+        let observer = self
+            .observer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(observer) = observer {
+            observer(event);
+        }
+    }
+
+    pub fn is_degraded(&self) -> bool {
+        self.degraded.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn effective_path(&self) -> PathBuf {
+        self.custom_path.clone().unwrap_or_else(goal_store_path)
+    }
+
+    pub fn get_goal(&self, args: GetGoalArgs) -> Result<GetGoalResult, String> {
+        let session = resolve_session(args.session_id, "get_goal")?;
+        let mut guard = self
+            .goals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_none() {
+            *guard = Some(if self.in_memory_only {
+                HashMap::new()
+            } else {
+                load_goal_store_from(&self.effective_path(), &self.degraded)
+            });
+        }
+        let goals = guard.as_ref().expect("goal store must be loaded");
+        Ok(GetGoalResult {
+            goal: goals.get(&session).cloned(),
+        })
+    }
+
+    pub fn create_goal(&self, args: CreateGoalArgs) -> Result<CreateGoalResult, String> {
+        let session = resolve_session(args.session_id, "create_goal")?;
+        let mut guard = self
+            .goals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_none() {
+            *guard = Some(if self.in_memory_only {
+                HashMap::new()
+            } else {
+                load_goal_store_from(&self.effective_path(), &self.degraded)
+            });
+        }
+        let goals = guard.as_mut().expect("goal store must be loaded");
+        if let Some(existing) = goals.get(&session) {
+            if existing.phase != "completed" {
+                return Err(format!(
+                    "Goal already exists for session {session} in phase '{}'; cannot overwrite in-progress goal",
+                    existing.phase
+                ));
+            }
+        }
+        let goal = GoalData {
+            id: format!("goal-{}", Uuid::new_v4()),
+            session_id: session.clone(),
+            objective: args.objective,
+            phase: "active".to_string(),
+            activation: GoalActivation::Armed,
+            revision: 1,
+            rounds_started: 0,
+            max_goal_rounds: args.max_goal_rounds.unwrap_or(50),
+            blocked_reason: None,
+        };
+        let previous = goals.get(&session).cloned();
+        goals.insert(session.clone(), goal.clone());
+        if !self.in_memory_only {
+            if let Err(error) = persist_goal_store_to(&self.effective_path(), &self.degraded, goals, &[]) {
+                match previous {
+                    Some(prev) => { goals.insert(session, prev); }
+                    None => { goals.remove(&session); }
+                }
+                return Err(error);
+            }
+        }
+        drop(guard);
+        self.notify_event(&GoalEvent::Changed { goal: goal.clone() });
+        Ok(CreateGoalResult { goal })
+    }
+
+    pub fn clear_goal(&self, session_id: &str) -> Result<bool, String> {
+        let session = session_id.trim();
+        if session.is_empty() {
+            return Err("Session ID cannot be empty".to_string());
+        }
+        let mut guard = self
+            .goals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_none() {
+            *guard = Some(if self.in_memory_only {
+                HashMap::new()
+            } else {
+                load_goal_store_from(&self.effective_path(), &self.degraded)
+            });
+        }
+        let goals = guard.as_mut().expect("goal store must be loaded");
+        let Some(previous) = goals.remove(session) else {
+            return Ok(false);
+        };
+        let removed_goal_id = previous.id.clone();
+        if !self.in_memory_only {
+            if let Err(error) = persist_goal_store_to(
+                &self.effective_path(),
+                &self.degraded,
+                goals,
+                &[session.to_string()],
+            ) {
+                goals.insert(session.to_string(), previous);
+                return Err(error);
+            }
+        }
+        drop(guard);
+        self.notify_event(&GoalEvent::Cleared {
+            session_id: session.to_string(),
+            goal_id: Some(removed_goal_id),
+        });
+        Ok(true)
+    }
+}
+
+static GLOBAL_GOAL_SCOPE: GoalStoreScope = GoalStoreScope::new_global();
+
+
 /// B130：安装进程级 goal 事件观察者（桌面层唯一调用点；重复安装覆盖旧值）。
 ///
 /// 观察者在 goal 写锁**释放之后**被调用，故可以安全地回调本模块的读面（`get_goal` 等）。
@@ -262,11 +465,17 @@ fn purge_legacy_goal_entries(goals: &mut HashMap<String, GoalData>) -> Vec<Strin
 
 /// 契约 C2：读取 sidecar。文件缺失返回空 map；不可读或 JSON 损坏置 degraded 标记。
 fn load_goal_store() -> HashMap<String, GoalData> {
-    let path = goal_store_path();
+    load_goal_store_from(&goal_store_path(), &GOAL_STORE_DEGRADED)
+}
+
+fn load_goal_store_from(
+    path: &Path,
+    degraded: &std::sync::atomic::AtomicBool,
+) -> HashMap<String, GoalData> {
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            GOAL_STORE_DEGRADED.store(false, std::sync::atomic::Ordering::SeqCst);
+            degraded.store(false, std::sync::atomic::Ordering::SeqCst);
             return HashMap::new();
         }
         Err(err) => {
@@ -274,14 +483,14 @@ fn load_goal_store() -> HashMap<String, GoalData> {
                 "[pony-agent] goal store `{}` failed to read ({err}); degraded to readonly",
                 path.display()
             );
-            GOAL_STORE_DEGRADED.store(true, std::sync::atomic::Ordering::SeqCst);
+            degraded.store(true, std::sync::atomic::Ordering::SeqCst);
             return HashMap::new();
         }
     };
 
     match serde_json::from_str::<HashMap<String, GoalData>>(&raw) {
         Ok(mut goals) => {
-            GOAL_STORE_DEGRADED.store(false, std::sync::atomic::Ordering::SeqCst);
+            degraded.store(false, std::sync::atomic::Ordering::SeqCst);
             let purged = purge_legacy_goal_entries(&mut goals);
             if !purged.is_empty() {
                 eprintln!(
@@ -294,7 +503,7 @@ fn load_goal_store() -> HashMap<String, GoalData> {
                 // 必须把同一组 key 作为显式删除交给合并层：`persist_goal_store` 会先把磁盘
                 // 内容合入待写快照，只写内存 map 会让旧条目原样复活。回写失败不影响读面
                 // （内存已清），下次加载重试。
-                if let Err(error) = persist_goal_store(&goals, &purged) {
+                if let Err(error) = persist_goal_store_to(path, degraded, &goals, &purged) {
                     eprintln!(
                         "[pony-agent] goal store `{}` legacy purge write-back failed ({error}); will retry on next load",
                         path.display()
@@ -308,7 +517,7 @@ fn load_goal_store() -> HashMap<String, GoalData> {
                 "[pony-agent] goal store `{}` is unreadable ({error}); degraded to empty",
                 path.display()
             );
-            GOAL_STORE_DEGRADED.store(true, std::sync::atomic::Ordering::SeqCst);
+            degraded.store(true, std::sync::atomic::Ordering::SeqCst);
             HashMap::new()
         }
     }
@@ -349,8 +558,16 @@ fn persist_goal_store(
     goals: &HashMap<String, GoalData>,
     explicit_removals: &[String],
 ) -> Result<(), String> {
-    let path = goal_store_path();
-    if GOAL_STORE_DEGRADED.load(std::sync::atomic::Ordering::SeqCst) {
+    persist_goal_store_to(&goal_store_path(), &GOAL_STORE_DEGRADED, goals, explicit_removals)
+}
+
+fn persist_goal_store_to(
+    path: &Path,
+    degraded: &std::sync::atomic::AtomicBool,
+    goals: &HashMap<String, GoalData>,
+    explicit_removals: &[String],
+) -> Result<(), String> {
+    if degraded.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(format!(
             "goal store at `{}` is degraded due to read/parse error; refusing to overwrite",
             path.display()

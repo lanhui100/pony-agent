@@ -240,7 +240,17 @@ impl CancellationTree {
         if parent_session_id == child_session_id {
             return self.ensure_session_token(parent_session_id);
         }
-        let parent = self.ensure_session_token(parent_session_id);
+        let existing_parent = {
+            let guard = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.get(parent_session_id).cloned()
+        };
+        let parent = match existing_parent {
+            Some(token) => token,
+            None => self.ensure_session_token(parent_session_id),
+        };
         let child = parent.child_for_session(Some(child_session_id.to_string()));
         let replaced = {
             let mut guard = self

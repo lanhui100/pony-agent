@@ -4,6 +4,8 @@
 //! 独立拆出以遵守 `control_plane/mod.rs` 文件规模门禁（`npm run size:check`）。
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use crate::agent::graph::GraphRunPhase;
+use crate::agent::runtime::TurnInput;
 use std::sync::{Arc, Mutex};
 
 use pony_protocol::agent_state::{AgentRuntimeStateKind, AgentRuntimeStateSnapshot};
@@ -307,6 +309,43 @@ impl HostControlPlane {
     /// P0-1：获取本控制面独占的子代理运行时作用域（隔离于全局单例）。
     pub fn subagent_scope(&self) -> &Arc<crate::agent::subagent_runtime::SubagentRuntimeScope> {
         &self.subagent_scope
+    }
+
+    /// P0-C：获取本控制面实例隔离的 Goal 存储与事件观察者作用域。
+    pub fn goal_scope(&self) -> &Arc<pony_storage::goal::GoalStoreScope> {
+        &self.goal_scope
+    }
+
+    /// P0-C：同步图步入口 `advance_graph_run_step` 的 `TrackedSessionGuard` 包装。
+    pub(crate) fn execute_tracked_graph_run_advance_step(
+        &self,
+        run_id: String,
+        input: TurnInput,
+        turn_kind: Option<crate::agent::dispatcher::TurnKind>,
+    ) -> Result<GraphRunTurnResponse, String> {
+        let tracked_session_id = input
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&run_id)
+            .to_string();
+        let state_guard = self.begin_tracked_session(tracked_session_id, "graph_advance");
+        match self.advance_graph_run_step(run_id, input, turn_kind) {
+            Ok(response) => {
+                let fail_reason = if response.run.phase == GraphRunPhase::Failed {
+                    Some(response.decision.summary.clone())
+                } else {
+                    None
+                };
+                state_guard.finish_from_graph_phase(response.run.phase.clone(), fail_reason);
+                Ok(response)
+            }
+            Err(error) => {
+                state_guard.finish_failed(error.clone());
+                Err(error)
+            }
+        }
     }
 
     /// P0-2：获取本控制面的结构化级联取消树。

@@ -451,6 +451,12 @@ pub struct HostTurnEngine {
     pub shared_sessions: Option<Arc<std::sync::RwLock<crate::agent::session::SessionStore>>>,
     /// P0-1：可选实例作用域并发域；`Some` 时绕过进程级全局计数，实现多控制面隔离。
     pub scope: Option<Arc<SubagentRuntimeScope>>,
+    /// P0-C：可选级联取消树；`Some` 时自动将子会话挂载到父会话并响应级联取消。
+    pub cancel_tree: Option<Arc<crate::agent::cancel_tree::CancellationTree>>,
+    /// P0-C：可选权威状态追踪器；`Some` 时自动追踪子会话生命周期。
+    pub state_tracker: Option<Arc<crate::agent::agent_state_tracker::AgentStateTracker>>,
+    /// P0-C：可选实例级冷却注册表；`Some` 时透传给子代理独立建栈的 runtime。
+    pub cooldown_registry: Option<Arc<crate::agent::provider::ProviderCooldownRegistry>>,
 }
 
 impl Default for HostTurnEngine {
@@ -466,12 +472,42 @@ impl HostTurnEngine {
             workspace_root: None,
             shared_sessions: None,
             scope: None,
+            cancel_tree: None,
+            state_tracker: None,
+            cooldown_registry: None,
         }
     }
 
     /// 绑定实例级 [`SubagentRuntimeScope`]（P0-1 多控制面隔离入口）。
     pub fn with_scope(mut self, scope: Arc<SubagentRuntimeScope>) -> Self {
         self.scope = Some(scope);
+        self
+    }
+
+    /// P0-C：绑定级联取消树。
+    pub fn with_cancel_tree(
+        mut self,
+        cancel_tree: Arc<crate::agent::cancel_tree::CancellationTree>,
+    ) -> Self {
+        self.cancel_tree = Some(cancel_tree);
+        self
+    }
+
+    /// P0-C：绑定权威状态追踪器。
+    pub fn with_state_tracker(
+        mut self,
+        state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker>,
+    ) -> Self {
+        self.state_tracker = Some(state_tracker);
+        self
+    }
+
+    /// P0-C：绑定实例级冷却注册表。
+    pub fn with_cooldown_registry(
+        mut self,
+        cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry>,
+    ) -> Self {
+        self.cooldown_registry = Some(cooldown_registry);
         self
     }
 
@@ -571,6 +607,28 @@ impl HostTurnEngine {
             .map(|workspace| workspace.id)
     }
 
+
+    fn finish_subagent_tracking(
+        &self,
+        session_id: &str,
+        cancelled: bool,
+        failure_reason: Option<&str>,
+    ) {
+        if let Some(tracker) = self.state_tracker.as_ref() {
+            let now = now_unix_ms_subagent();
+            if cancelled {
+                tracker.mark_interrupted(session_id, Some("parent_cancelled".to_string()), now);
+            } else if let Some(reason) = failure_reason {
+                tracker.mark_failed(session_id, Some(reason.to_string()), now);
+            } else {
+                tracker.mark_idle(session_id, now);
+            }
+        }
+        if let Some(tree) = self.cancel_tree.as_ref() {
+            tree.remove_session(session_id);
+        }
+    }
+
     /// 完整派发请求的建栈实现（workspace / id / fork_context 的唯一落点）。
     fn run_turn_with_request(
         &self,
@@ -593,7 +651,36 @@ impl HostTurnEngine {
             .filter(|value| !value.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("subagent-{}", Uuid::new_v4()));
+        let child_token = self.cancel_tree.as_ref().map(|tree| {
+            if let Some(parent_id) = request
+                .parent_session_id
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                tree.attach_child_session(parent_id, &session_id)
+            } else {
+                tree.ensure_session_token(&session_id)
+            }
+        });
+        if child_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+            if let Some(tracker) = self.state_tracker.as_ref() {
+                tracker.mark_interrupted(&session_id, Some("parent_cancelled".to_string()), now_unix_ms_subagent());
+            }
+            if let Some(tree) = self.cancel_tree.as_ref() {
+                tree.remove_session(&session_id);
+            }
+            return Err("subagent_cancelled".to_string());
+        }
+        if let Some(tracker) = self.state_tracker.as_ref() {
+            tracker.mark_working(
+                &session_id,
+                Some("subagent_turn".to_string()),
+                now_unix_ms_subagent(),
+                None,
+            );
+        }
         let thread_session_id = session_id.clone();
+        let worker_cooldown = self.cooldown_registry.clone();
         let prompt_owned = request.prompt.to_string();
         let selection = request.provider_selection.cloned();
         let parent_traceparent = request
@@ -628,6 +715,9 @@ impl HostTurnEngine {
                 // 独立建栈：默认不共享宿主 SessionStore / ProviderRegistryStore。
                 // W3b：宿主注入了共享会话存储时复用它 —— 队友会话由此进入宿主 `list_sessions()`。
                 let mut builder = AgentRuntimeBuilder::new().workspace_root(workspace_root);
+                if let Some(cooldown) = worker_cooldown {
+                    builder = builder.cooldown_registry(cooldown);
+                }
                 if let Some(shared_sessions) = shared_sessions {
                     builder = builder.shared_session_store(shared_sessions);
                 }
@@ -672,9 +762,12 @@ impl HostTurnEngine {
         let deadline = Duration::from_millis(request.timeout_ms);
         let started = Instant::now();
         loop {
+            if child_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+                self.finish_subagent_tracking(&session_id, true, None);
+                return Err("subagent_cancelled".to_string());
+            }
             if started.elapsed() >= deadline {
-                // 超时：引擎无 stop API，工作线程遗留为孤儿会话，
-                // session_id 写入错误消息供运维排查。
+                self.finish_subagent_tracking(&session_id, false, Some("subagent_timeout"));
                 return Err(format!(
                     "subagent_timeout: orphan session_id={} (turn exceeded {}ms; no stop API, session left for inspection)",
                     session_id, request.timeout_ms
@@ -683,32 +776,49 @@ impl HostTurnEngine {
             let wait = deadline
                 .checked_sub(started.elapsed())
                 .unwrap_or(Duration::ZERO)
-                .min(Duration::from_secs(1));
+                .min(Duration::from_millis(200));
             match rx.recv_timeout(wait) {
                 Ok(Ok(turn_result)) => {
                     let _ = worker.join();
+                    let was_cancelled = child_token.as_ref().is_some_and(|t| t.is_cancelled());
+                    let fail_reason = if turn_result.phase == "failed" {
+                        Some("subagent_turn_failed")
+                    } else {
+                        None
+                    };
+                    self.finish_subagent_tracking(&session_id, was_cancelled, fail_reason);
+                    if was_cancelled {
+                        return Err("subagent_cancelled".to_string());
+                    }
                     let final_text = if turn_result.assistant_message.trim().is_empty() {
                         turn_result.session_summary.clone()
                     } else {
                         turn_result.assistant_message.clone()
                     };
-                    return Ok(SubagentRunOutcome {
-                        final_text,
-                        session_id,
-                    });
+                    return Ok(SubagentRunOutcome { final_text, session_id });
                 }
                 Ok(Err(panic_msg)) => {
                     let _ = worker.join();
+                    let was_cancelled = child_token.as_ref().is_some_and(|t| t.is_cancelled());
+                    self.finish_subagent_tracking(&session_id, was_cancelled, Some(&panic_msg));
                     return Err(panic_msg);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    // 发送端已 drop 且未送达结果：若仍在预算内属异常崩溃。
+                    self.finish_subagent_tracking(&session_id, false, Some("subagent_engine_worker_disconnected"));
                     return Err("subagent_engine_worker_disconnected".to_string());
                 }
             }
         }
     }
+}
+
+
+fn now_unix_ms_subagent() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// `fork_context` 的 seed 边界：只保留最后一个 assistant 消息（含）之前的历史，
