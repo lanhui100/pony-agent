@@ -197,6 +197,7 @@ pub fn run() {
             history::delete_session,
             history::compact_session,
             session::list_sessions,
+            session::get_agent_state,
             session::upload_session_trace,
             session::session_rename,
             session::session_archive,

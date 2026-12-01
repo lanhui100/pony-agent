@@ -795,13 +795,7 @@ impl HostControlPlane {
             .session_id
             .clone()
             .unwrap_or_else(|| crate::agent::session::DEFAULT_SESSION_ID.to_string());
-        self.cancel_tree.ensure_session_token(&session_id_for_flush);
-        self.agent_state_tracker.mark_working(
-            &session_id_for_flush,
-            Some("run_turn".to_string()),
-            now_event_ms(),
-            None,
-        );
+        let state_guard = self.begin_tracked_session(&session_id_for_flush, "run_turn");
         // ADR 0074: a new user message supersedes the session's still-pending Ask — conversation
         // order, not the wall clock, is the staleness signal. Runs before the turn so the message
         // that makes the old question moot is the one that retires it.
@@ -809,17 +803,7 @@ impl HostControlPlane {
         let result = runtime.run_turn(command.input);
         drop(runtime);
         let _ = crate::agent::turn_flow::flush_session_buffered_events(&session_id_for_flush);
-        if self.cancel_tree.is_session_cancelled(&session_id_for_flush) {
-            self.agent_state_tracker.mark_interrupted(
-                &session_id_for_flush,
-                Some("turn_cancelled".to_string()),
-                now_event_ms(),
-            );
-        } else {
-            self.agent_state_tracker
-                .mark_idle(&session_id_for_flush, now_event_ms());
-        }
-        self.cancel_tree.remove_session(&session_id_for_flush);
+        state_guard.finish_from_turn_phase(&result.phase, result.fallback_reason.clone());
         result
     }
 

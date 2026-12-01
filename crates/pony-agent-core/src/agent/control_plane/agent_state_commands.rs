@@ -1,4 +1,4 @@
-//! 控制面 P0 基础设施命令面：实例作用域访问器、级联取消树与单 Agent 权威 7 态快照读面。
+//! 控制面 P0 基础设施命令面：实例作用域访问器、级联取消树、回合生命周期 RAII 守卫与权威 7 态快照读面。
 //!
 //! 独立拆出以遵守 `control_plane/mod.rs` 文件规模门禁（`npm run size:check`）。
 
@@ -8,7 +8,147 @@ use pony_protocol::agent_state::{AgentRuntimeStateKind, AgentRuntimeStateSnapsho
 
 use super::{now_event_ms, HostControlPlane};
 
+/// 回合生命周期 RAII 守卫（P0-B）：
+/// - 构造时登记取消树令牌并标记 `Working`；
+/// - 正常收口通过 `finish_from_turn_phase` / `finish_from_graph_phase` 准确落为 `Idle`/`WaitingApproval`/`Interrupted`/`Failed`；
+/// - 若回合内部发生 panic 展开，Drop 兜底落为 `Failed("turn_panicked")` 并回收取消树令牌，绝不留僵尸态。
+pub(crate) struct TrackedSessionGuard<'a> {
+    plane: &'a HostControlPlane,
+    session_id: String,
+    finished: bool,
+}
+
+impl<'a> TrackedSessionGuard<'a> {
+    pub(crate) fn begin(
+        plane: &'a HostControlPlane,
+        session_id: impl Into<String>,
+        phase_detail: &str,
+    ) -> Self {
+        let session_id = session_id.into();
+        plane.cancel_tree.ensure_session_token(&session_id);
+        plane.agent_state_tracker.mark_working(
+            &session_id,
+            Some(phase_detail.to_string()),
+            now_event_ms(),
+            None,
+        );
+        Self {
+            plane,
+            session_id,
+            finished: false,
+        }
+    }
+
+    /// 按单回合终态字符串（`completed`/`failed`/`cancelled`/`suspended`）收口。
+    pub(crate) fn finish_from_turn_phase(mut self, phase: &str, error: Option<String>) {
+        self.finished = true;
+        let now_ms = now_event_ms();
+        let lower = phase.to_ascii_lowercase();
+        if self.plane.cancel_tree.is_session_cancelled(&self.session_id) || lower == "cancelled" {
+            self.plane.agent_state_tracker.mark_interrupted(
+                &self.session_id,
+                error.or_else(|| Some("turn_cancelled".to_string())),
+                now_ms,
+            );
+            self.plane.cancel_tree.remove_session(&self.session_id);
+        } else if lower == "suspended" {
+            self.plane.agent_state_tracker.mark_waiting_approval(
+                &self.session_id,
+                None,
+                error.or_else(|| Some("turn_suspended".to_string())),
+                now_ms,
+            );
+        } else if lower == "failed" {
+            self.plane.agent_state_tracker.mark_failed(
+                &self.session_id,
+                error.or_else(|| Some("turn_failed".to_string())),
+                now_ms,
+            );
+            self.plane.cancel_tree.remove_session(&self.session_id);
+        } else {
+            self.plane
+                .agent_state_tracker
+                .mark_idle(&self.session_id, now_ms);
+            self.plane.cancel_tree.remove_session(&self.session_id);
+        }
+    }
+
+    /// 按跨回合 `GraphRunPhase` 收口（供流式 `start_ask_aware_turn_stream` 使用）。
+    pub(crate) fn finish_from_graph_phase(
+        mut self,
+        phase: crate::agent::graph::GraphRunPhase,
+        error: Option<String>,
+    ) {
+        self.finished = true;
+        let now_ms = now_event_ms();
+        if self.plane.cancel_tree.is_session_cancelled(&self.session_id)
+            || matches!(
+                phase,
+                crate::agent::graph::GraphRunPhase::Cancelled
+                    | crate::agent::graph::GraphRunPhase::Paused
+            )
+        {
+            self.plane.agent_state_tracker.mark_interrupted(
+                &self.session_id,
+                error.or_else(|| Some("graph_run_interrupted".to_string())),
+                now_ms,
+            );
+            self.plane.cancel_tree.remove_session(&self.session_id);
+        } else if phase == crate::agent::graph::GraphRunPhase::WaitingUser {
+            self.plane.agent_state_tracker.mark_waiting_approval(
+                &self.session_id,
+                None,
+                error.or_else(|| Some("graph_run_waiting_user".to_string())),
+                now_ms,
+            );
+        } else if phase == crate::agent::graph::GraphRunPhase::Failed {
+            self.plane.agent_state_tracker.mark_failed(
+                &self.session_id,
+                error.or_else(|| Some("graph_run_failed".to_string())),
+                now_ms,
+            );
+            self.plane.cancel_tree.remove_session(&self.session_id);
+        } else {
+            self.plane
+                .agent_state_tracker
+                .mark_idle(&self.session_id, now_ms);
+            self.plane.cancel_tree.remove_session(&self.session_id);
+        }
+    }
+
+    /// 按显式错误收口。
+    pub(crate) fn finish_failed(mut self, error: String) {
+        self.finished = true;
+        self.plane
+            .agent_state_tracker
+            .mark_failed(&self.session_id, Some(error), now_event_ms());
+        self.plane.cancel_tree.remove_session(&self.session_id);
+    }
+}
+
+impl Drop for TrackedSessionGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.plane.agent_state_tracker.mark_failed(
+                &self.session_id,
+                Some("turn_panicked".to_string()),
+                now_event_ms(),
+            );
+            self.plane.cancel_tree.remove_session(&self.session_id);
+        }
+    }
+}
+
 impl HostControlPlane {
+    /// P0-B：开启一次受状态追踪与取消树保护的会话执行守卫。
+    pub(crate) fn begin_tracked_session(
+        &self,
+        session_id: impl Into<String>,
+        phase_detail: &str,
+    ) -> TrackedSessionGuard<'_> {
+        TrackedSessionGuard::begin(self, session_id, phase_detail)
+    }
+
     /// P0-1：获取本控制面独占的 Provider 冷却注册表（隔离于全局单例）。
     pub fn cooldown_registry(
         &self,
@@ -172,5 +312,28 @@ impl HostControlPlane {
         }
 
         AgentRuntimeStateSnapshot::idle(session_id, now_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracked_session_guard_marks_failed_and_cleans_cancel_tree_on_panic() {
+        let plane = HostControlPlane::new();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = plane.begin_tracked_session("panic-sess", "streaming");
+            assert_eq!(
+                plane.get_agent_state("panic-sess").state,
+                AgentRuntimeStateKind::Working
+            );
+            panic!("boom inside turn");
+        }));
+        assert!(res.is_err());
+        let snap = plane.get_agent_state("panic-sess");
+        assert_eq!(snap.state, AgentRuntimeStateKind::Failed);
+        assert_eq!(snap.blocking_reason.as_deref(), Some("turn_panicked"));
+        assert!(!plane.cancel_tree().is_session_cancelled("panic-sess"));
     }
 }

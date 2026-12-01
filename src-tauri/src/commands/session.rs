@@ -54,3 +54,12 @@ pub(crate) fn session_unarchive(
 ) -> Result<(), String> {
     control_plane.unarchive_session(&session_id)
 }
+
+/// P0-3：读取指定会话的唯一权威 7 态运行状态快照（含心跳租约过期与持久化审批收敛）。
+#[tauri::command]
+pub(crate) fn get_agent_state(
+    control_plane: State<'_, HostControlPlane>,
+    session_id: String,
+) -> pony_agent_core::agent::agent_state::AgentRuntimeStateSnapshot {
+    control_plane.get_agent_state(&session_id)
+}

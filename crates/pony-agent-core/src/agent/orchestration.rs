@@ -819,12 +819,12 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
     }
 }
 
-/// 更新一次子代理运行的终态（`Completed` / `Failed`）；未知 id 静默忽略。
 /// 更新子代理运行态（支持切入 `WaitingApproval` 或恢复 `Running`）。
 pub fn set_subagent_run_status(session_id: &str, status: SubagentRunStatus, error: Option<&str>) {
     finish_subagent_run(session_id, status, error);
 }
 
+/// 更新一次子代理运行的终态（`Completed` / `Failed`）；未知 id 静默忽略。
 pub fn finish_subagent_run(session_id: &str, status: SubagentRunStatus, error: Option<&str>) {
     let session_id = session_id.trim();
     if session_id.is_empty() {

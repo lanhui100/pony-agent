@@ -1,4 +1,4 @@
-//! P0 基础设施演进验收与对抗审查回归测试（对应 docs/architecture/infra-evolution-blueprint.md §3）。
+//! P0-A + P0-B 基础设施演进验收与对抗审查回归测试（对应 docs/architecture/infra-evolution-blueprint.md §3）。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -213,4 +213,70 @@ fn p0_3_unified_agent_state_lease_cooldown_heartbeat_and_subagent_waiting_approv
     assert_eq!(run.status, SubagentRunStatus::WaitingApproval);
     assert!(run.status.is_running());
     assert!(run.status.needs_attention());
+}
+
+
+#[test]
+fn p0_b_pending_ask_yields_waiting_approval_unless_overridden_by_newer_terminal_state() {
+    use pony_agent_core::agent::ask_persistence::{
+        AskLifecycleState, AskPersistenceStore, PersistedAsk,
+    };
+    use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
+    use pony_protocol::control_types::PendingControlRequestKind;
+    use std::sync::Mutex;
+
+    struct InMemAskStore(Mutex<Vec<PersistedAsk>>);
+    impl AskPersistenceStore for InMemAskStore {
+        fn load_pending(&self, session_id: &str) -> Result<Vec<PersistedAsk>, String> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|a| a.session_id == session_id && a.state == AskLifecycleState::Pending)
+                .cloned()
+                .collect())
+        }
+        fn upsert(&self, ask: &PersistedAsk) -> Result<(), String> {
+            self.0.lock().unwrap().push(ask.clone());
+            Ok(())
+        }
+        fn supersede_pending_on_user_message(&self, _session_id: &str, _now_ms: u64) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn gc_orphans(&self, _live_sessions: &[String], _now_ms: u64) -> Result<usize, String> {
+            Ok(0)
+        }
+    }
+
+    let ask = PersistedAsk {
+        request_id: "ask-1".to_string(),
+        version: 1,
+        nonce: "nonce-1".to_string(),
+        session_id: "sess-ask".to_string(),
+        run_id: None,
+        turn_id: "turn-1".to_string(),
+        call_id: "call-1".to_string(),
+        kind: PendingControlRequestKind::Approval,
+        prompt: "Approve publish?".to_string(),
+        options: vec![],
+        multi_select: false,
+        state: AskLifecycleState::Pending,
+        created_at_ms: 10_000,
+        answered_at_ms: None,
+    };
+    let store = Arc::new(InMemAskStore(Mutex::new(vec![ask])));
+    let plane = HostControlPlaneBuilder::new().ask_store(store).build();
+
+    // 存在 Pending 审批单时返回 WaitingApproval
+    let waiting = plane.get_agent_state_at("sess-ask", 11_000);
+    assert_eq!(waiting.state, AgentRuntimeStateKind::WaitingApproval);
+    assert_eq!(waiting.pending_ask_id.as_deref(), Some("ask-1"));
+
+    // 当用户取消会话产生更晚的 Interrupted（12_000 >= 10_000）时，终态优先，不被陈旧待决单掩盖
+    plane
+        .agent_state_tracker()
+        .mark_interrupted("sess-ask", Some("user_cancelled".to_string()), 12_000);
+    let interrupted = plane.get_agent_state_at("sess-ask", 12_500);
+    assert_eq!(interrupted.state, AgentRuntimeStateKind::Interrupted);
 }
