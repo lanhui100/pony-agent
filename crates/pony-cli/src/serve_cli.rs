@@ -1,12 +1,12 @@
 //! `ponycli serve` 子命令入口：启动生产级 HTTP/SSE 控制面服务。
 //!
 //! 用法：
-//! `ponycli serve [--host 127.0.0.1] [--port 7878] [--token <secret>] [--workspace <dir>]`
+//! `ponycli serve [--host 127.0.0.1] [--port 7878] [--token <secret>] [--workspace <dir>] [--data-dir <dir>]`
 
 use crate::http_server::{HttpControlPlaneServer, HttpServerConfig};
 use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
 use pony_agent_core::agent::runtime::AgentRuntimeBuilder;
-use pony_agent_core::agent::session::SessionStore;
+use pony_agent_core::agent::session::{FileSessionBackend, SessionStore};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,6 +17,7 @@ pub struct ServeCliArgs {
     pub port: u16,
     pub bearer_token: Option<String>,
     pub workspace: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
     pub help_requested: bool,
 }
 
@@ -30,6 +31,7 @@ impl Default for ServeCliArgs {
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
             workspace: None,
+            data_dir: None,
             help_requested: false,
         }
     }
@@ -80,6 +82,13 @@ pub fn parse_serve_cli_args(args: &[String]) -> Result<ServeCliArgs, String> {
                 parsed.workspace = Some(PathBuf::from(raw));
                 i += 2;
             }
+            "--data-dir" => {
+                let raw = args
+                    .get(i + 1)
+                    .ok_or_else(|| "missing value for --data-dir".to_string())?;
+                parsed.data_dir = Some(PathBuf::from(raw));
+                i += 2;
+            }
             other => {
                 return Err(format!("unknown flag for `ponycli serve`: `{other}`"));
             }
@@ -90,7 +99,7 @@ pub fn parse_serve_cli_args(args: &[String]) -> Result<ServeCliArgs, String> {
 
 fn print_serve_help() {
     eprintln!(
-        "Usage: ponycli serve [--host <ip>] [--port <port>] [--token <secret>] [--workspace <dir>]\n\
+        "Usage: ponycli serve [--host <ip>] [--port <port>] [--token <secret>] [--workspace <dir>] [--data-dir <dir>]\n\
          \n\
          Starts the Pony Agent HTTP/SSE control plane server.\n\
          Non-loopback bind addresses require --token or PONY_SERVE_TOKEN."
@@ -105,6 +114,41 @@ pub fn run_serve_subcommand_if_requested() -> Option<i32> {
         return None;
     }
     Some(run_serve_mode(&argv[2..]))
+}
+
+fn resolve_session_store(parsed: &ServeCliArgs) -> SessionStore {
+    let base_dir = parsed
+        .data_dir
+        .clone()
+        .or_else(|| dirs::data_local_dir().map(|d| d.join("pony-agent").join("serve")))
+        .unwrap_or_else(|| std::env::temp_dir().join("pony-agent-serve"));
+    if std::fs::create_dir_all(&base_dir).is_ok() {
+        let session_path = base_dir.join("serve-sessions.json");
+        SessionStore::with_backend(Box::new(FileSessionBackend::new(session_path)))
+    } else {
+        SessionStore::memory_only()
+    }
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 fn run_serve_mode(args: &[String]) -> i32 {
@@ -123,7 +167,7 @@ fn run_serve_mode(args: &[String]) -> i32 {
 
     let config = HttpServerConfig {
         bind_addr: SocketAddr::new(parsed.host, parsed.port),
-        bearer_token: parsed.bearer_token,
+        bearer_token: parsed.bearer_token.clone(),
         ..HttpServerConfig::loopback(parsed.port)
     };
     if let Err(err) = config.validate() {
@@ -131,7 +175,8 @@ fn run_serve_mode(args: &[String]) -> i32 {
         return 2;
     }
 
-    let mut builder = AgentRuntimeBuilder::new().session_store(SessionStore::memory_only());
+    let store = resolve_session_store(&parsed);
+    let mut builder = AgentRuntimeBuilder::new().session_store(store);
     if let Some(ws) = parsed.workspace {
         builder = builder.workspace_root(ws);
     }
@@ -157,7 +202,7 @@ fn run_serve_mode(args: &[String]) -> i32 {
             }
         };
         eprintln!("[pony-serve] listening on http://{}", handle.local_addr());
-        let _ = tokio::signal::ctrl_c().await;
+        wait_for_shutdown_signal().await;
         eprintln!("[pony-serve] shutting down gracefully...");
         handle.shutdown().await;
         0

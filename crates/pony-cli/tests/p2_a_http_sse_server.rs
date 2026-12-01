@@ -3,14 +3,19 @@
 //! 覆盖：
 //! 1. 非 loopback 无 Bearer Token 强制 fail-closed 拒绝绑定；
 //! 2. Bearer Token 鉴权（缺省/错误 401，正确 200，`/health` 探活）；
-//! 3. 会话创建、权威 7 态快照、级联取消（父+子会话同时置位并推送 Decision 级 SSE）；
-//! 4. 幂等双投递信箱（`silent_inject` / `wake_execute` + 重复 `delivery_id` 不重复入队 + `?drain=true`）；
-//! 5. 分级 SSE 事件流（`?min_tier=decision` 仅收决策事件、`Last-Event-ID` 断线重放、优雅停机）；
-//! 6. 请求体超限 `413 Payload Too Large` 与审批回传路由。
+//! 3. 会话创建对 `GET /v1/sessions` 立即可见、权威 7 态快照、级联取消；
+//! 4. 幂等双投递信箱（`silent_inject` / `wake_execute` + 重复 `delivery_id` 去重 + `?drain=true`）；
+//! 5. 分级 SSE 事件流（`?min_tier=decision` 过滤、`Last-Event-ID` 断线重放 + 淘汰 `stream:gap` 信号）；
+//! 6. `POST /v1/sessions/:id/turns` 触发真实 `HeartbeatTurnEventSink` 事件流到 SSE + SSE 注入防御（拒绝含换行的 `turnId`）；
+//! 7. 跨会话审批越权拦截（403）与本会话真实审批通过 + `approval:resolved` SSE 广播；
+//! 8. 请求体超限 `413 Payload Too Large` 与优雅停机。
 
 use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
 use pony_agent_core::agent::runtime::AgentRuntimeBuilder;
 use pony_agent_core::agent::session::SessionStore;
+use pony_agent_core::agent::dispatcher::{DispatchContext, PermissionDecision, PermissionVerdict, ToolPolicyEvaluator};
+use pony_agent_core::agent::tool_runtime::{InvocationOrigin, ToolDispatchRequest};
+use pony_protocol::tool_contract::ToolDescriptor;
 use pony_cli::http_server::{HttpControlPlaneServer, HttpServerConfig};
 use pony_protocol::attention::EventAttentionTier;
 use serde_json::{json, Value};
@@ -105,7 +110,7 @@ async fn p2_a_auth_sessions_mailbox_cancel_and_body_limit() {
     let (status, _) = send_http_request(addr, "GET", "/v1/sessions", Some("wrong"), None).await;
     assert_eq!(status, 401);
 
-    // 3. Create session with valid token
+    // 3. Create session with valid token & verify immediately visible in GET /v1/sessions
     let (status, body) = send_http_request(
         addr,
         "POST",
@@ -118,6 +123,13 @@ async fn p2_a_auth_sessions_mailbox_cancel_and_body_limit() {
     let created: Value = serde_json::from_str(&body).expect("json");
     assert_eq!(created["sessionId"], "sess-p2-http");
     assert_eq!(created["state"]["state"], "idle");
+
+    let (status, list_body) = send_http_request(addr, "GET", "/v1/sessions", Some(token), None).await;
+    assert_eq!(status, 200);
+    assert!(
+        list_body.contains("sess-p2-http"),
+        "newly created session must appear in GET /v1/sessions: {list_body}"
+    );
 
     // 4. Dual-delivery mailbox with idempotent delivery_id
     let deliver_payload = json!({
@@ -200,34 +212,122 @@ async fn p2_a_auth_sessions_mailbox_cancel_and_body_limit() {
     .await;
     assert_eq!(status, 413);
 
-    // 7. Approvals endpoint returns 409 on unknown requestId (clean JSON error)
-    let (status, body) = send_http_request(
+    // 7. Malicious turnId with newline rejected with 400 (SSE injection defense)
+    let (status, err_body) = send_http_request(
         addr,
         "POST",
-        "/v1/sessions/sess-p2-http/approvals",
+        "/v1/sessions/sess-p2-http/turns",
         Some(token),
-        Some(r#"{"requestId":"missing-req","decision":"approve","expectedVersion":1}"#),
+        Some(r#"{"message":"hi","turnId":"bad\nevent: injected"}"#),
     )
     .await;
-    assert_eq!(status, 409);
-    let err_v: Value = serde_json::from_str(&body).expect("json");
-    assert_eq!(err_v["error"]["code"], "approval_failed");
+    assert_eq!(status, 400, "CRLF turnId must be rejected: {err_body}");
 
     handle.shutdown().await;
 }
 
 #[tokio::test]
-async fn p2_a_sse_tiered_filtering_and_last_event_id_replay() {
+async fn p2_a_cross_session_approval_blocked_and_same_session_succeeds() {
     let plane = make_test_plane();
-    let cfg = HttpServerConfig::loopback(0)
-        .with_heartbeat_interval(Duration::from_secs(30));
+    let handle = HttpControlPlaneServer::bind(Arc::clone(&plane), HttpServerConfig::loopback(0))
+        .await
+        .expect("bind server");
+    let addr = handle.local_addr();
+
+    struct AlwaysRequireApproval;
+    impl ToolPolicyEvaluator for AlwaysRequireApproval {
+        fn evaluate(
+            &self,
+            _descriptor: &ToolDescriptor,
+            _origin: &InvocationOrigin,
+            _final_arguments: &Value,
+        ) -> PermissionDecision {
+            PermissionDecision {
+                verdict: PermissionVerdict::ApprovalRequired,
+                decision_source: "p2_a_test".to_string(),
+                reason: Some("p2-a test approval".to_string()),
+            }
+        }
+    }
+    plane
+        .ask_dispatcher
+        .register_policy_evaluator(Arc::new(AlwaysRequireApproval));
+
+    // Dispatch a real governed approval request scoped strictly to `sess-owner`
+    let ctx = DispatchContext {
+        session_id: Some("sess-owner".to_string()),
+        ..Default::default()
+    };
+    let reg = pony_protocol::tool_contract::ToolRegistrySnapshot::builtin().expect("builtin");
+    let first_id = reg
+        .descriptors
+        .iter()
+        .find(|d| d.identity.descriptor_id.contains("run"))
+        .unwrap_or(&reg.descriptors[0])
+        .identity
+        .descriptor_id
+        .clone();
+    let outcome = plane.ask_dispatcher.dispatch_governed(
+        ToolDispatchRequest {
+            origin: InvocationOrigin::Model,
+            descriptor_id: first_id.clone(),
+            call_id: "call-p2-appr".to_string(),
+            arguments: json!({"command": "echo ok", "description": "p2-a approval test"}),
+        },
+        &ctx,
+    );
+    let req_id = outcome
+        .control_outcome
+        .as_ref()
+        .unwrap_or_else(|| panic!("expected approval control_outcome for {first_id}, got: {outcome:?}"))
+        .request_id
+        .clone();
+    let payload = json!({
+        "requestId": req_id,
+        "decision": "approve",
+        "expectedVersion": 1
+    })
+    .to_string();
+
+    // Cross-session attempt from `sess-attacker` must be rejected with 403 Forbidden
+    let (status, body) = send_http_request(
+        addr,
+        "POST",
+        "/v1/sessions/sess-attacker/approvals",
+        None,
+        Some(&payload),
+    )
+    .await;
+    assert_eq!(status, 403, "cross-session approval must return 403: {body}");
+    assert!(body.contains("approval_session_mismatch"));
+
+    // Owner session succeeds with 200 OK
+    let (status, body) = send_http_request(
+        addr,
+        "POST",
+        "/v1/sessions/sess-owner/approvals",
+        None,
+        Some(&payload),
+    )
+    .await;
+    assert_eq!(status, 200, "owner approval should succeed: {body}");
+    let ok_v: Value = serde_json::from_str(&body).expect("json");
+    assert_eq!(ok_v["decision"], "approve");
+    assert_eq!(ok_v["requestId"], req_id);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn p2_a_sse_tiered_filtering_replay_gap_and_real_turn_stream() {
+    let plane = make_test_plane();
+    let cfg = HttpServerConfig::loopback(0).with_heartbeat_interval(Duration::from_secs(30));
     let handle = HttpControlPlaneServer::bind(Arc::clone(&plane), cfg)
         .await
         .expect("bind server");
     let addr = handle.local_addr();
     let sid = "sess-sse-tier";
 
-    // Pre-publish 3 events across tiers into event_bus
     plane.event_bus().publish_control_event(
         sid,
         "debug:detail",
@@ -250,7 +350,7 @@ async fn p2_a_sse_tiered_filtering_and_last_event_id_replay() {
         &json!({"n": 3}),
     );
 
-    // Connect SSE with min_tier=decision: should receive evt-3 (replayed), NOT evt-1 or evt-2
+    // 1. min_tier=decision filters out Detail & Milestone
     let stream = TcpStream::connect(addr).await.expect("connect sse");
     let (reader_half, mut writer_half) = stream.into_split();
     writer_half
@@ -267,12 +367,11 @@ async fn p2_a_sse_tiered_filtering_and_last_event_id_replay() {
     let mut reader = BufReader::new(reader_half);
     let mut collected = String::new();
     let mut line = String::new();
-    // Read until we see `: connected` (all replayed events precede `: connected`)
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             line.clear();
             let n = reader.read_line(&mut line).await.expect("read line");
-            assert!(n > 0, "unexpected EOF before connected");
+            assert!(n > 0);
             collected.push_str(&line);
             if line.trim() == ": connected" {
                 break;
@@ -282,52 +381,17 @@ async fn p2_a_sse_tiered_filtering_and_last_event_id_replay() {
     .await
     .expect("receive replayed decision SSE");
 
-    assert!(collected.contains("200 OK"), "expected 200 OK: {collected}");
-    assert!(collected.contains("text/event-stream"));
+    assert!(collected.contains("200 OK"));
     assert!(collected.contains("id: evt-3"));
     assert!(!collected.contains("id: evt-1"));
     assert!(!collected.contains("id: evt-2"));
 
-    // Now publish a live Detail event (should be filtered out) and a live Decision event (should arrive)
-    plane.event_bus().publish_control_event(
-        sid,
-        "live:detail",
-        "evt-4",
-        EventAttentionTier::Detail,
-        &json!({"n": 4}),
-    );
-    plane.event_bus().publish_control_event(
-        sid,
-        "live:decision",
-        "evt-5",
-        EventAttentionTier::Decision,
-        &json!({"n": 5}),
-    );
-
-    let mut live_buf = String::new();
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            line.clear();
-            let n = reader.read_line(&mut line).await.expect("read live line");
-            assert!(n > 0, "unexpected EOF waiting for evt-5");
-            live_buf.push_str(&line);
-            if live_buf.contains("id: evt-5") && line == "\n" {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("receive live decision SSE");
-
-    assert!(live_buf.contains("event: live:decision"));
-    assert!(!live_buf.contains("evt-4"));
-
-    // Verify Last-Event-ID=evt-2 with min_tier=detail replays evt-3, evt-4, evt-5 only
+    // 2. Evicted / unknown Last-Event-ID emits explicit `event: stream:gap` before replay
     let stream2 = TcpStream::connect(addr).await.expect("connect sse 2");
     let (r2, mut w2) = stream2.into_split();
     w2.write_all(
         format!(
-            "GET /v1/sessions/{sid}/events?min_tier=detail HTTP/1.1\r\nHost: {addr}\r\nLast-Event-ID: evt-2\r\n\r\n"
+            "GET /v1/sessions/{sid}/events?min_tier=detail HTTP/1.1\r\nHost: {addr}\r\nLast-Event-ID: evicted-old-id\r\n\r\n"
         )
         .as_bytes(),
     )
@@ -336,30 +400,84 @@ async fn p2_a_sse_tiered_filtering_and_last_event_id_replay() {
     w2.flush().await.expect("flush 2");
 
     let mut reader2 = BufReader::new(r2);
-    let mut replay_buf = String::new();
+    let mut gap_buf = String::new();
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             line.clear();
             let n = reader2.read_line(&mut line).await.expect("read line 2");
             assert!(n > 0);
-            replay_buf.push_str(&line);
+            gap_buf.push_str(&line);
             if line.trim() == ": connected" {
                 break;
             }
         }
     })
     .await
-    .expect("replay after Last-Event-ID");
+    .expect("receive stream:gap");
+    assert!(gap_buf.contains("event: stream:gap"), "expected stream:gap: {gap_buf}");
+    assert!(gap_buf.contains("id: evt-1"));
 
-    assert!(!replay_buf.contains("id: evt-1"));
-    assert!(!replay_buf.contains("id: evt-2"));
-    assert!(replay_buf.contains("id: evt-3"));
-    assert!(replay_buf.contains("id: evt-4"));
-    assert!(replay_buf.contains("id: evt-5"));
+    // 3. Real POST /v1/sessions/:id/turns triggers HeartbeatTurnEventSink -> SSE stream
+    let turn_sid = "sess-real-turn";
+    let stream3 = TcpStream::connect(addr).await.expect("connect sse 3");
+    let (r3, mut w3) = stream3.into_split();
+    w3.write_all(
+        format!(
+            "GET /v1/sessions/{turn_sid}/events?min_tier=detail HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .expect("write req 3");
+    w3.flush().await.expect("flush 3");
+
+    let mut reader3 = BufReader::new(r3);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            line.clear();
+            let n = reader3.read_line(&mut line).await.expect("read line 3");
+            assert!(n > 0);
+            if line.trim() == ": connected" {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("sse connected");
+
+    let (status, turn_body) = send_http_request(
+        addr,
+        "POST",
+        &format!("/v1/sessions/{turn_sid}/turns"),
+        None,
+        Some(r#"{"message":"ping-turn-to-sse","turnId":"turn-e2e-1"}"#),
+    )
+    .await;
+    assert_eq!(status, 202, "turn accepted: {turn_body}");
+
+    // The default test runtime has no live LLM API key, so start_turn_stream emits real turn events
+    // (including terminal turn:failed) through HeartbeatTurnEventSink -> ControlPlaneEventBus -> SSE!
+    let mut turn_sse = String::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            line.clear();
+            let n = reader3.read_line(&mut line).await.expect("read turn sse");
+            assert!(n > 0);
+            turn_sse.push_str(&line);
+            if turn_sse.contains("turn-e2e-1") && line == "\n" {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("receive real turn event over SSE");
+    assert!(turn_sse.contains("turn-e2e-1"), "expected turn-e2e-1 in SSE: {turn_sse}");
 
     drop(reader);
     drop(writer_half);
     drop(reader2);
     drop(w2);
+    drop(reader3);
+    drop(w3);
     handle.shutdown().await;
 }

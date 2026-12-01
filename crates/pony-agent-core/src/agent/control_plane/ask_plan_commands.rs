@@ -253,6 +253,74 @@ impl HostControlPlane {
             .map_err(|error| format!("failed to serialize approve result: {error}"))
     }
 
+    /// P2-A：按会话作用域校验归属与类型后再批准审批请求（阻断跨会话越权审批）。
+    pub fn approve_control_request_in_session(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        expected_version: u64,
+    ) -> Result<Value, String> {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return Err("approval_scope_required: session_id cannot be empty".to_string());
+        }
+        let pending = self
+            .ask_dispatcher
+            .pending_request(request_id)
+            .ok_or_else(|| format!("unknown control request `{request_id}`"))?;
+        if pending.request_kind != super::PendingControlRequestKind::Approval {
+            return Err(format!(
+                "approval_kind_mismatch: control request `{request_id}` is not an approval"
+            ));
+        }
+        if pending.session_id.as_deref() != Some(sid) {
+            return Err(format!(
+                "approval_session_mismatch: control request `{request_id}` does not belong to session `{sid}`"
+            ));
+        }
+        require_current_version(&pending, expected_version)?;
+        let authorization = ControlRequestAuthorization::for_request(&pending, None);
+        let consumed = self
+            .ask_dispatcher
+            .approve_control_request(request_id, &authorization)?;
+        serde_json::to_value(&consumed)
+            .map_err(|error| format!("failed to serialize approve result: {error}"))
+    }
+
+    /// P2-A：按会话作用域校验归属与类型后再拒绝/取消审批请求（阻断跨会话越权取消）。
+    pub fn cancel_approval_request_in_session(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        expected_version: u64,
+    ) -> Result<Value, String> {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return Err("approval_scope_required: session_id cannot be empty".to_string());
+        }
+        let pending = self
+            .ask_dispatcher
+            .pending_request(request_id)
+            .ok_or_else(|| format!("unknown control request `{request_id}`"))?;
+        if pending.request_kind != super::PendingControlRequestKind::Approval {
+            return Err(format!(
+                "approval_kind_mismatch: control request `{request_id}` is not an approval"
+            ));
+        }
+        if pending.session_id.as_deref() != Some(sid) {
+            return Err(format!(
+                "approval_session_mismatch: control request `{request_id}` does not belong to session `{sid}`"
+            ));
+        }
+        require_current_version(&pending, expected_version)?;
+        let authorization = ControlRequestAuthorization::for_request(&pending, None);
+        let cancelled = self
+            .ask_dispatcher
+            .cancel_control_request(request_id, &authorization)?;
+        serde_json::to_value(&cancelled)
+            .map_err(|error| format!("failed to serialize cancel result: {error}"))
+    }
+
     /// Legacy unscoped entry: **always fails closed** (`ask_scope_required`).
     pub fn cancel_ask(&self, request_id: &str, _expected_version: u64) -> Result<Value, String> {
         self.unscoped_ask_error("cancelling", request_id)

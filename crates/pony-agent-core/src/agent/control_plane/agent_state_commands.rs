@@ -350,6 +350,17 @@ impl HostControlPlane {
         &self.event_bus
     }
 
+    /// P2-A：在 `SessionStore` 与 `CancellationTree` 中注册会话（使 `POST /v1/sessions` 立即对 `GET /v1/sessions` 可见）。
+    pub fn ensure_session_registered(&self, session_id: &str) {
+        let mut store = self
+            .sessions_rwlock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = store.load_history_cursor(Some(session_id));
+        drop(store);
+        let _ = self.cancel_tree.ensure_session_token(session_id);
+    }
+
     /// P0-C：同步图步入口 `advance_graph_run_step` 的 `TrackedSessionGuard` 包装。
     pub(crate) fn execute_tracked_graph_run_advance_step(
         &self,

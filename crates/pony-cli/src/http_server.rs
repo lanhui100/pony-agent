@@ -9,14 +9,9 @@
 //! - `POST /v1/sessions/:id/mailbox`（`wake_execute` / `silent_inject` + `delivery_id` 幂等）
 //! - `GET  /v1/sessions/:id/mailbox`（支持 `?drain=true`）
 //! - `GET  /v1/sessions/:id/approvals`
-//! - `POST /v1/sessions/:id/approvals`（`approve` / `reject` / `answer`）
-//! - `POST /v1/sessions/:id/turns`（触发受管流式回合，事件自动广播到事件总线）
-//! - `GET  /v1/sessions/:id/events`（分级过滤 `?min_tier=detail|milestone|decision` + `Last-Event-ID` 重放 + 心跳保活）
-//!
-//! 安全硬不变量：
-//! 1. 非 loopback 地址若未配置非空 `bearer_token`，启动直接 fail-closed 拒绝绑定；
-//! 2. 请求体硬上限（默认 1 MiB），超限流式截断并返回 `413 Payload Too Large`；
-//! 3. Bearer Token 采用常量时间字节比较。
+//! - `POST /v1/sessions/:id/approvals`（`approve` / `reject` / `answer`，强制会话归属校验）
+//! - `POST /v1/sessions/:id/turns`（有界并发信号量 + 按会话互斥 + panic 隔离）
+//! - `GET  /v1/sessions/:id/events`（分级过滤 + `Last-Event-ID` 重放/断档告警 + 心跳保活 + 断连即时回收）
 
 use bytes::Bytes;
 use http::{header, Method, Request, Response, StatusCode};
@@ -30,7 +25,9 @@ use pony_agent_core::agent::control_plane::{HostControlPlane, StartTurnStreamCom
 use pony_agent_core::agent::mailbox::{MailboxDeliverRequest, MailboxDeliveryMode};
 use pony_agent_core::agent::runtime::{TurnInput, TurnStreamEvent};
 use pony_agent_core::agent::session::new_session_id;
-use pony_agent_core::agent::sse_adapter::{parse_attention_tier, tier_meets_min};
+use pony_agent_core::agent::sse_adapter::{
+    parse_attention_tier, tier_meets_min, SseEventEnvelope, SseSubscription,
+};
 use pony_agent_core::agent::turn_flow::TurnEventSink;
 use pony_protocol::attention::EventAttentionTier;
 use serde::Deserialize;
@@ -39,16 +36,18 @@ use std::collections::{HashSet, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch, Semaphore};
 
 /// 默认最大 HTTP 请求体（1 MiB）。
 pub const DEFAULT_MAX_HTTP_BODY_BYTES: usize = 1_048_576;
 /// 默认 SSE 保活心跳间隔（15 秒）。
 pub const DEFAULT_SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+/// 默认并发 HTTP 回合上限（防止无界 `spawn_blocking` 耗尽阻塞线程池）。
+pub const DEFAULT_MAX_CONCURRENT_TURNS: usize = 16;
 
 /// HTTP/SSE 控制面服务配置。
 #[derive(Debug, Clone)]
@@ -57,6 +56,7 @@ pub struct HttpServerConfig {
     pub bearer_token: Option<String>,
     pub heartbeat_interval: Duration,
     pub max_body_bytes: usize,
+    pub max_concurrent_turns: usize,
 }
 
 impl HttpServerConfig {
@@ -67,6 +67,7 @@ impl HttpServerConfig {
             bearer_token: None,
             heartbeat_interval: DEFAULT_SSE_HEARTBEAT_INTERVAL,
             max_body_bytes: DEFAULT_MAX_HTTP_BODY_BYTES,
+            max_concurrent_turns: DEFAULT_MAX_CONCURRENT_TURNS,
         }
     }
 
@@ -88,13 +89,23 @@ impl HttpServerConfig {
         self
     }
 
+    #[must_use]
+    pub fn with_max_concurrent_turns(mut self, limit: usize) -> Self {
+        self.max_concurrent_turns = limit.max(1);
+        self
+    }
+
+    fn normalized_token(&self) -> Option<String> {
+        self.bearer_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(ToString::to_string)
+    }
+
     /// 安全校验：非 loopback 地址必须提供非空 Bearer Token（fail-closed）。
     pub fn validate(&self) -> Result<(), String> {
-        let has_token = self
-            .bearer_token
-            .as_deref()
-            .is_some_and(|t| !t.trim().is_empty());
-        if !self.bind_addr.ip().is_loopback() && !has_token {
+        if !self.bind_addr.ip().is_loopback() && self.normalized_token().is_none() {
             return Err(format!(
                 "refusing to bind non-loopback address {} without bearer token (set --token or PONY_SERVE_TOKEN)",
                 self.bind_addr
@@ -105,11 +116,20 @@ impl HttpServerConfig {
 }
 
 /// 运行中的 HTTP/SSE 控制面服务句柄。
-#[derive(Debug)]
 pub struct HttpServerHandle {
     local_addr: SocketAddr,
     shutdown_tx: watch::Sender<bool>,
+    control_plane: Arc<HostControlPlane>,
+    active_turns: Arc<Mutex<HashSet<String>>>,
     join_handle: tokio::task::JoinHandle<()>,
+}
+
+impl std::fmt::Debug for HttpServerHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpServerHandle")
+            .field("local_addr", &self.local_addr)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpServerHandle {
@@ -118,14 +138,20 @@ impl HttpServerHandle {
         self.local_addr
     }
 
-    /// 触发优雅停机并等待监听循环退出。
+    /// 触发优雅停机：取消在途 HTTP 回合会话、通知连接与 SSE 流退出并等待监听循环结束。
     pub async fn shutdown(self) {
+        let active: Vec<String> = {
+            let guard = self.active_turns.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.iter().cloned().collect()
+        };
+        for sid in active {
+            let _ = self.control_plane.cancel_session_tree(&sid);
+        }
         let _ = self.shutdown_tx.send(true);
         let _ = self.join_handle.await;
     }
 }
 
-/// 统一响应体：静态字节（JSON/错误）或异步通道流（SSE）。
 enum ServerBody {
     Static(Option<Bytes>),
     Stream(mpsc::Receiver<Bytes>),
@@ -166,6 +192,9 @@ struct ServerState {
     heartbeat_interval: Duration,
     max_body_bytes: usize,
     shutdown_rx: watch::Receiver<bool>,
+    turn_semaphore: Arc<Semaphore>,
+    active_turns: Arc<Mutex<HashSet<String>>>,
+    created_sessions: Arc<Mutex<Vec<String>>>,
 }
 
 /// 生产级 HTTP/SSE 控制面服务入口。
@@ -179,6 +208,7 @@ impl HttpControlPlaneServer {
         config: HttpServerConfig,
     ) -> Result<HttpServerHandle, String> {
         config.validate()?;
+        let normalized_token = config.normalized_token();
         let listener = TcpListener::bind(config.bind_addr)
             .await
             .map_err(|err| format!("failed to bind {}: {err}", config.bind_addr))?;
@@ -186,13 +216,17 @@ impl HttpControlPlaneServer {
             .local_addr()
             .map_err(|err| format!("failed to read local_addr: {err}"))?;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let active_turns = Arc::new(Mutex::new(HashSet::new()));
 
         let state = Arc::new(ServerState {
-            control_plane,
-            bearer_token: config.bearer_token,
+            control_plane: Arc::clone(&control_plane),
+            bearer_token: normalized_token,
             heartbeat_interval: config.heartbeat_interval,
             max_body_bytes: config.max_body_bytes,
             shutdown_rx: shutdown_rx.clone(),
+            turn_semaphore: Arc::new(Semaphore::new(config.max_concurrent_turns.max(1))),
+            active_turns: Arc::clone(&active_turns),
+            created_sessions: Arc::new(Mutex::new(Vec::new())),
         });
 
         let join_handle = tokio::spawn(run_accept_loop(listener, state, shutdown_rx));
@@ -200,11 +234,12 @@ impl HttpControlPlaneServer {
         Ok(HttpServerHandle {
             local_addr,
             shutdown_tx,
+            control_plane,
+            active_turns,
             join_handle,
         })
     }
 }
-
 
 async fn run_accept_loop(
     listener: TcpListener,
@@ -229,13 +264,24 @@ async fn run_accept_loop(
 }
 
 fn spawn_http_connection(stream: tokio::net::TcpStream, state: Arc<ServerState>) {
+    let mut shutdown_rx = state.shutdown_rx.clone();
     tokio::spawn(async move {
         let io = TokioIo::new(stream);
         let svc = service_fn(move |req| {
             let req_state = Arc::clone(&state);
             async move { Ok::<_, Infallible>(handle_request(req, req_state).await) }
         });
-        let _ = http1::Builder::new().serve_connection(io, svc).await;
+        let conn = http1::Builder::new().serve_connection(io, svc);
+        tokio::pin!(conn);
+        tokio::select! {
+            _ = &mut conn => {}
+            changed = shutdown_rx.changed() => {
+                if changed.is_ok() && *shutdown_rx.borrow() {
+                    conn.as_mut().graceful_shutdown();
+                    let _ = tokio::time::timeout(Duration::from_secs(5), &mut conn).await;
+                }
+            }
+        }
     });
 }
 
@@ -262,11 +308,11 @@ fn error_response(status: StatusCode, code: &str, message: impl Into<String>) ->
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (x, y) in a.iter().zip(b.iter()) {
+    let max_len = a.len().max(b.len());
+    let mut diff: u8 = u8::from(a.len() != b.len());
+    for i in 0..max_len {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
         diff |= x ^ y;
     }
     diff == 0
@@ -282,10 +328,13 @@ fn check_auth(req: &Request<Incoming>, expected_token: Option<&str>) -> bool {
     let Ok(header_str) = raw.to_str() else {
         return false;
     };
-    let Some(provided) = header_str.strip_prefix("Bearer ") else {
+    let Some((scheme, provided)) = header_str.split_once(' ') else {
         return false;
     };
-    constant_time_eq(provided.as_bytes(), expected.as_bytes())
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return false;
+    }
+    constant_time_eq(provided.trim().as_bytes(), expected.as_bytes())
 }
 
 async fn read_json_body<T: for<'de> Deserialize<'de>>(
@@ -325,6 +374,20 @@ async fn read_json_body<T: for<'de> Deserialize<'de>>(
     })
 }
 
+async fn run_blocking<F, R>(f: F) -> Result<R, Response<ServerBody>>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    tokio::task::spawn_blocking(f).await.map_err(|err| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "blocking_task_failed",
+            format!("internal worker failed: {err}"),
+        )
+    })
+}
+
 fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
     let q = query?;
     for pair in q.split('&') {
@@ -343,7 +406,7 @@ fn now_unix_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn is_valid_session_id(id: &str) -> bool {
+fn is_valid_identifier(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && !id.chars().any(|c| c.is_control() || c == '/' || c == '\\')
@@ -357,10 +420,7 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
     if method == Method::GET && path == "/health" {
         return json_response(
             StatusCode::OK,
-            &json!({
-                "status": "ok",
-                "version": env!("CARGO_PKG_VERSION"),
-            }),
+            &json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }),
         );
     }
 
@@ -374,90 +434,20 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
 
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     match (method, segments.as_slice()) {
-        (Method::GET, ["v1", "sessions"]) => {
-            let sessions = state.control_plane.list_sessions();
-            json_response(StatusCode::OK, &json!({ "sessions": sessions }))
-        }
+        (Method::GET, ["v1", "sessions"]) => handle_list_sessions(&state).await,
         (Method::POST, ["v1", "sessions"]) => handle_create_session(req, &state).await,
-        (Method::GET, ["v1", "sessions", sid, "state"]) => {
-            if !is_valid_session_id(sid) {
-                return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
-            }
-            let snapshot = state.control_plane.get_agent_state(sid);
-            json_response(StatusCode::OK, &serde_json::to_value(snapshot).unwrap_or(Value::Null))
-        }
+        (Method::GET, ["v1", "sessions", sid, "state"]) => handle_get_state(sid, &state).await,
         (Method::POST, ["v1", "sessions", sid, "cancel"]) => {
-            if !is_valid_session_id(sid) {
-                return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
-            }
-            let cancelled_nodes = state.control_plane.cancel_session_tree(sid);
-            let snapshot = state.control_plane.get_agent_state(sid);
-            let evt_id = format!("cancel:{}:{}", sid, now_unix_ms());
-            state.control_plane.event_bus().publish_control_event(
-                sid,
-                "session:cancelled",
-                &evt_id,
-                EventAttentionTier::Decision,
-                &json!({
-                    "sessionId": sid,
-                    "cancelledNodes": cancelled_nodes,
-                    "attentionTier": EventAttentionTier::Decision,
-                }),
-            );
-            json_response(
-                StatusCode::OK,
-                &json!({
-                    "sessionId": sid,
-                    "cancelledNodes": cancelled_nodes,
-                    "state": snapshot,
-                }),
-            )
+            handle_cancel_session(sid, &state).await
         }
         (Method::POST, ["v1", "sessions", sid, "mailbox"]) => {
             handle_mailbox_deliver(req, sid, &state).await
         }
         (Method::GET, ["v1", "sessions", sid, "mailbox"]) => {
-            if !is_valid_session_id(sid) {
-                return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
-            }
-            let drain = query_param(query.as_deref(), "drain")
-                .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-            if drain {
-                let messages = state.control_plane.mailbox().drain(sid);
-                json_response(
-                    StatusCode::OK,
-                    &json!({
-                        "sessionId": sid,
-                        "drained": true,
-                        "messages": messages,
-                    }),
-                )
-            } else {
-                let pending = state.control_plane.mailbox().pending_len(sid);
-                json_response(
-                    StatusCode::OK,
-                    &json!({
-                        "sessionId": sid,
-                        "drained": false,
-                        "pendingCount": pending,
-                    }),
-                )
-            }
+            handle_mailbox_read(sid, query.as_deref(), &state)
         }
         (Method::GET, ["v1", "sessions", sid, "approvals"]) => {
-            if !is_valid_session_id(sid) {
-                return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
-            }
-            let approvals = state.control_plane.list_pending_approvals(sid);
-            let asks = state.control_plane.list_pending_asks(Some(sid));
-            json_response(
-                StatusCode::OK,
-                &json!({
-                    "sessionId": sid,
-                    "approvals": approvals,
-                    "asks": asks,
-                }),
-            )
+            handle_list_approvals(sid, &state).await
         }
         (Method::POST, ["v1", "sessions", sid, "approvals"]) => {
             handle_approval_decision(req, sid, &state).await
@@ -469,6 +459,137 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
             handle_sse_events(&req, sid, query.as_deref(), &state)
         }
         _ => error_response(StatusCode::NOT_FOUND, "not_found", "route not found"),
+    }
+}
+
+async fn handle_list_sessions(state: &ServerState) -> Response<ServerBody> {
+    let plane = Arc::clone(&state.control_plane);
+    match run_blocking(move || plane.list_sessions()).await {
+        Ok(sessions) => {
+            let mut items: Vec<Value> = sessions
+                .into_iter()
+                .filter_map(|s| serde_json::to_value(s).ok())
+                .collect();
+            let existing: HashSet<String> = items
+                .iter()
+                .filter_map(|v| v.get("conversationId").and_then(Value::as_str))
+                .map(ToString::to_string)
+                .collect();
+            let created = state
+                .created_sessions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            for sid in created {
+                if !existing.contains(&sid) {
+                    items.push(json!({
+                        "conversationId": sid,
+                        "title": "",
+                        "turnCount": 0,
+                        "archived": false,
+                    }));
+                }
+            }
+            json_response(StatusCode::OK, &json!({ "sessions": items }))
+        }
+        Err(resp) => resp,
+    }
+}
+
+async fn handle_get_state(sid: &str, state: &ServerState) -> Response<ServerBody> {
+    if !is_valid_identifier(sid) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+    }
+    let plane = Arc::clone(&state.control_plane);
+    let sid_owned = sid.to_string();
+    match run_blocking(move || plane.get_agent_state(&sid_owned)).await {
+        Ok(snapshot) => {
+            json_response(StatusCode::OK, &serde_json::to_value(snapshot).unwrap_or(Value::Null))
+        }
+        Err(resp) => resp,
+    }
+}
+
+async fn handle_cancel_session(sid: &str, state: &ServerState) -> Response<ServerBody> {
+    if !is_valid_identifier(sid) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+    }
+    let plane = Arc::clone(&state.control_plane);
+    let sid_owned = sid.to_string();
+    match run_blocking(move || {
+        let cancelled_nodes = plane.cancel_session_tree(&sid_owned);
+        let snapshot = plane.get_agent_state(&sid_owned);
+        let evt_id = plane.event_bus().next_event_id(&format!("cancel:{sid_owned}"));
+        plane.event_bus().publish_control_event(
+            &sid_owned,
+            "session:cancelled",
+            &evt_id,
+            EventAttentionTier::Decision,
+            &json!({
+                "sessionId": sid_owned,
+                "cancelledNodes": cancelled_nodes,
+                "attentionTier": EventAttentionTier::Decision,
+            }),
+        );
+        (cancelled_nodes, snapshot)
+    })
+    .await
+    {
+        Ok((cancelled_nodes, snapshot)) => json_response(
+            StatusCode::OK,
+            &json!({
+                "sessionId": sid,
+                "cancelledNodes": cancelled_nodes,
+                "state": snapshot,
+            }),
+        ),
+        Err(resp) => resp,
+    }
+}
+
+fn handle_mailbox_read(
+    sid: &str,
+    query: Option<&str>,
+    state: &ServerState,
+) -> Response<ServerBody> {
+    if !is_valid_identifier(sid) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+    }
+    let drain = query_param(query, "drain")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+    if drain {
+        let messages = state.control_plane.mailbox().drain(sid);
+        json_response(
+            StatusCode::OK,
+            &json!({ "sessionId": sid, "drained": true, "messages": messages }),
+        )
+    } else {
+        let pending = state.control_plane.mailbox().pending_len(sid);
+        json_response(
+            StatusCode::OK,
+            &json!({ "sessionId": sid, "drained": false, "pendingCount": pending }),
+        )
+    }
+}
+
+async fn handle_list_approvals(sid: &str, state: &ServerState) -> Response<ServerBody> {
+    if !is_valid_identifier(sid) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
+    }
+    let plane = Arc::clone(&state.control_plane);
+    let sid_owned = sid.to_string();
+    match run_blocking(move || {
+        let approvals = plane.list_pending_approvals(&sid_owned);
+        let asks = plane.list_pending_asks(Some(&sid_owned));
+        (approvals, asks)
+    })
+    .await
+    {
+        Ok((approvals, asks)) => json_response(
+            StatusCode::OK,
+            &json!({ "sessionId": sid, "approvals": approvals, "asks": asks }),
+        ),
+        Err(resp) => resp,
     }
 }
 
@@ -490,7 +611,7 @@ async fn handle_create_session(
     let sid = match body.session_id {
         Some(explicit) if !explicit.trim().is_empty() => {
             let trimmed = explicit.trim().to_string();
-            if !is_valid_session_id(&trimmed) {
+            if !is_valid_identifier(&trimmed) {
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     "invalid_session_id",
@@ -501,15 +622,33 @@ async fn handle_create_session(
         }
         _ => new_session_id(),
     };
-    let _ = state.control_plane.cancel_tree().ensure_session_token(&sid);
-    let snapshot = state.control_plane.get_agent_state(&sid);
-    json_response(
-        StatusCode::CREATED,
-        &json!({
-            "sessionId": sid,
-            "state": snapshot,
-        }),
-    )
+    let plane = Arc::clone(&state.control_plane);
+    let sid_clone = sid.clone();
+    match run_blocking(move || {
+        plane.ensure_session_registered(&sid_clone);
+        plane.get_agent_state(&sid_clone)
+    })
+    .await
+    {
+        Ok(snapshot) => {
+            let mut created = state
+                .created_sessions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !created.iter().any(|s| s == &sid) {
+                if created.len() >= 1024 {
+                    let _ = created.remove(0);
+                }
+                created.push(sid.clone());
+            }
+            drop(created);
+            json_response(
+                StatusCode::CREATED,
+                &json!({ "sessionId": sid, "state": snapshot }),
+            )
+        }
+        Err(resp) => resp,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -531,7 +670,7 @@ async fn handle_mailbox_deliver(
     sid: &str,
     state: &ServerState,
 ) -> Response<ServerBody> {
-    if !is_valid_session_id(sid) {
+    if !is_valid_identifier(sid) {
         return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
     }
     let body: MailboxDeliverBody = match read_json_body(req, state.max_body_bytes).await {
@@ -553,11 +692,7 @@ async fn handle_mailbox_deliver(
         mode: body.mode,
         steer: body.steer,
     };
-    match state
-        .control_plane
-        .mailbox()
-        .deliver(deliver_req, now_unix_ms())
-    {
+    match state.control_plane.mailbox().deliver(deliver_req, now_unix_ms()) {
         Ok(outcome) => {
             if !outcome.deduplicated {
                 let tier = match outcome.mode {
@@ -611,7 +746,7 @@ async fn handle_approval_decision(
     sid: &str,
     state: &ServerState,
 ) -> Response<ServerBody> {
-    if !is_valid_session_id(sid) {
+    if !is_valid_identifier(sid) {
         return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
     }
     let body: ApprovalDecisionBody = match read_json_body(req, state.max_body_bytes).await {
@@ -619,33 +754,38 @@ async fn handle_approval_decision(
         Err(resp) => return resp,
     };
     let decision = body.decision.trim().to_ascii_lowercase();
-    let result = match decision.as_str() {
-        "approve" => state
-            .control_plane
-            .approve_control_request(&body.request_id, body.expected_version),
-        "reject" => state
-            .control_plane
-            .cancel_approval_request(&body.request_id, body.expected_version),
-        "answer" => {
-            let answer_val = body.answer.unwrap_or(Value::Null);
-            state.control_plane.answer_ask_in_session(
-                sid,
-                &body.request_id,
-                body.expected_version,
-                answer_val,
-            )
-        }
-        other => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_decision",
-                format!("unsupported decision `{other}`; expected approve|reject|answer"),
-            );
-        }
+    if !matches!(decision.as_str(), "approve" | "reject" | "answer") {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_decision",
+            format!("unsupported decision `{decision}`; expected approve|reject|answer"),
+        );
+    }
+
+    let plane = Arc::clone(&state.control_plane);
+    let sid_owned = sid.to_string();
+    let req_id = body.request_id.clone();
+    let decision_clone = decision.clone();
+    let expected_version = body.expected_version;
+    let answer_val = body.answer.unwrap_or(Value::Null);
+
+    let outcome = match run_blocking(move || match decision_clone.as_str() {
+        "approve" => plane.approve_control_request_in_session(&sid_owned, &req_id, expected_version),
+        "reject" => plane.cancel_approval_request_in_session(&sid_owned, &req_id, expected_version),
+        _ => plane.answer_ask_in_session(&sid_owned, &req_id, expected_version, answer_val),
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(resp) => return resp,
     };
-    match result {
+
+    match outcome {
         Ok(payload) => {
-            let evt_id = format!("approval:{}:{}", body.request_id, now_unix_ms());
+            let evt_id = state
+                .control_plane
+                .event_bus()
+                .next_event_id(&format!("approval:{}", body.request_id));
             state.control_plane.event_bus().publish_control_event(
                 sid,
                 "approval:resolved",
@@ -667,6 +807,9 @@ async fn handle_approval_decision(
                     "result": payload,
                 }),
             )
+        }
+        Err(err) if err.contains("approval_session_mismatch") => {
+            error_response(StatusCode::FORBIDDEN, "approval_session_mismatch", err)
         }
         Err(err) => error_response(StatusCode::CONFLICT, "approval_failed", err),
     }
@@ -690,22 +833,82 @@ impl TurnEventSink for NoopTurnEventSink {
     fn emit(&self, _name: &str, _payload: TurnStreamEvent) {}
 }
 
+struct ActiveTurnGuard {
+    active_turns: Arc<Mutex<HashSet<String>>>,
+    session_id: String,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Drop for ActiveTurnGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .active_turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.remove(&self.session_id);
+    }
+}
+
 async fn handle_start_turn(
     req: Request<Incoming>,
     sid: &str,
     state: &ServerState,
 ) -> Response<ServerBody> {
-    if !is_valid_session_id(sid) {
+    if !is_valid_identifier(sid) {
         return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
     }
     let body: StartTurnBody = match read_json_body(req, state.max_body_bytes).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let turn_id = body
-        .turn_id
-        .filter(|id| !id.trim().is_empty())
-        .unwrap_or_else(|| format!("turn-{}", uuid::Uuid::now_v7()));
+    if body.message.trim().is_empty() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "empty_message",
+            "turn message cannot be empty",
+        );
+    }
+    let turn_id = match body.turn_id {
+        Some(raw) if !raw.trim().is_empty() => {
+            let trimmed = raw.trim().to_string();
+            if !is_valid_identifier(&trimmed) {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_turn_id",
+                    "turnId contains invalid characters",
+                );
+            }
+            trimmed
+        }
+        _ => format!("turn-{}", uuid::Uuid::now_v7()),
+    };
+
+    let Ok(permit) = Arc::clone(&state.turn_semaphore).try_acquire_owned() else {
+        return error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "turn_concurrency_limit",
+            "server reached maximum concurrent HTTP turns",
+        );
+    };
+    {
+        let mut active = state
+            .active_turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !active.insert(sid.to_string()) {
+            return error_response(
+                StatusCode::CONFLICT,
+                "session_turn_in_progress",
+                format!("session `{sid}` already has an active turn"),
+            );
+        }
+    }
+
+    let turn_guard = ActiveTurnGuard {
+        active_turns: Arc::clone(&state.active_turns),
+        session_id: sid.to_string(),
+        _permit: permit,
+    };
     let cmd = StartTurnStreamCommand {
         turn_id: turn_id.clone(),
         input: TurnInput {
@@ -725,16 +928,35 @@ async fn handle_start_turn(
         },
     };
     let plane = Arc::clone(&state.control_plane);
+    let sid_owned = sid.to_string();
+    let turn_id_for_worker = turn_id.clone();
     tokio::task::spawn_blocking(move || {
-        plane.start_turn_stream(&NoopTurnEventSink, cmd);
+        let _guard = turn_guard;
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            plane.start_turn_stream(&NoopTurnEventSink, cmd);
+        }));
+        if run.is_err() {
+            let evt_id = plane
+                .event_bus()
+                .next_event_id(&format!("panic:{turn_id_for_worker}"));
+            plane.event_bus().publish_control_event(
+                &sid_owned,
+                "turn:failed",
+                &evt_id,
+                EventAttentionTier::Decision,
+                &json!({
+                    "sessionId": sid_owned,
+                    "turnId": turn_id_for_worker,
+                    "error": "turn worker panicked",
+                    "attentionTier": EventAttentionTier::Decision,
+                }),
+            );
+        }
     });
+
     json_response(
         StatusCode::ACCEPTED,
-        &json!({
-            "sessionId": sid,
-            "turnId": turn_id,
-            "accepted": true,
-        }),
+        &json!({ "sessionId": sid, "turnId": turn_id, "accepted": true }),
     )
 }
 
@@ -744,7 +966,7 @@ fn handle_sse_events(
     query: Option<&str>,
     state: &ServerState,
 ) -> Response<ServerBody> {
-    if !is_valid_session_id(sid) {
+    if !is_valid_identifier(sid) {
         return error_response(StatusCode::BAD_REQUEST, "invalid_session_id", "invalid session id");
     }
     let min_tier = match query_param(query, "min_tier") {
@@ -767,7 +989,7 @@ fn handle_sse_events(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let (replay, rx) = state
+    let subscription = state
         .control_plane
         .event_bus()
         .subscribe(sid, min_tier, last_event_id);
@@ -777,8 +999,7 @@ fn handle_sse_events(
     let shutdown_rx = state.shutdown_rx.clone();
 
     tokio::spawn(run_sse_stream(
-        replay,
-        rx,
+        subscription,
         tx,
         target_session,
         min_tier,
@@ -795,19 +1016,29 @@ fn handle_sse_events(
         .unwrap_or_else(|_| Response::new(ServerBody::Static(None)))
 }
 
-
 async fn run_sse_stream(
-    replay: Vec<pony_agent_core::agent::sse_adapter::SseEventEnvelope>,
-    mut rx: broadcast::Receiver<pony_agent_core::agent::sse_adapter::SseEventEnvelope>,
+    mut subscription: SseSubscription,
     tx: mpsc::Sender<Bytes>,
     target_session: String,
     min_tier: EventAttentionTier,
     heartbeat_interval: Duration,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
+    if *shutdown_rx.borrow() {
+        return;
+    }
+    if subscription.replay_gap {
+        let gap = Bytes::from_static(
+            b"event: stream:gap\ndata: {\"reason\":\"last_event_id_evicted\"}\n\n",
+        );
+        if tx.send(gap).await.is_err() {
+            return;
+        }
+    }
+
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut seen_order: VecDeque<String> = VecDeque::new();
-    for env in replay {
+    for env in subscription.replay {
         seen_ids.insert(env.event_id.clone());
         seen_order.push_back(env.event_id);
         if tx.send(Bytes::from(env.frame)).await.is_err() {
@@ -824,6 +1055,7 @@ async fn run_sse_stream(
 
     loop {
         tokio::select! {
+            () = tx.closed() => break,
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
                     break;
@@ -834,7 +1066,7 @@ async fn run_sse_stream(
                     break;
                 }
             }
-            recv = rx.recv() => {
+            recv = subscription.rx.recv() => {
                 if !forward_sse_recv(recv, &tx, &target_session, min_tier, &mut seen_ids, &mut seen_order).await {
                     break;
                 }
@@ -844,7 +1076,7 @@ async fn run_sse_stream(
 }
 
 async fn forward_sse_recv(
-    recv: Result<pony_agent_core::agent::sse_adapter::SseEventEnvelope, broadcast::error::RecvError>,
+    recv: Result<SseEventEnvelope, broadcast::error::RecvError>,
     tx: &mpsc::Sender<Bytes>,
     target_session: &str,
     min_tier: EventAttentionTier,
