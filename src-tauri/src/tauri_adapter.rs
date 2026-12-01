@@ -168,7 +168,7 @@ where
                         .heartbeat(&session_id, None, now_ms, None);
                 }
             }
-            _ = cancel_token.cancelled(), if !cancelled_observed => {
+            () = cancel_token.cancelled(), if !cancelled_observed => {
                 cancelled_observed = true;
                 eprintln!(
                     "[pony-agent] {task_kind} task turn={turn_id} session={session_id} cancelled by cancel_tree"
