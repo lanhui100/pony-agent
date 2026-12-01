@@ -260,6 +260,9 @@ impl<S: TurnEventSink> TurnEventSink for HeartbeatTurnEventSink<'_, S> {
                 name, &payload,
             ));
         }
+        self.plane
+            .event_bus
+            .publish_turn_event(&self.session_id, name, &payload);
         self.inner.emit(name, payload);
     }
 
@@ -340,6 +343,11 @@ impl HostControlPlane {
     /// P1-C：获取本控制面实例隔离的热会话内存 LRU 闲置换出缓存。
     pub fn session_cache(&self) -> &Arc<pony_storage::session_lru::SessionLruCache<String>> {
         &self.session_cache
+    }
+
+    /// P2-A：获取本控制面实例隔离的实时 SSE/控制面事件总线。
+    pub fn event_bus(&self) -> &Arc<crate::agent::sse_adapter::ControlPlaneEventBus> {
+        &self.event_bus
     }
 
     /// P0-C：同步图步入口 `advance_graph_run_step` 的 `TrackedSessionGuard` 包装。

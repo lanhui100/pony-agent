@@ -140,6 +140,212 @@ pub fn collect_turn_stream_frames(
     sink.frames()
 }
 
+
+/// P2-A：事件流分级过滤阈值比较（`Detail < Milestone < Decision`）。
+#[must_use]
+pub const fn tier_meets_min(
+    tier: pony_protocol::attention::EventAttentionTier,
+    min_tier: pony_protocol::attention::EventAttentionTier,
+) -> bool {
+    const fn rank(t: pony_protocol::attention::EventAttentionTier) -> u8 {
+        match t {
+            pony_protocol::attention::EventAttentionTier::Detail => 0,
+            pony_protocol::attention::EventAttentionTier::Milestone => 1,
+            pony_protocol::attention::EventAttentionTier::Decision => 2,
+        }
+    }
+    rank(tier) >= rank(min_tier)
+}
+
+/// P2-A：解析 HTTP/ACP 查询参数中的分级阈值（不区分大小写）。
+#[must_use]
+pub fn parse_attention_tier(raw: &str) -> Option<pony_protocol::attention::EventAttentionTier> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "detail" => Some(pony_protocol::attention::EventAttentionTier::Detail),
+        "milestone" => Some(pony_protocol::attention::EventAttentionTier::Milestone),
+        "decision" => Some(pony_protocol::attention::EventAttentionTier::Decision),
+        _ => None,
+    }
+}
+
+/// 广播到 HTTP/SSE 与 ACP 订阅者的单条事件封套（含已格式化 SSE 帧与分级标签）。
+#[derive(Debug, Clone)]
+pub struct SseEventEnvelope {
+    pub session_id: String,
+    pub event_name: String,
+    pub event_id: String,
+    pub attention_tier: pony_protocol::attention::EventAttentionTier,
+    pub frame: String,
+}
+
+const DEFAULT_BUS_CAPACITY: usize = 512;
+const MAX_REPLAY_PER_SESSION: usize = 128;
+const MAX_REPLAY_SESSIONS: usize = 256;
+
+#[derive(Debug, Default)]
+struct ReplayState {
+    by_session: std::collections::HashMap<String, std::collections::VecDeque<SseEventEnvelope>>,
+    session_order: std::collections::VecDeque<String>,
+}
+
+/// P2-A：按 `HostControlPlane` 实例隔离的实时 SSE/控制面事件总线。
+///
+/// - 实时订阅走有界 `tokio::sync::broadcast`（慢消费方收到 `Lagged` 信号而非阻塞发布端）；
+/// - 按会话维护有界重放环（支持 `Last-Event-ID` 断线续传），并在 `delete_session` 时清理。
+pub struct ControlPlaneEventBus {
+    tx: tokio::sync::broadcast::Sender<SseEventEnvelope>,
+    replay: Mutex<ReplayState>,
+}
+
+impl std::fmt::Debug for ControlPlaneEventBus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlPlaneEventBus")
+            .field("receiver_count", &self.tx.receiver_count())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for ControlPlaneEventBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ControlPlaneEventBus {
+    #[must_use]
+    pub fn new() -> Self {
+        let (tx, _rx) = tokio::sync::broadcast::channel(DEFAULT_BUS_CAPACITY);
+        Self {
+            tx,
+            replay: Mutex::new(ReplayState::default()),
+        }
+    }
+
+    fn record_and_broadcast(&self, envelope: SseEventEnvelope) {
+        {
+            let mut guard = self
+                .replay
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let is_new = !guard.by_session.contains_key(&envelope.session_id);
+            if is_new {
+                if guard.by_session.len() >= MAX_REPLAY_SESSIONS {
+                    if let Some(evicted) = guard.session_order.pop_front() {
+                        guard.by_session.remove(&evicted);
+                    }
+                }
+                guard.session_order.push_back(envelope.session_id.clone());
+            }
+            let ring = guard
+                .by_session
+                .entry(envelope.session_id.clone())
+                .or_default();
+            if ring.len() >= MAX_REPLAY_PER_SESSION {
+                let _ = ring.pop_front();
+            }
+            ring.push_back(envelope.clone());
+        }
+        let _ = self.tx.send(envelope);
+    }
+
+    /// 发布一条 `TurnStreamEvent`：自动补齐 `attention_tier`、编码标准 SSE 帧并广播。
+    pub fn publish_turn_event(&self, session_id: &str, name: &str, payload: &TurnStreamEvent) {
+        let tier = payload.attention_tier.unwrap_or_else(|| {
+            crate::agent::attention::classify_turn_stream_event(name, payload)
+        });
+        let mut enriched = payload.clone();
+        enriched.attention_tier = Some(tier);
+        if let Ok(frame) = format_sse_event(name, &enriched) {
+            let event_id = enriched
+                .event_id
+                .clone()
+                .unwrap_or_else(|| enriched.turn_id.clone());
+            self.record_and_broadcast(SseEventEnvelope {
+                session_id: session_id.to_string(),
+                event_name: name.to_string(),
+                event_id,
+                attention_tier: tier,
+                frame,
+            });
+        }
+    }
+
+    /// 发布控制面生命周期事件（如 `session:cancelled`、`mailbox:delivered`、`approval:resolved`）。
+    pub fn publish_control_event(
+        &self,
+        session_id: &str,
+        event_name: &str,
+        event_id: &str,
+        tier: pony_protocol::attention::EventAttentionTier,
+        data: &serde_json::Value,
+    ) {
+        if let Ok(encoded) = serde_json::to_string(data) {
+            let mut frame = String::with_capacity(
+                32 + event_name.len() + event_id.len() + encoded.len(),
+            );
+            frame.push_str("event: ");
+            frame.push_str(event_name);
+            frame.push('\n');
+            frame.push_str("id: ");
+            frame.push_str(event_id);
+            frame.push('\n');
+            for line in encoded.lines() {
+                frame.push_str("data: ");
+                frame.push_str(line);
+                frame.push('\n');
+            }
+            frame.push('\n');
+            self.record_and_broadcast(SseEventEnvelope {
+                session_id: session_id.to_string(),
+                event_name: event_name.to_string(),
+                event_id: event_id.to_string(),
+                attention_tier: tier,
+                frame,
+            });
+        }
+    }
+
+    /// 订阅指定会话的 SSE 事件流：先建立 live 接收端再读取重放环，避免交界窗口丢事件。
+    pub fn subscribe(
+        &self,
+        session_id: &str,
+        min_tier: pony_protocol::attention::EventAttentionTier,
+        last_event_id: Option<&str>,
+    ) -> (
+        Vec<SseEventEnvelope>,
+        tokio::sync::broadcast::Receiver<SseEventEnvelope>,
+    ) {
+        let rx = self.tx.subscribe();
+        let replay = {
+            let guard = self
+                .replay
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.by_session.get(session_id).map_or_else(Vec::new, |ring| {
+                let start_idx = last_event_id
+                    .and_then(|last| ring.iter().position(|e| e.event_id == last))
+                    .map_or(0, |pos| pos + 1);
+                ring.iter()
+                    .skip(start_idx)
+                    .filter(|e| tier_meets_min(e.attention_tier, min_tier))
+                    .cloned()
+                    .collect()
+            })
+        };
+        (replay, rx)
+    }
+
+    /// 会话删除时清理重放环，防止内存残留。
+    pub fn clear_session(&self, session_id: &str) {
+        let mut guard = self
+            .replay
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.by_session.remove(session_id);
+        guard.session_order.retain(|s| s != session_id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
