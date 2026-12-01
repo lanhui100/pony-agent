@@ -86,8 +86,6 @@ pub struct UpdateGoalResult {
 /// 契约 C2：进程内缓存 + JSON sidecar 懒加载。`None` 表示尚未从磁盘加载（首次访问时加载）；
 /// 内存中的 map 是权威读面，写入成功后立即落盘（原子替换）。损坏/不可读的 sidecar 降级为空，
 /// 绝不 panic。
-static SESSION_GOALS: Mutex<Option<HashMap<String, GoalData>>> = Mutex::new(None);
-static GOAL_STORE_DEGRADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// B130：goal 领域事实的进程级广播（宿主事件 `goal://*` 的唯一真源）。
 ///
@@ -148,7 +146,6 @@ pub fn notify_goal_rounds_stopped(
 /// 宿主注入的观察者（桌面层安装一次；测试可替换）。
 pub type GoalEventObserver = dyn Fn(&GoalEvent) + Send + Sync;
 
-static GOAL_EVENT_OBSERVER: Mutex<Option<std::sync::Arc<GoalEventObserver>>> = Mutex::new(None);
 
 /// P0-C：实例级 Goal 存储与事件观察者作用域（消除 `HostControlPlane` 对进程级全局静态的强绑定）。
 ///
@@ -357,10 +354,7 @@ static GLOBAL_GOAL_SCOPE: GoalStoreScope = GoalStoreScope::new_global();
 ///
 /// 观察者在 goal 写锁**释放之后**被调用，故可以安全地回调本模块的读面（`get_goal` 等）。
 pub fn install_goal_event_observer(observer: std::sync::Arc<GoalEventObserver>) {
-    let mut slot = GOAL_EVENT_OBSERVER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *slot = Some(observer);
+    GoalStoreScope::global().install_observer(observer);
 }
 
 /// 测试接缝：复位进程级观察者（集成测试与 lib 单测共用同一进程观察者槽位）。
@@ -371,7 +365,8 @@ pub fn install_goal_event_observer(observer: std::sync::Arc<GoalEventObserver>) 
 /// 避免集成测试被迫自己再造一份观察者管理。
 #[doc(hidden)]
 pub fn reset_goal_event_observer_for_test() {
-    let mut slot = GOAL_EVENT_OBSERVER
+    let mut slot = GoalStoreScope::global()
+        .observer
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     *slot = None;
@@ -382,13 +377,7 @@ pub fn reset_goal_event_observer_for_test() {
 /// 失败语义：观察者自身的发射失败只由观察者记录诊断，**绝不回滚已落盘的目标变更**
 /// （与 `docs/architecture/plan-goal-contract.md` §7「发射失败只记诊断」一致）。
 fn notify_goal_event(event: &GoalEvent) {
-    let observer = GOAL_EVENT_OBSERVER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    if let Some(observer) = observer {
-        observer(event);
-    }
+    GoalStoreScope::global().notify_event(event);
 }
 
 #[cfg(test)]
@@ -425,7 +414,8 @@ pub fn goal_store_path() -> PathBuf {
 }
 
 fn goal_store_guard() -> std::sync::MutexGuard<'static, Option<HashMap<String, GoalData>>> {
-    SESSION_GOALS
+    GoalStoreScope::global()
+        .goals
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -465,7 +455,7 @@ fn purge_legacy_goal_entries(goals: &mut HashMap<String, GoalData>) -> Vec<Strin
 
 /// 契约 C2：读取 sidecar。文件缺失返回空 map；不可读或 JSON 损坏置 degraded 标记。
 fn load_goal_store() -> HashMap<String, GoalData> {
-    load_goal_store_from(&goal_store_path(), &GOAL_STORE_DEGRADED)
+    load_goal_store_from(&goal_store_path(), &GoalStoreScope::global().degraded)
 }
 
 fn load_goal_store_from(
@@ -558,7 +548,7 @@ fn persist_goal_store(
     goals: &HashMap<String, GoalData>,
     explicit_removals: &[String],
 ) -> Result<(), String> {
-    persist_goal_store_to(&goal_store_path(), &GOAL_STORE_DEGRADED, goals, explicit_removals)
+    persist_goal_store_to(&goal_store_path(), &GoalStoreScope::global().degraded, goals, explicit_removals)
 }
 
 fn persist_goal_store_to(
@@ -1991,7 +1981,7 @@ mod wave1_tests {
 
         // 损坏后 reset，store 应当判定为 degraded
         reset_goal_store_for_test();
-        assert!(GOAL_STORE_DEGRADED.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(GoalStoreScope::global().is_degraded());
 
         // 尝试新建目标，必须拒绝覆写磁盘损坏数据
         let res = create_goal(CreateGoalArgs {

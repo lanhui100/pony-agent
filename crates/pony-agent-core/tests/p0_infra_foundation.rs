@@ -396,3 +396,41 @@ fn p0_c_host_turn_engine_with_cancel_tree_aborts_precancelled_child_and_marks_in
         AgentRuntimeStateKind::Interrupted
     );
 }
+
+#[test]
+fn p0_c_global_goal_scope_shares_single_source_with_free_functions() {
+    use pony_storage::goal::{clear_goal, create_goal, get_goal, test_support, CreateGoalArgs, GetGoalArgs, GoalStoreScope};
+
+    let _lock = test_support::lock();
+    let sid = "sess-global-goal-sync";
+    let _ = clear_goal(sid);
+
+    let created = create_goal(CreateGoalArgs {
+        session_id: Some(sid.to_string()),
+        objective: "single source of truth".to_string(),
+        max_goal_rounds: Some(2),
+    })
+    .expect("free create_goal");
+    let from_scope = GoalStoreScope::global()
+        .get_goal(GetGoalArgs {
+            session_id: Some(sid.to_string()),
+        })
+        .expect("global scope get_goal")
+        .goal
+        .expect("goal must be visible in GoalStoreScope::global()");
+    assert_eq!(from_scope.id, created.goal.id);
+
+    assert!(
+        GoalStoreScope::global()
+            .clear_goal(sid)
+            .expect("global scope clear_goal")
+    );
+    assert!(
+        get_goal(GetGoalArgs {
+            session_id: Some(sid.to_string()),
+        })
+        .expect("free get_goal after clear")
+        .goal
+        .is_none()
+    );
+}

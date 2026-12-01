@@ -132,7 +132,7 @@ where
     let cancel_token = app
         .state::<HostControlPlane>()
         .cancel_tree()
-        .session_token(&session_id);
+        .ensure_session_token(&session_id);
     let mut blocking_handle = tauri::async_runtime::spawn_blocking(move || {
         let _retry_observer = install_turn_retry_observer(
             Arc::clone(&sink_for_task),
@@ -141,29 +141,39 @@ where
         );
         f(&app_for_blocking, sink_for_task.as_ref())
     });
-    // P0-C：异步监督层——10s 定时心跳兜底（防 >30s 静默推理/工具假过期）+ 级联取消即刻唤醒退出。
+    // P0-C：异步监督层——10s 定时心跳兜底（防 >30s 静默推理/工具假过期）+ cancel_tree 监听；
+    // 注意：取消唤醒后仍等待 blocking_handle 收口，确保 _cleanup (TaskCleanupGuard) 不在后台线程
+    // 仍活跃时过早注销 sink / TurnTaskRegistry。
     let mut heartbeat_tick = tokio::time::interval_at(
         tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         std::time::Duration::from_secs(10),
     );
+    let mut cancelled_observed = false;
     let result = loop {
         tokio::select! {
             res = &mut blocking_handle => break res,
-            _ = heartbeat_tick.tick() => {
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                let _ = app
-                    .state::<HostControlPlane>()
-                    .agent_state_tracker()
-                    .heartbeat(&session_id, None, now_ms, None);
+            _ = heartbeat_tick.tick(), if !cancelled_observed => {
+                let plane = app.state::<HostControlPlane>();
+                if plane.cancel_tree().is_session_cancelled(&session_id) {
+                    cancelled_observed = true;
+                    eprintln!(
+                        "[pony-agent] {task_kind} task turn={turn_id} session={session_id} observed cancel_tree cancellation"
+                    );
+                } else {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let _ = plane
+                        .agent_state_tracker()
+                        .heartbeat(&session_id, None, now_ms, None);
+                }
             }
-            _ = cancel_token.cancelled() => {
+            _ = cancel_token.cancelled(), if !cancelled_observed => {
+                cancelled_observed = true;
                 eprintln!(
                     "[pony-agent] {task_kind} task turn={turn_id} session={session_id} cancelled by cancel_tree"
                 );
-                return Err(format!("{task_kind} task turn={turn_id} cancelled"));
             }
         }
     };

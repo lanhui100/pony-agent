@@ -681,6 +681,7 @@ impl HostTurnEngine {
         }
         let thread_session_id = session_id.clone();
         let worker_cooldown = self.cooldown_registry.clone();
+        let worker_cancel_token = child_token.clone();
         let prompt_owned = request.prompt.to_string();
         let selection = request.provider_selection.cloned();
         let parent_traceparent = request
@@ -700,6 +701,10 @@ impl HostTurnEngine {
         // 内部构建并持有，跨线程只传 outcome（TurnResult: Clone + Send 数据）。
         let (tx, rx) = mpsc::channel::<Result<crate::agent::runtime::TurnResult, String>>();
         let worker = std::thread::spawn(move || {
+            if worker_cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+                let _ = tx.send(Err("subagent_cancelled".to_string()));
+                return;
+            }
             // Wave-61 C.2：并发许可必须**随工作线程**存活。父线程在超时分支提前 return 时
             // worker 仍在跑（孤儿会话），若许可留在父线程会被提前归还，实际并发会突破
             // 生效并发上限。move 进本线程后，只有线程真正结束才归还。
