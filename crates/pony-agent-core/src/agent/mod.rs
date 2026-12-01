@@ -1,6 +1,7 @@
 pub use pony_protocol::agent_state;
 pub mod agent_state_tracker;
 pub mod cancel_tree;
+pub mod priority_queue;
 pub use pony_tools::app_settings;
 pub use pony_tools::ask_control;
 pub use pony_storage::ask_persistence;

@@ -306,6 +306,126 @@ impl GoalStoreScope {
         Ok(CreateGoalResult { goal })
     }
 
+
+    pub fn update_goal(&self, args: UpdateGoalArgs) -> Result<UpdateGoalResult, String> {
+        let session = resolve_session(args.session_id, "update_goal")?;
+        let mut guard = self
+            .goals
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_none() {
+            *guard = Some(if self.in_memory_only {
+                HashMap::new()
+            } else {
+                load_goal_store_from(&self.effective_path(), &self.degraded)
+            });
+        }
+        let goals = guard.as_mut().expect("goal store must be loaded");
+        let previous = goals.get(&session).cloned();
+
+        let updated = {
+            let current = goals
+                .get_mut(&session)
+                .ok_or_else(|| "No goal found for this session".to_string())?;
+
+            if current.id != args.goal_id {
+                return Err("Goal ID mismatch".to_string());
+            }
+
+            if current.revision != args.revision {
+                return Err(format!(
+                    "Stale revision: expected {}, got {}",
+                    current.revision, args.revision
+                ));
+            }
+
+            match args.action {
+                UpdateGoalAction::Pause => {
+                    if current.phase != "active" {
+                        return Err(format!("Cannot pause goal in phase '{}'", current.phase));
+                    }
+                    current.phase = "paused".to_string();
+                    current.activation = GoalActivation::Disarmed;
+                }
+                UpdateGoalAction::Resume => {
+                    if current.phase == "completed" {
+                        return Err("Cannot resume a completed goal".to_string());
+                    }
+                    if current.rounds_started >= current.max_goal_rounds {
+                        return Err(format!(
+                            "Cannot resume goal: rounds budget exhausted ({}/{})",
+                            current.rounds_started, current.max_goal_rounds
+                        ));
+                    }
+                    current.phase = "active".to_string();
+                    current.activation = GoalActivation::Armed;
+                    current.blocked_reason = None;
+                }
+                UpdateGoalAction::Complete => {
+                    if current.phase == "completed" {
+                        return Err("Goal is already completed".to_string());
+                    }
+                    current.phase = "completed".to_string();
+                    current.activation = GoalActivation::Disarmed;
+                    current.blocked_reason = None;
+                }
+                UpdateGoalAction::Blocked => {
+                    if current.phase == "completed" {
+                        return Err("Cannot block a completed goal".to_string());
+                    }
+                    if current.rounds_started < GOAL_BLOCK_MIN_ROUNDS {
+                        return Err(format!(
+                            "goal_block_threshold: blocked requires at least {GOAL_BLOCK_MIN_ROUNDS}                              goal rounds, current rounds_started={}",
+                            current.rounds_started
+                        ));
+                    }
+                    let reason = args
+                        .blocked_reason
+                        .ok_or_else(|| "Blocked action requires blocked_reason".to_string())?;
+                    current.phase = "blocked".to_string();
+                    current.activation = GoalActivation::Disarmed;
+                    current.blocked_reason = Some(reason);
+                }
+                UpdateGoalAction::Edit => {
+                    if current.phase == "completed" {
+                        return Err("Cannot edit a completed goal".to_string());
+                    }
+                    if let Some(obj) = args.objective {
+                        current.objective = obj;
+                    }
+                    if let Some(max) = args.max_goal_rounds {
+                        current.max_goal_rounds = max;
+                    }
+                }
+            }
+
+            current.revision += 1;
+            current.clone()
+        };
+
+        if !self.in_memory_only {
+            if let Err(error) =
+                persist_goal_store_to(&self.effective_path(), &self.degraded, goals, &[])
+            {
+                match previous {
+                    Some(previous) => {
+                        goals.insert(session, previous);
+                    }
+                    None => {
+                        goals.remove(&session);
+                    }
+                }
+                return Err(error);
+            }
+        }
+
+        drop(guard);
+        self.notify_event(&GoalEvent::Changed {
+            goal: updated.clone(),
+        });
+        Ok(UpdateGoalResult { goal: updated })
+    }
+
     pub fn clear_goal(&self, session_id: &str) -> Result<bool, String> {
         let session = session_id.trim();
         if session.is_empty() {
@@ -1376,113 +1496,7 @@ pub fn get_goal(args: GetGoalArgs) -> Result<GetGoalResult, String> {
 }
 
 pub fn update_goal(args: UpdateGoalArgs) -> Result<UpdateGoalResult, String> {
-    let session = resolve_session(args.session_id, "update_goal")?;
-    let mut guard = goal_store_guard();
-    ensure_goal_store_loaded(&mut guard);
-    let goals = guard.as_mut().expect("goal store must be loaded");
-    let previous = goals.get(&session).cloned();
-
-    let updated = {
-        let current = goals
-            .get_mut(&session)
-            .ok_or_else(|| "No goal found for this session".to_string())?;
-
-        if current.id != args.goal_id {
-            return Err("Goal ID mismatch".to_string());
-        }
-
-        if current.revision != args.revision {
-            return Err(format!(
-                "Stale revision: expected {}, got {}",
-                current.revision, args.revision
-            ));
-        }
-
-        match args.action {
-            UpdateGoalAction::Pause => {
-                if current.phase != "active" {
-                    return Err(format!("Cannot pause goal in phase '{}'", current.phase));
-                }
-                current.phase = "paused".to_string();
-                current.activation = GoalActivation::Disarmed;
-            }
-            UpdateGoalAction::Resume => {
-                if current.phase == "completed" {
-                    return Err("Cannot resume a completed goal".to_string());
-                }
-                if current.rounds_started >= current.max_goal_rounds {
-                    return Err(format!(
-                        "Cannot resume goal: rounds budget exhausted ({}/{})",
-                        current.rounds_started, current.max_goal_rounds
-                    ));
-                }
-                current.phase = "active".to_string();
-                current.activation = GoalActivation::Armed;
-                current.blocked_reason = None;
-            }
-            UpdateGoalAction::Complete => {
-                if current.phase == "completed" {
-                    return Err("Goal is already completed".to_string());
-                }
-                current.phase = "completed".to_string();
-                current.activation = GoalActivation::Disarmed;
-                current.blocked_reason = None;
-            }
-            UpdateGoalAction::Blocked => {
-                if current.phase == "completed" {
-                    return Err("Cannot block a completed goal".to_string());
-                }
-                // O5：硬门槛（对齐 DSH `GOAL_TOOL_BLOCK_THRESHOLD`）。错误串前缀是稳定契约：
-                // 工具层据此映射 `goal_block_threshold` 错误码，不得改成别的措辞。
-                if current.rounds_started < GOAL_BLOCK_MIN_ROUNDS {
-                    return Err(format!(
-                        "goal_block_threshold: blocked requires at least {GOAL_BLOCK_MIN_ROUNDS} \
-                         goal rounds, current rounds_started={}",
-                        current.rounds_started
-                    ));
-                }
-                let reason = args
-                    .blocked_reason
-                    .ok_or_else(|| "Blocked action requires blocked_reason".to_string())?;
-                current.phase = "blocked".to_string();
-                current.activation = GoalActivation::Disarmed;
-                current.blocked_reason = Some(reason);
-            }
-            UpdateGoalAction::Edit => {
-                if current.phase == "completed" {
-                    return Err("Cannot edit a completed goal".to_string());
-                }
-                if let Some(obj) = args.objective {
-                    current.objective = obj;
-                }
-                if let Some(max) = args.max_goal_rounds {
-                    current.max_goal_rounds = max;
-                }
-            }
-        }
-
-        current.revision += 1;
-        current.clone()
-    };
-
-    if let Err(error) = persist_goal_store(goals, &[]) {
-        match previous {
-            Some(previous) => {
-                goals.insert(session, previous);
-            }
-            None => {
-                goals.remove(&session);
-            }
-        }
-        return Err(error);
-    }
-
-    // B130：人类命令（/goal、GoalBar 按钮）与模型工具共用本入口，事件在此统一发射。
-    drop(guard);
-    notify_goal_event(&GoalEvent::Changed {
-        goal: updated.clone(),
-    });
-    Ok(UpdateGoalResult { goal: updated })
+    GoalStoreScope::global().update_goal(args)
 }
 
 /// 契约 C-3：删除该 session 的目标记录并原子持久化；返回是否真的删掉了记录。

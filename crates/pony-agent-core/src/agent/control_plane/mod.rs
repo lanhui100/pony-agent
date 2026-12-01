@@ -132,6 +132,8 @@ pub struct HostControlPlane {
     agent_state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker>,
     /// P0-C：实例级 Goal 存储与观察者作用域。
     goal_scope: Arc<pony_storage::goal::GoalStoreScope>,
+    /// P1-A：是否由调用方显式注入了隔离 `goal_scope`（决定 `delete_session` 是否同步清理全局槽）。
+    has_custom_goal_scope: bool,
 }
 
 impl HostControlPlane {
@@ -245,6 +247,7 @@ impl HostControlPlaneBuilder {
     }
 
     pub fn build(self) -> HostControlPlane {
+        let has_custom_goal_scope = self.goal_scope.is_some();
         let (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, mut runtime) =
             build_p0_infra_and_runtime(self.runtime, self.goal_scope);
         let capability_registry = runtime.capability_registry_handle();
@@ -439,6 +442,7 @@ impl HostControlPlaneBuilder {
             cancel_tree,
             agent_state_tracker,
             goal_scope,
+            has_custom_goal_scope,
         }
     }
 }
@@ -463,6 +467,18 @@ fn build_p0_infra_and_runtime(
     let runtime = match provided {
         Some(mut rt) => {
             rt.cooldown_registry = Arc::clone(&cooldown_registry);
+            // P1-A：即使调用方经 `HostControlPlaneBuilder::runtime(rt)` 注入已有 runtime，
+            // 也为当前控制面装配独立的实例级 `HostTurnEngine`，彻底解除全局 `OnceLock` 串话。
+            let scoped_engine = Arc::new(
+                crate::agent::subagent_runtime::HostTurnEngine::new()
+                    .with_workspace_root(rt.workspace_root().map(std::path::PathBuf::from))
+                    .with_shared_sessions(Some(rt.sessions_handle()))
+                    .with_scope(Arc::clone(&subagent_scope))
+                    .with_cancel_tree(Arc::clone(&cancel_tree))
+                    .with_state_tracker(Arc::clone(&agent_state_tracker))
+                    .with_cooldown_registry(Arc::clone(&cooldown_registry)),
+            );
+            subagent_scope.set_engine(scoped_engine);
             rt
         }
         None => AgentRuntimeBuilder::new()

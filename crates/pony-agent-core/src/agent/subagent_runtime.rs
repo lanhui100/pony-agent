@@ -72,6 +72,10 @@ pub struct SubagentRunRequest<'a> {
     pub workspace_id: Option<&'a str>,
     /// 是否把父会话已完成历史带进子 turn 作为 seed。
     pub fork_context: bool,
+    /// P1-A：有界优先级队列调度优先级（默认 `Normal`）。
+    pub priority: crate::agent::priority_queue::SubagentPriority,
+    /// P1-A：队列等待超时覆写；`None` 时采用所属 `SubagentRuntimeScope` 的默认配置。
+    pub queue_wait: Option<Duration>,
 }
 
 impl<'a> SubagentRunRequest<'a> {
@@ -87,6 +91,8 @@ impl<'a> SubagentRunRequest<'a> {
             parent_session_id: None,
             workspace_id: None,
             fork_context: false,
+            priority: crate::agent::priority_queue::SubagentPriority::Normal,
+            queue_wait: None,
         }
     }
 }
@@ -337,8 +343,7 @@ pub fn subagent_gate_enter(prompt: &str) -> Result<SubagentInflightGuard, String
 /// `SubagentTurnEngine`、并发上限与在途计数，互不串扰。
 pub struct SubagentRuntimeScope {
     engine: std::sync::RwLock<Option<Arc<dyn SubagentTurnEngine>>>,
-    max_concurrent: AtomicUsize,
-    inflight: Arc<AtomicUsize>,
+    permit_queue: crate::agent::priority_queue::SubagentPermitQueue,
 }
 
 impl Default for SubagentRuntimeScope {
@@ -352,29 +357,24 @@ impl std::fmt::Debug for SubagentRuntimeScope {
         f.debug_struct("SubagentRuntimeScope")
             .field("max_concurrent", &self.max_concurrent())
             .field("inflight", &self.inflight())
+            .field("queued", &self.queue_len())
             .finish()
     }
 }
 
-/// 归属于某个 [`SubagentRuntimeScope`] 的并发许可守卫；Drop 时必然归还许可。
+/// 归属于某个 [`SubagentRuntimeScope`] 的并发许可守卫；Drop 时必然归还许可并唤醒队首等待者。
 pub struct ScopedSubagentInflightGuard {
-    inflight: Arc<AtomicUsize>,
-}
-
-impl Drop for ScopedSubagentInflightGuard {
-    fn drop(&mut self) {
-        self.inflight.fetch_sub(1, Ordering::SeqCst);
-    }
+    _permit: crate::agent::priority_queue::QueuedSubagentPermit,
 }
 
 impl SubagentRuntimeScope {
     pub fn new(configured_max: Option<usize>) -> Self {
-        let effective = normalize_subagent_max_concurrent(configured_max)
-            .unwrap_or(DEFAULT_SUBAGENT_MAX_CONCURRENT);
         Self {
             engine: std::sync::RwLock::new(None),
-            max_concurrent: AtomicUsize::new(effective),
-            inflight: Arc::new(AtomicUsize::new(0)),
+            permit_queue: crate::agent::priority_queue::SubagentPermitQueue::new(
+                configured_max,
+                crate::agent::priority_queue::SubagentQueueConfig::default(),
+            ),
         }
     }
 
@@ -397,44 +397,93 @@ impl SubagentRuntimeScope {
     }
 
     pub fn max_concurrent(&self) -> usize {
-        self.max_concurrent
-            .load(Ordering::SeqCst)
-            .clamp(1, SUBAGENT_MAX_CONCURRENT_CEILING)
+        self.permit_queue.max_concurrent()
     }
 
     pub fn set_max_concurrent(&self, configured: Option<usize>) -> usize {
-        let effective = normalize_subagent_max_concurrent(configured)
-            .unwrap_or(DEFAULT_SUBAGENT_MAX_CONCURRENT);
-        self.max_concurrent.store(effective, Ordering::SeqCst);
-        effective
+        self.permit_queue.set_max_concurrent(configured)
+    }
+
+    pub fn set_queue_config(&self, config: crate::agent::priority_queue::SubagentQueueConfig) {
+        self.permit_queue.set_queue_config(config);
     }
 
     pub fn inflight(&self) -> usize {
-        self.inflight.load(Ordering::SeqCst)
+        self.permit_queue.inflight()
     }
 
-    /// 实例作用域准入门：与全局门保持完全一致的 `prompt_too_large` / `subagent_busy` 契约。
+    pub fn queue_len(&self) -> usize {
+        self.permit_queue.queue_len()
+    }
+
+    /// 实例作用域瞬时准入门：与既有 `prompt_too_large` / `subagent_busy` 契约完全一致。
     pub fn gate_enter(&self, prompt: &str) -> Result<ScopedSubagentInflightGuard, String> {
-        if prompt.as_bytes().len() > SUBAGENT_MAX_PROMPT_BYTES {
-            return Err("prompt_too_large".to_string());
-        }
-        loop {
-            let limit = self.max_concurrent();
-            let current = self.inflight.load(Ordering::SeqCst);
-            if current >= limit {
-                return Err("subagent_busy".to_string());
-            }
-            if self
-                .inflight
-                .compare_exchange(current, current + 1, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            {
-                return Ok(ScopedSubagentInflightGuard {
-                    inflight: Arc::clone(&self.inflight),
-                });
-            }
+        self.gate_enter_queued(
+            prompt,
+            crate::agent::priority_queue::SubagentPriority::Normal,
+            Some(Duration::ZERO),
+            None,
+        )
+    }
+
+    /// P1-A：有界优先级队列准入门（支持优先级插队、背压 `subagent_queue_full` 与取消令牌唤醒）。
+    pub fn gate_enter_queued(
+        &self,
+        prompt: &str,
+        priority: crate::agent::priority_queue::SubagentPriority,
+        wait_timeout: Option<Duration>,
+        cancel_token: Option<&crate::agent::cancel_tree::CancelToken>,
+    ) -> Result<ScopedSubagentInflightGuard, String> {
+        let permit = self
+            .permit_queue
+            .acquire(prompt, priority, wait_timeout, cancel_token)
+            .map_err(|err| err.as_contract_str().to_string())?;
+        Ok(ScopedSubagentInflightGuard { _permit: permit })
+    }
+}
+
+thread_local! {
+    static ACTIVE_SUBAGENT_SCOPES: std::cell::RefCell<Vec<Arc<SubagentRuntimeScope>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// P1-A：当前线程活跃控制面子代理作用域的 RAII 栈守卫（支持嵌套回合，Drop 自动弹出）。
+pub struct ScopedSubagentContextGuard {
+    _private: (),
+}
+
+impl Drop for ScopedSubagentContextGuard {
+    fn drop(&mut self) {
+        ACTIVE_SUBAGENT_SCOPES.with(|stack| {
+            let _ = stack.borrow_mut().pop();
+        });
+    }
+}
+
+/// 将指定控制面的 [`SubagentRuntimeScope`] 压入当前线程作用域栈。
+pub fn enter_active_subagent_scope(
+    scope: Arc<SubagentRuntimeScope>,
+) -> ScopedSubagentContextGuard {
+    ACTIVE_SUBAGENT_SCOPES.with(|stack| {
+        stack.borrow_mut().push(scope);
+    });
+    ScopedSubagentContextGuard { _private: () }
+}
+
+/// 读取当前线程栈顶的 [`SubagentRuntimeScope`]（若未处于控制面回合内则返回 `None`）。
+pub fn active_subagent_scope() -> Option<Arc<SubagentRuntimeScope>> {
+    ACTIVE_SUBAGENT_SCOPES.with(|stack| stack.borrow().last().cloned())
+}
+
+/// P1-A：解析当前生效的子代理引擎——优先取当前控制面实例作用域绑定的引擎，
+/// 仅在未绑定或不在控制面作用域内时回落进程级 `SUBAGENT_ENGINE` 槽。
+pub fn active_subagent_engine() -> Option<Arc<dyn SubagentTurnEngine>> {
+    if let Some(scope) = active_subagent_scope() {
+        if let Some(engine) = scope.engine() {
+            return Some(engine);
         }
     }
+    subagent_engine()
 }
 
 /// 宿主默认引擎：独立 `AgentRuntimeBuilder` 建栈运行子代理 turn。
@@ -629,22 +678,48 @@ impl HostTurnEngine {
         }
     }
 
+    fn acquire_turn_permit(
+        &self,
+        request: &SubagentRunRequest<'_>,
+        session_id: &str,
+        child_token: Option<&crate::agent::cancel_tree::CancelToken>,
+    ) -> Result<(Option<ScopedSubagentInflightGuard>, Option<SubagentInflightGuard>), String> {
+        if let Some(scope) = self.scope.as_ref() {
+            match scope.gate_enter_queued(
+                request.prompt,
+                request.priority,
+                request.queue_wait,
+                child_token,
+            ) {
+                Ok(guard) => Ok((Some(guard), None)),
+                Err(err) => {
+                    let cancelled = err == "subagent_cancelled";
+                    self.finish_subagent_tracking(
+                        session_id,
+                        cancelled,
+                        if cancelled { None } else { Some(err.as_str()) },
+                    );
+                    Err(err)
+                }
+            }
+        } else {
+            match subagent_gate_enter(request.prompt) {
+                Ok(guard) => Ok((None, Some(guard))),
+                Err(err) => {
+                    self.finish_subagent_tracking(session_id, false, Some(err.as_str()));
+                    Err(err)
+                }
+            }
+        }
+    }
+
     /// 完整派发请求的建栈实现（workspace / id / fork_context 的唯一落点）。
     fn run_turn_with_request(
         &self,
         request: &SubagentRunRequest<'_>,
         workspace_root: PathBuf,
     ) -> Result<SubagentRunOutcome, String> {
-        // 1) prompt 体积门 + 2) 并发门：引擎是许可的唯一真源（Guard Drop 归还许可，
-        //    panic 展开路径同样安全）。
-        let inflight = if let Some(scope) = self.scope.as_ref() {
-            (Some(scope.gate_enter(request.prompt)?), None)
-        } else {
-            (None, Some(subagent_gate_enter(request.prompt)?))
-        };
-
-        // 3) 会话 id：编排层预分配时**必须**复用（工具返回值与真实子会话同一个 id）；
-        //    仅旧调用方未预分配时才自生成。
+        // 1) 会话 id 与级联取消令牌先就绪，使排队等待期间也能被父会话取消即刻唤醒。
         let session_id = request
             .session_id
             .map(str::trim)
@@ -663,14 +738,12 @@ impl HostTurnEngine {
             }
         });
         if child_token.as_ref().is_some_and(|t| t.is_cancelled()) {
-            if let Some(tracker) = self.state_tracker.as_ref() {
-                tracker.mark_interrupted(&session_id, Some("parent_cancelled".to_string()), now_unix_ms_subagent());
-            }
-            if let Some(tree) = self.cancel_tree.as_ref() {
-                tree.remove_session(&session_id);
-            }
+            self.finish_subagent_tracking(&session_id, true, None);
             return Err("subagent_cancelled".to_string());
         }
+
+        // 2) prompt 体积门 + 有界优先级并发门：引擎是许可的唯一真源（Guard Drop 归还许可）。
+        let inflight = self.acquire_turn_permit(request, &session_id, child_token.as_ref())?;
         if let Some(tracker) = self.state_tracker.as_ref() {
             tracker.mark_working(
                 &session_id,

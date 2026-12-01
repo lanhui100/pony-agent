@@ -942,7 +942,7 @@ pub fn subagent_in_workspace_with_context(
     // P3：工具层若已预创建 `tool.call` span，这里拿到的是该 span —— 子 turn 因此成为工具的子节点。
     let parent_traceparent = crate::agent::otel::current_traceparent();
 
-    let engine = crate::agent::subagent_runtime::subagent_engine().ok_or_else(|| {
+    let engine = crate::agent::subagent_runtime::active_subagent_engine().ok_or_else(|| {
         "capability_unavailable: subagent engine not wired (HostTurnEngine missing)".to_string()
     })?;
     // 入口门（oversize / busy）：**只对不自持门的引擎**生效。
@@ -953,11 +953,16 @@ pub fn subagent_in_workspace_with_context(
     // 注入式引擎（测试 Stub / 宿主自定义）默认不自持，入口门必须兜住 —— wave-37 C3.2
     // 契约要求「Stub 引擎注入场景下 busy/oversize 契约同样生效」（t3_j / t3_k 的锚点）。
     let gate = if engine.gates_concurrency_internally() {
-        None
+        (None, None)
+    } else if let Some(scope) = crate::agent::subagent_runtime::active_subagent_scope() {
+        (Some(scope.gate_enter(&args.prompt)?), None)
     } else {
-        Some(crate::agent::subagent_runtime::subagent_gate_enter(
-            &args.prompt,
-        )?)
+        (
+            None,
+            Some(crate::agent::subagent_runtime::subagent_gate_enter(
+                &args.prompt,
+            )?),
+        )
     };
     // P2：会话 id 只在这里生成一次，引擎必须复用；后台路径无 outcome 时也返回同一个 id。
     let subagent_id = format!("subagent-{}", Uuid::new_v4());
@@ -986,6 +991,8 @@ pub fn subagent_in_workspace_with_context(
                 parent_session_id: bg_parent_session_id.as_deref(),
                 workspace_id: bg_workspace_id.as_deref(),
                 fork_context,
+                priority: crate::agent::priority_queue::SubagentPriority::Normal,
+                queue_wait: None,
             };
             match engine.run_turn_request(&request) {
                 Ok(_) => finish_subagent_run(&bg_id, SubagentRunStatus::Completed, None),
@@ -1014,6 +1021,8 @@ pub fn subagent_in_workspace_with_context(
         parent_session_id,
         workspace_id,
         fork_context,
+        priority: crate::agent::priority_queue::SubagentPriority::Normal,
+        queue_wait: None,
     };
     match engine.run_turn_request(&request) {
         Ok(outcome) => {
@@ -1183,7 +1192,7 @@ pub fn spawn_teammate_in_workspace_with_provider_as(
     // W3 trace：**派发时**捕获宿主当前 turn 的 traceparent（此刻仍在宿主 turn 的活动上下文内）。
     let parent_traceparent = crate::agent::otel::current_traceparent();
 
-    let auto_drive = crate::agent::subagent_runtime::subagent_engine().is_some();
+    let auto_drive = crate::agent::subagent_runtime::active_subagent_engine().is_some();
     let (result, target, initial_prompt) = register_teammate(args, caller)?;
 
     // 2) 登记成功后持久化该 target 的 provider 选择（驱动阶段唯一真值源）。
@@ -1387,7 +1396,7 @@ pub fn send_message_in_workspace(
 ) -> Result<SendMessageResult, String> {
     let (mut result, drive_target) = enqueue_message(args)?;
 
-    if drive_target != LEAD_TARGET && crate::agent::subagent_runtime::subagent_engine().is_some() {
+    if drive_target != LEAD_TARGET && crate::agent::subagent_runtime::active_subagent_engine().is_some() {
         // Wave-61 C10.1：**每 target 单飞**。已有驱动在跑时只入队并返回，由在跑的循环消费；
         // 绝不为同一 target 派生第二个 detached 线程（会造成并发多驱动与状态抖动）。
         if let Some(guard) = begin_driving(&drive_target) {
@@ -2120,7 +2129,7 @@ pub fn drive_teammate_turn_in(
         .push_str("\nProcess these messages and provide your response or action report.");
 
     // 如果挂载了真实模型引擎，则执行真实 Turn（C8：以父会话工作区根建栈）。
-    let engine = crate::agent::subagent_runtime::subagent_engine();
+    let engine = crate::agent::subagent_runtime::active_subagent_engine();
     let engine_was_wired = engine.is_some();
     // W2：派生阶段登记的 provider 选择在此消费；无登记 ⇒ `None`（引擎走 `run_turn_in` 旧链）。
     let selection = teammate_provider_selection(target);
@@ -2141,6 +2150,8 @@ pub fn drive_teammate_turn_in(
                 parent_session_id: None,
                 workspace_id: None,
                 fork_context: false,
+                priority: crate::agent::priority_queue::SubagentPriority::Normal,
+                queue_wait: None,
             };
             match engine.run_turn_request(&request) {
                 Ok(outcome) => {

@@ -27,6 +27,7 @@ pub(crate) struct TrackedSessionGuard<'a> {
     plane: &'a HostControlPlane,
     session_id: String,
     finished: bool,
+    _subagent_ctx: crate::agent::subagent_runtime::ScopedSubagentContextGuard,
 }
 
 impl<'a> TrackedSessionGuard<'a> {
@@ -43,10 +44,14 @@ impl<'a> TrackedSessionGuard<'a> {
             now_event_ms(),
             None,
         );
+        let _subagent_ctx = crate::agent::subagent_runtime::enter_active_subagent_scope(
+            Arc::clone(&plane.subagent_scope),
+        );
         Self {
             plane,
             session_id,
             finished: false,
+            _subagent_ctx,
         }
     }
 

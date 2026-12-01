@@ -1,0 +1,469 @@
+//! P1-A：有界优先级子代理并发许可队列（替代超限直接 `subagent_busy` 拒单）。
+//!
+//! 核心不变量：
+//! - 并发上限恒受 `1..=SUBAGENT_MAX_CONCURRENT_CEILING` 约束；
+//! - 队列深度有硬上限（`max_queue_depth`），满载立即背压返回 `QueueFull`；
+//! - 严格按 `(priority DESC, seq ASC)` 出队，高优先级插队、同优先级 FIFO 防饥饿；
+//! - 支持 `CancelToken` 即刻唤醒退出排队（无轮询延迟）；
+//! - 任何提前退出或 panic 展开路径均通过 RAII 守卫清理 waiter 并唤醒后继，绝不死锁。
+
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use crate::agent::cancel_tree::CancelToken;
+use crate::agent::subagent_runtime::{
+    normalize_subagent_max_concurrent, DEFAULT_SUBAGENT_MAX_CONCURRENT,
+    SUBAGENT_MAX_CONCURRENT_CEILING, SUBAGENT_MAX_PROMPT_BYTES,
+};
+
+/// 默认有界等待队列深度。
+pub const DEFAULT_SUBAGENT_MAX_QUEUE_DEPTH: usize = 32;
+
+/// 子代理调度优先级（数值越大越先出队）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum SubagentPriority {
+    Background = 0,
+    #[default]
+    Normal = 1,
+    High = 2,
+    Critical = 3,
+}
+
+/// 队列配置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubagentQueueConfig {
+    pub max_queue_depth: usize,
+    pub default_wait_timeout: Duration,
+}
+
+impl Default for SubagentQueueConfig {
+    fn default() -> Self {
+        Self {
+            max_queue_depth: DEFAULT_SUBAGENT_MAX_QUEUE_DEPTH,
+            // 默认 0ms 保持既有 `subagent_busy` 瞬时契约；生产控制面或调用方可显式开启排队等待。
+            default_wait_timeout: Duration::ZERO,
+        }
+    }
+}
+
+/// 准入失败原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubagentQueueError {
+    PromptTooLarge,
+    QueueFull,
+    WaitTimeout,
+    Cancelled,
+}
+
+impl SubagentQueueError {
+    pub fn as_contract_str(self) -> &'static str {
+        match self {
+            Self::PromptTooLarge => "prompt_too_large",
+            Self::QueueFull => "subagent_queue_full",
+            Self::WaitTimeout => "subagent_busy",
+            Self::Cancelled => "subagent_cancelled",
+        }
+    }
+}
+
+impl std::fmt::Display for SubagentQueueError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_contract_str())
+    }
+}
+
+struct WaiterEntry {
+    id: u64,
+    priority: SubagentPriority,
+    seq: u64,
+    cancelled: bool,
+}
+
+struct QueueInner {
+    inflight: usize,
+    max_concurrent: usize,
+    max_queue_depth: usize,
+    default_wait_timeout: Duration,
+    next_seq: u64,
+    waiters: Vec<WaiterEntry>,
+}
+
+impl QueueInner {
+    fn head_active_waiter_id(&self) -> Option<u64> {
+        self.waiters
+            .iter()
+            .filter(|w| !w.cancelled)
+            .max_by(|a, b| a.priority.cmp(&b.priority).then_with(|| b.seq.cmp(&a.seq)))
+            .map(|w| w.id)
+    }
+
+    fn active_waiter_count(&self) -> usize {
+        self.waiters.iter().filter(|w| !w.cancelled).count()
+    }
+
+    fn remove_waiter(&mut self, waiter_id: u64) -> bool {
+        let before = self.waiters.len();
+        self.waiters.retain(|w| w.id != waiter_id);
+        self.waiters.len() < before
+    }
+}
+
+/// 归属于 [`SubagentPermitQueue`] 的并发许可守卫；Drop 时归还许可并唤醒队首等待者。
+pub struct QueuedSubagentPermit {
+    shared: Arc<(Mutex<QueueInner>, Condvar)>,
+}
+
+impl std::fmt::Debug for QueuedSubagentPermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QueuedSubagentPermit").finish()
+    }
+}
+
+impl Drop for QueuedSubagentPermit {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.shared;
+        let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.inflight = inner.inflight.saturating_sub(1);
+        cvar.notify_all();
+    }
+}
+
+/// 防止等待线程因超时、取消或 panic 退出时残留僵尸 waiter 的 RAII 守卫。
+struct WaiterCleanupGuard<'a> {
+    shared: &'a Arc<(Mutex<QueueInner>, Condvar)>,
+    waiter_id: u64,
+    armed: bool,
+}
+
+impl Drop for WaiterCleanupGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let (lock, cvar) = &**self.shared;
+        let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if inner.remove_waiter(self.waiter_id) {
+            cvar.notify_all();
+        }
+    }
+}
+
+/// 按实例隔离的有界优先级并发许可队列。
+pub struct SubagentPermitQueue {
+    shared: Arc<(Mutex<QueueInner>, Condvar)>,
+}
+
+impl std::fmt::Debug for SubagentPermitQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubagentPermitQueue")
+            .field("max_concurrent", &self.max_concurrent())
+            .field("inflight", &self.inflight())
+            .field("queued", &self.queue_len())
+            .finish()
+    }
+}
+
+impl SubagentPermitQueue {
+    pub fn new(configured_max: Option<usize>, config: SubagentQueueConfig) -> Self {
+        let effective = normalize_subagent_max_concurrent(configured_max)
+            .unwrap_or(DEFAULT_SUBAGENT_MAX_CONCURRENT);
+        Self {
+            shared: Arc::new((
+                Mutex::new(QueueInner {
+                    inflight: 0,
+                    max_concurrent: effective,
+                    max_queue_depth: config.max_queue_depth,
+                    default_wait_timeout: config.default_wait_timeout,
+                    next_seq: 1,
+                    waiters: Vec::new(),
+                }),
+                Condvar::new(),
+            )),
+        }
+    }
+
+    pub fn max_concurrent(&self) -> usize {
+        let (lock, _) = &*self.shared;
+        lock.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .max_concurrent
+            .clamp(1, SUBAGENT_MAX_CONCURRENT_CEILING)
+    }
+
+    pub fn set_max_concurrent(&self, configured: Option<usize>) -> usize {
+        let effective = normalize_subagent_max_concurrent(configured)
+            .unwrap_or(DEFAULT_SUBAGENT_MAX_CONCURRENT);
+        let (lock, cvar) = &*self.shared;
+        let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.max_concurrent = effective;
+        cvar.notify_all();
+        effective
+    }
+
+    pub fn set_queue_config(&self, config: SubagentQueueConfig) {
+        let (lock, cvar) = &*self.shared;
+        let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.max_queue_depth = config.max_queue_depth;
+        inner.default_wait_timeout = config.default_wait_timeout;
+        cvar.notify_all();
+    }
+
+    pub fn default_wait_timeout(&self) -> Duration {
+        let (lock, _) = &*self.shared;
+        lock.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .default_wait_timeout
+    }
+
+    pub fn inflight(&self) -> usize {
+        let (lock, _) = &*self.shared;
+        lock.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .inflight
+    }
+
+    pub fn queue_len(&self) -> usize {
+        let (lock, _) = &*self.shared;
+        lock.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .active_waiter_count()
+    }
+
+    /// 申请并发许可：有余量且无更高优先级排队者时立即放行；否则进入有界优先级队列等待，
+    /// 支持取消令牌即刻唤醒退出。
+    pub fn acquire(
+        &self,
+        prompt: &str,
+        priority: SubagentPriority,
+        wait_timeout: Option<Duration>,
+        cancel_token: Option<&CancelToken>,
+    ) -> Result<QueuedSubagentPermit, SubagentQueueError> {
+        if prompt.as_bytes().len() > SUBAGENT_MAX_PROMPT_BYTES {
+            return Err(SubagentQueueError::PromptTooLarge);
+        }
+        if cancel_token.is_some_and(CancelToken::is_cancelled) {
+            return Err(SubagentQueueError::Cancelled);
+        }
+
+        let (lock, cvar) = &*self.shared;
+        let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let effective_timeout = wait_timeout.unwrap_or(inner.default_wait_timeout);
+
+        // 快路径：有余量且无人排队，直接放行。
+        if inner.inflight < inner.max_concurrent && inner.active_waiter_count() == 0 {
+            inner.inflight += 1;
+            return Ok(QueuedSubagentPermit {
+                shared: Arc::clone(&self.shared),
+            });
+        }
+
+        // 不等待模式直接返回 WaitTimeout（映射为既有 `subagent_busy`）。
+        if effective_timeout.is_zero() {
+            return Err(SubagentQueueError::WaitTimeout);
+        }
+
+        // 队列满载：立即背压拒单。
+        if inner.active_waiter_count() >= inner.max_queue_depth {
+            return Err(SubagentQueueError::QueueFull);
+        }
+
+        let waiter_id = inner.next_seq;
+        inner.next_seq = inner.next_seq.wrapping_add(1).max(1);
+        inner.waiters.push(WaiterEntry {
+            id: waiter_id,
+            priority,
+            seq: waiter_id,
+            cancelled: false,
+        });
+        drop(inner);
+
+        let mut cleanup = WaiterCleanupGuard {
+            shared: &self.shared,
+            waiter_id,
+            armed: true,
+        };
+
+        // 在释放锁后注册取消回调，防止与 CancelToken 内部锁形成嵌套锁序；
+        // 若此刻令牌恰好已取消，on_cancel 会立刻在当前线程标记 cancelled 并 notify_all。
+        if let Some(token) = cancel_token {
+            let shared_for_cancel = Arc::clone(&self.shared);
+            token.on_cancel(move || {
+                let (l, cv) = &*shared_for_cancel;
+                let mut guard = l.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(entry) = guard.waiters.iter_mut().find(|w| w.id == waiter_id) {
+                    entry.cancelled = true;
+                }
+                cv.notify_all();
+            });
+        }
+        let deadline = Instant::now() + effective_timeout;
+
+        let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let is_cancelled = cancel_token.is_some_and(CancelToken::is_cancelled)
+                || inner
+                    .waiters
+                    .iter()
+                    .find(|w| w.id == waiter_id)
+                    .map(|w| w.cancelled)
+                    .unwrap_or(true);
+            if is_cancelled {
+                inner.remove_waiter(waiter_id);
+                cleanup.armed = false;
+                cvar.notify_all();
+                return Err(SubagentQueueError::Cancelled);
+            }
+
+            if inner.inflight < inner.max_concurrent
+                && inner.head_active_waiter_id() == Some(waiter_id)
+            {
+                inner.remove_waiter(waiter_id);
+                inner.inflight += 1;
+                cleanup.armed = false;
+                cvar.notify_all();
+                return Ok(QueuedSubagentPermit {
+                    shared: Arc::clone(&self.shared),
+                });
+            }
+
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                inner.remove_waiter(waiter_id);
+                cleanup.armed = false;
+                cvar.notify_all();
+                return Err(SubagentQueueError::WaitTimeout);
+            };
+            if remaining.is_zero() {
+                inner.remove_waiter(waiter_id);
+                cleanup.armed = false;
+                cvar.notify_all();
+                return Err(SubagentQueueError::WaitTimeout);
+            }
+
+            let (next_inner, _) = cvar
+                .wait_timeout(inner, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            inner = next_inner;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn high_priority_waiter_preempts_normal_and_background_waiters() {
+        let queue = Arc::new(SubagentPermitQueue::new(
+            Some(1),
+            SubagentQueueConfig {
+                max_queue_depth: 8,
+                default_wait_timeout: Duration::from_secs(5),
+            },
+        ));
+        let initial = queue
+            .acquire("init", SubagentPriority::Normal, None, None)
+            .expect("initial permit");
+
+        let (order_tx, order_rx) = mpsc::channel::<&'static str>();
+        let q_bg = Arc::clone(&queue);
+        let tx_bg = order_tx.clone();
+        let t_bg = std::thread::spawn(move || {
+            let _p = q_bg
+                .acquire("bg", SubagentPriority::Background, None, None)
+                .expect("bg acquires");
+            let _ = tx_bg.send("background");
+        });
+
+        // 等待 bg 进入队列
+        while queue.queue_len() < 1 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let q_hi = Arc::clone(&queue);
+        let tx_hi = order_tx.clone();
+        let t_hi = std::thread::spawn(move || {
+            let _p = q_hi
+                .acquire("hi", SubagentPriority::High, None, None)
+                .expect("hi acquires");
+            let _ = tx_hi.send("high");
+        });
+
+        while queue.queue_len() < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let q_crit = Arc::clone(&queue);
+        let tx_crit = order_tx;
+        let t_crit = std::thread::spawn(move || {
+            let _p = q_crit
+                .acquire("crit", SubagentPriority::Critical, None, None)
+                .expect("crit acquires");
+            let _ = tx_crit.send("critical");
+        });
+
+        while queue.queue_len() < 3 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // 释放初始许可，队列按 Critical -> High -> Background 依次出队
+        drop(initial);
+        t_crit.join().expect("crit join");
+        t_hi.join().expect("hi join");
+        t_bg.join().expect("bg join");
+
+        let first = order_rx.recv().expect("first");
+        let second = order_rx.recv().expect("second");
+        let third = order_rx.recv().expect("third");
+        assert_eq!((first, second, third), ("critical", "high", "background"));
+        assert_eq!(queue.inflight(), 0);
+        assert_eq!(queue.queue_len(), 0);
+    }
+
+    #[test]
+    fn bounded_queue_rejects_with_queue_full_and_cancel_wakes_immediately() {
+        let queue = Arc::new(SubagentPermitQueue::new(
+            Some(1),
+            SubagentQueueConfig {
+                max_queue_depth: 1,
+                default_wait_timeout: Duration::from_secs(5),
+            },
+        ));
+        let _initial = queue
+            .acquire("init", SubagentPriority::Normal, None, None)
+            .expect("initial");
+
+        let tok = CancelToken::new();
+        let tok_wait = tok.clone();
+        let q_wait = Arc::clone(&queue);
+        let t_wait = std::thread::spawn(move || {
+            q_wait.acquire(
+                "queued",
+                SubagentPriority::Normal,
+                Some(Duration::from_secs(5)),
+                Some(&tok_wait),
+            )
+        });
+
+        while queue.queue_len() < 1 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // 队列容量=1 已满，第 2 个排队者立即得到 QueueFull 背压
+        let overflow = queue.acquire(
+            "overflow",
+            SubagentPriority::Critical,
+            Some(Duration::from_secs(1)),
+            None,
+        );
+        assert_eq!(overflow.err(), Some(SubagentQueueError::QueueFull));
+
+        // 取消令牌立即唤醒排队者，无需等 5s 超时
+        let started = Instant::now();
+        tok.cancel();
+        let wait_res = t_wait.join().expect("waiter join");
+        assert_eq!(wait_res.err(), Some(SubagentQueueError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(queue.queue_len(), 0);
+    }
+}

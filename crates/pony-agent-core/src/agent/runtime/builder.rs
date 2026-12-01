@@ -232,14 +232,15 @@ fn ensure_host_subagent_engine(
     use crate::agent::subagent_runtime::{
         set_subagent_engine, subagent_engine, HostTurnEngine,
     };
-    if subagent_engine().is_some() {
+    let need_scope_bind = subagent_scope.is_some();
+    if !need_scope_bind && subagent_engine().is_some() {
         return;
     }
     let mut engine = HostTurnEngine::new()
         .with_workspace_root(workspace_root)
         .with_shared_sessions(shared_sessions);
-    if let Some(scope) = subagent_scope {
-        engine = engine.with_scope(scope);
+    if let Some(scope) = subagent_scope.as_ref() {
+        engine = engine.with_scope(Arc::clone(scope));
     }
     if let Some(tree) = cancel_tree {
         engine = engine.with_cancel_tree(tree);
@@ -250,5 +251,11 @@ fn ensure_host_subagent_engine(
     if let Some(cooldown) = cooldown_registry {
         engine = engine.with_cooldown_registry(cooldown);
     }
-    let _ = set_subagent_engine(std::sync::Arc::new(engine));
+    let engine = std::sync::Arc::new(engine);
+    if let Some(scope) = subagent_scope {
+        scope.set_engine(Arc::clone(&engine) as Arc<dyn crate::agent::subagent_runtime::SubagentTurnEngine>);
+    }
+    if subagent_engine().is_none() {
+        let _ = set_subagent_engine(engine);
+    }
 }
