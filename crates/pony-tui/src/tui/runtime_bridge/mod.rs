@@ -6,6 +6,7 @@ mod goal_runner;
 mod session_ops;
 mod turn_sink;
 
+#[cfg(debug_assertions)]
 pub use self::bootstrap::audit_ask_bootstrap_enabled;
 pub(crate) use self::bootstrap::{run_tui, run_tui_demo_ask, tui_runtime_log_path};
 pub use self::control_requests::{
