@@ -50,6 +50,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::RwLock;
+mod agent_state_commands;
 mod ask_plan_commands;
 mod event_buffer;
 mod ask_resume_commands;
@@ -132,138 +133,6 @@ pub struct HostControlPlane {
 }
 
 impl HostControlPlane {
-    /// P0-1：获取本控制面独占的 Provider 冷却注册表（隔离于全局单例）。
-    pub fn cooldown_registry(
-        &self,
-    ) -> &Arc<crate::agent::provider::ProviderCooldownRegistry> {
-        &self.cooldown_registry
-    }
-
-    /// P0-1：获取本控制面独占的子代理运行时作用域（隔离于全局单例）。
-    pub fn subagent_scope(&self) -> &Arc<crate::agent::subagent_runtime::SubagentRuntimeScope> {
-        &self.subagent_scope
-    }
-
-    /// P0-2：获取本控制面的结构化级联取消树。
-    pub fn cancel_tree(&self) -> &Arc<crate::agent::cancel_tree::CancellationTree> {
-        &self.cancel_tree
-    }
-
-    /// P0-2：取消指定会话及其所有后代子代理会话，并同步标记为 `Interrupted`。
-    pub fn cancel_session_tree(&self, session_id: &str) -> usize {
-        let cancelled = self.cancel_tree.cancel_session_tree(session_id);
-        if cancelled > 0 {
-            self.agent_state_tracker.mark_interrupted(
-                session_id,
-                Some("session_tree_cancelled".to_string()),
-                now_event_ms(),
-            );
-        }
-        cancelled
-    }
-
-    /// P0-3：获取本控制面的单 Agent 权威状态追踪器。
-    pub fn agent_state_tracker(
-        &self,
-    ) -> &Arc<crate::agent::agent_state_tracker::AgentStateTracker> {
-        &self.agent_state_tracker
-    }
-
-    /// P0-3：读取指定会话的唯一权威 7 态运行状态快照（统一内部自检、UI 观察窗口与外部调用）。
-    ///
-    /// 优先级收敛规则：
-    /// 1. 持久化 `pending_asks` 中存在 `Pending` 审批单 → 恒返回 `WaitingApproval`；
-    /// 2. 内存 `agent_state_tracker` 存在记录 → 按当前时刻校验心跳租约（过期自动判 `Interrupted`）；
-    /// 3. 回查 `graph_runs` 最新记录：若持久化仍为 `Running` 但无活跃心跳租约（进程重启残留）→ 判 `Interrupted`；
-    /// 4. 其余返回 `Idle`。
-    pub fn get_agent_state(
-        &self,
-        session_id: &str,
-    ) -> pony_protocol::agent_state::AgentRuntimeStateSnapshot {
-        self.get_agent_state_at(session_id, now_event_ms())
-    }
-
-    /// 在显式指定时刻 `now_ms` 读取权威运行状态快照（便于确定性测试租约超时）。
-    pub fn get_agent_state_at(
-        &self,
-        session_id: &str,
-        now_ms: u64,
-    ) -> pony_protocol::agent_state::AgentRuntimeStateSnapshot {
-        use pony_protocol::agent_state::{AgentRuntimeStateKind, AgentRuntimeStateSnapshot};
-
-        // 1. 优先检查持久化审批单（唯一不可绕过的阻塞真相源）
-        if let Some(store) = self.ask_store.as_ref() {
-            if let Ok(pending) = store.load_pending(session_id) {
-                if let Some(ask) = pending.first() {
-                    return AgentRuntimeStateSnapshot {
-                        session_id: session_id.to_string(),
-                        state: AgentRuntimeStateKind::WaitingApproval,
-                        phase_detail: Some("pending_ask".to_string()),
-                        started_at_ms: Some(ask.created_at_ms),
-                        updated_at_ms: ask.created_at_ms,
-                        lease_expires_at_ms: None,
-                        blocking_reason: Some(ask.prompt.clone()),
-                        pending_ask_id: Some(ask.request_id.clone()),
-                        allowed_actions: AgentRuntimeStateKind::WaitingApproval
-                            .default_allowed_actions(),
-                    };
-                }
-            }
-        }
-
-        // 2. 读取控制面实时状态追踪器（含 Working 租约超时自动转 Interrupted）
-        if let Some(snap) = self.agent_state_tracker.snapshot_at(session_id, now_ms) {
-            return snap;
-        }
-
-        // 3. 回查持久化 GraphRunStore：重启后残留 Running 但无活跃心跳租约 ⇒ 诚实判为 Interrupted
-        if let Ok(runs) = self.graph_runs.lock() {
-            if let Some(latest) = runs
-                .list_runs()
-                .into_iter()
-                .filter(|run| run.session_id.as_deref() == Some(session_id))
-                .max_by_key(|run| run.updated_at_ms)
-            {
-                let (state, reason) = match latest.phase {
-                    crate::agent::graph::GraphRunPhase::Running => (
-                        AgentRuntimeStateKind::Interrupted,
-                        Some("persisted_running_without_active_lease".to_string()),
-                    ),
-                    crate::agent::graph::GraphRunPhase::WaitingUser => (
-                        AgentRuntimeStateKind::WaitingApproval,
-                        Some("graph_run_waiting_user".to_string()),
-                    ),
-                    crate::agent::graph::GraphRunPhase::Paused
-                    | crate::agent::graph::GraphRunPhase::Cancelled => (
-                        AgentRuntimeStateKind::Interrupted,
-                        Some("graph_run_interrupted".to_string()),
-                    ),
-                    crate::agent::graph::GraphRunPhase::Failed => (
-                        AgentRuntimeStateKind::Failed,
-                        latest.stop_reason.as_ref().map(|r| format!("{r:?}")),
-                    ),
-                    crate::agent::graph::GraphRunPhase::Ready
-                    | crate::agent::graph::GraphRunPhase::Completed => {
-                        (AgentRuntimeStateKind::Idle, None)
-                    }
-                };
-                return AgentRuntimeStateSnapshot {
-                    session_id: session_id.to_string(),
-                    state,
-                    phase_detail: Some(format!("graph_run:{:?}", latest.phase).to_lowercase()),
-                    started_at_ms: Some(latest.created_at_ms),
-                    updated_at_ms: latest.updated_at_ms,
-                    lease_expires_at_ms: None,
-                    blocking_reason: reason,
-                    pending_ask_id: None,
-                    allowed_actions: state.default_allowed_actions(),
-                };
-            }
-        }
-
-        AgentRuntimeStateSnapshot::idle(session_id, now_ms)
-    }
-
     /// PA-095 #3：取本控制面事件持久化通道句柄（测试面：会话绑定路由）。
     #[cfg(test)]
     pub fn event_persist_channel(&self) -> Arc<crate::agent::turn_flow::EventPersistFn> {
@@ -551,23 +420,13 @@ impl HostControlPlaneBuilder {
             event_persist_channel,
             event_flush_channel,
             turn_event_sinks: Mutex::new(HashMap::new()),
-            // wave-60 C5：监督者与 checkpoint 读写面共用同一 registry 句柄（唯一真值源）。
             stop_escalation: self.stop_escalation.unwrap_or_else(|| {
-                Arc::new(crate::agent::stop_escalation::StopEscalation::with_registry(
-                    crate::agent::stop_escalation::StopEscalationConfig::default(),
-                    execution_control.clone(),
-                ))
+                Arc::new(crate::agent::stop_escalation::StopEscalation::with_registry(Default::default(), execution_control.clone()))
             }),
-            cooldown_registry: Arc::new(
-                crate::agent::provider::ProviderCooldownRegistry::new(),
-            ),
-            subagent_scope: Arc::new(
-                crate::agent::subagent_runtime::SubagentRuntimeScope::new(None),
-            ),
-            cancel_tree: Arc::new(crate::agent::cancel_tree::CancellationTree::new()),
-            agent_state_tracker: Arc::new(
-                crate::agent::agent_state_tracker::AgentStateTracker::default(),
-            ),
+            cooldown_registry: Arc::default(),
+            subagent_scope: Arc::default(),
+            cancel_tree: Arc::default(),
+            agent_state_tracker: Arc::default(),
         }
     }
 }
@@ -936,6 +795,13 @@ impl HostControlPlane {
             .session_id
             .clone()
             .unwrap_or_else(|| crate::agent::session::DEFAULT_SESSION_ID.to_string());
+        self.cancel_tree.ensure_session_token(&session_id_for_flush);
+        self.agent_state_tracker.mark_working(
+            &session_id_for_flush,
+            Some("run_turn".to_string()),
+            now_event_ms(),
+            None,
+        );
         // ADR 0074: a new user message supersedes the session's still-pending Ask — conversation
         // order, not the wall clock, is the staleness signal. Runs before the turn so the message
         // that makes the old question moot is the one that retires it.
@@ -943,6 +809,17 @@ impl HostControlPlane {
         let result = runtime.run_turn(command.input);
         drop(runtime);
         let _ = crate::agent::turn_flow::flush_session_buffered_events(&session_id_for_flush);
+        if self.cancel_tree.is_session_cancelled(&session_id_for_flush) {
+            self.agent_state_tracker.mark_interrupted(
+                &session_id_for_flush,
+                Some("turn_cancelled".to_string()),
+                now_event_ms(),
+            );
+        } else {
+            self.agent_state_tracker
+                .mark_idle(&session_id_for_flush, now_event_ms());
+        }
+        self.cancel_tree.remove_session(&session_id_for_flush);
         result
     }
 
@@ -1688,9 +1565,6 @@ impl HostControlPlane {
             .execution_control
             .load_checkpoint(Some(&command.turn_id), None)
             .and_then(|checkpoint| checkpoint.session_id);
-        if let Some(sid) = session_id.as_deref() {
-            self.cancel_session_tree(sid);
-        }
         // L3-A BLOCKING-4 兜底：接受但**尚未注册 sink**（注册时序窗口）⇒ 必须留一条结构化
         // 告警，绝不静默丢事件（正确修法是把注册前移到"turn 可被 stop"之前，见 T3 宿主侧）。
         match self.turn_event_sink_for(&command.turn_id) {
@@ -1720,6 +1594,9 @@ impl HostControlPlane {
             session_id.as_deref(),
             stop_reason,
         );
+        if let Some(sid) = session_id.as_deref() {
+            self.cancel_session_tree(sid);
+        }
         response
     }
 
@@ -1919,8 +1796,9 @@ impl HostControlPlane {
                     command.run_id
                 ));
             }
-            run.active_turn_id.clone()
+            (run.active_turn_id.clone(), run.session_id.clone())
         };
+        let (active_turn_id, run_session_id) = active_turn_id;
 
         // ② graph 侧受理（含终态校验）**先于**任何 turn 事件派发：本步失败 ⇒ 返回 Err 且零派发
         //    （wave-64 A3：快照与受理之间 run 可能已转终态，此时必须保持"Err ⇒ 无事件"）。
@@ -1994,6 +1872,9 @@ impl HostControlPlane {
             }))
         });
 
+        if let Some(sid) = run_session_id.as_deref() {
+            self.cancel_session_tree(sid);
+        }
         let checkpoint = lifecycle.run.active_turn_id.as_ref().and_then(|turn_id| {
             self.load_execution_checkpoint(ExecutionCheckpointQuery {
                 turn_id: Some(turn_id.clone()),

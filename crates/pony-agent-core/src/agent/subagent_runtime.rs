@@ -449,6 +449,8 @@ pub struct HostTurnEngine {
     /// `Some` ⇒ 子代理建栈时 `.shared_session_store(...)`，于是队友 turn 的会话直接落进宿主
     /// `SessionStore`（`/agents` 的 Enter 才可 `hydrate`）；`None` ⇒ 维持旧行为（独立 store）。
     pub shared_sessions: Option<Arc<std::sync::RwLock<crate::agent::session::SessionStore>>>,
+    /// P0-1：可选实例作用域并发域；`Some` 时绕过进程级全局计数，实现多控制面隔离。
+    pub scope: Option<Arc<SubagentRuntimeScope>>,
 }
 
 impl Default for HostTurnEngine {
@@ -463,7 +465,14 @@ impl HostTurnEngine {
         Self {
             workspace_root: None,
             shared_sessions: None,
+            scope: None,
         }
+    }
+
+    /// 绑定实例级 [`SubagentRuntimeScope`]（P0-1 多控制面隔离入口）。
+    pub fn with_scope(mut self, scope: Arc<SubagentRuntimeScope>) -> Self {
+        self.scope = Some(scope);
+        self
     }
 
     /// 注入父会话工作区根，返回自身（契约 F1-5）。
@@ -570,7 +579,11 @@ impl HostTurnEngine {
     ) -> Result<SubagentRunOutcome, String> {
         // 1) prompt 体积门 + 2) 并发门：引擎是许可的唯一真源（Guard Drop 归还许可，
         //    panic 展开路径同样安全）。
-        let inflight = subagent_gate_enter(request.prompt)?;
+        let inflight = if let Some(scope) = self.scope.as_ref() {
+            (Some(scope.gate_enter(request.prompt)?), None)
+        } else {
+            (None, Some(subagent_gate_enter(request.prompt)?))
+        };
 
         // 3) 会话 id：编排层预分配时**必须**复用（工具返回值与真实子会话同一个 id）；
         //    仅旧调用方未预分配时才自生成。

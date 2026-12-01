@@ -1,12 +1,17 @@
-//! P0 基础设施演进验收测试（对应 docs/architecture/infra-evolution-blueprint.md §3 P0-1/P0-2/P0-3）。
+//! P0 基础设施演进验收与对抗审查回归测试（对应 docs/architecture/infra-evolution-blueprint.md §3）。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use pony_agent_core::agent::agent_state::{AgentAllowedAction, AgentRuntimeStateKind};
 use pony_agent_core::agent::control_plane::HostControlPlane;
-use pony_agent_core::agent::orchestration::SubagentRunStatus;
+use pony_agent_core::agent::orchestration::{
+    list_subagent_runs_for_session, register_subagent_run, set_subagent_run_status, SubagentRunStatus,
+};
 use pony_agent_core::agent::provider::ProviderCooldownEntry;
+use pony_agent_core::agent::subagent_runtime::{
+    HostTurnEngine, SubagentRunRequest, SubagentTurnEngine,
+};
 
 #[test]
 fn p0_1_two_control_planes_have_isolated_cooldown_and_subagent_scopes() {
@@ -25,19 +30,20 @@ fn p0_1_two_control_planes_have_isolated_cooldown_and_subagent_scopes() {
     assert!(plane_a.cooldown_registry().remaining("openai::gpt-5").is_some());
     assert!(plane_b.cooldown_registry().remaining("openai::gpt-5").is_none());
 
-    // 2. 子代理并发域隔离：A 设上限 1 并占满，B 仍可正常获取许可。
+    // 2. 子代理并发域隔离 + HostTurnEngine::with_scope 真实接线：
     assert_eq!(plane_a.subagent_scope().set_max_concurrent(Some(1)), 1);
     assert_eq!(plane_b.subagent_scope().set_max_concurrent(Some(2)), 2);
 
-    let _guard_a = plane_a
+    let guard_a = plane_a
         .subagent_scope()
         .gate_enter("task for plane A")
         .expect("plane A first slot succeeds");
-    assert_eq!(
-        plane_a.subagent_scope().gate_enter("second task for A").err().as_deref(),
-        Some("subagent_busy")
-    );
+    // HostTurnEngine 绑定 plane_a 的 scope 时，应因 plane_a 已满直接返回 subagent_busy
+    let engine_a = HostTurnEngine::new().with_scope(Arc::clone(plane_a.subagent_scope()));
+    let busy = engine_a.run_turn_request(&SubagentRunRequest::new("blocked task", 1_000));
+    assert_eq!(busy.err().as_deref(), Some("subagent_busy"));
 
+    // plane_b 完全不受 plane_a 饱和影响
     let _guard_b1 = plane_b
         .subagent_scope()
         .gate_enter("task 1 for plane B")
@@ -48,11 +54,21 @@ fn p0_1_two_control_planes_have_isolated_cooldown_and_subagent_scopes() {
         .expect("plane B second slot succeeds");
     assert_eq!(plane_a.subagent_scope().inflight(), 1);
     assert_eq!(plane_b.subagent_scope().inflight(), 2);
+
+    // Guard Drop 归还许可后可重新准入，且 oversize 校验生效
+    drop(guard_a);
+    assert_eq!(plane_a.subagent_scope().inflight(), 0);
+    let huge = "x".repeat(200_001);
+    assert_eq!(
+        plane_a.subagent_scope().gate_enter(&huge).err().as_deref(),
+        Some("prompt_too_large")
+    );
 }
 
 #[test]
-fn p0_2_cancel_session_tree_cascades_to_descendants_within_budget() {
-    let rt = tokio::runtime::Builder::new_current_thread()
+fn p0_2_cancel_session_tree_cascades_and_updates_descendant_states() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .expect("tokio runtime");
@@ -66,6 +82,20 @@ fn p0_2_cancel_session_tree_cascades_to_descendants_within_budget() {
             .cancel_tree()
             .attach_child_session("subagent-child", "subagent-grandchild");
 
+        // 三个会话都处于活跃 Working 态
+        plane
+            .agent_state_tracker()
+            .mark_working("parent-sess", Some("root".to_string()), 1_000, Some(30_000));
+        plane
+            .agent_state_tracker()
+            .mark_working("subagent-child", Some("child".to_string()), 1_000, Some(30_000));
+        plane.agent_state_tracker().mark_working(
+            "subagent-grandchild",
+            Some("grand".to_string()),
+            1_000,
+            Some(30_000),
+        );
+
         let cleaned = Arc::new(AtomicUsize::new(0));
         for tok in [&root_tok, &child_tok, &grand_tok] {
             let c = Arc::clone(&cleaned);
@@ -78,7 +108,6 @@ fn p0_2_cancel_session_tree_cascades_to_descendants_within_budget() {
             grand_tok.cancelled().await;
         });
 
-        tokio::task::yield_now().await;
         let count = plane.cancel_session_tree("parent-sess");
         assert_eq!(count, 3);
         assert_eq!(cleaned.load(Ordering::SeqCst), 3);
@@ -88,15 +117,27 @@ fn p0_2_cancel_session_tree_cascades_to_descendants_within_budget() {
             .expect("descendant async task must abort well within 1s SLA")
             .expect("join ok");
 
-        // 取消后权威运行状态同步转为 Interrupted
-        let snap = plane.get_agent_state("parent-sess");
-        assert_eq!(snap.state, AgentRuntimeStateKind::Interrupted);
-        assert!(snap.allowed_actions.contains(&AgentAllowedAction::Resume));
+        // 根、子、孙三个会话的权威运行状态全部同步转为 Interrupted
+        for sid in ["parent-sess", "subagent-child", "subagent-grandchild"] {
+            let snap = plane.get_agent_state(sid);
+            assert_eq!(snap.state, AgentRuntimeStateKind::Interrupted, "session={sid}");
+            assert!(snap.allowed_actions.contains(&AgentAllowedAction::Resume));
+        }
+
+        // 未注册 cancel_tree 的活跃会话被 cancel_session_tree 时，同样无条件标为 Interrupted
+        plane
+            .agent_state_tracker()
+            .mark_working("unregistered-sess", None, 1_000, Some(30_000));
+        assert_eq!(plane.cancel_session_tree("unregistered-sess"), 0);
+        assert_eq!(
+            plane.get_agent_state("unregistered-sess").state,
+            AgentRuntimeStateKind::Interrupted
+        );
     });
 }
 
 #[test]
-fn p0_3_unified_agent_state_lease_expiry_and_subagent_waiting_approval() {
+fn p0_3_unified_agent_state_lease_cooldown_heartbeat_and_subagent_waiting_approval() {
     let plane = HostControlPlane::new();
 
     // 默认空闲
@@ -118,26 +159,58 @@ fn p0_3_unified_agent_state_lease_expiry_and_subagent_waiting_approval() {
     );
 
     // 心跳续期后仍为 Working
-    plane.agent_state_tracker().heartbeat(
-        "sess-42",
-        Some("calling_model".to_string()),
-        35_000,
-        Some(30_000),
-    );
+    assert!(plane
+        .agent_state_tracker()
+        .heartbeat(
+            "sess-42",
+            Some("calling_model".to_string()),
+            35_000,
+            Some(30_000),
+        )
+        .is_some());
     assert_eq!(
         plane.get_agent_state_at("sess-42", 50_000).state,
         AgentRuntimeStateKind::Working
     );
 
-    // 租约过期（65_000）后自动转为 Interrupted，杜绝僵尸 Working
+    // 租约过期（65_000）后自动转为 Interrupted，且迟到心跳无法复活
     let stale = plane.get_agent_state_at("sess-42", 65_000);
     assert_eq!(stale.state, AgentRuntimeStateKind::Interrupted);
+    assert_eq!(stale.updated_at_ms, 65_000);
+    assert!(plane
+        .agent_state_tracker()
+        .heartbeat("sess-42", None, 66_000, Some(30_000))
+        .is_none());
+
+    // Cooldown 到期后自动恢复 Idle
+    plane.agent_state_tracker().mark_cooldown(
+        "sess-cd",
+        Some("rate_limited".to_string()),
+        Some(20_000),
+        10_000,
+    );
     assert_eq!(
-        stale.blocking_reason.as_deref(),
-        Some("heartbeat_lease_expired")
+        plane.get_agent_state_at("sess-cd", 15_000).state,
+        AgentRuntimeStateKind::Cooldown
+    );
+    assert_eq!(
+        plane.get_agent_state_at("sess-cd", 20_000).state,
+        AgentRuntimeStateKind::Idle
     );
 
-    // 子代理状态支持 WaitingApproval 且触发人工关注
-    assert!(SubagentRunStatus::WaitingApproval.is_running());
-    assert!(SubagentRunStatus::WaitingApproval.needs_attention());
+    // 子代理状态通过显式写入口切入 WaitingApproval，且同时满足 is_running + needs_attention
+    register_subagent_run("subagent-p0-wait", "发帖审批任务", Some("parent-p0"));
+    set_subagent_run_status(
+        "subagent-p0-wait",
+        SubagentRunStatus::WaitingApproval,
+        None,
+    );
+    let listed = list_subagent_runs_for_session("parent-p0");
+    let run = listed
+        .iter()
+        .find(|r| r.session_id == "subagent-p0-wait")
+        .expect("registered subagent run exists");
+    assert_eq!(run.status, SubagentRunStatus::WaitingApproval);
+    assert!(run.status.is_running());
+    assert!(run.status.needs_attention());
 }

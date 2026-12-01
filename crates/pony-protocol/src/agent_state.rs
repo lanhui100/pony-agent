@@ -57,9 +57,6 @@ impl AgentRuntimeStateKind {
     }
 
     /// 将跨回合运行阶段投影到权威 7 态。
-    ///
-    /// 注意：若调用方仅从持久化存储读取到 `Running` 但内存无活跃心跳租约，
-    /// 应由控制面改判为 `Interrupted`（而非伪装活跃）。
     pub fn from_graph_run_phase(phase: CanonicalGraphRunPhase) -> Self {
         match phase {
             CanonicalGraphRunPhase::Ready | CanonicalGraphRunPhase::Completed => Self::Idle,
@@ -110,7 +107,7 @@ pub struct AgentRuntimeStateSnapshot {
     pub started_at_ms: Option<u64>,
     /// 状态最近更新或心跳时间（Unix ms）。
     pub updated_at_ms: u64,
-    /// 活跃 `Working` 态的心跳租约截止时间（Unix ms）；过期即自动判为 `Interrupted`。
+    /// 活跃 `Working` 态的心跳租约截止时间或 `Cooldown` 截止时间（Unix ms）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease_expires_at_ms: Option<u64>,
     /// 面向人或外部系统的简明阻塞/失败说明。
@@ -140,30 +137,41 @@ impl AgentRuntimeStateSnapshot {
         }
     }
 
-    /// 在指定时刻 `now_ms` 计算有效状态：若 `Working` 态的心跳租约已过期，
-    /// 自动投影为 `Interrupted`（彻底杜绝进程失联后的僵尸 `Working` 假状态）。
+    /// 在指定时刻 `now_ms` 计算有效状态：
+    /// - 若 `Working` 态的心跳租约已过期，自动投影为 `Interrupted`（`updated_at_ms` 更新为到期时刻）；
+    /// - 若 `Cooldown` 态的冷却截止时间已到，自动投影回 `Idle`。
     pub fn effective_at(&self, now_ms: u64) -> Self {
-        if self.state == AgentRuntimeStateKind::Working {
-            if let Some(expires_at) = self.lease_expires_at_ms {
-                if now_ms >= expires_at {
-                    return Self {
-                        session_id: self.session_id.clone(),
-                        state: AgentRuntimeStateKind::Interrupted,
-                        phase_detail: self.phase_detail.clone(),
-                        started_at_ms: self.started_at_ms,
-                        updated_at_ms: self.updated_at_ms,
-                        lease_expires_at_ms: Some(expires_at),
-                        blocking_reason: Some(
-                            self.blocking_reason
-                                .clone()
-                                .unwrap_or_else(|| "heartbeat_lease_expired".to_string()),
-                        ),
-                        pending_ask_id: None,
-                        allowed_actions: AgentRuntimeStateKind::Interrupted
-                            .default_allowed_actions(),
-                    };
+        match self.state {
+            AgentRuntimeStateKind::Working => {
+                if let Some(expires_at) = self.lease_expires_at_ms {
+                    if now_ms >= expires_at {
+                        return Self {
+                            session_id: self.session_id.clone(),
+                            state: AgentRuntimeStateKind::Interrupted,
+                            phase_detail: self.phase_detail.clone(),
+                            started_at_ms: self.started_at_ms,
+                            updated_at_ms: expires_at,
+                            lease_expires_at_ms: Some(expires_at),
+                            blocking_reason: Some(
+                                self.blocking_reason
+                                    .clone()
+                                    .unwrap_or_else(|| "heartbeat_lease_expired".to_string()),
+                            ),
+                            pending_ask_id: None,
+                            allowed_actions: AgentRuntimeStateKind::Interrupted
+                                .default_allowed_actions(),
+                        };
+                    }
                 }
             }
+            AgentRuntimeStateKind::Cooldown => {
+                if let Some(until_ms) = self.lease_expires_at_ms {
+                    if now_ms >= until_ms {
+                        return Self::idle(&self.session_id, until_ms);
+                    }
+                }
+            }
+            _ => {}
         }
         self.clone()
     }
@@ -174,7 +182,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expired_working_lease_projects_to_interrupted() {
+    fn expired_working_lease_projects_to_interrupted_with_expiry_timestamp() {
         let snap = AgentRuntimeStateSnapshot {
             session_id: "sess-1".to_string(),
             state: AgentRuntimeStateKind::Working,
@@ -190,12 +198,33 @@ mod tests {
         assert_eq!(snap.effective_at(20_000).state, AgentRuntimeStateKind::Working);
         let expired = snap.effective_at(31_000);
         assert_eq!(expired.state, AgentRuntimeStateKind::Interrupted);
+        assert_eq!(expired.updated_at_ms, 31_000);
         assert_eq!(
             expired.blocking_reason.as_deref(),
             Some("heartbeat_lease_expired")
         );
         assert!(expired.allowed_actions.contains(&AgentAllowedAction::Resume));
         assert!(expired.state.needs_human_attention());
+    }
+
+    #[test]
+    fn expired_cooldown_projects_back_to_idle() {
+        let snap = AgentRuntimeStateSnapshot {
+            session_id: "sess-cd".to_string(),
+            state: AgentRuntimeStateKind::Cooldown,
+            phase_detail: Some("cooldown".to_string()),
+            started_at_ms: Some(1_000),
+            updated_at_ms: 2_000,
+            lease_expires_at_ms: Some(12_000),
+            blocking_reason: Some("rate_limited".to_string()),
+            pending_ask_id: None,
+            allowed_actions: AgentRuntimeStateKind::Cooldown.default_allowed_actions(),
+        };
+        assert_eq!(snap.effective_at(11_999).state, AgentRuntimeStateKind::Cooldown);
+        let recovered = snap.effective_at(12_000);
+        assert_eq!(recovered.state, AgentRuntimeStateKind::Idle);
+        assert_eq!(recovered.updated_at_ms, 12_000);
+        assert!(recovered.allowed_actions.is_empty());
     }
 
     #[test]
