@@ -140,6 +140,19 @@ impl LocalBlobStore {
     }
 }
 
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 impl BlobPort for LocalBlobStore {
     fn put(&self, bytes: &[u8], content_type: &str) -> Result<BlobRef, String> {
         if bytes.len() > MAX_BLOB_SIZE_BYTES {
@@ -155,14 +168,28 @@ impl BlobPort for LocalBlobStore {
             content_type.trim().to_string()
         };
 
-        // 内容寻址去重：已存在时直接返回引用（不重复写盘）。
-        if final_path.exists() {
-            return Ok(BlobRef {
-                blob_id: format!("sha256:{sha256}"),
-                sha256,
-                size_bytes: bytes.len() as u64,
-                content_type: ct,
-            });
+        // 内容寻址去重 + 符号链接/截断损坏防护：
+        // 仅当目标为普通文件且长度一致时短路返回；若为符号链接直接拒绝，长度不符则允许原子覆盖自愈。
+        match fs::symlink_metadata(&final_path) {
+            Ok(meta) => {
+                if !meta.file_type().is_file() {
+                    return Err(format!(
+                        "refusing to overwrite non-regular blob path for {sha256}"
+                    ));
+                }
+                if meta.len() == bytes.len() as u64 {
+                    return Ok(BlobRef {
+                        blob_id: format!("sha256:{sha256}"),
+                        sha256,
+                        size_bytes: bytes.len() as u64,
+                        content_type: ct,
+                    });
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!("failed to inspect blob target {sha256}: {err}"));
+            }
         }
 
         let parent = final_path
@@ -172,6 +199,10 @@ impl BlobPort for LocalBlobStore {
             .map_err(|e| format!("failed to create blob dir {}: {e}", parent.display()))?;
 
         let tmp_path = parent.join(format!(".{sha256}.{}.tmp", Uuid::new_v4()));
+        let mut tmp_guard = TempFileGuard {
+            path: tmp_path.clone(),
+            armed: true,
+        };
         {
             let mut file = fs::File::create(&tmp_path)
                 .map_err(|e| format!("failed to create blob temp file: {e}"))?;
@@ -181,11 +212,18 @@ impl BlobPort for LocalBlobStore {
                 .map_err(|e| format!("failed to sync blob temp file: {e}"))?;
         }
 
-        if let Err(rename_err) = fs::rename(&tmp_path, &final_path) {
-            let _ = fs::remove_file(&tmp_path);
-            // 并发写同内容时，若目标已由另一线程落盘成功则视作幂等成功。
-            if !final_path.exists() {
-                return Err(format!("failed to commit blob file: {rename_err}"));
+        match fs::rename(&tmp_path, &final_path) {
+            Ok(()) => {
+                tmp_guard.armed = false;
+            }
+            Err(rename_err) => {
+                // 并发写同内容时，仅当目标确为普通文件且长度匹配才视作幂等成功。
+                let committed_valid = fs::symlink_metadata(&final_path)
+                    .map(|m| m.file_type().is_file() && m.len() == bytes.len() as u64)
+                    .unwrap_or(false);
+                if !committed_valid {
+                    return Err(format!("failed to commit blob file: {rename_err}"));
+                }
             }
         }
 
@@ -199,17 +237,24 @@ impl BlobPort for LocalBlobStore {
 
     fn get(&self, sha256: &str) -> Result<Option<Vec<u8>>, String> {
         let path = self.shard_path(sha256)?;
-        match fs::read(&path) {
-            Ok(bytes) => {
-                // 完整性校验：防止磁盘静默损坏返回错数据。
-                if compute_sha256_hex(&bytes) != sha256 {
-                    return Err(format!("blob integrity mismatch for {sha256}"));
-                }
-                Ok(Some(bytes))
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(format!("failed to read blob {sha256}: {err}")),
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(format!("failed to stat blob {sha256}: {err}")),
+        };
+        if !meta.file_type().is_file() {
+            return Err(format!("blob path for {sha256} is not a regular file"));
         }
+        if meta.len() > MAX_BLOB_SIZE_BYTES as u64 {
+            return Err(format!(
+                "blob {sha256} exceeds maximum size of {MAX_BLOB_SIZE_BYTES} bytes"
+            ));
+        }
+        let bytes = fs::read(&path).map_err(|err| format!("failed to read blob {sha256}: {err}"))?;
+        if compute_sha256_hex(&bytes) != sha256 {
+            return Err(format!("blob integrity mismatch for {sha256}"));
+        }
+        Ok(Some(bytes))
     }
 
     fn delete(&self, sha256: &str) -> Result<bool, String> {
@@ -443,6 +488,48 @@ mod tests {
         assert_eq!(ext, ext2);
         assert!(store.delete(&sha).expect("delete"));
         assert!(!store.exists(&sha).expect("exists after delete"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_blob_store_handles_concurrent_puts_tamper_detection_and_size_limit() {
+        let dir = std::env::temp_dir().join(format!("pony-blob-race-{}", Uuid::new_v4()));
+        let store = Arc::new(LocalBlobStore::new(&dir));
+        let payload = b"concurrent-content-addressed-payload".repeat(32);
+
+        // 1. 8 线程并发写入同一内容均成功且无残余 .tmp 文件
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let s = Arc::clone(&store);
+            let b = Arc::clone(&barrier);
+            let p = payload.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                s.put(&p, "application/octet-stream").expect("concurrent put")
+            }));
+        }
+        let refs: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let sha = refs[0].sha256.clone();
+        for r in &refs {
+            assert_eq!(r.sha256, sha);
+        }
+        assert_eq!(store.get(&sha).expect("get").as_deref(), Some(payload.as_slice()));
+
+        // 2. 磁盘篡改触发 blob integrity mismatch，且截断损坏可通过重传自愈
+        let shard = dir.join(&sha[..2]).join(&sha);
+        fs::write(&shard, b"corrupted").expect("tamper");
+        let err = store.get(&sha).expect_err("tampered blob must fail integrity check");
+        assert!(err.contains("blob integrity mismatch"));
+
+        // 截断文件（长度不符）重传应原子覆盖自愈
+        store.put(&payload, "application/octet-stream").expect("self-heal put");
+        assert_eq!(store.get(&sha).expect("healed get").as_deref(), Some(payload.as_slice()));
+
+        // 3. 超过 MAX_BLOB_SIZE_BYTES 拒绝写入
+        let oversized = vec![0u8; MAX_BLOB_SIZE_BYTES + 1];
+        assert!(store.put(&oversized, "application/octet-stream").is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

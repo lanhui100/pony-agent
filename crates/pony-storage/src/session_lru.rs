@@ -67,10 +67,11 @@ impl<V> LruInner<V> {
     }
 
     fn evict_lru_one(&mut self) -> Option<String> {
+        // 严格按单调递增 access_seq 决定 LRU 淘汰序，不受系统壁钟回拨影响。
         let victim = self
             .entries
             .iter()
-            .min_by_key(|(_, e)| (e.last_access_ms, e.access_seq))
+            .min_by_key(|(_, e)| e.access_seq)
             .map(|(k, _)| k.clone())?;
         if let Some(removed) = self.entries.remove(&victim) {
             self.total_bytes = self.total_bytes.saturating_sub(removed.approx_bytes);
@@ -148,12 +149,19 @@ impl<V> SessionLruCache<V> {
         let mut evicted = inner.evict_idle_locked(now_ms);
 
         // 先移除旧值（如果存在），更新计数。
-        if let Some(prev) = inner.entries.remove(&key) {
+        let had_prev = if let Some(prev) = inner.entries.remove(&key) {
             inner.total_bytes = inner.total_bytes.saturating_sub(prev.approx_bytes);
-        }
+            true
+        } else {
+            false
+        };
 
-        // 单条体积超过总预算时不入缓存（避免清空全部热会话）。
+        // 单条体积超过总预算时不入缓存（避免清空全部热会话）；若移除了旧值则记入换出统计。
         if approx_bytes > inner.config.max_total_bytes {
+            if had_prev {
+                inner.evictions = inner.evictions.saturating_add(1);
+                evicted.push(key);
+            }
             return evicted;
         }
 
@@ -299,5 +307,29 @@ mod tests {
         assert_eq!(idle.len(), 2);
         assert!(cache.is_empty());
         assert_eq!(cache.total_bytes(), 0);
+    }
+
+    #[test]
+    fn byte_budget_evicts_multiple_and_clock_rollback_preserves_lru_order() {
+        let cache = SessionLruCache::new(SessionLruConfig {
+            max_entries: 10,
+            max_total_bytes: 200,
+            idle_ttl_ms: 10_000,
+        });
+
+        // 1. 壁钟回拨（s1@t=1000 seq=1, s2@t=900 seq=2）：s1 仍是最久未用，不得误杀热项 s2
+        cache.put("s1", "v1".to_string(), 80, 1_000);
+        cache.put("s2", "v2".to_string(), 80, 900);
+        // 写入 150B 触发按字节预算连续淘汰，先淘汰 s1 再淘汰 s2
+        let evicted = cache.put("s3", "v3".to_string(), 150, 950);
+        assert_eq!(evicted, vec!["s1".to_string(), "s2".to_string()]);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.total_bytes(), 150);
+
+        // 2. 同名更新为超大载荷时，旧项被移除且计入 evictions 与返回值
+        let evicted_huge = cache.put("s3", "huge".to_string(), 500, 960);
+        assert_eq!(evicted_huge, vec!["s3".to_string()]);
+        assert!(cache.is_empty());
+        assert_eq!(cache.stats().evictions, 3);
     }
 }
