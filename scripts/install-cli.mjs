@@ -45,9 +45,19 @@ function findRunningHolders(destPath) {
     const pid = Number(entry);
     if (pid === process.pid) continue;
     try {
-      if (fs.readlinkSync(`/proc/${entry}/exe`) === destPath) pids.push(pid);
+      if (fs.readlinkSync(`/proc/${entry}/exe`) === destPath) {
+        pids.push(pid);
+        continue;
+      }
     } catch {
-      // 进程已退出或无权限读取，忽略
+      // Ubuntu 24.04 默认启用 Yama ptrace_scope=1，兄弟进程读 /proc/<pid>/exe 会 EACCES；
+      // 回退到无需 ptrace 权限的 /proc/<pid>/cmdline 核对 argv[0]。
+      try {
+        const argv0 = fs.readFileSync(`/proc/${entry}/cmdline`, "utf8").split("\0")[0];
+        if (argv0 === destPath) pids.push(pid);
+      } catch {
+        // 进程已退出或无权限读取，忽略
+      }
     }
   }
   return pids;
