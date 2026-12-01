@@ -44,6 +44,7 @@
     "cargo:test:lib": "node scripts/invoke-rust-target.mjs test test --lib",
     "cargo:test:regression": "node scripts/invoke-rust-target.mjs test test -p pony-agent-core --test session_storage_suite --test runtime_suite --test tools_stop_suite",
     "cargo:check:shared": "node scripts/invoke-rust-target.mjs check check",
+    "cargo:check:release": "node scripts/invoke-rust-target.mjs release check --release --locked -p pony-tui -p pony-cli --lib --bins",
     "cargo:test:shared": "node scripts/invoke-rust-target.mjs test test",
     "cargo:test:exact": "node scripts/invoke-rust-target.mjs exact-a test",
     "cargo:test:exact:b": "node scripts/invoke-rust-target.mjs exact-b test",

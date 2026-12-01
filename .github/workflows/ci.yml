@@ -310,3 +310,57 @@ jobs:
         run: |
           node scripts/invoke-rust-target.mjs test test --package=pony-tui --test tui_suite -- tui_startup_input_guard
           node scripts/invoke-rust-target.mjs test test --package=pony-tui --test tui_suite -- tui_overlay_cancel_acceptance
+
+  # release 面编译门（真源 ADR 2026-12-01-release-profile-compile-gate）。
+  #
+  # 为什么需要：本 workflow 里所有 Rust 编译检查此前都是 debug 口径
+  # （verify 的 `cargo:check:shared`、core-platform-check 的 `cargo check`），
+  # 而 `cfg(debug_assertions)` 门控与再导出/import 不同步这类破窗在 debug 下**恒真**，
+  # 结构上不可能被发现。#147 实证：debug 全绿，release 直接 E0432，
+  # `npm run cli:build`（装机与发版共用口径）100% 失败，直到本地装机才发现。
+  #
+  # 为什么是独立 job 而不是塞进 verify：verify 在 windows-latest 串行 12–32min，
+  # 追加一步会把 release 编译串到关键路径；本 job 与 verify 并行 ⇒ 墙钟增量 0，
+  # 代价约 1 runner 分钟/PR（needs_rust 已挡住纯文档/账本 PR）。
+  # 为什么只编 CLI 面：用户装不出来的那一段就是 `pony` / `ponycli`；
+  # 全 workspace release 冷编实测是它的近 2 倍（4m59s vs 2m36s），
+  # src-tauri 的 release 面已有 release.yml 的 build-and-release 执行点。
+  # 实测（4 核模拟 runner、空 target 目录）：冷编 2m36s，热编（只改 tui）3.4s。
+  #
+  # 口径与 release.yml 的 build-cli 逐字对齐（`-D warnings` + `--locked`），
+  # 否则「发版时 warning 变 error」仍然要等到 tag 才炸。
+  #
+  # 为什么 `if` 挂在**步骤**上而不是 job 上：本 job 是 main 分支 ruleset 的必过检查
+  # （required_status_checks 里与 verify / governance 并列）。job 级 `if` 会让纯文档 PR
+  # 上该检查整体消失，必过语义随之落空——这正是 verify 采用「job 恒在、步骤按
+  # needs_rust 跳过」的原因（ADR 2026-11-20-ci-scope-split）。跳过时 job 只跑
+  # checkout + setup-node，约 10s。
+  release-check:
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        if: needs.changes.outputs.needs_rust == 'true'
+        with:
+          toolchain: "1.91.1"
+          cache: false
+      # release 槽位（target/）单独一份缓存，不与 target-check 的 debug 产物互染。
+      - uses: Swatinem/rust-cache@v2
+        if: needs.changes.outputs.needs_rust == 'true'
+        with:
+          prefix-key: v0-rust-release-check
+          workspaces: . -> target
+      # keyring 的 linux 后端经 libdbus-sys 需要 dbus-1.pc，native-tls 需要 openssl 头文件
+      # （与 release.yml 的 build-cli 同款依赖，缺失时 cargo 在构建期直接 panic）。
+      - name: Linux 系统依赖（dbus / openssl / pkg-config）
+        if: needs.changes.outputs.needs_rust == 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
+      - name: release 面编译（可发布面 pony / ponycli，deny-warnings 与发版构建对齐）
+        if: needs.changes.outputs.needs_rust == 'true'
+        env:
+          RUSTFLAGS: -D warnings
+        run: npm run cargo:check:release
