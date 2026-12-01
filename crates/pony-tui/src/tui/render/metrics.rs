@@ -182,7 +182,13 @@ pub(crate) fn metrics_segments(state: &TuiState) -> Vec<MetricsSegment> {
                 } else {
                     state.total_cache_hit_tokens
                 };
-                (f64::from(u32::try_from(cache_hits).unwrap_or(u32::MAX)) / f64::from(u32::try_from(state.total_input_tokens).unwrap_or(u32::MAX))).clamp(0.0, 1.0)
+                {
+            let scaled = u128::from(cache_hits)
+                .saturating_mul(10_000)
+                / u128::from(state.total_input_tokens);
+            let clamped = u32::try_from(scaled.min(10_000)).unwrap_or(10_000);
+            f64::from(clamped) / 10_000.0
+        }
             })
         });
     if let Some(text) = cache_ratio.and_then(format_unit_fraction_percent) {

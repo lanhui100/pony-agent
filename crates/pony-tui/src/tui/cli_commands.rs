@@ -104,7 +104,7 @@ pub struct ResumeTarget {
 /// 为什么显式 id 不做「必须存在」校验：退出提示里的 id 是复制粘贴来的，若用户当前会话
 /// 还没产生任何轮次（未落库），严格校验会让提示变成假承诺。这里改为「存在就恢复历史、
 /// 不存在就以该 id 开新会话」，并在 TUI 内给出可见说明。
-pub(crate) fn resolve_resume_target(requested: Option<&str>) -> Result<ResumeTarget, String> {
+fn resolve_resume_target(requested: Option<&str>) -> Result<ResumeTarget, String> {
     // P1 启动提速：这里只做**一次廉价 meta 查询**（单条只读 SELECT），不做整库装载。
     // 全量装载（日志 fold / 索引投影补全 / 自愈）留给控制面的唯一一次 `SessionStore::new()`；
     // 否则进 TUI 前会把同一份库完整读两遍（生产库 1.2GB 时这是启动卡顿主因）。
@@ -117,7 +117,7 @@ pub(crate) fn resolve_resume_target(requested: Option<&str>) -> Result<ResumeTar
 
 
 
-pub(crate) fn cli_version_string() -> String {
+fn cli_version_string() -> String {
     let exe = std::env::current_exe()
         .map_or_else(|_| "<unknown>".to_string(), |p| p.display().to_string());
     format!(
@@ -129,7 +129,7 @@ pub(crate) fn cli_version_string() -> String {
     )
 }
 
-pub(crate) fn cli_help_string() -> String {
+fn cli_help_string() -> String {
     format!(
         "pony {} — 交互式 TUI Agent\n\n\
 用法: pony [选项]\n       pony resume [<session-id>]   恢复会话（缺省 = 最近一次）\n       pony update [选项]          升级本机 pony 二进制到最新 CLI 版本（详见 `pony update --help`）\n\n\
@@ -141,7 +141,7 @@ pub(crate) fn cli_help_string() -> String {
 }
 
 /// `pony update --help` 的说明（取值口径、退出码与全部 PONY_UPDATE_* 环境变量）。
-pub(crate) fn update_help_string() -> String {
+fn update_help_string() -> String {
     format!(
         "pony update {} — 把本机 pony 二进制升级到最新 CLI 版本\n\n\
 用法: pony update [选项]\n\n\
@@ -154,7 +154,7 @@ pub(crate) fn update_help_string() -> String {
     )
 }
 
-pub(crate) fn run_doctor() -> i32 {
+fn run_doctor() -> i32 {
     let mut fail = 0usize;
 
     // a) TTY：stdin 必须是 TTY（TUI 读取键盘）；stdout 允许被重定向（便于把报告存档/管道断言）。

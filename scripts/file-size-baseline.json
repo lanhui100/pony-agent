@@ -355,7 +355,7 @@
       "kind": "fn-lines",
       "name": "handle_host_ui_event",
       "occurrence": 0,
-      "value": 695
+      "value": 412
     },
     {
       "path": "crates/pony-tui/src/tui/event_loop/keys_modal.rs",
@@ -405,34 +405,6 @@
       "name": "ui",
       "occurrence": 0,
       "value": 1025
-    },
-    {
-      "path": "crates/pony-tui/src/tui/runtime_bridge.rs",
-      "kind": "file-lines",
-      "name": null,
-      "occurrence": 0,
-      "value": 3599
-    },
-    {
-      "path": "crates/pony-tui/src/tui/runtime_bridge.rs",
-      "kind": "fn-depth",
-      "name": "hydrate_state_from_session",
-      "occurrence": 0,
-      "value": 9
-    },
-    {
-      "path": "crates/pony-tui/src/tui/runtime_bridge.rs",
-      "kind": "fn-lines",
-      "name": "run_goal_rounds",
-      "occurrence": 0,
-      "value": 210
-    },
-    {
-      "path": "crates/pony-tui/src/tui/runtime_bridge.rs",
-      "kind": "fn-lines",
-      "name": "run_tui",
-      "occurrence": 0,
-      "value": 215
     }
   ]
 }

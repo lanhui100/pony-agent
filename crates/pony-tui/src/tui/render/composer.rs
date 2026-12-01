@@ -25,13 +25,13 @@ pub fn composer_input_height(visual_lines: usize) -> u16 {
 }
 
 /// 光标所在可视行的显示列（字符宽度口径，CJK 算 2 列）。
-pub(crate) fn visual_cursor_col(chars: &[char], range: (usize, usize), cursor: usize) -> usize {
+fn visual_cursor_col(chars: &[char], range: (usize, usize), cursor: usize) -> usize {
     let end = cursor.clamp(range.0, range.1);
     chars[range.0..end].iter().map(|c| char_width(*c)).sum()
 }
 
 /// 可视行内「显示列 → char 索引」：列越过行尾时落到行尾（宽字符不落中间）。
-pub(crate) fn visual_char_at_col(chars: &[char], range: (usize, usize), col: usize) -> usize {
+fn visual_char_at_col(chars: &[char], range: (usize, usize), col: usize) -> usize {
     let mut used = 0usize;
     for (offset, ch) in chars[range.0..range.1].iter().enumerate() {
         let w = char_width(*ch);

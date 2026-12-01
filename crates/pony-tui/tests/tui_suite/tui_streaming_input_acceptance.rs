@@ -1148,8 +1148,8 @@ fn a23_dispatch_and_rejection_logs_carry_depth_and_key_class() {
         "C25：composer_queue_dispatch 必须经 queue_dispatch_fields 写入深度字段: {dispatch_window:?}"
     );
     assert!(
-        fn_body(include_str!("../../src/tui/runtime_bridge.rs"), "fn tui_queue_log").contains("session_id")
-            && fn_body(include_str!("../../src/tui/runtime_bridge.rs"), "fn tui_queue_log").contains("turn_id"),
+        fn_body(include_str!("../../src/tui/runtime_bridge/goal_runner.rs"), "fn tui_queue_log").contains("session_id")
+            && fn_body(include_str!("../../src/tui/runtime_bridge/goal_runner.rs"), "fn tui_queue_log").contains("turn_id"),
         "C16：日志底座必须含 session_id 与 turn_id 标识"
     );
 

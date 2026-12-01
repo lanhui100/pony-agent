@@ -1,0 +1,642 @@
+//! 流式事件桥（`TuiTurnSink`）、Provider 选择解析与 Turn 输入构造。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+
+use pony_agent_core::agent::control_plane::HostControlPlane;
+
+use crate::tui::{
+    ProviderRegistryStore, ProviderSelectionResolver, ResolvedProviderSelection, TuiState,
+    TurnEventSink, TurnInput, TurnStreamEvent, UiEvent, UpstreamPolicy,
+    estimate_tool_roundtrip_surface_tokens, format_tool_display, pick_active_provider_id,
+    plain_text_detail, sanitize_model_protocol_text, truncate_chars,
+};
+
+pub struct DynamicProviderResolver {
+    pub gateway_url: String,
+    pub api_key: Option<String>,
+    pub model: String,
+    pub registry: ProviderRegistryStore,
+}
+
+impl std::fmt::Debug for DynamicProviderResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DynamicProviderResolver")
+            .field("gateway_url", &self.gateway_url)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProviderSelectionResolver for DynamicProviderResolver {
+    fn resolve_provider_selection(
+        &self,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+    ) -> ResolvedProviderSelection {
+        // wave-36b（修订）：注册表优先——只要 provider_id 能在注册表命中（含 "ponyllm"），
+        // 一律走 registry.resolve_selection（base_url/api_key_value 全部来自注册表配置）；
+        // 仅当注册表无该 provider 时才回落 gateway_url + 环境变量 key 的兜底分支。
+        // 旧实现 pid=="ponyllm" 时强制硬编码分支，忽略注册表 key/base_url → 必然 401。
+        if let Some(pid) = provider_id {
+            let view = self.registry.load_view();
+            if view.providers.iter().any(|p| p.id == pid) {
+                return self.registry.resolve_selection(Some(pid), model_id);
+            }
+        } else if self.registry.load_view().selected_provider_id.is_some() {
+            return self.registry.resolve_selection(None, model_id);
+        }
+
+        // 兜底形状单源在 `pony_agent_core::agent::config::gateway_fallback_selection`
+        // （与 CLI 共用）；本处只决定「是否走到兜底」这一策略。
+        pony_agent_core::agent::config::gateway_fallback_selection(
+            &self.gateway_url,
+            self.api_key.clone(),
+            model_id.unwrap_or(&self.model),
+        )
+    }
+
+    /// PA-172 §3.5 W1（生产注入闭环）：上游时限/重试策略**必须**由注册表真实提供。
+    ///
+    /// 不覆写 ⇒ trait 默认实现恒返回 [`UpstreamPolicy::default`]，生产装配出的
+    /// `ProviderManager` 永远拿默认值、用户配置静默失效。这里逐字转发内部
+    /// `ProviderRegistryStore`（配置面真值源），不在此处做任何二次解释/兜底。
+    fn upstream_policy(&self) -> UpstreamPolicy {
+        self.registry.upstream_policy()
+    }
+
+    /// PA-172 §3.5 W1：故障转移候选链同样必须转发注册表 —— 不覆写 ⇒ 链恒空 ⇒
+    /// 换手在生产**永久不触发**（矩阵 F5/W1 审查 A/BLOCKING-7）。
+    fn resolve_failover_chain(
+        &self,
+        primary: &ResolvedProviderSelection,
+    ) -> Vec<ResolvedProviderSelection> {
+        self.registry.resolve_failover_chain(primary)
+    }
+}
+
+pub(crate) struct TuiTurnSink {
+    pub(crate) tx: Sender<UiEvent>,
+    /// B116：已计入「请求表面」估算的工具活动 id。
+    ///
+    /// 同一工具的完成态可能经多条事件名（`turn:tool` 完成相位 / 旧 `turn:tool_result`）
+    /// 抵达；按活动 id 去重，保证**每次真实工具往返只计一次**追加。
+    pub(crate) surface_counted: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+impl TuiTurnSink {
+    pub(crate) fn new(tx: Sender<UiEvent>) -> Self {
+        Self {
+            tx,
+            surface_counted: std::sync::Mutex::new(std::collections::HashSet::new()),
+        }
+    }
+
+    /// B116：把「本次工具往返新追加的请求表面」投递给 UI 投影账本。
+    ///
+    /// 只认**完成态**（`running` / `planned` 尚无结果，下一跳还没成型）；估算口径统一由
+    /// `agent::session::estimate_tool_roundtrip_surface_tokens` 出具，本函数不另算公式。
+    pub(crate) fn note_tool_surface(&self, id: &str, status: &str, arguments: Option<&str>, result: Option<&str>) {
+        if status == "running" || status == "planned" {
+            return;
+        }
+        let tokens = estimate_tool_roundtrip_surface_tokens(arguments, result);
+        if tokens == 0 {
+            return;
+        }
+        let mut counted = self
+            .surface_counted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !counted.insert(id.to_string()) {
+            return;
+        }
+        drop(counted);
+        let _ = self.tx.send(UiEvent::StreamSurfaceAppend(tokens));
+    }
+}
+
+/// 2026-11-14：「上游重试进度 → 状态行」的**唯一装配点**。
+///
+/// 为什么不是第二条事件通道：provider 重试循环在库层深处，只经
+/// `agent::retry::install_retry_observer` 的线程局部观察者回报进度（一次 provider 调用
+/// 与其内部重试同步在同一线程执行）。本函数把通知转成 `UiEvent::ProviderRetry`，
+/// 走既有 UI 事件通道 —— 不新增线程、不新增通道、不伪造进度。
+///
+/// **必须**在轮次线程内调用（观察者是 thread_local），返回值守卫的生命周期 = 该轮次。
+pub(crate) fn install_tui_retry_observer(
+    tx: Sender<UiEvent>,
+) -> pony_agent_core::agent::retry::RetryObserverGuard {
+    pony_agent_core::agent::retry::install_retry_observer(Box::new(
+        move |notice: &pony_agent_core::agent::retry::RetryNotice| {
+            let _ = tx.send(UiEvent::ProviderRetry {
+                attempt: notice.attempt,
+                max_attempts: notice.max_attempts,
+            });
+        },
+    ))
+}
+
+/// B198：「followup 阶段 → 状态行」的**唯一装配点**（与重试观察者同构、同线程）。
+///
+/// 为什么必须成对安装：阶段通道覆盖「断流→首次同步→本地兜底」这些**没有重试计数**的
+/// 静默窗口；重试通道覆盖「已失败且即将重试」。缺任一条，followup 长静默就会出现盲区
+/// （B198 现场：约 190s 无任何阶段文案，用户读成「会话无故停止」）。
+pub(crate) fn install_tui_phase_observer(
+    tx: Sender<UiEvent>,
+) -> pony_agent_core::agent::retry::PhaseObserverGuard {
+    pony_agent_core::agent::retry::install_phase_observer(Box::new(
+        move |phase: &pony_agent_core::agent::retry::ProviderPhase| {
+            let _ = tx.send(UiEvent::ProviderPhase(phase.clone()));
+        },
+    ))
+}
+
+/// 每轮 sink/emitter 的成对生命周期；注册发生在 turn id 对事件循环发布之前。
+pub(crate) struct TuiTurnSinkGuard {
+    pub(crate) control_plane: Arc<HostControlPlane>,
+    pub(crate) turn_id: String,
+}
+
+impl TuiTurnSinkGuard {
+    pub(crate) fn new(
+        control_plane: &Arc<HostControlPlane>,
+        turn_id: &str,
+        sink: Arc<TuiTurnSink>,
+    ) -> Self {
+        control_plane.register_turn_event_sink(turn_id, sink);
+        Self {
+            control_plane: Arc::clone(control_plane),
+            turn_id: turn_id.to_string(),
+        }
+    }
+}
+
+impl Drop for TuiTurnSinkGuard {
+    fn drop(&mut self) {
+        self.control_plane.unregister_turn_event_sink(&self.turn_id);
+    }
+}
+
+/// C11：从 `catch_unwind` 的负载里取出可读原因（`&str` / `String` / 未知名）。
+///
+/// panic 是终态的一种：文案只给一句摘要，原始 panic 栈仍走 stderr → 运行日志。
+pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "未知 panic 负载".to_string()
+    }
+}
+
+/// C10 / PA-172 §8 B3（遗留 #8）：**按会话分区**的轮次线程在飞注册表（派发闸门第 4 判据的真值）。
+///
+/// 元素 = 当前有轮次线程活着的 `session_id`。单 bool 的旧实现有跨会话误清风险：A 会话的
+/// 轮次线程提前 `return` 会把**全局**标志置 false，于是 B 会话明明在飞却被判「空闲」，
+/// 排队消息被误派发（两个会话的轮交错）。
+pub type TurnLoopInFlightRegistry = Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+
+/// C10：轮次线程存活标志的 RAII 守卫（派发闸门的第 4 判据的真值）。
+///
+/// 契约修订（2026-11-06 Lead）：判据是「**本会话是否真有一个轮次线程活着**」，
+/// 不是「有没有 armed goal」——goal armed 但续轮没在跑时，只看 goal 存在会让排队消息
+/// 永不自动派发（用户感知为卡住）。
+///
+/// PA-172 §8 B3：按 `session_id` 分区（`HashSet`）替代单 bool —— `Drop` **只释放本会话**，
+/// 跨会话互不影响；读取点语义为「当前会话是否在飞」。
+///
+/// 不变量：`Drop` 在**正常返回与 panic 展开**两条路径上都会执行 ⇒ 本会话条目绝不会永驻
+/// （与 C11 的轮次线程 panic 兜底同一条不变量）。
+pub(crate) struct TurnLoopInFlightGuard {
+    pub(crate) registry: TurnLoopInFlightRegistry,
+    pub(crate) session_id: String,
+}
+
+impl TurnLoopInFlightGuard {
+    /// 进入轮次线程即刻置位（插入本会话 id）；返回的 guard 生命周期 = 线程体
+    /// （含 goal 续轮循环）生命周期。锚点：**必须先算出 `session_id` 再 enter**
+    /// （旧实现把 enter 放在 session_id 计算之前）。
+    pub(crate) fn enter(registry: TurnLoopInFlightRegistry, session_id: &str) -> Self {
+        registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id.to_string());
+        Self {
+            registry,
+            session_id: session_id.to_string(),
+        }
+    }
+
+    /// 本守卫所属会话 id（日志/断言用；不参与派发判据）。
+    #[expect(dead_code, reason = "保留供测试与运行时统计读取")]
+    pub(crate) fn session_id(&self) -> &str {
+        &self.session_id
+    }
+}
+
+impl Drop for TurnLoopInFlightGuard {
+    fn drop(&mut self) {
+        // 只释放**本会话**：绝不清另一会话的在飞语义。
+        self.registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.session_id);
+    }
+}
+
+impl TurnEventSink for TuiTurnSink {
+    fn emit(&self, name: &str, payload: TurnStreamEvent) {
+        // P0（单一附着点消费）：凡载荷携带快照的事件（hop_complete / output_end / completed /
+        // phase_changed …）都先投递快照，驱动指标行实时更新；`metrics` 为 `None` 时不投递，
+        // 旧事件路径（I7）行为逐字不变。此处必须在 `match name` **之前**，否则会漏掉非 usage 事件。
+        if let Some(metrics) = payload.metrics.as_ref() {
+            let _ = self.tx.send(UiEvent::StreamMetrics(metrics.clone()));
+        }
+        match name {
+            // `turn:trace` 此前被 `_ => {}` 丢弃。这里**只**取「模型调用开始」这一真实时刻
+            // （`turn_flow` 的 `phase=calling_model`），点亮等待响应窗口；
+            // 其余 trace 相位（executing_tool / response_ready …）与正文无关，一律不消费。
+            "turn:trace" => {
+                if payload.phase.as_deref() == Some("calling_model") {
+                    let _ = self.tx.send(UiEvent::ModelCallStarted);
+                }
+            }
+            // P0：轮次起点 ⇒ 事件驱动的复位（详见 `UiEvent::TurnStarted`）。
+            // 必须在轮内任何 `metrics` 事件之前投递：`turn:started` 是该轮首个事件。
+            "turn:started" => {
+                let _ = self.tx.send(UiEvent::TurnStarted);
+            }
+            "turn:delta" => {
+                // 契约 C1（`.dev-team/contract-matrix-thinking-bottom-gap.md`）：取载口径唯一化到
+                // `stream_delta_ui_payload`，正文与思考两条通道都不许丢（thinking 先于正文投递）。
+                let ui = stream_delta_ui_payload(&payload);
+                if let Some(reasoning) = ui.reasoning {
+                    let _ = self.tx.send(UiEvent::StreamReasoning(reasoning));
+                }
+                if let Some(text) = ui.text {
+                    let _ = self.tx.send(UiEvent::StreamDelta(text));
+                }
+            }
+            "turn:tool" => {
+                if let Some(activities) = &payload.tool_activities {
+                    if let Some(act) = activities.last() {
+                        let is_running = act.status == "running" || act.status == "planned";
+                        // B116：完成态工具往返把参数/结果追加进下一跳请求表面（按 id 去重）。
+                        self.note_tool_surface(
+                            &act.id,
+                            &act.status,
+                            act.arguments_text.as_deref(),
+                            act.result_text.as_deref(),
+                        );
+                        let desc_text = if act.description.trim().is_empty() {
+                            plain_text_detail(
+                                act.arguments_text.as_deref(),
+                                act.result_text.as_deref(),
+                            )
+                        } else {
+                            Some(act.description.trim().to_string())
+                        };
+                        let short_desc = desc_text.and_then(|d| {
+                            let t = d.trim();
+                            if t.is_empty() {
+                                None
+                            } else {
+                                Some(truncate_chars(t, 60))
+                            }
+                        });
+                        let formatted = format_tool_display(
+                            &act.name,
+                            act.display_name_zh.as_deref(),
+                            short_desc.as_deref(),
+                            Some(&act.status),
+                        );
+                        if is_running {
+                            let _ = self.tx.send(UiEvent::StreamToolCall(formatted));
+                        } else {
+                            let _ = self.tx.send(UiEvent::StreamToolResult(formatted));
+                        }
+                        return;
+                    }
+                }
+                if let Some(text) = payload.text {
+                    let formatted = format_tool_display("Tool", None, Some(&text), None);
+                    let _ = self.tx.send(UiEvent::StreamToolCall(formatted));
+                }
+            }
+            "turn:tool_call" => {
+                if let Some(activities) = &payload.tool_activities {
+                    if let Some(act) = activities.last() {
+                        let formatted = format_tool_display(
+                            &act.name,
+                            act.display_name_zh.as_deref(),
+                            Some(&act.description),
+                            Some(&act.status),
+                        );
+                        let _ = self.tx.send(UiEvent::StreamToolCall(formatted));
+                        return;
+                    }
+                }
+                if let Some(text) = payload.text {
+                    let formatted = format_tool_display("Tool", None, Some(&text), None);
+                    let _ = self.tx.send(UiEvent::StreamToolCall(formatted));
+                }
+            }
+            "turn:tool_result" => {
+                if let Some(act) = payload
+                    .tool_activities
+                    .as_ref()
+                    .and_then(|activities| activities.last())
+                {
+                    // B116：旧结果事件路径同样计入请求表面（helper 按 id 去重，双通道不重复计）。
+                    self.note_tool_surface(
+                        &act.id,
+                        &act.status,
+                        act.arguments_text.as_deref(),
+                        act.result_text.as_deref(),
+                    );
+                }
+                let (name, display_zh, status, detail) = payload
+                    .tool_activities
+                    .as_ref()
+                    .and_then(|a| a.last())
+                    .map_or_else(
+                        || ("Tool".to_string(), None, "ok".to_string(), String::new()),
+                        |act| {
+                            let desc = if act.description.trim().is_empty() {
+                                plain_text_detail(
+                                    act.arguments_text.as_deref(),
+                                    act.result_text.as_deref(),
+                                )
+                                .unwrap_or_default()
+                            } else {
+                                act.description.clone()
+                            };
+                            (
+                                act.name.clone(),
+                                act.display_name_zh.clone(),
+                                act.status.clone(),
+                                desc,
+                            )
+                        },
+                    );
+                let short_detail = truncate_chars(&detail, 60);
+                let formatted = format_tool_display(&name, display_zh.as_deref(), Some(&short_detail), Some(&status));
+                let _ = self.tx.send(UiEvent::StreamToolResult(formatted));
+            }
+            "turn:suspended" => {
+                // wave-43：Ask/审批把轮次挂起——主循环据此拉取真实待决请求并打开对话框。
+                // run_id 以控制面快照为准（此处不猜），因此这里只发信号。
+                let _ = self.tx.send(UiEvent::TurnSuspended { run_id: None });
+            }
+            "turn:stop_requested" => {
+                // wave-60 §C2/C9：请求受理事件 ≠ 终态；只驱动「正在停止…」（不置 is_streaming=false）。
+                let _ = self.tx.send(UiEvent::StopRequested {
+                    turn_id: payload.turn_id,
+                });
+            }
+            "turn:cancelled" => {
+                // wave-60 §C9：终态由该事件驱动（此前被 `_ => {}` 静默丢弃 → 只能靠本地伪造终态）。
+                let _ = self.tx.send(UiEvent::StopTerminal {
+                    turn_id: payload.turn_id,
+                    stop_reason: payload.stop_reason,
+                });
+            }
+            "turn:completed" | "turn:output_end" => {
+                // wave-39 R8'（契约 v2）：usage 只由 turn:output_end 发射；turn:completed
+                // 仅收尾，避免同一 persisted token 值在新旧轮交叠时被二次 apply 而永久多算。
+                if let Some(event) = stream_usage_event(name, &payload) {
+                    let _ = self.tx.send(event);
+                }
+                let _ = self.tx.send(UiEvent::StreamCompleted);
+            }
+            "turn:failed" => {
+                let err = payload.error.unwrap_or_else(|| "Unknown error".to_string());
+                let _ = self.tx.send(UiEvent::StreamFailed(err));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 契约 C1/C2/C3（`.dev-team/contract-matrix-thinking-bottom-gap.md`）：`turn:delta` 载荷的
+/// 「正文 / 思考」双通道取载结果。两条通道各自独立，任一为空即为 `None`。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeltaUiPayload {
+    pub text: Option<String>,
+    pub reasoning: Option<String>,
+}
+
+/// 契约 C1：`turn:delta` 取载唯一面（`TuiTurnSink` 只允许经它取载）。
+///
+/// 规则（契约 C2/C3）：
+/// - `text` 沿用 DSML 净化 `sanitize_model_protocol_text`，净化后为空 ⇒ `None`；
+/// - `reasoning` 原样透传（不是工具协议通道，不做 DSML 净化），`trim()` 为空 ⇒ `None`。
+pub fn stream_delta_ui_payload(payload: &TurnStreamEvent) -> DeltaUiPayload {
+    // C3（L3-A F6 修订）：正文通道沿用 DSML 净化；判空口径与 HEAD 一致 = **净化后空串**才丢。
+    // 不得加 `trim()`：纯空白正文增量（"\n\n"）是合法的段落/换行，吞掉会丢排版。
+    // DSML 分片净化结果仍是空串，故 "净化后为空 ⇒ None" 的语义不变。
+    let text = payload.text.as_deref().and_then(|raw| {
+        let (cleaned, _incomplete) = sanitize_model_protocol_text(raw);
+        (!cleaned.is_empty()).then_some(cleaned)
+    });
+    // C3：思考通道原样透传（不是工具协议通道，不做 DSML 净化），仅纯空白丢弃。
+    let reasoning = payload
+        .reasoning_content
+        .as_deref()
+        .filter(|raw| !raw.trim().is_empty())
+        .map(str::to_string);
+    DeltaUiPayload { text, reasoning }
+}
+
+/// wave-39 R8' / wave-41 S1：仅 `turn:output_end` 是 usage 权威事件；
+/// 输入 token 遵循 ADR 0035 S1 规范：多跳时从 provider_call_records 末条提取单次上下文输入，
+/// 严禁跨跳跨轮求和；无 records 时回退 payload.input_tokens。
+pub fn stream_usage_event(event_name: &str, payload: &TurnStreamEvent) -> Option<UiEvent> {
+    if event_name != "turn:output_end" {
+        return None;
+    }
+    if payload.input_tokens.is_none()
+        && payload.output_tokens.is_none()
+        && payload.cache_hit_input_tokens.is_none()
+        && payload.total_tokens.is_none()
+        && payload.provider_call_records.is_none()
+    {
+        return None;
+    }
+
+    // ADR 0035 S1：优先从末次 provider call record 提取真实单次上下文输入
+    let context_input = payload
+        .provider_call_records
+        .as_ref()
+        .and_then(|records| records.last())
+        .and_then(|rec| rec.input_tokens)
+        .or(payload.input_tokens)
+        .unwrap_or(0);
+
+    Some(UiEvent::StreamUsage {
+        input_tokens: context_input,
+        output_tokens: payload.output_tokens.unwrap_or(0),
+        cache_hit_input_tokens: payload.cache_hit_input_tokens.unwrap_or(0),
+        total_tokens: payload.total_tokens.unwrap_or(0),
+    })
+}
+
+/// wave-35c / 契约 P-1：解析当前活跃 provider id。
+///
+/// 口径改为 [`pick_active_provider_id`]：**state.current_provider_id 优先**（用户刚在 /provider
+/// 里选的必须立刻生效），其后注册表选中项，最后首个 provider。注册表句柄取自 state
+/// （路径可注入），不再在热路径上硬编码用户目录。
+pub fn resolve_active_provider_id(state: &TuiState) -> Option<String> {
+    let view = state.registry_store().load_view();
+    let provider_ids: Vec<&str> = view.providers.iter().map(|p| p.id.as_str()).collect();
+    pick_active_provider_id(
+        Some(state.current_provider_id.as_str()),
+        view.selected_provider_id.as_deref(),
+        &provider_ids,
+    )
+}
+
+/// wave-35c：启动同步——把 TuiState 的 current_provider_id / model 对齐注册表
+/// 选中项与 selected_model_id，使 header/状态一致，并保证后续 discovery 能命中。
+// 已于 wave-slash-1 批6 接线（`run_tui` 启动时调用）：注册表里持久化的选中 provider / model
+// 必须真正生效，否则 header 显示与发送口径分叉（此前只有 /models、/provider 面板读注册表）。
+pub(crate) fn sync_state_with_registry(state: &mut TuiState) {
+    if let Some(id) = resolve_active_provider_id(state) {
+        state.current_provider_id = id;
+    }
+    let registry = state.registry_store();
+    let view = registry.load_view();
+    if let Some(p) = view.providers.iter().find(|p| p.id == state.current_provider_id) {
+        if let Some(sel) = p.selected_model_id.as_ref() {
+            if p.models.iter().any(|m| &m.id == sel) {
+                state.model = sel.clone();
+            }
+        }
+    }
+}
+
+/// `/approve`：批准当前会话**已提交待审**的 Plan 方案（宿主盖章面，ADR 2026-11-27）。
+///
+/// Plan 模式下写/执行工具被硬拦截，唯一解锁路径是「用户批准 ExitPlanMode 提交的方案」
+/// 或 `/plan off`。本函数就是那句"宿主盖章"：只有用户显式执行它才会发生，
+/// 模型工具参数永远无法伪造。
+///
+/// 返回写入状态行的一次性提示文案（失败也不 panic：面板照常可用）。
+pub fn approve_pending_plan(control_plane: &HostControlPlane, session_id: &str) -> String {
+    let state = control_plane.plan_mode_get(session_id);
+    let active = state.get("active").and_then(serde_json::Value::as_bool) == Some(true);
+    let has_plan = state
+        .get("plan")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|plan| !plan.trim().is_empty());
+    if !active {
+        return "当前会话不在 Plan 模式（/plan 进入）".to_string();
+    }
+    if !has_plan {
+        return "当前会话还没有提交待审方案（模型调用 ExitPlanMode 后即可批准）".to_string();
+    }
+    match control_plane.plan_mode_review(
+        session_id,
+        pony_agent_core::agent::plan_mode::PlanReviewDecision::Approve,
+    ) {
+        Ok(_) => "已批准方案：Plan 模式已退出，写文件/跑命令已解锁".to_string(),
+        Err(error) => format!("批准方案失败：{error}"),
+    }
+}
+
+/// `/approve` 的落地实现：先批准方案，再把最新模式状态推给面板（失败也不 panic）。
+pub(crate) fn handle_approve_command(control_plane: &HostControlPlane, state: &mut TuiState) {
+    let notice = approve_pending_plan(control_plane, &state.session_id);
+    state.set_status_notice(notice);
+    let projection = control_plane.plan_mode_get(&state.session_id);
+    state.update_plan_from_projection(&projection);
+}
+
+/// wave-38 R1.4 可测接缝：由 `TuiState` 组装发送给 `start_turn_stream` 的唯一 `TurnInput`。
+///
+/// 契约口径（逐字对齐现发送点，勿增删字段语义）：
+/// - `workspace_id` 取 `state.active_workspace_id.clone()`（本期修复的唯一目的字段）；
+/// - 其余字段与现发送点一致：`message` 透传、`display_message: None`、
+///   `provider_id: Some(provider_id)`、`model_id: Some(model_id)`、
+///   `reasoning_effort: state.reasoning_effort`、`workspace_mode: None`、
+///   `session_id: Some(state.session_id.clone())`、`node_id: None`、
+///   `history`/`images` 为空 Vec、`plan_execution_approval: None`。
+pub fn build_turn_input(
+    state: &TuiState,
+    message: String,
+    provider_id: String,
+    model_id: String,
+) -> TurnInput {
+    TurnInput {
+        message,
+        display_message: None,
+        provider_id: Some(provider_id),
+        model_id: Some(model_id),
+        reasoning_effort: state.reasoning_effort,
+        workspace_mode: None,
+        session_id: Some(state.session_id.clone()),
+        node_id: None,
+        history: Vec::new(),
+        images: Vec::new(),
+        workspace_id: state.active_workspace_id.clone(),
+        plan_execution_approval: None,
+        tool_authorization_mode: Some(state.permission_mode.tool_authorization_mode().to_string()),
+    }
+}
+
+/// 跨会话隔离（fail-closed）：轮次线程必须知道自己属于**哪个会话**。
+///
+/// 旧实现回落字面量 `"default"`：无会话事实的轮次会被注册进 `default` 分区，并让
+/// `run_goal_rounds` 去读 `default` 桶里**别的会话**的目标继续跑。缺会话事实 ⇒ 直接失败
+/// （调用方补发可见终态），绝不替用户挑一个会话。
+pub(crate) fn require_turn_session_id(turn_input: &TurnInput) -> Result<String, String> {
+    turn_input
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            "本轮流式缺少 session_id：已中止（目标与续轮都不得跨会话借用）".to_string()
+        })
+}
+
+/// wave-38 D1 纯函数：恢复历史会话时的 workspace 绑定解析。
+///
+/// 契约口径（§5.D1，逐条对齐 E8–E12）：
+/// - `session_workspace_id` 为 **已注册** id（命中 `registered_workspace_ids`）→
+///   返回 `(Some(id), env cwd 对应的 PathBuf)`；`session_env_cwd` 缺失/空白 → PathBuf 回退
+///   `startup_workspace_path`；
+/// - `session_workspace_id` 为 `None` / 空串 / 死 id（未注册）→ 回退启动目录绑定
+///   `(startup_workspace_id.map(str::to_string), startup_workspace_path.to_path_buf())`；
+/// - 不产生任何写入/迁移：会话已有归属原样保留（跨表面静默迁移仍被禁止）。
+pub fn resolve_resumed_workspace_binding(
+    session_workspace_id: Option<&str>,
+    session_env_cwd: Option<&str>,
+    registered_workspace_ids: &[String],
+    startup_workspace_id: Option<&str>,
+    startup_workspace_path: &std::path::Path,
+) -> (Option<String>, PathBuf) {
+    let registered_id = session_workspace_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .filter(|id| registered_workspace_ids.iter().any(|registered| registered == id));
+    match registered_id {
+        Some(id) => {
+            // 已注册归属：header root 取会话 env cwd；缺失/空白才回退启动目录。
+            let path = session_env_cwd
+                .map(str::trim)
+                .filter(|cwd| !cwd.is_empty())
+                .map_or_else(|| startup_workspace_path.to_path_buf(), PathBuf::from);
+            (Some(id.to_string()), path)
+        }
+        // 无归属 / 空 id / 死 id：复用启动目录绑定（死 id 不得沿用会话残留 env cwd）。
+        None => (
+            startup_workspace_id.map(str::to_string),
+            startup_workspace_path.to_path_buf(),
+        ),
+    }
+}

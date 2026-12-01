@@ -482,7 +482,7 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
         let scroll = i32::try_from(state.effective_scroll_offset).unwrap_or(i32::MAX);
         let chat_top = i32::from(chat_rect.y);
         let chat_bottom = chat_top + i32::from(chat_rect.height);
-        let top = chat_top + i32::try_from(banner_line).unwrap_or(i32::MAX) - scroll;
+        let top = chat_top.saturating_add(i32::try_from(banner_line).unwrap_or(i32::MAX)).saturating_sub(scroll);
         if let Some(image) = state.splash_image.as_mut() {
             if top >= chat_top && top < chat_bottom {
                 let height = image.rows.min(u16::try_from((chat_bottom - top).max(0)).unwrap_or(0));
@@ -490,7 +490,7 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
                 if width > 0 && height > 0 {
                     let image_rect = Rect {
                         x: chat_rect.x + 1,
-                        y: u16::try_from(top.max(0)).unwrap_or(0),
+                        y: u16::try_from(top.max(0)).unwrap_or(u16::MAX),
                         width,
                         height,
                     };

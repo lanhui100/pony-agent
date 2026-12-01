@@ -681,7 +681,11 @@ fn w3b_f2_tasks_branch_precedes_agent_roster_branch() {
     );
 
     // 花名册分支不得再硬编码 `/agents` 字面量（必须复用同一判定，避免两份真值漂移）。
-    let roster_block = &TUI_SOURCE[roster_branch..(roster_branch + 400).min(TUI_SOURCE.len())];
+    let mut roster_end = (roster_branch + 400).min(TUI_SOURCE.len());
+    while !TUI_SOURCE.is_char_boundary(roster_end) {
+        roster_end -= 1;
+    }
+    let roster_block = &TUI_SOURCE[roster_branch..roster_end];
     assert!(
         roster_block.contains("is_agent_roster_command(cmd)"),
         "花名册分支必须复用 `is_agent_roster_command`：{roster_block:?}"

@@ -2533,7 +2533,7 @@ pub(crate) fn plain_text_detail(arguments_text: Option<&str>, result_text: Optio
 
 /// 历史恢复时的工具摘要选择：优先面向用户的 `description`，并识别「描述只是工具名」
 /// 的占位形态；交互 Ask 的结构化参数/结果不得作为摘要反显。
-pub(crate) fn is_interactive_ask_tool(name: &str, canonical_name: Option<&str>) -> bool {
+fn is_interactive_ask_tool(name: &str, canonical_name: Option<&str>) -> bool {
     let key = canonical_name
         .filter(|value| !value.trim().is_empty())
         .unwrap_or(name)
