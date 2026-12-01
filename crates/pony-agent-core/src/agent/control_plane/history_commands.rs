@@ -614,6 +614,8 @@ impl HostControlPlane {
         // fail-soft：清理失败**不得**阻塞/回滚会话删除（删除已是用户可见的事实），
         // 但必须留结构化诊断，否则 sidecar 泄漏又变成静默债务。
         self.mailbox.clear_target(&command.session_id);
+        self.session_cache.remove(&command.session_id);
+        let _ = self.storage_port.sessions().delete_snapshot(&command.session_id);
         let clear_res = if self.has_custom_goal_scope {
             self.goal_scope().clear_goal(&command.session_id)
         } else {

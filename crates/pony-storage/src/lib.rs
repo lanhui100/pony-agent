@@ -15,3 +15,5 @@ pub mod sqlite_inspect;
 pub use sqlite_inspect::verify_session_db_readable;
 pub mod frontend_diagnostics;
 pub mod usage_ledger;
+pub mod session_lru;
+pub mod storage_port;

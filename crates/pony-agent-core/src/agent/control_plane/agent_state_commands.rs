@@ -332,6 +332,16 @@ impl HostControlPlane {
         &self.mailbox
     }
 
+    /// P1-C：获取本控制面实例隔离的可演进存储端口（Blob + 会话快照）。
+    pub fn storage_port(&self) -> &Arc<dyn pony_storage::storage_port::StoragePort> {
+        &self.storage_port
+    }
+
+    /// P1-C：获取本控制面实例隔离的热会话内存 LRU 闲置换出缓存。
+    pub fn session_cache(&self) -> &Arc<pony_storage::session_lru::SessionLruCache<String>> {
+        &self.session_cache
+    }
+
     /// P0-C：同步图步入口 `advance_graph_run_step` 的 `TrackedSessionGuard` 包装。
     pub(crate) fn execute_tracked_graph_run_advance_step(
         &self,
@@ -508,6 +518,85 @@ impl HostControlPlane {
         AgentRuntimeStateSnapshot::idle(session_id, now_ms)
     }
 }
+
+pub(super) fn build_p0_infra_and_runtime(
+    provided: Option<crate::agent::runtime::AgentRuntime>,
+    goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
+    subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
+) -> (
+    Arc<crate::agent::provider::ProviderCooldownRegistry>,
+    Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>,
+    Arc<crate::agent::cancel_tree::CancellationTree>,
+    Arc<crate::agent::agent_state_tracker::AgentStateTracker>,
+    Arc<pony_storage::goal::GoalStoreScope>,
+    crate::agent::runtime::AgentRuntime,
+) {
+    let cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry> = Arc::default();
+    let subagent_scope: Arc<crate::agent::subagent_runtime::SubagentRuntimeScope> = Arc::default();
+    if let Some(cfg) = subagent_queue_config {
+        subagent_scope.set_queue_config(cfg);
+    }
+    let cancel_tree: Arc<crate::agent::cancel_tree::CancellationTree> = Arc::default();
+    let agent_state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker> = Arc::default();
+    let goal_scope = goal_scope.unwrap_or_else(|| Arc::new(pony_storage::goal::GoalStoreScope::in_memory()));
+    let runtime = match provided {
+        Some(mut rt) => {
+            rt.cooldown_registry = Arc::clone(&cooldown_registry);
+            // P1-A：即使调用方经 `HostControlPlaneBuilder::runtime(rt)` 注入已有 runtime，
+            // 也为当前控制面装配独立的实例级 `HostTurnEngine`，彻底解除全局 `OnceLock` 串话。
+            let scoped_engine = Arc::new(
+                crate::agent::subagent_runtime::HostTurnEngine::new()
+                    .with_workspace_root(rt.workspace_root().map(std::path::PathBuf::from))
+                    .with_shared_sessions(Some(rt.sessions_handle()))
+                    .with_scope(Arc::clone(&subagent_scope))
+                    .with_cancel_tree(Arc::clone(&cancel_tree))
+                    .with_state_tracker(Arc::clone(&agent_state_tracker))
+                    .with_cooldown_registry(Arc::clone(&cooldown_registry)),
+            );
+            subagent_scope.set_engine(scoped_engine);
+            rt
+        }
+        None => crate::agent::runtime::AgentRuntimeBuilder::new()
+            .cooldown_registry(Arc::clone(&cooldown_registry))
+            .subagent_wiring(
+                Arc::clone(&subagent_scope),
+                Arc::clone(&cancel_tree),
+                Arc::clone(&agent_state_tracker),
+            )
+            .build(),
+    };
+    (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, runtime)
+}
+
+
+pub(super) fn resolve_stop_escalation(
+    provided: Option<Arc<crate::agent::stop_escalation::StopEscalation>>,
+    execution_control: &crate::agent::execution_control::ExecutionControlRegistry,
+) -> Arc<crate::agent::stop_escalation::StopEscalation> {
+    provided.unwrap_or_else(|| {
+        Arc::new(crate::agent::stop_escalation::StopEscalation::with_registry(
+            Default::default(),
+            execution_control.clone(),
+        ))
+    })
+}
+
+pub(super) fn resolve_storage_port(
+    provided: Option<Arc<dyn pony_storage::storage_port::StoragePort>>,
+) -> Arc<dyn pony_storage::storage_port::StoragePort> {
+    provided.unwrap_or_else(|| {
+        Arc::new(pony_storage::storage_port::CompositeStoragePort::in_memory())
+    })
+}
+
+pub(super) fn resolve_session_cache(
+    config: Option<pony_storage::session_lru::SessionLruConfig>,
+) -> Arc<pony_storage::session_lru::SessionLruCache<String>> {
+    Arc::new(pony_storage::session_lru::SessionLruCache::new(
+        config.unwrap_or_default(),
+    ))
+}
+
 
 #[cfg(test)]
 mod tests {

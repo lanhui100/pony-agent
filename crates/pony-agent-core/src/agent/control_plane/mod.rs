@@ -136,6 +136,10 @@ pub struct HostControlPlane {
     has_custom_goal_scope: bool,
     /// P1-B：按控制面实例隔离的幂等双模式信箱（静默塞纸条 / 唤醒投递）。
     mailbox: Arc<crate::agent::mailbox::SessionMailbox>,
+    /// P1-C：可演进存储端口（默认内存/本地文件系统，未来可平滑切换 PostgreSQL/S3）。
+    storage_port: Arc<dyn pony_storage::storage_port::StoragePort>,
+    /// P1-C：热会话内存 LRU 闲置换出缓存。
+    session_cache: Arc<pony_storage::session_lru::SessionLruCache<String>>,
 }
 
 impl HostControlPlane {
@@ -164,6 +168,8 @@ pub struct HostControlPlaneBuilder {
     stop_escalation: Option<Arc<crate::agent::stop_escalation::StopEscalation>>,
     goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
     subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
+    storage_port: Option<Arc<dyn pony_storage::storage_port::StoragePort>>,
+    session_cache_config: Option<pony_storage::session_lru::SessionLruConfig>,
 }
 
 impl HostControlPlaneBuilder {
@@ -179,6 +185,8 @@ impl HostControlPlaneBuilder {
             stop_escalation: None,
             goal_scope: None,
             subagent_queue_config: None,
+            storage_port: None,
+            session_cache_config: None,
         }
     }
 
@@ -259,10 +267,28 @@ impl HostControlPlaneBuilder {
         self
     }
 
+    /// P1-C：注入自定义可演进存储端口（本地文件系统 / 内存 / 未来 PostgreSQL+S3）。
+    pub fn storage_port(
+        mut self,
+        storage_port: Arc<dyn pony_storage::storage_port::StoragePort>,
+    ) -> Self {
+        self.storage_port = Some(storage_port);
+        self
+    }
+
+    /// P1-C：显式配置热会话内存 LRU 闲置换出参数。
+    pub fn session_cache_config(
+        mut self,
+        config: pony_storage::session_lru::SessionLruConfig,
+    ) -> Self {
+        self.session_cache_config = Some(config);
+        self
+    }
+
     pub fn build(self) -> HostControlPlane {
         let has_custom_goal_scope = self.goal_scope.is_some();
         let (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, mut runtime) =
-            build_p0_infra_and_runtime(self.runtime, self.goal_scope, self.subagent_queue_config);
+            agent_state_commands::build_p0_infra_and_runtime(self.runtime, self.goal_scope, self.subagent_queue_config);
         let capability_registry = runtime.capability_registry_handle();
         let sessions_rwlock = runtime.sessions_handle();
         // PA-091：注册事件持久化通道（缓冲 + turn 终态 flush）。
@@ -447,9 +473,7 @@ impl HostControlPlaneBuilder {
             event_persist_channel,
             event_flush_channel,
             turn_event_sinks: Mutex::new(HashMap::new()),
-            stop_escalation: self.stop_escalation.unwrap_or_else(|| {
-                Arc::new(crate::agent::stop_escalation::StopEscalation::with_registry(Default::default(), execution_control.clone()))
-            }),
+            stop_escalation: agent_state_commands::resolve_stop_escalation(self.stop_escalation, &execution_control),
             cooldown_registry,
             subagent_scope,
             cancel_tree,
@@ -457,59 +481,13 @@ impl HostControlPlaneBuilder {
             goal_scope,
             has_custom_goal_scope,
             mailbox: Arc::new(crate::agent::mailbox::SessionMailbox::new()),
+            storage_port: agent_state_commands::resolve_storage_port(self.storage_port),
+            session_cache: agent_state_commands::resolve_session_cache(self.session_cache_config),
         }
     }
 }
 
 
-fn build_p0_infra_and_runtime(
-    provided: Option<AgentRuntime>,
-    goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
-    subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
-) -> (
-    Arc<crate::agent::provider::ProviderCooldownRegistry>,
-    Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>,
-    Arc<crate::agent::cancel_tree::CancellationTree>,
-    Arc<crate::agent::agent_state_tracker::AgentStateTracker>,
-    Arc<pony_storage::goal::GoalStoreScope>,
-    AgentRuntime,
-) {
-    let cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry> = Arc::default();
-    let subagent_scope: Arc<crate::agent::subagent_runtime::SubagentRuntimeScope> = Arc::default();
-    if let Some(cfg) = subagent_queue_config {
-        subagent_scope.set_queue_config(cfg);
-    }
-    let cancel_tree: Arc<crate::agent::cancel_tree::CancellationTree> = Arc::default();
-    let agent_state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker> = Arc::default();
-    let goal_scope = goal_scope.unwrap_or_else(|| Arc::new(pony_storage::goal::GoalStoreScope::in_memory()));
-    let runtime = match provided {
-        Some(mut rt) => {
-            rt.cooldown_registry = Arc::clone(&cooldown_registry);
-            // P1-A：即使调用方经 `HostControlPlaneBuilder::runtime(rt)` 注入已有 runtime，
-            // 也为当前控制面装配独立的实例级 `HostTurnEngine`，彻底解除全局 `OnceLock` 串话。
-            let scoped_engine = Arc::new(
-                crate::agent::subagent_runtime::HostTurnEngine::new()
-                    .with_workspace_root(rt.workspace_root().map(std::path::PathBuf::from))
-                    .with_shared_sessions(Some(rt.sessions_handle()))
-                    .with_scope(Arc::clone(&subagent_scope))
-                    .with_cancel_tree(Arc::clone(&cancel_tree))
-                    .with_state_tracker(Arc::clone(&agent_state_tracker))
-                    .with_cooldown_registry(Arc::clone(&cooldown_registry)),
-            );
-            subagent_scope.set_engine(scoped_engine);
-            rt
-        }
-        None => AgentRuntimeBuilder::new()
-            .cooldown_registry(Arc::clone(&cooldown_registry))
-            .subagent_wiring(
-                Arc::clone(&subagent_scope),
-                Arc::clone(&cancel_tree),
-                Arc::clone(&agent_state_tracker),
-            )
-            .build(),
-    };
-    (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, runtime)
-}
 
 impl Default for HostControlPlaneBuilder {
     fn default() -> Self {
