@@ -134,6 +134,8 @@ pub struct HostControlPlane {
     goal_scope: Arc<pony_storage::goal::GoalStoreScope>,
     /// P1-A：是否由调用方显式注入了隔离 `goal_scope`（决定 `delete_session` 是否同步清理全局槽）。
     has_custom_goal_scope: bool,
+    /// P1-B：按控制面实例隔离的幂等双模式信箱（静默塞纸条 / 唤醒投递）。
+    mailbox: Arc<crate::agent::mailbox::SessionMailbox>,
 }
 
 impl HostControlPlane {
@@ -454,6 +456,7 @@ impl HostControlPlaneBuilder {
             agent_state_tracker,
             goal_scope,
             has_custom_goal_scope,
+            mailbox: Arc::new(crate::agent::mailbox::SessionMailbox::new()),
         }
     }
 }

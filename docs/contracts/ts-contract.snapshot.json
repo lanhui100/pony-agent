@@ -102,6 +102,7 @@
     "TurnStreamEvent": {
       "rustSource": "crates/pony-agent-core/src/agent/runtime/types.rs:TurnStreamEvent",
       "serdeKeys": [
+        "attentionTier",
         "buildContextObservation",
         "cacheHitInputTokens",
         "costUsd",

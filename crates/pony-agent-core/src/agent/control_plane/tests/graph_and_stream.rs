@@ -48,6 +48,7 @@ fn recording_turn_event_sink_uses_fallback_summary_when_terminal_event_has_none(
             stop_reason: None,
             metrics: None,
             error_class: None,
+        attention_tier: None,
         },
     );
 

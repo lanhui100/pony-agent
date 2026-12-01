@@ -254,6 +254,12 @@ impl<S: TurnEventSink> TurnEventSink for HeartbeatTurnEventSink<'_, S> {
                 self.maybe_heartbeat(hint, now_ms);
             }
         }
+        let mut payload = payload;
+        if payload.attention_tier.is_none() {
+            payload.attention_tier = Some(crate::agent::attention::classify_turn_stream_event(
+                name, &payload,
+            ));
+        }
         self.inner.emit(name, payload);
     }
 
@@ -319,6 +325,11 @@ impl HostControlPlane {
     /// P0-C：获取本控制面实例隔离的 Goal 存储与事件观察者作用域。
     pub fn goal_scope(&self) -> &Arc<pony_storage::goal::GoalStoreScope> {
         &self.goal_scope
+    }
+
+    /// P1-B：获取本控制面实例隔离的幂等双模式信箱。
+    pub fn mailbox(&self) -> &Arc<crate::agent::mailbox::SessionMailbox> {
+        &self.mailbox
     }
 
     /// P0-C：同步图步入口 `advance_graph_run_step` 的 `TrackedSessionGuard` 包装。

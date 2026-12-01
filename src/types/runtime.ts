@@ -1232,6 +1232,8 @@ export type TurnStreamEvent = {
    * 唯一来源 `agent::retry::classify_error_class`（审计机判据，禁止第二套关键词表）。
    */
   errorClass?: string;
+  /** P1-B：事件流注意力分级标签（`decision` / `milestone` / `detail`）。 */
+  attentionTier?: "decision" | "milestone" | "detail" | null;
   providerRequestedName?: string | null;
   providerName?: string | null;
   providerProtocol?: string | null;
