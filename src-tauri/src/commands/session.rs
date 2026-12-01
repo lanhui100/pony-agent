@@ -56,10 +56,13 @@ pub(crate) fn session_unarchive(
 }
 
 /// P0-3：读取指定会话的唯一权威 7 态运行状态快照（含心跳租约过期与持久化审批收敛）。
+///
+/// 经 `BlockingHelper::spawn` 卸载到阻塞线程池，避免在 UI 主线程执行同步 SQLite 读。
 #[tauri::command]
-pub(crate) fn get_agent_state(
-    control_plane: State<'_, HostControlPlane>,
+pub(crate) async fn get_agent_state(
+    app: AppHandle,
     session_id: String,
-) -> pony_agent_core::agent::agent_state::AgentRuntimeStateSnapshot {
-    control_plane.get_agent_state(&session_id)
+) -> Result<pony_agent_core::agent::agent_state::AgentRuntimeStateSnapshot, String> {
+    BlockingHelper::spawn(move || app.state::<HostControlPlane>().get_agent_state(&session_id))
+        .await
 }

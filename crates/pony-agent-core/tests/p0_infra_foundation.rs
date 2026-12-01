@@ -268,15 +268,38 @@ fn p0_b_pending_ask_yields_waiting_approval_unless_overridden_by_newer_terminal_
     let store = Arc::new(InMemAskStore(Mutex::new(vec![ask])));
     let plane = HostControlPlaneBuilder::new().ask_store(store).build();
 
-    // 存在 Pending 审批单时返回 WaitingApproval
+    // 反向边界 1：早于审批单的旧 Interrupted（9_000 < 10_000）不得掩盖新 pending_ask
+    plane
+        .agent_state_tracker()
+        .mark_interrupted("sess-ask", Some("older_stop".to_string()), 9_000);
     let waiting = plane.get_agent_state_at("sess-ask", 11_000);
     assert_eq!(waiting.state, AgentRuntimeStateKind::WaitingApproval);
     assert_eq!(waiting.pending_ask_id.as_deref(), Some("ask-1"));
+
+    // 反向边界 2：非终态 Working（即便 updated_at_ms > ask.created_at_ms）不得覆盖 WaitingApproval
+    plane
+        .agent_state_tracker()
+        .mark_working("sess-ask", None, 11_500, Some(30_000));
+    assert_eq!(
+        plane.get_agent_state_at("sess-ask", 11_600).state,
+        AgentRuntimeStateKind::WaitingApproval
+    );
 
     // 当用户取消会话产生更晚的 Interrupted（12_000 >= 10_000）时，终态优先，不被陈旧待决单掩盖
     plane
         .agent_state_tracker()
         .mark_interrupted("sess-ask", Some("user_cancelled".to_string()), 12_000);
-    let interrupted = plane.get_agent_state_at("sess-ask", 12_500);
-    assert_eq!(interrupted.state, AgentRuntimeStateKind::Interrupted);
+    assert_eq!(
+        plane.get_agent_state_at("sess-ask", 12_500).state,
+        AgentRuntimeStateKind::Interrupted
+    );
+
+    // 较晚的 Failed 终态（13_000 >= 10_000）同样优先于陈旧待决单
+    plane
+        .agent_state_tracker()
+        .mark_failed("sess-ask", Some("fatal".to_string()), 13_000);
+    assert_eq!(
+        plane.get_agent_state_at("sess-ask", 13_500).state,
+        AgentRuntimeStateKind::Failed
+    );
 }

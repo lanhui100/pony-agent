@@ -53,14 +53,13 @@ impl HostControlPlane {
             .session_id
             .clone()
             .unwrap_or_else(|| crate::agent::session::DEFAULT_SESSION_ID.to_string());
-        let state_guard = self.begin_tracked_session(&session_id_for_flush, "streaming_turn");
         // PA-095 #3：入口返回前补提交缓冲事件（终态发射时 sessions 锁可能被 trace 持久化
         // worker 占用而被 try_write 保留；此时锁已释放）。
         match self.prepare_ask_aware_graph_run_stream(&command) {
             Some(prepared) => {
                 let run_id = prepared.run_id.clone();
                 let turn_id = prepared.turn_id.clone();
-                let step = self.execute_graph_run_stream_step(sink, prepared);
+                let step = self.execute_tracked_graph_run_stream_step(sink, prepared);
                 let _ = crate::agent::turn_flow::flush_session_buffered_events(&session_id_for_flush);
                 match step {
                     Ok(response) => {
@@ -81,14 +80,9 @@ impl HostControlPlane {
                                 ),
                             ],
                         );
-                        state_guard.finish_from_graph_phase(
-                            response.run.phase.clone(),
-                            response.run.stop_reason.as_ref().map(|r| format!("{r:?}")),
-                        );
                         Ok(())
                     }
                     Err(error) => {
-                        state_guard.finish_failed(error.clone());
                         // F2：错误必须**回传宿主**（否则 TUI 只 unregister sink、不补发终态，
                         // `is_streaming` 会永久为真、输入与排队派发彻底卡死）。同时：单步执行失败
                         // 意味着 turn **已经跑过**（可能已派发终态事件）⇒ 绝不重跑、绝不回落旧入口。
@@ -122,8 +116,18 @@ impl HostControlPlane {
                         ("fallback", serde_json::json!("start_turn_stream_legacy")),
                     ],
                 );
-                self.start_turn_stream_legacy(sink, command);
-                state_guard.finish_from_turn_phase("completed", None);
+                let state_guard =
+                    self.begin_tracked_session(&session_id_for_flush, "legacy_streaming_turn");
+                let hb_sink = super::agent_state_commands::HeartbeatTurnEventSink::new(
+                    self,
+                    &session_id_for_flush,
+                    sink,
+                );
+                self.start_turn_stream_legacy(&hb_sink, command);
+                let (phase, err) = hb_sink
+                    .last_terminal_outcome()
+                    .unwrap_or_else(|| ("completed".to_string(), None));
+                state_guard.finish_from_turn_phase(&phase, err);
                 // 旧路径自身负责派发终态（含 C3 的 fail-closed 收口），此处没有可回传的错误。
                 Ok(())
             }
@@ -355,7 +359,7 @@ impl HostControlPlane {
                     turn_kind: Some(turn_kind),
                     ..prepared
                 };
-                let step = self.execute_graph_run_stream_step(sink, prepared);
+                let step = self.execute_tracked_graph_run_stream_step(sink, prepared);
                 let _ = crate::agent::turn_flow::flush_session_buffered_events(&session_id_for_flush);
                 BoundContinuation::Executed(step)
             }

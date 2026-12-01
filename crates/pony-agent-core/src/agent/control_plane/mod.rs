@@ -1115,7 +1115,7 @@ impl HostControlPlane {
         let inherited_authorization_mode = prepared.input.tool_authorization_mode.clone();
         let mut state = goal_round_loop::ContinuationState::new();
         loop {
-            let response = self.execute_graph_run_stream_step(sink, prepared)?;
+            let response = self.execute_tracked_graph_run_stream_step(sink, prepared)?;
             let pending_session = response.run.session_id.clone();
             // 判据真值源唯一：见 `goal_round_loop` 模块头注释（O2）。
             match goal_round_loop::after_goal_round(

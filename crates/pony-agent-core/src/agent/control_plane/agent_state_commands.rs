@@ -1,17 +1,26 @@
-//! 控制面 P0 基础设施命令面：实例作用域访问器、级联取消树、回合生命周期 RAII 守卫与权威 7 态快照读面。
+//! 控制面 P0 基础设施命令面：实例作用域访问器、级联取消树、回合生命周期 RAII 守卫、
+//! 心跳流式包装器与权威 7 态快照读面。
 //!
 //! 独立拆出以遵守 `control_plane/mod.rs` 文件规模门禁（`npm run size:check`）。
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use pony_protocol::agent_state::{AgentRuntimeStateKind, AgentRuntimeStateSnapshot};
+use pony_protocol::turn_event::TurnEvent;
+use pony_protocol::turn_stream_types::{TurnEventSink, TurnStreamEvent};
 
-use super::{now_event_ms, HostControlPlane};
+use super::{
+    now_event_ms, GraphRunTurnResponse, HostControlPlane, PreparedGraphRunStream,
+};
+
+/// 流式事件触发心跳续期的最小节流间隔（5 秒，远小于 30 秒默认租约）。
+const HEARTBEAT_THROTTLE_MS: u64 = 5_000;
 
 /// 回合生命周期 RAII 守卫（P0-B）：
 /// - 构造时登记取消树令牌并标记 `Working`；
-/// - 正常收口通过 `finish_from_turn_phase` / `finish_from_graph_phase` 准确落为 `Idle`/`WaitingApproval`/`Interrupted`/`Failed`；
-/// - 若回合内部发生 panic 展开，Drop 兜底落为 `Failed("turn_panicked")` 并回收取消树令牌，绝不留僵尸态。
+/// - 正常收口通过 `finish_from_turn_phase` / `finish_from_graph_phase` / `finish_failed` 准确落终态；
+/// - 取消与 panic 展开路径均先级联取消后代再清理令牌，且绝不把已取消的 `Interrupted` 覆写为 `Failed`。
 pub(crate) struct TrackedSessionGuard<'a> {
     plane: &'a HostControlPlane,
     session_id: String,
@@ -45,6 +54,7 @@ impl<'a> TrackedSessionGuard<'a> {
         let now_ms = now_event_ms();
         let lower = phase.to_ascii_lowercase();
         if self.plane.cancel_tree.is_session_cancelled(&self.session_id) || lower == "cancelled" {
+            self.plane.cancel_session_tree(&self.session_id);
             self.plane.agent_state_tracker.mark_interrupted(
                 &self.session_id,
                 error.or_else(|| Some("turn_cancelled".to_string())),
@@ -73,7 +83,7 @@ impl<'a> TrackedSessionGuard<'a> {
         }
     }
 
-    /// 按跨回合 `GraphRunPhase` 收口（供流式 `start_ask_aware_turn_stream` 使用）。
+    /// 按跨回合 `GraphRunPhase` 收口（供流式 `execute_tracked_graph_run_stream_step` 使用）。
     pub(crate) fn finish_from_graph_phase(
         mut self,
         phase: crate::agent::graph::GraphRunPhase,
@@ -88,6 +98,7 @@ impl<'a> TrackedSessionGuard<'a> {
                     | crate::agent::graph::GraphRunPhase::Paused
             )
         {
+            self.plane.cancel_session_tree(&self.session_id);
             self.plane.agent_state_tracker.mark_interrupted(
                 &self.session_id,
                 error.or_else(|| Some("graph_run_interrupted".to_string())),
@@ -116,12 +127,22 @@ impl<'a> TrackedSessionGuard<'a> {
         }
     }
 
-    /// 按显式错误收口。
+    /// 按显式错误收口；若会话已被外部取消，保留 `Interrupted` 而不被 `Failed` 覆写。
     pub(crate) fn finish_failed(mut self, error: String) {
         self.finished = true;
-        self.plane
-            .agent_state_tracker
-            .mark_failed(&self.session_id, Some(error), now_event_ms());
+        let now_ms = now_event_ms();
+        if self.plane.cancel_tree.is_session_cancelled(&self.session_id) {
+            self.plane.cancel_session_tree(&self.session_id);
+            self.plane.agent_state_tracker.mark_interrupted(
+                &self.session_id,
+                Some("turn_cancelled".to_string()),
+                now_ms,
+            );
+        } else {
+            self.plane
+                .agent_state_tracker
+                .mark_failed(&self.session_id, Some(error), now_ms);
+        }
         self.plane.cancel_tree.remove_session(&self.session_id);
     }
 }
@@ -129,13 +150,108 @@ impl<'a> TrackedSessionGuard<'a> {
 impl Drop for TrackedSessionGuard<'_> {
     fn drop(&mut self) {
         if !self.finished {
-            self.plane.agent_state_tracker.mark_failed(
-                &self.session_id,
-                Some("turn_panicked".to_string()),
-                now_event_ms(),
-            );
+            let was_cancelled = self
+                .plane
+                .cancel_tree
+                .is_session_cancelled(&self.session_id);
+            // 先级联取消全部后代子代理/任务，防止 panic 留下孤儿。
+            self.plane.cancel_session_tree(&self.session_id);
+            if !was_cancelled {
+                self.plane.agent_state_tracker.mark_failed(
+                    &self.session_id,
+                    Some("turn_panicked".to_string()),
+                    now_event_ms(),
+                );
+            }
             self.plane.cancel_tree.remove_session(&self.session_id);
         }
+    }
+}
+
+/// 流式心跳与终态采集包装器（P0-B）：
+/// - 透传所有 `TurnEventSink` 事件至内层宿主 sink；
+/// - 按 `HEARTBEAT_THROTTLE_MS` 节流续期 `AgentStateTracker` 心跳，防止 >30s 长回合假过期；
+/// - 顺手捕获终态事件（`turn:completed|failed|cancelled|suspended`），供 legacy 回落路径准确落盘。
+pub(crate) struct HeartbeatTurnEventSink<'a, S: TurnEventSink> {
+    plane: &'a HostControlPlane,
+    session_id: String,
+    inner: &'a S,
+    last_heartbeat_ms: AtomicU64,
+    terminal_outcome: Mutex<Option<(String, Option<String>)>>,
+}
+
+impl<'a, S: TurnEventSink> HeartbeatTurnEventSink<'a, S> {
+    pub(crate) fn new(
+        plane: &'a HostControlPlane,
+        session_id: impl Into<String>,
+        inner: &'a S,
+    ) -> Self {
+        Self {
+            plane,
+            session_id: session_id.into(),
+            inner,
+            last_heartbeat_ms: AtomicU64::new(now_event_ms()),
+            terminal_outcome: Mutex::new(None),
+        }
+    }
+
+    /// 返回捕获到的最后一个终态 `(phase, error)`。
+    pub(crate) fn last_terminal_outcome(&self) -> Option<(String, Option<String>)> {
+        self.terminal_outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn maybe_heartbeat(&self, phase_hint: &str, now_ms: u64) {
+        let prev = self.last_heartbeat_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(prev) >= HEARTBEAT_THROTTLE_MS
+            && self
+                .last_heartbeat_ms
+                .compare_exchange(prev, now_ms, Ordering::SeqCst, Ordering::Relaxed)
+                .is_ok()
+        {
+            let _ = self.plane.agent_state_tracker.heartbeat(
+                &self.session_id,
+                Some(phase_hint.to_string()),
+                now_ms,
+                None,
+            );
+        }
+    }
+}
+
+impl<S: TurnEventSink> TurnEventSink for HeartbeatTurnEventSink<'_, S> {
+    fn emit(&self, name: &str, payload: TurnStreamEvent) {
+        let now_ms = now_event_ms();
+        let phase_opt = payload.phase.clone();
+        let err = payload.error.clone();
+        match name {
+            "turn:completed" | "turn:failed" | "turn:cancelled" | "turn:suspended" => {
+                let mut guard = self
+                    .terminal_outcome
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let normalized = name
+                    .strip_prefix("turn:")
+                    .or(phase_opt.as_deref())
+                    .unwrap_or("completed")
+                    .to_string();
+                *guard = Some((normalized, err));
+            }
+            _ => {
+                let hint = phase_opt
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(name);
+                self.maybe_heartbeat(hint, now_ms);
+            }
+        }
+        self.inner.emit(name, payload);
+    }
+
+    fn persist(&self, event: TurnEvent) {
+        self.inner.persist(event);
     }
 }
 
@@ -147,6 +263,38 @@ impl HostControlPlane {
         phase_detail: &str,
     ) -> TrackedSessionGuard<'_> {
         TrackedSessionGuard::begin(self, session_id, phase_detail)
+    }
+
+    /// P0-B：受 `TrackedSessionGuard` + `HeartbeatTurnEventSink` 统一包裹的流式图步执行入口。
+    ///
+    /// 统一覆盖 Tauri（`execute_graph_run_stream`）、TUI/CLI（`start_ask_aware_turn_stream`）
+    /// 与审批续轮（`continue_bound_graph_run_stream`）三条全部流式主路径，且不膨胀
+    /// `execute_graph_run_stream_step` 函数行数。
+    pub(crate) fn execute_tracked_graph_run_stream_step<S: TurnEventSink>(
+        &self,
+        sink: &S,
+        prepared: PreparedGraphRunStream,
+    ) -> Result<GraphRunTurnResponse, String> {
+        let session_id = prepared
+            .input
+            .session_id
+            .clone()
+            .unwrap_or_else(|| crate::agent::session::DEFAULT_SESSION_ID.to_string());
+        let state_guard = self.begin_tracked_session(&session_id, "streaming_turn");
+        let hb_sink = HeartbeatTurnEventSink::new(self, &session_id, sink);
+        match self.execute_graph_run_stream_step(&hb_sink, prepared) {
+            Ok(response) => {
+                state_guard.finish_from_graph_phase(
+                    response.run.phase.clone(),
+                    response.run.stop_reason.as_ref().map(|r| format!("{r:?}")),
+                );
+                Ok(response)
+            }
+            Err(error) => {
+                state_guard.finish_failed(error.clone());
+                Err(error)
+            }
+        }
     }
 
     /// P0-1：获取本控制面独占的 Provider 冷却注册表（隔离于全局单例）。
@@ -167,8 +315,6 @@ impl HostControlPlane {
     }
 
     /// P0-2：取消指定会话及其全部后代子代理会话，并同步将所有被级联取消的会话标为 `Interrupted`。
-    ///
-    /// 若根会话此前未在取消树登记但在状态追踪器中处于活跃态，同样无条件标为 `Interrupted`。
     pub fn cancel_session_tree(&self, session_id: &str) -> usize {
         let now_ms = now_event_ms();
         let (cancelled, cancelled_sessions) =
@@ -212,13 +358,6 @@ impl HostControlPlane {
     }
 
     /// 在显式指定时刻 `now_ms` 读取权威运行状态快照（便于确定性测试租约与冷却到期）。
-    ///
-    /// 优先级收敛规则：
-    /// 1. 内存 `agent_state_tracker` 若存在晚于待决审批单的 `Interrupted`/`Failed` 终态，优先反映终态；
-    /// 2. 持久化 `pending_asks` 中存在 `Pending` 审批单 → 返回 `WaitingApproval`；
-    /// 3. 内存 `agent_state_tracker` 存在记录 → 按 `now_ms` 校验心跳租约与冷却到期；
-    /// 4. 回查 `graph_runs` 最新记录（锁中毒按 PA-069-C 恢复）：持久化仍为 `Running` 但无活跃心跳租约 ⇒ `Interrupted`；
-    /// 5. 其余返回 `Idle`。
     pub fn get_agent_state_at(
         &self,
         session_id: &str,
@@ -226,7 +365,7 @@ impl HostControlPlane {
     ) -> AgentRuntimeStateSnapshot {
         let tracked = self.agent_state_tracker.snapshot_at(session_id, now_ms);
 
-        // 1. 检查持久化审批单；但若内存已有更晚的 Interrupted/Failed 终态，不得被陈旧待决单掩盖。
+        // 1. 检查持久化审批单；若内存已有更晚的 Interrupted/Failed 终态，不得被陈旧待决单掩盖。
         if let Some(store) = self.ask_store.as_ref() {
             if let Ok(pending) = store.load_pending(session_id) {
                 if let Some(ask) = pending.first() {
@@ -318,22 +457,73 @@ impl HostControlPlane {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pony_protocol::turn_stream_types::NoopTurnEventSink;
 
     #[test]
-    fn tracked_session_guard_marks_failed_and_cleans_cancel_tree_on_panic() {
+    fn tracked_session_guard_panic_cascades_to_children_and_marks_failed() {
         let plane = HostControlPlane::new();
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = plane.begin_tracked_session("panic-sess", "streaming");
-            assert_eq!(
-                plane.get_agent_state("panic-sess").state,
-                AgentRuntimeStateKind::Working
-            );
+            let _guard = plane.begin_tracked_session("panic-parent", "streaming");
+            let child = plane
+                .cancel_tree()
+                .attach_child_session("panic-parent", "panic-child");
+            plane
+                .agent_state_tracker()
+                .mark_working("panic-child", None, now_event_ms(), None);
+            assert!(!child.is_cancelled());
             panic!("boom inside turn");
         }));
         assert!(res.is_err());
-        let snap = plane.get_agent_state("panic-sess");
-        assert_eq!(snap.state, AgentRuntimeStateKind::Failed);
-        assert_eq!(snap.blocking_reason.as_deref(), Some("turn_panicked"));
-        assert!(!plane.cancel_tree().is_session_cancelled("panic-sess"));
+        let parent_snap = plane.get_agent_state("panic-parent");
+        assert_eq!(parent_snap.state, AgentRuntimeStateKind::Failed);
+        assert_eq!(parent_snap.blocking_reason.as_deref(), Some("turn_panicked"));
+        // 子会话必须已被级联取消并标记 Interrupted，绝不成孤儿
+        assert!(plane.cancel_tree().is_session_cancelled("panic-child"));
+        assert_eq!(
+            plane.get_agent_state("panic-child").state,
+            AgentRuntimeStateKind::Interrupted
+        );
+    }
+
+    #[test]
+    fn finish_failed_preserves_interrupted_when_session_already_cancelled() {
+        let plane = HostControlPlane::new();
+        let guard = plane.begin_tracked_session("cancel-vs-fail", "streaming");
+        plane.cancel_session_tree("cancel-vs-fail");
+        guard.finish_failed("cancelled_io_err".to_string());
+        assert_eq!(
+            plane.get_agent_state("cancel-vs-fail").state,
+            AgentRuntimeStateKind::Interrupted
+        );
+    }
+
+    #[test]
+    fn heartbeat_sink_renews_lease_and_captures_terminal_failure() {
+        let plane = HostControlPlane::new();
+        let _guard = plane.begin_tracked_session("hb-sess", "streaming");
+        let noop = NoopTurnEventSink;
+        let hb = HeartbeatTurnEventSink::new(&plane, "hb-sess", &noop);
+        // 强制将上次心跳拨回 10s 前，模拟长回合触发节流续期
+        hb.last_heartbeat_ms
+            .store(now_event_ms().saturating_sub(10_000), Ordering::SeqCst);
+        hb.maybe_heartbeat("executing_tool", now_event_ms());
+        assert_eq!(
+            plane.get_agent_state("hb-sess").phase_detail.as_deref(),
+            Some("executing_tool")
+        );
+
+        let failed_evt: TurnStreamEvent = serde_json::from_value(serde_json::json!({
+            "turnId": "t1",
+            "sessionId": "hb-sess",
+            "kind": "failed",
+            "phase": "failed",
+            "error": "ask_resume_unavailable"
+        }))
+        .expect("valid TurnStreamEvent");
+        hb.emit("turn:failed", failed_evt);
+        assert_eq!(
+            hb.last_terminal_outcome(),
+            Some(("failed".to_string(), Some("ask_resume_unavailable".to_string())))
+        );
     }
 }
