@@ -40,7 +40,7 @@ pub enum AgentAllowedAction {
 
 impl AgentRuntimeStateKind {
     /// 将单回合阶段投影到权威 7 态。
-    pub fn from_canonical_turn_phase(phase: CanonicalTurnPhase) -> Self {
+    pub fn from_canonical_turn_phase(phase: &CanonicalTurnPhase) -> Self {
         match phase {
             CanonicalTurnPhase::Created
             | CanonicalTurnPhase::Preparing
@@ -57,7 +57,7 @@ impl AgentRuntimeStateKind {
     }
 
     /// 将跨回合运行阶段投影到权威 7 态。
-    pub fn from_graph_run_phase(phase: CanonicalGraphRunPhase) -> Self {
+    pub fn from_graph_run_phase(phase: &CanonicalGraphRunPhase) -> Self {
         match phase {
             CanonicalGraphRunPhase::Ready | CanonicalGraphRunPhase::Completed => Self::Idle,
             CanonicalGraphRunPhase::Running => Self::Working,
@@ -71,14 +71,14 @@ impl AgentRuntimeStateKind {
     pub fn default_allowed_actions(self) -> Vec<AgentAllowedAction> {
         match self {
             Self::Idle => Vec::new(),
-            Self::Working => vec![AgentAllowedAction::Cancel],
+            Self::Working | Self::WaitingExternal | Self::Cooldown => {
+                vec![AgentAllowedAction::Cancel]
+            }
             Self::WaitingApproval => vec![
                 AgentAllowedAction::Approve,
                 AgentAllowedAction::Reject,
                 AgentAllowedAction::Cancel,
             ],
-            Self::WaitingExternal => vec![AgentAllowedAction::Cancel],
-            Self::Cooldown => vec![AgentAllowedAction::Cancel],
             Self::Interrupted => vec![AgentAllowedAction::Resume, AgentAllowedAction::Retry],
             Self::Failed => vec![AgentAllowedAction::Retry],
         }
@@ -140,6 +140,7 @@ impl AgentRuntimeStateSnapshot {
     /// 在指定时刻 `now_ms` 计算有效状态：
     /// - 若 `Working` 态的心跳租约已过期，自动投影为 `Interrupted`（`updated_at_ms` 更新为到期时刻）；
     /// - 若 `Cooldown` 态的冷却截止时间已到，自动投影回 `Idle`。
+    #[must_use]
     pub fn effective_at(&self, now_ms: u64) -> Self {
         match self.state {
             AgentRuntimeStateKind::Working => {
@@ -230,15 +231,15 @@ mod tests {
     #[test]
     fn phase_projections_cover_canonical_states() {
         assert_eq!(
-            AgentRuntimeStateKind::from_canonical_turn_phase(CanonicalTurnPhase::CallingModel),
+            AgentRuntimeStateKind::from_canonical_turn_phase(&CanonicalTurnPhase::CallingModel),
             AgentRuntimeStateKind::Working
         );
         assert_eq!(
-            AgentRuntimeStateKind::from_canonical_turn_phase(CanonicalTurnPhase::Cancelled),
+            AgentRuntimeStateKind::from_canonical_turn_phase(&CanonicalTurnPhase::Cancelled),
             AgentRuntimeStateKind::Interrupted
         );
         assert_eq!(
-            AgentRuntimeStateKind::from_graph_run_phase(CanonicalGraphRunPhase::WaitingUser),
+            AgentRuntimeStateKind::from_graph_run_phase(&CanonicalGraphRunPhase::WaitingUser),
             AgentRuntimeStateKind::WaitingApproval
         );
     }

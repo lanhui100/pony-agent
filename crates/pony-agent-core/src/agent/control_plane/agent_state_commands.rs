@@ -44,14 +44,14 @@ impl<'a> TrackedSessionGuard<'a> {
             now_event_ms(),
             None,
         );
-        let _subagent_ctx = crate::agent::subagent_runtime::enter_active_subagent_scope(
+        let subagent_ctx = crate::agent::subagent_runtime::enter_active_subagent_scope(
             Arc::clone(&plane.subagent_scope),
         );
         Self {
             plane,
             session_id,
             finished: false,
-            _subagent_ctx,
+            _subagent_ctx: subagent_ctx,
         }
     }
 
@@ -93,7 +93,7 @@ impl<'a> TrackedSessionGuard<'a> {
     /// 按跨回合 `GraphRunPhase` 收口（供流式 `execute_tracked_graph_run_stream_step` 使用）。
     pub(crate) fn finish_from_graph_phase(
         mut self,
-        phase: crate::agent::graph::GraphRunPhase,
+        phase: &crate::agent::graph::GraphRunPhase,
         error: Option<String>,
     ) {
         self.finished = true;
@@ -112,14 +112,14 @@ impl<'a> TrackedSessionGuard<'a> {
                 now_ms,
             );
             self.plane.cancel_tree.remove_session(&self.session_id);
-        } else if phase == crate::agent::graph::GraphRunPhase::WaitingUser {
+        } else if *phase == crate::agent::graph::GraphRunPhase::WaitingUser {
             self.plane.agent_state_tracker.mark_waiting_approval(
                 &self.session_id,
                 None,
                 error.or_else(|| Some("graph_run_waiting_user".to_string())),
                 now_ms,
             );
-        } else if phase == crate::agent::graph::GraphRunPhase::Failed {
+        } else if *phase == crate::agent::graph::GraphRunPhase::Failed {
             self.plane.agent_state_tracker.mark_failed(
                 &self.session_id,
                 error.or_else(|| Some("graph_run_failed".to_string())),
@@ -298,7 +298,7 @@ impl HostControlPlane {
         match self.execute_graph_run_stream_step(&hb_sink, prepared) {
             Ok(response) => {
                 state_guard.finish_from_graph_phase(
-                    response.run.phase.clone(),
+                    &response.run.phase,
                     response.run.stop_reason.as_ref().map(|r| format!("{r:?}")),
                 );
                 Ok(response)
@@ -364,7 +364,7 @@ impl HostControlPlane {
                 } else {
                     None
                 };
-                state_guard.finish_from_graph_phase(response.run.phase.clone(), fail_reason);
+                state_guard.finish_from_graph_phase(&response.run.phase, fail_reason);
                 Ok(response)
             }
             Err(error) => {
@@ -519,18 +519,20 @@ impl HostControlPlane {
     }
 }
 
-pub(super) fn build_p0_infra_and_runtime(
-    provided: Option<crate::agent::runtime::AgentRuntime>,
-    goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
-    subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
-) -> (
+pub(super) type P0InfraAndRuntime = (
     Arc<crate::agent::provider::ProviderCooldownRegistry>,
     Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>,
     Arc<crate::agent::cancel_tree::CancellationTree>,
     Arc<crate::agent::agent_state_tracker::AgentStateTracker>,
     Arc<pony_storage::goal::GoalStoreScope>,
     crate::agent::runtime::AgentRuntime,
-) {
+);
+
+pub(super) fn build_p0_infra_and_runtime(
+    provided: Option<crate::agent::runtime::AgentRuntime>,
+    goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
+    subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
+) -> P0InfraAndRuntime {
     let cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry> = Arc::default();
     let subagent_scope: Arc<crate::agent::subagent_runtime::SubagentRuntimeScope> = Arc::default();
     if let Some(cfg) = subagent_queue_config {
@@ -575,7 +577,7 @@ pub(super) fn resolve_stop_escalation(
 ) -> Arc<crate::agent::stop_escalation::StopEscalation> {
     provided.unwrap_or_else(|| {
         Arc::new(crate::agent::stop_escalation::StopEscalation::with_registry(
-            Default::default(),
+            crate::agent::stop_escalation::StopEscalationConfig::default(),
             execution_control.clone(),
         ))
     })
@@ -672,7 +674,7 @@ mod tests {
         hb.emit("turn:failed", failed_evt);
         assert_eq!(
             hb.last_terminal_outcome(),
-            Some(("failed".to_string(), Some("ask_resume_unavailable".to_string())))
+            Some(("failed".to_string(), Some(crate::agent::runtime::ASK_RESUME_UNAVAILABLE_CODE.to_string())))
         );
         assert_eq!(
             capture.0.lock().unwrap()[0].attention_tier,

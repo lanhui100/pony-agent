@@ -108,6 +108,7 @@ impl AgentRuntimeBuilder {
     }
 
     /// P0-C：注入实例级 Provider 冷却注册表。
+    #[must_use]
     pub fn cooldown_registry(
         mut self,
         registry: Arc<crate::agent::provider::ProviderCooldownRegistry>,
@@ -117,6 +118,7 @@ impl AgentRuntimeBuilder {
     }
 
     /// P0-C：注入实例级子代理并发作用域、级联取消树与状态追踪器。
+    #[must_use]
     pub fn subagent_wiring(
         mut self,
         scope: Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>,
@@ -253,7 +255,9 @@ fn ensure_host_subagent_engine(
     }
     let engine = std::sync::Arc::new(engine);
     if let Some(scope) = subagent_scope {
-        scope.set_engine(Arc::clone(&engine) as Arc<dyn crate::agent::subagent_runtime::SubagentTurnEngine>);
+        let engine_cloned = Arc::clone(&engine);
+        let engine_dyn: Arc<dyn crate::agent::subagent_runtime::SubagentTurnEngine> = engine_cloned;
+        scope.set_engine(engine_dyn);
     }
     if subagent_engine().is_none() {
         let _ = set_subagent_engine(engine);

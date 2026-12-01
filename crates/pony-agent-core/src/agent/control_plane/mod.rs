@@ -250,6 +250,7 @@ impl HostControlPlaneBuilder {
     }
 
     /// P0-C：注入实例级 Goal 存储作用域。
+    #[must_use]
     pub fn goal_scope(
         mut self,
         goal_scope: Arc<pony_storage::goal::GoalStoreScope>,
@@ -259,6 +260,7 @@ impl HostControlPlaneBuilder {
     }
 
     /// P1-A：显式配置本控制面的有界优先级子代理队列（深度与等待超时）。
+    #[must_use]
     pub fn subagent_queue_config(
         mut self,
         config: crate::agent::priority_queue::SubagentQueueConfig,
@@ -268,6 +270,7 @@ impl HostControlPlaneBuilder {
     }
 
     /// P1-C：注入自定义可演进存储端口（本地文件系统 / 内存 / 未来 PostgreSQL+S3）。
+    #[must_use]
     pub fn storage_port(
         mut self,
         storage_port: Arc<dyn pony_storage::storage_port::StoragePort>,
@@ -277,6 +280,7 @@ impl HostControlPlaneBuilder {
     }
 
     /// P1-C：显式配置热会话内存 LRU 闲置换出参数。
+    #[must_use]
     pub fn session_cache_config(
         mut self,
         config: pony_storage::session_lru::SessionLruConfig,

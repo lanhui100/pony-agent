@@ -20,7 +20,10 @@ use crate::agent::config::{ProviderRegistryStore, ResolvedProviderSelection};
 /// **锁粒度刻意保持字段级**（不是一把大锁包住所有字段）：现有调用路径普遍「取 A、释放、
 /// 再取 B」，且 `is_driving()` 等判定会在取另一把锁之前被调用；合并成一把锁会把顺序依赖
 /// 变成自锁死。故本结构只收敛**归属与策略**，不改变并发语义。
-pub(crate) struct TeamState {
+pub(crate) type DeliveryDedupEntry = (HashMap<String, String>, VecDeque<String>);
+type DeliveryDedupMap = HashMap<String, DeliveryDedupEntry>;
+
+struct TeamState {
     /// 正在被驱动的 target 集合（进程级单飞标记）。
     ///
     /// 语义：同一 target 同时最多只有**一个**驱动循环；后续 `send_message` 只入队，由在跑的
@@ -61,7 +64,7 @@ pub(crate) struct TeamState {
     teammate_traceparents: Mutex<Option<HashMap<String, String>>>,
     subagent_runs: Mutex<Option<VecDeque<SubagentRunRecord>>>,
     /// P1-B：按 target 隔离的幂等 `delivery_id` 去重环（纳入 `TeamState` 统一生命周期管理，禁止散落全局静态）。
-    delivery_dedups: Mutex<Option<HashMap<String, (HashMap<String, String>, VecDeque<String>)>>>,
+    delivery_dedups: Mutex<Option<DeliveryDedupMap>>,
 }
 
 impl TeamState {
@@ -128,9 +131,7 @@ impl TeamState {
         recover(&self.subagent_runs)
     }
 
-    fn delivery_dedups(
-        &self,
-    ) -> MutexGuard<'_, Option<HashMap<String, (HashMap<String, String>, VecDeque<String>)>>> {
+    fn delivery_dedups(&self) -> MutexGuard<'_, Option<DeliveryDedupMap>> {
         recover(&self.delivery_dedups)
     }
 
@@ -387,7 +388,7 @@ fn requeue_messages(target: &str, messages: &[QueuedMessage]) {
     let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
     let deque = inbox_map
         .entry(target.to_string())
-        .or_insert_with(VecDeque::new);
+        .or_default();
     // 逆序 push_front ⇒ 回填后队首顺序与 drain 前一致。
     for message in messages.iter().rev() {
         deque.push_front(message.clone());
@@ -552,7 +553,7 @@ fn bump_activity_instance(activity: &TeamActivity) {
     let mut version = activity
         .version
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     *version = version.wrapping_add(1);
     activity.changed.notify_all();
 }
@@ -562,7 +563,7 @@ fn team_activity_version() -> u64 {
     *team_activity()
         .version
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// 阻塞等待团队边沿：`baseline` 之后任一次 bump 返回 `true`，超时返回 `false`。
@@ -579,7 +580,7 @@ fn wait_on_team_activity(activity: &TeamActivity, baseline: u64, timeout: Durati
     let mut version = activity
         .version
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     loop {
         if *version != baseline {
             return true;
@@ -591,7 +592,7 @@ fn wait_on_team_activity(activity: &TeamActivity, baseline: u64, timeout: Durati
         let (next, _) = activity
             .changed
             .wait_timeout(version, deadline.saturating_duration_since(now))
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         version = next;
     }
 }
@@ -1351,7 +1352,7 @@ fn register_teammate(
         let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
         inbox_map
             .entry(LEAD_TARGET.to_string())
-            .or_insert_with(VecDeque::new);
+            .or_default();
         inbox_map.insert(target.clone(), VecDeque::new());
     }
     // P1-B：同名重建队友并重置收件箱时，同步清空旧生命周期的 delivery_id 去重记录。
@@ -1533,8 +1534,7 @@ pub fn send_message_with_options_in_workspace(
                 inbox_lock
                     .as_ref()
                     .and_then(|m| m.get(&normalized_target))
-                    .map(|q| q.len())
-                    .unwrap_or(0)
+                    .map_or(0, VecDeque::len)
             };
             return Ok(SendMessageResult {
                 message_id: existing_id,
@@ -1553,7 +1553,7 @@ pub fn send_message_with_options_in_workspace(
             let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
             let deque = inbox_map
                 .entry(normalized_target.clone())
-                .or_insert_with(VecDeque::new);
+                .or_default();
             if deque.len() >= crate::agent::mailbox::MAX_INBOX_DEPTH_PER_TARGET {
                 Err("mailbox_full".to_string())
             } else {
@@ -1693,7 +1693,7 @@ pub fn enqueue_message(args: SendMessageArgs) -> Result<(SendMessageResult, Stri
         let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
         let deque = inbox_map
             .entry(args.target.clone())
-            .or_insert_with(VecDeque::new);
+            .or_default();
 
         let queued_msg = QueuedMessage {
             id: msg_id.clone(),
@@ -1872,8 +1872,8 @@ pub fn inbox_pending_len(target: &str) -> usize {
     TEAM_STATE
         .inboxes()
         .as_ref()
-        .and_then(|map| map.get(target).map(|deque| deque.len()))
-        .unwrap_or(0)
+        .and_then(|map| map.get(target))
+        .map_or(0, VecDeque::len)
 }
 
 /// 团队任务看板的容量与文本预算（拒绝无限增长与超长 prompt 注入）。

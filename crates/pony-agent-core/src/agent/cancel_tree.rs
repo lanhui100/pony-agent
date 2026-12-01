@@ -22,10 +22,20 @@ struct CancelNode {
 }
 
 impl CancelNode {
-    fn new(session_id: Option<String>, cancelled: bool) -> Arc<Self> {
+    fn new_active(session_id: Option<String>) -> Arc<Self> {
         Arc::new(Self {
             session_id,
-            cancelled: AtomicBool::new(cancelled),
+            cancelled: AtomicBool::new(false),
+            notify: Notify::new(),
+            children: Mutex::new(Vec::new()),
+            callbacks: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn new_cancelled(session_id: Option<String>) -> Arc<Self> {
+        Arc::new(Self {
+            session_id,
+            cancelled: AtomicBool::new(true),
             notify: Notify::new(),
             children: Mutex::new(Vec::new()),
             callbacks: Mutex::new(Vec::new()),
@@ -113,7 +123,7 @@ impl CancelToken {
 
     fn for_session(session_id: Option<String>) -> Self {
         Self {
-            node: CancelNode::new(session_id, false),
+            node: CancelNode::new_active(session_id),
         }
     }
 
@@ -136,6 +146,7 @@ impl CancelToken {
     }
 
     /// 派生一个受当前令牌管辖的子令牌；若父令牌已取消，子令牌创建即处于已取消态。
+    #[must_use]
     pub fn child(&self) -> Self {
         self.child_for_session(None)
     }
@@ -150,10 +161,10 @@ impl CancelToken {
         children.retain(|weak| weak.strong_count() > 0);
         if self.is_cancelled() {
             return Self {
-                node: CancelNode::new(session_id, true),
+                node: CancelNode::new_cancelled(session_id),
             };
         }
-        let child = CancelNode::new(session_id, false);
+        let child = CancelNode::new_active(session_id);
         children.push(Arc::downgrade(&child));
         Self { node: child }
     }
@@ -280,9 +291,7 @@ impl CancellationTree {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.get(session_id).cloned()
         };
-        token
-            .map(|t| t.cancel_collecting_sessions())
-            .unwrap_or((0, Vec::new()))
+        token.map_or_else(|| (0, Vec::new()), |t| t.cancel_collecting_sessions())
     }
 
     /// 查询会话是否已被取消。
@@ -293,8 +302,7 @@ impl CancellationTree {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .get(session_id)
-            .map(CancelToken::is_cancelled)
-            .unwrap_or(false)
+            .is_some_and(CancelToken::is_cancelled)
     }
 
     /// 清理已完结会话的取消令牌（避免长生命周期控制面内存无限增长）。

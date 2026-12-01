@@ -238,7 +238,7 @@ impl SubagentPermitQueue {
         wait_timeout: Option<Duration>,
         cancel_token: Option<&CancelToken>,
     ) -> Result<QueuedSubagentPermit, SubagentQueueError> {
-        if prompt.as_bytes().len() > SUBAGENT_MAX_PROMPT_BYTES {
+        if prompt.len() > SUBAGENT_MAX_PROMPT_BYTES {
             return Err(SubagentQueueError::PromptTooLarge);
         }
         if cancel_token.is_some_and(CancelToken::is_cancelled) {
@@ -307,8 +307,7 @@ impl SubagentPermitQueue {
                     .waiters
                     .iter()
                     .find(|w| w.id == waiter_id)
-                    .map(|w| w.cancelled)
-                    .unwrap_or(true);
+                    .is_none_or(|w| w.cancelled);
             if is_cancelled {
                 inner.remove_waiter(waiter_id);
                 cleanup.armed = false;

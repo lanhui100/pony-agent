@@ -81,11 +81,10 @@ pub struct UpdateGoalResult {
     pub goal: GoalData,
 }
 
-/// Map: session_id -> GoalData。
-///
-/// 契约 C2：进程内缓存 + JSON sidecar 懒加载。`None` 表示尚未从磁盘加载（首次访问时加载）；
-/// 内存中的 map 是权威读面，写入成功后立即落盘（原子替换）。损坏/不可读的 sidecar 降级为空，
-/// 绝不 panic。
+// Map: session_id -> GoalData。
+// 契约 C2：进程内缓存 + JSON sidecar 懒加载。`None` 表示尚未从磁盘加载（首次访问时加载）；
+// 内存中的 map 是权威读面，写入成功后立即落盘（原子替换）。损坏/不可读的 sidecar 降级为空，
+// 绝不 panic。
 
 /// B130：goal 领域事实的进程级广播（宿主事件 `goal://*` 的唯一真源）。
 ///
@@ -166,7 +165,7 @@ impl std::fmt::Debug for GoalStoreScope {
         f.debug_struct("GoalStoreScope")
             .field("custom_path", &self.custom_path)
             .field("in_memory_only", &self.in_memory_only)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -215,7 +214,7 @@ impl GoalStoreScope {
         let mut slot = self
             .observer
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *slot = Some(observer);
     }
 
@@ -223,7 +222,7 @@ impl GoalStoreScope {
         let observer = self
             .observer
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if let Some(observer) = observer {
             observer(event);
@@ -243,7 +242,7 @@ impl GoalStoreScope {
         let mut guard = self
             .goals
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.is_none() {
             *guard = Some(if self.in_memory_only {
                 HashMap::new()
@@ -262,7 +261,7 @@ impl GoalStoreScope {
         let mut guard = self
             .goals
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.is_none() {
             *guard = Some(if self.in_memory_only {
                 HashMap::new()
@@ -312,7 +311,7 @@ impl GoalStoreScope {
         let mut guard = self
             .goals
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.is_none() {
             *guard = Some(if self.in_memory_only {
                 HashMap::new()
@@ -436,7 +435,7 @@ impl GoalStoreScope {
         let mut guard = self
             .goals
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if guard.is_none() {
             *guard = Some(if self.in_memory_only {
                 HashMap::new()
@@ -490,7 +489,7 @@ pub fn reset_goal_event_observer_for_test() {
     let mut slot = GoalStoreScope::global()
         .observer
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     *slot = None;
 }
 
@@ -539,7 +538,7 @@ fn goal_store_guard() -> std::sync::MutexGuard<'static, Option<HashMap<String, G
     GoalStoreScope::global()
         .goals
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// 懒加载：首次访问（或 `reset_goal_store_for_test` 之后）从 sidecar 读回。
@@ -584,7 +583,7 @@ fn load_goal_store_from(
     path: &Path,
     degraded: &std::sync::atomic::AtomicBool,
 ) -> HashMap<String, GoalData> {
-    let raw = match fs::read_to_string(&path) {
+    let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             degraded.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -709,7 +708,7 @@ fn persist_goal_store_to(
 
     // 跨进程写时合并：若磁盘已有更新且合法，保留其他 session
     let mut to_write = if path.exists() {
-        if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(raw) = fs::read_to_string(path) {
             if let Ok(disk_goals) = serde_json::from_str::<HashMap<String, GoalData>>(&raw) {
                 let mut merged = disk_goals;
                 for (k, v) in goals {
@@ -739,7 +738,7 @@ fn persist_goal_store_to(
         }
     };
 
-    let tmp_path = goal_store_tmp_path(&path);
+    let tmp_path = goal_store_tmp_path(path);
     if let Err(error) = fs::write(&tmp_path, payload.as_bytes()) {
         unlock_file(&lock_handle);
         return Err(format!(
@@ -748,7 +747,7 @@ fn persist_goal_store_to(
         ));
     }
 
-    if let Err(error) = fs::rename(&tmp_path, &path) {
+    if let Err(error) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         unlock_file(&lock_handle);
         return Err(format!(
@@ -770,7 +769,7 @@ fn goal_store_tmp_path(path: &Path) -> PathBuf {
     let ext = format!("{pid}.{nanos}.tmp");
     let mut name = path
         .file_name()
-        .map(|name| name.to_os_string())
+        .map(std::ffi::OsStr::to_os_string)
         .unwrap_or_else(|| std::ffi::OsString::from("goal_store.json"));
     name.push(".");
     name.push(ext);
@@ -1548,7 +1547,7 @@ pub mod test_support {
     pub fn lock() -> std::sync::MutexGuard<'static, ()> {
         GOAL_STORE_TEST_LOCK
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// 独占 goal sidecar 的测试夹具：把 `PONY_AGENT_GOAL_STORE_PATH` 指向本次用例的临时
@@ -2160,7 +2159,7 @@ mod b130_event_tests {
             let sink = Arc::clone(&events);
             install_goal_event_observer(Arc::new(move |event: &GoalEvent| {
                 sink.lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(event.clone());
             }));
             Self { events }
@@ -2169,7 +2168,7 @@ mod b130_event_tests {
         fn of_session(&self, session: &str) -> Vec<GoalEvent> {
             self.events
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
                 .filter(|event| match event {
                     GoalEvent::Changed { goal } | GoalEvent::RoundStarted { goal } => {

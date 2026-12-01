@@ -219,12 +219,14 @@ impl ProviderManager {
     }
 
     /// PA-172 §3.1 builder：注入上游调用策略（超时/尝试次数/退避预算）。
+    #[must_use]
     pub fn with_policy(mut self, policy: UpstreamPolicy) -> Self {
         self.policy = policy;
         self
     }
 
     /// PA-172 §3.1 builder：注入换手链（空链等价于未开启换手）。
+    #[must_use]
     pub fn with_failover(mut self, chain: ProviderFailoverChain) -> Self {
         self.failover = if chain.is_empty() { None } else { Some(chain) };
         self

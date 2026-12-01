@@ -162,8 +162,7 @@ where
                 } else {
                     let now_ms = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(0);
+                        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
                     let _ = plane
                         .agent_state_tracker()
                         .heartbeat(&session_id, None, now_ms, None);

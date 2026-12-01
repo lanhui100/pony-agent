@@ -244,8 +244,7 @@ impl<V: Clone> SessionLruCache<V> {
         let expired = inner
             .entries
             .get(key)
-            .map(|e| inner.is_expired(e, now_ms))
-            .unwrap_or(false);
+            .is_some_and(|e| inner.is_expired(e, now_ms));
         if expired {
             if let Some(removed) = inner.entries.remove(key) {
                 inner.total_bytes = inner.total_bytes.saturating_sub(removed.approx_bytes);

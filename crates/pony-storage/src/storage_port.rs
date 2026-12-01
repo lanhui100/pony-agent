@@ -168,6 +168,8 @@ impl BlobPort for LocalBlobStore {
             content_type.trim().to_string()
         };
 
+        let size_bytes = u64::try_from(bytes.len())
+            .map_err(|_| "blob size exceeds u64::MAX".to_string())?;
         // 内容寻址去重 + 符号链接/截断损坏防护：
         // 仅当目标为普通文件且长度一致时短路返回；若为符号链接直接拒绝，长度不符则允许原子覆盖自愈。
         match fs::symlink_metadata(&final_path) {
@@ -177,11 +179,11 @@ impl BlobPort for LocalBlobStore {
                         "refusing to overwrite non-regular blob path for {sha256}"
                     ));
                 }
-                if meta.len() == bytes.len() as u64 {
+                if meta.len() == size_bytes {
                     return Ok(BlobRef {
                         blob_id: format!("sha256:{sha256}"),
                         sha256,
-                        size_bytes: bytes.len() as u64,
+                        size_bytes,
                         content_type: ct,
                     });
                 }
@@ -219,8 +221,7 @@ impl BlobPort for LocalBlobStore {
             Err(rename_err) => {
                 // 并发写同内容时，仅当目标确为普通文件且长度匹配才视作幂等成功。
                 let committed_valid = fs::symlink_metadata(&final_path)
-                    .map(|m| m.file_type().is_file() && m.len() == bytes.len() as u64)
-                    .unwrap_or(false);
+                    .is_ok_and(|m| m.file_type().is_file() && m.len() == size_bytes);
                 if !committed_valid {
                     return Err(format!("failed to commit blob file: {rename_err}"));
                 }
@@ -230,7 +231,7 @@ impl BlobPort for LocalBlobStore {
         Ok(BlobRef {
             blob_id: format!("sha256:{sha256}"),
             sha256,
-            size_bytes: bytes.len() as u64,
+            size_bytes,
             content_type: ct,
         })
     }
@@ -245,7 +246,8 @@ impl BlobPort for LocalBlobStore {
         if !meta.file_type().is_file() {
             return Err(format!("blob path for {sha256} is not a regular file"));
         }
-        if meta.len() > MAX_BLOB_SIZE_BYTES as u64 {
+        let max_blob_bytes = u64::try_from(MAX_BLOB_SIZE_BYTES).unwrap_or(u64::MAX);
+        if meta.len() > max_blob_bytes {
             return Err(format!(
                 "blob {sha256} exceeds maximum size of {MAX_BLOB_SIZE_BYTES} bytes"
             ));
@@ -299,10 +301,12 @@ impl BlobPort for InMemoryBlobStore {
         };
         let mut guard = self.blobs.lock().unwrap_or_else(PoisonError::into_inner);
         guard.entry(sha256.clone()).or_insert_with(|| bytes.to_vec());
+        let size_bytes = u64::try_from(bytes.len())
+            .map_err(|_| "blob size exceeds u64::MAX".to_string())?;
         Ok(BlobRef {
             blob_id: format!("sha256:{sha256}"),
             sha256,
-            size_bytes: bytes.len() as u64,
+            size_bytes,
             content_type: ct,
         })
     }
@@ -404,7 +408,7 @@ impl std::fmt::Debug for CompositeStoragePort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CompositeStoragePort")
             .field("backend_kind", &self.backend_kind)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

@@ -217,7 +217,7 @@ impl SessionMailbox {
     pub fn pending_len(&self, target: &str) -> usize {
         let key = target.trim();
         let guard = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.get(key).map(|b| b.queue.len()).unwrap_or(0)
+        guard.get(key).map_or(0, |b| b.queue.len())
     }
 
     /// 会话删除时清理收件箱与去重记录，防止内存残留。

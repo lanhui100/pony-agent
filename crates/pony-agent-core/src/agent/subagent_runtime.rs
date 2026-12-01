@@ -363,6 +363,7 @@ impl std::fmt::Debug for SubagentRuntimeScope {
 }
 
 /// 归属于某个 [`SubagentRuntimeScope`] 的并发许可守卫；Drop 时必然归还许可并唤醒队首等待者。
+#[derive(Debug)]
 pub struct ScopedSubagentInflightGuard {
     _permit: crate::agent::priority_queue::QueuedSubagentPermit,
 }
@@ -448,6 +449,7 @@ thread_local! {
 }
 
 /// P1-A：当前线程活跃控制面子代理作用域的 RAII 栈守卫（支持嵌套回合，Drop 自动弹出）。
+#[derive(Debug)]
 pub struct ScopedSubagentContextGuard {
     _private: (),
 }
@@ -528,12 +530,14 @@ impl HostTurnEngine {
     }
 
     /// 绑定实例级 [`SubagentRuntimeScope`]（P0-1 多控制面隔离入口）。
+    #[must_use]
     pub fn with_scope(mut self, scope: Arc<SubagentRuntimeScope>) -> Self {
         self.scope = Some(scope);
         self
     }
 
     /// P0-C：绑定级联取消树。
+    #[must_use]
     pub fn with_cancel_tree(
         mut self,
         cancel_tree: Arc<crate::agent::cancel_tree::CancellationTree>,
@@ -543,6 +547,7 @@ impl HostTurnEngine {
     }
 
     /// P0-C：绑定权威状态追踪器。
+    #[must_use]
     pub fn with_state_tracker(
         mut self,
         state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker>,
@@ -552,6 +557,7 @@ impl HostTurnEngine {
     }
 
     /// P0-C：绑定实例级冷却注册表。
+    #[must_use]
     pub fn with_cooldown_registry(
         mut self,
         cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry>,
@@ -660,17 +666,24 @@ impl HostTurnEngine {
     fn finish_subagent_tracking(
         &self,
         session_id: &str,
-        cancelled: bool,
-        failure_reason: Option<&str>,
+        outcome: SubagentTrackingOutcome<'_>,
     ) {
         if let Some(tracker) = self.state_tracker.as_ref() {
             let now = now_unix_ms_subagent();
-            if cancelled {
-                tracker.mark_interrupted(session_id, Some("parent_cancelled".to_string()), now);
-            } else if let Some(reason) = failure_reason {
-                tracker.mark_failed(session_id, Some(reason.to_string()), now);
-            } else {
-                tracker.mark_idle(session_id, now);
+            match outcome {
+                SubagentTrackingOutcome::Cancelled => {
+                    tracker.mark_interrupted(
+                        session_id,
+                        Some("parent_cancelled".to_string()),
+                        now,
+                    );
+                }
+                SubagentTrackingOutcome::Failed(reason) => {
+                    tracker.mark_failed(session_id, Some(reason.to_string()), now);
+                }
+                SubagentTrackingOutcome::Completed => {
+                    tracker.mark_idle(session_id, now);
+                }
             }
         }
         if let Some(tree) = self.cancel_tree.as_ref() {
@@ -693,12 +706,12 @@ impl HostTurnEngine {
             ) {
                 Ok(guard) => Ok((Some(guard), None)),
                 Err(err) => {
-                    let cancelled = err == "subagent_cancelled";
-                    self.finish_subagent_tracking(
-                        session_id,
-                        cancelled,
-                        if cancelled { None } else { Some(err.as_str()) },
-                    );
+                    let outcome = if err == "subagent_cancelled" {
+                        SubagentTrackingOutcome::Cancelled
+                    } else {
+                        SubagentTrackingOutcome::Failed(err.as_str())
+                    };
+                    self.finish_subagent_tracking(session_id, outcome);
                     Err(err)
                 }
             }
@@ -706,7 +719,7 @@ impl HostTurnEngine {
             match subagent_gate_enter(request.prompt) {
                 Ok(guard) => Ok((None, Some(guard))),
                 Err(err) => {
-                    self.finish_subagent_tracking(session_id, false, Some(err.as_str()));
+                    self.finish_subagent_tracking(session_id, SubagentTrackingOutcome::Failed(err.as_str()));
                     Err(err)
                 }
             }
@@ -737,8 +750,8 @@ impl HostTurnEngine {
                 tree.ensure_session_token(&session_id)
             }
         });
-        if child_token.as_ref().is_some_and(|t| t.is_cancelled()) {
-            self.finish_subagent_tracking(&session_id, true, None);
+        if child_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled) {
+            self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Cancelled);
             return Err("subagent_cancelled".to_string());
         }
 
@@ -776,7 +789,7 @@ impl HostTurnEngine {
         let (tx, rx) = mpsc::channel::<Result<crate::agent::runtime::TurnResult, String>>();
         let worker = std::thread::spawn(move || {
             let _scope_ctx = worker_scope.map(enter_active_subagent_scope);
-            if worker_cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+            if worker_cancel_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled) {
                 let _ = tx.send(Err("subagent_cancelled".to_string()));
                 return;
             }
@@ -842,12 +855,12 @@ impl HostTurnEngine {
         let deadline = Duration::from_millis(request.timeout_ms);
         let started = Instant::now();
         loop {
-            if child_token.as_ref().is_some_and(|t| t.is_cancelled()) {
-                self.finish_subagent_tracking(&session_id, true, None);
+            if child_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled) {
+                self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Cancelled);
                 return Err("subagent_cancelled".to_string());
             }
             if started.elapsed() >= deadline {
-                self.finish_subagent_tracking(&session_id, false, Some("subagent_timeout"));
+                self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Failed("subagent_timeout"));
                 return Err(format!(
                     "subagent_timeout: orphan session_id={} (turn exceeded {}ms; no stop API, session left for inspection)",
                     session_id, request.timeout_ms
@@ -860,13 +873,20 @@ impl HostTurnEngine {
             match rx.recv_timeout(wait) {
                 Ok(Ok(turn_result)) => {
                     let _ = worker.join();
-                    let was_cancelled = child_token.as_ref().is_some_and(|t| t.is_cancelled());
+                    let was_cancelled = child_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled);
                     let fail_reason = if turn_result.phase == "failed" {
                         Some("subagent_turn_failed")
                     } else {
                         None
                     };
-                    self.finish_subagent_tracking(&session_id, was_cancelled, fail_reason);
+                    let outcome = if was_cancelled {
+                        SubagentTrackingOutcome::Cancelled
+                    } else if let Some(reason) = fail_reason {
+                        SubagentTrackingOutcome::Failed(reason)
+                    } else {
+                        SubagentTrackingOutcome::Completed
+                    };
+                    self.finish_subagent_tracking(&session_id, outcome);
                     if was_cancelled {
                         return Err("subagent_cancelled".to_string());
                     }
@@ -879,13 +899,18 @@ impl HostTurnEngine {
                 }
                 Ok(Err(panic_msg)) => {
                     let _ = worker.join();
-                    let was_cancelled = child_token.as_ref().is_some_and(|t| t.is_cancelled());
-                    self.finish_subagent_tracking(&session_id, was_cancelled, Some(&panic_msg));
+                    let was_cancelled = child_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled);
+                    let outcome = if was_cancelled {
+                        SubagentTrackingOutcome::Cancelled
+                    } else {
+                        SubagentTrackingOutcome::Failed(&panic_msg)
+                    };
+                    self.finish_subagent_tracking(&session_id, outcome);
                     return Err(panic_msg);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    self.finish_subagent_tracking(&session_id, false, Some("subagent_engine_worker_disconnected"));
+                    self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Failed("subagent_engine_worker_disconnected"));
                     return Err("subagent_engine_worker_disconnected".to_string());
                 }
             }
@@ -894,11 +919,17 @@ impl HostTurnEngine {
 }
 
 
+#[derive(Clone, Copy)]
+enum SubagentTrackingOutcome<'a> {
+    Completed,
+    Cancelled,
+    Failed(&'a str),
+}
+
 fn now_unix_ms_subagent() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// `fork_context` 的 seed 边界：只保留最后一个 assistant 消息（含）之前的历史，
