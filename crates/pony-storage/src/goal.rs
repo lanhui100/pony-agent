@@ -373,9 +373,11 @@ impl GoalStoreScope {
                     if current.phase == "completed" {
                         return Err("Cannot block a completed goal".to_string());
                     }
+                    // O5：硬门槛（对齐 DSH `GOAL_TOOL_BLOCK_THRESHOLD`）。错误串前缀是稳定契约：
+                    // 工具层据此映射 `goal_block_threshold` 错误码，不得改成别的措辞。
                     if current.rounds_started < GOAL_BLOCK_MIN_ROUNDS {
                         return Err(format!(
-                            "goal_block_threshold: blocked requires at least {GOAL_BLOCK_MIN_ROUNDS}                              goal rounds, current rounds_started={}",
+                            "goal_block_threshold: blocked requires at least {GOAL_BLOCK_MIN_ROUNDS} goal rounds, current rounds_started={}",
                             current.rounds_started
                         ));
                     }

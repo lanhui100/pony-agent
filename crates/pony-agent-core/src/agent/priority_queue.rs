@@ -283,9 +283,11 @@ impl SubagentPermitQueue {
             armed: true,
         };
 
-        // 在释放锁后注册取消回调，防止与 CancelToken 内部锁形成嵌套锁序；
-        // 若此刻令牌恰好已取消，on_cancel 会立刻在当前线程标记 cancelled 并 notify_all。
-        if let Some(token) = cancel_token {
+        // 在释放锁后基于短生命周期子令牌注册取消回调：
+        // 1) 防止与 CancelToken 内部锁形成嵌套锁序；
+        // 2) acquire 返回时 wait_token 立即 Drop，回调闭包随之释放，绝不在长生命周期父令牌上累积泄漏。
+        let wait_token = cancel_token.map(CancelToken::child);
+        if let Some(token) = wait_token.as_ref() {
             let shared_for_cancel = Arc::clone(&self.shared);
             token.on_cancel(move || {
                 let (l, cv) = &*shared_for_cancel;
@@ -296,11 +298,11 @@ impl SubagentPermitQueue {
                 cv.notify_all();
             });
         }
-        let deadline = Instant::now() + effective_timeout;
+        let deadline = Instant::now().checked_add(effective_timeout);
 
         let mut inner = lock.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            let is_cancelled = cancel_token.is_some_and(CancelToken::is_cancelled)
+            let is_cancelled = wait_token.as_ref().is_some_and(CancelToken::is_cancelled)
                 || inner
                     .waiters
                     .iter()
@@ -326,23 +328,26 @@ impl SubagentPermitQueue {
                 });
             }
 
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                inner.remove_waiter(waiter_id);
-                cleanup.armed = false;
-                cvar.notify_all();
-                return Err(SubagentQueueError::WaitTimeout);
-            };
-            if remaining.is_zero() {
-                inner.remove_waiter(waiter_id);
-                cleanup.armed = false;
-                cvar.notify_all();
-                return Err(SubagentQueueError::WaitTimeout);
+            if let Some(dl) = deadline {
+                let Some(remaining) = dl.checked_duration_since(Instant::now()) else {
+                    inner.remove_waiter(waiter_id);
+                    cleanup.armed = false;
+                    cvar.notify_all();
+                    return Err(SubagentQueueError::WaitTimeout);
+                };
+                if remaining.is_zero() {
+                    inner.remove_waiter(waiter_id);
+                    cleanup.armed = false;
+                    cvar.notify_all();
+                    return Err(SubagentQueueError::WaitTimeout);
+                }
+                let (next_inner, _) = cvar
+                    .wait_timeout(inner, remaining)
+                    .unwrap_or_else(PoisonError::into_inner);
+                inner = next_inner;
+            } else {
+                inner = cvar.wait(inner).unwrap_or_else(PoisonError::into_inner);
             }
-
-            let (next_inner, _) = cvar
-                .wait_timeout(inner, remaining)
-                .unwrap_or_else(PoisonError::into_inner);
-            inner = next_inner;
         }
     }
 }
@@ -465,5 +470,63 @@ mod tests {
         assert_eq!(wait_res.err(), Some(SubagentQueueError::Cancelled));
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(queue.queue_len(), 0);
+    }
+
+    #[test]
+    fn same_priority_is_fifo_wait_timeout_returns_busy_and_scale_up_wakes_waiter() {
+        let queue = Arc::new(SubagentPermitQueue::new(
+            Some(1),
+            SubagentQueueConfig {
+                max_queue_depth: 8,
+                default_wait_timeout: Duration::from_secs(5),
+            },
+        ));
+        let hold = queue
+            .acquire("init", SubagentPriority::Normal, None, None)
+            .expect("init");
+
+        // 1. WaitTimeout 到期返回 WaitTimeout (映射 subagent_busy)
+        let timed_out = queue.acquire(
+            "short-wait",
+            SubagentPriority::Normal,
+            Some(Duration::from_millis(25)),
+            None,
+        );
+        assert_eq!(timed_out.err(), Some(SubagentQueueError::WaitTimeout));
+
+        // 2. 同优先级 FIFO（seq ASC）
+        let (tx, rx) = mpsc::channel::<usize>();
+        let q1 = Arc::clone(&queue);
+        let tx1 = tx.clone();
+        let t1 = std::thread::spawn(move || {
+            let _p = q1
+                .acquire("n1", SubagentPriority::Normal, None, None)
+                .expect("n1");
+            let _ = tx1.send(1);
+        });
+        while queue.queue_len() < 1 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let q2 = Arc::clone(&queue);
+        let tx2 = tx;
+        let t2 = std::thread::spawn(move || {
+            let _p = q2
+                .acquire("n2", SubagentPriority::Normal, None, None)
+                .expect("n2");
+            let _ = tx2.send(2);
+        });
+        while queue.queue_len() < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // 3. set_max_concurrent 动态扩容应立即唤醒队首等待者（即使 hold 未释放）
+        assert_eq!(queue.set_max_concurrent(Some(2)), 2);
+        t1.join().expect("t1");
+        t2.join().expect("t2");
+        assert_eq!(rx.recv().expect("first"), 1);
+        assert_eq!(rx.recv().expect("second"), 2);
+        drop(hold);
+        assert_eq!(queue.inflight(), 0);
     }
 }

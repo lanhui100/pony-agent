@@ -161,6 +161,7 @@ pub struct HostControlPlaneBuilder {
     /// wave-60 C5：宽限期收口参数/监督者注入（缺省 2000/250 ms + 共享 registry）。
     stop_escalation: Option<Arc<crate::agent::stop_escalation::StopEscalation>>,
     goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
+    subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
 }
 
 impl HostControlPlaneBuilder {
@@ -175,6 +176,7 @@ impl HostControlPlaneBuilder {
             ask_store: None,
             stop_escalation: None,
             goal_scope: None,
+            subagent_queue_config: None,
         }
     }
 
@@ -246,10 +248,19 @@ impl HostControlPlaneBuilder {
         self
     }
 
+    /// P1-A：显式配置本控制面的有界优先级子代理队列（深度与等待超时）。
+    pub fn subagent_queue_config(
+        mut self,
+        config: crate::agent::priority_queue::SubagentQueueConfig,
+    ) -> Self {
+        self.subagent_queue_config = Some(config);
+        self
+    }
+
     pub fn build(self) -> HostControlPlane {
         let has_custom_goal_scope = self.goal_scope.is_some();
         let (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, mut runtime) =
-            build_p0_infra_and_runtime(self.runtime, self.goal_scope);
+            build_p0_infra_and_runtime(self.runtime, self.goal_scope, self.subagent_queue_config);
         let capability_registry = runtime.capability_registry_handle();
         let sessions_rwlock = runtime.sessions_handle();
         // PA-091：注册事件持久化通道（缓冲 + turn 终态 flush）。
@@ -451,6 +462,7 @@ impl HostControlPlaneBuilder {
 fn build_p0_infra_and_runtime(
     provided: Option<AgentRuntime>,
     goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
+    subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
 ) -> (
     Arc<crate::agent::provider::ProviderCooldownRegistry>,
     Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>,
@@ -461,6 +473,9 @@ fn build_p0_infra_and_runtime(
 ) {
     let cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry> = Arc::default();
     let subagent_scope: Arc<crate::agent::subagent_runtime::SubagentRuntimeScope> = Arc::default();
+    if let Some(cfg) = subagent_queue_config {
+        subagent_scope.set_queue_config(cfg);
+    }
     let cancel_tree: Arc<crate::agent::cancel_tree::CancellationTree> = Arc::default();
     let agent_state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker> = Arc::default();
     let goal_scope = goal_scope.unwrap_or_else(|| Arc::new(pony_storage::goal::GoalStoreScope::in_memory()));

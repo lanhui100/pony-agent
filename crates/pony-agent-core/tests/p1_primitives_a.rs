@@ -249,3 +249,83 @@ fn p1_a_custom_goal_scope_supports_cas_update_and_isolated_session_delete() {
         "plane B goal"
     );
 }
+
+#[test]
+fn p1_a_orchestration_subagent_sync_and_background_preserve_scoped_engine_across_threads() {
+    use pony_agent_core::agent::orchestration::{subagent, SubagentArgs};
+
+    let plane_a = HostControlPlaneBuilder::new()
+        .runtime(
+            AgentRuntimeBuilder::new()
+                .session_store(SessionStore::memory_only())
+                .build(),
+        )
+        .build();
+    let plane_b = HostControlPlaneBuilder::new()
+        .runtime(
+            AgentRuntimeBuilder::new()
+                .session_store(SessionStore::memory_only())
+                .build(),
+        )
+        .build();
+
+    let calls_a = Arc::new(AtomicUsize::new(0));
+    let calls_b = Arc::new(AtomicUsize::new(0));
+    plane_a.subagent_scope().set_engine(Arc::new(TaggedStubEngine {
+        tag: "orch-a",
+        calls: Arc::clone(&calls_a),
+    }));
+    plane_b.subagent_scope().set_engine(Arc::new(TaggedStubEngine {
+        tag: "orch-b",
+        calls: Arc::clone(&calls_b),
+    }));
+
+    // 1. 同步路径通过 orchestration::subagent 路由到各自控制面引擎
+    let res_a = {
+        let _ctx = enter_active_subagent_scope(Arc::clone(plane_a.subagent_scope()));
+        subagent(SubagentArgs {
+            prompt: "sync-a".to_string(),
+            description: "sync-a".to_string(),
+            run_in_background: Some(false),
+            provider_id: None,
+            model_id: None,
+            fork_context: None,
+        })
+        .expect("subagent A")
+    };
+    let res_b = {
+        let _ctx = enter_active_subagent_scope(Arc::clone(plane_b.subagent_scope()));
+        subagent(SubagentArgs {
+            prompt: "sync-b".to_string(),
+            description: "sync-b".to_string(),
+            run_in_background: Some(false),
+            provider_id: None,
+            model_id: None,
+            fork_context: None,
+        })
+        .expect("subagent B")
+    };
+    assert_eq!(res_a.output.as_deref(), Some("orch-a:sync-a"));
+    assert_eq!(res_b.output.as_deref(), Some("orch-b:sync-b"));
+
+    // 2. 后台线程派生必须保留所属控制面作用域，不串扰到另一实例
+    {
+        let _ctx = enter_active_subagent_scope(Arc::clone(plane_b.subagent_scope()));
+        let bg = subagent(SubagentArgs {
+            prompt: "bg-b".to_string(),
+            description: "bg-b".to_string(),
+            run_in_background: Some(true),
+            provider_id: None,
+            model_id: None,
+            fork_context: None,
+        })
+        .expect("bg subagent B");
+        assert_eq!(bg.status, "running");
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while calls_b.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(calls_a.load(Ordering::SeqCst), 1);
+    assert_eq!(calls_b.load(Ordering::SeqCst), 2);
+}

@@ -978,7 +978,10 @@ pub fn subagent_in_workspace_with_context(
         let bg_prompt = args.prompt;
         let bg_parent_session_id = parent_session_id.map(str::to_string);
         let bg_workspace_id = workspace_id.map(str::to_string);
+        let inherited_scope = crate::agent::subagent_runtime::active_subagent_scope();
         std::thread::spawn(move || {
+            let _scope_ctx = inherited_scope
+                .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
             // 后台 turn 全程占许可（仅非自持引擎会携带 Some）。
             let _gate = gate;
             let request = crate::agent::subagent_runtime::SubagentRunRequest {
@@ -1404,9 +1407,12 @@ pub fn send_message_in_workspace(
             // 在检查点 #1 直接打断（空转地把消息留在收件箱、状态卡 `Running`）。
             let _ = take_interrupted(&drive_target);
             let owner = workspace_root.map(std::path::Path::to_path_buf);
+            let inherited_scope = crate::agent::subagent_runtime::active_subagent_scope();
             // C10.3：进入驱动前先置 `Running`（`Active` 由入队/派生阶段给出，收口回 `Inactive`）。
             set_teammate_status(&drive_target, TeammateStatus::Running);
             std::thread::spawn(move || {
+                let _scope_ctx = inherited_scope
+                    .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
                 // guard 随线程存活/Drop ⇒ 所有退出路径（含 panic 展开）都清除单飞标记。
                 let _guard = guard;
                 if let Err(err) = drive_loop_in(&drive_target, owner.as_deref()) {
