@@ -76,6 +76,9 @@ pub struct TurnStreamEvent {
     /// ⇒ 键缺席（additive，旧消费者不读即行为不变）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_class: Option<String>,
+    /// P1-B：事件流注意力分级标签（wire `attentionTier`：`decision` / `milestone` / `detail`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_tier: Option<crate::attention::EventAttentionTier>,
 }
 
 

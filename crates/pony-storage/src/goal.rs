@@ -81,13 +81,10 @@ pub struct UpdateGoalResult {
     pub goal: GoalData,
 }
 
-/// Map: session_id -> GoalData。
-///
-/// 契约 C2：进程内缓存 + JSON sidecar 懒加载。`None` 表示尚未从磁盘加载（首次访问时加载）；
-/// 内存中的 map 是权威读面，写入成功后立即落盘（原子替换）。损坏/不可读的 sidecar 降级为空，
-/// 绝不 panic。
-static SESSION_GOALS: Mutex<Option<HashMap<String, GoalData>>> = Mutex::new(None);
-static GOAL_STORE_DEGRADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// Map: session_id -> GoalData。
+// 契约 C2：进程内缓存 + JSON sidecar 懒加载。`None` 表示尚未从磁盘加载（首次访问时加载）；
+// 内存中的 map 是权威读面，写入成功后立即落盘（原子替换）。损坏/不可读的 sidecar 降级为空，
+// 绝不 panic。
 
 /// B130：goal 领域事实的进程级广播（宿主事件 `goal://*` 的唯一真源）。
 ///
@@ -148,16 +145,337 @@ pub fn notify_goal_rounds_stopped(
 /// 宿主注入的观察者（桌面层安装一次；测试可替换）。
 pub type GoalEventObserver = dyn Fn(&GoalEvent) + Send + Sync;
 
-static GOAL_EVENT_OBSERVER: Mutex<Option<std::sync::Arc<GoalEventObserver>>> = Mutex::new(None);
+
+/// P0-C：实例级 Goal 存储与事件观察者作用域（消除 `HostControlPlane` 对进程级全局静态的强绑定）。
+///
+/// - `GoalStoreScope::global()` 承载既有自由函数入口（`create_goal`/`get_goal`/`update_goal`/`clear_goal`），
+///   保证现有 TUI / Tauri 命令与存量测试零行为变更；
+/// - `GoalStoreScope::in_memory()` / `GoalStoreScope::with_path(...)` 供多 `HostControlPlane` 实例
+///   独立持有，互不串扰。
+pub struct GoalStoreScope {
+    goals: Mutex<Option<HashMap<String, GoalData>>>,
+    degraded: std::sync::atomic::AtomicBool,
+    observer: Mutex<Option<std::sync::Arc<GoalEventObserver>>>,
+    custom_path: Option<PathBuf>,
+    in_memory_only: bool,
+}
+
+impl std::fmt::Debug for GoalStoreScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoalStoreScope")
+            .field("custom_path", &self.custom_path)
+            .field("in_memory_only", &self.in_memory_only)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for GoalStoreScope {
+    fn default() -> Self {
+        Self::in_memory()
+    }
+}
+
+impl GoalStoreScope {
+    const fn new_global() -> Self {
+        Self {
+            goals: Mutex::new(None),
+            degraded: std::sync::atomic::AtomicBool::new(false),
+            observer: Mutex::new(None),
+            custom_path: None,
+            in_memory_only: false,
+        }
+    }
+
+    pub fn global() -> &'static Self {
+        &GLOBAL_GOAL_SCOPE
+    }
+
+    pub fn in_memory() -> Self {
+        Self {
+            goals: Mutex::new(Some(HashMap::new())),
+            degraded: std::sync::atomic::AtomicBool::new(false),
+            observer: Mutex::new(None),
+            custom_path: None,
+            in_memory_only: true,
+        }
+    }
+
+    pub fn with_path(path: PathBuf) -> Self {
+        Self {
+            goals: Mutex::new(None),
+            degraded: std::sync::atomic::AtomicBool::new(false),
+            observer: Mutex::new(None),
+            custom_path: Some(path),
+            in_memory_only: false,
+        }
+    }
+
+    pub fn install_observer(&self, observer: std::sync::Arc<GoalEventObserver>) {
+        let mut slot = self
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(observer);
+    }
+
+    pub fn notify_event(&self, event: &GoalEvent) {
+        let observer = self
+            .observer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(observer) = observer {
+            observer(event);
+        }
+    }
+
+    pub fn is_degraded(&self) -> bool {
+        self.degraded.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn effective_path(&self) -> PathBuf {
+        self.custom_path.clone().unwrap_or_else(goal_store_path)
+    }
+
+    pub fn get_goal(&self, args: GetGoalArgs) -> Result<GetGoalResult, String> {
+        let session = resolve_session(args.session_id, "get_goal")?;
+        let mut guard = self
+            .goals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(if self.in_memory_only {
+                HashMap::new()
+            } else {
+                load_goal_store_from(&self.effective_path(), &self.degraded)
+            });
+        }
+        let goals = guard.as_ref().expect("goal store must be loaded");
+        Ok(GetGoalResult {
+            goal: goals.get(&session).cloned(),
+        })
+    }
+
+    pub fn create_goal(&self, args: CreateGoalArgs) -> Result<CreateGoalResult, String> {
+        let session = resolve_session(args.session_id, "create_goal")?;
+        let mut guard = self
+            .goals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(if self.in_memory_only {
+                HashMap::new()
+            } else {
+                load_goal_store_from(&self.effective_path(), &self.degraded)
+            });
+        }
+        let goals = guard.as_mut().expect("goal store must be loaded");
+        if let Some(existing) = goals.get(&session) {
+            if existing.phase != "completed" {
+                return Err(format!(
+                    "Goal already exists for session {session} in phase '{}'; cannot overwrite in-progress goal",
+                    existing.phase
+                ));
+            }
+        }
+        let goal = GoalData {
+            id: format!("goal-{}", Uuid::new_v4()),
+            session_id: session.clone(),
+            objective: args.objective,
+            phase: "active".to_string(),
+            activation: GoalActivation::Armed,
+            revision: 1,
+            rounds_started: 0,
+            max_goal_rounds: args.max_goal_rounds.unwrap_or(50),
+            blocked_reason: None,
+        };
+        let previous = goals.get(&session).cloned();
+        goals.insert(session.clone(), goal.clone());
+        if !self.in_memory_only {
+            if let Err(error) = persist_goal_store_to(&self.effective_path(), &self.degraded, goals, &[]) {
+                match previous {
+                    Some(prev) => { goals.insert(session, prev); }
+                    None => { goals.remove(&session); }
+                }
+                return Err(error);
+            }
+        }
+        drop(guard);
+        self.notify_event(&GoalEvent::Changed { goal: goal.clone() });
+        Ok(CreateGoalResult { goal })
+    }
+
+
+    pub fn update_goal(&self, args: UpdateGoalArgs) -> Result<UpdateGoalResult, String> {
+        let session = resolve_session(args.session_id, "update_goal")?;
+        let mut guard = self
+            .goals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(if self.in_memory_only {
+                HashMap::new()
+            } else {
+                load_goal_store_from(&self.effective_path(), &self.degraded)
+            });
+        }
+        let goals = guard.as_mut().expect("goal store must be loaded");
+        let previous = goals.get(&session).cloned();
+
+        let updated = {
+            let current = goals
+                .get_mut(&session)
+                .ok_or_else(|| "No goal found for this session".to_string())?;
+
+            if current.id != args.goal_id {
+                return Err("Goal ID mismatch".to_string());
+            }
+
+            if current.revision != args.revision {
+                return Err(format!(
+                    "Stale revision: expected {}, got {}",
+                    current.revision, args.revision
+                ));
+            }
+
+            match args.action {
+                UpdateGoalAction::Pause => {
+                    if current.phase != "active" {
+                        return Err(format!("Cannot pause goal in phase '{}'", current.phase));
+                    }
+                    current.phase = "paused".to_string();
+                    current.activation = GoalActivation::Disarmed;
+                }
+                UpdateGoalAction::Resume => {
+                    if current.phase == "completed" {
+                        return Err("Cannot resume a completed goal".to_string());
+                    }
+                    if current.rounds_started >= current.max_goal_rounds {
+                        return Err(format!(
+                            "Cannot resume goal: rounds budget exhausted ({}/{})",
+                            current.rounds_started, current.max_goal_rounds
+                        ));
+                    }
+                    current.phase = "active".to_string();
+                    current.activation = GoalActivation::Armed;
+                    current.blocked_reason = None;
+                }
+                UpdateGoalAction::Complete => {
+                    if current.phase == "completed" {
+                        return Err("Goal is already completed".to_string());
+                    }
+                    current.phase = "completed".to_string();
+                    current.activation = GoalActivation::Disarmed;
+                    current.blocked_reason = None;
+                }
+                UpdateGoalAction::Blocked => {
+                    if current.phase == "completed" {
+                        return Err("Cannot block a completed goal".to_string());
+                    }
+                    // O5：硬门槛（对齐 DSH `GOAL_TOOL_BLOCK_THRESHOLD`）。错误串前缀是稳定契约：
+                    // 工具层据此映射 `goal_block_threshold` 错误码，不得改成别的措辞。
+                    if current.rounds_started < GOAL_BLOCK_MIN_ROUNDS {
+                        return Err(format!(
+                            "goal_block_threshold: blocked requires at least {GOAL_BLOCK_MIN_ROUNDS} goal rounds, current rounds_started={}",
+                            current.rounds_started
+                        ));
+                    }
+                    let reason = args
+                        .blocked_reason
+                        .ok_or_else(|| "Blocked action requires blocked_reason".to_string())?;
+                    current.phase = "blocked".to_string();
+                    current.activation = GoalActivation::Disarmed;
+                    current.blocked_reason = Some(reason);
+                }
+                UpdateGoalAction::Edit => {
+                    if current.phase == "completed" {
+                        return Err("Cannot edit a completed goal".to_string());
+                    }
+                    if let Some(obj) = args.objective {
+                        current.objective = obj;
+                    }
+                    if let Some(max) = args.max_goal_rounds {
+                        current.max_goal_rounds = max;
+                    }
+                }
+            }
+
+            current.revision += 1;
+            current.clone()
+        };
+
+        if !self.in_memory_only {
+            if let Err(error) =
+                persist_goal_store_to(&self.effective_path(), &self.degraded, goals, &[])
+            {
+                match previous {
+                    Some(previous) => {
+                        goals.insert(session, previous);
+                    }
+                    None => {
+                        goals.remove(&session);
+                    }
+                }
+                return Err(error);
+            }
+        }
+
+        drop(guard);
+        self.notify_event(&GoalEvent::Changed {
+            goal: updated.clone(),
+        });
+        Ok(UpdateGoalResult { goal: updated })
+    }
+
+    pub fn clear_goal(&self, session_id: &str) -> Result<bool, String> {
+        let session = session_id.trim();
+        if session.is_empty() {
+            return Err("Session ID cannot be empty".to_string());
+        }
+        let mut guard = self
+            .goals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(if self.in_memory_only {
+                HashMap::new()
+            } else {
+                load_goal_store_from(&self.effective_path(), &self.degraded)
+            });
+        }
+        let goals = guard.as_mut().expect("goal store must be loaded");
+        let Some(previous) = goals.remove(session) else {
+            return Ok(false);
+        };
+        let removed_goal_id = previous.id.clone();
+        if !self.in_memory_only {
+            if let Err(error) = persist_goal_store_to(
+                &self.effective_path(),
+                &self.degraded,
+                goals,
+                &[session.to_string()],
+            ) {
+                goals.insert(session.to_string(), previous);
+                return Err(error);
+            }
+        }
+        drop(guard);
+        self.notify_event(&GoalEvent::Cleared {
+            session_id: session.to_string(),
+            goal_id: Some(removed_goal_id),
+        });
+        Ok(true)
+    }
+}
+
+static GLOBAL_GOAL_SCOPE: GoalStoreScope = GoalStoreScope::new_global();
+
 
 /// B130：安装进程级 goal 事件观察者（桌面层唯一调用点；重复安装覆盖旧值）。
 ///
 /// 观察者在 goal 写锁**释放之后**被调用，故可以安全地回调本模块的读面（`get_goal` 等）。
 pub fn install_goal_event_observer(observer: std::sync::Arc<GoalEventObserver>) {
-    let mut slot = GOAL_EVENT_OBSERVER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *slot = Some(observer);
+    GoalStoreScope::global().install_observer(observer);
 }
 
 /// 测试接缝：复位进程级观察者（集成测试与 lib 单测共用同一进程观察者槽位）。
@@ -168,9 +486,10 @@ pub fn install_goal_event_observer(observer: std::sync::Arc<GoalEventObserver>) 
 /// 避免集成测试被迫自己再造一份观察者管理。
 #[doc(hidden)]
 pub fn reset_goal_event_observer_for_test() {
-    let mut slot = GOAL_EVENT_OBSERVER
+    let mut slot = GoalStoreScope::global()
+        .observer
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     *slot = None;
 }
 
@@ -179,13 +498,7 @@ pub fn reset_goal_event_observer_for_test() {
 /// 失败语义：观察者自身的发射失败只由观察者记录诊断，**绝不回滚已落盘的目标变更**
 /// （与 `docs/architecture/plan-goal-contract.md` §7「发射失败只记诊断」一致）。
 fn notify_goal_event(event: &GoalEvent) {
-    let observer = GOAL_EVENT_OBSERVER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
-    if let Some(observer) = observer {
-        observer(event);
-    }
+    GoalStoreScope::global().notify_event(event);
 }
 
 #[cfg(test)]
@@ -222,9 +535,10 @@ pub fn goal_store_path() -> PathBuf {
 }
 
 fn goal_store_guard() -> std::sync::MutexGuard<'static, Option<HashMap<String, GoalData>>> {
-    SESSION_GOALS
+    GoalStoreScope::global()
+        .goals
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// 懒加载：首次访问（或 `reset_goal_store_for_test` 之后）从 sidecar 读回。
@@ -262,11 +576,17 @@ fn purge_legacy_goal_entries(goals: &mut HashMap<String, GoalData>) -> Vec<Strin
 
 /// 契约 C2：读取 sidecar。文件缺失返回空 map；不可读或 JSON 损坏置 degraded 标记。
 fn load_goal_store() -> HashMap<String, GoalData> {
-    let path = goal_store_path();
-    let raw = match fs::read_to_string(&path) {
+    load_goal_store_from(&goal_store_path(), &GoalStoreScope::global().degraded)
+}
+
+fn load_goal_store_from(
+    path: &Path,
+    degraded: &std::sync::atomic::AtomicBool,
+) -> HashMap<String, GoalData> {
+    let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            GOAL_STORE_DEGRADED.store(false, std::sync::atomic::Ordering::SeqCst);
+            degraded.store(false, std::sync::atomic::Ordering::SeqCst);
             return HashMap::new();
         }
         Err(err) => {
@@ -274,14 +594,14 @@ fn load_goal_store() -> HashMap<String, GoalData> {
                 "[pony-agent] goal store `{}` failed to read ({err}); degraded to readonly",
                 path.display()
             );
-            GOAL_STORE_DEGRADED.store(true, std::sync::atomic::Ordering::SeqCst);
+            degraded.store(true, std::sync::atomic::Ordering::SeqCst);
             return HashMap::new();
         }
     };
 
     match serde_json::from_str::<HashMap<String, GoalData>>(&raw) {
         Ok(mut goals) => {
-            GOAL_STORE_DEGRADED.store(false, std::sync::atomic::Ordering::SeqCst);
+            degraded.store(false, std::sync::atomic::Ordering::SeqCst);
             let purged = purge_legacy_goal_entries(&mut goals);
             if !purged.is_empty() {
                 eprintln!(
@@ -294,7 +614,7 @@ fn load_goal_store() -> HashMap<String, GoalData> {
                 // 必须把同一组 key 作为显式删除交给合并层：`persist_goal_store` 会先把磁盘
                 // 内容合入待写快照，只写内存 map 会让旧条目原样复活。回写失败不影响读面
                 // （内存已清），下次加载重试。
-                if let Err(error) = persist_goal_store(&goals, &purged) {
+                if let Err(error) = persist_goal_store_to(path, degraded, &goals, &purged) {
                     eprintln!(
                         "[pony-agent] goal store `{}` legacy purge write-back failed ({error}); will retry on next load",
                         path.display()
@@ -308,7 +628,7 @@ fn load_goal_store() -> HashMap<String, GoalData> {
                 "[pony-agent] goal store `{}` is unreadable ({error}); degraded to empty",
                 path.display()
             );
-            GOAL_STORE_DEGRADED.store(true, std::sync::atomic::Ordering::SeqCst);
+            degraded.store(true, std::sync::atomic::Ordering::SeqCst);
             HashMap::new()
         }
     }
@@ -349,8 +669,16 @@ fn persist_goal_store(
     goals: &HashMap<String, GoalData>,
     explicit_removals: &[String],
 ) -> Result<(), String> {
-    let path = goal_store_path();
-    if GOAL_STORE_DEGRADED.load(std::sync::atomic::Ordering::SeqCst) {
+    persist_goal_store_to(&goal_store_path(), &GoalStoreScope::global().degraded, goals, explicit_removals)
+}
+
+fn persist_goal_store_to(
+    path: &Path,
+    degraded: &std::sync::atomic::AtomicBool,
+    goals: &HashMap<String, GoalData>,
+    explicit_removals: &[String],
+) -> Result<(), String> {
+    if degraded.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(format!(
             "goal store at `{}` is degraded due to read/parse error; refusing to overwrite",
             path.display()
@@ -380,7 +708,7 @@ fn persist_goal_store(
 
     // 跨进程写时合并：若磁盘已有更新且合法，保留其他 session
     let mut to_write = if path.exists() {
-        if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(raw) = fs::read_to_string(path) {
             if let Ok(disk_goals) = serde_json::from_str::<HashMap<String, GoalData>>(&raw) {
                 let mut merged = disk_goals;
                 for (k, v) in goals {
@@ -410,7 +738,7 @@ fn persist_goal_store(
         }
     };
 
-    let tmp_path = goal_store_tmp_path(&path);
+    let tmp_path = goal_store_tmp_path(path);
     if let Err(error) = fs::write(&tmp_path, payload.as_bytes()) {
         unlock_file(&lock_handle);
         return Err(format!(
@@ -419,7 +747,7 @@ fn persist_goal_store(
         ));
     }
 
-    if let Err(error) = fs::rename(&tmp_path, &path) {
+    if let Err(error) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         unlock_file(&lock_handle);
         return Err(format!(
@@ -441,7 +769,7 @@ fn goal_store_tmp_path(path: &Path) -> PathBuf {
     let ext = format!("{pid}.{nanos}.tmp");
     let mut name = path
         .file_name()
-        .map(|name| name.to_os_string())
+        .map(std::ffi::OsStr::to_os_string)
         .unwrap_or_else(|| std::ffi::OsString::from("goal_store.json"));
     name.push(".");
     name.push(ext);
@@ -1169,113 +1497,7 @@ pub fn get_goal(args: GetGoalArgs) -> Result<GetGoalResult, String> {
 }
 
 pub fn update_goal(args: UpdateGoalArgs) -> Result<UpdateGoalResult, String> {
-    let session = resolve_session(args.session_id, "update_goal")?;
-    let mut guard = goal_store_guard();
-    ensure_goal_store_loaded(&mut guard);
-    let goals = guard.as_mut().expect("goal store must be loaded");
-    let previous = goals.get(&session).cloned();
-
-    let updated = {
-        let current = goals
-            .get_mut(&session)
-            .ok_or_else(|| "No goal found for this session".to_string())?;
-
-        if current.id != args.goal_id {
-            return Err("Goal ID mismatch".to_string());
-        }
-
-        if current.revision != args.revision {
-            return Err(format!(
-                "Stale revision: expected {}, got {}",
-                current.revision, args.revision
-            ));
-        }
-
-        match args.action {
-            UpdateGoalAction::Pause => {
-                if current.phase != "active" {
-                    return Err(format!("Cannot pause goal in phase '{}'", current.phase));
-                }
-                current.phase = "paused".to_string();
-                current.activation = GoalActivation::Disarmed;
-            }
-            UpdateGoalAction::Resume => {
-                if current.phase == "completed" {
-                    return Err("Cannot resume a completed goal".to_string());
-                }
-                if current.rounds_started >= current.max_goal_rounds {
-                    return Err(format!(
-                        "Cannot resume goal: rounds budget exhausted ({}/{})",
-                        current.rounds_started, current.max_goal_rounds
-                    ));
-                }
-                current.phase = "active".to_string();
-                current.activation = GoalActivation::Armed;
-                current.blocked_reason = None;
-            }
-            UpdateGoalAction::Complete => {
-                if current.phase == "completed" {
-                    return Err("Goal is already completed".to_string());
-                }
-                current.phase = "completed".to_string();
-                current.activation = GoalActivation::Disarmed;
-                current.blocked_reason = None;
-            }
-            UpdateGoalAction::Blocked => {
-                if current.phase == "completed" {
-                    return Err("Cannot block a completed goal".to_string());
-                }
-                // O5：硬门槛（对齐 DSH `GOAL_TOOL_BLOCK_THRESHOLD`）。错误串前缀是稳定契约：
-                // 工具层据此映射 `goal_block_threshold` 错误码，不得改成别的措辞。
-                if current.rounds_started < GOAL_BLOCK_MIN_ROUNDS {
-                    return Err(format!(
-                        "goal_block_threshold: blocked requires at least {GOAL_BLOCK_MIN_ROUNDS} \
-                         goal rounds, current rounds_started={}",
-                        current.rounds_started
-                    ));
-                }
-                let reason = args
-                    .blocked_reason
-                    .ok_or_else(|| "Blocked action requires blocked_reason".to_string())?;
-                current.phase = "blocked".to_string();
-                current.activation = GoalActivation::Disarmed;
-                current.blocked_reason = Some(reason);
-            }
-            UpdateGoalAction::Edit => {
-                if current.phase == "completed" {
-                    return Err("Cannot edit a completed goal".to_string());
-                }
-                if let Some(obj) = args.objective {
-                    current.objective = obj;
-                }
-                if let Some(max) = args.max_goal_rounds {
-                    current.max_goal_rounds = max;
-                }
-            }
-        }
-
-        current.revision += 1;
-        current.clone()
-    };
-
-    if let Err(error) = persist_goal_store(goals, &[]) {
-        match previous {
-            Some(previous) => {
-                goals.insert(session, previous);
-            }
-            None => {
-                goals.remove(&session);
-            }
-        }
-        return Err(error);
-    }
-
-    // B130：人类命令（/goal、GoalBar 按钮）与模型工具共用本入口，事件在此统一发射。
-    drop(guard);
-    notify_goal_event(&GoalEvent::Changed {
-        goal: updated.clone(),
-    });
-    Ok(UpdateGoalResult { goal: updated })
+    GoalStoreScope::global().update_goal(args)
 }
 
 /// 契约 C-3：删除该 session 的目标记录并原子持久化；返回是否真的删掉了记录。
@@ -1325,7 +1547,7 @@ pub mod test_support {
     pub fn lock() -> std::sync::MutexGuard<'static, ()> {
         GOAL_STORE_TEST_LOCK
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// 独占 goal sidecar 的测试夹具：把 `PONY_AGENT_GOAL_STORE_PATH` 指向本次用例的临时
@@ -1774,7 +1996,7 @@ mod wave1_tests {
 
         // 损坏后 reset，store 应当判定为 degraded
         reset_goal_store_for_test();
-        assert!(GOAL_STORE_DEGRADED.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(GoalStoreScope::global().is_degraded());
 
         // 尝试新建目标，必须拒绝覆写磁盘损坏数据
         let res = create_goal(CreateGoalArgs {
@@ -1937,7 +2159,7 @@ mod b130_event_tests {
             let sink = Arc::clone(&events);
             install_goal_event_observer(Arc::new(move |event: &GoalEvent| {
                 sink.lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(event.clone());
             }));
             Self { events }
@@ -1946,7 +2168,7 @@ mod b130_event_tests {
         fn of_session(&self, session: &str) -> Vec<GoalEvent> {
             self.events
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
                 .filter(|event| match event {
                     GoalEvent::Changed { goal } | GoalEvent::RoundStarted { goal } => {

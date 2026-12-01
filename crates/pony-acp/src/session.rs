@@ -1377,6 +1377,7 @@ impl AcpAgentSession {
             stop_reason: None,
             metrics: None,
             error_class: None,
+        attention_tier: None,
         }
     }
 

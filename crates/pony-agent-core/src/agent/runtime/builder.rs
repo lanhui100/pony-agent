@@ -13,6 +13,10 @@ pub struct AgentRuntimeBuilder {
     telemetry_builder: Option<Box<dyn TurnTelemetryBuilder>>,
     /// wave-65 C1：审批挂起可恢复能力位（默认 `false`，仅 TUI 宿主打开）。
     host_approval_resume: bool,
+    cooldown_registry: Option<Arc<crate::agent::provider::ProviderCooldownRegistry>>,
+    subagent_scope: Option<Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>>,
+    cancel_tree: Option<Arc<crate::agent::cancel_tree::CancellationTree>>,
+    state_tracker: Option<Arc<crate::agent::agent_state_tracker::AgentStateTracker>>,
 }
 
 
@@ -29,6 +33,10 @@ impl AgentRuntimeBuilder {
             context_builder: None,
             telemetry_builder: None,
             host_approval_resume: false,
+            cooldown_registry: None,
+            subagent_scope: None,
+            cancel_tree: None,
+            state_tracker: None,
         }
     }
 
@@ -99,6 +107,30 @@ impl AgentRuntimeBuilder {
         self
     }
 
+    /// P0-C：注入实例级 Provider 冷却注册表。
+    #[must_use]
+    pub fn cooldown_registry(
+        mut self,
+        registry: Arc<crate::agent::provider::ProviderCooldownRegistry>,
+    ) -> Self {
+        self.cooldown_registry = Some(registry);
+        self
+    }
+
+    /// P0-C：注入实例级子代理并发作用域、级联取消树与状态追踪器。
+    #[must_use]
+    pub fn subagent_wiring(
+        mut self,
+        scope: Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>,
+        cancel_tree: Arc<crate::agent::cancel_tree::CancellationTree>,
+        state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker>,
+    ) -> Self {
+        self.subagent_scope = Some(scope);
+        self.cancel_tree = Some(cancel_tree);
+        self.state_tracker = Some(state_tracker);
+        self
+    }
+
     pub fn build(self) -> AgentRuntime {
         // Wave-61 C2：宿主子代理引擎的**唯一**注册点（三条宿主 tauri / non-tauri harness / tui
         // 以及 cli 全部经由本函数建栈，见契约 C2.1）。把注册收敛在这里，宿主侧零改动。
@@ -118,6 +150,10 @@ impl AgentRuntimeBuilder {
         ensure_host_subagent_engine(
             self.workspace_root.clone(),
             Some(Arc::clone(&sessions_arc)),
+            self.subagent_scope.clone(),
+            self.cancel_tree.clone(),
+            self.state_tracker.clone(),
+            self.cooldown_registry.clone(),
         );
         let shared_authorizations = sessions_arc
             .read()
@@ -147,6 +183,9 @@ impl AgentRuntimeBuilder {
             .map(|path| path.display().to_string());
         // wave-65 C1：能力位透传（默认 `false` ⇒ 既有宿主行为逐字不变）。
         runtime.host_approval_resume = self.host_approval_resume;
+        if let Some(cooldown_registry) = self.cooldown_registry {
+            runtime.cooldown_registry = cooldown_registry;
+        }
         runtime
     }
 }
@@ -187,15 +226,40 @@ impl DesktopRuntimePreset {
 fn ensure_host_subagent_engine(
     workspace_root: Option<std::path::PathBuf>,
     shared_sessions: Option<Arc<RwLock<SessionStore>>>,
+    subagent_scope: Option<Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>>,
+    cancel_tree: Option<Arc<crate::agent::cancel_tree::CancellationTree>>,
+    state_tracker: Option<Arc<crate::agent::agent_state_tracker::AgentStateTracker>>,
+    cooldown_registry: Option<Arc<crate::agent::provider::ProviderCooldownRegistry>>,
 ) {
     use crate::agent::subagent_runtime::{
         set_subagent_engine, subagent_engine, HostTurnEngine,
     };
-    if subagent_engine().is_some() {
+    let need_scope_bind = subagent_scope.is_some();
+    if !need_scope_bind && subagent_engine().is_some() {
         return;
     }
-    let engine = HostTurnEngine::new()
+    let mut engine = HostTurnEngine::new()
         .with_workspace_root(workspace_root)
         .with_shared_sessions(shared_sessions);
-    let _ = set_subagent_engine(std::sync::Arc::new(engine));
+    if let Some(scope) = subagent_scope.as_ref() {
+        engine = engine.with_scope(Arc::clone(scope));
+    }
+    if let Some(tree) = cancel_tree {
+        engine = engine.with_cancel_tree(tree);
+    }
+    if let Some(tracker) = state_tracker {
+        engine = engine.with_state_tracker(tracker);
+    }
+    if let Some(cooldown) = cooldown_registry {
+        engine = engine.with_cooldown_registry(cooldown);
+    }
+    let engine = std::sync::Arc::new(engine);
+    if let Some(scope) = subagent_scope {
+        let engine_cloned = Arc::clone(&engine);
+        let engine_dyn: Arc<dyn crate::agent::subagent_runtime::SubagentTurnEngine> = engine_cloned;
+        scope.set_engine(engine_dyn);
+    }
+    if subagent_engine().is_none() {
+        let _ = set_subagent_engine(engine);
+    }
 }

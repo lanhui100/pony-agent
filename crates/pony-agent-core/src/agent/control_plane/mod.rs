@@ -50,6 +50,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::RwLock;
+mod agent_state_commands;
 mod ask_plan_commands;
 mod event_buffer;
 mod ask_resume_commands;
@@ -121,6 +122,24 @@ pub struct HostControlPlane {
         Mutex<HashMap<String, Arc<dyn crate::agent::turn_flow::TurnEventSink + Send + Sync>>>,
     /// wave-60 C5：宽限期收口监督者（与 `execution_control` 共用同一 registry 句柄）。
     stop_escalation: Arc<crate::agent::stop_escalation::StopEscalation>,
+    /// P0-1：按控制面实例隔离的 Provider 冷却注册表（非进程级全局单例）。
+    cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry>,
+    /// P0-1：按控制面实例隔离的子代理并发作用域。
+    subagent_scope: Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>,
+    /// P0-2：结构化级联取消树（父会话取消即刻级联终止全部后代子代理与任务）。
+    cancel_tree: Arc<crate::agent::cancel_tree::CancellationTree>,
+    /// P0-3：单 Agent 权威 7 态运行状态与心跳租约追踪器。
+    agent_state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker>,
+    /// P0-C：实例级 Goal 存储与观察者作用域。
+    goal_scope: Arc<pony_storage::goal::GoalStoreScope>,
+    /// P1-A：是否由调用方显式注入了隔离 `goal_scope`（决定 `delete_session` 是否同步清理全局槽）。
+    has_custom_goal_scope: bool,
+    /// P1-B：按控制面实例隔离的幂等双模式信箱（静默塞纸条 / 唤醒投递）。
+    mailbox: Arc<crate::agent::mailbox::SessionMailbox>,
+    /// P1-C：可演进存储端口（默认内存/本地文件系统，未来可平滑切换 PostgreSQL/S3）。
+    storage_port: Arc<dyn pony_storage::storage_port::StoragePort>,
+    /// P1-C：热会话内存 LRU 闲置换出缓存。
+    session_cache: Arc<pony_storage::session_lru::SessionLruCache<String>>,
 }
 
 impl HostControlPlane {
@@ -147,6 +166,10 @@ pub struct HostControlPlaneBuilder {
     ask_store: Option<Arc<dyn crate::agent::ask_persistence::AskPersistenceStore>>,
     /// wave-60 C5：宽限期收口参数/监督者注入（缺省 2000/250 ms + 共享 registry）。
     stop_escalation: Option<Arc<crate::agent::stop_escalation::StopEscalation>>,
+    goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
+    subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
+    storage_port: Option<Arc<dyn pony_storage::storage_port::StoragePort>>,
+    session_cache_config: Option<pony_storage::session_lru::SessionLruConfig>,
 }
 
 impl HostControlPlaneBuilder {
@@ -160,6 +183,10 @@ impl HostControlPlaneBuilder {
             ask_dispatcher: None,
             ask_store: None,
             stop_escalation: None,
+            goal_scope: None,
+            subagent_queue_config: None,
+            storage_port: None,
+            session_cache_config: None,
         }
     }
 
@@ -222,11 +249,50 @@ impl HostControlPlaneBuilder {
         self
     }
 
+    /// P0-C：注入实例级 Goal 存储作用域。
+    #[must_use]
+    pub fn goal_scope(
+        mut self,
+        goal_scope: Arc<pony_storage::goal::GoalStoreScope>,
+    ) -> Self {
+        self.goal_scope = Some(goal_scope);
+        self
+    }
+
+    /// P1-A：显式配置本控制面的有界优先级子代理队列（深度与等待超时）。
+    #[must_use]
+    pub fn subagent_queue_config(
+        mut self,
+        config: crate::agent::priority_queue::SubagentQueueConfig,
+    ) -> Self {
+        self.subagent_queue_config = Some(config);
+        self
+    }
+
+    /// P1-C：注入自定义可演进存储端口（本地文件系统 / 内存 / 未来 PostgreSQL+S3）。
+    #[must_use]
+    pub fn storage_port(
+        mut self,
+        storage_port: Arc<dyn pony_storage::storage_port::StoragePort>,
+    ) -> Self {
+        self.storage_port = Some(storage_port);
+        self
+    }
+
+    /// P1-C：显式配置热会话内存 LRU 闲置换出参数。
+    #[must_use]
+    pub fn session_cache_config(
+        mut self,
+        config: pony_storage::session_lru::SessionLruConfig,
+    ) -> Self {
+        self.session_cache_config = Some(config);
+        self
+    }
+
     pub fn build(self) -> HostControlPlane {
-        let mut runtime = match self.runtime {
-            Some(rt) => rt,
-            None => AgentRuntimeBuilder::new().build(),
-        };
+        let has_custom_goal_scope = self.goal_scope.is_some();
+        let (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, mut runtime) =
+            agent_state_commands::build_p0_infra_and_runtime(self.runtime, self.goal_scope, self.subagent_queue_config);
         let capability_registry = runtime.capability_registry_handle();
         let sessions_rwlock = runtime.sessions_handle();
         // PA-091：注册事件持久化通道（缓冲 + turn 终态 flush）。
@@ -411,16 +477,21 @@ impl HostControlPlaneBuilder {
             event_persist_channel,
             event_flush_channel,
             turn_event_sinks: Mutex::new(HashMap::new()),
-            // wave-60 C5：监督者与 checkpoint 读写面共用同一 registry 句柄（唯一真值源）。
-            stop_escalation: self.stop_escalation.unwrap_or_else(|| {
-                Arc::new(crate::agent::stop_escalation::StopEscalation::with_registry(
-                    crate::agent::stop_escalation::StopEscalationConfig::default(),
-                    execution_control.clone(),
-                ))
-            }),
+            stop_escalation: agent_state_commands::resolve_stop_escalation(self.stop_escalation, &execution_control),
+            cooldown_registry,
+            subagent_scope,
+            cancel_tree,
+            agent_state_tracker,
+            goal_scope,
+            has_custom_goal_scope,
+            mailbox: Arc::new(crate::agent::mailbox::SessionMailbox::new()),
+            storage_port: agent_state_commands::resolve_storage_port(self.storage_port),
+            session_cache: agent_state_commands::resolve_session_cache(self.session_cache_config),
         }
     }
 }
+
+
 
 impl Default for HostControlPlaneBuilder {
     fn default() -> Self {
@@ -786,6 +857,7 @@ impl HostControlPlane {
             .session_id
             .clone()
             .unwrap_or_else(|| crate::agent::session::DEFAULT_SESSION_ID.to_string());
+        let state_guard = self.begin_tracked_session(&session_id_for_flush, "run_turn");
         // ADR 0074: a new user message supersedes the session's still-pending Ask — conversation
         // order, not the wall clock, is the staleness signal. Runs before the turn so the message
         // that makes the old question moot is the one that retires it.
@@ -793,6 +865,7 @@ impl HostControlPlane {
         let result = runtime.run_turn(command.input);
         drop(runtime);
         let _ = crate::agent::turn_flow::flush_session_buffered_events(&session_id_for_flush);
+        state_guard.finish_from_turn_phase(&result.phase, result.fallback_reason.clone());
         result
     }
 
@@ -1104,7 +1177,7 @@ impl HostControlPlane {
         let inherited_authorization_mode = prepared.input.tool_authorization_mode.clone();
         let mut state = goal_round_loop::ContinuationState::new();
         loop {
-            let response = self.execute_graph_run_stream_step(sink, prepared)?;
+            let response = self.execute_tracked_graph_run_stream_step(sink, prepared)?;
             let pending_session = response.run.session_id.clone();
             // 判据真值源唯一：见 `goal_round_loop` 模块头注释（O2）。
             match goal_round_loop::after_goal_round(
@@ -1567,6 +1640,9 @@ impl HostControlPlane {
             session_id.as_deref(),
             stop_reason,
         );
+        if let Some(sid) = session_id.as_deref() {
+            self.cancel_session_tree(sid);
+        }
         response
     }
 
@@ -1766,8 +1842,9 @@ impl HostControlPlane {
                     command.run_id
                 ));
             }
-            run.active_turn_id.clone()
+            (run.active_turn_id.clone(), run.session_id.clone())
         };
+        let (active_turn_id, run_session_id) = active_turn_id;
 
         // ② graph 侧受理（含终态校验）**先于**任何 turn 事件派发：本步失败 ⇒ 返回 Err 且零派发
         //    （wave-64 A3：快照与受理之间 run 可能已转终态，此时必须保持"Err ⇒ 无事件"）。
@@ -1841,6 +1918,9 @@ impl HostControlPlane {
             }))
         });
 
+        if let Some(sid) = run_session_id.as_deref() {
+            self.cancel_session_tree(sid);
+        }
         let checkpoint = lifecycle.run.active_turn_id.as_ref().and_then(|turn_id| {
             self.load_execution_checkpoint(ExecutionCheckpointQuery {
                 turn_id: Some(turn_id.clone()),
@@ -1952,7 +2032,11 @@ impl HostControlPlane {
         // 后续轮次恒为 `GoalRound`（只允许 complete/blocked，不授予 ghost 权威）。
         let mut turn_kind: Option<crate::agent::dispatcher::TurnKind> = None;
         loop {
-            let response = self.advance_graph_run_step(run_id.clone(), input, turn_kind)?;
+            let response = self.execute_tracked_graph_run_advance_step(
+                run_id.clone(),
+                input,
+                turn_kind,
+            )?;
             let pending_session = response.run.session_id.clone();
             match goal_round_loop::after_goal_round(
                 &response,

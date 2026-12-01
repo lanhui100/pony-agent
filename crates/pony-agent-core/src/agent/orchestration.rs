@@ -20,7 +20,10 @@ use crate::agent::config::{ProviderRegistryStore, ResolvedProviderSelection};
 /// **锁粒度刻意保持字段级**（不是一把大锁包住所有字段）：现有调用路径普遍「取 A、释放、
 /// 再取 B」，且 `is_driving()` 等判定会在取另一把锁之前被调用；合并成一把锁会把顺序依赖
 /// 变成自锁死。故本结构只收敛**归属与策略**，不改变并发语义。
-pub(crate) struct TeamState {
+pub(crate) type DeliveryDedupEntry = (HashMap<String, String>, VecDeque<String>);
+type DeliveryDedupMap = HashMap<String, DeliveryDedupEntry>;
+
+struct TeamState {
     /// 正在被驱动的 target 集合（进程级单飞标记）。
     ///
     /// 语义：同一 target 同时最多只有**一个**驱动循环；后续 `send_message` 只入队，由在跑的
@@ -60,6 +63,8 @@ pub(crate) struct TeamState {
     /// 上下文，必须靠这份快照把宿主 trace 延续到队友 turn（否则队友 trace 会另起 root）。
     teammate_traceparents: Mutex<Option<HashMap<String, String>>>,
     subagent_runs: Mutex<Option<VecDeque<SubagentRunRecord>>>,
+    /// P1-B：按 target 隔离的幂等 `delivery_id` 去重环（纳入 `TeamState` 统一生命周期管理，禁止散落全局静态）。
+    delivery_dedups: Mutex<Option<DeliveryDedupMap>>,
 }
 
 impl TeamState {
@@ -76,6 +81,7 @@ impl TeamState {
             team_task_host_sessions: Mutex::new(None),
             teammate_traceparents: Mutex::new(None),
             subagent_runs: Mutex::new(None),
+            delivery_dedups: Mutex::new(None),
         }
     }
 
@@ -123,6 +129,10 @@ impl TeamState {
 
     fn subagent_runs(&self) -> MutexGuard<'_, Option<VecDeque<SubagentRunRecord>>> {
         recover(&self.subagent_runs)
+    }
+
+    fn delivery_dedups(&self) -> MutexGuard<'_, Option<DeliveryDedupMap>> {
+        recover(&self.delivery_dedups)
     }
 
     /// 把**本实例**复位为「全新未建表」。
@@ -307,6 +317,24 @@ pub const DELIVERY_STATE_DRIVING: &str = "driving";
 pub const DELIVERY_STATE_NOT_STARTED: &str = "not_started";
 /// 派生阶段投递报错（成员已登记，但初始 prompt 没进收件箱）。
 pub const DELIVERY_STATE_FAILED: &str = "failed";
+/// P1-B：静默塞纸条入队（不唤醒模型）。
+pub const DELIVERY_STATE_SILENT: &str = "silent";
+/// P1-B：`delivery_id` 幂等命中（重复投递未二次入队、未二次唤醒）。
+pub const DELIVERY_STATE_DEDUPLICATED: &str = "deduplicated";
+
+/// P1-B：带 `delivery_id` 幂等与静默/唤醒双模式的扩展投递参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendMessageOptions {
+    pub target: String,
+    pub message: String,
+    #[serde(default)]
+    pub mode: Option<MessageDeliveryMode>,
+    #[serde(default)]
+    pub delivery_id: Option<String>,
+    /// `true` = 静默塞纸条（仅入队不唤醒驱动）；`false` = 唤醒执行。
+    #[serde(default)]
+    pub silent: bool,
+}
 
 /// 单飞标记的 RAII 句柄：**任何**退出路径（成功 / 引擎错误 / panic 展开）都会清除标记。
 struct DrivingGuard(String);
@@ -360,7 +388,7 @@ fn requeue_messages(target: &str, messages: &[QueuedMessage]) {
     let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
     let deque = inbox_map
         .entry(target.to_string())
-        .or_insert_with(VecDeque::new);
+        .or_default();
     // 逆序 push_front ⇒ 回填后队首顺序与 drain 前一致。
     for message in messages.iter().rev() {
         deque.push_front(message.clone());
@@ -525,7 +553,7 @@ fn bump_activity_instance(activity: &TeamActivity) {
     let mut version = activity
         .version
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     *version = version.wrapping_add(1);
     activity.changed.notify_all();
 }
@@ -535,7 +563,7 @@ fn team_activity_version() -> u64 {
     *team_activity()
         .version
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// 阻塞等待团队边沿：`baseline` 之后任一次 bump 返回 `true`，超时返回 `false`。
@@ -552,7 +580,7 @@ fn wait_on_team_activity(activity: &TeamActivity, baseline: u64, timeout: Durati
     let mut version = activity
         .version
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     loop {
         if *version != baseline {
             return true;
@@ -564,7 +592,7 @@ fn wait_on_team_activity(activity: &TeamActivity, baseline: u64, timeout: Durati
         let (next, _) = activity
             .changed
             .wait_timeout(version, deadline.saturating_duration_since(now))
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         version = next;
     }
 }
@@ -746,6 +774,7 @@ pub(crate) fn teammate_traceparent(target: &str) -> Option<String> {
 #[serde(rename_all = "snake_case")]
 pub enum SubagentRunStatus {
     Running,
+    WaitingApproval,
     Completed,
     Failed,
 }
@@ -753,12 +782,12 @@ pub enum SubagentRunStatus {
 impl SubagentRunStatus {
     /// 是否仍在运行（TUI 状态条与页签计数的唯一判据）。
     pub fn is_running(self) -> bool {
-        matches!(self, Self::Running)
+        matches!(self, Self::Running | Self::WaitingApproval)
     }
 
-    /// 是否「需要人看一眼」（只有失败算；完成与运行中都不算）。
+    /// 是否「需要人看一眼」（失败或挂起等待人工审批均需关注）。
     pub fn needs_attention(self) -> bool {
-        matches!(self, Self::Failed)
+        matches!(self, Self::Failed | Self::WaitingApproval)
     }
 }
 
@@ -816,6 +845,11 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
             None => break,
         }
     }
+}
+
+/// 更新子代理运行态（支持切入 `WaitingApproval` 或恢复 `Running`）。
+pub fn set_subagent_run_status(session_id: &str, status: SubagentRunStatus, error: Option<&str>) {
+    finish_subagent_run(session_id, status, error);
 }
 
 /// 更新一次子代理运行的终态（`Completed` / `Failed`）；未知 id 静默忽略。
@@ -936,7 +970,7 @@ pub fn subagent_in_workspace_with_context(
     // P3：工具层若已预创建 `tool.call` span，这里拿到的是该 span —— 子 turn 因此成为工具的子节点。
     let parent_traceparent = crate::agent::otel::current_traceparent();
 
-    let engine = crate::agent::subagent_runtime::subagent_engine().ok_or_else(|| {
+    let engine = crate::agent::subagent_runtime::active_subagent_engine().ok_or_else(|| {
         "capability_unavailable: subagent engine not wired (HostTurnEngine missing)".to_string()
     })?;
     // 入口门（oversize / busy）：**只对不自持门的引擎**生效。
@@ -947,11 +981,16 @@ pub fn subagent_in_workspace_with_context(
     // 注入式引擎（测试 Stub / 宿主自定义）默认不自持，入口门必须兜住 —— wave-37 C3.2
     // 契约要求「Stub 引擎注入场景下 busy/oversize 契约同样生效」（t3_j / t3_k 的锚点）。
     let gate = if engine.gates_concurrency_internally() {
-        None
+        (None, None)
+    } else if let Some(scope) = crate::agent::subagent_runtime::active_subagent_scope() {
+        (Some(scope.gate_enter(&args.prompt)?), None)
     } else {
-        Some(crate::agent::subagent_runtime::subagent_gate_enter(
-            &args.prompt,
-        )?)
+        (
+            None,
+            Some(crate::agent::subagent_runtime::subagent_gate_enter(
+                &args.prompt,
+            )?),
+        )
     };
     // P2：会话 id 只在这里生成一次，引擎必须复用；后台路径无 outcome 时也返回同一个 id。
     let subagent_id = format!("subagent-{}", Uuid::new_v4());
@@ -967,7 +1006,10 @@ pub fn subagent_in_workspace_with_context(
         let bg_prompt = args.prompt;
         let bg_parent_session_id = parent_session_id.map(str::to_string);
         let bg_workspace_id = workspace_id.map(str::to_string);
+        let inherited_scope = crate::agent::subagent_runtime::active_subagent_scope();
         std::thread::spawn(move || {
+            let _scope_ctx = inherited_scope
+                .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
             // 后台 turn 全程占许可（仅非自持引擎会携带 Some）。
             let _gate = gate;
             let request = crate::agent::subagent_runtime::SubagentRunRequest {
@@ -980,6 +1022,8 @@ pub fn subagent_in_workspace_with_context(
                 parent_session_id: bg_parent_session_id.as_deref(),
                 workspace_id: bg_workspace_id.as_deref(),
                 fork_context,
+                priority: crate::agent::priority_queue::SubagentPriority::Normal,
+                queue_wait: None,
             };
             match engine.run_turn_request(&request) {
                 Ok(_) => finish_subagent_run(&bg_id, SubagentRunStatus::Completed, None),
@@ -1008,6 +1052,8 @@ pub fn subagent_in_workspace_with_context(
         parent_session_id,
         workspace_id,
         fork_context,
+        priority: crate::agent::priority_queue::SubagentPriority::Normal,
+        queue_wait: None,
     };
     match engine.run_turn_request(&request) {
         Ok(outcome) => {
@@ -1177,7 +1223,7 @@ pub fn spawn_teammate_in_workspace_with_provider_as(
     // W3 trace：**派发时**捕获宿主当前 turn 的 traceparent（此刻仍在宿主 turn 的活动上下文内）。
     let parent_traceparent = crate::agent::otel::current_traceparent();
 
-    let auto_drive = crate::agent::subagent_runtime::subagent_engine().is_some();
+    let auto_drive = crate::agent::subagent_runtime::active_subagent_engine().is_some();
     let (result, target, initial_prompt) = register_teammate(args, caller)?;
 
     // 2) 登记成功后持久化该 target 的 provider 选择（驱动阶段唯一真值源）。
@@ -1306,8 +1352,15 @@ fn register_teammate(
         let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
         inbox_map
             .entry(LEAD_TARGET.to_string())
-            .or_insert_with(VecDeque::new);
+            .or_default();
         inbox_map.insert(target.clone(), VecDeque::new());
+    }
+    // P1-B：同名重建队友并重置收件箱时，同步清空旧生命周期的 delivery_id 去重记录。
+    {
+        let mut dedup_lock = TEAM_STATE.delivery_dedups();
+        if let Some(map) = dedup_lock.as_mut() {
+            map.remove(&target);
+        }
     }
 
     // 预分配并登记该队友的固定会话 id：
@@ -1381,7 +1434,7 @@ pub fn send_message_in_workspace(
 ) -> Result<SendMessageResult, String> {
     let (mut result, drive_target) = enqueue_message(args)?;
 
-    if drive_target != LEAD_TARGET && crate::agent::subagent_runtime::subagent_engine().is_some() {
+    if drive_target != LEAD_TARGET && crate::agent::subagent_runtime::active_subagent_engine().is_some() {
         // Wave-61 C10.1：**每 target 单飞**。已有驱动在跑时只入队并返回，由在跑的循环消费；
         // 绝不为同一 target 派生第二个 detached 线程（会造成并发多驱动与状态抖动）。
         if let Some(guard) = begin_driving(&drive_target) {
@@ -1389,9 +1442,12 @@ pub fn send_message_in_workspace(
             // 在检查点 #1 直接打断（空转地把消息留在收件箱、状态卡 `Running`）。
             let _ = take_interrupted(&drive_target);
             let owner = workspace_root.map(std::path::Path::to_path_buf);
+            let inherited_scope = crate::agent::subagent_runtime::active_subagent_scope();
             // C10.3：进入驱动前先置 `Running`（`Active` 由入队/派生阶段给出，收口回 `Inactive`）。
             set_teammate_status(&drive_target, TeammateStatus::Running);
             std::thread::spawn(move || {
+                let _scope_ctx = inherited_scope
+                    .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
                 // guard 随线程存活/Drop ⇒ 所有退出路径（含 panic 展开）都清除单飞标记。
                 let _guard = guard;
                 if let Err(err) = drive_loop_in(&drive_target, owner.as_deref()) {
@@ -1403,6 +1459,161 @@ pub fn send_message_in_workspace(
     }
 
     Ok(result)
+}
+
+/// P1-B：单次持锁原子预占 `(target, delivery_id)` 幂等槽。
+/// 返回 `Err(existing_msg_id)` 表示命中历史重复投递；返回 `Ok(())` 表示已成功占位。
+fn claim_team_dedup(target: &str, delivery_id: &str, claimed_msg_id: &str) -> Result<(), String> {
+    let mut guard = TEAM_STATE.delivery_dedups();
+    let map = guard.get_or_insert_with(HashMap::new);
+    let (entries, order) = map.entry(target.to_string()).or_default();
+    if let Some(existing) = entries.get(delivery_id) {
+        return Err(existing.clone());
+    }
+    while order.len() >= crate::agent::mailbox::MAX_DEDUP_IDS_PER_TARGET {
+        if let Some(evicted) = order.pop_front() {
+            entries.remove(&evicted);
+        }
+    }
+    order.push_back(delivery_id.to_string());
+    entries.insert(delivery_id.to_string(), claimed_msg_id.to_string());
+    Ok(())
+}
+
+/// P1-B：入队失败时回滚先前占位的 `delivery_id`，避免失败调用永久污染重试。
+fn rollback_team_dedup(target: &str, delivery_id: &str, claimed_msg_id: &str) {
+    let mut guard = TEAM_STATE.delivery_dedups();
+    if let Some(map) = guard.as_mut() {
+        if let Some((entries, order)) = map.get_mut(target) {
+            if entries.get(delivery_id).map(String::as_str) == Some(claimed_msg_id) {
+                entries.remove(delivery_id);
+                order.retain(|id| id != delivery_id);
+            }
+        }
+    }
+}
+
+/// P1-B：支持 `delivery_id` 并发原子幂等与 `silent`（静默塞纸条不唤醒）双模式的队友消息投递。
+pub fn send_message_with_options(opts: SendMessageOptions) -> Result<SendMessageResult, String> {
+    send_message_with_options_in_workspace(opts, None)
+}
+
+/// P1-B：工作区版双模式幂等队友消息投递。
+pub fn send_message_with_options_in_workspace(
+    opts: SendMessageOptions,
+    workspace_root: Option<&std::path::Path>,
+) -> Result<SendMessageResult, String> {
+    let normalized_target = normalize_target(&opts.target);
+    let mode = opts.mode.unwrap_or(MessageDeliveryMode::Queue);
+    if opts.message.len() > MAX_TEAM_MESSAGE_BYTES {
+        return Err(format!(
+            "team message exceeds {MAX_TEAM_MESSAGE_BYTES} bytes"
+        ));
+    }
+    {
+        let lock = TEAM_STATE.teammates();
+        let map = lock.as_ref().ok_or_else(|| "No active team".to_string())?;
+        if !map.contains_key(&normalized_target) {
+            return Err(format!("Teammate target not found: {normalized_target}"));
+        }
+    }
+
+    let delivery_id = opts
+        .delivery_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let msg_id = format!("msg-{}", Uuid::new_v4());
+
+    // 先在单锁内原子占位，消除多线程同 delivery_id 的 check-then-record TOCTOU 竞态。
+    if let Some(ref did) = delivery_id {
+        if let Err(existing_id) = claim_team_dedup(&normalized_target, did, &msg_id) {
+            let pending = {
+                let inbox_lock = TEAM_STATE.inboxes();
+                inbox_lock
+                    .as_ref()
+                    .and_then(|m| m.get(&normalized_target))
+                    .map_or(0, VecDeque::len)
+            };
+            return Ok(SendMessageResult {
+                message_id: existing_id,
+                delivered: true,
+                mode,
+                pending_inbox_len: pending,
+                processed: false,
+                delivery_state: DELIVERY_STATE_DEDUPLICATED.to_string(),
+            });
+        }
+    }
+
+    if opts.silent {
+        let push_res: Result<usize, String> = {
+            let mut inbox_lock = TEAM_STATE.inboxes();
+            let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
+            let deque = inbox_map
+                .entry(normalized_target.clone())
+                .or_default();
+            if deque.len() >= crate::agent::mailbox::MAX_INBOX_DEPTH_PER_TARGET {
+                Err("mailbox_full".to_string())
+            } else {
+                let queued_msg = QueuedMessage {
+                    id: msg_id.clone(),
+                    content: opts.message,
+                    is_steer: mode == MessageDeliveryMode::Steer,
+                };
+                match mode {
+                    MessageDeliveryMode::Steer => deque.push_front(queued_msg),
+                    MessageDeliveryMode::Queue => deque.push_back(queued_msg),
+                }
+                Ok(deque.len())
+            }
+        };
+        match push_res {
+            Ok(len) => {
+                bump_team_activity();
+                return Ok(SendMessageResult {
+                    message_id: msg_id,
+                    delivered: true,
+                    mode,
+                    pending_inbox_len: len,
+                    processed: false,
+                    delivery_state: DELIVERY_STATE_SILENT.to_string(),
+                });
+            }
+            Err(err) => {
+                if let Some(ref did) = delivery_id {
+                    rollback_team_dedup(&normalized_target, did, &msg_id);
+                }
+                return Err(err);
+            }
+        }
+    }
+
+    match send_message_in_workspace(
+        SendMessageArgs {
+            target: normalized_target.clone(),
+            message: opts.message,
+            mode: Some(mode),
+        },
+        workspace_root,
+    ) {
+        Ok(res) => {
+            if let Some(ref did) = delivery_id {
+                let mut guard = TEAM_STATE.delivery_dedups();
+                if let Some((entries, _)) = guard.as_mut().and_then(|m| m.get_mut(&normalized_target)) {
+                    entries.insert(did.clone(), res.message_id.clone());
+                }
+            }
+            Ok(res)
+        }
+        Err(err) => {
+            if let Some(ref did) = delivery_id {
+                rollback_team_dedup(&normalized_target, did, &msg_id);
+            }
+            Err(err)
+        }
+    }
 }
 
 /// Wave-61 C10.1：驱动循环（由后台线程执行，配合 [`DrivingGuard`] 单飞）。
@@ -1482,7 +1693,7 @@ pub fn enqueue_message(args: SendMessageArgs) -> Result<(SendMessageResult, Stri
         let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
         let deque = inbox_map
             .entry(args.target.clone())
-            .or_insert_with(VecDeque::new);
+            .or_default();
 
         let queued_msg = QueuedMessage {
             id: msg_id.clone(),
@@ -1661,8 +1872,8 @@ pub fn inbox_pending_len(target: &str) -> usize {
     TEAM_STATE
         .inboxes()
         .as_ref()
-        .and_then(|map| map.get(target).map(|deque| deque.len()))
-        .unwrap_or(0)
+        .and_then(|map| map.get(target))
+        .map_or(0, VecDeque::len)
 }
 
 /// 团队任务看板的容量与文本预算（拒绝无限增长与超长 prompt 注入）。
@@ -2114,7 +2325,7 @@ pub fn drive_teammate_turn_in(
         .push_str("\nProcess these messages and provide your response or action report.");
 
     // 如果挂载了真实模型引擎，则执行真实 Turn（C8：以父会话工作区根建栈）。
-    let engine = crate::agent::subagent_runtime::subagent_engine();
+    let engine = crate::agent::subagent_runtime::active_subagent_engine();
     let engine_was_wired = engine.is_some();
     // W2：派生阶段登记的 provider 选择在此消费；无登记 ⇒ `None`（引擎走 `run_turn_in` 旧链）。
     let selection = teammate_provider_selection(target);
@@ -2135,6 +2346,8 @@ pub fn drive_teammate_turn_in(
                 parent_session_id: None,
                 workspace_id: None,
                 fork_context: false,
+                priority: crate::agent::priority_queue::SubagentPriority::Normal,
+                queue_wait: None,
             };
             match engine.run_turn_request(&request) {
                 Ok(outcome) => {

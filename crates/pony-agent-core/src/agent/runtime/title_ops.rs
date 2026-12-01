@@ -52,6 +52,7 @@ impl AgentRuntime {
         ProviderManager::new(selection)
             .with_policy(self.provider_resolver.upstream_policy())
             .with_failover(crate::agent::provider::ProviderFailoverChain::new(chain))
+            .with_cooldown_registry(Arc::clone(&self.cooldown_registry))
     }
 }
 

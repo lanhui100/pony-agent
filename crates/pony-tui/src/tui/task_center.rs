@@ -505,12 +505,11 @@ fn teammate_row(entry: &AgentRosterEntry, selection: RowSelection) -> Row {
 
 fn subagent_row(run: &SubagentViewRow, selection: RowSelection) -> Row {
     let mut row = select_prefix(selection);
-    let glyph_style = if run.needs_attention() {
-        style_danger()
-    } else if run.is_running() {
-        style_accent()
-    } else {
-        style_success()
+    let glyph_style = match run.status {
+        pony_agent_core::agent::orchestration::SubagentRunStatus::Failed => style_danger(),
+        pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval => style_warn(),
+        pony_agent_core::agent::orchestration::SubagentRunStatus::Running => style_accent(),
+        pony_agent_core::agent::orchestration::SubagentRunStatus::Completed => style_success(),
     };
     row.push(Span::styled(run.glyph(), glyph_style));
     row.push(Span::raw(" "));

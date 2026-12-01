@@ -72,6 +72,10 @@ pub struct SubagentRunRequest<'a> {
     pub workspace_id: Option<&'a str>,
     /// 是否把父会话已完成历史带进子 turn 作为 seed。
     pub fork_context: bool,
+    /// P1-A：有界优先级队列调度优先级（默认 `Normal`）。
+    pub priority: crate::agent::priority_queue::SubagentPriority,
+    /// P1-A：队列等待超时覆写；`None` 时采用所属 `SubagentRuntimeScope` 的默认配置。
+    pub queue_wait: Option<Duration>,
 }
 
 impl<'a> SubagentRunRequest<'a> {
@@ -87,6 +91,8 @@ impl<'a> SubagentRunRequest<'a> {
             parent_session_id: None,
             workspace_id: None,
             fork_context: false,
+            priority: crate::agent::priority_queue::SubagentPriority::Normal,
+            queue_wait: None,
         }
     }
 }
@@ -325,6 +331,163 @@ pub fn subagent_gate_enter(prompt: &str) -> Result<SubagentInflightGuard, String
     })
 }
 
+
+
+// ==========================================
+// P0-1：实例作用域子代理运行时（消除进程级全局单例耦合）
+// ==========================================
+
+/// 按 `HostControlPlane` 实例独立持有的子代理并发域与引擎槽。
+///
+/// 同一进程内可装配多个彼此隔离的 `SubagentRuntimeScope`，各自拥有独立的
+/// `SubagentTurnEngine`、并发上限与在途计数，互不串扰。
+pub struct SubagentRuntimeScope {
+    engine: std::sync::RwLock<Option<Arc<dyn SubagentTurnEngine>>>,
+    permit_queue: crate::agent::priority_queue::SubagentPermitQueue,
+}
+
+impl Default for SubagentRuntimeScope {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl std::fmt::Debug for SubagentRuntimeScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubagentRuntimeScope")
+            .field("max_concurrent", &self.max_concurrent())
+            .field("inflight", &self.inflight())
+            .field("queued", &self.queue_len())
+            .finish()
+    }
+}
+
+/// 归属于某个 [`SubagentRuntimeScope`] 的并发许可守卫；Drop 时必然归还许可并唤醒队首等待者。
+#[derive(Debug)]
+pub struct ScopedSubagentInflightGuard {
+    _permit: crate::agent::priority_queue::QueuedSubagentPermit,
+}
+
+impl SubagentRuntimeScope {
+    pub fn new(configured_max: Option<usize>) -> Self {
+        Self {
+            engine: std::sync::RwLock::new(None),
+            permit_queue: crate::agent::priority_queue::SubagentPermitQueue::new(
+                configured_max,
+                crate::agent::priority_queue::SubagentQueueConfig::default(),
+            ),
+        }
+    }
+
+    /// 绑定或替换本作用域的子代理引擎。
+    pub fn set_engine(&self, eng: Arc<dyn SubagentTurnEngine>) {
+        crate::agent::ensure_runtime_bridges();
+        let mut guard = self
+            .engine
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(eng);
+    }
+
+    /// 读取本作用域的子代理引擎；若未显式绑定，可由调用方决定是否回落全局槽。
+    pub fn engine(&self) -> Option<Arc<dyn SubagentTurnEngine>> {
+        self.engine
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn max_concurrent(&self) -> usize {
+        self.permit_queue.max_concurrent()
+    }
+
+    pub fn set_max_concurrent(&self, configured: Option<usize>) -> usize {
+        self.permit_queue.set_max_concurrent(configured)
+    }
+
+    pub fn set_queue_config(&self, config: crate::agent::priority_queue::SubagentQueueConfig) {
+        self.permit_queue.set_queue_config(config);
+    }
+
+    pub fn inflight(&self) -> usize {
+        self.permit_queue.inflight()
+    }
+
+    pub fn queue_len(&self) -> usize {
+        self.permit_queue.queue_len()
+    }
+
+    /// 实例作用域瞬时准入门：与既有 `prompt_too_large` / `subagent_busy` 契约完全一致。
+    pub fn gate_enter(&self, prompt: &str) -> Result<ScopedSubagentInflightGuard, String> {
+        self.gate_enter_queued(
+            prompt,
+            crate::agent::priority_queue::SubagentPriority::Normal,
+            Some(Duration::ZERO),
+            None,
+        )
+    }
+
+    /// P1-A：有界优先级队列准入门（支持优先级插队、背压 `subagent_queue_full` 与取消令牌唤醒）。
+    pub fn gate_enter_queued(
+        &self,
+        prompt: &str,
+        priority: crate::agent::priority_queue::SubagentPriority,
+        wait_timeout: Option<Duration>,
+        cancel_token: Option<&crate::agent::cancel_tree::CancelToken>,
+    ) -> Result<ScopedSubagentInflightGuard, String> {
+        let permit = self
+            .permit_queue
+            .acquire(prompt, priority, wait_timeout, cancel_token)
+            .map_err(|err| err.as_contract_str().to_string())?;
+        Ok(ScopedSubagentInflightGuard { _permit: permit })
+    }
+}
+
+thread_local! {
+    static ACTIVE_SUBAGENT_SCOPES: std::cell::RefCell<Vec<Arc<SubagentRuntimeScope>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// P1-A：当前线程活跃控制面子代理作用域的 RAII 栈守卫（支持嵌套回合，Drop 自动弹出）。
+#[derive(Debug)]
+pub struct ScopedSubagentContextGuard {
+    _private: (),
+}
+
+impl Drop for ScopedSubagentContextGuard {
+    fn drop(&mut self) {
+        ACTIVE_SUBAGENT_SCOPES.with(|stack| {
+            let _ = stack.borrow_mut().pop();
+        });
+    }
+}
+
+/// 将指定控制面的 [`SubagentRuntimeScope`] 压入当前线程作用域栈。
+pub fn enter_active_subagent_scope(
+    scope: Arc<SubagentRuntimeScope>,
+) -> ScopedSubagentContextGuard {
+    ACTIVE_SUBAGENT_SCOPES.with(|stack| {
+        stack.borrow_mut().push(scope);
+    });
+    ScopedSubagentContextGuard { _private: () }
+}
+
+/// 读取当前线程栈顶的 [`SubagentRuntimeScope`]（若未处于控制面回合内则返回 `None`）。
+pub fn active_subagent_scope() -> Option<Arc<SubagentRuntimeScope>> {
+    ACTIVE_SUBAGENT_SCOPES.with(|stack| stack.borrow().last().cloned())
+}
+
+/// P1-A：解析当前生效的子代理引擎——优先取当前控制面实例作用域绑定的引擎，
+/// 仅在未绑定或不在控制面作用域内时回落进程级 `SUBAGENT_ENGINE` 槽。
+pub fn active_subagent_engine() -> Option<Arc<dyn SubagentTurnEngine>> {
+    if let Some(scope) = active_subagent_scope() {
+        if let Some(engine) = scope.engine() {
+            return Some(engine);
+        }
+    }
+    subagent_engine()
+}
+
 /// 宿主默认引擎：独立 `AgentRuntimeBuilder` 建栈运行子代理 turn。
 pub struct HostTurnEngine {
     /// 父会话工作区根（wave-58 契约 F1-5）。
@@ -337,6 +500,14 @@ pub struct HostTurnEngine {
     /// `Some` ⇒ 子代理建栈时 `.shared_session_store(...)`，于是队友 turn 的会话直接落进宿主
     /// `SessionStore`（`/agents` 的 Enter 才可 `hydrate`）；`None` ⇒ 维持旧行为（独立 store）。
     pub shared_sessions: Option<Arc<std::sync::RwLock<crate::agent::session::SessionStore>>>,
+    /// P0-1：可选实例作用域并发域；`Some` 时绕过进程级全局计数，实现多控制面隔离。
+    pub scope: Option<Arc<SubagentRuntimeScope>>,
+    /// P0-C：可选级联取消树；`Some` 时自动将子会话挂载到父会话并响应级联取消。
+    pub cancel_tree: Option<Arc<crate::agent::cancel_tree::CancellationTree>>,
+    /// P0-C：可选权威状态追踪器；`Some` 时自动追踪子会话生命周期。
+    pub state_tracker: Option<Arc<crate::agent::agent_state_tracker::AgentStateTracker>>,
+    /// P0-C：可选实例级冷却注册表；`Some` 时透传给子代理独立建栈的 runtime。
+    pub cooldown_registry: Option<Arc<crate::agent::provider::ProviderCooldownRegistry>>,
 }
 
 impl Default for HostTurnEngine {
@@ -351,7 +522,48 @@ impl HostTurnEngine {
         Self {
             workspace_root: None,
             shared_sessions: None,
+            scope: None,
+            cancel_tree: None,
+            state_tracker: None,
+            cooldown_registry: None,
         }
+    }
+
+    /// 绑定实例级 [`SubagentRuntimeScope`]（P0-1 多控制面隔离入口）。
+    #[must_use]
+    pub fn with_scope(mut self, scope: Arc<SubagentRuntimeScope>) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    /// P0-C：绑定级联取消树。
+    #[must_use]
+    pub fn with_cancel_tree(
+        mut self,
+        cancel_tree: Arc<crate::agent::cancel_tree::CancellationTree>,
+    ) -> Self {
+        self.cancel_tree = Some(cancel_tree);
+        self
+    }
+
+    /// P0-C：绑定权威状态追踪器。
+    #[must_use]
+    pub fn with_state_tracker(
+        mut self,
+        state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker>,
+    ) -> Self {
+        self.state_tracker = Some(state_tracker);
+        self
+    }
+
+    /// P0-C：绑定实例级冷却注册表。
+    #[must_use]
+    pub fn with_cooldown_registry(
+        mut self,
+        cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry>,
+    ) -> Self {
+        self.cooldown_registry = Some(cooldown_registry);
+        self
     }
 
     /// 注入父会话工作区根，返回自身（契约 F1-5）。
@@ -450,25 +662,113 @@ impl HostTurnEngine {
             .map(|workspace| workspace.id)
     }
 
+
+    fn finish_subagent_tracking(
+        &self,
+        session_id: &str,
+        outcome: SubagentTrackingOutcome<'_>,
+    ) {
+        if let Some(tracker) = self.state_tracker.as_ref() {
+            let now = now_unix_ms_subagent();
+            match outcome {
+                SubagentTrackingOutcome::Cancelled => {
+                    tracker.mark_interrupted(
+                        session_id,
+                        Some("parent_cancelled".to_string()),
+                        now,
+                    );
+                }
+                SubagentTrackingOutcome::Failed(reason) => {
+                    tracker.mark_failed(session_id, Some(reason.to_string()), now);
+                }
+                SubagentTrackingOutcome::Completed => {
+                    tracker.mark_idle(session_id, now);
+                }
+            }
+        }
+        if let Some(tree) = self.cancel_tree.as_ref() {
+            tree.remove_session(session_id);
+        }
+    }
+
+    fn acquire_turn_permit(
+        &self,
+        request: &SubagentRunRequest<'_>,
+        session_id: &str,
+        child_token: Option<&crate::agent::cancel_tree::CancelToken>,
+    ) -> Result<(Option<ScopedSubagentInflightGuard>, Option<SubagentInflightGuard>), String> {
+        if let Some(scope) = self.scope.as_ref() {
+            match scope.gate_enter_queued(
+                request.prompt,
+                request.priority,
+                request.queue_wait,
+                child_token,
+            ) {
+                Ok(guard) => Ok((Some(guard), None)),
+                Err(err) => {
+                    let outcome = if err == "subagent_cancelled" {
+                        SubagentTrackingOutcome::Cancelled
+                    } else {
+                        SubagentTrackingOutcome::Failed(err.as_str())
+                    };
+                    self.finish_subagent_tracking(session_id, outcome);
+                    Err(err)
+                }
+            }
+        } else {
+            match subagent_gate_enter(request.prompt) {
+                Ok(guard) => Ok((None, Some(guard))),
+                Err(err) => {
+                    self.finish_subagent_tracking(session_id, SubagentTrackingOutcome::Failed(err.as_str()));
+                    Err(err)
+                }
+            }
+        }
+    }
+
     /// 完整派发请求的建栈实现（workspace / id / fork_context 的唯一落点）。
     fn run_turn_with_request(
         &self,
         request: &SubagentRunRequest<'_>,
         workspace_root: PathBuf,
     ) -> Result<SubagentRunOutcome, String> {
-        // 1) prompt 体积门 + 2) 并发门：引擎是许可的唯一真源（Guard Drop 归还许可，
-        //    panic 展开路径同样安全）。
-        let inflight = subagent_gate_enter(request.prompt)?;
-
-        // 3) 会话 id：编排层预分配时**必须**复用（工具返回值与真实子会话同一个 id）；
-        //    仅旧调用方未预分配时才自生成。
+        // 1) 会话 id 与级联取消令牌先就绪，使排队等待期间也能被父会话取消即刻唤醒。
         let session_id = request
             .session_id
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("subagent-{}", Uuid::new_v4()));
+        let child_token = self.cancel_tree.as_ref().map(|tree| {
+            if let Some(parent_id) = request
+                .parent_session_id
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                tree.attach_child_session(parent_id, &session_id)
+            } else {
+                tree.ensure_session_token(&session_id)
+            }
+        });
+        if child_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled) {
+            self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Cancelled);
+            return Err("subagent_cancelled".to_string());
+        }
+
+        // 2) prompt 体积门 + 有界优先级并发门：引擎是许可的唯一真源（Guard Drop 归还许可）。
+        let inflight = self.acquire_turn_permit(request, &session_id, child_token.as_ref())?;
+        if let Some(tracker) = self.state_tracker.as_ref() {
+            tracker.mark_working(
+                &session_id,
+                Some("subagent_turn".to_string()),
+                now_unix_ms_subagent(),
+                None,
+            );
+        }
         let thread_session_id = session_id.clone();
+        let worker_cooldown = self.cooldown_registry.clone();
+        let worker_cancel_token = child_token.clone();
+        let worker_scope = self.scope.clone().or_else(active_subagent_scope);
         let prompt_owned = request.prompt.to_string();
         let selection = request.provider_selection.cloned();
         let parent_traceparent = request
@@ -488,6 +788,11 @@ impl HostTurnEngine {
         // 内部构建并持有，跨线程只传 outcome（TurnResult: Clone + Send 数据）。
         let (tx, rx) = mpsc::channel::<Result<crate::agent::runtime::TurnResult, String>>();
         let worker = std::thread::spawn(move || {
+            let _scope_ctx = worker_scope.map(enter_active_subagent_scope);
+            if worker_cancel_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled) {
+                let _ = tx.send(Err("subagent_cancelled".to_string()));
+                return;
+            }
             // Wave-61 C.2：并发许可必须**随工作线程**存活。父线程在超时分支提前 return 时
             // worker 仍在跑（孤儿会话），若许可留在父线程会被提前归还，实际并发会突破
             // 生效并发上限。move 进本线程后，只有线程真正结束才归还。
@@ -503,6 +808,9 @@ impl HostTurnEngine {
                 // 独立建栈：默认不共享宿主 SessionStore / ProviderRegistryStore。
                 // W3b：宿主注入了共享会话存储时复用它 —— 队友会话由此进入宿主 `list_sessions()`。
                 let mut builder = AgentRuntimeBuilder::new().workspace_root(workspace_root);
+                if let Some(cooldown) = worker_cooldown {
+                    builder = builder.cooldown_registry(cooldown);
+                }
                 if let Some(shared_sessions) = shared_sessions {
                     builder = builder.shared_session_store(shared_sessions);
                 }
@@ -547,9 +855,12 @@ impl HostTurnEngine {
         let deadline = Duration::from_millis(request.timeout_ms);
         let started = Instant::now();
         loop {
+            if child_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled) {
+                self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Cancelled);
+                return Err("subagent_cancelled".to_string());
+            }
             if started.elapsed() >= deadline {
-                // 超时：引擎无 stop API，工作线程遗留为孤儿会话，
-                // session_id 写入错误消息供运维排查。
+                self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Failed("subagent_timeout"));
                 return Err(format!(
                     "subagent_timeout: orphan session_id={} (turn exceeded {}ms; no stop API, session left for inspection)",
                     session_id, request.timeout_ms
@@ -558,32 +869,67 @@ impl HostTurnEngine {
             let wait = deadline
                 .checked_sub(started.elapsed())
                 .unwrap_or(Duration::ZERO)
-                .min(Duration::from_secs(1));
+                .min(Duration::from_millis(200));
             match rx.recv_timeout(wait) {
                 Ok(Ok(turn_result)) => {
                     let _ = worker.join();
+                    let was_cancelled = child_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled);
+                    let fail_reason = if turn_result.phase == "failed" {
+                        Some("subagent_turn_failed")
+                    } else {
+                        None
+                    };
+                    let outcome = if was_cancelled {
+                        SubagentTrackingOutcome::Cancelled
+                    } else if let Some(reason) = fail_reason {
+                        SubagentTrackingOutcome::Failed(reason)
+                    } else {
+                        SubagentTrackingOutcome::Completed
+                    };
+                    self.finish_subagent_tracking(&session_id, outcome);
+                    if was_cancelled {
+                        return Err("subagent_cancelled".to_string());
+                    }
                     let final_text = if turn_result.assistant_message.trim().is_empty() {
                         turn_result.session_summary.clone()
                     } else {
                         turn_result.assistant_message.clone()
                     };
-                    return Ok(SubagentRunOutcome {
-                        final_text,
-                        session_id,
-                    });
+                    return Ok(SubagentRunOutcome { final_text, session_id });
                 }
                 Ok(Err(panic_msg)) => {
                     let _ = worker.join();
+                    let was_cancelled = child_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled);
+                    let outcome = if was_cancelled {
+                        SubagentTrackingOutcome::Cancelled
+                    } else {
+                        SubagentTrackingOutcome::Failed(&panic_msg)
+                    };
+                    self.finish_subagent_tracking(&session_id, outcome);
                     return Err(panic_msg);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    // 发送端已 drop 且未送达结果：若仍在预算内属异常崩溃。
+                    self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Failed("subagent_engine_worker_disconnected"));
                     return Err("subagent_engine_worker_disconnected".to_string());
                 }
             }
         }
     }
+}
+
+
+#[derive(Clone, Copy)]
+enum SubagentTrackingOutcome<'a> {
+    Completed,
+    Cancelled,
+    Failed(&'a str),
+}
+
+fn now_unix_ms_subagent() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// `fork_context` 的 seed 边界：只保留最后一个 assistant 消息（含）之前的历史，

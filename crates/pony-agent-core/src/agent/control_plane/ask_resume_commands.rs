@@ -59,7 +59,7 @@ impl HostControlPlane {
             Some(prepared) => {
                 let run_id = prepared.run_id.clone();
                 let turn_id = prepared.turn_id.clone();
-                let step = self.execute_graph_run_stream_step(sink, prepared);
+                let step = self.execute_tracked_graph_run_stream_step(sink, prepared);
                 let _ = crate::agent::turn_flow::flush_session_buffered_events(&session_id_for_flush);
                 match step {
                     Ok(response) => {
@@ -116,7 +116,18 @@ impl HostControlPlane {
                         ("fallback", serde_json::json!("start_turn_stream_legacy")),
                     ],
                 );
-                self.start_turn_stream_legacy(sink, command);
+                let state_guard =
+                    self.begin_tracked_session(&session_id_for_flush, "legacy_streaming_turn");
+                let hb_sink = super::agent_state_commands::HeartbeatTurnEventSink::new(
+                    self,
+                    &session_id_for_flush,
+                    sink,
+                );
+                self.start_turn_stream_legacy(&hb_sink, command);
+                let (phase, err) = hb_sink
+                    .last_terminal_outcome()
+                    .unwrap_or_else(|| ("completed".to_string(), None));
+                state_guard.finish_from_turn_phase(&phase, err);
                 // 旧路径自身负责派发终态（含 C3 的 fail-closed 收口），此处没有可回传的错误。
                 Ok(())
             }
@@ -348,7 +359,7 @@ impl HostControlPlane {
                     turn_kind: Some(turn_kind),
                     ..prepared
                 };
-                let step = self.execute_graph_run_stream_step(sink, prepared);
+                let step = self.execute_tracked_graph_run_stream_step(sink, prepared);
                 let _ = crate::agent::turn_flow::flush_session_buffered_events(&session_id_for_flush);
                 BoundContinuation::Executed(step)
             }

@@ -191,6 +191,8 @@ pub struct AgentRuntime {
     /// `approval_resume_unavailable`）。只有 TUI 侧经
     /// `AgentRuntimeBuilder::host_approval_resume(true)` 打开。
     host_approval_resume: bool,
+    /// P0-C：按运行时/控制面实例隔离的 Provider 冷却注册表。
+    pub(crate) cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry>,
 }
 
 impl AgentRuntime {
@@ -274,6 +276,7 @@ impl AgentRuntime {
             parent_traceparent: None,
             governed_dispatcher: OnceLock::new(),
             host_approval_resume: false,
+            cooldown_registry: Arc::new(crate::agent::provider::ProviderCooldownRegistry::new()),
         }
     }
 

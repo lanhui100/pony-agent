@@ -128,15 +128,54 @@ where
     // 生命周期 = 本闭包（回合结束即摘除）。这是桌面侧唯一装配点 —— 三个流式命令入口都走这里。
     let retry_turn_id = turn_id.clone();
     let retry_session_id = session_id.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let app_for_blocking = app.clone();
+    let cancel_token = app
+        .state::<HostControlPlane>()
+        .cancel_tree()
+        .ensure_session_token(&session_id);
+    let mut blocking_handle = tauri::async_runtime::spawn_blocking(move || {
         let _retry_observer = install_turn_retry_observer(
             Arc::clone(&sink_for_task),
             retry_turn_id,
             retry_session_id,
         );
-        f(&app, sink_for_task.as_ref())
-    })
-    .await;
+        f(&app_for_blocking, sink_for_task.as_ref())
+    });
+    // P0-C：异步监督层——10s 定时心跳兜底（防 >30s 静默推理/工具假过期）+ cancel_tree 监听；
+    // 注意：取消唤醒后仍等待 blocking_handle 收口，确保 _cleanup (TaskCleanupGuard) 不在后台线程
+    // 仍活跃时过早注销 sink / TurnTaskRegistry。
+    let mut heartbeat_tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(10),
+    );
+    let mut cancelled_observed = false;
+    let result = loop {
+        tokio::select! {
+            res = &mut blocking_handle => break res,
+            _ = heartbeat_tick.tick(), if !cancelled_observed => {
+                let plane = app.state::<HostControlPlane>();
+                if plane.cancel_tree().is_session_cancelled(&session_id) {
+                    cancelled_observed = true;
+                    eprintln!(
+                        "[pony-agent] {task_kind} task turn={turn_id} session={session_id} observed cancel_tree cancellation"
+                    );
+                } else {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+                    let _ = plane
+                        .agent_state_tracker()
+                        .heartbeat(&session_id, None, now_ms, None);
+                }
+            }
+            () = cancel_token.cancelled(), if !cancelled_observed => {
+                cancelled_observed = true;
+                eprintln!(
+                    "[pony-agent] {task_kind} task turn={turn_id} session={session_id} cancelled by cancel_tree"
+                );
+            }
+        }
+    };
     match result {
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => {

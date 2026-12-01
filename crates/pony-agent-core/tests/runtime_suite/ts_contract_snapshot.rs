@@ -91,6 +91,7 @@ fn turn_stream_event_sample() -> Value {
         // ⇒ 必须填 `Some` 才真正上线缆，否则 `errorClass` 完全落在契约门禁之外
         // （历史缺陷：夹具填 None ⇒ 快照 38 键不含 errorClass，`check-ts-contract.mjs` 对漂移失明）。
         error_class: Some("rate_limited".to_string()),
+        attention_tier: Some(pony_agent_core::agent::attention::EventAttentionTier::Detail),
     };
     serde_json::to_value(&event).expect("TurnStreamEvent must serialize")
 }

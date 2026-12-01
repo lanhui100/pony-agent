@@ -1,4 +1,6 @@
 pub mod acp_protocol;
+pub mod agent_state;
+pub mod attention;
 pub mod budget;
 pub mod host_hooks;
 pub mod tool_pruner;

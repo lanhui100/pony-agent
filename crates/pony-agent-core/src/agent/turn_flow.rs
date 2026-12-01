@@ -377,7 +377,7 @@ pub fn emit_stream_failed_attributed(
             step: None,
             stop_reason: None,
             metrics: None,
-            error_class,
+            error_class, attention_tier: Some(crate::agent::attention::EventAttentionTier::Decision),
         },
     )
 }
@@ -450,7 +450,7 @@ pub fn emit_stream_cancelled(
                     .to_string()
             })),
             metrics: None,
-            error_class: None,
+            error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
         },
     );
 }
@@ -509,7 +509,7 @@ pub fn emit_stream_stop_requested(
             step: None,
             stop_reason: Some(stop_reason.as_str().to_string()),
             metrics: None,
-            error_class: None,
+            error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
         },
     )
 }
@@ -568,7 +568,7 @@ pub fn emit_supervisor_cancelled(
             step: None,
             stop_reason: Some(stop_reason.as_str().to_string()),
             metrics: None,
-            error_class: None,
+            error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
         },
     );
 }
@@ -776,7 +776,7 @@ pub fn emit_stream_event_with_step(
             metrics,
             // PA-171 C4：归因字段只由 `emit_stream_failed_attributed` 填写（本泛用入口
             // 从不出 `turn:failed`：其 `error` 恒为 None），故此处键缺席。
-            error_class: None,
+            error_class: None, attention_tier: None,
         },
     )
 }
@@ -1812,7 +1812,7 @@ mod tests {
             step: None,
             stop_reason: None,
             metrics: None,
-            error_class: None,
+            error_class: None, attention_tier: None,
         }
     }
 

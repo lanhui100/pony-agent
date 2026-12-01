@@ -496,6 +496,7 @@ impl SubagentViewRow {
     pub fn glyph(&self) -> &'static str {
         match self.status {
             pony_agent_core::agent::orchestration::SubagentRunStatus::Running => "●",
+            pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval => "⏸",
             pony_agent_core::agent::orchestration::SubagentRunStatus::Completed => "✔",
             pony_agent_core::agent::orchestration::SubagentRunStatus::Failed => "✘",
         }

@@ -24,12 +24,23 @@ pub struct ProviderCooldownRegistry {
     entries: std::sync::Mutex<std::collections::HashMap<String, ProviderCooldownEntry>>,
 }
 
+impl Default for ProviderCooldownRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ProviderCooldownRegistry {
+    /// 构造独立的实例作用域冷却注册表（P0-1：供多 `HostControlPlane` 隔离持有）。
+    pub fn new() -> Self {
+        Self {
+            entries: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
     pub fn global() -> &'static Self {
         static REGISTRY: std::sync::OnceLock<ProviderCooldownRegistry> = std::sync::OnceLock::new();
-        REGISTRY.get_or_init(|| Self {
-            entries: std::sync::Mutex::new(std::collections::HashMap::new()),
-        })
+        REGISTRY.get_or_init(Self::new)
     }
 
     /// 剩余冷却时长；已到期即淘汰并返回 `None`。
@@ -86,7 +97,7 @@ impl ProviderCooldownRegistry {
     }
 
     /// PA-172 §5 R2：清空全表并返回被清条目数（进程级冷却复位入口的注册表侧实现）。
-    fn clear_all(&self) -> usize {
+    pub fn clear_all(&self) -> usize {
         let mut guard = self
             .entries
             .lock()
