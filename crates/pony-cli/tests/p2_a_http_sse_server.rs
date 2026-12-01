@@ -481,3 +481,18 @@ async fn p2_a_sse_tiered_filtering_replay_gap_and_real_turn_stream() {
     drop(w3);
     handle.shutdown().await;
 }
+
+#[test]
+fn p2_a_serve_cli_session_store_attaches_durable_ask_store() {
+    let tmp = std::env::temp_dir().join(format!("pony-serve-p2a-{}", uuid::Uuid::now_v7()));
+    let args = pony_cli::serve_cli::ServeCliArgs {
+        data_dir: Some(tmp.clone()),
+        ..Default::default()
+    };
+    let store = pony_cli::serve_cli::resolve_session_store(&args);
+    assert!(
+        store.ask_store().is_some(),
+        "ponycli serve SQLite session store must attach a durable ask_store"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

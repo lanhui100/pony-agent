@@ -6,7 +6,7 @@
 use crate::http_server::{HttpControlPlaneServer, HttpServerConfig};
 use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
 use pony_agent_core::agent::runtime::AgentRuntimeBuilder;
-use pony_agent_core::agent::session::{FileSessionBackend, SessionStore};
+use pony_agent_core::agent::session::SessionStore;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -116,17 +116,12 @@ pub fn run_serve_subcommand_if_requested() -> Option<i32> {
     Some(run_serve_mode(&argv[2..]))
 }
 
-fn resolve_session_store(parsed: &ServeCliArgs) -> SessionStore {
-    let base_dir = parsed
-        .data_dir
-        .clone()
-        .or_else(|| dirs::data_local_dir().map(|d| d.join("pony-agent").join("serve")))
-        .unwrap_or_else(|| std::env::temp_dir().join("pony-agent-serve"));
-    if std::fs::create_dir_all(&base_dir).is_ok() {
-        let session_path = base_dir.join("serve-sessions.json");
-        SessionStore::with_backend(Box::new(FileSessionBackend::new(session_path)))
-    } else {
-        SessionStore::memory_only()
+/// 按 `--data-dir` 打开 SQLite 持久化会话库（附带同库 `pending_asks` 持久化存储，确保 `answer` 生效）。
+#[must_use]
+pub fn resolve_session_store(parsed: &ServeCliArgs) -> SessionStore {
+    match parsed.data_dir.as_ref() {
+        Some(dir) => SessionStore::open_sqlite_at(&dir.join("serve-sessions.db")),
+        None => SessionStore::new(),
     }
 }
 
