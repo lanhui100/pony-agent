@@ -60,7 +60,7 @@ try {
 
   // P4：目标被运行中进程占用 => 仍需装成功并提示重启（真正的 Text file busy 场景）
   if (process.platform === "linux" && fs.existsSync("/bin/sleep")) {
-    const dest = path.join(to, "sleep-holder");
+    const dest = path.join(to, "sleep");
     fs.copyFileSync("/bin/sleep", dest);
     fs.chmodSync(dest, 0o755);
     const child = spawn(dest, ["30"], { stdio: "ignore" });
@@ -85,8 +85,8 @@ try {
       `pid=${child.pid} exitCode=${child.exitCode} dest=${dest}`
     );
 
-    fs.writeFileSync(path.join(from, "sleep-holder"), "replacement");
-    const r4 = runInstall(from, to, ["sleep-holder"]);
+    fs.writeFileSync(path.join(from, "sleep"), "replacement");
+    const r4 = runInstall(from, to, ["sleep"]);
     check("P4 目标被占用时 exit 0", r4.code === 0, `exit=${r4.code}\n${r4.out}`);
     check("P4 二进制已替换", fs.readFileSync(dest, "utf8") === "replacement");
     check("P4 提示需重启", r4.out.includes("重启"), r4.out);

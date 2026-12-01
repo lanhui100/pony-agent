@@ -16,12 +16,10 @@ permissions:
 
 jobs:
   # 变更面判定：单点决定「本次改动是否落在 Rust 编译/测试面内」。
-  # 为什么单独成 job：verify（Windows）与 core-platform-check（Linux/macOS 矩阵）都需要这个
-  # 结论，各算一次 git diff 会漂移。判定逻辑与正负样本在 scripts/ci-scope.mjs +
-  # scripts/ci-scope.spec.sh（spec 由 ponygo-governance 工作流执行，本 job 只消费输出）。
   # fail-safe 口径：base 解析不了 / 脚本意外 ⇒ needs_rust=true（多跑一次，绝不少跑一次）。
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       needs_rust: ${{ steps.scope.outputs.needs_rust }}
       needs_frontend: ${{ steps.scope.outputs.needs_frontend }}
@@ -41,15 +39,19 @@ jobs:
       - name: 变更面判定
         id: scope
         shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          BASE="${{ github.event.pull_request.base.sha }}"
-          if [ -z "$BASE" ]; then BASE="${{ github.event.before }}"; fi
+          BASE="$PR_BASE_SHA"
+          if [ -z "$BASE" ]; then BASE="$EVENT_BEFORE"; fi
           node scripts/ci-scope.mjs --base "$BASE" >> "$GITHUB_OUTPUT"
 
   verify:
     needs: changes
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -91,67 +93,52 @@ jobs:
           prefix-key: v0-rust-test
           workspaces: . -> target-test
 
-      # L3 穷举层的第一块基石：以下检查不可被 --no-verify 绕过
-      - name: 决策记录校验（L1 同款 + 穷举）
-        run: npm run adr:check
-
-      - name: 版本同步校验（四处一致）
+      # 零外部依赖的治理/契约/敏感信息/规模棘轮门已由必过检查 ponygo-governance（ubuntu，10s 级）统一覆盖，
+      # 这里仅保留 Windows 特有的 PowerShell 薄壳入口验证，避免在 Windows runner 上重复执行。
+      - name: 版本同步校验（Windows pwsh 薄壳入口）
         shell: pwsh
         run: ./scripts/check-version-sync.ps1
 
-      - name: 敏感信息与脱敏扫描（全库纳管文件）
-        run: node scripts/check-secrets.mjs --all
-
-      # 收口契约的可执行门禁已独立为 .github/workflows/observability-gate.yml
-      # （只依赖 git + node，秒级独立红绿；不再挂在 verify 的长时间构建后面）。
       - name: 安装依赖
+        if: needs.changes.outputs.needs_frontend == 'true' || needs.changes.outputs.needs_tauri == 'true'
         run: npm ci
 
-      - name: 类型检查与前端构建（产出 dist/ 供后续 Tauri 集成与回归复用）
+      # frontend:layering 依赖 node_modules 里的 typescript，必须在 npm ci 之后执行。
+      - name: 前端分层架构门禁（frontend:layering）
         if: needs.changes.outputs.needs_frontend == 'true'
+        run: |
+          npm run frontend:layering:selftest
+          npm run frontend:layering:check
+
+      - name: 类型检查与前端构建（产出 dist/ 供后续 Tauri 集成与回归复用）
+        if: needs.changes.outputs.needs_frontend == 'true' || needs.changes.outputs.needs_tauri == 'true'
         run: npm run build
 
-      # B1795831357716：前端步骤改用 test:coverage —— 同一次 run 既判用例红绿又判覆盖率门，
-      # 不额外付一遍全量成本。覆盖率 include 已扩到 src/stores/runtime/**（7176 行主体），
-      # 阈值按新口径重锚（见 vitest.config.ts 注释）。
+      # B1795831357716：前端步骤改用 test:coverage —— 同一次 run 既判用例红绿又判覆盖率门。
       - name: 前端单元测试 + 覆盖率门
         if: needs.changes.outputs.needs_frontend == 'true'
         run: npm run test:coverage
 
-      # B1795831357586：V10-3「全量里再跑一遍全量」已从默认 test:unit 摘出（默认 skip，
-      # 单例实测 231.6s / 占该文件 244.2s 的 94.8%，且与外层 run 的信号完全重合）。
-      # 判据强度不变，只是把这份成本从「每次本地全量」挪到「CI 付一次」。
-      # 开关走 scripts/v10-freeze.mjs 注入（不写 `VAR=1 cmd` 前缀：Windows cmd.exe 不认）。
+      # 与本地 npm run verify 对齐：核心 UI 组件专项覆盖率护栏（此前仅本地运行、CI 缺失）。
+      - name: 核心 UI 组件覆盖率护栏（test:ui-guard）
+        if: needs.changes.outputs.needs_frontend == 'true'
+        run: npm run test:ui-guard
+
+      # B1795831357586：V10-3 冻结基线校验（含全量重跑，显式 opt-in）。
       - name: V10 冻结基线校验（含全量重跑，显式 opt-in）
         if: needs.changes.outputs.needs_frontend == 'true'
         run: npm run test:v10-freeze
 
-      - name: 前后端及 CLI 契约与扩展点一致性
-        run: |
-          npm run contract:check
-          npm run contract:cli
-          npm run ext:check
-          npm run contract:bin-imports
-          npm run contract:bin-imports:selftest
-
-      # 文件规模棘轮（B261 / 6c-2）：`npm run verify` 里本来就含 `size:check`，但 CI 的
-      # verify job 是拆开跑的（typecheck/test:unit/cargo check/clippy），于是这条门**从不在
-      # CI 上执行**——main 上曾长期带 4 条新增超限而无人发现。这里补上，口径与本地 verify 一致。
-      # 纯 node + git，秒级；基线 `scripts/file-size-baseline.json` 只许下调或随「几行级漂移」
-      # 显式重基线（`npm run size:check:update`，提交前必须 review diff）。
-      - name: 文件规模棘轮（≤3000 行/文件、≤200 行/函数、≤8 层嵌套）
-        run: npm run size:check
-
-      - name: Rust 检查（shared 槽位，deny-warnings 与发版构建对齐）
+      # 加 --workspace --lib --bins 使 pony-tui / pony-cli 也在 Windows 上接受 -D warnings 校验；
+      # cargo check 不涉及最终链接，保持 RUSTFLAGS=-D warnings 以复用既有 v0-rust-check 缓存指纹。
+      # 注：debug 模式下 src-tauri 依赖 tauri.conf.json::devUrl 跳过 dist/ 存在性检查。
+      - name: Rust 全工作区检查（shared 槽位，deny-warnings 与发版构建对齐）
         if: needs.changes.outputs.needs_rust == 'true'
         env:
           RUSTFLAGS: -D warnings
-        run: npm run cargo:check:shared
+        run: node scripts/invoke-rust-target.mjs check check --workspace --lib --bins
 
-      # Clippy 棘轮门（B244）：与 cargo check 的 `-D warnings` 职责不同——本步只判
-      # 「.meta/lints 表的新增债是否为零」，存量在 scripts/clippy-baseline.json 的
-      # platforms.win32 分册冻结（该分册由 lint-baseline-bootstrap 工作流在 Windows runner
-      # 生成，禁止套用 Linux 口径：cfg(windows) 让违例集合不同）。
+      # Clippy 棘轮门（B244）：存量在 scripts/clippy-baseline*.json 的 platforms.win32 分册冻结。
       - name: Clippy 棘轮门 + 门自检（Windows 分册；存量冻结，新增/恶化即红）
         if: needs.changes.outputs.needs_rust == 'true'
         run: |
@@ -175,16 +162,26 @@ jobs:
           npm run rust:lint:tools
           npm run rust:lint:acp
 
-      # tools/tui-audit/*.py 需要 Pillow（render_ansi.py: from PIL import Image）。
-      # Windows runner 预装 Python 但不带 Pillow ⇒ tui_audit_*_regression 4 例因
-      # ModuleNotFoundError: No module named 'PIL' 恒红（既有 Windows 可移植性缺口）。
+      # 显式安装 Python 3.11；setup-python 在 Windows 上仅提供 python.exe，
+      # 而 pony-tui 审计测试硬编码调用 Command::new("python3")，故补齐同目录 python3.exe 并验收 import。
+      - uses: actions/setup-python@v5
+        if: needs.changes.outputs.needs_tui == 'true'
+        with:
+          python-version: "3.11"
+
       - name: Python 审计依赖（tools/tui-audit：Pillow + fontTools）
         if: needs.changes.outputs.needs_tui == 'true'
-        run: python3 -m pip install --disable-pip-version-check pillow fonttools
+        shell: pwsh
+        run: |
+          $pyDir = $env:pythonLocation
+          if ($pyDir -and -not (Test-Path (Join-Path $pyDir "python3.exe"))) {
+            Copy-Item (Join-Path $pyDir "python.exe") (Join-Path $pyDir "python3.exe")
+          }
+          python3 -m pip install --disable-pip-version-check pillow fonttools
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
+          python3 -c "import PIL, fontTools; print(PIL.__file__)"
+          if ($LASTEXITCODE -ne 0) { throw "python3 PIL/fontTools verification failed (exit $LASTEXITCODE)" }
 
-      # 首错即停会掩盖整批平台缺口：cargo test 默认首个失败用例即中止，
-      # 同 runner 上后续用例根本不会执行，缺口只能靠多轮 CI 逐层剥出。
-      # 代价已知：Windows 全量首跑十连红即为代价（B050–B066）。
       - name: Core 单元与集成测试（含 Windows Job 生命周期；nextest 进程级隔离防 OnceLock 互染）
         if: needs.changes.outputs.needs_core == 'true'
         run: |
@@ -195,10 +192,6 @@ jobs:
         if: needs.changes.outputs.needs_tui == 'true' || needs.changes.outputs.needs_cli == 'true'
         run: node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-tui -p pony-cli --no-fail-fast
 
-      # 曾经的「Tauri 宿主回归测试」名不副实：它重跑的是 -p pony-agent-core 的三个 suite
-      # （与上一步 Core 全包 nextest 完全重复，零增量信号），而 src-tauri 自身的 lib 单测与
-      # tests/ 下 5 个集成测试（session/provider/tool_router/stop_registry/command_surface）
-      # 全文零执行点 ⇒ 桌面宿主的回归面在 CI 上等于不存在。现按包名跑真正的宿主测试。
       - name: Tauri 宿主测试（src-tauri lib 单测 + 5 个集成回归）
         if: needs.changes.outputs.needs_tauri == 'true'
         run: node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent --no-fail-fast
@@ -211,6 +204,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -238,19 +232,19 @@ jobs:
             libdbus-1-dev libssl-dev pkg-config \
             libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev
-      - name: Core 非 Windows cfg 编译检查（deny-warnings 与发版构建对齐）
+      # 非 Tauri 改动排除 pony-agent 以控制 macos-latest 编译耗时；
+      # Tauri 改动时在 debug 模式下依赖 tauri.conf.json::devUrl 跳过 dist/ 检查。
+      - name: 非 Windows cfg 工作区编译检查（deny-warnings 与发版构建对齐）
         env:
           RUSTFLAGS: -D warnings
-        shell: pwsh
-        run: ./scripts/invoke-rust-target.ps1 check check --package=pony-agent-core
+          NEEDS_TAURI: ${{ needs.changes.outputs.needs_tauri }}
+        run: |
+          if [ "$NEEDS_TAURI" = "true" ]; then
+            node scripts/invoke-rust-target.mjs check check --workspace --lib --bins
+          else
+            node scripts/invoke-rust-target.mjs check check --workspace --exclude pony-agent --lib --bins
+          fi
 
-      # Clippy 棘轮门与上面两步职责不同、不可互相替代：
-      #   cargo check 那步（RUSTFLAGS=-D warnings）判"rustc 默认告警是否清零"；
-      #   本步判"clippy 表（.meta/lints/）的新增债是否为零"——存量在 scripts/clippy-baseline.json 冻结。
-      # 基线按平台分册（platforms.<os>）：cfg(windows)/cfg(unix) 让违例集合不同（实测 24% 存量
-      # 落在平台门控文件里），因此 Linux/macOS/Windows 各用各的分册（B244 起三分册齐备）。
-      # 门自持 lint 级别（脚本内清空 RUSTFLAGS 并注入 -W/-A），否则 -D warnings 会把可数的 warning
-      # 变成 error，棘轮失去记账面。表/阈值被改动但未重基线时 exit 2（口径漂移 fail-closed）。
       - name: Clippy 棘轮门 + 门自检（各平台分册；存量冻结，新增/恶化即红）
         if: runner.os != 'Windows'
         run: |
@@ -260,15 +254,8 @@ jobs:
       - name: Clippy 棘轮门（src-tauri 分册；第二份基线，B244 扩面）
         if: runner.os != 'Windows' && needs.changes.outputs.needs_tauri == 'true'
         run: npm run rust:lint:tauri
-      # B1795831357716（2026-11-28）：10-crate 拆分后 pony-tui（linux 分册 3743 条 / 1310 键）与
-      # pony-cli（3056 条 / 1132 键）从未进过 clippy 棘轮——原基线只扫 pony-agent-core，
-      # 拆出去的告警面从拆解那天起就不再被机械看守。两份新基线为**首建**（存量全额冻结，
-      # 非本 PR 引入），此后新增/恶化即红。
-      #
-      # 只挂 Linux 是**已知缺口而非已覆盖**：新基线目前仅有 platforms.linux 分册
-      # （cfg(windows)/cfg(unix) 让违例集合不同，套用别平台口径必然假红，故缺分册时门 exit 2）。
-      # win32/darwin 分册由 lint-baseline-bootstrap 工作流在对应平台生成、review 后合入；
-      # 合入后把本步骤的 if 放宽为 runner.os != 'Windows'（与上面 core/src-tauri 两步同口径）。
+
+      # 全工作区 8 crate 分册（Linux/macOS 分册已齐备，与 Windows 分册同步看守）。
       - name: Clippy 棘轮门（全工作区 8 crate 分册；Linux/macOS 分册，B1795916673284）
         if: runner.os != 'Windows' && needs.changes.outputs.needs_rust == 'true'
         run: |
@@ -294,50 +281,26 @@ jobs:
           RUSTFLAGS: -D warnings
         run: node scripts/invoke-rust-target.mjs test test -p pony-tui -p pony-cli --lib
 
-      # 桌面宿主的 lib 单测（platform/goal_events/goal_resume/tauri_adapter 四个 #[cfg(test)] 模块）
-      # 原先在 CI 上零执行点：verify job 只跑 core 七 crate，这里也只跑 core 七 crate。
       - name: Tauri 宿主 lib 单元测试（Linux-only）
         if: runner.os == 'Linux' && needs.changes.outputs.needs_tauri == 'true'
         env:
           RUSTFLAGS: -D warnings
         run: node scripts/invoke-rust-target.mjs test test -p pony-agent --lib
 
-      # PTY 族 4 例在 Windows 上已被 #[cfg_attr(windows, ignore)] 平台 gating（Windows 无
-      # PTY 驱动，缺口 B067）⇒ 若 Linux 侧没有执行点，gating 直接等于「覆盖消失」。
-      # 故在 ubuntu 分支补一个真实执行点。本步骤只挂 Linux：macOS 分支未覆盖，是待办而非已覆盖。
+      # 与上面三步保持同一 RUSTFLAGS=-D warnings，避免 target-test 槽位指纹漂移触发全量重编。
       - name: Core Linux 集成：PTY 族（Windows 上已平台 gating）
         if: runner.os == 'Linux' && needs.changes.outputs.needs_tui == 'true'
+        env:
+          RUSTFLAGS: -D warnings
         run: |
           node scripts/invoke-rust-target.mjs test test --package=pony-tui --test tui_suite -- tui_startup_input_guard
           node scripts/invoke-rust-target.mjs test test --package=pony-tui --test tui_suite -- tui_overlay_cancel_acceptance
 
   # release 面编译门（真源 ADR 2026-12-01-release-profile-compile-gate）。
-  #
-  # 为什么需要：本 workflow 里所有 Rust 编译检查此前都是 debug 口径
-  # （verify 的 `cargo:check:shared`、core-platform-check 的 `cargo check`），
-  # 而 `cfg(debug_assertions)` 门控与再导出/import 不同步这类破窗在 debug 下**恒真**，
-  # 结构上不可能被发现。#147 实证：debug 全绿，release 直接 E0432，
-  # `npm run cli:build`（装机与发版共用口径）100% 失败，直到本地装机才发现。
-  #
-  # 为什么是独立 job 而不是塞进 verify：verify 在 windows-latest 串行 12–32min，
-  # 追加一步会把 release 编译串到关键路径；本 job 与 verify 并行 ⇒ 墙钟增量 0，
-  # 代价约 1 runner 分钟/PR（needs_rust 已挡住纯文档/账本 PR）。
-  # 为什么只编 CLI 面：用户装不出来的那一段就是 `pony` / `ponycli`；
-  # 全 workspace release 冷编实测是它的近 2 倍（4m59s vs 2m36s），
-  # src-tauri 的 release 面已有 release.yml 的 build-and-release 执行点。
-  # 实测（4 核模拟 runner、空 target 目录）：冷编 2m36s，热编（只改 tui）3.4s。
-  #
-  # 口径与 release.yml 的 build-cli 逐字对齐（`-D warnings` + `--locked`），
-  # 否则「发版时 warning 变 error」仍然要等到 tag 才炸。
-  #
-  # 为什么 `if` 挂在**步骤**上而不是 job 上：本 job 是 main 分支 ruleset 的必过检查
-  # （required_status_checks 里与 verify / governance 并列）。job 级 `if` 会让纯文档 PR
-  # 上该检查整体消失，必过语义随之落空——这正是 verify 采用「job 恒在、步骤按
-  # needs_rust 跳过」的原因（ADR 2026-11-20-ci-scope-split）。跳过时 job 只跑
-  # checkout + setup-node，约 10s。
   release-check:
     needs: changes
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -348,14 +311,11 @@ jobs:
         with:
           toolchain: "1.91.1"
           cache: false
-      # release 槽位（target/）单独一份缓存，不与 target-check 的 debug 产物互染。
       - uses: Swatinem/rust-cache@v2
         if: needs.changes.outputs.needs_rust == 'true'
         with:
           prefix-key: v0-rust-release-check
           workspaces: . -> target
-      # keyring 的 linux 后端经 libdbus-sys 需要 dbus-1.pc，native-tls 需要 openssl 头文件
-      # （与 release.yml 的 build-cli 同款依赖，缺失时 cargo 在构建期直接 panic）。
       - name: Linux 系统依赖（dbus / openssl / pkg-config）
         if: needs.changes.outputs.needs_rust == 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config

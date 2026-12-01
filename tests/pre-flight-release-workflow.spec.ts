@@ -63,10 +63,13 @@ describe("[RED DEGRADED: STATIC-ONLY] release.yml 发布流程接线（契约矩
     expect(notesFilePath).toBe(contentPath);
   });
 
-  it("checkout 步骤配置 fetch-depth: 0（全量历史前置条件，L3-C 补强）", () => {
+  it("build-and-release 的 checkout 步骤配置 fetch-depth: 0（全量历史前置条件，L3-C 补强）", () => {
     const lines = workflow.split("\n");
-    const checkoutIdx = lines.findIndex((l) => /uses:\s*actions\/checkout@v4/.test(l));
-    expect(checkoutIdx).toBeGreaterThanOrEqual(0);
+    const jobIdx = lines.findIndex((l) => /^  build-and-release:\s*$/.test(l));
+    expect(jobIdx).toBeGreaterThanOrEqual(0);
+    const relCheckoutOffset = lines.slice(jobIdx).findIndex((l) => /uses:\s*actions\/checkout@v4/.test(l));
+    expect(relCheckoutOffset).toBeGreaterThanOrEqual(0);
+    const checkoutIdx = jobIdx + relCheckoutOffset;
     // checkout 步骤的 with 块（其后 ~15 行内）须含 fetch-depth: 0
     const withBlock = lines.slice(checkoutIdx, checkoutIdx + 15);
     expect(withBlock.some((l) => /^\s*fetch-depth:\s*0\s*$/.test(l))).toBe(true);
