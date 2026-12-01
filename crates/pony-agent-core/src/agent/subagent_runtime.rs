@@ -325,6 +325,118 @@ pub fn subagent_gate_enter(prompt: &str) -> Result<SubagentInflightGuard, String
     })
 }
 
+
+
+// ==========================================
+// P0-1：实例作用域子代理运行时（消除进程级全局单例耦合）
+// ==========================================
+
+/// 按 `HostControlPlane` 实例独立持有的子代理并发域与引擎槽。
+///
+/// 同一进程内可装配多个彼此隔离的 `SubagentRuntimeScope`，各自拥有独立的
+/// `SubagentTurnEngine`、并发上限与在途计数，互不串扰。
+pub struct SubagentRuntimeScope {
+    engine: std::sync::RwLock<Option<Arc<dyn SubagentTurnEngine>>>,
+    max_concurrent: AtomicUsize,
+    inflight: Arc<AtomicUsize>,
+}
+
+impl Default for SubagentRuntimeScope {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl std::fmt::Debug for SubagentRuntimeScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubagentRuntimeScope")
+            .field("max_concurrent", &self.max_concurrent())
+            .field("inflight", &self.inflight())
+            .finish()
+    }
+}
+
+/// 归属于某个 [`SubagentRuntimeScope`] 的并发许可守卫；Drop 时必然归还许可。
+pub struct ScopedSubagentInflightGuard {
+    inflight: Arc<AtomicUsize>,
+}
+
+impl Drop for ScopedSubagentInflightGuard {
+    fn drop(&mut self) {
+        self.inflight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl SubagentRuntimeScope {
+    pub fn new(configured_max: Option<usize>) -> Self {
+        let effective = normalize_subagent_max_concurrent(configured_max)
+            .unwrap_or(DEFAULT_SUBAGENT_MAX_CONCURRENT);
+        Self {
+            engine: std::sync::RwLock::new(None),
+            max_concurrent: AtomicUsize::new(effective),
+            inflight: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// 绑定或替换本作用域的子代理引擎。
+    pub fn set_engine(&self, eng: Arc<dyn SubagentTurnEngine>) {
+        crate::agent::ensure_runtime_bridges();
+        let mut guard = self
+            .engine
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(eng);
+    }
+
+    /// 读取本作用域的子代理引擎；若未显式绑定，可由调用方决定是否回落全局槽。
+    pub fn engine(&self) -> Option<Arc<dyn SubagentTurnEngine>> {
+        self.engine
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn max_concurrent(&self) -> usize {
+        self.max_concurrent
+            .load(Ordering::SeqCst)
+            .clamp(1, SUBAGENT_MAX_CONCURRENT_CEILING)
+    }
+
+    pub fn set_max_concurrent(&self, configured: Option<usize>) -> usize {
+        let effective = normalize_subagent_max_concurrent(configured)
+            .unwrap_or(DEFAULT_SUBAGENT_MAX_CONCURRENT);
+        self.max_concurrent.store(effective, Ordering::SeqCst);
+        effective
+    }
+
+    pub fn inflight(&self) -> usize {
+        self.inflight.load(Ordering::SeqCst)
+    }
+
+    /// 实例作用域准入门：与全局门保持完全一致的 `prompt_too_large` / `subagent_busy` 契约。
+    pub fn gate_enter(&self, prompt: &str) -> Result<ScopedSubagentInflightGuard, String> {
+        if prompt.as_bytes().len() > SUBAGENT_MAX_PROMPT_BYTES {
+            return Err("prompt_too_large".to_string());
+        }
+        loop {
+            let limit = self.max_concurrent();
+            let current = self.inflight.load(Ordering::SeqCst);
+            if current >= limit {
+                return Err("subagent_busy".to_string());
+            }
+            if self
+                .inflight
+                .compare_exchange(current, current + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return Ok(ScopedSubagentInflightGuard {
+                    inflight: Arc::clone(&self.inflight),
+                });
+            }
+        }
+    }
+}
+
 /// 宿主默认引擎：独立 `AgentRuntimeBuilder` 建栈运行子代理 turn。
 pub struct HostTurnEngine {
     /// 父会话工作区根（wave-58 契约 F1-5）。

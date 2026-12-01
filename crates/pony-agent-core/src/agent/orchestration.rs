@@ -746,6 +746,7 @@ pub(crate) fn teammate_traceparent(target: &str) -> Option<String> {
 #[serde(rename_all = "snake_case")]
 pub enum SubagentRunStatus {
     Running,
+    WaitingApproval,
     Completed,
     Failed,
 }
@@ -753,12 +754,12 @@ pub enum SubagentRunStatus {
 impl SubagentRunStatus {
     /// 是否仍在运行（TUI 状态条与页签计数的唯一判据）。
     pub fn is_running(self) -> bool {
-        matches!(self, Self::Running)
+        matches!(self, Self::Running | Self::WaitingApproval)
     }
 
-    /// 是否「需要人看一眼」（只有失败算；完成与运行中都不算）。
+    /// 是否「需要人看一眼」（失败或挂起等待人工审批均需关注）。
     pub fn needs_attention(self) -> bool {
-        matches!(self, Self::Failed)
+        matches!(self, Self::Failed | Self::WaitingApproval)
     }
 }
 
