@@ -180,3 +180,57 @@ fn p1_b_orchestration_send_message_with_options_supports_silent_inject_and_deliv
     assert_eq!(drained.messages.len(), 1);
     assert_eq!(drained.messages[0].content, "quiet context hint");
 }
+
+#[test]
+fn p1_b_concurrent_same_delivery_id_enqueues_exactly_once() {
+    use pony_agent_core::agent::orchestration::{
+        drain_inbox, send_message_with_options, spawn_teammate, ReadInboxArgs, SendMessageOptions,
+        SpawnTeammateArgs, DELIVERY_STATE_DEDUPLICATED, DELIVERY_STATE_SILENT,
+    };
+
+    spawn_teammate(SpawnTeammateArgs {
+        name: "p1b-race-worker".to_string(),
+        role: Some("worker".to_string()),
+        description: "P1-B concurrent dedup worker".to_string(),
+        prompt: String::new(),
+        context: None,
+        provider_id: None,
+        model_id: None,
+    })
+    .expect("spawn_teammate");
+
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            send_message_with_options(SendMessageOptions {
+                target: "p1b-race-worker".to_string(),
+                message: format!("payload-{i}"),
+                mode: None,
+                delivery_id: Some("race-deliv-atomic".to_string()),
+                silent: true,
+            })
+            .expect("concurrent send")
+        }));
+    }
+
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let silent_count = results
+        .iter()
+        .filter(|r| r.delivery_state == DELIVERY_STATE_SILENT)
+        .count();
+    let dedup_count = results
+        .iter()
+        .filter(|r| r.delivery_state == DELIVERY_STATE_DEDUPLICATED)
+        .count();
+    assert_eq!(silent_count, 1, "exactly one thread must win atomic dedup claim");
+    assert_eq!(dedup_count, 7, "all other threads must observe deduplicated");
+
+    let drained = drain_inbox(ReadInboxArgs {
+        target: "p1b-race-worker".to_string(),
+    })
+    .expect("drain");
+    assert_eq!(drained.messages.len(), 1);
+}

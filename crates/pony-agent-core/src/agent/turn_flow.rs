@@ -377,7 +377,7 @@ pub fn emit_stream_failed_attributed(
             step: None,
             stop_reason: None,
             metrics: None,
-            error_class, attention_tier: None,
+            error_class, attention_tier: Some(crate::agent::attention::EventAttentionTier::Decision),
         },
     )
 }
@@ -450,7 +450,7 @@ pub fn emit_stream_cancelled(
                     .to_string()
             })),
             metrics: None,
-            error_class: None, attention_tier: None,
+            error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
         },
     );
 }
@@ -509,7 +509,7 @@ pub fn emit_stream_stop_requested(
             step: None,
             stop_reason: Some(stop_reason.as_str().to_string()),
             metrics: None,
-            error_class: None, attention_tier: None,
+            error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
         },
     )
 }
@@ -568,7 +568,7 @@ pub fn emit_supervisor_cancelled(
             step: None,
             stop_reason: Some(stop_reason.as_str().to_string()),
             metrics: None,
-            error_class: None, attention_tier: None,
+            error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
         },
     );
 }

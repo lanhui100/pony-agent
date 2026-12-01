@@ -60,6 +60,8 @@ pub(crate) struct TeamState {
     /// 上下文，必须靠这份快照把宿主 trace 延续到队友 turn（否则队友 trace 会另起 root）。
     teammate_traceparents: Mutex<Option<HashMap<String, String>>>,
     subagent_runs: Mutex<Option<VecDeque<SubagentRunRecord>>>,
+    /// P1-B：按 target 隔离的幂等 `delivery_id` 去重环（纳入 `TeamState` 统一生命周期管理，禁止散落全局静态）。
+    delivery_dedups: Mutex<Option<HashMap<String, (HashMap<String, String>, VecDeque<String>)>>>,
 }
 
 impl TeamState {
@@ -76,6 +78,7 @@ impl TeamState {
             team_task_host_sessions: Mutex::new(None),
             teammate_traceparents: Mutex::new(None),
             subagent_runs: Mutex::new(None),
+            delivery_dedups: Mutex::new(None),
         }
     }
 
@@ -123,6 +126,12 @@ impl TeamState {
 
     fn subagent_runs(&self) -> MutexGuard<'_, Option<VecDeque<SubagentRunRecord>>> {
         recover(&self.subagent_runs)
+    }
+
+    fn delivery_dedups(
+        &self,
+    ) -> MutexGuard<'_, Option<HashMap<String, (HashMap<String, String>, VecDeque<String>)>>> {
+        recover(&self.delivery_dedups)
     }
 
     /// 把**本实例**复位为「全新未建表」。
@@ -1345,6 +1354,13 @@ fn register_teammate(
             .or_insert_with(VecDeque::new);
         inbox_map.insert(target.clone(), VecDeque::new());
     }
+    // P1-B：同名重建队友并重置收件箱时，同步清空旧生命周期的 delivery_id 去重记录。
+    {
+        let mut dedup_lock = TEAM_STATE.delivery_dedups();
+        if let Some(map) = dedup_lock.as_mut() {
+            map.remove(&target);
+        }
+    }
 
     // 预分配并登记该队友的固定会话 id：
     // - 驱动每轮复用同一会话 ⇒ 队友跨轮保留上下文（不再是每轮失忆的新会话）；
@@ -1444,29 +1460,39 @@ pub fn send_message_in_workspace(
     Ok(result)
 }
 
-/// P1-B：进程级队友信箱幂等去重环（每 target 最多保留 512 条 `delivery_id`）。
-fn team_dedup_check_or_record(target: &str, delivery_id: &str, new_msg_id: Option<&str>) -> Option<String> {
-    static DEDUP: OnceLock<Mutex<HashMap<String, (HashMap<String, String>, VecDeque<String>)>>> =
-        OnceLock::new();
-    let map = DEDUP.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
-    let (entries, order) = guard.entry(target.to_string()).or_default();
+/// P1-B：单次持锁原子预占 `(target, delivery_id)` 幂等槽。
+/// 返回 `Err(existing_msg_id)` 表示命中历史重复投递；返回 `Ok(())` 表示已成功占位。
+fn claim_team_dedup(target: &str, delivery_id: &str, claimed_msg_id: &str) -> Result<(), String> {
+    let mut guard = TEAM_STATE.delivery_dedups();
+    let map = guard.get_or_insert_with(HashMap::new);
+    let (entries, order) = map.entry(target.to_string()).or_default();
     if let Some(existing) = entries.get(delivery_id) {
-        return Some(existing.clone());
+        return Err(existing.clone());
     }
-    if let Some(msg_id) = new_msg_id {
-        while order.len() >= crate::agent::mailbox::MAX_DEDUP_IDS_PER_TARGET {
-            if let Some(evicted) = order.pop_front() {
-                entries.remove(&evicted);
-            }
+    while order.len() >= crate::agent::mailbox::MAX_DEDUP_IDS_PER_TARGET {
+        if let Some(evicted) = order.pop_front() {
+            entries.remove(&evicted);
         }
-        order.push_back(delivery_id.to_string());
-        entries.insert(delivery_id.to_string(), msg_id.to_string());
     }
-    None
+    order.push_back(delivery_id.to_string());
+    entries.insert(delivery_id.to_string(), claimed_msg_id.to_string());
+    Ok(())
 }
 
-/// P1-B：支持 `delivery_id` 幂等与 `silent`（静默塞纸条不唤醒）双模式的队友消息投递。
+/// P1-B：入队失败时回滚先前占位的 `delivery_id`，避免失败调用永久污染重试。
+fn rollback_team_dedup(target: &str, delivery_id: &str, claimed_msg_id: &str) {
+    let mut guard = TEAM_STATE.delivery_dedups();
+    if let Some(map) = guard.as_mut() {
+        if let Some((entries, order)) = map.get_mut(target) {
+            if entries.get(delivery_id).map(String::as_str) == Some(claimed_msg_id) {
+                entries.remove(delivery_id);
+                order.retain(|id| id != delivery_id);
+            }
+        }
+    }
+}
+
+/// P1-B：支持 `delivery_id` 并发原子幂等与 `silent`（静默塞纸条不唤醒）双模式的队友消息投递。
 pub fn send_message_with_options(opts: SendMessageOptions) -> Result<SendMessageResult, String> {
     send_message_with_options_in_workspace(opts, None)
 }
@@ -1478,15 +1504,30 @@ pub fn send_message_with_options_in_workspace(
 ) -> Result<SendMessageResult, String> {
     let normalized_target = normalize_target(&opts.target);
     let mode = opts.mode.unwrap_or(MessageDeliveryMode::Queue);
+    if opts.message.len() > MAX_TEAM_MESSAGE_BYTES {
+        return Err(format!(
+            "team message exceeds {MAX_TEAM_MESSAGE_BYTES} bytes"
+        ));
+    }
+    {
+        let lock = TEAM_STATE.teammates();
+        let map = lock.as_ref().ok_or_else(|| "No active team".to_string())?;
+        if !map.contains_key(&normalized_target) {
+            return Err(format!("Teammate target not found: {normalized_target}"));
+        }
+    }
+
     let delivery_id = opts
         .delivery_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let msg_id = format!("msg-{}", Uuid::new_v4());
 
+    // 先在单锁内原子占位，消除多线程同 delivery_id 的 check-then-record TOCTOU 竞态。
     if let Some(ref did) = delivery_id {
-        if let Some(existing_id) = team_dedup_check_or_record(&normalized_target, did, None) {
+        if let Err(existing_id) = claim_team_dedup(&normalized_target, did, &msg_id) {
             let pending = {
                 let inbox_lock = TEAM_STATE.inboxes();
                 inbox_lock
@@ -1507,62 +1548,72 @@ pub fn send_message_with_options_in_workspace(
     }
 
     if opts.silent {
-        if opts.message.len() > MAX_TEAM_MESSAGE_BYTES {
-            return Err(format!(
-                "team message exceeds {MAX_TEAM_MESSAGE_BYTES} bytes"
-            ));
-        }
-        {
-            let lock = TEAM_STATE.teammates();
-            let map = lock.as_ref().ok_or_else(|| "No active team".to_string())?;
-            if !map.contains_key(&normalized_target) {
-                return Err(format!("Teammate target not found: {normalized_target}"));
-            }
-        }
-        let msg_id = format!("msg-{}", Uuid::new_v4());
-        let len = {
+        let push_res: Result<usize, String> = {
             let mut inbox_lock = TEAM_STATE.inboxes();
             let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
             let deque = inbox_map
                 .entry(normalized_target.clone())
                 .or_insert_with(VecDeque::new);
-            let queued_msg = QueuedMessage {
-                id: msg_id.clone(),
-                content: opts.message,
-                is_steer: mode == MessageDeliveryMode::Steer,
-            };
-            match mode {
-                MessageDeliveryMode::Steer => deque.push_front(queued_msg),
-                MessageDeliveryMode::Queue => deque.push_back(queued_msg),
+            if deque.len() >= crate::agent::mailbox::MAX_INBOX_DEPTH_PER_TARGET {
+                Err("mailbox_full".to_string())
+            } else {
+                let queued_msg = QueuedMessage {
+                    id: msg_id.clone(),
+                    content: opts.message,
+                    is_steer: mode == MessageDeliveryMode::Steer,
+                };
+                match mode {
+                    MessageDeliveryMode::Steer => deque.push_front(queued_msg),
+                    MessageDeliveryMode::Queue => deque.push_back(queued_msg),
+                }
+                Ok(deque.len())
             }
-            deque.len()
         };
-        if let Some(ref did) = delivery_id {
-            let _ = team_dedup_check_or_record(&normalized_target, did, Some(&msg_id));
+        match push_res {
+            Ok(len) => {
+                bump_team_activity();
+                return Ok(SendMessageResult {
+                    message_id: msg_id,
+                    delivered: true,
+                    mode,
+                    pending_inbox_len: len,
+                    processed: false,
+                    delivery_state: DELIVERY_STATE_SILENT.to_string(),
+                });
+            }
+            Err(err) => {
+                if let Some(ref did) = delivery_id {
+                    rollback_team_dedup(&normalized_target, did, &msg_id);
+                }
+                return Err(err);
+            }
         }
-        bump_team_activity();
-        return Ok(SendMessageResult {
-            message_id: msg_id,
-            delivered: true,
-            mode,
-            pending_inbox_len: len,
-            processed: false,
-            delivery_state: DELIVERY_STATE_SILENT.to_string(),
-        });
     }
 
-    let res = send_message_in_workspace(
+    match send_message_in_workspace(
         SendMessageArgs {
             target: normalized_target.clone(),
             message: opts.message,
             mode: Some(mode),
         },
         workspace_root,
-    )?;
-    if let Some(ref did) = delivery_id {
-        let _ = team_dedup_check_or_record(&normalized_target, did, Some(&res.message_id));
+    ) {
+        Ok(res) => {
+            if let Some(ref did) = delivery_id {
+                let mut guard = TEAM_STATE.delivery_dedups();
+                if let Some((entries, _)) = guard.as_mut().and_then(|m| m.get_mut(&normalized_target)) {
+                    entries.insert(did.clone(), res.message_id.clone());
+                }
+            }
+            Ok(res)
+        }
+        Err(err) => {
+            if let Some(ref did) = delivery_id {
+                rollback_team_dedup(&normalized_target, did, &msg_id);
+            }
+            Err(err)
+        }
     }
-    Ok(res)
 }
 
 /// Wave-61 C10.1：驱动循环（由后台线程执行，配合 [`DrivingGuard`] 单飞）。

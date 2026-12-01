@@ -21,6 +21,8 @@ pub const MAX_MAILBOX_MESSAGE_BYTES: usize = 200_000;
 pub const MAX_INBOX_DEPTH_PER_TARGET: usize = 256;
 /// 单个目标保留的幂等 `delivery_id` 环形窗口大小。
 pub const MAX_DEDUP_IDS_PER_TARGET: usize = 512;
+/// 信箱保留的最大目标槽位数（超限时优先淘汰空队列目标，防一次性子代理 ID 导致内存单调增长）。
+pub const MAX_MAILBOX_TARGETS: usize = 1024;
 
 /// 双模式投递语义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -142,6 +144,15 @@ impl SessionMailbox {
             .filter(|id| !id.is_empty());
 
         let mut guard = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
+        if !guard.contains_key(&target) && guard.len() >= MAX_MAILBOX_TARGETS {
+            if let Some(empty_key) = guard
+                .iter()
+                .find(|(_, b)| b.queue.is_empty())
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&empty_key);
+            }
+        }
         let box_state = guard.entry(target.clone()).or_default();
 
         // 1. 幂等校验：命中历史 delivery_id 直接返回原 message_id，不重复入队、不重复唤醒。
@@ -317,5 +328,56 @@ mod tests {
             9_999,
         );
         assert_eq!(full.err().as_deref(), Some("mailbox_full"));
+    }
+
+    #[test]
+    fn dedup_ring_evicts_oldest_id_after_512_entries() {
+        let mailbox = SessionMailbox::new();
+        for i in 0..MAX_DEDUP_IDS_PER_TARGET {
+            mailbox
+                .deliver(
+                    MailboxDeliverRequest {
+                        target: "ring-agent".to_string(),
+                        content: format!("m-{i}"),
+                        sender: None,
+                        delivery_id: Some(format!("ring-{i}")),
+                        mode: MailboxDeliveryMode::SilentInject,
+                        steer: false,
+                    },
+                    i as u64,
+                )
+                .expect("deliver");
+            if i % 128 == 127 {
+                let _ = mailbox.drain("ring-agent");
+            }
+        }
+        // 第 513 个新 delivery_id 挤出最早的 ring-0
+        mailbox
+            .deliver(
+                MailboxDeliverRequest {
+                    target: "ring-agent".to_string(),
+                    content: "m-512".to_string(),
+                    sender: None,
+                    delivery_id: Some("ring-512".to_string()),
+                    mode: MailboxDeliveryMode::SilentInject,
+                    steer: false,
+                },
+                10_000,
+            )
+            .expect("deliver 512");
+        let reaccepted = mailbox
+            .deliver(
+                MailboxDeliverRequest {
+                    target: "ring-agent".to_string(),
+                    content: "ring-0-again".to_string(),
+                    sender: None,
+                    delivery_id: Some("ring-0".to_string()),
+                    mode: MailboxDeliveryMode::SilentInject,
+                    steer: false,
+                },
+                10_001,
+            )
+            .expect("evicted ring-0 can be re-delivered");
+        assert!(!reaccepted.deduplicated);
     }
 }

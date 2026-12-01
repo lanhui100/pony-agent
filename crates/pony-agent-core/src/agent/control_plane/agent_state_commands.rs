@@ -512,7 +512,6 @@ impl HostControlPlane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pony_protocol::turn_stream_types::NoopTurnEventSink;
 
     #[test]
     fn tracked_session_guard_panic_cascades_to_children_and_marks_failed() {
@@ -556,8 +555,14 @@ mod tests {
     fn heartbeat_sink_renews_lease_and_captures_terminal_failure() {
         let plane = HostControlPlane::new();
         let _guard = plane.begin_tracked_session("hb-sess", "streaming");
-        let noop = NoopTurnEventSink;
-        let hb = HeartbeatTurnEventSink::new(&plane, "hb-sess", &noop);
+        struct CaptureSink(std::sync::Mutex<Vec<TurnStreamEvent>>);
+        impl TurnEventSink for CaptureSink {
+            fn emit(&self, _name: &str, payload: TurnStreamEvent) {
+                self.0.lock().unwrap().push(payload);
+            }
+        }
+        let capture = CaptureSink(std::sync::Mutex::new(Vec::new()));
+        let hb = HeartbeatTurnEventSink::new(&plane, "hb-sess", &capture);
         // 强制将上次心跳拨回 10s 前，模拟长回合触发节流续期
         hb.last_heartbeat_ms
             .store(now_event_ms().saturating_sub(10_000), Ordering::SeqCst);
@@ -579,6 +584,10 @@ mod tests {
         assert_eq!(
             hb.last_terminal_outcome(),
             Some(("failed".to_string(), Some("ask_resume_unavailable".to_string())))
+        );
+        assert_eq!(
+            capture.0.lock().unwrap()[0].attention_tier,
+            Some(crate::agent::attention::EventAttentionTier::Decision)
         );
     }
 }
