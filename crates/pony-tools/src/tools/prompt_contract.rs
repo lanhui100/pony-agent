@@ -1,6 +1,6 @@
 //! 提示词 ↔ 工具注册表契约面：工具名真源、工具自注册的用法条款、稳定层渲染器。
 //!
-//! 稳定层提示词（`agent::system_prompt_template`）的模板里**不出现任何工具专名**，只有占位符：
+//! 稳定层提示词（`crate::system_prompt_template`）的模板里**不出现任何工具专名**，只有占位符：
 //! - `{{tool:<primitive>}}` —— 渲染时从 `tools::names` 取模型可见名（名称/曝光的唯一真源）；
 //! - `{{guideline:<key>}}` —— 渲染时取本模块 [`GUIDELINES`] 里工具自注册的用法条款。
 //!
@@ -34,7 +34,7 @@ pub const GUIDELINES: &[ToolGuideline] = &[
     ToolGuideline {
         key: "todo_task_planning",
         primitive: "todo_write",
-        text: "For multi-step work, track steps with `{{tool}}` and keep statuses current.",
+        text: "For multi-step work, track steps with `{{tool}}` and keep statuses current (one in-progress at a time; mark completed only after verification; skip trivial single-step tasks).",
     },
     ToolGuideline {
         key: "goal_anchoring",
@@ -51,11 +51,6 @@ pub const GUIDELINES: &[ToolGuideline] = &[
         primitive: "plan_control",
         text: "Plan mode: `{{tool}}` gates a plan for approval, never a task list; steps stay in Todo.",
     },
-    ToolGuideline {
-        key: "todo_implementation_planning",
-        primitive: "todo_write",
-        text: "Before executing complex multi-step work, plan concrete steps using `{{tool}}`. Keep tasks updated as progress occurs.",
-    },
 ];
 
 /// 提示词里**看起来像工具名、但不是工具**的 token 白名单（PT4 反扫的豁免表）。
@@ -70,8 +65,6 @@ pub fn prompt_non_tool_tokens() -> &'static [&'static str] {
         "cas_conflict",
         // 团队策略段里的共享任务表字段名（team_task_update 的入参），不是工具。
         "expected_revision",
-        // 团队策略段用通配写法指代 team_task_* 一族，tokenizer 会把星号切掉只剩前缀。
-        "team_task_",
         // BASE 段里作为示例出现的类名（`搜索 TokenManager 类`），不是工具。
         "TokenManager",
         // 团队策略段里 list_agents 的可选入参名（`wait_ms`），是字段不是工具。
@@ -98,7 +91,9 @@ pub fn prompt_tool_references() -> &'static [&'static str] {
         .get_or_init(|| {
             let mut names: Vec<&'static str> = Vec::new();
             for guideline in GUIDELINES {
-                names.push(resolve_model_name(guideline.primitive));
+                if is_model_visible(guideline.primitive) {
+                    names.push(resolve_model_name(guideline.primitive));
+                }
             }
             for template in [
                 crate::system_prompt_template::base_prompt_template(),
@@ -120,18 +115,73 @@ pub fn prompt_tool_references() -> &'static [&'static str] {
 /// 逐行删除而不是整段替换，是为了保留模板的项目符号与行结构：
 /// `  * Task planning: {{guideline:todo_task_planning}}` 在工具缺席时整行消失，
 /// 而不是留下一个空项目符号。
+/// 判断工具 primitive 是否处于 `ModelVisible` 曝光面（渲染与引用派生共用同一真源）。
+fn is_model_visible(primitive: &str) -> bool {
+    tool_exposure_for_name(primitive) == ToolExposure::ModelVisible
+}
+
+/// 悬空父标题三态机：区分「原本就没有 `  * ` 子项」与「见过子项但全部被过滤」。
+///
+/// 模板语法约定：仅支持一级 `  * ` 子项；原本不含子项的 `- ...:` 行（含位于 EOF 的情况）必须原样保留，
+/// 仅在确实见过子项且所有子项均因工具不可见被删除时，才连同父标题一并丢弃。
+enum PendingHeader {
+    NoChildYet(String),
+    AllChildrenDropped(String),
+    Emitted,
+}
+
 pub fn render_system_prompt(template: &str) -> String {
-    let mut rendered = String::with_capacity(template.len());
+    render_system_prompt_with(template, is_model_visible)
+}
+
+fn render_system_prompt_with(template: &str, visible: impl Fn(&str) -> bool) -> String {
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut pending_header: Option<PendingHeader> = None;
     for line in template.split_inclusive('\n') {
-        if let Some(text) = render_line(line) {
-            rendered.push_str(&text);
+        let is_child = line.starts_with("  * ");
+        if let Some(state) = pending_header.take() {
+            if is_child {
+                match render_line_with(line, &visible) {
+                    Some(text) => {
+                        match state {
+                            PendingHeader::NoChildYet(h) | PendingHeader::AllChildrenDropped(h) => {
+                                out_lines.push(h);
+                            }
+                            PendingHeader::Emitted => {}
+                        }
+                        out_lines.push(text);
+                        pending_header = Some(PendingHeader::Emitted);
+                    }
+                    None => {
+                        pending_header = Some(match state {
+                            PendingHeader::NoChildYet(h) => PendingHeader::AllChildrenDropped(h),
+                            other => other,
+                        });
+                    }
+                }
+                continue;
+            }
+            if let PendingHeader::NoChildYet(h) = state {
+                out_lines.push(h);
+            }
+        }
+        let Some(text) = render_line_with(line, &visible) else {
+            continue;
+        };
+        if text.starts_with("- ") && text.trim_end().ends_with(':') {
+            pending_header = Some(PendingHeader::NoChildYet(text));
+        } else {
+            out_lines.push(text);
         }
     }
-    rendered
+    if let Some(PendingHeader::NoChildYet(h)) = pending_header {
+        out_lines.push(h);
+    }
+    out_lines.concat()
 }
 
 /// 渲染单行；`None` 表示该行依赖的条款所属工具不在模型可见面，整行删除。
-fn render_line(line: &str) -> Option<String> {
+fn render_line_with(line: &str, visible: &impl Fn(&str) -> bool) -> Option<String> {
     let mut rendered = line.to_string();
     // 1. 条款槽位：整行绑定唯一工具，工具不可见即整行删除。
     if let Some(key) = placeholder_value(&rendered, "guideline:") {
@@ -143,7 +193,7 @@ fn render_line(line: &str) -> Option<String> {
                     "提示词模板引用了未注册的工具条款 `{key}`：槽位必须在 tools::prompt_contract::GUIDELINES 里登记"
                 )
             });
-        if tool_exposure_for_name(guideline.primitive) != ToolExposure::ModelVisible {
+        if !visible(guideline.primitive) {
             return None;
         }
         let body = guideline
@@ -192,4 +242,74 @@ fn resolve_model_name(primitive: &str) -> &'static str {
             canonical_tool_name(primitive)
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drops_parent_header_only_when_all_children_are_filtered() {
+        let tpl = "- Keep me.
+- Goal & planning policy:
+  * A: {{guideline:goal_anchoring}}
+  * B: {{guideline:goal_lifecycle}}
+- After.
+";
+        let rendered = render_system_prompt_with(tpl, |_| false);
+        assert_eq!(rendered, "- Keep me.
+- After.
+");
+    }
+
+    #[test]
+    fn keeps_parent_header_once_when_some_children_remain() {
+        let tpl = "- Goal & planning policy:
+  * A: {{guideline:goal_anchoring}}
+  * B: {{guideline:goal_lifecycle}}
+";
+        let rendered = render_system_prompt_with(tpl, |p| p == "update_goal");
+        assert_eq!(rendered.matches("- Goal & planning policy:").count(), 1);
+        assert!(!rendered.contains("create_goal"));
+        assert!(rendered.contains("update_goal"));
+    }
+
+    #[test]
+    fn preserves_standalone_colon_bullet_without_children() {
+        let tpl = "- Standalone note:
+- Next bullet.
+";
+        assert_eq!(render_system_prompt_with(tpl, |_| true), tpl);
+    }
+
+    #[test]
+    fn preserves_trailing_colon_bullet_at_eof() {
+        assert_eq!(render_system_prompt_with("- Trailing:
+", |_| true), "- Trailing:
+");
+        assert_eq!(render_system_prompt_with("- Trailing:", |_| true), "- Trailing:");
+    }
+
+    #[test]
+    fn expands_multiple_tool_placeholders_on_single_line() {
+        let tpl = "- Prefer {{tool:workspace.gather_context}}/{{tool:workspace.edit_file}}/{{tool:workspace.write_file}} over shell commands.
+";
+        assert_eq!(
+            render_system_prompt(tpl),
+            "- Prefer Read/Edit/Write over shell commands.
+"
+        );
+    }
+
+    #[test]
+    fn prompt_tool_references_are_deduped_and_model_visible() {
+        let refs = prompt_tool_references();
+        let mut deduped = refs.to_vec();
+        deduped.sort_unstable();
+        deduped.dedup();
+        assert_eq!(refs, deduped.as_slice());
+        for name in refs {
+            assert!(is_model_visible(name), "{name} should be ModelVisible");
+        }
+    }
 }

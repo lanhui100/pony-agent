@@ -24,18 +24,17 @@ const BASE_SECTION_ORDER: &[&str] = &[
     "- Goal & planning policy:",
     "- Output principles optimized for human attention",
     "- Do not assume tools or capabilities beyond those provided.",
-    "- When calling a tool, always include a Chinese",
-    "- This base prompt must stay stable",
+    "- For tools whose schema defines a",
 ];
 
 /// BASE 顶层项目符号数（不含首行身份句）。
-const BASE_BULLET_COUNT: usize = 9;
+const BASE_BULLET_COUNT: usize = 8;
 
 /// 团队策略段顶层条目顺序（首项是锚串）。
 const TEAM_SECTION_ORDER: &[&str] = &[
     "Agent Teams is available in this session",
     "- Shared workspace:",
-    "- Prefer read/edit/write for file changes.",
+    "- Prefer Read/Edit/Write over shell commands for file inspection and edits.",
     "- Use the target returned by",
     "- send_message: the message is queued",
     "- Member status from",

@@ -97,11 +97,9 @@ const SESSION_CONTEXT_ATTACHMENT_LIMIT: usize = 8;
 const TRANSCRIPT_CONTEXT_MESSAGE_LIMIT: usize = 400;
 const CODING_DOMAIN_PROFILE_PROMPT: &str = r#"Active domain profile: coding.
 
-- Focus on code, debugging, architecture, tooling, and tests.
-- Read surrounding code before changing non-trivial logic.
-- Prefer minimal fixes that match existing patterns.
-- Validate changes with targeted tests and builds when available.
-- Keep edits scoped; do not silently fix unrelated issues."#;
+- Trace root causes from error output and call sites before proposing fixes.
+- Run the narrowest relevant typecheck, lint, or test target first, then broaden as needed; never weaken tests or silence warnings just to pass checks.
+- Preserve public signatures, serialization formats, and error contracts unless asked to change them."#;
 const WORK_DOMAIN_PROFILE_PROMPT: &str = r#"Active domain profile: work.
 
 - Focus on writing, analysis, planning, research, and operations.
@@ -2829,8 +2827,8 @@ mod tests {
         // v1 已废弃表述必须缺席。
         assert!(!base_system_prompt().contains("2-3 lines"));
         assert!(!base_system_prompt().contains("Initialize pending items"));
-        // 契约 §6 实测：v2.4.0 全文 3886 字节（含尾部换行；Plan 模式边界条款）。
-        assert_eq!(base_system_prompt().len(), 3886);
+        // 契约 §6 实测：v2.5.0 全文 3833 字节（含尾部换行；去重与描述收敛）。
+        assert_eq!(base_system_prompt().len(), 3833);
     }
 
     mod todo_label_tests; // B1795774426544：Todo 回灌标签 `Todos:` 回归（单列文件，免抬行数基线）
