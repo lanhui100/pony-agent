@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::{
     capture_llm_payloads_enabled, current_release_version, current_state, env_non_empty,
     flush_state, llm_span_attributes_with_provider, llm_usage_detail_attributes,
-    sampled_trace_id, to_key_values, tool_error_kind_is_suspended,
+    push_surface_tag_attribute, sampled_trace_id, to_key_values, tool_error_kind_is_suspended,
     tool_span_attributes_with_call_id, tool_span_bounds, turn_span_attributes,
     write_turn_payload_attributes, LlmSpanInput, OtelState, ToolSpanInput, TurnSpanInput,
     UploadTraceReceipt, ATTR_AGENT_TURN_COST_USD, ATTR_AGENT_USAGE_ORIGIN, ATTR_GEN_AI_COST_USD,
@@ -156,6 +156,7 @@ fn replay_single_turn_record(
         response_preview: None,
     }));
     attributes.push(KeyValue::new(ATTR_LANGFUSE_RELEASE, release_version.to_string()));
+    push_surface_tag_attribute(&mut attributes);
     if let Some(cost_usd) = record
         .cost_usd
         .filter(|value| value.is_finite() && *value > 0.0)

@@ -148,6 +148,7 @@ enum DecodedValue {
     Int(i64),
     Double(f64),
     Str(String),
+    ArrayStr(Vec<String>),
     Other,
 }
 
@@ -218,6 +219,19 @@ fn decode_any_value(bytes: &[u8]) -> DecodedValue {
             }
             (3, WireValue::Varint(raw)) => return DecodedValue::Int(raw as i64),
             (4, WireValue::Fixed64(raw)) => return DecodedValue::Double(raw),
+            (5, WireValue::Bytes(arr)) => {
+                let mut items = Vec::new();
+                for (elem_num, elem_val) in parse_fields(&arr) {
+                    if elem_num == 1 {
+                        if let WireValue::Bytes(elem_bytes) = elem_val {
+                            if let DecodedValue::Str(s) = decode_any_value(&elem_bytes) {
+                                items.push(s);
+                            }
+                        }
+                    }
+                }
+                return DecodedValue::ArrayStr(items);
+            }
             _ => {}
         }
     }
@@ -336,6 +350,16 @@ fn attr_double(span: &DecodedSpan, key: &str) -> Option<f64> {
         .find(|(k, _)| k == key)
         .and_then(|(_, v)| match v {
             DecodedValue::Double(n) => Some(*n),
+            _ => None,
+        })
+}
+
+fn attr_str_array<'a>(span: &'a DecodedSpan, key: &str) -> Option<&'a [String]> {
+    span.attributes
+        .iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| match v {
+            DecodedValue::ArrayStr(items) => Some(items.as_slice()),
             _ => None,
         })
 }
@@ -950,5 +974,38 @@ fn batch2_anthropic_cache_usage_details_and_normalized_hit_ratio() {
     assert!(
         (ratio - expected).abs() < 1e-6,
         "cache_hit_ratio 应等于 400/550 ({expected})，实际 {ratio}"
+    );
+}
+
+#[test]
+fn batch3_client_surface_emits_langfuse_trace_tags() {
+    let _guard = gate_lock();
+    otel::set_reporting_enabled(false);
+    otel::shutdown();
+    otel::set_client_surface("desktop");
+
+    let (port, sink) = spawn_otlp_sink(Duration::from_millis(1_500));
+    otel::init(local_config(port)).expect("init local otel");
+    otel::set_reporting_enabled(true);
+
+    {
+        let mut turn = otel::begin_turn_trace("sess-b3-tags", "turn-b3-tags", 0);
+        turn.set_phase("completed");
+    }
+
+    assert!(otel::force_flush(3_000).is_ok());
+    otel::shutdown();
+    otel::set_reporting_enabled(false);
+    otel::set_client_surface("");
+
+    let captured = sink.join().expect("sink join");
+    let spans = decode_spans(&captured);
+    let turn_span = spans
+        .iter()
+        .find(|s| s.name == "agent.turn")
+        .expect("must export agent.turn");
+    assert_eq!(
+        attr_str_array(turn_span, "langfuse.trace.tags"),
+        Some(&["surface:desktop".to_string()][..])
     );
 }

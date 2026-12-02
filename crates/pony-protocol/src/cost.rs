@@ -290,10 +290,22 @@ pub fn pricing_for(model: &str) -> Option<ModelPricing> {
     if normalized.is_empty() {
         return None;
     }
-    PRICING_TABLE
+    if let Some((_, pricing)) = PRICING_TABLE
         .iter()
         .find(|(known, _)| *known == normalized)
-        .map(|(_, pricing)| *pricing)
+    {
+        return Some(*pricing);
+    }
+    // 显式 `-free` 免费模型（如 deepseek-free / glm-4.5-free）：确定性 $0 计价，避免归类为未定价噪音；
+    // 纯 `"-free"` 占位名或无 `-free` 后缀的未知模型仍返回 `None`。
+    if normalized.ends_with("-free") && normalized.len() > "-free".len() {
+        return Some(ModelPricing {
+            input_per_mtok: 0.0,
+            output_per_mtok: 0.0,
+            cache_read_per_mtok: 0.0,
+        });
+    }
+    None
 }
 
 /// 四舍五入到 6 位小数。
@@ -580,6 +592,22 @@ mod tests {
         )
         .expect("OpenAI 计价成功");
         assert_eq!(openai.input_cost_usd, 0.0015);
+    }
+
+    #[test]
+    fn explicit_free_suffix_models_resolve_to_zero_pricing() {
+        for model in ["deepseek-free", "opencode/glm-4.5-free", "MINIMAX-M2-FREE"] {
+            let pricing = pricing_for(model).unwrap_or_else(|| panic!("{model} 应命中 $0 定价"));
+            assert_eq!(pricing.input_per_mtok, 0.0);
+            assert_eq!(pricing.output_per_mtok, 0.0);
+            assert_eq!(pricing.cache_read_per_mtok, 0.0);
+            let estimate = estimate_cost(model, 10_000, 2_000, Some(5_000))
+                .expect("免费模型应产生有限 0.0 估算");
+            assert_eq!(estimate.total_cost_usd, 0.0);
+        }
+        assert!(pricing_for("-free").is_none(), "空前缀 '-free' 不得误判");
+        assert!(pricing_for("provider/-free").is_none(), "仅后缀 '-free' 不得误判");
+        assert!(pricing_for("unknown-model").is_none(), "未知非免费模型必须仍为 None");
     }
 
     // 预算桥接（`set_budget_usd` / `budget_usd`）已随状态下沉到

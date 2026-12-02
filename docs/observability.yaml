@@ -2,6 +2,20 @@
 # 形状：~/.agents/skills/observability-onboarding/references/declaration.schema.json
 # 判定：声明说「该不该有」，巡检说「实际有没有」，两者交叉才是结论（规则家：declaration-rubric.md）。
 # 结构性依据：`.dev-team/evidence/wave43/observability-applicability.md`（wave-43 适配性裁决）。
+# B1796205593279（2026-12-02，ADR 2026-12-02-langfuse-observability-quality-fixes）归属说明：
+# (1) 变更面全在**既有 OTLP trace / 成本与诊断通道的语义补齐**：`crates/pony-observability/src/otel/`
+#     （正文预览、Ask 挂起状态豁免、LLM 失败状态与耗时、原生 TTFT、Anthropic usage_details、
+#     手动上传 `export_replay.rs` 子树回放、远端 `gzip_client.rs`、`langfuse.trace.tags`）、
+#     `crates/pony-agent-core/src/agent/{turn_flow_otel.rs,runtime/otel_bridge.rs}`、三端 surface 注册、
+#     桌面设置热重载、`crates/pony-protocol/src/cost.rs`（`-free` 显式零价）与 `scripts/observability/check-langfuse.sh`。
+#     **无**新增对外监听接口、常驻后台监控线程或未登记 `PONY_*` 环境变量（仅补充既有在册 `PONY_OTEL_*` 文档）。
+# (2) 隐私与安全边界不变：所有 LLM/Turn 正文与工具错误一律经 `ponysentry::sanitize` 脱敏并受开关控制；
+#     远端 gzip 压缩仅作用于非回环 OTLP HTTP 出口；未知非 `-free` 模型仍维持未计价 `None`。
+# (3) ⇒ 四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`
+#     与 `.../ponysentry/client.rs`）；metrics / logs 维持结构性 N-A（桌面/TUI/CLI 无常驻监听地址、
+#     无 `/metrics`、Prometheus pull 模型不成立）。不新增 applicable 判定、不新增 enforcement_point。
+# (4) 行为门：新增 `langfuse_quality_fixes_test`（7 例）、`export_replay`/`gzip_client` 单测及 `cost` 单测，
+#     既有 `observability_suite` / `pony-observability` / `pony-protocol` 全绿；提交信息携带 `[decl-change-approved]`。
 # B129/B130（2026-11-18，ADR 2026-11-18-goal-event-emission-and-terminal-wrapup）归属说明：
 # (1) 变更面全在**本地目标生命周期**：core 领域层在 goal 持久化成功后广播进程内事实
 #     （`agent/goal.rs::GoalEvent` + `install_goal_event_observer`），桌面层把它映射为
@@ -184,7 +198,7 @@
 #     不新增 applicable 判定、不新增 enforcement_point。提交信息须带 [decl-change-approved]。
 service: pony-agent
 kind: desktop
-reviewed_at: "2026-11-09"
+reviewed_at: "2026-12-02"
 # PA-172（ADR 0104 / wave-69）归属说明：上游调用时限与重试配置化 + 跨 provider 有界故障转移。
 # 新增 7 个结构化日志事件（provider_failover_switched / _skipped_cooldown / _exhausted、
 # provider_cooldown_reset、upstream_policy_clamped、upstream_policy_invalid_value、

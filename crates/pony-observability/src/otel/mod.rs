@@ -1215,6 +1215,7 @@ pub fn begin_turn_trace_with_parent(
                 ATTR_LANGFUSE_RELEASE,
                 current_release_version(),
             ));
+            push_surface_tag_attribute(&mut attributes);
             let parent = parent_context.clone().unwrap_or_else(Context::new);
             let mut span = state.tracer.build_with_context(
                 opentelemetry::trace::SpanBuilder::from_name(SPAN_AGENT_TURN)
@@ -1676,6 +1677,32 @@ const MAX_FLUSH_WAIT_MS: u64 = 3_000;
 
 /// 已装配的全局态；`None` 表示未 init（或已 shutdown）。
 static STATE: Mutex<Option<Arc<OtelState>>> = Mutex::new(None);
+
+/// 当前客户端形态标识（`desktop` / `tui` / `cli`），用于写入 `langfuse.trace.tags`。
+static CLIENT_SURFACE: Mutex<Option<String>> = Mutex::new(None);
+
+/// 登记当前宿主表面标识（非空去空白转小写；空串或纯空白清除）。
+pub fn set_client_surface(surface: &str) {
+    let normalized = surface.trim().to_ascii_lowercase();
+    let mut guard = CLIENT_SURFACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = (!normalized.is_empty()).then_some(normalized);
+}
+
+pub(super) fn push_surface_tag_attribute(attributes: &mut Vec<KeyValue>) {
+    let surface = CLIENT_SURFACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(surface) = surface {
+        let tag: opentelemetry::StringValue = format!("surface:{surface}").into();
+        attributes.push(KeyValue::new(
+            ATTR_LANGFUSE_TRACE_TAGS,
+            opentelemetry::Value::Array(opentelemetry::Array::String(vec![tag])),
+        ));
+    }
+}
 
 /// 全局装配态：provider + tracer + 生效配置 + 导出用 runtime。
 struct OtelState {
