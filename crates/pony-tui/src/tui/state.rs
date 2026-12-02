@@ -2499,15 +2499,10 @@ pub fn format_tool_display(
     summary_or_args: Option<&str>,
     _status: Option<&str>,
 ) -> String {
-    let title = if let Some(zh) = display_zh {
-        if !zh.trim().is_empty() && zh != name {
-            format!("{} ({})", zh.trim(), name)
-        } else {
-            name.to_string()
-        }
-    } else {
-        name.to_string()
-    };
+    let title = display_zh
+        .map(str::trim)
+        .filter(|zh| !zh.is_empty())
+        .unwrap_or(name);
 
     if let Some(detail) = summary_or_args {
         let trimmed = detail.trim();
@@ -2515,7 +2510,7 @@ pub fn format_tool_display(
             return format!("{title} · {trimmed}");
         }
     }
-    title
+    title.to_string()
 }
 
 /// 工具详情兜底：只接受人类可读纯文本；结构化 JSON（对象/数组）一律不回显。

@@ -575,3 +575,35 @@ fn b198_retry_outranks_phase_and_both_clear_together() {
         "两处都清空后不得残留进度文案，实际 = {after:?}"
     );
 }
+
+/// 折叠态下「思考中」与「等待响应中…」不得追加「N 个工具」后缀。
+#[test]
+fn thinking_and_waiting_status_omit_tool_count() {
+    // 1. 思考中 + 已有工具调用记录 ⇒ 只显示「思考中」
+    let mut thinking = state_in(RuntimeMode::Thinking);
+    thinking.hide_process = true;
+    thinking.tool_activity.record_call("读取 · Cargo.toml");
+    thinking.tool_activity.complete("读取 · Cargo.toml");
+    let candidate = status_line_candidate(&thinking, 120);
+    assert_eq!(candidate.text, "思考中");
+    assert!(!candidate.text.contains("个工具"));
+
+    // 2. 等待响应中（即便 runtime_mode 为 Responding 且有工具记录）⇒ 只显示「等待响应中…」
+    let mut waiting = state_in(RuntimeMode::Responding);
+    waiting.hide_process = true;
+    waiting.upstream_idle.note_request_sent();
+    waiting.tool_activity.record_call("读取 · Cargo.toml");
+    waiting.tool_activity.complete("读取 · Cargo.toml");
+    let candidate = status_line_candidate(&waiting, 120);
+    assert_eq!(candidate.text, "等待响应中…");
+    assert!(!candidate.text.contains("个工具"));
+
+    // 3. 生成中（非等待态）仍保留工具活动摘要
+    waiting.upstream_idle.note_delta();
+    let candidate = status_line_candidate(&waiting, 120);
+    assert!(
+        candidate.text.contains("生成中") && candidate.text.contains("1 个工具"),
+        "生成期应保留工具活动，实际 = {:?}",
+        candidate.text
+    );
+}

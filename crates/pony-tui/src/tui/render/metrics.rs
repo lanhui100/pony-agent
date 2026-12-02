@@ -546,7 +546,8 @@ pub(crate) fn status_word_base(state: &TuiState) -> (String, StatusTone) {
 ///
 /// 折叠态（`hide_process`）下工具行不渲染，状态行必须承担「在跑什么 / 刚跑完什么」：
 /// - 工具执行期：`执行 · {工具名} · {参数摘要}`；
-/// - 生成 / 思考期：`{状态词} · {N 个工具 · 最近 {工具}}`（宽度不足时按档位截短）。
+/// - 生成期：`生成中 · {N 个工具 · 最近 {工具}}`（宽度不足时按档位截短）；
+/// - 思考中 / 等待响应中及停止、重试等覆盖态：仅保留状态词本身，不追加「N 个工具」。
 ///
 /// 非折叠态：正文里已有工具行，状态行保持「一个短语」的克制口径（ADR 0043 §决策 3）。
 pub(crate) fn status_line_candidate(state: &TuiState, budget: usize) -> StatusCandidate {
@@ -559,19 +560,27 @@ pub(crate) fn status_line_candidate(state: &TuiState, budget: usize) -> StatusCa
             tone,
         };
     }
-    let text = match state.runtime_mode {
-        RuntimeMode::ExecutingTool(_) => state
-            .tool_activity
-            .running_label()
-            .or_else(|| hidden_tool_status_text(state, budget))
-            .unwrap_or(base),
-        RuntimeMode::Thinking | RuntimeMode::Responding => match state.tool_activity.summary() {
-            Some(summary) => {
-                status_with_tool_context(&base, &summary, &state.tool_activity, budget)
-            }
-            None => base,
-        },
-        _ => base,
+    let has_override_status = state.stopping_turn_id.is_some()
+        || state.provider_retry.is_some()
+        || state.provider_phase.is_some()
+        || state.upstream_idle.awaiting_first_byte();
+    let text = if has_override_status {
+        base
+    } else {
+        match state.runtime_mode {
+            RuntimeMode::ExecutingTool(_) => state
+                .tool_activity
+                .running_label()
+                .or_else(|| hidden_tool_status_text(state, budget))
+                .unwrap_or(base),
+            RuntimeMode::Responding => match state.tool_activity.summary() {
+                Some(summary) => {
+                    status_with_tool_context(&base, &summary, &state.tool_activity, budget)
+                }
+                None => base,
+            },
+            _ => base,
+        }
     };
     StatusCandidate {
         text: truncate_width(&text, budget.max(8)),

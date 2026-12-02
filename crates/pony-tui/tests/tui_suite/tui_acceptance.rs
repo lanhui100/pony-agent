@@ -186,8 +186,11 @@ fn test_tool_display_formatting() {
         Some("package.json"),
         None,
     );
-    assert!(call_str.contains("读取文件 (Read)"));
-    assert!(call_str.contains("package.json"));
+    assert_eq!(call_str, "读取文件 · package.json");
+    assert!(!call_str.contains("(Read)"));
+
+    let fallback_str = tui::format_tool_display("Read", None, Some("package.json"), None);
+    assert_eq!(fallback_str, "Read · package.json");
 }
 
 #[test]
