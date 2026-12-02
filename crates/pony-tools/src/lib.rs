@@ -38,3 +38,4 @@ pub mod turn_kind;
 pub mod web_access;
 pub mod workspace;
 pub mod workspace_hotloader;
+pub mod rule_sandbox;

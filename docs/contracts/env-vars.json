@@ -532,6 +532,14 @@
         "crates/pony-tools/src/mcp_config.rs"
       ]
     },
+    "PONY_NODE_TOKEN": {
+      "domain": "control_plane",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-cli/src/node_cli.rs"
+      ]
+    },
     "PONY_OK": {
       "domain": "general",
       "in_env_example": false,
