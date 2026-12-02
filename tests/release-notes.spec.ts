@@ -207,6 +207,15 @@ describe("groupCommits（矩阵 §1 规则 / §2 分组映射）", () => {
     );
   });
 
+  it("Merge pull request #xxx 提交被排除，不进入任何组", () => {
+    const groups = mod.groupCommits([
+      { subject: "Merge pull request #140 from lanhui100/chore/release-v0.1.207", sha: "32f353a6" },
+      { subject: "feat(core): keep real feature", sha: "1111111" },
+    ]);
+    const all = Object.values(groups).flat().map((c) => c.subject);
+    expect(all).toEqual(["feat(core): keep real feature"]);
+  });
+
   it("确定性：同输入两次分组深度相等", () => {
     expect(mod.groupCommits(FULL_SUBJECTS)).toEqual(mod.groupCommits(FULL_SUBJECTS));
   });

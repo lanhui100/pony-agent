@@ -59,7 +59,7 @@
 1. **写会话隔离（并发才建 worktree）**：单会话串行时直接在主工作区开 `<类型>/<主题>` 分支；**同一时刻 ≥2 个会话要写代码**时，后加入者必须 `git worktree add -b <类型>/<主题> ~/pony-agent-worktrees/<主题> origin/main`，主工作区不与其他会话共用索引，收口后 `git worktree remove <路径>`。判定口径与回退条件见 ADR [2026-11-20-worktree-on-demand](.agents/notes/implemented/process/2026-11-20-worktree-on-demand.md)。
 2. **命名纪律**：分支 `<类型>/<任务号或主题>`，类型 ∈ {feat, fix, chore, docs, refactor, test, perf, build, ci, revert, release, integrate, backup, exp}；提交信息走 Conventional Commits（`fix(tui): 修复焦点丢失`）。
 3. **`main` 只能经 PR 前进**：推特性分支 → 开 PR → CI `verify` 全绿 → **人工点 Merge**。本地 `pre-push`（`scripts/git-guard.mjs`）与远端 ruleset 双重拦截直推与历史改写；灾备确需直推时显式 `PONY_GUARD_ALLOW_MAIN_PUSH=1` 并在提交信息说明理由。
-4. **发版不改写主干**：`npm run release`（本地 bump + commit + tag）→ 走 PR 合并 → `npm run release:push`（只推 tag 触发发布）。普通 PR 用 **Squash**，发版 PR（`chore/release-v*`）用 **Merge commit**，否则 tag 会指向不在 `main` 历史上的提交。
+4. **发版不改写主干（统一 Squash + 合并后打 tag）**：`npm run release`（本地 bump + commit，不提前打 tag）→ 走 PR 统一用 **Squash** 合并进 `main` → `npm run release:push`（校验 `origin/main` 已含目标版本后基于 `origin/main` 打 tag 并推送触发发布）。
 
 配套门禁：`npm run git:guard:selftest`（本地守卫正负样本自检，已接入 `npm run verify` 与 CI governance）、`npm run git:prune`（Squash 合并后的孤儿 worktree 安全清理巡检，`--apply` 执行删除）、`gh api repos/lanhui100/pony-agent/rules/branches/main`（远端 Repository Ruleset 在册且返回规则数组；注意旧 `branches/main/protection` 接口为 404）。共享文件（四处同步版本文件）合并前须确认无并发写入；账本 v3 起按会话/发布面批次**各写各的** `backlog/log/<批次>.jsonl`（合并零冲突，不要再改他人的批次文件）；并发场景下版本 bump 收敛到发版 PR（`npm run release`）一次完成。
 

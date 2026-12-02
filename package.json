@@ -96,8 +96,6 @@
     "release:push:selftest": "node scripts/release-push.spec.mjs",
     "install-cli:selftest": "node scripts/install-cli.spec.mjs",
     "git:guard:selftest": "bash scripts/git-guard.spec.sh",
-    "version:core": "node scripts/release.mjs --target core",
-    "version:tauri": "node scripts/release.mjs --target tauri",
     "version:minor": "node scripts/release.mjs --segment minor",
     "version:major": "node scripts/release.mjs --segment major",
     "version:dryrun": "node scripts/release.mjs --dry-run",
