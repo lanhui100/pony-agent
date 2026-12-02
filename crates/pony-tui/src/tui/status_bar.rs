@@ -285,11 +285,11 @@ pub(crate) fn has_running_background_jobs(state: &TuiState) -> bool {
 ///
 /// 流式期 `spinner_tick` 为 160ms 档，这里做 3 倍分频（~480ms/拍），与空闲期 450ms 呼吸节拍对齐，
 /// 避免主对话流式输出时底栏后台图标突然加速闪烁。
-fn jobs_running_glyph(spinner_tick: usize, is_streaming: bool) -> (&'static str, Style) {
-    let phase = if is_streaming {
-        (spinner_tick / 3) % 2
+fn jobs_running_glyph(state: &TuiState) -> (&'static str, Style) {
+    let phase = if state.is_streaming {
+        (state.spinner_tick / 3) % 2
     } else {
-        spinner_tick % 2
+        state.spinner_tick % 2
     };
     if phase == 0 {
         ("◈", style_accent())
@@ -309,7 +309,7 @@ fn jobs_segment(state: &TuiState) -> Option<StyledSegment> {
     match (running, attention) {
         (0, 0) => None,
         (running, 0) => {
-            let (glyph, glyph_style) = jobs_running_glyph(state.spinner_tick, state.is_streaming);
+            let (glyph, glyph_style) = jobs_running_glyph(state);
             Some(vec![
                 Span::styled(glyph, glyph_style),
                 Span::styled(format!(" 后台 {running}"), style_muted()),
@@ -321,7 +321,7 @@ fn jobs_segment(state: &TuiState) -> Option<StyledSegment> {
             Span::styled(format!("!{attention}"), style_danger()),
         ]),
         (running, attention) => {
-            let (glyph, glyph_style) = jobs_running_glyph(state.spinner_tick, state.is_streaming);
+            let (glyph, glyph_style) = jobs_running_glyph(state);
             Some(vec![
                 Span::styled(glyph, glyph_style),
                 Span::styled(format!(" 后台 {running}"), style_muted()),
