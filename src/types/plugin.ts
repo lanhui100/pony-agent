@@ -30,6 +30,7 @@ export interface InstalledPluginRecord {
   manifestSha256: string;
   bundleExtSha256?: string;
   executableRelPath?: string;
+  executableArgs: string[];
   executableSha256?: string;
   sidecar?: PluginSidecarSpec;
   sidecarSha256?: string;

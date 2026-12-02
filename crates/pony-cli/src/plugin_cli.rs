@@ -9,6 +9,9 @@
 //! - `ponycli plugin remove <name> [--registry-dir <dir>] [--json]`
 
 use pony_agent_core::agent::plugin_host::bundle::{PluginInstallMode, PluginRegistry};
+use serde::Serialize;
+use serde_json::json;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OutputMode {
@@ -21,8 +24,6 @@ enum ToggleAction {
     Enable,
     Disable,
 }
-use serde_json::json;
-use std::path::PathBuf;
 
 /// 若首参数为 `plugin`，接管执行并返回退出码；否则返回 `None`。
 #[must_use]
@@ -38,11 +39,11 @@ pub fn run_plugin_subcommand_if_requested() -> Option<i32> {
 #[must_use]
 pub fn execute_plugin_cli(args: &[String]) -> i32 {
     let Some(action) = args.first().map(String::as_str) else {
-        print_plugin_help();
+        print_plugin_help_stderr();
         return 2;
     };
     if matches!(action, "-h" | "--help") {
-        print_plugin_help();
+        print_plugin_help_stdout();
         return 0;
     }
 
@@ -54,7 +55,7 @@ pub fn execute_plugin_cli(args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                print_plugin_help();
+                print_plugin_help_stdout();
                 return 0;
             }
             "--json" => {
@@ -62,6 +63,10 @@ pub fn execute_plugin_cli(args: &[String]) -> i32 {
                 i += 1;
             }
             "--force" => {
+                if action != "install" {
+                    eprintln!("[pony-plugin] `--force` is only valid for `install`");
+                    return 2;
+                }
                 install_mode = PluginInstallMode::OverwriteExisting;
                 i += 1;
             }
@@ -70,6 +75,10 @@ pub fn execute_plugin_cli(args: &[String]) -> i32 {
                     eprintln!("[pony-plugin] missing value for --registry-dir");
                     return 2;
                 };
+                if val.is_empty() || val.starts_with('-') {
+                    eprintln!("[pony-plugin] invalid value `{val}` for --registry-dir");
+                    return 2;
+                }
                 registry_dir = Some(PathBuf::from(val));
                 i += 2;
             }
@@ -90,35 +99,52 @@ pub fn execute_plugin_cli(args: &[String]) -> i32 {
     };
 
     match action {
-        "install" => handle_install(&registry, positional.first().copied(), install_mode, output_mode),
-        "list" => handle_list(&registry, output_mode),
-        "enable" => handle_toggle(&registry, positional.first().copied(), ToggleAction::Enable, output_mode),
-        "disable" => handle_toggle(&registry, positional.first().copied(), ToggleAction::Disable, output_mode),
-        "verify" => handle_verify(&registry, positional.first().copied(), output_mode),
-        "remove" => handle_remove(&registry, positional.first().copied(), output_mode),
+        "install" => handle_install(&registry, &positional, install_mode, output_mode),
+        "list" => handle_list(&registry, &positional, output_mode),
+        "enable" => handle_toggle(&registry, &positional, ToggleAction::Enable, output_mode),
+        "disable" => handle_toggle(&registry, &positional, ToggleAction::Disable, output_mode),
+        "verify" => handle_verify(&registry, &positional, output_mode),
+        "remove" => handle_remove(&registry, &positional, output_mode),
         other => {
             eprintln!("[pony-plugin] unknown subcommand `{other}`");
-            print_plugin_help();
+            print_plugin_help_stderr();
             2
         }
     }
 }
 
-fn handle_install(registry: &PluginRegistry, target: Option<&str>, mode: PluginInstallMode, out: OutputMode) -> i32 {
-    let Some(dir) = target else {
+fn emit_json<T: Serialize>(value: &T) -> i32 {
+    match serde_json::to_string(value) {
+        Ok(encoded) => {
+            println!("{encoded}");
+            0
+        }
+        Err(err) => {
+            eprintln!("[pony-plugin] failed to encode JSON output: {err}");
+            1
+        }
+    }
+}
+
+fn handle_install(
+    registry: &PluginRegistry,
+    positional: &[&str],
+    mode: PluginInstallMode,
+    out: OutputMode,
+) -> i32 {
+    if positional.len() != 1 {
         eprintln!("[pony-plugin] usage: ponycli plugin install <bundle-dir> [--force]");
         return 2;
-    };
-    match registry.install_bundle(&PathBuf::from(dir), mode) {
+    }
+    match registry.install_bundle(&PathBuf::from(positional[0]), mode) {
         Ok(rec) => {
             if out == OutputMode::Json {
-                println!("{}", serde_json::to_string(&rec).unwrap_or_default());
-            } else {
-                println!(
-                    "Installed plugin {}@{} (sha256: {})",
-                    rec.name, rec.version, rec.manifest_sha256
-                );
+                return emit_json(&rec);
             }
+            println!(
+                "Installed plugin {}@{} (sha256: {})",
+                rec.name, rec.version, rec.manifest_sha256
+            );
             0
         }
         Err(err) => {
@@ -128,20 +154,25 @@ fn handle_install(registry: &PluginRegistry, target: Option<&str>, mode: PluginI
     }
 }
 
-fn handle_list(registry: &PluginRegistry, out: OutputMode) -> i32 {
+fn handle_list(registry: &PluginRegistry, positional: &[&str], out: OutputMode) -> i32 {
+    if !positional.is_empty() {
+        eprintln!("[pony-plugin] `list` does not accept positional arguments");
+        return 2;
+    }
     match registry.list_plugins() {
         Ok(list) => {
             if out == OutputMode::Json {
-                println!(
-                    "{}",
-                    serde_json::to_string(&json!({ "plugins": list })).unwrap_or_default()
-                );
-            } else if list.is_empty() {
+                return emit_json(&json!({ "plugins": list }));
+            }
+            if list.is_empty() {
                 println!("No plugins installed.");
             } else {
                 for rec in list {
                     let state = if rec.enabled { "enabled" } else { "disabled" };
-                    println!("{}@{} [{}] {}", rec.name, rec.version, state, rec.canonical_root);
+                    println!(
+                        "{}@{} [{}] {}",
+                        rec.name, rec.version, state, rec.canonical_root
+                    );
                 }
             }
             0
@@ -153,15 +184,21 @@ fn handle_list(registry: &PluginRegistry, out: OutputMode) -> i32 {
     }
 }
 
-fn handle_toggle(registry: &PluginRegistry, target: Option<&str>, action: ToggleAction, out: OutputMode) -> i32 {
+fn handle_toggle(
+    registry: &PluginRegistry,
+    positional: &[&str],
+    action: ToggleAction,
+    out: OutputMode,
+) -> i32 {
     let verb = match action {
         ToggleAction::Enable => "enable",
         ToggleAction::Disable => "disable",
     };
-    let Some(name) = target else {
+    if positional.len() != 1 {
         eprintln!("[pony-plugin] usage: ponycli plugin {verb} <name>");
         return 2;
-    };
+    }
+    let name = positional[0];
     let res = match action {
         ToggleAction::Enable => registry.enable_plugin(name),
         ToggleAction::Disable => registry.disable_plugin(name),
@@ -169,10 +206,9 @@ fn handle_toggle(registry: &PluginRegistry, target: Option<&str>, action: Toggle
     match res {
         Ok(rec) => {
             if out == OutputMode::Json {
-                println!("{}", serde_json::to_string(&rec).unwrap_or_default());
-            } else {
-                println!("Plugin {} is now {}d.", rec.name, verb);
+                return emit_json(&rec);
             }
+            println!("Plugin {} is now {verb}d.", rec.name);
             0
         }
         Err(err) => {
@@ -182,15 +218,17 @@ fn handle_toggle(registry: &PluginRegistry, target: Option<&str>, action: Toggle
     }
 }
 
-fn handle_verify(registry: &PluginRegistry, target: Option<&str>, out: OutputMode) -> i32 {
-    let Some(name) = target else {
+fn handle_verify(registry: &PluginRegistry, positional: &[&str], out: OutputMode) -> i32 {
+    if positional.len() != 1 {
         eprintln!("[pony-plugin] usage: ponycli plugin verify <name>");
         return 2;
-    };
-    match registry.verify_plugin(name) {
+    }
+    match registry.verify_plugin(positional[0]) {
         Ok(res) => {
             if out == OutputMode::Json {
-                println!("{}", serde_json::to_string(&res).unwrap_or_default());
+                if emit_json(&res) != 0 {
+                    return 1;
+                }
             } else if res.trusted {
                 println!("Plugin {} TRUSTED (sha256: {})", res.name, res.manifest_sha256);
             } else {
@@ -209,19 +247,18 @@ fn handle_verify(registry: &PluginRegistry, target: Option<&str>, out: OutputMod
     }
 }
 
-fn handle_remove(registry: &PluginRegistry, target: Option<&str>, out: OutputMode) -> i32 {
-    let Some(name) = target else {
+fn handle_remove(registry: &PluginRegistry, positional: &[&str], out: OutputMode) -> i32 {
+    if positional.len() != 1 {
         eprintln!("[pony-plugin] usage: ponycli plugin remove <name>");
         return 2;
-    };
+    }
+    let name = positional[0];
     match registry.remove_plugin(name) {
         Ok(removed) => {
             if out == OutputMode::Json {
-                println!(
-                    "{}",
-                    serde_json::to_string(&json!({ "name": name, "removed": removed }))
-                        .unwrap_or_default()
-                );
+                if emit_json(&json!({ "name": name, "removed": removed })) != 0 {
+                    return 1;
+                }
             } else if removed {
                 println!("Removed plugin {name}.");
             } else {
@@ -236,10 +273,15 @@ fn handle_remove(registry: &PluginRegistry, target: Option<&str>, out: OutputMod
     }
 }
 
-fn print_plugin_help() {
-    eprintln!(
-        "Usage: ponycli plugin <install|list|enable|disable|verify|remove> [args] [--registry-dir <dir>] [--json]\n\
-         \n\
-         Manages Pony Agent plugin bundles with dual path + SHA-256 trust verification."
-    );
+const PLUGIN_HELP_TEXT: &str = "\
+Usage: ponycli plugin <install|list|enable|disable|verify|remove> [args] [--registry-dir <dir>] [--json]
+
+Manages Pony Agent plugin bundles with dual path + SHA-256 trust verification.";
+
+fn print_plugin_help_stdout() {
+    println!("{PLUGIN_HELP_TEXT}");
+}
+
+fn print_plugin_help_stderr() {
+    eprintln!("{PLUGIN_HELP_TEXT}");
 }
