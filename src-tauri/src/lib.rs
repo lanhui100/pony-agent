@@ -17,39 +17,13 @@ use crate::commands::{
 };
 use crate::turn_task_registry::TurnTaskRegistry;
 use agent::control_plane::HostControlPlane;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
 
-/// 退出 flush 的幂等短路位（C5.3）：`ExitRequested` 与 `Exit` 共享，避免预算叠加。
-static EXIT_FLUSH_DONE: AtomicBool = AtomicBool::new(false);
-
-/// 退出路径的统一 OTel flush 出口（Wave-4 C5 / Wave-4.1 A5 / r2-dim1 attempt 2）。
-///
-/// 契约：
-/// - 有界：单次 flush 预算直接复用 core 的 [`pony_agent_core::agent::otel::EXIT_FLUSH_BUDGET_MS`]
-///   （= `EXPORT_TIMEOUT_MS` = 3000ms），**不再**在桌面端另立常量 —— 两份常量各写各的正是
-///   r2-dim1 attempt 1 的缺陷来源：core 侧预算 1000ms < 导出层 3000ms 时，
-///   「退出前 flush」在网络非瞬时下必然超时，等于没加；
-///   配合 `otel::shutdown()`（内部等待档位 0ms，队列已在 flush 中排空）退出总预算 ≤3000ms，
-///   满足 NFR `observability.exporter_flush_timeout_ms` 与 C5 验收判据#1；
-/// - 幂等：`ExitRequested` 与 `Exit` 共享 [`EXIT_FLUSH_DONE`] 短路，重复事件不再叠加预算；
-/// - 未装配（otel 装配失败/非桌面启动路径）时静默跳过；未完成只降级 warn JSON 日志；绝不 panic。
+/// 退出路径的统一 OTel flush 出口（Wave-4 C5 / Wave-4.1 A5 / r2-dim1 attempt 2）：
+/// 直接委托 core 单一真源 [`pony_agent_core::agent::otel::flush_on_exit`]（共享 3000ms 有界预算与
+/// 全局幂等短路，配合 `otel::shutdown()` 的 100ms 握手等待，总退出阻塞严格受控）。
 fn flush_otel_on_exit(stage: &str) {
-    if pony_agent_core::agent::otel::config().is_none() {
-        return;
-    }
-    if EXIT_FLUSH_DONE.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    if let Err(message) = pony_agent_core::agent::otel::force_flush(
-        pony_agent_core::agent::otel::EXIT_FLUSH_BUDGET_MS,
-    ) {
-        pony_agent_core::agent::otel::log::log_json(
-            "warn",
-            &format!("退出 flush（{stage}）未在预算内完成：{message}"),
-            None,
-        );
-    }
+    pony_agent_core::agent::otel::flush_on_exit(stage);
 }
 
 /// 进程级 run-event 处理器（Wave-4 C5 退出拦截）。
@@ -130,6 +104,7 @@ pub fn run() {
             // wave-51 C1（审计 §4 P0-1）：resource `service.version` 取安装包版本（单一来源：
             // 宿主注入 > env `PONY_OTEL_SERVICE_VERSION` > core crate 版本）。
             let app_version = app.package_info().version.to_string();
+            pony_agent_core::agent::otel::set_client_surface("desktop");
             if let Err(err) = pony_agent_core::agent::otel::init_with_service_version(
                 pony_agent_core::agent::otel::OtelConfig::from_settings(Some(&otel_settings)),
                 Some(app_version.as_str()),

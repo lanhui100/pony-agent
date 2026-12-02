@@ -127,36 +127,11 @@ impl AgentRuntime {
                 let otel_activity_batch = self
                     .telemetry_builder
                     .tool_activities_after_result(tool_call, &tool_result);
-                if let Some(otel_top_activity) = otel_activity_batch
-                    .iter()
-                    .find(|activity| activity.parent_activity_id.is_none())
-                {
-                    let otel_tool_error_kind = turn_tool_activity_error_kind(otel_top_activity);
-                    crate::agent::otel::record_tool_call_span_with_call_id_and_kind(
-                        crate::agent::otel::ToolSpanInput {
-                            tool_name: otel_top_activity
-                                .canonical_tool_name
-                                .clone()
-                                .unwrap_or_else(|| otel_top_activity.name.clone()),
-                            status: if otel_top_activity.status == "done" {
-                                "success".to_string()
-                            } else {
-                                "failed".to_string()
-                            },
-                            duration_ms: otel_top_activity
-                                .duration_seconds
-                                .map(|seconds| (seconds * 1000.0).round() as u64),
-                            error: turn_tool_activity_error_text(otel_top_activity),
-                            // P0-1：工具 span 的入参/结果预览（trace 可复盘的最小切片）。
-                            // 此处传原始串即可 —— 脱敏与 2KB 截断统一在 `tool_span_attributes` 内完成
-                            // （`None` ⇒ 不写键；序列化失败也不写，绝不用空串占位）。
-                            args_preview: serde_json::to_string(&tool_call.arguments).ok(),
-                            result_preview: Some(tool_result.output.clone()),
-                        },
-                        tool_call.call_id.clone(),
-                        otel_tool_error_kind.as_deref(),
-                    );
-                }
+                super::otel_bridge::record_top_tool_activity_span(
+                    &otel_activity_batch,
+                    tool_call,
+                    &tool_result,
+                );
                 tool_activities.extend(annotate_capability_tool_activities(
                     otel_activity_batch,
                     invocation_record,
@@ -681,11 +656,15 @@ impl AgentRuntime {
         // Wave43 task-8：turn root span（agent.turn）在入口创建、函数返回时 Drop 结束，覆盖同步轮全部终态出口。
         // ADR 0055 P0-3：序号取「会话已登记轮次数」（0-based），不再硬编码 0。
         // W3 trace：队友/子代理 runtime 继承宿主 traceparent（宿主 runtime 为 `None` ⇒ root）。
-        let mut otel_turn_scope = crate::agent::otel::begin_turn_trace_with_parent(
-            input.session_id.as_deref().unwrap_or(""),
+        let mut otel_turn_scope = super::otel_bridge::begin_turn_trace_with_input(
+            input.session_id.as_deref(),
             &sync_turn_id,
             turn_seq,
             self.parent_traceparent.as_deref(),
+            input
+                .display_message
+                .as_deref()
+                .unwrap_or(input.message.as_str()),
         );
         // Wave-7 B003（同步入口同构）：**turn 启动前**的用量治理判定（一次性、fail-open）。
         // 与流式入口同一策略与同一决策入口，避免「只挡流式 ⇒ 可绕过」。
@@ -925,9 +904,9 @@ impl AgentRuntime {
                         failed_result.session_summary.clone(),
                     );
                     self.apply_terminal_envelope_to_turn_result(&mut failed_result, &envelope);
-                    // Ask 等暂停态不是终态：相位留空（不输出该键），恢复后由其自身出口定相位。
+                    // Ask 等暂停态记录为中性 `suspended` 相位（不置 error）。
                     if failed_result.phase == SUSPENDED_TURN_PHASE {
-                        otel_turn_scope.set_phase("");
+                        otel_turn_scope.set_phase("suspended");
                     } else {
                         otel_turn_scope.set_phase("failed");
                     }
@@ -1258,12 +1237,7 @@ impl AgentRuntime {
         };
         self.apply_terminal_envelope_to_turn_result(&mut result, &terminal_envelope);
         // wave-54 C2：根 span 速度/耗时真值（生产路径唯一出口，数据源 = 本轮 per-call records）。
-        crate::agent::turn_flow::record_turn_speed_truth(
-            &mut otel_turn_scope,
-            &result.provider_call_records,
-            result.turn_duration_ms,
-        );
-        otel_turn_scope.set_phase("completed");
+        super::otel_bridge::finish_completed_sync_turn_scope(&mut otel_turn_scope, &result);
         result
     }
 

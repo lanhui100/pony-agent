@@ -171,13 +171,13 @@ fn c5_exit_requested_and_exit_must_trigger_force_flush() {
     let content = std::fs::read_to_string(&src_tauri_lib)
         .expect("src-tauri/src/lib.rs 必须可读");
 
-    // C5 契约明确要求：RunEvent::ExitRequested 与 RunEvent::Exit 均必须拦截并触发有界 force_flush
+    // C5 契约明确要求：RunEvent::ExitRequested 与 RunEvent::Exit 均必须拦截并触发有界 flush_on_exit / force_flush
     assert!(
         content.contains("ExitRequested"),
         "C5 违背：src-tauri/src/lib.rs 必须包含 RunEvent::ExitRequested 处理分支"
     );
     assert!(
-        content.contains("force_flush"),
-        "C5 违背：退出分支必须显式调用 otel::force_flush 强制刷盘"
+        content.contains("flush_on_exit") || content.contains("force_flush"),
+        "C5 违背：退出分支必须显式调用 otel::flush_on_exit 或 otel::force_flush 强制刷盘"
     );
 }

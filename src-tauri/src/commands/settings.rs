@@ -55,10 +55,29 @@ pub(crate) fn load_app_settings(app: AppHandle) -> AppSettings {
 }
 
 #[tauri::command]
-pub(crate) fn save_app_settings(settings: AppSettings) -> Result<AppSettings, String> {
-    let saved = AppSettingsStore::new().save_view(settings)?;
+#[expect(clippy::needless_pass_by_value, reason = "tauri::command injects AppHandle and deserializes settings by value")]
+pub(crate) fn save_app_settings(app: AppHandle, settings: AppSettings) -> Result<AppSettings, String> {
+    let store = AppSettingsStore::new();
+    let previous_otel = store.load_view().otel_settings_snapshot();
+    let saved = store.save_view(settings)?;
     // D7：保存即生效，无需重启；以落盘后的回显值为准（避免保存失败后门禁被误翻）。
     pony_agent_core::agent::otel::set_agent_trace_reporting(saved.agent_trace_reporting);
+    // OTel 连接参数（端点/Token/服务名/采样率）变更时即刻热重载 exporter，无需重启应用。
+    let next_otel = saved.otel_settings_snapshot();
+    if previous_otel != next_otel {
+        pony_agent_core::agent::otel::shutdown();
+        let app_version = app.package_info().version.to_string();
+        if let Err(err) = pony_agent_core::agent::otel::init_with_service_version(
+            pony_agent_core::agent::otel::OtelConfig::from_settings(Some(&next_otel)),
+            Some(app_version.as_str()),
+        ) {
+            pony_agent_core::agent::otel::log::log_json(
+                "warn",
+                &format!("otel 热重载失败，trace 上报已禁用：{err}"),
+                None,
+            );
+        }
+    }
     // Wave-5 K3：预算保存即生效（软告警门槛，不阻断请求）。
     pony_agent_core::agent::cost::set_budget_usd(saved.cost_budget_usd);
     // Wave-7：治理策略保存即生效（enforcement 仍需用户显式开启）。

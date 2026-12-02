@@ -1208,6 +1208,7 @@ impl ObservabilityBootstrap {
         );
 
         let snapshot = settings.otel_settings_snapshot();
+        pony_agent_core::agent::otel::set_client_surface("cli");
         if let Err(err) = pony_agent_core::agent::otel::init(
             pony_agent_core::agent::otel::OtelConfig::from_settings(Some(&snapshot)),
         ) {

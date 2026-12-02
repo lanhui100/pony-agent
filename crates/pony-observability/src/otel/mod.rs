@@ -22,6 +22,8 @@ pub mod spool;
 
 mod constants;
 pub use self::constants::*;
+mod export_replay;
+mod gzip_client;
 mod span_attrs;
 pub use self::span_attrs::*;
 mod span_guards;
@@ -858,102 +860,7 @@ pub fn force_export_session_trace(
     session_id: &str,
     traces: &[pony_protocol::session_types::TurnTraceRecord],
 ) -> Result<UploadTraceReceipt, String> {
-    // P1-3：空列表 ⇒ 空回执（**不** Err），让「无可上传内容」与「上传失败」在调用方彻底分开。
-    if traces.is_empty() {
-        return Ok(UploadTraceReceipt::default());
-    }
-    // P1-3：导出器未初始化属于「失败」而不是「崩溃」——原因写进回执 failures，
-    // 让前端如实显示「未完成上传」，而不是静默吞掉或只抛一个恐慌式错误。
-    let Some(state) = current_state() else {
-        return Ok(UploadTraceReceipt {
-            turns: 0,
-            trace_ids: Vec::new(),
-            failures: vec!["otel::force_export_session_trace：尚未 init，无法导出".to_string()],
-        });
-    };
-
-    // A8：按批量管道上限分块重放，**每块 flush 成功后才计入已交付**；
-    // 返回值是「实际完成 flush 的 turn 数」，不是入队条数。
-    //
-    // 总预算约束（Bounded Total Flush Budget）：
-    // 整个会话导出的总 flush 预算严格钉死为 FORCE_EXPORT_FLUSH_TIMEOUT_MS（3000ms），
-    // 跨 chunk 共享倒计时。进入每个 chunk 时若总预算已耗尽则立即返回 Err；
-    // 每块传递的等待时间为剩余预算（remaining_ms），从结构上杜绝 N 个 chunk 各自等待
-    // 3000ms 导致的 N×3000ms（如 2 块 6s）超时膨胀。
-    let total_deadline = std::time::Instant::now()
-        + Duration::from_millis(FORCE_EXPORT_FLUSH_TIMEOUT_MS);
-    let mut receipt = UploadTraceReceipt::default();
-    let chunks: Vec<&[pony_protocol::session_types::TurnTraceRecord]> =
-        traces.chunks(FORCE_EXPORT_CHUNK_TURNS).collect();
-    let total_chunks = chunks.len();
-
-    for (chunk_idx, chunk) in chunks.iter().enumerate() {
-        let remaining = total_deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            let skipped = total_chunks - chunk_idx;
-            receipt.failures.push(format!(
-                "otel::force_export_session_trace：整体导出预算已耗尽（{FORCE_EXPORT_FLUSH_TIMEOUT_MS}ms），剩余 {skipped} 个 chunk 未发送"
-            ));
-            break;
-        }
-        let chunk_timeout_ms = (remaining.as_millis() as u64)
-            .min(FORCE_EXPORT_FLUSH_TIMEOUT_MS)
-            .max(1);
-        // 本批 trace id 先暂存：只有本批 flush 成功才计入成功回执（部分成功不得被吞）。
-        let mut chunk_trace_ids: Vec<String> = Vec::with_capacity(chunk.len());
-
-        for (offset, record) in chunk.iter().enumerate() {
-            let record_session = record
-                .session_id
-                .as_deref()
-                .filter(|value| !value.is_empty())
-                .unwrap_or(session_id);
-            let mut attributes = to_key_values(turn_span_attributes(&TurnSpanInput {
-                session_id: record_session.to_string(),
-                user_id: None,
-                turn_id: record.turn_id.clone(),
-                sequence: record.sequence.unwrap_or(offset as u64),
-                phase: record.phase.clone(),
-                // P0-3：历史 trace 导出保持既有行为（不回填归因）。
-                failed_reason: None,
-                prompt_preview: None,
-                response_preview: None,
-            }));
-            // F6：逐 span 打「用户逐次授权」标记，只有这些 span 在关闭态被采样与放行。
-            attributes.push(KeyValue::new(ATTR_PONY_OTEL_FORCED, true));
-
-            let mut span = state.tracer.build_with_context(
-                opentelemetry::trace::SpanBuilder::from_name(SPAN_AGENT_TURN)
-                    .with_kind(opentelemetry::trace::SpanKind::Internal)
-                    .with_attributes(attributes),
-                &opentelemetry::Context::new(),
-            );
-            span.end();
-            if let Some(trace_id) = record
-                .trace_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                chunk_trace_ids.push(trace_id.to_string());
-            }
-        }
-        match flush_state(&state, chunk_timeout_ms) {
-            Ok(()) => {
-                receipt.turns += chunk.len();
-                receipt.trace_ids.extend(chunk_trace_ids);
-            }
-            Err(message) => {
-                receipt.failures.push(format!(
-                    "chunk {}/{}: {message}",
-                    chunk_idx + 1,
-                    total_chunks
-                ));
-            }
-        }
-    }
-
-    Ok(receipt)
+    Ok(export_replay::force_export_session_trace(session_id, traces))
 }
 
 /// W3C traceparent 上下文结构
@@ -1267,6 +1174,8 @@ fn build_turn_trace_guard(
         turn_started_at,
         turn_speed_recorded: false,
         turn_timing_recorded: false,
+        input_preview: None,
+        output_preview: None,
     }
 }
 
@@ -1306,6 +1215,7 @@ pub fn begin_turn_trace_with_parent(
                 ATTR_LANGFUSE_RELEASE,
                 current_release_version(),
             ));
+            push_surface_tag_attribute(&mut attributes);
             let parent = parent_context.clone().unwrap_or_else(Context::new);
             let mut span = state.tracer.build_with_context(
                 opentelemetry::trace::SpanBuilder::from_name(SPAN_AGENT_TURN)
@@ -1370,6 +1280,10 @@ pub struct TurnTraceGuard {
     /// 是否由调用方**显式**记录过速度 / timing（显式优先，不因派生覆盖）。
     turn_speed_recorded: bool,
     turn_timing_recorded: bool,
+    /// P0-1：整轮用户输入预览（Drop 时双轨写入 span + `langfuse.trace.input`）。
+    input_preview: Option<String>,
+    /// P0-1：整轮最终输出预览（Drop 时双轨写入 span + `langfuse.trace.output`）。
+    output_preview: Option<String>,
 }
 
 impl TurnTraceGuard {
@@ -1456,6 +1370,26 @@ impl TurnTraceGuard {
         self.turn_ttft_ms = ttft_ms;
         self.turn_calls = calls;
         self.turn_timing_recorded = true;
+    }
+
+    /// 记录本轮用户输入预览（门禁或 payload 开关关闭时零存储）。
+    pub fn record_input_preview(&mut self, prompt: &str) {
+        if self.span.is_some()
+            && capture_llm_payloads_enabled()
+            && !prompt.trim().is_empty()
+        {
+            self.input_preview = Some(prompt.to_string());
+        }
+    }
+
+    /// 记录本轮最终输出预览（门禁或 payload 开关关闭时零存储）。
+    pub fn record_output_preview(&mut self, response: &str) {
+        if self.span.is_some()
+            && capture_llm_payloads_enabled()
+            && !response.trim().is_empty()
+        {
+            self.output_preview = Some(response.to_string());
+        }
     }
 }
 
@@ -1625,6 +1559,8 @@ impl Drop for TurnTraceGuard {
         // 与子 span 共用 [`llm_usage_detail_attributes`] 同一份映射（键名/饱和/出现条件同源）。
         // 语义：本轮从未上报过某键 ⇒ 该键不输出（禁止 0 占位）；上报过 0 ⇒ 输出 0。
         let (turn_reasoning_tokens, turn_cached_input_tokens) = take_active_turn_usage_details();
+        let active_output = take_active_turn_output();
+        let output_preview = self.output_preview.take().or(active_output);
         if let Some(span) = self.span.as_mut() {
             for attribute in to_key_values(llm_usage_detail_attributes(
                 turn_reasoning_tokens,
@@ -1632,11 +1568,37 @@ impl Drop for TurnTraceGuard {
             )) {
                 span.set_attribute(attribute);
             }
+            write_turn_payload_attributes(
+                span,
+                self.input_preview.as_deref(),
+                output_preview.as_deref(),
+            );
         }
         if let Some(mut span) = self.span.take() {
             span.end();
         }
         unregister_active_turn(self.slot.take());
+    }
+}
+
+/// 将 turn 级输入/输出预览统一脱敏截断并写入 `gen_ai.*`、`langfuse.observation.*` 与 `langfuse.trace.*`。
+fn write_turn_payload_attributes(
+    span: &mut opentelemetry_sdk::trace::Span,
+    input_preview: Option<&str>,
+    output_preview: Option<&str>,
+) {
+    if !capture_llm_payloads_enabled() {
+        return;
+    }
+    if let Some(prompt) = input_preview.and_then(sanitize_and_truncate_llm_payload) {
+        span.set_attribute(KeyValue::new(ATTR_GEN_AI_PROMPT, prompt.clone()));
+        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBSERVATION_INPUT, prompt.clone()));
+        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_TRACE_INPUT, prompt));
+    }
+    if let Some(response) = output_preview.and_then(sanitize_and_truncate_llm_payload) {
+        span.set_attribute(KeyValue::new(ATTR_GEN_AI_COMPLETION, response.clone()));
+        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBSERVATION_OUTPUT, response.clone()));
+        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_TRACE_OUTPUT, response));
     }
 }
 
@@ -1712,11 +1674,35 @@ const BATCH_SCHEDULED_DELAY_MS: u64 = 5_000;
 /// `force_flush` 的等待上限夹值：与 `EXPORT_TIMEOUT_MS` / NFR `external_call_timeout_ms`
 /// 对齐为 **3000ms**（task-10：单次 flush 预算不得超基准）。
 const MAX_FLUSH_WAIT_MS: u64 = 3_000;
-/// 手动上传的分块大小 = 单批导出上限（A8：避免「入队成功但被队列丢弃」被当成已交付）。
-const FORCE_EXPORT_CHUNK_TURNS: usize = BATCH_MAX_EXPORT_BATCH_SIZE;
 
 /// 已装配的全局态；`None` 表示未 init（或已 shutdown）。
 static STATE: Mutex<Option<Arc<OtelState>>> = Mutex::new(None);
+
+/// 当前客户端形态标识（`desktop` / `tui` / `cli`），用于写入 `langfuse.trace.tags`。
+static CLIENT_SURFACE: Mutex<Option<String>> = Mutex::new(None);
+
+/// 登记当前宿主表面标识（非空去空白转小写；空串或纯空白清除）。
+pub fn set_client_surface(surface: &str) {
+    let normalized = surface.trim().to_ascii_lowercase();
+    let mut guard = CLIENT_SURFACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = (!normalized.is_empty()).then_some(normalized);
+}
+
+pub(super) fn push_surface_tag_attribute(attributes: &mut Vec<KeyValue>) {
+    let surface = CLIENT_SURFACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(surface) = surface {
+        let tag: opentelemetry::StringValue = format!("surface:{surface}").into();
+        attributes.push(KeyValue::new(
+            ATTR_LANGFUSE_TRACE_TAGS,
+            opentelemetry::Value::Array(opentelemetry::Array::String(vec![tag])),
+        ));
+    }
+}
 
 /// 全局装配态：provider + tracer + 生效配置 + 导出用 runtime。
 struct OtelState {
@@ -1887,10 +1873,15 @@ struct ActiveTurn {
     decode_calls: u64,
     /// 首个带 ttft 的 valid 调用首包耗时（不跨 hop 采样）。
     valid_ttft_ms: Option<u64>,
+    /// 本轮最终响应文本预览（供流式工具子轮等不直接持有 `TurnTraceGuard` 的路径写入）。
+    turn_output_preview: Option<String>,
 }
 
 /// turn 根 span 错误聚合前缀：工具执行失败（PA-154，谓词同 F5）。
 const TURN_ERROR_PREFIX_TOOL_FAILED: &str = "tool_failed";
+
+/// turn 根 span 错误聚合前缀：LLM 上游调用失败。
+const TURN_ERROR_PREFIX_LLM_FAILED: &str = "llm_failed";
 
 /// turn 根 span 错误聚合前缀：治理决策 block（PA-154，F6）。
 const TURN_ERROR_PREFIX_QUOTA_BLOCKED: &str = "quota_blocked";
@@ -1966,6 +1957,7 @@ fn register_active_turn(
         decode_generation_ms: 0,
         decode_calls: 0,
         valid_ttft_ms: None,
+        turn_output_preview: None,
     };
 
     // A9：优先按 tokio 任务 id 索引；无任务上下文时退回线程本地栈（不丢父 span）。
@@ -2361,6 +2353,45 @@ fn take_active_turn_cost() -> f64 {
     })
 }
 
+/// 记录当前活动 turn 的最终输出文本预览（门禁或 payload 开关关闭时零存储）。
+pub fn record_active_turn_output(response: &str) {
+    if !spans_allowed() || !capture_llm_payloads_enabled() || response.trim().is_empty() {
+        return;
+    }
+    let text = response.to_string();
+    if let Some(task_id) = current_task_id() {
+        let mut guard = ACTIVE_TURNS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = guard.get_mut(&task_id) {
+            entry.turn_output_preview = Some(text);
+        }
+        return;
+    }
+    THREAD_TURNS.with(|stack| {
+        if let Some(entry) = stack.borrow_mut().last_mut() {
+            entry.turn_output_preview = Some(text);
+        }
+    });
+}
+
+fn take_active_turn_output() -> Option<String> {
+    if let Some(task_id) = current_task_id() {
+        let mut guard = ACTIVE_TURNS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        return guard
+            .get_mut(&task_id)
+            .and_then(|entry| entry.turn_output_preview.take());
+    }
+    THREAD_TURNS.with(|stack| {
+        stack
+            .borrow_mut()
+            .last_mut()
+            .and_then(|entry| entry.turn_output_preview.take())
+    })
+}
+
 /// 把一次子 span 错误聚合到**当前活动 turn**（PA-154：根 span 错误承接）。
 ///
 /// 语义：与成本聚合同源——按 tokio task id 索引，无任务上下文时退回线程本地栈；
@@ -2715,6 +2746,12 @@ fn build_runtime_exporter(
         .with_endpoint(traces_endpoint(&config.endpoint))
         .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
         .with_timeout(Duration::from_millis(EXPORT_TIMEOUT_MS));
+
+    // 仅远端 OTLP 出口启用 gzip 请求体压缩；本机回环保持明文以兼容既有 wire 测试。
+    if is_remote_endpoint(&config.endpoint) {
+        let gzip_client = gzip_client::GzipReqwestClient::new(Duration::from_millis(EXPORT_TIMEOUT_MS))?;
+        builder = builder.with_http_client(gzip_client);
+    }
 
     let headers: HashMap<String, String> = config.headers.iter().cloned().collect();
     if !headers.is_empty() {

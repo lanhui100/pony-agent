@@ -322,6 +322,11 @@ fn closed_gate_manual_upload_exports_only_forced_spans() {
     let receipt = force_export_session_trace("sess-forced-upload", &traces)
         .expect("关闭态手动上传必须成功（旁路按 span 打标）");
     assert_eq!(receipt.turns, 2, "A8/P1-3：回执 turns 必须是实际完成 flush 的 turn 数");
+    assert_eq!(
+        receipt.trace_ids.len(),
+        2,
+        "P1-3：即使 record.trace_id 为空也必须返回 2 条真实导出 trace_id"
+    );
     assert!(receipt.failures.is_empty(), "P1-3：成功导出不得带失败原因：{receipt:?}");
     assert!(!is_reporting_enabled(), "F6：手动上传不得改写门禁末态");
 
@@ -1576,4 +1581,106 @@ fn p3_precreated_tool_span_is_consumed_by_call_id() {
     drop(turn);
     shutdown();
     set_reporting_enabled(false);
+}
+
+#[test]
+fn force_export_replay_returns_fresh_trace_ids_and_emits_child_spans() {
+    let _guard = test_lock();
+    shutdown();
+    set_reporting_enabled(false);
+
+    let (port, sink) = spawn_local_otlp_sink(Duration::from_millis(1_500));
+    init(OtelConfig {
+        endpoint: format!("http://127.0.0.1:{port}"),
+        service_name: "unit-replay-children".to_string(),
+        sampling_ratio: 1.0,
+        headers: Vec::new(),
+    })
+    .expect("回环端点必须可装配");
+
+    let traces = vec![pony_protocol::session_types::TurnTraceRecord {
+        turn_id: "turn-replay-1".to_string(),
+        session_id: Some("sess-replay-children".to_string()),
+        trace_id: None,
+        cost_usd: Some(0.012345),
+        sequence: Some(3),
+        title: "replay".to_string(),
+        phase: "completed".to_string(),
+        provider_name: Some("OpenRouter".to_string()),
+        provider_protocol: Some("openai-completions".to_string()),
+        provider_model: Some("gpt-4.1-mini".to_string()),
+        provider_call_records: vec![pony_protocol::telemetry::ProviderCallCacheRecord {
+            request_kind: pony_protocol::telemetry::ProviderRequestKind::InitialRequest,
+            provider_source: Some("primary".to_string()),
+            provider_mode: Some("stream".to_string()),
+            input_tokens: Some(120),
+            cache_hit_input_tokens: Some(30),
+            cache_hit_source: None,
+            cache_miss_input_tokens: Some(90),
+            reasoning_tokens: Some(12),
+            output_tokens: Some(45),
+            total_tokens: Some(165),
+            first_token_latency_ms: Some(180),
+            turn_duration_ms: Some(900),
+            usage_origin: Some("provider".to_string()),
+            context_input_tokens: Some(120),
+            ..Default::default()
+        }],
+        tool_activities: vec![
+            pony_protocol::telemetry::TurnToolActivity {
+                id: "call-top-1".to_string(),
+                name: "Run".to_string(),
+                canonical_tool_name: Some("bash".to_string()),
+                display_name_zh: None,
+                status: "done".to_string(),
+                description: "run cmd".to_string(),
+                arguments_text: None,
+                result_text: None,
+                duration_seconds: Some(0.25),
+                parent_activity_id: None,
+                artifacts: None,
+                error: None,
+                capability_invocation: None,
+            },
+            pony_protocol::telemetry::TurnToolActivity {
+                id: "call-nested-ignored".to_string(),
+                name: "nested".to_string(),
+                canonical_tool_name: None,
+                display_name_zh: None,
+                status: "done".to_string(),
+                description: "child".to_string(),
+                arguments_text: None,
+                result_text: None,
+                duration_seconds: Some(0.05),
+                parent_activity_id: Some("call-top-1".to_string()),
+                artifacts: None,
+                error: None,
+                capability_invocation: None,
+            },
+        ],
+        ..Default::default()
+    }];
+
+    let receipt = force_export_session_trace("sess-replay-children", &traces)
+        .expect("关闭态手动上传必须成功");
+    assert_eq!(receipt.turns, 1);
+    assert!(receipt.failures.is_empty(), "{receipt:?}");
+    assert_eq!(receipt.trace_ids.len(), 1, "即使 record.trace_id 为 None 也必须返回真实导出 trace_id");
+    let trace_id = &receipt.trace_ids[0];
+    assert!(
+        is_lower_hex(trace_id, 32),
+        "trace_id 必须是 32 位小写十六进制：{trace_id}"
+    );
+
+    shutdown();
+    let bodies = sink.join().expect("sink join");
+    let wire = String::from_utf8_lossy(&bodies).to_string();
+    assert!(wire.contains(SPAN_AGENT_TURN), "必须包含 agent.turn");
+    assert!(wire.contains(SPAN_LLM_CHAT), "必须重放 llm.chat 子 span");
+    assert!(wire.contains(SPAN_TOOL_CALL), "必须重放顶层 tool.call 子 span");
+    assert!(wire.contains("call-top-1"), "顶层 tool call_id 必须保留");
+    assert!(!wire.contains("call-nested-ignored"), "嵌套子活动不应重复提升为顶层 tool.call");
+    assert!(wire.contains(ATTR_LANGFUSE_RELEASE), "必须写入 langfuse.release");
+    assert!(wire.contains(ATTR_GEN_AI_COST_USD), "必须写入 gen_ai.cost.usd");
+    assert!(wire.contains("gpt-4.1-mini"), "llm.chat 必须携带模型名");
 }

@@ -320,36 +320,11 @@ impl AgentRuntime {
                 let otel_activity_batch = self
                     .telemetry_builder
                     .tool_activities_after_result(&current_tool_call, &tool_result);
-                if let Some(otel_top_activity) = otel_activity_batch
-                    .iter()
-                    .find(|activity| activity.parent_activity_id.is_none())
-                {
-                    let otel_tool_error_kind = turn_tool_activity_error_kind(otel_top_activity);
-                    crate::agent::otel::record_tool_call_span_with_call_id_and_kind(
-                        crate::agent::otel::ToolSpanInput {
-                            tool_name: otel_top_activity
-                                .canonical_tool_name
-                                .clone()
-                                .unwrap_or_else(|| otel_top_activity.name.clone()),
-                            status: if otel_top_activity.status == "done" {
-                                "success".to_string()
-                            } else {
-                                "failed".to_string()
-                            },
-                            duration_ms: otel_top_activity
-                                .duration_seconds
-                                .map(|seconds| (seconds * 1000.0).round() as u64),
-                            error: turn_tool_activity_error_text(otel_top_activity),
-                            // P0-1：工具 span 的入参/结果预览（trace 可复盘的最小切片）。
-                            // 此处传原始串即可 —— 脱敏与 2KB 截断统一在 `tool_span_attributes` 内完成
-                            // （`None` ⇒ 不写键；序列化失败也不写，绝不用空串占位）。
-                            args_preview: serde_json::to_string(&current_tool_call.arguments).ok(),
-                            result_preview: Some(tool_result.output.clone()),
-                        },
-                        current_tool_call.call_id.clone(),
-                        otel_tool_error_kind.as_deref(),
-                    );
-                }
+                super::otel_bridge::record_top_tool_activity_span(
+                    &otel_activity_batch,
+                    &current_tool_call,
+                    &tool_result,
+                );
                 tool_activities.extend(annotate_capability_tool_activities(
                     otel_activity_batch,
                     invocation_record,
@@ -1593,6 +1568,7 @@ impl AgentRuntime {
             if let Some(lease) = injection_lease {
                 self.ack_pending_ask_injection(lease, "completed");
             }
+            crate::agent::otel::record_active_turn_output(&response.output_text);
             emit_stream_event(
                 sink,
                 "turn:completed",
@@ -1683,6 +1659,7 @@ impl AgentRuntime {
             turn_seq,
             self.parent_traceparent.as_deref(),
         );
+        otel_turn_scope.record_input_preview(checkpoint_user);
         // T2-1：流式 turn 的 session/run/turn 事实在本 turn 内部解析，并随每次工具调用
         // 显式下传（Ask 控制请求因此仍绑定真实调用；并发 turn 之间不再共享任何槽位）。
         let mut governed_context = self.resolve_governed_turn_context(&input, &facts);
@@ -2891,12 +2868,9 @@ impl AgentRuntime {
                 .load_checkpoint(Some(turn_id.as_str()), input.session_id.as_deref())
                 .map(|checkpoint| checkpoint.status)
                 .unwrap_or_default();
-            otel_turn_scope.set_phase(match otel_delegated_status.as_str() {
-                "completed" => "completed",
-                "cancelled" | "aborted" => "cancelled",
-                "failed" | "error" => "failed",
-                _ => "",
-            });
+            otel_turn_scope.set_phase(super::otel_bridge::resolve_delegated_turn_phase(
+                &otel_delegated_status,
+            ));
             return;
         }
 
@@ -3376,6 +3350,7 @@ impl AgentRuntime {
             Some(persisted.session_summary),
             input.session_id.clone(),
         );
+        otel_turn_scope.record_output_preview(&first_decision.output_text);
         otel_turn_scope.set_phase("completed");
     }
 }

@@ -769,11 +769,20 @@ fn ot7_issue_reporting_keep_surface_still_exists() {
         "D6/A7 保留面被过度删除（issue/error 上报必须不受 trace 下线影响）：{missing:#?}"
     );
 
-    let host = crate_source("../../src-tauri/src/lib.rs");
+    let mut host_files: Vec<PathBuf> = Vec::new();
+    collect_rust_files(&repo_root().join(TAURI_SRC_RELATIVE), &mut host_files);
+    let host_joined: String = host_files
+        .iter()
+        .map(|path| {
+            std::fs::read_to_string(path)
+                .unwrap_or_else(|err| panic!("必须可读 {}：{err}", path.display()))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let missing_call_sites: Vec<&str> = KEPT_HOST_CALL_SITES
         .iter()
         .copied()
-        .filter(|site| !host.contains(*site))
+        .filter(|site| !host_joined.contains(*site))
         .collect();
     assert!(
         missing_call_sites.is_empty(),
@@ -1126,9 +1135,9 @@ fn ot8_settings_bridge_syncs_core_gate_on_load_and_save() {
         "OT-8d：`{api_file}` 的 set_agent_trace_reporting 必须桥接到 otel 门禁，实际函数体：{api_body}"
     );
 
-    // 2) 启动加载路径必须把持久化值同步给 core 门禁。
-    let lib = read_repo_source("src-tauri/src/lib.rs");
-    let load_body = function_body(&lib, "fn load_app_settings");
+    // 2) 启动加载路径必须把持久化值同步给 core 门禁（拆分后位于 commands/settings.rs）。
+    let settings_src = read_repo_source("src-tauri/src/commands/settings.rs");
+    let load_body = function_body(&settings_src, "fn load_app_settings");
     assert!(
         load_body.contains("set_agent_trace_reporting("),
         "OT-8d：load_app_settings 必须调用 set_agent_trace_reporting（启动即按持久化值生效），实际函数体：{load_body}"
@@ -1139,7 +1148,7 @@ fn ot8_settings_bridge_syncs_core_gate_on_load_and_save() {
     );
 
     // 3) 保存路径同样必须同步（否则开关开启后需重启才生效）。
-    let save_body = function_body(&lib, "fn save_app_settings");
+    let save_body = function_body(&settings_src, "fn save_app_settings");
     assert!(
         save_body.contains("set_agent_trace_reporting("),
         "OT-8d：save_app_settings 必须调用 set_agent_trace_reporting（保存即生效），实际函数体：{save_body}"

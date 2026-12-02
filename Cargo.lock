@@ -3887,10 +3887,14 @@ dependencies = [
 name = "pony-observability"
 version = "0.1.180"
 dependencies = [
+ "bytes",
  "chrono",
  "dirs 6.0.0",
+ "flate2",
  "futures-util",
+ "http",
  "opentelemetry",
+ "opentelemetry-http",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "pony-protocol",
