@@ -170,6 +170,10 @@ fn style_accent() -> Style {
     Style::default().fg(theme::ACCENT)
 }
 
+fn style_accent_dim() -> Style {
+    Style::default().fg(theme::ACCENT_DIM)
+}
+
 fn style_warn() -> Style {
     Style::default().fg(theme::WARN)
 }
@@ -220,7 +224,7 @@ fn plan_segment(state: &TuiState) -> Option<StyledSegment> {
     }
 }
 
-/// 任务摘要段：`✓ 任务 {done}/{total}`（有阻塞补 ` (✕N)`），全部完成时隐藏。
+/// 任务摘要段：`✓ 任务 {done}/{total}`（有阻塞补 ` (!N)`），全部完成时隐藏。
 ///
 /// 合并本会话 todo 与团队任务的**已完成/总数**：两者是不同数据源，相加不重复计数。
 /// 语法与抽屉 Tasks 页签的 `done/total` 一致。
@@ -236,14 +240,14 @@ fn tasks_segment(glance: &TaskGlance) -> Option<StyledSegment> {
     ];
     if glance.team_blocked > 0 {
         spans.push(Span::styled(
-            format!(" (✕{})", glance.team_blocked),
+            format!(" (!{})", glance.team_blocked),
             style_danger(),
         ));
     }
     Some(spans)
 }
 
-/// 智能体摘要段：`◆ 智能体 {running}` / `◆ 智能体 ✕{attention}` / `◆ 智能体 {running} (✕{attention})`。
+/// 智能体摘要段：`◆ 智能体 {running}` / `◆ 智能体 !{attention}` / `◆ 智能体 {running} (!{attention})`。
 ///
 /// 合并三类运行态：Teammate driving（非 failed、非 lead）+ 运行中子代理 + 活跃 ACP 委派；
 /// 需关注数取 failed Teammate + failed 子代理。
@@ -259,39 +263,71 @@ fn agents_segment(glance: &TaskGlance) -> Option<StyledSegment> {
         (0, attention) => Some(vec![
             Span::styled("◆", style_danger()),
             Span::styled(" 智能体 ", style_muted()),
-            Span::styled(format!("✕{attention}"), style_danger()),
+            Span::styled(format!("!{attention}"), style_danger()),
         ]),
         (running, attention) => Some(vec![
             Span::styled("◆", style_accent()),
             Span::styled(format!(" 智能体 {running}"), style_muted()),
-            Span::styled(format!(" (✕{attention})"), style_danger()),
+            Span::styled(format!(" (!{attention})"), style_danger()),
         ]),
     }
 }
 
-/// 后台任务摘要段：`◈ 后台 {running}` / `◈ 后台 ✕{attention}` / `◈ 后台 {running} (✕{attention})`。
+/// 是否存在运行中的后台作业（供事件循环时钟驱动门复用，空闲期也能推进低频微动效）。
+pub(crate) fn has_running_background_jobs(state: &TuiState) -> bool {
+    state
+        .jobs_state
+        .as_ref()
+        .is_some_and(|view| view.counts().0 > 0)
+}
+
+/// 后台运行中图标的同族几何轻呼吸：`◈`（ACCENT）↔ `◇`（ACCENT_DIM）。
 ///
-/// 与智能体、任务段保持统一计数语法（不再使用与段分隔符冲突的 `1·✘1`）。
+/// 流式期 `spinner_tick` 为 160ms 档，这里做 3 倍分频（~480ms/拍），与空闲期 450ms 呼吸节拍对齐，
+/// 避免主对话流式输出时底栏后台图标突然加速闪烁。
+fn jobs_running_glyph(spinner_tick: usize, is_streaming: bool) -> (&'static str, Style) {
+    let phase = if is_streaming {
+        (spinner_tick / 3) % 2
+    } else {
+        spinner_tick % 2
+    };
+    if phase == 0 {
+        ("◈", style_accent())
+    } else {
+        ("◇", style_accent_dim())
+    }
+}
+
+/// 后台任务摘要段：`◈ 后台 {running}` / `◈ 后台 !{attention}` / `◈ 后台 {running} (!{attention})`。
+///
+/// 运行中图标使用低频几何呼吸（`◈` ↔ `◇`）；纯异常态保持静态红 `◈`。
+/// 与智能体、任务段保持统一计数语法（不再使用与段分隔符冲突的 `1·✘1` 或易误读为乘号的 `✕N`）。
 /// 只统计当前会话归属的作业（契约 B012，`jobs_state` 已按 `state.session_id` 过滤）。
 fn jobs_segment(state: &TuiState) -> Option<StyledSegment> {
     let view = state.jobs_state.as_ref()?;
     let (running, attention) = view.counts();
     match (running, attention) {
         (0, 0) => None,
-        (running, 0) => Some(vec![
-            Span::styled("◈", style_accent()),
-            Span::styled(format!(" 后台 {running}"), style_muted()),
-        ]),
+        (running, 0) => {
+            let (glyph, glyph_style) = jobs_running_glyph(state.spinner_tick, state.is_streaming);
+            Some(vec![
+                Span::styled(glyph, glyph_style),
+                Span::styled(format!(" 后台 {running}"), style_muted()),
+            ])
+        }
         (0, attention) => Some(vec![
             Span::styled("◈", style_danger()),
             Span::styled(" 后台 ", style_muted()),
-            Span::styled(format!("✕{attention}"), style_danger()),
+            Span::styled(format!("!{attention}"), style_danger()),
         ]),
-        (running, attention) => Some(vec![
-            Span::styled("◈", style_accent()),
-            Span::styled(format!(" 后台 {running}"), style_muted()),
-            Span::styled(format!(" (✕{attention})"), style_danger()),
-        ]),
+        (running, attention) => {
+            let (glyph, glyph_style) = jobs_running_glyph(state.spinner_tick, state.is_streaming);
+            Some(vec![
+                Span::styled(glyph, glyph_style),
+                Span::styled(format!(" 后台 {running}"), style_muted()),
+                Span::styled(format!(" (!{attention})"), style_danger()),
+            ])
+        }
     }
 }
 
