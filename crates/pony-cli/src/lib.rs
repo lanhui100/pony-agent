@@ -6,6 +6,7 @@
 
 pub mod acp_server;
 pub mod http_server;
+pub mod plugin_cli;
 pub mod serve_cli;
 
 use pony_agent_core::agent::config::ProviderRegistryStore;

@@ -95,3 +95,24 @@ pub(crate) fn inspect_skill(
 ) -> Option<SkillDescriptor> {
     control_plane.inspect_skill(SkillInspectionQuery { skill_id })
 }
+
+/// P2-C：列出本机已安装的插件 Bundle 记录（异步卸载到阻塞线程池）。
+#[tauri::command]
+pub(crate) async fn list_installed_plugins(
+) -> Result<Vec<pony_agent_core::agent::plugin_host::bundle::InstalledPluginRecord>, String> {
+    BlockingHelper::spawn(|| {
+        pony_agent_core::agent::plugin_host::bundle::PluginRegistry::default_local().list_plugins()
+    })
+    .await?
+}
+
+/// P2-C：列出当前已启用且通过路径+SHA-256 双重信任校验的插件桌面 UI 槽位。
+#[tauri::command]
+pub(crate) async fn list_plugin_ui_slots(
+) -> Result<Vec<pony_agent_core::agent::plugin_host::bundle::ResolvedPluginUiSlot>, String> {
+    BlockingHelper::spawn(|| {
+        pony_agent_core::agent::plugin_host::bundle::PluginRegistry::default_local()
+            .list_active_ui_slots()
+    })
+    .await?
+}

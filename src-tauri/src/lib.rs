@@ -229,6 +229,8 @@ pub fn run() {
             capability::inspect_capability_source,
             capability::list_skills,
             capability::inspect_skill,
+            capability::list_installed_plugins,
+            capability::list_plugin_ui_slots,
             diagnostics::record_stream_debug_metrics,
             diagnostics::load_stream_debug_metrics,
             diagnostics::append_frontend_trace_events,

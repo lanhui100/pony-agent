@@ -55,6 +55,7 @@
 //! Object，见 `agent/process/windows_job.rs`；其可见性已放开到 crate 级（B165），但插件传输层
 //! 接线不在本批范围）。
 
+pub mod bundle;
 pub mod capability;
 pub mod manifest;
 pub mod supervisor;
