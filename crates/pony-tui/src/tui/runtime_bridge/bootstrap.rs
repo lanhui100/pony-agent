@@ -21,7 +21,7 @@ use crate::tui::{
 };
 
 use super::control_requests::sync_pending_control_request;
-use super::session_ops::{hydrate_goal_state, hydrate_state_from_session};
+use super::session_ops::{SelectionReset, hydrate_goal_state, hydrate_state_from_session, refresh_session_selector};
 use super::turn_sink::{DynamicProviderResolver, sync_state_with_registry};
 
 pub(crate) fn build_control_plane(workspace: &std::path::Path, gateway_url: &str, model: &str) -> HostControlPlane {
@@ -384,6 +384,11 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
         .ok();
     // wave-38 D1：记住启动目录绑定，作为恢复「无归属/死归属」会话时的回退基准。
     state.startup_workspace_id.clone_from(&state.active_workspace_id);
+
+    // 空态初始化页最近会话预览：控制面就绪后预装载可见会话列表（零额外启动首帧延迟）。
+    if resume_session.is_none() {
+        refresh_session_selector(&mut state, &control_plane, SelectionReset::Reset);
+    }
 
     // `pony resume <id>`：workspace 归属登记完成后再装载快照（hydrate 依赖 startup_workspace_id）。
     if let Some(resume) = resume_session.as_ref() {

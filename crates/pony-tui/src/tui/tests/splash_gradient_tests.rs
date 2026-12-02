@@ -14,10 +14,10 @@ fn master_rgb_at(cols: usize, rows: usize, rgb: &[u8], x: usize, y: usize) -> [u
 /// 这是「单一真值源 = 官方母版重采样」的编译期 + 运行期双重锚点。
 #[test]
 fn splash_coverage_tables_match_declared_dims() {
-    assert_eq!(splash_coverage::RICH_COLS, 14, "Rich 档列数");
-    assert_eq!(splash_coverage::RICH_ROWS, 16, "Rich 档子像素行数");
-    assert_eq!(splash_coverage::COMPACT_COLS, 11, "Compact 档列数");
-    assert_eq!(splash_coverage::COMPACT_ROWS, 12, "Compact 档子像素行数");
+    assert_eq!(splash_coverage::RICH_COLS, 18, "Rich 档列数");
+    assert_eq!(splash_coverage::RICH_ROWS, 20, "Rich 档子像素行数");
+    assert_eq!(splash_coverage::COMPACT_COLS, 12, "Compact 档列数");
+    assert_eq!(splash_coverage::COMPACT_ROWS, 14, "Compact 档子像素行数");
 
     assert_eq!(
         splash_coverage::RICH_COVERAGE.len(),
@@ -66,9 +66,9 @@ fn splash_coverage_tables_match_declared_dims() {
 
 #[test]
 fn splash_logo_asset_decodes_for_image_protocol() {
-    // 位图由同一 master 生成，铺满 Rich 档字符矩形（14×8 格 × 8×16 像素 × 4 超采样）。
+    // 位图由同一 master 高分辨率直出，铺满 Rich 档字符矩形（18×10 格 × 8×16 像素 × 4 超采样）。
     let img = image::load_from_memory(SPLASH_LOGO_PNG).expect("内嵌品牌标必须可解码");
-    assert_eq!((img.width(), img.height()), (448, 512));
+    assert_eq!((img.width(), img.height()), (576, 640));
 }
 
 #[test]
@@ -196,13 +196,15 @@ fn splash_protocol_detection_is_env_only_and_fail_closed() {
 /// 说明文字互相命中。
 #[test]
 fn splash_probe_never_reads_stdin() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tui.rs");
-    let source = std::fs::read_to_string(path).expect("读取 tui.rs 源码");
     let forbidden = ["from_query", "_stdio("].concat();
-    assert!(
-        !source.contains(&forbidden),
-        "启动期品牌标探测必须保持零 stdin 读：`{forbidden}` 会吞用户按键并关闭 raw mode"
-    );
+    for rel in ["/src/tui.rs", "/src/tui/splash.rs"] {
+        let path = format!("{}{rel}", env!("CARGO_MANIFEST_DIR"));
+        let source = std::fs::read_to_string(&path).expect("读取源码");
+        assert!(
+            !source.contains(&forbidden),
+            "启动期品牌标探测必须保持零 stdin 读（{rel}）：`{forbidden}` 会吞用户按键并关闭 raw mode"
+        );
+    }
 }
 
 // ── 母版真色表：配色即母版，不再走自造渐变 ─────────────────────────────────
@@ -562,5 +564,155 @@ fn generate_script_check_is_idempotent() {
         "splash 生成产物漂移，请运行 python3 scripts/generate-splash-logo.py：\nstdout={}\nstderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+
+// ── 清晰度升级与空态工作台门禁 ─────────────────────────────────────────────
+
+#[test]
+fn splash_hidpi_default_font_px_avoids_low_res_downscale() {
+    assert_eq!(default_font_px_for_protocol(ProtocolType::Kitty), (16, 32));
+    assert_eq!(default_font_px_for_protocol(ProtocolType::Iterm2), (16, 32));
+    assert_eq!(default_font_px_for_protocol(ProtocolType::Sixel), (8, 16));
+    assert_eq!(default_font_px_for_protocol(ProtocolType::Halfblocks), (8, 16));
+}
+
+#[test]
+fn splash_long_workspace_path_does_not_downgrade_rich_tier() {
+    let mut state = TuiState::default();
+    state.model = "claude-opus-4-6-thinking-super-long-model-name".to_string();
+    state.current_provider_id = "antigravity-enterprise".to_string();
+    state.workspace = std::path::PathBuf::from(
+        "/Users/developer/very/deeply/nested/workspace/directory/pony-agent-monorepo",
+    );
+    let (lines, _) = splash_banner(&state, 80, 32).expect("80x32 应展示品牌画");
+    assert_eq!(
+        lines.len(),
+        splash_coverage::RICH_ROWS / 2,
+        "长路径应优雅截断，不得把 Rich 档挤降档"
+    );
+    assert!(
+        lines.iter().all(|l| l.width() <= 80),
+        "截断后每行宽度不得超过终端宽度 80"
+    );
+}
+
+#[test]
+fn splash_compact_narrow_widths_never_overflow_and_tear_logo() {
+    let mut state = TuiState::default();
+    state.model = "claude-opus-4-6-thinking".to_string();
+    state.current_provider_id = "ponyllm".to_string();
+    state.workspace = std::path::PathBuf::from("/home/dev/pony-agent");
+    // 特别覆盖 35..=37 列边界：Compact 标题行省略版本号后必须严格不超宽、不折行撕裂字符画。
+    for width in 20..=45 {
+        if let Some((lines, _)) = splash_banner(&state, width, 24) {
+            for (idx, line) in lines.iter().enumerate() {
+                assert!(
+                    line.width() <= width,
+                    "width={width} 第 {idx} 行溢出：{} > {width}",
+                    line.width()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn splash_curated_commands_all_exist_in_available_commands() {
+    for (cmd, _) in SPLASH_CURATED_COMMANDS {
+        assert!(
+            AVAILABLE_COMMANDS.iter().any(|(avail, _)| avail == cmd),
+            "首页精选命令 `{cmd}` 必须存在于 AVAILABLE_COMMANDS 中"
+        );
+    }
+}
+
+#[test]
+fn splash_workbench_renders_two_columns_and_recent_sessions() {
+    let mut state = TuiState::default();
+    state.session_id = "current-empty".to_string();
+    state.active_workspace_id = Some("ws-a".to_string());
+    state.session_list = vec![
+        SessionItem {
+            id: "current-empty".to_string(),
+            title: "当前空会话不应出现".to_string(),
+            updated_at: "刚刚".to_string(),
+            turn_count: 0,
+            workspace_id: Some("ws-a".to_string()),
+            workspace_label: Some("pony-agent".to_string()),
+            archived: false,
+        },
+        SessionItem {
+            id: "sess-archived".to_string(),
+            title: "已归档会话".to_string(),
+            updated_at: "10:00".to_string(),
+            turn_count: 2,
+            workspace_id: Some("ws-a".to_string()),
+            workspace_label: Some("pony-agent".to_string()),
+            archived: true,
+        },
+        SessionItem {
+            id: "sess-other".to_string(),
+            title: "其他工作区超长标题验证截断与对齐边界对齐测试任务说明".to_string(),
+            updated_at: "昨天".to_string(),
+            turn_count: 3,
+            workspace_id: Some("ws-b".to_string()),
+            workspace_label: Some("other-repo".to_string()),
+            archived: false,
+        },
+        SessionItem {
+            id: "sess-local".to_string(),
+            title: "优化 TUI 启动页清晰度".to_string(),
+            updated_at: "06:30".to_string(),
+            turn_count: 5,
+            workspace_id: Some("ws-a".to_string()),
+            workspace_label: Some("pony-agent".to_string()),
+            archived: false,
+        },
+    ];
+
+    let picked = splash_recent_sessions(&state, 2);
+    assert_eq!(picked.len(), 2);
+    assert_eq!(picked[0].id, "sess-local", "优先展示当前工作区最近会话，且排除当前空会话");
+    assert_eq!(picked[1].id, "sess-other", "不足 2 条时补充其他工作区最近会话");
+
+    let wide = splash_workbench_lines(&state, 100, true);
+    let hairline_w = 2 + 82;
+    for (idx, line) in wide.iter().enumerate() {
+        assert!(
+            line.width() <= hairline_w,
+            "宽屏第 {idx} 行超出工作台右缘：{} > {hairline_w}",
+            line.width()
+        );
+    }
+    let wide_text: String = wide
+        .iter()
+        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(wide_text.contains("快速开始"));
+    assert!(wide_text.contains("常用快捷键"));
+    assert!(wide_text.contains("最近会话"));
+    assert!(wide_text.contains("优化 TUI 启动页清晰度"));
+    assert!(wide_text.contains("other-repo · "));
+    assert!(!wide_text.contains("当前空会话不应出现"));
+    assert!(wide_text.contains("键入 / 查看全部命令"));
+
+    let narrow = splash_workbench_lines(&state, 56, false);
+    let narrow_text: String = narrow
+        .iter()
+        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(narrow_text.contains("快速开始"));
+    assert!(!narrow_text.contains("常用快捷键"), "窄屏应降级为单栏");
+    assert!(!narrow_text.contains("最近会话"), "show_recent=false 时不展示最近会话");
+
+    // 极窄宽度下最近会话行不得越界或 panic。
+    let tiny = splash_workbench_lines(&state, 10, true);
+    assert!(
+        !tiny.iter().any(|l| l.spans.iter().any(|s| s.content.contains("最近会话"))),
+        "极窄终端（row_budget < 8）应跳过最近会话渲染"
     );
 }

@@ -1,6 +1,7 @@
-//! 初始化页品牌标（原 `tui.rs` 内联实现，机械外移）。
-//! 三件事：轮廓与配色数据（`splash_coverage.rs` 生成物：覆盖率表 + 母版真色表）、
-//! 覆盖率抗锯齿、终端图形协议判定（纯环境判定，**不触碰 stdin**）。全部无状态、可独立单测。
+//! 初始化页品牌标与空态工作台（原 `tui.rs` 内联实现，机械外移）。
+//! 四件事：轮廓与配色数据（`splash_coverage.rs` 生成物：覆盖率表 + 母版真色表）、
+//! 锐化覆盖率抗锯齿、终端图形协议判定（纯环境判定，**不触碰 stdin**）、
+//! 空态双栏引导与最近会话预览。全部无状态、可独立单测。
 
 use super::*;
 
@@ -9,6 +10,27 @@ mod splash_coverage;
 
 /// 画布底色（必须等于 `theme::CANVAS`；既是 AA 合成的底色，也是位图底色）。
 const SPLASH_CANVAS_RGB: [u8; 3] = [18, 16, 14];
+
+/// 空态首页精选的新会话高频命令（全部校验自 `AVAILABLE_COMMANDS`，确保零漂移）。
+const SPLASH_CURATED_COMMANDS: &[(&str, &str)] = &[
+    ("/resume", "恢复历史会话"),
+    ("/models", "切换当前活跃模型"),
+    ("/provider", "管理模型提供商"),
+    ("/plan", "进入 Plan 规划模式"),
+    ("/help", "查看命令与快捷键"),
+];
+
+/// 空态首页右侧常用快捷键列表（宽屏双栏展示）。
+const SPLASH_SHORTCUTS: &[(&str, &str)] = &[
+    ("/", "打开斜杠命令菜单"),
+    ("Ctrl+M", "快速切换模型"),
+    ("Ctrl+T", "打开任务抽屉"),
+    ("Ctrl+O", "展开/折叠思考过程"),
+    ("Esc", "中断当前运行"),
+];
+
+/// 宽屏双栏引导的最小内容宽度（列）。
+const SPLASH_TWO_COL_MIN_WIDTH: usize = 76;
 
 /// 真彩门禁：`COLORTERM` 含 `truecolor` / `24bit` 才启用 alpha 抗锯齿（纯函数、零 I/O）。
 fn colorterm_supports_truecolor(raw: Option<&str>) -> bool {
@@ -24,14 +46,18 @@ fn splash_truecolor_enabled() -> bool {
     colorterm_supports_truecolor(std::env::var("COLORTERM").ok().as_deref())
 }
 
-/// 覆盖率 → 绘制色：真彩把母版真色 `ink` 按 `cov` 向画布色混合（边缘向画布渐隐＝终端里的抗锯齿）；
+/// 覆盖率 → 绘制色：真彩把母版真色 `ink` 按 `cov` 经轻度 S-curve 锐化后向画布色混合
+/// （压低低覆盖率灰雾边、保留折带高光与平滑过渡）；
 /// 非真彩退化为硬阈值（≥50% 才上色），保证不劣于旧版。
 fn splash_composite_color(ink: [u8; 3], cov: u8, truecolor: bool) -> [u8; 3] {
     if !truecolor {
         return if cov >= 128 { ink } else { SPLASH_CANVAS_RGB };
     }
     let a = cov as f32 / 255.0;
-    let mix = |c: u8, base: u8| -> u8 { (base as f32 + (c as f32 - base as f32) * a).round() as u8 };
+    // 轻度 smoothstep 混合：既保持边缘抗锯齿连续性，又提升半块字符在深色底上的轮廓锐度。
+    let smooth = a * a * (3.0 - 2.0 * a);
+    let eff = a * 0.55 + smooth * 0.45;
+    let mix = |c: u8, base: u8| -> u8 { (base as f32 + (c as f32 - base as f32) * eff).round() as u8 };
     [
         mix(ink[0], SPLASH_CANVAS_RGB[0]),
         mix(ink[1], SPLASH_CANVAS_RGB[1]),
@@ -77,7 +103,7 @@ impl SplashTier {
 /// 图形协议品牌标的字符占位（与 Rich 档字符画同尺寸：RICH_COLS 列 × RICH_ROWS/2 行）。
 pub const SPLASH_IMAGE_COLS: u16 = splash_coverage::RICH_COLS as u16;
 pub const SPLASH_IMAGE_ROWS: u16 = (splash_coverage::RICH_ROWS / 2) as u16;
-/// 品牌标位图（由 `scripts/generate-splash-logo.py` 生成，画布底色不透明，
+/// 品牌标高分辨率直出位图（由 `scripts/generate-splash-logo.py` 生成，画布底色不透明，
 /// 用以完整覆盖其下方的字符画占位）。
 pub const SPLASH_LOGO_PNG: &[u8] = include_bytes!("../../assets/splash-logo.png");
 
@@ -202,18 +228,30 @@ fn splash_picker() -> Option<Picker> {
 
 /// 由协议 + 字符格像素尺寸构造 picker：不查询终端，拿不到回包也不会吞输入。
 fn splash_picker_for_protocol(protocol: ProtocolType) -> Picker {
-    let mut picker = Picker::from_fontsize(splash_font_px());
+    let mut picker = Picker::from_fontsize(splash_font_px_for_protocol(protocol));
     picker.set_protocol_type(protocol);
     picker
 }
 
-/// 字符格像素尺寸：env 覆盖 > `TIOCGWINSZ` 像素字段 > 8×16 默认值。
-fn splash_font_px() -> (u16, u16) {
+/// 协议感知的字符格默认像素尺寸：
+/// Kitty / iTerm2 多运行在 Retina / HiDPI 屏，当终端不上报 `TIOCGWINSZ` 像素时，
+/// 回落 `(16, 32)` 避免图片被预压缩到 1x 再由终端拉大发糊；Sixel / Halfblocks 保持 `(8, 16)`。
+fn default_font_px_for_protocol(protocol: ProtocolType) -> (u16, u16) {
+    match protocol {
+        ProtocolType::Kitty | ProtocolType::Iterm2 => (16, 32),
+        ProtocolType::Sixel | ProtocolType::Halfblocks => (8, 16),
+    }
+}
+
+/// 字符格像素尺寸：env 覆盖 > `TIOCGWINSZ` 像素字段 > 协议感知默认值。
+fn splash_font_px_for_protocol(protocol: ProtocolType) -> (u16, u16) {
     let from_env = std::env::var("PONY_TUI_SPLASH_FONT_PX").ok().and_then(|raw| {
         let (width, height) = raw.split_once('x')?;
         Some((width.trim().parse().ok()?, height.trim().parse().ok()?))
     });
-    from_env.or_else(tty_cell_pixel_size).unwrap_or((8, 16))
+    from_env
+        .or_else(tty_cell_pixel_size)
+        .unwrap_or_else(|| default_font_px_for_protocol(protocol))
 }
 
 /// 从终端窗口尺寸反推字符格像素大小（纯 ioctl，不读输入）。
@@ -239,12 +277,31 @@ fn tty_cell_pixel_size() -> Option<(u16, u16)> {
     None
 }
 
+fn permission_mode_short_label(mode: PermissionMode) -> (&'static str, Style) {
+    match mode {
+        PermissionMode::ReadOnly => ("只读", Style::default().fg(theme::WARN)),
+        PermissionMode::WorkspaceWrite => ("工作区写入", Style::default().fg(theme::INK_SOFT)),
+        PermissionMode::FullAccess => ("完全访问", Style::default().fg(theme::DANGER)),
+    }
+}
+
+/// 彩色 init 头部品牌画（不限宽度版本，供单测调用）。
+#[cfg(test)]
+fn pony_banner_lines(state: &TuiState, tier: SplashTier, draw_logo: bool) -> Vec<Line<'static>> {
+    pony_banner_lines_within(state, tier, draw_logo, usize::MAX)
+}
+
 /// 彩色 init 头部品牌画：轮廓与配色都来自官方母版的派生表（见 `splash_coverage.rs`）——
 /// 覆盖率表给每个子像素的抗锯齿权重，真色表给母版在该子像素的平均 RGB。每格固定写半块字符
-/// `▀`，上半格取 `fg`、下半格取 `bg`，两者都是 `mix(CANVAS, master_rgb, coverage)`：
-/// 覆盖率让边缘向画布色渐隐，这是终端里能做到的真实抗锯齿（真彩门禁失效时退化为硬阈值）。
-/// 右侧对齐品牌控制台信息列。`draw_logo = false` 时只保留占位空白（由位图覆盖该矩形）。
-fn pony_banner_lines(state: &TuiState, tier: SplashTier, draw_logo: bool) -> Vec<Line<'static>> {
+/// `▀`，上半格取 `fg`、下半格取 `bg`，两者都是 `mix(CANVAS, master_rgb, eff_cov)`。
+/// 右侧对齐品牌控制台信息列，并按 `max_width` 优雅截断模型名与工作区路径，
+/// 防止长路径触发降档把图形协议位图挤掉。
+fn pony_banner_lines_within(
+    state: &TuiState,
+    tier: SplashTier,
+    draw_logo: bool,
+    max_width: usize,
+) -> Vec<Line<'static>> {
     let cols = tier.cols();
     let rows = tier.rows();
     let coverage = tier.coverage();
@@ -269,47 +326,87 @@ fn pony_banner_lines(state: &TuiState, tier: SplashTier, draw_logo: bool) -> Vec
         ratatui::style::Color::Rgb(rgb[0], rgb[1], rgb[2])
     };
 
+    // 右侧信息列可用宽度预算（左侧 1 空格 + logo 列 + 4 列间隔）。
+    let prefix_w = 1 + cols + 4;
+    let info_budget = if max_width == usize::MAX {
+        48
+    } else {
+        max_width.saturating_sub(prefix_w)
+    };
+
+    let version_tag = format!(" · v{}", env!("CARGO_PKG_VERSION"));
+    let provider_tag = if state.current_provider_id.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", state.current_provider_id)
+    };
+    let model_label = "模型 · ";
+    let model_budget = info_budget.saturating_sub(str_width(model_label));
+    let provider_w = str_width(&provider_tag);
+    let (model_text, provider_text) = if model_budget > provider_w + 4 {
+        (
+            ellipsize_width(&state.model, model_budget - provider_w),
+            provider_tag,
+        )
+    } else {
+        (ellipsize_width(&state.model, model_budget), String::new())
+    };
+
+    let (perm_text, perm_style) = permission_mode_short_label(state.permission_mode);
+    let ws_short = workspace_header_label_with_home(&state.workspace, state.home_dir.as_deref());
+    let mode_prefix = "模式 · ";
+    let sep = "  ·  ";
+    let ws_budget = info_budget.saturating_sub(
+        str_width(mode_prefix) + str_width(perm_text) + str_width(sep),
+    );
+    let ws_shown = ellipsize_width(&ws_short, ws_budget);
+
+    let mut mode_spans = vec![
+        Span::styled(mode_prefix, Style::default().fg(theme::MUTED)),
+        Span::styled(perm_text, perm_style),
+    ];
+    if !ws_shown.is_empty() && ws_budget >= 4 {
+        mode_spans.push(Span::styled(sep, Style::default().fg(theme::GHOST)));
+        mode_spans.push(Span::styled(ws_shown, Style::default().fg(theme::MUTED)));
+    }
+
+    let mut title_spans = vec![
+        Span::styled(
+            "Pony",
+            Style::default()
+                .fg(theme::TERRACOTTA_BRIGHT)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            " Agent",
+            Style::default()
+                .fg(theme::INK)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if info_budget >= str_width("Pony Agent") + str_width(&version_tag) {
+        title_spans.push(Span::styled(version_tag, Style::default().fg(theme::FAINT)));
+    }
+
     let info = [
+        Line::from(title_spans),
+        Line::from(Span::styled(
+            ellipsize_width("终端里的自主智能体", info_budget),
+            Style::default().fg(theme::MUTED),
+        )),
         Line::from(vec![
+            Span::styled(model_label, Style::default().fg(theme::MUTED)),
             Span::styled(
-                "Pony",
-                Style::default()
-                    .fg(ratatui::style::Color::Rgb(249, 115, 22))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                " Agent",
-                Style::default()
-                    .fg(theme::INK)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!(" · v{}", env!("CARGO_PKG_VERSION")),
-                Style::default().fg(theme::MUTED),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled("模型 · ", Style::default().fg(theme::MUTED)),
-            Span::styled(
-                state.model.clone(),
+                model_text,
                 Style::default().fg(theme::INK).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!(" ({})", state.current_provider_id),
-                Style::default().fg(theme::GHOST),
-            ),
+            Span::styled(provider_text, Style::default().fg(theme::GHOST)),
         ]),
-        Line::from(vec![
-            Span::styled("工作区 · ", Style::default().fg(theme::MUTED)),
-            Span::styled(
-                state.workspace.display().to_string(),
-                Style::default().fg(theme::MUTED),
-            ),
-        ]),
+        Line::from(mode_spans),
     ];
 
     let mut out: Vec<Line<'static>> = Vec::new();
-    // 信息列垂直居中于品牌画的字符行（3 行信息）。
+    // 信息列垂直居中于品牌画的字符行（4 行信息）。
     let info_top = line_count.saturating_sub(info.len()) / 2;
     for line in 0..line_count {
         let (top, bottom) = (line * 2, line * 2 + 1);
@@ -329,9 +426,11 @@ fn pony_banner_lines(state: &TuiState, tier: SplashTier, draw_logo: bool) -> Vec
             // 图形协议路径：品牌标矩形由位图覆盖，这里只铺占位空白保持信息列对齐。
             spans.push(Span::raw(" ".repeat(cols)));
         }
-        if let Some(info_line) = line.checked_sub(info_top).and_then(|i| info.get(i)) {
-            spans.push(Span::raw("    "));
-            spans.extend(info_line.spans.clone());
+        if info_budget >= 18 {
+            if let Some(info_line) = line.checked_sub(info_top).and_then(|i| info.get(i)) {
+                spans.push(Span::raw("    "));
+                spans.extend(info_line.spans.clone());
+            }
         }
         out.push(Line::from(spans));
     }
@@ -341,17 +440,10 @@ fn pony_banner_lines(state: &TuiState, tier: SplashTier, draw_logo: bool) -> Vec
 /// 空态品牌画选档（`None` = 终端太矮，隐藏品牌画）：
 /// 高度阶梯 → 宽度降档 → 位图仅在 Rich 档且宽度足够时铺。
 ///
-/// 尺寸阶梯（`avail` 已把底部呼吸行加回；尺寸按 ADR 0112 收到母版面积约 1/3）：
-///   富余 ≥ 28 行 → Rich（14 列 × 16 子像素 = 8 行品牌画）
-///   紧凑 ≥ 24 行 → Compact（11 列 × 12 子像素 = 6 行品牌画）
-///   更矮 → 隐藏品牌画，只留定位语 + 命令入口。
-/// 阈值沿用 ADR 0098 的 28 / 24：缩尺寸不动降级阶梯。
-/// 栅格下限不靠观感拍板：ADR 0112 的门禁要求两档都保留 ≥3% 近乎实心子像素，
-/// 9 列档（ADR 0105）实测 0%，折带被面积平均成半透明格，即用户看到的「糊成一团」。
-/// 构图（含引导块）= 1 空行 + 品牌画 + 1 空行 + 定位语 + 1 空行 + 引导块 8 行；
-/// Rich 共 20 行、Compact 共 18 行，在两档阈值内都有充足余量。
-/// 返回值第二项为「是否走位图」（此时 `lines` 是等宽占位空白）。位图矩形固定 14×8，
-/// 与 Compact 的 11×6 占位不重合，故仅在 Rich 档启用。
+/// 尺寸阶梯（`avail` 已把底部呼吸行加回）：
+///   富余 ≥ 28 行 → Rich（18 列 × 20 子像素 = 10 行品牌画）
+///   紧凑 ≥ 24 行 → Compact（12 列 × 14 子像素 = 7 行品牌画）
+///   更矮 → 隐藏品牌画，只留紧凑标题 + 工作台引导。
 pub fn splash_banner(
     state: &TuiState,
     width: usize,
@@ -371,34 +463,197 @@ pub fn splash_banner(
         SplashTier::Compact
     };
     // 先按占位版量宽：宽度不足先降一档（Rich → Compact）。
+    // 右侧信息列已按 `width` 自动截断，因此只有终端本身过窄时才降档，不再被长路径误伤。
     let fits = |lines: &[Line<'static>]| lines.iter().all(|line| line.width() <= width);
-    if tier == SplashTier::Rich && !fits(&pony_banner_lines(state, tier, false)) {
+    if tier == SplashTier::Rich
+        && (width < SplashTier::Rich.cols() + 28
+            || !fits(&pony_banner_lines_within(state, tier, false, width)))
+    {
         tier = SplashTier::Compact;
     }
-    let placeholder = pony_banner_lines(state, tier, false);
+    let placeholder = pony_banner_lines_within(state, tier, false, width);
     let banner_fits = fits(&placeholder);
     let use_image = state.splash_image.is_some() && banner_fits && tier == SplashTier::Rich;
     let lines = if use_image {
         placeholder
     } else {
-        pony_banner_lines(state, tier, true)
+        pony_banner_lines_within(state, tier, true, width)
     };
     Some((lines, use_image))
 }
 
+/// 挑选空态页「最近会话」预览条目（最多 `limit` 条）：
+/// 过滤已归档与当前空会话，优先当前工作区的最近会话，不足时再补其他工作区最近会话。
+pub fn splash_recent_sessions<'a>(state: &'a TuiState, limit: usize) -> Vec<&'a SessionItem> {
+    if limit == 0 || state.session_list.is_empty() {
+        return Vec::new();
+    }
+    let current_ws = state.active_workspace_id.as_deref();
+    let eligible = |item: &&SessionItem| !item.archived && item.id != state.session_id;
+
+    let mut picked: Vec<&SessionItem> = Vec::with_capacity(limit);
+    if let Some(ws_id) = current_ws {
+        for item in state.session_list.iter().filter(eligible) {
+            if item.workspace_id.as_deref() == Some(ws_id) {
+                picked.push(item);
+                if picked.len() >= limit {
+                    return picked;
+                }
+            }
+        }
+    }
+    for item in state.session_list.iter().filter(eligible) {
+        if picked.iter().any(|p| p.id == item.id) {
+            continue;
+        }
+        picked.push(item);
+        if picked.len() >= limit {
+            break;
+        }
+    }
+    picked
+}
+
+/// 空态工作台引导区：发丝分隔线 + 宽屏双栏（精选命令 + 常用快捷键）/ 窄屏单栏 + 可选最近会话预览。
+pub fn splash_workbench_lines(
+    state: &TuiState,
+    width: usize,
+    show_recent: bool,
+) -> Vec<Line<'static>> {
+    let section_w = width.saturating_sub(4).min(82);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    if section_w >= 16 {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled("─".repeat(section_w), Style::default().fg(theme::HAIRLINE)),
+        ]));
+        lines.push(blank());
+    }
+
+    if width >= SPLASH_TWO_COL_MIN_WIDTH {
+        // 宽屏双栏：左栏「快速开始」（42 列） + 4 列呼吸 + 右栏「常用快捷键」
+        let left_col_w = 42usize;
+        let right_col_w = section_w.saturating_sub(left_col_w + 4);
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                pad_display("快速开始", left_col_w),
+                Style::default()
+                    .fg(theme::INK_SOFT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("    "),
+            Span::styled(
+                ellipsize_width("常用快捷键", right_col_w),
+                Style::default()
+                    .fg(theme::INK_SOFT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+
+        let row_count = SPLASH_CURATED_COMMANDS.len().max(SPLASH_SHORTCUTS.len());
+        for idx in 0..row_count {
+            let mut spans: Vec<Span<'static>> = vec![Span::raw("  ")];
+            if let Some((cmd, desc)) = SPLASH_CURATED_COMMANDS.get(idx) {
+                let cmd_col = pad_display(cmd, 11);
+                let desc_budget = left_col_w.saturating_sub(11);
+                let desc_col = pad_display(&ellipsize_width(desc, desc_budget), desc_budget);
+                spans.push(Span::styled(cmd_col, Style::default().fg(theme::ACCENT)));
+                spans.push(Span::styled(desc_col, muted()));
+            } else {
+                spans.push(Span::raw(" ".repeat(left_col_w)));
+            }
+
+            if let Some((key, desc)) = SPLASH_SHORTCUTS.get(idx) {
+                spans.push(Span::raw("    "));
+                let key_col = pad_display(key, 9);
+                let desc_budget = right_col_w.saturating_sub(9);
+                let desc_text = ellipsize_width(desc, desc_budget);
+                spans.push(Span::styled(key_col, Style::default().fg(theme::INK)));
+                spans.push(Span::styled(desc_text, muted()));
+            }
+            lines.push(Line::from(spans));
+        }
+    } else {
+        // 窄屏单栏：紧凑命令列表，避免折行错位。
+        lines.push(Line::from(Span::styled(
+            "  快速开始",
+            Style::default()
+                .fg(theme::INK_SOFT)
+                .add_modifier(Modifier::BOLD),
+        )));
+        let desc_budget = width.saturating_sub(2 + 11);
+        for (cmd, desc) in SPLASH_CURATED_COMMANDS {
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(pad_display(cmd, 11), Style::default().fg(theme::ACCENT)),
+                Span::styled(ellipsize_width(desc, desc_budget), muted()),
+            ]));
+        }
+    }
+
+    // 最近会话预览（仅当有本地历史会话且宽高允许时展示，最多 2 条）。
+    let row_budget = section_w.saturating_sub(2);
+    if show_recent && row_budget >= 8 {
+        let recent = splash_recent_sessions(state, 2);
+        if !recent.is_empty() {
+            lines.push(blank());
+            lines.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(
+                    "最近会话",
+                    Style::default()
+                        .fg(theme::INK_SOFT)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("  ·  /resume 快速接续", faint()),
+            ]));
+            for item in recent {
+                let parts = resume_list::resume_row_parts(
+                    &resume_list::ResumeRowInput {
+                        session_id: &item.id,
+                        title: &item.title,
+                        workspace_id: item.workspace_id.as_deref(),
+                        workspace_label: item.workspace_label.as_deref(),
+                        updated_at: &item.updated_at,
+                        archived: item.archived,
+                        is_active: false,
+                        is_selected: false,
+                        current_workspace_id: state.active_workspace_id.as_deref(),
+                    },
+                    row_budget,
+                );
+                let used = str_width(&parts.left) + str_width(&parts.right);
+                // 与 `resume_row_parts` 的 `+ 1` 最小间隔契约一致，右缘严格齐平上方发丝分隔线。
+                let gap = row_budget.saturating_sub(used).max(1);
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled("› ", Style::default().fg(theme::ACCENT_DIM)),
+                    Span::styled(parts.left, ink_soft()),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(parts.right, faint()),
+                ]));
+            }
+        }
+    }
+
+    lines.push(blank());
+    lines.push(Line::from(Span::styled("  键入 / 查看全部命令", faint())));
+    lines
+}
+
 pub fn ascii_logo() -> Vec<Line<'static>> {
-    // 空态由 ui() 组合：splash_banner(state) + 引导块；
-    // 此函数保留独立可测的引导块。所有文案缩进 2 列，与消息正文共享文本列。
+    // 保留独立可测的引导块接口（兼容既有调用方）；空态渲染主路径见 `splash_workbench_lines`。
     let mut lines = vec![
         Line::from(Span::styled("  描述一个任务开始，或输入命令：", ink_soft())),
         blank(),
     ];
-    // 直接复用命令表，保证空态提示与斜杠菜单永不漂移。
-    for (cmd, desc) in AVAILABLE_COMMANDS.iter().take(4) {
+    for (cmd, desc) in SPLASH_CURATED_COMMANDS.iter().take(4) {
         lines.push(Line::from(vec![
             Span::raw("  "),
-            Span::styled(pad_display(cmd, 11), ink_soft()),
-            Span::styled(desc.to_string(), muted()),
+            Span::styled(pad_display(cmd, 11), Style::default().fg(theme::ACCENT)),
+            Span::styled((*desc).to_string(), muted()),
         ]));
     }
     lines.push(blank());

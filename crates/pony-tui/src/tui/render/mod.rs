@@ -8,11 +8,11 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 
 use crate::tui::{
     AddingProviderStep, CARET, InteractionMode, REASONING_EFFORT_OPTIONS, TuiState,
-    ascii_logo, blank, blank_rail, calculate_scroll_offset, clamp_render_scroll, faint,
+    blank, blank_rail, calculate_scroll_offset, clamp_render_scroll, faint,
     goal_panel, hairline, inline_ask_height, inline_queue_height, ink, layout_input,
     mode_status_icon, model_window_editor, muted, pad_display, permission_panel, push_blank,
     push_prefixed, push_wrapped, render_ask_inline, render_inline_queue, resume_list, rewind,
-    shortcuts, splash_banner, str_width, task_center, theme, truncate_width,
+    shortcuts, splash_banner, splash_workbench_lines, str_width, task_center, theme, truncate_width,
     FilterType, ImageResize, StatefulImage, apply_selection_highlight,
 };
 
@@ -284,7 +284,7 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     if state.messages.is_empty() {
         let mut splash: Vec<Line<'static>> = Vec::new();
         // 短终端不硬塞品牌画：尺寸阶梯 / 宽度降档 / 图形协议位图判定全部收敛在
-        // `splash::splash_banner`（单点真值，`None` = 只留定位语 + 命令入口）。
+        // `splash::splash_banner`（单点真值，`None` = 只留紧凑标题 + 工作台引导）。
         let banner = splash_banner(state, width, chat_h);
         let show_banner = banner.is_some();
         let mut banner_draw_logo = true;
@@ -293,14 +293,35 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
             splash.push(blank());
             splash.extend(banner_lines);
             splash.push(blank());
-        }
-        splash.push(Line::from(Span::styled(
-            "  终端里的自主智能体。",
-            Style::default().fg(theme::MUTED),
-        )));
-        if frame_matching_commands.is_empty() {
+        } else {
+            splash.push(Line::from(vec![
+                Span::raw("  "),
+                Span::styled(
+                    "Pony",
+                    Style::default()
+                        .fg(theme::TERRACOTTA_BRIGHT)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    " Agent",
+                    Style::default()
+                        .fg(theme::INK)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("  ·  终端里的自主智能体", Style::default().fg(theme::MUTED)),
+            ]));
             splash.push(blank());
-            splash.extend(ascii_logo());
+        }
+        if frame_matching_commands.is_empty() {
+            // 仅在剩余垂直空间足够容纳最近会话块（4 行）且不挤压正文区时展示最近会话预览。
+            let base_without_recent = splash_workbench_lines(state, width, false);
+            let show_recent = splash.len() + base_without_recent.len() + 4 <= usize::from(chat_h);
+            let workbench = if show_recent {
+                splash_workbench_lines(state, width, true)
+            } else {
+                base_without_recent
+            };
+            splash.extend(workbench);
         }
         // 空态留白构图：按正文区 1/3 高度锚定，避免顶部挤、底部空。
         let top_pad = (usize::from(chat_h)).saturating_sub(splash.len()) / 3;

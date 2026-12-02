@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""由官方母版生成 TUI 启动页品牌标的两份派生物（ADR 0098，取代 ADR 0085）。
+"""由官方母版生成 TUI 启动页品牌标的两份派生物（ADR 0098 / ADR 0112 清晰度升级）。
 
 单一真值源：`src-tauri/icons/icon-master-approved.png`
-  ├─> `crates/pony-agent-core/src/tui/splash_coverage.rs`（字符路径：覆盖率表 + 母版真色表）
-  └─> `crates/pony-agent-core/assets/splash-logo.png`（图形协议路径：位图）
+  ├─> `crates/pony-tui/src/tui/splash_coverage.rs`（字符路径：覆盖率表 + 母版真色表）
+  └─> `crates/pony-tui/assets/splash-logo.png`（图形协议路径：高分辨率直出位图）
 
-两条路径共用同一份几何与配色：形状来自母版标身的面积重采样，颜色直接取母版 RGB
-（不再自造渐变），因此 `PONY_TUI_SPLASH_IMAGE_PROTOCOL` 开关前后观感一致。
+两条路径共用同一份几何与配色：形状来自母版标身的平滑抠图 + 内色外扩去边（defringe）+
+面积重采样，颜色直接取母版 RGB，因此 `PONY_TUI_SPLASH_IMAGE_PROTOCOL` 开关前后观感一致。
 
-字符路径每格固定写一个半块字符：上半格取 `fg`、下半格取 `bg`，两者都是
-`mix(CANVAS, master_rgb, coverage)` —— 覆盖率让边缘向画布色渐隐，这是终端里
-唯一可用的抗锯齿手段。
+位图路径直接从 1024² 母版高精度 LANCZOS 缩放到超采样输出尺寸（576×640），
+不再先降采样到低分辨率再放大，消除边缘 4×4 阶梯与发糊问题。
 
 用法：
     python3 scripts/generate-splash-logo.py           # 重新生成两份产物
@@ -29,40 +28,78 @@ OUT_PNG = "crates/pony-tui/assets/splash-logo.png"
 CANVAS = (18, 16, 14)
 
 # 字符栅格档位：(名字, 列, 子像素行)。子像素行必须为偶数（一个半块字符 = 2 行）。
-# ADR 0112：1/3 栅格没有足够子像素表达折带，调整为约 1/2 线性尺寸。
-# Rich 14×16 / Compact 11×12 仍只有原图约 1/3 面积，同时为两档保留实心子像素与内部负形。
-# Rich 14 列 = 图形协议位图的字符矩形。
-TIERS = [("RICH", 14, 16), ("COMPACT", 11, 12)]
+# Rich 18×20（10 行，宽高比 0.900，误差 +0.6%）/ Compact 12×14（7 行，宽高比 0.857，误差 -4.2%）。
+# Rich 18 列 × 10 行 = 图形协议位图的字符矩形。
+TIERS = [("RICH", 18, 20), ("COMPACT", 12, 14)]
 
-# 母版 cream 底色 chroma ≈ 11，标身 chroma >= 25，取中间值把标身分离出来。
-SEED_CHROMA = 21
+# 母版 cream 底色 chroma ≈ 11，标身 chroma ≈ 120+；
+# 用 18..42 平滑过渡提取干净的柔和抗锯齿边缘，同时将边缘 RGB 替换为邻近标身内色，消除浅色镶边。
+CHROMA_LO = 18.0
+CHROMA_HI = 42.0
+BBOX_CHROMA = 21.0
 
-CELL_PX = (8, 16)  # 一个字符格的设备像素（位图按此密度输出）
-PNG_SS = 4         # 位图超采样倍率
+CELL_PX = (8, 16)  # 一个字符格的基准逻辑像素
+PNG_SS = 4         # 位图超采样倍率（输出 576×640，满足 Retina / HiDPI 原生清晰度）
 
 
-# ── 母版 → 标记遮罩 ────────────────────────────────────────────────────────
+# ── 母版 → 平滑抗锯齿遮罩 + 内色外扩去边 ───────────────────────────────────
 def master_rgba() -> np.ndarray:
-    return np.asarray(Image.open(MASTER).convert("RGBA")).astype(np.int32)
+    return np.asarray(Image.open(MASTER).convert("RGBA")).astype(np.float64)
 
 
 def mark_bbox(rgba: np.ndarray) -> tuple:
     rgb, alpha = rgba[..., :3], rgba[..., 3]
     chroma = rgb.max(-1) - rgb.min(-1)
-    ys, xs = np.where((chroma > SEED_CHROMA) & (alpha > 200))
-    return ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    ys, xs = np.where((chroma > BBOX_CHROMA) & (alpha > 200))
+    pad = 2
+    y0 = max(0, int(ys.min()) - pad)
+    y1 = min(rgba.shape[0], int(ys.max()) + 1 + pad)
+    x0 = max(0, int(xs.min()) - pad)
+    x1 = min(rgba.shape[1], int(xs.max()) + 1 + pad)
+    return y0, y1, x0, x1
 
 
-def mark_mask(rgba: np.ndarray) -> np.ndarray:
+def bleed_interior_color(rgb: np.ndarray, solid: np.ndarray, radius: int = 3) -> np.ndarray:
+    """将纯标身内部颜色向边缘过渡带外扩数像素，彻底消除浅底抠图在深色画布上的白边。"""
+    color = rgb.copy()
+    known = solid.copy()
+    h, w = known.shape
+    for _ in range(radius):
+        unknown = ~known
+        if not np.any(unknown):
+            break
+        acc = np.zeros_like(color)
+        cnt = np.zeros((h, w), dtype=np.float64)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                ys_src = slice(max(0, -dy), h - max(0, dy))
+                xs_src = slice(max(0, -dx), w - max(0, dx))
+                ys_dst = slice(max(0, dy), h - max(0, -dy))
+                xs_dst = slice(max(0, dx), w - max(0, -dx))
+                k = known[ys_src, xs_src]
+                acc[ys_dst, xs_dst] += color[ys_src, xs_src] * k[..., None]
+                cnt[ys_dst, xs_dst] += k
+        fill = unknown & (cnt > 0)
+        color[fill] = acc[fill] / cnt[fill, None]
+        known[fill] = True
+    return color
+
+
+def mark_alpha_and_rgb(rgba: np.ndarray) -> tuple:
+    """返回标身裁剪区内的平滑 alpha (0..1) 与去白边后的母版真色 RGB (0..255)。"""
     y0, y1, x0, x1 = mark_bbox(rgba)
-    rgb = rgba[..., :3]
-    mask = (rgb.max(-1) - rgb.min(-1) > SEED_CHROMA) & (rgba[..., 3] > 200)
-    return mask[y0:y1, x0:x1]
+    crop = rgba[y0:y1, x0:x1]
+    rgb = crop[..., :3]
+    src_a = crop[..., 3] / 255.0
+    chroma = rgb.max(-1) - rgb.min(-1)
 
-
-def mark_rgb(rgba: np.ndarray) -> np.ndarray:
-    y0, y1, x0, x1 = mark_bbox(rgba)
-    return rgba[y0:y1, x0:x1, :3]
+    alpha = np.clip((chroma - CHROMA_LO) / (CHROMA_HI - CHROMA_LO), 0.0, 1.0) * src_a
+    # 只认高彩度且完全不透明的像素为纯标身内色，将其向外扩展覆盖抗锯齿过渡带。
+    solid = (chroma >= CHROMA_HI) & (src_a > 0.95)
+    clean_rgb = bleed_interior_color(rgb, solid, radius=4)
+    return alpha, clean_rgb
 
 
 # ── 面积重采样（与字符栅格同口径） ─────────────────────────────────────────
@@ -85,22 +122,22 @@ def resample(plane: np.ndarray, cols: int, rows: int) -> np.ndarray:
     return np.einsum("ij,jkc,lk->ilc", wy, plane, wx) if plane.ndim == 3 else wy @ plane @ wx.T
 
 
-def coverage(mask: np.ndarray, cols: int, rows: int) -> np.ndarray:
+def coverage(alpha: np.ndarray, cols: int, rows: int) -> np.ndarray:
     """每个子像素被标身覆盖的比例 0..1。"""
-    return resample(mask.astype(np.float64), cols, rows)
+    return resample(alpha, cols, rows)
 
 
-def subpixel_rgb(rgb: np.ndarray, mask: np.ndarray, cols: int, rows: int) -> np.ndarray:
-    """每个子像素的母版真色：只对遮罩内的像素做加权平均，避免 cream 底色渗色。"""
-    weighted = rgb.astype(np.float64) * mask[..., None].astype(np.float64)
+def subpixel_rgb(rgb: np.ndarray, alpha: np.ndarray, cols: int, rows: int) -> np.ndarray:
+    """每个子像素的母版真色：按平滑 alpha 加权平均，避免底色渗色。"""
+    weighted = rgb * alpha[..., None]
     sums = resample(weighted, cols, rows)
-    weight = coverage(mask, cols, rows)[..., None]
+    weight = coverage(alpha, cols, rows)[..., None]
     return np.clip(np.round(sums / np.maximum(weight, 1e-6)), 0, 255)
 
 
 # ── 产物 1：覆盖率表 + 母版真色表 ─────────────────────────────────────────
 def emit_tables(rgba: np.ndarray) -> str:
-    mask, rgb = mark_mask(rgba), mark_rgb(rgba)
+    alpha, rgb = mark_alpha_and_rgb(rgba)
     out = [
         "// 由 `scripts/generate-splash-logo.py` 生成，禁止手改（`--check` 校验漂移）。",
         "// 数据来源：`src-tauri/icons/icon-master-approved.png`（折带标母版，宽高比 0.895）。",
@@ -109,10 +146,8 @@ def emit_tables(rgba: np.ndarray) -> str:
         "",
     ]
     for name, cols, rows in TIERS:
-        cov = np.clip(np.round(coverage(mask, cols, rows) * 255.0), 0, 255).astype(np.uint8)
-        colour = subpixel_rgb(rgb, mask, cols, rows).astype(np.uint8)
-        # 覆盖率为 0 的子像素不参与绘制，真色归零：避免「空白格却带彩度」的错位歧义，
-        # 也让漂移检查能把「表错位」和「数值噪声」区分开。
+        cov = np.clip(np.round(coverage(alpha, cols, rows) * 255.0), 0, 255).astype(np.uint8)
+        colour = subpixel_rgb(rgb, alpha, cols, rows).astype(np.uint8)
         colour[cov == 0] = 0
         out.append(f"pub const {name}_COLS: usize = {cols};")
         out.append(f"pub const {name}_ROWS: usize = {rows};")
@@ -130,25 +165,30 @@ def emit_tables(rgba: np.ndarray) -> str:
     return "\n".join(out)
 
 
-# ── 产物 2：图形协议位图 ──────────────────────────────────────────────────
+# ── 产物 2：图形协议高分辨率直出位图 ──────────────────────────────────────
 def emit_png(rgba: np.ndarray) -> Image.Image:
-    """按 Rich 档字符矩形铺满，标身取母版真色、宽度占满、垂直居中，底色为画布色（不透明）。"""
-    mask, rgb = mark_mask(rgba), mark_rgb(rgba)
+    """按 Rich 档字符矩形超采样直出（直接从 1024² 母版高精度缩放，不经低分二次放大）。"""
+    alpha, rgb = mark_alpha_and_rgb(rgba)
     _, cols, rows = TIERS[0]
-    dev_w, dev_h = cols * CELL_PX[0], (rows // 2) * CELL_PX[1]
-    ss_w, ss_h = dev_w * PNG_SS, dev_h * PNG_SS
-    h, w = mask.shape
-    scale = min(dev_w / w, dev_h / h)
+    ss_w, ss_h = cols * CELL_PX[0] * PNG_SS, (rows // 2) * CELL_PX[1] * PNG_SS
+    h, w = alpha.shape
+    scale = min(ss_w / w, ss_h / h)
     tw, th = max(1, round(w * scale)), max(1, round(h * scale))
 
-    alpha = Image.fromarray((mask.astype(np.float32) * 255).astype(np.uint8)).resize(
-        (tw, th), Image.BOX
-    ).resize((tw * PNG_SS, th * PNG_SS), Image.BOX)
-    body = Image.fromarray(rgb.astype(np.uint8)).resize((tw, th), Image.LANCZOS)
-    body = body.resize((tw * PNG_SS, th * PNG_SS), Image.LANCZOS)
+    alpha_img = Image.fromarray(np.clip(np.round(alpha * 255.0), 0, 255).astype(np.uint8)).resize(
+        (tw, th), Image.LANCZOS
+    )
+    body_img = Image.fromarray(np.clip(np.round(rgb), 0, 255).astype(np.uint8)).resize(
+        (tw, th), Image.LANCZOS
+    )
+
+    a_arr = np.asarray(alpha_img, dtype=np.float64)[..., None] / 255.0
+    b_arr = np.asarray(body_img, dtype=np.float64)
+    canvas_rgb = np.array(CANVAS, dtype=np.float64)[None, None, :]
+    comp = np.clip(np.round(canvas_rgb + (b_arr - canvas_rgb) * a_arr), 0, 255).astype(np.uint8)
 
     canvas = Image.new("RGB", (ss_w, ss_h), CANVAS)
-    canvas.paste(body, ((ss_w - tw * PNG_SS) // 2, (ss_h - th * PNG_SS) // 2), alpha)
+    canvas.paste(Image.fromarray(comp), ((ss_w - tw) // 2, (ss_h - th) // 2))
     return canvas
 
 
