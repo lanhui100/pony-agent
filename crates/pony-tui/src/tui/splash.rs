@@ -484,7 +484,7 @@ pub fn splash_banner(
 
 /// 挑选空态页「最近会话」预览条目（最多 `limit` 条）：
 /// 过滤已归档与当前空会话，优先当前工作区的最近会话，不足时再补其他工作区最近会话。
-pub fn splash_recent_sessions<'a>(state: &'a TuiState, limit: usize) -> Vec<&'a SessionItem> {
+pub fn splash_recent_sessions(state: &TuiState, limit: usize) -> Vec<&SessionItem> {
     if limit == 0 || state.session_list.is_empty() {
         return Vec::new();
     }
@@ -518,7 +518,7 @@ pub fn splash_recent_sessions<'a>(state: &'a TuiState, limit: usize) -> Vec<&'a 
 pub fn splash_workbench_lines(
     state: &TuiState,
     width: usize,
-    show_recent: bool,
+    recent_limit: usize,
 ) -> Vec<Line<'static>> {
     let section_w = width.saturating_sub(4).min(82);
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -593,10 +593,10 @@ pub fn splash_workbench_lines(
         }
     }
 
-    // 最近会话预览（仅当有本地历史会话且宽高允许时展示，最多 2 条）。
+    // 最近会话预览（仅当有本地历史会话且宽高允许时展示，最多 `recent_limit` 条）。
     let row_budget = section_w.saturating_sub(2);
-    if show_recent && row_budget >= 8 {
-        let recent = splash_recent_sessions(state, 2);
+    if recent_limit > 0 && row_budget >= 8 {
+        let recent = splash_recent_sessions(state, recent_limit);
         if !recent.is_empty() {
             lines.push(blank());
             lines.push(Line::from(vec![
@@ -641,6 +641,68 @@ pub fn splash_workbench_lines(
     lines.push(blank());
     lines.push(Line::from(Span::styled("  键入 / 查看全部命令", faint())));
     lines
+}
+
+/// 组装空态初始化页正文行，返回 `(居中留白后的正文行, 图形协议位图起始行)`。
+/// 独立出 `render::ui` 以保持渲染入口紧凑。
+pub fn build_empty_state_lines(
+    state: &TuiState,
+    width: usize,
+    chat_h: u16,
+    matching_commands_len: usize,
+) -> (Vec<Line<'static>>, Option<usize>) {
+    let mut splash: Vec<Line<'static>> = Vec::new();
+    let banner = splash_banner(state, width, chat_h);
+    let show_banner = banner.is_some();
+    let mut banner_draw_logo = true;
+    if let Some((banner_lines, use_image)) = banner {
+        banner_draw_logo = !use_image;
+        splash.push(blank());
+        splash.extend(banner_lines);
+        splash.push(blank());
+    } else {
+        splash.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                "Pony",
+                Style::default()
+                    .fg(theme::TERRACOTTA_BRIGHT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                " Agent",
+                Style::default()
+                    .fg(theme::INK)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ·  终端里的自主智能体", Style::default().fg(theme::MUTED)),
+        ]));
+        splash.push(blank());
+    }
+    if matching_commands_len == 0 {
+        let base_without_recent = splash_workbench_lines(state, width, 0);
+        let recent_limit = if splash.len() + base_without_recent.len() + 4 <= usize::from(chat_h) {
+            2
+        } else {
+            0
+        };
+        let workbench = if recent_limit > 0 {
+            splash_workbench_lines(state, width, recent_limit)
+        } else {
+            base_without_recent
+        };
+        splash.extend(workbench);
+    }
+    let top_pad = (usize::from(chat_h)).saturating_sub(splash.len()) / 3;
+    let mut body_lines: Vec<Line<'static>> = Vec::new();
+    for _ in 0..top_pad {
+        body_lines.push(blank());
+    }
+    let splash_banner_line = (show_banner && !banner_draw_logo).then_some(top_pad + 1);
+    for line in splash {
+        push_wrapped(&mut body_lines, line, width);
+    }
+    (body_lines, splash_banner_line)
 }
 
 pub fn ascii_logo() -> Vec<Line<'static>> {

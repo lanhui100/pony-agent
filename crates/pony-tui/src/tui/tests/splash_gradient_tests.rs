@@ -677,7 +677,7 @@ fn splash_workbench_renders_two_columns_and_recent_sessions() {
     assert_eq!(picked[0].id, "sess-local", "优先展示当前工作区最近会话，且排除当前空会话");
     assert_eq!(picked[1].id, "sess-other", "不足 2 条时补充其他工作区最近会话");
 
-    let wide = splash_workbench_lines(&state, 100, true);
+    let wide = splash_workbench_lines(&state, 100, 2);
     let hairline_w = 2 + 82;
     for (idx, line) in wide.iter().enumerate() {
         assert!(
@@ -699,7 +699,7 @@ fn splash_workbench_renders_two_columns_and_recent_sessions() {
     assert!(!wide_text.contains("当前空会话不应出现"));
     assert!(wide_text.contains("键入 / 查看全部命令"));
 
-    let narrow = splash_workbench_lines(&state, 56, false);
+    let narrow = splash_workbench_lines(&state, 56, 0);
     let narrow_text: String = narrow
         .iter()
         .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
@@ -710,7 +710,7 @@ fn splash_workbench_renders_two_columns_and_recent_sessions() {
     assert!(!narrow_text.contains("最近会话"), "show_recent=false 时不展示最近会话");
 
     // 极窄宽度下最近会话行不得越界或 panic。
-    let tiny = splash_workbench_lines(&state, 10, true);
+    let tiny = splash_workbench_lines(&state, 10, 2);
     assert!(
         !tiny.iter().any(|l| l.spans.iter().any(|s| s.content.contains("最近会话"))),
         "极窄终端（row_budget < 8）应跳过最近会话渲染"
