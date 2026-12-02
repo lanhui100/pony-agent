@@ -95,6 +95,7 @@ pub use pony_storage::verify_session_db_readable;
 pub use pony_protocol::spill;
 pub mod subagent_runtime;
 pub mod sse_adapter;
+pub mod star_node;
 pub use pony_tools::stop_escalation;
 pub use pony_protocol::stop_sequence;
 pub use pony_protocol::telemetry;

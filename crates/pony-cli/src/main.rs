@@ -1969,6 +1969,9 @@ fn main() {
     if let Some(code) = pony_cli::plugin_cli::run_plugin_subcommand_if_requested() {
         std::process::exit(code);
     }
+    if let Some(code) = pony_cli::node_cli::run_node_subcommand_if_requested() {
+        std::process::exit(code);
+    }
     let _runtime_guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
     // 尽早装配 panic hook（崩溃上报），随后解析参数以决定是否需把诊断日志改道 stderr。
     pony_agent_core::agent::ponysentry::install_panic_hook();

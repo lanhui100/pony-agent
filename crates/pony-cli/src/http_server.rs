@@ -28,6 +28,7 @@ use pony_agent_core::agent::session::new_session_id;
 use pony_agent_core::agent::sse_adapter::{
     parse_attention_tier, tier_meets_min, SseEventEnvelope, SseSubscription,
 };
+use pony_agent_core::agent::star_node::StarNodeHub;
 use pony_agent_core::agent::turn_flow::TurnEventSink;
 use pony_protocol::attention::EventAttentionTier;
 use serde::Deserialize;
@@ -120,6 +121,7 @@ pub struct HttpServerHandle {
     local_addr: SocketAddr,
     shutdown_tx: watch::Sender<bool>,
     control_plane: Arc<HostControlPlane>,
+    star_hub: Arc<StarNodeHub>,
     active_turns: Arc<Mutex<HashSet<String>>>,
     join_handle: tokio::task::JoinHandle<()>,
 }
@@ -138,6 +140,11 @@ impl HttpServerHandle {
         self.local_addr
     }
 
+    #[must_use]
+    pub fn star_hub(&self) -> Arc<StarNodeHub> {
+        Arc::clone(&self.star_hub)
+    }
+
     /// 触发优雅停机：取消在途 HTTP 回合会话、通知连接与 SSE 流退出并等待监听循环结束。
     pub async fn shutdown(self) {
         let active: Vec<String> = {
@@ -152,7 +159,7 @@ impl HttpServerHandle {
     }
 }
 
-enum ServerBody {
+pub(crate) enum ServerBody {
     Static(Option<Bytes>),
     Stream(mpsc::Receiver<Bytes>),
 }
@@ -188,6 +195,7 @@ impl Body for ServerBody {
 
 struct ServerState {
     control_plane: Arc<HostControlPlane>,
+    star_hub: Arc<StarNodeHub>,
     bearer_token: Option<String>,
     heartbeat_interval: Duration,
     max_body_bytes: usize,
@@ -217,9 +225,11 @@ impl HttpControlPlaneServer {
             .map_err(|err| format!("failed to read local_addr: {err}"))?;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let active_turns = Arc::new(Mutex::new(HashSet::new()));
+        let star_hub = Arc::new(StarNodeHub::default());
 
         let state = Arc::new(ServerState {
             control_plane: Arc::clone(&control_plane),
+            star_hub: Arc::clone(&star_hub),
             bearer_token: normalized_token,
             heartbeat_interval: config.heartbeat_interval,
             max_body_bytes: config.max_body_bytes,
@@ -235,6 +245,7 @@ impl HttpControlPlaneServer {
             local_addr,
             shutdown_tx,
             control_plane,
+            star_hub,
             active_turns,
             join_handle,
         })
@@ -285,7 +296,7 @@ fn spawn_http_connection(stream: tokio::net::TcpStream, state: Arc<ServerState>)
     });
 }
 
-fn json_response(status: StatusCode, body: &Value) -> Response<ServerBody> {
+pub(crate) fn json_response(status: StatusCode, body: &Value) -> Response<ServerBody> {
     let encoded = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
     Response::builder()
         .status(status)
@@ -295,7 +306,7 @@ fn json_response(status: StatusCode, body: &Value) -> Response<ServerBody> {
         .unwrap_or_else(|_| Response::new(ServerBody::Static(None)))
 }
 
-fn error_response(status: StatusCode, code: &str, message: impl Into<String>) -> Response<ServerBody> {
+pub(crate) fn error_response(status: StatusCode, code: &str, message: impl Into<String>) -> Response<ServerBody> {
     json_response(
         status,
         &json!({
@@ -337,7 +348,7 @@ fn check_auth(req: &Request<Incoming>, expected_token: Option<&str>) -> bool {
     constant_time_eq(provided.trim().as_bytes(), expected.as_bytes())
 }
 
-async fn read_json_body<T: for<'de> Deserialize<'de>>(
+pub(crate) async fn read_json_body<T: for<'de> Deserialize<'de>>(
     req: Request<Incoming>,
     max_bytes: usize,
 ) -> Result<T, Response<ServerBody>> {
@@ -388,7 +399,7 @@ where
     })
 }
 
-fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
+pub(crate) fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
     let q = query?;
     for pair in q.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
@@ -433,6 +444,17 @@ async fn handle_request(req: Request<Incoming>, state: Arc<ServerState>) -> Resp
     }
 
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.first() == Some(&"v1") && segments.get(1) == Some(&"nodes") {
+        return crate::node_hub_http::handle_node_request(
+            method,
+            &segments,
+            query.as_deref(),
+            req,
+            &state.star_hub,
+            state.max_body_bytes,
+        )
+        .await;
+    }
     match (method, segments.as_slice()) {
         (Method::GET, ["v1", "sessions"]) => handle_list_sessions(&state).await,
         (Method::POST, ["v1", "sessions"]) => handle_create_session(req, &state).await,

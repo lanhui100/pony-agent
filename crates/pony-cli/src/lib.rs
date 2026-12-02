@@ -6,6 +6,8 @@
 
 pub mod acp_server;
 pub mod http_server;
+pub mod node_cli;
+pub mod node_hub_http;
 pub mod plugin_cli;
 pub mod serve_cli;
 
