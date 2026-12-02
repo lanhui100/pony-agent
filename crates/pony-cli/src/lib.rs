@@ -4,6 +4,7 @@
 //! 使验收测试（`tests/cli_acceptance.rs`）与 `bin/cli.rs` 通过公共库契约耦合，
 //! 不再用 `#[path = "../src/bin/cli.rs"]` 触发 bin-as-module 死代码掩蔽。
 
+pub mod acp_server;
 pub mod http_server;
 pub mod serve_cli;
 
