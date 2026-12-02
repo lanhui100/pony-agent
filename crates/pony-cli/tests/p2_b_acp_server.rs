@@ -238,3 +238,37 @@ async fn p2_b_acp_server_cancel_replay_gap_and_prompt_stream() {
     drop(client_in);
     tokio::time::timeout(Duration::from_secs(3), server_task).await.expect("shutdown").expect("join");
 }
+
+#[tokio::test]
+async fn p2_b_acp_server_oversized_line_and_epipe_exit_cleanly() {
+    let plane = make_test_plane();
+    let (mut client_tx, server_rx) = tokio::io::duplex(64 * 1024);
+    let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+    let (_stop_tx, stop_rx) = watch::channel(false);
+
+    let server_plane = Arc::clone(&plane);
+    let server_task = tokio::spawn(async move {
+        serve_acp_stdio(server_plane, BufReader::new(server_rx), server_tx, stop_rx)
+            .await
+            .expect("acp server exits cleanly");
+    });
+    let mut client_in = BufReader::new(client_rx);
+
+    let huge = format!("{}\n", "x".repeat(pony_cli::acp_server::MAX_RPC_LINE_BYTES + 64));
+    client_tx.write_all(huge.as_bytes()).await.expect("write huge");
+    client_tx.flush().await.expect("flush huge");
+    let err_msg = read_rpc(&mut client_in).await;
+    assert_eq!(err_msg["error"]["code"], -32600);
+
+    send_rpc(&mut client_tx, &json!({"jsonrpc":"2.0","id":42,"method":"initialize","params":{}})).await;
+    let (ok_msg, _) = read_until_id(&mut client_in, 42).await;
+    assert_eq!(ok_msg["result"]["protocolVersion"], 1);
+
+    drop(client_in);
+    send_rpc(&mut client_tx, &json!({"jsonrpc":"2.0","id":43,"method":"initialize","params":{}})).await;
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("server must exit on stdout EPIPE without hanging")
+        .expect("server join ok");
+    drop(client_tx);
+}

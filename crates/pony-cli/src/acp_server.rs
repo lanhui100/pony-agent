@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, watch, Semaphore};
 
@@ -39,6 +39,8 @@ use tokio::sync::{broadcast, mpsc, watch, Semaphore};
 pub const MAX_RPC_LINE_BYTES: usize = 1_048_576;
 /// 默认并发 ACP 回合上限。
 pub const DEFAULT_ACP_MAX_CONCURRENT_TURNS: usize = 16;
+/// 最大同时活跃订阅会话数。
+pub const MAX_ACP_SUBSCRIPTIONS: usize = 256;
 
 const ERR_PARSE: i64 = -32700;
 const ERR_INVALID_REQUEST: i64 = -32600;
@@ -208,7 +210,12 @@ where
     });
 
     loop {
+        if *shutdown_rx.borrow() || out_tx.is_closed() {
+            break;
+        }
         let outcome = tokio::select! {
+            biased;
+            () = out_tx.closed() => break,
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
                     break;
@@ -229,25 +236,28 @@ where
         match outcome {
             LineReadOutcome::Eof => break,
             LineReadOutcome::TooLong => {
-                let _ = out_tx
-                    .send(rpc_err(
-                        &Value::Null,
-                        ERR_INVALID_REQUEST,
-                        format!("JSON-RPC line exceeds {MAX_RPC_LINE_BYTES} bytes"),
-                    ))
-                    .await;
+                let line = rpc_err(
+                    &Value::Null,
+                    ERR_INVALID_REQUEST,
+                    format!("JSON-RPC line exceeds {MAX_RPC_LINE_BYTES} bytes"),
+                );
+                if !send_rpc_or_stop(&out_tx, line, &mut shutdown_rx).await {
+                    break;
+                }
             }
             LineReadOutcome::Line(raw) => {
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
-                handle_rpc_line(trimmed, &state).await;
+                if !handle_rpc_line(trimmed, &state, &mut shutdown_rx).await {
+                    break;
+                }
             }
         }
     }
 
-    // 优雅收口：取消全部订阅、取消在途会话、关闭 writer 通道并等待刷盘结束。
+    // 优雅收口：取消全部订阅、取消在途会话、关闭 writer 通道并有界等待刷盘结束。
     let _ = internal_stop_tx.send(true);
     let subs: Vec<watch::Sender<bool>> = {
         let mut guard = state
@@ -266,34 +276,56 @@ where
             .unwrap_or_else(PoisonError::into_inner);
         guard.iter().cloned().collect()
     };
-    for sid in active {
-        let _ = control_plane.cancel_session_tree(&sid);
+    if !active.is_empty() {
+        let cancel_plane = Arc::clone(&control_plane);
+        let _ = tokio::task::spawn_blocking(move || {
+            for sid in active {
+                let _ = cancel_plane.cancel_session_tree(&sid);
+            }
+        })
+        .await;
     }
     drop(out_tx);
     drop(state);
-    let _ = writer_handle.await;
+    let mut wh = writer_handle;
+    if tokio::time::timeout(Duration::from_secs(2), &mut wh).await.is_err() {
+        wh.abort();
+    }
     Ok(())
 }
 
-async fn handle_rpc_line(raw: &str, state: &Arc<AcpServerState>) {
+async fn send_rpc_or_stop(
+    out_tx: &mpsc::Sender<String>,
+    line: String,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        biased;
+        changed = shutdown_rx.changed() => {
+            !(changed.is_err() || *shutdown_rx.borrow())
+        }
+        res = out_tx.send(line) => res.is_ok(),
+    }
+}
+
+async fn handle_rpc_line(
+    raw: &str,
+    state: &Arc<AcpServerState>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> bool {
     let req: RpcIncoming = match serde_json::from_str(raw) {
         Ok(v) => v,
         Err(err) => {
-            let _ = state
-                .out_tx
-                .send(rpc_err(&Value::Null, ERR_PARSE, format!("parse error: {err}")))
-                .await;
-            return;
+            let line = rpc_err(&Value::Null, ERR_PARSE, format!("parse error: {err}"));
+            return send_rpc_or_stop(&state.out_tx, line, shutdown_rx).await;
         }
     };
     if req.jsonrpc.as_deref() != Some("2.0") {
         if let Some(id) = req.id {
-            let _ = state
-                .out_tx
-                .send(rpc_err(&id, ERR_INVALID_REQUEST, "jsonrpc must be \"2.0\""))
-                .await;
+            let line = rpc_err(&id, ERR_INVALID_REQUEST, "jsonrpc must be \"2.0\"");
+            return send_rpc_or_stop(&state.out_tx, line, shutdown_rx).await;
         }
-        return;
+        return true;
     }
 
     let outcome = dispatch_method(&req.method, req.params, state).await;
@@ -302,8 +334,9 @@ async fn handle_rpc_line(raw: &str, state: &Arc<AcpServerState>) {
             Ok(result) => rpc_ok(&id, &result),
             Err((code, msg)) => rpc_err(&id, code, msg),
         };
-        let _ = state.out_tx.send(line).await;
+        return send_rpc_or_stop(&state.out_tx, line, shutdown_rx).await;
     }
+    true
 }
 
 async fn dispatch_method(
@@ -456,6 +489,9 @@ fn handle_session_subscribe(
             .subscriptions
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if !guard.contains_key(&sid) && guard.len() >= MAX_ACP_SUBSCRIPTIONS {
+            return Err((ERR_BUSY, format!("exceeded max active subscriptions ({MAX_ACP_SUBSCRIPTIONS})")));
+        }
         if let Some(prev) = guard.insert(sid.clone(), cancel_tx) {
             let _ = prev.send(true);
         }
@@ -830,6 +866,23 @@ fn envelope_to_update_notification(env: &SseEventEnvelope) -> String {
     )
 }
 
+async fn send_sub_or_stop(
+    out_tx: &mpsc::Sender<String>,
+    msg: String,
+    cancel_rx: &mut watch::Receiver<bool>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) -> bool {
+    if *cancel_rx.borrow() || *shutdown_rx.borrow() || out_tx.is_closed() {
+        return false;
+    }
+    tokio::select! {
+        biased;
+        changed = cancel_rx.changed() => !(changed.is_err() || *cancel_rx.borrow()),
+        changed = shutdown_rx.changed() => !(changed.is_err() || *shutdown_rx.borrow()),
+        res = out_tx.send(msg) => res.is_ok(),
+    }
+}
+
 async fn run_acp_subscription(
     mut subscription: SseSubscription,
     out_tx: mpsc::Sender<String>,
@@ -838,7 +891,7 @@ async fn run_acp_subscription(
     mut cancel_rx: watch::Receiver<bool>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    if *cancel_rx.borrow() || *shutdown_rx.borrow() {
+    if *cancel_rx.borrow() || *shutdown_rx.borrow() || out_tx.is_closed() {
         return;
     }
     if subscription.replay_gap {
@@ -851,7 +904,7 @@ async fn run_acp_subscription(
                 "data": { "reason": "last_event_id_evicted" },
             }),
         );
-        if out_tx.send(gap).await.is_err() {
+        if !send_sub_or_stop(&out_tx, gap, &mut cancel_rx, &mut shutdown_rx).await {
             return;
         }
     }
@@ -861,48 +914,62 @@ async fn run_acp_subscription(
     for env in subscription.replay {
         seen_ids.insert(env.event_id.clone());
         seen_order.push_back(env.event_id.clone());
-        if out_tx.send(envelope_to_update_notification(&env)).await.is_err() {
+        let note = envelope_to_update_notification(&env);
+        if !send_sub_or_stop(&out_tx, note, &mut cancel_rx, &mut shutdown_rx).await {
             return;
         }
     }
 
     loop {
-        tokio::select! {
+        let recv = tokio::select! {
+            biased;
             () = out_tx.closed() => break,
             changed = cancel_rx.changed() => {
                 if changed.is_err() || *cancel_rx.borrow() {
                     break;
                 }
+                continue;
             }
             changed = shutdown_rx.changed() => {
                 if changed.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
+                continue;
             }
-            recv = subscription.rx.recv() => {
-                if !forward_acp_recv(recv, &out_tx, &target_session, min_tier, &mut seen_ids, &mut seen_order).await {
+            recv = subscription.rx.recv() => recv,
+        };
+        match format_acp_recv(recv, &target_session, min_tier, &mut seen_ids, &mut seen_order) {
+            AcpRecvAction::Send(msg) => {
+                if !send_sub_or_stop(&out_tx, msg, &mut cancel_rx, &mut shutdown_rx).await {
                     break;
                 }
             }
+            AcpRecvAction::Skip => {}
+            AcpRecvAction::Close => break,
         }
     }
 }
 
-async fn forward_acp_recv(
+enum AcpRecvAction {
+    Send(String),
+    Skip,
+    Close,
+}
+
+fn format_acp_recv(
     recv: Result<SseEventEnvelope, broadcast::error::RecvError>,
-    out_tx: &mpsc::Sender<String>,
     target_session: &str,
     min_tier: EventAttentionTier,
     seen_ids: &mut HashSet<String>,
     seen_order: &mut VecDeque<String>,
-) -> bool {
+) -> AcpRecvAction {
     match recv {
         Ok(env) => {
             if env.session_id != target_session
                 || !tier_meets_min(env.attention_tier, min_tier)
                 || seen_ids.contains(&env.event_id)
             {
-                return true;
+                return AcpRecvAction::Skip;
             }
             if seen_order.len() >= 256 {
                 if let Some(old) = seen_order.pop_front() {
@@ -911,10 +978,7 @@ async fn forward_acp_recv(
             }
             seen_ids.insert(env.event_id.clone());
             seen_order.push_back(env.event_id.clone());
-            out_tx
-                .send(envelope_to_update_notification(&env))
-                .await
-                .is_ok()
+            AcpRecvAction::Send(envelope_to_update_notification(&env))
         }
         Err(broadcast::error::RecvError::Lagged(skipped)) => {
             let note = rpc_notification(
@@ -926,9 +990,9 @@ async fn forward_acp_recv(
                     "data": { "skipped": skipped },
                 }),
             );
-            out_tx.send(note).await.is_ok()
+            AcpRecvAction::Send(note)
         }
-        Err(broadcast::error::RecvError::Closed) => false,
+        Err(broadcast::error::RecvError::Closed) => AcpRecvAction::Close,
     }
 }
 
@@ -997,10 +1061,10 @@ fn run_acp_server_cli(args: &[String]) -> i32 {
         }
     };
 
-    rt.block_on(async move {
+    let code = rt.block_on(async move {
         let (stop_tx, stop_rx) = watch::channel(false);
         tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
+            wait_for_acp_shutdown_signal().await;
             let _ = stop_tx.send(true);
         });
         let reader = tokio::io::BufReader::new(tokio::io::stdin());
@@ -1012,5 +1076,29 @@ fn run_acp_server_cli(args: &[String]) -> i32 {
                 1
             }
         }
-    })
+    });
+    // 防止阻塞中的 tokio::io::stdin() 线程拖住 Runtime::drop 无限挂起。
+    rt.shutdown_timeout(Duration::from_millis(250));
+    code
+}
+
+async fn wait_for_acp_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
