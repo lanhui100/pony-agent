@@ -336,7 +336,7 @@ fn s3_endpoint_ssrf_guard_header_injection_and_sigv4_determinism() {
         "GET",
         "/bucket/key",
         "s3.us-east-1.amazonaws.com",
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        &compute_sha256_hex(&[]),
         "us-east-1",
         "20261201",
         "20261201T000000Z",
