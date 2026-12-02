@@ -169,6 +169,19 @@ fn record_usage_and_cost<P: ProviderClient>(
         Some(provider.protocol_label()),
         Some(usage),
     ));
+    if provider
+        .protocol_label()
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("anthropic")
+    {
+        llm_span.record_anthropic_cache_usage(
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_hit_input_tokens,
+            usage.cache_creation_input_tokens,
+        );
+    }
     record_llm_span_cost(
         llm_span,
         request.model.as_str(),

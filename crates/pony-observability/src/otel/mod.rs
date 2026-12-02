@@ -22,6 +22,8 @@ pub mod spool;
 
 mod constants;
 pub use self::constants::*;
+mod export_replay;
+mod gzip_client;
 mod span_attrs;
 pub use self::span_attrs::*;
 mod span_guards;
@@ -858,102 +860,7 @@ pub fn force_export_session_trace(
     session_id: &str,
     traces: &[pony_protocol::session_types::TurnTraceRecord],
 ) -> Result<UploadTraceReceipt, String> {
-    // P1-3：空列表 ⇒ 空回执（**不** Err），让「无可上传内容」与「上传失败」在调用方彻底分开。
-    if traces.is_empty() {
-        return Ok(UploadTraceReceipt::default());
-    }
-    // P1-3：导出器未初始化属于「失败」而不是「崩溃」——原因写进回执 failures，
-    // 让前端如实显示「未完成上传」，而不是静默吞掉或只抛一个恐慌式错误。
-    let Some(state) = current_state() else {
-        return Ok(UploadTraceReceipt {
-            turns: 0,
-            trace_ids: Vec::new(),
-            failures: vec!["otel::force_export_session_trace：尚未 init，无法导出".to_string()],
-        });
-    };
-
-    // A8：按批量管道上限分块重放，**每块 flush 成功后才计入已交付**；
-    // 返回值是「实际完成 flush 的 turn 数」，不是入队条数。
-    //
-    // 总预算约束（Bounded Total Flush Budget）：
-    // 整个会话导出的总 flush 预算严格钉死为 FORCE_EXPORT_FLUSH_TIMEOUT_MS（3000ms），
-    // 跨 chunk 共享倒计时。进入每个 chunk 时若总预算已耗尽则立即返回 Err；
-    // 每块传递的等待时间为剩余预算（remaining_ms），从结构上杜绝 N 个 chunk 各自等待
-    // 3000ms 导致的 N×3000ms（如 2 块 6s）超时膨胀。
-    let total_deadline = std::time::Instant::now()
-        + Duration::from_millis(FORCE_EXPORT_FLUSH_TIMEOUT_MS);
-    let mut receipt = UploadTraceReceipt::default();
-    let chunks: Vec<&[pony_protocol::session_types::TurnTraceRecord]> =
-        traces.chunks(FORCE_EXPORT_CHUNK_TURNS).collect();
-    let total_chunks = chunks.len();
-
-    for (chunk_idx, chunk) in chunks.iter().enumerate() {
-        let remaining = total_deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            let skipped = total_chunks - chunk_idx;
-            receipt.failures.push(format!(
-                "otel::force_export_session_trace：整体导出预算已耗尽（{FORCE_EXPORT_FLUSH_TIMEOUT_MS}ms），剩余 {skipped} 个 chunk 未发送"
-            ));
-            break;
-        }
-        let chunk_timeout_ms = (remaining.as_millis() as u64)
-            .min(FORCE_EXPORT_FLUSH_TIMEOUT_MS)
-            .max(1);
-        // 本批 trace id 先暂存：只有本批 flush 成功才计入成功回执（部分成功不得被吞）。
-        let mut chunk_trace_ids: Vec<String> = Vec::with_capacity(chunk.len());
-
-        for (offset, record) in chunk.iter().enumerate() {
-            let record_session = record
-                .session_id
-                .as_deref()
-                .filter(|value| !value.is_empty())
-                .unwrap_or(session_id);
-            let mut attributes = to_key_values(turn_span_attributes(&TurnSpanInput {
-                session_id: record_session.to_string(),
-                user_id: None,
-                turn_id: record.turn_id.clone(),
-                sequence: record.sequence.unwrap_or(offset as u64),
-                phase: record.phase.clone(),
-                // P0-3：历史 trace 导出保持既有行为（不回填归因）。
-                failed_reason: None,
-                prompt_preview: None,
-                response_preview: None,
-            }));
-            // F6：逐 span 打「用户逐次授权」标记，只有这些 span 在关闭态被采样与放行。
-            attributes.push(KeyValue::new(ATTR_PONY_OTEL_FORCED, true));
-
-            let mut span = state.tracer.build_with_context(
-                opentelemetry::trace::SpanBuilder::from_name(SPAN_AGENT_TURN)
-                    .with_kind(opentelemetry::trace::SpanKind::Internal)
-                    .with_attributes(attributes),
-                &opentelemetry::Context::new(),
-            );
-            span.end();
-            if let Some(trace_id) = record
-                .trace_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                chunk_trace_ids.push(trace_id.to_string());
-            }
-        }
-        match flush_state(&state, chunk_timeout_ms) {
-            Ok(()) => {
-                receipt.turns += chunk.len();
-                receipt.trace_ids.extend(chunk_trace_ids);
-            }
-            Err(message) => {
-                receipt.failures.push(format!(
-                    "chunk {}/{}: {message}",
-                    chunk_idx + 1,
-                    total_chunks
-                ));
-            }
-        }
-    }
-
-    Ok(receipt)
+    Ok(export_replay::force_export_session_trace(session_id, traces))
 }
 
 /// W3C traceparent 上下文结构
@@ -1766,8 +1673,6 @@ const BATCH_SCHEDULED_DELAY_MS: u64 = 5_000;
 /// `force_flush` 的等待上限夹值：与 `EXPORT_TIMEOUT_MS` / NFR `external_call_timeout_ms`
 /// 对齐为 **3000ms**（task-10：单次 flush 预算不得超基准）。
 const MAX_FLUSH_WAIT_MS: u64 = 3_000;
-/// 手动上传的分块大小 = 单批导出上限（A8：避免「入队成功但被队列丢弃」被当成已交付）。
-const FORCE_EXPORT_CHUNK_TURNS: usize = BATCH_MAX_EXPORT_BATCH_SIZE;
 
 /// 已装配的全局态；`None` 表示未 init（或已 shutdown）。
 static STATE: Mutex<Option<Arc<OtelState>>> = Mutex::new(None);
@@ -2814,6 +2719,12 @@ fn build_runtime_exporter(
         .with_endpoint(traces_endpoint(&config.endpoint))
         .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
         .with_timeout(Duration::from_millis(EXPORT_TIMEOUT_MS));
+
+    // 仅远端 OTLP 出口启用 gzip 请求体压缩；本机回环保持明文以兼容既有 wire 测试。
+    if is_remote_endpoint(&config.endpoint) {
+        let gzip_client = gzip_client::GzipReqwestClient::new(Duration::from_millis(EXPORT_TIMEOUT_MS))?;
+        builder = builder.with_http_client(gzip_client);
+    }
 
     let headers: HashMap<String, String> = config.headers.iter().cloned().collect();
     if !headers.is_empty() {

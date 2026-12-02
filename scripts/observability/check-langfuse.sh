@@ -39,24 +39,39 @@ done
 # ---- 第一步：Tempo 侧语义轨候选（确定性证据） ----
 TRACE_CANDIDATES=0
 if command -v tcount_traceql >/dev/null 2>&1; then
-  raw="$(tcount_traceql '{ resource.service.name =~ ".*" && (span.gen_ai.system != "" || span.langfuse.trace.id != "") }' "$SINCE" 2>/dev/null || true)"
+  raw="$(tcount_traceql '{ resource.service.name =~ ".*" && (span.gen_ai.system != "" || span.langfuse.session.id != "" || span.langfuse.trace.name != "") }' "$SINCE" 2>/dev/null || true)"
   TRACE_CANDIDATES="$(printf '%s' "$raw" | python3 -c 'import sys,json;
 try: print(json.load(sys.stdin).get("raw_count",0))
 except Exception: print(-1)' 2>/dev/null || echo -1)"
 fi
 
-# ---- 第二步：Langfuse 侧（需要凭据；缺则 UNKNOWN） ----
+# ---- 第二步：Langfuse 侧（需要凭据；缺则尝试 kubectl secret，仍缺则 UNKNOWN） ----
 LANGFUSE_STATE="unknown"
 LANGFUSE_COUNT=-1
 LF_PUBLIC="${LANGFUSE_PUBLIC_KEY:-}"
 LF_SECRET="${LANGFUSE_SECRET_KEY:-}"
+if [ -z "$LF_PUBLIC" ] || [ -z "$LF_SECRET" ]; then
+  if command -v kubectl >/dev/null 2>&1; then
+    LF_PUBLIC="$(kubectl -n "${OBS_NS:-observability}" get secret observability-secrets \
+      -o jsonpath='{.data.LANGFUSE_INIT_PROJECT_PUBLIC_KEY}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+    LF_SECRET="$(kubectl -n "${OBS_NS:-observability}" get secret observability-secrets \
+      -o jsonpath='{.data.LANGFUSE_INIT_PROJECT_SECRET_KEY}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+  fi
+fi
+FROM_TS="$(python3 - "$SINCE" <<'PY'
+import sys
+from datetime import datetime, timedelta, timezone
+secs = max(0, int(sys.argv[1]))
+print((datetime.now(timezone.utc) - timedelta(seconds=secs)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+PY
+)"
 if [ -n "$LF_PUBLIC" ] && [ -n "$LF_SECRET" ]; then
-  # Langfuse API: GET /api/public/traces?limit=1（Basic auth: public:secret）
+  # Langfuse API: GET /api/public/traces?limit=1&fromTimestamp=...（Basic auth: public:secret）
   # 凭据只走 stdin 管道进入远端 shell，绝不进 kubectl/命令的 argv（skill 纪律：凭据只走管道）。
   body="$(printf '%s:%s' "$LF_PUBLIC" "$LF_SECRET" | in_probe_stdin \
     "CREDS=\$(cat); wget -qO- -T 10 \
      --header=\"Authorization: Basic \$(printf '%s' \"\$CREDS\" | base64 | tr -d '\\n')\" \
-     'http://${LANGFUSE_SVC}/api/public/traces?limit=1'" 2>/dev/null || true)"
+     'http://${LANGFUSE_SVC}/api/public/traces?limit=1&fromTimestamp=${FROM_TS}'" 2>/dev/null || true)"
   if printf '%s' "$body" | grep -qi "401 Unauthorized"; then
     LANGFUSE_STATE="unauthorized"
   elif printf '%s' "$body" | grep -q '"data"'; then

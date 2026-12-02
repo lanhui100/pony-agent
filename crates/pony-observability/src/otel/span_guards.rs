@@ -15,7 +15,8 @@ use super::{
     ATTR_GOVERNANCE_POLICY_VERSION, ATTR_GOVERNANCE_REASON, ATTR_GOVERNANCE_UNPRICED_TURNS,
     ATTR_GOVERNANCE_WINDOW, ATTR_LANGFUSE_OBSERVATION_COMPLETION_START_TIME,
     ATTR_LANGFUSE_OBSERVATION_COST_DETAILS, ATTR_LANGFUSE_OBSERVATION_INPUT,
-    ATTR_LANGFUSE_OBSERVATION_OUTPUT, ATTR_LANGFUSE_OBSERVATION_TYPE, ATTR_LLM_CALL_DURATION_MS,
+    ATTR_LANGFUSE_OBSERVATION_OUTPUT, ATTR_LANGFUSE_OBSERVATION_TYPE,
+    ATTR_LANGFUSE_OBSERVATION_USAGE_DETAILS, ATTR_LLM_CALL_DURATION_MS,
     ATTR_LLM_CALL_GENERATION_MS, ATTR_LLM_CALL_TTFT_MS, ATTR_LLM_CONTEXT_CACHE_HIT_RATIO,
     ATTR_LLM_RETRY_WAIT_MS, ATTR_PONY_COST_PRICED, OBSERVATION_TYPE_TOOL,
     SPAN_GOVERNANCE_DECIDE, SPAN_LLM_CHAT, SPAN_TOOL_CALL, TURN_ERROR_PREFIX_LLM_FAILED,
@@ -68,6 +69,8 @@ pub fn start_llm_span_with_provider(
         completion_preview: None,
         completion_start_time: None,
         error_message: None,
+        usage_details: None,
+        anthropic_cache_read_tokens: None,
     };
     if !spans_allowed() {
         return empty;
@@ -112,6 +115,8 @@ pub fn start_llm_span_with_provider(
         completion_preview: None,
         completion_start_time: None,
         error_message: None,
+        usage_details: None,
+        anthropic_cache_read_tokens: None,
     }
 }
 
@@ -159,6 +164,10 @@ pub struct LlmSpanGuard {
     completion_start_time: Option<String>,
     /// 上游调用失败时的脱敏错误摘要。
     error_message: Option<String>,
+    /// Langfuse 细粒度用量 JSON（主要服务 Anthropic cache_read / cache_creation 拆分）。
+    usage_details: Option<String>,
+    /// Anthropic 缓存命中读取 token（不写入 `gen_ai.usage.cache_read.input_tokens`，仅用于 `cache_hit_ratio`）。
+    anthropic_cache_read_tokens: Option<u64>,
 }
 
 impl LlmSpanGuard {
@@ -364,6 +373,53 @@ impl LlmSpanGuard {
         self.error_message = Some(message);
         mark_active_turn_error(TURN_ERROR_PREFIX_LLM_FAILED);
     }
+
+    /// 记录 Anthropic 协议的细粒度缓存用量：写入 `langfuse.observation.usage_details` JSON，
+    /// 并保留 `cache_read` 以计算归一化的 `llm.context.cache_hit_ratio`（不破坏 PA51-C3-T6 冻结契约）。
+    pub fn record_anthropic_cache_usage(
+        &mut self,
+        input_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        cache_read_tokens: Option<u64>,
+        cache_creation_tokens: Option<u64>,
+    ) {
+        if self.span.is_none() || (cache_read_tokens.is_none() && cache_creation_tokens.is_none()) {
+            return;
+        }
+        let mut map = serde_json::Map::new();
+        let mut any_component = false;
+        let mut total = 0u64;
+        for (key, value) in [
+            ("input", input_tokens),
+            ("output", output_tokens),
+            ("cache_read_input_tokens", cache_read_tokens),
+            ("cache_creation_input_tokens", cache_creation_tokens),
+        ] {
+            if let Some(count) = value {
+                map.insert(key.to_string(), serde_json::Value::from(count));
+                total = total.saturating_add(count);
+                any_component = true;
+            }
+        }
+        if any_component {
+            map.insert("total".to_string(), serde_json::Value::from(total));
+            if let Ok(json) = serde_json::to_string(&map) {
+                self.usage_details = Some(json);
+            }
+        }
+        if cache_read_tokens.is_some() {
+            self.anthropic_cache_read_tokens = cache_read_tokens;
+        }
+        if self.context_normalized_input.is_none() {
+            let normalized = input_tokens
+                .unwrap_or(0)
+                .saturating_add(cache_read_tokens.unwrap_or(0))
+                .saturating_add(cache_creation_tokens.unwrap_or(0));
+            if normalized > 0 {
+                self.context_normalized_input = Some(normalized);
+            }
+        }
+    }
 }
 
 #[expect(clippy::as_conversions, clippy::cast_precision_loss, reason = "telemetry speed/ratio metrics")]
@@ -407,15 +463,30 @@ impl Drop for LlmSpanGuard {
                     context_ratio,
                 ));
             }
-            // ADR 0055 P1-5：前缀缓存命中率（有缓存真值且有输入才输出）。
-            if let (Some(cached), Some(input), true) = (
-                self.cached_input_tokens,
-                self.input_tokens,
-                self.input_tokens.unwrap_or(0) > 0,
-            ) {
+            // ADR 0055 P1-5：前缀缓存命中率（OpenAI 用 cached/input；Anthropic 用 cache_read/归一上下文输入）。
+            if let Some((cached, denom)) = self
+                .cached_input_tokens
+                .and_then(|cached| {
+                    self.context_normalized_input
+                        .or(self.input_tokens)
+                        .filter(|denom| *denom > 0)
+                        .map(|denom| (cached, denom))
+                })
+                .or_else(|| {
+                    self.anthropic_cache_read_tokens.and_then(|cached| {
+                        self.context_normalized_input
+                            .filter(|denom| *denom > 0)
+                            .map(|denom| (cached, denom))
+                    })
+                })
+            {
+                let ratio = ((cached as f64) / (denom as f64)).clamp(0.0, 1.0);
+                span.set_attribute(KeyValue::new(ATTR_LLM_CONTEXT_CACHE_HIT_RATIO, ratio));
+            }
+            if let Some(usage_details) = self.usage_details.take() {
                 span.set_attribute(KeyValue::new(
-                    ATTR_LLM_CONTEXT_CACHE_HIT_RATIO,
-                    cached as f64 / input as f64,
+                    ATTR_LANGFUSE_OBSERVATION_USAGE_DETAILS,
+                    usage_details,
                 ));
             }
             // wave-54 C1：本次调用耗时 / 首包 / 生成耗时——键不存在即「未知」

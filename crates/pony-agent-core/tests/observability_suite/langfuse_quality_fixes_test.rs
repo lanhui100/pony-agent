@@ -138,7 +138,7 @@ fn local_config(port: u16) -> OtelConfig {
 
 enum WireValue {
     Varint(u64),
-    Fixed64,
+    Fixed64(f64),
     Fixed32,
     Bytes(Vec<u8>),
 }
@@ -146,6 +146,7 @@ enum WireValue {
 #[derive(Debug, Clone, PartialEq)]
 enum DecodedValue {
     Int(i64),
+    Double(f64),
     Str(String),
     Other,
 }
@@ -182,8 +183,16 @@ fn parse_fields(bytes: &[u8]) -> Vec<(u64, WireValue)> {
         match key & 0x7 {
             0 => fields.push((number, WireValue::Varint(read_varint(bytes, &mut cursor)))),
             1 => {
-                cursor += 8;
-                fields.push((number, WireValue::Fixed64));
+                let end = cursor.saturating_add(8).min(bytes.len());
+                let val = if end - cursor == 8 {
+                    let mut raw = [0u8; 8];
+                    raw.copy_from_slice(&bytes[cursor..end]);
+                    f64::from_le_bytes(raw)
+                } else {
+                    0.0
+                };
+                cursor = end;
+                fields.push((number, WireValue::Fixed64(val)));
             }
             2 => {
                 let length = read_varint(bytes, &mut cursor) as usize;
@@ -208,6 +217,7 @@ fn decode_any_value(bytes: &[u8]) -> DecodedValue {
                 return DecodedValue::Str(String::from_utf8_lossy(&text).to_string());
             }
             (3, WireValue::Varint(raw)) => return DecodedValue::Int(raw as i64),
+            (4, WireValue::Fixed64(raw)) => return DecodedValue::Double(raw),
             _ => {}
         }
     }
@@ -316,6 +326,16 @@ fn attr_int(span: &DecodedSpan, key: &str) -> Option<i64> {
         .find(|(k, _)| k == key)
         .and_then(|(_, v)| match v {
             DecodedValue::Int(n) => Some(*n),
+            _ => None,
+        })
+}
+
+fn attr_double(span: &DecodedSpan, key: &str) -> Option<f64> {
+    span.attributes
+        .iter()
+        .find(|(k, _)| k == key)
+        .and_then(|(_, v)| match v {
+            DecodedValue::Double(n) => Some(*n),
             _ => None,
         })
 }
@@ -776,4 +796,159 @@ fn batch1_tool_errors_are_sanitized_in_pending_and_backdate_paths() {
             "agent.tool.error 必须脱敏：{err_attr}"
         );
     }
+}
+
+struct MockAnthropicCacheProvider;
+
+impl ProviderClient for MockAnthropicCacheProvider {
+    fn requested_name(&self) -> &str {
+        "mock-anthropic"
+    }
+    fn name(&self) -> &str {
+        "mock-anthropic"
+    }
+    fn model(&self) -> &str {
+        "claude-3-5-sonnet-20241022"
+    }
+    fn protocol_label(&self) -> &'static str {
+        "anthropic-messages"
+    }
+    fn protocol(&self) -> &ProviderProtocol {
+        &ProviderProtocol::AnthropicMessages
+    }
+    fn temperature(&self) -> f32 {
+        0.0
+    }
+    fn max_output_tokens(&self) -> u32 {
+        64
+    }
+    fn decide_with_tools(
+        &self,
+        _request: &ProviderRequest,
+        _tools: &[ToolDefinition],
+    ) -> Result<ProviderDecision, String> {
+        Ok(ProviderDecision {
+            output_text: "cached anthropic answer".to_string(),
+            tool_call: None,
+            tool_calls: Vec::new(),
+            reasoning_content: None,
+            reasoning_content_value: None,
+            assistant_message: None,
+            provider_source: "mock".to_string(),
+            provider_mode: "sync".to_string(),
+            fallback_reason: None,
+            token_usage: Some(TokenUsage {
+                input_tokens: Some(100),
+                cache_hit_input_tokens: Some(400),
+                cache_hit_source: Some("cache_read_input_tokens".to_string()),
+                reasoning_tokens: None,
+                output_tokens: Some(60),
+                total_tokens: Some(610),
+                cache_creation_input_tokens: Some(50),
+                origin: Some("provider"),
+            }),
+        })
+    }
+    fn decide_with_tools_stream<F>(
+        &self,
+        request: &ProviderRequest,
+        tools: &[ToolDefinition],
+        _on_delta: F,
+    ) -> Result<ProviderDecision, String>
+    where
+        F: FnMut(ProviderStreamChunk),
+    {
+        self.decide_with_tools(request, tools)
+    }
+    fn continue_with_tool_result(
+        &self,
+        _request: &ProviderRequest,
+        _tools: &[ToolDefinition],
+        _accumulated_messages: &mut Vec<serde_json::Value>,
+        _assistant_message: Option<&serde_json::Value>,
+        _tool_call: &ToolCall,
+        _tool_result: &ToolResult,
+    ) -> Result<ProviderResponse, String> {
+        Err("unused".to_string())
+    }
+    fn continue_with_tool_result_stream<F>(
+        &self,
+        _request: &ProviderRequest,
+        _tools: &[ToolDefinition],
+        _accumulated_messages: &mut Vec<serde_json::Value>,
+        _assistant_message: Option<&serde_json::Value>,
+        _tool_call: &ToolCall,
+        _tool_result: &ToolResult,
+        _on_delta: F,
+    ) -> Result<ProviderResponse, String>
+    where
+        F: FnMut(ProviderStreamChunk),
+    {
+        Err("unused".to_string())
+    }
+}
+
+#[test]
+fn batch2_anthropic_cache_usage_details_and_normalized_hit_ratio() {
+    let _guard = gate_lock();
+    otel::set_reporting_enabled(false);
+    otel::shutdown();
+
+    let (port, sink) = spawn_otlp_sink(Duration::from_millis(1_500));
+    otel::init(local_config(port)).expect("init local otel");
+    otel::set_reporting_enabled(true);
+
+    let provider = MockAnthropicCacheProvider;
+    let mut request = mock_request("hello claude");
+    request.model = "claude-3-5-sonnet-20241022".to_string();
+    {
+        let mut turn = otel::begin_turn_trace("sess-b2-anth", "turn-b2-anth", 0);
+        let _ = provider_decision(&provider, &request, &[]).expect("anthropic mock ok");
+        turn.set_phase("completed");
+    }
+
+    assert!(otel::force_flush(3_000).is_ok());
+    otel::shutdown();
+    otel::set_reporting_enabled(false);
+
+    let captured = sink.join().expect("sink join");
+    let spans = decode_spans(&captured);
+    let llm_span = spans
+        .iter()
+        .find(|s| s.name == "llm.chat")
+        .expect("must export llm.chat");
+
+    assert!(
+        attr_int(llm_span, "gen_ai.usage.cache_read.input_tokens").is_none(),
+        "PA51-C3-T6：Anthropic 不得写入 gen_ai.usage.cache_read.input_tokens"
+    );
+    assert_eq!(attr_int(llm_span, "gen_ai.usage.input_tokens"), Some(100));
+
+    let raw_details = attr_str(llm_span, "langfuse.observation.usage_details")
+        .expect("必须写入 langfuse.observation.usage_details");
+    let parsed: serde_json::Value =
+        serde_json::from_str(raw_details).expect("usage_details 必须是合法 JSON");
+    assert_eq!(parsed.get("input").and_then(|v| v.as_u64()), Some(100));
+    assert_eq!(
+        parsed
+            .get("cache_read_input_tokens")
+            .and_then(|v| v.as_u64()),
+        Some(400)
+    );
+    assert_eq!(
+        parsed
+            .get("cache_creation_input_tokens")
+            .and_then(|v| v.as_u64()),
+        Some(50)
+    );
+    assert_eq!(parsed.get("output").and_then(|v| v.as_u64()), Some(60));
+    assert_eq!(parsed.get("total").and_then(|v| v.as_u64()), Some(610));
+
+    let ratio = attr_double(llm_span, "llm.context.cache_hit_ratio")
+        .expect("Anthropic 有 cache_read 时必须写出 llm.context.cache_hit_ratio");
+    let expected = 400.0_f64 / 550.0_f64;
+    assert!(
+        (ratio - expected).abs() < 1e-6,
+        "cache_hit_ratio 应等于 400/550 ({expected})，实际 {ratio}"
+    );
 }
