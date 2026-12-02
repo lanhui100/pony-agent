@@ -260,6 +260,9 @@ impl<S: TurnEventSink> TurnEventSink for HeartbeatTurnEventSink<'_, S> {
                 name, &payload,
             ));
         }
+        self.plane
+            .event_bus
+            .publish_turn_event(&self.session_id, name, &payload);
         self.inner.emit(name, payload);
     }
 
@@ -340,6 +343,22 @@ impl HostControlPlane {
     /// P1-C：获取本控制面实例隔离的热会话内存 LRU 闲置换出缓存。
     pub fn session_cache(&self) -> &Arc<pony_storage::session_lru::SessionLruCache<String>> {
         &self.session_cache
+    }
+
+    /// P2-A：获取本控制面实例隔离的实时 SSE/控制面事件总线。
+    pub fn event_bus(&self) -> &Arc<crate::agent::sse_adapter::ControlPlaneEventBus> {
+        &self.event_bus
+    }
+
+    /// P2-A：在 `SessionStore` 与 `CancellationTree` 中注册会话（使 `POST /v1/sessions` 立即对 `GET /v1/sessions` 可见）。
+    pub fn ensure_session_registered(&self, session_id: &str) {
+        let mut store = self
+            .sessions_rwlock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = store.load_history_cursor(Some(session_id));
+        drop(store);
+        let _ = self.cancel_tree.ensure_session_token(session_id);
     }
 
     /// P0-C：同步图步入口 `advance_graph_run_step` 的 `TrackedSessionGuard` 包装。

@@ -314,17 +314,16 @@ impl PersistedStore {
 pub(in crate::session) use turn_commit::{materialize_last_turn_messages, materialize_turn_messages};
 impl SessionStore {
     pub fn new() -> Self {
-        use crate::sqlite_session::{default_sqlite_path, SqliteSessionBackend};
-
-        let sqlite_path = default_sqlite_path();
-        // Ensure the parent directory exists for SQLite
-        if let Some(parent) = sqlite_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let backend: Box<dyn SessionBackend> = Box::new(SqliteSessionBackend::new_with_trace_mode(
-            sqlite_path.clone(),
-            SeparateTraceTableMode::WriteSeparate,
-        ));
+        Self::open_sqlite_at(&crate::sqlite_session::default_sqlite_path())
+    }
+    #[must_use]
+    pub fn open_sqlite_at(sqlite_path: &Path) -> Self {
+        if let Some(parent) = sqlite_path.parent() { let _ = std::fs::create_dir_all(parent); }
+        let backend: Box<dyn SessionBackend> = Box::new(
+            crate::sqlite_session::SqliteSessionBackend::new_with_trace_mode(
+                sqlite_path.to_path_buf(), SeparateTraceTableMode::WriteSeparate,
+            ),
+        );
         let mut store = Self::with_backend(backend);
         // ADR 0099 阶段 0（E5 / BLOCKING-5）→ ADR 0107 §5 P1：判据由「抢不到库级锁的
         // 降级实例」收窄为**真正的维护/诊断只读句柄**（`storage_read_only`）。日常实例
@@ -337,7 +336,7 @@ impl SessionStore {
             return store;
         }
         // ADR 0074：未决 Ask 与会话同库持久化（`pending_asks` 表，打开即向前建表）。
-        store.ask_store = match crate::ask_persistence::open_ask_store(&sqlite_path) {
+        store.ask_store = match crate::ask_persistence::open_ask_store(sqlite_path) {
             Ok(ask_store) => Some(Arc::from(ask_store)),
             Err(error) => {
                 eprintln!(

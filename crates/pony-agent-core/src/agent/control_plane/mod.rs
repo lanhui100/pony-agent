@@ -140,6 +140,8 @@ pub struct HostControlPlane {
     storage_port: Arc<dyn pony_storage::storage_port::StoragePort>,
     /// P1-C：热会话内存 LRU 闲置换出缓存。
     session_cache: Arc<pony_storage::session_lru::SessionLruCache<String>>,
+    /// P2-A：实例级实时 SSE/控制面事件总线（按会话重放 + 分级过滤广播）。
+    event_bus: Arc<crate::agent::sse_adapter::ControlPlaneEventBus>,
 }
 
 impl HostControlPlane {
@@ -464,13 +466,9 @@ impl HostControlPlaneBuilder {
             execution_control: execution_control.clone(),
             graph_runs,
             graph_runner: self.graph_runner.unwrap_or_else(GraphRunner::new),
-            graph_planner: self
-                .graph_planner
-                .unwrap_or_else(|| Box::new(DefaultGraphPlanner)),
+            graph_planner: self.graph_planner.unwrap_or_else(|| Box::new(DefaultGraphPlanner)),
             capability_registry,
-            frontend_diagnostics: FrontendDiagnosticsStore::new(
-                default_frontend_diagnostics_sqlite_path(),
-            ),
+            frontend_diagnostics: FrontendDiagnosticsStore::new(default_frontend_diagnostics_sqlite_path()),
             ask_dispatcher,
             ask_store,
             // PA-095 #3：块内必然赋值（通道注册无条件执行）。
@@ -487,6 +485,7 @@ impl HostControlPlaneBuilder {
             mailbox: Arc::new(crate::agent::mailbox::SessionMailbox::new()),
             storage_port: agent_state_commands::resolve_storage_port(self.storage_port),
             session_cache: agent_state_commands::resolve_session_cache(self.session_cache_config),
+            event_bus: Arc::new(crate::agent::sse_adapter::ControlPlaneEventBus::new()),
         }
     }
 }

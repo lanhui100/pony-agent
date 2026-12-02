@@ -1,5 +1,4 @@
 {
-  "version": 1,
   "description": "Single source of truth for PONY_* environment variables across crates/, src-tauri/, src/, scripts/. Guarded by scripts/check-env-registry.mjs.",
   "variables": {
     "PONY_AGENT_CAPTURE_LLM_PAYLOADS": {
@@ -651,6 +650,15 @@
         "crates/pony-storage/src/session/rewind_files.rs"
       ]
     },
+    "PONY_SERVE_TOKEN": {
+      "domain": "control_plane",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-cli/src/http_server.rs",
+        "crates/pony-cli/src/serve_cli.rs"
+      ]
+    },
     "PONY_STARTUP_SELF_HEAL_BUDGET_MS": {
       "domain": "general",
       "in_env_example": false,
@@ -822,5 +830,6 @@
         "crates/pony-tools/src/plugin_host/supervisor.rs"
       ]
     }
-  }
+  },
+  "version": 1
 }
