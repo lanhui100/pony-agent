@@ -45,7 +45,8 @@ describe("cli release contract (ADR 0108)", () => {
     const ids = parseWorkflowPlatformIds(workflowText);
     expect(ids).toContain(REQUIRED_PLATFORM);
     expect(ids).toContain("linux-aarch64");
-    expect(ids).toContain("macos-aarch64");
+    // 2026-12-02 起 macOS CLI 制品暂停（runner 容量不可得），矩阵里不得再出现
+    expect(ids).not.toContain("macos-aarch64");
     expect(ids).not.toContain("windows-x86_64");
     // 清单必须由脚本装配（内联 python/shell 重新长回来 = 绕开本文件这些用例）
     expect(workflowText).toContain("scripts/build-cli-manifest.mjs");
@@ -83,7 +84,8 @@ describe("evaluateReleaseContract 变异", () => {
 
   it("CI 偷偷加一个客户端不认识的平台 ⇒ 红（死制品）", () => {
     const verdict = evaluateReleaseContract({
-      clientVocabulary: new Set(["linux-x86_64", "linux-aarch64"]),
+      // 客户端只认 x86_64：发布集合里的 linux-aarch64 就成了没人能选中的死制品
+      clientVocabulary: new Set(["linux-x86_64"]),
       workflowPlatformIds: ["linux-x86_64", "linux-aarch64"],
       assetConstant: CLI_MANIFEST_ASSET,
     });
@@ -150,10 +152,9 @@ describe("buildCliManifest 装配契约", () => {
     const manifest = buildCliManifest({
       ...base,
       entries: [
-        entry(),
         entry({
-          platform: "macos-aarch64",
-          asset: assetNameFor("macos-aarch64", "0.1.159"),
+          platform: "linux-x86_64",
+          asset: assetNameFor("linux-x86_64", "0.1.159"),
           sha256: "b".repeat(64),
           size: 10,
         }),
@@ -165,7 +166,7 @@ describe("buildCliManifest 装配契约", () => {
         }),
       ],
     });
-    expect(Object.keys(manifest.platforms)).toEqual(["linux-aarch64", "linux-x86_64", "macos-aarch64"]);
+    expect(Object.keys(manifest.platforms)).toEqual(["linux-aarch64", "linux-x86_64"]);
     for (const [id, asset] of Object.entries(manifest.platforms)) {
       expect(asset.asset).toBe(assetNameFor(id, "0.1.159"));
     }
@@ -199,8 +200,8 @@ describe("buildCliManifest 装配契约", () => {
         ...base,
         entries: [
           entry({
-            platform: "macos-aarch64",
-            asset: assetNameFor("macos-aarch64", "0.1.159"),
+            platform: "linux-aarch64",
+            asset: assetNameFor("linux-aarch64", "0.1.159"),
             sha256: "d".repeat(64),
             size: 5,
           }),
@@ -229,13 +230,13 @@ describe("collectArtifactEntries 扫描制品目录", () => {
     const payload = "pony-binary";
     const dir = fixtureDir({
       [assetNameFor("linux-x86_64", "0.1.159")]: payload,
-      [assetNameFor("macos-aarch64", "0.1.159")]: "mac-payload",
+      [assetNameFor("linux-aarch64", "0.1.159")]: "arm-payload",
       [`${assetNameFor("linux-x86_64", "0.1.159")}.sha256`]: "stale",
       [CLI_MANIFEST_ASSET]: "stale",
       "unrelated.txt": "x",
     });
     const entries = await collectArtifactEntries(dir, "0.1.159");
-    expect(entries.map((item) => item.platform).sort()).toEqual(["linux-x86_64", "macos-aarch64"]);
+    expect(entries.map((item) => item.platform).sort()).toEqual(["linux-aarch64", "linux-x86_64"]);
     const linux = entries.find((item) => item.platform === "linux-x86_64");
     expect(linux?.sha256).toBe(sha256(Buffer.from(payload)));
     expect(linux?.size).toBe(Buffer.byteLength(payload));
@@ -250,7 +251,7 @@ describe("collectArtifactEntries 扫描制品目录", () => {
   });
 
   it("必需平台没有制品 ⇒ 与 buildCliManifest 串联后整轮拦下", async () => {
-    const dir = fixtureDir({ [assetNameFor("macos-aarch64", "0.1.159")]: "y" });
+    const dir = fixtureDir({ [assetNameFor("linux-aarch64", "0.1.159")]: "y" });
     const entries = await collectArtifactEntries(dir, "0.1.159");
     expect(() =>
       buildCliManifest({ version: "0.1.159", generatedAt: "2026-11-09T00:00:00Z", entries })

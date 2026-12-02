@@ -50,12 +50,6 @@ export const CLI_PLATFORMS = [
     required: false,
     linuxDeps: true,
   },
-  {
-    id: "macos-aarch64",
-    runner: "macos-latest",
-    required: false,
-    linuxDeps: false,
-  },
 ];
 
 /**
@@ -70,6 +64,13 @@ export const NOT_PUBLISHED_PLATFORMS = [
   {
     id: "macos-x86_64",
     reason: "GitHub 已无 Intel macOS runner 稳定供给，存量 Intel Mac 趋零；用户从源码构建",
+  },
+  {
+    id: "macos-aarch64",
+    reason:
+      "2026-12-02 暂停：GitHub hosted macOS runner 容量不可得，发版与 CI 连续 cancelled" +
+      "（annotation「job was not acquired by Runner of type hosted」），出不了制品只会拖红发版；" +
+      "恢复条件：macos-latest 稳定供给后，从本表移除并同批加回 release.yml 矩阵（ADR 2026-12-02）",
   },
 ];
 
@@ -160,7 +161,7 @@ export function evaluateReleaseContract({ clientVocabulary, workflowPlatformIds,
     }
     if (workflowPlatformIds?.includes(entry.id)) {
       problems.push(
-        `release.yml 把 ${entry.id} 排进了 build 矩阵，但该平台的发布方式是桌面安装包而非 CLI 制品：${entry.reason}`
+        `release.yml 把 ${entry.id} 排进了 build 矩阵，但该平台已登记为刻意不发布：${entry.reason}`
       );
     }
   }
