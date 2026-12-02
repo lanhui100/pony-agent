@@ -2651,7 +2651,7 @@ pub fn record_turn_speed_truth(
 ///
 /// 门禁关闭（[`crate::agent::otel::is_span_capture_enabled`] = false）时**零计算短路**：
 /// 不查价格表、不做浮点运算、不附加属性（契约 K4 边界）。
-fn record_llm_span_cost(
+pub(crate) fn record_llm_span_cost(
     llm_span: &mut crate::agent::otel::LlmSpanGuard,
     model: &str,
     protocol_label: &str,
@@ -2690,7 +2690,7 @@ fn record_llm_span_cost(
 /// OpenAI 协议族（`openai-completions` / `openai-responses`）上报，其余（含未知标签）一律
 /// `None`（宁可少报，也不污染 Langfuse 用量口径）。
 /// 注：思考 token 不受门控（两类协议下思考都计入 output）。
-fn cache_reportable_input_tokens(protocol_label: &str, usage: &TokenUsage) -> Option<u64> {
+pub(crate) fn cache_reportable_input_tokens(protocol_label: &str, usage: &TokenUsage) -> Option<u64> {
     match protocol_label {
         "openai-completions" | "openai-responses" => usage.cache_hit_input_tokens,
         _ => None,
@@ -2808,51 +2808,25 @@ pub fn provider_decision_with_mode<P: ProviderClient>(
     tools: &[ToolDefinition],
     request_mode: LlmRequestMode,
 ) -> Result<ProviderDecision, String> {
-    // Wave43：llm.chat 子 span（父 = 当前活动 turn）；token 用量取响应侧。
-    let mut llm_span = crate::agent::otel::start_llm_span_with_provider(
-        provider.protocol_label(),
-        Some(provider.name()),
-        Some(request.model.as_str()),
-        "chat",
-    );
-    let (request_messages, request_has_system_prefix) = llm_request_shape(request);
-    llm_span.record_request_shape(
-        request_mode.as_str(),
-        request_messages,
-        request_has_system_prefix, crate::agent::otel::LLM_REQUEST_TRANSPORT_BUFFERED,
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+        provider,
+        request,
+        request_mode,
+        crate::agent::otel::LLM_REQUEST_TRANSPORT_BUFFERED,
+        None,
     );
     let start = std::time::Instant::now();
     let result = provider.decide_with_tools(request, tools);
     let elapsed_ms = start.elapsed().as_millis() as u64;
-    if let Ok(decision) = result.as_ref() {
-        if let Some(usage) = decision.token_usage.as_ref() {
-            llm_span.record_usage(usage.input_tokens, usage.output_tokens);
-            // wave-51 C3：思考/缓存命中细分用量（cache 键经协议门控，见契约 PA51-C3-T6）。
-            llm_span.record_usage_details(
-                usage.reasoning_tokens,
-                cache_reportable_input_tokens(provider.protocol_label(), usage),
-            );
-            let speed = calculate_call_generation_speed(usage.output_tokens, elapsed_ms, None);
-            // wave-54 C1：per-call 耗时/首包真值（buffered 无首包 ⇒ 无 ttft 键）。
-            llm_span.record_call_timing(Some(elapsed_ms), None);
-            // wave-54 C3：usage 来源（provider | estimated_chars）。
-            llm_span.record_usage_origin(usage.origin);
-            // wave-54 C4：传真实上下文窗口（无能力 ⇒ None ⇒ 两键不输出）。
-            llm_span
-                .record_speed_and_context(speed, provider.context_window_tokens().map(u64::from));
-            // wave-54 C4：context_ratio 分子用协议归一输入（anthropic 含 cache_read/creation）。
-            llm_span.record_context_normalized_input(crate::agent::runtime::context_input_tokens_for(
-                Some(provider.protocol_label()),
-                Some(usage),
-            ));
-            record_llm_span_cost(
-                &mut llm_span,
-                request.model.as_str(),
-                provider.protocol_label(),
-                usage,
-            );
-        }
-    }
+    crate::agent::turn_flow_otel::finish_llm_span_decision(
+        &mut llm_span,
+        provider,
+        request,
+        &result,
+        elapsed_ms,
+        None,
+        None,
+    );
     result
 }
 
@@ -2927,58 +2901,34 @@ where
     P: ProviderClient,
     F: FnMut(ProviderStreamChunk),
 {
-    // Wave43：llm.chat 子 span（流式决策）。
-    let mut llm_span = crate::agent::otel::start_llm_span_with_provider(
-        provider.protocol_label(),
-        Some(provider.name()),
-        Some(request.model.as_str()),
-        "chat",
-    );
-    let (request_messages, request_has_system_prefix) = llm_request_shape(request);
-    llm_span.record_request_shape(
-        request_mode.as_str(),
-        request_messages,
-        request_has_system_prefix, crate::agent::otel::LLM_REQUEST_TRANSPORT_STREAM,
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+        provider,
+        request,
+        request_mode,
+        crate::agent::otel::LLM_REQUEST_TRANSPORT_STREAM,
+        None,
     );
     let start = std::time::Instant::now();
     let mut first_token_time: Option<std::time::Instant> = None;
+    let mut first_token_wall_time: Option<SystemTime> = None;
     let result = provider.decide_with_tools_stream_guarded(request, tools, guard, |chunk| {
         if first_token_time.is_none() {
             first_token_time = Some(std::time::Instant::now());
+            first_token_wall_time = Some(SystemTime::now());
         }
         on_delta(chunk);
     });
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let ttft_ms = first_token_time.map(|t| t.duration_since(start).as_millis() as u64);
-    if let Ok(decision) = result.as_ref() {
-        if let Some(usage) = decision.token_usage.as_ref() {
-            llm_span.record_usage(usage.input_tokens, usage.output_tokens);
-            // wave-51 C3：思考/缓存命中细分用量（cache 键经协议门控，见契约 PA51-C3-T6）。
-            llm_span.record_usage_details(
-                usage.reasoning_tokens,
-                cache_reportable_input_tokens(provider.protocol_label(), usage),
-            );
-            let speed = calculate_call_generation_speed(usage.output_tokens, elapsed_ms, ttft_ms);
-            // wave-54 C1：`generation = duration - ttft`（ttft 存在且 dur > ttft），否则 = duration。
-            llm_span.record_call_timing(Some(elapsed_ms), ttft_ms);
-            // wave-54 C3：usage 来源（provider | estimated_chars）。
-            llm_span.record_usage_origin(usage.origin);
-            // wave-54 C4：传真实上下文窗口（无能力 ⇒ None ⇒ 两键不输出）。
-            llm_span
-                .record_speed_and_context(speed, provider.context_window_tokens().map(u64::from));
-            // wave-54 C4：context_ratio 分子用协议归一输入（anthropic 含 cache_read/creation）。
-            llm_span.record_context_normalized_input(crate::agent::runtime::context_input_tokens_for(
-                Some(provider.protocol_label()),
-                Some(usage),
-            ));
-            record_llm_span_cost(
-                &mut llm_span,
-                request.model.as_str(),
-                provider.protocol_label(),
-                usage,
-            );
-        }
-    }
+    crate::agent::turn_flow_otel::finish_llm_span_decision(
+        &mut llm_span,
+        provider,
+        request,
+        &result,
+        elapsed_ms,
+        ttft_ms,
+        first_token_wall_time,
+    );
     result
 }
 
@@ -3014,18 +2964,13 @@ pub fn provider_followup_with_mode<P: ProviderClient>(
     tool_result: &ToolResult,
     request_mode: LlmRequestMode,
 ) -> Result<crate::agent::provider::ProviderResponse, String> {
-    // Wave43：llm.chat 子 span（工具结果后续轮）。
-    let mut llm_span = crate::agent::otel::start_llm_span_with_provider(
-        provider.protocol_label(),
-        Some(provider.name()),
-        Some(request.model.as_str()),
-        "chat",
-    );
-    let (request_messages, request_has_system_prefix) = llm_request_shape(request);
-    llm_span.record_request_shape(
-        request_mode.as_str(),
-        request_messages,
-        request_has_system_prefix, crate::agent::otel::LLM_REQUEST_TRANSPORT_BUFFERED,
+    let hint = crate::agent::turn_flow_otel::format_single_followup_hint(tool_call, tool_result);
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+        provider,
+        request,
+        request_mode,
+        crate::agent::otel::LLM_REQUEST_TRANSPORT_BUFFERED,
+        hint,
     );
     let start = std::time::Instant::now();
     let result = provider.continue_with_tool_result(
@@ -3037,35 +2982,15 @@ pub fn provider_followup_with_mode<P: ProviderClient>(
         tool_result,
     );
     let elapsed_ms = start.elapsed().as_millis() as u64;
-    if let Ok(response) = result.as_ref() {
-        if let Some(usage) = response.token_usage.as_ref() {
-            llm_span.record_usage(usage.input_tokens, usage.output_tokens);
-            // wave-51 C3：思考/缓存命中细分用量（cache 键经协议门控，见契约 PA51-C3-T6）。
-            llm_span.record_usage_details(
-                usage.reasoning_tokens,
-                cache_reportable_input_tokens(provider.protocol_label(), usage),
-            );
-            let speed = calculate_call_generation_speed(usage.output_tokens, elapsed_ms, None);
-            // wave-54 C1：per-call 耗时/首包真值（buffered 无首包 ⇒ 无 ttft 键）。
-            llm_span.record_call_timing(Some(elapsed_ms), None);
-            // wave-54 C3：usage 来源（provider | estimated_chars）。
-            llm_span.record_usage_origin(usage.origin);
-            // wave-54 C4：传真实上下文窗口（无能力 ⇒ None ⇒ 两键不输出）。
-            llm_span
-                .record_speed_and_context(speed, provider.context_window_tokens().map(u64::from));
-            // wave-54 C4：context_ratio 分子用协议归一输入（anthropic 含 cache_read/creation）。
-            llm_span.record_context_normalized_input(crate::agent::runtime::context_input_tokens_for(
-                Some(provider.protocol_label()),
-                Some(usage),
-            ));
-            record_llm_span_cost(
-                &mut llm_span,
-                request.model.as_str(),
-                provider.protocol_label(),
-                usage,
-            );
-        }
-    }
+    crate::agent::turn_flow_otel::finish_llm_span_response(
+        &mut llm_span,
+        provider,
+        request,
+        &result,
+        elapsed_ms,
+        None,
+        None,
+    );
     result
 }
 
@@ -3088,18 +3013,13 @@ pub fn provider_followup_with_calls(
     results: &[ToolResult],
     request_mode: LlmRequestMode,
 ) -> Result<crate::agent::provider::ProviderResponse, String> {
-    // Wave43：llm.chat 子 span（工具结果后续轮）。
-    let mut llm_span = crate::agent::otel::start_llm_span_with_provider(
-        provider.protocol_label(),
-        Some(provider.name()),
-        Some(request.model.as_str()),
-        "chat",
-    );
-    let (request_messages, request_has_system_prefix) = llm_request_shape(request);
-    llm_span.record_request_shape(
-        request_mode.as_str(),
-        request_messages,
-        request_has_system_prefix, crate::agent::otel::LLM_REQUEST_TRANSPORT_BUFFERED,
+    let hint = crate::agent::turn_flow_otel::format_batch_followup_hint(calls, results);
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+        provider,
+        request,
+        request_mode,
+        crate::agent::otel::LLM_REQUEST_TRANSPORT_BUFFERED,
+        hint,
     );
     let start = std::time::Instant::now();
     let result = provider.continue_with_tool_results(
@@ -3111,30 +3031,15 @@ pub fn provider_followup_with_calls(
         results,
     );
     let elapsed_ms = start.elapsed().as_millis() as u64;
-    if let Ok(response) = result.as_ref() {
-        if let Some(usage) = response.token_usage.as_ref() {
-            llm_span.record_usage(usage.input_tokens, usage.output_tokens);
-            llm_span.record_usage_details(
-                usage.reasoning_tokens,
-                cache_reportable_input_tokens(provider.protocol_label(), usage),
-            );
-            let speed = calculate_call_generation_speed(usage.output_tokens, elapsed_ms, None);
-            llm_span.record_call_timing(Some(elapsed_ms), None);
-            llm_span.record_usage_origin(usage.origin);
-            llm_span
-                .record_speed_and_context(speed, provider.context_window_tokens().map(u64::from));
-            llm_span.record_context_normalized_input(crate::agent::runtime::context_input_tokens_for(
-                Some(provider.protocol_label()),
-                Some(usage),
-            ));
-            record_llm_span_cost(
-                &mut llm_span,
-                request.model.as_str(),
-                provider.protocol_label(),
-                usage,
-            );
-        }
-    }
+    crate::agent::turn_flow_otel::finish_llm_span_response(
+        &mut llm_span,
+        provider,
+        request,
+        &result,
+        elapsed_ms,
+        None,
+        None,
+    );
     result
 }
 
@@ -3187,22 +3092,18 @@ where
         );
     }
 
-    let mut llm_span = crate::agent::otel::start_llm_span_with_provider(
-        provider.protocol_label(),
-        Some(provider.name()),
-        Some(request.model.as_str()),
-        "chat",
-    );
-    let (request_messages, request_has_system_prefix) = llm_request_shape(request);
-    llm_span.record_request_shape(
-        request_mode.as_str(),
-        request_messages,
-        request_has_system_prefix,
+    let hint = crate::agent::turn_flow_otel::format_batch_followup_hint(calls, results);
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+        provider,
+        request,
+        request_mode,
         batch_followup_transport_for(provider),
+        hint,
     );
     let stream_ttft_enabled = provider.supports_streaming();
     let start = std::time::Instant::now();
     let mut first_token_time: Option<std::time::Instant> = None;
+    let mut first_token_wall_time: Option<SystemTime> = None;
     let result = provider.continue_with_tool_results_stream(
         request,
         tools,
@@ -3213,6 +3114,7 @@ where
         |chunk| {
             if stream_ttft_enabled && first_token_time.is_none() {
                 first_token_time = Some(std::time::Instant::now());
+                first_token_wall_time = Some(SystemTime::now());
             }
             on_delta(chunk);
         },
@@ -3223,32 +3125,15 @@ where
     } else {
         None
     };
-    if let Ok(response) = result.as_ref() {
-        if let Some(usage) = response.token_usage.as_ref() {
-            llm_span.record_usage(usage.input_tokens, usage.output_tokens);
-            llm_span.record_usage_details(
-                usage.reasoning_tokens,
-                cache_reportable_input_tokens(provider.protocol_label(), usage),
-            );
-            let speed = calculate_call_generation_speed(usage.output_tokens, elapsed_ms, ttft_ms);
-            llm_span.record_call_timing(Some(elapsed_ms), ttft_ms);
-            llm_span.record_usage_origin(usage.origin);
-            llm_span
-                .record_speed_and_context(speed, provider.context_window_tokens().map(u64::from));
-            llm_span.record_context_normalized_input(
-                crate::agent::runtime::context_input_tokens_for(
-                    Some(provider.protocol_label()),
-                    Some(usage),
-                ),
-            );
-            record_llm_span_cost(
-                &mut llm_span,
-                request.model.as_str(),
-                provider.protocol_label(),
-                usage,
-            );
-        }
-    }
+    crate::agent::turn_flow_otel::finish_llm_span_response(
+        &mut llm_span,
+        provider,
+        request,
+        &result,
+        elapsed_ms,
+        ttft_ms,
+        first_token_wall_time,
+    );
     result
 }
 
@@ -3295,21 +3180,17 @@ where
     P: ProviderClient,
     F: FnMut(ProviderStreamChunk),
 {
-    // Wave43：llm.chat 子 span（流式工具结果后续轮）。
-    let mut llm_span = crate::agent::otel::start_llm_span_with_provider(
-        provider.protocol_label(),
-        Some(provider.name()),
-        Some(request.model.as_str()),
-        "chat",
-    );
-    let (request_messages, request_has_system_prefix) = llm_request_shape(request);
-    llm_span.record_request_shape(
-        request_mode.as_str(),
-        request_messages,
-        request_has_system_prefix, crate::agent::otel::LLM_REQUEST_TRANSPORT_STREAM,
+    let hint = crate::agent::turn_flow_otel::format_single_followup_hint(tool_call, tool_result);
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+        provider,
+        request,
+        request_mode,
+        crate::agent::otel::LLM_REQUEST_TRANSPORT_STREAM,
+        hint,
     );
     let start = std::time::Instant::now();
     let mut first_token_time: Option<std::time::Instant> = None;
+    let mut first_token_wall_time: Option<SystemTime> = None;
     let result = provider.continue_with_tool_result_stream(
         request,
         tools,
@@ -3320,40 +3201,21 @@ where
         |chunk| {
             if first_token_time.is_none() {
                 first_token_time = Some(std::time::Instant::now());
+                first_token_wall_time = Some(SystemTime::now());
             }
             on_delta(chunk);
         },
     );
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let ttft_ms = first_token_time.map(|t| t.duration_since(start).as_millis() as u64);
-    if let Ok(response) = result.as_ref() {
-        if let Some(usage) = response.token_usage.as_ref() {
-            llm_span.record_usage(usage.input_tokens, usage.output_tokens);
-            // wave-51 C3：思考/缓存命中细分用量（cache 键经协议门控，见契约 PA51-C3-T6）。
-            llm_span.record_usage_details(
-                usage.reasoning_tokens,
-                cache_reportable_input_tokens(provider.protocol_label(), usage),
-            );
-            let speed = calculate_call_generation_speed(usage.output_tokens, elapsed_ms, ttft_ms);
-            // wave-54 C1：`generation = duration - ttft`（ttft 存在且 dur > ttft），否则 = duration。
-            llm_span.record_call_timing(Some(elapsed_ms), ttft_ms);
-            // wave-54 C3：usage 来源（provider | estimated_chars）。
-            llm_span.record_usage_origin(usage.origin);
-            // wave-54 C4：传真实上下文窗口（无能力 ⇒ None ⇒ 两键不输出）。
-            llm_span
-                .record_speed_and_context(speed, provider.context_window_tokens().map(u64::from));
-            // wave-54 C4：context_ratio 分子用协议归一输入（anthropic 含 cache_read/creation）。
-            llm_span.record_context_normalized_input(crate::agent::runtime::context_input_tokens_for(
-                Some(provider.protocol_label()),
-                Some(usage),
-            ));
-            record_llm_span_cost(
-                &mut llm_span,
-                request.model.as_str(),
-                provider.protocol_label(),
-                usage,
-            );
-        }
-    }
+    crate::agent::turn_flow_otel::finish_llm_span_response(
+        &mut llm_span,
+        provider,
+        request,
+        &result,
+        elapsed_ms,
+        ttft_ms,
+        first_token_wall_time,
+    );
     result
 }

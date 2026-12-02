@@ -5,6 +5,7 @@ mod cost_protocol_parity;
 mod f1_speed_observability;
 mod f2_retry_window_purity;
 mod f3_stream_throttle_isolation;
+mod langfuse_quality_fixes_test;
 mod metrics_snapshot_adversarial;
 mod metrics_snapshot_contract;
 mod observability_reporting_fixes_test;

@@ -4,20 +4,22 @@ use super::{
     accumulate_active_turn_usage_details, capture_tool_payloads_enabled, cost_details_json,
     llm_request_shape_attributes, llm_span_attributes_with_provider, llm_usage_detail_attributes,
     mark_active_turn_error, push_active_session_attribute, push_str, push_tool_payload_preview,
-    spans_allowed, start_child_span, start_child_span_at, to_key_values, tool_span_attributes_with_call_id,
-    tool_span_bounds, AttrValue, KeyValue, LlmSpanInput, RefCell, Span, SystemTime, ToolSpanInput,
-    ATTR_AGENT_TOOL_DURATION_MS, ATTR_AGENT_TOOL_ERROR, ATTR_AGENT_TOOL_STATUS,
-    ATTR_AGENT_USAGE_ORIGIN, ATTR_GEN_AI_COST_USD, ATTR_GEN_AI_OPERATION_NAME,
+    sanitize_and_truncate_llm_payload, spans_allowed, start_child_span, start_child_span_at,
+    to_key_values, tool_span_attributes_with_call_id, tool_span_bounds, AttrValue, KeyValue,
+    LlmSpanInput, RefCell, Span, SystemTime, ToolSpanInput, ATTR_AGENT_TOOL_DURATION_MS,
+    ATTR_AGENT_TOOL_ERROR, ATTR_AGENT_TOOL_STATUS, ATTR_AGENT_USAGE_ORIGIN, ATTR_GEN_AI_COMPLETION,
+    ATTR_GEN_AI_COST_USD, ATTR_GEN_AI_OPERATION_NAME, ATTR_GEN_AI_PROMPT,
     ATTR_GEN_AI_SPEED_TOKENS_PER_SECOND, ATTR_GEN_AI_TOOL_CALL_ID, ATTR_GEN_AI_TOOL_NAME,
     ATTR_GEN_AI_USAGE_CONTEXT_RATIO, ATTR_GEN_AI_USAGE_CONTEXT_WINDOW,
     ATTR_GEN_AI_USAGE_INPUT_TOKENS, ATTR_GEN_AI_USAGE_OUTPUT_TOKENS, ATTR_GOVERNANCE_DECISION,
     ATTR_GOVERNANCE_POLICY_VERSION, ATTR_GOVERNANCE_REASON, ATTR_GOVERNANCE_UNPRICED_TURNS,
-    ATTR_GOVERNANCE_WINDOW, ATTR_LANGFUSE_OBSERVATION_COST_DETAILS,
-    ATTR_LANGFUSE_OBSERVATION_INPUT, ATTR_LANGFUSE_OBSERVATION_OUTPUT,
-    ATTR_LANGFUSE_OBSERVATION_TYPE, ATTR_LLM_CALL_DURATION_MS, ATTR_LLM_CALL_GENERATION_MS,
-    ATTR_LLM_CALL_TTFT_MS, ATTR_LLM_CONTEXT_CACHE_HIT_RATIO, ATTR_LLM_RETRY_WAIT_MS,
-    ATTR_PONY_COST_PRICED, OBSERVATION_TYPE_TOOL, SPAN_GOVERNANCE_DECIDE, SPAN_LLM_CHAT,
-    SPAN_TOOL_CALL, TURN_ERROR_PREFIX_QUOTA_BLOCKED, TURN_ERROR_PREFIX_TOOL_FAILED,
+    ATTR_GOVERNANCE_WINDOW, ATTR_LANGFUSE_OBSERVATION_COMPLETION_START_TIME,
+    ATTR_LANGFUSE_OBSERVATION_COST_DETAILS, ATTR_LANGFUSE_OBSERVATION_INPUT,
+    ATTR_LANGFUSE_OBSERVATION_OUTPUT, ATTR_LANGFUSE_OBSERVATION_TYPE, ATTR_LLM_CALL_DURATION_MS,
+    ATTR_LLM_CALL_GENERATION_MS, ATTR_LLM_CALL_TTFT_MS, ATTR_LLM_CONTEXT_CACHE_HIT_RATIO,
+    ATTR_LLM_RETRY_WAIT_MS, ATTR_PONY_COST_PRICED, OBSERVATION_TYPE_TOOL,
+    SPAN_GOVERNANCE_DECIDE, SPAN_LLM_CHAT, SPAN_TOOL_CALL, TURN_ERROR_PREFIX_LLM_FAILED,
+    TURN_ERROR_PREFIX_QUOTA_BLOCKED, TURN_ERROR_PREFIX_TOOL_FAILED,
 };
 
 /// 开一个 `llm.chat` 子 span（父 = 当前活动 turn），返回守卫（`Drop` 即结束）。
@@ -62,6 +64,10 @@ pub fn start_llm_span_with_provider(
         usage_recorded: false,
         cost_recorded: false,
         request_shape_attributes: Vec::new(),
+        prompt_preview: None,
+        completion_preview: None,
+        completion_start_time: None,
+        error_message: None,
     };
     if !spans_allowed() {
         return empty;
@@ -102,6 +108,10 @@ pub fn start_llm_span_with_provider(
         cost_details: None,
         usage_recorded: false,
         cost_recorded: false,
+        prompt_preview: None,
+        completion_preview: None,
+        completion_start_time: None,
+        error_message: None,
     }
 }
 
@@ -141,6 +151,14 @@ pub struct LlmSpanGuard {
     cost_recorded: bool,
     /// 请求形状属性（模式 / 消息条数 / 是否带 system 前缀）；空 ⇒ 不输出任何键。
     request_shape_attributes: Vec<(String, AttrValue)>,
+    /// P0-1：LLM 请求 Prompt 预览（`Drop` 时统一脱敏截断并双轨写出）。
+    prompt_preview: Option<String>,
+    /// P0-1：LLM 响应 Completion 预览（`Drop` 时统一脱敏截断并双轨写出）。
+    completion_preview: Option<String>,
+    /// Langfuse 原生流式首包时间（UTC RFC3339 毫秒精度）。
+    completion_start_time: Option<String>,
+    /// 上游调用失败时的脱敏错误摘要。
+    error_message: Option<String>,
 }
 
 impl LlmSpanGuard {
@@ -297,6 +315,55 @@ impl LlmSpanGuard {
         self.request_shape_attributes =
             llm_request_shape_attributes(mode, messages, has_system_prefix, transport);
     }
+
+    /// 记录本次 LLM 请求 Prompt 预览（门禁关闭或 `PONY_AGENT_CAPTURE_LLM_PAYLOADS=0` 时零存储）。
+    pub fn record_prompt_preview(&mut self, prompt: &str) {
+        if self.span.is_some()
+            && super::capture_llm_payloads_enabled()
+            && !prompt.trim().is_empty()
+        {
+            self.prompt_preview = Some(prompt.to_string());
+        }
+    }
+
+    /// 记录本次 LLM 响应 Completion 预览（门禁关闭或 `PONY_AGENT_CAPTURE_LLM_PAYLOADS=0` 时零存储）。
+    pub fn record_completion_preview(&mut self, completion: &str) {
+        if self.span.is_some()
+            && super::capture_llm_payloads_enabled()
+            && !completion.trim().is_empty()
+        {
+            self.completion_preview = Some(completion.to_string());
+        }
+    }
+
+    /// 记录流式首包到来的墙钟时间戳（写入 Langfuse 原生 `completion_start_time`）。
+    pub fn record_completion_start_time(&mut self, at: SystemTime) {
+        if self.span.is_some() {
+            let formatted = chrono::DateTime::<chrono::Utc>::from(at)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            self.completion_start_time = Some(formatted);
+        }
+    }
+
+    /// 记录上游调用失败（脱敏后置 `Status::error` 并向活动 turn 聚合错误）。
+    pub fn record_error(&mut self, error: &str) {
+        if self.span.is_none() {
+            return;
+        }
+        let sanitized = crate::ponysentry::sanitize(error);
+        let trimmed = sanitized.trim();
+        let message = if trimmed.is_empty() {
+            "llm call failed".to_string()
+        } else if trimmed.chars().count() > 512 {
+            let mut out: String = trimmed.chars().take(512).collect();
+            out.push_str("…[truncated]");
+            out
+        } else {
+            trimmed.to_string()
+        };
+        self.error_message = Some(message);
+        mark_active_turn_error(TURN_ERROR_PREFIX_LLM_FAILED);
+    }
 }
 
 #[expect(clippy::as_conversions, clippy::cast_precision_loss, reason = "telemetry speed/ratio metrics")]
@@ -416,6 +483,33 @@ impl Drop for LlmSpanGuard {
                 for attribute in to_key_values(request_attributes) {
                     span.set_attribute(attribute);
                 }
+            }
+            if super::capture_llm_payloads_enabled() {
+                if let Some(prompt) = self
+                    .prompt_preview
+                    .as_deref()
+                    .and_then(sanitize_and_truncate_llm_payload)
+                {
+                    span.set_attribute(KeyValue::new(ATTR_GEN_AI_PROMPT, prompt.clone()));
+                    span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBSERVATION_INPUT, prompt));
+                }
+                if let Some(completion) = self
+                    .completion_preview
+                    .as_deref()
+                    .and_then(sanitize_and_truncate_llm_payload)
+                {
+                    span.set_attribute(KeyValue::new(ATTR_GEN_AI_COMPLETION, completion.clone()));
+                    span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBSERVATION_OUTPUT, completion));
+                }
+            }
+            if let Some(completion_start_time) = self.completion_start_time.take() {
+                span.set_attribute(KeyValue::new(
+                    ATTR_LANGFUSE_OBSERVATION_COMPLETION_START_TIME,
+                    completion_start_time,
+                ));
+            }
+            if let Some(error_message) = self.error_message.take() {
+                span.set_status(opentelemetry::trace::Status::error(error_message));
             }
             span.end();
         }
@@ -623,8 +717,11 @@ pub(super) fn finish_pending_tool_span(span: &mut opentelemetry_sdk::trace::Span
             i64::try_from(duration_ms).unwrap_or(i64::MAX),
         ));
     }
-    if let Some(error) = input.error.as_deref() {
-        span.set_attribute(KeyValue::new(ATTR_AGENT_TOOL_ERROR, error.to_string()));
+    if let Some(error) = input.error.as_deref().filter(|_| input.status != "suspended") {
+        span.set_attribute(KeyValue::new(
+            ATTR_AGENT_TOOL_ERROR,
+            crate::ponysentry::sanitize(error),
+        ));
     }
     if capture_tool_payloads_enabled() {
         if let Some(result) = input.result_preview.as_deref() {
@@ -641,14 +738,14 @@ pub(super) fn finish_pending_tool_span(span: &mut opentelemetry_sdk::trace::Span
             }
         }
     }
-    if input.status == "failed" || input.status == "error" || input.error.is_some() {
-        span.set_status(opentelemetry::trace::Status::error(
-            input
-                .error
-                .as_deref()
-                .unwrap_or("tool call failed")
-                .to_string(),
-        ));
+    if input.status != "suspended"
+        && (input.status == "failed" || input.status == "error" || input.error.is_some())
+    {
+        let err_desc = input
+            .error
+            .as_deref()
+            .map_or_else(|| "tool call failed".to_string(), crate::ponysentry::sanitize);
+        span.set_status(opentelemetry::trace::Status::error(err_desc));
     }
     let (_, ended_at) = tool_span_bounds(SystemTime::now(), input.duration_ms);
     span.end_with_timestamp(ended_at);
@@ -699,18 +796,35 @@ pub fn tool_error_kind_is_turn_fatal(kind: Option<&str>) -> bool {
     }
 }
 
+/// 工具错误种类中属于**正常交互挂起**（非失败）的白名单。
+///
+/// `control_outcome_pending` 是 `Ask` / 审批控制请求触发的暂停信号，不是工具执行异常；
+/// 将其按失败统计会污染 Langfuse 的工具与整轮错误率。
+pub fn tool_error_kind_is_suspended(kind: Option<&str>) -> bool {
+    matches!(
+        kind.map(str::trim),
+        Some(kind) if kind.eq_ignore_ascii_case("control_outcome_pending")
+    )
+}
+
 /// 带工具错误种类的工具 span 记录入口（ADR 0055 附加式 API）。
 ///
 /// 与 [`record_tool_call_span_with_call_id`] 的唯一差别：`error_kind` 参与
-/// [`tool_error_kind_is_turn_fatal`] 判定，决定是否向活动 turn 聚合根错误。
+/// [`tool_error_kind_is_turn_fatal`] / [`tool_error_kind_is_suspended`] 判定，
+/// 决定是否向活动 turn 聚合根错误。
 #[expect(clippy::needless_pass_by_value, reason = "public telemetry helper signature")]
 pub fn record_tool_call_span_with_call_id_and_kind(
-    input: ToolSpanInput,
+    mut input: ToolSpanInput,
     call_id: Option<String>,
     error_kind: Option<&str>,
 ) {
     if !spans_allowed() {
         return;
+    }
+    let suspended = input.status == "suspended" || tool_error_kind_is_suspended(error_kind);
+    if suspended {
+        input.status = "suspended".to_string();
+        input.error = None;
     }
     let mut attributes = to_key_values(tool_span_attributes_with_call_id(
         &input,
@@ -718,15 +832,16 @@ pub fn record_tool_call_span_with_call_id_and_kind(
     ));
     // Wave-6 K4.1：tool.call 同样携带会话归属。
     push_active_session_attribute(&mut attributes);
-    // wave-53 C4：失败计数（`status != "success"`）——与 F5 错误聚合谓词**解耦**，
+    // wave-53 C4：失败计数（`status != "success"` 且非 `suspended`）——与 F5 错误聚合谓词**解耦**，
     // F5 语义（`failed` / `error` / 带 error 摘要）零变更。
-    if input.status != "success" {
+    if !suspended && input.status != "success" {
         accumulate_active_turn_tool_failure();
     }
     // F5 失败谓词（`failed` / `error` / 带 error 摘要）：同一判定既写子 span 状态，
     // 也向活动 turn 聚合（PA-154：根 span 承接失败，否则按根状态告警全漏）。
     // ADR 0055：`non_zero_exit` 只算「降级」，不再污染整轮 outcome / 根状态。
-    let failed = input.status == "failed" || input.status == "error" || input.error.is_some();
+    let failed = !suspended
+        && (input.status == "failed" || input.status == "error" || input.error.is_some());
     if failed && tool_error_kind_is_turn_fatal(error_kind) {
         mark_active_turn_error(TURN_ERROR_PREFIX_TOOL_FAILED);
     }
@@ -745,8 +860,11 @@ pub fn record_tool_call_span_with_call_id_and_kind(
     let (started_at, ended_at) = tool_span_bounds(SystemTime::now(), input.duration_ms);
     if let Some(mut span) = start_child_span_at(SPAN_TOOL_CALL, attributes, started_at) {
         if failed {
-            let err_desc = input.error.as_deref().unwrap_or("tool call failed");
-            span.set_status(opentelemetry::trace::Status::error(err_desc.to_string()));
+            let err_desc = input
+                .error
+                .as_deref()
+                .map_or_else(|| "tool call failed".to_string(), crate::ponysentry::sanitize);
+            span.set_status(opentelemetry::trace::Status::error(err_desc));
         }
         // 失败路径同样 end：`set_status` 之后直接 end，绝不提前 return → span 不泄漏。
         span.end_with_timestamp(ended_at);

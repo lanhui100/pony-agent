@@ -232,6 +232,22 @@ pub const ATTR_LANGFUSE_OBSERVATION_MODEL_NAME: &str = "langfuse.observation.mod
 /// 键只允许 `input` / `output` / `total`（各自有值才出现）；无有效总额时**不输出该键**。
 pub const ATTR_LANGFUSE_OBSERVATION_COST_DETAILS: &str = "langfuse.observation.cost_details";
 
+/// Langfuse 顶层 Trace 输入（与 `langfuse.observation.input` 同源脱敏截断）。
+pub const ATTR_LANGFUSE_TRACE_INPUT: &str = "langfuse.trace.input";
+
+/// Langfuse 顶层 Trace 输出（与 `langfuse.observation.output` 同源脱敏截断）。
+pub const ATTR_LANGFUSE_TRACE_OUTPUT: &str = "langfuse.trace.output";
+
+/// Langfuse Trace 标签数组（如端形态 `surface:desktop`）。
+pub const ATTR_LANGFUSE_TRACE_TAGS: &str = "langfuse.trace.tags";
+
+/// Langfuse 原生流式首包 UTC 时间戳（RFC3339 毫秒精度）。
+pub const ATTR_LANGFUSE_OBSERVATION_COMPLETION_START_TIME: &str =
+    "langfuse.observation.completion_start_time";
+
+/// Langfuse 原生细分用量 JSON（供 Anthropic 等与 OTel semconv 扣减逻辑不同的协议精准上报）。
+pub const ATTR_LANGFUSE_OBSERVATION_USAGE_DETAILS: &str = "langfuse.observation.usage_details";
+
 // ------------------------------------------------------- 属性键（pony-agent 自有维度）
 
 /// turn 标识，用于 Langfuse 侧与本地会话记录的互跳。

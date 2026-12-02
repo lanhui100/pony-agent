@@ -940,38 +940,45 @@ fn c3_all_none_root_has_no_keys() {
 /// 并注入 PonySentry `release`。
 #[test]
 fn t6_static_wiring() {
-    let turn_flow_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let agent_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src")
-        .join("agent")
-        .join("turn_flow.rs");
+        .join("agent");
+    let turn_flow_path = agent_dir.join("turn_flow.rs");
     let turn_flow = std::fs::read_to_string(&turn_flow_path)
         .unwrap_or_else(|err| panic!("PA51-C3-T6：必须能读到 {}：{err}", turn_flow_path.display()));
+    let turn_flow_otel_path = agent_dir.join("turn_flow_otel.rs");
+    let turn_flow_otel = std::fs::read_to_string(&turn_flow_otel_path)
+        .unwrap_or_else(|err| panic!("PA51-C3-T6：必须能读到 {}：{err}", turn_flow_otel_path.display()));
 
-    let detail_calls = turn_flow.matches("record_usage_details(").count();
-    // PA51-C3-T6 契约演进（P1-1 / B018 的 D2–D3b）：turn_flow 新增两处批量 followup 包装
-    // （`provider_followup_with_calls` / `provider_followup_stream_with_calls`），各自承担一次
-    // usage 记录 ⇒ 合法接线点由 4 变为 6。仍保持「精确相等」以防漏接/多接。
+    let finish_calls = turn_flow.matches("finish_llm_span_").count();
     assert_eq!(
-        detail_calls, 6,
-        "PA51-C3-T6：`turn_flow.rs` 必须恰好 6 处 `record_usage_details(` 接线（4 处 1:1 + 2 处批量包装；不得漏接/多接），实际 {detail_calls}"
+        finish_calls, 6,
+        "PA51-C3-T6：`turn_flow.rs` 必须恰好 6 处 `finish_llm_span_*(` 委托（4 处 1:1 + 2 处批量包装；不得漏接/多接），实际 {finish_calls}"
+    );
+    assert!(
+        turn_flow_otel.contains("record_usage_details("),
+        "PA51-C3-T6：`turn_flow_otel.rs` 必须调用 `record_usage_details(`"
     );
 
-    let host_lib_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let tauri_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("src-tauri")
-        .join("src")
-        .join("lib.rs");
+        .join("src");
+    let host_lib_path = tauri_src.join("lib.rs");
     let host_lib = std::fs::read_to_string(&host_lib_path)
         .unwrap_or_else(|err| panic!("PA51-C1：必须能读到宿主装配点 {}：{err}", host_lib_path.display()));
+    let settings_cmd_path = tauri_src.join("commands").join("settings.rs");
+    let settings_cmd = std::fs::read_to_string(&settings_cmd_path)
+        .unwrap_or_else(|err| panic!("PA51-C1：必须能读到设置命令 {}：{err}", settings_cmd_path.display()));
 
     assert!(
         host_lib.contains("init_with_service_version("),
         "PA51-C1：宿主必须用 `init_with_service_version(` 装配 OTel（安装包版本注入通道）"
     );
     assert!(
-        host_lib.contains(".with_release("),
-        "PA51-C1：宿主必须用 `.with_release(` 注入 PonySentry release"
+        settings_cmd.contains(".with_release("),
+        "PA51-C1：宿主设置加载必须用 `.with_release(` 注入 PonySentry release"
     );
 }
 

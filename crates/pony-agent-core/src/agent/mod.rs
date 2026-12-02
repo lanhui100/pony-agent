@@ -111,6 +111,7 @@ pub use pony_storage::trace_persistence;
 pub mod tui_preferences;
 pub use pony_protocol::turn_event;
 pub mod turn_flow;
+pub(crate) mod turn_flow_otel;
 pub mod updater;
 pub use pony_storage::usage_governance;
 pub use pony_storage::usage_ledger;

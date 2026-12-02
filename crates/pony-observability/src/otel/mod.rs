@@ -1267,6 +1267,8 @@ fn build_turn_trace_guard(
         turn_started_at,
         turn_speed_recorded: false,
         turn_timing_recorded: false,
+        input_preview: None,
+        output_preview: None,
     }
 }
 
@@ -1370,6 +1372,10 @@ pub struct TurnTraceGuard {
     /// 是否由调用方**显式**记录过速度 / timing（显式优先，不因派生覆盖）。
     turn_speed_recorded: bool,
     turn_timing_recorded: bool,
+    /// P0-1：整轮用户输入预览（Drop 时双轨写入 span + `langfuse.trace.input`）。
+    input_preview: Option<String>,
+    /// P0-1：整轮最终输出预览（Drop 时双轨写入 span + `langfuse.trace.output`）。
+    output_preview: Option<String>,
 }
 
 impl TurnTraceGuard {
@@ -1456,6 +1462,26 @@ impl TurnTraceGuard {
         self.turn_ttft_ms = ttft_ms;
         self.turn_calls = calls;
         self.turn_timing_recorded = true;
+    }
+
+    /// 记录本轮用户输入预览（门禁或 payload 开关关闭时零存储）。
+    pub fn record_input_preview(&mut self, prompt: &str) {
+        if self.span.is_some()
+            && capture_llm_payloads_enabled()
+            && !prompt.trim().is_empty()
+        {
+            self.input_preview = Some(prompt.to_string());
+        }
+    }
+
+    /// 记录本轮最终输出预览（门禁或 payload 开关关闭时零存储）。
+    pub fn record_output_preview(&mut self, response: &str) {
+        if self.span.is_some()
+            && capture_llm_payloads_enabled()
+            && !response.trim().is_empty()
+        {
+            self.output_preview = Some(response.to_string());
+        }
     }
 }
 
@@ -1625,6 +1651,8 @@ impl Drop for TurnTraceGuard {
         // 与子 span 共用 [`llm_usage_detail_attributes`] 同一份映射（键名/饱和/出现条件同源）。
         // 语义：本轮从未上报过某键 ⇒ 该键不输出（禁止 0 占位）；上报过 0 ⇒ 输出 0。
         let (turn_reasoning_tokens, turn_cached_input_tokens) = take_active_turn_usage_details();
+        let active_output = take_active_turn_output();
+        let output_preview = self.output_preview.take().or(active_output);
         if let Some(span) = self.span.as_mut() {
             for attribute in to_key_values(llm_usage_detail_attributes(
                 turn_reasoning_tokens,
@@ -1632,11 +1660,37 @@ impl Drop for TurnTraceGuard {
             )) {
                 span.set_attribute(attribute);
             }
+            write_turn_payload_attributes(
+                span,
+                self.input_preview.as_deref(),
+                output_preview.as_deref(),
+            );
         }
         if let Some(mut span) = self.span.take() {
             span.end();
         }
         unregister_active_turn(self.slot.take());
+    }
+}
+
+/// 将 turn 级输入/输出预览统一脱敏截断并写入 `gen_ai.*`、`langfuse.observation.*` 与 `langfuse.trace.*`。
+fn write_turn_payload_attributes(
+    span: &mut opentelemetry_sdk::trace::Span,
+    input_preview: Option<&str>,
+    output_preview: Option<&str>,
+) {
+    if !capture_llm_payloads_enabled() {
+        return;
+    }
+    if let Some(prompt) = input_preview.and_then(sanitize_and_truncate_llm_payload) {
+        span.set_attribute(KeyValue::new(ATTR_GEN_AI_PROMPT, prompt.clone()));
+        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBSERVATION_INPUT, prompt.clone()));
+        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_TRACE_INPUT, prompt));
+    }
+    if let Some(response) = output_preview.and_then(sanitize_and_truncate_llm_payload) {
+        span.set_attribute(KeyValue::new(ATTR_GEN_AI_COMPLETION, response.clone()));
+        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBSERVATION_OUTPUT, response.clone()));
+        span.set_attribute(KeyValue::new(ATTR_LANGFUSE_TRACE_OUTPUT, response));
     }
 }
 
@@ -1887,10 +1941,15 @@ struct ActiveTurn {
     decode_calls: u64,
     /// 首个带 ttft 的 valid 调用首包耗时（不跨 hop 采样）。
     valid_ttft_ms: Option<u64>,
+    /// 本轮最终响应文本预览（供流式工具子轮等不直接持有 `TurnTraceGuard` 的路径写入）。
+    turn_output_preview: Option<String>,
 }
 
 /// turn 根 span 错误聚合前缀：工具执行失败（PA-154，谓词同 F5）。
 const TURN_ERROR_PREFIX_TOOL_FAILED: &str = "tool_failed";
+
+/// turn 根 span 错误聚合前缀：LLM 上游调用失败。
+const TURN_ERROR_PREFIX_LLM_FAILED: &str = "llm_failed";
 
 /// turn 根 span 错误聚合前缀：治理决策 block（PA-154，F6）。
 const TURN_ERROR_PREFIX_QUOTA_BLOCKED: &str = "quota_blocked";
@@ -1966,6 +2025,7 @@ fn register_active_turn(
         decode_generation_ms: 0,
         decode_calls: 0,
         valid_ttft_ms: None,
+        turn_output_preview: None,
     };
 
     // A9：优先按 tokio 任务 id 索引；无任务上下文时退回线程本地栈（不丢父 span）。
@@ -2358,6 +2418,45 @@ fn take_active_turn_cost() -> f64 {
             .last()
             .map(|entry| entry.accumulated_cost_usd)
             .unwrap_or(0.0)
+    })
+}
+
+/// 记录当前活动 turn 的最终输出文本预览（门禁或 payload 开关关闭时零存储）。
+pub fn record_active_turn_output(response: &str) {
+    if !spans_allowed() || !capture_llm_payloads_enabled() || response.trim().is_empty() {
+        return;
+    }
+    let text = response.to_string();
+    if let Some(task_id) = current_task_id() {
+        let mut guard = ACTIVE_TURNS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = guard.get_mut(&task_id) {
+            entry.turn_output_preview = Some(text);
+        }
+        return;
+    }
+    THREAD_TURNS.with(|stack| {
+        if let Some(entry) = stack.borrow_mut().last_mut() {
+            entry.turn_output_preview = Some(text);
+        }
+    });
+}
+
+fn take_active_turn_output() -> Option<String> {
+    if let Some(task_id) = current_task_id() {
+        let mut guard = ACTIVE_TURNS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        return guard
+            .get_mut(&task_id)
+            .and_then(|entry| entry.turn_output_preview.take());
+    }
+    THREAD_TURNS.with(|stack| {
+        stack
+            .borrow_mut()
+            .last_mut()
+            .and_then(|entry| entry.turn_output_preview.take())
     })
 }
 

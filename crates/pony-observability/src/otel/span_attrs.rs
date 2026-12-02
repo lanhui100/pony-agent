@@ -322,6 +322,20 @@ pub fn capture_llm_payloads_enabled() -> bool {
     }
 }
 
+/// P0-1：LLM / Turn payload 统一脱敏 + 4KB UTF-8 安全截断；空或纯空白 ⇒ `None`。
+pub(super) fn sanitize_and_truncate_llm_payload(raw: &str) -> Option<String> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let sanitized = crate::ponysentry::sanitize(raw);
+    let truncated = truncate_llm_payload_preview(&sanitized);
+    if truncated.trim().is_empty() {
+        None
+    } else {
+        Some(truncated)
+    }
+}
+
 /// P0-1：双轨写出 LLM / Turn payload 预览属性（OTel GenAI 语义轨与 Langfuse 语义轨）。
 ///
 /// 顺序固定为「先脱敏、再截断、最后 `push_str`」：
@@ -334,11 +348,9 @@ pub(super) fn push_llm_payload_preview(
     langfuse_key: &str,
     raw: &str,
 ) {
-    if raw.is_empty() {
+    let Some(truncated) = sanitize_and_truncate_llm_payload(raw) else {
         return;
-    }
-    let sanitized = crate::ponysentry::sanitize(raw);
-    let truncated = truncate_llm_payload_preview(&sanitized);
+    };
     push_str(attributes, otel_key, &truncated);
     push_str(attributes, langfuse_key, &truncated);
 }

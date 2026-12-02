@@ -99,6 +99,7 @@ mod batch_plan;
 mod blocked_records;
 mod builder;
 mod limits;
+mod otel_bridge;
 mod planner_patches;
 mod stream_support;
 mod tool_recovery;
