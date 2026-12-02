@@ -62,8 +62,7 @@ export function evaluateCliAdvance(current, previous) {
     ok: false,
     reason:
       `${current} 与上游清单版本相同 —— 客户端会一直判定「已是最新」，` +
-      "本次 CLI 构建永远不会被下载。请用 `node scripts/release.mjs`（默认 target=all）发版，" +
-      "或显式 `node scripts/release.mjs --target core` 单独递增 core 版本线",
+      "请用 `npm run release`（默认同时递增 core 与 tauri）发版，勿单独 bump 桌面版本线",
   };
 }
 

@@ -29,7 +29,7 @@ describe("check-cli-manifest-advances", () => {
       const same = evaluateCliAdvance("0.1.158", "0.1.158");
       expect(same.ok).toBe(false);
       expect(same.reason).toContain("已是最新");
-      expect(same.reason).toContain("--target core");
+      expect(same.reason).toContain("npm run release");
     });
 
     it("回退版本必须失败（回退的 CLI 构建客户端发现不到）", () => {

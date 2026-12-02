@@ -4,7 +4,7 @@
  *
  * 导出 4 个命名函数：
  *  - parseCommit(subject)        解析单条 conventional commit subject
- *  - groupCommits(subjects)      分组（先排除 chore(release):，再按 type 落组）
+ *  - groupCommits(subjects)      分组（先排除 chore(release): 与 PR Merge 提交，再按 type 落组）
  *  - buildReleaseNotes(input)    生成 markdown 全文（纯函数，字节级确定性）
  *  - main(argv)                  CLI 入口（唯一允许 I/O 的函数）
  *
@@ -38,6 +38,9 @@ const GROUP_ORDER = Object.freeze([
 
 /** 排除先行：chore(release): 前缀（bump/closure 提交，矩阵 §1.1） */
 const RELEASE_BUMP_RE = /^chore\(release\):/;
+
+/** 排除先行：GitHub PR 合并提交（避免历史发版 PR 的 Merge pull request 混入更新日志） */
+const MERGE_PR_RE = /^Merge pull request #\d+/;
 
 /** git exec 统一选项（矩阵 §4：cwd、utf8、60s 超时） */
 const GIT_EXEC_OPTS = Object.freeze({
@@ -73,7 +76,7 @@ export function parseCommit(subject) {
 
 /**
  * 分组（矩阵 §1/§2）。
- * 1) 排除先行：跳过 subject 匹配 /^chore\(release\):/ 的条目，不进入任何组；
+ * 1) 排除先行：跳过 subject 匹配 /^chore\(release\):/ 或 /^Merge pull request #\d+/ 的条目，不进入任何组；
  * 2) 其余按 parseCommit(subject).type 落组：feat→features、fix→bugFixes、
  *    perf→performance、docs→docs、其余全部→maintenance；
  * 3) 组内严格保留输入顺序，条目字段原样（subject/sha 不变）；
@@ -88,7 +91,7 @@ export function groupCommits(subjects) {
     maintenance: [],
   };
   for (const item of subjects) {
-    if (RELEASE_BUMP_RE.test(item.subject)) continue;
+    if (RELEASE_BUMP_RE.test(item.subject) || MERGE_PR_RE.test(item.subject)) continue;
     const { type } = parseCommit(item.subject);
     let key;
     if (type === "feat") key = "features";
@@ -284,10 +287,10 @@ export function main(argv) {
   // 3) --from 未提供 → 自动探测前一 tag；不存在 → from=null（全量回退）
   const resolvedFrom = from === null ? detectPrevTag(repoRoot, to) : from;
 
-  // 4) 收集提交：区间 `from..to`；全量 `to`（自 --to 起全量历史）
+  // 4) 收集提交：排除合并提交，区间 `from..to`；全量 `to`（自 --to 起全量历史）
   const logArgs = resolvedFrom
-    ? ["log", "--format=%h%x00%s", `${resolvedFrom}..${to}`]
-    : ["log", "--format=%h%x00%s", to];
+    ? ["log", "--no-merges", "--format=%h%x00%s", `${resolvedFrom}..${to}`]
+    : ["log", "--no-merges", "--format=%h%x00%s", to];
   const logOut = execGit(repoRoot, logArgs, "collect commits");
   const subjects = parseLogOutput(logOut);
 

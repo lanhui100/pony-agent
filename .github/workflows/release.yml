@@ -4,8 +4,8 @@
 # `+` 匹配前一个字符类一次或多次）。
 # 启用前提：TAURI_SIGNING_PRIVATE_KEY*、PONYSENTRY_CLIENT_TOKEN secrets 已配置，
 # tauri.conf.json 已启用 plugins.updater + createUpdaterArtifacts。
-# 产物门禁：发布前强制要求 Windows 桌面产物（NSIS 安装器 + updater .sig 签名）
-# 全部存在，任一缺失即 hard fail，不允许发布。
+# 产物门禁：发布前强制要求 Windows 桌面产物（NSIS 安装器 + updater .sig 签名）与
+# CLI 制品及清单全部上传验证通过后，再由 publish-release 原子公开并设置 latest。
 
 name: release-signed-updater
 
@@ -14,7 +14,7 @@ on:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
 
-# 最小权限原则：顶层只读；仅 build-and-release 与 publish-cli 声明 contents: write。
+# 最小权限原则：顶层只读；仅 build-and-release、publish-cli 与 publish-release 声明 contents: write。
 permissions:
   contents: read
 
@@ -27,12 +27,13 @@ concurrency:
 
 jobs:
   # 秒级前置门禁：在消耗 Windows/Linux/macOS 编译资源与发布任何产物之前，
-  # 一次性校验 secrets、tag/版本一致、仓库治理门与 CLI 版本严格递增（ADR 0097）。
+  # 一次性校验 secrets、tag 属于 origin/main、tag/版本一致、仓库治理门与 CLI 版本严格递增（ADR 0097）。
   preflight:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,6 +63,18 @@ jobs:
           if [ -z "$VITE_PONYSENTRY_INGEST_URL" ]; then
             echo "::warning::VITE_PONYSENTRY_INGEST_URL is not set in secrets, using fallback https://ponysentry.ponyjob.top"
           fi
+
+      # 服务端 fail-closed 门禁：禁止从不在 origin/main 历史上的孤立提交触发正式发版
+      - name: Assert tagged commit is on origin/main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main --quiet
+          head_sha="$(git rev-parse --short HEAD)"
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::tag $GITHUB_REF_NAME ($head_sha) 不在 origin/main 历史上，拒绝发布"
+            exit 1
+          fi
+          echo "main ancestry verified: $GITHUB_REF_NAME ($head_sha) <= origin/main"
 
       - name: Tag/version consistency & repo gates
         run: |
@@ -110,6 +123,7 @@ jobs:
     permissions:
       contents: write
     env:
+      GH_REPO: ${{ github.repository }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       PONYSENTRY_CLIENT_TOKEN: ${{ secrets.PONYSENTRY_CLIENT_TOKEN }}
@@ -150,14 +164,15 @@ jobs:
 
       - name: Frontend checks
         run: |
-          npm run typecheck
+          # vue-tsc --noEmit 已由 tauri.conf.json 的 beforeBuildCommand (npm run build) 执行，避免重复类型检查
           npm run test:unit
 
-      # 直接执行 npx tauri build --bundles nsis；tauri.conf.json 内部的 beforeBuildCommand 会自动构建前端，避免双重执行
+      # 显式调用本地 .\node_modules\.bin\tauri.cmd，绕开 pwsh 下 npx.ps1 剥离 `--` 参数终止符的缺陷；
+      # tauri.conf.json 内部的 beforeBuildCommand 会自动构建前端，避免双重执行。
       - name: Build Windows desktop bundle with signed updater artifacts
         shell: pwsh
         run: |
-          npx tauri build --bundles nsis
+          .\node_modules\.bin\tauri.cmd build --bundles nsis -- --locked
           if ($LASTEXITCODE -ne 0) { throw "tauri build failed with exit code $LASTEXITCODE" }
 
       - name: Gate — required artifacts present (Windows desktop, hard fail)
@@ -198,7 +213,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish draft release, upload assets, assemble latest.json from uploaded names, publish
+      - name: Create/update draft release, upload desktop assets, assemble latest.json (keep draft until CLI ready)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
@@ -225,12 +240,15 @@ jobs:
             return ($same | Sort-Object created_at -Descending | Select-Object -First 1)
           }
 
-          # 首次创建前仅查 1 次（不存在即创建），避免每次正常新发版空等 30 秒。
+          # 首次创建前仅查 1 次（不存在即创建），避免每次正常新发版空等 30 秒；
+          # 幂等重跑复用已有 release 时同步刷新 release notes，避免与 latest.json 漂移。
           $rel = Resolve-ReleaseByTag -Repo $repo -Tag $tag
           if ($rel) {
-            Write-Host "release $tag already exists (id=$($rel.id), draft=$($rel.draft)); reusing it (idempotent rerun)"
+            Write-Host "release $tag already exists (id=$($rel.id), draft=$($rel.draft)); reusing it and syncing notes (idempotent rerun)"
+            gh release edit "$tag" --repo "$repo" --notes-file "target/release/bundle/nsis/release-notes.md"
+            if ($LASTEXITCODE -ne 0) { throw "failed to sync release notes for $tag (gh exit $LASTEXITCODE)" }
           } else {
-            gh release create "$tag" --draft --title "$tag" --notes-file "target/release/bundle/nsis/release-notes.md"
+            gh release create "$tag" --repo "$repo" --draft --title "$tag" --notes-file "target/release/bundle/nsis/release-notes.md"
             if ($LASTEXITCODE -ne 0) { throw "failed to create release $tag (gh exit $LASTEXITCODE)" }
             for ($attempt = 0; $attempt -lt 15; $attempt++) {
               $rel = Resolve-ReleaseByTag -Repo $repo -Tag $tag
@@ -243,11 +261,11 @@ jobs:
 
           # Windows desktop assets: NSIS installer + its updater signature（每次上传显式检查 $LASTEXITCODE）
           Get-ChildItem $nsis -Filter "*-setup.exe" | ForEach-Object {
-            gh release upload "$tag" $_.FullName --clobber
+            gh release upload "$tag" --repo "$repo" $_.FullName --clobber
             if ($LASTEXITCODE -ne 0) { throw "failed to upload $($_.Name) (gh exit $LASTEXITCODE)" }
           }
           Get-ChildItem $nsis -Filter "*.sig" | ForEach-Object {
-            gh release upload "$tag" $_.FullName --clobber
+            gh release upload "$tag" --repo "$repo" $_.FullName --clobber
             if ($LASTEXITCODE -ne 0) { throw "failed to upload $($_.Name) (gh exit $LASTEXITCODE)" }
           }
 
@@ -284,39 +302,31 @@ jobs:
           $manifest.notes = (Get-Content "target/release/bundle/nsis/release-notes.md" -Raw)
           $manifest | ConvertTo-Json -Depth 6 | Set-Content -Path "$nsis/latest.json" -Encoding utf8
           Write-Host "latest.json references uploaded asset: $asset"
-          # latest.json last so /releases/latest/download/latest.json points to the new manifest
-          gh release upload "$tag" "$nsis/latest.json" --clobber
+          gh release upload "$tag" --repo "$repo" "$nsis/latest.json" --clobber
           if ($LASTEXITCODE -ne 0) { throw "failed to upload latest.json (gh exit $LASTEXITCODE)" }
 
-          # Publish: 幂等 promote（已是 published/latest 时也不报错）
-          gh release edit "$tag" --draft=false
-          if ($LASTEXITCODE -ne 0) { throw "failed to publish release $tag" }
-          gh release edit "$tag" --latest
-          if ($LASTEXITCODE -ne 0) { Write-Host "WARN: --latest failed (可能已是 latest)，继续" }
-
-          # Regression gate (with retry): 确认 tag 已绑定且 setup.exe / .sig / latest.json 全部可见
+          # 桌面端草稿态资产收口断言（不提前公开，由 publish-release 在 CLI 上传校验完成后原子公开）
           $ok = $false
           for ($i = 0; $i -lt 10; $i++) {
-            $releaseJson = gh api "repos/$repo/releases/tags/$tag" 2>$null
-            if ($LASTEXITCODE -eq 0 -and $releaseJson) {
-              $obj = ($releaseJson | Out-String) | ConvertFrom-Json
-              $names = @($obj.assets | ForEach-Object { $_.name })
+            $rel = Resolve-ReleaseByTag -Repo $repo -Tag $tag
+            if ($rel) {
+              $names = @($rel.assets | ForEach-Object { $_.name })
               $hasSetup = ($names | Where-Object { $_ -like "*-setup.exe" }).Count -ge 1
               $hasSig = ($names | Where-Object { $_ -like "*.sig" }).Count -ge 1
               $hasManifest = $names -contains "latest.json"
-              if ($obj.html_url -and $hasSetup -and $hasSig -and $hasManifest) { $ok = $true; break }
+              if ($hasSetup -and $hasSig -and $hasManifest) { $ok = $true; break }
             }
             Start-Sleep -Seconds 3
           }
-          if (-not $ok) { throw "published release verification failed: releases/tags/$tag missing setup.exe / .sig / latest.json" }
-          Write-Host "release published and verified: $tag"
+          if (-not $ok) { throw "draft release verification failed: $tag missing setup.exe / .sig / latest.json" }
+          Write-Host "desktop assets uploaded and verified on draft release: $tag"
 
   # wave-67：CLI（`pony` 二进制）自更新发布。契约真值源
   # `.dev-team/contract-matrix-cli-self-update.md` C3；多平台矩阵与清单单点装配见 [ADR 0108]
   # （`docs/decisions/0108-cli-release-platform-matrix.md`）。
   #
   # build-cli 与 build-and-release 并行执行（只产出 Actions artifact，不写 GitHub Release），
-  # 真正上传与发布清单的 publish-cli 在两者都完成后执行，显著缩短发版墙钟时间。
+  # 真正上传与发布清单的 publish-cli 在两者都完成后写入草稿 release，最终由 publish-release 原子公开。
   build-cli:
     needs: preflight
     strategy:
@@ -402,6 +412,7 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -441,12 +452,13 @@ jobs:
             --dir dist-cli \
             --out dist-cli/pony-cli-latest.json
 
-      - name: Upload CLI assets to release
+      - name: Upload CLI assets to draft release
         env:
           CORE_VER: ${{ steps.core.outputs.core }}
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
+          repo="$GITHUB_REPOSITORY"
           ver="$CORE_VER"
           shopt -s nullglob
           files=(dist-cli/pony-tui_"${ver}"_*)
@@ -455,11 +467,11 @@ jobs:
             exit 1
           fi
           echo "uploading: ${files[*]} dist-cli/pony-cli-latest.json"
-          gh release upload "$tag" "${files[@]}" dist-cli/pony-cli-latest.json --clobber
+          gh release upload "$tag" --repo "$repo" "${files[@]}" dist-cli/pony-cli-latest.json --clobber
 
-      # 收尾断言（带重试，容忍 GitHub Release 资产列表秒级最终一致性）：
+      # 草稿态收尾断言（兼容 draft release，使用 gh release view 而非 releases/tags API）：
       # 清单必须真的挂在该 tag 上，且清单 version == 本轮 core 版本、清单平台集合 == 实际上传集合。
-      - name: Verify CLI manifest on published release
+      - name: Verify CLI manifest on draft release
         env:
           CORE_VER: ${{ steps.core.outputs.core }}
         run: |
@@ -470,7 +482,7 @@ jobs:
           names=""
           found=0
           for attempt in $(seq 1 10); do
-            names="$(gh api "repos/$repo/releases/tags/$tag" --jq '.assets[].name' 2>/dev/null || true)"
+            names="$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' 2>/dev/null || true)"
             if printf '%s\n' "$names" | grep -qx "pony-cli-latest.json"; then
               found=1
               break
@@ -483,7 +495,7 @@ jobs:
             echo "::error::release $tag 缺少 pony-cli-latest.json（客户端发现会回落到更旧 release）"
             exit 1
           fi
-          gh release download "$tag" --pattern pony-cli-latest.json --output /tmp/pony-cli-latest.json --clobber
+          gh release download "$tag" --repo "$repo" --pattern pony-cli-latest.json --output /tmp/pony-cli-latest.json --clobber
           manifest_ver="$(node -e 'const fs=require("fs");process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version))' /tmp/pony-cli-latest.json)"
           echo "manifest_version=$manifest_ver expected=$ver"
           if [ "$manifest_ver" != "$ver" ]; then
@@ -497,9 +509,73 @@ jobs:
             }
           done
 
-  # 独立通知 job：等桌面端与 CLI 都收口后再通知，且通知接口抖动不阻断/不污染发布状态。
-  notify:
+  # 原子公开门：仅当桌面端（build-and-release）与 CLI（publish-cli）全部上传校验通过后，
+  # 才将 draft release 转为正式发布并设为 latest，消除「桌面端已公开、CLI 缺失」的半发布窗口。
+  publish-release:
     needs: [build-and-release, publish-cli]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Promote draft release to published & latest (atomic)
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          repo="$GITHUB_REPOSITORY"
+          gh release edit "$tag" --repo "$repo" --draft=false --latest
+
+      - name: Verify published release (desktop + CLI + latest regression gate)
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          repo="$GITHUB_REPOSITORY"
+          ok=0
+          names=""
+          for attempt in $(seq 1 10); do
+            if release_json="$(gh api "repos/$repo/releases/tags/$tag" 2>/dev/null)"; then
+              is_draft="$(printf '%s' "$release_json" | jq -r '.draft')"
+              html_url="$(printf '%s' "$release_json" | jq -r '.html_url // empty')"
+              names="$(printf '%s' "$release_json" | jq -r '(.assets // [])[].name')"
+              latest_tag="$(gh api "repos/$repo/releases/latest" --jq '.tag_name' 2>/dev/null || true)"
+              has_setup="$(printf '%s\n' "$names" | grep -cE -- '-setup\.exe$' || true)"
+              has_sig="$(printf '%s\n' "$names" | grep -cE -- '\.sig$' || true)"
+              has_latest="$(printf '%s\n' "$names" | grep -cx 'latest.json' || true)"
+              has_cli_manifest="$(printf '%s\n' "$names" | grep -cx 'pony-cli-latest.json' || true)"
+              if [ "$is_draft" = "false" ] && [ -n "$html_url" ] && [ "$latest_tag" = "$tag" ] && [ "$has_setup" -ge 1 ] && [ "$has_sig" -ge 1 ] && [ "$has_latest" -ge 1 ] && [ "$has_cli_manifest" -ge 1 ]; then
+                ok=1
+                break
+              fi
+            fi
+            sleep 3
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::published release verification failed: releases/tags/$tag or releases/latest incomplete"
+            echo "seen assets:"
+            echo "$names"
+            exit 1
+          fi
+          gh release download "$tag" --repo "$repo" --pattern pony-cli-latest.json --output /tmp/published-cli-latest.json --clobber
+          asset_count=0
+          for asset in $(jq -r '.platforms[].asset' /tmp/published-cli-latest.json); do
+            asset_count=$((asset_count + 1))
+            printf '%s\n' "$names" | grep -qx "$asset" || {
+              echo "::error::published release $tag missing declared CLI asset $asset"
+              exit 1
+            }
+          done
+          if [ "$asset_count" -lt 1 ]; then
+            echo "::error::published pony-cli-latest.json declares 0 platform assets"
+            exit 1
+          fi
+          echo "release atomically published and verified (desktop + CLI + latest): $tag"
+
+  # 独立通知 job：等原子公开与双端收口验证全部通过后再通知，且通知接口抖动不阻断/不污染发布状态。
+  notify:
+    needs: [publish-release]
     if: success()
     runs-on: ubuntu-latest
     timeout-minutes: 5

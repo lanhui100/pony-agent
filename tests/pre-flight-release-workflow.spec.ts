@@ -80,4 +80,55 @@ describe("[RED DEGRADED: STATIC-ONLY] release.yml 发布流程接线（契约矩
     expect(workflow).toMatch(/WX_WORK_EXTERNAL_API_URL/);
     expect(workflow).toMatch(/WX_WORK_EXTERNAL_API_KEY/);
   });
+
+  it("preflight 服务端校验 tag 指向的提交位于 origin/main 历史上", () => {
+    expect(workflow).toMatch(/git merge-base --is-ancestor HEAD origin\/main/);
+  });
+
+  it("双端原子公开：build-and-release 不提前 --draft=false，由 publish-release 汇总桌面与 CLI 后统一公开，notify 依赖 publish-release", () => {
+    const buildIdx = workflow.indexOf("  build-and-release:");
+    const buildCliIdx = workflow.indexOf("  build-cli:");
+    const publishRelIdx = workflow.indexOf("  publish-release:");
+    const notifyIdx = workflow.indexOf("  notify:");
+    expect(buildIdx).toBeGreaterThanOrEqual(0);
+    expect(buildCliIdx).toBeGreaterThan(buildIdx);
+    expect(publishRelIdx).toBeGreaterThan(buildCliIdx);
+    expect(notifyIdx).toBeGreaterThan(publishRelIdx);
+
+    const buildSection = workflow.slice(buildIdx, buildCliIdx);
+    const publishRelSection = workflow.slice(publishRelIdx, notifyIdx);
+    const notifySection = workflow.slice(notifyIdx);
+
+    expect(buildSection).not.toContain("--draft=false");
+    expect(publishRelSection).toContain("needs: [build-and-release, publish-cli]");
+    expect(publishRelSection).toContain("--draft=false");
+    expect(publishRelSection).toContain("--latest");
+    expect(notifySection).toContain("needs: [publish-release]");
+  });
+
+  it("preflight 的 checkout 步骤配置 fetch-depth: 0 且显式拉取 origin/main refspec", () => {
+    const lines = workflow.split("\n");
+    const preIdx = lines.findIndex((l) => /^  preflight:\s*$/.test(l));
+    expect(preIdx).toBeGreaterThanOrEqual(0);
+    const coOffset = lines.slice(preIdx).findIndex((l) => /uses:\s*actions\/checkout@v4/.test(l));
+    expect(coOffset).toBeGreaterThanOrEqual(0);
+    const withBlock = lines.slice(preIdx + coOffset, preIdx + coOffset + 15);
+    expect(withBlock.some((l) => /^\s*fetch-depth:\s*0\s*$/.test(l))).toBe(true);
+    expect(workflow).toContain("git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main --quiet");
+  });
+
+  it("Windows 桌面构建通过 tauri.cmd 透传 -- --locked，规避 pwsh 下 npx.ps1 剥离 --", () => {
+    expect(workflow).toContain(".\\node_modules\\.bin\\tauri.cmd build --bundles nsis -- --locked");
+    expect(workflow).not.toContain("npx tauri build --bundles nsis -- --locked");
+  });
+
+  it("publish-release 显式声明 contents: write 与 GH_REPO/--repo，单次原子 --draft=false --latest 并校验 releases/latest", () => {
+    const publishRelIdx = workflow.indexOf("  publish-release:");
+    const notifyIdx = workflow.indexOf("  notify:");
+    const section = workflow.slice(publishRelIdx, notifyIdx);
+    expect(section).toMatch(/permissions:\s*\n\s*contents:\s*write/);
+    expect(section).toContain("GH_REPO: ${{ github.repository }}");
+    expect(section).toContain('gh release edit "$tag" --repo "$repo" --draft=false --latest');
+    expect(section).toContain("repos/$repo/releases/latest");
+  });
 });

@@ -28,4 +28,4 @@ $ npm run <门禁>
 ## 合并方式
 
 - 默认 **Squash and merge**（main 保持线性，一 PR 一提交）
-- 发版 PR（`chore/release-v*`）用 **Merge commit**：squash 会让 tag 指向不在 main 上的提交
+- 发版 PR（`chore/release-v*`）同样使用 **Squash and merge**（合并后再执行 `npm run release:push` 基于 `origin/main` 打 tag）
