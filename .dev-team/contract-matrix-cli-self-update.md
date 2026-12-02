@@ -187,8 +187,10 @@ impl UpdateError { pub fn user_message(&self) -> String; pub fn exit_code(&self)
 1. **C1 的 5 项标识定性为「客户端协议词表」，不再是「发布侧与客户端唯一真值」**。原句把两个概念写成一处，
    导致的现场故障是：客户端认 5 个平台、`release.yml` 只发 `linux-x86_64`，macOS/ARM 用户每次
    `pony update` 都吃 `UnsupportedPlatform`，且没有任何命令会红。发布集合的真值源改为
-   `scripts/cli-platforms.mjs`（本轮 `linux-x86_64` 必需 + `linux-aarch64` / `macos-aarch64` 尽力；
-   `windows-x86_64`、`macos-x86_64` 登记为刻意不发布并附结构性理由）。
+   `scripts/cli-platforms.mjs`（本轮 `linux-x86_64` 必需 + `linux-aarch64` 尽力；
+   `windows-x86_64`、`macos-x86_64`、`macos-aarch64` 登记为刻意不发布并附结构性理由；
+   `macos-aarch64` 于 2026-12-02 因 hosted runner 容量不可得暂停，
+   见 [ADR 2026-12-02-pause-macos-cli-release](../.agents/notes/implemented/process/2026-12-02-pause-macos-cli-release.md)）。
 2. **C3 改两段式**：`build-cli`（`strategy.matrix.include`，`continue-on-error: ${{ !matrix.required }}`，
    只做构建 + core 版本链断言 + 上传 workflow artifact）与 `publish-cli`（单点下载全部 artifact →
    `node scripts/build-cli-manifest.mjs` 装配清单与 `<asset>.sha256` 旁证 → 一次 `gh release upload --clobber` →

@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # 秒级前置门禁：在消耗 Windows/Linux/macOS 编译资源与发布任何产物之前，
+  # 秒级前置门禁：在消耗 Windows/Linux 编译资源与发布任何产物之前，
   # 一次性校验 secrets、tag 属于 origin/main、tag/版本一致、仓库治理门与 CLI 版本严格递增（ADR 0097）。
   preflight:
     runs-on: ubuntu-latest
@@ -341,10 +341,6 @@ jobs:
             runs_on: ubuntu-24.04-arm
             required: false
             linux_deps: true
-          - platform: macos-aarch64
-            runs_on: macos-latest
-            required: false
-            linux_deps: false
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 45
     continue-on-error: ${{ !matrix.required }}

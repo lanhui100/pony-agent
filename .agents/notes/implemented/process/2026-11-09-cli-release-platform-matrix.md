@@ -9,8 +9,10 @@ Status: implemented
 
 ## Decision
 
-1. 发布平台矩阵唯一真值源 `scripts/cli-platforms.mjs`：`linux-x86_64`（必需）/ `linux-aarch64` /
-   `macos-aarch64`（尽力）；`windows-x86_64`、`macos-x86_64` 登记在 `NOT_PUBLISHED_PLATFORMS` 并写理由。
+1. 发布平台矩阵唯一真值源 `scripts/cli-platforms.mjs`：`linux-x86_64`（必需）/ `linux-aarch64`（尽力）；
+   `windows-x86_64`、`macos-x86_64`、`macos-aarch64` 登记在 `NOT_PUBLISHED_PLATFORMS` 并写理由。
+   （`macos-aarch64` 原为尽力发布，2026-12-02 因 hosted runner 容量不可得暂停，见
+   [2026-12-02-pause-macos-cli-release](2026-12-02-pause-macos-cli-release.md)；恢复条件写在该条 Consequences。）
 2. `.github/workflows/release.yml`：`build-cli-linux` → `build-cli`（平台矩阵，
    `continue-on-error: ${{ !matrix.required }}`）+ `publish-cli`（下载 artifact → 装配清单 → 单点上传 → 断言）。
 3. `scripts/build-cli-manifest.mjs` 取代 job 内联 python：清单本体 + `<asset>.sha256` 旁证由同一实现产出
@@ -43,7 +45,9 @@ Status: implemented
 
 ## 后果
 
-- 客户端代码零改动（`platforms` 本就是查表）；macOS(Apple Silicon) 与 Linux(aarch64) 用户从「必然失败」变为可升级。
+- 客户端代码零改动（`platforms` 本就是查表）；Linux(aarch64) 用户从「必然失败」变为可升级。
+  macOS(Apple Silicon) 自 2026-12-02 起暂停发布（runner 容量不可得），见
+  [2026-12-02-pause-macos-cli-release](2026-12-02-pause-macos-cli-release.md)。
 - 新增约束：以后加发布平台必须同批改 `cli-platforms.mjs` 与 `release.yml`，只改一处 `npm run verify` 会红。
 - **未验证项（靠下一次真实发版）**：`ubuntu-24.04-arm` / `macos-latest` 对本仓依赖树的可编译性，以及
   `-D warnings` 下 macOS 是否引入平台专属告警。失败是显式局部的：该平台 job 红但不阻断发版，
