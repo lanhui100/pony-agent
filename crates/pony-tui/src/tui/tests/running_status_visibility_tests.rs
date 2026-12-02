@@ -172,6 +172,40 @@ fn running_clock_drives_while_awaiting_answer() {
     );
 }
 
+/// 空闲态只要存在运行中后台作业，时钟门必须开启以驱动底栏 `◈` ↔ `◇` 低频呼吸；
+/// 若只有失败/完成作业则保持静止，不空转重绘。
+#[test]
+fn running_clock_drives_while_background_job_is_running() {
+    let mut state = state_in(RuntimeMode::Ready);
+    state.jobs_state = Some(jobs_panel::JobsViewState {
+        jobs: vec![jobs_panel::JobViewRow {
+            id: "bg-1".to_string(),
+            command: "sleep 10".to_string(),
+            description: None,
+            status: jobs_panel::JobStatus::Running,
+            started_at: 0,
+        }],
+    });
+    assert!(
+        should_drive_running_clock(&state, false),
+        "主对话空闲但存在运行中后台作业时，必须驱动低频呼吸节拍"
+    );
+
+    state.jobs_state = Some(jobs_panel::JobsViewState {
+        jobs: vec![jobs_panel::JobViewRow {
+            id: "bg-2".to_string(),
+            command: "false".to_string(),
+            description: None,
+            status: jobs_panel::JobStatus::Failed,
+            started_at: 0,
+        }],
+    });
+    assert!(
+        !should_drive_running_clock(&state, false),
+        "仅有失败后台作业时不得空转驱动节拍"
+    );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // B218：状态行生命周期门 + 合成纯函数（本段为新增验收，不得改动上方 B197 已冻结用例）
 //

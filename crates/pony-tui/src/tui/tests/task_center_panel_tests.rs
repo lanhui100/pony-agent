@@ -92,8 +92,8 @@ fn status_bar_uses_icon_and_short_wording_for_jobs() {
     });
     let summary = task_summary(&state).expect("有在跑/失败作业时后台任务段必须出现");
     assert!(
-        summary.contains("◈ 后台 1 (✕1)"),
-        "状态栏应报「◈ 后台 运行中数 (✕失败数)」：{summary}"
+        summary.contains("◈ 后台 1 (!1)"),
+        "状态栏应报「◈ 后台 运行中数 (!失败数)」：{summary}"
     );
     assert!(
         !summary.contains('⚠'),
@@ -312,4 +312,65 @@ fn goal_tab_suspended_row_is_self_explanatory_once() {
         !after.contains("等你作答"),
         "作答后挂起行必须失效（否则面板在谎称还在等人）：{after}"
     );
+}
+
+
+/// 后台作业运行中时，底栏图标应按 `◈` ↔ `◇` 低频呼吸；流式态下 3 倍分频；纯失败态静态红 `◈` + `!N`。
+#[test]
+fn status_bar_jobs_running_icon_pulses_and_error_uses_bang() {
+    let mut state = TuiState::default();
+    state.jobs_state = Some(jobs_panel::JobsViewState {
+        jobs: vec![
+            job_row("job-running", jobs_panel::JobStatus::Running),
+            job_row("job-failed", jobs_panel::JobStatus::Failed),
+        ],
+    });
+
+    // 空闲态（450ms tick）：奇偶拍在 `◈` 与 `◇` 之间交替。
+    state.is_streaming = false;
+    state.spinner_tick = 0;
+    assert_eq!(task_summary(&state).as_deref(), Some("◈ 后台 1 (!1)"));
+    state.spinner_tick = 1;
+    assert_eq!(task_summary(&state).as_deref(), Some("◇ 后台 1 (!1)"));
+    state.spinner_tick = 2;
+    assert_eq!(task_summary(&state).as_deref(), Some("◈ 后台 1 (!1)"));
+
+    // 流式态（160ms tick）：3 倍分频，避免随流式输出加速闪烁。
+    state.is_streaming = true;
+    state.spinner_tick = 0;
+    assert_eq!(task_summary(&state).as_deref(), Some("◈ 后台 1 (!1)"));
+    state.spinner_tick = 2;
+    assert_eq!(task_summary(&state).as_deref(), Some("◈ 后台 1 (!1)"));
+    state.spinner_tick = 3;
+    assert_eq!(task_summary(&state).as_deref(), Some("◇ 后台 1 (!1)"));
+    state.spinner_tick = 6;
+    assert_eq!(task_summary(&state).as_deref(), Some("◈ 后台 1 (!1)"));
+
+    // 纯失败态（无运行中作业）：保持静态 `◈` + `!1`，不呼吸。
+    state.is_streaming = false;
+    state.jobs_state = Some(jobs_panel::JobsViewState {
+        jobs: vec![job_row("job-failed", jobs_panel::JobStatus::Failed)],
+    });
+    for tick in 0..4 {
+        state.spinner_tick = tick;
+        assert_eq!(task_summary(&state).as_deref(), Some("◈ 后台 !1"));
+    }
+}
+
+/// 智能体段与任务段的异常计数统一使用 `!N`，不再出现 `✕N`。
+#[test]
+fn status_bar_agents_and_tasks_use_bang_badge() {
+    let mut state = TuiState::default();
+    state.task_glance.team_total = 4;
+    state.task_glance.team_done = 1;
+    state.task_glance.team_blocked = 2;
+    state.task_glance.agents_running = 1;
+    state.task_glance.agents_attention = 1;
+    let summary = task_summary(&state).expect("摘要必须存在");
+    assert!(summary.contains("✓ 任务 1/4 (!2)"), "任务阻塞应为 (!2)：{summary}");
+    assert!(summary.contains("◆ 智能体 1 (!1)"), "智能体异常应为 (!1)：{summary}");
+
+    state.task_glance.agents_running = 0;
+    let failed_only = task_summary(&state).expect("摘要必须存在");
+    assert!(failed_only.contains("◆ 智能体 !1"), "纯异常智能体应为 !1：{failed_only}");
 }

@@ -130,7 +130,7 @@ fn summary_lists_goal_plan_tasks_agents_jobs_in_order() {
         "Plan 段必须是纯模式标识、不得带任何数字：{summary:?}"
     );
     assert!(summary.contains("✓ 任务 2/6"), "任务段必须是 done/total：{summary:?}");
-    assert!(summary.contains("(✕1)"), "任务段必须标阻塞数：{summary:?}");
+    assert!(summary.contains("(!1)"), "任务段必须标阻塞数：{summary:?}");
 }
 
 #[test]

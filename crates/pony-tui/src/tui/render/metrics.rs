@@ -433,7 +433,9 @@ pub(crate) fn turn_lifecycle(state: &TuiState) -> TurnLifecycle {
 /// 换了个位置复发。Ask 等待期另走低频呼吸（与运行态无关），故在此单独并入。
 #[expect(clippy::fn_params_excessive_bools, reason = "运行态时钟判定保持布尔参数契约")]
 pub(crate) fn should_drive_running_clock(state: &TuiState, awaiting_answer: bool) -> bool {
-    awaiting_answer || should_render_running_status(state)
+    awaiting_answer
+        || should_render_running_status(state)
+        || crate::tui::status_bar::has_running_background_jobs(state)
 }
 
 /// 底部状态词：克制到只有一个短语（耗时与动画只在正文活动行出现一次）。
