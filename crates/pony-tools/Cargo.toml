@@ -38,3 +38,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globa
 [dev-dependencies]
 pony-test-support = { path = "../pony-test-support" }
 zip = "8.6"
+
+[features]
+default = []
+wasm-sandbox = []

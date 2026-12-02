@@ -85,6 +85,7 @@ pub use pony_provider::retry;
 pub use pony_storage::retry_projection;
 pub mod runtime;
 pub use pony_provider::runtime_helper;
+pub use pony_tools::rule_sandbox;
 pub use pony_tools::sandbox;
 pub use pony_tools::search;
 pub use pony_provider::secret_store;
