@@ -1,5 +1,6 @@
-use crate::blocking_helper::BlockingHelper;
 //! 能力/MCP/Skill 检查面命令。
+
+use crate::blocking_helper::BlockingHelper;
 
 use crate::agent::capability_bridge::CapabilitySourceView;
 use crate::agent::capability_bridge::CapabilityView;
