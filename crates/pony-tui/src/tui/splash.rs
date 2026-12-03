@@ -1,5 +1,5 @@
 //! 初始化页品牌标与空态工作台（原 `tui.rs` 内联实现，机械外移）。
-//! 四件事：紧凑硬边像素矩阵与品牌纯色板、Unicode 半块像素渲染（零 AA 灰边、零 stdin 探测）、
+//! 四件事：紧凑硬边 2×2 象限像素矩阵与品牌纯色板、全量 16 种硬边象限块渲染（零 AA 灰边、零 stdin 探测）、
 //! 尺寸自适应阶梯（Rich 16×9 / Compact 14×8）、空态双栏引导与最近会话预览。全部无状态、可独立单测。
 
 use super::*;
@@ -54,51 +54,55 @@ const SPLASH_PALETTE: [([u8; 3], u8); 10] = [
     ([82, 54, 168], 62),    // 9: 靛蓝紫
 ];
 
-/// Rich 档像素矩阵：16 列 × 18 像素行（9 字符行，宽高比 0.889，贴合官方母版 0.895）。
-/// 180° 中心对称，2px 饱满折带 + 清晰内部三角镂空 + 水平暗缝 + 错位双行中横梁。
+/// Rich 档 2×2 象限像素矩阵：16 列 × 9 字符行（32×18 子像素，宽高比 0.889，贴合官方母版 0.895）。
+/// 180° 中心对称，横向采样率翻倍消除斜边粗台阶，边缘格透底无 AA 灰雾。
 const RICH_COLS: usize = 16;
+#[cfg(test)]
+const RICH_SUB_COLS: usize = RICH_COLS * 2;
 const RICH_ROWS: usize = 18;
 const RICH_PIXEL_ART: [&str; RICH_ROWS] = [
-    "....00..........",
-    "...0112.........",
-    "...1122.........",
-    "..11..33........",
-    "..11.2.33.......",
-    ".22.23344.......",
-    ".22.334455......",
-    "23..............",
-    "333334556666778.",
-    ".334455666677788",
-    "..............88",
-    "......566677.88.",
-    ".......66777.89.",
-    ".......66.8.89..",
-    "........77..99..",
-    ".........8899...",
-    ".........8899...",
-    "..........99....",
+    "........0001....................",
+    ".......011122...................",
+    "......111..2232.................",
+    ".....111....2332................",
+    "....111...22.3333...............",
+    "...222...223234444..............",
+    ".2222...33334445555.............",
+    "2232............................",
+    "3333333334445555666666667777788.",
+    ".3333334445555566666667777778888",
+    "............................8888",
+    ".............66666677777...8888.",
+    "..............666677777...889...",
+    "...............6677.78...899....",
+    "................7777....999.....",
+    ".................7888..999......",
+    "...................889999.......",
+    "....................9999........",
 ];
 
-/// Compact 档像素矩阵：14 列 × 16 像素行（8 字符行，宽高比 0.875，贴合官方母版 0.895）。
+/// Compact 档 2×2 象限像素矩阵：14 列 × 8 字符行（28×16 子像素，宽高比 0.875，贴合官方母版 0.895）。
 const COMPACT_COLS: usize = 14;
+#[cfg(test)]
+const COMPACT_SUB_COLS: usize = COMPACT_COLS * 2;
 const COMPACT_ROWS: usize = 16;
 const COMPACT_PIXEL_ART: [&str; COMPACT_ROWS] = [
-    "...00.........",
-    "...112........",
-    "..11.22.......",
-    "..1..23.......",
-    ".11.2.34......",
-    ".2.23345......",
-    "22............",
-    "3333455666677.",
-    ".3345566667788",
-    "............88",
-    "......66777.8.",
-    "......66.7.89.",
-    ".......77..9..",
-    ".......78.99..",
-    "........899...",
-    ".........99...",
+    ".......0011.................",
+    "......011222................",
+    ".....111..233...............",
+    "....111..2.333..............",
+    "...221..222.344.............",
+    "..222..233334455............",
+    "2232........................",
+    "333333334455556666666777788.",
+    ".333334445555666666777778888",
+    "........................8888",
+    "............666677777..888..",
+    ".............666.778..889...",
+    "..............777.8..999....",
+    "...............788..999.....",
+    "................888999......",
+    ".................9999.......",
 ];
 
 fn splash_palette_color(index: u8, truecolor: bool) -> ratatui::style::Color {
@@ -122,37 +126,52 @@ fn splash_pixel_at(rows: &[&str], x: usize, y: usize) -> Option<u8> {
     }
 }
 
-/// Unicode 1.0 半块像素单元渲染（` `, `▀`, `▄`, `█`）：
-/// - 双空：` `（不写 bg，透出画布底色）
-/// - 单半格：`▀` / `▄` 仅设 `fg`，不写死 `bg`
-/// - 上下同色：`█` 实心块，彻底消除字体上下半格接缝
-/// - 上下异色：`▀` 设 `fg`/`bg`
-fn splash_pixel_cell_span(
-    top: Option<u8>,
-    bottom: Option<u8>,
-    truecolor: bool,
-) -> Span<'static> {
-    match (top, bottom) {
-        (None, None) => Span::raw(" "),
-        (Some(t), None) => Span::styled(
-            "▀",
-            Style::default().fg(splash_palette_color(t, truecolor)),
-        ),
-        (None, Some(b)) => Span::styled(
-            "▄",
-            Style::default().fg(splash_palette_color(b, truecolor)),
-        ),
-        (Some(t), Some(b)) if t == b => Span::styled(
-            "█",
-            Style::default().fg(splash_palette_color(t, truecolor)),
-        ),
-        (Some(t), Some(b)) => Span::styled(
+/// 全量 16 种硬边 2×2 象限字形表（位序：bit0=TL, bit1=TR, bit2=BL, bit3=BR）。
+const QUADRANT_CELLS: [&str; 16] = [
+    " ", "▘", "▝", "▀", "▖", "▌", "▞", "▛",
+    "▗", "▚", "▐", "▜", "▄", "▙", "▟", "█",
+];
+
+/// 硬边 2×2 象限像素单元渲染（`[TL, TR, BL, BR]`，零 AA 灰雾）：
+/// - 全空：` `（无样式，透出画布底色）
+/// - 全亮（`0b1111`）：同色用 `█` 消缝；上下异色用 `▀` 分别指定 `fg`/`bg` 保留纵向细腻渐变
+/// - 边缘格（1~3 子像素亮）：选对应象限字形，仅设纯色 `fg`、不写死 `bg`（空子像素透底）
+fn splash_quadrant_pixel_span(cells: [Option<u8>; 4], truecolor: bool) -> Span<'static> {
+    let mut mask = 0usize;
+    let mut sum = 0u16;
+    let mut count = 0u16;
+    for (idx, cell) in cells.iter().enumerate() {
+        if let Some(color_idx) = cell {
+            mask |= 1usize << idx;
+            sum += u16::from(*color_idx);
+            count += 1;
+        }
+    }
+    if mask == 0 {
+        return Span::raw(" ");
+    }
+    if let [Some(tl), Some(tr), Some(bl), Some(br)] = cells {
+        let top = u8::try_from((u16::from(tl) + u16::from(tr)).div_ceil(2)).unwrap_or(0);
+        let bot = u8::try_from((u16::from(bl) + u16::from(br)).div_ceil(2)).unwrap_or(0);
+        if top == bot {
+            return Span::styled(
+                "█",
+                Style::default().fg(splash_palette_color(top, truecolor)),
+            );
+        }
+        return Span::styled(
             "▀",
             Style::default()
-                .fg(splash_palette_color(t, truecolor))
-                .bg(splash_palette_color(b, truecolor)),
-        ),
+                .fg(splash_palette_color(top, truecolor))
+                .bg(splash_palette_color(bot, truecolor)),
+        );
     }
+    let avg = u8::try_from((sum + count / 2) / count.max(1)).unwrap_or(0);
+    let glyph = QUADRANT_CELLS.get(mask).copied().unwrap_or(" ");
+    Span::styled(
+        glyph,
+        Style::default().fg(splash_palette_color(avg, truecolor)),
+    )
 }
 
 /// 品牌标字符栅格档位：尺寸阶梯随可用高度自适应（富余 Rich / 紧凑 Compact / 更矮隐藏）。
@@ -199,9 +218,8 @@ fn pony_banner_lines(state: &TuiState, tier: SplashTier) -> Vec<Line<'static>> {
     pony_banner_lines_within(state, tier, usize::MAX)
 }
 
-/// 彩色 init 头部品牌画：紧凑硬边像素徽标 + 右侧 4 行品牌控制台信息列。
-/// 使用 Unicode 1.0 纯半块字符（` `, `▀`, `▄`, `█`），无半透明抗锯齿灰边；
-/// 右侧按 `max_width` 优雅截断模型名与工作区路径。
+/// 彩色 init 头部品牌画：紧凑硬边 2×2 象限像素徽标 + 右侧 4 行品牌控制台信息列。
+/// 使用全量 16 种象限字形（零半透明 AA 灰边），右侧按 `max_width` 优雅截断模型名与工作区路径。
 fn pony_banner_lines_within(
     state: &TuiState,
     tier: SplashTier,
@@ -299,9 +317,14 @@ fn pony_banner_lines_within(
         let (top_y, bottom_y) = (line * 2, line * 2 + 1);
         let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
         for x in 0..cols {
-            let top = splash_pixel_at(grid, x, top_y);
-            let bottom = splash_pixel_at(grid, x, bottom_y);
-            spans.push(splash_pixel_cell_span(top, bottom, truecolor));
+            let sx = x * 2;
+            let quad = [
+                splash_pixel_at(grid, sx, top_y),
+                splash_pixel_at(grid, sx + 1, top_y),
+                splash_pixel_at(grid, sx, bottom_y),
+                splash_pixel_at(grid, sx + 1, bottom_y),
+            ];
+            spans.push(splash_quadrant_pixel_span(quad, truecolor));
         }
         if info_budget >= 18 {
             if let Some(info_line) = line.checked_sub(info_top).and_then(|i| info.get(i)) {
@@ -318,8 +341,8 @@ fn pony_banner_lines_within(
 /// 高度阶梯 → 宽度降档，全终端统一走紧凑硬边像素徽标。
 ///
 /// 尺寸阶梯（`avail` 已把底部呼吸行加回）：
-///   富余 ≥ 26 行 → Rich（16 列 × 9 字符行，16×18 像素矩阵）
-///   紧凑 ≥ 22 行 → Compact（14 列 × 8 字符行，14×16 像素矩阵）
+///   富余 ≥ 26 行 → Rich（16 列 × 9 字符行，32×18 硬边象限子像素）
+///   紧凑 ≥ 22 行 → Compact（14 列 × 8 字符行，28×16 硬边象限子像素）
 ///   更矮 → 隐藏品牌画，只留紧凑标题 + 工作台引导。
 pub fn splash_banner(
     state: &TuiState,

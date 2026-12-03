@@ -19,13 +19,13 @@ Status: implemented
 
 ## Decision
 
-1. **切换为手工校准的紧凑硬边像素矩阵（全终端统一）**：在 `crates/pony-tui/src/tui/splash.rs` 内联定义两档 180° 中心对称像素矩阵与 10 阶高饱和品牌纯色板（提取自官方母版的暖杏金→珊瑚橙→玫红→靛蓝紫轨迹）。初版 `12×12`（实际图形 `12×11`，宽高比 `1.09`）实机偏横扁且折带单像素偏细，随后已按官方母版 `0.895` 比例校准为 2px 饱满折带：
-   - **Rich 档**：`RICH_PIXEL_ART` 16 列 × 18 像素行（渲染为 **16 列 × 9 字符行**，宽高比 `0.889`，误差 `-0.7%`，左侧 1 列留白 + 3 列间隔后接 4 行信息列）。
-   - **Compact 档**：`COMPACT_PIXEL_ART` 14 列 × 16 像素行（渲染为 **14 列 × 8 字符行**，宽高比 `0.875`，误差 `-2.2%`）。
+1. **切换为手工校准的紧凑硬边 2×2 象限像素矩阵（全终端统一）**：在 `crates/pony-tui/src/tui/splash.rs` 内联定义两档 180° 中心对称像素矩阵与 10 阶高饱和品牌纯色板（提取自官方母版的暖杏金→珊瑚橙→玫红→靛蓝紫轨迹）。初版 `12×12` 半块偏扁，校准比例至 `16×9` / `14×8` 后进一步升级为横向翻倍的 2×2 象限硬边像素，兼顾紧凑占位与斜边精细度：
+   - **Rich 档**：`RICH_PIXEL_ART` 32×18 子像素（渲染为 **16 列 × 9 字符行**，宽高比 `0.889`，误差 `-0.7%`，左侧 1 列留白 + 3 列间隔后接 4 行信息列）。
+   - **Compact 档**：`COMPACT_PIXEL_ART` 28×16 子像素（渲染为 **14 列 × 8 字符行**，宽高比 `0.875`，误差 `-2.2%`）。
    - 高度阶梯阈值：`SPLASH_RICH_MIN_LINES = 26`、`SPLASH_COMPACT_MIN_LINES = 22`，Rich 档宽度阈值 `cols + 28`（44 列）。
-2. **Unicode 1.0 纯半块硬边渲染（零 AA 灰边、零字体缝隙）**：`splash_pixel_cell_span` 仅使用 ` `、`▀`、`▄`、`█` 四种标准 Block Elements 字符——全空输出空格，单像素半格仅设前景色不写死背景色（透明透出画布底色），上下同色输出实心块 `█` 彻底消除上下半格接缝，上下异色输出 `▀` 分别指定 `fg`/`bg`。真彩终端输出 `Color::Rgb`，非真彩终端映射至 256 色精确近似索引 `Color::Indexed`，完全取消向画布色的半透明混色。
+2. **全量 16 种硬边 2×2 象限块渲染（零 AA 灰边）**：`splash_quadrant_pixel_span` 使用标准 Block Elements 象限字形表（`QUADRANT_CELLS` 16 项）——全空输出空格；1~3 个子像素亮仅设纯色 `fg`、不写死背景色（透明透出画布底色，彻底消除旧版 #171 的半透明灰雾）；4 子像素全亮同色输出 `█` 消缝、上下异色输出 `▀` 指定 `fg`/`bg` 保留纵向细腻渐变。真彩终端输出 `Color::Rgb`，非真彩终端映射至 256 色精确索引 `Color::Indexed`。
 3. **移除图形协议位图路径与生成链路**：删除 `crates/pony-tui/src/tui/splash_coverage.rs`、`crates/pony-tui/assets/splash-logo.png` 与 `scripts/generate-splash-logo.py`；从 `crates/pony-tui/Cargo.toml` 卸载 `ratatui-image` 与 `image` 依赖；从 `crates/pony-tui/src/tui/state.rs`、`crates/pony-tui/src/tui/runtime_bridge/bootstrap.rs`、`crates/pony-tui/src/tui/render/mod.rs` 与 `crates/pony-tui/src/tui.rs` 移除 `SplashImage`、`init_splash_image`、`StatefulImage` 位图叠加及环境探测路径。继续保留 `splash_probe_never_reads_stdin` 守卫，确保启动期绝对零 stdin 读。
-4. **验证收口**：`crates/pony-tui/src/tui/tests/splash_gradient_tests.rs` 校验像素矩阵维度、180° 对称性、母版宽高比误差（≤ 3%）、暗缝镂空完整性、10 阶色板彩度与双色系分布、5 种半块渲染组合（无 AA 灰边）、真彩门禁及各宽度不溢出；配合 `tui_startup_input_guard` 与 `cargo:check:release` 收口。
+4. **验证收口**：`crates/pony-tui/src/tui/tests/splash_gradient_tests.rs` 校验像素矩阵维度、180° 对称性、母版宽高比误差（≤ 3%）、暗缝镂空完整性、10 阶色板彩度与双色系分布、全量 16 种硬边象限块渲染（无 AA 灰边）、真彩门禁及各宽度不溢出；配合 `tui_startup_input_guard` 与 `cargo:check:release` 收口。
 
 ## Alternatives considered
 

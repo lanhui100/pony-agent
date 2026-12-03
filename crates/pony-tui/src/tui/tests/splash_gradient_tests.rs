@@ -5,24 +5,28 @@ use super::*;
 
 // ── 像素矩阵与色板契约 ─────────────────────────────────────────────────────
 
-/// 两档像素矩阵必须严格匹配声明维度（Rich 16×18 = 9 字符行、Compact 14×16 = 8 字符行），
-/// 行数为偶数，每行仅含 `'.'` 或 `'0'..='9'`。
+/// 两档 2×2 象限像素矩阵必须严格匹配声明维度（Rich 32×18 → 16×9 字符、Compact 28×16 → 14×8 字符），
+/// 行数为偶数、横向子像素 = 列数 × 2，每行仅含 `'.'` 或 `'0'..='9'`。
 #[test]
 fn splash_pixel_grids_match_declared_dims_and_chars() {
     assert_eq!(RICH_COLS, 16);
+    assert_eq!(RICH_SUB_COLS, 32);
     assert_eq!(RICH_ROWS, 18);
     assert_eq!(COMPACT_COLS, 14);
+    assert_eq!(COMPACT_SUB_COLS, 28);
     assert_eq!(COMPACT_ROWS, 16);
+    assert_eq!(RICH_SUB_COLS, RICH_COLS * 2);
+    assert_eq!(COMPACT_SUB_COLS, COMPACT_COLS * 2);
     assert_eq!(RICH_ROWS % 2, 0);
     assert_eq!(COMPACT_ROWS % 2, 0);
 
-    for (name, cols, rows, grid) in [
-        ("Rich", RICH_COLS, RICH_ROWS, &RICH_PIXEL_ART[..]),
-        ("Compact", COMPACT_COLS, COMPACT_ROWS, &COMPACT_PIXEL_ART[..]),
+    for (name, sub_cols, rows, grid) in [
+        ("Rich", RICH_SUB_COLS, RICH_ROWS, &RICH_PIXEL_ART[..]),
+        ("Compact", COMPACT_SUB_COLS, COMPACT_ROWS, &COMPACT_PIXEL_ART[..]),
     ] {
         assert_eq!(grid.len(), rows, "{name} 档像素行数不匹配");
         for (y, row) in grid.iter().enumerate() {
-            assert_eq!(row.len(), cols, "{name} 档第 {y} 行列数不匹配");
+            assert_eq!(row.len(), sub_cols, "{name} 档第 {y} 行子像素列数不匹配");
             for (x, ch) in row.chars().enumerate() {
                 assert!(
                     ch == '.' || ch.is_ascii_digit(),
@@ -33,14 +37,14 @@ fn splash_pixel_grids_match_declared_dims_and_chars() {
     }
 }
 
-/// 全图必须严格保持 180° 中心对称、宽高比贴合官方母版 0.895（误差 ≤ 3%）、
+/// 全图必须严格保持 180° 中心对称、字符网格宽高比贴合官方母版 0.895（误差 ≤ 3%）、
 /// 具备错位双行中横梁，且中横梁上下与三角内缘间留有水平暗缝（不得糊成实心块）。
 #[test]
 fn splash_pixel_grids_are_symmetric_with_clear_horizontal_slit() {
     const MASTER_ASPECT: f64 = 0.895;
-    for (name, cols, rows, grid) in [
-        ("Rich", RICH_COLS, RICH_ROWS, &RICH_PIXEL_ART[..]),
-        ("Compact", COMPACT_COLS, COMPACT_ROWS, &COMPACT_PIXEL_ART[..]),
+    for (name, cols, sub_cols, rows, grid) in [
+        ("Rich", RICH_COLS, RICH_SUB_COLS, RICH_ROWS, &RICH_PIXEL_ART[..]),
+        ("Compact", COMPACT_COLS, COMPACT_SUB_COLS, COMPACT_ROWS, &COMPACT_PIXEL_ART[..]),
     ] {
         let aspect = cols as f64 / rows as f64;
         assert!(
@@ -50,18 +54,18 @@ fn splash_pixel_grids_are_symmetric_with_clear_horizontal_slit() {
 
         // 全图 180° 中心对称：非空白轮廓完全镜像
         for y in 0..rows {
-            for x in 0..cols {
+            for x in 0..sub_cols {
                 let a = grid[y].as_bytes()[x] != b'.';
-                let b = grid[rows - 1 - y].as_bytes()[cols - 1 - x] != b'.';
+                let b = grid[rows - 1 - y].as_bytes()[sub_cols - 1 - x] != b'.';
                 assert_eq!(a, b, "{name} 档 ({x},{y}) 破坏了 180° 旋转对称");
             }
         }
 
-        // 中横梁双行（上行左起 cols-1 列、下行右收 1..cols）
+        // 中横梁双行（上行左起 sub_cols-1 列、下行右收 1..sub_cols）
         let mid_top = rows / 2 - 1;
         let mid_bot = rows / 2;
         assert!(
-            grid[mid_top].as_bytes()[..cols - 1].iter().all(|&b| b != b'.'),
+            grid[mid_top].as_bytes()[..sub_cols - 1].iter().all(|&b| b != b'.'),
             "{name} 档中横梁上行 y={mid_top} 必须连通"
         );
         assert!(
@@ -71,12 +75,12 @@ fn splash_pixel_grids_are_symmetric_with_clear_horizontal_slit() {
 
         // 中横梁上下必须保留水平暗缝，防止与内三角粘连
         assert!(
-            grid[mid_top - 1].as_bytes()[2..].iter().all(|&b| b == b'.'),
+            grid[mid_top - 1].as_bytes()[4..].iter().all(|&b| b == b'.'),
             "{name} 档中横梁上方 y={} 必须保留水平暗缝",
             mid_top - 1
         );
         assert!(
-            grid[mid_bot + 1].as_bytes()[..cols - 2].iter().all(|&b| b == b'.'),
+            grid[mid_bot + 1].as_bytes()[..sub_cols - 4].iter().all(|&b| b == b'.'),
             "{name} 档中横梁下方 y={} 必须保留水平暗缝",
             mid_bot + 1
         );
@@ -125,43 +129,51 @@ fn splash_colorterm_truecolor_gate() {
     assert!(!colorterm_supports_truecolor(None));
 }
 
-/// 验证 Unicode 1.0 半块单元渲染的 5 种路径：
-/// 1) 双空 → 无样式空格；2) 单上 → `▀` 无 bg；3) 单下 → `▄` 无 bg；
-/// 4) 同色 → `█` 实心块消缝无 bg；5) 异色 → `▀` 带 fg + bg；
-/// 且真彩输出 `Color::Rgb`、非真彩输出 `Color::Indexed`（零 AA 混合色）。
+/// 验证全量 16 种硬边 2×2 象限块渲染（零 AA 灰边）：
+/// 1) 全空 → 无样式空格；2) 1~3 子像素 → 对应象限字形且只设纯色 `fg` 无 `bg`；
+/// 3) 全亮同色 → `█` 实心块消缝无 `bg`；4) 全亮异色 → `▀` 带 `fg`+`bg` 保留纵向渐变；
+/// 且真彩输出 `Color::Rgb`、非真彩输出 `Color::Indexed`。
 #[test]
-fn splash_pixel_cell_span_covers_all_halfblock_cases_without_aa() {
+fn splash_quadrant_pixel_span_covers_hard_edges_and_gradient_without_aa() {
     use ratatui::style::Color;
 
     for truecolor in [true, false] {
-        let empty = splash_pixel_cell_span(None, None, truecolor);
+        let empty = splash_quadrant_pixel_span([None, None, None, None], truecolor);
         assert_eq!(empty.content.as_ref(), " ");
         assert_eq!(empty.style, Style::default());
 
-        let top_only = splash_pixel_cell_span(Some(0), None, truecolor);
-        assert_eq!(top_only.content.as_ref(), "▀");
-        assert!(top_only.style.bg.is_none(), "单上格不得写死 bg");
-
-        let bottom_only = splash_pixel_cell_span(None, Some(9), truecolor);
-        assert_eq!(bottom_only.content.as_ref(), "▄");
-        assert!(bottom_only.style.bg.is_none(), "单下格不得写死 bg");
-
-        let solid = splash_pixel_cell_span(Some(3), Some(3), truecolor);
-        assert_eq!(solid.content.as_ref(), "█", "上下同色应合并为实心块消缝");
-        assert!(solid.style.bg.is_none(), "实心块不得设置多余 bg");
-
-        let split = splash_pixel_cell_span(Some(1), Some(6), truecolor);
-        assert_eq!(split.content.as_ref(), "▀");
-        assert!(split.style.fg.is_some() && split.style.bg.is_some());
-
-        for span in [&top_only, &bottom_only, &solid, &split] {
+        for (cells, expected_glyph) in [
+            ([Some(0), None, None, None], "▘"),
+            ([None, Some(1), None, None], "▝"),
+            ([None, None, Some(8), None], "▖"),
+            ([None, None, None, Some(9)], "▗"),
+            ([Some(2), None, Some(2), None], "▌"),
+            ([None, Some(3), None, Some(3)], "▐"),
+            ([Some(4), Some(4), None, None], "▀"),
+            ([None, None, Some(5), Some(5)], "▄"),
+            ([Some(1), Some(2), Some(2), None], "▛"),
+            ([Some(1), Some(2), None, Some(2)], "▜"),
+            ([Some(6), None, Some(6), Some(7)], "▙"),
+            ([None, Some(6), Some(6), Some(7)], "▟"),
+        ] {
+            let span = splash_quadrant_pixel_span(cells, truecolor);
+            assert_eq!(span.content.as_ref(), expected_glyph);
+            assert!(span.style.bg.is_none(), "边缘象限格 {expected_glyph} 不得写死 bg");
             let fg = span.style.fg.expect("像素格必须带 fg");
             if truecolor {
-                assert!(matches!(fg, Color::Rgb(_, _, _)), "真彩应输出 Color::Rgb");
+                assert!(matches!(fg, Color::Rgb(_, _, _)));
             } else {
-                assert!(matches!(fg, Color::Indexed(_)), "非真彩应输出 Color::Indexed");
+                assert!(matches!(fg, Color::Indexed(_)));
             }
         }
+
+        let solid = splash_quadrant_pixel_span([Some(3), Some(3), Some(3), Some(3)], truecolor);
+        assert_eq!(solid.content.as_ref(), "█", "四格同色应合并为实心块消缝");
+        assert!(solid.style.bg.is_none());
+
+        let split = splash_quadrant_pixel_span([Some(1), Some(1), Some(6), Some(6)], truecolor);
+        assert_eq!(split.content.as_ref(), "▀");
+        assert!(split.style.fg.is_some() && split.style.bg.is_some());
     }
 }
 
@@ -181,7 +193,7 @@ fn splash_probe_never_reads_stdin() {
 
 // ── 渲染栅格：行数 / 列宽不越界 ─────────────────────────────────────────────
 
-/// 品牌画每档的字符行数必须 = 像素行/2；每行品牌格只使用 Unicode 1.0 半块/空白且格数 = 列数。
+/// 品牌画每档的字符行数必须 = 像素行/2；每行品牌格只使用全量 16 种硬边象限字形且格数 = 列数。
 #[test]
 fn splash_banner_grid_matches_tier() {
     let mut state = TuiState::default();
@@ -189,7 +201,6 @@ fn splash_banner_grid_matches_tier() {
     state.current_provider_id = "p".to_string();
     state.workspace = std::path::PathBuf::from("/w");
 
-    const PIXEL_CELLS: [&str; 4] = [" ", "▀", "▄", "█"];
     for tier in [SplashTier::Rich, SplashTier::Compact] {
         let cols = tier.cols();
         let rows = tier.rows();
@@ -202,7 +213,7 @@ fn splash_banner_grid_matches_tier() {
                 .spans
                 .iter()
                 .skip(1)
-                .take_while(|span| PIXEL_CELLS.contains(&span.content.as_ref()))
+                .take_while(|span| QUADRANT_CELLS.contains(&span.content.as_ref()))
                 .count();
             assert_eq!(cells, cols, "第 {r} 行品牌格数必须 = 列数 {cols}");
             assert!(
