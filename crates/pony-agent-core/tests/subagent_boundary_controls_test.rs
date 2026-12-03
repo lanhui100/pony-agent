@@ -6,7 +6,7 @@ use pony_agent_core::agent::orchestration::{
 use pony_agent_core::agent::runtime::ToolSurfacePolicy;
 use pony_agent_core::agent::subagent_runtime::{
     enter_active_subagent_scope, enter_subagent_depth, SubagentRunOutcome, SubagentRunRequest,
-    SubagentRuntimeScope, SubagentTurnEngine, DEFAULT_MAX_SUBAGENT_DEPTH,
+    SubagentRuntimeScope, SubagentTurnEngine, SUBAGENT_RECURSION_DEPTH_LIMIT,
     DEFAULT_SUBAGENT_DENIED_TOOLS,
 };
 use std::sync::{Arc, Mutex};
@@ -71,7 +71,7 @@ fn subagent_recursion_denied_when_already_at_max_depth() {
         captured: Arc::clone(&captured),
     }));
     let _scope_guard = enter_active_subagent_scope(scope);
-    let _depth_guard = enter_subagent_depth(DEFAULT_MAX_SUBAGENT_DEPTH);
+    let _depth_guard = enter_subagent_depth(SUBAGENT_RECURSION_DEPTH_LIMIT);
 
     let err = subagent_in_workspace_with_context(
         SubagentArgs {
@@ -441,7 +441,7 @@ fn adversarial_p0_git_mv_commit_hiding_and_worktree_drop_cleanup() {
 fn adversarial_p0_recursion_denied_for_spawn_teammate_and_workflow_and_dot_scope_rejected() {
     use pony_agent_core::agent::orchestration::{workflow, WorkflowArgs, WorkflowStep};
 
-    let _depth_guard = enter_subagent_depth(DEFAULT_MAX_SUBAGENT_DEPTH);
+    let _depth_guard = enter_subagent_depth(SUBAGENT_RECURSION_DEPTH_LIMIT);
 
     let wf_err = workflow(WorkflowArgs {
         name: "nested-wf".to_string(),

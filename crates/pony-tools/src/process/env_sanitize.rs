@@ -16,10 +16,10 @@ impl Drop for SensitiveEnvSanitizationGuard {
     }
 }
 
-pub fn enter_sensitive_env_sanitization(enabled: bool) -> SensitiveEnvSanitizationGuard {
+pub fn enter_sensitive_env_sanitization() -> SensitiveEnvSanitizationGuard {
     let prev = SENSITIVE_ENV_SANITIZATION.with(|flag| {
         let old = flag.get();
-        flag.set(enabled);
+        flag.set(true);
         old
     });
     SensitiveEnvSanitizationGuard { prev }
@@ -126,9 +126,9 @@ mod sensitive_env_sanitization_tests {
 
     #[test]
     fn apply_sensitive_env_sanitization_strips_secrets_from_child_process() {
-        std::env::set_var("PONY_TEST_GITHUB_PAT", "ghp_secret_123");
-        std::env::set_var("PONY_TEST_OPENAI_API_KEY", "sk-secret-456");
-        std::env::set_var("PONY_TEST_SAFE_VAR", "keep_me");
+        std::env::set_var("MOCK_SANITIZE_GITHUB_PAT", "ghp_secret_123");
+        std::env::set_var("MOCK_SANITIZE_OPENAI_API_KEY", "sk-secret-456");
+        std::env::set_var("MOCK_SANITIZE_SAFE_VAR", "keep_me");
 
         let mut cmd = if cfg!(windows) {
             let mut c = Command::new("cmd");
@@ -143,20 +143,20 @@ mod sensitive_env_sanitization_tests {
         let output = cmd.output().expect("spawn env command");
         let stdout = String::from_utf8_lossy(&output.stdout);
 
-        std::env::remove_var("PONY_TEST_GITHUB_PAT");
-        std::env::remove_var("PONY_TEST_OPENAI_API_KEY");
-        std::env::remove_var("PONY_TEST_SAFE_VAR");
+        std::env::remove_var("MOCK_SANITIZE_GITHUB_PAT");
+        std::env::remove_var("MOCK_SANITIZE_OPENAI_API_KEY");
+        std::env::remove_var("MOCK_SANITIZE_SAFE_VAR");
 
         assert!(
-            !stdout.contains("PONY_TEST_GITHUB_PAT="),
+            !stdout.contains("MOCK_SANITIZE_GITHUB_PAT="),
             "GITHUB_PAT must be stripped from child env"
         );
         assert!(
-            !stdout.contains("PONY_TEST_OPENAI_API_KEY="),
+            !stdout.contains("MOCK_SANITIZE_OPENAI_API_KEY="),
             "OPENAI_API_KEY must be stripped from child env"
         );
         assert!(
-            stdout.contains("PONY_TEST_SAFE_VAR=keep_me"),
+            stdout.contains("MOCK_SANITIZE_SAFE_VAR=keep_me"),
             "non-sensitive env var must be preserved"
         );
     }

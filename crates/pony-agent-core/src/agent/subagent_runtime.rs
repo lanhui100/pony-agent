@@ -120,7 +120,7 @@ impl<'a> SubagentRunRequest<'a> {
 
 
 /// 子智能体默认最大嵌套深度（1 = 仅允许宿主直接派生一层子智能体，禁止子智能体再嵌套派生）。
-pub const DEFAULT_MAX_SUBAGENT_DEPTH: u32 = 1;
+pub const SUBAGENT_RECURSION_DEPTH_LIMIT: u32 = 1;
 
 /// 子智能体/队友默认禁用的高风险编排工具（防止嵌套派生死锁与越权控制）。
 pub const DEFAULT_SUBAGENT_DENIED_TOOLS: &[&str] = &[
@@ -788,40 +788,29 @@ impl HostTurnEngine {
     }
 
     /// 完整派发请求的建栈实现（workspace / id / fork_context 的唯一落点）。
-    #[allow(clippy::too_many_arguments)]
-    fn finalize_subagent_ok(
-        &self,
-        session_id: &str,
-        turn_result: crate::agent::runtime::TurnResult,
-        was_cancelled: bool,
-        post_check_scopes: Option<&[String]>,
-        pre_turn_git_snapshot: Option<&GitDirtySnapshot>,
-        post_check_root: &Path,
-        worktree_lease: Option<GitWorktreeLease>,
-    ) -> Result<SubagentRunOutcome, String> {
-        if was_cancelled {
-            self.finish_subagent_tracking(session_id, SubagentTrackingOutcome::Cancelled);
+    fn finalize_subagent_ok(&self, ctx: FinalizeSubagentCtx<'_>) -> Result<SubagentRunOutcome, String> {
+        if ctx.cancelled {
+            self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Cancelled);
             return Err("subagent_cancelled".to_string());
         }
-        if let (Some(scopes), Some(before_snapshot)) = (post_check_scopes, pre_turn_git_snapshot) {
-            let violations = detect_git_write_scope_violations(post_check_root, before_snapshot, scopes);
+        if let (Some(scopes), Some(before_snapshot)) = (ctx.post_check_scopes, ctx.pre_turn_git_snapshot) {
+            let violations = detect_git_write_scope_violations(ctx.post_check_root, before_snapshot, scopes);
             if !violations.is_empty() {
-                self.finish_subagent_tracking(session_id, SubagentTrackingOutcome::Failed("write_scope_violation"));
+                self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Failed("write_scope_violation"));
                 return Err(format!("write_scope_violation: subagent modified files outside allowed write_scopes {scopes:?}: {violations:?}"));
             }
         }
-        let outcome = if turn_result.phase == "failed" { SubagentTrackingOutcome::Failed("subagent_turn_failed") } else { SubagentTrackingOutcome::Completed };
-        self.finish_subagent_tracking(session_id, outcome);
-        let mut final_text = if turn_result.assistant_message.trim().is_empty() { turn_result.session_summary } else { turn_result.assistant_message };
-        if let Some(mut lease) = worktree_lease {
+        let outcome = if ctx.turn_result.phase == "failed" { SubagentTrackingOutcome::Failed("subagent_turn_failed") } else { SubagentTrackingOutcome::Completed };
+        self.finish_subagent_tracking(ctx.session_id, outcome);
+        let mut final_text = if ctx.turn_result.assistant_message.trim().is_empty() { ctx.turn_result.session_summary } else { ctx.turn_result.assistant_message };
+        if let Some(mut lease) = ctx.worktree_lease {
             let changed = lease.changed_files();
             if !changed.is_empty() {
                 lease.keep();
-                use std::fmt::Write as _;
-                let _ = write!(final_text, "\n\n[worktree: {} | changed: {}]", lease.worktree_path().display(), changed.join(", "));
+                let _ = std::fmt::Write::write_fmt(&mut final_text, format_args!("\n\n[worktree: {} | changed: {}]", lease.worktree_path().display(), changed.join(", ")));
             }
         }
-        Ok(SubagentRunOutcome { final_text, session_id: session_id.to_string() })
+        Ok(SubagentRunOutcome { final_text, session_id: ctx.session_id.to_string() })
     }
 
     fn run_turn_with_request(
@@ -831,11 +820,11 @@ impl HostTurnEngine {
     ) -> Result<SubagentRunOutcome, String> {
         // 0) 禁止嵌套派生：当前线程已在子智能体深度上限内时直接 fail-closed。
         let parent_depth = current_subagent_depth();
-        if parent_depth >= DEFAULT_MAX_SUBAGENT_DEPTH {
+        if parent_depth >= SUBAGENT_RECURSION_DEPTH_LIMIT {
             return Err(format!(
                 "subagent_recursion_denied: nested subagent depth {} exceeds max depth {}",
                 parent_depth + 1,
-                DEFAULT_MAX_SUBAGENT_DEPTH
+                SUBAGENT_RECURSION_DEPTH_LIMIT
             ));
         }
         let child_depth = parent_depth + 1;
@@ -928,7 +917,7 @@ impl HostTurnEngine {
         let (tx, rx) = mpsc::channel::<Result<crate::agent::runtime::TurnResult, String>>();
         let worker_spec = SubagentWorkerSpec {
             workspace_root: effective_workspace_root, effective_write_scopes, tool_surface_policy,
-            turn_cancel: worker_turn_cancel.clone(), max_tool_followups, max_tokens,
+            turn_cancel: Arc::clone(&worker_turn_cancel), max_tool_followups, max_tokens,
             cooldown: worker_cooldown, shared_sessions, selection, parent_traceparent,
             prompt: prompt_owned, session_id: thread_session_id, history, workspace_id,
         };
@@ -989,7 +978,7 @@ impl HostTurnEngine {
                             .as_deref()
                             .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
                         || turn_cancel.is_cancelled();
-                    return self.finalize_subagent_ok(&session_id, turn_result, was_cancelled, post_check_scopes.as_deref(), pre_turn_git_snapshot.as_ref(), &post_check_root, worktree_lease.take());
+                    return self.finalize_subagent_ok(FinalizeSubagentCtx { session_id: &session_id, turn_result, cancelled: was_cancelled, post_check_scopes: post_check_scopes.as_deref(), pre_turn_git_snapshot: pre_turn_git_snapshot.as_ref(), post_check_root: &post_check_root, worktree_lease: worktree_lease.take() });
                 }
                 Ok(Err(panic_msg)) => {
                     let _ = worker.join();
@@ -1021,6 +1010,16 @@ impl HostTurnEngine {
 
 
 
+
+struct FinalizeSubagentCtx<'a> {
+    session_id: &'a str,
+    turn_result: crate::agent::runtime::TurnResult,
+    cancelled: bool,
+    post_check_scopes: Option<&'a [String]>,
+    pre_turn_git_snapshot: Option<&'a GitDirtySnapshot>,
+    post_check_root: &'a Path,
+    worktree_lease: Option<GitWorktreeLease>,
+}
 
 struct SubagentWorkerSpec {
     workspace_root: PathBuf,

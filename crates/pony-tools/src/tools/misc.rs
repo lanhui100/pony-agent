@@ -401,7 +401,7 @@ impl ToolRouter {
             .ok();
         // 契约 B012：作业归属取会话上下文（`None` = 无上下文，对任意 caller 放行）。
         let owner = context.session_id.as_deref();
-        let _sanitize_guard = crate::process::enter_sensitive_env_sanitization(context.sanitize_env);
+        let _sanitize_guard = context.sanitize_env.then(crate::process::enter_sensitive_env_sanitization);
         match job_start_scoped(args, root.as_deref(), owner) {
             Ok(res) => ToolResult {
                 tool_name: TOOL_JOB_START.to_string(),

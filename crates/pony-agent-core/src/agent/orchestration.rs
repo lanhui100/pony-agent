@@ -1015,11 +1015,11 @@ pub fn subagent_in_workspace_with_cancellation(
 ) -> Result<SubagentResult, String> {
     // 禁止嵌套派生兜底（即使工具面被绕过或直接调用编排入口，仍 fail-closed）。
     if crate::agent::subagent_runtime::current_subagent_depth()
-        >= crate::agent::subagent_runtime::DEFAULT_MAX_SUBAGENT_DEPTH
+        >= crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
     {
         return Err(format!(
             "subagent_recursion_denied: nested subagent spawning is disabled (max depth {})",
-            crate::agent::subagent_runtime::DEFAULT_MAX_SUBAGENT_DEPTH
+            crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
         ));
     }
     // 写域白名单校验前置（fail-fast，绝不先起线程或占许可再报错）。
@@ -1240,11 +1240,11 @@ fn resolve_optional_teammate_provider_selection(
 
 pub fn workflow(args: WorkflowArgs) -> Result<WorkflowResult, String> {
     if crate::agent::subagent_runtime::current_subagent_depth()
-        >= crate::agent::subagent_runtime::DEFAULT_MAX_SUBAGENT_DEPTH
+        >= crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
     {
         return Err(format!(
             "subagent_recursion_denied: nested workflow execution is disabled (max depth {})",
-            crate::agent::subagent_runtime::DEFAULT_MAX_SUBAGENT_DEPTH
+            crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
         ));
     }
     let workflow_id = format!("workflow-{}", Uuid::new_v4());
@@ -1316,11 +1316,11 @@ pub fn spawn_teammate_in_workspace_with_provider_as(
 ) -> Result<SpawnTeammateResult, String> {
     // 0) 防嵌套派生兜底 + 写域白名单校验前置（fail-fast）。
     if crate::agent::subagent_runtime::current_subagent_depth()
-        >= crate::agent::subagent_runtime::DEFAULT_MAX_SUBAGENT_DEPTH
+        >= crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
     {
         return Err(format!(
             "subagent_recursion_denied: nested teammate spawning is disabled (max depth {})",
-            crate::agent::subagent_runtime::DEFAULT_MAX_SUBAGENT_DEPTH
+            crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
         ));
     }
     let normalized_write_scopes = match args.write_scopes.clone() {
