@@ -282,11 +282,25 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     // 图形协议品牌标在正文中的起始行（渲染位图用；`None` = 字符画路径）。
     let mut splash_banner_line: Option<usize> = None;
     if state.messages.is_empty() {
+        let visible_recent = crate::tui::splash::splash_recent_visible_count_for_viewport(
+            state,
+            width,
+            chat_h,
+            frame_matching_commands.len(),
+        );
+        state.splash_recent_visible_count = visible_recent;
+        if visible_recent == 0 {
+            state.splash_recent_selected = None;
+        } else if let Some(idx) = state.splash_recent_selected {
+            state.splash_recent_selected = Some(idx.min(visible_recent - 1));
+        }
         let (lines, banner_line) =
             build_empty_state_lines(state, width, chat_h, frame_matching_commands.len());
         body_lines = lines;
         splash_banner_line = banner_line;
     } else {
+        state.splash_recent_visible_count = 0;
+        state.splash_recent_selected = None;
         // 契约（修订11 步骤2）：命中缓存时只重算最后一条；脏则全量重建。
         // 步骤3：正文行不再整体拷进临时缓冲 —— 渲染时按可见窗口从缓存切片。
         state.ensure_render_cache(width, state.spinner_tick);

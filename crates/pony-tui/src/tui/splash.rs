@@ -482,36 +482,80 @@ pub fn splash_banner(
     Some((lines, use_image))
 }
 
+/// 空态初始页「最近会话」默认最大展示条数。
+pub const SPLASH_RECENT_LIMIT: usize = 5;
+
 /// 挑选空态页「最近会话」预览条目（最多 `limit` 条）：
-/// 过滤已归档与当前空会话，优先当前工作区的最近会话，不足时再补其他工作区最近会话。
+/// 过滤已归档与当前空会话，严格按 `session_list` 最新顺序取前 `limit` 条。
 pub fn splash_recent_sessions(state: &TuiState, limit: usize) -> Vec<&SessionItem> {
     if limit == 0 || state.session_list.is_empty() {
         return Vec::new();
     }
-    let current_ws = state.active_workspace_id.as_deref();
-    let eligible = |item: &&SessionItem| !item.archived && item.id != state.session_id;
+    state
+        .session_list
+        .iter()
+        .filter(|item| !item.archived && item.id != state.session_id)
+        .take(limit)
+        .collect()
+}
 
-    let mut picked: Vec<&SessionItem> = Vec::with_capacity(limit);
-    if let Some(ws_id) = current_ws {
-        for item in state.session_list.iter().filter(eligible) {
-            if item.workspace_id.as_deref() == Some(ws_id) {
-                picked.push(item);
-                if picked.len() >= limit {
-                    return picked;
-                }
-            }
-        }
+/// 空态「最近会话」当前可导航的条数（优先服从最近一帧实际可见条数，未渲染前退回上限）。
+pub fn splash_recent_nav_count(state: &TuiState) -> usize {
+    let cap = if state.splash_recent_visible_count > 0 {
+        state.splash_recent_visible_count.min(SPLASH_RECENT_LIMIT)
+    } else {
+        SPLASH_RECENT_LIMIT
+    };
+    splash_recent_sessions(state, cap).len()
+}
+
+/// 在空态「最近会话」列表中上下移动选中项（`delta < 0` 向上、`delta > 0` 向下）。
+/// 返回 `true` 表示本次按键被列表消费；无可选项时清空选中并返回 `false`。
+pub fn move_splash_recent_selection(state: &mut TuiState, delta: isize) -> bool {
+    let count = splash_recent_nav_count(state);
+    if count == 0 {
+        state.splash_recent_selected = None;
+        return false;
     }
-    for item in state.session_list.iter().filter(eligible) {
-        if picked.iter().any(|p| p.id == item.id) {
-            continue;
-        }
-        picked.push(item);
-        if picked.len() >= limit {
-            break;
-        }
+    let next = match (state.splash_recent_selected, delta.cmp(&0)) {
+        (None, std::cmp::Ordering::Greater) => 0,
+        (None, std::cmp::Ordering::Less) => count - 1,
+        (None, std::cmp::Ordering::Equal) => 0,
+        (Some(idx), std::cmp::Ordering::Greater) => (idx + 1).min(count - 1),
+        (Some(idx), std::cmp::Ordering::Less) => idx.saturating_sub(1),
+        (Some(idx), std::cmp::Ordering::Equal) => idx.min(count - 1),
+    };
+    state.splash_recent_selected = Some(next);
+    true
+}
+
+/// 读取空态「最近会话」当前高亮条目对应的 `session_id`（仅在空态 + 空输入 + 已选中时返回）。
+pub fn selected_splash_recent_session_id(state: &TuiState) -> Option<String> {
+    if !state.messages.is_empty() || !state.input_buffer.is_empty() {
+        return None;
     }
-    picked
+    let idx = state.splash_recent_selected?;
+    let cap = if state.splash_recent_visible_count > 0 {
+        state.splash_recent_visible_count.min(SPLASH_RECENT_LIMIT)
+    } else {
+        SPLASH_RECENT_LIMIT
+    };
+    let recent = splash_recent_sessions(state, cap);
+    recent.get(idx).map(|item| item.id.clone())
+}
+
+/// 单条空态最近会话的所属工作区标签（优先 `workspace_label`，空白回落 `workspace_id`）。
+fn splash_session_workspace_label(item: &SessionItem) -> Option<&str> {
+    item.workspace_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            item.workspace_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
 }
 
 /// 空态工作台引导区：发丝分隔线 + 宽屏双栏（精选命令 + 常用快捷键）/ 窄屏单栏 + 可选最近会话预览。
@@ -607,32 +651,48 @@ pub fn splash_workbench_lines(
                         .fg(theme::INK_SOFT)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled("  ·  /resume 快速接续", faint()),
+                Span::styled("  ·  ↑↓ 选择 · Enter 加载", faint()),
             ]));
-            for item in recent {
-                let parts = resume_list::resume_row_parts(
-                    &resume_list::ResumeRowInput {
-                        session_id: &item.id,
-                        title: &item.title,
-                        workspace_id: item.workspace_id.as_deref(),
-                        workspace_label: item.workspace_label.as_deref(),
-                        updated_at: &item.updated_at,
-                        archived: item.archived,
-                        is_active: false,
-                        is_selected: false,
-                        current_workspace_id: state.active_workspace_id.as_deref(),
-                    },
-                    row_budget,
-                );
-                let used = str_width(&parts.left) + str_width(&parts.right);
-                // 与 `resume_row_parts` 的 `+ 1` 最小间隔契约一致，右缘严格齐平上方发丝分隔线。
+            for (idx, item) in recent.iter().enumerate() {
+                let selected = state.splash_recent_selected == Some(idx);
+                let right = ellipsize_width(&item.updated_at, row_budget.saturating_sub(2));
+                let left_budget = row_budget.saturating_sub(str_width(&right) + 1);
+                let raw_left = match splash_session_workspace_label(item) {
+                    Some(ws) => format!("{ws} · {}", item.title),
+                    None => item.title.clone(),
+                };
+                let left = ellipsize_width(&raw_left, left_budget);
+                let used = str_width(&left) + str_width(&right);
                 let gap = row_budget.saturating_sub(used).max(1);
+                let (ptr, ptr_style, left_style, gap_style, right_style) = if selected {
+                    (
+                        "▸ ",
+                        Style::default()
+                            .fg(theme::ACCENT)
+                            .bg(theme::SURFACE_SEL)
+                            .add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(theme::INK)
+                            .bg(theme::SURFACE_SEL)
+                            .add_modifier(Modifier::BOLD),
+                        Style::default().bg(theme::SURFACE_SEL),
+                        Style::default().fg(theme::MUTED).bg(theme::SURFACE_SEL),
+                    )
+                } else {
+                    (
+                        "› ",
+                        Style::default().fg(theme::ACCENT_DIM),
+                        ink_soft(),
+                        Style::default(),
+                        faint(),
+                    )
+                };
                 lines.push(Line::from(vec![
                     Span::raw("  "),
-                    Span::styled("› ", Style::default().fg(theme::ACCENT_DIM)),
-                    Span::styled(parts.left, ink_soft()),
-                    Span::raw(" ".repeat(gap)),
-                    Span::styled(parts.right, faint()),
+                    Span::styled(ptr, ptr_style),
+                    Span::styled(left, left_style),
+                    Span::styled(" ".repeat(gap), gap_style),
+                    Span::styled(right, right_style),
                 ]));
             }
         }
@@ -681,8 +741,9 @@ pub fn build_empty_state_lines(
     }
     if matching_commands_len == 0 {
         let base_without_recent = splash_workbench_lines(state, width, 0);
-        let recent_limit = if splash.len() + base_without_recent.len() + 4 <= usize::from(chat_h) {
-            2
+        let available = usize::from(chat_h).saturating_sub(splash.len() + base_without_recent.len());
+        let recent_limit = if available >= 3 {
+            (available - 2).min(SPLASH_RECENT_LIMIT)
         } else {
             0
         };
@@ -703,6 +764,35 @@ pub fn build_empty_state_lines(
         push_wrapped(&mut body_lines, line, width);
     }
     (body_lines, splash_banner_line)
+}
+
+
+/// 计算当前空态视口下实际展示的「最近会话」条数（与 `build_empty_state_lines` 口径同源）。
+pub(crate) fn splash_recent_visible_count_for_viewport(
+    state: &TuiState,
+    width: usize,
+    chat_h: u16,
+    matching_commands_len: usize,
+) -> usize {
+    if !state.messages.is_empty() || matching_commands_len > 0 {
+        return 0;
+    }
+    let section_w = width.saturating_sub(4).min(82);
+    if section_w.saturating_sub(2) < 8 {
+        return 0;
+    }
+    let banner_rows = match splash_banner(state, width, chat_h) {
+        Some((banner_lines, _)) => banner_lines.len() + 2,
+        None => 2,
+    };
+    let base_rows = splash_workbench_lines(state, width, 0).len();
+    let available = usize::from(chat_h).saturating_sub(banner_rows + base_rows);
+    let recent_limit = if available >= 3 {
+        (available - 2).min(SPLASH_RECENT_LIMIT)
+    } else {
+        0
+    };
+    splash_recent_sessions(state, recent_limit).len()
 }
 
 pub fn ascii_logo() -> Vec<Line<'static>> {

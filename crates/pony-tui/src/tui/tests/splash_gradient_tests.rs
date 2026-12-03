@@ -672,12 +672,12 @@ fn splash_workbench_renders_two_columns_and_recent_sessions() {
         },
     ];
 
-    let picked = splash_recent_sessions(&state, 2);
+    let picked = splash_recent_sessions(&state, SPLASH_RECENT_LIMIT);
     assert_eq!(picked.len(), 2);
-    assert_eq!(picked[0].id, "sess-local", "优先展示当前工作区最近会话，且排除当前空会话");
-    assert_eq!(picked[1].id, "sess-other", "不足 2 条时补充其他工作区最近会话");
+    assert_eq!(picked[0].id, "sess-other", "按最新顺序取前 N 条，排除当前空会话与已归档会话");
+    assert_eq!(picked[1].id, "sess-local");
 
-    let wide = splash_workbench_lines(&state, 100, 2);
+    let wide = splash_workbench_lines(&state, 100, SPLASH_RECENT_LIMIT);
     let hairline_w = 2 + 82;
     for (idx, line) in wide.iter().enumerate() {
         assert!(
@@ -694,7 +694,7 @@ fn splash_workbench_renders_two_columns_and_recent_sessions() {
     assert!(wide_text.contains("快速开始"));
     assert!(wide_text.contains("常用快捷键"));
     assert!(wide_text.contains("最近会话"));
-    assert!(wide_text.contains("优化 TUI 启动页清晰度"));
+    assert!(wide_text.contains("pony-agent · 优化 TUI 启动页清晰度"), "当前工作区会话也必须展示所属 workspace");
     assert!(wide_text.contains("other-repo · "));
     assert!(!wide_text.contains("当前空会话不应出现"));
     assert!(wide_text.contains("键入 / 查看全部命令"));
@@ -715,4 +715,81 @@ fn splash_workbench_renders_two_columns_and_recent_sessions() {
         !tiny.iter().any(|l| l.spans.iter().any(|s| s.content.contains("最近会话"))),
         "极窄终端（row_budget < 8）应跳过最近会话渲染"
     );
+}
+
+#[test]
+fn splash_recent_sessions_takes_latest_five_and_supports_arrow_selection() {
+    let mut state = TuiState::default();
+    state.session_id = "current-empty".to_string();
+    state.active_workspace_id = Some("ws-a".to_string());
+    state.session_list = (1..=7)
+        .map(|i| SessionItem {
+            id: format!("sess-{i}"),
+            title: format!("历史会话 {i}"),
+            updated_at: format!("10:0{i}"),
+            turn_count: i,
+            workspace_id: Some(if i % 2 == 0 { "ws-b" } else { "ws-a" }.to_string()),
+            workspace_label: if i == 3 {
+                None
+            } else {
+                Some(if i % 2 == 0 { "repo-b" } else { "repo-a" }.to_string())
+            },
+            archived: false,
+        })
+        .collect();
+
+    // 1. 最多取最新的 5 个
+    let picked = splash_recent_sessions(&state, SPLASH_RECENT_LIMIT);
+    assert_eq!(SPLASH_RECENT_LIMIT, 5);
+    assert_eq!(picked.len(), 5);
+    assert_eq!(
+        picked.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec!["sess-1", "sess-2", "sess-3", "sess-4", "sess-5"]
+    );
+
+    // 2. 充足视口高度下 build_empty_state_lines 渲染 5 条，且均含工作区名（缺失 label 时回退 workspace_id）
+    let (body, _) = build_empty_state_lines(&state, 100, 40, 0);
+    let body_text: String = body
+        .iter()
+        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(body_text.contains("repo-a · 历史会话 1"));
+    assert!(body_text.contains("repo-b · 历史会话 2"));
+    assert!(body_text.contains("ws-a · 历史会话 3"));
+    assert!(body_text.contains("repo-a · 历史会话 5"));
+    assert!(!body_text.contains("历史会话 6"));
+
+    // 3. 初始未选中，Down 选中首条，Up 选中末条，边界收敛且 Enter 能取到目标 session_id
+    assert_eq!(state.splash_recent_selected, None);
+    assert_eq!(selected_splash_recent_session_id(&state), None);
+
+    assert!(move_splash_recent_selection(&mut state, 1));
+    assert_eq!(state.splash_recent_selected, Some(0));
+    assert_eq!(selected_splash_recent_session_id(&state).as_deref(), Some("sess-1"));
+
+    assert!(move_splash_recent_selection(&mut state, 1));
+    assert_eq!(state.splash_recent_selected, Some(1));
+    assert_eq!(selected_splash_recent_session_id(&state).as_deref(), Some("sess-2"));
+
+    // 选中行渲染高亮指示符 `▸ `
+    let rendered = splash_workbench_lines(&state, 100, SPLASH_RECENT_LIMIT);
+    let selected_rows: Vec<String> = rendered
+        .iter()
+        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+        .filter(|line| line.contains("▸ "))
+        .collect();
+    assert_eq!(selected_rows.len(), 1);
+    assert!(selected_rows[0].contains("repo-b · 历史会话 2"));
+
+    // 输入字符自动清空选中态，避免误触 Enter 加载历史会话
+    state.insert_char('a');
+    assert_eq!(state.splash_recent_selected, None);
+    assert_eq!(selected_splash_recent_session_id(&state), None);
+
+    // 清空输入后按 Up 从末条（第 5 条）开始向上选择
+    state.clear_input();
+    assert!(move_splash_recent_selection(&mut state, -1));
+    assert_eq!(state.splash_recent_selected, Some(4));
+    assert_eq!(selected_splash_recent_session_id(&state).as_deref(), Some("sess-5"));
 }
