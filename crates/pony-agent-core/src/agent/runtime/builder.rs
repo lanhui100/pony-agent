@@ -17,6 +17,12 @@ pub struct AgentRuntimeBuilder {
     subagent_scope: Option<Arc<crate::agent::subagent_runtime::SubagentRuntimeScope>>,
     cancel_tree: Option<Arc<crate::agent::cancel_tree::CancellationTree>>,
     state_tracker: Option<Arc<crate::agent::agent_state_tracker::AgentStateTracker>>,
+    allowed_write_scopes: Option<Vec<String>>,
+    tool_surface_policy: Option<ToolSurfacePolicy>,
+    turn_cancellation: Option<Arc<pony_protocol::budget::CancellationToken>>,
+    max_tool_followups: Option<usize>,
+    max_tokens: Option<u64>,
+    sanitize_env: bool,
 }
 
 
@@ -37,6 +43,12 @@ impl AgentRuntimeBuilder {
             subagent_scope: None,
             cancel_tree: None,
             state_tracker: None,
+            allowed_write_scopes: None,
+            tool_surface_policy: None,
+            turn_cancellation: None,
+            max_tool_followups: None,
+            max_tokens: None,
+            sanitize_env: false,
         }
     }
 
@@ -131,6 +143,45 @@ impl AgentRuntimeBuilder {
         self
     }
 
+    #[must_use]
+    pub fn allowed_write_scopes(mut self, scopes: Option<Vec<String>>) -> Self {
+        self.allowed_write_scopes = scopes;
+        self
+    }
+
+    #[must_use]
+    pub fn tool_surface_policy(mut self, policy: ToolSurfacePolicy) -> Self {
+        self.tool_surface_policy = Some(policy);
+        self
+    }
+
+    #[must_use]
+    pub fn turn_cancellation(
+        mut self,
+        token: Option<Arc<pony_protocol::budget::CancellationToken>>,
+    ) -> Self {
+        self.turn_cancellation = token;
+        self
+    }
+
+    #[must_use]
+    pub fn max_tool_followups(mut self, max_followups: Option<usize>) -> Self {
+        self.max_tool_followups = max_followups;
+        self
+    }
+
+    #[must_use]
+    pub fn max_tokens(mut self, max_tokens: Option<u64>) -> Self {
+        self.max_tokens = max_tokens;
+        self
+    }
+
+    #[must_use]
+    pub fn enable_env_sanitization(mut self) -> Self {
+        self.sanitize_env = true;
+        self
+    }
+
     pub fn build(self) -> AgentRuntime {
         // Wave-61 C2：宿主子代理引擎的**唯一**注册点（三条宿主 tauri / non-tauri harness / tui
         // 以及 cli 全部经由本函数建栈，见契约 C2.1）。把注册收敛在这里，宿主侧零改动。
@@ -186,6 +237,14 @@ impl AgentRuntimeBuilder {
         if let Some(cooldown_registry) = self.cooldown_registry {
             runtime.cooldown_registry = cooldown_registry;
         }
+        runtime.allowed_write_scopes = self.allowed_write_scopes;
+        if let Some(policy) = self.tool_surface_policy {
+            runtime.tool_surface_policy = policy;
+        }
+        runtime.turn_cancellation = self.turn_cancellation;
+        runtime.max_tool_followups = self.max_tool_followups;
+        runtime.max_tokens = self.max_tokens;
+        runtime.sanitize_env = self.sanitize_env;
         runtime
     }
 }

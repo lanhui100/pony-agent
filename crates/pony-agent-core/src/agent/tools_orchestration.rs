@@ -65,12 +65,13 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             // Wave-61 C8.4 + W2 + P1/P2：把宿主真实工作区根、**宿主当前 provider 选择**、
             // 父会话 id 与 workspace 归属一并传给子代理（项目指令/技能、workspace 绑定、
             // 会话 id 对齐随之生效；`args` 显式覆盖优先）。
-            Ok(args) => match subagent_in_workspace_with_context(
+            Ok(args) => match crate::agent::orchestration::subagent_in_workspace_with_cancellation(
                 args,
                 Some(workspace_root.as_path()),
                 context.provider_selection.as_ref(),
                 context.session_id.as_deref(),
                 context.workspace_id.as_deref(),
+                context.cancellation.as_ref(),
             ) {
                 Ok(res) => ToolResult {
                     tool_name: TOOL_SUBAGENT.to_string(),
@@ -82,7 +83,22 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                     })),
                     duration_ms: 0,
                 },
-                Err(err) => error_result(TOOL_SUBAGENT, "subagent_failed", err, None),
+                Err(err) => {
+                    let code = if err.starts_with("subagent_recursion_denied") {
+                        "subagent_recursion_denied"
+                    } else if err.starts_with("write_scope_violation") {
+                        "write_scope_violation"
+                    } else if err.starts_with("subagent_timeout") {
+                        "subagent_timeout"
+                    } else if err.starts_with("subagent_cancelled") {
+                        "subagent_cancelled"
+                    } else if err.contains("write scope") {
+                        "invalid_arguments"
+                    } else {
+                        "subagent_failed"
+                    };
+                    error_result(TOOL_SUBAGENT, code, err, None)
+                }
             },
             Err(err) => error_result(
                 TOOL_SUBAGENT,

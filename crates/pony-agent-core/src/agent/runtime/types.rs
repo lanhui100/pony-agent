@@ -261,3 +261,78 @@ pub(super) struct ToolTurnSuspension {
     pub(super) pending_request: Option<PendingControlRequest>,
     pub(super) bound_run_id: Option<String>,
 }
+
+
+/// 子智能体/队友的工具面裁剪策略（Prompt 暴露 + 执行入口双重守门）。
+///
+/// 规则（单调递减、fail-closed）：
+/// - `denied_tools` 优先级高于 `allowed_tools`：命中任一禁止项即拒绝；
+/// - `allowed_tools = Some(list)` 时仅放行命中列表的工具（空列表表示全部禁止）；
+/// - `allowed_tools = None` 时默认放行所有未被 `denied_tools` 禁止的工具；
+/// - 名称匹配同时兼容规范名（如 `workspace_write_file` / `subagent`）与模型可见名
+///   （如 `Write` / `Subagent`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolSurfacePolicy {
+    pub allowed_tools: Option<Vec<String>>,
+    pub denied_tools: Vec<String>,
+}
+
+impl ToolSurfacePolicy {
+    pub fn is_unrestricted(&self) -> bool {
+        self.allowed_tools.is_none() && self.denied_tools.is_empty()
+    }
+
+    pub fn is_allowed(&self, tool_name: &str) -> bool {
+        if self.is_unrestricted() {
+            return true;
+        }
+        let target_canonical = canonical_or_raw_tool_name(tool_name);
+        if self
+            .denied_tools
+            .iter()
+            .any(|entry| tool_name_matches(entry, tool_name, &target_canonical))
+        {
+            return false;
+        }
+        match self.allowed_tools.as_deref() {
+            None => true,
+            Some(allowed) => allowed
+                .iter()
+                .any(|entry| tool_name_matches(entry, tool_name, &target_canonical)),
+        }
+    }
+}
+
+fn canonical_or_raw_tool_name(name: &str) -> String {
+    let trimmed = name.trim();
+    pony_protocol::tool_contract::names::canonical_tool_name(trimmed)
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+fn tool_name_matches(entry: &str, tool_name: &str, target_canonical: &str) -> bool {
+    let entry_trimmed = entry.trim();
+    if entry_trimmed.is_empty() {
+        return false;
+    }
+    if entry_trimmed.eq_ignore_ascii_case(tool_name)
+        || entry_trimmed.eq_ignore_ascii_case(target_canonical)
+    {
+        return true;
+    }
+    if let Some(entry_canonical) =
+        pony_protocol::tool_contract::names::canonical_tool_name(entry_trimmed)
+    {
+        if entry_canonical == target_canonical || entry_canonical == tool_name {
+            return true;
+        }
+    }
+    if let Some(target_model) =
+        pony_protocol::tool_contract::names::model_visible_tool_name_opt(target_canonical)
+    {
+        if entry_trimmed.eq_ignore_ascii_case(target_model) {
+            return true;
+        }
+    }
+    false
+}

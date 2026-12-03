@@ -133,6 +133,14 @@ impl ToolExecutor for GovernedToolExecutor {
         if let Some(workspace_root) = &exec_context.workspace_root {
             context.workspace_root = Some(workspace_root.display().to_string());
         }
+        if context.allowed_write_scopes.is_none() {
+            context
+                .allowed_write_scopes
+                .clone_from(&exec_context.allowed_write_scopes);
+        }
+        if exec_context.sanitize_env {
+            context.sanitize_env = true;
+        }
         let outcome = {
             // W2：把宿主 provider 选择带进 dispatch 的同步作用域，桥接层据此重建工具上下文。
             let _selection_scope = ProviderSelectionScope::enter(exec_context.provider_selection.as_ref());

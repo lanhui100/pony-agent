@@ -834,12 +834,18 @@ fn require_existing_dir(cwd: &str) -> Result<&std::path::Path, String> {
     }
 }
 
-/// Design Decision 7：沙箱子进程的最小环境（`env_clear` + 必需变量 + 显式 allowlist）。
-///
-/// 隔离子进程不得继承 provider key、会话密钥或宿主代理变量；空 allowlist 仍然隔离
-/// （只保留 `ESSENTIAL_ENV_VARS`）。从 `start_inner` 抽出以控制该函数规模（行为逐字不变）。
+mod env_sanitize;
+pub use env_sanitize::{
+    apply_sensitive_env_sanitization, enter_sensitive_env_sanitization, is_sensitive_env_key,
+    is_sensitive_env_sanitization_active, SensitiveEnvSanitizationGuard,
+};
+
 fn apply_sandbox_environment(command: &mut Command, sandbox: &SandboxRequest) {
+    let sanitize = is_sensitive_env_sanitization_active();
     if !sandbox.isolate_environment {
+        if sanitize {
+            apply_sensitive_env_sanitization(command);
+        }
         return;
     }
     command.env_clear();
@@ -850,9 +856,13 @@ fn apply_sandbox_environment(command: &mut Command, sandbox: &SandboxRequest) {
     }
     for entry in &sandbox.environment_allowlist {
         if let Some((key, value)) = entry.split_once('=') {
-            command.env(key, value);
-        } else if let Ok(value) = std::env::var(entry) {
-            command.env(entry, value);
+            if !sanitize || !is_sensitive_env_key(key) {
+                command.env(key, value);
+            }
+        } else if !sanitize || !is_sensitive_env_key(entry) {
+            if let Ok(value) = std::env::var(entry) {
+                command.env(entry, value);
+            }
         }
     }
 }
@@ -2983,3 +2993,5 @@ mod tests {
             .expect("B206: 范围已空时 kill_if_exists 必须返回 Ok");
     }
 }
+
+

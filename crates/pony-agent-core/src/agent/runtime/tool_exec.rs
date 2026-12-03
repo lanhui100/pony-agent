@@ -125,6 +125,55 @@ impl AgentRuntime {
         self.execute_registered_tool_call_with_context(tool_call, &ToolExecutionContext::default())
     }
 
+    fn check_tool_surface_policy(
+        &self,
+        tool_call: &ToolCall,
+    ) -> Option<(
+        crate::agent::tools::ToolResult,
+        crate::agent::telemetry::CapabilityInvocationRecord,
+        Vec<HookTraceRecord>,
+    )> {
+        let reject = |message: String| {
+            let result = crate::agent::tools::error_result(
+                &tool_call.name,
+                "tool_not_allowed",
+                message,
+                None,
+            );
+            let mut record =
+                crate::agent::runtime::batch_plan::fallback_invocation_record(tool_call);
+            record.failure_kind = Some("tool_not_allowed".to_string());
+            record.failure_layer = Some("runtime_tool_surface_policy".to_string());
+            Some((result, record, Vec::new()))
+        };
+        if !self.tool_surface_policy.is_allowed(&tool_call.name) {
+            return reject(format!(
+                "tool_not_allowed: 工具 `{}` 不在当前允许的工具面内，已拒绝执行。",
+                tool_call.name
+            ));
+        }
+        if !self.tool_surface_policy.is_unrestricted()
+            && pony_protocol::tool_contract::names::canonical_tool_name(&tool_call.name)
+                == Some("workspace_batch")
+        {
+            if let Some(calls) = tool_call.arguments.get("calls").and_then(Value::as_array) {
+                for child in calls {
+                    let child_name = child
+                        .get("tool")
+                        .or_else(|| child.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !child_name.is_empty() && !self.tool_surface_policy.is_allowed(child_name) {
+                        return reject(format!(
+                            "tool_not_allowed: 批处理子调用 `{child_name}` 不在当前允许的工具面内，已拒绝执行。"
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn execute_registered_tool_call_with_context(
         &self,
         tool_call: &ToolCall,
@@ -134,6 +183,9 @@ impl AgentRuntime {
         crate::agent::telemetry::CapabilityInvocationRecord,
         Vec<HookTraceRecord>,
     ) {
+        if let Some(rejected) = self.check_tool_surface_policy(tool_call) {
+            return rejected;
+        }
         let skill_opt = self
             .capability_registry
             .read()
@@ -630,7 +682,19 @@ impl AgentRuntime {
         let mut failure_layer = None;
 
         for action in actions {
-            let tool_result = self.tool_executor.execute_with_context(&action.tool_call, context);
+            let tool_result = if self.tool_surface_policy.is_allowed(&action.tool_call.name) {
+                self.tool_executor.execute_with_context(&action.tool_call, context)
+            } else {
+                crate::agent::tools::error_result(
+                    &action.tool_call.name,
+                    "tool_not_allowed",
+                    format!(
+                        "tool_not_allowed: Skill 组合动作 `{}` 不在当前允许的工具面内，已拒绝执行。",
+                        action.tool_call.name
+                    ),
+                    None,
+                )
+            };
             let capability_failure = tool_result_failure_kind(&tool_result).or_else(|| {
                 if is_out_of_scope_tool_result(&tool_result) {
                     Some(CapabilityFailureKind::OutOfScope)
@@ -659,5 +723,127 @@ impl AgentRuntime {
             capability_executions,
             failure_layer,
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tool_surface_policy_tests {
+    use super::*;
+    use crate::agent::runtime::{AgentRuntimeBuilder, ToolSurfacePolicy};
+    use serde_json::json;
+
+    #[test]
+    fn tool_surface_policy_blocks_disallowed_tool_at_execution_entry() {
+        let runtime = AgentRuntimeBuilder::new()
+            .tool_surface_policy(ToolSurfacePolicy {
+                allowed_tools: Some(vec!["Read".to_string()]),
+                denied_tools: vec!["subagent".to_string()],
+            })
+            .build();
+
+        let call = ToolCall {
+            call_id: Some("call-denied-1".to_string()),
+            name: "workspace_write_file".to_string(),
+            arguments: json!({
+                "path": "src/should_not_write.rs",
+                "content": "forbidden",
+                "description": "test"
+            }),
+            plan: None,
+        };
+        let (result, record, _) = runtime
+            .execute_registered_tool_call_with_context(&call, &ToolExecutionContext::default());
+        assert_ne!(result.status, "ok");
+        assert!(
+            result.output.contains("tool_not_allowed"),
+            "expected tool_not_allowed, got: {}",
+            result.output
+        );
+        assert_eq!(record.failure_kind.as_deref(), Some("tool_not_allowed"));
+        assert_eq!(
+            record.failure_layer.as_deref(),
+            Some("runtime_tool_surface_policy")
+        );
+    }
+
+    #[test]
+    fn tool_surface_policy_filters_surface_tool_definitions() {
+        let policy = ToolSurfacePolicy {
+            allowed_tools: Some(vec!["Read".to_string(), "Edit".to_string(), "Subagent".to_string()]),
+            denied_tools: vec!["subagent".to_string()],
+        };
+        let mut tools = crate::agent::mcp_config::surface_tool_definitions();
+        tools.retain(|tool| policy.is_allowed(tool.name));
+        let names: Vec<&str> = tools.iter().map(|t| t.name).collect();
+        assert!(names.contains(&"workspace_read_file") || names.contains(&"Read"));
+        assert!(!names.contains(&"subagent"));
+        assert!(!names.contains(&"Subagent"));
+        assert!(!names.contains(&"workspace_write_file"));
+    }
+
+    #[test]
+    fn phase2_runtime_cancellation_and_budgets_are_enforced() {
+        let token = Arc::new(pony_protocol::budget::CancellationToken::new());
+        let runtime = AgentRuntimeBuilder::new()
+            .turn_cancellation(Some(Arc::clone(&token)))
+            .max_tool_followups(Some(7))
+            .max_tokens(Some(1000))
+            .build();
+
+        assert!(!runtime.is_turn_cancelled());
+        token.cancel();
+        assert!(runtime.is_turn_cancelled());
+        assert_eq!(runtime.effective_max_tool_followups(), 7);
+
+        let below = crate::agent::provider::TokenUsage {
+            input_tokens: Some(400),
+            output_tokens: Some(200),
+            total_tokens: Some(600),
+            cache_hit_input_tokens: None,
+            cache_hit_source: None,
+            reasoning_tokens: None,
+            cache_creation_input_tokens: None,
+            origin: None,
+        };
+        assert_eq!(runtime.token_budget_exceeded(Some(&below)), None);
+
+        let over = crate::agent::provider::TokenUsage {
+            input_tokens: Some(800),
+            output_tokens: Some(300),
+            total_tokens: Some(1100),
+            cache_hit_input_tokens: None,
+            cache_hit_source: None,
+            reasoning_tokens: None,
+            cache_creation_input_tokens: None,
+            origin: None,
+        };
+        assert_eq!(runtime.token_budget_exceeded(Some(&over)), Some((1100, 1000)));
+    }
+
+    #[test]
+    fn tool_surface_policy_blocks_disallowed_child_inside_workspace_batch() {
+        let runtime = AgentRuntimeBuilder::new()
+            .tool_surface_policy(ToolSurfacePolicy {
+                allowed_tools: Some(vec!["BatchExecute".to_string(), "Read".to_string()]),
+                denied_tools: vec!["write".to_string()],
+            })
+            .build();
+
+        let call = ToolCall {
+            call_id: Some("call-batch-1".to_string()),
+            name: "workspace_batch".to_string(),
+            arguments: json!({
+                "calls": [
+                    { "tool": "workspace_write_file", "arguments": { "path": "a.txt", "content": "x", "description": "x" } }
+                ]
+            }),
+            plan: None,
+        };
+        let (result, record, _) = runtime
+            .execute_registered_tool_call_with_context(&call, &ToolExecutionContext::default());
+        assert_ne!(result.status, "ok");
+        assert!(result.output.contains("tool_not_allowed"), "got: {}", result.output);
+        assert_eq!(record.failure_kind.as_deref(), Some("tool_not_allowed"));
     }
 }

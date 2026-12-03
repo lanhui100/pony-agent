@@ -1147,7 +1147,8 @@ impl AgentRuntime {
             }
 
             if let Some(next_tool_call) = next_tool_calls.first().cloned() {
-                if completed_hops >= max_tool_followups_per_turn() {
+                if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) { self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), turn_id, display_message, Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), Some(accumulated_turn_text.clone()), native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records)); return; }
+                if completed_hops >= self.effective_max_tool_followups() {
                     let recovery = recover_tool_followup_completion_stream(
                         sink,
                         provider,
@@ -1156,7 +1157,7 @@ impl AgentRuntime {
                         &hop_records,
                         &next_tool_call,
                         response.assistant_message.as_ref(),
-                        &build_tool_followup_limit_error(max_tool_followups_per_turn()),
+                        &build_tool_followup_limit_error(self.effective_max_tool_followups()),
                         &context_observation,
                         turn_id,
                         input.session_id.clone(),
@@ -1666,7 +1667,7 @@ impl AgentRuntime {
         // wave-62 C2/C3：把本 turn 的取消令牌注入治理事实（registry 是唯一创建点）。
         // 之后 dispatch 闸门复用同一令牌，工具层（run_command）也据此真杀子进程。
         if let Some(context) = governed_context.as_mut() {
-            context.turn_cancellation = control.cancellation_token(&turn_id);
+            context.turn_cancellation = control.cancellation_token(&turn_id).or_else(|| self.turn_cancellation.clone());
         }
         // The one-shot Ask resume injection is consumed **after** the governance gate below
         // (ADR 0074/T8): a governance-blocked turn must not swallow the answer.

@@ -55,6 +55,12 @@ pub struct PrimitiveToolHandlerRequest {
     /// 透传给底层执行器以支持 `full_access` 下的工作区外读取放行。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_authorization_mode: Option<String>,
+    /// 子智能体/队友工作区写域白名单（由 `DispatchContext` 单点透传，禁止由工具参数提供）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_write_scopes: Option<Vec<String>>,
+    /// 阶段 ③：子智能体子进程敏感环境变量清洗开关。
+    #[serde(default)]
+    pub sanitize_env: bool,
 }
 
 impl PrimitiveToolHandlerRequest {
@@ -75,6 +81,8 @@ impl PrimitiveToolHandlerRequest {
             workspace_root: context.workspace_root.clone(),
             cancellation: context.turn_cancellation.clone(),
             tool_authorization_mode: context.tool_authorization_mode.clone(),
+            allowed_write_scopes: context.allowed_write_scopes.clone(),
+            sanitize_env: context.sanitize_env,
         }
     }
 }

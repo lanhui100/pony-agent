@@ -344,8 +344,10 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     // 属**已批准**变更（[decl-change-approved]），golden 随之同步；日后再变必须重新评审。
     ("builtin:plan_control", "ExitPlanMode", "write", "model_visible", 0x6f4b8041524c0cf7),
     ("builtin:view_image", "ViewImage", "read", "model_visible", 0x2e5e324a17a5cab2),
-    ("builtin:subagent", "subagent", "composite", "model_visible", 0xc9f3f6ae8f81c76a),
-    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0xf884da9528ced99b),
+    // subagent 增可选 `write_scopes` / `allowed_tools` / `use_worktree`（边界控制 additive）⇒ 同提交更新 golden hash。
+    ("builtin:subagent", "subagent", "composite", "model_visible", 0x514687a0bbf7b195),
+    // spawn_teammate 增可选 `write_scopes` / `allowed_tools`（边界控制 additive）⇒ 同提交更新 golden hash。
+    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0xeccab01957fb7d55),
     // B246：list_agents 增可选 `wait_ms`（团队边沿等待，schema additive）⇒ 同提交更新 golden hash。
     ("builtin:list_agents", "list_agents", "interactive", "model_visible", 0x8b8fbfab3f094b67),
     ("builtin:send_message", "send_message", "interactive", "model_visible", 0xd06e563247ae205e),

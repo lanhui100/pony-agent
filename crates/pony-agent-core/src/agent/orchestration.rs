@@ -65,6 +65,10 @@ struct TeamState {
     subagent_runs: Mutex<Option<VecDeque<SubagentRunRecord>>>,
     /// P1-B：按 target 隔离的幂等 `delivery_id` 去重环（纳入 `TeamState` 统一生命周期管理，禁止散落全局静态）。
     delivery_dedups: Mutex<Option<DeliveryDedupMap>>,
+    /// 每个 teammate target 派生时声明的工作区写域白名单（`None` 条目 = 继承父工作区全写权限）。
+    teammate_write_scopes: Mutex<Option<HashMap<String, Vec<String>>>>,
+    /// 每个 teammate target 派生时声明的工具白名单（`None` 条目 = 沿用默认裁剪工具面）。
+    teammate_allowed_tools: Mutex<Option<HashMap<String, Vec<String>>>>,
 }
 
 impl TeamState {
@@ -82,6 +86,8 @@ impl TeamState {
             teammate_traceparents: Mutex::new(None),
             subagent_runs: Mutex::new(None),
             delivery_dedups: Mutex::new(None),
+            teammate_write_scopes: Mutex::new(None),
+            teammate_allowed_tools: Mutex::new(None),
         }
     }
 
@@ -135,6 +141,14 @@ impl TeamState {
         recover(&self.delivery_dedups)
     }
 
+    fn teammate_write_scopes(&self) -> MutexGuard<'_, Option<HashMap<String, Vec<String>>>> {
+        recover(&self.teammate_write_scopes)
+    }
+
+    fn teammate_allowed_tools(&self) -> MutexGuard<'_, Option<HashMap<String, Vec<String>>>> {
+        recover(&self.teammate_allowed_tools)
+    }
+
     /// 把**本实例**复位为「全新未建表」。
     ///
     /// 语义是整值替换（`*self = TeamState::new()`）而不是逐字段置 `None`：逐字段写法要求
@@ -173,6 +187,15 @@ pub struct SubagentArgs {
     /// W2（additive）：可选 model 覆盖；`None` = 继承宿主 model。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    /// 可选工作区相对写域白名单；`None` = 继承父工作区全写权限，`Some([])` = 严格只读。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_scopes: Option<Vec<String>>,
+    /// 可选工具白名单（支持规范名或模型可见名）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
+    /// 阶段 ③：可选为写型子智能体创建独立 Git Worktree 隔离目录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_worktree: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -257,6 +280,12 @@ pub struct SpawnTeammateArgs {
     /// W2（additive）：可选 model 覆盖；`None` = 继承宿主 model。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    /// 可选工作区相对写域白名单；`None` = 继承父工作区全写权限，`Some([])` = 严格只读。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_scopes: Option<Vec<String>>,
+    /// 可选工具白名单（支持规范名或模型可见名）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -952,6 +981,13 @@ pub fn subagent_in_workspace_with_provider(
 /// - `args.fork_context` 原样进入请求，由引擎决定是否 seed 父历史。
 ///
 /// 许可门 / 前后台语义 / provider 解析与旧入口逐字一致。
+fn default_subagent_denied_tools() -> Vec<String> { crate::agent::subagent_runtime::DEFAULT_SUBAGENT_DENIED_TOOLS.iter().map(|s| (*s).to_string()).collect() }
+fn normalize_optional_allowed_tools(tools: Option<Vec<String>>) -> Option<Vec<String>> { tools.map(|v| v.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()) }
+fn set_teammate_write_scopes(target: &str, scopes: Option<Vec<String>>) { let mut g = TEAM_STATE.teammate_write_scopes(); let m = g.get_or_insert_with(HashMap::new); if let Some(l) = scopes { m.insert(target.to_string(), l); } else { m.remove(target); } }
+fn teammate_write_scopes(target: &str) -> Option<Vec<String>> { TEAM_STATE.teammate_write_scopes().as_ref().and_then(|m| m.get(target).cloned()) }
+fn set_teammate_allowed_tools(target: &str, tools: Option<Vec<String>>) { let mut g = TEAM_STATE.teammate_allowed_tools(); let m = g.get_or_insert_with(HashMap::new); if let Some(l) = tools { m.insert(target.to_string(), l); } else { m.remove(target); } }
+fn teammate_allowed_tools(target: &str) -> Option<Vec<String>> { TEAM_STATE.teammate_allowed_tools().as_ref().and_then(|m| m.get(target).cloned()) }
+
 pub fn subagent_in_workspace_with_context(
     args: SubagentArgs,
     workspace_root: Option<&std::path::Path>,
@@ -959,6 +995,41 @@ pub fn subagent_in_workspace_with_context(
     parent_session_id: Option<&str>,
     workspace_id: Option<&str>,
 ) -> Result<SubagentResult, String> {
+    subagent_in_workspace_with_cancellation(
+        args,
+        workspace_root,
+        host_selection,
+        parent_session_id,
+        workspace_id,
+        None,
+    )
+}
+
+pub fn subagent_in_workspace_with_cancellation(
+    args: SubagentArgs,
+    workspace_root: Option<&std::path::Path>,
+    host_selection: Option<&ResolvedProviderSelection>,
+    parent_session_id: Option<&str>,
+    workspace_id: Option<&str>,
+    parent_cancellation: Option<&std::sync::Arc<pony_protocol::budget::CancellationToken>>,
+) -> Result<SubagentResult, String> {
+    // 禁止嵌套派生兜底（即使工具面被绕过或直接调用编排入口，仍 fail-closed）。
+    if crate::agent::subagent_runtime::current_subagent_depth()
+        >= crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
+    {
+        return Err(format!(
+            "subagent_recursion_denied: nested subagent spawning is disabled (max depth {})",
+            crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
+        ));
+    }
+    // 写域白名单校验前置（fail-fast，绝不先起线程或占许可再报错）。
+    let normalized_write_scopes = match args.write_scopes {
+        Some(scopes) => Some(normalize_write_scopes(scopes)?),
+        None => None,
+    };
+    let normalized_allowed_tools = normalize_optional_allowed_tools(args.allowed_tools);
+    let denied_tools = default_subagent_denied_tools();
+
     // W2 失败前置：**先解析**，解析失败立即返回 —— 绝不先起后台线程再异步失败。
     let selection = resolve_optional_teammate_provider_selection(
         host_selection,
@@ -996,6 +1067,7 @@ pub fn subagent_in_workspace_with_context(
     let subagent_id = format!("subagent-{}", Uuid::new_v4());
     let is_bg = args.run_in_background.unwrap_or(false);
     let fork_context = args.fork_context.unwrap_or(false);
+    let use_worktree = args.use_worktree.unwrap_or(false);
     // TUI Agents 页签的可见性来源：预分配 id 之后立即登记「运行中」，两条路径收尾时更新终态。
     let run_description = args.description.clone();
     register_subagent_run(&subagent_id, &run_description, parent_session_id);
@@ -1006,10 +1078,16 @@ pub fn subagent_in_workspace_with_context(
         let bg_prompt = args.prompt;
         let bg_parent_session_id = parent_session_id.map(str::to_string);
         let bg_workspace_id = workspace_id.map(str::to_string);
+        let bg_write_scopes = normalized_write_scopes;
+        let bg_allowed_tools = normalized_allowed_tools;
+        let bg_denied_tools = denied_tools;
+        let bg_cancellation = parent_cancellation.cloned();
         let inherited_scope = crate::agent::subagent_runtime::active_subagent_scope();
+        let inherited_depth = crate::agent::subagent_runtime::current_subagent_depth();
         std::thread::spawn(move || {
             let _scope_ctx = inherited_scope
                 .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
+            let _depth_ctx = crate::agent::subagent_runtime::enter_subagent_depth(inherited_depth);
             // 后台 turn 全程占许可（仅非自持引擎会携带 Some）。
             let _gate = gate;
             let request = crate::agent::subagent_runtime::SubagentRunRequest {
@@ -1024,6 +1102,13 @@ pub fn subagent_in_workspace_with_context(
                 fork_context,
                 priority: crate::agent::priority_queue::SubagentPriority::Normal,
                 queue_wait: None,
+                write_scopes: bg_write_scopes.as_deref(),
+                allowed_tools: bg_allowed_tools.as_deref(),
+                denied_tools: Some(bg_denied_tools.as_slice()),
+                max_tool_followups: None,
+                max_tokens: None,
+                cancellation: bg_cancellation.as_ref(),
+                use_worktree,
             };
             match engine.run_turn_request(&request) {
                 Ok(_) => finish_subagent_run(&bg_id, SubagentRunStatus::Completed, None),
@@ -1054,6 +1139,13 @@ pub fn subagent_in_workspace_with_context(
         fork_context,
         priority: crate::agent::priority_queue::SubagentPriority::Normal,
         queue_wait: None,
+        write_scopes: normalized_write_scopes.as_deref(),
+        allowed_tools: normalized_allowed_tools.as_deref(),
+        denied_tools: Some(denied_tools.as_slice()),
+        max_tool_followups: None,
+        max_tokens: None,
+        cancellation: parent_cancellation,
+        use_worktree,
     };
     match engine.run_turn_request(&request) {
         Ok(outcome) => {
@@ -1147,6 +1239,14 @@ fn resolve_optional_teammate_provider_selection(
 }
 
 pub fn workflow(args: WorkflowArgs) -> Result<WorkflowResult, String> {
+    if crate::agent::subagent_runtime::current_subagent_depth()
+        >= crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
+    {
+        return Err(format!(
+            "subagent_recursion_denied: nested workflow execution is disabled (max depth {})",
+            crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
+        ));
+    }
     let workflow_id = format!("workflow-{}", Uuid::new_v4());
     let mut executed = Vec::new();
     for step in args.steps {
@@ -1214,6 +1314,21 @@ pub fn spawn_teammate_in_workspace_with_provider_as(
     host_selection: Option<&ResolvedProviderSelection>,
     caller: &TeamCaller,
 ) -> Result<SpawnTeammateResult, String> {
+    // 0) 防嵌套派生兜底 + 写域白名单校验前置（fail-fast）。
+    if crate::agent::subagent_runtime::current_subagent_depth()
+        >= crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
+    {
+        return Err(format!(
+            "subagent_recursion_denied: nested teammate spawning is disabled (max depth {})",
+            crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
+        ));
+    }
+    let normalized_write_scopes = match args.write_scopes.clone() {
+        Some(scopes) => Some(normalize_write_scopes(scopes)?),
+        None => None,
+    };
+    let normalized_allowed_tools = normalize_optional_allowed_tools(args.allowed_tools.clone());
+
     // 1) 失败前置：先解析（无 host 且无显式覆盖时允许 None，保持 legacy 语义）。
     let selection = resolve_optional_teammate_provider_selection(
         host_selection,
@@ -1223,12 +1338,34 @@ pub fn spawn_teammate_in_workspace_with_provider_as(
     // W3 trace：**派发时**捕获宿主当前 turn 的 traceparent（此刻仍在宿主 turn 的活动上下文内）。
     let parent_traceparent = crate::agent::otel::current_traceparent();
 
-    let auto_drive = crate::agent::subagent_runtime::active_subagent_engine().is_some();
-    let (result, target, initial_prompt) = register_teammate(args, caller)?;
+    // P1-1 TOCTOU 防护：在 register_teammate 向 TEAM_STATE.teammates 公开目标之前预写入写域与工具白名单。
+    let pre_target = args.name.trim().to_string();
+    let prev_scopes = if pre_target.is_empty() { None } else { teammate_write_scopes(&pre_target) };
+    let prev_tools = if pre_target.is_empty() { None } else { teammate_allowed_tools(&pre_target) };
+    if !pre_target.is_empty() {
+        set_teammate_write_scopes(&pre_target, normalized_write_scopes.clone());
+        set_teammate_allowed_tools(&pre_target, normalized_allowed_tools.clone());
+    }
 
-    // 2) 登记成功后持久化该 target 的 provider 选择（驱动阶段唯一真值源）。
+    let auto_drive = crate::agent::subagent_runtime::active_subagent_engine().is_some();
+    let (result, target, initial_prompt) = match register_teammate(args, caller) {
+        Ok(ok) => ok,
+        Err(err) => {
+            if !pre_target.is_empty() {
+                set_teammate_write_scopes(&pre_target, prev_scopes);
+                set_teammate_allowed_tools(&pre_target, prev_tools);
+            }
+            return Err(err);
+        }
+    };
+
+    // 2) 登记成功后持久化该 target 的 provider 选择（写域与工具白名单已先于公开写入，按规范 target 再对齐一次）。
     if let Some(selection) = selection {
         set_teammate_provider(&target, selection);
+    }
+    if target != pre_target {
+        set_teammate_write_scopes(&target, normalized_write_scopes);
+        set_teammate_allowed_tools(&target, normalized_allowed_tools);
     }
     // W3 trace：同名 target 再派生时覆盖（与 provider/会话登记同源语义）。
     if let Some(parent_traceparent) = parent_traceparent {
@@ -1443,11 +1580,14 @@ pub fn send_message_in_workspace(
             let _ = take_interrupted(&drive_target);
             let owner = workspace_root.map(std::path::Path::to_path_buf);
             let inherited_scope = crate::agent::subagent_runtime::active_subagent_scope();
+            let inherited_depth = crate::agent::subagent_runtime::current_subagent_depth();
             // C10.3：进入驱动前先置 `Running`（`Active` 由入队/派生阶段给出，收口回 `Inactive`）。
             set_teammate_status(&drive_target, TeammateStatus::Running);
             std::thread::spawn(move || {
                 let _scope_ctx = inherited_scope
                     .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
+                let _depth_ctx =
+                    crate::agent::subagent_runtime::enter_subagent_depth(inherited_depth);
                 // guard 随线程存活/Drop ⇒ 所有退出路径（含 panic 展开）都清除单飞标记。
                 let _guard = guard;
                 if let Err(err) = drive_loop_in(&drive_target, owner.as_deref()) {
@@ -1934,17 +2074,12 @@ fn normalize_write_scopes(scopes: Vec<String>) -> Result<Vec<String>, String> {
     let mut normalized: Vec<String> = Vec::new();
     for scope in scopes {
         let scope = scope.trim();
-        if scope.is_empty() {
-            return Err("write scope must not be empty".to_string());
-        }
-        if scope.starts_with('/') || scope.starts_with('\\') || scope.contains("..") {
-            return Err(format!(
-                "write scope `{scope}` must be workspace-relative without `..`"
-            ));
-        }
-        if !normalized.iter().any(|existing| existing == scope) {
-            normalized.push(scope.to_string());
-        }
+        if scope.is_empty() { return Err("write scope must not be empty".to_string()); }
+        let s = scope.replace('\\', "/");
+        let clean = s.trim_end_matches('/');
+        let ok = !s.starts_with('/') && !s.contains("..") && !s.contains(':') && s != "." && !s.starts_with("./") && !clean.is_empty() && std::path::Path::new(clean).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !ok { return Err(format!("write scope `{scope}` must be workspace-relative normal path without `.` / `..` / drive prefix")); }
+        if !normalized.iter().any(|existing| existing == scope) { normalized.push(scope.to_string()); }
     }
     Ok(normalized)
 }
@@ -2336,6 +2471,9 @@ pub fn drive_teammate_turn_in(
             // 会话延续：复用 register_teammate 预分配的固定 session_id。引擎以同一 id 建栈/续写
             // ⇒ 队友跨轮保留上下文；该 id 也已登记，turn 内工具调用可按 session 反查成员身份。
             let teammate_session = teammate_session_id(target);
+            let persisted_write_scopes = teammate_write_scopes(target);
+            let persisted_allowed_tools = teammate_allowed_tools(target);
+            let denied_tools = default_subagent_denied_tools();
             let request = crate::agent::subagent_runtime::SubagentRunRequest {
                 prompt: &combined_prompt,
                 timeout_ms: SUBAGENT_TURN_TIMEOUT_MS,
@@ -2348,6 +2486,13 @@ pub fn drive_teammate_turn_in(
                 fork_context: false,
                 priority: crate::agent::priority_queue::SubagentPriority::Normal,
                 queue_wait: None,
+                write_scopes: persisted_write_scopes.as_deref(),
+                allowed_tools: persisted_allowed_tools.as_deref(),
+                denied_tools: Some(denied_tools.as_slice()),
+                max_tool_followups: None,
+                max_tokens: None,
+                cancellation: None,
+                use_worktree: false,
             };
             match engine.run_turn_request(&request) {
                 Ok(outcome) => {
@@ -2794,6 +2939,9 @@ mod team_state_holder_tests {
             .teammate_traceparents()
             .get_or_insert_with(HashMap::new);
         state.subagent_runs().get_or_insert_with(VecDeque::new);
+        state.delivery_dedups().get_or_insert_with(HashMap::new);
+        state.teammate_write_scopes().get_or_insert_with(HashMap::new);
+        state.teammate_allowed_tools().get_or_insert_with(HashMap::new);
 
         // Act
         state.reset_fields();
@@ -2825,5 +2973,14 @@ mod team_state_holder_tests {
             "teammate_traceparents 必须清空"
         );
         assert!(state.subagent_runs().is_none(), "subagent_runs 必须清空");
+        assert!(state.delivery_dedups().is_none(), "delivery_dedups 必须清空");
+        assert!(
+            state.teammate_write_scopes().is_none(),
+            "teammate_write_scopes 必须清空"
+        );
+        assert!(
+            state.teammate_allowed_tools().is_none(),
+            "teammate_allowed_tools 必须清空"
+        );
     }
 }

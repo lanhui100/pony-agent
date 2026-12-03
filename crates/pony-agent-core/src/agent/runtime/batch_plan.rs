@@ -200,13 +200,20 @@ impl AgentRuntime {
             // T2-1：turn 级治理事实随本次调用显式传入（并发 turn 之间不共享任何槽位）。
             dispatch_context: governed_context.cloned(),
             // wave-62 C3：治理事实里若带本轮令牌（stream 路径注入），工具层据此可被取消。
-            cancellation: governed_context.and_then(|context| context.turn_cancellation.clone()),
+            cancellation: governed_context
+                .and_then(|context| context.turn_cancellation.clone())
+                .or_else(|| self.turn_cancellation.clone()),
             // W2：快照化传入 —— `ToolExecutionContext` 自有该字段（工具调用跨 hop 存活）。
             provider_selection: provider_selection.cloned(),
             // B161：turn 级 ACP 权限句柄随治理事实透传给工具层。
             acp_permission: governed_context.and_then(|context| context.acp_permission.clone()),
             tool_authorization_mode: governed_context
                 .and_then(|context| context.tool_authorization_mode.clone()),
+            allowed_write_scopes: governed_context
+                .and_then(|context| context.allowed_write_scopes.clone())
+                .or_else(|| self.allowed_write_scopes.clone()),
+            sanitize_env: governed_context.is_some_and(|context| context.sanitize_env)
+                || self.sanitize_env,
             ..Default::default()
         };
         let (result, invocation_record, capability_hook_trace_records) =

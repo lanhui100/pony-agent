@@ -718,6 +718,9 @@ pub fn job_start_scoped(
         args.command.clone()
     };
 
+    if crate::process::is_sensitive_env_sanitization_active() {
+        crate::process::apply_sensitive_env_sanitization(&mut command);
+    }
     command.current_dir(&cwd);
     command.stdin(Stdio::null());
     command.stdout(Stdio::piped());

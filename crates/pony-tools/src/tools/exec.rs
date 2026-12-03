@@ -58,6 +58,11 @@ pub struct ToolExecutionContext {
     pub acp_permission: Option<std::sync::Arc<dyn pony_protocol::acp_protocol::PermissionHandler>>,
     /// 宿主传入的会话级授权模式（`read_only` | `workspace_write` | `full_access`）。
     pub tool_authorization_mode: Option<String>,
+    /// 子智能体/队友工作区写域白名单（`None` = 继承父工作区全写权限；`Some([])` = 严格只读；
+    /// `Some([...])` = 仅允许写入匹配工作区相对路径组件前缀的文件 + 受控 `.tmp`）。
+    pub allowed_write_scopes: Option<Vec<String>>,
+    /// 阶段 ③：子智能体子进程敏感环境变量清洗开关。
+    pub sanitize_env: bool,
 }
 
 /// wave-1 C5：工具参数未显式给 session 时回退到执行上下文注入的会话 id。
