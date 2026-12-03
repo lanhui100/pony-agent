@@ -45,44 +45,10 @@ if let Some(selected_cmd) = selected_cmd {
     }
 }
 let input = ctx.state.input_buffer.trim().to_string();
-if input.is_empty() {
-    if let Some(chosen_id) = crate::tui::splash::selected_splash_recent_session_id(&ctx.state) {
-        if sub_session_switch_blocked(&mut ctx.state, &ctx.turn_loop_in_flight) {
-            return KeyFlow::ContinueLoop;
-        }
-        let previous_workspace_id = ctx.state.active_workspace_id.clone();
-        ctx.state.splash_recent_selected = None;
-        crate::tui::switch_session_scope(
-            &mut ctx.state,
-            &ctx.control_plane,
-            &chosen_id,
-            &ctx.goal_round_cancel,
-        );
-        ctx.state.mode = InteractionMode::Normal;
-        let _ = sync_pending_control_request(&mut ctx.state, &ctx.control_plane);
-        if previous_workspace_id != ctx.state.active_workspace_id {
-            let new_workspace_id = ctx.state.active_workspace_id.clone();
-            let label = new_workspace_id.as_deref().map(|id| {
-                crate::tui::workspace_display_label(&ctx.control_plane.list_workspaces(), id)
-            });
-            let root_path = ctx.state.workspace.display().to_string();
-            if let Some(notice) = crate::tui::resume_list::workspace_switch_notice(
-                previous_workspace_id.as_deref(),
-                new_workspace_id.as_deref(),
-                label.as_deref(),
-                &root_path,
-            ) {
-                ctx.state.set_status_notice(notice);
-            }
-        }
-        ctx.dirty = true;
-        return KeyFlow::ContinueLoop;
-    }
-}
+if input.is_empty() && try_load_selected_splash_session(ctx) { return KeyFlow::ContinueLoop; }
 if !input.is_empty() {
     ctx.state.clear_input();
     ctx.state.selected_command_index = 0;
-
     // 契约 F-B：分发口径 = **整串**匹配（大小写不敏感）。
     // `/clear 这个需求怎么拆` 这类「命令 + 正文」不再被当成命令吞掉，
     // 而是整串作为普通消息发送给模型。
@@ -728,4 +694,40 @@ if !input.is_empty() {
     drop(turns);
 }
     KeyFlow::Fallthrough
+}
+
+fn try_load_selected_splash_session(ctx: &mut EventLoopCtx<'_>) -> bool {
+    let Some(chosen_id) = crate::tui::splash::selected_splash_recent_session_id(&ctx.state) else {
+        return false;
+    };
+    if sub_session_switch_blocked(&mut ctx.state, &ctx.turn_loop_in_flight) {
+        return true;
+    }
+    let previous_workspace_id = ctx.state.active_workspace_id.clone();
+    ctx.state.splash_recent_selected = None;
+    crate::tui::switch_session_scope(
+        &mut ctx.state,
+        &ctx.control_plane,
+        &chosen_id,
+        &ctx.goal_round_cancel,
+    );
+    ctx.state.mode = InteractionMode::Normal;
+    let _ = sync_pending_control_request(&mut ctx.state, &ctx.control_plane);
+    if previous_workspace_id != ctx.state.active_workspace_id {
+        let new_workspace_id = ctx.state.active_workspace_id.clone();
+        let label = new_workspace_id.as_deref().map(|id| {
+            crate::tui::workspace_display_label(&ctx.control_plane.list_workspaces(), id)
+        });
+        let root_path = ctx.state.workspace.display().to_string();
+        if let Some(notice) = crate::tui::resume_list::workspace_switch_notice(
+            previous_workspace_id.as_deref(),
+            new_workspace_id.as_deref(),
+            label.as_deref(),
+            &root_path,
+        ) {
+            ctx.state.set_status_notice(notice);
+        }
+    }
+    ctx.dirty = true;
+    true
 }

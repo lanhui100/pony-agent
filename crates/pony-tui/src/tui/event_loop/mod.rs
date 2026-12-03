@@ -765,11 +765,7 @@ pub(crate) fn tui_event_loop(
                                 }
                             }
                         } else {
-                            if ctx.state.splash_recent_selected.is_some() {
-                                ctx.state.splash_recent_selected = None;
-                                ctx.dirty = true;
-                                continue;
-                            }
+                            if ctx.state.splash_recent_selected.take().is_some() { ctx.dirty = true; continue; }
                             // C24：闩窗口内 Esc = 显式撤销本次派发 ⇒ 已写回的正文**回队队首**
                             // 再清空输入框，否则「remove(0) 已发生 + 输入框被清」会静默丢正文。
                             // C26⑥：回队**权威 payload**（窗口内输入框可能已被改，读字节会丢正文）。
@@ -1101,58 +1097,7 @@ pub(crate) fn tui_event_loop(
                                 ctx.state.scroll_to_bottom();
                             }
                         }
-                        KeyCode::Up => {
-                            let match_cmds = ctx.state.matching_commands();
-                            let bare_arrow = !key.modifiers.contains(KeyModifiers::CONTROL)
-                                && !key.modifiers.contains(KeyModifiers::ALT);
-                            if !match_cmds.is_empty() {
-                                if ctx.state.selected_command_index > 0 {
-                                    ctx.state.selected_command_index -= 1;
-                                }
-                            } else if bare_arrow
-                                && ctx.state.messages.is_empty()
-                                && ctx.state.input_buffer.is_empty()
-                                && crate::tui::splash::move_splash_recent_selection(&mut ctx.state, -1)
-                            {
-                                // 空态初始页 + 空输入 + 裸 Up：在「最近会话」列表中向上选择。
-                            } else if composer_history_recall(&key, ctx.state.input_buffer.is_empty()) {
-                                // 空输入框 + 裸 Up：回填最近一条用户消息（shell 风格），
-                                // 覆盖原有「Up=上翻消息」；无历史可回填时回退到滚动，避免空按丢功能。
-                                if !ctx.state.recall_last_user_message() {
-                                    ctx.state.scroll_up(2);
-                                }
-                            } else if let Some(direction) = composer_vertical_navigation(&key)
-                                .filter(|_| !ctx.state.input_buffer.is_empty())
-                            {
-                                // 非空输入框 + 裸 Up：输入框内跨行移动（首行再按 ⇒ 文字头部）。
-                                ctx.state.move_cursor_vertical(direction);
-                            } else {
-                                ctx.state.scroll_up(2);
-                            }
-                        }
-                        KeyCode::Down => {
-                            let match_cmds = ctx.state.matching_commands();
-                            let bare_arrow = !key.modifiers.contains(KeyModifiers::CONTROL)
-                                && !key.modifiers.contains(KeyModifiers::ALT);
-                            if !match_cmds.is_empty() {
-                                if ctx.state.selected_command_index + 1 < match_cmds.len() {
-                                    ctx.state.selected_command_index += 1;
-                                }
-                            } else if bare_arrow
-                                && ctx.state.messages.is_empty()
-                                && ctx.state.input_buffer.is_empty()
-                                && crate::tui::splash::move_splash_recent_selection(&mut ctx.state, 1)
-                            {
-                                // 空态初始页 + 空输入 + 裸 Down：在「最近会话」列表中向下选择。
-                            } else if let Some(direction) = composer_vertical_navigation(&key)
-                                .filter(|_| !ctx.state.input_buffer.is_empty())
-                            {
-                                // 非空输入框 + 裸 Down：输入框内跨行移动（尾行再按 ⇒ 文字末尾）。
-                                ctx.state.move_cursor_vertical(direction);
-                            } else {
-                                ctx.state.scroll_down(2, ctx.state.max_scroll_offset);
-                            }
-                        }
+                        KeyCode::Up | KeyCode::Down => handle_normal_vertical_key(&mut ctx.state, &key),
                         KeyCode::PageUp => {
                             ctx.state.scroll_up(10);
                         }
@@ -1385,4 +1330,41 @@ pub(crate) fn tui_event_loop(
     // 终端恢复已统一由 run_tui 的 T2c 保证器执行（catch_unwind 外层）。
     // 返回最终 session id：退出提示 `pony resume <id>` 必须指向**这一轮真实会话**。
     Ok(ctx.state.session_id)
+}
+
+fn handle_normal_vertical_key(state: &mut TuiState, key: &KeyEvent) {
+    let match_cmds = state.matching_commands();
+    let bare_arrow = !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT);
+    let is_up = key.code == KeyCode::Up;
+    if !match_cmds.is_empty() {
+        if is_up {
+            if state.selected_command_index > 0 {
+                state.selected_command_index -= 1;
+            }
+        } else if state.selected_command_index + 1 < match_cmds.len() {
+            state.selected_command_index += 1;
+        }
+        return;
+    }
+    if bare_arrow
+        && state.messages.is_empty()
+        && state.input_buffer.is_empty()
+        && crate::tui::splash::move_splash_recent_selection(state, if is_up { -1 } else { 1 })
+    {
+        return;
+    }
+    if is_up && composer_history_recall(key, state.input_buffer.is_empty()) {
+        if !state.recall_last_user_message() {
+            state.scroll_up(2);
+        }
+    } else if let Some(direction) =
+        composer_vertical_navigation(key).filter(|_| !state.input_buffer.is_empty())
+    {
+        state.move_cursor_vertical(direction);
+    } else if is_up {
+        state.scroll_up(2);
+    } else {
+        state.scroll_down(2, state.max_scroll_offset);
+    }
 }

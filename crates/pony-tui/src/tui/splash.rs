@@ -518,9 +518,8 @@ pub fn move_splash_recent_selection(state: &mut TuiState, delta: isize) -> bool 
         return false;
     }
     let next = match (state.splash_recent_selected, delta.cmp(&0)) {
-        (None, std::cmp::Ordering::Greater) => 0,
         (None, std::cmp::Ordering::Less) => count - 1,
-        (None, std::cmp::Ordering::Equal) => 0,
+        (None, std::cmp::Ordering::Greater | std::cmp::Ordering::Equal) => 0,
         (Some(idx), std::cmp::Ordering::Greater) => (idx + 1).min(count - 1),
         (Some(idx), std::cmp::Ordering::Less) => idx.saturating_sub(1),
         (Some(idx), std::cmp::Ordering::Equal) => idx.min(count - 1),
