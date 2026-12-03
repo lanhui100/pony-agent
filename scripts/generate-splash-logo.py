@@ -156,15 +156,15 @@ def emit_tables(rgba: np.ndarray) -> str:
         cov = np.clip(np.round(coverage(alpha, sub_cols, rows) * 255.0), 0, 255).astype(np.uint8)
         colour = subpixel_rgb(rgb, alpha, sub_cols, rows).astype(np.uint8)
         colour[cov == 0] = 0
-        out.append(f"pub const {name}_COLS: usize = {cols};")
-        out.append(f"pub const {name}_SUB_COLS: usize = {sub_cols};")
-        out.append(f"pub const {name}_ROWS: usize = {rows};")
-        out.append(f"pub const {name}_COVERAGE: [u8; {cov.size}] = [")
+        out.append(f"pub(super) const {name}_COLS: usize = {cols};")
+        out.append(f"pub(super) const {name}_SUB_COLS: usize = {sub_cols};")
+        out.append(f"pub(super) const {name}_ROWS: usize = {rows};")
+        out.append(f"pub(super) const {name}_COVERAGE: [u8; {cov.size}] = [")
         flat_cov = cov.reshape(-1)
         for i in range(0, flat_cov.size, sub_cols):
             out.append("    " + ", ".join(str(int(v)) for v in flat_cov[i:i + sub_cols]) + ",")
         out.append("];")
-        out.append(f"pub const {name}_RGB: [u8; {colour.size}] = [")
+        out.append(f"pub(super) const {name}_RGB: [u8; {colour.size}] = [")
         flat_rgb = colour.reshape(-1)
         for i in range(0, flat_rgb.size, sub_cols * 3):
             out.append("    " + ", ".join(str(int(v)) for v in flat_rgb[i:i + sub_cols * 3]) + ",")

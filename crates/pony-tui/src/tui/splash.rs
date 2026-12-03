@@ -99,19 +99,19 @@ fn splash_quadrant_span(cells: [[u8; 3]; 4]) -> Span<'static> {
 
     let mut best_err = u64::MAX;
     let mut best_mask = 0usize;
-    let mut best_fg = SPLASH_CANVAS_RGB;
-    let mut best_bg = SPLASH_CANVAS_RGB;
+    let mut best_fore = SPLASH_CANVAS_RGB;
+    let mut best_back = SPLASH_CANVAS_RGB;
 
     for mask in 0..QUADRANT_GLYPHS.len() {
-        let fg = if mask == 0 {
+        let fore = if mask == 0 {
             avg(0, false)
         } else {
             avg(mask, true)
         };
-        let bg = avg(mask, false);
+        let back = avg(mask, false);
         let mut err = 0u64;
         for (i, rgb) in cells.iter().enumerate() {
-            let target = if ((mask >> i) & 1) == 1 { fg } else { bg };
+            let target = if ((mask >> i) & 1) == 1 { fore } else { back };
             for ch in 0..3 {
                 let diff = u64::from(rgb[ch].abs_diff(target[ch]));
                 err += diff * diff;
@@ -120,19 +120,19 @@ fn splash_quadrant_span(cells: [[u8; 3]; 4]) -> Span<'static> {
         if err < best_err {
             best_err = err;
             best_mask = mask;
-            best_fg = fg;
-            best_bg = bg;
+            best_fore = fore;
+            best_back = back;
         }
     }
 
     if best_mask == 0 {
-        if best_bg == SPLASH_CANVAS_RGB {
+        if best_back == SPLASH_CANVAS_RGB {
             Span::raw(" ")
         } else {
             Span::styled(
                 " ",
                 Style::default().bg(ratatui::style::Color::Rgb(
-                    best_bg[0], best_bg[1], best_bg[2],
+                    best_back[0], best_back[1], best_back[2],
                 )),
             )
         }
@@ -141,10 +141,10 @@ fn splash_quadrant_span(cells: [[u8; 3]; 4]) -> Span<'static> {
             QUADRANT_GLYPHS[best_mask],
             Style::default()
                 .fg(ratatui::style::Color::Rgb(
-                    best_fg[0], best_fg[1], best_fg[2],
+                    best_fore[0], best_fore[1], best_fore[2],
                 ))
                 .bg(ratatui::style::Color::Rgb(
-                    best_bg[0], best_bg[1], best_bg[2],
+                    best_back[0], best_back[1], best_back[2],
                 )),
         )
     }
