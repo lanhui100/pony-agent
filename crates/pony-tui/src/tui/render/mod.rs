@@ -13,7 +13,7 @@ use crate::tui::{
     mode_status_icon, model_window_editor, muted, pad_display, permission_panel, push_blank,
     push_prefixed, render_ask_inline, render_inline_queue, resume_list, rewind,
     build_empty_state_lines, shortcuts, str_width, task_center, theme, truncate_width,
-    FilterType, ImageResize, StatefulImage, apply_selection_highlight,
+    apply_selection_highlight,
 };
 
 pub mod composer;
@@ -279,8 +279,6 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     // 契约 F-I：命令匹配每帧只算一次（空态引导 / 斜杠菜单 / 补全共用同一结果）。
     let frame_matching_commands = state.matching_commands();
 
-    // 图形协议品牌标在正文中的起始行（渲染位图用；`None` = 字符画路径）。
-    let mut splash_banner_line: Option<usize> = None;
     if state.messages.is_empty() {
         let visible_recent = crate::tui::splash::splash_recent_visible_count_for_viewport(
             state,
@@ -294,10 +292,7 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
         } else if let Some(idx) = state.splash_recent_selected {
             state.splash_recent_selected = Some(idx.min(visible_recent - 1));
         }
-        let (lines, banner_line) =
-            build_empty_state_lines(state, width, chat_h, frame_matching_commands.len());
-        body_lines = lines;
-        splash_banner_line = banner_line;
+        body_lines = build_empty_state_lines(state, width, chat_h, frame_matching_commands.len());
     } else {
         state.splash_recent_visible_count = 0;
         state.splash_recent_selected = None;
@@ -461,31 +456,6 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
         InteractionMode::Normal | InteractionMode::PlanMode
     ) {
         render_scrollbar(f, chat_rect, state);
-    }
-
-    // 图形协议品牌标：铺在字符画占位矩形上（位图画布底色不透明，可完整覆盖占位）。
-    if let Some(banner_line) = splash_banner_line {
-        let scroll = i32::try_from(state.effective_scroll_offset).unwrap_or(i32::MAX);
-        let chat_top = i32::from(chat_rect.y);
-        let chat_bottom = chat_top + i32::from(chat_rect.height);
-        let top = chat_top.saturating_add(i32::try_from(banner_line).unwrap_or(i32::MAX)).saturating_sub(scroll);
-        if let Some(image) = state.splash_image.as_mut() {
-            if top >= chat_top && top < chat_bottom {
-                let height = image.rows.min(u16::try_from((chat_bottom - top).max(0)).unwrap_or(0));
-                let width = image.cols.min(chat_rect.width.saturating_sub(1));
-                if width > 0 && height > 0 {
-                    let image_rect = Rect {
-                        x: chat_rect.x + 1,
-                        y: u16::try_from(top.max(0)).unwrap_or(u16::MAX),
-                        width,
-                        height,
-                    };
-                    let widget = StatefulImage::new()
-                        .resize(ImageResize::Fit(Some(FilterType::Lanczos3)));
-                    f.render_stateful_widget(widget, image_rect, &mut image.protocol);
-                }
-            }
-        }
     }
 
     // 其他浮层仍先清场；Ask 仅覆盖自身矩形，未遮挡的历史消息保持原样。
@@ -1060,4 +1030,3 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
         model_window_editor::render(f, state);
     }
 }
-

@@ -5,6 +5,7 @@ Status: implemented
 配套决策：[ADR 0098](../../../docs/decisions/0098-tui-splash-master-truecolor-bitmap-first.md)
 （接替 [ADR 0085](../../../docs/decisions/superseded/0085-tui-splash-logo-fidelity-and-antialiasing.md)）；
 方案与对比图：[docs/design/tui-splash-logo.md](../../../docs/design/tui-splash-logo.md)。
+后续取代：[2026-12-03-tui-splash-compact-pixel-logo.md](2026-12-03-tui-splash-compact-pixel-logo.md)（启动页已改用紧凑硬边像素徽标，卸载位图路径与 `ratatui-image`）。
 
 ## Context
 

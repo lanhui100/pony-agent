@@ -7,6 +7,7 @@ Status: implemented
 方案与历史实测：[docs/design/tui-splash-logo.md](../../../docs/design/tui-splash-logo.md)。
 后续修订：[ADR 0112](../../../docs/decisions/0112-tui-splash-logo-legibility-floor.md)
 将现行档位改为 14×16 / 11×12，解决本文 1/3 栅格导致的实心细节与负形丢失。
+后续取代：[2026-12-03-tui-splash-compact-pixel-logo.md](2026-12-03-tui-splash-compact-pixel-logo.md)（启动页已改用紧凑硬边像素徽标 Rich 12×6 / Compact 10×5）。
 
 ## Context
 
