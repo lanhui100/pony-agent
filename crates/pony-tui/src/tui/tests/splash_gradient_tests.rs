@@ -1,367 +1,106 @@
 //! 原 `tui.rs` 内联测试模块 `mod splash_gradient_tests`（Step1 机械外移）。
-//! ADR 0098 后扩为「生成物来源/尺寸 + 母版真色表 + AA 合成 + 真彩门禁 + 尺寸阶梯」一组门禁。
+//! 重构为「紧凑硬边像素矩阵 + 180° 中心对称 + 品牌纯色板 + 半块消缝渲染 + 零 stdin 读 + 尺寸阶梯」一组门禁。
 
 use super::*;
 
-/// 取覆盖率表里某个子像素的母版真色（越界返回画布色，便于断言不 panic）。
-fn master_rgb_at(cols: usize, rows: usize, rgb: &[u8], x: usize, y: usize) -> [u8; 3] {
-    assert!(x < cols && y < rows, "子像素坐标越界");
-    let base = (y * cols + x) * 3;
-    [rgb[base], rgb[base + 1], rgb[base + 2]]
-}
+// ── 像素矩阵与色板契约 ─────────────────────────────────────────────────────
 
-/// 覆盖率表必须与生成脚本声明的档位尺寸严格一致，且带「禁止手改 / 来源 master」头注释。
-/// 这是「单一真值源 = 官方母版重采样」的编译期 + 运行期双重锚点。
+/// 两档像素矩阵必须严格匹配声明维度（Rich 12×12 = 6 字符行、Compact 10×10 = 5 字符行），
+/// 行数为偶数，每行仅含 `'.'` 或 `'1'..='8'`。
 #[test]
-fn splash_coverage_tables_match_declared_dims() {
-    assert_eq!(splash_coverage::RICH_COLS, 22, "Rich 档列数");
-    assert_eq!(splash_coverage::RICH_SUB_COLS, 44, "Rich 档横向子像素列数");
-    assert_eq!(splash_coverage::RICH_ROWS, 24, "Rich 档纵向子像素行数");
-    assert_eq!(splash_coverage::COMPACT_COLS, 14, "Compact 档列数");
-    assert_eq!(splash_coverage::COMPACT_SUB_COLS, 28, "Compact 档横向子像素列数");
-    assert_eq!(splash_coverage::COMPACT_ROWS, 16, "Compact 档纵向子像素行数");
-    assert_eq!(splash_coverage::RICH_SUB_COLS, splash_coverage::RICH_COLS * 2);
-    assert_eq!(splash_coverage::COMPACT_SUB_COLS, splash_coverage::COMPACT_COLS * 2);
+fn splash_pixel_grids_match_declared_dims_and_chars() {
+    assert_eq!(RICH_COLS, 12);
+    assert_eq!(RICH_ROWS, 12);
+    assert_eq!(COMPACT_COLS, 10);
+    assert_eq!(COMPACT_ROWS, 10);
+    assert_eq!(RICH_ROWS % 2, 0);
+    assert_eq!(COMPACT_ROWS % 2, 0);
 
-    assert_eq!(
-        splash_coverage::RICH_COVERAGE.len(),
-        splash_coverage::RICH_SUB_COLS * splash_coverage::RICH_ROWS,
-        "Rich 覆盖率表长度必须 = 横向子像素 × 纵向子像素"
-    );
-    assert_eq!(
-        splash_coverage::COMPACT_COVERAGE.len(),
-        splash_coverage::COMPACT_SUB_COLS * splash_coverage::COMPACT_ROWS,
-        "Compact 覆盖率表长度必须 = 横向子像素 × 纵向子像素"
-    );
-    // 真色表与覆盖率表同序、同基数：每子像素 3 字节。
-    assert_eq!(
-        splash_coverage::RICH_RGB.len(),
-        splash_coverage::RICH_SUB_COLS * splash_coverage::RICH_ROWS * 3,
-        "Rich 真色表长度必须 = 子像素数 × 3"
-    );
-    assert_eq!(
-        splash_coverage::COMPACT_RGB.len(),
-        splash_coverage::COMPACT_SUB_COLS * splash_coverage::COMPACT_ROWS * 3,
-        "Compact 真色表长度必须 = 子像素数 × 3"
-    );
-    // 子像素行必须为偶数（一个半块字符 = 上下 2 行）。
-    assert_eq!(splash_coverage::RICH_ROWS % 2, 0);
-    assert_eq!(splash_coverage::COMPACT_ROWS % 2, 0);
-
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tui/splash_coverage.rs");
-    let source = std::fs::read_to_string(path).expect("读取覆盖率表源码");
-    assert!(
-        source.contains("icon-master-approved.png"),
-        "覆盖率表必须标注母版来源（防漂移）"
-    );
-    assert!(
-        source.contains("禁止手改"),
-        "覆盖率表必须带「禁止手改」生成头注释"
-    );
-    assert!(
-        source.contains("RICH_COVERAGE") && source.contains("COMPACT_COVERAGE"),
-        "覆盖率表必须同时导出 Rich / Compact 两档"
-    );
-    assert!(
-        source.contains("RICH_RGB") && source.contains("COMPACT_RGB"),
-        "真色表必须同时导出 Rich / Compact 两档"
-    );
-}
-
-#[test]
-fn splash_logo_asset_decodes_for_image_protocol() {
-    // 位图由同一 master 高分辨率直出，铺满 Rich 档字符矩形（22×12 格 × 8×16 像素 × 4 超采样）。
-    let img = image::load_from_memory(SPLASH_LOGO_PNG).expect("内嵌品牌标必须可解码");
-    assert_eq!((img.width(), img.height()), (704, 768));
-}
-
-#[test]
-fn splash_image_placeholder_matches_rich_tier() {
-    assert_eq!(SPLASH_IMAGE_COLS, splash_coverage::RICH_COLS as u16);
-    assert_eq!(
-        SPLASH_IMAGE_ROWS,
-        (splash_coverage::RICH_ROWS / 2) as u16
-    );
-}
-
-// ── 协议判定：纯环境表、fail-closed、零 stdin 读 ─────────────────────────────
-
-fn probe_env(
-    term: Option<&str>,
-    term_program: Option<&str>,
-    lc_terminal: Option<&str>,
-    kitty_window_id: Option<&str>,
-    multiplexer: Option<&str>,
-) -> SplashEnv {
-    SplashEnv {
-        term: term.map(str::to_string),
-        term_program: term_program.map(str::to_string),
-        lc_terminal: lc_terminal.map(str::to_string),
-        kitty_window_id: kitty_window_id.map(str::to_string),
-        multiplexer: multiplexer.map(str::to_string),
-    }
-}
-
-/// 启动期协议判定必须是**纯环境表**（零 stdin 读）且 fail-closed：
-/// 拿不到强信号一律 `None`（自绘字符画），sixel 只认明确声明支持的终端。
-#[test]
-fn splash_protocol_detection_is_env_only_and_fail_closed() {
-    use ProtocolType::{Iterm2, Kitty, Sixel};
-    let cases: [(&str, SplashEnv, Option<ProtocolType>); 13] = [
-        (
-            "裸 xterm 无任何图形能力信号 → 字符画",
-            probe_env(Some("xterm-256color"), None, None, None, None),
-            None,
-        ),
-        (
-            "TERM 缺失 → 字符画",
-            probe_env(None, None, None, None, None),
-            None,
-        ),
-        (
-            "KITTY_WINDOW_ID 命中 kitty 档",
-            probe_env(Some("xterm-256color"), None, None, Some("1"), None),
-            Some(Kitty),
-        ),
-        (
-            "TERM=xterm-kitty",
-            probe_env(Some("xterm-kitty"), None, None, None, None),
-            Some(Kitty),
-        ),
-        (
-            "TERM_PROGRAM=ghostty",
-            probe_env(
-                Some("xterm-ghostty"),
-                Some("ghostty"),
-                None,
-                None,
-                None,
-            ),
-            Some(Kitty),
-        ),
-        (
-            "TERM_PROGRAM=WezTerm",
-            probe_env(Some("xterm-256color"), Some("WezTerm"), None, None, None),
-            Some(Kitty),
-        ),
-        (
-            "TERM_PROGRAM=iTerm.app",
-            probe_env(
-                Some("xterm-256color"),
-                Some("iTerm.app"),
-                None,
-                None,
-                None,
-            ),
-            Some(Iterm2),
-        ),
-        (
-            "LC_TERMINAL=iTerm2",
-            probe_env(Some("xterm-256color"), None, Some("iTerm2"), None, None),
-            Some(Iterm2),
-        ),
-        (
-            "TERM=foot（明确 sixel）",
-            probe_env(Some("foot"), None, None, None, None),
-            Some(Sixel),
-        ),
-        (
-            "TERM 显式含 sixel",
-            probe_env(Some("xterm-256color-sixel"), None, None, None, None),
-            Some(Sixel),
-        ),
-        (
-            "复用器压制 kitty 强信号",
-            probe_env(Some("xterm-kitty"), None, None, Some("1"), Some("TMUX")),
-            None,
-        ),
-        (
-            "herdr 压制 sixel",
-            probe_env(Some("foot"), None, None, None, Some("HERDR")),
-            None,
-        ),
-        (
-            "大小写不敏感",
-            probe_env(Some("XTERM-KITTY"), None, None, None, None),
-            Some(Kitty),
-        ),
-    ];
-    for (label, env, expected) in cases {
-        assert_eq!(
-            splash_protocol_for_env(&env),
-            expected,
-            "用例 `{label}` 判定不符"
-        );
-    }
-}
-
-/// 探测链路不得再调用终端能力查询（它会阻塞读 stdin 并自行关掉 raw mode，是启动期
-/// 吃键的根因）。断言禁止的是**调用形态**，故 needle 在运行时拼接，避免与本测试自身的
-/// 说明文字互相命中。
-#[test]
-fn splash_probe_never_reads_stdin() {
-    let forbidden = ["from_query", "_stdio("].concat();
-    for rel in ["/src/tui.rs", "/src/tui/splash.rs"] {
-        let path = format!("{}{rel}", env!("CARGO_MANIFEST_DIR"));
-        let source = std::fs::read_to_string(&path).expect("读取源码");
-        assert!(
-            !source.contains(&forbidden),
-            "启动期品牌标探测必须保持零 stdin 读（{rel}）：`{forbidden}` 会吞用户按键并关闭 raw mode"
-        );
-    }
-}
-
-// ── 母版真色表：配色即母版，不再走自造渐变 ─────────────────────────────────
-
-/// 真色表必须真的携带母版的彩色信息（而不是被画布色/单色渐变抹平）：
-/// 覆盖率 ≥50% 的子像素里，绝大多数必须有明显彩度，且色相分布同时覆盖紫系与暖金系。
-#[test]
-fn splash_master_rgb_table_keeps_master_colors() {
-    let cols = splash_coverage::RICH_SUB_COLS;
-    let rows = splash_coverage::RICH_ROWS;
-    let mut covered = 0usize;
-    let mut chromatic = 0usize;
-    let mut purple = 0usize;
-    let mut warm = 0usize;
-    let mut chroma_sum = 0usize;
-    let mut max_chroma = 0u8;
-    for y in 0..rows {
-        for x in 0..cols {
-            let cov = splash_coverage::RICH_COVERAGE[y * cols + x];
-            if cov < 128 {
-                continue;
-            }
-            covered += 1;
-            let rgb = master_rgb_at(cols, rows, &splash_coverage::RICH_RGB, x, y);
-            let chroma = rgb.iter().max().unwrap() - rgb.iter().min().unwrap();
-            chroma_sum += chroma as usize;
-            max_chroma = max_chroma.max(chroma);
-            if chroma > 40 {
-                chromatic += 1;
-            }
-            if rgb[2] > rgb[0] {
-                purple += 1;
-            }
-            if rgb[0] > rgb[2] && rgb[1] > rgb[2] {
-                warm += 1;
-            }
-        }
-    }
-    assert!(
-        covered * 100 / (cols * rows) >= 20,
-        "Rich 档有效子像素过少：{covered} / {}（ADR 0105 缩小后按占比判定）",
-        cols * rows
-    );
-    let ratio = chromatic as f64 / covered as f64;
-    assert!(
-        ratio >= 0.9,
-        "母版真色被抹平：彩度 >40 的比例仅 {ratio:.3}（{chromatic}/{covered}）"
-    );
-    let mean_chroma = chroma_sum as f64 / covered as f64;
-    assert!(
-        mean_chroma >= 90.0,
-        "母版真色平均彩度偏低：{mean_chroma:.1}（期望 ≥90，实测母版 124.7）"
-    );
-    assert!(max_chroma >= 150, "母版真色最高彩度偏低：{max_chroma}");
-    // 母版是「紫红丝带 + 暖金高光」，两个色系都必须占到可见份额。
-    let purple_ratio = purple as f64 / covered as f64;
-    let warm_ratio = warm as f64 / covered as f64;
-    assert!(
-        purple_ratio >= 0.15,
-        "紫系占比过低：{purple_ratio:.3}（母版实测 ≈0.30）"
-    );
-    assert!(
-        warm_ratio >= 0.15,
-        "暖金系占比过低：{warm_ratio:.3}（母版实测 ≈0.31）"
-    );
-}
-
-/// 真色表必须与覆盖率表同源同序：完全未覆盖的子像素取画布色（不留脏数据），
-/// 且整表不得出现「覆盖率 0 却带彩度」的错位。
-#[test]
-fn splash_master_rgb_aligns_with_coverage() {
-    for (cols, rows, cov, rgb) in [
-        (
-            splash_coverage::RICH_SUB_COLS,
-            splash_coverage::RICH_ROWS,
-            &splash_coverage::RICH_COVERAGE[..],
-            &splash_coverage::RICH_RGB[..],
-        ),
-        (
-            splash_coverage::COMPACT_SUB_COLS,
-            splash_coverage::COMPACT_ROWS,
-            &splash_coverage::COMPACT_COVERAGE[..],
-            &splash_coverage::COMPACT_RGB[..],
-        ),
+    for (name, cols, rows, grid) in [
+        ("Rich", RICH_COLS, RICH_ROWS, &RICH_PIXEL_ART[..]),
+        ("Compact", COMPACT_COLS, COMPACT_ROWS, &COMPACT_PIXEL_ART[..]),
     ] {
-        let mut empty = 0usize;
-        for y in 0..rows {
-            for x in 0..cols {
-                let idx = y * cols + x;
-                let color = master_rgb_at(cols, rows, rgb, x, y);
-                if cov[idx] == 0 {
-                    empty += 1;
-                    let chroma = color.iter().max().unwrap() - color.iter().min().unwrap();
-                    assert!(
-                        chroma <= 4,
-                        "覆盖率 0 的子像素 ({x},{y}) 却带彩度 {chroma}: {color:?}"
-                    );
-                }
+        assert_eq!(grid.len(), rows, "{name} 档像素行数不匹配");
+        for (y, row) in grid.iter().enumerate() {
+            assert_eq!(row.len(), cols, "{name} 档第 {y} 行列数不匹配");
+            for (x, ch) in row.chars().enumerate() {
+                assert!(
+                    ch == '.' || ('1'..='8').contains(&ch),
+                    "{name} 档 ({x},{y}) 存在非法字符 {ch:?}"
+                );
             }
         }
-        assert!(
-            empty * 100 / cov.len() >= 30,
-            "轮廓外空白过少（覆盖率 0 仅 {empty}/{}），真色表可能错位",
-            cov.len()
-        );
     }
 }
 
-/// 两个档位的真色表都必须与画布色有足够区分：合成后品牌画不能被画布吞掉。
+/// 图形核心区（Rich 前 11 行、Compact 前 9 行）必须保持 180° 中心对称、
+/// 具备贯穿中横梁，且上三角内缘与中横梁之间必须留出水平暗缝（不得糊成实心块）。
 #[test]
-fn splash_master_rgb_differs_from_canvas() {
-    let canvas = SPLASH_CANVAS_RGB;
-    for (cols, rows, cov, rgb) in [
-        (
-            splash_coverage::RICH_SUB_COLS,
-            splash_coverage::RICH_ROWS,
-            &splash_coverage::RICH_COVERAGE[..],
-            &splash_coverage::RICH_RGB[..],
-        ),
-        (
-            splash_coverage::COMPACT_SUB_COLS,
-            splash_coverage::COMPACT_ROWS,
-            &splash_coverage::COMPACT_COVERAGE[..],
-            &splash_coverage::COMPACT_RGB[..],
-        ),
+fn splash_pixel_grids_are_symmetric_with_clear_horizontal_slit() {
+    for (name, core_rows, grid) in [
+        ("Rich", RICH_ROWS - 1, &RICH_PIXEL_ART[..]),
+        ("Compact", COMPACT_ROWS - 1, &COMPACT_PIXEL_ART[..]),
     ] {
-        let mut distinct = 0usize;
-        let mut covered = 0usize;
-        for y in 0..rows {
+        let cols = grid[0].len();
+        // 末行保留 1px 呼吸空白
+        assert!(
+            grid[core_rows].bytes().all(|b| b == b'.'),
+            "{name} 档末行应为空白呼吸行"
+        );
+        // 180° 中心对称：非空白轮廓完全镜像
+        for y in 0..core_rows {
             for x in 0..cols {
-                if cov[y * cols + x] < 128 {
-                    continue;
-                }
-                covered += 1;
-                let color = master_rgb_at(cols, rows, rgb, x, y);
-                let delta: i32 = color
-                    .iter()
-                    .zip(canvas.iter())
-                    .map(|(a, b)| (*a as i32 - *b as i32).abs())
-                    .sum();
-                if delta > 30 {
-                    distinct += 1;
-                }
+                let a = grid[y].as_bytes()[x] != b'.';
+                let b = grid[core_rows - 1 - y].as_bytes()[cols - 1 - x] != b'.';
+                assert_eq!(a, b, "{name} 档 ({x},{y}) 破坏了 180° 旋转对称");
             }
         }
+        // 中横梁贯穿全宽
+        let mid = core_rows / 2;
         assert!(
-            distinct * 100 / covered >= 90,
-            "与画布色几乎无差别的子像素过多（仅 {distinct}/{covered} 个有效色）"
+            grid[mid].bytes().all(|b| b != b'.'),
+            "{name} 档中横梁行 y={mid} 必须贯穿全宽"
+        );
+        // 上三角底边与中横梁之间（y = mid - 1）左侧之后必须有水平暗缝
+        assert!(
+            grid[mid - 1].as_bytes()[1..].iter().all(|&b| b == b'.'),
+            "{name} 档中横梁上方 y={} 必须保留水平暗缝，防止粘连",
+            mid - 1
         );
     }
 }
 
-// ── 真彩门禁 / 覆盖率 alpha 合成 ───────────────────────────────────────────
+/// 8 阶品牌色板必须高饱和、与画布色有显著对比，且覆盖暖金与紫红双色系。
+#[test]
+fn splash_palette_keeps_vivid_warm_and_purple_brand_hues() {
+    let canvas = [18u8, 16, 14];
+    let mut has_warm = false;
+    let mut has_purple = false;
+    for (idx, &(rgb, c256)) in SPLASH_PALETTE.iter().enumerate() {
+        let chroma = rgb.iter().max().unwrap() - rgb.iter().min().unwrap();
+        assert!(
+            chroma >= 80,
+            "色板档位 {idx} 彩度偏低 ({chroma})，不得出现灰雾色：{rgb:?}"
+        );
+        let delta: i32 = rgb
+            .iter()
+            .zip(canvas.iter())
+            .map(|(a, b)| (*a as i32 - *b as i32).abs())
+            .sum();
+        assert!(delta >= 150, "色板档位 {idx} 与画布过于接近：{rgb:?}");
+        assert!(c256 >= 16, "256 色索引应落在扩展色盘：{c256}");
+        if rgb[0] > rgb[2] && rgb[1] > rgb[2] {
+            has_warm = true;
+        }
+        if rgb[2] > rgb[0] {
+            has_purple = true;
+        }
+    }
+    assert!(has_warm, "色板必须包含暖金高光色系");
+    assert!(has_purple, "色板必须包含深紫收尾色系");
+}
+
+// ── 真彩门禁与纯半块消缝渲染（零 AA 灰边）────────────────────────────────
 
 #[test]
 fn splash_colorterm_truecolor_gate() {
@@ -373,134 +112,63 @@ fn splash_colorterm_truecolor_gate() {
     assert!(!colorterm_supports_truecolor(None));
 }
 
-/// 非真彩不得产生任何 AA 混合色：每半格只能是「纯渐变色」或「画布色」二者之一。
+/// 验证 Unicode 1.0 半块单元渲染的 5 种路径：
+/// 1) 双空 → 无样式空格；2) 单上 → `▀` 无 bg；3) 单下 → `▄` 无 bg；
+/// 4) 同色 → `█` 实心块消缝无 bg；5) 异色 → `▀` 带 fg + bg；
+/// 且真彩输出 `Color::Rgb`、非真彩输出 `Color::Indexed`（零 AA 混合色）。
 #[test]
-fn splash_composite_hard_threshold_has_no_aa() {
-    let grad = [200u8, 120, 90];
-    let canvas = [18u8, 16, 14];
-    for cov in 0u8..=255 {
-        let out = splash_composite_color(grad, cov, false);
-        assert!(
-            out == grad || out == canvas,
-            "非真彩 cov={cov} 产生了 AA 色: {out:?}"
-        );
-        if cov >= 128 {
-            assert_eq!(out, grad, "非真彩 ≥50% 覆盖应上满色");
-        } else {
-            assert_eq!(out, canvas, "非真彩 <50% 覆盖应回落画布色");
+fn splash_pixel_cell_span_covers_all_halfblock_cases_without_aa() {
+    use ratatui::style::Color;
+
+    for truecolor in [true, false] {
+        let empty = splash_pixel_cell_span(None, None, truecolor);
+        assert_eq!(empty.content.as_ref(), " ");
+        assert_eq!(empty.style, Style::default());
+
+        let top_only = splash_pixel_cell_span(Some(0), None, truecolor);
+        assert_eq!(top_only.content.as_ref(), "▀");
+        assert!(top_only.style.bg.is_none(), "单上格不得写死 bg");
+
+        let bottom_only = splash_pixel_cell_span(None, Some(7), truecolor);
+        assert_eq!(bottom_only.content.as_ref(), "▄");
+        assert!(bottom_only.style.bg.is_none(), "单下格不得写死 bg");
+
+        let solid = splash_pixel_cell_span(Some(3), Some(3), truecolor);
+        assert_eq!(solid.content.as_ref(), "█", "上下同色应合并为实心块消缝");
+        assert!(solid.style.bg.is_none(), "实心块不得设置多余 bg");
+
+        let split = splash_pixel_cell_span(Some(1), Some(6), truecolor);
+        assert_eq!(split.content.as_ref(), "▀");
+        assert!(split.style.fg.is_some() && split.style.bg.is_some());
+
+        for span in [&top_only, &bottom_only, &solid, &split] {
+            let fg = span.style.fg.expect("像素格必须带 fg");
+            if truecolor {
+                assert!(matches!(fg, Color::Rgb(_, _, _)), "真彩应输出 Color::Rgb");
+            } else {
+                assert!(matches!(fg, Color::Indexed(_)), "非真彩应输出 Color::Indexed");
+            }
         }
     }
-    // 真彩下同一覆盖率会产生介于画布与纯色之间的混合色（边缘渐隐）。
-    let mid = splash_composite_color(grad, 128, true);
-    assert_ne!(mid, grad);
-    assert_ne!(mid, canvas);
 }
 
-/// 覆盖率表必须含大量「部分覆盖」子像素（软边来源），且真彩合成把软边向画布渐隐。
+/// 源码级守卫：启动期不得引入任何终端能力查询（它会阻塞读 stdin 并关闭 raw mode）。
 #[test]
-fn splash_composite_soft_edges_exist() {
-    let partial = splash_coverage::RICH_COVERAGE
-        .iter()
-        .filter(|&&c| c > 10 && c < 245)
-        .count();
-    assert!(
-        partial * 100 / splash_coverage::RICH_COVERAGE.len() >= 15,
-        "软边子像素过少：{partial} / {}",
-        splash_coverage::RICH_COVERAGE.len()
-    );
-    // 取一个真实的半覆盖值 + 真实母版色做合成，结果必须既不是画布色也不是满色。
-    let canvas = SPLASH_CANVAS_RGB;
-    let (idx, cov) = splash_coverage::RICH_COVERAGE
-        .iter()
-        .enumerate()
-        .find(|(_, &c)| c > 100 && c < 160)
-        .map(|(i, &c)| (i, c))
-        .expect("Rich 覆盖率表必须含半覆盖子像素");
-    let ink = [
-        splash_coverage::RICH_RGB[idx * 3],
-        splash_coverage::RICH_RGB[idx * 3 + 1],
-        splash_coverage::RICH_RGB[idx * 3 + 2],
-    ];
-    let mid = splash_composite_color(ink, cov, true);
-    assert_ne!(mid, canvas, "软边合成塌成画布色");
-    assert_ne!(mid, ink, "软边合成未向画布渐隐");
-    for channel in 0..3 {
-        let (m, i, c) = (mid[channel], ink[channel], canvas[channel]);
-        let lo = i.min(c);
-        let hi = i.max(c);
+fn splash_probe_never_reads_stdin() {
+    let forbidden = ["from_query", "_stdio("].concat();
+    for rel in ["/src/tui.rs", "/src/tui/splash.rs"] {
+        let path = format!("{}{rel}", env!("CARGO_MANIFEST_DIR"));
+        let source = std::fs::read_to_string(&path).expect("读取源码");
         assert!(
-            m >= lo && m <= hi,
-            "通道 {channel} 的软边值 {m} 未落在 [{lo},{hi}] 区间"
+            !source.contains(&forbidden),
+            "启动期品牌标必须保持零 stdin 读（{rel}）：`{forbidden}` 会吞用户按键并关闭 raw mode"
         );
     }
 }
 
-/// 缩小不能把所有折带都面积平均成半透明格：两档都必须保留至少 3% 的近乎实心子像素。
-/// ADR 0105 的 9×10 / 7×8 两档均为 0%，会在真实终端里失去高光与内部负形。
-#[test]
-fn splash_tiers_retain_solid_ink_after_scaling() {
-    for (name, coverage) in [
-        ("Rich", &splash_coverage::RICH_COVERAGE[..]),
-        ("Compact", &splash_coverage::COMPACT_COVERAGE[..]),
-    ] {
-        let solid = coverage.iter().filter(|&&cov| cov >= 242).count();
-        assert!(
-            solid * 100 >= coverage.len() * 3,
-            "{name} 档实心子像素不足：{solid} / {}（ADR 0112 要求 ≥3%）",
-            coverage.len()
-        );
-    }
-}
+// ── 渲染栅格：行数 / 列宽不越界 ─────────────────────────────────────────────
 
-// ── 位图路径：四种协议同源，halfblocks 不再被排除 ──────────────────────────
-
-/// `PONY_TUI_SPLASH_IMAGE_PROTOCOL` 必须把 `halfblocks` 映射为**启用半块位图协议**，
-/// 只有 `off` 关闭位图路径（ADR 0098：母版真色 + 满宽构图，普通终端同样受益）。
-#[test]
-fn splash_protocol_override_keeps_halfblocks_bitmap() {
-    assert_eq!(splash_protocol_override(Some("off")), Some(None));
-    assert_eq!(
-        splash_protocol_override(Some("halfblocks")),
-        Some(Some(ProtocolType::Halfblocks))
-    );
-    assert_eq!(
-        splash_protocol_override(Some("kitty")),
-        Some(Some(ProtocolType::Kitty))
-    );
-    assert_eq!(
-        splash_protocol_override(Some("sixel")),
-        Some(Some(ProtocolType::Sixel))
-    );
-    assert_eq!(
-        splash_protocol_override(Some("iterm2")),
-        Some(Some(ProtocolType::Iterm2))
-    );
-    // auto / 未知值一律交给无 I/O 环境判定。
-    assert_eq!(splash_protocol_override(None), None);
-    assert_eq!(splash_protocol_override(Some("auto")), None);
-    assert_eq!(splash_protocol_override(Some("")), None);
-}
-
-/// 位图构建不得再按协议类型提前放弃：halfblocks 与 kitty/sixel 共享同一张母版位图。
-/// 断言的是源码形态（`init_splash_image` 内不再出现按协议早退的分支）。
-#[test]
-fn splash_image_init_has_no_protocol_early_return() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tui/splash.rs");
-    let source = std::fs::read_to_string(path).expect("读取 splash.rs 源码");
-    let start = source.find("pub fn init_splash_image").expect("必须存在 init_splash_image");
-    let body = &source[start..];
-    let end = body.find("\n}\n").expect("init_splash_image 必须有结束大括号");
-    let body = &body[..end];
-    let forbidden = ["protocol_type() ==", "Halfblocks {"].concat();
-    assert!(
-        !body.contains(&forbidden),
-        "init_splash_image 不得按协议早退（halfblocks 必须走位图）：命中 `{forbidden}`"
-    );
-}
-
-// ── 渲染栅格：行数 / 行宽不越界 ─────────────────────────────────────────────
-
-/// 品牌画每档的字符行数必须 = 子像素行/2；每行品牌格数必须 = 列数（不越界）。
+/// 品牌画每档的字符行数必须 = 像素行/2；每行品牌格只使用 Unicode 1.0 半块/空白且格数 = 列数。
 #[test]
 fn splash_banner_grid_matches_tier() {
     let mut state = TuiState::default();
@@ -508,75 +176,29 @@ fn splash_banner_grid_matches_tier() {
     state.current_provider_id = "p".to_string();
     state.workspace = std::path::PathBuf::from("/w");
 
+    const PIXEL_CELLS: [&str; 4] = [" ", "▀", "▄", "█"];
     for tier in [SplashTier::Rich, SplashTier::Compact] {
         let cols = tier.cols();
         let rows = tier.rows();
-        let lines = pony_banner_lines(&state, tier, true);
-        assert_eq!(lines.len(), rows / 2, "字符行数必须 = 子像素行/2");
+        let lines = pony_banner_lines(&state, tier);
+        assert_eq!(lines.len(), rows / 2, "字符行数必须 = 像素行/2");
 
         for (r, line) in lines.iter().enumerate() {
-            // spans[0] 是前导空格，其后恰好 cols 个品牌格（2×2 象限块字符或空白），再接信息列。
+            // spans[0] 是前导空格，其后恰好 cols 个像素格，再接 3 列分隔与信息列。
             let cells = line
                 .spans
                 .iter()
                 .skip(1)
-                .take_while(|span| QUADRANT_GLYPHS.contains(&span.content.as_ref()))
+                .take_while(|span| PIXEL_CELLS.contains(&span.content.as_ref()))
                 .count();
             assert_eq!(cells, cols, "第 {r} 行品牌格数必须 = 列数 {cols}");
-            // 行宽不超过「前导 1 + 列 cols + 分隔 4 + 信息列」的合理上界（防跑飞）。
             assert!(
-                line.width() <= 1 + cols + 4 + 48,
+                line.width() <= 1 + cols + 3 + 48,
                 "第 {r} 行行宽越界: {}",
                 line.width()
             );
         }
     }
-}
-
-// ── 生成脚本漂移门禁（--check 幂等）──────────────────────────────────────
-
-/// `scripts/generate-splash-logo.py --check` 必须对已提交产物返回 0（无漂移）。
-/// 无 python3 / numpy / PIL 的环境跳过（脚本本身另有独立 `--check` 入口供 CI 调用）。
-#[test]
-fn generate_script_check_is_idempotent() {
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-    let script = format!("{root}/scripts/generate-splash-logo.py");
-    if !std::path::Path::new(&script).exists() {
-        eprintln!("skip: 未找到生成脚本 {script}");
-        return;
-    }
-    let deps_ok = std::process::Command::new("python3")
-        .args(["-c", "import numpy, PIL"])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !deps_ok {
-        eprintln!("skip: python3 或 numpy/PIL 不可用，跳过生成脚本漂移校验");
-        return;
-    }
-    let out = std::process::Command::new("python3")
-        .arg(&script)
-        .arg("--check")
-        .current_dir(root)
-        .output()
-        .expect("运行生成脚本 --check");
-    assert!(
-        out.status.success(),
-        "splash 生成产物漂移，请运行 python3 scripts/generate-splash-logo.py：\nstdout={}\nstderr={}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-
-// ── 清晰度升级与空态工作台门禁 ─────────────────────────────────────────────
-
-#[test]
-fn splash_hidpi_default_font_px_avoids_low_res_downscale() {
-    assert_eq!(default_font_px_for_protocol(ProtocolType::Kitty), (16, 32));
-    assert_eq!(default_font_px_for_protocol(ProtocolType::Iterm2), (16, 32));
-    assert_eq!(default_font_px_for_protocol(ProtocolType::Sixel), (8, 16));
-    assert_eq!(default_font_px_for_protocol(ProtocolType::Halfblocks), (8, 16));
 }
 
 #[test]
@@ -587,10 +209,10 @@ fn splash_long_workspace_path_does_not_downgrade_rich_tier() {
     state.workspace = std::path::PathBuf::from(
         "/Users/developer/very/deeply/nested/workspace/directory/pony-agent-monorepo",
     );
-    let (lines, _) = splash_banner(&state, 80, 32).expect("80x32 应展示品牌画");
+    let lines = splash_banner(&state, 80, 32).expect("80x32 应展示品牌画");
     assert_eq!(
         lines.len(),
-        splash_coverage::RICH_ROWS / 2,
+        RICH_ROWS / 2,
         "长路径应优雅截断，不得把 Rich 档挤降档"
     );
     assert!(
@@ -605,9 +227,9 @@ fn splash_compact_narrow_widths_never_overflow_and_tear_logo() {
     state.model = "claude-opus-4-6-thinking".to_string();
     state.current_provider_id = "ponyllm".to_string();
     state.workspace = std::path::PathBuf::from("/home/dev/pony-agent");
-    // 特别覆盖 35..=37 列边界：Compact 标题行省略版本号后必须严格不超宽、不折行撕裂字符画。
+    // 特别覆盖窄列边界：Compact 标题行省略版本号后必须严格不超宽、不折行撕裂字符画。
     for width in 20..=45 {
-        if let Some((lines, _)) = splash_banner(&state, width, 24) {
+        if let Some(lines) = splash_banner(&state, width, 24) {
             for (idx, line) in lines.iter().enumerate() {
                 assert!(
                     line.width() <= width,
@@ -766,7 +388,7 @@ fn splash_recent_sessions_takes_latest_five_and_supports_arrow_selection() {
     );
 
     // 2. 充足视口高度下 build_empty_state_lines 渲染 5 条，且均含工作区名（缺失 label 时回退 workspace_id）
-    let (body, _) = build_empty_state_lines(&state, 100, 40, 0);
+    let body = build_empty_state_lines(&state, 100, 40, 0);
     let body_text: String = body
         .iter()
         .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
@@ -852,20 +474,4 @@ fn splash_recent_row_caps_long_workspace_and_hides_it_on_narrow_width() {
     assert!(!narrow_text.contains("very-long"), "窄屏应优先隐去 workspace：{narrow_text:?}");
     assert!(narrow_text.ends_with("11-21 14:05"), "窄屏时间仍应右端对齐：{narrow_text:?}");
     assert_eq!(narrow_row.width(), 2 + 32);
-}
-
-#[test]
-fn splash_quadrant_span_preserves_horizontal_subpixel_edges() {
-    let ink = [235u8, 120, 75];
-    let bg = SPLASH_CANVAS_RGB;
-    // 左半列亮、右半列暗 → 必须选左半块 `▌`，保留横向边缘
-    let left_half = splash_quadrant_span([ink, bg, ink, bg]);
-    assert_eq!(left_half.content.as_ref(), "▌");
-    // 仅左上子像素亮 → 必须选 `▘`
-    let top_left = splash_quadrant_span([ink, bg, bg, bg]);
-    assert_eq!(top_left.content.as_ref(), "▘");
-    // 全画布底色 → 退化为无样式空格
-    let empty = splash_quadrant_span([bg, bg, bg, bg]);
-    assert_eq!(empty.content.as_ref(), " ");
-    assert_eq!(empty.style, Style::default());
 }

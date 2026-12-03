@@ -3,8 +3,6 @@
 use std::path::PathBuf;
 
 use ratatui::text::Line;
-use ratatui_image::picker::Picker;
-use ratatui_image::protocol::StatefulProtocol;
 
 use crate::tui::{
     AVAILABLE_COMMANDS, AcpDelegateRow, AddProviderForm, AddProviderPayload, AddingProviderStep,
@@ -13,7 +11,7 @@ use crate::tui::{
     MessageRenderCtx, ModelItem, ModelPreferences, ModelPreferencesStore, ModelWindowEditState,
     MouseSelectionState, PermissionChoice, PermissionMode, PermissionRequest, PermissionState,
     PlanModeState, ProviderItem, ProviderProtocol, ProviderReasoningEffort, ProviderRegistryStore,
-    REASONING_EFFORT_OPTIONS, Rect, SPLASH_LOGO_PNG,
+    REASONING_EFFORT_OPTIONS, Rect,
     STOPPING_KEY_HINT, SessionItem, SessionTitleOutcome, SessionUsageLedger, SettledTurnOutcome,
     StatusDwell, SubSessionContext, SubagentViewRow, SuspendedTurnContext, TaskBoardState,
     TaskCenterState, TaskGlance, TextCoord, ToolActivity, TuiGoal, TuiPreferences,
@@ -483,41 +481,6 @@ impl Default for RenderCache {
     }
 }
 
-/// 初始化页品牌标（终端图形协议路径）：仅当终端支持 sixel / kitty / iTerm2 时启用。
-/// `protocol` 由 ratatui-image 维护编码状态，窗口尺寸变化时按目标矩形重编码。
-pub struct SplashImage {
-    pub(crate) picker: Picker,
-    pub(crate) protocol: StatefulProtocol,
-    pub(crate) cols: u16,
-    pub(crate) rows: u16,
-}
-
-impl std::fmt::Debug for SplashImage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SplashImage")
-            .field("picker", &self.picker)
-            .field("cols", &self.cols)
-            .field("rows", &self.rows)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Clone for SplashImage {
-    fn clone(&self) -> Self {
-        // 位图与终端参数可重建；StatefulProtocol 的编码缓存不参与克隆（不会写终端）。
-        let picker = self.picker.clone();
-        let protocol = picker.new_resize_protocol(
-            image::load_from_memory(SPLASH_LOGO_PNG).expect("embedded splash logo png"),
-        );
-        Self {
-            picker,
-            protocol,
-            cols: self.cols,
-            rows: self.rows,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 #[expect(clippy::struct_excessive_bools, reason = "TUI 核心状态结构体承载既有开关位")]
 pub struct TuiState {
@@ -769,8 +732,6 @@ pub struct TuiState {
     /// W3b：当前所处的子智能体会话身份（`None` = **主会话**；`Some` = 输入框下方显示身份徽标）。
     /// 与 `return_session_id` 同属会话作用域，`reset_session_scope` 一并清空。
     pub sub_session: Option<SubSessionContext>,
-    /// 初始化页品牌标：图形协议可用时以真实位图替换字符画（`None` = 字符画路径）。
-    pub splash_image: Option<SplashImage>,
     /// 契约（流式期输入）：流式期间提交的消息排队快照（FIFO）；`Vec::new()` = 空队列。
     /// 元素为提交时刻的输入正文，调度口径见 `drain_next_queued`。
     pub queued_user_messages: Vec<String>,
@@ -903,7 +864,6 @@ impl Default for TuiState {
             subagent_runs: Vec::new(),
             return_session_id: None,
             sub_session: None,
-            splash_image: None,
             queued_user_messages: Vec::new(),
             queue_notice: None,
             render_cache: RenderCache::default(),

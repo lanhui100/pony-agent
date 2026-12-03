@@ -16,7 +16,7 @@ use crate::tui::{
     AgentRuntimeBuilder, AskUserQuestion, ChatMessage, HostControlPlaneBuilder, IsTerminal,
     MessageRole, ModelPreferencesStore, ProviderRegistryStore, QuestionOption, ResumeTarget, SessionStore, TerminalGuard,
     TuiPreferencesStore, TuiState, UiEvent, capture_terminal_state, detect_home_dir, event_loop,
-    init_splash_image, install_panic_restore_hook, install_shutdown_signal_handlers, io,
+    install_panic_restore_hook, install_shutdown_signal_handlers, io,
     keyboard_enhancement_push_flags, now_epoch_ms, persistence_status, restore_terminal_modes, ui,
 };
 
@@ -349,9 +349,6 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
     let mut state = TuiState::default();
     // ADR 0078：header 折叠判据在启动时冻结一次。
     state.home_dir = detect_home_dir();
-    // 初始化页品牌标：终端支持 sixel / kitty / iTerm2 时用真实位图，否则回退字符画。
-    // 必须在进入 alternate screen 之后、读取键盘事件之前调用（picker 会瞬时读写 stdio）。
-    state.splash_image = init_splash_image();
     // 启动即与注册表对齐：`selected_provider_id` / `selected_model_id` 必须真正生效，
     // 否则 header 显示的模型与实际发送口径分叉（wave-35c 遗留：sync 函数此前无调用点）。
     sync_state_with_registry(&mut state);

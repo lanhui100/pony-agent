@@ -16,8 +16,6 @@ mimalloc = { version = "0.1", default-features = false }
 pony-agent-core = { path = "../pony-agent-core" }
 tracing = "0.1"
 ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
-ratatui-image = { version = "8.1", default-features = false, features = ["crossterm"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
 crossterm = { version = "0.28", features = ["event-stream"] }
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "time", "net", "sync"] }
 serde = { version = "1", features = ["derive"] }

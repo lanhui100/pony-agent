@@ -1,0 +1,40 @@
+# Agent Note: TUI 启动页 Logo 重构为紧凑硬边像素徽标
+
+Status: implemented
+
+相关前序记录：
+- [2026-11-08-tui-splash-logo-coverage-resample.md](2026-11-08-tui-splash-logo-coverage-resample.md)（已被本记录取代）
+- [2026-11-08-tui-splash-master-truecolor-bitmap.md](2026-11-08-tui-splash-master-truecolor-bitmap.md)（已被本记录取代）
+- [2026-11-09-tui-splash-logo-scale-third.md](2026-11-09-tui-splash-logo-scale-third.md)（已被本记录取代）
+
+方案参考：[docs/design/tui-splash-logo.md](../../../docs/design/tui-splash-logo.md)。
+
+## Problem
+
+既有启动页品牌标采用「高分辨率平滑母版连续面积重采样 + 向画布色 alpha 抗锯齿混色 + 2×2 象限块字符近似 + 图形协议终端叠盖 704×768 位图」路线，存在三个相互强化的体验问题：
+
+1. **视觉占用过大**：Rich 档占用 22 列 × 12 字符行（Compact 14 列 × 8 行），而右侧品牌与会话信息仅 4 行，高度达到信息区的 3 倍，挤压了首屏「最近会话」列表的可见空间。
+2. **边缘发糊而非像素风格**：由细线条母版做连续降采样并经 `splash_composite_color` 混色后产生大量低覆盖率暗淡过渡灰块；2×2 象限块对 4 子像素做双色平均且在部分等宽字体下留缝，整体发虚，缺乏现代终端 CLI（如 Antigravity CLI）的硬边像素徽标锐利感。
+3. **双路径割裂与额外依赖**：支持 Kitty/Sixel/iTerm2 的终端会叠盖平滑缩放的高分辨率 PNG 位图，与字符终端路径观感不一，且为此在 `crates/pony-tui/Cargo.toml` 长期携带 `ratatui-image` 与 `image` 两个依赖及 150KB+ 内嵌 PNG 资产。
+
+## Decision
+
+1. **切换为手工校准的紧凑硬边像素矩阵（全终端统一）**：在 `crates/pony-tui/src/tui/splash.rs` 内联定义两档 180° 中心对称像素矩阵与 8 阶高饱和品牌纯色板（提取自官方母版的暖杏金→珊瑚橙→玫红→靛蓝紫轨迹）：
+   - **Rich 档**：`RICH_PIXEL_ART` 12 列 × 12 像素行（渲染为 **12 列 × 6 字符行**，实际图形 12×11，末行留 1px 呼吸，左侧 1 列留白 + 3 列间隔后接 4 行信息列，整体高度与信息列基本齐平）。
+   - **Compact 档**：`COMPACT_PIXEL_ART` 10 列 × 10 像素行（渲染为 **10 列 × 5 字符行**，实际图形 10×9）。
+   - 高度阶梯阈值同步收紧：`SPLASH_RICH_MIN_LINES = 22`、`SPLASH_COMPACT_MIN_LINES = 18`，Rich 档宽度阈值 `cols + 28`（40 列）。
+2. **Unicode 1.0 纯半块硬边渲染（零 AA 灰边、零字体缝隙）**：`splash_pixel_cell_span` 仅使用 ` `、`▀`、`▄`、`█` 四种标准 Block Elements 字符——全空输出空格，单像素半格仅设前景色不写死背景色（透明透出画布底色），上下同色输出实心块 `█` 彻底消除上下半格接缝，上下异色输出 `▀` 分别指定 `fg`/`bg`。真彩终端输出 `Color::Rgb`，非真彩终端映射至 256 色精确近似索引 `Color::Indexed`，完全取消向画布色的半透明混色。
+3. **移除图形协议位图路径与生成链路**：删除 `crates/pony-tui/src/tui/splash_coverage.rs`、`crates/pony-tui/assets/splash-logo.png` 与 `scripts/generate-splash-logo.py`；从 `crates/pony-tui/Cargo.toml` 卸载 `ratatui-image` 与 `image` 依赖；从 `crates/pony-tui/src/tui/state.rs`、`crates/pony-tui/src/tui/runtime_bridge/bootstrap.rs`、`crates/pony-tui/src/tui/render/mod.rs` 与 `crates/pony-tui/src/tui.rs` 移除 `SplashImage`、`init_splash_image`、`StatefulImage` 位图叠加及环境探测路径。继续保留 `splash_probe_never_reads_stdin` 守卫，确保启动期绝对零 stdin 读。
+4. **验证收口**：`crates/pony-tui/src/tui/tests/splash_gradient_tests.rs` 校验像素矩阵维度、180° 对称性、暗缝镂空完整性、8 阶色板彩度与双色系分布、5 种半块渲染组合（无 AA 灰边）、真彩门禁及各宽度不溢出；配合 `tui_startup_input_guard` 与 `cargo:check:release` 收口。
+
+## Alternatives considered
+
+- **方案 B（母版自动硬像素化，12~14 列 × 6~7 行）**：保留 `scripts/generate-splash-logo.py` 与母版自动派生，仅关闭 AA 混色改为硬阈值。由于母版折带线条较细，在低像素栅格下硬阈值会导致斜边断线或吞掉双三角内部 1px 镂空，历次调参已证明无法自动兼顾紧凑尺寸与负形清晰度，故落选。
+- **方案 C（极简迷你徽标，约 8 列 × 4 行）**：高度与右侧 4 行元信息严格等高，但 8×8 像素网格不足以同时表达双三角轮廓、1px 镂空与水平暗缝，图形易退化为模糊色块，品牌辨识度不足，故落选。
+- **保留图形协议位图叠加**：即使改为像素化 PNG，Kitty/Sixel 协议缩放、tmux 透传差异及 `ratatui-image` 字体像素猜测（`TIOCGWINSZ` 回退）仍会造成不同终端尺寸/清晰度割裂；统一纯半块渲染可在全部终端获得像素级一致的锐利输出，故不再保留位图叠加。
+
+## Consequences
+
+- **收益**：启动页 Logo 高度由 12 字符行缩减至 6 字符行（Rich）/ 5 字符行（Compact），释放 6 行首屏垂直空间给「最近会话」列表；彻底消除边缘灰雾与象限块缝隙；跨终端（Kitty、WezTerm、Ghostty、Windows Terminal、tmux、SSH）观感完全一致；`pony-tui` 卸载 `ratatui-image` 与 `image` 两个依赖并移除 150KB+ 二进制 PNG 资源。
+- **代价**：像素矩阵改为在 `crates/pony-tui/src/tui/splash.rs` 内手工维护，若未来品牌标形状改版需同步更新 `RICH_PIXEL_ART` / `COMPACT_PIXEL_ART`。
+- **恢复条件**：仅当未来 TUI 需要展示非启动页品牌标的通用用户图片/媒体预览时，才重新评估引入 `ratatui-image` / `image` 依赖与零 I/O 协议判定。

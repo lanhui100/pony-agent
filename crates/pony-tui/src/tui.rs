@@ -69,12 +69,6 @@ use ratatui::{
     widgets::Paragraph,
     Frame, Terminal,
 };
-// 初始化页品牌标：终端图形协议（sixel / kitty / iTerm2）渲染真实位图；
-// 仅支持 halfblocks 的终端仍走自绘字符画（更清晰，配色与 Canvas 一致）。
-use ratatui_image::{
-    picker::{Picker, ProtocolType},
-    FilterType, Resize as ImageResize, StatefulImage,
-};
 use std::io::IsTerminal;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -266,7 +260,7 @@ mod markdown;
 pub use self::markdown::*;
 #[path = "tui/table.rs"]
 mod table;
-// 初始化页品牌标：轮廓数据 + 渐变/抗锯齿 + 终端图形协议判定（详见 `tui/splash.rs`）。
+// 初始化页品牌标：紧凑硬边像素矩阵 + 纯半块渲染（详见 `tui/splash.rs`）。
 #[path = "tui/splash.rs"]
 mod splash;
 pub use self::splash::*;

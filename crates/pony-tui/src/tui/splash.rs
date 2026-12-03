@@ -1,15 +1,8 @@
 //! 初始化页品牌标与空态工作台（原 `tui.rs` 内联实现，机械外移）。
-//! 四件事：轮廓与配色数据（`splash_coverage.rs` 生成物：覆盖率表 + 母版真色表）、
-//! 锐化覆盖率抗锯齿、终端图形协议判定（纯环境判定，**不触碰 stdin**）、
-//! 空态双栏引导与最近会话预览。全部无状态、可独立单测。
+//! 四件事：紧凑硬边像素矩阵与品牌纯色板、Unicode 半块像素渲染（零 AA 灰边、零 stdin 探测）、
+//! 尺寸自适应阶梯（Rich 12×6 / Compact 10×5）、空态双栏引导与最近会话预览。全部无状态、可独立单测。
 
 use super::*;
-
-#[path = "splash_coverage.rs"]
-mod splash_coverage;
-
-/// 画布底色（必须等于 `theme::CANVAS`；既是 AA 合成的底色，也是位图底色）。
-const SPLASH_CANVAS_RGB: [u8; 3] = [18, 16, 14];
 
 /// 空态首页精选的新会话高频命令（全部校验自 `AVAILABLE_COMMANDS`，确保零漂移）。
 const SPLASH_CURATED_COMMANDS: &[(&str, &str)] = &[
@@ -46,107 +39,105 @@ fn splash_truecolor_enabled() -> bool {
     colorterm_supports_truecolor(std::env::var("COLORTERM").ok().as_deref())
 }
 
-/// 覆盖率 → 绘制色：真彩把母版真色 `ink` 按 `cov` 经收紧的 smoothstep 锐化后向画布色混合
-/// （≤12% 低覆盖率灰雾归画布、≥88% 实心区保满色，让深色底上的折带轮廓与内部镂空更利落）；
-/// 非真彩退化为硬阈值（≥50% 才上色），保证不劣于旧版。
-fn splash_composite_color(ink: [u8; 3], cov: u8, truecolor: bool) -> [u8; 3] {
-    if !truecolor {
-        return if cov >= 128 { ink } else { SPLASH_CANVAS_RGB };
+/// 8 阶品牌纯色板（提取自官方母版暖金→珊瑚→玫红→深紫轨迹）：
+/// `(truecolor RGB, xterm-256 近似索引)`，零半透明灰边，保证像素画边缘绝对锐利。
+const SPLASH_PALETTE: [([u8; 3], u8); 8] = [
+    ([246, 182, 112], 215), // 1: 暖金高光
+    ([244, 146, 88], 209),  // 2: 亮杏橙
+    ([236, 98, 76], 203),   // 3: 珊瑚橘红
+    ([222, 52, 92], 197),   // 4: 炽红玫红
+    ([194, 30, 108], 162),  // 5: 玫红洋红
+    ([158, 28, 126], 127),  // 6: 紫红
+    ([122, 38, 148], 91),   // 7: 深莓紫
+    ([92, 52, 168], 62),    // 8: 靛蓝紫
+];
+
+/// Rich 档像素矩阵：12 列 × 12 像素行（6 字符行，实际图形 12×11，末行留 1px 呼吸）。
+/// 180° 中心对称，严格 45° 双斜边 + 1px 镂空通道 + 1px 水平暗缝 + 1px 贯穿中横梁。
+const RICH_COLS: usize = 12;
+const RICH_ROWS: usize = 12;
+const RICH_PIXEL_ART: [&str; RICH_ROWS] = [
+    "....1.......",
+    "...1.2......",
+    "..1.2.3.....",
+    ".1.23344....",
+    "1...........",
+    "223344556677",
+    "...........8",
+    "....55667.8.",
+    ".....6.7.8..",
+    "......7.8...",
+    ".......8....",
+    "............",
+];
+
+/// Compact 档像素矩阵：10 列 × 10 像素行（5 字符行，实际图形 10×9，末行留 1px 呼吸）。
+const COMPACT_COLS: usize = 10;
+const COMPACT_ROWS: usize = 10;
+const COMPACT_PIXEL_ART: [&str; COMPACT_ROWS] = [
+    "...1......",
+    "..1.2.....",
+    ".1.234....",
+    "1.........",
+    "2234455677",
+    ".........8",
+    "....567.8.",
+    ".....7.8..",
+    "......8...",
+    "..........",
+];
+
+fn splash_palette_color(index: u8, truecolor: bool) -> ratatui::style::Color {
+    let (rgb, c256) = SPLASH_PALETTE
+        .get(usize::from(index))
+        .copied()
+        .unwrap_or(SPLASH_PALETTE[0]);
+    if truecolor {
+        ratatui::style::Color::Rgb(rgb[0], rgb[1], rgb[2])
+    } else {
+        ratatui::style::Color::Indexed(c256)
     }
-    let a = f32::from(cov) / 255.0;
-    let t = ((a - 0.12) / 0.76).clamp(0.0, 1.0);
-    let eff = t * t * (3.0 - 2.0 * t);
-    let mix = |c: u8, base: u8| -> u8 {
-        (f32::from(base) + (f32::from(c) - f32::from(base)) * eff).round() as u8
-    };
-    [
-        mix(ink[0], SPLASH_CANVAS_RGB[0]),
-        mix(ink[1], SPLASH_CANVAS_RGB[1]),
-        mix(ink[2], SPLASH_CANVAS_RGB[2]),
-    ]
 }
 
-/// 2×2 象限块字形表（位序：bit0=左上, bit1=右上, bit2=左下, bit3=右下）。
-/// 取 0..8 八种互补去重后的划分，全部位于 Unicode 1.0–3.2 Block Elements（U+2580..U+259F），
-/// 在 herdr、PowerShell SSH（Windows Terminal / conhost）及主流等宽字体下均原生支持。
-const QUADRANT_GLYPHS: [&str; 8] = [" ", "▘", "▝", "▀", "▖", "▌", "▞", "▛"];
-
-/// 将单个终端字符格内的 2×2 子像素 `[TL, TR, BL, BR]` 求解为最小 RGB 平方误差的象限块 Span。
-fn splash_quadrant_span(cells: [[u8; 3]; 4]) -> Span<'static> {
-    if cells.iter().all(|&rgb| rgb == SPLASH_CANVAS_RGB) {
-        return Span::raw(" ");
-    }
-    let avg = |mask: usize, want: bool| -> [u8; 3] {
-        let mut sum = [0u32; 3];
-        let mut count = 0u32;
-        for (i, rgb) in cells.iter().enumerate() {
-            if (((mask >> i) & 1) == 1) == want {
-                sum[0] += u32::from(rgb[0]);
-                sum[1] += u32::from(rgb[1]);
-                sum[2] += u32::from(rgb[2]);
-                count += 1;
-            }
-        }
-        if count == 0 {
-            return SPLASH_CANVAS_RGB;
-        }
-        [
-            u8::try_from((sum[0] + count / 2) / count).unwrap_or(0),
-            u8::try_from((sum[1] + count / 2) / count).unwrap_or(0),
-            u8::try_from((sum[2] + count / 2) / count).unwrap_or(0),
-        ]
-    };
-
-    let mut best_err = u64::MAX;
-    let mut best_mask = 0usize;
-    let mut best_fore = SPLASH_CANVAS_RGB;
-    let mut best_back = SPLASH_CANVAS_RGB;
-
-    for mask in 0..QUADRANT_GLYPHS.len() {
-        let fore = if mask == 0 {
-            avg(0, false)
-        } else {
-            avg(mask, true)
-        };
-        let back = avg(mask, false);
-        let mut err = 0u64;
-        for (i, rgb) in cells.iter().enumerate() {
-            let target = if ((mask >> i) & 1) == 1 { fore } else { back };
-            for ch in 0..3 {
-                let diff = u64::from(rgb[ch].abs_diff(target[ch]));
-                err += diff * diff;
-            }
-        }
-        if err < best_err {
-            best_err = err;
-            best_mask = mask;
-            best_fore = fore;
-            best_back = back;
-        }
-    }
-
-    if best_mask == 0 {
-        if best_back == SPLASH_CANVAS_RGB {
-            Span::raw(" ")
-        } else {
-            Span::styled(
-                " ",
-                Style::default().bg(ratatui::style::Color::Rgb(
-                    best_back[0], best_back[1], best_back[2],
-                )),
-            )
-        }
+fn splash_pixel_at(rows: &[&str], x: usize, y: usize) -> Option<u8> {
+    let byte = rows.get(y)?.as_bytes().get(x).copied()?;
+    if (b'1'..=b'8').contains(&byte) {
+        Some(byte - b'1')
     } else {
-        Span::styled(
-            QUADRANT_GLYPHS[best_mask],
+        None
+    }
+}
+
+/// Unicode 1.0 半块像素单元渲染（` `, `▀`, `▄`, `█`）：
+/// - 双空：` `（不写 bg，透出画布底色）
+/// - 单半格：`▀` / `▄` 仅设 `fg`，不写死 `bg`
+/// - 上下同色：`█` 实心块，彻底消除字体上下半格接缝
+/// - 上下异色：`▀` 设 `fg`/`bg`
+fn splash_pixel_cell_span(
+    top: Option<u8>,
+    bottom: Option<u8>,
+    truecolor: bool,
+) -> Span<'static> {
+    match (top, bottom) {
+        (None, None) => Span::raw(" "),
+        (Some(t), None) => Span::styled(
+            "▀",
+            Style::default().fg(splash_palette_color(t, truecolor)),
+        ),
+        (None, Some(b)) => Span::styled(
+            "▄",
+            Style::default().fg(splash_palette_color(b, truecolor)),
+        ),
+        (Some(t), Some(b)) if t == b => Span::styled(
+            "█",
+            Style::default().fg(splash_palette_color(t, truecolor)),
+        ),
+        (Some(t), Some(b)) => Span::styled(
+            "▀",
             Style::default()
-                .fg(ratatui::style::Color::Rgb(
-                    best_fore[0], best_fore[1], best_fore[2],
-                ))
-                .bg(ratatui::style::Color::Rgb(
-                    best_back[0], best_back[1], best_back[2],
-                )),
-        )
+                .fg(splash_palette_color(t, truecolor))
+                .bg(splash_palette_color(b, truecolor)),
+        ),
     }
 }
 
@@ -160,212 +151,24 @@ pub enum SplashTier {
 impl SplashTier {
     fn cols(self) -> usize {
         match self {
-            SplashTier::Rich => splash_coverage::RICH_COLS,
-            SplashTier::Compact => splash_coverage::COMPACT_COLS,
+            SplashTier::Rich => RICH_COLS,
+            SplashTier::Compact => COMPACT_COLS,
         }
     }
-    fn sub_cols(self) -> usize {
-        match self {
-            SplashTier::Rich => splash_coverage::RICH_SUB_COLS,
-            SplashTier::Compact => splash_coverage::COMPACT_SUB_COLS,
-        }
-    }
+
     fn rows(self) -> usize {
         match self {
-            SplashTier::Rich => splash_coverage::RICH_ROWS,
-            SplashTier::Compact => splash_coverage::COMPACT_ROWS,
+            SplashTier::Rich => RICH_ROWS,
+            SplashTier::Compact => COMPACT_ROWS,
         }
     }
-    fn coverage(self) -> &'static [u8] {
+
+    fn grid(self) -> &'static [&'static str] {
         match self {
-            SplashTier::Rich => &splash_coverage::RICH_COVERAGE,
-            SplashTier::Compact => &splash_coverage::COMPACT_COVERAGE,
+            SplashTier::Rich => &RICH_PIXEL_ART,
+            SplashTier::Compact => &COMPACT_PIXEL_ART,
         }
     }
-    /// 每个子像素的母版真色（RGB 三连字节，行优先，与 `coverage()` 同序）。
-    fn master_rgb(self) -> &'static [u8] {
-        match self {
-            SplashTier::Rich => &splash_coverage::RICH_RGB,
-            SplashTier::Compact => &splash_coverage::COMPACT_RGB,
-        }
-    }
-}
-
-/// 图形协议品牌标的字符占位（与 Rich 档字符画同尺寸：RICH_COLS 列 × RICH_ROWS/2 行）。
-pub const SPLASH_IMAGE_COLS: u16 = splash_coverage::RICH_COLS as u16;
-pub const SPLASH_IMAGE_ROWS: u16 = (splash_coverage::RICH_ROWS / 2) as u16;
-/// 品牌标高分辨率直出位图（由 `scripts/generate-splash-logo.py` 生成，画布底色不透明，
-/// 用以完整覆盖其下方的字符画占位）。
-pub const SPLASH_LOGO_PNG: &[u8] = include_bytes!("../../assets/splash-logo.png");
-
-/// 初始化页品牌标的位图路径：sixel / kitty / iTerm2 / halfblocks 四种协议都走同一张位图。
-/// halfblocks 是纯 Rust 的 24bit 前后景半块渲染，与 kitty/sixel 共享同一像素源，
-/// 因此在没有图形协议的普通终端里也能拿到母版真色观感（ADR 0098）。
-pub fn init_splash_image() -> Option<SplashImage> {
-    let mut picker = splash_picker()?;
-    // 透明像素按画布底色合成，位图矩形与周围 Canvas 无缝衔接。
-    picker.set_background_color(image::Rgba([
-        SPLASH_CANVAS_RGB[0],
-        SPLASH_CANVAS_RGB[1],
-        SPLASH_CANVAS_RGB[2],
-        255,
-    ]));
-    let image = image::load_from_memory(SPLASH_LOGO_PNG).ok()?;
-    Some(SplashImage {
-        protocol: picker.new_resize_protocol(image),
-        picker,
-        cols: SPLASH_IMAGE_COLS,
-        rows: SPLASH_IMAGE_ROWS,
-    })
-}
-
-/// 启动期图形协议判定的输入快照：只含环境变量与终端拓扑，**不触碰 stdin**。
-///
-/// 缺陷背景：`ratatui-image` 的 stdio 能力查询会另起线程对 stdin 做
-/// 阻塞 `read`（1s 超时后线程不回收、继续吃后续按键），并自行调用 `disable_raw_mode()`
-/// 把上层刚建立的 raw mode 关掉。结果是「启动期敲的字被吞」+「事件循环被降级到行缓冲」。
-/// 品牌标是装饰性内容，不值得拿输入可靠性去换，因此这里改为纯环境判定（零 I/O）；
-/// 回归守卫见 `splash_gradient_tests::splash_probe_never_reads_stdin`。
-#[derive(Debug, Default, Clone)]
-pub struct SplashEnv {
-    pub term: Option<String>,
-    pub term_program: Option<String>,
-    pub lc_terminal: Option<String>,
-    pub kitty_window_id: Option<String>,
-    /// 命中的复用器 / pty 代理层环境变量名（见 [`terminal_multiplexer`]）。
-    pub multiplexer: Option<String>,
-}
-
-impl SplashEnv {
-    /// 读取真实进程环境（纯读取，无 I/O 副作用、不会消费任何输入）。
-    pub fn from_process() -> Self {
-        fn get(key: &str) -> Option<String> {
-            std::env::var(key)
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        }
-        Self {
-            term: get("TERM"),
-            term_program: get("TERM_PROGRAM"),
-            lc_terminal: get("LC_TERMINAL"),
-            kitty_window_id: get("KITTY_WINDOW_ID"),
-            multiplexer: terminal_multiplexer(),
-        }
-    }
-}
-
-/// **唯一决策点**：启动期品牌标走哪种图形协议；`None` ⇒ 回退自绘字符画（fail-closed）。
-///
-/// 判定顺序即风险排序：kitty 的 APC 序列在不支持的终端上会被静默忽略（最坏情况只是
-/// 保留下方字符画），而 sixel 一旦误判会往屏幕喷像素乱码，因此 kitty 优先命中、
-/// sixel 只认明确声明支持的终端。
-pub fn splash_protocol_for_env(env: &SplashEnv) -> Option<ProtocolType> {
-    // 复用器 / pty 代理层的图形直通依赖额外开关（如 tmux 的 allow-passthrough）且探测易误判；
-    // 用户可用 PONY_TUI_SPLASH_IMAGE_PROTOCOL=kitty|sixel|iterm2 显式强制开启。
-    if env.multiplexer.is_some() {
-        return None;
-    }
-    let lower = |value: &Option<String>| value.as_deref().unwrap_or_default().to_ascii_lowercase();
-    let term = lower(&env.term);
-    let term_program = lower(&env.term_program);
-    let lc_terminal = lower(&env.lc_terminal);
-
-    let kitty = env.kitty_window_id.is_some()
-        || term.contains("kitty")
-        // Ghostty 与 WezTerm 均实现 kitty 图形协议（不兼容时 APC 被忽略，风险可控）。
-        || term_program.contains("ghostty")
-        || term_program.contains("wezterm");
-    if kitty {
-        return Some(ProtocolType::Kitty);
-    }
-    if term_program.contains("iterm") || lc_terminal.contains("iterm") {
-        return Some(ProtocolType::Iterm2);
-    }
-    let sixel = term.contains("sixel")
-        || ["foot", "contour", "mlterm", "yaft", "mintty"]
-            .iter()
-            .any(|name| term.contains(name));
-    if sixel {
-        return Some(ProtocolType::Sixel);
-    }
-    None
-}
-
-/// `PONY_TUI_SPLASH_IMAGE_PROTOCOL` 的纯映射（零 I/O，可独立单测）：
-/// `Some(Some(protocol))` 强制协议；`Some(None)` 关闭位图路径；`None` 回落环境判定。
-/// 注意 `halfblocks` 是**强制半块位图协议**（母版真色渲染），不是关闭位图。
-fn splash_protocol_override(raw: Option<&str>) -> Option<Option<ProtocolType>> {
-    match raw {
-        Some("off") => Some(None),
-        Some("halfblocks") => Some(Some(ProtocolType::Halfblocks)),
-        Some("kitty") => Some(Some(ProtocolType::Kitty)),
-        Some("sixel") => Some(Some(ProtocolType::Sixel)),
-        Some("iterm2") => Some(Some(ProtocolType::Iterm2)),
-        _ => None,
-    }
-}
-
-fn splash_picker() -> Option<Picker> {
-    // auto（默认）走上面的无 I/O 环境判定；其余见 `splash_protocol_override`。
-    let override_protocol =
-        splash_protocol_override(std::env::var("PONY_TUI_SPLASH_IMAGE_PROTOCOL").ok().as_deref());
-    let protocol = match override_protocol {
-        Some(protocol) => protocol?,
-        None => splash_protocol_for_env(&SplashEnv::from_process())?,
-    };
-    Some(splash_picker_for_protocol(protocol))
-}
-
-/// 由协议 + 字符格像素尺寸构造 picker：不查询终端，拿不到回包也不会吞输入。
-fn splash_picker_for_protocol(protocol: ProtocolType) -> Picker {
-    let mut picker = Picker::from_fontsize(splash_font_px_for_protocol(protocol));
-    picker.set_protocol_type(protocol);
-    picker
-}
-
-/// 协议感知的字符格默认像素尺寸：
-/// Kitty / iTerm2 多运行在 Retina / HiDPI 屏，当终端不上报 `TIOCGWINSZ` 像素时，
-/// 回落 `(16, 32)` 避免图片被预压缩到 1x 再由终端拉大发糊；Sixel / Halfblocks 保持 `(8, 16)`。
-fn default_font_px_for_protocol(protocol: ProtocolType) -> (u16, u16) {
-    match protocol {
-        ProtocolType::Kitty | ProtocolType::Iterm2 => (16, 32),
-        ProtocolType::Sixel | ProtocolType::Halfblocks => (8, 16),
-    }
-}
-
-/// 字符格像素尺寸：env 覆盖 > `TIOCGWINSZ` 像素字段 > 协议感知默认值。
-fn splash_font_px_for_protocol(protocol: ProtocolType) -> (u16, u16) {
-    let from_env = std::env::var("PONY_TUI_SPLASH_FONT_PX").ok().and_then(|raw| {
-        let (width, height) = raw.split_once('x')?;
-        Some((width.trim().parse().ok()?, height.trim().parse().ok()?))
-    });
-    from_env
-        .or_else(tty_cell_pixel_size)
-        .unwrap_or_else(|| default_font_px_for_protocol(protocol))
-}
-
-/// 从终端窗口尺寸反推字符格像素大小（纯 ioctl，不读输入）。
-/// 多数终端不上报 `ws_xpixel/ws_ypixel`，此时返回 `None` 由调用方回落默认值。
-#[cfg(unix)]
-fn tty_cell_pixel_size() -> Option<(u16, u16)> {
-    use std::os::unix::io::AsRawFd;
-    let stdout = std::io::stdout();
-    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-    let rc = unsafe { libc::ioctl(stdout.as_raw_fd(), libc::TIOCGWINSZ, &mut size) };
-    if rc != 0 {
-        return None;
-    }
-    if size.ws_xpixel == 0 || size.ws_ypixel == 0 || size.ws_col == 0 || size.ws_row == 0 {
-        return None;
-    }
-    let cell = (size.ws_xpixel / size.ws_col, size.ws_ypixel / size.ws_row);
-    (cell.0 > 0 && cell.1 > 0).then_some(cell)
-}
-
-#[cfg(not(unix))]
-fn tty_cell_pixel_size() -> Option<(u16, u16)> {
-    None
 }
 
 fn permission_mode_short_label(mode: PermissionMode) -> (&'static str, Style) {
@@ -378,46 +181,26 @@ fn permission_mode_short_label(mode: PermissionMode) -> (&'static str, Style) {
 
 /// 彩色 init 头部品牌画（不限宽度版本，供单测调用）。
 #[cfg(test)]
-fn pony_banner_lines(state: &TuiState, tier: SplashTier, draw_logo: bool) -> Vec<Line<'static>> {
-    pony_banner_lines_within(state, tier, draw_logo, usize::MAX)
+fn pony_banner_lines(state: &TuiState, tier: SplashTier) -> Vec<Line<'static>> {
+    pony_banner_lines_within(state, tier, usize::MAX)
 }
 
-/// 彩色 init 头部品牌画：轮廓与配色都来自官方母版的派生表（见 `splash_coverage.rs`）——
-/// 覆盖率表给每个子像素的抗锯齿权重，真色表给母版在该子像素的平均 RGB。每格固定写半块字符
-/// `▀`，上半格取 `fg`、下半格取 `bg`，两者都是 `mix(CANVAS, master_rgb, eff_cov)`。
-/// 右侧对齐品牌控制台信息列，并按 `max_width` 优雅截断模型名与工作区路径，
-/// 防止长路径触发降档把图形协议位图挤掉。
+/// 彩色 init 头部品牌画：紧凑硬边像素徽标 + 右侧 4 行品牌控制台信息列。
+/// 使用 Unicode 1.0 纯半块字符（` `, `▀`, `▄`, `█`），无半透明抗锯齿灰边；
+/// 右侧按 `max_width` 优雅截断模型名与工作区路径。
 fn pony_banner_lines_within(
     state: &TuiState,
     tier: SplashTier,
-    draw_logo: bool,
     max_width: usize,
 ) -> Vec<Line<'static>> {
     let cols = tier.cols();
-    let sub_cols = tier.sub_cols();
     let rows = tier.rows();
-    let coverage = tier.coverage();
-    let master_rgb = tier.master_rgb();
+    let grid = tier.grid();
     let line_count = rows / 2;
     let truecolor = splash_truecolor_enabled();
 
-    // 母版真色 + 覆盖率合成：2×2 象限子像素边缘按覆盖率向画布色渐隐。
-    let subpixel_rgb = |sx: usize, sy: usize| -> [u8; 3] {
-        let idx = sy * sub_cols + sx;
-        let cov = coverage.get(idx).copied().unwrap_or(0);
-        let base = idx * 3;
-        match (
-            master_rgb.get(base),
-            master_rgb.get(base + 1),
-            master_rgb.get(base + 2),
-        ) {
-            (Some(&r), Some(&g), Some(&b)) => splash_composite_color([r, g, b], cov, truecolor),
-            _ => SPLASH_CANVAS_RGB,
-        }
-    };
-
-    // 右侧信息列可用宽度预算（左侧 1 空格 + logo 列 + 4 列间隔）。
-    let prefix_w = 1 + cols + 4;
+    // 右侧信息列可用宽度预算（左侧 1 空格 + logo 列 + 3 列间隔）。
+    let prefix_w = 1 + cols + 3;
     let info_budget = if max_width == usize::MAX {
         48
     } else {
@@ -496,29 +279,19 @@ fn pony_banner_lines_within(
     ];
 
     let mut out: Vec<Line<'static>> = Vec::new();
-    // 信息列垂直居中于品牌画的字符行（4 行信息）。
+    // 信息列垂直居中于品牌画的字符行（4 行信息；Rich 6 行时 info_top=1，Compact 5 行时 info_top=0）。
     let info_top = line_count.saturating_sub(info.len()) / 2;
     for line in 0..line_count {
-        let (top, bottom) = (line * 2, line * 2 + 1);
+        let (top_y, bottom_y) = (line * 2, line * 2 + 1);
         let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
-        if draw_logo {
-            for x in 0..cols {
-                let sx = x * 2;
-                let quad = [
-                    subpixel_rgb(sx, top),
-                    subpixel_rgb(sx + 1, top),
-                    subpixel_rgb(sx, bottom),
-                    subpixel_rgb(sx + 1, bottom),
-                ];
-                spans.push(splash_quadrant_span(quad));
-            }
-        } else {
-            // 图形协议路径：品牌标矩形由位图覆盖，这里只铺占位空白保持信息列对齐。
-            spans.push(Span::raw(" ".repeat(cols)));
+        for x in 0..cols {
+            let top = splash_pixel_at(grid, x, top_y);
+            let bottom = splash_pixel_at(grid, x, bottom_y);
+            spans.push(splash_pixel_cell_span(top, bottom, truecolor));
         }
         if info_budget >= 18 {
             if let Some(info_line) = line.checked_sub(info_top).and_then(|i| info.get(i)) {
-                spans.push(Span::raw("    "));
+                spans.push(Span::raw("   "));
                 spans.extend(info_line.spans.clone());
             }
         }
@@ -528,22 +301,20 @@ fn pony_banner_lines_within(
 }
 
 /// 空态品牌画选档（`None` = 终端太矮，隐藏品牌画）：
-/// 高度阶梯 → 宽度降档 → 位图仅在 Rich 档且宽度足够时铺。
+/// 高度阶梯 → 宽度降档，全终端统一走紧凑硬边像素徽标。
 ///
 /// 尺寸阶梯（`avail` 已把底部呼吸行加回）：
-///   富余 ≥ 28 行 → Rich（22 列 × 12 行，44×24 象限子像素）
-///   紧凑 ≥ 24 行 → Compact（14 列 × 8 行，28×16 象限子像素）
+///   富余 ≥ 22 行 → Rich（12 列 × 6 字符行，12×12 像素矩阵）
+///   紧凑 ≥ 18 行 → Compact（10 列 × 5 字符行，10×10 像素矩阵）
 ///   更矮 → 隐藏品牌画，只留紧凑标题 + 工作台引导。
 pub fn splash_banner(
     state: &TuiState,
     width: usize,
     chat_h: u16,
-) -> Option<(Vec<Line<'static>>, bool)> {
-    // C8 修订（L3-B F4）：`chat_h` 已扣除底部呼吸行，阈值判定要把它加回来，
-    // 否则空态可用高度凭空少 1 行，height=31/35 时品牌画会比改动前消失一格。
+) -> Option<Vec<Line<'static>>> {
     let avail = chat_h as usize + CHAT_BOTTOM_GAP as usize;
-    const SPLASH_RICH_MIN_LINES: usize = 28;
-    const SPLASH_COMPACT_MIN_LINES: usize = 24;
+    const SPLASH_RICH_MIN_LINES: usize = 22;
+    const SPLASH_COMPACT_MIN_LINES: usize = 18;
     if avail < SPLASH_COMPACT_MIN_LINES {
         return None;
     }
@@ -552,24 +323,14 @@ pub fn splash_banner(
     } else {
         SplashTier::Compact
     };
-    // 先按占位版量宽：宽度不足先降一档（Rich → Compact）。
-    // 右侧信息列已按 `width` 自动截断，因此只有终端本身过窄时才降档，不再被长路径误伤。
     let fits = |lines: &[Line<'static>]| lines.iter().all(|line| line.width() <= width);
     if tier == SplashTier::Rich
         && (width < SplashTier::Rich.cols() + 28
-            || !fits(&pony_banner_lines_within(state, tier, false, width)))
+            || !fits(&pony_banner_lines_within(state, tier, width)))
     {
         tier = SplashTier::Compact;
     }
-    let placeholder = pony_banner_lines_within(state, tier, false, width);
-    let banner_fits = fits(&placeholder);
-    let use_image = state.splash_image.is_some() && banner_fits && tier == SplashTier::Rich;
-    let lines = if use_image {
-        placeholder
-    } else {
-        pony_banner_lines_within(state, tier, true, width)
-    };
-    Some((lines, use_image))
+    Some(pony_banner_lines_within(state, tier, width))
 }
 
 /// 空态初始页「最近会话」默认最大展示条数。
@@ -839,20 +600,16 @@ pub fn splash_workbench_lines(
     lines
 }
 
-/// 组装空态初始化页正文行，返回 `(居中留白后的正文行, 图形协议位图起始行)`。
+/// 组装空态初始化页正文行（居中留白后返回）。
 /// 独立出 `render::ui` 以保持渲染入口紧凑。
 pub fn build_empty_state_lines(
     state: &TuiState,
     width: usize,
     chat_h: u16,
     matching_commands_len: usize,
-) -> (Vec<Line<'static>>, Option<usize>) {
+) -> Vec<Line<'static>> {
     let mut splash: Vec<Line<'static>> = Vec::new();
-    let banner = splash_banner(state, width, chat_h);
-    let show_banner = banner.is_some();
-    let mut banner_draw_logo = true;
-    if let Some((banner_lines, use_image)) = banner {
-        banner_draw_logo = !use_image;
+    if let Some(banner_lines) = splash_banner(state, width, chat_h) {
         splash.push(blank());
         splash.extend(banner_lines);
         splash.push(blank());
@@ -895,11 +652,10 @@ pub fn build_empty_state_lines(
     for _ in 0..top_pad {
         body_lines.push(blank());
     }
-    let splash_banner_line = (show_banner && !banner_draw_logo).then_some(top_pad + 1);
     for line in splash {
         push_wrapped(&mut body_lines, line, width);
     }
-    (body_lines, splash_banner_line)
+    body_lines
 }
 
 
@@ -918,7 +674,7 @@ pub(crate) fn splash_recent_visible_count_for_viewport(
         return 0;
     }
     let banner_rows = match splash_banner(state, width, chat_h) {
-        Some((banner_lines, _)) => banner_lines.len() + 2,
+        Some(banner_lines) => banner_lines.len() + 2,
         None => 2,
     };
     let base_rows = splash_workbench_lines(state, width, 0).len();
