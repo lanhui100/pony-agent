@@ -13,6 +13,14 @@ on:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+  # 手动重放：对已在 origin/main 历史里的既有 tag 重跑发布（流水线中途失败 / run 僵死时用）。
+  # tag 一旦推送即不可变（git-guard 拦删除与改写），故重放只能靠 dispatch，不能「删 tag 再推」。
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要重放发布的既有 tag（必须已在 origin/main 历史上，如 v0.1.208）"
+        required: true
+        type: string
 
 # 最小权限原则：顶层只读；仅 build-and-release、publish-cli 与 publish-release 声明 contents: write。
 permissions:
@@ -21,9 +29,15 @@ permissions:
 # 同一 tag 的发布必须串行：重复的 tag push（例如删 tag 再推）会产生第二条 run，
 # 两条并行时会互相抢 draft/publish（实测 v0.1.157 因此出现一条 success + 一条 failure）。
 # cancel-in-progress=false：让后来者排队，靠发布步骤的幂等性收口，而不是取消正在跑的那条。
+# dispatch 时 github.ref_name 是分支名（main），必须用 inputs.tag 才能与 push 落在同一串行组。
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
+
+# 单一 tag 真源：push 事件取 ref_name（即 tag 名）；dispatch 事件取 event.inputs.tag（此时 ref_name 是分支名，不可用）。
+# 所有 job 继承该变量，脚本内一律用 $RELEASE_TAG，不再直接读 GITHUB_REF_NAME。
+env:
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
   # 秒级前置门禁：在消耗 Windows/Linux 编译资源与发布任何产物之前，
@@ -37,6 +51,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # dispatch 时 github.ref 是分支，必须显式切到目标 tag，否则会构建 main 最新代码而非待发布提交。
+          ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
           fetch-tags: true
 
@@ -64,22 +80,40 @@ jobs:
             echo "::warning::VITE_PONYSENTRY_INGEST_URL is not set in secrets, using fallback https://ponysentry.ponyjob.top"
           fi
 
-      # 服务端 fail-closed 门禁：禁止从不在 origin/main 历史上的孤立提交触发正式发版
+      # dispatch 专属 fail-closed 门禁：手动重放必须指定一个**已存在的远端 tag**，
+      # 否则 checkout 会落到分支尖端、tag/版本一致性检查也会给出误导性的通过。
+      - name: Assert dispatch input names an existing remote tag
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          if ! printf '%s' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::dispatch 输入 tag '$tag' 不是合法的 vX.Y.Z 形式"
+            exit 1
+          fi
+          if ! git ls-remote --tags --exit-code origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::dispatch 输入 tag '$tag' 在 origin 上不存在（只允许重放既有 tag，不允许新造）"
+            exit 1
+          fi
+          echo "dispatch tag verified: $tag exists on origin"
+
+      # 服务端 fail-closed 门禁：禁止从不在 origin/main 历史上的孤立提交触发正式发版。
+      # dispatch 时 checkout 已显式切到目标 tag，HEAD 即该 tag 的提交，语义与 push 事件一致。
       - name: Assert tagged commit is on origin/main
         run: |
           set -euo pipefail
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main --quiet
           head_sha="$(git rev-parse --short HEAD)"
           if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "::error::tag $GITHUB_REF_NAME ($head_sha) 不在 origin/main 历史上，拒绝发布"
+            echo "::error::tag $RELEASE_TAG ($head_sha) 不在 origin/main 历史上，拒绝发布"
             exit 1
           fi
-          echo "main ancestry verified: $GITHUB_REF_NAME ($head_sha) <= origin/main"
+          echo "main ancestry verified: $RELEASE_TAG ($head_sha) <= origin/main"
 
       - name: Tag/version consistency & repo gates
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           pkg="$(node -e 'const fs=require("fs");process.stdout.write(JSON.parse(fs.readFileSync("package.json","utf8")).version)')"
           if [ "$tag" != "v${pkg}" ]; then
             echo "::error::tag $tag does not match package.json version $pkg"
@@ -96,7 +130,7 @@ jobs:
       - name: Assert CLI version advances over previous release manifest
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           repo="$GITHUB_REPOSITORY"
           cur="$(grep -m1 '^version' crates/pony-agent-core/Cargo.toml | cut -d'"' -f2)"
           if [ -z "$cur" ]; then
@@ -141,6 +175,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # dispatch 时 github.ref 是分支，必须显式切到目标 tag，否则会构建 main 最新代码而非待发布提交。
+          ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
           fetch-tags: true
 
@@ -202,7 +238,7 @@ jobs:
       - name: Generate release notes
         shell: pwsh
         run: |
-          node scripts/release-notes.mjs --repo-root . --to "$env:GITHUB_REF_NAME" --out "target/release/bundle/nsis/release-notes.md"
+          node scripts/release-notes.mjs --repo-root . --to "$env:RELEASE_TAG" --out "target/release/bundle/nsis/release-notes.md"
           if ($LASTEXITCODE -ne 0) { throw "release notes generation failed with exit code $LASTEXITCODE" }
 
       - name: Upload release notes artifact for notify job
@@ -218,46 +254,59 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:RELEASE_TAG
           $repo = $env:GITHUB_REPOSITORY
           $nsis = "target/release/bundle/nsis"
 
           # ── 解析/创建目标 release ────────────────────────────────────────────────
-          # 显式检查 $LASTEXITCODE 并用 Out-String + -NoEnumerate 解析，绝不把 API 错误静默当成「release 不存在」。
-          function Resolve-ReleaseByTag {
+          # 三条实测事实（2026-12-03，v0.1.208 首发失败根因分析）：
+          #   1) `GET /releases/tags/<tag>` 对**草稿**返回 404 —— 草稿不挂在 tag 路径下；
+          #   2) `GET /releases` 分页列表对草稿的可见性有延迟，v0.1.208 实测 45s 仍未出现；
+          #   3) `gh release view <tag> --json ...` 与 `GET /releases/<id>` 对草稿**立即可读**。
+          # 故：解析一律走 gh release view，创建后用它立即换到 databaseId，后续状态断言全部按 id 查，
+          #     彻底摆脱「列表可见性延迟」这一类非确定性。
+          function Get-ReleaseByTag {
             param([string]$Repo, [string]$Tag)
-            $raw = gh api --paginate "repos/$Repo/releases?per_page=100" --slurp
-            if ($LASTEXITCODE -ne 0) { throw "gh api releases list failed with exit code $LASTEXITCODE" }
-            $pages = ($raw | Out-String) | ConvertFrom-Json -NoEnumerate
-            $list = @()
-            foreach ($p in $pages) { $list += @($p) }
-            $same = @($list | Where-Object { $_.tag_name -eq $Tag })
-            # 优先「已有 setup.exe 资产」的那条；其次已发布的；再次最新创建的
-            $withAsset = $same | Where-Object { @($_.assets | Where-Object { $_.name -like "*-setup.exe" }).Count -ge 1 } | Select-Object -First 1
-            if ($withAsset) { return $withAsset }
-            $published = $same | Where-Object { -not $_.draft } | Select-Object -First 1
-            if ($published) { return $published }
-            return ($same | Sort-Object created_at -Descending | Select-Object -First 1)
+            $out = gh release view "$Tag" --repo "$Repo" --json databaseId,isDraft,tagName,assets 2>&1
+            if ($LASTEXITCODE -eq 0) {
+              if ([string]::IsNullOrWhiteSpace(($out | Out-String))) { throw "gh release view $Tag returned empty output" }
+              return (($out | Out-String) | ConvertFrom-Json)
+            }
+            # 只有明确的「不存在」才返回 $null；其余错误一律抛出，绝不静默退化。
+            $text = ($out | Out-String)
+            if ($text -match 'release not found|Not Found|HTTP 404') { return $null }
+            throw "gh release view $Tag failed (exit $LASTEXITCODE): $text"
           }
 
-          # 首次创建前仅查 1 次（不存在即创建），避免每次正常新发版空等 30 秒；
+          function Get-ReleaseById {
+            param([string]$Repo, [string]$Id)
+            $raw = gh api "repos/$Repo/releases/$Id"
+            if ($LASTEXITCODE -ne 0) { throw "gh api releases/$Id failed with exit code $LASTEXITCODE" }
+            if ([string]::IsNullOrWhiteSpace(($raw | Out-String))) { throw "gh api releases/$Id returned empty output" }
+            return (($raw | Out-String) | ConvertFrom-Json)
+          }
+
+          # 首次创建前仅查 1 次（不存在即创建），避免每次正常新发版空等；
           # 幂等重跑复用已有 release 时同步刷新 release notes，避免与 latest.json 漂移。
-          $rel = Resolve-ReleaseByTag -Repo $repo -Tag $tag
+          $rel = Get-ReleaseByTag -Repo $repo -Tag $tag
           if ($rel) {
-            Write-Host "release $tag already exists (id=$($rel.id), draft=$($rel.draft)); reusing it and syncing notes (idempotent rerun)"
+            Write-Host "release $tag already exists (id=$($rel.databaseId), draft=$($rel.isDraft)); reusing it and syncing notes (idempotent rerun)"
             gh release edit "$tag" --repo "$repo" --notes-file "target/release/bundle/nsis/release-notes.md"
             if ($LASTEXITCODE -ne 0) { throw "failed to sync release notes for $tag (gh exit $LASTEXITCODE)" }
           } else {
             gh release create "$tag" --repo "$repo" --draft --title "$tag" --notes-file "target/release/bundle/nsis/release-notes.md"
             if ($LASTEXITCODE -ne 0) { throw "failed to create release $tag (gh exit $LASTEXITCODE)" }
-            for ($attempt = 0; $attempt -lt 15; $attempt++) {
-              $rel = Resolve-ReleaseByTag -Repo $repo -Tag $tag
+            # 指数退避（1+2+4+8+15×11 = 180s 上限）：任意一次读到即返回，正常路径通常第一轮就命中。
+            foreach ($delay in @(1,2,4,8,15,15,15,15,15,15,15,15,15,15,15)) {
+              $rel = Get-ReleaseByTag -Repo $repo -Tag $tag
               if ($rel) { break }
-              Start-Sleep -Seconds 3
+              Start-Sleep -Seconds $delay
             }
-            if (-not $rel) { throw "created draft release $tag but it never appeared in releases list (45s)" }
-            Write-Host "created draft release $tag (id=$($rel.id))"
+            if (-not $rel) { throw "created draft release $tag but gh release view could not read it back within 180s" }
+            Write-Host "created draft release $tag (id=$($rel.databaseId))"
           }
+          $relId = $rel.databaseId
+          if (-not $relId) { throw "cannot resolve release databaseId for $tag" }
 
           # Windows desktop assets: NSIS installer + its updater signature（每次上传显式检查 $LASTEXITCODE）
           Get-ChildItem $nsis -Filter "*-setup.exe" | ForEach-Object {
@@ -269,11 +318,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "failed to upload $($_.Name) (gh exit $LASTEXITCODE)" }
           }
 
-          # 上传后资产可见性同样有延迟：按 tag 重新解析，直到看到恰好一个 setup.exe 和至少一个 .sig。
+          # 上传后资产可见性同样有延迟：按 id 重新查询（by-id 不受列表延迟影响），直到看到恰好一个 setup.exe + 至少一个 .sig。
           $setup = @()
           $sigAssets = @()
+          $rel = $null
           for ($retry = 0; $retry -lt 20; $retry++) {
-            $rel = Resolve-ReleaseByTag -Repo $repo -Tag $tag
+            $rel = Get-ReleaseById -Repo $repo -Id $relId
             $setup = @($rel.assets | Where-Object { $_.name -like "*-setup.exe" })
             $sigAssets = @($rel.assets | Where-Object { $_.name -like "*.sig" })
             if ($setup.Count -ge 1 -and $sigAssets.Count -ge 1) { break }
@@ -308,14 +358,12 @@ jobs:
           # 桌面端草稿态资产收口断言（不提前公开，由 publish-release 在 CLI 上传校验完成后原子公开）
           $ok = $false
           for ($i = 0; $i -lt 10; $i++) {
-            $rel = Resolve-ReleaseByTag -Repo $repo -Tag $tag
-            if ($rel) {
-              $names = @($rel.assets | ForEach-Object { $_.name })
-              $hasSetup = ($names | Where-Object { $_ -like "*-setup.exe" }).Count -ge 1
-              $hasSig = ($names | Where-Object { $_ -like "*.sig" }).Count -ge 1
-              $hasManifest = $names -contains "latest.json"
-              if ($hasSetup -and $hasSig -and $hasManifest) { $ok = $true; break }
-            }
+            $rel = Get-ReleaseById -Repo $repo -Id $relId
+            $names = @($rel.assets | ForEach-Object { $_.name })
+            $hasSetup = ($names | Where-Object { $_ -like "*-setup.exe" }).Count -ge 1
+            $hasSig = ($names | Where-Object { $_ -like "*.sig" }).Count -ge 1
+            $hasManifest = $names -contains "latest.json"
+            if ($hasSetup -and $hasSig -and $hasManifest) { $ok = $true; break }
             Start-Sleep -Seconds 3
           }
           if (-not $ok) { throw "draft release verification failed: $tag missing setup.exe / .sig / latest.json" }
@@ -347,6 +395,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # dispatch 时 github.ref 是分支，必须显式切到目标 tag，否则会构建 main 最新代码而非待发布提交。
+          ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
           fetch-tags: true
 
@@ -412,6 +462,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # dispatch 时 github.ref 是分支，必须显式切到目标 tag，否则会构建 main 最新代码而非待发布提交。
+          ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
           fetch-tags: true
 
@@ -453,7 +505,7 @@ jobs:
           CORE_VER: ${{ steps.core.outputs.core }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           repo="$GITHUB_REPOSITORY"
           ver="$CORE_VER"
           shopt -s nullglob
@@ -472,7 +524,7 @@ jobs:
           CORE_VER: ${{ steps.core.outputs.core }}
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           repo="$GITHUB_REPOSITORY"
           ver="$CORE_VER"
           names=""
@@ -520,14 +572,14 @@ jobs:
       - name: Promote draft release to published & latest (atomic)
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           repo="$GITHUB_REPOSITORY"
           gh release edit "$tag" --repo "$repo" --draft=false --latest
 
       - name: Verify published release (desktop + CLI + latest regression gate)
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
+          tag="$RELEASE_TAG"
           repo="$GITHUB_REPOSITORY"
           ok=0
           names=""
@@ -594,5 +646,4 @@ jobs:
           WX_WORK_EXTERNAL_API_URL: ${{ secrets.WX_WORK_EXTERNAL_API_URL }}
           WX_WORK_EXTERNAL_API_KEY: ${{ secrets.WX_WORK_EXTERNAL_API_KEY }}
           WX_WORK_TO_USER: ${{ vars.WX_WORK_TO_USER || 'MaHui' }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: node scripts/send-wecom-notification.mjs

@@ -131,4 +131,74 @@ describe("[RED DEGRADED: STATIC-ONLY] release.yml 发布流程接线（契约矩
     expect(section).toContain('gh release edit "$tag" --repo "$repo" --draft=false --latest');
     expect(section).toContain("repos/$repo/releases/latest");
   });
+
+  /**
+   * 2026-12-03 v0.1.208 首发事故的回归断言（ADR 2026-12-03-release-dispatch-and-draft-visibility）：
+   * run 46926073442 的 build-and-release 在「草稿已建成」之后仍然抛
+   * `created draft release v0.1.208 but it never appeared in releases list (45s)`，
+   * 因为状态断言依赖 `releases?per_page=100` 列表（对草稿有可见性延迟），而 run 随后僵死在 queued
+   * 且 cancel/rerun 双双被 GitHub 拒绝（409/403）—— tag 不可变，唯一出口是 workflow_dispatch。
+   */
+  describe("发布重放与草稿可见性（v0.1.208 事故回归）", () => {
+    it("workflow 支持 workflow_dispatch 且输入 tag，避免唯一出口被 tag 不可变性堵死", () => {
+      const parsed = workflow.match(/^on:\n([\s\S]*?)\npermissions:/m)?.[1] ?? "";
+      expect(parsed).toMatch(/workflow_dispatch:/);
+      expect(parsed).toMatch(/tag:/);
+      expect(parsed).toMatch(/required:\s*true/);
+    });
+
+    it("tag 真源统一为 workflow 级 RELEASE_TAG，脚本不再直接读 GITHUB_REF_NAME", () => {
+      expect(workflow).toMatch(/^env:\n\s+RELEASE_TAG: \$\{\{ github\.event\.inputs\.tag \|\| github\.ref_name \}\}/m);
+      // 脚本体内（run: | 之下）不得再出现裸的 $GITHUB_REF_NAME / $env:GITHUB_REF_NAME 取值
+      const scriptBody = workflow
+        .split("\n")
+        .filter((l) => !l.trimStart().startsWith("#"))
+        .join("\n");
+      expect(scriptBody).not.toMatch(/\$env:GITHUB_REF_NAME/);
+      expect(scriptBody).not.toMatch(/\$(?!env:)GITHUB_REF_NAME/);
+    });
+
+    it("并发组按 tag 串行（push 与 dispatch 必须落在同一组）", () => {
+      expect(workflow).toContain("group: release-${{ github.event.inputs.tag || github.ref_name }}");
+    });
+
+    it("dispatch 的 checkout 显式切到目标 tag，不会构建 main 尖端", () => {
+      // 构建/校验类 job 必须切 tag；notify 只跑通知脚本、不碰源码，故豁免。
+      const jobNames = ["preflight", "build-and-release", "build-cli", "publish-cli"];
+      const starts = jobNames.map((j) => workflow.indexOf(`  ${j}:`));
+      expect(starts.every((i) => i >= 0)).toBe(true);
+      for (let k = 0; k < jobNames.length; k++) {
+        const end = k + 1 < jobNames.length ? starts[k + 1] : workflow.length;
+        const section = workflow.slice(starts[k], end);
+        expect(section, `${jobNames[k]} 的 checkout 未切到目标 tag`).toContain(
+          "ref: ${{ github.event.inputs.tag || github.ref }}"
+        );
+      }
+    });
+
+    it("草稿 release 的状态断言走 by-id / gh release view，不再依赖 releases 列表可见性", () => {
+      const buildIdx = workflow.indexOf("  build-and-release:");
+      const buildCliIdx = workflow.indexOf("  build-cli:");
+      const section = workflow.slice(buildIdx, buildCliIdx);
+      expect(section).not.toMatch(/releases\?per_page=100/);
+      expect(section).toContain("Get-ReleaseById");
+      expect(section).toContain('gh release view "$Tag" --repo "$Repo"');
+      // 幂等重跑仍复用已有 release；创建后按 id 收口
+      expect(section).toContain("$relId = $rel.databaseId");
+    });
+
+    it("草稿探测有 >=180s 的退避预算，而非旧的 45s 硬超时文案", () => {
+      const buildIdx = workflow.indexOf("  build-and-release:");
+      const buildCliIdx = workflow.indexOf("  build-cli:");
+      const section = workflow.slice(buildIdx, buildCliIdx);
+      expect(section).not.toContain("never appeared in releases list (45s)");
+      expect(section).toMatch(/within 180s/);
+    });
+
+    it("dispatch 输入 tag 必须真实存在于 origin 且形如 vX.Y.Z（fail-closed）", () => {
+      expect(workflow).toContain("if: github.event_name == 'workflow_dispatch'");
+      expect(workflow).toContain('git ls-remote --tags --exit-code origin "refs/tags/$tag"');
+      expect(workflow).toMatch(/grep -qE '\^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$'/);
+    });
+  });
 });
