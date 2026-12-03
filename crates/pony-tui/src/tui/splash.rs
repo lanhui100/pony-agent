@@ -557,9 +557,20 @@ fn splash_session_workspace_label(item: &SessionItem) -> Option<&str> {
         })
 }
 
+/// 空态「最近会话」单行的选中态（避免函数签名出现裸 `bool` 触发 clippy 棘轮门）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecentRowSelection {
+    Normal,
+    Selected,
+}
+
 /// 渲染单条空态「最近会话」行：左侧纯会话摘要，右侧 `<workspace> · <updated_at>` 右对齐。
 /// 宽度不足时优先保底摘要（≥20 列）并截断或隐去 workspace，避免长工作区名挤占摘要。
-fn splash_recent_row_line(item: &SessionItem, row_budget: usize, selected: bool) -> Line<'static> {
+fn splash_recent_row_line(
+    item: &SessionItem,
+    row_budget: usize,
+    selection: RecentRowSelection,
+) -> Line<'static> {
     const MIN_TITLE_WIDTH: usize = 20;
     const MAX_WS_WIDTH: usize = 20;
     const MIN_WS_WIDTH: usize = 4;
@@ -586,8 +597,8 @@ fn splash_recent_row_line(item: &SessionItem, row_budget: usize, selected: bool)
     let used = str_width(&title_text) + right_w;
     let gap = row_budget.saturating_sub(used).max(min_gap);
 
-    let (ptr, ptr_style, title_style, gap_style, ws_style, sep_style, time_style) = if selected {
-        (
+    let (ptr, ptr_style, title_style, gap_style, ws_style, sep_style, time_style) = match selection {
+        RecentRowSelection::Selected => (
             "▸ ",
             Style::default()
                 .fg(theme::ACCENT)
@@ -601,9 +612,8 @@ fn splash_recent_row_line(item: &SessionItem, row_budget: usize, selected: bool)
             Style::default().fg(theme::INK_SOFT).bg(theme::SURFACE_SEL),
             Style::default().fg(theme::MUTED).bg(theme::SURFACE_SEL),
             Style::default().fg(theme::MUTED).bg(theme::SURFACE_SEL),
-        )
-    } else {
-        (
+        ),
+        RecentRowSelection::Normal => (
             "› ",
             Style::default().fg(theme::ACCENT_DIM),
             ink_soft(),
@@ -611,7 +621,7 @@ fn splash_recent_row_line(item: &SessionItem, row_budget: usize, selected: bool)
             muted(),
             faint(),
             faint(),
-        )
+        ),
     };
 
     let mut spans = vec![
@@ -724,8 +734,12 @@ pub fn splash_workbench_lines(
                 Span::styled("  ·  ↑↓ 选择 · Enter 加载", faint()),
             ]));
             for (idx, item) in recent.iter().enumerate() {
-                let selected = state.splash_recent_selected == Some(idx);
-                lines.push(splash_recent_row_line(item, row_budget, selected));
+                let selection = if state.splash_recent_selected == Some(idx) {
+                    RecentRowSelection::Selected
+                } else {
+                    RecentRowSelection::Normal
+                };
+                lines.push(splash_recent_row_line(item, row_budget, selection));
             }
         }
     }
