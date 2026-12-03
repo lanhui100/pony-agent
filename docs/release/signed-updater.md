@@ -44,6 +44,12 @@ npx --no-install tauri signer generate --ci -w .\tauri-signing.key
    - 上传：draft release → 先上传安装器 + .sig + CLI 二进制。
    - 组装 latest.json：**上传后**用 `gh api` 查询 release 上真实存在的资产名（GitHub 会上传时规范化文件名：空格 → 点，本地名 `Pony Agent_...` 在 release 上实际为 `Pony.Agent_...`），manifest 的 `url` 只引用真实资产名 → **最后上传 latest.json** → publish → HEAD 校验 manifest URL 可达。
    - 任一步失败 → 删除 draft release、job fail；不产生半成品 manifest。
+4. 失败重放（tag 已推送但流水线未完成）：tag 不可变（`git-guard` 拦删除/改写），
+   因此**只能**用 dispatch 重跑，不要「删 tag 再推」：
+   `gh workflow run release-signed-updater --ref main -f tag=vX.Y.Z`。
+   preflight 会校验该 tag 形如 `vX.Y.Z` 且确实存在于 origin，并要求其提交在 `origin/main` 历史上；
+   重复执行是幂等的（草稿已存在则复用并同步 notes，资产 `--clobber`）。
+   见 ADR `2026-12-03-release-dispatch-and-draft-visibility`。
 
 ### manifest（latest.json）契约
 
@@ -69,7 +75,8 @@ npx --no-install tauri signer generate --ci -w .\tauri-signing.key
 
 见仓库内该文件草案。要点：
 
-- 触发：`push` tag `v*`；`permissions: contents: write`（仅该 job 需要），`pull-requests: read`。
+- 触发：`push` tag `v*`，以及 `workflow_dispatch`（输入 `tag`，只接受既有 `vX.Y.Z` tag，用于失败重放）；`permissions: contents: write`（仅该 job 需要），`pull-requests: read`。
+- tag 真源为 workflow 级 `env.RELEASE_TAG`（dispatch 时取 `inputs.tag`），脚本内一律用它，不要直接读 `GITHUB_REF_NAME`（dispatch 下那是分支名）。
 - secrets 缺失即 fail；签名失败（tauri build 报错）即 fail。
 - latest.json 组装前先上传安装器/.sig/CLI，随后用 `gh api` 取**上传后的真实资产名**拼 URL；组装后 gate 校验 URL 引用的资产确实存在；发布后对 manifest URL 做 HEAD 校验（200 才放行）。
 - 当前草案覆盖 Windows x64；macOS/Linux 目标与 notarization 属后续扩展，未启用前 UI 仍不展示安装按钮（平台矩阵见 PA-103 design）。
