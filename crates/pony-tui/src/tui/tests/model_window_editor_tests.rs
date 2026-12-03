@@ -1,9 +1,11 @@
-//! `/models` 面板上下文窗口编辑器（`w`）的验收测试。
+//! `/models` 面板上下文窗口与模型能力编辑器（`w`）的验收测试。
 //!
-//! 覆盖三条用户可见承诺（ADR 2026-11-14-model-declared-window-tui-entry）：
+//! 覆盖用户可见承诺（ADR 2026-11-14-model-declared-window-tui-entry）：
 //! 1. **逐模型声明**：改一个模型的窗口不会动到别的模型，也不会把「未声明」固化成默认值；
 //! 2. **来源可见**：面板徽标区分「声明」与「预设补缺」，编辑器回显当前生效值与来源；
-//! 3. **失败不静默**：解析错误 / 未命中模型留在面板里显示，不关面板、不落盘。
+//! 3. **完整能力编辑**：↑/↓ 与 Tab/Shift+Tab 在 6 行字段间切换，←/→ 负责行内快选/切换项/温度步进，
+//!    Space 切换开关，数字键直接手输，未改动布尔能力时不固化 `capabilityPreset=custom`；
+//! 4. **失败不静默**：解析错误 / 未命中模型留在面板里显示，不关面板、不落盘。
 //!
 //! 全部用**真实** `ProviderRegistryStore`（临时目录）+ 真实渲染驱动，不 mock 成功。
 
@@ -102,7 +104,7 @@ fn open_panel(state: &mut TuiState, provider_id: &str, model_id: &str) {
     let items = model_items_for_provider(&store, provider_id);
     state.open_model_selector(items);
     state.selected_model_index =
-        model_panel_index_of(&state, model_id).expect("模型必须在面板索引空间内");
+        model_panel_index_of(state, model_id).expect("模型必须在面板索引空间内");
 }
 
 fn registry_json(state: &TuiState) -> serde_json::Value {
@@ -134,6 +136,8 @@ fn open_prefills_declared_value_and_reports_source() {
     assert_eq!(edit.declared, Some(200_000));
     assert_eq!(edit.effective, Some(200_000));
     assert_eq!(edit.effective_label(), "200K（声明）");
+    assert_eq!(edit.max_output_buffer, "64000");
+    assert_eq!(edit.temperature_buffer, "0.2");
 }
 
 #[test]
@@ -328,11 +332,13 @@ fn editor_panel_render_makes_the_choice_explicit() {
     assert!(text.contains("Undeclared"), "{text}");
     // 空缓冲时必须直接写出「后果」：跟随预设以及它当前解析成什么。
     assert!(text.contains("跟随预设（1M）"), "{text}");
-    // 常用规格与多模态开关必须同屏可见（可快选，也可手输）；快选档位下限 256K。
+    // 常用规格与所有 6 行可编辑字段必须同屏可见。
     for preset in ["256K", "512K", "1M"] {
         assert!(text.contains(preset), "缺少规格 {preset}：{text}");
     }
-    assert!(text.contains("多模态输入"), "{text}");
+    for label in ["多模态输入", "核心能力", "多模态输出", "最大输出", "采样温度"] {
+        assert!(text.contains(label), "缺少字段 {label}：{text}");
+    }
     assert!(text.contains("图片"), "{text}");
     assert!(text.contains("↵ 保存"), "{text}");
 }
@@ -370,7 +376,7 @@ fn modality_toggles_switch_to_custom_and_persist() {
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
 
-    // tab → 模态焦点；默认高亮「图片」，空格关掉；→ 到「视频」，空格打开。
+    // tab → 多模态输入焦点；默认高亮「图片」，空格关掉；→ 到「视频」，空格打开。
     state.handle_model_window_editor_key(&key(KeyCode::Tab));
     state.handle_model_window_editor_key(&key(KeyCode::Char(' ')));
     state.handle_model_window_editor_key(&key(KeyCode::Right));
@@ -396,4 +402,196 @@ fn modality_toggles_switch_to_custom_and_persist() {
         capabilities.get("contextWindowTokens").is_none(),
         "只改模态不得顺带声明窗口：{capabilities:?}"
     );
+}
+
+#[test]
+fn up_down_and_tab_navigate_all_six_rows_without_changing_window_preset() {
+    let (path, provider_id) = fixture("nav-six-rows");
+    let mut state = TuiState::default();
+    state.provider_registry_path = Some(path);
+    open_panel(&mut state, &provider_id, "model-undeclared");
+    state.open_model_window_editor().expect("open editor");
+
+    // ↓ 应当把焦点从上下文窗口切到多模态输入，而不是改写上下文窗口缓冲。
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
+    let edit = state.model_window_edit.as_ref().expect("edit");
+    assert!(
+        edit.buffer.is_empty(),
+        "↓ 不得再绑在上下文预设循环上：{:?}",
+        edit.buffer
+    );
+    assert_eq!(edit.focus, model_window_editor::CapabilityFocus::Inputs);
+
+    // 继续 ↓ 遍历剩余 4 行并回绕到上下文窗口。
+    for expected in [
+        model_window_editor::CapabilityFocus::Core,
+        model_window_editor::CapabilityFocus::Outputs,
+        model_window_editor::CapabilityFocus::MaxOutput,
+        model_window_editor::CapabilityFocus::Temperature,
+        model_window_editor::CapabilityFocus::Window,
+    ] {
+        state.handle_model_window_editor_key(&key(KeyCode::Down));
+        assert_eq!(
+            state.model_window_edit.as_ref().expect("edit").focus,
+            expected
+        );
+    }
+
+    // ↑ 与 Shift+Tab (BackTab) 反向回绕到采样温度、最大输出。
+    state.handle_model_window_editor_key(&key(KeyCode::Up));
+    assert_eq!(
+        state.model_window_edit.as_ref().expect("edit").focus,
+        model_window_editor::CapabilityFocus::Temperature
+    );
+    state.handle_model_window_editor_key(&key(KeyCode::BackTab));
+    assert_eq!(
+        state.model_window_edit.as_ref().expect("edit").focus,
+        model_window_editor::CapabilityFocus::MaxOutput
+    );
+}
+
+#[test]
+fn core_and_output_capabilities_toggle_and_persist() {
+    let (path, provider_id) = fixture("core-output");
+    let mut state = TuiState::default();
+    state.provider_registry_path = Some(path);
+    open_panel(&mut state, &provider_id, "model-undeclared");
+    state.open_model_window_editor().expect("open editor");
+
+    // ↓ ↓ 到核心能力：→ 到「流式」关掉，→ 到「推理」打开。
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
+    state.handle_model_window_editor_key(&key(KeyCode::Right));
+    state.handle_model_window_editor_key(&key(KeyCode::Char(' ')));
+    state.handle_model_window_editor_key(&key(KeyCode::Right));
+    state.handle_model_window_editor_key(&key(KeyCode::Char(' ')));
+
+    // ↓ 到多模态输出：空格打开「图片」，← 回绕到「音频」并打开。
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
+    state.handle_model_window_editor_key(&key(KeyCode::Char(' ')));
+    state.handle_model_window_editor_key(&key(KeyCode::Left));
+    state.handle_model_window_editor_key(&key(KeyCode::Char(' ')));
+
+    assert!(state.handle_model_window_editor_key(&key(KeyCode::Enter)));
+
+    let raw = registry_json(&state);
+    let model = &raw["providers"][0]["models"][1];
+    assert_eq!(model["capabilityPreset"], serde_json::json!("custom"));
+    let caps = &model["capabilities"];
+    assert_eq!(caps["supportsTools"], serde_json::json!(true));
+    assert_eq!(caps["supportsStreaming"], serde_json::json!(false));
+    assert_eq!(caps["supportsReasoning"], serde_json::json!(true));
+    assert_eq!(caps["supportsImageOutput"], serde_json::json!(true));
+    assert_eq!(caps["supportsVideoOutput"], serde_json::json!(false));
+    assert_eq!(caps["supportsAudioOutput"], serde_json::json!(true));
+    assert!(caps.get("contextWindowTokens").is_none());
+}
+
+#[test]
+fn max_output_and_temperature_edit_without_freezing_custom_preset() {
+    let (path, provider_id) = fixture("max-output-temp");
+    let mut state = TuiState::default();
+    state.provider_registry_path = Some(path);
+    open_panel(&mut state, &provider_id, "model-declared");
+    state.open_model_window_editor().expect("open editor");
+
+    // 切到最大输出（↑ ↑）：原值 64000 → 按 → 快选到 128K。
+    state.handle_model_window_editor_key(&key(KeyCode::Up));
+    state.handle_model_window_editor_key(&key(KeyCode::Up));
+    state.handle_model_window_editor_key(&key(KeyCode::Right));
+    assert_eq!(
+        state
+            .model_window_edit
+            .as_ref()
+            .expect("edit")
+            .max_output_buffer,
+        "128K"
+    );
+
+    // ↓ 到采样温度：原值 0.2 → 按 → 两次到 0.4，再按 ← 一次到 0.3。
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
+    state.handle_model_window_editor_key(&key(KeyCode::Right));
+    state.handle_model_window_editor_key(&key(KeyCode::Right));
+    state.handle_model_window_editor_key(&key(KeyCode::Left));
+    assert_eq!(
+        state
+            .model_window_edit
+            .as_ref()
+            .expect("edit")
+            .temperature_buffer,
+        "0.3"
+    );
+
+    assert!(state.handle_model_window_editor_key(&key(KeyCode::Enter)));
+
+    let raw = registry_json(&state);
+    let model = &raw["providers"][0]["models"][0];
+    assert_eq!(
+        model["capabilityPreset"],
+        serde_json::json!("open-ai-chat"),
+        "只改最大输出与采样温度时不得把 capabilityPreset 固化为 custom"
+    );
+    assert_eq!(model["maxOutputTokens"], serde_json::json!(128_000));
+    assert_eq!(model["temperature"], serde_json::json!(0.3));
+}
+
+#[test]
+fn invalid_temperature_keeps_editor_open_and_writes_nothing() {
+    let (path, provider_id) = fixture("invalid-temp");
+    let mut state = TuiState::default();
+    state.provider_registry_path = Some(path.clone());
+    open_panel(&mut state, &provider_id, "model-declared");
+    state.open_model_window_editor().expect("open editor");
+    let before = std::fs::read_to_string(&path).expect("read before");
+
+    // ↑ 直接到采样温度，清空并输入 2.5（超范围）。
+    state.handle_model_window_editor_key(&key(KeyCode::Up));
+    state.handle_model_window_editor_key(&key(KeyCode::Delete));
+    for ch in "2.5".chars() {
+        state.handle_model_window_editor_key(&key(KeyCode::Char(ch)));
+    }
+    state.handle_model_window_editor_key(&key(KeyCode::Enter));
+
+    assert_eq!(state.mode, InteractionMode::EditingModelWindow);
+    let edit = state.model_window_edit.as_ref().expect("edit");
+    assert!(
+        edit.error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("0.0 ~ 2.0"),
+        "超范围温度必须提示有效范围：{:?}",
+        edit.error
+    );
+    assert_eq!(std::fs::read_to_string(&path).expect("read after"), before);
+}
+
+#[test]
+fn render_moves_focus_chevron_across_all_six_editable_rows() {
+    let (path, provider_id) = fixture("render-focus");
+    let mut state = TuiState::default();
+    state.provider_registry_path = Some(path);
+    open_panel(&mut state, &provider_id, "model-undeclared");
+    state.open_model_window_editor().expect("open editor");
+
+    let expected_labels = [
+        "› 上下文窗口",
+        "› 多模态输入",
+        "› 核心能力",
+        "› 多模态输出",
+        "› 最大输出",
+        "› 采样温度",
+    ];
+    for expected in expected_labels {
+        let text = all_text(&screen(&mut state, 100, 30));
+        assert!(text.contains(expected), "当前焦点应高亮 `{expected}`：{text}");
+        for other in expected_labels {
+            if other != expected {
+                assert!(
+                    !text.contains(other),
+                    "非焦点行 `{other}` 不应同时带 `› `：{text}"
+                );
+            }
+        }
+        state.handle_model_window_editor_key(&key(KeyCode::Down));
+    }
 }

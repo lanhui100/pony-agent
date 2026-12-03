@@ -1,4 +1,4 @@
-//! 模型上下文窗口（`providers[].models[].capabilities.contextWindowTokens`）的盘点与定点编辑。
+//! 模型上下文窗口与能力（`providers[].models[]`）的盘点与定点编辑。
 //!
 //! ## 为什么不用「`load_view` → 改字段 → `save_view`」
 //!
@@ -8,21 +8,23 @@
 //! 用户也分不清「我填过」与「系统补的」。
 //!
 //! 窗口是**逐模型的个体事实**（同一预设可挂 128K/200K/1M 的不同部署），「未声明」本身
-//! 就是有效语义（跟随预设）。因此本模块直接读写 `providers.json` 的**单个键**：
+//! 就是有效语义（跟随预设）。因此本模块直接读写 `providers.json` 的**目标键**：
 //!
-//! - 只增删 `capabilities.contextWindowTokens`，其余键值原样保留（不做归一化、不落默认值）；
+//! - 只增删改动到的键（`capabilities.contextWindowTokens`、`maxOutputTokens`、`temperature`
+//!   及显式改动时的完整布尔能力族），其余键值原样保留（不做归一化、不落默认值）；
+//! - 未改动布尔能力开关时，绝不把 `capabilityPreset` 固化为 `custom`；
 //! - 清除窗口 = **删掉该键**，而不是写 0 或写预设默认值；
 //! - 写入走同目录临时文件 + `rename`，避免半截 JSON 把用户配置改坏。
 //!
 //! ## 谁在用
 //!
-//! - TUI `/models` 面板的 `w`（`bin/tui/model_window_editor.rs`）；
-//! - CLI `ponycli models list` / `ponycli models set-window`（`bin/cli.rs`）。
+//! - TUI `/models` 面板的 `w`（`crates/pony-tui/src/tui/model_window_editor.rs`）；
+//! - CLI `ponycli models list` / `ponycli models set-window`（`crates/pony-cli/src/lib.rs`）。
 //!
 //! 两个入口共用 [`parse_context_window_input`] / [`format_context_window`]，口径与桌面端
 //! `ProviderConfigPage.vue` 的 `formatTokenUnit` 一致（十进制 1000 / 1_000_000）。
 
-use crate::config::{ProviderRegistryStore, ProviderModelConfig};
+use crate::config::{ProviderModelConfig, ProviderRegistryStore};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -31,6 +33,18 @@ use std::path::Path;
 /// 可接受的最大上下文窗口（token）。上限只防手滑（多打一位数变成 2000 万），
 /// 不参与任何业务判断：真值始终是上游模型自己的容量。
 pub const MAX_CONTEXT_WINDOW_TOKENS: u32 = 10_000_000;
+
+/// 可接受的最大输出长度（token）。
+pub const MAX_OUTPUT_TOKENS_LIMIT: u32 = 1_000_000;
+
+/// 采样温度允许下限。
+pub const MIN_TEMPERATURE: f32 = 0.0;
+
+/// 采样温度允许上限。
+pub const MAX_TEMPERATURE: f32 = 2.0;
+
+/// 采样温度步进值（TUI ←/→ 快调）。
+pub const TEMPERATURE_STEP: f32 = 0.1;
 
 /// 常用上下文窗口规格（token，十进制）。
 ///
@@ -41,10 +55,49 @@ pub const MAX_CONTEXT_WINDOW_TOKENS: u32 = 10_000_000;
 /// 桌面端 `CONTEXT_TOKEN_PRESETS` 仍保留更宽的列表，本表只收敛 TUI 快选档位。
 pub const CONTEXT_WINDOW_PRESETS: &[u32] = &[256_000, 512_000, 1_000_000];
 
+/// 常用最大输出长度规格（token，十进制，与桌面端 `MAX_OUTPUT_TOKEN_PRESETS` 对齐）。
+pub const MAX_OUTPUT_TOKEN_PRESETS: &[u32] = &[4_000, 8_000, 16_000, 32_000, 64_000, 128_000];
+
+/// 模型**核心能力**（工具 / 流式 / 推理）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModelCoreCapabilities {
+    pub tools: bool,
+    pub streaming: bool,
+    pub reasoning: bool,
+}
+
+impl ModelCoreCapabilities {
+    /// 人读标签（全空时写「无」，避免面板出现空白字段）。
+    pub fn label(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if self.tools {
+            parts.push("工具");
+        }
+        if self.streaming {
+            parts.push("流式");
+        }
+        if self.reasoning {
+            parts.push("推理");
+        }
+        if parts.is_empty() {
+            "无".to_string()
+        } else {
+            parts.join("/")
+        }
+    }
+}
+
+impl From<&crate::config::ProviderModelCapabilities> for ModelCoreCapabilities {
+    fn from(capabilities: &crate::config::ProviderModelCapabilities) -> Self {
+        Self {
+            tools: capabilities.supports_tools,
+            streaming: capabilities.supports_streaming,
+            reasoning: capabilities.supports_reasoning,
+        }
+    }
+}
+
 /// 模型接受的**输入模态**（图片 / 视频 / 音频）。
-///
-/// 与桌面端 `inputCapabilityOptions` 对齐，只覆盖输入侧三项；工具 / 流式 / 推理 /
-/// 输出模态属于高级参数，不在 TUI 面板暴露（避免把 `w` 编辑器做成完整配置页）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ModelInputCapabilities {
     pub image: bool,
@@ -83,11 +136,82 @@ impl From<&crate::config::ProviderModelCapabilities> for ModelInputCapabilities 
     }
 }
 
-/// 一个模型的窗口视图：声明值（磁盘真值）与生效值（声明 > 预设补缺）并列。
+/// 模型支持的**输出模态**（图片 / 视频 / 音频）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModelOutputCapabilities {
+    pub image: bool,
+    pub video: bool,
+    pub audio: bool,
+}
+
+impl ModelOutputCapabilities {
+    /// 人读标签（全空时写「无」，避免面板出现空白字段）。
+    pub fn label(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if self.image {
+            parts.push("图片");
+        }
+        if self.video {
+            parts.push("视频");
+        }
+        if self.audio {
+            parts.push("音频");
+        }
+        if parts.is_empty() {
+            "无".to_string()
+        } else {
+            parts.join("/")
+        }
+    }
+}
+
+impl From<&crate::config::ProviderModelCapabilities> for ModelOutputCapabilities {
+    fn from(capabilities: &crate::config::ProviderModelCapabilities) -> Self {
+        Self {
+            image: capabilities.supports_image_output,
+            video: capabilities.supports_video_output,
+            audio: capabilities.supports_audio_output,
+        }
+    }
+}
+
+/// 模型的完整布尔能力组（核心能力 + 输入多模态 + 输出多模态）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModelCapabilityFlags {
+    pub core: ModelCoreCapabilities,
+    pub input_media: ModelInputCapabilities,
+    pub output_media: ModelOutputCapabilities,
+}
+
+impl From<&crate::config::ProviderModelCapabilities> for ModelCapabilityFlags {
+    fn from(capabilities: &crate::config::ProviderModelCapabilities) -> Self {
+        Self {
+            core: ModelCoreCapabilities::from(capabilities),
+            input_media: ModelInputCapabilities::from(capabilities),
+            output_media: ModelOutputCapabilities::from(capabilities),
+        }
+    }
+}
+
+/// 模型能力定点更新补丁：只填需要改动的字段，`None` 表示原样保留。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModelCapabilitiesPatch {
+    /// `None` = 不动；`Some(None)` = 删键（恢复跟随预设）；`Some(Some(tokens))` = 声明。
+    pub context_window: Option<Option<u32>>,
+    /// `None` = 不动；仅当与当前生效布尔能力存在差异时，才切 `capabilityPreset=custom`
+    /// 并显式落盘全部 9 项布尔能力。
+    pub flags: Option<ModelCapabilityFlags>,
+    /// `None` = 不动；`Some(tokens)` = 定点更新 `maxOutputTokens`。
+    pub max_output_tokens: Option<u32>,
+    /// `None` = 不动；`Some(temperature)` = 定点更新 `temperature`。
+    pub temperature: Option<f32>,
+}
+
+/// 一个模型的窗口与能力视图：声明值（磁盘真值）与生效值（声明 > 预设补缺）并列。
 ///
 /// 两者必须同时暴露：用户需要看到「这个数是我填的，还是预设补的」，
 /// 否则「为什么 200K 模型显示 62%」这类问题无从诊断。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ModelContextWindow {
     pub provider_id: String,
     pub provider_name: String,
@@ -101,14 +225,31 @@ pub struct ModelContextWindow {
     pub declared: Option<u32>,
     /// 生效窗口（`declared` 优先，否则预设补缺）。
     pub effective: Option<u32>,
+    /// 生效的核心能力（工具 / 流式 / 推理）。
+    pub core: ModelCoreCapabilities,
     /// 生效的输入模态（图片 / 视频 / 音频），供能力编辑器回显。
     pub inputs: ModelInputCapabilities,
+    /// 生效的输出模态（图片 / 视频 / 音频）。
+    pub outputs: ModelOutputCapabilities,
+    /// 当前生效的最大输出 token 数。
+    pub max_output_tokens: u32,
+    /// 当前生效的采样温度。
+    pub temperature: f32,
 }
 
 impl ModelContextWindow {
     /// 生效窗口是否来自用户声明（`false` = 预设补缺）。
     pub fn is_declared(&self) -> bool {
         self.declared.is_some()
+    }
+
+    /// 汇总当前生效的全部布尔能力。
+    pub fn capability_flags(&self) -> ModelCapabilityFlags {
+        ModelCapabilityFlags {
+            core: self.core,
+            input_media: self.inputs,
+            output_media: self.outputs,
+        }
     }
 }
 
@@ -120,7 +261,7 @@ pub fn find_context_window(
 ) -> Option<ModelContextWindow> {
     list_context_windows(store)
         .into_iter()
-        .find(|entry| entry.provider_id == provider_id && matches_model(&entry, model_id))
+        .find(|entry| entry.provider_id == provider_id && matches_model(entry, model_id))
 }
 
 /// 盘点全部模型的窗口（顺序 = 注册表顺序，provider 主序、model 次序）。
@@ -148,7 +289,11 @@ pub fn list_context_windows(store: &ProviderRegistryStore) -> Vec<ModelContextWi
                     .capabilities
                     .context_window_tokens
                     .filter(|tokens| *tokens > 0),
+                core: ModelCoreCapabilities::from(&model.capabilities),
                 inputs: ModelInputCapabilities::from(&model.capabilities),
+                outputs: ModelOutputCapabilities::from(&model.capabilities),
+                max_output_tokens: model.max_output_tokens,
+                temperature: model.temperature,
             });
         }
     }
@@ -171,7 +316,7 @@ pub fn set_context_window(
     set_model_capabilities(store, provider_id, model_id, Some(window), None)
 }
 
-/// 定点写入上下文窗口 + 输入模态（图片 / 视频 / 音频）。
+/// 定点写入上下文窗口 + 输入模态（图片 / 视频 / 音频），向后兼容接口。
 ///
 /// - `window`：`None` = 不动；`Some(None)` = 删键（恢复跟随预设）；`Some(Some(tokens))` = 声明。
 /// - `inputs`：`None` = 不动；目标值与「已声明值 / 预设生效值」相同则**不落键**
@@ -185,33 +330,57 @@ pub fn set_model_capabilities(
     window: Option<Option<u32>>,
     inputs: Option<ModelInputCapabilities>,
 ) -> Result<ModelContextWindow, String> {
-    if let Some(Some(tokens)) = window {
+    let flags = inputs.map(|desired_input| {
+        let effective = lookup_effective_capabilities(store, provider_id, model_id);
+        let mut combined = ModelCapabilityFlags::from(&effective);
+        combined.input_media = desired_input;
+        combined
+    });
+    update_model_capabilities(
+        store,
+        provider_id,
+        model_id,
+        &ModelCapabilitiesPatch {
+            context_window: window,
+            flags,
+            max_output_tokens: None,
+            temperature: None,
+        },
+    )
+}
+
+/// 定点更新模型的上下文窗口、完整布尔能力、`maxOutputTokens` 与 `temperature`。
+///
+/// - 未改动布尔能力开关时，不会把 `capabilityPreset` 固化为 `custom`；
+/// - 除目标键外整棵 JSON 树保持原样（不整份归一化、不碰兄弟模型）。
+pub fn update_model_capabilities(
+    store: &ProviderRegistryStore,
+    provider_id: &str,
+    model_id: &str,
+    patch: &ModelCapabilitiesPatch,
+) -> Result<ModelContextWindow, String> {
+    if let Some(Some(tokens)) = patch.context_window {
         validate_window(tokens)?;
     }
-    // 只有要改模态时才回读生效能力：布尔能力由 preset 决定（通用预设分支忽略声明值），
-    // 因此「改模态」必须拿生效值当基准，并把整个能力族显式落盘。
-    let effective_capabilities = inputs.map(|_| {
-        store
-            .load_view()
-            .providers
-            .iter()
-            .find(|provider| provider.id == provider_id)
-            .and_then(|provider| {
-                provider
-                    .models
-                    .iter()
-                    .find(|model| model.id == model_id || model.model == model_id)
-            })
-            .map(|model| model.capabilities.clone())
-            .unwrap_or_default()
-    });
+    if let Some(max_output) = patch.max_output_tokens {
+        validate_max_output_tokens(max_output)?;
+    }
+    if let Some(temp) = patch.temperature {
+        validate_temperature(temp)?;
+    }
 
-    let path = store.path();
+    // 只有要改布尔能力时才回读生效能力：预设分支会忽略声明值，
+    // 因此必须拿生效值当基准，仅在目标与生效值存在差异时切 custom 并落全量布尔能力。
+    let effective_flags = patch
+        .flags
+        .map(|_| ModelCapabilityFlags::from(&lookup_effective_capabilities(store, provider_id, model_id)));
+
+    let registry_path = store.path();
     let mut raw = read_registry_value(store)?;
     let provider = raw
         .get_mut("providers")
         .and_then(Value::as_array_mut)
-        .ok_or_else(|| format!("{} 缺少 providers 数组", path.display()))?
+        .ok_or_else(|| format!("{} 缺少 providers 数组", registry_path.display()))?
         .iter_mut()
         .find(|entry| entry.get("id").and_then(Value::as_str) == Some(provider_id))
         .ok_or_else(|| format!("未找到提供商 `{provider_id}`"))?;
@@ -224,78 +393,129 @@ pub fn set_model_capabilities(
         .find(|entry| model_matches_value(entry, model_id))
         .ok_or_else(|| format!("提供商 `{provider_id}` 下未找到模型 `{model_id}`"))?;
 
-    if let Some(window) = window {
-        match window {
-            Some(tokens) => {
-                let object = model
-                    .as_object_mut()
-                    .ok_or_else(|| "模型条目不是 JSON 对象".to_string())?;
-                let capabilities = object
-                    .entry("capabilities".to_string())
-                    .or_insert_with(|| Value::Object(Default::default()));
-                if !capabilities.is_object() {
-                    *capabilities = Value::Object(Default::default());
-                }
-                capabilities
-                    .as_object_mut()
-                    .expect("capabilities 已保证是对象")
-                    .insert("contextWindowTokens".to_string(), json!(tokens));
-            }
-            None => {
-                if let Some(capabilities) = model
-                    .get_mut("capabilities")
-                    .and_then(Value::as_object_mut)
-                {
-                    capabilities.remove("contextWindowTokens");
-                }
-            }
-        }
+    let mut mutated = false;
+
+    if let Some(window) = patch.context_window {
+        mutated |= apply_context_window(model, window)?;
     }
 
-    if let Some(desired) = inputs {
-        let effective = effective_capabilities.unwrap_or_default();
-        let inherited = ModelInputCapabilities::from(&effective);
-        // 目标与生效值一致 ⇒ 什么都不写：打开面板点一下保存，不得把预设固化成显式声明。
+    if let Some(desired) = patch.flags {
+        let inherited = effective_flags.unwrap_or_default();
         if desired != inherited {
-            let object = model
-                .as_object_mut()
-                .ok_or_else(|| "模型条目不是 JSON 对象".to_string())?;
-            // 预设分支会忽略声明布尔值（`normalize_model_capabilities`），故必须落下
-            // 「custom + 完整能力族」才能让勾选真的生效；其余能力保持当前生效值，
-            // 不能因为切 custom 把推理/工具/流式静默关掉。
-            object.insert("capabilityPreset".to_string(), json!("custom"));
-            let capabilities = object
-                .entry("capabilities".to_string())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if !capabilities.is_object() {
-                *capabilities = Value::Object(serde_json::Map::new());
-            }
-            let capabilities = capabilities
-                .as_object_mut()
-                .expect("capabilities 已保证是对象");
-            for (key, value) in [
-                ("supportsTools", effective.supports_tools),
-                ("supportsStreaming", effective.supports_streaming),
-                ("supportsReasoning", effective.supports_reasoning),
-                ("supportsImageInput", desired.image),
-                ("supportsVideoInput", desired.video),
-                ("supportsAudioInput", desired.audio),
-                ("supportsImageOutput", effective.supports_image_output),
-                ("supportsVideoOutput", effective.supports_video_output),
-                ("supportsAudioOutput", effective.supports_audio_output),
-            ] {
-                capabilities.insert(key.to_string(), json!(value));
-            }
+            apply_capability_flags(model, desired)?;
+            mutated = true;
         }
     }
 
-    write_registry_value(path, &raw)?;
+    if let Some(max_output) = patch.max_output_tokens {
+        let object = model
+            .as_object_mut()
+            .ok_or_else(|| "模型条目不是 JSON 对象".to_string())?;
+        object.insert("maxOutputTokens".to_string(), json!(max_output));
+        mutated = true;
+    }
+
+    if let Some(temp) = patch.temperature {
+        let object = model
+            .as_object_mut()
+            .ok_or_else(|| "模型条目不是 JSON 对象".to_string())?;
+        let rounded = (f64::from(temp) * 1000.0).round() / 1000.0;
+        object.insert("temperature".to_string(), json!(rounded));
+        mutated = true;
+    }
+
+    if mutated {
+        write_registry_value(registry_path, &raw)?;
+    }
 
     find_context_window(store, provider_id, model_id).ok_or_else(|| {
         // 写入后读不回来 = 归一化把这次写入吃掉了（例如模型 id 在归一化时被重写）。
         // 这种情况必须显式报错，绝不假装成功。
         format!("写入后未能读回 `{provider_id}` / `{model_id}` 的窗口")
     })
+}
+
+fn lookup_effective_capabilities(
+    store: &ProviderRegistryStore,
+    provider_id: &str,
+    model_id: &str,
+) -> crate::config::ProviderModelCapabilities {
+    store
+        .load_view()
+        .providers
+        .iter()
+        .find(|provider| provider.id == provider_id)
+        .and_then(|provider| {
+            provider
+                .models
+                .iter()
+                .find(|model| model.id == model_id || model.model == model_id)
+        })
+        .map(|model| model.capabilities.clone())
+        .unwrap_or_default()
+}
+
+fn apply_context_window(model: &mut Value, window: Option<u32>) -> Result<bool, String> {
+    match window {
+        Some(tokens) => {
+            let object = model
+                .as_object_mut()
+                .ok_or_else(|| "模型条目不是 JSON 对象".to_string())?;
+            let capabilities = object
+                .entry("capabilities".to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !capabilities.is_object() {
+                *capabilities = Value::Object(serde_json::Map::new());
+            }
+            capabilities
+                .as_object_mut()
+                .expect("capabilities 已保证是对象")
+                .insert("contextWindowTokens".to_string(), json!(tokens));
+            Ok(true)
+        }
+        None => {
+            if let Some(capabilities) = model
+                .get_mut("capabilities")
+                .and_then(Value::as_object_mut)
+            {
+                Ok(capabilities.remove("contextWindowTokens").is_some())
+            } else {
+                Ok(false)
+            }
+        }
+    }
+}
+
+fn apply_capability_flags(model: &mut Value, desired: ModelCapabilityFlags) -> Result<(), String> {
+    let object = model
+        .as_object_mut()
+        .ok_or_else(|| "模型条目不是 JSON 对象".to_string())?;
+    // 预设分支会忽略声明布尔值（`normalize_model_capabilities`），故必须落下
+    // 「custom + 完整能力族」才能让勾选真的生效。
+    object.insert("capabilityPreset".to_string(), json!("custom"));
+    let capabilities = object
+        .entry("capabilities".to_string())
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if !capabilities.is_object() {
+        *capabilities = Value::Object(serde_json::Map::new());
+    }
+    let capabilities = capabilities
+        .as_object_mut()
+        .expect("capabilities 已保证是对象");
+    for (key, value) in [
+        ("supportsTools", desired.core.tools),
+        ("supportsStreaming", desired.core.streaming),
+        ("supportsReasoning", desired.core.reasoning),
+        ("supportsImageInput", desired.input_media.image),
+        ("supportsVideoInput", desired.input_media.video),
+        ("supportsAudioInput", desired.input_media.audio),
+        ("supportsImageOutput", desired.output_media.image),
+        ("supportsVideoOutput", desired.output_media.video),
+        ("supportsAudioOutput", desired.output_media.audio),
+    ] {
+        capabilities.insert(key.to_string(), json!(value));
+    }
+    Ok(())
 }
 
 /// 解析用户输入的窗口：`200000` / `200_000` / `200K` / `1M` / `1.5M`。
@@ -314,34 +534,84 @@ pub fn parse_context_window_input(raw: &str) -> Result<Option<u32>, String> {
         return Ok(None);
     }
 
+    let tokens = parse_decimal_token_count(text, MAX_CONTEXT_WINDOW_TOKENS, "窗口")?;
+    if tokens == 0 {
+        return Ok(None);
+    }
+    Ok(Some(tokens))
+}
+
+/// 解析用户输入的最大输出 token 数：`8000` / `64K` / `128K`。
+pub fn parse_max_output_tokens_input(raw: &str) -> Result<u32, String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err("最大输出长度不能为空（支持 8000 / 64K / 128K）".to_string());
+    }
+    let tokens = parse_decimal_token_count(text, MAX_OUTPUT_TOKENS_LIMIT, "最大输出")?;
+    if tokens == 0 {
+        return Err("最大输出长度必须大于 0".to_string());
+    }
+    Ok(tokens)
+}
+
+/// 解析用户输入的采样温度（0.0 ~ 2.0）。
+pub fn parse_temperature_input(raw: &str) -> Result<f32, String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err("采样温度不能为空（范围 0.0 ~ 2.0）".to_string());
+    }
+    let value: f32 = text
+        .parse()
+        .map_err(|_| "请输入有效采样温度（如 0.2 / 0.7 / 1.0）".to_string())?;
+    validate_temperature(value)?;
+    Ok(value)
+}
+
+/// 采样温度的人类可读格式（避免 `0.20000001` 浮点尾噪）。
+pub fn format_temperature(value: f32) -> String {
+    let rounded = (f64::from(value) * 100.0).round() / 100.0;
+    let tenths = (rounded * 10.0).round() / 10.0;
+    if (rounded - tenths).abs() < 1e-4 {
+        format!("{tenths:.1}")
+    } else {
+        format!("{rounded:.2}")
+    }
+}
+
+fn parse_decimal_token_count(text: &str, limit: u32, label: &str) -> Result<u32, String> {
     let cleaned: String = text
         .chars()
         .filter(|ch| !matches!(ch, '_' | ' ' | '\t' | ','))
         .collect();
     let (number, multiplier) = match cleaned.chars().last() {
-        Some('k') | Some('K') => (&cleaned[..cleaned.len() - 1], 1_000f64),
-        Some('m') | Some('M') => (&cleaned[..cleaned.len() - 1], 1_000_000f64),
+        Some('k' | 'K') => (&cleaned[..cleaned.len() - 1], 1_000f64),
+        Some('m' | 'M') => (&cleaned[..cleaned.len() - 1], 1_000_000f64),
         _ => (cleaned.as_str(), 1f64),
     };
     let value: f64 = number
         .parse()
         .map_err(|_| "请输入整数 token 数（支持 200000 / 200K / 1M）".to_string())?;
     if !value.is_finite() || value < 0.0 {
-        return Err("窗口必须是非负数".to_string());
+        return Err(format!("{label}必须是非负数"));
     }
-    let tokens = value * multiplier;
-    let tokens = tokens.round();
+    let tokens = (value * multiplier).round();
     if tokens <= 0.0 {
-        return Ok(None);
+        return Ok(0);
     }
-    if tokens > f64::from(MAX_CONTEXT_WINDOW_TOKENS) {
+    if tokens > f64::from(limit) {
         return Err(format!(
-            "窗口过大：{}（上限 {} token）",
-            format_context_window(MAX_CONTEXT_WINDOW_TOKENS),
-            MAX_CONTEXT_WINDOW_TOKENS
+            "{label}过大：{}（上限 {} token）",
+            format_context_window(limit),
+            limit
         ));
     }
-    Ok(Some(tokens as u32))
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::as_conversions,
+        reason = "已校验 tokens 为有限正数且 <= limit (u32)"
+    )]
+    Ok(tokens as u32)
 }
 
 /// 窗口的人类可读写法（十进制 1000 / 1_000_000，与桌面端 `formatTokenUnit` 同口径）。
@@ -349,14 +619,14 @@ pub fn format_context_window(tokens: u32) -> String {
     if tokens >= 1_000_000 {
         let millions = f64::from(tokens) / 1_000_000.0;
         if (millions - millions.trunc()).abs() < f64::EPSILON {
-            format!("{}M", millions as u64)
+            format!("{}M", tokens / 1_000_000)
         } else {
             format!("{millions:.1}M")
         }
     } else if tokens >= 1_000 {
         let thousands = f64::from(tokens) / 1_000.0;
         if (thousands - thousands.trunc()).abs() < f64::EPSILON {
-            format!("{}K", thousands as u64)
+            format!("{}K", tokens / 1_000)
         } else {
             format!("{thousands:.1}K")
         }
@@ -375,6 +645,27 @@ fn validate_window(tokens: u32) -> Result<(), String> {
             format_context_window(MAX_CONTEXT_WINDOW_TOKENS),
             MAX_CONTEXT_WINDOW_TOKENS
         ));
+    }
+    Ok(())
+}
+
+fn validate_max_output_tokens(tokens: u32) -> Result<(), String> {
+    if tokens == 0 {
+        return Err("最大输出长度必须大于 0".to_string());
+    }
+    if tokens > MAX_OUTPUT_TOKENS_LIMIT {
+        return Err(format!(
+            "最大输出过大：{}（上限 {} token）",
+            format_context_window(MAX_OUTPUT_TOKENS_LIMIT),
+            MAX_OUTPUT_TOKENS_LIMIT
+        ));
+    }
+    Ok(())
+}
+
+fn validate_temperature(value: f32) -> Result<(), String> {
+    if !value.is_finite() || !(MIN_TEMPERATURE..=MAX_TEMPERATURE).contains(&value) {
+        return Err("采样温度必须在 0.0 ~ 2.0 之间".to_string());
     }
     Ok(())
 }
@@ -551,7 +842,11 @@ mod tests {
         assert_eq!(declared.declared, Some(200_000));
         assert_eq!(declared.effective, Some(200_000));
         assert!(declared.is_declared());
-        // 未声明：磁盘上没有该键，生效值来自预设补缺（默认 256K）。
+        assert_eq!(declared.max_output_tokens, 64_000);
+        assert!((declared.temperature - 0.2).abs() < 1e-4);
+        assert!(declared.core.tools);
+        assert!(declared.core.streaming);
+        // 未声明：磁盘上没有该键，生效值来自预设补缺（默认 1M）。
         assert_eq!(undeclared.declared, None);
         assert_eq!(
             undeclared.effective,
@@ -717,6 +1012,14 @@ mod tests {
                 "{label} 必须能原样解析回 {preset}"
             );
         }
+        for preset in MAX_OUTPUT_TOKEN_PRESETS {
+            let label = format_context_window(*preset);
+            assert_eq!(
+                parse_max_output_tokens_input(&label).expect("max output preset parses"),
+                *preset,
+                "{label} 必须能原样解析回 {preset}"
+            );
+        }
     }
 
     #[test]
@@ -788,5 +1091,130 @@ mod tests {
             before,
             "目标值与生效值一致时不得写盘（否则会把预设固化成声明）"
         );
+    }
+
+    #[test]
+    fn updating_max_output_and_temperature_does_not_freeze_custom_preset() {
+        let root = temp_root("policy-only");
+        let path = write_fixture(&root);
+        let store = ProviderRegistryStore::with_path(&path);
+
+        let updated = update_model_capabilities(
+            &store,
+            "provider-demo",
+            "model-declared",
+            &ModelCapabilitiesPatch {
+                context_window: None,
+                flags: None,
+                max_output_tokens: Some(32_000),
+                temperature: Some(0.7),
+            },
+        )
+        .expect("update policy");
+
+        assert_eq!(updated.max_output_tokens, 32_000);
+        assert!((updated.temperature - 0.7).abs() < 1e-4);
+
+        let raw = read_registry_value(&store).expect("read");
+        let model = &raw["providers"][0]["models"][0];
+        assert_eq!(
+            model["capabilityPreset"],
+            json!("open-ai-chat"),
+            "未改动布尔能力开关时不得把 capabilityPreset 固化为 custom"
+        );
+        assert_eq!(model["maxOutputTokens"], json!(32_000));
+        assert_eq!(model["temperature"], json!(0.7));
+    }
+
+    #[test]
+    fn updating_core_and_output_capabilities_persists_full_flag_set() {
+        let root = temp_root("full-flags");
+        let path = write_fixture(&root);
+        let store = ProviderRegistryStore::with_path(&path);
+
+        let updated = update_model_capabilities(
+            &store,
+            "provider-demo",
+            "model-undeclared",
+            &ModelCapabilitiesPatch {
+                context_window: None,
+                flags: Some(ModelCapabilityFlags {
+                    core: ModelCoreCapabilities {
+                        tools: true,
+                        streaming: false,
+                        reasoning: true,
+                    },
+                    input_media: ModelInputCapabilities {
+                        image: true,
+                        video: false,
+                        audio: true,
+                    },
+                    output_media: ModelOutputCapabilities {
+                        image: true,
+                        video: false,
+                        audio: true,
+                    },
+                }),
+                max_output_tokens: Some(128_000),
+                temperature: Some(0.5),
+            },
+        )
+        .expect("update full flags");
+
+        assert_eq!(
+            updated.core,
+            ModelCoreCapabilities {
+                tools: true,
+                streaming: false,
+                reasoning: true,
+            }
+        );
+        assert_eq!(
+            updated.outputs,
+            ModelOutputCapabilities {
+                image: true,
+                video: false,
+                audio: true,
+            }
+        );
+        assert_eq!(updated.max_output_tokens, 128_000);
+        assert!((updated.temperature - 0.5).abs() < 1e-4);
+
+        let raw = read_registry_value(&store).expect("read");
+        let model = &raw["providers"][0]["models"][1];
+        assert_eq!(model["capabilityPreset"], json!("custom"));
+        let capabilities = &model["capabilities"];
+        assert_eq!(capabilities["supportsTools"], json!(true));
+        assert_eq!(capabilities["supportsStreaming"], json!(false));
+        assert_eq!(capabilities["supportsReasoning"], json!(true));
+        assert_eq!(capabilities["supportsImageInput"], json!(true));
+        assert_eq!(capabilities["supportsVideoInput"], json!(false));
+        assert_eq!(capabilities["supportsAudioInput"], json!(true));
+        assert_eq!(capabilities["supportsImageOutput"], json!(true));
+        assert_eq!(capabilities["supportsVideoOutput"], json!(false));
+        assert_eq!(capabilities["supportsAudioOutput"], json!(true));
+        assert_eq!(model["maxOutputTokens"], json!(128_000));
+        assert_eq!(model["temperature"], json!(0.5));
+    }
+
+    #[test]
+    fn parse_max_output_and_temperature_validate_bounds() {
+        assert_eq!(parse_max_output_tokens_input("64K").unwrap(), 64_000);
+        assert_eq!(parse_max_output_tokens_input("8192").unwrap(), 8_192);
+        assert!(parse_max_output_tokens_input("").is_err());
+        assert!(parse_max_output_tokens_input("0").is_err());
+        assert!(parse_max_output_tokens_input("2M").is_err());
+
+        assert!((parse_temperature_input("0.0").unwrap() - 0.0).abs() < 1e-4);
+        assert!((parse_temperature_input("0.7").unwrap() - 0.7).abs() < 1e-4);
+        assert!((parse_temperature_input("2").unwrap() - 2.0).abs() < 1e-4);
+        assert!(parse_temperature_input("").is_err());
+        assert!(parse_temperature_input("-0.1").is_err());
+        assert!(parse_temperature_input("2.1").is_err());
+        assert!(parse_temperature_input("abc").is_err());
+
+        assert_eq!(format_temperature(0.2), "0.2");
+        assert_eq!(format_temperature(0.0), "0.0");
+        assert_eq!(format_temperature(0.25), "0.25");
     }
 }
