@@ -212,9 +212,7 @@ impl AgentRuntime {
             allowed_write_scopes: governed_context
                 .and_then(|context| context.allowed_write_scopes.clone())
                 .or_else(|| self.allowed_write_scopes.clone()),
-            sanitize_env: governed_context
-                .map(|context| context.sanitize_env)
-                .unwrap_or(self.sanitize_env)
+            sanitize_env: governed_context.is_some_and(|context| context.sanitize_env)
                 || self.sanitize_env,
             ..Default::default()
         };

@@ -125,20 +125,15 @@ impl AgentRuntime {
         self.execute_registered_tool_call_with_context(tool_call, &ToolExecutionContext::default())
     }
 
-    pub(crate) fn execute_registered_tool_call_with_context(
+    fn check_tool_surface_policy(
         &self,
         tool_call: &ToolCall,
-        context: &ToolExecutionContext,
-    ) -> (
+    ) -> Option<(
         crate::agent::tools::ToolResult,
         crate::agent::telemetry::CapabilityInvocationRecord,
         Vec<HookTraceRecord>,
-    ) {
-        if !self.tool_surface_policy.is_allowed(&tool_call.name) {
-            let message = format!(
-                "tool_not_allowed: 工具 `{}` 不在当前允许的工具面内，已拒绝执行。",
-                tool_call.name
-            );
+    )> {
+        let reject = |message: String| {
             let result = crate::agent::tools::error_result(
                 &tool_call.name,
                 "tool_not_allowed",
@@ -149,9 +144,14 @@ impl AgentRuntime {
                 crate::agent::runtime::batch_plan::fallback_invocation_record(tool_call);
             record.failure_kind = Some("tool_not_allowed".to_string());
             record.failure_layer = Some("runtime_tool_surface_policy".to_string());
-            return (result, record, Vec::new());
+            Some((result, record, Vec::new()))
+        };
+        if !self.tool_surface_policy.is_allowed(&tool_call.name) {
+            return reject(format!(
+                "tool_not_allowed: 工具 `{}` 不在当前允许的工具面内，已拒绝执行。",
+                tool_call.name
+            ));
         }
-        // P0-4：BatchExecute (`workspace_batch`) 子调用同样必须受 ToolSurfacePolicy 约束，防止经批处理绕过。
         if !self.tool_surface_policy.is_unrestricted()
             && pony_protocol::tool_contract::names::canonical_tool_name(&tool_call.name)
                 == Some("workspace_batch")
@@ -164,23 +164,27 @@ impl AgentRuntime {
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     if !child_name.is_empty() && !self.tool_surface_policy.is_allowed(child_name) {
-                        let message = format!(
+                        return reject(format!(
                             "tool_not_allowed: 批处理子调用 `{child_name}` 不在当前允许的工具面内，已拒绝执行。"
-                        );
-                        let result = crate::agent::tools::error_result(
-                            &tool_call.name,
-                            "tool_not_allowed",
-                            message,
-                            None,
-                        );
-                        let mut record =
-                            crate::agent::runtime::batch_plan::fallback_invocation_record(tool_call);
-                        record.failure_kind = Some("tool_not_allowed".to_string());
-                        record.failure_layer = Some("runtime_tool_surface_policy".to_string());
-                        return (result, record, Vec::new());
+                        ));
                     }
                 }
             }
+        }
+        None
+    }
+
+    pub(crate) fn execute_registered_tool_call_with_context(
+        &self,
+        tool_call: &ToolCall,
+        context: &ToolExecutionContext,
+    ) -> (
+        crate::agent::tools::ToolResult,
+        crate::agent::telemetry::CapabilityInvocationRecord,
+        Vec<HookTraceRecord>,
+    ) {
+        if let Some(rejected) = self.check_tool_surface_policy(tool_call) {
+            return rejected;
         }
         let skill_opt = self
             .capability_registry
@@ -678,7 +682,9 @@ impl AgentRuntime {
         let mut failure_layer = None;
 
         for action in actions {
-            let tool_result = if !self.tool_surface_policy.is_allowed(&action.tool_call.name) {
+            let tool_result = if self.tool_surface_policy.is_allowed(&action.tool_call.name) {
+                self.tool_executor.execute_with_context(&action.tool_call, context)
+            } else {
                 crate::agent::tools::error_result(
                     &action.tool_call.name,
                     "tool_not_allowed",
@@ -688,8 +694,6 @@ impl AgentRuntime {
                     ),
                     None,
                 )
-            } else {
-                self.tool_executor.execute_with_context(&action.tool_call, context)
             };
             let capability_failure = tool_result_failure_kind(&tool_result).or_else(|| {
                 if is_out_of_scope_tool_result(&tool_result) {

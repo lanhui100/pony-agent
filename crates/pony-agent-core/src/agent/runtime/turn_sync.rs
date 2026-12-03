@@ -279,16 +279,7 @@ impl AgentRuntime {
         }
 
         loop {
-            if self.is_turn_cancelled() {
-                return Err(self.fail_sync_turn_result(
-                    Some(provider_meta),
-                    display_message,
-                    self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
-                    tool_activities,
-                    hook_trace_records,
-                    "turn_cancelled: turn was cancelled or timed out".to_string(),
-                ));
-            }
+            if self.is_turn_cancelled() { return Err(self.fail_sync_turn_result(Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities, hook_trace_records, "turn_cancelled: turn was cancelled or timed out".to_string())); }
             // ── 1) 执行本 hop 的**整批**调用（段内可并发；规划与引擎接线见 `batch_plan`）──
             executed_calls.clear();
             executed_results.clear();
@@ -349,16 +340,7 @@ impl AgentRuntime {
                 }
             }
 
-            if self.is_turn_cancelled() {
-                return Err(self.fail_sync_turn_result(
-                    Some(provider_meta),
-                    display_message,
-                    self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
-                    tool_activities,
-                    hook_trace_records,
-                    "turn_cancelled: turn was cancelled or timed out".to_string(),
-                ));
-            }
+            if self.is_turn_cancelled() { return Err(self.fail_sync_turn_result(Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities, hook_trace_records, "turn_cancelled: turn was cancelled or timed out".to_string())); }
             // ── 2) 批后**一次** followup：N==1 走既有 1:1 入口（逐字不变），N>1 走批量入口 ──
             // wave-acp-delegate C6.1：step 边界增量落盘（上一 hop 已闭合，先落盘再发下一跳；
             // drain-on-success：失败保留缓冲可重试，终态 flush 仍负责剩余事件）。
@@ -400,16 +382,7 @@ impl AgentRuntime {
                     accumulated_fallback_reason,
                     &response,
                 );
-            if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) {
-                return Err(self.fail_sync_turn_result(
-                    Some(provider_meta),
-                    display_message,
-                    self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
-                    tool_activities,
-                    hook_trace_records,
-                    format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"),
-                ));
-            }
+            if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) { return Err(self.fail_sync_turn_result(Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities, hook_trace_records, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"))); }
 
             if let Some(error) = provider_failure_message(
                 &response.provider_mode,
@@ -476,8 +449,7 @@ impl AgentRuntime {
             }
 
             if let Some(next_tool_call) = next_tool_calls.first().cloned() {
-                let max_followups = self.effective_max_tool_followups();
-                if completed_hops >= max_followups {
+                if completed_hops >= self.effective_max_tool_followups() {
                     let recovery = recover_tool_followup_completion(
                         provider,
                         &planning_request,
@@ -485,7 +457,7 @@ impl AgentRuntime {
                         &hop_records,
                         &next_tool_call,
                         response.assistant_message.as_ref(),
-                        &build_tool_followup_limit_error(max_followups),
+                        &build_tool_followup_limit_error(self.effective_max_tool_followups()),
                         &context_observation,
                     );
                     provider_call_records.push(recovery.provider_call_record);
@@ -578,6 +550,27 @@ impl AgentRuntime {
         }
     }
 
+
+    fn early_turn_boundary_error(&self, usage: Option<&crate::agent::provider::TokenUsage>) -> Option<String> {
+        if self.is_turn_cancelled() { return Some("turn_cancelled: turn was cancelled or timed out".to_string()); }
+        self.token_budget_exceeded(usage).map(|(used, limit)| format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"))
+    }
+
+    fn fail_sync_early_boundary(
+        &self,
+        sync_turn_id: &str,
+        input: &TurnInput,
+        turn_started_at: &Instant,
+        provider_meta: &ProviderEventMeta,
+        display_message: String,
+        hook_trace_records: Vec<HookTraceRecord>,
+        error: String,
+    ) -> TurnResult {
+        let envelope = self.emit_sync_turn_failed(sync_turn_id, input, turn_started_at, Some(provider_meta), Vec::new(), Vec::new(), None, error.clone());
+        let mut result = self.fail_sync_turn_result(Some(provider_meta), display_message, self.telemetry_builder.failed_trace_before_tool(), Vec::new(), hook_trace_records, error);
+        self.apply_terminal_envelope_to_turn_result(&mut result, &envelope);
+        result
+    }
 
     pub fn run_turn(&self, input: TurnInput) -> TurnResult {
         self.run_turn_with_facts(input, RunTurnFacts::default())
@@ -791,31 +784,7 @@ impl AgentRuntime {
             otel_turn_scope.set_phase("failed");
             return result;
         }
-
-        if self.is_turn_cancelled() {
-            let error = "turn_cancelled: turn was cancelled or timed out".to_string();
-            let envelope = self.emit_sync_turn_failed(
-                &sync_turn_id,
-                &input,
-                &turn_started_at,
-                Some(&provider_meta),
-                Vec::new(),
-                Vec::new(),
-                None,
-                error.clone(),
-            );
-            let mut result = self.fail_sync_turn_result(
-                Some(&provider_meta),
-                prepared.display_message,
-                self.telemetry_builder.failed_trace_before_tool(),
-                Vec::new(),
-                initial_model_hook_trace_records.clone(),
-                error,
-            );
-            self.apply_terminal_envelope_to_turn_result(&mut result, &envelope);
-            otel_turn_scope.set_phase("failed");
-            return result;
-        }
+        if self.is_turn_cancelled() { otel_turn_scope.set_phase("failed"); return self.fail_sync_early_boundary(&sync_turn_id, &input, &turn_started_at, &provider_meta, prepared.display_message, initial_model_hook_trace_records, "turn_cancelled: turn was cancelled or timed out".to_string()); }
         let planned = match self.plan_turn_with_overflow_rescue(&input, super::overflow_rescue::EmptyInputMode::AllowEmpty, ask_injection.as_ref(), &mut prepared, &mut provider_meta) {
             Ok(planned) => planned,
             Err(error) => {
@@ -842,7 +811,6 @@ impl AgentRuntime {
                 return result;
             }
         };
-
         let PlannedTurn {
             first_decision,
             resolved_tool_call,
@@ -851,54 +819,7 @@ impl AgentRuntime {
             initial_decision_retry,
             planner_hook_trace_records,
         } = planned;
-        if self.is_turn_cancelled() {
-            let error = "turn_cancelled: turn was cancelled or timed out".to_string();
-            let envelope = self.emit_sync_turn_failed(
-                &sync_turn_id,
-                &input,
-                &turn_started_at,
-                Some(&provider_meta),
-                Vec::new(),
-                Vec::new(),
-                None,
-                error.clone(),
-            );
-            let mut result = self.fail_sync_turn_result(
-                Some(&provider_meta),
-                prepared.display_message,
-                self.telemetry_builder.failed_trace_before_tool(),
-                Vec::new(),
-                initial_model_hook_trace_records.clone(),
-                error,
-            );
-            self.apply_terminal_envelope_to_turn_result(&mut result, &envelope);
-            otel_turn_scope.set_phase("failed");
-            return result;
-        }
-        if let Some((used, limit)) = self.token_budget_exceeded(first_decision.token_usage.as_ref()) {
-            let error = format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}");
-            let envelope = self.emit_sync_turn_failed(
-                &sync_turn_id,
-                &input,
-                &turn_started_at,
-                Some(&provider_meta),
-                Vec::new(),
-                Vec::new(),
-                None,
-                error.clone(),
-            );
-            let mut result = self.fail_sync_turn_result(
-                Some(&provider_meta),
-                prepared.display_message,
-                self.telemetry_builder.failed_trace_before_tool(),
-                Vec::new(),
-                initial_model_hook_trace_records.clone(),
-                error,
-            );
-            self.apply_terminal_envelope_to_turn_result(&mut result, &envelope);
-            otel_turn_scope.set_phase("failed");
-            return result;
-        }
+        if let Some(err) = self.early_turn_boundary_error(first_decision.token_usage.as_ref()) { otel_turn_scope.set_phase("failed"); return self.fail_sync_early_boundary(&sync_turn_id, &input, &turn_started_at, &provider_meta, prepared.display_message, initial_model_hook_trace_records, err); }
         let PreparedTurn {
             user_message,
             display_message,

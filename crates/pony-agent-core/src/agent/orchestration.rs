@@ -981,58 +981,12 @@ pub fn subagent_in_workspace_with_provider(
 /// - `args.fork_context` 原样进入请求，由引擎决定是否 seed 父历史。
 ///
 /// 许可门 / 前后台语义 / provider 解析与旧入口逐字一致。
-fn default_subagent_denied_tools() -> Vec<String> {
-    crate::agent::subagent_runtime::DEFAULT_SUBAGENT_DENIED_TOOLS
-        .iter()
-        .map(|name| (*name).to_string())
-        .collect()
-}
-
-fn normalize_optional_allowed_tools(tools: Option<Vec<String>>) -> Option<Vec<String>> {
-    tools.map(|items| {
-        items
-            .into_iter()
-            .map(|item| item.trim().to_string())
-            .filter(|item| !item.is_empty())
-            .collect()
-    })
-}
-
-fn set_teammate_write_scopes(target: &str, scopes: Option<Vec<String>>) {
-    let mut guard = TEAM_STATE.teammate_write_scopes();
-    let map = guard.get_or_insert_with(HashMap::new);
-    match scopes {
-        Some(list) => {
-            map.insert(target.to_string(), list);
-        }
-        None => {
-            map.remove(target);
-        }
-    }
-}
-
-fn teammate_write_scopes(target: &str) -> Option<Vec<String>> {
-    let guard = TEAM_STATE.teammate_write_scopes();
-    guard.as_ref().and_then(|map| map.get(target).cloned())
-}
-
-fn set_teammate_allowed_tools(target: &str, tools: Option<Vec<String>>) {
-    let mut guard = TEAM_STATE.teammate_allowed_tools();
-    let map = guard.get_or_insert_with(HashMap::new);
-    match tools {
-        Some(list) => {
-            map.insert(target.to_string(), list);
-        }
-        None => {
-            map.remove(target);
-        }
-    }
-}
-
-fn teammate_allowed_tools(target: &str) -> Option<Vec<String>> {
-    let guard = TEAM_STATE.teammate_allowed_tools();
-    guard.as_ref().and_then(|map| map.get(target).cloned())
-}
+fn default_subagent_denied_tools() -> Vec<String> { crate::agent::subagent_runtime::DEFAULT_SUBAGENT_DENIED_TOOLS.iter().map(|s| (*s).to_string()).collect() }
+fn normalize_optional_allowed_tools(tools: Option<Vec<String>>) -> Option<Vec<String>> { tools.map(|v| v.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()) }
+fn set_teammate_write_scopes(target: &str, scopes: Option<Vec<String>>) { let mut g = TEAM_STATE.teammate_write_scopes(); let m = g.get_or_insert_with(HashMap::new); if let Some(l) = scopes { m.insert(target.to_string(), l); } else { m.remove(target); } }
+fn teammate_write_scopes(target: &str) -> Option<Vec<String>> { TEAM_STATE.teammate_write_scopes().as_ref().and_then(|m| m.get(target).cloned()) }
+fn set_teammate_allowed_tools(target: &str, tools: Option<Vec<String>>) { let mut g = TEAM_STATE.teammate_allowed_tools(); let m = g.get_or_insert_with(HashMap::new); if let Some(l) = tools { m.insert(target.to_string(), l); } else { m.remove(target); } }
+fn teammate_allowed_tools(target: &str) -> Option<Vec<String>> { TEAM_STATE.teammate_allowed_tools().as_ref().and_then(|m| m.get(target).cloned()) }
 
 pub fn subagent_in_workspace_with_context(
     args: SubagentArgs,
@@ -2120,33 +2074,12 @@ fn normalize_write_scopes(scopes: Vec<String>) -> Result<Vec<String>, String> {
     let mut normalized: Vec<String> = Vec::new();
     for scope in scopes {
         let scope = scope.trim();
-        if scope.is_empty() {
-            return Err("write scope must not be empty".to_string());
-        }
-        let slash_norm = scope.replace('\\', "/");
-        if slash_norm.starts_with('/')
-            || slash_norm.contains("..")
-            || slash_norm.contains(':')
-            || slash_norm == "."
-            || slash_norm.starts_with("./")
-        {
-            return Err(format!(
-                "write scope `{scope}` must be workspace-relative normal path without `.` / `..` / drive prefix"
-            ));
-        }
-        let clean = slash_norm.trim_end_matches('/');
-        if clean.is_empty()
-            || !std::path::Path::new(clean)
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-        {
-            return Err(format!(
-                "write scope `{scope}` must be workspace-relative normal path without `.` / `..` / drive prefix"
-            ));
-        }
-        if !normalized.iter().any(|existing| existing == scope) {
-            normalized.push(scope.to_string());
-        }
+        if scope.is_empty() { return Err("write scope must not be empty".to_string()); }
+        let s = scope.replace('\\', "/");
+        let clean = s.trim_end_matches('/');
+        let ok = !s.starts_with('/') && !s.contains("..") && !s.contains(':') && s != "." && !s.starts_with("./") && !clean.is_empty() && std::path::Path::new(clean).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !ok { return Err(format!("write scope `{scope}` must be workspace-relative normal path without `.` / `..` / drive prefix")); }
+        if !normalized.iter().any(|existing| existing == scope) { normalized.push(scope.to_string()); }
     }
     Ok(normalized)
 }

@@ -175,7 +175,7 @@ impl ToolRouter {
                             | PermissionZone::TrustedSkillRoot
                     ) {
                         if purpose == crate::path_permission::PathPurpose::Write {
-                            self.enforce_allowed_write_scopes(
+                            Self::enforce_allowed_write_scopes(
                                 &permission.canonical,
                                 &root,
                                 permission.zone,
@@ -189,7 +189,7 @@ impl ToolRouter {
                     // 返回 AuthorizedExternal；只读授权在 classify 内即被拒绝。
                     if permission.zone == PermissionZone::AuthorizedExternal {
                         if purpose == crate::path_permission::PathPurpose::Write {
-                            self.enforce_allowed_write_scopes(
+                            Self::enforce_allowed_write_scopes(
                                 &permission.canonical,
                                 &root,
                                 permission.zone,
@@ -227,7 +227,6 @@ impl ToolRouter {
     /// - `Some([...])`：仅允许写入匹配工作区相对路径组件前缀的文件 + 受控 `.tmp`，
     ///   并拒绝借宿主 `AuthorizedExternal` 绕过。
     fn enforce_allowed_write_scopes(
-        &self,
         canonical: &Path,
         root: &Path,
         zone: crate::path_permission::PermissionZone,

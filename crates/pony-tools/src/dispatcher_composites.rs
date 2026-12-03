@@ -134,7 +134,9 @@ impl ToolExecutor for GovernedToolExecutor {
             context.workspace_root = Some(workspace_root.display().to_string());
         }
         if context.allowed_write_scopes.is_none() {
-            context.allowed_write_scopes = exec_context.allowed_write_scopes.clone();
+            context
+                .allowed_write_scopes
+                .clone_from(&exec_context.allowed_write_scopes);
         }
         if exec_context.sanitize_env {
             context.sanitize_env = true;

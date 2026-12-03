@@ -136,7 +136,7 @@ thread_local! {
 }
 
 pub fn current_subagent_depth() -> u32 {
-    ACTIVE_SUBAGENT_DEPTH.with(|depth| depth.get())
+    ACTIVE_SUBAGENT_DEPTH.with(std::cell::Cell::get)
 }
 
 pub struct SubagentDepthGuard {
@@ -788,6 +788,42 @@ impl HostTurnEngine {
     }
 
     /// 完整派发请求的建栈实现（workspace / id / fork_context 的唯一落点）。
+    #[allow(clippy::too_many_arguments)]
+    fn finalize_subagent_ok(
+        &self,
+        session_id: &str,
+        turn_result: crate::agent::runtime::TurnResult,
+        was_cancelled: bool,
+        post_check_scopes: Option<&[String]>,
+        pre_turn_git_snapshot: Option<&GitDirtySnapshot>,
+        post_check_root: &Path,
+        worktree_lease: Option<GitWorktreeLease>,
+    ) -> Result<SubagentRunOutcome, String> {
+        if was_cancelled {
+            self.finish_subagent_tracking(session_id, SubagentTrackingOutcome::Cancelled);
+            return Err("subagent_cancelled".to_string());
+        }
+        if let (Some(scopes), Some(before_snapshot)) = (post_check_scopes, pre_turn_git_snapshot) {
+            let violations = detect_git_write_scope_violations(post_check_root, before_snapshot, scopes);
+            if !violations.is_empty() {
+                self.finish_subagent_tracking(session_id, SubagentTrackingOutcome::Failed("write_scope_violation"));
+                return Err(format!("write_scope_violation: subagent modified files outside allowed write_scopes {scopes:?}: {violations:?}"));
+            }
+        }
+        let outcome = if turn_result.phase == "failed" { SubagentTrackingOutcome::Failed("subagent_turn_failed") } else { SubagentTrackingOutcome::Completed };
+        self.finish_subagent_tracking(session_id, outcome);
+        let mut final_text = if turn_result.assistant_message.trim().is_empty() { turn_result.session_summary } else { turn_result.assistant_message };
+        if let Some(mut lease) = worktree_lease {
+            let changed = lease.changed_files();
+            if !changed.is_empty() {
+                lease.keep();
+                use std::fmt::Write as _;
+                let _ = write!(final_text, "\n\n[worktree: {} | changed: {}]", lease.worktree_path().display(), changed.join(", "));
+            }
+        }
+        Ok(SubagentRunOutcome { final_text, session_id: session_id.to_string() })
+    }
+
     fn run_turn_with_request(
         &self,
         request: &SubagentRunRequest<'_>,
@@ -860,36 +896,8 @@ impl HostTurnEngine {
             self.resolve_child_workspace_id(request.workspace_id, inherited_workspace_id, &workspace_root);
         // W3b：共享会话存储句柄在父线程克隆后 move 进 worker（`self` 不跨线程）。
         let shared_sessions = self.shared_sessions.clone();
-        let effective_write_scopes = request.write_scopes.map(|scopes| scopes.to_vec());
-        let mut effective_denied_tools: Vec<String> = match request.denied_tools {
-            Some(denied) => denied.to_vec(),
-            None => DEFAULT_SUBAGENT_DENIED_TOOLS
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect(),
-        };
-        if effective_write_scopes.is_some() {
-            // 带写域约束的子智能体默认禁用后台 JobStart，防止延迟写绕过回合后 git 越界检测。
-            if !effective_denied_tools.iter().any(|item| item == "job_start") {
-                effective_denied_tools.push("job_start".to_string());
-            }
-        }
-        if effective_write_scopes.as_deref() == Some(&[]) {
-            for ro_denied in [
-                "workspace_write_file",
-                "workspace_edit_file",
-                "workspace_run_command",
-                "job_start",
-            ] {
-                if !effective_denied_tools.iter().any(|item| item == ro_denied) {
-                    effective_denied_tools.push(ro_denied.to_string());
-                }
-            }
-        }
-        let tool_surface_policy = crate::agent::runtime::ToolSurfacePolicy {
-            allowed_tools: request.allowed_tools.map(|tools| tools.to_vec()),
-            denied_tools: effective_denied_tools,
-        };
+        let effective_write_scopes = request.write_scopes.map(<[String]>::to_vec);
+        let tool_surface_policy = build_subagent_tool_surface_policy(request, effective_write_scopes.as_deref());
         let max_tool_followups = request.max_tool_followups;
         let max_tokens = request.max_tokens;
         let parent_turn_cancel = request.cancellation.cloned();
@@ -918,78 +926,21 @@ impl HostTurnEngine {
         // AgentRuntime 的 Send+Sync 不作为对外契约假设：runtime 在工作线程
         // 内部构建并持有，跨线程只传 outcome（TurnResult: Clone + Send 数据）。
         let (tx, rx) = mpsc::channel::<Result<crate::agent::runtime::TurnResult, String>>();
+        let worker_spec = SubagentWorkerSpec {
+            workspace_root: effective_workspace_root, effective_write_scopes, tool_surface_policy,
+            turn_cancel: worker_turn_cancel.clone(), max_tool_followups, max_tokens,
+            cooldown: worker_cooldown, shared_sessions, selection, parent_traceparent,
+            prompt: prompt_owned, session_id: thread_session_id, history, workspace_id,
+        };
         let worker = std::thread::spawn(move || {
             let _scope_ctx = worker_scope.map(enter_active_subagent_scope);
             let _depth_guard = enter_subagent_depth(child_depth);
-            if worker_cancel_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
-                || worker_turn_cancel.is_cancelled()
-            {
+            if worker_cancel_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled) || worker_turn_cancel.is_cancelled() {
                 let _ = tx.send(Err("subagent_cancelled".to_string()));
                 return;
             }
-            // Wave-61 C.2：并发许可必须**随工作线程**存活。父线程在超时分支提前 return 时
-            // worker 仍在跑（孤儿会话），若许可留在父线程会被提前归还，实际并发会突破
-            // 生效并发上限。move 进本线程后，只有线程真正结束才归还。
             let _inflight = inflight;
-            let result = catch_unwind(AssertUnwindSafe(move || {
-                // Wave-61 C12.2：本 worker 是裸 `std::thread::spawn`（**无** reactor），
-                // 之所以安全，是因为 provider 侧所有 reqwest/tokio future（`send()` /
-                // `text()` / `stream.next()` / `tokio::time::timeout(...)`）都已在 **async
-                // 块内**构造，future 自身的创建不再触碰 `Handle::current()`；
-                // 实际轮询统一走 `runtime_helper::block_on`（无 handle 时回落到进程级静态
-                // Runtime）。因此这里**不需要**再 `rt.enter()`，保持裸线程即可。
-
-                // 独立建栈：默认不共享宿主 SessionStore / ProviderRegistryStore。
-                // W3b：宿主注入了共享会话存储时复用它 —— 队友会话由此进入宿主 `list_sessions()`。
-                let mut builder = AgentRuntimeBuilder::new()
-                    .workspace_root(effective_workspace_root)
-                    .allowed_write_scopes(effective_write_scopes)
-                    .tool_surface_policy(tool_surface_policy)
-                    .turn_cancellation(Some(worker_turn_cancel))
-                    .max_tool_followups(max_tool_followups)
-                    .max_tokens(max_tokens)
-                    .sanitize_env(true);
-                if let Some(cooldown) = worker_cooldown {
-                    builder = builder.cooldown_registry(cooldown);
-                }
-                if let Some(shared_sessions) = shared_sessions {
-                    builder = builder.shared_session_store(shared_sessions);
-                }
-                // W2：有显式选择时用 FixedSelectionResolver 固定本栈 provider（宿主继承/覆盖）。
-                if let Some(selection) = selection {
-                    builder = builder.provider_resolver(Box::new(
-                        FixedSelectionResolver::new(selection),
-                    ));
-                }
-                let mut runtime = builder.build();
-                // W3 trace：父 traceparent 在建栈后、跑 turn 前注入（本栈后续 turn 一律继承）。
-                if let Some(parent_traceparent) = parent_traceparent {
-                    runtime.set_parent_traceparent(Some(parent_traceparent));
-                }
-                let input = TurnInput {
-                    message: prompt_owned,
-                    display_message: None,
-                    provider_id: None,
-                    model_id: None,
-                    reasoning_effort: None,
-                    workspace_mode: None,
-                    session_id: Some(thread_session_id),
-                    node_id: None,
-                    history,
-                    images: Vec::new(),
-                    workspace_id,
-                    plan_execution_approval: None,
-                    tool_authorization_mode: None,
-                };
-                runtime.run_turn(input)
-            }));
-            let mapped = match result {
-                Ok(turn_result) => Ok(turn_result),
-                Err(_) => Err("subagent_engine_panicked".to_string()),
-            };
-            let _ = tx.send(mapped);
-            // 发送后仍有 TurnResult 持有工作线程栈上数据， join 前不退出：
-            // 超时路径下工作线程被有意遗留（孤儿），TurnResult 随线程存活。
+            let _ = tx.send(run_subagent_worker_turn(worker_spec));
         });
 
         // 4) 超时检测：≤1s 粒度 recv_timeout 自旋。
@@ -1038,54 +989,7 @@ impl HostTurnEngine {
                             .as_deref()
                             .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
                         || turn_cancel.is_cancelled();
-                    if was_cancelled {
-                        self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Cancelled);
-                        return Err("subagent_cancelled".to_string());
-                    }
-                    // 阶段 ②：对带 write_scopes 约束的子智能体做回合后 git 变更越界检测（先于单次终态收敛）。
-                    if let (Some(scopes), Some(before_snapshot)) =
-                        (post_check_scopes.as_deref(), pre_turn_git_snapshot.as_ref())
-                    {
-                        let violations = detect_git_write_scope_violations(
-                            &post_check_root,
-                            before_snapshot,
-                            scopes,
-                        );
-                        if !violations.is_empty() {
-                            self.finish_subagent_tracking(
-                                &session_id,
-                                SubagentTrackingOutcome::Failed("write_scope_violation"),
-                            );
-                            return Err(format!(
-                                "write_scope_violation: subagent modified files outside allowed write_scopes {:?}: {:?}",
-                                scopes, violations
-                            ));
-                        }
-                    }
-                    let outcome = if turn_result.phase == "failed" {
-                        SubagentTrackingOutcome::Failed("subagent_turn_failed")
-                    } else {
-                        SubagentTrackingOutcome::Completed
-                    };
-                    self.finish_subagent_tracking(&session_id, outcome);
-                    let mut final_text = if turn_result.assistant_message.trim().is_empty() {
-                        turn_result.session_summary.clone()
-                    } else {
-                        turn_result.assistant_message.clone()
-                    };
-                    if let Some(mut lease) = worktree_lease.take() {
-                        let changed = lease.changed_files();
-                        if !changed.is_empty() {
-                            lease.keep();
-                            final_text.push_str(&format!(
-                                "\n\n[worktree: {} | changed: {}]",
-                                lease.worktree_path().display(),
-                                changed.join(", ")
-                            ));
-                        }
-                        // changed.is_empty() 时由 Drop 自动 cleanup
-                    }
-                    return Ok(SubagentRunOutcome { final_text, session_id });
+                    return self.finalize_subagent_ok(&session_id, turn_result, was_cancelled, post_check_scopes.as_deref(), pre_turn_git_snapshot.as_ref(), &post_check_root, worktree_lease.take());
                 }
                 Ok(Err(panic_msg)) => {
                     let _ = worker.join();
@@ -1115,6 +1019,83 @@ impl HostTurnEngine {
 }
 
 
+
+
+
+struct SubagentWorkerSpec {
+    workspace_root: PathBuf,
+    effective_write_scopes: Option<Vec<String>>,
+    tool_surface_policy: crate::agent::runtime::ToolSurfacePolicy,
+    turn_cancel: Arc<pony_protocol::budget::CancellationToken>,
+    max_tool_followups: Option<usize>,
+    max_tokens: Option<u64>,
+    cooldown: Option<Arc<crate::agent::provider::ProviderCooldownRegistry>>,
+    shared_sessions: Option<Arc<std::sync::RwLock<crate::agent::session::SessionStore>>>,
+    selection: Option<ResolvedProviderSelection>,
+    parent_traceparent: Option<String>,
+    prompt: String,
+    session_id: String,
+    history: Vec<crate::agent::session::TurnHistoryMessage>,
+    workspace_id: Option<String>,
+}
+
+fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::runtime::TurnResult, String> {
+    match catch_unwind(AssertUnwindSafe(move || {
+        let mut builder = AgentRuntimeBuilder::new()
+            .workspace_root(spec.workspace_root)
+            .allowed_write_scopes(spec.effective_write_scopes)
+            .tool_surface_policy(spec.tool_surface_policy)
+            .turn_cancellation(Some(spec.turn_cancel))
+            .max_tool_followups(spec.max_tool_followups)
+            .max_tokens(spec.max_tokens)
+            .enable_env_sanitization();
+        if let Some(cooldown) = spec.cooldown { builder = builder.cooldown_registry(cooldown); }
+        if let Some(shared_sessions) = spec.shared_sessions { builder = builder.shared_session_store(shared_sessions); }
+        if let Some(selection) = spec.selection { builder = builder.provider_resolver(Box::new(FixedSelectionResolver::new(selection))); }
+        let mut runtime = builder.build();
+        if let Some(parent_traceparent) = spec.parent_traceparent { runtime.set_parent_traceparent(Some(parent_traceparent)); }
+        runtime.run_turn(TurnInput {
+            message: spec.prompt,
+            display_message: None,
+            provider_id: None,
+            model_id: None,
+            reasoning_effort: None,
+            workspace_mode: None,
+            session_id: Some(spec.session_id),
+            node_id: None,
+            history: spec.history,
+            images: Vec::new(),
+            workspace_id: spec.workspace_id,
+            plan_execution_approval: None,
+            tool_authorization_mode: None,
+        })
+    })) {
+        Ok(turn_result) => Ok(turn_result),
+        Err(_) => Err("subagent_engine_panicked".to_string()),
+    }
+}
+
+fn build_subagent_tool_surface_policy(
+    request: &SubagentRunRequest<'_>,
+    effective_write_scopes: Option<&[String]>,
+) -> crate::agent::runtime::ToolSurfacePolicy {
+    let mut denied: Vec<String> = match request.denied_tools {
+        Some(items) => items.to_vec(),
+        None => DEFAULT_SUBAGENT_DENIED_TOOLS.iter().map(|name| (*name).to_string()).collect(),
+    };
+    if effective_write_scopes.is_some() && !denied.iter().any(|item| item == "job_start") {
+        denied.push("job_start".to_string());
+    }
+    if effective_write_scopes == Some(&[]) {
+        for ro_denied in ["workspace_write_file", "workspace_edit_file", "workspace_run_command", "job_start"] {
+            if !denied.iter().any(|item| item == ro_denied) { denied.push(ro_denied.to_string()); }
+        }
+    }
+    crate::agent::runtime::ToolSurfacePolicy {
+        allowed_tools: request.allowed_tools.map(<[String]>::to_vec),
+        denied_tools: denied,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitPathFingerprint {
@@ -1214,7 +1195,7 @@ pub fn capture_git_dirty_snapshot(workspace_root: &Path) -> Option<GitDirtySnaps
                 continue;
             };
             let meta = std::fs::metadata(workspace_root.join(&rel_path)).ok();
-            let len = meta.as_ref().map(|m| m.len());
+            let len = meta.as_ref().map(std::fs::Metadata::len);
             let modified_ns = meta
                 .as_ref()
                 .and_then(|m| m.modified().ok())

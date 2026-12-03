@@ -143,16 +143,19 @@ impl AgentRuntimeBuilder {
         self
     }
 
+    #[must_use]
     pub fn allowed_write_scopes(mut self, scopes: Option<Vec<String>>) -> Self {
         self.allowed_write_scopes = scopes;
         self
     }
 
+    #[must_use]
     pub fn tool_surface_policy(mut self, policy: ToolSurfacePolicy) -> Self {
         self.tool_surface_policy = Some(policy);
         self
     }
 
+    #[must_use]
     pub fn turn_cancellation(
         mut self,
         token: Option<Arc<pony_protocol::budget::CancellationToken>>,
@@ -161,18 +164,21 @@ impl AgentRuntimeBuilder {
         self
     }
 
+    #[must_use]
     pub fn max_tool_followups(mut self, max_followups: Option<usize>) -> Self {
         self.max_tool_followups = max_followups;
         self
     }
 
+    #[must_use]
     pub fn max_tokens(mut self, max_tokens: Option<u64>) -> Self {
         self.max_tokens = max_tokens;
         self
     }
 
-    pub fn sanitize_env(mut self, sanitize: bool) -> Self {
-        self.sanitize_env = sanitize;
+    #[must_use]
+    pub fn enable_env_sanitization(mut self) -> Self {
+        self.sanitize_env = true;
         self
     }
 

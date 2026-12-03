@@ -559,28 +559,11 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                         "type": "string",
                         "description": "本次子任务简述，用于跟踪与显示"
                     },
-                    "run_in_background": {
-                        "type": "boolean",
-                        "description": "是否在后台执行"
-                    },
-                    "fork_context": {
-                        "type": "boolean",
-                        "description": "是否继承当前会话上下文"
-                    },
-                    "write_scopes": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "可选工作区相对写域白名单；省略则继承父工作区全写权限，空数组 [] 表示严格只读"
-                    },
-                    "allowed_tools": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用子智能体默认裁剪工具面"
-                    },
-                    "use_worktree": {
-                        "type": "boolean",
-                        "description": "可选：是否为写型子智能体创建独立 Git Worktree 隔离工作目录（便于并行编译/测试与 Lead 审查合入）"
-                    }
+                    "run_in_background": { "type": "boolean", "description": "是否在后台执行" },
+                    "fork_context": { "type": "boolean", "description": "是否继承当前会话上下文" },
+                    "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单；省略则继承父工作区全写权限，空数组 [] 表示严格只读" },
+                    "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用子智能体默认裁剪工具面" },
+                    "use_worktree": { "type": "boolean", "description": "可选：是否为写型子智能体创建独立 Git Worktree 隔离工作目录（便于并行编译/测试与 Lead 审查合入）" }
                 },
                 "required": ["prompt", "description"],
                 "additionalProperties": false
@@ -639,20 +622,9 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                         "type": "string",
                         "description": "队友系统角色提示词与初始任务"
                     },
-                    "context": {
-                        "type": "string",
-                        "description": "fresh 或 fork，默认 fresh"
-                    },
-                    "write_scopes": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "可选工作区相对写域白名单；省略则继承父工作区全写权限，空数组 [] 表示严格只读"
-                    },
-                    "allowed_tools": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用队友默认裁剪工具面"
-                    }
+                    "context": { "type": "string", "description": "fresh 或 fork，默认 fresh" },
+                    "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单；省略则继承父工作区全写权限，空数组 [] 表示严格只读" },
+                    "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用队友默认裁剪工具面" }
                 },
                 "required": ["name", "description", "prompt"],
                 "additionalProperties": false
