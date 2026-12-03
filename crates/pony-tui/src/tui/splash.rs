@@ -557,6 +557,77 @@ fn splash_session_workspace_label(item: &SessionItem) -> Option<&str> {
         })
 }
 
+/// 渲染单条空态「最近会话」行：左侧纯会话摘要，右侧 `<workspace> · <updated_at>` 右对齐。
+/// 宽度不足时优先保底摘要（≥20 列）并截断或隐去 workspace，避免长工作区名挤占摘要。
+fn splash_recent_row_line(item: &SessionItem, row_budget: usize, selected: bool) -> Line<'static> {
+    const MIN_TITLE_WIDTH: usize = 20;
+    const MAX_WS_WIDTH: usize = 20;
+    const MIN_WS_WIDTH: usize = 4;
+    const META_SEP: &str = " · ";
+    const META_SEP_W: usize = 3;
+
+    let time_text = ellipsize_width(&item.updated_at, row_budget.saturating_sub(2));
+    let time_w = str_width(&time_text);
+
+    let ws_cap = (row_budget / 4).min(MAX_WS_WIDTH);
+    let ws_avail = row_budget.saturating_sub(MIN_TITLE_WIDTH + 2 + META_SEP_W + time_w);
+    let ws_budget = ws_avail.min(ws_cap);
+    let ws_text = splash_session_workspace_label(item)
+        .filter(|_| ws_budget >= MIN_WS_WIDTH)
+        .map(|ws| ellipsize_width(ws, ws_budget))
+        .filter(|ws| !ws.is_empty());
+
+    let (min_gap, right_w) = match &ws_text {
+        Some(ws) => (2, str_width(ws) + META_SEP_W + time_w),
+        None => (1, time_w),
+    };
+    let title_budget = row_budget.saturating_sub(right_w + min_gap);
+    let title_text = ellipsize_width(&item.title, title_budget);
+    let used = str_width(&title_text) + right_w;
+    let gap = row_budget.saturating_sub(used).max(min_gap);
+
+    let (ptr, ptr_style, title_style, gap_style, ws_style, sep_style, time_style) = if selected {
+        (
+            "▸ ",
+            Style::default()
+                .fg(theme::ACCENT)
+                .bg(theme::SURFACE_SEL)
+                .add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme::INK)
+                .bg(theme::SURFACE_SEL)
+                .add_modifier(Modifier::BOLD),
+            Style::default().bg(theme::SURFACE_SEL),
+            Style::default().fg(theme::INK_SOFT).bg(theme::SURFACE_SEL),
+            Style::default().fg(theme::MUTED).bg(theme::SURFACE_SEL),
+            Style::default().fg(theme::MUTED).bg(theme::SURFACE_SEL),
+        )
+    } else {
+        (
+            "› ",
+            Style::default().fg(theme::ACCENT_DIM),
+            ink_soft(),
+            Style::default(),
+            muted(),
+            faint(),
+            faint(),
+        )
+    };
+
+    let mut spans = vec![
+        Span::raw("  "),
+        Span::styled(ptr, ptr_style),
+        Span::styled(title_text, title_style),
+        Span::styled(" ".repeat(gap), gap_style),
+    ];
+    if let Some(ws) = ws_text {
+        spans.push(Span::styled(ws, ws_style));
+        spans.push(Span::styled(META_SEP, sep_style));
+    }
+    spans.push(Span::styled(time_text, time_style));
+    Line::from(spans)
+}
+
 /// 空态工作台引导区：发丝分隔线 + 宽屏双栏（精选命令 + 常用快捷键）/ 窄屏单栏 + 可选最近会话预览。
 pub fn splash_workbench_lines(
     state: &TuiState,
@@ -654,45 +725,7 @@ pub fn splash_workbench_lines(
             ]));
             for (idx, item) in recent.iter().enumerate() {
                 let selected = state.splash_recent_selected == Some(idx);
-                let right = ellipsize_width(&item.updated_at, row_budget.saturating_sub(2));
-                let left_budget = row_budget.saturating_sub(str_width(&right) + 1);
-                let raw_left = match splash_session_workspace_label(item) {
-                    Some(ws) => format!("{ws} · {}", item.title),
-                    None => item.title.clone(),
-                };
-                let left = ellipsize_width(&raw_left, left_budget);
-                let used = str_width(&left) + str_width(&right);
-                let gap = row_budget.saturating_sub(used).max(1);
-                let (ptr, ptr_style, left_style, gap_style, right_style) = if selected {
-                    (
-                        "▸ ",
-                        Style::default()
-                            .fg(theme::ACCENT)
-                            .bg(theme::SURFACE_SEL)
-                            .add_modifier(Modifier::BOLD),
-                        Style::default()
-                            .fg(theme::INK)
-                            .bg(theme::SURFACE_SEL)
-                            .add_modifier(Modifier::BOLD),
-                        Style::default().bg(theme::SURFACE_SEL),
-                        Style::default().fg(theme::MUTED).bg(theme::SURFACE_SEL),
-                    )
-                } else {
-                    (
-                        "› ",
-                        Style::default().fg(theme::ACCENT_DIM),
-                        ink_soft(),
-                        Style::default(),
-                        faint(),
-                    )
-                };
-                lines.push(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(ptr, ptr_style),
-                    Span::styled(left, left_style),
-                    Span::styled(" ".repeat(gap), gap_style),
-                    Span::styled(right, right_style),
-                ]));
+                lines.push(splash_recent_row_line(item, row_budget, selected));
             }
         }
     }
