@@ -139,6 +139,7 @@ pub fn current_subagent_depth() -> u32 {
     ACTIVE_SUBAGENT_DEPTH.with(std::cell::Cell::get)
 }
 
+#[derive(Debug)]
 pub struct SubagentDepthGuard {
     prev: u32,
 }
@@ -1313,6 +1314,7 @@ fn rel_path_matches_write_scopes(rel_path: &str, allowed_scopes: &[String]) -> b
 }
 
 /// 阶段 ③：子智能体可选 Git Worktree 隔离租约（带 Drop 兜底自动清理，避免超时/取消/异常泄漏）。
+#[derive(Debug)]
 pub struct GitWorktreeLease {
     repo_root: PathBuf,
     worktree_path: PathBuf,

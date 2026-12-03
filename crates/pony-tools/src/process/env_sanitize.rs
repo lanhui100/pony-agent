@@ -6,6 +6,7 @@ thread_local! {
     static SENSITIVE_ENV_SANITIZATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+#[derive(Debug)]
 pub struct SensitiveEnvSanitizationGuard {
     prev: bool,
 }
