@@ -14,30 +14,34 @@ fn master_rgb_at(cols: usize, rows: usize, rgb: &[u8], x: usize, y: usize) -> [u
 /// 这是「单一真值源 = 官方母版重采样」的编译期 + 运行期双重锚点。
 #[test]
 fn splash_coverage_tables_match_declared_dims() {
-    assert_eq!(splash_coverage::RICH_COLS, 18, "Rich 档列数");
-    assert_eq!(splash_coverage::RICH_ROWS, 20, "Rich 档子像素行数");
-    assert_eq!(splash_coverage::COMPACT_COLS, 12, "Compact 档列数");
-    assert_eq!(splash_coverage::COMPACT_ROWS, 14, "Compact 档子像素行数");
+    assert_eq!(splash_coverage::RICH_COLS, 22, "Rich 档列数");
+    assert_eq!(splash_coverage::RICH_SUB_COLS, 44, "Rich 档横向子像素列数");
+    assert_eq!(splash_coverage::RICH_ROWS, 24, "Rich 档纵向子像素行数");
+    assert_eq!(splash_coverage::COMPACT_COLS, 14, "Compact 档列数");
+    assert_eq!(splash_coverage::COMPACT_SUB_COLS, 28, "Compact 档横向子像素列数");
+    assert_eq!(splash_coverage::COMPACT_ROWS, 16, "Compact 档纵向子像素行数");
+    assert_eq!(splash_coverage::RICH_SUB_COLS, splash_coverage::RICH_COLS * 2);
+    assert_eq!(splash_coverage::COMPACT_SUB_COLS, splash_coverage::COMPACT_COLS * 2);
 
     assert_eq!(
         splash_coverage::RICH_COVERAGE.len(),
-        splash_coverage::RICH_COLS * splash_coverage::RICH_ROWS,
-        "Rich 覆盖率表长度必须 = 列 × 子像素行"
+        splash_coverage::RICH_SUB_COLS * splash_coverage::RICH_ROWS,
+        "Rich 覆盖率表长度必须 = 横向子像素 × 纵向子像素"
     );
     assert_eq!(
         splash_coverage::COMPACT_COVERAGE.len(),
-        splash_coverage::COMPACT_COLS * splash_coverage::COMPACT_ROWS,
-        "Compact 覆盖率表长度必须 = 列 × 子像素行"
+        splash_coverage::COMPACT_SUB_COLS * splash_coverage::COMPACT_ROWS,
+        "Compact 覆盖率表长度必须 = 横向子像素 × 纵向子像素"
     );
     // 真色表与覆盖率表同序、同基数：每子像素 3 字节。
     assert_eq!(
         splash_coverage::RICH_RGB.len(),
-        splash_coverage::RICH_COLS * splash_coverage::RICH_ROWS * 3,
+        splash_coverage::RICH_SUB_COLS * splash_coverage::RICH_ROWS * 3,
         "Rich 真色表长度必须 = 子像素数 × 3"
     );
     assert_eq!(
         splash_coverage::COMPACT_RGB.len(),
-        splash_coverage::COMPACT_COLS * splash_coverage::COMPACT_ROWS * 3,
+        splash_coverage::COMPACT_SUB_COLS * splash_coverage::COMPACT_ROWS * 3,
         "Compact 真色表长度必须 = 子像素数 × 3"
     );
     // 子像素行必须为偶数（一个半块字符 = 上下 2 行）。
@@ -66,9 +70,9 @@ fn splash_coverage_tables_match_declared_dims() {
 
 #[test]
 fn splash_logo_asset_decodes_for_image_protocol() {
-    // 位图由同一 master 高分辨率直出，铺满 Rich 档字符矩形（18×10 格 × 8×16 像素 × 4 超采样）。
+    // 位图由同一 master 高分辨率直出，铺满 Rich 档字符矩形（22×12 格 × 8×16 像素 × 4 超采样）。
     let img = image::load_from_memory(SPLASH_LOGO_PNG).expect("内嵌品牌标必须可解码");
-    assert_eq!((img.width(), img.height()), (576, 640));
+    assert_eq!((img.width(), img.height()), (704, 768));
 }
 
 #[test]
@@ -213,7 +217,7 @@ fn splash_probe_never_reads_stdin() {
 /// 覆盖率 ≥50% 的子像素里，绝大多数必须有明显彩度，且色相分布同时覆盖紫系与暖金系。
 #[test]
 fn splash_master_rgb_table_keeps_master_colors() {
-    let cols = splash_coverage::RICH_COLS;
+    let cols = splash_coverage::RICH_SUB_COLS;
     let rows = splash_coverage::RICH_ROWS;
     let mut covered = 0usize;
     let mut chromatic = 0usize;
@@ -278,13 +282,13 @@ fn splash_master_rgb_table_keeps_master_colors() {
 fn splash_master_rgb_aligns_with_coverage() {
     for (cols, rows, cov, rgb) in [
         (
-            splash_coverage::RICH_COLS,
+            splash_coverage::RICH_SUB_COLS,
             splash_coverage::RICH_ROWS,
             &splash_coverage::RICH_COVERAGE[..],
             &splash_coverage::RICH_RGB[..],
         ),
         (
-            splash_coverage::COMPACT_COLS,
+            splash_coverage::COMPACT_SUB_COLS,
             splash_coverage::COMPACT_ROWS,
             &splash_coverage::COMPACT_COVERAGE[..],
             &splash_coverage::COMPACT_RGB[..],
@@ -319,13 +323,13 @@ fn splash_master_rgb_differs_from_canvas() {
     let canvas = SPLASH_CANVAS_RGB;
     for (cols, rows, cov, rgb) in [
         (
-            splash_coverage::RICH_COLS,
+            splash_coverage::RICH_SUB_COLS,
             splash_coverage::RICH_ROWS,
             &splash_coverage::RICH_COVERAGE[..],
             &splash_coverage::RICH_RGB[..],
         ),
         (
-            splash_coverage::COMPACT_COLS,
+            splash_coverage::COMPACT_SUB_COLS,
             splash_coverage::COMPACT_ROWS,
             &splash_coverage::COMPACT_COVERAGE[..],
             &splash_coverage::COMPACT_RGB[..],
@@ -511,15 +515,12 @@ fn splash_banner_grid_matches_tier() {
         assert_eq!(lines.len(), rows / 2, "字符行数必须 = 子像素行/2");
 
         for (r, line) in lines.iter().enumerate() {
-            // spans[0] 是前导空格，其后恰好 cols 个品牌格（"▀" 或空白 " "），再接信息列。
+            // spans[0] 是前导空格，其后恰好 cols 个品牌格（2×2 象限块字符或空白），再接信息列。
             let cells = line
                 .spans
                 .iter()
                 .skip(1)
-                .take_while(|span| {
-                    let c = span.content.as_ref();
-                    c == "▀" || c == " "
-                })
+                .take_while(|span| QUADRANT_GLYPHS.contains(&span.content.as_ref()))
                 .count();
             assert_eq!(cells, cols, "第 {r} 行品牌格数必须 = 列数 {cols}");
             // 行宽不超过「前导 1 + 列 cols + 分隔 4 + 信息列」的合理上界（防跑飞）。
@@ -851,4 +852,20 @@ fn splash_recent_row_caps_long_workspace_and_hides_it_on_narrow_width() {
     assert!(!narrow_text.contains("very-long"), "窄屏应优先隐去 workspace：{narrow_text:?}");
     assert!(narrow_text.ends_with("11-21 14:05"), "窄屏时间仍应右端对齐：{narrow_text:?}");
     assert_eq!(narrow_row.width(), 2 + 32);
+}
+
+#[test]
+fn splash_quadrant_span_preserves_horizontal_subpixel_edges() {
+    let ink = [235u8, 120, 75];
+    let bg = SPLASH_CANVAS_RGB;
+    // 左半列亮、右半列暗 → 必须选左半块 `▌`，保留横向边缘
+    let left_half = splash_quadrant_span([ink, bg, ink, bg]);
+    assert_eq!(left_half.content.as_ref(), "▌");
+    // 仅左上子像素亮 → 必须选 `▘`
+    let top_left = splash_quadrant_span([ink, bg, bg, bg]);
+    assert_eq!(top_left.content.as_ref(), "▘");
+    // 全画布底色 → 退化为无样式空格
+    let empty = splash_quadrant_span([bg, bg, bg, bg]);
+    assert_eq!(empty.content.as_ref(), " ");
+    assert_eq!(empty.style, Style::default());
 }
