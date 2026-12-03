@@ -1332,7 +1332,7 @@ pub(crate) fn tui_event_loop(
     Ok(ctx.state.session_id)
 }
 
-fn handle_normal_vertical_key(state: &mut TuiState, key: &KeyEvent) {
+fn handle_normal_vertical_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) {
     let match_cmds = state.matching_commands();
     let bare_arrow = !key.modifiers.contains(KeyModifiers::CONTROL)
         && !key.modifiers.contains(KeyModifiers::ALT);
