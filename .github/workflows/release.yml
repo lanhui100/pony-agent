@@ -35,9 +35,9 @@ concurrency:
   cancel-in-progress: false
 
 # 单一 tag 真源：push 事件取 ref_name（即 tag 名）；dispatch 事件取 event.inputs.tag（此时 ref_name 是分支名，不可用）。
-# 所有 job 继承该变量，脚本内一律用 $RELEASE_TAG，不再直接读 GITHUB_REF_NAME。
+# 所有 job 继承该变量，脚本内一律用 $PONY_RELEASE_TAG，不再直接读 GITHUB_REF_NAME。
 env:
-  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  PONY_RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
   # 秒级前置门禁：在消耗 Windows/Linux 编译资源与发布任何产物之前，
@@ -86,7 +86,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           set -euo pipefail
-          tag="$RELEASE_TAG"
+          tag="$PONY_RELEASE_TAG"
           if ! printf '%s' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::dispatch 输入 tag '$tag' 不是合法的 vX.Y.Z 形式"
             exit 1
@@ -105,15 +105,15 @@ jobs:
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main --quiet
           head_sha="$(git rev-parse --short HEAD)"
           if ! git merge-base --is-ancestor HEAD origin/main; then
-            echo "::error::tag $RELEASE_TAG ($head_sha) 不在 origin/main 历史上，拒绝发布"
+            echo "::error::tag $PONY_RELEASE_TAG ($head_sha) 不在 origin/main 历史上，拒绝发布"
             exit 1
           fi
-          echo "main ancestry verified: $RELEASE_TAG ($head_sha) <= origin/main"
+          echo "main ancestry verified: $PONY_RELEASE_TAG ($head_sha) <= origin/main"
 
       - name: Tag/version consistency & repo gates
         run: |
           set -euo pipefail
-          tag="$RELEASE_TAG"
+          tag="$PONY_RELEASE_TAG"
           pkg="$(node -e 'const fs=require("fs");process.stdout.write(JSON.parse(fs.readFileSync("package.json","utf8")).version)')"
           if [ "$tag" != "v${pkg}" ]; then
             echo "::error::tag $tag does not match package.json version $pkg"
@@ -130,7 +130,7 @@ jobs:
       - name: Assert CLI version advances over previous release manifest
         run: |
           set -euo pipefail
-          tag="$RELEASE_TAG"
+          tag="$PONY_RELEASE_TAG"
           repo="$GITHUB_REPOSITORY"
           cur="$(grep -m1 '^version' crates/pony-agent-core/Cargo.toml | cut -d'"' -f2)"
           if [ -z "$cur" ]; then
@@ -238,7 +238,7 @@ jobs:
       - name: Generate release notes
         shell: pwsh
         run: |
-          node scripts/release-notes.mjs --repo-root . --to "$env:RELEASE_TAG" --out "target/release/bundle/nsis/release-notes.md"
+          node scripts/release-notes.mjs --repo-root . --to "$env:PONY_RELEASE_TAG" --out "target/release/bundle/nsis/release-notes.md"
           if ($LASTEXITCODE -ne 0) { throw "release notes generation failed with exit code $LASTEXITCODE" }
 
       - name: Upload release notes artifact for notify job
@@ -254,7 +254,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $tag = $env:RELEASE_TAG
+          $tag = $env:PONY_RELEASE_TAG
           $repo = $env:GITHUB_REPOSITORY
           $nsis = "target/release/bundle/nsis"
 
@@ -505,7 +505,7 @@ jobs:
           CORE_VER: ${{ steps.core.outputs.core }}
         run: |
           set -euo pipefail
-          tag="$RELEASE_TAG"
+          tag="$PONY_RELEASE_TAG"
           repo="$GITHUB_REPOSITORY"
           ver="$CORE_VER"
           shopt -s nullglob
@@ -524,7 +524,7 @@ jobs:
           CORE_VER: ${{ steps.core.outputs.core }}
         run: |
           set -euo pipefail
-          tag="$RELEASE_TAG"
+          tag="$PONY_RELEASE_TAG"
           repo="$GITHUB_REPOSITORY"
           ver="$CORE_VER"
           names=""
@@ -572,14 +572,14 @@ jobs:
       - name: Promote draft release to published & latest (atomic)
         run: |
           set -euo pipefail
-          tag="$RELEASE_TAG"
+          tag="$PONY_RELEASE_TAG"
           repo="$GITHUB_REPOSITORY"
           gh release edit "$tag" --repo "$repo" --draft=false --latest
 
       - name: Verify published release (desktop + CLI + latest regression gate)
         run: |
           set -euo pipefail
-          tag="$RELEASE_TAG"
+          tag="$PONY_RELEASE_TAG"
           repo="$GITHUB_REPOSITORY"
           ok=0
           names=""
@@ -646,4 +646,6 @@ jobs:
           WX_WORK_EXTERNAL_API_URL: ${{ secrets.WX_WORK_EXTERNAL_API_URL }}
           WX_WORK_EXTERNAL_API_KEY: ${{ secrets.WX_WORK_EXTERNAL_API_KEY }}
           WX_WORK_TO_USER: ${{ vars.WX_WORK_TO_USER || 'MaHui' }}
+          # 脚本契约是 RELEASE_TAG；workflow 级变量叫 PONY_RELEASE_TAG（避免污染 vitest 子进程），故在此显式映射。
+          RELEASE_TAG: ${{ env.PONY_RELEASE_TAG }}
         run: node scripts/send-wecom-notification.mjs

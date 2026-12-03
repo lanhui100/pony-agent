@@ -28,8 +28,8 @@ Status: implemented
 1. `release.yml` 增加 `workflow_dispatch`，输入 `tag`（必填，`type: string`）。重放只允许
    **既有 tag**：新增 `if: github.event_name == 'workflow_dispatch'` 的 fail-closed 门禁，
    校验形如 `vX.Y.Z` 且 `git ls-remote --tags --exit-code origin refs/tags/<tag>` 命中。
-2. **单一 tag 真源**：workflow 级 `env.RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}`，
-   脚本内 `$RELEASE_TAG` / `$env:RELEASE_TAG` 取值，不再出现裸 `GITHUB_REF_NAME`
+2. **单一 tag 真源**：workflow 级 `env.PONY_RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}`，
+   脚本内 `$PONY_RELEASE_TAG` / `$env:PONY_RELEASE_TAG` 取值，不再出现裸 `GITHUB_REF_NAME`
    （dispatch 时它是分支名，会静默发错版本）。`concurrency.group` 同口径
    （`release-${{ github.event.inputs.tag || github.ref_name }}`），保证 push 与 dispatch
    落在同一串行组。
@@ -64,14 +64,14 @@ Status: implemented
   代价是 dispatch 必须保持「只重放既有 tag」的语义——由第 1 条的 ls-remote 门禁机械保证。
 - 草稿可见性从「碰运气轮询列表」变成「by-id / gh release view」，最坏等待从 45s 变为 180s，
   但 180s 只在真实异常时消耗，正常路径第一轮即命中（`gh release view` 实测秒级可读）。
-- `GITHUB_REF_NAME` 在该 workflow 内不再是 tag 真源；新增步骤必须用 `$RELEASE_TAG`，
+- `GITHUB_REF_NAME` 在该 workflow 内不再是 tag 真源；新增步骤必须用 `$PONY_RELEASE_TAG`，
   由静态断言第 2 条守住。
 - 未改动：发布平台集合（`linux-x86_64` / `linux-aarch64` CLI + Windows 桌面）、
   `preflight` 的三道既有门禁、`publish-release` 的原子公开语义。
 
 ## 本机收据
 
-- `npx vitest run tests/pre-flight-release-workflow.spec.ts` → 20 passed（含新增 6 条）。
+- `npx vitest run tests/pre-flight-release-workflow.spec.ts` → 21 passed（含新增 7 条）。
 - `node scripts/check-cli-release-contract.mjs` → exit 0（发布平台 linux-x86_64 / linux-aarch64）。
 - `python3 -c "yaml.safe_load(...)"` 解析 `release.yml`：triggers = push + workflow_dispatch，
   jobs = preflight / build-and-release / build-cli / publish-cli / publish-release / notify。
@@ -79,3 +79,10 @@ Status: implemented
   `GET /releases/tags/v0.1.208` = 404；`GET /releases?per_page=100` 不含该草稿；
   `GET /releases/<id>` = 200；`gh release view v0.1.208 --json databaseId,isDraft` 立即返回
   `{"databaseId":467116096,"isDraft":true}`。
+- 重放实测（run 47015881807，dispatch `tag=v0.1.208`）：`preflight` success →
+  `build-and-release` 的 `Frontend checks` 挂在 `send-wecom-notification.spec.ts`
+  （`expected … to contain 'v0.9.9'`）。根因：workflow 级 `env.PONY_RELEASE_TAG` 被 vitest 子进程继承，
+  而 `scripts/send-wecom-notification.mjs` 优先读 `process.env.RELEASE_TAG`，把用例用 argv 传入的
+  tag 覆盖了。**故 workflow 级变量改名 `PONY_RELEASE_TAG`**，脚本运行时契约不变，
+  在 notify 步骤内由 `RELEASE_TAG: ${{ env.PONY_RELEASE_TAG }}` 显式映射；
+  并补一条静态断言禁止顶层 `env` 再出现 `RELEASE_TAG`。

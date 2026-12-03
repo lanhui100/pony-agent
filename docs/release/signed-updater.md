@@ -76,7 +76,7 @@ npx --no-install tauri signer generate --ci -w .\tauri-signing.key
 见仓库内该文件草案。要点：
 
 - 触发：`push` tag `v*`，以及 `workflow_dispatch`（输入 `tag`，只接受既有 `vX.Y.Z` tag，用于失败重放）；`permissions: contents: write`（仅该 job 需要），`pull-requests: read`。
-- tag 真源为 workflow 级 `env.RELEASE_TAG`（dispatch 时取 `inputs.tag`），脚本内一律用它，不要直接读 `GITHUB_REF_NAME`（dispatch 下那是分支名）。
+- tag 真源为 workflow 级 `env.PONY_RELEASE_TAG`（dispatch 时取 `inputs.tag`），脚本内一律用它，不要直接读 `GITHUB_REF_NAME`（dispatch 下那是分支名）。
 - secrets 缺失即 fail；签名失败（tauri build 报错）即 fail。
 - latest.json 组装前先上传安装器/.sig/CLI，随后用 `gh api` 取**上传后的真实资产名**拼 URL；组装后 gate 校验 URL 引用的资产确实存在；发布后对 manifest URL 做 HEAD 校验（200 才放行）。
 - 当前草案覆盖 Windows x64；macOS/Linux 目标与 notarization 属后续扩展，未启用前 UI 仍不展示安装按钮（平台矩阵见 PA-103 design）。

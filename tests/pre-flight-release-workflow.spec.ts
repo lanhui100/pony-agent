@@ -147,8 +147,8 @@ describe("[RED DEGRADED: STATIC-ONLY] release.yml 发布流程接线（契约矩
       expect(parsed).toMatch(/required:\s*true/);
     });
 
-    it("tag 真源统一为 workflow 级 RELEASE_TAG，脚本不再直接读 GITHUB_REF_NAME", () => {
-      expect(workflow).toMatch(/^env:\n\s+RELEASE_TAG: \$\{\{ github\.event\.inputs\.tag \|\| github\.ref_name \}\}/m);
+    it("tag 真源统一为 workflow 级 PONY_RELEASE_TAG，脚本不再直接读 GITHUB_REF_NAME", () => {
+      expect(workflow).toMatch(/^env:\n\s+PONY_RELEASE_TAG: \$\{\{ github\.event\.inputs\.tag \|\| github\.ref_name \}\}/m);
       // 脚本体内（run: | 之下）不得再出现裸的 $GITHUB_REF_NAME / $env:GITHUB_REF_NAME 取值
       const scriptBody = workflow
         .split("\n")
@@ -156,6 +156,16 @@ describe("[RED DEGRADED: STATIC-ONLY] release.yml 发布流程接线（契约矩
         .join("\n");
       expect(scriptBody).not.toMatch(/\$env:GITHUB_REF_NAME/);
       expect(scriptBody).not.toMatch(/\$(?!env:)GITHUB_REF_NAME/);
+    });
+
+    it("workflow 级 env 不得声明 RELEASE_TAG（会污染 send-wecom-notification 的 vitest 子进程）", () => {
+      // scripts/send-wecom-notification.mjs 优先读 process.env.RELEASE_TAG；
+      // 若 workflow 级 env 也叫这个名字，vitest 子进程会继承它，导致
+      // send-wecom-notification.spec.ts 里用 argv 传的 v0.9.9 被覆盖而红（v0.1.208 重放实测）。
+      const topLevelEnv = workflow.match(/^env:\n((?:\s{2,}.*\n)+)/m)?.[1] ?? "";
+      expect(topLevelEnv).not.toMatch(/^\s+RELEASE_TAG:/m);
+      // 运行时契约仍在 notify 步骤内显式映射，保证脚本拿到 tag。
+      expect(workflow).toContain("RELEASE_TAG: ${{ env.PONY_RELEASE_TAG }}");
     });
 
     it("并发组按 tag 串行（push 与 dispatch 必须落在同一组）", () => {
