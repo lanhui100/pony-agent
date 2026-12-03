@@ -5,14 +5,14 @@ use super::*;
 
 // ── 像素矩阵与色板契约 ─────────────────────────────────────────────────────
 
-/// 两档像素矩阵必须严格匹配声明维度（Rich 12×12 = 6 字符行、Compact 10×10 = 5 字符行），
-/// 行数为偶数，每行仅含 `'.'` 或 `'1'..='8'`。
+/// 两档像素矩阵必须严格匹配声明维度（Rich 16×18 = 9 字符行、Compact 14×16 = 8 字符行），
+/// 行数为偶数，每行仅含 `'.'` 或 `'0'..='9'`。
 #[test]
 fn splash_pixel_grids_match_declared_dims_and_chars() {
-    assert_eq!(RICH_COLS, 12);
-    assert_eq!(RICH_ROWS, 12);
-    assert_eq!(COMPACT_COLS, 10);
-    assert_eq!(COMPACT_ROWS, 10);
+    assert_eq!(RICH_COLS, 16);
+    assert_eq!(RICH_ROWS, 18);
+    assert_eq!(COMPACT_COLS, 14);
+    assert_eq!(COMPACT_ROWS, 16);
     assert_eq!(RICH_ROWS % 2, 0);
     assert_eq!(COMPACT_ROWS % 2, 0);
 
@@ -25,7 +25,7 @@ fn splash_pixel_grids_match_declared_dims_and_chars() {
             assert_eq!(row.len(), cols, "{name} 档第 {y} 行列数不匹配");
             for (x, ch) in row.chars().enumerate() {
                 assert!(
-                    ch == '.' || ('1'..='8').contains(&ch),
+                    ch == '.' || ch.is_ascii_digit(),
                     "{name} 档 ({x},{y}) 存在非法字符 {ch:?}"
                 );
             }
@@ -33,44 +33,57 @@ fn splash_pixel_grids_match_declared_dims_and_chars() {
     }
 }
 
-/// 图形核心区（Rich 前 11 行、Compact 前 9 行）必须保持 180° 中心对称、
-/// 具备贯穿中横梁，且上三角内缘与中横梁之间必须留出水平暗缝（不得糊成实心块）。
+/// 全图必须严格保持 180° 中心对称、宽高比贴合官方母版 0.895（误差 ≤ 3%）、
+/// 具备错位双行中横梁，且中横梁上下与三角内缘间留有水平暗缝（不得糊成实心块）。
 #[test]
 fn splash_pixel_grids_are_symmetric_with_clear_horizontal_slit() {
-    for (name, core_rows, grid) in [
-        ("Rich", RICH_ROWS - 1, &RICH_PIXEL_ART[..]),
-        ("Compact", COMPACT_ROWS - 1, &COMPACT_PIXEL_ART[..]),
+    const MASTER_ASPECT: f64 = 0.895;
+    for (name, cols, rows, grid) in [
+        ("Rich", RICH_COLS, RICH_ROWS, &RICH_PIXEL_ART[..]),
+        ("Compact", COMPACT_COLS, COMPACT_ROWS, &COMPACT_PIXEL_ART[..]),
     ] {
-        let cols = grid[0].len();
-        // 末行保留 1px 呼吸空白
+        let aspect = cols as f64 / rows as f64;
         assert!(
-            grid[core_rows].bytes().all(|b| b == b'.'),
-            "{name} 档末行应为空白呼吸行"
+            ((aspect - MASTER_ASPECT) / MASTER_ASPECT).abs() <= 0.03,
+            "{name} 档宽高比 {aspect:.3} 偏离母版 {MASTER_ASPECT:.3} 超过 3%"
         );
-        // 180° 中心对称：非空白轮廓完全镜像
-        for y in 0..core_rows {
+
+        // 全图 180° 中心对称：非空白轮廓完全镜像
+        for y in 0..rows {
             for x in 0..cols {
                 let a = grid[y].as_bytes()[x] != b'.';
-                let b = grid[core_rows - 1 - y].as_bytes()[cols - 1 - x] != b'.';
+                let b = grid[rows - 1 - y].as_bytes()[cols - 1 - x] != b'.';
                 assert_eq!(a, b, "{name} 档 ({x},{y}) 破坏了 180° 旋转对称");
             }
         }
-        // 中横梁贯穿全宽
-        let mid = core_rows / 2;
+
+        // 中横梁双行（上行左起 cols-1 列、下行右收 1..cols）
+        let mid_top = rows / 2 - 1;
+        let mid_bot = rows / 2;
         assert!(
-            grid[mid].bytes().all(|b| b != b'.'),
-            "{name} 档中横梁行 y={mid} 必须贯穿全宽"
+            grid[mid_top].as_bytes()[..cols - 1].iter().all(|&b| b != b'.'),
+            "{name} 档中横梁上行 y={mid_top} 必须连通"
         );
-        // 上三角底边与中横梁之间（y = mid - 1）左侧之后必须有水平暗缝
         assert!(
-            grid[mid - 1].as_bytes()[1..].iter().all(|&b| b == b'.'),
-            "{name} 档中横梁上方 y={} 必须保留水平暗缝，防止粘连",
-            mid - 1
+            grid[mid_bot].as_bytes()[1..].iter().all(|&b| b != b'.'),
+            "{name} 档中横梁下行 y={mid_bot} 必须连通"
+        );
+
+        // 中横梁上下必须保留水平暗缝，防止与内三角粘连
+        assert!(
+            grid[mid_top - 1].as_bytes()[2..].iter().all(|&b| b == b'.'),
+            "{name} 档中横梁上方 y={} 必须保留水平暗缝",
+            mid_top - 1
+        );
+        assert!(
+            grid[mid_bot + 1].as_bytes()[..cols - 2].iter().all(|&b| b == b'.'),
+            "{name} 档中横梁下方 y={} 必须保留水平暗缝",
+            mid_bot + 1
         );
     }
 }
 
-/// 8 阶品牌色板必须高饱和、与画布色有显著对比，且覆盖暖金与紫红双色系。
+/// 10 阶品牌色板必须高饱和、与画布色有显著对比，且覆盖暖金与紫红双色系。
 #[test]
 fn splash_palette_keeps_vivid_warm_and_purple_brand_hues() {
     let canvas = [18u8, 16, 14];
@@ -129,7 +142,7 @@ fn splash_pixel_cell_span_covers_all_halfblock_cases_without_aa() {
         assert_eq!(top_only.content.as_ref(), "▀");
         assert!(top_only.style.bg.is_none(), "单上格不得写死 bg");
 
-        let bottom_only = splash_pixel_cell_span(None, Some(7), truecolor);
+        let bottom_only = splash_pixel_cell_span(None, Some(9), truecolor);
         assert_eq!(bottom_only.content.as_ref(), "▄");
         assert!(bottom_only.style.bg.is_none(), "单下格不得写死 bg");
 

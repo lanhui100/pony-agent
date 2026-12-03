@@ -19,13 +19,13 @@ Status: implemented
 
 ## Decision
 
-1. **切换为手工校准的紧凑硬边像素矩阵（全终端统一）**：在 `crates/pony-tui/src/tui/splash.rs` 内联定义两档 180° 中心对称像素矩阵与 8 阶高饱和品牌纯色板（提取自官方母版的暖杏金→珊瑚橙→玫红→靛蓝紫轨迹）：
-   - **Rich 档**：`RICH_PIXEL_ART` 12 列 × 12 像素行（渲染为 **12 列 × 6 字符行**，实际图形 12×11，末行留 1px 呼吸，左侧 1 列留白 + 3 列间隔后接 4 行信息列，整体高度与信息列基本齐平）。
-   - **Compact 档**：`COMPACT_PIXEL_ART` 10 列 × 10 像素行（渲染为 **10 列 × 5 字符行**，实际图形 10×9）。
-   - 高度阶梯阈值同步收紧：`SPLASH_RICH_MIN_LINES = 22`、`SPLASH_COMPACT_MIN_LINES = 18`，Rich 档宽度阈值 `cols + 28`（40 列）。
+1. **切换为手工校准的紧凑硬边像素矩阵（全终端统一）**：在 `crates/pony-tui/src/tui/splash.rs` 内联定义两档 180° 中心对称像素矩阵与 10 阶高饱和品牌纯色板（提取自官方母版的暖杏金→珊瑚橙→玫红→靛蓝紫轨迹）。初版 `12×12`（实际图形 `12×11`，宽高比 `1.09`）实机偏横扁且折带单像素偏细，随后已按官方母版 `0.895` 比例校准为 2px 饱满折带：
+   - **Rich 档**：`RICH_PIXEL_ART` 16 列 × 18 像素行（渲染为 **16 列 × 9 字符行**，宽高比 `0.889`，误差 `-0.7%`，左侧 1 列留白 + 3 列间隔后接 4 行信息列）。
+   - **Compact 档**：`COMPACT_PIXEL_ART` 14 列 × 16 像素行（渲染为 **14 列 × 8 字符行**，宽高比 `0.875`，误差 `-2.2%`）。
+   - 高度阶梯阈值：`SPLASH_RICH_MIN_LINES = 26`、`SPLASH_COMPACT_MIN_LINES = 22`，Rich 档宽度阈值 `cols + 28`（44 列）。
 2. **Unicode 1.0 纯半块硬边渲染（零 AA 灰边、零字体缝隙）**：`splash_pixel_cell_span` 仅使用 ` `、`▀`、`▄`、`█` 四种标准 Block Elements 字符——全空输出空格，单像素半格仅设前景色不写死背景色（透明透出画布底色），上下同色输出实心块 `█` 彻底消除上下半格接缝，上下异色输出 `▀` 分别指定 `fg`/`bg`。真彩终端输出 `Color::Rgb`，非真彩终端映射至 256 色精确近似索引 `Color::Indexed`，完全取消向画布色的半透明混色。
 3. **移除图形协议位图路径与生成链路**：删除 `crates/pony-tui/src/tui/splash_coverage.rs`、`crates/pony-tui/assets/splash-logo.png` 与 `scripts/generate-splash-logo.py`；从 `crates/pony-tui/Cargo.toml` 卸载 `ratatui-image` 与 `image` 依赖；从 `crates/pony-tui/src/tui/state.rs`、`crates/pony-tui/src/tui/runtime_bridge/bootstrap.rs`、`crates/pony-tui/src/tui/render/mod.rs` 与 `crates/pony-tui/src/tui.rs` 移除 `SplashImage`、`init_splash_image`、`StatefulImage` 位图叠加及环境探测路径。继续保留 `splash_probe_never_reads_stdin` 守卫，确保启动期绝对零 stdin 读。
-4. **验证收口**：`crates/pony-tui/src/tui/tests/splash_gradient_tests.rs` 校验像素矩阵维度、180° 对称性、暗缝镂空完整性、8 阶色板彩度与双色系分布、5 种半块渲染组合（无 AA 灰边）、真彩门禁及各宽度不溢出；配合 `tui_startup_input_guard` 与 `cargo:check:release` 收口。
+4. **验证收口**：`crates/pony-tui/src/tui/tests/splash_gradient_tests.rs` 校验像素矩阵维度、180° 对称性、母版宽高比误差（≤ 3%）、暗缝镂空完整性、10 阶色板彩度与双色系分布、5 种半块渲染组合（无 AA 灰边）、真彩门禁及各宽度不溢出；配合 `tui_startup_input_guard` 与 `cargo:check:release` 收口。
 
 ## Alternatives considered
 
@@ -35,6 +35,6 @@ Status: implemented
 
 ## Consequences
 
-- **收益**：启动页 Logo 高度由 12 字符行缩减至 6 字符行（Rich）/ 5 字符行（Compact），释放 6 行首屏垂直空间给「最近会话」列表；彻底消除边缘灰雾与象限块缝隙；跨终端（Kitty、WezTerm、Ghostty、Windows Terminal、tmux、SSH）观感完全一致；`pony-tui` 卸载 `ratatui-image` 与 `image` 两个依赖并移除 150KB+ 二进制 PNG 资源。
+- **收益**：启动页 Logo 高度由 12 字符行缩减至 9 字符行（Rich）/ 8 字符行（Compact），在严格保持母版 60° 双三角比例（误差 ≤ 2.2%）与 2px 饱满折带的同时释放 3 行首屏空间；彻底消除边缘灰雾与象限块缝隙；跨终端（Kitty、WezTerm、Ghostty、Windows Terminal、tmux、SSH）观感完全一致；`pony-tui` 卸载 `ratatui-image` 与 `image` 两个依赖并移除 150KB+ 二进制 PNG 资源。
 - **代价**：像素矩阵改为在 `crates/pony-tui/src/tui/splash.rs` 内手工维护，若未来品牌标形状改版需同步更新 `RICH_PIXEL_ART` / `COMPACT_PIXEL_ART`。
 - **恢复条件**：仅当未来 TUI 需要展示非启动页品牌标的通用用户图片/媒体预览时，才重新评估引入 `ratatui-image` / `image` 依赖与零 I/O 协议判定。
