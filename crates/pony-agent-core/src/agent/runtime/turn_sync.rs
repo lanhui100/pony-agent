@@ -1,5 +1,15 @@
 use super::*;
 
+struct EarlySyncBoundaryFail<'a> {
+    sync_turn_id: &'a str,
+    input: &'a TurnInput,
+    turn_started_at: &'a Instant,
+    provider_meta: &'a ProviderEventMeta,
+    display_message: String,
+    hook_trace_records: Vec<HookTraceRecord>,
+    error: String,
+}
+
 impl AgentRuntime {
     /// D3a（P1-1 / B018）：同步工具轮驱动 —— 一次上游响应里的**整批**工具调用都在本函数内执行。
     ///
@@ -556,18 +566,9 @@ impl AgentRuntime {
         self.token_budget_exceeded(usage).map(|(used, limit)| format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"))
     }
 
-    fn fail_sync_early_boundary(
-        &self,
-        sync_turn_id: &str,
-        input: &TurnInput,
-        turn_started_at: &Instant,
-        provider_meta: &ProviderEventMeta,
-        display_message: String,
-        hook_trace_records: Vec<HookTraceRecord>,
-        error: String,
-    ) -> TurnResult {
-        let envelope = self.emit_sync_turn_failed(sync_turn_id, input, turn_started_at, Some(provider_meta), Vec::new(), Vec::new(), None, error.clone());
-        let mut result = self.fail_sync_turn_result(Some(provider_meta), display_message, self.telemetry_builder.failed_trace_before_tool(), Vec::new(), hook_trace_records, error);
+    fn fail_sync_early_boundary(&self, ctx: EarlySyncBoundaryFail<'_>) -> TurnResult {
+        let envelope = self.emit_sync_turn_failed(ctx.sync_turn_id, ctx.input, ctx.turn_started_at, Some(ctx.provider_meta), Vec::new(), Vec::new(), None, ctx.error.clone());
+        let mut result = self.fail_sync_turn_result(Some(ctx.provider_meta), ctx.display_message, self.telemetry_builder.failed_trace_before_tool(), Vec::new(), ctx.hook_trace_records, ctx.error);
         self.apply_terminal_envelope_to_turn_result(&mut result, &envelope);
         result
     }
@@ -784,7 +785,7 @@ impl AgentRuntime {
             otel_turn_scope.set_phase("failed");
             return result;
         }
-        if self.is_turn_cancelled() { otel_turn_scope.set_phase("failed"); return self.fail_sync_early_boundary(&sync_turn_id, &input, &turn_started_at, &provider_meta, prepared.display_message, initial_model_hook_trace_records, "turn_cancelled: turn was cancelled or timed out".to_string()); }
+        if self.is_turn_cancelled() { otel_turn_scope.set_phase("failed"); return self.fail_sync_early_boundary(EarlySyncBoundaryFail { sync_turn_id: &sync_turn_id, input: &input, turn_started_at: &turn_started_at, provider_meta: &provider_meta, display_message: prepared.display_message, hook_trace_records: initial_model_hook_trace_records, error: "turn_cancelled: turn was cancelled or timed out".to_string() }); }
         let planned = match self.plan_turn_with_overflow_rescue(&input, super::overflow_rescue::EmptyInputMode::AllowEmpty, ask_injection.as_ref(), &mut prepared, &mut provider_meta) {
             Ok(planned) => planned,
             Err(error) => {
@@ -819,7 +820,7 @@ impl AgentRuntime {
             initial_decision_retry,
             planner_hook_trace_records,
         } = planned;
-        if let Some(err) = self.early_turn_boundary_error(first_decision.token_usage.as_ref()) { otel_turn_scope.set_phase("failed"); return self.fail_sync_early_boundary(&sync_turn_id, &input, &turn_started_at, &provider_meta, prepared.display_message, initial_model_hook_trace_records, err); }
+        if let Some(err) = self.early_turn_boundary_error(first_decision.token_usage.as_ref()) { otel_turn_scope.set_phase("failed"); return self.fail_sync_early_boundary(EarlySyncBoundaryFail { sync_turn_id: &sync_turn_id, input: &input, turn_started_at: &turn_started_at, provider_meta: &provider_meta, display_message: prepared.display_message, hook_trace_records: initial_model_hook_trace_records, error: err }); }
         let PreparedTurn {
             user_message,
             display_message,
