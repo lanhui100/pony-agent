@@ -87,6 +87,13 @@ pub struct DispatchContext {
     /// 缺省 `DirectHuman`，与旧 `is_direct_human: true` 等价。
     #[serde(default)]
     pub turn_kind: crate::turn_kind::TurnKind,
+    /// 子智能体/队友工作区写域白名单（`None` = 继承父工作区全写权限；`Some([])` = 严格只读；
+    /// `Some([...])` = 仅允许写入匹配工作区相对路径组件前缀的文件 + 受控 `.tmp`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_write_scopes: Option<Vec<String>>,
+    /// 阶段 ③：为子智能体子进程开启敏感环境变量清洗（过滤 API Key / PAT / 云凭据）。
+    #[serde(default)]
+    pub sanitize_env: bool,
 }
 
 /// 宿主审批证据（PA-141，C-141-1 serde 形状冻结：camelCase）。
@@ -114,6 +121,8 @@ impl Default for DispatchContext {
             tool_authorization_mode: None,
             turn_cancellation: None, acp_permission: None,
             turn_kind: crate::turn_kind::TurnKind::DirectHuman,
+            allowed_write_scopes: None,
+            sanitize_env: false,
         }
     }
 }

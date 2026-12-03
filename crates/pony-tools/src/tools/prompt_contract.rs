@@ -77,6 +77,10 @@ pub fn prompt_non_tool_tokens() -> &'static [&'static str] {
         "delivery_state",
         // 团队策略段里 delivery_state 的取值（未投递任何消息），是枚举值不是工具。
         "not_started",
+        // 团队策略段里 spawn_teammate / subagent 的可选入参名（写域白名单），是字段不是工具。
+        "write_scopes",
+        // 团队策略段里 spawn_teammate / subagent 的可选入参名（工具白名单），是字段不是工具。
+        "allowed_tools",
     ]
 }
 

@@ -49,9 +49,21 @@ impl AgentRuntime {
         // ADR 0065 decision 8 / ADR 0066（T2）：模型工具面 = 内建面 + 已接入的外部工具
         //（MCP/插件），外部条目按 (source_id, model_name) 稳定追加、会话内冻结；
         // MCP 未配置或连接失败时该入口只返回内建面（fail-soft，不阻断会话启动）。
-        let tools = crate::agent::mcp_config::surface_tool_definitions();
+        let mut tools = crate::agent::mcp_config::surface_tool_definitions();
+        if !self.tool_surface_policy.is_unrestricted() {
+            tools.retain(|tool| self.tool_surface_policy.is_allowed(tool.name));
+        }
         Self::freeze_turn_request_header(&preliminary_retrieved, &provider, &tools);
-        let planner_skills = self.capability_registry.read().unwrap_or_else(|e| e.into_inner()).list_skills_for_planner();
+        let mut planner_skills = self.capability_registry.read().unwrap_or_else(|e| e.into_inner()).list_skills_for_planner();
+        if !self.tool_surface_policy.is_unrestricted() {
+            planner_skills.retain(|skill| {
+                self.tool_surface_policy.is_allowed(&skill.skill_id)
+                    && skill
+                        .composed_capability_refs
+                        .iter()
+                        .all(|cap| self.tool_surface_policy.is_allowed(cap))
+            });
+        }
         let retrieved = if effective_images.is_empty() {
             preliminary_retrieved
         } else {

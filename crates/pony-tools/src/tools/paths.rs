@@ -174,12 +174,28 @@ impl ToolRouter {
                             | PermissionZone::ControlledTmp
                             | PermissionZone::TrustedSkillRoot
                     ) {
+                        if purpose == crate::path_permission::PathPurpose::Write {
+                            self.enforce_allowed_write_scopes(
+                                &permission.canonical,
+                                &root,
+                                permission.zone,
+                                context,
+                            )?;
+                        }
                         return Ok(permission.canonical);
                     }
                     // AuthorizedExternal 放行。注意：写边界由 `path_permission::classify` 按
                     // ADR 0029 的授权作用域把关——只有 read-write 授权才会在 Write 判定下
                     // 返回 AuthorizedExternal；只读授权在 classify 内即被拒绝。
                     if permission.zone == PermissionZone::AuthorizedExternal {
+                        if purpose == crate::path_permission::PathPurpose::Write {
+                            self.enforce_allowed_write_scopes(
+                                &permission.canonical,
+                                &root,
+                                permission.zone,
+                                context,
+                            )?;
+                        }
                         return Ok(permission.canonical);
                     }
                 }
@@ -201,6 +217,118 @@ impl ToolRouter {
                 "路径权限判定失败。".to_string(),
             )
         }))
+    }
+
+
+    /// 子智能体/队友工作区写域硬拦截（`write_scope_denied`）。
+    ///
+    /// - `None`：继承父工作区全写权限（向后兼容）；
+    /// - `Some([])`：严格只读，拒绝所有写入（含 `.tmp` 与外部授权）；
+    /// - `Some([...])`：仅允许写入匹配工作区相对路径组件前缀的文件 + 受控 `.tmp`，
+    ///   并拒绝借宿主 `AuthorizedExternal` 绕过。
+    fn enforce_allowed_write_scopes(
+        &self,
+        canonical: &Path,
+        root: &Path,
+        zone: crate::path_permission::PermissionZone,
+        context: &ToolExecutionContext,
+    ) -> Result<(), (String, String)> {
+        use crate::path_permission::PermissionZone;
+        let Some(scopes) = context.allowed_write_scopes.as_deref() else {
+            return Ok(());
+        };
+        if scopes.is_empty() {
+            return Err((
+                "write_scope_denied".to_string(),
+                "当前子智能体处于严格只读模式（write_scopes=[]），禁止所有写入操作。".to_string(),
+            ));
+        }
+        if zone == PermissionZone::AuthorizedExternal {
+            return Err((
+                "write_scope_denied".to_string(),
+                "当前子智能体受写域白名单约束，禁止通过宿主外部路径授权绕过写域边界。".to_string(),
+            ));
+        }
+        if zone == PermissionZone::ControlledTmp {
+            let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            if let Ok(rel) = canonical
+                .strip_prefix(&canonical_root)
+                .or_else(|_| canonical.strip_prefix(root))
+            {
+                if rel.starts_with(Path::new(".tmp/worktrees")) {
+                    return Err((
+                        "write_scope_denied".to_string(),
+                        "禁止跨界写入隔离 Worktree 目录（.tmp/worktrees）。".to_string(),
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        if zone != PermissionZone::WorkspaceRoot {
+            return Err((
+                "write_scope_denied".to_string(),
+                format!(
+                    "目标路径 `{}` 不在允许的工作区写域 {:?} 内，已拒绝写入。",
+                    canonical.display(),
+                    scopes
+                ),
+            ));
+        }
+        let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let rel = canonical
+            .strip_prefix(&canonical_root)
+            .or_else(|_| canonical.strip_prefix(root))
+            .map_err(|_| {
+                (
+                    "write_scope_denied".to_string(),
+                    format!(
+                        "目标路径 `{}` 无法解析为工作区相对路径，已拒绝写入。",
+                        canonical.display()
+                    ),
+                )
+            })?;
+        // 受控 .tmp（位于工作区根下）在非空写域下允许写入临时文件，但显式禁止篡改 .tmp/worktrees。
+        if rel.starts_with(Path::new(".tmp/worktrees")) {
+            return Err((
+                "write_scope_denied".to_string(),
+                "禁止跨界写入隔离 Worktree 目录（.tmp/worktrees）。".to_string(),
+            ));
+        }
+        if rel.starts_with(Path::new(".tmp")) {
+            return Ok(());
+        }
+        for raw_scope in scopes {
+            let trimmed = raw_scope.trim().replace('\\', "/");
+            if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains("..") {
+                continue;
+            }
+            let mut clean = trimmed.as_str();
+            while let Some(stripped) = clean.strip_prefix("./") {
+                clean = stripped;
+            }
+            clean = clean.trim_end_matches('/');
+            if clean == "." {
+                return Ok(());
+            }
+            if clean.is_empty() {
+                continue;
+            }
+            let scope_path = Path::new(clean);
+            let valid = scope_path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)));
+            if valid && rel.starts_with(scope_path) {
+                return Ok(());
+            }
+        }
+        Err((
+            "write_scope_denied".to_string(),
+            format!(
+                "目标路径 `{}` 不在允许的写域 {:?} 内，已拒绝写入。",
+                rel.display(),
+                scopes
+            ),
+        ))
     }
 
     pub(super) fn prepare_workspace_file_path(
@@ -288,8 +416,11 @@ impl ToolRouter {
         } else {
             raw_path.trim()
         };
+        // 命令 cwd 校验只守工作区边界，不受子目录写域白名单阻塞（文件写仍经写域拦截 + 回合后 git 检测）。
+        let mut cwd_ctx = context.clone();
+        cwd_ctx.allowed_write_scopes = None;
         let canonical =
-            self.classify_workspace_path(trimmed, PathPurpose::Write, context, ws_id)?;
+            self.classify_workspace_path(trimmed, PathPurpose::Write, &cwd_ctx, ws_id)?;
         if !canonical.is_dir() {
             return Err((
                 "invalid_cwd".to_string(),
@@ -741,4 +872,244 @@ pub(super) fn glob_matches_path_or_basename(relative: &str, pattern: &str) -> bo
         }
     }
     false
+}
+
+
+#[cfg(test)]
+mod write_scope_tests {
+    use super::*;
+    use crate::dispatcher::DispatchContext;
+    use crate::governed_executor::build_governed_executor;
+    use crate::path_permission::{AuthorizeStore, PathPurpose};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pony_write_scope_{}_{}_{}",
+            label,
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn none_write_scopes_inherits_full_workspace_write() {
+        let root = make_temp_dir("inherit");
+        let router = ToolRouter::with_workspace_root(root.clone());
+        let ctx = ToolExecutionContext {
+            workspace_root: Some(root.clone()),
+            allowed_write_scopes: None,
+            ..Default::default()
+        };
+        let resolved = router
+            .classify_workspace_path("src/lib.rs", PathPurpose::Write, &ctx, None)
+            .expect("None scopes should allow workspace write");
+        assert!(resolved.ends_with("src/lib.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_write_scopes_denies_all_writes_and_allows_reads() {
+        let root = make_temp_dir("readonly");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/app.rs"), "fn main() {}").unwrap();
+        let router = ToolRouter::with_workspace_root(root.clone());
+        let ctx = ToolExecutionContext {
+            workspace_root: Some(root.clone()),
+            allowed_write_scopes: Some(Vec::new()),
+            ..Default::default()
+        };
+        let (code, _) = router
+            .classify_workspace_path("src/app.rs", PathPurpose::Write, &ctx, None)
+            .expect_err("empty scopes must deny workspace write");
+        assert_eq!(code, "write_scope_denied");
+
+        let (tmp_code, _) = router
+            .classify_workspace_path(".tmp/scratch.txt", PathPurpose::Write, &ctx, None)
+            .expect_err("empty scopes must also deny .tmp write");
+        assert_eq!(tmp_code, "write_scope_denied");
+
+        router
+            .classify_workspace_path("src/app.rs", PathPurpose::Read, &ctx, None)
+            .expect("read must still be allowed in strict read-only mode");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scoped_write_enforces_component_prefix_allows_tmp_and_blocks_sibling_prefix() {
+        let root = make_temp_dir("prefix");
+        std::fs::create_dir_all(root.join("src/foo")).unwrap();
+        std::fs::create_dir_all(root.join("src/foobar")).unwrap();
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::write(root.join("tests/spec.rs"), "// test").unwrap();
+
+        let router = ToolRouter::with_workspace_root(root.clone());
+        let ctx = ToolExecutionContext {
+            workspace_root: Some(root.clone()),
+            allowed_write_scopes: Some(vec!["src/foo".to_string()]),
+            ..Default::default()
+        };
+
+        router
+            .classify_workspace_path("src/foo/mod.rs", PathPurpose::Write, &ctx, None)
+            .expect("inside allowed prefix must succeed");
+        router
+            .classify_workspace_path(".tmp/scratch.txt", PathPurpose::Write, &ctx, None)
+            .expect("controlled .tmp must be allowed for non-empty scopes");
+
+        let (sibling_code, _) = router
+            .classify_workspace_path("src/foobar/mod.rs", PathPurpose::Write, &ctx, None)
+            .expect_err("sibling prefix src/foobar must be denied");
+        assert_eq!(sibling_code, "write_scope_denied");
+
+        let (tests_code, _) = router
+            .classify_workspace_path("tests/spec.rs", PathPurpose::Write, &ctx, None)
+            .expect_err("outside scope tests/ must be denied");
+        assert_eq!(tests_code, "write_scope_denied");
+
+        router
+            .classify_workspace_path("tests/spec.rs", PathPurpose::Read, &ctx, None)
+            .expect("reading outside write scope must remain allowed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scoped_write_blocks_authorized_external_bypass() {
+        let root = make_temp_dir("ws_root");
+        let external = make_temp_dir("ext_dir");
+        let auth = Arc::new(AuthorizeStore::new());
+        let ext_canonical = std::fs::canonicalize(&external).expect("canonicalize external");
+        auth.grant_with_scope(ext_canonical, pony_protocol::path_auth::PathAuthorizationScope::ReadWrite)
+            .expect("grant external rw");
+
+        let router = ToolRouter::with_workspace_root(root.clone()).with_authorize_store(Arc::clone(&auth));
+        let ext_target = external.join("escape.txt");
+
+        let unrestricted_ctx = ToolExecutionContext {
+            workspace_root: Some(root.clone()),
+            allowed_write_scopes: None,
+            ..Default::default()
+        };
+        router
+            .classify_workspace_path(
+                &ext_target.display().to_string(),
+                PathPurpose::Write,
+                &unrestricted_ctx,
+                None,
+            )
+            .expect("unrestricted host context can use authorized external rw grant");
+
+        let scoped_ctx = ToolExecutionContext {
+            workspace_root: Some(root.clone()),
+            allowed_write_scopes: Some(vec!["src".to_string()]),
+            ..Default::default()
+        };
+        let (code, _) = router
+            .classify_workspace_path(
+                &ext_target.display().to_string(),
+                PathPurpose::Write,
+                &scoped_ctx,
+                None,
+            )
+            .expect_err("scoped subagent must not bypass via AuthorizedExternal");
+        assert_eq!(code, "write_scope_denied");
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&external);
+    }
+
+    #[test]
+    fn governed_executor_propagates_allowed_write_scopes_end_to_end() {
+        let root = make_temp_dir("governed_prop");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+
+        let executor = build_governed_executor(Some(root.clone()), None);
+        let dispatch_ctx = DispatchContext {
+            session_id: Some("subagent-scope-e2e".to_string()),
+            workspace_root: Some(root.display().to_string()),
+            allowed_write_scopes: Some(vec!["src".to_string()]),
+            ..Default::default()
+        };
+        let exec_ctx = ToolExecutionContext {
+            workspace_root: Some(root.clone()),
+            session_id: Some("subagent-scope-e2e".to_string()),
+            dispatch_context: Some(dispatch_ctx),
+            allowed_write_scopes: Some(vec!["src".to_string()]),
+            ..Default::default()
+        };
+
+        let ok_call = ToolCall {
+            call_id: Some("c1".to_string()),
+            name: "workspace_write_file".to_string(),
+            arguments: json!({ "path": "src/ok.rs", "content": "// allowed", "description": "write inside scope" }),
+            plan: None,
+        };
+        let ok_res = executor.execute_with_context(&ok_call, &exec_ctx);
+        assert_eq!(ok_res.status, "ok", "write inside scope failed: {}", ok_res.output);
+
+        let denied_call = ToolCall {
+            call_id: Some("c2".to_string()),
+            name: "workspace_write_file".to_string(),
+            arguments: json!({ "path": "tests/forbidden.rs", "content": "// denied", "description": "write outside scope" }),
+            plan: None,
+        };
+        let denied_res = executor.execute_with_context(&denied_call, &exec_ctx);
+        assert_ne!(denied_res.status, "ok");
+        assert!(
+            denied_res.output.contains("write_scope_denied"),
+            "expected write_scope_denied, got: {}",
+            denied_res.output
+        );
+        assert!(!root.join("tests/forbidden.rs").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlink_inside_write_scope_is_denied() {
+        let root = make_temp_dir("dangling_symlink");
+        std::fs::create_dir_all(root.join("src/foo")).unwrap();
+        let outside_target = root.join("tests/escape_new.rs");
+        std::os::unix::fs::symlink(&outside_target, root.join("src/foo/link.rs"))
+            .expect("create dangling symlink");
+
+        let router = ToolRouter::with_workspace_root(root.clone());
+        let ctx = ToolExecutionContext {
+            workspace_root: Some(root.clone()),
+            allowed_write_scopes: Some(vec!["src/foo".to_string()]),
+            ..Default::default()
+        };
+        let err = router
+            .classify_workspace_path("src/foo/link.rs", PathPurpose::Write, &ctx, None)
+            .expect_err("dangling symlink write must be denied");
+        assert_eq!(err.0, "permission_denied");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scoped_write_blocks_other_worktree_under_dot_tmp_worktrees() {
+        let root = make_temp_dir("wt_protect");
+        std::fs::create_dir_all(root.join(".tmp/worktrees/other-agent/src")).unwrap();
+        let router = ToolRouter::with_workspace_root(root.clone());
+        let ctx = ToolExecutionContext {
+            workspace_root: Some(root.clone()),
+            allowed_write_scopes: Some(vec!["src".to_string()]),
+            ..Default::default()
+        };
+        let (code, _) = router
+            .classify_workspace_path(
+                ".tmp/worktrees/other-agent/src/lib.rs",
+                PathPurpose::Write,
+                &ctx,
+                None,
+            )
+            .expect_err(".tmp/worktrees must be denied to scoped subagents");
+        assert_eq!(code, "write_scope_denied");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

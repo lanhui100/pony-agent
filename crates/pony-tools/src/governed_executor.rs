@@ -428,6 +428,8 @@ impl PrimitiveToolHandler for RouterPrimitiveHandler {
             // `GovernedToolExecutor::execute_with_context` 建立）。
             provider_selection: crate::dispatcher_composites::current_provider_selection(),
             tool_authorization_mode: request.tool_authorization_mode.clone(),
+            allowed_write_scopes: request.allowed_write_scopes.clone(),
+            sanitize_env: request.sanitize_env,
             ..Default::default()
         };
         let result = self.router.execute_with_context(

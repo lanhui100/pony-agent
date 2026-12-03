@@ -18,6 +18,8 @@ fn spawn_args(name: &str) -> SpawnTeammateArgs {
         context: Some("fresh".to_string()),
         provider_id: None,
         model_id: None,
+        write_scopes: None,
+        allowed_tools: None,
     }
 }
 

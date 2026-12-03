@@ -197,6 +197,7 @@ impl ToolRouter {
         };
         let (program, arguments) =
             workspace_command_parts_with_batch(command, &cwd, batch_script_path.as_deref());
+        let _sanitize_guard = crate::process::enter_sensitive_env_sanitization(context.sanitize_env);
         let handle = match self.process_manager.start(&ProcessStartRequest {
             session_id: session_id.clone(),
             program,

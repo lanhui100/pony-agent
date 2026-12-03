@@ -76,6 +76,20 @@ pub struct SubagentRunRequest<'a> {
     pub priority: crate::agent::priority_queue::SubagentPriority,
     /// P1-A：队列等待超时覆写；`None` 时采用所属 `SubagentRuntimeScope` 的默认配置。
     pub queue_wait: Option<Duration>,
+    /// 子智能体/队友工作区写域白名单（`None` = 继承父工作区全写权限；`Some([])` = 严格只读）。
+    pub write_scopes: Option<&'a [String]>,
+    /// 可选工具白名单（支持规范名或模型可见名）。
+    pub allowed_tools: Option<&'a [String]>,
+    /// 禁止工具列表（优先级高于 `allowed_tools`）。
+    pub denied_tools: Option<&'a [String]>,
+    /// 阶段 ②：单 turn 最大工具 follow-up 步数预算上限（`None` = 沿用全局默认）。
+    pub max_tool_followups: Option<usize>,
+    /// 阶段 ②：单 turn 最大累计 Token 预算上限（`None` = 不限）。
+    pub max_tokens: Option<u64>,
+    /// 阶段 ②：父会话级取消令牌（超时或父取消时同步中止子智能体与子进程）。
+    pub cancellation: Option<&'a Arc<pony_protocol::budget::CancellationToken>>,
+    /// 阶段 ③：是否为写型子智能体创建独立 Git Worktree 隔离目录。
+    pub use_worktree: bool,
 }
 
 impl<'a> SubagentRunRequest<'a> {
@@ -93,8 +107,55 @@ impl<'a> SubagentRunRequest<'a> {
             fork_context: false,
             priority: crate::agent::priority_queue::SubagentPriority::Normal,
             queue_wait: None,
+            write_scopes: None,
+            allowed_tools: None,
+            denied_tools: None,
+            max_tool_followups: None,
+            max_tokens: None,
+            cancellation: None,
+            use_worktree: false,
         }
     }
+}
+
+
+/// 子智能体默认最大嵌套深度（1 = 仅允许宿主直接派生一层子智能体，禁止子智能体再嵌套派生）。
+pub const DEFAULT_MAX_SUBAGENT_DEPTH: u32 = 1;
+
+/// 子智能体/队友默认禁用的高风险编排工具（防止嵌套派生死锁与越权控制）。
+pub const DEFAULT_SUBAGENT_DENIED_TOOLS: &[&str] = &[
+    "subagent",
+    "workflow",
+    "spawn_teammate",
+    "interrupt_agent",
+    "acp_delegate",
+];
+
+thread_local! {
+    static ACTIVE_SUBAGENT_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+pub fn current_subagent_depth() -> u32 {
+    ACTIVE_SUBAGENT_DEPTH.with(|depth| depth.get())
+}
+
+pub struct SubagentDepthGuard {
+    prev: u32,
+}
+
+impl Drop for SubagentDepthGuard {
+    fn drop(&mut self) {
+        ACTIVE_SUBAGENT_DEPTH.with(|depth| depth.set(self.prev));
+    }
+}
+
+pub fn enter_subagent_depth(depth: u32) -> SubagentDepthGuard {
+    let prev = ACTIVE_SUBAGENT_DEPTH.with(|slot| {
+        let old = slot.get();
+        slot.set(depth);
+        old
+    });
+    SubagentDepthGuard { prev }
 }
 
 /// 子代理 turn 执行引擎契约（真实实现，禁止返回伪字符串）。
@@ -732,6 +793,17 @@ impl HostTurnEngine {
         request: &SubagentRunRequest<'_>,
         workspace_root: PathBuf,
     ) -> Result<SubagentRunOutcome, String> {
+        // 0) 禁止嵌套派生：当前线程已在子智能体深度上限内时直接 fail-closed。
+        let parent_depth = current_subagent_depth();
+        if parent_depth >= DEFAULT_MAX_SUBAGENT_DEPTH {
+            return Err(format!(
+                "subagent_recursion_denied: nested subagent depth {} exceeds max depth {}",
+                parent_depth + 1,
+                DEFAULT_MAX_SUBAGENT_DEPTH
+            ));
+        }
+        let child_depth = parent_depth + 1;
+
         // 1) 会话 id 与级联取消令牌先就绪，使排队等待期间也能被父会话取消即刻唤醒。
         let session_id = request
             .session_id
@@ -757,6 +829,11 @@ impl HostTurnEngine {
 
         // 2) prompt 体积门 + 有界优先级并发门：引擎是许可的唯一真源（Guard Drop 归还许可）。
         let inflight = self.acquire_turn_permit(request, &session_id, child_token.as_ref())?;
+        let mut worktree_lease = if request.use_worktree {
+            Some(GitWorktreeLease::create(&workspace_root, &session_id)?)
+        } else {
+            None
+        };
         if let Some(tracker) = self.state_tracker.as_ref() {
             tracker.mark_working(
                 &session_id,
@@ -783,13 +860,70 @@ impl HostTurnEngine {
             self.resolve_child_workspace_id(request.workspace_id, inherited_workspace_id, &workspace_root);
         // W3b：共享会话存储句柄在父线程克隆后 move 进 worker（`self` 不跨线程）。
         let shared_sessions = self.shared_sessions.clone();
+        let effective_write_scopes = request.write_scopes.map(|scopes| scopes.to_vec());
+        let mut effective_denied_tools: Vec<String> = match request.denied_tools {
+            Some(denied) => denied.to_vec(),
+            None => DEFAULT_SUBAGENT_DENIED_TOOLS
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect(),
+        };
+        if effective_write_scopes.is_some() {
+            // 带写域约束的子智能体默认禁用后台 JobStart，防止延迟写绕过回合后 git 越界检测。
+            if !effective_denied_tools.iter().any(|item| item == "job_start") {
+                effective_denied_tools.push("job_start".to_string());
+            }
+        }
+        if effective_write_scopes.as_deref() == Some(&[]) {
+            for ro_denied in [
+                "workspace_write_file",
+                "workspace_edit_file",
+                "workspace_run_command",
+                "job_start",
+            ] {
+                if !effective_denied_tools.iter().any(|item| item == ro_denied) {
+                    effective_denied_tools.push(ro_denied.to_string());
+                }
+            }
+        }
+        let tool_surface_policy = crate::agent::runtime::ToolSurfacePolicy {
+            allowed_tools: request.allowed_tools.map(|tools| tools.to_vec()),
+            denied_tools: effective_denied_tools,
+        };
+        let max_tool_followups = request.max_tool_followups;
+        let max_tokens = request.max_tokens;
+        let parent_turn_cancel = request.cancellation.cloned();
+        let turn_cancel = Arc::new(pony_protocol::budget::CancellationToken::new());
+        if parent_turn_cancel
+            .as_deref()
+            .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
+        {
+            turn_cancel.cancel();
+            self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Cancelled);
+            return Err("subagent_cancelled".to_string());
+        }
+        let worker_turn_cancel = Arc::clone(&turn_cancel);
+        let effective_workspace_root = worktree_lease
+            .as_ref()
+            .map(|lease| lease.worktree_path().to_path_buf())
+            .unwrap_or(workspace_root);
+        let pre_turn_git_snapshot = if effective_write_scopes.is_some() {
+            capture_git_dirty_snapshot(&effective_workspace_root)
+        } else {
+            None
+        };
+        let post_check_scopes = effective_write_scopes.clone();
+        let post_check_root = effective_workspace_root.clone();
 
         // AgentRuntime 的 Send+Sync 不作为对外契约假设：runtime 在工作线程
         // 内部构建并持有，跨线程只传 outcome（TurnResult: Clone + Send 数据）。
         let (tx, rx) = mpsc::channel::<Result<crate::agent::runtime::TurnResult, String>>();
         let worker = std::thread::spawn(move || {
             let _scope_ctx = worker_scope.map(enter_active_subagent_scope);
-            if worker_cancel_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled) {
+            let _depth_guard = enter_subagent_depth(child_depth);
+            if worker_cancel_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
+                || worker_turn_cancel.is_cancelled()
+            {
                 let _ = tx.send(Err("subagent_cancelled".to_string()));
                 return;
             }
@@ -807,7 +941,14 @@ impl HostTurnEngine {
 
                 // 独立建栈：默认不共享宿主 SessionStore / ProviderRegistryStore。
                 // W3b：宿主注入了共享会话存储时复用它 —— 队友会话由此进入宿主 `list_sessions()`。
-                let mut builder = AgentRuntimeBuilder::new().workspace_root(workspace_root);
+                let mut builder = AgentRuntimeBuilder::new()
+                    .workspace_root(effective_workspace_root)
+                    .allowed_write_scopes(effective_write_scopes)
+                    .tool_surface_policy(tool_surface_policy)
+                    .turn_cancellation(Some(worker_turn_cancel))
+                    .max_tool_followups(max_tool_followups)
+                    .max_tokens(max_tokens)
+                    .sanitize_env(true);
                 if let Some(cooldown) = worker_cooldown {
                     builder = builder.cooldown_registry(cooldown);
                 }
@@ -855,51 +996,106 @@ impl HostTurnEngine {
         let deadline = Duration::from_millis(request.timeout_ms);
         let started = Instant::now();
         loop {
-            if child_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled) {
+            let external_cancelled = child_token
+                .as_ref()
+                .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
+                || parent_turn_cancel
+                    .as_deref()
+                    .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled);
+            if external_cancelled {
+                turn_cancel.cancel();
+                let _ = rx.recv_timeout(Duration::from_millis(500));
+                if worker.is_finished() {
+                    let _ = worker.join();
+                }
                 self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Cancelled);
                 return Err("subagent_cancelled".to_string());
             }
             if started.elapsed() >= deadline {
+                // 阶段 ②：超时即触发取消令牌，真中止 LLM follow-up 与子进程组，避免幽灵写。
+                turn_cancel.cancel();
+                let _ = rx.recv_timeout(Duration::from_millis(500));
+                if worker.is_finished() {
+                    let _ = worker.join();
+                }
                 self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Failed("subagent_timeout"));
                 return Err(format!(
-                    "subagent_timeout: orphan session_id={} (turn exceeded {}ms; no stop API, session left for inspection)",
+                    "subagent_timeout: session_id={} cancelled after {}ms",
                     session_id, request.timeout_ms
                 ));
             }
             let wait = deadline
                 .checked_sub(started.elapsed())
                 .unwrap_or(Duration::ZERO)
-                .min(Duration::from_millis(200));
+                .min(Duration::from_millis(100));
             match rx.recv_timeout(wait) {
                 Ok(Ok(turn_result)) => {
                     let _ = worker.join();
-                    let was_cancelled = child_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled);
-                    let fail_reason = if turn_result.phase == "failed" {
-                        Some("subagent_turn_failed")
-                    } else {
-                        None
-                    };
-                    let outcome = if was_cancelled {
-                        SubagentTrackingOutcome::Cancelled
-                    } else if let Some(reason) = fail_reason {
-                        SubagentTrackingOutcome::Failed(reason)
+                    let was_cancelled = child_token
+                        .as_ref()
+                        .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
+                        || parent_turn_cancel
+                            .as_deref()
+                            .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
+                        || turn_cancel.is_cancelled();
+                    if was_cancelled {
+                        self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Cancelled);
+                        return Err("subagent_cancelled".to_string());
+                    }
+                    // 阶段 ②：对带 write_scopes 约束的子智能体做回合后 git 变更越界检测（先于单次终态收敛）。
+                    if let (Some(scopes), Some(before_snapshot)) =
+                        (post_check_scopes.as_deref(), pre_turn_git_snapshot.as_ref())
+                    {
+                        let violations = detect_git_write_scope_violations(
+                            &post_check_root,
+                            before_snapshot,
+                            scopes,
+                        );
+                        if !violations.is_empty() {
+                            self.finish_subagent_tracking(
+                                &session_id,
+                                SubagentTrackingOutcome::Failed("write_scope_violation"),
+                            );
+                            return Err(format!(
+                                "write_scope_violation: subagent modified files outside allowed write_scopes {:?}: {:?}",
+                                scopes, violations
+                            ));
+                        }
+                    }
+                    let outcome = if turn_result.phase == "failed" {
+                        SubagentTrackingOutcome::Failed("subagent_turn_failed")
                     } else {
                         SubagentTrackingOutcome::Completed
                     };
                     self.finish_subagent_tracking(&session_id, outcome);
-                    if was_cancelled {
-                        return Err("subagent_cancelled".to_string());
-                    }
-                    let final_text = if turn_result.assistant_message.trim().is_empty() {
+                    let mut final_text = if turn_result.assistant_message.trim().is_empty() {
                         turn_result.session_summary.clone()
                     } else {
                         turn_result.assistant_message.clone()
                     };
+                    if let Some(mut lease) = worktree_lease.take() {
+                        let changed = lease.changed_files();
+                        if !changed.is_empty() {
+                            lease.keep();
+                            final_text.push_str(&format!(
+                                "\n\n[worktree: {} | changed: {}]",
+                                lease.worktree_path().display(),
+                                changed.join(", ")
+                            ));
+                        }
+                        // changed.is_empty() 时由 Drop 自动 cleanup
+                    }
                     return Ok(SubagentRunOutcome { final_text, session_id });
                 }
                 Ok(Err(panic_msg)) => {
                     let _ = worker.join();
-                    let was_cancelled = child_token.as_ref().is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled);
+                    let was_cancelled = child_token
+                        .as_ref()
+                        .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
+                        || parent_turn_cancel
+                            .as_deref()
+                            .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
+                        || turn_cancel.is_cancelled();
                     let outcome = if was_cancelled {
                         SubagentTrackingOutcome::Cancelled
                     } else {
@@ -918,6 +1114,341 @@ impl HostTurnEngine {
     }
 }
 
+
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitPathFingerprint {
+    status: String,
+    len: Option<u64>,
+    modified_ns: Option<u128>,
+}
+
+/// 回合前/后 git 工作区快照（含 `HEAD` OID、仓库根前缀与 NUL 分隔的脏/未跟踪路径指纹）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitDirtySnapshot {
+    pub head_oid: Option<String>,
+    pub files: std::collections::HashMap<String, GitPathFingerprint>,
+}
+
+fn git_head_oid(workspace_root: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(workspace_root)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+fn git_repo_prefix(workspace_root: &Path) -> Option<PathBuf> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(workspace_root)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let toplevel = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let canon_top = std::fs::canonicalize(&toplevel).unwrap_or(toplevel);
+    let canon_ws = std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    canon_ws.strip_prefix(&canon_top).ok().map(Path::to_path_buf)
+}
+
+fn normalize_repo_rel_to_workspace(raw_repo_rel: &str, repo_prefix: Option<&Path>) -> Option<String> {
+    let clean = raw_repo_rel.replace('\\', "/");
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some(prefix) = repo_prefix {
+        if !prefix.as_os_str().is_empty() {
+            if let Ok(stripped) = Path::new(&clean).strip_prefix(prefix) {
+                return Some(stripped.to_string_lossy().replace('\\', "/"));
+            }
+            // 修改发生在工作区子目录之外的仓库路径：原样返回，必被写域判定为越界
+            return Some(format!("../{clean}"));
+        }
+    }
+    Some(clean)
+}
+
+/// 捕获当前 git 工作区脏文件/未跟踪文件与 HEAD 快照（使用 `-z` 规避非 ASCII/空格 C-转义，
+/// 同时记录重命名源路径与目标路径）。
+pub fn capture_git_dirty_snapshot(workspace_root: &Path) -> Option<GitDirtySnapshot> {
+    let output = std::process::Command::new("git")
+        .args(["status", "--porcelain=v1", "-z", "-uall"])
+        .current_dir(workspace_root)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let head_oid = git_head_oid(workspace_root);
+    let repo_prefix = git_repo_prefix(workspace_root);
+    let mut files = std::collections::HashMap::new();
+    let mut iter = output.stdout.split(|b| *b == 0);
+    while let Some(entry) = iter.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let status = String::from_utf8_lossy(&entry[..2]).into_owned();
+        let path1 = String::from_utf8_lossy(&entry[3..]).into_owned();
+        let mut paths = vec![path1];
+        // 在 `-z` 模式下，R/C 条目紧跟第二个 NUL 分隔字段表示源路径（orig_path）
+        if status.starts_with('R')
+            || status.starts_with('C')
+            || status.ends_with('R')
+            || status.ends_with('C')
+        {
+            if let Some(orig) = iter.next() {
+                if !orig.is_empty() {
+                    paths.push(String::from_utf8_lossy(orig).into_owned());
+                }
+            }
+        }
+        for raw_p in paths {
+            let Some(rel_path) = normalize_repo_rel_to_workspace(&raw_p, repo_prefix.as_deref()) else {
+                continue;
+            };
+            let meta = std::fs::metadata(workspace_root.join(&rel_path)).ok();
+            let len = meta.as_ref().map(|m| m.len());
+            let modified_ns = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos());
+            files.insert(
+                rel_path,
+                GitPathFingerprint {
+                    status: status.clone(),
+                    len,
+                    modified_ns,
+                },
+            );
+        }
+    }
+    Some(GitDirtySnapshot { head_oid, files })
+}
+
+/// 对比回合前后 git 工作区快照，返回所有**新增、改动、删除、重命名或新提交**且超出 `allowed_scopes` 的路径。
+pub fn detect_git_write_scope_violations(
+    workspace_root: &Path,
+    before: &GitDirtySnapshot,
+    allowed_scopes: &[String],
+) -> Vec<String> {
+    let Some(after) = capture_git_dirty_snapshot(workspace_root) else {
+        return Vec::new();
+    };
+    let mut violations = std::collections::BTreeSet::new();
+
+    // 1) 检查 after 中新增或指纹变化的路径
+    for (rel_path, after_fp) in &after.files {
+        let changed = match before.files.get(rel_path) {
+            None => true,
+            Some(before_fp) => before_fp != after_fp,
+        };
+        if changed && !rel_path_matches_write_scopes(rel_path, allowed_scopes) {
+            violations.insert(rel_path.clone());
+        }
+    }
+
+    // 2) 对称差集：before 中存在但从 after 消失的路径（如删除域外未跟踪文件或 git checkout 回滚域外脏文件）
+    for rel_path in before.files.keys() {
+        if !after.files.contains_key(rel_path) && !rel_path_matches_write_scopes(rel_path, allowed_scopes) {
+            violations.insert(rel_path.clone());
+        }
+    }
+
+    // 3) HEAD 变化检测：防止子智能体通过 `git add . && git commit` 隐藏越界修改
+    if let (Some(before_head), Some(after_head)) = (&before.head_oid, &after.head_oid) {
+        if before_head != after_head {
+            let repo_prefix = git_repo_prefix(workspace_root);
+            if let Ok(diff_out) = std::process::Command::new("git")
+                .args(["diff", "--no-renames", "--name-only", "-z", before_head, after_head])
+                .current_dir(workspace_root)
+                .output()
+            {
+                if diff_out.status.success() {
+                    for raw in diff_out.stdout.split(|b| *b == 0) {
+                        if raw.is_empty() {
+                            continue;
+                        }
+                        let raw_s = String::from_utf8_lossy(raw);
+                        if let Some(rel) = normalize_repo_rel_to_workspace(&raw_s, repo_prefix.as_deref()) {
+                            if !rel_path_matches_write_scopes(&rel, allowed_scopes) {
+                                violations.insert(rel);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    violations.into_iter().collect()
+}
+
+fn rel_path_matches_write_scopes(rel_path: &str, allowed_scopes: &[String]) -> bool {
+    if allowed_scopes.is_empty() {
+        return false;
+    }
+    let rel = Path::new(rel_path);
+    if rel
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
+    {
+        return false;
+    }
+    if rel.starts_with(Path::new(".tmp/worktrees")) {
+        return false;
+    }
+    if rel.starts_with(Path::new(".tmp")) {
+        return true;
+    }
+    for raw_scope in allowed_scopes {
+        let trimmed = raw_scope.trim().replace('\\', "/");
+        if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains("..") {
+            continue;
+        }
+        let mut clean = trimmed.as_str();
+        while let Some(stripped) = clean.strip_prefix("./") {
+            clean = stripped;
+        }
+        clean = clean.trim_end_matches('/');
+        if clean.is_empty() || clean == "." {
+            continue;
+        }
+        let scope_path = Path::new(clean);
+        let valid = scope_path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+        if valid && rel.starts_with(scope_path) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 阶段 ③：子智能体可选 Git Worktree 隔离租约（带 Drop 兜底自动清理，避免超时/取消/异常泄漏）。
+pub struct GitWorktreeLease {
+    repo_root: PathBuf,
+    worktree_path: PathBuf,
+    keep: bool,
+}
+
+impl GitWorktreeLease {
+    pub fn create(workspace_root: &Path, lease_id: &str) -> Result<Self, String> {
+        let toplevel = std::process::Command::new("git")
+            .args(["rev-parse", "--show-toplevel"])
+            .current_dir(workspace_root)
+            .output()
+            .map_err(|err| format!("worktree_git_failed: failed to run git rev-parse: {err}"))?;
+        if !toplevel.status.success() {
+            return Err(format!(
+                "worktree_not_git_repo: `{}` is not a git repository",
+                workspace_root.display()
+            ));
+        }
+        let repo_root = PathBuf::from(String::from_utf8_lossy(&toplevel.stdout).trim());
+        let safe_id: String = lease_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let wt_parent = repo_root.join(".tmp").join("worktrees");
+        std::fs::create_dir_all(&wt_parent)
+            .map_err(|err| format!("worktree_create_dir_failed: {err}"))?;
+        let worktree_path = wt_parent.join(if safe_id.is_empty() {
+            format!("wt-{}", Uuid::new_v4())
+        } else {
+            safe_id
+        });
+        let output = std::process::Command::new("git")
+            .args(["worktree", "add", "--detach"])
+            .arg(&worktree_path)
+            .arg("HEAD")
+            .current_dir(&repo_root)
+            .output()
+            .map_err(|err| format!("worktree_add_failed: {err}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "worktree_add_failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(Self {
+            repo_root,
+            worktree_path,
+            keep: false,
+        })
+    }
+
+    pub fn worktree_path(&self) -> &Path {
+        &self.worktree_path
+    }
+
+    /// 显式保留 worktree（用于正常完成且存在合法改动待 Lead 审查的场景），关闭 Drop 自动清理。
+    pub fn keep(&mut self) {
+        self.keep = true;
+    }
+
+    pub fn changed_files(&self) -> Vec<String> {
+        let mut files: Vec<String> = capture_git_dirty_snapshot(&self.worktree_path)
+            .map(|snap| snap.files.into_keys().collect())
+            .unwrap_or_default();
+        files.sort();
+        files
+    }
+
+    pub fn diff_patch(&self) -> Result<String, String> {
+        let output = std::process::Command::new("git")
+            .args(["diff", "HEAD"])
+            .current_dir(&self.worktree_path)
+            .output()
+            .map_err(|err| format!("worktree_diff_failed: {err}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "worktree_diff_failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    fn remove_inner(&self) -> Result<(), String> {
+        let output = std::process::Command::new("git")
+            .args(["worktree", "remove", "--force"])
+            .arg(&self.worktree_path)
+            .current_dir(&self.repo_root)
+            .output()
+            .map_err(|err| format!("worktree_remove_failed: {err}"))?;
+        if self.worktree_path.exists() {
+            let _ = std::fs::remove_dir_all(&self.worktree_path);
+        }
+        if !output.status.success() {
+            return Err(format!(
+                "worktree_remove_failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn cleanup(mut self) -> Result<(), String> {
+        self.keep = true; // 防止 Drop 二次移除
+        self.remove_inner()
+    }
+}
+
+impl Drop for GitWorktreeLease {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = self.remove_inner();
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum SubagentTrackingOutcome<'a> {

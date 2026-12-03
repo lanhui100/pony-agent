@@ -247,6 +247,17 @@ impl PathPermissionChecker {
             }
         }
 
+        // 安全防护（P0-2）：用 symlink_metadata 拦截悬空符号链接（exists() 对悬空链接返回 false，
+        // 若直接拼接后缀会绕过写域与工作区边界）。
+        if let Ok(meta) = std::fs::symlink_metadata(&absolute_input) {
+            if meta.file_type().is_symlink() && !absolute_input.exists() {
+                return Err(PermissionError::denied(format!(
+                    "目标路径为悬空符号链接，禁止写入：{}。",
+                    absolute_input.display()
+                )));
+            }
+        }
+
         // 目标自身存在 → 直接 canonicalize（符号链接在此被解析，逃逸由后续组件级判定拒绝）。
         if absolute_input.exists() {
             let canonical = (self.canonicalize)(&absolute_input)

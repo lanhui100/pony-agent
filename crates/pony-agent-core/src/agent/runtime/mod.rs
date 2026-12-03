@@ -156,6 +156,7 @@ use turn_events::*;
 pub(crate) use planner_patches::{apply_capability_argument_patches, apply_planner_patches, normalized_arguments_from_summary};
 pub(crate) use types::{CapabilityMediationDispatchOutcome, GraphDecisionDispatchOutcome, HookDispatchOutcome, PlannerDispatchOutcome};
 use types::*;
+pub use types::ToolSurfacePolicy;
 
 pub struct AgentRuntime {
     graph: GraphEngine,
@@ -194,6 +195,18 @@ pub struct AgentRuntime {
     host_approval_resume: bool,
     /// P0-C：按运行时/控制面实例隔离的 Provider 冷却注册表。
     pub(crate) cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry>,
+    /// 子智能体/队友工作区写域白名单（`None` = 继承父工作区全写权限）。
+    allowed_write_scopes: Option<Vec<String>>,
+    /// 子智能体/队友工具面裁剪策略（Prompt 暴露 + 执行入口双重守门）。
+    tool_surface_policy: ToolSurfacePolicy,
+    /// 阶段 ②：注入到同步/子智能体 turn 与子进程工具的取消令牌（超时或父取消时真中止）。
+    turn_cancellation: Option<Arc<pony_protocol::budget::CancellationToken>>,
+    /// 阶段 ②：单 turn 最大工具 follow-up 步数上限覆盖（`None` = 沿用全局默认）。
+    max_tool_followups: Option<usize>,
+    /// 阶段 ②：单 turn 最大累计 Token 预算上限（`None` = 不限）。
+    max_tokens: Option<u64>,
+    /// 阶段 ③：为子智能体子进程开启敏感环境变量清洗。
+    sanitize_env: bool,
 }
 
 impl AgentRuntime {
@@ -278,6 +291,12 @@ impl AgentRuntime {
             governed_dispatcher: OnceLock::new(),
             host_approval_resume: false,
             cooldown_registry: Arc::new(crate::agent::provider::ProviderCooldownRegistry::new()),
+            allowed_write_scopes: None,
+            tool_surface_policy: ToolSurfacePolicy::default(),
+            turn_cancellation: None,
+            max_tool_followups: None,
+            max_tokens: None,
+            sanitize_env: false,
         }
     }
 
@@ -291,6 +310,42 @@ impl AgentRuntime {
     /// 仅在队友/子代理引擎的独立 runtime 上调用；宿主 runtime 保持 `None`（原有行为不变）。
     pub fn set_parent_traceparent(&mut self, parent_traceparent: Option<String>) {
         self.parent_traceparent = parent_traceparent;
+    }
+
+    pub fn allowed_write_scopes(&self) -> Option<&[String]> {
+        self.allowed_write_scopes.as_deref()
+    }
+
+    pub fn tool_surface_policy(&self) -> &ToolSurfacePolicy {
+        &self.tool_surface_policy
+    }
+
+    pub(crate) fn is_turn_cancelled(&self) -> bool {
+        self.turn_cancellation
+            .as_deref()
+            .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
+    }
+
+    pub(crate) fn effective_max_tool_followups(&self) -> usize {
+        self.max_tool_followups
+            .filter(|limit| *limit > 0)
+            .unwrap_or_else(max_tool_followups_per_turn)
+    }
+
+    pub(crate) fn token_budget_exceeded(
+        &self,
+        usage: Option<&crate::agent::provider::TokenUsage>,
+    ) -> Option<(u64, u64)> {
+        let limit = self.max_tokens.filter(|limit| *limit > 0)?;
+        let usage = usage?;
+        let used = usage.total_tokens.unwrap_or_else(|| {
+            usage.input_tokens.unwrap_or(0).saturating_add(usage.output_tokens.unwrap_or(0))
+        });
+        if used >= limit {
+            Some((used, limit))
+        } else {
+            None
+        }
     }
 
     /// Share the graph run store used for Ask-wait suspension binding (design.md Decision 5).
@@ -475,7 +530,7 @@ impl AgentRuntime {
             host_control_available: true,
             plan_execution_approval: input.plan_execution_approval.clone(),
             tool_authorization_mode: input.tool_authorization_mode.clone(),
-            turn_cancellation: None,
+            turn_cancellation: self.turn_cancellation.clone(),
             // B161：生产注入 ACP 权限 handler（Ask 面板往返入口）。
             // 不预造 authorization：`ControlRequestAuthorization::for_request(pending, answer)`
             // 是 per-request 事实，由宿主在消费时派生；handler 只持 dispatcher。
@@ -487,6 +542,8 @@ impl AgentRuntime {
                 ) as Arc<dyn crate::acp::client::PermissionHandler>
             }),
             turn_kind,
+            allowed_write_scopes: self.allowed_write_scopes.clone(),
+            sanitize_env: self.sanitize_env,
         })
     }
 

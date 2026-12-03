@@ -145,6 +145,8 @@ fn p1_b_orchestration_send_message_with_options_supports_silent_inject_and_deliv
         context: None,
         provider_id: None,
         model_id: None,
+        write_scopes: None,
+        allowed_tools: None,
     })
     .expect("spawn_teammate");
 
@@ -196,6 +198,8 @@ fn p1_b_concurrent_same_delivery_id_enqueues_exactly_once() {
         context: None,
         provider_id: None,
         model_id: None,
+        write_scopes: None,
+        allowed_tools: None,
     })
     .expect("spawn_teammate");
 
