@@ -46,23 +46,108 @@ fn splash_truecolor_enabled() -> bool {
     colorterm_supports_truecolor(std::env::var("COLORTERM").ok().as_deref())
 }
 
-/// 覆盖率 → 绘制色：真彩把母版真色 `ink` 按 `cov` 经轻度 S-curve 锐化后向画布色混合
-/// （压低低覆盖率灰雾边、保留折带高光与平滑过渡）；
+/// 覆盖率 → 绘制色：真彩把母版真色 `ink` 按 `cov` 经收紧的 smoothstep 锐化后向画布色混合
+/// （≤12% 低覆盖率灰雾归画布、≥88% 实心区保满色，让深色底上的折带轮廓与内部镂空更利落）；
 /// 非真彩退化为硬阈值（≥50% 才上色），保证不劣于旧版。
 fn splash_composite_color(ink: [u8; 3], cov: u8, truecolor: bool) -> [u8; 3] {
     if !truecolor {
         return if cov >= 128 { ink } else { SPLASH_CANVAS_RGB };
     }
-    let a = cov as f32 / 255.0;
-    // 轻度 smoothstep 混合：既保持边缘抗锯齿连续性，又提升半块字符在深色底上的轮廓锐度。
-    let smooth = a * a * (3.0 - 2.0 * a);
-    let eff = a * 0.55 + smooth * 0.45;
-    let mix = |c: u8, base: u8| -> u8 { (base as f32 + (c as f32 - base as f32) * eff).round() as u8 };
+    let a = f32::from(cov) / 255.0;
+    let t = ((a - 0.12) / 0.76).clamp(0.0, 1.0);
+    let eff = t * t * (3.0 - 2.0 * t);
+    let mix = |c: u8, base: u8| -> u8 {
+        (f32::from(base) + (f32::from(c) - f32::from(base)) * eff).round() as u8
+    };
     [
         mix(ink[0], SPLASH_CANVAS_RGB[0]),
         mix(ink[1], SPLASH_CANVAS_RGB[1]),
         mix(ink[2], SPLASH_CANVAS_RGB[2]),
     ]
+}
+
+/// 2×2 象限块字形表（位序：bit0=左上, bit1=右上, bit2=左下, bit3=右下）。
+/// 取 0..8 八种互补去重后的划分，全部位于 Unicode 1.0–3.2 Block Elements（U+2580..U+259F），
+/// 在 herdr、PowerShell SSH（Windows Terminal / conhost）及主流等宽字体下均原生支持。
+const QUADRANT_GLYPHS: [&str; 8] = [" ", "▘", "▝", "▀", "▖", "▌", "▞", "▛"];
+
+/// 将单个终端字符格内的 2×2 子像素 `[TL, TR, BL, BR]` 求解为最小 RGB 平方误差的象限块 Span。
+fn splash_quadrant_span(cells: [[u8; 3]; 4]) -> Span<'static> {
+    if cells.iter().all(|&rgb| rgb == SPLASH_CANVAS_RGB) {
+        return Span::raw(" ");
+    }
+    let avg = |mask: usize, want: bool| -> [u8; 3] {
+        let mut sum = [0u32; 3];
+        let mut count = 0u32;
+        for (i, rgb) in cells.iter().enumerate() {
+            if (((mask >> i) & 1) == 1) == want {
+                sum[0] += u32::from(rgb[0]);
+                sum[1] += u32::from(rgb[1]);
+                sum[2] += u32::from(rgb[2]);
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return SPLASH_CANVAS_RGB;
+        }
+        [
+            u8::try_from((sum[0] + count / 2) / count).unwrap_or(0),
+            u8::try_from((sum[1] + count / 2) / count).unwrap_or(0),
+            u8::try_from((sum[2] + count / 2) / count).unwrap_or(0),
+        ]
+    };
+
+    let mut best_err = u64::MAX;
+    let mut best_mask = 0usize;
+    let mut best_fg = SPLASH_CANVAS_RGB;
+    let mut best_bg = SPLASH_CANVAS_RGB;
+
+    for mask in 0..QUADRANT_GLYPHS.len() {
+        let fg = if mask == 0 {
+            avg(0, false)
+        } else {
+            avg(mask, true)
+        };
+        let bg = avg(mask, false);
+        let mut err = 0u64;
+        for (i, rgb) in cells.iter().enumerate() {
+            let target = if ((mask >> i) & 1) == 1 { fg } else { bg };
+            for ch in 0..3 {
+                let diff = u64::from(rgb[ch].abs_diff(target[ch]));
+                err += diff * diff;
+            }
+        }
+        if err < best_err {
+            best_err = err;
+            best_mask = mask;
+            best_fg = fg;
+            best_bg = bg;
+        }
+    }
+
+    if best_mask == 0 {
+        if best_bg == SPLASH_CANVAS_RGB {
+            Span::raw(" ")
+        } else {
+            Span::styled(
+                " ",
+                Style::default().bg(ratatui::style::Color::Rgb(
+                    best_bg[0], best_bg[1], best_bg[2],
+                )),
+            )
+        }
+    } else {
+        Span::styled(
+            QUADRANT_GLYPHS[best_mask],
+            Style::default()
+                .fg(ratatui::style::Color::Rgb(
+                    best_fg[0], best_fg[1], best_fg[2],
+                ))
+                .bg(ratatui::style::Color::Rgb(
+                    best_bg[0], best_bg[1], best_bg[2],
+                )),
+        )
+    }
 }
 
 /// 品牌标字符栅格档位：尺寸阶梯随可用高度自适应（富余 Rich / 紧凑 Compact / 更矮隐藏）。
@@ -77,6 +162,12 @@ impl SplashTier {
         match self {
             SplashTier::Rich => splash_coverage::RICH_COLS,
             SplashTier::Compact => splash_coverage::COMPACT_COLS,
+        }
+    }
+    fn sub_cols(self) -> usize {
+        match self {
+            SplashTier::Rich => splash_coverage::RICH_SUB_COLS,
+            SplashTier::Compact => splash_coverage::COMPACT_SUB_COLS,
         }
     }
     fn rows(self) -> usize {
@@ -303,27 +394,26 @@ fn pony_banner_lines_within(
     max_width: usize,
 ) -> Vec<Line<'static>> {
     let cols = tier.cols();
+    let sub_cols = tier.sub_cols();
     let rows = tier.rows();
     let coverage = tier.coverage();
     let master_rgb = tier.master_rgb();
     let line_count = rows / 2;
     let truecolor = splash_truecolor_enabled();
-    let canvas = ratatui::style::Color::Rgb(
-        SPLASH_CANVAS_RGB[0],
-        SPLASH_CANVAS_RGB[1],
-        SPLASH_CANVAS_RGB[2],
-    );
 
-    // 母版真色 + 覆盖率合成：边缘按覆盖率向画布色渐隐。
-    let cell_color = |x: usize, y: usize| -> ratatui::style::Color {
-        let idx = y * cols + x;
+    // 母版真色 + 覆盖率合成：2×2 象限子像素边缘按覆盖率向画布色渐隐。
+    let subpixel_rgb = |sx: usize, sy: usize| -> [u8; 3] {
+        let idx = sy * sub_cols + sx;
         let cov = coverage.get(idx).copied().unwrap_or(0);
         let base = idx * 3;
-        let rgb = match (master_rgb.get(base), master_rgb.get(base + 1), master_rgb.get(base + 2)) {
+        match (
+            master_rgb.get(base),
+            master_rgb.get(base + 1),
+            master_rgb.get(base + 2),
+        ) {
             (Some(&r), Some(&g), Some(&b)) => splash_composite_color([r, g, b], cov, truecolor),
             _ => SPLASH_CANVAS_RGB,
-        };
-        ratatui::style::Color::Rgb(rgb[0], rgb[1], rgb[2])
+        }
     };
 
     // 右侧信息列可用宽度预算（左侧 1 空格 + logo 列 + 4 列间隔）。
@@ -413,14 +503,14 @@ fn pony_banner_lines_within(
         let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
         if draw_logo {
             for x in 0..cols {
-                let up = cell_color(x, top);
-                let down = cell_color(x, bottom);
-                if up == canvas && down == canvas {
-                    // 上下半格都落在画布上：留空格，避免给纯画布区域加多余样式。
-                    spans.push(Span::raw(" "));
-                } else {
-                    spans.push(Span::styled("▀", Style::default().fg(up).bg(down)));
-                }
+                let sx = x * 2;
+                let quad = [
+                    subpixel_rgb(sx, top),
+                    subpixel_rgb(sx + 1, top),
+                    subpixel_rgb(sx, bottom),
+                    subpixel_rgb(sx + 1, bottom),
+                ];
+                spans.push(splash_quadrant_span(quad));
             }
         } else {
             // 图形协议路径：品牌标矩形由位图覆盖，这里只铺占位空白保持信息列对齐。
@@ -441,8 +531,8 @@ fn pony_banner_lines_within(
 /// 高度阶梯 → 宽度降档 → 位图仅在 Rich 档且宽度足够时铺。
 ///
 /// 尺寸阶梯（`avail` 已把底部呼吸行加回）：
-///   富余 ≥ 28 行 → Rich（18 列 × 20 子像素 = 10 行品牌画）
-///   紧凑 ≥ 24 行 → Compact（12 列 × 14 子像素 = 7 行品牌画）
+///   富余 ≥ 28 行 → Rich（22 列 × 12 行，44×24 象限子像素）
+///   紧凑 ≥ 24 行 → Compact（14 列 × 8 行，28×16 象限子像素）
 ///   更矮 → 隐藏品牌画，只留紧凑标题 + 工作台引导。
 pub fn splash_banner(
     state: &TuiState,
