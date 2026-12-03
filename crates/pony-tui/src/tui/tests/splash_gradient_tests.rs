@@ -694,8 +694,25 @@ fn splash_workbench_renders_two_columns_and_recent_sessions() {
     assert!(wide_text.contains("快速开始"));
     assert!(wide_text.contains("常用快捷键"));
     assert!(wide_text.contains("最近会话"));
-    assert!(wide_text.contains("pony-agent · 优化 TUI 启动页清晰度"), "当前工作区会话也必须展示所属 workspace");
-    assert!(wide_text.contains("other-repo · "));
+    let local_row = wide
+        .iter()
+        .find(|l| l.spans.iter().any(|s| s.content.contains("优化 TUI 启动页清晰度")))
+        .expect("应渲染当前工作区最近会话行");
+    let local_row_text: String = local_row.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(
+        local_row_text.starts_with("  › 优化 TUI 启动页清晰度"),
+        "摘要必须在左侧起始位置：{local_row_text:?}"
+    );
+    assert!(
+        local_row_text.ends_with("pony-agent · 06:30"),
+        "当前工作区与时间应右端对齐：{local_row_text:?}"
+    );
+    assert_eq!(
+        local_row.width(),
+        hairline_w,
+        "最近会话行应严格右对齐到工作台右缘"
+    );
+    assert!(wide_text.contains("other-repo · 昨天"));
     assert!(!wide_text.contains("当前空会话不应出现"));
     assert!(wide_text.contains("键入 / 查看全部命令"));
 
@@ -754,10 +771,10 @@ fn splash_recent_sessions_takes_latest_five_and_supports_arrow_selection() {
         .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(body_text.contains("repo-a · 历史会话 1"));
-    assert!(body_text.contains("repo-b · 历史会话 2"));
-    assert!(body_text.contains("ws-a · 历史会话 3"));
-    assert!(body_text.contains("repo-a · 历史会话 5"));
+    assert!(body_text.contains("› 历史会话 1") && body_text.contains("repo-a · 10:01"));
+    assert!(body_text.contains("› 历史会话 2") && body_text.contains("repo-b · 10:02"));
+    assert!(body_text.contains("› 历史会话 3") && body_text.contains("ws-a · 10:03"));
+    assert!(body_text.contains("› 历史会话 5") && body_text.contains("repo-a · 10:05"));
     assert!(!body_text.contains("历史会话 6"));
 
     // 3. 初始未选中，Down 选中首条，Up 选中末条，边界收敛且 Enter 能取到目标 session_id
@@ -780,7 +797,8 @@ fn splash_recent_sessions_takes_latest_five_and_supports_arrow_selection() {
         .filter(|line| line.contains("▸ "))
         .collect();
     assert_eq!(selected_rows.len(), 1);
-    assert!(selected_rows[0].contains("repo-b · 历史会话 2"));
+    assert!(selected_rows[0].starts_with("  ▸ 历史会话 2"));
+    assert!(selected_rows[0].ends_with("repo-b · 10:02"));
 
     // 输入字符自动清空选中态，避免误触 Enter 加载历史会话
     state.insert_char('a');
@@ -792,4 +810,45 @@ fn splash_recent_sessions_takes_latest_five_and_supports_arrow_selection() {
     assert!(move_splash_recent_selection(&mut state, -1));
     assert_eq!(state.splash_recent_selected, Some(4));
     assert_eq!(selected_splash_recent_session_id(&state).as_deref(), Some("sess-5"));
+}
+
+#[test]
+fn splash_recent_row_caps_long_workspace_and_hides_it_on_narrow_width() {
+    let state = TuiState {
+        session_id: "current-empty".to_string(),
+        session_list: vec![SessionItem {
+            id: "sess-long-ws".to_string(),
+            title: "这是一条用于验证摘要保底宽度的会话标题".to_string(),
+            updated_at: "11-21 14:05".to_string(),
+            turn_count: 1,
+            workspace_id: Some("ws-long".to_string()),
+            workspace_label: Some("very-long-workspace-name-exceeding-twenty-columns".to_string()),
+            archived: false,
+        }],
+        ..Default::default()
+    };
+
+    // 宽屏：长 workspace 被上限截断（≤20 列），且与时间一起右对齐，不挤占摘要
+    let wide = splash_workbench_lines(&state, 100, SPLASH_RECENT_LIMIT);
+    let wide_row = wide
+        .iter()
+        .find(|l| l.spans.iter().any(|s| s.content.contains("这是一条用于验证摘要保底宽度")))
+        .expect("宽屏应完整保留摘要主体");
+    let wide_text: String = wide_row.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(wide_text.starts_with("  › 这是一条用于验证摘要保底宽度的会话标题"));
+    assert!(wide_text.ends_with(" · 11-21 14:05"));
+    assert!(wide_text.contains("very-long-workspace"));
+    assert!(wide_text.contains("… · 11-21 14:05"));
+    assert_eq!(wide_row.width(), 2 + 82);
+
+    // 窄屏（width=36 → section_w=32, row_budget=30）：优先隐藏 workspace，保留摘要 + 时间右对齐
+    let narrow = splash_workbench_lines(&state, 36, SPLASH_RECENT_LIMIT);
+    let narrow_row = narrow
+        .iter()
+        .find(|l| l.spans.iter().any(|s| s.content.contains("这是一条")))
+        .expect("窄屏仍应保留最近会话行");
+    let narrow_text: String = narrow_row.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(!narrow_text.contains("very-long"), "窄屏应优先隐去 workspace：{narrow_text:?}");
+    assert!(narrow_text.ends_with("11-21 14:05"), "窄屏时间仍应右端对齐：{narrow_text:?}");
+    assert_eq!(narrow_row.width(), 2 + 32);
 }
