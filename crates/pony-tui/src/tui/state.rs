@@ -632,6 +632,10 @@ pub struct TuiState {
     pub mode: InteractionMode,
     pub session_list: Vec<SessionItem>,
     pub selected_session_index: usize,
+    /// 空态初始页「最近会话」选中索引（`None` = 未选中；↑↓ 进入选择，输入/Esc/切会话清空）。
+    pub splash_recent_selected: Option<usize>,
+    /// 最近一次空态渲染实际展示的「最近会话」条数（用于约束 ↑↓ 选区不越出可见行）。
+    pub splash_recent_visible_count: usize,
     /// 契约 C6：`/resume` 面板是否显示归档会话（默认 `false`；面板内 `a` 切换后重新拉取）。
     pub show_archived_sessions: bool,
     /// 契约 C3 数据面计数：`list_sessions()` 原始行数（含归档 / 续轮碎片 / 队友会话）。
@@ -839,6 +843,8 @@ impl Default for TuiState {
             mode: InteractionMode::Normal,
             session_list: Vec::new(),
             selected_session_index: 0,
+            splash_recent_selected: None,
+            splash_recent_visible_count: 0,
             show_archived_sessions: false,
             session_data_total: 0,
             session_data_current_workspace: 0,
@@ -1200,6 +1206,7 @@ impl TuiState {
         self.selected_command_index = 0;
         self.spinner_tick = 0;
         self.selected_session_index = 0;
+        self.splash_recent_selected = None;
         self.selected_provider_index = 0;
         self.selected_model_index = 0;
         self.selected_reasoning_effort_index = 0;
@@ -2197,6 +2204,7 @@ impl TuiState {
         self.input_buffer = text.to_string();
         self.input_cursor = self.input_buffer.chars().count();
         self.input_desired_col = None;
+        self.splash_recent_selected = None;
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -2205,6 +2213,7 @@ impl TuiState {
         self.input_buffer.insert(byte, c);
         self.input_cursor = cursor + 1;
         self.input_desired_col = None;
+        self.splash_recent_selected = None;
     }
 
     pub fn insert_newline(&mut self) {
