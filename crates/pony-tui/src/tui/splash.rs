@@ -432,6 +432,10 @@ pub fn splash_banner(
 /// 空态初始页「最近会话」默认最大展示条数。
 pub const SPLASH_RECENT_LIMIT: usize = 5;
 
+/// 空态「最近会话」区在上方列表之外固定占用的行数（呼吸空行 + 标题行），
+/// 供可见条数预算与渲染口径共用，避免渲染加行后预算失配。
+const SPLASH_RECENT_SECTION_RESERVED_ROWS: usize = 3;
+
 /// 挑选空态页「最近会话」预览条目（最多 `limit` 条）：
 /// 过滤已归档与当前空会话，严格按 `session_list` 最新顺序取前 `limit` 条。
 pub fn splash_recent_sessions(state: &TuiState, limit: usize) -> Vec<&SessionItem> {
@@ -669,6 +673,8 @@ pub fn splash_workbench_lines(
     if recent_limit > 0 && row_budget >= 8 {
         let recent = splash_recent_sessions(state, recent_limit);
         if !recent.is_empty() {
+            // 与上方「快速开始 / 常用快捷键」拉开呼吸间距，避免两块内容糊在一起。
+            lines.push(blank());
             lines.push(blank());
             lines.push(Line::from(vec![
                 Span::raw("  "),
@@ -731,8 +737,8 @@ pub fn build_empty_state_lines(
     if matching_commands_len == 0 {
         let base_without_recent = splash_workbench_lines(state, width, 0);
         let available = usize::from(chat_h).saturating_sub(splash.len() + base_without_recent.len());
-        let recent_limit = if available >= 3 {
-            (available - 2).min(SPLASH_RECENT_LIMIT)
+        let recent_limit = if available > SPLASH_RECENT_SECTION_RESERVED_ROWS {
+            (available - SPLASH_RECENT_SECTION_RESERVED_ROWS).min(SPLASH_RECENT_LIMIT)
         } else {
             0
         };
@@ -775,8 +781,8 @@ pub(crate) fn splash_recent_visible_count_for_viewport(
     };
     let base_rows = splash_workbench_lines(state, width, 0).len();
     let available = usize::from(chat_h).saturating_sub(banner_rows + base_rows);
-    let recent_limit = if available >= 3 {
-        (available - 2).min(SPLASH_RECENT_LIMIT)
+    let recent_limit = if available > SPLASH_RECENT_SECTION_RESERVED_ROWS {
+        (available - SPLASH_RECENT_SECTION_RESERVED_ROWS).min(SPLASH_RECENT_LIMIT)
     } else {
         0
     };

@@ -361,6 +361,19 @@ fn splash_workbench_renders_two_columns_and_recent_sessions() {
     assert!(wide_text.contains("快速开始"));
     assert!(wide_text.contains("常用快捷键"));
     assert!(wide_text.contains("最近会话"));
+    let recent_header_idx = wide
+        .iter()
+        .position(|l| l.spans.iter().any(|s| s.content.contains("最近会话")))
+        .expect("应渲染最近会话标题行");
+    let recent_header_gap: Vec<usize> = wide[recent_header_idx - 2..recent_header_idx]
+        .iter()
+        .map(|l| l.width())
+        .collect();
+    assert_eq!(
+        recent_header_gap,
+        vec![0, 0],
+        "最近会话标题与上方快速开始/常用快捷键之间应留 2 行呼吸间距"
+    );
     let local_row = wide
         .iter()
         .find(|l| l.spans.iter().any(|s| s.content.contains("优化 TUI 启动页清晰度")))
