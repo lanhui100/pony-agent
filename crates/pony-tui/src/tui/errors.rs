@@ -15,21 +15,34 @@ pub fn dsml_partial_tail_len(text: &str) -> Option<usize> {
     if tail.contains('>') {
         return None;
     }
-    // 单个 `<` 是普通正文，不是协议前缀；至少要有 `<` 后的一个字符才算候选。
-    if tail.len() <= "<".len() {
+    // 单个 `<` 或孤立 `</` 是普通正文，不是协议前缀。
+    if tail.len() <= "<".len() || tail == "</" {
         return None;
     }
+    let signature = tail.to_ascii_lowercase().replace('｜', "|");
     let known_tags = [
-        DSML_CALLS_OPEN,
-        "<｜｜DSML｜｜ invoke",
-        "<｜｜DSML｜｜ parameter",
-        DSML_CALLS_CLOSE,
-        "</｜｜DSML｜｜ invoke>",
-        "</｜｜DSML｜｜ parameter>",
+        "<||dsml|| function_calls>",
+        "</||dsml|| function_calls>",
+        "<|dsml|function_calls>",
+        "</|dsml|function_calls>",
+        "<|dsml| function_calls>",
+        "</|dsml| function_calls>",
+        "<||dsml|| calls>",
+        "</||dsml|| calls>",
+        "<|dsml|calls>",
+        "</|dsml|calls>",
+        "<||dsml|| invoke",
+        "</||dsml|| invoke>",
+        "<|dsml|invoke",
+        "</|dsml|invoke>",
+        "<||dsml|| parameter",
+        "</||dsml|| parameter>",
+        "<|dsml|parameter",
+        "</|dsml|parameter>",
     ];
     known_tags
         .iter()
-        .any(|tag| tag.starts_with(tail))
+        .any(|tag| tag.starts_with(&signature))
         .then_some(text.len() - tail_start)
 }
 

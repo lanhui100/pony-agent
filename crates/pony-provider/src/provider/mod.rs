@@ -16,7 +16,10 @@ use std::time::Duration;
 use std::time::Instant;
 
 mod openai_sse;
-use self::openai_sse::collect_openai_sse_message_from_response;
+use self::openai_sse::{
+    collect_openai_sse_message_from_response, parse_openai_sync_decision,
+    parse_openai_sync_response,
+};
 #[cfg(test)]
 use self::openai_sse::{collect_openai_sse_message, collect_openai_sse_message_from_reader};
 mod responses_api;
@@ -1298,32 +1301,7 @@ impl ProviderManager {
         // 与 `send_openai_tool_followup_request` **同一** post 通道与解析尾巴。
         let payload = self.post_openai_json(&endpoint, &body)?;
         let message = first_openai_message(&payload)?;
-        let output_text = extract_openai_message_text(message).unwrap_or_default();
-        // D3a：非流式入口**不再丢弃**多余调用——整批 `tool_calls` 全量上报给运行时批执行
-        // （`runtime/turn_sync.rs`）；单值字段仍是首元素派生视图（D1a 不变量）。
-        let tool_calls = extract_openai_tool_calls(message);
-        // 单值字段继续走既有单数入口（= 复数版首元素的兼容包装，行为逐字不变）。
-        let tool_call = extract_openai_tool_call(message);
-        if output_text.trim().is_empty() && tool_call.is_none() {
-            return Err("openai tool follow-up missing text or tool call".to_string());
-        }
-
-        let token_usage = extract_openai_usage(&payload)
-            .unwrap_or_else(|| estimate_token_usage(request, &output_text));
-        provider_log_token_usage("openai followup-sync-batch", &token_usage);
-
-        Ok(ProviderResponse {
-            output_text: output_text.clone(),
-            tool_calls,
-            tool_call,
-            reasoning_content: extract_openai_message_reasoning_content(message),
-            reasoning_content_value: extract_openai_message_reasoning_value(message),
-            assistant_message: Some(normalize_openai_assistant_message(message)),
-            provider_source: "provider_followup_sync".to_string(),
-            provider_mode: "live".to_string(),
-            fallback_reason: None,
-            token_usage: Some(token_usage),
-        })
+        parse_openai_sync_response(request, &payload, message, "openai followup-sync-batch")
     }
 
     /// D2：OpenAI Responses 的批量回填（chat 形态转录 → 请求边界转换），复用 `post_openai_json`。
@@ -1529,31 +1507,7 @@ impl ProviderManager {
         ));
         let payload = self.post_openai_json(&endpoint, &body)?;
         let message = first_openai_message(&payload)?;
-        let output_text = extract_openai_message_text(message).unwrap_or_default();
-        // D3a：非流式入口**不再丢弃**多余调用（整批上报，运行时批执行）。
-        let tool_calls = extract_openai_tool_calls(message);
-        // 单值字段继续走既有单数入口（= 复数版首元素的兼容包装，行为逐字不变）。
-        let tool_call = extract_openai_tool_call(message);
-        if output_text.trim().is_empty() && tool_call.is_none() {
-            return Err("openai tool follow-up missing text or tool call".to_string());
-        }
-
-        let token_usage = extract_openai_usage(&payload)
-            .unwrap_or_else(|| estimate_token_usage(request, &output_text));
-        provider_log_token_usage("openai followup-sync", &token_usage);
-
-        Ok(ProviderResponse {
-            output_text: output_text.clone(),
-            tool_calls,
-            tool_call,
-            reasoning_content: extract_openai_message_reasoning_content(message),
-            reasoning_content_value: extract_openai_message_reasoning_value(message),
-            assistant_message: Some(normalize_openai_assistant_message(message)),
-            provider_source: "provider_followup_sync".to_string(),
-            provider_mode: "live".to_string(),
-            fallback_reason: None,
-            token_usage: Some(token_usage),
-        })
+        parse_openai_sync_response(request, &payload, message, "openai followup-sync")
     }
 
     #[expect(
@@ -2343,34 +2297,7 @@ impl ProviderManager {
         ));
         let payload = self.post_openai_json(&endpoint, &body)?;
         let message = first_openai_message(&payload)?;
-
-        let token_usage = extract_openai_usage(&payload).unwrap_or_else(|| {
-            estimate_token_usage(
-                request,
-                extract_openai_message_text(message)
-                    .as_deref()
-                    .unwrap_or_default(),
-            )
-        });
-        provider_log_token_usage("openai decision", &token_usage);
-
-        // D3a：非流式决策**不再丢弃**多余调用——整批 `tool_calls` 全量上报，由运行时批执行。
-        let decision_tool_calls = extract_openai_tool_calls(message);
-        // 单值字段继续走既有单数入口（= 复数版首元素的兼容包装，行为逐字不变）。
-        let decision_tool_call = extract_openai_tool_call(message);
-
-        Ok(ProviderDecision {
-            output_text: extract_openai_message_text(message).unwrap_or_default(),
-            tool_calls: decision_tool_calls,
-            tool_call: decision_tool_call,
-            reasoning_content: extract_openai_message_reasoning_content(message),
-            reasoning_content_value: extract_openai_message_reasoning_value(message),
-            assistant_message: Some(normalize_openai_assistant_message(message)),
-            provider_source: "provider_decision".to_string(),
-            provider_mode: "live".to_string(),
-            fallback_reason: None,
-            token_usage: Some(token_usage),
-        })
+        parse_openai_sync_decision(request, &payload, message)
     }
 
     fn send_openai_tool_decision_stream_request<F>(

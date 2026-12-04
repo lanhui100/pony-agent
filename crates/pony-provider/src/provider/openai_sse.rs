@@ -26,6 +26,8 @@ struct OpenAiSseAccumulator {
     saw_first_chunk: bool,
     /// B060：缺 name 诊断降噪器（每个流式响应一个实例，随累积器生命周期）。
     missing_name_diagnostics: MissingNameDiagnostics,
+    /// 有状态流式 DSML 隔离与解析器（跨 chunk 缓冲可疑协议前缀与完整协议块）。
+    dsml_filter: pony_protocol::dsml::DsmlStreamFilter,
 }
 #[derive(Debug, Default)]
 struct PartialOpenAiToolCall {
@@ -108,13 +110,12 @@ impl OpenAiSseAccumulator {
             .and_then(|choices| choices.first())
             .and_then(|choice| choice.get("delta"));
 
-        let delta_text = delta
+        let raw_delta_text = delta
             .and_then(extract_openai_delta_content_text)
             .unwrap_or_default();
 
-        // wave-tui-session-resilience C1：DSML 协议原文在解析层即被折叠，
-        // 流式增量与最终累计文本都不再携带原始工具调用协议字面量。
-        let delta_text = super::sanitize_dsml_protocol_text(&delta_text);
+        // 有状态流式 DSML 协议隔离：跨 chunk 缓冲可疑前缀与完整协议块，绝不向可见流泄出碎片。
+        let delta_text = self.dsml_filter.push(&raw_delta_text);
         let delta_reasoning_value = delta.and_then(extract_openai_delta_reasoning_value);
         let delta_reasoning = delta
             .and_then(extract_openai_delta_reasoning_content)
@@ -160,9 +161,16 @@ impl OpenAiSseAccumulator {
         Ok(false)
     }
 
-    fn finish(self, response_preview: &str) -> Result<OpenAiStreamMessage, String> {
+    fn finish<F>(
+        self,
+        response_preview: &str,
+        on_delta: &mut F,
+    ) -> Result<OpenAiStreamMessage, String>
+    where
+        F: FnMut(ProviderStreamChunk),
+    {
         let OpenAiSseAccumulator {
-            output_text,
+            mut output_text,
             reasoning_content,
             reasoning_content_value,
             tool_calls,
@@ -170,6 +178,7 @@ impl OpenAiSseAccumulator {
             saw_data,
             saw_first_chunk: _,
             mut missing_name_diagnostics,
+            dsml_filter,
         } = self;
 
         // B060：流结束至多输出 1 条降噪汇总行（存在被抑制的重复诊断时才输出）。
@@ -185,11 +194,34 @@ impl OpenAiSseAccumulator {
             ));
         }
 
+        let dsml_finish = dsml_filter.finish();
+        if !dsml_finish.trailing_text.is_empty() {
+            output_text.push_str(&dsml_finish.trailing_text);
+            on_delta(ProviderStreamChunk::Text(dsml_finish.trailing_text));
+        }
+
         // D3b：不再丢弃多余调用——按 `index` 保序收集整批（空洞调用逐项跳过）。
-        let tool_calls: Vec<ToolCall> = tool_calls
+        let mut tool_calls: Vec<ToolCall> = tool_calls
             .into_iter()
             .filter_map(|(_, partial)| partial_openai_tool_call_to_tool_call(partial))
             .collect();
+        if tool_calls.is_empty()
+            && !dsml_finish.had_malformed_block
+            && !dsml_finish.tool_calls.is_empty()
+        {
+            tool_calls = recover_dsml_tool_calls(&dsml_finish.tool_calls, "openai-sse");
+            if output_text.trim().is_empty() {
+                output_text.clear();
+            }
+        } else if tool_calls.is_empty()
+            && dsml_finish.saw_dsml_block
+            && output_text.trim().is_empty()
+        {
+            return Err(format!(
+                "provider 流式返回中仅包含未闭合或畸形 DSML 工具调用协议，未提取到文本或有效工具调用；响应预览: {response_preview}"
+            ));
+        }
+
         // 单值字段 = 首元素（D1a 兼容视图），既有单调用语义逐字不变。
         let tool_call = tool_calls.first().cloned();
 
@@ -216,7 +248,7 @@ impl OpenAiSseAccumulator {
         };
 
         Ok(OpenAiStreamMessage {
-            output_text: super::sanitize_dsml_protocol_text(&output_text),
+            output_text,
             tool_calls,
             tool_call,
             reasoning_content: if reasoning_content.trim().is_empty() {
@@ -258,7 +290,7 @@ where
         }
     }
 
-    accumulator.finish(response_preview)
+    accumulator.finish(response_preview, on_delta)
 }
 
 pub fn collect_openai_sse_message_from_response<F>(
@@ -288,7 +320,7 @@ where
                 .expect("accumulator present until [DONE] finish");
             if acc.push_payload(data, on_delta)? {
                 let acc = accumulator.take().expect("accumulator taken once");
-                finished = Some(acc.finish(response_preview).map_err(|error| {
+                finished = Some(acc.finish(response_preview, on_delta).map_err(|error| {
                     format!(
                         "解析 provider SSE 流失败: {}; elapsed={}ms; endpoint={}",
                         error,
@@ -308,7 +340,7 @@ where
         None => {
             read_result?;
             let acc = accumulator.expect("accumulator still present at end of stream");
-            acc.finish(response_preview).map_err(|error| {
+            acc.finish(response_preview, on_delta).map_err(|error| {
                 format!(
                     "解析 provider SSE 流失败: {}; elapsed={}ms; endpoint={}",
                     error,
@@ -332,6 +364,7 @@ where
     let mut reasoning = String::new();
     let mut reasoning_value = None;
     let mut saw_data = false;
+    let mut dsml_filter = pony_protocol::dsml::DsmlStreamFilter::new();
 
     for line in raw_text.lines() {
         let trimmed = line.trim();
@@ -362,13 +395,11 @@ where
             .and_then(|choices| choices.first())
             .and_then(|choice| choice.get("delta"));
 
-        let delta_text = delta
+        let raw_delta_text = delta
             .and_then(extract_openai_delta_content_text)
             .unwrap_or_default();
 
-        // wave-tui-session-resilience C1：DSML 协议原文在解析层即被折叠，
-        // 流式增量与最终累计文本都不再携带原始工具调用协议字面量。
-        let delta_text = super::sanitize_dsml_protocol_text(&delta_text);
+        let delta_text = dsml_filter.push(&raw_delta_text);
         let delta_reasoning_value = delta.and_then(extract_openai_delta_reasoning_value);
         let delta_reasoning = delta
             .and_then(extract_openai_delta_reasoning_content)
@@ -399,6 +430,12 @@ where
         ));
     }
 
+    let dsml_finish = dsml_filter.finish();
+    if !dsml_finish.trailing_text.is_empty() {
+        combined.push_str(&dsml_finish.trailing_text);
+        on_delta(ProviderStreamChunk::Text(dsml_finish.trailing_text));
+    }
+
     if combined.is_empty() {
         return Err(format!(
             "provider 流式返回中未提取到文本内容；原始响应：{}",
@@ -418,7 +455,7 @@ where
     };
 
     Ok(OpenAiStreamMessage {
-        output_text: super::sanitize_dsml_protocol_text(&combined),
+        output_text: combined,
         // 纯文本收集器（仅测试用）：不解析 tool_calls，故整批恒为空。
         tool_calls: Vec::new(),
         tool_call: None,
@@ -526,6 +563,154 @@ fn partial_openai_tool_call_to_tool_call(partial: PartialOpenAiToolCall) -> Opti
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DsmlSyncResolution {
+    Unchanged,
+    Modified,
+}
+
+pub(super) fn recover_dsml_tool_calls(
+    parsed: &[pony_protocol::dsml::ParsedDsmlToolCall],
+    source: &str,
+) -> Vec<ToolCall> {
+    let calls: Vec<ToolCall> = parsed
+        .iter()
+        .map(|item| {
+            let uuid_hex = uuid::Uuid::now_v7().simple().to_string();
+            let short_id = &uuid_hex[..16.min(uuid_hex.len())];
+            ToolCall {
+                call_id: Some(format!("call_dsml_{short_id}")),
+                name: openai_original_tool_name(item.name.trim()),
+                arguments: item.arguments.clone(),
+                plan: None,
+            }
+        })
+        .collect();
+    if !calls.is_empty() {
+        let names = calls
+            .iter()
+            .map(|call| call.name.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        provider_log(format!(
+            "provider:dsml-tool-call-recovered source={source} count={} names={names}",
+            calls.len()
+        ));
+    }
+    calls
+}
+
+pub(super) fn resolve_openai_sync_dsml(
+    raw_text: String,
+    mut tool_calls: Vec<ToolCall>,
+    label: &str,
+) -> Result<(String, Vec<ToolCall>, DsmlSyncResolution), String> {
+    if raw_text.is_empty() {
+        return Ok((raw_text, tool_calls, DsmlSyncResolution::Unchanged));
+    }
+    let dsml_finish = pony_protocol::dsml::extract_dsml_text_and_tool_calls(&raw_text);
+    if !dsml_finish.saw_dsml_block {
+        return Ok((raw_text, tool_calls, DsmlSyncResolution::Unchanged));
+    }
+
+    let mut cleaned_text = dsml_finish.trailing_text;
+    if tool_calls.is_empty() {
+        if !dsml_finish.had_malformed_block && !dsml_finish.tool_calls.is_empty() {
+            tool_calls = recover_dsml_tool_calls(&dsml_finish.tool_calls, label);
+            if cleaned_text.trim().is_empty() {
+                cleaned_text.clear();
+            }
+        } else if cleaned_text.trim().is_empty() {
+            return Err(format!(
+                "{label}: provider 返回中仅包含未闭合或畸形 DSML 工具调用协议，未提取到文本或有效工具调用"
+            ));
+        }
+    }
+    Ok((cleaned_text, tool_calls, DsmlSyncResolution::Modified))
+}
+
+pub(super) fn parse_openai_sync_response(
+    request: &ProviderRequest,
+    payload: &Value,
+    message: &Value,
+    log_label: &str,
+) -> Result<ProviderResponse, String> {
+    let raw_output_text = extract_openai_message_text(message).unwrap_or_default();
+    let raw_tool_calls = extract_openai_tool_calls(message);
+    let (output_text, tool_calls, dsml_resolution) =
+        resolve_openai_sync_dsml(raw_output_text, raw_tool_calls, log_label)?;
+    let tool_call = tool_calls.first().cloned();
+    if output_text.trim().is_empty() && tool_call.is_none() {
+        return Err("openai tool follow-up missing text or tool call".to_string());
+    }
+
+    let token_usage = extract_openai_usage(payload)
+        .unwrap_or_else(|| estimate_token_usage(request, &output_text));
+    provider_log_token_usage(log_label, &token_usage);
+    let reasoning_content_value = extract_openai_message_reasoning_value(message);
+    let assistant_message = match dsml_resolution {
+        DsmlSyncResolution::Unchanged => normalize_openai_assistant_message(message),
+        DsmlSyncResolution::Modified => build_openai_stream_assistant_message(
+            &output_text,
+            reasoning_content_value.as_ref(),
+            tool_call.as_ref(),
+            &tool_calls,
+        ),
+    };
+
+    Ok(ProviderResponse {
+        output_text,
+        tool_calls,
+        tool_call,
+        reasoning_content: extract_openai_message_reasoning_content(message),
+        reasoning_content_value,
+        assistant_message: Some(assistant_message),
+        provider_source: "provider_followup_sync".to_string(),
+        provider_mode: "live".to_string(),
+        fallback_reason: None,
+        token_usage: Some(token_usage),
+    })
+}
+
+pub(super) fn parse_openai_sync_decision(
+    request: &ProviderRequest,
+    payload: &Value,
+    message: &Value,
+) -> Result<ProviderDecision, String> {
+    let raw_output_text = extract_openai_message_text(message).unwrap_or_default();
+    let raw_tool_calls = extract_openai_tool_calls(message);
+    let (output_text, decision_tool_calls, dsml_resolution) =
+        resolve_openai_sync_dsml(raw_output_text, raw_tool_calls, "openai decision-sync")?;
+    let decision_tool_call = decision_tool_calls.first().cloned();
+
+    let token_usage = extract_openai_usage(payload)
+        .unwrap_or_else(|| estimate_token_usage(request, &output_text));
+    provider_log_token_usage("openai decision", &token_usage);
+    let reasoning_content_value = extract_openai_message_reasoning_value(message);
+    let assistant_message = match dsml_resolution {
+        DsmlSyncResolution::Unchanged => normalize_openai_assistant_message(message),
+        DsmlSyncResolution::Modified => build_openai_stream_assistant_message(
+            &output_text,
+            reasoning_content_value.as_ref(),
+            decision_tool_call.as_ref(),
+            &decision_tool_calls,
+        ),
+    };
+
+    Ok(ProviderDecision {
+        output_text,
+        tool_calls: decision_tool_calls,
+        tool_call: decision_tool_call,
+        reasoning_content: extract_openai_message_reasoning_content(message),
+        reasoning_content_value,
+        assistant_message: Some(assistant_message),
+        provider_source: "provider_decision".to_string(),
+        provider_mode: "live".to_string(),
+        fallback_reason: None,
+        token_usage: Some(token_usage),
+    })
+}
+
 fn extract_openai_delta_content_text(delta: &Value) -> Option<String> {
     match delta.get("content")? {
         Value::String(text) => Some(text.to_string()),
@@ -613,6 +798,209 @@ mod adr0055_tests {
         acc.push_payload(tool_only, &mut on_delta).unwrap();
         acc.push_payload(tool_only, &mut on_delta).unwrap();
         assert_eq!(seen, vec![ProviderStreamChunk::StreamStart]);
+    }
+}
+
+#[cfg(test)]
+mod dsml_sse_tests {
+    use super::*;
+
+    fn test_provider_request() -> ProviderRequest {
+        ProviderRequest {
+            model: "deepseek-free".to_string(),
+            input: Vec::new(),
+            images: Vec::new(),
+            native_messages: Vec::new(),
+            observation: ProviderRequestObservation::default(),
+            temperature: 0.0,
+            max_output_tokens: 1024,
+        }
+    }
+
+    fn sse_lines_from_content_chunks(reasoning: &str, chunks: &[&str]) -> String {
+        let mut raw = String::new();
+        raw.push_str(&format!(
+            "data: {}\n\n",
+            json!({"choices": [{"delta": {"reasoning_content": reasoning}}]})
+        ));
+        for chunk in chunks {
+            raw.push_str(&format!(
+                "data: {}\n\n",
+                json!({"choices": [{"delta": {"content": chunk}}]})
+            ));
+        }
+        raw.push_str("data: [DONE]\n\n");
+        raw
+    }
+
+    #[test]
+    fn sse_stream_recovers_split_single_pipe_dsml_tool_call_without_leaking_text() {
+        let chunks = [
+            "<",
+            "｜DSML｜function_calls>\n<｜DSML｜invoke name=\"Run\">\n<",
+            "｜DSML｜parameter name=\"command\"",
+            " string=\"true\">gh pr checks 175 2>&1 | sed 's#https://[^ ]*##g'<",
+            "/｜DSML｜parameter>\n<｜DSML｜parameter name=\"description\" string=\"true\">查看 PR 检查</｜DSML｜parameter>\n",
+            "<｜DSML｜parameter name=\"timeoutMs\" string=\"false\">120000</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜function_calls>",
+        ];
+        let raw_sse = sse_lines_from_content_chunks(
+            "I need to check status differently — use gh pr checks (non-watch) via Run.",
+            &chunks,
+        );
+        let mut deltas = Vec::new();
+        let message = collect_openai_sse_message_from_reader(
+            std::io::Cursor::new(raw_sse.as_bytes()),
+            "unit-test",
+            &mut |chunk| deltas.push(chunk),
+        )
+        .expect("完整 DSML 流必须成功还原为工具调用");
+
+        assert!(
+            deltas
+                .iter()
+                .all(|chunk| !matches!(chunk, ProviderStreamChunk::Text(_))),
+            "纯 DSML 流不得发出任何 Text 增量或占位符: {deltas:?}"
+        );
+        assert!(
+            deltas
+                .iter()
+                .any(|chunk| matches!(chunk, ProviderStreamChunk::Reasoning(_))),
+            "思考增量必须保留: {deltas:?}"
+        );
+        assert!(
+            message.output_text.is_empty(),
+            "还原后 output_text 必须为空: {:?}",
+            message.output_text
+        );
+        assert_eq!(message.tool_calls.len(), 1);
+        let call = &message.tool_calls[0];
+        assert_eq!(call.name, "Run");
+        assert!(
+            call.call_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("call_dsml_")),
+            "恢复出的 ToolCall 必须带 call_dsml_ 标识: {:?}",
+            call.call_id
+        );
+        assert_eq!(
+            call.arguments,
+            json!({
+                "command": "gh pr checks 175 2>&1 | sed 's#https://[^ ]*##g'",
+                "description": "查看 PR 检查",
+                "timeoutMs": 120000
+            })
+        );
+    }
+
+    #[test]
+    fn sse_stream_malformed_dsml_only_returns_error() {
+        let chunks = [
+            "<｜DSML｜function_calls>\n",
+            "<｜DSML｜invoke name=\"Run\">\n",
+            "<｜DSML｜parameter name=\"command\" string=\"true\">cargo test",
+        ];
+        let raw_sse = sse_lines_from_content_chunks("thinking", &chunks);
+        let mut deltas = Vec::new();
+        let err = collect_openai_sse_message_from_reader(
+            std::io::Cursor::new(raw_sse.as_bytes()),
+            "unit-test",
+            &mut |chunk| deltas.push(chunk),
+        )
+        .expect_err("纯畸形/未闭合 DSML 流必须 fail-closed 返回错误");
+
+        assert!(err.contains("DSML"), "错误文案必须指明 DSML 失败: {err}");
+        assert!(
+            deltas
+                .iter()
+                .all(|chunk| !matches!(chunk, ProviderStreamChunk::Text(_))),
+            "畸形流同样不得泄露任何文本增量: {deltas:?}"
+        );
+    }
+
+    #[test]
+    fn sse_stream_prefers_native_tool_calls_and_strips_dsml_content() {
+        let raw_sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"准备检查。\\n<｜DSML｜function_calls>\\n<｜DSML｜invoke name=\\\"Write\\\"><｜DSML｜parameter name=\\\"path\\\">bad</｜DSML｜parameter></｜DSML｜invoke>\\n</｜DSML｜function_calls>\",\"tool_calls\":[{\"index\":0,\"id\":\"call_native_1\",\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut deltas = Vec::new();
+        let message = collect_openai_sse_message_from_reader(
+            std::io::Cursor::new(raw_sse.as_bytes()),
+            "unit-test",
+            &mut |chunk| deltas.push(chunk),
+        )
+        .expect("存在原生 tool_calls 时必须成功");
+
+        assert_eq!(message.output_text, "准备检查。\n");
+        assert_eq!(message.tool_calls.len(), 1);
+        assert_eq!(message.tool_calls[0].call_id.as_deref(), Some("call_native_1"));
+        assert_eq!(message.tool_calls[0].name, "Read");
+        assert_eq!(message.tool_calls[0].arguments, json!({"path": "README.md"}));
+    }
+
+    #[test]
+    fn sse_stream_preserves_trailing_plain_angle_bracket_on_finish() {
+        let raw_sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"x \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut deltas = Vec::new();
+        let message = collect_openai_sse_message_from_reader(
+            std::io::Cursor::new(raw_sse.as_bytes()),
+            "unit-test",
+            &mut |chunk| deltas.push(chunk),
+        )
+        .expect("普通末尾尖括号不得丢失");
+
+        assert_eq!(message.output_text, "x <");
+        assert_eq!(
+            deltas,
+            vec![
+                ProviderStreamChunk::Text("x ".to_string()),
+                ProviderStreamChunk::Text("<".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn sync_response_and_decision_strip_dsml_and_recover_tool_calls() {
+        let req = test_provider_request();
+        let dsml = concat!(
+            "<｜DSML｜function_calls>\n",
+            "<｜DSML｜invoke name=\"Run\">\n",
+            "<｜DSML｜parameter name=\"command\" string=\"true\">git status</｜DSML｜parameter>\n",
+            "</｜DSML｜invoke>\n",
+            "</｜DSML｜function_calls>"
+        );
+        let message = json!({
+            "role": "assistant",
+            "content": dsml,
+            "reasoning_content": "run git status"
+        });
+        let payload = json!({
+            "choices": [{"message": message.clone()}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30}
+        });
+
+        let resp = parse_openai_sync_response(&req, &payload, &message, "test-sync")
+            .expect("sync response 必须成功还原 DSML");
+        assert!(resp.output_text.is_empty());
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].name, "Run");
+        assert_eq!(resp.tool_calls[0].arguments, json!({"command": "git status"}));
+        let assistant_msg = resp.assistant_message.expect("assistant_message 必须存在");
+        assert!(
+            assistant_msg["content"].is_null(),
+            "重建后的 assistant_message.content 不得残留 DSML 原文: {assistant_msg}"
+        );
+        assert_eq!(assistant_msg["tool_calls"][0]["function"]["name"], "Run");
+
+        let decision = parse_openai_sync_decision(&req, &payload, &message)
+            .expect("sync decision 必须成功还原 DSML");
+        assert!(decision.output_text.is_empty());
+        assert_eq!(decision.tool_calls.len(), 1);
+        assert_eq!(decision.tool_calls[0].name, "Run");
     }
 }
 
