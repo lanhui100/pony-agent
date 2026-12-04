@@ -762,33 +762,194 @@ fn jobs_selected_row(state: &TuiState, selected: usize) -> Option<usize> {
 // 渲染
 // -----------------------------------------------------------------------------
 
-/// 渲染抽屉：无边框、CANVAS 底色（与 Ask/Queue 内联面板同一视觉语法）。
-pub fn render(f: &mut Frame, rect: Rect, state: &TuiState) {
+/// 最近一帧渲染出的抽屉鼠标命中表（供开启鼠标捕获时左键切页签与选行/进入）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskCenterHitMap {
+    /// 产出本命中表时的抽屉页签（防止重绘前陈旧命中表跨页签误触发）。
+    pub tab: TaskCenterTab,
+    /// 抽屉整体矩形。
+    pub rect: Rect,
+    /// 页签栏所在屏幕行号。
+    pub tab_row_y: u16,
+    /// 每个页签在屏幕上的半开列区间 `(tab, x_start, x_end)`。
+    pub tabs: Vec<(TaskCenterTab, u16, u16)>,
+    /// 可见内容区每个屏幕行对应的可选条目下标 `(screen_y, pick_index)`。
+    pub row_picks: Vec<(u16, usize)>,
+}
+
+/// 抽屉鼠标点击命中结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCenterClickHit {
+    Tab(TaskCenterTab),
+    Row(usize),
+    InsideDrawer,
+}
+
+/// 判断屏幕坐标 `(x, y)` 是否命中抽屉页签、可选行或抽屉空白区域。
+pub fn hit_test(hit_map: &TaskCenterHitMap, x: u16, y: u16) -> Option<TaskCenterClickHit> {
+    let r = hit_map.rect;
+    let x_end = r.x.saturating_add(r.width);
+    let y_end = r.y.saturating_add(r.height);
+    if r.width == 0 || r.height == 0 || x < r.x || x >= x_end || y < r.y || y >= y_end {
+        return None;
+    }
+    if y == hit_map.tab_row_y {
+        for &(tab, start, end) in &hit_map.tabs {
+            if x >= start && x < end {
+                return Some(TaskCenterClickHit::Tab(tab));
+            }
+        }
+        return Some(TaskCenterClickHit::InsideDrawer);
+    }
+    for &(row_y, pick_idx) in &hit_map.row_picks {
+        if row_y == y {
+            return Some(TaskCenterClickHit::Row(pick_idx));
+        }
+    }
+    Some(TaskCenterClickHit::InsideDrawer)
+}
+
+/// 每个逻辑行对应的可选条目下标（与 `agents_selected_row` / `jobs_selected_row` 口径完全一致）。
+fn row_pick_indices(state: &TuiState) -> Vec<Option<usize>> {
     let Some(center) = state.task_center.as_ref() else {
-        return;
+        return Vec::new();
     };
-    if rect.height == 0 {
-        return;
+    match center.tab {
+        TaskCenterTab::Agents => {
+            let mut out = Vec::new();
+            let mut pick_index = 0usize;
+            if let Some(roster) = state.agent_roster_state.as_ref() {
+                let teammates: Vec<&AgentRosterEntry> = roster
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.target != "lead")
+                    .collect();
+                if !teammates.is_empty() {
+                    out.push(None); // 分区标题
+                    for entry in teammates {
+                        if entry.session_id.is_some() {
+                            out.push(Some(pick_index));
+                            pick_index += 1;
+                        } else {
+                            out.push(None);
+                        }
+                    }
+                }
+            }
+            if !state.subagent_runs.is_empty() {
+                out.push(None); // 分区标题
+                for _run in &state.subagent_runs {
+                    out.push(Some(pick_index));
+                    pick_index += 1;
+                }
+            }
+            if !state.acp_delegates.is_empty() {
+                out.push(None); // 分区标题
+                for _delegate in &state.acp_delegates {
+                    out.push(None);
+                }
+            }
+            if out.is_empty() {
+                out.push(None);
+            } else if pick_index > 0 {
+                out.push(None);
+                out.push(None);
+            }
+            out
+        }
+        TaskCenterTab::Jobs => {
+            let Some(view) = state.jobs_state.as_ref() else {
+                return vec![None];
+            };
+            if view.jobs.is_empty() {
+                return vec![None];
+            }
+            let mut out = Vec::with_capacity(view.jobs.len() + 3);
+            out.push(None); // 统计行
+            for idx in 0..view.jobs.len() {
+                out.push(Some(idx));
+            }
+            out.push(None); // 空行
+            out.push(None); // 提示行
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// 按宽度折行并返回每条显示行对应的可选条目下标（与 [`build_lines`] 同源折行）。
+fn build_lines_with_picks(
+    state: &TuiState,
+    width: usize,
+) -> (Vec<Line<'static>>, Vec<Option<usize>>) {
+    let body_width = width.saturating_sub(RAIL).max(1);
+    let logical_rows = rows(state);
+    let picks = row_pick_indices(state);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut line_picks: Vec<Option<usize>> = Vec::new();
+    for (idx, row) in logical_rows.into_iter().enumerate() {
+        let pick = picks.get(idx).copied().flatten();
+        if row.is_empty() {
+            lines.push(blank());
+            line_picks.push(None);
+            continue;
+        }
+        let line = Line::from(row);
+        for wrapped in wrap_line(&line, body_width) {
+            lines.push(prefix_rail(wrapped));
+            line_picks.push(pick);
+        }
+    }
+    (lines, line_picks)
+}
+
+/// 渲染抽屉并返回本帧的鼠标命中表（供渲染层写入 `TuiState::last_drawer_hit_map`）。
+pub fn render_with_hit_map(f: &mut Frame, rect: Rect, state: &TuiState) -> Option<TaskCenterHitMap> {
+    let center = state.task_center.as_ref()?;
+    if rect.height == 0 || rect.width == 0 {
+        return None;
     }
     f.render_widget(ratatui::widgets::Clear, rect);
     let width = rect.width as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
     lines.push(hairline(width));
-    lines.push(tab_bar(state, width));
+    let (tab_line, tab_spans_x) = tab_bar_with_bounds(state, width, rect.x, rect.x.saturating_add(rect.width));
+    lines.push(tab_line);
     for _ in 0..usize::from(TAB_CONTENT_GAP) {
         lines.push(blank());
     }
 
-    let content = build_lines(state, width);
+    let (content, line_picks) = build_lines_with_picks(state, width);
     let visible = usize::from(rect.height.saturating_sub(CHROME_ROWS));
     let max_scroll = content.len().saturating_sub(visible);
     let scroll = center.scroll.min(max_scroll);
+
+    let mut row_picks = Vec::new();
+    let content_start_y = rect.y.saturating_add(CHROME_ROWS);
+    for (vis_idx, pick_opt) in line_picks.into_iter().skip(scroll).take(visible).enumerate() {
+        if let Some(pick_idx) = pick_opt {
+            if let Ok(offset_y) = u16::try_from(vis_idx) {
+                row_picks.push((content_start_y.saturating_add(offset_y), pick_idx));
+            }
+        }
+    }
+
     lines.extend(content.into_iter().skip(scroll).take(visible));
     f.render_widget(
         Paragraph::new(lines).style(Style::default().bg(theme::CANVAS)),
         rect,
     );
+
+    Some(TaskCenterHitMap {
+        tab: center.tab,
+        rect,
+        tab_row_y: rect.y.saturating_add(1),
+        tabs: tab_spans_x,
+        row_picks,
+    })
 }
+
+
 
 /// 滚动步长：一次 3 行（与正文滚轮一致），并夹到内容末尾。
 pub fn scroll_by(state: &mut TuiState, delta: isize) {
@@ -834,18 +995,25 @@ fn tab_badge(state: &TuiState, tab: TaskCenterTab) -> Option<String> {
     }
 }
 
-/// 页签栏：`▸ Goal  Tasks 2/5  Agents 1  Jobs 2` + 右侧键位提示。
-fn tab_bar(state: &TuiState, width: usize) -> Line<'static> {
+/// 页签栏：`▸ Goal  Tasks 2/5  Agents 1  Jobs 2` + 右侧键位提示，同时返回每个页签的屏幕列区间。
+fn tab_bar_with_bounds(
+    state: &TuiState,
+    width: usize,
+    origin_x: u16,
+    max_x: u16,
+) -> (Line<'static>, Vec<(TaskCenterTab, u16, u16)>) {
     let Some(center) = state.task_center.as_ref() else {
-        return blank();
+        return (blank(), Vec::new());
     };
     let mut spans: Vec<Span<'static>> = vec![Span::raw(" ".repeat(RAIL))];
     let mut used = RAIL;
+    let mut bounds: Vec<(TaskCenterTab, u16, u16)> = Vec::with_capacity(TaskCenterTab::ALL.len());
     for (index, tab) in TaskCenterTab::ALL.iter().enumerate() {
         if index > 0 {
             spans.push(Span::raw("  "));
             used += 2;
         }
+        let tab_start_col = used;
         let selected = *tab == center.tab;
         let style = if selected {
             Style::default()
@@ -871,6 +1039,15 @@ fn tab_bar(state: &TuiState, width: usize) -> Line<'static> {
             };
             spans.push(Span::styled(badge_txt, badge_style));
         }
+        let x_start = origin_x
+            .saturating_add(u16::try_from(tab_start_col).unwrap_or(u16::MAX))
+            .min(max_x);
+        let x_end = origin_x
+            .saturating_add(u16::try_from(used).unwrap_or(u16::MAX))
+            .min(max_x);
+        if x_end > x_start {
+            bounds.push((*tab, x_start, x_end));
+        }
     }
     let hint = "←→ 切页签 · ↑↓ 滚动 · Esc 关闭";
     let hint_w = str_width(hint);
@@ -878,5 +1055,5 @@ fn tab_bar(state: &TuiState, width: usize) -> Line<'static> {
         spans.push(Span::raw(" ".repeat(width.saturating_sub(used + hint_w))));
         spans.push(Span::styled(hint, Style::default().fg(theme::GHOST)));
     }
-    Line::from(spans)
+    (Line::from(spans), bounds)
 }

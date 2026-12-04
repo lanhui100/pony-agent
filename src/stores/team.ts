@@ -1,12 +1,22 @@
 import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
-import type { TeammateMember, TeamTaskItem } from "@/types/team";
+import type { SubagentRunItem, TeammateMember, TeamTaskItem } from "@/types/team";
 
 export type TeamSortMode = "created" | "progress";
 
+export interface ActiveSubSessionTarget {
+  sessionId: string;
+  title: string;
+  kind: "teammate" | "subagent";
+  status: string;
+}
+
 interface TeamState {
+  currentSessionId: string | null;
   members: TeammateMember[];
+  subagentRuns: SubagentRunItem[];
   tasks: TeamTaskItem[];
+  activeSubSession: ActiveSubSessionTarget | null;
   loading: boolean;
   error: string | null;
   sortMode: TeamSortMode;
@@ -31,11 +41,15 @@ const PROGRESS_GROUP_ORDER: Record<TeamTaskItem["status"], number> = {
 const TEAM_POLL_INTERVAL_MS = 2_000;
 let teamPollTimer: ReturnType<typeof setInterval> | null = null;
 let teamPollRefCount = 0;
+let overviewRequestSeq = 0;
 
 export const useTeamStore = defineStore("team", {
   state: (): TeamState => ({
+    currentSessionId: null,
     members: [],
+    subagentRuns: [],
     tasks: [],
+    activeSubSession: null,
     loading: false,
     error: null,
     sortMode: "created",
@@ -43,6 +57,11 @@ export const useTeamStore = defineStore("team", {
   getters: {
     activeMembersCount(state): number {
       return state.members.filter((m) => m.status === "running" || m.status === "active").length;
+    },
+    activeSubagentsCount(state): number {
+      return state.subagentRuns.filter(
+        (r) => r.status === "running" || r.status === "waiting_approval"
+      ).length;
     },
     pendingTasksCount(state): number {
       return state.tasks.filter((t) => t.status === "pending").length;
@@ -71,12 +90,20 @@ export const useTeamStore = defineStore("team", {
       this.sortMode = mode;
     },
 
+    openSubSession(target: ActiveSubSessionTarget): void {
+      this.activeSubSession = target;
+    },
+
+    closeSubSession(): void {
+      this.activeSubSession = null;
+    },
+
     /// 面板挂载期间启动轮询（引用计数，多面板共用同一 timer）。
     startPolling(): void {
       teamPollRefCount += 1;
       if (teamPollTimer !== null) return;
       teamPollTimer = setInterval(() => {
-        void this.fetchTeamOverview();
+        void this.fetchTeamOverview(this.currentSessionId);
       }, TEAM_POLL_INTERVAL_MS);
     },
 
@@ -88,27 +115,75 @@ export const useTeamStore = defineStore("team", {
       teamPollTimer = null;
     },
 
-    async fetchTeamOverview(): Promise<void> {
+    async fetchTeamOverview(sessionId?: string | null): Promise<void> {
+      if (sessionId !== undefined) {
+        const normalized = sessionId?.trim() || null;
+        if (normalized !== this.currentSessionId) {
+          this.currentSessionId = normalized;
+          this.members = [];
+          this.tasks = [];
+          this.subagentRuns = [];
+          this.activeSubSession = null;
+          this.error = null;
+        }
+      }
+      const sid = this.currentSessionId;
+      const seq = ++overviewRequestSeq;
+      if (!sid) {
+        this.members = [];
+        this.tasks = [];
+        this.subagentRuns = [];
+        this.activeSubSession = null;
+        this.loading = false;
+        return;
+      }
       if (!isTauriAvailable()) {
         return;
       }
       this.loading = true;
       this.error = null;
       try {
-        const [membersRes, tasksRes] = await Promise.all([
-          safeInvoke<TeammateMember[]>("team_get_roster"),
-          safeInvoke<TeamTaskItem[]>("team_get_tasks"),
+        const [membersRes, tasksRes, subagentsRes] = await Promise.all([
+          safeInvoke<TeammateMember[]>("team_get_roster", { sessionId: sid }),
+          safeInvoke<TeamTaskItem[]>("team_get_tasks", { sessionId: sid }),
+          safeInvoke<SubagentRunItem[]>("team_get_subagent_runs", { sessionId: sid }),
         ]);
+        // 防乱序竞态：切会话或并发轮询时丢弃过期响应，绝不串写新会话状态。
+        if (seq !== overviewRequestSeq || sid !== this.currentSessionId) {
+          return;
+        }
         if (Array.isArray(membersRes)) {
           this.members = membersRes;
         }
         if (Array.isArray(tasksRes)) {
           this.tasks = tasksRes;
         }
+        if (Array.isArray(subagentsRes)) {
+          this.subagentRuns = subagentsRes;
+        }
+        // 若当前正打开某子会话抽屉，同步刷新其状态标签（例如 running -> completed）。
+        if (this.activeSubSession) {
+          const activeId = this.activeSubSession.sessionId;
+          if (this.activeSubSession.kind === "subagent") {
+            const matched = this.subagentRuns.find((r) => r.session_id === activeId);
+            if (matched) {
+              this.activeSubSession = { ...this.activeSubSession, status: matched.status };
+            }
+          } else {
+            const matched = this.members.find((m) => m.session_id === activeId);
+            if (matched) {
+              this.activeSubSession = { ...this.activeSubSession, status: matched.status };
+            }
+          }
+        }
       } catch (err) {
-        this.error = String(err);
+        if (seq === overviewRequestSeq && sid === this.currentSessionId) {
+          this.error = String(err);
+        }
       } finally {
-        this.loading = false;
+        if (seq === overviewRequestSeq) {
+          this.loading = false;
+        }
       }
     },
 

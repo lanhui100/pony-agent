@@ -281,6 +281,45 @@ if matches!(
     return KeyFlow::ContinueLoop;
 }
 
+if ctx.state.mode == InteractionMode::JobDetail {
+    match key.code {
+        KeyCode::Esc => {
+            ctx.state.mode = InteractionMode::Normal;
+            ctx.state.job_detail = None;
+        }
+        KeyCode::Up | KeyCode::Char('k') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            crate::tui::jobs_panel::scroll_job_detail(&mut ctx.state, -1);
+        }
+        KeyCode::Down | KeyCode::Char('j') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            crate::tui::jobs_panel::scroll_job_detail(&mut ctx.state, 1);
+        }
+        KeyCode::PageUp => {
+            crate::tui::jobs_panel::scroll_job_detail(&mut ctx.state, -10);
+        }
+        KeyCode::PageDown => {
+            crate::tui::jobs_panel::scroll_job_detail(&mut ctx.state, 10);
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            crate::tui::jobs_panel::scroll_job_detail_top(&mut ctx.state);
+        }
+        KeyCode::End | KeyCode::Char('G') => {
+            crate::tui::jobs_panel::scroll_job_detail_bottom(&mut ctx.state);
+        }
+        KeyCode::Char('r' | 'R') => {
+            crate::tui::jobs_panel::refresh_job_detail(&mut ctx.state);
+        }
+        KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            crate::tui::jobs_panel::kill_detail_job(&mut ctx.state);
+        }
+        KeyCode::Char('x' | 'X') | KeyCode::Delete => {
+            crate::tui::jobs_panel::kill_detail_job(&mut ctx.state);
+        }
+        _ => {}
+    }
+    ctx.dirty = true;
+    return KeyFlow::ContinueLoop;
+}
+
 // 1d. AddingProvider 模式下的按键处理
 if ctx.state.mode == InteractionMode::AddingProvider {
     match key.code {

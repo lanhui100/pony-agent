@@ -232,7 +232,7 @@ mod permission_panel;
 // 每个测试只用到其中一部分，故在各测试 crate 里必然出现 unused_imports ——
 // 用 allow 收口，避免 CI 的 deny-warnings 被测试选择集差异打穿。
 #[allow(unused_imports)]
-pub use self::jobs_panel::{JobStatus, JobsViewState};
+pub use self::jobs_panel::{JobDetailState, JobStatus, JobsViewState};
 #[allow(unused_imports)]
 pub use self::status_bar::{status_line as status_bar_line, task_summary, TaskGlance};
 #[allow(unused_imports)]

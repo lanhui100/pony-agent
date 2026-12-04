@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from "vue";
-import { ChevronRight, Users } from "lucide-vue-next";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import { ChevronRight, Users, ExternalLink } from "lucide-vue-next";
 import { useTeamStore } from "@/stores/team";
 import { shouldUseTeamPreview, TEAM_PREVIEW_MEMBERS } from "@/components/team/team-preview-fixtures";
-import type { TeammateStatus } from "@/types/team";
+import type { SubagentRunItem, SubagentRunStatus, TeammateMember, TeammateStatus } from "@/types/team";
 
 defineProps<{ open: boolean }>();
 const emit = defineEmits<{ toggle: [] }>();
 
 const teamStore = useTeamStore();
+const noticeText = ref<string | null>(null);
 
 // 浏览器 dev 预览兜底：仅当 store 无数据且无 Tauri 运行时时展示预览夹具。
 const members = computed(() =>
@@ -18,6 +19,10 @@ const members = computed(() =>
       ? TEAM_PREVIEW_MEMBERS
       : []
 );
+
+const subagentRuns = computed(() => teamStore.subagentRuns);
+
+const totalCount = computed(() => members.value.length + subagentRuns.value.length);
 
 function memberDotClass(status: TeammateStatus) {
   switch (status) {
@@ -32,6 +37,47 @@ function memberDotClass(status: TeammateStatus) {
     default:
       return "bg-stone-300";
   }
+}
+
+function subagentDotClass(status: SubagentRunStatus) {
+  switch (status) {
+    case "running":
+      return "bg-emerald-500";
+    case "waiting_approval":
+      return "bg-amber-500";
+    case "failed":
+      return "bg-rose-400";
+    case "completed":
+    default:
+      return "bg-stone-300";
+  }
+}
+
+function handleMemberClick(member: TeammateMember) {
+  noticeText.value = null;
+  if (member.target === "lead") {
+    return;
+  }
+  if (!member.session_id) {
+    noticeText.value = `「${member.name}」尚无独立会话（未成功运行）`;
+    return;
+  }
+  teamStore.openSubSession({
+    sessionId: member.session_id,
+    title: `${member.name}（${member.role}）`,
+    kind: "teammate",
+    status: member.status,
+  });
+}
+
+function handleSubagentClick(run: SubagentRunItem) {
+  noticeText.value = null;
+  teamStore.openSubSession({
+    sessionId: run.session_id,
+    title: run.description?.trim() || "子智能体",
+    kind: "subagent",
+    status: run.status,
+  });
 }
 
 onMounted(() => {
@@ -57,7 +103,7 @@ onUnmounted(() => {
         <span>团队</span>
       </div>
       <div class="flex items-center gap-2">
-        <span class="text-[10px] leading-[1.2] text-stone-400">{{ members.length }}</span>
+        <span class="text-[10px] leading-[1.2] text-stone-400">{{ totalCount }}</span>
         <ChevronRight
           class="h-3.5 w-3.5 shrink-0 text-stone-300 transition duration-200"
           :class="{ 'rotate-90': open }"
@@ -68,43 +114,99 @@ onUnmounted(() => {
     <div class="collapsible-body">
       <div class="collapsible-content mt-2 space-y-2">
         <div
-          v-if="members.length === 0"
+          v-if="totalCount === 0"
           class="px-1 text-[10px] leading-5 text-stone-400"
           data-testid="team-roster-empty"
         >
-          暂无团队成员
+          暂无团队成员或子智能体
         </div>
 
         <div
           v-else
-          class="rounded-[0.55rem] border border-stone-200/80 bg-[#fbf8f3] px-3 py-2"
+          class="rounded-[0.55rem] border border-stone-200/80 bg-[#fbf8f3] px-2.5 py-2 space-y-2"
           data-testid="team-roster-list"
         >
-          <ul class="space-y-1">
+          <ul v-if="members.length > 0" class="space-y-1">
             <li
               v-for="member in members"
               :key="member.target"
-              class="flex items-center gap-1.5 px-1 py-0.5"
               data-testid="team-roster-item"
               :data-status="member.status"
             >
-              <span
-                class="h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-200"
-                :class="memberDotClass(member.status)"
-                role="img"
-                :aria-label="member.status"
-              />
-              <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
-                {{ member.name }}
-              </span>
-              <span class="shrink-0 text-[9px] uppercase tracking-[0.1em] text-stone-400">
-                {{ member.role }}
-              </span>
+              <button
+                type="button"
+                class="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left transition"
+                :class="
+                  member.target === 'lead'
+                    ? 'cursor-default'
+                    : 'cursor-pointer hover:bg-stone-200/50'
+                "
+                :title="member.session_id ? '点击查看队友会话' : member.target === 'lead' ? '主会话' : '尚无独立会话'"
+                @click="handleMemberClick(member)"
+              >
+                <span
+                  class="h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-200"
+                  :class="memberDotClass(member.status)"
+                  role="img"
+                  :aria-label="member.status"
+                />
+                <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
+                  {{ member.name }}
+                </span>
+                <span class="shrink-0 text-[9px] uppercase tracking-[0.1em] text-stone-400">
+                  {{ member.role }}
+                </span>
+                <ExternalLink
+                  v-if="member.session_id && member.target !== 'lead'"
+                  class="h-2.5 w-2.5 shrink-0 text-stone-400"
+                />
+              </button>
             </li>
           </ul>
+
+          <div v-if="subagentRuns.length > 0" class="space-y-1" data-testid="subagent-runs-list">
+            <div class="px-1.5 text-[9px] uppercase tracking-[0.12em] text-stone-400">
+              子智能体
+            </div>
+            <ul class="space-y-1">
+              <li
+                v-for="run in subagentRuns"
+                :key="run.session_id"
+                data-testid="subagent-run-item"
+                :data-status="run.status"
+              >
+                <button
+                  type="button"
+                  class="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left transition hover:bg-stone-200/50"
+                  title="点击查看子智能体会话"
+                  @click="handleSubagentClick(run)"
+                >
+                  <span
+                    class="h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-200"
+                    :class="subagentDotClass(run.status)"
+                    role="img"
+                    :aria-label="run.status"
+                  />
+                  <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
+                    {{ run.description?.trim() || "子智能体" }}
+                  </span>
+                  <ExternalLink class="h-2.5 w-2.5 shrink-0 text-stone-400" />
+                </button>
+              </li>
+            </ul>
+          </div>
         </div>
+
+        <p
+          v-if="noticeText"
+          class="px-1 text-[10px] leading-4 text-amber-700"
+          data-testid="team-roster-notice"
+        >
+          {{ noticeText }}
+        </p>
       </div>
     </div>
+
   </section>
 </template>
 

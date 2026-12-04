@@ -57,6 +57,8 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     // 滚动条命中几何每帧先清空：只有本帧真的画了滚动条才会由 `render_scrollbar` 回写。
     // 否则面板态 / 不溢出态会残留上一帧的列矩形，鼠标点击最右列就会落到不存在的轨道上。
     state.last_scrollbar_rect = None;
+    state.last_drawer_hit_map = None;
+    state.last_drawer_height = None;
 
     // 极小终端降级：不 panic，也不输出半截布局，只给一句可读提示。
     if area.width < 24 || area.height < 10 {
@@ -588,7 +590,9 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
 
     // ── 任务抽屉（非模态）：正文区已为其让位，最新消息始终在抽屉上方可见 ────
     if drawer_rect.height > 0 {
-        task_center::render(f, drawer_rect, state);
+        state.last_drawer_hit_map = task_center::render_with_hit_map(f, drawer_rect, state);
+    } else {
+        state.last_drawer_hit_map = None;
     }
 
     // ── 斜杠命令面板：浮于输入区之上，两条发丝线夹一段浅表面 ──────────────
@@ -1021,6 +1025,9 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     }
     if state.mode == InteractionMode::GoalDetail {
         goal_panel::render(f, area, state);
+    }
+    if state.mode == InteractionMode::JobDetail {
+        crate::tui::jobs_panel::render_detail(f, area, state);
     }
     if state.mode == InteractionMode::ShortcutsHelp {
         shortcuts::render(f, area);
