@@ -12,6 +12,7 @@ pub mod turn_task_registry;
 use crate::commands::diagnostics::StreamDebugMetricsState;
 use crate::commands::settings::load_app_settings;
 use crate::commands::{
+    jobs,
     acp, ask, capability, diagnostics, goal, history, host, plan, session, settings, system, team,
     turn, workspace,
 };
@@ -154,9 +155,13 @@ pub fn run() {
             goal::goal_update,
             goal::goal_command,
             team::team_get_roster,
+            team::team_get_subagent_runs,
             team::team_get_tasks,
             team::team_claim_task,
             team::team_complete_task,
+            jobs::job_list,
+            jobs::job_output,
+            jobs::job_kill,
             history::load_build_context_observation,
             history::load_session_runtime_view,
             history::resolve_graph_run_submission_plan,

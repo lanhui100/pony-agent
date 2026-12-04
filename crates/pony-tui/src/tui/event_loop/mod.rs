@@ -325,7 +325,10 @@ pub(crate) fn tui_event_loop(
 
         // 常驻任务摘要 + 后台作业快照 + 抽屉 live 数据源（plan/todo）：全是进程内注册表（无网络），
         // 按 GLANCE_REFRESH_MS 节流刷新。
-        status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane);
+        if status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane) {
+            ctx.state.last_drawer_hit_map = None;
+            ctx.dirty = true;
+        }
 
         let mut poll_ms = if ctx.state.is_streaming || ctx.state.has_pending_animation() { 16 } else { 120 };
         if let Some(cap) = cap_poll_ms {
@@ -352,9 +355,8 @@ pub(crate) fn tui_event_loop(
                 }
                 UiEvent::InputMouse(mouse) => {
                     use crossterm::event::{MouseButton, MouseEventKind};
-                    if ctx.state.mode == InteractionMode::AskUserQuestion {
-                        // Ask 覆盖正文下部；禁止选中被面板遮住的隐藏历史行。
-                        // 滚动条拖拽会话同理必须收口：面板态没有轨道，留着只会吞后续鼠标事件。
+                    if crate::tui::queue::is_modal_mode(&ctx.state.mode) {
+                        // 模态覆盖层（Ask / JobDetail / GoalDetail 等）禁止穿透点击抽屉或正文。
                         if ctx.state.scrollbar_drag.take().is_some() {
                             ctx.dirty = true;
                         }
@@ -367,8 +369,10 @@ pub(crate) fn tui_event_loop(
                         let y = mouse.row;
                         match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) => {
-                                // 滚动条优先：命中轨道 ⇒ 起拖并把滑块吸附到指针（手势互斥）。
-                                if scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y) {
+                                // 任务抽屉命中优先：支持左键切页签、点击选中行、再次点击已选中行进入会话/查看详情。
+                                if handle_drawer_mouse_down(&mut ctx, x, y)
+                                    || scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y)
+                                {
                                     ctx.dirty = true;
                                 } else if let Some(coord) = selection_point_at(&ctx.state, x, y) {
                                     ctx.state.mouse_selection.active = true;
@@ -646,6 +650,7 @@ pub(crate) fn tui_event_loop(
                                 if let Some(center) = ctx.state.task_center.as_mut() {
                                     center.next_tab();
                                 }
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
@@ -653,6 +658,7 @@ pub(crate) fn tui_event_loop(
                                 if let Some(center) = ctx.state.task_center.as_mut() {
                                     center.prev_tab();
                                 }
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
@@ -660,6 +666,7 @@ pub(crate) fn tui_event_loop(
                                 if let Some(center) = ctx.state.task_center.as_mut() {
                                     center.prev_tab();
                                 }
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
@@ -667,38 +674,45 @@ pub(crate) fn tui_event_loop(
                                 if let Some(center) = ctx.state.task_center.as_mut() {
                                     center.next_tab();
                                 }
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::Up if list_focus => {
                                 task_center::move_selection(&mut ctx.state, -1);
                                 reveal_task_center_selection(&mut ctx.state);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::Down if list_focus => {
                                 task_center::move_selection(&mut ctx.state, 1);
                                 reveal_task_center_selection(&mut ctx.state);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::Up => {
                                 task_center::scroll_by(&mut ctx.state, -1);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::Down => {
                                 task_center::scroll_by(&mut ctx.state, 1);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::PageUp => {
                                 task_center::scroll_by(&mut ctx.state, -10);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::PageDown => {
                                 task_center::scroll_by(&mut ctx.state, 10);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
@@ -717,6 +731,11 @@ pub(crate) fn tui_event_loop(
                                     &ctx.goal_round_cancel,
                                     &ctx.turn_loop_in_flight,
                                 );
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::Enter if list_focus && task_center_tab_is_jobs(&ctx.state) => {
+                                crate::tui::jobs_panel::open_selected_job_detail(&mut ctx.state);
                                 ctx.dirty = true;
                                 continue;
                             }
@@ -1367,4 +1386,60 @@ fn handle_normal_vertical_key(state: &mut TuiState, key: &crossterm::event::KeyE
     } else {
         state.scroll_down(2, state.max_scroll_offset);
     }
+}
+
+fn handle_drawer_mouse_down(ctx: &mut EventLoopCtx<'_>, x: u16, y: u16) -> bool {
+    let drawer_hit = match (
+        ctx.state.task_center.as_ref(),
+        ctx.state.last_drawer_hit_map.as_ref(),
+    ) {
+        (Some(center), Some(hit_map)) if hit_map.tab == center.tab => {
+            task_center::hit_test(hit_map, x, y)
+        }
+        _ => None,
+    };
+    let Some(hit) = drawer_hit else {
+        return false;
+    };
+    ctx.state.mouse_selection.clear();
+    match hit {
+        task_center::TaskCenterClickHit::Tab(tab) => {
+            if let Some(center) = ctx.state.task_center.as_mut() {
+                if center.tab != tab {
+                    center.tab = tab;
+                    center.scroll = 0;
+                    center.selected_index = 0;
+                    ctx.state.last_drawer_hit_map = None;
+                }
+            }
+        }
+        task_center::TaskCenterClickHit::Row(pick_idx) => {
+            let count = task_center::selectable_count(&ctx.state);
+            if pick_idx < count {
+                let already_selected = ctx
+                    .state
+                    .task_center
+                    .as_ref()
+                    .is_some_and(|c| c.selected_index == pick_idx);
+                if let Some(center) = ctx.state.task_center.as_mut() {
+                    center.selected_index = pick_idx;
+                }
+                reveal_task_center_selection(&mut ctx.state);
+                if already_selected {
+                    if task_center_tab_is_agents(&ctx.state) {
+                        enter_selected_agent_session(
+                            &mut ctx.state,
+                            &ctx.control_plane,
+                            &ctx.goal_round_cancel,
+                            &ctx.turn_loop_in_flight,
+                        );
+                    } else if task_center_tab_is_jobs(&ctx.state) {
+                        crate::tui::jobs_panel::open_selected_job_detail(&mut ctx.state);
+                    }
+                }
+            }
+        }
+        task_center::TaskCenterClickHit::InsideDrawer => {}
+    }
+    true
 }

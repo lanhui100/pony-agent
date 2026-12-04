@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { storeToRefs } from "pinia";
 import { useRuntimeStore } from "@/stores/runtime";
 import { usePlanStore } from "@/stores/plan";
 import { useGoalStore } from "@/stores/goal";
 import { useTeamStore } from "@/stores/team";
+import { useJobsStore } from "@/stores/jobs";
 import { useWorkspacePanelsStore } from "@/stores/workspace-panels";
 import HomeStatusPanel from "@/components/HomeStatusPanel.vue";
 import GoalBar from "@/components/GoalBar.vue";
 import PlanPanel from "@/components/PlanPanel.vue";
 import TeamRosterPanel from "@/components/team/TeamRosterPanel.vue";
 import TeamTaskBoardPanel from "@/components/team/TeamTaskBoardPanel.vue";
+import SubSessionDrawer from "@/components/team/SubSessionDrawer.vue";
+import JobsPanel from "@/components/jobs/JobsPanel.vue";
+import JobDetailDrawer from "@/components/jobs/JobDetailDrawer.vue";
 import ScrollArea from "@/components/ui/ScrollArea.vue";
 import { clearTraceProjectionMemo } from "@/lib/runtime/trace-projection";
 import { useCopyFeedback, useTraceProjection } from "@/composables/useTraceProjection";
@@ -26,6 +30,7 @@ const runtimeStore = useRuntimeStore();
 const planStore = usePlanStore();
 const goalStore = useGoalStore();
 const teamStore = useTeamStore();
+const jobsStore = useJobsStore();
 
 // Plan 模式与任务在有值时显示（Plan 激活 / 有方案 / 有 todo）
 const hasPlanOrTasks = computed(
@@ -35,16 +40,29 @@ const hasPlanOrTasks = computed(
     planStore.todos.length > 0
 );
 
-// 团队在有子智能体时才显示（成员数 > 1，或排除 lead 后的子代理数 > 0）
+// 团队在有队友或子智能体运行时显示（含成员数 > 1 或存在本会话 subagentRuns）
 const hasSubagents = computed(() => {
-  return teamStore.members.some((m) => m.target !== "lead") || teamStore.members.length > 1;
+  return (
+    teamStore.members.some((m) => m.target !== "lead") ||
+    teamStore.members.length > 1 ||
+    teamStore.subagentRuns.length > 0
+  );
 });
 
 // 任务看板在有任务时显示
 const hasTeamTasks = computed(() => teamStore.tasks.length > 0);
 
+// 后台任务面板在有后台作业时显示
+const hasJobs = computed(() => jobsStore.jobs.length > 0);
+
 const hasVisiblePanelsBelowStatus = computed(
-  () => goalStore.hasGoal || activePanel.value === "goal" || hasPlanOrTasks.value || hasSubagents.value || hasTeamTasks.value
+  () =>
+    goalStore.hasGoal ||
+    activePanel.value === "goal" ||
+    hasPlanOrTasks.value ||
+    hasSubagents.value ||
+    hasTeamTasks.value ||
+    hasJobs.value
 );
 
 const {
@@ -88,6 +106,10 @@ function toggleTasks() {
   workspacePanelsStore.toggleTasks();
 }
 
+function toggleJobs() {
+  workspacePanelsStore.toggleJobs();
+}
+
 async function refreshSidebarPanels(sid: string) {
   const normalized = sid?.trim();
   if (!normalized) return;
@@ -95,7 +117,8 @@ async function refreshSidebarPanels(sid: string) {
     planStore.fetchMode(normalized),
     planStore.listTodos(normalized),
     goalStore.fetchGoal(normalized),
-    teamStore.fetchTeamOverview()
+    teamStore.fetchTeamOverview(normalized),
+    jobsStore.fetchJobs(normalized)
   ]);
   if (
     (planStore.mode.active || Boolean(planStore.mode.plan) || planStore.todos.length > 0) &&
@@ -110,14 +133,26 @@ watch(
   (newSessionId) => {
     resetCopy();
     clearTraceProjectionMemo();
-    if (newSessionId) {
-      void refreshSidebarPanels(newSessionId);
+    const normalized = newSessionId?.trim() || null;
+    if (normalized) {
+      void refreshSidebarPanels(normalized);
+    } else {
+      void teamStore.fetchTeamOverview(null);
+      void jobsStore.fetchJobs(null);
     }
   },
   { immediate: true }
 );
 
+onMounted(() => {
+  // 在侧边栏顶层托管轮询：即使初始会话无队友/子智能体/后台任务，运行中途新派生时也能及时感知。
+  teamStore.startPolling();
+  jobsStore.startPolling();
+});
+
 onBeforeUnmount(() => {
+  teamStore.stopPolling();
+  jobsStore.stopPolling();
   dispose();
   clearTraceProjectionMemo();
 });
@@ -177,7 +212,26 @@ onBeforeUnmount(() => {
           :open="activePanel === 'tasks'"
           @toggle="toggleTasks()"
         />
+
+        <!-- 后台任务：在有后台作业时显示 -->
+        <JobsPanel
+          v-if="hasJobs"
+          :open="activePanel === 'jobs'"
+          @toggle="toggleJobs()"
+        />
       </div>
     </ScrollArea>
+
+    <SubSessionDrawer
+      :target="teamStore.activeSubSession"
+      @close="teamStore.closeSubSession()"
+    />
+
+    <JobDetailDrawer
+      :session-id="jobsStore.currentSessionId"
+      :job="jobsStore.activeJob"
+      :on-kill="(jobId) => jobsStore.killJob(jobId)"
+      @close="jobsStore.closeJobDetail()"
+    />
   </aside>
 </template>

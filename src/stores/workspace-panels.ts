@@ -11,7 +11,7 @@ import { defineStore } from "pinia";
  * store 不提供"幂等展开"入口，避免两套开合语义漂移。
  */
 
-export type WorkspacePanel = "plan" | "roster" | "tasks" | "goal";
+export type WorkspacePanel = "plan" | "roster" | "tasks" | "goal" | "jobs";
 
 type WorkspacePanelsState = {
   activePanel: WorkspacePanel | "";
@@ -45,6 +45,9 @@ export const useWorkspacePanelsStore = defineStore("workspacePanels", {
     },
     toggleRoster() {
       this.togglePanel("roster");
+    },
+    toggleJobs() {
+      this.togglePanel("jobs");
     },
     closePanel() {
       this.activePanel = "";

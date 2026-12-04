@@ -61,10 +61,10 @@ pub(crate) const GLANCE_REFRESH_MS: u64 = 500;
 ///
 /// 与 `sync_tasks_from_store` / `sync_jobs_from_registry` 同一投影纪律：失败只写状态文案，
 /// 不让既有快照瞬间归零。节流口径见 [`GLANCE_REFRESH_MS`]：作业起止最多延迟一个周期可见。
-pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControlPlane) {
+pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControlPlane) -> bool {
     if let Some(last) = state.last_glance_sync {
         if last.elapsed().as_millis() < GLANCE_REFRESH_MS as u128 {
-            return;
+            return false;
         }
     }
     state.last_glance_sync = Some(std::time::Instant::now());
@@ -144,6 +144,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
     state.task_glance.agents_attention = agents_attention;
 
     jobs_panel::sync_jobs_from_registry(state);
+    let detail_dirty = jobs_panel::refresh_job_detail(state);
     // Agents 页签的「ACP 委派」「子智能体」分区：与名册同周期刷新（进程内、无网络）。
     state.acp_delegates = acp_delegates_from_runtime(&host);
     state.subagent_runs = subagent_runs_from_runtime(&host);
@@ -158,6 +159,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
 
     // goal 的安全刷新：只认 `Ok`（瞬时错误不得清横幅），与「打开抽屉」的全量同步区分开。
     projection::sync_goal_state_lossless(state);
+    detail_dirty
 }
 
 type StyledSegment = Vec<Span<'static>>;

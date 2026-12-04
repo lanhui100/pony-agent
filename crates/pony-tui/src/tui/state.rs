@@ -7,7 +7,7 @@ use ratatui::text::Line;
 use crate::tui::{
     AVAILABLE_COMMANDS, AcpDelegateRow, AddProviderForm, AddProviderPayload, AddingProviderStep,
     AgentRosterState, AskUserQuestion, AskUserState, ComposerVerticalDirection,
-    ContextSurfaceLedger, JobsViewState, KeyCode, LineBreakKind, LineCopyMeta, ManualCompactionOutcome,
+    ContextSurfaceLedger, JobDetailState, JobsViewState, KeyCode, LineBreakKind, LineCopyMeta, ManualCompactionOutcome,
     MessageRenderCtx, ModelItem, ModelPreferences, ModelPreferencesStore, ModelWindowEditState,
     MouseSelectionState, PermissionChoice, PermissionMode, PermissionRequest, PermissionState,
     PlanModeState, ProviderItem, ProviderProtocol, ProviderReasoningEffort, ProviderRegistryStore,
@@ -389,6 +389,8 @@ pub enum InteractionMode {
     ShortcutsHelp,
     /// Ctrl+G：当前会话目标详情覆盖层（只读；Esc 或再按关闭）。
     GoalDetail,
+    /// Jobs 页签 Enter：后台作业详情覆盖层（完整命令、状态、退出码、增量输出；Esc 关闭）。
+    JobDetail,
     /// ADR 0113「撤回」：双击 Esc / `/rewind` 打开的两段式覆盖层
     /// （① 选轮次 ② 选范围：恢复代码与会话 / 仅恢复会话）。
     Rewind,
@@ -676,10 +678,14 @@ pub struct TuiState {
     pub last_glance_sync: Option<std::time::Instant>,
     /// 后台作业快照（状态条右槽计数与抽屉 Jobs 页签共用；`None` = 从未同步）。
     pub jobs_state: Option<JobsViewState>,
+    /// Jobs 页签 Enter 打开的后台作业详情覆盖层状态（`None` = 未打开）。
+    pub job_detail: Option<JobDetailState>,
     /// 底部任务抽屉（`None` = 关闭）。非模态：不改 `mode`，正文与输入框照常工作。
     pub task_center: Option<TaskCenterState>,
     /// 最近一帧抽屉的实际高度（行焦点滚动可见性判定用；`None` = 本帧未渲染抽屉）。
     pub last_drawer_height: Option<u16>,
+    /// 最近一帧抽屉的鼠标点击命中表（开启鼠标捕获时供左键切页签与选行/进入）。
+    pub last_drawer_hit_map: Option<super::task_center::TaskCenterHitMap>,
     /// PA-171 C1-T4：本会话最近一次「goal 续轮停止」的结构化原因（`None` = 未停止）。
     ///
     /// 与 `status_text`（瞬时文案）互补：状态行会被下一轮进度短语覆盖，本字段是
@@ -847,8 +853,10 @@ impl Default for TuiState {
             task_glance: TaskGlance::default(),
             last_glance_sync: None,
             jobs_state: None,
+            job_detail: None,
             task_center: None,
             last_drawer_height: None,
+            last_drawer_hit_map: None,
             goal_rounds_stopped: None,
             pending_request: None,
             mode_stack: Vec::new(),
@@ -1147,10 +1155,15 @@ impl TuiState {
         // 后台作业快照、摘要计数与节流时间戳同属会话作用域：切会话后立即清零，
         // 防止 500ms 节流窗口内状态条与 Jobs 页签继续渲染上一会话的作业。
         self.jobs_state = None;
+        self.job_detail = None;
+        if self.mode == InteractionMode::JobDetail {
+            self.mode = InteractionMode::Normal;
+        }
         self.task_glance = TaskGlance::default();
         self.last_glance_sync = None;
         // 抽屉是会话作用域的瞬时视图：切走后旧会话的任务视图不得挂在头上。
         self.task_center = None;
+        self.last_drawer_hit_map = None;
         // PA-172 §8 B2（遗留 #10）：续轮停止原因同属会话作用域 —— 不清会让新会话的横幅
         // 继续显示「已停止（…）」，把一个已经切走的会话的结论挂到新会话头上。
         self.goal_rounds_stopped = None;
@@ -1216,6 +1229,8 @@ impl TuiState {
         // 全量文本与缓存同源，必须一起失效（否则复制路径会拿到旧文本）。
         self.rendered_lines_text.clear();
         self.rendered_lines_meta.clear();
+        self.last_drawer_hit_map = None;
+        self.last_drawer_height = None;
     }
 
     /// 契约（修订11 步骤2）：当前帧的布局缓存统计（供测试/诊断）。
@@ -1994,8 +2009,9 @@ impl TuiState {
     /// 打开时顺带刷一次花名册：抽屉的 Agents 页签与状态条摘要都读这份进程内快照。
     pub fn toggle_task_center(&mut self) {
         if self.task_center.is_some() {
-            self.task_center = None;
+            self.close_task_center();
         } else {
+            self.last_drawer_hit_map = None;
             self.refresh_agent_roster();
             self.task_center = Some(task_center::TaskCenterState::new());
         }
@@ -2003,6 +2019,7 @@ impl TuiState {
 
     pub fn close_task_center(&mut self) {
         self.task_center = None;
+        self.last_drawer_hit_map = None;
     }
 
     pub fn toggle_task_board(&mut self) {
@@ -2424,6 +2441,12 @@ impl TuiState {
         self.status_dwell.reset();
         self.upstream_idle.reset();
         self.jobs_state = None;
+        self.job_detail = None;
+        if self.mode == InteractionMode::JobDetail {
+            self.mode = InteractionMode::Normal;
+        }
+        self.close_task_center();
+        self.last_drawer_height = None;
         self.task_glance = TaskGlance::default();
         self.last_glance_sync = None;
     }

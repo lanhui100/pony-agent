@@ -14,6 +14,7 @@ pub(crate) mod diagnostics;
 pub(crate) mod goal;
 pub(crate) mod history;
 pub(crate) mod host;
+pub(crate) mod jobs;
 pub(crate) mod plan;
 pub(crate) mod session;
 pub(crate) mod settings;
