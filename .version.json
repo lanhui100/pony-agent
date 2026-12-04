@@ -4025,16 +4025,34 @@
           "segment": "patch"
         }
       ]
+    },
+    {
+      "commit": "",
+      "timestamp": "2026-12-04T00:40:56.784Z",
+      "bumps": [
+        {
+          "from": "0.1.182",
+          "to": "0.1.183",
+          "component": "core",
+          "segment": "patch"
+        },
+        {
+          "from": "0.1.209",
+          "to": "0.1.210",
+          "component": "tauri",
+          "segment": "patch"
+        }
+      ]
     }
   ],
-  "lastBump": "2026-12-03T04:21:02.044Z",
+  "lastBump": "2026-12-04T00:40:56.784Z",
   "tauri": {
     "major": 0,
     "minor": 1,
-    "patch": 209
+    "patch": 210
   },
   "core": {
-    "patch": 182,
+    "patch": 183,
     "minor": 1,
     "major": 0
   }
