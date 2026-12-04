@@ -1,13 +1,15 @@
 pub use pony_tools::tools::*;
 pub use crate::agent::orchestration::{
-    drain_inbox, interrupt_agent, interrupt_agent_as, list_agents, send_message,
-    send_message_in_workspace, wait_agent_as, TeamCaller, spawn_teammate,
+    drain_inbox, drain_subagent_settlements_for_session, format_subagent_settlement_message,
+    interrupt_agent, interrupt_agent_as, list_agents, send_message,
+    send_message_in_workspace, wait_agent_as, wait_agent_for_session, TeamCaller, spawn_teammate,
     spawn_teammate_in_workspace, spawn_teammate_in_workspace_with_provider, subagent,
     subagent_in_workspace, subagent_in_workspace_with_context, subagent_in_workspace_with_provider,
     team_task_create, team_task_get, team_task_list, team_task_update, wait_agent, workflow,
     InterruptAgentArgs, InterruptAgentResult, ListAgentsResult, MessageDeliveryMode, QueuedMessage,
     ReadInboxArgs, ReadInboxResult, SendMessageArgs, SendMessageResult, SpawnTeammateArgs,
-    SpawnTeammateResult, SubagentArgs, SubagentResult, TeamTaskAction, TeamTaskCreateArgs,
+    SpawnTeammateResult, SubagentArgs, SubagentResult, SubagentRunRecord, SubagentRunStatus,
+    SubagentSettlementNotice, TeamTaskAction, TeamTaskCreateArgs,
     TeamTaskGetArgs, TeamTaskItem, TeamTaskListResult, TeamTaskUpdateArgs, TeammateMember,
     TeammateStatus, WaitAgentArgs, WaitAgentNoProgress, WaitAgentResult, WorkflowArgs,
     WorkflowResult, WorkflowStep,

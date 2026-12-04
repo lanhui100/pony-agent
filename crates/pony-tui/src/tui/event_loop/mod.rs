@@ -23,7 +23,7 @@ use crate::tui::{
     apply_terminal_reentry, archive_command_arg, classify_input_poll, composer_buffer_for_dispatch,
     composer_control_action, composer_enter_action, composer_history_recall,
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
-    enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
+    enqueue_subagent_settlement_notice, enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
     input_is_alias, is_archive_shortcut, is_hide_process_shortcut, is_local_control_command,
     is_modal_mode, is_panel_command, is_permission_mode_shortcut, is_session_mutating_command,
     is_suspend_shortcut, is_ui_idle_for_dispatch, key_class_label, kill_selected_job,
@@ -328,6 +328,28 @@ pub(crate) fn tui_event_loop(
         if status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane) {
             ctx.state.last_drawer_hit_map = None;
             ctx.dirty = true;
+        }
+
+        // 后台子智能体结算通知自动入队：仅在主会话视图消费，复用下方 C15 派发闸门
+        // 在父会话空闲时自动唤醒新一轮 turn（流式/有草稿时自动排队）。
+        if ctx.state.sub_session.is_none() {
+            let notices =
+                pony_agent_core::agent::orchestration::drain_subagent_settlements_for_session(
+                    &ctx.state.session_id,
+                );
+            if !notices.is_empty() {
+                let message =
+                    pony_agent_core::agent::orchestration::format_subagent_settlement_message(
+                        &notices,
+                    );
+                if enqueue_subagent_settlement_notice(
+                    &mut ctx.state.queued_user_messages,
+                    &message,
+                ) {
+                    ctx.state.set_status_notice("子智能体已结束 · 已自动回传结果");
+                    ctx.dirty = true;
+                }
+            }
         }
 
         let mut poll_ms = if ctx.state.is_streaming || ctx.state.has_pending_animation() { 16 } else { 120 };

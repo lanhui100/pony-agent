@@ -1616,6 +1616,7 @@ fn run_c8_body() {
         write_scopes: None,
         allowed_tools: None,
         use_worktree: None,
+        timeout_ms: None,
     };
 
     // (1) Some(root)：父根必须逐字透传。

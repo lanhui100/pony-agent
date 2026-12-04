@@ -547,7 +547,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_SUBAGENT,
-            description: "派生聚焦的子智能体执行独立子任务，隔离上下文并返回聚合结果。",
+            description: "派生聚焦的子智能体执行独立子任务，隔离上下文并返回聚合结果。run_in_background=true 时立即返回 subagent_id，结束后自动回传结算通知，可配合 list_agents/interrupt_agent 管理，无需用 sleep 轮询。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {
@@ -561,6 +561,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     },
                     "run_in_background": { "type": "boolean", "description": "是否在后台执行" },
                     "fork_context": { "type": "boolean", "description": "是否继承当前会话上下文" },
+                    "timeout_ms": { "type": "integer", "description": "可选壁钟超时（毫秒）。省略或传 0 表示不设壁钟硬超时，由取消信号、步数与 Token 预算控制；传入正整数时达到上限即以 subagent_timeout 取消。" },
                     "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单；省略则继承父工作区全写权限，空数组 [] 表示严格只读" },
                     "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用子智能体默认裁剪工具面" },
                     "use_worktree": { "type": "boolean", "description": "可选：是否为写型子智能体创建独立 Git Worktree 隔离工作目录（便于并行编译/测试与 Lead 审查合入）" }
@@ -632,13 +633,13 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_LIST_AGENTS,
-            description: "列出团队花名册与运行状态。可选 wait_ms：先等待下一次团队边沿（成员状态 / 消息 / 任务流转）再列举；无活跃同伴时立即返回。",
+            description: "列出团队花名册与当前会话的子智能体运行记录及状态。可选 wait_ms：先等待下一次团队或运行中子智能体边沿（成员状态 / 消息 / 任务 / 子智能体结算）再列举；无活跃成员或运行中子智能体时立即返回。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {
                     "wait_ms": {
                         "type": "integer",
-                        "description": "可选等待毫秒数（10000-3600000）。省略则立即列举；给出时按团队边沿等待，超时后照常列举。"
+                        "description": "可选等待毫秒数（10000-3600000）。省略则立即列举；给出时按团队或运行中子智能体边沿等待，超时后照常列举。"
                     }
                 },
                 "additionalProperties": false
@@ -670,13 +671,13 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_INTERRUPT_AGENT,
-            description: "把指定队友标记为中断并保留其待办收件箱：当前回合会在下一次收件箱 drain 边界前停止（引擎无回合内 stop API，不会立即中止正在执行的 turn）。",
+            description: "中断指定队友或运行中的子智能体（target 可为队友名称或 subagent_id）。对队友会在下一次收件箱 drain 边界前停止并保留收件箱；对 subagent-* 会立即触发取消令牌中止执行。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "目标智能体名称"
+                        "description": "目标智能体名称或 subagent_id"
                     },
                     "reason": {
                         "type": "string",
