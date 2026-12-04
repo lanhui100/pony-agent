@@ -609,6 +609,26 @@ impl Default for HostTurnEngine {
 }
 
 impl HostTurnEngine {
+    /// 把本次 turn 的取消令牌登记进活跃表，返回的 guard 在 drop 时自动摘除。
+    ///
+    /// 抽成方法而非内联：`run_turn_with_request` 已逼近单函数 200 行门禁，
+    /// 登记+guard 构造内联会让它越界；登记逻辑与 `cancel_session` 的读取侧
+    /// 同源（同一 `active_cancellations` 表），放在一起便于对照。
+    fn register_active_cancellation(
+        &self,
+        session_id: String,
+        turn_cancel: &Arc<pony_protocol::budget::CancellationToken>,
+    ) -> ActiveCancellationGuard {
+        self.active_cancellations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id.clone(), Arc::clone(turn_cancel));
+        ActiveCancellationGuard {
+            registry: Arc::clone(&self.active_cancellations),
+            session_id,
+        }
+    }
+
     /// 无父上下文的引擎：`workspace_root = None`，`run_turn` 回落默认工作区根。
     pub fn new() -> Self {
         Self {
@@ -934,17 +954,7 @@ impl HostTurnEngine {
             return Err("subagent_cancelled".to_string());
         }
         let worker_turn_cancel = Arc::clone(&turn_cancel);
-        {
-            let mut map = self
-                .active_cancellations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.insert(session_id.clone(), Arc::clone(&turn_cancel));
-        }
-        let _active_cancel_guard = ActiveCancellationGuard {
-            registry: Arc::clone(&self.active_cancellations),
-            session_id: session_id.clone(),
-        };
+        let _active_cancel_guard = self.register_active_cancellation(session_id.clone(), &turn_cancel);
         let effective_workspace_root = worktree_lease
             .as_ref()
             .map(|lease| lease.worktree_path().to_path_buf())

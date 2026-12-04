@@ -332,24 +332,8 @@ pub(crate) fn tui_event_loop(
 
         // 后台子智能体结算通知自动入队：仅在主会话视图消费，复用下方 C15 派发闸门
         // 在父会话空闲时自动唤醒新一轮 turn（流式/有草稿时自动排队）。
-        if ctx.state.sub_session.is_none() {
-            let notices =
-                pony_agent_core::agent::orchestration::drain_subagent_settlements_for_session(
-                    &ctx.state.session_id,
-                );
-            if !notices.is_empty() {
-                let message =
-                    pony_agent_core::agent::orchestration::format_subagent_settlement_message(
-                        &notices,
-                    );
-                if enqueue_subagent_settlement_notice(
-                    &mut ctx.state.queued_user_messages,
-                    &message,
-                ) {
-                    ctx.state.set_status_notice("子智能体已结束 · 已自动回传结果");
-                    ctx.dirty = true;
-                }
-            }
+        if consume_subagent_settlements(&mut ctx.state) {
+            ctx.dirty = true;
         }
 
         let mut poll_ms = if ctx.state.is_streaming || ctx.state.has_pending_animation() { 16 } else { 120 };
@@ -1371,6 +1355,29 @@ pub(crate) fn tui_event_loop(
     // 终端恢复已统一由 run_tui 的 T2c 保证器执行（catch_unwind 外层）。
     // 返回最终 session id：退出提示 `pony resume <id>` 必须指向**这一轮真实会话**。
     Ok(ctx.state.session_id)
+}
+
+/// 消费后台子智能体结算通知并入队，返回是否改变了界面状态。
+///
+/// 抽成函数而非内联：`tui_event_loop` 已逼近单函数行数门禁。语义与原内联块一致：
+/// 仅在主会话视图（`sub_session.is_none()`）消费；复用 C15 派发闸门，由其在父会话
+/// 空闲时自动提交唤醒，流式/有草稿时自动排队。
+fn consume_subagent_settlements(state: &mut TuiState) -> bool {
+    if state.sub_session.is_some() {
+        return false;
+    }
+    let notices = pony_agent_core::agent::orchestration::drain_subagent_settlements_for_session(
+        &state.session_id,
+    );
+    if notices.is_empty() {
+        return false;
+    }
+    let message = pony_agent_core::agent::orchestration::format_subagent_settlement_message(&notices);
+    if !enqueue_subagent_settlement_notice(&mut state.queued_user_messages, &message) {
+        return false;
+    }
+    state.set_status_notice("子智能体已结束 · 已自动回传结果");
+    true
 }
 
 fn handle_normal_vertical_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) {
