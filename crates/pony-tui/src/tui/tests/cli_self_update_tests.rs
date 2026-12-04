@@ -84,6 +84,25 @@
         .to_string()
     }
 
+    /// 夹具「更新版本」= 本机 crate 版本 patch + 1。
+    ///
+    /// 不可硬编码：清单版本一旦与本机 `CARGO_PKG_VERSION` 相等，`is_newer_semver` 判「不新」，
+    /// updater 会走「同版本内容不一致 ⇒ 不覆盖」分支并 exit 0，整组用例集体假红
+    /// （v0.1.184 发版实测：硬编码 0.1.184 撞上 bump 后的本机版本，10 条用例全红）。
+    fn fixture_version() -> String {
+        let current = env!("CARGO_PKG_VERSION");
+        let mut parts = current.split('.');
+        let major = parts.next().unwrap_or("0");
+        let minor = parts.next().unwrap_or("0");
+        let patch: u64 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+        format!("{major}.{minor}.{}", patch + 1)
+    }
+
+    /// 夹具资产名（与 `fixture_version()` 同源，安装后回验要求自报版本等于清单版本）。
+    fn fixture_asset_name() -> String {
+        format!("pony-tui_{}_test", fixture_version())
+    }
+
     /// 伪造「新二进制」：`--version` 逐字打印与 `cli_version_string()` 同形的输出
     /// （`pony <ver> · <os>-<arch>` + `binary: <path>`），使 C6-5 的安装后回验可通过。
     fn fake_binary_script(version: &str, install_path: &Path) -> Vec<u8> {
@@ -413,12 +432,12 @@
         let dir = TempDir::new("e2e-ok");
         let install_path = dir.join("pony");
         let platform = test_platform();
-        let asset_name = "pony-tui_0.1.184_test";
-        let script = fake_binary_script("0.1.184", &install_path);
+        let asset_name = fixture_asset_name();
+        let script = fake_binary_script(&fixture_version(), &install_path);
         let manifest = manifest_json(
-            "0.1.184",
+            &fixture_version(),
             platform,
-            asset_name,
+            &asset_name,
             &sha256_hex(&script),
             script.len() as u64,
         );
@@ -449,7 +468,7 @@
             "必须请求清单，实际请求序列={paths:?}"
         );
         assert!(
-            paths.iter().any(|path| path.ends_with(asset_name)),
+            paths.iter().any(|path| path.ends_with(asset_name.as_str())),
             "必须下载清单声明的资产，实际请求序列={paths:?}"
         );
         let leftovers = dir.leftover_artifacts();
@@ -468,14 +487,14 @@
         let install_path = dir.join("pony");
         std::fs::write(&install_path, b"OLD-INSTALLED-BINARY").expect("必须能写入哨兵二进制");
         let platform = test_platform();
-        let asset_name = "pony-tui_0.1.184_test";
-        let script = fake_binary_script("0.1.184", &install_path);
+        let asset_name = fixture_asset_name();
+        let script = fake_binary_script(&fixture_version(), &install_path);
         let wrong_sha = sha256_hex(b"a-different-payload");
         assert_ne!(wrong_sha, sha256_hex(&script), "夹具必须真的不一致");
         let manifest = manifest_json(
-            "0.1.184",
+            &fixture_version(),
             platform,
-            asset_name,
+            &asset_name,
             &wrong_sha,
             script.len() as u64,
         );
@@ -503,7 +522,7 @@
         assert!(
             mock.requests_snapshot()
                 .iter()
-                .any(|path| path.ends_with(asset_name)),
+                .any(|path| path.ends_with(asset_name.as_str())),
             "夹具必须真的把资产下载下来（否则本用例退化为清单层失败）"
         );
     }
@@ -536,12 +555,12 @@
         let dir = TempDir::new("e2e-asset-404");
         let install_path = dir.join("pony");
         let platform = test_platform();
-        let asset_name = "pony-tui_0.1.184_test";
-        let script = fake_binary_script("0.1.184", &install_path);
+        let asset_name = fixture_asset_name();
+        let script = fake_binary_script(&fixture_version(), &install_path);
         let manifest = manifest_json(
-            "0.1.184",
+            &fixture_version(),
             platform,
-            asset_name,
+            &asset_name,
             &sha256_hex(&script),
             script.len() as u64,
         );
@@ -558,7 +577,7 @@
         assert!(!install_path.exists(), "资产 404 不得写盘");
         let paths = mock.requests_snapshot();
         assert!(
-            paths.iter().any(|path| path.ends_with(asset_name)),
+            paths.iter().any(|path| path.ends_with(asset_name.as_str())),
             "必须真的尝试下载资产，实际请求序列={paths:?}"
         );
     }
@@ -597,9 +616,9 @@
         } else {
             "windows-x86_64"
         };
-        let script = fake_binary_script("0.1.184", &install_path);
+        let script = fake_binary_script(&fixture_version(), &install_path);
         let manifest = manifest_json(
-            "0.1.184",
+            &fixture_version(),
             other_platform,
             "pony-tui_other",
             &sha256_hex(&script),
@@ -629,12 +648,12 @@
         let dir = TempDir::new("e2e-truncated");
         let install_path = dir.join("pony");
         let platform = test_platform();
-        let asset_name = "pony-tui_0.1.184_test";
+        let asset_name = fixture_asset_name();
         let full_payload = vec![7u8; 1000];
         let manifest = manifest_json(
-            "0.1.184",
+            &fixture_version(),
             platform,
-            asset_name,
+            &asset_name,
             &sha256_hex(&full_payload),
             full_payload.len() as u64,
         );
@@ -674,12 +693,12 @@
         std::fs::write(&foreign_lock, b"another-pony-update-running")
             .expect("必须能写入他人 lock 文件");
         let platform = test_platform();
-        let asset_name = "pony-tui_0.1.184_test";
-        let script = fake_binary_script("0.1.184", &install_path);
+        let asset_name = fixture_asset_name();
+        let script = fake_binary_script(&fixture_version(), &install_path);
         let manifest = manifest_json(
-            "0.1.184",
+            &fixture_version(),
             platform,
-            asset_name,
+            &asset_name,
             &sha256_hex(&script),
             script.len() as u64,
         );
@@ -715,12 +734,12 @@
         std::fs::create_dir_all(&readonly_dir).expect("必须能创建只读目录");
         let install_path = readonly_dir.join("pony");
         let platform = test_platform();
-        let asset_name = "pony-tui_0.1.184_test";
-        let script = fake_binary_script("0.1.184", &install_path);
+        let asset_name = fixture_asset_name();
+        let script = fake_binary_script(&fixture_version(), &install_path);
         let manifest = manifest_json(
-            "0.1.184",
+            &fixture_version(),
             platform,
-            asset_name,
+            &asset_name,
             &sha256_hex(&script),
             script.len() as u64,
         );
@@ -762,12 +781,12 @@
         let dir = TempDir::new("e2e-stall");
         let install_path = dir.join("pony");
         let platform = test_platform();
-        let asset_name = "pony-tui_0.1.184_test";
-        let script = fake_binary_script("0.1.184", &install_path);
+        let asset_name = fixture_asset_name();
+        let script = fake_binary_script(&fixture_version(), &install_path);
         let manifest = manifest_json(
-            "0.1.184",
+            &fixture_version(),
             platform,
-            asset_name,
+            &asset_name,
             &sha256_hex(&script),
             script.len() as u64,
         );
@@ -854,14 +873,14 @@
         let dir = TempDir::new("e2e-too-large");
         let install_path = dir.join("pony");
         let platform = test_platform();
-        let asset_name = "pony-tui_0.1.184_test";
-        let script = fake_binary_script("0.1.184", &install_path);
+        let asset_name = fixture_asset_name();
+        let script = fake_binary_script(&fixture_version(), &install_path);
         // 清单声明 size = 128MiB + 1（无需真的造 128MB 流量）。
         let oversized = pony_agent_core::agent::updater::MAX_ARTIFACT_BYTES + 1;
         let manifest = manifest_json(
-            "0.1.184",
+            &fixture_version(),
             platform,
-            asset_name,
+            &asset_name,
             &sha256_hex(&script),
             oversized,
         );
@@ -936,12 +955,12 @@
         let dir = TempDir::new("e2e-redirect-ok");
         let install_path = dir.join("pony");
         let platform = test_platform();
-        let asset_name = "pony-tui_0.1.184_test";
-        let script = fake_binary_script("0.1.184", &install_path);
+        let asset_name = fixture_asset_name();
+        let script = fake_binary_script(&fixture_version(), &install_path);
         let manifest = manifest_json(
-            "0.1.184",
+            &fixture_version(),
             platform,
-            asset_name,
+            &asset_name,
             &sha256_hex(&script),
             script.len() as u64,
         );
@@ -977,7 +996,7 @@
             "必须真的跟随了 302 到 /asset-final，实际请求序列={paths:?}"
         );
         assert!(
-            paths.iter().any(|path| path.ends_with(asset_name)),
+            paths.iter().any(|path| path.ends_with(asset_name.as_str())),
             "必须先请求清单声明的资产路径，实际请求序列={paths:?}"
         );
     }
@@ -987,12 +1006,12 @@
         let dir = TempDir::new("e2e-redirect-offwhitelist");
         let install_path = dir.join("pony");
         let platform = test_platform();
-        let asset_name = "pony-tui_0.1.184_test";
-        let script = fake_binary_script("0.1.184", &install_path);
+        let asset_name = fixture_asset_name();
+        let script = fake_binary_script(&fixture_version(), &install_path);
         let manifest = manifest_json(
-            "0.1.184",
+            &fixture_version(),
             platform,
-            asset_name,
+            &asset_name,
             &sha256_hex(&script),
             script.len() as u64,
         );
