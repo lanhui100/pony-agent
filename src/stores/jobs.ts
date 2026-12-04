@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
-import type { BackgroundJobItem, JobKillResponse } from "@/types/jobs";
+import type { BackgroundJobItem, JobKillResponse, JobOutputResponse } from "@/types/jobs";
 
 interface JobsState {
   currentSessionId: string | null;
@@ -124,6 +124,19 @@ export const useJobsStore = defineStore("jobs", {
           this.loading = false;
         }
       }
+    },
+
+    async fetchJobOutput(
+      sessionId: string,
+      jobId: string,
+      offset: number
+    ): Promise<JobOutputResponse | null> {
+      if (!isTauriAvailable()) return null;
+      return await safeInvoke<JobOutputResponse>("job_output", {
+        sessionId,
+        jobId,
+        offset,
+      });
     },
 
     async killJob(jobId: string, reason?: string): Promise<boolean> {

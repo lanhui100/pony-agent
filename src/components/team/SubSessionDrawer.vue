@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RefreshCw, X, Bot, Users, AlertCircle, Wrench } from "lucide-vue-next";
-import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import { isTauriAvailable } from "@/lib/tauri";
+import { useTeamStore } from "@/stores/team";
 import type { MessageStateEntry, SessionRuntimeView, TurnHistoryMessage } from "@/types/runtime";
 import type { ActiveSubSessionTarget } from "@/stores/team";
 
@@ -24,6 +25,7 @@ interface DisplayMessage {
   status?: string | null;
 }
 
+const teamStore = useTeamStore();
 const loading = ref(false);
 const errorMessage = ref<string | null>(null);
 const messages = ref<DisplayMessage[]>([]);
@@ -83,11 +85,7 @@ async function fetchSessionView(isSilent = false): Promise<void> {
   }
 
   try {
-    const view = await safeInvoke<SessionRuntimeView>("load_session_runtime_view", {
-      turnId: null,
-      sessionId: current.sessionId,
-      runId: null,
-    });
+    const view = await teamStore.fetchSubSessionView(current.sessionId);
     if (seq !== requestSeq) return;
     if (!view) {
       errorMessage.value = `该会话暂不可由宿主会话存储加载（${current.sessionId}）。`;

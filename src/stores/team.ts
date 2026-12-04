@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import type { SessionRuntimeView } from "@/types/runtime";
 import type { SubagentRunItem, TeammateMember, TeamTaskItem } from "@/types/team";
 
 export type TeamSortMode = "created" | "progress";
@@ -96,6 +97,15 @@ export const useTeamStore = defineStore("team", {
 
     closeSubSession(): void {
       this.activeSubSession = null;
+    },
+
+    async fetchSubSessionView(sessionId: string): Promise<SessionRuntimeView | null> {
+      if (!isTauriAvailable()) return null;
+      return await safeInvoke<SessionRuntimeView>("load_session_runtime_view", {
+        turnId: null,
+        sessionId,
+        runId: null,
+      });
     },
 
     /// 面板挂载期间启动轮询（引用计数，多面板共用同一 timer）。

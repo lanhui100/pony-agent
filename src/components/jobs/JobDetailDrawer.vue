@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RefreshCw, X, Terminal, Square, AlertCircle } from "lucide-vue-next";
-import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
-import { isJobStatusFailed, isJobStatusRunning } from "@/stores/jobs";
-import type { BackgroundJobItem, JobOutputResponse } from "@/types/jobs";
+import { isTauriAvailable } from "@/lib/tauri";
+import { isJobStatusFailed, isJobStatusRunning, useJobsStore } from "@/stores/jobs";
+import type { BackgroundJobItem } from "@/types/jobs";
 
 const props = defineProps<{
   sessionId: string | null;
@@ -18,6 +18,7 @@ const emit = defineEmits<{
 const MAX_OUTPUT_CHARS = 2 * 1024 * 1024;
 const POLL_INTERVAL_MS = 1_500;
 
+const jobsStore = useJobsStore();
 const loading = ref(false);
 const killing = ref(false);
 const errorMessage = ref<string | null>(null);
@@ -85,11 +86,7 @@ async function fetchOutput(reset = false): Promise<void> {
 
   const reqOffset = reset ? 0 : cursor.value;
   try {
-    const res = await safeInvoke<JobOutputResponse>("job_output", {
-      sessionId: sid,
-      jobId: job.job_id,
-      offset: reqOffset,
-    });
+    const res = await jobsStore.fetchJobOutput(sid, job.job_id, reqOffset);
     if (seq !== requestSeq) return;
     if (!res) {
       errorMessage.value = `无法读取后台任务详情（${job.job_id}）。`;
