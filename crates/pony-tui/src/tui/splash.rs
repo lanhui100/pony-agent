@@ -1,6 +1,6 @@
 //! 初始化页品牌标与空态工作台（原 `tui.rs` 内联实现，机械外移）。
-//! 四件事：紧凑硬边像素矩阵与品牌纯色板、Unicode 半块像素渲染（零 AA 灰边、零 stdin 探测）、
-//! 尺寸自适应阶梯（Rich 12×6 / Compact 10×5）、空态双栏引导与最近会话预览。全部无状态、可独立单测。
+//! 四件事：数学精雕 2×2 象限几何掩码与 24-bit 平滑品牌渐变、全量 16 种硬边象限块与消缝渲染（零 AA 灰边、零 stdin 探测）、
+//! 尺寸自适应阶梯（Rich 16×9 / Compact 14×8）、空态双栏引导与最近会话预览。全部无状态、可独立单测。
 
 use super::*;
 
@@ -39,106 +39,197 @@ fn splash_truecolor_enabled() -> bool {
     colorterm_supports_truecolor(std::env::var("COLORTERM").ok().as_deref())
 }
 
-/// 8 阶品牌纯色板（提取自官方母版暖金→珊瑚→玫红→深紫轨迹）：
-/// `(truecolor RGB, xterm-256 近似索引)`，零半透明灰边，保证像素画边缘绝对锐利。
-const SPLASH_PALETTE: [([u8; 3], u8); 8] = [
-    ([246, 182, 112], 215), // 1: 暖金高光
-    ([244, 146, 88], 209),  // 2: 亮杏橙
-    ([236, 98, 76], 203),   // 3: 珊瑚橘红
-    ([222, 52, 92], 197),   // 4: 炽红玫红
-    ([194, 30, 108], 162),  // 5: 玫红洋红
-    ([158, 28, 126], 127),  // 6: 紫红
-    ([122, 38, 148], 91),   // 7: 深莓紫
-    ([92, 52, 168], 62),    // 8: 靛蓝紫
+/// 6 节点品牌平滑渐变停点（`t_milli ∈ 0..=1000` → 24-bit RGB）：
+/// 暖杏金高光 → 亮珊瑚橙 → 炽红玫红 → 洋红紫 → 深莓紫 → 靛蓝紫，彻底消除杂色噪点。
+const SPLASH_GRADIENT_STOPS: [(u32, [u8; 3]); 6] = [
+    (0, [248, 188, 118]),
+    (240, [242, 124, 80]),
+    (460, [226, 54, 90]),
+    (680, [176, 28, 120]),
+    (860, [124, 38, 148]),
+    (1000, [86, 58, 174]),
 ];
 
-/// Rich 档像素矩阵：12 列 × 12 像素行（6 字符行，实际图形 12×11，末行留 1px 呼吸）。
-/// 180° 中心对称，严格 45° 双斜边 + 1px 镂空通道 + 1px 水平暗缝 + 1px 贯穿中横梁。
-const RICH_COLS: usize = 12;
-const RICH_ROWS: usize = 12;
+/// 非真彩终端降级使用的 10 阶 xterm-256 近似色表（与品牌渐变同轨迹）。
+const SPLASH_INDEXED_256: [u8; 10] = [215, 209, 203, 197, 198, 162, 127, 91, 92, 62];
+
+/// 全亮格消缝合并阈值：上下半格 RGB 曼哈顿色差 ≤ 18 时合并为单色实心块 `█`。
+const SPLASH_SEAM_MERGE_MANHATTAN: u16 = 18;
+
+/// Rich 档精雕几何 2×2 象限掩码：16 列 × 9 字符行（32×18 子像素，宽高比 0.889，贴合母版 0.895）。
+/// 180° 严格中心对称，恒定 3px 笔直斜边 + 2px 匀称暗槽与对称内三角。
+const RICH_COLS: usize = 16;
+#[cfg(test)]
+const RICH_SUB_COLS: usize = RICH_COLS * 2;
+const RICH_ROWS: usize = 18;
 const RICH_PIXEL_ART: [&str; RICH_ROWS] = [
-    "....1.......",
-    "...1.2......",
-    "..1.2.3.....",
-    ".1.23344....",
-    "1...........",
-    "223344556677",
-    "...........8",
-    "....55667.8.",
-    ".....6.7.8..",
-    "......7.8...",
-    ".......8....",
-    "............",
+    "........####....................",
+    ".......######...................",
+    "......###..###..................",
+    ".....###....###.................",
+    "....###..##..###................",
+    "...###..####..###...............",
+    "..###..###########..............",
+    ".###............................",
+    "###############################.",
+    ".###############################",
+    "............................###.",
+    "..............###########..###..",
+    "...............###..####..###...",
+    "................###..##..###....",
+    ".................###....###.....",
+    "..................###..###......",
+    "...................######.......",
+    "....................####........",
 ];
 
-/// Compact 档像素矩阵：10 列 × 10 像素行（5 字符行，实际图形 10×9，末行留 1px 呼吸）。
-const COMPACT_COLS: usize = 10;
-const COMPACT_ROWS: usize = 10;
+/// Compact 档精雕几何 2×2 象限掩码：14 列 × 8 字符行（28×16 子像素，宽高比 0.875，贴合母版 0.895）。
+const COMPACT_COLS: usize = 14;
+#[cfg(test)]
+const COMPACT_SUB_COLS: usize = COMPACT_COLS * 2;
+const COMPACT_ROWS: usize = 16;
 const COMPACT_PIXEL_ART: [&str; COMPACT_ROWS] = [
-    "...1......",
-    "..1.2.....",
-    ".1.234....",
-    "1.........",
-    "2234455677",
-    ".........8",
-    "....567.8.",
-    ".....7.8..",
-    "......8...",
-    "..........",
+    ".......####.................",
+    "......######................",
+    ".....###..###...............",
+    "....###....###..............",
+    "...###..##..###.............",
+    "..###..#########............",
+    ".###........................",
+    "###########################.",
+    ".###########################",
+    "........................###.",
+    "............#########..###..",
+    ".............###..##..###...",
+    "..............###....###....",
+    "...............###..###.....",
+    "................######......",
+    ".................####.......",
 ];
 
-fn splash_palette_color(index: u8, truecolor: bool) -> ratatui::style::Color {
-    let (rgb, c256) = SPLASH_PALETTE
-        .get(usize::from(index))
+fn splash_gradient_rgb(t_milli: u32) -> [u8; 3] {
+    let clamped_t = t_milli.min(1000);
+    for pair in SPLASH_GRADIENT_STOPS.windows(2) {
+        if let &[(start_t, start_rgb), (end_t, end_rgb)] = pair {
+            if clamped_t <= end_t {
+                let span = i32::try_from(end_t.saturating_sub(start_t))
+                    .unwrap_or(1)
+                    .max(1);
+                let offset = i32::try_from(clamped_t.saturating_sub(start_t))
+                    .unwrap_or(0)
+                    .clamp(0, span);
+                let interp = |from: u8, to: u8| -> u8 {
+                    let v = (i32::from(from) * (span - offset)
+                        + i32::from(to) * offset
+                        + span / 2)
+                        / span;
+                    u8::try_from(v.clamp(0, 255)).unwrap_or(0)
+                };
+                return [
+                    interp(start_rgb[0], end_rgb[0]),
+                    interp(start_rgb[1], end_rgb[1]),
+                    interp(start_rgb[2], end_rgb[2]),
+                ];
+            }
+        }
+    }
+    SPLASH_GRADIENT_STOPS
+        .last()
+        .map_or([86, 58, 174], |&(_, rgb)| rgb)
+}
+
+fn splash_gradient_indexed(t_milli: u32) -> u8 {
+    let idx = usize::try_from((t_milli.min(1000) * 9 + 500) / 1000).unwrap_or(0);
+    SPLASH_INDEXED_256
+        .get(idx)
         .copied()
-        .unwrap_or(SPLASH_PALETTE[0]);
+        .unwrap_or(SPLASH_INDEXED_256[0])
+}
+
+fn splash_gradient_color(t_milli: u32, truecolor: bool) -> ratatui::style::Color {
     if truecolor {
+        let rgb = splash_gradient_rgb(t_milli);
         ratatui::style::Color::Rgb(rgb[0], rgb[1], rgb[2])
     } else {
-        ratatui::style::Color::Indexed(c256)
+        ratatui::style::Color::Indexed(splash_gradient_indexed(t_milli))
     }
 }
 
-fn splash_pixel_at(rows: &[&str], x: usize, y: usize) -> Option<u8> {
-    let byte = rows.get(y)?.as_bytes().get(x).copied()?;
-    if (b'1'..=b'8').contains(&byte) {
-        Some(byte - b'1')
+fn splash_gradient_t_milli(sx: usize, sy: usize, sub_cols: usize, rows: usize) -> u32 {
+    let col_pos = u32::try_from(sx).unwrap_or(0);
+    let row_pos = u32::try_from(sy).unwrap_or(0);
+    let max_col = u32::try_from(sub_cols.saturating_sub(1)).unwrap_or(1).max(1);
+    let max_row = u32::try_from(rows.saturating_sub(1)).unwrap_or(1).max(1);
+    let raw = col_pos * 550 / max_col + row_pos * 450 / max_row;
+    raw.saturating_sub(140).min(720) * 1000 / 720
+}
+
+fn splash_pixel_t_at(rows: &[&str], sx: usize, sy: usize, sub_cols: usize) -> Option<u32> {
+    let byte = rows.get(sy)?.as_bytes().get(sx).copied()?;
+    if byte == b'#' {
+        Some(splash_gradient_t_milli(sx, sy, sub_cols, rows.len()))
     } else {
         None
     }
 }
 
-/// Unicode 1.0 半块像素单元渲染（` `, `▀`, `▄`, `█`）：
-/// - 双空：` `（不写 bg，透出画布底色）
-/// - 单半格：`▀` / `▄` 仅设 `fg`，不写死 `bg`
-/// - 上下同色：`█` 实心块，彻底消除字体上下半格接缝
-/// - 上下异色：`▀` 设 `fg`/`bg`
-fn splash_pixel_cell_span(
-    top: Option<u8>,
-    bottom: Option<u8>,
-    truecolor: bool,
-) -> Span<'static> {
-    match (top, bottom) {
-        (None, None) => Span::raw(" "),
-        (Some(t), None) => Span::styled(
-            "▀",
-            Style::default().fg(splash_palette_color(t, truecolor)),
-        ),
-        (None, Some(b)) => Span::styled(
-            "▄",
-            Style::default().fg(splash_palette_color(b, truecolor)),
-        ),
-        (Some(t), Some(b)) if t == b => Span::styled(
-            "█",
-            Style::default().fg(splash_palette_color(t, truecolor)),
-        ),
-        (Some(t), Some(b)) => Span::styled(
+/// 全量 16 种硬边 2×2 象限字形表（位序：bit0=TL, bit1=TR, bit2=BL, bit3=BR）。
+const QUADRANT_CELLS: [&str; 16] = [
+    " ", "▘", "▝", "▀", "▖", "▌", "▞", "▛",
+    "▗", "▚", "▐", "▜", "▄", "▙", "▟", "█",
+];
+
+/// 硬边 2×2 象限像素单元渲染（`[TL, TR, BL, BR]`，零 AA 灰雾）：
+/// - 全空：` `（无样式，透出画布底色）
+/// - 全亮（`0b1111`）：上下色差微小或 256 色同索引时合并为 `█` 消缝；否则 `▀` 指定 `fg`/`bg`
+/// - 边缘格（1~3 子像素亮）：选对应象限字形，仅设纯色 `fg`、不写死 `bg`（空子像素透底）
+fn splash_quadrant_pixel_span(cells: [Option<u32>; 4], truecolor: bool) -> Span<'static> {
+    let mut mask = 0usize;
+    let mut sum_t = 0u32;
+    let mut count = 0u32;
+    for (idx, cell) in cells.iter().enumerate() {
+        if let Some(t_milli) = cell {
+            mask |= 1usize << idx;
+            sum_t += *t_milli;
+            count += 1;
+        }
+    }
+    if mask == 0 {
+        return Span::raw(" ");
+    }
+    if let [Some(tl), Some(tr), Some(bl), Some(br)] = cells {
+        let upper_t = u32::midpoint(tl, tr);
+        let lower_t = u32::midpoint(bl, br);
+        let merge_solid = if truecolor {
+            let upper_rgb = splash_gradient_rgb(upper_t);
+            let lower_rgb = splash_gradient_rgb(lower_t);
+            let diff = u16::from(upper_rgb[0].abs_diff(lower_rgb[0]))
+                + u16::from(upper_rgb[1].abs_diff(lower_rgb[1]))
+                + u16::from(upper_rgb[2].abs_diff(lower_rgb[2]));
+            diff <= SPLASH_SEAM_MERGE_MANHATTAN
+        } else {
+            splash_gradient_indexed(upper_t) == splash_gradient_indexed(lower_t)
+        };
+        if merge_solid {
+            let mid_t = u32::midpoint(upper_t, lower_t);
+            return Span::styled(
+                "█",
+                Style::default().fg(splash_gradient_color(mid_t, truecolor)),
+            );
+        }
+        return Span::styled(
             "▀",
             Style::default()
-                .fg(splash_palette_color(t, truecolor))
-                .bg(splash_palette_color(b, truecolor)),
-        ),
+                .fg(splash_gradient_color(upper_t, truecolor))
+                .bg(splash_gradient_color(lower_t, truecolor)),
+        );
     }
+    let avg_t = sum_t / count.max(1);
+    let glyph = QUADRANT_CELLS.get(mask).copied().unwrap_or(" ");
+    Span::styled(
+        glyph,
+        Style::default().fg(splash_gradient_color(avg_t, truecolor)),
+    )
 }
 
 /// 品牌标字符栅格档位：尺寸阶梯随可用高度自适应（富余 Rich / 紧凑 Compact / 更矮隐藏）。
@@ -185,15 +276,15 @@ fn pony_banner_lines(state: &TuiState, tier: SplashTier) -> Vec<Line<'static>> {
     pony_banner_lines_within(state, tier, usize::MAX)
 }
 
-/// 彩色 init 头部品牌画：紧凑硬边像素徽标 + 右侧 4 行品牌控制台信息列。
-/// 使用 Unicode 1.0 纯半块字符（` `, `▀`, `▄`, `█`），无半透明抗锯齿灰边；
-/// 右侧按 `max_width` 优雅截断模型名与工作区路径。
+/// 彩色 init 头部品牌画：紧凑硬边 2×2 象限像素徽标 + 右侧 4 行品牌控制台信息列。
+/// 使用全量 16 种象限字形（零半透明 AA 灰边），右侧按 `max_width` 优雅截断模型名与工作区路径。
 fn pony_banner_lines_within(
     state: &TuiState,
     tier: SplashTier,
     max_width: usize,
 ) -> Vec<Line<'static>> {
     let cols = tier.cols();
+    let sub_cols = cols * 2;
     let rows = tier.rows();
     let grid = tier.grid();
     let line_count = rows / 2;
@@ -279,15 +370,20 @@ fn pony_banner_lines_within(
     ];
 
     let mut out: Vec<Line<'static>> = Vec::new();
-    // 信息列垂直居中于品牌画的字符行（4 行信息；Rich 6 行时 info_top=1，Compact 5 行时 info_top=0）。
+    // 信息列垂直居中于品牌画的字符行（4 行信息；Rich 9 行与 Compact 8 行均为 info_top=2）。
     let info_top = line_count.saturating_sub(info.len()) / 2;
     for line in 0..line_count {
         let (top_y, bottom_y) = (line * 2, line * 2 + 1);
         let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
         for x in 0..cols {
-            let top = splash_pixel_at(grid, x, top_y);
-            let bottom = splash_pixel_at(grid, x, bottom_y);
-            spans.push(splash_pixel_cell_span(top, bottom, truecolor));
+            let sx = x * 2;
+            let quad = [
+                splash_pixel_t_at(grid, sx, top_y, sub_cols),
+                splash_pixel_t_at(grid, sx + 1, top_y, sub_cols),
+                splash_pixel_t_at(grid, sx, bottom_y, sub_cols),
+                splash_pixel_t_at(grid, sx + 1, bottom_y, sub_cols),
+            ];
+            spans.push(splash_quadrant_pixel_span(quad, truecolor));
         }
         if info_budget >= 18 {
             if let Some(info_line) = line.checked_sub(info_top).and_then(|i| info.get(i)) {
@@ -304,8 +400,8 @@ fn pony_banner_lines_within(
 /// 高度阶梯 → 宽度降档，全终端统一走紧凑硬边像素徽标。
 ///
 /// 尺寸阶梯（`avail` 已把底部呼吸行加回）：
-///   富余 ≥ 22 行 → Rich（12 列 × 6 字符行，12×12 像素矩阵）
-///   紧凑 ≥ 18 行 → Compact（10 列 × 5 字符行，10×10 像素矩阵）
+///   富余 ≥ 26 行 → Rich（16 列 × 9 字符行，32×18 硬边象限子像素）
+///   紧凑 ≥ 22 行 → Compact（14 列 × 8 字符行，28×16 硬边象限子像素）
 ///   更矮 → 隐藏品牌画，只留紧凑标题 + 工作台引导。
 pub fn splash_banner(
     state: &TuiState,
@@ -313,8 +409,8 @@ pub fn splash_banner(
     chat_h: u16,
 ) -> Option<Vec<Line<'static>>> {
     let avail = chat_h as usize + CHAT_BOTTOM_GAP as usize;
-    const SPLASH_RICH_MIN_LINES: usize = 22;
-    const SPLASH_COMPACT_MIN_LINES: usize = 18;
+    const SPLASH_RICH_MIN_LINES: usize = 26;
+    const SPLASH_COMPACT_MIN_LINES: usize = 22;
     if avail < SPLASH_COMPACT_MIN_LINES {
         return None;
     }
