@@ -1244,7 +1244,11 @@ impl Inner {
                         context,
                         &surface,
                         started,
-                        turn_cancelled(),
+                        if turn_cancelled() {
+                            TurnCancelState::Cancelled
+                        } else {
+                            TurnCancelState::Active
+                        },
                     )
                 }
             }
@@ -1758,7 +1762,10 @@ impl Inner {
         Ok(ToolOutcome::pending(ToolControlOutcome { kind, request_id }))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal allow-branch execution helper forwarding preflighted dispatch context"
+    )]
     fn execute_allow_branch(
         self: &Arc<Self>,
         descriptor: &ToolDescriptor,
@@ -1769,8 +1776,9 @@ impl Inner {
         context: &DispatchContext,
         surface: &Arc<ToolSurfaceGeneration>,
         started: Instant,
-        cancelled: bool,
+        cancel_state: TurnCancelState,
     ) -> ToolOutcome {
+        let cancelled = matches!(cancel_state, TurnCancelState::Cancelled);
         let is_plan_control_host = descriptor.identity.primitive_name
             == pony_protocol::tool_contract::TOOL_PLAN_CONTROL
             && context.host_control_available;
@@ -2626,3 +2634,9 @@ fn next_control_request_seq() -> u64 {
 #[cfg(test)]
 #[path = "dispatcher_tests.rs"]
 mod tests;
+
+#[derive(Clone, Copy, Debug)]
+enum TurnCancelState {
+    Active,
+    Cancelled,
+}

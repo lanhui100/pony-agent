@@ -463,185 +463,12 @@ if ctx.state.mode == InteractionMode::PermissionApproval {
 
 // 1f. AskUserQuestion 问答弹窗按键处理
 if ctx.state.mode == InteractionMode::AskUserQuestion {
-    // P1：专用方案审阅决策面板按键分流（批准 / 要求修改带反馈 / 滚动 / 自由对话）
-    if let Some(review) = ctx
-        .state
-        .ask_user_state
-        .as_ref()
-        .and_then(|ask| ask.plan_review().cloned())
-    {
-        let input_active = ctx
-            .state
-            .ask_user_state
-            .as_ref()
-            .is_some_and(|ask| ask.is_custom_input_active);
-        match key.code {
-            KeyCode::PageUp => {
-                if let Some(ref mut ask) = ctx.state.ask_user_state {
-                    ask.scroll_plan_up(6);
-                }
-                ctx.dirty = true;
-                return KeyFlow::ContinueLoop;
-            }
-            KeyCode::PageDown => {
-                if let Some(ref mut ask) = ctx.state.ask_user_state {
-                    ask.scroll_plan_down(6);
-                }
-                ctx.dirty = true;
-                return KeyFlow::ContinueLoop;
-            }
-            KeyCode::Up | KeyCode::Char('k') if !input_active => {
-                if let Some(ref mut ask) = ctx.state.ask_user_state {
-                    ask.scroll_plan_up(1);
-                }
-                ctx.dirty = true;
-                return KeyFlow::ContinueLoop;
-            }
-            KeyCode::Down | KeyCode::Char('j') if !input_active => {
-                if let Some(ref mut ask) = ctx.state.ask_user_state {
-                    ask.scroll_plan_down(1);
-                }
-                ctx.dirty = true;
-                return KeyFlow::ContinueLoop;
-            }
-            KeyCode::Char('a') | KeyCode::Char('A') if !input_active => {
-                let payload = plan_review_answer_json(
-                    true,
-                    &review.approve_label,
-                    &review.keep_planning_label,
-                    None,
-                );
-                let display_answers = vec![("plan_review".to_string(), vec![payload["answer"].as_str().unwrap_or_default().to_string()])];
-                let resume_run_id = submit_ask_answer_json(
-                    &mut ctx.state,
-                    &ctx.control_plane,
-                    &ctx.tx,
-                    payload,
-                    display_answers,
-                );
-                // 收口由 submit_ask_answer_json 内部按宿主结果决定：成功才关闭，失败保留面板重试。
-                let projection = ctx.control_plane.plan_mode_get(&ctx.state.session_id);
-                ctx.state.update_plan_from_projection(&projection);
-                if let Some(run_id) = resume_run_id {
-                    let _ = ctx.tx.send(UiEvent::AskResumeTurn { run_id });
-                }
-                ctx.dirty = true;
-                return KeyFlow::ContinueLoop;
-            }
-            KeyCode::Char('r') | KeyCode::Char('R') if !input_active => {
-                if let Some(ref mut ask) = ctx.state.ask_user_state {
-                    ask.is_custom_input_active = true;
-                }
-                ctx.dirty = true;
-                return KeyFlow::ContinueLoop;
-            }
-            KeyCode::Esc if input_active => {
-                if let Some(ref mut ask) = ctx.state.ask_user_state {
-                    ask.is_custom_input_active = false;
-                }
-                ctx.dirty = true;
-                return KeyFlow::ContinueLoop;
-            }
-            KeyCode::Backspace if input_active => {
-                if let Some(ref mut ask) = ctx.state.ask_user_state {
-                    ask.custom_input.pop();
-                }
-                ctx.dirty = true;
-                return KeyFlow::ContinueLoop;
-            }
-            KeyCode::Char(c) if input_active => {
-                if let Some(ref mut ask) = ctx.state.ask_user_state {
-                    ask.custom_input.push(c);
-                }
-                ctx.dirty = true;
-                return KeyFlow::ContinueLoop;
-            }
-            KeyCode::Enter if input_active => {
-                let typed = ctx
-                    .state
-                    .ask_user_state
-                    .as_ref()
-                    .map(|ask| ask.custom_input.trim().to_string())
-                    .unwrap_or_default();
-                let payload = plan_review_answer_json(
-                    false,
-                    &review.approve_label,
-                    &review.keep_planning_label,
-                    (!typed.is_empty()).then_some(typed.as_str()),
-                );
-                let display_answers = vec![("plan_review".to_string(), vec![payload["answer"].as_str().unwrap_or_default().to_string()])];
-                let resume_run_id = submit_ask_answer_json(
-                    &mut ctx.state,
-                    &ctx.control_plane,
-                    &ctx.tx,
-                    payload,
-                    display_answers,
-                );
-                let projection = ctx.control_plane.plan_mode_get(&ctx.state.session_id);
-                ctx.state.update_plan_from_projection(&projection);
-                if let Some(run_id) = resume_run_id {
-                    let _ = ctx.tx.send(UiEvent::AskResumeTurn { run_id });
-                }
-                ctx.dirty = true;
-                return KeyFlow::ContinueLoop;
-            }
-            KeyCode::Esc => {
-                // 落入下方通用 Esc 取消分支（关闭审阅、保持 Plan 模式、交还输入框，不自动续轮）
-            }
-            _ => {
-                return KeyFlow::ContinueLoop;
-            }
-        }
+    if let Some(flow) = handle_plan_review_key(ctx, key) {
+        return flow;
     }
     match key.code {
         KeyCode::Esc => {
-            // 契约 §6.3：Esc = **显式忽略此提问** ⇒ 宿主 `Cancelled`
-            // （与「新消息取代 → Superseded」是两种不同终态，不可混同）。
-            // 无本地墙钟判定：能否 cancel 由宿主 CAS 决定，冲突文案已中文化。
-            let Some(handle) = ctx.state
-                .pending_request
-                .clone()
-                .filter(|handle| !handle.is_approval)
-            else {
-                // 无宿主句柄（如 `--demo-ask-user` 演示面板）⇒ 直接关，不臆造 CAS。
-                ctx.state.cancel_ask_user();
-                return KeyFlow::ContinueLoop;
-            };
-            match ctx.control_plane.cancel_ask_in_session(
-                &ctx.state.session_id,
-                &handle.request_id,
-                handle.version,
-            ) {
-                Ok(_) => {
-                    ctx.state.pending_request = None;
-                    ctx.state.cancel_ask_user();
-                    let projection = ctx.control_plane.plan_mode_get(&ctx.state.session_id);
-                    ctx.state.update_plan_from_projection(&projection);
-                }
-                Err(e) => {
-                    // 忽略失败**不得**关闭面板后让它再自己弹回来（"复活"）：
-                    // 立刻按宿主真值重拉一次，宿主仍 Pending 就如实保留面板
-                    // （用户可重试忽略或改为作答），已收口才真正关掉。
-                    report_control_request_error(
-                        &mut ctx.state,
-                        &ctx.control_plane,
-                        "忽略提问失败",
-                        &e,
-                        Some(handle.clone()),
-                    );
-                    let snapshot = ctx.control_plane
-                        .list_pending_asks(Some(ctx.state.session_id.as_str()));
-                    let items: &[serde_json::Value] = snapshot
-                        .as_array()
-                        .map_or(&[], Vec::as_slice);
-                    if snapshot_contains_request(items, &handle.request_id) {
-                        ctx.state.pending_request = Some(handle);
-                    } else {
-                        ctx.state.pending_request = None;
-                        ctx.state.cancel_ask_user();
-                    }
-                }
-            }
+            return handle_ask_user_escape(ctx);
         }
         KeyCode::Down => {
             if let Some(ref mut ask) = ctx.state.ask_user_state {
@@ -752,18 +579,7 @@ if ctx.state.mode == InteractionMode::AskUserQuestion {
 // **其余按键必须继续落到通用处理链**（流式裁决 / 普通输入 / Enter 提交）。
 // 旧实现 `_ => {}` 之后无脑 `continue` ⇒ 计划面板打开时输入框整段失效。
 if ctx.state.mode == InteractionMode::PlanMode && plan_mode_consumes_key(&key) {
-    match key.code {
-        KeyCode::Esc => ctx.state.toggle_plan_mode(),
-        KeyCode::Up => ctx.state.scroll_plan_panel_up(1),
-        KeyCode::Down => ctx.state.scroll_plan_panel_down(1),
-        KeyCode::PageUp => ctx.state.scroll_plan_panel_up(8),
-        KeyCode::PageDown => ctx.state.scroll_plan_panel_down(8),
-        KeyCode::Home => ctx.state.scroll_plan_panel_top(),
-        KeyCode::End => ctx.state.scroll_plan_panel_bottom(),
-        _ => {}
-    }
-    ctx.dirty = true;
-    return KeyFlow::ContinueLoop;
+    return handle_plan_mode_panel_key(ctx, key);
 }
 
 // 1h. W3：AgentRoster 花名册按键处理
@@ -878,4 +694,206 @@ if ctx.state.mode == InteractionMode::Rewind {
 // B194：Alt+S = **立即发送队首**（对齐桌面端 Queue/Steer 的插队心智）。
 // 裁决是纯函数 `queue_immediate_action`；三条分支都不静默吞键。
     KeyFlow::Fallthrough
+}
+
+/// P1：专用方案审阅决策面板按键分流（批准 / 要求修改带反馈 / 滚动 / 自由对话）。
+fn handle_plan_review_key(ctx: &mut EventLoopCtx<'_>, key: KeyEvent) -> Option<KeyFlow> {
+    let review = ctx
+        .state
+        .ask_user_state
+        .as_ref()
+        .and_then(|ask| ask.plan_review().cloned())?;
+    let input_active = ctx
+        .state
+        .ask_user_state
+        .as_ref()
+        .is_some_and(|ask| ask.is_custom_input_active);
+    match key.code {
+        KeyCode::PageUp => {
+            if let Some(ref mut ask) = ctx.state.ask_user_state {
+                ask.scroll_plan_up(6);
+            }
+            ctx.dirty = true;
+            Some(KeyFlow::ContinueLoop)
+        }
+        KeyCode::PageDown => {
+            if let Some(ref mut ask) = ctx.state.ask_user_state {
+                ask.scroll_plan_down(6);
+            }
+            ctx.dirty = true;
+            Some(KeyFlow::ContinueLoop)
+        }
+        KeyCode::Up | KeyCode::Char('k') if !input_active => {
+            if let Some(ref mut ask) = ctx.state.ask_user_state {
+                ask.scroll_plan_up(1);
+            }
+            ctx.dirty = true;
+            Some(KeyFlow::ContinueLoop)
+        }
+        KeyCode::Down | KeyCode::Char('j') if !input_active => {
+            if let Some(ref mut ask) = ctx.state.ask_user_state {
+                ask.scroll_plan_down(1);
+            }
+            ctx.dirty = true;
+            Some(KeyFlow::ContinueLoop)
+        }
+        KeyCode::Char('a') | KeyCode::Char('A') if !input_active => {
+            let payload = plan_review_answer_json(
+                true,
+                &review.approve_label,
+                &review.keep_planning_label,
+                None,
+            );
+            let display_answers = vec![(
+                "plan_review".to_string(),
+                vec![payload["answer"].as_str().unwrap_or_default().to_string()],
+            )];
+            let resume_run_id = submit_ask_answer_json(
+                &mut ctx.state,
+                &ctx.control_plane,
+                &ctx.tx,
+                payload,
+                display_answers,
+            );
+            // 收口由 submit_ask_answer_json 内部按宿主结果决定：成功才关闭，失败保留面板重试。
+            let projection = ctx.control_plane.plan_mode_get(&ctx.state.session_id);
+            ctx.state.update_plan_from_projection(&projection);
+            if let Some(run_id) = resume_run_id {
+                let _ = ctx.tx.send(UiEvent::AskResumeTurn { run_id });
+            }
+            ctx.dirty = true;
+            Some(KeyFlow::ContinueLoop)
+        }
+        KeyCode::Char('r') | KeyCode::Char('R') if !input_active => {
+            if let Some(ref mut ask) = ctx.state.ask_user_state {
+                ask.is_custom_input_active = true;
+            }
+            ctx.dirty = true;
+            Some(KeyFlow::ContinueLoop)
+        }
+        KeyCode::Esc if input_active => {
+            if let Some(ref mut ask) = ctx.state.ask_user_state {
+                ask.is_custom_input_active = false;
+            }
+            ctx.dirty = true;
+            Some(KeyFlow::ContinueLoop)
+        }
+        KeyCode::Backspace if input_active => {
+            if let Some(ref mut ask) = ctx.state.ask_user_state {
+                ask.custom_input.pop();
+            }
+            ctx.dirty = true;
+            Some(KeyFlow::ContinueLoop)
+        }
+        KeyCode::Char(c) if input_active => {
+            if let Some(ref mut ask) = ctx.state.ask_user_state {
+                ask.custom_input.push(c);
+            }
+            ctx.dirty = true;
+            Some(KeyFlow::ContinueLoop)
+        }
+        KeyCode::Enter if input_active => {
+            let typed = ctx
+                .state
+                .ask_user_state
+                .as_ref()
+                .map(|ask| ask.custom_input.trim().to_string())
+                .unwrap_or_default();
+            let payload = plan_review_answer_json(
+                false,
+                &review.approve_label,
+                &review.keep_planning_label,
+                (!typed.is_empty()).then_some(typed.as_str()),
+            );
+            let display_answers = vec![(
+                "plan_review".to_string(),
+                vec![payload["answer"].as_str().unwrap_or_default().to_string()],
+            )];
+            let resume_run_id = submit_ask_answer_json(
+                &mut ctx.state,
+                &ctx.control_plane,
+                &ctx.tx,
+                payload,
+                display_answers,
+            );
+            let projection = ctx.control_plane.plan_mode_get(&ctx.state.session_id);
+            ctx.state.update_plan_from_projection(&projection);
+            if let Some(run_id) = resume_run_id {
+                let _ = ctx.tx.send(UiEvent::AskResumeTurn { run_id });
+            }
+            ctx.dirty = true;
+            Some(KeyFlow::ContinueLoop)
+        }
+        KeyCode::Esc => {
+            // 落入下方通用 Esc 取消分支（关闭审阅、保持 Plan 模式、交还输入框，不自动续轮）
+            None
+        }
+        _ => Some(KeyFlow::ContinueLoop),
+    }
+}
+
+fn handle_plan_mode_panel_key(ctx: &mut EventLoopCtx<'_>, key: KeyEvent) -> KeyFlow {
+    match key.code {
+        KeyCode::Esc => ctx.state.toggle_plan_mode(),
+        KeyCode::Up => ctx.state.scroll_plan_panel_up(1),
+        KeyCode::Down => ctx.state.scroll_plan_panel_down(1),
+        KeyCode::PageUp => ctx.state.scroll_plan_panel_up(8),
+        KeyCode::PageDown => ctx.state.scroll_plan_panel_down(8),
+        KeyCode::Home => ctx.state.scroll_plan_panel_top(),
+        KeyCode::End => ctx.state.scroll_plan_panel_bottom(),
+        _ => {}
+    }
+    ctx.dirty = true;
+    KeyFlow::ContinueLoop
+}
+
+fn handle_ask_user_escape(ctx: &mut EventLoopCtx<'_>) -> KeyFlow {
+    // 契约 §6.3：Esc = **显式忽略此提问** ⇒ 宿主 `Cancelled`
+    // （与「新消息取代 → Superseded」是两种不同终态，不可混同）。
+    // 无本地墙钟判定：能否 cancel 由宿主 CAS 决定，冲突文案已中文化。
+    let Some(handle) = ctx
+        .state
+        .pending_request
+        .clone()
+        .filter(|handle| !handle.is_approval)
+    else {
+        // 无宿主句柄（如 `--demo-ask-user` 演示面板）⇒ 直接关，不臆造 CAS。
+        ctx.state.cancel_ask_user();
+        return KeyFlow::ContinueLoop;
+    };
+    match ctx.control_plane.cancel_ask_in_session(
+        &ctx.state.session_id,
+        &handle.request_id,
+        handle.version,
+    ) {
+        Ok(_) => {
+            ctx.state.pending_request = None;
+            ctx.state.cancel_ask_user();
+            let projection = ctx.control_plane.plan_mode_get(&ctx.state.session_id);
+            ctx.state.update_plan_from_projection(&projection);
+        }
+        Err(e) => {
+            // 忽略失败**不得**关闭面板后让它再自己弹回来（"复活"）：
+            // 立刻按宿主真值重拉一次，宿主仍 Pending 就如实保留面板
+            // （用户可重试忽略或改为作答），已收口才真正关掉。
+            report_control_request_error(
+                &mut ctx.state,
+                &ctx.control_plane,
+                "忽略提问失败",
+                &e,
+                Some(handle.clone()),
+            );
+            let snapshot = ctx
+                .control_plane
+                .list_pending_asks(Some(ctx.state.session_id.as_str()));
+            let items: &[serde_json::Value] = snapshot.as_array().map_or(&[], Vec::as_slice);
+            if snapshot_contains_request(items, &handle.request_id) {
+                ctx.state.pending_request = Some(handle);
+            } else {
+                ctx.state.pending_request = None;
+                ctx.state.cancel_ask_user();
+            }
+        }
+    }
+    KeyFlow::ContinueLoop
 }

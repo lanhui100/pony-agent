@@ -212,7 +212,7 @@ impl HostControlPlane {
                 .ask_dispatcher
                 .hydrate_persisted_ask(&pre_transition, PendingControlRequestState::Pending),
         };
-        let authorization = ControlRequestAuthorization::for_request(&mirror, Some(answer.clone()));
+        let authorization = ControlRequestAuthorization::for_request(&mirror, Some(answer));
         let consumed = match ask_control::answer_ask(&self.ask_dispatcher, request_id, &authorization)
         {
             Ok(consumed) => consumed,
@@ -234,6 +234,7 @@ impl HostControlPlane {
             }
         };
         let plan_review_decision = plan_review_decision.map(|(_, label)| label);
+        let resume_tool = AskResumeTool::from_intent(record.intent.as_ref());
         let landing = self.land_answered_ask(
             &updated.session_id,
             &updated.request_id,
@@ -242,7 +243,7 @@ impl HostControlPlane {
             &updated.call_id,
             expected_version,
             &effective_answer,
-            is_plan_review,
+            resume_tool,
         );
         // A bound answer is landed by the client's `graph_resume_ask`; only a queued answer is
         // landed here. Anything else stays unlanded so the sweep retries it.
@@ -483,7 +484,7 @@ impl HostControlPlane {
         call_id: &str,
         answered_version: u64,
         answer: &Value,
-        is_plan_review: bool,
+        resume_tool: AskResumeTool,
     ) -> AskLanding {
         let mut graph_runs = self.graph_runs.lock().unwrap_or_else(|e| {
             tracing::warn!(target: "control_plane", error = %e, "[pony-agent] graph run lock poisoned");
@@ -507,7 +508,7 @@ impl HostControlPlane {
             call_id,
             answered_version,
             answer,
-            is_plan_review,
+            resume_tool,
         );
         graph_runs.queue_ask_injection_for_session(session_id, injection);
         eprintln!(
@@ -557,7 +558,7 @@ impl HostControlPlane {
                 );
                 model_payload
             } else {
-                answer.clone()
+                answer
             };
             let landing = {
                 let mut graph_runs = self.graph_runs.lock().unwrap_or_else(|e| {
@@ -591,7 +592,7 @@ impl HostControlPlane {
                                     &record.call_id,
                                     record.version,
                                     &effective_answer,
-                                    is_plan_review,
+                                    AskResumeTool::from_intent(record.intent.as_ref()),
                                 );
                                 graph_runs.queue_ask_injection_for_session(
                                     &record.session_id,
@@ -610,7 +611,7 @@ impl HostControlPlane {
                             &record.call_id,
                             record.version,
                             &effective_answer,
-                            is_plan_review,
+                            AskResumeTool::from_intent(record.intent.as_ref()),
                         );
                         graph_runs
                             .queue_ask_injection_for_session(&record.session_id, injection);
@@ -1164,9 +1165,35 @@ impl AskLanding {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum AskResumeTool {
+    AskUser,
+    PlanControl,
+}
+
+impl AskResumeTool {
+    fn from_intent(intent: Option<&Value>) -> Self {
+        if pony_tools::plan_mode::is_plan_review_intent(intent) {
+            Self::PlanControl
+        } else {
+            Self::AskUser
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::AskUser => "builtin:ask_user",
+            Self::PlanControl => "builtin:plan_control",
+        }
+    }
+}
+
 /// Build the one-shot session injection for an answered Ask (the answer payload is the durable
 /// user answer, never a placeholder).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal helper assembling GraphAskResumeInjection from durable ask record fields"
+)]
 fn build_session_injection(
     session_id: &str,
     request_id: &str,
@@ -1175,14 +1202,10 @@ fn build_session_injection(
     call_id: &str,
     answered_version: u64,
     answer: &Value,
-    is_plan_review: bool,
+    resume_tool: AskResumeTool,
 ) -> GraphAskResumeInjection {
     let _ = session_id;
-    let tool_name = if is_plan_review {
-        "builtin:plan_control"
-    } else {
-        "builtin:ask_user"
-    };
+    let tool_name = resume_tool.as_str();
     GraphAskResumeInjection {
         request_id: request_id.to_string(),
         run_id: run_id.unwrap_or_default().to_string(),
