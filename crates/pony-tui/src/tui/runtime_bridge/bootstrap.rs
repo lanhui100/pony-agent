@@ -562,6 +562,7 @@ pub(crate) fn run_tui_demo_ask() -> Result<(), Box<dyn std::error::Error>> {
                 description: Some("超低时延接入，贴近用户地域就近计算".to_string()),
             },
         ],
+        plan_review: None,
     };
     state.start_ask_user("demo-ask-101".to_string(), vec![q]);
 

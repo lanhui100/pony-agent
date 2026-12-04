@@ -602,6 +602,7 @@ fn c1_7_get_ask_lifecycle_state_reports_truthful_state() {
         created_at_ms: 1,
         answered_at_ms: None,
         multi_select: false,
+        intent: None,
     };
     store.upsert(&orphan_seed).expect("upsert orphan seed");
     store.gc_orphans(&["session-orphan".to_string()], 9_999).expect("gc orphans");

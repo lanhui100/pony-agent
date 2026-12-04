@@ -127,3 +127,232 @@ fn approve_is_not_reported_twice_after_the_mode_is_left() {
         "批准后再次 /approve 必须如实说明已不在模式内（不得重复声称批准），实际 = {notice:?}"
     );
 }
+
+
+#[test]
+fn p1_plan_review_intent_narrows_and_renders_dedicated_decision_panel() {
+    let pending = serde_json::json!({
+        "requestId": "req-plan-1",
+        "prompt": "批准方案「重构计划」并退出 Plan 模式？",
+        "options": ["批准执行", "继续规划"],
+        "intent": {
+            "kind": "plan_review",
+            "approveLabel": "批准执行",
+            "keepPlanningLabel": "继续规划",
+            "plan": "# 重构计划\n- 第一步：补齐挂起闭环\n- 第二步：渲染专用决策面板",
+            "callId": "call-plan-1"
+        }
+    });
+    let question = ask_question_from_pending(&pending);
+    assert!(question.plan_review.is_some(), "合法 plan_review 意图必须命中收窄");
+
+    // 缺少 plan 正文时必须回退通用 Ask（绝不让用户批准看不见的方案）
+    let bad = serde_json::json!({
+        "requestId": "req-plan-bad",
+        "prompt": "批准？",
+        "options": ["批准执行", "继续规划"],
+        "intent": { "kind": "plan_review", "approveLabel": "批准执行", "plan": "   " }
+    });
+    assert!(ask_question_from_pending(&bad).plan_review.is_none());
+
+    // 渲染验证：应出现「方案审阅」、三路动作提示与方案正文
+    let mut state = TuiState::default();
+    state.start_ask_user("req-plan-1".to_string(), vec![question]);
+    assert!(inline_ask_height(&state, 80) >= 8);
+
+    let backend = ratatui::backend::TestBackend::new(90, 20);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|f| render_ask_inline(f, f.area(), &state))
+        .expect("draw");
+    let buf = terminal.backend().buffer();
+    let mut screen = String::new();
+    for y in 0..20 {
+        for x in 0..90 {
+            let sym = buf[(x, y)].symbol();
+            if !sym.is_empty() {
+                screen.push_str(sym);
+            }
+        }
+        screen.push('\n');
+    }
+    let compact: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(compact.contains("方案审阅"), "应渲染专用方案审阅标题: {screen}");
+    assert!(compact.contains("[A]批准执行"), "应渲染批准快捷键: {screen}");
+    assert!(compact.contains("[R]要求修改"), "应渲染要求修改快捷键: {screen}");
+    assert!(compact.contains("暂不审批"), "应渲染自由对话退路: {screen}");
+    assert!(compact.contains("#重构计划"), "应渲染方案正文: {screen}");
+}
+
+
+#[test]
+fn p1_adversarial_plan_review_feedback_narrowing_scroll_and_narrow_viewport() {
+    for adversarial in ["批准执行", "approve", "APPROVE", " 批准执行 "] {
+        let payload = super::runtime_bridge::plan_review_answer_json(
+            false,
+            "批准执行",
+            "继续规划",
+            Some(adversarial),
+        );
+        assert!(
+            !pony_agent_core::agent::plan_mode::answer_is_approval(&payload),
+            "要求修改的反馈不得被误判为批准: {payload}"
+        );
+        assert_eq!(
+            pony_agent_core::agent::plan_mode::extract_review_feedback(&payload).as_deref(),
+            Some(adversarial.trim())
+        );
+    }
+
+    for bad_opts in [
+        serde_json::json!(["批准执行", "继续规划", "仅导出补丁"]),
+        serde_json::json!(["批准执行"]),
+    ] {
+        let pending = serde_json::json!({
+            "requestId": "req-narrow",
+            "prompt": "批准？",
+            "options": bad_opts,
+            "intent": { "kind": "plan_review", "approveLabel": "批准执行", "keepPlanningLabel": "继续规划", "plan": "# 方案" }
+        });
+        assert!(ask_question_from_pending(&pending).plan_review.is_none());
+    }
+    let conflict = serde_json::json!({
+        "requestId": "req-conflict",
+        "prompt": "批准？",
+        "options": ["批准执行", "继续规划"],
+        "intent": { "kind": "plan_review", "approveLabel": "批准执行", "keepPlanningLabel": "批准执行", "plan": "# 方案" }
+    });
+    assert!(ask_question_from_pending(&conflict).plan_review.is_none());
+
+    let long_plan = (1..=25)
+        .map(|i| format!("- 第 {i} 步实施细节"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let pending = serde_json::json!({
+        "requestId": "req-scroll",
+        "prompt": "批准？",
+        "options": ["批准执行", "继续规划"],
+        "intent": {
+            "kind": "plan_review",
+            "approveLabel": "批准执行",
+            "keepPlanningLabel": "继续规划",
+            "plan": format!("# 超长方案\n{long_plan}")
+        }
+    });
+    let q = ask_question_from_pending(&pending);
+    assert!(q.plan_review.is_some());
+    let mut state = TuiState::default();
+    state.start_ask_user("req-scroll".to_string(), vec![q]);
+
+    let backend = ratatui::backend::TestBackend::new(20, 8);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|f| render_ask_inline(f, f.area(), &state))
+        .expect("draw 20x8");
+    let buf = terminal.backend().buffer();
+    let mut screen = String::new();
+    for y in 0..8 {
+        for x in 0..20 {
+            screen.push_str(buf[(x, y)].symbol());
+        }
+    }
+    let compact: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(compact.contains("[A]批"), "极窄屏必须保留批准操作: {screen}");
+    assert!(compact.contains("[R]改"), "极窄屏必须保留修改操作: {screen}");
+    assert!(compact.contains("[Esc]退"), "极窄屏必须保留退出操作: {screen}");
+
+    let ask = state.ask_user_state.as_mut().unwrap();
+    let max_s = ask.plan_max_scroll.get();
+    assert!(max_s > 0);
+    for _ in 0..10 {
+        ask.scroll_plan_down(6);
+    }
+    assert_eq!(ask.plan_scroll, max_s, "向下滚动必须钳位在 max_scroll");
+    ask.scroll_plan_up(1);
+    assert_eq!(ask.plan_scroll, max_s - 1, "触底后单次上滚必须立即响应");
+}
+
+
+#[test]
+fn p2_plan_panel_wraps_and_scrolls_full_plan_without_12_line_truncation() {
+    let mut state = TuiState::default();
+    let long_plan = (1..=35)
+        .map(|i| format!("- 第 {i:02} 步：这是一段用于验证完整折行与滚动阅读的详细实施说明"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.plan_state = Some(PlanModeState {
+        active: true,
+        plan: Some(format!("# 完整实施方案\n{long_plan}")),
+        plan_approved: false,
+        revision: 2,
+    });
+    state.toggle_plan_mode();
+
+    let backend = ratatui::backend::TestBackend::new(90, 24);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|f| render_plan_panel_stub(f, &state))
+        .expect("draw top");
+    let max_s = state.plan_panel_max_scroll.get();
+    assert!(max_s > 10, "35 行方案在 24 行终端下必须可滚动 (max_s={max_s})");
+
+    // 滚动到底部后必须能看到第 35 步（旧实现在 12 行后永久不可见）
+    state.scroll_plan_panel_bottom();
+    assert_eq!(state.plan_panel_scroll, max_s);
+    terminal
+        .draw(|f| render_plan_panel_stub(f, &state))
+        .expect("draw bottom");
+    let buf = terminal.backend().buffer();
+    let mut screen = String::new();
+    for y in 0..24 {
+        for x in 0..90 {
+            screen.push_str(buf[(x, y)].symbol());
+        }
+    }
+    let compact: String = screen.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("第35步"),
+        "滚动到底部后必须能完整阅读第 35 步: {screen}"
+    );
+    // 触底后单次上滚必须立即回退 1 行
+    state.scroll_plan_panel_up(1);
+    assert_eq!(state.plan_panel_scroll, max_s - 1);
+}
+
+
+#[test]
+fn p2_plan_panel_handles_extreme_viewports_and_resets_scroll_on_update_or_session_reset() {
+    let mut state = TuiState::default();
+    state.plan_state = Some(PlanModeState {
+        active: true,
+        plan: Some("# 极窄测试\n- 第一步\n- 第二步\n- 第三步".to_string()),
+        plan_approved: false,
+        revision: 1,
+    });
+    state.toggle_plan_mode();
+
+    for (w, h) in [(0, 0), (10, 4), (16, 6), (24, 10), (80, 8)] {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|f| render_plan_panel_stub(f, &state))
+            .expect("extreme viewport must never panic");
+    }
+
+    state.plan_panel_scroll = 15;
+    state.plan_panel_max_scroll.set(30);
+    state.update_plan(PlanModeState {
+        active: true,
+        plan: Some("# 新方案 v2\n- 步骤 A".to_string()),
+        plan_approved: false,
+        revision: 2,
+    });
+    assert_eq!(state.plan_panel_scroll, 0);
+    assert_eq!(state.plan_panel_max_scroll.get(), 0);
+
+    state.plan_panel_scroll = 12;
+    state.plan_panel_max_scroll.set(20);
+    state.reset_session_scope();
+    assert_eq!(state.plan_panel_scroll, 0);
+    assert_eq!(state.plan_panel_max_scroll.get(), 0);
+}

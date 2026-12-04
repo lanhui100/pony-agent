@@ -1079,6 +1079,7 @@ impl GovernedDispatcher {
             prompt: Some(record.prompt.clone()),
             options: Some(json!(record.options)),
             multi_select: record.multi_select.then_some(true),
+            intent: record.intent.clone(),
         };
         self.inner
             .pending_requests
@@ -1234,13 +1235,14 @@ impl Inner {
                     error.into_outcome(&request.descriptor_id)
                 } else {
                     let started = Instant::now();
-                    let handler_result =
-                        self.run_handler(request, &ready, &ledger, &cancellation, context, &surface);
-                    self.finalize_execution(
+                    self.execute_allow_branch(
                         &descriptor,
                         request,
-                        handler_result,
+                        &ready,
                         &ledger,
+                        &cancellation,
+                        context,
+                        &surface,
                         started,
                         turn_cancelled(),
                     )
@@ -1715,6 +1717,7 @@ impl Inner {
             multi_select: matches!(ready.decision.verdict, PermissionVerdict::WaitingHost)
                 .then(|| ask_multi_select_from_arguments(&ready.final_arguments))
                 .flatten(),
+            intent: None,
         };
         // ADR 0074: an Ask is persisted state, not process memory. Persist the full CAS facts
         // (`version`, `nonce`) so `list_pending` works after a restart and a second instance can
@@ -1753,6 +1756,153 @@ impl Inner {
             .expect("dispatcher pending requests poisoned")
             .insert(request_id.clone(), pending);
         Ok(ToolOutcome::pending(ToolControlOutcome { kind, request_id }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_allow_branch(
+        self: &Arc<Self>,
+        descriptor: &ToolDescriptor,
+        request: &ToolDispatchRequest,
+        ready: &PreflightedChild,
+        ledger: &Arc<BudgetLedger>,
+        cancellation: &Arc<CancellationToken>,
+        context: &DispatchContext,
+        surface: &Arc<ToolSurfaceGeneration>,
+        started: Instant,
+        cancelled: bool,
+    ) -> ToolOutcome {
+        let is_plan_control_host = descriptor.identity.primitive_name
+            == pony_protocol::tool_contract::TOOL_PLAN_CONTROL
+            && context.host_control_available;
+        let trimmed_session = context
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let prev_plan_state = is_plan_control_host
+            .then(|| trimmed_session.as_deref().map(crate::plan_mode::plan_mode_state))
+            .flatten();
+        let handler_result =
+            self.run_handler(request, ready, ledger, cancellation, context, surface);
+        let is_plan_review_pending = is_plan_control_host
+            && matches!(
+                &handler_result,
+                Ok(out) if out.get("awaitingReview").and_then(Value::as_bool) == Some(true)
+            );
+        if !is_plan_review_pending {
+            return self.finalize_execution(
+                descriptor,
+                request,
+                handler_result,
+                ledger,
+                started,
+                cancelled,
+            );
+        }
+        if cancelled {
+            if let (Some(sid), Some(prev)) = (trimmed_session.as_deref(), prev_plan_state) {
+                crate::plan_mode::restore_state(sid, prev);
+            }
+            return DispatchError::cancelled("tool invocation cancelled")
+                .into_outcome(&request.descriptor_id);
+        }
+        let out = handler_result.as_ref().expect("checked Ok above");
+        match self.persist_plan_review_request(context, request, ready, surface, out) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if let (Some(sid), Some(prev)) = (trimmed_session.as_deref(), prev_plan_state) {
+                    crate::plan_mode::restore_state(sid, prev);
+                }
+                error.into_outcome(&request.descriptor_id)
+            }
+        }
+    }
+
+    /// ExitPlanMode（P0）：方案校验与登记完成后，复用 Ask `WaitingHost` 通道持久化带
+    /// `intent: plan_review` 的待审控制请求，挂起当前工具调用等待宿主审批。
+    fn persist_plan_review_request(
+        &self,
+        context: &DispatchContext,
+        request: &ToolDispatchRequest,
+        ready: &PreflightedChild,
+        surface: &ToolSurfaceGeneration,
+        handler_output: &Value,
+    ) -> Result<ToolOutcome, DispatchError> {
+        let plan = handler_output
+            .get("plan")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let plan_revision = handler_output
+            .get("revision")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let normalized_session = context
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let now = self.clock.now_ms();
+        let config = self.config.lock().expect("dispatcher config poisoned").clone();
+        let request_id = format!("control-{:012}", next_control_request_seq());
+        let nonce = format!("nonce-{:012}", self.nonce_seq.fetch_add(1, Ordering::Relaxed));
+        let pending = PendingControlRequest {
+            request_id: request_id.clone(),
+            request_kind: PendingControlRequestKind::Interaction,
+            session_id: normalized_session,
+            run_id: context.run_id.clone(),
+            turn_id: context.turn_id.clone().unwrap_or_else(|| "unknown".to_string()),
+            call_id: request.call_id.clone(),
+            descriptor_snapshot_id: surface.registry.snapshot_id.clone(),
+            descriptor_id: ready.descriptor.identity.descriptor_id.clone(),
+            final_args_digest: ready.final_args_digest.clone(),
+            policy_digest: ready.policy_digest.clone(),
+            nonce,
+            version: 1,
+            expires_at_ms: now.saturating_add(config.control_request_expiry_ms),
+            state: PendingControlRequestState::Pending,
+            prompt: Some(crate::plan_mode::plan_review_prompt(plan)),
+            options: Some(json!([
+                crate::plan_mode::PLAN_REVIEW_APPROVE,
+                crate::plan_mode::PLAN_REVIEW_KEEP_PLANNING
+            ])),
+            multi_select: Some(false),
+            intent: Some(crate::plan_mode::plan_review_intent(
+                plan,
+                &request.call_id,
+                plan_revision,
+            )),
+        };
+        let store = self
+            .ask_store
+            .read()
+            .expect("dispatcher ask store poisoned")
+            .clone();
+        if let Some(store) = store {
+            let record = persisted_ask_from_pending(&pending, now);
+            if let Err(error) = store.upsert(&record) {
+                eprintln!(
+                    "[pony-agent] plan_review persistence: upsert of `{}` failed: {error}",
+                    pending.request_id
+                );
+                return Err(DispatchError::new(
+                    "ask_persist_failed",
+                    format!(
+                        "Plan review `{}` could not be persisted to the session store: {error}",
+                        pending.request_id
+                    ),
+                ));
+            }
+        }
+        self.pending_requests
+            .lock()
+            .expect("dispatcher pending requests poisoned")
+            .insert(request_id.clone(), pending);
+        Ok(ToolOutcome::pending(ToolControlOutcome {
+            kind: ToolControlKind::WaitingHost,
+            request_id,
+        }))
     }
 
     /// Compare-and-swap control-request consumption. Rejects replay, expiry, cross-session,
@@ -2419,6 +2569,7 @@ fn persisted_ask_from_pending(
         prompt: pending.prompt.clone().unwrap_or_default(),
         options: persisted_ask_options(pending.options.as_ref()),
         multi_select: pending.multi_select.unwrap_or(false),
+        intent: pending.intent.clone(),
         state: pony_storage::ask_persistence::AskLifecycleState::Pending,
         created_at_ms,
         answered_at_ms: None,

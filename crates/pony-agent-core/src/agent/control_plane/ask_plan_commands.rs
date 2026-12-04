@@ -163,6 +163,25 @@ impl HostControlPlane {
             })?;
         // Contract §4/§5: the user's answer is committed **in the same transaction** as the
         // `Pending → Answered` transition, so a sweep can replay the real payload later.
+        let is_plan_review = pony_tools::plan_mode::is_plan_review_intent(record.intent.as_ref());
+        let expected_plan_rev = pony_tools::plan_mode::plan_review_revision(record.intent.as_ref());
+        let (plan_review_decision, effective_answer) = if is_plan_review {
+            let (decision, model_payload) =
+                pony_tools::plan_mode::build_plan_review_model_payload(&answer);
+            (
+                Some((
+                    decision,
+                    if decision.is_approved() {
+                        "approve"
+                    } else {
+                        "keep_planning"
+                    },
+                )),
+                model_payload,
+            )
+        } else {
+            (None, answer.clone())
+        };
         let updated = store.transition_scoped_with_answer(
             session_id,
             request_id,
@@ -172,6 +191,15 @@ impl HostControlPlane {
             AskLifecycleState::Answered,
             &answer,
         )?;
+        // Durable commit 已落盘：立即按当前 revision 结算 Plan 模式状态，防止后续 mirror sync
+        // 失败或提前返回导致写门禁永久锁死（旧审阅自动 no-op，不越权解锁新周期）。
+        if let Some((decision, _)) = plan_review_decision {
+            pony_tools::plan_mode::resolve_review_if_current(
+                session_id,
+                decision,
+                expected_plan_rev,
+            );
+        }
         let mut pre_transition = updated.clone();
         pre_transition.version = expected_version;
         let mirror = match self
@@ -205,6 +233,7 @@ impl HostControlPlane {
                 ));
             }
         };
+        let plan_review_decision = plan_review_decision.map(|(_, label)| label);
         let landing = self.land_answered_ask(
             &updated.session_id,
             &updated.request_id,
@@ -212,7 +241,8 @@ impl HostControlPlane {
             &updated.turn_id,
             &updated.call_id,
             expected_version,
-            &answer,
+            &effective_answer,
+            is_plan_review,
         );
         // A bound answer is landed by the client's `graph_resume_ask`; only a queued answer is
         // landed here. Anything else stays unlanded so the sweep retries it.
@@ -230,6 +260,10 @@ impl HostControlPlane {
             object.insert("answeredAtMs".to_string(), json!(updated.answered_at_ms));
             object.insert("sessionId".to_string(), json!(updated.session_id));
             object.insert("landed".to_string(), json!(landing.as_str()));
+            if let Some(decision) = plan_review_decision {
+                object.insert("planReviewDecision".to_string(), json!(decision));
+                object.insert("planMode".to_string(), plan_mode_value(session_id));
+            }
         }
         Ok(value)
     }
@@ -352,6 +386,8 @@ impl HostControlPlane {
             .ok_or_else(|| {
                 format!("ask_not_found: no persisted Ask `{request_id}` in session `{session_id}`")
             })?;
+        let is_plan_review = pony_tools::plan_mode::is_plan_review_intent(record.intent.as_ref());
+        let expected_plan_rev = pony_tools::plan_mode::plan_review_revision(record.intent.as_ref());
         let updated = store.transition_scoped(
             session_id,
             request_id,
@@ -360,6 +396,14 @@ impl HostControlPlane {
             AskLifecycleState::Pending,
             AskLifecycleState::Cancelled,
         )?;
+        // 仅在仍处于当前 Plan 周期时维持未批准态；已退出 Plan 模式时严格 no-op，绝不重激活。
+        if is_plan_review {
+            pony_tools::plan_mode::resolve_review_if_current(
+                session_id,
+                pony_tools::plan_mode::PlanReviewDecision::KeepPlanning,
+                expected_plan_rev,
+            );
+        }
         let mut pre_transition = updated.clone();
         pre_transition.version = expected_version;
         let mirror = match self
@@ -399,6 +443,10 @@ impl HostControlPlane {
             );
             object.insert("lifecycleState".to_string(), json!("cancelled"));
             object.insert("sessionId".to_string(), json!(updated.session_id));
+            if is_plan_review {
+                object.insert("planReviewDecision".to_string(), json!("dismissed"));
+                object.insert("planMode".to_string(), plan_mode_value(session_id));
+            }
         }
         Ok(value)
     }
@@ -435,6 +483,7 @@ impl HostControlPlane {
         call_id: &str,
         answered_version: u64,
         answer: &Value,
+        is_plan_review: bool,
     ) -> AskLanding {
         let mut graph_runs = self.graph_runs.lock().unwrap_or_else(|e| {
             tracing::warn!(target: "control_plane", error = %e, "[pony-agent] graph run lock poisoned");
@@ -458,6 +507,7 @@ impl HostControlPlane {
             call_id,
             answered_version,
             answer,
+            is_plan_review,
         );
         graph_runs.queue_ask_injection_for_session(session_id, injection);
         eprintln!(
@@ -493,6 +543,22 @@ impl HostControlPlane {
                 );
                 continue;
             }
+            let is_plan_review =
+                pony_tools::plan_mode::is_plan_review_intent(record.intent.as_ref());
+            let effective_answer = if is_plan_review {
+                let (decision, model_payload) =
+                    pony_tools::plan_mode::build_plan_review_model_payload(&answer);
+                let expected_rev =
+                    pony_tools::plan_mode::plan_review_revision(record.intent.as_ref());
+                pony_tools::plan_mode::resolve_review_if_current(
+                    &record.session_id,
+                    decision,
+                    expected_rev,
+                );
+                model_payload
+            } else {
+                answer.clone()
+            };
             let landing = {
                 let mut graph_runs = self.graph_runs.lock().unwrap_or_else(|e| {
                     tracing::warn!(target: "control_plane", error = %e, "[pony-agent] graph run lock poisoned");
@@ -506,7 +572,7 @@ impl HostControlPlane {
                             &run_id,
                             &record.request_id,
                             expected_version,
-                            answer.clone(),
+                            effective_answer.clone(),
                         ) {
                             Ok(_) => AskLanding::Resume,
                             Err(error) => {
@@ -524,7 +590,8 @@ impl HostControlPlane {
                                     &record.turn_id,
                                     &record.call_id,
                                     record.version,
-                                    &answer,
+                                    &effective_answer,
+                                    is_plan_review,
                                 );
                                 graph_runs.queue_ask_injection_for_session(
                                     &record.session_id,
@@ -542,7 +609,8 @@ impl HostControlPlane {
                             &record.turn_id,
                             &record.call_id,
                             record.version,
-                            &answer,
+                            &effective_answer,
+                            is_plan_review,
                         );
                         graph_runs
                             .queue_ask_injection_for_session(&record.session_id, injection);
@@ -779,6 +847,32 @@ impl HostControlPlane {
             pony_tools::plan_mode::request_toggle(&session, toggle);
         } else {
             pony_tools::plan_mode::set_active(&session, toggle);
+            // 手动 `/plan off` 退出时，同步作废本会话下未决的 `plan_review` 审批请求，
+            // 防止旧审批卡片残留或后续误点触发过期裁决。
+            if let Some(store) = self.ask_store.as_ref() {
+                if let Ok(pending_asks) = store.load_pending(&session) {
+                    for ask in pending_asks {
+                        if pony_tools::plan_mode::is_plan_review_intent(ask.intent.as_ref()) {
+                            let _ = store.transition_scoped(
+                                &session,
+                                &ask.request_id,
+                                ask.version,
+                                &ask.nonce,
+                                AskLifecycleState::Pending,
+                                AskLifecycleState::Superseded,
+                            );
+                            if let Some(mirror) = self.ask_dispatcher.pending_request(&ask.request_id) {
+                                let auth = ControlRequestAuthorization::for_request(&mirror, None);
+                                let _ = ask_control::cancel_ask(
+                                    &self.ask_dispatcher,
+                                    &ask.request_id,
+                                    &auth,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
         Ok(plan_mode_value(&session))
     }
@@ -909,12 +1003,29 @@ impl HostControlPlane {
                 }));
             }
         }
+        let effective_answer = if pony_tools::plan_mode::is_plan_review_intent(pending.intent.as_ref())
+        {
+            let (decision, model_payload) =
+                pony_tools::plan_mode::build_plan_review_model_payload(&answer);
+            if let Some(session_id) = pending.session_id.as_deref() {
+                let expected_rev =
+                    pony_tools::plan_mode::plan_review_revision(pending.intent.as_ref());
+                pony_tools::plan_mode::resolve_review_if_current(
+                    session_id,
+                    decision,
+                    expected_rev,
+                );
+            }
+            model_payload
+        } else {
+            answer
+        };
         let outcome = self.graph_runner.resume_ask_wait(
             &mut graph_runs,
             run_id,
             request_id,
             expected_version,
-            answer,
+            effective_answer,
         )?;
         drop(graph_runs);
         // The bound answer is landed only now: mark the durable ledger so the sweep stops
@@ -1004,7 +1115,7 @@ fn require_session(session_id: &str, action: &str) -> Result<String, String> {
 /// rebuilt from disk renders exactly like one built from the in-memory mirror.
 fn persisted_ask_projection(record: &PersistedAsk) -> Value {
     let kind = serde_json::to_value(&record.kind).unwrap_or_else(|_| json!("interaction"));
-    json!({
+    let mut payload = json!({
         "requestId": record.request_id,
         "version": record.version,
         "sessionId": record.session_id,
@@ -1020,7 +1131,16 @@ fn persisted_ask_projection(record: &PersistedAsk) -> Value {
         "createdAtMs": record.created_at_ms,
         "answeredAtMs": record.answered_at_ms,
         "persisted": true,
-    })
+    });
+    if let Some(obj) = payload.as_object_mut() {
+        if record.multi_select {
+            obj.insert("multiSelect".to_string(), json!(true));
+        }
+        if let Some(intent) = &record.intent {
+            obj.insert("intent".to_string(), intent.clone());
+        }
+    }
+    payload
 }
 
 /// Terminal-record retention before `ask_expire` reclaims it (7 days). Pending records are never
@@ -1046,6 +1166,7 @@ impl AskLanding {
 
 /// Build the one-shot session injection for an answered Ask (the answer payload is the durable
 /// user answer, never a placeholder).
+#[allow(clippy::too_many_arguments)]
 fn build_session_injection(
     session_id: &str,
     request_id: &str,
@@ -1054,18 +1175,24 @@ fn build_session_injection(
     call_id: &str,
     answered_version: u64,
     answer: &Value,
+    is_plan_review: bool,
 ) -> GraphAskResumeInjection {
     let _ = session_id;
+    let tool_name = if is_plan_review {
+        "builtin:plan_control"
+    } else {
+        "builtin:ask_user"
+    };
     GraphAskResumeInjection {
         request_id: request_id.to_string(),
         run_id: run_id.unwrap_or_default().to_string(),
         turn_id: turn_id.to_string(),
         call_id: call_id.to_string(),
-        tool_name: "builtin:ask_user".to_string(),
+        tool_name: tool_name.to_string(),
         assistant_transcript: Value::Null,
         terminal_result: json!({
             "toolCallId": call_id,
-            "toolName": "builtin:ask_user",
+            "toolName": tool_name,
             "status": "ok",
             "output": {
                 "ok": true,

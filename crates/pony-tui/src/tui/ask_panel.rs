@@ -92,8 +92,32 @@ pub fn ask_custom_input_label(ask: &AskUserState, focused: bool, tick: usize) ->
     }
 }
 
+/// 将多行 Markdown 方案正文按终端显示宽度折行（保留空行，绝不横向截断）。
+pub fn wrap_plan_markdown_lines(plan: &str, width: usize) -> Vec<String> {
+    let limit = width.max(8);
+    let mut wrapped = Vec::new();
+    for raw_line in plan.lines() {
+        if raw_line.is_empty() {
+            wrapped.push(String::new());
+        } else {
+            wrapped.extend(wrap_ask_question(raw_line, limit, limit));
+        }
+    }
+    if wrapped.is_empty() {
+        wrapped.push(String::new());
+    }
+    wrapped
+}
+
 /// Ask 面板的键位提示：按当前状态给最短的一组（esc = 忽略此提问，不是「过期」）。
 pub fn ask_key_hint(ask: &AskUserState) -> &'static str {
+    if ask.is_plan_review() {
+        return if ask.is_custom_input_active {
+            "输入修改意见 · ↵ 发送给模型继续规划 · esc 返回决策"
+        } else {
+            "↑↓/PgUp/PgDn 滚动方案 · 按 A 批准 · 按 R 提修改意见 · 按 Esc 自由对话"
+        };
+    }
     let has_options = ask
         .current_question()
         .map(|question| !question.options.is_empty())
@@ -204,6 +228,16 @@ pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
         return 0;
     };
     let width = width.max(1);
+    if let Some(review) = ask.plan_review() {
+        let content_width = width.saturating_sub(RAIL + ASK_RIGHT_GUTTER).max(8);
+        let plan_rows = wrap_plan_markdown_lines(&review.plan, content_width)
+            .len()
+            .clamp(3, 14);
+        let action_rows = if ask.is_custom_input_active { 2 } else { 1 };
+        let needed = 6 + plan_rows + action_rows;
+        let cap = if width >= 60 { 26 } else { 20 };
+        return (needed as u16).min(cap).max(8);
+    }
     let prompt = ask
         .current_question()
         .map(|q| q.question.trim().replace('\n', " "))
@@ -258,6 +292,10 @@ pub fn render_ask_inline(f: &mut Frame, area: Rect, state: &TuiState) {
     let Some(ask) = &state.ask_user_state else {
         return;
     };
+    if let Some(review) = ask.plan_review() {
+        render_plan_review_inline(f, area, state, ask, review);
+        return;
+    }
     fill(f, area, theme::CANVAS);
     let width = area.width as usize;
     let budget = area.height as usize;
@@ -364,6 +402,171 @@ pub fn render_ask_inline(f: &mut Frame, area: Rect, state: &TuiState) {
     lines.append(&mut tail);
     if lines.len() > budget {
         lines.truncate(budget);
+    }
+
+    f.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(theme::CANVAS)),
+        area,
+    );
+}
+
+/// P1：专用方案审阅决策面板（`intent: plan_review`）。
+///
+/// 在任意终端宽高下优先保证操作行/输入框与退出出口可见（预算紧张时先压缩空行与正文行数），
+/// 并向 `ask.plan_max_scroll` 回写当前视口最大滚动偏移，保证上下滚动不卡死。
+fn render_plan_review_inline(
+    f: &mut Frame,
+    area: Rect,
+    state: &TuiState,
+    ask: &AskUserState,
+    review: &PlanReviewIntent,
+) {
+    fill(f, area, theme::CANVAS);
+    let width = area.width as usize;
+    let budget = area.height as usize;
+    let compact_width = width < 48;
+    let indent = if compact_width {
+        " ".to_string()
+    } else {
+        " ".repeat(RAIL)
+    };
+    let content_width = width.saturating_sub(indent.len() + ASK_RIGHT_GUTTER).max(4);
+    let wrapped = wrap_plan_markdown_lines(&review.plan, content_width);
+    let total_lines = wrapped.len();
+
+    let mut head: Vec<Line<'static>> = Vec::new();
+    if budget >= 7 {
+        head.push(hairline(width));
+        head.push(blank());
+    }
+
+    let mut tail: Vec<Line<'static>> = Vec::new();
+    if budget >= 6 {
+        tail.push(blank());
+    }
+    if ask.is_custom_input_active {
+        let caret = if state.spinner_tick % 2 == 0 { CARET } else { "" };
+        let raw_input = if ask.custom_input.is_empty() {
+            format!("修改意见› 输入后回车提交{caret}")
+        } else {
+            format!("修改意见› {}{caret}", ask.custom_input)
+        };
+        for seg in wrap_ask_question(&raw_input, content_width, content_width) {
+            tail.push(Line::from(vec![
+                Span::raw(indent.clone()),
+                Span::styled(seg, Style::default().fg(theme::INK)),
+            ]));
+        }
+    } else if compact_width {
+        tail.push(Line::from(vec![
+            Span::raw(indent.clone()),
+            Span::styled(
+                "[A]批",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                "[R]改",
+                Style::default()
+                    .fg(theme::WARN)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            Span::styled("[Esc]退", muted()),
+        ]));
+    } else {
+        tail.push(Line::from(vec![
+            Span::raw(indent.clone()),
+            Span::styled(
+                format!("[A] {}", review.approve_label),
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("   ", faint()),
+            Span::styled(
+                format!("[R] 要求修改（{}）", review.keep_planning_label),
+                Style::default()
+                    .fg(theme::WARN)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("   ", faint()),
+            Span::styled("[Esc] 暂不审批·自由对话", muted()),
+        ]));
+    }
+    if budget >= 4 {
+        let hint = if compact_width {
+            "↑↓滚 · A批 · R改 · Esc退"
+        } else {
+            ask_key_hint(ask)
+        };
+        tail.push(Line::from(vec![
+            Span::raw(indent.clone()),
+            Span::styled(hint, faint()),
+        ]));
+    }
+    if budget >= 8 {
+        tail.push(blank());
+    }
+
+    let header_rows = head.len() + 1;
+    let available_body = budget.saturating_sub(header_rows + tail.len());
+    let max_scroll = total_lines.saturating_sub(available_body.max(1));
+    ask.set_plan_max_scroll(max_scroll);
+    let scroll = ask.plan_scroll.min(max_scroll);
+    let end_line = if available_body == 0 {
+        scroll
+    } else {
+        (scroll + available_body).min(total_lines)
+    };
+
+    let pulse = ask_pulse_glyph(state.spinner_tick);
+    let mut title_spans = vec![
+        Span::raw(indent.clone()),
+        Span::styled(
+            pulse,
+            Style::default()
+                .fg(theme::WARN)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled(
+            "方案审阅",
+            Style::default()
+                .fg(theme::WARN)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        Span::styled(
+            format!("{}-{}/{}", scroll + 1, end_line.max(1), total_lines),
+            faint(),
+        ),
+    ];
+    if !compact_width && total_lines > available_body && available_body > 0 {
+        title_spans.push(Span::styled(" (可滚动)", faint()));
+    }
+    head.push(Line::from(title_spans));
+
+    let mut lines = head;
+    for raw in wrapped.into_iter().skip(scroll).take(available_body) {
+        let style = if raw.trim_start().starts_with('#') {
+            Style::default()
+                .fg(theme::INK)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::INK_SOFT)
+        };
+        lines.push(Line::from(vec![
+            Span::raw(indent.clone()),
+            Span::styled(raw, style),
+        ]));
+    }
+    lines.append(&mut tail);
+    if lines.len() > budget {
+        let drop = lines.len() - budget;
+        lines.drain(0..drop);
     }
 
     f.render_widget(
