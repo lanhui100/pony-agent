@@ -370,9 +370,9 @@ pub(crate) fn tui_event_loop(
                         match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) => {
                                 // 任务抽屉命中优先：支持左键切页签、点击选中行、再次点击已选中行进入会话/查看详情。
-                                if handle_drawer_mouse_down(&mut ctx, x, y) {
-                                    ctx.dirty = true;
-                                } else if scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y) {
+                                if handle_drawer_mouse_down(&mut ctx, x, y)
+                                    || scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y)
+                                {
                                     ctx.dirty = true;
                                 } else if let Some(coord) = selection_point_at(&ctx.state, x, y) {
                                     ctx.state.mouse_selection.active = true;

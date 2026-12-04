@@ -8,6 +8,7 @@
 //! 刷新是**拉取式**（与 `team-panel-live-polling` 同构），不新增事件通道、不改作业生命周期。
 
 use super::*;
+use std::fmt::Write as _;
 use super::task_center::RowSelection;
 use pony_agent_core::agent::jobs::{
     JOB_BUFFER_CAP, JobKillArgs, JobListArgs, JobListItem, JobOutputArgs, job_kill_scoped,
@@ -437,7 +438,7 @@ pub(crate) fn open_selected_job_detail(state: &mut TuiState) -> bool {
         }
         Err(error) => {
             let msg = format!("无法读取后台任务详情: {error}");
-            state.status_text = msg.clone();
+            state.status_text.clone_from(&msg);
             state.status_notice = Some((msg, std::time::Instant::now()));
             false
         }
@@ -510,7 +511,7 @@ pub(crate) fn kill_detail_job(state: &mut TuiState) {
     };
     if !is_running {
         let msg = "该后台任务已结束，无需终止".to_string();
-        state.status_text = msg.clone();
+        state.status_text.clone_from(&msg);
         state.status_notice = Some((msg, std::time::Instant::now()));
         return;
     }
@@ -523,7 +524,7 @@ pub(crate) fn kill_detail_job(state: &mut TuiState) {
         Ok(_) => format!("后台任务已结束，无需终止：{label}"),
         Err(error) => format!("终止后台任务失败: {error}"),
     };
-    state.status_text = notice.clone();
+    state.status_text.clone_from(&notice);
     state.status_notice = Some((notice, std::time::Instant::now()));
     refresh_job_detail(state);
     sync_jobs_from_registry(state);
@@ -567,11 +568,11 @@ pub(crate) fn detail_render_lines(state: &TuiState) -> Vec<String> {
     if detail.status.is_running() {
         let elapsed = format_elapsed(detail.started_at);
         if !elapsed.is_empty() {
-            meta.push_str(&format!(" · 已运行 {elapsed}"));
+            let _ = write!(meta, " · 已运行 {elapsed}");
         }
     }
     if let Some(code) = detail.exit_code {
-        meta.push_str(&format!(" · 退出码 {code}"));
+        let _ = write!(meta, " · 退出码 {code}");
     }
     lines.push(meta);
     lines.push(format!("命令 {}", detail.command));
@@ -593,7 +594,7 @@ pub(crate) fn detail_render_lines(state: &TuiState) -> Vec<String> {
 }
 
 /// 渲染后台作业详情居中覆盖层（宽最多 96 列，高最多占屏 `area.height - 4`）。
-pub(crate) fn render_detail(f: &mut Frame, area: Rect, state: &mut TuiState) {
+pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState) {
     let Some(detail_title) = state.job_detail.as_ref().map(JobDetailState::title) else {
         return;
     };
@@ -601,7 +602,7 @@ pub(crate) fn render_detail(f: &mut Frame, area: Rect, state: &mut TuiState) {
         .min(area.width.saturating_sub(4))
         .max(24)
         .min(area.width);
-    let inner_w = (pw as usize).saturating_sub(2).max(8);
+    let inner_w = usize::from(pw).saturating_sub(2).max(8);
 
     // 将头部元信息与正文输出按首个空行分隔，避免作业 stdout 恰好以「状态 /命令 」开头被误着色。
     let mut wrapped: Vec<Line<'static>> = Vec::new();
@@ -646,7 +647,7 @@ pub(crate) fn render_detail(f: &mut Frame, area: Rect, state: &mut TuiState) {
     };
     let panel_title = format!("后台任务 · {detail_title}");
     let body = draw_panel(f, rect, &panel_title, JOB_DETAIL_OVERLAY_HINT);
-    let visible = body.height as usize;
+    let visible = usize::from(body.height);
     let max_scroll = wrapped.len().saturating_sub(visible);
     let scroll = if let Some(detail) = state.job_detail.as_mut() {
         if detail.follow_tail {

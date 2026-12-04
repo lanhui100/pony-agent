@@ -779,14 +779,14 @@ pub struct TaskCenterHitMap {
 
 /// 抽屉鼠标点击命中结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TaskCenterClickHit {
+pub(crate) enum TaskCenterClickHit {
     Tab(TaskCenterTab),
     Row(usize),
     InsideDrawer,
 }
 
 /// 判断屏幕坐标 `(x, y)` 是否命中抽屉页签、可选行或抽屉空白区域。
-pub fn hit_test(hit_map: &TaskCenterHitMap, x: u16, y: u16) -> Option<TaskCenterClickHit> {
+pub(crate) fn hit_test(hit_map: &TaskCenterHitMap, x: u16, y: u16) -> Option<TaskCenterClickHit> {
     let r = hit_map.rect;
     let x_end = r.x.saturating_add(r.width);
     let y_end = r.y.saturating_add(r.height);
@@ -904,13 +904,13 @@ fn build_lines_with_picks(
 }
 
 /// 渲染抽屉并返回本帧的鼠标命中表（供渲染层写入 `TuiState::last_drawer_hit_map`）。
-pub fn render_with_hit_map(f: &mut Frame, rect: Rect, state: &TuiState) -> Option<TaskCenterHitMap> {
+pub(crate) fn render_with_hit_map(f: &mut Frame<'_>, rect: Rect, state: &TuiState) -> Option<TaskCenterHitMap> {
     let center = state.task_center.as_ref()?;
     if rect.height == 0 || rect.width == 0 {
         return None;
     }
     f.render_widget(ratatui::widgets::Clear, rect);
-    let width = rect.width as usize;
+    let width = usize::from(rect.width);
     let mut lines: Vec<Line<'static>> = Vec::new();
     lines.push(hairline(width));
     let (tab_line, tab_spans_x) = tab_bar_with_bounds(state, width, rect.x, rect.x.saturating_add(rect.width));
