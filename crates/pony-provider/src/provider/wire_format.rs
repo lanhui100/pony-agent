@@ -458,7 +458,8 @@ pub fn extract_openai_tool_calls(message: &Value) -> Vec<ToolCall> {
         .collect()
 }
 
-/// P1-1：复数解析的兼容包装（既有调用点语义不变：只取首个）。
+/// P1-1：复数解析的兼容包装（生产入口已统一改走 `extract_openai_tool_calls`，仅保留供单测验证）。
+#[cfg(test)]
 pub(super) fn extract_openai_tool_call(message: &Value) -> Option<ToolCall> {
     extract_openai_tool_calls(message).into_iter().next()
 }
