@@ -1,6 +1,6 @@
 # TUI 启动页品牌标优化方案
 
-> **现行架构（2026-12-04）**：启动页品牌标已切为 **紧凑硬边 2×2 象限像素徽标**（Rich 16 列 × 9 字符行 / `32×18` 像素，Compact 14 列 × 8 字符行 / `28×16` 像素，贴合母版 0.895 比例，全量 16 种象限字形零 AA 灰边全终端统一渲染，卸载 `ratatui-image` 位图叠加与 `scripts/generate-splash-logo.py`），见决策记录 [2026-12-03-tui-splash-compact-pixel-logo.md](../../.agents/notes/implemented/feature/2026-12-03-tui-splash-compact-pixel-logo.md)。
+> **现行架构（2026-12-04）**：启动页品牌标已切为 **精雕硬边 2×2 象限像素徽标**（Rich 16 列 × 9 字符行 / `32×18` 几何精雕掩码，Compact 14 列 × 8 字符行 / `28×16`，贴合母版 0.895 比例 + 24-bit 连续平滑品牌渐变 + 消缝合并，全终端统一渲染），见决策记录 [2026-12-03-tui-splash-compact-pixel-logo.md](../../.agents/notes/implemented/feature/2026-12-03-tui-splash-compact-pixel-logo.md)。
 > 以下正文保留为早期重采样/位图方案历史方案记录与对比凭证。
 
 > 状态：已实施（ADR 0098 implemented）。配套决策：[ADR 0098](../decisions/0098-tui-splash-master-truecolor-bitmap-first.md)

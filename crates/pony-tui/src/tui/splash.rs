@@ -1,5 +1,5 @@
 //! 初始化页品牌标与空态工作台（原 `tui.rs` 内联实现，机械外移）。
-//! 四件事：紧凑硬边 2×2 象限像素矩阵与品牌纯色板、全量 16 种硬边象限块渲染（零 AA 灰边、零 stdin 探测）、
+//! 四件事：数学精雕 2×2 象限几何掩码与 24-bit 平滑品牌渐变、全量 16 种硬边象限块与消缝渲染（零 AA 灰边、零 stdin 探测）、
 //! 尺寸自适应阶梯（Rich 16×9 / Compact 14×8）、空态双栏引导与最近会话预览。全部无状态、可独立单测。
 
 use super::*;
@@ -39,88 +39,135 @@ fn splash_truecolor_enabled() -> bool {
     colorterm_supports_truecolor(std::env::var("COLORTERM").ok().as_deref())
 }
 
-/// 10 阶品牌纯色板（提取自官方母版暖杏金→珊瑚橙→玫红→靛蓝紫轨迹）：
-/// `(truecolor RGB, xterm-256 近似索引)`，零半透明灰边，保证像素画边缘绝对锐利。
-const SPLASH_PALETTE: [([u8; 3], u8); 10] = [
-    ([246, 184, 114], 215), // 0: 暖杏金高光
-    ([242, 152, 92], 209),  // 1: 亮橙金
-    ([238, 114, 78], 203),  // 2: 珊瑚橙
-    ([232, 76, 80], 197),   // 3: 炽珊瑚红
-    ([220, 44, 96], 198),   // 4: 亮玫红
-    ([194, 24, 108], 162),  // 5: 玫红洋红
-    ([162, 22, 122], 127),  // 6: 洋红紫
-    ([132, 30, 138], 91),   // 7: 莓果紫
-    ([104, 42, 154], 92),   // 8: 深紫
-    ([82, 54, 168], 62),    // 9: 靛蓝紫
+/// 6 节点品牌平滑渐变停点（`t_milli ∈ 0..=1000` → 24-bit RGB）：
+/// 暖杏金高光 → 亮珊瑚橙 → 炽红玫红 → 洋红紫 → 深莓紫 → 靛蓝紫，彻底消除杂色噪点。
+const SPLASH_GRADIENT_STOPS: [(u32, [u8; 3]); 6] = [
+    (0, [248, 188, 118]),
+    (240, [242, 124, 80]),
+    (460, [226, 54, 90]),
+    (680, [176, 28, 120]),
+    (860, [124, 38, 148]),
+    (1000, [86, 58, 174]),
 ];
 
-/// Rich 档 2×2 象限像素矩阵：16 列 × 9 字符行（32×18 子像素，宽高比 0.889，贴合官方母版 0.895）。
-/// 180° 中心对称，横向采样率翻倍消除斜边粗台阶，边缘格透底无 AA 灰雾。
+/// 非真彩终端降级使用的 10 阶 xterm-256 近似色表（与品牌渐变同轨迹）。
+const SPLASH_INDEXED_256: [u8; 10] = [215, 209, 203, 197, 198, 162, 127, 91, 92, 62];
+
+/// 全亮格消缝合并阈值：上下半格 RGB 曼哈顿色差 ≤ 18 时合并为单色实心块 `█`。
+const SPLASH_SEAM_MERGE_MANHATTAN: u16 = 18;
+
+/// Rich 档精雕几何 2×2 象限掩码：16 列 × 9 字符行（32×18 子像素，宽高比 0.889，贴合母版 0.895）。
+/// 180° 严格中心对称，恒定 3px 笔直斜边 + 2px 匀称暗槽与对称内三角。
 const RICH_COLS: usize = 16;
 #[cfg(test)]
 const RICH_SUB_COLS: usize = RICH_COLS * 2;
 const RICH_ROWS: usize = 18;
 const RICH_PIXEL_ART: [&str; RICH_ROWS] = [
-    "........0001....................",
-    ".......011122...................",
-    "......111..2232.................",
-    ".....111....2332................",
-    "....111...22.3333...............",
-    "...222...223234444..............",
-    ".2222...33334445555.............",
-    "2232............................",
-    "3333333334445555666666667777788.",
-    ".3333334445555566666667777778888",
-    "............................8888",
-    ".............66666677777...8888.",
-    "..............666677777...889...",
-    "...............6677.78...899....",
-    "................7777....999.....",
-    ".................7888..999......",
-    "...................889999.......",
-    "....................9999........",
+    "........####....................",
+    ".......######...................",
+    "......###..###..................",
+    ".....###....###.................",
+    "....###..##..###................",
+    "...###..####..###...............",
+    "..###..###########..............",
+    ".###............................",
+    "###############################.",
+    ".###############################",
+    "............................###.",
+    "..............###########..###..",
+    "...............###..####..###...",
+    "................###..##..###....",
+    ".................###....###.....",
+    "..................###..###......",
+    "...................######.......",
+    "....................####........",
 ];
 
-/// Compact 档 2×2 象限像素矩阵：14 列 × 8 字符行（28×16 子像素，宽高比 0.875，贴合官方母版 0.895）。
+/// Compact 档精雕几何 2×2 象限掩码：14 列 × 8 字符行（28×16 子像素，宽高比 0.875，贴合母版 0.895）。
 const COMPACT_COLS: usize = 14;
 #[cfg(test)]
 const COMPACT_SUB_COLS: usize = COMPACT_COLS * 2;
 const COMPACT_ROWS: usize = 16;
 const COMPACT_PIXEL_ART: [&str; COMPACT_ROWS] = [
-    ".......0011.................",
-    "......011222................",
-    ".....111..233...............",
-    "....111..2.333..............",
-    "...221..222.344.............",
-    "..222..233334455............",
-    "2232........................",
-    "333333334455556666666777788.",
-    ".333334445555666666777778888",
-    "........................8888",
-    "............666677777..888..",
-    ".............666.778..889...",
-    "..............777.8..999....",
-    "...............788..999.....",
-    "................888999......",
-    ".................9999.......",
+    ".......####.................",
+    "......######................",
+    ".....###..###...............",
+    "....###....###..............",
+    "...###..##..###.............",
+    "..###..#########............",
+    ".###........................",
+    "###########################.",
+    ".###########################",
+    "........................###.",
+    "............#########..###..",
+    ".............###..##..###...",
+    "..............###....###....",
+    "...............###..###.....",
+    "................######......",
+    ".................####.......",
 ];
 
-fn splash_palette_color(index: u8, truecolor: bool) -> ratatui::style::Color {
-    let (rgb, c256) = SPLASH_PALETTE
-        .get(usize::from(index))
+fn splash_gradient_rgb(t_milli: u32) -> [u8; 3] {
+    let clamped_t = t_milli.min(1000);
+    for pair in SPLASH_GRADIENT_STOPS.windows(2) {
+        if let &[(start_t, start_rgb), (end_t, end_rgb)] = pair {
+            if clamped_t <= end_t {
+                let span = i32::try_from(end_t.saturating_sub(start_t))
+                    .unwrap_or(1)
+                    .max(1);
+                let offset = i32::try_from(clamped_t.saturating_sub(start_t))
+                    .unwrap_or(0)
+                    .clamp(0, span);
+                let interp = |from: u8, to: u8| -> u8 {
+                    let v = (i32::from(from) * (span - offset)
+                        + i32::from(to) * offset
+                        + span / 2)
+                        / span;
+                    u8::try_from(v.clamp(0, 255)).unwrap_or(0)
+                };
+                return [
+                    interp(start_rgb[0], end_rgb[0]),
+                    interp(start_rgb[1], end_rgb[1]),
+                    interp(start_rgb[2], end_rgb[2]),
+                ];
+            }
+        }
+    }
+    SPLASH_GRADIENT_STOPS
+        .last()
+        .map_or([86, 58, 174], |&(_, rgb)| rgb)
+}
+
+fn splash_gradient_indexed(t_milli: u32) -> u8 {
+    let idx = usize::try_from((t_milli.min(1000) * 9 + 500) / 1000).unwrap_or(0);
+    SPLASH_INDEXED_256
+        .get(idx)
         .copied()
-        .unwrap_or(SPLASH_PALETTE[0]);
+        .unwrap_or(SPLASH_INDEXED_256[0])
+}
+
+fn splash_gradient_color(t_milli: u32, truecolor: bool) -> ratatui::style::Color {
     if truecolor {
+        let rgb = splash_gradient_rgb(t_milli);
         ratatui::style::Color::Rgb(rgb[0], rgb[1], rgb[2])
     } else {
-        ratatui::style::Color::Indexed(c256)
+        ratatui::style::Color::Indexed(splash_gradient_indexed(t_milli))
     }
 }
 
-fn splash_pixel_at(rows: &[&str], x: usize, y: usize) -> Option<u8> {
-    let byte = rows.get(y)?.as_bytes().get(x).copied()?;
-    if byte.is_ascii_digit() {
-        Some(byte - b'0')
+fn splash_gradient_t_milli(sx: usize, sy: usize, sub_cols: usize, rows: usize) -> u32 {
+    let col_pos = u32::try_from(sx).unwrap_or(0);
+    let row_pos = u32::try_from(sy).unwrap_or(0);
+    let max_col = u32::try_from(sub_cols.saturating_sub(1)).unwrap_or(1).max(1);
+    let max_row = u32::try_from(rows.saturating_sub(1)).unwrap_or(1).max(1);
+    let raw = col_pos * 550 / max_col + row_pos * 450 / max_row;
+    raw.saturating_sub(140).min(720) * 1000 / 720
+}
+
+fn splash_pixel_t_at(rows: &[&str], sx: usize, sy: usize, sub_cols: usize) -> Option<u32> {
+    let byte = rows.get(sy)?.as_bytes().get(sx).copied()?;
+    if byte == b'#' {
+        Some(splash_gradient_t_milli(sx, sy, sub_cols, rows.len()))
     } else {
         None
     }
@@ -134,16 +181,16 @@ const QUADRANT_CELLS: [&str; 16] = [
 
 /// 硬边 2×2 象限像素单元渲染（`[TL, TR, BL, BR]`，零 AA 灰雾）：
 /// - 全空：` `（无样式，透出画布底色）
-/// - 全亮（`0b1111`）：同色用 `█` 消缝；上下异色用 `▀` 分别指定 `fg`/`bg` 保留纵向细腻渐变
+/// - 全亮（`0b1111`）：上下色差微小或 256 色同索引时合并为 `█` 消缝；否则 `▀` 指定 `fg`/`bg`
 /// - 边缘格（1~3 子像素亮）：选对应象限字形，仅设纯色 `fg`、不写死 `bg`（空子像素透底）
-fn splash_quadrant_pixel_span(cells: [Option<u8>; 4], truecolor: bool) -> Span<'static> {
+fn splash_quadrant_pixel_span(cells: [Option<u32>; 4], truecolor: bool) -> Span<'static> {
     let mut mask = 0usize;
-    let mut sum = 0u16;
-    let mut count = 0u16;
+    let mut sum_t = 0u32;
+    let mut count = 0u32;
     for (idx, cell) in cells.iter().enumerate() {
-        if let Some(color_idx) = cell {
+        if let Some(t_milli) = cell {
             mask |= 1usize << idx;
-            sum += u16::from(*color_idx);
+            sum_t += *t_milli;
             count += 1;
         }
     }
@@ -151,26 +198,37 @@ fn splash_quadrant_pixel_span(cells: [Option<u8>; 4], truecolor: bool) -> Span<'
         return Span::raw(" ");
     }
     if let [Some(tl), Some(tr), Some(bl), Some(br)] = cells {
-        let top = u8::try_from((u16::from(tl) + u16::from(tr)).div_ceil(2)).unwrap_or(0);
-        let bot = u8::try_from((u16::from(bl) + u16::from(br)).div_ceil(2)).unwrap_or(0);
-        if top == bot {
+        let upper_t = u32::midpoint(tl, tr);
+        let lower_t = u32::midpoint(bl, br);
+        let merge_solid = if truecolor {
+            let upper_rgb = splash_gradient_rgb(upper_t);
+            let lower_rgb = splash_gradient_rgb(lower_t);
+            let diff = u16::from(upper_rgb[0].abs_diff(lower_rgb[0]))
+                + u16::from(upper_rgb[1].abs_diff(lower_rgb[1]))
+                + u16::from(upper_rgb[2].abs_diff(lower_rgb[2]));
+            diff <= SPLASH_SEAM_MERGE_MANHATTAN
+        } else {
+            splash_gradient_indexed(upper_t) == splash_gradient_indexed(lower_t)
+        };
+        if merge_solid {
+            let mid_t = u32::midpoint(upper_t, lower_t);
             return Span::styled(
                 "█",
-                Style::default().fg(splash_palette_color(top, truecolor)),
+                Style::default().fg(splash_gradient_color(mid_t, truecolor)),
             );
         }
         return Span::styled(
             "▀",
             Style::default()
-                .fg(splash_palette_color(top, truecolor))
-                .bg(splash_palette_color(bot, truecolor)),
+                .fg(splash_gradient_color(upper_t, truecolor))
+                .bg(splash_gradient_color(lower_t, truecolor)),
         );
     }
-    let avg = u8::try_from((sum + count / 2) / count.max(1)).unwrap_or(0);
+    let avg_t = sum_t / count.max(1);
     let glyph = QUADRANT_CELLS.get(mask).copied().unwrap_or(" ");
     Span::styled(
         glyph,
-        Style::default().fg(splash_palette_color(avg, truecolor)),
+        Style::default().fg(splash_gradient_color(avg_t, truecolor)),
     )
 }
 
@@ -226,6 +284,7 @@ fn pony_banner_lines_within(
     max_width: usize,
 ) -> Vec<Line<'static>> {
     let cols = tier.cols();
+    let sub_cols = cols * 2;
     let rows = tier.rows();
     let grid = tier.grid();
     let line_count = rows / 2;
@@ -319,10 +378,10 @@ fn pony_banner_lines_within(
         for x in 0..cols {
             let sx = x * 2;
             let quad = [
-                splash_pixel_at(grid, sx, top_y),
-                splash_pixel_at(grid, sx + 1, top_y),
-                splash_pixel_at(grid, sx, bottom_y),
-                splash_pixel_at(grid, sx + 1, bottom_y),
+                splash_pixel_t_at(grid, sx, top_y, sub_cols),
+                splash_pixel_t_at(grid, sx + 1, top_y, sub_cols),
+                splash_pixel_t_at(grid, sx, bottom_y, sub_cols),
+                splash_pixel_t_at(grid, sx + 1, bottom_y, sub_cols),
             ];
             spans.push(splash_quadrant_pixel_span(quad, truecolor));
         }

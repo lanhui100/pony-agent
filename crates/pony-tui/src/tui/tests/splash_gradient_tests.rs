@@ -5,8 +5,8 @@ use super::*;
 
 // ── 像素矩阵与色板契约 ─────────────────────────────────────────────────────
 
-/// 两档 2×2 象限像素矩阵必须严格匹配声明维度（Rich 32×18 → 16×9 字符、Compact 28×16 → 14×8 字符），
-/// 行数为偶数、横向子像素 = 列数 × 2，每行仅含 `'.'` 或 `'0'..='9'`。
+/// 两档精雕 2×2 象限像素掩码必须严格匹配声明维度（Rich 32×18 → 16×9 字符、Compact 28×16 → 14×8 字符），
+/// 行数为偶数、横向子像素 = 列数 × 2，每行仅含 `'.'` 或 `'#'`。
 #[test]
 fn splash_pixel_grids_match_declared_dims_and_chars() {
     assert_eq!(RICH_COLS, 16);
@@ -29,7 +29,7 @@ fn splash_pixel_grids_match_declared_dims_and_chars() {
             assert_eq!(row.len(), sub_cols, "{name} 档第 {y} 行子像素列数不匹配");
             for (x, ch) in row.chars().enumerate() {
                 assert!(
-                    ch == '.' || ch.is_ascii_digit(),
+                    ch == '.' || ch == '#',
                     "{name} 档 ({x},{y}) 存在非法字符 {ch:?}"
                 );
             }
@@ -87,25 +87,36 @@ fn splash_pixel_grids_are_symmetric_with_clear_horizontal_slit() {
     }
 }
 
-/// 10 阶品牌色板必须高饱和、与画布色有显著对比，且覆盖暖金与紫红双色系。
+/// 6 节点平滑品牌渐变与 256 色降级表必须高饱和、与画布色区分明显、平滑过渡无噪点跳变，
+/// 且同时覆盖暖金与紫红双色系。
 #[test]
 fn splash_palette_keeps_vivid_warm_and_purple_brand_hues() {
     let canvas = [18u8, 16, 14];
     let mut has_warm = false;
     let mut has_purple = false;
-    for (idx, &(rgb, c256)) in SPLASH_PALETTE.iter().enumerate() {
+    let mut prev: Option<[u8; 3]> = None;
+    for t in (0..=1000).step_by(50) {
+        let rgb = splash_gradient_rgb(t);
         let chroma = rgb.iter().max().unwrap() - rgb.iter().min().unwrap();
         assert!(
             chroma >= 80,
-            "色板档位 {idx} 彩度偏低 ({chroma})，不得出现灰雾色：{rgb:?}"
+            "渐变 t={t} 彩度偏低 ({chroma})，不得出现灰雾色：{rgb:?}"
         );
         let delta: i32 = rgb
             .iter()
             .zip(canvas.iter())
             .map(|(a, b)| (*a as i32 - *b as i32).abs())
             .sum();
-        assert!(delta >= 150, "色板档位 {idx} 与画布过于接近：{rgb:?}");
-        assert!(c256 >= 16, "256 色索引应落在扩展色盘：{c256}");
+        assert!(delta >= 150, "渐变 t={t} 与画布过于接近：{rgb:?}");
+        if let Some(p) = prev {
+            let step_diff: i32 = rgb
+                .iter()
+                .zip(p.iter())
+                .map(|(a, b)| (*a as i32 - *b as i32).abs())
+                .sum();
+            assert!(step_diff <= 60, "渐变步进存在跳变噪点 ({step_diff})");
+        }
+        prev = Some(rgb);
         if rgb[0] > rgb[2] && rgb[1] > rgb[2] {
             has_warm = true;
         }
@@ -113,8 +124,11 @@ fn splash_palette_keeps_vivid_warm_and_purple_brand_hues() {
             has_purple = true;
         }
     }
-    assert!(has_warm, "色板必须包含暖金高光色系");
-    assert!(has_purple, "色板必须包含深紫收尾色系");
+    for &c256 in &SPLASH_INDEXED_256 {
+        assert!(c256 >= 16, "256 色索引应落在扩展色盘：{c256}");
+    }
+    assert!(has_warm, "渐变必须包含暖金高光色系");
+    assert!(has_purple, "渐变必须包含深紫收尾色系");
 }
 
 // ── 真彩门禁与纯半块消缝渲染（零 AA 灰边）────────────────────────────────
@@ -131,7 +145,7 @@ fn splash_colorterm_truecolor_gate() {
 
 /// 验证全量 16 种硬边 2×2 象限块渲染（零 AA 灰边）：
 /// 1) 全空 → 无样式空格；2) 1~3 子像素 → 对应象限字形且只设纯色 `fg` 无 `bg`；
-/// 3) 全亮同色 → `█` 实心块消缝无 `bg`；4) 全亮异色 → `▀` 带 `fg`+`bg` 保留纵向渐变；
+/// 3) 全亮近色 → `█` 实心块消缝无 `bg`；4) 全亮大色差 → `▀` 带 `fg`+`bg` 保留纵向渐变；
 /// 且真彩输出 `Color::Rgb`、非真彩输出 `Color::Indexed`。
 #[test]
 fn splash_quadrant_pixel_span_covers_hard_edges_and_gradient_without_aa() {
@@ -144,17 +158,17 @@ fn splash_quadrant_pixel_span_covers_hard_edges_and_gradient_without_aa() {
 
         for (cells, expected_glyph) in [
             ([Some(0), None, None, None], "▘"),
-            ([None, Some(1), None, None], "▝"),
-            ([None, None, Some(8), None], "▖"),
-            ([None, None, None, Some(9)], "▗"),
-            ([Some(2), None, Some(2), None], "▌"),
-            ([None, Some(3), None, Some(3)], "▐"),
-            ([Some(4), Some(4), None, None], "▀"),
-            ([None, None, Some(5), Some(5)], "▄"),
-            ([Some(1), Some(2), Some(2), None], "▛"),
-            ([Some(1), Some(2), None, Some(2)], "▜"),
-            ([Some(6), None, Some(6), Some(7)], "▙"),
-            ([None, Some(6), Some(6), Some(7)], "▟"),
+            ([None, Some(100), None, None], "▝"),
+            ([None, None, Some(800), None], "▖"),
+            ([None, None, None, Some(950)], "▗"),
+            ([Some(200), None, Some(220), None], "▌"),
+            ([None, Some(300), None, Some(320)], "▐"),
+            ([Some(400), Some(420), None, None], "▀"),
+            ([None, None, Some(500), Some(520)], "▄"),
+            ([Some(100), Some(150), Some(200), None], "▛"),
+            ([Some(100), Some(150), None, Some(200)], "▜"),
+            ([Some(600), None, Some(650), Some(700)], "▙"),
+            ([None, Some(600), Some(650), Some(700)], "▟"),
         ] {
             let span = splash_quadrant_pixel_span(cells, truecolor);
             assert_eq!(span.content.as_ref(), expected_glyph);
@@ -167,11 +181,17 @@ fn splash_quadrant_pixel_span_covers_hard_edges_and_gradient_without_aa() {
             }
         }
 
-        let solid = splash_quadrant_pixel_span([Some(3), Some(3), Some(3), Some(3)], truecolor);
-        assert_eq!(solid.content.as_ref(), "█", "四格同色应合并为实心块消缝");
+        let solid = splash_quadrant_pixel_span(
+            [Some(500), Some(500), Some(510), Some(510)],
+            truecolor,
+        );
+        assert_eq!(solid.content.as_ref(), "█", "上下近似色应合并为实心块消缝");
         assert!(solid.style.bg.is_none());
 
-        let split = splash_quadrant_pixel_span([Some(1), Some(1), Some(6), Some(6)], truecolor);
+        let split = splash_quadrant_pixel_span(
+            [Some(100), Some(100), Some(800), Some(800)],
+            truecolor,
+        );
         assert_eq!(split.content.as_ref(), "▀");
         assert!(split.style.fg.is_some() && split.style.bg.is_some());
     }
