@@ -3,6 +3,8 @@
 //! 全部走 `*_scoped(..., Some(session_id))` 路径，严守契约 B012 跨会话隔离：
 //! `session_id` 为空或纯空白时一律 fail-closed（列表返回空数组，详情/终止返回错误）。
 
+#![expect(clippy::needless_pass_by_value, reason = "Tauri command 参数反序列化要求按值传入")]
+
 use pony_agent_core::agent::jobs::{
     JobKillArgs, JobListArgs, JobOutputArgs, job_kill_scoped, job_list_scoped, job_output_scoped,
 };

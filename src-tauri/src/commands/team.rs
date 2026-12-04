@@ -1,5 +1,7 @@
 //! Team 控制面命令（roster / subagent runs / tasks）。
 
+#![expect(clippy::needless_pass_by_value, reason = "Tauri command 参数反序列化要求按值传入")]
+
 use serde_json::Value;
 
 #[tauri::command]
@@ -16,7 +18,7 @@ pub(crate) fn team_get_roster(session_id: Option<String>) -> Result<Value, Strin
         if let Some(map) = obj.as_object_mut() {
             map.insert(
                 "session_id".to_string(),
-                sid.map(Value::String).unwrap_or(Value::Null),
+                sid.map_or(Value::Null, Value::String),
             );
         }
         enriched.push(obj);
