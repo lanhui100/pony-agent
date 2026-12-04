@@ -242,6 +242,11 @@ pub trait SubagentTurnEngine: Send + Sync {
             request.parent_traceparent,
         )
     }
+
+    /// 请求按子会话 id 取消正在运行的子智能体 turn；命中活跃或级联取消目标时返回 `true`。
+    fn cancel_session(&self, _session_id: &str) -> bool {
+        false
+    }
 }
 
 static SUBAGENT_ENGINE: OnceLock<Arc<dyn SubagentTurnEngine>> = OnceLock::new();
@@ -570,6 +575,31 @@ pub struct HostTurnEngine {
     pub state_tracker: Option<Arc<crate::agent::agent_state_tracker::AgentStateTracker>>,
     /// P0-C：可选实例级冷却注册表；`Some` 时透传给子代理独立建栈的 runtime。
     pub cooldown_registry: Option<Arc<crate::agent::provider::ProviderCooldownRegistry>>,
+    /// 进程内活跃子会话取消令牌表：供 `interrupt_agent` 等控制面按 `session_id` 精确取消。
+    active_cancellations: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<String, Arc<pony_protocol::budget::CancellationToken>>,
+        >,
+    >,
+}
+
+struct ActiveCancellationGuard {
+    registry: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<String, Arc<pony_protocol::budget::CancellationToken>>,
+        >,
+    >,
+    session_id: String,
+}
+
+impl Drop for ActiveCancellationGuard {
+    fn drop(&mut self) {
+        let mut map = self
+            .registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.remove(&self.session_id);
+    }
 }
 
 impl Default for HostTurnEngine {
@@ -579,6 +609,26 @@ impl Default for HostTurnEngine {
 }
 
 impl HostTurnEngine {
+    /// 把本次 turn 的取消令牌登记进活跃表，返回的 guard 在 drop 时自动摘除。
+    ///
+    /// 抽成方法而非内联：`run_turn_with_request` 已逼近单函数 200 行门禁，
+    /// 登记+guard 构造内联会让它越界；登记逻辑与 `cancel_session` 的读取侧
+    /// 同源（同一 `active_cancellations` 表），放在一起便于对照。
+    fn register_active_cancellation(
+        &self,
+        session_id: String,
+        turn_cancel: &Arc<pony_protocol::budget::CancellationToken>,
+    ) -> ActiveCancellationGuard {
+        self.active_cancellations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id.clone(), Arc::clone(turn_cancel));
+        ActiveCancellationGuard {
+            registry: Arc::clone(&self.active_cancellations),
+            session_id,
+        }
+    }
+
     /// 无父上下文的引擎：`workspace_root = None`，`run_turn` 回落默认工作区根。
     pub fn new() -> Self {
         Self {
@@ -588,6 +638,9 @@ impl HostTurnEngine {
             cancel_tree: None,
             state_tracker: None,
             cooldown_registry: None,
+            active_cancellations: Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
         }
     }
 
@@ -901,6 +954,7 @@ impl HostTurnEngine {
             return Err("subagent_cancelled".to_string());
         }
         let worker_turn_cancel = Arc::clone(&turn_cancel);
+        let _active_cancel_guard = self.register_active_cancellation(session_id.clone(), &turn_cancel);
         let effective_workspace_root = worktree_lease
             .as_ref()
             .map(|lease| lease.worktree_path().to_path_buf())
@@ -933,8 +987,9 @@ impl HostTurnEngine {
             let _ = tx.send(run_subagent_worker_turn(worker_spec));
         });
 
-        // 4) 超时检测：≤1s 粒度 recv_timeout 自旋。
-        let deadline = Duration::from_millis(request.timeout_ms);
+        // 4) 超时与取消检测：`timeout_ms == 0` 时不设壁钟硬超时（由取消令牌/步数/Token预算控制）；
+        // `timeout_ms > 0` 时保持 ≤100ms 粒度轮询并严格执行 `subagent_timeout`。
+        let deadline = (request.timeout_ms > 0).then(|| Duration::from_millis(request.timeout_ms));
         let started = Instant::now();
         loop {
             let external_cancelled = child_token
@@ -942,7 +997,8 @@ impl HostTurnEngine {
                 .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
                 || parent_turn_cancel
                     .as_deref()
-                    .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled);
+                    .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
+                || turn_cancel.is_cancelled();
             if external_cancelled {
                 turn_cancel.cancel();
                 let _ = rx.recv_timeout(Duration::from_millis(500));
@@ -952,23 +1008,27 @@ impl HostTurnEngine {
                 self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Cancelled);
                 return Err("subagent_cancelled".to_string());
             }
-            if started.elapsed() >= deadline {
-                // 阶段 ②：超时即触发取消令牌，真中止 LLM follow-up 与子进程组，避免幽灵写。
-                turn_cancel.cancel();
-                let _ = rx.recv_timeout(Duration::from_millis(500));
-                if worker.is_finished() {
-                    let _ = worker.join();
+            if let Some(deadline) = deadline {
+                if started.elapsed() >= deadline {
+                    // 阶段 ②：超时即触发取消令牌，真中止 LLM follow-up 与子进程组，避免幽灵写。
+                    turn_cancel.cancel();
+                    let _ = rx.recv_timeout(Duration::from_millis(500));
+                    if worker.is_finished() {
+                        let _ = worker.join();
+                    }
+                    self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Failed("subagent_timeout"));
+                    return Err(format!(
+                        "subagent_timeout: session_id={} cancelled after {}ms",
+                        session_id, request.timeout_ms
+                    ));
                 }
-                self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Failed("subagent_timeout"));
-                return Err(format!(
-                    "subagent_timeout: session_id={} cancelled after {}ms",
-                    session_id, request.timeout_ms
-                ));
             }
             let wait = deadline
-                .checked_sub(started.elapsed())
-                .unwrap_or(Duration::ZERO)
-                .min(Duration::from_millis(100));
+                .map_or(Duration::from_millis(100), |d| {
+                    d.checked_sub(started.elapsed())
+                        .unwrap_or(Duration::ZERO)
+                        .min(Duration::from_millis(100))
+                });
             match rx.recv_timeout(wait) {
                 Ok(Ok(turn_result)) => {
                     let _ = worker.join();
@@ -1542,6 +1602,31 @@ impl SubagentTurnEngine for HostTurnEngine {
             .unwrap_or_else(|| self.resolved_workspace_root());
         self.run_turn_with_request(request, root)
     }
+
+    fn cancel_session(&self, session_id: &str) -> bool {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut hit = false;
+        let active_token = {
+            let map = self
+                .active_cancellations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.get(trimmed).cloned()
+        };
+        if let Some(token) = active_token {
+            token.cancel();
+            hit = true;
+        }
+        if let Some(tree) = self.cancel_tree.as_ref() {
+            if tree.cancel_session_tree(trimmed) > 0 {
+                hit = true;
+            }
+        }
+        hit
+    }
 }
 
 #[cfg(test)]
@@ -1775,5 +1860,37 @@ mod tests {
             "未注册 root 必须返回 None，不得回退默认 workspace"
         );
         let _ = std::fs::remove_dir(&root_dir);
+    }
+
+    #[test]
+    fn host_turn_engine_cancel_session_cancels_registered_token_and_ignores_unknown() {
+        let engine = HostTurnEngine::new();
+        assert!(
+            !engine.cancel_session("   "),
+            "空白 session_id 不得命中取消"
+        );
+        assert!(
+            !engine.cancel_session("subagent-nonexistent"),
+            "未注册的 session_id 必须返回 false"
+        );
+
+        let token = Arc::new(pony_protocol::budget::CancellationToken::new());
+        {
+            let mut map = engine
+                .active_cancellations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.insert("subagent-live-1".to_string(), Arc::clone(&token));
+        }
+
+        assert!(!token.is_cancelled());
+        assert!(
+            engine.cancel_session("subagent-live-1"),
+            "已注册的活跃子会话必须返回 true"
+        );
+        assert!(
+            token.is_cancelled(),
+            "cancel_session 必须真正触发 CancellationToken::cancel()"
+        );
     }
 }

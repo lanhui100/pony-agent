@@ -50,6 +50,7 @@ fn test_ac01_subagent_dispatch() {
         write_scopes: None,
         allowed_tools: None,
         use_worktree: None,
+        timeout_ms: None,
     };
     let res = subagent(args).expect("subagent call should succeed");
     assert!(!res.subagent_id.is_empty());

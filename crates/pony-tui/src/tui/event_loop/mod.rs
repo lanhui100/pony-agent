@@ -23,7 +23,7 @@ use crate::tui::{
     apply_terminal_reentry, archive_command_arg, classify_input_poll, composer_buffer_for_dispatch,
     composer_control_action, composer_enter_action, composer_history_recall,
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
-    enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
+    enqueue_subagent_settlement_notice, enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
     input_is_alias, is_archive_shortcut, is_hide_process_shortcut, is_local_control_command,
     is_modal_mode, is_panel_command, is_permission_mode_shortcut, is_session_mutating_command,
     is_suspend_shortcut, is_ui_idle_for_dispatch, key_class_label, kill_selected_job,
@@ -327,6 +327,12 @@ pub(crate) fn tui_event_loop(
         // 按 GLANCE_REFRESH_MS 节流刷新。
         if status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane) {
             ctx.state.last_drawer_hit_map = None;
+            ctx.dirty = true;
+        }
+
+        // 后台子智能体结算通知自动入队：仅在主会话视图消费，复用下方 C15 派发闸门
+        // 在父会话空闲时自动唤醒新一轮 turn（流式/有草稿时自动排队）。
+        if consume_subagent_settlements(&mut ctx.state) {
             ctx.dirty = true;
         }
 
@@ -1349,6 +1355,29 @@ pub(crate) fn tui_event_loop(
     // 终端恢复已统一由 run_tui 的 T2c 保证器执行（catch_unwind 外层）。
     // 返回最终 session id：退出提示 `pony resume <id>` 必须指向**这一轮真实会话**。
     Ok(ctx.state.session_id)
+}
+
+/// 消费后台子智能体结算通知并入队，返回是否改变了界面状态。
+///
+/// 抽成函数而非内联：`tui_event_loop` 已逼近单函数行数门禁。语义与原内联块一致：
+/// 仅在主会话视图（`sub_session.is_none()`）消费；复用 C15 派发闸门，由其在父会话
+/// 空闲时自动提交唤醒，流式/有草稿时自动排队。
+fn consume_subagent_settlements(state: &mut TuiState) -> bool {
+    if state.sub_session.is_some() {
+        return false;
+    }
+    let notices = pony_agent_core::agent::orchestration::drain_subagent_settlements_for_session(
+        &state.session_id,
+    );
+    if notices.is_empty() {
+        return false;
+    }
+    let message = pony_agent_core::agent::orchestration::format_subagent_settlement_message(&notices);
+    if !enqueue_subagent_settlement_notice(&mut state.queued_user_messages, &message) {
+        return false;
+    }
+    state.set_status_notice("子智能体已结束 · 已自动回传结果");
+    true
 }
 
 fn handle_normal_vertical_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) {

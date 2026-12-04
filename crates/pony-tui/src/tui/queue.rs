@@ -29,6 +29,39 @@ pub fn push_queued_message(queue: &mut Vec<String>, text: &str) -> bool {
     true
 }
 
+/// 后台子智能体结算通知专用前缀（与 `format_subagent_settlement_message` 保持同源，
+/// 便于满队列合并时识别末尾通知条）。
+const SUBAGENT_SETTLEMENT_HEADER: &str = "[子智能体结算通知]";
+
+/// 将后台子智能体结算通知推入排队消息队列。
+///
+/// 队列未满时追加到队尾；若队列已达 `MAX_QUEUED_MESSAGES` 上限且队尾本身是一条
+/// `[子智能体结算通知]`，则将新通知条目合并到该条末尾，避免静默丢失。
+pub fn enqueue_subagent_settlement_notice(queue: &mut Vec<String>, text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if queue.len() < MAX_QUEUED_MESSAGES {
+        queue.push(trimmed.to_string());
+        return true;
+    }
+    if let Some(last) = queue
+        .last_mut()
+        .filter(|item| item.starts_with(SUBAGENT_SETTLEMENT_HEADER))
+    {
+        let body = trimmed
+            .strip_prefix(SUBAGENT_SETTLEMENT_HEADER)
+            .map_or(trimmed, str::trim_start);
+        if !body.is_empty() {
+            last.push('\n');
+            last.push_str(body);
+        }
+        return true;
+    }
+    false
+}
+
 /// 取走队首一条待派发消息（FIFO）。空队列立即 `None`，不阻塞。
 /// 单飞不变量：同一时刻最多 1 条排队消息在飞（NFR `queue_drain_single_flight`）。
 pub fn drain_next_queued(state: &mut TuiState) -> Option<QueuedUserMessage> {
@@ -326,4 +359,40 @@ pub fn is_modal_mode(mode: &InteractionMode) -> bool {
             // `/models` 的窗口编辑器：Enter 是「保存窗口」，绝不能被当成「提交排队消息」。
             | InteractionMode::EditingModelWindow
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enqueue_subagent_settlement_notice_handles_empty_normal_and_full_merge() {
+        let mut queue = Vec::new();
+        assert!(!enqueue_subagent_settlement_notice(&mut queue, "   "));
+
+        let first = "[子智能体结算通知]\n以下后台子智能体已结束：\n- subagent-1（任务1）状态：已完成";
+        assert!(enqueue_subagent_settlement_notice(&mut queue, first));
+        assert_eq!(queue.len(), 1);
+
+        // 填充至上限，且让末尾元素是另一条结算通知
+        while queue.len() < MAX_QUEUED_MESSAGES - 1 {
+            queue.push(format!("user-msg-{}", queue.len()));
+        }
+        queue.push("[子智能体结算通知]\n以下后台子智能体已结束：\n- subagent-2（任务2）状态：已完成".to_string());
+        assert_eq!(queue.len(), MAX_QUEUED_MESSAGES);
+
+        // 满队列时末尾是结算通知 → 合并到末尾条目而不是丢弃
+        let third = "[子智能体结算通知]\n以下后台子智能体已结束，请根据结果继续处理或汇总：\n- subagent-3（任务3）状态：已超时";
+        assert!(enqueue_subagent_settlement_notice(&mut queue, third));
+        assert_eq!(queue.len(), MAX_QUEUED_MESSAGES);
+        let tail = queue.last().unwrap();
+        assert!(tail.contains("subagent-2"));
+        assert!(tail.contains("subagent-3"));
+
+        // 衔接 C15 派发闸门：空闲且无草稿时可取出第一条待派发
+        let mut state = TuiState::default();
+        assert!(enqueue_subagent_settlement_notice(&mut state.queued_user_messages, first));
+        let dispatched = take_next_queued_for_dispatch(&mut state, false, true, false, false);
+        assert_eq!(dispatched.as_deref(), Some(first));
+    }
 }

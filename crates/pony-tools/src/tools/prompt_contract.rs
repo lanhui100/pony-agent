@@ -81,6 +81,10 @@ pub fn prompt_non_tool_tokens() -> &'static [&'static str] {
         "write_scopes",
         // 团队策略段里 spawn_teammate / subagent 的可选入参名（工具白名单），是字段不是工具。
         "allowed_tools",
+        // 团队策略段里 subagent 后台协作条款的入参/字段名，是字段不是工具。
+        "run_in_background",
+        "subagent_id",
+        "timeout_ms",
     ]
 }
 
