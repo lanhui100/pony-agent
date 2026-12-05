@@ -992,7 +992,6 @@ fn run_turn_executes_batch_of_openai_tool_calls_and_backfills_one_assistant_plus
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
     let request_bodies = server.finish();
 

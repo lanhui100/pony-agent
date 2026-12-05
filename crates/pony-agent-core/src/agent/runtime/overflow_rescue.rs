@@ -792,7 +792,6 @@ mod tests {
             node_id: None,
             history: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         });
         handle.join().expect("mock server finished");
 
@@ -872,7 +871,6 @@ mod tests {
             node_id: None,
             history: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         }
     }
 

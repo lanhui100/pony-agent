@@ -141,7 +141,6 @@ fn turn_input(session_id: &str, message: &str) -> TurnInput {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     }
 }
 
@@ -838,4 +837,3 @@ fn ensure_history_graph_does_not_resurrect_cancelled_head() {
         "光标的 branch_head_node_id 绝不能被重置为已取消的 node_2"
     );
 }
-

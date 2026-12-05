@@ -1126,7 +1126,6 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
             history: spec.history,
             images: Vec::new(),
             workspace_id: spec.workspace_id,
-            plan_execution_approval: None,
             tool_authorization_mode: None,
         })
     })) {

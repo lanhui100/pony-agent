@@ -46,7 +46,6 @@ fn start_turn_stream_sync_fallback_for_initial_decision_does_not_emit_fake_ttft(
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
 
@@ -150,7 +149,6 @@ fn start_turn_stream_measures_first_token_latency_from_turn_start_across_tool_ho
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
 
@@ -275,7 +273,6 @@ fn start_turn_stream_uses_live_stream_for_deepseek_tool_followup() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
 
@@ -452,7 +449,6 @@ fn start_turn_stream_streams_duplicate_tool_recovery_answer() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
 
@@ -639,7 +635,6 @@ fn start_turn_stream_accumulates_token_usage_across_tool_followups() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
 
@@ -772,7 +767,6 @@ fn start_turn_stream_repairs_blank_tool_name_in_followup_stream() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
 
@@ -955,7 +949,6 @@ fn deepseek_tool_followup_uses_live_stream() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
 
@@ -1093,7 +1086,6 @@ fn deepseek_followup_replays_full_reasoning_from_fragmented_sse() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
 
@@ -1246,7 +1238,6 @@ fn deepseek_multi_hop_followup_preserves_structured_reasoning_content() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
 
@@ -1351,7 +1342,6 @@ fn governed_ask_suspends_turn_and_binds_waiting_user_without_provider_followup()
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
         RunTurnFacts {
             run_id: Some("run-ask-loop".to_string()),
@@ -1464,7 +1454,6 @@ fn governed_ask_stream_suspends_turn_and_binds_waiting_user_without_provider_fol
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
         RunTurnFacts {
             run_id: Some("run-ask-stream".to_string()),
@@ -1585,7 +1574,6 @@ fn governed_stream_normal_glob_tool_turn_completes() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
         RunTurnFacts {
             run_id: Some("run-repro-glob".to_string()),
@@ -1666,7 +1654,6 @@ fn governed_ask_stream_host_answer_resumes_injects_unique_terminal_result_with_o
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
         RunTurnFacts {
             run_id: Some("run-ask-stream-resume".to_string()),
@@ -1867,7 +1854,6 @@ fn wave15_multihop_stream_exposes_per_call_metrics_in_hop_events_and_persisted_t
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
 
@@ -2267,7 +2253,6 @@ fn start_turn_stream_executes_batch_of_tool_calls_and_backfills_one_assistant_pl
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
     let request_bodies = server.finish();
@@ -2383,7 +2368,6 @@ fn start_turn_stream_stops_batch_at_interactive_ask_and_leaves_remaining_calls_u
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
     let request_bodies = server.finish();
