@@ -1,0 +1,8 @@
+{"kind":"batch.start","model":"backlog-v3","batch_id":"20261204T163849Z-backlog-hygiene-e17a","surface":"backlog-hygiene","created_at":"2026-12-04T16:38:49.481Z"}
+{"kind":"resolve","at":"2026-12-04T16:38:49.643Z","id":"B1796122744831","evidence":"已于 PR #154 (387b6c09) 完整落地 crates/pony-cli/src/http_server.rs (HTTP/SSE控制面) 与 crates/pony-cli/src/acp_server.rs (双向JSON-RPC 2.0 ACP Server) 及集成测试 p2_a_http_sse_server.rs / p2_b_acp_server.rs"}
+{"kind":"resolve","at":"2026-12-04T16:38:49.797Z","id":"B1795772763060","evidence":"已于 PR #106 (8b4c2ea7) 落地 crates/pony-agent-core/src/agent/control_plane/goal_round_loop.rs 模块拆分并接入 control_plane/mod.rs 两处主循环"}
+{"kind":"resolve","at":"2026-12-04T16:38:49.953Z","id":"B1795777807725","evidence":"已于 PR #110 (9f7bf4a6) 落地 ZERO_SHA_RE 全零哨兵跳过逻辑于 scripts/check-independent-test-evidence.mjs 并补齐 .spec.sh:123-127 负样本测试"}
+{"kind":"resolve","at":"2026-12-04T16:38:50.109Z","id":"B1796376319582","evidence":"已于 PR #180 (1c0b0ad5) 修复 crates/pony-tui/src/tui/tests/cli_self_update_tests.rs:92-104，改用 fixture_version() 动态派生版本"}
+{"kind":"resolve","at":"2026-12-04T16:38:50.257Z","id":"B1795856895831","evidence":"已于 PR #146 (1dc0dcf9) 与 PR #147 (b5eb901f) 完成 crates/pony-tui/src/tui.rs 模块化拆解（14282→934行），且已从 scripts/file-size-baseline.json 豁免名单移除"}
+{"kind":"resolve","at":"2026-12-04T16:38:50.407Z","id":"B1795482616462","evidence":"已由 PR #176 (e218c846 / B1796347551032) 根治：在 crates/pony-protocol/src/dsml.rs 新增有状态 DsmlStreamFilter 并接入 openai_sse.rs，完整块还原工具调用、畸形/未闭合块 fail-closed 报错"}
+{"kind":"resolve","at":"2026-12-04T16:38:50.559Z","id":"B1795742457012","evidence":"scripts/install-cli.mjs:114,131-135 已改用 extractVersionToken 正则 /\\d+\\.\\d+\\.\\d+/ 提取版本，不再误取行尾平台 token"}
