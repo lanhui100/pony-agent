@@ -63,3 +63,4 @@ mod wave58_skill_parsing;
 mod wave5_1_b104_ratelimit;
 mod wave61_team_activation;
 mod wave_plan_goal_acceptance;
+mod non_tauri_harness_test;

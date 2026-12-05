@@ -49,3 +49,13 @@ check-decisions.mjs	.github/
 bump-version.ps1	scripts/
 bump-version.ps1	.github/
 check-decisions.mjs	tests/
+
+# B1795831358623 二档：退役 4 个 src-tauri 零消费探针与 2 个一次性 perf example（non_tauri_harness 已迁入 runtime_suite）
+decision_probe	src-tauri/
+direct_turn_probe	src-tauri/
+direct_turn_probe	crates/
+sse_turn_probe	src-tauri/
+trace_redteam_probe	src-tauri/
+perf_lazy	crates/
+perf_probe	crates/
+src/bin/non_tauri_harness	crates/
