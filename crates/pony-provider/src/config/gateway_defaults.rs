@@ -56,8 +56,7 @@ pub fn gateway_api_key_from_env_or_legacy_config() -> Option<String> {
 ///
 /// 为什么抽出来：这段构造（base_url 补 `/v1`、固定 `ponyllm` 命名、温度/输出上限、
 /// 能力位、`ThinkingParamPattern::None`）在两个 bin 里逐字重复了约 30 行。**选择策略**
-/// 仍然各自持有（TUI 是注册表优先，CLI 当前恒走网关——两者语义差异见 backlog
-/// B1795839268766，改动需人工裁决），本函数只固化「兜底形状」这一份事实。
+/// 均已对齐为「注册表优先、未命中时回落网关兜底」（B1795839268766），本函数只固化「兜底形状」这一份事实。
 pub fn gateway_fallback_selection(
     gateway_url: &str,
     api_key: Option<String>,
