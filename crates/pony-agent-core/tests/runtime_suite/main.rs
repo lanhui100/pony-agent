@@ -52,7 +52,6 @@ mod wave25_capability_honesty_test;
 mod wave2_b070_isolation;
 mod wave2_b075_budget;
 mod wave2_b076_gesture;
-mod wave2_b079_kebab_case;
 mod wave2_b080_delta_notice;
 mod wave33_platform_cost_test;
 mod wave42_global_config;

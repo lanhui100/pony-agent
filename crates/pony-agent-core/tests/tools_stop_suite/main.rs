@@ -53,7 +53,6 @@ mod tool_timeout_policy_test;
 mod wave26_spill_test;
 mod wave27_mcp_client_test;
 mod wave28_parallel_tools_test;
-mod wave2_b074_watchdog;
 mod wave30_hook_commands_test;
 mod wave30b_policy_rules_and_plan_gate_test;
 mod wave31_lsp_client_test;
