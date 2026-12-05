@@ -54,6 +54,7 @@ impl SlashCommand {
 pub const MAX_TIMEOUT_SECS: u64 = 86_400;
 
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "CLI 参数结构体承载多个独立布尔开关与显式传参标记")]
 pub struct CliArgs {
     pub subcommand: SubCommand,
     pub prompt: Option<String>,
