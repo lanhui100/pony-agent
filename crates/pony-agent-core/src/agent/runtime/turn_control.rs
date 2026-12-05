@@ -102,6 +102,7 @@ pub(super) fn suspension_is_unrecoverable(
                 !(host_approval_resume && request.session_id.is_some())
             }
             PendingControlRequestKind::Interaction => request.run_id.is_none(),
+            PendingControlRequestKind::ExternalEvent | PendingControlRequestKind::SubtaskWait => true,
         },
     }
 }
