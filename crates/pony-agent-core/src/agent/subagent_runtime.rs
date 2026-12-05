@@ -579,7 +579,7 @@ pub fn active_subagent_engine() -> Option<Arc<dyn SubagentTurnEngine>> {
             match scope.engine_state() {
                 ScopedEngineState::Bound(engine) => return Some(Some(engine)),
                 ScopedEngineState::Unwired => return Some(None),
-                ScopedEngineState::InheritGlobal => continue,
+                ScopedEngineState::InheritGlobal => {},
             }
         }
         None
