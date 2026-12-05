@@ -193,7 +193,6 @@ fn turn_input_sample() -> Value {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: Some("ws-contract".to_string()),
-        plan_execution_approval: None,
     };
     serde_json::to_value(&input).expect("TurnInput must serialize")
 }

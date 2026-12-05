@@ -275,10 +275,6 @@ fn e6_build_turn_input_propagates_active_workspace_id() {
     assert!(input.node_id.is_none(), "E6：node_id 必须保持 None");
     assert!(input.history.is_empty(), "E6：history 必须为空");
     assert!(input.images.is_empty(), "E6：images 必须为空");
-    assert!(
-        input.plan_execution_approval.is_none(),
-        "E6：plan_execution_approval 必须保持 None"
-    );
 
     // 未登记（None）时不得凭空产生 workspace_id，保持既有默认工作区行为。
     let mut plain = tui::TuiState::default();

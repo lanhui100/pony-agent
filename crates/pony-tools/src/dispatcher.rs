@@ -68,11 +68,6 @@ pub struct DispatchContext {
     /// `interaction_unavailable` instead of persisting a pending request.
     #[serde(default = "default_host_control_available")]
     pub host_control_available: bool,
-    /// W36 / PA-141（方案 b）：宿主注入的 Draft→Executing 审批证据。仅由宿主经
-    /// `DispatchContext`（或 `TurnInput` 透传）携带；模型工具参数**不是**审批来源（C-141-3）。
-    /// 绑定 `(session_id, plan_id)` 并带 TTL（`now_ms < expires_at_ms` 才有效，C-141-4/5）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan_execution_approval: Option<PlanExecutionApproval>,
     /// 前端传入的授权模式：read_only | workspace_write | full_access
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_authorization_mode: Option<String>,
@@ -96,15 +91,6 @@ pub struct DispatchContext {
     pub sanitize_env: bool,
 }
 
-/// 宿主审批证据（PA-141，C-141-1 serde 形状冻结：camelCase）。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlanExecutionApproval {
-    pub session_id: String,
-    pub plan_id: String,
-    pub expires_at_ms: u64,
-}
-
 fn default_host_control_available() -> bool {
     true
 }
@@ -117,7 +103,6 @@ impl Default for DispatchContext {
             turn_id: None,
             workspace_root: None,
             host_control_available: true,
-            plan_execution_approval: None,
             tool_authorization_mode: None,
             turn_cancellation: None, acp_permission: None,
             turn_kind: crate::turn_kind::TurnKind::DirectHuman,

@@ -150,7 +150,6 @@ pub(crate) fn resume_goal_rounds_after_host_answer(
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     };
     let turn_id = format!("{run_id}-goal-{round}-{}", now_ms());
     let (_, prepared) = control_plane.prepare_continue_graph_run_stream(
