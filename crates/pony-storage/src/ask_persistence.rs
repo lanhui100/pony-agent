@@ -982,4 +982,3 @@ impl AskPersistenceStore for SqliteAskStore {
             .map_err(|error| format!("ask_store_write_failed: {error}"))
     }
 }
-

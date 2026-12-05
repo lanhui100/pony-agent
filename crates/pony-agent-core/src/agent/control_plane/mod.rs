@@ -172,6 +172,7 @@ pub struct HostControlPlaneBuilder {
     subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
     storage_port: Option<Arc<dyn pony_storage::storage_port::StoragePort>>,
     session_cache_config: Option<pony_storage::session_lru::SessionLruConfig>,
+    lease_store_path: Option<std::path::PathBuf>,
 }
 
 impl HostControlPlaneBuilder {
@@ -189,6 +190,7 @@ impl HostControlPlaneBuilder {
             subagent_queue_config: None,
             storage_port: None,
             session_cache_config: None,
+            lease_store_path: None,
         }
     }
 
@@ -291,10 +293,23 @@ impl HostControlPlaneBuilder {
         self
     }
 
+    /// P0-3：显式配置心跳租约持久化文件路径（用于进程重启后自动恢复 `Interrupted`）。
+    #[must_use]
+    pub fn lease_store_path(mut self, path: std::path::PathBuf) -> Self {
+        self.lease_store_path = Some(path);
+        self
+    }
+
+    /// P0-3：按单源数据目录挂载默认 `agent-leases.json` 心跳租约持久化（供桌面端与 TUI 生产入口使用）。
+    #[must_use]
+    pub fn with_default_lease_persistence(self) -> Self {
+        self.lease_store_path(agent_state_commands::default_agent_lease_store_path())
+    }
+
     pub fn build(self) -> HostControlPlane {
         let has_custom_goal_scope = self.goal_scope.is_some();
         let (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, mut runtime) =
-            agent_state_commands::build_p0_infra_and_runtime(self.runtime, self.goal_scope, self.subagent_queue_config);
+            agent_state_commands::build_p0_infra_and_runtime(self.runtime, self.goal_scope, self.subagent_queue_config, self.lease_store_path);
         let capability_registry = runtime.capability_registry_handle();
         let sessions_rwlock = runtime.sessions_handle();
         // PA-091：注册事件持久化通道（缓冲 + turn 终态 flush）。
@@ -708,6 +723,10 @@ pub(crate) fn approval_is_listable(
 impl HostControlPlane {
     pub fn new() -> Self {
         DesktopHostPreset::build()
+    }
+
+    pub fn builder() -> HostControlPlaneBuilder {
+        DesktopHostPreset::builder()
     }
 
     pub fn with_runtime(runtime: AgentRuntime) -> Self {

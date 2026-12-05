@@ -48,6 +48,7 @@ pub(crate) fn build_control_plane(workspace: &std::path::Path, gateway_url: &str
         .workspace_root(workspace.to_path_buf());
 
     HostControlPlaneBuilder::desktop()
+        .with_default_lease_persistence()
         .runtime_builder(runtime_builder)
         .build()
 }
