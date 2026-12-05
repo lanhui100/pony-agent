@@ -236,7 +236,7 @@ pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
         let action_rows = if ask.is_custom_input_active { 2 } else { 1 };
         let needed = 6 + plan_rows + action_rows;
         let cap = if width >= 60 { 26 } else { 20 };
-        return (needed as u16).min(cap).max(8);
+        return u16::try_from(needed).unwrap_or(cap).clamp(8, cap);
     }
     let prompt = ask
         .current_question()
@@ -415,15 +415,15 @@ pub fn render_ask_inline(f: &mut Frame, area: Rect, state: &TuiState) {
 /// 在任意终端宽高下优先保证操作行/输入框与退出出口可见（预算紧张时先压缩空行与正文行数），
 /// 并向 `ask.plan_max_scroll` 回写当前视口最大滚动偏移，保证上下滚动不卡死。
 fn render_plan_review_inline(
-    f: &mut Frame,
+    f: &mut Frame<'_>,
     area: Rect,
     state: &TuiState,
     ask: &AskUserState,
     review: &PlanReviewIntent,
 ) {
     fill(f, area, theme::CANVAS);
-    let width = area.width as usize;
-    let budget = area.height as usize;
+    let width = usize::from(area.width);
+    let budget = usize::from(area.height);
     let compact_width = width < 48;
     let indent = if compact_width {
         " ".to_string()
@@ -445,7 +445,7 @@ fn render_plan_review_inline(
         tail.push(blank());
     }
     if ask.is_custom_input_active {
-        let caret = if state.spinner_tick % 2 == 0 { CARET } else { "" };
+        let caret = if state.spinner_tick.is_multiple_of(2) { CARET } else { "" };
         let raw_input = if ask.custom_input.is_empty() {
             format!("修改意见› 输入后回车提交{caret}")
         } else {

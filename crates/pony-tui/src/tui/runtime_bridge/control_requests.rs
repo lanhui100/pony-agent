@@ -748,13 +748,19 @@ pub(crate) fn submit_ask_answers(
 /// - 批准：`{"answer": approve_label}`；
 /// - 要求修改：`{"answer": keep_planning_label, "approved": false, "feedback": ...}`，
 ///   确保用户输入任何文本（哪怕是「批准执行」/「approve」）也绝不会误触发批准解锁。
-pub fn plan_review_answer_json(
-    approve: bool,
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PlanReviewAction {
+    Approve,
+    KeepPlanning,
+}
+
+pub(crate) fn plan_review_answer_json(
+    action: PlanReviewAction,
     approve_label: &str,
     keep_planning_label: &str,
     feedback: Option<&str>,
 ) -> serde_json::Value {
-    if approve {
+    if matches!(action, PlanReviewAction::Approve) {
         serde_json::json!({ "answer": approve_label })
     } else {
         let trimmed = feedback.map(str::trim).filter(|s| !s.is_empty());

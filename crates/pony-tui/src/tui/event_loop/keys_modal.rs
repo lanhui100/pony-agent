@@ -11,7 +11,7 @@ use crate::tui::{
     plan_mode_consumes_key, refresh_session_selector, report_control_request_error,
     resolve_active_provider_id, resume_list, return_to_main_session, rewind,
     snapshot_contains_request, spawn_model_discovery, sub_session_switch_blocked,
-    plan_review_answer_json, submit_ask_answer_json, submit_ask_answers, switch_session_scope, sync_pending_control_request, toggle_archived_session,
+    PlanReviewAction, plan_review_answer_json, submit_ask_answer_json, submit_ask_answers, switch_session_scope, sync_pending_control_request, toggle_archived_session,
     workspace_display_label,
 };
 
@@ -723,9 +723,9 @@ fn handle_plan_review_key(ctx: &mut EventLoopCtx<'_>, key: KeyEvent) -> Option<K
             ctx.dirty = true;
             Some(KeyFlow::ContinueLoop)
         }
-        KeyCode::Char('a') | KeyCode::Char('A') if !input_active => {
+        KeyCode::Char('a' | 'A') if !input_active => {
             let payload = plan_review_answer_json(
-                true,
+                PlanReviewAction::Approve,
                 &review.approve_label,
                 &review.keep_planning_label,
                 None,
@@ -750,7 +750,7 @@ fn handle_plan_review_key(ctx: &mut EventLoopCtx<'_>, key: KeyEvent) -> Option<K
             ctx.dirty = true;
             Some(KeyFlow::ContinueLoop)
         }
-        KeyCode::Char('r') | KeyCode::Char('R') if !input_active => {
+        KeyCode::Char('r' | 'R') if !input_active => {
             if let Some(ref mut ask) = ctx.state.ask_user_state {
                 ask.is_custom_input_active = true;
             }
@@ -786,7 +786,7 @@ fn handle_plan_review_key(ctx: &mut EventLoopCtx<'_>, key: KeyEvent) -> Option<K
                 .map(|ask| ask.custom_input.trim().to_string())
                 .unwrap_or_default();
             let payload = plan_review_answer_json(
-                false,
+                PlanReviewAction::KeepPlanning,
                 &review.approve_label,
                 &review.keep_planning_label,
                 (!typed.is_empty()).then_some(typed.as_str()),

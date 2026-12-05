@@ -189,7 +189,7 @@ fn p1_plan_review_intent_narrows_and_renders_dedicated_decision_panel() {
 fn p1_adversarial_plan_review_feedback_narrowing_scroll_and_narrow_viewport() {
     for adversarial in ["批准执行", "approve", "APPROVE", " 批准执行 "] {
         let payload = super::runtime_bridge::plan_review_answer_json(
-            false,
+            super::runtime_bridge::PlanReviewAction::KeepPlanning,
             "批准执行",
             "继续规划",
             Some(adversarial),

@@ -601,9 +601,11 @@ pub fn render_plan_panel_stub(f: &mut Frame<'_>, state: &TuiState) {
     } else {
         area.height
     };
-    let pw = (((u32::from(area.width) * 86) / 100) as u16)
+    let pw = u16::try_from((u32::from(area.width) * 86) / 100)
+        .unwrap_or(max_w)
         .clamp(24u16.min(max_w), max_w);
-    let ph = (((u32::from(area.height) * 84) / 100) as u16)
+    let ph = u16::try_from((u32::from(area.height) * 84) / 100)
+        .unwrap_or(max_h)
         .clamp(8u16.min(max_h), max_h);
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(pw)) / 2,
@@ -652,7 +654,7 @@ pub fn render_plan_panel_stub(f: &mut Frame<'_>, state: &TuiState) {
     };
 
     let content_w = inner_w.saturating_sub(4).max(8);
-    let plan_text = plan.plan.as_deref().map(str::trim).unwrap_or("");
+    let plan_text = plan.plan.as_deref().map_or("", str::trim);
     if plan_text.is_empty() {
         state.plan_panel_max_scroll.set(0);
         lines.push(Line::from(vec![
