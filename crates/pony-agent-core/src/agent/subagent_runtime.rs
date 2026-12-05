@@ -945,6 +945,7 @@ impl HostTurnEngine {
         let max_tokens = request.max_tokens;
         let parent_turn_cancel = request.cancellation.cloned();
         let turn_cancel = Arc::new(pony_protocol::budget::CancellationToken::new());
+        if let Some(tok) = child_token.as_ref() { let tc = Arc::clone(&turn_cancel); tok.on_cancel(move || tc.cancel()); }
         if parent_turn_cancel
             .as_deref()
             .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)

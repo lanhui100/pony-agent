@@ -5,8 +5,9 @@
 //! 背景：旧实现按 `session_id` 索引，同会话两轮并发时停止 A 会把 B 的句柄一起 abort。
 //! wave-60 起 key 改为 `turn_id` —— 停止一轮只影响该轮自己的表项。
 //!
-//! **已知事实（不得对外谎报）**：`spawn_blocking` 不可抢占，`abort_turn` 成功只代表
-//! 表项回收/取消通知已发出，不代表任务已停止；用户可见的"已停止"只能由终态事件驱动。
+//! **已知事实（不得对外谎报）**：`spawn_blocking` 在 OS 层不可强杀单线程，但 P0-2 已在
+//! `tauri_adapter::run_stream_task` 接入 `cancel_tree` 联动与 1s 有界抢占（超时即释放并发槽位并由
+//! 后台 reaper 回收 sink）；用户可见的"已停止"仍严格由终态事件驱动。
 use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::async_runtime::JoinHandle;
