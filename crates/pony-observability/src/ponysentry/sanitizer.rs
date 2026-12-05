@@ -2,12 +2,12 @@ use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-static RE_UNIX_HOME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"/home/[^/\s]+").unwrap());
-static RE_MAC_HOME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"/Users/[^/\s]+").unwrap());
-static RE_WIN_HOME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)[A-Za-z]:\\Users\\[^\s\\]+").unwrap());
+static RE_UNIX_HOME: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"/home/[^/\s]+").ok());
+static RE_MAC_HOME: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"/Users/[^/\s]+").ok());
+static RE_WIN_HOME: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)[A-Za-z]:\\Users\\[^\s\\]+").ok());
 
 // ── 裸 token 形态（P0-1 安全前置）───────────────────────────────────────────────
 //
@@ -18,40 +18,40 @@ static RE_WIN_HOME: LazyLock<Regex> =
 // 取向：**宁可多脱敏**。这些前缀（`sk-` / `ghp_` / `xox?-` / `AKIA` / `AIza`）在正常业务文本中
 // 极少出现，误伤代价远小于漏报代价。
 /// OpenAI / Anthropic 形态（含 `sk-ant-`、`sk-proj-` 等变体）：`sk-` 后 ≥16 个 token 字符。
-static RE_SK_TOKEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bsk-[A-Za-z0-9_-]{16,}").unwrap());
+static RE_SK_TOKEN: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\bsk-[A-Za-z0-9_-]{16,}").ok());
 /// GitHub 形态：`ghp_` / `gho_` / `ghs_` / `ghu_` + ≥20 位。
-static RE_GITHUB_TOKEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bgh[pous]_[A-Za-z0-9]{20,}").unwrap());
+static RE_GITHUB_TOKEN: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\bgh[pous]_[A-Za-z0-9]{20,}").ok());
 /// Slack 形态：`xox[abposr]-` + ≥10 位。
-static RE_SLACK_TOKEN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bxox[abposr]-[A-Za-z0-9-]{10,}").unwrap());
+static RE_SLACK_TOKEN: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\bxox[abposr]-[A-Za-z0-9-]{10,}").ok());
 /// AWS Access Key ID 形态。
-static RE_AWS_ACCESS_KEY_ID: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bAKIA[0-9A-Z]{16}\b").unwrap());
+static RE_AWS_ACCESS_KEY_ID: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\bAKIA[0-9A-Z]{16}\b").ok());
 /// Google API key 形态。
-static RE_GOOGLE_API_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\bAIza[0-9A-Za-z_-]{35,}").unwrap());
+static RE_GOOGLE_API_KEY: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\bAIza[0-9A-Za-z_-]{35,}").ok());
 
-static RE_BEARER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)bearer\s+[a-zA-Z0-9_\.\-]{10,}").unwrap());
-static RE_BASIC: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)basic\s+[a-zA-Z0-9+/=]{10,}").unwrap());
+static RE_BEARER: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)bearer\s+[a-zA-Z0-9_\.\-]{10,}").ok());
+static RE_BASIC: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)basic\s+[a-zA-Z0-9+/=]{10,}").ok());
 
 /// 敏感键名判定（Wave-4.1 L3-A #6）：由「整名精确匹配」改为**子串/后缀匹配**，
 /// 以覆盖 `otelToken` / `client_secret` / `dbPassword` / `aws_credentials` 这类真实命名。
 ///
 /// 安全取向：宁可多脱敏也不漏。计量类键（`input_tokens` / `tokenCount` 等）
 /// 由 [`is_metric_or_token_count_key`] 在匹配前白名单直通，避免误伤诊断数据。
-static SENSITIVE_KEY_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+static SENSITIVE_KEY_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
         r"(?i)(token|secret|password|passwd|credential|api_?key|apikey|authorization|cookie|private_?key)",
     )
-    .unwrap()
+    .ok()
 });
 
-static RE_KEY_VALUE_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)"(token|password|passwd|secret|api_key|apikey|access_token|refresh_token|authorization|credential)"\s*:\s*"[^"]+""#).unwrap()
+static RE_KEY_VALUE_SECRET: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?i)"(token|password|passwd|secret|api_key|apikey|access_token|refresh_token|authorization|credential)"\s*:\s*"[^"]+""#).ok()
 });
 
 /// 计量/用量键**精确白名单**（Wave-4.1 H2）。
@@ -84,29 +84,42 @@ pub fn sanitize(input: &str) -> String {
     let mut s = input.to_string();
 
     // 1. Path redaction
-    s = RE_UNIX_HOME.replace_all(&s, "[USER_HOME]").to_string();
-    s = RE_MAC_HOME.replace_all(&s, "[USER_HOME]").to_string();
-    s = RE_WIN_HOME.replace_all(&s, "[USER_HOME]").to_string();
+    for re in [&*RE_UNIX_HOME, &*RE_MAC_HOME, &*RE_WIN_HOME].into_iter().flatten() {
+        s = re.replace_all(&s, "[USER_HOME]").into_owned();
+    }
 
     // 2. Bearer / Basic tokens
-    s = RE_BEARER.replace_all(&s, "Bearer [REDACTED_SECRET]").to_string();
-    s = RE_BASIC.replace_all(&s, "Basic [REDACTED_SECRET]").to_string();
+    if let Some(re) = RE_BEARER.as_ref() {
+        s = re.replace_all(&s, "Bearer [REDACTED_SECRET]").into_owned();
+    }
+    if let Some(re) = RE_BASIC.as_ref() {
+        s = re.replace_all(&s, "Basic [REDACTED_SECRET]").into_owned();
+    }
 
     // 2b. 裸 token 形态（P0-1）：无键名/无 `Bearer` 前缀也要脱敏。
     // 顺序放在 Bearer/Basic 之后：带前缀的形态已整体替换，此处只兜裸 token。
-    s = RE_SK_TOKEN.replace_all(&s, "[REDACTED_SECRET]").to_string();
-    s = RE_GITHUB_TOKEN.replace_all(&s, "[REDACTED_SECRET]").to_string();
-    s = RE_SLACK_TOKEN.replace_all(&s, "[REDACTED_SECRET]").to_string();
-    s = RE_AWS_ACCESS_KEY_ID.replace_all(&s, "[REDACTED_SECRET]").to_string();
-    s = RE_GOOGLE_API_KEY.replace_all(&s, "[REDACTED_SECRET]").to_string();
+    for re in [
+        &*RE_SK_TOKEN,
+        &*RE_GITHUB_TOKEN,
+        &*RE_SLACK_TOKEN,
+        &*RE_AWS_ACCESS_KEY_ID,
+        &*RE_GOOGLE_API_KEY,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        s = re.replace_all(&s, "[REDACTED_SECRET]").into_owned();
+    }
 
     // 3. Key-Value secrets in JSON strings like {"apiKey": "xxx"}
-    s = RE_KEY_VALUE_SECRET
-        .replace_all(&s, |caps: &regex::Captures| {
-            let key = &caps[1];
-            format!(r#""{key}": "[REDACTED_SECRET]""#)
-        })
-        .to_string();
+    if let Some(re) = RE_KEY_VALUE_SECRET.as_ref() {
+        s = re
+            .replace_all(&s, |caps: &regex::Captures| {
+                let key = &caps[1];
+                format!(r#""{key}": "[REDACTED_SECRET]""#)
+            })
+            .into_owned();
+    }
 
     s
 }
@@ -127,7 +140,7 @@ fn sanitize_json_depth(value: &Value, depth: usize) -> Value {
                 if is_metric_or_token_count_key(k, v) {
                     // H2：仅「精确白名单键 + 数字值」直通，其余一律走脱敏分支。
                     out.insert(k.clone(), sanitize_json_depth(v, depth + 1));
-                } else if SENSITIVE_KEY_PATTERN.is_match(k) {
+                } else if SENSITIVE_KEY_PATTERN.as_ref().is_none_or(|re| re.is_match(k)) {
                     out.insert(k.clone(), Value::String("[REDACTED_SECRET]".to_string()));
                 } else {
                     out.insert(k.clone(), sanitize_json_depth(v, depth + 1));
@@ -281,5 +294,21 @@ mod tests {
         assert_eq!(sanitized["session_token_count"], "[REDACTED_SECRET]");
         assert_eq!(sanitized["TokenUsage"], "[REDACTED_SECRET]");
         assert_eq!(sanitized["max_tokens"], "[REDACTED_SECRET]");
+    }
+
+    #[test]
+    fn all_sanitizer_static_regexes_compile() {
+        assert!(RE_UNIX_HOME.is_some());
+        assert!(RE_MAC_HOME.is_some());
+        assert!(RE_WIN_HOME.is_some());
+        assert!(RE_SK_TOKEN.is_some());
+        assert!(RE_GITHUB_TOKEN.is_some());
+        assert!(RE_SLACK_TOKEN.is_some());
+        assert!(RE_AWS_ACCESS_KEY_ID.is_some());
+        assert!(RE_GOOGLE_API_KEY.is_some());
+        assert!(RE_BEARER.is_some());
+        assert!(RE_BASIC.is_some());
+        assert!(SENSITIVE_KEY_PATTERN.is_some());
+        assert!(RE_KEY_VALUE_SECRET.is_some());
     }
 }
