@@ -301,6 +301,10 @@ pub fn render_ask_inline(f: &mut Frame, area: Rect, state: &TuiState) {
             faint(),
         ));
     }
+    if let Some(hint) = ask_timed_pending_hint(ask.timed_pending_timeout_seconds) {
+        title_spans.push(Span::raw("  "));
+        title_spans.push(Span::styled(hint, faint()));
+    }
     head.push(Line::from(title_spans));
 
     // 问题正文**独占整块**：与「提问」chip 分行的原因是长问题折行后仍要能按段落阅读，
@@ -370,4 +374,53 @@ pub fn render_ask_inline(f: &mut Frame, area: Rect, state: &TuiState) {
         Paragraph::new(lines).style(Style::default().bg(theme::CANVAS)),
         area,
     );
+}
+
+/// O1-A（B1795745933149）：timed ask 模式下展示给用户的待答态提示（`timeoutSeconds >= 0` 时启用）。
+pub fn ask_timed_pending_hint(timeout_seconds: Option<i64>) -> Option<String> {
+    match timeout_seconds {
+        Some(secs) if secs >= 0 => Some(format!("待答（{secs}s 超时后保留可随时作答）")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod timed_pending_hint_tests {
+    use super::*;
+    use crate::tui::protocol::{AskUserQuestion, AskUserState};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    #[test]
+    fn render_ask_inline_displays_timed_pending_hint_only_when_non_negative() {
+        assert_eq!(
+            ask_timed_pending_hint(Some(120)).as_deref(),
+            Some("待答（120s 超时后保留可随时作答）")
+        );
+        assert_eq!(ask_timed_pending_hint(Some(-1)), None);
+        assert_eq!(ask_timed_pending_hint(None), None);
+
+        let mut state = TuiState::default();
+        let q = AskUserQuestion {
+            id: "q1".to_string(),
+            header: Some("确认".to_string()),
+            question: "是否继续？".to_string(),
+            options: vec![],
+            multi_select: false,
+        };
+        state.ask_user_state = Some(AskUserState::new("req-1".to_string(), vec![q]).with_timed_timeout(Some(120)));
+        let backend = TestBackend::new(80, 12);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|f| render_ask_inline(f, Rect::new(0, 0, 80, 12), &state))
+            .expect("draw ask inline");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(rendered.contains("120s"), "TUI 渲染应包含 timed 待答提示: {rendered}");
+    }
 }

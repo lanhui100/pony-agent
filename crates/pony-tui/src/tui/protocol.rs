@@ -137,6 +137,8 @@ pub struct AskUserState {
     pub is_custom_input_active: bool,
     /// 契约 F-M：已答集合（按提问顺序累积）；答完全部问题后由调用方一次性提交。
     pub answers: Vec<AskAnswer>,
+    /// O1-A（B1795745933149）：timed ask 超时秒数（`Some(secs >= 0)` 时标题栏渲染待答态提示）。
+    pub timed_pending_timeout_seconds: Option<i64>,
 }
 
 impl AskUserState {
@@ -150,9 +152,17 @@ impl AskUserState {
             custom_input: String::new(),
             is_custom_input_active: false,
             answers: Vec::new(),
+            timed_pending_timeout_seconds: None,
         };
         state.sync_custom_input_focus();
         state
+    }
+
+    /// O1-A：绑定 timed ask 超时秒数，用于在 TUI 标题栏渲染待答态提示。
+    #[must_use]
+    pub fn with_timed_timeout(mut self, timeout_seconds: Option<i64>) -> Self {
+        self.timed_pending_timeout_seconds = timeout_seconds;
+        self
     }
 
     /// 让「自定义输入」焦点与当前问题对齐。

@@ -322,9 +322,9 @@ impl ToolProvider for RecordingProvider {
 /// 顺序 = registry 顺序（ADR 0065：registry 位置是每次投影的唯一真值源）。
 const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     ("builtin:workspace_run_command", "Run", "execute", "model_visible", 0xaf509ca0aed2dd54),
-    // ask_user：HEAD 73857b6e（ADR 0117 端到端多选）给 schema 增加 `multiSelect`，但漏同步本 golden；
-    // 本次顺带补齐（属该已批准变更的收尾），非本卡 web_search 改造引入。
-    ("builtin:ask_user", "Ask", "interactive", "model_visible", 0x2450d4c82f154d1c),
+    // ask_user：O1-A（B1795745933149，ADR 2026-12-05-timed-ask-user-o1a-protocol）新增可选
+    // `timeoutSeconds`（默认 120、-1 硬等），属已批准协议演进，golden 同步更新。
+    ("builtin:ask_user", "Ask", "interactive", "model_visible", 0x62d2e1507fbb41a4),
     ("builtin:workspace_gather_context", "Read", "read", "model_visible", 0x5af475abe80c4c20),
     ("builtin:workspace_read_document", "ReadDocument", "read", "model_visible", 0x5769b65e6b8a7858),
     ("builtin:workspace_list_files", "List", "read", "model_visible", 0x01f988b03f5936aa),

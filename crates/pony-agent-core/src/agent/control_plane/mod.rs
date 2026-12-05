@@ -172,6 +172,7 @@ pub struct HostControlPlaneBuilder {
     subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
     storage_port: Option<Arc<dyn pony_storage::storage_port::StoragePort>>,
     session_cache_config: Option<pony_storage::session_lru::SessionLruConfig>,
+    default_ask_timeout_seconds: Option<i64>,
 }
 
 impl HostControlPlaneBuilder {
@@ -189,6 +190,7 @@ impl HostControlPlaneBuilder {
             subagent_queue_config: None,
             storage_port: None,
             session_cache_config: None,
+            default_ask_timeout_seconds: None,
         }
     }
 
@@ -288,6 +290,13 @@ impl HostControlPlaneBuilder {
         config: pony_storage::session_lru::SessionLruConfig,
     ) -> Self {
         self.session_cache_config = Some(config);
+        self
+    }
+
+    /// O1-A（B1795745933149）：为生产宿主启用 `ask_user` 默认 120 秒 timed 等待语义。
+    #[must_use]
+    pub fn with_default_timed_ask(mut self) -> Self {
+        self.default_ask_timeout_seconds = Some(pony_protocol::DEFAULT_ASK_TIMEOUT_SECONDS);
         self
     }
 
@@ -437,10 +446,8 @@ impl HostControlPlaneBuilder {
             self.graph_runs.unwrap_or_else(GraphRunStore::new),
         ));
         runtime.set_graph_run_store(Arc::clone(&graph_runs));
-        let ask_dispatcher = self
-            .ask_dispatcher
-            .or_else(|| runtime.governed_dispatcher())
-            .unwrap_or_else(default_ask_dispatcher);
+        let ask_dispatcher = self.ask_dispatcher.or_else(|| runtime.governed_dispatcher()).unwrap_or_else(default_ask_dispatcher);
+        if let Some(secs) = self.default_ask_timeout_seconds { ask_dispatcher.set_default_ask_timeout_seconds(Some(secs)); }
         // ADR 0074: one durable Ask store shared by the host surface and the dispatcher, so an Ask
         // created during a turn is persisted (version + nonce included) and recoverable after a
         // restart. Without a SQLite session store (in-memory/file test backends) the dispatcher

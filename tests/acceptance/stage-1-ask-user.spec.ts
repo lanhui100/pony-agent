@@ -56,6 +56,8 @@ function createAskToolCall(partial: Partial<AskToolCall> = {}): AskToolCall {
     callId: partial.callId !== undefined ? partial.callId : "call-1",
     runId: partial.runId !== undefined ? partial.runId : "run-1",
     arguments: partial.arguments !== undefined ? partial.arguments : { question: "继续？" },
+    output: partial.output,
+    result: partial.result,
     status: partial.status
   };
 }
@@ -468,6 +470,51 @@ describe("PA-114 Stage 1 ask_user acceptance (F1)", () => {
     expect(
       (wrapper.get('[data-testid="ask-user-typed-input"]').element as HTMLInputElement).value
     ).toBe("");
+    wrapper.unmount();
+  });
+
+  it("O1-A: renders timed-pending badge when matchingPending is active with timeoutSeconds >= 0", () => {
+    const askStore = useAskStore();
+    askStore.pendingAsks = [
+      createPendingAsk({
+        requestId: "ask-timed-1",
+        callId: "call-timed-1",
+        runId: "run-1",
+        prompt: "是否同步更新文档？"
+      })
+    ];
+    const wrapper = mount(AskUserToolCallCard, {
+      props: {
+        tool: createAskToolCall({
+          callId: "call-timed-1",
+          runId: "run-1",
+          status: "done",
+          arguments: { question: "是否同步更新文档？", timeoutSeconds: 120 },
+          output: JSON.stringify({ pending: true, callId: "call-timed-1", requestId: "ask-timed-1" })
+        })
+      }
+    });
+    expect(wrapper.find('[data-testid="ask-user-timed-pending-badge"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="ask-user-typed-input"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("O1-A: keeps waiting state (not done) when output has pending=true and matchingPending is not yet synced", () => {
+    const askStore = useAskStore();
+    askStore.pendingAsks = [];
+    const wrapper = mount(AskUserToolCallCard, {
+      props: {
+        tool: createAskToolCall({
+          callId: "call-timed-2",
+          runId: "run-1",
+          status: "done",
+          arguments: { question: "保留问题测试？", timeoutSeconds: 0 },
+          output: JSON.stringify({ pending: true, callId: "call-timed-2", requestId: "ask-timed-2" })
+        })
+      }
+    });
+    expect(wrapper.find('[data-testid="ask-user-waiting"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="ask-user-done"]').exists()).toBe(false);
     wrapper.unmount();
   });
 });

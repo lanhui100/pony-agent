@@ -49,6 +49,7 @@ pub(crate) fn build_control_plane(workspace: &std::path::Path, gateway_url: &str
 
     HostControlPlaneBuilder::desktop()
         .runtime_builder(runtime_builder)
+        .with_default_timed_ask()
         .build()
 }
 
