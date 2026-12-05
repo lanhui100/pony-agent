@@ -2,10 +2,16 @@ use pony_agent_core::agent::tools::{
     drain_inbox, list_agents, send_message, spawn_teammate,
     MessageDeliveryMode, ReadInboxArgs, SendMessageArgs, SpawnTeammateArgs, TeammateStatus,
 };
+use std::sync::Arc;
 use pony_agent_core::agent::orchestration::drive_teammate_turn;
+use pony_agent_core::agent::subagent_runtime::{enter_active_subagent_scope, SubagentRuntimeScope};
 
 #[test]
 fn test_teammate_bi_directional_communication_and_reply() {
+    // 显式隔离为未接线作用域，避免同进程其他测试注入的全局 SUBAGENT_ENGINE 劫持本用例。
+    let scope = Arc::new(SubagentRuntimeScope::new(None));
+    scope.set_unwired();
+    let _scope_guard = enter_active_subagent_scope(scope);
     // 1. 动态生成两名队员：alice 与 bob
     let alice = spawn_teammate(SpawnTeammateArgs {
         name: "alice".to_string(),
@@ -62,7 +68,13 @@ fn test_teammate_bi_directional_communication_and_reply() {
     // 4. 验证 bob 处理完成后向 lead 自动发送回执信件
     let lead_inbox = drain_inbox(ReadInboxArgs { target: "lead".to_string() }).expect("drain lead inbox");
     assert!(!lead_inbox.messages.is_empty(), "Bob should automatically report to lead");
-    assert!(lead_inbox.messages[0].content.contains("Teammate 'bob' finished turn"));
+    assert!(
+        lead_inbox
+            .messages
+            .iter()
+            .any(|msg| msg.content.contains("Teammate 'bob' finished turn")),
+        "lead inbox should contain Bob's completion report"
+    );
 
     // 5. 验证名册中 Alice 和 Bob 依然健康活跃
     let roster = list_agents().expect("list agents");

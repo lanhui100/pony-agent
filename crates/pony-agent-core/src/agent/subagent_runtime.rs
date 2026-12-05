@@ -408,8 +408,16 @@ pub fn subagent_gate_enter(prompt: &str) -> Result<SubagentInflightGuard, String
 ///
 /// 同一进程内可装配多个彼此隔离的 `SubagentRuntimeScope`，各自拥有独立的
 /// `SubagentTurnEngine`、并发上限与在途计数，互不串扰。
+#[derive(Clone, Default)]
+enum ScopedEngineState {
+    #[default]
+    InheritGlobal,
+    Bound(Arc<dyn SubagentTurnEngine>),
+    Unwired,
+}
+
 pub struct SubagentRuntimeScope {
-    engine: std::sync::RwLock<Option<Arc<dyn SubagentTurnEngine>>>,
+    engine: std::sync::RwLock<ScopedEngineState>,
     permit_queue: crate::agent::priority_queue::SubagentPermitQueue,
 }
 
@@ -438,7 +446,7 @@ pub struct ScopedSubagentInflightGuard {
 impl SubagentRuntimeScope {
     pub fn new(configured_max: Option<usize>) -> Self {
         Self {
-            engine: std::sync::RwLock::new(None),
+            engine: std::sync::RwLock::new(ScopedEngineState::InheritGlobal),
             permit_queue: crate::agent::priority_queue::SubagentPermitQueue::new(
                 configured_max,
                 crate::agent::priority_queue::SubagentQueueConfig::default(),
@@ -453,11 +461,30 @@ impl SubagentRuntimeScope {
             .engine
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard = Some(eng);
+        *guard = ScopedEngineState::Bound(eng);
     }
 
-    /// 读取本作用域的子代理引擎；若未显式绑定，可由调用方决定是否回落全局槽。
+    /// 显式将本作用域标记为“未接线”，阻断回落到进程级 `SUBAGENT_ENGINE` 全局槽。
+    ///
+    /// 主要用于隔离需要验证未接线 fail-closed / 无引擎回落路径的测试与受控场景。
+    pub fn set_unwired(&self) {
+        crate::agent::ensure_runtime_bridges();
+        let mut guard = self
+            .engine
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = ScopedEngineState::Unwired;
+    }
+
+    /// 读取本作用域显式绑定的子代理引擎；未绑定或显式未接线时返回 `None`。
     pub fn engine(&self) -> Option<Arc<dyn SubagentTurnEngine>> {
+        match self.engine_state() {
+            ScopedEngineState::Bound(eng) => Some(eng),
+            ScopedEngineState::InheritGlobal | ScopedEngineState::Unwired => None,
+        }
+    }
+
+    fn engine_state(&self) -> ScopedEngineState {
         self.engine
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -547,12 +574,20 @@ pub fn active_subagent_scope() -> Option<Arc<SubagentRuntimeScope>> {
 /// P1-A：解析当前生效的子代理引擎——优先取当前控制面实例作用域绑定的引擎，
 /// 仅在未绑定或不在控制面作用域内时回落进程级 `SUBAGENT_ENGINE` 槽。
 pub fn active_subagent_engine() -> Option<Arc<dyn SubagentTurnEngine>> {
-    if let Some(scope) = active_subagent_scope() {
-        if let Some(engine) = scope.engine() {
-            return Some(engine);
+    let resolved = ACTIVE_SUBAGENT_SCOPES.with(|stack| {
+        for scope in stack.borrow().iter().rev() {
+            match scope.engine_state() {
+                ScopedEngineState::Bound(engine) => return Some(Some(engine)),
+                ScopedEngineState::Unwired => return Some(None),
+                ScopedEngineState::InheritGlobal => continue,
+            }
         }
+        None
+    });
+    match resolved {
+        Some(engine_opt) => engine_opt,
+        None => subagent_engine(),
     }
-    subagent_engine()
 }
 
 /// 宿主默认引擎：独立 `AgentRuntimeBuilder` 建栈运行子代理 turn。
@@ -1892,5 +1927,38 @@ mod tests {
             token.is_cancelled(),
             "cancel_session 必须真正触发 CancellationToken::cancel()"
         );
+    }
+
+    #[test]
+    fn nested_inherit_global_scope_respects_outer_unwired_and_bound() {
+        struct DummyEngine(&'static str);
+        impl SubagentTurnEngine for DummyEngine {
+            fn run_turn(&self, _prompt: &str, _timeout_ms: u64) -> Result<SubagentRunOutcome, String> {
+                Ok(SubagentRunOutcome {
+                    final_text: self.0.to_string(),
+                    session_id: "dummy".to_string(),
+                })
+            }
+        }
+
+        // 外层 Unwired + 内层 InheritGlobal：内层不得击穿外层 Unwired 屏障回落全局槽
+        let outer_unwired = Arc::new(SubagentRuntimeScope::new(None));
+        outer_unwired.set_unwired();
+        let _g_outer = enter_active_subagent_scope(outer_unwired);
+        let inner_inherit = Arc::new(SubagentRuntimeScope::new(None));
+        let _g_inner = enter_active_subagent_scope(inner_inherit);
+        assert!(active_subagent_engine().is_none());
+        drop(_g_inner);
+        drop(_g_outer);
+
+        // 外层 Bound + 内层 InheritGlobal：内层应沿栈回溯到外层 Bound 引擎
+        let outer_bound = Arc::new(SubagentRuntimeScope::new(None));
+        outer_bound.set_engine(Arc::new(DummyEngine("outer-bound")));
+        let _g_outer2 = enter_active_subagent_scope(outer_bound);
+        let inner_inherit2 = Arc::new(SubagentRuntimeScope::new(None));
+        let _g_inner2 = enter_active_subagent_scope(inner_inherit2);
+        let resolved = active_subagent_engine().expect("inner InheritGlobal must resolve outer Bound");
+        let out = resolved.run_turn("probe", 1000).expect("dummy ok");
+        assert_eq!(out.final_text, "outer-bound");
     }
 }
