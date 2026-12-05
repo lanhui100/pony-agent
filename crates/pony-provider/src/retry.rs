@@ -1487,10 +1487,21 @@ pub fn notify_provider_retry(notice: &RetryNotice) {
 // 未安装上下文（单元测试、第三方直接调用 provider、线程外调用）⇒ 静默 no-op。
 
 /// 当前轮次线程的 turn 归属（持久化重试事件所需的最小事实）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct RetryEventContext {
     session_id: String,
     turn_id: String,
+    emitter: Option<std::sync::Arc<pony_protocol::turn_stream_types::EventPersistFn>>,
+}
+
+impl std::fmt::Debug for RetryEventContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RetryEventContext")
+            .field("session_id", &self.session_id)
+            .field("turn_id", &self.turn_id)
+            .field("has_emitter", &self.emitter.is_some())
+            .finish()
+    }
 }
 
 thread_local! {
@@ -1509,10 +1520,20 @@ pub fn install_retry_event_context(
     session_id: Option<&str>,
     turn_id: &str,
 ) -> RetryEventContextGuard {
+    install_retry_event_context_with_emitter(session_id, turn_id, None)
+}
+
+/// 在当前轮次线程安装 turn 归属与显式事件发射器（DI，不依赖全局注册表）。
+pub fn install_retry_event_context_with_emitter(
+    session_id: Option<&str>,
+    turn_id: &str,
+    emitter: Option<std::sync::Arc<pony_protocol::turn_stream_types::EventPersistFn>>,
+) -> RetryEventContextGuard {
     let previous = RETRY_EVENT_CONTEXT.with(|slot| {
         slot.borrow_mut().replace(RetryEventContext {
             session_id: session_id.unwrap_or("").to_string(),
             turn_id: turn_id.to_string(),
+            emitter,
         })
     });
     RetryEventContextGuard { previous }
@@ -1532,19 +1553,22 @@ fn persist_provider_retry_event(notice: &RetryNotice) {
     let Some(context) = context else {
         return;
     };
-    pony_protocol::turn_stream_types::emit_turn_scoped_event(
-        &context.session_id,
-        &context.turn_id,
-        pony_protocol::turn_event::TurnEvent::LlmRetry {
-            turn_id: context.turn_id.clone(),
-            request: notice.label.clone(),
-            scope: notice.scope.to_string(),
-            failure_code: notice.error_class.clone(),
-            retry: notice.attempt,
-            max_attempts: notice.max_attempts,
-            delay_ms: notice.delay_ms,
-        },
-    );
+    if let Some(emitter) = context.emitter.as_ref() {
+        emitter(
+            &context.session_id,
+            &context.turn_id,
+            pony_protocol::turn_event::TurnEvent::LlmRetry {
+                turn_id: context.turn_id.clone(),
+                request: notice.label.clone(),
+                scope: notice.scope.to_string(),
+                failure_code: notice.error_class.clone(),
+                retry: notice.attempt,
+                max_attempts: notice.max_attempts,
+                delay_ms: notice.delay_ms,
+            },
+            false,
+        );
+    }
 }
 
 /// 「即将重试」通知的装配器：绑定 provider 调用名与作用域，供重试循环逐次派发。
@@ -1594,18 +1618,21 @@ impl RetryNotifier {
         let Some(context) = context else {
             return;
         };
-        pony_protocol::turn_stream_types::emit_turn_scoped_event(
-            &context.session_id,
-            &context.turn_id,
-            pony_protocol::turn_event::TurnEvent::LlmRetryStarted {
-                turn_id: context.turn_id.clone(),
-                request: self.label.clone(),
-                scope: self.scope.to_string(),
-                failure_code: classify_error_class(last_error).to_string(),
-                attempt,
-                max_attempts: config.max_retries.saturating_add(1),
-            },
-        );
+        if let Some(emitter) = context.emitter.as_ref() {
+            emitter(
+                &context.session_id,
+                &context.turn_id,
+                pony_protocol::turn_event::TurnEvent::LlmRetryStarted {
+                    turn_id: context.turn_id.clone(),
+                    request: self.label.clone(),
+                    scope: self.scope.to_string(),
+                    failure_code: classify_error_class(last_error).to_string(),
+                    attempt,
+                    max_attempts: config.max_retries.saturating_add(1),
+                },
+                false,
+            );
+        }
     }
 }
 
@@ -2847,18 +2874,15 @@ mod tests {
         let turn_id = "b214-turn";
         let captured: Arc<Mutex<Vec<TurnEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let sink_captured = Arc::clone(&captured);
-        let _binding = pony_protocol::turn_stream_types::bind_event_persist_session(
-            session_id,
-            Arc::new(
-                move |sid: &str, _tid: &str, event: TurnEvent, _terminal: bool| {
-                    if sid == session_id {
-                        sink_captured
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .push(event);
-                    }
-                },
-            ),
+        let emitter: Arc<pony_protocol::turn_stream_types::EventPersistFn> = Arc::new(
+            move |sid: &str, _tid: &str, event: TurnEvent, _terminal: bool| {
+                if sid == session_id {
+                    sink_captured
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(event);
+                }
+            },
         );
         let notice = RetryNotice {
             label: "decision_stream".to_string(),
@@ -2880,7 +2904,7 @@ mod tests {
         );
 
         {
-            let _ctx = install_retry_event_context(Some(session_id), turn_id);
+            let _ctx = install_retry_event_context_with_emitter(Some(session_id), turn_id, Some(Arc::clone(&emitter)));
             notify_provider_retry(&notice);
         }
         // 守卫 Drop 后恢复：后续通知不再落盘。

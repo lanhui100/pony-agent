@@ -671,7 +671,11 @@ impl AgentRuntime {
         turn_id: &str,
     ) -> (u64, crate::agent::retry::RetryEventContextGuard) {
         let sequence = self.session_turn_sequence(session_id);
-        let context = crate::agent::retry::install_retry_event_context(session_id, turn_id);
+        let context = crate::agent::retry::install_retry_event_context_with_emitter(
+            session_id,
+            turn_id,
+            Some(Arc::new(crate::agent::turn_flow::dispatch_event_persist)),
+        );
         (sequence, context)
     }
 }

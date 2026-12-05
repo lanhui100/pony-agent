@@ -174,6 +174,157 @@ pub struct HostControlPlaneBuilder {
     session_cache_config: Option<pony_storage::session_lru::SessionLruConfig>,
 }
 
+fn wire_session_event_channels(
+    sessions_rwlock: &Arc<RwLock<SessionStore>>,
+) -> (
+    Arc<crate::agent::turn_flow::EventPersistFn>,
+    Arc<crate::agent::turn_flow::EventFlushFn>,
+) {
+    let event_persist_channel: Arc<crate::agent::turn_flow::EventPersistFn>;
+    let event_flush_channel: Arc<crate::agent::turn_flow::EventFlushFn>;
+            let sessions = Arc::downgrade(sessions_rwlock);
+            let buffer: Arc<std::sync::Mutex<event_buffer::EventBufferState>> =
+                Arc::new(std::sync::Mutex::new(event_buffer::EventBufferState::default()));
+            // PA-095 #2：persist 与 flush-requester 两个闭包共享同一缓冲与 store（Weak 防 Arc 循环引用）。
+            let buffer_for_flush = Arc::clone(&buffer);
+            let sessions_for_flush = Arc::downgrade(sessions_rwlock);
+            let persist = move |session_id: &str,
+                                turn_id: &str,
+                                event: crate::agent::turn_event::TurnEvent,
+                                is_terminal: bool| {
+                // wave-acp-delegate C6.2：**产生时刻在入缓冲的这一刻取**——persist 由发射方
+                // 同步调用，此刻即事件真实产生时间；落库时逐事件写入 `created_at_ms`。
+                // B239：`in_flight` 幂等键保证两路并发 flush 不会重复提交同一批；
+                // 缓冲锁只覆盖入队/快照，提交（sessions.write）在锁外。
+                let produced_at_ms = now_event_ms();
+                let key = (session_id.to_string(), turn_id.to_string());
+                let flush_batch = event_buffer::enqueue(
+                    &buffer,
+                    &key,
+                    event,
+                    produced_at_ms,
+                    if is_terminal {
+                        event_buffer::EventKind::Terminal
+                    } else {
+                        event_buffer::EventKind::Delta
+                    },
+                );
+                if let Some(events) = flush_batch {
+                    let committed = events.len();
+                    let success = match sessions.upgrade() {
+                        Some(sessions_strong) => {
+                            flush_events(&sessions_strong, &key.0, &key.1, events, BatchFinalize::Terminal)
+                        }
+                        None => false,
+                    };
+                    event_buffer::finish_commit(
+                        &buffer,
+                        &key,
+                        committed,
+                        if success {
+                            event_buffer::CommitOutcome::Committed { finalize: true }
+                        } else {
+                            event_buffer::CommitOutcome::Failed
+                        },
+                    );
+                }
+            };
+            // PA-095 #3：通道句柄保留在本控制面上（会话绑定路由用）。
+            let persist_channel: Arc<crate::agent::turn_flow::EventPersistFn> = Arc::new(persist);
+            crate::agent::turn_flow::register_event_persist(Arc::clone(&persist_channel));
+            event_persist_channel = persist_channel;
+            // PA-095 #2：会话级 flush 请求通道——append_turn 物化前确保该会话的
+            // 缓冲事件已提交事件表。逐 key 提交成功才移除（commit 先于 clear）。
+            // 用 try_write：append_turn 在生产路径于 sessions 写锁内被调用，
+            // 阻塞式 write 会自锁死锁——锁忙时返回 Err（fail loud）而非挂死。
+            //
+            // wave-acp-delegate C6.1：本通道同时是**step 边界增量落盘**的执行体
+            //（`turn_flow::flush_step_boundary_events` → 同一 drain-on-success 语义）。
+            //
+            // B239：**快照在缓冲锁内、提交在锁外**——锁内只克隆各键批次并标记
+            // `in_flight`，提交期间不持有进程级缓冲锁；提交成功后再短临界区摘掉
+            // 已提交前缀。快照/提交间隙新入队的事件保留在尾部，不会被吞。
+            let flush_requester = move |session_id: &str| -> Result<usize, String> {
+                let mut snapshots = event_buffer::drain(&buffer_for_flush, session_id);
+                if snapshots.is_empty() {
+                    return Ok(0);
+                }
+                let Some(sessions_strong) = sessions_for_flush.upgrade() else {
+                    event_buffer::release_in_flight(
+                        &buffer_for_flush,
+                        snapshots.iter().map(|(key, _, _)| key),
+                    );
+                    return Ok(0);
+                };
+                let Ok(mut sessions) = sessions_strong.try_write() else {
+                    event_buffer::release_in_flight(
+                        &buffer_for_flush,
+                        snapshots.iter().map(|(key, _, _)| key),
+                    );
+                    return Err(
+                        "sessions write lock busy while flushing buffered events (called under lock?)"
+                            .to_string(),
+                    );
+                };
+                let mut committed = 0usize;
+                let total = snapshots.len();
+                for index in 0..total {
+                    let key = snapshots[index].0.clone();
+                    let events = std::mem::take(&mut snapshots[index].1);
+                    let finalize = snapshots[index].2;
+                    let len = events.len();
+                    let success =
+                        commit_event_batch(
+                            &mut sessions,
+                            &key.0,
+                            &key.1,
+                            events,
+                            if finalize {
+                                BatchFinalize::Terminal
+                            } else {
+                                BatchFinalize::Incremental
+                            },
+                        );
+                    event_buffer::finish_commit(
+                        &buffer_for_flush,
+                        &key,
+                        len,
+                        if success {
+                            event_buffer::CommitOutcome::Committed { finalize }
+                        } else {
+                            event_buffer::CommitOutcome::Failed
+                        },
+                    );
+                    if success {
+                        committed += len;
+                    } else {
+                        event_buffer::release_in_flight(
+                            &buffer_for_flush,
+                            snapshots.iter().skip(index + 1).map(|(key, _, _)| key),
+                        );
+                        return Err(format!(
+                            "event flush failed for session={session_id} turn={} (buffer retained)",
+                            key.1
+                        ));
+                    }
+                }
+                Ok(committed)
+            };
+            // PA-095 #3：flush 通道句柄同样保留（会话绑定路由用）。
+            let flush_channel: Arc<crate::agent::turn_flow::EventFlushFn> =
+                Arc::new(flush_requester);
+            crate::agent::turn_flow::register_event_flush(Arc::clone(&flush_channel));
+            event_flush_channel = flush_channel;
+            // B1795831358054：显式注入到本控制面持有的 SessionStore 实例，消除 L2 对 L0 全局注册表的反向依赖。
+            if let Ok(mut store_guard) = sessions_rwlock.write() {
+                store_guard.set_event_channels(
+                    Some(Arc::clone(&event_persist_channel)),
+                    Some(Arc::clone(&event_flush_channel)),
+                );
+            }
+    (event_persist_channel, event_flush_channel)
+}
+
 impl HostControlPlaneBuilder {
     pub fn new() -> Self {
         Self {
@@ -305,131 +456,7 @@ impl HostControlPlaneBuilder {
         // PA-095 #3：通道句柄提升到外层作用域挂到 HostControlPlane 上
         // （会话绑定路由的测试面入口）。块内无条件唯一赋值，延迟初始化即可，
         // 无需 Option 支架与不可达的 expect 失败路径。
-        let event_persist_channel: Arc<crate::agent::turn_flow::EventPersistFn>;
-        let event_flush_channel: Arc<crate::agent::turn_flow::EventFlushFn>;
-        {
-            let sessions = Arc::clone(&sessions_rwlock);
-            let buffer: Arc<std::sync::Mutex<event_buffer::EventBufferState>> =
-                Arc::new(std::sync::Mutex::new(event_buffer::EventBufferState::default()));
-            // PA-095 #2：persist 与 flush-requester 两个闭包共享同一缓冲与 store。
-            let buffer_for_flush = Arc::clone(&buffer);
-            let sessions_for_flush = Arc::clone(&sessions);
-            let persist = move |session_id: &str,
-                                turn_id: &str,
-                                event: crate::agent::turn_event::TurnEvent,
-                                is_terminal: bool| {
-                // wave-acp-delegate C6.2：**产生时刻在入缓冲的这一刻取**——persist 由发射方
-                // 同步调用，此刻即事件真实产生时间；落库时逐事件写入 `created_at_ms`。
-                // B239：`in_flight` 幂等键保证两路并发 flush 不会重复提交同一批；
-                // 缓冲锁只覆盖入队/快照，提交（sessions.write）在锁外。
-                let produced_at_ms = now_event_ms();
-                let key = (session_id.to_string(), turn_id.to_string());
-                let flush_batch = event_buffer::enqueue(
-                    &buffer,
-                    &key,
-                    event,
-                    produced_at_ms,
-                    if is_terminal {
-                        event_buffer::EventKind::Terminal
-                    } else {
-                        event_buffer::EventKind::Delta
-                    },
-                );
-                if let Some(events) = flush_batch {
-                    let committed = events.len();
-                    let success = flush_events(&sessions, &key.0, &key.1, events, BatchFinalize::Terminal);
-                    event_buffer::finish_commit(
-                        &buffer,
-                        &key,
-                        committed,
-                        if success {
-                            event_buffer::CommitOutcome::Committed { finalize: true }
-                        } else {
-                            event_buffer::CommitOutcome::Failed
-                        },
-                    );
-                }
-            };
-            // PA-095 #3：通道句柄保留在本控制面上（会话绑定路由用）。
-            let persist_channel: Arc<crate::agent::turn_flow::EventPersistFn> = Arc::new(persist);
-            crate::agent::turn_flow::register_event_persist(Arc::clone(&persist_channel));
-            event_persist_channel = persist_channel;
-            // PA-095 #2：会话级 flush 请求通道——append_turn 物化前确保该会话的
-            // 缓冲事件已提交事件表。逐 key 提交成功才移除（commit 先于 clear）。
-            // 用 try_write：append_turn 在生产路径于 sessions 写锁内被调用，
-            // 阻塞式 write 会自锁死锁——锁忙时返回 Err（fail loud）而非挂死。
-            //
-            // wave-acp-delegate C6.1：本通道同时是**step 边界增量落盘**的执行体
-            //（`turn_flow::flush_step_boundary_events` → 同一 drain-on-success 语义）。
-            //
-            // B239：**快照在缓冲锁内、提交在锁外**——锁内只克隆各键批次并标记
-            // `in_flight`，提交期间不持有进程级缓冲锁；提交成功后再短临界区摘掉
-            // 已提交前缀。快照/提交间隙新入队的事件保留在尾部，不会被吞。
-            let flush_requester = move |session_id: &str| -> Result<usize, String> {
-                let mut snapshots = event_buffer::drain(&buffer_for_flush, session_id);
-                if snapshots.is_empty() {
-                    return Ok(0);
-                }
-                let Ok(mut sessions) = sessions_for_flush.try_write() else {
-                    event_buffer::release_in_flight(
-                        &buffer_for_flush,
-                        snapshots.iter().map(|(key, _, _)| key),
-                    );
-                    return Err(
-                        "sessions write lock busy while flushing buffered events (called under lock?)"
-                            .to_string(),
-                    );
-                };
-                let mut committed = 0usize;
-                let total = snapshots.len();
-                for index in 0..total {
-                    let key = snapshots[index].0.clone();
-                    let events = std::mem::take(&mut snapshots[index].1);
-                    let finalize = snapshots[index].2;
-                    let len = events.len();
-                    let success =
-                        commit_event_batch(
-                            &mut sessions,
-                            &key.0,
-                            &key.1,
-                            events,
-                            if finalize {
-                                BatchFinalize::Terminal
-                            } else {
-                                BatchFinalize::Incremental
-                            },
-                        );
-                    event_buffer::finish_commit(
-                        &buffer_for_flush,
-                        &key,
-                        len,
-                        if success {
-                            event_buffer::CommitOutcome::Committed { finalize }
-                        } else {
-                            event_buffer::CommitOutcome::Failed
-                        },
-                    );
-                    if success {
-                        committed += len;
-                    } else {
-                        event_buffer::release_in_flight(
-                            &buffer_for_flush,
-                            snapshots.iter().skip(index + 1).map(|(key, _, _)| key),
-                        );
-                        return Err(format!(
-                            "event flush failed for session={session_id} turn={} (buffer retained)",
-                            key.1
-                        ));
-                    }
-                }
-                Ok(committed)
-            };
-            // PA-095 #3：flush 通道句柄同样保留（会话绑定路由用）。
-            let flush_channel: Arc<crate::agent::turn_flow::EventFlushFn> =
-                Arc::new(flush_requester);
-            crate::agent::turn_flow::register_event_flush(Arc::clone(&flush_channel));
-            event_flush_channel = flush_channel;
-        }
+        let (event_persist_channel, event_flush_channel) = wire_session_event_channels(&sessions_rwlock);
         // The graph run store and the governed ask dispatcher are shared with the runtime so the
         // Ask control surface (`ask_answer` / `graph_resume_ask`) hits the exact pending-request
         // store and run bindings the runtime's turn loop persists (design.md Decision 5, P1-1).

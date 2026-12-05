@@ -33,15 +33,34 @@ impl std::ops::DerefMut for ToolRouter {
     }
 }
 
+/// 运行时判定：子代理引擎槽是否已接线（引擎非空即 wired，单一真源）。
+pub fn subagent_runtime_wired() -> bool {
+    crate::agent::subagent_runtime::subagent_engine().is_some()
+}
+
 impl ToolRouter {
     pub fn new() -> Self {
-        crate::agent::ensure_runtime_bridges();
-        Self(pony_tools::tools::ToolRouter::new())
+        Self(
+            pony_tools::tools::ToolRouter::new()
+                .with_orchestration_bridge(std::sync::Arc::new(
+                    crate::agent::tools_orchestration::CoreOrchestrationBridge,
+                ))
+                .with_git_identity_provider(
+                    crate::agent::teammate_identity::git_identity_env_for_session,
+                ),
+        )
     }
 
     pub fn with_workspace_root(workspace_root: std::path::PathBuf) -> Self {
-        crate::agent::ensure_runtime_bridges();
-        Self(pony_tools::tools::ToolRouter::with_workspace_root(workspace_root))
+        Self(
+            pony_tools::tools::ToolRouter::with_workspace_root(workspace_root)
+                .with_orchestration_bridge(std::sync::Arc::new(
+                    crate::agent::tools_orchestration::CoreOrchestrationBridge,
+                ))
+                .with_git_identity_provider(
+                    crate::agent::teammate_identity::git_identity_env_for_session,
+                ),
+        )
     }
 
     pub fn with_authorize_store(
