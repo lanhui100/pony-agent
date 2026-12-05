@@ -393,6 +393,37 @@ impl HostControlPlane {
         }
     }
 
+    /// P1-1：返回本控制面子代理有界优先级队列的实时背压指标快照。
+    pub fn subagent_queue_metrics(&self) -> crate::agent::priority_queue::SubagentQueueMetrics {
+        self.subagent_scope.queue_metrics()
+    }
+
+    /// P1-1：为指定会话绑定角色权限预设（如 `BackgroundWorker` 禁止人工交互工具、`ReadOnlyAuditor` 禁止写/执行）。
+    pub fn set_session_role_preset(
+        &self,
+        session_id: &str,
+        preset: pony_tools::governed_executor::SessionRolePreset,
+    ) {
+        self.session_policies.set_role_preset(session_id, preset);
+    }
+
+    /// P1-1：为指定会话显式配置工具白名单/黑名单与预算隔离策略。
+    pub fn set_session_tool_policy(
+        &self,
+        session_id: &str,
+        policy: pony_tools::governed_executor::SessionToolPolicy,
+    ) {
+        self.session_policies.set_policy(session_id, policy);
+    }
+
+    /// P1-1：读取指定会话当前生效的工具与预算策略（未配置时返回 `None`）。
+    pub fn get_session_tool_policy(
+        &self,
+        session_id: &str,
+    ) -> Option<pony_tools::governed_executor::SessionToolPolicy> {
+        self.session_policies.get_policy(session_id)
+    }
+
     /// P0-2：获取本控制面的结构化级联取消树。
     pub fn cancel_tree(&self) -> &Arc<crate::agent::cancel_tree::CancellationTree> {
         &self.cancel_tree
@@ -549,8 +580,10 @@ pub(super) type P0InfraAndRuntime = (
 
 pub(super) fn build_p0_infra_and_runtime(
     provided: Option<crate::agent::runtime::AgentRuntime>,
+    provided_builder: Option<crate::agent::runtime::AgentRuntimeBuilder>,
     goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
     subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
+    session_policies: Arc<pony_tools::governed_executor::SessionPolicyRegistry>,
 ) -> P0InfraAndRuntime {
     let cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry> = Arc::default();
     let subagent_scope: Arc<crate::agent::subagent_runtime::SubagentRuntimeScope> = Arc::default();
@@ -577,8 +610,9 @@ pub(super) fn build_p0_infra_and_runtime(
             subagent_scope.set_engine(scoped_engine);
             rt
         }
-        None => crate::agent::runtime::AgentRuntimeBuilder::new()
+        None => provided_builder.unwrap_or_default()
             .cooldown_registry(Arc::clone(&cooldown_registry))
+            .session_policies(session_policies)
             .subagent_wiring(
                 Arc::clone(&subagent_scope),
                 Arc::clone(&cancel_tree),

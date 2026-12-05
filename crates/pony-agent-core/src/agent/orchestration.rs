@@ -1348,6 +1348,7 @@ pub fn subagent_in_workspace_with_cancellation(
                 max_tokens: None,
                 cancellation: bg_cancellation.as_ref(),
                 use_worktree,
+                role_preset: None,
             };
             let result = engine.run_turn_request(&request);
             settle_background_subagent(
@@ -1385,6 +1386,7 @@ pub fn subagent_in_workspace_with_cancellation(
         max_tokens: None,
         cancellation: parent_cancellation,
         use_worktree,
+        role_preset: None,
     };
     match engine.run_turn_request(&request) {
         Ok(outcome) => {
@@ -2798,6 +2800,7 @@ pub fn drive_teammate_turn_in(
                 max_tokens: None,
                 cancellation: None,
                 use_worktree: false,
+                role_preset: None,
             };
             match engine.run_turn_request(&request) {
                 Ok(outcome) => {
