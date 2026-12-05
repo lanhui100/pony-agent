@@ -41,4 +41,6 @@ Status: implemented
 
 - 后台长耗时编码/检查子智能体不再因 120s 硬限制被集体强杀；正常结束后 TUI 自动将结果或错误回传给父会话，显式传 `timeout_ms` 时仍保留原有的 `subagent_timeout` 门禁。
 - 全局无参 `list_agents()` 与 `wait_agent()` 保持原有库层语义不被既有集成测试破坏，只有带会话上下文的工具执行层与 `*_for_session` 接口返回并等待当前会话子智能体。
-- 遗留至后续阶段的事项：子会话运行期中间工具事件/trace 持久化落盘补齐，以及将 `CancellationToken` 深入连接到同步 HTTP 客户端中断路径。
+- 阶段 2（`B1796393376646`）已一并落地：
+  - `crates/pony-provider/src/provider/{http_client.rs, client.rs, mod.rs, retry_ops.rs}` 与 `retry.rs` 引入线程级取消作用域 `enter_http_cancellation_scope()`，将 `CancellationToken` 接入全部同步/流式 HTTP send+read、SSE 流读取及重试退避等待（取消后立即 drop `reqwest` future 断连并返回不可重试的 `provider_stream_cancelled` 错误，消除最长 40s 退避或 300s 读超时拖尾）。
+  - `crates/pony-agent-core/src/agent/runtime/{turn_sync.rs, turn_stream.rs}` 与 `crates/pony-storage/src/session/store.rs` 在同步/子智能体 step 边界发射带 `tool_activities` 的 `turn:trace` 并幂等 upsert `running` 态 `normalized_turn_traces`；首跳及工具轮失败/取消统一落盘单条 `failed` trace（按 `turn_id` 原地去重，且跳过 Ask `SUSPENDED_TURN_PHASE` 暂停态避免污染会话历史）。
