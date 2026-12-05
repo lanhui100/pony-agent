@@ -1,6 +1,6 @@
 # Trace 审核 Loop（人读契约）
 
-中期持续的 harness 审核机制：按维度分批「审核 → 提案 → 批准 → 实施 → 构建安装 → 重放验证 → 棘轮」，由用户随时唤起，凭持久状态断点续跑。设计正典：[ADR 0101](../decisions/0101-trace-audit-loop-automation.md)。
+中期持续的 harness 审核机制：按维度分批「审核 → 提案 → 批准 → 实施 → 构建安装 → 重放验证 → 棘轮」，由用户随时唤起，凭持久状态断点续跑。设计正典：[ADR 0101](../../.agents/notes/archived/architecture/2026-11-01-trace-audit-loop-automation.md)。
 
 ## 唤起
 
