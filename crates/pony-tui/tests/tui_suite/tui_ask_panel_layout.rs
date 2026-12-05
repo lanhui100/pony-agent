@@ -67,6 +67,7 @@ fn question(multi_select: bool, options: Vec<QuestionOption>) -> AskUserQuestion
         header: Some("验收分支".to_string()),
         question: QUESTION_SENTINEL.to_string(),
         multi_select,
+        plan_review: None,
         options,
     }
 }

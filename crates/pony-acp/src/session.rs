@@ -302,6 +302,7 @@ fn register_approval(
             .map(|option| option.option_id.clone())
             .collect(),
         multi_select: false,
+        intent: None,
         state: AskLifecycleState::Pending,
         created_at_ms: now_ms(),
         answered_at_ms: None,

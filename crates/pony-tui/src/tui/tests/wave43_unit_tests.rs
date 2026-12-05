@@ -59,6 +59,7 @@ fn test_inline_ask_height_grows_with_wrapped_question() {
             header: None,
             question: long_question().to_string(),
             multi_select: false,
+            plan_review: None,
             options: vec![
                 QuestionOption {
                     label: "是".to_string(),
@@ -81,6 +82,7 @@ fn test_inline_ask_height_grows_with_wrapped_question() {
             header: None,
             question: "继续吗？".to_string(),
             multi_select: false,
+            plan_review: None,
             options: vec![QuestionOption {
                 label: "是".to_string(),
                 description: None,
@@ -363,6 +365,7 @@ fn multi_select_question() -> AskUserQuestion {
         header: None,
         question: "选择本次要一并迁移的存储层".to_string(),
         multi_select: true,
+        plan_review: None,
         options: vec![
             QuestionOption {
                 label: "会话库".to_string(),
@@ -484,6 +487,7 @@ fn test_ask_single_select_answer_payload_shape_is_unchanged() {
             header: None,
             question: "继续吗？".to_string(),
             multi_select: false,
+            plan_review: None,
             options: vec![QuestionOption {
                 label: "是".to_string(),
                 description: None,

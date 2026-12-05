@@ -232,6 +232,9 @@ pub struct PendingControlRequest {
     /// 宿主面板据此切换勾选语义（TUI 的 ▢/▣ 勾选框；自由输入仍可提交单条文本）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multi_select: Option<bool>,
+    /// 可选的呈现/语义意图（例如 `plan_review`），供宿主 UI 决定渲染形态及回填联动。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<Value>,
 }
 
 impl PendingControlRequest {
@@ -653,6 +656,7 @@ mod tests {
             prompt: Some("continue?".to_string()),
             options: Some(json!(["yes", "no"])),
             multi_select: None,
+            intent: None,
         };
 
         assert!(request.can_consume(Some("session-1"), 3, "nonce", 100));

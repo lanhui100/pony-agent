@@ -235,6 +235,7 @@ fn question(id: &str, text: &str) -> tui::AskUserQuestion {
         header: None,
         question: text.to_string(),
         multi_select: false,
+        plan_review: None,
         options: Vec::new(),
     }
 }

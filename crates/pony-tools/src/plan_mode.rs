@@ -40,6 +40,8 @@ pub const PLAN_MODE_POLICY: &str = "Plan mode is active: research and produce a 
 /// 审核问句的两个固定选项（宿主 Ask 卡片按此渲染按钮）。
 pub const PLAN_REVIEW_APPROVE: &str = "批准执行";
 pub const PLAN_REVIEW_KEEP_PLANNING: &str = "继续规划";
+/// 呈现意图标识（对齐 DSH `intent: { kind: 'plan-review' }`）。
+pub const PLAN_REVIEW_INTENT_KIND: &str = "plan_review";
 
 /// Plan 模式的切换意图（枚举替代 `bool` 入参：本仓 `clippy::fn_params_excessive_bools`
 /// 阈值为 0，新增 bool 形参即判红；调用点 `request_toggle(s, ModeToggle::Enter)` 也比
@@ -234,6 +236,12 @@ pub fn is_active(session_id: &str) -> bool {
     plan_mode_state(session_id).effective_active()
 }
 
+/// 激活期动态上下文策略段（仅在 Plan 模式生效时返回，不污染稳定层系统提示词前缀缓存）。
+pub fn volatile_policy_note(session_id: &str) -> Option<&'static str> {
+    let trimmed = session_id.trim();
+    (!trimmed.is_empty() && is_active(trimmed)).then_some(PLAN_MODE_POLICY)
+}
+
 /// 表达切换意图：写入 `pending`，下一轮 pre-step 由 [`commit_pending`] 落地。
 ///
 /// 重新进入（`active = true`）会**清掉上一份方案的已批准标记**：批准是一次性状态迁移，
@@ -276,7 +284,8 @@ pub fn submit_plan(session_id: &str, plan: &str) -> PlanModeState {
     })
 }
 
-/// 审核结果落地：`approved = true` 关闭模式并标记方案已批准；否则保持激活。
+/// 审核结果落地：`Approve` 关闭模式并标记方案已批准；`KeepPlanning` 仅清除批准标记、
+/// 不得将已退出的模式重新激活（防止过期审阅卡片取消/继续规划意外锁死写工具）。
 pub fn resolve_review(session_id: &str, decision: PlanReviewDecision) -> PlanModeState {
     mutate(session_id, |state| {
         if decision.is_approved() {
@@ -284,28 +293,265 @@ pub fn resolve_review(session_id: &str, decision: PlanReviewDecision) -> PlanMod
             state.pending = None;
             state.plan_approved = true;
         } else {
-            state.active = true;
             state.plan_approved = false;
         }
     })
 }
 
-/// 宿主答案 → 是否「批准执行」。
-///
-/// 宿主（TUI / 桌面端）提交的 Ask 答案形如 `{"answer": "批准执行"}`、`{"text": "..."}`
-/// 或纯字符串；空答案视为「继续规划」（fail-safe：默认不放大权限）。
-pub fn answer_is_approval(answer: &serde_json::Value) -> bool {
-    fn text_of(value: &serde_json::Value) -> Option<&str> {
-        match value {
-            serde_json::Value::String(text) => Some(text.as_str()),
-            serde_json::Value::Object(map) => ["answer", "text", "value", "selected"]
-                .iter()
-                .find_map(|key| map.get(*key).and_then(text_of)),
-            serde_json::Value::Array(items) => items.iter().find_map(text_of),
-            _ => None,
+/// 仅当会话仍处于有效 Plan 模式且 revision 匹配（未过期）时落地审核结果；
+/// 返回 `true` 表示发生了有效状态迁移，过期审阅直接 no-op（防旧审批越权解锁新周期）。
+pub fn resolve_review_if_current(
+    session_id: &str,
+    decision: PlanReviewDecision,
+    expected_revision: Option<u64>,
+) -> bool {
+    ensure_loaded();
+    let mut map = store().lock().expect("plan mode store poisoned");
+    let Some(entry) = map.get_mut(session_id) else {
+        return false;
+    };
+    if !entry.effective_active() {
+        return false;
+    }
+    if let Some(expected) = expected_revision {
+        if entry.revision != expected {
+            return false;
         }
     }
-    text_of(answer).is_some_and(|text| text.trim().contains(PLAN_REVIEW_APPROVE))
+    if decision.is_approved() {
+        entry.active = false;
+        entry.pending = None;
+        entry.plan_approved = true;
+    } else {
+        entry.plan_approved = false;
+    }
+    entry.revision = entry.revision.saturating_add(1);
+    persist(&map);
+    true
+}
+
+/// 持久化失败时的状态补偿：将指定会话回滚至提交前快照。
+pub fn restore_state(session_id: &str, previous: PlanModeState) {
+    ensure_loaded();
+    let mut map = store().lock().expect("plan mode store poisoned");
+    map.insert(session_id.to_string(), previous);
+    persist(&map);
+}
+
+/// 构造 `ExitPlanMode` 的 Ask 呈现意图载荷（携带 `planRevision` 防旧审阅越权解锁新周期）。
+pub fn plan_review_intent(plan: &str, call_id: &str, plan_revision: u64) -> serde_json::Value {
+    serde_json::json!({
+        "kind": PLAN_REVIEW_INTENT_KIND,
+        "approveLabel": PLAN_REVIEW_APPROVE,
+        "keepPlanningLabel": PLAN_REVIEW_KEEP_PLANNING,
+        "plan": plan,
+        "callId": call_id,
+        "planRevision": plan_revision,
+    })
+}
+
+/// 判断一个 Ask 的 `intent` 是否为方案审核意图。
+pub fn is_plan_review_intent(intent: Option<&serde_json::Value>) -> bool {
+    intent
+        .and_then(|value| value.get("kind"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|kind| kind == PLAN_REVIEW_INTENT_KIND)
+}
+
+/// 读取 `plan_review` 意图中绑定的方案提交 revision。
+pub fn plan_review_revision(intent: Option<&serde_json::Value>) -> Option<u64> {
+    intent
+        .and_then(|value| value.get("planRevision"))
+        .and_then(serde_json::Value::as_u64)
+}
+
+/// 从 Markdown 方案正文提取首行标题，拼装面向用户的审阅提示语。
+pub fn plan_review_prompt(plan: &str) -> String {
+    let title = plan
+        .lines()
+        .map(str::trim)
+        .find_map(|line| {
+            let rest = line.trim_start_matches('#');
+            if rest.len() < line.len() && rest.starts_with(char::is_whitespace) {
+                let heading = rest.trim();
+                (!heading.is_empty()).then_some(heading)
+            } else {
+                None
+            }
+        });
+    match title {
+        Some(heading) => format!("批准方案「{heading}」并退出 Plan 模式？"),
+        None => "批准此方案并退出 Plan 模式？".to_string(),
+    }
+}
+
+/// 从宿主回填的 Ask 答案中提取用户的修改意见（若有）。
+pub fn extract_review_feedback(answer: &serde_json::Value) -> Option<String> {
+    if let Some(map) = answer.as_object() {
+        for key in ["feedback", "custom", "comment"] {
+            if let Some(text) = map.get(key).and_then(serde_json::Value::as_str) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    let primary = extract_answer_text(answer)?;
+    let trimmed = primary.trim();
+    if trimmed.is_empty()
+        || trimmed == PLAN_REVIEW_APPROVE
+        || trimmed.eq_ignore_ascii_case("approve")
+        || trimmed == PLAN_REVIEW_KEEP_PLANNING
+        || trimmed.eq_ignore_ascii_case("keep planning")
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn is_non_empty_json_value(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(_) => true,
+        serde_json::Value::String(s) => !s.trim().is_empty(),
+        serde_json::Value::Array(items) => items.iter().any(is_non_empty_json_value),
+        serde_json::Value::Object(map) => map.values().any(is_non_empty_json_value),
+    }
+}
+
+/// 递归扫描整个答案载荷，只要任意层级存在明确否决信号（非空 feedback/custom/comment、
+/// `approved == false`、或长度 != 1 的多选数组 `values`/`answers`/`selected`），一律返回 true。
+fn has_disqualifying_approval_signal(value: &serde_json::Value, depth: usize) -> bool {
+    if depth > 8 {
+        return true;
+    }
+    match value {
+        serde_json::Value::Array(items) => {
+            items.len() != 1
+                || items
+                    .iter()
+                    .any(|item| has_disqualifying_approval_signal(item, depth + 1))
+        }
+        serde_json::Value::Object(map) => {
+            for key in ["feedback", "custom", "comment"] {
+                if map.get(key).is_some_and(is_non_empty_json_value) {
+                    return true;
+                }
+            }
+            if matches!(map.get("approved"), Some(serde_json::Value::Bool(false))) {
+                return true;
+            }
+            for key in ["values", "answers", "selected"] {
+                if let Some(serde_json::Value::Array(items)) = map.get(key) {
+                    if items.len() != 1 {
+                        return true;
+                    }
+                }
+            }
+            map.values()
+                .any(|v| has_disqualifying_approval_signal(v, depth + 1))
+        }
+        _ => false,
+    }
+}
+
+fn is_exact_approve_label(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed == PLAN_REVIEW_APPROVE || trimmed.eq_ignore_ascii_case("approve")
+}
+
+fn extract_answer_text(value: &serde_json::Value) -> Option<&str> {
+    match value {
+        serde_json::Value::String(text) => Some(text.as_str()),
+        serde_json::Value::Object(map) => ["answer", "text", "value", "selected", "values", "answers"]
+            .iter()
+            .find_map(|key| map.get(*key).and_then(extract_answer_text)),
+        serde_json::Value::Array(items) => {
+            if items.len() == 1 {
+                extract_answer_text(&items[0])
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// 严格递归校验答案载荷的每一候选键：同一对象内所有非 null 候选键都必须精确匹配批准标签。
+fn strictly_matches_approval(value: &serde_json::Value, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match value {
+        serde_json::Value::String(text) => is_exact_approve_label(text),
+        serde_json::Value::Array(items) => {
+            items.len() == 1 && strictly_matches_approval(&items[0], depth + 1)
+        }
+        serde_json::Value::Object(map) => {
+            let mut matched_any = false;
+            for key in ["answer", "text", "value", "selected", "values", "answers"] {
+                if let Some(val) = map.get(key) {
+                    if val.is_null() {
+                        continue;
+                    }
+                    if !strictly_matches_approval(val, depth + 1) {
+                        return false;
+                    }
+                    matched_any = true;
+                }
+            }
+            matched_any
+        }
+        _ => false,
+    }
+}
+
+/// 宿主答案 → 是否「批准执行」。
+///
+/// fail-closed：空答案、任意层级附带自定义反馈、`approved: false`、多选数组或存在冲突键
+/// 均视为「继续规划」，绝不放大权限。
+pub fn answer_is_approval(answer: &serde_json::Value) -> bool {
+    if has_disqualifying_approval_signal(answer, 0) {
+        return false;
+    }
+    strictly_matches_approval(answer, 0)
+}
+
+/// 统一将宿主提交的原始 Ask 答案转换为 `(PlanReviewDecision, 面向模型的结构化结果载荷)`。
+/// 供 `answer_ask_in_session`、`graph_resume_ask` 与 `sweep_unlanded_answer_landings` 共享同一口径。
+pub fn build_plan_review_model_payload(
+    answer: &serde_json::Value,
+) -> (PlanReviewDecision, serde_json::Value) {
+    let approved = answer_is_approval(answer);
+    let decision = if approved {
+        PlanReviewDecision::Approve
+    } else {
+        PlanReviewDecision::KeepPlanning
+    };
+    let feedback = extract_review_feedback(answer);
+    let payload = if approved {
+        serde_json::json!({
+            "approved": true,
+            "planModeActive": false,
+            "message": "Plan approved — plan mode exited; write and execute tools are now unlocked. Carry out the plan starting with your next step."
+        })
+    } else {
+        let msg = match feedback.as_deref() {
+            Some(fb) => format!(
+                "The user chose to keep planning; plan mode remains active. User feedback: {fb}"
+            ),
+            None => "The user chose to keep planning; plan mode remains active. Revise the plan and present it again through ExitPlanMode.".to_string(),
+        };
+        serde_json::json!({
+            "approved": false,
+            "planModeActive": true,
+            "feedback": feedback,
+            "message": msg
+        })
+    };
+    (decision, payload)
 }
 
 /// 测试接缝：清空进程内注册表并强制下次访问重新读盘。
@@ -409,6 +655,40 @@ mod tests {
             !answer_is_approval(&serde_json::json!({})),
             "空答案必须落回「继续规划」：默认不放大权限"
         );
+        assert!(
+            !answer_is_approval(&serde_json::json!({"answer": "不要批准执行，请先修改架构"})),
+            "包含子串但非精确匹配的否定文本不得误判为批准"
+        );
+        assert!(
+            !answer_is_approval(&serde_json::json!({"answer": "批准执行", "feedback": "还需要补充回滚方案"})),
+            "附带修改意见时不得判为直接批准"
+        );
+        assert_eq!(
+            extract_review_feedback(&serde_json::json!({"answer": "继续规划", "feedback": "请补齐回滚步骤"})).as_deref(),
+            Some("请补齐回滚步骤")
+        );
+        assert_eq!(
+            extract_review_feedback(&serde_json::json!({"answer": "批准执行"})),
+            None
+        );
+        assert_eq!(
+            plan_review_prompt("# 重构 Plan 面板\n- 步骤一"),
+            "批准方案「重构 Plan 面板」并退出 Plan 模式？"
+        );
+        for bypass in [
+            serde_json::json!([{"answer": "批准执行", "feedback": "请先补充回滚"}]),
+            serde_json::json!({"answer": {"value": "批准执行", "feedback": "不要直接执行"}}),
+            serde_json::json!({"answer": "批准执行", "feedback": ["请改架构"]}),
+            serde_json::json!({"answer": "批准执行", "values": ["批准执行", "继续规划"]}),
+            serde_json::json!({"answer": "批准执行", "text": "继续规划"}),
+            serde_json::json!({"answer": ["继续规划", "意见"], "selected": "approve"}),
+            serde_json::json!({"answer": "批准执行", "approved": false}),
+        ] {
+            assert!(
+                !answer_is_approval(&bypass),
+                "绕过载荷不得判为批准: {bypass}"
+            );
+        }
     }
 
     /// 持久化：状态必须写进 sidecar（重启恢复的物理前提）。

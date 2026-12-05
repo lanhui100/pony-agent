@@ -231,16 +231,18 @@ fn plan_mode_gate_keeps_exit_plan_mode_exempt() {
             json!({ "plan": "# 方案\n- 步骤", "description": "提交方案请用户批准" }),
         ),
     );
+    // P0：`host_control_available = true`（默认）时，ExitPlanMode 豁免写门禁并挂起为 WaitingHost
+    // 经宿主 Ask 通道等待审批，同时方案正文已落入会话 plan_mode 状态。
     assert_eq!(
-        result.status, "ok",
-        "ExitPlanMode 必须能在 Plan 模式内调用（唯一退出路径）: {}",
+        error_code(&result).as_deref(),
+        Some("control_outcome_pending"),
+        "宿主在线时 ExitPlanMode 必须豁免写门禁并挂起为 WaitingHost: {}",
         result.output
     );
-    let parsed: Value = serde_json::from_str(&result.output).expect("valid json");
     assert_eq!(
-        parsed.get("awaitingReview").and_then(Value::as_bool),
-        Some(true),
-        "提交方案后必须请求宿主审核: {parsed}"
+        pony_agent_core::agent::plan_mode::plan_mode_state(&active).plan.as_deref(),
+        Some("# 方案\n- 步骤"),
+        "挂起前方案正文必须已登记"
     );
 
     pony_agent_core::agent::plan_mode::set_active(&active, ModeToggle::Exit);

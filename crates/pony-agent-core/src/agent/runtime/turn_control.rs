@@ -672,6 +672,7 @@ mod w1_approval_unrecoverable_tests {
             prompt: Some("approve?".to_string()),
             options,
             multi_select: None,
+            intent: None,
         }
     }
 
@@ -798,6 +799,7 @@ mod w1_unrecoverable_code_tests {
             prompt: Some("approve?".to_string()),
             options: None,
             multi_select: None,
+            intent: None,
         }
     }
 
