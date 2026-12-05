@@ -547,10 +547,15 @@ pub(super) type P0InfraAndRuntime = (
     crate::agent::runtime::AgentRuntime,
 );
 
+pub(super) fn default_agent_lease_store_path() -> std::path::PathBuf {
+    pony_storage::sqlite_session::default_sqlite_path().with_file_name("agent-leases.json")
+}
+
 pub(super) fn build_p0_infra_and_runtime(
     provided: Option<crate::agent::runtime::AgentRuntime>,
     goal_scope: Option<Arc<pony_storage::goal::GoalStoreScope>>,
     subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
+    lease_store_path: Option<std::path::PathBuf>,
 ) -> P0InfraAndRuntime {
     let cooldown_registry: Arc<crate::agent::provider::ProviderCooldownRegistry> = Arc::default();
     let subagent_scope: Arc<crate::agent::subagent_runtime::SubagentRuntimeScope> = Arc::default();
@@ -558,7 +563,16 @@ pub(super) fn build_p0_infra_and_runtime(
         subagent_scope.set_queue_config(cfg);
     }
     let cancel_tree: Arc<crate::agent::cancel_tree::CancellationTree> = Arc::default();
-    let agent_state_tracker: Arc<crate::agent::agent_state_tracker::AgentStateTracker> = Arc::default();
+    let agent_state_tracker = match lease_store_path {
+        Some(path) => Arc::new(
+            crate::agent::agent_state_tracker::AgentStateTracker::with_persistence(
+                crate::agent::agent_state_tracker::DEFAULT_AGENT_LEASE_TTL_MS,
+                path,
+                now_event_ms(),
+            ),
+        ),
+        None => Arc::default(),
+    };
     let goal_scope = goal_scope.unwrap_or_else(|| Arc::new(pony_storage::goal::GoalStoreScope::in_memory()));
     let runtime = match provided {
         Some(mut rt) => {
@@ -699,5 +713,32 @@ mod tests {
             capture.0.lock().unwrap()[0].attention_tier,
             Some(crate::agent::attention::EventAttentionTier::Decision)
         );
+    }
+
+    #[test]
+    fn control_plane_restarts_recover_persisted_working_lease_as_interrupted() {
+        let dir = std::env::temp_dir().join(format!(
+            "pony-agent-cp-lease-{}-{}",
+            std::process::id(),
+            now_event_ms()
+        ));
+        let lease_path = dir.join("agent-leases.json");
+        let plane1 = crate::agent::control_plane::HostControlPlaneBuilder::new()
+            .lease_store_path(lease_path.clone())
+            .build();
+        plane1.agent_state_tracker().mark_working(
+            "restart-sess",
+            Some("streaming_turn".to_string()),
+            1_000,
+            Some(500),
+        );
+        drop(plane1);
+
+        let plane2 = crate::agent::control_plane::HostControlPlaneBuilder::new()
+            .lease_store_path(lease_path)
+            .build();
+        let snap = plane2.get_agent_state("restart-sess");
+        assert_eq!(snap.state, AgentRuntimeStateKind::Interrupted);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
