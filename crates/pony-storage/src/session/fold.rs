@@ -223,10 +223,24 @@ pub fn read_log_events(
 }
 
 fn read_log_events_from_path(path: &Path) -> Result<Vec<LogEvent>, FoldError> {
-    let raw = std::fs::read_to_string(path).map_err(|error| FoldError::Io {
-        context: format!("read session log `{}`", path.display()),
-        source: error,
-    })?;
+    let zstd_path = path.with_file_name(super::log_zstd::SESSION_LOG_ZSTD_FILE_NAME);
+    let raw = if path.is_file() {
+        std::fs::read_to_string(path).map_err(|error| FoldError::Io {
+            context: format!("read session log `{}`", path.display()),
+            source: error,
+        })?
+    } else if zstd_path.is_file() {
+        super::log_zstd::decode_zstd_to_string_tolerant(&zstd_path).map_err(|error| {
+            FoldError::MalformedEnvelope {
+                reason: error.to_string(),
+            }
+        })?
+    } else {
+        return Err(FoldError::Io {
+            context: format!("read session log `{}`", path.display()),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "session log missing"),
+        });
+    };
     let mut events = Vec::new();
     let mut previous_seq: Option<u64> = None;
     for (index, line) in raw.split_inclusive('\n').enumerate() {
@@ -1880,7 +1894,18 @@ pub fn replace_provider_transcript_tx(
 pub fn upsert_history_node_tx(
     tx: &rusqlite::Transaction<'_>, session_id: &str, node: &HistoryNode,
 ) -> Result<(), String> {
-    let snapshot_json = if !node.history.is_empty() {
+    upsert_history_node_tx_with_snapshot(tx, session_id, node, true)
+}
+
+/// 历史节点索引写入（`write_snapshot_json = false` 时仅写轻量结构索引，不双写大体积 `snapshot_json`）。
+#[expect(clippy::fn_params_excessive_bools, reason = "write_snapshot_json gates slim index mode")]
+pub fn upsert_history_node_tx_with_snapshot(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: &str,
+    node: &HistoryNode,
+    write_snapshot_json: bool,
+) -> Result<(), String> {
+    let snapshot_json = if write_snapshot_json && !node.history.is_empty() {
         serde_json::to_string(&serde_json::json!({
             "history": node.history,
             "providerNativeTranscript": node.provider_native_transcript,
