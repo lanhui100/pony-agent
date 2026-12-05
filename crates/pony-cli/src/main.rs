@@ -883,6 +883,7 @@ fn build_control_plane(args: &CliArgs) -> (HostControlPlane, PathBuf) {
     let control_plane = HostControlPlaneBuilder::new()
         .runtime_builder(runtime_builder)
         .graph_run_store(GraphRunStore::persistent(graph_path))
+        .with_local_plugins()
         .build();
 
     (control_plane, state_dir)

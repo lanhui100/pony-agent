@@ -243,3 +243,139 @@ fn p2_c_hardened_url_sandbox_post_install_bundle_drop_and_negative_cli() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn p2_2_load_trusted_plugins_registers_tool_starts_sidecar_and_skips_tampered() {
+    use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temp_dir("p2-2-loader");
+    let reg_dir = root.join("registry");
+    let ws_dir = root.join("workspace");
+    let bundle_ok = root.join("trusted-demo");
+    let bundle_bad = root.join("tampered-demo");
+    fs::create_dir_all(&ws_dir).expect("mkdir ws");
+    fs::create_dir_all(&bundle_ok).expect("mkdir ok");
+    fs::create_dir_all(&bundle_bad).expect("mkdir bad");
+
+    // 1. Minimal executable stdio JSON-RPC plugin (responds to initialize / tools/list / tools/call / shutdown)
+    let plugin_py = bundle_ok.join("plugin.py");
+    fs::write(
+        &plugin_py,
+        concat!(
+            "#!/usr/bin/env python3\n",
+            "import json, sys\n",
+            "for line in sys.stdin:\n",
+            "    line = line.strip()\n",
+            "    if not line:\n",
+            "        continue\n",
+            "    req = json.loads(line)\n",
+            "    rid = req.get('id')\n",
+            "    if rid is None:\n",
+            "        continue\n",
+            "    method = req.get('method')\n",
+            "    if method == 'initialize':\n",
+            "        resp = {'jsonrpc': '2.0', 'id': rid, 'result': {'apiVersion': 'pony-plugin-v1', 'capabilities': ['tools']}}\n",
+            "    elif method == 'tools/list':\n",
+            "        resp = {'jsonrpc': '2.0', 'id': rid, 'result': {'tools': [{'name': 'ping', 'description': 'ping tool', 'inputSchema': {'type': 'object'}}]}}\n",
+            "    elif method == 'tools/call':\n",
+            "        resp = {'jsonrpc': '2.0', 'id': rid, 'result': {'pong': True}}\n",
+            "    elif method == 'shutdown':\n",
+            "        resp = {'jsonrpc': '2.0', 'id': rid, 'result': {'ok': True}}\n",
+            "        sys.stdout.write(json.dumps(resp) + chr(10))\n",
+            "        sys.stdout.flush()\n",
+            "        break\n",
+            "    else:\n",
+            "        resp = {'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32601, 'message': 'unknown'}}\n",
+            "    sys.stdout.write(json.dumps(resp) + chr(10))\n",
+            "    sys.stdout.flush()\n",
+        ),
+    )
+    .expect("write plugin.py");
+    fs::set_permissions(&plugin_py, fs::Permissions::from_mode(0o755)).expect("chmod plugin.py");
+
+    // 2. Minimal sidecar executable (sleeps until killed)
+    let sidecar_sh = bundle_ok.join("sidecar.sh");
+    fs::write(&sidecar_sh, "#!/bin/sh\nsleep 30\n").expect("write sidecar.sh");
+    fs::set_permissions(&sidecar_sh, fs::Permissions::from_mode(0o755)).expect("chmod sidecar.sh");
+
+    fs::write(
+        bundle_ok.join("plugin.json"),
+        r#"{
+          "apiVersion": "pony-plugin-v1",
+          "name": "trusted-demo",
+          "version": "1.0.0",
+          "capabilities": ["tools"],
+          "tools": [{"name": "ping", "description": "ping tool", "inputSchema": {"type": "object"}}]
+        }"#,
+    )
+    .expect("write ok plugin.json");
+    fs::write(
+        bundle_ok.join("bundle.json"),
+        r#"{
+          "executable": "plugin.py",
+          "sidecar": {
+            "command": "sidecar.sh",
+            "args": [],
+            "port": 43121,
+            "healthUrl": "http://127.0.0.1:43121/health",
+            "autoStart": true
+          },
+          "uiSlots": [{
+            "slotId": "dash",
+            "title": "Demo",
+            "entryUrl": "http://127.0.0.1:43121/ui",
+            "placement": "sidebar_panel"
+          }]
+        }"#,
+    )
+    .expect("write ok bundle.json");
+
+    // 3. Second plugin that will be tampered after install
+    fs::write(
+        bundle_bad.join("plugin.json"),
+        r#"{"apiVersion":"pony-plugin-v1","name":"tampered-demo","version":"1.0.0"}"#,
+    )
+    .expect("write bad plugin.json");
+
+    let reg = PluginRegistry::in_dir(&reg_dir);
+    reg.install_bundle(&bundle_ok, PluginInstallMode::RejectExisting)
+        .expect("install trusted-demo");
+    reg.enable_plugin("trusted-demo").expect("enable trusted-demo");
+    reg.install_bundle(&bundle_bad, PluginInstallMode::RejectExisting)
+        .expect("install tampered-demo");
+    reg.enable_plugin("tampered-demo").expect("enable tampered-demo");
+
+    // Tamper with tampered-demo's plugin.json after installation
+    fs::write(
+        bundle_bad.join("plugin.json"),
+        r#"{"apiVersion":"pony-plugin-v1","name":"tampered-demo","version":"9.9.9"}"#,
+    )
+    .expect("tamper plugin.json");
+
+    let plane = HostControlPlaneBuilder::new().build();
+    let report = plane
+        .load_trusted_plugins_from(&reg, &ws_dir)
+        .expect("load_trusted_plugins_from");
+
+    assert_eq!(report.loaded_tools, vec!["trusted-demo".to_string()]);
+    assert_eq!(report.started_sidecars, vec!["trusted-demo".to_string()]);
+    assert!(
+        report.skipped.iter().any(|(name, _)| name == "tampered-demo"),
+        "tampered plugin must be skipped fail-closed: {:?}",
+        report.skipped
+    );
+
+    // Sidecar is running and cleanly stopped on demand
+    let running = plane.list_running_plugin_sidecars();
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0].plugin_name, "trusted-demo");
+    assert!(running[0].running);
+    assert_eq!(running[0].port, Some(43121));
+
+    assert_eq!(plane.stop_plugin_sidecar("trusted-demo"), Ok(true));
+    assert!(plane.list_running_plugin_sidecars().is_empty());
+
+    let _ = fs::remove_dir_all(&root);
+}
