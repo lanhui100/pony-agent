@@ -421,13 +421,13 @@ fn wait_range_empty(pgid: i32, deadline: Instant) -> RangeProbe {
 fn reap_direct_child(entry: &Arc<ManagedProcess>) {
     for _ in 0..KILL_REAP_ATTEMPTS {
         let attempt = {
-            let mut child = entry.child.lock().expect("process child poisoned");
+            let mut child = entry.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             child.try_wait()
         };
         match attempt {
             Ok(Some(status)) => {
                 let exit_code = status.code().unwrap_or(-1);
-                *entry.state.lock().expect("process state poisoned") =
+                *entry.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
                     ExitState::Exited { exit_code };
                 return;
             }
@@ -456,8 +456,8 @@ fn terminate_range_path(
 ) -> Result<(), String> {
     // ① 组长身份与当前状态：锁内只做 O(1) 取数 + 一次非阻塞 `try_wait`，随后立即释放两把锁。
     let (pgid, leader_reaped) = {
-        let mut state = entry.state.lock().expect("process state poisoned");
-        let mut child = entry.child.lock().expect("process child poisoned");
+        let mut state = entry.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut child = entry.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(*state, ExitState::Running) {
             if let Ok(Some(status)) = child.try_wait() {
                 *state = ExitState::Exited {
@@ -508,7 +508,7 @@ fn terminate_range_path(
         let initial = probe_range(pgid);
         if initial.empty {
             let _ = reap_direct_child(entry);
-            drop(entry.stdin.lock().expect("process stdin poisoned").take());
+            drop(entry.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
             tracing::debug!(
                 target: "pony_core",
                 code = "B206-range-quiescent",
@@ -540,7 +540,7 @@ fn terminate_range_path(
 
     // ⑤ 回收直系子进程（有界、锁外），再做最后一次探测作为完成证据。
     reap_direct_child(entry);
-    drop(entry.stdin.lock().expect("process stdin poisoned").take());
+    drop(entry.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
     // B207：非 Pid owner 的最终证据必须来自 owner（pgid 探针对逃逸者无权威性）。
     let final_probe = if is_pid_owner {
         probe_range(pgid)
@@ -741,8 +741,7 @@ fn drain_pipe<R: Read>(mut reader: R, buffer: Arc<Mutex<BoundedBuffer>>, done: A
         match reader.read(&mut chunk) {
             Ok(0) => break, // EOF
             Ok(n) => buffer
-                .lock()
-                .expect("drain buffer poisoned")
+                .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(&chunk[..n]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break, // pipe closed/broken: nothing more will arrive
@@ -1029,7 +1028,7 @@ impl ProcessManager {
 
     #[cfg(all(windows, test))]
     pub fn set_job_failure(&self, failure: Option<windows_job::FailureInjection>) {
-        *self.inner.job_failure.lock().unwrap() = failure;
+        *self.inner.job_failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = failure;
     }
 
     /// Terminate a process owned by `session_id` and (if it had already exited) clean its entry
@@ -1063,7 +1062,7 @@ impl ProcessManager {
             }
         };
         let already_exited = matches!(
-            *entry.state.lock().expect("process state poisoned"),
+            *entry.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
             ExitState::Exited { .. }
         );
         // B206 / C1-U：无论组长是否已退出，都汇聚到**同一条**终止路径（`terminate`）。
@@ -1073,11 +1072,10 @@ impl ProcessManager {
         if already_exited {
             // B206 / C3：只有「范围已证明为空」（`terminate` 返回 `Ok`）才移除条目。
             // 直系子进程已 Exited 但范围非空时绝不能走到这里 —— 那时 `terminate` 已经 `Err`。
-            drop(entry.stdin.lock().expect("process stdin poisoned").take());
+            drop(entry.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
             self.inner
                 .processes
-                .lock()
-                .expect("process map poisoned")
+                .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(handle);
         }
         Ok(())
@@ -1124,7 +1122,7 @@ impl ProcessManager {
     #[cfg(test)]
     pub fn pid_of(&self, session_id: &str, handle: &str) -> Result<u32, String> {
         let entry = self.lookup(session_id, handle)?;
-        let pid = entry.child.lock().expect("process child poisoned").id();
+        let pid = entry.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).id();
         Ok(pid)
     }
 
@@ -1185,7 +1183,7 @@ impl ProcessManager {
     /// 只移除（并计数）已证明为空的条目；未静默条目保留以支持后续补刀（C3）。
     fn shutdown_inner(&self, session_id: &str) -> (usize, Vec<String>) {
         let entries: Vec<(String, Arc<ManagedProcess>)> = {
-            let map = self.inner.processes.lock().expect("process map poisoned");
+            let map = self.inner.processes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             map.iter()
                 .filter(|(_, entry)| entry.session_id == session_id)
                 .map(|(handle, entry)| (handle.clone(), Arc::clone(entry)))
@@ -1200,8 +1198,7 @@ impl ProcessManager {
                     entry.job.close();
                     self.inner
                         .processes
-                        .lock()
-                        .expect("process map poisoned")
+                        .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
                         .remove(&handle);
                     proven += 1;
                 }
@@ -1219,13 +1216,11 @@ impl ProcessManager {
         let entry = self.lookup(session_id, handle)?;
         let stdout_dropped = entry
             .stdout
-            .lock()
-            .expect("stdout buffer poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .dropped_bytes();
         let stderr_dropped = entry
             .stderr
-            .lock()
-            .expect("stderr buffer poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .dropped_bytes();
         Ok((stdout_dropped, stderr_dropped))
     }
@@ -1239,7 +1234,7 @@ impl ProcessManager {
     #[cfg(all(windows, test))]
     pub fn is_child_in_job(&self, session_id: &str, handle: &str) -> Result<bool, String> {
         let entry = self.lookup(session_id, handle)?;
-        let raw = entry.child.lock().unwrap().as_raw_handle();
+        let raw = entry.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_raw_handle();
         entry.job.is_process_in_job(raw)
     }
 
@@ -1264,15 +1259,14 @@ impl ProcessManager {
 
     #[cfg(all(windows, test))]
     pub fn set_missing_pipe(&self, pipe: Option<&'static str>) {
-        *self.inner.missing_pipe.lock().unwrap() = pipe;
+        *self.inner.missing_pipe.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = pipe;
     }
 
     #[cfg(all(windows, test))]
     pub fn failed_start_observer_pids(&self) -> Vec<u32> {
         self.inner
             .child_observers
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .keys()
             .copied()
             .collect()
@@ -1286,7 +1280,7 @@ impl ProcessManager {
     ) -> Result<bool, String> {
         use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
         use windows_sys::Win32::System::Threading::WaitForSingleObject;
-        let observers = self.inner.child_observers.lock().unwrap();
+        let observers = self.inner.child_observers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let handle = observers
             .get(&pid)
             .ok_or_else(|| format!("no child observer for pid {pid}"))?;
@@ -1296,7 +1290,7 @@ impl ProcessManager {
 
     #[cfg(all(windows, test))]
     pub fn remove_child_observer(&self, pid: u32) {
-        self.inner.child_observers.lock().unwrap().remove(&pid);
+        self.inner.child_observers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&pid);
     }
 
     #[cfg(all(windows, test))]
@@ -1311,7 +1305,7 @@ impl ProcessManager {
 
     #[cfg(test)]
     pub fn tracked_count(&self) -> usize {
-        self.inner.processes.lock().unwrap().len()
+        self.inner.processes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
     }
 
     // ── internals ─────────────────────────────────────────────────────────────────────────────
@@ -1327,7 +1321,7 @@ impl ProcessManager {
         #[cfg(windows)]
         let job = {
             #[cfg(test)]
-            let failure = *self.inner.job_failure.lock().unwrap();
+            let failure = *self.inner.job_failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             #[cfg(test)]
             let res = Job::create(failure);
             #[cfg(not(test))]
@@ -1368,8 +1362,7 @@ impl ProcessManager {
             let observer = unsafe { OwnedHandle::from_raw_handle(duplicated) };
             self.inner
                 .child_observers
-                .lock()
-                .unwrap()
+                .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(child.id(), observer);
             if self.inner.wait_before_assign.load(Ordering::Acquire) {
                 // P2-1 测试钩子：该钩子刻意复现「子进程在纳管前自然退出」的旧窗口，因此必须
@@ -1432,7 +1425,7 @@ impl ProcessManager {
         // Move the pipe endpoints into drain threads. The child itself stays in the manager so
         // `poll` can reap and `kill` can terminate it.
         #[cfg(all(windows, test))]
-        if *self.inner.missing_pipe.lock().unwrap() == Some("stdout") {
+        if *self.inner.missing_pipe.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == Some("stdout") {
             let _ = child.stdout.take();
         }
         let stdout_pipe = match child.stdout.take() {
@@ -1465,7 +1458,7 @@ impl ProcessManager {
             }
         };
         #[cfg(all(windows, test))]
-        if *self.inner.missing_pipe.lock().unwrap() == Some("stderr") {
+        if *self.inner.missing_pipe.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == Some("stderr") {
             let _ = child.stderr.take();
         }
         let stderr_pipe = match child.stderr.take() {
@@ -1583,23 +1576,21 @@ impl ProcessManager {
         });
         self.inner
             .processes
-            .lock()
-            .expect("process map poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(handle.clone(), entry);
         #[cfg(all(windows, test))]
         self.inner
             .child_observers
-            .lock()
-            .unwrap()
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&child_pid);
         Ok(handle)
     }
 
     fn poll_inner(&self, session_id: &str, handle: &str) -> Result<ProcessPollResult, String> {
         let entry = self.lookup(session_id, handle)?;
-        let mut state = entry.state.lock().expect("process state poisoned");
+        let mut state = entry.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(*state, ExitState::Running) {
-            let mut child = entry.child.lock().expect("process child poisoned");
+            let mut child = entry.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match child.try_wait() {
                 Ok(Some(status)) => {
                     #[cfg(unix)]
@@ -1608,7 +1599,7 @@ impl ProcessManager {
                         exit_code: status.code().unwrap_or(-1),
                     };
                     // Close stdin so a child blocked on input observes EOF after its work is done.
-                    drop(entry.stdin.lock().expect("process stdin poisoned").take());
+                    drop(entry.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
                 }
                 Ok(None) => {}
                 Err(error) => return Err(format!("poll failed for `{handle}`: {error}")),
@@ -1626,9 +1617,9 @@ impl ProcessManager {
         }
 
         let (stdout, stdout_truncated, _stdout_dropped) =
-            entry.stdout.lock().expect("stdout buffer poisoned").drain();
+            entry.stdout.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain();
         let (stderr, stderr_truncated, _stderr_dropped) =
-            entry.stderr.lock().expect("stderr buffer poisoned").drain();
+            entry.stderr.lock().unwrap_or_else(std::sync::PoisonError::into_inner).drain();
         Ok(ProcessPollResult {
             state: if exited {
                 ProcessState::Exited
@@ -1650,12 +1641,12 @@ impl ProcessManager {
         input: &[u8],
     ) -> Result<(), String> {
         let entry = self.lookup(session_id, handle)?;
-        let state = entry.state.lock().expect("process state poisoned");
+        let state = entry.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(*state, ExitState::Exited { .. }) {
             return Err(format!("process `{handle}` has exited; cannot write stdin"));
         }
         drop(state);
-        let mut stdin_guard = entry.stdin.lock().expect("process stdin poisoned");
+        let mut stdin_guard = entry.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let stdin = stdin_guard
             .as_mut()
             .ok_or_else(|| format!("process `{handle}` has no stdin pipe"))?;
@@ -1671,7 +1662,7 @@ impl ProcessManager {
     /// already no pipe to close; idempotency tolerance is left to the caller.
     pub fn close_stdin(&self, session_id: &str, handle: &str) -> Result<(), String> {
         let entry = self.lookup(session_id, handle)?;
-        let mut stdin_guard = entry.stdin.lock().expect("process stdin poisoned");
+        let mut stdin_guard = entry.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let stdin = stdin_guard.take();
         if stdin.is_none() {
             return Err(format!("process `{handle}` has no stdin pipe"));
@@ -1691,7 +1682,7 @@ impl ProcessManager {
         #[cfg(windows)]
         let job_terminate_res = entry.job.terminate(1);
 
-        let mut state = entry.state.lock().expect("process state poisoned");
+        let mut state = entry.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(*state, ExitState::Exited { .. }) {
             #[cfg(windows)]
             if let Err(error) = job_terminate_res {
@@ -1704,7 +1695,7 @@ impl ProcessManager {
             return Ok(());
         }
         {
-            let mut child = entry.child.lock().expect("process child poisoned");
+            let mut child = entry.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // B206 / C1-U：POSIX 侧的「收组 + 空证明」已统一到唯一终止路径
             // （`terminate_range_path`），本函数只服务 Windows，故此处不再保留
             // 第二份 `killpg` 实现（旧 B009 分支已迁出，语义由 LADDER 覆盖）。
@@ -1716,7 +1707,7 @@ impl ProcessManager {
                 };
             }
             if let Err(error) = reap_result {
-                drop(entry.stdin.lock().expect("process stdin poisoned").take());
+                drop(entry.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
                 #[cfg(windows)]
                 if let Err(job_error) = job_terminate_res {
                     entry.job.close();
@@ -1725,7 +1716,7 @@ impl ProcessManager {
                 return Err(error);
             }
         }
-        drop(entry.stdin.lock().expect("process stdin poisoned").take());
+        drop(entry.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
         #[cfg(windows)]
         if let Err(error) = job_terminate_res {
             entry.job.close();
@@ -1772,8 +1763,7 @@ impl ProcessManager {
         let entry = self
             .inner
             .processes
-            .lock()
-            .expect("process map poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(handle)
             .cloned()
             .ok_or_else(|| format!("unknown process handle `{handle}`"))?;
