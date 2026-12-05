@@ -122,8 +122,8 @@ const FROZEN_FILES: Array<{ path: string; sha256: string; note: string }> = [
   },
   {
     path: "tests/pds-integration-parity.spec.ts",
-    sha256: "d243a6013d379464a529d72b4a89f2de7e500df29c0a102dad6be6327b833f75",
-    note: "PDS-SM 接入对拍 + charsPerTick=4 黄金表（与契约 §4 存在冲突，见交付说明）"
+    sha256: "4cc25930e997162b039d13e9ec3773b2b5f07222a0d55cf46373727d62a0782e",
+    note: "PDS-SM 接入对拍 + charsPerTick=4 黄金表 · 2026-12-04 B1795831358893 人工授权重锚（L4 reducer 迁入 src/lib/motion/）"
   }
 ];
 
