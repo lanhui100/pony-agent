@@ -2,14 +2,14 @@
 
 ## 文档分工
 
-- `AGENT.md`：项目事实、原则、阶段、技术栈
+- `AGENTS.md`：项目工程治理总则与常载规则（文档分层契约见 `docs/AGENTS.md`）
 - `docs/architecture/`：系统分层和设计
-- `docs/decisions/`：重要技术决策与权衡
+- `.agents/notes/`：重要技术决策（ADR）与权衡（历史 0001~0123 归档见 `.agents/notes/archived/`）
 - `docs/guides/`：开发指南
 - `docs/learning/`：学习问题、系统化梳理、内容素材沉淀
 - `docs/standards/`：规范约束
 - `docs/roadmap/`：阶段路线图
-- `management/task-system/`：计划、进度、续作、审核、归档
+- `backlog/`：v3 批次日志任务账本（历史任务卡归档见 `docs/archive/task-system/`）
 
 ## 编写原则
 

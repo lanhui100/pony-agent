@@ -6,4 +6,4 @@
 > - core 已迁入独立 workspace member `crates/pony-agent-core`
 > - Tauri 壳层位于 `src-tauri/`（而非早期规划的 `apps/desktop-tauri`）
 > - 完整阶段路线见 [重构阶段计划](roadmap/phases.md)
-> - 当前项目结构见 [AGENT.md](../AGENT.md)
+> - 当前项目结构见 [AGENTS.md](../AGENTS.md)
