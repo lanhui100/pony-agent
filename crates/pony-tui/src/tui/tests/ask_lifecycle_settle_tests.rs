@@ -46,6 +46,7 @@ fn persisted_ask(state: AskLifecycleState) -> PersistedAsk {
         created_at_ms: 1_000,
         answered_at_ms: None,
         multi_select: false,
+        intent: None,
     }
 }
 

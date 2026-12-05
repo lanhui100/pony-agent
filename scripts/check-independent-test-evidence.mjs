@@ -25,7 +25,7 @@
 //    `--base` 为**全零 sha** 时是 GitHub 的「无前序提交」哨兵（新分支首次 push 的
 //    `event.before` 即为此值）⇒ 明确跳过并 exit 0，由同一提交的 pull_request 事件
 //    以有效 `base.sha` 复核；只有「给了 ref 却解析不出来」才 fail-closed exit 2。
-// 2. **触发**：范围内存在 dev-team 标记（trailer `Team-Run:` 或提交信息含 `dev-team`）时才判；
+// 2. **触发**：范围内存在显式团队 trailer（`Team-Run:` 或 `Dev-Team-Batch:`）时才判（不扫正文普通说明，避免提及 `.dev-team/` 路径时误伤）；
 //    无标记 ⇒ 跳过并 exit 0（无可判定项，不打扰普通 PR——与 no-residue 门同一惯例）。
 // 3. **判据**：范围内若改动了代码面（非纯文档/账本路径），必须存在至少一条 `Test-Evidence`，
 //    且其 `producer` **不在**该范围的作者集合里。
@@ -44,7 +44,7 @@ import { execFileSync } from "node:child_process";
 const DOC_ONLY_PREFIXES = ["docs/", "backlog/", "openspec/", ".agents/notes/", ".agents/skills/"];
 
 /** dev-team 标记：命中即进入判定（否则跳过）。 */
-const DEV_TEAM_MARKER = /(^|\n)\s*Team-Run:\s*\S|dev-team/i;
+const DEV_TEAM_MARKER = /(^|\n)[ \t]*(?:Team-Run|Dev-Team-Batch):[ \t]*\S/i;
 
 /** 证据 trailer：`Test-Evidence: <producer> | <command> | exit=<code>`。 */
 const TEST_EVIDENCE_RE = /(^|\n)\s*Test-Evidence:\s*([^|\n]+?)\s*\|/g;

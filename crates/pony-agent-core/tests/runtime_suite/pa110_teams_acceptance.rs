@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 use pony_agent_core::agent::subagent_runtime::{
-    set_subagent_engine, subagent_engine, SubagentRunOutcome, SubagentTurnEngine,
+    active_subagent_engine, enter_active_subagent_scope, ScopedSubagentContextGuard, SubagentRunOutcome, SubagentRuntimeScope, SubagentTurnEngine,
 };
 use pony_agent_core::agent::tools::{
     subagent, team_task_create, team_task_list, team_task_update, workflow,
@@ -24,12 +24,21 @@ impl SubagentTurnEngine for AcceptanceStubEngine {
     }
 }
 
-fn ensure_subagent_engine_installed() {
-    let _ = set_subagent_engine(Arc::new(AcceptanceStubEngine));
+fn ensure_subagent_engine_installed() -> ScopedSubagentContextGuard {
+    let scope = Arc::new(SubagentRuntimeScope::new(None));
+    scope.set_engine(Arc::new(AcceptanceStubEngine));
+    let guard = enter_active_subagent_scope(scope);
     assert!(
-        subagent_engine().is_some(),
-        "PA-110: subagent 引擎槽注入后必须可读"
+        active_subagent_engine().is_some(),
+        "PA-110: subagent 作用域引擎注入后必须可读"
     );
+    guard
+}
+
+fn enter_unwired_scope() -> ScopedSubagentContextGuard {
+    let scope = Arc::new(SubagentRuntimeScope::new(None));
+    scope.set_unwired();
+    enter_active_subagent_scope(scope)
 }
 
 #[test]
@@ -38,7 +47,7 @@ fn test_ac01_subagent_dispatch() {
     // 在真实桌面运行中，HostTurnEngine 负责建栈并连真实 Provider；
     // 本验收用例验收的是编排层的派发语义（生成 subagent_id、status="completed"、output 正确捕获并回传），
     // 因此在此注入轻量 Stub 引擎完成端到端派发校验。
-    ensure_subagent_engine_installed();
+    let _scope_guard = ensure_subagent_engine_installed();
 
     let args = SubagentArgs {
         prompt: "Analyze rust codebase".to_string(),
@@ -140,6 +149,7 @@ fn test_ac03_team_tasks_lifecycle_and_cas() {
 
 #[test]
 fn test_ac04_agent_teams_roster_and_mailbox() {
+    let _scope_guard = enter_unwired_scope();
     use pony_agent_core::agent::tools::{list_agents, send_message, spawn_teammate, ListAgentsResult, SendMessageArgs, SpawnTeammateArgs};
 
     // 默认名册包含 Lead
@@ -194,6 +204,7 @@ fn test_ac04_agent_teams_roster_and_mailbox() {
 ///   下方 `interrupt_agent` 段一字未改。
 #[test]
 fn test_ac05_message_queuing_and_steering() {
+    let _scope_guard = enter_unwired_scope();
     use pony_agent_core::agent::orchestration::enqueue_message;
     use pony_agent_core::agent::tools::{
         drain_inbox, interrupt_agent, spawn_teammate, InterruptAgentArgs, MessageDeliveryMode,

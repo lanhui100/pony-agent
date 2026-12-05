@@ -20,14 +20,14 @@ dev-team SKILL 的强制派生条款要求 B 级任务派生 Protocol Agent / Te
   用提交信息而不是另造回执 JSON：它随代码入库、review 后被改必留痕、`git log` 直接可读，
   不制造第二份真值（本项目「每个事实一个家」）。
 - **门禁**：`scripts/check-independent-test-evidence.mjs`，判据三条——
-  ① 范围内存在 dev-team 标记（trailer `Team-Run:` 或提交信息含 `dev-team`）才进入判定，否则跳过；
+  ① 范围内存在显式团队 trailer（`Team-Run:` 或 `Dev-Team-Batch:`，行内水平空白后须有非空值）才进入判定，否则跳过（2026-12-04 `B1795874788469` 收紧：不再扫正文 `dev-team` 字面，避免提及 `.dev-team/` 路径时误伤普通 PR）；
   ② 范围内若改动了代码面（非纯文档/账本路径，口径与 `scripts/ci-scope.mjs` 的 SAFE 树同源），
   必须至少有一条 `Test-Evidence`；
   ③ 该证据的 `producer` 必须**不在**本范围的作者集合内（严格字面比较，不做模糊匹配）。
   退出码：0 通过/跳过；1 违例；2 无法判定（base 解析失败）。
-- **自检**：`scripts/check-independent-test-evidence.spec.sh`，P1–P7 正负样本 + N1–N2 边界
+- **自检**：`scripts/check-independent-test-evidence.spec.sh`，P1–P7 正负样本 + N1/N1b/N2/N3/N3b 边界
   （非执行者放行 / 执行者自证判红 / 缺证据判红 / 无团队标记跳过 / 纯文档跳过 /
-  字面标记同样触发 / 混合证据有一条独立即放行 / 无法解析 base fail-closed / `--help` 可用）。
+  `Dev-Team-Batch:` 触发 / 正文提及 `dev-team` 无 trailer 跳过 / 空值换行不跨行误匹配 / 混合证据有一条独立即放行 / 全零哨兵跳过与坏 ref fail-closed / `--help` 可用）。
 - **接线**：CI `ponygo-governance` 作业跑 spec + 本体（base 取 PR base sha，push 取
   `github.event.before`）；`package.json` 增 `contract:test-evidence` /
   `contract:test-evidence:selftest` 两个入口供本地复现。

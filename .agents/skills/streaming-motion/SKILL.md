@@ -10,7 +10,7 @@ description: 何时用：在实现或评审大模型流式输出的前端动效�
 
 ## 真相源
 
-- 本文件是规范正文；`logic/budget.ts` 与 `logic/intent.ts`（L4 reducer）随本 skill 存放，`tokens.css`（L2 令牌）与 `primitives.css`（L3 原语）在本仓的实现落位是 `src/styles/motion/`（见下方「本仓落位」）。
+- 本文件是规范正文；`tokens.css`（L2 令牌）与 `primitives.css`（L3 原语）在本仓的实现落位是 `src/styles/motion/`，`budget.ts` 与 `intent.ts`（L4 reducer）在本仓的实现落位是 `src/lib/motion/`（见下方「本仓落位」）。
 - 验收指标与命令见 `conformance.md`；踩坑与反例见 `anti-patterns.md`；设计依据见 `docs/archive/decisions/0057-streaming-motion-framework-agnostic-spec.md`。
 - 参数以本文件「参数校准记录」为准；上游/宿主差异必须写明前提，不得静默改常量。
 
@@ -37,7 +37,7 @@ description: 何时用：在实现或评审大模型流式输出的前端动效�
 | L1 语义 | 阶段划分与"每阶段允许什么动效" | 本文件 §阶段模型 | 100% |
 | L2 令牌 | 缓动、时长、位移、视口常量 | `src/styles/motion/tokens.css` | 100% |
 | L3 原语 | `@keyframes` + `data-pds-*` 属性驱动，零 JS | `src/styles/motion/primitives.css` | 100% |
-| L4 逻辑 | 两个零依赖 reducer | [`logic/budget.ts`](logic/budget.ts) · [`logic/intent.ts`](logic/intent.ts) | 100% |
+| L4 逻辑 | 两个零依赖 reducer | `src/lib/motion/budget.ts` · `src/lib/motion/intent.ts` | 100% |
 | L5 门禁 | 七条可机器断言指标 | [`conformance.md`](conformance.md) | 规范可移植；命令需改路径 |
 | L6 胶水 | 挂 tick / 挂监听 / 写属性（**不在本规范内**） | [`adapters/vue.md`](adapters/vue.md) · [`adapters/react.md`](adapters/react.md) | 每框架重写 |
 

@@ -4,7 +4,9 @@ import { storeToRefs } from "pinia";
 import { ArrowUp, Check, ChevronDown, LoaderCircle, Paperclip, Search, Square, Undo2, X } from "lucide-vue-next";
 import type { ProviderModelConfig, ProviderReasoningEffort } from "@/types/provider";
 import type { ToolAuthorizationMode } from "@/types/runtime";
-import type { PendingAsk } from "@/types/ask-plan";
+import PlanReviewPanel from "@/components/ask/PlanReviewPanel.vue";
+import { planReviewOf } from "@/lib/plan-review";
+import type { PendingAsk, PlanReviewIntent } from "@/types/ask-plan";
 import { useProviderStore } from "@/stores/providers";
 import { useRuntimeStore } from "@/stores/runtime";
 import { useAskStore } from "@/stores/ask";
@@ -551,6 +553,20 @@ const activeAsk = computed<PendingAsk | null>(() => {
   );
 });
 
+const activePlanReview = computed<PlanReviewIntent | null>(() => planReviewOf(activeAsk.value));
+
+async function handlePlanReviewApprove(label: string) {
+  const ask = activeAsk.value;
+  if (!ask) return;
+  await askStore.answer(ask, { answer: label });
+}
+
+async function handlePlanReviewKeepPlanning(payload: { answer: string; feedback?: string }) {
+  const ask = activeAsk.value;
+  if (!ask) return;
+  await askStore.answer(ask, payload);
+}
+
 /**
  * 契约 §6.2/§6.6「恢复即重建」：打开/切换会话时必须重新拉取未决 Ask。
  *
@@ -850,8 +866,21 @@ onBeforeUnmount(() => {
       style="pointer-events: auto;"
     >
       <slot name="top-right" />
-      <!-- ASK 模式：直接在对话框的面板中实现，隐藏输入框和下方 action 栏 -->
-      <div v-if="activeAsk" data-testid="composer-ask-container" class="flex flex-col p-2.5 sm:p-3">
+      <!-- ASK 模式：若声明合法 plan_review 意图则渲染专用决策面板，否则回退通用问答面板 -->
+      <div v-if="activeAsk && activePlanReview" data-testid="composer-ask-container" class="p-2 sm:p-2.5">
+        <PlanReviewPanel
+          :ask="activeAsk"
+          :review="activePlanReview"
+          :busy="askIsBusy"
+          :cancelling="askStore.cancellingRequestId === activeAsk.requestId"
+          :answering="askStore.answeringRequestId === activeAsk.requestId"
+          :error="askStore.error"
+          @approve="handlePlanReviewApprove"
+          @keep-planning="handlePlanReviewKeepPlanning"
+          @dismiss="ignoreActiveAsk"
+        />
+      </div>
+      <div v-else-if="activeAsk" data-testid="composer-ask-container" class="flex flex-col p-2.5 sm:p-3">
         <!-- 问题 -->
         <div data-testid="composer-ask-prompt" class="text-[13px] font-semibold leading-[1.6] text-stone-800">
           {{ activeAsk.prompt || "请回答以下问题：" }}

@@ -13,7 +13,7 @@ import {
   visiblePrefix,
   type RevealBudgetConfig,
   type RevealState
-} from "../.agents/skills/streaming-motion/logic/budget";
+} from "@/lib/motion/budget";
 
 function run(
   state: RevealState,

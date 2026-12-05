@@ -15,7 +15,7 @@ use pony_agent_core::agent::orchestration::{
     MessageDeliveryMode, SendMessageArgs, SpawnTeammateArgs, TeammateStatus,
 };
 use pony_agent_core::agent::subagent_runtime::{
-    set_subagent_engine, SubagentRunOutcome, SubagentTurnEngine,
+    enter_active_subagent_scope, SubagentRunOutcome, SubagentRuntimeScope, SubagentTurnEngine,
 };
 use pony_agent_core::agent::tools::{ToolCall, ToolExecutionContext, ToolRouter};
 use serde_json::{json, Value};
@@ -51,7 +51,9 @@ fn call(router: &ToolRouter, target: &str, session_id: Option<&str>) -> Value {
 #[test]
 fn d2_tool_drain_is_scoped_to_caller_inbox() {
     // 1) 注入 Stub 引擎并派生一个不自动驱动的队友（空 prompt）。
-    let _ = set_subagent_engine(Arc::new(StubEngine) as Arc<dyn SubagentTurnEngine>);
+    let scope = Arc::new(SubagentRuntimeScope::new(None));
+    scope.set_engine(Arc::new(StubEngine) as Arc<dyn SubagentTurnEngine>);
+    let _scope_guard = enter_active_subagent_scope(scope);
     let name = format!("scope-probe-{}", std::process::id());
     let spawned = orchestration::spawn_teammate(SpawnTeammateArgs {
         name: name.clone(),
