@@ -721,7 +721,7 @@ impl SessionStore {
             trace.updated_at = now_timestamp_ms();
             // wave-54 C3/C4：失败轮同样由 per-call 记录派生 provenance（与 live/fold 同口径）。
             trace.derive_usage_provenance_from_calls();
-            staged_session.turn_trace_history.push(trace);
+            if let Some(existing) = staged_session.turn_trace_history.iter_mut().find(|item| item.turn_id == trace.turn_id) { *existing = trace; } else { staged_session.turn_trace_history.push(trace); }
             if staged_session.history.len() > HISTORY_EMERGENCY_LIMIT {
                 let keep_from = staged_session.history.len() - HISTORY_EMERGENCY_LIMIT;
                 staged_session.history.drain(..keep_from);
