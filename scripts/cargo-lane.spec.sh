@@ -34,6 +34,21 @@ assert_not_contains() {
   fi
 }
 
+# ── user-systemd 可用性（与 cargo-lane.sh 的 probe_user_systemd 同口径）──────────
+# 2026-12-04：旧用例直接判 `systemctl --user show-environment`，在 XDG_RUNTIME_DIR 未设的
+# agent/CI shell 里恒失败 ⇒ P23/P25 长期 SKIP ⇒ cgroup 护栏的静默降级**没有任何断言覆盖**。
+# 这里补齐 XDG_RUNTIME_DIR 后再判，与主脚本保持一致，避免两处口径漂移。
+if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ] && [ -O "/run/user/$(id -u)" ]; then
+  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+USER_SYSTEMD_OK=0
+if [ "$(uname -s 2>/dev/null)" = "Linux" ] \
+   && command -v systemd-run >/dev/null 2>&1 \
+   && command -v systemctl >/dev/null 2>&1 \
+   && systemctl --user show-environment >/dev/null 2>&1; then
+  USER_SYSTEMD_OK=1
+fi
+
 # P1：lane 默认预算 = 预算值（max_jobs_per_lane）+ 全局锁 + 低 nice + 透传 cargo 参数。
 out=$(bash "$LANE" --dry-run test -p pony-agent-core --lib 2>&1)
 assert_contains "P1 默认并发上限" "$out" "CARGO_BUILD_JOBS=$BUDGET_JOBS"
@@ -192,7 +207,7 @@ out=$(PONY_TEST_THREADS=0 bash "$LANE" --dry-run test 2>&1)
 assert_not_contains "P22 PONY_TEST_THREADS=0 允许关闭" "$out" "RUST_TEST_THREADS="
 
 # P23：Linux 且 user-systemd 可用时默认注入 cgroup v2 资源边界
-if [ "$(uname -s 2>/dev/null)" = "Linux" ] && command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+if [ "$USER_SYSTEMD_OK" = "1" ]; then
   expected_mem_high="8G"
   expected_mem_max="10G"
   if [ -r /proc/meminfo ]; then
@@ -230,7 +245,7 @@ else
 fi
 
 # P25：自定义 CPUQuota / MemoryMax 覆盖生效
-if [ "$(uname -s 2>/dev/null)" = "Linux" ] && command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+if [ "$USER_SYSTEMD_OK" = "1" ]; then
   out=$(PONY_BUILD_CPU_QUOTA=400% PONY_BUILD_MEM_MAX=12G bash "$LANE" --dry-run test 2>&1)
   assert_contains "P25 CPUQuota 覆盖生效" "$out" "CPUQuota=400%"
   assert_contains "P25 MemoryMax 覆盖生效" "$out" "MemoryMax=12G"
@@ -288,6 +303,18 @@ if [ "$code" -eq 2 ] && printf '%s' "$out" | grep -qF "只接受 auto|on|1|off|0
 else
   printf 'FAIL P30 非法 PONY_TEST_ISOLATE_DATA_DIR 未 fail-closed（exit %s，输出：%s）\n' "$code" "$out"
   FAIL=1
+fi
+
+# P31（2026-12-04 静默降级回归）：XDG_RUNTIME_DIR 未设时必须**自己补齐**再探测，
+# 不得因此降级。旧实现直接判 `systemctl --user show-environment`，在 agent/CI/非登录
+# shell 里恒失败 ⇒ 构建全程无任何内存/CPU 上限，且只留一行易被忽略的
+# `cgroup(降级: 无 user-systemd)`。本机实测该形态下 lane 仍应输出 cgroup 护栏。
+if [ "$USER_SYSTEMD_OK" = "1" ]; then
+  out=$(env -u XDG_RUNTIME_DIR bash "$LANE" --dry-run test -p pony-agent-core --lib 2>&1)
+  assert_contains "P31 XDG_RUNTIME_DIR 缺失时仍启用 cgroup（不静默降级）" "$out" "systemd-run --user --scope"
+  assert_not_contains "P31 XDG_RUNTIME_DIR 缺失时不得降级" "$out" "cgroup(降级: 无 user-systemd)"
+else
+  printf 'SKIP P31 当前环境无 user-systemd\n'
 fi
 
 if [ "$FAIL" -ne 0 ]; then

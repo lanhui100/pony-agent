@@ -28,6 +28,9 @@
 #   cgroup：Linux 下默认 auto，探测 systemd-run --user --scope（固定 --unit 便于整树回收）并设置
 #           CPUQuota=600%、MemoryHigh=8G、MemoryMax=10G（若 MemAvailable < 15G 则自动按余量下调封顶；
 #           若 cgroup v2 委托了 io 控制器再附带 IOWeight=50）；无 user-systemd 时安全降级，显式 PONY_BUILD_CGROUP=1 时 fail-closed。
+#           探测入口为 probe_user_systemd()：**先补齐 XDG_RUNTIME_DIR**（/run/user/<uid> 存在且属主是本用户时）
+#           再判 bus —— agent/CI/非登录 shell 里该变量常为空，旧实现直接判会静默降级成「构建无上限」
+#           （见 .agents/notes/implemented/bug-fix/2026-12-04-cargo-lane-xdg-cgroup-probe.md，spec P31 判回归）。
 #   ionice：默认 auto，可用时注入 ionice -c 3（空闲级磁盘 IO），PONY_BUILD_IONICE=0 可关闭。
 #   test  ：test/nextest 主子命令默认注入 timeout(600s, 置于 flock 内部) + RUST_TEST_THREADS=4（PONY_TEST_THREADS=0 可关闭）
 #           + 自动隔离 PONY_AGENT_DATA_DIR（防集成测试误读真实 sessions.db；PONY_TEST_ISOLATE_DATA_DIR=0 可关闭）。
@@ -313,11 +316,43 @@ clamp_default_mem_limits() {
 
 CGROUP_CMD=()
 SCOPE_UNIT=""
+
+# ── user-systemd 可用性探测（2026-12-04 修复静默降级）───────────────────────────
+# 旧实现直接判 `systemctl --user show-environment`，但 agent / CI / 非登录 shell 里
+# **XDG_RUNTIME_DIR 常常为空**，systemctl 会以 `Failed to connect to bus: No medium found`
+# 失败（实测 exit 仍为 0，只有 stderr 报错）⇒ 探测判定为「无 user-systemd」⇒
+# cgroup 护栏静默降级，构建全程**没有任何内存/CPU 上限**，而日志只有一行
+# `cgroup(降级: 无 user-systemd)` 极易被忽略。
+#
+# 实测本机：`XDG_RUNTIME_DIR` 未设时降级；补成 `/run/user/<uid>` 后同一命令立刻输出
+# `cgroup(CPUQuota=600%,MemoryHigh=8G,MemoryMax=10G)`。故探测前先补齐该变量
+# （仅当目录真实存在且属于当前用户），再判 bus 可达。
+#
+# 语义边界：本函数只做探测与变量补齐，不改任何限额；补齐仅作用于本进程及其子进程，
+# 不写 shell profile、不持久化。
+USER_SYSTEMD_OK=0
+probe_user_systemd() {
+  USER_SYSTEMD_OK=0
+  [ "$(uname -s 2>/dev/null || echo unknown)" = "Linux" ] || return 0
+  command -v systemd-run >/dev/null 2>&1 || return 0
+  command -v systemctl >/dev/null 2>&1 || return 0
+
+  # 补齐 XDG_RUNTIME_DIR：仅当未设置、目标目录存在且属主是当前用户时。
+  if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    local rt="/run/user/$(id -u)"
+    if [ -d "$rt" ] && [ -O "$rt" ]; then
+      export XDG_RUNTIME_DIR="$rt"
+    fi
+  fi
+
+  systemctl --user show-environment >/dev/null 2>&1 || return 0
+  USER_SYSTEMD_OK=1
+  return 0
+}
+
 if [ "$WANT_CGROUP" != "0" ] && [ "$WANT_CGROUP" != "off" ]; then
-  if [ "$(uname -s 2>/dev/null || echo unknown)" = "Linux" ] \
-     && command -v systemd-run >/dev/null 2>&1 \
-     && command -v systemctl >/dev/null 2>&1 \
-     && systemctl --user show-environment >/dev/null 2>&1; then
+  probe_user_systemd
+  if [ "$USER_SYSTEMD_OK" = "1" ]; then
     CPU_QUOTA="${PONY_BUILD_CPU_QUOTA:-600%}"
     MEM_HIGH="${PONY_BUILD_MEM_HIGH:-8G}"
     MEM_MAX="${PONY_BUILD_MEM_MAX:-10G}"

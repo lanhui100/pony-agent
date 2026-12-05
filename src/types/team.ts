@@ -12,10 +12,27 @@ export interface TeammateMember {
   role: string;
   status: TeammateStatus;
   description: string;
+  /** 队友独立会话 id（用于点击查看子会话；尚未产生会话时为 null）。 */
+  session_id?: string | null;
   /** 读时快照：是否有后台驱动线程正在跑该 target。 */
   is_driving?: boolean;
   /** 上一轮驱动失败的错误文本；成功收口后缺席。 */
   last_error?: string | null;
+}
+
+export type SubagentRunStatus =
+  | "running"
+  | "waiting_approval"
+  | "completed"
+  | "failed";
+
+export interface SubagentRunItem {
+  session_id: string;
+  description: string;
+  status: SubagentRunStatus;
+  parent_session_id?: string | null;
+  started_at_ms: number;
+  error?: string | null;
 }
 
 export interface TeamTaskItem {

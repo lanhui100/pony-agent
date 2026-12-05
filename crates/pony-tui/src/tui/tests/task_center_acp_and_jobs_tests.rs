@@ -521,3 +521,352 @@ fn reset_session_scope_clears_jobs_state_and_drawer_sync_refreshes_jobs() {
         Some(session_b),
     );
 }
+
+#[test]
+fn jobs_detail_overlay_opens_and_reads_output_for_owned_job() {
+    let session = "phase1-job-detail-owned";
+    let started = job_start_scoped(
+        JobStartArgs {
+            command: "sh".to_string(),
+            args: Some(vec!["-c".to_string(), "echo hello-job-detail-output".to_string()]),
+            cwd: None,
+            timeout_ms: Some(5_000),
+            description: Some("打印详情测试输出".to_string()),
+        },
+        None,
+        Some(session),
+    )
+    .expect("启动测试后台作业必须成功");
+
+    // 等待短命令输出落入环形缓冲
+    std::thread::sleep(std::time::Duration::from_millis(120));
+
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Jobs);
+    state.session_id = session.to_string();
+    jobs_panel::sync_jobs_from_registry(&mut state);
+    assert!(
+        state
+            .jobs_state
+            .as_ref()
+            .is_some_and(|view| !view.jobs.is_empty()),
+        "本会话作业必须可见"
+    );
+
+    let opened = jobs_panel::open_selected_job_detail(&mut state);
+    assert!(opened, "选中作业应能打开详情覆盖层");
+    assert_eq!(state.mode, InteractionMode::JobDetail);
+    assert!(
+        queue::is_modal_mode(&state.mode),
+        "JobDetail 必须被判为模态（吞键、不派发队列消息）"
+    );
+
+    jobs_panel::refresh_job_detail(&mut state);
+    let lines = jobs_panel::detail_render_lines(&state);
+    let joined = lines.join("\n");
+    assert!(joined.contains("sh -c echo hello-job-detail-output") || joined.contains("hello-job-detail-output"), "{joined}");
+    assert!(joined.contains("hello-job-detail-output"), "{joined}");
+
+    // 清理作业
+    let _ = job_kill_scoped(
+        JobKillArgs {
+            job_id: started.job_id,
+            reason: Some("test cleanup".to_string()),
+        },
+        Some(session),
+    );
+}
+
+#[test]
+fn jobs_detail_overlay_blocks_cross_session_access_b012() {
+    let owner = "phase1-job-owner-a";
+    let other = "phase1-job-other-b";
+    let started = job_start_scoped(
+        JobStartArgs {
+            command: "sh".to_string(),
+            args: Some(vec!["-c".to_string(), "echo secret-job-output".to_string()]),
+            cwd: None,
+            timeout_ms: Some(5_000),
+            description: Some("私有作业".to_string()),
+        },
+        None,
+        Some(owner),
+    )
+    .expect("启动测试后台作业必须成功");
+
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Jobs);
+    state.session_id = other.to_string();
+    // 即使手工构造了假视图行，open_selected_job_detail 也必须被 B012 拦截
+    state.jobs_state = Some(jobs_panel::JobsViewState {
+        jobs: vec![jobs_panel::JobViewRow {
+            id: started.job_id.clone(),
+            command: "echo secret-job-output".to_string(),
+            description: Some("私有作业".to_string()),
+            status: jobs_panel::JobStatus::Running,
+            started_at: 1,
+        }],
+    });
+
+    let opened = jobs_panel::open_selected_job_detail(&mut state);
+    assert!(!opened, "跨会话不得打开他人作业详情");
+    assert_eq!(state.mode, InteractionMode::Normal);
+    assert!(state.job_detail.is_none());
+    assert!(
+        !state.status_text.contains("secret-job-output"),
+        "拒绝提示不得泄露作业输出"
+    );
+
+    let _ = job_kill_scoped(
+        JobKillArgs {
+            job_id: started.job_id,
+            reason: Some("test cleanup".to_string()),
+        },
+        Some(owner),
+    );
+}
+
+#[test]
+fn jobs_detail_reset_and_large_output_render_do_not_overflow() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Jobs);
+    state.mode = InteractionMode::JobDetail;
+    state.job_detail = Some(jobs_panel::JobDetailState {
+        job_id: "job-large".to_string(),
+        command: "yes".to_string(),
+        description: Some("超长输出防溢出测试".to_string()),
+        status: jobs_panel::JobStatus::Completed,
+        started_at: 1,
+        exit_code: Some(0),
+        output: "a\n".repeat(70_000),
+        cursor: 140_000,
+        stdout_truncated: None,
+        stderr_truncated: None,
+        scroll: 0,
+        follow_tail: true,
+        error: None,
+    });
+
+    let backend = ratatui::backend::TestBackend::new(16, 20);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
+    terminal
+        .draw(|f| {
+            let area = f.area();
+            jobs_panel::render_detail(f, area, &mut state);
+        })
+        .expect("超长输出与窄终端渲染不得 panic");
+
+    jobs_panel::scroll_job_detail(&mut state, -5);
+    assert!(
+        !state.job_detail.as_ref().expect("detail").follow_tail,
+        "向上滚动必须关闭 follow_tail"
+    );
+
+    state.reset_session_scope();
+    assert_eq!(state.mode, InteractionMode::Normal);
+    assert!(state.job_detail.is_none());
+}
+
+#[test]
+fn task_center_hit_map_maps_tabs_and_wrapped_job_rows() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Jobs);
+    state.jobs_state = Some(jobs_panel::JobsViewState {
+        jobs: vec![
+            jobs_panel::JobViewRow {
+                id: "job-1".to_string(),
+                command: "cargo test --workspace --all-targets".to_string(),
+                description: Some("第一条比较长的后台任务描述用于触发窄宽度自动折行验证".to_string()),
+                status: jobs_panel::JobStatus::Running,
+                started_at: 1,
+            },
+            jobs_panel::JobViewRow {
+                id: "job-2".to_string(),
+                command: "npm run build".to_string(),
+                description: Some("第二条后台任务".to_string()),
+                status: jobs_panel::JobStatus::Completed,
+                started_at: 2,
+            },
+        ],
+    });
+
+    let backend = ratatui::backend::TestBackend::new(40, 14);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
+    let mut captured = None;
+    terminal
+        .draw(|f| {
+            let rect = ratatui::layout::Rect {
+                x: 0,
+                y: 2,
+                width: 40,
+                height: 10,
+            };
+            captured = task_center::render_with_hit_map(f, rect, &state);
+        })
+        .expect("渲染抽屉不得 panic");
+
+    let hit_map = captured.expect("应产出命中表");
+    assert_eq!(hit_map.tabs.len(), 4, "4 个页签均应有命中区间");
+    for &(tab, x_start, x_end) in &hit_map.tabs {
+        assert!(x_end > x_start);
+        assert_eq!(
+            task_center::hit_test(&hit_map, x_start, hit_map.tab_row_y),
+            Some(task_center::TaskCenterClickHit::Tab(tab))
+        );
+    }
+
+    // 抽屉外返回 None
+    assert_eq!(task_center::hit_test(&hit_map, 5, 0), None);
+    // 统计行（内容第 0 行）不是可选行，返回 InsideDrawer
+    assert_eq!(
+        task_center::hit_test(&hit_map, 5, hit_map.rect.y + 3),
+        Some(task_center::TaskCenterClickHit::InsideDrawer)
+    );
+    // 两条作业均在 row_picks 中有映射（第一条折行后至少占 >=1 行，第二条映射到 pick 1）
+    let job0_rows: Vec<u16> = hit_map
+        .row_picks
+        .iter()
+        .filter_map(|&(y, idx)| (idx == 0).then_some(y))
+        .collect();
+    let job1_rows: Vec<u16> = hit_map
+        .row_picks
+        .iter()
+        .filter_map(|&(y, idx)| (idx == 1).then_some(y))
+        .collect();
+    assert!(!job0_rows.is_empty(), "作业 0 应有可见行映射");
+    assert!(!job1_rows.is_empty(), "作业 1 应有可见行映射");
+    for y in job0_rows {
+        assert_eq!(
+            task_center::hit_test(&hit_map, 5, y),
+            Some(task_center::TaskCenterClickHit::Row(0))
+        );
+    }
+    for y in job1_rows {
+        assert_eq!(
+            task_center::hit_test(&hit_map, 5, y),
+            Some(task_center::TaskCenterClickHit::Row(1))
+        );
+    }
+}
+
+#[test]
+fn task_center_hit_map_maps_agents_teammates_and_subagents_and_skips_acp() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
+    state.agent_roster_state = Some(AgentRosterState::new(vec![
+        AgentRosterEntry {
+            target: "worker-a".to_string(),
+            name: "Worker A".to_string(),
+            role: "coder".to_string(),
+            status: "running".to_string(),
+            driving: true,
+            pending_inbox: 0,
+            session_id: Some("teammate-a".to_string()),
+        },
+        AgentRosterEntry {
+            target: "worker-b".to_string(),
+            name: "Worker B".to_string(),
+            role: "tester".to_string(),
+            status: "provisioning".to_string(),
+            driving: false,
+            pending_inbox: 0,
+            session_id: None,
+        },
+    ]));
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "subagent-1".to_string(),
+        description: "分析构建日志".to_string(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
+        started_at_ms: 0,
+        error: None,
+    }];
+    state.acp_delegates = vec![AcpDelegateRow {
+        delegate_id: 1,
+        agent_id: "opencode".to_string(),
+        acp_session_id: "acp-1".to_string(),
+        host_session_id: Some("host-1".to_string()),
+        cwd: "/tmp/demo".to_string(),
+        started_at_ms: 0,
+        description: Some("外部代理".to_string()),
+    }];
+
+    let backend = ratatui::backend::TestBackend::new(80, 16);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
+    let mut captured = None;
+    terminal
+        .draw(|f| {
+            let rect = ratatui::layout::Rect {
+                x: 0,
+                y: 0,
+                width: 80,
+                height: 14,
+            };
+            captured = task_center::render_with_hit_map(f, rect, &state);
+        })
+        .expect("渲染抽屉不得 panic");
+
+    let hit_map = captured.expect("应产出命中表");
+    let unique_picks: Vec<usize> = hit_map.row_picks.iter().map(|&(_, idx)| idx).collect();
+    // 只有 worker-a (pick 0) 和 subagent-1 (pick 1) 可选；worker-b (无 session_id) 与 ACP 均不可选
+    assert_eq!(unique_picks, vec![0, 1]);
+}
+
+#[test]
+fn task_center_hit_map_scroll_and_lifecycle_invalidation() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Jobs);
+    state.jobs_state = Some(jobs_panel::JobsViewState {
+        jobs: (0..4)
+            .map(|i| jobs_panel::JobViewRow {
+                id: format!("job-{i}"),
+                command: format!("echo job-{i}"),
+                description: Some(format!("任务 {i}")),
+                status: jobs_panel::JobStatus::Completed,
+                started_at: 1,
+            })
+            .collect(),
+    });
+    state.task_center.as_mut().expect("drawer").scroll = 2;
+
+    let backend = ratatui::backend::TestBackend::new(60, 12);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
+    let mut captured = None;
+    terminal
+        .draw(|f| {
+            let rect = ratatui::layout::Rect {
+                x: 0,
+                y: 0,
+                width: 60,
+                height: 8,
+            };
+            captured = task_center::render_with_hit_map(f, rect, &state);
+        })
+        .expect("渲染不得 panic");
+
+    let hit_map = captured.expect("应产出命中表");
+    assert_eq!(hit_map.tab, task_center::TaskCenterTab::Jobs);
+    // 逻辑行 0 为统计行、1 为 job-0、2 为 job-1；scroll=2 后首条可见内容行为 job-1 (pick 1)
+    assert_eq!(hit_map.row_picks.first(), Some(&(3, 1)));
+
+    state.last_drawer_hit_map = Some(hit_map);
+    state.invalidate_render_cache();
+    assert!(state.last_drawer_hit_map.is_none());
+
+    state.last_drawer_hit_map = Some(task_center::TaskCenterHitMap {
+        tab: task_center::TaskCenterTab::Jobs,
+        rect: ratatui::layout::Rect::new(0, 0, 10, 5),
+        tab_row_y: 1,
+        tabs: Vec::new(),
+        row_picks: Vec::new(),
+    });
+    state.toggle_task_center();
+    assert!(state.task_center.is_none());
+    assert!(state.last_drawer_hit_map.is_none());
+
+    state.toggle_task_center();
+    state.last_drawer_hit_map = Some(task_center::TaskCenterHitMap {
+        tab: task_center::TaskCenterTab::Goal,
+        rect: ratatui::layout::Rect::new(0, 0, 10, 5),
+        tab_row_y: 1,
+        tabs: Vec::new(),
+        row_picks: Vec::new(),
+    });
+    state.clear_messages();
+    assert!(state.task_center.is_none());
+    assert!(state.last_drawer_hit_map.is_none());
+    assert!(queue::is_modal_mode(&InteractionMode::Rewind));
+}

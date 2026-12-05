@@ -2047,3 +2047,35 @@ note: >-
 #       5 种半块单元无 AA 组合、零 stdin 探测守卫 `splash_probe_never_reads_stdin`、各宽度栅格不溢出）；
 #     - `crates/pony-tui/tests/tui_suite/tui_startup_input_guard.rs`（PTY 启动零能力查询与早敲不丢键）。
 # 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。
+
+# 子智能体取消默认 120s 硬超时并打通后台结算回传与控制面（ADR 2026-12-04-subagent-timeout-and-settlement）归属说明：
+# (1) 变更面全在**既有进程内编排层与控制面契约**，无新增监听地址、无新增网络出口：
+#     `crates/pony-agent-core/src/agent/orchestration.rs`（`DEFAULT_SUBAGENT_TURN_TIMEOUT_MS = 0`、
+#     `SubagentArgs.timeout_ms`、`SubagentRunRecord` 追加 `finished_at_ms`/`output_preview`、
+#     `subagent_settlements` 进程内队列与 `format_subagent_settlement_message`、`ListAgentsResult.subagents`、
+#     `wait_agent_for_session`、`interrupt_agent_as` 支持按 `subagent_id` 取消）、
+#     `agent/subagent_runtime.rs`（`SubagentTurnEngine::cancel_session` 默认方法与 `active_cancellations` 取消表）、
+#     `agent/tools_orchestration.rs`（`list_agents` 透传会话上下文）、
+#     `crates/pony-protocol/src/tool_contract/schema.rs`（三处工具描述 + `timeout_ms` 字段）、
+#     `crates/pony-tui/src/tui/{queue.rs,event_loop/mod.rs}`（结算通知入队与主会话视图消费）、
+#     `crates/pony-tools/src/system_prompt_template.rs` 与冻结快照 `tests/fixtures/team_policy_prompt.txt`
+#     （补充后台 subagent 契约、禁止 `sleep` 轮询）。
+#     **无**新增常驻后台线程（复用既有 `run_in_background` 的 `std::thread::spawn` 与队友驱动回路）、
+#     无新增 LLM 供应商调用、无未登记 `PONY_*` 环境变量、无新依赖。结算回传是**进程内队列 + lead 收件箱**，
+#     不经任何外部出口，也不写入新的持久化表。
+# (2) 隐私与安全边界不变：结算载荷仅含子会话 id、`description`、终态、错误串与已按既有口径截断的
+#     `output_preview`（复用 `truncate_preview`，非全文正文），不新增字段级暴露面。
+# (3) ⇒ 四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`
+#     与 `crates/pony-agent-core/src/agent/ponysentry/client.rs`）；metrics / logs 维持结构性 N-A
+#     （桌面/TUI 无常驻监听地址、无 `/metrics`、Prometheus pull 模型不成立；结算通知是 TUI 进程内
+#     事件而非遥测出口）。不新增 applicable 判定、不新增 enforcement_point。
+# (4) 行为门（机械收口在测试层）：
+#     - `crates/pony-agent-core/tests/runtime_suite/p1_primitives_a.rs`、
+#       `runtime_suite/wave61_team_activation.rs`、`runtime_suite/pa110_teams_acceptance.rs`
+#       （`subagents` 字段与控制面契约）；
+#     - `crates/pony-agent-core/tests/subagent_boundary_controls_test.rs`（`cancel_session` 与按 id 中断）；
+#     - `crates/pony-agent-core/tests/runtime_suite/system_prompt_structure.rs` 与冻结快照比对（提示词同步）；
+#     - `crates/pony-agent-core/tests/tools_stop_suite/{wave37_tool_surface.rs,tool_surface_singularity.rs}`
+#       （工具面描述与 `timeout_ms` 暴露）；
+#     - `crates/pony-tui/src/tui/queue.rs::enqueue_subagent_settlement_notice_handles_empty_normal_and_full_merge`。
+# 注：本文件随本卡改动，提交信息须带 [decl-change-approved]。

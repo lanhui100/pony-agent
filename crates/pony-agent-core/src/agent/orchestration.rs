@@ -63,6 +63,8 @@ struct TeamState {
     /// 上下文，必须靠这份快照把宿主 trace 延续到队友 turn（否则队友 trace 会另起 root）。
     teammate_traceparents: Mutex<Option<HashMap<String, String>>>,
     subagent_runs: Mutex<Option<VecDeque<SubagentRunRecord>>>,
+    /// 按父宿主会话分区的后台子智能体结算通知队列（供 TUI 自动唤醒父会话消费）。
+    subagent_settlements: Mutex<Option<HashMap<String, VecDeque<SubagentSettlementNotice>>>>,
     /// P1-B：按 target 隔离的幂等 `delivery_id` 去重环（纳入 `TeamState` 统一生命周期管理，禁止散落全局静态）。
     delivery_dedups: Mutex<Option<DeliveryDedupMap>>,
     /// 每个 teammate target 派生时声明的工作区写域白名单（`None` 条目 = 继承父工作区全写权限）。
@@ -85,6 +87,7 @@ impl TeamState {
             team_task_host_sessions: Mutex::new(None),
             teammate_traceparents: Mutex::new(None),
             subagent_runs: Mutex::new(None),
+            subagent_settlements: Mutex::new(None),
             delivery_dedups: Mutex::new(None),
             teammate_write_scopes: Mutex::new(None),
             teammate_allowed_tools: Mutex::new(None),
@@ -135,6 +138,12 @@ impl TeamState {
 
     fn subagent_runs(&self) -> MutexGuard<'_, Option<VecDeque<SubagentRunRecord>>> {
         recover(&self.subagent_runs)
+    }
+
+    fn subagent_settlements(
+        &self,
+    ) -> MutexGuard<'_, Option<HashMap<String, VecDeque<SubagentSettlementNotice>>>> {
+        recover(&self.subagent_settlements)
     }
 
     fn delivery_dedups(&self) -> MutexGuard<'_, Option<DeliveryDedupMap>> {
@@ -196,6 +205,9 @@ pub struct SubagentArgs {
     /// 阶段 ③：可选为写型子智能体创建独立 Git Worktree 隔离目录。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_worktree: Option<bool>,
+    /// 可选壁钟超时（毫秒）；`None` 或 `Some(0)` 表示不设壁钟硬超时，由取消令牌与步数/Token 预算控制。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -302,6 +314,9 @@ pub struct SpawnTeammateResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListAgentsResult {
     pub agents: Vec<TeammateMember>,
+    /// 当前宿主会话名下的子智能体运行记录（带会话上下文查询时填充）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<SubagentRunRecord>,
 }
 
 /// 投递优先级模式：普通排队 (Queue/Followup) vs 紧急插队 (Steer)
@@ -626,8 +641,8 @@ fn wait_on_team_activity(activity: &TeamActivity, baseline: u64, timeout: Durati
     }
 }
 
-/// 子代理 turn 超时（NFR 基线：subagent_turn_timeout_ms=120000）。
-const SUBAGENT_TURN_TIMEOUT_MS: u64 = 120_000;
+/// 默认子智能体 turn 超时：`0` 表示不设壁钟硬超时，由取消令牌与步数/Token 预算兜底。
+const DEFAULT_SUBAGENT_TURN_TIMEOUT_MS: u64 = 0;
 /// 名册里的 Lead 伪成员 target（与 `list_agents` / `spawn_teammate` 建队时同源）。
 const LEAD_TARGET: &str = "lead";
 /// W2：登记某 teammate 实际生效的 provider 选择（派生阶段调用）。
@@ -748,7 +763,10 @@ pub fn list_agents_for_session(host_session_id: &str) -> Result<ListAgentsResult
         member.target != LEAD_TARGET
             && teammate_host_session(&member.target).as_deref() == Some(host_session_id)
     });
-    Ok(ListAgentsResult { agents })
+    Ok(ListAgentsResult {
+        agents,
+        subagents: list_subagent_runs_for_session(host_session_id),
+    })
 }
 
 /// 某宿主会话名下的 team task 列表（过滤掉其他会话创建的任务）。
@@ -838,12 +856,146 @@ pub struct SubagentRunRecord {
     pub started_at_ms: u64,
     /// 失败原因（仅 `Failed` 有值）。
     pub error: Option<String>,
+    /// 结束时刻（Unix 毫秒；运行中为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
+    /// 最终输出摘要（仅正常完成且非空时有值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_preview: Option<String>,
+}
+
+/// 后台子智能体结算通知（供父会话自动唤醒或 `drain_inbox` 回读）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentSettlementNotice {
+    pub parent_session_id: String,
+    pub subagent_id: String,
+    pub description: String,
+    /// `completed` / `timeout` / `cancelled` / `failed`
+    pub stop_reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub settled_at_ms: u64,
 }
 
 /// 子智能体运行记录的保留上限：超出后淘汰**最早的非运行中**记录。
 ///
 /// 运行中记录永不淘汰（否则「在跑的子代理」会从界面上凭空消失）。
 const MAX_SUBAGENT_RUNS: usize = 64;
+const MAX_SUBAGENT_SETTLEMENTS_PER_SESSION: usize = 64;
+const SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS: usize = 600;
+
+fn truncate_preview(text: &str, max_chars: usize) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        let mut s: String = trimmed.chars().take(max_chars).collect();
+        s.push('…');
+        Some(s)
+    }
+}
+
+fn classify_subagent_stop_reason(err: Option<&str>) -> &'static str {
+    match err.map(str::trim) {
+        None | Some("") => "completed",
+        Some(e) if e.starts_with("subagent_timeout") => "timeout",
+        Some(e) if e.starts_with("subagent_cancelled") => "cancelled",
+        Some(_) => "failed",
+    }
+}
+
+fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
+    let desc = if notice.description.trim().is_empty() {
+        "未命名子任务"
+    } else {
+        notice.description.trim()
+    };
+    let status_label = match notice.stop_reason.as_str() {
+        "completed" => "已完成",
+        "timeout" => "已超时",
+        "cancelled" => "已取消",
+        _ => "执行失败",
+    };
+    let mut detail = format!("- {}（{}）状态：{}", notice.subagent_id, desc, status_label);
+    if let Some(err) = notice.error.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        use std::fmt::Write;
+        let _ = write!(detail, "\n  错误：{err}");
+    }
+    if let Some(preview) = notice
+        .output_preview
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        use std::fmt::Write;
+        let _ = write!(detail, "\n  输出摘要：{preview}");
+    } else if notice.stop_reason == "completed" {
+        detail.push_str("\n  输出摘要：（无文本输出）");
+    }
+    detail
+}
+
+/// 将一条或多条子智能体结算通知格式化为父会话可直接消费的通知消息。
+pub fn format_subagent_settlement_message(notices: &[SubagentSettlementNotice]) -> String {
+    let mut out = String::from("[子智能体结算通知]\n以下后台子智能体已结束，请根据结果继续处理或汇总：\n");
+    for notice in notices {
+        out.push_str(&format_single_settlement_line(notice));
+        out.push('\n');
+    }
+    out.trim_end().to_string()
+}
+
+/// 记录一条后台子智能体结算通知，同步写入父会话唤醒队列、`lead` 收件箱，并触发团队活动边沿。
+pub fn record_subagent_settlement(notice: SubagentSettlementNotice) {
+    let parent = notice.parent_session_id.trim().to_string();
+    if parent.is_empty() {
+        return;
+    }
+    let inbox_line = format_single_settlement_line(&notice);
+    {
+        let mut lock = TEAM_STATE.subagent_settlements();
+        let map = lock.get_or_insert_with(HashMap::new);
+        let deque = map.entry(parent).or_default();
+        while deque.len() >= MAX_SUBAGENT_SETTLEMENTS_PER_SESSION {
+            deque.pop_front();
+        }
+        deque.push_back(notice);
+    }
+    {
+        let mut inbox_lock = TEAM_STATE.inboxes();
+        let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
+        let deque = inbox_map.entry(LEAD_TARGET.to_string()).or_default();
+        deque.push_back(QueuedMessage {
+            id: format!("subagent-settlement-{}", Uuid::new_v4()),
+            content: inbox_line,
+            is_steer: false,
+        });
+    }
+    bump_team_activity();
+}
+
+/// 取出并清空指定父会话名下尚未消费的全部后台子智能体结算通知。
+pub fn drain_subagent_settlements_for_session(
+    parent_session_id: &str,
+) -> Vec<SubagentSettlementNotice> {
+    let parent = parent_session_id.trim();
+    if parent.is_empty() {
+        return Vec::new();
+    }
+    let mut lock = TEAM_STATE.subagent_settlements();
+    let Some(map) = lock.as_mut() else {
+        return Vec::new();
+    };
+    map.remove(parent)
+        .map(|deque| deque.into_iter().collect())
+        .unwrap_or_default()
+}
 
 /// 登记一次「开始运行」的子代理（入口预分配 id 之后立即调用）。
 pub fn register_subagent_run(session_id: &str, description: &str, parent_session_id: Option<&str>) {
@@ -861,39 +1013,66 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
             .map(str::to_string),
         started_at_ms: now_unix_ms(),
         error: None,
+        finished_at_ms: None,
+        output_preview: None,
     };
-    let mut lock = TEAM_STATE.subagent_runs();
-    let runs = lock.get_or_insert_with(VecDeque::new);
-    runs.push_back(record);
-    // 淘汰：只在超过上限时移除**最早的终态**记录；全是运行中则保留（宁可多留几行）。
-    while runs.len() > MAX_SUBAGENT_RUNS {
-        match runs.iter().position(|run| !run.status.is_running()) {
-            Some(index) => {
-                runs.remove(index);
+    {
+        let mut lock = TEAM_STATE.subagent_runs();
+        let runs = lock.get_or_insert_with(VecDeque::new);
+        runs.push_back(record);
+        // 淘汰：只在超过上限时移除**最早的终态**记录；全是运行中则保留（宁可多留几行）。
+        while runs.len() > MAX_SUBAGENT_RUNS {
+            match runs.iter().position(|run| !run.status.is_running()) {
+                Some(index) => {
+                    runs.remove(index);
+                }
+                None => break,
             }
-            None => break,
         }
     }
+    bump_team_activity();
 }
 
 /// 更新子代理运行态（支持切入 `WaitingApproval` 或恢复 `Running`）。
 pub fn set_subagent_run_status(session_id: &str, status: SubagentRunStatus, error: Option<&str>) {
-    finish_subagent_run(session_id, status, error);
+    finish_subagent_run_with_output(session_id, status, error, None);
 }
 
 /// 更新一次子代理运行的终态（`Completed` / `Failed`）；未知 id 静默忽略。
 pub fn finish_subagent_run(session_id: &str, status: SubagentRunStatus, error: Option<&str>) {
+    finish_subagent_run_with_output(session_id, status, error, None);
+}
+
+/// 更新一次子代理运行的终态及可选输出摘要，并触发团队活动版本号变更。
+pub fn finish_subagent_run_with_output(
+    session_id: &str,
+    status: SubagentRunStatus,
+    error: Option<&str>,
+    output_preview: Option<&str>,
+) {
     let session_id = session_id.trim();
     if session_id.is_empty() {
         return;
     }
-    let mut lock = TEAM_STATE.subagent_runs();
-    let Some(runs) = lock.as_mut() else {
-        return;
-    };
-    if let Some(record) = runs.iter_mut().find(|run| run.session_id == session_id) {
-        record.status = status;
-        record.error = error.map(str::to_string);
+    let mut updated = false;
+    {
+        let mut lock = TEAM_STATE.subagent_runs();
+        if let Some(runs) = lock.as_mut() {
+            if let Some(record) = runs.iter_mut().find(|run| run.session_id == session_id) {
+                record.status = status;
+                record.error = error.map(str::to_string);
+                if !status.is_running() {
+                    record.finished_at_ms = Some(now_unix_ms());
+                }
+                if let Some(preview) = output_preview {
+                    record.output_preview = Some(preview.to_string());
+                }
+                updated = true;
+            }
+        }
+    }
+    if updated {
+        bump_team_activity();
     }
 }
 
@@ -1005,6 +1184,64 @@ pub fn subagent_in_workspace_with_context(
     )
 }
 
+fn settle_background_subagent(
+    bg_id: &str,
+    bg_parent_session_id: Option<&str>,
+    run_description: &str,
+    result: Result<crate::agent::subagent_runtime::SubagentRunOutcome, String>,
+) {
+    let settled_at_ms = now_unix_ms();
+    match result {
+        Ok(outcome) => {
+            let resolved_id = if outcome.session_id.trim().is_empty() {
+                bg_id.to_string()
+            } else {
+                outcome.session_id
+            };
+            rebind_subagent_run(bg_id, &resolved_id);
+            let preview = truncate_preview(&outcome.final_text, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS);
+            finish_subagent_run_with_output(
+                &resolved_id,
+                SubagentRunStatus::Completed,
+                None,
+                preview.as_deref(),
+            );
+            if let Some(parent_id) = bg_parent_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+                record_subagent_settlement(SubagentSettlementNotice {
+                    parent_session_id: parent_id.to_string(),
+                    subagent_id: resolved_id,
+                    description: run_description.to_string(),
+                    stop_reason: "completed".to_string(),
+                    output_preview: preview,
+                    error: None,
+                    settled_at_ms,
+                });
+            }
+        }
+        Err(err) => {
+            eprintln!("[subagent] background turn failed ({}): {}", bg_id, err);
+            finish_subagent_run_with_output(
+                bg_id,
+                SubagentRunStatus::Failed,
+                Some(err.as_str()),
+                None,
+            );
+            if let Some(parent_id) = bg_parent_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+                let stop_reason = classify_subagent_stop_reason(Some(err.as_str())).to_string();
+                record_subagent_settlement(SubagentSettlementNotice {
+                    parent_session_id: parent_id.to_string(),
+                    subagent_id: bg_id.to_string(),
+                    description: run_description.to_string(),
+                    stop_reason,
+                    output_preview: None,
+                    error: Some(err),
+                    settled_at_ms,
+                });
+            }
+        }
+    }
+}
+
 pub fn subagent_in_workspace_with_cancellation(
     args: SubagentArgs,
     workspace_root: Option<&std::path::Path>,
@@ -1063,6 +1300,7 @@ pub fn subagent_in_workspace_with_cancellation(
             )?),
         )
     };
+    let effective_timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_SUBAGENT_TURN_TIMEOUT_MS);
     // P2：会话 id 只在这里生成一次，引擎必须复用；后台路径无 outcome 时也返回同一个 id。
     let subagent_id = format!("subagent-{}", Uuid::new_v4());
     let is_bg = args.run_in_background.unwrap_or(false);
@@ -1082,6 +1320,7 @@ pub fn subagent_in_workspace_with_cancellation(
         let bg_allowed_tools = normalized_allowed_tools;
         let bg_denied_tools = denied_tools;
         let bg_cancellation = parent_cancellation.cloned();
+        let bg_description = run_description;
         let inherited_scope = crate::agent::subagent_runtime::active_subagent_scope();
         let inherited_depth = crate::agent::subagent_runtime::current_subagent_depth();
         std::thread::spawn(move || {
@@ -1092,7 +1331,7 @@ pub fn subagent_in_workspace_with_cancellation(
             let _gate = gate;
             let request = crate::agent::subagent_runtime::SubagentRunRequest {
                 prompt: &bg_prompt,
-                timeout_ms: SUBAGENT_TURN_TIMEOUT_MS,
+                timeout_ms: effective_timeout_ms,
                 workspace_root: bg_root.as_deref(),
                 provider_selection: selection.as_ref(),
                 parent_traceparent: parent_traceparent.as_deref(),
@@ -1110,13 +1349,13 @@ pub fn subagent_in_workspace_with_cancellation(
                 cancellation: bg_cancellation.as_ref(),
                 use_worktree,
             };
-            match engine.run_turn_request(&request) {
-                Ok(_) => finish_subagent_run(&bg_id, SubagentRunStatus::Completed, None),
-                Err(err) => {
-                    eprintln!("[subagent] background turn failed ({}): {}", bg_id, err);
-                    finish_subagent_run(&bg_id, SubagentRunStatus::Failed, Some(err.as_str()));
-                }
-            }
+            let result = engine.run_turn_request(&request);
+            settle_background_subagent(
+                &bg_id,
+                bg_parent_session_id.as_deref(),
+                &bg_description,
+                result,
+            );
         });
         return Ok(SubagentResult {
             subagent_id,
@@ -1129,7 +1368,7 @@ pub fn subagent_in_workspace_with_cancellation(
     let _gate = gate;
     let request = crate::agent::subagent_runtime::SubagentRunRequest {
         prompt: &args.prompt,
-        timeout_ms: SUBAGENT_TURN_TIMEOUT_MS,
+        timeout_ms: effective_timeout_ms,
         workspace_root,
         provider_selection: selection.as_ref(),
         parent_traceparent: parent_traceparent.as_deref(),
@@ -1158,7 +1397,13 @@ pub fn subagent_in_workspace_with_cancellation(
             };
             // 引擎换 id 时把运行记录一并迁移（否则页签里会留一条永不结束的「运行中」）。
             rebind_subagent_run(&subagent_id, &resolved_id);
-            finish_subagent_run(&resolved_id, SubagentRunStatus::Completed, None);
+            let preview = truncate_preview(&outcome.final_text, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS);
+            finish_subagent_run_with_output(
+                &resolved_id,
+                SubagentRunStatus::Completed,
+                None,
+                preview.as_deref(),
+            );
             Ok(SubagentResult {
                 subagent_id: resolved_id,
                 status: "completed".to_string(),
@@ -1166,7 +1411,12 @@ pub fn subagent_in_workspace_with_cancellation(
             })
         }
         Err(err) => {
-            finish_subagent_run(&subagent_id, SubagentRunStatus::Failed, Some(err.as_str()));
+            finish_subagent_run_with_output(
+                &subagent_id,
+                SubagentRunStatus::Failed,
+                Some(err.as_str()),
+                None,
+            );
             Err(err)
         }
     }
@@ -1550,7 +1800,10 @@ pub fn list_agents() -> Result<ListAgentsResult, String> {
     for member in &mut agents {
         member.is_driving = is_driving(&member.target);
     }
-    Ok(ListAgentsResult { agents })
+    Ok(ListAgentsResult {
+        agents,
+        subagents: Vec::new(),
+    })
 }
 
 /// 支持排队 (Queue) 与插队 (Steer) 发送消息。
@@ -1929,6 +2182,38 @@ pub fn interrupt_agent_as(
             caller.name
         ));
     }
+    let raw_target = args.target.trim().to_string();
+    let matched_subagent: Option<(String, bool)> = {
+        let lock = TEAM_STATE.subagent_runs();
+        lock.as_ref().and_then(|runs| {
+            runs.iter()
+                .find(|run| run.session_id == raw_target)
+                .map(|run| (run.session_id.clone(), run.status.is_running()))
+        })
+    };
+    if let Some((subagent_id, was_running)) = matched_subagent {
+        if let Some(engine) = crate::agent::subagent_runtime::active_subagent_engine() {
+            let _ = engine.cancel_session(&subagent_id);
+        }
+        if was_running {
+            finish_subagent_run_with_output(
+                &subagent_id,
+                SubagentRunStatus::Failed,
+                Some("subagent_cancelled"),
+                None,
+            );
+        }
+        return Ok(InterruptAgentResult {
+            success: true,
+            previous_status: if was_running {
+                TeammateStatus::Running
+            } else {
+                TeammateStatus::Inactive
+            },
+            new_status: TeammateStatus::Interrupted,
+        });
+    }
+
     // D1 修复：与登记侧同一归一化（is_driving / 成员表 / 中断标记三处共用同一 target）。
     let mut args = args;
     args.target = normalize_target(&args.target);
@@ -2360,6 +2645,15 @@ pub fn wait_agent(args: WaitAgentArgs) -> Result<WaitAgentResult, String> {
 
 /// 以显式调用者身份等待团队边沿：调用者自己不计入「活跃同伴」。
 pub fn wait_agent_as(args: WaitAgentArgs, caller: &TeamCaller) -> Result<WaitAgentResult, String> {
+    wait_agent_for_session(args, caller, None)
+}
+
+/// 按宿主会话上下文等待团队或运行中子智能体的下一次边沿变化。
+pub fn wait_agent_for_session(
+    args: WaitAgentArgs,
+    caller: &TeamCaller,
+    host_session_id: Option<&str>,
+) -> Result<WaitAgentResult, String> {
     let has_active_peer = {
         let lock = TEAM_STATE.teammates();
         if let Some(ref map) = *lock {
@@ -2373,8 +2667,19 @@ pub fn wait_agent_as(args: WaitAgentArgs, caller: &TeamCaller) -> Result<WaitAge
             false
         }
     };
+    let has_running_subagent = host_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|host| {
+            let lock = TEAM_STATE.subagent_runs();
+            lock.as_ref().is_some_and(|runs| {
+                runs.iter().any(|run| {
+                    run.parent_session_id.as_deref() == Some(host) && run.status.is_running()
+                })
+            })
+        });
 
-    if !has_active_peer {
+    if !has_active_peer && !has_running_subagent {
         return Ok(WaitAgentResult {
             timed_out: false,
             no_progress: Some(WaitAgentNoProgress {
@@ -2476,7 +2781,7 @@ pub fn drive_teammate_turn_in(
             let denied_tools = default_subagent_denied_tools();
             let request = crate::agent::subagent_runtime::SubagentRunRequest {
                 prompt: &combined_prompt,
-                timeout_ms: SUBAGENT_TURN_TIMEOUT_MS,
+                timeout_ms: DEFAULT_SUBAGENT_TURN_TIMEOUT_MS,
                 workspace_root,
                 provider_selection: selection.as_ref(),
                 parent_traceparent: parent_traceparent.as_deref(),
@@ -2588,399 +2893,7 @@ pub fn team_task_list() -> Result<TeamTaskListResult, String> {
     Ok(TeamTaskListResult { tasks })
 }
 
+/// 内联测试模块：为守住 3000 行文件门禁，从本文件机械外移至 `orchestration/tests.rs`
+/// （658 行、零外部代码消费者）。测试随 `--lib` 一并编译运行，覆盖不变。
 #[cfg(test)]
-mod team_activity_and_task_tests {
-    use super::*;
-
-    fn task(id: &str, status: &str, owner: Option<&str>, blocked_by: &[&str]) -> TeamTaskItem {
-        TeamTaskItem {
-            task_id: id.to_string(),
-            subject: format!("task {id}"),
-            description: "d".to_string(),
-            status: status.to_string(),
-            owner: owner.map(str::to_string),
-            revision: 1,
-            write_scopes: Vec::new(),
-            blocked_by: blocked_by.iter().map(|dep| dep.to_string()).collect(),
-            created_at_ms: 1,
-        }
-    }
-
-    #[test]
-    fn wait_on_activity_times_out_without_edges() {
-        let activity = TeamActivity::new();
-        let started = Instant::now();
-        let changed = wait_on_team_activity(&activity, 0, Duration::from_millis(80));
-        assert!(!changed, "无团队边沿时必须超时返回 false（禁止假成功）");
-        assert!(
-            started.elapsed() >= Duration::from_millis(60),
-            "必须真的等待，而不是立即返回"
-        );
-    }
-
-    #[test]
-    fn wait_on_activity_wakes_on_edge() {
-        let activity = std::sync::Arc::new(TeamActivity::new());
-        let bumper = std::sync::Arc::clone(&activity);
-        let handle = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(60));
-            bump_activity_instance(&bumper);
-        });
-        let started = Instant::now();
-        let changed = wait_on_team_activity(&activity, 0, Duration::from_secs(5));
-        handle.join().expect("bumper thread");
-        assert!(changed, "边沿发生后等待者必须被唤醒");
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "唤醒不得落到超时分支"
-        );
-    }
-
-    #[test]
-    fn wait_on_activity_returns_immediately_when_baseline_is_stale() {
-        let activity = TeamActivity::new();
-        bump_activity_instance(&activity);
-        let started = Instant::now();
-        assert!(wait_on_team_activity(&activity, 0, Duration::from_secs(5)));
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "基线之后已有边沿时必须立即返回"
-        );
-    }
-
-    #[test]
-    fn task_text_budget_and_write_scopes_fail_closed() {
-        assert!(validate_task_text("", "d").is_err());
-        assert!(validate_task_text(&"x".repeat(MAX_TASK_SUBJECT_CHARS + 1), "d").is_err());
-        assert!(validate_task_text(&"x".repeat(MAX_TASK_DESCRIPTION_CHARS + 1), "d").is_err());
-        assert!(validate_task_text("ok", "d").is_ok());
-
-        assert!(normalize_write_scopes(vec!["/etc".to_string()]).is_err());
-        assert!(normalize_write_scopes(vec!["../x".to_string()]).is_err());
-        assert!(normalize_write_scopes(vec![" ".to_string()]).is_err());
-        assert_eq!(
-            normalize_write_scopes(vec![
-                "src/a".to_string(),
-                "src/a".to_string(),
-                "src/b".to_string()
-            ])
-            .expect("normalize"),
-            vec!["src/a".to_string(), "src/b".to_string()]
-        );
-    }
-
-    #[test]
-    fn dependencies_are_validated_for_self_duplicates_cycles_and_readiness() {
-        let mut map: HashMap<String, TeamTaskItem> = HashMap::new();
-        map.insert("task-a".to_string(), task("task-a", "pending", None, &[]));
-        map.insert(
-            "task-b".to_string(),
-            task("task-b", "pending", None, &["task-a"]),
-        );
-
-        assert!(validate_dependencies(&map, "task-c", &["task-a".to_string()]).is_ok());
-        assert!(validate_dependencies(&map, "task-c", &["task-c".to_string()]).is_err());
-        assert!(validate_dependencies(
-            &map,
-            "task-c",
-            &["task-a".to_string(), "task-a".to_string()]
-        )
-        .is_err());
-        assert!(validate_dependencies(&map, "task-c", &["task-missing".to_string()]).is_err());
-
-        // task-b → task-a 无环；task-a → task-b 成环。
-        assert!(!has_dependency_cycle(
-            &map,
-            "task-c",
-            &["task-b".to_string()]
-        ));
-        assert!(has_dependency_cycle(
-            &map,
-            "task-a",
-            &["task-b".to_string()]
-        ));
-
-        let mut ready_map: HashMap<String, TeamTaskItem> = HashMap::new();
-        ready_map.insert("task-a".to_string(), task("task-a", "completed", None, &[]));
-        assert!(task_ready(
-            &ready_map,
-            &task("task-b", "pending", None, &["task-a"])
-        ));
-        assert!(!task_ready(
-            &ready_map,
-            &task("task-b", "pending", None, &["task-a", "task-x"])
-        ));
-        ready_map.insert(
-            "task-a".to_string(),
-            task("task-a", "in_progress", None, &[]),
-        );
-        assert!(!task_ready(
-            &ready_map,
-            &task("task-b", "pending", None, &["task-a"])
-        ));
-    }
-
-    #[test]
-    fn task_mutation_authorization_is_owner_or_lead_only() {
-        let lead = TeamCaller::lead();
-        let teammate = TeamCaller {
-            name: "reviewer".to_string(),
-            is_lead: false,
-        };
-        let owned = task("task-a", "in_progress", Some("reviewer"), &[]);
-        let foreign = task("task-b", "in_progress", Some("executor"), &[]);
-        let unowned = task("task-c", "pending", None, &[]);
-        assert!(authorize_task(&lead, &owned).is_ok());
-        assert!(authorize_task(&teammate, &owned).is_ok());
-        assert!(authorize_task(&teammate, &foreign).is_err());
-        assert!(authorize_task(&teammate, &unowned).is_err());
-    }
-}
-
-/// 2026-11-25：子智能体运行注册表与「宿主会话归属」的隔离语义。
-///
-/// 这些注册表只承载 TUI 可见性，不参与权限/生命周期裁决；用例断言的是**隔离与终态迁移**
-/// 两条不变量（跨会话不得串话、引擎换 id 不得留幽灵「运行中」）。
-#[cfg(test)]
-mod subagent_and_host_session_tests {
-    use super::*;
-
-    #[test]
-    fn subagent_runs_are_isolated_per_parent_session() {
-        let mine = "host-subagent-mine";
-        let other = "host-subagent-other";
-        register_subagent_run("subagent-mine-1", "梳理调用链", Some(mine));
-        register_subagent_run("subagent-other-1", "别人的子代理", Some(other));
-        // 无宿主归属（内部直调）不得串到任何会话。
-        register_subagent_run("subagent-orphan", "无归属", None);
-
-        let listed = list_subagent_runs_for_session(mine);
-        let ids: Vec<&str> = listed.iter().map(|run| run.session_id.as_str()).collect();
-        assert!(
-            ids.contains(&"subagent-mine-1"),
-            "本会话子代理必须可见：{ids:?}"
-        );
-        assert!(
-            !ids.contains(&"subagent-other-1"),
-            "别的会话的子代理不得串入：{ids:?}"
-        );
-        assert!(
-            !ids.contains(&"subagent-orphan"),
-            "无宿主归属的子代理不归任何会话：{ids:?}"
-        );
-        assert_eq!(listed[0].status, SubagentRunStatus::Running, "登记即运行中");
-
-        // 空宿主会话 ⇒ 空列表（不把「无归属」读成「全量」）。
-        assert!(list_subagent_runs_for_session("  ").is_empty());
-    }
-
-    #[test]
-    fn finishing_a_subagent_run_updates_status_and_error() {
-        let host = "host-subagent-finish";
-        register_subagent_run("subagent-finish-1", "跑测试", Some(host));
-        finish_subagent_run("subagent-finish-1", SubagentRunStatus::Failed, Some("boom"));
-        let run = list_subagent_runs_for_session(host)
-            .into_iter()
-            .find(|run| run.session_id == "subagent-finish-1")
-            .expect("记录必须存在");
-        assert_eq!(run.status, SubagentRunStatus::Failed);
-        assert_eq!(run.error.as_deref(), Some("boom"));
-        assert!(run.status.needs_attention(), "失败必须计入需关注");
-        assert!(!run.status.is_running(), "终态不再算运行中");
-    }
-
-    #[test]
-    fn rebind_moves_run_to_engine_resolved_session_id() {
-        let host = "host-subagent-rebind";
-        register_subagent_run("subagent-pre-allocated", "迁移用例", Some(host));
-        rebind_subagent_run("subagent-pre-allocated", "subagent-engine-real");
-        let runs = list_subagent_runs_for_session(host);
-        assert!(
-            runs.iter()
-                .any(|run| run.session_id == "subagent-engine-real"),
-            "必须迁移到引擎真实 id：{runs:?}"
-        );
-        assert!(
-            !runs
-                .iter()
-                .any(|run| run.session_id == "subagent-pre-allocated"),
-            "旧 id 不得残留（否则页签留一条永不结束的运行中）：{runs:?}"
-        );
-    }
-
-    #[test]
-    fn teammate_host_session_round_trips_and_resolves_team_caller() {
-        let host = "host-team-owner";
-        // 队友子会话 → 宿主会话的反查依赖 `TEAM_STATE.teammate_sessions`（登记 teammate 时写入）。
-        set_teammate_session("worker-host-test", "team-worker-host-test-0001");
-        set_teammate_host_session("worker-host-test", host);
-
-        assert_eq!(
-            teammate_host_session("worker-host-test").as_deref(),
-            Some(host),
-            "队友宿主归属必须可回读"
-        );
-        assert_eq!(
-            host_session_for_caller(Some("team-worker-host-test-0001")).as_deref(),
-            Some(host),
-            "队友会话必须反查到宿主会话"
-        );
-        assert_eq!(
-            host_session_for_caller(Some(host)).as_deref(),
-            Some(host),
-            "宿主会话归属就是它自己"
-        );
-        assert!(host_session_for_caller(None).is_none(), "无上下文 ⇒ 无归属");
-    }
-
-    #[test]
-    fn list_agents_for_session_drops_lead_and_foreign_members() {
-        let host = "host-agents-owner";
-        let other = "host-agents-other";
-        let mut member = TeammateMember {
-            target: "agent-host-test".to_string(),
-            name: "Ada".to_string(),
-            role: "executor".to_string(),
-            status: TeammateStatus::Active,
-            description: String::new(),
-            is_driving: false,
-            last_error: None,
-        };
-        {
-            let mut lock = TEAM_STATE.teammates();
-            let map = lock.get_or_insert_with(HashMap::new);
-            map.insert(member.target.clone(), member.clone());
-            member.target = "agent-host-other".to_string();
-            member.name = "Bob".to_string();
-            map.insert(member.target.clone(), member);
-        }
-        set_teammate_host_session("agent-host-test", host);
-        set_teammate_host_session("agent-host-other", other);
-
-        let mine = list_agents_for_session(host).expect("名册读取必须成功");
-        let targets: Vec<&str> = mine.agents.iter().map(|m| m.target.as_str()).collect();
-        assert!(
-            targets.contains(&"agent-host-test"),
-            "本会话队友必须可见：{targets:?}"
-        );
-        assert!(
-            !targets.contains(&"agent-host-other"),
-            "别的会话队友不得串入：{targets:?}"
-        );
-        assert!(
-            !targets.contains(&"lead"),
-            "伪成员 lead 不得进入会话视图：{targets:?}"
-        );
-    }
-
-    #[test]
-    fn team_task_list_for_session_filters_by_creator_host() {
-        let host = "host-task-owner";
-        let other = "host-task-other";
-        let create = |subject: &str| {
-            team_task_create(TeamTaskCreateArgs {
-                subject: subject.to_string(),
-                description: "d".to_string(),
-                write_scopes: None,
-                blocked_by: None,
-            })
-            .expect("任务创建必须成功")
-        };
-        let mine = create("本会话任务");
-        let foreign = create("别的会话任务");
-        set_team_task_host_session(&mine.task_id, host);
-        set_team_task_host_session(&foreign.task_id, other);
-
-        let listed = team_task_list_for_session(host).expect("任务列表必须成功");
-        let ids: Vec<&str> = listed.tasks.iter().map(|t| t.task_id.as_str()).collect();
-        assert!(
-            ids.contains(&mine.task_id.as_str()),
-            "本会话任务必须可见：{ids:?}"
-        );
-        assert!(
-            !ids.contains(&foreign.task_id.as_str()),
-            "别的会话任务不得串入：{ids:?}"
-        );
-    }
-}
-
-/// `TeamState` 作为「唯一持有者」的自证：复位真的把**每一张表**都清掉。
-///
-/// 用**局部实例**而不是进程全局状态：全局 `TEAM_STATE` 在 `cargo test --lib` 里被同进程
-/// 并行用例共享，任何全局清零都会造成互染；局部实例既验证了复位覆盖面，又不碰生产状态。
-#[cfg(test)]
-mod team_state_holder_tests {
-    use super::*;
-
-    #[test]
-    fn reset_fields_clears_every_team_state_field() {
-        // Arrange：把全部表写成非空（用字段访问器直写，避免依赖其他公开 API 的副作用）。
-        let mut state = TeamState::new();
-        state
-            .driving()
-            .get_or_insert_with(HashSet::new)
-            .insert("reset-target".to_string());
-        state
-            .interrupted()
-            .get_or_insert_with(HashSet::new)
-            .insert("reset-target".to_string());
-        state.tasks().get_or_insert_with(HashMap::new);
-        state.teammates().get_or_insert_with(HashMap::new);
-        state.inboxes().get_or_insert_with(HashMap::new);
-        state.teammate_providers().get_or_insert_with(HashMap::new);
-        state.teammate_sessions().get_or_insert_with(HashMap::new);
-        state
-            .teammate_host_sessions()
-            .get_or_insert_with(HashMap::new);
-        state
-            .team_task_host_sessions()
-            .get_or_insert_with(HashMap::new);
-        state
-            .teammate_traceparents()
-            .get_or_insert_with(HashMap::new);
-        state.subagent_runs().get_or_insert_with(VecDeque::new);
-        state.delivery_dedups().get_or_insert_with(HashMap::new);
-        state.teammate_write_scopes().get_or_insert_with(HashMap::new);
-        state.teammate_allowed_tools().get_or_insert_with(HashMap::new);
-
-        // Act
-        state.reset_fields();
-
-        // Assert：全部字段回到 `None`（复位语义是「回到未建表」，不是「清成空表」）。
-        assert!(state.driving().is_none(), "driving 必须清空");
-        assert!(state.interrupted().is_none(), "interrupted 必须清空");
-        assert!(state.tasks().is_none(), "tasks 必须清空");
-        assert!(state.teammates().is_none(), "teammates 必须清空");
-        assert!(state.inboxes().is_none(), "inboxes 必须清空");
-        assert!(
-            state.teammate_providers().is_none(),
-            "teammate_providers 必须清空"
-        );
-        assert!(
-            state.teammate_sessions().is_none(),
-            "teammate_sessions 必须清空"
-        );
-        assert!(
-            state.teammate_host_sessions().is_none(),
-            "teammate_host_sessions 必须清空"
-        );
-        assert!(
-            state.team_task_host_sessions().is_none(),
-            "team_task_host_sessions 必须清空"
-        );
-        assert!(
-            state.teammate_traceparents().is_none(),
-            "teammate_traceparents 必须清空"
-        );
-        assert!(state.subagent_runs().is_none(), "subagent_runs 必须清空");
-        assert!(state.delivery_dedups().is_none(), "delivery_dedups 必须清空");
-        assert!(
-            state.teammate_write_scopes().is_none(),
-            "teammate_write_scopes 必须清空"
-        );
-        assert!(
-            state.teammate_allowed_tools().is_none(),
-            "teammate_allowed_tools 必须清空"
-        );
-    }
-}
+mod tests;

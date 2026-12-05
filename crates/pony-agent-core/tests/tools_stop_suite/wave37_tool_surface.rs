@@ -365,7 +365,7 @@ fn ensure_engine_wired(stub: Arc<StubEngine>) {
     );
 }
 
-fn subargs(prompt: &str, _timeout_ms: u64) -> SubagentArgs {
+fn subargs(prompt: &str, timeout_ms: u64) -> SubagentArgs {
     SubagentArgs {
         prompt: prompt.to_string(),
         description: "wave37 red-phase".to_string(),
@@ -376,9 +376,8 @@ fn subargs(prompt: &str, _timeout_ms: u64) -> SubagentArgs {
         write_scopes: None,
         allowed_tools: None,
         use_worktree: None,
+        timeout_ms: Some(timeout_ms),
     }
-    // timeout 由契约经引擎参数携带；SubagentArgs 无 timeout 字段，
-    // 测试通过 prompt 侧标注由 Stub 自行处理（超时测试用 sleep 注入）。
 }
 
 /// t3-0：槽为空时 subagent() 必须返回 capability_unavailable 结构化错误（红：现为假 ok）。

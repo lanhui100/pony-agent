@@ -41,11 +41,12 @@ const TEAM_SECTION_ORDER: &[&str] = &[
     "- Waiting:",
     "- Shared-task workflow:",
     "- Role lifecycle:",
+    "- Background subagent",
     "- The Lead must not give the final answer",
 ];
 
 /// 团队策略段顶层项目符号数（不含首行锚串）。
-const TEAM_BULLET_COUNT: usize = 9;
+const TEAM_BULLET_COUNT: usize = 10;
 
 /// 按顺序定位每个锚点：缺失、顺序颠倒、重复出现都视为结构违约。
 fn assert_section_order(prompt: &str, order: &[&str], label: &str) {

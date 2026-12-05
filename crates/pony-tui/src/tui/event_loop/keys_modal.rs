@@ -235,26 +235,7 @@ if ctx.state.mode == InteractionMode::SelectingModel {
 
 // 1c2. ReasoningEffort 选择弹窗模式下的按键处理
 if ctx.state.mode == InteractionMode::SelectingReasoningEffort {
-    match key.code {
-        KeyCode::Esc => {
-            ctx.state.cancel_reasoning_effort_selector();
-        }
-        KeyCode::Up => {
-            ctx.state.prev_reasoning_effort();
-        }
-        KeyCode::Down => {
-            ctx.state.next_reasoning_effort();
-        }
-        KeyCode::Enter => {
-            ctx.state.select_current_reasoning_effort();
-            ctx.state.messages.push(ChatMessage {
-                role: MessageRole::System,
-                content: format!("已设置思考强度为: {}", ctx.state.reasoning_effort_display()),
-                timestamp_ms: now_epoch_ms(),
-            });
-        }
-        _ => {}
-    }
+    handle_reasoning_effort_key(ctx, key);
     return KeyFlow::ContinueLoop;
 }
 
@@ -278,6 +259,11 @@ if matches!(
         ctx.state.mode = InteractionMode::Normal;
         ctx.dirty = true;
     }
+    return KeyFlow::ContinueLoop;
+}
+
+if ctx.state.mode == InteractionMode::JobDetail {
+    handle_job_detail_key(ctx, key);
     return KeyFlow::ContinueLoop;
 }
 
@@ -896,4 +882,65 @@ fn handle_ask_user_escape(ctx: &mut EventLoopCtx<'_>) -> KeyFlow {
         }
     }
     KeyFlow::ContinueLoop
+}
+
+fn handle_job_detail_key(ctx: &mut EventLoopCtx<'_>, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc => {
+            ctx.state.mode = InteractionMode::Normal;
+            ctx.state.job_detail = None;
+        }
+        KeyCode::Up | KeyCode::Char('k') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            crate::tui::jobs_panel::scroll_job_detail(&mut ctx.state, -1);
+        }
+        KeyCode::Down | KeyCode::Char('j') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            crate::tui::jobs_panel::scroll_job_detail(&mut ctx.state, 1);
+        }
+        KeyCode::PageUp => {
+            crate::tui::jobs_panel::scroll_job_detail(&mut ctx.state, -10);
+        }
+        KeyCode::PageDown => {
+            crate::tui::jobs_panel::scroll_job_detail(&mut ctx.state, 10);
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            crate::tui::jobs_panel::scroll_job_detail_top(&mut ctx.state);
+        }
+        KeyCode::End | KeyCode::Char('G') => {
+            crate::tui::jobs_panel::scroll_job_detail_bottom(&mut ctx.state);
+        }
+        KeyCode::Char('r' | 'R') => {
+            crate::tui::jobs_panel::refresh_job_detail(&mut ctx.state);
+        }
+        KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            crate::tui::jobs_panel::kill_detail_job(&mut ctx.state);
+        }
+        KeyCode::Char('x' | 'X') | KeyCode::Delete => {
+            crate::tui::jobs_panel::kill_detail_job(&mut ctx.state);
+        }
+        _ => {}
+    }
+    ctx.dirty = true;
+}
+
+fn handle_reasoning_effort_key(ctx: &mut EventLoopCtx<'_>, key: KeyEvent) {
+    match key.code {
+        KeyCode::Esc => {
+            ctx.state.cancel_reasoning_effort_selector();
+        }
+        KeyCode::Up => {
+            ctx.state.prev_reasoning_effort();
+        }
+        KeyCode::Down => {
+            ctx.state.next_reasoning_effort();
+        }
+        KeyCode::Enter => {
+            ctx.state.select_current_reasoning_effort();
+            ctx.state.messages.push(ChatMessage {
+                role: MessageRole::System,
+                content: format!("已设置思考强度为: {}", ctx.state.reasoning_effort_display()),
+                timestamp_ms: now_epoch_ms(),
+            });
+        }
+        _ => {}
+    }
 }

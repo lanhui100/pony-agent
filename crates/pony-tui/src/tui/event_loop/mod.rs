@@ -23,7 +23,7 @@ use crate::tui::{
     apply_terminal_reentry, archive_command_arg, classify_input_poll, composer_buffer_for_dispatch,
     composer_control_action, composer_enter_action, composer_history_recall,
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
-    enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
+    enqueue_subagent_settlement_notice, enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
     input_is_alias, is_archive_shortcut, is_hide_process_shortcut, is_local_control_command,
     is_modal_mode, is_panel_command, is_permission_mode_shortcut, is_session_mutating_command,
     is_suspend_shortcut, is_ui_idle_for_dispatch, key_class_label, kill_selected_job,
@@ -325,7 +325,16 @@ pub(crate) fn tui_event_loop(
 
         // 常驻任务摘要 + 后台作业快照 + 抽屉 live 数据源（plan/todo）：全是进程内注册表（无网络），
         // 按 GLANCE_REFRESH_MS 节流刷新。
-        status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane);
+        if status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane) {
+            ctx.state.last_drawer_hit_map = None;
+            ctx.dirty = true;
+        }
+
+        // 后台子智能体结算通知自动入队：仅在主会话视图消费，复用下方 C15 派发闸门
+        // 在父会话空闲时自动唤醒新一轮 turn（流式/有草稿时自动排队）。
+        if consume_subagent_settlements(&mut ctx.state) {
+            ctx.dirty = true;
+        }
 
         let mut poll_ms = if ctx.state.is_streaming || ctx.state.has_pending_animation() { 16 } else { 120 };
         if let Some(cap) = cap_poll_ms {
@@ -352,9 +361,8 @@ pub(crate) fn tui_event_loop(
                 }
                 UiEvent::InputMouse(mouse) => {
                     use crossterm::event::{MouseButton, MouseEventKind};
-                    if ctx.state.mode == InteractionMode::AskUserQuestion {
-                        // Ask 覆盖正文下部；禁止选中被面板遮住的隐藏历史行。
-                        // 滚动条拖拽会话同理必须收口：面板态没有轨道，留着只会吞后续鼠标事件。
+                    if crate::tui::queue::is_modal_mode(&ctx.state.mode) {
+                        // 模态覆盖层（Ask / JobDetail / GoalDetail 等）禁止穿透点击抽屉或正文。
                         if ctx.state.scrollbar_drag.take().is_some() {
                             ctx.dirty = true;
                         }
@@ -367,8 +375,10 @@ pub(crate) fn tui_event_loop(
                         let y = mouse.row;
                         match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) => {
-                                // 滚动条优先：命中轨道 ⇒ 起拖并把滑块吸附到指针（手势互斥）。
-                                if scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y) {
+                                // 任务抽屉命中优先：支持左键切页签、点击选中行、再次点击已选中行进入会话/查看详情。
+                                if handle_drawer_mouse_down(&mut ctx, x, y)
+                                    || scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y)
+                                {
                                     ctx.dirty = true;
                                 } else if let Some(coord) = selection_point_at(&ctx.state, x, y) {
                                     ctx.state.mouse_selection.active = true;
@@ -646,6 +656,7 @@ pub(crate) fn tui_event_loop(
                                 if let Some(center) = ctx.state.task_center.as_mut() {
                                     center.next_tab();
                                 }
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
@@ -653,6 +664,7 @@ pub(crate) fn tui_event_loop(
                                 if let Some(center) = ctx.state.task_center.as_mut() {
                                     center.prev_tab();
                                 }
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
@@ -660,6 +672,7 @@ pub(crate) fn tui_event_loop(
                                 if let Some(center) = ctx.state.task_center.as_mut() {
                                     center.prev_tab();
                                 }
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
@@ -667,38 +680,45 @@ pub(crate) fn tui_event_loop(
                                 if let Some(center) = ctx.state.task_center.as_mut() {
                                     center.next_tab();
                                 }
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::Up if list_focus => {
                                 task_center::move_selection(&mut ctx.state, -1);
                                 reveal_task_center_selection(&mut ctx.state);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::Down if list_focus => {
                                 task_center::move_selection(&mut ctx.state, 1);
                                 reveal_task_center_selection(&mut ctx.state);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::Up => {
                                 task_center::scroll_by(&mut ctx.state, -1);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::Down => {
                                 task_center::scroll_by(&mut ctx.state, 1);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::PageUp => {
                                 task_center::scroll_by(&mut ctx.state, -10);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
                             KeyCode::PageDown => {
                                 task_center::scroll_by(&mut ctx.state, 10);
+                                ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
@@ -717,6 +737,11 @@ pub(crate) fn tui_event_loop(
                                     &ctx.goal_round_cancel,
                                     &ctx.turn_loop_in_flight,
                                 );
+                                ctx.dirty = true;
+                                continue;
+                            }
+                            KeyCode::Enter if list_focus && task_center_tab_is_jobs(&ctx.state) => {
+                                crate::tui::jobs_panel::open_selected_job_detail(&mut ctx.state);
                                 ctx.dirty = true;
                                 continue;
                             }
@@ -1332,6 +1357,29 @@ pub(crate) fn tui_event_loop(
     Ok(ctx.state.session_id)
 }
 
+/// 消费后台子智能体结算通知并入队，返回是否改变了界面状态。
+///
+/// 抽成函数而非内联：`tui_event_loop` 已逼近单函数行数门禁。语义与原内联块一致：
+/// 仅在主会话视图（`sub_session.is_none()`）消费；复用 C15 派发闸门，由其在父会话
+/// 空闲时自动提交唤醒，流式/有草稿时自动排队。
+fn consume_subagent_settlements(state: &mut TuiState) -> bool {
+    if state.sub_session.is_some() {
+        return false;
+    }
+    let notices = pony_agent_core::agent::orchestration::drain_subagent_settlements_for_session(
+        &state.session_id,
+    );
+    if notices.is_empty() {
+        return false;
+    }
+    let message = pony_agent_core::agent::orchestration::format_subagent_settlement_message(&notices);
+    if !enqueue_subagent_settlement_notice(&mut state.queued_user_messages, &message) {
+        return false;
+    }
+    state.set_status_notice("子智能体已结束 · 已自动回传结果");
+    true
+}
+
 fn handle_normal_vertical_key(state: &mut TuiState, key: &crossterm::event::KeyEvent) {
     let match_cmds = state.matching_commands();
     let bare_arrow = !key.modifiers.contains(KeyModifiers::CONTROL)
@@ -1367,4 +1415,60 @@ fn handle_normal_vertical_key(state: &mut TuiState, key: &crossterm::event::KeyE
     } else {
         state.scroll_down(2, state.max_scroll_offset);
     }
+}
+
+fn handle_drawer_mouse_down(ctx: &mut EventLoopCtx<'_>, x: u16, y: u16) -> bool {
+    let drawer_hit = match (
+        ctx.state.task_center.as_ref(),
+        ctx.state.last_drawer_hit_map.as_ref(),
+    ) {
+        (Some(center), Some(hit_map)) if hit_map.tab == center.tab => {
+            task_center::hit_test(hit_map, x, y)
+        }
+        _ => None,
+    };
+    let Some(hit) = drawer_hit else {
+        return false;
+    };
+    ctx.state.mouse_selection.clear();
+    match hit {
+        task_center::TaskCenterClickHit::Tab(tab) => {
+            if let Some(center) = ctx.state.task_center.as_mut() {
+                if center.tab != tab {
+                    center.tab = tab;
+                    center.scroll = 0;
+                    center.selected_index = 0;
+                    ctx.state.last_drawer_hit_map = None;
+                }
+            }
+        }
+        task_center::TaskCenterClickHit::Row(pick_idx) => {
+            let count = task_center::selectable_count(&ctx.state);
+            if pick_idx < count {
+                let already_selected = ctx
+                    .state
+                    .task_center
+                    .as_ref()
+                    .is_some_and(|c| c.selected_index == pick_idx);
+                if let Some(center) = ctx.state.task_center.as_mut() {
+                    center.selected_index = pick_idx;
+                }
+                reveal_task_center_selection(&mut ctx.state);
+                if already_selected {
+                    if task_center_tab_is_agents(&ctx.state) {
+                        enter_selected_agent_session(
+                            &mut ctx.state,
+                            &ctx.control_plane,
+                            &ctx.goal_round_cancel,
+                            &ctx.turn_loop_in_flight,
+                        );
+                    } else if task_center_tab_is_jobs(&ctx.state) {
+                        crate::tui::jobs_panel::open_selected_job_detail(&mut ctx.state);
+                    }
+                }
+            }
+        }
+        task_center::TaskCenterClickHit::InsideDrawer => {}
+    }
+    true
 }

@@ -412,17 +412,21 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         //
         // B1795535505312：等待结果必须回传。此前 `Ok(_) => {}` 丢弃 `WaitAgentResult`，
         // 模型无法区分「等到了边沿」与「超时了」，只能把超时当进展继续猜。
+        let host = crate::agent::orchestration::host_session_for_caller(
+            context.session_id.as_deref(),
+        );
         let mut wait: Option<WaitAgentResult> = None;
         if let Some(wait_ms) = call
             .arguments
             .get("wait_ms")
             .and_then(|value| value.as_u64())
         {
-            match crate::agent::orchestration::wait_agent_as(
+            match crate::agent::orchestration::wait_agent_for_session(
                 WaitAgentArgs {
                     timeout_ms: Some(wait_ms),
                 },
                 &crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref()),
+                host.as_deref(),
             ) {
                 Ok(result) => wait = Some(result),
                 Err(err) => return error_result(TOOL_LIST_AGENTS, "list_agents_failed", err, None),
@@ -430,19 +434,25 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         }
 
         match list_agents() {
-            Ok(res) => ToolResult {
-                tool_name: TOOL_LIST_AGENTS.to_string(),
-                status: "ok".to_string(),
-                output: json_string(json!({
-                    "ok": true,
-                    "tool": TOOL_LIST_AGENTS,
-                    "result": res,
-                    // `wait` 仅在调用方给了 `wait_ms` 时出现：`timed_out` / `no_progress`
-                    // 是「这次等待发生了什么」的唯一可判读凭据。
-                    "wait": wait,
-                })),
-                duration_ms: 0,
-            },
+            Ok(mut res) => {
+                if let Some(host_session) = host.as_deref() {
+                    res.subagents =
+                        crate::agent::orchestration::list_subagent_runs_for_session(host_session);
+                }
+                ToolResult {
+                    tool_name: TOOL_LIST_AGENTS.to_string(),
+                    status: "ok".to_string(),
+                    output: json_string(json!({
+                        "ok": true,
+                        "tool": TOOL_LIST_AGENTS,
+                        "result": res,
+                        // `wait` 仅在调用方给了 `wait_ms` 时出现：`timed_out` / `no_progress`
+                        // 是「这次等待发生了什么」的唯一可判读凭据。
+                        "wait": wait,
+                    })),
+                    duration_ms: 0,
+                }
+            }
             Err(err) => error_result(TOOL_LIST_AGENTS, "list_agents_failed", err, None),
         }
     }
