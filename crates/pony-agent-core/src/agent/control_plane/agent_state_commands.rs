@@ -345,6 +345,67 @@ impl HostControlPlane {
         &self.session_cache
     }
 
+    /// P1-3：持久化会话快照（经 `StoragePort` 单写队列落盘）并同步刷新热会话 LRU 缓存。
+    pub fn save_tiered_session_snapshot(
+        &self,
+        session_id: &str,
+        payload: &str,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        self.storage_port
+            .sessions()
+            .save_snapshot_json(session_id, payload)?;
+        let _ = self
+            .session_cache
+            .put(session_id, payload.to_string(), payload.len(), now_ms);
+        Ok(())
+    }
+
+    /// P1-3：分层读取会话快照——优先命中热 `SessionLruCache`，miss 时从 `StoragePort` 回读并回填热缓存。
+    pub fn load_tiered_session_snapshot(
+        &self,
+        session_id: &str,
+        now_ms: u64,
+    ) -> Result<Option<String>, String> {
+        if let Some(hit) = self.session_cache.get(session_id, now_ms) {
+            return Ok(Some(hit));
+        }
+        let loaded = self.storage_port.sessions().load_snapshot_json(session_id)?;
+        if let Some(ref payload) = loaded {
+            let _ = self
+                .session_cache
+                .put(session_id, payload.clone(), payload.len(), now_ms);
+        }
+        Ok(loaded)
+    }
+
+    /// P1-3：按空闲 TTL 换出热缓存中的闲置会话（持久化快照保留在 `StoragePort`，随时可快读恢复）。
+    pub fn evict_idle_session_snapshots(&self, now_ms: u64) -> Vec<String> {
+        self.session_cache.evict_idle(now_ms)
+    }
+
+    /// P1-3：超大工具输出/附件按 16 KiB 阈值自动外置为 Blob 指针，小载荷保持内联。
+    pub fn externalize_tool_output(
+        &self,
+        text: &str,
+        content_type: &str,
+    ) -> Result<pony_storage::storage_port::ExternalizedPayload, String> {
+        pony_storage::storage_port::externalize_text(
+            self.storage_port.blobs(),
+            text,
+            pony_storage::storage_port::DEFAULT_BLOB_INLINE_THRESHOLD_BYTES,
+            content_type,
+        )
+    }
+
+    /// P1-3：还原内联或外置 Blob 指针对应的完整文本。
+    pub fn resolve_tool_output(
+        &self,
+        payload: &pony_storage::storage_port::ExternalizedPayload,
+    ) -> Result<String, String> {
+        pony_storage::storage_port::resolve_text(self.storage_port.blobs(), payload)
+    }
+
     /// P2-A：获取本控制面实例隔离的实时 SSE/控制面事件总线。
     pub fn event_bus(&self) -> &Arc<crate::agent::sse_adapter::ControlPlaneEventBus> {
         &self.event_bus
