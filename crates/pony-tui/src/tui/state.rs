@@ -9,6 +9,7 @@ use crate::tui::{
     AgentRosterState, AskUserQuestion, AskUserState, ComposerVerticalDirection,
     ContextSurfaceLedger, JobDetailState, JobsViewState, KeyCode, LineBreakKind, LineCopyMeta, ManualCompactionOutcome,
     MessageRenderCtx, ModelItem, ModelPreferences, ModelPreferencesStore, ModelWindowEditState,
+    trailing_blank_lines,
     MouseSelectionState, PermissionChoice, PermissionMode, PermissionRequest, PermissionState,
     PlanModeState, ProviderItem, ProviderProtocol, ProviderReasoningEffort, ProviderRegistryStore,
     REASONING_EFFORT_OPTIONS, Rect,
@@ -1303,6 +1304,7 @@ impl TuiState {
             self.render_cache.cache_copy_meta = Vec::with_capacity(message_count);
             let mut rebuilt_lines = 0usize;
             let mut prev_role: Option<MessageRole> = None;
+            let mut prev_trailing_blanks = 0usize;
             let mut has_preceding_lines = false;
             for (idx, message) in self.messages.iter().enumerate() {
                 let rendered = message_lines_and_meta_with_ctx(
@@ -1310,6 +1312,7 @@ impl TuiState {
                     width,
                     &MessageRenderCtx {
                         prev_role: prev_role.clone(),
+                        prev_trailing_blanks,
                         is_last: idx + 1 == message_count,
                         has_preceding_lines,
                         spinner_tick,
@@ -1318,9 +1321,12 @@ impl TuiState {
                         relaxed_spacing: self.relaxed_spacing,
                     },
                 );
-                has_preceding_lines = has_preceding_lines || !rendered.lines.is_empty();
+                if !rendered.lines.is_empty() {
+                    has_preceding_lines = true;
+                    prev_role = Some(message.role.clone());
+                    prev_trailing_blanks = trailing_blank_lines(&rendered.lines);
+                }
                 rebuilt_lines += rendered.lines.len();
-                prev_role = Some(message.role.clone());
                 self.render_cache.cache_lines.push(rendered.lines);
                 self.render_cache.cache_copy_meta.push(rendered.metas);
             }
@@ -1329,19 +1335,22 @@ impl TuiState {
             self.render_cache.stats.laid_out_lines = rebuilt_lines;
         } else if message_count > 0 {
             let idx = message_count - 1;
-            let has_preceding_lines = self.render_cache.cache_lines[..idx]
+            let prev_visible = self.render_cache.cache_lines[..idx]
                 .iter()
-                .any(|block| !block.is_empty());
-            let prev_role = if idx == 0 {
-                None
-            } else {
-                Some(self.messages[idx - 1].role.clone())
-            };
+                .enumerate()
+                .rev()
+                .find(|(_, block)| !block.is_empty());
+            let has_preceding_lines = prev_visible.is_some();
+            let (prev_role, prev_trailing_blanks) =
+                prev_visible.map_or((None, 0), |(i, block)| {
+                    (Some(self.messages[i].role.clone()), trailing_blank_lines(block))
+                });
             let rendered = message_lines_and_meta_with_ctx(
                 &self.messages[idx],
                 width,
                 &MessageRenderCtx {
                     prev_role,
+                    prev_trailing_blanks,
                     is_last: true,
                     has_preceding_lines,
                     spinner_tick,
