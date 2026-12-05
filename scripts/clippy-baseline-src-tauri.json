@@ -380,26 +380,6 @@
         },
         {
           "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/decision_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
           "path": "src-tauri/src/turn_task_registry.rs",
           "count": 1
         },
@@ -824,16 +804,6 @@
           "count": 6
         },
         {
-          "lint": "clippy::as_conversions",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::as_conversions",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 8
-        },
-        {
           "lint": "clippy::assigning_clones",
           "path": "crates/pony-agent-core/src/agent/graph.rs",
           "count": 1
@@ -917,11 +887,6 @@
           "lint": "clippy::assigning_clones",
           "path": "crates/pony-tools/src/jobs.rs",
           "count": 2
-        },
-        {
-          "lint": "clippy::assigning_clones",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
         },
         {
           "lint": "clippy::bool_to_int_with_if",
@@ -1304,16 +1269,6 @@
           "count": 3
         },
         {
-          "lint": "clippy::cast_possible_truncation",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::cast_possible_truncation",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 2
-        },
-        {
           "lint": "clippy::cast_possible_wrap",
           "path": "crates/pony-agent-core/src/agent/updater.rs",
           "count": 2
@@ -1394,11 +1349,6 @@
           "count": 1
         },
         {
-          "lint": "clippy::cast_possible_wrap",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 2
-        },
-        {
           "lint": "clippy::cast_precision_loss",
           "path": "crates/pony-agent-core/src/agent/runtime/compaction_ops.rs",
           "count": 1
@@ -1452,11 +1402,6 @@
           "lint": "clippy::cast_precision_loss",
           "path": "crates/pony-tools/src/git_search.rs",
           "count": 3
-        },
-        {
-          "lint": "clippy::cast_precision_loss",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 4
         },
         {
           "lint": "clippy::cast_sign_loss",
@@ -2041,16 +1986,6 @@
         {
           "lint": "clippy::fn_params_excessive_bools",
           "path": "crates/pony-tools/src/workspace_hotloader.rs",
-          "count": 2
-        },
-        {
-          "lint": "clippy::fn_params_excessive_bools",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::fn_params_excessive_bools",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
           "count": 2
         },
         {
@@ -2775,26 +2710,6 @@
         },
         {
           "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/decision_probe.rs",
-          "count": 2
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 2
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
-          "count": 5
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 8
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
           "path": "src-tauri/src/platform.rs",
           "count": 1
         },
@@ -2926,11 +2841,6 @@
         {
           "lint": "clippy::match_same_arms",
           "path": "crates/pony-tools/src/tools/web.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::match_same_arms",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
           "count": 1
         },
         {
@@ -3320,11 +3230,6 @@
         },
         {
           "lint": "clippy::needless_pass_by_value",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::needless_pass_by_value",
           "path": "src-tauri/src/commands/ask.rs",
           "count": 12
         },
@@ -3660,11 +3565,6 @@
         },
         {
           "lint": "clippy::redundant_clone",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::redundant_clone",
           "path": "src-tauri/src/tauri_adapter.rs",
           "count": 1
         },
@@ -3681,11 +3581,6 @@
         {
           "lint": "clippy::redundant_closure",
           "path": "crates/pony-provider/src/provider/responses_api.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::redundant_closure",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
           "count": 1
         },
         {
@@ -4229,11 +4124,6 @@
           "count": 1
         },
         {
-          "lint": "clippy::struct_excessive_bools",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
           "lint": "clippy::too_many_arguments",
           "path": "crates/pony-acp/src/session.rs",
           "count": 1
@@ -4607,26 +4497,6 @@
           "lint": "clippy::uninlined_format_args",
           "path": "crates/pony-tools/src/workspace_hotloader.rs",
           "count": 2
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/decision_probe.rs",
-          "count": 5
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 8
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
-          "count": 9
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 11
         },
         {
           "lint": "clippy::uninlined_format_args",
@@ -6112,26 +5982,6 @@
         },
         {
           "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/decision_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
           "path": "src-tauri/src/turn_task_registry.rs",
           "count": 1
         },
@@ -6556,16 +6406,6 @@
           "count": 6
         },
         {
-          "lint": "clippy::as_conversions",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::as_conversions",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 8
-        },
-        {
           "lint": "clippy::assigning_clones",
           "path": "crates/pony-agent-core/src/agent/control_plane/mod.rs",
           "count": 21
@@ -6659,11 +6499,6 @@
           "lint": "clippy::assigning_clones",
           "path": "crates/pony-tools/src/jobs.rs",
           "count": 2
-        },
-        {
-          "lint": "clippy::assigning_clones",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
         },
         {
           "lint": "clippy::bool_to_int_with_if",
@@ -7046,16 +6881,6 @@
           "count": 3
         },
         {
-          "lint": "clippy::cast_possible_truncation",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::cast_possible_truncation",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 2
-        },
-        {
           "lint": "clippy::cast_possible_wrap",
           "path": "crates/pony-agent-core/src/agent/updater.rs",
           "count": 2
@@ -7136,11 +6961,6 @@
           "count": 1
         },
         {
-          "lint": "clippy::cast_possible_wrap",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 2
-        },
-        {
           "lint": "clippy::cast_precision_loss",
           "path": "crates/pony-agent-core/src/agent/runtime/compaction_ops.rs",
           "count": 1
@@ -7194,11 +7014,6 @@
           "lint": "clippy::cast_precision_loss",
           "path": "crates/pony-tools/src/git_search.rs",
           "count": 3
-        },
-        {
-          "lint": "clippy::cast_precision_loss",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 4
         },
         {
           "lint": "clippy::cast_sign_loss",
@@ -7808,16 +7623,6 @@
         {
           "lint": "clippy::fn_params_excessive_bools",
           "path": "crates/pony-tools/src/workspace_hotloader.rs",
-          "count": 2
-        },
-        {
-          "lint": "clippy::fn_params_excessive_bools",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::fn_params_excessive_bools",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
           "count": 2
         },
         {
@@ -8577,26 +8382,6 @@
         },
         {
           "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/decision_probe.rs",
-          "count": 2
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 2
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
-          "count": 5
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 8
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
           "path": "src-tauri/src/platform.rs",
           "count": 1
         },
@@ -8743,11 +8528,6 @@
         {
           "lint": "clippy::match_same_arms",
           "path": "crates/pony-tools/src/tools/web.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::match_same_arms",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
           "count": 1
         },
         {
@@ -9172,11 +8952,6 @@
         },
         {
           "lint": "clippy::needless_pass_by_value",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::needless_pass_by_value",
           "path": "src-tauri/src/commands/ask.rs",
           "count": 12
         },
@@ -9532,11 +9307,6 @@
         },
         {
           "lint": "clippy::redundant_clone",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::redundant_clone",
           "path": "src-tauri/src/tauri_adapter.rs",
           "count": 1
         },
@@ -9558,11 +9328,6 @@
         {
           "lint": "clippy::redundant_closure",
           "path": "crates/pony-tools/src/governed_executor.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::redundant_closure",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
           "count": 1
         },
         {
@@ -10131,11 +9896,6 @@
           "count": 1
         },
         {
-          "lint": "clippy::struct_excessive_bools",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
           "lint": "clippy::too_many_arguments",
           "path": "crates/pony-acp/src/session.rs",
           "count": 1
@@ -10529,26 +10289,6 @@
           "lint": "clippy::uninlined_format_args",
           "path": "crates/pony-tools/src/workspace_hotloader.rs",
           "count": 2
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/decision_probe.rs",
-          "count": 5
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 8
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
-          "count": 9
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 11
         },
         {
           "lint": "clippy::uninlined_format_args",
@@ -12084,26 +11824,6 @@
         },
         {
           "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/decision_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::allow_attributes_without_reason",
           "path": "src-tauri/src/turn_task_registry.rs",
           "count": 1
         },
@@ -12519,16 +12239,6 @@
         },
         {
           "lint": "clippy::as_conversions",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::as_conversions",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 8
-        },
-        {
-          "lint": "clippy::as_conversions",
           "path": "src-tauri/src/platform.rs",
           "count": 4
         },
@@ -12616,11 +12326,6 @@
           "lint": "clippy::assigning_clones",
           "path": "crates/pony-tools/src/jobs.rs",
           "count": 2
-        },
-        {
-          "lint": "clippy::assigning_clones",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
         },
         {
           "lint": "clippy::bool_to_int_with_if",
@@ -13039,16 +12744,6 @@
         },
         {
           "lint": "clippy::cast_possible_truncation",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::cast_possible_truncation",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 2
-        },
-        {
-          "lint": "clippy::cast_possible_truncation",
           "path": "src-tauri/src/platform.rs",
           "count": 1
         },
@@ -13108,11 +12803,6 @@
           "count": 1
         },
         {
-          "lint": "clippy::cast_possible_wrap",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 2
-        },
-        {
           "lint": "clippy::cast_precision_loss",
           "path": "crates/pony-agent-core/src/agent/runtime/compaction_ops.rs",
           "count": 1
@@ -13166,11 +12856,6 @@
           "lint": "clippy::cast_precision_loss",
           "path": "crates/pony-tools/src/git_search.rs",
           "count": 3
-        },
-        {
-          "lint": "clippy::cast_precision_loss",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 4
         },
         {
           "lint": "clippy::cast_sign_loss",
@@ -13765,16 +13450,6 @@
         {
           "lint": "clippy::fn_params_excessive_bools",
           "path": "crates/pony-tools/src/workspace_hotloader.rs",
-          "count": 2
-        },
-        {
-          "lint": "clippy::fn_params_excessive_bools",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::fn_params_excessive_bools",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
           "count": 2
         },
         {
@@ -14479,26 +14154,6 @@
         },
         {
           "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/decision_probe.rs",
-          "count": 2
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 2
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
-          "count": 5
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 8
-        },
-        {
-          "lint": "clippy::map_unwrap_or",
           "path": "src-tauri/src/platform.rs",
           "count": 1
         },
@@ -14630,11 +14285,6 @@
         {
           "lint": "clippy::match_same_arms",
           "path": "crates/pony-tools/src/tools/web.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::match_same_arms",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
           "count": 1
         },
         {
@@ -15019,11 +14669,6 @@
         },
         {
           "lint": "clippy::needless_pass_by_value",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::needless_pass_by_value",
           "path": "src-tauri/src/commands/ask.rs",
           "count": 12
         },
@@ -15374,11 +15019,6 @@
         },
         {
           "lint": "clippy::redundant_clone",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::redundant_clone",
           "path": "src-tauri/src/tauri_adapter.rs",
           "count": 1
         },
@@ -15395,11 +15035,6 @@
         {
           "lint": "clippy::redundant_closure",
           "path": "crates/pony-provider/src/provider/responses_api.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::redundant_closure",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
           "count": 1
         },
         {
@@ -15948,11 +15583,6 @@
           "count": 1
         },
         {
-          "lint": "clippy::struct_excessive_bools",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 1
-        },
-        {
           "lint": "clippy::too_many_arguments",
           "path": "crates/pony-acp/src/session.rs",
           "count": 1
@@ -16326,26 +15956,6 @@
           "lint": "clippy::uninlined_format_args",
           "path": "crates/pony-tools/src/workspace_hotloader.rs",
           "count": 2
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/decision_probe.rs",
-          "count": 5
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/direct_turn_probe.rs",
-          "count": 8
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/sse_turn_probe.rs",
-          "count": 9
-        },
-        {
-          "lint": "clippy::uninlined_format_args",
-          "path": "src-tauri/src/bin/trace_redteam_probe.rs",
-          "count": 11
         },
         {
           "lint": "clippy::uninlined_format_args",
