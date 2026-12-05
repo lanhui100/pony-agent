@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import {
+  approvalLabel,
+  capabilityFailureLabel as sharedCapabilityFailureLabel,
+  formatDurationMs as sharedFormatDurationMs,
+  formatInteger as sharedFormatInteger,
+  permissionScopeLabel as sharedPermissionScopeLabel,
+  permissionSourceLabel as sharedPermissionSourceLabel,
+  toolDisplayLabel,
+} from "@/lib/telemetry/trace-format";
 import type {
   CapabilitySourceView,
   CapabilityView,
@@ -335,21 +344,8 @@ function selectTurn(turnId: string) {
   selectedTurnId.value = turnId;
 }
 
-function formatInteger(value?: number | null) {
-  return new Intl.NumberFormat("zh-CN").format(value ?? 0);
-}
-
-function formatDurationMs(value?: number | null) {
-  if (value == null) {
-    return "--";
-  }
-
-  if (value < 1000) {
-    return `${Math.round(value)} ms`;
-  }
-
-  return `${(value / 1000).toFixed(2)} s`;
-}
+const formatInteger = (value?: number | null) => sharedFormatInteger(value, "0");
+const formatDurationMs = (value?: number | null) => sharedFormatDurationMs(value, "--");
 
 function formatTimestamp(value?: number | null) {
   if (value == null) {
@@ -398,54 +394,9 @@ function hookResultSummary(record: HookTraceRecord) {
   return parts.join(" · ");
 }
 
-function permissionScopeLabel(activity: ToolActivity) {
-  return activity.capabilityInvocation?.permissionFacts?.permissionScope
-    || activity.capabilityInvocation?.permissionScope
-    || "--";
-}
-
-function approvalLabel(activity: ToolActivity) {
-  const facts = activity.capabilityInvocation?.permissionFacts;
-  const mode = facts?.approvalMode?.trim();
-  if (mode) {
-    return mode;
-  }
-
-  const requiresApproval = facts?.requiresApproval ?? activity.capabilityInvocation?.requiresApproval;
-  return requiresApproval ? "required" : "none";
-}
-
-function permissionSourceLabel(activity: ToolActivity) {
-  return activity.capabilityInvocation?.permissionFacts?.decisionSource
-    || activity.capabilityInvocation?.sourceKind
-    || "unknown";
-}
-
-function capabilityFailureLabel(failureKind?: string | null) {
-  switch (failureKind) {
-    case "permission_denied":
-      return "权限拒绝 (permission_denied)";
-    case "source_unavailable":
-      return "来源不可用 (source_unavailable)";
-    case "out_of_scope":
-      return "超出作用域 (out_of_scope)";
-    case "invocation_failed":
-      return "调用失败 (invocation_failed)";
-    case "malformed_response":
-      return "响应异常 (malformed_response)";
-    case "capability_not_found":
-      return "能力不存在 (capability_not_found)";
-    default:
-      return failureKind || "ok";
-  }
-}
-
-function toolDisplayLabel(activity: ToolActivity) {
-  return activity.displayNameZh?.trim()
-    || activity.canonicalToolName?.trim()
-    || activity.capabilityInvocation?.capabilityId
-    || activity.name;
-}
+const permissionScopeLabel = (activity: ToolActivity) => sharedPermissionScopeLabel(activity, "--");
+const permissionSourceLabel = (activity: ToolActivity) => sharedPermissionSourceLabel(activity, "unknown");
+const capabilityFailureLabel = (failureKind?: string | null) => sharedCapabilityFailureLabel(failureKind, "ok");
 
 function toErrorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
