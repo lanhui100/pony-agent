@@ -701,3 +701,50 @@ mod tests {
         );
     }
 }
+
+/// P2-2（B1796122744899）：初始化插件 Sidecar 管理器，并在 `load_local_plugins == true` 时
+/// fail-soft 装载默认本地注册表中全部已启用且通过双重信任校验的插件。
+pub(super) fn init_plugin_sidecars(
+    registry: Option<pony_tools::plugin_host::bundle::PluginRegistry>,
+    dispatcher: &pony_tools::dispatcher::GovernedDispatcher,
+) -> Arc<pony_tools::plugin_host::PluginSidecarManager> {
+    let sidecars = Arc::new(pony_tools::plugin_host::PluginSidecarManager::new());
+    if let Some(registry) = registry {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        if let Err(err) = pony_tools::plugin_host::load_trusted_plugins(
+            &registry,
+            dispatcher,
+            Some(sidecars.as_ref()),
+            &cwd,
+        ) {
+            tracing::warn!(target: "control_plane", error = %err, "[pony-plugin] failed to load local plugins");
+        }
+    }
+    sidecars
+}
+
+impl HostControlPlane {
+    /// P2-2（B1796122744899）：从指定 [`PluginRegistry`] 按双重信任校验装载受信任插件与 Sidecar。
+    pub fn load_trusted_plugins_from(
+        &self,
+        registry: &pony_tools::plugin_host::bundle::PluginRegistry,
+        workspace_root: &std::path::Path,
+    ) -> Result<pony_tools::plugin_host::PluginLoadReport, String> {
+        pony_tools::plugin_host::load_trusted_plugins(
+            registry,
+            self.ask_dispatcher.as_ref(),
+            Some(self.plugin_sidecars.as_ref()),
+            workspace_root,
+        )
+    }
+
+    /// P2-2（B1796122744899）：查询当前受控运行的插件 Sidecar 状态快照。
+    pub fn list_running_plugin_sidecars(&self) -> Vec<pony_tools::plugin_host::SidecarStatus> {
+        self.plugin_sidecars.list_running()
+    }
+
+    /// P2-2（B1796122744899）：停止并回收指定插件的 Sidecar 进程。
+    pub fn stop_plugin_sidecar(&self, plugin_name: &str) -> Result<bool, String> {
+        self.plugin_sidecars.stop_plugin(plugin_name)
+    }
+}
