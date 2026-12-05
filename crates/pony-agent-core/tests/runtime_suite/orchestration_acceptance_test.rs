@@ -117,8 +117,17 @@ fn assert_capability_unavailable(tool: &str, result: &pony_agent_core::agent::to
     );
 }
 
+fn enter_unwired_scope() -> pony_agent_core::agent::subagent_runtime::ScopedSubagentContextGuard {
+    let scope = std::sync::Arc::new(
+        pony_agent_core::agent::subagent_runtime::SubagentRuntimeScope::new(None),
+    );
+    scope.set_unwired();
+    pony_agent_core::agent::subagent_runtime::enter_active_subagent_scope(scope)
+}
+
 #[test]
 fn test_subagent_tool_routed_through_tool_router() {
+    let _scope_guard = enter_unwired_scope();
     let router = ToolRouter::new();
     let call = make_call("subagent", sample_arguments("subagent"));
     let result = router.execute(&call);
@@ -128,6 +137,7 @@ fn test_subagent_tool_routed_through_tool_router() {
 
 #[test]
 fn test_agent_teams_tools_routed_through_tool_router() {
+    let _scope_guard = enter_unwired_scope();
     let router = ToolRouter::new();
     for name in ["spawn_teammate", "list_agents", "send_message"] {
         let call = make_call(name, sample_arguments(name));
@@ -138,6 +148,7 @@ fn test_agent_teams_tools_routed_through_tool_router() {
 
 #[test]
 fn test_team_task_board_tools_routed_through_tool_router() {
+    let _scope_guard = enter_unwired_scope();
     let router = ToolRouter::new();
     for name in ["team_task_create", "team_task_list"] {
         let call = make_call(name, sample_arguments(name));
@@ -149,6 +160,7 @@ fn test_team_task_board_tools_routed_through_tool_router() {
 /// 全名单覆盖：任何子代理/团队工具都不得出现"假 ok"回退。
 #[test]
 fn test_all_non_wired_orchestration_tools_are_honest() {
+    let _scope_guard = enter_unwired_scope();
     let router = ToolRouter::new();
     for name in NON_WIRED_TOOLS {
         let call = make_call(name, sample_arguments(name));
