@@ -725,6 +725,7 @@ fn parent_turn_ref(
         session_id: session_id.to_string(),
         turn_id: turn_id.to_string(),
         call_id: call_id.to_string(),
+        emitter: Some(crate::agent::turn_flow::emit_external_turn_event),
     })
 }
 

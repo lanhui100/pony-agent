@@ -100,5 +100,4 @@ impl TurnEventSink for NoopTurnEventSink {
 }
 
 pub type EventPersistFn = dyn Fn(&str, &str, TurnEvent, bool) + Send + Sync;
-
-pub use crate::turn_flow_registry::*;
+pub type EventFlushFn = dyn Fn(&str) -> Result<usize, String> + Send + Sync;

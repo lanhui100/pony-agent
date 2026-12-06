@@ -520,11 +520,19 @@ impl HostControlPlane {
         &self.cancel_tree
     }
 
-    /// P0-2：取消指定会话及其全部后代子代理会话，并同步将所有被级联取消的会话标为 `Interrupted`。
+    /// P0-2：取消指定会话及其全部后代子代理会话，同步：
+    /// 1) 级联触发 `cancel_tree` 令牌与回调（含子代理 `turn_cancel` 同步置位）；
+    /// 2) 将所有受影响会话在 `agent_state_tracker` 标为 `Interrupted`；
+    /// 3) 联动停止 `execution_control` 中属于这些会话的活跃 turn（避免直调 `cancel_session_tree` 漏停）；
+    /// 4) 终止这些会话名下所有后台作业及子进程组（POSIX `killpg` / Windows Job Object），确保无孤儿进程。
     pub fn cancel_session_tree(&self, session_id: &str) -> usize {
         let now_ms = now_event_ms();
         let (cancelled, cancelled_sessions) =
             self.cancel_tree.cancel_session_tree_collecting(session_id);
+        let mut affected = cancelled_sessions.clone();
+        if !affected.iter().any(|sid| sid == session_id) {
+            affected.push(session_id.to_string());
+        }
         for sid in &cancelled_sessions {
             self.agent_state_tracker.mark_interrupted(
                 sid,
@@ -547,6 +555,14 @@ impl HostControlPlane {
                     );
                 }
             }
+        }
+        for sid in &affected {
+            for turn_id in self.execution_control.active_turn_ids_for_session(sid) {
+                let _ = self
+                    .execution_control
+                    .request_stop(&turn_id, crate::agent::stop_escalation::StopReason::User);
+            }
+            let _ = pony_tools::jobs::kill_jobs_for_session(sid, Some("session_tree_cancelled"));
         }
         cancelled
     }

@@ -3,7 +3,7 @@
 //! 真源：`.dev-team/contract-matrix-acp-delegate-p0p2.md` C1.1–C1.5 与「设计裁决」——
 //! **不使用**「把 live sink 塞进 `ToolExecutionContext`」方案，改用**父 turn 事件持久化通道**：
 //! 外部 agent 的 `tool_call` / `tool_call_update` 被转成 [`TurnToolActivity`]，经
-//! `pony_protocol::turn_flow_registry::emit_external_turn_event` 以**父 session/turn id** 发 `turn:tool`
+//! `ParentTurnRef.emitter`（显式 DI） 以**父 session/turn id** 发 `turn:tool`
 //! 并落盘（live UI 渲染不在本期范围，Non-Goal 4）。
 //!
 //! 契约（实现已落地）：
@@ -19,6 +19,10 @@ use crate::protocol::ToolCallStatus;
 use pony_protocol::turn_stream_types::TurnStreamEvent;
 use pony_protocol::telemetry::TurnToolActivity;
 
+/// 外部父 turn 事件发射函数签名（显式 DI，替代 L0 全局 `EXTERNAL_TURN_EVENT_EMITTER`）。
+pub type ExternalTurnEventEmitterFn =
+    fn(&str, &str, &str, TurnStreamEvent) -> bool;
+
 /// 父 turn 身份三要素（归集事件的归属真源，C1.1 / C1.5）。
 #[derive(Debug, Clone)]
 pub struct ParentTurnRef {
@@ -28,6 +32,8 @@ pub struct ParentTurnRef {
     pub turn_id: String,
     /// 触发本次委派的 `acp_delegate` 调用 id（子活动的 `parent_activity_id`）。
     pub call_id: String,
+    /// 父 turn 事件发射器（由 `pony-agent-core` 构造期注入；`None` 时按 C1.3 静默跳过）。
+    pub emitter: Option<ExternalTurnEventEmitterFn>,
 }
 
 impl ParentTurnRef {
@@ -54,12 +60,10 @@ pub fn emit_parent_tool_activity(
     // C1.1/C1.5：子活动的父活动 id 恒为本次 `acp_delegate` 的 call_id，绝不为空。
     activity.parent_activity_id = Some(parent.call_id.clone());
     let payload = parent_tool_event(parent, activity);
-    pony_protocol::turn_flow_registry::emit_external_turn_event(
-        &parent.session_id,
-        &parent.turn_id,
-        "turn:tool",
-        payload,
-    )
+    let Some(emitter) = parent.emitter else {
+        return false;
+    };
+    emitter(&parent.session_id, &parent.turn_id, "turn:tool", payload)
 }
 
 /// 父 turn 身份的 `turn:tool` 载荷骨架（`session_id`/`turn_id` 一律取父 turn 真值）。
@@ -141,6 +145,7 @@ mod tests {
             session_id: "sess-parent".to_string(),
             turn_id: "turn-parent".to_string(),
             call_id: "call-acp-delegate".to_string(),
+            emitter: None,
         }
     }
 

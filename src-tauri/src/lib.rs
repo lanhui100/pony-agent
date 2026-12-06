@@ -68,6 +68,7 @@ pub fn run() {
             agent::control_plane::HostControlPlaneBuilder::desktop()
                 .with_default_lease_persistence()
                 .with_local_plugins()
+                .with_default_timed_ask()
                 .build(),
         )
         .manage(StreamDebugMetricsState::new())

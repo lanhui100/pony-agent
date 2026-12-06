@@ -253,7 +253,6 @@ static SUBAGENT_ENGINE: OnceLock<Arc<dyn SubagentTurnEngine>> = OnceLock::new();
 
 /// 注册全局子代理引擎；重复注册返回 Err。
 pub fn set_subagent_engine(eng: Arc<dyn SubagentTurnEngine>) -> Result<(), String> {
-    crate::agent::ensure_runtime_bridges();
     SUBAGENT_ENGINE.set(eng).map_err(|_| {
         "subagent engine already set".to_string()
     })
@@ -456,7 +455,6 @@ impl SubagentRuntimeScope {
 
     /// 绑定或替换本作用域的子代理引擎。
     pub fn set_engine(&self, eng: Arc<dyn SubagentTurnEngine>) {
-        crate::agent::ensure_runtime_bridges();
         let mut guard = self
             .engine
             .write()
@@ -468,7 +466,6 @@ impl SubagentRuntimeScope {
     ///
     /// 主要用于隔离需要验证未接线 fail-closed / 无引擎回落路径的测试与受控场景。
     pub fn set_unwired(&self) {
-        crate::agent::ensure_runtime_bridges();
         let mut guard = self
             .engine
             .write()
@@ -998,6 +995,7 @@ impl HostTurnEngine {
         let max_tokens = request.max_tokens;
         let parent_turn_cancel = request.cancellation.cloned();
         let turn_cancel = Arc::new(pony_protocol::budget::CancellationToken::new());
+        if let Some(tok) = child_token.as_ref() { let tc = Arc::clone(&turn_cancel); tok.on_cancel(move || tc.cancel()); }
         if parent_turn_cancel
             .as_deref()
             .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
@@ -1044,15 +1042,18 @@ impl HostTurnEngine {
         // `timeout_ms > 0` 时保持 ≤100ms 粒度轮询并严格执行 `subagent_timeout`。
         let deadline = (request.timeout_ms > 0).then(|| Duration::from_millis(request.timeout_ms));
         let (started, mut last_heartbeat) = (Instant::now(), Instant::now());
-        loop {
-            self.maybe_renew_subagent_heartbeat(&session_id, &mut last_heartbeat);
-            let external_cancelled = child_token
+        let is_cancelled = || {
+            child_token
                 .as_ref()
                 .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
                 || parent_turn_cancel
                     .as_deref()
                     .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
-                || turn_cancel.is_cancelled();
+                || turn_cancel.is_cancelled()
+        };
+        loop {
+            self.maybe_renew_subagent_heartbeat(&session_id, &mut last_heartbeat);
+            let external_cancelled = is_cancelled();
             if external_cancelled {
                 turn_cancel.cancel();
                 let _ = rx.recv_timeout(Duration::from_millis(500));
@@ -1086,24 +1087,12 @@ impl HostTurnEngine {
             match rx.recv_timeout(wait) {
                 Ok(Ok(turn_result)) => {
                     let _ = worker.join();
-                    let was_cancelled = child_token
-                        .as_ref()
-                        .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
-                        || parent_turn_cancel
-                            .as_deref()
-                            .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
-                        || turn_cancel.is_cancelled();
+                    let was_cancelled = is_cancelled();
                     return self.finalize_subagent_ok(FinalizeSubagentCtx { session_id: &session_id, turn_result, cancelled: was_cancelled, post_check_scopes: post_check_scopes.as_deref(), pre_turn_git_snapshot: pre_turn_git_snapshot.as_ref(), post_check_root: &post_check_root, worktree_lease: worktree_lease.take() });
                 }
                 Ok(Err(panic_msg)) => {
                     let _ = worker.join();
-                    let was_cancelled = child_token
-                        .as_ref()
-                        .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
-                        || parent_turn_cancel
-                            .as_deref()
-                            .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
-                        || turn_cancel.is_cancelled();
+                    let was_cancelled = is_cancelled();
                     let outcome = if was_cancelled {
                         SubagentTrackingOutcome::Cancelled
                     } else {

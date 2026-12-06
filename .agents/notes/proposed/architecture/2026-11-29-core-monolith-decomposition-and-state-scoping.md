@@ -10,7 +10,7 @@ Status: proposed
 
 ## Problem
 
-尽管 `tui.rs`（`B1795856895831`）与 L0 `pony-protocol`（[2026-11-28-protocol-decouple-and-bridge-inversion.md](./2026-11-28-protocol-decouple-and-bridge-inversion.md)）已进入治理队列，本次审计发现仓库内仍存在一批未被活跃 Backlog 覆盖的巨型单文件热点与进程级全局可变状态，严重阻碍多 Agent 并行开发与单进程并发单元测试：
+尽管 `tui.rs`（`B1795856895831`）与 L0 `pony-protocol`（[2026-12-05-protocol-remove-oncelock-service-locators-and-di.md](../../implemented/architecture/2026-12-05-protocol-remove-oncelock-service-locators-and-di.md)）已进入治理队列，本次审计发现仓库内仍存在一批未被活跃 Backlog 覆盖的巨型单文件热点与进程级全局可变状态，严重阻碍多 Agent 并行开发与单进程并发单元测试：
 
 1. **未登记的后端巨型冲突热点**：
    - `crates/pony-agent-core/src/agent/control_plane/mod.rs`：**10,740 行**（近 150 提交触碰 8 次，含全局 `CONTROL_PLANE_LOCK`）；

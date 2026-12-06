@@ -55,7 +55,7 @@ Status: implemented
 - **负向/未完成**：`pony-protocol` 仍依赖 `dirs`（`sqlite_paths` / `workspace_types` /
   `model_preferences` 三处路径解析）；子批 2（8 处 `OnceLock` 改显式 DI）与子批 3
   （移除 `ensure_runtime_bridges()` 与库级 `MiMalloc`）**未做**，仍留在
-  [2026-11-28-protocol-decouple-and-bridge-inversion.md](../../../proposed/architecture/2026-11-28-protocol-decouple-and-bridge-inversion.md)
+  [2026-12-05-protocol-remove-oncelock-service-locators-and-di.md](../../architecture/2026-12-05-protocol-remove-oncelock-service-locators-and-di.md)
   的 `proposed/` 里，进度见 `backlog:B1795831358054`。
 - **靠 review**：`#[expect(missing_debug_implementations)]` 与 `#[expect(clippy::expect_used)]`
   两处刻意豁免的理由是否成立，属语义判断，无机械判据。

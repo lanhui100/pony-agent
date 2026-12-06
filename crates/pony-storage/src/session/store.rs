@@ -267,6 +267,8 @@ pub struct SessionStore {
     versions: std::sync::Mutex<SessionVersionMap>,
     // B148：稀疏（懒装载）模式状态；`None` = 全量模式（桌面/CLI 与所有既有测试）。
     lazy: Option<Box<sparse::LazySessions>>,
+    pub(super) event_persist: Option<Arc<pony_protocol::turn_stream_types::EventPersistFn>>,
+    pub(super) event_flush: Option<Arc<pony_protocol::turn_stream_types::EventFlushFn>>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -321,7 +323,7 @@ impl SessionStore {
         if let Some(parent) = sqlite_path.parent() { let _ = std::fs::create_dir_all(parent); }
         let sqlite_backend = crate::sqlite_session::SqliteSessionBackend::new_slim(sqlite_path.to_path_buf());
         if !sqlite_backend.storage_read_only() {
-            let _ = sqlite_backend.prune_build_context_observations(now_timestamp_ms(), crate::sqlite_session::commit::BcoRetentionPolicy::default());
+            let _ = sqlite_backend.prune_build_context_observations_bounded(now_timestamp_ms(), crate::sqlite_session::commit::BcoRetentionPolicy::default(), crate::sqlite_session::commit::STARTUP_BCO_PRUNE_MAX_ROWS);
         }
         let backend: Box<dyn SessionBackend> = Box::new(sqlite_backend);
         let mut store = Self::with_backend(backend);
@@ -465,6 +467,8 @@ impl SessionStore {
             attachment_root,
             memory_write_hook_executor: Arc::new(NoopMemoryWriteHookExecutor),
             event_stream_degraded: std::sync::Mutex::new(std::collections::HashSet::new()),
+            event_persist: None,
+            event_flush: None,
             history_state_hook_executor: Arc::new(NoopHistoryStateHookExecutor),
             projection_cache: HashMap::new(),
             ask_store: None,
@@ -1130,6 +1134,7 @@ impl SessionStore {
                 .map(|n| self.fold_node_views(&session_key, n))
         };
         {
+            let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
             reject_stale_cursor_version(&session, expected_cursor_version)?;
@@ -1239,15 +1244,13 @@ impl SessionStore {
                 session.history_cursor.event_watermark = session.event_watermark;
                 session.history_cursor.cursor_version = session.event_watermark;
                 // PA-093：checkout 是视图切换事实，append 事件（分支可见性推导基石）。
-                pony_protocol::turn_stream_types::emit_global_event(
-                    &session_key,
+                turn_commit::emit_session_event(event_persist.as_ref(), &session_key,
                     "checkpoint",
                     pony_protocol::turn_event::TurnEvent::CheckpointCheckout {
                         node_id: node.node_id.clone(),
                         mode: serde_json::to_string(&requested_mode)
                             .unwrap_or_else(|_| "transcript_only".to_string()),
-                    },
-                );
+                    });
                 refresh_session_metadata(session, true);
                 if let Some(resolved_envelope) = build_history_state_hook_envelope(
                     session,
@@ -1352,6 +1355,7 @@ impl SessionStore {
                 .map(|n| self.fold_node_views(&session_key, n))
         };
         {
+            let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
             reject_stale_cursor_version(&session, expected_cursor_version)?;
@@ -1422,14 +1426,12 @@ impl SessionStore {
                 session.history_cursor.event_watermark = session.event_watermark;
                 session.history_cursor.cursor_version = session.event_watermark;
                 // PA-093：分支恢复 = 视图切换事实，append 事件。
-                pony_protocol::turn_stream_types::emit_global_event(
-                    &session_key,
+                turn_commit::emit_session_event(event_persist.as_ref(), &session_key,
                     "checkpoint",
                     pony_protocol::turn_event::TurnEvent::CheckpointCheckout {
                         node_id: node.node_id.clone(),
                         mode: "transcript_only".to_string(),
-                    },
-                );
+                    });
                 refresh_session_metadata(session, true);
                 if let Some(resolved_envelope) = build_history_state_hook_envelope(
                     session,
@@ -1490,6 +1492,7 @@ impl SessionStore {
                 .map(|n| self.fold_node_views(&session_key, n))
         };
         {
+            let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
             reject_stale_cursor_version(&session, expected_cursor_version)?;
@@ -1561,14 +1564,12 @@ impl SessionStore {
                 session.history_cursor.cursor_version = session.event_watermark;
                 // PA-093：fork 是分支事实，append 事件（新分支事件携带 branch_id，
                 // 折叠时按血缘链推导可见集合）。
-                pony_protocol::turn_stream_types::emit_global_event(
-                    &session_key,
+                turn_commit::emit_session_event(event_persist.as_ref(), &session_key,
                     "fork",
                     pony_protocol::turn_event::TurnEvent::ForkCreated {
                         branch_id: new_branch_id.clone(),
                         from_node_id: source_node.node_id.clone(),
-                    },
-                );
+                    });
                 refresh_session_metadata(session, true);
                 if let Some(resolved_envelope) = build_history_state_hook_envelope(
                     session,
@@ -1630,6 +1631,7 @@ impl SessionStore {
                 .map(|n| self.fold_node_views(&session_key, n))
         };
         {
+            let event_persist = self.event_persist.clone();
             let session = self.ensure_session(&session_key);
             ensure_history_graph(session);
             reject_stale_cursor_version(&session, expected_cursor_version)?;
@@ -1695,14 +1697,12 @@ impl SessionStore {
                 session.history_cursor.event_watermark = session.event_watermark;
                 session.history_cursor.cursor_version = session.event_watermark;
                 // PA-093：分支切换 = 视图切换事实，append 事件。
-                pony_protocol::turn_stream_types::emit_global_event(
-                    &session_key,
+                turn_commit::emit_session_event(event_persist.as_ref(), &session_key,
                     "checkpoint",
                     pony_protocol::turn_event::TurnEvent::CheckpointCheckout {
                         node_id: node.node_id.clone(),
                         mode: "transcript_only".to_string(),
-                    },
-                );
+                    });
                 refresh_session_metadata(session, true);
                 if let Some(resolved_envelope) = build_history_state_hook_envelope(
                     session,
@@ -2255,10 +2255,10 @@ impl SessionStore {
             workspace_id,
         );
         // 现有归属快照（可变更借用前取值，避免与 ensure_session 的 &mut self 冲突）。
-        let current_workspace_id = self
-            .sessions
-            .get(session_id)
-            .and_then(|session| session.workspace_id.clone());
+        let current_workspace_id = self.sessions.get(session_id)
+            .map(|session| session.workspace_id.clone())
+            .or_else(|| self.lazy_meta_workspace_owner(session_id))
+            .flatten();
         let should_write = match current_workspace_id.as_deref() {
             None => true,
             Some(current) if current == normalized => false,
