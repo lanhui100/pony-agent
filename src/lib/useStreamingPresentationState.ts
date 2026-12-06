@@ -7,11 +7,11 @@ import {
   visiblePrefix,
   type RevealBudgetConfig,
   type RevealState
-} from "../../.agents/skills/streaming-motion/logic/budget";
+} from "./motion/budget";
 
 // ─── 逐字连续释放（PDS-SM L4 reducer 驱动） ──────────────────
 // 释放节奏的全部语义（每 tick 配额、积压加速、停滞收敛、降级）由
-// `.agents/skills/streaming-motion/logic/budget.ts` 的 stepReveal 承担，
+// `src/lib/motion/budget.ts` 的 stepReveal 承担，
 // 本文件只负责：按消息保存游标、读用户可配置速率、把结果投影成可见前缀。
 // 决策与验收见 docs/decisions/0058-pds-budget-reducer-adoption.md。
 const STREAM_RELEASE_CHARS_STORAGE_KEY = "pony-agent.stream-render.release-chars";

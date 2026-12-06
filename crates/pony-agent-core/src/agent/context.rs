@@ -1125,14 +1125,15 @@ fn volatile_context_notes(
         }
     }
 
+    if let Some(note) = crate::agent::plan_mode::volatile_policy_note(&retrieved.session_context.conversation_id) {
+        body.push(note.to_string());
+    }
     if let Some(goal) = retrieved.run_state.goal.as_deref() {
         body.push(format!("Run goal: {}.", goal));
     }
-
     if !planner_skills.is_empty() {
         body.push(render_planner_skills_note(planner_skills));
     }
-
     if let Some(note) = image_note {
         body.push(note.to_string());
     }
@@ -2995,4 +2996,3 @@ mod tests {
 /// B235：宿主续轮历史行（`host` 角色）的 provider 投影回归（独立文件，避免撑大本文件）。
 #[cfg(test)]
 mod host_history_tests;
-

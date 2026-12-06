@@ -165,7 +165,9 @@ impl Sleeper for StdThreadSleeper {
     ) -> Result<(), Cancelled> {
         let start = std::time::Instant::now();
         while start.elapsed() < duration {
-            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            if cancelled.load(std::sync::atomic::Ordering::Relaxed)
+                || crate::provider::current_http_cancellation_requested()
+            {
                 return Err(Cancelled);
             }
             std::thread::sleep(std::cmp::min(

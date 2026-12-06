@@ -129,6 +129,7 @@ fn canonical_pending_request() -> PendingControlRequest {
         prompt: Some("approve write?".to_string()),
         options: Some(json!(["yes", "no"])),
         multi_select: None,
+        intent: None,
     }
 }
 

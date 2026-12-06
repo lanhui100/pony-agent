@@ -34,6 +34,12 @@ const MAX_RESULT_TEXT_CHARS = 32 * 1024;
 const SPEC_VERSION = "pa090.v1";
 const DRY_RUN = process.argv.includes("--dry-run");
 const FORCE = process.argv.includes("--force");
+const SLIM_SSOT = process.argv.includes("--slim-ssot");
+const BCO_DAYS_IDX = process.argv.indexOf("--prune-bco-days");
+const PRUNE_BCO_DAYS = BCO_DAYS_IDX !== -1 ? Number(process.argv[BCO_DAYS_IDX + 1] ?? "7") : null;
+const BCO_MAX_IDX = process.argv.indexOf("--prune-bco-max");
+const HAS_BCO_MAX = BCO_MAX_IDX !== -1;
+const PRUNE_BCO_MAX = HAS_BCO_MAX ? Number(process.argv[BCO_MAX_IDX + 1] ?? "5000") : 5000;
 
 const dbArgIdx = process.argv.indexOf("--db");
 const dbPath = dbArgIdx !== -1 && process.argv[dbArgIdx + 1]
@@ -361,6 +367,60 @@ for (const row of sessions) {
   } catch (err) {
     stats.failed += 1;
     console.error(`[失败] ${sessionId}: ${err.message}`);
+  }
+}
+
+// ── 3.5 B1795665157821: 精简 SQLite 冗余双写与 BCO 淘汰 ────────
+if (SLIM_SSOT) {
+  const sessionLogsDir = join(dirname(dbPath), "session-logs");
+  if (!existsSync(sessionLogsDir)) {
+    console.warn(`[slim-ssot] 未检测到 session-logs 目录 (${sessionLogsDir})，为防数据丢失跳过剥离冗余列`);
+  } else if (DRY_RUN) {
+    const legacyRows = db.prepare("SELECT COUNT(*) AS c FROM session_turn_traces").get()?.c ?? 0;
+    const rawTraceRows = db.prepare("SELECT COUNT(*) AS c FROM normalized_turn_traces WHERE raw_json IS NOT NULL").get()?.c ?? 0;
+    const snapRows = db.prepare("SELECT COUNT(*) AS c FROM normalized_history_nodes WHERE snapshot_json IS NOT NULL").get()?.c ?? 0;
+    const nativeRows = db.prepare("SELECT COUNT(*) AS c FROM normalized_sessions WHERE provider_native_transcript_json IS NOT NULL").get()?.c ?? 0;
+    console.log(`[DRY-RUN][slim-ssot] 可清理: session_turn_traces=${legacyRows}, raw_json=${rawTraceRows}, snapshot_json=${snapRows}, native_transcript=${nativeRows}`);
+  } else {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec("DELETE FROM session_turn_traces");
+      db.exec("UPDATE normalized_turn_traces SET raw_json = NULL WHERE raw_json IS NOT NULL");
+      db.exec("UPDATE normalized_history_nodes SET snapshot_json = NULL WHERE snapshot_json IS NOT NULL");
+      db.exec("UPDATE normalized_sessions SET provider_native_transcript_json = NULL WHERE provider_native_transcript_json IS NOT NULL");
+      db.exec("COMMIT");
+      console.log("[slim-ssot] 已清空 session_turn_traces 及 raw_json / snapshot_json / provider_native_transcript_json 冗余双写");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+}
+
+if ((PRUNE_BCO_DAYS !== null && Number.isFinite(PRUNE_BCO_DAYS) && PRUNE_BCO_DAYS >= 0) || (HAS_BCO_MAX && Number.isFinite(PRUNE_BCO_MAX) && PRUNE_BCO_MAX >= 0)) {
+  const useTtl = PRUNE_BCO_DAYS !== null && Number.isFinite(PRUNE_BCO_DAYS) && PRUNE_BCO_DAYS >= 0;
+  const cutoff = useTtl ? Date.now() - Math.floor(PRUNE_BCO_DAYS * 24 * 60 * 60 * 1000) : null;
+  if (DRY_RUN) {
+    const expired = cutoff !== null
+      ? (db.prepare("SELECT COUNT(*) AS c FROM build_context_observations WHERE created_at_ms < ?").get(cutoff)?.c ?? 0)
+      : 0;
+    const total = db.prepare("SELECT COUNT(*) AS c FROM build_context_observations").get()?.c ?? 0;
+    console.log(`[DRY-RUN][prune-bco] 总计=${total}, TTL可删=${expired}, 上限=${PRUNE_BCO_MAX}`);
+  } else {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const r1 = cutoff !== null
+        ? db.prepare("DELETE FROM build_context_observations WHERE created_at_ms < ?").run(cutoff)
+        : { changes: 0 };
+      const r2 = db.prepare(
+        "DELETE FROM build_context_observations WHERE rowid NOT IN (SELECT rowid FROM build_context_observations ORDER BY created_at_ms DESC, rowid DESC LIMIT ?)"
+      ).run(PRUNE_BCO_MAX);
+      db.exec("COMMIT");
+      console.log(`[prune-bco] 已淘汰 TTL 过期 ${r1.changes} 行 + 超上限 ${r2.changes} 行`);
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
   }
 }
 

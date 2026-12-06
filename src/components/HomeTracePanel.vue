@@ -19,6 +19,15 @@ import {
   Video,
   Zap
 } from "lucide-vue-next";
+import {
+  approvalLabel,
+  capabilityFailureLabel,
+  formatDurationMs,
+  formatInteger,
+  permissionScopeLabel,
+  permissionSourceLabel,
+  toolDisplayLabel,
+} from "@/lib/telemetry/trace-format";
 import type {
   BuildContextObservation,
   ProviderCallCacheRecord,
@@ -540,24 +549,12 @@ function previewInline(text: string, maxChars = 72) {
   return `${normalized.slice(0, maxChars)}...`;
 }
 
-function formatDurationMs(durationMs?: number | null) {
-  if (durationMs == null) {
-    return "";
-  }
-
-  return durationMs < 1000 ? `${Math.round(durationMs)} ms` : `${(durationMs / 1000).toFixed(2)} s`;
-}
-
 function formatTightCompactDurationMs(durationMs?: number | null) {
   if (durationMs == null) {
     return "";
   }
 
   return durationMs < 1000 ? `${Math.round(durationMs)}ms` : `${(durationMs / 1000).toFixed(1)}s`;
-}
-
-function formatInteger(value?: number | null) {
-  return value == null ? "" : value.toLocaleString("zh-CN");
 }
 
 function readNumericValue(value: unknown) {
@@ -1168,59 +1165,7 @@ function buildToolMessageDetail(activity: ToolActivity) {
   return lines.join("\n\n");
 }
 
-function permissionScopeLabel(activity: ToolActivity) {
-  return (
-    activity.capabilityInvocation?.permissionFacts?.permissionScope
-    || activity.capabilityInvocation?.permissionScope
-    || ""
-  ).trim();
-}
 
-function approvalLabel(activity: ToolActivity) {
-  const facts = activity.capabilityInvocation?.permissionFacts;
-  const mode = facts?.approvalMode?.trim();
-  if (mode) {
-    return mode;
-  }
-
-  const requiresApproval = facts?.requiresApproval ?? activity.capabilityInvocation?.requiresApproval;
-  return requiresApproval ? "required" : "none";
-}
-
-function permissionSourceLabel(activity: ToolActivity) {
-  return activity.capabilityInvocation?.permissionFacts?.decisionSource
-    || activity.capabilityInvocation?.sourceKind
-    || "";
-}
-
-function capabilityFailureLabel(failureKind?: string | null) {
-  switch (failureKind) {
-    case "permission_denied":
-      return "权限拒绝 (permission_denied)";
-    case "source_unavailable":
-      return "来源不可用 (source_unavailable)";
-    case "out_of_scope":
-      return "超出作用域 (out_of_scope)";
-    case "invocation_failed":
-      return "调用失败 (invocation_failed)";
-    case "malformed_response":
-      return "响应异常 (malformed_response)";
-    case "capability_not_found":
-      return "能力不存在 (capability_not_found)";
-    default:
-      return failureKind || "";
-  }
-}
-
-function toolDisplayLabel(activity: {
-  displayNameZh?: string | null;
-  canonicalToolName?: string | null;
-  name: string;
-}) {
-  return activity.displayNameZh?.trim()
-    || activity.canonicalToolName?.trim()
-    || activity.name;
-}
 
 function buildTimelineCopyText(turn: TurnTraceRecord, entry: TraceTimelineEntry) {
   const lines = [`${entry.label}`, `状态: ${entry.state}`];
