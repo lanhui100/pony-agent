@@ -631,6 +631,14 @@
         "crates/pony-agent-core/tests/tools_stop_suite/plugin_host_contract.rs"
       ]
     },
+    "PONY_PLUGIN_NAME": {
+      "domain": "plugin",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/plugin_host/loader.rs"
+      ]
+    },
     "PONY_PLUGIN_SECRET_PROBE": {
       "domain": "general",
       "in_env_example": false,
@@ -673,6 +681,14 @@
       "sample_files": [
         "crates/pony-cli/src/http_server.rs",
         "crates/pony-cli/src/serve_cli.rs"
+      ]
+    },
+    "PONY_SIDECAR_PORT": {
+      "domain": "plugin",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tools/src/plugin_host/loader.rs"
       ]
     },
     "PONY_STARTUP_SELF_HEAL_BUDGET_MS": {
