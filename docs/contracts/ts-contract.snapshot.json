@@ -21,7 +21,6 @@
         "message",
         "modelId",
         "nodeId",
-        "planExecutionApproval",
         "providerId",
         "reasoningEffort",
         "sessionId",

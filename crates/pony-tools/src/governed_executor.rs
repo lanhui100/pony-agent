@@ -112,7 +112,6 @@ impl GovernedPolicyEvaluator {
         &self,
         descriptor: &crate::tools::ToolDescriptor,
         session_id: Option<&str>,
-        _plan_execution_approval: Option<&crate::dispatcher::PlanExecutionApproval>,
         workspace_root: Option<&str>,
         tool_authorization_mode: Option<&str>,
         json_arguments: &Value,
@@ -342,7 +341,7 @@ impl ToolPolicyEvaluator for GovernedPolicyEvaluator {
     ) -> PermissionDecision {
         // 上下文无关的旧 seam（既有单元/集成测试直接调用）：无注入会话事实，
         // 草稿门禁按 fail-closed 规则处理（C-138-4）。旧 seam 无宿主审批（None）。
-        self.decide_with_context(descriptor, None, None, None, None, final_arguments)
+        self.decide_with_context(descriptor, None, None, None, final_arguments)
     }
 
     fn evaluate_with_context(
@@ -394,7 +393,6 @@ impl ToolPolicyEvaluator for GovernedPolicyEvaluator {
         self.decide_with_context(
             descriptor,
             context.session_id.as_deref(),
-            context.plan_execution_approval.as_ref(),
             context.workspace_root.as_deref(),
             context.tool_authorization_mode.as_deref(),
             final_arguments,

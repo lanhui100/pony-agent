@@ -1696,7 +1696,6 @@ fn followup_stream_pure_tool_call_records_first_token_latency() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     );
 

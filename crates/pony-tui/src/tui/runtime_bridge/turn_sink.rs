@@ -582,7 +582,6 @@ pub fn build_turn_input(
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: state.active_workspace_id.clone(),
-        plan_execution_approval: None,
         tool_authorization_mode: Some(state.permission_mode.tool_authorization_mode().to_string()),
     }
 }

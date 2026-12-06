@@ -150,7 +150,6 @@ fn capability_mediation_hooks_can_rewrite_arguments_before_tool_execution() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
 
     assert!(result
@@ -215,7 +214,6 @@ fn planner_preflight_hooks_can_rewrite_tool_call_before_execution() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
 
     assert!(result
@@ -282,7 +280,6 @@ fn planner_tool_selection_hooks_can_rewrite_selected_tool_before_execution() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
 
     assert!(result
@@ -382,7 +379,6 @@ fn skill_mediation_hooks_can_rewrite_arguments_before_skill_execution() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
 
     assert!(result
@@ -446,7 +442,6 @@ fn run_turn_fail_turn_policy_on_tool_call_start_returns_failed_before_tool_execu
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
 
     let request_bodies = server.finish();
@@ -1131,7 +1126,6 @@ fn run_turn_repairs_blank_tool_name_before_execution() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
 
     assert_eq!(result.phase, "ready");
