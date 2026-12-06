@@ -281,6 +281,28 @@ impl HostControlPlaneBuilder {
         self
     }
 
+    /// P1-3：启用单机默认 SQLite 单写队列快照 + 本地内容寻址 Blob 存储（位于 `sessions.db` 同目录）。
+    #[must_use]
+    pub fn with_default_local_storage(mut self) -> Self {
+        let base = pony_storage::sqlite_session::default_sqlite_path();
+        let db_path = base.with_file_name("session-snapshots.db");
+        let blob_dir = base.with_file_name("blobs");
+        match pony_storage::storage_port::CompositeStoragePort::local_sqlite(&db_path, blob_dir) {
+            Ok(port) => {
+                self.storage_port = Some(Arc::new(port));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "control_plane",
+                    path = %db_path.display(),
+                    error = %error,
+                    "[pony-agent] failed to open local sqlite storage port; falling back to in-memory"
+                );
+            }
+        }
+        self
+    }
+
     /// P1-C：显式配置热会话内存 LRU 闲置换出参数。
     #[must_use]
     pub fn session_cache_config(
