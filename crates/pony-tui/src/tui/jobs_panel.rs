@@ -332,6 +332,9 @@ fn job_spans(job: &JobViewRow, selection: RowSelection) -> Vec<Span<'static>> {
 // 后台作业详情覆盖层（实现拆分至同级模块 `job_detail.rs`）
 // -----------------------------------------------------------------------------
 
+#[path = "job_output_sanitizer.rs"]
+mod job_output_sanitizer;
+
 #[path = "job_detail.rs"]
 mod job_detail;
 
@@ -339,7 +342,9 @@ pub use self::job_detail::{JobDetailState, JobWrapMode};
 pub(crate) use self::job_detail::{
     detail_copy_payload, kill_detail_job, open_selected_job_detail, refresh_job_detail,
     render_detail, scroll_job_detail, scroll_job_detail_bottom, scroll_job_detail_top,
-    toggle_job_detail_command_expand, toggle_job_detail_wrap,
+    set_job_detail_notice, toggle_job_detail_command_expand, toggle_job_detail_wrap,
 };
 #[cfg(test)]
-pub(crate) use self::job_detail::{detail_render_lines, sanitize_job_output_lines};
+pub(crate) use self::job_detail::{JOB_DETAIL_COPY_MAX_BYTES, detail_render_lines};
+#[cfg(test)]
+pub(crate) use self::job_output_sanitizer::{sanitize_job_output_lines, strip_ansi_and_controls};

@@ -353,16 +353,7 @@ pub(crate) fn tui_event_loop(
                     ctx.dirty = true;
                 }
                 UiEvent::ScrollWheel(is_up) => {
-                    if ctx.state.mode == InteractionMode::JobDetail {
-                        crate::tui::jobs_panel::scroll_job_detail(
-                            &mut ctx.state,
-                            if is_up { -3 } else { 3 },
-                        );
-                    } else if is_up {
-                        ctx.state.scroll_up(3);
-                    } else {
-                        ctx.state.scroll_down(3, ctx.state.max_scroll_offset);
-                    }
+                    route_scroll_wheel(&mut ctx.state, if is_up { -3 } else { 3 });
                 }
                 UiEvent::InputMouse(mouse) => {
                     use crossterm::event::{MouseButton, MouseEventKind};
@@ -1471,4 +1462,18 @@ fn handle_drawer_mouse_down(ctx: &mut EventLoopCtx<'_>, x: u16, y: u16) -> bool 
         task_center::TaskCenterClickHit::InsideDrawer => {}
     }
     true
+}
+
+/// 鼠标滚轮路由：`JobDetail` 模态下滚动任务详情，其余模式滚动主消息区。
+pub(crate) fn route_scroll_wheel(state: &mut TuiState, delta: isize) {
+    if state.mode == InteractionMode::JobDetail {
+        crate::tui::jobs_panel::scroll_job_detail(state, delta);
+    } else {
+        let step = u32::try_from(delta.unsigned_abs()).unwrap_or(u32::MAX);
+        if delta < 0 {
+            state.scroll_up(step);
+        } else {
+            state.scroll_down(step, state.max_scroll_offset);
+        }
+    }
 }

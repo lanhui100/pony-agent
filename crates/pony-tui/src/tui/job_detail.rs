@@ -1,33 +1,40 @@
 //! 后台作业详情覆盖层（Jobs 页签 `Enter` 打开）。
 //!
 //! 采用三段式固定布局（固定 Header / 可滚动日志正文 + 右侧细滚动条 / 固定 Footer）：
-//! - Header 固定展示标题、状态/时长/退出码与命令（默认 2 行折叠，按 `e` 展开），滚动日志时不滚丢；
-//! - 正文对原始输出做 ANSI / `\r` 进度条 / `\t` 清洗，保留左右留白并支持 `w` 切换折行；
-//! - Footer 独立展示快捷键提示、当前行范围/总行数以及自动跟随状态。
+//! - Header 固定展示清洗后的标题、状态/时长/退出码与命令（默认 2 行折叠，按 `e` 展开/收起）；
+//! - 正文对原始输出做 ANSI / DCS / C1 / Bidi / `\r` / `\t` 清洗并按 `(width, wrap_mode, rev)` 缓存折行；
+//! - Footer 独立展示快捷键提示（含弹窗内瞬态复制/终止反馈）、行范围/总行数以及自动跟随状态。
 
 use super::super::{
     InteractionMode, TuiState, blank, ellipsize_width, str_width, theme, wrap_line,
+};
+use super::job_output_sanitizer::{sanitize_job_output_lines, strip_ansi_and_controls};
+use super::{JobStatus, compact_command, format_elapsed, sync_jobs_from_registry};
+use pony_agent_core::agent::jobs::{
+    JOB_BUFFER_CAP, JobKillArgs, JobOutputArgs, job_kill_scoped, job_output_scoped,
 };
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
-use super::{JobStatus, compact_command, format_elapsed, sync_jobs_from_registry};
-use pony_agent_core::agent::jobs::{
-    JOB_BUFFER_CAP, JobKillArgs, JobOutputArgs, job_kill_scoped, job_output_scoped,
-};
-use ratatui::widgets::{Block, BorderType, Borders};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use std::fmt::Write as _;
+use std::time::{Duration, Instant};
 
-/// 详情页顶部操作提示（保留导出常量名兼容外部引用，实际渲染在底部 Footer）。
-pub(crate) const JOB_DETAIL_OVERLAY_HINT: &str =
+/// 运行态底部 Footer 提示。
+const JOB_DETAIL_OVERLAY_HINT: &str =
     "↑↓/滚轮 滚动 · w 折行 · c 复制 · x 终止 · r 刷新 · Esc 关闭";
 
 /// 非运行态底部 Footer 提示（无需显示终止键）。
 const JOB_DETAIL_IDLE_HINT: &str = "↑↓/滚轮 滚动 · w 折行 · c 复制 · r 刷新 · Esc 关闭";
 
-/// 正文折行模式（使用枚举而非 bool 字段，语义清晰且避免触发 `struct_excessive_bools`）。
+/// OSC 52 剪贴板复制上限（与正文选区复制 1MB 上限对齐，防止超大输出阻塞终端 PTY）。
+pub(crate) const JOB_DETAIL_COPY_MAX_BYTES: usize = 1_000_000;
+
+/// 弹窗内本地反馈提示驻留时长。
+const LOCAL_NOTICE_TTL: Duration = Duration::from_millis(2_500);
+
+/// 正文折行模式（枚举表达，语义清晰且避免 `struct_excessive_bools`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum JobWrapMode {
     #[default]
@@ -50,6 +57,17 @@ impl JobWrapMode {
     }
 }
 
+/// 日志正文渲染行缓存：仅在输出版本、可视宽度或折行模式变化时重算，避免每帧全量清洗/折行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JobDetailRenderCache {
+    output_rev: u64,
+    content_w: usize,
+    wrap_mode: JobWrapMode,
+    /// `true` 表示输出为空（正文含 1 行占位提示，但 Footer 行计数应显示 `0-0/0`）。
+    is_empty_output: bool,
+    lines: Vec<Line<'static>>,
+}
+
 /// 后台作业详情覆盖层的内存视图态（增量游标拉取，输出上限对齐 `JOB_BUFFER_CAP`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobDetailState {
@@ -68,14 +86,54 @@ pub struct JobDetailState {
     pub wrap_mode: JobWrapMode,
     pub command_expanded: bool,
     pub error: Option<String>,
+    /// 输出变更版本号（供渲染缓存失效判定；直接修改 `output` 的测试路径由长度/末尾指纹兜底）。
+    output_rev: u64,
+    last_max_scroll: usize,
+    local_notice: Option<(String, Instant)>,
+    render_cache: Option<JobDetailRenderCache>,
 }
 
 impl JobDetailState {
-    /// 详情标题：优先中文描述，否则精简命令。
+    /// 构造带干净默认渲染缓存与交互态的详情状态。
+    #[must_use]
+    pub fn new(
+        job_id: String,
+        command: String,
+        description: Option<String>,
+        status: JobStatus,
+        started_at: u64,
+        exit_code: Option<i32>,
+        cursor: usize,
+    ) -> Self {
+        Self {
+            job_id,
+            command,
+            description,
+            status,
+            started_at,
+            exit_code,
+            output: String::new(),
+            cursor,
+            stdout_truncated: None,
+            stderr_truncated: None,
+            scroll: 0,
+            follow_tail: true,
+            wrap_mode: JobWrapMode::Wrap,
+            command_expanded: false,
+            error: None,
+            output_rev: 0,
+            last_max_scroll: 0,
+            local_notice: None,
+            render_cache: None,
+        }
+    }
+
+    /// 详情标题：优先清洗后的中文描述，否则精简清洗后的命令。
+    #[must_use]
     pub fn title(&self) -> String {
         match self.description.as_deref().map(str::trim) {
-            Some(text) if !text.is_empty() => text.to_string(),
-            _ => compact_command(&self.command),
+            Some(text) if !text.is_empty() => strip_ansi_and_controls(text),
+            _ => compact_command(&strip_ansi_and_controls(&self.command)),
         }
     }
 
@@ -92,6 +150,45 @@ impl JobDetailState {
             }
             self.output.drain(..cut);
         }
+        self.output_rev = self.output_rev.wrapping_add(1);
+        self.render_cache = None;
+    }
+
+    /// 设置弹窗内本地瞬态反馈（不受 `state.is_streaming` 抑制，在 Footer 直接可见）。
+    pub(crate) fn set_local_notice(&mut self, notice: impl Into<String>) {
+        self.local_notice = Some((notice.into(), Instant::now()));
+    }
+
+    /// 读取仍在有效期内的弹窗内瞬态反馈。
+    fn active_local_notice(&self) -> Option<&str> {
+        let (msg, at) = self.local_notice.as_ref()?;
+        if at.elapsed() < LOCAL_NOTICE_TTL {
+            Some(msg.as_str())
+        } else {
+            None
+        }
+    }
+
+    /// 确保日志正文渲染缓存与当前 `(content_w, wrap_mode, output_rev)` 同步。
+    fn ensure_render_cache(&mut self, content_w: usize) {
+        let hit = self.render_cache.as_ref().is_some_and(|c| {
+            c.output_rev == self.output_rev
+                && c.content_w == content_w
+                && c.wrap_mode == self.wrap_mode
+        });
+        if hit {
+            return;
+        }
+        let sanitized = sanitize_job_output_lines(&self.output);
+        let is_empty_output = sanitized.is_empty();
+        let lines = build_log_body_lines_from_sanitized(sanitized, self.wrap_mode, content_w);
+        self.render_cache = Some(JobDetailRenderCache {
+            output_rev: self.output_rev,
+            content_w,
+            wrap_mode: self.wrap_mode,
+            is_empty_output,
+            lines,
+        });
     }
 }
 
@@ -111,83 +208,6 @@ fn status_style(status: JobStatus) -> Style {
         JobStatus::Failed => Style::default().fg(theme::DANGER),
         JobStatus::Killed => Style::default().fg(theme::MUTED),
     }
-}
-
-/// 清洗单行原始终端文本：剥离 ANSI CSI/OSC/ESC 转义序列、展开 `\t` 为 4 空格、去除其余 C0 控制符。
-fn strip_ansi_and_controls(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    let mut chars = segment.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            match chars.peek().copied() {
-                // CSI: ESC [ ... final_byte (0x40..=0x7E)
-                Some('[') => {
-                    chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                // OSC: ESC ] ... (BEL or ST = ESC \)
-                Some(']') => {
-                    chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' {
-                            break;
-                        }
-                        if next == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                // 2-byte ESC sequence (e.g. ESC ( B, ESC M)
-                Some(_) => {
-                    chars.next();
-                }
-                None => {}
-            }
-            continue;
-        }
-        if ch == '\t' {
-            out.push_str("    ");
-            continue;
-        }
-        if ch.is_control() {
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// 将原始后台作业输出清洗为可读行列表：
-/// 1. 统一 `\r\n` 为 `\n`；
-/// 2. 同一行内含裸 `\r`（进度条/spinner 覆写）时保留最后一段非空覆写结果；
-/// 3. 剥离 ANSI 控制序列、展开 `\t`、去除不可见控制字符。
-pub(crate) fn sanitize_job_output_lines(raw: &str) -> Vec<String> {
-    if raw.is_empty() {
-        return Vec::new();
-    }
-    let normalized = raw.replace("\r\n", "\n");
-    let mut result = Vec::new();
-    for line in normalized.split('\n') {
-        let effective = if line.contains('\r') {
-            line.split('\r')
-                .rev()
-                .find(|part| !part.is_empty())
-                .unwrap_or("")
-        } else {
-            line
-        };
-        result.push(strip_ansi_and_controls(effective));
-    }
-    // 保留尾部单换行以外的空行，去掉 split('\n') 末尾由 trailing `\n` 产生的多余空串。
-    if normalized.ends_with('\n') && result.last().is_some_and(String::is_empty) {
-        result.pop();
-    }
-    result
 }
 
 /// 打开当前选中后台作业的详情覆盖层（`Jobs` 页签 `Enter`）。
@@ -215,23 +235,17 @@ pub(crate) fn open_selected_job_detail(state: &mut TuiState) -> bool {
     };
     match job_output_scoped(args, Some(state.session_id.as_str())) {
         Ok(res) => {
-            let mut detail = JobDetailState {
-                job_id: job.id,
-                command: job.command,
-                description: job.description,
-                status: JobStatus::from_wire(&res.status),
-                started_at: job.started_at,
-                exit_code: res.exit_code,
-                output: String::new(),
-                cursor: res.cursor,
-                stdout_truncated: res.stdout_truncated,
-                stderr_truncated: res.stderr_truncated,
-                scroll: 0,
-                follow_tail: true,
-                wrap_mode: JobWrapMode::Wrap,
-                command_expanded: false,
-                error: None,
-            };
+            let mut detail = JobDetailState::new(
+                job.id,
+                job.command,
+                job.description,
+                JobStatus::from_wire(&res.status),
+                job.started_at,
+                res.exit_code,
+                res.cursor,
+            );
+            detail.stdout_truncated = res.stdout_truncated;
+            detail.stderr_truncated = res.stderr_truncated;
             detail.append_output(&res.output);
             state.job_detail = Some(detail);
             state.mode = InteractionMode::JobDetail;
@@ -240,16 +254,13 @@ pub(crate) fn open_selected_job_detail(state: &mut TuiState) -> bool {
         Err(error) => {
             let msg = format!("无法读取后台任务详情: {error}");
             state.status_text.clone_from(&msg);
-            state.status_notice = Some((msg, std::time::Instant::now()));
+            state.status_notice = Some((msg, Instant::now()));
             false
         }
     }
 }
 
 /// 增量刷新当前打开的后台作业详情（利用 `cursor` 避免重复全量拷贝）。
-///
-/// 返回 `true` 表示详情有可见变更（新输出、状态/退出码/错误变化，或运行中需刷新时长），
-/// 调用方据此置 `ctx.dirty = true` 以避免空闲态界面冻结。
 pub(crate) fn refresh_job_detail(state: &mut TuiState) -> bool {
     if state.mode != InteractionMode::JobDetail {
         return false;
@@ -270,6 +281,13 @@ pub(crate) fn refresh_job_detail(state: &mut TuiState) -> bool {
     match job_output_scoped(args, Some(state.session_id.as_str())) {
         Ok(res) => {
             if let Some(detail) = state.job_detail.as_mut() {
+                let notice_expired = detail
+                    .local_notice
+                    .as_ref()
+                    .is_some_and(|(_, at)| at.elapsed() >= LOCAL_NOTICE_TTL);
+                if notice_expired {
+                    detail.local_notice = None;
+                }
                 let next_status = JobStatus::from_wire(&res.status);
                 let changed = detail.status != next_status
                     || detail.exit_code != res.exit_code
@@ -278,7 +296,8 @@ pub(crate) fn refresh_job_detail(state: &mut TuiState) -> bool {
                     || detail.stdout_truncated != res.stdout_truncated
                     || detail.stderr_truncated != res.stderr_truncated
                     || detail.error.is_some()
-                    || next_status.is_running();
+                    || next_status.is_running()
+                    || notice_expired;
                 detail.status = next_status;
                 detail.exit_code = res.exit_code;
                 detail.cursor = res.cursor;
@@ -313,7 +332,10 @@ pub(crate) fn kill_detail_job(state: &mut TuiState) {
     if !is_running {
         let msg = "该后台任务已结束，无需终止".to_string();
         state.status_text.clone_from(&msg);
-        state.status_notice = Some((msg, std::time::Instant::now()));
+        state.status_notice = Some((msg.clone(), Instant::now()));
+        if let Some(detail) = state.job_detail.as_mut() {
+            detail.set_local_notice(msg);
+        }
         return;
     }
     let args = JobKillArgs {
@@ -326,12 +348,15 @@ pub(crate) fn kill_detail_job(state: &mut TuiState) {
         Err(error) => format!("终止后台任务失败: {error}"),
     };
     state.status_text.clone_from(&notice);
-    state.status_notice = Some((notice, std::time::Instant::now()));
+    state.status_notice = Some((notice.clone(), Instant::now()));
+    if let Some(detail) = state.job_detail.as_mut() {
+        detail.set_local_notice(notice);
+    }
     refresh_job_detail(state);
     sync_jobs_from_registry(state);
 }
 
-/// 滚动详情覆盖层输出区（向上滚自动关闭 `follow_tail`）。
+/// 滚动详情覆盖层输出区（向上滚暂停 `follow_tail`；主动向下滚触底时才恢复 `follow_tail`）。
 pub(crate) fn scroll_job_detail(state: &mut TuiState, delta: isize) {
     let Some(detail) = state.job_detail.as_mut() else {
         return;
@@ -340,7 +365,13 @@ pub(crate) fn scroll_job_detail(state: &mut TuiState, delta: isize) {
         detail.follow_tail = false;
         detail.scroll = detail.scroll.saturating_sub(delta.unsigned_abs());
     } else if delta > 0 {
-        detail.scroll = detail.scroll.saturating_add(delta.unsigned_abs());
+        let next = detail.scroll.saturating_add(delta.unsigned_abs());
+        if next >= detail.last_max_scroll {
+            detail.scroll = detail.last_max_scroll;
+            detail.follow_tail = true;
+        } else {
+            detail.scroll = next;
+        }
     }
 }
 
@@ -359,7 +390,7 @@ pub(crate) fn scroll_job_detail_bottom(state: &mut TuiState) {
     }
 }
 
-/// 切换自动折行 / 单行截断模式（`w`）。
+/// 切换自动折行 / 单行截断模式（`w`），保持 `follow_tail` 不被意外重开。
 pub(crate) fn toggle_job_detail_wrap(state: &mut TuiState) {
     if let Some(detail) = state.job_detail.as_mut() {
         detail.wrap_mode = detail.wrap_mode.toggle();
@@ -373,14 +404,34 @@ pub(crate) fn toggle_job_detail_command_expand(state: &mut TuiState) {
     }
 }
 
-/// 构造待复制到剪贴板的清洗后输出（若无输出则回退复制完整命令）。
+/// 写入弹窗内瞬态反馈（同步写入全局 `status_notice` 并在弹窗 Footer 立即展示）。
+pub(crate) fn set_job_detail_notice(state: &mut TuiState, notice: &str) {
+    state.set_status_notice(notice);
+    if let Some(detail) = state.job_detail.as_mut() {
+        detail.set_local_notice(notice);
+    }
+}
+
+/// 构造待复制到剪贴板的清洗后输出（带 1MB 安全上限，超限时按 UTF-8 字符边界截取末尾最新部分）。
 pub(crate) fn detail_copy_payload(state: &TuiState) -> Option<(String, &'static str)> {
     let detail = state.job_detail.as_ref()?;
     let sanitized = sanitize_job_output_lines(&detail.output);
     if !sanitized.is_empty() {
-        Some((sanitized.join("\n"), "已复制后台任务输出到剪贴板"))
+        let joined = sanitized.join("\n");
+        if joined.len() > JOB_DETAIL_COPY_MAX_BYTES {
+            let mut cut = joined.len() - JOB_DETAIL_COPY_MAX_BYTES;
+            while cut < joined.len() && !joined.is_char_boundary(cut) {
+                cut += 1;
+            }
+            return Some((
+                joined[cut..].to_string(),
+                "输出较长，已复制最新 1MB 到剪贴板",
+            ));
+        }
+        Some((joined, "已复制后台任务输出到剪贴板"))
     } else if !detail.command.trim().is_empty() {
-        Some((detail.command.clone(), "暂无输出，已复制命令到剪贴板"))
+        let clean_cmd = strip_ansi_and_controls(&detail.command);
+        Some((clean_cmd, "暂无输出，已复制命令到剪贴板"))
     } else {
         None
     }
@@ -404,12 +455,12 @@ pub(crate) fn detail_render_lines(state: &TuiState) -> Vec<String> {
         let _ = write!(meta, " · 退出码 {code}");
     }
     lines.push(meta);
-    lines.push(format!("命令 {}", detail.command));
+    lines.push(format!("命令 {}", strip_ansi_and_controls(&detail.command)));
     if detail.stdout_truncated == Some(true) || detail.stderr_truncated == Some(true) {
         lines.push("提示 输出超过缓冲上限，已保留最新部分".to_string());
     }
     if let Some(err) = detail.error.as_deref() {
-        lines.push(format!("刷新失败 {err}"));
+        lines.push(format!("刷新失败 {}", strip_ansi_and_controls(err)));
     }
     lines.push(String::new());
     let sanitized = sanitize_job_output_lines(&detail.output);
@@ -436,27 +487,70 @@ fn build_status_badge(detail: &JobDetailState) -> String {
     badge
 }
 
-/// 构造固定 Header 元数据行（命令 + 截断/刷新错误提示）。
+/// 构造固定 Header 元数据行（清洗后的命令 + 截断/刷新错误提示）。
 fn build_meta_header_lines(detail: &JobDetailState, inner_w: usize) -> Vec<Line<'static>> {
     let mut rows: Vec<Line<'static>> = Vec::new();
     let content_w = inner_w.saturating_sub(4).max(8);
-    let cmd_clean = detail
-        .command
+    let prefix = "命令  ";
+
+    // 先算折叠态行数以判定是否为「可折叠长命令」。
+    let single_cmd = strip_ansi_and_controls(&detail.command)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let prefix = "命令  ";
-    let full_cmd_line = Line::from(vec![
-        Span::styled(prefix, Style::default().fg(theme::MUTED)),
-        Span::styled(cmd_clean, Style::default().fg(theme::INK_SOFT)),
-    ]);
-    let wrapped_cmd = wrap_line(&full_cmd_line, content_w);
+    let collapsed_wrapped = wrap_line(
+        &Line::from(vec![
+            Span::styled(prefix, Style::default().fg(theme::MUTED)),
+            Span::styled(single_cmd, Style::default().fg(theme::INK_SOFT)),
+        ]),
+        content_w,
+    );
+    let is_long_cmd = collapsed_wrapped.len() > 2 || detail.command.contains('\n');
+
+    // 展开态保留原命令换行语义；折叠态单行化并最多显示 2 行。
+    let wrapped_cmd: Vec<Line<'static>> = if detail.command_expanded {
+        let mut expanded_rows = Vec::new();
+        for (line_idx, raw_part) in detail.command.split('\n').enumerate() {
+            let clean_part = strip_ansi_and_controls(raw_part);
+            let line = if line_idx == 0 {
+                Line::from(vec![
+                    Span::styled(prefix, Style::default().fg(theme::MUTED)),
+                    Span::styled(clean_part, Style::default().fg(theme::INK_SOFT)),
+                ])
+            } else {
+                Line::from(Span::styled(
+                    format!("      {clean_part}"),
+                    Style::default().fg(theme::INK_SOFT),
+                ))
+            };
+            expanded_rows.extend(wrap_line(&line, content_w));
+        }
+        expanded_rows
+    } else {
+        collapsed_wrapped
+    };
+
     let max_cmd_rows = if detail.command_expanded { 6 } else { 2 };
     let cmd_overflowed = wrapped_cmd.len() > max_cmd_rows;
-    for (idx, line) in wrapped_cmd.into_iter().take(max_cmd_rows).enumerate() {
+    let display_count = wrapped_cmd.len().min(max_cmd_rows);
+    for (idx, line) in wrapped_cmd.into_iter().take(display_count).enumerate() {
         let mut spans = vec![Span::raw("  ")];
-        if cmd_overflowed && idx + 1 == max_cmd_rows {
+        let is_last = idx + 1 == display_count;
+        if is_last && !detail.command_expanded && (cmd_overflowed || is_long_cmd) {
             let hint_tag = " … (e 展开)";
+            let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            let avail = content_w.saturating_sub(str_width(hint_tag)).max(4);
+            spans.push(Span::styled(
+                ellipsize_width(&plain, avail),
+                Style::default().fg(theme::INK_SOFT),
+            ));
+            spans.push(Span::styled(hint_tag, Style::default().fg(theme::GHOST)));
+        } else if is_last && detail.command_expanded && is_long_cmd {
+            let hint_tag = if cmd_overflowed {
+                " … (e 收起)"
+            } else {
+                " (e 收起)"
+            };
             let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
             let avail = content_w.saturating_sub(str_width(hint_tag)).max(4);
             spans.push(Span::styled(
@@ -482,7 +576,8 @@ fn build_meta_header_lines(detail: &JobDetailState, inner_w: usize) -> Vec<Line<
         ]));
     }
     if let Some(err) = detail.error.as_deref() {
-        let err_text = ellipsize_width(err, content_w.saturating_sub(10).max(4));
+        let clean_err = strip_ansi_and_controls(err);
+        let err_text = ellipsize_width(&clean_err, content_w.saturating_sub(10).max(4));
         rows.push(Line::from(vec![
             Span::raw("  "),
             Span::styled("刷新失败  ", Style::default().fg(theme::DANGER)),
@@ -492,9 +587,12 @@ fn build_meta_header_lines(detail: &JobDetailState, inner_w: usize) -> Vec<Line<
     rows
 }
 
-/// 构造可滚动日志正文的渲染行（已做 ANSI/`\r`/`\t` 清洗 + 折行或单行截断 + 左侧 2 列留白）。
-fn build_log_body_lines(detail: &JobDetailState, content_w: usize) -> Vec<Line<'static>> {
-    let sanitized = sanitize_job_output_lines(&detail.output);
+/// 从已清洗行列表构造可滚动日志正文（折行或单行截断 + 左侧 2 列留白）。
+fn build_log_body_lines_from_sanitized(
+    sanitized: Vec<String>,
+    wrap_mode: JobWrapMode,
+    content_w: usize,
+) -> Vec<Line<'static>> {
     if sanitized.is_empty() {
         return vec![Line::from(vec![
             Span::raw("  "),
@@ -509,7 +607,7 @@ fn build_log_body_lines(detail: &JobDetailState, content_w: usize) -> Vec<Line<'
             out.push(blank());
             continue;
         }
-        if detail.wrap_mode.is_wrap() {
+        if wrap_mode.is_wrap() {
             for wrapped in wrap_line(&Line::from(Span::styled(raw_line, text_style)), content_w) {
                 let mut spans = Vec::with_capacity(wrapped.spans.len() + 1);
                 spans.push(Span::raw("  "));
@@ -526,7 +624,7 @@ fn build_log_body_lines(detail: &JobDetailState, content_w: usize) -> Vec<Line<'
     out
 }
 
-/// 计算并渲染右侧 1 列细滚动条（仅在内容超出可视区时绘制）。
+/// 计算并渲染右侧 1 列细滚动条（使用 `u128` 防止 32 位目标乘法溢出）。
 fn render_thin_scrollbar(
     f: &mut Frame<'_>,
     bar_area: Rect,
@@ -538,10 +636,18 @@ fn render_thin_scrollbar(
         return;
     }
     let track_h = usize::from(bar_area.height);
-    let thumb_h = ((visible_lines * track_h) / total_lines).clamp(1, track_h);
+    let to_u128 = |v: usize| u128::try_from(v).unwrap_or(u128::MAX);
+    let thumb_h = usize::try_from(
+        to_u128(visible_lines).saturating_mul(to_u128(track_h)) / to_u128(total_lines).max(1),
+    )
+    .unwrap_or(1)
+    .clamp(1, track_h);
     let max_scroll = total_lines.saturating_sub(visible_lines).max(1);
     let max_top = track_h.saturating_sub(thumb_h);
-    let thumb_top = (scroll.min(max_scroll) * max_top) / max_scroll;
+    let thumb_top = usize::try_from(
+        to_u128(scroll.min(max_scroll)).saturating_mul(to_u128(max_top)) / to_u128(max_scroll),
+    )
+    .unwrap_or(0);
     let thumb_end = thumb_top + thumb_h;
 
     let lines: Vec<Line<'static>> = (0..track_h)
@@ -576,7 +682,6 @@ fn draw_detail_frame(f: &mut Frame<'_>, area: Rect) -> Rect {
         height: ph,
     };
 
-    // 水平外扩 1 列清底，防止底图半个 CJK 宽字符反覆盖圆角边框。
     let screen = f.area();
     let clear_left = rect.x.saturating_sub(1).max(screen.x);
     let clear_right = rect
@@ -615,7 +720,7 @@ struct DetailFooterMetrics {
     is_following: bool,
 }
 
-/// 渲染底部 2 行固定 Footer（分隔线 + 左侧操作提示 + 右侧行范围/折行/跟随状态）。
+/// 渲染底部 2 行固定 Footer（分隔线 + 左侧瞬态反馈或快捷键提示 + 右侧行范围/折行/跟随状态）。
 fn render_detail_footer(
     f: &mut Frame<'_>,
     footer_area: Rect,
@@ -629,10 +734,14 @@ fn render_detail_footer(
     } else {
         metrics.scroll.saturating_add(1).min(metrics.total_lines)
     };
-    let end_row = metrics
-        .scroll
-        .saturating_add(metrics.visible)
-        .min(metrics.total_lines);
+    let end_row = if metrics.total_lines == 0 {
+        0
+    } else {
+        metrics
+            .scroll
+            .saturating_add(metrics.visible)
+            .min(metrics.total_lines)
+    };
     let wrap_tag = if detail.wrap_mode.is_wrap() {
         ""
     } else {
@@ -645,23 +754,25 @@ fn render_detail_footer(
     };
     let pos_text = format!("{wrap_tag}{start_row}-{end_row}/{} · ", metrics.total_lines);
     let right_w = str_width(&pos_text) + str_width(follow_text);
-    let raw_hint = if detail.status.is_running() {
-        JOB_DETAIL_OVERLAY_HINT
+    let (raw_left, left_color) = if let Some(notice) = detail.active_local_notice() {
+        (notice, theme::ACCENT)
+    } else if detail.status.is_running() {
+        (JOB_DETAIL_OVERLAY_HINT, theme::GHOST)
     } else {
-        JOB_DETAIL_IDLE_HINT
+        (JOB_DETAIL_IDLE_HINT, theme::GHOST)
     };
-    let hint_budget = inner_w.saturating_sub(right_w + 5);
-    let left_hint = if hint_budget >= 8 {
-        ellipsize_width(raw_hint, hint_budget)
+    let left_budget = inner_w.saturating_sub(right_w + 5);
+    let left_text = if left_budget >= 8 {
+        ellipsize_width(raw_left, left_budget)
     } else {
         String::new()
     };
     let footer_gap = inner_w
-        .saturating_sub(str_width(&left_hint) + right_w + 4)
+        .saturating_sub(str_width(&left_text) + right_w + 4)
         .max(1);
     let footer_line = Line::from(vec![
         Span::raw("  "),
-        Span::styled(left_hint, Style::default().fg(theme::GHOST)),
+        Span::styled(left_text, Style::default().fg(left_color)),
         Span::raw(" ".repeat(footer_gap)),
         Span::styled(pos_text, Style::default().fg(theme::MUTED)),
         Span::styled(follow_text, Style::default().fg(follow_color)),
@@ -673,9 +784,9 @@ fn render_detail_footer(
     );
 }
 
-/// 渲染后台作业详情居中覆盖层（三段式固定布局：88% 屏宽上限 144 列 × 86% 屏高）。
+/// 渲染后台作业详情居中覆盖层（三段式固定布局 + 折行缓存，无每帧大字符串克隆）。
 pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState) {
-    let Some(detail_snapshot) = state.job_detail.clone() else {
+    let Some(detail) = state.job_detail.as_mut() else {
         return;
     };
     let inner = draw_detail_frame(f, area);
@@ -689,11 +800,11 @@ pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState)
         Style::default().fg(theme::HAIRLINE).bg(theme::SURFACE),
     ));
 
-    // 1. 固定顶栏：左标题（按可用宽度截断，永不撞边）+ 右状态徽标。
-    let badge_text = build_status_badge(&detail_snapshot);
+    // 1. 固定顶栏：左标题（清洗并按可用宽度截断）+ 右状态徽标。
+    let badge_text = build_status_badge(detail);
     let badge_w = str_width(&badge_text);
     let title_budget = inner_w.saturating_sub(badge_w + 6).max(6);
-    let title_clipped = ellipsize_width(&format!("后台任务 · {}", detail_snapshot.title()), title_budget);
+    let title_clipped = ellipsize_width(&format!("后台任务 · {}", detail.title()), title_budget);
     let title_gap = inner_w
         .saturating_sub(str_width(&title_clipped) + badge_w + 4)
         .max(1);
@@ -706,7 +817,7 @@ pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState)
         Span::raw(" ".repeat(title_gap)),
         Span::styled(
             badge_text,
-            status_style(detail_snapshot.status).add_modifier(Modifier::BOLD),
+            status_style(detail.status).add_modifier(Modifier::BOLD),
         ),
         Span::raw("  "),
     ]);
@@ -716,10 +827,10 @@ pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState)
         Rect { x: inner.x, y: inner.y, width: inner.width, height: 2 },
     );
 
-    // 2. 固定元数据区（命令 + 截断/错误提示 + 分隔线）；在极矮终端下自动收缩保证正文至少 2 行。
+    // 2. 固定元数据区（命令 + 截断/错误提示 + 分隔线）。
     let footer_h: u16 = 2;
     let max_meta_rows = usize::from(inner.height.saturating_sub(2 + footer_h).saturating_sub(3));
-    let mut rendered_meta: Vec<Line<'static>> = build_meta_header_lines(&detail_snapshot, inner_w)
+    let mut rendered_meta: Vec<Line<'static>> = build_meta_header_lines(detail, inner_w)
         .into_iter()
         .take(max_meta_rows)
         .collect();
@@ -736,27 +847,34 @@ pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState)
         );
     }
 
-    // 3. 中部可滚动日志正文 + 右侧细滚动条。
+    // 3. 中部可滚动日志正文（命中折行缓存）+ 右侧细滚动条。
     let body_y = inner.y.saturating_add(2).saturating_add(meta_h);
     let body_h = inner.height.saturating_sub(2).saturating_sub(meta_h).saturating_sub(footer_h);
     let visible = usize::from(body_h);
     let content_w = inner_w.saturating_sub(4).max(8);
-    let body_lines = build_log_body_lines(&detail_snapshot, content_w);
-    let total_lines = body_lines.len();
-    let max_scroll = total_lines.saturating_sub(visible);
-    let (scroll, is_following) = if let Some(detail) = state.job_detail.as_mut() {
-        if detail.follow_tail {
-            detail.scroll = max_scroll;
-        } else if detail.scroll >= max_scroll {
-            detail.scroll = max_scroll;
-            detail.follow_tail = true;
-        }
-        (detail.scroll, detail.follow_tail)
+    detail.ensure_render_cache(content_w);
+
+    let (rendered_count, is_empty_output) = detail
+        .render_cache
+        .as_ref()
+        .map_or((0, true), |c| (c.lines.len(), c.is_empty_output));
+    let max_scroll = rendered_count.saturating_sub(visible);
+    detail.last_max_scroll = max_scroll;
+    if detail.follow_tail {
+        detail.scroll = max_scroll;
     } else {
-        (0, true)
-    };
+        // 仅钳位，绝不因折行切换或 resize 缩小 `max_scroll` 而意外重开 `follow_tail`。
+        detail.scroll = detail.scroll.min(max_scroll);
+    }
+    let scroll = detail.scroll;
+    let is_following = detail.follow_tail;
+
     if body_h > 0 {
-        let slice: Vec<Line<'static>> = body_lines.into_iter().skip(scroll).take(visible).collect();
+        let slice: Vec<Line<'static>> = detail
+            .render_cache
+            .as_ref()
+            .map(|c| c.lines.iter().skip(scroll).take(visible).cloned().collect())
+            .unwrap_or_default();
         f.render_widget(
             Paragraph::new(slice).style(Style::default().bg(theme::SURFACE)),
             Rect { x: inner.x, y: body_y, width: inner.width.saturating_sub(1), height: body_h },
@@ -764,18 +882,19 @@ pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState)
         render_thin_scrollbar(
             f,
             Rect { x: inner.x.saturating_add(inner.width.saturating_sub(1)), y: body_y, width: 1, height: body_h },
-            total_lines,
+            rendered_count,
             visible,
             scroll,
         );
     }
 
-    // 4. 固定底部 Footer。
+    // 4. 固定底部 Footer（空输出按 0-0/0 计数）。
+    let footer_total = if is_empty_output { 0 } else { rendered_count };
     render_detail_footer(
         f,
         Rect { x: inner.x, y: inner.y.saturating_add(inner.height.saturating_sub(footer_h)), width: inner.width, height: footer_h },
-        &detail_snapshot,
+        detail,
         divider_line,
-        DetailFooterMetrics { scroll, visible, total_lines, is_following },
+        DetailFooterMetrics { scroll, visible, total_lines: footer_total, is_following },
     );
 }

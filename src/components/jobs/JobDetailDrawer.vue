@@ -61,11 +61,17 @@ const nowSec = ref(Math.floor(Date.now() / 1000));
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let clockTimer: ReturnType<typeof setInterval> | null = null;
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+let programmaticScrollGuard = false;
+let programmaticScrollRaf: number | null = null;
+let isMounted = true;
 let requestSeq = 0;
 
-const effectiveStatus = computed(() => liveStatus.value || props.job?.status || "running");
-const isRunning = computed(() => isJobStatusRunning(effectiveStatus.value));
-const isFailed = computed(() => isJobStatusFailed(effectiveStatus.value));
+// 抽屉关闭时（!props.job）返回空串，确保 isRunning 为 false，打开运行中任务时必定触发 clockTimer。
+const effectiveStatus = computed(() =>
+  props.job ? liveStatus.value || props.job.status || "running" : ""
+);
+const isRunning = computed(() => Boolean(props.job) && isJobStatusRunning(effectiveStatus.value));
+const isFailed = computed(() => Boolean(props.job) && isJobStatusFailed(effectiveStatus.value));
 const statusLabel = computed(() => formatJobStatusZh(effectiveStatus.value));
 const elapsedText = computed(() =>
   isRunning.value ? formatJobElapsed(props.job?.started_at, nowSec.value) : ""
@@ -86,6 +92,14 @@ const isLongCommand = computed(() => {
 const sanitizedOutput = computed(() => sanitizeJobOutput(outputText.value));
 const lineCount = computed(() => countOutputLines(sanitizedOutput.value));
 
+function clearCopyFeedback() {
+  if (copyResetTimer !== null) {
+    clearTimeout(copyResetTimer);
+    copyResetTimer = null;
+  }
+  copiedTarget.value = null;
+}
+
 function appendChunk(chunk: string) {
   if (!chunk) return;
   const next = outputText.value + chunk;
@@ -100,12 +114,24 @@ function appendChunk(chunk: string) {
 async function scrollOutputToBottom() {
   await nextTick();
   const el = outputPreRef.value;
-  if (el) {
-    el.scrollTop = el.scrollHeight;
+  if (!el) return;
+  programmaticScrollGuard = true;
+  el.scrollTop = el.scrollHeight;
+  if (programmaticScrollRaf !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(programmaticScrollRaf);
+  }
+  if (typeof requestAnimationFrame === "function") {
+    programmaticScrollRaf = requestAnimationFrame(() => {
+      programmaticScrollGuard = false;
+      programmaticScrollRaf = null;
+    });
+  } else {
+    programmaticScrollGuard = false;
   }
 }
 
 function handleOutputScroll() {
+  if (programmaticScrollGuard) return;
   const el = outputPreRef.value;
   if (!el) return;
   const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -118,21 +144,31 @@ function resumeFollowTail() {
 }
 
 async function copyText(target: "output" | "command") {
+  const activeJobId = props.job?.job_id;
   const text = target === "output" ? sanitizedOutput.value : (props.job?.command ?? "");
-  if (!text) return;
+  if (!activeJobId || !text) return;
+  if (!navigator.clipboard?.writeText) {
+    errorMessage.value = "当前环境不支持剪贴板写入。";
+    return;
+  }
   try {
     await navigator.clipboard.writeText(text);
+    if (!isMounted || props.job?.job_id !== activeJobId) return;
+    clearCopyFeedback();
     copiedTarget.value = target;
-    if (copyResetTimer !== null) clearTimeout(copyResetTimer);
     copyResetTimer = setTimeout(() => {
-      copiedTarget.value = null;
+      if (isMounted) {
+        copiedTarget.value = null;
+      }
+      copyResetTimer = null;
     }, 1_600);
   } catch (err) {
+    if (!isMounted || props.job?.job_id !== activeJobId) return;
     errorMessage.value = `复制失败：${String(err)}`;
   }
 }
 
-async function fetchOutput(reset = false): Promise<void> {
+async function fetchOutput(reset = false, preserveError = false): Promise<void> {
   const job = props.job;
   const sid = props.sessionId?.trim();
   if (!job || !sid) return;
@@ -147,8 +183,11 @@ async function fetchOutput(reset = false): Promise<void> {
     liveStatus.value = job.status;
     followTail.value = true;
     commandExpanded.value = false;
+    clearCopyFeedback();
   }
-  errorMessage.value = null;
+  if (!preserveError) {
+    errorMessage.value = null;
+  }
 
   if (!isTauriAvailable()) {
     loading.value = false;
@@ -221,13 +260,15 @@ async function handleKill() {
   if (!targetJobId || killing.value || !isRunning.value || !props.onKill) return;
   killing.value = true;
   errorMessage.value = null;
+  let killFailed = false;
   try {
     const killed = await props.onKill(targetJobId);
     if (!killed && props.job?.job_id === targetJobId) {
+      killFailed = true;
       errorMessage.value = "任务已结束或终止失败，请刷新查看最新状态。";
     }
     if (props.job?.job_id === targetJobId) {
-      await fetchOutput(false);
+      await fetchOutput(false, killFailed);
     }
   } catch (err) {
     if (props.job?.job_id === targetJobId) {
@@ -245,10 +286,10 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 watch(
-  isRunning,
-  (running) => {
+  () => [isRunning.value, Boolean(props.job)] as const,
+  ([running, open]) => {
     stopClock();
-    if (running && props.job) {
+    if (running && open) {
       nowSec.value = Math.floor(Date.now() / 1000);
       clockTimer = setInterval(() => {
         nowSec.value = Math.floor(Date.now() / 1000);
@@ -257,6 +298,13 @@ watch(
   },
   { immediate: true }
 );
+
+// 切换折行 / 宽屏 / 命令展开导致日志区高度变化时，若处于自动跟随态则保持贴底。
+watch([wrapLines, wideMode, commandExpanded], () => {
+  if (followTail.value && sanitizedOutput.value) {
+    void scrollOutputToBottom();
+  }
+});
 
 watch(
   () => [props.job?.job_id, props.job?.status, props.sessionId] as const,
@@ -272,6 +320,7 @@ watch(
       requestSeq += 1;
       stopPolling();
       stopClock();
+      clearCopyFeedback();
       outputText.value = "";
       cursor.value = 0;
       liveStatus.value = "";
@@ -296,16 +345,19 @@ watch(
 );
 
 onMounted(() => {
+  isMounted = true;
   window.addEventListener("keydown", handleKeydown);
 });
 
 onBeforeUnmount(() => {
+  isMounted = false;
   window.removeEventListener("keydown", handleKeydown);
   stopPolling();
   stopClock();
-  if (copyResetTimer !== null) {
-    clearTimeout(copyResetTimer);
-    copyResetTimer = null;
+  clearCopyFeedback();
+  if (programmaticScrollRaf !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(programmaticScrollRaf);
+    programmaticScrollRaf = null;
   }
 });
 </script>
