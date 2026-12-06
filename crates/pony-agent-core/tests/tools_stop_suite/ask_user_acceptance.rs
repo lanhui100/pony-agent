@@ -115,6 +115,12 @@ fn test_b1_1_ask_user_builtin_definition_and_schema() {
         "dead param `timeoutMs` must not appear in the ask_user schema"
     );
     assert_eq!(
+        properties["timeoutSeconds"]["type"],
+        json!("integer"),
+        "O1-A timed ask_user must expose optional integer `timeoutSeconds`"
+    );
+    assert!(!required_strs.contains(&"timeoutSeconds"));
+    assert_eq!(
         schema["additionalProperties"],
         json!(false),
         "unknown argument keys must be rejected"
@@ -358,5 +364,185 @@ fn test_b3_4_compat_ask_and_echo_input_still_wait_for_host() {
         by_echo.control_outcome.expect("echo_input must wait for host").kind,
         ToolControlKind::WaitingHost,
         "legacy primitive `echo_input` must keep the WaitingHost verdict"
+    );
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// O1-A（B1795745933149）：timed ask_user 协议与调度验收
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn test_o1a_timed_ask_timeout_returns_pending_json_and_keeps_question_answerable() {
+    let (_registry, _clock, dispatcher) = legacy_dispatcher();
+    let outcome = dispatcher.dispatch_governed(
+        ToolDispatchRequest {
+            origin: InvocationOrigin::Model,
+            descriptor_id: ASK_DESCRIPTOR_ID.to_string(),
+            call_id: "call-o1a-timeout".to_string(),
+            arguments: json!({
+                "question": "是否需要同步更新文档？",
+                "options": ["需要", "暂不需要"],
+                "description": "确认文档更新",
+                "timeoutSeconds": 0
+            }),
+        },
+        &ask_dispatch_context(),
+    );
+    assert!(
+        outcome.control_outcome.is_none(),
+        "timed ask timeout must return a normal ToolResult instead of suspending the turn"
+    );
+    let result = outcome.result.expect("timed ask timeout must carry ToolResult");
+    assert_eq!(result.status, "ok");
+    let body: Value = serde_json::from_str(&result.output).expect("output must be valid JSON");
+    assert_eq!(body["pending"], json!(true));
+    assert_eq!(body["callId"], json!("call-o1a-timeout"));
+    assert_eq!(body["timeoutSeconds"], json!(0));
+    let req_id = body["requestId"].as_str().expect("requestId must be present");
+
+    let pending = list_pending_asks(&dispatcher);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].request_id, req_id);
+    let auth = ControlRequestAuthorization::for_request(&pending[0], Some(json!("需要")));
+    let consumed = answer_ask(&dispatcher, req_id, &auth)
+        .expect("timed-out pending ask must remain answerable");
+    assert_eq!(consumed.answer, Some(json!("需要")));
+    assert!(list_pending_asks(&dispatcher).is_empty());
+}
+
+#[test]
+fn test_o1a_timed_ask_answered_before_timeout_returns_inline_answer() {
+    let (_registry, _clock, dispatcher) = legacy_dispatcher();
+    let dispatcher = Arc::new(dispatcher);
+    let disp_bg = Arc::clone(&dispatcher);
+    let bg = std::thread::spawn(move || {
+        for _ in 0..100 {
+            let pending = list_pending_asks(&disp_bg);
+            if let Some(req) = pending.first() {
+                let auth = ControlRequestAuthorization::for_request(req, Some(json!("选A")));
+                answer_ask(&disp_bg, &req.request_id, &auth)
+                    .expect("background answer must succeed");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("timed ask request never appeared in pending_asks");
+    });
+
+    let outcome = dispatcher.dispatch_governed(
+        ToolDispatchRequest {
+            origin: InvocationOrigin::Model,
+            descriptor_id: ASK_DESCRIPTOR_ID.to_string(),
+            call_id: "call-o1a-inline".to_string(),
+            arguments: json!({
+                "question": "选哪个？",
+                "options": ["选A", "选B"],
+                "description": "inline 选择",
+                "timeoutSeconds": 5
+            }),
+        },
+        &ask_dispatch_context(),
+    );
+    bg.join().expect("background answer thread panicked");
+
+    assert!(outcome.control_outcome.is_none());
+    let result = outcome.result.expect("inline answered timed ask must carry ToolResult");
+    assert_eq!(result.status, "ok");
+    let body: Value = serde_json::from_str(&result.output).expect("output must be valid JSON");
+    assert_eq!(body["pending"], json!(false));
+    assert_eq!(body["answered"], json!(true));
+    assert_eq!(body["callId"], json!("call-o1a-inline"));
+    assert_eq!(body["answer"], json!("选A"));
+}
+
+#[test]
+fn test_o1a_timed_ask_cancelled_before_timeout_returns_cancelled_json() {
+    let (_registry, _clock, dispatcher) = legacy_dispatcher();
+    let dispatcher = Arc::new(dispatcher);
+    let disp_bg = Arc::clone(&dispatcher);
+    let bg = std::thread::spawn(move || {
+        for _ in 0..100 {
+            let pending = list_pending_asks(&disp_bg);
+            if let Some(req) = pending.first() {
+                let auth = ControlRequestAuthorization::for_request(req, None);
+                pony_agent_core::agent::ask_control::cancel_ask(&disp_bg, &req.request_id, &auth)
+                    .expect("background cancel must succeed");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("timed ask request never appeared in pending_asks");
+    });
+
+    let outcome = dispatcher.dispatch_governed(
+        ToolDispatchRequest {
+            origin: InvocationOrigin::Model,
+            descriptor_id: ASK_DESCRIPTOR_ID.to_string(),
+            call_id: "call-o1a-cancel".to_string(),
+            arguments: json!({
+                "question": "取消测试？",
+                "description": "取消确认",
+                "timeoutSeconds": 5
+            }),
+        },
+        &ask_dispatch_context(),
+    );
+    bg.join().expect("background cancel thread panicked");
+
+    let result = outcome.result.expect("cancelled timed ask must carry ToolResult");
+    assert_eq!(result.status, "ok");
+    let body: Value = serde_json::from_str(&result.output).expect("output must be valid JSON");
+    assert_eq!(body["pending"], json!(false));
+    assert_eq!(body["cancelled"], json!(true));
+}
+
+#[test]
+fn test_o1a_hard_wait_minus_one_overrides_default_timed_config() {
+    let (_registry, _clock, dispatcher) = legacy_dispatcher();
+    dispatcher.set_budget_config(pony_protocol::budget::DispatchBudgetConfig {
+        default_ask_timeout_seconds: Some(pony_protocol::DEFAULT_ASK_TIMEOUT_SECONDS),
+        ..Default::default()
+    });
+    let outcome = dispatcher.dispatch_governed(
+        ToolDispatchRequest {
+            origin: InvocationOrigin::Model,
+            descriptor_id: ASK_DESCRIPTOR_ID.to_string(),
+            call_id: "call-o1a-hard".to_string(),
+            arguments: json!({
+                "question": "必须等我确认再继续",
+                "description": "硬等确认",
+                "timeoutSeconds": -1
+            }),
+        },
+        &ask_dispatch_context(),
+    );
+    let control = outcome.control_outcome.expect("timeoutSeconds=-1 must return WaitingHost");
+    assert_eq!(control.kind, ToolControlKind::WaitingHost);
+}
+
+#[test]
+fn test_o1a_invalid_timeout_seconds_fails_closed_without_persisting() {
+    let (_registry, _clock, dispatcher) = legacy_dispatcher();
+    let outcome = dispatcher.dispatch_governed(
+        ToolDispatchRequest {
+            origin: InvocationOrigin::Model,
+            descriptor_id: ASK_DESCRIPTOR_ID.to_string(),
+            call_id: "call-o1a-invalid".to_string(),
+            arguments: json!({
+                "question": "非法超时",
+                "description": "非法参数",
+                "timeoutSeconds": -2
+            }),
+        },
+        &ask_dispatch_context(),
+    );
+    assert!(outcome.control_outcome.is_none());
+    let result = outcome.result.expect("invalid timeoutSeconds must return error result");
+    assert_eq!(result.status, "error");
+    assert!(result.output.contains("invalid_arguments"));
+    assert!(
+        list_pending_asks(&dispatcher).is_empty(),
+        "invalid timeoutSeconds must fail closed before persisting any pending ask"
     );
 }

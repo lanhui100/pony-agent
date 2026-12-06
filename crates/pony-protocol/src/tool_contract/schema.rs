@@ -82,7 +82,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: TOOL_ASK_USER,
             description:
-                "向用户提问并等待其回答，适合需要用户确认、选择或补充信息后才能继续的场景；返回用户的回答（options 提供可选快捷回答；multiSelect=true 时用户可以勾选多项，回答里会一并给出全部选中项）。",
+                "向用户提问并等待其回答，适合需要用户确认、选择或补充信息后才能继续的场景；返回用户的回答（options 提供可选快捷回答；multiSelect=true 时可多选；timeoutSeconds 默认 120 秒、-1 表示硬等，超时返回 {pending:true,callId,requestId,message} 并保留问题可答，供模型继续独立工作）。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {
@@ -100,7 +100,8 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     "multiSelect": {
                         "type": "boolean",
                         "description": "仅当问题需要用户同时选择多个选项时置 true；默认 false（单选，选一项即提交）"
-                    }
+                    },
+                    "timeoutSeconds": { "type": "integer", "description": "可选：前台等待用户回答的超时秒数（默认 120，范围 0..=3600；传 -1 表示硬等并挂起本轮直至用户作答；超时返回 {pending:true,callId,requestId,message} 且保留问题可答）" }
                 },
                 "required": ["question"],
                 "additionalProperties": false
