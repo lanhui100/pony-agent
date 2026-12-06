@@ -66,7 +66,7 @@ use crate::agent::turn_flow::{
     emit_stream_failed, emit_turn_failed, flush_step_boundary_events, normalize_user_message,
     preview_text,
     provider_decision_stream_guarded_with_mode, provider_decision_with_mode,
-    provider_event_meta, provider_failure_message, provider_followup_stream_with_calls,
+    provider_event_meta, provider_failure_message, provider_followup_stream_guarded_with_calls,
     provider_followup_stream_with_mode,
     provider_followup_with_calls, provider_followup_with_mode, runtime_log,
     stream_reasoning_chunks, stream_text_chunks,
@@ -107,6 +107,7 @@ mod trace_timeline;
 mod turn_control;
 mod turn_events;
 mod turn_sync;
+mod turn_steer;
 mod turn_stream;
 mod turn_stream_failures;
 mod types;
@@ -531,6 +532,7 @@ impl AgentRuntime {
             plan_execution_approval: input.plan_execution_approval.clone(),
             tool_authorization_mode: input.tool_authorization_mode.clone(),
             turn_cancellation: self.turn_cancellation.clone(),
+            steer_signal: None,
             // B161：生产注入 ACP 权限 handler（Ask 面板往返入口）。
             // 不预造 authorization：`ControlRequestAuthorization::for_request(pending, answer)`
             // 是 per-request 事实，由宿主在消费时派生；handler 只持 dispatcher。

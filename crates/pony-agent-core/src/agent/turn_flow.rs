@@ -3063,6 +3063,68 @@ pub fn batch_followup_transport_for(provider: &ProviderManager) -> &'static str 
 /// - `N > 1` ⇒ 经 [`ProviderManager::continue_with_tool_results_stream`] 发起批量请求：
 ///   `supports_streaming` 为真时走真流式 SSE 并记录 `ttft_ms`，否则走同步 `buffered` 通道。
 #[allow(clippy::too_many_arguments)]
+pub fn provider_followup_stream_guarded_with_calls<F>(
+    provider: &ProviderManager,
+    guard: &crate::agent::provider::ProviderStreamGuard<'_>,
+    request: &ProviderRequest,
+    tools: &[ToolDefinition],
+    accumulated_messages: &mut Vec<Value>,
+    assistant_message: Option<&Value>,
+    calls: &[ToolCall],
+    results: &[ToolResult],
+    mut on_delta: F,
+    request_mode: LlmRequestMode,
+) -> Result<crate::agent::provider::ProviderResponse, String>
+where
+    F: FnMut(ProviderStreamChunk),
+{
+    let hint = crate::agent::turn_flow_otel::format_batch_followup_hint(calls, results);
+    let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
+        provider,
+        request,
+        request_mode,
+        batch_followup_transport_for(provider),
+        hint,
+    );
+    let stream_ttft_enabled = provider.supports_streaming();
+    let start = std::time::Instant::now();
+    let mut first_token_time: Option<std::time::Instant> = None;
+    let mut first_token_wall_time: Option<SystemTime> = None;
+    let result = provider.continue_with_tool_results_stream_bounded(
+        guard,
+        request,
+        tools,
+        accumulated_messages,
+        assistant_message,
+        calls,
+        results,
+        |chunk| {
+            if stream_ttft_enabled && first_token_time.is_none() {
+                first_token_time = Some(std::time::Instant::now());
+                first_token_wall_time = Some(SystemTime::now());
+            }
+            on_delta(chunk);
+        },
+    );
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let ttft_ms = if stream_ttft_enabled {
+        first_token_time.map(|t| u64::try_from(t.duration_since(start).as_millis()).unwrap_or(u64::MAX))
+    } else {
+        None
+    };
+    crate::agent::turn_flow_otel::finish_llm_span_response(
+        &mut llm_span,
+        provider,
+        request,
+        &result,
+        elapsed_ms,
+        ttft_ms,
+        first_token_wall_time,
+    );
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn provider_followup_stream_with_calls<F>(
     provider: &ProviderManager,
     request: &ProviderRequest,

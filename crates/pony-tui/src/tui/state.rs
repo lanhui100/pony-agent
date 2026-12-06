@@ -2456,13 +2456,17 @@ impl TuiState {
     #[expect(clippy::fn_params_excessive_bools, reason = "保持既有状态切换接口")]
     pub fn add_or_update_tool_event(&mut self, desc: &str, is_done: bool) {
         // 如果末尾就是当前工具条目，直接原位更新状态与文本，彻底解决上下产生两条重复消息的困扰
-        if let Some(last) = self.messages.last_mut() {
-            if last.role == MessageRole::ToolCall {
-                last.content = desc.to_string();
-                if is_done {
-                    last.role = MessageRole::ToolResult;
+        for msg in self.messages.iter_mut().rev() {
+            match msg.role {
+                MessageRole::ToolCall => {
+                    msg.content = desc.to_string();
+                    if is_done {
+                        msg.role = MessageRole::ToolResult;
+                    }
+                    return;
                 }
-                return;
+                MessageRole::User if is_done => continue,
+                _ => break,
             }
         }
         self.messages.push(ChatMessage {

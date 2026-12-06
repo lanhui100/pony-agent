@@ -99,6 +99,7 @@ impl AgentRuntime {
         // 最初的 `from_batch`），预置 1 次 + 执行点再记 1 次构成双重计数，默认 limit=2 时第 2 次即熔断。
         let mut same_signatures = SameSignatureTracker::new();
         let mut consecutive_failures = ConsecutiveFailureTracker::new();
+        let mut persisted_display = display_message.to_string();
         let mut accumulated_messages: Vec<Value> = Vec::new();
         let mut prior_batches: Vec<(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)> = Vec::new();
         let mut followup_overflow_rescued = false;
@@ -131,7 +132,7 @@ impl AgentRuntime {
                         control,
                         input.session_id.as_deref(),
                         turn_id,
-                        display_message,
+                        persisted_display.as_str(),
                         Some(provider_meta),
                         Some(context_observation.clone()),
                         self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
@@ -173,7 +174,7 @@ impl AgentRuntime {
                         control,
                         turn_id,
                         input.session_id.as_deref(),
-                        display_message,
+                        persisted_display.as_str(),
                         &input.images,
                         Some(provider_meta),
                         trace_steps,
@@ -250,7 +251,7 @@ impl AgentRuntime {
                     None,
                     None,
                     Some(build_stream_progress_trace_timeline(
-                        display_message,
+                        persisted_display.as_str(),
                         provider_meta,
                         None,
                         None,
@@ -280,7 +281,7 @@ impl AgentRuntime {
                         control,
                         input.session_id.as_deref(),
                         turn_id,
-                        display_message,
+                        persisted_display.as_str(),
                         Some(provider_meta),
                         Some(context_observation.clone()),
                         trace_steps,
@@ -359,7 +360,7 @@ impl AgentRuntime {
                         control,
                         turn_id,
                         input.session_id.as_deref(),
-                        display_message,
+                        persisted_display.as_str(),
                         &input.images,
                         Some(provider_meta),
                         return_trace_steps.clone(),
@@ -401,7 +402,7 @@ impl AgentRuntime {
                     None,
                     None,
                     Some(build_stream_progress_trace_timeline(
-                        display_message,
+                        persisted_display.as_str(),
                         provider_meta,
                         None,
                         None,
@@ -427,7 +428,7 @@ impl AgentRuntime {
                         control,
                         input.session_id.as_deref(),
                         turn_id,
-                        display_message,
+                        persisted_display.as_str(),
                         Some(provider_meta),
                         Some(context_observation.clone()),
                         trace_steps,
@@ -513,7 +514,7 @@ impl AgentRuntime {
                             control,
                             input.session_id.as_deref(),
                             turn_id,
-                            display_message,
+                            persisted_display.as_str(),
                             Some(provider_meta),
                             Some(context_observation.clone()),
                             self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
@@ -537,7 +538,7 @@ impl AgentRuntime {
                         self.ack_pending_ask_injection(lease, "suspended");
                     }
                     self.persist_pre_suspend_tool_hops(&PreSuspendHops {
-                        session_id: input.session_id.as_deref(), turn_id: Some(turn_id), user_message, display_message, provider_meta: Some(provider_meta), protocol: provider.protocol(), workspace_mode: input.workspace_mode.as_deref(), partial_text: accumulated_turn_text.as_str(), hop_records: &hop_records, tool_activities: &tool_activities, suspend_note: &assistant_message, ask_resume_native_pair,
+                        session_id: input.session_id.as_deref(), turn_id: Some(turn_id), user_message, display_message: persisted_display.as_str(), provider_meta: Some(provider_meta), protocol: provider.protocol(), workspace_mode: input.workspace_mode.as_deref(), partial_text: accumulated_turn_text.as_str(), hop_records: &hop_records, tool_activities: &tool_activities, suspend_note: &assistant_message, ask_resume_native_pair,
                     });
                     emit_stream_event(
                         sink,
@@ -588,7 +589,7 @@ impl AgentRuntime {
                             control,
                             input.session_id.as_deref(),
                             turn_id,
-                            display_message,
+                            persisted_display.as_str(),
                             Some(provider_meta),
                             Some(context_observation.clone()),
                             self.telemetry_builder.failed_trace_after_tool(false),
@@ -624,7 +625,7 @@ impl AgentRuntime {
                         control,
                         input.session_id.as_deref(),
                         turn_id,
-                        display_message,
+                        persisted_display.as_str(),
                         Some(provider_meta),
                         Some(context_observation.clone()),
                         self.telemetry_builder.failed_trace_after_tool(false),
@@ -659,7 +660,7 @@ impl AgentRuntime {
                         control,
                         input.session_id.as_deref(),
                         turn_id,
-                        display_message,
+                        persisted_display.as_str(),
                         Some(provider_meta),
                         Some(context_observation.clone()),
                         self.telemetry_builder.failed_trace_after_tool(false),
@@ -763,7 +764,7 @@ impl AgentRuntime {
                 {
                     stream_tool_call_post!(tool_call, outcome);
                 }
-                if stream_batch_terminated {
+                if stream_batch_terminated || control.has_pending_steer(turn_id) {
                     break;
                 }
             }
@@ -837,129 +838,138 @@ impl AgentRuntime {
             let mut provider_call_started_at = crate::agent::retry::begin_provider_attempt_window();
             let current_assistant_ref = current_assistant_message.as_ref();
             let context_obs_snapshot = context_observation.clone();
-            let followup_outcome = self.run_stream_tool_followup_with_rescue(
-                control, turn_id, input, ask_injection, &prior_batches, provider,
-                &mut planning_request, &mut active_provider_meta, &mut context_observation,
-                tools, &mut accumulated_messages, &mut followup_overflow_rescued,
-                |req, acc| {
-                    let first_token_latency_for_emit = Rc::clone(&first_token_latency);
-                    let turn_started_at_for_latency = *turn_started_at;
-                    provider_call_first_token_latency = Rc::new(Cell::new(None));
-                    let provider_call_first_token_latency_for_emit = Rc::clone(&provider_call_first_token_latency);
-                    reasoning_batcher = Rc::new(RefCell::new(StreamReasoningBatcher::default()));
-                    let reasoning_batcher_for_emit = Rc::clone(&reasoning_batcher);
-                    delta_coalescer = Rc::new(RefCell::new(StreamDeltaCoalescer::new()));
-                    let delta_coalescer_for_emit = Rc::clone(&delta_coalescer);
-                    let delta_turn_id_for_emit = delta_turn_id.clone();
-                    let delta_session_id_for_emit = input.session_id.clone();
-                    let followup_emitted_visible = Rc::new(Cell::new(false));
-                    let followup_emitted_visible_for_emit = Rc::clone(&followup_emitted_visible);
-                    provider_call_started_at = crate::agent::retry::begin_provider_attempt_window();
-                    let result = provider_followup_stream_with_calls(
-                        provider, req, tools, acc, current_assistant_ref,
-                        &executed_calls, &executed_results,
-                        move |delta| {
-                            if matches!(delta, ProviderStreamChunk::StreamStart) {
-                                if supports_true_streaming_followup
-                                    && provider_call_first_token_latency_for_emit.get().is_none()
-                                {
-                                    provider_call_first_token_latency_for_emit
-                                        .set(Some(provider_call_started_at.elapsed().as_millis() as u64));
-                                }
-                                return;
-                            }
-                            let flush_delta = |text: Option<String>, reasoning_content: Option<String>, latency: Option<u64>| {
-                                if text.as_deref().is_some_and(|t| !t.is_empty()) {
-                                    followup_emitted_visible_for_emit.set(true);
-                                }
-                                emit_stream_event_with_step(
-                                    sink, "turn:delta", delta_turn_id_for_emit.clone(), "delta",
-                                    Some("calling_model"), text, reasoning_content, None, None, None, None,
-                                    None, None, None, None, None, None, latency, None, None, None, None,
-                                    None, None, None, delta_session_id_for_emit.clone(), Some(followup_step),
-                                );
-                            };
-                            if supports_true_streaming_followup
-                                && provider_call_first_token_latency_for_emit.get().is_none()
-                            {
-                                provider_call_first_token_latency_for_emit
-                                    .set(Some(provider_call_started_at.elapsed().as_millis() as u64));
-                            }
-                            let latency = if supports_true_streaming_followup && first_token_latency_for_emit.get().is_none() {
-                                let value = turn_started_at_for_latency.elapsed().as_millis() as u64;
-                                first_token_latency_for_emit.set(Some(value));
-                                Some(value)
-                            } else {
-                                None
-                            };
-                            match delta {
-                                ProviderStreamChunk::StreamStart => {}
-                                ProviderStreamChunk::Text(text) => {
-                                    if let Some(reasoning) = reasoning_batcher_for_emit.borrow_mut().flush() {
-                                        delta_coalescer_for_emit.borrow_mut().push(None, Some(reasoning), latency);
+            let pre_steers = control.take_pending_steers(turn_id);
+            super::turn_steer::append_steers_to_tool_results(&mut executed_results, &pre_steers);
+            super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &pre_steers);
+            let response = loop {
+                let pre_acc = accumulated_messages.clone();
+                let followup_outcome = self.run_stream_tool_followup_with_rescue(
+                    control, turn_id, input, ask_injection, &prior_batches, provider,
+                    &mut planning_request, &mut active_provider_meta, &mut context_observation,
+                    tools, &mut accumulated_messages, &mut followup_overflow_rescued,
+                    |req, acc| {
+                        let first_token_latency_for_emit = Rc::clone(&first_token_latency);
+                        let turn_started_at_for_latency = *turn_started_at;
+                        provider_call_first_token_latency = Rc::new(Cell::new(None));
+                        let provider_call_first_token_latency_for_emit = Rc::clone(&provider_call_first_token_latency);
+                        reasoning_batcher = Rc::new(RefCell::new(StreamReasoningBatcher::default()));
+                        let reasoning_batcher_for_emit = Rc::clone(&reasoning_batcher);
+                        delta_coalescer = Rc::new(RefCell::new(StreamDeltaCoalescer::new()));
+                        let delta_coalescer_for_emit = Rc::clone(&delta_coalescer);
+                        let delta_turn_id_for_emit = delta_turn_id.clone();
+                        let delta_session_id_for_emit = input.session_id.clone();
+                        let followup_emitted_visible = Rc::new(Cell::new(false));
+                        let followup_emitted_visible_for_emit = Rc::clone(&followup_emitted_visible);
+                        let control_for_delta = control.clone();
+                        let guard_check = || control.is_stop_requested(turn_id) || control.has_pending_steer(turn_id);
+                        let stream_guard = crate::agent::provider::ProviderStreamGuard::with_cancel_check(&guard_check);
+                        provider_call_started_at = crate::agent::retry::begin_provider_attempt_window();
+                        let result = provider_followup_stream_guarded_with_calls(
+                            provider, &stream_guard, req, tools, acc, current_assistant_ref,
+                            &executed_calls, &executed_results,
+                            move |delta| {
+                                if control_for_delta.is_stop_requested(&delta_turn_id_for_emit) || control_for_delta.has_pending_steer(&delta_turn_id_for_emit) { return; }
+                                if matches!(delta, ProviderStreamChunk::StreamStart) {
+                                    if supports_true_streaming_followup && provider_call_first_token_latency_for_emit.get().is_none() {
+                                        provider_call_first_token_latency_for_emit.set(Some(provider_call_started_at.elapsed().as_millis() as u64));
                                     }
-                                    delta_coalescer_for_emit.borrow_mut().push(Some(text), None, latency);
+                                    return;
                                 }
-                                ProviderStreamChunk::Reasoning(reasoning) => {
-                                    if let Some(buffered_reasoning) = reasoning_batcher_for_emit.borrow_mut().push(reasoning) {
-                                        delta_coalescer_for_emit.borrow_mut().push(None, Some(buffered_reasoning), latency);
+                                let flush_delta = |text: Option<String>, reasoning_content: Option<String>, latency: Option<u64>| {
+                                    if text.as_deref().is_some_and(|t| !t.is_empty()) { followup_emitted_visible_for_emit.set(true); }
+                                    emit_stream_event_with_step(
+                                        sink, "turn:delta", delta_turn_id_for_emit.clone(), "delta",
+                                        Some("calling_model"), text, reasoning_content, None, None, None, None,
+                                        None, None, None, None, None, None, latency, None, None, None, None,
+                                        None, None, None, delta_session_id_for_emit.clone(), Some(followup_step),
+                                    );
+                                };
+                                if supports_true_streaming_followup && provider_call_first_token_latency_for_emit.get().is_none() {
+                                    provider_call_first_token_latency_for_emit.set(Some(provider_call_started_at.elapsed().as_millis() as u64));
+                                }
+                                let latency = if supports_true_streaming_followup && first_token_latency_for_emit.get().is_none() {
+                                    let value = turn_started_at_for_latency.elapsed().as_millis() as u64;
+                                    first_token_latency_for_emit.set(Some(value));
+                                    Some(value)
+                                } else { None };
+                                match delta {
+                                    ProviderStreamChunk::StreamStart => {}
+                                    ProviderStreamChunk::Text(text) => {
+                                        if let Some(r) = reasoning_batcher_for_emit.borrow_mut().flush() { delta_coalescer_for_emit.borrow_mut().push(None, Some(r), latency); }
+                                        delta_coalescer_for_emit.borrow_mut().push(Some(text), None, latency);
+                                    }
+                                    ProviderStreamChunk::Reasoning(r) => {
+                                        if let Some(br) = reasoning_batcher_for_emit.borrow_mut().push(r) { delta_coalescer_for_emit.borrow_mut().push(None, Some(br), latency); }
                                     }
                                 }
-                            }
-                            let now = turn_started_at_for_latency.elapsed().as_millis() as u64;
-                            if let Some(batch) = delta_coalescer_for_emit.borrow_mut().take_if_due(now) {
-                                for frame in batch.into_frames().into_iter().flatten() {
-                                    flush_delta(frame.text, frame.reasoning, frame.latency_ms);
+                                let now = turn_started_at_for_latency.elapsed().as_millis() as u64;
+                                if let Some(batch) = delta_coalescer_for_emit.borrow_mut().take_if_due(now) {
+                                    for frame in batch.into_frames().into_iter().flatten() { flush_delta(frame.text, frame.reasoning, frame.latency_ms); }
                                 }
-                            }
-                        },
-                        crate::agent::turn_flow::LlmRequestMode::ToolFollowup,
-                    );
-                    (result, followup_emitted_visible.get())
-                },
-            );
-            let response = match followup_outcome {
-                Ok(response) => response,
-                Err((error, tagged)) => {
-                    let duration_ms = u64::try_from(turn_started_at.elapsed().as_millis()).ok();
-                    let transcript = native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records);
-                    if tagged {
-                        self.fail_stream_turn_gated_dispatch_tagged(
-                            sink, control, input.session_id.as_deref(), turn_id, display_message,
-                            Some(provider_meta), Some(context_obs_snapshot),
-                            self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
-                            tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(),
-                            first_token_latency.get(), duration_ms, completed_hops, error,
-                            Some(accumulated_turn_text.clone()), transcript, "provider_followup_failed",
+                            },
+                            crate::agent::turn_flow::LlmRequestMode::ToolFollowup,
                         );
-                    } else {
-                        self.fail_stream_turn_gated_dispatch(
-                            sink, control, input.session_id.as_deref(), turn_id, display_message,
-                            Some(provider_meta), Some(context_obs_snapshot),
-                            self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
-                            tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(),
-                            first_token_latency.get(), duration_ms, completed_hops, error,
-                            Some(accumulated_turn_text.clone()), transcript,
-                        );
+                        (result, followup_emitted_visible.get())
+                    },
+                );
+                match followup_outcome {
+                    Ok(response) if !control.has_pending_steer(turn_id) => break response,
+                    Ok(_) => { accumulated_messages = pre_acc; let steers = control.take_pending_steers(turn_id); super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers); super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers); continue; }
+                    Err((error, tagged)) => {
+                        if self.should_cancel_turn(control, turn_id) {
+                            self.cancel_stream_turn(
+                                sink, control, turn_id, input.session_id.as_deref(), persisted_display.as_str(),
+                                &input.images, Some(provider_meta), self.telemetry_builder.trace_return_active(all_tools_ok),
+                                tool_activities.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64),
+                                Some(context_obs_snapshot.clone()), accumulated_turn_text.as_str(),
+                                cancelled_turn_native_transcript(provider, user_message, &hop_records), Vec::new(),
+                            );
+                            return;
+                        }
+                        if control.has_pending_steer(turn_id) {
+                            accumulated_messages = pre_acc;
+                            let steers = control.take_pending_steers(turn_id);
+                            super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers);
+                            super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers);
+                            continue;
+                        }
+                        let duration_ms = u64::try_from(turn_started_at.elapsed().as_millis()).ok();
+                        let transcript = native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records);
+                        if tagged {
+                            self.fail_stream_turn_gated_dispatch_tagged(
+                                sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
+                                Some(provider_meta), Some(context_obs_snapshot),
+                                self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
+                                tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(),
+                                first_token_latency.get(), duration_ms, completed_hops, error,
+                                Some(accumulated_turn_text.clone()), transcript, "provider_followup_failed",
+                            );
+                        } else {
+                            self.fail_stream_turn_gated_dispatch(
+                                sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
+                                Some(provider_meta), Some(context_obs_snapshot),
+                                self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
+                                tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(),
+                                first_token_latency.get(), duration_ms, completed_hops, error,
+                                Some(accumulated_turn_text.clone()), transcript,
+                            );
+                        }
+                        return;
                     }
-                    return;
                 }
             };
-            if let Some(buffered_reasoning) = reasoning_batcher.borrow_mut().flush() {
-                delta_coalescer
-                    .borrow_mut()
-                    .push(None, Some(buffered_reasoning), None);
+            if !control.is_stop_requested(&turn_id) {
+                if let Some(buffered_reasoning) = reasoning_batcher.borrow_mut().flush() {
+                    delta_coalescer.borrow_mut().push(None, Some(buffered_reasoning), None);
+                }
+            } else {
+                let _ = delta_coalescer.borrow_mut().flush(0);
             }
             // F3（I2）：收尾把 pending 帧**无视窗口**一次发完（允许合并、禁止丢最终帧）。
             // 实现在 `stream_support::flush_tail_delta_frames`（从本函数外移以控规模）。
-            flush_tail_delta_frames(
-                sink,
-                &delta_coalescer,
-                &delta_turn_id,
-                input.session_id.clone(),
-                followup_step,
-                turn_started_at.elapsed().as_millis() as u64,
-            );
+            if !self.should_cancel_turn(control, turn_id) {
+                flush_tail_delta_frames(sink, &delta_coalescer, &delta_turn_id, input.session_id.clone(), followup_step, turn_started_at.elapsed().as_millis() as u64);
+            }
             let mut response = response;
             // F2：本次 followup 调用的 dur/ttft 收敛到「最后一次成功 attempt」。
             let pure_call_window = crate::agent::retry::take_pure_call_window(
@@ -1030,7 +1040,7 @@ impl AgentRuntime {
                     control,
                     turn_id,
                     input.session_id.as_deref(),
-                    display_message,
+                    persisted_display.as_str(),
                     &input.images,
                     Some(provider_meta),
                     return_trace_steps.clone(),
@@ -1056,7 +1066,7 @@ impl AgentRuntime {
                     control,
                     input.session_id.as_deref(),
                     turn_id,
-                    display_message,
+                    persisted_display.as_str(),
                     Some(provider_meta),
                     Some(context_observation.clone()),
                     self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
@@ -1107,7 +1117,7 @@ impl AgentRuntime {
                             control,
                             input.session_id.as_deref(),
                             turn_id,
-                            display_message,
+                            persisted_display.as_str(),
                             Some(provider_meta),
                             Some(context_observation.clone()),
                             self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
@@ -1147,7 +1157,7 @@ impl AgentRuntime {
             }
 
             if let Some(next_tool_call) = next_tool_calls.first().cloned() {
-                if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) { self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), turn_id, display_message, Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), Some(accumulated_turn_text.clone()), native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records)); return; }
+                if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) { self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(), Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), Some(accumulated_turn_text.clone()), native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records)); return; }
                 if completed_hops >= self.effective_max_tool_followups() {
                     let recovery = recover_tool_followup_completion_stream(
                         sink,
@@ -1180,7 +1190,7 @@ impl AgentRuntime {
                         control,
                         input.session_id.as_deref(),
                         turn_id,
-                        display_message,
+                        persisted_display.as_str(),
                         Some(provider_meta),
                         Some(context_observation.clone()),
                         self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
@@ -1264,7 +1274,7 @@ impl AgentRuntime {
                         control,
                         input.session_id.as_deref(),
                         turn_id,
-                        display_message,
+                        persisted_display.as_str(),
                         Some(provider_meta),
                         Some(context_observation.clone()),
                         self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
@@ -1298,7 +1308,7 @@ impl AgentRuntime {
                 input.session_id.as_deref(),
                 // A1：成功轮同样写轮次身份（gate 历史腿对任意轮一致成立）。
                 Some(turn_id),
-                display_message,
+                persisted_display.as_str(),
                 &completed_text,
                 provider.name(),
                 &completed_mode,
@@ -1434,7 +1444,7 @@ impl AgentRuntime {
                     control,
                     input.session_id.as_deref(),
                     turn_id,
-                    display_message,
+                    persisted_display.as_str(),
                     Some(provider_meta),
                     Some(context_observation.clone()),
                     self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
@@ -1467,7 +1477,7 @@ impl AgentRuntime {
                     control,
                     input.session_id.as_deref(),
                     turn_id,
-                    display_message,
+                    persisted_display.as_str(),
                     Some(provider_meta),
                     Some(context_observation.clone()),
                     self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
@@ -1518,7 +1528,7 @@ impl AgentRuntime {
             self.persist_turn_trace_with_provider_calls_and_hooks(
                 input.session_id.as_deref(),
                 turn_id,
-                display_message,
+                persisted_display.as_str(),
                 "completed",
                 trace_steps.clone(),
                 tool_activities.clone(),
@@ -1544,7 +1554,7 @@ impl AgentRuntime {
             );
 
             let completed_timeline = build_persisted_trace_timeline_with_provider_calls(
-                display_message,
+                persisted_display.as_str(),
                 "completed",
                 Some(provider_meta),
                 Some(response.provider_source.as_str()),
@@ -1667,7 +1677,7 @@ impl AgentRuntime {
         // wave-62 C2/C3：把本 turn 的取消令牌注入治理事实（registry 是唯一创建点）。
         // 之后 dispatch 闸门复用同一令牌，工具层（run_command）也据此真杀子进程。
         let active_cancel = control.cancellation_token(&turn_id).or_else(|| self.turn_cancellation.clone());
-        if let Some(context) = governed_context.as_mut() { context.turn_cancellation.clone_from(&active_cancel); }
+        if let Some(context) = governed_context.as_mut() { context.turn_cancellation.clone_from(&active_cancel); context.steer_signal = control.steer_signal(&turn_id); }
         let _http_cancel_guard = pony_provider::provider::enter_http_cancellation_scope(active_cancel);
         // The one-shot Ask resume injection is consumed **after** the governance gate below
         // (ADR 0074/T8): a governance-blocked turn must not swallow the answer.
@@ -2036,7 +2046,8 @@ impl AgentRuntime {
             // T9（W56-A）：把既有取消源（ExecutionControlRegistry + 本 turn id）接进 provider 帧循环；
             // 总时长上界用缺省 30min（可注入 seam 见 ProviderStreamGuard::new）。
             let stream_turn_id_for_guard = turn_id.clone();
-            let stream_cancel_check = || control.is_stop_requested(stream_turn_id_for_guard.as_str());
+            let stream_cancel_check = || control.is_stop_requested(&stream_turn_id_for_guard) || control.has_pending_steer(&stream_turn_id_for_guard);
+            let control_for_init_delta = control.clone();
             let stream_guard = crate::agent::provider::ProviderStreamGuard::with_cancel_check(
                 &stream_cancel_check,
             );
@@ -2047,6 +2058,7 @@ impl AgentRuntime {
                 &current_prepared.tools,
                 &stream_guard,
                 move |delta| {
+                    if control_for_init_delta.is_stop_requested(&turn_id_for_delta_emit) || control_for_init_delta.has_pending_steer(&turn_id_for_delta_emit) { return; }
                     let flush_delta = |text: Option<String>, reasoning_content: Option<String>| {
                         let turn_latency =
                             if initial_turn_first_token_latency_for_emit.get().is_none() {
@@ -2144,10 +2156,11 @@ impl AgentRuntime {
                 },
                 crate::agent::turn_flow::LlmRequestMode::Initial,
             )?;
-            if let Some(buffered_reasoning) = reasoning_batcher.borrow_mut().flush() {
-                delta_coalescer
-                    .borrow_mut()
-                    .push(None, Some(buffered_reasoning), None);
+            if control.is_stop_requested(&turn_id) || control.has_pending_steer(&turn_id) {
+                let _ = reasoning_batcher.borrow_mut().flush();
+                let _ = delta_coalescer.borrow_mut().flush(0);
+            } else if let Some(buffered_reasoning) = reasoning_batcher.borrow_mut().flush() {
+                delta_coalescer.borrow_mut().push(None, Some(buffered_reasoning), None);
             }
             // F3（I2）：收尾**无条件**把 pending 发完——允许合并，禁止丢最终帧。
             let tail_now = turn_started_at.elapsed().as_millis() as u64;
@@ -2281,7 +2294,7 @@ impl AgentRuntime {
                 ProviderLatencyKind::BufferedResponse,
             ))
         };
-        let run_initial_once = |current_prepared: &PreparedTurn,
+        let run_initial_once = |current_prepared: &mut PreparedTurn,
                                 current_provider_meta: &ProviderEventMeta|
          -> Result<
             (
@@ -2293,41 +2306,33 @@ impl AgentRuntime {
             ),
             String,
         > {
-            let stream_with_sync_fallback = |scope: &str| {
-                if !supports_true_streaming_decision {
-                    return decide_sync(current_prepared, current_provider_meta);
-                }
-                stream_initial_decision(current_prepared, current_provider_meta).or_else(|error| {
+            let requires_native_flow = current_prepared.provider.requires_provider_native_tool_flow();
+            let mut stream_with_sync_fallback = |scope: &str| {
+                if !supports_true_streaming_decision { return decide_sync(current_prepared, current_provider_meta); }
+                loop {
+                    let err = match stream_initial_decision(current_prepared, current_provider_meta) {
+                        Ok(ok) if !control.has_pending_steer(&turn_id) => return Ok(ok),
+                        Ok(_) => String::new(),
+                        Err(e) => e,
+                    };
                     if self.should_cancel_turn(control, &turn_id) {
-                        super::turn_control::log_stop_short_circuit(&turn_id, &error, scope);
-                        self.cancel_stream_turn_for_stop(
-                            sink,
-                            control,
-                            &turn_id,
-                            &input,
-                            &current_prepared.display_message,
-                            current_provider_meta,
-                            self.telemetry_builder.failed_trace_before_tool(),
-                            Vec::new(),
-                            None,
-                            &turn_started_at,
-                            Some(current_prepared.build_context_observation.clone()),
-                            streamed_assistant_text.borrow().as_str(),
-                            Vec::new(),
-                        );
+                        super::turn_control::log_stop_short_circuit(&turn_id, &err, scope);
+                        self.cancel_stream_turn_for_stop(sink, control, &turn_id, &input, &current_prepared.display_message, current_provider_meta, self.telemetry_builder.failed_trace_before_tool(), Vec::new(), None, &turn_started_at, Some(current_prepared.build_context_observation.clone()), streamed_assistant_text.borrow().as_str(), Vec::new());
                         return Err(STREAM_CANCELLED_HANDLED_SENTINEL.to_string());
                     }
-                    if super::overflow_rescue::is_context_overflow_error(&error) {
-                        return Err(error);
+                    let steers = control.take_pending_steers(&turn_id);
+                    if !steers.is_empty() {
+                        super::turn_steer::apply_steers_to_provider_request(&mut current_prepared.planning_request, &steers);
+                        super::turn_steer::record_persisted_steers(&mut current_prepared.display_message, control, &turn_id, &steers);
+                        streamed_assistant_text.borrow_mut().clear();
+                        continue;
                     }
-                    eprintln!(
-                        "[pony-agent] 流式决策失败，fallback 到同步决策 (scope={scope}): session={} turn={turn_id_for_stream} error={error}",
-                        stream_session_id.as_deref().unwrap_or("-"),
-                    );
-                    decide_sync(current_prepared, current_provider_meta)
-                })
+                    if super::overflow_rescue::is_context_overflow_error(&err) { return Err(err); }
+                    eprintln!("[pony-agent] 流式决策失败，fallback 到同步决策 (scope={scope}): session={} turn={turn_id_for_stream} error={err}", stream_session_id.as_deref().unwrap_or("-"));
+                    return decide_sync(current_prepared, current_provider_meta);
+                }
             };
-            if current_prepared.provider.requires_provider_native_tool_flow() {
+            if requires_native_flow {
                 stream_with_sync_fallback("native_tool_flow")
             } else {
                 match preflight_decision.clone() {
@@ -2338,7 +2343,7 @@ impl AgentRuntime {
                 }
             }
         };
-        let planned = match run_initial_once(&prepared, &prepared_provider_meta) {
+        let planned = match run_initial_once(&mut prepared, &prepared_provider_meta) {
             Err(error)
                 if !self.should_cancel_turn(control, &turn_id)
                     && super::overflow_rescue::is_context_overflow_error(&error) =>
@@ -2351,7 +2356,7 @@ impl AgentRuntime {
                     &mut prepared_provider_meta,
                     error,
                 )
-                .and_then(|()| run_initial_once(&prepared, &prepared_provider_meta))
+                .and_then(|()| run_initial_once(&mut prepared, &prepared_provider_meta))
             }
             other => other,
         };

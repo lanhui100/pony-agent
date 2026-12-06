@@ -5,7 +5,7 @@ use crate::agent::control_plane::{
     ContinueGraphRunCommand, ContinueGraphRunStreamCommand, FailTurnForWatchdogCommand,
     GraphRunControlResponse, GraphRunStreamStartResponse, GraphRunTurnResponse, HostControlPlane,
     ResumeGraphRunCommand, ResumeGraphRunStreamCommand, RunTurnCommand, StartGraphRunCommand,
-    StartGraphRunStreamCommand, StopGraphRunCommand, StopTurnCommand,
+    StartGraphRunStreamCommand, SteerTurnCommand, SteerTurnResponse, StopGraphRunCommand, StopTurnCommand,
 };
 use crate::agent::execution_control::StopTurnResponse;
 use crate::agent::graph::GraphAskWaitBinding;
@@ -174,6 +174,16 @@ pub(crate) fn stop_turn(
     task_registry.abort_turn(&turn_id);
 
     response
+}
+
+/// 运行中轮内插队发送（mid-turn steer）：将用户新消息直接注入正在运行的 turn。
+#[tauri::command]
+pub(crate) fn steer_turn(
+    control_plane: State<'_, HostControlPlane>,
+    turn_id: String,
+    message: String,
+) -> SteerTurnResponse {
+    control_plane.steer_turn(SteerTurnCommand { turn_id, message })
 }
 
 #[tauri::command]

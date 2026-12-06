@@ -133,6 +133,7 @@ pub fn run() {
             turn::resume_graph_run,
             turn::resume_graph_run_stream,
             turn::stop_turn,
+            turn::steer_turn,
             turn::stop_graph_run,
             turn::fail_turn_for_watchdog,
             turn::graph_list_ask_waits,

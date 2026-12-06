@@ -4,6 +4,7 @@ use crate::stop_escalation::StopReason;
 use pony_protocol::telemetry::{TurnToolActivity, TurnTraceStep};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// wave-60 C1：`StopTurnResponse.state` 的**封闭**取值集合（`"running"` 已废弃）。
@@ -76,6 +77,9 @@ struct RegistryState {
     /// `register_turn` 负责创建/结转；`request_stop` 被接受时 `cancel()`；
     /// 只读出口是 [`ExecutionControlRegistry::cancellation_token`]。
     tokens: HashMap<String, Arc<CancellationToken>>,
+    /// 运行中轮内插队（mid-turn steer）收件箱与 O(1) 信号位。
+    steer_inboxes: HashMap<String, Vec<String>>,
+    steer_signals: HashMap<String, Arc<AtomicBool>>,
 }
 
 /// PA-095 #3：可克隆（Arc 共享内部状态）——宿主与 builder 需各持一份句柄
@@ -161,6 +165,13 @@ impl ExecutionControlRegistry {
             .cloned()
             .unwrap_or_else(|| Arc::new(CancellationToken::new()));
         state.tokens.insert(turn_id.to_string(), token);
+
+        let steer_signal = state
+            .steer_signals
+            .get(turn_id)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        state.steer_signals.insert(turn_id.to_string(), steer_signal);
     }
 
     pub fn set_turn_user_message(&self, turn_id: &str, user_message: impl Into<String>) {
@@ -192,6 +203,13 @@ impl ExecutionControlRegistry {
         checkpoint.contract_version = execution_checkpoint_contract_version().to_string();
         refresh_execution_checkpoint_projection(checkpoint);
         checkpoint.updated_at_ms = now_timestamp_ms();
+        let is_terminal = matches!(checkpoint.status.as_str(), "completed" | "failed" | "cancelled");
+        if is_terminal {
+            if let Some(sig) = state.steer_signals.remove(turn_id) {
+                sig.store(false, Ordering::Release);
+            }
+            state.steer_inboxes.remove(turn_id);
+        }
     }
 
     /// wave-60 C1：结构化停止请求。
@@ -218,6 +236,10 @@ impl ExecutionControlRegistry {
             if let Some(token) = state.tokens.get(turn_id) {
                 token.cancel();
             }
+            if let Some(sig) = state.steer_signals.get(turn_id) {
+                sig.store(false, Ordering::Release);
+            }
+            state.steer_inboxes.remove(turn_id);
         }
         response
     }
@@ -295,6 +317,69 @@ impl ExecutionControlRegistry {
             .get(turn_id)
             .and_then(|checkpoint| checkpoint.stop_requested_at_ms)
             .is_some()
+    }
+
+    /// 向正在运行的 turn 注入一条轮内插队（mid-turn steer）用户消息。
+    /// 仅当该 turn 存在、仍处于 `running` 且尚未收到停止请求时受理。
+    pub fn inject_steer(&self, turn_id: &str, message: String) -> bool {
+        let trimmed = message.trim().to_string();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| {
+            tracing::warn!(target: "control_plane", error = %e, "[pony-agent] execution control lock poisoned");
+            e.into_inner()
+        });
+        let eligible = state.turns.get(turn_id).is_some_and(|checkpoint| {
+            checkpoint.status == "running" && checkpoint.stop_requested_at_ms.is_none()
+        });
+        if !eligible {
+            return false;
+        }
+        state
+            .steer_inboxes
+            .entry(turn_id.to_string())
+            .or_default()
+            .push(trimmed);
+        let signal = state
+            .steer_signals
+            .entry(turn_id.to_string())
+            .or_insert_with(|| Arc::new(AtomicBool::new(false)));
+        signal.store(true, Ordering::Release);
+        true
+    }
+
+    /// 获取 turn 的 O(1) 轮内插队信号句柄（供工具轮询转后台与流式守卫观测）。
+    pub fn steer_signal(&self, turn_id: &str) -> Option<Arc<AtomicBool>> {
+        let state = self.state.lock().unwrap_or_else(|e| {
+            tracing::warn!(target: "control_plane", error = %e, "[pony-agent] execution control lock poisoned");
+            e.into_inner()
+        });
+        state.steer_signals.get(turn_id).cloned()
+    }
+
+    /// 检查该 turn 是否有待消费的轮内插队消息。
+    pub fn has_pending_steer(&self, turn_id: &str) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| {
+            tracing::warn!(target: "control_plane", error = %e, "[pony-agent] execution control lock poisoned");
+            e.into_inner()
+        });
+        state
+            .steer_signals
+            .get(turn_id)
+            .is_some_and(|sig| sig.load(Ordering::Acquire))
+    }
+
+    /// 原子取出并清空该 turn 的全部待消费轮内插队消息，同时复位信号位。
+    pub fn take_pending_steers(&self, turn_id: &str) -> Vec<String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| {
+            tracing::warn!(target: "control_plane", error = %e, "[pony-agent] execution control lock poisoned");
+            e.into_inner()
+        });
+        if let Some(sig) = state.steer_signals.get(turn_id) {
+            sig.store(false, Ordering::Release);
+        }
+        state.steer_inboxes.remove(turn_id).unwrap_or_default()
     }
 
     pub fn load_checkpoint(
@@ -539,5 +624,28 @@ mod tests {
             checkpoint.submission_command.as_deref(),
             Some("start_graph_run_stream")
         );
+    }
+
+    #[test]
+    fn steer_inbox_accepts_running_turn_and_rejects_stopping_or_terminal() {
+        let registry = ExecutionControlRegistry::new();
+        registry.register_turn("turn-steer-1", Some("sess-1"), None);
+
+        let sig = registry.steer_signal("turn-steer-1").expect("steer signal must exist");
+        assert!(!sig.load(Ordering::Acquire));
+
+        assert!(registry.inject_steer("turn-steer-1", "  补充一条约束  ".to_string()));
+        assert!(sig.load(Ordering::Acquire));
+        assert!(registry.has_pending_steer("turn-steer-1"));
+
+        let drained = registry.take_pending_steers("turn-steer-1");
+        assert_eq!(drained, vec!["补充一条约束".to_string()]);
+        assert!(!sig.load(Ordering::Acquire));
+        assert!(!registry.has_pending_steer("turn-steer-1"));
+
+        // Stop requested ⇒ steer rejected
+        let stop = registry.request_stop("turn-steer-1", StopReason::User);
+        assert!(stop.accepted);
+        assert!(!registry.inject_steer("turn-steer-1", "晚到的消息".to_string()));
     }
 }

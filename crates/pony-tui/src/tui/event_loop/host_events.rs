@@ -17,12 +17,23 @@ use crate::tui::{
 
 use super::{EventLoopCtx, KeyFlow};
 
+fn is_stale_non_streaming_event(state: &crate::tui::TuiState, event: &UiEvent) -> bool {
+    !state.is_streaming
+        && matches!(
+            event,
+            UiEvent::ProviderRetry { .. }
+                | UiEvent::ProviderPhase(_)
+                | UiEvent::StreamDelta(_)
+                | UiEvent::StreamReasoning(_)
+                | UiEvent::StreamToolCall(_)
+                | UiEvent::StreamToolResult(_)
+        )
+}
+
 pub(super) fn handle_host_ui_event(ctx: &mut EventLoopCtx<'_>, event: UiEvent) -> KeyFlow {
+    if is_stale_non_streaming_event(&ctx.state, &event) { return KeyFlow::ContinueLoop; }
     match event {
-UiEvent::ProviderRetry {
-    attempt,
-    max_attempts,
-} => {
+UiEvent::ProviderRetry { attempt, max_attempts } => {
     ctx.state.note_provider_retry(attempt, max_attempts);
     ctx.dirty = true;
 }
@@ -133,6 +144,7 @@ UiEvent::StopTerminal { turn_id, stop_reason } => {
 //（legacy `turn_usage` / `turn_cache_hit_tokens` 与快照 `live_metrics` 同点清空）。
 // 该闸门覆盖 goal 自动续轮等在轮次线程内直接开轮的入口。
 UiEvent::TurnStarted => {
+    ctx.state.is_streaming = true;
     // 2026-11-14：新一轮起点 ⇒ 上一轮遗留的重试进度必须摘除（含 goal 续轮
     // 这种绕过派发点开轮的入口，本事件是它们的唯一复位点）。
     ctx.state.clear_provider_retry();

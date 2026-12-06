@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 import { useWorkspaceCommandsAndShortcuts } from "@/components/home-workspace/useWorkspaceCommandsAndShortcuts";
+import * as tauriLib from "@/lib/tauri";
 import { useGoalStore } from "@/stores/goal";
 import { usePlanStore } from "@/stores/plan";
 import { useTeamStore } from "@/stores/team";
@@ -47,6 +48,7 @@ describe("useWorkspaceCommandsAndShortcuts", () => {
       setSessionNotice: vi.fn(),
       submitTurn: vi.fn(async () => {}),
       stopTurn: vi.fn(async () => {}),
+      messages: [] as Array<Record<string, unknown>>,
       enqueueMessage: vi.fn(),
       toggleQueueDeliveryMode: vi.fn(),
       recallLastUserMessage: vi.fn(() => "prev msg"),
@@ -88,12 +90,23 @@ describe("useWorkspaceCommandsAndShortcuts", () => {
     };
   }
 
-  it("enqueues draft message on Enter while submitting, matching primary action", async () => {
+  it("steers active turn optimistically on Enter while submitting, matching primary action", async () => {
+    const invokeSpy = vi
+      .spyOn(tauriLib, "safeInvoke")
+      .mockResolvedValue({ turnId: "turn-1", accepted: true } as never);
     const { api, runtimeStore, draftMessage } = setup({ isSubmitting: true, draft: "follow up" });
     const event = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
     api.handleComposerKeydown(event);
-    expect(runtimeStore.enqueueMessage).toHaveBeenCalledWith("follow up");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(invokeSpy).toHaveBeenCalledWith("steer_turn", {
+      turnId: "turn-1",
+      message: "follow up",
+    });
     expect(draftMessage.value).toBe("");
+    expect(runtimeStore.messages).toHaveLength(1);
+    expect(runtimeStore.messages[0]).toMatchObject({ role: "user", content: "follow up", turnId: "turn-1", status: "done" });
+    invokeSpy.mockRestore();
   });
 
   it("executes /plan, /tasks, /compact, and /goal through store actions", async () => {

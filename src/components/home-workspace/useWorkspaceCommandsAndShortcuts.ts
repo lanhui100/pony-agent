@@ -1,4 +1,5 @@
 import { nextTick, type Ref } from "vue";
+import { safeInvoke } from "@/lib/tauri";
 import type { useRuntimeStore } from "@/stores/runtime";
 import { compactRuntimeSession, startGoalRound } from "@/stores/runtime/orchestration";
 import { usePlanStore } from "@/stores/plan";
@@ -177,6 +178,64 @@ export function useWorkspaceCommandsAndShortcuts(
     return parseSlashCommand(runtimeStore.draftMessage);
   }
 
+  /** 运行中直接插队发送（mid-turn steer）：UI 乐观上屏用户消息并注入后端运行中 turn。 */
+  async function steerActiveTurn(rawText: string) {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      return;
+    }
+    if (phase.value === "stopping") {
+      runtimeStore.setSessionNotice("正在停止本轮，请稍候再发送");
+      return;
+    }
+    const turnId = activeTurnId.value;
+    if (!turnId) {
+      runtimeStore.setSessionNotice("本轮正在收口，请稍候再发送");
+      return;
+    }
+    const resp = await safeInvoke<{ turnId: string; accepted: boolean } | null>("steer_turn", {
+      turnId,
+      message: trimmed
+    });
+    if (resp?.accepted) {
+      draftMessage.value = "";
+      // 将插队前属于本轮的既有消息迁移到独立的 pre-steer 分桶（保留原顺序与内容），
+      // 再用活跃 turnId 推入新插队用户消息，确保 HomeWorkspace 按 turnId 分桶渲染时：
+      // 1) 新回复严格渲染在插队用户气泡下方；2) 多次插队互不覆盖；3) token 统计只落到新气泡且严格满足 ChatMessage 类型。
+      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const preSteerTurnId = `${turnId}-pre-steer-${stamp}`;
+      for (let i = runtimeStore.messages.length - 1; i >= 0; i -= 1) {
+        const msg = runtimeStore.messages[i];
+        if (msg.turnId !== turnId) {
+          continue;
+        }
+        if (
+          msg.id === `assistant-${turnId}` &&
+          !msg.content.trim() &&
+          !(msg.reasoningContent ?? "").trim()
+        ) {
+          runtimeStore.messages.splice(i, 1);
+          continue;
+        }
+        msg.turnId = preSteerTurnId;
+        if (msg.id === `assistant-${turnId}`) {
+          msg.id = `assistant-${preSteerTurnId}`;
+          msg.status = "done";
+        }
+      }
+      runtimeStore.messages.push({
+        id: `steer-${stamp}`,
+        role: "user",
+        content: trimmed,
+        turnId,
+        status: "done"
+      });
+      setAutoFollowEnabled();
+      return;
+    }
+    runtimeStore.setSessionNotice("本轮正在收口，请稍候再发送");
+  }
+
   function canStopByDoubleEscape(): boolean {
     if (!isSubmitting.value) {
       return false;
@@ -271,8 +330,7 @@ export function useWorkspaceCommandsAndShortcuts(
       }
       if (isSubmitting.value) {
         if (draftMessage.value.trim().length > 0) {
-          runtimeStore.enqueueMessage(draftMessage.value);
-          draftMessage.value = "";
+          void steerActiveTurn(draftMessage.value);
         }
         return;
       }
@@ -382,10 +440,9 @@ export function useWorkspaceCommandsAndShortcuts(
     }
 
     if (isSubmitting.value) {
-      // 正在运行/忙碌时，如果用户在输入框有内容，点击发送/回车视为排队/插队发送
+      // 正在运行/忙碌时，如果用户在输入框有内容，点击发送/回车直接插队注入当前轮次
       if (draftMessage.value.trim().length > 0) {
-        runtimeStore.enqueueMessage(draftMessage.value);
-        draftMessage.value = "";
+        await steerActiveTurn(draftMessage.value);
         return;
       }
 
