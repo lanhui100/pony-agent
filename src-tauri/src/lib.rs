@@ -17,7 +17,6 @@ use crate::commands::{
     turn, workspace,
 };
 use crate::turn_task_registry::TurnTaskRegistry;
-use agent::control_plane::HostControlPlane;
 use tauri::Manager;
 
 /// 退出路径的统一 OTel flush 出口（Wave-4 C5 / Wave-4.1 A5 / r2-dim1 attempt 2）：
