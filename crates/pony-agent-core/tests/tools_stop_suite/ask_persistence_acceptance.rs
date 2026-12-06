@@ -161,6 +161,7 @@ fn pending_ask(request_id: &str, session_id: &str, created_at_ms: u64) -> Persis
         prompt: "继续？".to_string(),
         options: vec!["是".to_string(), "否".to_string()],
         multi_select: false,
+        intent: None,
         state: AskLifecycleState::Pending,
         created_at_ms,
         answered_at_ms: None,
@@ -1578,6 +1579,7 @@ fn persisted_from_pending(
             })
             .unwrap_or_default(),
         multi_select: pending.multi_select.unwrap_or(false),
+        intent: pending.intent.clone(),
         state: AskLifecycleState::Pending,
         created_at_ms: 1_000,
         answered_at_ms: None,

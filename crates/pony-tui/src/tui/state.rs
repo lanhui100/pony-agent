@@ -9,6 +9,7 @@ use crate::tui::{
     AgentRosterState, AskUserQuestion, AskUserState, ComposerVerticalDirection,
     ContextSurfaceLedger, JobDetailState, JobsViewState, KeyCode, LineBreakKind, LineCopyMeta, ManualCompactionOutcome,
     MessageRenderCtx, ModelItem, ModelPreferences, ModelPreferencesStore, ModelWindowEditState,
+    trailing_blank_lines,
     MouseSelectionState, PermissionChoice, PermissionMode, PermissionRequest, PermissionState,
     PlanModeState, ProviderItem, ProviderProtocol, ProviderReasoningEffort, ProviderRegistryStore,
     REASONING_EFFORT_OPTIONS, Rect,
@@ -664,6 +665,10 @@ pub struct TuiState {
     pub ask_user_state: Option<AskUserState>,
     /// 会话级 Plan 模式投影（模式开关 + 方案正文；步骤进度在 `todos_state`）。
     pub plan_state: Option<PlanModeState>,
+    /// Plan 覆盖层阅读滚动偏移（行）。
+    pub plan_panel_scroll: usize,
+    /// 最近一帧渲染计算出的 Plan 覆盖层最大可滚动偏移（用于上下滚钳位）。
+    pub plan_panel_max_scroll: std::cell::Cell<usize>,
     pub task_board_state: Option<TaskBoardState>,
     /// 当前会话的 **todo 快照**（`todo_write` 工具写入；抽屉 Tasks 页签的唯一数据源）。
     ///
@@ -847,6 +852,8 @@ impl Default for TuiState {
             permission_state: None,
             ask_user_state: None,
             plan_state: None,
+            plan_panel_scroll: 0,
+            plan_panel_max_scroll: std::cell::Cell::new(0),
             task_board_state: None,
             todos_state: None,
             goal_state: None,
@@ -1148,6 +1155,8 @@ impl TuiState {
         self.context_surface.reset();
         self.context_window_tokens = 0;
         self.plan_state = None;
+        self.plan_panel_scroll = 0;
+        self.plan_panel_max_scroll.set(0);
         self.task_board_state = None;
         // todo 快照同属会话作用域：`todo_write` 按 session_id 分区存储，切会话后必须重同步。
         self.todos_state = None;
@@ -1295,6 +1304,7 @@ impl TuiState {
             self.render_cache.cache_copy_meta = Vec::with_capacity(message_count);
             let mut rebuilt_lines = 0usize;
             let mut prev_role: Option<MessageRole> = None;
+            let mut prev_trailing_blanks = 0usize;
             let mut has_preceding_lines = false;
             for (idx, message) in self.messages.iter().enumerate() {
                 let rendered = message_lines_and_meta_with_ctx(
@@ -1302,6 +1312,7 @@ impl TuiState {
                     width,
                     &MessageRenderCtx {
                         prev_role: prev_role.clone(),
+                        prev_trailing_blanks,
                         is_last: idx + 1 == message_count,
                         has_preceding_lines,
                         spinner_tick,
@@ -1310,9 +1321,12 @@ impl TuiState {
                         relaxed_spacing: self.relaxed_spacing,
                     },
                 );
-                has_preceding_lines = has_preceding_lines || !rendered.lines.is_empty();
+                if !rendered.lines.is_empty() {
+                    has_preceding_lines = true;
+                    prev_role = Some(message.role.clone());
+                    prev_trailing_blanks = trailing_blank_lines(&rendered.lines);
+                }
                 rebuilt_lines += rendered.lines.len();
-                prev_role = Some(message.role.clone());
                 self.render_cache.cache_lines.push(rendered.lines);
                 self.render_cache.cache_copy_meta.push(rendered.metas);
             }
@@ -1321,19 +1335,22 @@ impl TuiState {
             self.render_cache.stats.laid_out_lines = rebuilt_lines;
         } else if message_count > 0 {
             let idx = message_count - 1;
-            let has_preceding_lines = self.render_cache.cache_lines[..idx]
+            let prev_visible = self.render_cache.cache_lines[..idx]
                 .iter()
-                .any(|block| !block.is_empty());
-            let prev_role = if idx == 0 {
-                None
-            } else {
-                Some(self.messages[idx - 1].role.clone())
-            };
+                .enumerate()
+                .rev()
+                .find(|(_, block)| !block.is_empty());
+            let has_preceding_lines = prev_visible.is_some();
+            let (prev_role, prev_trailing_blanks) =
+                prev_visible.map_or((None, 0), |(i, block)| {
+                    (Some(self.messages[i].role.clone()), trailing_blank_lines(block))
+                });
             let rendered = message_lines_and_meta_with_ctx(
                 &self.messages[idx],
                 width,
                 &MessageRenderCtx {
                     prev_role,
+                    prev_trailing_blanks,
                     is_last: true,
                     has_preceding_lines,
                     spinner_tick,
@@ -2000,8 +2017,27 @@ impl TuiState {
         self.mode = if self.mode == InteractionMode::PlanMode {
             InteractionMode::Normal
         } else {
+            self.plan_panel_scroll = 0;
             InteractionMode::PlanMode
         };
+    }
+
+    pub fn scroll_plan_panel_up(&mut self, lines: usize) {
+        let max_scroll = self.plan_panel_max_scroll.get();
+        self.plan_panel_scroll = self.plan_panel_scroll.min(max_scroll).saturating_sub(lines);
+    }
+
+    pub fn scroll_plan_panel_down(&mut self, lines: usize) {
+        let max_scroll = self.plan_panel_max_scroll.get();
+        self.plan_panel_scroll = self.plan_panel_scroll.saturating_add(lines).min(max_scroll);
+    }
+
+    pub fn scroll_plan_panel_top(&mut self) {
+        self.plan_panel_scroll = 0;
+    }
+
+    pub fn scroll_plan_panel_bottom(&mut self) {
+        self.plan_panel_scroll = self.plan_panel_max_scroll.get();
     }
 
     /// Ctrl+T：任务抽屉开关（非模态覆盖层，不改 `mode`）。
@@ -2070,13 +2106,26 @@ impl TuiState {
             .map(|entry| entry.target.clone())
     }
 
+    fn set_plan_state_resetting_scroll(&mut self, plan: Option<PlanModeState>) {
+        let changed = match (&self.plan_state, &plan) {
+            (Some(old), Some(new)) => old.revision != new.revision || old.plan != new.plan,
+            (None, None) => false,
+            _ => true,
+        };
+        self.plan_state = plan;
+        if changed {
+            self.plan_panel_scroll = 0;
+            self.plan_panel_max_scroll.set(0);
+        }
+    }
+
     pub fn update_plan(&mut self, plan: PlanModeState) {
-        self.plan_state = Some(plan);
+        self.set_plan_state_resetting_scroll(Some(plan));
     }
 
     /// 用控制面投影刷新 Plan 模式状态；无状态（未激活且无方案）时清空。
     pub fn update_plan_from_projection(&mut self, value: &serde_json::Value) {
-        self.plan_state = PlanModeState::from_projection(value);
+        self.set_plan_state_resetting_scroll(PlanModeState::from_projection(value));
     }
 
     pub fn update_task_board(&mut self, tasks: Vec<TuiTask>) {

@@ -29,6 +29,56 @@ impl EventAttentionTier {
     }
 }
 
+/// P1-2：审批与决策类事件的结构化决策摘要（供宿主面板/外部消费方无需解析自由文本即可展示风险与建议）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionSummary {
+    pub summary: String,
+    pub risk_level: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_action: Option<String>,
+}
+
+impl DecisionSummary {
+    /// 根据待审批请求的 `descriptor_id`、`prompt` 与可选项构造确定性的结构化决策摘要。
+    pub fn for_approval(descriptor_id: &str, prompt: &str, options: &[String]) -> Self {
+        let lower = descriptor_id.to_ascii_lowercase();
+        let risk_level = if lower.contains("run")
+            || lower.contains("exec")
+            || lower.contains("shell")
+            || lower.contains("delete")
+            || lower.contains("write")
+            || lower.contains("edit")
+        {
+            "high"
+        } else if lower.contains("web") || lower.contains("mcp") || lower.contains("plugin") {
+            "medium"
+        } else {
+            "low"
+        };
+        let trimmed_prompt = prompt.trim();
+        let summary = if trimmed_prompt.is_empty() {
+            format!("Approval required for `{descriptor_id}`")
+        } else {
+            let mut chars = trimmed_prompt.chars();
+            let head: String = chars.by_ref().take(120).collect();
+            if chars.next().is_some() {
+                format!("{head}…")
+            } else {
+                head
+            }
+        };
+        Self {
+            summary,
+            risk_level: risk_level.to_string(),
+            target: (!descriptor_id.trim().is_empty()).then(|| descriptor_id.trim().to_string()),
+            recommended_action: options.first().cloned(),
+        }
+    }
+}
+
 /// 按事件名与载荷相位推导标准注意力分级。
 pub fn classify_turn_stream_event(
     event_name: &str,

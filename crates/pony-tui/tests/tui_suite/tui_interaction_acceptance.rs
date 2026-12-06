@@ -171,6 +171,7 @@ fn test_ask_user_state_navigation_and_selection() {
         header: Some("Framework Selection".to_string()),
         question: "Select target frontend frameworks:".to_string(),
         multi_select: true,
+        plan_review: None,
         options: vec![
             QuestionOption {
                 label: "React".to_string(),
@@ -226,6 +227,7 @@ fn test_ask_user_dialog_rendering_contract() {
         header: Some("架构确认".to_string()),
         question: "请选择本次交付的执行架构：".to_string(),
         multi_select: false,
+        plan_review: None,
         options: vec![
             QuestionOption {
                 label: "单体架构".to_string(),

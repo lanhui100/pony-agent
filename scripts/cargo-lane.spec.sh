@@ -317,6 +317,83 @@ else
   printf 'SKIP P31 当前环境无 user-systemd\n'
 fi
 
+# P32（B1795741234131 / B1795772887933）：CARGO_HOME/bin 必须排在 /usr/local/bin 与 /usr/bin 之前、
+# 归一尾斜杠、空 PATH 安全、不抢前置 shim，且端到端覆盖冲突 RUSTC/RUSTDOC 防止 E0514
+# 某些容器将 /tmp 挂载为 noexec，优先在可执行目录建假 shim（仍用 mktemp -d 并收口清理）
+P32_TMP_BASE="${TMPDIR:-/tmp}"
+if [ -n "${HOME:-}" ]; then
+  mkdir -p "$HOME/.tmp" 2>/dev/null && P32_TMP_BASE="$HOME/.tmp"
+fi
+FAKE_CARGO_HOME="$(mktemp -d "$P32_TMP_BASE/cargo-lane-p32.XXXXXX")"
+mkdir -p "$FAKE_CARGO_HOME/bin"
+cat > "$FAKE_CARGO_HOME/bin/cargo" <<'SHIM'
+#!/usr/bin/env bash
+printf 'SHIM_PATH=%s\nSHIM_RUSTC=%s\nSHIM_RUSTDOC=%s\n' "$PATH" "${RUSTC:-}" "${RUSTDOC:-}"
+SHIM
+cat > "$FAKE_CARGO_HOME/bin/rustc" <<'SHIM'
+#!/usr/bin/env bash
+echo "fake-rustc"
+SHIM
+cat > "$FAKE_CARGO_HOME/bin/rustdoc" <<'SHIM'
+#!/usr/bin/env bash
+echo "fake-rustdoc"
+SHIM
+chmod +x "$FAKE_CARGO_HOME/bin/cargo" "$FAKE_CARGO_HOME/bin/rustc" "$FAKE_CARGO_HOME/bin/rustdoc"
+
+p32_a=$(bash -c '
+  set -uo pipefail
+  eval "$(sed -n "/^prioritize_cargo_bin_path()/,/^}/p" "$1")"
+  prioritize_cargo_bin_path "$2" "/usr/local/bin/:/usr/bin:/bin"
+' _ "$LANE" "$FAKE_CARGO_HOME/bin")
+if [ "$p32_a" = "$FAKE_CARGO_HOME/bin:/usr/local/bin/:/usr/bin:/bin" ]; then
+  printf 'PASS P32a 缺失 cargo/bin 且含尾斜杠 /usr/local/bin/ 时精确前置（无斜杠破坏）\n'
+else
+  printf 'FAIL P32a 期望 %s，实际 %s\n' "$FAKE_CARGO_HOME/bin:/usr/local/bin/:/usr/bin:/bin" "$p32_a"
+  FAIL=1
+fi
+
+p32_b=$(bash -c '
+  set -uo pipefail
+  eval "$(sed -n "/^prioritize_cargo_bin_path()/,/^}/p" "$1")"
+  prioritize_cargo_bin_path "$2" "/custom/shim:/usr/bin:/usr/local/bin:$2/:$2:/bin"
+' _ "$LANE" "$FAKE_CARGO_HOME/bin")
+if [ "$p32_b" = "/custom/shim:$FAKE_CARGO_HOME/bin:/usr/bin:/usr/local/bin:/bin" ]; then
+  printf 'PASS P32b cargo/bin 位于系统目录后且重复/带尾斜杠时去重提前并保留前置 shim\n'
+else
+  printf 'FAIL P32b 期望 %s，实际 %s\n' "/custom/shim:$FAKE_CARGO_HOME/bin:/usr/bin:/usr/local/bin:/bin" "$p32_b"
+  FAIL=1
+fi
+
+p32_c=$(bash -c '
+  set -uo pipefail
+  eval "$(sed -n "/^prioritize_cargo_bin_path()/,/^}/p" "$1")"
+  prioritize_cargo_bin_path "$2" ""
+' _ "$LANE" "$FAKE_CARGO_HOME/bin")
+if [ "$p32_c" = "$FAKE_CARGO_HOME/bin" ]; then
+  printf 'PASS P32c set -u 下空 PATH 安全返回 cargo/bin\n'
+else
+  printf 'FAIL P32c 期望 %s，实际 %s\n' "$FAKE_CARGO_HOME/bin" "$p32_c"
+  FAIL=1
+fi
+
+# P32d：端到端真跑 cargo-lane.sh，验证 CARGO_HOME 与冲突 RUSTC/RUSTDOC 纠偏
+out=$(CARGO_HOME="$FAKE_CARGO_HOME" RUSTC="/usr/local/bin/rustc" RUSTDOC="/usr/local/bin/rustdoc"   PONY_BUILD_SCCACHE=0 PONY_BUILD_FAST_LINK=0 PONY_BUILD_CGROUP=0 PONY_BUILD_IONICE=0   PATH="/usr/local/bin:/usr/bin:/bin" bash "$LANE" --allow-busy --version 2>&1)
+assert_contains "P32d 端到端打印 RUSTC 工具链对齐日志" "$out" "工具链对齐：覆盖外部 RUSTC=/usr/local/bin/rustc"
+assert_contains "P32d 端到端子进程收到钉住的 RUSTC" "$out" "SHIM_RUSTC=$FAKE_CARGO_HOME/bin/rustc"
+assert_contains "P32d 端到端子进程收到钉住的 RUSTDOC" "$out" "SHIM_RUSTDOC=$FAKE_CARGO_HOME/bin/rustdoc"
+assert_contains "P32d 端到端 PATH 中 CARGO_HOME/bin 位于 /usr/local/bin 之前" "$out" "SHIM_PATH=$FAKE_CARGO_HOME/bin:/usr/local/bin:"
+rm -rf "$FAKE_CARGO_HOME"
+
+# P33（B1795741244965）：自动注入 PONY_AGENT_DATA_DIR 时显式打印提示；关闭/非test/外部目录/父环境污染均不误打
+out=$(env -u PONY_AGENT_DATA_DIR bash "$LANE" --dry-run test -p pony-agent-core --lib 2>&1)
+assert_contains "P33 自动隔离数据目录时显式提示 PONY_TEST_ISOLATE_DATA_DIR=0" "$out" "验证默认路径隔离请设 PONY_TEST_ISOLATE_DATA_DIR=0"
+out=$(env -u PONY_AGENT_DATA_DIR PONY_TEST_ISOLATE_DATA_DIR=0 DATA_DIR_ISOLATED_HINT=1 bash "$LANE" --dry-run test -p pony-agent-core --lib 2>&1)
+assert_not_contains "P33 关闭隔离且父环境污染 DATA_DIR_ISOLATED_HINT=1 时不打印提示" "$out" "验证默认路径隔离请设 PONY_TEST_ISOLATE_DATA_DIR=0"
+out=$(env -u PONY_AGENT_DATA_DIR DATA_DIR_ISOLATED_HINT=1 bash "$LANE" --dry-run build --bin pony 2>&1)
+assert_not_contains "P33 非 test 子命令且父环境污染时不打印提示" "$out" "验证默认路径隔离请设 PONY_TEST_ISOLATE_DATA_DIR=0"
+out=$(PONY_AGENT_DATA_DIR=/tmp/custom-pony-data DATA_DIR_ISOLATED_HINT=1 bash "$LANE" --dry-run test -p pony-agent-core --lib 2>&1)
+assert_not_contains "P33 外部已设 PONY_AGENT_DATA_DIR 时不打印注入提示" "$out" "验证默认路径隔离请设 PONY_TEST_ISOLATE_DATA_DIR=0"
+
 if [ "$FAIL" -ne 0 ]; then
   echo "cargo-lane.spec: FAILED"
   exit 1

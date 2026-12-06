@@ -35,7 +35,7 @@ impl std::ops::DerefMut for ToolRouter {
 
 /// 运行时判定：子代理引擎槽是否已接线（引擎非空即 wired，单一真源）。
 pub fn subagent_runtime_wired() -> bool {
-    crate::agent::subagent_runtime::subagent_engine().is_some()
+    crate::agent::subagent_runtime::active_subagent_engine().is_some()
 }
 
 impl ToolRouter {

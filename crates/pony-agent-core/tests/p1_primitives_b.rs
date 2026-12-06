@@ -238,3 +238,124 @@ fn p1_b_concurrent_same_delivery_id_enqueues_exactly_once() {
     .expect("drain");
     assert_eq!(drained.messages.len(), 1);
 }
+
+
+#[test]
+fn p1_2_deliver_mailbox_message_emits_tiered_event_and_drains_into_context() {
+    let plane = HostControlPlaneBuilder::new().build();
+    let silent = plane
+        .deliver_mailbox_message(pony_agent_core::agent::mailbox::MailboxDeliverRequest {
+            target: "sess-mb-1".to_string(),
+            content: "background metric update".to_string(),
+            sender: Some("monitor".to_string()),
+            delivery_id: Some("deliv-silent-1".to_string()),
+            mode: pony_agent_core::agent::mailbox::MailboxDeliveryMode::SilentInject,
+            steer: false,
+        })
+        .expect("silent deliver");
+    assert!(!silent.should_wake);
+    assert!(!silent.deduplicated);
+
+    let dup = plane
+        .deliver_mailbox_message(pony_agent_core::agent::mailbox::MailboxDeliverRequest {
+            target: "sess-mb-1".to_string(),
+            content: "background metric update".to_string(),
+            sender: Some("monitor".to_string()),
+            delivery_id: Some("deliv-silent-1".to_string()),
+            mode: pony_agent_core::agent::mailbox::MailboxDeliveryMode::WakeExecute,
+            steer: false,
+        })
+        .expect("dup deliver");
+    assert!(dup.deduplicated);
+    assert!(!dup.should_wake);
+    assert_eq!(dup.message_id, silent.message_id);
+
+    let wake = plane
+        .deliver_mailbox_message(pony_agent_core::agent::mailbox::MailboxDeliverRequest {
+            target: "sess-mb-1".to_string(),
+            content: "urgent escalation".to_string(),
+            sender: Some("ops".to_string()),
+            delivery_id: Some("deliv-wake-1".to_string()),
+            mode: pony_agent_core::agent::mailbox::MailboxDeliveryMode::WakeExecute,
+            steer: true,
+        })
+        .expect("wake deliver");
+    assert!(wake.should_wake);
+
+    let ctx = plane
+        .drain_mailbox_context("sess-mb-1")
+        .expect("mailbox context present");
+    assert!(ctx.contains("[Inbox Messages]"));
+    assert!(ctx.contains("urgent escalation"));
+    assert!(ctx.contains("background metric update"));
+    // steer=true 应插队到队首
+    assert!(ctx.find("urgent escalation").unwrap() < ctx.find("background metric update").unwrap());
+    assert!(plane.drain_mailbox_context("sess-mb-1").is_none());
+}
+
+#[test]
+fn p1_2_generalized_pending_ask_external_event_maps_to_waiting_external_and_decision_summary() {
+    use pony_protocol::agent_state::AgentRuntimeStateKind;
+    use pony_protocol::attention::DecisionSummary;
+    use pony_protocol::control_types::PendingControlRequestKind;
+    use pony_storage::ask_persistence::{open_in_memory_ask_store, AskLifecycleState, AskPersistenceStore, PersistedAsk};
+
+    let ask_store: std::sync::Arc<dyn AskPersistenceStore> = std::sync::Arc::from(open_in_memory_ask_store().expect("open sqlite ask store"));
+    ask_store
+        .upsert(&PersistedAsk {
+            request_id: "ext-wait-1".to_string(),
+            version: 1,
+            nonce: "n-1".to_string(),
+            session_id: "sess-ext-1".to_string(),
+            run_id: None,
+            turn_id: "t-1".to_string(),
+            call_id: "c-1".to_string(),
+            kind: PendingControlRequestKind::ExternalEvent,
+            prompt: "Waiting for CI webhook callback".to_string(),
+            options: Vec::new(),
+            multi_select: false,
+            state: AskLifecycleState::Pending,
+            created_at_ms: 1_000,
+            answered_at_ms: None,
+        })
+        .expect("insert external_event pending");
+
+    ask_store
+        .upsert(&PersistedAsk {
+            request_id: "sub-wait-1".to_string(),
+            version: 1,
+            nonce: "n-2".to_string(),
+            session_id: "sess-sub-1".to_string(),
+            run_id: None,
+            turn_id: "t-2".to_string(),
+            call_id: "c-2".to_string(),
+            kind: PendingControlRequestKind::SubtaskWait,
+            prompt: "Waiting for child subagent report".to_string(),
+            options: Vec::new(),
+            multi_select: false,
+            state: AskLifecycleState::Pending,
+            created_at_ms: 1_000,
+            answered_at_ms: None,
+        })
+        .expect("insert subtask_wait pending");
+
+    let plane = HostControlPlaneBuilder::new()
+        .ask_store(ask_store)
+        .build();
+    let ext_state = plane.get_agent_state_at("sess-ext-1", 2_000);
+    assert_eq!(ext_state.state, AgentRuntimeStateKind::WaitingExternal);
+    assert_eq!(ext_state.phase_detail.as_deref(), Some("waiting_external_event"));
+
+    let sub_state = plane.get_agent_state_at("sess-sub-1", 2_000);
+    assert_eq!(sub_state.state, AgentRuntimeStateKind::WaitingExternal);
+    assert_eq!(sub_state.phase_detail.as_deref(), Some("waiting_subtask"));
+
+    let summary = DecisionSummary::for_approval(
+        "builtin.workspace_run_command",
+        "Run cargo test --workspace",
+        &["allow_once".to_string(), "deny".to_string()],
+    );
+    assert_eq!(summary.risk_level, "high");
+    assert_eq!(summary.target.as_deref(), Some("builtin.workspace_run_command"));
+    assert_eq!(summary.recommended_action.as_deref(), Some("allow_once"));
+}
