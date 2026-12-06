@@ -23,6 +23,8 @@ vi.mock("@/lib/tauri", () => ({
 function makeJob(partial: Partial<BackgroundJobItem> = {}): BackgroundJobItem {
   return {
     job_id: partial.job_id ?? "job-1",
+    pid: partial.pid ?? 12345,
+    kind: partial.kind ?? "owned",
     command: partial.command ?? "cargo test --workspace",
     description: partial.description ?? "后台回归测试",
     status: partial.status ?? "running",
@@ -135,6 +137,9 @@ describe("JobDetailDrawer", () => {
       },
     });
     await flushPromises();
+
+    // 等待 scrollOutputToBottom 的 requestAnimationFrame 守卫复位，避免 CI 时序抖动
+    await new Promise((resolve) => setTimeout(resolve, 32));
 
     // 模拟向上滚动远离底部 -> 暂停跟随并出现「回到底部」按钮
     const pre = wrapper.get('[data-testid="job-detail-output"]').element as HTMLElement;
