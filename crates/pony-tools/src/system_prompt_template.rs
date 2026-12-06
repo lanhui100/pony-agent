@@ -71,20 +71,11 @@ pub fn base_system_prompt() -> &'static str {
         .as_str()
 }
 
-/// 渲染后的 Agent Team 策略段（稳定层第二段，仅在团队运行时接线时注入）。
+/// 渲染后的 Agent Team 策略段（稳定层第二段，仅在 `pony_agent_core::agent::tools::subagent_runtime_wired()` 为真时注入）。
 pub fn agent_team_policy_prompt() -> &'static str {
     TEAM_RENDERED
         .get_or_init(|| render_system_prompt(TEAM_POLICY_TEMPLATE))
         .as_str()
-}
-
-/// 团队策略段的注入判定：与工具可执行面**同源**（`tools::subagent_runtime_wired()`）。
-///
-/// wave-61 C3.3 要求「策略段注入」与「工具 fail-closed 门」复用同一判定。本段文本由本模块
-/// owns，故判定也在这里引用同一函数；`context::agent_team_policy_enabled()` 委托本函数，
-/// 不允许出现第二套接线判定。
-pub fn team_policy_injected() -> bool {
-    crate::tools::subagent_runtime_wired()
 }
 
 /// 模板原文（供一致性门禁校验「模板里没有工具专名」）。

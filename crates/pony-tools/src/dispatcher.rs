@@ -28,6 +28,7 @@ use crate::child_dispatch::{
     check_budget_gates, ChildDispatch, ChildDispatchContext, ChildDispatchRequest,
     ChildDispatchRunner, PreflightedChild,
 };
+use crate::timed_ask::TimedAskSignal;
 use crate::tool_runtime::{
     InvocationOrigin, PendingControlRequest, PendingControlRequestKind, PendingControlRequestState,
     PrimitiveToolHandler, PrimitiveToolHandlerRequest, RuntimeClock, SandboxAvailability,
@@ -545,6 +546,7 @@ pub struct Inner {
     sandbox_backend: RwLock<Option<Arc<dyn SandboxBackend>>>,
     lifecycle_observers: Mutex<Vec<Arc<dyn DispatchLifecycleObserver>>>,
     pending_requests: Mutex<BTreeMap<String, PendingControlRequest>>,
+    timed_ask_signal: TimedAskSignal,
     /// Durable Ask (Interaction) store (ADR 0074). `None` keeps the dispatcher memory-only
     /// (approval-only dispatchers and unit tests); the host installs the session-backed store
     /// through [`GovernedDispatcher::set_ask_store`] so pending Asks survive a restart.
@@ -596,6 +598,7 @@ impl GovernedDispatcher {
             sandbox_backend: RwLock::new(None),
             lifecycle_observers: Mutex::new(Vec::new()),
             pending_requests: Mutex::new(BTreeMap::new()),
+            timed_ask_signal: TimedAskSignal::new(),
             ask_store: RwLock::new(None),
             default_context: RwLock::new(DispatchContext::default()),
             config: Mutex::new(DispatchBudgetConfig::default()),
@@ -939,6 +942,11 @@ impl GovernedDispatcher {
             .lock().unwrap_or_else(std::sync::PoisonError::into_inner) = config;
     }
 
+    /// O1-A（B1795745933149）：设置缺省 `ask_user` timed 等待秒数（保留其余预算配置不变）。
+    pub fn set_default_ask_timeout_seconds(&self, seconds: Option<i64>) {
+        self.inner.config.lock().expect("dispatcher config poisoned").default_ask_timeout_seconds = seconds;
+    }
+
     /// Full governed dispatch with explicit context facts.
     pub fn dispatch_governed(&self, request: ToolDispatchRequest, context: &DispatchContext) -> ToolOutcome {
         let started = Instant::now();
@@ -1237,7 +1245,7 @@ impl Inner {
         let outcome = match ready.decision.verdict {
             PermissionVerdict::Deny => deny_outcome(&request.descriptor_id, &ready),
             PermissionVerdict::ApprovalRequired | PermissionVerdict::WaitingHost => {
-                match self.persist_pending_request(context, request, &ready, &surface) {
+                match self.persist_pending_request(context, request, &ready, &surface, &cancellation, &turn_cancelled) {
                     Ok(outcome) => outcome,
                     Err(error) => error.into_outcome(&request.descriptor_id),
                 }
@@ -1655,6 +1663,8 @@ impl Inner {
         request: &ToolDispatchRequest,
         ready: &PreflightedChild,
         surface: &ToolSurfaceGeneration,
+        cancellation: &CancellationToken,
+        turn_cancelled: &impl Fn() -> bool,
     ) -> Result<ToolOutcome, DispatchError> {
         if !context.host_control_available {
             return Err(DispatchError::new(
@@ -1697,6 +1707,12 @@ impl Inner {
 
         let now = self.clock.now_ms();
         let config = self.config.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let ask_wait_mode = if matches!(ready.decision.verdict, PermissionVerdict::WaitingHost) {
+            pony_protocol::parse_ask_wait_mode(&ready.final_arguments, config.default_ask_timeout_seconds)
+                .map_err(|msg| DispatchError::new("invalid_arguments", msg))?
+        } else {
+            pony_protocol::AskWaitMode::HardWait
+        };
         let request_id = format!("control-{:012}", next_control_request_seq());
         let nonce = format!("nonce-{:012}", self.nonce_seq.fetch_add(1, Ordering::Relaxed));
         // Design Decision 5: an Ask (`waiting_host`) roundtrip persists as an `Interaction` request
@@ -1779,7 +1795,20 @@ impl Inner {
         self.pending_requests
             .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(request_id.clone(), pending);
-        Ok(ToolOutcome::pending(ToolControlOutcome { kind, request_id }))
+        match ask_wait_mode {
+            pony_protocol::AskWaitMode::HardWait => {
+                Ok(ToolOutcome::pending(ToolControlOutcome { kind, request_id }))
+            }
+            pony_protocol::AskWaitMode::Timed { timeout_secs } => {
+                self.timed_ask_signal.wait_for_answer(
+                    &request_id,
+                    &request.call_id,
+                    timeout_secs,
+                    cancellation,
+                    turn_cancelled,
+                )
+            }
+        }
     }
 
     #[expect(
@@ -1989,13 +2018,16 @@ impl Inner {
                 return Err(format!("control request `{request_id}` kind mismatch"));
             }
         }
-        request.state = target_state;
+        request.state = target_state.clone();
         request.version = request.version.saturating_add(1);
         let answer = authorization.answer.clone();
-        Ok(ControlRequestConsumed {
+        let consumed = ControlRequestConsumed {
             request: request.clone(),
-            answer,
-        })
+            answer: answer.clone(),
+        };
+        drop(store);
+        self.timed_ask_signal.notify_settled(request_id, target_state, answer);
+        Ok(consumed)
     }
 
     fn emit(&self, record: &DispatchLifecycleRecord) {
@@ -2182,7 +2214,7 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
             call_id: request.call_id.clone(),
             arguments: ready.final_arguments.clone(),
         };
-        match self.persist_pending_request(&ctx.context, &top_request, &ready, &self.surface) {
+        match self.persist_pending_request(&ctx.context, &top_request, &ready, &self.surface, &ctx.cancellation, &|| false) {
             Ok(outcome) => outcome,
             Err(error) => error.into_outcome(&request.descriptor_id),
         }

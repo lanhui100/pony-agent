@@ -73,6 +73,9 @@ pub struct DispatchBudgetConfig {
     /// `ToolRouter`'s absence of tool-level byte/deadline caps (phase-4..7 review P1-2), instead
     /// of silently regressing large reads/batches.
     pub unbounded_output_and_deadline: bool,
+    /// O1-A（B1795745933149）：`ask_user` 未显式传入 `timeoutSeconds` 时的默认等待秒数。
+    /// `None` 保持既有 `WaitingHost` 硬等契约；`Some(120)` 启用默认 120s timed 形态。
+    pub default_ask_timeout_seconds: Option<i64>,
 }
 
 impl Default for DispatchBudgetConfig {
@@ -84,6 +87,7 @@ impl Default for DispatchBudgetConfig {
             max_result_bytes: 0,
             control_request_expiry_ms: 60_000,
             unbounded_output_and_deadline: false,
+            default_ask_timeout_seconds: None,
         }
     }
 }

@@ -19,6 +19,7 @@ pub struct AgentRuntimeBuilder {
     state_tracker: Option<Arc<crate::agent::agent_state_tracker::AgentStateTracker>>,
     allowed_write_scopes: Option<Vec<String>>,
     tool_surface_policy: Option<ToolSurfacePolicy>,
+    session_policies: Option<Arc<pony_tools::governed_executor::SessionPolicyRegistry>>,
     turn_cancellation: Option<Arc<pony_protocol::budget::CancellationToken>>,
     max_tool_followups: Option<usize>,
     max_tokens: Option<u64>,
@@ -28,7 +29,6 @@ pub struct AgentRuntimeBuilder {
 
 impl AgentRuntimeBuilder {
     pub fn new() -> Self {
-        crate::agent::ensure_runtime_bridges();
         Self {
             sessions: None,
             sessions_shared: None,
@@ -45,6 +45,7 @@ impl AgentRuntimeBuilder {
             state_tracker: None,
             allowed_write_scopes: None,
             tool_surface_policy: None,
+            session_policies: None,
             turn_cancellation: None,
             max_tool_followups: None,
             max_tokens: None,
@@ -156,6 +157,15 @@ impl AgentRuntimeBuilder {
     }
 
     #[must_use]
+    pub fn session_policies(
+        mut self,
+        policies: Arc<pony_tools::governed_executor::SessionPolicyRegistry>,
+    ) -> Self {
+        self.session_policies = Some(policies);
+        self
+    }
+
+    #[must_use]
     pub fn turn_cancellation(
         mut self,
         token: Option<Arc<pony_protocol::budget::CancellationToken>>,
@@ -218,10 +228,14 @@ impl AgentRuntimeBuilder {
             self.provider_resolver
                 .unwrap_or_else(|| Box::new(ProviderRegistryStore::new())),
             self.tool_executor.unwrap_or_else(|| {
-                Box::new(crate::agent::governed_executor::build_governed_executor(
-                    self.workspace_root.clone(),
-                    Some(shared_authorizations),
-                ))
+                Box::new(
+                    crate::agent::governed_executor::build_governed_executor_with_session_policies(
+                        self.workspace_root.clone(),
+                        Some(shared_authorizations),
+                        None,
+                        self.session_policies.clone(),
+                    ),
+                )
             }),
             self.planner.unwrap_or_else(|| Box::new(LocalTurnPlanner)),
             self.context_builder

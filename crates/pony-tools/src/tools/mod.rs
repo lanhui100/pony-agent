@@ -187,10 +187,7 @@ pub fn capture_rewind_pre_image(context: &ToolExecutionContext, target: &Path) {
 /// 值 `true` 供外部二进制兼容引用；运行时判定请使用 [`subagent_runtime_wired`]。
 pub const SUBAGENT_RUNTIME_WIRED: bool = true;
 
-/// 运行时判定：子代理引擎槽是否已接线（引擎非空即 wired）。
-pub fn subagent_runtime_wired() -> bool {
-    pony_protocol::host_hooks::is_subagent_runtime_wired()
-}
+type GitIdentityProviderFn = Arc<dyn Fn(Option<&str>) -> Vec<(String, String)> + Send + Sync>;
 
 pub struct ToolRouter {
     pub workspace_root: PathBuf,
@@ -204,6 +201,10 @@ pub struct ToolRouter {
     /// 会话级 root 解析器（PA-080）：由 host 注入（按 workspaceId 解析 root）；
     /// 无上下文时回退构造时的默认 root。
     root_resolver: Option<Arc<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>>,
+    /// 显式 DI 编排工具桥（由 pony-agent-core 构造期注入，替代全局 ORCHESTRATION_BRIDGE）。
+    orchestration_bridge: Option<Arc<dyn OrchestrationToolBridge>>,
+    /// 显式 DI 会话级 git 身份环境变量提供器（由 pony-agent-core 构造期注入，替代 L0 host_hooks）。
+    git_identity_provider: Option<GitIdentityProviderFn>,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -414,6 +415,8 @@ impl ToolRouter {
             path_checker: crate::path_permission::PathPermissionChecker::with_default(),
             authorize_store: Arc::new(crate::path_permission::AuthorizeStore::new()),
             root_resolver: None,
+            orchestration_bridge: None,
+            git_identity_provider: None,
         }
     }
 
@@ -426,6 +429,8 @@ impl ToolRouter {
             path_checker: crate::path_permission::PathPermissionChecker::with_default(),
             authorize_store: Arc::new(crate::path_permission::AuthorizeStore::new()),
             root_resolver: None,
+            orchestration_bridge: None,
+            git_identity_provider: None,
         }
     }
 
@@ -450,6 +455,37 @@ impl ToolRouter {
     {
         self.root_resolver = Some(Arc::new(resolver));
         self
+    }
+
+    #[must_use]
+    pub fn with_orchestration_bridge(
+        mut self,
+        bridge: Arc<dyn OrchestrationToolBridge>,
+    ) -> Self {
+        self.orchestration_bridge = Some(bridge);
+        self
+    }
+
+    #[must_use]
+    pub fn with_git_identity_provider<F>(mut self, provider: F) -> Self
+    where
+        F: Fn(Option<&str>) -> Vec<(String, String)> + Send + Sync + 'static,
+    {
+        self.git_identity_provider = Some(Arc::new(provider));
+        self
+    }
+
+    pub(super) fn git_identity_env(&self, session_id: Option<&str>) -> Vec<(String, String)> {
+        self.git_identity_provider
+            .as_ref()
+            .map_or_else(Vec::new, |provider| provider(session_id))
+    }
+
+    pub(super) fn git_identity_allowlist(&self, session_id: Option<&str>) -> Vec<String> {
+        self.git_identity_env(session_id)
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect()
     }
 
     /// 当前生效的授权清单（PA-080）。
@@ -587,17 +623,10 @@ fn orchestration_bridge_handler(
     context: &ToolExecutionContext,
 ) -> ToolResult {
     let primitive = canonical_tool_name(&call.name).unwrap_or(&call.name);
-    if let Some(bridge) = ORCHESTRATION_BRIDGE.get() {
+    if let Some(bridge) = router.orchestration_bridge.as_ref() {
         if let Some(res) = bridge.execute_primitive(primitive, router, call, context) {
             return res;
         }
     }
     exec::capability_unavailable_result(primitive)
-}
-
-static ORCHESTRATION_BRIDGE: std::sync::OnceLock<Arc<dyn OrchestrationToolBridge>> =
-    std::sync::OnceLock::new();
-
-pub fn register_orchestration_bridge(bridge: Arc<dyn OrchestrationToolBridge>) {
-    let _ = ORCHESTRATION_BRIDGE.set(bridge);
 }

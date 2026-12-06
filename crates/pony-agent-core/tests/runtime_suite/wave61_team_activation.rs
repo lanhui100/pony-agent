@@ -534,7 +534,7 @@ fn c5_same_gate_source() {
         .parent()
         .expect("crates parent dir");
     let pony_tools_src = crates_root.join("pony-tools").join("src");
-    let tools_root = pony_tools_src.join("tools");
+    let tools_root = src_root.join("agent").join("tools");
     assert!(
         tools_root.is_dir(),
         "工具面源码目录不存在：{}（断言不得跳过）",

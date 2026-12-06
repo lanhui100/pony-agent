@@ -45,7 +45,6 @@ pub mod jobs {
     pub use pony_tools::jobs::*;
 
     pub fn job_start(args: pony_tools::jobs::JobStartArgs) -> Result<pony_tools::jobs::JobStartResult, String> {
-        crate::agent::ensure_runtime_bridges();
         pony_tools::jobs::job_start(args)
     }
 
@@ -54,8 +53,8 @@ pub mod jobs {
         default_cwd: Option<&std::path::Path>,
         owner_session: Option<&str>,
     ) -> Result<pony_tools::jobs::JobStartResult, String> {
-        crate::agent::ensure_runtime_bridges();
-        pony_tools::jobs::job_start_scoped(args, default_cwd, owner_session)
+        let git_env = crate::agent::teammate_identity::git_identity_env_for_session(owner_session);
+        pony_tools::jobs::job_start_scoped_with_env(args, default_cwd, owner_session, &git_env)
     }
 }
 pub use pony_tools::lsp;
@@ -112,6 +111,7 @@ pub mod tui_preferences;
 pub use pony_protocol::turn_event;
 pub mod turn_flow;
 pub(crate) mod turn_flow_otel;
+pub mod turn_flow_registry;
 pub mod updater;
 pub use pony_storage::usage_governance;
 pub use pony_storage::usage_ledger;
@@ -119,21 +119,3 @@ pub use pony_tools::web_access;
 pub use pony_tools::workspace;
 pub use pony_tools::workspace_hotloader;
 pub(crate) mod tools_orchestration;
-
-pub(crate) fn ensure_runtime_bridges() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        pony_protocol::turn_flow_registry::register_external_turn_event_emitter(
-            turn_flow::emit_external_turn_event,
-        );
-        pony_protocol::host_hooks::register_teammate_git_env_provider(
-            teammate_identity::git_identity_env_for_session,
-        );
-        pony_protocol::host_hooks::register_subagent_wired_probe(|| {
-            subagent_runtime::active_subagent_engine().is_some()
-        });
-        pony_tools::tools::register_orchestration_bridge(std::sync::Arc::new(
-            tools_orchestration::CoreOrchestrationBridge,
-        ));
-    });
-}

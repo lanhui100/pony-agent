@@ -162,6 +162,8 @@ impl SessionStore {
             history_state_hook_executor: Arc::new(NoopHistoryStateHookExecutor),
             projection_cache: HashMap::new(),
             event_stream_degraded: std::sync::Mutex::new(std::collections::HashSet::new()),
+            event_persist: None,
+            event_flush: None,
             ask_store: None,
             versions: std::sync::Mutex::new(persisted.versions),
             lazy: Some(Box::new(lazy)),

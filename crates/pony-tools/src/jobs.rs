@@ -708,6 +708,16 @@ pub fn job_start_scoped(
     workspace_root: Option<&Path>,
     owner: Option<&str>,
 ) -> Result<JobStartResult, String> {
+    job_start_scoped_with_env(args, workspace_root, owner, &[])
+}
+
+/// 显式 DI 入口：由宿主/ToolRouter 注入会话级附加环境变量（如队友 git 身份），替代 L0 全局 host_hooks。
+pub fn job_start_scoped_with_env(
+    args: JobStartArgs,
+    workspace_root: Option<&Path>,
+    owner: Option<&str>,
+    extra_env: &[(String, String)],
+) -> Result<JobStartResult, String> {
     let cwd = validate_and_resolve_cwd_with_root(args.cwd.as_deref(), workspace_root)?;
 
     let mut command = Command::new(&args.command);
@@ -728,9 +738,7 @@ pub fn job_start_scoped(
 
     // B1795571360795：队友会话起的后台作业同样带角色 git 身份，否则 `git commit` 的 author
     // 恒为宿主配置，`git log` 无法区分 Lead 与队友产出。宿主/未知会话 ⇒ 空表，行为不变。
-    for (key, value) in
-        pony_protocol::host_hooks::git_identity_env_for_session(owner)
-    {
+    for (key, value) in extra_env {
         command.env(key, value);
     }
 

@@ -17,17 +17,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::context::RetrievedContextState;
 use super::runtime::{TurnResult, TurnStreamEvent};
 
+pub use crate::agent::turn_flow_registry::{
+    clear_event_flush, clear_event_persist, dispatch_event_persist, emit_global_event,
+    emit_turn_scoped_event, flush_session_buffered_events, register_event_flush,
+    register_event_persist,
+};
 pub use pony_protocol::turn_stream_types::{
-    clear_event_flush, clear_event_persist, emit_global_event, emit_turn_scoped_event,
-    flush_session_buffered_events, register_event_flush, register_event_persist, EventFlushFn,
-    EventPersistFn, NoopTurnEventSink, TurnEventSink,
+    EventFlushFn, EventPersistFn, NoopTurnEventSink, TurnEventSink,
 };
 #[cfg(test)]
-pub use pony_protocol::turn_stream_types::{
+pub use crate::agent::turn_flow_registry::{
     bind_event_flush_session, bind_event_persist_session, register_event_persist_test_sink,
     EventPersistTestSinkGuard, SessionEventFlushBindingGuard, SessionEventPersistBindingGuard,
 };
-use pony_protocol::turn_stream_types::{dispatch_event_persist, has_event_persist_channel};
+use crate::agent::turn_flow_registry::has_event_persist_channel;
 
 
 pub struct PreparedTurn {

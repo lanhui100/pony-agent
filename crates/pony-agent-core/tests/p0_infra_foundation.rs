@@ -437,6 +437,56 @@ fn p0_c_global_goal_scope_shares_single_source_with_free_functions() {
 
 
 #[test]
+fn p1_1_bounded_queue_metrics_and_session_role_preset_enforcement() {
+    let plane = pony_agent_core::agent::control_plane::HostControlPlaneBuilder::new()
+        .with_default_subagent_queue()
+        .build();
+    let metrics = plane.subagent_queue_metrics();
+    assert_eq!(metrics.inflight, 0);
+    assert_eq!(metrics.queue_depth, 0);
+    assert_eq!(metrics.max_queue_depth, 32);
+
+    plane.set_session_role_preset(
+        "worker-session",
+        pony_tools::governed_executor::SessionRolePreset::BackgroundWorker,
+    );
+    let worker_policy = plane
+        .get_session_tool_policy("worker-session")
+        .expect("worker policy present");
+    assert!(!worker_policy.is_tool_allowed("Ask", "ask_user", "builtin.ask_user"));
+    assert!(worker_policy.is_tool_allowed("Read", "workspace_read_file", "builtin.read"));
+    assert_eq!(worker_policy.max_tool_followups, Some(16));
+    assert_eq!(worker_policy.max_tokens, Some(120_000));
+
+    plane.set_session_role_preset(
+        "auditor-session",
+        pony_tools::governed_executor::SessionRolePreset::ReadOnlyAuditor,
+    );
+    let auditor_policy = plane
+        .get_session_tool_policy("auditor-session")
+        .expect("auditor policy present");
+    assert!(!auditor_policy.is_tool_allowed("Write", "workspace_write_file", "builtin.write"));
+    assert!(!auditor_policy.is_tool_allowed("Ask", "ask_user", "builtin.ask_user"));
+    assert!(auditor_policy.is_tool_allowed("Read", "workspace_read_file", "builtin.read"));
+    assert!(plane.get_session_tool_policy("other-session").is_none());
+
+    // 验证经 runtime_builder(...) 装配的控制面（如 TUI 生产入口）同样共享同一 session_policies 并在真实工具面生效
+    let rb_plane = pony_agent_core::agent::control_plane::HostControlPlaneBuilder::new()
+        .with_default_subagent_queue()
+        .runtime_builder(pony_agent_core::agent::runtime::AgentRuntimeBuilder::new())
+        .build();
+    rb_plane.set_session_role_preset(
+        "tui-worker",
+        pony_tools::governed_executor::SessionRolePreset::BackgroundWorker,
+    );
+    let rb_policy = rb_plane
+        .get_session_tool_policy("tui-worker")
+        .expect("runtime_builder plane policy present");
+    assert!(!rb_policy.is_tool_allowed("Ask", "ask_user", "builtin.ask_user"));
+    assert_eq!(rb_plane.subagent_queue_metrics().max_queue_depth, 32);
+}
+
+#[test]
 fn p0_2_cancel_session_tree_cascades_execution_control_and_background_jobs_under_1s() {
     let suffix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

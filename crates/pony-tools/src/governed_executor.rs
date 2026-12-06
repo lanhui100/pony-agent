@@ -84,19 +84,197 @@ impl ToolPolicyEvaluator for LegacyCompatiblePolicyEvaluator {
 /// （ADR 2026-11-27-plan-mode-dsh-alignment-and-task-count）。
 ///
 /// Plan 状态已迁到进程级 `plan_mode` 注册表（会话级协作模式），本评估器不再持有步骤机。
+/// P1-1：会话级角色权限预设（控制不同角色会话允许触达的工具面与预算上限）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRolePreset {
+    /// 交互式主会话：不额外收紧工具面，沿用全局规则。
+    Interactive,
+    /// 后台 Worker 会话：禁止人工交互工具（`ask_user` / `Ask` / `echo_input` / Plan 交互）与嵌套编排工具，并附带独立预算上限。
+    BackgroundWorker,
+    /// 只读审计会话：禁止人工交互、写文件、执行命令、启动后台作业与嵌套编排工具，并附带独立预算上限。
+    ReadOnlyAuditor,
+}
+
+/// P1-1：按会话声明的工具白名单/黑名单与预算隔离策略。
+///
+/// 判定优先级：`denied_tools`（黑名单）高于 `allowed_tools`（白名单）；
+/// `allowed_tools = Some([])` 表示全禁；`allowed_tools = None` 表示默认放行未被黑名单命中的工具。
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionToolPolicy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub denied_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tool_followups: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+}
+
+impl SessionToolPolicy {
+    pub fn from_preset(preset: SessionRolePreset) -> Self {
+        match preset {
+            SessionRolePreset::Interactive => Self::default(),
+            SessionRolePreset::BackgroundWorker => Self {
+                allowed_tools: None,
+                denied_tools: vec![
+                    "ask_user".to_string(),
+                    "Ask".to_string(),
+                    "echo_input".to_string(),
+                    "EnterPlanMode".to_string(),
+                    "ExitPlanMode".to_string(),
+                    "subagent".to_string(),
+                    "workflow".to_string(),
+                    "spawn_teammate".to_string(),
+                    "interrupt_agent".to_string(),
+                    "acp_delegate".to_string(),
+                ],
+                max_tool_followups: Some(16),
+                max_tokens: Some(120_000),
+            },
+            SessionRolePreset::ReadOnlyAuditor => Self {
+                allowed_tools: None,
+                denied_tools: vec![
+                    "ask_user".to_string(),
+                    "Ask".to_string(),
+                    "echo_input".to_string(),
+                    "EnterPlanMode".to_string(),
+                    "ExitPlanMode".to_string(),
+                    "workspace_write_file".to_string(),
+                    "workspace_edit_file".to_string(),
+                    "workspace_run_command".to_string(),
+                    "Write".to_string(),
+                    "Edit".to_string(),
+                    "Run".to_string(),
+                    "job_start".to_string(),
+                    "subagent".to_string(),
+                    "workflow".to_string(),
+                    "spawn_teammate".to_string(),
+                    "interrupt_agent".to_string(),
+                    "acp_delegate".to_string(),
+                ],
+                max_tool_followups: Some(12),
+                max_tokens: Some(80_000),
+            },
+        }
+    }
+
+    fn entry_matches(entry: &str, model_name: &str, primitive_name: &str, descriptor_id: &str) -> bool {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if trimmed.eq_ignore_ascii_case(model_name)
+            || trimmed.eq_ignore_ascii_case(primitive_name)
+            || trimmed.eq_ignore_ascii_case(descriptor_id)
+        {
+            return true;
+        }
+        let entry_canon = pony_protocol::tool_contract::names::canonical_tool_name(trimmed)
+            .unwrap_or(trimmed);
+        let model_canon = pony_protocol::tool_contract::names::canonical_tool_name(model_name)
+            .unwrap_or(model_name);
+        let prim_canon = pony_protocol::tool_contract::names::canonical_tool_name(primitive_name)
+            .unwrap_or(primitive_name);
+        entry_canon.eq_ignore_ascii_case(model_canon)
+            || entry_canon.eq_ignore_ascii_case(prim_canon)
+    }
+
+    pub fn is_tool_allowed(&self, model_name: &str, primitive_name: &str, descriptor_id: &str) -> bool {
+        if self
+            .denied_tools
+            .iter()
+            .any(|e| Self::entry_matches(e, model_name, primitive_name, descriptor_id))
+        {
+            return false;
+        }
+        match self.allowed_tools.as_deref() {
+            None => true,
+            Some(allowed) => allowed
+                .iter()
+                .any(|e| Self::entry_matches(e, model_name, primitive_name, descriptor_id)),
+        }
+    }
+}
+
+/// P1-1：按 `HostControlPlane` 实例隔离的会话级工具策略注册表。
+#[derive(Debug, Default)]
+pub struct SessionPolicyRegistry {
+    policies: std::sync::RwLock<std::collections::HashMap<String, SessionToolPolicy>>,
+}
+
+impl SessionPolicyRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_policy(&self, session_id: &str, policy: SessionToolPolicy) {
+        let key = session_id.trim();
+        if key.is_empty() {
+            return;
+        }
+        let mut guard = self
+            .policies
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.insert(key.to_string(), policy);
+    }
+
+    pub fn set_role_preset(&self, session_id: &str, preset: SessionRolePreset) {
+        self.set_policy(session_id, SessionToolPolicy::from_preset(preset));
+    }
+
+    pub fn get_policy(&self, session_id: &str) -> Option<SessionToolPolicy> {
+        let key = session_id.trim();
+        if key.is_empty() {
+            return None;
+        }
+        let guard = self
+            .policies
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.get(key).cloned()
+    }
+
+    pub fn remove_session(&self, session_id: &str) {
+        let key = session_id.trim();
+        if key.is_empty() {
+            return;
+        }
+        let mut guard = self
+            .policies
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.remove(key);
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GovernedPolicyEvaluator {
     pub rules: Vec<crate::app_settings::ToolRule>,
     pub authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
+    pub session_policies: Option<Arc<SessionPolicyRegistry>>,
 }
 
 impl GovernedPolicyEvaluator {
     pub fn new(rules: Vec<crate::app_settings::ToolRule>) -> Self {
-        Self { rules, authorize_store: None }
+        Self {
+            rules,
+            authorize_store: None,
+            session_policies: None,
+        }
     }
 
     pub fn with_authorize_store(mut self, authorize_store: Arc<crate::path_permission::AuthorizeStore>) -> Self {
         self.authorize_store = Some(authorize_store);
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_policies(mut self, session_policies: Arc<SessionPolicyRegistry>) -> Self {
+        self.session_policies = Some(session_policies);
         self
     }
 
@@ -116,6 +294,26 @@ impl GovernedPolicyEvaluator {
         tool_authorization_mode: Option<&str>,
         json_arguments: &Value,
     ) -> PermissionDecision {
+        // 0. P1-1：会话级工具白名单/黑名单优先于 Ask 挂起（禁止后台 Worker 直接触发人工交互工具）。
+        if let (Some(reg), Some(sid)) = (self.session_policies.as_ref(), session_id) {
+            if let Some(policy) = reg.get_policy(sid) {
+                if !policy.is_tool_allowed(
+                    &descriptor.identity.model_name,
+                    &descriptor.identity.primitive_name,
+                    &descriptor.identity.descriptor_id,
+                ) {
+                    return PermissionDecision {
+                        verdict: PermissionVerdict::Deny,
+                        decision_source: "session_tool_policy_deny".to_string(),
+                        reason: Some(format!(
+                            "Tool `{}` is denied by session tool policy for session `{sid}`",
+                            descriptor.identity.model_name
+                        )),
+                    };
+                }
+            }
+        }
+
         let is_ask = descriptor.identity.model_name == "Ask"
             || descriptor.identity.primitive_name == "echo_input"
             || descriptor.identity.primitive_name == TOOL_ASK_USER;
@@ -522,6 +720,16 @@ pub fn build_governed_executor_full(
     authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
     sandbox_override: Option<Arc<dyn SandboxBackend>>,
 ) -> GovernedToolExecutor {
+    build_governed_executor_with_session_policies(workspace_root, authorize_store, sandbox_override, None)
+}
+
+/// P1-1：装配支持按会话角色预设与工具白名单/黑名单隔离的治理执行器。
+pub fn build_governed_executor_with_session_policies(
+    workspace_root: Option<PathBuf>,
+    authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
+    sandbox_override: Option<Arc<dyn SandboxBackend>>,
+    session_policies: Option<Arc<SessionPolicyRegistry>>,
+) -> GovernedToolExecutor {
     let registry = Arc::new(
         ToolRegistrySnapshot::builtin().expect("builtin registry must validate"),
     );
@@ -542,10 +750,12 @@ pub fn build_governed_executor_full(
 
     // W30b：加载并注册基于规则与真实共享 Plan 状态以及路径授权状态的策略评估器
     let settings = crate::app_settings::AppSettingsStore::new().load_view();
-    dispatcher.register_policy_evaluator(Arc::new(
-        GovernedPolicyEvaluator::new(settings.tool_rules)
-            .with_authorize_store(Arc::clone(&shared_authorizations)),
-    ));
+    let mut evaluator = GovernedPolicyEvaluator::new(settings.tool_rules)
+        .with_authorize_store(Arc::clone(&shared_authorizations));
+    if let Some(policies) = session_policies {
+        evaluator = evaluator.with_session_policies(policies);
+    }
+    dispatcher.register_policy_evaluator(Arc::new(evaluator));
     let native_probe = NativeSandboxBackend::detect();
     let native_available = native_probe.availability() == SandboxAvailability::Available;
     match &sandbox_override {
@@ -1368,6 +1578,81 @@ mod tests {
         // Deny 规则永不被会话授权绕过
         let d_deny = evaluator.evaluate_with_context(&deny_desc, &InvocationOrigin::Model, &json!({}), &ctx_s1);
         assert_eq!(d_deny.verdict, PermissionVerdict::Deny);
+    }
+
+    #[test]
+    fn session_role_preset_blocks_background_worker_ask_and_enforces_allowlist() {
+        let registry = ToolRegistrySnapshot::builtin().expect("builtin registry");
+        let policies = Arc::new(SessionPolicyRegistry::new());
+        policies.set_role_preset("worker-1", SessionRolePreset::BackgroundWorker);
+        policies.set_role_preset("auditor-1", SessionRolePreset::ReadOnlyAuditor);
+        policies.set_policy(
+            "custom-1",
+            SessionToolPolicy {
+                allowed_tools: Some(vec!["workspace_gather_context".to_string()]),
+                denied_tools: vec![],
+                max_tool_followups: Some(4),
+                max_tokens: Some(10_000),
+            },
+        );
+        let eval = GovernedPolicyEvaluator::new(Vec::new()).with_session_policies(policies);
+
+        let ask_desc = registry
+            .descriptors.iter().find(|d| d.identity.model_name == "Ask")
+            .expect("Ask descriptor");
+        let worker_ask = eval.decide_with_context(
+            ask_desc,
+            Some("worker-1"),
+            None,
+            None,
+            &serde_json::json!({}),
+        );
+        assert_eq!(worker_ask.verdict, PermissionVerdict::Deny);
+        assert_eq!(worker_ask.decision_source, "session_tool_policy_deny");
+
+        // 交互会话仍可正常进入 WaitingHost
+        let interactive_ask = eval.decide_with_context(
+            ask_desc,
+            Some("interactive-1"),
+            None,
+            None,
+            &serde_json::json!({}),
+        );
+        assert_eq!(interactive_ask.verdict, PermissionVerdict::WaitingHost);
+
+        // ReadOnlyAuditor 禁止 Write
+        let write_desc = registry
+            .descriptors.iter().find(|d| d.identity.model_name == "Write")
+            .expect("Write descriptor");
+        let auditor_write = eval.decide_with_context(
+            write_desc,
+            Some("auditor-1"),
+            None,
+            None,
+            &serde_json::json!({}),
+        );
+        assert_eq!(auditor_write.verdict, PermissionVerdict::Deny);
+
+        // 自定义白名单会话拒绝 Write、放行 Read
+        let custom_write = eval.decide_with_context(
+            write_desc,
+            Some("custom-1"),
+            None,
+            None,
+            &serde_json::json!({}),
+        );
+        assert_eq!(custom_write.verdict, PermissionVerdict::Deny);
+        let read_desc = registry
+            .descriptors.iter().find(|d| d.identity.model_name == "Read")
+            .expect("Read descriptor");
+        let custom_read = eval.decide_with_context(
+            read_desc,
+            Some("custom-1"),
+            None,
+            None,
+            &serde_json::json!({}),
+        );
+        assert_ne!(custom_read.decision_source, "session_tool_policy_deny");
     }
 
     #[test]
