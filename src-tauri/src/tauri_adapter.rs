@@ -208,8 +208,7 @@ where
             }
             () = &mut preemption_sleep, if cancelled_observed => {
                 eprintln!(
-                    "[pony-agent] {task_kind} task turn={turn_id} session={session_id} preempted after {:?} cancel grace; releasing concurrency slot",
-                    CANCEL_PREEMPTION_GRACE
+                    "[pony-agent] {task_kind} task turn={turn_id} session={session_id} preempted after {CANCEL_PREEMPTION_GRACE:?} cancel grace; releasing concurrency slot"
                 );
                 cleanup.detach_sink_cleanup();
                 let reaper_app = app.clone();
@@ -225,8 +224,7 @@ where
         }
     };
     match result {
-        None => Ok(()),
-        Some(Ok(Ok(()))) => Ok(()),
+        None | Some(Ok(Ok(()))) => Ok(()),
         Some(Ok(Err(e))) => {
             eprintln!(
                 "[pony-agent] {task_kind} task turn={turn_id} session={session_id} failed: {e}"
