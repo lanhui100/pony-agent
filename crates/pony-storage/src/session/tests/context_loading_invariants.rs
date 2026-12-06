@@ -2,8 +2,10 @@
 
 use super::*;
 use crate::session::backend::{PersistCommand, SeparateTraceTableMode};
+use crate::sqlite_session::commit::BcoRetentionPolicy;
 use crate::sqlite_session::SqliteSessionBackend;
 use pony_protocol::turn_event::TurnEvent;
+use rusqlite::params;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -439,6 +441,152 @@ fn t6_checkout_syncs_normalized_messages_and_root_projection() {
         vec!["Q2_ACTIVE", "A2_CANCELLED", "Q3_ACTIVE", "A3_DONE"],
         "规范化表历史不得掺入已撤回的 Q1 或错乱序号"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn open_lazy_at_creates_parent_dir_enables_sparse_and_attaches_ask_store() {
+    let dir = temp_sqlite_dir("open-lazy-at");
+    let nested_db = dir.join("nested").join("sessions.db");
+    {
+        let mut seed = SessionStore::open_sqlite_at(&nested_db);
+        seed.append_turn(Some("sess-seed-1"), "hello", "world", None, Vec::new());
+    }
+
+    let mut lazy = SessionStore::open_lazy_at(&nested_db);
+    assert!(lazy.is_sparse(), "open_lazy_at must enter sparse mode");
+    assert!(
+        lazy.loaded_session_ids().is_empty(),
+        "open_lazy_at must not hydrate sessions eagerly"
+    );
+    assert!(
+        lazy.ask_store().is_some(),
+        "open_lazy_at must attach durable ask_store"
+    );
+    assert!(
+        lazy.meta_entries()
+            .iter()
+            .any(|entry| entry.session_id == "sess-seed-1"),
+        "open_lazy_at must index persisted sessions in metadata"
+    );
+    assert!(lazy.hydrate_session("sess-seed-1"));
+    assert_eq!(lazy.loaded_session_ids(), vec!["sess-seed-1".to_string()]);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bco_bounded_prune_covers_zero_cap_per_session_global_and_shared_budget() {
+    let dir = temp_sqlite_dir("bco-bounded-caps");
+    let db_path = dir.join("sessions.db");
+    let backend = SqliteSessionBackend::new_slim(db_path.clone());
+    let mut store = SessionStore::with_backend(Box::new(SqliteSessionBackend::new_slim(db_path.clone())));
+    let _ = store.append_turn(Some("s1"), "q1", "a1", None, Vec::new());
+    let _ = store.append_turn(Some("s2"), "q2", "a2", None, Vec::new());
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open conn");
+        let obs_json = r#"{"requestFormat":"chat","messageCount":1,"imageCount":0,"toolCount":0,"temperature":0.0,"maxOutputTokens":1024}"#;
+        // 2 expired rows (< 8_000 when now=10_000, ttl=2_000) + 3 fresh s1 + 2 fresh s2 = 7 rows
+        for (sid, ref_id, ts) in [
+            ("s1", "bco:exp:1", 1_000i64),
+            ("s2", "bco:exp:2", 2_000),
+            ("s1", "bco:s1:1", 9_100),
+            ("s1", "bco:s1:2", 9_200),
+            ("s1", "bco:s1:3", 9_300),
+            ("s2", "bco:s2:1", 9_400),
+            ("s2", "bco:s2:2", 9_500),
+        ] {
+            conn.execute(
+                "INSERT INTO build_context_observations (session_id, observation_ref, payload_json, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![sid, ref_id, obs_json, ts],
+            )
+            .expect("insert bco");
+        }
+    }
+
+    let policy = BcoRetentionPolicy {
+        ttl_ms: 2_000,
+        max_rows_per_session: 2,
+        max_total_rows: 3,
+    };
+
+    // max_delete_rows == 0 must no-op
+    let zero = backend
+        .prune_build_context_observations_bounded(10_000, policy, 0)
+        .expect("zero cap");
+    assert_eq!(zero, 0);
+
+    // Total to prune = 2 expired + 1 per-session (s1: 3->2) + 1 global cap (4->3) = 4 rows.
+    // With max_delete_rows = 3, first pass must delete 2 TTL + 1 per-session = 3 and stop before global cap.
+    let pass1 = backend
+        .prune_build_context_observations_bounded(10_000, policy, 3)
+        .expect("pass1");
+    assert_eq!(pass1, 3);
+
+    // Second pass deletes the remaining 1 row via global cap and converges.
+    let pass2 = backend
+        .prune_build_context_observations_bounded(10_000, policy, 3)
+        .expect("pass2");
+    assert_eq!(pass2, 1);
+
+    let pass3 = backend
+        .prune_build_context_observations_bounded(10_000, policy, 3)
+        .expect("pass3");
+    assert_eq!(pass3, 0);
+
+    let conn = rusqlite::Connection::open(&db_path).expect("reopen");
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM build_context_observations", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(remaining, 3);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stamp_workspace_id_respects_sparse_meta_owner_without_overwriting() {
+    let dir = temp_sqlite_dir("stamp-ws-sparse");
+    let ws_a_dir = dir.join("a");
+    let ws_b_dir = dir.join("b");
+    let ws_other_dir = dir.join("other");
+    fs::create_dir_all(&ws_a_dir).expect("mkdir a");
+    fs::create_dir_all(&ws_b_dir).expect("mkdir b");
+    fs::create_dir_all(&ws_other_dir).expect("mkdir other");
+    let db_path = dir.join("sessions.db");
+    let sid = "sess-ws-owned";
+    {
+        let mut seed = SessionStore::open_sqlite_at(&db_path);
+        let ws_a = seed
+            .create_workspace("ws-a", &ws_a_dir.to_string_lossy())
+            .expect("create ws-a");
+        let ws_b = seed
+            .create_workspace("ws-b", &ws_b_dir.to_string_lossy())
+            .expect("create ws-b");
+        seed.stamp_workspace_id(sid, &ws_a.id);
+        seed.append_turn(Some(sid), "q1", "a1", None, Vec::new());
+        assert_eq!(seed.read_workspace_owner(sid), Some(ws_a.id.clone()));
+        assert_ne!(ws_a.id, ws_b.id);
+    }
+
+    let mut lazy = SessionStore::open_lazy_at(&db_path);
+    assert!(lazy.loaded_session_ids().is_empty());
+    let orig_owner = lazy
+        .read_workspace_owner(sid)
+        .expect("original workspace owner must exist in sparse metadata");
+    let other_ws = lazy
+        .create_workspace("ws-other", &ws_other_dir.to_string_lossy())
+        .expect("create ws-other");
+
+    // Must respect existing workspace_id in sparse metadata instead of overwriting it with ws-other.
+    lazy.stamp_workspace_id(sid, &other_ws.id);
+    assert!(
+        lazy.loaded_session_ids().is_empty(),
+        "stamp_workspace_id no-op must not needlessly hydrate or overwrite"
+    );
+    assert_eq!(lazy.read_workspace_owner(sid), Some(orig_owner));
 
     let _ = fs::remove_dir_all(&dir);
 }

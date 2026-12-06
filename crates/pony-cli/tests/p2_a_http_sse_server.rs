@@ -491,8 +491,250 @@ fn p2_a_serve_cli_session_store_attaches_durable_ask_store() {
     };
     let store = pony_cli::serve_cli::resolve_session_store(&args);
     assert!(
+        store.is_sparse(),
+        "ponycli serve SQLite session store must open in sparse lazy mode"
+    );
+    assert!(
+        store.loaded_session_ids().is_empty(),
+        "ponycli serve must not eagerly load session contents at startup"
+    );
+    assert!(
         store.ask_store().is_some(),
         "ponycli serve SQLite session store must attach a durable ask_store"
     );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn seed_lazy_sessions_and_ask(tmp: &std::path::Path) {
+    use pony_agent_core::agent::ask_persistence::{AskLifecycleState, PersistedAsk};
+    use pony_protocol::control_types::PendingControlRequestKind;
+
+    std::fs::create_dir_all(tmp).expect("create temp data dir");
+    let db_path = tmp.join("serve-sessions.db");
+    let mut seed = SessionStore::open_sqlite_at(&db_path);
+    seed.append_turn(Some("sess-hist-a"), "hello A", "reply A", None, Vec::new());
+    seed.append_turn(Some("sess-hist-b"), "hello B", "reply B", None, Vec::new());
+    seed.append_turn(Some("sess-hist-c"), "hello C", "reply C", None, Vec::new());
+    seed.ask_store()
+        .expect("seed ask_store")
+        .upsert(&PersistedAsk {
+            request_id: "ask-p2a-lazy-1".to_string(),
+            version: 1,
+            nonce: "nonce-1".to_string(),
+            session_id: "sess-hist-a".to_string(),
+            run_id: None,
+            turn_id: "turn-seed-a".to_string(),
+            call_id: "call-seed-a".to_string(),
+            kind: PendingControlRequestKind::Interaction,
+            prompt: "Proceed?".to_string(),
+            options: vec!["yes".to_string(), "no".to_string()],
+            multi_select: false,
+            intent: None,
+            state: AskLifecycleState::Pending,
+            created_at_ms: 1_700_000_000_000,
+            answered_at_ms: None,
+        })
+        .expect("upsert persisted ask");
+}
+
+#[tokio::test]
+async fn p2_a_serve_cli_lazy_store_lists_persisted_sessions_without_hydrating_all() {
+    let tmp = std::env::temp_dir().join(format!("pony-serve-p2a-lazy-{}", uuid::Uuid::now_v7()));
+    seed_lazy_sessions_and_ask(&tmp);
+
+    let args = pony_cli::serve_cli::ServeCliArgs {
+        data_dir: Some(tmp.clone()),
+        ..Default::default()
+    };
+    let store = pony_cli::serve_cli::resolve_session_store(&args);
+    assert!(store.is_sparse(), "resolved store must be sparse");
+    assert!(
+        store.loaded_session_ids().is_empty(),
+        "resolved store must start with zero loaded sessions"
+    );
+    assert!(store.ask_store().is_some(), "resolved store must keep ask_store");
+
+    let runtime = AgentRuntimeBuilder::new().session_store(store).build();
+    let sessions_handle = runtime.sessions_handle();
+    let plane = Arc::new(HostControlPlaneBuilder::new().runtime(runtime).build());
+    let handle = HttpControlPlaneServer::bind(Arc::clone(&plane), HttpServerConfig::loopback(0))
+        .await
+        .expect("bind server");
+    let addr = handle.local_addr();
+
+    let (status, body) = send_http_request(addr, "GET", "/v1/sessions", None, None).await;
+    assert_eq!(status, 200);
+    let list_json: Value = serde_json::from_str(&body).expect("json");
+    let ids: Vec<&str> = list_json["sessions"]
+        .as_array()
+        .expect("sessions array")
+        .iter()
+        .filter_map(|item| item["conversationId"].as_str())
+        .collect();
+    assert!(ids.contains(&"sess-hist-a"), "missing sess-hist-a in {ids:?}");
+    assert!(ids.contains(&"sess-hist-b"), "missing sess-hist-b in {ids:?}");
+    assert!(ids.contains(&"sess-hist-c"), "missing sess-hist-c in {ids:?}");
+    assert!(
+        sessions_handle
+            .read()
+            .expect("sessions read")
+            .loaded_session_ids()
+            .is_empty(),
+        "GET /v1/sessions must list metadata without hydrating session contents"
+    );
+
+    let (status, _) = send_http_request(
+        addr,
+        "POST",
+        "/v1/sessions",
+        None,
+        Some(r#"{"sessionId":"sess-hist-a"}"#),
+    )
+    .await;
+    assert_eq!(status, 201);
+    {
+        let guard = sessions_handle.read().expect("sessions read");
+        assert_eq!(
+            guard.loaded_session_ids(),
+            vec!["sess-hist-a".to_string()],
+            "accessing sess-hist-a must hydrate only sess-hist-a"
+        );
+        let hist_a: Vec<&str> = guard
+            .get_session("sess-hist-a")
+            .expect("sess-hist-a loaded")
+            .history
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(hist_a, vec!["hello A", "reply A"]);
+    }
+
+    let (status, appr_body) =
+        send_http_request(addr, "GET", "/v1/sessions/sess-hist-a/approvals", None, None).await;
+    assert_eq!(status, 200, "list durable asks: {appr_body}");
+    assert!(
+        appr_body.contains("ask-p2a-lazy-1"),
+        "expected persisted ask in sparse mode: {appr_body}"
+    );
+    let (status, ans_body) = send_http_request(
+        addr,
+        "POST",
+        "/v1/sessions/sess-hist-a/approvals",
+        None,
+        Some(r#"{"requestId":"ask-p2a-lazy-1","decision":"answer","expectedVersion":1,"answer":{"choice":"yes"}}"#),
+    )
+    .await;
+    assert_eq!(status, 200, "answer durable ask in sparse mode: {ans_body}");
+
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn p2_a_serve_cli_lazy_store_direct_turn_hydrates_only_target_session() {
+    let tmp = std::env::temp_dir().join(format!("pony-serve-p2a-turn-{}", uuid::Uuid::now_v7()));
+    seed_lazy_sessions_and_ask(&tmp);
+
+    let args = pony_cli::serve_cli::ServeCliArgs {
+        data_dir: Some(tmp.clone()),
+        ..Default::default()
+    };
+    let store = pony_cli::serve_cli::resolve_session_store(&args);
+    let runtime = AgentRuntimeBuilder::new().session_store(store).build();
+    let sessions_handle = runtime.sessions_handle();
+    let plane = Arc::new(HostControlPlaneBuilder::new().runtime(runtime).build());
+    let handle = HttpControlPlaneServer::bind(Arc::clone(&plane), HttpServerConfig::loopback(0))
+        .await
+        .expect("bind server");
+    let addr = handle.local_addr();
+
+    let sse_stream = TcpStream::connect(addr).await.expect("connect sse b");
+    let (r_b, mut w_b) = sse_stream.into_split();
+    w_b.write_all(
+        format!("GET /v1/sessions/sess-hist-b/events?min_tier=detail HTTP/1.1\r\nHost: {addr}\r\n\r\n")
+            .as_bytes(),
+    )
+    .await
+    .expect("write sse b");
+    w_b.flush().await.expect("flush sse b");
+    let mut reader_b = BufReader::new(r_b);
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            line.clear();
+            let n = reader_b.read_line(&mut line).await.expect("read sse b");
+            assert!(n > 0);
+            if line.trim() == ": connected" {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("sse b connected");
+
+    let (status, turn_resp) = send_http_request(
+        addr,
+        "POST",
+        "/v1/sessions/sess-hist-b/turns",
+        None,
+        Some(r#"{"message":"follow up B","turnId":"turn-direct-b"}"#),
+    )
+    .await;
+    assert_eq!(status, 202, "direct turn on un-hydrated session: {turn_resp}");
+
+    let mut sse_buf = String::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            line.clear();
+            let n = reader_b.read_line(&mut line).await.expect("read turn b sse");
+            assert!(n > 0);
+            sse_buf.push_str(&line);
+            if sse_buf.contains("turn-direct-b") && line == "\n" {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("receive turn-direct-b event");
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let guard = sessions_handle.read().expect("sessions read");
+            if guard
+                .get_session("sess-hist-b")
+                .is_some_and(|s| s.history.iter().any(|m| m.content.contains("follow up B")))
+            {
+                break;
+            }
+            drop(guard);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("sess-hist-b turn persisted");
+
+    {
+        let guard = sessions_handle.read().expect("sessions read");
+        assert_eq!(
+            guard.loaded_session_ids(),
+            vec!["sess-hist-b".to_string()],
+            "direct turn must hydrate only sess-hist-b, leaving sess-hist-a and sess-hist-c unloaded"
+        );
+        let hist_b: Vec<&str> = guard
+            .get_session("sess-hist-b")
+            .expect("sess-hist-b hydrated")
+            .history
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect();
+        assert!(
+            hist_b.starts_with(&["hello B", "reply B"]),
+            "existing history of sess-hist-b must stay intact after direct turn, got {hist_b:?}"
+        );
+    }
+
+    drop(reader_b);
+    drop(w_b);
+    handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }

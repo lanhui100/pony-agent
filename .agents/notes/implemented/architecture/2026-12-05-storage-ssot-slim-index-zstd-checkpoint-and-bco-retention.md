@@ -18,7 +18,7 @@ Status: implemented
    - 新增 `SessionCheckpoint`（携带 `as_of_seq` 水位、摘要与最近有界窗口 `MAX_CHECKPOINT_HISTORY_ITEMS = 200` / `MAX_CHECKPOINT_TRACE_ITEMS = 100`），以 Zstd 压缩保存至 `checkpoint.zstd`。
    - `log_checkpoint::replay_session_from_checkpoint_or_log` 提供有界冷会话预览/后缀重放入口（命中有效 `checkpoint.zstd` 时仅读取 `seq > as_of_seq` 后缀；缺失或损坏时静默丢弃并回退全量重放），而 `fold::read_session_state` 保持全量 `fold_session(&events)` 以确保元数据、分支 DAG 与记忆字段不丢失。
 4. **`build_context_observations` 淘汰与离线压实脚本升级（`sqlite_session_commit.rs` + `store.rs` + `store_sparse.rs` + `scripts/compact-sessions-db.mjs`）**：
-   - 新增 `BcoRetentionPolicy` 与 `SqliteSessionBackend::prune_build_context_observations`（按 TTL、单会话上限与全库上限淘汰），并已接入 `SessionStore::open_sqlite_at` 与 `open_lazy` 启动生命周期（非只读句柄自动执行）；
+   - 新增 `BcoRetentionPolicy` 与 `SqliteSessionBackend::prune_build_context_observations`（按 TTL、单会话上限与全库上限淘汰），并已接入 `SessionStore::open_sqlite_at` 与 `open_lazy` 启动生命周期（非只读句柄自动执行；后续由 [cli-serve-acp-lazy-session-store](../bug-fix/2026-12-06-cli-serve-acp-lazy-session-store.md) 收敛为启动期有界小批 `prune_build_context_observations_bounded` 并扩展至 `open_lazy_at`）；
    - `scripts/compact-sessions-db.mjs` 新增 `--slim-ssot`（在确认 `session-logs/` 存在后清理 SQLite 四重冗余大列）与 `--prune-bco-days` / `--prune-bco-max`（支持独立执行条数上限淘汰）。
 
 ## Alternatives considered
