@@ -1,7 +1,6 @@
 import { nextTick, type Ref } from "vue";
-import { safeInvoke } from "@/lib/tauri";
 import type { useRuntimeStore } from "@/stores/runtime";
-import { compactRuntimeSession, startGoalRound } from "@/stores/runtime/orchestration";
+import { compactRuntimeSession, startGoalRound, steerRuntimeTurn } from "@/stores/runtime/orchestration";
 import { usePlanStore } from "@/stores/plan";
 import { useGoalStore } from "@/stores/goal";
 import { useTeamStore } from "@/stores/team";
@@ -193,10 +192,7 @@ export function useWorkspaceCommandsAndShortcuts(
       runtimeStore.setSessionNotice("本轮正在收口，请稍候再发送");
       return;
     }
-    const resp = await safeInvoke<{ turnId: string; accepted: boolean } | null>("steer_turn", {
-      turnId,
-      message: trimmed
-    });
+    const resp = await steerRuntimeTurn(turnId, trimmed);
     if (resp?.accepted) {
       draftMessage.value = "";
       // 将插队前属于本轮的既有消息迁移到独立的 pre-steer 分桶（保留原顺序与内容），

@@ -958,7 +958,7 @@ impl AgentRuntime {
                     }
                 }
             };
-            if !control.is_stop_requested(&turn_id) {
+            if !control.is_stop_requested(turn_id) {
                 if let Some(buffered_reasoning) = reasoning_batcher.borrow_mut().flush() {
                     delta_coalescer.borrow_mut().push(None, Some(buffered_reasoning), None);
                 }

@@ -1479,3 +1479,14 @@ export async function compactRuntimeSession(
     force
   });
 }
+
+/** 运行中轮内插队发送（mid-turn steer）：经 Store 层封装 Tauri IPC，符合前端分层门禁。 */
+export async function steerRuntimeTurn(
+  turnId: string,
+  message: string
+): Promise<{ turnId: string; accepted: boolean } | null> {
+  return safeInvoke<{ turnId: string; accepted: boolean } | null>("steer_turn", {
+    turnId,
+    message
+  });
+}
