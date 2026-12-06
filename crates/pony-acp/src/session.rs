@@ -1379,6 +1379,7 @@ impl AcpAgentSession {
             metrics: None,
             error_class: None,
         attention_tier: None,
+        decision_summary: None,
         }
     }
 

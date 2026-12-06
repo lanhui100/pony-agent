@@ -79,6 +79,9 @@ pub struct TurnStreamEvent {
     /// P1-B：事件流注意力分级标签（wire `attentionTier`：`decision` / `milestone` / `detail`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_tier: Option<crate::attention::EventAttentionTier>,
+    /// P1-2：审批与高风险决策事件的结构化决策摘要（wire `decisionSummary`，additive）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_summary: Option<crate::attention::DecisionSummary>,
 }
 
 
