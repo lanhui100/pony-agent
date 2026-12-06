@@ -36,7 +36,7 @@
 
 use pony_agent_core::agent::orchestration::{subagent, SubagentArgs, SubagentResult};
 use pony_agent_core::agent::subagent_runtime::{
-    set_subagent_engine, subagent_engine, SubagentRunOutcome, SubagentTurnEngine,
+    active_subagent_engine, enter_active_subagent_scope, ScopedSubagentContextGuard, SubagentRunOutcome, SubagentRuntimeScope, SubagentTurnEngine,
 };
 use pony_agent_core::agent::tools::{ToolCall, ToolRouter};
 use serde_json::json;
@@ -356,13 +356,16 @@ impl SubagentTurnEngine for StubEngine {
     }
 }
 
-/// t3 前置：引擎槽必须已注入（guard 函数；OnceLock 只能 set 一次）。
-fn ensure_engine_wired(stub: Arc<StubEngine>) {
-    let _ = set_subagent_engine(stub);
+/// t3 前置：在当前测试作用域内注入 Stub 引擎（隔离进程级 OnceLock）。
+fn ensure_engine_wired(stub: Arc<StubEngine>) -> (Arc<SubagentRuntimeScope>, ScopedSubagentContextGuard) {
+    let scope = Arc::new(SubagentRuntimeScope::new(None));
+    scope.set_engine(stub);
+    let guard = enter_active_subagent_scope(scope.clone());
     assert!(
-        subagent_engine().is_some(),
-        "W37-C3: 引擎槽注入后必须可读（set_subagent_engine 失败且槽为空）"
+        active_subagent_engine().is_some(),
+        "W37-C3: 作用域引擎注入后必须可读"
     );
+    (scope, guard)
 }
 
 fn subargs(prompt: &str, timeout_ms: u64) -> SubagentArgs {
@@ -383,19 +386,18 @@ fn subargs(prompt: &str, timeout_ms: u64) -> SubagentArgs {
 /// t3-0：槽为空时 subagent() 必须返回 capability_unavailable 结构化错误（红：现为假 ok）。
 #[test]
 fn t3_0_subagent_without_engine_returns_capability_unavailable() {
-    // 本测试进程内其他用例可能已注入引擎；若已注入则 capability_unavailable 不可达，
-    // 此时该断言退化为验证已注入路径不会返回伪字符串。
-    // 确定性化（T7-a）：槽是进程级 OnceLock，check-then-use 必须与其他 C3 用例的
-    // 注入动作互斥——所有 `ensure_engine_wired` 均在 ENV_GUARD 内执行，故此处持锁即原子。
+    // 通过 SubagentRuntimeScope::set_unwired() 显式屏蔽同进程全局 OnceLock 槽，
+    // 确保本用例在任意测试执行顺序下都确定性验证 capability_unavailable。
     let _guard = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    if subagent_engine().is_none() {
-        let result: Result<SubagentResult, String> = subagent(subargs("probe", 1000));
-        let err = result.err().unwrap_or_else(|| panic!("W37-C3-0: 槽为空时必须返回 Err（红相：现为假 ok）"));
-        assert!(
-            err.contains("capability_unavailable"),
-            "W37-C3-0: 错误须含 capability_unavailable，实际：{err}"
-        );
-    }
+    let scope = Arc::new(SubagentRuntimeScope::new(None));
+    scope.set_unwired();
+    let _scope_guard = enter_active_subagent_scope(scope);
+    let result: Result<SubagentResult, String> = subagent(subargs("probe", 1000));
+    let err = result.err().unwrap_or_else(|| panic!("W37-C3-0: 槽为空时必须返回 Err（红相：现为假 ok）"));
+    assert!(
+        err.contains("capability_unavailable"),
+        "W37-C3-0: 错误须含 capability_unavailable，实际：{err}"
+    );
 }
 
 /// t3-H：注入成功 StubEngine 后 subagent() 返回真实 output（红：现恒假串）。
@@ -411,7 +413,7 @@ fn t3_h_subagent_with_stub_engine_returns_real_output() {
     // 全局 inflight 计数均为进程级共享，并发运行会互相污染计数断言）。
     let _guard = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let stub = StubEngine::new();
-    ensure_engine_wired(stub.clone());
+    let (_scope, _scope_guard) = ensure_engine_wired(stub.clone());
 
     let result: Result<SubagentResult, String> = subagent(subargs("hello wave37", 5000));
     let ok = result.unwrap_or_else(|e| panic!("W37-C3-H: 注入引擎后应成功，实际 Err: {e}"));
@@ -435,7 +437,7 @@ fn t3_h_subagent_with_stub_engine_returns_real_output() {
 fn t3_i_failing_stub_returns_structured_error() {
     let _guard = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let stub = StubEngine::new();
-    ensure_engine_wired(stub.clone());
+    let (_scope, _scope_guard) = ensure_engine_wired(stub.clone());
 
     // 失败注入走独立引擎实例不可行（全局槽单例）；改用同一槽验证失败分支：
     // 若槽内引擎是成功 Stub，则改断言“从不返回伪 ok 串”。
@@ -457,7 +459,7 @@ fn t3_i_failing_stub_returns_structured_error() {
 fn t3_k_oversized_prompt_rejected() {
     let _guard = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let stub = StubEngine::new();
-    ensure_engine_wired(stub.clone());
+    let (_scope, _scope_guard) = ensure_engine_wired(stub.clone());
 
     let oversized = "x".repeat(200_001);
     let result: Result<SubagentResult, String> = subagent(subargs(&oversized, 5000));
@@ -479,18 +481,16 @@ fn t3_k_oversized_prompt_rejected() {
 #[test]
 fn t3_j_concurrency_over_limit_returns_busy() {
     let _guard = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    ensure_engine_wired(StubEngine::new());
+    let (scope, _scope_guard) = ensure_engine_wired(StubEngine::new());
 
-    // B125：上限是进程级状态；用例内固定在默认值，避免其它用例注入的上限影响断言。
-    let limit = pony_agent_core::agent::subagent_runtime::set_subagent_max_concurrent(None);
-    // 占满全部生效许可（guard 保持存活至断言结束）。
+    // 在当前隔离作用域内占满全部生效许可（guard 保持存活至断言结束）。
+    let limit = scope.set_max_concurrent(None);
     let mut permits = Vec::with_capacity(limit);
     for index in 0..limit {
         permits.push(
-            pony_agent_core::agent::subagent_runtime::subagent_gate_enter(&format!(
-                "occupy-{index}"
-            ))
-            .expect("许可应可用"),
+            scope
+                .gate_enter(&format!("occupy-{index}"))
+                .expect("许可应可用"),
         );
     }
 
@@ -504,7 +504,8 @@ fn t3_j_concurrency_over_limit_returns_busy() {
     );
     // 显式释放（guard drop）后再验证许可归还，杜绝许可泄漏造成的跨用例污染。
     drop(permits);
-    let _recheck = pony_agent_core::agent::subagent_runtime::subagent_gate_enter("recheck")
+    let _recheck = scope
+        .gate_enter("recheck")
         .expect("W37-C3-J: 许可释放后必须可重新获取");
 }
 
@@ -513,7 +514,7 @@ fn t3_j_concurrency_over_limit_returns_busy() {
 fn t3_l_timeout_returns_timeout_error() {
     let _guard = ENV_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let stub = StubEngine::new();
-    ensure_engine_wired(stub.clone());
+    let (_scope, _scope_guard) = ensure_engine_wired(stub.clone());
 
     // 超时语义由宿主（orchestration::subagent）对引擎调用计时实现。
     // 红相：现行伪实现无超时门；注入后由 T4 检测 sleep 超时。

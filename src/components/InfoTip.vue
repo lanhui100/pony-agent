@@ -12,8 +12,22 @@ const isOpen = ref(false);
 const top = ref(0);
 const left = ref(0);
 
+function detachViewportListeners() {
+  window.removeEventListener("resize", onViewportChange);
+  window.removeEventListener("scroll", onViewportChange, true);
+}
+
+function attachViewportListeners() {
+  window.addEventListener("resize", onViewportChange);
+  window.addEventListener("scroll", onViewportChange, true);
+}
+
 function closeTip() {
+  if (!isOpen.value) {
+    return;
+  }
   isOpen.value = false;
+  detachViewportListeners();
 }
 
 function updatePosition() {
@@ -44,6 +58,9 @@ function updatePosition() {
 }
 
 async function openTip() {
+  if (!isOpen.value) {
+    attachViewportListeners();
+  }
   isOpen.value = true;
   await nextTick();
   updatePosition();
@@ -55,12 +72,8 @@ function onViewportChange() {
   }
 }
 
-window.addEventListener("resize", onViewportChange);
-window.addEventListener("scroll", onViewportChange, true);
-
 onBeforeUnmount(() => {
-  window.removeEventListener("resize", onViewportChange);
-  window.removeEventListener("scroll", onViewportChange, true);
+  detachViewportListeners();
 });
 </script>
 

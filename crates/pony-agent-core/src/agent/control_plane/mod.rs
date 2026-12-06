@@ -295,6 +295,28 @@ impl HostControlPlaneBuilder {
         self
     }
 
+    /// P1-3：启用单机默认 SQLite 单写队列快照 + 本地内容寻址 Blob 存储（位于 `sessions.db` 同目录）。
+    #[must_use]
+    pub fn with_default_local_storage(mut self) -> Self {
+        let base = pony_storage::sqlite_session::default_sqlite_path();
+        let db_path = base.with_file_name("session-snapshots.db");
+        let blob_dir = base.with_file_name("blobs");
+        match pony_storage::storage_port::CompositeStoragePort::local_sqlite(&db_path, blob_dir) {
+            Ok(port) => {
+                self.storage_port = Some(Arc::new(port));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "control_plane",
+                    path = %db_path.display(),
+                    error = %error,
+                    "[pony-agent] failed to open local sqlite storage port; falling back to in-memory"
+                );
+            }
+        }
+        self
+    }
+
     /// P1-C：显式配置热会话内存 LRU 闲置换出参数。
     #[must_use]
     pub fn session_cache_config(
@@ -692,10 +714,32 @@ impl DesktopHostPreset {
 fn approval_pending_projection(
     request: &crate::agent::tool_runtime::PendingControlRequest,
 ) -> serde_json::Value {
+    let option_labels: Vec<String> = request
+        .options
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .or_else(|| v.get("label").and_then(serde_json::Value::as_str).map(str::to_string))
+                        .or_else(|| v.get("id").and_then(serde_json::Value::as_str).map(str::to_string))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let decision_summary = pony_protocol::attention::DecisionSummary::for_approval(
+        &request.descriptor_id,
+        request.prompt.as_deref().unwrap_or(""),
+        &option_labels,
+    );
     serde_json::json!({
         "requestId": request.request_id,
         "version": request.version,
         "requestKind": "approval",
+        "attentionTier": pony_protocol::attention::EventAttentionTier::Decision,
+        "decisionSummary": decision_summary,
         "sessionId": request.session_id,
         "runId": request.run_id,
         "turnId": request.turn_id,
@@ -1481,7 +1525,8 @@ impl HostControlPlane {
         })
     }
 
-    pub fn start_turn_stream<S: TurnEventSink>(&self, sink: &S, command: StartTurnStreamCommand) {
+    pub fn start_turn_stream<S: TurnEventSink>(&self, sink: &S, mut command: StartTurnStreamCommand) {
+        self.inject_mailbox_into_turn_input(&mut command.input);
         // C1（ask-resume）：宿主流式轮现在在**真实 graph run** 内执行，从而挂起的 Ask 持有
         // run 身份、作答后可续轮。实现与"准备失败 ⇒ 回落旧无 run 事实路径"的兜底语义见
         // `ask_resume_commands.rs`（`start_ask_aware_turn_stream` / `start_turn_stream_legacy`）。
@@ -1506,8 +1551,9 @@ impl HostControlPlane {
     pub fn start_turn_stream_checked<S: TurnEventSink>(
         &self,
         sink: &S,
-        command: StartTurnStreamCommand,
+        mut command: StartTurnStreamCommand,
     ) -> Result<TurnStreamOutcome, String> {
+        self.inject_mailbox_into_turn_input(&mut command.input);
         let turn_id = command.turn_id.clone();
         let recording = RecordingTurnEventSink::new(sink);
         match self.start_ask_aware_turn_stream(&recording, command) {

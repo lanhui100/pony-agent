@@ -16,7 +16,7 @@ pub use self::control_requests::{
 pub(crate) use self::control_requests::{
     ASK_RESUME_CONTINUATION_PROMPT, ask_answer_values, ask_selected_index,
     build_approval_resume_turn_input, close_pending_request_overlay, dispatch_approval_resume,
-    report_control_request_error, spawn_model_discovery, submit_ask_answers,
+    report_control_request_error, spawn_model_discovery, PlanReviewAction, plan_review_answer_json, submit_ask_answer_json, submit_ask_answers,
     sync_pending_control_request,
 };
 pub use self::goal_runner::{

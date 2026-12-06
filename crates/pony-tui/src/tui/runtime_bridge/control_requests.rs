@@ -740,6 +740,51 @@ pub(crate) fn submit_ask_answers(
     tx: &Sender<UiEvent>,
     answers: Vec<(String, Vec<String>)>,
 ) -> Option<String> {
+    let answer_json = ask_answer_json(&answers);
+    submit_ask_answer_json(state, control_plane, tx, answer_json, answers)
+}
+
+/// 构造方案审阅的结构化回答载荷：
+/// - 批准：`{"answer": approve_label}`；
+/// - 要求修改：`{"answer": keep_planning_label, "approved": false, "feedback": ...}`，
+///   确保用户输入任何文本（哪怕是「批准执行」/「approve」）也绝不会误触发批准解锁。
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PlanReviewAction {
+    Approve,
+    KeepPlanning,
+}
+
+pub(crate) fn plan_review_answer_json(
+    action: PlanReviewAction,
+    approve_label: &str,
+    keep_planning_label: &str,
+    feedback: Option<&str>,
+) -> serde_json::Value {
+    if matches!(action, PlanReviewAction::Approve) {
+        serde_json::json!({ "answer": approve_label })
+    } else {
+        let trimmed = feedback.map(str::trim).filter(|s| !s.is_empty());
+        match trimmed {
+            Some(fb) => serde_json::json!({
+                "answer": keep_planning_label,
+                "approved": false,
+                "feedback": fb,
+            }),
+            None => serde_json::json!({
+                "answer": keep_planning_label,
+                "approved": false,
+            }),
+        }
+    }
+}
+
+pub(crate) fn submit_ask_answer_json(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    tx: &Sender<UiEvent>,
+    answer_json: serde_json::Value,
+    answers: Vec<(String, Vec<String>)>,
+) -> Option<String> {
     let (request_id, version, run_id) = state
         .pending_request
         .as_ref()
@@ -755,7 +800,7 @@ pub(crate) fn submit_ask_answers(
     // 契约 §4：CAS 是**作用域**四元组，作用域由 `answer_ask_in_session(state.session_id, ..)`
     // 直接透传 —— 客户端不再自行预判（那会与宿主真值双份维护并可能误拒合法作答）；
     // 冲突/越权一律由宿主以稳定错误码拒绝，再由 `report_control_request_error` 转成中文文案。
-    let answer_json = ask_answer_json(&answers);
+
     let mut resume_target: Option<String> = None;
     // F2（复审）：作答成功后本端会**立刻**清句柄（消除 500ms 轮询抢跑），因此必须在清之前
     // 把句柄快照留给失败上报 —— 否则 resume 失败时回读 state 只能得到「原因不明」的兜底文案。

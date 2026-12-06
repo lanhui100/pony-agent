@@ -335,6 +335,67 @@ impl HostControlPlane {
         &self.mailbox
     }
 
+    /// P1-2：通过控制面统一投递异步信箱消息（支持 `delivery_id` 幂等、静默注入与唤醒投递），
+    /// 并按唤醒语义在事件总线发布带分级标签的 `mailbox:delivered` 控制面事件。
+    pub fn deliver_mailbox_message(
+        &self,
+        request: crate::agent::mailbox::MailboxDeliverRequest,
+    ) -> Result<crate::agent::mailbox::MailboxDeliverOutcome, String> {
+        let target = request.target.trim().to_string();
+        let outcome = self.mailbox.deliver(request, now_event_ms())?;
+        let tier = if outcome.should_wake {
+            pony_protocol::attention::EventAttentionTier::Milestone
+        } else {
+            pony_protocol::attention::EventAttentionTier::Detail
+        };
+        self.event_bus.publish_control_event(
+            &target,
+            "mailbox:delivered",
+            &outcome.message_id,
+            tier,
+            &serde_json::json!({
+                "messageId": outcome.message_id,
+                "deduplicated": outcome.deduplicated,
+                "shouldWake": outcome.should_wake,
+                "pendingInboxLen": outcome.pending_inbox_len,
+                "mode": outcome.mode,
+            }),
+        );
+        Ok(outcome)
+    }
+
+    /// P1-2：消费指定会话的待读信箱消息并格式化为上下文前缀；无待读消息返回 `None`。
+    pub fn drain_mailbox_context(&self, session_id: &str) -> Option<String> {
+        let drained = self.mailbox.drain(session_id);
+        if drained.is_empty() {
+            return None;
+        }
+        let mut lines = Vec::with_capacity(drained.len() + 1);
+        lines.push("[Inbox Messages]".to_string());
+        for msg in drained {
+            let sender = msg.sender.as_deref().unwrap_or("system");
+            lines.push(format!("- ({sender}): {}", msg.content));
+        }
+        Some(lines.join("
+"))
+    }
+
+    /// P1-2：回合启动前自动把该会话已积压的静默/唤醒信箱消息注入模型输入，同时保持用户 `display_message` 干净。
+    pub(super) fn inject_mailbox_into_turn_input(&self, input: &mut crate::agent::runtime::TurnInput) {
+        let Some(sid) = input.session_id.as_deref() else {
+            return;
+        };
+        let Some(prefix) = self.drain_mailbox_context(sid) else {
+            return;
+        };
+        if input.display_message.is_none() {
+            input.display_message = Some(input.message.clone());
+        }
+        input.message = format!("{prefix}
+
+{}", input.message);
+    }
+
     /// P1-C：获取本控制面实例隔离的可演进存储端口（Blob + 会话快照）。
     pub fn storage_port(&self) -> &Arc<dyn pony_storage::storage_port::StoragePort> {
         &self.storage_port
@@ -343,6 +404,67 @@ impl HostControlPlane {
     /// P1-C：获取本控制面实例隔离的热会话内存 LRU 闲置换出缓存。
     pub fn session_cache(&self) -> &Arc<pony_storage::session_lru::SessionLruCache<String>> {
         &self.session_cache
+    }
+
+    /// P1-3：持久化会话快照（经 `StoragePort` 单写队列落盘）并同步刷新热会话 LRU 缓存。
+    pub fn save_tiered_session_snapshot(
+        &self,
+        session_id: &str,
+        payload: &str,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        self.storage_port
+            .sessions()
+            .save_snapshot_json(session_id, payload)?;
+        let _ = self
+            .session_cache
+            .put(session_id, payload.to_string(), payload.len(), now_ms);
+        Ok(())
+    }
+
+    /// P1-3：分层读取会话快照——优先命中热 `SessionLruCache`，miss 时从 `StoragePort` 回读并回填热缓存。
+    pub fn load_tiered_session_snapshot(
+        &self,
+        session_id: &str,
+        now_ms: u64,
+    ) -> Result<Option<String>, String> {
+        if let Some(hit) = self.session_cache.get(session_id, now_ms) {
+            return Ok(Some(hit));
+        }
+        let loaded = self.storage_port.sessions().load_snapshot_json(session_id)?;
+        if let Some(ref payload) = loaded {
+            let _ = self
+                .session_cache
+                .put(session_id, payload.clone(), payload.len(), now_ms);
+        }
+        Ok(loaded)
+    }
+
+    /// P1-3：按空闲 TTL 换出热缓存中的闲置会话（持久化快照保留在 `StoragePort`，随时可快读恢复）。
+    pub fn evict_idle_session_snapshots(&self, now_ms: u64) -> Vec<String> {
+        self.session_cache.evict_idle(now_ms)
+    }
+
+    /// P1-3：超大工具输出/附件按 16 KiB 阈值自动外置为 Blob 指针，小载荷保持内联。
+    pub fn externalize_tool_output(
+        &self,
+        text: &str,
+        content_type: &str,
+    ) -> Result<pony_storage::storage_port::ExternalizedPayload, String> {
+        pony_storage::storage_port::externalize_text(
+            self.storage_port.blobs(),
+            text,
+            pony_storage::storage_port::DEFAULT_BLOB_INLINE_THRESHOLD_BYTES,
+            content_type,
+        )
+    }
+
+    /// P1-3：还原内联或外置 Blob 指针对应的完整文本。
+    pub fn resolve_tool_output(
+        &self,
+        payload: &pony_storage::storage_port::ExternalizedPayload,
+    ) -> Result<String, String> {
+        pony_storage::storage_port::resolve_text(self.storage_port.blobs(), payload)
     }
 
     /// P2-A：获取本控制面实例隔离的实时 SSE/控制面事件总线。
@@ -491,17 +613,28 @@ impl HostControlPlane {
                         ) && snap.updated_at_ms >= ask.created_at_ms
                     });
                     if !overridden_by_terminal {
+                        let (kind_state, phase_detail) = match ask.kind {
+                            pony_protocol::control_types::PendingControlRequestKind::ExternalEvent => {
+                                (AgentRuntimeStateKind::WaitingExternal, "waiting_external_event")
+                            }
+                            pony_protocol::control_types::PendingControlRequestKind::SubtaskWait => {
+                                (AgentRuntimeStateKind::WaitingExternal, "waiting_subtask")
+                            }
+                            pony_protocol::control_types::PendingControlRequestKind::Interaction
+                            | pony_protocol::control_types::PendingControlRequestKind::Approval => {
+                                (AgentRuntimeStateKind::WaitingApproval, "pending_ask")
+                            }
+                        };
                         return AgentRuntimeStateSnapshot {
                             session_id: session_id.to_string(),
-                            state: AgentRuntimeStateKind::WaitingApproval,
-                            phase_detail: Some("pending_ask".to_string()),
+                            state: kind_state,
+                            phase_detail: Some(phase_detail.to_string()),
                             started_at_ms: Some(ask.created_at_ms),
                             updated_at_ms: ask.created_at_ms,
                             lease_expires_at_ms: None,
                             blocking_reason: Some(ask.prompt.clone()),
                             pending_ask_id: Some(ask.request_id.clone()),
-                            allowed_actions: AgentRuntimeStateKind::WaitingApproval
-                                .default_allowed_actions(),
+                            allowed_actions: kind_state.default_allowed_actions(),
                         };
                     }
                 }
