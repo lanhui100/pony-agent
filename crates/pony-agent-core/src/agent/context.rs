@@ -52,7 +52,7 @@ pub use crate::agent::system_prompt_template::agent_team_policy_prompt;
 /// 唯一真源是 `crate::agent::tools::subagent_runtime_wired()`（与工具面 10 处 fail-closed 门同源）；
 /// 本函数委托 `system_prompt_template::team_policy_injected()`，后者是同一函数的引用点。
 pub fn agent_team_policy_enabled() -> bool {
-    crate::agent::system_prompt_template::team_policy_injected()
+    crate::agent::tools::subagent_runtime_wired()
 }
 
 /// 稳定层里除 BASE 之外额外注入的 System 消息条数（0 或 1）。

@@ -256,7 +256,6 @@ static SUBAGENT_ENGINE: OnceLock<Arc<dyn SubagentTurnEngine>> = OnceLock::new();
 
 /// 注册全局子代理引擎；重复注册返回 Err。
 pub fn set_subagent_engine(eng: Arc<dyn SubagentTurnEngine>) -> Result<(), String> {
-    crate::agent::ensure_runtime_bridges();
     SUBAGENT_ENGINE.set(eng).map_err(|_| {
         "subagent engine already set".to_string()
     })
@@ -459,7 +458,6 @@ impl SubagentRuntimeScope {
 
     /// 绑定或替换本作用域的子代理引擎。
     pub fn set_engine(&self, eng: Arc<dyn SubagentTurnEngine>) {
-        crate::agent::ensure_runtime_bridges();
         let mut guard = self
             .engine
             .write()
@@ -471,7 +469,6 @@ impl SubagentRuntimeScope {
     ///
     /// 主要用于隔离需要验证未接线 fail-closed / 无引擎回落路径的测试与受控场景。
     pub fn set_unwired(&self) {
-        crate::agent::ensure_runtime_bridges();
         let mut guard = self
             .engine
             .write()
@@ -1007,6 +1004,7 @@ impl HostTurnEngine {
         let max_tokens = request.max_tokens.or_else(|| preset_policy.as_ref().and_then(|p| p.max_tokens));
         let parent_turn_cancel = request.cancellation.cloned();
         let turn_cancel = Arc::new(pony_protocol::budget::CancellationToken::new());
+        if let Some(tok) = child_token.as_ref() { let tc = Arc::clone(&turn_cancel); tok.on_cancel(move || tc.cancel()); }
         if parent_turn_cancel
             .as_deref()
             .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)

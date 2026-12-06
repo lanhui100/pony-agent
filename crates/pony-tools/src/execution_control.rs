@@ -285,6 +285,28 @@ impl ExecutionControlRegistry {
         state.tokens.get(turn_id).cloned()
     }
 
+    /// P0-2：列出指定会话下所有仍在运行且尚未置位停止的 `turn_id`（供级联取消树联动停止）。
+    pub fn active_turn_ids_for_session(&self, session_id: &str) -> Vec<String> {
+        let target = session_id.trim();
+        if target.is_empty() {
+            return Vec::new();
+        }
+        let state = self.state.lock().unwrap_or_else(|e| {
+            tracing::warn!(target: "control_plane", error = %e, "[pony-agent] execution control lock poisoned");
+            e.into_inner()
+        });
+        state
+            .turns
+            .values()
+            .filter(|cp| {
+                cp.session_id.as_deref() == Some(target)
+                    && cp.status == "running"
+                    && cp.stop_requested_at_ms.is_none()
+            })
+            .map(|cp| cp.turn_id.clone())
+            .collect()
+    }
+
     pub fn is_stop_requested(&self, turn_id: &str) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| {
             tracing::warn!(target: "control_plane", error = %e, "[pony-agent] execution control lock poisoned");
@@ -539,5 +561,18 @@ mod tests {
             checkpoint.submission_command.as_deref(),
             Some("start_graph_run_stream")
         );
+    }
+
+    #[test]
+    fn active_turn_ids_for_session_filters_running_unstopped_turns() {
+        let reg = ExecutionControlRegistry::new();
+        reg.register_turn("t-run", Some("sess-1"), None);
+        reg.register_turn("t-stopped", Some("sess-1"), None);
+        reg.register_turn("t-other", Some("sess-2"), None);
+        let _ = reg.request_stop("t-stopped", StopReason::User);
+
+        let active = reg.active_turn_ids_for_session("sess-1");
+        assert_eq!(active, vec!["t-run".to_string()]);
+        assert!(reg.active_turn_ids_for_session("   ").is_empty());
     }
 }
