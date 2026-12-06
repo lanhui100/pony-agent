@@ -813,7 +813,7 @@ impl SessionLogStore {
     ///
     /// 同一 id 出现在多个 cwd 分组下 ⇒ [`LogStoreError::SessionDirAmbiguous`]：宁可失败
     /// 也不猜，避免读到错误项目的同名会话。
-    fn resolve_session_dir(&self, session_id: &str) -> Result<PathBuf, LogStoreError> {
+    pub(crate) fn resolve_session_dir(&self, session_id: &str) -> Result<PathBuf, LogStoreError> {
         let encoded = encode_session_id_segment(session_id)?;
         let groups = self.cwd_groups()?;
         let mut hits = Vec::new();
