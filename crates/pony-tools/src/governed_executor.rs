@@ -290,7 +290,6 @@ impl GovernedPolicyEvaluator {
         &self,
         descriptor: &crate::tools::ToolDescriptor,
         session_id: Option<&str>,
-        _plan_execution_approval: Option<&crate::dispatcher::PlanExecutionApproval>,
         workspace_root: Option<&str>,
         tool_authorization_mode: Option<&str>,
         json_arguments: &Value,
@@ -540,7 +539,7 @@ impl ToolPolicyEvaluator for GovernedPolicyEvaluator {
     ) -> PermissionDecision {
         // 上下文无关的旧 seam（既有单元/集成测试直接调用）：无注入会话事实，
         // 草稿门禁按 fail-closed 规则处理（C-138-4）。旧 seam 无宿主审批（None）。
-        self.decide_with_context(descriptor, None, None, None, None, final_arguments)
+        self.decide_with_context(descriptor, None, None, None, final_arguments)
     }
 
     fn evaluate_with_context(
@@ -592,7 +591,6 @@ impl ToolPolicyEvaluator for GovernedPolicyEvaluator {
         self.decide_with_context(
             descriptor,
             context.session_id.as_deref(),
-            context.plan_execution_approval.as_ref(),
             context.workspace_root.as_deref(),
             context.tool_authorization_mode.as_deref(),
             final_arguments,
@@ -647,11 +645,39 @@ impl PrimitiveToolHandler for RouterPrimitiveHandler {
     }
 }
 
-/// Build a fail-closed `code: message` handler error from a legacy `ToolResult.output`, preferring
-/// the structured `error.code`/`error.message` when present so the dispatcher's `handler_failure`
-/// can lift a known code.
+/// Build a fail-closed handler error from a legacy `ToolResult.output`.
+///
+/// When `output` is already a structured `{ "ok": false, "error": { "code", "message", ... }, ... }`
+/// JSON payload, preserve the entire JSON object verbatim (backfilling `error.kind` if absent) so
+/// diagnostic fields like `stdout`/`stderr`/`exitCode`/`exitCodeClass` survive bridge dispatch.
+/// Otherwise fall back to `code: message` or `handler_error: <raw>`.
 fn legacy_error_message(output: &str) -> String {
-    if let Ok(value) = serde_json::from_str::<Value>(output) {
+    if let Ok(mut value) = serde_json::from_str::<Value>(output) {
+        if let Some(obj) = value.as_object_mut() {
+            if obj.get("ok").and_then(Value::as_bool) == Some(false) {
+                if let Some(error) = obj.get_mut("error").and_then(Value::as_object_mut) {
+                    let code = error
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(ToOwned::to_owned);
+                    let has_message = error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .is_some_and(|value| !value.is_empty());
+                    if let (Some(code), true) = (code, has_message) {
+                        if error.get("kind").and_then(Value::as_str).is_none() {
+                            error.insert("kind".to_string(), Value::String(code));
+                        }
+                        if let Ok(serialized) = serde_json::to_string(&value) {
+                            return serialized;
+                        }
+                    }
+                }
+            }
+        }
         if let Some(error) = value.get("error") {
             let code = error
                 .get("code")
@@ -1578,7 +1604,6 @@ mod tests {
             Some("worker-1"),
             None,
             None,
-            None,
             &serde_json::json!({}),
         );
         assert_eq!(worker_ask.verdict, PermissionVerdict::Deny);
@@ -1588,7 +1613,6 @@ mod tests {
         let interactive_ask = eval.decide_with_context(
             ask_desc,
             Some("interactive-1"),
-            None,
             None,
             None,
             &serde_json::json!({}),
@@ -1604,7 +1628,6 @@ mod tests {
             Some("auditor-1"),
             None,
             None,
-            None,
             &serde_json::json!({}),
         );
         assert_eq!(auditor_write.verdict, PermissionVerdict::Deny);
@@ -1613,7 +1636,6 @@ mod tests {
         let custom_write = eval.decide_with_context(
             write_desc,
             Some("custom-1"),
-            None,
             None,
             None,
             &serde_json::json!({}),
@@ -1627,9 +1649,58 @@ mod tests {
             Some("custom-1"),
             None,
             None,
-            None,
             &serde_json::json!({}),
         );
         assert_ne!(custom_read.decision_source, "session_tool_policy_deny");
+    }
+
+    #[test]
+    fn governed_run_preserves_stdout_and_stderr_on_non_zero_exit() {
+        let workspace = std::env::temp_dir().join(format!(
+            "pony-governed-run-stderr-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&workspace);
+        let executor = build_governed_executor_with_sandbox_backend(
+            Some(workspace),
+            None,
+            Some(Arc::new(crate::sandbox::TestSandboxBackend::available())),
+        );
+        let command = if cfg!(windows) {
+            "echo out-line && echo err-line 1>&2 && exit /b 1"
+        } else {
+            "echo out-line; echo err-line >&2; exit 1"
+        };
+        let result = executor.execute(&ToolCall {
+            call_id: Some("call-run-stderr".to_string()),
+            name: "Run".to_string(),
+            arguments: json!({
+                "command": command,
+                "description": "test non-zero stderr"
+            }),
+            plan: None,
+        });
+        assert_eq!(result.status, "error", "unexpected result: {}", result.output);
+        let parsed: Value = serde_json::from_str(&result.output).expect("run output json");
+        assert_eq!(parsed["error"]["code"], "non_zero_exit", "raw output: {}", result.output);
+        assert_eq!(parsed["error"]["kind"], "non_zero_exit");
+        assert_eq!(parsed["ok"], false);
+        assert_eq!(parsed["exitCode"], 1);
+        assert!(
+            parsed["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("out-line"),
+            "stdout must be preserved on non_zero_exit: {}",
+            result.output
+        );
+        assert!(
+            parsed["stderr"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("err-line"),
+            "stderr must be preserved on non_zero_exit: {}",
+            result.output
+        );
     }
 }

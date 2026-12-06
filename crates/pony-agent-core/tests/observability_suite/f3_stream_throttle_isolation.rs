@@ -332,7 +332,6 @@ fn turn_input(session_id: &str) -> TurnInput {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     }
 }
 
