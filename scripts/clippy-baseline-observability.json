@@ -672,7 +672,7 @@
     },
     "linux": {
       "toolchain": "rustc 1.91.1 (ed61e7d7e 2025-11-07) / clippy 0.1.91 (ed61e7d7e2 2025-11-07)",
-      "generated_at": "2026-11-30T03:35:47.847Z",
+      "generated_at": "2026-12-05T02:31:40.267Z",
       "lints_sha256": "0a03b8cf4f934595f7083e327b27f9460e48c0c616f77b08e86afdfccb805913",
       "entries": [
         {
@@ -693,7 +693,7 @@
         {
           "lint": "clippy::as_conversions",
           "path": "crates/pony-observability/src/otel/mod.rs",
-          "count": 10
+          "count": 8
         },
         {
           "lint": "clippy::as_conversions",
@@ -778,7 +778,7 @@
         {
           "lint": "clippy::cast_possible_truncation",
           "path": "crates/pony-observability/src/otel/mod.rs",
-          "count": 2
+          "count": 1
         },
         {
           "lint": "clippy::cast_possible_truncation",
@@ -968,11 +968,6 @@
         {
           "lint": "clippy::large_enum_variant",
           "path": "crates/pony-protocol/src/turn_event.rs",
-          "count": 1
-        },
-        {
-          "lint": "clippy::manual_clamp",
-          "path": "crates/pony-observability/src/otel/mod.rs",
           "count": 1
         },
         {
@@ -1224,11 +1219,6 @@
           "lint": "clippy::unwrap_or_default",
           "path": "crates/pony-observability/src/otel/mod.rs",
           "count": 3
-        },
-        {
-          "lint": "clippy::unwrap_used",
-          "path": "crates/pony-observability/src/ponysentry/sanitizer.rs",
-          "count": 12
         },
         {
           "lint": "clippy::unwrap_used",

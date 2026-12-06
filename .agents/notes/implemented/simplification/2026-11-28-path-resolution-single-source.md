@@ -38,9 +38,7 @@ Status: implemented
    `tui::build_control_plane` 与 `pony-cli` 的 `CliArgs::default` 改调它。
 4. **网关兜底选择形状单源化**：`pony_provider::config::gateway_fallback_selection(gateway_url, api_key, model)`
    固化「注册表未命中时的兜底形状」（base_url 补 `/v1`、固定 `ponyllm` 命名、温度/输出上限、能力位）。
-   两处 `DynamicProviderResolver` 的 `resolve_provider_selection` 改调它，**选择策略仍各自持有**：
-   TUI 是注册表优先（wave-36b 修过 401），CLI 当前恒走网关。二者语义差异已单独立项
-   `B1795839268766`（`--provider` 旗标被 CLI 忽略），改语义需人工裁决，本记录不动它。
+   两处 `DynamicProviderResolver` 的 `resolve_provider_selection` 改调它；2026-12-04（`B1795839268766`，见 `implemented/bug-fix/2026-12-04-cli-provider-registry-alignment.md`）已完成 CLI 与 TUI 选择策略对齐（注册表优先，显式 `--gateway`/`--api-key` 覆盖回落网关）。
 5. **内存会话后端单源化**：`pony_test_support::memory_only_session_store()` 改为直接返回
    `pony_storage::session::SessionStore::memory_only()`，删除测试支持 crate 里逐字重复的
    `MemorySessionBackend` 实现与临时附件目录回收逻辑。
@@ -112,6 +110,4 @@ crates/pony-storage/src/session/store.rs:371
   控制面与下载两套超时 / `ponysentry/client.rs` 上报超时）差异全在**参数**（超时、user-agent、
   redirect policy）。抽一个参数转发工厂只是浅模块（Deletion Test：删掉它复杂度不会扩散，只是把
   参数搬个位置），故保留各自构造。
-- **同批未收敛、已单独立项**：`DynamicProviderResolver` 在 TUI 与 CLI 的**选择策略**差异
-  （TUI 注册表优先、CLI 恒走网关并忽略 `--provider`）涉及 CLI 对外行为，按红线留待人工裁决，
-  见 `B1795839268766`（`[DISCOVERED]`）。
+- **后续收敛（2026-12-04）**：`B1795839268766` 已在 `implemented/bug-fix/2026-12-04-cli-provider-registry-alignment.md` 完成落地，CLI 与 TUI 统一为注册表优先并在未命中时回落 `gateway_fallback_selection`。

@@ -1910,7 +1910,7 @@ fn current_task_id() -> Option<tokio::task::Id> {
 }
 
 thread_local! {
-    /// A9：无 tokio 任务上下文（TUI/CLI `run_sync_turn`、`direct_turn_probe`、std 单测）时的
+    /// A9：无 tokio 任务上下文（TUI/CLI `run_sync_turn`、std 单测）时的
     /// 活动 turn 兜底栈 —— 否则这些路径的子 span 会断链成独立 root。
     static THREAD_TURNS: RefCell<Vec<ActiveTurn>> = const { RefCell::new(Vec::new()) };
 }

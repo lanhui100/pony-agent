@@ -429,6 +429,21 @@ impl CompositeStoragePort {
         }
     }
 
+    /// P1-3：单机生产默认组合（SQLite 单写队列批量刷盘快照 + 内容寻址本地 Blob 存储）。
+    pub fn local_sqlite(
+        sqlite_path: impl AsRef<Path>,
+        blob_root: impl Into<PathBuf>,
+    ) -> Result<Self, String> {
+        let sessions = crate::sqlite_single_writer::SqliteSingleWriterSnapshotStore::open(
+            sqlite_path.as_ref(),
+        )?;
+        Ok(Self {
+            blobs: Arc::new(LocalBlobStore::new(blob_root)),
+            sessions: Arc::new(sessions),
+            backend_kind: "local_sqlite",
+        })
+    }
+
     pub fn custom(
         blobs: Arc<dyn BlobPort>,
         sessions: Arc<dyn SessionSnapshotPort>,

@@ -5,7 +5,7 @@
  * 契约真源：.agents/notes/proposed/architecture/2026-11-28-frontend-layering-and-design-system-convergence.md
  * 职责：
  *   1. 禁止 src/lib/ 导入 @/stores（防止工具层与状态层环依赖）。
- *   2. 禁止 src/ 生产代码新增 .agents/ 反向导入（仅存量 V10 冻结测试绑定的 2 处放行，不可扩散）。
+ *   2. 禁止 src/ 生产代码导入 .agents/（零豁免）。
  *   3. 棘轮看守 src/components/ 直接从 @/lib/tauri 导入 safeInvoke/safeListen 的业务组件清单（禁止新增绕过 Store 的直调 IPC）。
  *
  * 用法：
@@ -19,11 +19,8 @@ import ts from "typescript";
 
 const EXTS = new Set([".ts", ".tsx", ".vue", ".css"]);
 
-// 存量豁免（绑定既有工单，严禁新增）
-const ALLOWED_AGENTS_IMPORTS = new Set([
-  "src/lib/useStreamingPresentationState.ts", // B1795831358893 / V10 pds-integration-parity 冻结
-  "src/lib/useTimelineAutoScroll.ts",         // B1795831358893 / V10 pds-integration-parity 冻结
-]);
+// 存量豁免（B1795831358893 已清零，严禁新增）
+const ALLOWED_AGENTS_IMPORTS = new Set([]);
 
 const ALLOWED_COMPONENT_DIRECT_IPC = new Set([
   "src/components/GoalBar.vue",

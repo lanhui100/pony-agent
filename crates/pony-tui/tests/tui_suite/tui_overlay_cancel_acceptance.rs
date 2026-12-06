@@ -75,6 +75,7 @@ fn ask_question(question: &str) -> AskUserQuestion {
         header: Some("验收分支".to_string()),
         question: question.to_string(),
         multi_select: false,
+        plan_review: None,
         options: vec![
             QuestionOption {
                 label: "分支 A".to_string(),
@@ -290,6 +291,7 @@ fn long_ask_state() -> TuiState {
         header: Some("超长问题与选项".to_string()),
         question: "LONGQ_SENTINEL_这是一个很长很长的问题，用来验证折行与省略不会把面板撑破终端边界".to_string(),
         multi_select: false,
+        plan_review: None,
         options: (1..=12)
             .map(|index| QuestionOption {
                 label: format!("选项{index}：OPTION_SENTINEL_很长的选项标签用于挤压列预算"),

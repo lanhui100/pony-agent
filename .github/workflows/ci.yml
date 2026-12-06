@@ -188,6 +188,12 @@ jobs:
           node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core --no-fail-fast
           npm run cargo:test:shared -- -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core --doc --no-fail-fast
 
+      - name: Core 同进程套件防污染回归（B1796399094254：runtime_suite + tools_stop_suite::wave37）
+        if: needs.changes.outputs.needs_core == 'true'
+        run: |
+          npm run cargo:test:shared -- -p pony-agent-core --test runtime_suite -- --test-threads=4
+          npm run cargo:test:shared -- -p pony-agent-core --test tools_stop_suite wave37_tool_surface -- --test-threads=4
+
       - name: TUI 与 CLI 套件测试
         if: needs.changes.outputs.needs_tui == 'true' || needs.changes.outputs.needs_cli == 'true'
         run: node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-tui -p pony-cli --no-fail-fast

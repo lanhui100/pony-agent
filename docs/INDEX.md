@@ -3,6 +3,7 @@
 ## 1. 总览
 
 - [工程治理总则与导航](../AGENTS.md)
+- [Tauri 桌面宿主包文档](../src-tauri/README.md)
 - [重构说明](tauri-rust-refactor.md)
 - [设计基础](design-foundations.md)
 - [仓库对比索引](repo-comparison-index.md)
@@ -34,10 +35,10 @@
 
 - [PA-042 canonical spec：history-control audit surface](../openspec/specs/session-control-audit-surface-and-history-evidence-summary/spec.md)
 - [PA-043 canonical spec：run-control audit surface](../openspec/specs/run-control-audit-surface-and-summary-first-explainability/spec.md)
-- [PA-042 任务卡](../management/task-system/03_TASKS/PA-042-build-session-control-audit-surface-and-history-evidence-summary.md)
-- [PA-043 任务卡](../management/task-system/03_TASKS/PA-043-build-run-control-audit-surface-and-summary-first-explainability.md)
-- [PA-042 验收审计](../management/task-system/02_REVIEWS/2026-06-05-pa042-acceptance-audit.md)
-- [PA-043 验收审计](../management/task-system/02_REVIEWS/2026-06-05-pa043-acceptance-audit.md)
+- [PA-042 任务卡](archive/task-system/03_TASKS/PA-042-build-session-control-audit-surface-and-history-evidence-summary.md)
+- [PA-043 任务卡](archive/task-system/03_TASKS/PA-043-build-run-control-audit-surface-and-summary-first-explainability.md)
+- [PA-042 验收审计](archive/task-system/02_REVIEWS/2026-06-05-pa042-acceptance-audit.md)
+- [PA-043 验收审计](archive/task-system/02_REVIEWS/2026-06-05-pa043-acceptance-audit.md)
 
 ## 2.5 性能与诊断
 
@@ -51,36 +52,20 @@
 - [Turn 完成时 UI 冻结：根因诊断与解决路径](analysis/turn-completion-ui-freeze-diagnosis-2026-06-16.md)
 - [Trace Redteam 审计 (2026-06-01)](analysis/trace-redteam-2026-06-01.md)
 - [上下文构建与缓存策略 canonical spec](../openspec/specs/context-assembly-and-cache-strategy/spec.md)
-- [PA-056 任务卡](../management/task-system/03_TASKS/PA-056-redesign-context-assembly-and-cache-strategy.md)
+- [PA-056 任务卡](archive/task-system/03_TASKS/PA-056-redesign-context-assembly-and-cache-strategy.md)
 
 ## 2.6 工具面研究与对比
 
 - [内置工具面三方对比：Pony Agent vs Codex vs Claude Code](analysis/builtin-tool-surface-comparison-2026-06-22.md)
 
-## 3. 决策记录
+## 3. 决策记录（ADR）
+
+> `docs/decisions/` 已退役并全量迁移至 [`.agents/notes/`](../.agents/notes/)（由 `npm run adr:check` 强门禁校验）。
 
 - [Agent Trace 全链路（客户端 → 公网 OTLP → Tempo/Langfuse）](architecture/agent-trace-pipeline.md)
-- [决策记录索引](decisions/README.md)
-- [0008 会话数据架构向事件溯源演进（分阶段落地）](decisions/0008-event-sourcing-evolution.md)
-- [0024 PonySentry Agent Trace 上报契约与生命周期状态机](decisions/superseded/0024-ponysentry-agent-trace-ingest.md)
-- [0025 基于 Conventional Commits 的发布说明生成器](decisions/0025-release-notes-from-conventional-commits.md)
-- [0026 基础工具体系加固（CAS 乐观并发写守卫与富语义错误自愈协议）](decisions/0026-tool-cas-and-recovery-hint.md)
-- [0027 端到端全链路 EventBus 架构设计](decisions/0027-end-to-end-event-bus-architecture.md)
-- [0028 将 Sentry 问题收集下沉至 Harness 宿主层与 Agent Trace 解耦](decisions/0028-decouple-sentry-issues-to-harness.md)
-- [0032 graph_runs 非重入锁作用域纪律与桌面端会话页卡死修复](decisions/0032-graph-runs-lock-scope-discipline.md)
-- [0036 IME 组合态回车守卫与动态数字位宽稳定](decisions/0036-ime-composition-enter-guard-and-numeric-width-stability.md)
-- [0038 TUI 设计系统：单色为骨、单一骨色强调、发丝线与 2 列沟槽](decisions/0038-tui-design-system-monochrome-restraint.md)
-- [0040 TUI /models 远程模型发现与回环地址代理旁路](decisions/0040-tui-model-discovery-and-loopback-proxy-bypass.md)
-- [0042 TUI Composer 收边与底部指标行（弱化 cwd / token / 缓存 / 上下文）](decisions/0042-tui-composer-metrics-line.md)
-- [0043 TUI 消息区层级弱化、代码块材质与三态状态词](decisions/0043-tui-message-hierarchy-and-tri-state-status.md)
-- [0044 系统提示词 v2（收据化、注入防线、阈值收敛与层序守卫）](decisions/0044-system-prompt-v2-receipts-injection-and-layer-order.md)
-- [0047 Agent Trace 迁移至 OpenTelemetry → Langfuse（PonySentry Trace 下线 + 全局上报开关）](decisions/0047-agent-trace-otel-langfuse-migration.md)
-- [0050 配置页「全局轨迹上报」选项收敛为单行标签 + 右端开关](decisions/0050-trace-reporting-switch-ui-simplification.md)
-- [0051 可观测性上报三项修正（版本单一来源、治理 span 会话归属、思考/缓存 token 出口）](decisions/0051-observability-version-session-and-thinking-token-fixes.md)
-- [0052 可观测性语义轨补全（成本明细、未计价标记、枚举收敛、降级标记、可读 trace 名、工具调用 id）](decisions/0052-observability-semantic-completeness-fixes.md)
-- [0053 token / 速度口径真值契约（wave-54）](decisions/0053-token-speed-truth-contract.md)
-- [0056 流式正文渲染收敛（stale-while-render）与运行状态 hop 级判定](decisions/0056-streaming-render-stale-while-render-and-hop-status.md)
-- [0074 Ask 控制请求：会话持久化 + 生命周期收口（墙钟 TTL 退出产品语义）](decisions/proposed/0074-ask-persistence-lifecycle.md)
+- [活跃决策真源（`.agents/notes/implemented/`）](../.agents/notes/implemented/)
+- [提案中决策（`.agents/notes/proposed/`）](../.agents/notes/proposed/)
+- [历史决策归档（0001~0123 封印快照，`.agents/notes/archived/`）](../.agents/notes/archived/)
 
 ## 3.1 交付证据归档
 
@@ -105,26 +90,26 @@
 - [文档维护规范](standards/documentation.md)
 - [OpenSpec 规范驱动开发约束](standards/spec-driven-development.md)
 
-## 7. 任务系统
+## 7. 任务系统（历史归档；活账本已迁至 [`backlog/`](../backlog/README.md)）
 
-- [任务系统入口](../management/task-system/README.md)
-- [项目总控面板](../management/task-system/00_DASHBOARD.md)
-- [任务板](../management/task-system/01_TASK_BOARD.md)
-- [PA-018 验收审计](../management/task-system/02_REVIEWS/2026-05-28-pa018-acceptance-audit.md)
-- [PA-056 任务卡](../management/task-system/03_TASKS/PA-056-redesign-context-assembly-and-cache-strategy.md)
-- [PA-056 Spec 审核](../management/task-system/02_REVIEWS/2026-06-16-pa056-spec-review.md)
-- [PA-056 Code 审核](../management/task-system/02_REVIEWS/2026-06-16-pa056-code-review.md)
-- [PA-056 Code 审核 Follow-up](../management/task-system/02_REVIEWS/2026-06-17-pa056-code-review-followup.md)
-- [PA-056 本轮收口日志](../management/task-system/99_LOGS/2026-06-17-pa056-workspace-mode-closeout.md)
-- [PA-076 阶段 1–7 + runtime 切换收口日志](../management/task-system/99_LOGS/2026-08-02-pa076-phases-1-7-and-runtime-switch.md)
-- [PA-076 阶段 3 审核](../management/task-system/02_REVIEWS/2026-08-02-pa076-phase3-review.md)
+- [任务系统入口](archive/task-system/README.md)
+- [项目总控面板](archive/task-system/00_DASHBOARD.md)
+- [任务板](archive/task-system/01_TASK_BOARD.md)
+- [PA-018 验收审计](archive/task-system/02_REVIEWS/2026-05-28-pa018-acceptance-audit.md)
+- [PA-056 任务卡](archive/task-system/03_TASKS/PA-056-redesign-context-assembly-and-cache-strategy.md)
+- [PA-056 Spec 审核](archive/task-system/02_REVIEWS/2026-06-16-pa056-spec-review.md)
+- [PA-056 Code 审核](archive/task-system/02_REVIEWS/2026-06-16-pa056-code-review.md)
+- [PA-056 Code 审核 Follow-up](archive/task-system/02_REVIEWS/2026-06-17-pa056-code-review-followup.md)
+- [PA-056 本轮收口日志](archive/task-system/99_LOGS/2026-06-17-pa056-workspace-mode-closeout.md)
+- [PA-076 阶段 1–7 + runtime 切换收口日志](archive/task-system/99_LOGS/2026-08-02-pa076-phases-1-7-and-runtime-switch.md)
+- [PA-076 阶段 3 审核](archive/task-system/02_REVIEWS/2026-08-02-pa076-phase3-review.md)
 
 ## 8.1 工具面新增变更
 
 - [fix-provider-registry-fallback-test-baseline OpenSpec 变更](../openspec/changes/fix-provider-registry-fallback-test-baseline/proposal.md)
 - [workspace_read_document（anydoc 文档转换）OpenSpec 变更（已归档）](../openspec/changes/archive/2026-08-06-workspace-read-document-anydoc/proposal.md)
 - [workspace_read_document canonical spec](../openspec/specs/workspace-read-document/spec.md)
-- [workspace_read_document 收口日志](../management/task-system/99_LOGS/2026-08-06-workspace-read-document-anydoc-closeout.md)
+- [workspace_read_document 收口日志](archive/task-system/99_LOGS/2026-08-06-workspace-read-document-anydoc-closeout.md)
 
 ## 8. OpenSpec
 

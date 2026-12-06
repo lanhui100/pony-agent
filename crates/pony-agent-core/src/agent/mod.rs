@@ -130,7 +130,7 @@ pub(crate) fn ensure_runtime_bridges() {
             teammate_identity::git_identity_env_for_session,
         );
         pony_protocol::host_hooks::register_subagent_wired_probe(|| {
-            subagent_runtime::subagent_engine().is_some()
+            subagent_runtime::active_subagent_engine().is_some()
         });
         pony_tools::tools::register_orchestration_bridge(std::sync::Arc::new(
             tools_orchestration::CoreOrchestrationBridge,

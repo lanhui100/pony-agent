@@ -26,7 +26,7 @@ import MarkdownRenderer from "@/components/MarkdownRenderer.vue";
 import AgentRuntimeStatusBar from "@/components/chat/AgentRuntimeStatusBar.vue";
 import { useStreamingPresentationState } from "@/lib/useStreamingPresentationState";
 import { useRuntimeStore } from "@/stores/runtime";
-import { DEFAULT_REVEAL_BUDGET } from "../../../.agents/skills/streaming-motion/logic/budget";
+import { DEFAULT_REVEAL_BUDGET } from "@/lib/motion/budget";
 import type { ChatMessage } from "@/types/runtime";
 import {
   collectCssPool,

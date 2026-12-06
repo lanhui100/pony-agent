@@ -580,34 +580,62 @@ pub fn render_ask_user_dialog_stub(f: &mut Frame<'_>, state: &TuiState) {
     );
 }
 
-/// Plan 模式覆盖层：只展示**模式状态与方案正文**（步骤进度看 Todos 页签）。
+/// Plan 模式覆盖层（P2）：自适应尺寸 + CJK 感知自动折行 + 可滚动全文阅读。
+///
+/// 消除旧实现 80×18 硬编码与 `.take(12)` 截断；保留 C19 契约（仅消费导航键与 Esc，
+/// 不阻塞普通输入），并在标题/状态区标明当前可视行范围与滚动状态。
 pub fn render_plan_panel_stub(f: &mut Frame<'_>, state: &TuiState) {
     let area = f.area();
-    let pw = 80u16.min(area.width.saturating_sub(4)).max(20);
-    let ph = 18u16.min(area.height.saturating_sub(2)).max(6);
+    if area.width == 0 || area.height == 0 {
+        state.plan_panel_max_scroll.set(0);
+        return;
+    }
+    let max_w = if area.width > 24 {
+        area.width.saturating_sub(4)
+    } else {
+        area.width
+    }
+    .min(116);
+    let max_h = if area.height > 8 {
+        area.height.saturating_sub(2)
+    } else {
+        area.height
+    };
+    let pw = u16::try_from((u32::from(area.width) * 86) / 100)
+        .unwrap_or(max_w)
+        .clamp(24u16.min(max_w), max_w);
+    let ph = u16::try_from((u32::from(area.height) * 84) / 100)
+        .unwrap_or(max_h)
+        .clamp(8u16.min(max_h), max_h);
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(pw)) / 2,
         y: area.y + (area.height.saturating_sub(ph)) / 2,
         width: pw,
         height: ph,
     };
-    let body = draw_panel(
-        f,
-        rect,
-        "Plan 模式",
-        "/plan off 退出 · /approve 批准方案 · Esc 关闭",
-    );
+    let footer = if state
+        .plan_state
+        .as_ref()
+        .is_some_and(|p| p.active && !p.plan_approved && p.plan.as_deref().is_some_and(|s| !s.trim().is_empty()))
+    {
+        "↑↓/PgUp/PgDn 滚动 · /approve 批准执行 · /plan off 退出 · Esc 关闭"
+    } else {
+        "↑↓/PgUp/PgDn 滚动 · /plan off 退出 · Esc 关闭"
+    };
+    let body = draw_panel(f, rect, "Plan 模式 · 方案全文", footer);
     let inner_w = usize::from(body.width);
+    let inner_h = usize::from(body.height);
     let mut lines: Vec<Line<'static>> = Vec::new();
 
     let Some(plan) = state.plan_state.as_ref() else {
+        state.plan_panel_max_scroll.set(0);
         lines.push(Line::from(Span::styled(
             "  当前会话未启用 Plan 模式",
             Style::default().fg(theme::INK),
         )));
         lines.push(blank());
         lines.push(Line::from(Span::styled(
-            "  /plan 进入：先出方案，批准后才解锁写/执行",
+            "  /plan 进入：先调研出方案，批准后才解锁写/执行",
             faint(),
         )));
         f.render_widget(
@@ -618,28 +646,72 @@ pub fn render_plan_panel_stub(f: &mut Frame<'_>, state: &TuiState) {
     };
 
     let (state_label, state_style) = if plan.plan_approved {
-        ("已批准", Style::default().fg(theme::ACCENT))
+        ("已批准（只读回看）", Style::default().fg(theme::ACCENT))
     } else if plan.active {
         ("规划中 · 写/执行已锁定", Style::default().fg(theme::WARN))
     } else {
         ("未激活", Style::default().fg(theme::MUTED))
     };
-    lines.push(Line::from(vec![
-        Span::styled("  状态：" , faint()),
-        Span::styled(state_label, state_style.add_modifier(Modifier::BOLD)),
-    ]));
-    lines.push(blank());
-    lines.push(Line::from(Span::styled("  方案：", faint())));
-    match plan.plan.as_deref().map(str::trim) {
-        Some(plan_text) if !plan_text.is_empty() => {
-            for line in plan_text.lines().take(usize::from(ph.saturating_sub(6))) {
-                lines.push(list_row(false, &format!("  {line}"), "", inner_w));
-            }
-        }
-        _ => lines.push(Line::from(Span::styled(
+
+    let content_w = inner_w.saturating_sub(4).max(8);
+    let plan_text = plan.plan.as_deref().map_or("", str::trim);
+    if plan_text.is_empty() {
+        state.plan_panel_max_scroll.set(0);
+        lines.push(Line::from(vec![
+            Span::styled("  状态：", faint()),
+            Span::styled(state_label, state_style.add_modifier(Modifier::BOLD)),
+        ]));
+        lines.push(blank());
+        lines.push(Line::from(Span::styled(
             "  模型尚未提交方案（ExitPlanMode 后出现在这里）",
             faint(),
-        ))),
+        )));
+        f.render_widget(
+            Paragraph::new(lines).style(Style::default().bg(theme::SURFACE)),
+            body,
+        );
+        return;
+    }
+
+    let wrapped = crate::tui::wrap_plan_markdown_lines(plan_text, content_w);
+    let total_lines = wrapped.len();
+    // 头部固定占 2 行（状态与滚动进度 + 空行），其余全部留给方案正文
+    let header_rows = 2usize;
+    let viewport_rows = inner_h.saturating_sub(header_rows).max(1);
+    let max_scroll = total_lines.saturating_sub(viewport_rows);
+    state.plan_panel_max_scroll.set(max_scroll);
+    let scroll = state.plan_panel_scroll.min(max_scroll);
+    let end_line = (scroll + viewport_rows).min(total_lines);
+
+    let mut status_spans = vec![
+        Span::styled("  状态：", faint()),
+        Span::styled(state_label, state_style.add_modifier(Modifier::BOLD)),
+        Span::styled(
+            format!("   第 {}-{}/{} 行", scroll + 1, end_line.max(1), total_lines),
+            faint(),
+        ),
+    ];
+    if total_lines > viewport_rows {
+        status_spans.push(Span::styled("  (可滚动)", faint()));
+    }
+    lines.push(Line::from(status_spans));
+    lines.push(blank());
+
+    for raw in wrapped.into_iter().skip(scroll).take(viewport_rows) {
+        let trimmed = raw.trim_start();
+        let style = if trimmed.starts_with('#') {
+            Style::default()
+                .fg(theme::INK)
+                .add_modifier(Modifier::BOLD)
+        } else if trimmed.starts_with("```") {
+            Style::default().fg(theme::ACCENT)
+        } else {
+            Style::default().fg(theme::INK_SOFT)
+        };
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(raw, style),
+        ]));
     }
 
     f.render_widget(

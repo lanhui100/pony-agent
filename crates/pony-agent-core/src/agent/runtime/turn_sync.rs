@@ -25,6 +25,7 @@ impl AgentRuntime {
     #[expect(clippy::too_many_arguments, reason = "sync tool turn loop carries turn input, telemetry, provider state, and governed context")]
     fn handle_sync_tool_turn(
         &self,
+        sync_turn_id: &str,
         input: &TurnInput,
         ask_injection: Option<&GraphAskResumeInjection>,
         user_message: String,
@@ -352,6 +353,24 @@ impl AgentRuntime {
 
             if self.is_turn_cancelled() { return Err(self.fail_sync_turn_result(Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities, hook_trace_records, "turn_cancelled: turn was cancelled or timed out".to_string())); }
             // ── 2) 批后**一次** followup：N==1 走既有 1:1 入口（逐字不变），N>1 走批量入口 ──
+            // B1796393376646：同步/子智能体路径在 step 边界补齐中间工具事件发射与 running trace 落盘。
+            if !tool_activities.is_empty() {
+                self.emit_and_persist_sync_step_progress(
+                    session_id,
+                    sync_turn_id,
+                    &display_message,
+                    self.telemetry_builder.completed_trace_with_tool(all_tools_ok),
+                    &tool_activities,
+                    provider_call_records,
+                    &hook_trace_records,
+                    &active_provider_meta,
+                    &first_decision.provider_source,
+                    &first_decision.provider_mode,
+                    &context_observation,
+                    accumulated_fallback_reason.as_deref(),
+                    accumulated_token_usage.as_ref(),
+                );
+            }
             // wave-acp-delegate C6.1：step 边界增量落盘（上一 hop 已闭合，先落盘再发下一跳；
             // drain-on-success：失败保留缓冲可重试，终态 flush 仍负责剩余事件）。
             let _ = flush_step_boundary_events(session_id);
@@ -567,8 +586,27 @@ impl AgentRuntime {
     }
 
     fn fail_sync_early_boundary(&self, ctx: EarlySyncBoundaryFail<'_>) -> TurnResult {
+        let failed_trace = self.telemetry_builder.failed_trace_before_tool();
+        self.persist_failed_sync_turn_trace_with_hooks(
+            ctx.input.session_id.as_deref(),
+            ctx.sync_turn_id,
+            &ctx.display_message,
+            Some(ctx.provider_meta),
+            failed_trace.clone(),
+            Vec::new(),
+            Vec::new(),
+            ctx.hook_trace_records.clone(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            u64::try_from(ctx.turn_started_at.elapsed().as_millis()).ok(),
+            ctx.error.clone(),
+        );
         let envelope = self.emit_sync_turn_failed(ctx.sync_turn_id, ctx.input, ctx.turn_started_at, Some(ctx.provider_meta), Vec::new(), Vec::new(), None, ctx.error.clone());
-        let mut result = self.fail_sync_turn_result(Some(ctx.provider_meta), ctx.display_message, self.telemetry_builder.failed_trace_before_tool(), Vec::new(), ctx.hook_trace_records, ctx.error);
+        self.annotate_sync_terminal_trace_with_envelope(ctx.input.session_id.as_deref(), ctx.sync_turn_id, &envelope);
+        let mut result = self.fail_sync_turn_result(Some(ctx.provider_meta), ctx.display_message, failed_trace, Vec::new(), ctx.hook_trace_records, ctx.error);
         self.apply_terminal_envelope_to_turn_result(&mut result, &envelope);
         result
     }
@@ -577,6 +615,139 @@ impl AgentRuntime {
         self.run_turn_with_facts(input, RunTurnFacts::default())
     }
 
+
+    /// B1796393376646：同步/子智能体路径在 step 边界发射中间 `turn:trace`（含 `tool_activities`）
+    /// 并以 `running` 态幂等 upsert `normalized_turn_traces`，确保运行期与中途取消后均留痕。
+    #[expect(clippy::too_many_arguments, reason = "step progress trace persistence mirrors persist_turn_trace_with_provider_calls_and_hooks fields")]
+    fn emit_and_persist_sync_step_progress(
+        &self,
+        session_id: Option<&str>,
+        sync_turn_id: &str,
+        display_message: &str,
+        step_trace: Vec<TurnTraceStep>,
+        tool_activities: &[TurnToolActivity],
+        provider_call_records: &[ProviderCallCacheRecord],
+        hook_trace_records: &[HookTraceRecord],
+        provider_meta: &ProviderEventMeta,
+        provider_source: &str,
+        provider_mode: &str,
+        context_observation: &BuildContextObservation,
+        fallback_reason: Option<&str>,
+        token_usage: Option<&TokenUsage>,
+    ) {
+        let noop_sink = crate::agent::turn_flow::NoopTurnEventSink;
+        crate::agent::turn_flow::emit_stream_event(
+            &noop_sink,
+            "turn:trace",
+            sync_turn_id.to_string(),
+            "trace",
+            Some("executing_tool"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(context_observation.clone()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(step_trace.clone()),
+            None,
+            Some(tool_activities.to_vec()),
+            None,
+            None,
+            None,
+            session_id.map(str::to_string),
+        );
+        self.persist_turn_trace_with_provider_calls_and_hooks(
+            session_id,
+            sync_turn_id,
+            display_message,
+            "running",
+            step_trace,
+            tool_activities.to_vec(),
+            &[],
+            provider_call_records.to_vec(),
+            hook_trace_records.to_vec(),
+            Some(provider_meta),
+            Some(provider_source.to_string()),
+            Some(provider_mode.to_string()),
+            Some(context_observation.clone()),
+            None,
+            None,
+            fallback_reason.map(str::to_string),
+            token_usage.and_then(|u| u.input_tokens),
+            token_usage.and_then(|u| u.cache_hit_input_tokens),
+            token_usage.and_then(|u| u.reasoning_tokens),
+            token_usage.and_then(|u| u.output_tokens),
+            token_usage.and_then(|u| u.total_tokens),
+            None,
+            None,
+            None,
+            None,
+        );
+    }
+
+    /// B1796393376646：工具轮失败/取消收口——落盘 `normalized_turn_traces`、发射带完整轨迹的
+    /// `turn:failed` 并回填终态信封与 OTel 相位。
+    #[expect(clippy::too_many_arguments, reason = "sync tool failure finalizer carries turn telemetry and OTel scope")]
+    fn finalize_failed_sync_tool_turn(
+        &self,
+        sync_turn_id: &str,
+        input: &TurnInput,
+        turn_started_at: &Instant,
+        display_message: &str,
+        provider_meta: &ProviderEventMeta,
+        first_decision: &ProviderDecision,
+        build_context_observation: &BuildContextObservation,
+        provider_call_records: &[ProviderCallCacheRecord],
+        mut failed_result: TurnResult,
+    ) -> TurnResult {
+        let is_suspended = failed_result.phase == SUSPENDED_TURN_PHASE;
+        if !is_suspended {
+            self.persist_failed_sync_turn_trace_with_hooks(
+                input.session_id.as_deref(),
+                sync_turn_id,
+                display_message,
+                Some(provider_meta),
+                failed_result.trace_steps.clone(),
+                failed_result.tool_activities.clone(),
+                provider_call_records.to_vec(),
+                failed_result.hook_trace_records.clone(),
+                Some(first_decision.provider_source.clone()),
+                Some(first_decision.provider_mode.clone()),
+                Some(build_context_observation.clone()),
+                first_decision.fallback_reason.clone(),
+                None,
+                u64::try_from(turn_started_at.elapsed().as_millis()).ok(),
+                failed_result.session_summary.clone(),
+            );
+        }
+        let envelope = self.emit_sync_turn_failed(
+            sync_turn_id,
+            input,
+            turn_started_at,
+            Some(provider_meta),
+            failed_result.trace_steps.clone(),
+            failed_result.tool_activities.clone(),
+            None,
+            failed_result.session_summary.clone(),
+        );
+        if !is_suspended {
+            self.annotate_sync_terminal_trace_with_envelope(
+                input.session_id.as_deref(),
+                sync_turn_id,
+                &envelope,
+            );
+        }
+        self.apply_terminal_envelope_to_turn_result(&mut failed_result, &envelope);
+        failed_result
+    }
 
     /// PA-095：同步入口的事件 turn_id（与 sync trace 的 turn_id 同构，
     /// 保证事件流与 trace 记录可关联）。nanos 提供跨进程区分度；进程内
@@ -673,6 +844,7 @@ impl AgentRuntime {
         ask_injection: Option<GraphAskResumeInjection>,
         governed_context: Option<DispatchContext>,
     ) -> TurnResult {
+        let _http_cancel_guard = pony_provider::provider::enter_http_cancellation_scope(governed_context.as_ref().and_then(|ctx| ctx.turn_cancellation.clone()).or_else(|| self.turn_cancellation.clone()));
         let turn_started_at = Instant::now();
         // PA-095：同步入口事件 turn_id 一次性计算——started/failed/completed 全路径
         // 复用同一 id，保证"每个 turn:started 必有配对 turn:end"的配对不变式。
@@ -762,54 +934,31 @@ impl AgentRuntime {
             self.dispatch_hook_trace_records(TurnHookPoint::ModelCallStart);
         let initial_model_hook_trace_records = model_call_hook_outcome.trace_records.clone();
         if let Some(error) = model_call_hook_outcome.fail_turn_error {
-            // PA-095：终态信封取自发射（TurnResult 携带事件流同一身份）。
-            let envelope = self.emit_sync_turn_failed(
-                &sync_turn_id,
-                &input,
-                &turn_started_at,
-                Some(&provider_meta),
-                Vec::new(),
-                Vec::new(),
-                None,
-                error.clone(),
-            );
-            let mut result = self.fail_sync_turn_result(
-                Some(&provider_meta),
-                prepared.display_message,
-                self.telemetry_builder.failed_trace_before_tool(),
-                Vec::new(),
-                model_call_hook_outcome.trace_records,
-                error,
-            );
-            self.apply_terminal_envelope_to_turn_result(&mut result, &envelope);
             otel_turn_scope.set_phase("failed");
-            return result;
+            return self.fail_sync_early_boundary(EarlySyncBoundaryFail {
+                sync_turn_id: &sync_turn_id,
+                input: &input,
+                turn_started_at: &turn_started_at,
+                provider_meta: &provider_meta,
+                display_message: prepared.display_message,
+                hook_trace_records: model_call_hook_outcome.trace_records,
+                error,
+            });
         }
         if self.is_turn_cancelled() { otel_turn_scope.set_phase("failed"); return self.fail_sync_early_boundary(EarlySyncBoundaryFail { sync_turn_id: &sync_turn_id, input: &input, turn_started_at: &turn_started_at, provider_meta: &provider_meta, display_message: prepared.display_message, hook_trace_records: initial_model_hook_trace_records, error: "turn_cancelled: turn was cancelled or timed out".to_string() }); }
         let planned = match self.plan_turn_with_overflow_rescue(&input, super::overflow_rescue::EmptyInputMode::AllowEmpty, ask_injection.as_ref(), &mut prepared, &mut provider_meta) {
             Ok(planned) => planned,
             Err(error) => {
-                let envelope = self.emit_sync_turn_failed(
-                    &sync_turn_id,
-                    &input,
-                    &turn_started_at,
-                    Some(&provider_meta),
-                    Vec::new(),
-                    Vec::new(),
-                    None,
-                    error.clone(),
-                );
-                let mut result = self.fail_sync_turn_result(
-                    Some(&provider_meta),
-                    prepared.display_message,
-                    self.telemetry_builder.failed_trace_before_tool(),
-                    Vec::new(),
-                    initial_model_hook_trace_records.clone(),
-                    error,
-                );
-                self.apply_terminal_envelope_to_turn_result(&mut result, &envelope);
                 otel_turn_scope.set_phase("failed");
-                return result;
+                return self.fail_sync_early_boundary(EarlySyncBoundaryFail {
+                    sync_turn_id: &sync_turn_id,
+                    input: &input,
+                    turn_started_at: &turn_started_at,
+                    provider_meta: &provider_meta,
+                    display_message: prepared.display_message,
+                    hook_trace_records: initial_model_hook_trace_records.clone(),
+                    error,
+                });
             }
         };
         let PlannedTurn {
@@ -853,20 +1002,43 @@ impl AgentRuntime {
         ) {
             let mut planning_hook_trace_records = initial_model_hook_trace_records.clone();
             planning_hook_trace_records.extend(planner_hook_trace_records.clone());
+            let failed_trace = self.telemetry_builder.failed_trace_before_tool();
+            self.persist_failed_sync_turn_trace_with_hooks(
+                input.session_id.as_deref(),
+                &sync_turn_id,
+                &display_message,
+                Some(&provider_meta),
+                failed_trace.clone(),
+                Vec::new(),
+                provider_call_records,
+                planning_hook_trace_records.clone(),
+                Some(first_decision.provider_source.clone()),
+                Some(first_decision.provider_mode.clone()),
+                Some(build_context_observation),
+                first_decision.fallback_reason.clone(),
+                None,
+                u64::try_from(turn_started_at.elapsed().as_millis()).ok(),
+                error.clone(),
+            );
             let envelope = self.emit_sync_turn_failed(
                 &sync_turn_id,
                 &input,
                 &turn_started_at,
                 Some(&provider_meta),
-                self.telemetry_builder.failed_trace_before_tool(),
+                failed_trace.clone(),
                 Vec::new(),
                 None,
                 error.clone(),
             );
+            self.annotate_sync_terminal_trace_with_envelope(
+                input.session_id.as_deref(),
+                &sync_turn_id,
+                &envelope,
+            );
             let mut result = self.fail_sync_turn_result(
                 Some(&provider_meta),
                 display_message,
-                self.telemetry_builder.failed_trace_before_tool(),
+                failed_trace,
                 Vec::new(),
                 planning_hook_trace_records,
                 error,
@@ -895,7 +1067,7 @@ impl AgentRuntime {
             // D3a：首个 hop 的整批调用 = planner 修补后的首个调用 + 上游响应的余下调用（保序）。
             let tool_calls = sync_tool_batch(tool_call, &first_decision.tool_calls);
             match self.handle_sync_tool_turn(
-                &input, ask_injection.as_ref(), user_message.clone(), display_message.clone(),
+                &sync_turn_id, &input, ask_injection.as_ref(), user_message.clone(), display_message.clone(),
                 &provider, &provider_meta, &tools, planning_request, &first_decision, tool_calls,
                 planning_hook_trace_records.clone(), initial_visible_first_token_latency_ms,
                 &mut provider_call_records, governed_context.as_ref(), ask_pair.as_ref(),
@@ -914,28 +1086,14 @@ impl AgentRuntime {
                     outcome.hook_trace_records,
                     outcome.first_token_latency_ms,
                 ),
-                Err(mut failed_result) => {
-                    // PA-095：工具轮失败——发射 turn:failed 保持 start/end 配对
-                    // （错误文本取 session_summary，与 failed result 呈现一致）；
-                    // 终态信封取自发射并应用到结果（事件流身份一致）。
-                    let envelope = self.emit_sync_turn_failed(
-                        &sync_turn_id,
-                        &input,
-                        &turn_started_at,
-                        Some(&provider_meta),
-                        Vec::new(),
-                        Vec::new(),
-                        None,
-                        failed_result.session_summary.clone(),
+                Err(failed_result) => {
+                    let result = self.finalize_failed_sync_tool_turn(
+                        &sync_turn_id, &input, &turn_started_at, &display_message,
+                        &provider_meta, &first_decision, &build_context_observation,
+                        &provider_call_records, failed_result,
                     );
-                    self.apply_terminal_envelope_to_turn_result(&mut failed_result, &envelope);
-                    // Ask 等暂停态记录为中性 `suspended` 相位（不置 error）。
-                    if failed_result.phase == SUSPENDED_TURN_PHASE {
-                        otel_turn_scope.set_phase("suspended");
-                    } else {
-                        otel_turn_scope.set_phase("failed");
-                    }
-                    return failed_result;
+                    otel_turn_scope.set_phase(if result.phase == SUSPENDED_TURN_PHASE { "suspended" } else { "failed" });
+                    return result;
                 }
             }
         } else {
@@ -980,7 +1138,7 @@ impl AgentRuntime {
                     Some(build_context_observation.clone()),
                     fallback_reason.clone(),
                     first_token_latency_ms,
-                    Some(turn_started_at.elapsed().as_millis() as u64),
+                    u64::try_from(turn_started_at.elapsed().as_millis()).ok(),
                     error.clone(),
                 );
                 // PA-095：附件保存失败——事件流 turn/end 配对；终态信封取自
@@ -1028,7 +1186,7 @@ impl AgentRuntime {
             &tool_activities,
             fallback_reason.as_deref(),
         );
-        let turn_duration_ms = Some(turn_started_at.elapsed().as_millis() as u64);
+        let turn_duration_ms = u64::try_from(turn_started_at.elapsed().as_millis()).ok();
         let checkpoint_hook_outcome =
             self.dispatch_hook_trace_records(TurnHookPoint::CheckpointPersistEnd);
         hook_trace_records.extend(checkpoint_hook_outcome.trace_records.clone());
@@ -1130,7 +1288,7 @@ impl AgentRuntime {
             crate::agent::turn_flow::record_turn_speed_truth(
                 &mut otel_turn_scope,
                 &provider_call_records,
-                Some(turn_started_at.elapsed().as_millis() as u64),
+                u64::try_from(turn_started_at.elapsed().as_millis()).ok(),
             );
             otel_turn_scope.set_phase("failed");
             return result;
@@ -1250,7 +1408,7 @@ impl AgentRuntime {
             output_tokens: persisted.output_tokens,
             total_tokens: persisted.total_tokens,
             first_token_latency_ms,
-            turn_duration_ms: Some(turn_started_at.elapsed().as_millis() as u64),
+            turn_duration_ms: u64::try_from(turn_started_at.elapsed().as_millis()).ok(),
             user_message: display_message,
             assistant_message,
             trace_steps,
@@ -1293,4 +1451,224 @@ fn sync_tool_batch(resolved_first: ToolCall, decision_calls: &[ToolCall]) -> Vec
     batch.push(resolved_first);
     batch.extend(decision_calls.iter().skip(1).cloned());
     batch
+}
+
+#[cfg(test)]
+mod b1796393376646_sync_trace_tests {
+    use super::*;
+    use crate::agent::runtime::AgentRuntimeBuilder;
+
+    #[test]
+    fn sync_step_progress_persists_running_turn_trace_with_tool_activities() {
+        let runtime = AgentRuntimeBuilder::new().build();
+        let session_id = "subagent-b1796393376646-trace-probe";
+        let turn_id = "sync:subagent-b1796393376646:1";
+        let activity: TurnToolActivity = serde_json::from_value(serde_json::json!({
+            "id": "call-1",
+            "name": "Read",
+            "canonical_tool_name": "Read",
+            "display_name_zh": "读取文件",
+            "status": "completed",
+            "description": "Read README.md",
+            "arguments_text": "{\"path\":\"README.md\"}",
+            "result_text": "ok",
+            "duration_seconds": 0.012
+        }))
+        .expect("deserialize TurnToolActivity");
+        let meta = ProviderEventMeta {
+            requested_name: "stub".to_string(),
+            provider_name: "stub".to_string(),
+            protocol: "openai-completions".to_string(),
+            model: "stub-model".to_string(),
+            context_window_tokens: None,
+        };
+        let obs: BuildContextObservation = serde_json::from_value(serde_json::json!({
+            "requestFormat": "openai-completions",
+            "messageCount": 1,
+            "imageCount": 0,
+            "temperature": 0.0,
+            "maxOutputTokens": 1024,
+            "toolCount": 1,
+            "requestMessagesText": "[]",
+            "toolDefinitionsText": "[]"
+        }))
+        .expect("deserialize BuildContextObservation");
+        runtime.emit_and_persist_sync_step_progress(
+            Some(session_id),
+            turn_id,
+            "run probe",
+            Vec::new(),
+            &[activity.clone()],
+            &[],
+            &[],
+            &meta,
+            "stub",
+            "live",
+            &obs,
+            None,
+            None,
+        );
+        let traces = runtime.load_turn_traces(session_id);
+        let found = traces
+            .iter()
+            .find(|t| t.turn_id == turn_id)
+            .expect("running sync step progress must persist into normalized turn traces");
+        assert_eq!(found.phase, "running");
+        assert_eq!(found.tool_activities.len(), 1);
+        assert_eq!(found.tool_activities[0].name, "Read");
+
+        // Running step followed by failed tool turn must deduplicate by turn_id in memory & storage.
+        let decision = ProviderDecision {
+            output_text: String::new(),
+            reasoning_content: None,
+            reasoning_content_value: None,
+            tool_call: None,
+            tool_calls: Vec::new(),
+            provider_source: "stub".to_string(),
+            provider_mode: "live".to_string(),
+            fallback_reason: None,
+            token_usage: None,
+            assistant_message: None,
+        };
+        let input: TurnInput = serde_json::from_value(serde_json::json!({
+            "message": "run probe",
+            "sessionId": session_id
+        }))
+        .expect("deserialize TurnInput");
+        let failed_result = runtime.fail_sync_turn_result(
+            Some(&meta),
+            "run probe".to_string(),
+            Vec::new(),
+            vec![activity],
+            Vec::new(),
+            "turn_cancelled: turn was cancelled or timed out".to_string(),
+        );
+        let settled = runtime.finalize_failed_sync_tool_turn(
+            turn_id,
+            &input,
+            &Instant::now(),
+            "run probe",
+            &meta,
+            &decision,
+            &obs,
+            &[],
+            failed_result,
+        );
+        assert_eq!(settled.phase, "failed");
+        let traces_after_fail = runtime.load_turn_traces(session_id);
+        let matching: Vec<_> = traces_after_fail
+            .iter()
+            .filter(|t| t.turn_id == turn_id)
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "failed turn must upsert existing running trace without duplicating turn_id"
+        );
+        assert_eq!(matching[0].phase, "failed");
+        assert_eq!(matching[0].tool_activities.len(), 1);
+    }
+
+    #[test]
+    fn suspended_sync_tool_turn_skips_failed_trace_persistence() {
+        let runtime = AgentRuntimeBuilder::new().build();
+        let session_id = "subagent-b1796393376646-suspend-probe";
+        let turn_id = "sync:subagent-b1796393376646-suspend:1";
+        let meta = ProviderEventMeta {
+            requested_name: "stub".to_string(),
+            provider_name: "stub".to_string(),
+            protocol: "openai-completions".to_string(),
+            model: "stub-model".to_string(),
+            context_window_tokens: None,
+        };
+        let obs: BuildContextObservation = serde_json::from_value(serde_json::json!({
+            "requestFormat": "openai-completions",
+            "messageCount": 1,
+            "imageCount": 0,
+            "temperature": 0.0,
+            "maxOutputTokens": 1024,
+            "toolCount": 1,
+            "requestMessagesText": "[]",
+            "toolDefinitionsText": "[]"
+        }))
+        .expect("deserialize BuildContextObservation");
+        let decision = ProviderDecision {
+            output_text: String::new(),
+            reasoning_content: None,
+            reasoning_content_value: None,
+            tool_call: None,
+            tool_calls: Vec::new(),
+            provider_source: "stub".to_string(),
+            provider_mode: "live".to_string(),
+            fallback_reason: None,
+            token_usage: None,
+            assistant_message: None,
+        };
+        let input: TurnInput = serde_json::from_value(serde_json::json!({
+            "message": "ask probe",
+            "sessionId": session_id
+        }))
+        .expect("deserialize TurnInput");
+        let mut suspended = runtime.fail_sync_turn_result(
+            Some(&meta),
+            "ask probe".to_string(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            "suspended for user input".to_string(),
+        );
+        suspended.phase = SUSPENDED_TURN_PHASE.to_string();
+        let settled = runtime.finalize_failed_sync_tool_turn(
+            turn_id,
+            &input,
+            &Instant::now(),
+            "ask probe",
+            &meta,
+            &decision,
+            &obs,
+            &[],
+            suspended,
+        );
+        assert_eq!(settled.phase, SUSPENDED_TURN_PHASE);
+        assert!(
+            runtime.load_turn_traces(session_id).is_empty(),
+            "suspended turn must not persist a failed trace"
+        );
+    }
+
+    #[test]
+    fn early_boundary_failure_persists_failed_turn_trace() {
+        let runtime = AgentRuntimeBuilder::new().build();
+        let session_id = "subagent-b1796393376646-early-fail";
+        let turn_id = "sync:subagent-b1796393376646-early:1";
+        let meta = ProviderEventMeta {
+            requested_name: "stub".to_string(),
+            provider_name: "stub".to_string(),
+            protocol: "openai-completions".to_string(),
+            model: "stub-model".to_string(),
+            context_window_tokens: None,
+        };
+        let input: TurnInput = serde_json::from_value(serde_json::json!({
+            "message": "early cancel",
+            "sessionId": session_id
+        }))
+        .expect("deserialize TurnInput");
+        let started = Instant::now();
+        let result = runtime.fail_sync_early_boundary(EarlySyncBoundaryFail {
+            sync_turn_id: turn_id,
+            input: &input,
+            turn_started_at: &started,
+            provider_meta: &meta,
+            display_message: "early cancel".to_string(),
+            hook_trace_records: Vec::new(),
+            error: "turn_cancelled: turn was cancelled or timed out".to_string(),
+        });
+        assert_eq!(result.phase, "failed");
+        let traces = runtime.load_turn_traces(session_id);
+        let found = traces
+            .iter()
+            .find(|t| t.turn_id == turn_id)
+            .expect("early boundary failure must persist failed turn trace");
+        assert_eq!(found.phase, "failed");
+    }
 }

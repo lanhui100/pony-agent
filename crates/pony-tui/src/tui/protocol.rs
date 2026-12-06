@@ -86,6 +86,15 @@ pub struct QuestionOption {
     pub description: Option<String>,
 }
 
+/// Ask 呈现意图：方案审阅（对齐 DSH `intent: { kind: 'plan-review' }`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanReviewIntent {
+    pub approve_label: String,
+    pub keep_planning_label: String,
+    pub plan: String,
+    pub call_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskUserQuestion {
     pub id: String,
@@ -93,6 +102,8 @@ pub struct AskUserQuestion {
     pub question: String,
     pub multi_select: bool,
     pub options: Vec<QuestionOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_review: Option<PlanReviewIntent>,
 }
 
 /// 契约 F-M：单个问题的已答记录（`question_id` 与提问一一对应）。
@@ -139,6 +150,10 @@ pub struct AskUserState {
     pub answers: Vec<AskAnswer>,
     /// O1-A（B1795745933149）：timed ask 超时秒数（`Some(secs >= 0)` 时标题栏渲染待答态提示）。
     pub timed_pending_timeout_seconds: Option<i64>,
+    /// 方案审阅专用面板的正文滚动偏移（行）。
+    pub plan_scroll: usize,
+    /// 最近一帧渲染计算出的最大可滚动偏移（用于上下滚钳位，避免超界后向上滚动卡死）。
+    pub plan_max_scroll: std::cell::Cell<usize>,
 }
 
 impl AskUserState {
@@ -153,6 +168,8 @@ impl AskUserState {
             is_custom_input_active: false,
             answers: Vec::new(),
             timed_pending_timeout_seconds: None,
+            plan_scroll: 0,
+            plan_max_scroll: std::cell::Cell::new(0),
         };
         state.sync_custom_input_focus();
         state
@@ -163,6 +180,32 @@ impl AskUserState {
     pub fn with_timed_timeout(mut self, timeout_seconds: Option<i64>) -> Self {
         self.timed_pending_timeout_seconds = timeout_seconds;
         self
+    }
+
+    /// 仅当本次 Ask 为单问且声明了合法 `plan_review` 意图时返回决策面板载荷（对齐 DSH 收窄口径）。
+    pub fn plan_review(&self) -> Option<&PlanReviewIntent> {
+        if self.questions.len() != 1 {
+            return None;
+        }
+        self.questions.first().and_then(|q| q.plan_review.as_ref())
+    }
+
+    pub fn is_plan_review(&self) -> bool {
+        self.plan_review().is_some()
+    }
+
+    pub fn set_plan_max_scroll(&self, max_scroll: usize) {
+        self.plan_max_scroll.set(max_scroll);
+    }
+
+    pub fn scroll_plan_up(&mut self, lines: usize) {
+        let max_scroll = self.plan_max_scroll.get();
+        self.plan_scroll = self.plan_scroll.min(max_scroll).saturating_sub(lines);
+    }
+
+    pub fn scroll_plan_down(&mut self, lines: usize) {
+        let max_scroll = self.plan_max_scroll.get();
+        self.plan_scroll = self.plan_scroll.saturating_add(lines).min(max_scroll);
     }
 
     /// 让「自定义输入」焦点与当前问题对齐。

@@ -73,3 +73,62 @@ fn volatile_context_labels_todo_rollup_as_todos_never_plan() {
         "B1795774426544 违约：Todo 回灌仍冒名 `Plan:`（模型会把 Todo 当成 Plan 模式步骤机）"
     );
 }
+
+
+#[test]
+fn p3_volatile_context_injects_plan_mode_policy_only_when_active() {
+    let builder = DefaultTurnContextBuilder;
+    let provider = provider_manager(
+        "deepseek-chat",
+        1024,
+        ProviderModelCapabilities {
+            context_window_tokens: Some(128_000),
+            supports_tools: true,
+            supports_streaming: true,
+            ..Default::default()
+        },
+    );
+    let session_id = format!("p3-plan-policy-{}", uuid::Uuid::new_v4());
+    let mut session = session_snapshot(Vec::new(), Vec::new(), None);
+    session.conversation_id = session_id.clone();
+
+    // 未激活时不注入 PLAN_MODE_POLICY
+    let inactive_retrieved = builder.retrieve_context_state("hi", &[], None, &session, None, None);
+    let inactive_req = builder.build_request("coding", &provider, &inactive_retrieved, &[]);
+    assert!(
+        !inactive_req
+            .input
+            .iter()
+            .any(|m| m.content.contains(crate::agent::plan_mode::PLAN_MODE_POLICY)),
+        "非 Plan 模式不得注入 PLAN_MODE_POLICY"
+    );
+
+    // 激活后仅在动态上下文层注入 PLAN_MODE_POLICY，稳定层前缀不变
+    crate::agent::plan_mode::set_active(&session_id, crate::agent::plan_mode::ModeToggle::Enter);
+    let active_retrieved = builder.retrieve_context_state("hi", &[], None, &session, None, None);
+    let active_req = builder.build_request("coding", &provider, &active_retrieved, &[]);
+    assert!(
+        active_req
+            .input
+            .iter()
+            .any(|m| m.content.contains(crate::agent::plan_mode::PLAN_MODE_POLICY)),
+        "Plan 模式激活时动态上下文必须注入 PLAN_MODE_POLICY"
+    );
+    assert_eq!(
+        inactive_req.input.first().map(|m| m.content.as_str()),
+        active_req.input.first().map(|m| m.content.as_str()),
+        "Plan 模式切换不得破坏稳定层系统提示词前缀缓存"
+    );
+
+    // 退出后立即撤除注入
+    crate::agent::plan_mode::set_active(&session_id, crate::agent::plan_mode::ModeToggle::Exit);
+    let exited_retrieved = builder.retrieve_context_state("hi", &[], None, &session, None, None);
+    let exited_req = builder.build_request("coding", &provider, &exited_retrieved, &[]);
+    assert!(
+        !exited_req
+            .input
+            .iter()
+            .any(|m| m.content.contains(crate::agent::plan_mode::PLAN_MODE_POLICY)),
+        "退出 Plan 模式后必须撤除 PLAN_MODE_POLICY 注入"
+    );
+}

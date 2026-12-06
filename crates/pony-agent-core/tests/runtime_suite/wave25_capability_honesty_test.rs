@@ -245,6 +245,13 @@ fn t1_team_tools_are_present_in_model_visible_surface() {
 // ─────────────────────────────────────────────────────────────────────────────
 #[test]
 fn t2_fake_capability_tools_return_capability_unavailable_error() {
+    // 显式隔离为未接线作用域，确保 T2 不受同进程其他测试写入全局 SUBAGENT_ENGINE 的影响。
+    let unwired_scope = std::sync::Arc::new(
+        pony_agent_core::agent::subagent_runtime::SubagentRuntimeScope::new(None),
+    );
+    unwired_scope.set_unwired();
+    let _scope_guard =
+        pony_agent_core::agent::subagent_runtime::enter_active_subagent_scope(unwired_scope);
     // Arrange：构造可复现的调用参数；先建立 team/task 状态，确保每个工具都能走到
     // 其「原本的 happy path」，从而证明当前返回的是假成功而不是参数错误。
     let router = ToolRouter::new();

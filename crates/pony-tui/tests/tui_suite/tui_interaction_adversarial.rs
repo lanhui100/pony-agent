@@ -70,6 +70,7 @@ fn test_adversarial_ask_user_empty_options_and_zero_questions() {
         header: None,
         question: "没有任何选项的问题".to_string(),
         multi_select: false,
+        plan_review: None,
         options: vec![],
     };
     let mut state = AskUserState::new("adv-empty-opt".to_string(), vec![empty_opt_q]);

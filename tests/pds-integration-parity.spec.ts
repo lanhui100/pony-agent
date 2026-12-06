@@ -15,7 +15,7 @@ import { resolve } from "node:path";
 import { computed, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStreamingPresentationState } from "@/lib/useStreamingPresentationState";
-import { DEFAULT_REVEAL_BUDGET, INITIAL_REVEAL_STATE, stepReveal } from "../.agents/skills/streaming-motion/logic/budget";
+import { DEFAULT_REVEAL_BUDGET, INITIAL_REVEAL_STATE, stepReveal } from "@/lib/motion/budget";
 import type { ChatMessage } from "@/types/runtime";
 
 const REPO_ROOT = process.cwd();
@@ -75,16 +75,16 @@ function createAssistantMessage(content: string, status: ChatMessage["status"] =
 }
 
 describe("PDS-SM 接入 · A2：生产代码复用 reducer 而非复制算法", () => {
-  it("useStreamingPresentationState 从 streaming-motion/logic 引入 stepReveal", () => {
+  it("useStreamingPresentationState 从 src/lib/motion/budget 引入 stepReveal", () => {
     // Arrange
     const raw = readSource("src/lib/useStreamingPresentationState.ts");
     const code = stripComments(raw);
 
     // Act
-    const hasImport = /from\s+["'][^"']*streaming-motion\/logic\/budget["']/.test(code);
+    const hasImport = /from\s+["'][^"']*motion\/budget["']/.test(code);
 
     // Assert：必须在**代码**里真正调用（剥注释后判定，防止「注释里写 stepReveal(」蒙混）
-    expect(hasImport, "必须 import 自 .agents/skills/streaming-motion/logic/budget").toBe(true);
+    expect(hasImport, "必须 import 自 src/lib/motion/budget").toBe(true);
     expect(code, "必须实际调用 stepReveal（仅 import 或仅注释提及不算接入）").toMatch(/\bstepReveal\s*\(/);
   });
 
@@ -124,7 +124,7 @@ describe("PDS-SM 接入 · A2：生产代码复用 reducer 而非复制算法", 
       "const next = stepReveal(previous, { incomingLength: incoming, reduceMotion }, budget);",
       "const charsPerTick = Math.max(1, Math.floor(value));",
       "const nextReveal = previousReveal.visible > incoming ? { ...advanced, visible: previousReveal.visible } : advanced;",
-      'import { DEFAULT_REVEAL_BUDGET } from "../../.agents/skills/streaming-motion/logic/budget";',
+      'import { DEFAULT_REVEAL_BUDGET } from "./motion/budget";',
       "const streamRevealStateByMessageId = shallowReactive<Record<string, RevealState>>({});"
     ];
 
@@ -142,7 +142,7 @@ describe("PDS-SM 接入 · A3：useTimelineAutoScroll 视口常量单源化", ()
     const code = stripComments(readSource("src/lib/useTimelineAutoScroll.ts"));
 
     // Act + Assert
-    expect(code).toMatch(/from\s+["'][^"']*streaming-motion\/logic\/intent["']/);
+    expect(code).toMatch(/from\s+["'][^"']*motion\/intent["']/);
     expect(code).toMatch(/\bDEFAULT_SCROLL_INTENT\b/);
   });
 

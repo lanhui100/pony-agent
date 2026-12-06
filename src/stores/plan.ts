@@ -2,6 +2,9 @@ import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
 import type { PlanModeState, TodoItem } from "@/types/ask-plan";
 
+let latestModeRequestSeq = 0;
+let latestTodosRequestSeq = 0;
+
 type PlanStoreState = {
   /** 会话级 Plan 模式投影（模式开关 + 方案正文，无步骤清单）。 */
   mode: PlanModeState;
@@ -69,17 +72,25 @@ export const usePlanStore = defineStore("plan", {
         return this.mode;
       }
 
+      const seq = ++latestModeRequestSeq;
       this.loading = true;
       this.error = null;
       try {
         const mode = await safeInvoke<PlanModeState | null>("plan_mode_get", { sessionId });
+        if (seq !== latestModeRequestSeq) {
+          return this.mode;
+        }
         this.mode = normalizeMode(mode, sessionId);
         return this.mode;
       } catch (error) {
-        this.error = `加载 Plan 模式失败：${String(error)}`;
+        if (seq === latestModeRequestSeq) {
+          this.error = `加载 Plan 模式失败：${String(error)}`;
+        }
         return this.mode;
       } finally {
-        this.loading = false;
+        if (seq === latestModeRequestSeq) {
+          this.loading = false;
+        }
       }
     },
 
@@ -89,16 +100,22 @@ export const usePlanStore = defineStore("plan", {
         return this.mode;
       }
 
+      const seq = ++latestModeRequestSeq;
       this.error = null;
       try {
         const mode = await safeInvoke<PlanModeState | null>("plan_mode_set", {
           sessionId,
           active
         });
+        if (seq !== latestModeRequestSeq) {
+          return this.mode;
+        }
         this.mode = normalizeMode(mode, sessionId);
         return this.mode;
       } catch (error) {
-        this.error = `切换 Plan 模式失败：${String(error)}`;
+        if (seq === latestModeRequestSeq) {
+          this.error = `切换 Plan 模式失败：${String(error)}`;
+        }
         return this.mode;
       }
     },
@@ -108,9 +125,12 @@ export const usePlanStore = defineStore("plan", {
       if (!isTauriAvailable() || !sessionId.trim()) {
         return this.mode;
       }
+      const seq = ++latestModeRequestSeq;
       try {
         const mode = await safeInvoke<PlanModeState | null>("plan_mode_commit", { sessionId });
-        this.mode = normalizeMode(mode, sessionId);
+        if (seq === latestModeRequestSeq) {
+          this.mode = normalizeMode(mode, sessionId);
+        }
       } catch (error) {
         console.warn("[plan-mode] commit failed:", error);
       }
@@ -126,16 +146,22 @@ export const usePlanStore = defineStore("plan", {
         return this.mode;
       }
 
+      const seq = ++latestModeRequestSeq;
       this.error = null;
       try {
         const mode = await safeInvoke<PlanModeState | null>("plan_mode_review", {
           sessionId,
           approved
         });
+        if (seq !== latestModeRequestSeq) {
+          return this.mode;
+        }
         this.mode = normalizeMode(mode, sessionId);
         return this.mode;
       } catch (error) {
-        this.error = `方案审核失败：${String(error)}`;
+        if (seq === latestModeRequestSeq) {
+          this.error = `方案审核失败：${String(error)}`;
+        }
         return this.mode;
       }
     },
@@ -146,20 +172,28 @@ export const usePlanStore = defineStore("plan", {
         return [];
       }
 
+      const seq = ++latestTodosRequestSeq;
       this.todosLoading = true;
       try {
         const todos = await safeInvoke<TodoItem[] | null>("todo_list", { sessionId });
+        if (seq !== latestTodosRequestSeq) {
+          return this.todos;
+        }
         this.todos = Array.isArray(todos) ? todos : [];
         return this.todos;
       } catch (error) {
         console.warn("Failed to load todos for session:", error);
         return [];
       } finally {
-        this.todosLoading = false;
+        if (seq === latestTodosRequestSeq) {
+          this.todosLoading = false;
+        }
       }
     },
 
     reset(): void {
+      latestModeRequestSeq += 1;
+      latestTodosRequestSeq += 1;
       this.mode = {
         sessionId: "",
         active: false,

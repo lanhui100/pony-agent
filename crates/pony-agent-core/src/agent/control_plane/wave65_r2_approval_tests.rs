@@ -29,6 +29,7 @@ fn pending_request(
             "scope": "read",
         })),
         multi_select: None,
+        intent: None,
     }
 }
 
@@ -152,6 +153,7 @@ fn cancel_approval_request_rejects_interaction_request() {
         prompt: "继续吗？".to_string(),
         options: Vec::new(),
         multi_select: false,
+        intent: None,
         state: AskLifecycleState::Pending,
         created_at_ms: now_ms,
         answered_at_ms: None,
