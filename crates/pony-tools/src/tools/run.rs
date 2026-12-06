@@ -697,34 +697,158 @@ pub(super) fn denied_run_command_reason(command: &str) -> Option<String> {
         return Some(reason);
     }
 
-    let deny_markers = [
-        "remove-item",
-        " del ",
-        "erase ",
-        "rmdir /s",
-        "mkfs",
-        "shutdown",
-        "reboot",
-        "halt",
-        "poweroff",
-        "diskpart",
-    ];
+    if let Some(marker) = find_denied_command_marker(&normalized) {
+        return Some(format!(
+            "命令包含高风险片段 `{marker}`，当前 runtime 已拒绝执行。"
+        ));
+    }
 
-    let padded = format!(" {normalized} ");
-    deny_markers
-        .iter()
-        .find(|marker| padded.contains(**marker))
-        .map(|marker| format!("命令包含高风险片段 `{marker}`，当前 runtime 已拒绝执行。"))
-        .or_else(|| {
-            if is_windows_format_command(&tokens) {
-                Some(
-                    "命令包含高风险磁盘格式化模式 `format <drive>`，当前 runtime 已拒绝执行。"
-                        .to_string(),
-                )
-            } else {
-                None
+    if is_windows_format_command(&tokens) {
+        return Some(
+            "命令包含高风险磁盘格式化模式 `format <drive>`，当前 runtime 已拒绝执行。"
+                .to_string(),
+        );
+    }
+
+    None
+}
+
+/// 按引号感知的 shell 分隔符（`;` / `&&` / `||` / `|` / `&` / 换行）拆出每条子命令的 token 列表，
+/// 只检查各子命令处于「可执行命令位置」的命令词，避免把参数、URL、Prometheus 指标名或引号字符串中的
+/// 子串（例如 `RouterRebootFixVerificationFailed`、`job_copilot_router_reboot_fix_*`）误杀。
+fn find_denied_command_marker(normalized: &str) -> Option<&'static str> {
+    for segment in split_shell_command_segments(normalized) {
+        let Some((cmd, args)) = extract_executable_command(&segment) else {
+            continue;
+        };
+        let base = command_basename(cmd);
+        match base {
+            "remove-item" => return Some("remove-item"),
+            "del" => return Some("del"),
+            "erase" => return Some("erase"),
+            "shutdown" => return Some("shutdown"),
+            "reboot" => return Some("reboot"),
+            "halt" => return Some("halt"),
+            "poweroff" => return Some("poweroff"),
+            "diskpart" => return Some("diskpart"),
+            other if other == "mkfs" || other.starts_with("mkfs.") => return Some("mkfs"),
+            "rmdir" if args.iter().any(|arg| arg.as_str() == "/s") => return Some("rmdir /s"),
+            "systemctl" => {
+                for arg in args {
+                    match arg.as_str() {
+                        "reboot" => return Some("reboot"),
+                        "poweroff" => return Some("poweroff"),
+                        "halt" => return Some("halt"),
+                        _ => {}
+                    }
+                }
             }
-        })
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split_shell_command_segments(input: &str) -> Vec<Vec<String>> {
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut current_segment: Vec<String> = Vec::new();
+    let mut current_token = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    let flush_token = |token: &mut String, segment: &mut Vec<String>| {
+        if !token.is_empty() {
+            segment.push(std::mem::take(token));
+        }
+    };
+    let flush_segment = |segment: &mut Vec<String>, segments: &mut Vec<Vec<String>>| {
+        if !segment.is_empty() {
+            segments.push(std::mem::take(segment));
+        }
+    };
+
+    for ch in input.chars() {
+        if escaped {
+            current_token.push(ch);
+            escaped = false;
+            continue;
+        }
+        if !in_single && ch == '\\' {
+            escaped = true;
+            current_token.push(ch);
+            continue;
+        }
+        if !in_double && ch == '\'' {
+            in_single = !in_single;
+            continue;
+        }
+        if !in_single && ch == '"' {
+            in_double = !in_double;
+            continue;
+        }
+        if !in_single && !in_double {
+            if matches!(ch, ';' | '|' | '&' | '\n' | '\r') {
+                flush_token(&mut current_token, &mut current_segment);
+                flush_segment(&mut current_segment, &mut segments);
+                continue;
+            }
+            if ch.is_whitespace() {
+                flush_token(&mut current_token, &mut current_segment);
+                continue;
+            }
+        }
+        current_token.push(ch);
+    }
+    flush_token(&mut current_token, &mut current_segment);
+    flush_segment(&mut current_segment, &mut segments);
+    segments
+}
+
+fn extract_executable_command(segment: &[String]) -> Option<(&str, &[String])> {
+    let mut idx = 0;
+    while idx < segment.len() {
+        let token = segment[idx].as_str();
+        // 跳过行首环境变量赋值（如 `FOO=bar reboot`）
+        if is_env_assignment_token(token) {
+            idx += 1;
+            continue;
+        }
+        let base = command_basename(token);
+        if matches!(
+            base,
+            "sudo" | "doas" | "env" | "command" | "exec" | "nohup" | "time"
+        ) {
+            idx += 1;
+            // 跳过包装器自身的 `-x` 选项（如 `sudo -n reboot` / `sudo -u root reboot`）
+            while idx < segment.len() && segment[idx].starts_with('-') {
+                let flag = segment[idx].as_str();
+                idx += 1;
+                if matches!(flag, "-u" | "-g" | "-h" | "-C" | "-p") && idx < segment.len() {
+                    idx += 1;
+                }
+            }
+            continue;
+        }
+        return Some((token, &segment[idx + 1..]));
+    }
+    None
+}
+
+fn is_env_assignment_token(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn command_basename(token: &str) -> &str {
+    let trimmed = token.trim_matches(|ch: char| matches!(ch, '(' | ')' | '`'));
+    let after_slash = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    after_slash.strip_suffix(".exe").unwrap_or(after_slash)
 }
 
 /// wave-9 P1-2：超时 hint 分类（私有纯函数，无 I/O、无全局状态、不做命令改写）。

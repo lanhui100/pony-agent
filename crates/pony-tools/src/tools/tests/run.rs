@@ -204,6 +204,53 @@ fn run_command_denies_rm_with_split_flags() {
 }
 
 #[test]
+fn run_command_allows_denied_keywords_inside_arguments_and_identifiers() {
+    let safe_commands = [
+        r#"curl -s -m 8 --get 'http://10.43.98.164:9090/api/v1/query' --data-urlencode 'query={alertname="RouterRebootFixVerificationFailed"}'"#,
+        r#"curl -s --get 'http://10.43.98.164:9090/api/v1/query' --data-urlencode 'query=job_copilot_router_reboot_fix_verification_passed'"#,
+        r#"grep -rn "RouterRebootFix" --include=*.yml ."#,
+        r#"rg "graceful shutdown" docs/"#,
+        r#"echo "system will halt and poweroff after maintenance""#,
+        r#"cat /tmp/mkfs-notes.txt"#,
+    ];
+
+    for cmd in safe_commands {
+        assert_eq!(
+            crate::tools::run::denied_run_command_reason(cmd),
+            None,
+            "Safe command should not be denied: {cmd}"
+        );
+    }
+}
+
+#[test]
+fn run_command_denies_destructive_system_commands_at_command_position() {
+    let dangerous_commands = [
+        "reboot",
+        "sudo reboot",
+        "sudo -n /sbin/reboot",
+        "sudo -u root /usr/sbin/shutdown -h now",
+        "FOO=1 reboot",
+        "echo ok && reboot",
+        "echo ok; poweroff",
+        "systemctl reboot",
+        "systemctl poweroff",
+        "systemctl halt",
+        "mkfs.ext4 /dev/sdb1",
+        "rmdir /s /q C:\\temp\\foo",
+        "Remove-Item -Recurse -Force C:\\temp\\foo",
+        "diskpart",
+    ];
+
+    for cmd in dangerous_commands {
+        assert!(
+            crate::tools::run::denied_run_command_reason(cmd).is_some(),
+            "Dangerous command must be denied: {cmd}"
+        );
+    }
+}
+
+#[test]
 fn run_command_returns_error_for_non_zero_exit_code() {
     let workspace = temp_workspace();
     // Legacy Run fails closed without a sandbox backend (phase-5 review P1-2), so this

@@ -64,7 +64,12 @@ pub fn run() {
         // is disabled (SIGNED_UPDATER_ENABLED=false), so the plugin commands are never invoked.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .manage(agent::control_plane::HostControlPlaneBuilder::desktop().with_default_timed_ask().build())
+        .manage(
+            agent::control_plane::HostControlPlaneBuilder::desktop()
+                .with_default_lease_persistence()
+                .with_default_timed_ask()
+                .build(),
+        )
         .manage(StreamDebugMetricsState::new())
         .manage(TurnTaskRegistry::with_max_concurrent(3))
         // O1-B：桌面端续轮驱动者继承「该会话最近一次提交的授权模式」（缺省 read_only）。

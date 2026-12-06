@@ -198,7 +198,6 @@ pub(crate) fn build_continuation_input(
         model_id: None,
         reasoning_effort: None,
         workspace_id: None,
-        plan_execution_approval: None,
         tool_authorization_mode: Some(crate::agent::control_plane::continuation_tool_authorization_mode(
             inherited_authorization_mode,
         )),
