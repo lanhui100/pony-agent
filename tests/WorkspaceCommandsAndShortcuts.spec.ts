@@ -10,9 +10,10 @@ import { useWorkspacePanelsStore } from "@/stores/workspace-panels";
 vi.mock("@/stores/runtime/orchestration", () => ({
   compactRuntimeSession: vi.fn(async () => ({ compacted: true, removedTurns: 2, retainedTurns: 3 })),
   startGoalRound: vi.fn(async () => true),
+  steerRuntimeTurn: vi.fn(async () => ({ turnId: "turn-1", accepted: true })),
 }));
 
-import { compactRuntimeSession } from "@/stores/runtime/orchestration";
+import { compactRuntimeSession, steerRuntimeTurn } from "@/stores/runtime/orchestration";
 
 describe("useWorkspaceCommandsAndShortcuts", () => {
   beforeEach(() => {
@@ -47,6 +48,7 @@ describe("useWorkspaceCommandsAndShortcuts", () => {
       setSessionNotice: vi.fn(),
       submitTurn: vi.fn(async () => {}),
       stopTurn: vi.fn(async () => {}),
+      messages: [] as Array<Record<string, unknown>>,
       enqueueMessage: vi.fn(),
       toggleQueueDeliveryMode: vi.fn(),
       recallLastUserMessage: vi.fn(() => "prev msg"),
@@ -88,12 +90,16 @@ describe("useWorkspaceCommandsAndShortcuts", () => {
     };
   }
 
-  it("enqueues draft message on Enter while submitting, matching primary action", async () => {
+  it("steers active turn optimistically on Enter while submitting, matching primary action", async () => {
     const { api, runtimeStore, draftMessage } = setup({ isSubmitting: true, draft: "follow up" });
     const event = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
     api.handleComposerKeydown(event);
-    expect(runtimeStore.enqueueMessage).toHaveBeenCalledWith("follow up");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(steerRuntimeTurn).toHaveBeenCalledWith("turn-1", "follow up");
     expect(draftMessage.value).toBe("");
+    expect(runtimeStore.messages).toHaveLength(1);
+    expect(runtimeStore.messages[0]).toMatchObject({ role: "user", content: "follow up", turnId: "turn-1", status: "done" });
   });
 
   it("executes /plan, /tasks, /compact, and /goal through store actions", async () => {

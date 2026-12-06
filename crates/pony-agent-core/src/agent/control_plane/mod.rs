@@ -1778,6 +1778,12 @@ impl HostControlPlane {
         response
     }
 
+    /// 运行中轮内插队（mid-turn steer）：将用户新消息注入正在运行的 turn。
+    pub fn steer_turn(&self, command: SteerTurnCommand) -> SteerTurnResponse {
+        let accepted = self.execution_control.inject_steer(&command.turn_id, &command.message);
+        SteerTurnResponse { turn_id: command.turn_id, accepted }
+    }
+
     /// 取某 turn 注册的事件出口（**克隆后立即释放锁**，绝不在持锁时调用 sink）。
     fn turn_event_sink_for(
         &self,

@@ -18,7 +18,7 @@ use crate::tui::{
     GoalRoundCancelToken, GoalRoundLoopLeaseRegistry, InputPumpAction, InteractionMode,
     MessageRole, ProviderRegistryStore, QUEUE_DISPATCH_LATCH_MS, QueueFeedbackChannel,
     QueueFeedbackKind, QueueImmediateAction, QueuedUserMessage, SHUTDOWN_REQUESTED,
-    STOP_SEQUENCE_MS, StopReason, StopSequenceState, StopTurnCommand, SubSessionShortcut,
+    STOP_SEQUENCE_MS, StopReason, StopSequenceState, SteerTurnCommand, StopTurnCommand, SubSessionShortcut,
     TurnLoopInFlightRegistry, TuiState, UiEvent, apply_archive_plan, apply_queue_feedback,
     apply_terminal_reentry, archive_command_arg, classify_input_poll, composer_buffer_for_dispatch,
     composer_control_action, composer_enter_action, composer_history_recall,
@@ -29,7 +29,7 @@ use crate::tui::{
     is_suspend_shortcut, is_ui_idle_for_dispatch, key_class_label, kill_selected_job,
     model_items_for_provider, new_goal_round_loop_lease_registry, next_stop_identity, now_epoch_ms,
     now_ms, orphan_dispatch_payload, parse_command_input, persist_tui_preferences, projection,
-    push_queued_message, queue_dispatch_fields, queue_dispatch_latch_active, queue_feedback,
+    queue_dispatch_fields, queue_dispatch_latch_active, queue_feedback,
     queue_immediate_action, queued_dispatch_diverged, request_terminal_refresh, requeue_front,
     resolve_active_provider_id, return_to_main_session, reveal_task_center_selection, rewind,
     scrollbar_mouse_event, selection_drag_point, selection_point_at, shortcuts,
@@ -920,51 +920,46 @@ pub(crate) fn tui_event_loop(
                                     ctx.dirty = true;
                                     continue;
                                 }
-                                // C2：流式中 Enter = 入队（绝不 spawn 第二个并发 turn）。
-                                let accepted = push_queued_message(
-                                    &mut ctx.state.queued_user_messages,
-                                    &composer_text,
-                                );
-                                if accepted {
+                                // 轮内插队发送（mid-turn steer）：不再排队，直接注入当前运行中的 turn
+                                // 并在 UI 乐观上屏用户消息（LLM 生成期软中断重算；长命令转后台交由 Agent 判断）。
+                                let active_turn = {
+                                    ctx.current_turn_id
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .clone()
+                                };
+                                let steer_accepted = active_turn.as_deref().is_some_and(|turn_id| {
+                                    ctx.control_plane
+                                        .steer_turn(SteerTurnCommand {
+                                            turn_id: turn_id.to_string(),
+                                            message: composer_text.clone(),
+                                        })
+                                        .accepted
+                                });
+                                if steer_accepted {
                                     ctx.state.clear_input();
                                     ctx.state.selected_command_index = 0;
-                                    let count = ctx.state.queued_count();
-                                    // C22：通道 + 文案由 `queue_feedback` 唯一裁定（C2 ⇒ StatusText）。
-                                    let (channel, base) =
-                                        queue_feedback(QueueFeedbackKind::Enqueued);
-                                    let receipt = format!("{base}（{count} 条）");
-                                    // C23：`queue_notice` 保证「与运行态无关」的渲染点。
-                                    apply_queue_feedback(&mut ctx.state, channel, receipt);
-                                    // C16：结构化日志（按键裁决 = 入队）。
+                                    ctx.state.messages.push(ChatMessage {
+                                        role: MessageRole::User,
+                                        content: composer_text.clone(),
+                                        timestamp_ms: now_epoch_ms(),
+                                    });
+                                    ctx.state.reasoning_turn_closed = true;
+                                    ctx.state.auto_scroll = true;
                                     tui_queue_log(
                                         "info",
-                                        "composer_queue_submit",
+                                        "composer_steer_submit",
                                         &ctx.state,
-                                        &[
-                                            ("queued", serde_json::json!(count)),
-                                            ("composer_has_text", serde_json::json!(!composer_text.is_empty())),
-                                            (
-                                                "chars",
-                                                serde_json::json!(composer_text.chars().count()),
-                                            ),
-                                        ],
+                                        &[(
+                                            "chars",
+                                            serde_json::json!(composer_text.chars().count()),
+                                        )],
                                     );
+                                } else if ctx.state.stopping_turn_id.is_some() {
+                                    ctx.state.set_status_notice("正在停止本轮，请稍候再发送".to_string());
                                 } else {
-                                    // C6：队列已满 ⇒ 拒绝入队，**保留输入正文**（不静默丢弃）。
-                                    // C22：通道 + 文案由 `queue_feedback` 裁定（SystemMessage）。
-                                    let (channel, receipt) =
-                                        queue_feedback(QueueFeedbackKind::QueueFull);
-                                    apply_queue_feedback(&mut ctx.state, channel, receipt);
-                                    // C16：结构化日志（按键裁决 = 拒绝，原因 = 队列满）。
-                                    tui_queue_log(
-                                        "warn",
-                                        "composer_queue_rejected",
-                                        &ctx.state,
-                                        &[
-                                            ("reason", serde_json::json!("queue_full")),
-                                            ("queued", serde_json::json!(ctx.state.queued_count())),
-                                        ],
-                                    );
+                                    // 极短竞态窗口（turn 刚收口尚未切回非流式）：保留输入，提示重试或交给下一帧。
+                                    ctx.state.set_status_notice("本轮正在收口，请稍候再发送".to_string());
                                 }
                                 ctx.dirty = true;
                                 continue;

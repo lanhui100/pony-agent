@@ -40,6 +40,7 @@ pub mod prompt_contract;
 mod workspace;
 mod paths;
 mod run;
+mod run_steer;
 mod web;
 mod composite;
 mod instructions;

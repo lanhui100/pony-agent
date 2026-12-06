@@ -8,6 +8,7 @@
     reason = "RecordingTurnEventSink relocated from control_plane/mod.rs during monolith split (B1795916673404)"
 )]
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 #[derive(Default)]
 struct RecordedTurnTerminal {
@@ -53,6 +54,7 @@ struct RecordedTurnTerminal {
 pub(crate) struct RecordingTurnEventSink<'a, S> {
     inner: &'a S,
     terminal: Mutex<RecordedTurnTerminal>,
+    terminal_sealed: AtomicBool,
 }
 
 impl<'a, S> RecordingTurnEventSink<'a, S> {
@@ -60,6 +62,7 @@ impl<'a, S> RecordingTurnEventSink<'a, S> {
         Self {
             inner,
             terminal: Mutex::new(RecordedTurnTerminal::default()),
+            terminal_sealed: AtomicBool::new(false),
         }
     }
 
@@ -197,12 +200,54 @@ impl<'a, S> RecordingTurnEventSink<'a, S> {
 
 impl<'a, S: TurnEventSink> TurnEventSink for RecordingTurnEventSink<'a, S> {
     fn emit(&self, name: &str, payload: TurnStreamEvent) {
-        self.inner.emit(name, payload.clone());
-        if matches!(
+        let is_terminal = matches!(
             name,
             "turn:completed" | "turn:failed" | "turn:cancelled" | "turn:suspended"
-        ) {
+        );
+        if is_terminal {
+            // 原子占坑：仅首个终态事件可透传并落盘，杜绝并发双终态与 TOCTOU 竞态。
+            if self.terminal_sealed.swap(true, AtomicOrdering::AcqRel) {
+                return;
+            }
             self.record_terminal_payload(&payload);
+            self.inner.emit(name, payload);
+        } else {
+            if self.terminal_sealed.load(AtomicOrdering::Acquire) {
+                return;
+            }
+            self.inner.emit(name, payload);
         }
+    }
+}
+
+#[cfg(test)]
+mod seal_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct VecSink(Mutex<Vec<String>>);
+    impl TurnEventSink for VecSink {
+        fn emit(&self, name: &str, _payload: TurnStreamEvent) {
+            self.0.lock().unwrap().push(name.to_string());
+        }
+    }
+
+    #[test]
+    fn recording_sink_seals_post_terminal_delta_and_duplicate_terminal() {
+        let inner = VecSink(Mutex::new(Vec::new()));
+        let sink = RecordingTurnEventSink::new(&inner);
+        let mk = |event_type: &str, kind: &str| -> TurnStreamEvent {
+            serde_json::from_value(serde_json::json!({
+                "eventType": event_type,
+                "turnId": "turn-rec-seal-1",
+                "kind": kind
+            }))
+            .unwrap()
+        };
+        sink.emit("turn:delta", mk("turn:delta", "delta"));
+        sink.emit("turn:cancelled", mk("turn:cancelled", "cancelled"));
+        sink.emit("turn:delta", mk("turn:delta", "delta"));
+        sink.emit("turn:completed", mk("turn:completed", "completed"));
+        assert_eq!(*inner.0.lock().unwrap(), vec!["turn:delta", "turn:cancelled"]);
     }
 }

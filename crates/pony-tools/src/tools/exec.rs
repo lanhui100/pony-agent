@@ -47,6 +47,8 @@ pub struct ToolExecutionContext {
     /// 执行期间须按 `turn_cancel_poll_ms`(≤100ms) 轮询，被取消时终止子进程并返回
     /// `status="aborted"`（错误码沿用既有 `tool_cancelled`）。
     pub cancellation: Option<std::sync::Arc<pony_protocol::budget::CancellationToken>>,
+    /// 运行中轮内插队（mid-turn steer）信号：命令执行工具观测到后立刻转后台 job。
+    pub steer_signal: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// W2（additive）：本 turn 宿主当前生效的 provider 选择（子代理/队友 provider 继承源）。
     ///
     /// `None` = 调用方未注入（工具层不得自行猜测或回退任何全局 provider 状态）。

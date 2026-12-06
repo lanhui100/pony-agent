@@ -51,6 +51,9 @@ pub struct PrimitiveToolHandlerRequest {
     /// 否则子进程类工具（`Run`）在真实 app 里观测不到 stop（wave-60 A9 未清偿）。
     #[serde(skip)]
     pub cancellation: Option<Arc<pony_protocol::budget::CancellationToken>>,
+    /// 运行中轮内插队（mid-turn steer）信号句柄（不进线缆）。
+    #[serde(skip)]
+    pub steer_signal: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// 宿主传入的会话级授权模式（`read_only` | `workspace_write` | `full_access`），
     /// 透传给底层执行器以支持 `full_access` 下的工作区外读取放行。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +83,7 @@ impl PrimitiveToolHandlerRequest {
             session_id: context.session_id.clone(),
             workspace_root: context.workspace_root.clone(),
             cancellation: context.turn_cancellation.clone(),
+            steer_signal: context.steer_signal.clone(),
             tool_authorization_mode: context.tool_authorization_mode.clone(),
             allowed_write_scopes: context.allowed_write_scopes.clone(),
             sanitize_env: context.sanitize_env,

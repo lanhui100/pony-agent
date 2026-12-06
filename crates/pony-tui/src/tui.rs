@@ -18,7 +18,7 @@ use pony_agent_core::agent::config::{
     ProviderRegistryView, ProviderSelectionResolver, ResolvedProviderSelection, UpstreamPolicy,
 };
 use pony_agent_core::agent::control_plane::{
-    HostControlPlane, HostControlPlaneBuilder, StartTurnStreamCommand, StopTurnCommand,
+    HostControlPlane, HostControlPlaneBuilder, StartTurnStreamCommand, SteerTurnCommand, StopTurnCommand,
 };
 use pony_agent_core::agent::goal::{GoalActivation as AgentGoalActivation, GoalData};
 // W3：Team 可见性数据源（全部来自真实运行时，不造数据）。

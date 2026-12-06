@@ -83,6 +83,9 @@ pub(crate) struct TuiTurnSink {
     /// 同一工具的完成态可能经多条事件名（`turn:tool` 完成相位 / 旧 `turn:tool_result`）
     /// 抵达；按活动 id 去重，保证**每次真实工具往返只计一次**追加。
     pub(crate) surface_counted: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// 按 `turn_id` 作用域隔离的终态封口集合：收到 `turn:cancelled` / `turn:completed` / `turn:failed`
+    /// 后封口该 `turn_id`，丢弃同一轮后续迟到的 `turn:delta` 与工具事件，同时不误杀 goal 续轮的新 `turn_id`。
+    pub(crate) sealed_turn_ids: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl TuiTurnSink {
@@ -90,6 +93,7 @@ impl TuiTurnSink {
         Self {
             tx,
             surface_counted: std::sync::Mutex::new(std::collections::HashSet::new()),
+            sealed_turn_ids: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -249,6 +253,20 @@ impl Drop for TurnLoopInFlightGuard {
 
 impl TurnEventSink for TuiTurnSink {
     fn emit(&self, name: &str, payload: TurnStreamEvent) {
+        let is_terminal = matches!(name, "turn:cancelled" | "turn:completed" | "turn:failed");
+        if !payload.turn_id.is_empty() {
+            let mut sealed = self
+                .sealed_turn_ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if is_terminal {
+                if !sealed.insert(payload.turn_id.clone()) {
+                    return;
+                }
+            } else if sealed.contains(&payload.turn_id) {
+                return;
+            }
+        }
         // P0（单一附着点消费）：凡载荷携带快照的事件（hop_complete / output_end / completed /
         // phase_changed …）都先投递快照，驱动指标行实时更新；`metrics` 为 `None` 时不投递，
         // 旧事件路径（I7）行为逐字不变。此处必须在 `match name` **之前**，否则会漏掉非 usage 事件。
@@ -637,5 +655,77 @@ pub fn resolve_resumed_workspace_binding(
             startup_workspace_id.map(str::to_string),
             startup_workspace_path.to_path_buf(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod terminal_seal_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn tui_turn_sink_drops_late_reasoning_and_delta_after_turn_cancelled() {
+        let (tx, rx) = mpsc::channel();
+        let sink = TuiTurnSink::new(tx);
+
+        let cancelled: TurnStreamEvent = serde_json::from_value(serde_json::json!({
+            "eventType": "turn:cancelled",
+            "turnId": "turn-seal-1",
+            "kind": "cancelled",
+            "stopReason": "user"
+        }))
+        .expect("valid cancelled event");
+        sink.emit("turn:cancelled", cancelled);
+
+        let late_reasoning: TurnStreamEvent = serde_json::from_value(serde_json::json!({
+            "eventType": "turn:delta",
+            "turnId": "turn-seal-1",
+            "kind": "delta",
+            "reasoningContent": "迟到的思考消息",
+            "text": "迟到的正文"
+        }))
+        .expect("valid delta event");
+        sink.emit("turn:delta", late_reasoning);
+
+        let events: Vec<UiEvent> = rx.try_iter().collect();
+        assert_eq!(events.len(), 1, "终态之后迟到的 delta/reasoning 必须被封口丢弃");
+        assert!(matches!(events[0], UiEvent::StopTerminal { .. }));
+    }
+
+    #[test]
+    fn tui_turn_sink_allows_next_turn_id_when_reused_for_goal_continuation() {
+        let (tx, rx) = mpsc::channel();
+        let sink = TuiTurnSink::new(tx);
+
+        let done_1: TurnStreamEvent = serde_json::from_value(serde_json::json!({
+            "eventType": "turn:completed",
+            "turnId": "goal-turn-1",
+            "kind": "completed"
+        }))
+        .unwrap();
+        sink.emit("turn:completed", done_1);
+
+        let late_1: TurnStreamEvent = serde_json::from_value(serde_json::json!({
+            "eventType": "turn:delta",
+            "turnId": "goal-turn-1",
+            "kind": "delta",
+            "reasoningContent": "旧轮迟到思考"
+        }))
+        .unwrap();
+        sink.emit("turn:delta", late_1);
+
+        let next_2: TurnStreamEvent = serde_json::from_value(serde_json::json!({
+            "eventType": "turn:delta",
+            "turnId": "goal-turn-2",
+            "kind": "delta",
+            "text": "续轮正常正文"
+        }))
+        .unwrap();
+        sink.emit("turn:delta", next_2);
+
+        let events: Vec<UiEvent> = rx.try_iter().collect();
+        assert_eq!(events.len(), 2, "旧轮迟到应被封口，新轮 goal-turn-2 事件必须正常透传");
+        assert!(matches!(events[0], UiEvent::StreamCompleted));
+        assert!(matches!(events[1], UiEvent::StreamDelta(_)));
     }
 }

@@ -305,9 +305,7 @@ const primaryActionDisabled = computed(() => {
 const primaryActionTitle = computed(() => {
   if (isSubmitting.value) {
     if (draftMessage.value.trim().length > 0) {
-      return runtimeStore.queueDeliveryMode === "steer"
-        ? "立即插队发送（在当前回合步骤完成后优先执行）"
-        : "排队发送（当前回合完成后按序执行）";
+      return "直接插队发送（实时注入当前轮次）";
     }
     if (runtimeStore.phase === "stopping") {
       return "正在停止…（等待本轮安全边界收口）";

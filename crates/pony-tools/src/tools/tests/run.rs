@@ -725,3 +725,63 @@ fn windows_run_powershell_in_workspace_root_with_spaces_returns_real_stdout() {
 
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+#[test]
+fn run_command_promotes_to_background_job_when_steer_signal_fires() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let workspace = temp_workspace();
+    let router = ToolRouter::with_workspace_root(workspace)
+        .with_sandbox_backend(crate::sandbox::TestSandboxBackend::available());
+    let steer_signal = Arc::new(AtomicBool::new(false));
+    let steer_trigger = Arc::clone(&steer_signal);
+
+    let trigger_thread = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(80));
+        steer_trigger.store(true, Ordering::Release);
+    });
+
+    let call = ToolCall {
+        call_id: Some("call-steer-promote-1".to_string()),
+        name: TOOL_WORKSPACE_RUN_COMMAND.to_string(),
+        arguments: json!({
+            "command": "sleep 5",
+            "timeoutMs": 5000,
+            "description": "模拟长耗时命令"
+        }),
+        plan: None,
+    };
+    let context = ToolExecutionContext {
+        session_id: Some("sess-steer-promote-1".to_string()),
+        steer_signal: Some(steer_signal),
+        ..Default::default()
+    };
+
+    let started = std::time::Instant::now();
+    let result = router.execute_with_context(&call, &context);
+    let elapsed = started.elapsed();
+    let _ = trigger_thread.join();
+
+    assert_eq!(result.status, "ok", "steer promote 必须返回合法闭合的 ok tool_result: {}", result.output);
+    assert!(elapsed < Duration::from_secs(2), "steer 信号触发后应立即转后台而非等 5s，实际耗时 {elapsed:?}");
+
+    let payload: serde_json::Value = serde_json::from_str(&result.output).expect("valid json output");
+    assert_eq!(payload["promoted"], json!(true));
+    assert_eq!(payload["promotedBySteer"], json!(true));
+    assert_eq!(payload["timedOut"], json!(false));
+    let job_id = payload["jobId"].as_str().expect("jobId must be present");
+    assert!(!job_id.is_empty());
+
+    // 验证 Agent 随后可调用 job_kill 干净终止该后台作业
+    let killed = crate::jobs::job_kill_scoped(
+        crate::jobs::JobKillArgs {
+            job_id: job_id.to_string(),
+            reason: Some("agent decided to pivot".to_string()),
+        },
+        Some("sess-steer-promote-1"),
+    )
+    .expect("job_kill should succeed");
+    assert!(killed.killed, "promoted steer job must be killable by agent");
+}

@@ -248,7 +248,8 @@ impl ToolRouter {
         };
         self.process_manager
             .kill_after(&session_id, &handle, kill_after_duration);
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let started_at = Instant::now();
+        let deadline = started_at + Duration::from_millis(timeout_ms);
         let mut stdout = String::new();
         let mut stderr = String::new();
         let mut stdout_truncated = false;
@@ -256,7 +257,7 @@ impl ToolRouter {
         let mut exit_code: Option<i32> = None;
         let mut timed_out = false;
         let mut timeout_cleanup_error: Option<String> = None;
-        let mut cancelled = false;
+        let (mut cancelled, mut promoted_by_steer, steer_signal) = (false, false, context.steer_signal.clone());
 
         // 到期后的确认窗口（CT-P7a）：`deadline` 只是「该判超时了」的时点，不是「进程已死」的
         // 证据；极短 timeoutMs（如 1ms）下命令往往在 spawn 后数毫秒内就正常退出。
@@ -319,16 +320,11 @@ impl ToolRouter {
                 break;
             }
 
+            if steer_signal.as_ref().is_some_and(|sig| sig.load(Ordering::Acquire)) { promoted_by_steer = true; break; }
+
             // 只在「已 poll 且确认仍在运行」之后才判到期。
             if Instant::now() >= deadline {
-                // CT-P7a 的确认轮次（仅 promote 开启时）：到期瞬间进程可能正在退出
-                // （`echo hi` + `timeoutMs:1` 即此类），再给一个 tick 并 poll 一次；这期间退出
-                // ⇒ 正常成功，不判超时、不 promote。
-                //
-                // 为什么**不**在 promote 关闭时做：契约 CT-P7 要求关闭路径的 `kill_after` 仍按
-                // `timeout_ms` 整点开火（不加宽限）。到期后再 poll 只会看到「被安全网 SIGKILL」
-                // 的 -1 退出码，无法区分「自然退出」与「被超时杀掉」，反而会把真超时误报成
-                // non_zero_exit。关闭路径因此保持到期即杀（与波次一逐字一致）。
+                // CT-P7a 确认轮次（仅 promote 开启时）：给一个 tick 复测是否已自然退出。
                 if promote_on_timeout {
                     thread::sleep(Duration::from_millis(TIMEOUT_CONFIRM_MS));
                     let confirmed = poll_run_child(
@@ -432,11 +428,10 @@ impl ToolRouter {
             );
         }
 
+        if promoted_by_steer { return super::run_steer::promote_run_by_steer(super::run_steer::SteerPromoteInput { process_manager: &self.process_manager, display_cwd: self.display_workspace_relative(&cwd), cwd: &cwd, command, timeout_ms, session_id: &session_id, handle: &handle, stdout, stderr, stdout_truncated, stderr_truncated, cancellation, owner: context.session_id.clone(), batch_script_path, job_description, duration_ms: u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX) }); }
+
         if timed_out {
             if promote_on_timeout {
-                // 契约 CT-P1..CT-P5：到期不杀，撤防 `kill_after` 安全网后把仍在运行的进程
-                // 登记成后台 job。任一步失败 ⇒ 回落到下面的波次一 kill + timeout 错误路径
-                // （CT-P4 兼容语义：绝不出现「既报 timeout 又留活进程」的半吊子状态）。
                 let disarm = self.process_manager.disarm_kill_after(&session_id, &handle);
                 match disarm {
                     Ok(()) => {

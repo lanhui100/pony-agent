@@ -76,6 +76,19 @@ pub struct StopTurnCommand {
     pub stop_reason: Option<crate::agent::stop_escalation::StopReason>,
 }
 
+#[derive(Clone, Debug)]
+pub struct SteerTurnCommand {
+    pub turn_id: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteerTurnResponse {
+    pub turn_id: String,
+    pub accepted: bool,
+}
+
 #[derive(Clone)]
 pub struct StopGraphRunCommand {
     pub run_id: String,

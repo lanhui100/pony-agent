@@ -78,6 +78,9 @@ pub struct DispatchContext {
     /// `Cancelled`，沿用既有错误词表）；`None` ⇒ 行为与此前完全一致（向后兼容）。
     #[serde(skip)]
     pub turn_cancellation: Option<Arc<pony_protocol::budget::CancellationToken>>,
+    /// 运行中轮内插队（mid-turn steer）信号：长耗时命令观测到后立刻转为后台 job。
+    #[serde(skip)]
+    pub steer_signal: Option<Arc<std::sync::atomic::AtomicBool>>,
     #[serde(skip)] pub acp_permission: Option<Arc<dyn pony_protocol::acp_protocol::PermissionHandler>>,
     /// O4：本轮结构化权威类别（goal 元工具授权的唯一真值源，语义见 [`TurnKind`]）。
     /// 缺省 `DirectHuman`，与旧 `is_direct_human: true` 等价。
@@ -105,7 +108,7 @@ impl Default for DispatchContext {
             workspace_root: None,
             host_control_available: true,
             tool_authorization_mode: None,
-            turn_cancellation: None, acp_permission: None,
+            turn_cancellation: None, steer_signal: None, acp_permission: None,
             turn_kind: crate::turn_kind::TurnKind::DirectHuman,
             allowed_write_scopes: None,
             sanitize_env: false,

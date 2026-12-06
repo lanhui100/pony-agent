@@ -940,7 +940,6 @@ impl HostTurnEngine {
             ));
         }
         let child_depth = parent_depth + 1;
-
         // 1) 会话 id 与级联取消令牌先就绪，使排队等待期间也能被父会话取消即刻唤醒。
         let session_id = request
             .session_id
@@ -963,7 +962,6 @@ impl HostTurnEngine {
             self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Cancelled);
             return Err("subagent_cancelled".to_string());
         }
-
         // 2) prompt 体积门 + 有界优先级并发门：引擎是许可的唯一真源（Guard Drop 归还许可）。
         let inflight = self.acquire_turn_permit(request, &session_id, child_token.as_ref())?;
         let mut worktree_lease = if request.use_worktree {
