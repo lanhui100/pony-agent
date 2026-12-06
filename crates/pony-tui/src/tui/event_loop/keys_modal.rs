@@ -926,6 +926,21 @@ fn handle_job_detail_key(ctx: &mut EventLoopCtx<'_>, key: KeyEvent) {
         KeyCode::Char('r' | 'R') => {
             crate::tui::jobs_panel::refresh_job_detail(&mut ctx.state);
         }
+        KeyCode::Char('w' | 'W') => {
+            crate::tui::jobs_panel::toggle_job_detail_wrap(&mut ctx.state);
+        }
+        KeyCode::Char('e' | 'E') => {
+            crate::tui::jobs_panel::toggle_job_detail_command_expand(&mut ctx.state);
+        }
+        KeyCode::Char('c' | 'C') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            if let Some((payload, notice)) = crate::tui::jobs_panel::detail_copy_payload(&ctx.state) {
+                let osc_seq = crate::tui::encode_osc52_copy(&payload);
+                let mut stdout = std::io::stdout();
+                let _ = std::io::Write::write_all(&mut stdout, osc_seq.as_bytes());
+                let _ = std::io::Write::flush(&mut stdout);
+                crate::tui::jobs_panel::set_job_detail_notice(&mut ctx.state, notice);
+            }
+        }
         KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             crate::tui::jobs_panel::kill_detail_job(&mut ctx.state);
         }

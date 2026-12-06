@@ -8,12 +8,8 @@
 //! 刷新是**拉取式**（与 `team-panel-live-polling` 同构），不新增事件通道、不改作业生命周期。
 
 use super::*;
-use std::fmt::Write as _;
 use super::task_center::RowSelection;
-use pony_agent_core::agent::jobs::{
-    JOB_BUFFER_CAP, JobKillArgs, JobListArgs, JobListItem, JobOutputArgs, job_kill_scoped,
-    job_list_scoped, job_output_scoped,
-};
+use pony_agent_core::agent::jobs::{JobListArgs, JobListItem, job_list_scoped};
 
 /// 作业状态（wire 口径：`running` / `completed` / `failed` / `killed`）。
 ///
@@ -104,7 +100,7 @@ impl JobViewRow {
 }
 
 /// 命令精简：单行化 + 长度截断（TUI 一行放不下完整 shell 命令，截断后由折行兜底）。
-fn compact_command(command: &str) -> String {
+pub(crate) fn compact_command(command: &str) -> String {
     const MAX_CHARS: usize = 80;
     let single_line = command.split_whitespace().collect::<Vec<_>>().join(" ");
     if single_line.chars().count() <= MAX_CHARS {
@@ -333,336 +329,22 @@ fn job_spans(job: &JobViewRow, selection: RowSelection) -> Vec<Span<'static>> {
 }
 
 // -----------------------------------------------------------------------------
-// 后台作业详情覆盖层（Jobs 页签 Enter 打开；复刻 GoalDetail 覆盖层语法）
+// 后台作业详情覆盖层（实现拆分至同级模块 `job_detail.rs`）
 // -----------------------------------------------------------------------------
 
-/// 详情页顶部固定操作提示。
-pub(crate) const JOB_DETAIL_OVERLAY_HINT: &str = "↑↓/PgUp/PgDn 滚动 · x/Ctrl+K 终止 · r 刷新 · Esc 关闭";
+#[path = "job_output_sanitizer.rs"]
+mod job_output_sanitizer;
 
-/// 后台作业详情覆盖层的内存视图态（增量游标拉取，输出上限对齐 `JOB_BUFFER_CAP`）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobDetailState {
-    pub job_id: String,
-    pub command: String,
-    pub description: Option<String>,
-    pub status: JobStatus,
-    pub started_at: u64,
-    pub exit_code: Option<i32>,
-    pub output: String,
-    pub cursor: usize,
-    pub stdout_truncated: Option<bool>,
-    pub stderr_truncated: Option<bool>,
-    pub scroll: usize,
-    pub follow_tail: bool,
-    pub error: Option<String>,
-}
+#[path = "job_detail.rs"]
+mod job_detail;
 
-impl JobDetailState {
-    /// 详情标题：优先中文描述，否则精简命令。
-    pub fn title(&self) -> String {
-        match self.description.as_deref().map(str::trim) {
-            Some(text) if !text.is_empty() => text.to_string(),
-            _ => compact_command(&self.command),
-        }
-    }
-
-    /// 将增量输出追加到缓冲区，超出 `JOB_BUFFER_CAP` 时按 UTF-8 字符边界丢弃头部旧文本。
-    fn append_output(&mut self, chunk: &str) {
-        if chunk.is_empty() {
-            return;
-        }
-        self.output.push_str(chunk);
-        if self.output.len() > JOB_BUFFER_CAP {
-            let mut cut = self.output.len() - JOB_BUFFER_CAP;
-            while cut < self.output.len() && !self.output.is_char_boundary(cut) {
-                cut += 1;
-            }
-            self.output.drain(..cut);
-        }
-    }
-}
-
-fn status_zh(status: JobStatus) -> &'static str {
-    match status {
-        JobStatus::Running => "运行中",
-        JobStatus::Completed => "已完成",
-        JobStatus::Failed => "失败",
-        JobStatus::Killed => "已终止",
-    }
-}
-
-/// 打开当前选中后台作业的详情覆盖层（`Jobs` 页签 `Enter`）。
-///
-/// 严格通过 `job_output_scoped(..., Some(state.session_id))` 拉取（契约 B012），
-/// 失败时写状态提示并留在抽屉，不打开空弹窗。
-pub(crate) fn open_selected_job_detail(state: &mut TuiState) -> bool {
-    let Some(center) = state.task_center.as_ref() else {
-        return false;
-    };
-    let selected = center.selected_index;
-    let Some(job) = state
-        .jobs_state
-        .as_ref()
-        .and_then(|view| view.jobs.get(selected))
-        .cloned()
-    else {
-        return false;
-    };
-    let args = JobOutputArgs {
-        job_id: job.id.clone(),
-        wait: Some(false),
-        timeout_ms: None,
-        offset: Some(0),
-    };
-    match job_output_scoped(args, Some(state.session_id.as_str())) {
-        Ok(res) => {
-            let mut detail = JobDetailState {
-                job_id: job.id,
-                command: job.command,
-                description: job.description,
-                status: JobStatus::from_wire(&res.status),
-                started_at: job.started_at,
-                exit_code: res.exit_code,
-                output: String::new(),
-                cursor: res.cursor,
-                stdout_truncated: res.stdout_truncated,
-                stderr_truncated: res.stderr_truncated,
-                scroll: 0,
-                follow_tail: true,
-                error: None,
-            };
-            detail.append_output(&res.output);
-            state.job_detail = Some(detail);
-            state.mode = InteractionMode::JobDetail;
-            true
-        }
-        Err(error) => {
-            let msg = format!("无法读取后台任务详情: {error}");
-            state.status_text.clone_from(&msg);
-            state.status_notice = Some((msg, std::time::Instant::now()));
-            false
-        }
-    }
-}
-
-/// 增量刷新当前打开的后台作业详情（利用 `cursor` 避免重复全量拷贝）。
-///
-/// 返回 `true` 表示详情有可见变更（新输出、状态/退出码/错误变化，或运行中需刷新时长），
-/// 调用方据此置 `ctx.dirty = true` 以避免空闲态界面冻结。
-pub(crate) fn refresh_job_detail(state: &mut TuiState) -> bool {
-    if state.mode != InteractionMode::JobDetail {
-        return false;
-    }
-    let Some((job_id, cursor)) = state
-        .job_detail
-        .as_ref()
-        .map(|detail| (detail.job_id.clone(), detail.cursor))
-    else {
-        return false;
-    };
-    let args = JobOutputArgs {
-        job_id,
-        wait: Some(false),
-        timeout_ms: None,
-        offset: Some(cursor),
-    };
-    match job_output_scoped(args, Some(state.session_id.as_str())) {
-        Ok(res) => {
-            if let Some(detail) = state.job_detail.as_mut() {
-                let next_status = JobStatus::from_wire(&res.status);
-                let changed = detail.status != next_status
-                    || detail.exit_code != res.exit_code
-                    || detail.cursor != res.cursor
-                    || !res.output.is_empty()
-                    || detail.stdout_truncated != res.stdout_truncated
-                    || detail.stderr_truncated != res.stderr_truncated
-                    || detail.error.is_some()
-                    || next_status.is_running();
-                detail.status = next_status;
-                detail.exit_code = res.exit_code;
-                detail.cursor = res.cursor;
-                detail.stdout_truncated = res.stdout_truncated;
-                detail.stderr_truncated = res.stderr_truncated;
-                detail.error = None;
-                detail.append_output(&res.output);
-                return changed;
-            }
-            false
-        }
-        Err(error) => {
-            if let Some(detail) = state.job_detail.as_mut() {
-                let changed = detail.error.as_deref() != Some(error.as_str());
-                detail.error = Some(error);
-                return changed;
-            }
-            false
-        }
-    }
-}
-
-/// 在详情覆盖层内终止当前查看的运行中作业（`x` / `Delete` / `Ctrl+K`）。
-pub(crate) fn kill_detail_job(state: &mut TuiState) {
-    let Some((job_id, label, is_running)) = state
-        .job_detail
-        .as_ref()
-        .map(|d| (d.job_id.clone(), d.title(), d.status.is_running()))
-    else {
-        return;
-    };
-    if !is_running {
-        let msg = "该后台任务已结束，无需终止".to_string();
-        state.status_text.clone_from(&msg);
-        state.status_notice = Some((msg, std::time::Instant::now()));
-        return;
-    }
-    let args = JobKillArgs {
-        job_id,
-        reason: Some("用户从 TUI 任务详情终止".to_string()),
-    };
-    let notice = match job_kill_scoped(args, Some(state.session_id.as_str())) {
-        Ok(res) if res.killed => format!("已终止后台任务：{label}"),
-        Ok(_) => format!("后台任务已结束，无需终止：{label}"),
-        Err(error) => format!("终止后台任务失败: {error}"),
-    };
-    state.status_text.clone_from(&notice);
-    state.status_notice = Some((notice, std::time::Instant::now()));
-    refresh_job_detail(state);
-    sync_jobs_from_registry(state);
-}
-
-/// 滚动详情覆盖层输出区（向上滚自动关闭 `follow_tail`）。
-pub(crate) fn scroll_job_detail(state: &mut TuiState, delta: isize) {
-    let Some(detail) = state.job_detail.as_mut() else {
-        return;
-    };
-    if delta < 0 {
-        detail.follow_tail = false;
-        detail.scroll = detail.scroll.saturating_sub(delta.unsigned_abs());
-    } else if delta > 0 {
-        detail.scroll = detail.scroll.saturating_add(delta.unsigned_abs());
-    }
-}
-
-/// 跳转到详情覆盖层顶部。
-pub(crate) fn scroll_job_detail_top(state: &mut TuiState) {
-    if let Some(detail) = state.job_detail.as_mut() {
-        detail.follow_tail = false;
-        detail.scroll = 0;
-    }
-}
-
-/// 跳转到详情覆盖层底部并开启自动跟随最新输出。
-pub(crate) fn scroll_job_detail_bottom(state: &mut TuiState) {
-    if let Some(detail) = state.job_detail.as_mut() {
-        detail.follow_tail = true;
-    }
-}
-
-/// 详情覆盖层的纯文本行（无 `Frame` 依赖，供单测与渲染共用）。
-pub(crate) fn detail_render_lines(state: &TuiState) -> Vec<String> {
-    let Some(detail) = state.job_detail.as_ref() else {
-        return vec!["暂无后台任务详情".to_string()];
-    };
-    let mut lines = Vec::new();
-    let mut meta = format!("状态 {} {}", detail.status.glyph(), status_zh(detail.status));
-    if detail.status.is_running() {
-        let elapsed = format_elapsed(detail.started_at);
-        if !elapsed.is_empty() {
-            let _ = write!(meta, " · 已运行 {elapsed}");
-        }
-    }
-    if let Some(code) = detail.exit_code {
-        let _ = write!(meta, " · 退出码 {code}");
-    }
-    lines.push(meta);
-    lines.push(format!("命令 {}", detail.command));
-    if detail.stdout_truncated == Some(true) || detail.stderr_truncated == Some(true) {
-        lines.push("提示 输出超过缓冲上限，已保留最新部分".to_string());
-    }
-    if let Some(err) = detail.error.as_deref() {
-        lines.push(format!("刷新失败 {err}"));
-    }
-    lines.push(String::new());
-    if detail.output.is_empty() {
-        lines.push("（暂无输出）".to_string());
-    } else {
-        for raw_line in detail.output.lines() {
-            lines.push(raw_line.to_string());
-        }
-    }
-    lines
-}
-
-/// 渲染后台作业详情居中覆盖层（宽最多 96 列，高最多占屏 `area.height - 4`）。
-pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState) {
-    let Some(detail_title) = state.job_detail.as_ref().map(JobDetailState::title) else {
-        return;
-    };
-    let pw = 96u16
-        .min(area.width.saturating_sub(4))
-        .max(24)
-        .min(area.width);
-    let inner_w = usize::from(pw).saturating_sub(2).max(8);
-
-    // 将头部元信息与正文输出按首个空行分隔，避免作业 stdout 恰好以「状态 /命令 」开头被误着色。
-    let mut wrapped: Vec<Line<'static>> = Vec::new();
-    let mut in_body = false;
-    for text in detail_render_lines(state) {
-        if text.is_empty() {
-            in_body = true;
-            wrapped.push(blank());
-            continue;
-        }
-        let style = if !in_body {
-            if text.starts_with("状态 ") {
-                Style::default().fg(theme::ACCENT)
-            } else if text.starts_with("命令 ") {
-                Style::default().fg(theme::INK_SOFT)
-            } else if text.starts_with("提示 ") {
-                Style::default().fg(theme::WARN)
-            } else if text.starts_with("刷新失败 ") {
-                Style::default().fg(theme::DANGER)
-            } else {
-                Style::default().fg(theme::INK_SOFT)
-            }
-        } else if text == "（暂无输出）" {
-            Style::default().fg(theme::GHOST)
-        } else {
-            Style::default().fg(theme::INK)
-        };
-        wrapped.extend(wrap_line(&Line::from(Span::styled(text, style)), inner_w));
-    }
-
-    let ph = u16::try_from(wrapped.len())
-        .unwrap_or(u16::MAX)
-        .saturating_add(4)
-        .min(area.height.saturating_sub(4).max(10))
-        .max(10)
-        .min(area.height);
-    let rect = Rect {
-        x: area.x + (area.width.saturating_sub(pw)) / 2,
-        y: area.y + (area.height.saturating_sub(ph)) / 2,
-        width: pw,
-        height: ph,
-    };
-    let panel_title = format!("后台任务 · {detail_title}");
-    let body = draw_panel(f, rect, &panel_title, JOB_DETAIL_OVERLAY_HINT);
-    let visible = usize::from(body.height);
-    let max_scroll = wrapped.len().saturating_sub(visible);
-    let scroll = if let Some(detail) = state.job_detail.as_mut() {
-        if detail.follow_tail {
-            detail.scroll = max_scroll;
-        } else if detail.scroll >= max_scroll {
-            detail.scroll = max_scroll;
-            detail.follow_tail = true;
-        }
-        detail.scroll
-    } else {
-        0
-    };
-    let slice: Vec<Line<'static>> = wrapped.into_iter().skip(scroll).take(visible).collect();
-    f.render_widget(
-        Paragraph::new(slice).style(Style::default().bg(theme::SURFACE)),
-        body,
-    );
-}
+pub use self::job_detail::{JobDetailState, JobWrapMode};
+pub(crate) use self::job_detail::{
+    detail_copy_payload, kill_detail_job, open_selected_job_detail, refresh_job_detail,
+    render_detail, scroll_job_detail, scroll_job_detail_bottom, scroll_job_detail_top,
+    set_job_detail_notice, toggle_job_detail_command_expand, toggle_job_detail_wrap,
+};
+#[cfg(test)]
+pub(crate) use self::job_detail::{JOB_DETAIL_COPY_MAX_BYTES, detail_render_lines};
+#[cfg(test)]
+pub(crate) use self::job_output_sanitizer::{sanitize_job_output_lines, strip_ansi_and_controls};
