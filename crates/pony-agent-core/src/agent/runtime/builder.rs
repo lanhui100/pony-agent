@@ -157,6 +157,7 @@ impl AgentRuntimeBuilder {
         self
     }
 
+    #[must_use]
     pub fn session_policies(
         mut self,
         policies: Arc<pony_tools::governed_executor::SessionPolicyRegistry>,
