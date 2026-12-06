@@ -580,3 +580,287 @@ mod anthropic_sse_event_tests {
         assert_eq!(tc.call_id.as_deref(), Some(""));
     }
 }
+
+/// HTTP 传输层取消令牌的轮询节拍（仅在活跃请求存在取消令牌时启用）。
+const HTTP_CANCEL_POLL_TICK: Duration = Duration::from_millis(25);
+
+thread_local! {
+    static HTTP_CANCELLATION_TOKENS: std::cell::RefCell<
+        Vec<Option<std::sync::Arc<pony_protocol::budget::CancellationToken>>>,
+    > = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 当前线程 HTTP 传输层取消作用域的 RAII 守卫（Drop 时弹出，支持嵌套）。
+#[derive(Debug)]
+pub struct HttpCancellationScopeGuard {
+    _private: (),
+}
+
+impl Drop for HttpCancellationScopeGuard {
+    fn drop(&mut self) {
+        HTTP_CANCELLATION_TOKENS.with(|stack| {
+            let _ = stack.borrow_mut().pop();
+        });
+    }
+}
+
+/// 将 `CancellationToken` 绑定到当前线程的 HTTP 请求取消作用域。
+///
+/// 作用域内所有同步与流式 provider HTTP 发送（`.send().await`）、正文读取（`.text().await`）
+/// 以及 SSE 流读取都会观测该令牌，取消后立即 drop 底层 future 并断开 TCP 连接。
+pub fn enter_http_cancellation_scope(
+    token: Option<std::sync::Arc<pony_protocol::budget::CancellationToken>>,
+) -> HttpCancellationScopeGuard {
+    HTTP_CANCELLATION_TOKENS.with(|stack| {
+        stack.borrow_mut().push(token);
+    });
+    HttpCancellationScopeGuard { _private: () }
+}
+
+pub(super) fn current_http_cancellation(
+) -> Option<std::sync::Arc<pony_protocol::budget::CancellationToken>> {
+    HTTP_CANCELLATION_TOKENS.with(|stack| stack.borrow().last().cloned().flatten())
+}
+
+pub(crate) fn current_http_cancellation_requested() -> bool {
+    current_http_cancellation().is_some_and(|token| token.is_cancelled())
+}
+
+fn http_cancelled_error(started_at: Instant, stage: &str) -> String {
+    format!(
+        "{}: HTTP {stage} 已按取消令牌中止; elapsed={}ms",
+        ProviderStreamGuard::CANCELLED_ERROR_CODE,
+        started_at.elapsed().as_millis(),
+    )
+}
+
+async fn await_with_cancellation<T, F>(
+    token: std::sync::Arc<pony_protocol::budget::CancellationToken>,
+    fut: F,
+    started_at: Instant,
+    stage: &str,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = T>,
+{
+    let mut pinned = std::pin::pin!(fut);
+    loop {
+        if token.is_cancelled() {
+            return Err(http_cancelled_error(started_at, stage));
+        }
+        if let Ok(value) = tokio::time::timeout(HTTP_CANCEL_POLL_TICK, pinned.as_mut()).await {
+            return Ok(value);
+        }
+    }
+}
+
+/// 发送 JSON POST 请求并接入当前线程的 `CancellationToken` 真取消路径。
+pub(super) fn send_request_cancellable(
+    request: reqwest::RequestBuilder,
+    body_bytes: Vec<u8>,
+    started_at: Instant,
+    err_prefix: &str,
+) -> Result<reqwest::Response, String> {
+    let cancel = current_http_cancellation();
+    if cancel
+        .as_deref()
+        .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
+    {
+        return Err(http_cancelled_error(started_at, "请求发送前"));
+    }
+    block_on(async move {
+        let send_fut = request
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body_bytes)
+            .send();
+        match cancel {
+            Some(token) => await_with_cancellation(token, send_fut, started_at, "请求发送")
+                .await?
+                .map_err(|error| format_request_error(err_prefix, &error, started_at.elapsed())),
+            None => send_fut
+                .await
+                .map_err(|error| format_request_error(err_prefix, &error, started_at.elapsed())),
+        }
+    })
+}
+
+/// 读取 HTTP 响应正文并接入当前线程的 `CancellationToken` 真取消路径。
+pub(super) fn read_response_text_cancellable(
+    response: reqwest::Response,
+    started_at: Instant,
+    err_prefix: &str,
+) -> Result<String, String> {
+    let cancel = current_http_cancellation();
+    if cancel
+        .as_deref()
+        .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
+    {
+        return Err(http_cancelled_error(started_at, "正文读取前"));
+    }
+    block_on(async move {
+        let text_fut = response.text();
+        match cancel {
+            Some(token) => await_with_cancellation(token, text_fut, started_at, "正文读取")
+                .await?
+                .map_err(|error| format_request_error(err_prefix, &error, started_at.elapsed())),
+            None => text_fut
+                .await
+                .map_err(|error| format_request_error(err_prefix, &error, started_at.elapsed())),
+        }
+    })
+}
+
+#[cfg(test)]
+mod http_cancellation_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+
+    #[test]
+    fn pre_cancelled_token_fails_closed_before_sending_http() {
+        let token = Arc::new(pony_protocol::budget::CancellationToken::new());
+        token.cancel();
+        let _guard = enter_http_cancellation_scope(Some(token));
+        let client = reqwest::Client::new();
+        let req = client.post("http://127.0.0.1:9/never-called");
+        let started = Instant::now();
+        let err = send_request_cancellable(req, b"{}".to_vec(), started, "test")
+            .expect_err("pre-cancelled token must abort before sending");
+        assert!(
+            err.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE),
+            "unexpected error: {err}"
+        );
+        assert!(started.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn stalled_http_send_and_body_read_abort_promptly_on_cancel() {
+        // 1) Stalled headers: server accepts TCP connection and never replies.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local tcp");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+
+        let token = Arc::new(pony_protocol::budget::CancellationToken::new());
+        let trigger = Arc::clone(&token);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            trigger.cancel();
+        });
+
+        let _guard = enter_http_cancellation_scope(Some(token));
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("build client");
+        let started = Instant::now();
+        let err = send_request_cancellable(
+            client.post(format!("http://{addr}/v1/chat/completions")),
+            b"{}".to_vec(),
+            started,
+            "stalled send",
+        )
+        .expect_err("stalled send must abort when cancelled");
+        let elapsed = started.elapsed();
+        assert!(
+            err.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE),
+            "unexpected send cancel error: {err}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "send cancel took too long: {elapsed:?}"
+        );
+        drop(_guard);
+        let _ = server;
+
+        // 2) Stalled body: server sends headers with Content-Length: 1024 then stalls.
+        let listener2 = TcpListener::bind("127.0.0.1:0").expect("bind local tcp 2");
+        let addr2 = listener2.local_addr().expect("local addr 2");
+        let server2 = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener2.accept() {
+                let mut req_buf = [0u8; 512];
+                let _ = stream.read(&mut req_buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK
+Content-Length: 1024
+
+");
+                let _ = stream.flush();
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+
+        let token2 = Arc::new(pony_protocol::budget::CancellationToken::new());
+        let trigger2 = Arc::clone(&token2);
+        let _guard2 = enter_http_cancellation_scope(Some(token2));
+        let response = send_request_cancellable(
+            client.post(format!("http://{addr2}/v1/chat/completions")),
+            b"{}".to_vec(),
+            Instant::now(),
+            "send headers",
+        )
+        .expect("headers should arrive");
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            trigger2.cancel();
+        });
+        let read_started = Instant::now();
+        let err2 = read_response_text_cancellable(response, read_started, "stalled body")
+            .expect_err("stalled body read must abort when cancelled");
+        let read_elapsed = read_started.elapsed();
+        assert!(
+            err2.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE),
+            "unexpected body cancel error: {err2}"
+        );
+        assert!(
+            read_elapsed < Duration::from_secs(1),
+            "body cancel took too long: {read_elapsed:?}"
+        );
+        let _ = server2;
+    }
+
+    #[test]
+    fn retry_backoff_sleep_aborts_immediately_on_cancellation() {
+        let token = Arc::new(pony_protocol::budget::CancellationToken::new());
+        let trigger = Arc::clone(&token);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            trigger.cancel();
+        });
+
+        let _guard = enter_http_cancellation_scope(Some(token));
+        let started = Instant::now();
+        let cfg = crate::retry::BackoffConfig {
+            max_retries: 2,
+            initial_delay_ms: 20_000,
+            multiplier: 2.0,
+            max_delay_ms: 40_000,
+            total_budget_ms: 90_000,
+            jitter_kind: crate::retry::JitterKind::None,
+        };
+        let (result, _report): (Result<(), String>, _) =
+            crate::provider::retry_ops::retry_provider_scoped_with_report_config(
+                "retry-cancel-probe",
+                crate::provider::retry_ops::ProviderRetryScope::Followup,
+                cfg,
+                crate::retry::RetryMode::default(),
+                || Err("provider 返回错误状态：502 Bad Gateway；耗时=10ms；响应正文：bad gateway".to_string()),
+                &crate::retry::StdThreadSleeper,
+                None,
+            );
+        let elapsed = started.elapsed();
+        let err = result.expect_err("retry backoff sleep must abort when cancelled");
+        assert!(
+            err.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE),
+            "unexpected retry cancel error: {err}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "retry sleep cancel took too long: {elapsed:?}"
+        );
+    }
+}

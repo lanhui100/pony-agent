@@ -27,7 +27,7 @@ use pony_agent_core::agent::orchestration::{
     DELIVERY_STATE_DRIVING, DELIVERY_STATE_NOT_STARTED,
 };
 use pony_agent_core::agent::subagent_runtime::{
-    set_subagent_engine, SubagentRunOutcome, SubagentTurnEngine,
+    enter_active_subagent_scope, ScopedSubagentContextGuard, SubagentRunOutcome, SubagentRuntimeScope, SubagentTurnEngine,
 };
 use pony_agent_core::agent::tools::{ToolCall, ToolExecutionContext, ToolRouter};
 use serde_json::Value;
@@ -76,13 +76,16 @@ impl SubagentTurnEngine for SwitchableEngine {
     }
 }
 
-/// 一次性引擎注入（重复注入的 Err 无妨：槽已被本文件占用）。
-fn ensure_engine() {
-    let _ = set_subagent_engine(Arc::new(SwitchableEngine) as Arc<dyn SubagentTurnEngine>);
+/// 在当前测试作用域内绑定可切换 Stub 引擎（避免受进程级 OnceLock 污染）。
+fn ensure_engine() -> ScopedSubagentContextGuard {
+    let scope = Arc::new(SubagentRuntimeScope::new(None));
+    scope.set_engine(Arc::new(SwitchableEngine) as Arc<dyn SubagentTurnEngine>);
+    let guard = enter_active_subagent_scope(scope);
     assert!(
         pony_agent_core::agent::tools::subagent_runtime_wired(),
         "前置失败：Stub 引擎注入后必须已接线"
     );
+    guard
 }
 
 fn set_failing(failing: bool) {
@@ -151,7 +154,7 @@ fn wait_until(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
 #[test]
 fn t1_spawn_receipt_reports_live_state_and_delivery_state() {
     let _guard = scenario_guard();
-    ensure_engine();
+    let _engine_guard = ensure_engine();
     set_failing(false);
     set_gate(None);
 
@@ -212,7 +215,7 @@ fn t1_spawn_receipt_reports_live_state_and_delivery_state() {
 #[test]
 fn t2_failed_turn_is_visible_as_failed_with_error_text() {
     let _guard = scenario_guard();
-    ensure_engine();
+    let _engine_guard = ensure_engine();
     set_gate(None);
     set_failing(true);
 
@@ -260,7 +263,7 @@ fn t2_failed_turn_is_visible_as_failed_with_error_text() {
 #[test]
 fn t3_interrupt_is_distinguishable_from_completion_and_failure() {
     let _guard = scenario_guard();
-    ensure_engine();
+    let _engine_guard = ensure_engine();
     set_failing(false);
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     set_gate(Some(Arc::clone(&gate)));
@@ -303,7 +306,7 @@ fn t3_interrupt_is_distinguishable_from_completion_and_failure() {
 #[test]
 fn t4_list_agents_surfaces_wait_result() {
     let _guard = scenario_guard();
-    ensure_engine();
+    let _engine_guard = ensure_engine();
     set_failing(false);
     set_gate(None);
 

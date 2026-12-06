@@ -165,12 +165,21 @@ pub fn streaming_key_disposition(
     }
 }
 
-/// C19：PlanMode 面板真正要「吞掉」的按键（Esc / Up / Down）。
+/// C19：PlanMode 面板真正要「吞掉」的按键（Esc / Up / Down / PageUp / PageDown / Home / End）。
 ///
 /// 其余按键**不得**被面板分支吞掉：计划面板只是界面提示（不限制工具执行），
 /// 打开时输入框仍应完整可用（旧实现 `_ => {}` + `continue` 让整段输入失效）。
 pub fn plan_mode_consumes_key(key: &crossterm::event::KeyEvent) -> bool {
-    matches!(key.code, KeyCode::Esc | KeyCode::Up | KeyCode::Down)
+    matches!(
+        key.code,
+        KeyCode::Esc
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+            | KeyCode::Home
+            | KeyCode::End
+    )
 }
 
 /// C25：按键的**简化分类**（绝不把用户输入的正文字符写进日志）。

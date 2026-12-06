@@ -16,12 +16,28 @@ use crate::tui::{
 #[expect(clippy::struct_excessive_bools, reason = "单条消息渲染上下文状态位组合")]
 pub(crate) struct MessageRenderCtx {
     pub(crate) prev_role: Option<MessageRole>,
+    pub(crate) prev_trailing_blanks: usize,
     pub(crate) is_last: bool,
     pub(crate) has_preceding_lines: bool,
     pub(crate) spinner_tick: usize,
     pub(crate) hide_process: bool,
     pub(crate) thinking_collapsed: bool,
     pub(crate) relaxed_spacing: bool,
+}
+
+/// 统计已渲染消息块末尾连续画布空白行数（排除带背景色的代码块/气泡内衬行），供跨消息间距去重使用。
+pub(crate) fn trailing_blank_lines(lines: &[Line<'static>]) -> usize {
+    lines
+        .iter()
+        .rev()
+        .take_while(|line| {
+            line.style.bg.is_none()
+                && line
+                    .spans
+                    .iter()
+                    .all(|span| span.style.bg.is_none() && span.content.trim().is_empty())
+        })
+        .count()
 }
 
 /// 把一条消息渲染成行（内部实现，带跨消息上下文）。
@@ -58,76 +74,7 @@ pub(crate) fn message_lines_and_meta_with_ctx(
             out.push_blank_line();
         }
         MessageRole::Assistant => {
-            if prev_is_tool {
-                out.push_blank_dedup();
-            } else if matches!(ctx.prev_role, Some(MessageRole::Thinking)) {
-                // 契约 C7：思考块尾部已承担 1 行呼吸。
-            } else if ctx.prev_role.is_some() {
-                out.push_gap(2);
-            }
-            let body_w = width.saturating_sub(RAIL);
-            let mut in_code = false;
-            let src: Vec<&str> = message.content.lines().collect();
-            let mut idx = 0usize;
-            while idx < src.len() {
-                let raw = src[idx];
-                idx += 1;
-                let trimmed = raw.trim_start();
-                if trimmed.starts_with("```") {
-                    in_code = !in_code;
-                    if in_code {
-                        out.push_blank_dedup();
-                        push_code_band_padding_with_meta(&mut out, width);
-
-                        let lang = trimmed.trim_start_matches('`').trim();
-                        if !lang.is_empty() {
-                            push_code_band_lang_header_with_meta(&mut out, lang, width);
-                        }
-                    } else {
-                        push_code_band_padding_with_meta(&mut out, width);
-                        out.push_blank_line();
-                    }
-                    continue;
-                }
-                if in_code {
-                    push_code_band_line_with_meta(
-                        &mut out,
-                        &Line::from(highlight_code_line(raw)),
-                        width,
-                    );
-                    continue;
-                }
-                if trimmed.is_empty() {
-                    if ctx.relaxed_spacing {
-                        out.push_gap(2);
-                    } else {
-                        out.push_blank_dedup();
-                    }
-                    continue;
-                }
-                if let Some((table_lines, used)) =
-                    table::render_markdown_table(&src[idx - 1..], body_w)
-                {
-                    out.push_blank_dedup();
-                    for line in table_lines {
-                        let rail = rail_blank();
-                        push_prefixed_with_meta(&mut out, &rail, &rail, &line, body_w);
-                    }
-                    out.push_blank_dedup();
-                    idx += used.saturating_sub(1);
-                    continue;
-                }
-                let heading_breath = ctx.relaxed_spacing && is_markdown_heading_line(raw);
-                if heading_breath {
-                    out.push_blank_dedup();
-                }
-                push_markdown_line_with_meta(&mut out, raw, width);
-                if heading_breath
-                    && src.get(idx).is_some_and(|line| !line.trim().is_empty())
-                {
-                    out.push_blank_dedup();
-                }
-            }
+            render_assistant_message(&mut out, message, width, ctx);
         }
         MessageRole::ToolCall | MessageRole::ToolResult => {
             if !prev_is_tool && !matches!(ctx.prev_role, Some(MessageRole::Assistant)) {
@@ -239,8 +186,8 @@ pub(crate) fn message_lines_and_meta_with_ctx(
                 SystemMessageSeverity::Warning => ("!", text_style),
                 SystemMessageSeverity::Info => ("·", faint()),
             };
-            if ctx.has_preceding_lines && !prev_is_tool {
-                out.push_blank_dedup();
+            if ctx.has_preceding_lines && !prev_is_tool && ctx.prev_trailing_blanks == 0 {
+                out.push_blank_line();
             }
             let prefix = vec![Span::styled(format!("{glyph} "), glyph_style)];
             for (i, raw) in message.content.lines().enumerate() {
@@ -272,6 +219,96 @@ pub(crate) fn message_lines_and_meta_with_ctx(
     out
 }
 
+
+fn render_assistant_message(
+    out: &mut RenderedLines,
+    message: &ChatMessage,
+    width: usize,
+    ctx: &MessageRenderCtx,
+) {
+    if message.content.trim().is_empty() {
+        return;
+    }
+    let rail_blank = || blank_rail(Style::default());
+    if ctx.hide_process
+        && matches!(ctx.prev_role, Some(MessageRole::Assistant | MessageRole::System))
+    {
+        // Ctrl+O 隐藏中间过程（Thinking / ToolCall / ToolResult）后，
+        // 同一 turn 内连续可见的 Agent 正文块（含中间穿插 System 提示）之间保留阅读呼吸：
+        // 紧凑态 1 行空白、宽松态 2 行空白，并扣除前块尾部已有画布空行避免叠空行。
+        let target_gap = if ctx.relaxed_spacing { 2 } else { 1 };
+        for _ in ctx.prev_trailing_blanks..target_gap {
+            out.push_blank_line();
+        }
+    } else if matches!(ctx.prev_role, Some(MessageRole::System)) && ctx.prev_trailing_blanks == 0 {
+        out.push_blank_line();
+    }
+    let body_w = width.saturating_sub(RAIL);
+    let mut in_code = false;
+    let mut emitted_body = false;
+    let src: Vec<&str> = message.content.lines().collect();
+    let mut idx = 0usize;
+    while idx < src.len() {
+        let raw = src[idx];
+        idx += 1;
+        let trimmed = raw.trim_start();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            if in_code {
+                out.push_blank_dedup();
+                push_code_band_padding_with_meta(out, width);
+
+                let lang = trimmed.trim_start_matches('`').trim();
+                if !lang.is_empty() {
+                    push_code_band_lang_header_with_meta(out, lang, width);
+                }
+            } else {
+                push_code_band_padding_with_meta(out, width);
+                out.push_blank_line();
+            }
+            emitted_body = true;
+            continue;
+        }
+        if in_code {
+            push_code_band_line_with_meta(out, &Line::from(highlight_code_line(raw)), width);
+            emitted_body = true;
+            continue;
+        }
+        if trimmed.is_empty() {
+            // 尚未输出本条消息正文前忽略前导空行，避免在宽松态下与跨消息间距叠加成 3 行空白。
+            if !emitted_body {
+                continue;
+            }
+            if ctx.relaxed_spacing {
+                out.push_gap(2);
+            } else {
+                out.push_blank_dedup();
+            }
+            continue;
+        }
+        if let Some((table_lines, used)) = table::render_markdown_table(&src[idx - 1..], body_w) {
+            out.push_blank_dedup();
+            for line in table_lines {
+                let rail = rail_blank();
+                push_prefixed_with_meta(out, &rail, &rail, &line, body_w);
+            }
+            out.push_blank_dedup();
+            emitted_body = true;
+            idx += used.saturating_sub(1);
+            continue;
+        }
+        let heading_breath = ctx.relaxed_spacing && is_markdown_heading_line(raw);
+        if heading_breath {
+            out.push_blank_dedup();
+        }
+        push_markdown_line_with_meta(out, raw, width);
+        emitted_body = true;
+        if heading_breath && src.get(idx).is_some_and(|line| !line.trim().is_empty()) {
+            out.push_blank_dedup();
+        }
+    }
+}
+
 /// 契约 P-12（修订11 步骤1）：单条消息 → 渲染行（纯函数，可单测）。
 ///
 /// 与 `ui()` 的逐帧渲染共用**同一份**实现；差异仅在于没有跨消息上下文（无前序角色、
@@ -294,6 +331,7 @@ pub fn message_lines_for_with_flags(
         width,
         &MessageRenderCtx {
             prev_role: None,
+            prev_trailing_blanks: 0,
             is_last: false,
             has_preceding_lines: false,
             spinner_tick: 0,

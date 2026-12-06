@@ -11,7 +11,7 @@ import {
   reduceScrollIntent,
   type ScrollIntentConfig,
   type ScrollIntentState
-} from "../.agents/skills/streaming-motion/logic/intent";
+} from "@/lib/motion/intent";
 
 const FAR = 5_000;
 const NEAR = 10;

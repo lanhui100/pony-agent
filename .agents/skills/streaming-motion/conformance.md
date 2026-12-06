@@ -77,7 +77,7 @@ grep -nE 'transition\s*:' src/styles/motion/primitives.css \
 - **判定**：先剥掉注释再扫（否则文档里提到 `performance.now` 就会误报）：
 
 ```bash
-sed 's://.*$::' .agents/skills/streaming-motion/logic/*.ts \
+sed 's://.*$::' src/lib/motion/*.ts \
   | grep -nE "from ['\"](react|vue|svelte|@angular)|\bwindow\.|\bdocument\.|\bDate\.now|\bperformance\.now|\brequestAnimationFrame"
 # 期望：无输出
 ```

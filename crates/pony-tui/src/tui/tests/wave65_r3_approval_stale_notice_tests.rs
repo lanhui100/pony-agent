@@ -101,6 +101,7 @@ fn sync_pending_control_request_silently_closes_answered_ask_without_stale_notic
         created_at_ms: 1000,
         answered_at_ms: Some(2000),
         multi_select: false,
+        intent: None,
     };
     store.upsert(&ask).expect("upsert answered ask");
 

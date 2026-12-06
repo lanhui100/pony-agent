@@ -123,6 +123,7 @@ mod tests {
             prompt: Some("continue?".to_string()),
             options: Some(json!(["yes", "no"])),
             multi_select: None,
+            intent: None,
         }
     }
 

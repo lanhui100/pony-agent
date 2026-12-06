@@ -276,9 +276,9 @@ struct JobSession {
 
 impl JobSession {
     fn update_status(&self) -> (String, Option<i32>) {
-        let mut status_guard = self.status.lock().unwrap();
+        let mut status_guard = self.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if *status_guard != "running" {
-            let code = *self.exit_code.lock().unwrap();
+            let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             return (status_guard.clone(), code);
         }
 
@@ -295,7 +295,7 @@ impl JobSession {
                     self.append_poll_output(&result);
                     if result.state == ProcessState::Exited {
                         let code = result.exit_code;
-                        *self.exit_code.lock().unwrap() = code;
+                        *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = code;
                         self.is_alive.store(false, Ordering::Release);
                         let status = if code == Some(0) {
                             "completed".to_string()
@@ -312,7 +312,7 @@ impl JobSession {
                     // handle 已被回收（session shutdown / 已被 kill）：按终态收敛，已读输出保留。
                     self.is_alive.store(false, Ordering::Release);
                     *status_guard = "failed".to_string();
-                    let code = *self.exit_code.lock().unwrap();
+                    let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     Some(("failed".to_string(), code))
                 }
             };
@@ -330,20 +330,20 @@ impl JobSession {
         if let Some(dl) = self.deadline {
             if Instant::now() >= dl {
                 // Timeout reached, kill process
-                let mut child_guard = self.child.lock().unwrap();
+                let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 self.kill_internal_locked(&mut child_guard, &mut status_guard, Some("timeout"));
                 *status_guard = "failed".to_string();
-                return ("failed".to_string(), *self.exit_code.lock().unwrap());
+                return ("failed".to_string(), *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
             }
         }
 
-        let mut child_guard = self.child.lock().unwrap();
+        let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(child) = child_guard.as_mut() {
             match child.try_wait() {
                 Ok(Some(exit_status)) => {
                     self.is_alive.store(false, Ordering::Release);
                     let code = exit_status.code();
-                    *self.exit_code.lock().unwrap() = code;
+                    *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = code;
                     let st = if exit_status.success() {
                         "completed".to_string()
                     } else {
@@ -360,7 +360,7 @@ impl JobSession {
                 }
             }
         } else {
-            (status_guard.clone(), *self.exit_code.lock().unwrap())
+            (status_guard.clone(), *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
         }
     }
 
@@ -371,7 +371,7 @@ impl JobSession {
     /// 透传，绝不静默丢字节。
     fn append_poll_output(&self, result: &ProcessPollResult) {
         {
-            let mut buffer = self.buffer.lock().unwrap();
+            let mut buffer = self.buffer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if !result.stdout.is_empty() && buffer.push(result.stdout.as_bytes()) > 0 {
                 self.stdout_truncated.store(true, Ordering::Release);
             }
@@ -435,7 +435,7 @@ impl JobSession {
             handle,
         } = &self.kind
         {
-            let mut status_guard = self.status.lock().unwrap();
+            let mut status_guard = self.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if *status_guard != "running" {
                 return false;
             }
@@ -443,7 +443,7 @@ impl JobSession {
             // 取一次终态与残余输出作证据（进程已被终止；错误忽略，状态由下面强制收敛）。
             if let Ok(result) = manager.poll(session_id, handle) {
                 self.append_poll_output(&result);
-                *self.exit_code.lock().unwrap() = result.exit_code;
+                *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = result.exit_code;
             }
             self.is_alive.store(false, Ordering::Release);
             *status_guard = "killed".to_string();
@@ -453,8 +453,8 @@ impl JobSession {
             return true;
         }
 
-        let mut child_guard = self.child.lock().unwrap();
-        let mut status_guard = self.status.lock().unwrap();
+        let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut status_guard = self.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.kill_internal_locked(&mut child_guard, &mut status_guard, reason)
     }
 
@@ -490,7 +490,7 @@ impl JobSession {
             let mut reaped = false;
             while start.elapsed() < timeout {
                 if let Ok(Some(status)) = child.try_wait() {
-                    *self.exit_code.lock().unwrap() = status.code().or(Some(137));
+                    *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = status.code().or(Some(137));
                     reaped = true;
                     break;
                 }
@@ -499,7 +499,7 @@ impl JobSession {
             if !reaped {
                 let _ = child.kill();
                 let status = child.wait().ok();
-                *self.exit_code.lock().unwrap() = status.and_then(|s| s.code()).or(Some(137));
+                *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = status.and_then(|s| s.code()).or(Some(137));
             }
         }
 
@@ -805,7 +805,7 @@ pub fn job_start_scoped(
                         Ok(0) => break,
                         Ok(n) => {
                             // owned 作业不追踪截断（CT-P7b 只要求 promoted 路径透传）。
-                            let _ = buf.lock().unwrap().push(&temp[..n]);
+                            let _ = buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(&temp[..n]);
                         }
                         Err(_) => break,
                     }
@@ -825,7 +825,7 @@ pub fn job_start_scoped(
                         Ok(0) => break,
                         Ok(n) => {
                             // owned 作业不追踪截断（CT-P7b 只要求 promoted 路径透传）。
-                            let _ = buf.lock().unwrap().push(&temp[..n]);
+                            let _ = buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(&temp[..n]);
                         }
                         Err(_) => break,
                     }
@@ -867,7 +867,7 @@ pub fn job_start_scoped(
         job,
     });
 
-    registry().lock().unwrap().insert(job_id.clone(), session);
+    registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(job_id.clone(), session);
 
     Ok(JobStartResult {
         job_id,
@@ -960,7 +960,7 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
     let mut stdout_truncated = spec.stdout_truncated;
     let mut stderr_truncated = spec.stderr_truncated;
     {
-        let mut buffer_guard = buffer.lock().unwrap();
+        let mut buffer_guard = buffer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !spec.first_stdout.is_empty() && buffer_guard.push(spec.first_stdout.as_bytes()) > 0 {
             stdout_truncated = true;
         }
@@ -1031,7 +1031,7 @@ fn spawn_cancel_watcher(weak: std::sync::Weak<JobSession>) {
                     .cancel
                     .as_ref()
                     .is_some_and(|token| token.is_cancelled());
-                let status = session.status.lock().unwrap().clone();
+                let status = session.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
                 if status != "running" {
                     return;
                 }
@@ -1060,8 +1060,7 @@ pub fn job_output_scoped(
     caller: Option<&str>,
 ) -> Result<JobOutputResult, String> {
     let session = registry()
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(&args.job_id)
         .ok_or_else(|| format!("Job `{}` not found", args.job_id))?;
     // 契约 B012：归属校验先于任何输出读取（拒绝响应不得夹带作业输出）。
@@ -1079,7 +1078,7 @@ pub fn job_output_scoped(
 
         if !should_wait || !is_running || start.elapsed() >= timeout {
             // Drain output
-            let (slice, new_cursor) = session.buffer.lock().unwrap().read_from(offset);
+            let (slice, new_cursor) = session.buffer.lock().unwrap_or_else(std::sync::PoisonError::into_inner).read_from(offset);
             let output = crate::process::decode_process_output(&slice);
 
             // promoted 作业透传粘性截断证据；`job_start` 自建作业不追踪截断（None）。
@@ -1115,8 +1114,7 @@ pub fn job_kill(args: JobKillArgs) -> Result<JobKillResult, String> {
 /// 否则就是「拒了但照杀」。
 pub fn job_kill_scoped(args: JobKillArgs, caller: Option<&str>) -> Result<JobKillResult, String> {
     let session = registry()
-        .lock()
-        .unwrap()
+        .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(&args.job_id)
         .ok_or_else(|| format!("Job `{}` not found", args.job_id))?;
     // 契约 B012：归属校验**必须在 kill_internal 之前**，否则就是「拒了但照杀」。
@@ -1167,7 +1165,7 @@ pub fn job_list(_args: JobListArgs) -> Result<JobListResult, String> {
 /// - `caller = Some(session)`：严格只保留 `owner == Some(session)` 的作业（无归属或空白 caller 不暴露）；
 /// - `caller = None`：内部无作用域直调（`job_list`），返回全部作业。
 pub fn job_list_scoped(_args: JobListArgs, caller: Option<&str>) -> Result<JobListResult, String> {
-    let sessions = registry().lock().unwrap().list();
+    let sessions = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner).list();
     let jobs = sessions
         .into_iter()
         // 契约 B012：非本会话归属的作业**直接过滤掉**（列表接口泄露存在性同样算泄露），

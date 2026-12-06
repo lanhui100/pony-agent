@@ -102,6 +102,7 @@ pub(super) fn suspension_is_unrecoverable(
                 !(host_approval_resume && request.session_id.is_some())
             }
             PendingControlRequestKind::Interaction => request.run_id.is_none(),
+            PendingControlRequestKind::ExternalEvent | PendingControlRequestKind::SubtaskWait => true,
         },
     }
 }
@@ -672,6 +673,7 @@ mod w1_approval_unrecoverable_tests {
             prompt: Some("approve?".to_string()),
             options,
             multi_select: None,
+            intent: None,
         }
     }
 
@@ -798,6 +800,7 @@ mod w1_unrecoverable_code_tests {
             prompt: Some("approve?".to_string()),
             options: None,
             multi_select: None,
+            intent: None,
         }
     }
 

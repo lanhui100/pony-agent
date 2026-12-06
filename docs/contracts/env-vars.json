@@ -154,6 +154,14 @@
         "crates/pony-tools/src/process.rs"
       ]
     },
+    "PONY_ALLOW_CUSTOM_RUSTC": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/cargo-lane.sh"
+      ]
+    },
     "PONY_ALLOW_UNOBSERVED_EDIT": {
       "domain": "general",
       "in_env_example": false,

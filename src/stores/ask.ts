@@ -1,4 +1,5 @@
 import { defineStore } from "pinia";
+import { usePlanStore } from "@/stores/plan";
 import { isTauriAvailable, safeInvoke, safeListen } from "@/lib/tauri";
 import type { GraphAskWait, PendingAsk } from "@/types/ask-plan";
 
@@ -302,6 +303,15 @@ export const useAskStore = defineStore("ask", {
         // still bound at `WaitingUser`. Resume the graph so the terminal result (the answer) is
         // injected into the next turn and the run can continue.
         await this.resumeGraphAsk(request, answerValue ?? null);
+        if (
+          scope &&
+          askSessionScope(this.sessionId) === scope &&
+          request.intent &&
+          typeof request.intent === "object" &&
+          (request.intent as Record<string, unknown>).kind === "plan_review"
+        ) {
+          void usePlanStore().fetchMode(scope);
+        }
         return result;
       } catch (error) {
         if (isStaleAskError(error)) {
@@ -406,6 +416,15 @@ export const useAskStore = defineStore("ask", {
           version: listed.version,
           ...(scope ? { sessionId: scope } : {})
         });
+        if (
+          scope &&
+          askSessionScope(this.sessionId) === scope &&
+          request.intent &&
+          typeof request.intent === "object" &&
+          (request.intent as Record<string, unknown>).kind === "plan_review"
+        ) {
+          void usePlanStore().fetchMode(scope);
+        }
         return result;
       } catch (error) {
         if (isStaleAskError(error)) {

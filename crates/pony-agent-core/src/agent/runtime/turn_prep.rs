@@ -76,6 +76,8 @@ impl AgentRuntime {
                 None,
             )
         };
+        // P3：每轮 pre-step 边界（附件校验通过、组装请求前）提交待生效的 Plan 模式切换意图。
+        let _ = crate::agent::plan_mode::commit_pending(&session.conversation_id);
         let mut planning_request = self.context_builder.build_request(
             self.graph.name(),
             &provider,
