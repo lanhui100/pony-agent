@@ -178,6 +178,7 @@ pub(crate) fn stop_turn(
 
 /// 运行中轮内插队发送（mid-turn steer）：将用户新消息直接注入正在运行的 turn。
 #[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri command requires State by value")]
 pub(crate) fn steer_turn(
     control_plane: State<'_, HostControlPlane>,
     turn_id: String,

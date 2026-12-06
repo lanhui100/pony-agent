@@ -1,3 +1,4 @@
+import { steerRuntimeTurn } from "../orchestration";
 /**
  * Wave 2a · 等价测试补强（B277 / fingerprint `frontend::stores::runtime::test-coverage-gap`）
  *
@@ -244,6 +245,16 @@ describe("停止链", () => {
 
     store.enterStoppingPhase();
     expect(store.phase).toBe("stopping");
+  });
+
+  it("steerRuntimeTurn：经 Tauri IPC 透传 turnId 与 message", async () => {
+    harness.backend().routeValue("steer_turn", { turnId: "turn-steer-1", accepted: true });
+    const resp = await steerRuntimeTurn("turn-steer-1", "补充约束");
+    expect(resp).toEqual({ turnId: "turn-steer-1", accepted: true });
+    expect(harness.backend().callsFor("steer_turn")[0]?.args).toEqual({
+      turnId: "turn-steer-1",
+      message: "补充约束",
+    });
   });
 });
 
