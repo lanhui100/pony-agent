@@ -1984,6 +1984,13 @@ impl TuiState {
         self.mode = InteractionMode::Normal;
         self.session_list.clear();
         // A1：关闭面板即回到「默认隐藏归档 / 只看本区」，下次 `/resume` 不会沿用上一次的显示态。
+        self.reset_session_selector_view();
+    }
+
+    /// 契约 C6/C7：把 `/resume` 面板的视图位复位为默认（隐藏归档 + 只看当前工作区）。
+    ///
+    /// 单一收口：`/resume` 打开与面板关闭共用，避免两处各写一遍而漂移。
+    pub fn reset_session_selector_view(&mut self) {
         self.show_archived_sessions = false;
         self.show_all_workspace_sessions = false;
     }
