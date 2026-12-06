@@ -1237,6 +1237,82 @@ fn tool_failure_signal_skips_success_and_pending_control() {
 }
 
 #[test]
+fn consecutive_failure_tracker_exempts_non_zero_exit_from_same_tool_count_but_keeps_fingerprint_gate()
+{
+    let mut tracker = ConsecutiveFailureTracker::new();
+    let non_zero_result = ToolResult {
+        tool_name: "Run".to_string(),
+        status: "error".to_string(),
+        output: json!({
+            "ok": false,
+            "exitCode": 1,
+            "error": {
+                "code": "non_zero_exit",
+                "kind": "non_zero_exit",
+                "message": "命令执行完成，但退出码为 1。"
+            }
+        })
+        .to_string(),
+        duration_ms: 10,
+    };
+    let denied_result = ToolResult {
+        tool_name: "Run".to_string(),
+        status: "error".to_string(),
+        output: json!({
+            "ok": false,
+            "error": {
+                "code": "command_denied",
+                "kind": "command_denied",
+                "message": "命令包含高风险片段。"
+            }
+        })
+        .to_string(),
+        duration_ms: 0,
+    };
+
+    // 2 次 command_denied 后执行合法命令返回 non_zero_exit：工具已实际拉起执行，same_tool_count 归零。
+    let denied_a = ToolCall {
+        call_id: None,
+        name: "Run".to_string(),
+        arguments: json!({"command": "reboot"}),
+        plan: None,
+    };
+    let denied_b = ToolCall {
+        call_id: None,
+        name: "Run".to_string(),
+        arguments: json!({"command": "poweroff"}),
+        plan: None,
+    };
+    tracker.record(tool_failure_signal(&denied_a, &denied_result));
+    tracker.record(tool_failure_signal(&denied_b, &denied_result));
+    assert_eq!(tracker.same_tool_count(), 2);
+
+    // 连续 4 次不同命令返回 non_zero_exit，不累积到 same_tool_count（避免误掐断正常排障）。
+    for idx in 0..4 {
+        let probe = ToolCall {
+            call_id: None,
+            name: "Run".to_string(),
+            arguments: json!({"command": format!("grep pattern_{idx} file.txt")}),
+            plan: None,
+        };
+        assert_eq!(tracker.record(tool_failure_signal(&probe, &non_zero_result)), 1);
+        assert_eq!(tracker.same_tool_count(), 0);
+    }
+
+    // 但同一条命令连续 3 次 non_zero_exit 仍会命中三元组指纹闸（计数达到 3）。
+    let same_cmd = ToolCall {
+        call_id: None,
+        name: "Run".to_string(),
+        arguments: json!({"command": "python3 broken.py"}),
+        plan: None,
+    };
+    assert_eq!(tracker.record(tool_failure_signal(&same_cmd, &non_zero_result)), 1);
+    assert_eq!(tracker.record(tool_failure_signal(&same_cmd, &non_zero_result)), 2);
+    assert_eq!(tracker.record(tool_failure_signal(&same_cmd, &non_zero_result)), 3);
+    assert_eq!(tracker.same_tool_count(), 0);
+}
+
+#[test]
 fn tool_call_signature_normalizes_object_key_order() {
     let left = ToolCall {
         call_id: None,

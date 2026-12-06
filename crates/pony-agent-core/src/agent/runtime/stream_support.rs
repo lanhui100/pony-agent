@@ -889,10 +889,17 @@ impl ConsecutiveFailureTracker {
     /// 同时维护「同工具连续失败」计数（`same_tool_count`）：既有指纹闸要求
     /// `(工具, 入参指纹, 错误码)` 三元组完全一致，模型换参数/换错误码即可绕过；工具级
     /// 计数只看工具名，用于拦住「反复锤同一工具」的卡死循环。
+    ///
+    /// 例外：`non_zero_exit` 是命令级语义信号（如 `grep` 无匹配、`test` 判假或探测脚本退出码 1），
+    /// 说明 `Run` 工具本身已成功拉起并完成执行。它仍计入三元组指纹闸（同一命令反复失败满 3 次
+    /// 依旧熔断），但不累积到「忽略入参差异的同工具计数」中，避免正常多步排障被误掐断。
     pub(super) fn record(&mut self, signal: Option<(String, String, String)>) -> usize {
         match signal {
             Some(next) => {
-                if self.tool_name.as_deref() == Some(next.0.as_str()) {
+                if next.2 == "non_zero_exit" {
+                    self.tool_name = None;
+                    self.tool_count = 0;
+                } else if self.tool_name.as_deref() == Some(next.0.as_str()) {
                     self.tool_count += 1;
                 } else {
                     self.tool_name = Some(next.0.clone());
