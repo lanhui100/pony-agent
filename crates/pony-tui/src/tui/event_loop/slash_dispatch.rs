@@ -121,8 +121,9 @@ if !input.is_empty() {
     }
 
     if known_command == Some("/resume") {
-        // A1：面板默认视图 = 隐藏归档；每次打开都复位，避免跨会话粘滞。
+        // A1：面板默认视图 = 隐藏归档 + 只看本区；每次打开都复位，避免跨会话粘滞。
         ctx.state.show_archived_sessions = false;
+        ctx.state.show_all_workspace_sessions = false;
         // 契约 C2/C3：取数收口 = `refresh_session_selector`
         // （工作区归属/归档标记/数据面计数 + 可见性过滤 + 输入序）。
         refresh_session_selector(

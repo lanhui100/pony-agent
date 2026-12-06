@@ -25,6 +25,8 @@ TUI 的 `/resume`（`crates/pony-agent-core/src/bin/tui.rs` 的 `/resume` 分支
 
 - `right` 首个 token = 时间（`format_session_row_time` 既有口径）；仅 `is_active` 追加
   ` · 当前`，仅 `is_selected` 追加 ` · <短id>`。**轮次列删除**。
+  > 2026-12-06：短 id 已删除（`pony resume` 只认完整 id，短 id 是假 affordance），
+  > 右列 token 白名单 = `{时间, 当前}`。见同目录 `2026-12-06-tui-resume-workspace-scope-and-id-column.md`。
 - 跨区前缀 `"<label> · "` **仅在** `workspace_id != current_workspace_id` 且两者都非空时出现，
   属于 `left`。当前区行零额外字段——这正是"信息过多"的解：不是人人加徽标，而是只给少数
   需要警示的行加。
@@ -72,6 +74,9 @@ TUI 的 `/resume`（`crates/pony-agent-core/src/bin/tui.rs` 的 `/resume` 分支
   就是允许的（权限跟会话归属走、不是跟启动目录走），过滤只换来"看不见"却留下"看不到就打不开"
   的死角；且早年未盖章会话（`workspace_id=None` → default）会整批消失。改为"保留全量 + 跨区
   前缀 + 切换提示"，把风险移到用户可判断的位置。
+  > **2026-12-06 部分修订**：默认视图改为「只看当前工作区 + 面板内 `w` 切全部区」，
+  > 短 id 一并删除。本条否决的「**无开关**硬过滤」仍然成立（死锁与老会话消失的风险由 `w` 与归一化
+  > 消解）。见 [`2026-12-06-tui-resume-workspace-scope-and-id-column.md`](2026-12-06-tui-resume-workspace-scope-and-id-column.md)。
 - **按活跃度只保留最近 X 条**：现状已是 `updatedAt desc` + 虚拟滚动窗口（`panel_window`），
   老会话自然沉到窗口外但仍可滚到。硬截断会让最需要 `pony resume <id>` 的冷门会话永久不可达，
   且与"归档"语义重复——归档是用户主动收起，按时间自动消失则不可预期，形同静默删除。

@@ -44,6 +44,21 @@ if ctx.state.mode == InteractionMode::SelectingSession {
                 "已隐藏归档会话"
             });
         }
+        // 契约 C6/C7：面板内 `w` 切换「全部工作区 / 仅本区」，切换后**重新取数**并复位选中
+        // （作用域变了，旧索引指向的行可能已不存在）。
+        KeyCode::Char('w' | 'W') => {
+            ctx.state.show_all_workspace_sessions = !ctx.state.show_all_workspace_sessions;
+            refresh_session_selector(
+                &mut ctx.state,
+                &ctx.control_plane,
+                SelectionReset::Reset,
+            );
+            ctx.state.set_status_notice(if ctx.state.show_all_workspace_sessions {
+                "已显示全部工作区的会话"
+            } else {
+                "仅显示当前工作区的会话"
+            });
+        }
         // 契约 C6 + 裁决 R6：面板内 `d` 归档高亮行 / `u` 取消归档高亮行；
         // 只对**非当前会话行**生效（当前会话走 `/archive` 或 Ctrl+X），
         // 失败如实报错，成功后刷新列表并 clamp 选中索引。

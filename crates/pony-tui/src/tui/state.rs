@@ -604,6 +604,8 @@ pub struct TuiState {
     pub splash_recent_visible_count: usize,
     /// 契约 C6：`/resume` 面板是否显示归档会话（默认 `false`；面板内 `a` 切换后重新拉取）。
     pub show_archived_sessions: bool,
+    /// 契约 C7：`/resume` 面板是否跨工作区显示（默认 `false` = 只看当前工作区；面板内 `w` 切换）。
+    pub show_all_workspace_sessions: bool,
     /// 契约 C3 数据面计数：`list_sessions()` 原始行数（含归档 / 续轮碎片 / 队友会话）。
     pub session_data_total: usize,
     /// 契约 C3 数据面计数：其中归属当前工作区的行数（同一数据面口径）。
@@ -818,6 +820,7 @@ impl Default for TuiState {
             splash_recent_selected: None,
             splash_recent_visible_count: 0,
             show_archived_sessions: false,
+            show_all_workspace_sessions: false,
             session_data_total: 0,
             session_data_current_workspace: 0,
             session_hidden_archived: 0,
@@ -1980,8 +1983,9 @@ impl TuiState {
     pub fn cancel_session_selector(&mut self) {
         self.mode = InteractionMode::Normal;
         self.session_list.clear();
-        // A1：关闭面板即回到「默认隐藏归档」，下次 `/resume` 不会沿用上一次的显示态。
+        // A1：关闭面板即回到「默认隐藏归档 / 只看本区」，下次 `/resume` 不会沿用上一次的显示态。
         self.show_archived_sessions = false;
+        self.show_all_workspace_sessions = false;
     }
 
     // ── 进阶交互模式切换与状态桩函数 ──
