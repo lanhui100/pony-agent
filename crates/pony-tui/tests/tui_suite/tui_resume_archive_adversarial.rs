@@ -33,16 +33,15 @@ use tui::resume_list::{resume_row_parts, session_visible, ResumeRowInput};
 
 const ROW_TITLE: &str = "重构会话列表";
 
-fn row_input<'a>(session_id: &'a str, title: &'a str, updated_at: &'a str) -> ResumeRowInput<'a> {
+/// 默认「同区、非当前」的行输入；各用例按需就地覆写字段。
+/// C1 修订（2026-12-06）后不再承载 `session_id` / `archived` / `is_selected`。
+fn row_input<'a>(title: &'a str, updated_at: &'a str) -> ResumeRowInput<'a> {
     ResumeRowInput {
-        session_id,
         title,
         workspace_id: None,
         workspace_label: None,
         updated_at,
-        archived: false,
         is_active: false,
-        is_selected: false,
         current_workspace_id: None,
     }
 }
@@ -142,16 +141,15 @@ fn at_overlong_mixed_width_titles_never_panic_and_keep_budget() {
         ("含「轮」「·」正文", with_markers.as_str()),
     ] {
         for width in [0usize, 1, 20, 40] {
-            for (is_active, is_selected) in [(false, false), (true, true)] {
-                let mut input = row_input("pa_20261121-deadbeefcafe", title, "11-21 14:05");
+            for is_active in [false, true] {
+                let mut input = row_input(title, "11-21 14:05");
                 input.is_active = is_active;
-                input.is_selected = is_selected;
 
                 // Act：不得 panic（字节切片 / 下溢都会在这里爆）
                 let parts = resume_row_parts(&input, width);
 
                 // Assert
-                let ctx = format!("AT-1/{label}/width={width}/active={is_active}/sel={is_selected}");
+                let ctx = format!("AT-1/{label}/width={width}/active={is_active}");
                 if width == 0 {
                     assert!(
                         parts.left.is_empty() && parts.right.is_empty(),
@@ -254,7 +252,7 @@ fn at_hostile_workspace_labels_never_panic_and_prefix_stays_in_budget() {
         ("超长 1000 字", long_label.as_str()),
     ] {
         for width in [20usize, 40, 200] {
-            let mut input = row_input("pa_20261121-deadbeefcafe", ROW_TITLE, "11-21 14:05");
+            let mut input = row_input(ROW_TITLE, "11-21 14:05");
             input.workspace_id = Some("ws-alpha");
             input.current_workspace_id = Some("ws-beta");
             input.workspace_label = Some(label);
@@ -274,7 +272,7 @@ fn at_hostile_workspace_labels_never_panic_and_prefix_stays_in_budget() {
 
         // 宽 200 下结构仍要正确：空白标签回落 workspace_id；短标签原样作前缀；
         // 超长标签被截断（此时**不能**要求完整前缀出现，只要求截断落地为省略号）。
-        let mut input = row_input("pa_20261121-deadbeefcafe", ROW_TITLE, "11-21 14:05");
+        let mut input = row_input(ROW_TITLE, "11-21 14:05");
         input.workspace_id = Some("ws-alpha");
         input.current_workspace_id = Some("ws-beta");
         input.workspace_label = Some(label);
@@ -304,19 +302,18 @@ fn at_hostile_workspace_labels_never_panic_and_prefix_stays_in_budget() {
 // ══ AT-4：同一行 active + selected，且 width == 0 ═══════════════════════════════════
 
 #[test]
-fn at_active_and_selected_same_row_marks_once_in_fixed_order() {
-    // Arrange：同一 id 同时是当前会话与选中行（C1 明确二者可同时在位）。
-    let mut input = row_input("session-1a2b3c4d", ROW_TITLE, "14:05");
+fn at_active_row_marks_once_and_never_carries_session_id() {
+    // Arrange：当前会话行（C1 修订后选中态不再进入行文本，右列只剩 `当前`）。
+    let mut input = row_input(ROW_TITLE, "14:05");
     input.is_active = true;
-    input.is_selected = true;
 
     // Act
     let parts = resume_row_parts(&input, 200);
 
-    // Assert：标记顺序唯一且不重复。
+    // Assert：`当前` 唯一，且右列**不得**出现会话 id 的任何片段（短 id 已删除）。
     assert_eq!(
-        parts.right, "14:05 · 当前 · 1a2b3c4d",
-        "C1: active + selected 同时为真时右列必须是「时间 · 当前 · 短id」"
+        parts.right, "14:05 · 当前",
+        "C1: 当前会话行的右列必须是「时间 · 当前」"
     );
     assert_eq!(
         count_occurrences(&parts.right, "当前"),
@@ -324,24 +321,17 @@ fn at_active_and_selected_same_row_marks_once_in_fixed_order() {
         "C1: 「当前」标记不得重复，实际 {:?}",
         parts.right
     );
-    assert_eq!(
-        count_occurrences(&parts.right, "1a2b3c4d"),
-        1,
-        "C1: 短 id 不得重复，实际 {:?}",
-        parts.right
-    );
-    let active_at = parts.right.find("当前").expect("「当前」标记必须存在");
-    let short_at = parts.right.find("1a2b3c4d").expect("短 id 必须存在");
-    assert!(
-        active_at < short_at,
-        "C1: 顺序固定为「当前」在短 id 之前，实际 {:?}",
-        parts.right
-    );
+    for marker in ["1a2b3c4d", "deadbeef", "pa_", "session-"] {
+        assert!(
+            !parts.right.contains(marker),
+            "C1: 右列不得含会话 id 片段 {marker:?}，实际 {:?}",
+            parts.right
+        );
+    }
 
     // width == 0 ⇒ 左右皆空（极窄终端不得残留半截文本）。
-    let mut zero = row_input("session-1a2b3c4d", ROW_TITLE, "14:05");
+    let mut zero = row_input(ROW_TITLE, "14:05");
     zero.is_active = true;
-    zero.is_selected = true;
     let zero_parts = resume_row_parts(&zero, 0);
     assert!(
         zero_parts.left.is_empty() && zero_parts.right.is_empty(),
@@ -371,7 +361,7 @@ fn at_archived_rows_hidden_by_default_but_restorable_from_data_plane() {
         .iter()
         .zip(rows.iter())
         .filter(|(id, (_, archived, continuation))| {
-            session_visible(id, *archived, *continuation, false)
+            session_visible(id, *archived, *continuation, false, true)
         })
         .map(|(id, _)| *id)
         .collect();
@@ -379,7 +369,7 @@ fn at_archived_rows_hidden_by_default_but_restorable_from_data_plane() {
         .iter()
         .zip(rows.iter())
         .filter(|(id, (_, archived, continuation))| {
-            session_visible(id, *archived, *continuation, true)
+            session_visible(id, *archived, *continuation, true, true)
         })
         .map(|(id, _)| *id)
         .collect();
@@ -401,7 +391,7 @@ fn at_archived_rows_hidden_by_default_but_restorable_from_data_plane() {
     );
 
     // 归档行本身也必须可渲染（不 panic）：归档标记不进入行文本，但行内容仍可解析。
-    let parts = resume_row_parts(&row_input("session-2", ROW_TITLE, "14:05"), 40);
+    let parts = resume_row_parts(&row_input(ROW_TITLE, "14:05"), 40);
     assert!(
         !parts.right.contains('轮') && !parts.right.is_empty(),
         "AT-5: 归档行右列同样只允许时间/标记，实际 {:?}",

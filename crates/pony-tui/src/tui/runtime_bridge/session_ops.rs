@@ -149,13 +149,14 @@ pub(crate) fn workspace_display_label(
         .unwrap_or_else(|| workspace_id.to_string())
 }
 
-/// 契约 C2/C3：`/resume` 列表的**唯一取数收口**（`/resume` 打开、面板内 `a` 切换显示归档、
-/// `d`/`u` 归档后刷新共用；不得在调用点各拼一份取数逻辑）。
+/// 契约 C2/C3/C7：`/resume` 列表的**唯一取数收口**（`/resume` 打开、面板内 `a` 切换显示归档、
+/// `w` 切换工作区作用域、`d`/`u` 归档后刷新共用；不得在调用点各拼一份取数逻辑）。
 ///
-/// - 数据面：`list_sessions()` 原始行 → 三条计数（全部 / 当前工作区 / 被隐藏的归档行）；
-/// - 可见面：`resume_list::session_visible(.., show_archived_sessions)` **按输入序**过滤
-///   （只减行不改序：不排序 / 不分组 / 不去重）；
-/// - `reset_selection`：`/resume` 打开时回到首行；刷新（`a`/`d`/`u`）时尽量保持原选中位置。
+/// - 数据面：`list_sessions()` 原始行 → 三条计数（全部 / 当前工作区 / 当前作用域内被隐藏的归档行）；
+/// - 可见面：`resume_list::session_visible(.., show_archived_sessions, in_scope)` **按输入序**过滤
+///   （只减行不改序：不排序 / 不分组 / 不去重）；`in_scope` 由 [`resume_list::workspace_scope_matches`]
+///   统一归一化后给出（`None` ≡ `default`）；
+/// - `reset_selection`：`/resume` 打开时回到首行；刷新（`a`/`w`）复位，`d`/`u` 尽量保持原选中位置。
 pub(crate) fn refresh_session_selector(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
@@ -164,19 +165,40 @@ pub(crate) fn refresh_session_selector(
     let raw = control_plane.list_sessions();
     let workspaces = control_plane.list_workspaces();
 
+    // 契约 C7：作用域判定只有一份口径（归一化比较，`None` ≡ `default`）。
+    // `current_workspace_id` 先克隆成局部量，避免闭包不可变借用与后面的 `state` 可变赋值冲突。
+    let current_workspace_id = state.active_workspace_id.clone();
+    let show_all_workspaces = state.show_all_workspace_sessions;
+    let registered_ids: Vec<&str> = workspaces.iter().map(|workspace| workspace.id.as_str()).collect();
+    let in_current_workspace = |session_workspace_id: Option<&str>| {
+        resume_list::workspace_scope_matches(
+            session_workspace_id,
+            current_workspace_id.as_deref(),
+            &registered_ids,
+            false,
+        )
+    };
+    let in_scope =
+        |session_workspace_id: Option<&str>| show_all_workspaces || in_current_workspace(session_workspace_id);
+
     // 数据面计数（C3）：与可见面分开算，绝不用「过滤后的行数」冒充数据面。
     let total = raw.len();
+    // `cur` 恒为「归属当前工作区」的行数，**不**随 `w` 切换漂移（C3 文案口径）。
     let current_workspace = raw
         .iter()
-        .filter(|s| s.workspace_id.as_deref() == state.active_workspace_id.as_deref())
+        .filter(|s| in_current_workspace(s.workspace_id.as_deref()))
         .count();
-    // 只有「确实因为归档而没显示」的行才计入 h（`a` 打开后 h 归零，文案随之消失）。
+    // 只有「确实因为归档而没显示」的行才计入 h（`a` 打开后 h 归零，文案随之消失）；
+    // 且必须限定在**当前作用域**内——本区视图下不得把别的区的归档行算进来。
     let hidden_archived = if state.show_archived_sessions {
         0
     } else {
         raw.iter()
             .filter(|s| {
-                s.archived && is_main_session_id(&s.conversation_id) && !s.continuation_only
+                s.archived
+                    && in_scope(s.workspace_id.as_deref())
+                    && is_main_session_id(&s.conversation_id)
+                    && !s.continuation_only
             })
             .count()
     };
@@ -190,6 +212,7 @@ pub(crate) fn refresh_session_selector(
                 s.archived,
                 s.continuation_only,
                 show_archived,
+                in_scope(s.workspace_id.as_deref()),
             )
         })
         .map(|s| SessionItem {

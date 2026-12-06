@@ -722,26 +722,39 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
             .min(total.saturating_sub(1));
         let (start, end) = panel_window(total, selected, shown);
         // 裁决 R8：`a` 打开归档显示时标题追加 `· 含归档`（归档行本身只 dim，不加右列后缀）。
+        // 契约 C3/R11：作用域标记（`本区` / `全部区`）**始终**出现，`w` 切换后立即生效。
         // 全程用 `format!` 拼接（`push_str(&format!(..))` 触 `clippy::format_push_string`）。
         let shown_suffix = if total > shown {
             format!("（{}/{}）", selected + 1, total)
         } else {
             String::new()
         };
-        let title = if state.show_archived_sessions {
-            format!("会话 · 共 {total} 条 · 含归档{shown_suffix}")
+        let archived_suffix = if state.show_archived_sessions {
+            " · 含归档"
         } else {
-            format!("会话 · 共 {total} 条{shown_suffix}")
+            ""
         };
+        let scope_suffix = if state.show_all_workspace_sessions {
+            " · 全部区"
+        } else {
+            " · 本区"
+        };
+        let title = format!("会话 · 共 {total} 条{archived_suffix}{scope_suffix}{shown_suffix}");
         // 面板宽 `min(96, 终端宽 - 4)`：`panel_rect` 自带 `min(area.width - 4)` 与 20 列下限。
         let rect = panel_rect(96, u16::try_from(shown).unwrap_or(u16::MAX).saturating_add(4));
         // A3：面板内宽 < 70 时用短 hint —— 长 hint 与标题同排会把分隔行挤掉（80 列终端可复现）。
-        let hint = if usize::from(rect.width).saturating_sub(2) < 70 {
-            "↑↓ ↵ esc"
+        // 契约 C6/R11：`w` 的提示随当前作用域给出下一步动作（本区 → 全部区 / 全部区 → 仅本区）。
+        let scope_hint = if state.show_all_workspace_sessions {
+            "w 仅本区"
         } else {
-            "↑↓ 选择 · ↵ 确认 · a 显示归档 · d 归档 · u 取消归档 · Esc 取消"
+            "w 全部区"
         };
-        let body = draw_panel(f, rect, &title, hint);
+        let hint = if usize::from(rect.width).saturating_sub(2) < 70 {
+            "↑↓ ↵ esc".to_string()
+        } else {
+            format!("↑↓ 选择 · ↵ 确认 · a 显示归档 · {scope_hint} · d 归档 · u 取消归档 · Esc 取消")
+        };
+        let body = draw_panel(f, rect, &title, &hint);
         // 裁决 R1：行宽一律用**面板内层正文宽度** `body.width`，绝不用面板外宽。
         // 行结构里固定预留 2 列（选择条 + 呼吸位），故纯函数的 width = `body.width - 2`，
         // 使 `resume_row_line` 的整行宽度精确等于 `body.width`（不越界、不二次截断）。
@@ -751,34 +764,38 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
         let current_session_id = state.session_id.clone();
         let mut lines_out: Vec<Line<'static>> = Vec::new();
         if state.session_list.is_empty() {
-            // 契约 C3：空态首段固定带两个数据面计数；有归档被隐藏时明示「按 a 显示」。
-            let base = format!(
-                "  暂无历史会话（当前工作区 {} 条 · 全部 {} 条）",
+            // 契约 C3：空态首段固定带两个数据面计数；本区视图存在跨区行时明示「按 w」；
+            // 有归档被隐藏时明示「按 a 显示」（`h` 已限定在当前作用域内，不撒谎）。
+            let mut counts = format!(
+                "当前工作区 {} 条 · 全部 {} 条",
                 state.session_data_current_workspace, state.session_data_total
             );
+            if !state.show_all_workspace_sessions
+                && state.session_data_total > state.session_data_current_workspace
+            {
+                counts.push_str(" · 按 w 查看全部工作区");
+            }
             let empty = if state.session_hidden_archived > 0 {
                 format!(
-                    "{base}（归档 {} 条已隐藏 · 按 a 显示）",
+                    "  暂无历史会话（{counts}）（归档 {} 条已隐藏 · 按 a 显示）",
                     state.session_hidden_archived
                 )
             } else {
-                base
+                format!("  暂无历史会话（{counts}）")
             };
             lines_out.push(Line::from(Span::styled(empty, faint())));
         } else {
             for (idx, item) in state.session_list.iter().enumerate().take(end).skip(start) {
                 let selected_row = idx == selected;
-                // 契约 C1：行文本（跨区前缀 / 时间 / 当前 / 短 id / 截断）只由纯函数决定。
+                // 契约 C1：行文本（跨区前缀 / 时间 / 当前 / 截断）只由纯函数决定；
+                // 短 id 已删除（2026-12-06），选中态由 `resume_row_line` 的选择条表达。
                 let parts = resume_list::resume_row_parts(
                     &resume_list::ResumeRowInput {
-                        session_id: &item.id,
                         title: &item.title,
                         workspace_id: item.workspace_id.as_deref(),
                         workspace_label: item.workspace_label.as_deref(),
                         updated_at: &item.updated_at,
-                        archived: item.archived,
                         is_active: item.id == current_session_id,
-                        is_selected: selected_row,
                         current_workspace_id: current_workspace_id.as_deref(),
                     },
                     row_width,

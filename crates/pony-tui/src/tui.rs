@@ -910,6 +910,11 @@ mod model_window_editor_tests;
 #[path = "tui/tests/resume_row_layout_tests.rs"]
 mod resume_row_layout_tests;
 
+/// C7：`/resume` 工作区作用域与 protocol 归一化真源的对拍（防「本区视图静默藏会话」）。
+#[cfg(test)]
+#[path = "tui/tests/resume_workspace_scope_tests.rs"]
+mod resume_workspace_scope_tests;
+
 /// 轮末状态噪声回归：resume 误报旧失败（末条判据）+ 停止原因重复占两行（不写消息区）。
 #[cfg(test)]
 #[path = "tui/tests/turn_end_status_noise_tests.rs"]

@@ -40,8 +40,8 @@ use ratatui::buffer::Buffer;
 use ratatui::Terminal;
 
 use tui::resume_list::{
-    archive_plan, resume_row_parts, session_visible, workspace_switch_notice, ArchivePlan,
-    ResumeRowInput,
+    archive_plan, resume_row_parts, session_visible, workspace_scope_matches,
+    workspace_switch_notice, ArchivePlan, ResumeRowInput,
 };
 
 // ── 夹具与断言脚手架 ────────────────────────────────────────────────────────────────
@@ -49,17 +49,17 @@ use tui::resume_list::{
 /// 行标题夹具：刻意不含 `·` / `轮` / 时间数字，保证「左列结构」断言不被正文干扰（C1 末条）。
 const ROW_TITLE: &str = "重构会话列表";
 
-/// 默认「同区、未归档、非当前、非选中」的行输入；各用例按需就地覆写字段。
-fn row_input<'a>(session_id: &'a str, title: &'a str, updated_at: &'a str) -> ResumeRowInput<'a> {
+/// 默认「同区、非当前」的行输入；各用例按需就地覆写字段。
+///
+/// C1 修订（2026-12-06）后 `ResumeRowInput` 不再承载 `session_id` / `archived` / `is_selected`
+/// ——短 id 已从行文本删除，归档态与选中态分别由渲染层 dim / 选择条表达。
+fn row_input<'a>(title: &'a str, updated_at: &'a str) -> ResumeRowInput<'a> {
     ResumeRowInput {
-        session_id,
         title,
         workspace_id: None,
         workspace_label: None,
         updated_at,
-        archived: false,
         is_active: false,
-        is_selected: false,
         current_workspace_id: None,
     }
 }
@@ -160,23 +160,18 @@ fn session_item(id: &str, title: &str, updated_at: &str, archived: bool) -> tui:
 #[test]
 fn t1_right_column_is_time_then_fixed_order_markers_without_turn_count() {
     // Arrange：三种时间形态（同日 / 同年 / 缺失回退），同一夹具 7 轮（旧实现会把 7 轮塞进右列）。
-    for (updated_at, session_id) in [
-        ("14:05", "pa_20261121-deadbeefcafe"),
-        ("11-21 14:05", "pa_20261121-deadbeefcafe"),
-        ("—", "pa_20261121-deadbeefcafe"),
-    ] {
-        let mut input = row_input(session_id, ROW_TITLE, updated_at);
+    for updated_at in ["14:05", "11-21 14:05", "—"] {
+        let mut input = row_input(ROW_TITLE, updated_at);
         input.is_active = true;
-        input.is_selected = true;
 
         // Act
         let parts = resume_row_parts(&input, 200);
 
-        // Assert：右列 = 时间 + 固定顺序标记，且**不得**出现轮次。
+        // Assert：右列 = 时间 + `当前`，且**不得**出现轮次 / 会话 id。
         assert_eq!(
             parts.right,
-            format!("{updated_at} · 当前 · deadbeef"),
-            "C1: 右列必须是「时间 · 当前 · 短id」（updated_at={updated_at:?}）"
+            format!("{updated_at} · 当前"),
+            "C1: 右列必须是「时间 · 当前」（updated_at={updated_at:?}）"
         );
         assert_eq!(
             parts.right.split(" · ").next().expect("右列非空"),
@@ -203,18 +198,11 @@ fn t1_right_column_is_time_then_fixed_order_markers_without_turn_count() {
 }
 
 #[test]
-fn t1_markers_follow_active_and_selected_flags() {
-    // Arrange：四组条件 × 期望右列（顺序固定：时间 → 当前 → 短id）。
-    let cases = [
-        (false, false, "14:05"),
-        (true, false, "14:05 · 当前"),
-        (false, true, "14:05 · deadbeef"),
-        (true, true, "14:05 · 当前 · deadbeef"),
-    ];
-    for (is_active, is_selected, expected) in cases {
-        let mut input = row_input("pa_20261121-deadbeefcafe", ROW_TITLE, "14:05");
+fn t1_marker_follows_active_flag_only() {
+    // Arrange：C1 修订后右列只有一个可变标记（`当前`）；选中态不再进入行文本。
+    for (is_active, expected) in [(false, "14:05"), (true, "14:05 · 当前")] {
+        let mut input = row_input(ROW_TITLE, "14:05");
         input.is_active = is_active;
-        input.is_selected = is_selected;
 
         // Act
         let parts = resume_row_parts(&input, 200);
@@ -222,7 +210,7 @@ fn t1_markers_follow_active_and_selected_flags() {
         // Assert
         assert_eq!(
             parts.right, expected,
-            "C1: is_active={is_active} / is_selected={is_selected} 的右列标记不正确"
+            "C1: is_active={is_active} 的右列标记不正确"
         );
         assert_eq!(
             count_occurrences(&parts.right, "当前"),
@@ -234,27 +222,38 @@ fn t1_markers_follow_active_and_selected_flags() {
 }
 
 #[test]
-fn t1_short_id_is_first_8_chars_of_last_dash_segment() {
-    // Arrange：`-` 末段 >8 / ==8 / <8、无 `-`、以及 CJK（按 char 计，不按字节）。
-    for (session_id, short) in [
-        ("pa_20261121-deadbeefcafe", "deadbeef"),
-        ("session-0123456789", "01234567"),
-        ("abcdefghijkl", "abcdefgh"),
-        ("x-abc", "abc"),
-        ("session-一二三四五六七八九十", "一二三四五六七八"),
-    ] {
-        let mut input = row_input(session_id, ROW_TITLE, "14:05");
-        input.is_selected = true;
+fn t1_right_column_token_whitelist_excludes_session_id() {
+    // Arrange：C1 修订（R11）删除短 id 后，右列 token 白名单只剩 `{updated_at, 当前}`。
+    // 任何第三段（旧实现的短 id）都必须被判红——这是「把短 id 加回来」的回归守卫。
+    for is_active in [false, true] {
+        let mut input = row_input(ROW_TITLE, "14:05");
+        input.is_active = is_active;
 
         // Act
         let parts = resume_row_parts(&input, 200);
 
-        // Assert：短 id 是右列尾段，且按 char 截断（CJK 用例能区分「字节切片」实现）。
-        assert_eq!(
-            parts.right,
-            format!("14:05 · {short}"),
-            "C1: 短 id 必须是 `-` 末段前 8 char（session_id={session_id:?}）"
+        // Assert
+        let tokens: Vec<&str> = parts.right.split(" · ").collect();
+        assert!(
+            tokens.len() <= 2,
+            "C1: 右列最多两段（时间 + 当前），实际 {:?}",
+            parts.right
         );
+        assert_eq!(tokens[0], "14:05", "C1: 右列首段必须是时间，实际 {:?}", parts.right);
+        if let Some(second) = tokens.get(1) {
+            assert_eq!(
+                *second, "当前",
+                "C1: 右列第二段只允许「当前」（不得出现短 id），实际 {:?}",
+                parts.right
+            );
+        }
+        for marker in ["deadbeef", "pa_", "session-"] {
+            assert!(
+                !parts.right.contains(marker),
+                "C1: 右列不得含会话 id 片段 {marker:?}，实际 {:?}",
+                parts.right
+            );
+        }
     }
 }
 
@@ -267,17 +266,16 @@ fn t1_width_budget_invariant_across_widths() {
 
     for width in [0usize, 1, 20, 40, 84, 200] {
         for title in titles {
-            for (is_active, is_selected) in [(false, false), (true, true)] {
-                let mut input = row_input("pa_20261121-deadbeefcafe", title, "11-21 14:05");
+            for is_active in [false, true] {
+                let mut input = row_input(title, "11-21 14:05");
                 input.is_active = is_active;
-                input.is_selected = is_selected;
 
                 // Act（不得 panic：空桩 todo!() 会在这里爆出，属合法红相）
                 let parts = resume_row_parts(&input, width);
 
                 // Assert
                 let ctx = format!(
-                    "T1/width={width}/title_len={}/active={is_active}/selected={is_selected}",
+                    "T1/width={width}/title_len={}/active={is_active}",
                     title.chars().count()
                 );
                 if width == 0 {
@@ -326,7 +324,7 @@ fn t2_cross_workspace_prefix_truth_table() {
     ];
 
     for (workspace_id, current_workspace_id, label, expected_prefix) in cases {
-        let mut input = row_input("pa_20261121-0123456789", ROW_TITLE, "14:05");
+        let mut input = row_input(ROW_TITLE, "14:05");
         input.workspace_id = workspace_id;
         input.workspace_label = label;
         input.current_workspace_id = current_workspace_id;
@@ -364,7 +362,7 @@ fn t2_label_fallback_to_workspace_id() {
         (Some("  \t  "), "ws-alpha"),
         (Some("  阿尔法  "), "阿尔法"),
     ] {
-        let mut input = row_input("pa_20261121-0123456789", ROW_TITLE, "14:05");
+        let mut input = row_input(ROW_TITLE, "14:05");
         input.workspace_id = Some("ws-alpha");
         input.current_workspace_id = Some("ws-beta");
         input.workspace_label = label;
@@ -385,25 +383,37 @@ fn t2_label_fallback_to_workspace_id() {
 
 #[test]
 fn t3_visibility_truth_table_exhaustive() {
-    // 真值口径（契约 C2 原文）：is_main && !continuation_only && (show_archived || !archived)。
-    // 这里把 2×2×2×2 = 16 组穷举跑完（契约要求「8 组」，穷举是严格更强的上界）。
+    // 真值口径（契约 C2 原文）：
+    // is_main && !continuation_only && in_workspace_scope && (show_archived || !archived)。
+    // 这里把 4×2×2×2×2 = 32 组穷举跑完（含 C7 新增的作用域维度）。
     let main_ids = ["", "session-1a2b3c4d", "pa_20261121-deadbeef", "cli-session-abc"];
 
     for id in main_ids {
         for continuation_only in [false, true] {
             for archived in [false, true] {
                 for show_archived in [false, true] {
-                    let expected = !continuation_only && (show_archived || !archived);
+                    for in_workspace_scope in [false, true] {
+                        let expected = !continuation_only
+                            && in_workspace_scope
+                            && (show_archived || !archived);
 
-                    // Act
-                    let actual = session_visible(id, archived, continuation_only, show_archived);
+                        // Act
+                        let actual = session_visible(
+                            id,
+                            archived,
+                            continuation_only,
+                            show_archived,
+                            in_workspace_scope,
+                        );
 
-                    // Assert
-                    assert_eq!(
-                        actual, expected,
-                        "C2: id={id:?} archived={archived} continuation_only={continuation_only} \
-                         show_archived={show_archived} 期望 {expected} 实际 {actual}"
-                    );
+                        // Assert
+                        assert_eq!(
+                            actual, expected,
+                            "C2: id={id:?} archived={archived} continuation_only={continuation_only} \
+                             show_archived={show_archived} in_scope={in_workspace_scope} \
+                             期望 {expected} 实际 {actual}"
+                        );
+                    }
                 }
             }
         }
@@ -418,7 +428,7 @@ fn t3_subagent_and_teammate_never_visible() {
             for show_archived in [false, true] {
                 for continuation_only in [false, true] {
                     // Act
-                    let visible = session_visible(id, archived, continuation_only, show_archived);
+                    let visible = session_visible(id, archived, continuation_only, show_archived, true);
 
                     // Assert
                     assert!(
@@ -453,7 +463,7 @@ fn t3_filter_preserves_input_order() {
         .iter()
         .zip(rows.iter())
         .filter(|(id, (_, archived, continuation))| {
-            session_visible(id, *archived, *continuation, false)
+            session_visible(id, *archived, *continuation, false, true)
         })
         .map(|(id, _)| *id)
         .collect();
@@ -461,7 +471,7 @@ fn t3_filter_preserves_input_order() {
         .iter()
         .zip(rows.iter())
         .filter(|(id, (_, archived, continuation))| {
-            session_visible(id, *archived, *continuation, true)
+            session_visible(id, *archived, *continuation, true, true)
         })
         .map(|(id, _)| *id)
         .collect();
@@ -534,6 +544,53 @@ fn t4_empty_state_reports_current_and_total_counts() {
         (current, total),
         (0, 0),
         "C3: 空列表时「当前工作区 {current} 条 · 全部 {total} 条」必须自洽为 0/0，实际行 {empty_line:?}"
+    );
+}
+
+#[test]
+fn t4_panel_title_reports_workspace_scope() {
+    // Arrange：一条本区会话；默认作用域 = 本区。
+    let mut state = tui::TuiState::default();
+    state.active_workspace_id = Some("ws-main".to_string());
+    state.open_session_selector(vec![session_item("session-1a2b3c4d", "会话甲", "14:05", false)]);
+
+    // Act：本区视图。
+    let local = squeeze(&all_text(&screen(&mut state, 90, 24)));
+
+    // Assert：标题必须带 `本区`（精确锁标题片段，避免被 hint 里的 `w 全部区` 干扰）。
+    assert!(
+        local.contains("共1条·本区"),
+        "C3: 本区视图标题必须是「会话 · 共 N 条 · 本区」，实际整屏 {local:?}"
+    );
+
+    // Act：`w` 切到全部区。
+    state.show_all_workspace_sessions = true;
+    let all = squeeze(&all_text(&screen(&mut state, 90, 24)));
+
+    // Assert：标题切换为 `全部区`。
+    assert!(
+        all.contains("共1条·全部区"),
+        "C3/C6: 全部区视图标题必须是「会话 · 共 N 条 · 全部区」，实际整屏 {all:?}"
+    );
+}
+
+#[test]
+fn t4_empty_state_points_to_when_other_workspaces_have_sessions() {
+    // Arrange：本区 0 条，但数据面全部 3 条都在别的区（可见面为空）。
+    let mut state = tui::TuiState::default();
+    state.active_workspace_id = Some("ws-main".to_string());
+    state.open_session_selector(Vec::new());
+    state.session_data_total = 3;
+    state.session_data_current_workspace = 0;
+
+    // Act
+    let text = all_text(&screen(&mut state, 90, 24));
+    let squeezed = squeeze(&text);
+
+    // Assert：必须告诉用户「按 w 查看全部工作区」——否则就是「看不见也打不开」的死角。
+    assert!(
+        squeezed.contains("按w查看全部工作区"),
+        "C3: 本区 0 条而全部 3 条时，空态必须提示按 w 切全部区，实际整屏 {text:?}"
     );
 }
 
@@ -725,5 +782,50 @@ fn t8_available_commands_has_exactly_one_archive_entry() {
         count_occurrences(&format!("{all_cmds:?}"), "\"/archive\""),
         1,
         "C6: 命令字面量 /archive 只允许出现一次，实际 {all_cmds:?}"
+    );
+}
+
+// ══ T9：工作区作用域（契约 C7）════════════════════════════════════════════════════════
+
+#[test]
+fn t9_workspace_scope_truth_table() {
+    // Arrange：(会话归属, 当前区, 注册表, show_all, 期望)。
+    // 关键口径：`None` 与 `Some("default")` **必须**同区——旧实现的原值比较会把老会话误判成跨区。
+    let registered: [&str; 2] = ["ws-a", "ws-b"];
+    let cases: [(Option<&str>, Option<&str>, bool, bool); 8] = [
+        (None, None, false, true),
+        (Some("default"), None, false, true),
+        (None, Some("default"), false, true),
+        (Some("ws-a"), Some("ws-a"), false, true),
+        (Some("ws-a"), Some("ws-b"), false, false),
+        (Some("ws-dead-long-gone"), Some("default"), false, true),
+        (Some("   "), Some("default"), false, true),
+        (Some("ws-a"), Some("ws-b"), true, true),
+    ];
+
+    for (session_ws, current_ws, show_all, expected) in cases {
+        // Act
+        let actual = workspace_scope_matches(session_ws, current_ws, &registered, show_all);
+
+        // Assert
+        assert_eq!(
+            actual, expected,
+            "C7: session={session_ws:?} current={current_ws:?} show_all={show_all} \
+             期望 {expected} 实际 {actual}"
+        );
+    }
+}
+
+#[test]
+fn t9_out_of_scope_rows_are_filtered_before_archived_rule() {
+    // Arrange：两行同为主会话、均未归档，只有作用域不同。
+    // Act + Assert：作用域谓词必须**先**于归档规则生效（跨区行即便未归档也不可见）。
+    assert!(
+        !session_visible("session-a", false, false, false, false),
+        "C2/C7: 作用域外的行不得可见（即便未归档且未打开归档视图）"
+    );
+    assert!(
+        session_visible("session-a", false, false, false, true),
+        "C2/C7: 作用域内的未归档行必须可见"
     );
 }
