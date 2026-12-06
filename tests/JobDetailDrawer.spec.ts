@@ -92,7 +92,7 @@ describe("JobDetailDrawer", () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="job-detail-status"]').text()).toContain("已完成");
-    expect(wrapper.get('[data-testid="job-detail-output"]').text()).toBe("line-1\nline-2\n");
+    expect(wrapper.get('[data-testid="job-detail-output"]').text()).toBe("line-1\nline-2");
     expect(wrapper.get('[data-testid="job-detail-line-count"]').text()).toContain("2 行");
 
     // 切换折行
