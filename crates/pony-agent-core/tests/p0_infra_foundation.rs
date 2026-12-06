@@ -261,6 +261,7 @@ fn p0_b_pending_ask_yields_waiting_approval_unless_overridden_by_newer_terminal_
         prompt: "Approve publish?".to_string(),
         options: vec![],
         multi_select: false,
+        intent: None,
         state: AskLifecycleState::Pending,
         created_at_ms: 10_000,
         answered_at_ms: None,

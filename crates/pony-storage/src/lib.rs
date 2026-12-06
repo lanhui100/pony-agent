@@ -17,6 +17,7 @@ pub mod frontend_diagnostics;
 pub mod usage_ledger;
 pub mod session_lru;
 pub mod storage_port;
+pub mod sqlite_single_writer;
 
 #[cfg(feature = "remote-storage")]
 pub mod remote_storage;

@@ -176,7 +176,7 @@ CLIPPY_CONF_DIR=.meta/lints cargo clippy -p pony-agent-core --lib --bins
 - **语义面**：本门只判"机械可查"的部分；命名是否贴切、抽象是否过度、错误是否该吞——靠
   `.agents/skills/rust-review/` 的评审流程，不靠本门。
 - **性能**：本目录不含任何性能判据。性能证据走 `target-perf` 槽位与
-  `crates/pony-agent-core/examples/perf_probe.rs`，`size:check` 只管规模不管快慢。
+  `crates/pony-agent-core/src/bin/conformance.rs`，`size:check` 只管规模不管快慢。
 
 ## 9. 未采纳项（上游有、本仓不用）
 

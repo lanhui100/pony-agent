@@ -505,7 +505,7 @@ pub struct Inner {
 impl Inner {
     /// The currently published tool surface generation (cheap `Arc` clone).
     fn surface(&self) -> Arc<ToolSurfaceGeneration> {
-        Arc::clone(&self.surface.read().expect("dispatcher tool surface poisoned"))
+        Arc::clone(&self.surface.read().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     /// Copy-on-write publish of the current generation. Every mutation of the surface (handler
@@ -513,8 +513,7 @@ impl Inner {
     fn mutate_surface(&self, mutate: impl FnOnce(&mut ToolSurfaceGeneration)) {
         let mut guard = self
             .surface
-            .write()
-            .expect("dispatcher tool surface poisoned");
+            .write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut next = ToolSurfaceGeneration::clone(guard.as_ref());
         mutate(&mut next);
         *guard = Arc::new(next);
@@ -524,8 +523,7 @@ impl Inner {
     fn publish_surface(&self, next: ToolSurfaceGeneration) {
         *self
             .surface
-            .write()
-            .expect("dispatcher tool surface poisoned") = Arc::new(next);
+            .write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(next);
     }
 }
 
@@ -795,8 +793,7 @@ impl GovernedDispatcher {
     ) {
         self.inner
             .composite_handlers
-            .lock()
-            .expect("dispatcher composite handler registry poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(descriptor_id.into(), handler);
     }
 
@@ -813,14 +810,12 @@ impl GovernedDispatcher {
         let descriptor_id = descriptor_id.into();
         self.inner
             .composite_handlers
-            .lock()
-            .expect("dispatcher composite handler registry poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(descriptor_id.clone(), handler);
         let authority = allowed_child_ids.into_iter().collect::<BTreeSet<_>>();
         self.inner
             .composite_authority
-            .lock()
-            .expect("dispatcher composite authority poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(descriptor_id, authority);
     }
 
@@ -829,8 +824,7 @@ impl GovernedDispatcher {
     pub fn register_pre_dispatch_hook(&self, hook: Arc<dyn PreDispatchHook>) {
         self.inner
             .pre_dispatch_hooks
-            .lock()
-            .expect("dispatcher hooks poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(hook);
     }
 
@@ -839,8 +833,7 @@ impl GovernedDispatcher {
         *self
             .inner
             .policy_evaluator
-            .write()
-            .expect("dispatcher policy evaluator poisoned") = evaluator;
+            .write().unwrap_or_else(std::sync::PoisonError::into_inner) = evaluator;
     }
 
     /// Register a sandbox backend. Execute-scope descriptors are validated against it when
@@ -849,16 +842,14 @@ impl GovernedDispatcher {
         *self
             .inner
             .sandbox_backend
-            .write()
-            .expect("dispatcher sandbox backend poisoned") = Some(backend);
+            .write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(backend);
     }
 
     /// Register an exactly-once lifecycle observer.
     pub fn register_lifecycle_observer(&self, observer: Arc<dyn DispatchLifecycleObserver>) {
         self.inner
             .lifecycle_observers
-            .lock()
-            .expect("dispatcher lifecycle observers poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(observer);
     }
 
@@ -879,15 +870,13 @@ impl GovernedDispatcher {
         *self
             .inner
             .default_context
-            .write()
-            .expect("dispatcher default context poisoned") = context;
+            .write().unwrap_or_else(std::sync::PoisonError::into_inner) = context;
     }
 
     pub fn default_context(&self) -> DispatchContext {
         self.inner
             .default_context
-            .read()
-            .expect("dispatcher default context poisoned")
+            .read().unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -895,8 +884,7 @@ impl GovernedDispatcher {
         *self
             .inner
             .config
-            .lock()
-            .expect("dispatcher config poisoned") = config;
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner) = config;
     }
 
     /// Full governed dispatch with explicit context facts.
@@ -938,8 +926,7 @@ impl GovernedDispatcher {
     pub fn pending_requests(&self) -> Vec<PendingControlRequest> {
         self.inner
             .pending_requests
-            .lock()
-            .expect("dispatcher pending requests poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .cloned()
             .collect()
@@ -948,8 +935,7 @@ impl GovernedDispatcher {
     pub fn pending_request(&self, request_id: &str) -> Option<PendingControlRequest> {
         self.inner
             .pending_requests
-            .lock()
-            .expect("dispatcher pending requests poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(request_id)
             .cloned()
     }
@@ -1019,16 +1005,14 @@ impl GovernedDispatcher {
         *self
             .inner
             .ask_store
-            .write()
-            .expect("dispatcher ask store poisoned") = Some(store);
+            .write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(store);
     }
 
     /// The installed durable Ask store, when the host wired one.
     pub fn ask_store(&self) -> Option<Arc<dyn AskPersistenceStore>> {
         self.inner
             .ask_store
-            .read()
-            .expect("dispatcher ask store poisoned")
+            .read().unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -1064,11 +1048,11 @@ impl GovernedDispatcher {
             prompt: Some(record.prompt.clone()),
             options: Some(json!(record.options)),
             multi_select: record.multi_select.then_some(true),
+            intent: record.intent.clone(),
         };
         self.inner
             .pending_requests
-            .lock()
-            .expect("dispatcher pending requests poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(record.request_id.clone(), hydrated.clone());
         hydrated
     }
@@ -1083,8 +1067,7 @@ impl GovernedDispatcher {
         let mut store = self
             .inner
             .pending_requests
-            .lock()
-            .expect("dispatcher pending requests poisoned");
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut closed = 0;
         for request in store.values_mut() {
             if request.request_kind != PendingControlRequestKind::Interaction {
@@ -1156,7 +1139,7 @@ impl Inner {
         // Step 5: per-invocation budget ledger and cancellation token. Legacy-compatibility mode
         // disables the descriptor's output-byte/deadline caps entirely (0 = unlimited in the
         // ledger), reproducing the legacy `ToolRouter`'s behavior at the runtime switch.
-        let config = self.config.lock().expect("dispatcher config poisoned").clone();
+        let config = self.config.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let (max_bytes, max_duration_ms) = if config.unbounded_output_and_deadline {
             (0u64, 0u64)
         } else {
@@ -1219,15 +1202,20 @@ impl Inner {
                     error.into_outcome(&request.descriptor_id)
                 } else {
                     let started = Instant::now();
-                    let handler_result =
-                        self.run_handler(request, &ready, &ledger, &cancellation, context, &surface);
-                    self.finalize_execution(
+                    self.execute_allow_branch(
                         &descriptor,
                         request,
-                        handler_result,
+                        &ready,
                         &ledger,
+                        &cancellation,
+                        context,
+                        &surface,
                         started,
-                        turn_cancelled(),
+                        if turn_cancelled() {
+                            TurnCancelState::Cancelled
+                        } else {
+                            TurnCancelState::Active
+                        },
                     )
                 }
             }
@@ -1318,8 +1306,7 @@ impl Inner {
         let mut final_arguments = request.arguments.clone();
         let hooks = self
             .pre_dispatch_hooks
-            .lock()
-            .expect("dispatcher hooks poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         for hook in hooks {
             final_arguments = hook
@@ -1354,8 +1341,7 @@ impl Inner {
 
         let evaluator = self
             .policy_evaluator
-            .read()
-            .expect("dispatcher policy evaluator poisoned")
+            .read().unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let decision =
             evaluator.evaluate_with_context(descriptor, origin, &final_arguments, context);
@@ -1367,8 +1353,7 @@ impl Inner {
         if decision.verdict == PermissionVerdict::Allow && self.requires_sandbox(descriptor) {
             let backend = self
                 .sandbox_backend
-                .read()
-                .expect("dispatcher sandbox backend poisoned")
+                .read().unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             let backend = backend.as_deref().ok_or_else(|| {
                 DispatchError::new(
@@ -1581,8 +1566,7 @@ impl Inner {
 
     fn get_composite_handler(&self, descriptor_id: &str) -> Option<Arc<dyn CompositeToolHandler>> {
         self.composite_handlers
-            .lock()
-            .expect("dispatcher composite handler registry poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(descriptor_id)
             .cloned()
     }
@@ -1595,8 +1579,7 @@ impl Inner {
             .collect();
         if let Some(authority) = self
             .composite_authority
-            .lock()
-            .expect("dispatcher composite authority poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&descriptor.identity.descriptor_id)
         {
             allowed.extend(authority.iter().cloned());
@@ -1653,7 +1636,7 @@ impl Inner {
         };
 
         let now = self.clock.now_ms();
-        let config = self.config.lock().expect("dispatcher config poisoned").clone();
+        let config = self.config.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let request_id = format!("control-{:012}", next_control_request_seq());
         let nonce = format!("nonce-{:012}", self.nonce_seq.fetch_add(1, Ordering::Relaxed));
         // Design Decision 5: an Ask (`waiting_host`) roundtrip persists as an `Interaction` request
@@ -1700,6 +1683,7 @@ impl Inner {
             multi_select: matches!(ready.decision.verdict, PermissionVerdict::WaitingHost)
                 .then(|| ask_multi_select_from_arguments(&ready.final_arguments))
                 .flatten(),
+            intent: None,
         };
         // ADR 0074: an Ask is persisted state, not process memory. Persist the full CAS facts
         // (`version`, `nonce`) so `list_pending` works after a restart and a second instance can
@@ -1709,8 +1693,7 @@ impl Inner {
         if pending.request_kind == PendingControlRequestKind::Interaction {
             let store = self
                 .ask_store
-                .read()
-                .expect("dispatcher ask store poisoned")
+                .read().unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             if let Some(store) = store {
                 let record = persisted_ask_from_pending(&pending, now);
@@ -1734,10 +1717,160 @@ impl Inner {
             }
         }
         self.pending_requests
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(request_id.clone(), pending);
+        Ok(ToolOutcome::pending(ToolControlOutcome { kind, request_id }))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal allow-branch execution helper forwarding preflighted dispatch context"
+    )]
+    fn execute_allow_branch(
+        self: &Arc<Self>,
+        descriptor: &ToolDescriptor,
+        request: &ToolDispatchRequest,
+        ready: &PreflightedChild,
+        ledger: &Arc<BudgetLedger>,
+        cancellation: &Arc<CancellationToken>,
+        context: &DispatchContext,
+        surface: &Arc<ToolSurfaceGeneration>,
+        started: Instant,
+        cancel_state: TurnCancelState,
+    ) -> ToolOutcome {
+        let cancelled = matches!(cancel_state, TurnCancelState::Cancelled);
+        let is_plan_control_host = descriptor.identity.primitive_name
+            == pony_protocol::tool_contract::TOOL_PLAN_CONTROL
+            && context.host_control_available;
+        let trimmed_session = context
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let prev_plan_state = is_plan_control_host
+            .then(|| trimmed_session.as_deref().map(crate::plan_mode::plan_mode_state))
+            .flatten();
+        let handler_result =
+            self.run_handler(request, ready, ledger, cancellation, context, surface);
+        let is_plan_review_pending = is_plan_control_host
+            && matches!(
+                &handler_result,
+                Ok(out) if out.get("awaitingReview").and_then(Value::as_bool) == Some(true)
+            );
+        if !is_plan_review_pending {
+            return self.finalize_execution(
+                descriptor,
+                request,
+                handler_result,
+                ledger,
+                started,
+                cancelled,
+            );
+        }
+        if cancelled {
+            if let (Some(sid), Some(prev)) = (trimmed_session.as_deref(), prev_plan_state) {
+                crate::plan_mode::restore_state(sid, prev);
+            }
+            return DispatchError::cancelled("tool invocation cancelled")
+                .into_outcome(&request.descriptor_id);
+        }
+        let out = handler_result.as_ref().expect("checked Ok above");
+        match self.persist_plan_review_request(context, request, ready, surface, out) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if let (Some(sid), Some(prev)) = (trimmed_session.as_deref(), prev_plan_state) {
+                    crate::plan_mode::restore_state(sid, prev);
+                }
+                error.into_outcome(&request.descriptor_id)
+            }
+        }
+    }
+
+    /// ExitPlanMode（P0）：方案校验与登记完成后，复用 Ask `WaitingHost` 通道持久化带
+    /// `intent: plan_review` 的待审控制请求，挂起当前工具调用等待宿主审批。
+    fn persist_plan_review_request(
+        &self,
+        context: &DispatchContext,
+        request: &ToolDispatchRequest,
+        ready: &PreflightedChild,
+        surface: &ToolSurfaceGeneration,
+        handler_output: &Value,
+    ) -> Result<ToolOutcome, DispatchError> {
+        let plan = handler_output
+            .get("plan")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let plan_revision = handler_output
+            .get("revision")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let normalized_session = context
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let now = self.clock.now_ms();
+        let config = self.config.lock().expect("dispatcher config poisoned").clone();
+        let request_id = format!("control-{:012}", next_control_request_seq());
+        let nonce = format!("nonce-{:012}", self.nonce_seq.fetch_add(1, Ordering::Relaxed));
+        let pending = PendingControlRequest {
+            request_id: request_id.clone(),
+            request_kind: PendingControlRequestKind::Interaction,
+            session_id: normalized_session,
+            run_id: context.run_id.clone(),
+            turn_id: context.turn_id.clone().unwrap_or_else(|| "unknown".to_string()),
+            call_id: request.call_id.clone(),
+            descriptor_snapshot_id: surface.registry.snapshot_id.clone(),
+            descriptor_id: ready.descriptor.identity.descriptor_id.clone(),
+            final_args_digest: ready.final_args_digest.clone(),
+            policy_digest: ready.policy_digest.clone(),
+            nonce,
+            version: 1,
+            expires_at_ms: now.saturating_add(config.control_request_expiry_ms),
+            state: PendingControlRequestState::Pending,
+            prompt: Some(crate::plan_mode::plan_review_prompt(plan)),
+            options: Some(json!([
+                crate::plan_mode::PLAN_REVIEW_APPROVE,
+                crate::plan_mode::PLAN_REVIEW_KEEP_PLANNING
+            ])),
+            multi_select: Some(false),
+            intent: Some(crate::plan_mode::plan_review_intent(
+                plan,
+                &request.call_id,
+                plan_revision,
+            )),
+        };
+        let store = self
+            .ask_store
+            .read()
+            .expect("dispatcher ask store poisoned")
+            .clone();
+        if let Some(store) = store {
+            let record = persisted_ask_from_pending(&pending, now);
+            if let Err(error) = store.upsert(&record) {
+                eprintln!(
+                    "[pony-agent] plan_review persistence: upsert of `{}` failed: {error}",
+                    pending.request_id
+                );
+                return Err(DispatchError::new(
+                    "ask_persist_failed",
+                    format!(
+                        "Plan review `{}` could not be persisted to the session store: {error}",
+                        pending.request_id
+                    ),
+                ));
+            }
+        }
+        self.pending_requests
             .lock()
             .expect("dispatcher pending requests poisoned")
             .insert(request_id.clone(), pending);
-        Ok(ToolOutcome::pending(ToolControlOutcome { kind, request_id }))
+        Ok(ToolOutcome::pending(ToolControlOutcome {
+            kind: ToolControlKind::WaitingHost,
+            request_id,
+        }))
     }
 
     /// Compare-and-swap control-request consumption. Rejects replay, expiry, cross-session,
@@ -1753,8 +1886,7 @@ impl Inner {
         let now = self.clock.now_ms();
         let mut store = self
             .pending_requests
-            .lock()
-            .expect("dispatcher pending requests poisoned");
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let request = store
             .get_mut(request_id)
             .ok_or_else(|| format!("unknown control request `{request_id}`"))?;
@@ -1811,8 +1943,7 @@ impl Inner {
         // poison the shared lock and brick every subsequent dispatch (phase-3 review P2-4).
         let observers = self
             .lifecycle_observers
-            .lock()
-            .expect("dispatcher lifecycle observers poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         for observer in observers {
             observer.record(record);
@@ -1894,8 +2025,7 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
         }
         let max_depth = self
             .config
-            .lock()
-            .expect("dispatcher config poisoned")
+            .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .max_composite_depth;
         if ctx.depth.saturating_add(1) > max_depth {
             return Err(DispatchError::new(
@@ -2308,11 +2438,11 @@ fn validate_against_schema(value: &Value, schema: &Value, path: &str, depth: usi
             }
         }
         Some("array") => {
-            if !value.is_array() {
+            let Some(array_items) = value.as_array() else {
                 return Err(format!("argument at `{path}` must be an array"));
-            }
+            };
             if let Some(items) = schema_object.get("items") {
-                for (index, item) in value.as_array().expect("checked array").iter().enumerate() {
+                for (index, item) in array_items.iter().enumerate() {
                     validate_against_schema(item, items, &format!("{path}[{index}]"), depth + 1)?;
                 }
             }
@@ -2404,6 +2534,7 @@ fn persisted_ask_from_pending(
         prompt: pending.prompt.clone().unwrap_or_default(),
         options: persisted_ask_options(pending.options.as_ref()),
         multi_select: pending.multi_select.unwrap_or(false),
+        intent: pending.intent.clone(),
         state: pony_storage::ask_persistence::AskLifecycleState::Pending,
         created_at_ms,
         answered_at_ms: None,
@@ -2460,3 +2591,9 @@ fn next_control_request_seq() -> u64 {
 #[cfg(test)]
 #[path = "dispatcher_tests.rs"]
 mod tests;
+
+#[derive(Clone, Copy, Debug)]
+enum TurnCancelState {
+    Active,
+    Cancelled,
+}

@@ -7,7 +7,8 @@ Status: proposed
 >
 > **落地进度（一档已完成，B1795831358623）**：Rust 3 个未挂载孤立死文件（`pty/windows.rs`、`skills/watchdog.rs`、`test_utils/data_isolation.rs`）与 `examples/w61_e2e_probe.rs` 已删除，`file-size-baseline.json` 条目 56→55，`.meta/gates/no-residue.manifest` 首次启用并登记 5 个被删符号（范围限生产树 `crates/`，决策史/账本按设计保留名字）。
 > **落地进度（一档前端部分已完成，B1795831359003）**：`AskPanel.vue` 与 `event-bus.ts` 已删除；ADR 0074「无墙钟过期态」契约迁到 `tests/acceptance/stage-1-ask-user.spec.ts`（生产载体 `AskUserToolCallCard.vue`），`AskPlanPanel.spec.ts` 裁剪后更名 `PlanPanel.spec.ts`，`tabular-nums-contract` 只删 C2-4 段、`workspace-width-alignment` 只删 AskPanel 用例。
-> **未落地**：二档探针/示例二进制与 `non_tauri_harness` 去留、24 条悬空 IPC 收口仍待二档裁决（本 ADR 的 Proposal 第 2/3 条未获批执行范围）。
+> **落地进度（二档 Rust 探针已完成，B1795831358623）**：已删除 `src-tauri/src/bin/{decision_probe,direct_turn_probe,sse_turn_probe,trace_redteam_probe}.rs` 与 `crates/pony-agent-core/examples/{perf_lazy,perf_probe}.rs`，将 `non_tauri_harness.rs` 迁入 `runtime_suite/non_tauri_harness_test.rs`，同步瘦身 `scripts/clippy-baseline-src-tauri.json` 并登记 `.meta/gates/no-residue.manifest`（详见 [2026-12-04-retire-tier2-probes-and-harness-migration.md](../../implemented/simplification/2026-12-04-retire-tier2-probes-and-harness-migration.md)）。
+> **未落地**：前端二档（`PermissionElevationCard.vue` / `acp-api.ts` / Tooltip 去重，见 `B1795831359003`）与三档 24 条悬空 IPC 收口。
 
 ## Problem
 

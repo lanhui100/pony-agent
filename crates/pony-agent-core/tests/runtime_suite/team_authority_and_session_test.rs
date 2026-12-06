@@ -7,7 +7,17 @@ use pony_agent_core::agent::orchestration::{
     teammate_session_id, teammate_target_for_session, wait_agent_as, InterruptAgentArgs,
     SpawnTeammateArgs, TeamCaller, WaitAgentArgs,
 };
+use std::sync::Arc;
 use std::time::Instant;
+use pony_agent_core::agent::subagent_runtime::{
+    enter_active_subagent_scope, ScopedSubagentContextGuard, SubagentRuntimeScope,
+};
+
+fn enter_unwired_scope() -> ScopedSubagentContextGuard {
+    let scope = Arc::new(SubagentRuntimeScope::new(None));
+    scope.set_unwired();
+    enter_active_subagent_scope(scope)
+}
 
 fn spawn_args(name: &str) -> SpawnTeammateArgs {
     SpawnTeammateArgs {
@@ -33,6 +43,7 @@ fn unique(prefix: &str) -> String {
 /// P0-2：派生即登记固定会话 id，且能反查回成员（队友 turn 内的身份判定依赖它）。
 #[test]
 fn spawn_registers_stable_session_identity() {
+    let _scope_guard = enter_unwired_scope();
     let name = unique("audit-session");
     let result = spawn_teammate(spawn_args(&name)).expect("spawn must register the teammate");
     assert_eq!(result.member.target, name);
@@ -82,6 +93,7 @@ fn teammate_cannot_spawn_or_interrupt() {
 /// P0-1：无活跃同伴时等待必须快速失败（no-active-peer），不能空转到超时。
 #[test]
 fn wait_fast_returns_without_active_peer() {
+    let _scope_guard = enter_unwired_scope();
     let name = unique("audit-wait");
     spawn_teammate(spawn_args(&name)).expect("spawn must register the teammate");
     let caller = TeamCaller {

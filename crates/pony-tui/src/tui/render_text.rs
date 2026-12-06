@@ -130,17 +130,6 @@ pub(crate) fn push_wrapped(lines: &mut Vec<Line<'static>>, line: Line<'static>, 
     lines.extend(wrapped);
 }
 
-/// 只在不重复的前提下插入空行，保持「行间距呼吸」而不产生连续空行噪音。
-pub(crate) fn push_blank(lines: &mut Vec<Line<'static>>) {
-    if let Some(last) = lines.last() {
-        let is_blank = last.spans.iter().all(|s| s.content.trim().is_empty());
-        if !is_blank {
-            lines.push(blank());
-        }
-    }
-}
-
-
 pub(crate) fn pad_line_with_bg(mut line: Line<'static>, width: usize, bg: ratatui::style::Color) -> Line<'static> {
     let used = line_display_width(&line);
     if used < width {

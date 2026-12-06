@@ -284,7 +284,7 @@ pub use self::view_models::*;
 mod render_text;
 use self::render_text::{
     blank, blank_rail, faint, hairline, ink, ink_soft, is_markdown_heading_line, layout_input,
-    layout_input_with_breaks, muted, pad_line_with_bg, push_blank, push_prefixed,
+    layout_input_with_breaks, muted, pad_line_with_bg, push_prefixed,
     push_prefixed_with_meta, push_user_block_with_meta, push_wrapped, RenderedLines,
     tool_line_spans, wrap_line, CARET, GLYPH_DONE, GLYPH_FAIL, GLYPH_RUNNING,
 };

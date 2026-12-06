@@ -446,6 +446,61 @@ pub fn ask_question_from_pending(value: &serde_json::Value) -> AskUserQuestion {
         // 契约 F-M①：无 options 的提问**不伪造**「确认/取消」两项。
         // 伪造会让一次 Enter 就回一个用户从没选过的"确认"，是真实缺陷；空列表 ⇒ 走自由输入。
         .unwrap_or_default();
+    let multi_select = value
+        .get("multiSelect")
+        .and_then(|flag| flag.as_bool())
+        .unwrap_or(false);
+    // P1：严格收窄 `intent: plan_review`（二元单选 options.len() == 2 + 非空 plan +
+    // approveLabel 与 keepPlanningLabel 均命中不同选项且不冲突），否则回退通用 Ask 面板。
+    let plan_review = if !multi_select && options.len() == 2 {
+        value.get("intent").and_then(|intent| {
+            let kind = intent.get("kind").and_then(|v| v.as_str())?;
+            if kind != "plan_review" {
+                return None;
+            }
+            let plan = intent.get("plan").and_then(|v| v.as_str())?.trim();
+            let approve_label = intent
+                .get("approveLabel")
+                .and_then(|v| v.as_str())?
+                .trim();
+            if plan.is_empty() || approve_label.is_empty() {
+                return None;
+            }
+            if !options.iter().any(|opt| opt.label.trim() == approve_label) {
+                return None;
+            }
+            let keep_planning_label = intent
+                .get("keepPlanningLabel")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("继续规划");
+            if keep_planning_label == approve_label
+                || keep_planning_label == pony_agent_core::agent::plan_mode::PLAN_REVIEW_APPROVE
+                || keep_planning_label.eq_ignore_ascii_case("approve")
+            {
+                return None;
+            }
+            if !options
+                .iter()
+                .any(|opt| opt.label.trim() == keep_planning_label)
+            {
+                return None;
+            }
+            let call_id = intent
+                .get("callId")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            Some(PlanReviewIntent {
+                approve_label: approve_label.to_string(),
+                keep_planning_label: keep_planning_label.to_string(),
+                plan: plan.to_string(),
+                call_id,
+            })
+        })
+    } else {
+        None
+    };
     AskUserQuestion {
         id: "q1".to_string(),
         header: value
@@ -455,11 +510,9 @@ pub fn ask_question_from_pending(value: &serde_json::Value) -> AskUserQuestion {
         question,
         // 多选语义由模型声明的 `multiSelect` 决定（宿主 pending 请求的 additive 线缆键）；
         // 缺失（旧宿主 / 旧记录）⇒ 单选，与历史行为逐字一致。
-        multi_select: value
-            .get("multiSelect")
-            .and_then(|flag| flag.as_bool())
-            .unwrap_or(false),
+        multi_select,
         options,
+            plan_review,
     }
 }
 

@@ -465,6 +465,15 @@ where
 
     loop {
         if attempt > 0 {
+            if super::http_client::current_http_cancellation_requested() {
+                return (
+                    Err(format!(
+                        "{}: {label}: retry sleep cancelled",
+                        super::client::ProviderStreamGuard::CANCELLED_ERROR_CODE
+                    )),
+                    report(&budget, attempts_total, slept_ms, rl_active),
+                );
+            }
             if no_retry_hint.is_some_and(|hint| hint()) {
                 let terminal =
                     last_failure.unwrap_or_else(|| "retry aborted by caller".to_string());
@@ -477,9 +486,14 @@ where
                 Some(delay_ms) => Duration::from_millis(delay_ms),
                 None => compute_delay(attempt, &active_config, 0.5),
             };
-            if sleeper.sleep(delay, &cancelled).is_err() {
+            if sleeper.sleep(delay, &cancelled).is_err()
+                || super::http_client::current_http_cancellation_requested()
+            {
                 return (
-                    Err(format!("{label}: retry sleep cancelled")),
+                    Err(format!(
+                        "{}: {label}: retry sleep cancelled",
+                        super::client::ProviderStreamGuard::CANCELLED_ERROR_CODE
+                    )),
                     report(&budget, attempts_total, slept_ms, rl_active),
                 );
             }
@@ -511,6 +525,15 @@ where
                 let last_error = extract_provider_error_detail(&err);
                 last_failure = Some(err.clone());
                 let failure = policy.classify(&err);
+                if super::http_client::current_http_cancellation_requested() {
+                    return (
+                        Err(format!(
+                            "{}: {label}: retry aborted by cancellation",
+                            super::client::ProviderStreamGuard::CANCELLED_ERROR_CODE
+                        )),
+                        report(&budget, attempts_total, slept_ms, rl_active),
+                    );
+                }
                 if no_retry_hint.is_some_and(|hint| hint()) {
                     return (
                         Err(last_error),

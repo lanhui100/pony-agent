@@ -69,13 +69,14 @@ impl TurnEventSink for RecordingSink {
     }
 }
 
-fn main() {
+#[test]
+fn non_tauri_harness_roundtrip() {
     let root = unique_temp_root();
-    if let Err(error) = run_harness(&root) {
-        eprintln!("non_tauri_harness failed: {error}");
-        std::process::exit(1);
+    let result = run_harness(&root);
+    let _ = fs::remove_dir_all(&root);
+    if let Err(error) = result {
+        panic!("non_tauri_harness_roundtrip failed: {error}");
     }
-    let _ = fs::remove_dir_all(root);
 }
 
 fn run_harness(root: &Path) -> Result<(), String> {
@@ -167,7 +168,6 @@ fn run_harness(root: &Path) -> Result<(), String> {
         return Err("injected graph persistence did not reload run".to_string());
     }
 
-    println!("non_tauri_harness ok");
     Ok(())
 }
 
