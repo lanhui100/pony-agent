@@ -2996,4 +2996,3 @@ mod tests {
 /// B235：宿主续轮历史行（`host` 角色）的 provider 投影回归（独立文件，避免撑大本文件）。
 #[cfg(test)]
 mod host_history_tests;
-
