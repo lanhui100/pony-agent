@@ -1,0 +1,4 @@
+{"kind":"batch.start","model":"backlog-v3","batch_id":"20261205T014516Z-core-e454","surface":"core","created_at":"2026-12-05T01:45:16.307Z"}
+{"kind":"resolve","at":"2026-12-05T01:45:16.456Z","id":"B1796399094254","evidence":"subagent_runtime.rs 新增 ScopedEngineState::Unwired (set_unwired()) 且 active_subagent_engine() 改为逆序遍历 ACTIVE_SUBAGENT_SCOPES 栈（含嵌套作用域单测），mod.rs:133 subagent_runtime_wired 改为读取 active_subagent_engine()；runtime_suite 7 个文件与 tools_stop_suite::wave37 迁至作用域隔离，.github/workflows/ci.yml 新增同进程防污染回归步骤；实跑 runtime_suite 379 passed / 0 failed、wave37_tool_surface 9 passed / 0 failed"}
+{"kind":"resolve","at":"2026-12-05T01:45:16.600Z","id":"B1795741265176","evidence":"与 B1796399094254 同源重复：wave37_tool_surface 迁至 SubagentRuntimeScope 作用域隔离并接入 CI 同进程回归步骤，9 passed / 0 failed"}
+{"kind":"resolve","at":"2026-12-05T01:45:16.743Z","id":"B1795772894780","evidence":"与 B1796399094254 同源重复：wave37_tool_surface::t3_h/t3_0 改用 SubagentRuntimeScope 隔离，整套跑绿且 CI 已加防退化步骤"}

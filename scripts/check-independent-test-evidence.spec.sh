@@ -106,10 +106,27 @@ Team-Run: 2026-11-25-b1795571368443
 ")"
 expect_rc 0 "P5 纯文档跳过" "$SHA"
 
-# ---- P6：dev-team 字面出现在信息里也算标记（不只认 trailer）-----------------
-SHA="$(commit_case p6 src/feature.rs "feat: dev-team 批次实现（用 dev-team 跑）
+# ---- P6：Dev-Team-Batch trailer 同样触发判定 ---------------------------------
+SHA="$(commit_case p6 src/feature.rs "feat: 团队批次实现
+
+Dev-Team-Batch: 2026-12-04-wave1
 ")"
-expect_rc 1 "P6 dev-team 字面标记同样触发判定" "$SHA"
+expect_rc 1 "P6 Dev-Team-Batch trailer 触发判定" "$SHA"
+
+# ---- N3：正文提及 .dev-team/ 或 dev-team 但无 trailer ⇒ 跳过（防误伤普通说明）--
+SHA="$(commit_case n3 src/feature.rs "chore: 清理 .dev-team/receipts 历史回执目录
+
+删除 dev-team 历史回执文件以瘦身仓库，无团队批次 trailer。
+")"
+expect_rc 0 "N3 正文提及 dev-team/.dev-team/ 无 trailer 时跳过" "$SHA"
+
+# ---- N3b：空值 Team-Run: 后换行接普通正文 ⇒ 不得跨行误匹配（跳过 exit 0）----
+SHA="$(commit_case n3b src/feature.rs "chore: 说明 trailer 格式
+
+Team-Run:
+next-line-not-a-value
+")"
+expect_rc 0 "N3b 空值 Team-Run 换行不跨行误匹配" "$SHA"
 
 # ---- P7：证据产出者大小写/空格不匹配作者 ⇒ 视为独立（严格字面比较）---------
 SHA="$(commit_case p7 src/feature.rs "feat: dev-team 批次实现
@@ -148,4 +165,4 @@ if [ "$FAIL" -ne 0 ]; then
   echo "== check-independent-test-evidence.spec：FAIL（见上）==" >&2
   exit 1
 fi
-echo "== check-independent-test-evidence.spec：全部通过（P1–P7 正负样本 + N1/N1b/N2 边界）=="
+echo "== check-independent-test-evidence.spec：全部通过（P1–P7 正负样本 + N1/N1b/N2/N3/N3b 边界）=="

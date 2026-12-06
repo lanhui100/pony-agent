@@ -5,6 +5,16 @@
 
 export type PendingAskState = "pending" | "consumed" | "cancelled" | "expired" | string;
 
+/** Ask 呈现意图：方案审阅（对齐 DSH `intent: { kind: 'plan-review' }`）。 */
+export type PlanReviewIntent = {
+  kind: "plan_review";
+  approveLabel: string;
+  keepPlanningLabel?: string;
+  plan: string;
+  callId?: string | null;
+  planRevision?: number;
+};
+
 export type PendingAsk = {
   requestId: string;
   requestKind: "interaction" | "approval" | string;
@@ -24,6 +34,8 @@ export type PendingAsk = {
   options?: unknown[] | null;
   /** ADR 0117：模型在 `ask_user` 里声明的多选意图（缺失 / `false` ⇒ 单选）。 */
   multiSelect?: boolean | null;
+  /** 可选呈现意图（如 `plan_review`），不认识的客户端自动回退通用 Ask 流程。 */
+  intent?: PlanReviewIntent | Record<string, unknown> | null;
 };
 
 /**

@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::session::{
-    SeparateTraceTableMode, SessionBackend, SessionMetaEntry, SessionVersion, TargetedSessionLoad,
+    SessionBackend, SessionMetaEntry, SessionVersion, TargetedSessionLoad,
 };
 
 /// 稀疏模式的内存状态（`SessionStore::lazy` 为 `None` ⇒ 全量模式）。
@@ -82,10 +82,14 @@ impl SessionStore {
         if let Some(parent) = sqlite_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let backend: Box<dyn SessionBackend> = Box::new(SqliteSessionBackend::new_with_trace_mode(
-            sqlite_path.clone(),
-            SeparateTraceTableMode::WriteSeparate,
-        ));
+        let sqlite_backend = SqliteSessionBackend::new_slim(sqlite_path.clone());
+        if !sqlite_backend.storage_read_only() {
+            let _ = sqlite_backend.prune_build_context_observations(
+                now_timestamp_ms(),
+                crate::sqlite_session::commit::BcoRetentionPolicy::default(),
+            );
+        }
+        let backend: Box<dyn SessionBackend> = Box::new(sqlite_backend);
         let mut store = Self::open_lazy_with_backend(backend);
         if store.lazy.is_none() || store.backend.storage_read_only() {
             return store;

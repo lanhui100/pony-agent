@@ -10,7 +10,7 @@ use crate::tui::{
     AddingProviderStep, CARET, InteractionMode, REASONING_EFFORT_OPTIONS, TuiState,
     blank, blank_rail, calculate_scroll_offset, clamp_render_scroll, faint,
     goal_panel, hairline, inline_ask_height, inline_queue_height, ink, layout_input,
-    mode_status_icon, model_window_editor, muted, pad_display, permission_panel, push_blank,
+    mode_status_icon, model_window_editor, muted, pad_display, permission_panel,
     push_prefixed, render_ask_inline, render_inline_queue, resume_list, rewind,
     build_empty_state_lines, shortcuts, str_width, task_center, theme, truncate_width,
     apply_selection_highlight,
@@ -311,14 +311,16 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
             let need_blank = state
                 .render_cache
                 .cache_lines
-                .last()
+                .iter()
+                .rev()
+                .find(|block| !block.is_empty())
                 .and_then(|block| block.last())
                 .is_some_and(|line| {
                     !line.spans.is_empty()
                         && !line.spans.iter().all(|span| span.content.trim().is_empty())
                 });
             if need_blank {
-                push_blank(&mut trailing_status_lines);
+                trailing_status_lines.push(blank());
             }
             // 状态行唯一刷新点：受 min-dwell 约束（工具态不再一闪而过），折叠态下
             // 生成/思考期携带轮内工具活动（「刚做了什么」是折叠后唯一的过程信息）。

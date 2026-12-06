@@ -54,12 +54,21 @@ impl SlashCommand {
 pub const MAX_TIMEOUT_SECS: u64 = 86_400;
 
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "CLI 参数结构体承载多个独立布尔开关与显式传参标记")]
 pub struct CliArgs {
     pub subcommand: SubCommand,
     pub prompt: Option<String>,
+    /// 显式指定的注册表 provider id（`--provider <id>`）；`None` 时按注册表默认或网关兜底解析。
+    pub provider: Option<String>,
     pub model: String,
+    /// 用户是否显式传入了 `-m`/`--model`（用于区分「覆盖注册表默认模型」与「未指定」）。
+    pub model_explicit: bool,
     pub gateway_url: String,
+    /// 用户是否显式传入了 `-g`/`--gateway`（显式网关覆盖优先于注册表默认选择）。
+    pub gateway_explicit: bool,
     pub api_key: Option<String>,
+    /// 用户是否显式传入了 `--key`/`--api-key`（显式密钥覆盖优先于注册表默认选择）。
+    pub api_key_explicit: bool,
     pub workspace: PathBuf,
     pub continue_last: bool,
     pub resume_session_id: Option<String>,
@@ -94,9 +103,13 @@ impl Default for CliArgs {
         Self {
             subcommand: SubCommand::Run,
             prompt: None,
+            provider: None,
             model: "gemini-3.8-flash".to_string(),
+            model_explicit: false,
             gateway_url: env_gateway,
+            gateway_explicit: false,
             api_key: env_key,
+            api_key_explicit: false,
             workspace: canonical_workspace,
             continue_last: false,
             resume_session_id: None,
@@ -128,12 +141,24 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
                 }
                 config.prompt = Some(args[idx].clone());
             }
+            "--provider" => {
+                idx += 1;
+                if idx >= args.len() {
+                    return Err("--provider requires a value".to_string());
+                }
+                let trimmed = args[idx].trim();
+                if trimmed.is_empty() {
+                    return Err("--provider requires a non-empty value".to_string());
+                }
+                config.provider = Some(trimmed.to_string());
+            }
             "-m" | "--model" => {
                 idx += 1;
                 if idx >= args.len() {
                     return Err("--model requires a value".to_string());
                 }
                 config.model.clone_from(&args[idx]);
+                config.model_explicit = true;
             }
             "-g" | "--gateway" => {
                 idx += 1;
@@ -141,6 +166,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
                     return Err("--gateway requires a value".to_string());
                 }
                 config.gateway_url.clone_from(&args[idx]);
+                config.gateway_explicit = true;
             }
             "-w" | "--workspace" => {
                 idx += 1;
@@ -166,6 +192,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
                     return Err("--api-key requires a value".to_string());
                 }
                 config.api_key = Some(args[idx].clone());
+                config.api_key_explicit = true;
             }
             // ---- wave-59 headless 交付形态参数（契约 C1/C3/C4/C5）----
             "--output-format" => {
@@ -228,6 +255,12 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
         }
         idx += 1;
     }
+    if config.provider.is_some() && (config.gateway_explicit || config.api_key_explicit) {
+        return Err(
+            "--provider cannot be combined with --gateway or --api-key (choose either registry provider or explicit gateway override)".to_string(),
+        );
+    }
+
     Ok(config)
 }
 
@@ -322,5 +355,80 @@ pub fn execute_models_command(
             let entry = set_context_window(store, provider, model, *window)?;
             Ok(vec![model_window_report(&entry)])
         }
+    }
+}
+
+#[cfg(test)]
+mod provider_flag_tests {
+    use super::*;
+
+    #[test]
+    fn parse_cli_args_accepts_provider_and_tracks_explicit_overrides() {
+        let args: Vec<String> = [
+            "ponycli",
+            "--provider",
+            "anthropic",
+            "-m",
+            "claude-sonnet-4",
+            "-p",
+            "hi",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let parsed = parse_cli_args(&args).expect("parse should succeed");
+        assert_eq!(parsed.provider.as_deref(), Some("anthropic"));
+        assert_eq!(parsed.model, "claude-sonnet-4");
+        assert!(parsed.model_explicit);
+        assert!(!parsed.gateway_explicit);
+        assert!(!parsed.api_key_explicit);
+    }
+
+    #[test]
+    fn parse_cli_args_rejects_missing_provider_value() {
+        let args: Vec<String> = ["ponycli", "--provider"].into_iter().map(String::from).collect();
+        let err = parse_cli_args(&args).expect_err("missing value must fail");
+        assert!(err.contains("--provider"));
+    }
+
+    #[test]
+    fn parse_cli_args_rejects_empty_or_whitespace_provider() {
+        for bad in ["", "   "] {
+            let args: Vec<String> = ["ponycli", "--provider", bad]
+                .into_iter()
+                .map(String::from)
+                .collect();
+            let err = parse_cli_args(&args).expect_err("empty/whitespace provider must fail");
+            assert!(err.contains("non-empty"));
+        }
+    }
+
+    #[test]
+    fn parse_cli_args_rejects_provider_combined_with_gateway_or_api_key() {
+        let args_gw: Vec<String> = [
+            "ponycli",
+            "--provider",
+            "anthropic",
+            "--gateway",
+            "http://127.0.0.1:8080",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let err_gw = parse_cli_args(&args_gw).expect_err("--provider + --gateway must conflict");
+        assert!(err_gw.contains("cannot be combined"));
+
+        let args_key: Vec<String> = [
+            "ponycli",
+            "--provider",
+            "anthropic",
+            "--api-key",
+            "sk-temp",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let err_key = parse_cli_args(&args_key).expect_err("--provider + --api-key must conflict");
+        assert!(err_key.contains("cannot be combined"));
     }
 }

@@ -302,6 +302,7 @@ fn register_approval(
             .map(|option| option.option_id.clone())
             .collect(),
         multi_select: false,
+        intent: None,
         state: AskLifecycleState::Pending,
         created_at_ms: now_ms(),
         answered_at_ms: None,
@@ -1378,6 +1379,7 @@ impl AcpAgentSession {
             metrics: None,
             error_class: None,
         attention_tier: None,
+        decision_summary: None,
         }
     }
 

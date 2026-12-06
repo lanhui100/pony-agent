@@ -221,26 +221,80 @@ if [ "$WANT_FAST_LINK" != "0" ] && [ "$WANT_FAST_LINK" != "off" ]; then
   fi
 fi
 
-# 保证子进程 cargo 与 rustc/clippy 统一优先使用 ~/.cargo/bin（置于 /usr/local/bin 之前，避免混用导致 E0514 且不抢测试 shim）
-if [ -n "${HOME:-}" ]; then
-  if [ -d "$HOME/.cargo/bin" ]; then
-    case ":${PATH:-}:" in
-      *":$HOME/.cargo/bin:"*) ;;
-      *":/usr/local/bin:"*)
-        PATH=":${PATH}:"
-        PATH="${PATH/:/usr/local/bin:/:/$HOME/.cargo/bin:/usr/local/bin:}"
-        PATH="${PATH#:}"
-        export PATH="${PATH%:}"
-        ;;
-      *) export PATH="${PATH:+$PATH:}$HOME/.cargo/bin" ;;
-    esac
+# 保证子进程 cargo 与 rustc/clippy/rustdoc 统一优先使用 ${CARGO_HOME:-$HOME/.cargo}/bin
+# （置于 /usr/local/bin 与 /usr/bin 之前，避免双 rustc 混写 target 报 E0514，同时不抢前置自定义测试 shim）
+prioritize_cargo_bin_path() {
+  local cargo_bin="${1%/}"
+  [ -z "$cargo_bin" ] && cargo_bin="$1"
+  local cur_path="${2:-}"
+  local -a parts=()
+  local -a out=()
+  local saw_sys_bin=0 inserted=0 seg norm
+  if [ -n "$cur_path" ]; then
+    IFS=':' read -r -a parts <<< "$cur_path"
   fi
-  if [ -d "$HOME/.local/bin" ]; then
-    case ":${PATH:-}:" in
-      *":$HOME/.local/bin:"*) ;;
-      *) export PATH="${PATH:+$PATH:}$HOME/.local/bin" ;;
-    esac
+  for seg in ${parts[@]+"${parts[@]}"}; do
+    [ -z "$seg" ] && continue
+    norm="$seg"
+    [ "$norm" != "/" ] && norm="${norm%/}"
+    if [ "$norm" = "$cargo_bin" ]; then
+      # 若 $cargo_bin 已出现在系统目录之前，保持原位并去重；若在之后则跳过，待系统目录前已插入
+      if [ "$saw_sys_bin" -eq 0 ] && [ "$inserted" -eq 0 ]; then
+        out+=("$cargo_bin")
+        inserted=1
+      fi
+      continue
+    fi
+    if [ "$norm" = "/usr/local/bin" ] || [ "$norm" = "/usr/bin" ]; then
+      saw_sys_bin=1
+      if [ "$inserted" -eq 0 ]; then
+        out+=("$cargo_bin")
+        inserted=1
+      fi
+    fi
+    out+=("$seg")
+  done
+  if [ "$inserted" -eq 0 ]; then
+    out+=("$cargo_bin")
   fi
+  local IFS=':'
+  if [ "${#out[@]}" -gt 0 ]; then
+    printf '%s' "${out[*]}"
+  fi
+}
+
+CARGO_BIN_DIR=""
+if [ -n "${CARGO_HOME:-}" ] && [ -d "${CARGO_HOME}/bin" ]; then
+  CARGO_BIN_DIR="${CARGO_HOME%/}/bin"
+elif [ -n "${HOME:-}" ] && [ -d "$HOME/.cargo/bin" ]; then
+  CARGO_BIN_DIR="${HOME%/}/.cargo/bin"
+fi
+
+if [ -n "$CARGO_BIN_DIR" ]; then
+  if _new_path="$(prioritize_cargo_bin_path "$CARGO_BIN_DIR" "${PATH:-}")" && [ -n "$_new_path" ]; then
+    export PATH="$_new_path"
+  fi
+  # 同源钉住 RUSTC/RUSTDOC：防止调用方遗留 RUSTC=/usr/local/bin/rustc 与 rustup cargo 混写导致 E0514
+  if [ "${PONY_ALLOW_CUSTOM_RUSTC:-0}" != "1" ]; then
+    if [ -x "$CARGO_BIN_DIR/rustc" ]; then
+      if [ -n "${RUSTC:-}" ] && [ "$RUSTC" != "$CARGO_BIN_DIR/rustc" ]; then
+        echo "[cargo-lane] 工具链对齐：覆盖外部 RUSTC=$RUSTC → $CARGO_BIN_DIR/rustc（PONY_ALLOW_CUSTOM_RUSTC=1 可豁免）"
+      fi
+      export RUSTC="$CARGO_BIN_DIR/rustc"
+    fi
+    if [ -x "$CARGO_BIN_DIR/rustdoc" ]; then
+      if [ -n "${RUSTDOC:-}" ] && [ "$RUSTDOC" != "$CARGO_BIN_DIR/rustdoc" ]; then
+        echo "[cargo-lane] 工具链对齐：覆盖外部 RUSTDOC=$RUSTDOC → $CARGO_BIN_DIR/rustdoc（PONY_ALLOW_CUSTOM_RUSTC=1 可豁免）"
+      fi
+      export RUSTDOC="$CARGO_BIN_DIR/rustdoc"
+    fi
+  fi
+fi
+if [ -n "${HOME:-}" ] && [ -d "$HOME/.local/bin" ]; then
+  case ":${PATH:-}:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) export PATH="${PATH:+$PATH:}$HOME/.local/bin" ;;
+  esac
 fi
 if [ -n "$ACCEL_NOTE" ]; then
   echo "[cargo-lane] 加速通道：$ACCEL_NOTE"
@@ -286,6 +340,7 @@ if [ "$CARGO_SUBCMD" = "test" ] || [ "$CARGO_SUBCMD" = "nextest" ]; then
 fi
 
 GUARD_NOTES=()
+DATA_DIR_ISOLATED_HINT=0
 
 # 1) cgroup v2 资源隔离（Linux user-systemd scope，不可用时安全降级）
 WANT_CGROUP="${PONY_BUILD_CGROUP:-auto}"
@@ -464,16 +519,21 @@ if [ "$is_test" -eq 1 ]; then
     elif [ "$DRY_RUN" -eq 1 ]; then
       TEST_ENV+=("PONY_AGENT_DATA_DIR=${TMPDIR:-/tmp}/pony-test-data-dry-run")
       GUARD_NOTES+=("data-dir(isolated)")
+      DATA_DIR_ISOLATED_HINT=1
     else
       AUTO_DATA_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pony-test-data.XXXXXX")"
       TEST_ENV+=("PONY_AGENT_DATA_DIR=$AUTO_DATA_DIR")
       GUARD_NOTES+=("data-dir(isolated)")
+      DATA_DIR_ISOLATED_HINT=1
     fi
   fi
 fi
 
 if [ "${#GUARD_NOTES[@]}" -gt 0 ]; then
   echo "[cargo-lane] 护栏：$(IFS=' + '; echo "${GUARD_NOTES[*]}")"
+fi
+if [ "${DATA_DIR_ISOLATED_HINT:-0}" -eq 1 ]; then
+  echo "[cargo-lane] 提示：已自动注入 PONY_AGENT_DATA_DIR 沙箱；验证默认路径隔离请设 PONY_TEST_ISOLATE_DATA_DIR=0"
 fi
 
 if [ "$LOCK_IMPL" = "flock" ]; then

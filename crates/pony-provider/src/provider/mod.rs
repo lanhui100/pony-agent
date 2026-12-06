@@ -58,6 +58,8 @@ pub use self::cooldown::*;
 mod observation;
 pub use self::observation::*;
 mod http_client;
+pub(crate) use http_client::current_http_cancellation_requested;
+pub use http_client::{enter_http_cancellation_scope, HttpCancellationScopeGuard};
 pub use self::http_client::*;
 mod retry_ops;
 pub use self::retry_ops::*;
@@ -2082,23 +2084,22 @@ impl ProviderManager {
         // B1795506800002：请求体字节闸门（0 HTTP Fail-Closed）。序列化一次并复用，
         // 与 `.json(body)` 逐字节等价；超限则在此返回，不发任何网络包。
         let request_body_bytes = serialize_request_body_with_size_gate(body)?;
-        let response = block_on(async move {
-            request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(request_body_bytes)
-                .send()
-                .await
-        }).map_err(|error| {
-            format_request_error("调用 provider 流式接口失败", &error, started_at.elapsed())
-        })?;
+        let response = http_client::send_request_cancellable(
+            request,
+            request_body_bytes,
+            started_at,
+            "调用 provider 流式接口失败",
+        )?;
 
         let status = response.status();
         if !status.is_success() {
             // PA-171 C3-P1：`Retry-After` 在 `text()` 之前读取。
             let retry_after = response_retry_after_header(&response);
-            let text = block_on(async move { response.text().await }).map_err(|error| {
-                format_request_error("读取 provider 流式返回失败", &error, started_at.elapsed())
-            })?;
+            let text = http_client::read_response_text_cancellable(
+                response,
+                started_at,
+                "读取 provider 流式返回失败",
+            )?;
 
             let mut error = provider_status_error(
                 status,
@@ -2154,23 +2155,22 @@ impl ProviderManager {
         // B1795506800002：请求体字节闸门（0 HTTP Fail-Closed）。序列化一次并复用，
         // 与 `.json(body)` 逐字节等价；超限则在此返回，不发任何网络包。
         let request_body_bytes = serialize_request_body_with_size_gate(body)?;
-        let response = block_on(async move {
-            request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(request_body_bytes)
-                .send()
-                .await
-        }).map_err(|error| {
-            format_request_error("调用 provider 流式接口失败", &error, started_at.elapsed())
-        })?;
+        let response = http_client::send_request_cancellable(
+            request,
+            request_body_bytes,
+            started_at,
+            "调用 provider 流式接口失败",
+        )?;
 
         let status = response.status();
         if !status.is_success() {
             // PA-171 C3-P1：`Retry-After` 在 `text()` 之前读取。
             let retry_after = response_retry_after_header(&response);
-            let text = block_on(async move { response.text().await }).map_err(|error| {
-                format_request_error("读取 provider 流式返回失败", &error, started_at.elapsed())
-            })?;
+            let text = http_client::read_response_text_cancellable(
+                response,
+                started_at,
+                "读取 provider 流式返回失败",
+            )?;
 
             let mut error = provider_status_error(
                 status,
@@ -2506,23 +2506,21 @@ impl ProviderManager {
         // B1795506800002：请求体字节闸门（0 HTTP Fail-Closed）。序列化一次并复用，
         // 与 `.json(body)` 逐字节等价；超限则在此返回，不发任何网络包。
         let request_body_bytes = serialize_request_body_with_size_gate(body)?;
-        let response = block_on(async move {
-            request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(request_body_bytes)
-                .send()
-                .await
-        })
-        .map_err(|error| {
-            format_request_error("调用 provider 失败", &error, started_at.elapsed())
-        })?;
+        let response = http_client::send_request_cancellable(
+            request,
+            request_body_bytes,
+            started_at,
+            "调用 provider 失败",
+        )?;
 
         let status = response.status();
         // PA-171 C3-P1：`Retry-After` 在 `text()` 之前读取。
         let retry_after = response_retry_after_header(&response);
-        let text = block_on(async move { response.text().await }).map_err(|error| {
-            format_request_error("读取 provider 返回失败", &error, started_at.elapsed())
-        })?;
+        let text = http_client::read_response_text_cancellable(
+            response,
+            started_at,
+            "读取 provider 返回失败",
+        )?;
 
         if !status.is_success() {
             let mut error = provider_status_error(
@@ -2593,22 +2591,21 @@ impl ProviderManager {
         // B1795506800002：请求体字节闸门（0 HTTP Fail-Closed）。序列化一次并复用，
         // 与 `.json(body)` 逐字节等价；超限则在此返回，不发任何网络包。
         let request_body_bytes = serialize_request_body_with_size_gate(body)?;
-        let response = block_on(async move {
-            request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(request_body_bytes)
-                .send()
-                .await
-        }).map_err(|error| {
-            format_request_error("调用 provider 失败", &error, started_at.elapsed())
-        })?;
+        let response = http_client::send_request_cancellable(
+            request,
+            request_body_bytes,
+            started_at,
+            "调用 provider 失败",
+        )?;
 
         let status = response.status();
         // PA-171 C3-P1：`Retry-After` 在 `text()` 之前读取。
         let retry_after = response_retry_after_header(&response);
-        let text = block_on(async move { response.text().await }).map_err(|error| {
-            format_request_error("读取 provider 返回失败", &error, started_at.elapsed())
-        })?;
+        let text = http_client::read_response_text_cancellable(
+            response,
+            started_at,
+            "读取 provider 返回失败",
+        )?;
 
         if !status.is_success() {
             let mut error = provider_status_error(

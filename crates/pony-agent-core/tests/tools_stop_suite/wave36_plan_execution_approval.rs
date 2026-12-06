@@ -242,3 +242,318 @@ fn c141_7_review_without_a_plan_fails_closed() {
         "失败的批准不得改变模式状态"
     );
 }
+
+
+/// P0 闭环：`host_control_available = true` 时，ExitPlanMode 必须挂起为 WaitingHost（Interaction），
+/// 携带 `intent: plan_review`，并在宿主回填「批准执行」后立即退出 Plan 模式、解锁写工具。
+#[test]
+fn p0_exit_plan_mode_suspends_as_waiting_host_and_unlocks_on_ask_approval() {
+    let workspace = temp_workspace();
+    let executor = build_governed_executor(Some(workspace.clone()), None);
+    let dispatcher = std::sync::Arc::new(executor.dispatcher().clone());
+    let ask_store: std::sync::Arc<dyn pony_agent_core::agent::ask_persistence::AskPersistenceStore> =
+        std::sync::Arc::from(
+            pony_agent_core::agent::ask_persistence::open_in_memory_ask_store()
+                .expect("in-memory ask store"),
+        );
+    dispatcher.set_ask_store(std::sync::Arc::clone(&ask_store));
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(pony_agent_core::agent::session::SessionStore::memory_only())
+        .build();
+    let cp = pony_agent_core::agent::control_plane::HostControlPlaneBuilder::new()
+        .runtime(runtime)
+        .ask_store(ask_store)
+        .ask_dispatcher(std::sync::Arc::clone(&dispatcher))
+        .build();
+
+    let target = session("p0-approve");
+    cp.plan_mode_set(&target, pony_tools::plan_mode::ModeToggle::Enter).expect("enter");
+    cp.plan_mode_commit(&target);
+
+    // 1. 激活期写工具被拦
+    assert_eq!(execute_in_session(&executor, &target, &write_call("pre.txt")), "error");
+
+    // 2. 模型调用 ExitPlanMode（宿主在线）→ WaitingHost + persisted Ask 带 plan_review intent
+    let dispatch_ctx = DispatchContext {
+        session_id: Some(target.clone()),
+        turn_id: Some("turn-p0-1".to_string()),
+        host_control_available: true,
+        ..DispatchContext::default()
+    };
+    let outcome = dispatcher.dispatch_governed(
+        pony_agent_core::agent::tool_runtime::ToolDispatchRequest {
+            origin: pony_agent_core::agent::tool_runtime::InvocationOrigin::Model,
+            descriptor_id: "builtin:plan_control".to_string(),
+            call_id: "call-exit-plan-1".to_string(),
+            arguments: json!({ "plan": "# 实施计划\n- 第一步：补齐挂起闭环", "description": "提交实施计划等待审核" }),
+        },
+        &dispatch_ctx,
+    );
+    let control = outcome
+        .control_outcome
+        .expect("host_control_available=true 时 ExitPlanMode 必须挂起为 WaitingHost");
+    assert_eq!(
+        control.kind,
+        pony_agent_core::agent::tools::ToolControlKind::WaitingHost
+    );
+
+    let pending = cp.list_pending_asks(Some(&target));
+    let pending_items = pending.as_array().expect("pending asks array");
+    assert_eq!(pending_items.len(), 1);
+    assert_eq!(
+        pending_items[0]["intent"]["kind"].as_str(),
+        Some("plan_review"),
+        "待审 Ask 必须携带 plan_review 呈现意图: {}",
+        pending_items[0]
+    );
+    assert_eq!(
+        pending_items[0]["intent"]["plan"].as_str(),
+        Some("# 实施计划\n- 第一步：补齐挂起闭环")
+    );
+
+    // 未批准前写工具仍然锁定
+    assert_eq!(execute_in_session(&executor, &target, &write_call("mid.txt")), "error");
+
+    // 3. 宿主回填「批准执行」→ Plan 模式自动退出、写工具解锁
+    let answered = cp
+        .answer_ask_in_session(
+            &target,
+            &control.request_id,
+            1,
+            json!({ "answer": "批准执行" }),
+        )
+        .expect("answer plan review");
+    assert_eq!(answered["planReviewDecision"].as_str(), Some("approve"));
+    assert_eq!(cp.plan_mode_get(&target)["active"].as_bool(), Some(false));
+    assert_eq!(cp.plan_mode_get(&target)["planApproved"].as_bool(), Some(true));
+    assert_eq!(execute_in_session(&executor, &target, &write_call("post.txt")), "ok");
+
+    let _ = fs::remove_dir_all(&workspace);
+}
+
+/// P0 闭环：选择「继续规划」（含自由文本反馈）或取消（自由对话），均保持 Plan 模式激活且写门禁不松动。
+#[test]
+fn p0_exit_plan_mode_keep_planning_and_cancel_preserve_write_gate() {
+    let workspace = temp_workspace();
+    let executor = build_governed_executor(Some(workspace.clone()), None);
+    let dispatcher = std::sync::Arc::new(executor.dispatcher().clone());
+    let ask_store: std::sync::Arc<dyn pony_agent_core::agent::ask_persistence::AskPersistenceStore> =
+        std::sync::Arc::from(
+            pony_agent_core::agent::ask_persistence::open_in_memory_ask_store()
+                .expect("in-memory ask store"),
+        );
+    dispatcher.set_ask_store(std::sync::Arc::clone(&ask_store));
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(pony_agent_core::agent::session::SessionStore::memory_only())
+        .build();
+    let cp = pony_agent_core::agent::control_plane::HostControlPlaneBuilder::new()
+        .runtime(runtime)
+        .ask_store(ask_store)
+        .ask_dispatcher(std::sync::Arc::clone(&dispatcher))
+        .build();
+
+    let target = session("p0-keep-cancel");
+    cp.plan_mode_set(&target, pony_tools::plan_mode::ModeToggle::Enter).expect("enter");
+    cp.plan_mode_commit(&target);
+
+    let dispatch_ctx = DispatchContext {
+        session_id: Some(target.clone()),
+        turn_id: Some("turn-p0-2".to_string()),
+        host_control_available: true,
+        ..DispatchContext::default()
+    };
+
+    // 1. 继续规划 + 反馈
+    let first = dispatcher
+        .dispatch_governed(
+            pony_agent_core::agent::tool_runtime::ToolDispatchRequest {
+                origin: pony_agent_core::agent::tool_runtime::InvocationOrigin::Model,
+                descriptor_id: "builtin:plan_control".to_string(),
+                call_id: "call-exit-plan-2a".to_string(),
+                arguments: json!({ "plan": "# 草案 v1\n- 步骤", "description": "提交草案 v1 等待审核" }),
+            },
+            &dispatch_ctx,
+        )
+        .control_outcome
+        .expect("waiting host");
+    let keep = cp
+        .answer_ask_in_session(
+            &target,
+            &first.request_id,
+            1,
+            json!({ "answer": "继续规划", "feedback": "需要补充回滚策略" }),
+        )
+        .expect("keep planning answer");
+    assert_eq!(keep["planReviewDecision"].as_str(), Some("keep_planning"));
+    assert_eq!(cp.plan_mode_get(&target)["active"].as_bool(), Some(true));
+    assert_eq!(execute_in_session(&executor, &target, &write_call("blocked-1.txt")), "error");
+
+    // 2. 取消审阅（改为自由对话）
+    let second = dispatcher
+        .dispatch_governed(
+            pony_agent_core::agent::tool_runtime::ToolDispatchRequest {
+                origin: pony_agent_core::agent::tool_runtime::InvocationOrigin::Model,
+                descriptor_id: "builtin:plan_control".to_string(),
+                call_id: "call-exit-plan-2b".to_string(),
+                arguments: json!({ "plan": "# 草案 v2\n- 步骤", "description": "提交草案 v2 等待审核" }),
+            },
+            &dispatch_ctx,
+        )
+        .control_outcome
+        .expect("waiting host");
+    let dismissed = cp
+        .cancel_ask_in_session(&target, &second.request_id, 1)
+        .expect("cancel plan review");
+    assert_eq!(dismissed["planReviewDecision"].as_str(), Some("dismissed"));
+    assert_eq!(cp.plan_mode_get(&target)["active"].as_bool(), Some(true));
+    assert_eq!(execute_in_session(&executor, &target, &write_call("blocked-2.txt")), "error");
+
+    let _ = fs::remove_dir_all(&workspace);
+}
+
+
+/// P0 红队回归：`/plan off` 退出后，过期 `plan_review` 自动作废；即使直接调用
+/// `resolve_review_if_current` 也不会重激活已退出模式或用旧 revision 越权解锁新周期。
+#[test]
+fn p0_stale_plan_review_cannot_reactivate_or_unlock_new_cycle() {
+    let workspace = temp_workspace();
+    let executor = build_governed_executor(Some(workspace.clone()), None);
+    let dispatcher = std::sync::Arc::new(executor.dispatcher().clone());
+    let ask_store: std::sync::Arc<dyn pony_agent_core::agent::ask_persistence::AskPersistenceStore> =
+        std::sync::Arc::from(
+            pony_agent_core::agent::ask_persistence::open_in_memory_ask_store()
+                .expect("in-memory ask store"),
+        );
+    dispatcher.set_ask_store(std::sync::Arc::clone(&ask_store));
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(pony_agent_core::agent::session::SessionStore::memory_only())
+        .build();
+    let cp = pony_agent_core::agent::control_plane::HostControlPlaneBuilder::new()
+        .runtime(runtime)
+        .ask_store(ask_store)
+        .ask_dispatcher(std::sync::Arc::clone(&dispatcher))
+        .build();
+
+    let target = session("p0-stale-rev");
+    cp.plan_mode_set(&target, pony_tools::plan_mode::ModeToggle::Enter).expect("enter");
+    cp.plan_mode_commit(&target);
+
+    let dispatch_ctx = DispatchContext {
+        session_id: Some(target.clone()),
+        turn_id: Some("turn-stale-1".to_string()),
+        host_control_available: true,
+        ..DispatchContext::default()
+    };
+    let first = dispatcher
+        .dispatch_governed(
+            pony_agent_core::agent::tool_runtime::ToolDispatchRequest {
+                origin: pony_agent_core::agent::tool_runtime::InvocationOrigin::Model,
+                descriptor_id: "builtin:plan_control".to_string(),
+                call_id: "call-stale-1".to_string(),
+                arguments: json!({ "plan": "# 方案 v1\n- 步骤", "description": "提交方案 v1" }),
+            },
+            &dispatch_ctx,
+        )
+        .control_outcome
+        .expect("waiting host");
+    let first_rev = cp.plan_mode_get(&target)["revision"].as_u64().expect("rev");
+
+    cp.plan_mode_set(&target, pony_tools::plan_mode::ModeToggle::Exit).expect("exit");
+    assert_eq!(cp.list_pending_asks(Some(&target)).as_array().unwrap().len(), 0);
+    assert_eq!(cp.plan_mode_get(&target)["active"].as_bool(), Some(false));
+    assert!(
+        !pony_tools::plan_mode::resolve_review_if_current(
+            &target,
+            pony_tools::plan_mode::PlanReviewDecision::KeepPlanning,
+            Some(first_rev),
+        ),
+        "已退出 Plan 模式时 KeepPlanning 不得重新激活"
+    );
+    assert_eq!(cp.plan_mode_get(&target)["active"].as_bool(), Some(false));
+
+    cp.plan_mode_set(&target, pony_tools::plan_mode::ModeToggle::Enter).expect("re-enter");
+    cp.plan_mode_commit(&target);
+    assert!(
+        !pony_tools::plan_mode::resolve_review_if_current(
+            &target,
+            pony_tools::plan_mode::PlanReviewDecision::Approve,
+            Some(first_rev),
+        ),
+        "旧 revision 审批不得越权解锁新周期"
+    );
+    assert_eq!(cp.plan_mode_get(&target)["active"].as_bool(), Some(true));
+    assert!(cp.cancel_ask_in_session(&target, &first.request_id, 1).is_err());
+
+    let _ = fs::remove_dir_all(&workspace);
+}
+
+/// P0 恢复回归：未落盘的 `Answered` plan_review 经 `sweep_unlanded_answer_landings` 重建时，
+/// 必须解锁 Plan 模式并落地结构化 `effective_answer`（含 `builtin:plan_control` 工具名）。
+#[test]
+fn p0_sweep_rebuilds_plan_review_effective_answer_and_unlocks_writes() {
+    let workspace = temp_workspace();
+    let executor = build_governed_executor(Some(workspace.clone()), None);
+    let dispatcher = std::sync::Arc::new(executor.dispatcher().clone());
+    let ask_store: std::sync::Arc<dyn pony_agent_core::agent::ask_persistence::AskPersistenceStore> =
+        std::sync::Arc::from(
+            pony_agent_core::agent::ask_persistence::open_in_memory_ask_store()
+                .expect("in-memory ask store"),
+        );
+    dispatcher.set_ask_store(std::sync::Arc::clone(&ask_store));
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(pony_agent_core::agent::session::SessionStore::memory_only())
+        .build();
+    let cp = pony_agent_core::agent::control_plane::HostControlPlaneBuilder::new()
+        .runtime(runtime)
+        .ask_store(std::sync::Arc::clone(&ask_store))
+        .ask_dispatcher(std::sync::Arc::clone(&dispatcher))
+        .build();
+
+    let target = session("p0-sweep");
+    cp.plan_mode_set(&target, pony_tools::plan_mode::ModeToggle::Enter).expect("enter");
+    cp.plan_mode_commit(&target);
+
+    let dispatch_ctx = DispatchContext {
+        session_id: Some(target.clone()),
+        turn_id: Some("turn-sweep-1".to_string()),
+        host_control_available: true,
+        ..DispatchContext::default()
+    };
+    let control = dispatcher
+        .dispatch_governed(
+            pony_agent_core::agent::tool_runtime::ToolDispatchRequest {
+                origin: pony_agent_core::agent::tool_runtime::InvocationOrigin::Model,
+                descriptor_id: "builtin:plan_control".to_string(),
+                call_id: "call-sweep-1".to_string(),
+                arguments: json!({ "plan": "# 崩溃恢复方案\n- 步骤", "description": "提交方案" }),
+            },
+            &dispatch_ctx,
+        )
+        .control_outcome
+        .expect("waiting host");
+
+    let stored = ask_store
+        .load_ask(&target, &control.request_id)
+        .expect("load")
+        .expect("persisted ask");
+    ask_store
+        .transition_scoped_with_answer(
+            &target,
+            &control.request_id,
+            stored.version,
+            &stored.nonce,
+            pony_agent_core::agent::ask_persistence::AskLifecycleState::Pending,
+            pony_agent_core::agent::ask_persistence::AskLifecycleState::Answered,
+            &json!({ "answer": "批准执行" }),
+        )
+        .expect("simulate durable commit before crash");
+    assert_eq!(cp.plan_mode_get(&target)["active"].as_bool(), Some(true));
+
+    let rebuilt = cp.sweep_unlanded_answer_landings(&target);
+    assert_eq!(rebuilt, 1);
+    assert_eq!(cp.plan_mode_get(&target)["active"].as_bool(), Some(false));
+    assert_eq!(cp.plan_mode_get(&target)["planApproved"].as_bool(), Some(true));
+    assert_eq!(execute_in_session(&executor, &target, &write_call("after-sweep.txt")), "ok");
+
+    let _ = fs::remove_dir_all(&workspace);
+}

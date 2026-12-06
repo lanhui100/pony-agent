@@ -319,11 +319,11 @@ impl SessionStore {
     #[must_use]
     pub fn open_sqlite_at(sqlite_path: &Path) -> Self {
         if let Some(parent) = sqlite_path.parent() { let _ = std::fs::create_dir_all(parent); }
-        let backend: Box<dyn SessionBackend> = Box::new(
-            crate::sqlite_session::SqliteSessionBackend::new_with_trace_mode(
-                sqlite_path.to_path_buf(), SeparateTraceTableMode::WriteSeparate,
-            ),
-        );
+        let sqlite_backend = crate::sqlite_session::SqliteSessionBackend::new_slim(sqlite_path.to_path_buf());
+        if !sqlite_backend.storage_read_only() {
+            let _ = sqlite_backend.prune_build_context_observations(now_timestamp_ms(), crate::sqlite_session::commit::BcoRetentionPolicy::default());
+        }
+        let backend: Box<dyn SessionBackend> = Box::new(sqlite_backend);
         let mut store = Self::with_backend(backend);
         // ADR 0099 阶段 0（E5 / BLOCKING-5）→ ADR 0107 §5 P1：判据由「抢不到库级锁的
         // 降级实例」收窄为**真正的维护/诊断只读句柄**（`storage_read_only`）。日常实例
@@ -721,7 +721,7 @@ impl SessionStore {
             trace.updated_at = now_timestamp_ms();
             // wave-54 C3/C4：失败轮同样由 per-call 记录派生 provenance（与 live/fold 同口径）。
             trace.derive_usage_provenance_from_calls();
-            staged_session.turn_trace_history.push(trace);
+            if let Some(existing) = staged_session.turn_trace_history.iter_mut().find(|item| item.turn_id == trace.turn_id) { *existing = trace; } else { staged_session.turn_trace_history.push(trace); }
             if staged_session.history.len() > HISTORY_EMERGENCY_LIMIT {
                 let keep_from = staged_session.history.len() - HISTORY_EMERGENCY_LIMIT;
                 staged_session.history.drain(..keep_from);

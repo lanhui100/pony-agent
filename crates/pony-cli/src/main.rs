@@ -74,27 +74,70 @@ static OUTPUT_DEAD: AtomicBool = AtomicBool::new(false);
 
 struct DynamicProviderResolver {
     gateway_url: String,
+    gateway_explicit: bool,
     api_key: Option<String>,
+    api_key_explicit: bool,
     model: String,
-    /// PA-172 §3.5 W1：配置面真值源（上游时限/重试策略 + 故障转移候选链的唯一来源）。
-    /// 选择算法本身仍走 gateway 兜底分支（`resolve_provider_selection` 未改）；
-    /// 本字段只服务 `upstream_policy()` / `resolve_failover_chain()` 的转发。
+    /// PA-172 §3.5 W1 + B1795839268766：与 TUI 同源的注册表真值源（提供选路、上游策略与故障转移链）。
     registry: ProviderRegistryStore,
 }
 
 impl ProviderSelectionResolver for DynamicProviderResolver {
     fn resolve_provider_selection(
         &self,
-        _provider_id: Option<&str>,
-        _model_id: Option<&str>,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
     ) -> ResolvedProviderSelection {
-        // 兜底形状单源在 `pony_agent_core::agent::config::gateway_fallback_selection`
-        // （与 TUI 共用）。注意本 bin 仍**恒走**网关（忽略 provider_id/model_id），
-        // 与 TUI 的「注册表优先」不同——该语义差异见 backlog B1795839268766，改动需人工裁决。
+        // 与 TUI（turn_sink.rs）同口径：
+        // 1) 显式指定 provider_id 且命中注册表 ⇒ 走注册表（含其 base_url/api_key/协议与 model_id）；
+        // 2) 未指定 provider_id 且未显式通过 --gateway/--api-key 覆盖、注册表存在默认选中 provider ⇒ 走注册表；
+        // 3) 否则回落单源网关兜底形状（`gateway_fallback_selection`）。
+        let view = self.registry.load_view();
+        let preserve_unlisted_model =
+            |mut resolved: ResolvedProviderSelection, matched_provider_id: Option<&str>| {
+                if let Some(explicit_model) = model_id.map(str::trim).filter(|m| !m.is_empty()) {
+                    let provider = matched_provider_id
+                        .and_then(|pid| view.providers.iter().find(|p| p.id == pid))
+                        .or_else(|| {
+                            view.selected_provider_id
+                                .as_deref()
+                                .and_then(|pid| view.providers.iter().find(|p| p.id == pid))
+                        })
+                        .or_else(|| view.providers.first());
+                    let matched_registered = provider.is_some_and(|p| {
+                        p.models.iter().any(|m| {
+                            m.id == explicit_model
+                                || m.model == explicit_model
+                                || m.name == explicit_model
+                        })
+                    });
+                    if !matched_registered {
+                        resolved.model = explicit_model.to_string();
+                    }
+                }
+                resolved
+            };
+        if let Some(pid) = provider_id {
+            if view.providers.iter().any(|p| p.id == pid) {
+                return preserve_unlisted_model(
+                    self.registry.resolve_selection(Some(pid), model_id),
+                    Some(pid),
+                );
+            }
+        } else if !self.gateway_explicit
+            && !self.api_key_explicit
+            && view.selected_provider_id.is_some()
+        {
+            return preserve_unlisted_model(
+                self.registry.resolve_selection(None, model_id),
+                view.selected_provider_id.as_deref(),
+            );
+        }
+
         pony_agent_core::agent::config::gateway_fallback_selection(
             &self.gateway_url,
             self.api_key.clone(),
-            &self.model,
+            model_id.unwrap_or(&self.model),
         )
     }
 
@@ -114,6 +157,62 @@ impl ProviderSelectionResolver for DynamicProviderResolver {
     ) -> Vec<ResolvedProviderSelection> {
         self.registry.resolve_failover_chain(primary)
     }
+}
+
+/// 校验显式 `--provider <id>` 是否存在于注册表；未命中时 fail-closed 并列出可用 provider id。
+fn validate_explicit_provider(
+    store: &ProviderRegistryStore,
+    provider_id: Option<&str>,
+) -> Result<(), String> {
+    let Some(pid) = provider_id else {
+        return Ok(());
+    };
+    let view = store.load_view();
+    if view.providers.iter().any(|p| p.id == pid) {
+        return Ok(());
+    }
+    let available: Vec<&str> = view.providers.iter().map(|p| p.id.as_str()).collect();
+    if available.is_empty() {
+        Err(format!(
+            "未知 provider '{pid}'：当前注册表（providers.json）中无已配置 provider"
+        ))
+    } else {
+        Err(format!(
+            "未知 provider '{pid}'；当前注册表可用 provider：{}",
+            available.join(", ")
+        ))
+    }
+}
+
+/// 启动前校验显式 `--provider` 并打印与实际选路一致的启动横幅。
+fn validate_and_print_startup_banner(args: &CliArgs, format: OutputFormat) -> Result<(), String> {
+    let startup_registry = ProviderRegistryStore::new();
+    validate_explicit_provider(&startup_registry, args.provider.as_deref())?;
+    let preview_resolver = DynamicProviderResolver {
+        gateway_url: args.gateway_url.clone(),
+        gateway_explicit: args.gateway_explicit,
+        api_key: args.api_key.clone(),
+        api_key_explicit: args.api_key_explicit,
+        model: args.model.clone(),
+        registry: startup_registry,
+    };
+    let preview = preview_resolver.resolve_provider_selection(
+        args.provider.as_deref(),
+        if args.model_explicit {
+            Some(args.model.as_str())
+        } else {
+            None
+        },
+    );
+    human!(
+        format,
+        "\x1b[1;32m=== Pony Agent CLI (Claude-Code Style) ===\x1b[0m"
+    );
+    human!(format, "  Provider:    {}", preview.requested_name);
+    human!(format, "  Model:       {}", preview.model);
+    human!(format, "  Endpoint:    {}", preview.base_url);
+    human!(format, "  Workspace:   {}", args.workspace.display());
+    Ok(())
 }
 
 struct TerminalSink {
@@ -455,8 +554,12 @@ fn run_single_turn(
         input: TurnInput {
             message: prompt.to_string(),
             display_message: None,
-            provider_id: Some("ponyllm".to_string()),
-            model_id: None,
+            provider_id: args.provider.clone(),
+            model_id: if args.model_explicit {
+                Some(args.model.clone())
+            } else {
+                None
+            },
             reasoning_effort: None,
             workspace_mode: None,
             session_id: Some(session_id.to_string()),
@@ -762,7 +865,9 @@ fn build_control_plane(args: &CliArgs) -> (HostControlPlane, PathBuf) {
 
     let resolver = DynamicProviderResolver {
         gateway_url: args.gateway_url.clone(),
+        gateway_explicit: args.gateway_explicit,
         api_key: args.api_key.clone(),
+        api_key_explicit: args.api_key_explicit,
         model: args.model.clone(),
         // 与 TUI 同一真值源（`~/.config/pony-agent/providers.json`）；只读转发，不写回。
         registry: ProviderRegistryStore::new(),
@@ -818,6 +923,14 @@ fn print_usage_core_section(format: OutputFormat) {
     human!(
         format,
         "  -p, --prompt <text>        Run a single turn with the given prompt"
+    );
+    human!(
+        format,
+        "      --provider <id>        Registry provider id (mutually exclusive with --gateway/--api-key)"
+    );
+    human!(
+        format,
+        "                             (Default uses registry selection; pass -g/--api-key to force gateway)"
     );
     human!(
         format,
@@ -2013,13 +2126,10 @@ fn main() {
     };
     let format = options.output_format;
 
-    human!(
-        format,
-        "\x1b[1;32m=== Pony Agent CLI (Claude-Code Style) ===\x1b[0m"
-    );
-    human!(format, "  Model:       {}", args.model);
-    human!(format, "  Gateway:     {}", args.gateway_url);
-    human!(format, "  Workspace:   {}", args.workspace.display());
+    if let Err(err) = validate_and_print_startup_banner(&args, format) {
+        eprintln!("\x1b[31mError:\x1b[0m {err}");
+        finish(ExitCode::Usage, observability);
+    }
 
     let (control_plane, state_dir) = build_control_plane(&args);
     let control_plane = Arc::new(control_plane);
@@ -2253,4 +2363,189 @@ fn emit_stdout_line(line: &str) {
     payload.push_str(line);
     payload.push('\n');
     emit_stdout_bytes(payload.as_bytes());
+}
+
+#[cfg(test)]
+mod dynamic_provider_resolver_tests {
+    use super::*;
+    use pony_agent_core::agent::config::ProviderRegistryStore;
+
+    fn test_registry_store(tag: &str) -> (ProviderRegistryStore, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "pony-cli-resolver-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("providers.json");
+        let store = ProviderRegistryStore::with_path(path);
+        (store, dir)
+    }
+
+    fn seed_custom_provider(store: &ProviderRegistryStore) {
+        let mut view = store.load_view();
+        let mut custom = view
+            .providers
+            .first()
+            .cloned()
+            .expect("default registry should have at least one provider template");
+        custom.id = "custom-reg".to_string();
+        custom.name = "Custom Registry Provider".to_string();
+        custom.base_url = "https://registry.example.com/v1".to_string();
+        custom.api_key_value = "reg-secret-key".to_string();
+        custom.api_key_present = true;
+        if let Some(first_model) = custom.models.first_mut() {
+            first_model.id = "reg-model-1".to_string();
+            first_model.name = "Reg Model 1".to_string();
+            first_model.model = "reg-model-1".to_string();
+        }
+        custom.selected_model_id = Some("reg-model-1".to_string());
+        view.providers.push(custom);
+        view.selected_provider_id = Some("custom-reg".to_string());
+        store
+            .save_view_without_env_sync(view)
+            .expect("seed registry view");
+    }
+
+    #[test]
+    fn explicit_provider_id_resolves_from_registry_instead_of_gateway() {
+        let (store, dir) = test_registry_store("explicit");
+        seed_custom_provider(&store);
+        let resolver = DynamicProviderResolver {
+            gateway_url: "http://127.0.0.1:9999".to_string(),
+            gateway_explicit: false,
+            api_key: Some("gw-key".to_string()),
+            api_key_explicit: false,
+            model: "gw-model".to_string(),
+            registry: store,
+        };
+        let resolved = resolver.resolve_provider_selection(Some("custom-reg"), None);
+        assert_eq!(resolved.requested_name, "Custom Registry Provider");
+        assert_eq!(resolved.base_url, "https://registry.example.com/v1");
+        assert_ne!(resolved.api_key.as_deref(), Some("gw-key"));
+        assert_eq!(resolved.model, "reg-model-1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_selection_uses_registry_when_gateway_not_explicitly_overridden() {
+        let (store, dir) = test_registry_store("default-reg");
+        seed_custom_provider(&store);
+        let resolver = DynamicProviderResolver {
+            gateway_url: "http://127.0.0.1:9999".to_string(),
+            gateway_explicit: false,
+            api_key: Some("gw-key".to_string()),
+            api_key_explicit: false,
+            model: "gw-model".to_string(),
+            registry: store,
+        };
+        let resolved = resolver.resolve_provider_selection(None, None);
+        assert_eq!(resolved.requested_name, "Custom Registry Provider");
+        assert_eq!(resolved.base_url, "https://registry.example.com/v1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_gateway_override_takes_precedence_when_provider_not_specified() {
+        let (store, dir) = test_registry_store("explicit-gw");
+        seed_custom_provider(&store);
+        let resolver = DynamicProviderResolver {
+            gateway_url: "http://127.0.0.1:9999".to_string(),
+            gateway_explicit: true,
+            api_key: Some("gw-key".to_string()),
+            api_key_explicit: false,
+            model: "gw-model".to_string(),
+            registry: store,
+        };
+        let resolved = resolver.resolve_provider_selection(None, Some("override-model"));
+        assert_eq!(resolved.requested_name, "ponyllm");
+        assert_eq!(resolved.base_url, "http://127.0.0.1:9999/v1");
+        assert_eq!(resolved.model, "override-model");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_api_key_override_alone_takes_precedence_over_registry_default() {
+        let (store, dir) = test_registry_store("explicit-key");
+        seed_custom_provider(&store);
+        let resolver = DynamicProviderResolver {
+            gateway_url: "http://127.0.0.1:9999".to_string(),
+            gateway_explicit: false,
+            api_key: Some("explicit-gw-key".to_string()),
+            api_key_explicit: true,
+            model: "gw-model".to_string(),
+            registry: store,
+        };
+        let resolved = resolver.resolve_provider_selection(None, None);
+        assert_eq!(resolved.requested_name, "ponyllm");
+        assert_eq!(resolved.base_url, "http://127.0.0.1:9999/v1");
+        assert_eq!(resolved.api_key.as_deref(), Some("explicit-gw-key"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_unregistered_model_is_preserved_in_registry_mode() {
+        let (store, dir) = test_registry_store("explicit-model");
+        seed_custom_provider(&store);
+        let resolver = DynamicProviderResolver {
+            gateway_url: "http://127.0.0.1:9999".to_string(),
+            gateway_explicit: false,
+            api_key: None,
+            api_key_explicit: false,
+            model: "gw-model".to_string(),
+            registry: store,
+        };
+        let resolved = resolver.resolve_provider_selection(Some("custom-reg"), Some("unlisted-model-v2"));
+        assert_eq!(resolved.requested_name, "Custom Registry Provider");
+        assert_eq!(resolved.base_url, "https://registry.example.com/v1");
+        assert_eq!(resolved.model, "unlisted-model-v2");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn registered_model_alias_preserves_mapped_upstream_model_name() {
+        let (store, dir) = test_registry_store("alias-model");
+        seed_custom_provider(&store);
+        let mut view = store.load_view();
+        if let Some(provider) = view.providers.iter_mut().find(|p| p.id == "custom-reg") {
+            if let Some(first_model) = provider.models.first_mut() {
+                first_model.id = "sonnet-4".to_string();
+                first_model.name = "Claude Sonnet 4".to_string();
+                first_model.model = "claude-sonnet-4-20250514".to_string();
+            }
+        }
+        store
+            .save_view_without_env_sync(view)
+            .expect("save aliased model");
+        let resolver = DynamicProviderResolver {
+            gateway_url: "http://127.0.0.1:9999".to_string(),
+            gateway_explicit: false,
+            api_key: None,
+            api_key_explicit: false,
+            model: "gw-model".to_string(),
+            registry: store,
+        };
+        let by_id = resolver.resolve_provider_selection(Some("custom-reg"), Some("sonnet-4"));
+        assert_eq!(by_id.model, "claude-sonnet-4-20250514");
+        let by_name =
+            resolver.resolve_provider_selection(Some("custom-reg"), Some("Claude Sonnet 4"));
+        assert_eq!(by_name.model, "claude-sonnet-4-20250514");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_explicit_provider_rejects_unknown_id_fail_closed() {
+        let (store, dir) = test_registry_store("validate-unknown");
+        seed_custom_provider(&store);
+        assert!(validate_explicit_provider(&store, None).is_ok());
+        assert!(validate_explicit_provider(&store, Some("custom-reg")).is_ok());
+        let err = validate_explicit_provider(&store, Some("nonexistent-provider"))
+            .expect_err("unknown provider must fail closed");
+        assert!(err.contains("nonexistent-provider"));
+        assert!(err.contains("custom-reg"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

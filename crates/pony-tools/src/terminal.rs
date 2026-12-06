@@ -179,12 +179,12 @@ impl TerminalSession {
         if !self.is_alive.load(Ordering::Acquire) {
             return false;
         }
-        let mut child_guard = self.child.lock().unwrap();
+        let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(child) = child_guard.as_mut() {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     self.is_alive.store(false, Ordering::Release);
-                    *self.exit_code.lock().unwrap() = status.code();
+                    *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = status.code();
                     false
                 }
                 Ok(None) => true,
@@ -234,14 +234,14 @@ impl TerminalSession {
                     let ret = unsafe { GenerateConsoleCtrlEvent(event, self.pid) };
                     if ret == 0 {
                         // fallback to terminate if event fails
-                        let mut child_guard = self.child.lock().unwrap();
+                        let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         if let Some(child) = child_guard.as_mut() {
                             let _ = child.kill();
                         }
                     }
                 }
                 TerminalSignal::Sigterm | TerminalSignal::Sigkill => {
-                    let mut child_guard = self.child.lock().unwrap();
+                    let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(child) = child_guard.as_mut() {
                         let _ = child.kill();
                     }
@@ -268,16 +268,16 @@ impl TerminalSession {
 
         #[cfg(windows)]
         {
-            let mut child_guard = self.child.lock().unwrap();
+            let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(child) = child_guard.as_mut() {
                 let _ = child.kill();
             }
         }
 
         // Close stdin after signaling the process
-        self.stdin.lock().unwrap().take();
+        self.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
 
-        let mut child_guard = self.child.lock().unwrap();
+        let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(mut child) = child_guard.take() {
             // Reap with bounded wait
             let start = Instant::now();
@@ -286,7 +286,7 @@ impl TerminalSession {
                 if let Ok(Some(status)) = child.try_wait() {
                     self.is_alive.store(false, Ordering::Release);
                     let code = status.code();
-                    *self.exit_code.lock().unwrap() = code;
+                    *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = code;
                     return Ok(code);
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -296,11 +296,11 @@ impl TerminalSession {
             let status = child.wait().ok();
             self.is_alive.store(false, Ordering::Release);
             let code = status.and_then(|s| s.code());
-            *self.exit_code.lock().unwrap() = code;
+            *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = code;
             Ok(code)
         } else {
             self.is_alive.store(false, Ordering::Release);
-            Ok(*self.exit_code.lock().unwrap())
+            Ok(*self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
         }
     }
 }
@@ -391,7 +391,7 @@ pub fn terminal_open_with_workspace_root(
     let cwd = validate_and_resolve_cwd_with_root(args.cwd.as_deref(), workspace_root)?;
 
     {
-        let mut reg = registry().lock().unwrap();
+        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let active_count = cleanup_dead_sessions(&mut reg);
         if active_count >= MAX_ACTIVE_TERMINALS {
             return Err(format!(
@@ -495,7 +495,7 @@ pub fn terminal_open_with_workspace_root(
                     match out.read(&mut temp) {
                         Ok(0) => break,
                         Ok(n) => {
-                            buf.lock().unwrap().push(&temp[..n]);
+                            buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(&temp[..n]);
                         }
                         Err(_) => break,
                     }
@@ -515,7 +515,7 @@ pub fn terminal_open_with_workspace_root(
                     match err.read(&mut temp) {
                         Ok(0) => break,
                         Ok(n) => {
-                            buf.lock().unwrap().push(&temp[..n]);
+                            buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(&temp[..n]);
                         }
                         Err(_) => break,
                     }
@@ -538,7 +538,7 @@ pub fn terminal_open_with_workspace_root(
     });
 
     {
-        let mut reg = registry().lock().unwrap();
+        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cleanup_dead_sessions(&mut reg);
         if reg.len() >= MAX_ACTIVE_TERMINALS {
             return Err(format!(
@@ -554,14 +554,14 @@ pub fn terminal_open_with_workspace_root(
 
 pub fn terminal_send(args: TerminalSendArgs) -> Result<TerminalSendResult, String> {
     let session = {
-        let mut reg = registry().lock().unwrap();
+        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cleanup_dead_sessions(&mut reg);
         reg.get(&args.terminal_id)
             .cloned()
             .ok_or_else(|| format!("Terminal session `{}` not found", args.terminal_id))?
     };
 
-    let mut stdin_guard = session.stdin.lock().unwrap();
+    let mut stdin_guard = session.stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(stdin) = stdin_guard.as_mut() {
         let bytes = args.input.as_bytes();
         stdin.write_all(bytes).map_err(|e| format!("Failed to write to stdin: {e}"))?;
@@ -576,7 +576,7 @@ pub fn terminal_send(args: TerminalSendArgs) -> Result<TerminalSendResult, Strin
 
 pub fn terminal_read(args: TerminalReadArgs) -> Result<TerminalReadResult, String> {
     let session = {
-        let mut reg = registry().lock().unwrap();
+        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cleanup_dead_sessions(&mut reg);
         reg.get(&args.terminal_id)
             .cloned()
@@ -592,7 +592,7 @@ pub fn terminal_read(args: TerminalReadArgs) -> Result<TerminalReadResult, Strin
 
     loop {
         {
-            let buf = session.buffer.lock().unwrap();
+            let buf = session.buffer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let (slice, new_total) = buf.read_from(cursor);
             if !slice.is_empty() {
                 output_bytes.extend_from_slice(&slice);
@@ -604,7 +604,7 @@ pub fn terminal_read(args: TerminalReadArgs) -> Result<TerminalReadResult, Strin
 
         if !output_bytes.is_empty() || !is_alive || start.elapsed() >= timeout {
             let output = crate::process::decode_process_output(&output_bytes);
-            let total = session.buffer.lock().unwrap().total_written();
+            let total = session.buffer.lock().unwrap_or_else(std::sync::PoisonError::into_inner).total_written();
             return Ok(TerminalReadResult {
                 output,
                 cursor,
@@ -619,7 +619,7 @@ pub fn terminal_read(args: TerminalReadArgs) -> Result<TerminalReadResult, Strin
 
 pub fn terminal_signal(args: TerminalSignalArgs) -> Result<TerminalSignalResult, String> {
     let session = {
-        let mut reg = registry().lock().unwrap();
+        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cleanup_dead_sessions(&mut reg);
         reg.get(&args.terminal_id)
             .cloned()
@@ -632,7 +632,7 @@ pub fn terminal_signal(args: TerminalSignalArgs) -> Result<TerminalSignalResult,
 
 pub fn terminal_close(args: TerminalCloseArgs) -> Result<TerminalCloseResult, String> {
     let session = {
-        let mut reg = registry().lock().unwrap();
+        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         cleanup_dead_sessions(&mut reg);
         reg.remove(&args.terminal_id)
             .ok_or_else(|| format!("Terminal session `{}` not found", args.terminal_id))?

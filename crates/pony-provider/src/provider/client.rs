@@ -184,5 +184,7 @@ impl<'a> ProviderStreamGuard<'a> {
     /// 当前是否已请求取消（无取消源时恒 false，绝不静默当成"已取消"）。
     pub fn cancel_requested(&self) -> bool {
         self.cancel_check.is_some_and(|check| check())
+            || super::http_client::current_http_cancellation()
+                .is_some_and(|token| token.is_cancelled())
     }
 }
