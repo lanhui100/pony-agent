@@ -468,6 +468,7 @@ mod tests {
             metrics: None,
             error_class: None,
         attention_tier: None,
+        decision_summary: None,
         };
 
         let frame = format_sse_event("turn:delta", &payload).expect("serialization should succeed");
@@ -507,7 +508,6 @@ mod tests {
                     history: Vec::new(),
                     images: Vec::new(),
                     workspace_id: None,
-        plan_execution_approval: None,
                 },
             },
         );
@@ -567,6 +567,7 @@ mod tests {
             metrics: None,
             error_class: None,
         attention_tier: None,
+        decision_summary: None,
         };
 
         // Emit twice

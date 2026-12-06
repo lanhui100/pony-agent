@@ -1,30 +1,53 @@
 //! 运行中轮内插队（mid-turn steer）触发的 `run_command` 立即转后台作业逻辑。
 //! 从 `run.rs` 拆出以保持 `run_command` 函数行数符合门禁基线。
 
-use super::*;
-use crate::tools::exec::{aborted_result, json_string};
+use crate::jobs::{register_promoted_with_description, PromotedJobSpec};
 use crate::process::ProcessManager;
-use std::path::Path;
+use crate::tools::exec::{aborted_result, json_string, ToolResult};
+use crate::tools::TOOL_WORKSPACE_RUN_COMMAND;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-#[expect(clippy::too_many_arguments, reason = "透传前台 Run 收口所需的全部运行期状态")]
-pub(super) fn promote_run_by_steer(
-    process_manager: &ProcessManager,
-    display_cwd: String,
-    cwd: &Path,
-    command: &str,
-    timeout_ms: u64,
-    session_id: &str,
-    handle: &str,
-    stdout: String,
-    stderr: String,
-    stdout_truncated: bool,
-    stderr_truncated: bool,
-    cancellation: Option<Arc<pony_protocol::budget::CancellationToken>>,
-    owner: Option<String>,
-    batch_script_path: Option<PathBuf>,
-    job_description: Option<String>,
-    duration_ms: u64,
-) -> ToolResult {
+pub(super) struct SteerPromoteInput<'a> {
+    pub process_manager: &'a ProcessManager,
+    pub display_cwd: String,
+    pub cwd: &'a Path,
+    pub command: &'a str,
+    pub timeout_ms: u64,
+    pub session_id: &'a str,
+    pub handle: &'a str,
+    pub stdout: String,
+    pub stderr: String,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    pub cancellation: Option<Arc<pony_protocol::budget::CancellationToken>>,
+    pub owner: Option<String>,
+    pub batch_script_path: Option<PathBuf>,
+    pub job_description: Option<String>,
+    pub duration_ms: u64,
+}
+
+pub(super) fn promote_run_by_steer(input: SteerPromoteInput<'_>) -> ToolResult {
+    let SteerPromoteInput {
+        process_manager,
+        display_cwd,
+        cwd,
+        command,
+        timeout_ms,
+        session_id,
+        handle,
+        stdout,
+        stderr,
+        stdout_truncated,
+        stderr_truncated,
+        cancellation,
+        owner,
+        batch_script_path,
+        job_description,
+        duration_ms,
+    } = input;
     let disarm = process_manager.disarm_kill_after(session_id, handle);
     match disarm {
         Ok(()) => match register_promoted_with_description(PromotedJobSpec {
@@ -63,9 +86,7 @@ pub(super) fn promote_run_by_steer(
                     "error": Value::Null,
                     "summary": {
                         "text": format!(
-                            "用户发送了新消息，命令已在 {} 立刻转为后台作业（jobId={}）继续运行：请结合用户新消息判断：若新方向不再需要该命令或会与它修改同一批文件产生冲突，请立即调用 `job_kill` 终止；若为补充说明，可继续观察或用 `job_output` 续读结果（不要重复执行同一命令）。",
-                            display_cwd,
-                            job_id
+                            "用户发送了新消息，命令已在 {display_cwd} 立刻转为后台作业（jobId={job_id}）继续运行：请结合用户新消息判断：若新方向不再需要该命令或会与它修改同一批文件产生冲突，请立即调用 `job_kill` 终止；若为补充说明，可继续观察或用 `job_output` 续读结果（不要重复执行同一命令）。"
                         )
                     },
                     "permission": {

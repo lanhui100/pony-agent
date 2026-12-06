@@ -5,4 +5,8 @@ use serde::{Deserialize, Serialize};
 pub enum PendingControlRequestKind {
     Interaction,
     Approval,
+    /// P1-2：泛化挂起——等待外部事件/Webhook/定时回调唤醒。
+    ExternalEvent,
+    /// P1-2：泛化挂起——等待后台子任务/子代理完成回传。
+    SubtaskWait,
 }

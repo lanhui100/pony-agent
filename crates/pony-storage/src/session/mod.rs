@@ -6,6 +6,9 @@ mod log_store;
 // ADR 0099 阶段 1-B：命令流编码 + 日志写入接线（真源优先，SQLite 作索引）。
 mod log_command;
 mod log_sink;
+// B1795665157821：Zstd 校验和分帧日志与有界可丢弃 Checkpoint。
+pub mod log_zstd;
+pub mod log_checkpoint;
 // ADR 0099 阶段 2-A：日志命令流 → SessionState 的 fold 重建器 + SQLite 索引重建。
 pub mod fold;
 // B148：单会话定向装载的日志真源合并（复用 fold 的同一套投影规则）。

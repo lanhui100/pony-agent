@@ -2465,7 +2465,7 @@ impl TuiState {
                     }
                     return;
                 }
-                MessageRole::User if is_done => continue,
+                MessageRole::User if is_done => {}
                 _ => break,
             }
         }

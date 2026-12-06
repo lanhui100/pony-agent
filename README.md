@@ -47,9 +47,9 @@ npm run tauri dev
 
 如果要快速理解这批实现，建议优先阅读：
 
-- [Session Control Plane 与 Audit Surface 架构基线](C:/Users/HUAWEI/Documents/pony-agent/docs/architecture/session-control-plane-and-audit-surface.md)
-- [PA-042 canonical spec](C:/Users/HUAWEI/Documents/pony-agent/openspec/specs/session-control-audit-surface-and-history-evidence-summary/spec.md)
-- [PA-043 canonical spec](C:/Users/HUAWEI/Documents/pony-agent/openspec/specs/run-control-audit-surface-and-summary-first-explainability/spec.md)
+- [Session Control Plane 与 Audit Surface 架构基线](docs/architecture/session-control-plane-and-audit-surface.md)
+- [PA-042 canonical spec](openspec/specs/session-control-audit-surface-and-history-evidence-summary/spec.md)
+- [PA-043 canonical spec](openspec/specs/run-control-audit-surface-and-summary-first-explainability/spec.md)
 
 ## Rust 构建缓存约定
 

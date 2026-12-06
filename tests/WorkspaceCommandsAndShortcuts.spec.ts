@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 import { useWorkspaceCommandsAndShortcuts } from "@/components/home-workspace/useWorkspaceCommandsAndShortcuts";
-import * as tauriLib from "@/lib/tauri";
 import { useGoalStore } from "@/stores/goal";
 import { usePlanStore } from "@/stores/plan";
 import { useTeamStore } from "@/stores/team";
@@ -11,9 +10,10 @@ import { useWorkspacePanelsStore } from "@/stores/workspace-panels";
 vi.mock("@/stores/runtime/orchestration", () => ({
   compactRuntimeSession: vi.fn(async () => ({ compacted: true, removedTurns: 2, retainedTurns: 3 })),
   startGoalRound: vi.fn(async () => true),
+  steerRuntimeTurn: vi.fn(async () => ({ turnId: "turn-1", accepted: true })),
 }));
 
-import { compactRuntimeSession } from "@/stores/runtime/orchestration";
+import { compactRuntimeSession, steerRuntimeTurn } from "@/stores/runtime/orchestration";
 
 describe("useWorkspaceCommandsAndShortcuts", () => {
   beforeEach(() => {
@@ -91,22 +91,15 @@ describe("useWorkspaceCommandsAndShortcuts", () => {
   }
 
   it("steers active turn optimistically on Enter while submitting, matching primary action", async () => {
-    const invokeSpy = vi
-      .spyOn(tauriLib, "safeInvoke")
-      .mockResolvedValue({ turnId: "turn-1", accepted: true } as never);
     const { api, runtimeStore, draftMessage } = setup({ isSubmitting: true, draft: "follow up" });
     const event = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
     api.handleComposerKeydown(event);
     await Promise.resolve();
     await Promise.resolve();
-    expect(invokeSpy).toHaveBeenCalledWith("steer_turn", {
-      turnId: "turn-1",
-      message: "follow up",
-    });
+    expect(steerRuntimeTurn).toHaveBeenCalledWith("turn-1", "follow up");
     expect(draftMessage.value).toBe("");
     expect(runtimeStore.messages).toHaveLength(1);
     expect(runtimeStore.messages[0]).toMatchObject({ role: "user", content: "follow up", turnId: "turn-1", status: "done" });
-    invokeSpy.mockRestore();
   });
 
   it("executes /plan, /tasks, /compact, and /goal through store actions", async () => {

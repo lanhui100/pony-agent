@@ -172,6 +172,7 @@ pub struct HostControlPlaneBuilder {
     subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
     storage_port: Option<Arc<dyn pony_storage::storage_port::StoragePort>>,
     session_cache_config: Option<pony_storage::session_lru::SessionLruConfig>,
+    lease_store_path: Option<std::path::PathBuf>,
 }
 
 impl HostControlPlaneBuilder {
@@ -189,6 +190,7 @@ impl HostControlPlaneBuilder {
             subagent_queue_config: None,
             storage_port: None,
             session_cache_config: None,
+            lease_store_path: None,
         }
     }
 
@@ -281,6 +283,28 @@ impl HostControlPlaneBuilder {
         self
     }
 
+    /// P1-3：启用单机默认 SQLite 单写队列快照 + 本地内容寻址 Blob 存储（位于 `sessions.db` 同目录）。
+    #[must_use]
+    pub fn with_default_local_storage(mut self) -> Self {
+        let base = pony_storage::sqlite_session::default_sqlite_path();
+        let db_path = base.with_file_name("session-snapshots.db");
+        let blob_dir = base.with_file_name("blobs");
+        match pony_storage::storage_port::CompositeStoragePort::local_sqlite(&db_path, blob_dir) {
+            Ok(port) => {
+                self.storage_port = Some(Arc::new(port));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "control_plane",
+                    path = %db_path.display(),
+                    error = %error,
+                    "[pony-agent] failed to open local sqlite storage port; falling back to in-memory"
+                );
+            }
+        }
+        self
+    }
+
     /// P1-C：显式配置热会话内存 LRU 闲置换出参数。
     #[must_use]
     pub fn session_cache_config(
@@ -291,10 +315,23 @@ impl HostControlPlaneBuilder {
         self
     }
 
+    /// P0-3：显式配置心跳租约持久化文件路径（用于进程重启后自动恢复 `Interrupted`）。
+    #[must_use]
+    pub fn lease_store_path(mut self, path: std::path::PathBuf) -> Self {
+        self.lease_store_path = Some(path);
+        self
+    }
+
+    /// P0-3：按单源数据目录挂载默认 `agent-leases.json` 心跳租约持久化（供桌面端与 TUI 生产入口使用）。
+    #[must_use]
+    pub fn with_default_lease_persistence(self) -> Self {
+        self.lease_store_path(agent_state_commands::default_agent_lease_store_path())
+    }
+
     pub fn build(self) -> HostControlPlane {
         let has_custom_goal_scope = self.goal_scope.is_some();
         let (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, mut runtime) =
-            agent_state_commands::build_p0_infra_and_runtime(self.runtime, self.goal_scope, self.subagent_queue_config);
+            agent_state_commands::build_p0_infra_and_runtime(self.runtime, self.goal_scope, self.subagent_queue_config, self.lease_store_path);
         let capability_registry = runtime.capability_registry_handle();
         let sessions_rwlock = runtime.sessions_handle();
         // PA-091：注册事件持久化通道（缓冲 + turn 终态 flush）。
@@ -676,10 +713,32 @@ impl DesktopHostPreset {
 fn approval_pending_projection(
     request: &crate::agent::tool_runtime::PendingControlRequest,
 ) -> serde_json::Value {
+    let option_labels: Vec<String> = request
+        .options
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .or_else(|| v.get("label").and_then(serde_json::Value::as_str).map(str::to_string))
+                        .or_else(|| v.get("id").and_then(serde_json::Value::as_str).map(str::to_string))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let decision_summary = pony_protocol::attention::DecisionSummary::for_approval(
+        &request.descriptor_id,
+        request.prompt.as_deref().unwrap_or(""),
+        &option_labels,
+    );
     serde_json::json!({
         "requestId": request.request_id,
         "version": request.version,
         "requestKind": "approval",
+        "attentionTier": pony_protocol::attention::EventAttentionTier::Decision,
+        "decisionSummary": decision_summary,
         "sessionId": request.session_id,
         "runId": request.run_id,
         "turnId": request.turn_id,
@@ -708,6 +767,10 @@ pub(crate) fn approval_is_listable(
 impl HostControlPlane {
     pub fn new() -> Self {
         DesktopHostPreset::build()
+    }
+
+    pub fn builder() -> HostControlPlaneBuilder {
+        DesktopHostPreset::builder()
     }
 
     pub fn with_runtime(runtime: AgentRuntime) -> Self {
@@ -1465,7 +1528,8 @@ impl HostControlPlane {
         })
     }
 
-    pub fn start_turn_stream<S: TurnEventSink>(&self, sink: &S, command: StartTurnStreamCommand) {
+    pub fn start_turn_stream<S: TurnEventSink>(&self, sink: &S, mut command: StartTurnStreamCommand) {
+        self.inject_mailbox_into_turn_input(&mut command.input);
         // C1（ask-resume）：宿主流式轮现在在**真实 graph run** 内执行，从而挂起的 Ask 持有
         // run 身份、作答后可续轮。实现与"准备失败 ⇒ 回落旧无 run 事实路径"的兜底语义见
         // `ask_resume_commands.rs`（`start_ask_aware_turn_stream` / `start_turn_stream_legacy`）。
@@ -1490,8 +1554,9 @@ impl HostControlPlane {
     pub fn start_turn_stream_checked<S: TurnEventSink>(
         &self,
         sink: &S,
-        command: StartTurnStreamCommand,
+        mut command: StartTurnStreamCommand,
     ) -> Result<TurnStreamOutcome, String> {
+        self.inject_mailbox_into_turn_input(&mut command.input);
         let turn_id = command.turn_id.clone();
         let recording = RecordingTurnEventSink::new(sink);
         match self.start_ask_aware_turn_stream(&recording, command) {
@@ -1647,7 +1712,7 @@ impl HostControlPlane {
 
     /// 运行中轮内插队（mid-turn steer）：将用户新消息注入正在运行的 turn。
     pub fn steer_turn(&self, command: SteerTurnCommand) -> SteerTurnResponse {
-        let accepted = self.execution_control.inject_steer(&command.turn_id, command.message);
+        let accepted = self.execution_control.inject_steer(&command.turn_id, &command.message);
         SteerTurnResponse { turn_id: command.turn_id, accepted }
     }
 
@@ -2916,20 +2981,6 @@ fn append_skill_aggregates(
             .or_insert_with(|| ActivityAggregate::new(failure_key.clone(), failure_key.clone()))
             .add_activity(activity);
     }
-}
-
-fn activity_row_sort(left: &ModelMonitorActivityRow, right: &ModelMonitorActivityRow) -> Ordering {
-    right
-        .call_count
-        .cmp(&left.call_count)
-        .then_with(|| left.label.cmp(&right.label))
-}
-
-fn hook_row_sort(left: &ModelMonitorHookRow, right: &ModelMonitorHookRow) -> Ordering {
-    right
-        .call_count
-        .cmp(&left.call_count)
-        .then_with(|| left.label.cmp(&right.label))
 }
 
 fn hook_class_key(hook_class: &crate::agent::hooks::HookClass) -> &'static str {

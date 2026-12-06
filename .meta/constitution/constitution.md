@@ -13,7 +13,7 @@
    - `package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`.version.json` 保持严格一致，由 CI 与本地脚本双重锁定。
 4. **决策与执行先导（backlog-first）**：
    - 非平凡改动必须有 `.agents/notes/` 下的 ADR 决策记录（为什么/为什么不那样）。
-   - 执行拆分与闭环记入 `backlog/tasks.jsonl`：`record` 立项 → `start` 声明 owner 与 touched_paths → `resolve` 写入证据。
+   - 执行拆分与闭环记入 `backlog/log/<批次>.jsonl`（v3 批次日志）：`record` 立项 → `start` 声明 owner 与 touched_paths → `resolve` 写入证据。
    - 弃用或被替代的设计必须移入 `superseded/` 或 `archive/`。
 
 <!-- sync-body -->

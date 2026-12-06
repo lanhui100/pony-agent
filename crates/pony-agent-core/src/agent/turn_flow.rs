@@ -378,6 +378,7 @@ pub fn emit_stream_failed_attributed(
             stop_reason: None,
             metrics: None,
             error_class, attention_tier: Some(crate::agent::attention::EventAttentionTier::Decision),
+        decision_summary: None,
         },
     )
 }
@@ -451,6 +452,7 @@ pub fn emit_stream_cancelled(
             })),
             metrics: None,
             error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
+        decision_summary: None,
         },
     );
 }
@@ -510,6 +512,7 @@ pub fn emit_stream_stop_requested(
             stop_reason: Some(stop_reason.as_str().to_string()),
             metrics: None,
             error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
+        decision_summary: None,
         },
     )
 }
@@ -569,6 +572,7 @@ pub fn emit_supervisor_cancelled(
             stop_reason: Some(stop_reason.as_str().to_string()),
             metrics: None,
             error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
+        decision_summary: None,
         },
     );
 }
@@ -777,6 +781,7 @@ pub fn emit_stream_event_with_step(
             // PA-171 C4：归因字段只由 `emit_stream_failed_attributed` 填写（本泛用入口
             // 从不出 `turn:failed`：其 `error` 恒为 None），故此处键缺席。
             error_class: None, attention_tier: None,
+        decision_summary: None,
         },
     )
 }
@@ -1813,6 +1818,7 @@ mod tests {
             stop_reason: None,
             metrics: None,
             error_class: None, attention_tier: None,
+        decision_summary: None,
         }
     }
 
@@ -3062,7 +3068,7 @@ pub fn batch_followup_transport_for(provider: &ProviderManager) -> &'static str 
 ///   `llm.chat` span / ttft / 速度口径零改动，单调用回归靠既有用例锁住）；
 /// - `N > 1` ⇒ 经 [`ProviderManager::continue_with_tool_results_stream`] 发起批量请求：
 ///   `supports_streaming` 为真时走真流式 SSE 并记录 `ttft_ms`，否则走同步 `buffered` 通道。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "沿用 provider_followup_stream_with_calls 既有签名形状")]
 pub fn provider_followup_stream_guarded_with_calls<F>(
     provider: &ProviderManager,
     guard: &crate::agent::provider::ProviderStreamGuard<'_>,
@@ -3106,7 +3112,7 @@ where
             on_delta(chunk);
         },
     );
-    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let ttft_ms = if stream_ttft_enabled {
         first_token_time.map(|t| u64::try_from(t.duration_since(start).as_millis()).unwrap_or(u64::MAX))
     } else {

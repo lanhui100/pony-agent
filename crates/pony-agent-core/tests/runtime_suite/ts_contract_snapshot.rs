@@ -92,6 +92,7 @@ fn turn_stream_event_sample() -> Value {
         // （历史缺陷：夹具填 None ⇒ 快照 38 键不含 errorClass，`check-ts-contract.mjs` 对漂移失明）。
         error_class: Some("rate_limited".to_string()),
         attention_tier: Some(pony_agent_core::agent::attention::EventAttentionTier::Detail),
+        decision_summary: None,
     };
     serde_json::to_value(&event).expect("TurnStreamEvent must serialize")
 }
@@ -193,7 +194,6 @@ fn turn_input_sample() -> Value {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: Some("ws-contract".to_string()),
-        plan_execution_approval: None,
     };
     serde_json::to_value(&input).expect("TurnInput must serialize")
 }

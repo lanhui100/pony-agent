@@ -684,4 +684,3 @@ fn cleanup_sqlite(path: &std::path::Path) {
         let _ = std::fs::remove_file(std::path::PathBuf::from(name));
     }
 }
-

@@ -319,11 +319,11 @@ impl SessionStore {
     #[must_use]
     pub fn open_sqlite_at(sqlite_path: &Path) -> Self {
         if let Some(parent) = sqlite_path.parent() { let _ = std::fs::create_dir_all(parent); }
-        let backend: Box<dyn SessionBackend> = Box::new(
-            crate::sqlite_session::SqliteSessionBackend::new_with_trace_mode(
-                sqlite_path.to_path_buf(), SeparateTraceTableMode::WriteSeparate,
-            ),
-        );
+        let sqlite_backend = crate::sqlite_session::SqliteSessionBackend::new_slim(sqlite_path.to_path_buf());
+        if !sqlite_backend.storage_read_only() {
+            let _ = sqlite_backend.prune_build_context_observations_bounded(now_timestamp_ms(), crate::sqlite_session::commit::BcoRetentionPolicy::default(), crate::sqlite_session::commit::STARTUP_BCO_PRUNE_MAX_ROWS);
+        }
+        let backend: Box<dyn SessionBackend> = Box::new(sqlite_backend);
         let mut store = Self::with_backend(backend);
         // ADR 0099 阶段 0（E5 / BLOCKING-5）→ ADR 0107 §5 P1：判据由「抢不到库级锁的
         // 降级实例」收窄为**真正的维护/诊断只读句柄**（`storage_read_only`）。日常实例
@@ -2255,10 +2255,10 @@ impl SessionStore {
             workspace_id,
         );
         // 现有归属快照（可变更借用前取值，避免与 ensure_session 的 &mut self 冲突）。
-        let current_workspace_id = self
-            .sessions
-            .get(session_id)
-            .and_then(|session| session.workspace_id.clone());
+        let current_workspace_id = self.sessions.get(session_id)
+            .map(|session| session.workspace_id.clone())
+            .or_else(|| self.lazy_meta_workspace_owner(session_id))
+            .flatten();
         let should_write = match current_workspace_id.as_deref() {
             None => true,
             Some(current) if current == normalized => false,

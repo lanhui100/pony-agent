@@ -89,7 +89,8 @@ pub(super) fn record_persisted_steers(
         return;
     }
     let joined = steers.join("\n");
-    persisted_display.push_str(&format!("\n\n[用户补充]\n{joined}"));
+    persisted_display.push_str("\n\n[用户补充]\n");
+    persisted_display.push_str(&joined);
     control.set_turn_user_message(turn_id, persisted_display.clone());
 }
 

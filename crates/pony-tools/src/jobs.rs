@@ -1128,6 +1128,34 @@ pub fn job_kill_scoped(args: JobKillArgs, caller: Option<&str>) -> Result<JobKil
     })
 }
 
+/// P0-2：按会话归属级联终止该会话名下的全部活跃后台作业及其子进程组（POSIX `killpg` / Windows Job Object）。
+///
+/// 锁外执行 `kill_internal`：先持锁收集匹配的 `Arc<JobSession>`，释放注册表锁后再逐一终止，
+/// 避免持全局锁等待进程回收造成其他会话阻塞或重入死锁。
+pub fn kill_jobs_for_session(session_id: &str, reason: Option<&str>) -> usize {
+    let target = session_id.trim();
+    if target.is_empty() {
+        return 0;
+    }
+    let targets: Vec<Arc<JobSession>> = {
+        let guard = registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .list()
+            .into_iter()
+            .filter(|session| session.owner.as_deref() == Some(target))
+            .collect()
+    };
+    let mut killed_count = 0usize;
+    for session in targets {
+        if session.kill_internal(reason) {
+            killed_count += 1;
+        }
+    }
+    killed_count
+}
+
 /// 无归属过滤的 `job_list`（内部/单测直调路径，等价 `caller = None`）。
 pub fn job_list(_args: JobListArgs) -> Result<JobListResult, String> {
     job_list_scoped(_args, None)
@@ -1541,5 +1569,72 @@ mod registry_handle_isolation_tests {
         assert_eq!(a.job_ids(), vec!["job-iso-1".to_string()]);
         assert!(b.job_ids().is_empty());
         assert!(b.is_empty());
+    }
+
+    #[test]
+    fn kill_jobs_for_session_terminates_only_target_session_process_groups() {
+        use crate::jobs::{
+            job_kill_scoped, job_list_scoped, job_start_scoped, kill_jobs_for_session,
+            JobKillArgs, JobListArgs, JobStartArgs,
+        };
+        let suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let owner_a = format!("p02-owner-a-{suffix}");
+        let owner_b = format!("p02-owner-b-{suffix}");
+        let (cmd, cmd_args) = if cfg!(windows) {
+            ("cmd".to_string(), Some(vec!["/C".to_string(), "ping -n 30 127.0.0.1 >nul".to_string()]))
+        } else {
+            ("sleep".to_string(), Some(vec!["30".to_string()]))
+        };
+        let job_a = job_start_scoped(
+            JobStartArgs {
+                command: cmd.clone(),
+                args: cmd_args.clone(),
+                cwd: None,
+                timeout_ms: None,
+                description: Some("p02-a".to_string()),
+            },
+            None,
+            Some(&owner_a),
+        )
+        .expect("start job_a");
+        let job_b = job_start_scoped(
+            JobStartArgs {
+                command: cmd,
+                args: cmd_args.clone(),
+                cwd: None,
+                timeout_ms: None,
+                description: Some("p02-b".to_string()),
+            },
+            None,
+            Some(&owner_b),
+        )
+        .expect("start job_b");
+
+        let started = std::time::Instant::now();
+        let killed = kill_jobs_for_session(&owner_a, Some("session_tree_cancelled"));
+        assert_eq!(killed, 1, "应恰好终止 owner_a 名下 1 个后台作业");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "级联终止后台作业进程组应在 1s 内完成"
+        );
+
+        let list_a = job_list_scoped(JobListArgs {}, Some(&owner_a)).expect("list_a");
+        assert_eq!(list_a.jobs.len(), 1);
+        assert_ne!(list_a.jobs[0].status, "running");
+
+        let list_b = job_list_scoped(JobListArgs {}, Some(&owner_b)).expect("list_b");
+        assert_eq!(list_b.jobs.len(), 1);
+        assert_eq!(list_b.jobs[0].status, "running", "无关会话作业不得受影响");
+
+        let _ = job_kill_scoped(
+            JobKillArgs {
+                job_id: job_b.job_id,
+                reason: Some("test_cleanup".to_string()),
+            },
+            Some(&owner_b),
+        );
+        let _ = job_a.job_id;
     }
 }

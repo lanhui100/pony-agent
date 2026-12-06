@@ -1291,6 +1291,59 @@ fn handler_failure_preserves_arbitrary_structured_codes() {
 }
 
 #[test]
+fn handler_failure_preserves_structured_run_diagnostics_payload() {
+    let raw = json!({
+        "ok": false,
+        "exitCode": 1,
+        "stdout": "partial output",
+        "stderr": "Traceback (most recent call last):\nKeyError: 'node'",
+        "error": {
+            "code": "non_zero_exit",
+            "message": "命令执行完成，但退出码为 1。",
+            "exitCode": 1,
+            "exitCodeClass": "general_failure"
+        }
+    })
+    .to_string();
+
+    let err = handler_failure(raw);
+    assert_eq!(err.code, "non_zero_exit");
+    assert!(!err.cancelled);
+    assert!(err.structured_output.is_some());
+
+    let outcome = err.into_outcome("Run");
+    let legacy = outcome.into_legacy_result("Run");
+    assert_eq!(legacy.status, "error");
+    let parsed: Value = serde_json::from_str(&legacy.output).expect("valid structured json");
+    assert_eq!(parsed["ok"], false);
+    assert_eq!(parsed["exitCode"], 1);
+    assert_eq!(parsed["stdout"], "partial output");
+    assert_eq!(
+        parsed["stderr"],
+        "Traceback (most recent call last):\nKeyError: 'node'"
+    );
+    assert_eq!(parsed["error"]["code"], "non_zero_exit");
+    assert_eq!(parsed["error"]["kind"], "non_zero_exit");
+
+    // Structured `tool_cancelled` payload must still mark `cancelled = true` (`aborted`).
+    let cancelled_raw = json!({
+        "ok": false,
+        "error": {
+            "code": "tool_cancelled",
+            "kind": "tool_cancelled",
+            "message": "命令已被用户取消。"
+        }
+    })
+    .to_string();
+    let cancelled_err = handler_failure(cancelled_raw);
+    assert!(cancelled_err.cancelled);
+    let cancelled_outcome = cancelled_err
+        .into_outcome("Run")
+        .into_legacy_result("Run");
+    assert_eq!(cancelled_outcome.status, "aborted");
+}
+
+#[test]
 fn aggregate_composite_permission_is_not_weakened_by_allowed_or_denied_children() {
     let decisions = vec![
         PermissionDecision {

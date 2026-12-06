@@ -60,7 +60,6 @@ fn dispatch_context(turn_cancellation: Option<Arc<CancellationToken>>) -> Dispat
         turn_id: Some("turn-wave62".to_string()),
         workspace_root: None,
         host_control_available: true,
-        plan_execution_approval: None,
         tool_authorization_mode: None,
         turn_cancellation,
         ..Default::default()

@@ -221,7 +221,6 @@ fn p0_b_pending_ask_yields_waiting_approval_unless_overridden_by_newer_terminal_
     use pony_agent_core::agent::ask_persistence::{
         AskLifecycleState, AskPersistenceStore, PersistedAsk,
     };
-    use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
     use pony_protocol::control_types::PendingControlRequestKind;
     use std::sync::Mutex;
 
@@ -267,7 +266,7 @@ fn p0_b_pending_ask_yields_waiting_approval_unless_overridden_by_newer_terminal_
         answered_at_ms: None,
     };
     let store = Arc::new(InMemAskStore(Mutex::new(vec![ask])));
-    let plane = HostControlPlaneBuilder::new().ask_store(store).build();
+    let plane = pony_agent_core::agent::control_plane::HostControlPlaneBuilder::new().ask_store(store).build();
 
     // 反向边界 1：早于审批单的旧 Interrupted（9_000 < 10_000）不得掩盖新 pending_ask
     plane
@@ -433,5 +432,127 @@ fn p0_c_global_goal_scope_shares_single_source_with_free_functions() {
         .expect("free get_goal after clear")
         .goal
         .is_none()
+    );
+}
+
+
+#[test]
+fn p0_2_cancel_session_tree_cascades_execution_control_and_background_jobs_under_1s() {
+    let suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let parent_sid = format!("p02-parent-{suffix}");
+    let child_sid = format!("p02-child-{suffix}");
+    let unrelated_sid = format!("p02-unrelated-{suffix}");
+
+    let ec = pony_tools::execution_control::ExecutionControlRegistry::new();
+    let plane = pony_agent_core::agent::control_plane::HostControlPlaneBuilder::new()
+        .execution_control(ec.clone())
+        .build();
+    let _ = plane.cancel_tree().ensure_session_token(&parent_sid);
+    let _ = plane
+        .cancel_tree()
+        .attach_child_session(&parent_sid, &child_sid);
+    let _ = plane.cancel_tree().ensure_session_token(&unrelated_sid);
+
+    let parent_turn = format!("turn-parent-{suffix}");
+    let child_turn = format!("turn-child-{suffix}");
+    let unrelated_turn = format!("turn-unrelated-{suffix}");
+    ec
+        .register_turn(&parent_turn, Some(&parent_sid), None);
+    ec
+        .register_turn(&child_turn, Some(&child_sid), None);
+    ec
+        .register_turn(&unrelated_turn, Some(&unrelated_sid), None);
+
+    let parent_tok = ec
+        .cancellation_token(&parent_turn)
+        .expect("parent token");
+    let child_tok = ec
+        .cancellation_token(&child_turn)
+        .expect("child token");
+    let unrelated_tok = ec
+        .cancellation_token(&unrelated_turn)
+        .expect("unrelated token");
+
+    let (cmd, cmd_args) = if cfg!(windows) {
+        ("cmd".to_string(), Some(vec!["/C".to_string(), "ping -n 30 127.0.0.1 >nul".to_string()]))
+    } else {
+        ("sleep".to_string(), Some(vec!["30".to_string()]))
+    };
+    let _parent_job = pony_tools::jobs::job_start_scoped(
+        pony_tools::jobs::JobStartArgs {
+            command: cmd.clone(),
+            args: cmd_args.clone(),
+            cwd: None,
+            timeout_ms: None,
+            description: Some("p02-parent-job".to_string()),
+        },
+        None,
+        Some(&parent_sid),
+    )
+    .expect("start parent job");
+    let _child_job = pony_tools::jobs::job_start_scoped(
+        pony_tools::jobs::JobStartArgs {
+            command: cmd.clone(),
+            args: cmd_args.clone(),
+            cwd: None,
+            timeout_ms: None,
+            description: Some("p02-child-job".to_string()),
+        },
+        None,
+        Some(&child_sid),
+    )
+    .expect("start child job");
+    let unrelated_job = pony_tools::jobs::job_start_scoped(
+        pony_tools::jobs::JobStartArgs {
+            command: cmd,
+            args: cmd_args.clone(),
+            cwd: None,
+            timeout_ms: None,
+            description: Some("p02-unrelated-job".to_string()),
+        },
+        None,
+        Some(&unrelated_sid),
+    )
+    .expect("start unrelated job");
+
+    let started = std::time::Instant::now();
+    let cancelled = plane.cancel_session_tree(&parent_sid);
+    let elapsed = started.elapsed();
+
+    assert_eq!(cancelled, 2, "父+子共 2 个取消树节点应被级联取消");
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "级联取消树（含子进程组回收）必须在 1s 内完成，实测 {elapsed:?}"
+    );
+    assert!(parent_tok.is_cancelled(), "父 turn 取消令牌必须置位");
+    assert!(child_tok.is_cancelled(), "子 turn 取消令牌必须级联置位");
+    assert!(
+        !unrelated_tok.is_cancelled(),
+        "无关会话 turn 令牌不得受影响"
+    );
+
+    let parent_jobs =
+        pony_tools::jobs::job_list_scoped(pony_tools::jobs::JobListArgs {}, Some(&parent_sid))
+            .expect("list parent jobs");
+    assert!(parent_jobs.jobs.iter().all(|j| j.status != "running"));
+    let child_jobs =
+        pony_tools::jobs::job_list_scoped(pony_tools::jobs::JobListArgs {}, Some(&child_sid))
+            .expect("list child jobs");
+    assert!(child_jobs.jobs.iter().all(|j| j.status != "running"));
+
+    let unrelated_jobs =
+        pony_tools::jobs::job_list_scoped(pony_tools::jobs::JobListArgs {}, Some(&unrelated_sid))
+            .expect("list unrelated jobs");
+    assert_eq!(unrelated_jobs.jobs.len(), 1);
+    assert_eq!(unrelated_jobs.jobs[0].status, "running");
+
+    let _ = pony_tools::jobs::job_kill_scoped(
+        pony_tools::jobs::JobKillArgs {
+            job_id: unrelated_job.job_id,
+            reason: Some("test_cleanup".to_string()),
+        },
+        Some(&unrelated_sid),
     );
 }

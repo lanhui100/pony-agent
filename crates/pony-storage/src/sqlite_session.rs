@@ -230,9 +230,9 @@ pub struct SqliteSessionBackend {
     connection: Mutex<Option<Connection>>,
     /// ADR 0107 §5 P1：日常写路径不再持有库级独占锁；库级独占只在**破坏性维护**
     /// （rebuild / migrate / VACUUM）期间由 `maintenance_lock` 持有。
-    /// ADR 0099 阶段 0（E8）：维护入口的**存储级只读**——以 `mode=ro` 打开，不建表、不迁移、
-    /// 不改 `journal_mode`（否则打开即改库文件头，`--dry-run` 就不是零写入了）。
+    /// ADR 0099 阶段 0（E8）：维护入口的**存储级只读**（`mode=ro`，零写入）。
     storage_read_only: bool,
+    pub(crate) slim_index_mode: bool,
 }
 
 impl SqliteSessionBackend {
@@ -290,6 +290,7 @@ impl SqliteSessionBackend {
             legacy_json_path,
             connection: Mutex::new(None),
             storage_read_only,
+            slim_index_mode: false,
         }
     }
 
@@ -1263,10 +1264,10 @@ impl SqliteSessionBackend {
                 trace_order,
                 ..
             } => {
-                let raw =
-                    serde_json::to_string(trace).map_err(|e| format!("serialize trace: {e}"))?;
-                // PA-094：trace 表降级为投影缓存——行带 seq 水位（折叠水位；
-                // 写入时通常为 0，终态 annotate 时由 UpdateTraceTerminal 更新）。
+                if self.slim_index_mode {
+                    return Ok(commit::append_trace_slim_tx(tx, session_id, *trace_order, trace)?);
+                }
+                let raw = serde_json::to_string(trace).map_err(|e| format!("serialize trace: {e}"))?;
                 let event_watermark = trace.sequence.unwrap_or(0);
                 tx.execute(
                     "INSERT OR REPLACE INTO normalized_turn_traces
@@ -1358,8 +1359,7 @@ impl SqliteSessionBackend {
                     ],
                 )
                 .map_err(|e| format!("update trace terminal: {e}"))?;
-                // 同步旧 session_turn_traces 表（load_store 读它）
-                self.sync_legacy_trace_update_tx(
+                if !self.slim_index_mode { self.sync_legacy_trace_update_tx(
                     tx,
                     session_id,
                     turn_id,
@@ -1371,7 +1371,7 @@ impl SqliteSessionBackend {
                         "emittedAtMs": terminal_patch.emitted_at_ms,
                     }),
                     terminal_patch.updated_at,
-                )?;
+                )?; }
             }
             PersistCommand::AppendHookRecords {
                 session_id,
@@ -1411,16 +1411,12 @@ impl SqliteSessionBackend {
                     ],
                 )
                 .map_err(|e| format!("append hook records: {e}"))?;
-                // 同步旧 session_turn_traces 表——**追加**语义（ADR 0099 阶段 2-B A；
-                // 原实现按键替换 ⇒ 两批命令后 fold 得 2 条、索引只得 1 条）。
-                self.append_legacy_hook_records_tx(
-                    tx, session_id, turn_id, hook_trace_records, *updated_at,
-                )?;
+                if !self.slim_index_mode { self.append_legacy_hook_records_tx(tx, session_id, turn_id, hook_trace_records, *updated_at)?; }
             }
             PersistCommand::UpdateHistoryNode {
                 session_id, node, ..
             } => {
-                super::session::fold::upsert_history_node_tx(tx, session_id, node)?;
+                super::session::fold::upsert_history_node_tx_with_snapshot(tx, session_id, node, !self.slim_index_mode)?;
             }
             PersistCommand::CompactHistory {
                 session_id,
@@ -1430,8 +1426,8 @@ impl SqliteSessionBackend {
             } => {
                 // 与 `UpdateHistoryNode` 同一节点 upsert；transcript 走**整份替换**
                 // （压缩把被摘要覆盖的轮次真删掉了，追加语义会让重放体积反弹）。
-                super::session::fold::upsert_history_node_tx(tx, session_id, node)?;
-                super::session::fold::replace_provider_transcript_tx(tx, session_id, transcript)?;
+                super::session::fold::upsert_history_node_tx_with_snapshot(tx, session_id, node, !self.slim_index_mode)?;
+                if !self.slim_index_mode { super::session::fold::replace_provider_transcript_tx(tx, session_id, transcript)?; }
             }
             PersistCommand::UpdateCursor {
                 session_id, cursor, ..
@@ -1477,7 +1473,7 @@ impl SqliteSessionBackend {
                 )
                 .map_err(|e| format!("update session meta: {e}"))?;
             }
-            PersistCommand::AppendProviderTranscript { .. } | PersistCommand::UpdateSessionMemory { .. } | PersistCommand::ReplaceHistory { .. } => super::session::fold::persist_session_content_tx(tx, command)?, // ADR 0102
+            PersistCommand::AppendProviderTranscript { .. } if self.slim_index_mode => {}, PersistCommand::AppendProviderTranscript { .. } | PersistCommand::UpdateSessionMemory { .. } | PersistCommand::ReplaceHistory { .. } => super::session::fold::persist_session_content_tx(tx, command)?,
             PersistCommand::RemoveSession { session_id, .. } => {
                 tx.execute(
                     "DELETE FROM normalized_sessions WHERE session_id = ?1",

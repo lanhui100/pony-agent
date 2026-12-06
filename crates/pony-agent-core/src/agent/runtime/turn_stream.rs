@@ -914,14 +914,14 @@ impl AgentRuntime {
                 );
                 match followup_outcome {
                     Ok(response) if !control.has_pending_steer(turn_id) => break response,
-                    Ok(_) => { accumulated_messages = pre_acc; let steers = control.take_pending_steers(turn_id); super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers); super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers); continue; }
+                    Ok(_) => { accumulated_messages = pre_acc; let steers = control.take_pending_steers(turn_id); super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers); super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers); }
                     Err((error, tagged)) => {
                         if self.should_cancel_turn(control, turn_id) {
                             self.cancel_stream_turn(
                                 sink, control, turn_id, input.session_id.as_deref(), persisted_display.as_str(),
                                 &input.images, Some(provider_meta), self.telemetry_builder.trace_return_active(all_tools_ok),
-                                tool_activities.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64),
-                                Some(context_obs_snapshot.clone()), accumulated_turn_text.as_str(),
+                                tool_activities.clone(), first_token_latency.get(), Some(u64::try_from(turn_started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                                Some(context_obs_snapshot), accumulated_turn_text.as_str(),
                                 cancelled_turn_native_transcript(provider, user_message, &hop_records), Vec::new(),
                             );
                             return;
@@ -958,12 +958,10 @@ impl AgentRuntime {
                     }
                 }
             };
-            if !control.is_stop_requested(turn_id) {
-                if let Some(buffered_reasoning) = reasoning_batcher.borrow_mut().flush() {
-                    delta_coalescer.borrow_mut().push(None, Some(buffered_reasoning), None);
-                }
-            } else {
+            if control.is_stop_requested(turn_id) {
                 let _ = delta_coalescer.borrow_mut().flush(0);
+            } else if let Some(buffered_reasoning) = reasoning_batcher.borrow_mut().flush() {
+                delta_coalescer.borrow_mut().push(None, Some(buffered_reasoning), None);
             }
             // F3（I2）：收尾把 pending 帧**无视窗口**一次发完（允许合并、禁止丢最终帧）。
             // 实现在 `stream_support::flush_tail_delta_frames`（从本函数外移以控规模）。

@@ -2461,3 +2461,471 @@ pub fn inherit_index_metadata(indexed: &SessionState, state: &mut SessionState) 
         state.archived = true;
     }
 }
+
+// ---------------------------------------------------------------------------
+// B1795665157821：停掉 SQLite 五重双写（轻量元数据索引）+ BCO TTL/条数淘汰
+// ---------------------------------------------------------------------------
+
+/// `build_context_observations` 淘汰策略（TTL + 单会话/全库上限）。
+#[derive(Debug, Clone, Copy)]
+pub struct BcoRetentionPolicy {
+    pub ttl_ms: u64,
+    pub max_rows_per_session: usize,
+    pub max_total_rows: usize,
+}
+
+impl Default for BcoRetentionPolicy {
+    fn default() -> Self {
+        Self {
+            ttl_ms: 7 * 24 * 60 * 60 * 1000,
+            max_rows_per_session: 200,
+            max_total_rows: 5000,
+        }
+    }
+}
+
+/// 精简索引模式写入 trace：只写 `normalized_turn_traces` 轻量元数据列，
+/// 置 `raw_json = NULL`，跳过 `session_turn_traces` 与 blob 双写。
+pub(crate) fn append_trace_slim_tx(
+    tx: &rusqlite::Transaction<'_>,
+    session_id: &str,
+    trace_order: usize,
+    trace: &TurnTraceRecord,
+) -> Result<(), String> {
+    let event_watermark = trace.sequence.unwrap_or(0);
+    tx.execute(
+        "INSERT OR REPLACE INTO normalized_turn_traces
+         (session_id, turn_id, trace_order, phase, provider_name, provider_model, provider_mode,
+          session_summary, fallback_reason, error, input_tokens, output_tokens, total_tokens,
+          first_token_latency_ms, turn_duration_ms, updated_at_ms, extension_json, raw_json, event_watermark)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, NULL, NULL, ?17)",
+        params![
+            session_id,
+            trace.turn_id,
+            trace_order,
+            trace.phase,
+            trace.provider_name,
+            trace.provider_model,
+            trace.provider_mode,
+            trace.session_summary,
+            trace.fallback_reason,
+            trace.error,
+            trace.input_tokens,
+            trace.output_tokens,
+            trace.total_tokens,
+            trace.first_token_latency_ms,
+            trace.turn_duration_ms,
+            trace.updated_at,
+            event_watermark,
+        ],
+    )
+    .map_err(|e| format!("append slim trace: {e}"))?;
+    Ok(())
+}
+
+/// 启动路径单次最多淘汰 `build_context_observations` 的行数，防止大库同步大事务写爆 WAL 阻塞监听就绪。
+pub const STARTUP_BCO_PRUNE_MAX_ROWS: usize = 16;
+
+/// 按 TTL 与单会话/全库条数上限淘汰 `build_context_observations` 过期与超限行（全量维护入口）。
+pub fn prune_build_context_observations_tx(
+    tx: &rusqlite::Transaction<'_>,
+    now_ms: u64,
+    policy: BcoRetentionPolicy,
+) -> Result<usize, String> {
+    let mut deleted = 0usize;
+    let cutoff = i64::try_from(now_ms.saturating_sub(policy.ttl_ms)).unwrap_or(i64::MAX);
+    deleted += tx
+        .execute(
+            "DELETE FROM build_context_observations WHERE created_at_ms < ?1",
+            params![cutoff],
+        )
+        .map_err(|e| format!("prune bco ttl: {e}"))?;
+
+    if policy.max_rows_per_session > 0 {
+        let mut stmt = tx
+            .prepare("SELECT DISTINCT session_id FROM build_context_observations")
+            .map_err(|e| format!("list bco sessions: {e}"))?;
+        let sids: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("query bco sessions: {e}"))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+        for sid in sids {
+            deleted += tx
+                .execute(
+                    "DELETE FROM build_context_observations
+                     WHERE session_id = ?1
+                       AND observation_ref NOT IN (
+                           SELECT observation_ref FROM build_context_observations
+                           WHERE session_id = ?1
+                           ORDER BY created_at_ms DESC, rowid DESC
+                           LIMIT ?2
+                       )",
+                    params![sid, i64::try_from(policy.max_rows_per_session).unwrap_or(i64::MAX)],
+                )
+                .map_err(|e| format!("prune bco per-session: {e}"))?;
+        }
+    }
+
+    if policy.max_total_rows > 0 {
+        deleted += tx
+            .execute(
+                "DELETE FROM build_context_observations
+                 WHERE rowid NOT IN (
+                     SELECT rowid FROM build_context_observations
+                     ORDER BY created_at_ms DESC, rowid DESC
+                     LIMIT ?1
+                 )",
+                params![i64::try_from(policy.max_total_rows).unwrap_or(i64::MAX)],
+            )
+            .map_err(|e| format!("prune bco global cap: {e}"))?;
+    }
+
+    Ok(deleted)
+}
+
+/// 按上限 `max_delete_rows` 分批淘汰 `build_context_observations`（启动路径专用，避免单事务删除大量 overflow pages 写爆 WAL）。
+pub fn prune_build_context_observations_bounded_tx(
+    tx: &rusqlite::Transaction<'_>,
+    now_ms: u64,
+    policy: BcoRetentionPolicy,
+    max_delete_rows: usize,
+) -> Result<usize, String> {
+    if max_delete_rows == 0 {
+        return Ok(0);
+    }
+    let mut remaining = max_delete_rows;
+    let mut deleted = 0usize;
+    let cutoff = i64::try_from(now_ms.saturating_sub(policy.ttl_ms)).unwrap_or(i64::MAX);
+
+    let ttl_deleted = tx
+        .execute(
+            "DELETE FROM build_context_observations
+             WHERE rowid IN (
+                 SELECT rowid FROM build_context_observations
+                 WHERE created_at_ms < ?1
+                 LIMIT ?2
+             )",
+            params![cutoff, i64::try_from(remaining).unwrap_or(i64::MAX)],
+        )
+        .map_err(|e| format!("prune bco bounded ttl: {e}"))?;
+    deleted += ttl_deleted;
+    remaining = remaining.saturating_sub(ttl_deleted);
+
+    if remaining > 0 && policy.max_rows_per_session > 0 {
+        let mut stmt = tx
+            .prepare("SELECT DISTINCT session_id FROM build_context_observations")
+            .map_err(|e| format!("list bco sessions: {e}"))?;
+        let sids: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("query bco sessions: {e}"))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+        let per_session_cap = i64::try_from(policy.max_rows_per_session).unwrap_or(i64::MAX);
+        for sid in sids {
+            if remaining == 0 {
+                break;
+            }
+            let session_deleted = tx
+                .execute(
+                    "DELETE FROM build_context_observations
+                     WHERE rowid IN (
+                         SELECT rowid FROM build_context_observations
+                         WHERE session_id = ?1
+                           AND observation_ref NOT IN (
+                               SELECT observation_ref FROM build_context_observations
+                               WHERE session_id = ?1
+                               ORDER BY created_at_ms DESC, rowid DESC
+                               LIMIT ?2
+                           )
+                         LIMIT ?3
+                     )",
+                    params![sid, per_session_cap, i64::try_from(remaining).unwrap_or(i64::MAX)],
+                )
+                .map_err(|e| format!("prune bco bounded per-session: {e}"))?;
+            deleted += session_deleted;
+            remaining = remaining.saturating_sub(session_deleted);
+        }
+    }
+
+    if remaining > 0 && policy.max_total_rows > 0 {
+        deleted += tx
+            .execute(
+                "DELETE FROM build_context_observations
+                 WHERE rowid IN (
+                     SELECT rowid FROM build_context_observations
+                     WHERE rowid NOT IN (
+                         SELECT rowid FROM build_context_observations
+                         ORDER BY created_at_ms DESC, rowid DESC
+                         LIMIT ?1
+                     )
+                     LIMIT ?2
+                 )",
+                params![
+                    i64::try_from(policy.max_total_rows).unwrap_or(i64::MAX),
+                    i64::try_from(remaining).unwrap_or(i64::MAX),
+                ],
+            )
+            .map_err(|e| format!("prune bco bounded global cap: {e}"))?;
+    }
+
+    Ok(deleted)
+}
+
+impl SqliteSessionBackend {
+    /// 启用轻量索引模式（真源在 `session-logs`，SQLite 停掉五重全量双写）。
+    #[must_use]
+    #[expect(clippy::fn_params_excessive_bools, reason = "Builder setter for slim index mode")]
+    pub fn with_slim_index_mode(mut self, slim: bool) -> Self {
+        self.slim_index_mode = slim;
+        self
+    }
+
+    pub fn is_slim_index_mode(&self) -> bool {
+        self.slim_index_mode
+    }
+
+    /// 构造默认启用轻量索引模式的 SQLite 后端。
+    pub fn new_slim(db_path: std::path::PathBuf) -> Self {
+        Self::new_with_trace_mode(db_path, crate::session::SeparateTraceTableMode::WriteSeparate)
+            .with_slim_index_mode(true)
+    }
+
+    /// 执行 `build_context_observations` TTL 与条数上限淘汰，返回删除行数。
+    pub fn prune_build_context_observations(
+        &self,
+        now_ms: u64,
+        policy: BcoRetentionPolicy,
+    ) -> Result<usize, String> {
+        let mut slot = self.connection()?;
+        let conn = slot
+            .as_mut()
+            .ok_or_else(|| "sqlite connection unavailable".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("begin bco prune tx: {e}"))?;
+        let deleted = prune_build_context_observations_tx(&tx, now_ms, policy)?;
+        tx.commit().map_err(|e| format!("commit bco prune tx: {e}"))?;
+        Ok(deleted)
+    }
+
+    /// 启动路径有界淘汰 `build_context_observations`，单次最多删除 `max_delete_rows` 行。
+    pub fn prune_build_context_observations_bounded(
+        &self,
+        now_ms: u64,
+        policy: BcoRetentionPolicy,
+        max_delete_rows: usize,
+    ) -> Result<usize, String> {
+        if max_delete_rows == 0 {
+            return Ok(0);
+        }
+        let mut slot = self.connection()?;
+        let conn = slot
+            .as_mut()
+            .ok_or_else(|| "sqlite connection unavailable".to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("begin bco bounded prune tx: {e}"))?;
+        let deleted =
+            prune_build_context_observations_bounded_tx(&tx, now_ms, policy, max_delete_rows)?;
+        tx.commit()
+            .map_err(|e| format!("commit bco bounded prune tx: {e}"))?;
+        Ok(deleted)
+    }
+}
+
+#[cfg(test)]
+mod slim_and_bco_tests {
+    use super::*;
+    use crate::session::SessionStore;
+
+    #[test]
+    fn slim_index_mode_stops_fivefold_sqlite_double_writes() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pony-slim-ssot-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("sessions.db");
+
+        let backend = SqliteSessionBackend::new_slim(db_path.clone());
+        assert!(backend.is_slim_index_mode());
+        let mut store = SessionStore::with_backend(Box::new(backend));
+        store.append_turn(
+            Some("s-slim"),
+            "hello slim",
+            "world slim",
+            Some(vec![serde_json::json!({"role": "user", "content": "native-msg"})]),
+            Vec::new(),
+        );
+        store.record_turn_trace(
+            Some("s-slim"),
+            TurnTraceRecord {
+                turn_id: "t1".into(),
+                title: "slim turn".into(),
+                phase: "completed".into(),
+                input_tokens: Some(12),
+                output_tokens: Some(34),
+                total_tokens: Some(46),
+                ..Default::default()
+            },
+        );
+
+        let conn = rusqlite::Connection::open(&db_path).expect("open db");
+        let legacy_trace_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM session_turn_traces WHERE session_id = 's-slim'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("legacy trace count");
+        assert_eq!(legacy_trace_count, 0, "slim mode must skip session_turn_traces");
+
+        let (phase, raw_json): (String, Option<String>) = conn
+            .query_row(
+                "SELECT phase, raw_json FROM normalized_turn_traces WHERE session_id = 's-slim' AND turn_id = 't1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("normalized_turn_traces metadata");
+        assert_eq!(phase, "completed");
+        assert!(raw_json.is_none(), "slim mode must omit raw_json");
+
+        let snapshot_count_non_null: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM normalized_history_nodes WHERE session_id = 's-slim' AND snapshot_json IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .expect("snapshot_json count");
+        assert_eq!(snapshot_count_non_null, 0, "slim mode must omit snapshot_json");
+
+        let transcript_json: Option<String> = conn
+            .query_row(
+                "SELECT provider_native_transcript_json FROM normalized_sessions WHERE session_id = 's-slim'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("provider_native_transcript_json");
+        assert!(transcript_json.is_none(), "slim mode must omit provider_native_transcript_json");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bco_retention_prunes_expired_ttl_and_enforces_row_caps() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pony-bco-prune-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("sessions.db");
+
+        let backend = SqliteSessionBackend::new_slim(db_path.clone());
+        let mut store = SessionStore::with_backend(Box::new(SqliteSessionBackend::new_slim(db_path.clone())));
+        let _ = store.append_turn(Some("s1"), "q1", "a1", None, Vec::new());
+        let _ = store.append_turn(Some("s2"), "q2", "a2", None, Vec::new());
+        {
+            let mut slot = backend.connection().expect("conn");
+            let conn = slot.as_mut().expect("init");
+            let obs_json = r#"{"requestFormat":"chat","messageCount":1,"imageCount":0,"toolCount":0,"temperature":0.0,"maxOutputTokens":1024}"#;
+            for (sid, ref_id, ts) in [
+                ("s1", "bco:t1:1", 1_000i64), // expired
+                ("s1", "bco:t2:2", 9_000),
+                ("s1", "bco:t3:3", 9_500),
+                ("s1", "bco:t4:4", 9_900),
+                ("s2", "bco:t5:5", 9_800),
+            ] {
+                conn.execute(
+                    "INSERT INTO build_context_observations (session_id, observation_ref, payload_json, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![sid, ref_id, obs_json, ts],
+                )
+                .expect("insert bco");
+            }
+        }
+
+        let deleted = backend
+            .prune_build_context_observations(
+                10_000,
+                BcoRetentionPolicy {
+                    ttl_ms: 2_000,
+                    max_rows_per_session: 2,
+                    max_total_rows: 3,
+                },
+            )
+            .expect("prune");
+        assert_eq!(deleted, 2);
+
+        let conn = rusqlite::Connection::open(&db_path).expect("reopen");
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM build_context_observations", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(remaining, 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bco_bounded_prune_caps_rows_per_call_and_converges() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("pony-bco-bounded-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("sessions.db");
+
+        let backend = SqliteSessionBackend::new_slim(db_path.clone());
+        let mut store = SessionStore::with_backend(Box::new(SqliteSessionBackend::new_slim(db_path.clone())));
+        let _ = store.append_turn(Some("s1"), "q1", "a1", None, Vec::new());
+        {
+            let mut slot = backend.connection().expect("conn");
+            let conn = slot.as_mut().expect("init");
+            let obs_json = r#"{"requestFormat":"chat","messageCount":1,"imageCount":0,"toolCount":0,"temperature":0.0,"maxOutputTokens":1024}"#;
+            for i in 0..10i64 {
+                conn.execute(
+                    "INSERT INTO build_context_observations (session_id, observation_ref, payload_json, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params!["s1", format!("bco:t:{i}"), obs_json, 1_000 + i],
+                )
+                .expect("insert bco");
+            }
+        }
+
+        let policy = BcoRetentionPolicy {
+            ttl_ms: 2_000,
+            max_rows_per_session: 200,
+            max_total_rows: 5000,
+        };
+        let first = backend
+            .prune_build_context_observations_bounded(10_000, policy, 3)
+            .expect("bounded prune 1");
+        assert_eq!(first, 3);
+        let conn = rusqlite::Connection::open(&db_path).expect("reopen");
+        let rem1: i64 = conn
+            .query_row("SELECT COUNT(*) FROM build_context_observations", [], |r| r.get(0))
+            .expect("count 1");
+        assert_eq!(rem1, 7);
+
+        for _ in 0..3 {
+            let _ = backend
+                .prune_build_context_observations_bounded(10_000, policy, 3)
+                .expect("bounded prune loop");
+        }
+        let final_pass = backend
+            .prune_build_context_observations_bounded(10_000, policy, 3)
+            .expect("bounded prune final");
+        assert_eq!(final_pass, 0);
+        let rem_final: i64 = conn
+            .query_row("SELECT COUNT(*) FROM build_context_observations", [], |r| r.get(0))
+            .expect("count final");
+        assert_eq!(rem_final, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

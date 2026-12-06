@@ -813,6 +813,21 @@ impl HostTurnEngine {
     }
 
 
+    fn maybe_renew_subagent_heartbeat(&self, session_id: &str, last_heartbeat: &mut Instant) {
+        if last_heartbeat.elapsed() < Duration::from_secs(5) {
+            return;
+        }
+        *last_heartbeat = Instant::now();
+        if let Some(tracker) = self.state_tracker.as_ref() {
+            let _ = tracker.heartbeat(
+                session_id,
+                Some("subagent_turn".to_string()),
+                now_unix_ms_subagent(),
+                None,
+            );
+        }
+    }
+
     fn finish_subagent_tracking(
         &self,
         session_id: &str,
@@ -827,6 +842,9 @@ impl HostTurnEngine {
                         Some("parent_cancelled".to_string()),
                         now,
                     );
+                }
+                SubagentTrackingOutcome::WaitingApproval(reason) => {
+                    tracker.mark_waiting_approval(session_id, None, Some(reason.to_string()), now);
                 }
                 SubagentTrackingOutcome::Failed(reason) => {
                     tracker.mark_failed(session_id, Some(reason.to_string()), now);
@@ -889,7 +907,7 @@ impl HostTurnEngine {
                 return Err(format!("write_scope_violation: subagent modified files outside allowed write_scopes {scopes:?}: {violations:?}"));
             }
         }
-        let outcome = if ctx.turn_result.phase == "failed" { SubagentTrackingOutcome::Failed("subagent_turn_failed") } else { SubagentTrackingOutcome::Completed };
+        let outcome = if ctx.turn_result.phase == crate::agent::runtime::SUSPENDED_TURN_PHASE { SubagentTrackingOutcome::WaitingApproval("subagent_waiting_approval") } else if ctx.turn_result.phase == "failed" { SubagentTrackingOutcome::Failed("subagent_turn_failed") } else { SubagentTrackingOutcome::Completed };
         self.finish_subagent_tracking(ctx.session_id, outcome);
         let mut final_text = if ctx.turn_result.assistant_message.trim().is_empty() { ctx.turn_result.session_summary } else { ctx.turn_result.assistant_message };
         if let Some(mut lease) = ctx.worktree_lease {
@@ -980,6 +998,7 @@ impl HostTurnEngine {
         let max_tokens = request.max_tokens;
         let parent_turn_cancel = request.cancellation.cloned();
         let turn_cancel = Arc::new(pony_protocol::budget::CancellationToken::new());
+        if let Some(tok) = child_token.as_ref() { let tc = Arc::clone(&turn_cancel); tok.on_cancel(move || tc.cancel()); }
         if parent_turn_cancel
             .as_deref()
             .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
@@ -1025,8 +1044,9 @@ impl HostTurnEngine {
         // 4) 超时与取消检测：`timeout_ms == 0` 时不设壁钟硬超时（由取消令牌/步数/Token预算控制）；
         // `timeout_ms > 0` 时保持 ≤100ms 粒度轮询并严格执行 `subagent_timeout`。
         let deadline = (request.timeout_ms > 0).then(|| Duration::from_millis(request.timeout_ms));
-        let started = Instant::now();
+        let (started, mut last_heartbeat) = (Instant::now(), Instant::now());
         loop {
+            self.maybe_renew_subagent_heartbeat(&session_id, &mut last_heartbeat);
             let external_cancelled = child_token
                 .as_ref()
                 .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
@@ -1161,7 +1181,6 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
             history: spec.history,
             images: Vec::new(),
             workspace_id: spec.workspace_id,
-            plan_execution_approval: None,
             tool_authorization_mode: None,
         })
     })) {
@@ -1531,6 +1550,7 @@ impl Drop for GitWorktreeLease {
 enum SubagentTrackingOutcome<'a> {
     Completed,
     Cancelled,
+    WaitingApproval(&'a str),
     Failed(&'a str),
 }
 
@@ -1926,6 +1946,131 @@ mod tests {
         assert!(
             token.is_cancelled(),
             "cancel_session 必须真正触发 CancellationToken::cancel()"
+        );
+    }
+
+    #[test]
+    fn finalize_subagent_ok_maps_suspended_phase_to_waiting_approval() {
+        let tracker = Arc::new(crate::agent::agent_state_tracker::AgentStateTracker::new(30_000));
+        let engine = HostTurnEngine::new().with_state_tracker(Arc::clone(&tracker));
+        let root = std::env::temp_dir();
+
+        let make_turn_result = |phase: &str| crate::agent::runtime::TurnResult {
+            event_id: None,
+            event_type: None,
+            event_version: None,
+            sequence: None,
+            emitted_at_ms: None,
+            phase: phase.to_string(),
+            provider_requested_name: String::new(),
+            provider_name: String::new(),
+            provider_protocol: String::new(),
+            provider_model: String::new(),
+            provider_source: String::new(),
+            provider_mode: String::new(),
+            fallback_reason: None,
+            build_context_observation: None,
+            input_tokens: None,
+            cache_hit_input_tokens: None,
+            reasoning_tokens: None,
+            output_tokens: None,
+            total_tokens: None,
+            first_token_latency_ms: None,
+            turn_duration_ms: None,
+            user_message: String::new(),
+            assistant_message: "ok".to_string(),
+            trace_steps: Vec::new(),
+            trace_timeline: Vec::new(),
+            tool_activities: Vec::new(),
+            provider_call_records: Vec::new(),
+            hook_trace_records: Vec::new(),
+            session_summary: String::new(),
+        };
+
+        let _ = engine
+            .finalize_subagent_ok(FinalizeSubagentCtx {
+                session_id: "sub-waiting",
+                turn_result: make_turn_result(crate::agent::runtime::SUSPENDED_TURN_PHASE),
+                cancelled: false,
+                post_check_scopes: None,
+                pre_turn_git_snapshot: None,
+                post_check_root: &root,
+                worktree_lease: None,
+            })
+            .expect("suspended subagent turn returns Ok");
+        let waiting_snap = tracker
+            .snapshot_at("sub-waiting", now_unix_ms_subagent())
+            .expect("waiting snapshot present");
+        assert_eq!(
+            waiting_snap.state,
+            pony_protocol::agent_state::AgentRuntimeStateKind::WaitingApproval
+        );
+        assert_eq!(
+            waiting_snap.blocking_reason.as_deref(),
+            Some("subagent_waiting_approval")
+        );
+
+        let _ = engine
+            .finalize_subagent_ok(FinalizeSubagentCtx {
+                session_id: "sub-failed",
+                turn_result: make_turn_result("failed"),
+                cancelled: false,
+                post_check_scopes: None,
+                pre_turn_git_snapshot: None,
+                post_check_root: &root,
+                worktree_lease: None,
+            })
+            .expect("failed phase returns Ok outcome");
+        assert_eq!(
+            tracker
+                .snapshot_at("sub-failed", now_unix_ms_subagent())
+                .unwrap()
+                .state,
+            pony_protocol::agent_state::AgentRuntimeStateKind::Failed
+        );
+
+        let _ = engine
+            .finalize_subagent_ok(FinalizeSubagentCtx {
+                session_id: "sub-done",
+                turn_result: make_turn_result("completed"),
+                cancelled: false,
+                post_check_scopes: None,
+                pre_turn_git_snapshot: None,
+                post_check_root: &root,
+                worktree_lease: None,
+            })
+            .expect("completed phase returns Ok outcome");
+        assert_eq!(
+            tracker
+                .snapshot_at("sub-done", now_unix_ms_subagent())
+                .unwrap()
+                .state,
+            pony_protocol::agent_state::AgentRuntimeStateKind::Idle
+        );
+    }
+
+    #[test]
+    fn maybe_renew_subagent_heartbeat_throttles_and_extends_lease() {
+        let tracker = Arc::new(crate::agent::agent_state_tracker::AgentStateTracker::new(30_000));
+        let engine = HostTurnEngine::new().with_state_tracker(Arc::clone(&tracker));
+        let now = now_unix_ms_subagent();
+        tracker.mark_working("sub-hb", Some("init".to_string()), now.saturating_sub(1_000), Some(30_000));
+        let initial_exp = tracker.snapshot_at("sub-hb", now).unwrap().lease_expires_at_ms.unwrap();
+
+        let mut recent = Instant::now();
+        engine.maybe_renew_subagent_heartbeat("sub-hb", &mut recent);
+        assert_eq!(
+            tracker.snapshot_at("sub-hb", now).unwrap().lease_expires_at_ms.unwrap(),
+            initial_exp,
+            "5s 内应节流，不刷新租约"
+        );
+
+        let mut stale = Instant::now() - Duration::from_secs(6);
+        engine.maybe_renew_subagent_heartbeat("sub-hb", &mut stale);
+        let renewed_exp = tracker.snapshot_at("sub-hb", now).unwrap().lease_expires_at_ms.unwrap();
+        assert!(
+            renewed_exp > initial_exp,
+            "超过 5s 后应自动续租心跳 ({renewed_exp} > {initial_exp})"
         );
     }
 

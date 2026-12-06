@@ -307,6 +307,28 @@ impl ExecutionControlRegistry {
         state.tokens.get(turn_id).cloned()
     }
 
+    /// P0-2：列出指定会话下所有仍在运行且尚未置位停止的 `turn_id`（供级联取消树联动停止）。
+    pub fn active_turn_ids_for_session(&self, session_id: &str) -> Vec<String> {
+        let target = session_id.trim();
+        if target.is_empty() {
+            return Vec::new();
+        }
+        let state = self.state.lock().unwrap_or_else(|e| {
+            tracing::warn!(target: "control_plane", error = %e, "[pony-agent] execution control lock poisoned");
+            e.into_inner()
+        });
+        state
+            .turns
+            .values()
+            .filter(|cp| {
+                cp.session_id.as_deref() == Some(target)
+                    && cp.status == "running"
+                    && cp.stop_requested_at_ms.is_none()
+            })
+            .map(|cp| cp.turn_id.clone())
+            .collect()
+    }
+
     pub fn is_stop_requested(&self, turn_id: &str) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| {
             tracing::warn!(target: "control_plane", error = %e, "[pony-agent] execution control lock poisoned");
@@ -321,7 +343,7 @@ impl ExecutionControlRegistry {
 
     /// 向正在运行的 turn 注入一条轮内插队（mid-turn steer）用户消息。
     /// 仅当该 turn 存在、仍处于 `running` 且尚未收到停止请求时受理。
-    pub fn inject_steer(&self, turn_id: &str, message: String) -> bool {
+    pub fn inject_steer(&self, turn_id: &str, message: &str) -> bool {
         let trimmed = message.trim().to_string();
         if trimmed.is_empty() {
             return false;
@@ -634,7 +656,7 @@ mod tests {
         let sig = registry.steer_signal("turn-steer-1").expect("steer signal must exist");
         assert!(!sig.load(Ordering::Acquire));
 
-        assert!(registry.inject_steer("turn-steer-1", "  补充一条约束  ".to_string()));
+        assert!(registry.inject_steer("turn-steer-1", "  补充一条约束  "));
         assert!(sig.load(Ordering::Acquire));
         assert!(registry.has_pending_steer("turn-steer-1"));
 
@@ -646,6 +668,19 @@ mod tests {
         // Stop requested ⇒ steer rejected
         let stop = registry.request_stop("turn-steer-1", StopReason::User);
         assert!(stop.accepted);
-        assert!(!registry.inject_steer("turn-steer-1", "晚到的消息".to_string()));
+        assert!(!registry.inject_steer("turn-steer-1", "晚到的消息"));
+    }
+
+    #[test]
+    fn active_turn_ids_for_session_filters_running_unstopped_turns() {
+        let reg = ExecutionControlRegistry::new();
+        reg.register_turn("t-run", Some("sess-1"), None);
+        reg.register_turn("t-stopped", Some("sess-1"), None);
+        reg.register_turn("t-other", Some("sess-2"), None);
+        let _ = reg.request_stop("t-stopped", StopReason::User);
+
+        let active = reg.active_turn_ids_for_session("sess-1");
+        assert_eq!(active, vec!["t-run".to_string()]);
+        assert!(reg.active_turn_ids_for_session("   ").is_empty());
     }
 }

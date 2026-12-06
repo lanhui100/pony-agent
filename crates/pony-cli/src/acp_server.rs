@@ -633,7 +633,6 @@ fn handle_session_prompt(
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
-            plan_execution_approval: None,
         },
     };
     let plane = Arc::clone(&state.control_plane);
@@ -1006,6 +1005,15 @@ pub fn run_acp_server_subcommand_if_requested() -> Option<i32> {
     Some(run_acp_server_cli(&argv[2..]))
 }
 
+/// 按 `--data-dir` 以稀疏懒装载打开 SQLite 会话库（仅装载轻量索引 + 同库 `pending_asks` 持久化存储，避免大库全量 OOM）。
+#[must_use]
+pub fn resolve_session_store(data_dir: Option<&std::path::Path>) -> SessionStore {
+    match data_dir {
+        Some(dir) => SessionStore::open_lazy_at(&dir.join("acp-sessions.db")),
+        None => SessionStore::open_lazy(),
+    }
+}
+
 fn run_acp_server_cli(args: &[String]) -> i32 {
     pony_agent_core::agent::otel::log::set_stderr_output(true);
     let mut workspace: Option<PathBuf> = None;
@@ -1040,10 +1048,7 @@ fn run_acp_server_cli(args: &[String]) -> i32 {
         }
     }
 
-    let store = match data_dir.as_ref() {
-        Some(dir) => SessionStore::open_sqlite_at(&dir.join("acp-sessions.db")),
-        None => SessionStore::new(),
-    };
+    let store = resolve_session_store(data_dir.as_deref());
     let mut builder = AgentRuntimeBuilder::new().session_store(store);
     if let Some(ws) = workspace {
         builder = builder.workspace_root(ws);

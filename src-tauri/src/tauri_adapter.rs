@@ -1,4 +1,5 @@
-use crate::agent::control_plane::{HostControlPlane, PreparedGraphRunStream};
+use crate::agent::control_plane::{HostControlPlane, PreparedGraphRunStream, StopTurnCommand};
+use crate::agent::stop_escalation::StopReason;
 use crate::agent::retry::{install_retry_observer, RetryNotice, RetryObserverGuard};
 use crate::agent::runtime::TurnStreamEvent;
 use crate::agent::turn_flow::TurnEventSink;
@@ -81,14 +82,27 @@ impl TurnEventSink for TauriTurnEventSink {
 
 /// wave-60 C6：清理守卫按 **turn_id** 回收表项（同会话其它轮次不受影响），
 /// 并注销该轮注册的事件出口（sink 生命周期与 turn 对齐，避免长跑进程里表项累积）。
+/// P0-2：收到级联取消后等待阻塞线程优雅收口的上限（1s）；超时后立即释放 `TurnTaskRegistry`
+/// 并发槽位，并将 sink 回收移交轻量后台 reaper，避免不可抢占的 `spawn_blocking` 永久锁死并发配额。
+const CANCEL_PREEMPTION_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
 struct TaskCleanupGuard {
     app: AppHandle,
     turn_id: String,
+    sink_detached: bool,
 }
 
 impl TaskCleanupGuard {
     fn new(app: AppHandle, turn_id: String) -> Self {
-        Self { app, turn_id }
+        Self {
+            app,
+            turn_id,
+            sink_detached: false,
+        }
+    }
+
+    fn detach_sink_cleanup(&mut self) {
+        self.sink_detached = true;
     }
 }
 
@@ -97,9 +111,11 @@ impl Drop for TaskCleanupGuard {
         self.app
             .state::<TurnTaskRegistry>()
             .unregister(&self.turn_id);
-        self.app
-            .state::<HostControlPlane>()
-            .unregister_turn_event_sink(&self.turn_id);
+        if !self.sink_detached {
+            self.app
+                .state::<HostControlPlane>()
+                .unregister_turn_event_sink(&self.turn_id);
+        }
     }
 }
 
@@ -118,7 +134,7 @@ async fn run_stream_task<F>(
 where
     F: FnOnce(&AppHandle, &TauriTurnEventSink) -> Result<(), String> + Send + 'static,
 {
-    let _cleanup = TaskCleanupGuard::new(app.clone(), turn_id.clone());
+    let mut cleanup = TaskCleanupGuard::new(app.clone(), turn_id.clone());
     // L3-A BLOCKING-4：sink/emitter 的注册**不在这里**（那已经在 spawn 之后，存在
     // "turn 可被 stop 却还没 sink" 的窗口）——统一由命令入口 `register_turn_sink`
     // 在 prepare 之后、spawn 之前同步完成。
@@ -141,21 +157,30 @@ where
         );
         f(&app_for_blocking, sink_for_task.as_ref())
     });
-    // P0-C：异步监督层——10s 定时心跳兜底（防 >30s 静默推理/工具假过期）+ cancel_tree 监听；
-    // 注意：取消唤醒后仍等待 blocking_handle 收口，确保 _cleanup (TaskCleanupGuard) 不在后台线程
-    // 仍活跃时过早注销 sink / TurnTaskRegistry。
+    // P0-2 / P0-C：异步监督层——10s 定时心跳兜底 + cancel_tree 即时抢占；
+    // 取消后立即联动 `stop_turn`（幂等），并给阻塞线程 1s 宽限期优雅收口；
+    // 若 1s 后仍未退出，立刻释放 `TurnTaskRegistry` 并发槽位，并由后台 reaper 等待线程退出后注销 sink。
     let mut heartbeat_tick = tokio::time::interval_at(
         tokio::time::Instant::now() + std::time::Duration::from_secs(10),
         std::time::Duration::from_secs(10),
     );
     let mut cancelled_observed = false;
+    let preemption_sleep = tokio::time::sleep(CANCEL_PREEMPTION_GRACE);
+    tokio::pin!(preemption_sleep);
     let result = loop {
         tokio::select! {
-            res = &mut blocking_handle => break res,
+            res = &mut blocking_handle => break Some(res),
             _ = heartbeat_tick.tick(), if !cancelled_observed => {
                 let plane = app.state::<HostControlPlane>();
                 if plane.cancel_tree().is_session_cancelled(&session_id) {
                     cancelled_observed = true;
+                    let _ = plane.stop_turn(StopTurnCommand {
+                        turn_id: turn_id.clone(),
+                        stop_reason: Some(StopReason::User),
+                    });
+                    preemption_sleep
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + CANCEL_PREEMPTION_GRACE);
                     eprintln!(
                         "[pony-agent] {task_kind} task turn={turn_id} session={session_id} observed cancel_tree cancellation"
                     );
@@ -170,21 +195,43 @@ where
             }
             () = cancel_token.cancelled(), if !cancelled_observed => {
                 cancelled_observed = true;
+                let _ = app.state::<HostControlPlane>().stop_turn(StopTurnCommand {
+                    turn_id: turn_id.clone(),
+                    stop_reason: Some(StopReason::User),
+                });
+                preemption_sleep
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + CANCEL_PREEMPTION_GRACE);
                 eprintln!(
                     "[pony-agent] {task_kind} task turn={turn_id} session={session_id} cancelled by cancel_tree"
                 );
             }
+            () = &mut preemption_sleep, if cancelled_observed => {
+                eprintln!(
+                    "[pony-agent] {task_kind} task turn={turn_id} session={session_id} preempted after {CANCEL_PREEMPTION_GRACE:?} cancel grace; releasing concurrency slot"
+                );
+                cleanup.detach_sink_cleanup();
+                let reaper_app = app.clone();
+                let reaper_turn_id = turn_id.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = blocking_handle.await;
+                    reaper_app
+                        .state::<HostControlPlane>()
+                        .unregister_turn_event_sink(&reaper_turn_id);
+                });
+                break None;
+            }
         }
     };
     match result {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => {
+        None | Some(Ok(Ok(()))) => Ok(()),
+        Some(Ok(Err(e))) => {
             eprintln!(
                 "[pony-agent] {task_kind} task turn={turn_id} session={session_id} failed: {e}"
             );
             Err(e)
         }
-        Err(e) => {
+        Some(Err(e)) => {
             eprintln!(
                 "[pony-agent] {task_kind} task turn={turn_id} session={session_id} join failed: {e}"
             );

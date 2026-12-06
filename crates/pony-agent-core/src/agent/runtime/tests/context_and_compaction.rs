@@ -38,7 +38,6 @@ fn run_turn_fails_when_attachment_persistence_fails() {
             name: Some("diagram.png".to_string()),
         }],
         workspace_id: None,
-        plan_execution_approval: None,
     });
 
     assert_eq!(result.phase, "failed");
@@ -196,7 +195,6 @@ fn runtime_can_rebuild_session_snapshot_and_retrieved_context_from_history_node(
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
     let second = runtime.run_turn(TurnInput {
         message: "第二问".to_string(),
@@ -211,7 +209,6 @@ fn runtime_can_rebuild_session_snapshot_and_retrieved_context_from_history_node(
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
     assert_eq!(first.assistant_message, "第一答");
     assert_eq!(second.assistant_message, "第二答");

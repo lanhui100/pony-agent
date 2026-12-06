@@ -272,3 +272,130 @@ async fn p2_b_acp_server_oversized_line_and_epipe_exit_cleanly() {
         .expect("server join ok");
     drop(client_tx);
 }
+
+#[tokio::test]
+async fn p2_b_acp_server_resolve_session_store_is_lazy_with_durable_ask_store() {
+    let tmp = std::env::temp_dir().join(format!("pony-acp-p2b-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&tmp).expect("create temp data dir");
+    let db_path = tmp.join("acp-sessions.db");
+    {
+        let mut seed = SessionStore::open_sqlite_at(&db_path);
+        seed.append_turn(Some("acp-hist-1"), "hi", "hello", None, Vec::new());
+        seed.append_turn(Some("acp-hist-2"), "ping", "pong", None, Vec::new());
+    }
+
+    let store = pony_cli::acp_server::resolve_session_store(Some(&tmp));
+    assert!(
+        store.is_sparse(),
+        "ponycli acp-server SQLite session store must open in sparse lazy mode"
+    );
+    assert!(
+        store.loaded_session_ids().is_empty(),
+        "ponycli acp-server must not eagerly load session contents at startup"
+    );
+    assert!(
+        store.ask_store().is_some(),
+        "ponycli acp-server SQLite session store must attach a durable ask_store"
+    );
+
+    let runtime = AgentRuntimeBuilder::new().session_store(store).build();
+    let sessions_handle = runtime.sessions_handle();
+    let plane = Arc::new(HostControlPlaneBuilder::new().runtime(runtime).build());
+    let (mut client_tx, server_rx) = tokio::io::duplex(64 * 1024);
+    let (server_tx, client_rx) = tokio::io::duplex(64 * 1024);
+    let (stop_tx, stop_rx) = watch::channel(false);
+
+    let server_plane = Arc::clone(&plane);
+    let server_task = tokio::spawn(async move {
+        serve_acp_stdio(server_plane, BufReader::new(server_rx), server_tx, stop_rx)
+            .await
+            .expect("acp server exits cleanly");
+    });
+    let mut client_in = BufReader::new(client_rx);
+
+    send_rpc(&mut client_tx, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+    let (resp, _) = read_until_id(&mut client_in, 1).await;
+    assert_eq!(resp["result"]["protocolVersion"], 1);
+
+    send_rpc(&mut client_tx, &json!({"jsonrpc":"2.0","id":2,"method":"session/list","params":{}})).await;
+    let (list_resp, _) = read_until_id(&mut client_in, 2).await;
+    let list_str = list_resp["result"]["sessions"].to_string();
+    assert!(list_str.contains("acp-hist-1"), "missing acp-hist-1: {list_str}");
+    assert!(list_str.contains("acp-hist-2"), "missing acp-hist-2: {list_str}");
+    assert!(
+        sessions_handle
+            .read()
+            .expect("sessions read")
+            .loaded_session_ids()
+            .is_empty(),
+        "session/list must not hydrate session contents"
+    );
+
+    send_rpc(&mut client_tx, &json!({
+        "jsonrpc":"2.0","id":3,"method":"session/subscribe",
+        "params":{"sessionId":"acp-hist-2","minTier":"detail"}
+    })).await;
+    let _ = read_until_id(&mut client_in, 3).await;
+
+    send_rpc(&mut client_tx, &json!({
+        "jsonrpc":"2.0","id":4,"method":"session/prompt",
+        "params":{"sessionId":"acp-hist-2","message":"follow up 2","turnId":"acp-hist-turn"}
+    })).await;
+    let (p_resp, _) = read_until_id(&mut client_in, 4).await;
+    assert_eq!(p_resp["result"]["accepted"], true);
+
+    let mut saw_turn = false;
+    for _ in 0..12 {
+        let msg = read_rpc(&mut client_in).await;
+        if msg["method"] == "session/update" && msg.to_string().contains("acp-hist-turn") {
+            saw_turn = true;
+            break;
+        }
+    }
+    assert!(saw_turn, "expected acp-hist-turn update");
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let guard = sessions_handle.read().expect("sessions read");
+            if guard
+                .get_session("acp-hist-2")
+                .is_some_and(|s| s.history.iter().any(|m| m.content.contains("follow up 2")))
+            {
+                break;
+            }
+            drop(guard);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("acp-hist-2 turn persisted");
+
+    {
+        let guard = sessions_handle.read().expect("sessions read");
+        assert_eq!(
+            guard.loaded_session_ids(),
+            vec!["acp-hist-2".to_string()],
+            "acp-hist-1 must remain unloaded"
+        );
+        let hist: Vec<&str> = guard
+            .get_session("acp-hist-2")
+            .expect("acp-hist-2 hydrated")
+            .history
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect();
+        assert!(
+            hist.starts_with(&["ping", "pong"]),
+            "existing history of acp-hist-2 must stay intact, got {hist:?}"
+        );
+    }
+
+    let _ = stop_tx.send(true);
+    drop(client_tx);
+    drop(client_in);
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("shutdown")
+        .expect("join");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
