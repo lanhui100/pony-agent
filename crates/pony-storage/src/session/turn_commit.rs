@@ -138,7 +138,7 @@ impl SessionStore {
         if !self.backend.supports_turn_events() {
             return Ok((None, None));
         }
-        match pony_protocol::turn_stream_types::flush_session_buffered_events(session_key) {
+        match self.event_flush.as_ref().map_or(Ok(0), |flush| flush(session_key)) {
             Ok(_) => match self.load_turn_events_checked(session_key, None) {
                 Ok(events) => {
                     if let Some(materialized) =
@@ -645,5 +645,42 @@ impl SessionStore {
 
         self.persist_trace_change(session_id, trace_action_from_mutation(mutation));
         self.save_session_to_backend(session_id);
+    }
+}
+
+pub(super) fn emit_session_event(
+    persist: Option<&Arc<pony_protocol::turn_stream_types::EventPersistFn>>,
+    session_id: &str,
+    turn_id: &str,
+    event: pony_protocol::turn_event::TurnEvent,
+) {
+    if let Some(persist) = persist {
+        persist(session_id, turn_id, event, false);
+    }
+}
+
+impl SessionStore {
+    /// 显式注入事件持久化与 flush 通道（由 HostControlPlaneBuilder 构造期绑定）。
+    pub fn set_event_channels(
+        &mut self,
+        persist: Option<Arc<pony_protocol::turn_stream_types::EventPersistFn>>,
+        flush: Option<Arc<pony_protocol::turn_stream_types::EventFlushFn>>,
+    ) {
+        self.event_persist = persist;
+        self.event_flush = flush;
+    }
+
+    pub fn set_event_persist(
+        &mut self,
+        persist: Option<Arc<pony_protocol::turn_stream_types::EventPersistFn>>,
+    ) {
+        self.event_persist = persist;
+    }
+
+    pub fn set_event_flush(
+        &mut self,
+        flush: Option<Arc<pony_protocol::turn_stream_types::EventFlushFn>>,
+    ) {
+        self.event_flush = flush;
     }
 }

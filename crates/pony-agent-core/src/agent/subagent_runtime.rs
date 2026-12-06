@@ -253,7 +253,6 @@ static SUBAGENT_ENGINE: OnceLock<Arc<dyn SubagentTurnEngine>> = OnceLock::new();
 
 /// 注册全局子代理引擎；重复注册返回 Err。
 pub fn set_subagent_engine(eng: Arc<dyn SubagentTurnEngine>) -> Result<(), String> {
-    crate::agent::ensure_runtime_bridges();
     SUBAGENT_ENGINE.set(eng).map_err(|_| {
         "subagent engine already set".to_string()
     })
@@ -456,7 +455,6 @@ impl SubagentRuntimeScope {
 
     /// 绑定或替换本作用域的子代理引擎。
     pub fn set_engine(&self, eng: Arc<dyn SubagentTurnEngine>) {
-        crate::agent::ensure_runtime_bridges();
         let mut guard = self
             .engine
             .write()
@@ -468,7 +466,6 @@ impl SubagentRuntimeScope {
     ///
     /// 主要用于隔离需要验证未接线 fail-closed / 无引擎回落路径的测试与受控场景。
     pub fn set_unwired(&self) {
-        crate::agent::ensure_runtime_bridges();
         let mut guard = self
             .engine
             .write()
