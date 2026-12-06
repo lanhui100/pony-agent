@@ -99,7 +99,6 @@ fn run_turn_fail_turn_policy_on_model_call_start_returns_failed_result_with_hook
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
 
     let request_bodies = server.finish();
@@ -158,7 +157,6 @@ fn run_turn_fail_turn_policy_on_finalize_boundary_persists_terminal_sync_hook_ev
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
 
     let request_bodies = server.finish();
@@ -475,7 +473,6 @@ fn turn_input_workspace_id_stamps_first_turn_and_is_idempotent() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: Some(registered.id.clone()),
-        plan_execution_approval: None,
     });
 
     let snapshot = runtime.load_session_snapshot(Some("ws-session"));
@@ -505,7 +502,6 @@ fn turn_input_workspace_id_stamps_first_turn_and_is_idempotent() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: Some("ws-proj-2".to_string()),
-        plan_execution_approval: None,
     });
     let snapshot2 = runtime.load_session_snapshot(Some("ws-session"));
     assert_eq!(
@@ -666,7 +662,6 @@ fn run_turn_write_success_clears_same_signature_counts_end_to_end() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
 
     // Assert
@@ -752,7 +747,6 @@ fn run_turn_resets_consecutive_failure_counter_on_success() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
-        plan_execution_approval: None,
     });
 
     // 失败-成功-失败-失败：没有连续 3 次同信号失败，turn 正常完成。

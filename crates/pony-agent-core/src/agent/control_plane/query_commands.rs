@@ -403,3 +403,26 @@ impl HostControlPlane {
         graph_runs.list_runs()
     }
 }
+
+fn activity_row_sort(left: &ModelMonitorActivityRow, right: &ModelMonitorActivityRow) -> Ordering {
+    right
+        .call_count
+        .cmp(&left.call_count)
+        .then_with(|| left.label.cmp(&right.label))
+}
+
+fn hook_row_sort(left: &ModelMonitorHookRow, right: &ModelMonitorHookRow) -> Ordering {
+    right
+        .call_count
+        .cmp(&left.call_count)
+        .then_with(|| left.label.cmp(&right.label))
+}
+
+pub(super) fn hook_class_key(hook_class: &crate::agent::hooks::HookClass) -> &'static str {
+    match hook_class {
+        crate::agent::hooks::HookClass::Observe => "observe",
+        crate::agent::hooks::HookClass::Guard => "guard",
+        crate::agent::hooks::HookClass::Transform => "transform",
+        crate::agent::hooks::HookClass::SideEffect => "side_effect",
+    }
+}

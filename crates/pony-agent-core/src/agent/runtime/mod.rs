@@ -528,7 +528,6 @@ impl AgentRuntime {
             turn_id: facts.turn_id.clone(),
             workspace_root: resolved_workspace_root,
             host_control_available: true,
-            plan_execution_approval: input.plan_execution_approval.clone(),
             tool_authorization_mode: input.tool_authorization_mode.clone(),
             turn_cancellation: self.turn_cancellation.clone(),
             // B161：生产注入 ACP 权限 handler（Ask 面板往返入口）。

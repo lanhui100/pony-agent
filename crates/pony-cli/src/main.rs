@@ -567,7 +567,6 @@ fn run_single_turn(
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: workspace_id.map(str::to_string),
-            plan_execution_approval: None,
             tool_authorization_mode: authorization,
         },
     };

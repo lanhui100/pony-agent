@@ -4,20 +4,30 @@
 //! 并提供终态容量淘汰与防迟到心跳复活保护。
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use pony_protocol::agent_state::{AgentRuntimeStateKind, AgentRuntimeStateSnapshot};
+use serde::{Deserialize, Serialize};
 
 /// 默认活跃心跳租约时长（30 秒）。
 pub const DEFAULT_AGENT_LEASE_TTL_MS: u64 = 30_000;
 
 /// 终态记录保留上限（超出时淘汰最早更新的终态记录，活跃态永不淘汰）。
 const MAX_TERMINAL_ENTRIES: usize = 256;
+static TMP_FILE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedLeaseState {
+    owner_pid: u32,
+    entries: HashMap<String, AgentRuntimeStateSnapshot>,
+}
 
 #[derive(Debug)]
 pub struct AgentStateTracker {
     entries: Mutex<HashMap<String, AgentRuntimeStateSnapshot>>,
     default_lease_ttl_ms: u64,
+    lease_store_path: Option<PathBuf>,
 }
 
 impl Default for AgentStateTracker {
@@ -31,6 +41,122 @@ impl AgentStateTracker {
         Self {
             entries: Mutex::new(HashMap::new()),
             default_lease_ttl_ms: default_lease_ttl_ms.max(1_000),
+            lease_store_path: None,
+        }
+    }
+
+    /// B1796122744543：带持久化租约文件的状态追踪器。
+    ///
+    /// 启动装载时自动执行重启恢复：
+    /// - 凡属于前序进程（`owner_pid != current_pid`）的 `Working` 租约立即转为 `Interrupted`；
+    /// - 凡在 `now_ms` 已过期的 `Working` / `Cooldown` 租约按 `effective_at(now_ms)` 自动收口；
+    /// - 恢复后的快照立即原子写回磁盘。
+    pub fn with_persistence(default_lease_ttl_ms: u64, path: PathBuf, now_ms: u64) -> Self {
+        let mut entries = HashMap::new();
+        let mut needs_flush = false;
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            match serde_json::from_str::<PersistedLeaseState>(&raw) {
+                Ok(persisted) => {
+                    let pid_changed = persisted.owner_pid != std::process::id();
+                    for (sid, snap) in persisted.entries {
+                        let recovered =
+                            if snap.state == AgentRuntimeStateKind::Working && pid_changed {
+                                needs_flush = true;
+                                AgentRuntimeStateSnapshot {
+                                    session_id: snap.session_id,
+                                    state: AgentRuntimeStateKind::Interrupted,
+                                    phase_detail: Some("interrupted_on_restart".to_string()),
+                                    started_at_ms: snap.started_at_ms,
+                                    updated_at_ms: now_ms,
+                                    lease_expires_at_ms: None,
+                                    blocking_reason: Some("process_restarted".to_string()),
+                                    pending_ask_id: None,
+                                    allowed_actions: AgentRuntimeStateKind::Interrupted
+                                        .default_allowed_actions(),
+                                }
+                            } else {
+                                let eff = snap.effective_at(now_ms);
+                                if eff.state != snap.state {
+                                    needs_flush = true;
+                                }
+                                eff
+                            };
+                        entries.insert(sid, recovered);
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "agent_state_tracker",
+                        path = %path.display(),
+                        error = %error,
+                        "[pony-agent] failed to parse persisted agent lease file; starting clean"
+                    );
+                }
+            }
+        }
+        Self::evict_terminal_if_needed(&mut entries);
+        if needs_flush {
+            Self::persist_entries(&path, &entries);
+        }
+        Self {
+            entries: Mutex::new(entries),
+            default_lease_ttl_ms: default_lease_ttl_ms.max(1_000),
+            lease_store_path: Some(path),
+        }
+    }
+
+    fn persist_entries(path: &Path, entries: &HashMap<String, AgentRuntimeStateSnapshot>) {
+        if let Some(parent) = path.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                tracing::warn!(
+                    target: "agent_state_tracker",
+                    path = %path.display(),
+                    error = %error,
+                    "[pony-agent] failed to create parent dir for lease store"
+                );
+                return;
+            }
+        }
+        let payload = PersistedLeaseState {
+            owner_pid: std::process::id(),
+            entries: entries.clone(),
+        };
+        let Ok(json) = serde_json::to_string_pretty(&payload) else {
+            return;
+        };
+        let seq = TMP_FILE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_name = format!(
+            "{}.tmp.{}.{}",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("agent-leases.json"),
+            std::process::id(),
+            seq
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        if let Err(error) = std::fs::write(&tmp_path, json) {
+            tracing::warn!(
+                target: "agent_state_tracker",
+                path = %tmp_path.display(),
+                error = %error,
+                "[pony-agent] failed to write temp lease file"
+            );
+            return;
+        }
+        if let Err(error) = std::fs::rename(&tmp_path, path) {
+            tracing::warn!(
+                target: "agent_state_tracker",
+                path = %path.display(),
+                error = %error,
+                "[pony-agent] failed to atomically replace lease file"
+            );
+            let _ = std::fs::remove_file(&tmp_path);
+        }
+    }
+
+    fn persist_if_configured(&self, entries: &HashMap<String, AgentRuntimeStateSnapshot>) {
+        if let Some(path) = self.lease_store_path.as_deref() {
+            Self::persist_entries(path, entries);
         }
     }
 
@@ -97,6 +223,7 @@ impl AgentStateTracker {
             allowed_actions: AgentRuntimeStateKind::Working.default_allowed_actions(),
         };
         guard.insert(session_id.to_string(), snap.clone());
+        self.persist_if_configured(&guard);
         snap
     }
 
@@ -133,6 +260,7 @@ impl AgentStateTracker {
             allowed_actions: AgentRuntimeStateKind::Working.default_allowed_actions(),
         };
         guard.insert(session_id.to_string(), snap.clone());
+        self.persist_if_configured(&guard);
         Some(snap)
     }
 
@@ -161,6 +289,7 @@ impl AgentStateTracker {
             allowed_actions: AgentRuntimeStateKind::WaitingApproval.default_allowed_actions(),
         };
         guard.insert(session_id.to_string(), snap.clone());
+        self.persist_if_configured(&guard);
         snap
     }
 
@@ -188,6 +317,7 @@ impl AgentStateTracker {
             allowed_actions: AgentRuntimeStateKind::WaitingExternal.default_allowed_actions(),
         };
         guard.insert(session_id.to_string(), snap.clone());
+        self.persist_if_configured(&guard);
         snap
     }
 
@@ -216,6 +346,7 @@ impl AgentStateTracker {
             allowed_actions: AgentRuntimeStateKind::Cooldown.default_allowed_actions(),
         };
         guard.insert(session_id.to_string(), snap.clone());
+        self.persist_if_configured(&guard);
         snap
     }
 
@@ -244,6 +375,7 @@ impl AgentStateTracker {
         };
         guard.insert(session_id.to_string(), snap.clone());
         Self::evict_terminal_if_needed(&mut guard);
+        self.persist_if_configured(&guard);
         snap
     }
 
@@ -272,6 +404,7 @@ impl AgentStateTracker {
         };
         guard.insert(session_id.to_string(), snap.clone());
         Self::evict_terminal_if_needed(&mut guard);
+        self.persist_if_configured(&guard);
         snap
     }
 
@@ -284,6 +417,7 @@ impl AgentStateTracker {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(session_id.to_string(), snap.clone());
         Self::evict_terminal_if_needed(&mut guard);
+        self.persist_if_configured(&guard);
         snap
     }
 
@@ -293,7 +427,9 @@ impl AgentStateTracker {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.remove(session_id);
+        if guard.remove(session_id).is_some() {
+            self.persist_if_configured(&guard);
+        }
     }
 
     /// 扫描并回收所有心跳租约已过期的 `Working` 会话（转为 `Interrupted`）与已到期 `Cooldown` 会话（转为 `Idle`）。
@@ -311,6 +447,9 @@ impl AgentStateTracker {
             }
         }
         Self::evict_terminal_if_needed(&mut guard);
+        if !reaped.is_empty() {
+            self.persist_if_configured(&guard);
+        }
         reaped
     }
 
@@ -361,5 +500,82 @@ mod tests {
             tracker.snapshot_at("c1", 6_000).unwrap().state,
             AgentRuntimeStateKind::Idle
         );
+    }
+
+    #[test]
+    fn persisted_working_lease_recovers_as_interrupted_on_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "pony-agent-lease-restart-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let path = dir.join("agent-leases.json");
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let mut stale_entries = HashMap::new();
+        stale_entries.insert(
+            "crashed-sess".to_string(),
+            AgentRuntimeStateSnapshot {
+                session_id: "crashed-sess".to_string(),
+                state: AgentRuntimeStateKind::Working,
+                phase_detail: Some("calling_model".to_string()),
+                started_at_ms: Some(1_000),
+                updated_at_ms: 2_000,
+                lease_expires_at_ms: Some(99_000),
+                blocking_reason: None,
+                pending_ask_id: None,
+                allowed_actions: AgentRuntimeStateKind::Working.default_allowed_actions(),
+            },
+        );
+        let stale = PersistedLeaseState {
+            owner_pid: std::process::id().wrapping_add(99_999),
+            entries: stale_entries,
+        };
+        std::fs::write(&path, serde_json::to_string(&stale).expect("serialize"))
+            .expect("write stale lease");
+
+        let recovered = AgentStateTracker::with_persistence(30_000, path.clone(), 5_000);
+        let snap = recovered
+            .snapshot_at("crashed-sess", 5_000)
+            .expect("recovered snapshot present");
+        assert_eq!(snap.state, AgentRuntimeStateKind::Interrupted);
+        assert_eq!(snap.blocking_reason.as_deref(), Some("process_restarted"));
+        assert!(recovered
+            .heartbeat("crashed-sess", Some("late".to_string()), 5_500, None)
+            .is_none());
+
+        recovered.mark_working("expiring-sess", Some("tool".to_string()), 10_000, Some(5_000));
+        let reloaded = AgentStateTracker::with_persistence(30_000, path.clone(), 20_000);
+        assert_eq!(
+            reloaded.snapshot_at("expiring-sess", 20_000).unwrap().state,
+            AgentRuntimeStateKind::Interrupted
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupted_lease_file_falls_back_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "pony-agent-lease-corrupt-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let path = dir.join("agent-leases.json");
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        std::fs::write(&path, "{ not valid json !!!").expect("write corrupt lease file");
+
+        let tracker = AgentStateTracker::with_persistence(30_000, path.clone(), 1_000);
+        assert!(tracker.snapshot_at("any", 1_000).is_none());
+
+        tracker.mark_working("fresh-sess", Some("running".to_string()), 2_000, Some(10_000));
+        let reloaded = AgentStateTracker::with_persistence(30_000, path.clone(), 3_000);
+        assert_eq!(
+            reloaded.snapshot_at("fresh-sess", 3_000).unwrap().state,
+            AgentRuntimeStateKind::Working
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

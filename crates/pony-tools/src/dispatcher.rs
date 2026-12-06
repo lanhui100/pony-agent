@@ -68,11 +68,6 @@ pub struct DispatchContext {
     /// `interaction_unavailable` instead of persisting a pending request.
     #[serde(default = "default_host_control_available")]
     pub host_control_available: bool,
-    /// W36 / PA-141（方案 b）：宿主注入的 Draft→Executing 审批证据。仅由宿主经
-    /// `DispatchContext`（或 `TurnInput` 透传）携带；模型工具参数**不是**审批来源（C-141-3）。
-    /// 绑定 `(session_id, plan_id)` 并带 TTL（`now_ms < expires_at_ms` 才有效，C-141-4/5）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan_execution_approval: Option<PlanExecutionApproval>,
     /// 前端传入的授权模式：read_only | workspace_write | full_access
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_authorization_mode: Option<String>,
@@ -96,15 +91,6 @@ pub struct DispatchContext {
     pub sanitize_env: bool,
 }
 
-/// 宿主审批证据（PA-141，C-141-1 serde 形状冻结：camelCase）。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlanExecutionApproval {
-    pub session_id: String,
-    pub plan_id: String,
-    pub expires_at_ms: u64,
-}
-
 fn default_host_control_available() -> bool {
     true
 }
@@ -117,7 +103,6 @@ impl Default for DispatchContext {
             turn_id: None,
             workspace_root: None,
             host_control_available: true,
-            plan_execution_approval: None,
             tool_authorization_mode: None,
             turn_cancellation: None, acp_permission: None,
             turn_kind: crate::turn_kind::TurnKind::DirectHuman,
@@ -404,6 +389,10 @@ pub struct DispatchError {
     pub code: String,
     pub message: String,
     pub cancelled: bool,
+    /// Optional structured JSON payload produced by a bridged handler (e.g. `Run` returning
+    /// `non_zero_exit` with `stdout`/`stderr`/`exitCode`). Preserved verbatim by `into_outcome`
+    /// so models can inspect real command diagnostics instead of only a bare error message.
+    pub structured_output: Option<String>,
 }
 
 impl DispatchError {
@@ -412,6 +401,7 @@ impl DispatchError {
             code: code.into(),
             message: message.into(),
             cancelled: false,
+            structured_output: None,
         }
     }
 
@@ -420,15 +410,14 @@ impl DispatchError {
             code: "cancelled".to_string(),
             message: message.into(),
             cancelled: true,
+            structured_output: None,
         }
     }
 
     pub fn into_outcome(self, tool_name: &str) -> ToolOutcome {
         let status = if self.cancelled { "aborted" } else { "error" };
-        ToolOutcome::from_legacy_result(ToolResult {
-            tool_name: tool_name.to_string(),
-            status: status.to_string(),
-            output: json!({
+        let output = self.structured_output.unwrap_or_else(|| {
+            json!({
                 "ok": false,
                 "error": {
                     // Stage1 双写（A1）：kind 与 code 并存且值一致，message 语义不变。
@@ -437,26 +426,70 @@ impl DispatchError {
                     "message": self.message,
                 }
             })
-            .to_string(),
+            .to_string()
+        });
+        ToolOutcome::from_legacy_result(ToolResult {
+            tool_name: tool_name.to_string(),
+            status: status.to_string(),
+            output,
             duration_ms: 0,
         })
     }
 }
 
+fn is_well_formed_error_code(code: &str) -> bool {
+    !code.is_empty()
+        && code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn parse_structured_handler_failure(raw: &str) -> Option<DispatchError> {
+    if !raw.trim_start().starts_with('{') {
+        return None;
+    }
+    let mut value = serde_json::from_str::<Value>(raw).ok()?;
+    let obj = value.as_object_mut()?;
+    if obj.get("ok").and_then(Value::as_bool) != Some(false) {
+        return None;
+    }
+    let error = obj.get_mut("error")?.as_object_mut()?;
+    let code = error.get("code").and_then(Value::as_str)?.trim().to_string();
+    let err_message = error
+        .get("message")
+        .and_then(Value::as_str)?
+        .trim()
+        .to_string();
+    if !is_well_formed_error_code(&code) || err_message.is_empty() {
+        return None;
+    }
+    // 保证 Stage1 双写（A1）：`error.kind` 与 `error.code` 并存。
+    if error.get("kind").and_then(Value::as_str).is_none() {
+        error.insert("kind".to_string(), Value::String(code.clone()));
+    }
+    let normalized = serde_json::to_string(&value).ok()?;
+    Some(DispatchError {
+        cancelled: code == "tool_cancelled",
+        code,
+        message: err_message,
+        structured_output: Some(normalized),
+    })
+}
+
 /// Build a fail-closed `DispatchError` from a handler `Err`. Composite and bridged handlers signal
-/// structured errors as `code: message`; the code is preserved verbatim so consumers can branch on
-/// `error.code` instead of everything collapsing to `handler_error` (phase-3 review P2-2). Only
-/// well-formed `code: message` prefixes (alphanumeric/dash/underscore code) are lifted; everything
-/// else falls back to the generic `handler_error`.
+/// structured errors either as a full `{ "ok": false, "error": { "code", "message", ... }, ... }`
+/// JSON payload (preserving diagnostic fields like `stdout`/`stderr`/`exitCode`) or as
+/// `code: message`; the code is preserved verbatim so consumers can branch on `error.code` instead
+/// of everything collapsing to `handler_error` (phase-3 review P2-2). Only well-formed codes
+/// (alphanumeric/dash/underscore) are lifted; everything else falls back to `handler_error`.
 pub fn handler_failure(message: String) -> DispatchError {
+    if let Some(structured) = parse_structured_handler_failure(&message) {
+        return structured;
+    }
     if let Some((code, rest)) = message.split_once(':') {
         let code = code.trim();
         let rest = rest.trim();
-        let well_formed = !code.is_empty()
-            && !rest.is_empty()
-            && code
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        let well_formed = !rest.is_empty() && is_well_formed_error_code(code);
         if well_formed {
             // wave-62 C5：桥接层把 `Run` 的取消结果转成 `tool_cancelled: …` —— 它属于**取消**
             // 语义（legacy status = `aborted`），但**错误码必须原样保留** `tool_cancelled`
@@ -466,6 +499,7 @@ pub fn handler_failure(message: String) -> DispatchError {
                     code: code.to_string(),
                     message: rest.to_string(),
                     cancelled: true,
+                    structured_output: None,
                 };
             }
             return DispatchError::new(code.to_string(), rest.to_string());
@@ -1553,7 +1587,15 @@ impl Inner {
                     duration_ms: started.elapsed().as_millis() as u64,
                 })
             }
-            Err(error) => error.into_outcome(&request.descriptor_id),
+            Err(mut error) => {
+                if let Some(ref structured) = error.structured_output {
+                    let bytes = u64::try_from(structured.len()).unwrap_or(u64::MAX);
+                    if ledger.reserve_bytes(bytes).is_err() {
+                        error.structured_output = None;
+                    }
+                }
+                error.into_outcome(&request.descriptor_id)
+            }
         }
     }
 
