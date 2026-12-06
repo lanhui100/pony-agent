@@ -143,6 +143,8 @@ pub struct HostControlPlane {
     /// P2-A：实例级实时 SSE/控制面事件总线（按会话重放 + 分级过滤广播）。
     event_bus: Arc<crate::agent::sse_adapter::ControlPlaneEventBus>,
     plugin_sidecars: Arc<pony_tools::plugin_host::PluginSidecarManager>,
+    /// P1-1：按控制面实例隔离的会话级工具白/黑名单与角色预设注册表。
+    session_policies: Arc<pony_tools::governed_executor::SessionPolicyRegistry>,
 }
 
 impl HostControlPlane {
@@ -161,6 +163,7 @@ impl HostControlPlane {
 
 pub struct HostControlPlaneBuilder {
     runtime: Option<AgentRuntime>,
+    runtime_builder: Option<AgentRuntimeBuilder>,
     execution_control: Option<ExecutionControlRegistry>,
     graph_runs: Option<GraphRunStore>,
     graph_runner: Option<GraphRunner>,
@@ -333,6 +336,7 @@ impl HostControlPlaneBuilder {
     pub fn new() -> Self {
         Self {
             runtime: None,
+            runtime_builder: None,
             execution_control: None,
             graph_runs: None,
             graph_runner: None,
@@ -356,11 +360,13 @@ impl HostControlPlaneBuilder {
 
     pub fn runtime(mut self, runtime: AgentRuntime) -> Self {
         self.runtime = Some(runtime);
+        self.runtime_builder = None;
         self
     }
 
     pub fn runtime_builder(mut self, runtime_builder: AgentRuntimeBuilder) -> Self {
-        self.runtime = Some(runtime_builder.build());
+        self.runtime_builder = Some(runtime_builder);
+        self.runtime = None;
         self
     }
 
@@ -426,6 +432,14 @@ impl HostControlPlaneBuilder {
         config: crate::agent::priority_queue::SubagentQueueConfig,
     ) -> Self {
         self.subagent_queue_config = Some(config);
+        self
+    }
+
+    /// P1-1：启用生产默认有界优先级排队队列（深度 32、等待 30s），替代超限直接 `subagent_busy` 拒单。
+    #[must_use]
+    pub fn with_default_subagent_queue(mut self) -> Self {
+        self.subagent_queue_config =
+            Some(crate::agent::priority_queue::SubagentQueueConfig::production_default());
         self
     }
 
@@ -500,8 +514,16 @@ impl HostControlPlaneBuilder {
 
     pub fn build(self) -> HostControlPlane {
         let has_custom_goal_scope = self.goal_scope.is_some();
+        let session_policies = Arc::new(pony_tools::governed_executor::SessionPolicyRegistry::new());
         let (cooldown_registry, subagent_scope, cancel_tree, agent_state_tracker, goal_scope, mut runtime) =
-            agent_state_commands::build_p0_infra_and_runtime(self.runtime, self.goal_scope, self.subagent_queue_config, self.lease_store_path);
+            agent_state_commands::build_p0_infra_and_runtime(
+                self.runtime,
+                self.runtime_builder,
+                self.goal_scope,
+                self.subagent_queue_config,
+                Arc::clone(&session_policies),
+                self.lease_store_path,
+            );
         let capability_registry = runtime.capability_registry_handle();
         let sessions_rwlock = runtime.sessions_handle();
         // PA-091：注册事件持久化通道（缓冲 + turn 终态 flush）。
@@ -568,6 +590,7 @@ impl HostControlPlaneBuilder {
             session_cache: agent_state_commands::resolve_session_cache(self.session_cache_config),
             event_bus: Arc::new(crate::agent::sse_adapter::ControlPlaneEventBus::new()),
             plugin_sidecars: agent_state_commands::init_plugin_sidecars(self.load_local_plugins.then(pony_tools::plugin_host::bundle::PluginRegistry::default_local), &ask_dispatcher),
+            session_policies,
         }
     }
 }

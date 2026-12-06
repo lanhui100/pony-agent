@@ -90,6 +90,8 @@ pub struct SubagentRunRequest<'a> {
     pub cancellation: Option<&'a Arc<pony_protocol::budget::CancellationToken>>,
     /// 阶段 ③：是否为写型子智能体创建独立 Git Worktree 隔离目录。
     pub use_worktree: bool,
+    /// P1-1：可选会话级角色权限预设（合并工具白/黑名单与默认步数/Token预算上限）。
+    pub role_preset: Option<pony_tools::governed_executor::SessionRolePreset>,
 }
 
 impl<'a> SubagentRunRequest<'a> {
@@ -114,6 +116,7 @@ impl<'a> SubagentRunRequest<'a> {
             max_tokens: None,
             cancellation: None,
             use_worktree: false,
+            role_preset: None,
         }
     }
 }
@@ -506,6 +509,11 @@ impl SubagentRuntimeScope {
 
     pub fn queue_len(&self) -> usize {
         self.permit_queue.queue_len()
+    }
+
+    /// P1-1：返回当前作用域有界优先级队列的实时背压指标快照。
+    pub fn queue_metrics(&self) -> crate::agent::priority_queue::SubagentQueueMetrics {
+        self.permit_queue.metrics()
     }
 
     /// 实例作用域瞬时准入门：与既有 `prompt_too_large` / `subagent_busy` 契约完全一致。
@@ -991,8 +999,9 @@ impl HostTurnEngine {
         let shared_sessions = self.shared_sessions.clone();
         let effective_write_scopes = request.write_scopes.map(<[String]>::to_vec);
         let tool_surface_policy = build_subagent_tool_surface_policy(request, effective_write_scopes.as_deref());
-        let max_tool_followups = request.max_tool_followups;
-        let max_tokens = request.max_tokens;
+        let preset_policy = request.role_preset.map(pony_tools::governed_executor::SessionToolPolicy::from_preset);
+        let max_tool_followups = request.max_tool_followups.or_else(|| preset_policy.as_ref().and_then(|p| p.max_tool_followups));
+        let max_tokens = request.max_tokens.or_else(|| preset_policy.as_ref().and_then(|p| p.max_tokens));
         let parent_turn_cancel = request.cancellation.cloned();
         let turn_cancel = Arc::new(pony_protocol::budget::CancellationToken::new());
         if let Some(tok) = child_token.as_ref() { let tc = Arc::clone(&turn_cancel); tok.on_cancel(move || tc.cancel()); }
@@ -1185,6 +1194,18 @@ fn build_subagent_tool_surface_policy(
         Some(items) => items.to_vec(),
         None => DEFAULT_SUBAGENT_DENIED_TOOLS.iter().map(|name| (*name).to_string()).collect(),
     };
+    let mut allowed = request.allowed_tools.map(<[String]>::to_vec);
+    if let Some(preset) = request.role_preset {
+        let preset_policy = pony_tools::governed_executor::SessionToolPolicy::from_preset(preset);
+        for item in preset_policy.denied_tools {
+            if !denied.iter().any(|d| d.eq_ignore_ascii_case(&item)) {
+                denied.push(item);
+            }
+        }
+        if allowed.is_none() {
+            allowed = preset_policy.allowed_tools;
+        }
+    }
     if effective_write_scopes.is_some() && !denied.iter().any(|item| item == "job_start") {
         denied.push("job_start".to_string());
     }
@@ -1194,7 +1215,7 @@ fn build_subagent_tool_surface_policy(
         }
     }
     crate::agent::runtime::ToolSurfacePolicy {
-        allowed_tools: request.allowed_tools.map(<[String]>::to_vec),
+        allowed_tools: allowed,
         denied_tools: denied,
     }
 }
@@ -1935,6 +1956,23 @@ mod tests {
             token.is_cancelled(),
             "cancel_session 必须真正触发 CancellationToken::cancel()"
         );
+    }
+
+    #[test]
+    fn build_subagent_tool_surface_policy_merges_role_preset_denies() {
+        let mut req = SubagentRunRequest::new("audit", 5_000);
+        req.role_preset = Some(pony_tools::governed_executor::SessionRolePreset::BackgroundWorker);
+        let policy = build_subagent_tool_surface_policy(&req, None);
+        assert!(!policy.is_allowed("ask_user"));
+        assert!(!policy.is_allowed("Ask"));
+        assert!(!policy.is_allowed("subagent"));
+        assert!(policy.is_allowed("workspace_read_file"));
+
+        req.role_preset = Some(pony_tools::governed_executor::SessionRolePreset::ReadOnlyAuditor);
+        let ro_policy = build_subagent_tool_surface_policy(&req, None);
+        assert!(!ro_policy.is_allowed("workspace_write_file"));
+        assert!(!ro_policy.is_allowed("workspace_run_command"));
+        assert!(ro_policy.is_allowed("workspace_read_file"));
     }
 
     #[test]
