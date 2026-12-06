@@ -143,6 +143,18 @@ function resumeFollowTail() {
   void scrollOutputToBottom();
 }
 
+function toggleWrapLines() {
+  wrapLines.value = !wrapLines.value;
+}
+
+function toggleWideMode() {
+  wideMode.value = !wideMode.value;
+}
+
+function toggleCommandExpanded() {
+  commandExpanded.value = !commandExpanded.value;
+}
+
 async function copyText(target: "output" | "command") {
   const activeJobId = props.job?.job_id;
   const text = target === "output" ? sanitizedOutput.value : (props.job?.command ?? "");
@@ -434,7 +446,7 @@ onBeforeUnmount(() => {
                 class="inline-flex h-7 w-7 items-center justify-center rounded-md text-stone-500 transition hover:bg-stone-100 hover:text-stone-800"
                 :title="wideMode ? '恢复默认宽度' : '宽屏阅读'"
                 data-testid="job-detail-wide-toggle"
-                @click="wideMode = !wideMode"
+                @click="toggleWideMode"
               >
                 <Minimize2 v-if="wideMode" class="h-3.5 w-3.5" />
                 <Maximize2 v-else class="h-3.5 w-3.5" />
@@ -467,7 +479,7 @@ onBeforeUnmount(() => {
                 class="inline-flex h-5 items-center gap-0.5 rounded px-1 text-[10px] text-stone-500 transition hover:bg-stone-200/70 hover:text-stone-800"
                 :title="commandExpanded ? '收起命令' : '展开完整命令'"
                 data-testid="job-detail-command-toggle"
-                @click="commandExpanded = !commandExpanded"
+                @click="toggleCommandExpanded"
               >
                 <ChevronUp v-if="commandExpanded" class="h-3 w-3" />
                 <ChevronDown v-else class="h-3 w-3" />
@@ -535,7 +547,7 @@ onBeforeUnmount(() => {
                 "
                 :title="wrapLines ? '当前：自动折行（点击切换横向滚动）' : '当前：横向滚动（点击切换自动折行）'"
                 data-testid="job-detail-wrap-toggle"
-                @click="wrapLines = !wrapLines"
+                @click="toggleWrapLines"
               >
                 <WrapText class="h-3 w-3" />
                 <span>{{ wrapLines ? "自动折行" : "横向滚动" }}</span>

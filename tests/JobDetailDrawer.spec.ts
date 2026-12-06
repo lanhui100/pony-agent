@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { nextTick } from "vue";
 import { flushPromises, mount } from "@vue/test-utils";
 import JobDetailDrawer from "@/components/jobs/JobDetailDrawer.vue";
 import {
@@ -86,7 +87,7 @@ describe("JobDetailDrawer", () => {
         job: makeJob({ command: longCommand, status: "completed" }),
       },
       global: {
-        stubs: { Teleport: true },
+        stubs: { teleport: true },
       },
     });
     await flushPromises();
@@ -96,23 +97,23 @@ describe("JobDetailDrawer", () => {
     expect(wrapper.get('[data-testid="job-detail-line-count"]').text()).toContain("2 行");
 
     // 切换折行
-    const wrapBtn = wrapper.get('[data-testid="job-detail-wrap-toggle"]');
-    expect(wrapBtn.text()).toContain("自动折行");
-    await wrapBtn.trigger("click");
-    expect(wrapBtn.text()).toContain("横向滚动");
+    expect(wrapper.get('[data-testid="job-detail-wrap-toggle"]').text()).toContain("自动折行");
+    await wrapper.get('[data-testid="job-detail-wrap-toggle"]').trigger("click");
+    await nextTick();
+    expect(wrapper.get('[data-testid="job-detail-wrap-toggle"]').text()).toContain("横向滚动");
     expect(wrapper.get('[data-testid="job-detail-output"]').classes()).toContain("whitespace-pre");
 
     // 切换宽屏
-    const drawer = wrapper.get('[data-testid="job-detail-drawer"]');
-    expect(drawer.classes()).toContain("max-w-[760px]");
+    expect(wrapper.get('[data-testid="job-detail-drawer"]').classes()).toContain("max-w-[760px]");
     await wrapper.get('[data-testid="job-detail-wide-toggle"]').trigger("click");
-    expect(drawer.classes()).toContain("max-w-[92vw]");
+    await nextTick();
+    expect(wrapper.get('[data-testid="job-detail-drawer"]').classes()).toContain("max-w-[92vw]");
 
     // 展开/收起长命令
-    const cmd = wrapper.get('[data-testid="job-detail-command"]');
-    expect(cmd.classes()).toContain("line-clamp-2");
+    expect(wrapper.get('[data-testid="job-detail-command"]').classes()).toContain("line-clamp-2");
     await wrapper.get('[data-testid="job-detail-command-toggle"]').trigger("click");
-    expect(cmd.classes()).toContain("whitespace-pre-wrap");
+    await nextTick();
+    expect(wrapper.get('[data-testid="job-detail-command"]').classes()).toContain("whitespace-pre-wrap");
 
     // Escape 关闭
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -133,7 +134,7 @@ describe("JobDetailDrawer", () => {
         job: makeJob({ job_id: "job-1", status: "completed" }),
       },
       global: {
-        stubs: { Teleport: true },
+        stubs: { teleport: true },
       },
     });
     await flushPromises();
