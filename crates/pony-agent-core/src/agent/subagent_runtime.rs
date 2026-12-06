@@ -1051,15 +1051,18 @@ impl HostTurnEngine {
         // `timeout_ms > 0` 时保持 ≤100ms 粒度轮询并严格执行 `subagent_timeout`。
         let deadline = (request.timeout_ms > 0).then(|| Duration::from_millis(request.timeout_ms));
         let (started, mut last_heartbeat) = (Instant::now(), Instant::now());
-        loop {
-            self.maybe_renew_subagent_heartbeat(&session_id, &mut last_heartbeat);
-            let external_cancelled = child_token
+        let is_cancelled = || {
+            child_token
                 .as_ref()
                 .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
                 || parent_turn_cancel
                     .as_deref()
                     .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
-                || turn_cancel.is_cancelled();
+                || turn_cancel.is_cancelled()
+        };
+        loop {
+            self.maybe_renew_subagent_heartbeat(&session_id, &mut last_heartbeat);
+            let external_cancelled = is_cancelled();
             if external_cancelled {
                 turn_cancel.cancel();
                 let _ = rx.recv_timeout(Duration::from_millis(500));
@@ -1093,24 +1096,12 @@ impl HostTurnEngine {
             match rx.recv_timeout(wait) {
                 Ok(Ok(turn_result)) => {
                     let _ = worker.join();
-                    let was_cancelled = child_token
-                        .as_ref()
-                        .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
-                        || parent_turn_cancel
-                            .as_deref()
-                            .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
-                        || turn_cancel.is_cancelled();
+                    let was_cancelled = is_cancelled();
                     return self.finalize_subagent_ok(FinalizeSubagentCtx { session_id: &session_id, turn_result, cancelled: was_cancelled, post_check_scopes: post_check_scopes.as_deref(), pre_turn_git_snapshot: pre_turn_git_snapshot.as_ref(), post_check_root: &post_check_root, worktree_lease: worktree_lease.take() });
                 }
                 Ok(Err(panic_msg)) => {
                     let _ = worker.join();
-                    let was_cancelled = child_token
-                        .as_ref()
-                        .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
-                        || parent_turn_cancel
-                            .as_deref()
-                            .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
-                        || turn_cancel.is_cancelled();
+                    let was_cancelled = is_cancelled();
                     let outcome = if was_cancelled {
                         SubagentTrackingOutcome::Cancelled
                     } else {
