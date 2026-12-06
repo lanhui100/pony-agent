@@ -71,22 +71,30 @@ pub(super) fn default_sessions() -> SessionMap {
 }
 
 impl SessionStore {
-    /// 生产入口：SQLite 库的**稀疏**装载（TUI 启动 / `pony resume`）。
+    /// 生产入口：SQLite 库的**稀疏**装载（TUI 启动 / `pony resume` / `ponycli serve`）。
     ///
     /// 与 [`SessionStore::new`] 的唯一差别是「不装载会话内容」；ask store 仍按同一路径打开
     /// （未决 Ask 与会话同库，见 ADR 0074）。
     pub fn open_lazy() -> Self {
-        use crate::sqlite_session::{default_sqlite_path, SqliteSessionBackend};
+        Self::open_lazy_at(&crate::sqlite_session::default_sqlite_path())
+    }
 
-        let sqlite_path = default_sqlite_path();
+    /// 指定 SQLite 路径的**稀疏**装载（`--data-dir` 服务端入口与测试）。
+    ///
+    /// 保持与 [`SessionStore::open_lazy`] 完全一致的精简索引、BCO 清理与同库 `ask_store` 挂载语义。
+    #[must_use]
+    pub fn open_lazy_at(sqlite_path: &Path) -> Self {
+        use crate::sqlite_session::SqliteSessionBackend;
+
         if let Some(parent) = sqlite_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let sqlite_backend = SqliteSessionBackend::new_slim(sqlite_path.clone());
+        let sqlite_backend = SqliteSessionBackend::new_slim(sqlite_path.to_path_buf());
         if !sqlite_backend.storage_read_only() {
-            let _ = sqlite_backend.prune_build_context_observations(
+            let _ = sqlite_backend.prune_build_context_observations_bounded(
                 now_timestamp_ms(),
                 crate::sqlite_session::commit::BcoRetentionPolicy::default(),
+                crate::sqlite_session::commit::STARTUP_BCO_PRUNE_MAX_ROWS,
             );
         }
         let backend: Box<dyn SessionBackend> = Box::new(sqlite_backend);
@@ -94,7 +102,7 @@ impl SessionStore {
         if store.lazy.is_none() || store.backend.storage_read_only() {
             return store;
         }
-        store.ask_store = match crate::ask_persistence::open_ask_store(&sqlite_path) {
+        store.ask_store = match crate::ask_persistence::open_ask_store(sqlite_path) {
             Ok(ask_store) => Some(Arc::from(ask_store)),
             Err(error) => {
                 eprintln!(
@@ -167,6 +175,12 @@ impl SessionStore {
     /// 是否处于稀疏（懒装载）模式。
     pub fn is_sparse(&self) -> bool {
         self.lazy.is_some()
+    }
+
+    /// 是否存在「元数据索引已有、但内容尚未装载」的待水合会话（供运行时入口快路径判断是否需取写锁）。
+    #[must_use]
+    pub fn needs_hydration(&self, session_id: &str) -> bool {
+        self.lazy_blocks_read(session_id)
     }
 
     /// 已装载内容的会话 id（验收用：写集合 = 本集合）。

@@ -669,6 +669,20 @@ impl AgentRuntime {
         session_id: Option<&str>,
         turn_id: &str,
     ) -> (u64, crate::agent::retry::RetryEventContextGuard) {
+        if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let needs = self
+                .sessions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .needs_hydration(sid);
+            if needs {
+                let mut store = self
+                    .sessions
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _ = store.hydrate_session(sid);
+            }
+        }
         let sequence = self.session_turn_sequence(session_id);
         let context = crate::agent::retry::install_retry_event_context(session_id, turn_id);
         (sequence, context)
