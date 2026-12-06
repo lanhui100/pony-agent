@@ -353,7 +353,12 @@ pub(crate) fn tui_event_loop(
                     ctx.dirty = true;
                 }
                 UiEvent::ScrollWheel(is_up) => {
-                    if is_up {
+                    if ctx.state.mode == InteractionMode::JobDetail {
+                        crate::tui::jobs_panel::scroll_job_detail(
+                            &mut ctx.state,
+                            if is_up { -3 } else { 3 },
+                        );
+                    } else if is_up {
                         ctx.state.scroll_up(3);
                     } else {
                         ctx.state.scroll_down(3, ctx.state.max_scroll_offset);

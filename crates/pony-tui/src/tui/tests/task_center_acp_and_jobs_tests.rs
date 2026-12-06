@@ -641,6 +641,8 @@ fn jobs_detail_reset_and_large_output_render_do_not_overflow() {
         stderr_truncated: None,
         scroll: 0,
         follow_tail: true,
+        wrap_mode: jobs_panel::JobWrapMode::Wrap,
+        command_expanded: false,
         error: None,
     });
 
@@ -869,4 +871,84 @@ fn task_center_hit_map_scroll_and_lifecycle_invalidation() {
     assert!(state.task_center.is_none());
     assert!(state.last_drawer_hit_map.is_none());
     assert!(queue::is_modal_mode(&InteractionMode::Rewind));
+}
+
+#[test]
+fn jobs_detail_sanitizes_ansi_cr_progress_and_tabs() {
+    let raw = "\x1b[32mPASS\x1b[0m\tunit\r\nDownloading 10%\rDownloading 50%\rDownloading 100%\n\x1b]0;title\x07clean\n";
+    let lines = jobs_panel::sanitize_job_output_lines(raw);
+    assert_eq!(lines, vec!["PASS    unit", "Downloading 100%", "clean"]);
+}
+
+#[test]
+fn jobs_detail_keeps_fixed_header_visible_when_following_long_output() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Jobs);
+    state.mode = InteractionMode::JobDetail;
+    let body = (1..=80)
+        .map(|i| format!("log-line-{i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.job_detail = Some(jobs_panel::JobDetailState {
+        job_id: "job-sticky".to_string(),
+        command: "cargo test --workspace".to_string(),
+        description: Some("全量回归测试".to_string()),
+        status: jobs_panel::JobStatus::Completed,
+        started_at: 1,
+        exit_code: Some(0),
+        output: body,
+        cursor: 1000,
+        stdout_truncated: None,
+        stderr_truncated: None,
+        scroll: 0,
+        follow_tail: true,
+        wrap_mode: jobs_panel::JobWrapMode::Wrap,
+        command_expanded: false,
+        error: None,
+    });
+
+    let backend = ratatui::backend::TestBackend::new(100, 24);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
+    terminal
+        .draw(|f| {
+            let area = f.area();
+            jobs_panel::render_detail(f, area, &mut state);
+        })
+        .expect("渲染三段式详情覆盖层");
+
+    let dump_buf = |buf: &ratatui::buffer::Buffer| -> String {
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            let mut x = 0;
+            while x < buf.area.width {
+                let sym = buf[(x, y)].symbol();
+                out.push_str(sym);
+                let w = u16::try_from(str_width(sym)).unwrap_or(1).max(1);
+                x = x.saturating_add(w);
+            }
+            out.push('\n');
+        }
+        out
+    };
+    let screen_text = dump_buf(terminal.backend().buffer());
+    assert!(screen_text.contains("全量回归测试"), "顶栏标题必须固定可见: {screen_text}");
+    assert!(screen_text.contains("exit 0"), "顶栏退出码必须固定可见: {screen_text}");
+    assert!(screen_text.contains("cargo test --workspace"), "固定命令区必须不被日志滚走: {screen_text}");
+    assert!(screen_text.contains("log-line-080"), "follow_tail 开启时底部最新日志必须可见: {screen_text}");
+    assert!(screen_text.contains("● 跟随"), "底部 Footer 必须显示跟随状态: {screen_text}");
+
+    // 切换折行与向上滚动后，Footer 切换为暂停跟随且不折行标签生效
+    jobs_panel::toggle_job_detail_wrap(&mut state);
+    jobs_panel::scroll_job_detail(&mut state, -5);
+    terminal
+        .draw(|f| {
+            let area = f.area();
+            jobs_panel::render_detail(f, area, &mut state);
+        })
+        .expect("渲染暂停跟随态");
+    let screen2 = dump_buf(terminal.backend().buffer());
+    assert!(screen2.contains("暂停(G回底)"), "向上滚动后 Footer 必须提示暂停跟随: {screen2}");
+    assert!(screen2.contains("不折行"), "按 w 切不折行后 Footer 必须有标识: {screen2}");
+
+    let (copied, _) = jobs_panel::detail_copy_payload(&state).expect("应生成可复制负载");
+    assert!(copied.contains("log-line-001") && copied.contains("log-line-080"));
 }
