@@ -142,6 +142,7 @@ pub struct HostControlPlane {
     session_cache: Arc<pony_storage::session_lru::SessionLruCache<String>>,
     /// P2-A：实例级实时 SSE/控制面事件总线（按会话重放 + 分级过滤广播）。
     event_bus: Arc<crate::agent::sse_adapter::ControlPlaneEventBus>,
+    plugin_sidecars: Arc<pony_tools::plugin_host::PluginSidecarManager>,
     /// P1-1：按控制面实例隔离的会话级工具白/黑名单与角色预设注册表。
     session_policies: Arc<pony_tools::governed_executor::SessionPolicyRegistry>,
 }
@@ -175,6 +176,7 @@ pub struct HostControlPlaneBuilder {
     subagent_queue_config: Option<crate::agent::priority_queue::SubagentQueueConfig>,
     storage_port: Option<Arc<dyn pony_storage::storage_port::StoragePort>>,
     session_cache_config: Option<pony_storage::session_lru::SessionLruConfig>,
+    load_local_plugins: bool,
     default_ask_timeout_seconds: Option<i64>,
     lease_store_path: Option<std::path::PathBuf>,
 }
@@ -346,6 +348,7 @@ impl HostControlPlaneBuilder {
             subagent_queue_config: None,
             storage_port: None,
             session_cache_config: None,
+            load_local_plugins: false,
             default_ask_timeout_seconds: None,
             lease_store_path: None,
         }
@@ -482,6 +485,13 @@ impl HostControlPlaneBuilder {
         self
     }
 
+    /// P2-2（B1796122744899）：在生产宿主装配时按双重信任校验自动装载本地插件与 auto_start Sidecar。
+    #[must_use]
+    pub fn with_local_plugins(mut self) -> Self {
+        self.load_local_plugins = true;
+        self
+    }
+
     /// O1-A（B1795745933149）：为生产宿主启用 `ask_user` 默认 120 秒 timed 等待语义。
     #[must_use]
     pub fn with_default_timed_ask(mut self) -> Self {
@@ -562,7 +572,7 @@ impl HostControlPlaneBuilder {
             graph_planner: self.graph_planner.unwrap_or_else(|| Box::new(DefaultGraphPlanner)),
             capability_registry,
             frontend_diagnostics: FrontendDiagnosticsStore::new(default_frontend_diagnostics_sqlite_path()),
-            ask_dispatcher,
+            ask_dispatcher: Arc::clone(&ask_dispatcher),
             ask_store,
             // PA-095 #3：块内必然赋值（通道注册无条件执行）。
             event_persist_channel,
@@ -579,6 +589,7 @@ impl HostControlPlaneBuilder {
             storage_port: agent_state_commands::resolve_storage_port(self.storage_port),
             session_cache: agent_state_commands::resolve_session_cache(self.session_cache_config),
             event_bus: Arc::new(crate::agent::sse_adapter::ControlPlaneEventBus::new()),
+            plugin_sidecars: agent_state_commands::init_plugin_sidecars(self.load_local_plugins.then(pony_tools::plugin_host::bundle::PluginRegistry::default_local), &ask_dispatcher),
             session_policies,
         }
     }
@@ -2910,7 +2921,7 @@ fn append_hook_class_aggregates(
     hook_classes: &mut std::collections::BTreeMap<String, HookAggregate>,
 ) {
     for hook_trace in &trace.hook_trace_records {
-        let key = hook_class_key(&hook_trace.hook_class).to_string();
+        let key = query_commands::hook_class_key(&hook_trace.hook_class).to_string();
         hook_classes
             .entry(key.clone())
             .or_insert_with(|| HookAggregate::new(key.clone(), key.clone()))
@@ -2928,15 +2939,6 @@ fn append_hook_aggregates(
             .entry(key.clone())
             .or_insert_with(|| HookAggregate::new(key.clone(), hook_trace.hook_name.clone()))
             .add_trace(hook_trace);
-    }
-}
-
-fn hook_class_key(hook_class: &crate::agent::hooks::HookClass) -> &'static str {
-    match hook_class {
-        crate::agent::hooks::HookClass::Observe => "observe",
-        crate::agent::hooks::HookClass::Guard => "guard",
-        crate::agent::hooks::HookClass::Transform => "transform",
-        crate::agent::hooks::HookClass::SideEffect => "side_effect",
     }
 }
 

@@ -56,6 +56,7 @@
 //! 接线不在本批范围）。
 
 pub mod bundle;
+pub mod loader;
 pub mod capability;
 pub mod manifest;
 pub mod supervisor;
@@ -73,6 +74,7 @@ use crate::tools::{
 };
 
 pub use capability::ENV_ALLOWLIST;
+pub use loader::{load_trusted_plugins, PluginLoadReport, PluginSidecarManager, SidecarStatus};
 pub use manifest::{PluginManifest, PluginToolDecl, PLUGIN_API_VERSION};
 pub use supervisor::{
     clear_plugin_audit_events, plugin_audit_events, PluginAuditEvent, PluginHostConfig,

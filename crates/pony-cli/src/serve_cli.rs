@@ -175,7 +175,7 @@ fn run_serve_mode(args: &[String]) -> i32 {
     if let Some(ws) = parsed.workspace {
         builder = builder.workspace_root(ws);
     }
-    let plane = Arc::new(HostControlPlaneBuilder::new().runtime(builder.build()).build());
+    let plane = Arc::new(HostControlPlaneBuilder::new().runtime(builder.build()).with_local_plugins().build());
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
