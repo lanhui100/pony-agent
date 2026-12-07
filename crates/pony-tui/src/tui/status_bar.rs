@@ -160,12 +160,14 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
     let (agents_running, agents_attention) = count_teammate_glance(&roster.entries);
     state.task_glance.agents_running = agents_running;
     state.task_glance.agents_attention = agents_attention;
-    if state.task_center.is_some() && state.mode != InteractionMode::AgentRoster {
+    if (state.task_center.is_some() || state.mode == InteractionMode::AgentPreview)
+        && state.mode != InteractionMode::AgentRoster
+    {
         state.agent_roster_state = Some(roster);
     }
 
     jobs_panel::sync_jobs_from_registry(state);
-    let detail_dirty = jobs_panel::refresh_job_detail(state);
+    let job_detail_dirty = jobs_panel::refresh_job_detail(state);
     // Agents 页签的「ACP 委派」「子智能体」分区：与名册同周期刷新（进程内、无网络）。
     state.acp_delegates = acp_delegates_from_runtime(&host);
     state.subagent_runs = subagent_runs_from_runtime(&host);
@@ -228,7 +230,8 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
             || prev_subagents.as_ref() != Some(&state.subagent_runs)
             || prev_acp.as_ref() != Some(&state.acp_delegates)
             || state.task_center != prev_center);
-    detail_dirty || glance_changed || drawer_changed
+    let preview_dirty = agent_preview::refresh_agent_preview(state, control_plane);
+    job_detail_dirty || preview_dirty || glance_changed || drawer_changed
 }
 
 type StyledSegment = Vec<Span<'static>>;

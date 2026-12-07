@@ -333,7 +333,7 @@ fn job_spans(job: &JobViewRow, selection: RowSelection) -> Vec<Span<'static>> {
 // -----------------------------------------------------------------------------
 
 #[path = "job_output_sanitizer.rs"]
-mod job_output_sanitizer;
+pub(crate) mod job_output_sanitizer;
 
 #[path = "job_detail.rs"]
 mod job_detail;

@@ -808,6 +808,16 @@ pub(crate) fn enter_selected_agent_session(
         }
         _ => {}
     }
+    // P2：主会话流式进行中（或在飞轮次未结算）时，点击/回车子智能体或队友改为打开只读预览，
+    // 让用户无需等待本轮结束即可实时查看子智能体进展（不修改当前 session_id 或打断在飞轮次）。
+    let in_flight =
+        state.is_streaming || is_turn_loop_in_flight(turn_loop_in_flight, &state.session_id);
+    if in_flight && !matches!(pick, AgentPick::ReturnToMain) {
+        if crate::tui::agent_preview::open_agent_preview(state, control_plane, &pick) {
+            state.close_task_center();
+        }
+        return;
+    }
     // 仅在会话切换真正成功时才关闭抽屉；被流式态拦截或目标暂不可加载时保持抽屉打开并提示原因。
     let switched = match pick {
         AgentPick::ReturnToMain => {

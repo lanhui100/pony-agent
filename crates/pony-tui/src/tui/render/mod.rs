@@ -1048,6 +1048,9 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     if state.mode == InteractionMode::JobDetail {
         crate::tui::jobs_panel::render_detail(f, area, state);
     }
+    if state.mode == InteractionMode::AgentPreview {
+        crate::tui::agent_preview::render_agent_preview(f, area, state);
+    }
     if state.mode == InteractionMode::ShortcutsHelp {
         shortcuts::render(f, area);
     }

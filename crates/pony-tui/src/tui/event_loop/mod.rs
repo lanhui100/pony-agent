@@ -1468,6 +1468,8 @@ fn handle_drawer_mouse_down(ctx: &mut EventLoopCtx<'_>, x: u16, y: u16) -> bool 
 pub(crate) fn route_scroll_wheel(state: &mut TuiState, delta: isize) {
     if state.mode == InteractionMode::JobDetail {
         crate::tui::jobs_panel::scroll_job_detail(state, delta);
+    } else if state.mode == InteractionMode::AgentPreview {
+        crate::tui::agent_preview::scroll_agent_preview(state, delta);
     } else {
         let step = u32::try_from(delta.unsigned_abs()).unwrap_or(u32::MAX);
         if delta < 0 {
