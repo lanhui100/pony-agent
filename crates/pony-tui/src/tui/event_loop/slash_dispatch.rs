@@ -13,7 +13,7 @@ use crate::tui::{
     first_round_stop_reason, gateway_display, goal_command, handle_approve_command, input_is_alias,
     install_tui_phase_observer, install_tui_retry_observer, is_agent_roster_command,
     match_command_token, model_items_for_provider, new_session_id, now_epoch_ms,
-    open_or_toggle_task_center_tab, panic_payload_message, parse_command_input,
+    open_or_toggle_task_center_tab, return_to_main_session, panic_payload_message, parse_command_input,
     perform_update_check, persist_tui_preferences, plan_command_arg, projection, protocol_label,
     push_queued_message, refresh_session_selector, report_goal_rounds_stopped,
     require_turn_session_id, resolve_active_provider_id, resolve_context_window_tokens, rewind,
@@ -265,6 +265,18 @@ if !input.is_empty() {
             &ctx.control_plane,
             TaskCenterTab::Agents,
         );
+        return KeyFlow::ContinueLoop;
+    }
+    if known_command == Some("/main") || input_is_alias(&input, "/back") {
+        if return_to_main_session(
+            &mut ctx.state,
+            &ctx.control_plane,
+            &ctx.goal_round_cancel,
+            &ctx.turn_loop_in_flight,
+        ) {
+            ctx.state.close_task_center();
+        }
+        ctx.dirty = true;
         return KeyFlow::ContinueLoop;
     }
     if known_command == Some("/clear") {

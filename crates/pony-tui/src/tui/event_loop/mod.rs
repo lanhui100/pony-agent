@@ -1445,17 +1445,17 @@ fn handle_drawer_mouse_down(ctx: &mut EventLoopCtx<'_>, x: u16, y: u16) -> bool 
                     center.selected_index = pick_idx;
                 }
                 reveal_task_center_selection(&mut ctx.state);
-                if already_selected {
-                    if task_center_tab_is_agents(&ctx.state) {
-                        enter_selected_agent_session(
-                            &mut ctx.state,
-                            &ctx.control_plane,
-                            &ctx.goal_round_cancel,
-                            &ctx.turn_loop_in_flight,
-                        );
-                    } else if task_center_tab_is_jobs(&ctx.state) {
-                        crate::tui::jobs_panel::open_selected_job_detail(&mut ctx.state);
-                    }
+                ctx.state.last_drawer_hit_map = None;
+                if task_center_tab_is_agents(&ctx.state) {
+                    // Agents 页签单击即切入目标会话（或返回主会话），消除“首行单击、其余行需点两下”的不一致。
+                    enter_selected_agent_session(
+                        &mut ctx.state,
+                        &ctx.control_plane,
+                        &ctx.goal_round_cancel,
+                        &ctx.turn_loop_in_flight,
+                    );
+                } else if already_selected && task_center_tab_is_jobs(&ctx.state) {
+                    crate::tui::jobs_panel::open_selected_job_detail(&mut ctx.state);
                 }
             }
         }

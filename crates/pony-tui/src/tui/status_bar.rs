@@ -57,6 +57,25 @@ pub struct TaskGlance {
 /// `TuiState::last_glance_sync` 是唯一时间戳。
 pub(crate) const GLANCE_REFRESH_MS: u64 = 500;
 
+
+/// 统计队友花名册的 `(running, attention)` 计数（与 `teammate_status_glyph` 同口径，剔除宿主 `lead`）。
+pub(crate) fn count_teammate_glance(entries: &[AgentRosterEntry]) -> (usize, usize) {
+    let mut agents_running = 0usize;
+    let mut agents_attention = 0usize;
+    for entry in entries.iter().filter(|entry| entry.target != "lead") {
+        if entry.status.eq_ignore_ascii_case("failed") {
+            agents_attention += 1;
+        } else if !entry.status.eq_ignore_ascii_case("interrupted")
+            && (entry.driving
+                || entry.status.eq_ignore_ascii_case("running")
+                || entry.status.eq_ignore_ascii_case("provisioning"))
+        {
+            agents_running += 1;
+        }
+    }
+    (agents_running, agents_attention)
+}
+
 /// 刷新常驻任务摘要与抽屉 live 数据源：全部是**进程内**注册表（无网络、无 LLM、无磁盘）。
 ///
 /// 与 `sync_tasks_from_store` / `sync_jobs_from_registry` 同一投影纪律：失败只写状态文案，
@@ -138,16 +157,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
 
     // 队友名册：剔除宿主 `lead`（与 Agents 页签口径一致），且 `failed` 条目不重复计入 running。
     let roster = agent_roster_state_for_session(&host);
-    let teammates = roster.entries.iter().filter(|entry| entry.target != "lead");
-    let mut agents_running = 0usize;
-    let mut agents_attention = 0usize;
-    for entry in teammates {
-        if entry.status.eq_ignore_ascii_case("failed") {
-            agents_attention += 1;
-        } else if entry.driving {
-            agents_running += 1;
-        }
-    }
+    let (agents_running, agents_attention) = count_teammate_glance(&roster.entries);
     state.task_glance.agents_running = agents_running;
     state.task_glance.agents_attention = agents_attention;
     if state.task_center.is_some() && state.mode != InteractionMode::AgentRoster {

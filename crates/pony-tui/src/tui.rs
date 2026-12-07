@@ -168,6 +168,7 @@ pub const AVAILABLE_COMMANDS: &[(&str, &str)] = &[
     ("/tasks", "切换/查看完整 Team 任务看板（Ctrl+T 打开任务抽屉）"),
     ("/agents", "查看 Team 角色与状态"),
     ("/teams", "查看 Team 角色与状态（同 /agents）"),
+    ("/main", "从子智能体/队友会话返回主会话（同 Ctrl+↑ / /back）"),
     ("/clear", "清空当前消息上下文"),
     ("/compact", "压缩当前会话上下文"),
     ("/title", "用 AI 重新生成当前会话标题"),
