@@ -62,16 +62,16 @@ fn subagent_status_label(status: SubagentRunStatus) -> &'static str {
     }
 }
 
-fn teammate_status_text(status: &str, driving: bool) -> &'static str {
-    if status.eq_ignore_ascii_case("failed") {
+fn teammate_status_text(entry: &super::AgentRosterEntry) -> &'static str {
+    if entry.status.eq_ignore_ascii_case("failed") {
         "已失败"
-    } else if status.eq_ignore_ascii_case("interrupted") {
+    } else if entry.status.eq_ignore_ascii_case("interrupted") {
         "已中断"
-    } else if driving || status.eq_ignore_ascii_case("running") {
+    } else if entry.driving || entry.status.eq_ignore_ascii_case("running") {
         "运行中"
-    } else if status.eq_ignore_ascii_case("provisioning") {
+    } else if entry.status.eq_ignore_ascii_case("provisioning") {
         "启动中"
-    } else if status.eq_ignore_ascii_case("inactive") {
+    } else if entry.status.eq_ignore_ascii_case("inactive") {
         "已停用"
     } else {
         "待命中"
@@ -92,7 +92,7 @@ fn resolve_live_status(state: &TuiState, session_id: &str) -> Option<String> {
             .iter()
             .find(|entry| entry.session_id.as_deref() == Some(session_id))
         {
-            return Some(teammate_status_text(&entry.status, entry.driving).to_string());
+            return Some(teammate_status_text(entry).to_string());
         }
     }
     None
@@ -249,9 +249,7 @@ pub(crate) fn open_agent_preview(
                 .map(|r| sanitize_title_fragment(&r.description))
                 .filter(|d| !d.is_empty())
                 .unwrap_or_else(|| "子智能体".to_string());
-            let status = run
-                .map(|r| subagent_status_label(r.status))
-                .unwrap_or("只读");
+            let status = run.map_or("只读", |r| subagent_status_label(r.status));
             (
                 session_id.clone(),
                 format!("子智能体 · {desc}"),
@@ -265,18 +263,17 @@ pub(crate) fn open_agent_preview(
                     .iter()
                     .find(|entry| entry.target == *target)
             });
-            let name = entry
-                .map(|e| {
+            let name = entry.map_or_else(
+                || sanitize_title_fragment(target),
+                |e| {
                     format!(
                         "{}（{}）",
                         sanitize_title_fragment(&e.name),
                         sanitize_title_fragment(&e.role)
                     )
-                })
-                .unwrap_or_else(|| sanitize_title_fragment(target));
-            let status = entry
-                .map(|e| teammate_status_text(&e.status, e.driving))
-                .unwrap_or("只读");
+                },
+            );
+            let status = entry.map_or("只读", teammate_status_text);
             (
                 session_id.clone(),
                 format!("队友 · {name}"),
