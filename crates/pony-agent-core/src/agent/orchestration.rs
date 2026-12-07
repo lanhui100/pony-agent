@@ -905,7 +905,7 @@ fn classify_subagent_stop_reason(err: Option<&str>) -> &'static str {
     match err.map(str::trim) {
         Some(e) if e.starts_with("subagent_timeout") => "timeout",
         Some(e) if e.starts_with("subagent_cancelled") => "cancelled",
-        None | Some("") | Some(_) => "failed",
+        _ => "failed",
     }
 }
 
@@ -1148,7 +1148,7 @@ fn settle_subagent_run_ok(
                     }
                 };
                 record.status = final_status;
-                record.error = err.clone();
+                record.error.clone_from(&err);
                 if !final_status.is_running() && record.finished_at_ms.is_none() {
                     record.finished_at_ms = Some(now_unix_ms());
                 }

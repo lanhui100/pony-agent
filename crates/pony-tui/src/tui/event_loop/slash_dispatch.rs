@@ -239,44 +239,7 @@ if !input.is_empty() {
         handle_approve_command(&ctx.control_plane, &mut ctx.state);
         return KeyFlow::ContinueLoop;
     }
-    // `/panel`：任务抽屉的斜杠入口（与 Ctrl+T 同一路径：打开前同步 plan/todo/goal）。
-    if known_command == Some("/panel") {
-        projection::sync_drawer_sources(&mut ctx.state, &ctx.control_plane);
-        ctx.state.toggle_task_center();
-        return KeyFlow::ContinueLoop;
-    }
-    if known_command == Some("/tasks") {
-        // 决策 2A：`/tasks` 直接打开 Ctrl+T 抽屉并切到 Tasks 页签
-        // （单一真值源；`InteractionMode::TaskBoard` 分支保留作兼容兜底）。
-        open_or_toggle_task_center_tab(
-            &mut ctx.state,
-            &ctx.control_plane,
-            TaskCenterTab::Tasks,
-        );
-        return KeyFlow::ContinueLoop;
-    }
-    // W3b：`/agents` 与其别名 `/teams` 完全等价（同一判定，不写两份字面量）。
-    if matches!(known_command, Some(cmd) if is_agent_roster_command(cmd))
-    {
-        // 决策 2A：`/agents` 打开抽屉 Agents 页签
-        // （`InteractionMode::AgentRoster` 分支保留作兼容兜底）。
-        open_or_toggle_task_center_tab(
-            &mut ctx.state,
-            &ctx.control_plane,
-            TaskCenterTab::Agents,
-        );
-        return KeyFlow::ContinueLoop;
-    }
-    if known_command == Some("/main") || input_is_alias(&input, "/back") {
-        if return_to_main_session(
-            &mut ctx.state,
-            &ctx.control_plane,
-            &ctx.goal_round_cancel,
-            &ctx.turn_loop_in_flight,
-        ) {
-            ctx.state.close_task_center();
-        }
-        ctx.dirty = true;
+    if handle_drawer_or_main_slash_command(ctx, known_command, &input) {
         return KeyFlow::ContinueLoop;
     }
     if known_command == Some("/clear") {
@@ -742,4 +705,37 @@ fn try_load_selected_splash_session(ctx: &mut EventLoopCtx<'_>) -> bool {
     }
     ctx.dirty = true;
     true
+}
+
+fn handle_drawer_or_main_slash_command(
+    ctx: &mut EventLoopCtx<'_>,
+    known_command: Option<&str>,
+    input: &str,
+) -> bool {
+    if known_command == Some("/panel") {
+        projection::sync_drawer_sources(&mut ctx.state, &ctx.control_plane);
+        ctx.state.toggle_task_center();
+        return true;
+    }
+    if known_command == Some("/tasks") {
+        open_or_toggle_task_center_tab(&mut ctx.state, &ctx.control_plane, TaskCenterTab::Tasks);
+        return true;
+    }
+    if matches!(known_command, Some(cmd) if is_agent_roster_command(cmd)) {
+        open_or_toggle_task_center_tab(&mut ctx.state, &ctx.control_plane, TaskCenterTab::Agents);
+        return true;
+    }
+    if known_command == Some("/main") || input_is_alias(input, "/back") {
+        if return_to_main_session(
+            &mut ctx.state,
+            &ctx.control_plane,
+            &ctx.goal_round_cancel,
+            &ctx.turn_loop_in_flight,
+        ) {
+            ctx.state.close_task_center();
+        }
+        ctx.dirty = true;
+        return true;
+    }
+    false
 }

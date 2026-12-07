@@ -412,10 +412,12 @@ pub(crate) fn render_agent_preview(f: &mut Frame<'_>, area: Rect, state: &mut Tu
     let Some(preview) = state.agent_preview.as_mut() else {
         return;
     };
-    let modal_w = (((area.width as u32 * 88) / 100) as u16)
+    let modal_w = u16::try_from((u32::from(area.width) * 88) / 100)
+        .unwrap_or(area.width)
         .max(40)
         .min(area.width);
-    let modal_h = (((area.height as u32 * 82) / 100) as u16)
+    let modal_h = u16::try_from((u32::from(area.height) * 82) / 100)
+        .unwrap_or(area.height)
         .max(10)
         .min(area.height);
     let x = area.x + area.width.saturating_sub(modal_w) / 2;
