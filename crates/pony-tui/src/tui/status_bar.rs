@@ -68,6 +68,14 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
         }
     }
     state.last_glance_sync = Some(std::time::Instant::now());
+    let prev_glance = state.task_glance.clone();
+    let drawer_open = state.task_center.is_some();
+    let prev_roster = drawer_open
+        .then(|| state.agent_roster_state.clone())
+        .flatten();
+    let prev_subagents = drawer_open.then(|| state.subagent_runs.clone());
+    let prev_acp = drawer_open.then(|| state.acp_delegates.clone());
+    let prev_center = state.task_center.clone();
 
     // 团队视图归属**宿主会话**：进入队友/子代理子会话后仍看主会话的团队，不突然变空。
     let host = effective_host_session_id(state).to_string();
@@ -142,6 +150,9 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
     }
     state.task_glance.agents_running = agents_running;
     state.task_glance.agents_attention = agents_attention;
+    if state.task_center.is_some() && state.mode != InteractionMode::AgentRoster {
+        state.agent_roster_state = Some(roster);
+    }
 
     jobs_panel::sync_jobs_from_registry(state);
     let detail_dirty = jobs_panel::refresh_job_detail(state);
@@ -156,10 +167,58 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
         .filter(|run| run.needs_attention())
         .count();
     state.task_glance.acp_running = state.acp_delegates.len();
+    if state
+        .task_center
+        .as_ref()
+        .is_some_and(|center| center.tab.has_selectable_rows())
+    {
+        let count = task_center::selectable_count(state);
+        let mut clamped = false;
+        if let Some(center) = state.task_center.as_mut() {
+            if count == 0 {
+                if center.selected_index != 0 {
+                    center.selected_index = 0;
+                    clamped = true;
+                }
+                if clamped && center.scroll != 0 {
+                    center.scroll = 0;
+                }
+            } else if center.selected_index >= count {
+                center.selected_index = count - 1;
+                clamped = true;
+            }
+        }
+        if clamped && count > 0 {
+            let width = state.last_chat_rect.map_or(
+                task_center::DEFAULT_CONTENT_WIDTH,
+                |rect| usize::from(rect.width),
+            );
+            if let Some(offset) = task_center::selection_line_offset(state, width) {
+                let visible = state
+                    .last_drawer_height
+                    .map_or(0, usize::from)
+                    .saturating_sub(3)
+                    .max(1);
+                if let Some(center) = state.task_center.as_mut() {
+                    if offset < center.scroll {
+                        center.scroll = offset;
+                    } else if offset + 1 > center.scroll + visible {
+                        center.scroll = offset + 1 - visible;
+                    }
+                }
+            }
+        }
+    }
 
     // goal 的安全刷新：只认 `Ok`（瞬时错误不得清横幅），与「打开抽屉」的全量同步区分开。
     projection::sync_goal_state_lossless(state);
-    detail_dirty
+    let glance_changed = state.task_glance != prev_glance;
+    let drawer_changed = drawer_open
+        && (state.agent_roster_state != prev_roster
+            || prev_subagents.as_ref() != Some(&state.subagent_runs)
+            || prev_acp.as_ref() != Some(&state.acp_delegates)
+            || state.task_center != prev_center);
+    detail_dirty || glance_changed || drawer_changed
 }
 
 type StyledSegment = Vec<Span<'static>>;

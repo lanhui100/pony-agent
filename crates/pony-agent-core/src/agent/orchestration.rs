@@ -903,10 +903,9 @@ fn truncate_preview(text: &str, max_chars: usize) -> Option<String> {
 
 fn classify_subagent_stop_reason(err: Option<&str>) -> &'static str {
     match err.map(str::trim) {
-        None | Some("") => "completed",
         Some(e) if e.starts_with("subagent_timeout") => "timeout",
         Some(e) if e.starts_with("subagent_cancelled") => "cancelled",
-        Some(_) => "failed",
+        None | Some("") | Some(_) => "failed",
     }
 }
 
@@ -918,6 +917,7 @@ fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
     };
     let status_label = match notice.stop_reason.as_str() {
         "completed" => "已完成",
+        "waiting_approval" => "等待审批",
         "timeout" => "已超时",
         "cancelled" => "已取消",
         _ => "执行失败",
@@ -1033,6 +1033,18 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
     bump_team_activity();
 }
 
+/// 读取子代理运行注册表中的当前状态（未知 id 返回 `None`）。
+pub fn subagent_run_status(session_id: &str) -> Option<SubagentRunStatus> {
+    let target = session_id.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let lock = TEAM_STATE.subagent_runs();
+    lock.as_ref()
+        .and_then(|runs| runs.iter().find(|run| run.session_id == target))
+        .map(|run| run.status)
+}
+
 /// 更新子代理运行态（支持切入 `WaitingApproval` 或恢复 `Running`）。
 pub fn set_subagent_run_status(session_id: &str, status: SubagentRunStatus, error: Option<&str>) {
     finish_subagent_run_with_output(session_id, status, error, None);
@@ -1093,6 +1105,65 @@ pub fn rebind_subagent_run(from_session_id: &str, to_session_id: &str) {
     if let Some(record) = runs.iter_mut().find(|run| run.session_id == from) {
         record.session_id = to.to_string();
     }
+}
+
+/// 单次持锁原子完成：rebind session_id + 检查既有态（保留 `WaitingApproval` / `Failed`）
+/// + 写入终态与 `output_preview`，消除读-改-写之间的 TOCTOU 覆盖窗口。
+fn settle_subagent_run_ok(
+    from_session_id: &str,
+    to_session_id: &str,
+    output_preview: Option<&str>,
+) -> (SubagentRunStatus, &'static str, Option<String>) {
+    let from = from_session_id.trim();
+    let to = to_session_id.trim();
+    let target = if to.is_empty() { from } else { to };
+    let mut result = (SubagentRunStatus::Completed, "completed", None);
+    let mut updated = false;
+    {
+        let mut lock = TEAM_STATE.subagent_runs();
+        if let Some(runs) = lock.as_mut() {
+            let record = if !from.is_empty() && !to.is_empty() && from != to {
+                if let Some(rec) = runs.iter_mut().find(|run| run.session_id == from) {
+                    rec.session_id = to.to_string();
+                    Some(rec)
+                } else {
+                    runs.iter_mut().find(|run| run.session_id == target)
+                }
+            } else {
+                runs.iter_mut().find(|run| run.session_id == target)
+            };
+            if let Some(record) = record {
+                let (final_status, stop_reason, err) = match record.status {
+                    SubagentRunStatus::WaitingApproval => (
+                        SubagentRunStatus::WaitingApproval,
+                        "waiting_approval",
+                        record.error.clone(),
+                    ),
+                    SubagentRunStatus::Failed => {
+                        let reason = classify_subagent_stop_reason(record.error.as_deref());
+                        (SubagentRunStatus::Failed, reason, record.error.clone())
+                    }
+                    SubagentRunStatus::Running | SubagentRunStatus::Completed => {
+                        (SubagentRunStatus::Completed, "completed", None)
+                    }
+                };
+                record.status = final_status;
+                record.error = err.clone();
+                if !final_status.is_running() && record.finished_at_ms.is_none() {
+                    record.finished_at_ms = Some(now_unix_ms());
+                }
+                if let Some(preview) = output_preview {
+                    record.output_preview = Some(preview.to_string());
+                }
+                result = (final_status, stop_reason, err);
+                updated = true;
+            }
+        }
+    }
+    if updated {
+        bump_team_activity();
+    }
+    result
 }
 
 /// 某宿主会话名下的子代理运行记录（按开始时刻升序，运行中排在后面也无妨——由调用方排序）。
@@ -1198,22 +1269,17 @@ fn settle_background_subagent(
             } else {
                 outcome.session_id
             };
-            rebind_subagent_run(bg_id, &resolved_id);
             let preview = truncate_preview(&outcome.final_text, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS);
-            finish_subagent_run_with_output(
-                &resolved_id,
-                SubagentRunStatus::Completed,
-                None,
-                preview.as_deref(),
-            );
+            let (_final_status, stop_reason, existing_error) =
+                settle_subagent_run_ok(bg_id, &resolved_id, preview.as_deref());
             if let Some(parent_id) = bg_parent_session_id.map(str::trim).filter(|s| !s.is_empty()) {
                 record_subagent_settlement(SubagentSettlementNotice {
                     parent_session_id: parent_id.to_string(),
                     subagent_id: resolved_id,
                     description: run_description.to_string(),
-                    stop_reason: "completed".to_string(),
+                    stop_reason: stop_reason.to_string(),
                     output_preview: preview,
-                    error: None,
+                    error: existing_error,
                     settled_at_ms,
                 });
             }
@@ -1398,17 +1464,12 @@ pub fn subagent_in_workspace_with_cancellation(
                 outcome.session_id
             };
             // 引擎换 id 时把运行记录一并迁移（否则页签里会留一条永不结束的「运行中」）。
-            rebind_subagent_run(&subagent_id, &resolved_id);
             let preview = truncate_preview(&outcome.final_text, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS);
-            finish_subagent_run_with_output(
-                &resolved_id,
-                SubagentRunStatus::Completed,
-                None,
-                preview.as_deref(),
-            );
+            let (_final_status, status_label, _existing_error) =
+                settle_subagent_run_ok(&subagent_id, &resolved_id, preview.as_deref());
             Ok(SubagentResult {
                 subagent_id: resolved_id,
-                status: "completed".to_string(),
+                status: status_label.to_string(),
                 output: Some(outcome.final_text),
             })
         }

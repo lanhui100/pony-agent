@@ -631,14 +631,14 @@ pub(crate) fn tui_event_loop(
 
                     // 1b. 任务抽屉是**非模态**覆盖层：←→/Tab 切页签、↑↓/PgUp/PgDn 滚动、Esc 关闭优先归抽屉，
                     //     其余按键照常落进 Composer（用户可在抽屉开着时继续输入）。
-                    //     `←→` 只认**裸方向键**：带 Ctrl 的 `Ctrl+←/→` 是子会话切换（W3b），不得被抽屉吞掉。
+                    //     `←→/↑↓` 只认**裸方向键**：带 Ctrl 的 `Ctrl+←/→`（切子会话）与 `Ctrl+↑`（返回主会话）
+                    //     是子会话导航快捷键（W3b），不得被抽屉吞掉。
                     //
                     //     决策 1A（空输入优先）：当**输入框为空**且当前页签有可选行（Agents / Jobs）时，
                     //     `↑↓` 移动行焦点、`Enter`（Agents）进入会话、`x`/`Delete`（Jobs）终止作业；
                     //     输入框有字符或页签不可选时，`↑↓` 仍滚动抽屉、`Enter`/`x` 正常打字。
                     if ctx.state.task_center.is_some() {
-                        let bare_arrow = !key.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key.modifiers.contains(KeyModifiers::ALT);
+                        let bare_arrow = task_center_is_bare_arrow(&key);
                         let has_selectable = task_center::selectable_count(&ctx.state) > 0;
                         let input_empty = ctx.state.input_buffer.is_empty();
                         let list_focus = has_selectable && input_empty;
@@ -680,27 +680,27 @@ pub(crate) fn tui_event_loop(
                                 ctx.dirty = true;
                                 continue;
                             }
-                            KeyCode::Up if list_focus => {
+                            KeyCode::Up if bare_arrow && list_focus => {
                                 task_center::move_selection(&mut ctx.state, -1);
                                 reveal_task_center_selection(&mut ctx.state);
                                 ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
-                            KeyCode::Down if list_focus => {
+                            KeyCode::Down if bare_arrow && list_focus => {
                                 task_center::move_selection(&mut ctx.state, 1);
                                 reveal_task_center_selection(&mut ctx.state);
                                 ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
-                            KeyCode::Up => {
+                            KeyCode::Up if bare_arrow => {
                                 task_center::scroll_by(&mut ctx.state, -1);
                                 ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
                                 continue;
                             }
-                            KeyCode::Down => {
+                            KeyCode::Down if bare_arrow => {
                                 task_center::scroll_by(&mut ctx.state, 1);
                                 ctx.state.last_drawer_hit_map = None;
                                 ctx.dirty = true;
@@ -1476,4 +1476,21 @@ pub(crate) fn route_scroll_wheel(state: &mut TuiState, delta: isize) {
             state.scroll_down(step, state.max_scroll_offset);
         }
     }
+}
+
+/// 抽屉方向键的修饰键守卫：仅放行裸方向键（不带 Ctrl / Alt / Shift），
+/// 确保 `Ctrl+↑`（返回主会话）与 `Ctrl+←/→`（切子会话）穿透到子会话导航分支。
+pub(crate) fn task_center_is_bare_arrow(key: &crossterm::event::KeyEvent) -> bool {
+    !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT)
+        && !key.modifiers.contains(KeyModifiers::SHIFT)
+}
+
+/// 判断抽屉打开时某方向键是否会被抽屉消费（供回归测试直接验证按键路由边界）。
+#[cfg(test)]
+pub(crate) fn task_center_consumes_arrow_key(key: &crossterm::event::KeyEvent) -> bool {
+    matches!(
+        key.code,
+        KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
+    ) && task_center_is_bare_arrow(key)
 }

@@ -1004,3 +1004,93 @@ fn jobs_detail_command_expand_collapse_hints_empty_count_and_copy_cap() {
     assert!(payload.len() <= jobs_panel::JOB_DETAIL_COPY_MAX_BYTES);
     assert!(notice.contains("1MB"), "超限复制必须提示仅复制最新 1MB: {notice}");
 }
+
+
+#[test]
+fn task_center_arrow_guard_lets_ctrl_up_reach_return_to_main() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let bare_up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+    let bare_down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+    let ctrl_up = KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL);
+    let ctrl_down = KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL);
+    let alt_up = KeyEvent::new(KeyCode::Up, KeyModifiers::ALT);
+    let shift_up = KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT);
+    let ctrl_left = KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL);
+
+    assert!(event_loop::task_center_consumes_arrow_key(&bare_up));
+    assert!(event_loop::task_center_consumes_arrow_key(&bare_down));
+    assert!(!event_loop::task_center_consumes_arrow_key(&ctrl_up));
+    assert!(!event_loop::task_center_consumes_arrow_key(&ctrl_down));
+    assert!(!event_loop::task_center_consumes_arrow_key(&alt_up));
+    assert!(!event_loop::task_center_consumes_arrow_key(&shift_up));
+    assert!(!event_loop::task_center_consumes_arrow_key(&ctrl_left));
+    assert_eq!(
+        sub_session_shortcut(&ctrl_up),
+        Some(SubSessionShortcut::ReturnToMain),
+        "Ctrl+↑ 穿透抽屉后必须命中 ReturnToMain 快捷键"
+    );
+}
+
+#[test]
+fn sync_task_glance_refreshes_agent_roster_clamps_selection_and_reports_dirty() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
+    state.session_id = format!("tui-roster-sync-{}", uuid::Uuid::new_v4());
+    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+        target: "stale-teammate".to_string(),
+        name: "旧队友".to_string(),
+        role: "worker".to_string(),
+        status: "active".to_string(),
+        pending_inbox: 0,
+        driving: true,
+        session_id: Some("sess-stale".to_string()),
+    }]));
+    if let Some(center) = state.task_center.as_mut() {
+        center.selected_index = 5;
+        center.scroll = 3;
+    }
+    state.last_glance_sync = None;
+    let control_plane = HostControlPlane::new();
+
+    let dirty_first = status_bar::sync_task_glance(&mut state, &control_plane);
+    assert!(
+        dirty_first,
+        "名册与 selected_index 发生变化时 sync_task_glance 必须返回 true 触发重绘与命中表失效"
+    );
+
+    let refreshed = state
+        .agent_roster_state
+        .as_ref()
+        .expect("抽屉打开时 sync_task_glance 必须刷新 agent_roster_state");
+    assert!(
+        refreshed
+            .entries
+            .iter()
+            .all(|entry| entry.target != "stale-teammate"),
+        "旧名册条目应已被真实运行时快照替换"
+    );
+    assert_eq!(state.task_center.as_ref().map(|c| c.selected_index), Some(0));
+    assert_eq!(state.task_center.as_ref().map(|c| c.scroll), Some(0));
+
+    // 紧接着无变化再刷一次应返回 false
+    state.last_glance_sync = None;
+    let dirty_second = status_bar::sync_task_glance(&mut state, &control_plane);
+    assert!(!dirty_second, "无状态变化时 sync_task_glance 应返回 false");
+}
+
+#[test]
+fn sync_task_glance_does_not_reset_scroll_on_non_selectable_tabs() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Goal);
+    state.session_id = format!("tui-goal-scroll-{}", uuid::Uuid::new_v4());
+    if let Some(center) = state.task_center.as_mut() {
+        center.scroll = 4;
+    }
+    state.last_glance_sync = None;
+    let control_plane = HostControlPlane::new();
+
+    status_bar::sync_task_glance(&mut state, &control_plane);
+    assert_eq!(
+        state.task_center.as_ref().map(|c| c.scroll),
+        Some(4),
+        "Goal/Tasks 等不可选页签的 scroll 不得被 500ms 刷新清零"
+    );
+}
