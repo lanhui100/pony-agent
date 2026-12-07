@@ -61,9 +61,10 @@ use pony_agent_core::agent::tools::{ToolCall, ToolExecutor, ToolResult};
 // 并把历史欠账（/permission、/goal、/title 早已入表但冻结表未同步）一次补齐为真值 20 条；断言未放宽。
 // 2026-11-21 修订17：新增 /archive（契约 C6，真源 `.dev-team/contract-matrix-tui-resume-archive.md`；
 // Ctrl+X 与无参 /archive 同语义，紧随 /resume 入表）→ 真值 21 条。其余条目顺序/文案逐字未动，断言未放宽。
-const CONTRACT_COMMANDS: [&str; 21] = [
+// 2026-12-07 修订18：新增 /main（子会话返回主会话的斜杠兜底，与 Ctrl+↑ / /back 同语义，紧随 /teams 入表）→ 真值 22 条。
+const CONTRACT_COMMANDS: [&str; 22] = [
     "/resume", "/archive", "/rewind", "/provider", "/models", "/thinking", "/permission",
-    "/settings", "/plan", "/goal", "/approve", "/panel", "/tasks", "/agents", "/teams",
+    "/settings", "/plan", "/goal", "/approve", "/panel", "/tasks", "/agents", "/teams", "/main",
     "/clear", "/compact", "/title", "/help", "/update", "/quit",
 ];
 

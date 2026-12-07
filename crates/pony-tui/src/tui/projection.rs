@@ -619,7 +619,7 @@ pub fn input_is_alias(input: &str, alias: &str) -> bool {
 }
 
 /// 历史别名命令（不在 [`AVAILABLE_COMMANDS`] 表内，但仍是命令语义，不得当聊天消息发出去）。
-pub const HISTORIC_COMMAND_ALIASES: &[&str] = &["/exit", "/effort"];
+pub const HISTORIC_COMMAND_ALIASES: &[&str] = &["/exit", "/effort", "/back"];
 
 /// 契约 F-D：**拼错的斜杠命令**识别（纯函数，可单测）。
 ///

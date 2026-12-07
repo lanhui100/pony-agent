@@ -664,4 +664,82 @@ pub(super) mod subagent_settlement_and_control_tests {
         assert!(!wait_res.timed_out);
         assert!(wait_res.no_progress.is_none());
     }
+
+    #[test]
+    fn settle_background_subagent_preserves_waiting_approval_cancelled_and_rebind() {
+        let host = format!("host-settle-wa-{}", Uuid::new_v4());
+        let pre_id = format!("subagent-pre-{}", Uuid::new_v4());
+        let real_id = format!("subagent-real-{}", Uuid::new_v4());
+        register_subagent_run(&pre_id, "等待审批子代理", Some(&host));
+        set_subagent_run_status(&pre_id, SubagentRunStatus::WaitingApproval, None);
+
+        // 覆盖 bg_id != resolved_id 的原子 rebind + 保态
+        settle_background_subagent(
+            &pre_id,
+            Some(&host),
+            "等待审批子代理",
+            Ok(SubagentRunOutcome {
+                final_text: "等待用户确认".to_string(),
+                session_id: real_id.clone(),
+            }),
+        );
+        assert_eq!(
+            subagent_run_status(&real_id),
+            Some(SubagentRunStatus::WaitingApproval),
+            "rebind 后 WaitingApproval 不得被覆盖为 Completed"
+        );
+
+        let cancel_id = format!("subagent-cancel-{}", Uuid::new_v4());
+        register_subagent_run(&cancel_id, "取消子代理", Some(&host));
+        set_subagent_run_status(&cancel_id, SubagentRunStatus::Failed, Some("subagent_cancelled"));
+
+        settle_background_subagent(
+            &cancel_id,
+            Some(&host),
+            "取消子代理",
+            Ok(SubagentRunOutcome {
+                final_text: String::new(),
+                session_id: cancel_id.clone(),
+            }),
+        );
+        let cancelled_run = list_subagent_runs_for_session(&host)
+            .into_iter()
+            .find(|run| run.session_id == cancel_id)
+            .expect("应保留取消子代理记录");
+        assert_eq!(cancelled_run.status, SubagentRunStatus::Failed);
+        assert_eq!(cancelled_run.error.as_deref(), Some("subagent_cancelled"));
+
+        let notices = drain_subagent_settlements_for_session(&host);
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[0].subagent_id, real_id);
+        assert_eq!(notices[0].stop_reason, "waiting_approval");
+        let rendered = format_single_settlement_line(&notices[0]);
+        assert!(rendered.contains("等待审批"), "WaitingApproval 通知应格式化为等待审批: {rendered}");
+        assert!(!rendered.contains("执行失败"), "WaitingApproval 不得误标为执行失败: {rendered}");
+        assert_eq!(notices[1].stop_reason, "cancelled");
+        assert_eq!(notices[1].error.as_deref(), Some("subagent_cancelled"));
+    }
+
+    #[test]
+    fn settle_subagent_run_ok_preserves_waiting_approval_for_sync_path() {
+        let host = format!("host-sync-wa-{}", Uuid::new_v4());
+        let sub_id = format!("subagent-sync-wa-{}", Uuid::new_v4());
+        register_subagent_run(&sub_id, "同步等待审批", Some(&host));
+        set_subagent_run_status(&sub_id, SubagentRunStatus::WaitingApproval, None);
+
+        let (status, label, err) = settle_subagent_run_ok(&sub_id, &sub_id, Some("请确认"));
+        assert_eq!(status, SubagentRunStatus::WaitingApproval);
+        assert_eq!(label, "waiting_approval");
+        assert_eq!(err, None);
+        assert_eq!(subagent_run_status(&sub_id), Some(SubagentRunStatus::WaitingApproval));
+
+        // Failed 且 error 为 None 时不得被误判为 completed
+        let empty_fail_id = format!("subagent-empty-fail-{}", Uuid::new_v4());
+        register_subagent_run(&empty_fail_id, "无文案失败", Some(&host));
+        set_subagent_run_status(&empty_fail_id, SubagentRunStatus::Failed, None);
+        let (f_status, f_label, f_err) = settle_subagent_run_ok(&empty_fail_id, &empty_fail_id, None);
+        assert_eq!(f_status, SubagentRunStatus::Failed);
+        assert_eq!(f_label, "failed");
+        assert_eq!(f_err, None);
+    }
 }

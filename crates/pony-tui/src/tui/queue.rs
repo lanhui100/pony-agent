@@ -269,9 +269,9 @@ pub fn is_panel_command(command: &str) -> bool {
 }
 
 /// 会话变更类斜杠命令（会拆掉在飞轮次；流式期拒绝，不得就地执行也不入队）：
-/// `/clear` `/compact` `/resume`。`/quit` `/exit` 不属本类（走原退出分支）。
+/// `/clear` `/compact` `/resume` `/rewind` `/main` `/back`。`/quit` `/exit` 不属本类（走原退出分支）。
 pub fn is_session_mutating_command(command: &str) -> bool {
-    const MUTATING_COMMANDS: &[&str] = &["/clear", "/compact", "/resume", "/rewind"];
+    const MUTATING_COMMANDS: &[&str] = &["/clear", "/compact", "/resume", "/rewind", "/main", "/back"];
     let trimmed = command.trim();
     MUTATING_COMMANDS
         .iter()
@@ -355,6 +355,7 @@ pub fn is_modal_mode(mode: &InteractionMode) -> bool {
             | InteractionMode::ShortcutsHelp
             | InteractionMode::GoalDetail
             | InteractionMode::JobDetail
+            | InteractionMode::AgentPreview
             | InteractionMode::Rewind
             // `/models` 的窗口编辑器：Enter 是「保存窗口」，绝不能被当成「提交排队消息」。
             | InteractionMode::EditingModelWindow

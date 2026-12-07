@@ -200,6 +200,8 @@ fn simple_row(text: impl Into<String>, style: Style) -> Row {
 /// Agents 页签里一个**可进入**的条目（决策 1A 的 `Enter` 目标）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentPick {
+    /// 返回进入子会话前保存的主会话（仅在子会话内出现）。
+    ReturnToMain,
     /// 队友子会话（`target` 用于 `enter_teammate_session`）。
     Teammate { target: String, session_id: String },
     /// 子智能体会话（`session_id` 直接进入）。
@@ -209,6 +211,9 @@ pub enum AgentPick {
 /// 当前 Agents 页签的可选条目序列（顺序与渲染顺序一致，只含**能进入**的行）。
 pub fn agent_picks(state: &TuiState) -> Vec<AgentPick> {
     let mut picks = Vec::new();
+    if state.return_session_id.is_some() {
+        picks.push(AgentPick::ReturnToMain);
+    }
     if let Some(roster) = state.agent_roster_state.as_ref() {
         for entry in &roster.entries {
             if entry.target == "lead" {
@@ -425,13 +430,56 @@ fn task_row(task: &TuiTask) -> Row {
 /// 队友可进入提示（逐字冻结，供渲染与测试共用）。
 pub(crate) const AGENTS_HINT: &str = "↑↓ 选择 · Enter 进入会话 · Ctrl+↑ 返回主会话";
 
+fn has_non_main_agent_sections(state: &TuiState) -> bool {
+    let has_teammates = state
+        .agent_roster_state
+        .as_ref()
+        .is_some_and(|roster| roster.entries.iter().any(|entry| entry.target != "lead"));
+    has_teammates || !state.subagent_runs.is_empty() || !state.acp_delegates.is_empty()
+}
+
+fn return_to_main_row(selection: RowSelection) -> Row {
+    let mut row = select_prefix(selection);
+    row.push(Span::styled("↩", style_accent()));
+    row.push(Span::raw(" "));
+    row.push(Span::styled("返回主会话", select_body_style(selection)));
+    row.push(Span::styled("（Ctrl+↑ / /main）", style_faint()));
+    row
+}
+
+/// 队友 6 态状态符号映射（与 `TeammateStatus` 的 wire 小写口径一一对应）。
+fn teammate_status_glyph(entry: &AgentRosterEntry) -> (&'static str, Style) {
+    if entry.status.eq_ignore_ascii_case("failed") {
+        ("✘", style_danger())
+    } else if entry.status.eq_ignore_ascii_case("interrupted") {
+        ("⊘", style_warn())
+    } else if entry.driving || entry.status.eq_ignore_ascii_case("running") {
+        ("●", style_accent())
+    } else if entry.status.eq_ignore_ascii_case("provisioning") {
+        ("◌", style_accent())
+    } else if entry.status.eq_ignore_ascii_case("inactive") {
+        ("○", style_faint())
+    } else {
+        ("○", style_muted())
+    }
+}
+
 fn agents_rows(state: &TuiState) -> Vec<Row> {
     let selected = state
         .task_center
         .as_ref()
         .map(|center| center.selected_index);
+    let current_session_id = state.session_id.as_str();
     let mut rows: Vec<Row> = Vec::new();
     let mut pick_index = 0usize;
+    if state.return_session_id.is_some() {
+        let selection = RowSelection::from_match(selected, pick_index);
+        pick_index += 1;
+        rows.push(return_to_main_row(selection));
+        if has_non_main_agent_sections(state) {
+            rows.push(gap_row());
+        }
+    }
     if let Some(roster) = state.agent_roster_state.as_ref() {
         let teammates: Vec<&AgentRosterEntry> = roster
             .entries
@@ -449,7 +497,7 @@ fn agents_rows(state: &TuiState) -> Vec<Row> {
                 } else {
                     RowSelection::Unselected
                 };
-                rows.push(teammate_row(entry, selection));
+                rows.push(teammate_row(entry, selection, current_session_id));
             }
         }
     }
@@ -458,7 +506,7 @@ fn agents_rows(state: &TuiState) -> Vec<Row> {
         for run in &state.subagent_runs {
             let selection = RowSelection::from_match(selected, pick_index);
             pick_index += 1;
-            rows.push(subagent_row(run, selection));
+            rows.push(subagent_row(run, selection, current_session_id));
         }
     }
     if !state.acp_delegates.is_empty() {
@@ -477,23 +525,20 @@ fn agents_rows(state: &TuiState) -> Vec<Row> {
     rows
 }
 
-fn teammate_row(entry: &AgentRosterEntry, selection: RowSelection) -> Row {
-    let failed = entry.status.eq_ignore_ascii_case("failed");
-    let interrupted = entry.status.eq_ignore_ascii_case("interrupted");
-    let (glyph, glyph_style) = if failed {
-        ("✘", style_danger())
-    } else if interrupted {
-        ("✕", style_muted())
-    } else if entry.driving {
-        ("●", style_accent())
-    } else {
-        ("○", style_muted())
-    };
+fn teammate_row(
+    entry: &AgentRosterEntry,
+    selection: RowSelection,
+    current_session_id: &str,
+) -> Row {
+    let (glyph, glyph_style) = teammate_status_glyph(entry);
     let mut row = select_prefix(selection);
     row.push(Span::styled(glyph, glyph_style));
     row.push(Span::raw(" "));
     row.push(Span::styled(entry.name.clone(), select_body_style(selection)));
     row.push(Span::styled(format!("（{}）", entry.role), style_muted()));
+    if entry.session_id.as_deref() == Some(current_session_id) {
+        row.push(Span::styled(" [当前]", style_accent()));
+    }
     if entry.pending_inbox > 0 {
         row.push(Span::styled(
             format!(" ✉{}", entry.pending_inbox),
@@ -503,7 +548,11 @@ fn teammate_row(entry: &AgentRosterEntry, selection: RowSelection) -> Row {
     row
 }
 
-fn subagent_row(run: &SubagentViewRow, selection: RowSelection) -> Row {
+fn subagent_row(
+    run: &SubagentViewRow,
+    selection: RowSelection,
+    current_session_id: &str,
+) -> Row {
     let mut row = select_prefix(selection);
     let glyph_style = match run.status {
         pony_agent_core::agent::orchestration::SubagentRunStatus::Failed => style_danger(),
@@ -519,6 +568,9 @@ fn subagent_row(run: &SubagentViewRow, selection: RowSelection) -> Row {
         run.description.trim().to_string()
     };
     row.push(Span::styled(text, select_body_style(selection)));
+    if run.session_id == current_session_id {
+        row.push(Span::styled(" [当前]", style_accent()));
+    }
     if let Some(error) = run
         .error
         .as_deref()
@@ -716,6 +768,16 @@ fn selected_row_index(state: &TuiState) -> Option<usize> {
 fn agents_selected_row(state: &TuiState, selected: usize) -> Option<usize> {
     let mut pick_index = 0usize;
     let mut row_index = 0usize;
+    if state.return_session_id.is_some() {
+        if pick_index == selected {
+            return Some(row_index);
+        }
+        pick_index += 1;
+        row_index += 1;
+        if has_non_main_agent_sections(state) {
+            row_index += 1; // gap_row
+        }
+    }
     if let Some(roster) = state.agent_roster_state.as_ref() {
         let teammates: Vec<&AgentRosterEntry> = roster
             .entries
@@ -818,6 +880,13 @@ fn row_pick_indices(state: &TuiState) -> Vec<Option<usize>> {
         TaskCenterTab::Agents => {
             let mut out = Vec::new();
             let mut pick_index = 0usize;
+            if state.return_session_id.is_some() {
+                out.push(Some(pick_index));
+                pick_index += 1;
+                if has_non_main_agent_sections(state) {
+                    out.push(None); // gap_row
+                }
+            }
             if let Some(roster) = state.agent_roster_state.as_ref() {
                 let teammates: Vec<&AgentRosterEntry> = roster
                     .entries

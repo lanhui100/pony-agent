@@ -859,6 +859,30 @@ impl HostTurnEngine {
                 }
             }
         }
+        match outcome {
+            SubagentTrackingOutcome::WaitingApproval(_) => {
+                crate::agent::orchestration::set_subagent_run_status(
+                    session_id,
+                    crate::agent::orchestration::SubagentRunStatus::WaitingApproval,
+                    None,
+                );
+            }
+            SubagentTrackingOutcome::Failed(reason) => {
+                crate::agent::orchestration::set_subagent_run_status(
+                    session_id,
+                    crate::agent::orchestration::SubagentRunStatus::Failed,
+                    Some(reason),
+                );
+            }
+            SubagentTrackingOutcome::Cancelled => {
+                crate::agent::orchestration::set_subagent_run_status(
+                    session_id,
+                    crate::agent::orchestration::SubagentRunStatus::Failed,
+                    Some("subagent_cancelled"),
+                );
+            }
+            SubagentTrackingOutcome::Completed => {}
+        }
         if let Some(tree) = self.cancel_tree.as_ref() {
             tree.remove_session(session_id);
         }
@@ -2011,9 +2035,19 @@ mod tests {
             session_summary: String::new(),
         };
 
+        let host_id = format!("host-sr-{}", uuid::Uuid::new_v4());
+        let wait_id = format!("sub-waiting-{}", uuid::Uuid::new_v4());
+        let fail_id = format!("sub-failed-{}", uuid::Uuid::new_v4());
+        let cancel_id = format!("sub-cancel-{}", uuid::Uuid::new_v4());
+        let done_id = format!("sub-done-{}", uuid::Uuid::new_v4());
+        crate::agent::orchestration::register_subagent_run(&wait_id, "等待审批", Some(&host_id));
+        crate::agent::orchestration::register_subagent_run(&fail_id, "执行失败", Some(&host_id));
+        crate::agent::orchestration::register_subagent_run(&cancel_id, "已取消", Some(&host_id));
+        crate::agent::orchestration::register_subagent_run(&done_id, "已完成", Some(&host_id));
+
         let _ = engine
             .finalize_subagent_ok(FinalizeSubagentCtx {
-                session_id: "sub-waiting",
+                session_id: &wait_id,
                 turn_result: make_turn_result(crate::agent::runtime::SUSPENDED_TURN_PHASE),
                 cancelled: false,
                 post_check_scopes: None,
@@ -2023,7 +2057,7 @@ mod tests {
             })
             .expect("suspended subagent turn returns Ok");
         let waiting_snap = tracker
-            .snapshot_at("sub-waiting", now_unix_ms_subagent())
+            .snapshot_at(&wait_id, now_unix_ms_subagent())
             .expect("waiting snapshot present");
         assert_eq!(
             waiting_snap.state,
@@ -2033,10 +2067,14 @@ mod tests {
             waiting_snap.blocking_reason.as_deref(),
             Some("subagent_waiting_approval")
         );
+        assert_eq!(
+            crate::agent::orchestration::subagent_run_status(&wait_id),
+            Some(crate::agent::orchestration::SubagentRunStatus::WaitingApproval)
+        );
 
         let _ = engine
             .finalize_subagent_ok(FinalizeSubagentCtx {
-                session_id: "sub-failed",
+                session_id: &fail_id,
                 turn_result: make_turn_result("failed"),
                 cancelled: false,
                 post_check_scopes: None,
@@ -2047,15 +2085,34 @@ mod tests {
             .expect("failed phase returns Ok outcome");
         assert_eq!(
             tracker
-                .snapshot_at("sub-failed", now_unix_ms_subagent())
+                .snapshot_at(&fail_id, now_unix_ms_subagent())
                 .unwrap()
                 .state,
             pony_protocol::agent_state::AgentRuntimeStateKind::Failed
         );
+        assert_eq!(
+            crate::agent::orchestration::subagent_run_status(&fail_id),
+            Some(crate::agent::orchestration::SubagentRunStatus::Failed)
+        );
+
+        let cancel_res = engine.finalize_subagent_ok(FinalizeSubagentCtx {
+            session_id: &cancel_id,
+            turn_result: make_turn_result("completed"),
+            cancelled: true,
+            post_check_scopes: None,
+            pre_turn_git_snapshot: None,
+            post_check_root: &root,
+            worktree_lease: None,
+        });
+        assert!(cancel_res.is_err());
+        assert_eq!(
+            crate::agent::orchestration::subagent_run_status(&cancel_id),
+            Some(crate::agent::orchestration::SubagentRunStatus::Failed)
+        );
 
         let _ = engine
             .finalize_subagent_ok(FinalizeSubagentCtx {
-                session_id: "sub-done",
+                session_id: &done_id,
                 turn_result: make_turn_result("completed"),
                 cancelled: false,
                 post_check_scopes: None,
@@ -2066,10 +2123,15 @@ mod tests {
             .expect("completed phase returns Ok outcome");
         assert_eq!(
             tracker
-                .snapshot_at("sub-done", now_unix_ms_subagent())
+                .snapshot_at(&done_id, now_unix_ms_subagent())
                 .unwrap()
                 .state,
             pony_protocol::agent_state::AgentRuntimeStateKind::Idle
+        );
+        assert_eq!(
+            crate::agent::orchestration::subagent_run_status(&done_id),
+            Some(crate::agent::orchestration::SubagentRunStatus::Running),
+            "Completed 由 orchestration 结算层统一写入，不在 tracking 层提前覆写"
         );
     }
 

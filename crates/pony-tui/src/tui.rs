@@ -168,6 +168,7 @@ pub const AVAILABLE_COMMANDS: &[(&str, &str)] = &[
     ("/tasks", "切换/查看完整 Team 任务看板（Ctrl+T 打开任务抽屉）"),
     ("/agents", "查看 Team 角色与状态"),
     ("/teams", "查看 Team 角色与状态（同 /agents）"),
+    ("/main", "从子智能体/队友会话返回主会话（同 Ctrl+↑ / /back）"),
     ("/clear", "清空当前消息上下文"),
     ("/compact", "压缩当前会话上下文"),
     ("/title", "用 AI 重新生成当前会话标题"),
@@ -222,6 +223,9 @@ pub mod resume_list;
 // 2026-11-17：状态条（任务摘要 + 提示/队列 + 模型·权限）与后台作业投影。
 #[path = "tui/status_bar.rs"]
 mod status_bar;
+#[path = "tui/agent_preview.rs"]
+pub(crate) mod agent_preview;
+pub use self::agent_preview::{AgentPreviewEntry, AgentPreviewState};
 #[path = "tui/jobs_panel.rs"]
 mod jobs_panel;
 #[path = "tui/task_center.rs"]

@@ -1004,3 +1004,626 @@ fn jobs_detail_command_expand_collapse_hints_empty_count_and_copy_cap() {
     assert!(payload.len() <= jobs_panel::JOB_DETAIL_COPY_MAX_BYTES);
     assert!(notice.contains("1MB"), "超限复制必须提示仅复制最新 1MB: {notice}");
 }
+
+
+#[test]
+fn task_center_arrow_guard_lets_ctrl_up_reach_return_to_main() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let bare_up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+    let bare_down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+    let ctrl_up = KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL);
+    let ctrl_down = KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL);
+    let alt_up = KeyEvent::new(KeyCode::Up, KeyModifiers::ALT);
+    let shift_up = KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT);
+    let ctrl_left = KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL);
+
+    assert!(event_loop::task_center_consumes_arrow_key(&bare_up));
+    assert!(event_loop::task_center_consumes_arrow_key(&bare_down));
+    assert!(!event_loop::task_center_consumes_arrow_key(&ctrl_up));
+    assert!(!event_loop::task_center_consumes_arrow_key(&ctrl_down));
+    assert!(!event_loop::task_center_consumes_arrow_key(&alt_up));
+    assert!(!event_loop::task_center_consumes_arrow_key(&shift_up));
+    assert!(!event_loop::task_center_consumes_arrow_key(&ctrl_left));
+    assert_eq!(
+        sub_session_shortcut(&ctrl_up),
+        Some(SubSessionShortcut::ReturnToMain),
+        "Ctrl+↑ 穿透抽屉后必须命中 ReturnToMain 快捷键"
+    );
+}
+
+#[test]
+fn sync_task_glance_refreshes_agent_roster_clamps_selection_and_reports_dirty() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
+    state.session_id = format!("tui-roster-sync-{}", uuid::Uuid::new_v4());
+    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+        target: "stale-teammate".to_string(),
+        name: "旧队友".to_string(),
+        role: "worker".to_string(),
+        status: "active".to_string(),
+        pending_inbox: 0,
+        driving: true,
+        session_id: Some("sess-stale".to_string()),
+    }]));
+    if let Some(center) = state.task_center.as_mut() {
+        center.selected_index = 5;
+        center.scroll = 3;
+    }
+    state.last_glance_sync = None;
+    let control_plane = HostControlPlane::new();
+
+    let dirty_first = status_bar::sync_task_glance(&mut state, &control_plane);
+    assert!(
+        dirty_first,
+        "名册与 selected_index 发生变化时 sync_task_glance 必须返回 true 触发重绘与命中表失效"
+    );
+
+    let refreshed = state
+        .agent_roster_state
+        .as_ref()
+        .expect("抽屉打开时 sync_task_glance 必须刷新 agent_roster_state");
+    assert!(
+        refreshed
+            .entries
+            .iter()
+            .all(|entry| entry.target != "stale-teammate"),
+        "旧名册条目应已被真实运行时快照替换"
+    );
+    assert_eq!(state.task_center.as_ref().map(|c| c.selected_index), Some(0));
+    assert_eq!(state.task_center.as_ref().map(|c| c.scroll), Some(0));
+
+    // 紧接着无变化再刷一次应返回 false
+    state.last_glance_sync = None;
+    let dirty_second = status_bar::sync_task_glance(&mut state, &control_plane);
+    assert!(!dirty_second, "无状态变化时 sync_task_glance 应返回 false");
+}
+
+#[test]
+fn sync_task_glance_does_not_reset_scroll_on_non_selectable_tabs() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Goal);
+    state.session_id = format!("tui-goal-scroll-{}", uuid::Uuid::new_v4());
+    if let Some(center) = state.task_center.as_mut() {
+        center.scroll = 4;
+    }
+    state.last_glance_sync = None;
+    let control_plane = HostControlPlane::new();
+
+    status_bar::sync_task_glance(&mut state, &control_plane);
+    assert_eq!(
+        state.task_center.as_ref().map(|c| c.scroll),
+        Some(4),
+        "Goal/Tasks 等不可选页签的 scroll 不得被 500ms 刷新清零"
+    );
+}
+
+
+#[test]
+fn teammate_six_status_glyphs_and_current_session_badge_render_accurately() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
+    state.session_id = "sess-active-sub".to_string();
+    state.agent_roster_state = Some(AgentRosterState::new(vec![
+        AgentRosterEntry {
+            target: "tm-failed".to_string(),
+            name: "失败队友".to_string(),
+            role: "worker".to_string(),
+            status: "failed".to_string(),
+            pending_inbox: 0,
+            driving: true,
+            session_id: Some("sess-f".to_string()),
+        },
+        AgentRosterEntry {
+            target: "tm-interrupted".to_string(),
+            name: "中断队友".to_string(),
+            role: "worker".to_string(),
+            status: "interrupted".to_string(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("sess-i".to_string()),
+        },
+        AgentRosterEntry {
+            target: "tm-running".to_string(),
+            name: "运行队友".to_string(),
+            role: "worker".to_string(),
+            status: "running".to_string(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("sess-r".to_string()),
+        },
+        AgentRosterEntry {
+            target: "tm-prov".to_string(),
+            name: "启动队友".to_string(),
+            role: "worker".to_string(),
+            status: "provisioning".to_string(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: None,
+        },
+        AgentRosterEntry {
+            target: "tm-active".to_string(),
+            name: "待命队友".to_string(),
+            role: "worker".to_string(),
+            status: "active".to_string(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("sess-a".to_string()),
+        },
+        AgentRosterEntry {
+            target: "tm-inactive".to_string(),
+            name: "停用队友".to_string(),
+            role: "worker".to_string(),
+            status: "inactive".to_string(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("sess-in".to_string()),
+        },
+    ]));
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "sess-active-sub".to_string(),
+        description: "当前子智能体".to_string(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval,
+        started_at_ms: 0,
+        error: None,
+    }];
+
+    let lines = task_center::content_lines(&state);
+    let find_line = |needle: &str| -> String {
+        lines
+            .iter()
+            .find(|(text, _)| text.contains(needle))
+            .map(|(text, _)| text.clone())
+            .unwrap_or_else(|| panic!("未找到包含 {needle} 的行: {lines:?}"))
+    };
+    assert!(find_line("失败队友").contains('✘'));
+    assert!(find_line("中断队友").contains('⊘'));
+    assert!(find_line("运行队友").contains('●'));
+    assert!(find_line("启动队友").contains('◌'));
+    assert!(find_line("待命队友").contains('○'));
+    assert!(find_line("停用队友").contains('○'));
+    let sub_line = find_line("当前子智能体");
+    assert!(sub_line.contains('⏸'), "WaitingApproval 应显示 ⏸: {sub_line}");
+    assert!(sub_line.contains("[当前]"), "当前所在子智能体行应显示 [当前] 徽标: {sub_line}");
+}
+
+#[test]
+fn sub_session_agents_tab_shows_clickable_return_to_main_at_pick_zero() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
+    state.session_id = "subagent-curr".to_string();
+    state.return_session_id = Some("main-sess-1".to_string());
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "subagent-curr".to_string(),
+        description: "检索代码".to_string(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+        started_at_ms: 0,
+        error: None,
+    }];
+
+    let picks = task_center::agent_picks(&state);
+    assert_eq!(picks.len(), 2);
+    assert_eq!(picks[0], task_center::AgentPick::ReturnToMain);
+    assert_eq!(
+        picks[1],
+        task_center::AgentPick::Subagent {
+            session_id: "subagent-curr".to_string()
+        }
+    );
+
+    let backend = ratatui::backend::TestBackend::new(80, 14);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
+    let mut hit_map = None;
+    terminal
+        .draw(|f| {
+            hit_map = task_center::render_with_hit_map(f, f.area(), &state);
+        })
+        .expect("渲染子会话 Agents 抽屉");
+    let map = hit_map.expect("应生成命中表");
+    let dumped = dump_terminal_buf(terminal.backend().buffer());
+    assert!(dumped.contains("返回主会话"), "子会话内必须显示返回主会话行: {dumped}");
+    // Row 0 必须对应 ReturnToMain (pick_idx == 0)，且紧随的 subagent 对应 pick_idx == 1
+    let mut seen_picks: Vec<usize> = map.row_picks.iter().map(|&(_, idx)| idx).collect();
+    seen_picks.dedup();
+    assert_eq!(seen_picks, vec![0, 1]);
+}
+
+#[test]
+fn teammate_glance_counts_match_six_status_semantics_and_teammate_current_badge() {
+    let entries = vec![
+        AgentRosterEntry {
+            target: "lead".to_string(),
+            name: "Lead".to_string(),
+            role: "lead".to_string(),
+            status: "running".to_string(),
+            pending_inbox: 0,
+            driving: true,
+            session_id: Some("main".to_string()),
+        },
+        AgentRosterEntry {
+            target: "tm-failed".to_string(),
+            name: "失败".to_string(),
+            role: "worker".to_string(),
+            status: "failed".to_string(),
+            pending_inbox: 0,
+            driving: true,
+            session_id: Some("s-f".to_string()),
+        },
+        AgentRosterEntry {
+            target: "tm-interrupted".to_string(),
+            name: "中断".to_string(),
+            role: "worker".to_string(),
+            status: "interrupted".to_string(),
+            pending_inbox: 0,
+            driving: true,
+            session_id: Some("s-i".to_string()),
+        },
+        AgentRosterEntry {
+            target: "tm-running".to_string(),
+            name: "运行".to_string(),
+            role: "worker".to_string(),
+            status: "running".to_string(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("s-r".to_string()),
+        },
+        AgentRosterEntry {
+            target: "tm-prov".to_string(),
+            name: "启动".to_string(),
+            role: "worker".to_string(),
+            status: "provisioning".to_string(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: None,
+        },
+        AgentRosterEntry {
+            target: "tm-active".to_string(),
+            name: "待命".to_string(),
+            role: "worker".to_string(),
+            status: "active".to_string(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("s-a".to_string()),
+        },
+        AgentRosterEntry {
+            target: "tm-inactive".to_string(),
+            name: "停用".to_string(),
+            role: "worker".to_string(),
+            status: "inactive".to_string(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("s-in".to_string()),
+        },
+    ];
+    // running(1) + provisioning(1) = 2 running；failed(1) = 1 attention；lead/interrupted/active/inactive 均不计入 running
+    assert_eq!(status_bar::count_teammate_glance(&entries), (2, 1));
+
+    // 同时验证队友行 [当前] 徽标与 active vs inactive 样式区分
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
+    state.session_id = "s-a".to_string();
+    state.agent_roster_state = Some(AgentRosterState::new(entries));
+    let lines = task_center::content_lines(&state);
+    let active_line = lines.iter().find(|(t, _)| t.contains("待命")).expect("待命行");
+    let inactive_line = lines.iter().find(|(t, _)| t.contains("停用")).expect("停用行");
+    assert!(active_line.0.contains("[当前]"), "当前所在队友行应显示 [当前]: {}", active_line.0);
+    assert_ne!(active_line.1, inactive_line.1, "active 与 inactive 应有样式区分");
+}
+
+#[test]
+fn enter_sub_session_notice_return_to_main_and_current_session_short_circuit() {
+    let main_id = format!("main-p2-{}", uuid::Uuid::new_v4());
+    let sub_id = format!("subagent-p2-{}", uuid::Uuid::new_v4());
+    let tm_id = format!("teammate-p2-{}", uuid::Uuid::new_v4());
+    let mut store = pony_test_support::memory_only_session_store();
+    for sid in [&main_id, &sub_id, &tm_id] {
+        store.append_turn_fallible(Some(sid), "hello", "world", None, Vec::new()).expect("预置测试会话");
+    }
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(store)
+        .build();
+    let control_plane = HostControlPlaneBuilder::new().runtime(runtime).build();
+    let goal_cancel = GoalRoundCancelToken::new();
+    let in_flight = TurnLoopInFlightRegistry::default();
+
+    // 1. 不可加载目标：保持抽屉打开
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
+    state.session_id = main_id.clone();
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "subagent-missing-store".to_string(),
+        description: "未落库子代理".to_string(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
+        started_at_ms: 0,
+        error: None,
+    }];
+    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
+    assert!(state.task_center.is_some(), "目标不可加载时抽屉必须保持打开");
+    assert!(state.status_text.contains("无法进入"));
+
+    // 2. enter_sub_session_at 区分 subagent 与 teammate 文案
+    let candidates = vec![
+        SubSessionCandidate {
+            target: sub_id.clone(),
+            name: "代码检索".to_string(),
+            role: "subagent".to_string(),
+            session_id: sub_id.clone(),
+        },
+        SubSessionCandidate {
+            target: "alice".to_string(),
+            name: "Alice".to_string(),
+            role: "reviewer".to_string(),
+            session_id: tm_id.clone(),
+        },
+    ];
+    enter_sub_session_at(&mut state, &control_plane, &candidates, 0, &goal_cancel);
+    assert_eq!(state.session_id, sub_id);
+    assert_eq!(state.return_session_id.as_deref(), Some(main_id.as_str()));
+    assert!(
+        state.status_text.starts_with("子智能体 代码检索"),
+        "子智能体 status_text 应以子智能体开头: {}",
+        state.status_text
+    );
+    assert!(
+        state
+            .status_notice
+            .as_ref()
+            .is_some_and(|(m, _)| m.contains("已进入子智能体「代码检索」的会话")),
+        "子智能体提示文案应包含子智能体名称: {:?}",
+        state.status_notice
+    );
+
+    // 3. 点击/回车 [当前] 会话行：短路关闭抽屉且不触发 reset_session_scope（保留消息与滚动位置）
+    state.task_center = Some(task_center::TaskCenterState {
+        tab: task_center::TaskCenterTab::Agents,
+        scroll: 0,
+        selected_index: 1, // 0 = ReturnToMain, 1 = 当前 sub_id
+    });
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: sub_id.clone(),
+        description: "代码检索".to_string(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+        started_at_ms: 0,
+        error: None,
+    }];
+    state.scroll_offset = 42;
+    state.queued_user_messages.push("待发草稿".to_string());
+    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
+    assert!(state.task_center.is_none(), "点选 [当前] 行应关闭抽屉");
+    assert_eq!(state.scroll_offset, 42, "点选 [当前] 行不得重置滚动位置");
+    assert_eq!(state.queued_user_messages.len(), 1, "点选 [当前] 行不得清空排队消息");
+    assert_eq!(state.status_text, "已在当前会话");
+
+    // 4. 切换到 teammate：文案应为队友且 return_session_id 仍指向最初主会话
+    enter_sub_session_at(&mut state, &control_plane, &candidates, 1, &goal_cancel);
+    assert_eq!(state.session_id, tm_id);
+    assert_eq!(state.return_session_id.as_deref(), Some(main_id.as_str()));
+    assert!(
+        state.status_text.starts_with("队友 alice"),
+        "队友 status_text 应以队友开头: {}",
+        state.status_text
+    );
+    assert!(
+        state
+            .status_notice
+            .as_ref()
+            .is_some_and(|(m, _)| m.contains("已进入队友 alice 的会话")),
+        "队友提示文案应包含队友 target: {:?}",
+        state.status_notice
+    );
+
+    // 5. 选中 ReturnToMain (pick_idx == 0) 真实返回主会话并关闭抽屉
+    state.task_center = Some(task_center::TaskCenterState::open_tab(
+        task_center::TaskCenterTab::Agents,
+    ));
+    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
+    assert!(state.task_center.is_none(), "返回主会话成功后应关闭抽屉");
+    assert_eq!(state.session_id, main_id);
+    assert!(state.return_session_id.is_none());
+    assert!(state.sub_session.is_none());
+
+    // 6. 已在主会话时再调用 return_to_main_session 返回 false 并给提示
+    assert!(!return_to_main_session(&mut state, &control_plane, &goal_cancel, &in_flight));
+    assert!(state.status_text.contains("当前已在主会话"));
+
+    // 7. /main 与 /back 命令识别与流式期拦截口径
+    assert_eq!(parse_command_input("/main"), Some("/main"));
+    assert!(input_is_alias("/BACK", "/back"));
+    assert_eq!(unknown_slash_command("/back"), None);
+    assert!(is_session_mutating_command("/main"));
+    assert!(is_session_mutating_command("/back"));
+}
+
+
+#[test]
+fn streaming_enter_subagent_opens_readonly_preview_without_mutating_session() {
+    let main_id = format!("main-stream-p3-{}", uuid::Uuid::new_v4());
+    let sub_id = format!("subagent-stream-p3-{}", uuid::Uuid::new_v4());
+    let mut store = pony_test_support::memory_only_session_store();
+    store
+        .append_turn_fallible(Some(&main_id), "主任务", "主回复", None, Vec::new())
+        .expect("预置主会话");
+    store
+        .append_turn_fallible(
+            Some(&sub_id),
+            "排查抽屉 bug",
+            "已定位到 [31mstatus_bar.rs[0m",
+            None,
+            Vec::new(),
+        )
+        .expect("预置子智能体会话");
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(store)
+        .build();
+    let control_plane = HostControlPlaneBuilder::new().runtime(runtime).build();
+    let goal_cancel = GoalRoundCancelToken::new();
+    let in_flight = TurnLoopInFlightRegistry::default();
+
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
+    state.session_id = main_id.clone();
+    state.mode = InteractionMode::PlanMode;
+    state.is_streaming = true;
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: sub_id.clone(),
+        description: "排查抽屉".to_string(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
+        started_at_ms: 0,
+        error: None,
+    }];
+
+    // 流式期点选子智能体：打开只读预览，不切 session_id，不打断流式态
+    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
+    assert_eq!(state.mode, InteractionMode::AgentPreview);
+    assert!(is_modal_mode(&state.mode), "AgentPreview 必须是模态覆盖层");
+    assert!(state.task_center.is_none(), "打开只读预览后应收起底部抽屉");
+    assert_eq!(state.session_id, main_id, "只读预览不得修改主会话 session_id");
+    assert!(state.return_session_id.is_none(), "只读预览不得写入 return_session_id");
+    assert!(state.is_streaming, "只读预览不得打断主会话流式态");
+
+    // 渲染检查：含标题、运行中状态、只读提示，且 ANSI 转义已清洗
+    let backend = ratatui::backend::TestBackend::new(90, 22);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
+    terminal
+        .draw(|f| agent_preview::render_agent_preview(f, f.area(), &mut state))
+        .expect("渲染只读预览");
+    let dumped = dump_terminal_buf(terminal.backend().buffer());
+    assert!(dumped.contains("子智能体 · 排查抽屉"), "预览标题应含子智能体描述: {dumped}");
+    assert!(dumped.contains("运行中"), "预览标题应含状态: {dumped}");
+    assert!(dumped.contains("只读预览"), "预览应标明只读: {dumped}");
+    assert!(dumped.contains("status_bar.rs"), "预览正文应包含子会话回复: {dumped}");
+    assert!(!dumped.contains("["), "预览正文不得残留原始 ANSI 转义");
+
+    // 滚轮路由到 AgentPreview 且不穿透主消息区
+    state.scroll_offset = 0;
+    event_loop::route_scroll_wheel(&mut state, -3);
+    assert_eq!(state.scroll_offset, 0, "AgentPreview 下滚轮不得穿透主聊天区");
+    assert!(
+        state.agent_preview.as_ref().is_some_and(|p| !p.follow_tail),
+        "向上滚动应暂停 follow_tail"
+    );
+
+    // 500ms 刷新检测状态变更并返回 dirty
+    state.subagent_runs[0].status =
+        pony_agent_core::agent::orchestration::SubagentRunStatus::Completed;
+    assert!(
+        agent_preview::refresh_agent_preview(&mut state, &control_plane),
+        "状态变更时 refresh_agent_preview 应返回 true"
+    );
+    assert_eq!(
+        state.agent_preview.as_ref().map(|p| p.status_label.as_str()),
+        Some("已完成")
+    );
+    assert!(
+        !agent_preview::refresh_agent_preview(&mut state, &control_plane),
+        "无变更时 refresh_agent_preview 应返回 false"
+    );
+
+    // 窄终端（20x6）渲染不得 panic，且 g/G 顶底滚动正常
+    let narrow = ratatui::backend::TestBackend::new(20, 6);
+    let mut narrow_term = ratatui::Terminal::new(narrow).expect("创建窄终端");
+    narrow_term
+        .draw(|f| agent_preview::render_agent_preview(f, f.area(), &mut state))
+        .expect("窄终端渲染只读预览不得 panic");
+    agent_preview::scroll_agent_preview_top(&mut state);
+    assert_eq!(state.agent_preview.as_ref().map(|p| p.scroll), Some(0));
+    assert!(state.agent_preview.as_ref().is_some_and(|p| !p.follow_tail));
+    agent_preview::scroll_agent_preview_bottom(&mut state);
+    assert!(state.agent_preview.as_ref().is_some_and(|p| p.follow_tail));
+
+    // 关闭预览必须还原进入前的模式（PlanMode）
+    agent_preview::close_agent_preview(&mut state);
+    assert_eq!(state.mode, InteractionMode::PlanMode);
+    assert!(state.agent_preview.is_none());
+
+    // 流式期 ReturnToMain 仍必须被拦截（不打开预览、不切会话）
+    state.return_session_id = Some(main_id.clone());
+    state.session_id = sub_id.clone();
+    state.task_center = Some(task_center::TaskCenterState::open_tab(
+        task_center::TaskCenterTab::Agents,
+    ));
+    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
+    assert_eq!(state.session_id, sub_id, "流式期 ReturnToMain 必须被拦截");
+    assert_ne!(state.mode, InteractionMode::AgentPreview);
+    assert!(state.task_center.is_some(), "被拦截时抽屉应保持打开");
+}
+
+
+#[test]
+fn agent_preview_teammate_title_sanitization_incremental_entries_and_reset_cleanup() {
+    let main_id = format!("main-p3-extra-{}", uuid::Uuid::new_v4());
+    let tm_id = format!("teammate-p3-extra-{}", uuid::Uuid::new_v4());
+    let store = pony_test_support::memory_only_session_store();
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(store)
+        .build();
+    let control_plane = HostControlPlaneBuilder::new().runtime(runtime).build();
+    let goal_cancel = GoalRoundCancelToken::new();
+    let in_flight = TurnLoopInFlightRegistry::default();
+    in_flight
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(main_id.clone());
+
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
+    state.session_id = main_id.clone();
+    state.is_streaming = false; // 仅 turn_loop_in_flight 在飞，仍应进入只读预览
+    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+        target: "alice".to_string(),
+        name: "Alice[31m
+Hacker[0m".to_string(),
+        role: "reviewer	pro".to_string(),
+        status: "running".to_string(),
+        pending_inbox: 0,
+        driving: true,
+        session_id: Some(tm_id.clone()),
+    }]));
+
+    // 1. 打开队友只读预览：标题应清洗 ANSI 与换行，空历史显示占位提示
+    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
+    assert_eq!(state.mode, InteractionMode::AgentPreview);
+    let preview = state.agent_preview.as_ref().expect("应创建队友预览");
+    assert_eq!(preview.title, "队友 · Alice Hacker（reviewer pro）");
+    assert_eq!(preview.status_label, "运行中");
+    assert!(preview.entries.is_empty());
+
+    // 2. 队友状态变更 + 错误条目/消息增量刷新
+    if let Some(roster) = state.agent_roster_state.as_mut() {
+        roster.entries[0].status = "interrupted".to_string();
+        roster.entries[0].driving = false;
+    }
+    assert!(
+        agent_preview::refresh_agent_preview(&mut state, &control_plane),
+        "队友状态变更时 refresh_agent_preview 应返回 true"
+    );
+    assert_eq!(
+        state.agent_preview.as_ref().map(|p| p.status_label.as_str()),
+        Some("已中断")
+    );
+    // 模拟子智能体运行产生 error 条目并验证增量刷新（preview.entries != next_entries）
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: tm_id.clone(),
+        description: "测试".to_string(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Failed,
+        started_at_ms: 0,
+        error: Some("boom [31merr[0m".to_string()),
+    }];
+    assert!(
+        agent_preview::refresh_agent_preview(&mut state, &control_plane),
+        "entries 新增错误条目时 refresh_agent_preview 应返回 true"
+    );
+    let entries = &state.agent_preview.as_ref().unwrap().entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].role_label, "错误");
+    assert_eq!(entries[0].body, "boom err");
+
+    // 3. reset_session_scope 必须同时复位 mode 与 agent_preview（防止隐形模态锁死）
+    state.reset_session_scope();
+    assert_eq!(state.mode, InteractionMode::Normal);
+    assert!(state.agent_preview.is_none());
+
+    // 4. clear_messages 同样必须复位 AgentPreview 模态与状态
+    assert!(agent_preview::open_agent_preview(
+        &mut state,
+        &control_plane,
+        &task_center::AgentPick::Subagent {
+            session_id: tm_id.clone(),
+        },
+    ));
+    assert_eq!(state.mode, InteractionMode::AgentPreview);
+    state.clear_messages();
+    assert_eq!(state.mode, InteractionMode::Normal);
+    assert!(state.agent_preview.is_none());
+}

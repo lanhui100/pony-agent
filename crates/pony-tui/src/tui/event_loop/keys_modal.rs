@@ -282,6 +282,41 @@ if ctx.state.mode == InteractionMode::JobDetail {
     return KeyFlow::ContinueLoop;
 }
 
+if ctx.state.mode == InteractionMode::AgentPreview {
+    let no_ctrl_alt = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let mut handled = true;
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') if no_ctrl_alt => {
+            crate::tui::agent_preview::close_agent_preview(&mut ctx.state);
+        }
+        KeyCode::Up | KeyCode::Char('k') if no_ctrl_alt => {
+            crate::tui::agent_preview::scroll_agent_preview(&mut ctx.state, -1);
+        }
+        KeyCode::Down | KeyCode::Char('j') if no_ctrl_alt => {
+            crate::tui::agent_preview::scroll_agent_preview(&mut ctx.state, 1);
+        }
+        KeyCode::PageUp if no_ctrl_alt => {
+            crate::tui::agent_preview::scroll_agent_preview(&mut ctx.state, -10);
+        }
+        KeyCode::PageDown if no_ctrl_alt => {
+            crate::tui::agent_preview::scroll_agent_preview(&mut ctx.state, 10);
+        }
+        KeyCode::Home | KeyCode::Char('g') if no_ctrl_alt => {
+            crate::tui::agent_preview::scroll_agent_preview_top(&mut ctx.state);
+        }
+        KeyCode::End | KeyCode::Char('G') if no_ctrl_alt => {
+            crate::tui::agent_preview::scroll_agent_preview_bottom(&mut ctx.state);
+        }
+        _ => {
+            handled = false;
+        }
+    }
+    if handled {
+        ctx.dirty = true;
+    }
+    return KeyFlow::ContinueLoop;
+}
+
 // 1d. AddingProvider 模式下的按键处理
 if ctx.state.mode == InteractionMode::AddingProvider {
     match key.code {

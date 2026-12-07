@@ -601,9 +601,21 @@ pub(crate) fn enter_sub_session_at(
     state.sub_session = Some(context);
     // 契约 §6.2：换会话即重建面板 —— 旧会话的面板必须收掉，新会话的未决 Ask 必须立刻出现。
     let _ = sync_pending_control_request(state, control_plane);
-    let target = candidate.target.clone();
-    let notice = format!("已进入队友 {target} 的会话（Ctrl+↑ 返回主会话）");
-    state.status_text = format!("队友 {target} · {session_id}");
+    let is_subagent = candidate.role == "subagent";
+    let (notice, status_text) = if is_subagent {
+        let label = candidate.name.as_str();
+        (
+            format!("已进入子智能体「{label}」的会话（Ctrl+↑ 或 /main 返回主会话）"),
+            format!("子智能体 {label} · {session_id}"),
+        )
+    } else {
+        let target = candidate.target.as_str();
+        (
+            format!("已进入队友 {target} 的会话（Ctrl+↑ 或 /main 返回主会话）"),
+            format!("队友 {target} · {session_id}"),
+        )
+    };
+    state.status_text = status_text;
     state.status_notice = Some((notice, std::time::Instant::now()));
 }
 
@@ -618,9 +630,9 @@ pub(crate) fn enter_teammate_session(
     target: &str,
     goal_cancel: &GoalRoundCancelToken,
     turn_loop_in_flight: &TurnLoopInFlightRegistry,
-) {
+) -> bool {
     if sub_session_switch_blocked(state, turn_loop_in_flight) {
-        return;
+        return false;
     }
     let candidates = sub_session_candidates_from_runtime(state, control_plane);
     let Some(index) = candidates
@@ -637,9 +649,10 @@ pub(crate) fn enter_teammate_session(
             }
         };
         sub_session_notice(state, &message);
-        return;
+        return false;
     };
     enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
+    true
 }
 
 /// W3b：进入选中的**子智能体**子会话（抽屉 Agents 页签的 `Enter`）。
@@ -652,9 +665,9 @@ pub(crate) fn enter_subagent_session(
     session_id: &str,
     goal_cancel: &GoalRoundCancelToken,
     turn_loop_in_flight: &TurnLoopInFlightRegistry,
-) {
+) -> bool {
     if sub_session_switch_blocked(state, turn_loop_in_flight) {
-        return;
+        return false;
     }
     let candidates = sub_session_candidates_from_runtime(state, control_plane);
     let Some(index) = candidates
@@ -665,9 +678,10 @@ pub(crate) fn enter_subagent_session(
             state,
             &format!("该子智能体会话暂不可由宿主会话存储加载（{session_id}），无法进入"),
         );
-        return;
+        return false;
     };
     enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
+    true
 }
 
 /// 抽屉 `Jobs` 页签：终止选中的运行中作业（决策 1A 的 `x` / `Delete` / `Ctrl+K`）。
@@ -782,18 +796,42 @@ pub(crate) fn enter_selected_agent_session(
     let Some(pick) = task_center::agent_picks(state).get(selected).cloned() else {
         return;
     };
-    // 切换被拦（本轮在飞）时保持抽屉打开并给出提示；成功则先关抽屉，避免挡住新会话正文。
-    if sub_session_switch_blocked(state, turn_loop_in_flight) {
+    // 若点选的正是当前所在会话（[当前] 行），直接关闭抽屉并给出轻量提示，
+    // 避免走 `switch_session_scope` 触发破坏性的 `reset_session_scope()`（清队列/丢滚动位置）。
+    match &pick {
+        AgentPick::Teammate { session_id, .. } | AgentPick::Subagent { session_id }
+            if session_id == &state.session_id =>
+        {
+            state.close_task_center();
+            sub_session_notice(state, "已在当前会话");
+            return;
+        }
+        _ => {}
+    }
+    // P2：主会话流式进行中（或在飞轮次未结算）时，点击/回车子智能体或队友改为打开只读预览，
+    // 让用户无需等待本轮结束即可实时查看子智能体进展（不修改当前 session_id 或打断在飞轮次）。
+    let in_flight =
+        state.is_streaming || is_turn_loop_in_flight(turn_loop_in_flight, &state.session_id);
+    if in_flight && !matches!(pick, AgentPick::ReturnToMain) {
+        if crate::tui::agent_preview::open_agent_preview(state, control_plane, &pick) {
+            state.close_task_center();
+        }
         return;
     }
-    state.close_task_center();
-    match pick {
+    // 仅在会话切换真正成功时才关闭抽屉；被流式态拦截或目标暂不可加载时保持抽屉打开并提示原因。
+    let switched = match pick {
+        AgentPick::ReturnToMain => {
+            return_to_main_session(state, control_plane, goal_cancel, turn_loop_in_flight)
+        }
         AgentPick::Teammate { target, .. } => {
-            enter_teammate_session(state, control_plane, &target, goal_cancel, turn_loop_in_flight);
+            enter_teammate_session(state, control_plane, &target, goal_cancel, turn_loop_in_flight)
         }
         AgentPick::Subagent { session_id } => {
-            enter_subagent_session(state, control_plane, &session_id, goal_cancel, turn_loop_in_flight);
+            enter_subagent_session(state, control_plane, &session_id, goal_cancel, turn_loop_in_flight)
         }
+    };
+    if switched {
+        state.close_task_center();
     }
 }
 
@@ -846,17 +884,17 @@ pub(crate) fn return_to_main_session(
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
     goal_cancel: &GoalRoundCancelToken,
     turn_loop_in_flight: &TurnLoopInFlightRegistry,
-) {
+) -> bool {
     if sub_session_switch_blocked(state, turn_loop_in_flight) {
-        return;
+        return false;
     }
     let Some(main_session_id) = state.return_session_id.clone() else {
-        sub_session_notice(state, "没有可返回的主会话（当前不在队友会话）");
-        return;
+        sub_session_notice(state, "没有可返回的主会话（当前已在主会话）");
+        return false;
     };
     if !session_is_loadable(control_plane, &main_session_id) {
         sub_session_notice(state, &format!("主会话 {main_session_id} 已不可加载"));
-        return;
+        return false;
     }
 
     state.mode = InteractionMode::Normal;
@@ -871,6 +909,7 @@ pub(crate) fn return_to_main_session(
     let _ = sync_pending_control_request(state, control_plane);
     state.status_text = format!("已返回主会话 {main_session_id}");
     state.status_notice = Some(("已返回主会话".to_string(), std::time::Instant::now()));
+    true
 }
 
 /// 把目标会话的权威快照装载进 UI 状态（`/resume` 弹窗与启动期 `pony resume <id>` 共用）。

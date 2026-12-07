@@ -53,3 +53,6 @@ pub(crate) use self::control_requests::{
     APPROVAL_APPROVED_CONTINUATION_PROMPT, APPROVAL_DENIED_CONTINUATION_PROMPT, ask_answer_json,
     close_stale_pending_request,
 };
+
+#[cfg(test)]
+pub(crate) use self::session_ops::enter_sub_session_at;
