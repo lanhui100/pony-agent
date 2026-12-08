@@ -742,4 +742,82 @@ pub(super) mod subagent_settlement_and_control_tests {
         assert_eq!(f_label, "failed");
         assert_eq!(f_err, None);
     }
+
+    #[test]
+    fn should_requeue_on_drive_error_blocks_post_turn_and_deterministic_rejections() {
+        assert!(should_requeue_on_drive_error("subagent_busy: queue full"));
+        assert!(should_requeue_on_drive_error("subagent_timeout: cancelled"));
+        assert!(!should_requeue_on_drive_error("write_scope_violation: modified outside"));
+        assert!(!should_requeue_on_drive_error("subagent_recursion_denied: max depth 1"));
+        assert!(!should_requeue_on_drive_error("prompt_too_large: 999999"));
+    }
+
+    #[test]
+    fn write_scope_violation_does_not_requeue_already_executed_teammate_messages() {
+        struct FailEngine(&'static str);
+        impl crate::agent::subagent_runtime::SubagentTurnEngine for FailEngine {
+            fn run_turn(&self, _prompt: &str, _timeout_ms: u64) -> Result<SubagentRunOutcome, String> {
+                Err(self.0.to_string())
+            }
+        }
+
+        let scope = Arc::new(SubagentRuntimeScope::new(Some(4)));
+        scope.set_engine(Arc::new(FailEngine(
+            "write_scope_violation: subagent modified files outside allowed write_scopes",
+        )));
+        let _guard = enter_active_subagent_scope(scope);
+
+        let name = format!("tm-no-requeue-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let (spawned, target, _prompt) = register_teammate(
+            SpawnTeammateArgs {
+                name,
+                role: Some("executor".to_string()),
+                description: "test no requeue".to_string(),
+                prompt: String::new(),
+                context: None,
+                provider_id: None,
+                model_id: None,
+                write_scopes: Some(vec!["scripts/a.mjs".to_string()]),
+                allowed_tools: None,
+            },
+            &TeamCaller::lead(),
+        )
+        .expect("register teammate");
+
+        let _ = enqueue_message(SendMessageArgs {
+            target: target.clone(),
+            message: "do work once".to_string(),
+            mode: Some(MessageDeliveryMode::Queue),
+        })
+        .expect("enqueue");
+
+        let err = drive_teammate_turn(&target).expect_err("must return write_scope_violation");
+        assert!(err.starts_with("write_scope_violation"));
+        assert_eq!(
+            inbox_pending_len(&target),
+            0,
+            "post-turn write_scope_violation must NOT requeue already executed message"
+        );
+        let roster = list_agents().expect("list_agents");
+        let member = roster
+            .agents
+            .into_iter()
+            .find(|m| m.target == spawned.member.target)
+            .expect("member exists");
+        assert_eq!(member.status, TeammateStatus::Failed);
+        assert!(member.last_error.as_deref().is_some_and(|e| e.contains("write_scope_violation")));
+
+        let lead_msgs = drain_inbox(ReadInboxArgs {
+            target: LEAD_TARGET.to_string(),
+        })
+        .expect("drain lead inbox")
+        .messages;
+        assert!(
+            lead_msgs
+                .iter()
+                .any(|m| m.content.contains(&target) && m.content.contains("not requeued") && m.content.contains("write_scope_violation")),
+            "lead inbox should receive non-requeued failure notice, got {:?}",
+            lead_msgs
+        );
+    }
 }

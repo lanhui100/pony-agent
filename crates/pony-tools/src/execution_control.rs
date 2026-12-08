@@ -97,6 +97,26 @@ impl ExecutionControlRegistry {
     }
 
     pub fn register_turn(&self, turn_id: &str, session_id: Option<&str>, run_id: Option<&str>) {
+        self.register_turn_inner(turn_id, session_id, run_id, None);
+    }
+
+    pub fn register_turn_with_cancellation(
+        &self,
+        turn_id: &str,
+        session_id: Option<&str>,
+        run_id: Option<&str>,
+        cancellation: Arc<CancellationToken>,
+    ) {
+        self.register_turn_inner(turn_id, session_id, run_id, Some(cancellation));
+    }
+
+    fn register_turn_inner(
+        &self,
+        turn_id: &str,
+        session_id: Option<&str>,
+        run_id: Option<&str>,
+        external_cancellation: Option<Arc<CancellationToken>>,
+    ) {
         let now = now_timestamp_ms();
         let mut state = self.state.lock().unwrap_or_else(|e| {
             tracing::warn!(target: "control_plane", error = %e, "[pony-agent] execution control lock poisoned");
@@ -159,11 +179,20 @@ impl ExecutionControlRegistry {
         // wave-62 C1：每 turn 一个取消令牌。重注册**沿用既有实例**（取消态跨注册存活，
         // 否则"先 stop 后重注册"会让已置的停止对工具层不可见）；令牌只存在于 registry
         // 内部表，绝不进入 `ExecutionCheckpoint` 的序列化结构。
-        let token = state
-            .tokens
-            .get(turn_id)
-            .cloned()
-            .unwrap_or_else(|| Arc::new(CancellationToken::new()));
+        let token = if let Some(ext) = external_cancellation {
+            if let Some(existing) = state.tokens.get(turn_id) {
+                if existing.is_cancelled() {
+                    ext.cancel();
+                }
+            }
+            ext
+        } else {
+            state
+                .tokens
+                .get(turn_id)
+                .cloned()
+                .unwrap_or_else(|| Arc::new(CancellationToken::new()))
+        };
         state.tokens.insert(turn_id.to_string(), token);
 
         let steer_signal = state
@@ -339,6 +368,10 @@ impl ExecutionControlRegistry {
             .get(turn_id)
             .and_then(|checkpoint| checkpoint.stop_requested_at_ms)
             .is_some()
+            || state
+                .tokens
+                .get(turn_id)
+                .is_some_and(|token| token.is_cancelled())
     }
 
     /// 向正在运行的 turn 注入一条轮内插队（mid-turn steer）用户消息。
@@ -682,5 +715,20 @@ mod tests {
         let active = reg.active_turn_ids_for_session("sess-1");
         assert_eq!(active, vec!["t-run".to_string()]);
         assert!(reg.active_turn_ids_for_session("   ").is_empty());
+    }
+
+    #[test]
+    fn register_turn_with_cancellation_bridges_external_token_to_stop_requested() {
+        let reg = ExecutionControlRegistry::new();
+        let token = Arc::new(CancellationToken::new());
+        reg.register_turn_with_cancellation("t-ext", Some("sess-ext"), None, Arc::clone(&token));
+        assert!(!reg.is_stop_requested("t-ext"));
+        assert!(Arc::ptr_eq(
+            &reg.cancellation_token("t-ext").expect("token exists"),
+            &token
+        ));
+
+        token.cancel();
+        assert!(reg.is_stop_requested("t-ext"));
     }
 }

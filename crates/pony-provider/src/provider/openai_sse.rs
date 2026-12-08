@@ -303,6 +303,17 @@ pub fn collect_openai_sse_message_from_response<F>(
 where
     F: FnMut(ProviderStreamChunk),
 {
+    let is_json = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|ct| {
+            let lower = ct.to_ascii_lowercase();
+            lower.contains("application/json") && !lower.contains("text/event-stream")
+        });
+    if is_json {
+        return collect_openai_json_fallback_message(response, started_at, on_delta);
+    }
     let response_preview = endpoint;
     // 帧循环复用公共 sse_data_line_reader（架构裁决 R5：拒绝第二份帧骨架）。
     // finish() 按 self 消费，这里用 Option 承载累积器。
@@ -350,6 +361,62 @@ where
             })
         }
     }
+}
+
+fn collect_openai_json_fallback_message<F>(
+    response: reqwest::Response,
+    started_at: Instant,
+    on_delta: &mut F,
+) -> Result<OpenAiStreamMessage, String>
+where
+    F: FnMut(ProviderStreamChunk),
+{
+    let text = super::http_client::read_response_text_cancellable(
+        response,
+        started_at,
+        "读取 provider JSON 返回失败",
+    )?;
+    let payload: Value = serde_json::from_str(&text).map_err(|error| {
+        format!(
+            "解析 provider 返回失败：{}；耗时={}ms；原始响应：{}",
+            error,
+            started_at.elapsed().as_millis(),
+            text
+        )
+    })?;
+    let message = payload
+        .get("choices")
+        .and_then(|choices| choices.get(0))
+        .and_then(|choice| choice.get("message"))
+        .ok_or_else(|| "openai stream json fallback missing choices[0].message".to_string())?;
+    let raw_output_text = extract_openai_message_text(message).unwrap_or_default();
+    let raw_tool_calls = extract_openai_tool_calls(message);
+    let (output_text, tool_calls, _) =
+        resolve_openai_sync_dsml(raw_output_text, raw_tool_calls, "openai stream-json-fallback")?;
+    let tool_call = tool_calls.first().cloned();
+    let reasoning_content_value = extract_openai_message_reasoning_value(message);
+    let reasoning_content = extract_openai_message_reasoning_content(message);
+    let token_usage = extract_openai_usage(&payload);
+    let has_reasoning = reasoning_content.as_ref().is_some_and(|r| !r.is_empty());
+    if !output_text.is_empty() || has_reasoning || tool_call.is_some() {
+        on_delta(ProviderStreamChunk::StreamStart);
+        if let Some(ref reasoning) = reasoning_content {
+            if !reasoning.is_empty() {
+                on_delta(ProviderStreamChunk::Reasoning(reasoning.clone()));
+            }
+        }
+        if !output_text.is_empty() {
+            on_delta(ProviderStreamChunk::Text(output_text.clone()));
+        }
+    }
+    Ok(OpenAiStreamMessage {
+        output_text,
+        tool_calls,
+        tool_call,
+        reasoning_content,
+        reasoning_content_value,
+        token_usage,
+    })
 }
 
 #[cfg(test)]

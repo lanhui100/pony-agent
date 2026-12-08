@@ -684,9 +684,10 @@ impl AgentRuntime {
 
                 // 逐调用记录（供批后**一次**回填）：同签名计数亦按 per-call 口径在**执行点**记账
                 // （闸点只读；被拦下的调用不记账，否则收尾后的重试会被自己推高计数）。
-                same_signatures.record_executed(
-                    tool_call_signature(&current_tool_call),
-                    tool_execution_changed_world(&current_tool_call, &tool_result),
+                record_tool_execution_for_same_signature(
+                    &mut same_signatures,
+                    &current_tool_call,
+                    &tool_result,
                 );
                 executed_calls.push(current_tool_call.clone());
                 executed_results.push(tool_result.clone());

@@ -1235,6 +1235,25 @@ fn default_subagent_denied_tools() -> Vec<String> { crate::agent::subagent_runti
 fn normalize_optional_allowed_tools(tools: Option<Vec<String>>) -> Option<Vec<String>> { tools.map(|v| v.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()) }
 fn set_teammate_write_scopes(target: &str, scopes: Option<Vec<String>>) { let mut g = TEAM_STATE.teammate_write_scopes(); let m = g.get_or_insert_with(HashMap::new); if let Some(l) = scopes { m.insert(target.to_string(), l); } else { m.remove(target); } }
 fn teammate_write_scopes(target: &str) -> Option<Vec<String>> { TEAM_STATE.teammate_write_scopes().as_ref().and_then(|m| m.get(target).cloned()) }
+pub(crate) fn peer_write_scopes_for_session(session_id: &str) -> Vec<String> {
+    let Some(self_target) = teammate_target_for_session(session_id) else { return Vec::new(); };
+    let self_host = teammate_host_session(&self_target);
+    let entries: Vec<(String, Vec<String>)> = {
+        let g = TEAM_STATE.teammate_write_scopes();
+        g.as_ref().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
+    };
+    let mut peers = std::collections::BTreeSet::new();
+    for (target, scopes) in entries {
+        if target == self_target || target == LEAD_TARGET { continue; }
+        if self_host.as_ref().is_some_and(|host| teammate_host_session(&target).as_ref() != Some(host)) { continue; }
+        peers.extend(scopes);
+    }
+    peers.into_iter().collect()
+}
+fn should_requeue_on_drive_error(err: &str) -> bool {
+    let t = err.trim();
+    !(t.starts_with("write_scope_violation") || t.starts_with("subagent_recursion_denied") || t.starts_with("prompt_too_large"))
+}
 fn set_teammate_allowed_tools(target: &str, tools: Option<Vec<String>>) { let mut g = TEAM_STATE.teammate_allowed_tools(); let m = g.get_or_insert_with(HashMap::new); if let Some(l) = tools { m.insert(target.to_string(), l); } else { m.remove(target); } }
 fn teammate_allowed_tools(target: &str) -> Option<Vec<String>> { TEAM_STATE.teammate_allowed_tools().as_ref().and_then(|m| m.get(target).cloned()) }
 
@@ -1415,6 +1434,7 @@ pub fn subagent_in_workspace_with_cancellation(
                 cancellation: bg_cancellation.as_ref(),
                 use_worktree,
                 role_preset: None,
+                peer_write_scopes: None,
             };
             let result = engine.run_turn_request(&request);
             settle_background_subagent(
@@ -1453,6 +1473,7 @@ pub fn subagent_in_workspace_with_cancellation(
         cancellation: parent_cancellation,
         use_worktree,
         role_preset: None,
+        peer_write_scopes: None,
     };
     match engine.run_turn_request(&request) {
         Ok(outcome) => {
@@ -1764,21 +1785,15 @@ fn register_teammate(
     // 1. 在独立的作用域内先完成 `TEAM_STATE.teammates` 登记，立即释放锁
     {
         let mut lock = TEAM_STATE.teammates();
-        let map = lock.get_or_insert_with(|| {
-            let mut map = HashMap::new();
-            map.insert(
-                "lead".to_string(),
-                TeammateMember {
-                    target: "lead".to_string(),
-                    name: "Lead".to_string(),
-                    role: "lead".to_string(),
-                    status: TeammateStatus::Running,
-                    description: "Team Lead Orchestrator".to_string(),
-                    is_driving: false,
-                    last_error: None,
-                },
-            );
-            map
+        let map = lock.get_or_insert_with(HashMap::new);
+        map.entry(LEAD_TARGET.to_string()).or_insert_with(|| TeammateMember {
+            target: LEAD_TARGET.to_string(),
+            name: "Lead".to_string(),
+            role: "lead".to_string(),
+            status: TeammateStatus::Running,
+            description: "Team Lead Orchestrator".to_string(),
+            is_driving: false,
+            last_error: None,
         });
         if map.contains_key(&target) {
             return Err(format!(
@@ -2862,6 +2877,7 @@ pub fn drive_teammate_turn_in(
                 cancellation: None,
                 use_worktree: false,
                 role_preset: None,
+                peer_write_scopes: None,
             };
             match engine.run_turn_request(&request) {
                 Ok(outcome) => {
@@ -2871,25 +2887,16 @@ pub fn drive_teammate_turn_in(
                     outcome.final_text
                 }
                 Err(err) => {
-                    // Wave-61 C10.2 失败补偿：把本轮 drain 的整批消息**按原顺序放回队首**
-                    // （消息绝不丢失：引擎侧 busy/timeout/prompt_too_large/任意 Err 都不吞消息），
-                    // 状态回 Inactive，并把错误文本投递 Lead 收件箱（不含任何假成功）。
-                    // 说明：`prompt_too_large` 这类确定性失败会再次失败，直到调用方拆分消息；
-                    // 这里不做静默丢弃，也不伪造成成功回执。
-                    requeue_messages(target, &result.messages);
-                    // B1795535505312：失败不再伪装成「空闲」——`Failed` + 错误文本让
-                    // Lead 能区分「跑完了」与「跑挂了」，且不丢原来的回滚/回执语义。
+                    // Wave-61 C10.2 失败补偿：仅可重试/未执行失败放回队首；后置校验或确定性策略拒绝禁止重放。
+                    let requeued = should_requeue_on_drive_error(&err);
+                    if requeued { requeue_messages(target, &result.messages); }
                     set_teammate_status(target, TeammateStatus::Failed);
                     set_teammate_error(target, Some(err.clone()));
                     if target != LEAD_TARGET {
+                        let note = if requeued { format!("{} message(s) requeued", result.messages.len()) } else { "not requeued".to_string() };
                         let _ = send_message(SendMessageArgs {
                             target: LEAD_TARGET.to_string(),
-                            message: format!(
-                                "Teammate '{}' turn failed ({} message(s) requeued): {}",
-                                target,
-                                result.messages.len(),
-                                err
-                            ),
+                            message: format!("Teammate '{target}' turn failed ({note}): {err}"),
                             mode: Some(MessageDeliveryMode::Queue),
                         });
                     }

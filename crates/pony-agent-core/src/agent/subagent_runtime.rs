@@ -92,6 +92,8 @@ pub struct SubagentRunRequest<'a> {
     pub use_worktree: bool,
     /// P1-1：可选会话级角色权限预设（合并工具白/黑名单与默认步数/Token预算上限）。
     pub role_preset: Option<pony_tools::governed_executor::SessionRolePreset>,
+    /// 共享工作区并发场景下，同期其他队友的合法写域（仅用于后置 git 快照去噪，不放宽本代理工具级写域拦截）。
+    pub peer_write_scopes: Option<&'a [String]>,
 }
 
 impl<'a> SubagentRunRequest<'a> {
@@ -117,6 +119,7 @@ impl<'a> SubagentRunRequest<'a> {
             cancellation: None,
             use_worktree: false,
             role_preset: None,
+            peer_write_scopes: None,
         }
     }
 }
@@ -930,7 +933,23 @@ impl HostTurnEngine {
             return Err("subagent_cancelled".to_string());
         }
         if let (Some(scopes), Some(before_snapshot)) = (ctx.post_check_scopes, ctx.pre_turn_git_snapshot) {
-            let violations = detect_git_write_scope_violations(ctx.post_check_root, before_snapshot, scopes);
+            let mut merged_peer_scopes: Vec<String> = ctx
+                .peer_write_scopes
+                .map(<[String]>::to_vec)
+                .unwrap_or_default();
+            if ctx.worktree_lease.is_none() {
+                for scope in crate::agent::orchestration::peer_write_scopes_for_session(ctx.session_id) {
+                    if !merged_peer_scopes.contains(&scope) {
+                        merged_peer_scopes.push(scope);
+                    }
+                }
+            }
+            let violations = detect_git_write_scope_violations_excluding_peers(
+                ctx.post_check_root,
+                before_snapshot,
+                scopes,
+                &merged_peer_scopes,
+            );
             if !violations.is_empty() {
                 self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Failed("write_scope_violation"));
                 return Err(format!("write_scope_violation: subagent modified files outside allowed write_scopes {scopes:?}: {violations:?}"));
@@ -1048,6 +1067,11 @@ impl HostTurnEngine {
         };
         let post_check_scopes = effective_write_scopes.clone();
         let post_check_root = effective_workspace_root.clone();
+        let post_check_peer_scopes = if worktree_lease.is_none() {
+            request.peer_write_scopes
+        } else {
+            None
+        };
 
         // AgentRuntime 的 Send+Sync 不作为对外契约假设：runtime 在工作线程
         // 内部构建并持有，跨线程只传 outcome（TurnResult: Clone + Send 数据）。
@@ -1119,7 +1143,7 @@ impl HostTurnEngine {
                 Ok(Ok(turn_result)) => {
                     let _ = worker.join();
                     let was_cancelled = is_cancelled();
-                    return self.finalize_subagent_ok(FinalizeSubagentCtx { session_id: &session_id, turn_result, cancelled: was_cancelled, post_check_scopes: post_check_scopes.as_deref(), pre_turn_git_snapshot: pre_turn_git_snapshot.as_ref(), post_check_root: &post_check_root, worktree_lease: worktree_lease.take() });
+                    return self.finalize_subagent_ok(FinalizeSubagentCtx { session_id: &session_id, turn_result, cancelled: was_cancelled, post_check_scopes: post_check_scopes.as_deref(), peer_write_scopes: post_check_peer_scopes, pre_turn_git_snapshot: pre_turn_git_snapshot.as_ref(), post_check_root: &post_check_root, worktree_lease: worktree_lease.take() });
                 }
                 Ok(Err(panic_msg)) => {
                     let _ = worker.join();
@@ -1151,6 +1175,7 @@ struct FinalizeSubagentCtx<'a> {
     turn_result: crate::agent::runtime::TurnResult,
     cancelled: bool,
     post_check_scopes: Option<&'a [String]>,
+    peer_write_scopes: Option<&'a [String]>,
     pre_turn_git_snapshot: Option<&'a GitDirtySnapshot>,
     post_check_root: &'a Path,
     worktree_lease: Option<GitWorktreeLease>,
@@ -1173,8 +1198,127 @@ struct SubagentWorkerSpec {
     workspace_id: Option<String>,
 }
 
+#[derive(Default)]
+struct SubagentStreamState {
+    phase: String,
+    assistant_message: String,
+    session_summary: String,
+    delta_text: String,
+}
+
+struct SubagentStreamCollectorSink {
+    state: std::sync::Mutex<SubagentStreamState>,
+}
+
+impl SubagentStreamCollectorSink {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(SubagentStreamState {
+                phase: "completed".to_string(),
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn into_turn_result(self, user_message: String) -> crate::agent::runtime::TurnResult {
+        let mut state = self
+            .state
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.assistant_message.trim().is_empty() && !state.delta_text.trim().is_empty() {
+            state.assistant_message = std::mem::take(&mut state.delta_text);
+        }
+        if state.session_summary.trim().is_empty() {
+            state.session_summary.clone_from(&state.assistant_message);
+        }
+        let mut result = crate::agent::turn_flow::build_failed_turn_result_with_hooks(
+            None,
+            user_message,
+            state.assistant_message,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        result.phase = state.phase;
+        result.session_summary = state.session_summary;
+        result
+    }
+}
+
+impl crate::agent::turn_flow::TurnEventSink for SubagentStreamCollectorSink {
+    fn emit(&self, name: &str, payload: crate::agent::runtime::TurnStreamEvent) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if payload.phase.as_deref() == Some(crate::agent::runtime::SUSPENDED_TURN_PHASE)
+            || name == "turn:suspended"
+        {
+            state.phase = crate::agent::runtime::SUSPENDED_TURN_PHASE.to_string();
+            let text = payload.text.unwrap_or_default();
+            state.assistant_message.clone_from(&text);
+            state.session_summary = payload.session_summary.unwrap_or(text);
+            return;
+        }
+        match name {
+            "turn:delta" => {
+                if let Some(text) = payload.text {
+                    state.delta_text.push_str(&text);
+                }
+            }
+            "turn:completed" => {
+                state.phase = "completed".to_string();
+                let text = payload
+                    .text
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| std::mem::take(&mut state.delta_text));
+                state.assistant_message.clone_from(&text);
+                state.session_summary = payload.session_summary.unwrap_or(text);
+            }
+            "turn:failed" => {
+                state.phase = "failed".to_string();
+                let err = payload.error.unwrap_or_default();
+                let text = payload.text.unwrap_or_default();
+                let combined = if !err.trim().is_empty() {
+                    if !text.trim().is_empty() && text.trim() != "This turn failed." {
+                        format!("{text}\n{err}")
+                    } else {
+                        err
+                    }
+                } else if !text.trim().is_empty() && text.trim() != "This turn failed." {
+                    text
+                } else {
+                    std::mem::take(&mut state.delta_text)
+                };
+                state.assistant_message.clone_from(&combined);
+                state.session_summary = payload.session_summary.unwrap_or(combined);
+            }
+            "turn:cancelled" => {
+                state.phase = "cancelled".to_string();
+                let text = payload
+                    .text
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| std::mem::take(&mut state.delta_text));
+                state.assistant_message.clone_from(&text);
+                state.session_summary = payload.session_summary.unwrap_or(text);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::runtime::TurnResult, String> {
     match catch_unwind(AssertUnwindSafe(move || {
+        let prompt_copy = spec.prompt.clone();
+        let turn_id = format!("subagent:{}:{}", spec.session_id, Uuid::new_v4());
+        let control = pony_tools::execution_control::ExecutionControlRegistry::new();
+        control.register_turn_with_cancellation(
+            &turn_id,
+            Some(&spec.session_id),
+            None,
+            Arc::clone(&spec.turn_cancel),
+        );
+        let sink = SubagentStreamCollectorSink::new();
         let mut builder = AgentRuntimeBuilder::new()
             .workspace_root(spec.workspace_root)
             .allowed_write_scopes(spec.effective_write_scopes)
@@ -1188,20 +1332,26 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
         if let Some(selection) = spec.selection { builder = builder.provider_resolver(Box::new(FixedSelectionResolver::new(selection))); }
         let mut runtime = builder.build();
         if let Some(parent_traceparent) = spec.parent_traceparent { runtime.set_parent_traceparent(Some(parent_traceparent)); }
-        runtime.run_turn(TurnInput {
-            message: spec.prompt,
-            display_message: None,
-            provider_id: None,
-            model_id: None,
-            reasoning_effort: None,
-            workspace_mode: None,
-            session_id: Some(spec.session_id),
-            node_id: None,
-            history: spec.history,
-            images: Vec::new(),
-            workspace_id: spec.workspace_id,
-            tool_authorization_mode: None,
-        })
+        runtime.start_turn_stream_with_control(
+            &sink,
+            &control,
+            turn_id,
+            TurnInput {
+                message: spec.prompt,
+                display_message: None,
+                provider_id: None,
+                model_id: None,
+                reasoning_effort: None,
+                workspace_mode: None,
+                session_id: Some(spec.session_id),
+                node_id: None,
+                history: spec.history,
+                images: Vec::new(),
+                workspace_id: spec.workspace_id,
+                tool_authorization_mode: None,
+            },
+        );
+        sink.into_turn_result(prompt_copy)
     })) {
         Ok(turn_result) => Ok(turn_result),
         Err(_) => Err("subagent_engine_panicked".to_string()),
@@ -1365,8 +1515,22 @@ pub fn detect_git_write_scope_violations(
     before: &GitDirtySnapshot,
     allowed_scopes: &[String],
 ) -> Vec<String> {
+    detect_git_write_scope_violations_excluding_peers(workspace_root, before, allowed_scopes, &[])
+}
+
+/// 在共享工作区并发下对比回合前后 git 快照，排除同期其他队友合法写域 `peer_scopes` 后返回越界路径。
+pub fn detect_git_write_scope_violations_excluding_peers(
+    workspace_root: &Path,
+    before: &GitDirtySnapshot,
+    allowed_scopes: &[String],
+    peer_scopes: &[String],
+) -> Vec<String> {
     let Some(after) = capture_git_dirty_snapshot(workspace_root) else {
         return Vec::new();
+    };
+    let is_permitted = |rel_path: &str| {
+        rel_path_matches_write_scopes(rel_path, allowed_scopes)
+            || rel_path_matches_write_scopes(rel_path, peer_scopes)
     };
     let mut violations = std::collections::BTreeSet::new();
 
@@ -1376,14 +1540,14 @@ pub fn detect_git_write_scope_violations(
             None => true,
             Some(before_fp) => before_fp != after_fp,
         };
-        if changed && !rel_path_matches_write_scopes(rel_path, allowed_scopes) {
+        if changed && !is_permitted(rel_path) {
             violations.insert(rel_path.clone());
         }
     }
 
     // 2) 对称差集：before 中存在但从 after 消失的路径（如删除域外未跟踪文件或 git checkout 回滚域外脏文件）
     for rel_path in before.files.keys() {
-        if !after.files.contains_key(rel_path) && !rel_path_matches_write_scopes(rel_path, allowed_scopes) {
+        if !after.files.contains_key(rel_path) && !is_permitted(rel_path) {
             violations.insert(rel_path.clone());
         }
     }
@@ -1404,7 +1568,7 @@ pub fn detect_git_write_scope_violations(
                         }
                         let raw_s = String::from_utf8_lossy(raw);
                         if let Some(rel) = normalize_repo_rel_to_workspace(&raw_s, repo_prefix.as_deref()) {
-                            if !rel_path_matches_write_scopes(&rel, allowed_scopes) {
+                            if !is_permitted(&rel) {
                                 violations.insert(rel);
                             }
                         }
@@ -2051,6 +2215,7 @@ mod tests {
                 turn_result: make_turn_result(crate::agent::runtime::SUSPENDED_TURN_PHASE),
                 cancelled: false,
                 post_check_scopes: None,
+                peer_write_scopes: None,
                 pre_turn_git_snapshot: None,
                 post_check_root: &root,
                 worktree_lease: None,
@@ -2078,6 +2243,7 @@ mod tests {
                 turn_result: make_turn_result("failed"),
                 cancelled: false,
                 post_check_scopes: None,
+                peer_write_scopes: None,
                 pre_turn_git_snapshot: None,
                 post_check_root: &root,
                 worktree_lease: None,
@@ -2100,6 +2266,7 @@ mod tests {
             turn_result: make_turn_result("completed"),
             cancelled: true,
             post_check_scopes: None,
+            peer_write_scopes: None,
             pre_turn_git_snapshot: None,
             post_check_root: &root,
             worktree_lease: None,
@@ -2116,6 +2283,7 @@ mod tests {
                 turn_result: make_turn_result("completed"),
                 cancelled: false,
                 post_check_scopes: None,
+                peer_write_scopes: None,
                 pre_turn_git_snapshot: None,
                 post_check_root: &root,
                 worktree_lease: None,

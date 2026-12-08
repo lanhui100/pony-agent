@@ -644,3 +644,94 @@ use super::*;
             serde_json::from_str(&sync_bodies.lock().expect("lock")[0]).expect("sync request json");
         assert_eq!(sent_sync.get("stream").and_then(Value::as_bool), Some(false));
     }
+
+    #[test]
+    fn openai_sse_collector_falls_back_to_application_json_response() {
+        let _guard = crate::runtime_helper::TestRuntimeGuard::new();
+        let text_json = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "JSON 兜底回复",
+                    "reasoning_content": "先思考"
+                }
+            }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+        })
+        .to_string();
+        let text_http = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            text_json.len(),
+            text_json
+        );
+        let tool_json = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "call_json_1",
+                        "type": "function",
+                        "function": {
+                            "name": "Read",
+                            "arguments": "{\"path\":\"Cargo.toml\"}"
+                        }
+                    }]
+                }
+            }]
+        })
+        .to_string();
+        let tool_http = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            tool_json.len(),
+            tool_json
+        );
+        let (url, bodies, handle) = spawn_scripted_http_server(vec![text_http, tool_http]);
+        let manager = ProviderManager::new(batch_stream_selection(
+            url,
+            ProviderProtocol::OpenAiCompletions,
+            true,
+        ));
+        let request = ProviderRequest {
+            model: "test-model".to_string(),
+            input: vec![ProviderMessage::user("hi".to_string())],
+            images: Vec::new(),
+            native_messages: Vec::new(),
+            observation: Default::default(),
+            temperature: 0.0,
+            max_output_tokens: 256,
+        };
+
+        let mut chunks_1 = Vec::new();
+        let decision_text = manager
+            .decide_with_tools_stream(&request, &[], |chunk| chunks_1.push(chunk))
+            .expect("JSON 文本响应应通过流式兜底成功");
+        assert_eq!(decision_text.output_text, "JSON 兜底回复");
+        assert_eq!(decision_text.reasoning_content.as_deref(), Some("先思考"));
+        assert_eq!(
+            chunks_1,
+            vec![
+                ProviderStreamChunk::StreamStart,
+                ProviderStreamChunk::Reasoning("先思考".to_string()),
+                ProviderStreamChunk::Text("JSON 兜底回复".to_string()),
+            ]
+        );
+
+        let mut chunks_2 = Vec::new();
+        let decision_tool = manager
+            .decide_with_tools_stream(&request, &[], |chunk| chunks_2.push(chunk))
+            .expect("JSON tool_calls 响应应通过流式兜底成功");
+        assert_eq!(
+            decision_tool.tool_call.as_ref().map(|c| c.name.as_str()),
+            Some("Read")
+        );
+        assert_eq!(chunks_2, vec![ProviderStreamChunk::StreamStart]);
+
+        handle.join().expect("server join");
+        let recorded = bodies.lock().expect("lock bodies");
+        assert_eq!(recorded.len(), 2);
+        for body in recorded.iter() {
+            let parsed: Value = serde_json::from_str(body).expect("request body json");
+            assert_eq!(parsed.get("stream").and_then(Value::as_bool), Some(true));
+        }
+    }
