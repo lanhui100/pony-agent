@@ -37,6 +37,7 @@ jobs:
       # 零外部依赖的 Node/Bash 契约与构建治理自检（秒级快速阻断；需要 node_modules 的 frontend:layering 放在 ci.yml/verify 的 npm ci 之后）
       - run: |
           npm run version:check
+          npm run version:check:selftest
           npm run secrets:check:all
           npm run contract:bin-imports
           npm run contract:bin-imports:selftest
