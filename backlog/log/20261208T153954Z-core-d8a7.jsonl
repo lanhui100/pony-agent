@@ -1,0 +1,4 @@
+{"kind":"batch.start","model":"backlog-v3","batch_id":"20261208T153954Z-core-d8a7","surface":"core","created_at":"2026-12-08T15:39:54.346Z"}
+{"kind":"record","at":"2026-12-08T15:39:54.414Z","task":{"id":"B1796744394414","category":"Defect","priority":"P1","status":"todo","title":"版本同步门禁补齐工作区 crate 双向脱管检测与 13 条自检接入 verify","created_at":"2026-12-08T15:39:54.414Z","metadata":{"fingerprint":"scripts::check-version-sync::registry-selftest","occurred_count":1}}}
+{"kind":"start","at":"2026-12-08T15:39:54.495Z","id":"B1796744394414","owner":"agent","paths":["scripts/check-version-sync.mjs","scripts/check-version-sync.spec.mjs","package.json",".github/workflows/ponygo-governance.yml"],"session_id":"agent"}
+{"kind":"resolve","at":"2026-12-08T15:39:54.560Z","id":"B1796744394414","evidence":"npm run version:check 与 version:check:selftest 13/13 判据全绿，已接入 package.json verify 与 ponygo-governance.yml"}
