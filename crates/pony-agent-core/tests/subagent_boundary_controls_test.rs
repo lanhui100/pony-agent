@@ -502,3 +502,270 @@ fn adversarial_p0_recursion_denied_for_spawn_teammate_and_workflow_and_dot_scope
         assert!(err.contains("write scope"), "{err}");
     }
 }
+
+#[test]
+fn detect_git_write_scope_violations_excludes_concurrent_peer_scopes_but_catches_third_party() {
+    use pony_agent_core::agent::subagent_runtime::{
+        capture_git_dirty_snapshot, detect_git_write_scope_violations_excluding_peers,
+    };
+    use std::process::Command;
+
+    let repo = std::env::temp_dir().join(format!(
+        "pony_peer_scope_test_{}_{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(repo.join("scripts")).unwrap();
+    std::fs::write(repo.join("scripts/a.mjs"), "// gate\n").unwrap();
+    std::fs::write(repo.join("package.json"), "{}\n").unwrap();
+
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "init"]);
+
+    let before = capture_git_dirty_snapshot(&repo).unwrap();
+    // Self modifies scripts/a.mjs (own scope), peer creates scripts/a.spec.mjs (peer scope)
+    std::fs::write(repo.join("scripts/a.mjs"), "// gate updated\n").unwrap();
+    std::fs::write(repo.join("scripts/a.spec.mjs"), "// peer spec\n").unwrap();
+
+    let own = vec!["scripts/a.mjs".to_string()];
+    let peer = vec!["scripts/a.spec.mjs".to_string()];
+    let clean_violations =
+        detect_git_write_scope_violations_excluding_peers(&repo, &before, &own, &peer);
+    assert!(
+        clean_violations.is_empty(),
+        "concurrent peer writes within peer_scopes must not trigger false violation, got {:?}",
+        clean_violations
+    );
+
+    // Third-party file outside both own and peer scopes must still be caught!
+    std::fs::write(repo.join("package.json"), "{\"version\":\"9.9.9\"}\n").unwrap();
+    let third_party_violations =
+        detect_git_write_scope_violations_excluding_peers(&repo, &before, &own, &peer);
+    assert_eq!(third_party_violations, vec!["package.json".to_string()]);
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+fn test_streaming_selection(base_url: String) -> pony_agent_core::agent::config::ResolvedProviderSelection {
+    use pony_agent_core::agent::config::{
+        ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern,
+    };
+    use pony_protocol::provider_types::{ProviderAuthType, ProviderProtocol};
+    ResolvedProviderSelection {
+        requested_name: "test-stream".to_string(),
+        provider_name: "test-stream".to_string(),
+        protocol: ProviderProtocol::OpenAiCompletions,
+        base_url,
+        auth_type: ProviderAuthType::Bearer,
+        api_key_env_var: "TEST_API_KEY".to_string(),
+        api_key: Some("test-key".to_string()),
+        model: "test-model".to_string(),
+        temperature: 0.0,
+        max_output_tokens: 1024,
+        reasoning_effort: None,
+        reasoning_budget_tokens: None,
+        capabilities: ProviderModelCapabilities {
+            supports_tools: true,
+            supports_streaming: true,
+            ..Default::default()
+        },
+        thinking_param_pattern: ThinkingParamPattern::None,
+    }
+}
+
+#[test]
+fn host_turn_engine_uses_streaming_path_and_handles_sse_chunks() {
+    use pony_agent_core::agent::subagent_runtime::HostTurnEngine;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind sse server");
+    let addr = listener.local_addr().expect("local addr");
+    let recorded_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let bodies_ref = Arc::clone(&recorded_bodies);
+
+    let sse_body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"流式子代理\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"完成。\"}}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let server_handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept request");
+        let mut raw = Vec::new();
+        let mut buf = [0_u8; 4096];
+        let mut content_length = 0usize;
+        let mut header_end = None;
+        loop {
+            let n = stream.read(&mut buf).expect("read request");
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    let hdr = String::from_utf8_lossy(&raw[..pos + 4]);
+                    for line in hdr.lines() {
+                        if let Some(val) = line.strip_prefix("content-length:").or_else(|| line.strip_prefix("Content-Length:")) {
+                            content_length = val.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+            if let Some(end) = header_end {
+                if raw.len() >= end + content_length {
+                    bodies_ref
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&raw[end..end + content_length]).into_owned());
+                    break;
+                }
+            }
+        }
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sse_body.len(),
+            sse_body
+        );
+        stream.write_all(resp.as_bytes()).expect("write sse");
+        let _ = stream.flush();
+    });
+
+    let ws = std::env::temp_dir().join(format!("pony_subagent_sse_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&ws).unwrap();
+    let engine = HostTurnEngine::new().with_workspace_root(Some(ws.clone()));
+    let selection = test_streaming_selection(format!("http://{addr}/v1"));
+    let req = SubagentRunRequest {
+        prompt: "reply with ok",
+        timeout_ms: 10_000,
+        workspace_root: Some(&ws),
+        provider_selection: Some(&selection),
+        ..SubagentRunRequest::new("reply with ok", 10_000)
+    };
+    let outcome = engine
+        .run_turn_request(&req)
+        .expect("HostTurnEngine streaming SSE turn must succeed");
+    server_handle.join().expect("server join");
+
+    assert_eq!(outcome.final_text, "流式子代理完成。");
+    let bodies = recorded_bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    let sent: serde_json::Value = serde_json::from_str(&bodies[0]).expect("request json");
+    assert_eq!(
+        sent.get("stream").and_then(serde_json::Value::as_bool),
+        Some(true),
+        "HostTurnEngine must send stream=true"
+    );
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn host_turn_engine_streaming_cancellation_aborts_inflight_sse_turn() {
+    use pony_agent_core::agent::subagent_runtime::HostTurnEngine;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind slow sse server");
+    let addr = listener.local_addr().expect("local addr");
+    let server_handle = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0_u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+            );
+            let _ = stream.flush();
+            // Hold connection open well past timeout_ms to verify prompt cancellation
+            std::thread::sleep(std::time::Duration::from_secs(4));
+        }
+    });
+
+    let ws = std::env::temp_dir().join(format!("pony_subagent_sse_cancel_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&ws).unwrap();
+    let engine = HostTurnEngine::new().with_workspace_root(Some(ws.clone()));
+    let selection = test_streaming_selection(format!("http://{addr}/v1"));
+    let req = SubagentRunRequest {
+        prompt: "hang",
+        timeout_ms: 200,
+        workspace_root: Some(&ws),
+        provider_selection: Some(&selection),
+        ..SubagentRunRequest::new("hang", 200)
+    };
+    let started = Instant::now();
+    let err = match engine.run_turn_request(&req) {
+        Err(e) => e,
+        Ok(ok) => panic!("hung SSE stream must hit subagent_timeout, got final_text={}", ok.final_text),
+    };
+    assert!(err.starts_with("subagent_timeout"), "unexpected error: {err}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "cancellation took too long: {:?}",
+        started.elapsed()
+    );
+
+    let _ = server_handle.join();
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+#[test]
+fn host_turn_engine_streaming_enforces_max_tokens_budget_on_single_hop() {
+    use pony_agent_core::agent::subagent_runtime::HostTurnEngine;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind sse budget server");
+    let addr = listener.local_addr().expect("local addr");
+    let sse_body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"超出预算的回复\"}}],\"usage\":{\"prompt_tokens\":80,\"completion_tokens\":40,\"total_tokens\":120}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let server_handle = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0_u8; 4096];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse_body.len(),
+                sse_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let ws = std::env::temp_dir().join(format!("pony_subagent_max_tok_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&ws).unwrap();
+    let engine = HostTurnEngine::new().with_workspace_root(Some(ws.clone()));
+    let selection = test_streaming_selection(format!("http://{addr}/v1"));
+    let req = SubagentRunRequest {
+        prompt: "reply",
+        timeout_ms: 10_000,
+        workspace_root: Some(&ws),
+        provider_selection: Some(&selection),
+        max_tokens: Some(50),
+        ..SubagentRunRequest::new("reply", 10_000)
+    };
+    let outcome = engine
+        .run_turn_request(&req)
+        .expect("failed turn returns outcome carrying token_budget_exceeded");
+    server_handle.join().expect("server join");
+
+    assert!(
+        outcome.final_text.contains("token_budget_exceeded"),
+        "expected token_budget_exceeded in outcome, got: {}",
+        outcome.final_text
+    );
+    let _ = std::fs::remove_dir_all(&ws);
+}

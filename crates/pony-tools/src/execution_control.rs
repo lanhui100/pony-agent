@@ -97,6 +97,26 @@ impl ExecutionControlRegistry {
     }
 
     pub fn register_turn(&self, turn_id: &str, session_id: Option<&str>, run_id: Option<&str>) {
+        self.register_turn_inner(turn_id, session_id, run_id, None);
+    }
+
+    pub fn register_turn_with_cancellation(
+        &self,
+        turn_id: &str,
+        session_id: Option<&str>,
+        run_id: Option<&str>,
+        cancellation: Arc<CancellationToken>,
+    ) {
+        self.register_turn_inner(turn_id, session_id, run_id, Some(cancellation));
+    }
+
+    fn register_turn_inner(
+        &self,
+        turn_id: &str,
+        session_id: Option<&str>,
+        run_id: Option<&str>,
+        external_cancellation: Option<Arc<CancellationToken>>,
+    ) {
         let now = now_timestamp_ms();
         let mut state = self.state.lock().unwrap_or_else(|e| {
             tracing::warn!(target: "control_plane", error = %e, "[pony-agent] execution control lock poisoned");
@@ -105,10 +125,17 @@ impl ExecutionControlRegistry {
         // PA-095 #3：重注册保留已设置的停止请求——turn 开始前 request_stop
         // 的语义应跨注册存活（否则宿主预注册+停止会被入口注册覆盖丢失）。
         // wave-60 C1：`stop_requested_at_ms` 与 `stop_reason` **一并结转**（原因粘滞）。
-        let carried_stop_requested_at_ms =
-            state.turns.get(turn_id).and_then(|checkpoint| {
-                checkpoint.stop_requested_at_ms
-            });
+        let mut carried_stop_requested_at_ms = state
+            .turns
+            .get(turn_id)
+            .and_then(|checkpoint| checkpoint.stop_requested_at_ms);
+        if external_cancellation
+            .as_deref()
+            .is_some_and(CancellationToken::is_cancelled)
+            && carried_stop_requested_at_ms.is_none()
+        {
+            carried_stop_requested_at_ms = Some(now);
+        }
         let carried_stop_reason = state
             .turns
             .get(turn_id)
@@ -159,11 +186,20 @@ impl ExecutionControlRegistry {
         // wave-62 C1：每 turn 一个取消令牌。重注册**沿用既有实例**（取消态跨注册存活，
         // 否则"先 stop 后重注册"会让已置的停止对工具层不可见）；令牌只存在于 registry
         // 内部表，绝不进入 `ExecutionCheckpoint` 的序列化结构。
-        let token = state
-            .tokens
-            .get(turn_id)
-            .cloned()
-            .unwrap_or_else(|| Arc::new(CancellationToken::new()));
+        let token = if let Some(ext) = external_cancellation {
+            if let Some(existing) = state.tokens.get(turn_id) {
+                if existing.is_cancelled() {
+                    ext.cancel();
+                }
+            }
+            ext
+        } else {
+            state
+                .tokens
+                .get(turn_id)
+                .cloned()
+                .unwrap_or_else(|| Arc::new(CancellationToken::new()))
+        };
         state.tokens.insert(turn_id.to_string(), token);
 
         let steer_signal = state
@@ -324,6 +360,10 @@ impl ExecutionControlRegistry {
                 cp.session_id.as_deref() == Some(target)
                     && cp.status == "running"
                     && cp.stop_requested_at_ms.is_none()
+                    && !state
+                        .tokens
+                        .get(&cp.turn_id)
+                        .is_some_and(|token| token.is_cancelled())
             })
             .map(|cp| cp.turn_id.clone())
             .collect()
@@ -339,6 +379,10 @@ impl ExecutionControlRegistry {
             .get(turn_id)
             .and_then(|checkpoint| checkpoint.stop_requested_at_ms)
             .is_some()
+            || state
+                .tokens
+                .get(turn_id)
+                .is_some_and(|token| token.is_cancelled())
     }
 
     /// 向正在运行的 turn 注入一条轮内插队（mid-turn steer）用户消息。
@@ -354,7 +398,10 @@ impl ExecutionControlRegistry {
         });
         let eligible = state.turns.get(turn_id).is_some_and(|checkpoint| {
             checkpoint.status == "running" && checkpoint.stop_requested_at_ms.is_none()
-        });
+        }) && !state
+            .tokens
+            .get(turn_id)
+            .is_some_and(|token| token.is_cancelled());
         if !eligible {
             return false;
         }
@@ -682,5 +729,55 @@ mod tests {
         let active = reg.active_turn_ids_for_session("sess-1");
         assert_eq!(active, vec!["t-run".to_string()]);
         assert!(reg.active_turn_ids_for_session("   ").is_empty());
+    }
+
+    #[test]
+    fn register_turn_with_cancellation_bridges_external_token_to_stop_requested() {
+        let reg = ExecutionControlRegistry::new();
+        let token = Arc::new(CancellationToken::new());
+        reg.register_turn_with_cancellation("t-ext", Some("sess-ext"), None, Arc::clone(&token));
+        assert!(!reg.is_stop_requested("t-ext"));
+        assert!(Arc::ptr_eq(
+            &reg.cancellation_token("t-ext").expect("token exists"),
+            &token
+        ));
+
+        token.cancel();
+        assert!(reg.is_stop_requested("t-ext"));
+    }
+
+    #[test]
+    fn externally_cancelled_token_excludes_active_turns_and_rejects_steer() {
+        let reg = ExecutionControlRegistry::new();
+
+        // 1) 已取消令牌预注册 ⇒ 初始化即置 stop_requested_at_ms，排除 active 且拒绝 steer
+        let pre_cancelled = Arc::new(CancellationToken::new());
+        pre_cancelled.cancel();
+        reg.register_turn_with_cancellation(
+            "t-pre",
+            Some("sess-ext-2"),
+            None,
+            Arc::clone(&pre_cancelled),
+        );
+        assert!(reg.is_stop_requested("t-pre"));
+        assert!(reg.active_turn_ids_for_session("sess-ext-2").is_empty());
+        assert!(!reg.inject_steer("t-pre", "late"));
+
+        // 2) 运行中外部令牌取消 ⇒ active 排除且 steer 拒绝
+        let later_cancelled = Arc::new(CancellationToken::new());
+        reg.register_turn_with_cancellation(
+            "t-later",
+            Some("sess-ext-2"),
+            None,
+            Arc::clone(&later_cancelled),
+        );
+        assert_eq!(
+            reg.active_turn_ids_for_session("sess-ext-2"),
+            vec!["t-later".to_string()]
+        );
+        assert!(reg.inject_steer("t-later", "on-time"));
+        later_cancelled.cancel();
+        assert!(reg.active_turn_ids_for_session("sess-ext-2").is_empty());
+        assert!(!reg.inject_steer("t-later", "too-late"));
     }
 }

@@ -280,7 +280,7 @@ fn builder_shared_session_store_is_the_runtime_sessions_handle() {
 #[test]
 fn w3b_shared_store_makes_teammate_session_visible_to_host_control_plane() {
     crate::agent::runtime_helper::TestRuntimeGuard::leak();
-    let server = MockHttpServer::start(vec![json_completion("teammate ready")]);
+    let server = MockHttpServer::start(vec![sse_completion("teammate ready")]);
     let shared = Arc::new(std::sync::RwLock::new(SessionStore::memory_only()));
 
     // 1) 宿主栈注入共享 store ⇒ control plane 与 runtime 共用同一 `Arc`（`sessions_handle`）。

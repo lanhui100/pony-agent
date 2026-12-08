@@ -788,6 +788,11 @@ impl SameSignatureTracker {
         self.occurrence_count(signature) >= limit
     }
 
+    /// 仅清除单个签名的历史计数（用于观测类工具取得真实进展时重置其自身打转计数，不伤及其它签名）。
+    pub(super) fn clear_signature(&mut self, signature: &str) {
+        self.counts.remove(signature);
+    }
+
     /// 唯一记账点：仅在工具调用真正被放行执行时调用。
     /// `changed_world` = 本次执行是否改变了世界（见 `tool_execution_changed_world`）。
     pub(super) fn record_executed(&mut self, signature: String, changed_world: bool) {
@@ -800,25 +805,78 @@ impl SameSignatureTracker {
     }
 }
 
-/// 判定一次工具执行是否「改变了世界」（写类成功清空其它签名计数的输入事实）。
+fn drain_inbox_result_has_messages(output: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<Value>(output) else {
+        return false;
+    };
+    parsed
+        .get("result")
+        .and_then(|result| result.get("messages"))
+        .and_then(Value::as_array)
+        .is_some_and(|messages| !messages.is_empty())
+}
+
+fn list_agents_result_had_wait_progress(output: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<Value>(output) else {
+        return false;
+    };
+    let Some(wait) = parsed.get("wait").and_then(Value::as_object) else {
+        return false;
+    };
+    let timed_out = wait
+        .get("timed_out")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let no_progress = wait
+        .get("no_progress")
+        .is_some_and(|value| !value.is_null());
+    !timed_out && !no_progress
+}
+
+fn team_mutation_result_changed_world(canonical: &str, output: &str) -> bool {
+    use pony_protocol::tool_contract::{TOOL_INTERRUPT_AGENT, TOOL_SEND_MESSAGE};
+
+    let Ok(parsed) = serde_json::from_str::<Value>(output) else {
+        // 兼容单元测试里未构造 JSON 的简写桩返回（`status` 已排除 error/aborted/cancelled）。
+        return true;
+    };
+    if parsed.get("ok").and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
+    if canonical == TOOL_SEND_MESSAGE
+        && parsed.pointer("/result/delivery_state").and_then(Value::as_str) == Some("deduplicated")
+    {
+        return false;
+    }
+    if canonical == TOOL_INTERRUPT_AGENT {
+        if let Some(result) = parsed.get("result").and_then(Value::as_object) {
+            if let (Some(prev), Some(next)) =
+                (result.get("previous_status"), result.get("new_status"))
+            {
+                if prev == next {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// 判定一次工具执行是否「改变了世界」（成功推进任务，清空其它签名计数的输入事实）。
 ///
-/// 语义（AMEND-2）：`tool_result.status ∉ {"error", "aborted", "cancelled"}` **且**
-/// `tool_kind_for_name(&tool_call.name) == ToolKind::Write`。失败/中止/取消、只读/搜索/执行类
-/// 一律视为未改变世界（不得据此清空别人的计数）。
+/// 语义（AMEND-2 + Team 扩展）：`tool_result.status ∉ {"error", "aborted", "cancelled"}` **且**
+/// 属于以下之一：
+/// 1. `ToolKind::Write`（文件写工具）；
+/// 2. 改变团队状态的编排写工具（`spawn_teammate` / `send_message` / `interrupt_agent` / `team_task_create` / `team_task_update`，排除 `ok: false`、去重命中或无状态边沿变更的 `interrupt_agent`）；
+/// 3. `drain_inbox` 且实际消费到了非空消息（`result.messages` 非空）。
 ///
-/// 为什么成功判据是**负向列表**而不是 `status != "error"`：`aborted`（用户中止）与 `cancelled`
-/// 的写类调用并没有落地任何变更，却会被 `!= "error"` 误判为成功并清空他人计数 —— 等于把
-/// 「被中止的写」当成任务推进。
-///
-/// 为什么**只认 `Write`、移除 `Execute`**（Gate-1 BLOCKING）：`Execute` 覆盖
-/// `workspace_run_command` 与全部 `Job*`（`JobOutput`/`JobList`/`JobKill`，
-/// `crates/pony-agent-core/src/agent/tools.rs:7980`），静态分类无法区分「写域 Run」「纯查询（如
-/// `ls`）」「job 轮询」。若 Execute 也清空，`JobOutput(A)` 与 `Run(X)` 的成功**交替**会互相清空，
-/// 两签名计数恒为 1、永不达上限 —— 旧 `BTreeSet`（第 2 次即拦）反而更严，本闸就成了新的绕闸面。
-/// 且 `retain` 恒保留自身，Execute 清空对「同参重试」**零收益**；「改完重跑同一条命令」的真实
-/// 受益路径是中间的 `Edit`（Write）触发清空，不依赖 `Run` 自身清空。
+/// 失败/中止/取消、只读/搜索/执行类（含 `Execute` 下的 `Run` / `Job*`）一律视为未改变世界。
 pub(super) fn tool_execution_changed_world(tool_call: &ToolCall, tool_result: &ToolResult) -> bool {
     use crate::agent::tools::{tool_kind_for_name, ToolKind};
+    use pony_protocol::tool_contract::{
+        canonical_tool_name, TOOL_DRAIN_INBOX, TOOL_INTERRUPT_AGENT, TOOL_SEND_MESSAGE,
+        TOOL_SPAWN_TEAMMATE, TOOL_TEAM_TASK_CREATE, TOOL_TEAM_TASK_UPDATE,
+    };
 
     if matches!(
         tool_result.status.as_str(),
@@ -826,7 +884,60 @@ pub(super) fn tool_execution_changed_world(tool_call: &ToolCall, tool_result: &T
     ) {
         return false;
     }
-    matches!(tool_kind_for_name(&tool_call.name), ToolKind::Write)
+    if matches!(tool_kind_for_name(&tool_call.name), ToolKind::Write) {
+        return true;
+    }
+    let canonical = canonical_tool_name(&tool_call.name).unwrap_or(tool_call.name.as_str());
+    match canonical {
+        TOOL_SPAWN_TEAMMATE
+        | TOOL_SEND_MESSAGE
+        | TOOL_INTERRUPT_AGENT
+        | TOOL_TEAM_TASK_CREATE
+        | TOOL_TEAM_TASK_UPDATE => team_mutation_result_changed_world(canonical, &tool_result.output),
+        TOOL_DRAIN_INBOX => drain_inbox_result_has_messages(&tool_result.output),
+        _ => false,
+    }
+}
+
+/// 判定观测/消费类团队工具的本次调用是否应计入同签名重复次数：
+/// - `drain_inbox` 收到非空消息时代表真实消费了新交付 → 不计入打转次数；空信箱或失败仍计数（防空刷死循环）。
+/// - `list_agents` 带 `wait_ms` 等到了真实团队边沿进展（`timed_out == false && no_progress.is_none()`）→ 不计入打转次数；纯轮询/无进展/超时仍计数。
+/// - 其它全部工具照常计数。
+pub(super) fn should_count_same_signature_execution(
+    tool_call: &ToolCall,
+    tool_result: &ToolResult,
+) -> bool {
+    use pony_protocol::tool_contract::{canonical_tool_name, TOOL_DRAIN_INBOX, TOOL_LIST_AGENTS};
+
+    if matches!(
+        tool_result.status.as_str(),
+        "error" | "aborted" | "cancelled"
+    ) {
+        return true;
+    }
+    let canonical = canonical_tool_name(&tool_call.name).unwrap_or(tool_call.name.as_str());
+    match canonical {
+        TOOL_DRAIN_INBOX => !drain_inbox_result_has_messages(&tool_result.output),
+        TOOL_LIST_AGENTS => !list_agents_result_had_wait_progress(&tool_result.output),
+        _ => true,
+    }
+}
+
+/// 统一同签名执行记账入口（`turn_stream` 与 `turn_sync` 对称调用）。
+pub(super) fn record_tool_execution_for_same_signature(
+    tracker: &mut SameSignatureTracker,
+    tool_call: &ToolCall,
+    tool_result: &ToolResult,
+) {
+    let signature = tool_call_signature(tool_call);
+    let changed_world = tool_execution_changed_world(tool_call, tool_result);
+    if should_count_same_signature_execution(tool_call, tool_result) {
+        tracker.record_executed(signature, changed_world);
+    } else if changed_world {
+        tracker.counts.clear();
+    } else {
+        tracker.clear_signature(&signature);
+    }
 }
 
 /// Match the dispatcher's persisted `PendingControlRequest` to the originating tool call. The

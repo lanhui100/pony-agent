@@ -92,6 +92,8 @@ pub struct SubagentRunRequest<'a> {
     pub use_worktree: bool,
     /// P1-1：可选会话级角色权限预设（合并工具白/黑名单与默认步数/Token预算上限）。
     pub role_preset: Option<pony_tools::governed_executor::SessionRolePreset>,
+    /// 共享工作区并发场景下，同期其他队友的合法写域（仅用于后置 git 快照去噪，不放宽本代理工具级写域拦截）。
+    pub peer_write_scopes: Option<&'a [String]>,
 }
 
 impl<'a> SubagentRunRequest<'a> {
@@ -117,6 +119,7 @@ impl<'a> SubagentRunRequest<'a> {
             cancellation: None,
             use_worktree: false,
             role_preset: None,
+            peer_write_scopes: None,
         }
     }
 }
@@ -930,7 +933,26 @@ impl HostTurnEngine {
             return Err("subagent_cancelled".to_string());
         }
         if let (Some(scopes), Some(before_snapshot)) = (ctx.post_check_scopes, ctx.pre_turn_git_snapshot) {
-            let violations = detect_git_write_scope_violations(ctx.post_check_root, before_snapshot, scopes);
+            let mut merged_peer_scopes: Vec<String> = ctx
+                .peer_write_scopes
+                .map(<[String]>::to_vec)
+                .unwrap_or_default();
+            if ctx.worktree_lease.is_none() {
+                for scope in crate::agent::orchestration::peer_write_scopes_for_session(
+                    ctx.session_id,
+                    ctx.turn_started_at_ms,
+                ) {
+                    if !merged_peer_scopes.contains(&scope) {
+                        merged_peer_scopes.push(scope);
+                    }
+                }
+            }
+            let violations = detect_git_write_scope_violations_excluding_peers(
+                ctx.post_check_root,
+                before_snapshot,
+                scopes,
+                &merged_peer_scopes,
+            );
             if !violations.is_empty() {
                 self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Failed("write_scope_violation"));
                 return Err(format!("write_scope_violation: subagent modified files outside allowed write_scopes {scopes:?}: {violations:?}"));
@@ -1041,6 +1063,7 @@ impl HostTurnEngine {
             .as_ref()
             .map(|lease| lease.worktree_path().to_path_buf())
             .unwrap_or(workspace_root);
+        let turn_started_at_ms = now_unix_ms_subagent();
         let pre_turn_git_snapshot = if effective_write_scopes.is_some() {
             capture_git_dirty_snapshot(&effective_workspace_root)
         } else {
@@ -1048,13 +1071,27 @@ impl HostTurnEngine {
         };
         let post_check_scopes = effective_write_scopes.clone();
         let post_check_root = effective_workspace_root.clone();
+        let post_check_peer_scopes = if worktree_lease.is_none() {
+            request.peer_write_scopes
+        } else {
+            None
+        };
 
         // AgentRuntime 的 Send+Sync 不作为对外契约假设：runtime 在工作线程
         // 内部构建并持有，跨线程只传 outcome（TurnResult: Clone + Send 数据）。
+        let turn_id = format!("subagent:{session_id}:{}", Uuid::new_v4());
+        let control = pony_tools::execution_control::ExecutionControlRegistry::new();
+        control.register_turn_with_cancellation(
+            &turn_id,
+            Some(&session_id),
+            None,
+            Arc::clone(&turn_cancel),
+        );
         let (tx, rx) = mpsc::channel::<Result<crate::agent::runtime::TurnResult, String>>();
         let worker_spec = SubagentWorkerSpec {
             workspace_root: effective_workspace_root, effective_write_scopes, tool_surface_policy,
-            turn_cancel: Arc::clone(&worker_turn_cancel), max_tool_followups, max_tokens,
+            turn_cancel: Arc::clone(&worker_turn_cancel), control: control.clone(), turn_id: turn_id.clone(),
+            max_tool_followups, max_tokens,
             cooldown: worker_cooldown, shared_sessions, selection, parent_traceparent,
             prompt: prompt_owned, session_id: thread_session_id, history, workspace_id,
         };
@@ -1069,77 +1106,130 @@ impl HostTurnEngine {
             let _ = tx.send(run_subagent_worker_turn(worker_spec));
         });
 
-        // 4) 超时与取消检测：`timeout_ms == 0` 时不设壁钟硬超时（由取消令牌/步数/Token预算控制）；
-        // `timeout_ms > 0` 时保持 ≤100ms 粒度轮询并严格执行 `subagent_timeout`。
-        let deadline = (request.timeout_ms > 0).then(|| Duration::from_millis(request.timeout_ms));
+        let outcome_res = self.await_subagent_worker_outcome(AwaitWorkerCtx {
+            session_id: &session_id,
+            turn_id: &turn_id,
+            timeout_ms: request.timeout_ms,
+            control: &control,
+            turn_cancel: &turn_cancel,
+            child_token: child_token.as_ref(),
+            parent_turn_cancel: parent_turn_cancel.as_deref(),
+            rx: &rx,
+            worker,
+        })?;
+        let was_cancelled = child_token
+            .as_ref()
+            .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
+            || parent_turn_cancel
+                .as_deref()
+                .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
+            || turn_cancel.is_cancelled();
+        self.finalize_subagent_ok(FinalizeSubagentCtx {
+            session_id: &session_id,
+            turn_result: outcome_res,
+            cancelled: was_cancelled,
+            post_check_scopes: post_check_scopes.as_deref(),
+            peer_write_scopes: post_check_peer_scopes,
+            turn_started_at_ms,
+            pre_turn_git_snapshot: pre_turn_git_snapshot.as_ref(),
+            post_check_root: &post_check_root,
+            worktree_lease: worktree_lease.take(),
+        })
+    }
+
+    fn await_subagent_worker_outcome(
+        &self,
+        ctx: AwaitWorkerCtx<'_>,
+    ) -> Result<crate::agent::runtime::TurnResult, String> {
+        let deadline = (ctx.timeout_ms > 0).then(|| Duration::from_millis(ctx.timeout_ms));
         let (started, mut last_heartbeat) = (Instant::now(), Instant::now());
         let is_cancelled = || {
-            child_token
-                .as_ref()
+            ctx.child_token
                 .is_some_and(crate::agent::cancel_tree::CancelToken::is_cancelled)
-                || parent_turn_cancel
-                    .as_deref()
+                || ctx
+                    .parent_turn_cancel
                     .is_some_and(pony_protocol::budget::CancellationToken::is_cancelled)
-                || turn_cancel.is_cancelled()
+                || ctx.turn_cancel.is_cancelled()
         };
         loop {
-            self.maybe_renew_subagent_heartbeat(&session_id, &mut last_heartbeat);
-            let external_cancelled = is_cancelled();
-            if external_cancelled {
-                turn_cancel.cancel();
-                let _ = rx.recv_timeout(Duration::from_millis(500));
-                if worker.is_finished() {
-                    let _ = worker.join();
+            self.maybe_renew_subagent_heartbeat(ctx.session_id, &mut last_heartbeat);
+            if is_cancelled() {
+                let _ = ctx.control.request_stop(
+                    ctx.turn_id,
+                    pony_tools::stop_escalation::StopReason::Parent,
+                );
+                ctx.turn_cancel.cancel();
+                let _ = ctx.rx.recv_timeout(Duration::from_millis(500));
+                if ctx.worker.is_finished() {
+                    let _ = ctx.worker.join();
                 }
-                self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Cancelled);
+                self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Cancelled);
                 return Err("subagent_cancelled".to_string());
             }
             if let Some(deadline) = deadline {
                 if started.elapsed() >= deadline {
-                    // 阶段 ②：超时即触发取消令牌，真中止 LLM follow-up 与子进程组，避免幽灵写。
-                    turn_cancel.cancel();
-                    let _ = rx.recv_timeout(Duration::from_millis(500));
-                    if worker.is_finished() {
-                        let _ = worker.join();
+                    let _ = ctx.control.request_stop(
+                        ctx.turn_id,
+                        pony_tools::stop_escalation::StopReason::Watchdog,
+                    );
+                    ctx.turn_cancel.cancel();
+                    let _ = ctx.rx.recv_timeout(Duration::from_millis(500));
+                    if ctx.worker.is_finished() {
+                        let _ = ctx.worker.join();
                     }
-                    self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Failed("subagent_timeout"));
+                    self.finish_subagent_tracking(
+                        ctx.session_id,
+                        SubagentTrackingOutcome::Failed("subagent_timeout"),
+                    );
                     return Err(format!(
                         "subagent_timeout: session_id={} cancelled after {}ms",
-                        session_id, request.timeout_ms
+                        ctx.session_id, ctx.timeout_ms
                     ));
                 }
             }
-            let wait = deadline
-                .map_or(Duration::from_millis(100), |d| {
-                    d.checked_sub(started.elapsed())
-                        .unwrap_or(Duration::ZERO)
-                        .min(Duration::from_millis(100))
-                });
-            match rx.recv_timeout(wait) {
+            let wait = deadline.map_or(Duration::from_millis(100), |d| {
+                d.checked_sub(started.elapsed())
+                    .unwrap_or(Duration::ZERO)
+                    .min(Duration::from_millis(100))
+            });
+            match ctx.rx.recv_timeout(wait) {
                 Ok(Ok(turn_result)) => {
-                    let _ = worker.join();
-                    let was_cancelled = is_cancelled();
-                    return self.finalize_subagent_ok(FinalizeSubagentCtx { session_id: &session_id, turn_result, cancelled: was_cancelled, post_check_scopes: post_check_scopes.as_deref(), pre_turn_git_snapshot: pre_turn_git_snapshot.as_ref(), post_check_root: &post_check_root, worktree_lease: worktree_lease.take() });
+                    let _ = ctx.worker.join();
+                    return Ok(turn_result);
                 }
                 Ok(Err(panic_msg)) => {
-                    let _ = worker.join();
-                    let was_cancelled = is_cancelled();
-                    let outcome = if was_cancelled {
+                    let _ = ctx.worker.join();
+                    let outcome = if is_cancelled() {
                         SubagentTrackingOutcome::Cancelled
                     } else {
                         SubagentTrackingOutcome::Failed(&panic_msg)
                     };
-                    self.finish_subagent_tracking(&session_id, outcome);
+                    self.finish_subagent_tracking(ctx.session_id, outcome);
                     return Err(panic_msg);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    self.finish_subagent_tracking(&session_id, SubagentTrackingOutcome::Failed("subagent_engine_worker_disconnected"));
+                    self.finish_subagent_tracking(
+                        ctx.session_id,
+                        SubagentTrackingOutcome::Failed("subagent_engine_worker_disconnected"),
+                    );
                     return Err("subagent_engine_worker_disconnected".to_string());
                 }
             }
         }
     }
+}
+
+struct AwaitWorkerCtx<'a> {
+    session_id: &'a str,
+    turn_id: &'a str,
+    timeout_ms: u64,
+    control: &'a pony_tools::execution_control::ExecutionControlRegistry,
+    turn_cancel: &'a pony_protocol::budget::CancellationToken,
+    child_token: Option<&'a crate::agent::cancel_tree::CancelToken>,
+    parent_turn_cancel: Option<&'a pony_protocol::budget::CancellationToken>,
+    rx: &'a mpsc::Receiver<Result<crate::agent::runtime::TurnResult, String>>,
+    worker: std::thread::JoinHandle<()>,
 }
 
 
@@ -1151,6 +1241,8 @@ struct FinalizeSubagentCtx<'a> {
     turn_result: crate::agent::runtime::TurnResult,
     cancelled: bool,
     post_check_scopes: Option<&'a [String]>,
+    peer_write_scopes: Option<&'a [String]>,
+    turn_started_at_ms: u64,
     pre_turn_git_snapshot: Option<&'a GitDirtySnapshot>,
     post_check_root: &'a Path,
     worktree_lease: Option<GitWorktreeLease>,
@@ -1161,6 +1253,8 @@ struct SubagentWorkerSpec {
     effective_write_scopes: Option<Vec<String>>,
     tool_surface_policy: crate::agent::runtime::ToolSurfacePolicy,
     turn_cancel: Arc<pony_protocol::budget::CancellationToken>,
+    control: pony_tools::execution_control::ExecutionControlRegistry,
+    turn_id: String,
     max_tool_followups: Option<usize>,
     max_tokens: Option<u64>,
     cooldown: Option<Arc<crate::agent::provider::ProviderCooldownRegistry>>,
@@ -1173,8 +1267,133 @@ struct SubagentWorkerSpec {
     workspace_id: Option<String>,
 }
 
+#[derive(Default)]
+struct SubagentStreamState {
+    phase: String,
+    saw_terminal: bool,
+    assistant_message: String,
+    session_summary: String,
+    delta_text: String,
+}
+
+struct SubagentStreamCollectorSink {
+    state: std::sync::Mutex<SubagentStreamState>,
+}
+
+impl SubagentStreamCollectorSink {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(SubagentStreamState {
+                phase: "failed".to_string(),
+                saw_terminal: false,
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn into_turn_result(self, user_message: String) -> crate::agent::runtime::TurnResult {
+        let mut state = self
+            .state
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.saw_terminal {
+            state.phase = "failed".to_string();
+            if state.assistant_message.trim().is_empty() && state.delta_text.trim().is_empty() {
+                state.assistant_message = "subagent_stream_missing_terminal_event".to_string();
+            }
+        }
+        if state.assistant_message.trim().is_empty() && !state.delta_text.trim().is_empty() {
+            state.assistant_message = std::mem::take(&mut state.delta_text);
+        }
+        if state.session_summary.trim().is_empty() {
+            state.session_summary.clone_from(&state.assistant_message);
+        }
+        let mut result = crate::agent::turn_flow::build_failed_turn_result_with_hooks(
+            None,
+            user_message,
+            state.assistant_message,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        result.phase = state.phase;
+        result.session_summary = state.session_summary;
+        result
+    }
+}
+
+impl crate::agent::turn_flow::TurnEventSink for SubagentStreamCollectorSink {
+    fn emit(&self, name: &str, payload: crate::agent::runtime::TurnStreamEvent) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if payload.phase.as_deref() == Some(crate::agent::runtime::SUSPENDED_TURN_PHASE)
+            || name == "turn:suspended"
+        {
+            state.saw_terminal = true;
+            state.phase = crate::agent::runtime::SUSPENDED_TURN_PHASE.to_string();
+            let text = payload.text.unwrap_or_default();
+            state.assistant_message.clone_from(&text);
+            state.session_summary = payload.session_summary.unwrap_or(text);
+            return;
+        }
+        match name {
+            "turn:delta" => {
+                if let Some(text) = payload.text {
+                    state.delta_text.push_str(&text);
+                }
+            }
+            "turn:completed" => {
+                state.saw_terminal = true;
+                state.phase = "completed".to_string();
+                let text = payload
+                    .text
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| std::mem::take(&mut state.delta_text));
+                state.assistant_message.clone_from(&text);
+                state.session_summary = payload.session_summary.unwrap_or(text);
+            }
+            "turn:failed" => {
+                state.saw_terminal = true;
+                state.phase = "failed".to_string();
+                let err = payload.error.unwrap_or_default();
+                let text = payload.text.unwrap_or_default();
+                let combined = if !err.trim().is_empty() {
+                    if !text.trim().is_empty() && text.trim() != "This turn failed." {
+                        format!("{text}\n{err}")
+                    } else {
+                        err
+                    }
+                } else if !text.trim().is_empty() && text.trim() != "This turn failed." {
+                    text
+                } else {
+                    std::mem::take(&mut state.delta_text)
+                };
+                state.assistant_message.clone_from(&combined);
+                state.session_summary = payload.session_summary.unwrap_or(combined);
+            }
+            "turn:cancelled" => {
+                state.saw_terminal = true;
+                state.phase = "cancelled".to_string();
+                let text = payload
+                    .text
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| std::mem::take(&mut state.delta_text));
+                state.assistant_message.clone_from(&text);
+                state.session_summary = payload.session_summary.unwrap_or(text);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::runtime::TurnResult, String> {
     match catch_unwind(AssertUnwindSafe(move || {
+        let prompt_copy = spec.prompt.clone();
+        let control = spec.control;
+        let turn_id = spec.turn_id;
+        let sink = SubagentStreamCollectorSink::new();
         let mut builder = AgentRuntimeBuilder::new()
             .workspace_root(spec.workspace_root)
             .allowed_write_scopes(spec.effective_write_scopes)
@@ -1188,20 +1407,26 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
         if let Some(selection) = spec.selection { builder = builder.provider_resolver(Box::new(FixedSelectionResolver::new(selection))); }
         let mut runtime = builder.build();
         if let Some(parent_traceparent) = spec.parent_traceparent { runtime.set_parent_traceparent(Some(parent_traceparent)); }
-        runtime.run_turn(TurnInput {
-            message: spec.prompt,
-            display_message: None,
-            provider_id: None,
-            model_id: None,
-            reasoning_effort: None,
-            workspace_mode: None,
-            session_id: Some(spec.session_id),
-            node_id: None,
-            history: spec.history,
-            images: Vec::new(),
-            workspace_id: spec.workspace_id,
-            tool_authorization_mode: None,
-        })
+        runtime.start_turn_stream_with_control(
+            &sink,
+            &control,
+            turn_id,
+            TurnInput {
+                message: spec.prompt,
+                display_message: None,
+                provider_id: None,
+                model_id: None,
+                reasoning_effort: None,
+                workspace_mode: None,
+                session_id: Some(spec.session_id),
+                node_id: None,
+                history: spec.history,
+                images: Vec::new(),
+                workspace_id: spec.workspace_id,
+                tool_authorization_mode: None,
+            },
+        );
+        sink.into_turn_result(prompt_copy)
     })) {
         Ok(turn_result) => Ok(turn_result),
         Err(_) => Err("subagent_engine_panicked".to_string()),
@@ -1365,8 +1590,22 @@ pub fn detect_git_write_scope_violations(
     before: &GitDirtySnapshot,
     allowed_scopes: &[String],
 ) -> Vec<String> {
+    detect_git_write_scope_violations_excluding_peers(workspace_root, before, allowed_scopes, &[])
+}
+
+/// 在共享工作区并发下对比回合前后 git 快照，排除同期其他队友合法写域 `peer_scopes` 后返回越界路径。
+pub fn detect_git_write_scope_violations_excluding_peers(
+    workspace_root: &Path,
+    before: &GitDirtySnapshot,
+    allowed_scopes: &[String],
+    peer_scopes: &[String],
+) -> Vec<String> {
     let Some(after) = capture_git_dirty_snapshot(workspace_root) else {
         return Vec::new();
+    };
+    let is_permitted = |rel_path: &str| {
+        rel_path_matches_write_scopes(rel_path, allowed_scopes)
+            || rel_path_matches_write_scopes(rel_path, peer_scopes)
     };
     let mut violations = std::collections::BTreeSet::new();
 
@@ -1376,14 +1615,14 @@ pub fn detect_git_write_scope_violations(
             None => true,
             Some(before_fp) => before_fp != after_fp,
         };
-        if changed && !rel_path_matches_write_scopes(rel_path, allowed_scopes) {
+        if changed && !is_permitted(rel_path) {
             violations.insert(rel_path.clone());
         }
     }
 
     // 2) 对称差集：before 中存在但从 after 消失的路径（如删除域外未跟踪文件或 git checkout 回滚域外脏文件）
     for rel_path in before.files.keys() {
-        if !after.files.contains_key(rel_path) && !rel_path_matches_write_scopes(rel_path, allowed_scopes) {
+        if !after.files.contains_key(rel_path) && !is_permitted(rel_path) {
             violations.insert(rel_path.clone());
         }
     }
@@ -1404,7 +1643,7 @@ pub fn detect_git_write_scope_violations(
                         }
                         let raw_s = String::from_utf8_lossy(raw);
                         if let Some(rel) = normalize_repo_rel_to_workspace(&raw_s, repo_prefix.as_deref()) {
-                            if !rel_path_matches_write_scopes(&rel, allowed_scopes) {
+                            if !is_permitted(&rel) {
                                 violations.insert(rel);
                             }
                         }
@@ -2051,6 +2290,8 @@ mod tests {
                 turn_result: make_turn_result(crate::agent::runtime::SUSPENDED_TURN_PHASE),
                 cancelled: false,
                 post_check_scopes: None,
+                peer_write_scopes: None,
+                turn_started_at_ms: 0,
                 pre_turn_git_snapshot: None,
                 post_check_root: &root,
                 worktree_lease: None,
@@ -2078,6 +2319,8 @@ mod tests {
                 turn_result: make_turn_result("failed"),
                 cancelled: false,
                 post_check_scopes: None,
+                peer_write_scopes: None,
+                turn_started_at_ms: 0,
                 pre_turn_git_snapshot: None,
                 post_check_root: &root,
                 worktree_lease: None,
@@ -2100,6 +2343,8 @@ mod tests {
             turn_result: make_turn_result("completed"),
             cancelled: true,
             post_check_scopes: None,
+            peer_write_scopes: None,
+            turn_started_at_ms: 0,
             pre_turn_git_snapshot: None,
             post_check_root: &root,
             worktree_lease: None,
@@ -2116,6 +2361,8 @@ mod tests {
                 turn_result: make_turn_result("completed"),
                 cancelled: false,
                 post_check_scopes: None,
+                peer_write_scopes: None,
+                turn_started_at_ms: 0,
                 pre_turn_git_snapshot: None,
                 post_check_root: &root,
                 worktree_lease: None,
