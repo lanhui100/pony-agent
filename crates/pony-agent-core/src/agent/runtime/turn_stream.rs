@@ -2841,7 +2841,7 @@ impl AgentRuntime {
             otel_turn_scope.set_phase("cancelled");
             return;
         }
-        if let Some((used, limit)) = self.token_budget_exceeded(first_decision.token_usage.as_ref()) { let out = (!first_decision.output_text.trim().is_empty()).then_some(first_decision.output_text); self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), &turn_id, &display_message, Some(&provider_meta), Some(build_context_observation), self.telemetry_builder.failed_trace_before_tool(), Vec::new(), provider_call_records, planner_hook_trace_records, initial_turn_first_token_latency_ms, Some(turn_started_at.elapsed().as_millis() as u64), 0, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), out, None); otel_turn_scope.set_phase("failed"); return; }
+        if let Some((used, limit)) = self.token_budget_exceeded(first_decision.token_usage.as_ref()) { let out = (!first_decision.output_text.trim().is_empty()).then_some(first_decision.output_text); self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), &turn_id, &display_message, Some(&provider_meta), Some(build_context_observation), self.telemetry_builder.failed_trace_before_tool(), Vec::new(), provider_call_records, planner_hook_trace_records, initial_turn_first_token_latency_ms, Some(u64::try_from(turn_started_at.elapsed().as_millis()).unwrap_or(u64::MAX)), 0, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), out, None); otel_turn_scope.set_phase("failed"); return; }
 
         if let Some(tool_call) = resolved_tool_call {
             // D3b：首个 hop 的整批调用 = planner 修补后的首个调用 + 上游响应的余下调用（保序）。
