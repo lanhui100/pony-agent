@@ -26,8 +26,8 @@ Status: implemented
 2. **基于真实进展语义调整同签名防重统计与推进判定**：
    - 在 `crates/pony-agent-core/src/agent/runtime/stream_support.rs` 将成功的团队状态变更工具（`spawn_teammate`、`send_message`、`interrupt_agent`、`team_task_create`、`team_task_update`，且经 `team_mutation_result_changed_world` 排除 `ok: false`、去重命中与无状态变化的 `interrupt_agent`）纳入 `tool_execution_changed_world`（不放宽 `Execute` 工具），并在 `SameSignatureTracker` 增加 `clear_signature`。
    - 新增统一记账入口 `record_tool_execution_for_same_signature`（供 `turn_stream.rs` 与 `turn_sync.rs` 对称调用）：`drain_inbox` 返回非空 `messages` 或 `list_agents` 带 `wait_ms` 真实等到了团队边沿进展（`timed_out == false && no_progress.is_none()`）时清除该观测签名计数且推进观察状态，仅在空信箱/无进展/超时盲刷时累计同签名次数。
-3. **子智能体与队友统一切换流式执行路径并兼容非流式 JSON 响应**：
-   - 在 `crates/pony-provider/src/provider/openai_sse.rs` 为 `collect_openai_sse_message_from_response` 增加 `application/json` / `+json` 响应兜底解析，统一检查 `ProviderStreamGuard` 取消与死线、`error` 上游错误透传（保留 context overflow 与重试分类信号）以及空文本/空 tool_calls 拒绝。注：`supports_true_streaming_decision` 仅覆盖 OpenAI 家族，Anthropic 首跳决策仍走同步路径、tool followup 走流式。
+3. **子智能体与队友统一切换流式执行路径并保持非流式回落与 TTFT 语义**：
+   - `crates/pony-provider/src/provider/openai_sse.rs` 保持严格 SSE 解析契约，使返回非 SSE JSON 响应的端点按既有路径触发 `turn_stream.rs` 的同步回落（`decide_sync` / `BufferedResponse` / 无虚假 TTFT）；注：`supports_true_streaming_decision` 覆盖 OpenAI 家族，Anthropic 首跳决策仍走同步路径、tool followup 走流式。
    - 在 `crates/pony-tools/src/execution_control.rs` 为 `ExecutionControlRegistry` 新增 `register_turn_with_cancellation`，并在 `is_stop_requested`、`active_turn_ids_for_session`、`inject_steer` 与预取消初始化路径中一致感知绑定的 `CancellationToken`。
    - 在 `crates/pony-agent-core/src/agent/subagent_runtime.rs` 的 `run_subagent_worker_turn` 改用 `runtime.start_turn_stream_with_control` 配合 fail-closed `SubagentStreamCollectorSink` 收集流式结果，并在超时/父取消路径上通过共享 `ExecutionControlRegistry` 写入 `StopReason::Watchdog` / `StopReason::Parent`；同时补齐 `turn_stream.rs` 首跳与无 tool followup 尾跳的 `token_budget_exceeded` 检查，确保 `max_tokens` 与同步路径严格一致。
 
@@ -40,4 +40,4 @@ Status: implemented
 ## Consequences
 
 - **正向**：正交写域队友在共享工作区并发工作不再互相触发 `write_scope_violation` 且不重放已执行的指令；Lead 在单轮编排中只要消息与团队有真实推进即可无限轮次协调而不撞防重闸，同时保留空轮询死循环防护；子智能体与队友享受流式长连接容错、毫秒级取消与完整的 `turn:tool` 事件落盘。
-- **验证**：以 `subagent_boundary_controls_test`、`wave61_team_activation`、`orchestration::tests`、`subagent_runtime::tests`、`runtime::tests::{core_and_regression,context_and_compaction,cancel_and_recovery}`、`pony-provider` `tests_streaming_wire`、`pony-tools` `execution_control` 与 `npm run adr:check` / `npm run cargo:check:shared` / `npm run rust:lint` 验证通过。
+- **验证**：以 `pony-provider` / `pony-tools` / `pony-agent-core --lib` 全量单测、`subagent_boundary_controls_test`、`runtime_suite`、`npm run adr:check`、`npm run size:check`、`npm run backlog:gate`、`npm run cargo:check:release` 与工作区 `rust:lint` 门禁验证通过。
