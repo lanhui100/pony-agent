@@ -187,7 +187,8 @@ pub fn capture_rewind_pre_image(context: &ToolExecutionContext, target: &Path) {
 /// 值 `true` 供外部二进制兼容引用；运行时判定请使用 [`subagent_runtime_wired`]。
 pub const SUBAGENT_RUNTIME_WIRED: bool = true;
 
-type GitIdentityProviderFn = Arc<dyn Fn(Option<&str>) -> Vec<(String, String)> + Send + Sync>;
+/// 会话级 git 身份环境变量提供器函数类型（显式 DI 注入 `ToolRouter`）。
+pub type GitIdentityProviderFn = Arc<dyn Fn(Option<&str>) -> Vec<(String, String)> + Send + Sync>;
 
 pub struct ToolRouter {
     pub workspace_root: PathBuf,
@@ -472,6 +473,13 @@ impl ToolRouter {
         F: Fn(Option<&str>) -> Vec<(String, String)> + Send + Sync + 'static,
     {
         self.git_identity_provider = Some(Arc::new(provider));
+        self
+    }
+
+    /// 以 `Arc` 形式注入会话级 git 身份环境变量提供器。
+    #[must_use]
+    pub fn with_git_identity_provider_arc(mut self, provider: GitIdentityProviderFn) -> Self {
+        self.git_identity_provider = Some(provider);
         self
     }
 

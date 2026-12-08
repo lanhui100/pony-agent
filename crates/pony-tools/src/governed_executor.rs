@@ -694,6 +694,22 @@ fn legacy_error_message(output: &str) -> String {
     format!("handler_error: {output}")
 }
 
+/// 构造 `GovernedToolExecutor` 时注入内部 `ToolRouter` 的显式 DI 钩子。
+#[derive(Default, Clone)]
+pub struct GovernedRouterHooks {
+    pub orchestration_bridge: Option<Arc<dyn crate::tools::OrchestrationToolBridge>>,
+    pub git_identity_provider: Option<crate::tools::GitIdentityProviderFn>,
+}
+
+impl std::fmt::Debug for GovernedRouterHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GovernedRouterHooks")
+            .field("has_orchestration_bridge", &self.orchestration_bridge.is_some())
+            .field("has_git_identity_provider", &self.git_identity_provider.is_some())
+            .finish()
+    }
+}
+
 /// Build a governed executor over the full builtin tool surface, ready to be adopted as the
 /// runtime's tool-execution engine. `workspace_root` seeds the `ToolRouter` implementations and the
 /// dispatcher's workspace facts. `authorize_store`（PA-080）与 host control plane 共享同一
@@ -729,6 +745,23 @@ pub fn build_governed_executor_with_session_policies(
     authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
     sandbox_override: Option<Arc<dyn SandboxBackend>>,
     session_policies: Option<Arc<SessionPolicyRegistry>>,
+) -> GovernedToolExecutor {
+    build_governed_executor_with_hooks(
+        workspace_root,
+        authorize_store,
+        sandbox_override,
+        session_policies,
+        GovernedRouterHooks::default(),
+    )
+}
+
+/// 装配支持会话策略隔离与显式路由器钩子（编排桥、git 身份提供器）的治理执行器。
+pub fn build_governed_executor_with_hooks(
+    workspace_root: Option<PathBuf>,
+    authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
+    sandbox_override: Option<Arc<dyn SandboxBackend>>,
+    session_policies: Option<Arc<SessionPolicyRegistry>>,
+    hooks: GovernedRouterHooks,
 ) -> GovernedToolExecutor {
     let registry = Arc::new(
         ToolRegistrySnapshot::builtin().expect("builtin registry must validate"),
@@ -775,7 +808,7 @@ pub fn build_governed_executor_with_session_policies(
         ..Default::default()
     });
     // 否则预检放行后 handler 仍以 NoSandboxBackend 报 sandbox_denied。
-    let router = if native_available {
+    let mut router = if native_available {
         ToolRouter::with_workspace_root(workspace.clone())
             .with_authorize_store(Arc::clone(&shared_authorizations))
             .with_sandbox_backend(native_probe)
@@ -784,6 +817,12 @@ pub fn build_governed_executor_with_session_policies(
             .with_authorize_store(Arc::clone(&shared_authorizations))
             .with_sandbox_backend(HostApprovedUnsandboxedBackend::new())
     };
+    if let Some(bridge) = hooks.orchestration_bridge {
+        router = router.with_orchestration_bridge(bridge);
+    }
+    if let Some(provider) = hooks.git_identity_provider {
+        router = router.with_git_identity_provider_arc(provider);
+    }
     let router = Arc::new(router);
 
     // ── Plan 模式退出审查（primitive `plan_control`，模型可见名 `ExitPlanMode`）：

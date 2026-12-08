@@ -215,3 +215,77 @@ fn teammate_run_subprocess_sees_role_identity() {
         "队友会话的 Run 子进程必须看到角色身份（沙箱 env_clear 后仅 allowlist 生效）"
     );
 }
+
+/// 默认 AgentRuntime / GovernedToolExecutor 通路端到端：生产默认执行器同样必须注入 `git_identity_provider`，
+/// 否则队友会话走默认执行器执行 `Run` 时会丢失角色 git 身份环境变量。
+#[cfg(unix)]
+#[test]
+fn teammate_run_through_governed_executor_sees_role_identity() {
+    use pony_agent_core::agent::dispatcher::DispatchContext;
+    use pony_agent_core::agent::runtime::AgentRuntimeBuilder;
+    use pony_agent_core::agent::session::{FileSessionBackend, SessionStore};
+    use pony_agent_core::agent::tool_runtime::{InvocationOrigin, ToolDispatchRequest};
+    use serde_json::json;
+
+    let (target, session) = register_teammate("governed-run");
+
+    let raw_workspace = std::env::temp_dir().join(format!(
+        "pony-b1795571360795-governed-run-{}-{}",
+        std::process::id(),
+        target
+    ));
+    let session_dir = std::env::temp_dir().join(format!(
+        "pony-b1795571360795-governed-sessions-{}-{}",
+        std::process::id(),
+        target
+    ));
+    std::fs::create_dir_all(&raw_workspace).expect("建临时工作区");
+    std::fs::create_dir_all(&session_dir).expect("建临时会话目录");
+    let workspace = raw_workspace.canonicalize().unwrap_or(raw_workspace);
+
+    let runtime = AgentRuntimeBuilder::new()
+        .session_store(SessionStore::with_backend(Box::new(FileSessionBackend::new(
+            session_dir.clone(),
+        ))))
+        .workspace_root(workspace.clone())
+        .build();
+    let dispatcher = runtime
+        .governed_dispatcher()
+        .expect("AgentRuntime 默认工具执行器必须是 GovernedToolExecutor");
+
+    let outcome = dispatcher.dispatch_governed(
+        ToolDispatchRequest {
+            origin: InvocationOrigin::Model,
+            descriptor_id: "workspace_run_command".to_string(),
+            call_id: "call-governed-run-identity".to_string(),
+            arguments: json!({
+                "command": "printf %s \"$GIT_AUTHOR_NAME\"",
+                "cwd": workspace.display().to_string(),
+                "description": "AgentRuntime governed dispatcher Run 身份注入验收",
+            }),
+        },
+        &DispatchContext {
+            session_id: Some(session),
+            workspace_root: Some(workspace.display().to_string()),
+            ..Default::default()
+        },
+    );
+    let _ = std::fs::remove_dir_all(&workspace);
+    let _ = std::fs::remove_dir_all(&session_dir);
+
+    let result = outcome.result.expect("Governed Run 必须产出 ToolResult");
+    assert_eq!(result.status, "ok", "Governed Run 必须成功：{}", result.output);
+    let payload: serde_json::Value =
+        serde_json::from_str(&result.output).expect("Governed Run 输出必须是合法 JSON");
+    let stdout = payload
+        .get("result")
+        .and_then(|value| value.get("stdout"))
+        .and_then(|value| value.as_str())
+        .or_else(|| payload.get("stdout").and_then(|value| value.as_str()))
+        .unwrap_or_else(|| panic!("Governed Run 输出缺 stdout：{}", result.output));
+    assert_eq!(
+        stdout.trim(),
+        format!("teammate:{target}"),
+        "队友会话经 AgentRuntime 默认 GovernedToolExecutor 执行 Run 时必须看到角色身份"
+    );
+}

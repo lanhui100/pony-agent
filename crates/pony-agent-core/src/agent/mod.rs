@@ -34,7 +34,93 @@ pub use pony_storage::goal_command;
 pub use pony_storage::goal_lease;
 pub use pony_storage::goal_wrapup;
 pub mod graph;
-pub use pony_tools::governed_executor;
+/// 生产工具执行器装配门面：在 `pony_tools::governed_executor` 基础上显式注入
+/// `CoreOrchestrationBridge` 与会话级 git 身份提供器。
+pub mod governed_executor {
+    use crate::agent::dispatcher_composites::GovernedToolExecutor;
+    pub use pony_tools::governed_executor::{
+        GovernedPolicyEvaluator, GovernedRouterHooks, LegacyCompatiblePolicyEvaluator,
+        SessionPolicyRegistry, SessionRolePreset, SessionToolPolicy,
+    };
+
+    fn core_router_hooks() -> GovernedRouterHooks {
+        GovernedRouterHooks {
+            orchestration_bridge: Some(std::sync::Arc::new(
+                crate::agent::tools_orchestration::CoreOrchestrationBridge,
+            )),
+            git_identity_provider: Some(std::sync::Arc::new(
+                crate::agent::teammate_identity::git_identity_env_for_session,
+            )),
+        }
+    }
+
+    pub fn build_governed_executor(
+        workspace_root: Option<std::path::PathBuf>,
+        authorize_store: Option<std::sync::Arc<crate::agent::path_permission::AuthorizeStore>>,
+    ) -> GovernedToolExecutor {
+        build_governed_executor_full(workspace_root, authorize_store, None)
+    }
+
+    pub fn build_governed_executor_with_sandbox_backend(
+        workspace_root: Option<std::path::PathBuf>,
+        authorize_store: Option<std::sync::Arc<crate::agent::path_permission::AuthorizeStore>>,
+        sandbox_override: Option<std::sync::Arc<dyn crate::agent::tool_runtime::SandboxBackend>>,
+    ) -> GovernedToolExecutor {
+        build_governed_executor_full(workspace_root, authorize_store, sandbox_override)
+    }
+
+    pub fn build_governed_executor_full(
+        workspace_root: Option<std::path::PathBuf>,
+        authorize_store: Option<std::sync::Arc<crate::agent::path_permission::AuthorizeStore>>,
+        sandbox_override: Option<std::sync::Arc<dyn crate::agent::tool_runtime::SandboxBackend>>,
+    ) -> GovernedToolExecutor {
+        build_governed_executor_with_session_policies(
+            workspace_root,
+            authorize_store,
+            sandbox_override,
+            None,
+        )
+    }
+
+    pub fn build_governed_executor_with_session_policies(
+        workspace_root: Option<std::path::PathBuf>,
+        authorize_store: Option<std::sync::Arc<crate::agent::path_permission::AuthorizeStore>>,
+        sandbox_override: Option<std::sync::Arc<dyn crate::agent::tool_runtime::SandboxBackend>>,
+        session_policies: Option<std::sync::Arc<SessionPolicyRegistry>>,
+    ) -> GovernedToolExecutor {
+        build_governed_executor_with_hooks(
+            workspace_root,
+            authorize_store,
+            sandbox_override,
+            session_policies,
+            GovernedRouterHooks::default(),
+        )
+    }
+
+    /// 装配治理执行器，并对未显式指定的钩子槽位自动回填核心编排桥与队友 git 身份提供器。
+    pub fn build_governed_executor_with_hooks(
+        workspace_root: Option<std::path::PathBuf>,
+        authorize_store: Option<std::sync::Arc<crate::agent::path_permission::AuthorizeStore>>,
+        sandbox_override: Option<std::sync::Arc<dyn crate::agent::tool_runtime::SandboxBackend>>,
+        session_policies: Option<std::sync::Arc<SessionPolicyRegistry>>,
+        mut hooks: GovernedRouterHooks,
+    ) -> GovernedToolExecutor {
+        let defaults = core_router_hooks();
+        if hooks.orchestration_bridge.is_none() {
+            hooks.orchestration_bridge = defaults.orchestration_bridge;
+        }
+        if hooks.git_identity_provider.is_none() {
+            hooks.git_identity_provider = defaults.git_identity_provider;
+        }
+        pony_tools::governed_executor::build_governed_executor_with_hooks(
+            workspace_root,
+            authorize_store,
+            sandbox_override,
+            session_policies,
+            hooks,
+        )
+    }
+}
 pub mod headless;
 pub use pony_tools::hook_commands;
 pub use pony_protocol::hooks;
