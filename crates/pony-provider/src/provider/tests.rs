@@ -866,6 +866,84 @@
         );
     }
 
+    /// 回归守卫：subagent 按 tool_surface_policy 裁剪内建工具面（如禁用 subagent / 写工具）时，
+    /// `surface_contract_views` 不得退化为 `legacy_fallback_contract_views`（否则会重复发出
+    /// `Run` / `Ask` / `List` / `Read` 等产品名，导致上游网关报 400 `the tool name is invalid or duplicated`）。
+    #[test]
+    fn surface_contract_views_deduplicates_and_keeps_valid_names_for_subagent_tool_subsets() {
+        let mut filtered: Vec<ToolDefinition> = pony_protocol::tool_contract::builtin_tools()
+            .into_iter()
+            .filter(|tool| {
+                !matches!(
+                    tool.name,
+                    "subagent"
+                        | "job_start"
+                        | "workspace_write_file"
+                        | "workspace_edit_file"
+                        | "workspace_run_command"
+                )
+            })
+            .collect();
+        filtered.push(ToolDefinition {
+            name: "mcp__demo__echo",
+            description: "external echo",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        });
+        // 重复的外部工具名也不得重复出现在最终模型面。
+        filtered.push(ToolDefinition {
+            name: "mcp__demo__echo",
+            description: "duplicate external echo",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        });
+
+        let openai_payload = openai_tools_payload(&filtered);
+        let openai_names: Vec<&str> = openai_payload
+            .iter()
+            .filter_map(|entry| entry.get("function")?.get("name")?.as_str())
+            .collect();
+        let unique_openai: std::collections::HashSet<&str> = openai_names.iter().copied().collect();
+        assert_eq!(
+            openai_names.len(),
+            unique_openai.len(),
+            "子集裁剪后的 OpenAI tools payload 不得包含重复工具名：{openai_names:?}"
+        );
+        for name in &openai_names {
+            assert!(
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+                "工具名 `{name}` 必须符合上游模型命名规范"
+            );
+        }
+        for forbidden in ["subagent", "JobStart", "Write", "Edit", "Run"] {
+            assert!(
+                !unique_openai.contains(forbidden),
+                "被策略裁剪的工具 `{forbidden}` 不得被静默扩回模型面"
+            );
+        }
+        for required in ["Read", "List", "Ask", "mcp__demo__echo"] {
+            assert!(
+                unique_openai.contains(required),
+                "允许的工具 `{required}` 必须保留在模型面"
+            );
+        }
+
+        let anthropic_payload = anthropic_tools_payload(&filtered);
+        let anthropic_names: Vec<&str> = anthropic_payload
+            .iter()
+            .filter_map(|entry| entry.get("name")?.as_str())
+            .collect();
+        let unique_anthropic: std::collections::HashSet<&str> =
+            anthropic_names.iter().copied().collect();
+        assert_eq!(
+            anthropic_names.len(),
+            unique_anthropic.len(),
+            "子集裁剪后的 Anthropic tools payload 不得包含重复工具名：{anthropic_names:?}"
+        );
+    }
+
     #[test]
     fn provider_does_not_infer_builtin_surface_from_tool_count() {
         let decoys = (0..pony_protocol::tool_contract::builtin_tools().len())
