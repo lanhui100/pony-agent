@@ -932,7 +932,7 @@ impl HostTurnEngine {
             self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Cancelled);
             return Err("subagent_cancelled".to_string());
         }
-        // 写域后置校验的归因可信度分流（决策见 ADR `agent-team-write-scope-attribution`）：
+        // 写域后置校验的归因可信度分流（决策见 ADR `2026-12-09-write-scope-attribution-tiering`）：
         // - **隔离 worktree**（`use_worktree`）：`post_check_root` 是本子智能体独占的 worktree，
         //   diff 只可能来自它 ⇒ 归因确定，维持**硬失败**（fail-closed）。
         // - **共享工作区**：宿主会话与并发队友的改动会混进同一个 `git status` 差集，无法区分
@@ -964,14 +964,15 @@ impl HostTurnEngine {
                 &merged_peer_scopes,
             );
             if !violations.is_empty() {
-                if isolated {
-                    self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Failed("write_scope_violation"));
-                    return Err(format!("write_scope_violation: subagent modified files outside allowed write_scopes {scopes:?}: {violations:?}"));
+                match classify_write_scope_violation(isolated) {
+                    WriteScopeViolationDisposition::HardFailure => {
+                        self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Failed("write_scope_violation"));
+                        return Err(format!("write_scope_violation: subagent modified files outside allowed write_scopes {scopes:?}: {violations:?}"));
+                    }
+                    WriteScopeViolationDisposition::Warning => {
+                        scope_warning = Some(format_shared_workspace_scope_warning(scopes, &violations));
+                    }
                 }
-                scope_warning = Some(format!(
-                    "\n\n[write-scope warning | shared workspace, attribution unverified: {scopes:?} -> {}]",
-                    violations.join(", ")
-                ));
             }
         }
         let outcome = if ctx.turn_result.phase == crate::agent::runtime::SUSPENDED_TURN_PHASE { SubagentTrackingOutcome::WaitingApproval("subagent_waiting_approval") } else if ctx.turn_result.phase == "failed" { SubagentTrackingOutcome::Failed("subagent_turn_failed") } else { SubagentTrackingOutcome::Completed };
@@ -1673,6 +1674,37 @@ pub fn detect_git_write_scope_violations_excluding_peers(
     }
 
     violations.into_iter().collect()
+}
+
+/// 回合后置写域违例的**处置分级**（决策见 ADR `2026-12-09-write-scope-attribution-tiering`）。
+///
+/// 判据是**归因可信度**，不是违例严重度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteScopeViolationDisposition {
+    /// 隔离 worktree：diff 只可能来自本子智能体 ⇒ 归因确定 ⇒ 中止 turn（fail-closed）。
+    HardFailure,
+    /// 共享工作区：宿主与并发队友的改动混进同一差集 ⇒ 归因不可证 ⇒ 只告警、不中止。
+    Warning,
+}
+
+/// 按归因可信度给后置写域违例分级（纯函数，供 `finalize_subagent_ok` 与测试共用）。
+///
+/// 抽出为纯函数的原因：`FinalizeSubagentCtx` 是私有结构，处置策略此前只能靠端到端复现
+/// 验证；分级一旦被改回「一律硬失败」，必须有单测直接判红。
+pub fn classify_write_scope_violation(isolated_worktree: bool) -> WriteScopeViolationDisposition {
+    if isolated_worktree {
+        WriteScopeViolationDisposition::HardFailure
+    } else {
+        WriteScopeViolationDisposition::Warning
+    }
+}
+
+/// 共享工作区降级告警的文本（与硬失败错误文本区分，供人与 Lead 判读）。
+pub fn format_shared_workspace_scope_warning(scopes: &[String], violations: &[String]) -> String {
+    format!(
+        "\n\n[write-scope warning | shared workspace, attribution unverified: {scopes:?} -> {}]",
+        violations.join(", ")
+    )
 }
 
 /// 回合后置写域匹配：**薄转接**，语义真源在 `pony_tools::write_scope_match`。

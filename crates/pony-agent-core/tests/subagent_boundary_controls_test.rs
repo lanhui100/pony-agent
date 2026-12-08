@@ -839,3 +839,51 @@ fn p0_trailing_recursive_wildcard_scope_is_honored_by_post_turn_detection() {
 
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+/// P0-4：后置写域违例按**归因可信度**分级 —— 共享工作区不得硬失败。
+///
+/// 实证（审计会话 `pa_01a2564b-7d84-7b30-b1c1-ae3e79e1261f`）：两个 teammate 的写域都是
+/// `.dev-team/audit-agent-team/**`，却因宿主会话同期改的 `package.json` / `backlog/log/…`
+/// 被判 `write_scope_violation` 硬失败，Lead 只能自己 `claim(owner=lead)` 补完，任务板
+/// owner 失真。归因不可证时硬失败是**把别人的改动算到队友头上**，故必须降级为告警。
+///
+/// 隔离 worktree 下归因确定，硬门不得被削弱（本用例同时钉住这一侧）。
+#[test]
+fn p0_shared_workspace_violation_downgrades_to_warning_but_isolated_stays_hard_failure() {
+    use pony_agent_core::agent::subagent_runtime::{
+        classify_write_scope_violation, format_shared_workspace_scope_warning,
+        WriteScopeViolationDisposition,
+    };
+
+    // 共享工作区：归因不可证 ⇒ 只告警，不中止 turn。
+    assert_eq!(
+        classify_write_scope_violation(false),
+        WriteScopeViolationDisposition::Warning,
+        "共享工作区必须降级为告警：宿主/并发改动混进同一 git 差集，归因不可证"
+    );
+
+    // 隔离 worktree：归因确定 ⇒ 维持硬失败（fail-closed 不得被削弱）。
+    assert_eq!(
+        classify_write_scope_violation(true),
+        WriteScopeViolationDisposition::HardFailure,
+        "隔离 worktree 必须维持硬失败：diff 只可能来自本子智能体"
+    );
+
+    // 降级后可见性不得丢：疑似越界路径仍逐条出现在回传文本里。
+    let warning = format_shared_workspace_scope_warning(
+        &[".dev-team/audit-agent-team/**".to_string()],
+        &["package.json".to_string(), "backlog/log/x.jsonl".to_string()],
+    );
+    assert!(
+        warning.contains("package.json") && warning.contains("backlog/log/x.jsonl"),
+        "告警必须逐条列出疑似越界路径：{warning}"
+    );
+    assert!(
+        warning.contains("shared workspace") && warning.contains("attribution unverified"),
+        "告警必须标明归因未核实，避免被读成已确认越界：{warning}"
+    );
+    assert!(
+        !warning.contains("write_scope_violation"),
+        "告警文本不得复用硬失败错误码，否则会被当成已判违规：{warning}"
+    );
+}

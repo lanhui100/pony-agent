@@ -51,5 +51,5 @@ Status: implemented
 - **正向**：模型可见的团队工具不再跨会话触达他人队友/任务；身份未确证的调用者不再被当 Lead 放行；`write_scopes` 里的 `**` 按目录递归生效，队友不再因自己写域内的文件被判越界。
 - **兼容**：`TeamCaller` 新增字段（构造方需补 `resolved`）；库层入口语义不变；不含通配的写域前缀行为逐字不变。
 - **验证**：`cargo-lane test -p pony-tools --lib write_scope` 16 passed（含 7 条新单测 + 9 条既有写域回归）；`test -p pony-agent-core --test runtime_suite team -- --test-threads=1` 52 passed / 0 failed（含 3 条新对抗用例：身份未确证不得派生/中断、宿主会话仍为 Lead、跨会话名册/投递/中断/无主/未知调用者五路全拒）；`test --lib orchestration` 44 passed；`test --test subagent_boundary_controls_test` 14 passed（含 `run_command` 绕过检测仍生效）；`test --lib` 540 passed / 0 failed。
-- **已知遗留**：`MAX_TEAM_MEMBERS=16` 无移除 API，进程级状态使团队用例共享名额（新增成员用例会挤占既有用例，本次已改为优先复用已登记成员）；回合后置 git 差集检查仍会把共享工作区里宿主/并发方的改动归因给 teammate，处置策略待定。
+- **已知遗留**：`MAX_TEAM_MEMBERS=16` 无移除 API，进程级状态使团队用例共享名额（新增成员用例会挤占既有用例，本次已改为优先复用已登记成员）；回合后置 git 差集检查的归因问题**已由** [`.agents/notes/implemented/bug-fix/2026-12-09-write-scope-attribution-tiering.md`](2026-12-09-write-scope-attribution-tiering.md) 收口（隔离 worktree 硬失败 / 共享工作区降级告警）。
 - **测试纪律**：在 Agent Team 编排环境内跑测试必须 `env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL`，否则 `teammate_git_identity_test` 假红。
