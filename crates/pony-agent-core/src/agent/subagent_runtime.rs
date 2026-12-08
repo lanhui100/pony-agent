@@ -932,12 +932,22 @@ impl HostTurnEngine {
             self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Cancelled);
             return Err("subagent_cancelled".to_string());
         }
+        // 写域后置校验的归因可信度分流（决策见 ADR `agent-team-write-scope-attribution`）：
+        // - **隔离 worktree**（`use_worktree`）：`post_check_root` 是本子智能体独占的 worktree，
+        //   diff 只可能来自它 ⇒ 归因确定，维持**硬失败**（fail-closed）。
+        // - **共享工作区**：宿主会话与并发队友的改动会混进同一个 `git status` 差集，无法区分
+        //   「谁写的」。此处历史上直接判 `write_scope_violation` 硬失败，把宿主/无关并发改动算到
+        //   子智能体头上 ⇒ 误杀（实证：两个 teammate 因宿主的 `package.json` 改动被判越界）。
+        //   现降级为**告警**，真正的硬边界由工具级实时拦截（`enforce_allowed_write_scopes`，
+        //   路径确定、归因确定）承担。
+        let mut scope_warning: Option<String> = None;
         if let (Some(scopes), Some(before_snapshot)) = (ctx.post_check_scopes, ctx.pre_turn_git_snapshot) {
+            let isolated = ctx.worktree_lease.is_some();
             let mut merged_peer_scopes: Vec<String> = ctx
                 .peer_write_scopes
                 .map(<[String]>::to_vec)
                 .unwrap_or_default();
-            if ctx.worktree_lease.is_none() {
+            if !isolated {
                 for scope in crate::agent::orchestration::peer_write_scopes_for_session(
                     ctx.session_id,
                     ctx.turn_started_at_ms,
@@ -954,13 +964,22 @@ impl HostTurnEngine {
                 &merged_peer_scopes,
             );
             if !violations.is_empty() {
-                self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Failed("write_scope_violation"));
-                return Err(format!("write_scope_violation: subagent modified files outside allowed write_scopes {scopes:?}: {violations:?}"));
+                if isolated {
+                    self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Failed("write_scope_violation"));
+                    return Err(format!("write_scope_violation: subagent modified files outside allowed write_scopes {scopes:?}: {violations:?}"));
+                }
+                scope_warning = Some(format!(
+                    "\n\n[write-scope warning | shared workspace, attribution unverified: {scopes:?} -> {}]",
+                    violations.join(", ")
+                ));
             }
         }
         let outcome = if ctx.turn_result.phase == crate::agent::runtime::SUSPENDED_TURN_PHASE { SubagentTrackingOutcome::WaitingApproval("subagent_waiting_approval") } else if ctx.turn_result.phase == "failed" { SubagentTrackingOutcome::Failed("subagent_turn_failed") } else { SubagentTrackingOutcome::Completed };
         self.finish_subagent_tracking(ctx.session_id, outcome);
         let mut final_text = if ctx.turn_result.assistant_message.trim().is_empty() { ctx.turn_result.session_summary } else { ctx.turn_result.assistant_message };
+        if let Some(warning) = scope_warning {
+            final_text.push_str(&warning);
+        }
         if let Some(mut lease) = ctx.worktree_lease {
             let changed = lease.changed_files();
             if !changed.is_empty() {
@@ -1656,45 +1675,13 @@ pub fn detect_git_write_scope_violations_excluding_peers(
     violations.into_iter().collect()
 }
 
+/// 回合后置写域匹配：**薄转接**，语义真源在 `pony_tools::write_scope_match`。
+///
+/// 历史上这里与 `pony-tools/src/tools/paths.rs` 各有一份同构实现，两边都只做字面前缀
+/// 匹配，导致模型按惯例写的 `.dev-team/x/**` 里的 `**` 被当字面路径段、永远匹配不上，
+/// 子智能体连自己写域内的文件都被判越界。现收口为单源（支持结尾 `/**`）。
 fn rel_path_matches_write_scopes(rel_path: &str, allowed_scopes: &[String]) -> bool {
-    if allowed_scopes.is_empty() {
-        return false;
-    }
-    let rel = Path::new(rel_path);
-    if rel
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir))
-    {
-        return false;
-    }
-    if rel.starts_with(Path::new(".tmp/worktrees")) {
-        return false;
-    }
-    if rel.starts_with(Path::new(".tmp")) {
-        return true;
-    }
-    for raw_scope in allowed_scopes {
-        let trimmed = raw_scope.trim().replace('\\', "/");
-        if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains("..") {
-            continue;
-        }
-        let mut clean = trimmed.as_str();
-        while let Some(stripped) = clean.strip_prefix("./") {
-            clean = stripped;
-        }
-        clean = clean.trim_end_matches('/');
-        if clean.is_empty() || clean == "." {
-            continue;
-        }
-        let scope_path = Path::new(clean);
-        let valid = scope_path
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)));
-        if valid && rel.starts_with(scope_path) {
-            return true;
-        }
-    }
-    false
+    pony_tools::write_scope_match::rel_path_matches_write_scopes(rel_path, allowed_scopes)
 }
 
 /// 阶段 ③：子智能体可选 Git Worktree 隔离租约（带 Drop 兜底自动清理，避免超时/取消/异常泄漏）。

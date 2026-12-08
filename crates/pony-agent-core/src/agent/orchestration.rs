@@ -1774,6 +1774,7 @@ fn register_teammate(
     args: SpawnTeammateArgs,
     caller: &TeamCaller,
 ) -> Result<(SpawnTeammateResult, String, String), String> {
+    caller.require_resolved()?;
     if !caller.is_lead {
         return Err(format!(
             "spawn_teammate requires the Team Lead; caller `{}` is a teammate",
@@ -1912,11 +1913,36 @@ pub fn send_message(args: SendMessageArgs) -> Result<SendMessageResult, String> 
 /// Wave-61 C7.1 + C8.3：入队后若子代理引擎在位，**后台**驱动一次队友 turn，
 /// 让 `send_message` 在模型可见路径上产生真实效果（而不是只入队却永远没人跑）。
 /// 无引擎时仅入队（保持 fail-closed，不伪造成功）。
+/// 库层发送入口（**无**宿主归属上下文）：保留既有语义，供内部自投与既有库层调用方使用。
 pub fn send_message_in_workspace(
     args: SendMessageArgs,
     workspace_root: Option<&std::path::Path>,
 ) -> Result<SendMessageResult, String> {
-    let (mut result, drive_target) = enqueue_message(args)?;
+    send_message_in_workspace_inner(args, workspace_root, enqueue_message)
+}
+
+/// 带宿主会话归属校验的发送入口（**模型可见路径必须走这一支**）。
+///
+/// `caller_host` 为调用者的宿主会话：跨会话目标一律拒绝，杜绝会话 A 触发会话 B 的队友 turn。
+pub fn send_message_in_workspace_for_host(
+    args: SendMessageArgs,
+    workspace_root: Option<&std::path::Path>,
+    caller_host: Option<&str>,
+) -> Result<SendMessageResult, String> {
+    send_message_in_workspace_inner(args, workspace_root, |args| {
+        enqueue_message_in_host(args, caller_host)
+    })
+}
+
+fn send_message_in_workspace_inner<F>(
+    args: SendMessageArgs,
+    workspace_root: Option<&std::path::Path>,
+    enqueue: F,
+) -> Result<SendMessageResult, String>
+where
+    F: FnOnce(SendMessageArgs) -> Result<(SendMessageResult, String), String>,
+{
+    let (mut result, drive_target) = enqueue(args)?;
 
     if drive_target != LEAD_TARGET && crate::agent::subagent_runtime::active_subagent_engine().is_some() {
         // Wave-61 C10.1：**每 target 单飞**。已有驱动在跑时只入队并返回，由在跑的循环消费；
@@ -2132,7 +2158,31 @@ fn drive_loop_in(target: &str, workspace_root: Option<&std::path::Path>) -> Resu
 /// - 需要「只验证排队 / 插队顺序」的调用方（含契约测试）用本 seam，观测面不含驱动竞态；
 /// - 需要「入队即真实驱动」的调用方用 `send_message_in_workspace`。
 /// 返回 `(入队结果, 目标 target)`，便于驱动方复用同一 target 文本。
+/// 库层入队入口（**无**宿主归属上下文）：保留既有语义，供内部自投（驱动循环回执、
+/// settlement、派生初始 prompt）与既有库层调用方使用。
+///
+/// 跨会话归属门只作用于**模型可见入口**（`enqueue_message_in_host` /
+/// `send_message_in_workspace_for_host`）——工具层才拿得到调用者的宿主会话，
+/// 归属判定必须在那一层做，不能在无上下文的库层默认拒绝。
 pub fn enqueue_message(args: SendMessageArgs) -> Result<(SendMessageResult, String), String> {
+    enqueue_message_unchecked(args)
+}
+
+/// 带宿主会话归属校验的入队入口（**模型可见路径必须走这一支**）。
+///
+/// `caller_host` 为调用者的宿主会话；`None` ⇒ 拒绝触碰任何具名 teammate。
+pub fn enqueue_message_in_host(
+    args: SendMessageArgs,
+    caller_host: Option<&str>,
+) -> Result<(SendMessageResult, String), String> {
+    ensure_target_in_caller_host(caller_host, &args.target)?;
+    enqueue_message_unchecked(args)
+}
+
+/// 内部入队（**不**做宿主归属校验）：仅供已在本进程内确证归属的调用方使用。
+fn enqueue_message_unchecked(
+    args: SendMessageArgs,
+) -> Result<(SendMessageResult, String), String> {
     // D1 修复：查找前按登记侧同一规则归一化（"Lead"/"Probe Agent" 等 name 写法亦可命中）。
     let mut args = args;
     args.target = normalize_target(&args.target);
@@ -2273,10 +2323,23 @@ pub fn interrupt_agent(args: InterruptAgentArgs) -> Result<InterruptAgentResult,
 }
 
 /// 以显式调用者身份中断队友：**只有 Team Lead 可中断**（队友不得中断 Lead 或兄弟成员）。
+///
+/// `caller_host` 为调用者宿主会话：跨会话目标一律拒绝。`None` ⇒ 走库层无归属上下文
+/// （Tauri / 旧库调用），此时仍按既有语义只校验 Lead 身份。
 pub fn interrupt_agent_as(
     args: InterruptAgentArgs,
     caller: &TeamCaller,
 ) -> Result<InterruptAgentResult, String> {
+    interrupt_agent_as_for_host(args, caller, None)
+}
+
+/// 带宿主会话归属校验的中断入口（**模型可见路径必须走这一支**）。
+pub fn interrupt_agent_as_for_host(
+    args: InterruptAgentArgs,
+    caller: &TeamCaller,
+    caller_host: Option<&str>,
+) -> Result<InterruptAgentResult, String> {
+    caller.require_resolved()?;
     if !caller.is_lead {
         return Err(format!(
             "interrupt_agent requires the Team Lead; caller `{}` is a teammate",
@@ -2284,11 +2347,21 @@ pub fn interrupt_agent_as(
         ));
     }
     let raw_target = args.target.trim().to_string();
+    let normalized_target = normalize_target(&args.target);
+    // 跨会话归属门：目标必须与调用者同属一个宿主会话（fail-closed）。
+    if caller_host.is_some() {
+        ensure_target_in_caller_host(caller_host, &normalized_target)?;
+    }
+    // subagent 分支与队友分支共用**同一归一化口径**（此前 subagent 用未归一化的 raw_target，
+    // 同一 target 文本在两条分支匹配结果可能不一致）。
     let matched_subagent: Option<(String, bool)> = {
         let lock = TEAM_STATE.subagent_runs();
         lock.as_ref().and_then(|runs| {
             runs.iter()
-                .find(|run| run.session_id == raw_target)
+                .find(|run| {
+                    run.session_id == raw_target
+                        || normalize_target(&run.session_id) == normalized_target
+                })
                 .map(|run| (run.session_id.clone(), run.status.is_running()))
         })
     };
@@ -2409,12 +2482,54 @@ const MAX_TASK_DESCRIPTION_CHARS: usize = 16_384;
 /// 单条团队消息的字节上限：避免一次消息把队友 prompt 撑爆。
 const MAX_TEAM_MESSAGE_BYTES: usize = 64 * 1024;
 
+/// 跨会话归属门：目标 teammate 必须与调用者同属一个宿主会话。
+///
+/// `TEAM_STATE` 是**进程级**静态量，桌面端可同时开多个会话。历史实现里模型可见的
+/// `send_message` / `interrupt_agent` 只校验「target 是否在成员表」，不校验 target 的宿主
+/// 归属 ⇒ 会话 A 的模型可以给会话 B 的队友投递消息并触发其 turn，或把它打断。
+///
+/// 规则：
+/// - 调用者宿主未知（`None`）⇒ 拒绝（fail-closed，避免「无归属即全权」）；
+/// - 目标是 `lead` 伪成员 ⇒ 放行（`lead` 无独立会话，不存在跨会话语义）；
+/// - 目标无宿主登记 ⇒ 拒绝（登记缺失意味着归属不可证，不放行）；
+/// - 目标宿主 ≠ 调用者宿主 ⇒ 拒绝。
+fn ensure_target_in_caller_host(caller_host: Option<&str>, target: &str) -> Result<(), String> {
+    let target = normalize_target(target);
+    if target == LEAD_TARGET {
+        return Ok(());
+    }
+    let Some(caller_host) = caller_host.map(str::trim).filter(|id| !id.is_empty()) else {
+        return Err(
+            "team tool requires a known host session; refusing to touch teammates without verified ownership"
+                .to_string(),
+        );
+    };
+    match teammate_host_session(&target) {
+        Some(target_host) if target_host == caller_host => Ok(()),
+        Some(target_host) => Err(format!(
+            "teammate `{target}` belongs to another host session (`{target_host}`); cross-session access is denied"
+        )),
+        None => Err(format!(
+            "teammate `{target}` has no host session registration; refusing cross-session access"
+        )),
+    }
+}
+
 /// 任务变更的调用者身份：`lead` 或具名 teammate。
 #[derive(Debug, Clone)]
 pub struct TeamCaller {
     pub name: String,
     pub is_lead: bool,
+    /// 身份是否已确证。
+    ///
+    /// `false` 表示「会话 id 形如队友子会话（`team-*`）却反查不到成员登记」——典型成因是
+    /// 引擎回传了与预分配值不同的 session id、或映射被覆盖。这类调用者**既不是 Lead 也不是
+    /// 已知队友**，任何需要授权的团队操作都必须拒绝（fail-closed），不能当作 Lead 放行。
+    pub resolved: bool,
 }
+
+/// 队友子会话 id 的固定前缀（与 `register_teammate` 的 `team-{target}-{8hex}` 同源）。
+const TEAMMATE_SESSION_PREFIX: &str = "team-";
 
 impl TeamCaller {
     /// 用户界面 / Tauri 命令 / 旧库调用：一律按 Lead 代理处理。
@@ -2422,17 +2537,49 @@ impl TeamCaller {
         Self {
             name: LEAD_TARGET.to_string(),
             is_lead: true,
+            resolved: true,
         }
     }
 
-    /// 由工具调用会话反查成员身份；未登记 ⇒ Lead（与 `drain_inbox` 的判定同源）。
+    /// 由工具调用会话反查成员身份。
+    ///
+    /// - 命中成员登记 ⇒ 该队友（`resolved = true`）；
+    /// - 反查不到但 id 形如队友子会话（`team-*`）⇒ **身份未确证**（`resolved = false`，
+    ///   `is_lead = false`）：授权面一律拒绝，不再默认当 Lead；
+    /// - 反查不到且非队友会话形态 ⇒ 宿主主会话本身，按 Lead 处理（与既有语义一致）。
     pub fn from_session(session_id: Option<&str>) -> Self {
         match session_id.and_then(teammate_target_for_session) {
             Some(target) => Self {
                 name: target,
                 is_lead: false,
+                resolved: true,
             },
-            None => Self::lead(),
+            None => {
+                let looks_like_teammate = session_id
+                    .map(str::trim)
+                    .is_some_and(|id| id.starts_with(TEAMMATE_SESSION_PREFIX));
+                if looks_like_teammate {
+                    Self {
+                        name: String::new(),
+                        is_lead: false,
+                        resolved: false,
+                    }
+                } else {
+                    Self::lead()
+                }
+            }
+        }
+    }
+
+    /// 授权前置：身份未确证的调用者一律拒绝（fail-closed）。
+    pub fn require_resolved(&self) -> Result<(), String> {
+        if self.resolved {
+            Ok(())
+        } else {
+            Err(
+                "team tool requires a verified Team member identity; this session looks like a teammate session but is not registered as one"
+                    .to_string(),
+            )
         }
     }
 }
@@ -2563,8 +2710,9 @@ pub fn team_task_create(args: TeamTaskCreateArgs) -> Result<TeamTaskItem, String
 /// 以显式调用者身份创建任务（工具层必须走本入口）。
 pub fn team_task_create_as(
     args: TeamTaskCreateArgs,
-    _caller: &TeamCaller,
+    caller: &TeamCaller,
 ) -> Result<TeamTaskItem, String> {
+    caller.require_resolved()?;
     validate_task_text(&args.subject, &args.description)?;
     let write_scopes = normalize_write_scopes(args.write_scopes.unwrap_or_default())?;
     let blocked_by = args.blocked_by.unwrap_or_default();
@@ -2618,6 +2766,9 @@ pub fn team_task_update_as(
     args: TeamTaskUpdateArgs,
     caller: &TeamCaller,
 ) -> Result<TeamTaskItem, String> {
+    // 授权必须**先于** CAS revision 校验：否则未授权调用者能靠错误文本区分
+    // 「revision 不匹配」与「无权限」（信息泄露，且 fail-closed 不彻底）。
+    caller.require_resolved()?;
     let mut lock = TEAM_STATE.tasks();
     let map = lock.as_mut().ok_or_else(|| "No tasks exist".to_string())?;
     let snapshot = map

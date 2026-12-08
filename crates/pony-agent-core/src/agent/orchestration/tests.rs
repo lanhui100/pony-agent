@@ -145,6 +145,7 @@ pub(super) mod team_activity_and_task_tests {
         let teammate = TeamCaller {
             name: "reviewer".to_string(),
             is_lead: false,
+            resolved: true,
         };
         let owned = task("task-a", "in_progress", Some("reviewer"), &[]);
         let foreign = task("task-b", "in_progress", Some("executor"), &[]);
@@ -1006,5 +1007,187 @@ pub(super) mod subagent_settlement_and_control_tests {
             teammate_host_session(&canonical).as_deref(),
             Some(format!("host-norm-{uid}").as_str())
         );
+    }
+}
+
+// ─────────────────────────── P0 授权面：跨会话越权对抗用例 ───────────────────────────
+//
+// 覆盖审计会话 `pa_01a2564b-7d84-7b30-b1c1-ae3e79e1261f` 复核确认的 F-03 / F-04 / F-07：
+// `TEAM_STATE` 是进程级静态量，模型可见的工具面历史上只校验「target 是否在成员表」，
+// 不校验 target 的宿主归属 ⇒ 会话 A 能给会话 B 的队友发消息 / 打断它。
+//
+// 每条用例用**独立 target + 独立 host** 命名，并在 Drop 里清场，避免同进程并行测试互相污染。
+
+#[cfg(test)]
+pub(super) mod cross_session_authorization_tests {
+    use super::super::*;
+
+    fn seed_member(target: &str, host: &str) {
+        {
+            let mut lock = TEAM_STATE.teammates();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                target.to_string(),
+                TeammateMember {
+                    target: target.to_string(),
+                    name: target.to_string(),
+                    role: "executor".to_string(),
+                    status: TeammateStatus::Inactive,
+                    description: String::new(),
+                    is_driving: false,
+                    last_error: None,
+                },
+            );
+        }
+        set_teammate_host_session(target, host);
+    }
+
+    struct MemberCleanup(&'static str);
+    impl Drop for MemberCleanup {
+        fn drop(&mut self) {
+            let target = self.0;
+            if let Some(map) = TEAM_STATE.teammates().as_mut() {
+                map.remove(target);
+            }
+            if let Some(map) = TEAM_STATE.inboxes().as_mut() {
+                map.remove(target);
+            }
+            if let Some(map) = TEAM_STATE.teammate_host_sessions().as_mut() {
+                map.remove(target);
+            }
+        }
+    }
+
+    #[test]
+    fn send_message_rejects_teammate_of_another_host_session() {
+        let target = "xhost-send-victim";
+        let _cleanup = MemberCleanup(target);
+        seed_member(target, "host-xhost-B");
+
+        let err = enqueue_message_in_host(
+            SendMessageArgs {
+                target: target.to_string(),
+                message: "跨会话注入".to_string(),
+                mode: Some(MessageDeliveryMode::Queue),
+            },
+            Some("host-xhost-A"),
+        )
+        .expect_err("会话 A 不得给会话 B 的队友投递消息");
+        assert!(
+            err.contains("another host session"),
+            "错误必须点明跨会话归属：{err}"
+        );
+    }
+
+    #[test]
+    fn send_message_rejects_unknown_caller_host() {
+        let target = "xhost-send-noctx";
+        let _cleanup = MemberCleanup(target);
+        seed_member(target, "host-xhost-C");
+
+        let err = enqueue_message_in_host(
+            SendMessageArgs {
+                target: target.to_string(),
+                message: "无归属调用".to_string(),
+                mode: Some(MessageDeliveryMode::Queue),
+            },
+            None,
+        )
+        .expect_err("调用者宿主未知时必须拒绝（fail-closed，不得默认全权）");
+        assert!(
+            err.contains("known host session"),
+            "错误必须点明缺少宿主上下文：{err}"
+        );
+    }
+
+    #[test]
+    fn send_message_rejects_teammate_without_host_registration() {
+        let target = "xhost-send-orphan";
+        {
+            let mut lock = TEAM_STATE.teammates();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                target.to_string(),
+                TeammateMember {
+                    target: target.to_string(),
+                    name: target.to_string(),
+                    role: "executor".to_string(),
+                    status: TeammateStatus::Inactive,
+                    description: String::new(),
+                    is_driving: false,
+                    last_error: None,
+                },
+            );
+        }
+        let _cleanup = MemberCleanup(target);
+
+        let err = enqueue_message_in_host(
+            SendMessageArgs {
+                target: target.to_string(),
+                message: "归属不可证".to_string(),
+                mode: Some(MessageDeliveryMode::Queue),
+            },
+            Some("host-xhost-D"),
+        )
+        .expect_err("无宿主登记的队友归属不可证，必须拒绝");
+        assert!(
+            err.contains("no host session registration"),
+            "错误必须点明登记缺失：{err}"
+        );
+    }
+
+    #[test]
+    fn interrupt_rejects_teammate_of_another_host_session() {
+        let target = "xhost-interrupt-victim";
+        let _cleanup = MemberCleanup(target);
+        seed_member(target, "host-xhost-F");
+
+        let err = interrupt_agent_as_for_host(
+            InterruptAgentArgs {
+                target: target.to_string(),
+                reason: None,
+            },
+            &TeamCaller::lead(),
+            Some("host-xhost-E"),
+        )
+        .expect_err("会话 E 的 Lead 不得中断会话 F 的队友");
+        assert!(
+            err.contains("another host session"),
+            "错误必须点明跨会话归属：{err}"
+        );
+    }
+
+    #[test]
+    fn unknown_teammate_shaped_session_is_not_treated_as_lead() {
+        // `team-*` 形态却反查不到成员登记（引擎回传了不同 session id / 映射被覆盖）：
+        // 历史上 `from_session` 会 fallback 成 Lead，授权全线失效。
+        let caller = TeamCaller::from_session(Some("team-ghost-00000000"));
+        assert!(!caller.is_lead, "未登记的队友形态会话不得判为 Lead");
+        assert!(!caller.resolved, "身份必须标记为未确证");
+        let err = caller
+            .require_resolved()
+            .expect_err("未确证身份必须拒绝所有授权操作");
+        assert!(
+            err.contains("verified Team member identity"),
+            "错误必须点明身份未确证：{err}"
+        );
+    }
+
+    #[test]
+    fn host_session_and_registered_teammate_resolve_normally() {
+        // 反向锚点：正常宿主主会话与已登记队友**不得**被新门误伤。
+        let host_caller = TeamCaller::from_session(Some("host-xhost-G"));
+        assert!(host_caller.is_lead, "宿主主会话本身按 Lead 处理");
+        assert!(host_caller.require_resolved().is_ok());
+
+        set_teammate_session("xhost-registered", "team-xhost-registered-0001");
+        let member = TeamCaller::from_session(Some("team-xhost-registered-0001"));
+        assert_eq!(member.name, "xhost-registered");
+        assert!(!member.is_lead);
+        assert!(member.require_resolved().is_ok());
+        TEAM_STATE
+            .teammate_sessions()
+            .as_mut()
+            .and_then(|map| map.remove("xhost-registered"));
     }
 }

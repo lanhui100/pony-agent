@@ -769,3 +769,73 @@ fn host_turn_engine_streaming_enforces_max_tokens_budget_on_single_hop() {
     );
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+// ─────────────── P0-3：写域 matcher 单源（`**` 通配）与后置检测同源 ───────────────
+//
+// 覆盖审计会话 `pa_01a2564b-7d84-7b30-b1c1-ae3e79e1261f` 的实证缺陷：模型按惯例写的
+// `.dev-team/audit-agent-team/**` 里的 `**` 被当字面路径段、永远匹配不上，导致 teammate
+// 连自己写域内的 `capability-matrix.md` / `test-receipts.md` 都被判 `write_scope_violation`。
+
+#[test]
+fn p0_trailing_recursive_wildcard_scope_is_honored_by_post_turn_detection() {
+    use pony_agent_core::agent::subagent_runtime::{
+        capture_git_dirty_snapshot, detect_git_write_scope_violations,
+    };
+    use std::process::Command;
+
+    let repo = std::env::temp_dir().join(format!(
+        "pony_p0_glob_scope_{}_{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(repo.join(".dev-team/audit-agent-team/nested")).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join(".dev-team/audit-agent-team/REPORT.md"), "baseline\n").unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "init"]);
+
+    let scopes = vec![".dev-team/audit-agent-team/**".to_string()];
+    let before = capture_git_dirty_snapshot(&repo).expect("git snapshot must succeed");
+
+    // 写域内（含嵌套）必须放行 —— 这是审计会话里被误杀的那一类。
+    std::fs::write(repo.join(".dev-team/audit-agent-team/REPORT.md"), "teammate output\n").unwrap();
+    std::fs::write(
+        repo.join(".dev-team/audit-agent-team/nested/deep.md"),
+        "nested output\n",
+    )
+    .unwrap();
+    let in_scope = detect_git_write_scope_violations(&repo, &before, &scopes);
+    assert!(
+        in_scope.is_empty(),
+        "写域内文件（含 `**` 嵌套）不得判越界：{in_scope:?}"
+    );
+
+    // 写域外仍必须被检出 —— 通配不得退化成全放行。
+    std::fs::write(repo.join("src/lib.rs"), "pub fn a() -> i32 { 1 }\n").unwrap();
+    let out_of_scope = detect_git_write_scope_violations(&repo, &before, &scopes);
+    assert_eq!(
+        out_of_scope,
+        vec!["src/lib.rs".to_string()],
+        "写域外改动必须仍被检出"
+    );
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
