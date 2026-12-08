@@ -81,3 +81,31 @@ pub(crate) fn team_complete_task(task_id: String, expected_revision: u64) -> Res
     let res = pony_agent_core::agent::tools::team_task_update(args)?;
     serde_json::to_value(res).map_err(|e| e.to_string())
 }
+
+/// 取走并清空本会话名下尚未消费的后台子智能体结算通知（与 TUI 同源）。
+///
+/// 桌面端此前完全没有接入结算回传：后台子智能体跑完后，父会话只能靠轮询
+/// `team_get_subagent_runs` 的状态位自行推断，既不主动也不带结果摘要。本命令补上
+/// 「拉取即消费」的入口，语义与 TUI 的 `consume_subagent_settlements` 逐字一致：
+/// 一次调用取走全部并清空，重复调用不会重复投递同一条。
+///
+/// Fail-closed：未提供宿主会话 id 时返回空数组，绝不跨会话取走他人通知。
+#[tauri::command]
+pub(crate) fn team_drain_settlements(session_id: Option<String>) -> Result<Value, String> {
+    let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(Value::Array(Vec::new()));
+    };
+    let notices =
+        pony_agent_core::agent::orchestration::drain_subagent_settlements_for_session(sid);
+    if notices.is_empty() {
+        return Ok(Value::Array(Vec::new()));
+    }
+    // 同时回传可直接展示的整段文本与逐条结构：前者供 UI 直接呈现，后者供按条处理。
+    let message =
+        pony_agent_core::agent::orchestration::format_subagent_settlement_message(&notices);
+    serde_json::to_value(serde_json::json!({
+        "notices": notices,
+        "message": message,
+    }))
+    .map_err(|e| e.to_string())
+}

@@ -165,6 +165,7 @@ pub fn run() {
             team::team_get_tasks,
             team::team_claim_task,
             team::team_complete_task,
+            team::team_drain_settlements,
             jobs::job_list,
             jobs::job_output,
             jobs::job_kill,
