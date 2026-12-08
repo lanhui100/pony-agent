@@ -218,25 +218,33 @@ pub fn surface_contract_views(
         return legacy_fallback_contract_views(tools);
     }
 
-    // 数组是否覆盖了完整的模型可见内建面：只有此时才用 registry 投影（去重 + registry 序）。
-    // 子集调用方（例如给定 [workflow, subagent]）保持旧 fallback 行为——不得把部分工具视图
-    // 静默扩张成完整工具面（frozen 用例 `fallback_tool_payload_...` 锁定这一点）。
-    let full_builtin_surface = {
-        let Ok(views) = builtin_tool_surface().provider_contract_views() else {
-            return legacy_fallback_contract_views(tools);
-        };
-        views.iter().all(|view| {
-            owned_primitives.contains(&view.execution_primitive.as_str())
-        })
-    };
-    if !full_builtin_surface {
-        return legacy_fallback_contract_views(tools);
-    }
+    // 数组是否覆盖了完整的模型可见内建面：
+    // - 完整覆盖 ⇒ 直接用全量 registry 投影（去重 + registry 序）。
+    // - 子集调用方（例如 subagent 按 tool_surface_policy 裁剪，或仅传部分内建工具）⇒
+    //   仅保留调用方实际传入的 builtin primitive 对应的 registry 投影，保持去重、
+    //   exposure 过滤与 registry 稳定序；既不静默扩张成完整工具面，也不退化为
+    //   legacy_fallback_contract_views（后者会重复发出 Run/Ask/List/Read 等产品名
+    //   并泄漏 Deferred 工具，导致上游网关报 400 invalid or duplicated tool name）。
+    let builtin_views = builtin_provider_contract_views();
+    let full_builtin_surface = builtin_views
+        .iter()
+        .all(|view| owned_primitives.contains(&view.execution_primitive.as_str()));
 
-    // 内建面 = registry 投影（去重 + registry 序），外部面追加其后（顺序稳定，见
-    // `mcp_config::surface_tool_definitions` 的 (source_id, model_name) 排序）。
-    let mut views = builtin_provider_contract_views();
-    views.extend(external_views);
+    let mut views = if full_builtin_surface {
+        builtin_views
+    } else {
+        builtin_views
+            .into_iter()
+            .filter(|view| owned_primitives.contains(&view.execution_primitive.as_str()))
+            .collect()
+    };
+    let mut seen_names: std::collections::HashSet<String> =
+        views.iter().map(|view| view.name.clone()).collect();
+    for view in external_views {
+        if seen_names.insert(view.name.clone()) {
+            views.push(view);
+        }
+    }
     views
 }
 
