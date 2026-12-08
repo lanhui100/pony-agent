@@ -1886,3 +1886,188 @@ fn relative_to_crate(path: &Path) -> String {
         .map(|relative| relative.display().to_string())
         .unwrap_or_else(|_| path.display().to_string())
 }
+
+// ============================================================
+// GovernedToolExecutor 显式 DI 回归：编排桥接不得丢失
+// ============================================================
+
+struct GovernedBridgeStubEngine;
+
+impl SubagentTurnEngine for GovernedBridgeStubEngine {
+    fn run_turn(&self, prompt: &str, _timeout_ms: u64) -> Result<SubagentRunOutcome, String> {
+        Ok(SubagentRunOutcome {
+            final_text: format!("governed-stub:{prompt}"),
+            session_id: "wave61-governed-stub-session".to_string(),
+        })
+    }
+}
+
+#[test]
+fn governed_executor_wires_orchestration_bridge_for_subagent_team_and_acp() {
+    use pony_agent_core::agent::dispatcher::DispatchContext;
+    use pony_agent_core::agent::governed_executor::{
+        build_governed_executor_with_hooks, GovernedRouterHooks,
+    };
+    use pony_agent_core::agent::subagent_runtime::{
+        enter_active_subagent_scope, SubagentRuntimeScope,
+    };
+    use pony_agent_core::agent::tool_runtime::{InvocationOrigin, ToolDispatchRequest};
+    use pony_agent_core::agent::tools::{ToolCall, ToolExecutionContext, ToolExecutor};
+    use serde_json::json;
+
+    sandbox_env();
+    let workspace_raw = temp_workspace("governed-bridge");
+    let workspace = workspace_raw.canonicalize().unwrap_or(workspace_raw);
+
+    // 通过作用域引擎隔离测试，不污染进程全局引擎槽；同时直接驱动 AgentRuntimeBuilder::build() 持有的分发器。
+    let scope = Arc::new(SubagentRuntimeScope::new(None));
+    scope.set_engine(Arc::new(GovernedBridgeStubEngine) as Arc<dyn SubagentTurnEngine>);
+    let _scope_guard = enter_active_subagent_scope(scope);
+
+    let session_id = unique_conversation_id("governed-bridge-session");
+    let dispatch_ctx = DispatchContext {
+        session_id: Some(session_id.clone()),
+        workspace_root: Some(workspace.display().to_string()),
+        ..Default::default()
+    };
+
+    // 1. 直接驱动 AgentRuntimeBuilder::build() 内部装配并持有的真实 GovernedDispatcher
+    let runtime = AgentRuntimeBuilder::new()
+        .session_store(sandboxed_session_store("governed-bridge-rt"))
+        .workspace_root(workspace.clone())
+        .build();
+    let dispatcher = runtime
+        .governed_dispatcher()
+        .expect("AgentRuntime 默认工具执行器必须是 GovernedToolExecutor");
+
+    let subagent_outcome = dispatcher.dispatch_governed(
+        ToolDispatchRequest {
+            origin: InvocationOrigin::Model,
+            descriptor_id: "subagent".to_string(),
+            call_id: "call-runtime-subagent".to_string(),
+            arguments: json!({
+                "prompt": "probe-subagent",
+                "description": "runtime governed dispatcher subagent probe",
+            }),
+        },
+        &dispatch_ctx,
+    );
+    let subagent_res = subagent_outcome
+        .result
+        .expect("subagent dispatch 必须产出 ToolResult");
+    assert_eq!(
+        subagent_res.status, "ok",
+        "AgentRuntime 默认执行器下 subagent 必须执行成功，实际输出：{}",
+        subagent_res.output
+    );
+    assert!(
+        subagent_res.output.contains("governed-stub:probe-subagent"),
+        "subagent 输出应包含桩引擎回复，实际：{}",
+        subagent_res.output
+    );
+
+    // 2. list_agents 与 team_task_create 经同一 runtime 分发器必须正常走通编排桥接
+    let list_outcome = dispatcher.dispatch_governed(
+        ToolDispatchRequest {
+            origin: InvocationOrigin::Model,
+            descriptor_id: "list_agents".to_string(),
+            call_id: "call-runtime-list-agents".to_string(),
+            arguments: json!({ "description": "runtime governed dispatcher list_agents probe" }),
+        },
+        &dispatch_ctx,
+    );
+    let list_res = list_outcome
+        .result
+        .expect("list_agents dispatch 必须产出 ToolResult");
+    assert_eq!(
+        list_res.status, "ok",
+        "list_agents 必须执行成功，实际输出：{}",
+        list_res.output
+    );
+
+    let task_outcome = dispatcher.dispatch_governed(
+        ToolDispatchRequest {
+            origin: InvocationOrigin::Model,
+            descriptor_id: "team_task_create".to_string(),
+            call_id: "call-runtime-team-task".to_string(),
+            arguments: json!({
+                "subject": "governed-bridge-task",
+                "description": "runtime governed dispatcher team_task_create probe",
+            }),
+        },
+        &dispatch_ctx,
+    );
+    let task_res = task_outcome
+        .result
+        .expect("team_task_create dispatch 必须产出 ToolResult");
+    assert_eq!(
+        task_res.status, "ok",
+        "team_task_create 必须执行成功，实际输出：{}",
+        task_res.output
+    );
+
+    // 3. acp_delegate 经同一 runtime 分发器必须进入 execute_acp_delegate 参数校验（返回 timeout 错误），而非未接线兜底
+    let acp_outcome = dispatcher.dispatch_governed(
+        ToolDispatchRequest {
+            origin: InvocationOrigin::Model,
+            descriptor_id: "acp_delegate".to_string(),
+            call_id: "call-runtime-acp".to_string(),
+            arguments: json!({
+                "agent": "codex",
+                "prompt": "ping",
+                "timeoutMs": 0,
+                "description": "runtime governed dispatcher acp_delegate probe",
+            }),
+        },
+        &dispatch_ctx,
+    );
+    let acp_res = acp_outcome
+        .result
+        .expect("acp_delegate dispatch 必须产出 ToolResult");
+    assert_ne!(
+        acp_res.status, "ok",
+        "timeoutMs=0 的 acp_delegate 必须校验失败"
+    );
+    assert!(
+        !acp_res.output.contains("capability_unavailable"),
+        "acp_delegate 不得因缺少 orchestration_bridge 而返回 capability_unavailable，实际：{}",
+        acp_res.output
+    );
+    assert!(
+        acp_res.output.contains("timeoutMs"),
+        "acp_delegate 应进入参数校验分支返回 timeoutMs 错误，实际：{}",
+        acp_res.output
+    );
+
+    // 4. 门面 build_governed_executor_with_hooks 传入 Default 时也必须自动回填默认 hooks
+    let hooks_executor = build_governed_executor_with_hooks(
+        Some(workspace.clone()),
+        None,
+        None,
+        None,
+        GovernedRouterHooks::default(),
+    );
+    let hooks_subagent = hooks_executor.execute_with_context(
+        &ToolCall {
+            call_id: Some("call-hooks-subagent".to_string()),
+            name: "subagent".to_string(),
+            arguments: json!({
+                "prompt": "probe-hooks-entry",
+                "description": "facade hooks backfill probe",
+            }),
+            plan: None,
+        },
+        &ToolExecutionContext {
+            workspace_root: Some(workspace.clone()),
+            session_id: Some(session_id),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        hooks_subagent.status, "ok",
+        "agent::governed_executor::build_governed_executor_with_hooks 必须自动回填编排桥，实际输出：{}",
+        hooks_subagent.output
+    );
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
