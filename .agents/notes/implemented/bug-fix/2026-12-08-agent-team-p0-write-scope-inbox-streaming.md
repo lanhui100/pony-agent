@@ -21,15 +21,15 @@ Status: implemented
 ## Decision
 
 1. **共享工作区写域快照排除并发队友合法写域，并区分不可重放错误**：
-   - 在 `crates/pony-agent-core/src/agent/subagent_runtime.rs` 新增 `detect_git_write_scope_violations_excluding_peers`（原 `detect_git_write_scope_violations` 保持向后兼容，传入 `&[]`），并在 `SubagentRunRequest` 增加 `peer_write_scopes`；在非 worktree 模式下，结算时合并静态 `peer_write_scopes` 与 `orchestration::peer_write_scopes_for_session(ctx.session_id)`，使后 spawn 的并发队友写域也能在结算瞬间被排除。工具级实时 `allowed_write_scopes` 拦截保持严格不放宽。
-   - 在 `crates/pony-agent-core/src/agent/orchestration.rs` 新增 `should_requeue_on_drive_error`，对 `write_scope_violation`、`subagent_recursion_denied`、`prompt_too_large` 等后置或确定性策略拒绝不再回滚重放已消费消息，仅对 `subagent_busy` 等可重试/未执行失败保留 `requeue_messages`。
+   - 在 `crates/pony-agent-core/src/agent/subagent_runtime.rs` 新增 `detect_git_write_scope_violations_excluding_peers`（原 `detect_git_write_scope_violations` 保持向后兼容，传入 `&[]`），并在 `SubagentRunRequest` 增加 `peer_write_scopes`；在非 worktree 模式下，结算时合并静态 `peer_write_scopes` 与 `orchestration::peer_write_scopes_for_session(ctx.session_id, ctx.turn_started_at_ms)`（由 `orchestration/write_scope.rs` 收口）。`execute_spawn_teammate` 走 `spawn_teammate_in_workspace_with_provider_for_host_as` 在启动后台驱动前原子写入 `host_session` 并统一用 `normalize_target` 消除鬼键；`peer_write_scopes_for_session` 采用对称宿主隔离（`teammate_host_session == self_host`，无宿主队友不吸收带宿主队友写域）与本轮活性重叠窗过滤（仅包含仍在驱动/运行或 `last_active_ms >= turn_started_at_ms` 的同宿主队友）。工具级实时 `allowed_write_scopes` 拦截保持严格不放宽；需注意共享工作区下真正并发执行的队友之间通过 `run_command` 跨改彼此白名单路径属于同工作区可见性权衡，严格隔离仍需 `use_worktree: true`。
+   - 在 `crates/pony-agent-core/src/agent/orchestration/write_scope.rs` 将 `should_requeue_on_drive_error` 收紧为 fail-closed 白名单：仅对 `subagent_busy`、`subagent_queue_full` 保留 `requeue_messages`，而 `write_scope_violation`、`subagent_recursion_denied`、`prompt_too_large`、`subagent_timeout`、`subagent_cancelled`、`subagent_engine_panicked` 等已执行或确定性失败一律禁止回滚重放。
 2. **基于真实进展语义调整同签名防重统计与推进判定**：
-   - 在 `crates/pony-agent-core/src/agent/runtime/stream_support.rs` 将成功的团队状态变更工具（`spawn_teammate`、`send_message`、`interrupt_agent`、`team_task_create`、`team_task_update`）纳入 `tool_execution_changed_world`（不放宽 `Execute` 工具），并在 `SameSignatureTracker` 增加 `clear_signature`。
+   - 在 `crates/pony-agent-core/src/agent/runtime/stream_support.rs` 将成功的团队状态变更工具（`spawn_teammate`、`send_message`、`interrupt_agent`、`team_task_create`、`team_task_update`，且经 `team_mutation_result_changed_world` 排除 `ok: false`、去重命中与无状态变化的 `interrupt_agent`）纳入 `tool_execution_changed_world`（不放宽 `Execute` 工具），并在 `SameSignatureTracker` 增加 `clear_signature`。
    - 新增统一记账入口 `record_tool_execution_for_same_signature`（供 `turn_stream.rs` 与 `turn_sync.rs` 对称调用）：`drain_inbox` 返回非空 `messages` 或 `list_agents` 带 `wait_ms` 真实等到了团队边沿进展（`timed_out == false && no_progress.is_none()`）时清除该观测签名计数且推进观察状态，仅在空信箱/无进展/超时盲刷时累计同签名次数。
 3. **子智能体与队友统一切换流式执行路径并兼容非流式 JSON 响应**：
-   - 在 `crates/pony-provider/src/provider/openai_sse.rs` 为 `collect_openai_sse_message_from_response` 增加 `application/json` 响应兜底解析，兼容返回完整 JSON 的上游或测试 Mock。
-   - 在 `crates/pony-tools/src/execution_control.rs` 为 `ExecutionControlRegistry` 新增 `register_turn_with_cancellation`，并在 `is_stop_requested` 中一并感知绑定的 `CancellationToken`。
-   - 在 `crates/pony-agent-core/src/agent/subagent_runtime.rs` 的 `run_subagent_worker_turn` 改用 `runtime.start_turn_stream_with_control` 配合 `SubagentStreamCollectorSink` 收集流式结果（使长推理走流式 `read_timeout` 读空闲预算而非 45s 总耗时上限，并自动落盘 `turn:tool` 事件）。
+   - 在 `crates/pony-provider/src/provider/openai_sse.rs` 为 `collect_openai_sse_message_from_response` 增加 `application/json` / `+json` 响应兜底解析，统一检查 `ProviderStreamGuard` 取消与死线、`error` 上游错误透传（保留 context overflow 与重试分类信号）以及空文本/空 tool_calls 拒绝。注：`supports_true_streaming_decision` 仅覆盖 OpenAI 家族，Anthropic 首跳决策仍走同步路径、tool followup 走流式。
+   - 在 `crates/pony-tools/src/execution_control.rs` 为 `ExecutionControlRegistry` 新增 `register_turn_with_cancellation`，并在 `is_stop_requested`、`active_turn_ids_for_session`、`inject_steer` 与预取消初始化路径中一致感知绑定的 `CancellationToken`。
+   - 在 `crates/pony-agent-core/src/agent/subagent_runtime.rs` 的 `run_subagent_worker_turn` 改用 `runtime.start_turn_stream_with_control` 配合 fail-closed `SubagentStreamCollectorSink` 收集流式结果，并在超时/父取消路径上通过共享 `ExecutionControlRegistry` 写入 `StopReason::Watchdog` / `StopReason::Parent`；同时补齐 `turn_stream.rs` 首跳与无 tool followup 尾跳的 `token_budget_exceeded` 检查，确保 `max_tokens` 与同步路径严格一致。
 
 ## Alternatives considered
 

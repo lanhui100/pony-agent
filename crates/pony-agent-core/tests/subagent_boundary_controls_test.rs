@@ -718,3 +718,54 @@ fn host_turn_engine_streaming_cancellation_aborts_inflight_sse_turn() {
     let _ = server_handle.join();
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn host_turn_engine_streaming_enforces_max_tokens_budget_on_single_hop() {
+    use pony_agent_core::agent::subagent_runtime::HostTurnEngine;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind sse budget server");
+    let addr = listener.local_addr().expect("local addr");
+    let sse_body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"超出预算的回复\"}}],\"usage\":{\"prompt_tokens\":80,\"completion_tokens\":40,\"total_tokens\":120}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let server_handle = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0_u8; 4096];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse_body.len(),
+                sse_body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let ws = std::env::temp_dir().join(format!("pony_subagent_max_tok_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&ws).unwrap();
+    let engine = HostTurnEngine::new().with_workspace_root(Some(ws.clone()));
+    let selection = test_streaming_selection(format!("http://{addr}/v1"));
+    let req = SubagentRunRequest {
+        prompt: "reply",
+        timeout_ms: 10_000,
+        workspace_root: Some(&ws),
+        provider_selection: Some(&selection),
+        max_tokens: Some(50),
+        ..SubagentRunRequest::new("reply", 10_000)
+    };
+    let outcome = engine
+        .run_turn_request(&req)
+        .expect("failed turn returns outcome carrying token_budget_exceeded");
+    server_handle.join().expect("server join");
+
+    assert!(
+        outcome.final_text.contains("token_budget_exceeded"),
+        "expected token_budget_exceeded in outcome, got: {}",
+        outcome.final_text
+    );
+    let _ = std::fs::remove_dir_all(&ws);
+}

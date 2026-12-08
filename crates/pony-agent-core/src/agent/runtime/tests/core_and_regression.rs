@@ -1205,3 +1205,75 @@ fn same_signature_send_message_and_spawn_teammate_clear_other_signatures() {
     record_tool_execution_for_same_signature(&mut tracker, &spawn_call, &ok_res("spawn_teammate"));
     assert_eq!(tracker.occurrence_count(&list_sig), 0, "spawn_teammate 应清空其它观测签名计数");
 }
+
+#[test]
+fn same_signature_guard_rejects_errors_null_wait_dedup_and_noop_interrupt() {
+    let mut tracker = SameSignatureTracker::new();
+    let list_no_wait_call = ToolCall {
+        call_id: Some("c1".to_string()),
+        name: "list_agents".to_string(),
+        arguments: json!({}),
+        plan: None,
+    };
+    let list_sig = tool_call_signature(&list_no_wait_call);
+    let list_no_wait_res = ToolResult {
+        tool_name: "list_agents".to_string(),
+        status: "ok".to_string(),
+        output: json!({ "ok": true, "result": { "agents": [] }, "wait": null }).to_string(),
+        duration_ms: 0,
+    };
+    record_tool_execution_for_same_signature(&mut tracker, &list_no_wait_call, &list_no_wait_res);
+    assert_eq!(tracker.occurrence_count(&list_sig), 1, "无 wait 轮询必须正常计数");
+
+    // error 状态的 drain_inbox / send_message 不得清零其它签名
+    let err_send = ToolCall {
+        call_id: Some("c2".to_string()),
+        name: "send_message".to_string(),
+        arguments: json!({ "target": "x", "message": "m" }),
+        plan: None,
+    };
+    let err_res = ToolResult {
+        tool_name: "send_message".to_string(),
+        status: "error".to_string(),
+        output: json!({ "ok": false, "error": "failed" }).to_string(),
+        duration_ms: 0,
+    };
+    record_tool_execution_for_same_signature(&mut tracker, &err_send, &err_res);
+    assert_eq!(tracker.occurrence_count(&list_sig), 1, "失败工具不得清空其它签名");
+
+    // send_message 去重命中（deduplicated）不得清空其它签名
+    let dedup_res = ToolResult {
+        tool_name: "send_message".to_string(),
+        status: "ok".to_string(),
+        output: json!({ "ok": true, "result": { "delivery_state": "deduplicated" } }).to_string(),
+        duration_ms: 0,
+    };
+    record_tool_execution_for_same_signature(&mut tracker, &err_send, &dedup_res);
+    assert_eq!(tracker.occurrence_count(&list_sig), 1, "deduplicated 不得清空其它签名");
+
+    // interrupt_agent 无状态变化（interrupted -> interrupted）不得清空其它签名
+    let interrupt_call = ToolCall {
+        call_id: Some("c3".to_string()),
+        name: "interrupt_agent".to_string(),
+        arguments: json!({ "target": "x" }),
+        plan: None,
+    };
+    let noop_interrupt = ToolResult {
+        tool_name: "interrupt_agent".to_string(),
+        status: "ok".to_string(),
+        output: json!({ "ok": true, "result": { "previous_status": "interrupted", "new_status": "interrupted" } }).to_string(),
+        duration_ms: 0,
+    };
+    record_tool_execution_for_same_signature(&mut tracker, &interrupt_call, &noop_interrupt);
+    assert_eq!(tracker.occurrence_count(&list_sig), 1, "无状态变化的中断不得清空其它签名");
+
+    // interrupt_agent 真实变更状态（running -> interrupted）才清空其它签名
+    let real_interrupt = ToolResult {
+        tool_name: "interrupt_agent".to_string(),
+        status: "ok".to_string(),
+        output: json!({ "ok": true, "result": { "previous_status": "running", "new_status": "interrupted" } }).to_string(),
+        duration_ms: 0,
+    };
+    record_tool_execution_for_same_signature(&mut tracker, &interrupt_call, &real_interrupt);
+    assert_eq!(tracker.occurrence_count(&list_sig), 0, "真实状态变更的中断应清空其它签名");
+}

@@ -1087,6 +1087,7 @@ impl AgentRuntime {
                 );
                 return;
             }
+            if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) { self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(), Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), Some(accumulated_turn_text.clone()), native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records)); return; }
 
             // 本 hop 之后是否还有调用：单值字段是「还有调用」的总开关（恢复路径会把它清空），
             // 复数位给出整批（D3b 起 OpenAI 流式入口全量上报；测试替身只填单值时回落单批）。
@@ -1156,7 +1157,6 @@ impl AgentRuntime {
             }
 
             if let Some(next_tool_call) = next_tool_calls.first().cloned() {
-                if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) { self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(), Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), Some(accumulated_turn_text.clone()), native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records)); return; }
                 if completed_hops >= self.effective_max_tool_followups() {
                     let recovery = recover_tool_followup_completion_stream(
                         sink,
@@ -2841,6 +2841,7 @@ impl AgentRuntime {
             otel_turn_scope.set_phase("cancelled");
             return;
         }
+        if let Some((used, limit)) = self.token_budget_exceeded(first_decision.token_usage.as_ref()) { let out = (!first_decision.output_text.trim().is_empty()).then_some(first_decision.output_text); self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), &turn_id, &display_message, Some(&provider_meta), Some(build_context_observation), self.telemetry_builder.failed_trace_before_tool(), Vec::new(), provider_call_records, planner_hook_trace_records, initial_turn_first_token_latency_ms, Some(turn_started_at.elapsed().as_millis() as u64), 0, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), out, None); otel_turn_scope.set_phase("failed"); return; }
 
         if let Some(tool_call) = resolved_tool_call {
             // D3b：首个 hop 的整批调用 = planner 修补后的首个调用 + 上游响应的余下调用（保序）。

@@ -71,6 +71,8 @@ struct TeamState {
     teammate_write_scopes: Mutex<Option<HashMap<String, Vec<String>>>>,
     /// 每个 teammate target 派生时声明的工具白名单（`None` 条目 = 沿用默认裁剪工具面）。
     teammate_allowed_tools: Mutex<Option<HashMap<String, Vec<String>>>>,
+    /// 每个 teammate 最近一次开始/结束运行态的时间戳（供并发写域活性窗判定）。
+    teammate_last_active_ms: Mutex<Option<HashMap<String, u64>>>,
 }
 
 impl TeamState {
@@ -91,6 +93,7 @@ impl TeamState {
             delivery_dedups: Mutex::new(None),
             teammate_write_scopes: Mutex::new(None),
             teammate_allowed_tools: Mutex::new(None),
+            teammate_last_active_ms: Mutex::new(None),
         }
     }
 
@@ -156,6 +159,10 @@ impl TeamState {
 
     fn teammate_allowed_tools(&self) -> MutexGuard<'_, Option<HashMap<String, Vec<String>>>> {
         recover(&self.teammate_allowed_tools)
+    }
+
+    fn teammate_last_active_ms(&self) -> MutexGuard<'_, Option<HashMap<String, u64>>> {
+        recover(&self.teammate_last_active_ms)
     }
 
     /// 把**本实例**复位为「全新未建表」。
@@ -385,20 +392,27 @@ struct DrivingGuard(String);
 
 impl Drop for DrivingGuard {
     fn drop(&mut self) {
-        let mut lock = TEAM_STATE.driving();
-        if let Some(set) = lock.as_mut() {
-            set.remove(&self.0);
+        {
+            let mut lock = TEAM_STATE.driving();
+            if let Some(set) = lock.as_mut() {
+                set.remove(&self.0);
+            }
         }
+        touch_teammate_activity(&self.0);
     }
 }
 
 /// 尝试占据 target 的单飞标记；返回 `Some(guard)` 表示本次调用负责驱动。
 fn begin_driving(target: &str) -> Option<DrivingGuard> {
-    let mut lock = TEAM_STATE.driving();
-    let set = lock.get_or_insert_with(std::collections::HashSet::new);
-    if !set.insert(target.to_string()) {
+    let inserted = {
+        let mut lock = TEAM_STATE.driving();
+        let set = lock.get_or_insert_with(std::collections::HashSet::new);
+        set.insert(target.to_string())
+    };
+    if !inserted {
         return None;
     }
+    touch_teammate_activity(target);
     Some(DrivingGuard(target.to_string()))
 }
 
@@ -1233,29 +1247,11 @@ pub fn subagent_in_workspace_with_provider(
 /// 许可门 / 前后台语义 / provider 解析与旧入口逐字一致。
 fn default_subagent_denied_tools() -> Vec<String> { crate::agent::subagent_runtime::DEFAULT_SUBAGENT_DENIED_TOOLS.iter().map(|s| (*s).to_string()).collect() }
 fn normalize_optional_allowed_tools(tools: Option<Vec<String>>) -> Option<Vec<String>> { tools.map(|v| v.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()) }
-fn set_teammate_write_scopes(target: &str, scopes: Option<Vec<String>>) { let mut g = TEAM_STATE.teammate_write_scopes(); let m = g.get_or_insert_with(HashMap::new); if let Some(l) = scopes { m.insert(target.to_string(), l); } else { m.remove(target); } }
-fn teammate_write_scopes(target: &str) -> Option<Vec<String>> { TEAM_STATE.teammate_write_scopes().as_ref().and_then(|m| m.get(target).cloned()) }
-pub(crate) fn peer_write_scopes_for_session(session_id: &str) -> Vec<String> {
-    let Some(self_target) = teammate_target_for_session(session_id) else { return Vec::new(); };
-    let self_host = teammate_host_session(&self_target);
-    let entries: Vec<(String, Vec<String>)> = {
-        let g = TEAM_STATE.teammate_write_scopes();
-        g.as_ref().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
-    };
-    let mut peers = std::collections::BTreeSet::new();
-    for (target, scopes) in entries {
-        if target == self_target || target == LEAD_TARGET { continue; }
-        if self_host.as_ref().is_some_and(|host| teammate_host_session(&target).as_ref() != Some(host)) { continue; }
-        peers.extend(scopes);
-    }
-    peers.into_iter().collect()
-}
-fn should_requeue_on_drive_error(err: &str) -> bool {
-    let t = err.trim();
-    !(t.starts_with("write_scope_violation") || t.starts_with("subagent_recursion_denied") || t.starts_with("prompt_too_large"))
-}
-fn set_teammate_allowed_tools(target: &str, tools: Option<Vec<String>>) { let mut g = TEAM_STATE.teammate_allowed_tools(); let m = g.get_or_insert_with(HashMap::new); if let Some(l) = tools { m.insert(target.to_string(), l); } else { m.remove(target); } }
-fn teammate_allowed_tools(target: &str) -> Option<Vec<String>> { TEAM_STATE.teammate_allowed_tools().as_ref().and_then(|m| m.get(target).cloned()) }
+pub(crate) use write_scope::peer_write_scopes_for_session;
+use write_scope::{
+    set_teammate_allowed_tools, set_teammate_write_scopes, should_requeue_on_drive_error,
+    teammate_allowed_tools, teammate_write_scopes, touch_teammate_activity,
+};
 
 pub fn subagent_in_workspace_with_context(
     args: SubagentArgs,
@@ -1648,6 +1644,23 @@ pub fn spawn_teammate_in_workspace_with_provider_as(
     host_selection: Option<&ResolvedProviderSelection>,
     caller: &TeamCaller,
 ) -> Result<SpawnTeammateResult, String> {
+    spawn_teammate_in_workspace_with_provider_for_host_as(
+        args,
+        workspace_root,
+        host_selection,
+        None,
+        caller,
+    )
+}
+
+/// 带显式宿主会话归属的队友派生入口（在启动后台驱动前原子登记 `teammate_host_session`，消除 TOCTOU）。
+pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
+    args: SpawnTeammateArgs,
+    workspace_root: Option<&std::path::Path>,
+    host_selection: Option<&ResolvedProviderSelection>,
+    host_session_id: Option<&str>,
+    caller: &TeamCaller,
+) -> Result<SpawnTeammateResult, String> {
     // 0) 防嵌套派生兜底 + 写域白名单校验前置（fail-fast）。
     if crate::agent::subagent_runtime::current_subagent_depth()
         >= crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
@@ -1672,8 +1685,8 @@ pub fn spawn_teammate_in_workspace_with_provider_as(
     // W3 trace：**派发时**捕获宿主当前 turn 的 traceparent（此刻仍在宿主 turn 的活动上下文内）。
     let parent_traceparent = crate::agent::otel::current_traceparent();
 
-    // P1-1 TOCTOU 防护：在 register_teammate 向 TEAM_STATE.teammates 公开目标之前预写入写域与工具白名单。
-    let pre_target = args.name.trim().to_string();
+    // P1-1 TOCTOU 防护：在 register_teammate 向 TEAM_STATE.teammates 公开目标之前预写入写域与工具白名单（按规范 target 键）。
+    let pre_target = normalize_target(&args.name);
     let prev_scopes = if pre_target.is_empty() { None } else { teammate_write_scopes(&pre_target) };
     let prev_tools = if pre_target.is_empty() { None } else { teammate_allowed_tools(&pre_target) };
     if !pre_target.is_empty() {
@@ -1693,7 +1706,10 @@ pub fn spawn_teammate_in_workspace_with_provider_as(
         }
     };
 
-    // 2) 登记成功后持久化该 target 的 provider 选择（写域与工具白名单已先于公开写入，按规范 target 再对齐一次）。
+    // 2) 登记成功后在启动后台驱动之前完成宿主会话、provider、traceparent 等元数据绑定。
+    if let Some(host) = host_session_id {
+        set_teammate_host_session(&target, host);
+    }
     if let Some(selection) = selection {
         set_teammate_provider(&target, selection);
     }
@@ -2200,13 +2216,20 @@ pub fn enqueue_message(args: SendMessageArgs) -> Result<(SendMessageResult, Stri
 
 /// 队友状态写入（独立作用域持锁，绝不与收件箱锁嵌套，避免锁序反转）。
 fn set_teammate_status(target: &str, status: TeammateStatus) {
+    let mut touch_activity = false;
     update_teammate(target, |member| {
         if member.status == status {
             return false;
         }
+        if status == TeammateStatus::Running || member.status == TeammateStatus::Running {
+            touch_activity = true;
+        }
         member.status = status;
         true
     });
+    if touch_activity {
+        touch_teammate_activity(target);
+    }
 }
 
 /// 记录（或清空）上一轮驱动的失败文本；与状态写入同源、同一把锁。
@@ -2968,3 +2991,5 @@ pub fn team_task_list() -> Result<TeamTaskListResult, String> {
 /// （658 行、零外部代码消费者）。测试随 `--lib` 一并编译运行，覆盖不变。
 #[cfg(test)]
 mod tests;
+
+mod write_scope;

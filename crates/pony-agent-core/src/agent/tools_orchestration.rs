@@ -359,23 +359,17 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             // Wave-61 C7 + C8.4 + W2：派生队友后把它的初始 prompt 真正投递并驱动（引擎在位时），
             // 并把**宿主当前 provider 选择**作为继承源（`args` 的 provider/model 覆盖优先；
             // 解析失败在此前置返回 `spawn_failed`，绝不先返回 ok 再异步失败）。
-            Ok(args) => match crate::agent::orchestration::spawn_teammate_in_workspace_with_provider_as(
-                args,
-                Some(workspace_root.as_path()),
-                context.provider_selection.as_ref(),
-                &crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref()),
-            ) {
-                Ok(res) => {
-                    // 会话隔离：登记该队友归属的宿主会话，TUI Agents 页签据此只显示本会话的队友。
-                    if let Some(host) =
-                        crate::agent::orchestration::host_session_for_caller(context.session_id.as_deref())
-                    {
-                        crate::agent::orchestration::set_teammate_host_session(
-                            &res.member.target,
-                            &host,
-                        );
-                    }
-                    ToolResult {
+            Ok(args) => {
+                let host_session =
+                    crate::agent::orchestration::host_session_for_caller(context.session_id.as_deref());
+                match crate::agent::orchestration::spawn_teammate_in_workspace_with_provider_for_host_as(
+                    args,
+                    Some(workspace_root.as_path()),
+                    context.provider_selection.as_ref(),
+                    host_session.as_deref(),
+                    &crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref()),
+                ) {
+                    Ok(res) => ToolResult {
                         tool_name: TOOL_SPAWN_TEAMMATE.to_string(),
                         status: "ok".to_string(),
                         output: json_string(json!({
@@ -384,10 +378,10 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                             "result": res,
                         })),
                         duration_ms: 0,
-                    }
+                    },
+                    Err(err) => error_result(TOOL_SPAWN_TEAMMATE, "spawn_failed", err, None),
                 }
-                Err(err) => error_result(TOOL_SPAWN_TEAMMATE, "spawn_failed", err, None),
-            },
+            }
             Err(err) => error_result(
                 TOOL_SPAWN_TEAMMATE,
                 "invalid_arguments",

@@ -309,10 +309,13 @@ where
         .and_then(|value| value.to_str().ok())
         .is_some_and(|ct| {
             let lower = ct.to_ascii_lowercase();
-            lower.contains("application/json") && !lower.contains("text/event-stream")
+            (lower.contains("application/json") || lower.contains("+json"))
+                && !lower.contains("text/event-stream")
         });
     if is_json {
-        return collect_openai_json_fallback_message(response, started_at, on_delta);
+        return collect_openai_json_fallback_message(
+            response, started_at, endpoint, on_delta, guard,
+        );
     }
     let response_preview = endpoint;
     // 帧循环复用公共 sse_data_line_reader（架构裁决 R5：拒绝第二份帧骨架）。
@@ -363,37 +366,112 @@ where
     }
 }
 
+fn check_json_fallback_guard(
+    started_at: Instant,
+    endpoint: &str,
+    guard: &ProviderStreamGuard<'_>,
+) -> Result<(), String> {
+    if guard.cancel_requested() {
+        return Err(format!(
+            "{}: endpoint={endpoint}; elapsed={}ms",
+            ProviderStreamGuard::CANCELLED_ERROR_CODE,
+            started_at.elapsed().as_millis(),
+        ));
+    }
+    if started_at.elapsed() > guard.max_elapsed() {
+        return Err(format!(
+            "{}: endpoint={endpoint}; elapsed={}ms",
+            ProviderStreamGuard::DEADLINE_ERROR_CODE,
+            started_at.elapsed().as_millis(),
+        ));
+    }
+    Ok(())
+}
+
+fn format_upstream_json_error(
+    err_val: &Value,
+    started_at: Instant,
+    endpoint: &str,
+) -> String {
+    let msg = err_val
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let code = err_val
+        .get("code")
+        .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string())));
+    let err_type = err_val.get("type").and_then(Value::as_str);
+    let mut parts = Vec::new();
+    if let Some(t) = err_type {
+        parts.push(format!("type={t}"));
+    }
+    if let Some(c) = code {
+        parts.push(format!("code={c}"));
+    }
+    if !msg.is_empty() {
+        parts.push(msg.to_string());
+    }
+    let detail = if parts.is_empty() {
+        super::observation::preview_text(&err_val.to_string(), 400)
+    } else {
+        super::observation::preview_text(&parts.join(" | "), 400)
+    };
+    format!(
+        "upstream provider error: {detail}; elapsed={}ms; endpoint={endpoint}",
+        started_at.elapsed().as_millis(),
+    )
+}
+
 fn collect_openai_json_fallback_message<F>(
     response: reqwest::Response,
     started_at: Instant,
+    endpoint: &str,
     on_delta: &mut F,
+    guard: &ProviderStreamGuard<'_>,
 ) -> Result<OpenAiStreamMessage, String>
 where
     F: FnMut(ProviderStreamChunk),
 {
+    check_json_fallback_guard(started_at, endpoint, guard)?;
     let text = super::http_client::read_response_text_cancellable(
         response,
         started_at,
         "读取 provider JSON 返回失败",
     )?;
+    check_json_fallback_guard(started_at, endpoint, guard)?;
     let payload: Value = serde_json::from_str(&text).map_err(|error| {
         format!(
             "解析 provider 返回失败：{}；耗时={}ms；原始响应：{}",
             error,
             started_at.elapsed().as_millis(),
-            text
+            super::observation::preview_text(&text, 400)
         )
     })?;
+    if let Some(err_val) = payload.get("error").filter(|v| !v.is_null()) {
+        return Err(format_upstream_json_error(err_val, started_at, endpoint));
+    }
     let message = payload
         .get("choices")
         .and_then(|choices| choices.get(0))
         .and_then(|choice| choice.get("message"))
-        .ok_or_else(|| "openai stream json fallback missing choices[0].message".to_string())?;
+        .ok_or_else(|| {
+            format!(
+                "openai stream json fallback missing choices[0].message; elapsed={}ms; endpoint={endpoint}; body={}",
+                started_at.elapsed().as_millis(),
+                super::observation::preview_text(&text, 400)
+            )
+        })?;
     let raw_output_text = extract_openai_message_text(message).unwrap_or_default();
     let raw_tool_calls = extract_openai_tool_calls(message);
     let (output_text, tool_calls, _) =
         resolve_openai_sync_dsml(raw_output_text, raw_tool_calls, "openai stream-json-fallback")?;
     let tool_call = tool_calls.first().cloned();
+    if output_text.trim().is_empty() && tool_call.is_none() {
+        return Err(format!(
+            "openai stream json fallback missing text or tool call; elapsed={}ms; endpoint={endpoint}",
+            started_at.elapsed().as_millis(),
+        ));
+    }
     let reasoning_content_value = extract_openai_message_reasoning_value(message);
     let reasoning_content = extract_openai_message_reasoning_content(message);
     let token_usage = extract_openai_usage(&payload);

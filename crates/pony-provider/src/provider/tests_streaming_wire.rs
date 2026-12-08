@@ -735,3 +735,108 @@ use super::*;
             assert_eq!(parsed.get("stream").and_then(Value::as_bool), Some(true));
         }
     }
+
+    #[test]
+    fn openai_sse_json_fallback_rejects_error_body_empty_message_and_cancelled_guard() {
+        let _guard = crate::runtime_helper::TestRuntimeGuard::new();
+        let err_json = json!({
+            "error": {
+                "message": "maximum context length exceeded",
+                "code": "context_length_exceeded",
+                "type": "invalid_request_error"
+            }
+        })
+        .to_string();
+        let err_http = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            err_json.len(),
+            err_json
+        );
+        let empty_json = json!({
+            "choices": [{ "message": { "role": "assistant", "content": "" } }]
+        })
+        .to_string();
+        let empty_http = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            empty_json.len(),
+            empty_json
+        );
+        let ok_json = json!({
+            "choices": [{ "message": { "role": "assistant", "content": "should cancel" } }]
+        })
+        .to_string();
+        let ok_http = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            ok_json.len(),
+            ok_json
+        );
+
+        let (url, _bodies, handle) =
+            spawn_scripted_http_server(vec![err_http, empty_http, ok_http]);
+        let manager = ProviderManager::new(batch_stream_selection(
+            url.clone(),
+            ProviderProtocol::OpenAiCompletions,
+            true,
+        ))
+        .with_policy(crate::config::UpstreamPolicy {
+            decision_max_attempts: 1,
+            ..Default::default()
+        });
+        let request = ProviderRequest {
+            model: "test-model".to_string(),
+            input: vec![ProviderMessage::user("hi".to_string())],
+            images: Vec::new(),
+            native_messages: Vec::new(),
+            observation: Default::default(),
+            temperature: 0.0,
+            max_output_tokens: 256,
+        };
+
+        let err_msg = manager
+            .decide_with_tools_stream(&request, &[], |_| {})
+            .expect_err("upstream JSON error must fail instead of missing choices");
+        assert!(
+            err_msg.contains("maximum context length exceeded")
+                && err_msg.contains("context_length_exceeded"),
+            "upstream error details must be preserved, got: {err_msg}"
+        );
+
+        let empty_err = manager
+            .decide_with_tools_stream(&request, &[], |_| {})
+            .expect_err("empty JSON message must be rejected");
+        assert!(
+            empty_err.contains("missing text or tool call"),
+            "empty JSON message must be rejected, got: {empty_err}"
+        );
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let resp = rt.block_on(async {
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("no-proxy client")
+                .get(url)
+                .send()
+                .await
+                .expect("http get")
+        });
+        let cancel_fn = || true;
+        let cancelled_guard = crate::provider::client::ProviderStreamGuard::with_cancel_check(&cancel_fn);
+        let guard_err = crate::provider::openai_sse::collect_openai_sse_message_from_response(
+            resp,
+            Instant::now(),
+            "http://mock/v1",
+            &mut |_| {},
+            &cancelled_guard,
+        )
+        .expect_err("cancelled guard must reject JSON fallback");
+        assert!(
+            guard_err.contains(crate::provider::client::ProviderStreamGuard::CANCELLED_ERROR_CODE),
+            "unexpected guard error: {guard_err}"
+        );
+
+        handle.join().expect("server join");
+    }

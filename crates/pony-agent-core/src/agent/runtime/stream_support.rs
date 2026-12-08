@@ -833,12 +833,41 @@ fn list_agents_result_had_wait_progress(output: &str) -> bool {
     !timed_out && !no_progress
 }
 
+fn team_mutation_result_changed_world(canonical: &str, output: &str) -> bool {
+    use pony_protocol::tool_contract::{TOOL_INTERRUPT_AGENT, TOOL_SEND_MESSAGE};
+
+    let Ok(parsed) = serde_json::from_str::<Value>(output) else {
+        // 兼容单元测试里未构造 JSON 的简写桩返回（`status` 已排除 error/aborted/cancelled）。
+        return true;
+    };
+    if parsed.get("ok").and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
+    if canonical == TOOL_SEND_MESSAGE
+        && parsed.pointer("/result/delivery_state").and_then(Value::as_str) == Some("deduplicated")
+    {
+        return false;
+    }
+    if canonical == TOOL_INTERRUPT_AGENT {
+        if let Some(result) = parsed.get("result").and_then(Value::as_object) {
+            if let (Some(prev), Some(next)) =
+                (result.get("previous_status"), result.get("new_status"))
+            {
+                if prev == next {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 /// 判定一次工具执行是否「改变了世界」（成功推进任务，清空其它签名计数的输入事实）。
 ///
 /// 语义（AMEND-2 + Team 扩展）：`tool_result.status ∉ {"error", "aborted", "cancelled"}` **且**
 /// 属于以下之一：
 /// 1. `ToolKind::Write`（文件写工具）；
-/// 2. 改变团队状态的编排写工具（`spawn_teammate` / `send_message` / `interrupt_agent` / `team_task_create` / `team_task_update`）；
+/// 2. 改变团队状态的编排写工具（`spawn_teammate` / `send_message` / `interrupt_agent` / `team_task_create` / `team_task_update`，排除 `ok: false`、去重命中或无状态边沿变更的 `interrupt_agent`）；
 /// 3. `drain_inbox` 且实际消费到了非空消息（`result.messages` 非空）。
 ///
 /// 失败/中止/取消、只读/搜索/执行类（含 `Execute` 下的 `Run` / `Job*`）一律视为未改变世界。
@@ -864,7 +893,7 @@ pub(super) fn tool_execution_changed_world(tool_call: &ToolCall, tool_result: &T
         | TOOL_SEND_MESSAGE
         | TOOL_INTERRUPT_AGENT
         | TOOL_TEAM_TASK_CREATE
-        | TOOL_TEAM_TASK_UPDATE => true,
+        | TOOL_TEAM_TASK_UPDATE => team_mutation_result_changed_world(canonical, &tool_result.output),
         TOOL_DRAIN_INBOX => drain_inbox_result_has_messages(&tool_result.output),
         _ => false,
     }

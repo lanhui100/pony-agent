@@ -623,6 +623,9 @@ pub(super) mod subagent_settlement_and_control_tests {
 
     #[test]
     fn wait_agent_for_session_wakes_when_running_subagent_finishes() {
+        let _global_lock = LEAD_INBOX_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let host = format!("host-wait-sub-{}", Uuid::new_v4());
         let other_host = format!("host-wait-other-{}", Uuid::new_v4());
         let sub_id = format!("subagent-wait-{}", Uuid::new_v4());
@@ -743,10 +746,38 @@ pub(super) mod subagent_settlement_and_control_tests {
         assert_eq!(f_err, None);
     }
 
+    struct TeammateCleanupGuard(Vec<String>);
+    impl TeammateCleanupGuard {
+        fn new(targets: impl IntoIterator<Item = String>) -> Self {
+            Self(targets.into_iter().collect())
+        }
+    }
+    impl Drop for TeammateCleanupGuard {
+        fn drop(&mut self) {
+            for raw in &self.0 {
+                let target = normalize_target(raw);
+                for key in [raw.as_str(), target.as_str()] {
+                    if let Some(m) = TEAM_STATE.teammates().as_mut() { m.remove(key); }
+                    if let Some(m) = TEAM_STATE.inboxes().as_mut() { m.remove(key); }
+                    if let Some(m) = TEAM_STATE.teammate_sessions().as_mut() { m.remove(key); }
+                    if let Some(m) = TEAM_STATE.teammate_host_sessions().as_mut() { m.remove(key); }
+                    if let Some(m) = TEAM_STATE.teammate_write_scopes().as_mut() { m.remove(key); }
+                    if let Some(m) = TEAM_STATE.teammate_allowed_tools().as_mut() { m.remove(key); }
+                    if let Some(m) = TEAM_STATE.teammate_last_active_ms().as_mut() { m.remove(key); }
+                }
+            }
+        }
+    }
+    static LEAD_INBOX_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn should_requeue_on_drive_error_blocks_post_turn_and_deterministic_rejections() {
         assert!(should_requeue_on_drive_error("subagent_busy: queue full"));
-        assert!(should_requeue_on_drive_error("subagent_timeout: cancelled"));
+        assert!(should_requeue_on_drive_error("subagent_queue_full: congested"));
+        assert!(!should_requeue_on_drive_error("subagent_timeout: cancelled"));
+        assert!(!should_requeue_on_drive_error("subagent_cancelled"));
+        assert!(!should_requeue_on_drive_error("subagent_engine_panicked"));
+        assert!(!should_requeue_on_drive_error("subagent_engine_worker_disconnected"));
         assert!(!should_requeue_on_drive_error("write_scope_violation: modified outside"));
         assert!(!should_requeue_on_drive_error("subagent_recursion_denied: max depth 1"));
         assert!(!should_requeue_on_drive_error("prompt_too_large: 999999"));
@@ -754,6 +785,9 @@ pub(super) mod subagent_settlement_and_control_tests {
 
     #[test]
     fn write_scope_violation_does_not_requeue_already_executed_teammate_messages() {
+        let _lead_lock = LEAD_INBOX_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         struct FailEngine(&'static str);
         impl crate::agent::subagent_runtime::SubagentTurnEngine for FailEngine {
             fn run_turn(&self, _prompt: &str, _timeout_ms: u64) -> Result<SubagentRunOutcome, String> {
@@ -768,6 +802,7 @@ pub(super) mod subagent_settlement_and_control_tests {
         let _guard = enter_active_subagent_scope(scope);
 
         let name = format!("tm-no-requeue-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let _cleanup = TeammateCleanupGuard::new([name.clone()]);
         let (spawned, target, _prompt) = register_teammate(
             SpawnTeammateArgs {
                 name,
@@ -818,6 +853,158 @@ pub(super) mod subagent_settlement_and_control_tests {
                 .any(|m| m.content.contains(&target) && m.content.contains("not requeued") && m.content.contains("write_scope_violation")),
             "lead inbox should receive non-requeued failure notice, got {:?}",
             lead_msgs
+        );
+    }
+
+    #[test]
+    fn peer_write_scopes_isolates_host_sessions_and_none_host() {
+        let _global_lock = LEAD_INBOX_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let uid = &Uuid::new_v4().simple().to_string()[..8];
+        let a = format!("peer-a-{uid}");
+        let b = format!("peer-b-{uid}");
+        let foreign = format!("peer-foreign-{uid}");
+        let hostless = format!("peer-hostless-{uid}");
+        let _cleanup = TeammateCleanupGuard::new([a.clone(), b.clone(), foreign.clone(), hostless.clone()]);
+
+        for (t, scope) in [
+            (&a, "src/a.rs"),
+            (&b, "src/b.rs"),
+            (&foreign, "src/foreign.rs"),
+            (&hostless, "src/hostless.rs"),
+        ] {
+            let _ = register_teammate(
+                SpawnTeammateArgs {
+                    name: t.clone(),
+                    role: None,
+                    description: "peer scope test".to_string(),
+                    prompt: String::new(),
+                    context: None,
+                    provider_id: None,
+                    model_id: None,
+                    write_scopes: Some(vec![scope.to_string()]),
+                    allowed_tools: None,
+                },
+                &TeamCaller::lead(),
+            )
+            .expect("register");
+            set_teammate_write_scopes(t, Some(vec![scope.to_string()]));
+            set_teammate_status(t, TeammateStatus::Running);
+        }
+
+        let host_1 = format!("host-1-{uid}");
+        let host_2 = format!("host-2-{uid}");
+        set_teammate_host_session(&a, &host_1);
+        set_teammate_host_session(&b, &host_1);
+        set_teammate_host_session(&foreign, &host_2);
+
+        let sess_a = format!("sess-a-{uid}");
+        let sess_b = format!("sess-b-{uid}");
+        let sess_hostless = format!("sess-hostless-{uid}");
+        set_teammate_session(&a, &sess_a);
+        set_teammate_session(&b, &sess_b);
+        set_teammate_session(&hostless, &sess_hostless);
+
+        // 带宿主 host_1 的队友 A 只应看到同宿主活跃队友 B，不应看到 host_2 或无宿主的队友
+        assert_eq!(peer_write_scopes_for_session(&sess_a, now_unix_ms()), vec!["src/b.rs".to_string()]);
+        assert_eq!(peer_write_scopes_for_session(&sess_b, now_unix_ms()), vec!["src/a.rs".to_string()]);
+        // 无宿主的队友绝不得吸收其它带宿主会话的写域
+        let from_hostless = peer_write_scopes_for_session(&sess_hostless, now_unix_ms());
+        assert!(!from_hostless.contains(&"src/a.rs".to_string()));
+        assert!(!from_hostless.contains(&"src/b.rs".to_string()));
+        assert!(!from_hostless.contains(&"src/foreign.rs".to_string()));
+    }
+
+    #[test]
+    fn peer_write_scopes_filters_stale_inactive_peers_but_keeps_turn_overlapping_peers() {
+        let _global_lock = LEAD_INBOX_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let uid = &Uuid::new_v4().simple().to_string()[..8];
+        let self_tm = format!("self-{uid}");
+        let stale_tm = format!("stale-{uid}");
+        let overlap_tm = format!("overlap-{uid}");
+        let _cleanup = TeammateCleanupGuard::new([self_tm.clone(), stale_tm.clone(), overlap_tm.clone()]);
+
+        for (t, scope) in [
+            (&self_tm, "src/self.rs"),
+            (&stale_tm, "src/stale.rs"),
+            (&overlap_tm, "src/overlap.rs"),
+        ] {
+            let _ = register_teammate(
+                SpawnTeammateArgs {
+                    name: t.clone(),
+                    role: None,
+                    description: "liveness test".to_string(),
+                    prompt: String::new(),
+                    context: None,
+                    provider_id: None,
+                    model_id: None,
+                    write_scopes: Some(vec![scope.to_string()]),
+                    allowed_tools: None,
+                },
+                &TeamCaller::lead(),
+            )
+            .expect("register");
+            set_teammate_write_scopes(t, Some(vec![scope.to_string()]));
+            set_teammate_host_session(t, &format!("host-{uid}"));
+        }
+
+        // stale_tm 早于本轮开始前就已经结束（Running -> Inactive）
+        set_teammate_status(&stale_tm, TeammateStatus::Running);
+        set_teammate_status(&stale_tm, TeammateStatus::Inactive);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let turn_started_at_ms = now_unix_ms();
+
+        // overlap_tm 在本轮开始之后才完成（与本轮存在时间重叠）
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        set_teammate_status(&overlap_tm, TeammateStatus::Running);
+        set_teammate_status(&overlap_tm, TeammateStatus::Inactive);
+
+        let sess_self = format!("sess-self-{uid}");
+        set_teammate_session(&self_tm, &sess_self);
+        set_teammate_status(&self_tm, TeammateStatus::Running);
+
+        let peers = peer_write_scopes_for_session(&sess_self, turn_started_at_ms);
+        assert_eq!(peers, vec!["src/overlap.rs".to_string()]);
+    }
+
+    #[test]
+    fn teammate_write_scopes_normalizes_mixed_case_target_without_ghost_key() {
+        let uid = &Uuid::new_v4().simple().to_string()[..8];
+        let raw_name = format!("Mixed Case {uid}");
+        let canonical = normalize_target(&raw_name);
+        let _cleanup = TeammateCleanupGuard::new([raw_name.clone()]);
+
+        let _ = spawn_teammate_in_workspace_with_provider_for_host_as(
+            SpawnTeammateArgs {
+                name: raw_name.clone(),
+                role: None,
+                description: "norm test".to_string(),
+                prompt: String::new(),
+                context: None,
+                provider_id: None,
+                model_id: None,
+                write_scopes: Some(vec!["src/norm.rs".to_string()]),
+                allowed_tools: Some(vec!["Read".to_string()]),
+            },
+            None,
+            None,
+            Some(&format!("host-norm-{uid}")),
+            &TeamCaller::lead(),
+        )
+        .expect("spawn mixed case");
+
+        assert_eq!(teammate_write_scopes(&raw_name), Some(vec!["src/norm.rs".to_string()]));
+        assert_eq!(teammate_write_scopes(&canonical), Some(vec!["src/norm.rs".to_string()]));
+        let lock = TEAM_STATE.teammate_write_scopes();
+        let map = lock.as_ref().expect("write scopes map");
+        assert!(!map.contains_key(&raw_name), "must not retain unnormalized ghost key");
+        assert!(map.contains_key(&canonical));
+        assert_eq!(
+            teammate_host_session(&canonical).as_deref(),
+            Some(format!("host-norm-{uid}").as_str())
         );
     }
 }
