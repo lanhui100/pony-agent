@@ -1836,11 +1836,10 @@ impl GitWorktreeLease {
             return false;
         }
         let listing = String::from_utf8_lossy(&output.stdout);
-        let wanted = path.to_string_lossy();
         listing
             .lines()
             .filter_map(|line| line.strip_prefix("worktree "))
-            .any(|entry| entry.trim() == wanted.trim())
+            .any(|entry| worktree_paths_match(entry, path))
     }
 
     pub fn worktree_path(&self) -> &Path {
@@ -1905,6 +1904,35 @@ impl Drop for GitWorktreeLease {
         if !self.keep {
             let _ = self.remove_inner();
         }
+    }
+}
+
+/// 跨平台 worktree 路径比对（修复 Windows `/` vs `\` 与 macOS 符号链接导致 `is_registered_worktree` 误判）。
+fn worktree_paths_match(entry: &str, wanted: &Path) -> bool {
+    let entry_trimmed = entry.trim();
+    if entry_trimmed.is_empty() {
+        return false;
+    }
+    if let (Ok(canon_entry), Ok(canon_wanted)) = (
+        std::fs::canonicalize(Path::new(entry_trimmed)),
+        std::fs::canonicalize(wanted),
+    ) {
+        return canon_entry == canon_wanted;
+    }
+    let normalize = |raw: &str| -> String {
+        let unified = raw.trim().replace('\\', "/");
+        let without_verbatim = unified.strip_prefix("//?/").unwrap_or(&unified);
+        without_verbatim.trim_end_matches('/').to_string()
+    };
+    let lhs = normalize(entry_trimmed);
+    let rhs = normalize(&wanted.to_string_lossy());
+    if lhs.is_empty() || rhs.is_empty() {
+        return false;
+    }
+    if cfg!(windows) {
+        lhs.eq_ignore_ascii_case(&rhs)
+    } else {
+        lhs == rhs
     }
 }
 
@@ -2618,5 +2646,57 @@ mod tests {
             "必须如实报 not_git_repo，实际：{err}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_paths_match_normalizes_separators_and_trailing_slashes() {
+        assert!(worktree_paths_match(
+            "C:/repo/.tmp/worktrees/teammate-a/",
+            Path::new("C:\\repo\\.tmp\\worktrees\\teammate-a")
+        ));
+        assert!(!worktree_paths_match(
+            "/repo/.tmp/worktrees/teammate-a",
+            Path::new("/repo/.tmp/worktrees/teammate-b")
+        ));
+    }
+
+    #[test]
+    fn worktree_lease_rejects_unregistered_leftover_directory() {
+        let repo = std::env::temp_dir().join(format!(
+            "pony-wt-leftover-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&repo).expect("mkdir repo");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .expect("run git")
+        };
+        assert!(git(&["init", "-q", "."]).status.success(), "git init");
+        assert!(
+            git(&["commit", "-q", "--allow-empty", "-m", "init"])
+                .status
+                .success(),
+            "git commit"
+        );
+
+        let lease_id = format!("orphan-{}", Uuid::new_v4().simple());
+        let leftover = repo.join(".tmp").join("worktrees").join(&lease_id);
+        std::fs::create_dir_all(&leftover).expect("seed non-worktree leftover dir");
+        std::fs::write(leftover.join("junk.txt"), "not a worktree").unwrap();
+
+        let err = GitWorktreeLease::acquire_or_create(&repo, &lease_id)
+            .expect_err("普通残留目录未经 git worktree list 登记，严禁当作 worktree 复用");
+        assert!(
+            err.contains("worktree_add_failed") && err.contains("already exists"),
+            "回落 create 必须如实报 add 失败，实际：{err}"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

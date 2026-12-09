@@ -2716,17 +2716,22 @@ fn validate_task_text(subject: &str, description: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 写域归一化：拒绝绝对路径与 `..`，去重保序；重叠仅作运行期诊断，不是锁。
+/// 写域归一化（收口到 `pony_tools::write_scope_match` 单源）：
+/// 拒绝空串、`.`/`./`、绝对路径、`..`、盘符及不支持的通配（仅允许结尾 `/**`），去重保序。
 fn normalize_write_scopes(scopes: Vec<String>) -> Result<Vec<String>, String> {
+    pony_tools::write_scope_match::validate_write_scopes(&scopes)?;
     let mut normalized: Vec<String> = Vec::new();
     for scope in scopes {
         let scope = scope.trim();
-        if scope.is_empty() { return Err("write scope must not be empty".to_string()); }
-        let s = scope.replace('\\', "/");
-        let clean = s.trim_end_matches('/');
-        let ok = !s.starts_with('/') && !s.contains("..") && !s.contains(':') && s != "." && !s.starts_with("./") && !clean.is_empty() && std::path::Path::new(clean).components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        if !ok { return Err(format!("write scope `{scope}` must be workspace-relative normal path without `.` / `..` / drive prefix")); }
-        if !normalized.iter().any(|existing| existing == scope) { normalized.push(scope.to_string()); }
+        let parsed = pony_tools::write_scope_match::normalize_write_scope(scope)?;
+        if parsed.is_none() {
+            return Err(format!(
+                "write scope `{scope}` must be workspace-relative normal path without `.` / `..` / drive prefix"
+            ));
+        }
+        if !normalized.iter().any(|existing| existing == scope) {
+            normalized.push(scope.to_string());
+        }
     }
     Ok(normalized)
 }

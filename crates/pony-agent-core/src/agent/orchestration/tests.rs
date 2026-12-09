@@ -155,14 +155,28 @@ pub(super) mod team_activity_and_task_tests {
         assert!(normalize_write_scopes(vec!["/etc".to_string()]).is_err());
         assert!(normalize_write_scopes(vec!["../x".to_string()]).is_err());
         assert!(normalize_write_scopes(vec![" ".to_string()]).is_err());
+        assert!(normalize_write_scopes(vec!["./src".to_string()]).is_err());
+        for bad_wildcard in ["src/*", "src/**/nested", "src/a?", "src/[ab]"] {
+            let err = normalize_write_scopes(vec![bad_wildcard.to_string()])
+                .expect_err(&format!("unsupported wildcard `{bad_wildcard}` must fail at validation"));
+            assert!(
+                err.contains("unsupported wildcard"),
+                "错误必须点明不支持通配符：{err}"
+            );
+        }
         assert_eq!(
             normalize_write_scopes(vec![
                 "src/a".to_string(),
                 "src/a".to_string(),
+                ".dev-team/x/**".to_string(),
                 "src/b".to_string()
             ])
             .expect("normalize"),
-            vec!["src/a".to_string(), "src/b".to_string()]
+            vec![
+                "src/a".to_string(),
+                ".dev-team/x/**".to_string(),
+                "src/b".to_string()
+            ]
         );
     }
 

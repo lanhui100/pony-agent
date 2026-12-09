@@ -71,6 +71,20 @@ impl ToolRouter {
             );
         }
 
+        if context
+            .allowed_write_scopes
+            .as_deref()
+            .is_some_and(<[String]>::is_empty)
+        {
+            return error_result(
+                TOOL_WORKSPACE_RUN_COMMAND,
+                "write_scope_denied",
+                "当前子智能体处于严格只读模式（write_scopes=[]），禁止通过 Run 执行可能修改工作区的命令。"
+                    .to_string(),
+                Some("如需运行命令，请声明允许的写域或启用 use_worktree 隔离。".to_string()),
+            );
+        }
+
         // wave-9 P1-3：Windows 专用拦截 —— `cmd` 不支持行首内联 env 赋值。门控为
         // `cfg!(windows)`（运行时布尔），非 Windows 平台该形态是合法 POSIX 语法，严禁拒绝；
         // 这里只拒绝并给出纠正提示，绝不自动改写用户命令。

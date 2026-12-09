@@ -563,7 +563,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     "run_in_background": { "type": "boolean", "description": "是否在后台执行" },
                     "fork_context": { "type": "boolean", "description": "是否继承当前会话上下文" },
                     "timeout_ms": { "type": "integer", "description": "可选壁钟超时（毫秒）。省略或传 0 表示不设壁钟硬超时，由取消信号、步数与 Token 预算控制；传入正整数时达到上限即以 subagent_timeout 取消。" },
-                    "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单；省略则继承父工作区全写权限，空数组 [] 表示严格只读" },
+                    "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单（支持目录前缀或结尾 /**，其他通配符将拒绝；省略则继承父工作区全写权限，空数组 [] 表示严格只读并禁止 Run/job_start）。文件写入实时硬拦截；共享工作区下终端命令写入仅触发后置告警，需要强隔离请启用 use_worktree" },
                     "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用子智能体默认裁剪工具面" },
                     "use_worktree": { "type": "boolean", "description": "可选：是否为写型子智能体创建独立 Git Worktree 隔离工作目录（便于并行编译/测试与 Lead 审查合入）" }
                 },
@@ -625,7 +625,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                         "description": "队友系统角色提示词与初始任务"
                     },
                     "context": { "type": "string", "description": "fresh 或 fork，默认 fresh" },
-                    "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单；省略则继承父工作区全写权限，空数组 [] 表示严格只读" },
+                    "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单（支持目录前缀或结尾 /**，其他通配符将拒绝；省略则继承父工作区全写权限，空数组 [] 表示严格只读并禁止 Run/job_start）。文件写入实时硬拦截；共享工作区下终端命令写入仅触发后置告警，需要强隔离请启用 use_worktree" },
                     "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用队友默认裁剪工具面" },
                     "use_worktree": { "type": "boolean", "description": "可选：为写型队友创建独立 Git Worktree 隔离工作目录（并行编译/测试互不干扰，改动留在 worktree 内待审查合入）。同一队友跨轮复用同一目录；省略或 false 表示共享工作区" }
                 },

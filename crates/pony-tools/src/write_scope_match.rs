@@ -70,11 +70,12 @@ pub fn normalize_write_scope(raw_scope: &str) -> Result<Option<String>, String> 
         ));
     }
 
-    let mut clean = body;
-    while let Some(stripped) = clean.strip_prefix("./") {
-        clean = stripped;
+    // 与既有 `normalize_write_scopes` / `subagent_boundary_controls_test` 口径完全对齐：
+    // `.` 与 `./` 前缀视为非法工作区相对路径，拒绝而不是静默剥离。
+    if body == "." || body.starts_with("./") {
+        return Ok(None);
     }
-    let clean = clean.trim_end_matches('/');
+    let clean = body.trim_end_matches('/');
     if clean.is_empty() || clean == "." {
         return Ok(None);
     }
@@ -261,11 +262,15 @@ mod tests {
 
     #[test]
     fn invalid_scopes_never_match() {
-        for bad in ["", "/abs/path", "../escape", "C:/win", ".", "./"] {
+        for bad in ["", "/abs/path", "../escape", "C:/win", ".", "./", "./src"] {
             let allowed = scopes(&[bad]);
             assert!(
                 !rel_path_matches_write_scopes("anything/x.md", &allowed),
                 "`{bad}` must not match"
+            );
+            assert!(
+                matches!(normalize_write_scope(bad), Ok(None)),
+                "`{bad}` must normalize to Ok(None)"
             );
         }
     }

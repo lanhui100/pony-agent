@@ -47,6 +47,7 @@ const FROZEN_BUILTIN_SURFACE_ORDER: &[&str] = &[
     "team_task_create",
     "team_task_update",
     "team_task_list",
+    "team_task_get",
     "todo_write",
     "todo_list",
     "spill_read",
