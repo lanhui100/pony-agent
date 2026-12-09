@@ -2805,6 +2805,7 @@ mod tasks;
 pub use tasks::{
     set_team_task_host_session, task_write_scope_overlap_warnings,
     task_write_scope_overlap_warnings_for_session, team_task_create, team_task_create_as,
+    team_task_create_as_for_host,
     team_task_get, team_task_get_for_session, team_task_list, team_task_list_for_session,
     team_task_update, team_task_update_as, team_task_update_as_for_host, TeamTaskAction,
     TeamTaskCreateArgs, TeamTaskGetArgs, TeamTaskItem, TeamTaskListResult, TeamTaskUpdateArgs,

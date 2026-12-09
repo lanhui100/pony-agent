@@ -1707,4 +1707,367 @@ pub(super) mod task_reopen_reassign_tests {
             map.remove(&member_b);
         }
     }
+
+    #[test]
+    fn validate_dependencies_and_task_ops_reject_deleted_dependencies() {
+        struct TaskCleanup(Vec<String>);
+        impl Drop for TaskCleanup {
+            fn drop(&mut self) {
+                if let Some(map) = TEAM_STATE.tasks().as_mut() {
+                    for id in &self.0 {
+                        map.remove(id);
+                    }
+                }
+            }
+        }
+
+        let uid = Uuid::new_v4().simple().to_string();
+        let deleted_id = format!("task-deleted-{uid}");
+        let target_id = format!("task-target-{uid}");
+        let _cleanup = TaskCleanup(vec![deleted_id.clone(), target_id.clone()]);
+
+        let mut local_map = HashMap::new();
+        local_map.insert(
+            deleted_id.clone(),
+            TeamTaskItem {
+                task_id: deleted_id.clone(),
+                subject: "removed".to_string(),
+                description: "d".to_string(),
+                status: "deleted".to_string(),
+                owner: None,
+                revision: 2,
+                write_scopes: Vec::new(),
+                blocked_by: Vec::new(),
+                created_at_ms: 1,
+            },
+        );
+        let err = validate_dependencies(&local_map, &target_id, std::slice::from_ref(&deleted_id))
+            .expect_err("软删除任务不得作为依赖");
+        assert!(err.contains("does not exist"), "actual: {err}");
+
+        {
+            let mut lock = TEAM_STATE.tasks();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(deleted_id.clone(), local_map.remove(&deleted_id).unwrap());
+            map.insert(
+                target_id.clone(),
+                TeamTaskItem {
+                    task_id: target_id.clone(),
+                    subject: "active".to_string(),
+                    description: "d".to_string(),
+                    status: "pending".to_string(),
+                    owner: None,
+                    revision: 1,
+                    write_scopes: Vec::new(),
+                    blocked_by: Vec::new(),
+                    created_at_ms: 2,
+                },
+            );
+        }
+
+        let create_err = team_task_create_as(
+            TeamTaskCreateArgs {
+                subject: "blocked by deleted".to_string(),
+                description: "d".to_string(),
+                write_scopes: None,
+                blocked_by: Some(vec![deleted_id.clone()]),
+            },
+            &TeamCaller::lead(),
+        )
+        .expect_err("创建任务不得依赖已删除任务");
+        assert!(create_err.contains("does not exist"), "actual: {create_err}");
+
+        let set_deps_err = team_task_update_as(
+            TeamTaskUpdateArgs {
+                task_id: target_id.clone(),
+                expected_revision: 1,
+                action: TeamTaskAction::SetDependencies,
+                owner: None,
+                subject: None,
+                description: None,
+                write_scopes: None,
+                blocked_by: Some(vec![deleted_id.clone()]),
+            },
+            &TeamCaller::lead(),
+        )
+        .expect_err("SetDependencies 不得依赖已删除任务");
+        assert!(
+            set_deps_err.contains("does not exist"),
+            "actual: {set_deps_err}"
+        );
+    }
+
+    #[test]
+    fn host_scoped_task_create_and_set_dependencies_reject_cross_host_deps() {
+        struct TaskAndHostCleanup(Vec<String>);
+        impl Drop for TaskAndHostCleanup {
+            fn drop(&mut self) {
+                if let Some(map) = TEAM_STATE.tasks().as_mut() {
+                    for id in &self.0 {
+                        map.remove(id);
+                    }
+                }
+                if let Some(map) = TEAM_STATE.team_task_host_sessions().as_mut() {
+                    for id in &self.0 {
+                        map.remove(id);
+                    }
+                }
+            }
+        }
+
+        let uid = Uuid::new_v4().simple().to_string();
+        let host_a = format!("host-dep-a-{uid}");
+        let host_b = format!("host-dep-b-{uid}");
+        let mut cleanup = TaskAndHostCleanup(Vec::new());
+
+        // 1. 缺失或空白宿主拒绝创建
+        let no_host_err = team_task_create_as_for_host(
+            TeamTaskCreateArgs {
+                subject: "no host".to_string(),
+                description: "d".to_string(),
+                write_scopes: None,
+                blocked_by: None,
+            },
+            &TeamCaller::lead(),
+            None,
+        )
+        .expect_err("缺失宿主会话不得创建任务");
+        assert!(
+            no_host_err.contains("known host session"),
+            "actual: {no_host_err}"
+        );
+
+        let blank_host_err = team_task_create_as_for_host(
+            TeamTaskCreateArgs {
+                subject: "blank host".to_string(),
+                description: "d".to_string(),
+                write_scopes: None,
+                blocked_by: None,
+            },
+            &TeamCaller::lead(),
+            Some("   "),
+        )
+        .expect_err("空白宿主会话不得创建任务");
+        assert!(
+            blank_host_err.contains("known host session"),
+            "actual: {blank_host_err}"
+        );
+
+        // 2. 在 host_a 与 host_b 分别创建任务（自动登记宿主归属）
+        let task_a1 = team_task_create_as_for_host(
+            TeamTaskCreateArgs {
+                subject: "A1".to_string(),
+                description: "d".to_string(),
+                write_scopes: None,
+                blocked_by: None,
+            },
+            &TeamCaller::lead(),
+            Some(&host_a),
+        )
+        .expect("host_a 创建 A1 应成功");
+        cleanup.0.push(task_a1.task_id.clone());
+
+        let task_b1 = team_task_create_as_for_host(
+            TeamTaskCreateArgs {
+                subject: "B1".to_string(),
+                description: "d".to_string(),
+                write_scopes: None,
+                blocked_by: None,
+            },
+            &TeamCaller::lead(),
+            Some(&host_b),
+        )
+        .expect("host_b 创建 B1 应成功");
+        cleanup.0.push(task_b1.task_id.clone());
+
+        // 校验自动登记的宿主归属
+        assert!(
+            team_task_get_for_session(
+                TeamTaskGetArgs {
+                    task_id: task_a1.task_id.clone()
+                },
+                &host_a
+            )
+            .is_ok(),
+            "新建任务应自动归属 host_a"
+        );
+
+        // 3. host_a 创建任务不得依赖 host_b 的任务（fail-closed：提示 does not exist）
+        let cross_create_err = team_task_create_as_for_host(
+            TeamTaskCreateArgs {
+                subject: "A depends on B".to_string(),
+                description: "d".to_string(),
+                write_scopes: None,
+                blocked_by: Some(vec![task_b1.task_id.clone()]),
+            },
+            &TeamCaller::lead(),
+            Some(&host_a),
+        )
+        .expect_err("跨宿主依赖创建必须被拒绝");
+        assert!(
+            cross_create_err.contains("does not exist"),
+            "actual: {cross_create_err}"
+        );
+
+        // 4. host_a 创建任务依赖同宿主 A1 应成功
+        let task_a2 = team_task_create_as_for_host(
+            TeamTaskCreateArgs {
+                subject: "A2".to_string(),
+                description: "d".to_string(),
+                write_scopes: None,
+                blocked_by: Some(vec![task_a1.task_id.clone()]),
+            },
+            &TeamCaller::lead(),
+            Some(&host_a),
+        )
+        .expect("同宿主依赖创建应成功");
+        cleanup.0.push(task_a2.task_id.clone());
+        assert_eq!(task_a2.blocked_by, vec![task_a1.task_id.clone()]);
+
+        // 5. host_a 通过 SetDependencies 不得挂接 host_b 的任务，但可更新为同宿主依赖
+        let cross_set_err = team_task_update_as_for_host(
+            TeamTaskUpdateArgs {
+                task_id: task_a2.task_id.clone(),
+                expected_revision: task_a2.revision,
+                action: TeamTaskAction::SetDependencies,
+                owner: None,
+                subject: None,
+                description: None,
+                write_scopes: None,
+                blocked_by: Some(vec![task_b1.task_id.clone()]),
+            },
+            &TeamCaller::lead(),
+            Some(&host_a),
+        )
+        .expect_err("SetDependencies 不得引入跨宿主依赖");
+        assert!(
+            cross_set_err.contains("does not exist"),
+            "actual: {cross_set_err}"
+        );
+
+        let same_host_updated = team_task_update_as_for_host(
+            TeamTaskUpdateArgs {
+                task_id: task_a2.task_id.clone(),
+                expected_revision: task_a2.revision,
+                action: TeamTaskAction::SetDependencies,
+                owner: None,
+                subject: None,
+                description: None,
+                write_scopes: None,
+                blocked_by: Some(Vec::new()),
+            },
+            &TeamCaller::lead(),
+            Some(&host_a),
+        )
+        .expect("同宿主清空依赖应成功");
+        assert!(same_host_updated.blocked_by.is_empty());
+    }
+
+    #[test]
+    fn task_claim_trims_and_rejects_blank_requested_owner() {
+        struct TaskCleanup(Vec<String>);
+        impl Drop for TaskCleanup {
+            fn drop(&mut self) {
+                if let Some(map) = TEAM_STATE.tasks().as_mut() {
+                    for id in &self.0 {
+                        map.remove(id);
+                    }
+                }
+            }
+        }
+
+        let t1 = team_task_create_as(
+            TeamTaskCreateArgs {
+                subject: "claim blank test 1".to_string(),
+                description: "d".to_string(),
+                write_scopes: None,
+                blocked_by: None,
+            },
+            &TeamCaller::lead(),
+        )
+        .expect("创建 t1 应成功");
+        let t2 = team_task_create_as(
+            TeamTaskCreateArgs {
+                subject: "claim blank test 2".to_string(),
+                description: "d".to_string(),
+                write_scopes: None,
+                blocked_by: None,
+            },
+            &TeamCaller::lead(),
+        )
+        .expect("创建 t2 应成功");
+        let _cleanup = TaskCleanup(vec![t1.task_id.clone(), t2.task_id.clone()]);
+
+        for blank in ["", "   	  "] {
+            let lead_err = team_task_update_as(
+                TeamTaskUpdateArgs {
+                    task_id: t1.task_id.clone(),
+                    expected_revision: t1.revision,
+                    action: TeamTaskAction::Claim,
+                    owner: Some(blank.to_string()),
+                    subject: None,
+                    description: None,
+                    write_scopes: None,
+                    blocked_by: None,
+                },
+                &TeamCaller::lead(),
+            )
+            .expect_err("Lead 传入空白 owner 必须被拒绝");
+            assert!(
+                lead_err.contains("claim owner must not be empty"),
+                "actual: {lead_err}"
+            );
+
+            let mate_err = team_task_update_as(
+                TeamTaskUpdateArgs {
+                    task_id: t1.task_id.clone(),
+                    expected_revision: t1.revision,
+                    action: TeamTaskAction::Claim,
+                    owner: Some(blank.to_string()),
+                    subject: None,
+                    description: None,
+                    write_scopes: None,
+                    blocked_by: None,
+                },
+                &teammate_caller("coder"),
+            )
+            .expect_err("队友传入空白 owner 必须被拒绝");
+            assert!(
+                mate_err.contains("claim owner must not be empty"),
+                "actual: {mate_err}"
+            );
+        }
+
+        let trimmed_lead = team_task_update_as(
+            TeamTaskUpdateArgs {
+                task_id: t1.task_id.clone(),
+                expected_revision: t1.revision,
+                action: TeamTaskAction::Claim,
+                owner: Some("  coder  ".to_string()),
+                subject: None,
+                description: None,
+                write_scopes: None,
+                blocked_by: None,
+            },
+            &TeamCaller::lead(),
+        )
+        .expect("Lead 传入带首尾空白的有效 owner 应归一化成功");
+        assert_eq!(trimmed_lead.owner.as_deref(), Some("coder"));
+
+        let trimmed_mate = team_task_update_as(
+            TeamTaskUpdateArgs {
+                task_id: t2.task_id.clone(),
+                expected_revision: t2.revision,
+                action: TeamTaskAction::Claim,
+                owner: Some("  coder  ".to_string()),
+                subject: None,
+                description: None,
+                write_scopes: None,
+                blocked_by: None,
+            },
+            &teammate_caller("coder"),
+        )
+        .expect("队友传入带首尾空白的自身名字应归一化成功");
+        assert_eq!(trimmed_mate.owner.as_deref(), Some("coder"));
+    }
 }

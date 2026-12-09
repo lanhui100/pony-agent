@@ -617,45 +617,46 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
 
         let args: Result<TeamTaskCreateArgs, _> = serde_json::from_value(call.arguments.clone());
         match args {
-            Ok(args) => match crate::agent::orchestration::team_task_create_as(
-                args,
-                &crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref()),
-            ) {
-                Ok(res) => {
-                    // 会话隔离：队友（`team-*` 会话）创建的任务反查回宿主会话，否则团队任务会与
-                    // 主会话失联（TUI Tasks 页签按宿主会话过滤）。
-                    let host = crate::agent::orchestration::host_session_for_caller(
-                        context.session_id.as_deref(),
-                    );
-                    if let Some(ref host_id) = host {
-                        crate::agent::orchestration::set_team_task_host_session(
-                            &res.task_id,
-                            host_id,
-                        );
+            Ok(args) => {
+                // 会话隔离：队友（`team-*` 会话）创建的任务反查回宿主会话，并在创建前校验
+                // `blocked_by` 依赖同属该宿主会话，创建成功后由 `team_task_create_as_for_host`
+                // 自动登记任务归属。
+                let caller = crate::agent::orchestration::TeamCaller::from_session(
+                    context.session_id.as_deref(),
+                );
+                let host = crate::agent::orchestration::host_session_for_caller(
+                    context.session_id.as_deref(),
+                );
+                match crate::agent::orchestration::team_task_create_as_for_host(
+                    args,
+                    &caller,
+                    host.as_deref(),
+                ) {
+                    Ok(res) => {
+                        // 任务级写域是 advisory：重叠只提示、不拦写（决策见 ADR
+                        // `2026-12-09-task-write-scope-advisory`）。告警作为独立字段回传，
+                        // 不改 `result` 的形状，也不影响 `ok`，且只与同宿主任务比较。
+                        let overlap_warnings =
+                            crate::agent::orchestration::task_write_scope_overlap_warnings_for_session(
+                                &res.write_scopes,
+                                Some(&res.task_id),
+                                host.as_deref(),
+                            );
+                        ToolResult {
+                            tool_name: TOOL_TEAM_TASK_CREATE.to_string(),
+                            status: "ok".to_string(),
+                            output: json_string(json!({
+                                "ok": true,
+                                "tool": TOOL_TEAM_TASK_CREATE,
+                                "result": res,
+                                "write_scope_overlap_warnings": overlap_warnings,
+                            })),
+                            duration_ms: 0,
+                        }
                     }
-                    // 任务级写域是 advisory：重叠只提示、不拦写（决策见 ADR
-                    // `2026-12-09-task-write-scope-advisory`）。告警作为独立字段回传，
-                    // 不改 `result` 的形状，也不影响 `ok`，且只与同宿主任务比较。
-                    let overlap_warnings =
-                        crate::agent::orchestration::task_write_scope_overlap_warnings_for_session(
-                            &res.write_scopes,
-                            Some(&res.task_id),
-                            host.as_deref(),
-                        );
-                    ToolResult {
-                        tool_name: TOOL_TEAM_TASK_CREATE.to_string(),
-                        status: "ok".to_string(),
-                        output: json_string(json!({
-                            "ok": true,
-                            "tool": TOOL_TEAM_TASK_CREATE,
-                            "result": res,
-                            "write_scope_overlap_warnings": overlap_warnings,
-                        })),
-                        duration_ms: 0,
-                    }
+                    Err(err) => error_result(TOOL_TEAM_TASK_CREATE, "task_create_failed", err, None),
                 }
-                Err(err) => error_result(TOOL_TEAM_TASK_CREATE, "task_create_failed", err, None),
-            },
+            }
             Err(err) => error_result(
                 TOOL_TEAM_TASK_CREATE,
                 "invalid_arguments",
