@@ -180,11 +180,19 @@ fn task_board_hides_uuid_and_uses_status_marks() {
             write_scopes: vec![],
         },
         TuiTask {
+            id: "task-2222-3333-4444".into(),
+            subject: "进行中前置项".into(),
+            status: TuiTaskStatus::InProgress,
+            owner: Some("worker-1".into()),
+            blocked_by: vec!["task-0000-1111-2222".into()],
+            write_scopes: vec![],
+        },
+        TuiTask {
             id: "task-3333-4444-5555".into(),
             subject: "待办项".into(),
             status: TuiTaskStatus::Pending,
             owner: Some("worker-2".into()),
-            blocked_by: vec!["task-0000-1111-2222".into()],
+            blocked_by: vec!["task-0000-1111-2222".into(), "task-2222-3333-4444".into()],
             write_scopes: vec![],
         },
     ]));
@@ -206,4 +214,71 @@ fn task_board_hides_uuid_and_uses_status_marks() {
     );
     assert!(find_row(&buf, "⛔1").is_some(), "blocked_by 计数后缀必须保留");
     assert!(find_row(&buf, "已完成项").is_some(), "标题必须保留");
+}
+
+
+#[test]
+fn tasks_tab_and_board_hide_resolved_or_completed_blockers() {
+    let tasks = vec![
+        TuiTask {
+            id: "t1".into(),
+            subject: "设计规范".into(),
+            status: TuiTaskStatus::Completed,
+            owner: Some("architect".into()),
+            blocked_by: vec![],
+            write_scopes: vec![],
+        },
+        TuiTask {
+            id: "t2".into(),
+            subject: "实现核心模块".into(),
+            status: TuiTaskStatus::Completed,
+            owner: Some("coder".into()),
+            blocked_by: vec!["t1".into()],
+            write_scopes: vec![],
+        },
+        TuiTask {
+            id: "t3".into(),
+            subject: "已解锁待审".into(),
+            status: TuiTaskStatus::Pending,
+            owner: None,
+            blocked_by: vec!["t2".into()],
+            write_scopes: vec![],
+        },
+        TuiTask {
+            id: "t4".into(),
+            subject: "仍被阻塞的发布".into(),
+            status: TuiTaskStatus::Pending,
+            owner: None,
+            blocked_by: vec!["t2".into(), "t3".into()],
+            write_scopes: vec![],
+        },
+    ];
+
+    // 1. Ctrl+T 抽屉 Tasks 页签
+    let mut state = TuiState::default();
+    state.task_board_state = Some(TaskBoardState::new(tasks.clone()));
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Tasks));
+    let lines = task_center::content_lines(&state);
+    let t2_line = &lines.iter().find(|(l, _)| l.contains("实现核心模块")).expect("t2").0;
+    let t3_line = &lines.iter().find(|(l, _)| l.contains("已解锁待审")).expect("t3").0;
+    let t4_line = &lines.iter().find(|(l, _)| l.contains("仍被阻塞的发布")).expect("t4").0;
+    assert!(!t2_line.contains("⛔"), "已完成任务不得再显示 ⛔: {t2_line}");
+    assert!(!t3_line.contains("⛔"), "前置依赖已全部完成时不得再显示 ⛔: {t3_line}");
+    assert!(t4_line.contains("⛔1"), "只应统计尚未完成的阻塞依赖数: {t4_line}");
+
+    // 2. 独立 TaskBoard 面板同口径
+    let mut board_state = TuiState::default();
+    board_state.mode = InteractionMode::TaskBoard;
+    board_state.task_board_state = Some(TaskBoardState::new(tasks));
+    let buf = render_ui(&mut board_state, 100, 30);
+    let y_t2 = find_row(&buf, "实现核心模块").expect("board t2");
+    let y_t3 = find_row(&buf, "已解锁待审").expect("board t3");
+    let y_t4 = find_row(&buf, "仍被阻塞的发布").expect("board t4");
+    assert_eq!(find_row(&buf, "⛔1"), Some(y_t4), "TaskBoard 仅未解阻塞任务行应显示 ⛔1");
+    let row_has_blocker = |y: u16| -> bool {
+        (0..buf.area.width).any(|x| buf[(x, y)].symbol().contains('⛔'))
+    };
+    assert!(!row_has_blocker(y_t2), "TaskBoard 已完成任务不得显示 ⛔");
+    assert!(!row_has_blocker(y_t3), "TaskBoard 已解锁任务不得显示 ⛔");
+    assert!(row_has_blocker(y_t4), "TaskBoard 仍被阻塞任务必须显示 ⛔");
 }
