@@ -490,7 +490,12 @@ fn ellipsize_spans(spans: &[Span<'static>], max_width: usize) -> Vec<Span<'stati
 }
 
 /// 中槽：一次性提示（TTL 内、非流式）优先，其次排队反馈。
-fn middle_segment(state: &TuiState) -> Option<(String, Style)> {
+///
+/// `max_width` 由 `status_line` 根据当前终端宽度与左右槽占位动态计算（下限 34 列），
+/// 使宽屏（如 120 列）可完整显示子会话切换/拦截等提示，窄屏仍按既定优先级让位。
+const MIDDLE_MIN_BUDGET: usize = 34;
+
+fn middle_segment(state: &TuiState, max_width: usize) -> Option<(String, Style)> {
     let notice = state
         .status_notice
         .as_ref()
@@ -501,9 +506,10 @@ fn middle_segment(state: &TuiState) -> Option<(String, Style)> {
                 STATUS_NOTICE_TTL_MS,
             )
         })
-        .map(|(notice, _)| {
+        .and_then(|(notice, _)| {
             let style = severity_style(system_message_severity(notice), muted());
-            (truncate_width(notice, 34), style)
+            let trimmed = truncate_width(notice, max_width);
+            (!trimmed.is_empty()).then_some((trimmed, style))
         });
     if notice.is_some() {
         return notice;
@@ -519,7 +525,7 @@ fn middle_segment(state: &TuiState) -> Option<(String, Style)> {
         state.is_streaming,
         matches!(state.runtime_mode, RuntimeMode::ExecutingTool(_)),
     )
-    .and_then(|indicator| truncate_queue_indicator(&indicator, queued, 34))
+    .and_then(|indicator| truncate_queue_indicator(&indicator, queued, max_width))
     .map(|indicator| (indicator, Style::default().fg(theme::GHOST)))
 }
 
@@ -575,13 +581,13 @@ fn identity_segments(state: &TuiState) -> Vec<(String, Style)> {
 /// 即模型身份最后退出（它是「我在用什么」的唯一家），任务摘要最先整段让位。
 pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
     let width = width.max(1);
-    let content = width.saturating_sub(RAIL);
+    let rail = RAIL.min(width);
+    let content = width.saturating_sub(rail);
     let sep = " · ";
     let sep_w = str_width(sep);
 
     let summary_spans = task_summary_spans(state);
     let mut summary = (!summary_spans.is_empty()).then_some(summary_spans);
-    let mut middle = middle_segment(state);
     let mut identity = identity_segments(state);
 
     let identity_width = |segments: &[(String, Style)]| -> usize {
@@ -589,13 +595,29 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
             + sep_w * segments.len().saturating_sub(1)
     };
 
-    // 让位循环：只做「整段丢弃」，省略号留给最后一步。
+    // 动态中槽预算：宽屏下用足左右槽之间的真实剩余空间（避免 34 列过早半词截断），
+    // 窄屏保底 34 列并交由下方让位循环按「右槽权限 → 中槽 → 左槽摘要 → 压缩模型」裁决。
+    let initial_left_w = summary.as_ref().map_or(0, |spans| spans_width(spans));
+    let initial_right_w = identity_width(&identity);
+    let middle_overhead = rail
+        + initial_left_w
+        + if initial_left_w > 0 { sep_w } else { 0 }
+        + initial_right_w
+        + usize::from(initial_right_w > 0);
+    let middle_budget = width
+        .saturating_sub(middle_overhead)
+        .max(MIDDLE_MIN_BUDGET);
+    let mut middle = middle_segment(state, middle_budget);
+
+    // 让位循环：只做「整段丢弃」，压缩模型留给最后一步。
+    // `right_gap` 与下方渲染的右槽留白保持同口径，杜绝精确边界放行导致 +3 列溢出或误截左槽。
     loop {
         let left_w = summary.as_ref().map_or(0, |spans| spans_width(spans));
         let mid_w = middle.as_ref().map_or(0, |(text, _)| str_width(text));
         let right_w = identity_width(&identity);
         let gaps = if left_w > 0 && mid_w > 0 { sep_w } else { 0 };
-        if RAIL + left_w + mid_w + right_w + gaps <= width {
+        let right_gap = usize::from((left_w > 0 || mid_w > 0) && right_w > 0);
+        if rail + left_w + mid_w + right_w + gaps + right_gap <= width {
             break;
         }
         if identity.len() > 1 {
@@ -603,12 +625,19 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
         } else if middle.take().is_some() || summary.take().is_some() {
             continue;
         } else {
+            // 最后一步：极窄终端下按可用内容宽度压缩模型身份，确保总宽永不超限。
+            if let Some((model_text, _)) = identity.first_mut() {
+                *model_text = truncate_width(model_text, content);
+                if model_text.is_empty() {
+                    identity.clear();
+                }
+            }
             break;
         }
     }
 
-    let mut spans: Vec<Span<'static>> = vec![Span::raw(" ".repeat(RAIL))];
-    let mut used = RAIL;
+    let mut spans: Vec<Span<'static>> = vec![Span::raw(" ".repeat(rail))];
+    let mut used = rail;
 
     let mid_w = middle.as_ref().map_or(0, |(text, _)| str_width(text));
     let right_w = identity_width(&identity);
@@ -626,7 +655,7 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
     }
 
     if let Some((text, style)) = middle.as_ref() {
-        if used > RAIL {
+        if used > rail {
             spans.push(Span::styled(sep, style_sep()));
             used += sep_w;
         }
@@ -636,7 +665,7 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
 
     if right_w > 0 {
         let pad = width.saturating_sub(used + right_w);
-        if pad == 0 && used > RAIL {
+        if pad == 0 && used > rail {
             spans.push(Span::styled(sep, style_sep()));
         } else {
             spans.push(Span::raw(" ".repeat(pad)));

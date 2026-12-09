@@ -374,3 +374,127 @@ fn status_bar_agents_and_tasks_use_bang_badge() {
     let failed_only = task_summary(&state).expect("摘要必须存在");
     assert!(failed_only.contains("◆ 智能体 !1"), "纯异常智能体应为 !1：{failed_only}");
 }
+
+/// 宽屏底栏动态中槽预算：120 列终端下应完整显示子会话切换提示与排队组合提示，
+/// 不再因硬编码 34 列在半词处截断，同时完整保留左槽摘要与右槽模型/权限且总宽不超限。
+#[test]
+fn status_line_uses_dynamic_middle_budget_on_wide_terminal() {
+    let mut state = TuiState::default();
+    state.model = "mock-team-model".to_string();
+    state.permission_mode = PermissionMode::WorkspaceWrite;
+    state.task_glance.team_open = 2;
+    state.task_glance.team_done = 1;
+    state.task_glance.team_total = 3;
+
+    let full_notice = "已进入队友 coder 的会话（Ctrl+↑ 或 /main 返回主会话）";
+    state.set_status_notice(full_notice);
+    let line = status_bar::status_line(&state, 120);
+    let rendered: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+    assert!(
+        rendered.contains(full_notice),
+        "120 列宽屏下不应半词截断子会话提示：{rendered}"
+    );
+    assert!(
+        rendered.contains("任务 1/3"),
+        "120 列宽屏展示完整中槽提示时左槽任务摘要必须完整保留：{rendered}"
+    );
+    assert!(
+        rendered.contains("权限 · 工作区") && rendered.contains("mock-team-model"),
+        "宽屏展示完整中槽提示时不得挤掉右槽权限或模型：{rendered}"
+    );
+    assert!(
+        str_width(&rendered) <= 120,
+        "宽屏底栏渲染总宽不得超过终端宽度（实测 {}）：{rendered}",
+        str_width(&rendered)
+    );
+
+    // 流式期长队列拦截提示 + 排队计数：120 列下完整展示，不截断。
+    state.is_streaming = true;
+    state.status_notice = None;
+    state.queued_user_messages.push("follow-up".to_string());
+    state.queue_notice = Some((
+        "本轮进行中：先停止或等待结束后再切换会话".to_string(),
+        std::time::Instant::now(),
+    ));
+    let stream_line = status_bar::status_line(&state, 120);
+    let stream_rendered: String = stream_line
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        stream_rendered.contains("本轮进行中：先停止或等待结束后再切换会话 · 排队 1 条"),
+        "120 列宽屏下应完整显示流式拦截提示与排队计数：{stream_rendered}"
+    );
+    assert!(
+        str_width(&stream_rendered) <= 120,
+        "流式宽屏底栏总宽不得超限（实测 {}）：{stream_rendered}",
+        str_width(&stream_rendered)
+    );
+}
+
+/// 窄屏与超长提示边界：
+/// 1) 120 列下超长提示按真实剩余空间裁剪，不挤掉右槽权限且不超宽；
+/// 2) 窄屏（48 列）保持既有让位顺序（先丢权限、再丢中槽，保留模型身份）且不 panic。
+#[test]
+fn status_line_dynamic_middle_budget_respects_overflow_and_narrow_drop_order() {
+    let mut state = TuiState::default();
+    state.model = "mock-team-model".to_string();
+    state.permission_mode = PermissionMode::WorkspaceWrite;
+    state.task_glance.team_open = 2;
+    state.task_glance.team_total = 3;
+
+    let overlong = "这是一条非常长的状态提示用于验证宽屏超长裁剪不会挤掉左右槽且总宽严格不超限".repeat(2);
+    state.set_status_notice(overlong.clone());
+    let wide = status_bar::status_line(&state, 120);
+    let wide_text: String = wide.spans.iter().map(|span| span.content.as_ref()).collect();
+    assert!(
+        wide_text.contains("权限 · 工作区") && wide_text.contains("mock-team-model"),
+        "超长提示应按中槽预算裁剪，不得挤掉右槽权限：{wide_text}"
+    );
+    assert!(
+        wide_text.contains("这是一条非常长的状态提示") && !wide_text.contains(&overlong) && str_width(&wide_text) <= 120,
+        "超长提示应省略并严格不超 120 列（实测 {}）：{wide_text}",
+        str_width(&wide_text)
+    );
+
+    // 精确中等宽度边界（width = 80，左槽 10 列 + 中槽 34 列 + 右槽 31 列 + 间距）：
+    // 必须先让位右槽权限，不得保留权限而截断左槽摘要，且总宽严格不超限。
+    let mid_80 = status_bar::status_line(&state, 80);
+    let mid_80_text: String = mid_80.spans.iter().map(|span| span.content.as_ref()).collect();
+    assert!(
+        mid_80_text.contains("任务 0/3") && !mid_80_text.contains("权限 · 工作区"),
+        "80 列精确边界应先让位权限而非截断左槽摘要：{mid_80_text}"
+    );
+    assert!(
+        str_width(&mid_80_text) <= 80,
+        "80 列边界总宽不得超限（实测 {}）：{mid_80_text}",
+        str_width(&mid_80_text)
+    );
+
+    // 无左槽的精确边界（width = 67 与 51）：不得因 pad==0 补分隔符导致 +3 列溢出。
+    let mut no_left = state.clone();
+    no_left.task_glance = TaskGlance::default();
+    for exact_w in [67usize, 51, 48, 10, 1] {
+        let l = status_bar::status_line(&no_left, exact_w);
+        let t: String = l.spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(
+            str_width(&t) <= exact_w,
+            "width={exact_w} 底栏总宽不得超限（实测 {}）：{t}",
+            str_width(&t)
+        );
+    }
+
+    // 窄屏 48 列：右槽权限与中槽依次让位，模型身份必须留存。
+    let narrow = status_bar::status_line(&state, 48);
+    let narrow_text: String = narrow.spans.iter().map(|span| span.content.as_ref()).collect();
+    assert!(
+        narrow_text.contains("mock-team-model") && !narrow_text.contains("权限 · 工作区"),
+        "48 列窄屏应先让位权限并保留模型身份：{narrow_text}"
+    );
+    assert!(
+        str_width(&narrow_text) <= 48,
+        "窄屏底栏总宽不得超限（实测 {}）：{narrow_text}",
+        str_width(&narrow_text)
+    );
+}
