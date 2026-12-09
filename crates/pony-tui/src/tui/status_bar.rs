@@ -160,9 +160,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
     let (agents_running, agents_attention) = count_teammate_glance(&roster.entries);
     state.task_glance.agents_running = agents_running;
     state.task_glance.agents_attention = agents_attention;
-    if (state.task_center.is_some() || state.mode == InteractionMode::AgentPreview)
-        && state.mode != InteractionMode::AgentRoster
-    {
+    if state.task_center.is_some() && state.mode != InteractionMode::AgentRoster {
         state.agent_roster_state = Some(roster);
     }
 
@@ -230,8 +228,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
             || prev_subagents.as_ref() != Some(&state.subagent_runs)
             || prev_acp.as_ref() != Some(&state.acp_delegates)
             || state.task_center != prev_center);
-    let preview_dirty = agent_preview::refresh_agent_preview(state, control_plane);
-    job_detail_dirty || preview_dirty || glance_changed || drawer_changed
+    job_detail_dirty || glance_changed || drawer_changed
 }
 
 type StyledSegment = Vec<Span<'static>>;
@@ -242,6 +239,11 @@ fn style_muted() -> Style {
 
 fn style_accent() -> Style {
     Style::default().fg(theme::ACCENT)
+}
+
+/// 勾选/完成标记（`✓`）专用：恒灰（token 见 `theme::CHECK`）。
+fn style_check() -> Style {
+    Style::default().fg(theme::CHECK)
 }
 
 fn style_accent_dim() -> Style {
@@ -309,7 +311,7 @@ fn tasks_segment(glance: &TaskGlance) -> Option<StyledSegment> {
         return None;
     }
     let mut spans = vec![
-        Span::styled("✓", style_accent()),
+        Span::styled("✓", style_check()),
         Span::styled(format!(" 任务 {done}/{total}"), style_muted()),
     ];
     if glance.team_blocked > 0 {

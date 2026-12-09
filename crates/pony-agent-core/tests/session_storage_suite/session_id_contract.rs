@@ -123,6 +123,9 @@ fn legacy_ids_stay_readable_and_classified() {
     );
     assert!(!is_main_session_id("subagent-1a2b3c4d"));
     assert!(!is_main_session_id("teammate-reviewer"));
+    // 现行队友会话 id 是 `team-{target}-{8hex}`（`register_teammate` 生成），
+    // 必须与历史 `teammate-*` 同权不可见，否则会漏进 `/resume` 与初始化页最近会话。
+    assert!(!is_main_session_id("team-reviewer-1a2b3c4d"));
 }
 
 #[test]

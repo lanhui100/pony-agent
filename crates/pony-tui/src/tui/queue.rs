@@ -355,7 +355,6 @@ pub fn is_modal_mode(mode: &InteractionMode) -> bool {
             | InteractionMode::ShortcutsHelp
             | InteractionMode::GoalDetail
             | InteractionMode::JobDetail
-            | InteractionMode::AgentPreview
             | InteractionMode::Rewind
             // `/models` 的窗口编辑器：Enter 是「保存窗口」，绝不能被当成「提交排队消息」。
             | InteractionMode::EditingModelWindow

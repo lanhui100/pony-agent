@@ -97,7 +97,8 @@ pub(crate) fn message_lines_and_meta_with_ctx(
             } else if is_error {
                 (GLYPH_FAIL.to_string(), Style::default().fg(theme::DANGER))
             } else {
-                (GLYPH_DONE.to_string(), Style::default().fg(theme::SUCCESS))
+                // 完成勾选恒灰（`theme::CHECK`）：过程态不抢正文的视觉权重。
+                (GLYPH_DONE.to_string(), Style::default().fg(theme::CHECK))
             };
             let head_style = if is_error {
                 Style::default().fg(theme::DANGER)

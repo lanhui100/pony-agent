@@ -175,8 +175,9 @@ fn style_warn() -> Style {
     Style::default().fg(theme::WARN)
 }
 
-fn style_success() -> Style {
-    Style::default().fg(theme::SUCCESS)
+/// 勾选/完成标记（`✔`）专用：恒灰（token 见 `theme::CHECK`）。
+fn style_check() -> Style {
+    Style::default().fg(theme::CHECK)
 }
 
 fn style_disabled() -> Style {
@@ -323,7 +324,7 @@ fn goal_status_row(
         }
         GoalPhase::Paused => ("⏸", style_muted()),
         GoalPhase::Blocked => ("⛔", style_danger()),
-        GoalPhase::Completed => ("✔", style_success()),
+        GoalPhase::Completed => ("✔", style_check()),
     };
     let rounds = match goal.max_rounds {
         Some(max) => format!("{}/{max} 轮", goal.round_count),
@@ -396,7 +397,7 @@ fn task_progress(tasks: &[TuiTask]) -> String {
 
 fn task_row(task: &TuiTask) -> Row {
     let (glyph, glyph_style) = match task.status {
-        TuiTaskStatus::Completed => ("✔", style_success()),
+        TuiTaskStatus::Completed => ("✔", style_check()),
         TuiTaskStatus::InProgress => ("●", style_accent()),
         TuiTaskStatus::Pending => ("○", style_faint()),
         TuiTaskStatus::Blocked => ("✕", style_danger()),
@@ -558,7 +559,7 @@ fn subagent_row(
         pony_agent_core::agent::orchestration::SubagentRunStatus::Failed => style_danger(),
         pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval => style_warn(),
         pony_agent_core::agent::orchestration::SubagentRunStatus::Running => style_accent(),
-        pony_agent_core::agent::orchestration::SubagentRunStatus::Completed => style_success(),
+        pony_agent_core::agent::orchestration::SubagentRunStatus::Completed => style_check(),
     };
     row.push(Span::styled(run.glyph(), glyph_style));
     row.push(Span::raw(" "));

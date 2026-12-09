@@ -223,9 +223,6 @@ pub mod resume_list;
 // 2026-11-17：状态条（任务摘要 + 提示/队列 + 模型·权限）与后台作业投影。
 #[path = "tui/status_bar.rs"]
 mod status_bar;
-#[path = "tui/agent_preview.rs"]
-pub(crate) mod agent_preview;
-pub use self::agent_preview::{AgentPreviewEntry, AgentPreviewState};
 #[path = "tui/jobs_panel.rs"]
 mod jobs_panel;
 #[path = "tui/task_center.rs"]

@@ -605,11 +605,7 @@ fn render_toggle_row(
     for (index, (name, enabled)) in items.into_iter().enumerate() {
         let selected = active == target && index == cursor;
         let check = if enabled { "✓" } else { "✗" };
-        let text = if selected {
-            format!("▸{name} {check} ")
-        } else {
-            format!(" {name} {check} ")
-        };
+        let lead = if selected { "▸" } else { " " };
         let style = if selected {
             Style::default().fg(theme::ACCENT)
         } else if enabled {
@@ -617,7 +613,15 @@ fn render_toggle_row(
         } else {
             faint()
         };
-        spans.push(Span::styled(text, style));
+        // 勾选符号恒灰（`theme::CHECK`）：焦点由 `▸` 与文字色表达，勾选不参与强调色。
+        // 禁用态 `✗` 与同行的 name 同档（`faint()`），避免一行内出现两种灰。
+        let check_style = if enabled {
+            Style::default().fg(theme::CHECK)
+        } else {
+            faint()
+        };
+        spans.push(Span::styled(format!("{lead}{name} "), style));
+        spans.push(Span::styled(format!("{check} "), check_style));
     }
     Line::from(spans)
 }

@@ -532,3 +532,59 @@ fn splash_recent_row_caps_long_workspace_and_hides_it_on_narrow_width() {
     assert!(narrow_text.ends_with("11-21 14:05"), "窄屏时间仍应右端对齐：{narrow_text:?}");
     assert_eq!(narrow_row.width(), 2 + 32);
 }
+
+/// 初始化页「最近会话」与 `/resume` 同一可见性口径：子智能体 / 队友子会话一律不出现。
+///
+/// 回归锚点：队友会话现行 id 是 `team-{target}-{8hex}`（不是历史的 `teammate-*`），
+/// 曾经因为 `classify_session_id` 只认 `teammate-` 而漏进初始化页。
+#[test]
+fn splash_recent_sessions_hides_subagent_and_teammate_sessions() {
+    let mut state = TuiState::default();
+    state.session_id = "pa_0190d0c0-0000-7000-8000-000000000000".to_string();
+    state.session_list = vec![
+        SessionItem {
+            id: "team-reviewer-1a2b3c4d".to_string(),
+            title: "队友子会话不应出现".to_string(),
+            updated_at: "12:00".to_string(),
+            turn_count: 3,
+            workspace_id: Some("ws-a".to_string()),
+            workspace_label: Some("pony-agent".to_string()),
+            archived: false,
+        },
+        SessionItem {
+            id: "subagent-9f8e7d6c".to_string(),
+            title: "子智能体会话不应出现".to_string(),
+            updated_at: "11:00".to_string(),
+            turn_count: 2,
+            workspace_id: Some("ws-a".to_string()),
+            workspace_label: Some("pony-agent".to_string()),
+            archived: false,
+        },
+        SessionItem {
+            id: "teammate-legacy-0000".to_string(),
+            title: "历史队友会话不应出现".to_string(),
+            updated_at: "10:00".to_string(),
+            turn_count: 1,
+            workspace_id: Some("ws-a".to_string()),
+            workspace_label: Some("pony-agent".to_string()),
+            archived: false,
+        },
+        SessionItem {
+            id: "sess-main".to_string(),
+            title: "主会话应出现".to_string(),
+            updated_at: "09:00".to_string(),
+            turn_count: 1,
+            workspace_id: Some("ws-a".to_string()),
+            workspace_label: Some("pony-agent".to_string()),
+            archived: false,
+        },
+    ];
+
+    let picked = splash_recent_sessions(&state, SPLASH_RECENT_LIMIT);
+    assert_eq!(
+        picked.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+        vec!["sess-main"],
+        "初始化页最近会话只展示主会话"
+    );
+    assert_eq!(splash_recent_nav_count(&state), 1, "导航条数与可见条数同源");
+}

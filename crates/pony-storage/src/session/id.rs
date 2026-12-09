@@ -23,7 +23,13 @@ pub const MAX_UNIQUE_ATTEMPTS: usize = 16;
 const LEGACY_SESSION_PREFIX: &str = "session-";
 const LEGACY_CLI_SESSION_PREFIX: &str = "cli-session-";
 const SUBAGENT_SESSION_PREFIX: &str = "subagent-";
+/// 历史队友子会话前缀（早期 `/agents` 入口，存量数据仍可能命中）。
 const TEAMMATE_SESSION_PREFIX: &str = "teammate-";
+/// 现行队友子会话前缀：`register_teammate` 生成 `team-{target}-{8hex}`。
+///
+/// 与 core `agent::orchestration` 的 `TEAMMATE_SESSION_PREFIX` 同源；两处必须一致，
+/// 否则队友会话会被判成主会话，漏进 `/resume` 与初始化页「最近会话」。
+const TEAM_SESSION_PREFIX: &str = "team-";
 
 /// 生成规范主会话 id：`pa_` + UUIDv7。
 ///
@@ -86,7 +92,7 @@ pub fn classify_session_id(id: &str) -> SessionIdKind {
     if id.starts_with(SUBAGENT_SESSION_PREFIX) {
         return SessionIdKind::Subagent;
     }
-    if id.starts_with(TEAMMATE_SESSION_PREFIX) {
+    if id.starts_with(TEAMMATE_SESSION_PREFIX) || id.starts_with(TEAM_SESSION_PREFIX) {
         return SessionIdKind::Teammate;
     }
     if id.starts_with(LEGACY_SESSION_PREFIX) || id.starts_with(LEGACY_CLI_SESSION_PREFIX) {
@@ -174,6 +180,11 @@ mod tests {
             classify_session_id("teammate-reviewer"),
             SessionIdKind::Teammate
         );
+        assert_eq!(
+            classify_session_id("team-reviewer-1a2b3c4d"),
+            SessionIdKind::Teammate,
+            "现行队友会话 `team-{{target}}-{{8hex}}` 必须归为 Teammate"
+        );
         assert_eq!(classify_session_id("custom-id"), SessionIdKind::Other);
         assert_eq!(classify_session_id(""), SessionIdKind::Other);
     }
@@ -187,6 +198,7 @@ mod tests {
         assert!(is_main_session_id(&new_session_id()));
         assert!(!is_main_session_id("subagent-abc"));
         assert!(!is_main_session_id("teammate-abc"));
+        assert!(!is_main_session_id("team-reviewer-1a2b3c4d"));
     }
 
     #[test]

@@ -180,8 +180,26 @@ pub fn apply_model_panel_shortcut(
     true
 }
 
+/// 列表行（`bar + 左列 + 右列 + padding`，总宽精确等于 `width`）。
+///
+/// 实现委托 [`list_row_marked`]（空标记）：宽度公式只有一处，避免两套口径各自漂移。
 #[expect(clippy::fn_params_excessive_bools, reason = "列表行选中态渲染保持布尔参数")]
 pub(crate) fn list_row(selected: bool, left: &str, right: &str, width: usize) -> Line<'static> {
+    list_row_marked(selected, Span::raw(""), left, right, width)
+}
+
+/// 带前置标记的列表行：[`list_row`] 的底层实现，把前置标记拆成独立 span 以便单独着色（勾选恒灰）。
+///
+/// `mark` 自带的前导/尾随空格按原样计入宽度；[`list_row`] 传空标记时公式退化为同一口径
+/// （`left_w = width - 3 - right_w`、`used = 2 + left_w + right_w`）。
+#[expect(clippy::fn_params_excessive_bools, reason = "列表行选中态渲染保持布尔参数")]
+pub(crate) fn list_row_marked(
+    selected: bool,
+    mark: Span<'static>,
+    left: &str,
+    right: &str,
+    width: usize,
+) -> Line<'static> {
     let bg = if selected {
         theme::SURFACE_SEL
     } else {
@@ -196,15 +214,15 @@ pub(crate) fn list_row(selected: bool, left: &str, right: &str, width: usize) ->
     } else {
         Style::default().fg(theme::INK_SOFT).bg(bg)
     };
-    // 右侧状态/次要信息保持可读（FAINT 只留给纯装饰性 chrome）
     let right_style = Style::default().fg(theme::MUTED).bg(bg);
+    let mark = Span::styled(mark.content, mark.style.bg(bg));
+    let mark_w = str_width(mark.content.as_ref());
 
-    // 右侧次要信息也必须截断，否则长 model id 会把左列挤压到不可读。
     let right_txt = ellipsize_width(right, width.saturating_sub(8));
     let right_w = str_width(&right_txt);
-    let left_w = width.saturating_sub(3 + right_w);
+    let left_w = width.saturating_sub(3 + mark_w + right_w);
     let left_txt = pad_display(&truncate_width(left, left_w), left_w);
-    let used = 2 + left_w + right_w;
+    let used = 2 + mark_w + left_w + right_w;
     Line::from(vec![
         Span::styled(
             bar,
@@ -214,6 +232,7 @@ pub(crate) fn list_row(selected: bool, left: &str, right: &str, width: usize) ->
                 Style::default().bg(bg)
             },
         ),
+        mark,
         Span::styled(format!(" {left_txt}"), left_style),
         Span::styled(right_txt, right_style),
         Span::styled(" ".repeat(width.saturating_sub(used)), Style::default().bg(bg)),
@@ -804,12 +823,26 @@ pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
                 format!(" · 写域{}", task.write_scopes.len())
             };
             // 只展示状态符号与标题，不展示内部 task_id（uuid 对使用者是纯噪音）。
-            let left = format!(
-                "  {} {}{}{}",
-                status_mark, task.subject, blocked_suffix, scopes_suffix
-            );
+            // 勾选标记恒灰（`theme::CHECK`），其余状态符号随整行文字色。
+            let mark_style = if task.status == TuiTaskStatus::Completed {
+                Style::default().fg(theme::CHECK)
+            } else if is_focused {
+                Style::default()
+                    .fg(theme::INK)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::INK_SOFT)
+            };
+            let left = format!("{}{}{}", task.subject, blocked_suffix, scopes_suffix);
             let right = format!("@{owner_str}");
-            lines.push(list_row(is_focused, &left, &right, inner_w));
+            lines.push(list_row_marked(
+                is_focused,
+                // 三个前导空格 + 标记：与旧版 `"  {mark} {subject}"` 单 span 的列位逐字一致。
+                Span::styled(format!("   {status_mark}"), mark_style),
+                &left,
+                &right,
+                inner_w,
+            ));
         }
 
         if total > end {

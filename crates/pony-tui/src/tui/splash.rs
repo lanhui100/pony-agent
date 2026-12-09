@@ -437,7 +437,10 @@ pub const SPLASH_RECENT_LIMIT: usize = 5;
 const SPLASH_RECENT_SECTION_RESERVED_ROWS: usize = 3;
 
 /// 挑选空态页「最近会话」预览条目（最多 `limit` 条）：
-/// 过滤已归档与当前空会话，严格按 `session_list` 最新顺序取前 `limit` 条。
+/// 过滤已归档、当前会话，以及子智能体/队友子会话，严格按 `session_list` 最新顺序取前 `limit` 条。
+///
+/// 子会话过滤与 `/resume` 的 C2 可见性同一口径（[`is_main_session_id`]）：初始化页只应
+/// 展示用户自己的主会话，`subagent-*` / `team-*` / `teammate-*` 一律不出现。
 pub fn splash_recent_sessions(state: &TuiState, limit: usize) -> Vec<&SessionItem> {
     if limit == 0 || state.session_list.is_empty() {
         return Vec::new();
@@ -445,7 +448,9 @@ pub fn splash_recent_sessions(state: &TuiState, limit: usize) -> Vec<&SessionIte
     state
         .session_list
         .iter()
-        .filter(|item| !item.archived && item.id != state.session_id)
+        .filter(|item| {
+            !item.archived && item.id != state.session_id && is_main_session_id(&item.id)
+        })
         .take(limit)
         .collect()
 }
