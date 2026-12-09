@@ -23,6 +23,7 @@ fn test_teammate_bi_directional_communication_and_reply() {
         model_id: None,
         write_scopes: None,
         allowed_tools: None,
+        use_worktree: None,
     }).expect("spawn alice should succeed");
     assert_eq!(alice.member.target, "alice");
 
@@ -36,6 +37,7 @@ fn test_teammate_bi_directional_communication_and_reply() {
         model_id: None,
         write_scopes: None,
         allowed_tools: None,
+        use_worktree: None,
     }).expect("spawn bob should succeed");
     assert_eq!(bob.member.target, "bob");
 

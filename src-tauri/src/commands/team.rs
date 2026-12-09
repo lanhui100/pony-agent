@@ -229,11 +229,7 @@ pub(crate) fn team_create_task(
     .map_err(|e| e.to_string())
 }
 
-/// 派生队友。
-///
-/// 注意：队友侧**暂不支持** `use_worktree` —— 运行时 `SubagentRunRequest.use_worktree` 在队友驱动
-/// 路径（`orchestration.rs` 的队友 turn 请求）仍硬编码 `false`，且 `SpawnTeammateArgs` 无该字段。
-/// 待 P2-5 把该能力接到队友侧后，再在此命令补参数（此处**不**伪造一个不生效的入参）。
+/// 派生队友（`use_worktree` 为写型队友创建独立工作目录，便于并行编译与合入审查）。
 #[tauri::command]
 pub(crate) fn team_spawn_teammate(
     session_id: Option<String>,
@@ -244,6 +240,7 @@ pub(crate) fn team_spawn_teammate(
     context: Option<String>,
     write_scopes: Option<Vec<String>>,
     allowed_tools: Option<Vec<String>>,
+    use_worktree: Option<bool>,
 ) -> Result<Value, String> {
     let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return Err("team_spawn_teammate requires a host session id".to_string());
@@ -258,6 +255,7 @@ pub(crate) fn team_spawn_teammate(
         model_id: None,
         write_scopes,
         allowed_tools,
+        use_worktree,
     };
     let res = pony_agent_core::agent::orchestration::spawn_teammate_in_workspace(args, None)?;
     let _ = sid;

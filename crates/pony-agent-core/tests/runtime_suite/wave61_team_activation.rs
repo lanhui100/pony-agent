@@ -977,6 +977,7 @@ fn spawn_inert_teammate(engine: Arc<ScenarioEngine>, tag: &str) -> (Arc<Scenario
         model_id: None,
         write_scopes: None,
         allowed_tools: None,
+        use_worktree: None,
     })
     .expect("C7 前置失败：spawn_teammate 必须成功");
     assert_eq!(

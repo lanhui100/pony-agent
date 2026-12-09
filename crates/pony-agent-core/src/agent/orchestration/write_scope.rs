@@ -51,6 +51,34 @@ pub(super) fn set_teammate_allowed_tools(target: &str, tools: Option<Vec<String>
     }
 }
 
+/// P2-5：登记/清除 teammate 的独立 worktree 声明（`None` = 清除，回落共享工作区）。
+pub(super) fn set_teammate_use_worktree(target: &str, use_worktree: Option<bool>) {
+    let target = normalize_target(target);
+    if target.is_empty() {
+        return;
+    }
+    let mut g = TEAM_STATE.teammate_use_worktree();
+    let m = g.get_or_insert_with(HashMap::new);
+    if let Some(flag) = use_worktree {
+        m.insert(target, flag);
+    } else {
+        m.remove(&target);
+    }
+}
+
+/// P2-5：读取 teammate 的独立 worktree 声明（缺条目 = `false`，共享工作区）。
+pub(super) fn teammate_use_worktree(target: &str) -> bool {
+    let target = normalize_target(target);
+    if target.is_empty() {
+        return false;
+    }
+    TEAM_STATE
+        .teammate_use_worktree()
+        .as_ref()
+        .and_then(|m| m.get(&target).copied())
+        .unwrap_or(false)
+}
+
 pub(super) fn teammate_allowed_tools(target: &str) -> Option<Vec<String>> {
     let target = normalize_target(target);
     if target.is_empty() {

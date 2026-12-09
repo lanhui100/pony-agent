@@ -167,6 +167,7 @@ fn test_ac04_agent_teams_roster_and_mailbox() {
         model_id: None,
         write_scopes: None,
         allowed_tools: None,
+        use_worktree: None,
     }).expect("spawn_teammate should succeed");
 
     assert_eq!(spawn_res.member.target, "test-evaluator");
@@ -222,6 +223,7 @@ fn test_ac05_message_queuing_and_steering() {
         model_id: None,
         write_scopes: None,
         allowed_tools: None,
+        use_worktree: None,
     }).unwrap();
 
     // 1. 发送普通排队消息 (Queue / FIFO)

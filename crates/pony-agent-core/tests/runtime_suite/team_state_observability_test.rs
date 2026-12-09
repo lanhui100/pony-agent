@@ -117,6 +117,7 @@ fn spawn_args(name: &str, prompt: &str) -> SpawnTeammateArgs {
         model_id: None,
         write_scopes: None,
         allowed_tools: None,
+        use_worktree: None,
     }
 }
 

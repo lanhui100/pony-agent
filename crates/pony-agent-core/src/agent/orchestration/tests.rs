@@ -893,6 +893,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                 model_id: None,
                 write_scopes: Some(vec!["scripts/a.mjs".to_string()]),
                 allowed_tools: None,
+                use_worktree: None,
             },
             &TeamCaller::lead(),
         )
@@ -964,6 +965,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                     model_id: None,
                     write_scopes: Some(vec![scope.to_string()]),
                     allowed_tools: None,
+                    use_worktree: None,
                 },
                 &TeamCaller::lead(),
             )
@@ -1022,6 +1024,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                     model_id: None,
                     write_scopes: Some(vec![scope.to_string()]),
                     allowed_tools: None,
+                    use_worktree: None,
                 },
                 &TeamCaller::lead(),
             )
@@ -1050,6 +1053,48 @@ pub(super) mod subagent_settlement_and_control_tests {
     }
 
     #[test]
+    fn teammate_use_worktree_declaration_defaults_to_shared_and_round_trips() {
+        // P2-5：队友侧 use_worktree 是**显式声明**，缺省必须回落共享工作区（不得默认隔离，
+        // 否则现有队友的写域语义与并发假设全部改变）。
+        let uid = &Uuid::new_v4().simple().to_string()[..8];
+        let name = format!("wt-decl-{uid}");
+        let _cleanup = TeammateCleanupGuard::new([name.clone()]);
+
+        // 未声明 ⇒ false。
+        let _ = spawn_teammate_in_workspace_with_provider_for_host_as(
+            SpawnTeammateArgs {
+                name: name.clone(),
+                role: None,
+                description: "wt default".to_string(),
+                prompt: String::new(),
+                context: None,
+                provider_id: None,
+                model_id: None,
+                write_scopes: None,
+                allowed_tools: None,
+                use_worktree: None,
+            },
+            None,
+            None,
+            Some(&format!("host-wt-{uid}")),
+            &TeamCaller::lead(),
+        )
+        .expect("spawn default");
+        assert!(
+            !teammate_use_worktree(&name),
+            "未声明 use_worktree 必须回落共享工作区"
+        );
+
+        // 声明 true ⇒ 读到 true（驱动路径据此建/复用 worktree）。
+        set_teammate_use_worktree(&name, Some(true));
+        assert!(teammate_use_worktree(&name), "声明 true 必须可读回");
+
+        // 清除 ⇒ 回落 false。
+        set_teammate_use_worktree(&name, None);
+        assert!(!teammate_use_worktree(&name), "清除后必须回落共享工作区");
+    }
+
+    #[test]
     fn teammate_write_scopes_normalizes_mixed_case_target_without_ghost_key() {
         let uid = &Uuid::new_v4().simple().to_string()[..8];
         let raw_name = format!("Mixed Case {uid}");
@@ -1067,6 +1112,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                 model_id: None,
                 write_scopes: Some(vec!["src/norm.rs".to_string()]),
                 allowed_tools: Some(vec!["Read".to_string()]),
+                use_worktree: None,
             },
             None,
             None,

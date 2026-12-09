@@ -71,6 +71,8 @@ struct TeamState {
     teammate_write_scopes: Mutex<Option<HashMap<String, Vec<String>>>>,
     /// 每个 teammate target 派生时声明的工具白名单（`None` 条目 = 沿用默认裁剪工具面）。
     teammate_allowed_tools: Mutex<Option<HashMap<String, Vec<String>>>>,
+    /// P2-5：每个 teammate target 派生时是否声明独立 Git Worktree（缺条目 = 共享工作区）。
+    teammate_use_worktree: Mutex<Option<HashMap<String, bool>>>,
     /// 每个 teammate 最近一次开始/结束运行态的时间戳（供并发写域活性窗判定）。
     teammate_last_active_ms: Mutex<Option<HashMap<String, u64>>>,
 }
@@ -93,6 +95,7 @@ impl TeamState {
             delivery_dedups: Mutex::new(None),
             teammate_write_scopes: Mutex::new(None),
             teammate_allowed_tools: Mutex::new(None),
+            teammate_use_worktree: Mutex::new(None),
             teammate_last_active_ms: Mutex::new(None),
         }
     }
@@ -159,6 +162,10 @@ impl TeamState {
 
     fn teammate_allowed_tools(&self) -> MutexGuard<'_, Option<HashMap<String, Vec<String>>>> {
         recover(&self.teammate_allowed_tools)
+    }
+
+    fn teammate_use_worktree(&self) -> MutexGuard<'_, Option<HashMap<String, bool>>> {
+        recover(&self.teammate_use_worktree)
     }
 
     fn teammate_last_active_ms(&self) -> MutexGuard<'_, Option<HashMap<String, u64>>> {
@@ -305,6 +312,11 @@ pub struct SpawnTeammateArgs {
     /// 可选工具白名单（支持规范名或模型可见名）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_tools: Option<Vec<String>>,
+    /// P2-5：可选为写型队友创建独立 Git Worktree 隔离目录（并行编译/测试互不干扰，
+    /// 改动留在 worktree 内待 Lead 审查合入）。`None`/`Some(false)` = 共享工作区。
+    /// 队友的 `session_id` 跨轮固定，故 worktree 路径按它复用而非每轮新建。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_worktree: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1293,8 +1305,9 @@ fn default_subagent_denied_tools() -> Vec<String> { crate::agent::subagent_runti
 fn normalize_optional_allowed_tools(tools: Option<Vec<String>>) -> Option<Vec<String>> { tools.map(|v| v.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()) }
 pub(crate) use write_scope::peer_write_scopes_for_session;
 use write_scope::{
-    set_teammate_allowed_tools, set_teammate_write_scopes, should_requeue_on_drive_error,
-    teammate_allowed_tools, teammate_write_scopes, touch_teammate_activity,
+    set_teammate_allowed_tools, set_teammate_use_worktree, set_teammate_write_scopes,
+    should_requeue_on_drive_error, teammate_allowed_tools, teammate_use_worktree,
+    teammate_write_scopes, touch_teammate_activity,
 };
 
 pub fn subagent_in_workspace_with_context(
@@ -1473,6 +1486,8 @@ pub fn subagent_in_workspace_with_cancellation(
                 max_tokens: None,
                 cancellation: bg_cancellation.as_ref(),
                 use_worktree,
+                // 子智能体每轮一个新 session_id，路径天然不冲突 ⇒ 保持既有「每轮新建」语义。
+                worktree_reuse: false,
                 role_preset: None,
                 peer_write_scopes: None,
             };
@@ -1512,6 +1527,8 @@ pub fn subagent_in_workspace_with_cancellation(
         max_tokens: None,
         cancellation: parent_cancellation,
         use_worktree,
+        // 同上：子智能体保持每轮新建语义。
+        worktree_reuse: false,
         role_preset: None,
         peer_write_scopes: None,
     };
@@ -1733,9 +1750,12 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     let pre_target = normalize_target(&args.name);
     let prev_scopes = if pre_target.is_empty() { None } else { teammate_write_scopes(&pre_target) };
     let prev_tools = if pre_target.is_empty() { None } else { teammate_allowed_tools(&pre_target) };
+    let prev_worktree = if pre_target.is_empty() { None } else { Some(teammate_use_worktree(&pre_target)) };
+    let declared_use_worktree = args.use_worktree;
     if !pre_target.is_empty() {
         set_teammate_write_scopes(&pre_target, normalized_write_scopes.clone());
         set_teammate_allowed_tools(&pre_target, normalized_allowed_tools.clone());
+        set_teammate_use_worktree(&pre_target, declared_use_worktree);
     }
 
     let auto_drive = crate::agent::subagent_runtime::active_subagent_engine().is_some();
@@ -1745,6 +1765,7 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
             if !pre_target.is_empty() {
                 set_teammate_write_scopes(&pre_target, prev_scopes);
                 set_teammate_allowed_tools(&pre_target, prev_tools);
+                set_teammate_use_worktree(&pre_target, prev_worktree);
             }
             return Err(err);
         }
@@ -1760,6 +1781,7 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     if target != pre_target {
         set_teammate_write_scopes(&target, normalized_write_scopes);
         set_teammate_allowed_tools(&target, normalized_allowed_tools);
+        set_teammate_use_worktree(&target, declared_use_worktree);
     }
     // W3 trace：同名 target 再派生时覆盖（与 provider/会话登记同源语义）。
     if let Some(parent_traceparent) = parent_traceparent {
@@ -3194,7 +3216,9 @@ pub fn drive_teammate_turn_in(
                 max_tool_followups: None,
                 max_tokens: None,
                 cancellation: None,
-                use_worktree: false,
+                // P2-5：队友可声明独立 worktree；跨轮 session_id 固定 ⇒ 必须复用而非新建。
+                use_worktree: teammate_use_worktree(target),
+                worktree_reuse: true,
                 role_preset: None,
                 peer_write_scopes: None,
             };

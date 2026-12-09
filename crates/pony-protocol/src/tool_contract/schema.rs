@@ -626,7 +626,8 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     },
                     "context": { "type": "string", "description": "fresh 或 fork，默认 fresh" },
                     "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单；省略则继承父工作区全写权限，空数组 [] 表示严格只读" },
-                    "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用队友默认裁剪工具面" }
+                    "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用队友默认裁剪工具面" },
+                    "use_worktree": { "type": "boolean", "description": "可选：为写型队友创建独立 Git Worktree 隔离工作目录（并行编译/测试互不干扰，改动留在 worktree 内待审查合入）。同一队友跨轮复用同一目录；省略或 false 表示共享工作区" }
                 },
                 "required": ["name", "description", "prompt"],
                 "additionalProperties": false

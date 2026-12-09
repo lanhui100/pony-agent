@@ -90,6 +90,9 @@ pub struct SubagentRunRequest<'a> {
     pub cancellation: Option<&'a Arc<pony_protocol::budget::CancellationToken>>,
     /// 阶段 ③：是否为写型子智能体创建独立 Git Worktree 隔离目录。
     pub use_worktree: bool,
+    /// 跨轮续写：worktree 路径已存在时**复用**而非新建（队友的 `session_id` 跨轮固定，
+    /// 每轮新建会撞 `fatal: already exists`）。`false` = 保持既有「每轮新建」语义（子智能体）。
+    pub worktree_reuse: bool,
     /// P1-1：可选会话级角色权限预设（合并工具白/黑名单与默认步数/Token预算上限）。
     pub role_preset: Option<pony_tools::governed_executor::SessionRolePreset>,
     /// 共享工作区并发场景下，同期其他队友的合法写域（仅用于后置 git 快照去噪，不放宽本代理工具级写域拦截）。
@@ -118,6 +121,7 @@ impl<'a> SubagentRunRequest<'a> {
             max_tokens: None,
             cancellation: None,
             use_worktree: false,
+            worktree_reuse: false,
             role_preset: None,
             peer_write_scopes: None,
         }
@@ -1031,7 +1035,11 @@ impl HostTurnEngine {
         // 2) prompt 体积门 + 有界优先级并发门：引擎是许可的唯一真源（Guard Drop 归还许可）。
         let inflight = self.acquire_turn_permit(request, &session_id, child_token.as_ref())?;
         let mut worktree_lease = if request.use_worktree {
-            Some(GitWorktreeLease::create(&workspace_root, &session_id)?)
+            Some(if request.worktree_reuse {
+                GitWorktreeLease::acquire_or_create(&workspace_root, &session_id)?
+            } else {
+                GitWorktreeLease::create(&workspace_root, &session_id)?
+            })
         } else {
             None
         };
@@ -1770,6 +1778,71 @@ impl GitWorktreeLease {
         })
     }
 
+    /// 取得或复用 worktree 租约（队友跨轮续写用）。
+    ///
+    /// 与 [`Self::create`] 的差异：`create` 对已存在路径直接失败（`git worktree add` 报
+    /// `fatal: '<path>' already exists`）。**队友的 session_id 跨轮固定**，若每轮都 `create`，
+    /// 第二轮起必然失败——这正是把 `use_worktree` 接到队友侧前必须先解决的问题。
+    ///
+    /// 复用条件（全部满足才复用，否则按 `create` 走并如实报错）：
+    /// 1. 目标路径已存在且是目录；
+    /// 2. `git worktree list` 确认它就是**本仓库**登记的 worktree（防止把无关目录当工作区）。
+    ///
+    /// 复用的租约**不会**在 Drop 时被清理（`keep = true`）：队友的改动要留给后续轮次与 Lead 审查，
+    /// 清理责任在显式的成员移除流程（当前尚无该 API，见审计 P1-5）。
+    pub fn acquire_or_create(workspace_root: &Path, lease_id: &str) -> Result<Self, String> {
+        let toplevel = std::process::Command::new("git")
+            .args(["rev-parse", "--show-toplevel"])
+            .current_dir(workspace_root)
+            .output()
+            .map_err(|err| format!("worktree_git_failed: failed to run git rev-parse: {err}"))?;
+        if !toplevel.status.success() {
+            return Err(format!(
+                "worktree_not_git_repo: `{}` is not a git repository",
+                workspace_root.display()
+            ));
+        }
+        let repo_root = PathBuf::from(String::from_utf8_lossy(&toplevel.stdout).trim());
+        let safe_id: String = lease_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        if safe_id.is_empty() {
+            // 空 id 落到随机路径，本就无法跨轮复用，直接走 create 语义。
+            return Self::create(workspace_root, lease_id);
+        }
+        let worktree_path = repo_root.join(".tmp").join("worktrees").join(&safe_id);
+        if worktree_path.is_dir() && Self::is_registered_worktree(&repo_root, &worktree_path) {
+            return Ok(Self {
+                repo_root,
+                worktree_path,
+                // 复用即保留：跨轮改动必须留存，不能被本轮 Drop 清掉。
+                keep: true,
+            });
+        }
+        Self::create(workspace_root, lease_id)
+    }
+
+    /// 确认 `path` 是本仓库 `git worktree list` 里登记的工作区（避免把任意目录当 worktree 复用）。
+    fn is_registered_worktree(repo_root: &Path, path: &Path) -> bool {
+        let Ok(output) = std::process::Command::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(repo_root)
+            .output()
+        else {
+            return false;
+        };
+        if !output.status.success() {
+            return false;
+        }
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let wanted = path.to_string_lossy();
+        listing
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .any(|entry| entry.trim() == wanted.trim())
+    }
+
     pub fn worktree_path(&self) -> &Path {
         &self.worktree_path
     }
@@ -2457,5 +2530,93 @@ mod tests {
         let resolved = active_subagent_engine().expect("inner InheritGlobal must resolve outer Bound");
         let out = resolved.run_turn("probe", 1000).expect("dummy ok");
         assert_eq!(out.final_text, "outer-bound");
+    }
+
+    /// P2-5：队友的 `session_id` 跨轮固定，`GitWorktreeLease::create` 对已存在路径会报
+    /// `fatal: already exists` —— 第二轮起队友会全灭。`acquire_or_create` 必须复用同一目录。
+    #[test]
+    fn worktree_lease_reuses_existing_path_across_turns() {
+        let repo = std::env::temp_dir().join(format!(
+            "pony-wt-reuse-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&repo).expect("mkdir repo");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .expect("run git")
+        };
+        assert!(git(&["init", "-q", "."]).status.success(), "git init");
+        assert!(
+            git(&["commit", "-q", "--allow-empty", "-m", "init"])
+                .status
+                .success(),
+            "git commit"
+        );
+
+        let lease_id = format!("teammate-{}", Uuid::new_v4().simple());
+
+        // 第一轮：新建。
+        let first = GitWorktreeLease::acquire_or_create(&repo, &lease_id)
+            .expect("first turn must create the worktree");
+        let first_path = first.worktree_path().to_path_buf();
+        assert!(first_path.is_dir(), "worktree dir must exist");
+        // 保留（队友改动要留给后续轮次与 Lead 审查），Drop 不得清理。
+        let mut first = first;
+        first.keep();
+        drop(first);
+        assert!(
+            first_path.is_dir(),
+            "keep() 后 Drop 不得删除 worktree（跨轮要复用）"
+        );
+
+        // 第二轮：同 lease_id 必须复用同一路径，而不是报 already exists。
+        let second = GitWorktreeLease::acquire_or_create(&repo, &lease_id)
+            .expect("second turn must reuse, not fail with `already exists`");
+        assert_eq!(
+            second.worktree_path(),
+            first_path.as_path(),
+            "跨轮必须复用同一 worktree 路径"
+        );
+        // 复用的租约自带 keep，Drop 后目录仍在。
+        drop(second);
+        assert!(first_path.is_dir(), "复用租约 Drop 后目录必须保留");
+
+        // 对照：旧入口对同一路径必然失败（证明复用逻辑确有必要）。
+        assert!(
+            GitWorktreeLease::create(&repo, &lease_id).is_err(),
+            "create 对已存在路径必须失败——这正是队友每轮新建会全灭的原因"
+        );
+
+        // 收尾：显式移除，避免污染临时目录。
+        let _ = std::process::Command::new("git")
+            .args(["worktree", "remove", "--force"])
+            .arg(&first_path)
+            .current_dir(&repo)
+            .output();
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// 非 git 仓库必须 fail-closed（不得静默降级为共享工作区）。
+    #[test]
+    fn worktree_lease_rejects_non_git_workspace() {
+        let dir = std::env::temp_dir().join(format!(
+            "pony-wt-nogit-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let err = GitWorktreeLease::acquire_or_create(&dir, "some-id")
+            .expect_err("non-git workspace must be rejected");
+        assert!(
+            err.contains("worktree_not_git_repo"),
+            "必须如实报 not_git_repo，实际：{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
