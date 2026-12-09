@@ -330,6 +330,7 @@ static PRIMITIVE_DISPATCH_TABLE: &[(&str, PrimitiveDispatchFn)] = &[
     (TOOL_TEAM_TASK_CREATE, orchestration_bridge_handler),
     (TOOL_TEAM_TASK_UPDATE, orchestration_bridge_handler),
     (TOOL_TEAM_TASK_LIST, orchestration_bridge_handler),
+    (TOOL_TEAM_TASK_GET, orchestration_bridge_handler),
     (TOOL_ACP_DELEGATE, orchestration_bridge_handler),
 ];
 

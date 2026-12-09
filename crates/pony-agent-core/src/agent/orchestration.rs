@@ -501,6 +501,17 @@ pub enum TeamTaskAction {
     Delete,
     Edit,
     SetDependencies,
+    /// 已完成任务回退为待认领（**仅 Lead**）。
+    ///
+    /// 补齐 `completed` 终态的回程票：任务被判「完成」后发现没做完（或验收不通过）时，
+    /// 此前只能 `delete` 再重建，任务 id 与历史依赖链全部丢失。
+    Reopen,
+    /// 把进行中任务改派给另一个成员（**仅 Lead**）。
+    ///
+    /// 补齐「owner 卡死」：队友 failed/interrupted 后任务仍挂在它名下，
+    /// 其他人无法 `claim`（`task is owned by`），此前只能 Lead 先 `release` 再让对方 `claim`，
+    /// 两次 CAS 之间可能被抢。
+    Reassign,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -801,6 +812,39 @@ pub fn team_task_list_for_session(host_session_id: &str) -> Result<TeamTaskListR
         list.tasks.clear();
     }
     Ok(list)
+}
+
+/// 某宿主会话名下的单个 team task（**模型可见路径必须走这一支**）。
+///
+/// 与 [`team_task_get`] 同源，只多一道宿主归属校验：任务归属登记表里查不到该任务、或
+/// 归属其他宿主会话 ⇒ 一律按「不存在」拒绝（fail-closed，不泄露「任务存在但不属于你」）。
+///
+/// **deleted 语义**：已删除任务按「不存在」拒绝，与 [`team_task_list_for_session`] 的过滤口径
+/// 一致 —— 列表里看不到的任务，单条查询也不该拿到，否则 `get` 会成为绕过 `delete` 终态的后门。
+pub fn team_task_get_for_session(
+    args: TeamTaskGetArgs,
+    host_session_id: &str,
+) -> Result<TeamTaskItem, String> {
+    let host_session_id = host_session_id.trim();
+    if host_session_id.is_empty() {
+        // 无宿主上下文 ⇒ 归属不可证，按严格隔离拒绝（与 `team_task_list_for_session`
+        // 空宿主回落到全量的口径不同：读单条没有「本会话」可谈，宁可拒绝）。
+        return Err("team task lookup requires a known host session".to_string());
+    }
+    let task = team_task_get(args)?;
+    if task.status == "deleted" {
+        return Err(format!("Task not found: {}", task.task_id));
+    }
+    let lock = TEAM_STATE.team_task_host_sessions();
+    let owned = lock
+        .as_ref()
+        .and_then(|map| map.get(&task.task_id))
+        .is_some_and(|owner| owner == host_session_id);
+    if !owned {
+        // 不区分「无归属登记」与「属于别的会话」：两者都只回同一个错误，避免存在性泄露。
+        return Err(format!("Task not found: {}", task.task_id));
+    }
+    Ok(task)
 }
 
 /// W3 trace：登记 target 的宿主 traceparent（`lead`/空值/非法值忽略 —— fail-closed 保持 root）。
@@ -2881,6 +2925,47 @@ pub fn team_task_update_as(
             }
             next.blocked_by = deps;
         }
+        TeamTaskAction::Reopen => {
+            // 仅 Lead：回退他人已交付的工作会绕过验收，属编排权而非执行权。
+            if !caller.is_lead {
+                return Err("only the Team Lead can reopen a completed task".to_string());
+            }
+            if snapshot.status != "completed" {
+                return Err(format!(
+                    "only a completed task can be reopened (task {} is {})",
+                    snapshot.task_id, snapshot.status
+                ));
+            }
+            // 回到 `pending` 且清空 owner：任务须被重新认领，而不是继续挂在原生产者名下
+            // （否则 reopen 后没人能 claim，等于没回退）。
+            next.status = "pending".to_string();
+            next.owner = None;
+        }
+        TeamTaskAction::Reassign => {
+            // 仅 Lead：改派等于替别人交出任务，属编排权。
+            if !caller.is_lead {
+                return Err("only the Team Lead can reassign a task".to_string());
+            }
+            if snapshot.status != "in_progress" {
+                return Err(format!(
+                    "only an in-progress task can be reassigned (task {} is {})",
+                    snapshot.task_id, snapshot.status
+                ));
+            }
+            let new_owner = args
+                .owner
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| "reassign requires owner".to_string())?;
+            // 目标必须是已登记成员，避免把任务挂到不存在的名字上（owner 卡死的另一种形态）。
+            if !map_is_registered_member(new_owner) {
+                return Err(format!(
+                    "reassign target `{new_owner}` is not a registered team member"
+                ));
+            }
+            next.owner = Some(new_owner.to_string());
+        }
     }
 
     next.revision = snapshot.revision + 1;
@@ -2888,6 +2973,24 @@ pub fn team_task_update_as(
     drop(lock);
     bump_team_activity();
     Ok(next)
+}
+
+/// 判定 `name` 是否为已登记的团队成员（含伪成员 `lead`）。
+///
+/// `reassign` 用它拒绝把任务挂到不存在的名字上——那会让任务进入另一种「owner 卡死」：
+/// 名字不在名册里，任何人都无法通过 `claim` 的 `owner` 校验接手。
+fn map_is_registered_member(name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    if name == LEAD_TARGET {
+        return true;
+    }
+    TEAM_STATE
+        .teammates()
+        .as_ref()
+        .is_some_and(|members| members.contains_key(&normalize_target(name)))
 }
 
 /// 等待队友活动（对齐 DSH wait_agent 边沿机制）

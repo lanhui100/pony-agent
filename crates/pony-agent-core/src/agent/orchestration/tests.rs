@@ -1191,3 +1191,205 @@ pub(super) mod cross_session_authorization_tests {
             .and_then(|map| map.remove("xhost-registered"));
     }
 }
+
+// ─────────────────────────── P2-3：reopen / reassign 状态机用例 ───────────────────────────
+//
+// 两个动作都只给 Lead：回退他人已交付的工作、替别人交出任务属**编排权**而非执行权。
+// 补的是两条此前不存在的回程票：
+// - `completed` 是终态 → 验收不通过时只能 delete 重建（任务 id 与依赖链全丢）；
+// - 队友 failed 后任务仍挂它名下 → 别人无法 claim（`task is owned by`）。
+
+#[cfg(test)]
+pub(super) mod task_reopen_reassign_tests {
+    use super::super::*;
+
+    struct TaskCleanup(&'static str);
+    impl Drop for TaskCleanup {
+        fn drop(&mut self) {
+            if let Some(map) = TEAM_STATE.tasks().as_mut() {
+                map.remove(self.0);
+            }
+            if let Some(map) = TEAM_STATE.team_task_host_sessions().as_mut() {
+                map.remove(self.0);
+            }
+        }
+    }
+
+    fn seed_task(id: &str, status: &str, owner: Option<&str>) {
+        let mut lock = TEAM_STATE.tasks();
+        let map = lock.get_or_insert_with(HashMap::new);
+        map.insert(
+            id.to_string(),
+            TeamTaskItem {
+                task_id: id.to_string(),
+                subject: format!("task {id}"),
+                description: "d".to_string(),
+                status: status.to_string(),
+                owner: owner.map(str::to_string),
+                revision: 1,
+                write_scopes: Vec::new(),
+                blocked_by: Vec::new(),
+                created_at_ms: 1,
+            },
+        );
+    }
+
+    fn update_args(id: &str, action: TeamTaskAction, owner: Option<&str>) -> TeamTaskUpdateArgs {
+        TeamTaskUpdateArgs {
+            task_id: id.to_string(),
+            expected_revision: 1,
+            action,
+            owner: owner.map(str::to_string),
+            subject: None,
+            description: None,
+            write_scopes: None,
+            blocked_by: None,
+        }
+    }
+
+    fn teammate_caller(name: &str) -> TeamCaller {
+        TeamCaller {
+            name: name.to_string(),
+            is_lead: false,
+            resolved: true,
+        }
+    }
+
+    #[test]
+    fn reopen_returns_completed_task_to_pending_and_clears_owner() {
+        let id = "reopen-completed";
+        let _cleanup = TaskCleanup(id);
+        seed_task(id, "completed", Some("worker-a"));
+
+        let out = team_task_update_as(
+            update_args(id, TeamTaskAction::Reopen, None),
+            &TeamCaller::lead(),
+        )
+        .expect("Lead 必须能把已完成任务回退为待认领");
+        assert_eq!(out.status, "pending", "reopen 后必须回到 pending");
+        assert!(
+            out.owner.is_none(),
+            "reopen 必须清空 owner，否则没人能重新 claim（等于没回退）：{:?}",
+            out.owner
+        );
+        assert_eq!(out.revision, 2, "CAS revision 必须递增");
+    }
+
+    #[test]
+    fn reopen_rejects_non_completed_tasks() {
+        for status in ["pending", "in_progress"] {
+            let id = match status {
+                "pending" => "reopen-pending",
+                _ => "reopen-in-progress",
+            };
+            let _cleanup = TaskCleanup(id);
+            seed_task(id, status, None);
+
+            let err = team_task_update_as(
+                update_args(id, TeamTaskAction::Reopen, None),
+                &TeamCaller::lead(),
+            )
+            .expect_err("只有已完成任务可 reopen");
+            assert!(
+                err.contains("only a completed task can be reopened"),
+                "{status} 状态必须被拒：{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn reopen_and_reassign_are_lead_only() {
+        let id = "reopen-teammate-denied";
+        let _cleanup = TaskCleanup(id);
+        seed_task(id, "completed", Some("worker-a"));
+
+        let err = team_task_update_as(
+            update_args(id, TeamTaskAction::Reopen, None),
+            &teammate_caller("worker-b"),
+        )
+        .expect_err("队友不得回退他人已交付的工作");
+        assert!(
+            err.contains("only the Team Lead can reopen"),
+            "reopen 必须仅限 Lead：{err}"
+        );
+
+        let id2 = "reassign-teammate-denied";
+        let _cleanup2 = TaskCleanup(id2);
+        seed_task(id2, "in_progress", Some("worker-a"));
+        let err = team_task_update_as(
+            update_args(id2, TeamTaskAction::Reassign, Some("worker-b")),
+            &teammate_caller("worker-b"),
+        )
+        .expect_err("队友不得自行改派");
+        assert!(
+            err.contains("only the Team Lead can reassign"),
+            "reassign 必须仅限 Lead：{err}"
+        );
+    }
+
+    #[test]
+    fn reassign_moves_owner_and_rejects_unknown_or_wrong_state() {
+        let id = "reassign-in-progress";
+        let _cleanup = TaskCleanup(id);
+        seed_task(id, "in_progress", Some("worker-a"));
+        {
+            let mut lock = TEAM_STATE.teammates();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                "worker-b".to_string(),
+                TeammateMember {
+                    target: "worker-b".to_string(),
+                    name: "worker-b".to_string(),
+                    role: "executor".to_string(),
+                    status: TeammateStatus::Inactive,
+                    description: String::new(),
+                    is_driving: false,
+                    last_error: None,
+                },
+            );
+        }
+
+        let out = team_task_update_as(
+            update_args(id, TeamTaskAction::Reassign, Some("worker-b")),
+            &TeamCaller::lead(),
+        )
+        .expect("Lead 必须能把进行中任务改派给已登记成员");
+        assert_eq!(
+            out.owner.as_deref(),
+            Some("worker-b"),
+            "owner 必须换成改派目标"
+        );
+
+        // 目标不是已登记成员 ⇒ 拒绝（否则任务挂到不存在的名字上，又卡死一次）。
+        let err = team_task_update_as(
+            TeamTaskUpdateArgs {
+                expected_revision: 2,
+                ..update_args(id, TeamTaskAction::Reassign, Some("ghost-worker"))
+            },
+            &TeamCaller::lead(),
+        )
+        .expect_err("改派目标必须是已登记成员");
+        assert!(
+            err.contains("is not a registered team member"),
+            "未登记成员必须被拒：{err}"
+        );
+
+        // 非进行中任务不可改派。
+        let id2 = "reassign-pending";
+        let _cleanup2 = TaskCleanup(id2);
+        seed_task(id2, "pending", None);
+        let err = team_task_update_as(
+            update_args(id2, TeamTaskAction::Reassign, Some("worker-b")),
+            &TeamCaller::lead(),
+        )
+        .expect_err("只有进行中任务可改派");
+        assert!(
+            err.contains("only an in-progress task can be reassigned"),
+            "pending 状态必须被拒：{err}"
+        );
+
+        if let Some(map) = TEAM_STATE.teammates().as_mut() {
+            map.remove("worker-b");
+        }
+    }
+}

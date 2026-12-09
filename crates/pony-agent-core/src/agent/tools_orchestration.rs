@@ -27,6 +27,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             TOOL_TEAM_TASK_CREATE => execute_team_task_create(router, call, context),
             TOOL_TEAM_TASK_UPDATE => execute_team_task_update(router, call, context),
             TOOL_TEAM_TASK_LIST => execute_team_task_list(router, call, context),
+            TOOL_TEAM_TASK_GET => execute_team_task_get(router, call, context),
             _ => return None,
         };
         Some(res)
@@ -709,6 +710,52 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                 duration_ms: 0,
             },
             Err(err) => error_result(TOOL_TEAM_TASK_LIST, "task_list_failed", err, None),
+        }
+    }
+
+    fn execute_team_task_get(_router: &pony_tools::tools::ToolRouter, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
+        if !subagent_runtime_wired() {
+            return capability_unavailable_result(TOOL_TEAM_TASK_GET);
+        }
+
+        // 授权面 fail-closed：身份未确证的调用者不得读任务。
+        if let Err(err) = crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref()).require_resolved() {
+            return error_result(TOOL_TEAM_TASK_GET, "task_get_unauthorized", err, None);
+        }
+        let args: Result<TeamTaskGetArgs, _> = serde_json::from_value(call.arguments.clone());
+        let args = match args {
+            Ok(args) => args,
+            Err(err) => {
+                return error_result(
+                    TOOL_TEAM_TASK_GET,
+                    "invalid_arguments",
+                    format!("Failed to parse team_task_get arguments: {err}"),
+                    None,
+                )
+            }
+        };
+        // 跨会话隔离：单条读取同样按宿主会话过滤，且已删除任务按「不存在」拒绝
+        // （与 `team_task_list_for_session` 口径一致，避免 `get` 成为绕过 `delete` 终态的后门）。
+        let Some(host) = crate::agent::orchestration::host_session_for_caller(context.session_id.as_deref()) else {
+            return error_result(
+                TOOL_TEAM_TASK_GET,
+                "task_get_unauthorized",
+                "team task lookup requires a known host session".to_string(),
+                None,
+            );
+        };
+        match crate::agent::orchestration::team_task_get_for_session(args, &host) {
+            Ok(res) => ToolResult {
+                tool_name: TOOL_TEAM_TASK_GET.to_string(),
+                status: "ok".to_string(),
+                output: json_string(json!({
+                    "ok": true,
+                    "tool": TOOL_TEAM_TASK_GET,
+                    "result": res,
+                })),
+                duration_ms: 0,
+            },
+            Err(err) => error_result(TOOL_TEAM_TASK_GET, "task_get_failed", err, None),
         }
     }
 // ───────────────────────────── B150/P1：acp_delegate 实现细节 ─────────────────────────────

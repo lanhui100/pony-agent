@@ -749,12 +749,12 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     },
                     "action": {
                         "type": "string",
-                        "enum": ["claim", "complete", "release", "delete"],
-                        "description": "要执行的流转操作"
+                        "enum": ["claim", "complete", "release", "delete", "reopen", "reassign"],
+                        "description": "要执行的流转操作。reopen（已完成→待认领）与 reassign（改派进行中任务）仅 Team Lead 可用"
                     },
                     "owner": {
                         "type": "string",
-                        "description": "认领人名称（action 为 claim 时使用）"
+                        "description": "认领人名称（action 为 claim 时使用）；action 为 reassign 时为改派目标成员名（必填）"
                     }
                 },
                 "required": ["task_id", "expected_revision", "action"],
@@ -767,6 +767,21 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {},
+                "additionalProperties": false
+            })),
+        },
+        ToolDefinition {
+            name: TOOL_TEAM_TASK_GET,
+            description: "按 ID 读取团队看板上单个任务的完整内容（含 description / write_scopes / blocked_by）。批量读用 team_task_list；本工具用于确认某条任务的最新 revision 与依赖，避免把整块看板拉进上下文。已删除或不属于本会话的任务按「不存在」拒绝。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "目标任务 ID"
+                    }
+                },
+                "required": ["task_id"],
                 "additionalProperties": false
             })),
         },
