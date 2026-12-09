@@ -452,6 +452,8 @@ fn task_row(task: &TuiTask, completed_ids: &HashSet<&str>) -> Row {
 
 /// 队友可进入提示（逐字冻结，供渲染与测试共用）。
 pub(crate) const AGENTS_HINT: &str = "↑↓ 选择 · Enter 进入会话 · Ctrl+↑ 返回主会话";
+/// 流式期 Agents 页签底部提示：明确告知当前不可切会话，避免与实际拦截行为矛盾。
+pub(crate) const AGENTS_STREAMING_HINT: &str = "↑↓ 选择 · 本轮进行中暂不可切换会话 · Esc 关闭";
 
 fn has_non_main_agent_sections(state: &TuiState) -> bool {
     let has_teammates = state
@@ -543,7 +545,12 @@ fn agents_rows(state: &TuiState) -> Vec<Row> {
     }
     if pick_index > 0 {
         rows.push(gap_row());
-        rows.push(simple_row(AGENTS_HINT, style_faint()));
+        let hint = if state.is_streaming || state.turn_in_flight {
+            AGENTS_STREAMING_HINT
+        } else {
+            AGENTS_HINT
+        };
+        rows.push(simple_row(hint, style_faint()));
     }
     rows
 }

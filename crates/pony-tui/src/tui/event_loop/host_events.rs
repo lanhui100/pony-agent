@@ -395,6 +395,7 @@ UiEvent::TurnSuspended { .. } => {
     ctx.state.status_text = "等待用户输入确认...".to_string();
     // B220：挂起期在等**用户**，不是在等上游 ⇒ 静默窗口退出（否则会误报上游告警）。
     ctx.state.upstream_idle.reset();
+    ctx.state.clear_switch_blocked_notice();
     let _ = sync_pending_control_request(&mut ctx.state, &ctx.control_plane);
 }
 UiEvent::GoalAutoStartAborted { session_id } => {
@@ -404,6 +405,7 @@ UiEvent::GoalAutoStartAborted { session_id } => {
         ctx.state.streaming_turn_id = None;
         ctx.state.status_dwell.reset();
         ctx.state.upstream_idle.reset();
+        ctx.state.clear_switch_blocked_notice();
         ctx.stop_sequence.reset();
         ctx.state.transition_runtime_mode(RuntimeMode::Ready);
     }

@@ -508,8 +508,9 @@ fn middle_segment(state: &TuiState) -> Option<(String, Style)> {
     if notice.is_some() {
         return notice;
     }
+    let queued = state.queued_count();
     queue_indicator_line(
-        state.queued_count(),
+        queued,
         state
             .queue_notice
             .as_ref()
@@ -518,12 +519,30 @@ fn middle_segment(state: &TuiState) -> Option<(String, Style)> {
         state.is_streaming,
         matches!(state.runtime_mode, RuntimeMode::ExecutingTool(_)),
     )
-    .map(|indicator| {
-        (
-            truncate_width(&indicator, 34),
-            Style::default().fg(theme::GHOST),
-        )
-    })
+    .and_then(|indicator| truncate_queue_indicator(&indicator, queued, 34))
+    .map(|indicator| (indicator, Style::default().fg(theme::GHOST)))
+}
+
+/// 中槽队列段裁剪：复用 `queue_indicator_line` 的唯一拼接产出；当 `notice · 排队 N 条`
+/// 超宽时优先裁剪前缀 notice、保留尾部排队计数，且永不返回空串。
+fn truncate_queue_indicator(indicator: &str, queued: usize, max_width: usize) -> Option<String> {
+    if str_width(indicator) <= max_width {
+        return (!indicator.is_empty()).then(|| indicator.to_string());
+    }
+    if let Some(count_label) = queued_status_label(queued) {
+        let suffix = format!(" · {count_label}");
+        if let Some(notice_prefix) = indicator.strip_suffix(&suffix) {
+            let suffix_w = str_width(&suffix);
+            let out = if max_width > suffix_w + 4 {
+                format!("{}{suffix}", truncate_width(notice_prefix, max_width - suffix_w))
+            } else {
+                truncate_width(&count_label, max_width)
+            };
+            return (!out.is_empty()).then_some(out);
+        }
+    }
+    let out = truncate_width(indicator, max_width);
+    (!out.is_empty()).then_some(out)
 }
 
 /// 右槽候选段（顺序 = 保留优先级）：模型 · 档位 → 权限 · 级别。

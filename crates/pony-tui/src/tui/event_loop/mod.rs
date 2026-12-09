@@ -276,6 +276,15 @@ pub(crate) fn tui_event_loop(
         {
             ctx.dirty = true;
         }
+        let in_flight_now =
+            crate::tui::runtime_bridge::is_turn_loop_in_flight(&ctx.turn_loop_in_flight, &ctx.state.session_id);
+        if ctx.state.turn_in_flight != in_flight_now {
+            ctx.state.turn_in_flight = in_flight_now;
+            if !in_flight_now && !ctx.state.is_streaming {
+                ctx.state.clear_switch_blocked_notice();
+            }
+            ctx.dirty = true;
+        }
         if ctx.dirty {
             ctx.terminal.draw(|f| ui(f, &mut ctx.state))?;
             ctx.dirty = false;

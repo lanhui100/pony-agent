@@ -25,6 +25,10 @@ use crate::tui::{
     vertical_cursor_target,
 };
 
+/// 流式/在飞轮次期间拦截会话切换的统一提示文案（供 `session_ops` 写入与终态精准清理共用）。
+pub(crate) const SUB_SESSION_SWITCH_BLOCKED_NOTICE: &str =
+    "本轮进行中：先停止或等待结束后再切换会话";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageRole {
     User,
@@ -478,6 +482,9 @@ pub struct TuiState {
     /// 只用于「连续上下移动不横向漂移」，不参与渲染。
     pub input_desired_col: Option<usize>,
     pub is_streaming: bool,
+    /// 当前会话是否存在在飞轮次线程（含 goal 跨轮间隙 `!is_streaming && in_flight`），
+    /// 由事件循环绘制前从 `TurnLoopInFlightRegistry` 同步，供抽屉提示与拦截守卫保持一致。
+    pub turn_in_flight: bool,
     /// AI 标题自动生成是否已在飞（防每轮 StreamCompleted 重复并发发起）。
     pub auto_title_in_flight: bool,
     pub spinner_tick: usize,
@@ -757,6 +764,7 @@ impl Default for TuiState {
             input_cursor: 0,
             input_desired_col: None,
             is_streaming: false,
+            turn_in_flight: false,
             auto_title_in_flight: false,
             spinner_tick: 0,
             session_id: new_session_id(),
@@ -994,6 +1002,7 @@ impl TuiState {
     ) {
         self.status_text = status_line;
         self.goal_rounds_stopped = Some(reason);
+        self.clear_switch_blocked_notice();
     }
 
     /// wave-60 §C9：`turn:stop_requested` 驱动的**纯状态迁移** —— 只进入「正在停止…」。
@@ -1054,6 +1063,7 @@ impl TuiState {
         self.status_dwell.reset();
         // 等待窗口同属本轮瞬时态，终态必须退出（不得跨轮残留等待词）。
         self.upstream_idle.reset();
+        self.clear_switch_blocked_notice();
         self.transition_runtime_mode(RuntimeMode::Ready);
         self.status_text = match stop_reason {
             Some("user") => "已停止（用户中断）".to_string(),
@@ -1131,6 +1141,7 @@ impl TuiState {
         self.active_assistant_index = None;
         self.status_text = "Ready".to_string();
         self.is_streaming = false;
+        self.turn_in_flight = false;
         self.turn_started_at = None;
         self.runtime_mode = RuntimeMode::Ready;
         self.turn_usage = None;
@@ -1454,6 +1465,24 @@ impl TuiState {
         self.clear_provider_retry();
         self.status_dwell.reset();
         self.upstream_idle.reset();
+        self.clear_switch_blocked_notice();
+    }
+
+    /// 轮次结束或停止后精准清理「本轮进行中不可切换会话」提示，避免过时提示残留到终态，
+    /// 同时保留其它无关的队列提示（如「已加入队列」）。
+    pub(crate) fn clear_switch_blocked_notice(&mut self) {
+        if matches!(
+            self.queue_notice.as_ref(),
+            Some((text, _)) if text == SUB_SESSION_SWITCH_BLOCKED_NOTICE
+        ) {
+            self.queue_notice = None;
+        }
+        if matches!(
+            self.status_notice.as_ref(),
+            Some((text, _)) if text == SUB_SESSION_SWITCH_BLOCKED_NOTICE
+        ) {
+            self.status_notice = None;
+        }
     }
 
     /// P0：应用一条指标结算快照（`TurnStreamEvent.metrics` → `UiEvent::StreamMetrics`）。
@@ -2538,6 +2567,7 @@ impl TuiState {
         // 否则旧会话排的队会被派发进新 session（正文污染 + 与新会话 turn 交叠）。
         self.queued_user_messages.clear();
         self.queue_notice = None;
+        self.turn_in_flight = false;
         // 状态行聚合文本同属会话作用域（旧会话的工具计数不得带进新会话）。
         self.tool_activity.reset();
         self.status_dwell.reset();

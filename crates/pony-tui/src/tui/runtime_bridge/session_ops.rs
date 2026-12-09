@@ -543,9 +543,21 @@ pub(crate) fn switch_session_scope(
 }
 
 /// W3b：子会话导航的统一提示出口（`status_text` + 一次性 notice 同写，两处可见性一致）。
+///
+/// 流式期 `status_notice` 会被 `should_render_status_notice` 抑制（P-5 契约），
+/// 若只写 `status_notice`，流式期按 Enter / `Ctrl+←/→` / `Ctrl+↑` / 终止作业等提示会被静默吞掉；
+/// 若双写两条 TTL 不同的通道（4s / 5s）则会在 `status_notice` 过期后「复活」1 秒。
+/// 因此严格按单通道分流：流式期只写 `queue_notice`，非流式期只写 `status_notice`。
 pub(crate) fn sub_session_notice(state: &mut TuiState, message: &str) {
+    let now = std::time::Instant::now();
     state.status_text = message.to_string();
-    state.status_notice = Some((message.to_string(), std::time::Instant::now()));
+    if state.is_streaming || state.turn_in_flight {
+        state.status_notice = None;
+        state.queue_notice = Some((message.to_string(), now));
+    } else {
+        state.queue_notice = None;
+        state.status_notice = Some((message.to_string(), now));
+    }
 }
 
 /// W3b：会话切换守卫 —— 本轮（含 goal 续轮）在飞时不切会话（不动 `session_id`、不 hydrate）。
@@ -553,6 +565,10 @@ pub(crate) fn sub_session_notice(state: &mut TuiState, message: &str) {
 /// 判据是「**在飞轮次线程**」而不是 `is_streaming`：两轮之间存在 `is_streaming` 的
 /// 假阴性窗口（`StreamCompleted` 已到、下一轮 `turn:started` 未到），此时切会话会让
 /// 旧会话的续轮把内容继续吐进新会话。
+///
+/// 提示固定走 `queue_notice`（并清空可能遮挡它的旧 `status_notice`），确保在
+/// `!is_streaming && in_flight` 跨轮间隙以及下一轮 `TurnStarted` 把 `is_streaming` 翻为 `true`
+/// 时都能持续可见，且在轮次终态由 `clear_switch_blocked_notice` 精准清理。
 ///
 /// 返回 `true` 表示已拦下并给出提示，调用方直接返回。
 pub(crate) fn sub_session_switch_blocked(
@@ -562,7 +578,11 @@ pub(crate) fn sub_session_switch_blocked(
     if !state.is_streaming && !is_turn_loop_in_flight(turn_loop_in_flight, &state.session_id) {
         return false;
     }
-    sub_session_notice(state, "本轮进行中：先停止或等待结束后再切换会话");
+    let now = std::time::Instant::now();
+    let msg = crate::tui::state::SUB_SESSION_SWITCH_BLOCKED_NOTICE;
+    state.status_text = msg.to_string();
+    state.status_notice = None;
+    state.queue_notice = Some((msg.to_string(), now));
     true
 }
 
