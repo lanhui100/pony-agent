@@ -811,16 +811,21 @@ fn responses_tools_payload(tools: &[ToolDefinition]) -> Vec<Value> {
     // ADR 0065 decision 4 / T2：统一走分层合并（内建 registry 投影 + 外部条目追加），
     // 不再按「数组是不是内建集合」二选一，避免外部工具进入时整组内建工具掉进 fallback。
     let contract_views = super::surface_contract_views(tools);
+    let mut seen_names = std::collections::HashSet::new();
 
     contract_views
         .iter()
-        .map(|tool| {
-            json!({
+        .filter_map(|tool| {
+            let safe_name = openai_safe_tool_name(&tool.name);
+            if safe_name.trim().is_empty() || !seen_names.insert(safe_name.clone()) {
+                return None;
+            }
+            Some(json!({
                 "type": "function",
-                "name": openai_safe_tool_name(&tool.name),
+                "name": safe_name,
                 "description": tool.description,
                 "parameters": tool.input_schema.clone()
-            })
+            }))
         })
         .collect()
 }

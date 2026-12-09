@@ -950,7 +950,7 @@
     fn provider_does_not_infer_builtin_surface_from_tool_count() {
         let decoys = (0..pony_protocol::tool_contract::builtin_tools().len())
             .map(|index| ToolDefinition {
-                name: "decoy",
+                name: Box::leak(format!("decoy_{index}").into_boxed_str()),
                 description: "decoy",
                 input_schema: json!({
                     "type": "object",
@@ -961,12 +961,12 @@
 
         let payload = openai_tools_payload(&decoys);
         assert_eq!(payload.len(), decoys.len());
-        assert!(payload.iter().all(|entry| {
+        assert!(payload.iter().enumerate().all(|(index, entry)| {
             entry
                 .get("function")
                 .and_then(|function| function.get("name"))
                 .and_then(Value::as_str)
-                == Some("decoy")
+                == Some(format!("decoy_{index}").as_str())
         }));
     }
 
@@ -2918,3 +2918,6 @@
 
     #[path = "tests_streaming_wire.rs"]
     mod tests_streaming_wire;
+
+    #[path = "tests_tool_surface.rs"]
+    mod tests_tool_surface;

@@ -97,7 +97,12 @@ pub(super) fn apply_openai_tool_capability(
     tools: &[ToolDefinition],
     config: &ResolvedProviderSelection,
 ) -> Value {
-    let supports_tools = config.capabilities.supports_tools && !tools.is_empty();
+    let has_serialized_tools = body
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|entries| !entries.is_empty());
+    let supports_tools =
+        config.capabilities.supports_tools && !tools.is_empty() && has_serialized_tools;
     let supports_tool_choice = thinking_param_supports_tool_choice(config);
 
     if supports_tools {
@@ -121,7 +126,11 @@ pub(super) fn apply_anthropic_tool_capability(
     tools: &[ToolDefinition],
     config: &ResolvedProviderSelection,
 ) -> Value {
-    if config.capabilities.supports_tools && !tools.is_empty() {
+    let has_serialized_tools = body
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|entries| !entries.is_empty());
+    if config.capabilities.supports_tools && !tools.is_empty() && has_serialized_tools {
         return body;
     }
 
@@ -204,7 +213,7 @@ pub fn surface_contract_views(
         match registry.resolve(tool.name) {
             Some(descriptor) => owned_primitives.push(descriptor.identity.primitive_name.as_str()),
             None => {
-                if !is_internal_builtin_tool_name(tool.name) {
+                if !tool.name.trim().is_empty() && !is_internal_builtin_tool_name(tool.name) {
                     // 外部/动态工具：按数组顺序追加，身份仍是调用方给的名字
                     // （绝不映射成内建产品名）。
                     external_views.push(tool.contract_view());
@@ -248,31 +257,38 @@ pub fn surface_contract_views(
     views
 }
 
-/// 旧 fallback：逐条 legacy `contract_view()`，并挡掉已知 internal 的内建名。
+/// 旧 fallback：逐条 legacy `contract_view()`，挡掉已知 internal / 空工具名并按名字去重。
 pub(super) fn legacy_fallback_contract_views(
     tools: &[ToolDefinition],
 ) -> Vec<pony_protocol::tool_contract::ToolDefinitionContractView> {
+    let mut seen_names = std::collections::HashSet::new();
     tools
         .iter()
-        .filter(|tool| !is_internal_builtin_tool_name(tool.name))
+        .filter(|tool| !tool.name.trim().is_empty() && !is_internal_builtin_tool_name(tool.name))
         .map(ToolDefinition::contract_view)
+        .filter(|view| !view.name.trim().is_empty() && seen_names.insert(view.name.clone()))
         .collect()
 }
 
 pub(super) fn openai_tools_payload(tools: &[ToolDefinition]) -> Vec<Value> {
     let contract_views = surface_contract_views(tools);
+    let mut seen_names = std::collections::HashSet::new();
 
     contract_views
         .iter()
-        .map(|tool| {
-            json!({
+        .filter_map(|tool| {
+            let safe_name = openai_safe_tool_name(&tool.name);
+            if safe_name.trim().is_empty() || !seen_names.insert(safe_name.clone()) {
+                return None;
+            }
+            Some(json!({
                 "type": "function",
                 "function": {
-                    "name": openai_safe_tool_name(&tool.name),
+                    "name": safe_name,
                     "description": tool.description,
                     "parameters": tool.input_schema.clone()
                 }
-            })
+            }))
         })
         .collect()
 }
