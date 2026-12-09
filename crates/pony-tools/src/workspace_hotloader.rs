@@ -1657,8 +1657,15 @@ impl WorkspaceHotloader {
         }
 
         if !model_skills.is_empty() || !effective_omitted.is_empty() {
-            let header = "=== AVAILABLE REUSABLE SKILLS ===\n\
-                          The following project-specific skills are available and loadable on demand:\n";
+            // D1（设计稿 v3）：三条强制语义在 BASE_PROMPT（`system_prompt_template.rs`，
+            // 小窗口/目录整段跳过时仍在），目录 header 只留一句短指引。
+            // B138 单一真源：工具名走 `{{tool:skill_load}}` 槽位，由工具注册表渲染，
+            // 模板本体不出现工具专名（与 BASE_PROMPT 同一渲染器）。
+            const CATALOG_HEADER_TEMPLATE: &str = concat!(
+                "=== AVAILABLE REUSABLE SKILLS ===\n",
+                "清单只列名字与摘要；本轮要用某技能，先调用 `{{tool:skill_load}}` 取正文，不得凭摘要执行。\n",
+            );
+            let header = crate::tools::prompt_contract::render_system_prompt(CATALOG_HEADER_TEMPLATE);
             let header_bytes = header.len();
             if catalog_budget.max_bytes < header_bytes {
                 // 预算连标题都放不下：整段不渲染（宪法照旧），不输出半截清单。
@@ -1756,7 +1763,7 @@ impl WorkspaceHotloader {
                 if used + markers_bytes <= catalog_budget.max_bytes {
                     // 4) 渲染：保留集合按**原返回顺序**输出（全行或最短行，前缀稳定），
                     //    标记按被丢弃者的同一优先级顺序输出。
-                    prefix.push_str(header);
+                    prefix.push_str(&header);
                     for index in 0..model_skills.len() {
                         if full_flags[index] {
                             prefix.push_str(&lines[index]);
@@ -1784,7 +1791,7 @@ impl WorkspaceHotloader {
                     let fallback = catalog_marker_lines(&effective_omitted, &model_skills, &[]);
                     let fallback_bytes: usize = fallback.iter().map(String::len).sum();
                     if header_bytes + fallback_bytes <= catalog_budget.max_bytes {
-                        prefix.push_str(header);
+                        prefix.push_str(&header);
                         for marker in &fallback {
                             prefix.push_str(marker);
                         }
@@ -3917,4 +3924,129 @@ allowed-tools: Bash, Read
         assert_eq!(h2, h1, "首轮请求头快照跨重启应冻结保持一致");
         let _ = fs::remove_dir_all(&root);
     }
+}
+
+/// 技能扩展元数据（设计稿 v3 D8 `whenToUse` + D6 `aliases`）。
+///
+/// 为什么独立于 [`parse_skill_metadata`]：后者是 6 元组，已被多处结构体字面量与测试钉死；
+/// 扩展字段一律走本结构，**不改** `HotloadedSkill` 布局、不改既有解析签名（Lead P2 指令）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkillExtras {
+    /// 已归一的别名（lowercase、空白/`_` → `-`），非法项已忽略。
+    pub aliases: Vec<String>,
+    /// `whenToUse`：**只作元数据**，不参与目录路由、不进 `render_skill_content`。
+    pub when_to_use: Option<String>,
+    /// 可诊断项（非法 aliases 等），不中断解析。
+    pub warnings: Vec<String>,
+}
+
+/// 解析 `SKILL.md` 全文里的扩展元数据（D6/D8）。
+///
+/// 契约：非法 `aliases`（非数组、空串、非字符串元素）忽略并记一次警告，**不 panic**，
+/// 也不因非法项连坐合法项；未声明时返回默认值。
+pub fn parse_skill_extras(content: &str, _name: &str) -> SkillExtras {
+    let mut extras = SkillExtras::default();
+    let Some(block) = skill_frontmatter_block(content) else {
+        return extras;
+    };
+    let lines: Vec<&str> = block.lines().collect();
+    let mut index = 0usize;
+    while index < lines.len() {
+        let line = lines[index].trim();
+        index += 1;
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match key {
+            "whenToUse" | "when_to_use" | "when-to-use" => {
+                let cleaned = strip_scalar_quotes(value);
+                if !cleaned.is_empty() {
+                    extras.when_to_use = Some(cleaned.to_string());
+                }
+            }
+            "aliases" => {
+                if value.is_empty() {
+                    // 块列表形态：`aliases:` 后跟若干 `- item` 行。
+                    while index < lines.len() {
+                        let item = lines[index].trim();
+                        let Some(rest) = item.strip_prefix("- ") else {
+                            break;
+                        };
+                        index += 1;
+                        push_skill_alias(rest, &mut extras);
+                    }
+                } else {
+                    push_alias_value(value, &mut extras);
+                }
+            }
+            _ => {}
+        }
+    }
+    extras
+}
+
+fn push_alias_value(value: &str, extras: &mut SkillExtras) {
+    let trimmed = value.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        for item in inner.split(',') {
+            push_skill_alias(item, extras);
+        }
+    } else {
+        extras
+            .warnings
+            .push("aliases 不是数组，按单个别名解析".to_string());
+        push_skill_alias(trimmed, extras);
+    }
+}
+
+fn push_skill_alias(raw: &str, extras: &mut SkillExtras) {
+    let cleaned = strip_scalar_quotes(raw.trim());
+    if cleaned.is_empty() {
+        extras.warnings.push("忽略空 aliases 项".to_string());
+        return;
+    }
+    if is_non_string_yaml_scalar(cleaned) {
+        extras
+            .warnings
+            .push(format!("忽略非字符串 aliases 项 `{cleaned}`"));
+        return;
+    }
+    let normalized = crate::skill_body::normalize_skill_name(cleaned);
+    if normalized.is_empty() || extras.aliases.contains(&normalized) {
+        return;
+    }
+    extras.aliases.push(normalized);
+}
+
+fn is_non_string_yaml_scalar(value: &str) -> bool {
+    value.parse::<f64>().is_ok() || matches!(value, "true" | "false" | "null" | "~")
+}
+
+fn strip_scalar_quotes(value: &str) -> &str {
+    let trimmed = value.trim();
+    trimmed
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('\'')
+                .and_then(|rest| rest.strip_suffix('\''))
+        })
+        .unwrap_or(trimmed)
+}
+
+/// 取出开头的 YAML frontmatter 块（不含定界 `---` 行）。
+fn skill_frontmatter_block(content: &str) -> Option<&str> {
+    let trimmed = content.trim_start();
+    let rest = trimmed.strip_prefix("---")?;
+    let rest = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix('\n'))?;
+    let (offset, _matched) = rest.match_indices("\n---").next()?;
+    Some(&rest[..offset])
 }

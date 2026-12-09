@@ -911,6 +911,8 @@ impl AgentRuntime {
                 );
             }
         };
+        // D7：本轮点名未加载的待发信息（同步入口同样只在成功终态发一次）。
+        let skill_miss = prepared.skill_miss.clone();
 
         runtime_log(format!(
             "turn:run requested={} provider={} protocol={} model={} message_preview={}",
@@ -1329,6 +1331,16 @@ impl AgentRuntime {
         // 三连事件，与 streaming 入口等价）；终态信封取自发射本身（同源序列号）。
         let terminal_envelope = {
             let sync_sink = crate::agent::turn_flow::NoopTurnEventSink;
+            crate::agent::skill_invocation::emit_invocation_miss_once(
+                input.session_id.as_deref().unwrap_or_default(),
+                trace_turn_id.as_str(),
+                skill_miss.as_ref(),
+                crate::agent::skill_invocation::SkillLoadUsage::from_tool_names(
+                    tool_activities
+                        .iter()
+                        .map(|activity| activity.name.as_str()),
+                ),
+            );
             crate::agent::turn_flow::emit_stream_event(
                 &sync_sink,
                 "turn:completed",

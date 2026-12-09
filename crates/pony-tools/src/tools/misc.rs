@@ -565,7 +565,7 @@ impl ToolRouter {
                 ToolResult {
                     tool_name: TOOL_SKILL_LOAD.to_string(),
                     status: "ok".to_string(),
-                    output: format!("=== SKILL {} ===\n{}", body.name, body.content),
+                    output: crate::skill_body::render_skill_content(&body.name, &body.content),
                     duration_ms: 0,
                 }
             }

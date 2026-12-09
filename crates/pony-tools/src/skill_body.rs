@@ -3,6 +3,9 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
+
+use regex::Regex;
 
 use super::path_permission::{trusted_skill_roots_with_policy, SkillTrustRoot};
 use super::workspace_hotloader::{AgentScope, HotloadedSkill, WorkspaceHotloader};
@@ -431,4 +434,96 @@ pub fn resolve_skill_by_name(workspace_root: &Path, name: &str) -> Option<Hotloa
                 .and_then(|folder| folder.to_str())
                 == Some(requested)
     })
+}
+
+/// 技能正文的**唯一渲染面**（D5）：`skill_load` 工具结果、runtime 手势注入、TUI `/skill:`
+/// 三处共用，各入口只自持外层前缀。
+///
+/// 形状（v3 冻结，首行保留 `=== SKILL {name} ===` 以兼容既有绿测）：
+/// ```text
+/// === SKILL {name} ===
+/// <skill_content name="{escaped}">
+/// <skill_instructions>
+/// {escaped_body}
+/// </skill_instructions>
+/// </skill_content>
+/// ```
+///
+/// 中和（v3 硬约束）：正文与名字里所有 `</?\s*[A-Za-z_][A-Za-z0-9_-]*` 形态的标签前缀
+/// 一律替换为实体 `&lt;`，因此大小写 / 斜杠后空白 / 任意标签名（含 `</skill_instructions>`、
+/// `</SYSTEM-REMINDER>`、`</ system-reminder>`）都无法闭合包裹层——不是三字面黑名单。
+pub fn render_skill_content(name: &str, body: &str) -> String {
+    // D8：`whenToUse` 等 frontmatter 元数据只作元数据，绝不进渲染面（剥离位置在此，单一出口）。
+    let body = strip_frontmatter(body);
+    format!(
+        "=== SKILL {display} ===\n<skill_content name=\"{attribute}\">\n<skill_instructions>\n{body}\n</skill_instructions>\n</skill_content>",
+        display = neutralize_tag_prefixes(name),
+        attribute = escape_attribute_value(name),
+        body = neutralize_tag_prefixes(body),
+    )
+}
+
+/// 标签前缀正则：`<` / `</` + 可选空白 + 合法标签名起始。
+fn tag_prefix_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r"</?\s*[A-Za-z_][A-Za-z0-9_-]*").expect("skill body tag prefix pattern")
+    })
+}
+
+/// 把每个标签前缀的开头 `<` 换成实体 `&lt;`：纯 ASCII（不破坏按字节扫描的消费方），
+/// 且结果里不再存在 `<` 字符，因此任何 `</tag>` / `</ tag>` 变体都无法成立。
+fn neutralize_tag_prefixes(text: &str) -> String {
+    let neutralized = tag_prefix_pattern()
+        .replace_all(text, |captures: &regex::Captures<'_>| {
+            format!("&lt;{}", &captures[0][1..])
+        })
+        .into_owned();
+    // 声明/注释形态（`<![CDATA[`、`<!--`）不以标签名开头，正则覆盖不到，这里统一收掉，
+    // 保证「渲染结果里不再出现 `<`」这条不变量成立。
+    neutralized.replace("<!", "&lt;!")
+}
+
+/// 属性值转义：先中和标签前缀，再把引号换成实体，避免名字提前闭合 `name="…"`。
+fn escape_attribute_value(name: &str) -> String {
+    neutralize_tag_prefixes(name).replace('"', "&quot;")
+}
+
+/// D6 技能名归一：lowercase，空白与 `_` → `-`（字符数 1:1，用户写法差异收敛到同一形态）。
+pub fn normalize_skill_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch.is_whitespace() || ch == '_' {
+            out.push('-');
+        } else {
+            out.extend(ch.to_lowercase());
+        }
+    }
+    out
+}
+
+/// 剥离开头的 YAML frontmatter 块（`---` … `---`）；没有则原样返回。
+///
+/// frontmatter 是元数据（description / aliases / whenToUse …），正文渲染不得携带。
+fn strip_frontmatter(text: &str) -> &str {
+    let trimmed = text.trim_start();
+    let Some(rest) = trimmed.strip_prefix("---") else {
+        return text;
+    };
+    let rest = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix('\n'))
+        .or_else(|| rest.strip_prefix("\r"));
+    let Some(rest) = rest else {
+        return text;
+    };
+    let Some((offset, matched)) = rest.match_indices("\n---").next() else {
+        return text;
+    };
+    let after = &rest[offset + matched.len()..];
+    after
+        .strip_prefix("\r\n")
+        .or_else(|| after.strip_prefix('\n'))
+        .or_else(|| after.strip_prefix("\r"))
+        .unwrap_or(after)
 }

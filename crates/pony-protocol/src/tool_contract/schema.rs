@@ -848,10 +848,10 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             })),
         },
-        // W42/PA-149：SkillLoad —— 按需加载已安装技能正文。
+        // W42/PA-149 + P0：SkillLoad —— 技能正文强制加载点（契约矩阵 B2，91 字符）。
         ToolDefinition {
             name: TOOL_SKILL_LOAD,
-            description: "按名加载已安装技能的 SKILL.md 正文（先看可用技能列表，需要该技能的具体步骤时再按需读取）。",
+            description: "按技能名加载已安装技能的 SKILL.md 正文。用户点名技能或任务明显匹配时，必须先调用本工具加载正文，再执行任务动作；不得凭技能清单摘要直接执行。正文已在本轮注入时不得重复加载。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {

@@ -105,6 +105,32 @@ impl AgentRuntime {
             inject_ask_resume_into_planning_request(&provider, injection, &mut planning_request)
         });
 
+        // D3：点名技能的手势注入——**只在本首步**装配一次（turn_stream 步进复用同一请求对象），
+        // 以 user 角色尾巴落地（绝不进 developer `system-reminder`）；Ask 续轮不注入。
+        let mut skill_miss = None;
+        if ask_resume_native_pair.is_none() {
+            let session_id = input.session_id.as_deref().unwrap_or_default();
+            let workspace_root =
+                crate::agent::context::resolve_session_instruction_root(&retrieved);
+            let budget_tokens = crate::agent::context::input_budget_tokens(&provider)
+                .unwrap_or(crate::agent::compression::FALLBACK_INPUT_BUDGET_TOKENS);
+            let gesture = crate::agent::skill_invocation::build_turn_injection(
+                session_id,
+                &user_message,
+                &workspace_root,
+                budget_tokens,
+            );
+            // ADVISORY：告警落结构化日志（truncated / alias_conflict / disabled 可按 session 检索）。
+            crate::agent::skill_invocation::log_gesture_warnings(session_id, &gesture.warnings);
+            if let Some(assembly) = gesture.assembly.as_ref() {
+                crate::agent::skill_invocation::append_injection_as_user_tail(
+                    &mut planning_request,
+                    &assembly.text,
+                );
+            }
+            skill_miss = gesture.miss;
+        }
+
         Ok(PreparedTurn {
             user_message,
             display_message,
@@ -115,6 +141,7 @@ impl AgentRuntime {
             planning_request,
             build_context_observation,
             ask_resume_native_pair,
+            skill_miss,
         })
     }
 

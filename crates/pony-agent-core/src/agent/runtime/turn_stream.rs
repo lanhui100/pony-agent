@@ -77,6 +77,7 @@ impl AgentRuntime {
         provider_call_records: &mut Vec<ProviderCallCacheRecord>,
         governed_context: Option<&DispatchContext>,
         ask_resume_native_pair: Option<&(Value, Value)>,
+        skill_miss: Option<&crate::agent::skill_invocation::SkillMiss>,
     ) {
         let mut active_provider_meta = provider_meta.clone();
         let mut context_observation = build_context_observation(&planning_request, tools);
@@ -1579,6 +1580,16 @@ impl AgentRuntime {
                 self.ack_pending_ask_injection(lease, "completed");
             }
             crate::agent::otel::record_active_turn_output(&response.output_text);
+            crate::agent::skill_invocation::emit_invocation_miss_once(
+                input.session_id.as_deref().unwrap_or_default(),
+                turn_id,
+                skill_miss,
+                crate::agent::skill_invocation::SkillLoadUsage::from_tool_names(
+                    tool_activities
+                        .iter()
+                        .map(|activity| activity.name.as_str()),
+                ),
+            );
             emit_stream_event(
                 sink,
                 "turn:completed",
@@ -1760,6 +1771,8 @@ impl AgentRuntime {
                 return;
             }
         };
+        // D7：本轮点名未加载的待发信息（收尾单发；overflow 自救重跑由发射器按 (session, turn) 去重）。
+        let skill_miss = prepared.skill_miss.clone();
         runtime_log(format!(
             "turn:start id={} requested={} provider={} protocol={} model={} message_preview={}",
             turn_id,
@@ -2867,6 +2880,7 @@ impl AgentRuntime {
                 &mut provider_call_records,
                 governed_context.as_ref(),
                 ask_resume_native_pair.as_ref(),
+                skill_miss.as_ref(),
             );
             // 工具子轮的成功/失败/取消都在 handle_stream_tool_turn 内部发射终态，外层拿不到
             // 返回值；这里按终态 checkpoint.status 回读相位（不改 helper 签名）。
@@ -3328,6 +3342,13 @@ impl AgentRuntime {
         if let Some(lease) = injection_lease.as_ref() {
             self.ack_pending_ask_injection(lease, "completed");
         }
+        crate::agent::skill_invocation::emit_invocation_miss_once(
+            input.session_id.as_deref().unwrap_or_default(),
+            turn_id.as_str(),
+            skill_miss.as_ref(),
+            // 本路径的完成一定发生在「模型没有再发起工具调用」之后，故本轮未调用 `skill_load`。
+            crate::agent::skill_invocation::SkillLoadUsage::NotCalled,
+        );
         emit_stream_event(
             sink,
             "turn:completed",

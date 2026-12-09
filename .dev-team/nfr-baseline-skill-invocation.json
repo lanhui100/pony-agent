@@ -1,0 +1,244 @@
+{
+  "schemaVersion": 3,
+  "contract": "skill-invocation-routing",
+  "frozenAt": "2026-12-09",
+  "timezone": "Asia/Shanghai",
+  "taskId": "task-71edb857-6448-4093-9ed3-50107ff72eb8",
+  "amend": true,
+  "supersedes": "nfr-baseline-skill-invocation.json@v1 (2026-12-09 初版)",
+  "branch": "feat/skill-invocation-routing",
+  "companion": ".dev-team/contract-matrix-skill-invocation.md (v3)",
+  "designSource": ".dev-team/design-skill-invocation.md §2 D1-D8 + §6 v3",
+  "symbols": {
+    "render": "pony_tools::skill_body::render_skill_content(name, body) -> String",
+    "gesture": "pony_agent_core::agent::skill_invocation::{MessageSource, SkillGestureCandidate, GestureScan, scan_skill_gestures, gesture_injection_budget_bytes, SkillInjectionAssembly, assemble_skill_injection}",
+    "event": "pony_agent_core::agent::skill_invocation::invocation_miss_event(session_id, turn_id, names, mechanism) -> serde_json::Value",
+    "role": "SkillInjectionRole::{User, Developer} (gesture uses User)"
+  },
+  "baselineReceipts": [
+    {
+      "id": "R1",
+      "command": "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-tools --test skill_invocation_catalog_contract",
+      "exitCode": 0,
+      "observed": "9 passed",
+      "note": "C1 BASE_PROMPT 三语义 + C1b 目录短指引已绿"
+    },
+    {
+      "id": "R2",
+      "command": "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-protocol --test skill_invocation_tool_description",
+      "exitCode": 0,
+      "observed": "4 passed",
+      "note": "C2 skill_load 强制描述已绿"
+    },
+    {
+      "id": "R3",
+      "command": "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-agent-core --test skill_invocation_gesture_contract",
+      "exitCode": "non-zero",
+      "observed": "E0432 unresolved import pony_agent_core::agent::skill_invocation",
+      "note": "运行时刻符号未落地；随后执行者已创建 skill_invocation.rs"
+    },
+    {
+      "id": "R4",
+      "command": "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-tui --test skill_invocation_shared_render",
+      "exitCode": "non-zero",
+      "observed": "E0505 cannot move out of `conflicts` at skill_invocation.rs:179",
+      "note": "执行者中间态，非测试断言失败"
+    },
+    {
+      "id": "R5",
+      "command": "bash scripts/cargo-lane.sh check -p pony-protocol --lib",
+      "exitCode": 0,
+      "observed": "Finished dev profile",
+      "note": "协议 crate 类型面未回退"
+    },
+    {
+      "id": "R6",
+      "command": "PT5: tools_stop_suite::pt5_frozen_contract_document_matches_the_prompt",
+      "exitCode": "not-run",
+      "observed": "契约文档仍登记 3833 且 §2 缺三行；代码实测 4309",
+      "note": "写域限制，本特派员无法改 .dev-team/contracts/system-prompt-v2.md"
+    }
+  ],
+  "nfr": {
+    "injectionVolume": {
+      "maxBytesPerSkill": 262144,
+      "maxBytesPerSkillSource": "crates/pony-tools/src/skill_body.rs:55 (MAX_SKILL_BODY_BYTES)",
+      "maxBytesPerTurnAbsolute": 65536,
+      "perTurnFormula": "min(65536, input_budget_tokens * 4 * 10 / 100)",
+      "maxSkillsPerTurn": 3,
+      "nameStubMaxBytes": 2048,
+      "prioritization": "按技能名在用户消息中的首次出现位置升序；每轮取前 3",
+      "overflowPolicy": "总量超预算：截断后续正文并落 skill/gesture_truncated；正文放不下：降级为「技能名 + 一句话指引」名字桩（总量 ≤2 KiB）",
+      "truncationPolicy": "禁止在中途截断单条 SKILL.md 正文块；整块替换为名字桩",
+      "verification": [
+        "at_most_three_skills_per_turn",
+        "injection_budget_is_min_of_64kib_and_relative_share",
+        "assembly_respects_the_given_budget",
+        "budget_too_small_degrades_to_name_stub"
+      ]
+    },
+    "idempotency": {
+      "scope": "per turn",
+      "key": "canonical skill name（归一/别名解析后）",
+      "maxBlocksPerSkillPerTurn": 1,
+      "duplicateBehavior": "首见顺序去重，后续同名 token 不再产生正文块",
+      "alreadyInjectedSkip": "消息文本已含 `=== SKILL ` 或 `<skill_content`（/skill: 产物或已注入）→ 跳过",
+      "replaySkip": "审批/Ask 续轮回填的旧指令 → 跳过",
+      "crossTurnBehavior": "允许下一轮再次注入一次（用户显式手势视为新意图），仍受 3 技能 / 预算约束",
+      "verification": [
+        "repeated_mention_in_one_message_injects_only_once",
+        "already_injected_text_does_not_retrigger_gesture"
+      ]
+    },
+    "networkIo": {
+      "allowed": false,
+      "statement": "手势扫描、名称归一、正文加载与装配只允许本地文件系统读取，禁止任何网络调用、DNS、HTTP 客户端或远端技能市场查询",
+      "staticVerificationCommand": "grep -rnE 'reqwest|hyper|ureq|TcpStream|tokio::net|std::net|http::' crates/pony-tools/src/skill_body.rs crates/pony-agent-core/src/agent/skill_invocation.rs",
+      "staticVerificationExpectation": "no match (grep exit 1)",
+      "dynamicVerification": "手势注入不增加 provider 往返（每轮首个 provider 请求内完成）",
+      "reviewNote": "静态 grep 只能证伪显式客户端引用；动态无额外往返由执行面复用同一请求保证"
+    },
+    "failureDegradation": {
+      "rule": "任何扫描/解析/加载失败必须降级为「不注入或名字桩」，不得中断轮次、不得向用户抛错、不得阻止首次 provider 调用",
+      "cases": [
+        {
+          "case": "unknown_name",
+          "behavior": "普通文本，不注入，不计入 invocation_miss（未解析出技能名）"
+        },
+        {
+          "case": "load_error",
+          "behavior": "跳过该技能并落一次警告，轮次继续"
+        },
+        {
+          "case": "budget_exceeded",
+          "behavior": "按 B4 截断/降级名字桩，落 skill/gesture_truncated，轮次继续"
+        },
+        {
+          "case": "alias_conflict",
+          "behavior": "冲突技能全部弃用（回落普通文本），落 skill/alias_conflict"
+        },
+        {
+          "case": "model_invocation_disabled",
+          "behavior": "不注入；落 mechanism=model_invocation_disabled 标记，不污染 invocation_miss 统计"
+        },
+        {
+          "case": "non_user_source",
+          "behavior": "不扫描（team-*/subagent-*/成员登记/结算通知）"
+        }
+      ],
+      "verification": [
+        "unknown_skill_name_falls_back_to_plain_text",
+        "injected_body_cannot_close_any_wrapper_variant",
+        "model_invocable_false_skills_are_never_gesture_injected"
+      ]
+    },
+    "latency": {
+      "extraProviderRoundTrips": 0,
+      "extraModelCalls": 0,
+      "scanComplexity": "O(n)，单遍扫描；只扫本轮新提交消息",
+      "stepRecompute": "禁止：只在 prepare_turn 首步注入，步进复用同一请求对象",
+      "verification": [
+        "already_injected_text_does_not_retrigger_gesture"
+      ]
+    },
+    "promptOverhead": {
+      "basePromptBytes": 4309,
+      "basePromptBytesNote": "3833 -> 4309（+476）；4307 是漏掉 skill_load 两侧反引号的错误值",
+      "catalogHeaderMaxBytes": 1024,
+      "skillLoadDescriptionMaxChars": 600,
+      "skillLoadDescriptionBaselineChars": 91,
+      "verification": [
+        "base_prompt_carries_all_three_mandatory_semantics",
+        "catalog_header_keeps_short_operational_guidance",
+        "skill_load_builtin_description_is_mandatory"
+      ]
+    },
+    "determinism": {
+      "ordering": "手势结果按消息内首次出现位置；names 按首见顺序，禁止 HashMap 迭代顺序泄漏",
+      "identicalInputIdenticalOutput": true,
+      "verification": [
+        "render_skill_content_is_deterministic",
+        "names_are_capped_at_eight_with_truncated_flag",
+        "same_turn_construction_is_deterministic_and_dedupable"
+      ]
+    },
+    "observability": {
+      "missEventType": "skill/invocation_miss",
+      "missEventFields": [
+        "session_id",
+        "turn_id",
+        "names",
+        "mechanism",
+        "truncated"
+      ],
+      "missEventLimits": {
+        "namesMax": 8,
+        "emit": "turn/end 单发",
+        "dedupKey": "session_id + turn_id",
+        "forbidden": [
+          "step",
+          "seq",
+          "index",
+          "timestamp",
+          "raw token"
+        ]
+      },
+      "mechanismValues": [
+        "none",
+        "model_invocation_disabled"
+      ],
+      "auxWarnings": [
+        "skill/gesture_truncated",
+        "skill/alias_conflict"
+      ],
+      "verification": [
+        "event_carries_every_d7_field",
+        "names_are_capped_at_eight_with_truncated_flag",
+        "event_does_not_leak_raw_tokens_or_per_step_fields",
+        "model_invocation_disabled_is_not_counted_as_model_miss"
+      ]
+    }
+  },
+  "gateCommands": [
+    "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-tools --test skill_invocation_catalog_contract",
+    "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-protocol --test skill_invocation_tool_description",
+    "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-agent-core --test skill_invocation_gesture_contract",
+    "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-tui --test skill_invocation_shared_render",
+    "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-agent-core --test skill_invocation_miss_event",
+    "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-tools skill_body::",
+    "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-tools when_to_use",
+    "PONY_TEST_KEEP_GIT_IDENTITY=1 bash scripts/cargo-lane.sh test -p pony-agent-core --test tools_stop_suite"
+  ],
+  "knownBlockers": [
+    {
+      "id": "F-1",
+      "summary": "system-prompt-v2.md 未同步（§2 缺三行、§6 仍 3833）；特派员写域不含该文件",
+      "evidence": ".dev-team/contracts/system-prompt-v2.md:9,118,140,145,147；write_scope_denied"
+    },
+    {
+      "id": "F-2",
+      "summary": "代码内硬断言仍为 3833，4309 下必红",
+      "evidence": "crates/pony-agent-core/src/agent/context.rs:2831-2832"
+    },
+    {
+      "id": "F-3",
+      "summary": "SP9 护栏 3900 < 实测 4309，需裁决抬阈值或压缩文案",
+      "evidence": "crates/pony-agent-core/tests/runtime_suite/system_prompt_contract.rs:189"
+    },
+    {
+      "id": "F-4",
+      "summary": "契约文档内 4 处旧字节值会与新 §6 自相矛盾",
+      "evidence": ".dev-team/contracts/system-prompt-v2.md:9,118,145,147"
+    },
+    {
+      "id": "F-5",
+      "summary": "实现中间态：conflicts 借用后移动；三处内联 === SKILL 模板未迁移",
+      "evidence": "crates/pony-agent-core/src/agent/skill_invocation.rs:179；misc.rs:568；slash_dispatch.rs:486-491"
+    },
+    {
+      "id": "F-6",
+      "summary": "既有绿测逐字断言 === SKILL q1-loadable ===，B3 首行必须保留",
+      "evidence": "crates/pony-agent-core/tests/runtime_suite/skill_invocation_policy_contract.rs:194"
+    }
+  ]
+}
