@@ -636,6 +636,35 @@ pub fn invocation_miss_event(
     })
 }
 
+/// D7 收尾发射：本路径确定未调用 `skill_load`（模型未再发起工具调用）。
+pub(crate) fn emit_miss_no_tools(
+    session_id: Option<&str>,
+    turn_id: &str,
+    miss: Option<&SkillMiss>,
+) {
+    emit_invocation_miss_once(
+        session_id.unwrap_or_default(),
+        turn_id,
+        miss,
+        SkillLoadUsage::NotCalled,
+    );
+}
+
+/// D7 收尾发射的便捷包装：由本轮工具活动名推断是否调用过 `skill_load`。
+pub(crate) fn emit_invocation_miss_for_tools<'a>(
+    session_id: Option<&str>,
+    turn_id: &str,
+    miss: Option<&SkillMiss>,
+    tool_names: impl IntoIterator<Item = &'a str>,
+) {
+    emit_invocation_miss_once(
+        session_id.unwrap_or_default(),
+        turn_id,
+        miss,
+        SkillLoadUsage::from_tool_names(tool_names),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

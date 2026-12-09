@@ -1,5 +1,6 @@
 use super::*;
 // PA-171 C4：失败轮归因载体与带归因的派发旁路（`runtime/mod.rs` 的 glob 未覆盖新增符号）。
+use crate::agent::skill_invocation as skill_inv;
 use crate::agent::turn_flow::emit_stream_failed_attributed;
 // claim_failed_terminal 迁至 `turn_control`（终态闸门与其状态机同住），调用点保持不变。
 use super::stream_support::flush_tail_delta_frames;
@@ -1580,15 +1581,11 @@ impl AgentRuntime {
                 self.ack_pending_ask_injection(lease, "completed");
             }
             crate::agent::otel::record_active_turn_output(&response.output_text);
-            crate::agent::skill_invocation::emit_invocation_miss_once(
-                input.session_id.as_deref().unwrap_or_default(),
+            crate::agent::skill_invocation::emit_invocation_miss_for_tools(
+                input.session_id.as_deref(),
                 turn_id,
                 skill_miss,
-                crate::agent::skill_invocation::SkillLoadUsage::from_tool_names(
-                    tool_activities
-                        .iter()
-                        .map(|activity| activity.name.as_str()),
-                ),
+                tool_activities.iter().map(|activity| activity.name.as_str()),
             );
             emit_stream_event(
                 sink,
@@ -1771,7 +1768,6 @@ impl AgentRuntime {
                 return;
             }
         };
-        // D7：本轮点名未加载的待发信息（收尾单发；overflow 自救重跑由发射器按 (session, turn) 去重）。
         let skill_miss = prepared.skill_miss.clone();
         runtime_log(format!(
             "turn:start id={} requested={} provider={} protocol={} model={} message_preview={}",
@@ -3342,13 +3338,7 @@ impl AgentRuntime {
         if let Some(lease) = injection_lease.as_ref() {
             self.ack_pending_ask_injection(lease, "completed");
         }
-        crate::agent::skill_invocation::emit_invocation_miss_once(
-            input.session_id.as_deref().unwrap_or_default(),
-            turn_id.as_str(),
-            skill_miss.as_ref(),
-            // 本路径的完成一定发生在「模型没有再发起工具调用」之后，故本轮未调用 `skill_load`。
-            crate::agent::skill_invocation::SkillLoadUsage::NotCalled,
-        );
+        skill_inv::emit_miss_no_tools(input.session_id.as_deref(), turn_id.as_str(), skill_miss.as_ref());
         emit_stream_event(
             sink,
             "turn:completed",
