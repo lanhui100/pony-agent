@@ -2390,20 +2390,34 @@ pub fn interrupt_agent(args: InterruptAgentArgs) -> Result<InterruptAgentResult,
 
 /// 以显式调用者身份中断队友：**只有 Team Lead 可中断**（队友不得中断 Lead 或兄弟成员）。
 ///
-/// `caller_host` 为调用者宿主会话：跨会话目标一律拒绝。`None` ⇒ 走库层无归属上下文
-/// （Tauri / 旧库调用），此时仍按既有语义只校验 Lead 身份。
+/// 库层入口（无宿主上下文），供 Tauri / 旧库调用方使用。
 pub fn interrupt_agent_as(
     args: InterruptAgentArgs,
     caller: &TeamCaller,
 ) -> Result<InterruptAgentResult, String> {
-    interrupt_agent_as_for_host(args, caller, None)
+    interrupt_agent_inner(args, caller, None, false)
 }
 
 /// 带宿主会话归属校验的中断入口（**模型可见路径必须走这一支**）。
+///
+/// 与 [`interrupt_agent_as`] 的差异：`enforce_host` 恒开启（fail-closed）：
+/// - `caller_host` 缺失或空白 ⇒ 拒绝（绝不因为缺宿主上下文而跳过归属门）；
+/// - 命中后台 subagent ⇒ 核对 `subagent_run.parent_session_id == caller_host`（不走 `teammate_host_sessions`，
+///   避免误拒同宿主的后台 subagent）；
+/// - 命中队友 ⇒ 走 [`ensure_target_in_caller_host`]。
 pub fn interrupt_agent_as_for_host(
     args: InterruptAgentArgs,
     caller: &TeamCaller,
     caller_host: Option<&str>,
+) -> Result<InterruptAgentResult, String> {
+    interrupt_agent_inner(args, caller, caller_host, true)
+}
+
+fn interrupt_agent_inner(
+    args: InterruptAgentArgs,
+    caller: &TeamCaller,
+    caller_host: Option<&str>,
+    enforce_host: bool,
 ) -> Result<InterruptAgentResult, String> {
     caller.require_resolved()?;
     if !caller.is_lead {
@@ -2412,15 +2426,23 @@ pub fn interrupt_agent_as_for_host(
             caller.name
         ));
     }
+    let verified_host = if enforce_host {
+        let host = caller_host
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                "team tool requires a known host session; refusing to interrupt agents without verified ownership"
+                    .to_string()
+            })?;
+        Some(host)
+    } else {
+        None
+    };
     let raw_target = args.target.trim().to_string();
     let normalized_target = normalize_target(&args.target);
-    // 跨会话归属门：目标必须与调用者同属一个宿主会话（fail-closed）。
-    if caller_host.is_some() {
-        ensure_target_in_caller_host(caller_host, &normalized_target)?;
-    }
     // subagent 分支与队友分支共用**同一归一化口径**（此前 subagent 用未归一化的 raw_target，
     // 同一 target 文本在两条分支匹配结果可能不一致）。
-    let matched_subagent: Option<(String, bool)> = {
+    let matched_subagent: Option<(String, bool, Option<String>)> = {
         let lock = TEAM_STATE.subagent_runs();
         lock.as_ref().and_then(|runs| {
             runs.iter()
@@ -2428,10 +2450,31 @@ pub fn interrupt_agent_as_for_host(
                     run.session_id == raw_target
                         || normalize_target(&run.session_id) == normalized_target
                 })
-                .map(|run| (run.session_id.clone(), run.status.is_running()))
+                .map(|run| {
+                    (
+                        run.session_id.clone(),
+                        run.status.is_running(),
+                        run.parent_session_id.clone(),
+                    )
+                })
         })
     };
-    if let Some((subagent_id, was_running)) = matched_subagent {
+    if let Some((subagent_id, was_running, parent_session_id)) = matched_subagent {
+        if let Some(host) = verified_host {
+            match parent_session_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                Some(owner) if owner == host => {}
+                Some(owner) => {
+                    return Err(format!(
+                        "subagent `{subagent_id}` belongs to another host session (`{owner}`); cross-session access is denied"
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "subagent `{subagent_id}` has no host session registration; refusing cross-session access"
+                    ));
+                }
+            }
+        }
         if let Some(engine) = crate::agent::subagent_runtime::active_subagent_engine() {
             let _ = engine.cancel_session(&subagent_id);
         }
@@ -2452,6 +2495,11 @@ pub fn interrupt_agent_as_for_host(
             },
             new_status: TeammateStatus::Interrupted,
         });
+    }
+
+    // 未命中 subagent 时再校验 teammate 归属（若误放于 subagent 之前，后台 subagent 会被当成无主 teammate 拒掉）。
+    if let Some(host) = verified_host {
+        ensure_target_in_caller_host(Some(host), &normalized_target)?;
     }
 
     // D1 修复：与登记侧同一归一化（is_driving / 成员表 / 中断标记三处共用同一 target）。
@@ -2826,13 +2874,56 @@ pub fn team_task_create_as(
 /// 与硬边界同源。
 ///
 /// `exclude_task_id` 用于任务编辑时排除自身；创建时传 `None`（新任务尚未入表）。
+///
+/// 库层入口（全看板范围）；按宿主会话隔离的调用方请走
+/// [`task_write_scope_overlap_warnings_for_session`]。
 pub fn task_write_scope_overlap_warnings(
     scopes: &[String],
     exclude_task_id: Option<&str>,
 ) -> Vec<String> {
+    task_write_scope_overlap_warnings_inner(scopes, exclude_task_id, None, true)
+}
+
+/// 按宿主会话隔离的任务级 `write_scopes` 重叠告警（只与同宿主的在办任务比较，不泄露他会话任务）。
+///
+/// 当 `host_session_id` 为 `None` 或空白时返回空列表（fail-closed，避免跨会话暴露他会话 `task_id` / `subject`）。
+pub fn task_write_scope_overlap_warnings_for_session(
+    scopes: &[String],
+    exclude_task_id: Option<&str>,
+    host_session_id: Option<&str>,
+) -> Vec<String> {
+    let Some(host) = host_session_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return Vec::new();
+    };
+    task_write_scope_overlap_warnings_inner(scopes, exclude_task_id, Some(host), false)
+}
+
+fn task_write_scope_overlap_warnings_inner(
+    scopes: &[String],
+    exclude_task_id: Option<&str>,
+    host_session_id: Option<&str>,
+    include_all_if_none: bool,
+) -> Vec<String> {
     if scopes.is_empty() {
         return Vec::new();
     }
+    // 锁序：先取归属表再释放，绝不与 `tasks` 锁嵌套。
+    let owned_task_ids: Option<std::collections::HashSet<String>> = match host_session_id {
+        Some(host) => {
+            let host_lock = TEAM_STATE.team_task_host_sessions();
+            let ids = host_lock
+                .as_ref()
+                .map(|map| {
+                    map.iter()
+                        .filter_map(|(task_id, owner)| (owner == host).then(|| task_id.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(ids)
+        }
+        None if include_all_if_none => None,
+        None => return Vec::new(),
+    };
     let lock = TEAM_STATE.tasks();
     let Some(map) = lock.as_ref() else {
         return Vec::new();
@@ -2841,6 +2932,11 @@ pub fn task_write_scope_overlap_warnings(
         .values()
         .filter(|task| task.status == "pending" || task.status == "in_progress")
         .filter(|task| Some(task.task_id.as_str()) != exclude_task_id)
+        .filter(|task| {
+            owned_task_ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&task.task_id))
+        })
         .filter(|task| {
             pony_tools::write_scope_match::write_scopes_overlap(scopes, &task.write_scopes)
         })
@@ -2865,18 +2961,67 @@ pub fn team_task_get(args: TeamTaskGetArgs) -> Result<TeamTaskItem, String> {
     Ok(task.clone())
 }
 
+fn ensure_task_in_caller_host(task_id: &str, caller_host: &str) -> Result<(), String> {
+    let owned = TEAM_STATE
+        .team_task_host_sessions()
+        .as_ref()
+        .and_then(|map| map.get(task_id))
+        .is_some_and(|owner| owner == caller_host);
+    if owned {
+        Ok(())
+    } else {
+        // 与 `team_task_get_for_session` 同口径：不区分「无归属」与「属他会话」，避免存在性泄露。
+        Err(format!("Task not found: {task_id}"))
+    }
+}
+
 pub fn team_task_update(args: TeamTaskUpdateArgs) -> Result<TeamTaskItem, String> {
     team_task_update_as(args, &TeamCaller::lead())
 }
 
-/// 以显式调用者身份执行 CAS 任务流转（授权 + 状态机 + 依赖就绪的唯一收口）。
+/// 以显式调用者身份执行 CAS 任务流转（库层入口，无宿主上下文）。
 pub fn team_task_update_as(
     args: TeamTaskUpdateArgs,
     caller: &TeamCaller,
 ) -> Result<TeamTaskItem, String> {
+    team_task_update_inner(args, caller, None, false)
+}
+
+/// 带宿主会话归属校验的任务流转入口（**模型可见与桌面端必须走这一支**）。
+///
+/// - 校验放在 CAS revision 校验之前，防止未授权方探测 revision；
+/// - `Reassign` 目标成员（非 `lead`）亦必须归属当前宿主会话，禁止跨会话改派。
+pub fn team_task_update_as_for_host(
+    args: TeamTaskUpdateArgs,
+    caller: &TeamCaller,
+    caller_host: Option<&str>,
+) -> Result<TeamTaskItem, String> {
+    team_task_update_inner(args, caller, caller_host, true)
+}
+
+fn team_task_update_inner(
+    args: TeamTaskUpdateArgs,
+    caller: &TeamCaller,
+    caller_host: Option<&str>,
+    enforce_host: bool,
+) -> Result<TeamTaskItem, String> {
     // 授权必须**先于** CAS revision 校验：否则未授权调用者能靠错误文本区分
     // 「revision 不匹配」与「无权限」（信息泄露，且 fail-closed 不彻底）。
     caller.require_resolved()?;
+    if enforce_host {
+        let host = caller_host
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "team task update requires a known host session".to_string())?;
+        ensure_task_in_caller_host(&args.task_id, host)?;
+        if matches!(args.action, TeamTaskAction::Reassign) {
+            if let Some(new_owner) = args.owner.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+                if normalize_target(new_owner) != LEAD_TARGET {
+                    ensure_target_in_caller_host(Some(host), new_owner)?;
+                }
+            }
+        }
+    }
     let mut lock = TEAM_STATE.tasks();
     let map = lock.as_mut().ok_or_else(|| "No tasks exist".to_string())?;
     let snapshot = map

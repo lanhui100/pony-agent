@@ -194,8 +194,7 @@ fn cross_session_teammate_access_is_denied() {
     let _scope_guard = enter_unwired_scope();
     let host_a = format!("pa_host_a_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let host_b = format!("pa_host_b_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-    // 成员名额是稀缺资源：`TEAM_STATE` 进程级单例 + 无移除 API，`MAX_TEAM_MEMBERS=16`
-    // 只增不减，本文件已接近上限。故这里**优先复用**已登记成员，仅在无成员可复用时自建。
+    // 成员名额说明：只选尚未登记宿主的既有成员或自建唯一成员，避免并行下篡改其他用例已绑宿主的成员。
     let name = {
         let reused = pony_agent_core::agent::orchestration::list_agents()
             .ok()
@@ -203,7 +202,11 @@ fn cross_session_teammate_access_is_denied() {
                 res.agents
                     .into_iter()
                     .map(|member| member.target)
-                    .find(|target| target != "lead")
+                    .find(|target| {
+                        target != "lead"
+                            && pony_agent_core::agent::orchestration::teammate_host_session(target)
+                                .is_none()
+                    })
             });
         match reused {
             Some(existing) => existing,
@@ -302,4 +305,100 @@ fn cross_session_teammate_access_is_denied() {
         unknown_error.contains("known host session"),
         "send must deny unknown caller host, got: {unknown_error}"
     );
+}
+
+/// P0-5 + P0-2：模型工具层动作白名单（拒绝 edit / set_dependencies）与 list_agents / team_task_list 无宿主 fail-closed。
+#[test]
+fn model_tool_surface_enforces_action_whitelist_and_requires_known_host() {
+    use pony_agent_core::agent::subagent_runtime::SubagentTurnEngine;
+    use pony_agent_core::agent::tools::{ToolCall, ToolExecutionContext, ToolRouter};
+
+    struct DummyEngine;
+    impl SubagentTurnEngine for DummyEngine {
+        fn run_turn(
+            &self,
+            _prompt: &str,
+            _timeout_ms: u64,
+        ) -> Result<pony_agent_core::agent::subagent_runtime::SubagentRunOutcome, String> {
+            Ok(pony_agent_core::agent::subagent_runtime::SubagentRunOutcome {
+                final_text: "ok".to_string(),
+                session_id: "dummy".to_string(),
+            })
+        }
+    }
+
+    let scope = Arc::new(SubagentRuntimeScope::new(None));
+    scope.set_engine(Arc::new(DummyEngine));
+    let _scope_guard = enter_active_subagent_scope(scope);
+
+    let router = ToolRouter::new();
+    let host_ctx = ToolExecutionContext {
+        session_id: Some(format!(
+            "pa_host_wl_{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        )),
+        ..ToolExecutionContext::default()
+    };
+
+    // 1. list_agents / team_task_list 缺少 session_id ⇒ 拒绝（不得回落全量表）
+    let no_host_list = router.execute_with_context(
+        &ToolCall {
+            call_id: None,
+            name: "list_agents".to_string(),
+            arguments: serde_json::json!({}),
+            plan: None,
+        },
+        &ToolExecutionContext::default(),
+    );
+    assert_eq!(no_host_list.status, "error", "无宿主 list_agents 必须拒绝: {}", no_host_list.output);
+
+    let no_host_tasks = router.execute_with_context(
+        &ToolCall {
+            call_id: None,
+            name: "team_task_list".to_string(),
+            arguments: serde_json::json!({}),
+            plan: None,
+        },
+        &ToolExecutionContext::default(),
+    );
+    assert_eq!(no_host_tasks.status, "error", "无宿主 team_task_list 必须拒绝: {}", no_host_tasks.output);
+
+    // 2. list_agents 未确证身份 team-* ⇒ 拒绝
+    let ghost_list = router.execute_with_context(
+        &ToolCall {
+            call_id: None,
+            name: "list_agents".to_string(),
+            arguments: serde_json::json!({}),
+            plan: None,
+        },
+        &ToolExecutionContext {
+            session_id: Some("team-ghost-unregistered".to_string()),
+            ..ToolExecutionContext::default()
+        },
+    );
+    assert_eq!(ghost_list.status, "error", "未确证 team-* 不得调 list_agents: {}", ghost_list.output);
+
+    // 3. P0-5：team_task_update 拒绝 edit 与 set_dependencies
+    for forbidden_action in ["edit", "set_dependencies"] {
+        let res = router.execute_with_context(
+            &ToolCall {
+                call_id: None,
+                name: "team_task_update".to_string(),
+                arguments: serde_json::json!({
+                    "task_id": "task-any",
+                    "expected_revision": 1,
+                    "action": forbidden_action,
+                    "subject": "tampered"
+                }),
+                plan: None,
+            },
+            &host_ctx,
+        );
+        assert_eq!(res.status, "error", "{forbidden_action} 在模型工具面必须被拒: {}", res.output);
+        assert!(
+            res.output.contains("unsupported_task_action"),
+            "错误码必须是 unsupported_task_action: {}",
+            res.output
+        );
+    }
 }

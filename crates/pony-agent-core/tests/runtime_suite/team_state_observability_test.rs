@@ -318,7 +318,13 @@ fn t4_list_agents_surfaces_wait_result() {
         arguments: serde_json::json!({ "wait_ms": 10_000u64 }),
         plan: None,
     };
-    let result = router.execute_with_context(&call, &ToolExecutionContext::default());
+    let result = router.execute_with_context(
+        &call,
+        &ToolExecutionContext {
+            session_id: Some("t4-list-agents-host".to_string()),
+            ..ToolExecutionContext::default()
+        },
+    );
     assert_eq!(
         result.status, "ok",
         "T4：list_agents 必须成功：{}",
