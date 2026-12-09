@@ -189,6 +189,7 @@ fn teammate_persists_write_scopes_and_allowed_tools_across_multiple_turns() {
             model_id: None,
             write_scopes: Some(vec!["tests/".to_string()]),
             allowed_tools: Some(vec!["Read".to_string(), "Write".to_string()]),
+            use_worktree: None,
         },
         None,
         None,
@@ -468,6 +469,7 @@ fn adversarial_p0_recursion_denied_for_spawn_teammate_and_workflow_and_dot_scope
             model_id: None,
             write_scopes: None,
             allowed_tools: None,
+            use_worktree: None,
         },
         None,
         None,
@@ -675,20 +677,43 @@ fn host_turn_engine_streaming_cancellation_aborts_inflight_sse_turn() {
     use pony_agent_core::agent::subagent_runtime::HostTurnEngine;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::time::Instant;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use std::time::{Duration, Instant};
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind slow sse server");
+    listener.set_nonblocking(true).expect("nonblocking listener");
     let addr = listener.local_addr().expect("local addr");
+    let stop_server = Arc::new(AtomicBool::new(false));
+    let server_stop = Arc::clone(&stop_server);
     let server_handle = std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut buf = [0_u8; 4096];
-            let _ = stream.read(&mut buf);
-            let _ = stream.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
-            );
-            let _ = stream.flush();
-            // Hold connection open well past timeout_ms to verify prompt cancellation
-            std::thread::sleep(std::time::Duration::from_secs(4));
+        while !server_stop.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut buf = [0_u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+                    );
+                    let _ = stream.flush();
+                    // Hold connection open well past timeout_ms, polling stop_server so early
+                    // client abort/timeout wakes the thread promptly without hanging join().
+                    let hold_started = Instant::now();
+                    while !server_stop.load(Ordering::Acquire)
+                        && hold_started.elapsed() < Duration::from_secs(4)
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
         }
     });
 
@@ -704,19 +729,21 @@ fn host_turn_engine_streaming_cancellation_aborts_inflight_sse_turn() {
         ..SubagentRunRequest::new("hang", 200)
     };
     let started = Instant::now();
-    let err = match engine.run_turn_request(&req) {
+    let result = engine.run_turn_request(&req);
+    let elapsed = started.elapsed();
+    stop_server.store(true, Ordering::Release);
+    let _ = server_handle.join();
+    let _ = std::fs::remove_dir_all(&ws);
+
+    let err = match result {
         Err(e) => e,
         Ok(ok) => panic!("hung SSE stream must hit subagent_timeout, got final_text={}", ok.final_text),
     };
     assert!(err.starts_with("subagent_timeout"), "unexpected error: {err}");
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
-        "cancellation took too long: {:?}",
-        started.elapsed()
+        elapsed < Duration::from_secs(2),
+        "cancellation took too long: {elapsed:?}"
     );
-
-    let _ = server_handle.join();
-    let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[test]
@@ -768,4 +795,122 @@ fn host_turn_engine_streaming_enforces_max_tokens_budget_on_single_hop() {
         outcome.final_text
     );
     let _ = std::fs::remove_dir_all(&ws);
+}
+
+// ─────────────── P0-3：写域 matcher 单源（`**` 通配）与后置检测同源 ───────────────
+//
+// 覆盖审计会话 `pa_01a2564b-7d84-7b30-b1c1-ae3e79e1261f` 的实证缺陷：模型按惯例写的
+// `.dev-team/audit-agent-team/**` 里的 `**` 被当字面路径段、永远匹配不上，导致 teammate
+// 连自己写域内的 `capability-matrix.md` / `test-receipts.md` 都被判 `write_scope_violation`。
+
+#[test]
+fn p0_trailing_recursive_wildcard_scope_is_honored_by_post_turn_detection() {
+    use pony_agent_core::agent::subagent_runtime::{
+        capture_git_dirty_snapshot, detect_git_write_scope_violations,
+    };
+    use std::process::Command;
+
+    let repo = std::env::temp_dir().join(format!(
+        "pony_p0_glob_scope_{}_{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(repo.join(".dev-team/audit-agent-team/nested")).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join(".dev-team/audit-agent-team/REPORT.md"), "baseline\n").unwrap();
+    std::fs::write(repo.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "init"]);
+
+    let scopes = vec![".dev-team/audit-agent-team/**".to_string()];
+    let before = capture_git_dirty_snapshot(&repo).expect("git snapshot must succeed");
+
+    // 写域内（含嵌套）必须放行 —— 这是审计会话里被误杀的那一类。
+    std::fs::write(repo.join(".dev-team/audit-agent-team/REPORT.md"), "teammate output\n").unwrap();
+    std::fs::write(
+        repo.join(".dev-team/audit-agent-team/nested/deep.md"),
+        "nested output\n",
+    )
+    .unwrap();
+    let in_scope = detect_git_write_scope_violations(&repo, &before, &scopes);
+    assert!(
+        in_scope.is_empty(),
+        "写域内文件（含 `**` 嵌套）不得判越界：{in_scope:?}"
+    );
+
+    // 写域外仍必须被检出 —— 通配不得退化成全放行。
+    std::fs::write(repo.join("src/lib.rs"), "pub fn a() -> i32 { 1 }\n").unwrap();
+    let out_of_scope = detect_git_write_scope_violations(&repo, &before, &scopes);
+    assert_eq!(
+        out_of_scope,
+        vec!["src/lib.rs".to_string()],
+        "写域外改动必须仍被检出"
+    );
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+/// P0-4：后置写域违例按**归因可信度**分级 —— 共享工作区不得硬失败。
+///
+/// 实证（审计会话 `pa_01a2564b-7d84-7b30-b1c1-ae3e79e1261f`）：两个 teammate 的写域都是
+/// `.dev-team/audit-agent-team/**`，却因宿主会话同期改的 `package.json` / `backlog/log/…`
+/// 被判 `write_scope_violation` 硬失败，Lead 只能自己 `claim(owner=lead)` 补完，任务板
+/// owner 失真。归因不可证时硬失败是**把别人的改动算到队友头上**，故必须降级为告警。
+///
+/// 隔离 worktree 下归因确定，硬门不得被削弱（本用例同时钉住这一侧）。
+#[test]
+fn p0_shared_workspace_violation_downgrades_to_warning_but_isolated_stays_hard_failure() {
+    use pony_agent_core::agent::subagent_runtime::{
+        classify_write_scope_violation, format_shared_workspace_scope_warning,
+        WorkspaceIsolation, WriteScopeViolationDisposition,
+    };
+
+    // 共享工作区：归因不可证 ⇒ 只告警，不中止 turn。
+    assert_eq!(
+        classify_write_scope_violation(WorkspaceIsolation::SharedWorkspace),
+        WriteScopeViolationDisposition::Warning,
+        "共享工作区必须降级为告警：宿主/并发改动混进同一 git 差集，归因不可证"
+    );
+
+    // 隔离 worktree：归因确定 ⇒ 维持硬失败（fail-closed 不得被削弱）。
+    assert_eq!(
+        classify_write_scope_violation(WorkspaceIsolation::IsolatedWorktree),
+        WriteScopeViolationDisposition::HardFailure,
+        "隔离 worktree 必须维持硬失败：diff 只可能来自本子智能体"
+    );
+
+    // 降级后可见性不得丢：疑似越界路径仍逐条出现在回传文本里。
+    let warning = format_shared_workspace_scope_warning(
+        &[".dev-team/audit-agent-team/**".to_string()],
+        &["package.json".to_string(), "backlog/log/x.jsonl".to_string()],
+    );
+    assert!(
+        warning.contains("package.json") && warning.contains("backlog/log/x.jsonl"),
+        "告警必须逐条列出疑似越界路径：{warning}"
+    );
+    assert!(
+        warning.contains("shared workspace") && warning.contains("attribution unverified"),
+        "告警必须标明归因未核实，避免被读成已确认越界：{warning}"
+    );
+    assert!(
+        !warning.contains("write_scope_violation"),
+        "告警文本不得复用硬失败错误码，否则会被当成已判违规：{warning}"
+    );
 }

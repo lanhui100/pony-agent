@@ -918,8 +918,8 @@ fn t2_all_bad_config_keeps_the_builtin_tool_surface() {
     let after_views = builtin_turn_tool_contract_views();
     assert_eq!(
         after_views.len(),
-        39,
-        "配置全坏后内建模型可见工具面必须仍是 39 项（含 B150 acp_delegate），实际 {}",
+        40,
+        "配置全坏后内建模型可见工具面必须仍是 40 项（含 B150 acp_delegate + P2-2 team_task_get），实际 {}",
         after_views.len()
     );
     assert_eq!(

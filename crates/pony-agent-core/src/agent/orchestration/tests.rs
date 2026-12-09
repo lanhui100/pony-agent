@@ -26,6 +26,84 @@ pub(super) mod team_activity_and_task_tests {
     }
 
     #[test]
+    fn task_write_scope_overlap_is_advisory_and_never_blocks_creation() {
+        // P2-4：任务级 write_scopes 明确为 advisory —— 重叠只告警，绝不拦写
+        // （决策见 ADR `2026-12-09-task-write-scope-advisory`）。
+        let uid = Uuid::new_v4().simple().to_string();
+        let base = format!("advisory-{uid}");
+        {
+            let mut lock = TEAM_STATE.tasks();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                format!("{base}-a"),
+                TeamTaskItem {
+                    task_id: format!("{base}-a"),
+                    subject: "A".to_string(),
+                    description: "d".to_string(),
+                    status: "in_progress".to_string(),
+                    owner: Some("worker-a".to_string()),
+                    revision: 1,
+                    write_scopes: vec!["src/agent".to_string()],
+                    blocked_by: Vec::new(),
+                    created_at_ms: 1,
+                },
+            );
+            // 已完成任务不参与重叠判定（不再是并发写风险）。
+            map.insert(
+                format!("{base}-done"),
+                TeamTaskItem {
+                    task_id: format!("{base}-done"),
+                    subject: "done".to_string(),
+                    description: "d".to_string(),
+                    status: "completed".to_string(),
+                    owner: None,
+                    revision: 1,
+                    write_scopes: vec!["src/agent".to_string()],
+                    blocked_by: Vec::new(),
+                    created_at_ms: 1,
+                },
+            );
+        }
+
+        // 父子嵌套 ⇒ 告警；与已完成任务重叠 ⇒ 不告警。
+        let warnings =
+            task_write_scope_overlap_warnings(&["src".to_string()], Some(&format!("{base}-new")));
+        assert_eq!(warnings.len(), 1, "只应与在办任务告警：{warnings:?}");
+        assert!(
+            warnings[0].contains(&format!("{base}-a")) && warnings[0].contains("advisory only"),
+            "告警必须点名重叠任务并标明 advisory：{warnings:?}"
+        );
+
+        // 完全不重叠 ⇒ 无告警；空写域 ⇒ 无告警。
+        assert!(
+            task_write_scope_overlap_warnings(&["docs".to_string()], None).is_empty(),
+            "不重叠不得告警"
+        );
+        assert!(task_write_scope_overlap_warnings(&[], None).is_empty());
+
+        // 关键：重叠绝不拦写 —— 创建带重叠写域的任务必须成功。
+        let created = team_task_create_as(
+            TeamTaskCreateArgs {
+                subject: "overlapping".to_string(),
+                description: "d".to_string(),
+                write_scopes: Some(vec!["src/agent".to_string()]),
+                blocked_by: None,
+            },
+            &TeamCaller::lead(),
+        )
+        .expect("任务级写域重叠是 advisory，不得阻止创建");
+        assert_eq!(created.write_scopes, vec!["src/agent".to_string()]);
+
+        // 清场：避免污染同进程其它用例。
+        let mut lock = TEAM_STATE.tasks();
+        if let Some(map) = lock.as_mut() {
+            map.remove(&format!("{base}-a"));
+            map.remove(&format!("{base}-done"));
+            map.remove(&created.task_id);
+        }
+    }
+
+    #[test]
     fn wait_on_activity_times_out_without_edges() {
         let activity = TeamActivity::new();
         let started = Instant::now();
@@ -77,14 +155,28 @@ pub(super) mod team_activity_and_task_tests {
         assert!(normalize_write_scopes(vec!["/etc".to_string()]).is_err());
         assert!(normalize_write_scopes(vec!["../x".to_string()]).is_err());
         assert!(normalize_write_scopes(vec![" ".to_string()]).is_err());
+        assert!(normalize_write_scopes(vec!["./src".to_string()]).is_err());
+        for bad_wildcard in ["src/*", "src/**/nested", "src/a?", "src/[ab]"] {
+            let err = normalize_write_scopes(vec![bad_wildcard.to_string()])
+                .expect_err(&format!("unsupported wildcard `{bad_wildcard}` must fail at validation"));
+            assert!(
+                err.contains("unsupported wildcard"),
+                "错误必须点明不支持通配符：{err}"
+            );
+        }
         assert_eq!(
             normalize_write_scopes(vec![
                 "src/a".to_string(),
                 "src/a".to_string(),
+                ".dev-team/x/**".to_string(),
                 "src/b".to_string()
             ])
             .expect("normalize"),
-            vec!["src/a".to_string(), "src/b".to_string()]
+            vec![
+                "src/a".to_string(),
+                ".dev-team/x/**".to_string(),
+                "src/b".to_string()
+            ]
         );
     }
 
@@ -145,6 +237,7 @@ pub(super) mod team_activity_and_task_tests {
         let teammate = TeamCaller {
             name: "reviewer".to_string(),
             is_lead: false,
+            resolved: true,
         };
         let owned = task("task-a", "in_progress", Some("reviewer"), &[]);
         let foreign = task("task-b", "in_progress", Some("executor"), &[]);
@@ -814,6 +907,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                 model_id: None,
                 write_scopes: Some(vec!["scripts/a.mjs".to_string()]),
                 allowed_tools: None,
+                use_worktree: None,
             },
             &TeamCaller::lead(),
         )
@@ -885,6 +979,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                     model_id: None,
                     write_scopes: Some(vec![scope.to_string()]),
                     allowed_tools: None,
+                    use_worktree: None,
                 },
                 &TeamCaller::lead(),
             )
@@ -943,6 +1038,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                     model_id: None,
                     write_scopes: Some(vec![scope.to_string()]),
                     allowed_tools: None,
+                    use_worktree: None,
                 },
                 &TeamCaller::lead(),
             )
@@ -971,6 +1067,48 @@ pub(super) mod subagent_settlement_and_control_tests {
     }
 
     #[test]
+    fn teammate_use_worktree_declaration_defaults_to_shared_and_round_trips() {
+        // P2-5：队友侧 use_worktree 是**显式声明**，缺省必须回落共享工作区（不得默认隔离，
+        // 否则现有队友的写域语义与并发假设全部改变）。
+        let uid = &Uuid::new_v4().simple().to_string()[..8];
+        let name = format!("wt-decl-{uid}");
+        let _cleanup = TeammateCleanupGuard::new([name.clone()]);
+
+        // 未声明 ⇒ false。
+        let _ = spawn_teammate_in_workspace_with_provider_for_host_as(
+            SpawnTeammateArgs {
+                name: name.clone(),
+                role: None,
+                description: "wt default".to_string(),
+                prompt: String::new(),
+                context: None,
+                provider_id: None,
+                model_id: None,
+                write_scopes: None,
+                allowed_tools: None,
+                use_worktree: None,
+            },
+            None,
+            None,
+            Some(&format!("host-wt-{uid}")),
+            &TeamCaller::lead(),
+        )
+        .expect("spawn default");
+        assert!(
+            !teammate_use_worktree(&name),
+            "未声明 use_worktree 必须回落共享工作区"
+        );
+
+        // 声明 true ⇒ 读到 true（驱动路径据此建/复用 worktree）。
+        set_teammate_use_worktree(&name, Some(true));
+        assert!(teammate_use_worktree(&name), "声明 true 必须可读回");
+
+        // 清除 ⇒ 回落 false。
+        set_teammate_use_worktree(&name, None);
+        assert!(!teammate_use_worktree(&name), "清除后必须回落共享工作区");
+    }
+
+    #[test]
     fn teammate_write_scopes_normalizes_mixed_case_target_without_ghost_key() {
         let uid = &Uuid::new_v4().simple().to_string()[..8];
         let raw_name = format!("Mixed Case {uid}");
@@ -988,6 +1126,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                 model_id: None,
                 write_scopes: Some(vec!["src/norm.rs".to_string()]),
                 allowed_tools: Some(vec!["Read".to_string()]),
+                use_worktree: None,
             },
             None,
             None,
@@ -1006,5 +1145,566 @@ pub(super) mod subagent_settlement_and_control_tests {
             teammate_host_session(&canonical).as_deref(),
             Some(format!("host-norm-{uid}").as_str())
         );
+    }
+}
+
+// ─────────────────────────── P0 授权面：跨会话越权对抗用例 ───────────────────────────
+//
+// 覆盖审计会话 `pa_01a2564b-7d84-7b30-b1c1-ae3e79e1261f` 复核确认的 F-03 / F-04 / F-07：
+// `TEAM_STATE` 是进程级静态量，模型可见的工具面历史上只校验「target 是否在成员表」，
+// 不校验 target 的宿主归属 ⇒ 会话 A 能给会话 B 的队友发消息 / 打断它。
+//
+// 每条用例用**独立 target + 独立 host** 命名，并在 Drop 里清场，避免同进程并行测试互相污染。
+
+#[cfg(test)]
+pub(super) mod cross_session_authorization_tests {
+    use super::super::*;
+
+    fn seed_member(target: &str, host: &str) {
+        {
+            let mut lock = TEAM_STATE.teammates();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                target.to_string(),
+                TeammateMember {
+                    target: target.to_string(),
+                    name: target.to_string(),
+                    role: "executor".to_string(),
+                    status: TeammateStatus::Inactive,
+                    description: String::new(),
+                    is_driving: false,
+                    last_error: None,
+                },
+            );
+        }
+        set_teammate_host_session(target, host);
+    }
+
+    struct MemberCleanup(&'static str);
+    impl Drop for MemberCleanup {
+        fn drop(&mut self) {
+            let target = self.0;
+            if let Some(map) = TEAM_STATE.teammates().as_mut() {
+                map.remove(target);
+            }
+            if let Some(map) = TEAM_STATE.inboxes().as_mut() {
+                map.remove(target);
+            }
+            if let Some(map) = TEAM_STATE.teammate_host_sessions().as_mut() {
+                map.remove(target);
+            }
+        }
+    }
+
+    #[test]
+    fn send_message_rejects_teammate_of_another_host_session() {
+        let target = "xhost-send-victim";
+        let _cleanup = MemberCleanup(target);
+        seed_member(target, "host-xhost-B");
+
+        let err = enqueue_message_in_host(
+            SendMessageArgs {
+                target: target.to_string(),
+                message: "跨会话注入".to_string(),
+                mode: Some(MessageDeliveryMode::Queue),
+            },
+            Some("host-xhost-A"),
+        )
+        .expect_err("会话 A 不得给会话 B 的队友投递消息");
+        assert!(
+            err.contains("another host session"),
+            "错误必须点明跨会话归属：{err}"
+        );
+    }
+
+    #[test]
+    fn send_message_rejects_unknown_caller_host() {
+        let target = "xhost-send-noctx";
+        let _cleanup = MemberCleanup(target);
+        seed_member(target, "host-xhost-C");
+
+        let err = enqueue_message_in_host(
+            SendMessageArgs {
+                target: target.to_string(),
+                message: "无归属调用".to_string(),
+                mode: Some(MessageDeliveryMode::Queue),
+            },
+            None,
+        )
+        .expect_err("调用者宿主未知时必须拒绝（fail-closed，不得默认全权）");
+        assert!(
+            err.contains("known host session"),
+            "错误必须点明缺少宿主上下文：{err}"
+        );
+    }
+
+    #[test]
+    fn send_message_rejects_teammate_without_host_registration() {
+        let target = "xhost-send-orphan";
+        {
+            let mut lock = TEAM_STATE.teammates();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                target.to_string(),
+                TeammateMember {
+                    target: target.to_string(),
+                    name: target.to_string(),
+                    role: "executor".to_string(),
+                    status: TeammateStatus::Inactive,
+                    description: String::new(),
+                    is_driving: false,
+                    last_error: None,
+                },
+            );
+        }
+        let _cleanup = MemberCleanup(target);
+
+        let err = enqueue_message_in_host(
+            SendMessageArgs {
+                target: target.to_string(),
+                message: "归属不可证".to_string(),
+                mode: Some(MessageDeliveryMode::Queue),
+            },
+            Some("host-xhost-D"),
+        )
+        .expect_err("无宿主登记的队友归属不可证，必须拒绝");
+        assert!(
+            err.contains("no host session registration"),
+            "错误必须点明登记缺失：{err}"
+        );
+    }
+
+    #[test]
+    fn interrupt_rejects_teammate_of_another_host_session() {
+        let target = "xhost-interrupt-victim";
+        let _cleanup = MemberCleanup(target);
+        seed_member(target, "host-xhost-F");
+
+        let err = interrupt_agent_as_for_host(
+            InterruptAgentArgs {
+                target: target.to_string(),
+                reason: None,
+            },
+            &TeamCaller::lead(),
+            Some("host-xhost-E"),
+        )
+        .expect_err("会话 E 的 Lead 不得中断会话 F 的队友");
+        assert!(
+            err.contains("another host session"),
+            "错误必须点明跨会话归属：{err}"
+        );
+    }
+
+    #[test]
+    fn unknown_teammate_shaped_session_is_not_treated_as_lead() {
+        // `team-*` 形态却反查不到成员登记（引擎回传了不同 session id / 映射被覆盖）：
+        // 历史上 `from_session` 会 fallback 成 Lead，授权全线失效。
+        let caller = TeamCaller::from_session(Some("team-ghost-00000000"));
+        assert!(!caller.is_lead, "未登记的队友形态会话不得判为 Lead");
+        assert!(!caller.resolved, "身份必须标记为未确证");
+        let err = caller
+            .require_resolved()
+            .expect_err("未确证身份必须拒绝所有授权操作");
+        assert!(
+            err.contains("verified Team member identity"),
+            "错误必须点明身份未确证：{err}"
+        );
+    }
+
+    #[test]
+    fn host_session_and_registered_teammate_resolve_normally() {
+        // 反向锚点：正常宿主主会话与已登记队友**不得**被新门误伤。
+        let host_caller = TeamCaller::from_session(Some("host-xhost-G"));
+        assert!(host_caller.is_lead, "宿主主会话本身按 Lead 处理");
+        assert!(host_caller.require_resolved().is_ok());
+
+        set_teammate_session("xhost-registered", "team-xhost-registered-0001");
+        let member = TeamCaller::from_session(Some("team-xhost-registered-0001"));
+        assert_eq!(member.name, "xhost-registered");
+        assert!(!member.is_lead);
+        assert!(member.require_resolved().is_ok());
+        TEAM_STATE
+            .teammate_sessions()
+            .as_mut()
+            .and_then(|map| map.remove("xhost-registered"));
+    }
+}
+
+// ─────────────────────────── P2-3：reopen / reassign 状态机用例 ───────────────────────────
+//
+// 两个动作都只给 Lead：回退他人已交付的工作、替别人交出任务属**编排权**而非执行权。
+// 补的是两条此前不存在的回程票：
+// - `completed` 是终态 → 验收不通过时只能 delete 重建（任务 id 与依赖链全丢）；
+// - 队友 failed 后任务仍挂它名下 → 别人无法 claim（`task is owned by`）。
+
+#[cfg(test)]
+pub(super) mod task_reopen_reassign_tests {
+    use super::super::*;
+
+    struct TaskCleanup(&'static str);
+    impl Drop for TaskCleanup {
+        fn drop(&mut self) {
+            if let Some(map) = TEAM_STATE.tasks().as_mut() {
+                map.remove(self.0);
+            }
+            if let Some(map) = TEAM_STATE.team_task_host_sessions().as_mut() {
+                map.remove(self.0);
+            }
+        }
+    }
+
+    fn seed_task(id: &str, status: &str, owner: Option<&str>) {
+        let mut lock = TEAM_STATE.tasks();
+        let map = lock.get_or_insert_with(HashMap::new);
+        map.insert(
+            id.to_string(),
+            TeamTaskItem {
+                task_id: id.to_string(),
+                subject: format!("task {id}"),
+                description: "d".to_string(),
+                status: status.to_string(),
+                owner: owner.map(str::to_string),
+                revision: 1,
+                write_scopes: Vec::new(),
+                blocked_by: Vec::new(),
+                created_at_ms: 1,
+            },
+        );
+    }
+
+    fn update_args(id: &str, action: TeamTaskAction, owner: Option<&str>) -> TeamTaskUpdateArgs {
+        TeamTaskUpdateArgs {
+            task_id: id.to_string(),
+            expected_revision: 1,
+            action,
+            owner: owner.map(str::to_string),
+            subject: None,
+            description: None,
+            write_scopes: None,
+            blocked_by: None,
+        }
+    }
+
+    fn teammate_caller(name: &str) -> TeamCaller {
+        TeamCaller {
+            name: name.to_string(),
+            is_lead: false,
+            resolved: true,
+        }
+    }
+
+    #[test]
+    fn reopen_returns_completed_task_to_pending_and_clears_owner() {
+        let id = "reopen-completed";
+        let _cleanup = TaskCleanup(id);
+        seed_task(id, "completed", Some("worker-a"));
+
+        let out = team_task_update_as(
+            update_args(id, TeamTaskAction::Reopen, None),
+            &TeamCaller::lead(),
+        )
+        .expect("Lead 必须能把已完成任务回退为待认领");
+        assert_eq!(out.status, "pending", "reopen 后必须回到 pending");
+        assert!(
+            out.owner.is_none(),
+            "reopen 必须清空 owner，否则没人能重新 claim（等于没回退）：{:?}",
+            out.owner
+        );
+        assert_eq!(out.revision, 2, "CAS revision 必须递增");
+    }
+
+    #[test]
+    fn reopen_rejects_non_completed_tasks() {
+        for status in ["pending", "in_progress"] {
+            let id = match status {
+                "pending" => "reopen-pending",
+                _ => "reopen-in-progress",
+            };
+            let _cleanup = TaskCleanup(id);
+            seed_task(id, status, None);
+
+            let err = team_task_update_as(
+                update_args(id, TeamTaskAction::Reopen, None),
+                &TeamCaller::lead(),
+            )
+            .expect_err("只有已完成任务可 reopen");
+            assert!(
+                err.contains("only a completed task can be reopened"),
+                "{status} 状态必须被拒：{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn reopen_and_reassign_are_lead_only() {
+        let id = "reopen-teammate-denied";
+        let _cleanup = TaskCleanup(id);
+        seed_task(id, "completed", Some("worker-a"));
+
+        let err = team_task_update_as(
+            update_args(id, TeamTaskAction::Reopen, None),
+            &teammate_caller("worker-b"),
+        )
+        .expect_err("队友不得回退他人已交付的工作");
+        assert!(
+            err.contains("only the Team Lead can reopen"),
+            "reopen 必须仅限 Lead：{err}"
+        );
+
+        let id2 = "reassign-teammate-denied";
+        let _cleanup2 = TaskCleanup(id2);
+        seed_task(id2, "in_progress", Some("worker-a"));
+        let err = team_task_update_as(
+            update_args(id2, TeamTaskAction::Reassign, Some("worker-b")),
+            &teammate_caller("worker-b"),
+        )
+        .expect_err("队友不得自行改派");
+        assert!(
+            err.contains("only the Team Lead can reassign"),
+            "reassign 必须仅限 Lead：{err}"
+        );
+    }
+
+    #[test]
+    fn reassign_moves_owner_and_rejects_unknown_or_wrong_state() {
+        let id = "reassign-in-progress";
+        let _cleanup = TaskCleanup(id);
+        seed_task(id, "in_progress", Some("worker-a"));
+        {
+            let mut lock = TEAM_STATE.teammates();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                "worker-b".to_string(),
+                TeammateMember {
+                    target: "worker-b".to_string(),
+                    name: "worker-b".to_string(),
+                    role: "executor".to_string(),
+                    status: TeammateStatus::Inactive,
+                    description: String::new(),
+                    is_driving: false,
+                    last_error: None,
+                },
+            );
+        }
+
+        let out = team_task_update_as(
+            update_args(id, TeamTaskAction::Reassign, Some("worker-b")),
+            &TeamCaller::lead(),
+        )
+        .expect("Lead 必须能把进行中任务改派给已登记成员");
+        assert_eq!(
+            out.owner.as_deref(),
+            Some("worker-b"),
+            "owner 必须换成改派目标"
+        );
+
+        // 目标不是已登记成员 ⇒ 拒绝（否则任务挂到不存在的名字上，又卡死一次）。
+        let err = team_task_update_as(
+            TeamTaskUpdateArgs {
+                expected_revision: 2,
+                ..update_args(id, TeamTaskAction::Reassign, Some("ghost-worker"))
+            },
+            &TeamCaller::lead(),
+        )
+        .expect_err("改派目标必须是已登记成员");
+        assert!(
+            err.contains("is not a registered team member"),
+            "未登记成员必须被拒：{err}"
+        );
+
+        // 非进行中任务不可改派。
+        let id2 = "reassign-pending";
+        let _cleanup2 = TaskCleanup(id2);
+        seed_task(id2, "pending", None);
+        let err = team_task_update_as(
+            update_args(id2, TeamTaskAction::Reassign, Some("worker-b")),
+            &TeamCaller::lead(),
+        )
+        .expect_err("只有进行中任务可改派");
+        assert!(
+            err.contains("only an in-progress task can be reassigned"),
+            "pending 状态必须被拒：{err}"
+        );
+
+        if let Some(map) = TEAM_STATE.teammates().as_mut() {
+            map.remove("worker-b");
+        }
+    }
+
+    #[test]
+    fn interrupt_agent_for_host_allows_own_subagent_and_blocks_foreign_or_missing_host() {
+        let uid = Uuid::new_v4().simple().to_string();
+        let own_sub = format!("subagent-own-{uid}");
+        let foreign_sub = format!("subagent-foreign-{uid}");
+        let host_a = format!("host-a-{uid}");
+        let host_b = format!("host-b-{uid}");
+
+        register_subagent_run(&own_sub, "own task", Some(&host_a));
+        register_subagent_run(&foreign_sub, "foreign task", Some(&host_b));
+
+        // 无宿主上下文调 *_for_host 必须 fail-closed 拒绝（不得跳过归属门）
+        let no_host_err = interrupt_agent_as_for_host(
+            InterruptAgentArgs {
+                target: own_sub.clone(),
+                reason: None,
+            },
+            &TeamCaller::lead(),
+            None,
+        )
+        .expect_err("caller_host=None 调 interrupt_agent_as_for_host 必须拒绝");
+        assert!(no_host_err.contains("known host session"), "actual: {no_host_err}");
+
+        // 同宿主后台 subagent 必须允许中断（即使它不在 teammate_host_sessions 表里）
+        let ok = interrupt_agent_as_for_host(
+            InterruptAgentArgs {
+                target: own_sub.clone(),
+                reason: Some("stop".to_string()),
+            },
+            &TeamCaller::lead(),
+            Some(&host_a),
+        )
+        .expect("同宿主后台 subagent 必须可以中断");
+        assert!(ok.success);
+
+        // 跨宿主后台 subagent 必须拒绝
+        let cross_err = interrupt_agent_as_for_host(
+            InterruptAgentArgs {
+                target: foreign_sub.clone(),
+                reason: None,
+            },
+            &TeamCaller::lead(),
+            Some(&host_a),
+        )
+        .expect_err("不得中断他宿主的后台 subagent");
+        assert!(cross_err.contains("another host session"), "actual: {cross_err}");
+
+        if let Some(runs) = TEAM_STATE.subagent_runs().as_mut() {
+            runs.retain(|r| r.session_id != own_sub && r.session_id != foreign_sub);
+        }
+    }
+
+    #[test]
+    fn task_update_and_overlap_warnings_enforce_host_isolation() {
+        struct OwnedTaskCleanup(Vec<String>);
+        impl Drop for OwnedTaskCleanup {
+            fn drop(&mut self) {
+                if let Some(map) = TEAM_STATE.tasks().as_mut() {
+                    for id in &self.0 {
+                        map.remove(id);
+                    }
+                }
+                if let Some(map) = TEAM_STATE.team_task_host_sessions().as_mut() {
+                    for id in &self.0 {
+                        map.remove(id);
+                    }
+                }
+            }
+        }
+
+        let uid = Uuid::new_v4().simple().to_string();
+        let host_a = format!("host-task-a-{uid}");
+        let host_b = format!("host-task-b-{uid}");
+        let task_a = format!("task-a-{uid}");
+        let task_a2 = format!("task-a2-{uid}");
+        let task_b = format!("task-b-{uid}");
+        let member_b = format!("worker-b-{uid}");
+        let scope_root = format!("isolated-{uid}");
+        let scope_sub = format!("{scope_root}/agent");
+        let _cleanup = OwnedTaskCleanup(vec![task_a.clone(), task_a2.clone(), task_b.clone()]);
+
+        {
+            let mut lock = TEAM_STATE.tasks();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                task_a.clone(),
+                TeamTaskItem {
+                    task_id: task_a.clone(),
+                    subject: "A own".to_string(),
+                    description: "d".to_string(),
+                    status: "in_progress".to_string(),
+                    owner: Some("lead".to_string()),
+                    revision: 1,
+                    write_scopes: vec![scope_sub.clone()],
+                    blocked_by: Vec::new(),
+                    created_at_ms: 1,
+                },
+            );
+            map.insert(
+                task_b.clone(),
+                TeamTaskItem {
+                    task_id: task_b.clone(),
+                    subject: "B secret".to_string(),
+                    description: "d".to_string(),
+                    status: "pending".to_string(),
+                    owner: None,
+                    revision: 1,
+                    write_scopes: vec![scope_sub.clone()],
+                    blocked_by: Vec::new(),
+                    created_at_ms: 2,
+                },
+            );
+        }
+        set_team_task_host_session(&task_a, &host_a);
+        set_team_task_host_session(&task_b, &host_b);
+        {
+            let mut lock = TEAM_STATE.teammates();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                member_b.clone(),
+                TeammateMember {
+                    target: member_b.clone(),
+                    name: member_b.clone(),
+                    role: "executor".to_string(),
+                    status: TeammateStatus::Inactive,
+                    description: String::new(),
+                    is_driving: false,
+                    last_error: None,
+                },
+            );
+        }
+        set_teammate_host_session(&member_b, &host_b);
+
+        // 1. 会话 A 不得修改会话 B 的任务
+        let cross_update = team_task_update_as_for_host(
+            update_args(&task_b, TeamTaskAction::Claim, Some("lead")),
+            &TeamCaller::lead(),
+            Some(&host_a),
+        )
+        .expect_err("会话 A 不得认领会话 B 的任务");
+        assert!(cross_update.contains("Task not found"), "actual: {cross_update}");
+
+        // 2. 会话 A 不得把任务改派给会话 B 的队友
+        let cross_reassign = team_task_update_as_for_host(
+            update_args(&task_a, TeamTaskAction::Reassign, Some(&member_b)),
+            &TeamCaller::lead(),
+            Some(&host_a),
+        )
+        .expect_err("不得改派给他会话队友");
+        assert!(cross_reassign.contains("another host session"), "actual: {cross_reassign}");
+
+        // 3. 按宿主过滤的重叠告警只看到同宿主任务，不得泄露会话 B 的任务标题/ID
+        let warnings_a = task_write_scope_overlap_warnings_for_session(
+            &[scope_root.clone()],
+            Some(&task_a2),
+            Some(&host_a),
+        );
+        assert_eq!(warnings_a.len(), 1, "只应告警同宿主任务 A：{warnings_a:?}");
+        assert!(
+            warnings_a[0].contains(&task_a) && !warnings_a[0].contains(&task_b),
+            "会话 A 不应看到会话 B 的重叠告警：{warnings_a:?}"
+        );
+        let warnings_none = task_write_scope_overlap_warnings_for_session(
+            &[scope_root],
+            Some(&task_a2),
+            None,
+        );
+        assert!(warnings_none.is_empty(), "未知宿主不得返回任何告警");
+
+        if let Some(map) = TEAM_STATE.teammates().as_mut() {
+            map.remove(&member_b);
+        }
+        if let Some(map) = TEAM_STATE.teammate_host_sessions().as_mut() {
+            map.remove(&member_b);
+        }
     }
 }

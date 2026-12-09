@@ -51,6 +51,7 @@ fn builtin_tool_contract_views_deduplicate_to_model_surface() {
             "team_task_create",
             "team_task_update",
             "team_task_list",
+            "team_task_get",
             "TodoWrite",
             "TodoList",
             "create_goal",
@@ -100,6 +101,7 @@ fn builtin_tool_contract_views_deduplicate_to_model_surface() {
             "team_task_create",
             "team_task_update",
             "team_task_list",
+            "team_task_get",
             "todo_write",
             "todo_list",
             "create_goal",
@@ -155,12 +157,12 @@ fn primitive_dispatch_table_covers_every_builtin_primitive() {
 
     assert_eq!(
         builtin_primitives.len(),
-        46,
+        47,
         "builtin_tools() 的 primitive 数已变化；分派表必须同步"
     );
     assert_eq!(
         sorted_table, builtin_primitives,
-        "分派表必须是 46 个内建 primitive 的双射（缺臂 ⇒ 工具静默变 unsupported_tool）"
+        "分派表必须是 47 个内建 primitive 的双射（缺臂 ⇒ 工具静默变 unsupported_tool）"
     );
 
     for primitive in table.iter().copied() {
@@ -183,13 +185,13 @@ fn characterization_product_surface_keeps_unique_names_and_json_object_schemas()
 
     assert_eq!(
         tools.len(),
-        46,
-        "W42/PA-149 新增 skill_load 后内部注册数 45；B150/P1 追加 acp_delegate → 46"
+        47,
+        "W42/PA-149 skill_load 后 45；B150/P1 acp_delegate → 46；P2-2 team_task_get → 47"
     );
     assert_eq!(
         names.len(),
-        39,
-        "Wave-61 C1 后模型可见面 38 项 + B150/P1 的 acp_delegate = 39 项"
+        40,
+        "Wave-61 C1 后 38 + B150/P1 acp_delegate = 39 + P2-2 team_task_get = 40 项"
     );
     assert_eq!(
         names,
@@ -221,6 +223,7 @@ fn characterization_product_surface_keeps_unique_names_and_json_object_schemas()
             "team_task_create",
             "team_task_update",
             "team_task_list",
+            "team_task_get",
             "TodoWrite",
             "TodoList",
             "create_goal",
@@ -389,8 +392,8 @@ fn builtin_registry_projects_the_existing_product_surface() {
     assert_eq!(registry.snapshot_id, "builtin-tool-catalog-v1");
     assert_eq!(
         names.len(),
-        39,
-        "Wave-61 C1 的 38 项 + B150/P1 的 acp_delegate = 39 项"
+        40,
+        "Wave-61 C1 的 38 项 + B150/P1 的 acp_delegate = 39 + P2-2 的 team_task_get = 40 项"
     );
     assert!(registry.resolve("Run").is_some());
     assert!(registry.resolve("workspace.run_command").is_some());
@@ -423,6 +426,7 @@ fn builtin_registry_projects_the_existing_product_surface() {
         "team_task_create",
         "team_task_update",
         "team_task_list",
+        "team_task_get",
     ] {
         assert_eq!(
             registry.resolve(name).map(|descriptor| descriptor.exposure.clone()),

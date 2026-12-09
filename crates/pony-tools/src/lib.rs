@@ -40,3 +40,5 @@ pub mod web_access;
 pub mod workspace;
 pub mod workspace_hotloader;
 pub mod rule_sandbox;
+// 写域白名单匹配单源：工具级实时拦截与回合后置 git 校验共用（见模块内说明）。
+pub mod write_scope_match;

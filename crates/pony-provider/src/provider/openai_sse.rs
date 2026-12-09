@@ -129,15 +129,15 @@ impl OpenAiSseAccumulator {
         }
 
         let mut emitted_content = false;
-        if !delta_text.is_empty() {
-            self.output_text.push_str(&delta_text);
-            on_delta(ProviderStreamChunk::Text(delta_text));
-            emitted_content = true;
-        }
-
         if !delta_reasoning.is_empty() {
             self.reasoning_content.push_str(&delta_reasoning);
             on_delta(ProviderStreamChunk::Reasoning(delta_reasoning));
+            emitted_content = true;
+        }
+
+        if !delta_text.is_empty() {
+            self.output_text.push_str(&delta_text);
+            on_delta(ProviderStreamChunk::Text(delta_text));
             emitted_content = true;
         }
         // ADR 0055 P0-2：首包时点信号。**仅当该首包不含 text/reasoning 增量时**才需要它
@@ -405,14 +405,14 @@ where
             .and_then(extract_openai_delta_reasoning_content)
             .unwrap_or_default();
 
-        if !delta_text.is_empty() {
-            combined.push_str(&delta_text);
-            on_delta(ProviderStreamChunk::Text(delta_text));
-        }
-
         if !delta_reasoning.is_empty() {
             reasoning.push_str(&delta_reasoning);
             on_delta(ProviderStreamChunk::Reasoning(delta_reasoning));
+        }
+
+        if !delta_text.is_empty() {
+            combined.push_str(&delta_text);
+            on_delta(ProviderStreamChunk::Text(delta_text));
         }
         // 与 OpenAiSseAccumulator 保持一致：字符串分片只累计文本，
         // value 在下方用完整文本回填；结构化值保留首块。
@@ -798,6 +798,37 @@ mod adr0055_tests {
         acc.push_payload(tool_only, &mut on_delta).unwrap();
         acc.push_payload(tool_only, &mut on_delta).unwrap();
         assert_eq!(seen, vec![ProviderStreamChunk::StreamStart]);
+    }
+
+    /// 同一 SSE chunk 同时携带 `reasoning_content` 与 `content` 时，必须先发 Reasoning 再发 Text，
+    /// 避免在思考收尾边界将「先思考后正文」契约倒置。
+    #[test]
+    fn same_chunk_reasoning_and_content_emits_reasoning_before_text() {
+        let payload = r#"{"choices":[{"delta":{"reasoning_content":".","content":"已快"}}]}"#;
+
+        let mut acc = OpenAiSseAccumulator::default();
+        let mut live_seen: Vec<ProviderStreamChunk> = Vec::new();
+        let mut live_on_delta = |chunk: ProviderStreamChunk| live_seen.push(chunk);
+        acc.push_payload(payload, &mut live_on_delta).unwrap();
+        assert_eq!(
+            live_seen,
+            vec![
+                ProviderStreamChunk::Reasoning(".".to_string()),
+                ProviderStreamChunk::Text("已快".to_string()),
+            ]
+        );
+
+        let raw_sse = format!("data: {payload}\n\ndata: [DONE]\n\n");
+        let mut replay_seen: Vec<ProviderStreamChunk> = Vec::new();
+        let mut replay_on_delta = |chunk: ProviderStreamChunk| replay_seen.push(chunk);
+        collect_openai_sse_message(&raw_sse, &mut replay_on_delta).unwrap();
+        assert_eq!(
+            replay_seen,
+            vec![
+                ProviderStreamChunk::Reasoning(".".to_string()),
+                ProviderStreamChunk::Text("已快".to_string()),
+            ]
+        );
     }
 }
 

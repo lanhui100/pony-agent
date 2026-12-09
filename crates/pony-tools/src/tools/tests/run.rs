@@ -785,3 +785,48 @@ fn run_command_promotes_to_background_job_when_steer_signal_fires() {
     .expect("job_kill should succeed");
     assert!(killed.killed, "promoted steer job must be killable by agent");
 }
+
+#[test]
+fn strict_readonly_write_scopes_blocks_run_command_and_job_start() {
+    let workspace = temp_workspace();
+    let router = ToolRouter::with_workspace_root(workspace.clone())
+        .with_sandbox_backend(crate::sandbox::TestSandboxBackend::available());
+    let readonly_ctx = ToolExecutionContext {
+        allowed_write_scopes: Some(Vec::new()),
+        ..Default::default()
+    };
+
+    let run_res = router.execute_with_context(
+        &ToolCall {
+            call_id: None,
+            name: TOOL_WORKSPACE_RUN_COMMAND.to_string(),
+            arguments: json!({ "command": "echo hi" }),
+            plan: None,
+        },
+        &readonly_ctx,
+    );
+    assert_eq!(run_res.status, "error", "write_scopes=[] 必须拦截 Run: {}", run_res.output);
+    assert!(
+        run_res.output.contains("write_scope_denied"),
+        "Run 必须返回 write_scope_denied: {}",
+        run_res.output
+    );
+
+    let job_res = router.execute_with_context(
+        &ToolCall {
+            call_id: None,
+            name: TOOL_JOB_START.to_string(),
+            arguments: json!({ "command": "echo hi" }),
+            plan: None,
+        },
+        &readonly_ctx,
+    );
+    assert_eq!(job_res.status, "error", "write_scopes=[] 必须拦截 job_start: {}", job_res.output);
+    assert!(
+        job_res.output.contains("write_scope_denied"),
+        "job_start 必须返回 write_scope_denied: {}",
+        job_res.output
+    );
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}

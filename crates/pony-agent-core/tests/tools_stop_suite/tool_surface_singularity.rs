@@ -344,19 +344,20 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     // 属**已批准**变更（[decl-change-approved]），golden 随之同步；日后再变必须重新评审。
     ("builtin:plan_control", "ExitPlanMode", "write", "model_visible", 0x6f4b8041524c0cf7),
     ("builtin:view_image", "ViewImage", "read", "model_visible", 0x2e5e324a17a5cab2),
-    // subagent 增可选 `write_scopes` / `allowed_tools` / `use_worktree` / `timeout_ms`（additive）⇒ 同提交更新 golden hash。
-    ("builtin:subagent", "subagent", "composite", "model_visible", 0x92d06d22c9c3e757),
-    // spawn_teammate 增可选 `write_scopes` / `allowed_tools`（边界控制 additive）⇒ 同提交更新 golden hash。
-    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0xeccab01957fb7d55),
+    // subagent 增可选 `write_scopes` / `allowed_tools` / `use_worktree` / `timeout_ms` 且澄清共享工作区写域语义 ⇒ 同提交更新 golden hash。
+    ("builtin:subagent", "subagent", "composite", "model_visible", 0xa3bd34349aa6befb),
+    // spawn_teammate 增可选 `write_scopes` / `allowed_tools` / `use_worktree` 且澄清共享工作区写域语义 ⇒ 同提交更新 golden hash。
+    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0xc6aefde9308c8fe6),
     // B246 + subagent-settlement：list_agents 增可选 `wait_ms` 并纳管运行中子智能体边沿说明 ⇒ 同提交更新 golden hash。
     ("builtin:list_agents", "list_agents", "interactive", "model_visible", 0xd4a2f51d9a2cf61f),
     ("builtin:send_message", "send_message", "interactive", "model_visible", 0xd06e563247ae205e),
     // interrupt_agent target 描述补充支持 subagent_id ⇒ 同提交更新 golden hash。
     ("builtin:interrupt_agent", "interrupt_agent", "interactive", "model_visible", 0x28e51aec831fc0cb),
     ("builtin:drain_inbox", "drain_inbox", "interactive", "model_visible", 0xff4f114de2906fae),
-    ("builtin:team_task_create", "team_task_create", "write", "model_visible", 0x36fa58e2c8eb4a39),
-    ("builtin:team_task_update", "team_task_update", "write", "model_visible", 0x26065cf658e7069b),
+    ("builtin:team_task_create", "team_task_create", "write", "model_visible", 0x7d98c38564e6279b),
+    ("builtin:team_task_update", "team_task_update", "write", "model_visible", 0xbd3f3a3f0d64c27c),
     ("builtin:team_task_list", "team_task_list", "read", "model_visible", 0x439ad3b9da88d665),
+    ("builtin:team_task_get", "team_task_get", "read", "model_visible", 0xce90c79c48271aee),
     ("builtin:todo_write", "TodoWrite", "write", "model_visible", 0xe360c203e8aade25),
     ("builtin:todo_list", "TodoList", "read", "model_visible", 0x1cfdceeb1510d242),
     ("builtin:spill_read", "SpillRead", "read", "deferred", 0xa4189c78e60e6915),
@@ -407,8 +408,8 @@ fn t1_builtin_surface_identity_is_frozen() {
     // Assert 1 — 数量冻结
     assert_eq!(
         registry.descriptors.len(),
-        46,
-        "内建 descriptor 数量必须保持 46，实际 {}",
+        47,
+        "内建 descriptor 数量必须保持 47，实际 {}",
         registry.descriptors.len()
     );
     assert_eq!(
@@ -509,8 +510,8 @@ fn t1_all_46_builtin_primitives_reach_a_handler() {
     );
     assert_eq!(
         descriptors.len(),
-        46,
-        "遍历基数必须恰好是 46 个内建 primitive，实际 {}",
+        47,
+        "遍历基数必须恰好是 47 个内建 primitive，实际 {}",
         descriptors.len()
     );
 }
@@ -1604,17 +1605,17 @@ fn t1_appending_one_external_tool_keeps_the_builtin_provider_view_byte_identical
     let baseline_views = surface_contract_views(&baseline_tools);
     let observed_views = surface_contract_views(&with_external);
 
-    // Assert 1 — 内建模型可见面必须是 39 项（数量不因外部追加而漂移）
+    // Assert 1 — 内建模型可见面必须是 40 项（数量不因外部追加而漂移）
     assert_eq!(
         baseline_views.len(),
-        39,
-        "内建模型可见工具面必须恰好 39 项，实际 {}",
+        40,
+        "内建模型可见工具面必须恰好 40 项，实际 {}",
         baseline_views.len()
     );
     assert_eq!(
         observed_views.len(),
-        40,
-        "追加 1 个外部工具后必须恰好 40 项（39 内建 + 1 外部），实际 {}（疑似落入 legacy fallback）",
+        41,
+        "追加 1 个外部工具后必须恰好 41 项（40 内建 + 1 外部），实际 {}（疑似落入 legacy fallback）",
         observed_views.len()
     );
 

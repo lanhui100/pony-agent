@@ -54,7 +54,7 @@ pub fn with_description(schema: Value) -> Value {
 }
 
 pub fn builtin_tools() -> Vec<ToolDefinition> {
-    vec![
+    let mut tools = vec![
         ToolDefinition {
             name: TOOL_TIME_NOW,
             description: "返回当前本机 UNIX 时间戳，适合最小时间查询演示。",
@@ -546,230 +546,10 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                 "additionalProperties": false
             })),
         },
-        ToolDefinition {
-            name: TOOL_SUBAGENT,
-            description: "派生聚焦的子智能体执行独立子任务，隔离上下文并返回聚合结果。run_in_background=true 时立即返回 subagent_id，结束后自动回传结算通知，可配合 list_agents/interrupt_agent 管理，无需用 sleep 轮询。",
-            input_schema: with_description(json!({
-                "type": "object",
-                "properties": {
-                    "prompt": {
-                        "type": "string",
-                        "description": "传递给子智能体的具体任务描述"
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "本次子任务简述，用于跟踪与显示"
-                    },
-                    "run_in_background": { "type": "boolean", "description": "是否在后台执行" },
-                    "fork_context": { "type": "boolean", "description": "是否继承当前会话上下文" },
-                    "timeout_ms": { "type": "integer", "description": "可选壁钟超时（毫秒）。省略或传 0 表示不设壁钟硬超时，由取消信号、步数与 Token 预算控制；传入正整数时达到上限即以 subagent_timeout 取消。" },
-                    "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单；省略则继承父工作区全写权限，空数组 [] 表示严格只读" },
-                    "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用子智能体默认裁剪工具面" },
-                    "use_worktree": { "type": "boolean", "description": "可选：是否为写型子智能体创建独立 Git Worktree 隔离工作目录（便于并行编译/测试与 Lead 审查合入）" }
-                },
-                "required": ["prompt", "description"],
-                "additionalProperties": false
-            })),
-        },
-        ToolDefinition {
-            name: TOOL_WORKFLOW,
-            description: "根据定义的步骤依赖图（DAG）编排执行多步骤工作流。",
-            input_schema: with_description(json!({
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "工作流名称"
-                    },
-                    "steps": {
-                        "type": "array",
-                        "description": "工作流步骤列表",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "id": { "type": "string" },
-                                "action": { "type": "string" },
-                                "depends_on": {
-                                    "type": "array",
-                                    "items": { "type": "string" }
-                                }
-                            },
-                            "required": ["id", "action"]
-                        }
-                    }
-                },
-                "required": ["name", "steps"],
-                "additionalProperties": false
-            })),
-        },
-        ToolDefinition {
-            name: TOOL_SPAWN_TEAMMATE,
-            description: "在当前 Agent Team 中派生具有独立角色和职责的持久化队友智能体。",
-            input_schema: with_description(json!({
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "队友名称（唯一标识）"
-                    },
-                    "role": {
-                        "type": "string",
-                        "description": "队友角色，如 tester, reviewer, executor"
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "队友职责描述"
-                    },
-                    "prompt": {
-                        "type": "string",
-                        "description": "队友系统角色提示词与初始任务"
-                    },
-                    "context": { "type": "string", "description": "fresh 或 fork，默认 fresh" },
-                    "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单；省略则继承父工作区全写权限，空数组 [] 表示严格只读" },
-                    "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用队友默认裁剪工具面" }
-                },
-                "required": ["name", "description", "prompt"],
-                "additionalProperties": false
-            })),
-        },
-        ToolDefinition {
-            name: TOOL_LIST_AGENTS,
-            description: "列出团队花名册与当前会话的子智能体运行记录及状态。可选 wait_ms：先等待下一次团队或运行中子智能体边沿（成员状态 / 消息 / 任务 / 子智能体结算）再列举；无活跃成员或运行中子智能体时立即返回。",
-            input_schema: with_description(json!({
-                "type": "object",
-                "properties": {
-                    "wait_ms": {
-                        "type": "integer",
-                        "description": "可选等待毫秒数（10000-3600000）。省略则立即列举；给出时按团队或运行中子智能体边沿等待，超时后照常列举。"
-                    }
-                },
-                "additionalProperties": false
-            })),
-        },
-        ToolDefinition {
-            name: TOOL_SEND_MESSAGE,
-            description: "向团队内目标智能体发送协同消息，支持普通排队 (queue) 或紧急插队 (steer)。",
-            input_schema: with_description(json!({
-                "type": "object",
-                "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": "目标智能体名称或标识"
-                    },
-                    "message": {
-                        "type": "string",
-                        "description": "要投递的消息文本"
-                    },
-                    "mode": {
-                        "type": "string",
-                        "enum": ["queue", "steer"],
-                        "description": "消息投递模式，默认为 queue"
-                    }
-                },
-                "required": ["target", "message"],
-                "additionalProperties": false
-            })),
-        },
-        ToolDefinition {
-            name: TOOL_INTERRUPT_AGENT,
-            description: "中断指定队友或运行中的子智能体（target 可为队友名称或 subagent_id）。对队友会在下一次收件箱 drain 边界前停止并保留收件箱；对 subagent-* 会立即触发取消令牌中止执行。",
-            input_schema: with_description(json!({
-                "type": "object",
-                "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": "目标智能体名称或 subagent_id"
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": "中断原因说明"
-                    }
-                },
-                "required": ["target"],
-                "additionalProperties": false
-            })),
-        },
-        ToolDefinition {
-            name: TOOL_DRAIN_INBOX,
-            description: "读取并消费调用者自己信箱中的所有待处理消息队列（target 必须等于调用者自身；队友信箱由驱动循环消费，跨成员 drain 会被拒绝）。",
-            input_schema: with_description(json!({
-                "type": "object",
-                "properties": {
-                    "target": {
-                        "type": "string",
-                        "description": "目标智能体名称"
-                    }
-                },
-                "required": ["target"],
-                "additionalProperties": false
-            })),
-        },
-        ToolDefinition {
-            name: TOOL_TEAM_TASK_CREATE,
-            description: "在团队共享看板上创建待认领任务（多智能体分工，含写域与依赖阻塞）；单智能体自己的步骤用 TodoWrite，不要用看板。",
-            input_schema: with_description(json!({
-                "type": "object",
-                "properties": {
-                    "subject": {
-                        "type": "string",
-                        "description": "任务简明标题"
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "任务详细内容与验收标准"
-                    },
-                    "write_scopes": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "该任务预期的写操作作用域"
-                    },
-                    "blocked_by": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "依赖的前序任务 ID 列表"
-                    }
-                },
-                "required": ["subject", "description"],
-                "additionalProperties": false
-            })),
-        },
-        ToolDefinition {
-            name: TOOL_TEAM_TASK_UPDATE,
-            description: "通过 CAS 乐观锁推进或更新团队看板上的任务状态（认领/完成/释放/删除）。",
-            input_schema: with_description(json!({
-                "type": "object",
-                "properties": {
-                    "task_id": {
-                        "type": "string",
-                        "description": "目标任务 ID"
-                    },
-                    "expected_revision": {
-                        "type": "integer",
-                        "description": "期望的 CAS 版本号，防并发冲突"
-                    },
-                    "action": {
-                        "type": "string",
-                        "enum": ["claim", "complete", "release", "delete"],
-                        "description": "要执行的流转操作"
-                    },
-                    "owner": {
-                        "type": "string",
-                        "description": "认领人名称（action 为 claim 时使用）"
-                    }
-                },
-                "required": ["task_id", "expected_revision", "action"],
-                "additionalProperties": false
-            })),
-        },
-        ToolDefinition {
-            name: TOOL_TEAM_TASK_LIST,
-            description: "列出团队共享看板上所有的任务项、归属人、写域及流转状态。",
-            input_schema: with_description(json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            })),
-        },
+    ];
+    tools.extend(team_agent_tool_definitions());
+    tools.extend(team_task_tool_definitions());
+    tools.extend([
         ToolDefinition {
             name: TOOL_TODO_WRITE,
             description: "记录并全量覆写**本智能体**的步骤清单（Todo）以规划多步工作并展示进度；单步简单任务可跳过。团队分工用 team_task_*，长程目标用 create_goal，Plan 模式不是任务清单。在开始前为每个具体步骤添加一条 todo；当仍有工作剩余时，将正在执行的任务置为 in_progress（支持并发多个）；某个步骤经物理验证完成后，立即更新置为 completed。参数直接传入全量 todos 列表。",
@@ -1085,6 +865,262 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
             })),
         },
         acp_delegate_tool_definition(),
+    ]);
+    tools
+}
+
+fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
+    vec![
+        ToolDefinition {
+            name: TOOL_SUBAGENT,
+            description: "派生聚焦的子智能体执行独立子任务，隔离上下文并返回聚合结果。run_in_background=true 时立即返回 subagent_id，结束后自动回传结算通知，可配合 list_agents/interrupt_agent 管理，无需用 sleep 轮询。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "传递给子智能体的具体任务描述"
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "本次子任务简述，用于跟踪与显示"
+                    },
+                    "run_in_background": { "type": "boolean", "description": "是否在后台执行" },
+                    "fork_context": { "type": "boolean", "description": "是否继承当前会话上下文" },
+                    "timeout_ms": { "type": "integer", "description": "可选壁钟超时（毫秒）。省略或传 0 表示不设壁钟硬超时，由取消信号、步数与 Token 预算控制；传入正整数时达到上限即以 subagent_timeout 取消。" },
+                    "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单（支持目录前缀或结尾 /**，其他通配符将拒绝；省略则继承父工作区全写权限，空数组 [] 表示严格只读并禁止 Run/job_start）。文件写入实时硬拦截；共享工作区下终端命令写入仅触发后置告警，需要强隔离请启用 use_worktree" },
+                    "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用子智能体默认裁剪工具面" },
+                    "use_worktree": { "type": "boolean", "description": "可选：是否为写型子智能体创建独立 Git Worktree 隔离工作目录（便于并行编译/测试与 Lead 审查合入）" }
+                },
+                "required": ["prompt", "description"],
+                "additionalProperties": false
+            })),
+        },
+        workflow_tool_definition(),
+        ToolDefinition {
+            name: TOOL_SPAWN_TEAMMATE,
+            description: "在当前 Agent Team 中派生具有独立角色和职责的持久化队友智能体。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "队友名称（唯一标识）"
+                    },
+                    "role": {
+                        "type": "string",
+                        "description": "队友角色，如 tester, reviewer, executor"
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "队友职责描述"
+                    },
+                    "prompt": {
+                        "type": "string",
+                        "description": "队友系统角色提示词与初始任务"
+                    },
+                    "context": { "type": "string", "description": "fresh 或 fork，默认 fresh" },
+                    "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单（支持目录前缀或结尾 /**，其他通配符将拒绝；省略则继承父工作区全写权限，空数组 [] 表示严格只读并禁止 Run/job_start）。文件写入实时硬拦截；共享工作区下终端命令写入仅触发后置告警，需要强隔离请启用 use_worktree" },
+                    "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用队友默认裁剪工具面" },
+                    "use_worktree": { "type": "boolean", "description": "可选：为写型队友创建独立 Git Worktree 隔离工作目录（并行编译/测试互不干扰，改动留在 worktree 内待审查合入）。同一队友跨轮复用同一目录；省略或 false 表示共享工作区" }
+                },
+                "required": ["name", "description", "prompt"],
+                "additionalProperties": false
+            })),
+        },
+        ToolDefinition {
+            name: TOOL_LIST_AGENTS,
+            description: "列出团队花名册与当前会话的子智能体运行记录及状态。可选 wait_ms：先等待下一次团队或运行中子智能体边沿（成员状态 / 消息 / 任务 / 子智能体结算）再列举；无活跃成员或运行中子智能体时立即返回。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {
+                    "wait_ms": {
+                        "type": "integer",
+                        "description": "可选等待毫秒数（10000-3600000）。省略则立即列举；给出时按团队或运行中子智能体边沿等待，超时后照常列举。"
+                    }
+                },
+                "additionalProperties": false
+            })),
+        },
+        ToolDefinition {
+            name: TOOL_SEND_MESSAGE,
+            description: "向团队内目标智能体发送协同消息，支持普通排队 (queue) 或紧急插队 (steer)。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "目标智能体名称或标识"
+                    },
+                    "message": {
+                        "type": "string",
+                        "description": "要投递的消息文本"
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["queue", "steer"],
+                        "description": "消息投递模式，默认为 queue"
+                    }
+                },
+                "required": ["target", "message"],
+                "additionalProperties": false
+            })),
+        },
+        ToolDefinition {
+            name: TOOL_INTERRUPT_AGENT,
+            description: "中断指定队友或运行中的子智能体（target 可为队友名称或 subagent_id）。对队友会在下一次收件箱 drain 边界前停止并保留收件箱；对 subagent-* 会立即触发取消令牌中止执行。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "目标智能体名称或 subagent_id"
+                    },
+                    "reason": {
+                        "type": "string",
+                        "description": "中断原因说明"
+                    }
+                },
+                "required": ["target"],
+                "additionalProperties": false
+            })),
+        },
+        ToolDefinition {
+            name: TOOL_DRAIN_INBOX,
+            description: "读取并消费调用者自己信箱中的所有待处理消息队列（target 必须等于调用者自身；队友信箱由驱动循环消费，跨成员 drain 会被拒绝）。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "目标智能体名称"
+                    }
+                },
+                "required": ["target"],
+                "additionalProperties": false
+            })),
+        },
+    ]
+}
+
+fn workflow_tool_definition() -> ToolDefinition {
+    let step_item_schema = json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "action": { "type": "string" },
+            "depends_on": {
+                "type": "array",
+                "items": { "type": "string" }
+            }
+        },
+        "required": ["id", "action"]
+    });
+    ToolDefinition {
+        name: TOOL_WORKFLOW,
+        description: "根据定义的步骤依赖图（DAG）编排执行多步骤工作流。",
+        input_schema: with_description(json!({
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "工作流名称"
+                },
+                "steps": {
+                    "type": "array",
+                    "description": "工作流步骤列表",
+                    "items": step_item_schema
+                }
+            },
+            "required": ["name", "steps"],
+            "additionalProperties": false
+        })),
+    }
+}
+
+fn team_task_tool_definitions() -> Vec<ToolDefinition> {
+    vec![
+        ToolDefinition {
+            name: TOOL_TEAM_TASK_CREATE,
+            description: "在团队共享看板上创建待认领任务（多智能体分工，含写域与依赖阻塞）；单智能体自己的步骤用 TodoWrite，不要用看板。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {
+                    "subject": {
+                        "type": "string",
+                        "description": "任务简明标题"
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "任务详细内容与验收标准"
+                    },
+                    "write_scopes": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "该任务预期的写操作作用域。**仅协调元数据（advisory）**：不拦截任何写入，也不参与 claim 校验；重叠只会在响应里产生告警。要真正强制写边界，请在 spawn_teammate / subagent 上传 write_scopes"
+                    },
+                    "blocked_by": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "依赖的前序任务 ID 列表"
+                    }
+                },
+                "required": ["subject", "description"],
+                "additionalProperties": false
+            })),
+        },
+        ToolDefinition {
+            name: TOOL_TEAM_TASK_UPDATE,
+            description: "通过 CAS 乐观锁推进或更新团队看板上的任务状态（认领/完成/释放/删除）。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "目标任务 ID"
+                    },
+                    "expected_revision": {
+                        "type": "integer",
+                        "description": "期望的 CAS 版本号，防并发冲突"
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["claim", "complete", "release", "delete", "reopen", "reassign"],
+                        "description": "要执行的流转操作。reopen（已完成→待认领）与 reassign（改派进行中任务）仅 Team Lead 可用"
+                    },
+                    "owner": {
+                        "type": "string",
+                        "description": "认领人名称（action 为 claim 时使用）；action 为 reassign 时为改派目标成员名（必填）"
+                    }
+                },
+                "required": ["task_id", "expected_revision", "action"],
+                "additionalProperties": false
+            })),
+        },
+        ToolDefinition {
+            name: TOOL_TEAM_TASK_LIST,
+            description: "列出团队共享看板上所有的任务项、归属人、写域及流转状态。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            })),
+        },
+        ToolDefinition {
+            name: TOOL_TEAM_TASK_GET,
+            description: "按 ID 读取团队看板上单个任务的完整内容（含 description / write_scopes / blocked_by）。批量读用 team_task_list；本工具用于确认某条任务的最新 revision 与依赖，避免把整块看板拉进上下文。已删除或不属于本会话的任务按「不存在」拒绝。",
+            input_schema: with_description(json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "目标任务 ID"
+                    }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            })),
+        },
     ]
 }
 

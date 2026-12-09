@@ -76,53 +76,7 @@ pub fn run() {
         // O1-B：桌面端续轮驱动者继承「该会话最近一次提交的授权模式」（缺省 read_only）。
         .manage(goal_resume::SessionAuthorizationModes::default())
         .setup(|app| {
-            // B130：goal 领域事件 → `goal://*` 宿主事件的唯一装配点。必须在任何 goal
-            // 变更发生前完成安装（否则首批 create/update 无事件；UI 只能等 turn 结束再拉）。
-            goal_events::install(app.handle().clone());
-            if let Some(window) = app.get_webview_window("main") {
-                platform::apply_icons(app);
-                platform::apply_window_style(&window);
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-                // 如需开发时打开 DevTools 调试面板，可解除下行注释或按 F12
-                // #[cfg(debug_assertions)]
-                // window.open_devtools();
-            }
-            if let Err(e) = platform::setup_tray(app) {
-                eprintln!("[tray-warning] failed to setup tray icon: {e}");
-            }
-
-            // Wave43 D2/D3：provider 进程启动时装配一次（开关只翻转 flag，不重建 provider）。
-            // 装配失败必须降级为日志：trace 不可用绝不阻塞主业务启动。
-            //
-            // Wave-4 C4.2：桌面端结构化日志落盘（追加 + 512KiB 轮转），路径由 app_data_dir 解析；
-            // 解析/创建失败只影响落盘，不影响 stdout 与主链路。
-            if let Ok(app_data_dir) = app.path().app_data_dir() {
-                pony_agent_core::agent::otel::log::set_log_file_path(
-                    app_data_dir.join("logs").join("pony-agent.log"),
-                );
-            }
-
-            // Wave-4 C1：配置来源优先级 settings > env > 内置默认（公网端点 https://otel.ponyjob.top）。
-            let app_settings = load_app_settings(app.handle().clone());
-            let otel_settings = app_settings.otel_settings_snapshot();
-            // wave-51 C1（审计 §4 P0-1）：resource `service.version` 取安装包版本（单一来源：
-            // 宿主注入 > env `PONY_OTEL_SERVICE_VERSION` > core crate 版本）。
-            let app_version = app.package_info().version.to_string();
-            pony_agent_core::agent::otel::set_client_surface("desktop");
-            if let Err(err) = pony_agent_core::agent::otel::init_with_service_version(
-                pony_agent_core::agent::otel::OtelConfig::from_settings(Some(&otel_settings)),
-                Some(app_version.as_str()),
-            ) {
-                // F4：走统一 JSON 日志面（stdout 单行 JSON），不得新增明文 eprintln 边界。
-                pony_agent_core::agent::otel::log::log_json(
-                    "warn",
-                    &format!("otel 装配失败，trace 上报已禁用：{err}"),
-                    None,
-                );
-            }
-
+            setup_desktop_app(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -165,6 +119,15 @@ pub fn run() {
             team::team_get_tasks,
             team::team_claim_task,
             team::team_complete_task,
+            team::team_release_task,
+            team::team_delete_task,
+            team::team_edit_task,
+            team::team_reopen_task,
+            team::team_reassign_task,
+            team::team_create_task,
+            team::team_spawn_teammate,
+            team::team_interrupt_agent,
+            team::team_drain_settlements,
             jobs::job_list,
             jobs::job_output,
             jobs::job_kill,
@@ -242,4 +205,53 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("failed to build Pony Agent")
         .run(handle_run_event);
+}
+
+fn setup_desktop_app(app: &mut tauri::App) {
+    // B130：goal 领域事件 → `goal://*` 宿主事件的唯一装配点。必须在任何 goal
+    // 变更发生前完成安装（否则首批 create/update 无事件；UI 只能等 turn 结束再拉）。
+    goal_events::install(app.handle().clone());
+    if let Some(window) = app.get_webview_window("main") {
+        platform::apply_icons(app);
+        platform::apply_window_style(&window);
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        // 如需开发时打开 DevTools 调试面板，可解除下行注释或按 F12
+        // #[cfg(debug_assertions)]
+        // window.open_devtools();
+    }
+    if let Err(e) = platform::setup_tray(app) {
+        eprintln!("[tray-warning] failed to setup tray icon: {e}");
+    }
+
+    // Wave43 D2/D3：provider 进程启动时装配一次（开关只翻转 flag，不重建 provider）。
+    // 装配失败必须降级为日志：trace 不可用绝不阻塞主业务启动。
+    //
+    // Wave-4 C4.2：桌面端结构化日志落盘（追加 + 512KiB 轮转），路径由 app_data_dir 解析；
+    // 解析/创建失败只影响落盘，不影响 stdout 与主链路。
+    if let Ok(app_data_dir) = app.path().app_data_dir() {
+        pony_agent_core::agent::otel::log::set_log_file_path(
+            app_data_dir.join("logs").join("pony-agent.log"),
+        );
+    }
+
+    // Wave-4 C1：配置来源优先级 settings > env > 内置默认（公网端点 https://otel.ponyjob.top）。
+    let app_settings = load_app_settings(app.handle().clone());
+    let otel_settings = app_settings.otel_settings_snapshot();
+    // wave-51 C1（审计 §4 P0-1）：resource `service.version` 取安装包版本（单一来源：
+    // 宿主注入 > env `PONY_OTEL_SERVICE_VERSION` > core crate 版本）。
+    let app_version = app.package_info().version.to_string();
+    pony_agent_core::agent::otel::set_client_surface("desktop");
+    if let Err(err) = pony_agent_core::agent::otel::init_with_service_version(
+        pony_agent_core::agent::otel::OtelConfig::from_settings(Some(&otel_settings)),
+        Some(app_version.as_str()),
+    ) {
+        // F4：走统一 JSON 日志面（stdout 单行 JSON），不得新增明文 eprintln 边界。
+        pony_agent_core::agent::otel::log::log_json(
+            "warn",
+            &format!("otel 装配失败，trace 上报已禁用：{err}"),
+            None,
+        );
+    }
 }

@@ -384,6 +384,13 @@ impl ToolRouter {
     }
 
     pub(super) fn execute_job_start(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
+        if let Some(denied) = Self::deny_if_strict_readonly_write_scope(
+            TOOL_JOB_START,
+            context,
+            "job_start 启动后台命令",
+        ) {
+            return denied;
+        }
         let args: JobStartArgs = match serde_json::from_value(call.arguments.clone()) {
             Ok(args) => args,
             Err(err) => {

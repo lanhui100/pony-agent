@@ -474,6 +474,8 @@ if [ "$WANT_IONICE" != "0" ] && [ "$WANT_IONICE" != "off" ]; then
 fi
 
 # 3) 测试路径：超时 + 运行期线程限流 + 无 cgroup 时的可选 ulimit 降级
+GIT_IDENTITY_SCRUBBED=0
+GIT_IDENTITY_HINT=0
 if [ "$is_test" -eq 1 ]; then
   TEST_TIMEOUT="${PONY_TEST_TIMEOUT:-600s}"
   if [ "$TEST_TIMEOUT" != "0" ] && [ "$TEST_TIMEOUT" != "none" ] && command -v timeout >/dev/null 2>&1; then
@@ -527,6 +529,28 @@ if [ "$is_test" -eq 1 ]; then
       DATA_DIR_ISOLATED_HINT=1
     fi
   fi
+
+  # P2-7：团队编排环境跑测试必须清掉 git 身份环境变量。
+  #
+  # Agent Team 会给每个 teammate 设 `GIT_AUTHOR_NAME=teammate:<target>` 之类的身份（见
+  # `teammate-git-identity`），该环境变量会被**继承进测试子进程**；而 `teammate_git_identity_test`
+  # 断言的是「提交身份等于测试自设的 `Test`」，于是出现假红（审计会话唯一红项，49/49 → 清污后全绿）。
+  # 靠人记 `env -u GIT_AUTHOR_NAME …` 是纪律不是机制——这里把它变成默认行为。
+  #
+  # `env` 的 `-u NAME` 才是真正的「取消设置」，用 `NAME=` 只会置空串，git 仍会读到变量。
+  # 显式 `PONY_TEST_KEEP_GIT_IDENTITY=1` 可关掉（验证泄漏场景本身时用）。
+  if [ "${PONY_TEST_KEEP_GIT_IDENTITY:-0}" != "1" ]; then
+    for _git_var in GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
+      if [ -n "${!_git_var:-}" ]; then
+        TEST_ENV+=("-u" "$_git_var")
+        GIT_IDENTITY_SCRUBBED=1
+      fi
+    done
+    if [ "${GIT_IDENTITY_SCRUBBED:-0}" -eq 1 ]; then
+      GUARD_NOTES+=("git-identity(scrubbed)")
+      GIT_IDENTITY_HINT=1
+    fi
+  fi
 fi
 
 if [ "${#GUARD_NOTES[@]}" -gt 0 ]; then
@@ -534,6 +558,9 @@ if [ "${#GUARD_NOTES[@]}" -gt 0 ]; then
 fi
 if [ "${DATA_DIR_ISOLATED_HINT:-0}" -eq 1 ]; then
   echo "[cargo-lane] 提示：已自动注入 PONY_AGENT_DATA_DIR 沙箱；验证默认路径隔离请设 PONY_TEST_ISOLATE_DATA_DIR=0"
+fi
+if [ "${GIT_IDENTITY_HINT:-0}" -eq 1 ]; then
+  echo "[cargo-lane] 提示：已清除继承的 git 身份环境变量（防 teammate 身份污染测试）；需保留请设 PONY_TEST_KEEP_GIT_IDENTITY=1"
 fi
 
 if [ "$LOCK_IMPL" = "flock" ]; then

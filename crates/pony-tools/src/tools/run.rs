@@ -71,6 +71,10 @@ impl ToolRouter {
             );
         }
 
+        if let Some(denied) = Self::deny_if_strict_readonly_write_scope(TOOL_WORKSPACE_RUN_COMMAND, context, "Run 执行命令") {
+            return denied;
+        }
+
         // wave-9 P1-3：Windows 专用拦截 —— `cmd` 不支持行首内联 env 赋值。门控为
         // `cfg!(windows)`（运行时布尔），非 Windows 平台该形态是合法 POSIX 语法，严禁拒绝；
         // 这里只拒绝并给出纠正提示，绝不自动改写用户命令。

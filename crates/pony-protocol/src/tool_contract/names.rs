@@ -65,6 +65,7 @@ pub fn canonical_tool_name(name: &str) -> Option<&'static str> {
         TOOL_TEAM_TASK_CREATE => Some(TOOL_TEAM_TASK_CREATE),
         TOOL_TEAM_TASK_UPDATE => Some(TOOL_TEAM_TASK_UPDATE),
         TOOL_TEAM_TASK_LIST => Some(TOOL_TEAM_TASK_LIST),
+        TOOL_TEAM_TASK_GET => Some(TOOL_TEAM_TASK_GET),
         TOOL_TODO_WRITE => Some(TOOL_TODO_WRITE),
         TOOL_TODO_LIST => Some(TOOL_TODO_LIST),
         TOOL_SPILL_READ => Some(TOOL_SPILL_READ),
@@ -138,6 +139,7 @@ pub fn builtin_aliases_for_primitive(primitive: &str) -> Vec<&'static str> {
         TOOL_TEAM_TASK_CREATE => vec![TOOL_TEAM_TASK_CREATE],
         TOOL_TEAM_TASK_UPDATE => vec![TOOL_TEAM_TASK_UPDATE],
         TOOL_TEAM_TASK_LIST => vec![TOOL_TEAM_TASK_LIST],
+        TOOL_TEAM_TASK_GET => vec![TOOL_TEAM_TASK_GET],
         TOOL_TODO_WRITE => vec![TOOL_TODO_WRITE],
         TOOL_TODO_LIST => vec![TOOL_TODO_LIST],
         TOOL_SPILL_READ => vec![TOOL_SPILL_READ],
@@ -215,7 +217,8 @@ pub fn execution_policy_for_primitive(primitive: &str) -> ToolExecutionPolicy {
         | TOOL_DRAIN_INBOX
         | TOOL_TEAM_TASK_CREATE
         | TOOL_TEAM_TASK_UPDATE
-        | TOOL_TEAM_TASK_LIST => {
+        | TOOL_TEAM_TASK_LIST
+        | TOOL_TEAM_TASK_GET => {
             policy.concurrent_safe = true;
         }
         _ => {}
@@ -312,6 +315,7 @@ pub fn model_visible_tool_name_opt(name: &str) -> Option<&'static str> {
         TOOL_TEAM_TASK_CREATE => TOOL_TEAM_TASK_CREATE,
         TOOL_TEAM_TASK_UPDATE => TOOL_TEAM_TASK_UPDATE,
         TOOL_TEAM_TASK_LIST => TOOL_TEAM_TASK_LIST,
+        TOOL_TEAM_TASK_GET => TOOL_TEAM_TASK_GET,
         // W20 goal 工具族同样「小写原名透传」：`product_visible_tool_name()` 本就把未知名原样
         // 返回，但 telemetry 记录点（telemetry.rs:314/340/516/584）走的是
         // `model_visible_tool_name()`，不登记会回落字面量 "Run"——trace 里目标工具被记成 `Run`，
@@ -371,7 +375,7 @@ pub fn tool_kind_for_name(name: &str) -> ToolKind {
         | TOOL_INTERRUPT_AGENT
         | TOOL_DRAIN_INBOX => ToolKind::Interactive,
         TOOL_TEAM_TASK_CREATE | TOOL_TEAM_TASK_UPDATE => ToolKind::Write,
-        TOOL_TEAM_TASK_LIST => ToolKind::Read,
+        TOOL_TEAM_TASK_LIST | TOOL_TEAM_TASK_GET => ToolKind::Read,
         TOOL_TODO_WRITE => ToolKind::Write,
         TOOL_TODO_LIST => ToolKind::Read,
         TOOL_SPILL_READ => ToolKind::Read,
@@ -468,7 +472,8 @@ pub fn tool_exposure_for_name(name: &str) -> ToolExposure {
         | TOOL_DRAIN_INBOX
         | TOOL_TEAM_TASK_CREATE
         | TOOL_TEAM_TASK_UPDATE
-        | TOOL_TEAM_TASK_LIST => ToolExposure::ModelVisible,
+        | TOOL_TEAM_TASK_LIST
+        | TOOL_TEAM_TASK_GET => ToolExposure::ModelVisible,
         _ => ToolExposure::Internal,
     }
 }
@@ -515,6 +520,7 @@ pub fn tool_display_metadata_for_name(name: &str) -> ToolDisplayMetadata {
         TOOL_TEAM_TASK_CREATE => Some("建任务".to_string()),
         TOOL_TEAM_TASK_UPDATE => Some("更新任务".to_string()),
         TOOL_TEAM_TASK_LIST => Some("任务板".to_string()),
+        TOOL_TEAM_TASK_GET => Some("查任务".to_string()),
         // B150/P1：外部 ACP agent 委派（小写原名透传，按产品名匹配）。
         TOOL_ACP_DELEGATE => Some("外部代理".to_string()),
         // PA-112 / W20：`todo_write` / `todo_list` 与 goal 工具族同样走「小写原名透传」，

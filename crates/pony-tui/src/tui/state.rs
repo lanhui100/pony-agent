@@ -558,6 +558,9 @@ pub struct TuiState {
     /// 不再续写上一轮的思考块（宿主续轮不得把两轮思考糊成一条）；`apply_stream_reasoning`
     /// 消费一次后复位为 `false`。
     pub(crate) reasoning_turn_closed: bool,
+    /// 当前跳正在流式输出的正文 `Assistant` 消息下标（`Some(idx)` 且等于末尾下标时，
+    /// 说明仍处于同一回复的流式正文中，中途到达的思考分片不得切分该消息）。
+    pub(crate) active_assistant_index: Option<usize>,
     /// 本轮（`/settings` + Ctrl+O 唯一真值）：`true` ⇒ 轮次间的思考与工具调用全部隐藏，
     /// 消息区只留状态消息；`false` ⇒ 按 `thinking_collapsed` 正常渲染过程。
     /// 默认值语义见契约 C11：`Default` 保持旧行为（可见），产品默认「隐藏」由
@@ -801,6 +804,7 @@ impl Default for TuiState {
             context_window_tokens: 0,
             turn_usage: None,
             reasoning_turn_closed: false,
+            active_assistant_index: None,
             // 契约 C11：Default 不做 IO、保持既有渲染基线（过程可见 + 思考展开）；
             // 产品默认（隐藏 + 折叠）由 `TuiPreferences::default()` 在 run_tui 启动时覆盖。
             hide_process: false,
@@ -958,6 +962,7 @@ impl TuiState {
                 self.messages.pop();
             }
         }
+        self.active_assistant_index = None;
     }
 
     /// B198：记录一次**真实发生**的 followup 阶段切换（幂等覆盖，只保留当前阶段）。
@@ -1064,6 +1069,7 @@ impl TuiState {
         }
         self.stopping_turn_id = None;
         self.streaming_turn_id = None;
+        self.active_assistant_index = None;
         self.is_streaming = false;
         // 终态不再渲染流式状态行：驻留态一律清空，避免下一轮首帧闪出旧工具文案。
         self.status_dwell.reset();
@@ -1143,6 +1149,7 @@ impl TuiState {
     /// 待决请求、滚动与补全索引、各选择器索引、一次性提示。
     pub fn reset_session_scope(&mut self) {
         self.messages.clear();
+        self.active_assistant_index = None;
         self.status_text = "Ready".to_string();
         self.is_streaming = false;
         self.turn_started_at = None;
@@ -1445,6 +1452,7 @@ impl TuiState {
         // 契约 C4a：`turn:started` 是本轮起点（用户提交 / Ask 回填 / 审批恢复 / goal 续轮都经此），
         // 上一轮的思考块在此封口，本轮思考增量必须新起一块，不得续写进去。
         self.reasoning_turn_closed = true;
+        self.active_assistant_index = None;
         // 状态行：轮内工具活动与可见文本同属轮次作用域（跨轮不得残留计数 / 旧工具文案）。
         self.tool_activity.reset();
         self.status_dwell.reset();
@@ -1459,6 +1467,20 @@ impl TuiState {
         // 两者都不经那两处 ⇒ 作答后面板仍挂着「暂停中，等你作答」，与「已经重新开跑」
         // 的事实互相打脸（底栏图标也还停在 `◌` 续轮未在跑）。
         self.goal_rounds_stopped = None;
+    }
+
+    /// 轮次终态（完成 / 失败）共用的流式与瞬时槽位收口复位。
+    pub(crate) fn finish_streaming_turn(&mut self) {
+        self.is_streaming = false;
+        self.stopping_turn_id = None;
+        self.streaming_turn_id = None;
+        self.active_assistant_index = None;
+        self.suspended_turn_context = None;
+        self.pending_user_turn = None;
+        self.resume_instruction = None;
+        self.clear_provider_retry();
+        self.status_dwell.reset();
+        self.upstream_idle.reset();
     }
 
     /// P0：应用一条指标结算快照（`TurnStreamEvent.metrics` → `UiEvent::StreamMetrics`）。
@@ -2396,6 +2418,7 @@ impl TuiState {
     }
 
     pub fn add_user_message(&mut self, text: &str) {
+        self.active_assistant_index = None;
         self.messages.push(ChatMessage {
             role: MessageRole::User,
             content: text.to_string(),
@@ -2428,6 +2451,7 @@ impl TuiState {
         if let Some(last) = self.messages.last_mut() {
             if last.role == MessageRole::Assistant {
                 last.content.push_str(chunk);
+                self.active_assistant_index = Some(self.messages.len() - 1);
                 return;
             }
         }
@@ -2436,14 +2460,18 @@ impl TuiState {
             content: chunk.to_string(),
             timestamp_ms: now_epoch_ms(),
         });
+        self.active_assistant_index = Some(self.messages.len() - 1);
     }
 
     /// 契约 C4/C5（`.dev-team/contract-matrix-thinking-bottom-gap.md`）：思考增量入库。
     ///
-    /// - 末条消息 role == `Thinking` ⇒ 原地续写；否则**新开**一条 `Thinking` 消息；
+    /// - 末条消息 role == `Thinking` ⇒ 原地续写；
+    /// - 当前跳正在流式输出 `Assistant` 时中途夹入思考碎片 ⇒ 归并或前置到该 `Assistant` 之前，
+    ///   绝不在正文中间插出一块 `✻ ...` 把同一句话劈成两段；
+    /// - 其余情况**新开**一条 `Thinking` 消息；
     /// - `chunk.trim()` 为空 ⇒ 不改动 `messages`；
-    /// - 运行态：非 `RuntimeMode::ExecutingTool(_)` ⇒ `runtime_mode = Thinking`
-    ///   （工具执行中不抢状态）；`is_streaming` / `scroll_offset` / `auto_scroll` 不改写。
+    /// - 运行态：非 `RuntimeMode::ExecutingTool(_)` 且尚未进入正在流式的正文 ⇒
+    ///   `runtime_mode = Thinking`（工具执行中不抢状态）；`is_streaming` / `scroll_offset` / `auto_scroll` 不改写。
     pub fn apply_stream_reasoning(&mut self, chunk: &str) {
         // C4：空白 chunk 不改变 messages，也不推进运行态（无内容就不该有状态副作用）。
         if chunk.trim().is_empty() {
@@ -2460,6 +2488,31 @@ impl TuiState {
             _ => false,
         };
         if !continued {
+            if let Some(idx) = self.active_assistant_index.filter(|&idx| {
+                idx + 1 == self.messages.len()
+                    && self
+                        .messages
+                        .get(idx)
+                        .is_some_and(|last| last.role == MessageRole::Assistant)
+            }) {
+                if idx > 0 && self.messages[idx - 1].role == MessageRole::Thinking && !turn_closed {
+                    self.messages[idx - 1].content.push_str(chunk);
+                    // 改写了非末尾消息，主动失效渲染缓存，避免 `ensure_render_cache` 只重算末条。
+                    self.render_cache.cache_msg_count = usize::MAX;
+                } else {
+                    self.messages.insert(
+                        idx,
+                        ChatMessage {
+                            role: MessageRole::Thinking,
+                            content: chunk.to_string(),
+                            timestamp_ms: now_epoch_ms(),
+                        },
+                    );
+                    self.active_assistant_index = Some(idx + 1);
+                }
+                self.reasoning_turn_closed = false;
+                return;
+            }
             self.messages.push(ChatMessage {
                 role: MessageRole::Thinking,
                 content: chunk.to_string(),
@@ -2476,6 +2529,7 @@ impl TuiState {
 
     #[expect(clippy::fn_params_excessive_bools, reason = "保持既有状态切换接口")]
     pub fn add_or_update_tool_event(&mut self, desc: &str, is_done: bool) {
+        self.active_assistant_index = None;
         // 如果末尾就是当前工具条目，直接原位更新状态与文本，彻底解决上下产生两条重复消息的困扰
         for msg in self.messages.iter_mut().rev() {
             match msg.role {
@@ -2504,6 +2558,7 @@ impl TuiState {
 
     pub fn clear_messages(&mut self) {
         self.messages.clear();
+        self.active_assistant_index = None;
         self.session_id = new_session_id();
         self.status_text = "Context cleared".to_string();
         // C13/C23（换 session 的另一个入口）：排队消息与队列反馈同属会话作用域，必须一并清空。

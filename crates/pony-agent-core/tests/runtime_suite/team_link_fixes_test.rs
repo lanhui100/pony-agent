@@ -45,6 +45,7 @@ fn d1_send_interrupt_drain_accept_name_style_targets() {
         model_id: None,
         write_scopes: None,
         allowed_tools: None,
+        use_worktree: None,
     })
     .expect("spawn 必须成功");
     let target = spawned.member.target.clone();

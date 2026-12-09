@@ -48,36 +48,490 @@ pub(crate) fn team_get_tasks(session_id: Option<String>) -> Result<Value, String
 
 #[tauri::command]
 pub(crate) fn team_claim_task(
+    session_id: Option<String>,
     task_id: String,
     expected_revision: u64,
     owner: String,
 ) -> Result<Value, String> {
-    let args = pony_agent_core::agent::tools::TeamTaskUpdateArgs {
+    let args = pony_agent_core::agent::orchestration::TeamTaskUpdateArgs {
         task_id,
         expected_revision,
-        action: pony_agent_core::agent::tools::TeamTaskAction::Claim,
+        action: pony_agent_core::agent::orchestration::TeamTaskAction::Claim,
         owner: Some(owner),
         subject: None,
         description: None,
         write_scopes: None,
         blocked_by: None,
     };
-    let res = pony_agent_core::agent::tools::team_task_update(args)?;
-    serde_json::to_value(res).map_err(|e| e.to_string())
+    update_task_for_session(session_id.as_deref(), args)
 }
 
 #[tauri::command]
-pub(crate) fn team_complete_task(task_id: String, expected_revision: u64) -> Result<Value, String> {
-    let args = pony_agent_core::agent::tools::TeamTaskUpdateArgs {
+pub(crate) fn team_complete_task(
+    session_id: Option<String>,
+    task_id: String,
+    expected_revision: u64,
+) -> Result<Value, String> {
+    let args = pony_agent_core::agent::orchestration::TeamTaskUpdateArgs {
         task_id,
         expected_revision,
-        action: pony_agent_core::agent::tools::TeamTaskAction::Complete,
+        action: pony_agent_core::agent::orchestration::TeamTaskAction::Complete,
         owner: None,
         subject: None,
         description: None,
         write_scopes: None,
         blocked_by: None,
     };
-    let res = pony_agent_core::agent::tools::team_task_update(args)?;
+    update_task_for_session(session_id.as_deref(), args)
+}
+
+/// 释放任务（`in_progress → pending`，清空 owner）。
+#[tauri::command]
+pub(crate) fn team_release_task(
+    session_id: Option<String>,
+    task_id: String,
+    expected_revision: u64,
+) -> Result<Value, String> {
+    let args = pony_agent_core::agent::orchestration::TeamTaskUpdateArgs {
+        task_id,
+        expected_revision,
+        action: pony_agent_core::agent::orchestration::TeamTaskAction::Release,
+        owner: None,
+        subject: None,
+        description: None,
+        write_scopes: None,
+        blocked_by: None,
+    };
+    update_task_for_session(session_id.as_deref(), args)
+}
+
+/// 删除任务（软删除；仍被其它任务依赖时按契约拒绝）。
+#[tauri::command]
+pub(crate) fn team_delete_task(
+    session_id: Option<String>,
+    task_id: String,
+    expected_revision: u64,
+) -> Result<Value, String> {
+    let args = pony_agent_core::agent::orchestration::TeamTaskUpdateArgs {
+        task_id,
+        expected_revision,
+        action: pony_agent_core::agent::orchestration::TeamTaskAction::Delete,
+        owner: None,
+        subject: None,
+        description: None,
+        write_scopes: None,
+        blocked_by: None,
+    };
+    update_task_for_session(session_id.as_deref(), args)
+}
+
+/// 编辑任务文本/写域/依赖（至少要给一个字段）。
+#[tauri::command]
+pub(crate) fn team_edit_task(
+    session_id: Option<String>,
+    task_id: String,
+    expected_revision: u64,
+    subject: Option<String>,
+    description: Option<String>,
+    write_scopes: Option<Vec<String>>,
+    blocked_by: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let args = pony_agent_core::agent::orchestration::TeamTaskUpdateArgs {
+        task_id,
+        expected_revision,
+        action: pony_agent_core::agent::orchestration::TeamTaskAction::Edit,
+        owner: None,
+        subject,
+        description,
+        write_scopes,
+        blocked_by,
+    };
+    update_task_for_session(session_id.as_deref(), args)
+}
+
+/// 重开已完成任务（`completed → pending`，清空 owner）。
+#[tauri::command]
+pub(crate) fn team_reopen_task(
+    session_id: Option<String>,
+    task_id: String,
+    expected_revision: u64,
+) -> Result<Value, String> {
+    let args = pony_agent_core::agent::orchestration::TeamTaskUpdateArgs {
+        task_id,
+        expected_revision,
+        action: pony_agent_core::agent::orchestration::TeamTaskAction::Reopen,
+        owner: None,
+        subject: None,
+        description: None,
+        write_scopes: None,
+        blocked_by: None,
+    };
+    update_task_for_session(session_id.as_deref(), args)
+}
+
+/// 改派进行中任务（目标必须是已登记成员）。
+#[tauri::command]
+pub(crate) fn team_reassign_task(
+    session_id: Option<String>,
+    task_id: String,
+    expected_revision: u64,
+    owner: String,
+) -> Result<Value, String> {
+    let args = pony_agent_core::agent::orchestration::TeamTaskUpdateArgs {
+        task_id,
+        expected_revision,
+        action: pony_agent_core::agent::orchestration::TeamTaskAction::Reassign,
+        owner: Some(owner),
+        subject: None,
+        description: None,
+        write_scopes: None,
+        blocked_by: None,
+    };
+    update_task_for_session(session_id.as_deref(), args)
+}
+
+/// 创建任务（写域为 advisory：重叠只告警、不拦写）。
+#[tauri::command]
+pub(crate) fn team_create_task(
+    session_id: Option<String>,
+    subject: String,
+    description: String,
+    write_scopes: Option<Vec<String>>,
+    blocked_by: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("team_create_task requires a host session id".to_string());
+    };
+    let caller = pony_agent_core::agent::orchestration::TeamCaller::from_session(Some(sid));
+    let created = pony_agent_core::agent::orchestration::team_task_create_as(
+        pony_agent_core::agent::orchestration::TeamTaskCreateArgs {
+            subject,
+            description,
+            write_scopes,
+            blocked_by,
+        },
+        &caller,
+    )?;
+    let host = pony_agent_core::agent::orchestration::host_session_for_caller(Some(sid));
+    if let Some(ref host_id) = host {
+        pony_agent_core::agent::orchestration::set_team_task_host_session(
+            &created.task_id,
+            host_id,
+        );
+    }
+    let warnings = pony_agent_core::agent::orchestration::task_write_scope_overlap_warnings_for_session(
+        &created.write_scopes,
+        Some(&created.task_id),
+        host.as_deref(),
+    );
+    serde_json::to_value(serde_json::json!({
+        "task": created,
+        "write_scope_overlap_warnings": warnings,
+    }))
+    .map_err(|e| e.to_string())
+}
+
+/// 派生队友（`use_worktree` 为写型队友创建独立工作目录，便于并行编译与合入审查）。
+#[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri IPC 命令扁平参数签名，与既有前端 invoke 参数契约保持兼容"
+)]
+pub(crate) fn team_spawn_teammate(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+    session_id: Option<String>,
+    name: String,
+    description: String,
+    prompt: String,
+    role: Option<String>,
+    context: Option<String>,
+    write_scopes: Option<Vec<String>>,
+    allowed_tools: Option<Vec<String>>,
+    use_worktree: Option<bool>,
+) -> Result<Value, String> {
+    let raw_root = control_plane.get_workspace_root();
+    let trimmed_root = raw_root.trim();
+    let workspace_root = (!trimmed_root.is_empty()).then(|| std::path::Path::new(trimmed_root));
+    let args = pony_agent_core::agent::orchestration::SpawnTeammateArgs {
+        name,
+        role,
+        description,
+        prompt,
+        context,
+        provider_id: None,
+        model_id: None,
+        write_scopes,
+        allowed_tools,
+        use_worktree,
+    };
+    spawn_teammate_for_session(session_id.as_deref(), workspace_root, args)
+}
+
+fn spawn_teammate_for_session(
+    session_id: Option<&str>,
+    workspace_root: Option<&std::path::Path>,
+    args: pony_agent_core::agent::orchestration::SpawnTeammateArgs,
+) -> Result<Value, String> {
+    let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("team_spawn_teammate requires a host session id".to_string());
+    };
+    let caller = pony_agent_core::agent::orchestration::TeamCaller::from_session(Some(sid));
+    let host = pony_agent_core::agent::orchestration::host_session_for_caller(Some(sid));
+    let res = pony_agent_core::agent::orchestration::spawn_teammate_in_workspace_with_provider_for_host_as(
+        args,
+        workspace_root,
+        None,
+        host.as_deref(),
+        &caller,
+    )?;
     serde_json::to_value(res).map_err(|e| e.to_string())
+}
+
+/// 中断队友（保留收件箱；下一次 drain 边界前停止）。仅 Team Lead 可用。
+#[tauri::command]
+pub(crate) fn team_interrupt_agent(
+    session_id: Option<String>,
+    target: String,
+    reason: Option<String>,
+) -> Result<Value, String> {
+    let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("team_interrupt_agent requires a host session id".to_string());
+    };
+    let caller = pony_agent_core::agent::orchestration::TeamCaller::from_session(Some(sid));
+    let res = pony_agent_core::agent::orchestration::interrupt_agent_as_for_host(
+        pony_agent_core::agent::orchestration::InterruptAgentArgs { target, reason },
+        &caller,
+        Some(sid),
+    )?;
+    serde_json::to_value(res).map_err(|e| e.to_string())
+}
+
+/// 任务写操作的统一收口：**必须**按宿主会话归属执行。
+///
+/// 统一走 `team_task_update_as_for_host`，**未提供宿主会话 id 或操作他会话任务时一律拒绝**（fail-closed），
+/// 严禁在修改后再覆写任务归属。
+fn update_task_for_session(
+    session_id: Option<&str>,
+    args: pony_agent_core::agent::orchestration::TeamTaskUpdateArgs,
+) -> Result<Value, String> {
+    let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err("team task update requires a host session id".to_string());
+    };
+    let caller = pony_agent_core::agent::orchestration::TeamCaller::from_session(Some(sid));
+    let host = pony_agent_core::agent::orchestration::host_session_for_caller(Some(sid));
+    let res = pony_agent_core::agent::orchestration::team_task_update_as_for_host(
+        args,
+        &caller,
+        host.as_deref(),
+    )?;
+    let warnings = pony_agent_core::agent::orchestration::task_write_scope_overlap_warnings_for_session(
+        &res.write_scopes,
+        Some(&res.task_id),
+        host.as_deref(),
+    );
+    serde_json::to_value(serde_json::json!({
+        "task": res,
+        "write_scope_overlap_warnings": warnings,
+    }))
+    .map_err(|e| e.to_string())
+}
+
+/// 取走并清空本会话名下尚未消费的后台子智能体结算通知（与 TUI 同源）。
+///
+/// 桌面端此前完全没有接入结算回传：后台子智能体跑完后，父会话只能靠轮询
+/// `team_get_subagent_runs` 的状态位自行推断，既不主动也不带结果摘要。本命令补上
+/// 「拉取即消费」的入口，语义与 TUI 的 `consume_subagent_settlements` 逐字一致：
+/// 一次调用取走全部并清空，重复调用不会重复投递同一条。
+///
+/// Fail-closed：未提供宿主会话 id 时返回空结果对象，绝不跨会话取走他人通知；
+/// 返回形状始终为 `{"notices": [...], "message": "..."}`，前端无需做数组/对象异构分支。
+#[tauri::command]
+pub(crate) fn team_drain_settlements(session_id: Option<String>) -> Result<Value, String> {
+    let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return serde_json::to_value(serde_json::json!({
+            "notices": Vec::<pony_agent_core::agent::orchestration::SubagentSettlementNotice>::new(),
+            "message": "",
+        }))
+        .map_err(|e| e.to_string());
+    };
+    let notices =
+        pony_agent_core::agent::orchestration::drain_subagent_settlements_for_session(sid);
+    let message = if notices.is_empty() {
+        String::new()
+    } else {
+        pony_agent_core::agent::orchestration::format_subagent_settlement_message(&notices)
+    };
+    serde_json::to_value(serde_json::json!({
+        "notices": notices,
+        "message": message,
+    }))
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_id(prefix: &str) -> String {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("{prefix}-{}-{seq}", std::process::id())
+    }
+
+    #[test]
+    fn update_task_for_session_blocks_cross_session_hijack() {
+        let host_a = unique_id("desktop-host-a");
+        let host_b = unique_id("desktop-host-b");
+
+        let created = team_create_task(
+            Some(host_b.clone()),
+            "host B task".to_string(),
+            "owned by B".to_string(),
+            None,
+            None,
+        )
+        .expect("host B must create task");
+        let task_id = created["task"]["task_id"]
+            .as_str()
+            .expect("task_id must exist")
+            .to_string();
+
+        // 1. 缺失 session_id 必须拒绝
+        let missing = team_claim_task(None, task_id.clone(), 1, "lead".to_string())
+            .expect_err("missing session_id must fail-closed");
+        assert!(missing.contains("host session id"), "actual: {missing}");
+
+        // 2. 会话 A 不得修改会话 B 的任务，且归属必须仍归属 B
+        let cross = team_claim_task(Some(host_a.clone()), task_id.clone(), 1, "lead".to_string())
+            .expect_err("host A must not claim host B task");
+        assert!(cross.contains("Task not found"), "actual: {cross}");
+
+        let tasks_a = team_get_tasks(Some(host_a)).expect("get tasks A");
+        assert!(
+            !tasks_a
+                .as_array()
+                .expect("array")
+                .iter()
+                .any(|t| t["task_id"].as_str() == Some(&task_id)),
+            "host A must not hijack task ownership"
+        );
+        let tasks_b = team_get_tasks(Some(host_b.clone())).expect("get tasks B");
+        let task_b = tasks_b
+            .as_array()
+            .expect("array")
+            .iter()
+            .find(|t| t["task_id"].as_str() == Some(&task_id))
+            .expect("task must remain owned by host B");
+        assert_eq!(task_b["status"].as_str(), Some("pending"));
+        assert_eq!(task_b["revision"].as_u64(), Some(1));
+
+        // 3. 会话 B 自己能正常认领与完成（且返回 {"task", "write_scope_overlap_warnings"}）
+        let claimed = team_claim_task(Some(host_b.clone()), task_id.clone(), 1, "lead".to_string())
+            .expect("host B must claim own task");
+        assert_eq!(claimed["task"]["status"].as_str(), Some("in_progress"));
+        assert!(claimed["write_scope_overlap_warnings"].is_array());
+        let _ = team_complete_task(Some(host_b), task_id, 2).expect("host B completes task");
+    }
+
+    #[test]
+    fn drain_settlements_returns_uniform_object_and_isolates_sessions() {
+        let host_a = unique_id("desktop-settle-a");
+        let host_b = unique_id("desktop-settle-b");
+
+        // 缺失或空时返回统一对象形状
+        let missing = team_drain_settlements(None).expect("missing session returns ok object");
+        assert_eq!(missing["notices"], serde_json::json!([]));
+        assert_eq!(missing["message"], serde_json::json!(""));
+
+        let empty = team_drain_settlements(Some(host_a.clone())).expect("empty returns ok object");
+        assert_eq!(empty["notices"], serde_json::json!([]));
+        assert_eq!(empty["message"], serde_json::json!(""));
+
+        // 为 host_b 记录结算通知（经公开结算接口验证跨会话隔离与拉取即消费）
+        let sub_id = unique_id("subagent");
+        pony_agent_core::agent::orchestration::record_subagent_settlement(
+            pony_agent_core::agent::orchestration::SubagentSettlementNotice {
+                parent_session_id: host_b.clone(),
+                subagent_id: sub_id,
+                description: "desktop settle check".to_string(),
+                stop_reason: "completed".to_string(),
+                output_preview: Some("done from bg".to_string()),
+                error: None,
+                settled_at_ms: 1,
+            },
+        );
+
+        let a_drain = team_drain_settlements(Some(host_a)).expect("drain A");
+        assert_eq!(a_drain["notices"], serde_json::json!([]));
+
+        let b_first = team_drain_settlements(Some(host_b.clone())).expect("drain B first");
+        assert_eq!(b_first["notices"].as_array().map(Vec::len), Some(1));
+        assert!(
+            b_first["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("desktop settle check")),
+            "actual message: {:?}",
+            b_first["message"]
+        );
+
+        // 再次拉取必须已清空
+        let b_second = team_drain_settlements(Some(host_b)).expect("drain B second");
+        assert_eq!(b_second["notices"], serde_json::json!([]));
+        assert_eq!(b_second["message"], serde_json::json!(""));
+    }
+
+    #[test]
+    fn spawn_teammate_for_session_binds_host_and_enforces_ownership() {
+        let host_a = unique_id("desktop-spawn-a");
+        let host_b = unique_id("desktop-spawn-b");
+        let name = unique_id("desktop-worker");
+
+        let make_args = || pony_agent_core::agent::orchestration::SpawnTeammateArgs {
+            name: name.clone(),
+            role: Some("tester".to_string()),
+            description: "desktop spawn".to_string(),
+            prompt: String::new(),
+            context: Some("fresh".to_string()),
+            provider_id: None,
+            model_id: None,
+            write_scopes: None,
+            allowed_tools: None,
+            use_worktree: None,
+        };
+
+        // 未登记 team-* 伪造会话不得派生
+        let forged_err = spawn_teammate_for_session(Some("team-forged-1234"), None, make_args())
+            .expect_err("forged team-* session must not spawn");
+        assert!(forged_err.contains("verified Team member identity"), "actual: {forged_err}");
+
+        // 宿主 A 派生后：A 名册可见、B 名册不可见、B 不能中断、A 可中断
+        let spawned = spawn_teammate_for_session(Some(&host_a), None, make_args())
+            .expect("host A spawn must succeed");
+        let target = spawned["member"]["target"]
+            .as_str()
+            .expect("target")
+            .to_string();
+
+        let roster_a = team_get_roster(Some(host_a.clone())).expect("roster A");
+        assert!(roster_a
+            .as_array()
+            .expect("array")
+            .iter()
+            .any(|m| m["target"].as_str() == Some(&target)));
+
+        let roster_b = team_get_roster(Some(host_b.clone())).expect("roster B");
+        assert!(!roster_b
+            .as_array()
+            .expect("array")
+            .iter()
+            .any(|m| m["target"].as_str() == Some(&target)));
+
+        let cross_int = team_interrupt_agent(Some(host_b), target.clone(), None)
+            .expect_err("host B must not interrupt host A teammate");
+        assert!(cross_int.contains("another host session"), "actual: {cross_int}");
+
+        let own_int = team_interrupt_agent(Some(host_a), target, None)
+            .expect("host A must interrupt own teammate");
+        assert_eq!(own_int["success"], serde_json::json!(true));
+    }
 }

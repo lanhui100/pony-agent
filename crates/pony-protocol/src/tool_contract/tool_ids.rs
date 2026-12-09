@@ -29,6 +29,7 @@ pub const TOOL_DRAIN_INBOX: &str = "drain_inbox";
 pub const TOOL_TEAM_TASK_CREATE: &str = "team_task_create";
 pub const TOOL_TEAM_TASK_UPDATE: &str = "team_task_update";
 pub const TOOL_TEAM_TASK_LIST: &str = "team_task_list";
+pub const TOOL_TEAM_TASK_GET: &str = "team_task_get";
 pub const TOOL_TODO_WRITE: &str = "todo_write";
 pub const TOOL_TODO_LIST: &str = "todo_list";
 pub const TOOL_SPILL_READ: &str = "spill_read";

@@ -394,6 +394,23 @@ assert_not_contains "P33 非 test 子命令且父环境污染时不打印提示"
 out=$(PONY_AGENT_DATA_DIR=/tmp/custom-pony-data DATA_DIR_ISOLATED_HINT=1 bash "$LANE" --dry-run test -p pony-agent-core --lib 2>&1)
 assert_not_contains "P33 外部已设 PONY_AGENT_DATA_DIR 时不打印注入提示" "$out" "验证默认路径隔离请设 PONY_TEST_ISOLATE_DATA_DIR=0"
 
+# P34（PR #217 收口）：test 默认剥离继承的 git 身份环境变量；PONY_TEST_KEEP_GIT_IDENTITY=1 或非 test 子命令不剥离也不误打提示
+out=$(GIT_AUTHOR_NAME=teammate:alice GIT_AUTHOR_EMAIL=alice@test.local PONY_TEST_KEEP_GIT_IDENTITY=0 bash "$LANE" --dry-run test -p pony-agent-core --lib 2>&1)
+assert_contains "P34 test 默认清除 git 身份时记录护栏标记" "$out" "git-identity(scrubbed)"
+assert_contains "P34 test 默认通过 env -u 取消 GIT_AUTHOR_NAME" "$out" "-u GIT_AUTHOR_NAME"
+assert_contains "P34 test 默认通过 env -u 取消 GIT_AUTHOR_EMAIL" "$out" "-u GIT_AUTHOR_EMAIL"
+assert_contains "P34 test 默认清除 git 身份时打印恢复提示" "$out" "PONY_TEST_KEEP_GIT_IDENTITY=1"
+
+out=$(GIT_AUTHOR_NAME=teammate:alice GIT_AUTHOR_EMAIL=alice@test.local PONY_TEST_KEEP_GIT_IDENTITY=1 GIT_IDENTITY_HINT=1 bash "$LANE" --dry-run test -p pony-agent-core --lib 2>&1)
+assert_not_contains "P34 关闭剥离时不记录 git-identity(scrubbed)" "$out" "git-identity(scrubbed)"
+assert_not_contains "P34 关闭剥离时不传 -u GIT_AUTHOR_NAME" "$out" "-u GIT_AUTHOR_NAME"
+assert_not_contains "P34 关闭剥离且父环境污染 GIT_IDENTITY_HINT=1 时不误打提示" "$out" "PONY_TEST_KEEP_GIT_IDENTITY=1"
+
+out=$(GIT_AUTHOR_NAME=teammate:alice GIT_IDENTITY_HINT=1 bash "$LANE" --dry-run check -p pony-agent-core 2>&1)
+assert_not_contains "P34 非 test 子命令时不记录 git-identity(scrubbed)" "$out" "git-identity(scrubbed)"
+assert_not_contains "P34 非 test 子命令时不传 -u GIT_AUTHOR_NAME" "$out" "-u GIT_AUTHOR_NAME"
+assert_not_contains "P34 非 test 子命令且父环境污染 GIT_IDENTITY_HINT=1 时不误打提示" "$out" "PONY_TEST_KEEP_GIT_IDENTITY=1"
+
 if [ "$FAIL" -ne 0 ]; then
   echo "cargo-lane.spec: FAILED"
   exit 1

@@ -26,7 +26,8 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             TOOL_DRAIN_INBOX => execute_drain_inbox(router, call, context),
             TOOL_TEAM_TASK_CREATE => execute_team_task_create(router, call, context),
             TOOL_TEAM_TASK_UPDATE => execute_team_task_update(router, call, context),
-            TOOL_TEAM_TASK_LIST => execute_team_task_list(router, call),
+            TOOL_TEAM_TASK_LIST => execute_team_task_list(router, call, context),
+            TOOL_TEAM_TASK_GET => execute_team_task_get(router, call, context),
             _ => return None,
         };
         Some(res)
@@ -406,9 +407,20 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         //
         // B1795535505312：等待结果必须回传。此前 `Ok(_) => {}` 丢弃 `WaitAgentResult`，
         // 模型无法区分「等到了边沿」与「超时了」，只能把超时当进展继续猜。
-        let host = crate::agent::orchestration::host_session_for_caller(
-            context.session_id.as_deref(),
-        );
+        let caller = crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref());
+        if let Err(err) = caller.require_resolved() {
+            return error_result(TOOL_LIST_AGENTS, "list_agents_unauthorized", err, None);
+        }
+        let Some(host_session) =
+            crate::agent::orchestration::host_session_for_caller(context.session_id.as_deref())
+        else {
+            return error_result(
+                TOOL_LIST_AGENTS,
+                "list_agents_unauthorized",
+                "list_agents requires a known host session".to_string(),
+                None,
+            );
+        };
         let mut wait: Option<WaitAgentResult> = None;
         if let Some(wait_ms) = call
             .arguments
@@ -419,34 +431,30 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                 WaitAgentArgs {
                     timeout_ms: Some(wait_ms),
                 },
-                &crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref()),
-                host.as_deref(),
+                &caller,
+                Some(host_session.as_str()),
             ) {
                 Ok(result) => wait = Some(result),
                 Err(err) => return error_result(TOOL_LIST_AGENTS, "list_agents_failed", err, None),
             }
         }
 
-        match list_agents() {
-            Ok(mut res) => {
-                if let Some(host_session) = host.as_deref() {
-                    res.subagents =
-                        crate::agent::orchestration::list_subagent_runs_for_session(host_session);
-                }
-                ToolResult {
-                    tool_name: TOOL_LIST_AGENTS.to_string(),
-                    status: "ok".to_string(),
-                    output: json_string(json!({
-                        "ok": true,
-                        "tool": TOOL_LIST_AGENTS,
-                        "result": res,
-                        // `wait` 仅在调用方给了 `wait_ms` 时出现：`timed_out` / `no_progress`
-                        // 是「这次等待发生了什么」的唯一可判读凭据。
-                        "wait": wait,
-                    })),
-                    duration_ms: 0,
-                }
-            }
+        // 队友名册必须做宿主会话过滤（fail-closed：无宿主已在前置拒绝）。
+        let roster = crate::agent::orchestration::list_agents_for_session(&host_session);
+        match roster {
+            Ok(res) => ToolResult {
+                tool_name: TOOL_LIST_AGENTS.to_string(),
+                status: "ok".to_string(),
+                output: json_string(json!({
+                    "ok": true,
+                    "tool": TOOL_LIST_AGENTS,
+                    "result": res,
+                    // `wait` 仅在调用方给了 `wait_ms` 时出现：`timed_out` / `no_progress`
+                    // 是「这次等待发生了什么」的唯一可判读凭据。
+                    "wait": wait,
+                })),
+                duration_ms: 0,
+            },
             Err(err) => error_result(TOOL_LIST_AGENTS, "list_agents_failed", err, None),
         }
     }
@@ -466,9 +474,21 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         };
 
         let args: Result<SendMessageArgs, _> = serde_json::from_value(call.arguments.clone());
+        // 跨会话归属门：调用者宿主会话必须与目标队友一致（fail-closed，杜绝会话 A 触发会话 B 的队友）。
+        let caller = crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref());
+        if let Err(err) = caller.require_resolved() {
+            return error_result(TOOL_SEND_MESSAGE, "send_unauthorized", err, None);
+        }
+        let caller_host = crate::agent::orchestration::host_session_for_caller(
+            context.session_id.as_deref(),
+        );
         match args {
             // Wave-61 C7/C8.4：入队成功后由后台线程真实驱动队友 turn，并以同源解析的工作区根建栈。
-            Ok(args) => match send_message_in_workspace(args, Some(workspace_root.as_path())) {
+            Ok(args) => match crate::agent::orchestration::send_message_in_workspace_for_host(
+                args,
+                Some(workspace_root.as_path()),
+                caller_host.as_deref(),
+            ) {
                 Ok(res) => ToolResult {
                     tool_name: TOOL_SEND_MESSAGE.to_string(),
                     status: "ok".to_string(),
@@ -500,10 +520,15 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         }
 
         let args: Result<InterruptAgentArgs, _> = serde_json::from_value(call.arguments.clone());
+        // 跨会话归属门：调用者宿主会话必须与目标队友一致（fail-closed）。
+        let caller_host = crate::agent::orchestration::host_session_for_caller(
+            context.session_id.as_deref(),
+        );
         match args {
-            Ok(args) => match crate::agent::orchestration::interrupt_agent_as(
+            Ok(args) => match crate::agent::orchestration::interrupt_agent_as_for_host(
                 args,
                 &crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref()),
+                caller_host.as_deref(),
             ) {
                 Ok(res) => ToolResult {
                     tool_name: TOOL_INTERRUPT_AGENT.to_string(),
@@ -537,19 +562,20 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                 // D2 修复：模型侧只允许消费**调用者自己**的信箱。队友信箱由驱动循环
                 // （drive_teammate_turn_in）消费；Lead 跨成员 drain 会把派发消息抢走
                 //（2026-11-07 trace 实证：Lead drain dev-tui 后被迫重发）。
-                // 调用者判定：context.session_id 反查 TEAMMATE_SESSIONS；宿主会话未登记 ⇒ lead。
+                // 身份判定与 `send_message` / `interrupt_agent` 收口到同一 `TeamCaller`：
+                // 未确证身份（`team-*` 形态却无成员登记）一律拒绝，不再默认当 `lead`。
                 let target = crate::agent::orchestration::normalize_target(&args.target);
-                let caller = context
-                    .session_id
-                    .as_deref()
-                    .and_then(crate::agent::orchestration::teammate_target_for_session)
-                    .unwrap_or_else(|| "lead".to_string());
-                if target != caller {
+                let caller = crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref());
+                if let Err(err) = caller.require_resolved() {
+                    return error_result(TOOL_DRAIN_INBOX, "inbox_unauthorized", err, None);
+                }
+                if target != caller.name {
                     return error_result(
                         TOOL_DRAIN_INBOX,
                         "inbox_scope_violation",
                         format!(
-                            "drain_inbox 只能消费调用者自己的信箱（caller={caller}，请求 target={target}）；队友信箱由驱动循环消费"
+                            "drain_inbox 只能消费调用者自己的信箱（caller={}，请求 target={target}）；队友信箱由驱动循环消费",
+                            caller.name
                         ),
                         Some(
                             "给该成员派发消息用 send_message；读取其回执请 drain 自己的信箱（target=lead）；观察待处理条数用 /agents 面板"
@@ -598,14 +624,24 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                 Ok(res) => {
                     // 会话隔离：队友（`team-*` 会话）创建的任务反查回宿主会话，否则团队任务会与
                     // 主会话失联（TUI Tasks 页签按宿主会话过滤）。
-                    if let Some(host) =
-                        crate::agent::orchestration::host_session_for_caller(context.session_id.as_deref())
-                    {
+                    let host = crate::agent::orchestration::host_session_for_caller(
+                        context.session_id.as_deref(),
+                    );
+                    if let Some(ref host_id) = host {
                         crate::agent::orchestration::set_team_task_host_session(
                             &res.task_id,
-                            &host,
+                            host_id,
                         );
                     }
+                    // 任务级写域是 advisory：重叠只提示、不拦写（决策见 ADR
+                    // `2026-12-09-task-write-scope-advisory`）。告警作为独立字段回传，
+                    // 不改 `result` 的形状，也不影响 `ok`，且只与同宿主任务比较。
+                    let overlap_warnings =
+                        crate::agent::orchestration::task_write_scope_overlap_warnings_for_session(
+                            &res.write_scopes,
+                            Some(&res.task_id),
+                            host.as_deref(),
+                        );
                     ToolResult {
                         tool_name: TOOL_TEAM_TASK_CREATE.to_string(),
                         status: "ok".to_string(),
@@ -613,6 +649,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                             "ok": true,
                             "tool": TOOL_TEAM_TASK_CREATE,
                             "result": res,
+                            "write_scope_overlap_warnings": overlap_warnings,
                         })),
                         duration_ms: 0,
                     }
@@ -637,39 +674,95 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
             return capability_unavailable_result(TOOL_TEAM_TASK_UPDATE);
         }
 
-        let args: Result<TeamTaskUpdateArgs, _> = serde_json::from_value(call.arguments.clone());
-        match args {
-            Ok(args) => match crate::agent::orchestration::team_task_update_as(
-                args,
-                &crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref()),
-            ) {
-                Ok(res) => ToolResult {
+        let caller =
+            crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref());
+        if let Err(err) = caller.require_resolved() {
+            return error_result(TOOL_TEAM_TASK_UPDATE, "task_update_unauthorized", err, None);
+        }
+        let args: TeamTaskUpdateArgs = match serde_json::from_value(call.arguments.clone()) {
+            Ok(args) => args,
+            Err(err) => {
+                return error_result(
+                    TOOL_TEAM_TASK_UPDATE,
+                    "invalid_arguments",
+                    format!("Failed to parse team_task_update arguments: {}", err),
+                    None,
+                )
+            }
+        };
+        // P0-5：模型可见工具面动作白名单必须与 schema enum 对齐（6 项），拒绝 edit / set_dependencies。
+        if !matches!(
+            args.action,
+            TeamTaskAction::Claim
+                | TeamTaskAction::Complete
+                | TeamTaskAction::Release
+                | TeamTaskAction::Delete
+                | TeamTaskAction::Reopen
+                | TeamTaskAction::Reassign
+        ) {
+            return error_result(
+                TOOL_TEAM_TASK_UPDATE,
+                "unsupported_task_action",
+                format!(
+                    "team_task_update does not support action `{:?}` on model surface",
+                    args.action
+                ),
+                Some("模型可见动作仅限 claim / complete / release / delete / reopen / reassign".to_string()),
+            );
+        }
+        let host =
+            crate::agent::orchestration::host_session_for_caller(context.session_id.as_deref());
+        match crate::agent::orchestration::team_task_update_as_for_host(
+            args,
+            &caller,
+            host.as_deref(),
+        ) {
+            Ok(res) => {
+                // 同创建：任务级写域只做 advisory 重叠告警（按宿主隔离），不拦写。
+                let overlap_warnings =
+                    crate::agent::orchestration::task_write_scope_overlap_warnings_for_session(
+                        &res.write_scopes,
+                        Some(&res.task_id),
+                        host.as_deref(),
+                    );
+                ToolResult {
                     tool_name: TOOL_TEAM_TASK_UPDATE.to_string(),
                     status: "ok".to_string(),
                     output: json_string(json!({
                         "ok": true,
                         "tool": TOOL_TEAM_TASK_UPDATE,
                         "result": res,
+                        "write_scope_overlap_warnings": overlap_warnings,
                     })),
                     duration_ms: 0,
-                },
-                Err(err) => error_result(TOOL_TEAM_TASK_UPDATE, "task_update_failed", err, None),
-            },
-            Err(err) => error_result(
-                TOOL_TEAM_TASK_UPDATE,
-                "invalid_arguments",
-                format!("Failed to parse team_task_update arguments: {}", err),
-                None,
-            ),
+                }
+            }
+            Err(err) => error_result(TOOL_TEAM_TASK_UPDATE, "task_update_failed", err, None),
         }
     }
 
-    fn execute_team_task_list(_router: &pony_tools::tools::ToolRouter, _call: &ToolCall) -> ToolResult {
+    fn execute_team_task_list(_router: &pony_tools::tools::ToolRouter, _call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         if !subagent_runtime_wired() {
             return capability_unavailable_result(TOOL_TEAM_TASK_LIST);
         }
 
-        match team_task_list() {
+        // 授权面 fail-closed：身份未确证的调用者（`team-*` 形态却无成员登记）不得读任务板。
+        if let Err(err) = crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref()).require_resolved() {
+            return error_result(TOOL_TEAM_TASK_LIST, "task_list_unauthorized", err, None);
+        }
+        // 跨会话隔离（fail-closed）：缺少宿主会话上下文时拒绝回落全量看板。
+        let Some(host) =
+            crate::agent::orchestration::host_session_for_caller(context.session_id.as_deref())
+        else {
+            return error_result(
+                TOOL_TEAM_TASK_LIST,
+                "task_list_unauthorized",
+                "team task lookup requires a known host session".to_string(),
+                None,
+            );
+        };
+        let list = crate::agent::orchestration::team_task_list_for_session(&host);
+        match list {
             Ok(res) => ToolResult {
                 tool_name: TOOL_TEAM_TASK_LIST.to_string(),
                 status: "ok".to_string(),
@@ -681,6 +774,52 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                 duration_ms: 0,
             },
             Err(err) => error_result(TOOL_TEAM_TASK_LIST, "task_list_failed", err, None),
+        }
+    }
+
+    fn execute_team_task_get(_router: &pony_tools::tools::ToolRouter, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
+        if !subagent_runtime_wired() {
+            return capability_unavailable_result(TOOL_TEAM_TASK_GET);
+        }
+
+        // 授权面 fail-closed：身份未确证的调用者不得读任务。
+        if let Err(err) = crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref()).require_resolved() {
+            return error_result(TOOL_TEAM_TASK_GET, "task_get_unauthorized", err, None);
+        }
+        let args: Result<TeamTaskGetArgs, _> = serde_json::from_value(call.arguments.clone());
+        let args = match args {
+            Ok(args) => args,
+            Err(err) => {
+                return error_result(
+                    TOOL_TEAM_TASK_GET,
+                    "invalid_arguments",
+                    format!("Failed to parse team_task_get arguments: {err}"),
+                    None,
+                )
+            }
+        };
+        // 跨会话隔离：单条读取同样按宿主会话过滤，且已删除任务按「不存在」拒绝
+        // （与 `team_task_list_for_session` 口径一致，避免 `get` 成为绕过 `delete` 终态的后门）。
+        let Some(host) = crate::agent::orchestration::host_session_for_caller(context.session_id.as_deref()) else {
+            return error_result(
+                TOOL_TEAM_TASK_GET,
+                "task_get_unauthorized",
+                "team task lookup requires a known host session".to_string(),
+                None,
+            );
+        };
+        match crate::agent::orchestration::team_task_get_for_session(args, &host) {
+            Ok(res) => ToolResult {
+                tool_name: TOOL_TEAM_TASK_GET.to_string(),
+                status: "ok".to_string(),
+                output: json_string(json!({
+                    "ok": true,
+                    "tool": TOOL_TEAM_TASK_GET,
+                    "result": res,
+                })),
+                duration_ms: 0,
+            },
+            Err(err) => error_result(TOOL_TEAM_TASK_GET, "task_get_failed", err, None),
         }
     }
 // ───────────────────────────── B150/P1：acp_delegate 实现细节 ─────────────────────────────

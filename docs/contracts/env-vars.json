@@ -716,6 +716,15 @@
         "scripts/cargo-lane.spec.sh"
       ]
     },
+    "PONY_TEST_KEEP_GIT_IDENTITY": {
+      "domain": "build-test",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh"
+      ]
+    },
     "PONY_TEST_THREADS": {
       "domain": "build-test",
       "in_env_example": false,

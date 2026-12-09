@@ -296,29 +296,10 @@ impl ToolRouter {
         if rel.starts_with(Path::new(".tmp")) {
             return Ok(());
         }
-        for raw_scope in scopes {
-            let trimmed = raw_scope.trim().replace('\\', "/");
-            if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.contains("..") {
-                continue;
-            }
-            let mut clean = trimmed.as_str();
-            while let Some(stripped) = clean.strip_prefix("./") {
-                clean = stripped;
-            }
-            clean = clean.trim_end_matches('/');
-            if clean == "." {
-                return Ok(());
-            }
-            if clean.is_empty() {
-                continue;
-            }
-            let scope_path = Path::new(clean);
-            let valid = scope_path
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)));
-            if valid && rel.starts_with(scope_path) {
-                return Ok(());
-            }
+        // 匹配语义收口到 `write_scope_match` 单源（支持结尾 `/**`，与回合后置 git 校验同源）。
+        let rel_text = rel.to_string_lossy().replace('\\', "/");
+        if crate::write_scope_match::rel_path_matches_write_scopes(&rel_text, scopes) {
+            return Ok(());
         }
         Err((
             "write_scope_denied".to_string(),
@@ -328,6 +309,30 @@ impl ToolRouter {
                 scopes
             ),
         ))
+    }
+
+    /// 严格只读模式（`write_scopes=[]`）下禁止执行可能改写工作区的命令类工具。
+    pub(super) fn deny_if_strict_readonly_write_scope(
+        tool_name: &str,
+        context: &ToolExecutionContext,
+        action_label: &str,
+    ) -> Option<ToolResult> {
+        if context
+            .allowed_write_scopes
+            .as_deref()
+            .is_some_and(<[String]>::is_empty)
+        {
+            Some(error_result(
+                tool_name,
+                "write_scope_denied",
+                format!(
+                    "当前子智能体处于严格只读模式（write_scopes=[]），禁止通过 {action_label} 修改工作区。"
+                ),
+                Some("如需运行命令，请声明允许的写域或启用 use_worktree 隔离。".to_string()),
+            ))
+        } else {
+            None
+        }
     }
 
     pub(super) fn prepare_workspace_file_path(

@@ -71,6 +71,8 @@ struct TeamState {
     teammate_write_scopes: Mutex<Option<HashMap<String, Vec<String>>>>,
     /// 每个 teammate target 派生时声明的工具白名单（`None` 条目 = 沿用默认裁剪工具面）。
     teammate_allowed_tools: Mutex<Option<HashMap<String, Vec<String>>>>,
+    /// P2-5：每个 teammate target 派生时是否声明独立 Git Worktree（缺条目 = 共享工作区）。
+    teammate_use_worktree: Mutex<Option<HashMap<String, bool>>>,
     /// 每个 teammate 最近一次开始/结束运行态的时间戳（供并发写域活性窗判定）。
     teammate_last_active_ms: Mutex<Option<HashMap<String, u64>>>,
 }
@@ -93,6 +95,7 @@ impl TeamState {
             delivery_dedups: Mutex::new(None),
             teammate_write_scopes: Mutex::new(None),
             teammate_allowed_tools: Mutex::new(None),
+            teammate_use_worktree: Mutex::new(None),
             teammate_last_active_ms: Mutex::new(None),
         }
     }
@@ -159,6 +162,10 @@ impl TeamState {
 
     fn teammate_allowed_tools(&self) -> MutexGuard<'_, Option<HashMap<String, Vec<String>>>> {
         recover(&self.teammate_allowed_tools)
+    }
+
+    fn teammate_use_worktree(&self) -> MutexGuard<'_, Option<HashMap<String, bool>>> {
+        recover(&self.teammate_use_worktree)
     }
 
     fn teammate_last_active_ms(&self) -> MutexGuard<'_, Option<HashMap<String, u64>>> {
@@ -305,6 +312,11 @@ pub struct SpawnTeammateArgs {
     /// 可选工具白名单（支持规范名或模型可见名）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_tools: Option<Vec<String>>,
+    /// P2-5：可选为写型队友创建独立 Git Worktree 隔离目录（并行编译/测试互不干扰，
+    /// 改动留在 worktree 内待 Lead 审查合入）。`None`/`Some(false)` = 共享工作区。
+    /// 队友的 `session_id` 跨轮固定，故 worktree 路径按它复用而非每轮新建。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_worktree: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -488,61 +500,6 @@ pub struct ReadInboxResult {
     pub messages: Vec<QueuedMessage>,
 }
 
-// ==========================================
-// 4. Team Task Board (共享看板与写域) 契约
-// ==========================================
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum TeamTaskAction {
-    Claim,
-    Complete,
-    Release,
-    Delete,
-    Edit,
-    SetDependencies,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TeamTaskItem {
-    pub task_id: String,
-    pub subject: String,
-    pub description: String,
-    pub status: String,
-    pub owner: Option<String>,
-    pub revision: u64,
-    pub write_scopes: Vec<String>,
-    pub blocked_by: Vec<String>,
-    /// 创建时刻（Unix 毫秒）。任务板以它为「生成次序」的稳定排序键；
-    /// 同一毫秒内创建的多个任务以 task_id 作为次级键保证确定性。
-    pub created_at_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TeamTaskCreateArgs {
-    pub subject: String,
-    pub description: String,
-    pub write_scopes: Option<Vec<String>>,
-    pub blocked_by: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TeamTaskUpdateArgs {
-    pub task_id: String,
-    pub expected_revision: u64,
-    pub action: TeamTaskAction,
-    pub owner: Option<String>,
-    pub subject: Option<String>,
-    pub description: Option<String>,
-    pub write_scopes: Option<Vec<String>>,
-    pub blocked_by: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TeamTaskGetArgs {
-    pub task_id: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WaitAgentArgs {
     pub timeout_ms: Option<u64>,
@@ -558,11 +515,6 @@ pub struct WaitAgentNoProgress {
 pub struct WaitAgentResult {
     pub timed_out: bool,
     pub no_progress: Option<WaitAgentNoProgress>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TeamTaskListResult {
-    pub tasks: Vec<TeamTaskItem>,
 }
 
 // ==========================================
@@ -752,18 +704,6 @@ pub fn host_session_for_caller(session_id: Option<&str>) -> Option<String> {
     Some(session_id.to_string())
 }
 
-/// 登记 team task 的宿主会话归属（创建阶段调用）。
-pub fn set_team_task_host_session(task_id: &str, host_session_id: &str) {
-    let task_id = task_id.trim();
-    let host_session_id = host_session_id.trim();
-    if task_id.is_empty() || host_session_id.is_empty() {
-        return;
-    }
-    let mut lock = TEAM_STATE.team_task_host_sessions();
-    let map = lock.get_or_insert_with(HashMap::new);
-    map.insert(task_id.to_string(), host_session_id.to_string());
-}
-
 /// 某宿主会话名下的 teammate 名册（过滤掉伪成员 `lead` 与其他会话的队友）。
 ///
 /// 与 [`list_agents`] 同源（同一 `TEAM_STATE.teammates` 表与 `is_driving` 判定），只是多一道归属过滤。
@@ -781,26 +721,6 @@ pub fn list_agents_for_session(host_session_id: &str) -> Result<ListAgentsResult
         agents,
         subagents: list_subagent_runs_for_session(host_session_id),
     })
-}
-
-/// 某宿主会话名下的 team task 列表（过滤掉其他会话创建的任务）。
-///
-/// 与 [`team_task_list`] 同源（同一 `TEAM_STATE.tasks` 表与 `deleted` 过滤），只多一道归属过滤。
-pub fn team_task_list_for_session(host_session_id: &str) -> Result<TeamTaskListResult, String> {
-    let host_session_id = host_session_id.trim();
-    if host_session_id.is_empty() {
-        return team_task_list();
-    }
-    let mut list = team_task_list()?;
-    let lock = TEAM_STATE.team_task_host_sessions();
-    if let Some(map) = lock.as_ref() {
-        list.tasks
-            .retain(|task| map.get(&task.task_id).map(String::as_str) == Some(host_session_id));
-    } else {
-        // 没有任何归属登记：严格隔离 —— 不把无主任务串给任意会话。
-        list.tasks.clear();
-    }
-    Ok(list)
 }
 
 /// W3 trace：登记 target 的宿主 traceparent（`lead`/空值/非法值忽略 —— fail-closed 保持 root）。
@@ -1249,8 +1169,9 @@ fn default_subagent_denied_tools() -> Vec<String> { crate::agent::subagent_runti
 fn normalize_optional_allowed_tools(tools: Option<Vec<String>>) -> Option<Vec<String>> { tools.map(|v| v.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()) }
 pub(crate) use write_scope::peer_write_scopes_for_session;
 use write_scope::{
-    set_teammate_allowed_tools, set_teammate_write_scopes, should_requeue_on_drive_error,
-    teammate_allowed_tools, teammate_write_scopes, touch_teammate_activity,
+    set_teammate_allowed_tools, set_teammate_use_worktree, set_teammate_write_scopes,
+    should_requeue_on_drive_error, teammate_allowed_tools, teammate_use_worktree,
+    teammate_write_scopes, touch_teammate_activity,
 };
 
 pub fn subagent_in_workspace_with_context(
@@ -1429,6 +1350,8 @@ pub fn subagent_in_workspace_with_cancellation(
                 max_tokens: None,
                 cancellation: bg_cancellation.as_ref(),
                 use_worktree,
+                // 子智能体每轮一个新 session_id，路径天然不冲突 ⇒ 保持既有「每轮新建」语义。
+                worktree_reuse: false,
                 role_preset: None,
                 peer_write_scopes: None,
             };
@@ -1468,6 +1391,8 @@ pub fn subagent_in_workspace_with_cancellation(
         max_tokens: None,
         cancellation: parent_cancellation,
         use_worktree,
+        // 同上：子智能体保持每轮新建语义。
+        worktree_reuse: false,
         role_preset: None,
         peer_write_scopes: None,
     };
@@ -1689,9 +1614,12 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     let pre_target = normalize_target(&args.name);
     let prev_scopes = if pre_target.is_empty() { None } else { teammate_write_scopes(&pre_target) };
     let prev_tools = if pre_target.is_empty() { None } else { teammate_allowed_tools(&pre_target) };
+    let prev_worktree = if pre_target.is_empty() { None } else { Some(teammate_use_worktree(&pre_target)) };
+    let declared_use_worktree = args.use_worktree;
     if !pre_target.is_empty() {
         set_teammate_write_scopes(&pre_target, normalized_write_scopes.clone());
         set_teammate_allowed_tools(&pre_target, normalized_allowed_tools.clone());
+        set_teammate_use_worktree(&pre_target, declared_use_worktree);
     }
 
     let auto_drive = crate::agent::subagent_runtime::active_subagent_engine().is_some();
@@ -1701,6 +1629,7 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
             if !pre_target.is_empty() {
                 set_teammate_write_scopes(&pre_target, prev_scopes);
                 set_teammate_allowed_tools(&pre_target, prev_tools);
+                set_teammate_use_worktree(&pre_target, prev_worktree);
             }
             return Err(err);
         }
@@ -1716,6 +1645,7 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     if target != pre_target {
         set_teammate_write_scopes(&target, normalized_write_scopes);
         set_teammate_allowed_tools(&target, normalized_allowed_tools);
+        set_teammate_use_worktree(&target, declared_use_worktree);
     }
     // W3 trace：同名 target 再派生时覆盖（与 provider/会话登记同源语义）。
     if let Some(parent_traceparent) = parent_traceparent {
@@ -1774,6 +1704,7 @@ fn register_teammate(
     args: SpawnTeammateArgs,
     caller: &TeamCaller,
 ) -> Result<(SpawnTeammateResult, String, String), String> {
+    caller.require_resolved()?;
     if !caller.is_lead {
         return Err(format!(
             "spawn_teammate requires the Team Lead; caller `{}` is a teammate",
@@ -1912,11 +1843,36 @@ pub fn send_message(args: SendMessageArgs) -> Result<SendMessageResult, String> 
 /// Wave-61 C7.1 + C8.3：入队后若子代理引擎在位，**后台**驱动一次队友 turn，
 /// 让 `send_message` 在模型可见路径上产生真实效果（而不是只入队却永远没人跑）。
 /// 无引擎时仅入队（保持 fail-closed，不伪造成功）。
+/// 库层发送入口（**无**宿主归属上下文）：保留既有语义，供内部自投与既有库层调用方使用。
 pub fn send_message_in_workspace(
     args: SendMessageArgs,
     workspace_root: Option<&std::path::Path>,
 ) -> Result<SendMessageResult, String> {
-    let (mut result, drive_target) = enqueue_message(args)?;
+    send_message_in_workspace_inner(args, workspace_root, enqueue_message)
+}
+
+/// 带宿主会话归属校验的发送入口（**模型可见路径必须走这一支**）。
+///
+/// `caller_host` 为调用者的宿主会话：跨会话目标一律拒绝，杜绝会话 A 触发会话 B 的队友 turn。
+pub fn send_message_in_workspace_for_host(
+    args: SendMessageArgs,
+    workspace_root: Option<&std::path::Path>,
+    caller_host: Option<&str>,
+) -> Result<SendMessageResult, String> {
+    send_message_in_workspace_inner(args, workspace_root, |args| {
+        enqueue_message_in_host(args, caller_host)
+    })
+}
+
+fn send_message_in_workspace_inner<F>(
+    args: SendMessageArgs,
+    workspace_root: Option<&std::path::Path>,
+    enqueue: F,
+) -> Result<SendMessageResult, String>
+where
+    F: FnOnce(SendMessageArgs) -> Result<(SendMessageResult, String), String>,
+{
+    let (mut result, drive_target) = enqueue(args)?;
 
     if drive_target != LEAD_TARGET && crate::agent::subagent_runtime::active_subagent_engine().is_some() {
         // Wave-61 C10.1：**每 target 单飞**。已有驱动在跑时只入队并返回，由在跑的循环消费；
@@ -2131,8 +2087,33 @@ fn drive_loop_in(target: &str, workspace_root: Option<&std::path::Path>) -> Resu
 /// 拿到结果后，才按需把 `Running` 置位并派生后台 drive；因此：
 /// - 需要「只验证排队 / 插队顺序」的调用方（含契约测试）用本 seam，观测面不含驱动竞态；
 /// - 需要「入队即真实驱动」的调用方用 `send_message_in_workspace`。
+///
 /// 返回 `(入队结果, 目标 target)`，便于驱动方复用同一 target 文本。
+/// 库层入队入口（**无**宿主归属上下文）：保留既有语义，供内部自投（驱动循环回执、
+/// settlement、派生初始 prompt）与既有库层调用方使用。
+///
+/// 跨会话归属门只作用于**模型可见入口**（`enqueue_message_in_host` /
+/// `send_message_in_workspace_for_host`）——工具层才拿得到调用者的宿主会话，
+/// 归属判定必须在那一层做，不能在无上下文的库层默认拒绝。
 pub fn enqueue_message(args: SendMessageArgs) -> Result<(SendMessageResult, String), String> {
+    enqueue_message_unchecked(args)
+}
+
+/// 带宿主会话归属校验的入队入口（**模型可见路径必须走这一支**）。
+///
+/// `caller_host` 为调用者的宿主会话；`None` ⇒ 拒绝触碰任何具名 teammate。
+pub fn enqueue_message_in_host(
+    args: SendMessageArgs,
+    caller_host: Option<&str>,
+) -> Result<(SendMessageResult, String), String> {
+    ensure_target_in_caller_host(caller_host, &args.target)?;
+    enqueue_message_unchecked(args)
+}
+
+/// 内部入队（**不**做宿主归属校验）：仅供已在本进程内确证归属的调用方使用。
+fn enqueue_message_unchecked(
+    args: SendMessageArgs,
+) -> Result<(SendMessageResult, String), String> {
     // D1 修复：查找前按登记侧同一规则归一化（"Lead"/"Probe Agent" 等 name 写法亦可命中）。
     let mut args = args;
     args.target = normalize_target(&args.target);
@@ -2273,26 +2254,92 @@ pub fn interrupt_agent(args: InterruptAgentArgs) -> Result<InterruptAgentResult,
 }
 
 /// 以显式调用者身份中断队友：**只有 Team Lead 可中断**（队友不得中断 Lead 或兄弟成员）。
+///
+/// 库层入口（无宿主上下文），供 Tauri / 旧库调用方使用。
 pub fn interrupt_agent_as(
     args: InterruptAgentArgs,
     caller: &TeamCaller,
 ) -> Result<InterruptAgentResult, String> {
+    interrupt_agent_inner(args, caller, None, HostEnforcement::Unchecked)
+}
+
+/// 带宿主会话归属校验的中断入口（**模型可见路径必须走这一支**）。
+///
+/// 与 [`interrupt_agent_as`] 的差异：强制开启宿主校验（fail-closed）：
+/// - `caller_host` 缺失或空白 ⇒ 拒绝（绝不因为缺宿主上下文而跳过归属门）；
+/// - 命中后台 subagent ⇒ 核对 `subagent_run.parent_session_id == caller_host`（不走 `teammate_host_sessions`，
+///   避免误拒同宿主的后台 subagent）；
+/// - 命中队友 ⇒ 走 [`ensure_target_in_caller_host`]。
+pub fn interrupt_agent_as_for_host(
+    args: InterruptAgentArgs,
+    caller: &TeamCaller,
+    caller_host: Option<&str>,
+) -> Result<InterruptAgentResult, String> {
+    interrupt_agent_inner(args, caller, caller_host, HostEnforcement::Enforce)
+}
+
+fn interrupt_agent_inner(
+    args: InterruptAgentArgs,
+    caller: &TeamCaller,
+    caller_host: Option<&str>,
+    host_enforcement: HostEnforcement,
+) -> Result<InterruptAgentResult, String> {
+    caller.require_resolved()?;
     if !caller.is_lead {
         return Err(format!(
             "interrupt_agent requires the Team Lead; caller `{}` is a teammate",
             caller.name
         ));
     }
+    let verified_host = if matches!(host_enforcement, HostEnforcement::Enforce) {
+        let host = caller_host
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                "team tool requires a known host session; refusing to interrupt agents without verified ownership"
+                    .to_string()
+            })?;
+        Some(host)
+    } else {
+        None
+    };
     let raw_target = args.target.trim().to_string();
-    let matched_subagent: Option<(String, bool)> = {
+    let normalized_target = normalize_target(&args.target);
+    // subagent 分支与队友分支共用**同一归一化口径**（此前 subagent 用未归一化的 raw_target，
+    // 同一 target 文本在两条分支匹配结果可能不一致）。
+    let matched_subagent: Option<(String, bool, Option<String>)> = {
         let lock = TEAM_STATE.subagent_runs();
         lock.as_ref().and_then(|runs| {
             runs.iter()
-                .find(|run| run.session_id == raw_target)
-                .map(|run| (run.session_id.clone(), run.status.is_running()))
+                .find(|run| {
+                    run.session_id == raw_target
+                        || normalize_target(&run.session_id) == normalized_target
+                })
+                .map(|run| {
+                    (
+                        run.session_id.clone(),
+                        run.status.is_running(),
+                        run.parent_session_id.clone(),
+                    )
+                })
         })
     };
-    if let Some((subagent_id, was_running)) = matched_subagent {
+    if let Some((subagent_id, was_running, parent_session_id)) = matched_subagent {
+        if let Some(host) = verified_host {
+            match parent_session_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                Some(owner) if owner == host => {}
+                Some(owner) => {
+                    return Err(format!(
+                        "subagent `{subagent_id}` belongs to another host session (`{owner}`); cross-session access is denied"
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "subagent `{subagent_id}` has no host session registration; refusing cross-session access"
+                    ));
+                }
+            }
+        }
         if let Some(engine) = crate::agent::subagent_runtime::active_subagent_engine() {
             let _ = engine.cancel_session(&subagent_id);
         }
@@ -2313,6 +2360,11 @@ pub fn interrupt_agent_as(
             },
             new_status: TeammateStatus::Interrupted,
         });
+    }
+
+    // 未命中 subagent 时再校验 teammate 归属（若误放于 subagent 之前，后台 subagent 会被当成无主 teammate 拒掉）。
+    if let Some(host) = verified_host {
+        ensure_target_in_caller_host(Some(host), &normalized_target)?;
     }
 
     // D1 修复：与登记侧同一归一化（is_driving / 成员表 / 中断标记三处共用同一 target）。
@@ -2402,19 +2454,57 @@ pub fn inbox_pending_len(target: &str) -> usize {
         .map_or(0, VecDeque::len)
 }
 
-/// 团队任务看板的容量与文本预算（拒绝无限增长与超长 prompt 注入）。
-const MAX_TEAM_TASKS: usize = 256;
-const MAX_TASK_SUBJECT_CHARS: usize = 200;
-const MAX_TASK_DESCRIPTION_CHARS: usize = 16_384;
 /// 单条团队消息的字节上限：避免一次消息把队友 prompt 撑爆。
 const MAX_TEAM_MESSAGE_BYTES: usize = 64 * 1024;
+
+/// 跨会话归属门：目标 teammate 必须与调用者同属一个宿主会话。
+///
+/// `TEAM_STATE` 是**进程级**静态量，桌面端可同时开多个会话。历史实现里模型可见的
+/// `send_message` / `interrupt_agent` 只校验「target 是否在成员表」，不校验 target 的宿主
+/// 归属 ⇒ 会话 A 的模型可以给会话 B 的队友投递消息并触发其 turn，或把它打断。
+///
+/// 规则：
+/// - 调用者宿主未知（`None`）⇒ 拒绝（fail-closed，避免「无归属即全权」）；
+/// - 目标是 `lead` 伪成员 ⇒ 放行（`lead` 无独立会话，不存在跨会话语义）；
+/// - 目标无宿主登记 ⇒ 拒绝（登记缺失意味着归属不可证，不放行）；
+/// - 目标宿主 ≠ 调用者宿主 ⇒ 拒绝。
+fn ensure_target_in_caller_host(caller_host: Option<&str>, target: &str) -> Result<(), String> {
+    let target = normalize_target(target);
+    if target == LEAD_TARGET {
+        return Ok(());
+    }
+    let Some(caller_host) = caller_host.map(str::trim).filter(|id| !id.is_empty()) else {
+        return Err(
+            "team tool requires a known host session; refusing to touch teammates without verified ownership"
+                .to_string(),
+        );
+    };
+    match teammate_host_session(&target) {
+        Some(target_host) if target_host == caller_host => Ok(()),
+        Some(target_host) => Err(format!(
+            "teammate `{target}` belongs to another host session (`{target_host}`); cross-session access is denied"
+        )),
+        None => Err(format!(
+            "teammate `{target}` has no host session registration; refusing cross-session access"
+        )),
+    }
+}
 
 /// 任务变更的调用者身份：`lead` 或具名 teammate。
 #[derive(Debug, Clone)]
 pub struct TeamCaller {
     pub name: String,
     pub is_lead: bool,
+    /// 身份是否已确证。
+    ///
+    /// `false` 表示「会话 id 形如队友子会话（`team-*`）却反查不到成员登记」——典型成因是
+    /// 引擎回传了与预分配值不同的 session id、或映射被覆盖。这类调用者**既不是 Lead 也不是
+    /// 已知队友**，任何需要授权的团队操作都必须拒绝（fail-closed），不能当作 Lead 放行。
+    pub resolved: bool,
 }
+
+/// 队友子会话 id 的固定前缀（与 `register_teammate` 的 `team-{target}-{8hex}` 同源）。
+const TEAMMATE_SESSION_PREFIX: &str = "team-";
 
 impl TeamCaller {
     /// 用户界面 / Tauri 命令 / 旧库调用：一律按 Lead 代理处理。
@@ -2422,321 +2512,50 @@ impl TeamCaller {
         Self {
             name: LEAD_TARGET.to_string(),
             is_lead: true,
+            resolved: true,
         }
     }
 
-    /// 由工具调用会话反查成员身份；未登记 ⇒ Lead（与 `drain_inbox` 的判定同源）。
+    /// 由工具调用会话反查成员身份。
+    ///
+    /// - 命中成员登记 ⇒ 该队友（`resolved = true`）；
+    /// - 反查不到但 id 形如队友子会话（`team-*`）⇒ **身份未确证**（`resolved = false`，
+    ///   `is_lead = false`）：授权面一律拒绝，不再默认当 Lead；
+    /// - 反查不到且非队友会话形态 ⇒ 宿主主会话本身，按 Lead 处理（与既有语义一致）。
     pub fn from_session(session_id: Option<&str>) -> Self {
-        match session_id.and_then(teammate_target_for_session) {
-            Some(target) => Self {
+        if let Some(target) = session_id.and_then(teammate_target_for_session) {
+            Self {
                 name: target,
                 is_lead: false,
-            },
-            None => Self::lead(),
-        }
-    }
-}
-
-/// 任务文本校验：非空 + 长度预算。
-fn validate_task_text(subject: &str, description: &str) -> Result<(), String> {
-    if subject.trim().is_empty() {
-        return Err("task subject must not be empty".to_string());
-    }
-    if subject.chars().count() > MAX_TASK_SUBJECT_CHARS {
-        return Err(format!(
-            "task subject exceeds {MAX_TASK_SUBJECT_CHARS} characters"
-        ));
-    }
-    if description.chars().count() > MAX_TASK_DESCRIPTION_CHARS {
-        return Err(format!(
-            "task description exceeds {MAX_TASK_DESCRIPTION_CHARS} characters"
-        ));
-    }
-    Ok(())
-}
-
-/// 写域归一化：拒绝绝对路径与 `..`，去重保序；重叠仅作运行期诊断，不是锁。
-fn normalize_write_scopes(scopes: Vec<String>) -> Result<Vec<String>, String> {
-    let mut normalized: Vec<String> = Vec::new();
-    for scope in scopes {
-        let scope = scope.trim();
-        if scope.is_empty() { return Err("write scope must not be empty".to_string()); }
-        let s = scope.replace('\\', "/");
-        let clean = s.trim_end_matches('/');
-        let ok = !s.starts_with('/') && !s.contains("..") && !s.contains(':') && s != "." && !s.starts_with("./") && !clean.is_empty() && std::path::Path::new(clean).components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        if !ok { return Err(format!("write scope `{scope}` must be workspace-relative normal path without `.` / `..` / drive prefix")); }
-        if !normalized.iter().any(|existing| existing == scope) { normalized.push(scope.to_string()); }
-    }
-    Ok(normalized)
-}
-
-/// 依赖校验：不得自引用、不得重复、不得引用不存在的任务。
-fn validate_dependencies(
-    map: &HashMap<String, TeamTaskItem>,
-    task_id: &str,
-    deps: &[String],
-) -> Result<(), String> {
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for dep in deps {
-        if dep == task_id {
-            return Err("a task cannot block itself".to_string());
-        }
-        if !seen.insert(dep.as_str()) {
-            return Err(format!("duplicate dependency `{dep}`"));
-        }
-        if !map.contains_key(dep) {
-            return Err(format!("dependency `{dep}` does not exist"));
-        }
-    }
-    Ok(())
-}
-
-/// 依赖环检测：从候选任务出发，沿 blocked_by 深度优先，回到自身即为环。
-fn has_dependency_cycle(
-    map: &HashMap<String, TeamTaskItem>,
-    task_id: &str,
-    deps: &[String],
-) -> bool {
-    fn visit(
-        map: &HashMap<String, TeamTaskItem>,
-        root: &str,
-        current: &str,
-        root_deps: &[String],
-        visited: &mut std::collections::HashSet<String>,
-    ) -> bool {
-        let deps: &[String] = if current == root {
-            root_deps
+                resolved: true,
+            }
         } else {
-            match map.get(current) {
-                Some(task) => &task.blocked_by,
-                None => return false,
-            }
-        };
-        for dep in deps {
-            if dep == root {
-                return true;
-            }
-            if !visited.insert(dep.clone()) {
-                continue;
-            }
-            if visit(map, root, dep, root_deps, visited) {
-                return true;
-            }
-        }
-        false
-    }
-
-    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
-    visit(map, task_id, task_id, deps, &mut visited)
-}
-
-/// 就绪判定：全部依赖已完成（缺失依赖视为未就绪，绝不默认放行）。
-fn task_ready(map: &HashMap<String, TeamTaskItem>, task: &TeamTaskItem) -> bool {
-    task.blocked_by.iter().all(|dep| {
-        map.get(dep)
-            .is_some_and(|blocker| blocker.status == "completed")
-    })
-}
-
-/// 授权：任务当前 owner 或 Team Lead 才能变更。
-fn authorize_task(caller: &TeamCaller, task: &TeamTaskItem) -> Result<(), String> {
-    if caller.is_lead {
-        return Ok(());
-    }
-    match task.owner.as_deref() {
-        Some(owner) if owner == caller.name => Ok(()),
-        Some(owner) => Err(format!(
-            "task `{}` is owned by `{owner}`; caller `{}` is not authorized",
-            task.task_id, caller.name
-        )),
-        None => Err(format!(
-            "task `{}` has no owner; only the Team Lead can mutate it",
-            task.task_id
-        )),
-    }
-}
-
-pub fn team_task_create(args: TeamTaskCreateArgs) -> Result<TeamTaskItem, String> {
-    team_task_create_as(args, &TeamCaller::lead())
-}
-
-/// 以显式调用者身份创建任务（工具层必须走本入口）。
-pub fn team_task_create_as(
-    args: TeamTaskCreateArgs,
-    _caller: &TeamCaller,
-) -> Result<TeamTaskItem, String> {
-    validate_task_text(&args.subject, &args.description)?;
-    let write_scopes = normalize_write_scopes(args.write_scopes.unwrap_or_default())?;
-    let blocked_by = args.blocked_by.unwrap_or_default();
-
-    let mut lock = TEAM_STATE.tasks();
-    let map = lock.get_or_insert_with(HashMap::new);
-
-    let active = map.values().filter(|task| task.status != "deleted").count();
-    if active >= MAX_TEAM_TASKS {
-        return Err(format!("Team task limit {MAX_TEAM_TASKS} reached"));
-    }
-
-    let task_id = format!("task-{}", Uuid::new_v4());
-    validate_dependencies(map, &task_id, &blocked_by)?;
-    if has_dependency_cycle(map, &task_id, &blocked_by) {
-        return Err("task dependencies must not form a cycle".to_string());
-    }
-    let task = TeamTaskItem {
-        task_id: task_id.clone(),
-        subject: args.subject,
-        description: args.description,
-        status: "pending".to_string(),
-        owner: None,
-        revision: 1,
-        write_scopes,
-        blocked_by,
-        created_at_ms: now_unix_ms(),
-    };
-    map.insert(task_id, task.clone());
-    drop(lock);
-    bump_team_activity();
-
-    Ok(task)
-}
-
-pub fn team_task_get(args: TeamTaskGetArgs) -> Result<TeamTaskItem, String> {
-    let lock = TEAM_STATE.tasks();
-    let map = lock.as_ref().ok_or_else(|| "No tasks exist".to_string())?;
-    let task = map
-        .get(&args.task_id)
-        .ok_or_else(|| format!("Task not found: {}", args.task_id))?;
-    Ok(task.clone())
-}
-
-pub fn team_task_update(args: TeamTaskUpdateArgs) -> Result<TeamTaskItem, String> {
-    team_task_update_as(args, &TeamCaller::lead())
-}
-
-/// 以显式调用者身份执行 CAS 任务流转（授权 + 状态机 + 依赖就绪的唯一收口）。
-pub fn team_task_update_as(
-    args: TeamTaskUpdateArgs,
-    caller: &TeamCaller,
-) -> Result<TeamTaskItem, String> {
-    let mut lock = TEAM_STATE.tasks();
-    let map = lock.as_mut().ok_or_else(|| "No tasks exist".to_string())?;
-    let snapshot = map
-        .get(&args.task_id)
-        .ok_or_else(|| "Task not found".to_string())?
-        .clone();
-
-    if snapshot.revision != args.expected_revision {
-        return Err(format!(
-            "CAS revision mismatch: expected {}, got {}",
-            args.expected_revision, snapshot.revision
-        ));
-    }
-    if snapshot.status == "deleted" {
-        return Err(format!("Task {} is deleted", snapshot.task_id));
-    }
-
-    let mut next = snapshot.clone();
-    match args.action {
-        TeamTaskAction::Claim => {
-            if snapshot.status != "pending" {
-                return Err(format!(
-                    "only a pending task can be claimed (task {} is {})",
-                    snapshot.task_id, snapshot.status
-                ));
-            }
-            if let Some(owner) = snapshot.owner.as_deref() {
-                if owner != caller.name && !caller.is_lead {
-                    return Err(format!("task `{}` is owned by `{owner}`", snapshot.task_id));
+            let looks_like_teammate = session_id
+                .map(str::trim)
+                .is_some_and(|id| id.starts_with(TEAMMATE_SESSION_PREFIX));
+            if looks_like_teammate {
+                Self {
+                    name: String::new(),
+                    is_lead: false,
+                    resolved: false,
                 }
-            }
-            if let Some(requested) = args.owner.as_deref() {
-                if !caller.is_lead && requested != caller.name {
-                    return Err("a teammate can only claim a task for itself".to_string());
-                }
-            }
-            if !task_ready(map, &snapshot) {
-                return Err(format!(
-                    "task `{}` is blocked by unfinished dependencies",
-                    snapshot.task_id
-                ));
-            }
-            next.status = "in_progress".to_string();
-            next.owner = Some(if caller.is_lead {
-                args.owner.unwrap_or_else(|| caller.name.clone())
             } else {
-                caller.name.clone()
-            });
-        }
-        TeamTaskAction::Complete => {
-            authorize_task(caller, &snapshot)?;
-            if snapshot.status != "in_progress" {
-                return Err(format!(
-                    "only an in-progress task can complete (task {} is {})",
-                    snapshot.task_id, snapshot.status
-                ));
+                Self::lead()
             }
-            next.status = "completed".to_string();
-        }
-        TeamTaskAction::Release => {
-            authorize_task(caller, &snapshot)?;
-            if snapshot.status != "in_progress" {
-                return Err(format!(
-                    "only an in-progress task can be released (task {} is {})",
-                    snapshot.task_id, snapshot.status
-                ));
-            }
-            next.status = "pending".to_string();
-            next.owner = None;
-        }
-        TeamTaskAction::Delete => {
-            authorize_task(caller, &snapshot)?;
-            let dependent = map.values().find(|task| {
-                task.status != "deleted"
-                    && task.task_id != snapshot.task_id
-                    && task.blocked_by.iter().any(|dep| dep == &snapshot.task_id)
-            });
-            if let Some(dependent) = dependent {
-                return Err(format!(
-                    "task `{}` still blocks `{}`",
-                    snapshot.task_id, dependent.task_id
-                ));
-            }
-            next.status = "deleted".to_string();
-        }
-        TeamTaskAction::Edit => {
-            authorize_task(caller, &snapshot)?;
-            if args.subject.is_none() && args.description.is_none() && args.write_scopes.is_none() {
-                return Err("task edit requires subject, description, or write_scopes".to_string());
-            }
-            if let Some(subject) = args.subject {
-                next.subject = subject;
-            }
-            if let Some(description) = args.description {
-                next.description = description;
-            }
-            if let Some(scopes) = args.write_scopes {
-                next.write_scopes = normalize_write_scopes(scopes)?;
-            }
-            validate_task_text(&next.subject, &next.description)?;
-        }
-        TeamTaskAction::SetDependencies => {
-            authorize_task(caller, &snapshot)?;
-            let deps = args
-                .blocked_by
-                .ok_or_else(|| "set_dependencies requires blocked_by".to_string())?;
-            validate_dependencies(map, &snapshot.task_id, &deps)?;
-            if has_dependency_cycle(map, &snapshot.task_id, &deps) {
-                return Err("task dependencies must not form a cycle".to_string());
-            }
-            next.blocked_by = deps;
         }
     }
 
-    next.revision = snapshot.revision + 1;
-    map.insert(next.task_id.clone(), next.clone());
-    drop(lock);
-    bump_team_activity();
-    Ok(next)
+    /// 授权前置：身份未确证的调用者一律拒绝（fail-closed）。
+    pub fn require_resolved(&self) -> Result<(), String> {
+        if self.resolved {
+            Ok(())
+        } else {
+            Err(
+                "team tool requires a verified Team member identity; this session looks like a teammate session but is not registered as one"
+                    .to_string(),
+            )
+        }
+    }
 }
 
 /// 等待队友活动（对齐 DSH wait_agent 边沿机制）
@@ -2898,7 +2717,9 @@ pub fn drive_teammate_turn_in(
                 max_tool_followups: None,
                 max_tokens: None,
                 cancellation: None,
-                use_worktree: false,
+                // P2-5：队友可声明独立 worktree；跨轮 session_id 固定 ⇒ 必须复用而非新建。
+                use_worktree: teammate_use_worktree(target),
+                worktree_reuse: true,
                 role_preset: None,
                 peer_write_scopes: None,
             };
@@ -2965,27 +2786,26 @@ pub fn drive_teammate_turn_in(
     Ok(Some(final_reply))
 }
 
-pub fn team_task_list() -> Result<TeamTaskListResult, String> {
-    let lock = TEAM_STATE.tasks();
-    // D3 修复：软删除（delete ⇒ status="deleted"）任务不得再出现在看板 ——
-    // TUI 投影对未知状态一律降级 Pending，泄漏的 deleted 任务会伪装成待办
-    //（2026-11-08 live 实证：两条已删除探针任务仍列在 /tasks）。
-    let mut tasks: Vec<TeamTaskItem> = if let Some(ref map) = *lock {
-        map.values()
-            .filter(|task| task.status != "deleted")
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // 生成次序：created_at_ms 升序，同毫秒以 task_id 作次级键，保证确定性。
-    tasks.sort_by(|a, b| {
-        a.created_at_ms
-            .cmp(&b.created_at_ms)
-            .then_with(|| a.task_id.cmp(&b.task_id))
-    });
-    Ok(TeamTaskListResult { tasks })
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HostEnforcement {
+    Enforce,
+    Unchecked,
 }
+
+mod tasks;
+pub use tasks::{
+    set_team_task_host_session, task_write_scope_overlap_warnings,
+    task_write_scope_overlap_warnings_for_session, team_task_create, team_task_create_as,
+    team_task_get, team_task_get_for_session, team_task_list, team_task_list_for_session,
+    team_task_update, team_task_update_as, team_task_update_as_for_host, TeamTaskAction,
+    TeamTaskCreateArgs, TeamTaskGetArgs, TeamTaskItem, TeamTaskListResult, TeamTaskUpdateArgs,
+};
+use tasks::normalize_write_scopes;
+#[cfg(test)]
+use tasks::{
+    authorize_task, has_dependency_cycle, task_ready, validate_dependencies, validate_task_text,
+    MAX_TASK_DESCRIPTION_CHARS, MAX_TASK_SUBJECT_CHARS,
+};
 
 /// 内联测试模块：为守住 3000 行文件门禁，从本文件机械外移至 `orchestration/tests.rs`
 /// （658 行、零外部代码消费者）。测试随 `--lib` 一并编译运行，覆盖不变。

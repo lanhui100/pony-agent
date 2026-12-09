@@ -105,8 +105,8 @@ fn t1_model_visible_surface_is_exact_38_tool_list() {
 
     assert_eq!(
         names.len(),
-        39,
-        "W37-C1 × W42/PA-149 × W61-C1(v1.2) × B150 模型可见工具面必须为 39 项（30 + 9 项团队工具；workflow 退回 Internal）"
+        40,
+        "W37-C1 × W42/PA-149 × W61-C1(v1.2) × B150 × P2-2 模型可见工具面必须为 40 项（30 + 10 项团队工具；workflow 退回 Internal）"
     );
 
     // 契约 v1.2 反向守卫：`workflow` 是桩 handler（orchestration.rs:286-297），不得进模型面。
@@ -144,6 +144,7 @@ fn t1_model_visible_surface_is_exact_38_tool_list() {
         "team_task_create",
         "team_task_update",
         "team_task_list",
+        "team_task_get",
         "TodoWrite",
         "TodoList",
         "create_goal",
@@ -195,7 +196,7 @@ fn t1_model_visible_surface_is_exact_38_tool_list() {
     // kind 真值源 tools.rs:7297-7304；exposure 真值源 tools.rs:7341；权限 facts 真值源
     // tools.rs:7418-7460（10 项均 permission_scope=None、requires_approval=false，本波不得改动）。
     // 契约 v1.2：`workflow` 退回 Internal，不再属于模型面，故不在此表（其 kind 仍为 composite）。
-    let team_tool_kinds: [(&str, &str); 9] = [
+    let team_tool_kinds: [(&str, &str); 10] = [
         ("subagent", "composite"),
         ("spawn_teammate", "interactive"),
         ("list_agents", "interactive"),
@@ -205,6 +206,7 @@ fn t1_model_visible_surface_is_exact_38_tool_list() {
         ("team_task_create", "write"),
         ("team_task_update", "write"),
         ("team_task_list", "read"),
+        ("team_task_get", "read"),
     ];
     for (name, expected_kind) in team_tool_kinds {
         let view = views.iter().find(|v| v.name == name).unwrap_or_else(|| {
