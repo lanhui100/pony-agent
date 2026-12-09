@@ -1428,8 +1428,9 @@ fn enter_sub_session_notice_return_to_main_and_current_session_short_circuit() {
 }
 
 
+
 #[test]
-fn streaming_enter_subagent_opens_readonly_preview_without_mutating_session() {
+fn streaming_enter_subagent_is_blocked_with_notice_and_keeps_drawer_open() {
     let main_id = format!("main-stream-p3-{}", uuid::Uuid::new_v4());
     let sub_id = format!("subagent-stream-p3-{}", uuid::Uuid::new_v4());
     let mut store = pony_test_support::memory_only_session_store();
@@ -1437,13 +1438,7 @@ fn streaming_enter_subagent_opens_readonly_preview_without_mutating_session() {
         .append_turn_fallible(Some(&main_id), "主任务", "主回复", None, Vec::new())
         .expect("预置主会话");
     store
-        .append_turn_fallible(
-            Some(&sub_id),
-            "排查抽屉 bug",
-            "已定位到 [31mstatus_bar.rs[0m",
-            None,
-            Vec::new(),
-        )
+        .append_turn_fallible(Some(&sub_id), "排查抽屉 bug", "已定位", None, Vec::new())
         .expect("预置子智能体会话");
     let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
         .session_store(store)
@@ -1454,7 +1449,6 @@ fn streaming_enter_subagent_opens_readonly_preview_without_mutating_session() {
 
     let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
     state.session_id = main_id.clone();
-    state.mode = InteractionMode::PlanMode;
     state.is_streaming = true;
     state.subagent_runs = vec![SubagentViewRow {
         session_id: sub_id.clone(),
@@ -1464,166 +1458,107 @@ fn streaming_enter_subagent_opens_readonly_preview_without_mutating_session() {
         error: None,
     }];
 
-    // 流式期点选子智能体：打开只读预览，不切 session_id，不打断流式态
     enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
-    assert_eq!(state.mode, InteractionMode::AgentPreview);
-    assert!(is_modal_mode(&state.mode), "AgentPreview 必须是模态覆盖层");
-    assert!(state.task_center.is_none(), "打开只读预览后应收起底部抽屉");
-    assert_eq!(state.session_id, main_id, "只读预览不得修改主会话 session_id");
-    assert!(state.return_session_id.is_none(), "只读预览不得写入 return_session_id");
-    assert!(state.is_streaming, "只读预览不得打断主会话流式态");
 
-    // 渲染检查：含标题、运行中状态、只读提示，且 ANSI 转义已清洗
-    let backend = ratatui::backend::TestBackend::new(90, 22);
-    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
-    terminal
-        .draw(|f| agent_preview::render_agent_preview(f, f.area(), &mut state))
-        .expect("渲染只读预览");
-    let dumped = dump_terminal_buf(terminal.backend().buffer());
-    assert!(dumped.contains("子智能体 · 排查抽屉"), "预览标题应含子智能体描述: {dumped}");
-    assert!(dumped.contains("运行中"), "预览标题应含状态: {dumped}");
-    assert!(dumped.contains("只读预览"), "预览应标明只读: {dumped}");
-    assert!(dumped.contains("status_bar.rs"), "预览正文应包含子会话回复: {dumped}");
-    assert!(!dumped.contains("["), "预览正文不得残留原始 ANSI 转义");
-
-    // 滚轮路由到 AgentPreview 且不穿透主消息区
-    state.scroll_offset = 0;
-    event_loop::route_scroll_wheel(&mut state, -3);
-    assert_eq!(state.scroll_offset, 0, "AgentPreview 下滚轮不得穿透主聊天区");
-    assert!(
-        state.agent_preview.as_ref().is_some_and(|p| !p.follow_tail),
-        "向上滚动应暂停 follow_tail"
-    );
-
-    // 500ms 刷新检测状态变更并返回 dirty
-    state.subagent_runs[0].status =
-        pony_agent_core::agent::orchestration::SubagentRunStatus::Completed;
-    assert!(
-        agent_preview::refresh_agent_preview(&mut state, &control_plane),
-        "状态变更时 refresh_agent_preview 应返回 true"
-    );
-    assert_eq!(
-        state.agent_preview.as_ref().map(|p| p.status_label.as_str()),
-        Some("已完成")
-    );
-    assert!(
-        !agent_preview::refresh_agent_preview(&mut state, &control_plane),
-        "无变更时 refresh_agent_preview 应返回 false"
-    );
-
-    // 窄终端（20x6）渲染不得 panic，且 g/G 顶底滚动正常
-    let narrow = ratatui::backend::TestBackend::new(20, 6);
-    let mut narrow_term = ratatui::Terminal::new(narrow).expect("创建窄终端");
-    narrow_term
-        .draw(|f| agent_preview::render_agent_preview(f, f.area(), &mut state))
-        .expect("窄终端渲染只读预览不得 panic");
-    agent_preview::scroll_agent_preview_top(&mut state);
-    assert_eq!(state.agent_preview.as_ref().map(|p| p.scroll), Some(0));
-    assert!(state.agent_preview.as_ref().is_some_and(|p| !p.follow_tail));
-    agent_preview::scroll_agent_preview_bottom(&mut state);
-    assert!(state.agent_preview.as_ref().is_some_and(|p| p.follow_tail));
-
-    // 关闭预览必须还原进入前的模式（PlanMode）
-    agent_preview::close_agent_preview(&mut state);
-    assert_eq!(state.mode, InteractionMode::PlanMode);
-    assert!(state.agent_preview.is_none());
-
-    // 流式期 ReturnToMain 仍必须被拦截（不打开预览、不切会话）
-    state.return_session_id = Some(main_id.clone());
-    state.session_id = sub_id.clone();
-    state.task_center = Some(task_center::TaskCenterState::open_tab(
-        task_center::TaskCenterTab::Agents,
-    ));
-    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
-    assert_eq!(state.session_id, sub_id, "流式期 ReturnToMain 必须被拦截");
-    assert_ne!(state.mode, InteractionMode::AgentPreview);
+    // 与 `Ctrl+←/→` 同一口径：本轮在飞时不切会话（流式事件不带会话身份，切走会串流），
+    // 只给可读提示并保持抽屉打开；不再退化成只读预览面板。
+    assert_eq!(state.session_id, main_id, "流式期不得切走当前会话");
     assert!(state.task_center.is_some(), "被拦截时抽屉应保持打开");
+    assert_eq!(state.mode, InteractionMode::Normal, "不得进入任何覆盖层");
+    assert!(
+        state.status_text.contains("本轮进行中"),
+        "应给出与 Ctrl+←/→ 一致的拦截提示：{}",
+        state.status_text
+    );
 }
 
-
 #[test]
-fn agent_preview_teammate_title_sanitization_incremental_entries_and_reset_cleanup() {
-    let main_id = format!("main-p3-extra-{}", uuid::Uuid::new_v4());
-    let tm_id = format!("teammate-p3-extra-{}", uuid::Uuid::new_v4());
-    let store = pony_test_support::memory_only_session_store();
+fn streaming_return_to_main_is_blocked_with_notice_and_keeps_return_target() {
+    let main_id = format!("main-return-p3-{}", uuid::Uuid::new_v4());
+    let sub_id = format!("subagent-return-p3-{}", uuid::Uuid::new_v4());
+    // 主会话必须真实可加载：否则「主会话不可加载」分支也会拦住切换，用例就失去了判别力。
+    let mut store = pony_test_support::memory_only_session_store();
+    store
+        .append_turn_fallible(Some(&main_id), "主任务", "主回复", None, Vec::new())
+        .expect("预置主会话");
+    store
+        .append_turn_fallible(Some(&sub_id), "排查抽屉 bug", "已定位", None, Vec::new())
+        .expect("预置子智能体会话");
     let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
         .session_store(store)
         .build();
     let control_plane = HostControlPlaneBuilder::new().runtime(runtime).build();
     let goal_cancel = GoalRoundCancelToken::new();
     let in_flight = TurnLoopInFlightRegistry::default();
-    in_flight
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(main_id.clone());
 
     let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
-    state.session_id = main_id.clone();
-    state.is_streaming = false; // 仅 turn_loop_in_flight 在飞，仍应进入只读预览
-    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
-        target: "alice".to_string(),
-        name: "Alice[31m
-Hacker[0m".to_string(),
-        role: "reviewer	pro".to_string(),
-        status: "running".to_string(),
-        pending_inbox: 0,
-        driving: true,
-        session_id: Some(tm_id.clone()),
-    }]));
-
-    // 1. 打开队友只读预览：标题应清洗 ANSI 与换行，空历史显示占位提示
-    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
-    assert_eq!(state.mode, InteractionMode::AgentPreview);
-    let preview = state.agent_preview.as_ref().expect("应创建队友预览");
-    assert_eq!(preview.title, "队友 · Alice Hacker（reviewer pro）");
-    assert_eq!(preview.status_label, "运行中");
-    assert!(preview.entries.is_empty());
-
-    // 2. 队友状态变更 + 错误条目/消息增量刷新
-    if let Some(roster) = state.agent_roster_state.as_mut() {
-        roster.entries[0].status = "interrupted".to_string();
-        roster.entries[0].driving = false;
-    }
-    assert!(
-        agent_preview::refresh_agent_preview(&mut state, &control_plane),
-        "队友状态变更时 refresh_agent_preview 应返回 true"
-    );
-    assert_eq!(
-        state.agent_preview.as_ref().map(|p| p.status_label.as_str()),
-        Some("已中断")
-    );
-    // 模拟子智能体运行产生 error 条目并验证增量刷新（preview.entries != next_entries）
+    state.session_id = sub_id.clone();
+    state.return_session_id = Some(main_id.clone());
+    state.is_streaming = true;
     state.subagent_runs = vec![SubagentViewRow {
-        session_id: tm_id.clone(),
-        description: "测试".to_string(),
-        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Failed,
+        session_id: sub_id.clone(),
+        description: "排查抽屉".to_string(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
         started_at_ms: 0,
-        error: Some("boom [31merr[0m".to_string()),
+        error: None,
     }];
-    assert!(
-        agent_preview::refresh_agent_preview(&mut state, &control_plane),
-        "entries 新增错误条目时 refresh_agent_preview 应返回 true"
+    state.task_center.as_mut().expect("抽屉已打开").selected_index = 0;
+
+    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
+
+    // ReturnToMain 与 Teammate/Subagent 同一口径：本轮在飞时被 `sub_session_switch_blocked` 拦下。
+    // 主会话可加载 + 返回目标齐备 ⇒ 若守卫缺失，这里必然真的切回 main，断言随即失败。
+    assert_eq!(state.session_id, sub_id, "流式期 ReturnToMain 不得切走子会话");
+    assert_eq!(
+        state.return_session_id.as_deref(),
+        Some(main_id.as_str()),
+        "被拦截时返回目标必须保留"
     );
-    let entries = &state.agent_preview.as_ref().unwrap().entries;
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].role_label, "错误");
-    assert_eq!(entries[0].body, "boom err");
+    assert!(state.task_center.is_some(), "被拦截时抽屉应保持打开");
+    assert!(
+        state.status_text.contains("本轮进行中"),
+        "应给出与 Ctrl+←/→ 一致的拦截提示：{}",
+        state.status_text
+    );
+}
 
-    // 3. reset_session_scope 必须同时复位 mode 与 agent_preview（防止隐形模态锁死）
-    state.reset_session_scope();
-    assert_eq!(state.mode, InteractionMode::Normal);
-    assert!(state.agent_preview.is_none());
 
-    // 4. clear_messages 同样必须复位 AgentPreview 模态与状态
-    assert!(agent_preview::open_agent_preview(
-        &mut state,
-        &control_plane,
-        &task_center::AgentPick::Subagent {
-            session_id: tm_id.clone(),
-        },
-    ));
-    assert_eq!(state.mode, InteractionMode::AgentPreview);
-    state.clear_messages();
-    assert_eq!(state.mode, InteractionMode::Normal);
-    assert!(state.agent_preview.is_none());
+#[test]
+fn list_row_marked_matches_list_row_width_and_text() {
+    // 标记拆成独立 span 只是着色手段，行文本与总宽必须与 `list_row` 逐字一致。
+    let plain = crate::tui::render::panels::list_row(false, "   subject", "@owner", 40);
+    let marked = crate::tui::render::panels::list_row_marked(
+        false,
+        ratatui::text::Span::raw("   "),
+        "subject",
+        "@owner",
+        40,
+    );
+    let text_of = |line: &ratatui::text::Line<'_>| {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>()
+    };
+    assert_eq!(
+        text_of(&plain),
+        text_of(&marked),
+        "标记拆分不得改变行文本（含列位）"
+    );
+    assert_eq!(str_width(&text_of(&plain)), 40, "行宽必须精确等于请求宽度");
+
+    // 窄宽度下 saturating_sub 归零，但固定前缀（选中条 + 标记）仍必须渲染且不 panic。
+    for width in [0usize, 1, 5, 10] {
+        let line = crate::tui::render::panels::list_row_marked(
+            true,
+            ratatui::text::Span::styled("   ✔", Style::default().fg(theme::CHECK)),
+            "subject",
+            "@owner",
+            width,
+        );
+        assert!(
+            text_of(&line).contains('✔'),
+            "窄宽度下标记仍必须渲染（width={width}）"
+        );
+    }
 }

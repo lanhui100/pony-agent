@@ -31,7 +31,7 @@
 is_main_session_id(session_id) && !continuation_only && in_workspace_scope && (show_archived || !archived)
 ```
 
-- `is_main_session_id`：排除 `subagent-*` / `teammate-*` 前缀（core `agent::session::id` 既有口径；空 id 视为主会话）。
+- `is_main_session_id`：排除 `subagent-*` / `team-*`（现行队友会话 `team-{target}-{8hex}`）/ `teammate-*`（历史队友会话）前缀（core `agent::session::id` 口径；空 id 视为主会话）。
 - `continuation_only`：仅由续轮提示构成的碎片会话不进 `/resume`。
 - `archived`：默认隐藏；`show_archived == true` 时才可见（面板内 `a` 切换，见 C3/C6）。
 - `in_workspace_scope`（2026-12-06 新增）：由调用方用 [`C7`](#c7-工作区作用域workspace_scope_matches) 算好后传入。
@@ -105,7 +105,7 @@ show_all || normalize(session_workspace_id) == normalize(current_workspace_id)
 |---|---|---|---|
 | T1 | 行格式 | C1 | 右列首 token == 时间；右列不含 `轮`；右列**不含会话 id 任何片段**；左列不含时间；`当前` 标记只由 `is_active` 决定；跨区前缀条件真值表；`str_width(left)+1+str_width(right) ≤ width`（width ∈ {0,1,20,40,84,200}） |
 | T2 | 跨区前缀条件 | C1 | 4 组：两个 id 都非空且不等 ⇒ 有；相等 ⇒ 无；任一 `None` ⇒ 无；`workspace_label` 缺失/空白 ⇒ 回落 `workspace_id` |
-| T3 | 归档可见性 | C2 | 16 组真值：`(is_main × continuation_only × archived × show_archived)` × `in_workspace_scope`；`subagent-`/`teammate-` 恒 false；过滤保持输入序 |
+| T3 | 归档可见性 | C2 | 16 组真值：`(is_main × continuation_only × archived × show_archived)` × `in_workspace_scope`；`subagent-`/`team-`/`teammate-` 恒 false；过滤保持输入序 |
 | T4 | 空态计数 | C3 | 标题含 `共 {N} 条` 与作用域标记 `本区`/`全部区`；空态文案同时含 `当前工作区 {cur} 条` 与 `全部 {all} 条`；本区视图下 `all > cur` 时含 `按 w 查看全部工作区`；归档全隐藏时含 `归档 {h} 条已隐藏` 且 `N == cur == all == 0` 时数字自洽 |
 | T5 | 跨区通知真值表 | C4 | `(old,new)` 4×3 组（None/相同/不同/空串）→ `None`/`Some(精确串)`；`label` 缺失回落 `new_id` |
 | T6 | 归档三态 | C5 | `streaming`/`turn_in_flight` × `arg` ∈ {None, "", "  ", "abc", " abc "} → `BlockedDuringStreaming` 优先；其余按 trim 分流；`ArchiveOther` 携带 trim 后 id |

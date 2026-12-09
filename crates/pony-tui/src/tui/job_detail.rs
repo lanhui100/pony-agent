@@ -210,6 +210,17 @@ fn status_style(status: JobStatus) -> Style {
     }
 }
 
+/// 顶栏徽标图标色：完成态 `✔` 恒灰（`theme::CHECK`），运行/失败/被杀保留语义色。
+///
+/// 只有勾选标记走灰；`●`/`✘` 若也灰化，会把「还在跑」「已失败」降级成静默信息。
+fn badge_glyph_style(status: JobStatus) -> Style {
+    if status == JobStatus::Completed {
+        Style::default().fg(theme::CHECK)
+    } else {
+        status_style(status)
+    }
+}
+
 /// 打开当前选中后台作业的详情覆盖层（`Jobs` 页签 `Enter`）。
 ///
 /// 严格通过 `job_output_scoped(..., Some(state.session_id))` 拉取（契约 B012），
@@ -472,9 +483,11 @@ pub(crate) fn detail_render_lines(state: &TuiState) -> Vec<String> {
     lines
 }
 
-/// 构造顶栏右侧的状态徽标文案（例：`● 运行中 · 12s` / `✔ 已完成 · exit 0`）。
+/// 构造顶栏右侧的状态徽标文案（**不含行首图标**：`运行中 · 12s` / `已完成 · exit 0`）。
+///
+/// 图标与文案在渲染处拆成两个 span：`✔` 恒灰（`theme::CHECK`），文案保留语义色。
 fn build_status_badge(detail: &JobDetailState) -> String {
-    let mut badge = format!("{} {}", detail.status.glyph(), status_zh(detail.status));
+    let mut badge = status_zh(detail.status).to_string();
     if detail.status.is_running() {
         let elapsed = format_elapsed(detail.started_at);
         if !elapsed.is_empty() {
@@ -800,9 +813,10 @@ pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState)
         Style::default().fg(theme::HAIRLINE).bg(theme::SURFACE),
     ));
 
-    // 1. 固定顶栏：左标题（清洗并按可用宽度截断）+ 右状态徽标。
+    // 1. 固定顶栏：左标题（清洗并按可用宽度截断）+ 右状态徽标（图标恒灰 + 语义色文案）。
+    let badge_glyph = detail.status.glyph();
     let badge_text = build_status_badge(detail);
-    let badge_w = str_width(&badge_text);
+    let badge_w = str_width(&badge_text) + str_width(badge_glyph) + 1;
     let title_budget = inner_w.saturating_sub(badge_w + 6).max(6);
     let title_clipped = ellipsize_width(&format!("后台任务 · {}", detail.title()), title_budget);
     let title_gap = inner_w
@@ -815,6 +829,11 @@ pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState)
             Style::default().fg(theme::INK).add_modifier(Modifier::BOLD),
         ),
         Span::raw(" ".repeat(title_gap)),
+        Span::styled(
+            badge_glyph,
+            badge_glyph_style(detail.status).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
         Span::styled(
             badge_text,
             status_style(detail.status).add_modifier(Modifier::BOLD),

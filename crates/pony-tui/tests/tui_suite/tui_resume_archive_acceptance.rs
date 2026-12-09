@@ -421,9 +421,17 @@ fn t3_visibility_truth_table_exhaustive() {
 }
 
 #[test]
-fn t3_subagent_and_teammate_never_visible() {
+fn t3_subagent_team_and_teammate_never_visible() {
     // Arrange：队友/子代理会话在四种 show_archived × archived 组合下都必须不可见。
-    for id in ["subagent-abc", "teammate-abc", "subagent-", "teammate-xyz-123"] {
+    // `team-*` 是 core `orchestration.rs` 现行的队友会话前缀，`teammate-*` 为历史形态，两者都必须拦。
+    for id in [
+        "subagent-abc",
+        "teammate-abc",
+        "team-reviewer-1a2b3c4d",
+        "subagent-",
+        "teammate-xyz-123",
+        "team-",
+    ] {
         for archived in [false, true] {
             for show_archived in [false, true] {
                 for continuation_only in [false, true] {

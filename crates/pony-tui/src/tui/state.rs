@@ -7,7 +7,7 @@ use ratatui::text::Line;
 use crate::tui::{
     AVAILABLE_COMMANDS, AcpDelegateRow, AddProviderForm, AddProviderPayload, AddingProviderStep,
     AgentRosterState, AskUserQuestion, AskUserState, ComposerVerticalDirection,
-    ContextSurfaceLedger, AgentPreviewState, JobDetailState, JobsViewState, KeyCode, LineBreakKind, LineCopyMeta, ManualCompactionOutcome,
+    ContextSurfaceLedger, JobDetailState, JobsViewState, KeyCode, LineBreakKind, LineCopyMeta, ManualCompactionOutcome,
     MessageRenderCtx, ModelItem, ModelPreferences, ModelPreferencesStore, ModelWindowEditState,
     trailing_blank_lines,
     MouseSelectionState, PermissionChoice, PermissionMode, PermissionRequest, PermissionState,
@@ -352,23 +352,6 @@ pub struct PendingUiRequest {
     pub is_approval: bool,
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InteractionMode {
     Normal,
@@ -392,8 +375,6 @@ pub enum InteractionMode {
     GoalDetail,
     /// Jobs 页签 Enter：后台作业详情覆盖层（完整命令、状态、退出码、增量输出；Esc 关闭）。
     JobDetail,
-    /// 流式期只读预览子智能体/队友会话进展（P2）。
-    AgentPreview,
     /// ADR 0113「撤回」：双击 Esc / `/rewind` 打开的两段式覆盖层
     /// （① 选轮次 ② 选范围：恢复代码与会话 / 仅恢复会话）。
     Rewind,
@@ -692,7 +673,6 @@ pub struct TuiState {
     pub jobs_state: Option<JobsViewState>,
     /// Jobs 页签 Enter 打开的后台作业详情覆盖层状态（`None` = 未打开）。
     pub job_detail: Option<JobDetailState>,
-    pub agent_preview: Option<AgentPreviewState>,
     /// 底部任务抽屉（`None` = 关闭）。非模态：不改 `mode`，正文与输入框照常工作。
     pub task_center: Option<TaskCenterState>,
     /// 最近一帧抽屉的实际高度（行焦点滚动可见性判定用；`None` = 本帧未渲染抽屉）。
@@ -871,7 +851,6 @@ impl Default for TuiState {
             last_glance_sync: None,
             jobs_state: None,
             job_detail: None,
-            agent_preview: None,
             task_center: None,
             last_drawer_height: None,
             last_drawer_hit_map: None,
@@ -1179,15 +1158,9 @@ impl TuiState {
         // 防止 500ms 节流窗口内状态条与 Jobs 页签继续渲染上一会话的作业。
         self.jobs_state = None;
         self.job_detail = None;
-        self.agent_preview = None;
-        if matches!(
-            self.mode,
-            InteractionMode::JobDetail | InteractionMode::AgentPreview
-        ) {
+        if self.mode == InteractionMode::JobDetail {
             self.mode = InteractionMode::Normal;
         }
-        self.mode_stack
-            .retain(|mode| *mode != InteractionMode::AgentPreview);
         self.task_glance = TaskGlance::default();
         self.last_glance_sync = None;
         // 抽屉是会话作用域的瞬时视图：切走后旧会话的任务视图不得挂在头上。
@@ -2571,15 +2544,9 @@ impl TuiState {
         self.upstream_idle.reset();
         self.jobs_state = None;
         self.job_detail = None;
-        self.agent_preview = None;
-        if matches!(
-            self.mode,
-            InteractionMode::JobDetail | InteractionMode::AgentPreview
-        ) {
+        if self.mode == InteractionMode::JobDetail {
             self.mode = InteractionMode::Normal;
         }
-        self.mode_stack
-            .retain(|mode| *mode != InteractionMode::AgentPreview);
         self.close_task_center();
         self.last_drawer_height = None;
         self.task_glance = TaskGlance::default();

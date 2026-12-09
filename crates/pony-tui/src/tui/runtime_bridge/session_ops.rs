@@ -468,7 +468,7 @@ pub(crate) fn archive_current_session(
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
     goal_round_cancel: &GoalRoundCancelToken,
 ) {
-    // 裁决 R7：队友 / 子智能体会话（`subagent-*` / `teammate-*`）不得被归档 ——
+    // 裁决 R7：队友 / 子智能体会话（`subagent-*` / `team-*` / `teammate-*`）不得被归档 ——
     // 它们不属于用户的「历史会话」，归档会破坏队友会话的可恢复性。
     if state.return_session_id.is_some() || state.sub_session.is_some() {
         state.set_status_notice("当前在队友会话：先返回主会话（Ctrl+↑）再归档");
@@ -808,16 +808,9 @@ pub(crate) fn enter_selected_agent_session(
         }
         _ => {}
     }
-    // P2：主会话流式进行中（或在飞轮次未结算）时，点击/回车子智能体或队友改为打开只读预览，
-    // 让用户无需等待本轮结束即可实时查看子智能体进展（不修改当前 session_id 或打断在飞轮次）。
-    let in_flight =
-        state.is_streaming || is_turn_loop_in_flight(turn_loop_in_flight, &state.session_id);
-    if in_flight && !matches!(pick, AgentPick::ReturnToMain) {
-        if crate::tui::agent_preview::open_agent_preview(state, control_plane, &pick) {
-            state.close_task_center();
-        }
-        return;
-    }
+    // 与 `Ctrl+←/→` 同一口径：进入子智能体 = **切换会话作用域**，落到与主会话一致的界面，
+    // 不再弹出只读预览面板。本轮在飞时不切（流式事件不带会话身份，切走会把在飞轮次内容
+    // 串进新会话），由 `enter_*` 内部的 `sub_session_switch_blocked` 给出可读提示。
     // 仅在会话切换真正成功时才关闭抽屉；被流式态拦截或目标暂不可加载时保持抽屉打开并提示原因。
     let switched = match pick {
         AgentPick::ReturnToMain => {

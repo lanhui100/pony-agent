@@ -105,7 +105,8 @@ pub fn resume_row_parts(input: &ResumeRowInput<'_>, width: usize) -> ResumeRowPa
 /// 契约（`.dev-team/contract-matrix-tui-resume-archive.md` C2）：
 /// `is_main_session_id(session_id) && !continuation_only && in_workspace_scope
 ///  && (show_archived || !archived)`。
-/// - `subagent-*` / `teammate-*` 前缀恒不可见（空 id 按主会话处理，沿用 core 口径）；
+/// - `subagent-*` / `team-*`（现行队友会话）/ `teammate-*`（历史队友会话）前缀恒不可见
+///   （空 id 按主会话处理，沿用 core 口径）；
 /// - `in_workspace_scope` 由调用方用 [`workspace_scope_matches`] 算好后传入（C7）；
 /// - 只减行不改序：调用方按输入序（`updatedAt desc`）输出，**禁止**在本函数内排序/分组/去重。
 #[expect(
