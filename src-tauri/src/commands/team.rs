@@ -233,6 +233,10 @@ pub(crate) fn team_create_task(
 
 /// 派生队友（`use_worktree` 为写型队友创建独立工作目录，便于并行编译与合入审查）。
 #[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri IPC 命令扁平参数签名，与既有前端 invoke 参数契约保持兼容"
+)]
 pub(crate) fn team_spawn_teammate(
     control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
     session_id: Option<String>,

@@ -474,6 +474,8 @@ if [ "$WANT_IONICE" != "0" ] && [ "$WANT_IONICE" != "off" ]; then
 fi
 
 # 3) 测试路径：超时 + 运行期线程限流 + 无 cgroup 时的可选 ulimit 降级
+GIT_IDENTITY_SCRUBBED=0
+GIT_IDENTITY_HINT=0
 if [ "$is_test" -eq 1 ]; then
   TEST_TIMEOUT="${PONY_TEST_TIMEOUT:-600s}"
   if [ "$TEST_TIMEOUT" != "0" ] && [ "$TEST_TIMEOUT" != "none" ] && command -v timeout >/dev/null 2>&1; then

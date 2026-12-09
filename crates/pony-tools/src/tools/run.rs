@@ -71,18 +71,8 @@ impl ToolRouter {
             );
         }
 
-        if context
-            .allowed_write_scopes
-            .as_deref()
-            .is_some_and(<[String]>::is_empty)
-        {
-            return error_result(
-                TOOL_WORKSPACE_RUN_COMMAND,
-                "write_scope_denied",
-                "当前子智能体处于严格只读模式（write_scopes=[]），禁止通过 Run 执行可能修改工作区的命令。"
-                    .to_string(),
-                Some("如需运行命令，请声明允许的写域或启用 use_worktree 隔离。".to_string()),
-            );
+        if let Some(denied) = Self::deny_if_strict_readonly_write_scope(TOOL_WORKSPACE_RUN_COMMAND, context, "Run 执行命令") {
+            return denied;
         }
 
         // wave-9 P1-3：Windows 专用拦截 —— `cmd` 不支持行首内联 env 赋值。门控为

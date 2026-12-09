@@ -500,72 +500,6 @@ pub struct ReadInboxResult {
     pub messages: Vec<QueuedMessage>,
 }
 
-// ==========================================
-// 4. Team Task Board (共享看板与写域) 契约
-// ==========================================
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum TeamTaskAction {
-    Claim,
-    Complete,
-    Release,
-    Delete,
-    Edit,
-    SetDependencies,
-    /// 已完成任务回退为待认领（**仅 Lead**）。
-    ///
-    /// 补齐 `completed` 终态的回程票：任务被判「完成」后发现没做完（或验收不通过）时，
-    /// 此前只能 `delete` 再重建，任务 id 与历史依赖链全部丢失。
-    Reopen,
-    /// 把进行中任务改派给另一个成员（**仅 Lead**）。
-    ///
-    /// 补齐「owner 卡死」：队友 failed/interrupted 后任务仍挂在它名下，
-    /// 其他人无法 `claim`（`task is owned by`），此前只能 Lead 先 `release` 再让对方 `claim`，
-    /// 两次 CAS 之间可能被抢。
-    Reassign,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TeamTaskItem {
-    pub task_id: String,
-    pub subject: String,
-    pub description: String,
-    pub status: String,
-    pub owner: Option<String>,
-    pub revision: u64,
-    pub write_scopes: Vec<String>,
-    pub blocked_by: Vec<String>,
-    /// 创建时刻（Unix 毫秒）。任务板以它为「生成次序」的稳定排序键；
-    /// 同一毫秒内创建的多个任务以 task_id 作为次级键保证确定性。
-    pub created_at_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TeamTaskCreateArgs {
-    pub subject: String,
-    pub description: String,
-    pub write_scopes: Option<Vec<String>>,
-    pub blocked_by: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TeamTaskUpdateArgs {
-    pub task_id: String,
-    pub expected_revision: u64,
-    pub action: TeamTaskAction,
-    pub owner: Option<String>,
-    pub subject: Option<String>,
-    pub description: Option<String>,
-    pub write_scopes: Option<Vec<String>>,
-    pub blocked_by: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TeamTaskGetArgs {
-    pub task_id: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WaitAgentArgs {
     pub timeout_ms: Option<u64>,
@@ -581,11 +515,6 @@ pub struct WaitAgentNoProgress {
 pub struct WaitAgentResult {
     pub timed_out: bool,
     pub no_progress: Option<WaitAgentNoProgress>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TeamTaskListResult {
-    pub tasks: Vec<TeamTaskItem>,
 }
 
 // ==========================================
@@ -775,18 +704,6 @@ pub fn host_session_for_caller(session_id: Option<&str>) -> Option<String> {
     Some(session_id.to_string())
 }
 
-/// 登记 team task 的宿主会话归属（创建阶段调用）。
-pub fn set_team_task_host_session(task_id: &str, host_session_id: &str) {
-    let task_id = task_id.trim();
-    let host_session_id = host_session_id.trim();
-    if task_id.is_empty() || host_session_id.is_empty() {
-        return;
-    }
-    let mut lock = TEAM_STATE.team_task_host_sessions();
-    let map = lock.get_or_insert_with(HashMap::new);
-    map.insert(task_id.to_string(), host_session_id.to_string());
-}
-
 /// 某宿主会话名下的 teammate 名册（过滤掉伪成员 `lead` 与其他会话的队友）。
 ///
 /// 与 [`list_agents`] 同源（同一 `TEAM_STATE.teammates` 表与 `is_driving` 判定），只是多一道归属过滤。
@@ -804,59 +721,6 @@ pub fn list_agents_for_session(host_session_id: &str) -> Result<ListAgentsResult
         agents,
         subagents: list_subagent_runs_for_session(host_session_id),
     })
-}
-
-/// 某宿主会话名下的 team task 列表（过滤掉其他会话创建的任务）。
-///
-/// 与 [`team_task_list`] 同源（同一 `TEAM_STATE.tasks` 表与 `deleted` 过滤），只多一道归属过滤。
-pub fn team_task_list_for_session(host_session_id: &str) -> Result<TeamTaskListResult, String> {
-    let host_session_id = host_session_id.trim();
-    if host_session_id.is_empty() {
-        return team_task_list();
-    }
-    let mut list = team_task_list()?;
-    let lock = TEAM_STATE.team_task_host_sessions();
-    if let Some(map) = lock.as_ref() {
-        list.tasks
-            .retain(|task| map.get(&task.task_id).map(String::as_str) == Some(host_session_id));
-    } else {
-        // 没有任何归属登记：严格隔离 —— 不把无主任务串给任意会话。
-        list.tasks.clear();
-    }
-    Ok(list)
-}
-
-/// 某宿主会话名下的单个 team task（**模型可见路径必须走这一支**）。
-///
-/// 与 [`team_task_get`] 同源，只多一道宿主归属校验：任务归属登记表里查不到该任务、或
-/// 归属其他宿主会话 ⇒ 一律按「不存在」拒绝（fail-closed，不泄露「任务存在但不属于你」）。
-///
-/// **deleted 语义**：已删除任务按「不存在」拒绝，与 [`team_task_list_for_session`] 的过滤口径
-/// 一致 —— 列表里看不到的任务，单条查询也不该拿到，否则 `get` 会成为绕过 `delete` 终态的后门。
-pub fn team_task_get_for_session(
-    args: TeamTaskGetArgs,
-    host_session_id: &str,
-) -> Result<TeamTaskItem, String> {
-    let host_session_id = host_session_id.trim();
-    if host_session_id.is_empty() {
-        // 无宿主上下文 ⇒ 归属不可证，按严格隔离拒绝（与 `team_task_list_for_session`
-        // 空宿主回落到全量的口径不同：读单条没有「本会话」可谈，宁可拒绝）。
-        return Err("team task lookup requires a known host session".to_string());
-    }
-    let task = team_task_get(args)?;
-    if task.status == "deleted" {
-        return Err(format!("Task not found: {}", task.task_id));
-    }
-    let lock = TEAM_STATE.team_task_host_sessions();
-    let owned = lock
-        .as_ref()
-        .and_then(|map| map.get(&task.task_id))
-        .is_some_and(|owner| owner == host_session_id);
-    if !owned {
-        // 不区分「无归属登记」与「属于别的会话」：两者都只回同一个错误，避免存在性泄露。
-        return Err(format!("Task not found: {}", task.task_id));
-    }
-    Ok(task)
 }
 
 /// W3 trace：登记 target 的宿主 traceparent（`lead`/空值/非法值忽略 —— fail-closed 保持 root）。
@@ -2223,6 +2087,7 @@ fn drive_loop_in(target: &str, workspace_root: Option<&std::path::Path>) -> Resu
 /// 拿到结果后，才按需把 `Running` 置位并派生后台 drive；因此：
 /// - 需要「只验证排队 / 插队顺序」的调用方（含契约测试）用本 seam，观测面不含驱动竞态；
 /// - 需要「入队即真实驱动」的调用方用 `send_message_in_workspace`。
+///
 /// 返回 `(入队结果, 目标 target)`，便于驱动方复用同一 target 文本。
 /// 库层入队入口（**无**宿主归属上下文）：保留既有语义，供内部自投（驱动循环回执、
 /// settlement、派生初始 prompt）与既有库层调用方使用。
@@ -2395,12 +2260,12 @@ pub fn interrupt_agent_as(
     args: InterruptAgentArgs,
     caller: &TeamCaller,
 ) -> Result<InterruptAgentResult, String> {
-    interrupt_agent_inner(args, caller, None, false)
+    interrupt_agent_inner(args, caller, None, HostEnforcement::Unchecked)
 }
 
 /// 带宿主会话归属校验的中断入口（**模型可见路径必须走这一支**）。
 ///
-/// 与 [`interrupt_agent_as`] 的差异：`enforce_host` 恒开启（fail-closed）：
+/// 与 [`interrupt_agent_as`] 的差异：强制开启宿主校验（fail-closed）：
 /// - `caller_host` 缺失或空白 ⇒ 拒绝（绝不因为缺宿主上下文而跳过归属门）；
 /// - 命中后台 subagent ⇒ 核对 `subagent_run.parent_session_id == caller_host`（不走 `teammate_host_sessions`，
 ///   避免误拒同宿主的后台 subagent）；
@@ -2410,14 +2275,14 @@ pub fn interrupt_agent_as_for_host(
     caller: &TeamCaller,
     caller_host: Option<&str>,
 ) -> Result<InterruptAgentResult, String> {
-    interrupt_agent_inner(args, caller, caller_host, true)
+    interrupt_agent_inner(args, caller, caller_host, HostEnforcement::Enforce)
 }
 
 fn interrupt_agent_inner(
     args: InterruptAgentArgs,
     caller: &TeamCaller,
     caller_host: Option<&str>,
-    enforce_host: bool,
+    host_enforcement: HostEnforcement,
 ) -> Result<InterruptAgentResult, String> {
     caller.require_resolved()?;
     if !caller.is_lead {
@@ -2426,7 +2291,7 @@ fn interrupt_agent_inner(
             caller.name
         ));
     }
-    let verified_host = if enforce_host {
+    let verified_host = if matches!(host_enforcement, HostEnforcement::Enforce) {
         let host = caller_host
             .map(str::trim)
             .filter(|id| !id.is_empty())
@@ -2589,10 +2454,6 @@ pub fn inbox_pending_len(target: &str) -> usize {
         .map_or(0, VecDeque::len)
 }
 
-/// 团队任务看板的容量与文本预算（拒绝无限增长与超长 prompt 注入）。
-const MAX_TEAM_TASKS: usize = 256;
-const MAX_TASK_SUBJECT_CHARS: usize = 200;
-const MAX_TASK_DESCRIPTION_CHARS: usize = 16_384;
 /// 单条团队消息的字节上限：避免一次消息把队友 prompt 撑爆。
 const MAX_TEAM_MESSAGE_BYTES: usize = 64 * 1024;
 
@@ -2662,25 +2523,24 @@ impl TeamCaller {
     ///   `is_lead = false`）：授权面一律拒绝，不再默认当 Lead；
     /// - 反查不到且非队友会话形态 ⇒ 宿主主会话本身，按 Lead 处理（与既有语义一致）。
     pub fn from_session(session_id: Option<&str>) -> Self {
-        match session_id.and_then(teammate_target_for_session) {
-            Some(target) => Self {
+        if let Some(target) = session_id.and_then(teammate_target_for_session) {
+            Self {
                 name: target,
                 is_lead: false,
                 resolved: true,
-            },
-            None => {
-                let looks_like_teammate = session_id
-                    .map(str::trim)
-                    .is_some_and(|id| id.starts_with(TEAMMATE_SESSION_PREFIX));
-                if looks_like_teammate {
-                    Self {
-                        name: String::new(),
-                        is_lead: false,
-                        resolved: false,
-                    }
-                } else {
-                    Self::lead()
+            }
+        } else {
+            let looks_like_teammate = session_id
+                .map(str::trim)
+                .is_some_and(|id| id.starts_with(TEAMMATE_SESSION_PREFIX));
+            if looks_like_teammate {
+                Self {
+                    name: String::new(),
+                    is_lead: false,
+                    resolved: false,
                 }
+            } else {
+                Self::lead()
             }
         }
     }
@@ -2696,515 +2556,6 @@ impl TeamCaller {
             )
         }
     }
-}
-
-/// 任务文本校验：非空 + 长度预算。
-fn validate_task_text(subject: &str, description: &str) -> Result<(), String> {
-    if subject.trim().is_empty() {
-        return Err("task subject must not be empty".to_string());
-    }
-    if subject.chars().count() > MAX_TASK_SUBJECT_CHARS {
-        return Err(format!(
-            "task subject exceeds {MAX_TASK_SUBJECT_CHARS} characters"
-        ));
-    }
-    if description.chars().count() > MAX_TASK_DESCRIPTION_CHARS {
-        return Err(format!(
-            "task description exceeds {MAX_TASK_DESCRIPTION_CHARS} characters"
-        ));
-    }
-    Ok(())
-}
-
-/// 写域归一化（收口到 `pony_tools::write_scope_match` 单源）：
-/// 拒绝空串、`.`/`./`、绝对路径、`..`、盘符及不支持的通配（仅允许结尾 `/**`），去重保序。
-fn normalize_write_scopes(scopes: Vec<String>) -> Result<Vec<String>, String> {
-    pony_tools::write_scope_match::validate_write_scopes(&scopes)?;
-    let mut normalized: Vec<String> = Vec::new();
-    for scope in scopes {
-        let scope = scope.trim();
-        let parsed = pony_tools::write_scope_match::normalize_write_scope(scope)?;
-        if parsed.is_none() {
-            return Err(format!(
-                "write scope `{scope}` must be workspace-relative normal path without `.` / `..` / drive prefix"
-            ));
-        }
-        if !normalized.iter().any(|existing| existing == scope) {
-            normalized.push(scope.to_string());
-        }
-    }
-    Ok(normalized)
-}
-
-/// 依赖校验：不得自引用、不得重复、不得引用不存在的任务。
-fn validate_dependencies(
-    map: &HashMap<String, TeamTaskItem>,
-    task_id: &str,
-    deps: &[String],
-) -> Result<(), String> {
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for dep in deps {
-        if dep == task_id {
-            return Err("a task cannot block itself".to_string());
-        }
-        if !seen.insert(dep.as_str()) {
-            return Err(format!("duplicate dependency `{dep}`"));
-        }
-        if !map.contains_key(dep) {
-            return Err(format!("dependency `{dep}` does not exist"));
-        }
-    }
-    Ok(())
-}
-
-/// 依赖环检测：从候选任务出发，沿 blocked_by 深度优先，回到自身即为环。
-fn has_dependency_cycle(
-    map: &HashMap<String, TeamTaskItem>,
-    task_id: &str,
-    deps: &[String],
-) -> bool {
-    fn visit(
-        map: &HashMap<String, TeamTaskItem>,
-        root: &str,
-        current: &str,
-        root_deps: &[String],
-        visited: &mut std::collections::HashSet<String>,
-    ) -> bool {
-        let deps: &[String] = if current == root {
-            root_deps
-        } else {
-            match map.get(current) {
-                Some(task) => &task.blocked_by,
-                None => return false,
-            }
-        };
-        for dep in deps {
-            if dep == root {
-                return true;
-            }
-            if !visited.insert(dep.clone()) {
-                continue;
-            }
-            if visit(map, root, dep, root_deps, visited) {
-                return true;
-            }
-        }
-        false
-    }
-
-    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
-    visit(map, task_id, task_id, deps, &mut visited)
-}
-
-/// 就绪判定：全部依赖已完成（缺失依赖视为未就绪，绝不默认放行）。
-fn task_ready(map: &HashMap<String, TeamTaskItem>, task: &TeamTaskItem) -> bool {
-    task.blocked_by.iter().all(|dep| {
-        map.get(dep)
-            .is_some_and(|blocker| blocker.status == "completed")
-    })
-}
-
-/// 授权：任务当前 owner 或 Team Lead 才能变更。
-fn authorize_task(caller: &TeamCaller, task: &TeamTaskItem) -> Result<(), String> {
-    if caller.is_lead {
-        return Ok(());
-    }
-    match task.owner.as_deref() {
-        Some(owner) if owner == caller.name => Ok(()),
-        Some(owner) => Err(format!(
-            "task `{}` is owned by `{owner}`; caller `{}` is not authorized",
-            task.task_id, caller.name
-        )),
-        None => Err(format!(
-            "task `{}` has no owner; only the Team Lead can mutate it",
-            task.task_id
-        )),
-    }
-}
-
-pub fn team_task_create(args: TeamTaskCreateArgs) -> Result<TeamTaskItem, String> {
-    team_task_create_as(args, &TeamCaller::lead())
-}
-
-/// 以显式调用者身份创建任务（工具层必须走本入口）。
-pub fn team_task_create_as(
-    args: TeamTaskCreateArgs,
-    caller: &TeamCaller,
-) -> Result<TeamTaskItem, String> {
-    caller.require_resolved()?;
-    validate_task_text(&args.subject, &args.description)?;
-    let write_scopes = normalize_write_scopes(args.write_scopes.unwrap_or_default())?;
-    let blocked_by = args.blocked_by.unwrap_or_default();
-
-    let mut lock = TEAM_STATE.tasks();
-    let map = lock.get_or_insert_with(HashMap::new);
-
-    let active = map.values().filter(|task| task.status != "deleted").count();
-    if active >= MAX_TEAM_TASKS {
-        return Err(format!("Team task limit {MAX_TEAM_TASKS} reached"));
-    }
-
-    let task_id = format!("task-{}", Uuid::new_v4());
-    validate_dependencies(map, &task_id, &blocked_by)?;
-    if has_dependency_cycle(map, &task_id, &blocked_by) {
-        return Err("task dependencies must not form a cycle".to_string());
-    }
-    let task = TeamTaskItem {
-        task_id: task_id.clone(),
-        subject: args.subject,
-        description: args.description,
-        status: "pending".to_string(),
-        owner: None,
-        revision: 1,
-        write_scopes,
-        blocked_by,
-        created_at_ms: now_unix_ms(),
-    };
-    map.insert(task_id, task.clone());
-    drop(lock);
-    bump_team_activity();
-
-    Ok(task)
-}
-
-/// 任务级 `write_scopes` 的**重叠告警**（advisory，不拦写）。
-///
-/// 决策见 ADR `2026-12-09-task-write-scope-advisory`：任务级写域是协调元数据，**不是**硬边界
-/// —— 它从不参与 claim 校验、也不参与工具级实时拦截。真正强制写边界的是派生时传的
-/// `write_scopes`（`spawn_teammate` / `subagent`）。本函数只回答「这个任务的预期写域与看板上
-/// 其它在办任务是否重叠」，供调用方提示，**返回告警文本而非错误**。
-///
-/// 只与仍在办（`pending` / `in_progress`）的任务比较：已完成/已删除的任务不再是并发写风险，
-/// 拿它们告警只会制造噪声。重叠判定走 `pony_tools::write_scope_match::write_scopes_overlap`，
-/// 与硬边界同源。
-///
-/// `exclude_task_id` 用于任务编辑时排除自身；创建时传 `None`（新任务尚未入表）。
-///
-/// 库层入口（全看板范围）；按宿主会话隔离的调用方请走
-/// [`task_write_scope_overlap_warnings_for_session`]。
-pub fn task_write_scope_overlap_warnings(
-    scopes: &[String],
-    exclude_task_id: Option<&str>,
-) -> Vec<String> {
-    task_write_scope_overlap_warnings_inner(scopes, exclude_task_id, None, true)
-}
-
-/// 按宿主会话隔离的任务级 `write_scopes` 重叠告警（只与同宿主的在办任务比较，不泄露他会话任务）。
-///
-/// 当 `host_session_id` 为 `None` 或空白时返回空列表（fail-closed，避免跨会话暴露他会话 `task_id` / `subject`）。
-pub fn task_write_scope_overlap_warnings_for_session(
-    scopes: &[String],
-    exclude_task_id: Option<&str>,
-    host_session_id: Option<&str>,
-) -> Vec<String> {
-    let Some(host) = host_session_id.map(str::trim).filter(|id| !id.is_empty()) else {
-        return Vec::new();
-    };
-    task_write_scope_overlap_warnings_inner(scopes, exclude_task_id, Some(host), false)
-}
-
-fn task_write_scope_overlap_warnings_inner(
-    scopes: &[String],
-    exclude_task_id: Option<&str>,
-    host_session_id: Option<&str>,
-    include_all_if_none: bool,
-) -> Vec<String> {
-    if scopes.is_empty() {
-        return Vec::new();
-    }
-    // 锁序：先取归属表再释放，绝不与 `tasks` 锁嵌套。
-    let owned_task_ids: Option<std::collections::HashSet<String>> = match host_session_id {
-        Some(host) => {
-            let host_lock = TEAM_STATE.team_task_host_sessions();
-            let ids = host_lock
-                .as_ref()
-                .map(|map| {
-                    map.iter()
-                        .filter_map(|(task_id, owner)| (owner == host).then(|| task_id.clone()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            Some(ids)
-        }
-        None if include_all_if_none => None,
-        None => return Vec::new(),
-    };
-    let lock = TEAM_STATE.tasks();
-    let Some(map) = lock.as_ref() else {
-        return Vec::new();
-    };
-    let mut warnings: Vec<String> = map
-        .values()
-        .filter(|task| task.status == "pending" || task.status == "in_progress")
-        .filter(|task| Some(task.task_id.as_str()) != exclude_task_id)
-        .filter(|task| {
-            owned_task_ids
-                .as_ref()
-                .is_none_or(|ids| ids.contains(&task.task_id))
-        })
-        .filter(|task| {
-            pony_tools::write_scope_match::write_scopes_overlap(scopes, &task.write_scopes)
-        })
-        .map(|task| {
-            format!(
-                "write scopes {:?} overlap with task `{}` ({}) — advisory only, not enforced",
-                scopes, task.task_id, task.subject
-            )
-        })
-        .collect();
-    // 稳定排序，避免 HashMap 迭代序让告警顺序每次不同。
-    warnings.sort();
-    warnings
-}
-
-pub fn team_task_get(args: TeamTaskGetArgs) -> Result<TeamTaskItem, String> {
-    let lock = TEAM_STATE.tasks();
-    let map = lock.as_ref().ok_or_else(|| "No tasks exist".to_string())?;
-    let task = map
-        .get(&args.task_id)
-        .ok_or_else(|| format!("Task not found: {}", args.task_id))?;
-    Ok(task.clone())
-}
-
-fn ensure_task_in_caller_host(task_id: &str, caller_host: &str) -> Result<(), String> {
-    let owned = TEAM_STATE
-        .team_task_host_sessions()
-        .as_ref()
-        .and_then(|map| map.get(task_id))
-        .is_some_and(|owner| owner == caller_host);
-    if owned {
-        Ok(())
-    } else {
-        // 与 `team_task_get_for_session` 同口径：不区分「无归属」与「属他会话」，避免存在性泄露。
-        Err(format!("Task not found: {task_id}"))
-    }
-}
-
-pub fn team_task_update(args: TeamTaskUpdateArgs) -> Result<TeamTaskItem, String> {
-    team_task_update_as(args, &TeamCaller::lead())
-}
-
-/// 以显式调用者身份执行 CAS 任务流转（库层入口，无宿主上下文）。
-pub fn team_task_update_as(
-    args: TeamTaskUpdateArgs,
-    caller: &TeamCaller,
-) -> Result<TeamTaskItem, String> {
-    team_task_update_inner(args, caller, None, false)
-}
-
-/// 带宿主会话归属校验的任务流转入口（**模型可见与桌面端必须走这一支**）。
-///
-/// - 校验放在 CAS revision 校验之前，防止未授权方探测 revision；
-/// - `Reassign` 目标成员（非 `lead`）亦必须归属当前宿主会话，禁止跨会话改派。
-pub fn team_task_update_as_for_host(
-    args: TeamTaskUpdateArgs,
-    caller: &TeamCaller,
-    caller_host: Option<&str>,
-) -> Result<TeamTaskItem, String> {
-    team_task_update_inner(args, caller, caller_host, true)
-}
-
-fn team_task_update_inner(
-    args: TeamTaskUpdateArgs,
-    caller: &TeamCaller,
-    caller_host: Option<&str>,
-    enforce_host: bool,
-) -> Result<TeamTaskItem, String> {
-    // 授权必须**先于** CAS revision 校验：否则未授权调用者能靠错误文本区分
-    // 「revision 不匹配」与「无权限」（信息泄露，且 fail-closed 不彻底）。
-    caller.require_resolved()?;
-    if enforce_host {
-        let host = caller_host
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| "team task update requires a known host session".to_string())?;
-        ensure_task_in_caller_host(&args.task_id, host)?;
-        if matches!(args.action, TeamTaskAction::Reassign) {
-            if let Some(new_owner) = args.owner.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                if normalize_target(new_owner) != LEAD_TARGET {
-                    ensure_target_in_caller_host(Some(host), new_owner)?;
-                }
-            }
-        }
-    }
-    let mut lock = TEAM_STATE.tasks();
-    let map = lock.as_mut().ok_or_else(|| "No tasks exist".to_string())?;
-    let snapshot = map
-        .get(&args.task_id)
-        .ok_or_else(|| "Task not found".to_string())?
-        .clone();
-
-    if snapshot.revision != args.expected_revision {
-        return Err(format!(
-            "CAS revision mismatch: expected {}, got {}",
-            args.expected_revision, snapshot.revision
-        ));
-    }
-    if snapshot.status == "deleted" {
-        return Err(format!("Task {} is deleted", snapshot.task_id));
-    }
-
-    let mut next = snapshot.clone();
-    match args.action {
-        TeamTaskAction::Claim => {
-            if snapshot.status != "pending" {
-                return Err(format!(
-                    "only a pending task can be claimed (task {} is {})",
-                    snapshot.task_id, snapshot.status
-                ));
-            }
-            if let Some(owner) = snapshot.owner.as_deref() {
-                if owner != caller.name && !caller.is_lead {
-                    return Err(format!("task `{}` is owned by `{owner}`", snapshot.task_id));
-                }
-            }
-            if let Some(requested) = args.owner.as_deref() {
-                if !caller.is_lead && requested != caller.name {
-                    return Err("a teammate can only claim a task for itself".to_string());
-                }
-            }
-            if !task_ready(map, &snapshot) {
-                return Err(format!(
-                    "task `{}` is blocked by unfinished dependencies",
-                    snapshot.task_id
-                ));
-            }
-            next.status = "in_progress".to_string();
-            next.owner = Some(if caller.is_lead {
-                args.owner.unwrap_or_else(|| caller.name.clone())
-            } else {
-                caller.name.clone()
-            });
-        }
-        TeamTaskAction::Complete => {
-            authorize_task(caller, &snapshot)?;
-            if snapshot.status != "in_progress" {
-                return Err(format!(
-                    "only an in-progress task can complete (task {} is {})",
-                    snapshot.task_id, snapshot.status
-                ));
-            }
-            next.status = "completed".to_string();
-        }
-        TeamTaskAction::Release => {
-            authorize_task(caller, &snapshot)?;
-            if snapshot.status != "in_progress" {
-                return Err(format!(
-                    "only an in-progress task can be released (task {} is {})",
-                    snapshot.task_id, snapshot.status
-                ));
-            }
-            next.status = "pending".to_string();
-            next.owner = None;
-        }
-        TeamTaskAction::Delete => {
-            authorize_task(caller, &snapshot)?;
-            let dependent = map.values().find(|task| {
-                task.status != "deleted"
-                    && task.task_id != snapshot.task_id
-                    && task.blocked_by.iter().any(|dep| dep == &snapshot.task_id)
-            });
-            if let Some(dependent) = dependent {
-                return Err(format!(
-                    "task `{}` still blocks `{}`",
-                    snapshot.task_id, dependent.task_id
-                ));
-            }
-            next.status = "deleted".to_string();
-        }
-        TeamTaskAction::Edit => {
-            authorize_task(caller, &snapshot)?;
-            if args.subject.is_none() && args.description.is_none() && args.write_scopes.is_none() {
-                return Err("task edit requires subject, description, or write_scopes".to_string());
-            }
-            if let Some(subject) = args.subject {
-                next.subject = subject;
-            }
-            if let Some(description) = args.description {
-                next.description = description;
-            }
-            if let Some(scopes) = args.write_scopes {
-                next.write_scopes = normalize_write_scopes(scopes)?;
-            }
-            validate_task_text(&next.subject, &next.description)?;
-        }
-        TeamTaskAction::SetDependencies => {
-            authorize_task(caller, &snapshot)?;
-            let deps = args
-                .blocked_by
-                .ok_or_else(|| "set_dependencies requires blocked_by".to_string())?;
-            validate_dependencies(map, &snapshot.task_id, &deps)?;
-            if has_dependency_cycle(map, &snapshot.task_id, &deps) {
-                return Err("task dependencies must not form a cycle".to_string());
-            }
-            next.blocked_by = deps;
-        }
-        TeamTaskAction::Reopen => {
-            // 仅 Lead：回退他人已交付的工作会绕过验收，属编排权而非执行权。
-            if !caller.is_lead {
-                return Err("only the Team Lead can reopen a completed task".to_string());
-            }
-            if snapshot.status != "completed" {
-                return Err(format!(
-                    "only a completed task can be reopened (task {} is {})",
-                    snapshot.task_id, snapshot.status
-                ));
-            }
-            // 回到 `pending` 且清空 owner：任务须被重新认领，而不是继续挂在原生产者名下
-            // （否则 reopen 后没人能 claim，等于没回退）。
-            next.status = "pending".to_string();
-            next.owner = None;
-        }
-        TeamTaskAction::Reassign => {
-            // 仅 Lead：改派等于替别人交出任务，属编排权。
-            if !caller.is_lead {
-                return Err("only the Team Lead can reassign a task".to_string());
-            }
-            if snapshot.status != "in_progress" {
-                return Err(format!(
-                    "only an in-progress task can be reassigned (task {} is {})",
-                    snapshot.task_id, snapshot.status
-                ));
-            }
-            let new_owner = args
-                .owner
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .ok_or_else(|| "reassign requires owner".to_string())?;
-            // 目标必须是已登记成员，避免把任务挂到不存在的名字上（owner 卡死的另一种形态）。
-            if !map_is_registered_member(new_owner) {
-                return Err(format!(
-                    "reassign target `{new_owner}` is not a registered team member"
-                ));
-            }
-            next.owner = Some(new_owner.to_string());
-        }
-    }
-
-    next.revision = snapshot.revision + 1;
-    map.insert(next.task_id.clone(), next.clone());
-    drop(lock);
-    bump_team_activity();
-    Ok(next)
-}
-
-/// 判定 `name` 是否为已登记的团队成员（含伪成员 `lead`）。
-///
-/// `reassign` 用它拒绝把任务挂到不存在的名字上——那会让任务进入另一种「owner 卡死」：
-/// 名字不在名册里，任何人都无法通过 `claim` 的 `owner` 校验接手。
-fn map_is_registered_member(name: &str) -> bool {
-    let name = name.trim();
-    if name.is_empty() {
-        return false;
-    }
-    if name == LEAD_TARGET {
-        return true;
-    }
-    TEAM_STATE
-        .teammates()
-        .as_ref()
-        .is_some_and(|members| members.contains_key(&normalize_target(name)))
 }
 
 /// 等待队友活动（对齐 DSH wait_agent 边沿机制）
@@ -3435,27 +2786,26 @@ pub fn drive_teammate_turn_in(
     Ok(Some(final_reply))
 }
 
-pub fn team_task_list() -> Result<TeamTaskListResult, String> {
-    let lock = TEAM_STATE.tasks();
-    // D3 修复：软删除（delete ⇒ status="deleted"）任务不得再出现在看板 ——
-    // TUI 投影对未知状态一律降级 Pending，泄漏的 deleted 任务会伪装成待办
-    //（2026-11-08 live 实证：两条已删除探针任务仍列在 /tasks）。
-    let mut tasks: Vec<TeamTaskItem> = if let Some(ref map) = *lock {
-        map.values()
-            .filter(|task| task.status != "deleted")
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // 生成次序：created_at_ms 升序，同毫秒以 task_id 作次级键，保证确定性。
-    tasks.sort_by(|a, b| {
-        a.created_at_ms
-            .cmp(&b.created_at_ms)
-            .then_with(|| a.task_id.cmp(&b.task_id))
-    });
-    Ok(TeamTaskListResult { tasks })
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HostEnforcement {
+    Enforce,
+    Unchecked,
 }
+
+mod tasks;
+pub use tasks::{
+    set_team_task_host_session, task_write_scope_overlap_warnings,
+    task_write_scope_overlap_warnings_for_session, team_task_create, team_task_create_as,
+    team_task_get, team_task_get_for_session, team_task_list, team_task_list_for_session,
+    team_task_update, team_task_update_as, team_task_update_as_for_host, TeamTaskAction,
+    TeamTaskCreateArgs, TeamTaskGetArgs, TeamTaskItem, TeamTaskListResult, TeamTaskUpdateArgs,
+};
+use tasks::normalize_write_scopes;
+#[cfg(test)]
+use tasks::{
+    authorize_task, has_dependency_cycle, task_ready, validate_dependencies, validate_task_text,
+    MAX_TASK_DESCRIPTION_CHARS, MAX_TASK_SUBJECT_CHARS,
+};
 
 /// 内联测试模块：为守住 3000 行文件门禁，从本文件机械外移至 `orchestration/tests.rs`
 /// （658 行、零外部代码消费者）。测试随 `--lib` 一并编译运行，覆盖不变。

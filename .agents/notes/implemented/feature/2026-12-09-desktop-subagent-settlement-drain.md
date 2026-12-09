@@ -29,12 +29,12 @@ Status: implemented
 
 - **拉取即消费**：一次调用取走本会话名下全部未消费通知并清空；重复调用不会重复投递同一条
   （与核心 `drain_*` 的 `map.remove(parent)` 同源）。
-- **Fail-closed**：`session_id` 缺失或空白 ⇒ 返回空数组，绝不跨会话取走他人通知——与同文件
-  `team_get_roster` / `team_get_tasks` 的既有口径一致。
-- **双形态回传**：同时给出 `notices`（逐条结构，供按条处理）与 `message`
-  （`format_subagent_settlement_message` 的整段文本，供 UI 直接呈现），避免前端各自拼装导致
-  与 TUI 措辞漂移。无通知时返回空数组而非 `{"notices":[],"message":""}`，让「没有」与
-  「有但为空」在类型上可区分。
+- **Fail-closed**：`session_id` 缺失或空白 ⇒ 返回空的统一结构体
+  `{"notices":[],"message":""}`，绝不跨会话取走他人通知——与同文件 `team_get_roster` /
+  `team_get_tasks` 的空会话隔离口径一致。
+- **单一稳定返回形态**：统一返回 `{"notices": [...], "message": "..."}`
+  （`notices` 供前端按条处理，`message` 为 `format_subagent_settlement_message` 拼装的整段文本），
+  无待处理通知时返回 `{"notices":[],"message":""}`（空列表 + 空串），避免「空数组 vs 结构体」双形态分叉导致前端读取 `.notices` / `.message` 时出现不可靠分支。
 - 不新增事件推送：本命令是拉取入口，桌面端按既有轮询节奏调用即可，不引入新的推送通道。
 
 ## Alternatives considered

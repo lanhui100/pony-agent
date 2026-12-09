@@ -311,6 +311,30 @@ impl ToolRouter {
         ))
     }
 
+    /// 严格只读模式（`write_scopes=[]`）下禁止执行可能改写工作区的命令类工具。
+    pub(super) fn deny_if_strict_readonly_write_scope(
+        tool_name: &str,
+        context: &ToolExecutionContext,
+        action_label: &str,
+    ) -> Option<ToolResult> {
+        if context
+            .allowed_write_scopes
+            .as_deref()
+            .is_some_and(<[String]>::is_empty)
+        {
+            Some(error_result(
+                tool_name,
+                "write_scope_denied",
+                format!(
+                    "当前子智能体处于严格只读模式（write_scopes=[]），禁止通过 {action_label} 修改工作区。"
+                ),
+                Some("如需运行命令，请声明允许的写域或启用 use_worktree 隔离。".to_string()),
+            ))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn prepare_workspace_file_path(
         &self,
         raw_path: &str,

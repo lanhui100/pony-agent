@@ -968,7 +968,11 @@ impl HostTurnEngine {
                 &merged_peer_scopes,
             );
             if !violations.is_empty() {
-                match classify_write_scope_violation(isolated) {
+                match classify_write_scope_violation(if isolated {
+                    WorkspaceIsolation::IsolatedWorktree
+                } else {
+                    WorkspaceIsolation::SharedWorkspace
+                }) {
                     WriteScopeViolationDisposition::HardFailure => {
                         self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Failed("write_scope_violation"));
                         return Err(format!("write_scope_violation: subagent modified files outside allowed write_scopes {scopes:?}: {violations:?}"));
@@ -1695,15 +1699,23 @@ pub enum WriteScopeViolationDisposition {
     Warning,
 }
 
+/// 后置写域检查的工作区隔离形态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceIsolation {
+    IsolatedWorktree,
+    SharedWorkspace,
+}
+
 /// 按归因可信度给后置写域违例分级（纯函数，供 `finalize_subagent_ok` 与测试共用）。
 ///
 /// 抽出为纯函数的原因：`FinalizeSubagentCtx` 是私有结构，处置策略此前只能靠端到端复现
 /// 验证；分级一旦被改回「一律硬失败」，必须有单测直接判红。
-pub fn classify_write_scope_violation(isolated_worktree: bool) -> WriteScopeViolationDisposition {
-    if isolated_worktree {
-        WriteScopeViolationDisposition::HardFailure
-    } else {
-        WriteScopeViolationDisposition::Warning
+pub fn classify_write_scope_violation(
+    isolation: WorkspaceIsolation,
+) -> WriteScopeViolationDisposition {
+    match isolation {
+        WorkspaceIsolation::IsolatedWorktree => WriteScopeViolationDisposition::HardFailure,
+        WorkspaceIsolation::SharedWorkspace => WriteScopeViolationDisposition::Warning,
     }
 }
 

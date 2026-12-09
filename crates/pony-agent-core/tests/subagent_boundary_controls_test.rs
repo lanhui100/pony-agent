@@ -677,20 +677,43 @@ fn host_turn_engine_streaming_cancellation_aborts_inflight_sse_turn() {
     use pony_agent_core::agent::subagent_runtime::HostTurnEngine;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::time::Instant;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use std::time::{Duration, Instant};
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind slow sse server");
+    listener.set_nonblocking(true).expect("nonblocking listener");
     let addr = listener.local_addr().expect("local addr");
+    let stop_server = Arc::new(AtomicBool::new(false));
+    let server_stop = Arc::clone(&stop_server);
     let server_handle = std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut buf = [0_u8; 4096];
-            let _ = stream.read(&mut buf);
-            let _ = stream.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
-            );
-            let _ = stream.flush();
-            // Hold connection open well past timeout_ms to verify prompt cancellation
-            std::thread::sleep(std::time::Duration::from_secs(4));
+        while !server_stop.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut buf = [0_u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+                    );
+                    let _ = stream.flush();
+                    // Hold connection open well past timeout_ms, polling stop_server so early
+                    // client abort/timeout wakes the thread promptly without hanging join().
+                    let hold_started = Instant::now();
+                    while !server_stop.load(Ordering::Acquire)
+                        && hold_started.elapsed() < Duration::from_secs(4)
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
         }
     });
 
@@ -706,19 +729,21 @@ fn host_turn_engine_streaming_cancellation_aborts_inflight_sse_turn() {
         ..SubagentRunRequest::new("hang", 200)
     };
     let started = Instant::now();
-    let err = match engine.run_turn_request(&req) {
+    let result = engine.run_turn_request(&req);
+    let elapsed = started.elapsed();
+    stop_server.store(true, Ordering::Release);
+    let _ = server_handle.join();
+    let _ = std::fs::remove_dir_all(&ws);
+
+    let err = match result {
         Err(e) => e,
         Ok(ok) => panic!("hung SSE stream must hit subagent_timeout, got final_text={}", ok.final_text),
     };
     assert!(err.starts_with("subagent_timeout"), "unexpected error: {err}");
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
-        "cancellation took too long: {:?}",
-        started.elapsed()
+        elapsed < Duration::from_secs(2),
+        "cancellation took too long: {elapsed:?}"
     );
-
-    let _ = server_handle.join();
-    let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[test]
@@ -854,19 +879,19 @@ fn p0_trailing_recursive_wildcard_scope_is_honored_by_post_turn_detection() {
 fn p0_shared_workspace_violation_downgrades_to_warning_but_isolated_stays_hard_failure() {
     use pony_agent_core::agent::subagent_runtime::{
         classify_write_scope_violation, format_shared_workspace_scope_warning,
-        WriteScopeViolationDisposition,
+        WorkspaceIsolation, WriteScopeViolationDisposition,
     };
 
     // 共享工作区：归因不可证 ⇒ 只告警，不中止 turn。
     assert_eq!(
-        classify_write_scope_violation(false),
+        classify_write_scope_violation(WorkspaceIsolation::SharedWorkspace),
         WriteScopeViolationDisposition::Warning,
         "共享工作区必须降级为告警：宿主/并发改动混进同一 git 差集，归因不可证"
     );
 
     // 隔离 worktree：归因确定 ⇒ 维持硬失败（fail-closed 不得被削弱）。
     assert_eq!(
-        classify_write_scope_violation(true),
+        classify_write_scope_violation(WorkspaceIsolation::IsolatedWorktree),
         WriteScopeViolationDisposition::HardFailure,
         "隔离 worktree 必须维持硬失败：diff 只可能来自本子智能体"
     );

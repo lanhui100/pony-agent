@@ -384,18 +384,12 @@ impl ToolRouter {
     }
 
     pub(super) fn execute_job_start(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
-        if context
-            .allowed_write_scopes
-            .as_deref()
-            .is_some_and(<[String]>::is_empty)
-        {
-            return error_result(
-                TOOL_JOB_START,
-                "write_scope_denied",
-                "当前子智能体处于严格只读模式（write_scopes=[]），禁止通过 job_start 启动后台命令。"
-                    .to_string(),
-                Some("如需运行后台命令，请声明允许的写域或启用 use_worktree 隔离。".to_string()),
-            );
+        if let Some(denied) = Self::deny_if_strict_readonly_write_scope(
+            TOOL_JOB_START,
+            context,
+            "job_start 启动后台命令",
+        ) {
+            return denied;
         }
         let args: JobStartArgs = match serde_json::from_value(call.arguments.clone()) {
             Ok(args) => args,
