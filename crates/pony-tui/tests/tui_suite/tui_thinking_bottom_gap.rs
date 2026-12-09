@@ -844,3 +844,129 @@ fn a14_thinking_block_is_bounded_by_turn_started_reset() {
         s.messages[2].content
     );
 }
+
+/// A15：同一跳正在流式输出 `Assistant` 时，若中途夹入思考碎片（例如边界 `.`），
+/// 必须归并进前置本跳 `Thinking` 块，不能在正文中间新开 `✻ .` 把同一句话劈成两段。
+#[test]
+fn a15_interleaved_reasoning_merges_into_prior_thinking_without_splitting_assistant() {
+    let mut s = tui::TuiState::default();
+    s.is_streaming = true;
+    s.add_user_message("总结下改动");
+    s.apply_stream_reasoning("先确认变更");
+    s.append_assistant_chunk("已快");
+    s.transition_runtime_mode(tui::RuntimeMode::Responding);
+    let _ = screen(&mut s, 110, 30);
+
+    // 模拟思考收尾碎片 `.` 落到正文首段之后，随后正文继续抵达。
+    s.apply_stream_reasoning(".");
+    assert_eq!(
+        s.runtime_mode,
+        tui::RuntimeMode::Responding,
+        "已在流式输出正文时，交错思考碎片不得把运行态倒切回 Thinking"
+    );
+    s.append_assistant_chunk("进到 f67cb5e6c（新增 2 个提交）。");
+
+    let roles: Vec<tui::MessageRole> = s.messages.iter().map(|m| m.role.clone()).collect();
+    assert_eq!(
+        roles,
+        vec![
+            tui::MessageRole::User,
+            tui::MessageRole::Thinking,
+            tui::MessageRole::Assistant,
+        ],
+        "交错思考不得劈裂正文消息，实际角色序列 = {roles:?}"
+    );
+    assert_eq!(s.messages[1].content, "先确认变更.");
+    assert_eq!(s.messages[2].content, "已快进到 f67cb5e6c（新增 2 个提交）。");
+
+    let buf = screen_until_settled(&mut s, 110, 30);
+    let rendered = squeeze(&all_text(&buf));
+    assert!(
+        rendered.contains(&squeeze("已快进到 f67cb5e6c（新增 2 个提交）。")),
+        "渲染结果必须保持整句话连续，实际屏幕 = \n{}",
+        all_text(&buf)
+    );
+    assert!(
+        rendered.contains(&squeeze("✻先确认变更.")),
+        "渲染缓存必须随之失效重算，前置思考块应包含补并的 `.`，实际屏幕 = \n{}",
+        all_text(&buf)
+    );
+}
+
+/// A16：同跳此前尚无 `Thinking` 块时正文中途到达思考，应前置插入到当前 `Assistant` 之前，
+/// 仍保持后续 `Assistant` 分片连续拼接在末尾。
+#[test]
+fn a16_interleaved_reasoning_without_prior_thinking_hoists_before_active_assistant() {
+    let mut s = tui::TuiState::default();
+    s.is_streaming = true;
+    s.add_user_message("继续");
+    s.append_assistant_chunk("已快");
+    s.transition_runtime_mode(tui::RuntimeMode::Responding);
+    s.apply_stream_reasoning("补充推理");
+    s.append_assistant_chunk("进到 f67cb5e6c");
+
+    let roles: Vec<tui::MessageRole> = s.messages.iter().map(|m| m.role.clone()).collect();
+    assert_eq!(
+        roles,
+        vec![
+            tui::MessageRole::User,
+            tui::MessageRole::Thinking,
+            tui::MessageRole::Assistant,
+        ],
+        "前置插入思考块后正文仍须保持单条连续消息，实际 = {roles:?}"
+    );
+    assert_eq!(s.messages[1].content, "补充推理");
+    assert_eq!(s.messages[2].content, "已快进到 f67cb5e6c");
+}
+
+/// A17：跨轮边界（`begin_turn_usage()` 封口并清除活跃正文锚点）后，上一轮 `Assistant`
+/// 后新到的 `Thinking` 必须正常追加在其后，不得倒插到上一轮 `Assistant` 之前。
+#[test]
+fn a17_cross_turn_boundary_does_not_hoist_or_merge_into_previous_turn() {
+    let mut s = tui::TuiState::default();
+    s.add_user_message("第一问");
+    s.apply_stream_reasoning("第一轮思考");
+    s.append_assistant_chunk("第一轮回答");
+    s.begin_turn_usage();
+
+    // 场景 A：新一轮以普通思考开头 ⇒ 必须排在第一轮回答之后。
+    s.apply_stream_reasoning("第二轮思考");
+    s.append_assistant_chunk("第二轮回答");
+
+    let roles: Vec<tui::MessageRole> = s.messages.iter().map(|m| m.role.clone()).collect();
+    assert_eq!(
+        roles,
+        vec![
+            tui::MessageRole::User,
+            tui::MessageRole::Thinking,
+            tui::MessageRole::Assistant,
+            tui::MessageRole::Thinking,
+            tui::MessageRole::Assistant,
+        ]
+    );
+    assert_eq!(s.messages[1].content, "第一轮思考");
+    assert_eq!(s.messages[3].content, "第二轮思考");
+
+    // 场景 B：新一轮直接进正文且无前置 Thinking，中途收到思考 ⇒ 不得越过上一轮封口合并进上一轮 Thinking，
+    // 只前置到本轮正文前。
+    let mut s2 = tui::TuiState::default();
+    s2.add_user_message("第一问");
+    s2.apply_stream_reasoning("上一轮思考");
+    s2.begin_turn_usage();
+    s2.append_assistant_chunk("新轮前半");
+    s2.apply_stream_reasoning("新轮迟到思考");
+    s2.append_assistant_chunk("后半");
+    let roles2: Vec<tui::MessageRole> = s2.messages.iter().map(|m| m.role.clone()).collect();
+    assert_eq!(
+        roles2,
+        vec![
+            tui::MessageRole::User,
+            tui::MessageRole::Thinking,
+            tui::MessageRole::Thinking,
+            tui::MessageRole::Assistant,
+        ]
+    );
+    assert_eq!(s2.messages[1].content, "上一轮思考");
+    assert_eq!(s2.messages[2].content, "新轮迟到思考");
+    assert_eq!(s2.messages[3].content, "新轮前半后半");
+}

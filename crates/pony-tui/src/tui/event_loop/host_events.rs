@@ -81,19 +81,7 @@ UiEvent::StreamSurfaceAppend(tokens) => {
     ctx.state.context_surface.note_surface_append(tokens);
 }
 UiEvent::StreamCompleted => {
-    ctx.state.is_streaming = false;
-    ctx.state.stopping_turn_id = None;
-    ctx.state.streaming_turn_id = None;
-    // F-12（C9/INV-5）：轮次终态后不存在「再挂起」⇒ 挂起/提交/链式留痕三个槽位
-    // 一并作废；残留只会被后续 goal 自动续轮的审批误 seed（旧链指令当本轮指令）。
-    ctx.state.suspended_turn_context = None;
-    ctx.state.pending_user_turn = None;
-    ctx.state.resume_instruction = None;
-    ctx.state.clear_provider_retry();
-    // 终态不再渲染流式状态行：驻留态一并清空（下一轮首帧不得闪出旧工具文案）。
-    ctx.state.status_dwell.reset();
-    // 轮次收口 ⇒ 等待窗口退出（终态 / 下一轮不得继承）。
-    ctx.state.upstream_idle.reset();
+    ctx.state.finish_streaming_turn();
     // wave-60 §C8：本轮结束 ⇒ 双击 Esc 的上膛失效。
     ctx.stop_sequence.reset();
     ctx.state.transition_runtime_mode(RuntimeMode::Completed);
@@ -184,18 +172,8 @@ UiEvent::StreamUsage {
     );
 }
 UiEvent::StreamFailed(err) => {
-    ctx.state.is_streaming = false;
-    // wave-60 §C7/C9：失败是终态之一 ⇒ 必须清 stopping 兜底态（不得卡在「正在停止…」）。
-    ctx.state.stopping_turn_id = None;
-    ctx.state.streaming_turn_id = None;
-    // F-12（C9/INV-5）：失败同为终态 ⇒ 同源清空三个会话瞬时槽位（见 StreamCompleted）。
-    ctx.state.suspended_turn_context = None;
-    ctx.state.pending_user_turn = None;
-    ctx.state.resume_instruction = None;
-    // 终态不再渲染流式状态行：驻留态一并清空（下一轮首帧不得闪出旧工具文案）。
-    ctx.state.status_dwell.reset();
-    ctx.state.upstream_idle.reset();
-    ctx.state.clear_provider_retry();
+    // wave-60 §C7/C9 与 F-12（C9/INV-5）：失败同为终态 ⇒ 共用收口复位。
+    ctx.state.finish_streaming_turn();
     ctx.stop_sequence.reset();
     // wave-tui-session-resilience C3/C4：只显示一句话摘要，原始 400 字符
     // 响应体/堆栈默认折叠，仅留运行日志与 issue 上报通道。

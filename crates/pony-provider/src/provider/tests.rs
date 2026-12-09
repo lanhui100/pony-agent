@@ -230,6 +230,7 @@
                 "team_task_create".to_string(),
                 "team_task_update".to_string(),
                 "team_task_list".to_string(),
+                "team_task_get".to_string(),
                 "TodoWrite".to_string(),
                 "TodoList".to_string(),
                 // W20 goal 工具为模型可见面成员（实测 surface 尾部）。
@@ -346,6 +347,7 @@
                 "team_task_create".to_string(),
                 "team_task_update".to_string(),
                 "team_task_list".to_string(),
+                "team_task_get".to_string(),
                 "TodoWrite".to_string(),
                 "TodoList".to_string(),
                 // W20 goal 工具为模型可见面成员（实测 surface 尾部）。
@@ -805,7 +807,7 @@
     }
 
     /// ADR 0065 decision 4 / T2 交界不变量一：**纯内建数组**的输出必须与旧
-    /// `is_builtin_tool_definition_set == true` 分支逐字节相同（39 项产品面、去重、registry 序）。
+    /// `is_builtin_tool_definition_set == true` 分支逐字节相同（40 项产品面、去重、registry 序）。
     #[test]
     fn surface_contract_views_is_byte_identical_for_the_pure_builtin_array() {
         let builtin = pony_protocol::tool_contract::builtin_tools();
@@ -816,8 +818,8 @@
         );
         assert_eq!(
             surface_contract_views(&builtin).len(),
-            39,
-            "模型可见产品面 39 项（Wave-61 的 38 项 + B150/P1 acp_delegate）"
+            40,
+            "模型可见产品面 40 项（Wave-61 38 项 + B150/P1 acp_delegate + PR #217 team_task_get）"
         );
     }
 
