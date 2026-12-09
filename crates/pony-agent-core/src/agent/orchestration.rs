@@ -875,9 +875,18 @@ fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
     detail
 }
 
+/// 后台子代理结算通知的**唯一 header 前缀**。
+///
+/// 生成方（[`format_subagent_settlement_message`]）与手势来源判定
+/// （`skill_invocation::MessageSource`）同源引用：结算通知是模型撰写的 `description`
+/// 落成的主会话 user 消息，其文本里的 `/name` 绝不能被当成用户手势。
+pub const SUBAGENT_SETTLEMENT_HEADER: &str = "[子智能体结算通知]";
+
 /// 将一条或多条子智能体结算通知格式化为父会话可直接消费的通知消息。
 pub fn format_subagent_settlement_message(notices: &[SubagentSettlementNotice]) -> String {
-    let mut out = String::from("[子智能体结算通知]\n以下后台子智能体已结束，请根据结果继续处理或汇总：\n");
+    let mut out = format!(
+        "{SUBAGENT_SETTLEMENT_HEADER}\n以下后台子智能体已结束，请根据结果继续处理或汇总：\n"
+    );
     for notice in notices {
         out.push_str(&format_single_settlement_line(notice));
         out.push('\n');

@@ -7,7 +7,7 @@
 
 service: pony-agent
 kind: desktop
-reviewed_at: "2026-12-05"
+reviewed_at: "2026-12-09"
 
 dimensions:
   tracing:
@@ -87,6 +87,7 @@ enforcement_points:
         hint: 'Ask 不可恢复挂起的错误码常量只允许在 crates/pony-agent-core/src/agent/runtime/turn_control.rs 定义、文案只允许由 build_ask_resume_unavailable_error() 构造；别处禁止复制该常量或用 `{CODE}:` 自拼文案（错误码分裂会让宿主提示、断言与告警同时失效）。判据：宿主经 runtime 的 pub 再导出引用 ASK_RESUME_UNAVAILABLE_CODE（tui.rs 即如此），全仓 grep -c "const ASK_RESUME_UNAVAILABLE_CODE" 期望 1'
       - pattern: "(=\\s*\"ask_resume_unavailable\"|\"ask_resume_unavailable\"\\s*\\.to_string\\(\\))"
         hint: 'wire-code 字面量不得在第二处被**定义/赋值**（改码时会漏改，宿主提示与断言随即分裂）。判据：全仓（排除 tests/、docs/、.dev-team/）`grep -rn "= \"ask_resume_unavailable\""` 期望 1，且仅出现在收口点 turn_control.rs 的 const 行；宿主的日志/提示必须引用 ASK_RESUME_UNAVAILABLE_CODE 常量拼接。说明：tools/tui-audit/checks.py 的 `"ask_resume_unavailable",` 是**审计探针的期望值**（断言目标，不是定义点），按本 pattern 不构成命中'
+
 
 note: >-
   【收口点落地说明（Stage-1 Protocol）】

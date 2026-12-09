@@ -865,7 +865,7 @@ const SKILL_CATALOG_MAX_ENTRIES: usize = 64;
 /// 历史实现直接用 `std::env::current_dir()`，而桌面端进程 cwd 通常不是会话工作区，
 /// 于是项目 `AGENTS.md` / `CLAUDE.md` 与项目技能都发现不到（或在多工作区场景读到同一份）。
 /// 两条路径都不可得时用 `.` 兜底，**任何情况都不 panic**。
-fn resolve_session_instruction_root(retrieved: &RetrievedContextState) -> std::path::PathBuf {
+pub(crate) fn resolve_session_instruction_root(retrieved: &RetrievedContextState) -> std::path::PathBuf {
     let session_root = retrieved
         .session_context
         .env_info
@@ -1539,7 +1539,7 @@ fn path_looks_like_image(path: &str) -> bool {
         .any(|suffix| lower.ends_with(suffix))
 }
 
-fn input_budget_tokens(provider: &ProviderManager) -> Option<usize> {
+pub(crate) fn input_budget_tokens(provider: &ProviderManager) -> Option<usize> {
     // 窗口未声明 ⇒ 保守兜底预算（`compression::FALLBACK_INPUT_BUDGET_TOKENS`）：
     // 旧实现返回 `None`，等于完全没有上界（那时靠 24 条条数滑窗兜着）。
     let Some(context_window) = provider.context_window_tokens() else {
@@ -2828,8 +2828,8 @@ mod tests {
         // v1 已废弃表述必须缺席。
         assert!(!base_system_prompt().contains("2-3 lines"));
         assert!(!base_system_prompt().contains("Initialize pending items"));
-        // 契约 §6 实测：v2.5.0 全文 3833 字节（含尾部换行；去重与描述收敛）。
-        assert_eq!(base_system_prompt().len(), 3833);
+        // 契约 §6 实测：v2.6.0（D1 技能点名三条约束）全文 4309 字节（含尾部换行）。
+        assert_eq!(base_system_prompt().len(), 4309);
     }
 
     mod todo_label_tests; // B1795774426544：Todo 回灌标签 `Todos:` 回归（单列文件，免抬行数基线）

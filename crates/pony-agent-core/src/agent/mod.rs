@@ -176,6 +176,7 @@ pub use pony_tools::search;
 pub use pony_provider::secret_store;
 pub use pony_storage::session;
 pub use pony_tools::skill_body;
+pub mod skill_invocation;
 pub use pony_storage::sqlite_session;
 pub use pony_storage::verify_session_db_readable;
 pub use pony_protocol::spill;

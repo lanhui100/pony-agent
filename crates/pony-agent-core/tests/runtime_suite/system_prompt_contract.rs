@@ -183,13 +183,20 @@ fn sp8_stricter_wins_and_no_capability_fabrication() {
     );
 }
 
-/// SP9：稳定层体量受控（<= 3900 字节，Wave-1 Lead 裁决值）。
+/// SP9：稳定层体量受控（<= 4500 字节）。
+///
+/// 上限演进（改上限必须有裁决，别当随手放宽）：
+/// - Wave-1 Lead 裁决值 3900；
+/// - 2026-12-09 Lead 裁决上调至 4500：P0 在 `BASE_PROMPT_TEMPLATE` 新增 3 行技能调用契约
+///   （点名/明显匹配 → 必须先 `skill_load` 加载正文；目录只列名字与摘要、未加载不得据摘要执行；
+///   正文已注入不重复加载），实测提示词 3833 → **4309** 字节（Executor 实测值）。行为契约不接受
+///   为省 ~400 字节而删减约束文案，故护栏上限 +600B。
 ///
 /// 附加护栏：体积上限不得被空串桩"空转通过"，故同时要求提示词非空。
 #[test]
 fn sp9_base_system_prompt_size_is_within_budget() {
     // Arrange
-    const MAX_BYTES: usize = 3900;
+    const MAX_BYTES: usize = 4500;
     let prompt = base_system_prompt();
 
     // Act
@@ -203,7 +210,7 @@ fn sp9_base_system_prompt_size_is_within_budget() {
     );
     assert!(
         within_budget,
-        "SP9 违约：稳定层提示词体积 {} 字节，超出上限 {} 字节（契约第 4 节 SP9 / Lead 裁决 <= 3900）",
+        "SP9 违约：稳定层提示词体积 {} 字节，超出上限 {} 字节（契约第 4 节 SP9 / Lead 裁决 <= 4500）",
         actual_bytes,
         MAX_BYTES
     );

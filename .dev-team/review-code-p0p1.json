@@ -1,0 +1,67 @@
+{
+  "schema_version": 2,
+  "verdict": "FAIL",
+  "audited_scopes": [
+    "crates/pony-agent-core/src/agent/skill_invocation.rs",
+    "crates/pony-agent-core/src/agent/runtime/turn_prep.rs",
+    "crates/pony-tools/src/skill_body.rs",
+    "crates/pony-tools/src/tools/misc.rs",
+    "crates/pony-tui/src/tui/event_loop/slash_dispatch.rs",
+    "crates/pony-tools/src/workspace_hotloader.rs",
+    "crates/pony-tools/src/system_prompt_template.rs",
+    "crates/pony-protocol/src/tool_contract/schema.rs"
+  ],
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "gate2-code-adversary-20261209T2200",
+    "fresh_context": true
+  },
+  "executed_by": "gate2-code-adversary-20261209T2200",
+  "reviewed_commit": "a9a94e5d",
+  "attestation": {
+    "self_signed": false,
+    "note": "P0/P1 实现级只读对抗审查。核心装配、token→字节预算换算、只注入一次、首行 `=== SKILL {name} ===` 兼容断言、TUI 用户可见文案不变五条成立；手势为手写骨架扫描（非正则）故无 ReDoS，`a/dev-team`/`/dev-teams`/`//dev-team` 正确不命中。1 条 BLOCKING 与 4 条 ADVISORY 已由 Lead 分派修复/登记。"
+  },
+  "findings": [
+    {
+      "file": "crates/pony-agent-core/src/agent/skill_invocation.rs",
+      "line": 108,
+      "rule": "SECURITY",
+      "severity": "BLOCKING",
+      "claim": "D4 的「结算通知来源标记 / 成员登记」两道门未实现：后台子代理结算通知由模型撰写的 description 组成，落成主会话 user 消息（orchestration.rs:879-885 的 header + queue 派发），其文本含 `/name` 时仍会被当作用户手势扫描并静默注入正文。",
+      "counterexample_cmd": "sed -n '878,915p' crates/pony-agent-core/src/agent/orchestration.rs; grep -n 'from_session_id' crates/pony-agent-core/src/agent/skill_invocation.rs"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/skill_invocation.rs",
+      "line": 161,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "claim": "手势 token 终止集过窄：`/dev-team，`、`/dev-team。`、`/dev-team,` 静默不注入，而中文用户最常见这种写法；裸名 `dev-team.` 反而命中，语义不一致。",
+      "counterexample_cmd": "sed -n '161,200p' crates/pony-agent-core/src/agent/skill_invocation.rs"
+    },
+    {
+      "file": "crates/pony-tools/src/skill_body.rs",
+      "line": 100,
+      "rule": "SECURITY",
+      "severity": "ADVISORY",
+      "claim": "中和规则 `</?\\s*[A-Za-z_]...` 漏 `<![CDATA[` 与 `<!--` 形态，与注释「输出不再含可闭合标签」矛盾；建议对 `<!` 一并转义。",
+      "counterexample_cmd": "grep -n 'A-Za-z_' crates/pony-tools/src/skill_body.rs"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/skill_invocation.rs",
+      "line": 200,
+      "rule": "NFR_VIOLATION",
+      "severity": "ADVISORY",
+      "claim": "`GestureScan.warnings`（skill/gesture_truncated、skill/alias_conflict）在生产注入路径无消费者，告警只存在于返回值；需要至少落结构化日志才能被检索与回归统计。",
+      "counterexample_cmd": "grep -n 'warnings' crates/pony-agent-core/src/agent/skill_invocation.rs | head"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/runtime/turn_prep.rs",
+      "line": 100,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "注入块作为新 user 消息进入会话流，TUI 会把它当用户输入展示正文；dsh 用 source.kind=skill-invocation 让 UI 折叠，pony 当前无该标记。本轮记为已知局限。",
+      "counterexample_cmd": "grep -n 'ProviderMessage::user' crates/pony-agent-core/src/agent/runtime/turn_prep.rs"
+    }
+  ]
+}

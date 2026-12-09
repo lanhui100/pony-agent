@@ -481,15 +481,21 @@ if !input.is_empty() {
             }
         };
 
+        // D5：正文块统一由 `render_skill_content` 渲染（与 runtime 手势、skill_load 同一形状）。
+        // 外层 `[User invoked skill: …]` 前缀与提示语属本入口自持，不进统一面（避免破坏既有文案契约）。
+        let canonical_body = pony_agent_core::agent::skill_body::render_skill_content(
+            &skill.name,
+            &body.content,
+        );
         let injected = if extra_prompt.is_empty() {
             format!(
-                "[User invoked skill: {}]\n=== SKILL {} ===\n{}\n\n请严格遵循上述技能规范执行。",
-                skill.name, skill.name, body.content
+                "[User invoked skill: {}]\n{}\n\n请严格遵循上述技能规范执行。",
+                skill.name, canonical_body
             )
         } else {
             format!(
-                "[User invoked skill: {}]\n=== SKILL {} ===\n{}\n\n{}",
-                skill.name, skill.name, body.content, extra_prompt
+                "[User invoked skill: {}]\n{}\n\n{}",
+                skill.name, canonical_body, extra_prompt
             )
         };
         (injected, Some(input.clone()))

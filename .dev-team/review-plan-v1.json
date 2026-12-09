@@ -1,0 +1,121 @@
+{
+  "schema_version": 2,
+  "verdict": "FAIL",
+  "audited_scopes": [
+    ".dev-team/design-skill-invocation.md",
+    ".dev-team/contract-matrix-skill-invocation.md",
+    "crates/pony-tools/src/workspace_hotloader.rs",
+    "crates/pony-agent-core/src/agent/context.rs",
+    "crates/pony-agent-core/src/agent/orchestration.rs",
+    "crates/pony-tui/src/tui/event_loop/slash_dispatch.rs"
+  ],
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "gate1-plan-adversary-arch+sec-20261209T2015",
+    "fresh_context": true
+  },
+  "executed_by": "gate1-plan-adversary-arch+sec-20261209T2015",
+  "reviewed_commit": "a9a94e5d",
+  "attestation": {
+    "self_signed": false,
+    "note": "两路独立只读对抗审查（架构/上下文一致性与安全/权限边界）各自判 FAIL，合计 6 条 BLOCKING：注入无上限计入 reserved_prefix、三处渲染形状冲突、developer 段未转义可闭合、目录 header 在小窗口不下发、来源判定漏 subagent-* 与结算通知、门控与 model_invocable 不一致。已由 Lead 逐条裁决并改写设计稿 v2（D1 上移 BASE_PROMPT、D3 加上限/转义/门控、D4 扩来源、D5 统一正文块）。本文件是 v1 审查原始记录，不是放行收据。"
+  },
+  "findings": [
+    {
+      "file": "crates/pony-agent-core/src/agent/context.rs",
+      "line": 489,
+      "rule": "NFR_VIOLATION",
+      "severity": "BLOCKING",
+      "claim": "volatile 提醒计入 reserved_prefix（context.rs:489），context.rs:1572-1574 在 reserved>=input_budget 时清空全部历史；skill_body.rs:55 允许单次正文 256KiB，32k 窗口下点名大技能可抹掉整轮历史，且 overflow_rescue.rs:141 重跑 prepare_turn 会原样再注入而无法自救。",
+      "counterexample_cmd": "sed -n '489p;1572,1574p' crates/pony-agent-core/src/agent/context.rs && sed -n '55p' crates/pony-tools/src/skill_body.rs"
+    },
+    {
+      "file": ".dev-team/design-skill-invocation.md",
+      "line": 36,
+      "rule": "CONTRACT_BREAK",
+      "severity": "BLOCKING",
+      "claim": "设计稿要求注入与 skill_load 结果同形，但现形为 `=== SKILL {name} ===`（crates/pony-tools/src/tools/misc.rs:568），TUI 与红相逐字钉死 `[User invoked skill: X] … 请严格遵循上述技能规范执行。`；三份文档给出三个函数名，实现者无论选哪个都违反其中一方。",
+      "counterexample_cmd": "sed -n '568p' crates/pony-tools/src/tools/misc.rs && sed -n '484,496p' crates/pony-tui/src/tui/event_loop/slash_dispatch.rs"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/turn_prompt_content.rs",
+      "line": 21,
+      "rule": "CONTRACT_BREAK",
+      "severity": "BLOCKING",
+      "claim": "wrap_system_reminder 只 trim+拼接不转义（turn_prompt_content.rs:21-27）；SKILL.md 正文含 </system-reminder> 即可闭合 developer 包裹，以 developer 权威注入任意文本，比已防的清单描述伪造（workspace_hotloader.rs:1672-1678 有转义）更强一级。",
+      "counterexample_cmd": "sed -n '17,31p' crates/pony-agent-core/src/agent/turn_prompt_content.rs && sed -n '1670,1680p' crates/pony-tools/src/workspace_hotloader.rs"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/context.rs",
+      "line": 901,
+      "rule": "CONTRACT_BREAK",
+      "severity": "BLOCKING",
+      "claim": "window<32768 时技能目录预算归零（context.rs:901-902），workspace_hotloader.rs:1663-1666 连标题都不渲染，把强制语义放目录 header 会导致小窗口会话完全不下发，测试只在预算充足时绿。",
+      "counterexample_cmd": "sed -n '895,909p' crates/pony-agent-core/src/agent/context.rs && sed -n '1659,1666p' crates/pony-tools/src/workspace_hotloader.rs"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/orchestration.rs",
+      "line": 2525,
+      "rule": "SECURITY",
+      "severity": "BLOCKING",
+      "claim": "TeamCaller::from_session 只区分 team-* 与成员登记，subagent-* 会话（orchestration.rs:1307）与后台结算通知（模型提供 description 入队成主会话 user 消息，orchestration.rs:879-885）会被判为用户轮，模型可自造 /name 手势。",
+      "counterexample_cmd": "sed -n '2506,2546p' crates/pony-agent-core/src/agent/orchestration.rs && sed -n '1305,1313p' crates/pony-agent-core/src/agent/orchestration.rs"
+    },
+    {
+      "file": ".dev-team/design-skill-invocation.md",
+      "line": 34,
+      "rule": "SECURITY",
+      "severity": "BLOCKING",
+      "claim": "原 D3 门控 user_invocable && !disable_model_invocation 与模型面门控不一致：skill_load 与目录按 model_invocable 拒绝（tools/misc.rs:537-544、workspace_hotloader.rs:3086-3091），被 omitted 标记泄漏名字的 model-invocable:false 技能可经手势取到正文。",
+      "counterexample_cmd": "sed -n '3086,3092p' crates/pony-tools/src/workspace_hotloader.rs && sed -n '537,545p' crates/pony-tools/src/tools/misc.rs"
+    },
+    {
+      "file": "crates/pony-tui/src/tui/event_loop/slash_dispatch.rs",
+      "line": 418,
+      "rule": "NFR_VIOLATION",
+      "severity": "ADVISORY",
+      "claim": "/skill: 把正文拼进 actual_prompt 发轮（slash_dispatch.rs:484-495,:549），runtime 扫描同一 message 会二次注入；正文内出现 /other 会链式加载。",
+      "counterexample_cmd": "sed -n '417,422p;484,498p' crates/pony-tui/src/tui/event_loop/slash_dispatch.rs"
+    },
+    {
+      "file": "crates/pony-storage/src/session/host_resume.rs",
+      "line": 44,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "审批/Ask 续轮把旧用户指令逐字回填 message（host_resume.rs:44-45），D3 会每轮重扫重复注入，违背「天然只注入一次」。",
+      "counterexample_cmd": "sed -n '44,46p' crates/pony-storage/src/session/host_resume.rs"
+    },
+    {
+      "file": ".dev-team/design-skill-invocation.md",
+      "line": 46,
+      "rule": "SECURITY",
+      "severity": "ADVISORY",
+      "claim": "三级解析无冲突规则，而去重只按 frontmatter name（workspace_hotloader.rs:1272-1301）不覆盖 alias/归一结果，恶意 SKILL.md 声明 aliases: [dev-team] 即可点 A 载 B。",
+      "counterexample_cmd": "sed -n '1272,1301p' crates/pony-tools/src/workspace_hotloader.rs"
+    },
+    {
+      "file": ".dev-team/design-skill-invocation.md",
+      "line": 52,
+      "rule": "SECURITY",
+      "severity": "ADVISORY",
+      "claim": "告警事件 names 若上报正则命中的原始 token 会泄漏用户输入敏感串，且 followup 每步重发会刷屏。",
+      "counterexample_cmd": "sed -n '49,53p' .dev-team/design-skill-invocation.md"
+    },
+    {
+      "file": ".dev-team/contract-matrix-skill-invocation.md",
+      "line": 133,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "矩阵 C7 事件名/字段（skill_mention_without_load、unloaded_skills）与设计 D7（skill/invocation_miss、names/mechanism）不一致，C7 测试无法与实现对齐。",
+      "counterexample_cmd": "sed -n '126,140p' .dev-team/contract-matrix-skill-invocation.md"
+    },
+    {
+      "file": "crates/pony-tools/src/skill_body.rs",
+      "line": 416,
+      "rule": "NFR_VIOLATION",
+      "severity": "ADVISORY",
+      "claim": "每次 resolve_skill_by_name 新建 hotloader 并全量 scan（skill_body.rs:422-433）；一条消息点名 10 个名字即 10 次目录扫描，应每轮一次索引。",
+      "counterexample_cmd": "sed -n '416,434p' crates/pony-tools/src/skill_body.rs"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 use super::*;
 // PA-171 C4：失败轮归因载体与带归因的派发旁路（`runtime/mod.rs` 的 glob 未覆盖新增符号）。
+use crate::agent::skill_invocation as skill_inv;
 use crate::agent::turn_flow::emit_stream_failed_attributed;
 // claim_failed_terminal 迁至 `turn_control`（终态闸门与其状态机同住），调用点保持不变。
 use super::stream_support::flush_tail_delta_frames;
@@ -77,6 +78,7 @@ impl AgentRuntime {
         provider_call_records: &mut Vec<ProviderCallCacheRecord>,
         governed_context: Option<&DispatchContext>,
         ask_resume_native_pair: Option<&(Value, Value)>,
+        skill_miss: Option<&crate::agent::skill_invocation::SkillMiss>,
     ) {
         let mut active_provider_meta = provider_meta.clone();
         let mut context_observation = build_context_observation(&planning_request, tools);
@@ -1579,6 +1581,12 @@ impl AgentRuntime {
                 self.ack_pending_ask_injection(lease, "completed");
             }
             crate::agent::otel::record_active_turn_output(&response.output_text);
+            crate::agent::skill_invocation::emit_invocation_miss_for_tools(
+                input.session_id.as_deref(),
+                turn_id,
+                skill_miss,
+                tool_activities.iter().map(|activity| activity.name.as_str()),
+            );
             emit_stream_event(
                 sink,
                 "turn:completed",
@@ -1760,6 +1768,7 @@ impl AgentRuntime {
                 return;
             }
         };
+        let skill_miss = prepared.skill_miss.clone();
         runtime_log(format!(
             "turn:start id={} requested={} provider={} protocol={} model={} message_preview={}",
             turn_id,
@@ -2867,6 +2876,7 @@ impl AgentRuntime {
                 &mut provider_call_records,
                 governed_context.as_ref(),
                 ask_resume_native_pair.as_ref(),
+                skill_miss.as_ref(),
             );
             // 工具子轮的成功/失败/取消都在 handle_stream_tool_turn 内部发射终态，外层拿不到
             // 返回值；这里按终态 checkpoint.status 回读相位（不改 helper 签名）。
@@ -3328,6 +3338,7 @@ impl AgentRuntime {
         if let Some(lease) = injection_lease.as_ref() {
             self.ack_pending_ask_injection(lease, "completed");
         }
+        skill_inv::emit_miss_no_tools(input.session_id.as_deref(), turn_id.as_str(), skill_miss.as_ref());
         emit_stream_event(
             sink,
             "turn:completed",

@@ -45,6 +45,8 @@ pub struct PreparedTurn {
     /// B1795705303234: Consumed Ask resume `(assistant_tool_call, tool_result)` pair so completed
     /// turns can persist the resumed Q&A into `provider_native_transcript`.
     pub ask_resume_native_pair: Option<(serde_json::Value, serde_json::Value)>,
+    /// D7：本轮点名但未加载的待发信息（`prepare_turn` 首步算出，成功终态单发）。
+    pub skill_miss: Option<crate::agent::skill_invocation::SkillMiss>,
 }
 
 pub struct PlannedTurn {
