@@ -144,4 +144,63 @@ describe("useTeamStore subagent runs & sub-session target", () => {
     expect(store.activeSubSession).toBeNull();
     expect(invokeMock.mock.calls.length).toBe(callsBeforeNull);
   });
+
+  it("claimTask and completeTask pass sessionId, unwrap { task }, and fail closed without sessionId", async () => {
+    const store = useTeamStore();
+    store.tasks = [
+      {
+        task_id: "task-1",
+        subject: "修复桌面端",
+        description: "desc",
+        status: "pending",
+        owner: null,
+        revision: 1,
+        created_at_ms: 1,
+        write_scopes: [],
+        blocked_by: [],
+      },
+    ];
+
+    // 无 currentSessionId 时 fail-closed 且不发 invoke
+    expect(await store.claimTask("task-1", 1, "worker-a")).toBe(false);
+    expect(await store.completeTask("task-1", 1)).toBe(false);
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    store.currentSessionId = "sess-host-9";
+    invokeMock.mockImplementation(async (cmd: string, payload?: Record<string, unknown>) => {
+      if (cmd === "team_claim_task") {
+        expect(payload).toEqual({
+          sessionId: "sess-host-9",
+          taskId: "task-1",
+          expectedRevision: 1,
+          owner: "worker-a",
+        });
+        return {
+          task: { ...store.tasks[0], status: "in_progress", owner: "worker-a", revision: 2 },
+          write_scope_overlap_warnings: [],
+        };
+      }
+      if (cmd === "team_complete_task") {
+        expect(payload).toEqual({
+          sessionId: "sess-host-9",
+          taskId: "task-1",
+          expectedRevision: 2,
+        });
+        return {
+          task: { ...store.tasks[0], status: "completed", owner: "worker-a", revision: 3 },
+          write_scope_overlap_warnings: [],
+        };
+      }
+      return null;
+    });
+
+    expect(await store.claimTask("task-1", 1, "worker-a")).toBe(true);
+    expect(store.tasks[0]?.status).toBe("in_progress");
+    expect(store.tasks[0]?.owner).toBe("worker-a");
+    expect(store.tasks[0]?.revision).toBe(2);
+
+    expect(await store.completeTask("task-1", 2)).toBe(true);
+    expect(store.tasks[0]?.status).toBe("completed");
+    expect(store.tasks[0]?.revision).toBe(3);
+  });
 });
