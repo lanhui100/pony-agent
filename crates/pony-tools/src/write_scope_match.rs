@@ -132,12 +132,85 @@ pub fn rel_path_matches_write_scopes(rel_path: &str, allowed_scopes: &[String]) 
     false
 }
 
+/// 判定两组写域是否存在**重叠**（任一方覆盖另一方的任一路径）。
+///
+/// 用于任务级写域的 **advisory 重叠告警**（决策见 ADR
+/// `2026-12-09-task-write-scope-advisory`）：任务级写域是协调元数据，不是硬边界，
+/// 重叠只提示、不拦写。放在本模块是为了与硬边界判定**同源**——重叠与否必须按
+/// [`rel_path_matches_write_scopes`] 的同一套匹配语义计算，否则告警会与真实拦截面不一致。
+///
+/// 判定方式：把每组写域的归一化前缀两两比对，任一方是另一方的前缀即视为重叠
+/// （`src` 与 `src/agent` 重叠；`src` 与 `docs` 不重叠）。非法条目被跳过（不告警），
+/// 与「非法写域不匹配」的口径一致。
+pub fn write_scopes_overlap(a: &[String], b: &[String]) -> bool {
+    let normalize_all = |scopes: &[String]| -> Vec<String> {
+        scopes
+            .iter()
+            .filter_map(|raw| normalize_write_scope(raw).ok().flatten())
+            .collect()
+    };
+    let left = normalize_all(a);
+    let right = normalize_all(b);
+    left.iter().any(|l| {
+        right.iter().any(|r| {
+            Path::new(l).starts_with(Path::new(r)) || Path::new(r).starts_with(Path::new(l))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn scopes(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn disjoint_scopes_do_not_overlap() {
+        assert!(!write_scopes_overlap(&scopes(&["src"]), &scopes(&["docs"])));
+        assert!(!write_scopes_overlap(
+            &scopes(&[".dev-team/a/**"]),
+            &scopes(&[".dev-team/b/**"])
+        ));
+        // 同名前缀的不同目录不是重叠（`src` vs `srcs`）。
+        assert!(!write_scopes_overlap(&scopes(&["src"]), &scopes(&["srcs"])));
+        // 任一方为空 ⇒ 无重叠可谈。
+        assert!(!write_scopes_overlap(&[], &scopes(&["src"])));
+        assert!(!write_scopes_overlap(&scopes(&["src"]), &[]));
+    }
+
+    #[test]
+    fn nested_and_identical_scopes_overlap() {
+        // 完全相同。
+        assert!(write_scopes_overlap(&scopes(&["src"]), &scopes(&["src"])));
+        // 父子嵌套，两个方向都要判到。
+        assert!(write_scopes_overlap(&scopes(&["src"]), &scopes(&["src/agent"])));
+        assert!(write_scopes_overlap(&scopes(&["src/agent"]), &scopes(&["src"])));
+        // 结尾 `/**` 与其裸目录是同一范围。
+        assert!(write_scopes_overlap(
+            &scopes(&[".dev-team/a/**"]),
+            &scopes(&[".dev-team/a"])
+        ));
+        // 多条目中只要有一对重叠即为重叠。
+        assert!(write_scopes_overlap(
+            &scopes(&["docs", "src/agent"]),
+            &scopes(&["tests", "src"])
+        ));
+    }
+
+    #[test]
+    fn overlap_ignores_invalid_scopes() {
+        // 非法条目不参与判定，也不会让本不重叠的两组变成重叠。
+        assert!(!write_scopes_overlap(
+            &scopes(&["src", "../escape"]),
+            &scopes(&["docs"])
+        ));
+        // 全非法 ⇒ 无重叠。
+        assert!(!write_scopes_overlap(
+            &scopes(&["/abs", "src/*"]),
+            &scopes(&["docs"])
+        ));
     }
 
     #[test]

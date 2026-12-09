@@ -75,7 +75,7 @@ const TEAM_TOOLS: [&str; 9] = [
 /// - v1.2（Lead 裁决）：`workflow` 因 handler 是桩（`orchestration.rs:286-297`）退回 `Internal`，
 ///   模型面 39 → 38 项；
 /// - B150/P1：真实实现的 `acp_delegate`（外部 ACP agent 委派）尾插模型面，38 → 39 项。总计 39 项。
-const EXPECTED_MODEL_VISIBLE_TOOLS: [&str; 39] = [
+const EXPECTED_MODEL_VISIBLE_TOOLS: [&str; 40] = [
     "Run",
     "Ask",
     "Read",
@@ -101,6 +101,8 @@ const EXPECTED_MODEL_VISIBLE_TOOLS: [&str; 39] = [
     "team_task_create",
     "team_task_update",
     "team_task_list",
+    // P2-2：按 ID 读单个任务（模型面 39 → 40）。
+    "team_task_get",
     "TodoWrite",
     "TodoList",
     "create_goal",
@@ -190,7 +192,7 @@ fn t1_team_tools_are_present_in_model_visible_surface() {
     let missing: Vec<&&str> = expected.difference(&actual).collect();
     assert!(
         leaked.is_empty() && missing.is_empty(),
-        "T1 失败：模型可见工具面与冻结的 39 名清单（含 wave-61 v1.2 C1.2 的 9 项团队工具 + B150 acp_delegate）不一致。\n\
+        "T1 失败：模型可见工具面与冻结的 40 名清单（含 wave-61 v1.2 C1.2 的团队工具 + B150 acp_delegate + P2-2 team_task_get）不一致。\n\
          期望（{} 项）：{expected:?}\n\
          实际（{} 项）：{actual:?}\n\
          多出的（未登记工具回流）：{leaked:?}\n\

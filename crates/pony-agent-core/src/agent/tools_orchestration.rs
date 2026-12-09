@@ -625,6 +625,14 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                             &host,
                         );
                     }
+                    // 任务级写域是 advisory：重叠只提示、不拦写（决策见 ADR
+                    // `2026-12-09-task-write-scope-advisory`）。告警作为独立字段回传，
+                    // 不改 `result` 的形状，也不影响 `ok`。
+                    let overlap_warnings =
+                        crate::agent::orchestration::task_write_scope_overlap_warnings(
+                            &res.write_scopes,
+                            Some(&res.task_id),
+                        );
                     ToolResult {
                         tool_name: TOOL_TEAM_TASK_CREATE.to_string(),
                         status: "ok".to_string(),
@@ -632,6 +640,7 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                             "ok": true,
                             "tool": TOOL_TEAM_TASK_CREATE,
                             "result": res,
+                            "write_scope_overlap_warnings": overlap_warnings,
                         })),
                         duration_ms: 0,
                     }
@@ -662,16 +671,25 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                 args,
                 &crate::agent::orchestration::TeamCaller::from_session(context.session_id.as_deref()),
             ) {
-                Ok(res) => ToolResult {
-                    tool_name: TOOL_TEAM_TASK_UPDATE.to_string(),
-                    status: "ok".to_string(),
-                    output: json_string(json!({
-                        "ok": true,
-                        "tool": TOOL_TEAM_TASK_UPDATE,
-                        "result": res,
-                    })),
-                    duration_ms: 0,
-                },
+                Ok(res) => {
+                    // 同创建：任务级写域只做 advisory 重叠告警，不拦写。
+                    let overlap_warnings =
+                        crate::agent::orchestration::task_write_scope_overlap_warnings(
+                            &res.write_scopes,
+                            Some(&res.task_id),
+                        );
+                    ToolResult {
+                        tool_name: TOOL_TEAM_TASK_UPDATE.to_string(),
+                        status: "ok".to_string(),
+                        output: json_string(json!({
+                            "ok": true,
+                            "tool": TOOL_TEAM_TASK_UPDATE,
+                            "result": res,
+                            "write_scope_overlap_warnings": overlap_warnings,
+                        })),
+                        duration_ms: 0,
+                    }
+                }
                 Err(err) => error_result(TOOL_TEAM_TASK_UPDATE, "task_update_failed", err, None),
             },
             Err(err) => error_result(

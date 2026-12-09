@@ -721,7 +721,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     "write_scopes": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "该任务预期的写操作作用域"
+                        "description": "该任务预期的写操作作用域。**仅协调元数据（advisory）**：不拦截任何写入，也不参与 claim 校验；重叠只会在响应里产生告警。要真正强制写边界，请在 spawn_teammate / subagent 上传 write_scopes"
                     },
                     "blocked_by": {
                         "type": "array",

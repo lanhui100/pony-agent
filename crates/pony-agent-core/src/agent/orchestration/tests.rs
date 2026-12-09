@@ -26,6 +26,84 @@ pub(super) mod team_activity_and_task_tests {
     }
 
     #[test]
+    fn task_write_scope_overlap_is_advisory_and_never_blocks_creation() {
+        // P2-4：任务级 write_scopes 明确为 advisory —— 重叠只告警，绝不拦写
+        // （决策见 ADR `2026-12-09-task-write-scope-advisory`）。
+        let uid = Uuid::new_v4().simple().to_string();
+        let base = format!("advisory-{uid}");
+        {
+            let mut lock = TEAM_STATE.tasks();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                format!("{base}-a"),
+                TeamTaskItem {
+                    task_id: format!("{base}-a"),
+                    subject: "A".to_string(),
+                    description: "d".to_string(),
+                    status: "in_progress".to_string(),
+                    owner: Some("worker-a".to_string()),
+                    revision: 1,
+                    write_scopes: vec!["src/agent".to_string()],
+                    blocked_by: Vec::new(),
+                    created_at_ms: 1,
+                },
+            );
+            // 已完成任务不参与重叠判定（不再是并发写风险）。
+            map.insert(
+                format!("{base}-done"),
+                TeamTaskItem {
+                    task_id: format!("{base}-done"),
+                    subject: "done".to_string(),
+                    description: "d".to_string(),
+                    status: "completed".to_string(),
+                    owner: None,
+                    revision: 1,
+                    write_scopes: vec!["src/agent".to_string()],
+                    blocked_by: Vec::new(),
+                    created_at_ms: 1,
+                },
+            );
+        }
+
+        // 父子嵌套 ⇒ 告警；与已完成任务重叠 ⇒ 不告警。
+        let warnings =
+            task_write_scope_overlap_warnings(&["src".to_string()], Some(&format!("{base}-new")));
+        assert_eq!(warnings.len(), 1, "只应与在办任务告警：{warnings:?}");
+        assert!(
+            warnings[0].contains(&format!("{base}-a")) && warnings[0].contains("advisory only"),
+            "告警必须点名重叠任务并标明 advisory：{warnings:?}"
+        );
+
+        // 完全不重叠 ⇒ 无告警；空写域 ⇒ 无告警。
+        assert!(
+            task_write_scope_overlap_warnings(&["docs".to_string()], None).is_empty(),
+            "不重叠不得告警"
+        );
+        assert!(task_write_scope_overlap_warnings(&[], None).is_empty());
+
+        // 关键：重叠绝不拦写 —— 创建带重叠写域的任务必须成功。
+        let created = team_task_create_as(
+            TeamTaskCreateArgs {
+                subject: "overlapping".to_string(),
+                description: "d".to_string(),
+                write_scopes: Some(vec!["src/agent".to_string()]),
+                blocked_by: None,
+            },
+            &TeamCaller::lead(),
+        )
+        .expect("任务级写域重叠是 advisory，不得阻止创建");
+        assert_eq!(created.write_scopes, vec!["src/agent".to_string()]);
+
+        // 清场：避免污染同进程其它用例。
+        let mut lock = TEAM_STATE.tasks();
+        if let Some(map) = lock.as_mut() {
+            map.remove(&format!("{base}-a"));
+            map.remove(&format!("{base}-done"));
+            map.remove(&created.task_id);
+        }
+    }
+
+    #[test]
     fn wait_on_activity_times_out_without_edges() {
         let activity = TeamActivity::new();
         let started = Instant::now();

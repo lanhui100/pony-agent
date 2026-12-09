@@ -2792,6 +2792,48 @@ pub fn team_task_create_as(
     Ok(task)
 }
 
+/// 任务级 `write_scopes` 的**重叠告警**（advisory，不拦写）。
+///
+/// 决策见 ADR `2026-12-09-task-write-scope-advisory`：任务级写域是协调元数据，**不是**硬边界
+/// —— 它从不参与 claim 校验、也不参与工具级实时拦截。真正强制写边界的是派生时传的
+/// `write_scopes`（`spawn_teammate` / `subagent`）。本函数只回答「这个任务的预期写域与看板上
+/// 其它在办任务是否重叠」，供调用方提示，**返回告警文本而非错误**。
+///
+/// 只与仍在办（`pending` / `in_progress`）的任务比较：已完成/已删除的任务不再是并发写风险，
+/// 拿它们告警只会制造噪声。重叠判定走 `pony_tools::write_scope_match::write_scopes_overlap`，
+/// 与硬边界同源。
+///
+/// `exclude_task_id` 用于任务编辑时排除自身；创建时传 `None`（新任务尚未入表）。
+pub fn task_write_scope_overlap_warnings(
+    scopes: &[String],
+    exclude_task_id: Option<&str>,
+) -> Vec<String> {
+    if scopes.is_empty() {
+        return Vec::new();
+    }
+    let lock = TEAM_STATE.tasks();
+    let Some(map) = lock.as_ref() else {
+        return Vec::new();
+    };
+    let mut warnings: Vec<String> = map
+        .values()
+        .filter(|task| task.status == "pending" || task.status == "in_progress")
+        .filter(|task| Some(task.task_id.as_str()) != exclude_task_id)
+        .filter(|task| {
+            pony_tools::write_scope_match::write_scopes_overlap(scopes, &task.write_scopes)
+        })
+        .map(|task| {
+            format!(
+                "write scopes {:?} overlap with task `{}` ({}) — advisory only, not enforced",
+                scopes, task.task_id, task.subject
+            )
+        })
+        .collect();
+    // 稳定排序，避免 HashMap 迭代序让告警顺序每次不同。
+    warnings.sort();
+    warnings
+}
+
 pub fn team_task_get(args: TeamTaskGetArgs) -> Result<TeamTaskItem, String> {
     let lock = TEAM_STATE.tasks();
     let map = lock.as_ref().ok_or_else(|| "No tasks exist".to_string())?;
