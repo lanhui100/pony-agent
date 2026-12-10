@@ -6,9 +6,11 @@
 （dataset-run-item）→ L1/L2 打分（score）与打分项规范（score config）。
 
 设计红线：
-  * 这是**写入面**。只走集群内 Service（`--host` / `LANGFUSE_EVAL_HOST` / kubectl 解析）
-    或独立鉴权的 `/eval` 网关；公网只读路由按 `Method(GET|HEAD)` 封死，写请求到那里只会 405。
-  * 凭据只从环境变量 / 本机秘密文件 / k8s Secret 读取，**永不打印、永不进 argv**；
+  * 这是**写入面**。环境无关：只认 `--host` / 环境变量 / 本机凭据文件，不假设集群、
+    编排平台或特定宿主路径。公网写面走独立鉴权的 `/eval` 前缀网关，需要
+    `LANGFUSE_EVAL_TOKEN`（或 `--eval-token`）；公网只读路由按 `Method(GET|HEAD)` 封死，
+    写请求到那里只会 405。
+  * 凭据只从环境变量 / 凭据文件读取，**永不打印、永不进 argv**；
     认证走 `Authorization: Basic` 头。
   * 不提供 delete 子命令：Public API 对数据集与打分项规范是 405（删不掉），对条目/打分
     即使有异步删除口，也属于人工处置范畴（见 SKILL.md「维护红线」）。
@@ -22,27 +24,26 @@ import ipaddress
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 
 DEFAULT_TIMEOUT = 10.0
-# 最后一档兜底：公网独立鉴权的写面网关（清单 50-langfuse-eval-write-route.yaml）。
-# 默认不假设它已开启；开启后凭据/鉴权由该网关自己管。
+# 默认公网写面入口（独立鉴权的 /eval 网关）。是否已开放由部署侧决定，
+# 本地演练可随时用 --host 覆盖。
 DEFAULT_EVAL_HOST = "https://otel.ponyjob.top/eval"
 
-SECRETS_FILE = os.environ.get(
-    "LANGFUSE_SECRETS_FILE", "/etc/cluster-infra-secrets/observability-secrets"
-)
-K8S_NAMESPACE = "observability"
-K8S_SECRET = "observability-secrets"
-K8S_SERVICE = "langfuse-web"
-K8S_PORT = 3000
-K8S_PUBLIC_KEY = "LANGFUSE_INIT_PROJECT_PUBLIC_KEY"
-K8S_SECRET_KEY = "LANGFUSE_INIT_PROJECT_SECRET_KEY"
+
+def _default_credentials_file():
+    """${XDG_CONFIG_HOME:-$HOME/.config}/langfuse/credentials"""
+    base = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
+    if not base:
+        base = os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "langfuse", "credentials")
+
+
+DEFAULT_CREDENTIALS_FILE = _default_credentials_file()
 
 DATA_TYPES = ("NUMERIC", "BOOLEAN", "CATEGORICAL")
 CONFIG_NAME_MAX = 35  # 实测：name 超过 35 字符 → HTTP 400
@@ -107,100 +108,103 @@ def _parse_kv_file(path):
     return out
 
 
-def _creds_from_file():
-    kv = _parse_kv_file(SECRETS_FILE)
+def _warn_file_perms(path):
+    """组/其他可读时只警告不失败：凭据文件建议 0600。"""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return
+    if mode & 0o044:
+        note("警告：凭据文件对组/其他可读，建议 chmod 600 %s" % path)
+
+
+def _creds_from_path(path, explicit=False):
+    kv = _parse_kv_file(path)
     if not kv:
+        if explicit:
+            note("提示：LANGFUSE_CREDENTIALS_FILE 指向的文件不可读：%s" % path)
         return None
-    pub = kv.get(K8S_PUBLIC_KEY) or kv.get("LANGFUSE_PUBLIC_KEY")
-    sec = kv.get(K8S_SECRET_KEY) or kv.get("LANGFUSE_SECRET_KEY")
+    _warn_file_perms(path)
+    pub = sec = ""
+    for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_INIT_PROJECT_PUBLIC_KEY"):
+        if kv.get(name):
+            pub = kv[name].strip()
+            break
+    for name in ("LANGFUSE_SECRET_KEY", "LANGFUSE_INIT_PROJECT_SECRET_KEY"):
+        if kv.get(name):
+            sec = kv[name].strip()
+            break
     if pub and sec:
-        return pub, sec, "file:%s" % SECRETS_FILE
-    return None
-
-
-def _kubectl(args, timeout=15):
-    """跑一次只读 kubectl；失败返回空串（静默降级，不打印 stderr 内容）。"""
-    try:
-        proc = subprocess.run(
-            ["kubectl"] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=timeout,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    if proc.returncode != 0:
-        return ""
-    return proc.stdout.decode("utf-8", "replace").strip()
-
-
-def _kubectl_secret_value(key):
-    """取 Secret 单键（base64），在 Python 内解码——密钥不进 argv/日志。"""
-    raw = _kubectl([
-        "-n", K8S_NAMESPACE, "get", "secret", K8S_SECRET,
-        "-o", "jsonpath={.data.%s}" % key,
-    ])
-    if not raw:
-        return ""
-    try:
-        return base64.b64decode(raw).decode("utf-8").strip()
-    except (ValueError, UnicodeDecodeError):
-        return ""
-
-
-def _creds_from_kubectl():
-    if not shutil.which("kubectl"):
-        return None
-    pub = _kubectl_secret_value(K8S_PUBLIC_KEY)
-    sec = _kubectl_secret_value(K8S_SECRET_KEY)
-    if pub and sec:
-        return pub, sec, "kubectl:%s/%s" % (K8S_NAMESPACE, K8S_SECRET)
+        return pub, sec, "file:%s" % path
     return None
 
 
 def resolve_creds(required=True):
-    for fn in (_creds_from_env, _creds_from_file, _creds_from_kubectl):
-        got = fn()
+    """固定顺序：环境变量 → $LANGFUSE_CREDENTIALS_FILE → 默认凭据文件。"""
+    got = _creds_from_env()
+    if got:
+        return got
+    explicit = (os.environ.get("LANGFUSE_CREDENTIALS_FILE") or "").strip()
+    if explicit:
+        got = _creds_from_path(explicit, explicit=True)
         if got:
             return got
+    got = _creds_from_path(DEFAULT_CREDENTIALS_FILE)
+    if got:
+        return got
     if not required:
         return None
     die(
-        "缺少 Langfuse 凭据。请设置 LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY，或提供可读的 "
-        "%s（键名 %s / %s），或确保 kubectl 可读 %s/%s。"
-        % (SECRETS_FILE, K8S_PUBLIC_KEY, K8S_SECRET_KEY, K8S_NAMESPACE, K8S_SECRET),
+        "缺少 Langfuse 凭据，按顺序设置其一：\n"
+        "  1) 环境变量 LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY\n"
+        "  2) LANGFUSE_CREDENTIALS_FILE=<文件>\n"
+        "  3) %s（建议 chmod 600）\n"
+        "文件格式：每行 KEY=VALUE（允许 # 注释与空行）；键名可用 "
+        "LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY 或 "
+        "LANGFUSE_INIT_PROJECT_PUBLIC_KEY/LANGFUSE_INIT_PROJECT_SECRET_KEY。"
+        % DEFAULT_CREDENTIALS_FILE,
         EXIT_USAGE,
     )
 
 
-# ---------------------------------------------------------------- host 解析
-
-
-def _host_from_kubectl():
-    ip = _kubectl([
-        "-n", K8S_NAMESPACE, "get", "svc", K8S_SERVICE,
-        "-o", "jsonpath={.spec.clusterIP}",
-    ])
-    if ip and ip.lower() not in ("none", "<none>"):
-        return "http://%s:%d" % (ip, K8S_PORT), "kubectl:svc/%s" % K8S_SERVICE
-    return None
+# ---------------------------------------------------------------- host / 令牌解析
 
 
 def resolve_host(explicit=None):
-    """返回 (host, 来源)。优先级：--host > LANGFUSE_EVAL_HOST > LANGFUSE_HOST >
-    集群内 Service > 公网 /eval 网关。kubectl 不可用时静默降级。"""
+    """返回 (host, 来源)：--host > $LANGFUSE_EVAL_HOST > $LANGFUSE_HOST > 默认公网写面。"""
     if explicit:
         return explicit, "--host"
     for env_name in ("LANGFUSE_EVAL_HOST", "LANGFUSE_HOST"):
         val = (os.environ.get(env_name) or "").strip()
         if val:
-            return val, env_name
-    got = _host_from_kubectl()
-    if got:
-        return got
-    return DEFAULT_EVAL_HOST, "default:%s" % DEFAULT_EVAL_HOST
+            return val, "$" + env_name
+    return DEFAULT_EVAL_HOST, "default"
 
 
-def _is_cluster_local(host):
-    """集群内地址判定：RFC1918/loopback/link-local IP 或 *.svc / localhost 等。"""
+def resolve_eval_token(explicit=None):
+    """返回 (令牌, 来源)：--eval-token > $LANGFUSE_EVAL_TOKEN > (None, "none")。"""
+    if explicit:
+        return explicit.strip(), "--eval-token"
+    val = (os.environ.get("LANGFUSE_EVAL_TOKEN") or "").strip()
+    if val:
+        return val, "$LANGFUSE_EVAL_TOKEN"
+    return None, "none"
+
+
+def _url_path(host):
+    try:
+        return urllib.parse.urlsplit(host if "//" in host else "//" + host).path or ""
+    except ValueError:
+        return ""
+
+
+def needs_eval_token(host):
+    """host 路径以 /eval 结尾 → 公网写面网关，写请求需要 X-Eval-Token。"""
+    return _url_path(host).rstrip("/").endswith("/eval")
+
+
+def is_private_target(host):
+    """目标是 loopback / RFC1918 / *.local / 无点主机名 → 视为私有地址。"""
     try:
         parsed = urllib.parse.urlsplit(host if "//" in host else "//" + host)
         name = (parsed.hostname or "").strip("[]").lower()
@@ -208,15 +212,12 @@ def _is_cluster_local(host):
         return False
     if not name:
         return False
-    if name in ("localhost", "host.docker.internal"):
+    if name.endswith(".local"):
         return True
-    for suffix in (".svc", ".svc.cluster.local", ".cluster.local", ".internal", ".local"):
-        if name.endswith(suffix):
-            return True
     try:
         ip = ipaddress.ip_address(name)
     except ValueError:
-        return False
+        return "." not in name  # 无点主机名（含 localhost）
     return ip.is_private or ip.is_loopback or ip.is_link_local
 
 
@@ -224,19 +225,24 @@ def _is_cluster_local(host):
 
 
 class Client(object):
-    def __init__(self, host, timeout):
+    def __init__(self, host, timeout, eval_token=None):
         if not re.match(r"^https?://", host or ""):
             die("host 必须以 http:// 或 https:// 开头：%s" % host, EXIT_USAGE)
         self.host = host.rstrip("/")
         self.timeout = timeout
+        self.eval_token = (eval_token or "").strip() or None
         self._creds = None
-        # 集群内地址自动绕开 http_proxy：本机代理只做 CONNECT 隧道，明文 HTTP 转发会
-        # 直接回 501 forward_proxy_unsupported（实测）。公网 host 仍尊重代理环境变量。
-        self.proxy_bypassed = _is_cluster_local(self.host)
+        # 私有地址（loopback/RFC1918/*.local/无点主机名）自动绕开 http_proxy：本机代理
+        # 只做 CONNECT 隧道，明文 HTTP 转发会直接回 501 forward_proxy_unsupported（实测）。
+        # 公网 host 仍尊重代理环境变量。
+        self.proxy_bypassed = is_private_target(self.host)
         handlers = [urllib.request.ProxyHandler({})] if self.proxy_bypassed else []
         self._opener = urllib.request.build_opener(*handlers)
 
-    def creds(self):
+    def creds(self, required=False):
+        if required:
+            # 需要认证的请求：拿不到凭据就是用法错误（exit 2），不给出行贴心的匿名降级。
+            return resolve_creds(required=True)
         if self._creds is None:
             self._creds = resolve_creds(required=False)
         return self._creds
@@ -256,14 +262,16 @@ class Client(object):
         if body is not None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
+        if self.eval_token:
+            # 公网写面网关的独立鉴权头；未配置时不发该头。
+            headers["X-Eval-Token"] = self.eval_token
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         if auth:
-            creds = self.creds()
-            if creds:
-                token = base64.b64encode(
-                    ("%s:%s" % (creds[0], creds[1])).encode("utf-8")
-                ).decode("ascii")
-                req.add_header("Authorization", "Basic " + token)
+            creds = self.creds(required=True)
+            token = base64.b64encode(
+                ("%s:%s" % (creds[0], creds[1])).encode("utf-8")
+            ).decode("ascii")
+            req.add_header("Authorization", "Basic " + token)
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
                 raw = resp.read()
@@ -291,7 +299,7 @@ class Client(object):
             die("请求被拒绝（HTTP %d）：%s" % (status, _short(text)), EXIT_USAGE)
         hint = ""
         if "forward_proxy" in text or "proxy" in text.lower():
-            hint = "（疑似被 http_proxy 拦截：把目标主机加入 no_proxy，或直接用集群内地址）"
+            hint = "（疑似被 http_proxy 拦截：把目标主机加入 no_proxy 再试）"
         die("请求失败（HTTP %d）：%s%s" % (status, _short(text), hint), EXIT_UNREACHABLE)
 
     def paginate(self, path, params, page_size, key="data"):
@@ -381,13 +389,14 @@ def _normalize_bool(text, flag, strict=True):
 
 
 def build_score_payload(trace_id, name, value, data_type, string_value, comment, metadata,
-                        strict=True):
+                        config_id=None, strict=True):
     """按实测语义组 score 请求体。
 
     * NUMERIC：`value` 数字
     * BOOLEAN：`value` 必须是数字 1/0（传 true 会被 400 拒）
     * CATEGORICAL：`value` 必须是**分类标签字符串**（传数字会被 400 拒）；不带 configId
-      时服务端把 value 记成 0、stringValue 记成标签（实测）
+      时服务端把 value 记成 0、stringValue 记成标签（实测）；带 `configId` 时 value 仍是
+      标签字符串，configId 一并发送，序号换算由服务端按规范做
     """
     def bad(msg):
         _score_bad(msg, strict)
@@ -400,6 +409,8 @@ def build_score_payload(trace_id, name, value, data_type, string_value, comment,
     if dt not in DATA_TYPES:
         bad("--data-type 只接受 %s：%s" % ("|".join(DATA_TYPES), data_type))
     payload = {"traceId": trace_id, "name": name, "dataType": dt}
+    if config_id:
+        payload["configId"] = config_id
     if dt == "NUMERIC":
         payload["value"] = _parse_float(value, "--value", strict)
         if string_value:
@@ -425,18 +436,34 @@ def build_score_payload(trace_id, name, value, data_type, string_value, comment,
 
 
 def cmd_health(client, args):
-    data = client.request("GET", "/api/public/health", auth=False)
+    # 探针刻意走**白名单端点**：`/api/public/health` 不在 `/eval` 网关的写入白名单里（会 404），
+    # 而 `datasets?limit=1` 一次就能同时验证 host、项目 key、网关令牌三道。
+    try:
+        data = client.request("GET", "/api/public/v2/datasets", params={"limit": 1})
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else EXIT_UNREACHABLE
+        if code == EXIT_AUTH and needs_eval_token(client.host) and not client.eval_token:
+            sys.stderr.write(
+                "提示：公网写面需要 LANGFUSE_EVAL_TOKEN（或 --eval-token），否则网关会 401\n")
+        raise
     if args.json:
         dump_json(data)
         return EXIT_OK
-    version = (data or {}).get("version", "?")
-    status = (data or {}).get("status", "?")
+    total = ((data or {}).get("meta") or {}).get("totalItems")
     creds = client.creds() or ("?", "?", "none")
-    print("%s langfuse %s host=%s" % (status, version, client.host))
+    print("OK host=%s  datasets 可达（totalItems=%s）" % (client.host, total))
     print("host 来源   %s" % args.host_source)
     print("凭据来源   %s" % creds[2])
-    print("代理       %s" % ("直连（集群内地址，已忽略 http_proxy）"
-                            if client.proxy_bypassed else "遵循 http_proxy/https_proxy"))
+    print("代理       %s" % ("直连（私有地址，已忽略 http_proxy）"
+                            if client.proxy_bypassed
+                            else "遵循 http_proxy/https_proxy 环境变量"))
+    if client.eval_token:
+        print("网关令牌   已设置（来源 %s；请求带 X-Eval-Token 头）"
+              % args.eval_token_source)
+    else:
+        print("网关令牌   未设置（来源 none）")
+        if needs_eval_token(client.host):
+            print("WARN 公网写面需要 LANGFUSE_EVAL_TOKEN（或 --eval-token），否则会 401")
     return EXIT_OK
 
 
@@ -553,6 +580,8 @@ def cmd_dataset_add(client, args):
 
 
 def cmd_run_bind(client, args):
+    # --dataset 是必填的语义前置：绑之前先确认该库存在（不存在 → exit 5，带库名）
+    _require_dataset(client, args.dataset)
     body = {"runName": args.run, "datasetItemId": args.item, "traceId": args.trace}
     if args.meta is not None:
         body["metadata"] = _json_arg(args.meta, "--meta")
@@ -567,14 +596,16 @@ def cmd_run_bind(client, args):
 
 
 def cmd_run_ls(client, args):
-    data = client.request(
-        "GET", "/api/public/datasets/%s/runs" % _quote(args.dataset)
-    ) or {}
+    """分页拉到底再按 --limit 截断：run 数超过服务端单页上限时不会被悄悄截断。"""
+    path = "/api/public/datasets/%s/runs" % _quote(args.dataset)
+    page_size = 100 if args.limit > 100 else args.limit
+    rows = client.paginate(path, {}, page_size)
+    if len(rows) > args.limit:
+        rows = rows[: args.limit]
     if args.json:
-        dump_json(data)
+        dump_json({"data": rows,
+                   "meta": {"page": 1, "totalPages": 1, "totalItems": len(rows)}})
         return EXIT_OK
-    rows = data.get("data") or []
-    meta = data.get("meta") or {}
     if not rows:
         print("（该数据集还没有 run：%s）" % args.dataset)
         return EXIT_OK
@@ -583,10 +614,7 @@ def cmd_run_ls(client, args):
               % ((row.get("name") or "-")[:30], row.get("id") or "-",
                  (row.get("createdAt") or "-")[:19],
                  _short(json.dumps(row.get("metadata"), ensure_ascii=False), 40)))
-    if meta:
-        print("-- page=%s/%s total=%s" % (meta.get("page", "?"),
-                                          meta.get("totalPages", "?"),
-                                          meta.get("totalItems", "?")))
+    print("-- runs=%d（--limit 上限 %d）" % (len(rows), args.limit))
     return EXIT_OK
 
 
@@ -596,15 +624,16 @@ def cmd_run_ls(client, args):
 def cmd_score_push(client, args):
     payload = build_score_payload(
         args.trace, args.name, args.value, args.data_type,
-        args.string_value, args.comment, None,
+        args.string_value, args.comment, None, config_id=args.config_id,
     )
     data = client.request("POST", "/api/public/scores", body=payload) or {}
     if args.json:
         dump_json(data)
         return EXIT_OK
-    print("score ok id=%s trace=%s name=%s dataType=%s value=%s"
+    extra = " configId=%s" % payload["configId"] if payload.get("configId") else ""
+    print("score ok id=%s trace=%s name=%s dataType=%s value=%s%s"
           % (data.get("id") or "-", args.trace, payload["name"], payload["dataType"],
-             json.dumps(payload["value"], ensure_ascii=False)))
+             json.dumps(payload["value"], ensure_ascii=False), extra))
     return EXIT_OK
 
 
@@ -653,10 +682,12 @@ def cmd_score_batch(client, args):
         value = rec.get("value")
         data_type = rec.get("dataType") or rec.get("data_type")
         string_value = rec.get("stringValue") or rec.get("string_value")
+        config_id = rec.get("configId") or rec.get("config_id")
         try:
             payload = build_score_payload(trace_id, name, value, data_type,
                                           string_value, rec.get("comment"),
-                                          rec.get("metadata"), strict=False)
+                                          rec.get("metadata"), config_id=config_id,
+                                          strict=False)
         except ScoreError as exc:
             failures.append((label, str(exc)))
             first_fail_code = first_fail_code or EXIT_USAGE
@@ -866,8 +897,8 @@ def cmd_score_config_sync(client, args):
 
 
 def split_globals(argv):
-    """把 --host / --timeout / --json 从任意位置提出来（子命令前后都能写）。"""
-    rest, host, timeout, as_json = [], None, None, False
+    """把 --host / --timeout / --json / --eval-token 从任意位置提出来（子命令前后都能写）。"""
+    rest, host, timeout, as_json, eval_token = [], None, None, False, None
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -883,6 +914,14 @@ def split_globals(argv):
             host = arg.split("=", 1)[1]
             i += 1
             continue
+        if arg == "--eval-token" and i + 1 < len(argv):
+            eval_token = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--eval-token="):
+            eval_token = arg.split("=", 1)[1]
+            i += 1
+            continue
         if arg == "--timeout" and i + 1 < len(argv):
             timeout = argv[i + 1]
             i += 2
@@ -893,18 +932,23 @@ def split_globals(argv):
             continue
         rest.append(arg)
         i += 1
-    return rest, host, timeout, as_json
+    return rest, host, timeout, as_json, eval_token
 
 
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="lf-eval",
         description="Langfuse 评估闭环写入 CLI（dataset / run / score / score config）",
-        epilog="全局选项可放在子命令前后：--host / --timeout / --json。"
-               "本技能是写入面，只走集群内 Service 或独立鉴权的 /eval 网关。",
+        epilog="全局选项可放在子命令前后：--host / --timeout / --json / --eval-token。"
+               "本技能是写入面：默认打公网 /eval 网关（需 LANGFUSE_EVAL_TOKEN），"
+               "可用 --host 覆盖到任意可达入口。",
     )
-    parser.add_argument("--host", help="Langfuse 地址（默认按 LANGFUSE_EVAL_HOST > "
-                                       "LANGFUSE_HOST > 集群内 Service > %s）" % DEFAULT_EVAL_HOST)
+    parser.add_argument("--host",
+                        help="Langfuse 地址（优先级 --host > $LANGFUSE_EVAL_HOST > "
+                             "$LANGFUSE_HOST > %s）" % DEFAULT_EVAL_HOST)
+    parser.add_argument("--eval-token",
+                        help="写面网关令牌（等价 $LANGFUSE_EVAL_TOKEN）；设置后每个请求带 "
+                             "X-Eval-Token 头")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
                         help="HTTP 超时秒数（默认 10）")
     parser.add_argument("--json", action="store_true", help="输出 API 原始 JSON（pretty）")
@@ -946,8 +990,10 @@ def build_parser():
     p.add_argument("--trace", required=True, help="trace id")
     p.add_argument("--meta", help="metadata JSON")
 
-    p = rs.add_parser("ls", help="列某数据集的 run")
+    p = rs.add_parser("ls", help="列某数据集的 run（分页取全量）")
     p.add_argument("dataset", help="数据集名")
+    p.add_argument("--limit", type=int, default=100,
+                   help="最多取多少条（默认 100；服务端单页上限 100，超出自动翻页）")
 
     p_score = sub.add_parser("score", help="打分（L1/L2）与打分项规范")
     sc = p_score.add_subparsers(dest="score_cmd", metavar="<action>")
@@ -961,6 +1007,9 @@ def build_parser():
                    help="NUMERIC（默认）| BOOLEAN | CATEGORICAL")
     p.add_argument("--string-value", dest="string_value",
                    help="CATEGORICAL 的分类标签（必填）")
+    p.add_argument("--config-id", dest="config_id",
+                   help="打分项规范 id（可选）；带上后请求体含 configId，CATEGORICAL 的 "
+                        "value 仍是标签字符串，序号由服务端按规范换算")
     p.add_argument("--comment", help="评语")
 
     p = sc.add_parser("batch", help="批量打分（json 数组或 jsonl）")
@@ -975,7 +1024,7 @@ def build_parser():
 
 
 def main(argv):
-    argv, host_flag, timeout_flag, json_flag = split_globals(argv)
+    argv, host_flag, timeout_flag, json_flag, eval_token_flag = split_globals(argv)
     parser = build_parser()
     args = parser.parse_args(argv)
     if timeout_flag is not None:
@@ -1005,13 +1054,17 @@ def main(argv):
     elif args.cmd == "run":
         if not getattr(args, "run_cmd", None):
             die("run 需要子动作：bind | ls", EXIT_USAGE)
+        if args.run_cmd == "ls" and args.limit < 1:
+            die("--limit 必须 ≥ 1", EXIT_USAGE)
     elif args.cmd == "score":
         if not getattr(args, "score_cmd", None):
             die("score 需要子动作：push | batch | config-sync", EXIT_USAGE)
 
     host, host_source = resolve_host(host_flag)
     args.host_source = host_source
-    client = Client(host, args.timeout)
+    token, token_source = resolve_eval_token(eval_token_flag)
+    args.eval_token_source = token_source
+    client = Client(host, args.timeout, eval_token=token)
 
     if args.cmd == "health":
         return cmd_health(client, args)

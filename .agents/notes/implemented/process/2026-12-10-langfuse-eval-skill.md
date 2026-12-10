@@ -28,6 +28,16 @@ Status: implemented
   `lf health` 依次检查两者。门面只做 exec 转发、不合并实现——只读侧代码里不存在写子命令，因此
   `lf trace` 结构上不可能写 Langfuse。只读 CLI 由 `bin/lf` 更名为 `bin/lf-trace`，名字让位给门面。
 
+## 后续变更（2026-12-10）：技能解耦 + 写面 Token 网关
+
+- 两个技能不再调用 `kubectl`、不再读 `/etc/cluster-infra-secrets`，也不再默认指向集群内 Service：
+  凭据走 env → `LANGFUSE_CREDENTIALS_FILE` → `~/.config/langfuse/credentials`，
+  host 走 `--host` → `LANGFUSE_TRACE_HOST`/`LANGFUSE_EVAL_HOST` → `LANGFUSE_HOST` → 公网默认。
+  克隆到任何机器都可用（写面另需 `LANGFUSE_EVAL_TOKEN`）。
+- 写面鉴权从"网络层 ipAllowList"改为"`X-Eval-Token` + forwardAuth 网关"（网关命中后回注项目 key），
+  因此不再要求调用方在 tailnet 内。**Token 等同该项目 6 组写路径的权限**，按密钥强度保管与轮换。
+- 决策真源：cluster-infra `.agents/notes/implemented/architecture/2026-12-10-langfuse-skills-decoupling-and-token-gateway.md`。
+
 ## Alternatives considered
 
 1. **在 `langfuse-trace` 里加写子命令**：该技能的 SKILL.md 明确承诺「不提供任何写子命令」，

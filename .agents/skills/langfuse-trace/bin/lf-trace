@@ -4,19 +4,19 @@
 
 设计红线：
   * 只调用读接口（GET）；写入面（POST /api/public/traces 等遗留入口）永不触碰。
-  * 凭据只从环境变量 / 本机秘密文件 / k8s Secret 读取，**永不打印、永不进 argv**；
+  * 环境无关：只认 `--host` / 环境变量 / 本机凭据文件，不假设集群、编排平台或特定宿主路径。
+  * 凭据只从环境变量 / 凭据文件读取，**永不打印、永不进 argv**；
     认证走 urllib 的 Authorization 头，不用 URL userinfo（避免被 ps / 访问日志看到）。
-  * 退出码：0 成功 / 2 用法错误 / 3 认证失败(401,403) / 4 不可达(网络/TLS/DNS/5xx) /
+  * 退出码：0 成功 / 2 用法错误（含缺凭据） / 3 认证失败(401,403) / 4 不可达(网络/TLS/DNS/5xx) /
     5 未找到(404)。
 """
 
 import argparse
 import base64
+import ipaddress
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -24,13 +24,17 @@ import urllib.request
 
 DEFAULT_HOST = "https://otel.ponyjob.top"
 DEFAULT_TIMEOUT = 10.0
-SECRETS_FILE = os.environ.get(
-    "LANGFUSE_SECRETS_FILE", "/etc/cluster-infra-secrets/observability-secrets"
-)
-K8S_NAMESPACE = "observability"
-K8S_SECRET = "observability-secrets"
-K8S_PUBLIC_KEY = "LANGFUSE_INIT_PROJECT_PUBLIC_KEY"
-K8S_SECRET_KEY = "LANGFUSE_INIT_PROJECT_SECRET_KEY"
+
+
+def _default_credentials_file():
+    """${XDG_CONFIG_HOME:-$HOME/.config}/langfuse/credentials"""
+    base = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
+    if not base:
+        base = os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "langfuse", "credentials")
+
+
+DEFAULT_CREDENTIALS_FILE = _default_credentials_file()
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -56,7 +60,7 @@ def _creds_from_env():
 
 
 def _parse_kv_file(path):
-    """解析 `KEY=VALUE` 形式的秘密文件；不可读时返回 None（降级）。"""
+    """解析 `KEY=VALUE` 形式的凭据文件；不可读时返回 None（降级）。"""
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             raw = fh.read()
@@ -77,66 +81,99 @@ def _parse_kv_file(path):
     return out
 
 
-def _creds_from_file():
-    kv = _parse_kv_file(SECRETS_FILE)
-    if not kv:
-        return None
-    pub = kv.get(K8S_PUBLIC_KEY) or kv.get("LANGFUSE_PUBLIC_KEY")
-    sec = kv.get(K8S_SECRET_KEY) or kv.get("LANGFUSE_SECRET_KEY")
-    if pub and sec:
-        return pub, sec, "file:%s" % SECRETS_FILE
-    return None
-
-
-def _kubectl_secret_value(key):
-    """用 kubectl 取 Secret 单键（base64），在 Python 内解码——密钥不进 argv/日志。"""
-    cmd = [
-        "kubectl",
-        "-n",
-        K8S_NAMESPACE,
-        "get",
-        "secret",
-        K8S_SECRET,
-        "-o",
-        "jsonpath={.data.%s}" % key,
-    ]
+def _warn_file_perms(path):
+    """组/其他可读时只警告不失败：凭据文件建议 0600。"""
     try:
-        proc = subprocess.run(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15
+        mode = os.stat(path).st_mode
+    except OSError:
+        return
+    if mode & 0o044:
+        sys.stderr.write(
+            "lf: 警告：凭据文件对组/其他可读，建议 chmod 600 %s\n" % path
         )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    if proc.returncode != 0:
-        return ""
-    try:
-        return base64.b64decode(proc.stdout.strip()).decode("utf-8").strip()
-    except (ValueError, UnicodeDecodeError):
-        return ""
 
 
-def _creds_from_kubectl():
-    if not shutil.which("kubectl"):
+def _creds_from_path(path, explicit=False):
+    kv = _parse_kv_file(path)
+    if not kv:
+        if explicit:
+            sys.stderr.write(
+                "lf: 提示：LANGFUSE_CREDENTIALS_FILE 指向的文件不可读：%s\n" % path
+            )
         return None
-    pub = _kubectl_secret_value(K8S_PUBLIC_KEY)
-    sec = _kubectl_secret_value(K8S_SECRET_KEY)
+    _warn_file_perms(path)
+    pub = sec = ""
+    for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_INIT_PROJECT_PUBLIC_KEY"):
+        if kv.get(name):
+            pub = kv[name].strip()
+            break
+    for name in ("LANGFUSE_SECRET_KEY", "LANGFUSE_INIT_PROJECT_SECRET_KEY"):
+        if kv.get(name):
+            sec = kv[name].strip()
+            break
     if pub and sec:
-        return pub, sec, "kubectl:%s/%s" % (K8S_NAMESPACE, K8S_SECRET)
+        return pub, sec, "file:%s" % path
     return None
 
 
 def resolve_creds(required=True):
-    for fn in (_creds_from_env, _creds_from_file, _creds_from_kubectl):
-        got = fn()
+    """固定顺序：环境变量 → $LANGFUSE_CREDENTIALS_FILE → 默认凭据文件。"""
+    got = _creds_from_env()
+    if got:
+        return got
+    explicit = (os.environ.get("LANGFUSE_CREDENTIALS_FILE") or "").strip()
+    if explicit:
+        got = _creds_from_path(explicit, explicit=True)
         if got:
             return got
+    got = _creds_from_path(DEFAULT_CREDENTIALS_FILE)
+    if got:
+        return got
     if not required:
         return None
     die(
-        "缺少 Langfuse 凭据。请设置 LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY，或提供可读的 "
-        "%s（键名 %s / %s），或确保 kubectl 可读 %s/%s。"
-        % (SECRETS_FILE, K8S_PUBLIC_KEY, K8S_SECRET_KEY, K8S_NAMESPACE, K8S_SECRET),
+        "缺少 Langfuse 凭据，按顺序设置其一：\n"
+        "  1) 环境变量 LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY\n"
+        "  2) LANGFUSE_CREDENTIALS_FILE=<文件>\n"
+        "  3) %s（建议 chmod 600）\n"
+        "文件格式：每行 KEY=VALUE（允许 # 注释与空行）；键名可用 "
+        "LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY 或 "
+        "LANGFUSE_INIT_PROJECT_PUBLIC_KEY/LANGFUSE_INIT_PROJECT_SECRET_KEY。"
+        % DEFAULT_CREDENTIALS_FILE,
         EXIT_USAGE,
     )
+
+
+# ---------------------------------------------------------------- host 解析
+
+
+def resolve_host(explicit=None):
+    """返回 (host, 来源)：--host > $LANGFUSE_TRACE_HOST > $LANGFUSE_HOST > 默认公网入口。"""
+    if explicit:
+        return explicit, "--host"
+    for env_name in ("LANGFUSE_TRACE_HOST", "LANGFUSE_HOST"):
+        val = (os.environ.get(env_name) or "").strip()
+        if val:
+            return val, "$" + env_name
+    return DEFAULT_HOST, "default"
+
+
+def is_private_target(host):
+    """目标是 loopback / RFC1918 / *.local / 无点主机名 → 视为私有地址。"""
+    try:
+        parsed = urllib.parse.urlsplit(host if "//" in host else "//" + host)
+        name = (parsed.hostname or "").strip("[]").lower()
+    except ValueError:
+        return False
+    if not name:
+        return False
+    if name.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        return "." not in name  # 无点主机名（含 localhost）
+    return ip.is_private or ip.is_loopback or ip.is_link_local
 
 
 # ---------------------------------------------------------------- HTTP
@@ -144,13 +181,21 @@ def resolve_creds(required=True):
 
 class Client(object):
     def __init__(self, host, timeout):
-        if not re.match(r"^https?://", host):
+        if not re.match(r"^https?://", host or ""):
             die("--host 必须以 http:// 或 https:// 开头：%s" % host, EXIT_USAGE)
         self.host = host.rstrip("/")
         self.timeout = timeout
         self._creds = None
+        # 私有地址（loopback/RFC1918/*.local/无点主机名）自动绕开 http_proxy：
+        # 本机代理只做 CONNECT 隧道，明文 HTTP 转发会直接回 501（实测）。
+        # 公网 host 仍尊重代理环境变量。
+        self.proxy_bypassed = is_private_target(self.host)
+        handlers = [urllib.request.ProxyHandler({})] if self.proxy_bypassed else []
+        self._opener = urllib.request.build_opener(*handlers)
 
-    def creds(self):
+    def creds(self, required=False):
+        if required:
+            return resolve_creds(required=True)
         if self._creds is None:
             self._creds = resolve_creds(required=False)
         return self._creds
@@ -171,14 +216,13 @@ class Client(object):
         req = urllib.request.Request(url, method="GET")
         req.add_header("Accept", "application/json")
         if auth:
-            creds = self.creds()
-            if creds:
-                token = base64.b64encode(
-                    ("%s:%s" % (creds[0], creds[1])).encode("utf-8")
-                ).decode("ascii")
-                req.add_header("Authorization", "Basic " + token)
+            creds = self.creds(required=True)
+            token = base64.b64encode(
+                ("%s:%s" % (creds[0], creds[1])).encode("utf-8")
+            ).decode("ascii")
+            req.add_header("Authorization", "Basic " + token)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with self._opener.open(req, timeout=self.timeout) as resp:
                 body = resp.read()
                 status = resp.status
         except urllib.error.HTTPError as exc:
@@ -342,7 +386,13 @@ def cmd_health(client, args):
         return
     version = (data or {}).get("version", "?")
     status = (data or {}).get("status", "?")
+    creds = client.creds() or ("?", "?", "none")
     print("%s langfuse %s host=%s" % (status, version, client.host))
+    print("host 来源   %s" % args.host_source)
+    print("凭据来源   %s" % creds[2])
+    print("代理       %s" % ("直连（私有地址，已忽略 http_proxy）"
+                            if client.proxy_bypassed
+                            else "遵循 http_proxy/https_proxy 环境变量"))
 
 
 def cmd_whoami(client, args):
@@ -588,8 +638,9 @@ def build_parser():
         description="Langfuse 只读查询 CLI（health/whoami/ls/get/tree/obs/otel）",
         epilog="全局选项可放在子命令前后：--host / --timeout / --json",
     )
-    parser.add_argument("--host", default=os.environ.get("LANGFUSE_HOST") or DEFAULT_HOST,
-                        help="Langfuse 地址（默认 $LANGFUSE_HOST 或 %s）" % DEFAULT_HOST)
+    parser.add_argument("--host",
+                        help="Langfuse 地址（优先级 --host > $LANGFUSE_TRACE_HOST > "
+                             "$LANGFUSE_HOST > %s）" % DEFAULT_HOST)
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
                         help="HTTP 超时秒数（默认 10）")
     parser.add_argument("--json", action="store_true",
@@ -648,7 +699,9 @@ def main(argv):
         if args.since and args.from_ts:
             die("--since 与 --from 互斥", EXIT_USAGE)
 
-    client = Client(args.host, args.timeout)
+    host, host_source = resolve_host(host_flag)
+    args.host_source = host_source
+    client = Client(host, args.timeout)
     handler = {
         "health": cmd_health,
         "whoami": cmd_whoami,

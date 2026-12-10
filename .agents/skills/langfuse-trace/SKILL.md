@@ -17,17 +17,26 @@ description: 何时用：用户说“查 trace / 看这次为什么这么答 / �
 
 ## 凭据（只读、永不打印、零入库）
 
-解析顺序（`lf` 内部固定，无需手动拼）：
+解析顺序（`lf` 内部固定，无需手动拼；三档全在本机，不依赖任何集群对象）：
 
 1. 环境变量 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`
-2. 本机秘密文件 `/etc/cluster-infra-secrets/observability-secrets`
-   （键名 `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` / `LANGFUSE_INIT_PROJECT_SECRET_KEY`；无权限自动降级）
-3. `kubectl -n observability get secret observability-secrets -o jsonpath=...`
-   （值在 Python 内 base64 解码，密钥不进 argv）
+2. `LANGFUSE_CREDENTIALS_FILE` 指向的文件
+3. `${XDG_CONFIG_HOME:-$HOME/.config}/langfuse/credentials`
+
+文件格式：每行 `KEY=VALUE`，允许 `#` 注释与空行：
+
+```ini
+# ~/.config/langfuse/credentials
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+```
+
+键名也兼容旧形态 `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` / `LANGFUSE_INIT_PROJECT_SECRET_KEY`。
+建议 `chmod 600`：文件对组/其他可读时只打一行 stderr 警告，**不**失败。
 
 **红线**：任何路径都不得把 key 写进输出、日志、argv 或仓库文件。认证走 HTTP
 `Authorization: Basic` 头，不用 URL userinfo。排障时只看“凭据来源”
-（`lf whoami` 会打印 `env` / `file:...` / `kubectl:...`），不看值。
+（`lf health` / `lf whoami` 会打印 `env` 或 `file:<path>`），不看值。
 
 ## 程序步骤（可复制）
 
@@ -54,13 +63,18 @@ lf tree <trace_id>              # 调用树：类型/名称/耗时/模型/token/
 lf obs <trace_id>               # 扁平列表（按 startTime 升序，带 parent）
 lf otel <trace_id>              # OTel trace id（联动 Tempo 查询）
 
-# 4) 默认公网入口；直连集群内 Service 时用 --host
-lf --host http://10.43.11.9:3000 ls --limit 3
-LANGFUSE_HOST=http://10.43.11.9:3000 lf health
+# 4) host 覆盖：环境无关，指哪打哪（默认公网只读入口）
+lf --host http://127.0.0.1:3000 ls --limit 3        # 本机 / SSH 隧道转发到任意 Langfuse
+LANGFUSE_TRACE_HOST=https://langfuse.example.com lf health
+LANGFUSE_HOST=https://langfuse.example.com lf health   # 与 langfuse-eval 共用的通用变量
 ```
 
 全局选项 `--host` / `--timeout` / `--json` 放在子命令前后均可。
-直连内网 IP 时若本机有 `http_proxy`，把目标加进 `no_proxy`（否则会被代理拦成 501/404）。
+
+host 解析顺序：`--host` > `LANGFUSE_TRACE_HOST` > `LANGFUSE_HOST` > 默认公网入口
+`https://otel.ponyjob.top`（只读面）。`lf health` 会打印最终 host、host 来源、凭据来源与
+代理策略。私有地址（loopback / RFC1918 / `*.local` / 无点主机名）自动绕开 `http_proxy`；
+公网 host 仍尊重 `http_proxy` / `https_proxy` 环境变量。
 
 **退出码语义**（脚本化时按码分支，不要 grep 文案）：
 
