@@ -1,0 +1,669 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""lf —— Langfuse 只读查询 CLI（python3 标准库，单文件，零第三方依赖）。
+
+设计红线：
+  * 只调用读接口（GET）；写入面（POST /api/public/traces 等遗留入口）永不触碰。
+  * 凭据只从环境变量 / 本机秘密文件 / k8s Secret 读取，**永不打印、永不进 argv**；
+    认证走 urllib 的 Authorization 头，不用 URL userinfo（避免被 ps / 访问日志看到）。
+  * 退出码：0 成功 / 2 用法错误 / 3 认证失败(401,403) / 4 不可达(网络/TLS/DNS/5xx) /
+    5 未找到(404)。
+"""
+
+import argparse
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_HOST = "https://otel.ponyjob.top"
+DEFAULT_TIMEOUT = 10.0
+SECRETS_FILE = os.environ.get(
+    "LANGFUSE_SECRETS_FILE", "/etc/cluster-infra-secrets/observability-secrets"
+)
+K8S_NAMESPACE = "observability"
+K8S_SECRET = "observability-secrets"
+K8S_PUBLIC_KEY = "LANGFUSE_INIT_PROJECT_PUBLIC_KEY"
+K8S_SECRET_KEY = "LANGFUSE_INIT_PROJECT_SECRET_KEY"
+
+EXIT_OK = 0
+EXIT_USAGE = 2
+EXIT_AUTH = 3
+EXIT_UNREACHABLE = 4
+EXIT_NOT_FOUND = 5
+
+
+def die(msg, code=EXIT_USAGE):
+    sys.stderr.write("lf: %s\n" % msg)
+    raise SystemExit(code)
+
+
+# ---------------------------------------------------------------- 凭据解析
+
+
+def _creds_from_env():
+    pub = os.environ.get("LANGFUSE_PUBLIC_KEY", "").strip()
+    sec = os.environ.get("LANGFUSE_SECRET_KEY", "").strip()
+    if pub and sec:
+        return pub, sec, "env"
+    return None
+
+
+def _parse_kv_file(path):
+    """解析 `KEY=VALUE` 形式的秘密文件；不可读时返回 None（降级）。"""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            raw = fh.read()
+    except (OSError, PermissionError):
+        return None
+    out = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        key, _, val = line.partition("=")
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
+            val = val[1:-1]
+        out[key.strip()] = val
+    return out
+
+
+def _creds_from_file():
+    kv = _parse_kv_file(SECRETS_FILE)
+    if not kv:
+        return None
+    pub = kv.get(K8S_PUBLIC_KEY) or kv.get("LANGFUSE_PUBLIC_KEY")
+    sec = kv.get(K8S_SECRET_KEY) or kv.get("LANGFUSE_SECRET_KEY")
+    if pub and sec:
+        return pub, sec, "file:%s" % SECRETS_FILE
+    return None
+
+
+def _kubectl_secret_value(key):
+    """用 kubectl 取 Secret 单键（base64），在 Python 内解码——密钥不进 argv/日志。"""
+    cmd = [
+        "kubectl",
+        "-n",
+        K8S_NAMESPACE,
+        "get",
+        "secret",
+        K8S_SECRET,
+        "-o",
+        "jsonpath={.data.%s}" % key,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    try:
+        return base64.b64decode(proc.stdout.strip()).decode("utf-8").strip()
+    except (ValueError, UnicodeDecodeError):
+        return ""
+
+
+def _creds_from_kubectl():
+    if not shutil.which("kubectl"):
+        return None
+    pub = _kubectl_secret_value(K8S_PUBLIC_KEY)
+    sec = _kubectl_secret_value(K8S_SECRET_KEY)
+    if pub and sec:
+        return pub, sec, "kubectl:%s/%s" % (K8S_NAMESPACE, K8S_SECRET)
+    return None
+
+
+def resolve_creds(required=True):
+    for fn in (_creds_from_env, _creds_from_file, _creds_from_kubectl):
+        got = fn()
+        if got:
+            return got
+    if not required:
+        return None
+    die(
+        "缺少 Langfuse 凭据。请设置 LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY，或提供可读的 "
+        "%s（键名 %s / %s），或确保 kubectl 可读 %s/%s。"
+        % (SECRETS_FILE, K8S_PUBLIC_KEY, K8S_SECRET_KEY, K8S_NAMESPACE, K8S_SECRET),
+        EXIT_USAGE,
+    )
+
+
+# ---------------------------------------------------------------- HTTP
+
+
+class Client(object):
+    def __init__(self, host, timeout):
+        if not re.match(r"^https?://", host):
+            die("--host 必须以 http:// 或 https:// 开头：%s" % host, EXIT_USAGE)
+        self.host = host.rstrip("/")
+        self.timeout = timeout
+        self._creds = None
+
+    def creds(self):
+        if self._creds is None:
+            self._creds = resolve_creds(required=False)
+        return self._creds
+
+    def get(self, path, params=None, auth=True):
+        url = self.host + path
+        if params:
+            pairs = []
+            for k, v in params.items():
+                if v is None:
+                    continue
+                if isinstance(v, (list, tuple)):
+                    pairs.extend((k, item) for item in v)
+                else:
+                    pairs.append((k, v))
+            if pairs:
+                url += "?" + urllib.parse.urlencode(pairs)
+        req = urllib.request.Request(url, method="GET")
+        req.add_header("Accept", "application/json")
+        if auth:
+            creds = self.creds()
+            if creds:
+                token = base64.b64encode(
+                    ("%s:%s" % (creds[0], creds[1])).encode("utf-8")
+                ).decode("ascii")
+                req.add_header("Authorization", "Basic " + token)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                body = resp.read()
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            body = exc.read()
+            status = exc.code
+            text = body.decode("utf-8", "replace")
+            if status in (401, 403):
+                die("认证失败（HTTP %d）：检查 key 是否属于该项目/是否已吊销。%s"
+                    % (status, _short(text)), EXIT_AUTH)
+            if status == 404:
+                die("未找到（HTTP 404）：%s" % _short(text), EXIT_NOT_FOUND)
+            hint = ""
+            if "forward_proxy" in text or "proxy" in text.lower():
+                hint = "（疑似被 http_proxy 拦截：把目标主机加入 no_proxy 再试）"
+            die("请求失败（HTTP %d）：%s%s" % (status, _short(text), hint), EXIT_UNREACHABLE)
+        except urllib.error.URLError as exc:
+            die("不可达 %s：%s（若经代理，请把该主机加入 no_proxy）"
+                % (self.host, exc.reason), EXIT_UNREACHABLE)
+        except (TimeoutError, OSError) as exc:
+            die("不可达 %s：%s" % (self.host, exc), EXIT_UNREACHABLE)
+        if not body:
+            return None
+        try:
+            return json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            die("响应不是合法 JSON（HTTP %d）：%s" % (status, exc), EXIT_UNREACHABLE)
+
+
+def _short(text, limit=300):
+    text = " ".join((text or "").split())
+    return text[:limit]
+
+
+# ---------------------------------------------------------------- 时间/格式
+
+
+_DUR_RE = re.compile(r"^(\d+)([smhd])$")
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def parse_since(spec):
+    """`24h` / `7d` / `90m` → 相对当前时间的 ISO8601 UTC 起点。"""
+    m = _DUR_RE.match(spec.strip())
+    if not m:
+        die("--since 形如 24h / 7d / 90m（数字 + s|m|h|d）：%s" % spec, EXIT_USAGE)
+    delta = int(m.group(1)) * _UNIT_SECONDS[m.group(2)]
+    now = _now_epoch()
+    return _iso(now - delta)
+
+
+def _now_epoch():
+    import time
+
+    return time.time()
+
+
+def _iso(epoch):
+    import datetime
+
+    dt = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_iso(value):
+    import datetime
+
+    if not value:
+        return None
+    txt = value.strip()
+    if txt.endswith("Z"):
+        txt = txt[:-1] + "+00:00"
+    try:
+        return datetime.datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+
+
+def _fmt_duration(value):
+    if value is None:
+        return "-"
+    try:
+        secs = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if secs >= 60:
+        return "%.1fm" % (secs / 60.0)
+    if secs >= 1:
+        return "%.2fs" % secs
+    return "%.0fms" % (secs * 1000.0)
+
+
+def _obs_latency(obs):
+    lat = obs.get("latency")
+    if lat is not None:
+        return lat
+    start = _parse_iso(obs.get("startTime"))
+    end = _parse_iso(obs.get("endTime"))
+    if start and end:
+        return (end - start).total_seconds()
+    return None
+
+
+def _obs_tokens(obs):
+    usage = obs.get("usage")
+    if isinstance(usage, dict) and (usage.get("input") or usage.get("output")):
+        return "%s/%s" % (usage.get("input", 0), usage.get("output", 0))
+    pin = obs.get("promptTokens")
+    pout = obs.get("completionTokens")
+    if pin is not None or pout is not None:
+        return "%s/%s" % (pin or 0, pout or 0)
+    return None
+
+
+def _obs_sort_key(obs):
+    dt = _parse_iso(obs.get("startTime"))
+    return (dt.timestamp() if dt else 0.0, obs.get("id") or "")
+
+
+def find_otel_trace_id(trace):
+    """返回 (otel_trace_id, 来源)；找不到返回 (None, None)。"""
+    meta = trace.get("metadata") or {}
+    if not isinstance(meta, dict):
+        meta = {}
+    for key in ("otel_trace_id", "otelTraceId", "otel.trace_id"):
+        val = meta.get(key)
+        if val:
+            return str(val), "metadata.%s" % key
+    for bucket in ("attributes", "resourceAttributes"):
+        sub = meta.get(bucket)
+        if isinstance(sub, dict):
+            for key in ("otel_trace_id", "otel.trace_id", "otel.traceId"):
+                val = sub.get(key)
+                if val:
+                    return str(val), "metadata.%s.%s" % (bucket, key)
+    for obs in trace.get("observations") or []:
+        sub = obs.get("metadata")
+        if isinstance(sub, dict):
+            for key in ("otel_trace_id", "otel.trace_id"):
+                val = sub.get(key)
+                if val:
+                    return str(val), "observation.metadata.%s" % key
+    return None, None
+
+
+def dump_json(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
+
+
+# ---------------------------------------------------------------- 子命令
+
+
+def cmd_health(client, args):
+    try:
+        data = client.get("/api/public/health", auth=False)
+    except SystemExit as exc:
+        if exc.code != EXIT_AUTH:
+            raise
+        data = client.get("/api/public/health", auth=True)
+    if args.json:
+        dump_json(data)
+        return
+    version = (data or {}).get("version", "?")
+    status = (data or {}).get("status", "?")
+    print("%s langfuse %s host=%s" % (status, version, client.host))
+
+
+def cmd_whoami(client, args):
+    data = client.get("/api/public/projects") or {}
+    if args.json:
+        dump_json(data)
+        return
+    rows = data.get("data") or []
+    if not rows:
+        print("（无可见项目）")
+        return
+    for row in rows:
+        org = (row.get("organization") or {})
+        print("project=%s name=%s org=%s(%s)"
+              % (row.get("id", "?"), row.get("name", "?"),
+                 org.get("name", "?"), org.get("id", "?")))
+    print("凭据来源：%s" % ((client.creds() or ("?", "?", "none"))[2]))
+
+
+def cmd_ls(client, args):
+    params = {"page": args.page, "limit": args.limit}
+    if args.since:
+        params["fromTimestamp"] = parse_since(args.since)
+    if args.from_ts:
+        params["fromTimestamp"] = args.from_ts
+    if args.to_ts:
+        params["toTimestamp"] = args.to_ts
+    if args.name:
+        params["name"] = args.name
+    if args.session:
+        params["sessionId"] = args.session
+    if args.user:
+        params["userId"] = args.user
+    if args.tag:
+        params["tags"] = list(args.tag)
+    if args.env:
+        params["environment"] = args.env
+    data = client.get("/api/public/traces", params=params) or {}
+    if args.json:
+        dump_json(data)
+        return
+    rows = data.get("data") or []
+    meta = data.get("meta") or {}
+    if not rows:
+        print("（无匹配 trace；page=%s limit=%s）" % (args.page, args.limit))
+        return
+    for tr in rows:
+        print("%s  %s  %-28s %s sess=%s lat=%s obs=%s"
+              % (
+                  (tr.get("timestamp") or "")[:19],
+                  tr.get("id", "?"),
+                  (tr.get("name") or "-")[:28],
+                  "env=" + (tr.get("environment") or "-"),
+                  tr.get("sessionId") or "-",
+                  _fmt_duration(tr.get("latency")),
+                  len(tr.get("observations") or []),
+              ))
+    if meta:
+        print("-- page=%s/%s total=%s" % (meta.get("page", "?"),
+                                          meta.get("totalPages", "?"),
+                                          meta.get("totalItems", "?")))
+
+
+def _load_trace(client, trace_id):
+    return client.get("/api/public/traces/" + urllib.parse.quote(trace_id, safe=""))
+
+
+def cmd_get(client, args):
+    trace = _load_trace(client, args.trace_id) or {}
+    if args.json:
+        dump_json(trace)
+        return
+    meta = trace.get("metadata") or {}
+    attrs = meta.get("attributes") if isinstance(meta, dict) else {}
+    otel_id, otel_src = find_otel_trace_id(trace)
+    print("trace    %s" % trace.get("id", args.trace_id))
+    print("name     %s" % (trace.get("name") or "-"))
+    print("time     %s  latency=%s" % (trace.get("timestamp") or "-",
+                                       _fmt_duration(trace.get("latency"))))
+    print("env      %s  release=%s  version=%s"
+          % (trace.get("environment") or "-", trace.get("release") or "-",
+             trace.get("version") or "-"))
+    print("session  %s  user=%s" % (trace.get("sessionId") or "-",
+                                    trace.get("userId") or "-"))
+    print("tags     %s" % (", ".join(trace.get("tags") or []) or "-"))
+    print("cost     %s  obs=%s  scores=%s"
+          % (trace.get("totalCost", "-"), len(trace.get("observations") or []),
+             len(trace.get("scores") or [])))
+    if isinstance(attrs, dict):
+        turn = {k: v for k, v in attrs.items() if k.startswith("agent.turn.")}
+        if turn:
+            print("turn     %s" % json.dumps(turn, ensure_ascii=False, sort_keys=True))
+    if otel_id:
+        print("otel     %s  (来源 %s)" % (otel_id, otel_src))
+    else:
+        print("otel     -  (metadata 无 otel_trace_id；v3 下 Langfuse trace id 即 OTel trace id)")
+    print("html     %s" % (trace.get("htmlPath") or "-"))
+
+
+def _build_tree(observations):
+    by_id = {}
+    for obs in observations:
+        if obs.get("id"):
+            by_id[obs["id"]] = obs
+    children = {}
+    roots = []
+    for obs in observations:
+        pid = obs.get("parentObservationId") or ""
+        if pid and pid in by_id and pid != obs.get("id"):
+            children.setdefault(pid, []).append(obs)
+        else:
+            roots.append(obs)
+    for bucket in list(children.values()) + [roots]:
+        bucket.sort(key=_obs_sort_key)
+    return roots, children
+
+
+def cmd_tree(client, args):
+    trace = _load_trace(client, args.trace_id) or {}
+    if args.json:
+        dump_json(trace)
+        return
+    observations = trace.get("observations") or []
+    print("trace %s  name=%s  latency=%s  obs=%d"
+          % (trace.get("id", args.trace_id), trace.get("name") or "-",
+             _fmt_duration(trace.get("latency")), len(observations)))
+    if not observations:
+        print("（该 trace 无 observation）")
+        return
+    roots, children = _build_tree(observations)
+
+    def line(obs):
+        bits = [obs.get("type") or "?", obs.get("name") or "-",
+                _fmt_duration(_obs_latency(obs))]
+        if obs.get("model"):
+            bits.append("model=" + str(obs["model"]))
+        tokens = _obs_tokens(obs)
+        if tokens:
+            bits.append("tok=" + tokens)
+        if obs.get("level") and obs["level"] != "DEFAULT":
+            bits.append("level=" + str(obs["level"]))
+        if obs.get("statusMessage"):
+            bits.append("msg=" + str(obs["statusMessage"])[:60])
+        return " ".join(bits)
+
+    def walk(obs, prefix, is_last):
+        connector = "" if prefix == "" and is_last and len(roots) == 1 else (
+            "└─ " if is_last else "├─ ")
+        print(prefix + connector + line(obs))
+        kids = children.get(obs.get("id"), [])
+        child_prefix = prefix + ("   " if is_last else "│  ")
+        for idx, kid in enumerate(kids):
+            walk(kid, child_prefix, idx == len(kids) - 1)
+
+    for idx, root in enumerate(roots):
+        walk(root, "", idx == len(roots) - 1)
+
+
+def cmd_obs(client, args):
+    trace = _load_trace(client, args.trace_id) or {}
+    if args.json:
+        dump_json(trace)
+        return
+    observations = sorted(trace.get("observations") or [], key=_obs_sort_key)
+    if not observations:
+        print("（该 trace 无 observation）")
+        return
+    for obs in observations:
+        print("%s  %-10s %-24s %-8s %-28s tok=%s parent=%s"
+              % (
+                  (obs.get("startTime") or "")[:23],
+                  (obs.get("type") or "?")[:10],
+                  (obs.get("name") or "-")[:24],
+                  _fmt_duration(_obs_latency(obs)),
+                  (obs.get("model") or "-")[:28],
+                  _obs_tokens(obs) or "-",
+                  obs.get("parentObservationId") or "-",
+              ))
+
+
+def cmd_otel(client, args):
+    trace = _load_trace(client, args.trace_id) or {}
+    if args.json:
+        dump_json(trace)
+        return
+    otel_id, src = find_otel_trace_id(trace)
+    if otel_id:
+        print(otel_id)
+        print("# 来源：%s；Tempo 查询：trace_id=%s" % (src, otel_id), file=sys.stderr)
+        return
+    # Langfuse v3 用 OTel trace id 作为自身 trace id；metadata 未回填时按此回退。
+    print(trace.get("id", args.trace_id))
+    print("# metadata 无 otel_trace_id，回退使用 Langfuse trace id"
+          "（v3 下两者同源）；Tempo 查询：trace_id=%s" % trace.get("id", args.trace_id),
+          file=sys.stderr)
+
+
+# ---------------------------------------------------------------- CLI
+
+
+def split_globals(argv):
+    """把全局旗标从 argv 中剥离（允许出现在子命令前后）。
+
+    不用 argparse parents 继承：子解析器的默认值会覆盖父级已解析值
+    （实测 `lf --host X health` 会被子命令的默认 host 顶掉，打到默认公网域名）。
+    显式预提取最稳，也让 `lf ls --host X` 与 `lf --host X ls` 等价。
+    """
+    rest = []
+    host = None
+    timeout = None
+    as_json = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--json":
+            as_json = True
+            i += 1
+            continue
+        if arg == "--host" and i + 1 < len(argv):
+            host = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--host="):
+            host = arg.split("=", 1)[1]
+            i += 1
+            continue
+        if arg == "--timeout" and i + 1 < len(argv):
+            timeout = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--timeout="):
+            timeout = arg.split("=", 1)[1]
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+    return rest, host, timeout, as_json
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="lf",
+        description="Langfuse 只读查询 CLI（health/whoami/ls/get/tree/obs/otel）",
+        epilog="全局选项可放在子命令前后：--host / --timeout / --json",
+    )
+    parser.add_argument("--host", default=os.environ.get("LANGFUSE_HOST") or DEFAULT_HOST,
+                        help="Langfuse 地址（默认 $LANGFUSE_HOST 或 %s）" % DEFAULT_HOST)
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
+                        help="HTTP 超时秒数（默认 10）")
+    parser.add_argument("--json", action="store_true",
+                        help="输出 API 原始 JSON（pretty）")
+    sub = parser.add_subparsers(dest="cmd", metavar="<command>")
+
+    sub.add_parser("health", help="GET /api/public/health")
+    sub.add_parser("whoami", help="GET /api/public/projects")
+
+    p_ls = sub.add_parser("ls", help="列 trace（GET /api/public/traces）")
+    p_ls.add_argument("--since", help="相对时间窗：24h / 7d / 90m")
+    p_ls.add_argument("--from", dest="from_ts", help="起始时间（ISO8601）")
+    p_ls.add_argument("--to", dest="to_ts", help="结束时间（ISO8601）")
+    p_ls.add_argument("--limit", type=int, default=20, help="每页条数（1-100，默认 20）")
+    p_ls.add_argument("--page", type=int, default=1, help="页码（默认 1）")
+    p_ls.add_argument("--name", help="按 trace name 过滤")
+    p_ls.add_argument("--session", help="按 sessionId 过滤")
+    p_ls.add_argument("--user", help="按 userId 过滤")
+    p_ls.add_argument("--tag", action="append", help="按 tag 过滤（可重复）")
+    p_ls.add_argument("--env", help="按 environment 过滤")
+
+    for name, helptext in (("get", "trace 摘要"),
+                           ("tree", "observation 调用树"),
+                           ("obs", "observation 扁平列表"),
+                           ("otel", "打印 OTel trace id（联动 Tempo）")):
+        p = sub.add_parser(name, help=helptext)
+        p.add_argument("trace_id", help="Langfuse trace id")
+
+    return parser
+
+
+def main(argv):
+    argv, host_flag, timeout_flag, json_flag = split_globals(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if host_flag:
+        args.host = host_flag
+    if timeout_flag is not None:
+        try:
+            args.timeout = float(timeout_flag)
+        except ValueError:
+            die("--timeout 必须是秒数：%s" % timeout_flag, EXIT_USAGE)
+    if json_flag:
+        args.json = True
+    if args.timeout <= 0:
+        die("--timeout 必须 > 0", EXIT_USAGE)
+    if not args.cmd:
+        parser.print_help(sys.stderr)
+        return EXIT_USAGE
+
+    if args.cmd == "ls":
+        if args.limit < 1 or args.limit > 100:
+            die("--limit 取值范围 1-100（Langfuse 上限 100）", EXIT_USAGE)
+        if args.page < 1:
+            die("--page 必须 ≥ 1", EXIT_USAGE)
+        if args.since and args.from_ts:
+            die("--since 与 --from 互斥", EXIT_USAGE)
+
+    client = Client(args.host, args.timeout)
+    handler = {
+        "health": cmd_health,
+        "whoami": cmd_whoami,
+        "ls": cmd_ls,
+        "get": cmd_get,
+        "tree": cmd_tree,
+        "obs": cmd_obs,
+        "otel": cmd_otel,
+    }[args.cmd]
+    handler(client, args)
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
