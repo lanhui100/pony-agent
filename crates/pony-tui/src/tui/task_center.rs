@@ -12,6 +12,8 @@
 //!   占据视觉中心，内部实现字段（pid / owned / promoted / task_id）一律不上屏；
 //! - **会话归属**：团队名册 / 团队任务 / 子代理按宿主会话过滤（见 `projection`）。
 
+use std::collections::HashSet;
+
 use super::*;
 
 /// 抽屉页签（顺序即展示顺序：从「远处目标」到「近处执行」）。
@@ -363,27 +365,49 @@ fn tasks_rows(state: &TuiState) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     let both = !todos.is_empty() && !team.is_empty();
     if !todos.is_empty() {
+        let completed_ids = completed_task_ids(todos);
         let header = if both {
             format!("本会话待办{}", task_progress(todos))
         } else {
             format!("任务{}", task_progress(todos))
         };
         rows.push(simple_row(header, style_muted()));
-        rows.extend(todos.iter().map(task_row));
+        rows.extend(todos.iter().map(|task| task_row(task, &completed_ids)));
     }
     if !team.is_empty() {
         if both {
             rows.push(gap_row());
         }
+        let completed_ids = completed_task_ids(team);
         let header = if both {
             format!("团队任务{}", task_progress(team))
         } else {
             format!("任务{}", task_progress(team))
         };
         rows.push(simple_row(header, style_muted()));
-        rows.extend(team.iter().map(task_row));
+        rows.extend(team.iter().map(|task| task_row(task, &completed_ids)));
     }
     rows
+}
+
+/// 已完成任务 id 集合（与 `status_bar::sync_task_glance` 同源口径）。
+pub(crate) fn completed_task_ids(tasks: &[TuiTask]) -> HashSet<&str> {
+    tasks
+        .iter()
+        .filter(|task| task.status == TuiTaskStatus::Completed)
+        .map(|task| task.id.as_str())
+        .collect()
+}
+
+/// 未解阻塞依赖数：已完成任务恒为 0；其余任务只统计尚未完成的 `blocked_by` 条目。
+pub(crate) fn unresolved_blocker_count(task: &TuiTask, completed_ids: &HashSet<&str>) -> usize {
+    if task.status == TuiTaskStatus::Completed {
+        return 0;
+    }
+    task.blocked_by
+        .iter()
+        .filter(|dep| !completed_ids.contains(dep.as_str()))
+        .count()
 }
 
 /// 进度后缀：` 2/4`（完成数/总数）。
@@ -395,7 +419,7 @@ fn task_progress(tasks: &[TuiTask]) -> String {
     format!(" {}/{}", completed, tasks.len())
 }
 
-fn task_row(task: &TuiTask) -> Row {
+fn task_row(task: &TuiTask, completed_ids: &HashSet<&str>) -> Row {
     let (glyph, glyph_style) = match task.status {
         TuiTaskStatus::Completed => ("✔", style_check()),
         TuiTaskStatus::InProgress => ("●", style_accent()),
@@ -415,11 +439,9 @@ fn task_row(task: &TuiTask) -> Row {
     if let Some(owner) = task.owner.as_deref().filter(|owner| !owner.trim().is_empty()) {
         row.push(Span::styled(format!(" @{owner}"), style_faint()));
     }
-    if !task.blocked_by.is_empty() {
-        row.push(Span::styled(
-            format!(" ⛔{}", task.blocked_by.len()),
-            style_warn(),
-        ));
+    let unresolved = unresolved_blocker_count(task, completed_ids);
+    if unresolved > 0 {
+        row.push(Span::styled(format!(" ⛔{unresolved}"), style_warn()));
     }
     row
 }
@@ -430,6 +452,8 @@ fn task_row(task: &TuiTask) -> Row {
 
 /// 队友可进入提示（逐字冻结，供渲染与测试共用）。
 pub(crate) const AGENTS_HINT: &str = "↑↓ 选择 · Enter 进入会话 · Ctrl+↑ 返回主会话";
+/// 流式期 Agents 页签底部提示：明确告知当前不可切会话，避免与实际拦截行为矛盾。
+pub(crate) const AGENTS_STREAMING_HINT: &str = "↑↓ 选择 · 本轮进行中暂不可切换会话 · Esc 关闭";
 
 fn has_non_main_agent_sections(state: &TuiState) -> bool {
     let has_teammates = state
@@ -521,7 +545,12 @@ fn agents_rows(state: &TuiState) -> Vec<Row> {
     }
     if pick_index > 0 {
         rows.push(gap_row());
-        rows.push(simple_row(AGENTS_HINT, style_faint()));
+        let hint = if state.is_streaming || state.turn_in_flight {
+            AGENTS_STREAMING_HINT
+        } else {
+            AGENTS_HINT
+        };
+        rows.push(simple_row(hint, style_faint()));
     }
     rows
 }

@@ -192,7 +192,7 @@ pub(super) fn normalize_write_scopes(scopes: Vec<String>) -> Result<Vec<String>,
     Ok(normalized)
 }
 
-/// 依赖校验：不得自引用、不得重复、不得引用不存在的任务。
+/// 依赖校验：不得自引用、不得重复、不得引用不存在或已删除的任务。
 pub(super) fn validate_dependencies(
     map: &HashMap<String, TeamTaskItem>,
     task_id: &str,
@@ -206,7 +206,27 @@ pub(super) fn validate_dependencies(
         if !seen.insert(dep.as_str()) {
             return Err(format!("duplicate dependency `{dep}`"));
         }
-        if !map.contains_key(dep) {
+        if map.get(dep).is_none_or(|task| task.status == "deleted") {
+            return Err(format!("dependency `{dep}` does not exist"));
+        }
+    }
+    Ok(())
+}
+
+/// 依赖宿主归属校验（锁序：先取归属表再释放，绝不与 `tasks` 锁嵌套）。
+///
+/// 任一依赖不属于调用方宿主会话（含无归属或属他会话）一律按「不存在」拒绝，避免存在性泄露。
+fn ensure_dependencies_in_caller_host(deps: &[String], caller_host: &str) -> Result<(), String> {
+    if deps.is_empty() {
+        return Ok(());
+    }
+    let lock = TEAM_STATE.team_task_host_sessions();
+    for dep in deps {
+        let owned = lock
+            .as_ref()
+            .and_then(|map| map.get(dep))
+            .is_some_and(|owner| owner == caller_host);
+        if !owned {
             return Err(format!("dependency `{dep}` does not exist"));
         }
     }
@@ -282,15 +302,48 @@ pub fn team_task_create(args: TeamTaskCreateArgs) -> Result<TeamTaskItem, String
     team_task_create_as(args, &TeamCaller::lead())
 }
 
-/// 以显式调用者身份创建任务（工具层必须走本入口）。
+/// 以显式调用者身份创建任务（库层入口，无宿主上下文）。
 pub fn team_task_create_as(
     args: TeamTaskCreateArgs,
     caller: &TeamCaller,
 ) -> Result<TeamTaskItem, String> {
+    team_task_create_inner(args, caller, None, HostEnforcement::Unchecked)
+}
+
+/// 带宿主会话归属校验的任务创建入口（**模型可见工具层必须走这一支**）。
+///
+/// - `blocked_by` 中的全部依赖必须归属当前宿主会话（fail-closed，防止跨会话依赖与存在性泄露）；
+/// - 创建成功后自动登记新任务的宿主会话归属。
+pub fn team_task_create_as_for_host(
+    args: TeamTaskCreateArgs,
+    caller: &TeamCaller,
+    caller_host: Option<&str>,
+) -> Result<TeamTaskItem, String> {
+    team_task_create_inner(args, caller, caller_host, HostEnforcement::Enforce)
+}
+
+fn team_task_create_inner(
+    args: TeamTaskCreateArgs,
+    caller: &TeamCaller,
+    caller_host: Option<&str>,
+    host_enforcement: HostEnforcement,
+) -> Result<TeamTaskItem, String> {
     caller.require_resolved()?;
+    let enforced_host = if matches!(host_enforcement, HostEnforcement::Enforce) {
+        let host = caller_host
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "team task create requires a known host session".to_string())?;
+        Some(host)
+    } else {
+        None
+    };
     validate_task_text(&args.subject, &args.description)?;
     let write_scopes = normalize_write_scopes(args.write_scopes.unwrap_or_default())?;
     let blocked_by = args.blocked_by.unwrap_or_default();
+    if let Some(host) = enforced_host {
+        ensure_dependencies_in_caller_host(&blocked_by, host)?;
+    }
 
     let mut lock = TEAM_STATE.tasks();
     let map = lock.get_or_insert_with(HashMap::new);
@@ -318,6 +371,9 @@ pub fn team_task_create_as(
     };
     map.insert(task_id, task.clone());
     drop(lock);
+    if let Some(host) = enforced_host {
+        set_team_task_host_session(&task.task_id, host);
+    }
     bump_team_activity();
 
     Ok(task)
@@ -491,6 +547,11 @@ fn team_task_update_inner(
                 }
             }
         }
+        if matches!(args.action, TeamTaskAction::SetDependencies) {
+            if let Some(deps) = args.blocked_by.as_deref() {
+                ensure_dependencies_in_caller_host(deps, host)?;
+            }
+        }
     }
     let mut lock = TEAM_STATE.tasks();
     let map = lock.as_mut().ok_or_else(|| "No tasks exist".to_string())?;
@@ -619,7 +680,17 @@ fn apply_task_claim(
             return Err(format!("task `{}` is owned by `{owner}`", snapshot.task_id));
         }
     }
-    if let Some(requested) = requested_owner.as_deref() {
+    let normalized_owner = match requested_owner {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("claim owner must not be empty".to_string());
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+    if let Some(requested) = normalized_owner.as_deref() {
         if !caller.is_lead && requested != caller.name {
             return Err("a teammate can only claim a task for itself".to_string());
         }
@@ -632,7 +703,7 @@ fn apply_task_claim(
     }
     next.status = "in_progress".to_string();
     next.owner = Some(if caller.is_lead {
-        requested_owner.unwrap_or_else(|| caller.name.clone())
+        normalized_owner.unwrap_or_else(|| caller.name.clone())
     } else {
         caller.name.clone()
     });

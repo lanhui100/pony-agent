@@ -800,6 +800,7 @@ pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
         let selected = board.selected_index.min(total.saturating_sub(1));
         let (start, end) = panel_window(total, selected, max_visible_items.max(1));
 
+        let completed_ids = crate::tui::task_center::completed_task_ids(&board.tasks);
         for (idx, task) in board.tasks.iter().enumerate().take(end).skip(start) {
             let is_focused = idx == selected;
             let status_mark = match task.status {
@@ -810,12 +811,13 @@ pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
             };
 
             let owner_str = task.owner.as_deref().unwrap_or("unassigned");
-            // W3：TeamTaskItem 的 blocked_by / write_scopes 也进面板（阻塞数 + 写域数），
-            // 让"团队看板"不再只显示 owner。
-            let blocked_suffix = if task.blocked_by.is_empty() {
+            // W3：TeamTaskItem 的 blocked_by / write_scopes 也进面板（未解阻塞数 + 写域数），
+            // 与抽屉 Tasks 页签及底栏摘要保持同口径（已完成任务或依赖已完结不再显示 ⛔）。
+            let unresolved = crate::tui::task_center::unresolved_blocker_count(task, &completed_ids);
+            let blocked_suffix = if unresolved == 0 {
                 String::new()
             } else {
-                format!(" · ⛔{}", task.blocked_by.len())
+                format!(" · ⛔{unresolved}")
             };
             let scopes_suffix = if task.write_scopes.is_empty() {
                 String::new()

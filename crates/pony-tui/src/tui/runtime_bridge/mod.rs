@@ -27,6 +27,7 @@ pub(crate) use self::goal_runner::{
     run_goal_rounds, tui_queue_log,
 };
 pub(crate) use self::session_ops::{
+    is_turn_loop_in_flight,
     ArchiveToggle, SelectionReset, apply_archive_plan, apply_plan_mode_switch, archive_command_arg,
     enter_selected_agent_session, enter_teammate_session, highlighted_session_id, hydrate_goal_state,
     hydrate_state_from_session, kill_selected_job, open_or_toggle_task_center_tab,
@@ -55,4 +56,4 @@ pub(crate) use self::control_requests::{
 };
 
 #[cfg(test)]
-pub(crate) use self::session_ops::enter_sub_session_at;
+pub(crate) use self::session_ops::{enter_sub_session_at, sub_session_notice};

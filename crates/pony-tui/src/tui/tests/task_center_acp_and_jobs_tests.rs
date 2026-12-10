@@ -1470,6 +1470,23 @@ fn streaming_enter_subagent_is_blocked_with_notice_and_keeps_drawer_open() {
         "应给出与 Ctrl+←/→ 一致的拦截提示：{}",
         state.status_text
     );
+    // 流式期 `status_notice` 被 P-5 抑制，拦截提示必须通过底栏每帧通道真正上屏，不得静默吞掉。
+    let rendered_bar: String = status_bar::status_line(&state, 120)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        rendered_bar.contains("本轮进行中"),
+        "流式期拦截提示必须在底栏可见，而非被静默抑制：{rendered_bar}"
+    );
+    let drawer_lines = task_center::content_lines(&state);
+    assert!(
+        drawer_lines
+            .iter()
+            .any(|(line, _)| line.contains(task_center::AGENTS_STREAMING_HINT)),
+        "流式期 Agents 页签底部应提示暂不可切换会话：{drawer_lines:?}"
+    );
 }
 
 #[test]
@@ -1520,6 +1537,15 @@ fn streaming_return_to_main_is_blocked_with_notice_and_keeps_return_target() {
         "应给出与 Ctrl+←/→ 一致的拦截提示：{}",
         state.status_text
     );
+    let rendered_bar: String = status_bar::status_line(&state, 120)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        rendered_bar.contains("本轮进行中"),
+        "流式期 ReturnToMain 拦截提示必须在底栏可见：{rendered_bar}"
+    );
 }
 
 
@@ -1561,4 +1587,171 @@ fn list_row_marked_matches_list_row_width_and_text() {
             "窄宽度下标记仍必须渲染（width={width}）"
         );
     }
+}
+
+/// 对抗回归 1：轮次完成或用户停止后，切换拦截提示必须立即清除（不得残留在终态），
+/// 且流式期只写单一通道（不产生 4s/5s 双 TTL 复活）。
+#[test]
+fn switch_blocked_notice_clears_on_turn_finish_and_stop_without_double_ttl() {
+    let mut state = TuiState::default();
+    state.session_id = "main-sess".to_string();
+    state.is_streaming = true;
+    state.streaming_turn_id = Some("turn-1".to_string());
+    let in_flight = TurnLoopInFlightRegistry::default();
+
+    assert!(sub_session_switch_blocked(&mut state, &in_flight));
+    assert!(
+        state.status_notice.is_none(),
+        "切换拦截提示不得双写 status_notice 造成双 TTL 复活"
+    );
+    assert!(state.queue_notice.is_some());
+
+    // 场景 A：正常完成终态，拦截提示必须立即清除。
+    state.finish_streaming_turn();
+    let bar_after_finish: String = status_bar::status_line(&state, 120)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        !bar_after_finish.contains("本轮进行中"),
+        "轮次完成后底栏不得残留「本轮进行中」拦截提示：{bar_after_finish}"
+    );
+
+    // 场景 B：用户停止终态，拦截提示同样必须立即清除。
+    state.is_streaming = true;
+    state.streaming_turn_id = Some("turn-2".to_string());
+    assert!(sub_session_switch_blocked(&mut state, &in_flight));
+    state.apply_stop_terminal("turn-2", Some("user"));
+    let bar_after_stop: String = status_bar::status_line(&state, 120)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        !bar_after_stop.contains("本轮进行中"),
+        "停止后底栏不得残留「本轮进行中」拦截提示：{bar_after_stop}"
+    );
+    assert!(
+        bar_after_stop.contains("已停止"),
+        "停止后底栏应正常显示停止结果：{bar_after_stop}"
+    );
+}
+
+/// 对抗回归 2：
+/// 1) 存在排队消息时，长拦截提示不得把 `排队 N 条` 整体切掉；
+/// 2) 跨轮间隙（`!is_streaming && in_flight`）拦截后，即使下一轮 `TurnStarted` 把 `is_streaming` 翻为 `true`，提示仍持续可见。
+#[test]
+fn switch_blocked_notice_preserves_queued_count_and_survives_inter_round_transition() {
+    let mut state = TuiState::default();
+    state.session_id = "main-sess".to_string();
+    state.is_streaming = false;
+    state.set_status_notice("上一轮旧提示");
+    state.queued_user_messages.push("follow-up".to_string());
+    let in_flight = TurnLoopInFlightRegistry::default();
+    in_flight.lock().unwrap().insert("main-sess".to_string());
+
+    assert!(sub_session_switch_blocked(&mut state, &in_flight));
+    let bar_inter_round: String = status_bar::status_line(&state, 120)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        bar_inter_round.contains("本轮进行中") && bar_inter_round.contains("排队 1 条"),
+        "跨轮间隙应立即显示拦截提示并保留排队计数：{bar_inter_round}"
+    );
+
+    // 下一轮开始流式输出：提示不得突然消失，且排队计数仍保留。
+    state.is_streaming = true;
+    let bar_next_round: String = status_bar::status_line(&state, 120)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        bar_next_round.contains("本轮进行中") && bar_next_round.contains("排队 1 条"),
+        "进入下一流式轮后拦截提示与排队计数必须持续可见：{bar_next_round}"
+    );
+}
+
+/// 对抗回归 3：
+/// 1) `clear_switch_blocked_notice` 不得误清无关的 `queue_notice`（如「已加入队列」）；
+/// 2) `apply_goal_rounds_stopped` 会清理跨轮间隙残留的拦截提示；
+/// 3) `!is_streaming && turn_in_flight` 跨轮间隙时，Agents 页签同步显示 `AGENTS_STREAMING_HINT`；
+/// 4) `sub_session_notice` 在流式/非流式下严格单通道分流并清理对侧旧通道。
+#[test]
+fn switch_blocked_cleanup_preserves_unrelated_queue_notice_and_agents_hint_tracks_in_flight() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
+    state.session_id = "main-sess".to_string();
+    state.is_streaming = true;
+    state.queue_notice = Some(("已加入队列".to_string(), std::time::Instant::now()));
+
+    // 无关队列提示在 finish / stop 时必须保留
+    state.finish_streaming_turn();
+    assert_eq!(
+        state.queue_notice.as_ref().map(|(t, _)| t.as_str()),
+        Some("已加入队列"),
+        "finish_streaming_turn 不得误清无关 queue_notice"
+    );
+
+    // 跨轮间隙：!is_streaming && turn_in_flight
+    state.is_streaming = false;
+    state.turn_in_flight = true;
+    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+        target: "coder".to_string(),
+        name: "Coder".to_string(),
+        role: "executor".to_string(),
+        status: "running".to_string(),
+        pending_inbox: 0,
+        driving: true,
+        session_id: Some("sess-coder".to_string()),
+    }]));
+    let drawer_lines = task_center::content_lines(&state);
+    assert!(
+        drawer_lines
+            .iter()
+            .any(|(line, _)| line.contains(task_center::AGENTS_STREAMING_HINT)),
+        "跨轮间隙（!is_streaming && turn_in_flight）Agents 页签应显示不可切会话提示：{drawer_lines:?}"
+    );
+
+    // Goal 续轮停止后，跨轮间隙写入的切换拦截提示必须立即清除
+    let in_flight = TurnLoopInFlightRegistry::default();
+    in_flight.lock().unwrap().insert("main-sess".to_string());
+    assert!(sub_session_switch_blocked(&mut state, &in_flight));
+    state.apply_goal_rounds_stopped(
+        pony_agent_core::agent::goal::GoalRoundStopReason::Cancelled,
+        "已停止".to_string(),
+    );
+    assert!(
+        state.queue_notice.is_none(),
+        "apply_goal_rounds_stopped 必须清理残留的切换拦截提示"
+    );
+
+    // 单通道分流：流式/在飞期只写 queue_notice 并清旧 status_notice；非流式只写 status_notice 并清旧 queue_notice
+    state.turn_in_flight = false;
+    state.is_streaming = false;
+    state.queue_notice = Some(("旧队列提示".to_string(), std::time::Instant::now()));
+    sub_session_notice(&mut state, "已返回主会话");
+    assert_eq!(
+        state.status_notice.as_ref().map(|(t, _)| t.as_str()),
+        Some("已返回主会话")
+    );
+    assert!(state.queue_notice.is_none());
+
+    state.is_streaming = true;
+    sub_session_notice(&mut state, "已终止后台任务");
+    assert_eq!(
+        state.queue_notice.as_ref().map(|(t, _)| t.as_str()),
+        Some("已终止后台任务")
+    );
+    assert!(state.status_notice.is_none());
+
+    // 会话作用域复位与 clear_messages 均须重置 turn_in_flight，避免跨会话状态泄漏
+    state.turn_in_flight = true;
+    state.reset_session_scope();
+    assert!(!state.turn_in_flight);
+    state.turn_in_flight = true;
+    state.clear_messages();
+    assert!(!state.turn_in_flight);
 }
