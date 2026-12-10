@@ -35,6 +35,7 @@ pub fn clean_tool_name_display(name: &str) -> String {
     let base = name.split('·').next().unwrap_or(name).trim();
     let cleaned = base
         .trim_start_matches('●')
+        .trim_start_matches('✓')
         .trim_start_matches('✔')
         .trim();
     cleaned.to_string()

@@ -26,10 +26,11 @@ pub const TERRACOTTA_BRIGHT: Color = Color::Rgb(242, 142, 102);
 pub const SUCCESS: Color = Color::Rgb(140, 172, 137);
 pub const DANGER: Color = Color::Rgb(199, 130, 125);
 pub const WARN: Color = Color::Rgb(199, 176, 126);
-/// 勾选/完成标记（`✓` / `✔`）的**唯一**颜色：一律灰，不参与强调色与语义色。
+/// 勾选/完成标记（统一用非 Emoji 文本字符 `✓` U+2713）的**唯一**颜色：一律灰，不参与强调色与语义色。
 ///
 /// 完成是弱化信息——面板里的勾选如果跟着 ACCENT/SUCCESS 变彩，会在整屏陶土暖灰里
-/// 变成突兀的彩色噪点。渲染层禁止再给 `✓` / `✔` 单独上色（语义区分交给文字与其它图标）。
+/// 变成突兀的彩色噪点；同时禁止使用 `✔`（U+2714，Emoji 码位，在 macOS/Windows 等终端
+/// 会回退为紫色/彩色 Emoji 字形而无视 ANSI 前景色）。渲染层禁止再给 `✓` 单独上色。
 pub const CHECK: Color = MUTED;
 
 // ── VS Code Dark+ / Modern 经典语法配色 ──
