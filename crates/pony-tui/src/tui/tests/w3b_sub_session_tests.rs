@@ -202,10 +202,10 @@ fn task_board_hides_uuid_and_uses_status_marks() {
         find_row(&buf, "task-").is_none(),
         "任务看板不得渲染内部 task_id/uuid"
     );
-    assert!(find_row(&buf, "✔").is_some(), "Completed 必须用 `✔` 标记");
+    assert!(find_row(&buf, "✓").is_some(), "Completed 必须用非 Emoji `✓` 标记");
     assert!(find_row(&buf, "○").is_some(), "Pending 必须用 `○` 标记");
     assert!(
-        find_row(&buf, "[✔]").is_none(),
+        find_row(&buf, "[✓]").is_none(),
         "状态标记不得保留 `[ ]` 方括号形态"
     );
     assert!(

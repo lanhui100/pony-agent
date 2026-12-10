@@ -34,11 +34,11 @@ impl JobStatus {
         }
     }
 
-    /// 行首状态符号：与任务看板（`✔ ● ○ ✕`）同一套视觉语法。
+    /// 行首状态符号：与任务看板（`✓ ● ○ ✕`）同一套视觉语法。
     pub fn glyph(self) -> &'static str {
         match self {
             Self::Running => "●",
-            Self::Completed => "✔",
+            Self::Completed => "✓",
             Self::Failed => "✘",
             Self::Killed => "✕",
         }
@@ -294,7 +294,7 @@ pub(crate) fn styled_lines(state: &TuiState, selected: Option<usize>) -> Vec<Vec
 
 /// 单条作业的带样式片段：语义色图标 + 主文案 + 弱化时长；选中行铺 `SURFACE_SEL` + `▏` 选中条。
 ///
-/// 完成态 `✔` 走 `theme::CHECK`（恒灰）：勾选不参与语义色，避免整屏暖灰里出现彩色噪点。
+/// 完成态 `✓` 走 `theme::CHECK`（恒灰）：勾选不参与语义色，避免整屏暖灰里出现彩色噪点。
 fn job_spans(job: &JobViewRow, selection: RowSelection) -> Vec<Span<'static>> {
     let glyph_style = match job.status {
         JobStatus::Running => Style::default().fg(theme::ACCENT),

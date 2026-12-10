@@ -742,7 +742,7 @@ pub fn render_plan_panel_stub(f: &mut Frame<'_>, state: &TuiState) {
 /// W3：`/tasks`（及 Ctrl+T）的 Team 共享任务看板。
 ///
 /// 每行：`<状态符号> <subject> · ⛔n · 写域n`，右列 `@owner`；状态符号
-/// Completed `✔` / InProgress `●` / Pending `○` / Blocked `✕`。
+/// Completed `✓` / InProgress `●` / Pending `○` / Blocked `✕`。
 /// 只展示状态符号与标题，不展示内部 task_id（`TuiTask.id` 仅用于内部排障）。
 pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
     let Some(board) = state.task_board_state.as_ref() else {
@@ -804,7 +804,7 @@ pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
         for (idx, task) in board.tasks.iter().enumerate().take(end).skip(start) {
             let is_focused = idx == selected;
             let status_mark = match task.status {
-                TuiTaskStatus::Completed => "✔",
+                TuiTaskStatus::Completed => "✓",
                 TuiTaskStatus::InProgress => "●",
                 TuiTaskStatus::Pending => "○",
                 TuiTaskStatus::Blocked => "✕",

@@ -1577,13 +1577,13 @@ fn list_row_marked_matches_list_row_width_and_text() {
     for width in [0usize, 1, 5, 10] {
         let line = crate::tui::render::panels::list_row_marked(
             true,
-            ratatui::text::Span::styled("   ✔", Style::default().fg(theme::CHECK)),
+            ratatui::text::Span::styled("   ✓", Style::default().fg(theme::CHECK)),
             "subject",
             "@owner",
             width,
         );
         assert!(
-            text_of(&line).contains('✔'),
+            text_of(&line).contains('✓'),
             "窄宽度下标记仍必须渲染（width={width}）"
         );
     }

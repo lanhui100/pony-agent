@@ -498,3 +498,63 @@ fn status_line_dynamic_middle_budget_respects_overflow_and_narrow_drop_order() {
         str_width(&narrow_text)
     );
 }
+
+
+/// 回归守卫：Ctrl+T 任务抽屉四个页签（Goal / Tasks / Agents / Jobs）中的完成态勾选图标
+/// 必须统一使用非 Emoji 文本字符 `✓`（U+2713）且前景色恒为 `theme::CHECK`（灰），
+/// 禁止出现 `✔`（U+2714，在 macOS/Windows 等终端会被渲染为紫色/彩色 Emoji 而忽略 ANSI 灰色）。
+#[test]
+fn task_center_all_tabs_render_completed_check_as_non_emoji_gray() {
+    let mut state = TuiState::default();
+    state.set_goal(TuiGoal {
+        id: "goal-done".into(),
+        objective: "已完成目标".into(),
+        phase: GoalPhase::Completed,
+        activation: GoalActivation::Armed,
+        round_count: 2,
+        max_rounds: Some(5),
+        revision: 1,
+    });
+    state.todos_state = Some(vec![TuiTask {
+        id: "todo-done".into(),
+        subject: "已完成待办".into(),
+        status: TuiTaskStatus::Completed,
+        owner: None,
+        blocked_by: vec![],
+        write_scopes: vec![],
+    }]);
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "subagent-done".into(),
+        description: "已完成子代理".into(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+        started_at_ms: 0,
+        error: None,
+    }];
+    state.jobs_state = Some(jobs_panel::JobsViewState {
+        jobs: vec![job_row("job-done", jobs_panel::JobStatus::Completed)],
+    });
+
+    for tab in TaskCenterTab::ALL {
+        state.task_center = Some(TaskCenterState::open_tab(tab));
+        let rows = task_center::rows(&state);
+        let mut saw_check = false;
+        for row in &rows {
+            for span in row {
+                assert!(
+                    !span.content.contains('✔'),
+                    "{tab:?} 页签不得包含 Emoji 码位 `✔` (U+2714)，实际 span={span:?}"
+                );
+                if span.content.contains('✓') {
+                    saw_check = true;
+                    assert_eq!(
+                        span.style.fg,
+                        Some(theme::CHECK),
+                        "{tab:?} 页签的 `✓` 图标必须使用灰色 theme::CHECK，实际 style={:?}",
+                        span.style
+                    );
+                }
+            }
+        }
+        assert!(saw_check, "{tab:?} 页签应渲染至少一个完成态 `✓` 图标");
+    }
+}
