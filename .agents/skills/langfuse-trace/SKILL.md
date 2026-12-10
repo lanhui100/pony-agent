@@ -7,7 +7,9 @@ description: 何时用：用户说“查 trace / 看这次为什么这么答 / �
 
 ## 真相源
 
-- `bin/lf` —— 本技能唯一执行入口（python3 标准库，零第三方依赖）；命令语义以它为准
+- `bin/lf-trace` —— 本技能唯一执行入口（python3 标准库，零第三方依赖）；命令语义以它为准
+- `bin/lf` —— **门面命令**：`lf trace <子命令>` 转发到本技能、`lf eval <子命令>` 转发到
+  `langfuse-eval`；只做转发、不合并实现，因此 `lf trace` 永远不可能发出写请求
 - `manifests/observability/otel-edge/45-langfuse-read-route.yaml` —— 公网只读面的契约：
   白名单路径、`Method(GET|HEAD)` 约束、限流、复用证书；改路由前先读它
 - `.agents/skills/README.md` —— 技能五要素契约（本文格式的判据）
@@ -96,9 +98,9 @@ otel    <otel_trace_id 或“同 trace id”>
 自证命令（技能改动后必须跑）：
 
 ```bash
-python3 -m py_compile bin/lf && bash -n install.sh
-bin/lf health; echo "exit=$?"          # 期望 0
-bin/lf get <不存在的 id>; echo "exit=$?" # 期望 5
+python3 -m py_compile bin/lf-trace && bash -n install.sh
+bin/lf-trace health; echo "exit=$?"          # 期望 0
+bin/lf-trace get <不存在的 id>; echo "exit=$?" # 期望 5
 grep -rnE "(sk|pk)-lf-[A-Za-z0-9]{8,}" . ; echo "expect 0 hits"
 ```
 

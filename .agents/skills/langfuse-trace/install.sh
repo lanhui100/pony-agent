@@ -83,8 +83,8 @@ if [ "$GLOBAL" -eq 1 ] && [ -n "$REPO" ]; then
   exit 2
 fi
 
-if [ ! -f "$SRC/SKILL.md" ] || [ ! -f "$SRC/bin/lf" ]; then
-  printf '[%s] FAIL：源目录缺文件（需要 SKILL.md 与 bin/lf）：%s\n' "$PROG" "$SRC" >&2
+if [ ! -f "$SRC/SKILL.md" ] || [ ! -f "$SRC/bin/lf-trace" ]; then
+  printf '[%s] FAIL：源目录缺文件（需要 SKILL.md 与 bin/lf-trace）：%s\n' "$PROG" "$SRC" >&2
   exit 2
 fi
 
@@ -137,16 +137,21 @@ for f in SKILL.md README.md install.sh; do
     exit 2
   fi
 done
-if ! cp "$SRC/bin/lf" "$DEST/bin/lf" 2>/dev/null; then
-  printf '[%s] FAIL：复制失败 bin/lf\n' "$PROG" >&2
+if ! cp "$SRC/bin/lf-trace" "$DEST/bin/lf-trace" 2>/dev/null; then
+  printf '[%s] FAIL：复制失败 bin/lf-trace\n' "$PROG" >&2
   exit 2
 fi
-chmod +x "$DEST/bin/lf" 2>/dev/null || true
+chmod +x "$DEST/bin/lf-trace" 2>/dev/null || true
+# 门面命令（跨两个技能转发；单独装本技能时也带上，缺对端时会明确报错而不是静默）
+if [ -f "$SRC/bin/lf" ]; then
+  cp "$SRC/bin/lf" "$DEST/bin/lf" 2>/dev/null && chmod +x "$DEST/bin/lf" 2>/dev/null || true
+fi
 [ -f "$DEST/install.sh" ] && chmod +x "$DEST/install.sh" 2>/dev/null || true
 
 printf '[%s] 已安装 → %s\n' "$PROG" "$DEST"
 printf '[%s] 下一步：\n' "$PROG"
-printf '  %s/bin/lf --help\n' "$DEST"
-printf '  %s/bin/lf health\n' "$DEST"
+printf '  %s/bin/lf-trace --help\n' "$DEST"
+printf '  %s/bin/lf-trace health\n' "$DEST"
+printf '  %s/bin/lf trace health   # 门面（需同时装 langfuse-eval）\n' "$DEST"
 printf '  凭据：LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY（或本机秘密文件 / kubectl 读取）\n'
 exit 0

@@ -15,6 +15,11 @@ bin/lf-eval dataset pull eval-regression --json
 bin/lf-eval run bind --dataset eval-regression --run r1 --item <item_id> --trace <trace_id>
 bin/lf-eval score push --trace <id> --name eval.assert.pass --value true --data-type BOOLEAN
 bin/lf-eval score config-sync score-configs.json --dry-run
+
+# 门面命令（装了 langfuse-trace 时可用；只转发，不合并实现）
+bin/lf eval dataset ls
+bin/lf trace tree <trace_id>
+bin/lf health                 # 依次检查两者连通性
 ```
 
 - 这是**写入面**：host 解析顺序 `--host` > `LANGFUSE_EVAL_HOST` > `LANGFUSE_HOST` >
