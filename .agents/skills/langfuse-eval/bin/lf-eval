@@ -1,0 +1,1041 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""lf-eval —— Langfuse 评估闭环写入 CLI（python3 标准库，单文件，零第三方依赖）。
+
+评估闭环要落库的四件事：任务集（dataset）→ 用例（dataset item）→ 实验 run 绑定
+（dataset-run-item）→ L1/L2 打分（score）与打分项规范（score config）。
+
+设计红线：
+  * 这是**写入面**。只走集群内 Service（`--host` / `LANGFUSE_EVAL_HOST` / kubectl 解析）
+    或独立鉴权的 `/eval` 网关；公网只读路由按 `Method(GET|HEAD)` 封死，写请求到那里只会 405。
+  * 凭据只从环境变量 / 本机秘密文件 / k8s Secret 读取，**永不打印、永不进 argv**；
+    认证走 `Authorization: Basic` 头。
+  * 不提供 delete 子命令：Public API 对数据集与打分项规范是 405（删不掉），对条目/打分
+    即使有异步删除口，也属于人工处置范畴（见 SKILL.md「维护红线」）。
+  * 退出码：0 成功 / 2 用法或校验失败（含 config-sync 检出漂移）/ 3 认证失败 /
+    4 不可达 / 5 未找到。
+"""
+
+import argparse
+import base64
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_TIMEOUT = 10.0
+# 最后一档兜底：公网独立鉴权的写面网关（清单 50-langfuse-eval-write-route.yaml）。
+# 默认不假设它已开启；开启后凭据/鉴权由该网关自己管。
+DEFAULT_EVAL_HOST = "https://otel.ponyjob.top/eval"
+
+SECRETS_FILE = os.environ.get(
+    "LANGFUSE_SECRETS_FILE", "/etc/cluster-infra-secrets/observability-secrets"
+)
+K8S_NAMESPACE = "observability"
+K8S_SECRET = "observability-secrets"
+K8S_SERVICE = "langfuse-web"
+K8S_PORT = 3000
+K8S_PUBLIC_KEY = "LANGFUSE_INIT_PROJECT_PUBLIC_KEY"
+K8S_SECRET_KEY = "LANGFUSE_INIT_PROJECT_SECRET_KEY"
+
+DATA_TYPES = ("NUMERIC", "BOOLEAN", "CATEGORICAL")
+CONFIG_NAME_MAX = 35  # 实测：name 超过 35 字符 → HTTP 400
+# config-sync 能收敛的字段。dataType 实测**不可 PATCH**（服务端会丢弃该字段并回
+# "Request body cannot be empty"），只能当漂移报出来交人工。
+PATCHABLE_FIELDS = ("description", "minValue", "maxValue", "categories")
+
+EXIT_OK = 0
+EXIT_USAGE = 2
+EXIT_AUTH = 3
+EXIT_UNREACHABLE = 4
+EXIT_NOT_FOUND = 5
+
+
+def die(msg, code=EXIT_USAGE):
+    sys.stderr.write("lf-eval: %s\n" % msg)
+    raise SystemExit(code)
+
+
+def note(msg):
+    sys.stderr.write("lf-eval: %s\n" % msg)
+
+
+def dump_json(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
+
+
+def _short(text, limit=300):
+    text = " ".join((text or "").split())
+    return text[:limit]
+
+
+# ---------------------------------------------------------------- 凭据解析
+
+
+def _creds_from_env():
+    pub = os.environ.get("LANGFUSE_PUBLIC_KEY", "").strip()
+    sec = os.environ.get("LANGFUSE_SECRET_KEY", "").strip()
+    if pub and sec:
+        return pub, sec, "env"
+    return None
+
+
+def _parse_kv_file(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            raw = fh.read()
+    except (OSError, PermissionError):
+        return None
+    out = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        key, _, val = line.partition("=")
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
+            val = val[1:-1]
+        out[key.strip()] = val
+    return out
+
+
+def _creds_from_file():
+    kv = _parse_kv_file(SECRETS_FILE)
+    if not kv:
+        return None
+    pub = kv.get(K8S_PUBLIC_KEY) or kv.get("LANGFUSE_PUBLIC_KEY")
+    sec = kv.get(K8S_SECRET_KEY) or kv.get("LANGFUSE_SECRET_KEY")
+    if pub and sec:
+        return pub, sec, "file:%s" % SECRETS_FILE
+    return None
+
+
+def _kubectl(args, timeout=15):
+    """跑一次只读 kubectl；失败返回空串（静默降级，不打印 stderr 内容）。"""
+    try:
+        proc = subprocess.run(
+            ["kubectl"] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.decode("utf-8", "replace").strip()
+
+
+def _kubectl_secret_value(key):
+    """取 Secret 单键（base64），在 Python 内解码——密钥不进 argv/日志。"""
+    raw = _kubectl([
+        "-n", K8S_NAMESPACE, "get", "secret", K8S_SECRET,
+        "-o", "jsonpath={.data.%s}" % key,
+    ])
+    if not raw:
+        return ""
+    try:
+        return base64.b64decode(raw).decode("utf-8").strip()
+    except (ValueError, UnicodeDecodeError):
+        return ""
+
+
+def _creds_from_kubectl():
+    if not shutil.which("kubectl"):
+        return None
+    pub = _kubectl_secret_value(K8S_PUBLIC_KEY)
+    sec = _kubectl_secret_value(K8S_SECRET_KEY)
+    if pub and sec:
+        return pub, sec, "kubectl:%s/%s" % (K8S_NAMESPACE, K8S_SECRET)
+    return None
+
+
+def resolve_creds(required=True):
+    for fn in (_creds_from_env, _creds_from_file, _creds_from_kubectl):
+        got = fn()
+        if got:
+            return got
+    if not required:
+        return None
+    die(
+        "缺少 Langfuse 凭据。请设置 LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY，或提供可读的 "
+        "%s（键名 %s / %s），或确保 kubectl 可读 %s/%s。"
+        % (SECRETS_FILE, K8S_PUBLIC_KEY, K8S_SECRET_KEY, K8S_NAMESPACE, K8S_SECRET),
+        EXIT_USAGE,
+    )
+
+
+# ---------------------------------------------------------------- host 解析
+
+
+def _host_from_kubectl():
+    ip = _kubectl([
+        "-n", K8S_NAMESPACE, "get", "svc", K8S_SERVICE,
+        "-o", "jsonpath={.spec.clusterIP}",
+    ])
+    if ip and ip.lower() not in ("none", "<none>"):
+        return "http://%s:%d" % (ip, K8S_PORT), "kubectl:svc/%s" % K8S_SERVICE
+    return None
+
+
+def resolve_host(explicit=None):
+    """返回 (host, 来源)。优先级：--host > LANGFUSE_EVAL_HOST > LANGFUSE_HOST >
+    集群内 Service > 公网 /eval 网关。kubectl 不可用时静默降级。"""
+    if explicit:
+        return explicit, "--host"
+    for env_name in ("LANGFUSE_EVAL_HOST", "LANGFUSE_HOST"):
+        val = (os.environ.get(env_name) or "").strip()
+        if val:
+            return val, env_name
+    got = _host_from_kubectl()
+    if got:
+        return got
+    return DEFAULT_EVAL_HOST, "default:%s" % DEFAULT_EVAL_HOST
+
+
+def _is_cluster_local(host):
+    """集群内地址判定：RFC1918/loopback/link-local IP 或 *.svc / localhost 等。"""
+    try:
+        parsed = urllib.parse.urlsplit(host if "//" in host else "//" + host)
+        name = (parsed.hostname or "").strip("[]").lower()
+    except ValueError:
+        return False
+    if not name:
+        return False
+    if name in ("localhost", "host.docker.internal"):
+        return True
+    for suffix in (".svc", ".svc.cluster.local", ".cluster.local", ".internal", ".local"):
+        if name.endswith(suffix):
+            return True
+    try:
+        ip = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
+# ---------------------------------------------------------------- HTTP
+
+
+class Client(object):
+    def __init__(self, host, timeout):
+        if not re.match(r"^https?://", host or ""):
+            die("host 必须以 http:// 或 https:// 开头：%s" % host, EXIT_USAGE)
+        self.host = host.rstrip("/")
+        self.timeout = timeout
+        self._creds = None
+        # 集群内地址自动绕开 http_proxy：本机代理只做 CONNECT 隧道，明文 HTTP 转发会
+        # 直接回 501 forward_proxy_unsupported（实测）。公网 host 仍尊重代理环境变量。
+        self.proxy_bypassed = _is_cluster_local(self.host)
+        handlers = [urllib.request.ProxyHandler({})] if self.proxy_bypassed else []
+        self._opener = urllib.request.build_opener(*handlers)
+
+    def creds(self):
+        if self._creds is None:
+            self._creds = resolve_creds(required=False)
+        return self._creds
+
+    def request(self, method, path, body=None, params=None, auth=True):
+        url = self.host + path
+        if params:
+            pairs = []
+            for key, val in params.items():
+                if val is None:
+                    continue
+                pairs.append((key, val))
+            if pairs:
+                url += "?" + urllib.parse.urlencode(pairs)
+        data = None
+        headers = {"Accept": "application/json"}
+        if body is not None:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        if auth:
+            creds = self.creds()
+            if creds:
+                token = base64.b64encode(
+                    ("%s:%s" % (creds[0], creds[1])).encode("utf-8")
+                ).decode("ascii")
+                req.add_header("Authorization", "Basic " + token)
+        try:
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            self._fail(exc.code, raw.decode("utf-8", "replace"))
+        except urllib.error.URLError as exc:
+            die("不可达 %s：%s" % (self.host, exc.reason), EXIT_UNREACHABLE)
+        except (TimeoutError, OSError) as exc:
+            die("不可达 %s：%s" % (self.host, exc), EXIT_UNREACHABLE)
+        if not raw:
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            die("响应不是合法 JSON：%s" % exc, EXIT_UNREACHABLE)
+
+    def _fail(self, status, text):
+        if status in (401, 403):
+            die("认证失败（HTTP %d）：检查 key 是否属于该项目/是否已吊销。%s"
+                % (status, _short(text)), EXIT_AUTH)
+        if status == 404:
+            die("未找到（HTTP 404）：%s" % _short(text), EXIT_NOT_FOUND)
+        if status in (400, 409, 422):
+            die("请求被拒绝（HTTP %d）：%s" % (status, _short(text)), EXIT_USAGE)
+        hint = ""
+        if "forward_proxy" in text or "proxy" in text.lower():
+            hint = "（疑似被 http_proxy 拦截：把目标主机加入 no_proxy，或直接用集群内地址）"
+        die("请求失败（HTTP %d）：%s%s" % (status, _short(text), hint), EXIT_UNREACHABLE)
+
+    def paginate(self, path, params, page_size, key="data"):
+        """按 page/limit 翻页取全量；meta.totalPages 缺失时按“取不满一页即结束”收敛。"""
+        out = []
+        page = 1
+        while True:
+            query = dict(params or {})
+            query.update({"limit": page_size, "page": page})
+            data = self.request("GET", path, params=query) or {}
+            rows = data.get(key) or []
+            out.extend(rows)
+            meta = data.get("meta") or {}
+            total_pages = meta.get("totalPages")
+            if not rows or len(rows) < page_size:
+                break
+            if total_pages is not None and page >= int(total_pages):
+                break
+            page += 1
+            if page > 1000:  # 防呆：任何情况下不无限翻页
+                break
+        return out
+
+
+# ---------------------------------------------------------------- 小工具
+
+
+def _json_arg(text, flag):
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        die("%s 必须是合法 JSON（字符串要带引号，例如 '\"2+2\"'）：%s" % (flag, exc), EXIT_USAGE)
+
+
+def _quote(name):
+    return urllib.parse.quote(name, safe="")
+
+
+def _find_dataset(client, name):
+    """GET ?name= 实测是**模糊**匹配（会带回名字相近的库），必须客户端再精确比一次。"""
+    data = client.request(
+        "GET", "/api/public/v2/datasets", params={"name": name, "limit": 100}
+    ) or {}
+    for row in data.get("data") or []:
+        if row.get("name") == name:
+            return row
+    return None
+
+
+def _require_dataset(client, name):
+    ds = _find_dataset(client, name)
+    if not ds:
+        die("数据集不存在：%s（先用 dataset create 建库，或 dataset ls 看全量）" % name,
+            EXIT_NOT_FOUND)
+    return ds
+
+
+class ScoreError(Exception):
+    """batch 模式下不直接退出：把失败原因带回调用方，继续跑完剩余条目。"""
+
+
+def _score_bad(msg, strict):
+    if strict:
+        die(msg, EXIT_USAGE)
+    raise ScoreError(msg)
+
+
+def _parse_float(text, flag, strict=True):
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        _score_bad("%s 必须是数字：%s" % (flag, text), strict)
+
+
+_BOOL_TRUE = ("true", "1", "yes", "y", "on", "t")
+_BOOL_FALSE = ("false", "0", "no", "n", "off", "f")
+
+
+def _normalize_bool(text, flag, strict=True):
+    val = str(text).strip().lower()
+    if val in _BOOL_TRUE:
+        return 1
+    if val in _BOOL_FALSE:
+        return 0
+    _score_bad("%s 只接受 true/false/1/0（实测 API 的 BOOLEAN value 必须是数字 1/0）：%s"
+               % (flag, text), strict)
+
+
+def build_score_payload(trace_id, name, value, data_type, string_value, comment, metadata,
+                        strict=True):
+    """按实测语义组 score 请求体。
+
+    * NUMERIC：`value` 数字
+    * BOOLEAN：`value` 必须是数字 1/0（传 true 会被 400 拒）
+    * CATEGORICAL：`value` 必须是**分类标签字符串**（传数字会被 400 拒）；不带 configId
+      时服务端把 value 记成 0、stringValue 记成标签（实测）
+    """
+    def bad(msg):
+        _score_bad(msg, strict)
+
+    if not trace_id:
+        bad("缺少 trace id（--trace）")
+    if not name:
+        bad("缺少打分项名称（--name）")
+    dt = (data_type or "NUMERIC").upper()
+    if dt not in DATA_TYPES:
+        bad("--data-type 只接受 %s：%s" % ("|".join(DATA_TYPES), data_type))
+    payload = {"traceId": trace_id, "name": name, "dataType": dt}
+    if dt == "NUMERIC":
+        payload["value"] = _parse_float(value, "--value", strict)
+        if string_value:
+            bad("NUMERIC 打分不接受 --string-value（那是 CATEGORICAL 的）")
+    elif dt == "BOOLEAN":
+        payload["value"] = _normalize_bool(value, "--value", strict)
+        if string_value:
+            bad("BOOLEAN 打分不接受 --string-value")
+    else:
+        if not string_value:
+            bad("CATEGORICAL 必须给 --string-value <分类标签>"
+                "（实测 API 的 value 要传标签字符串）")
+        payload["value"] = string_value
+        payload["stringValue"] = string_value
+    if comment:
+        payload["comment"] = comment
+    if metadata:
+        payload["metadata"] = metadata
+    return payload
+
+
+# ---------------------------------------------------------------- 子命令：health
+
+
+def cmd_health(client, args):
+    data = client.request("GET", "/api/public/health", auth=False)
+    if args.json:
+        dump_json(data)
+        return EXIT_OK
+    version = (data or {}).get("version", "?")
+    status = (data or {}).get("status", "?")
+    creds = client.creds() or ("?", "?", "none")
+    print("%s langfuse %s host=%s" % (status, version, client.host))
+    print("host 来源   %s" % args.host_source)
+    print("凭据来源   %s" % creds[2])
+    print("代理       %s" % ("直连（集群内地址，已忽略 http_proxy）"
+                            if client.proxy_bypassed else "遵循 http_proxy/https_proxy"))
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------- 子命令：dataset
+
+
+def cmd_dataset_ls(client, args):
+    data = client.request(
+        "GET", "/api/public/v2/datasets", params={"limit": args.limit, "page": args.page}
+    ) or {}
+    if args.json:
+        dump_json(data)
+        return EXIT_OK
+    rows = data.get("data") or []
+    meta = data.get("meta") or {}
+    if not rows:
+        print("（无数据集；page=%s limit=%s）" % (args.page, args.limit))
+        return EXIT_OK
+    for row in rows:
+        print("%-40s id=%s updated=%s"
+              % ((row.get("name") or "-")[:40], row.get("id") or "-",
+                 (row.get("updatedAt") or "-")[:19]))
+    if meta:
+        print("-- page=%s/%s total=%s" % (meta.get("page", "?"),
+                                          meta.get("totalPages", "?"),
+                                          meta.get("totalItems", "?")))
+    return EXIT_OK
+
+
+def cmd_dataset_create(client, args):
+    if not args.name:
+        die("缺少数据集名", EXIT_USAGE)
+    existing = _find_dataset(client, args.name)
+    if existing:
+        if args.json:
+            dump_json(existing)
+            return EXIT_OK
+        print("已存在（复用，未重复创建）：%s id=%s" % (args.name, existing.get("id")))
+        return EXIT_OK
+    body = {"name": args.name}
+    if args.description is not None:
+        body["description"] = args.description
+    if args.metadata is not None:
+        body["metadata"] = _json_arg(args.metadata, "--metadata")
+    created = client.request("POST", "/api/public/v2/datasets", body=body) or {}
+    if args.json:
+        dump_json(created)
+        return EXIT_OK
+    print("created %s id=%s" % (created.get("name") or args.name, created.get("id") or "-"))
+    return EXIT_OK
+
+
+def cmd_dataset_pull(client, args):
+    if not args.name:
+        die("缺少数据集名", EXIT_USAGE)
+    items = client.paginate(
+        "/api/public/dataset-items", {"datasetName": args.name}, args.limit
+    )
+    if args.out:
+        try:
+            with open(args.out, "w", encoding="utf-8") as fh:
+                json.dump(items, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+        except OSError as exc:
+            die("写入 %s 失败：%s" % (args.out, exc), EXIT_USAGE)
+    if args.json:
+        dump_json(items)
+        return EXIT_OK
+    if args.out:
+        print("wrote %d items → %s" % (len(items), args.out))
+        return EXIT_OK
+    if not items:
+        print("（数据集为空：%s）" % args.name)
+        return EXIT_OK
+    for item in items:
+        print("%s  %-10s input=%s  expected=%s"
+              % (item.get("id") or "-", item.get("status") or "-",
+                 _short(json.dumps(item.get("input"), ensure_ascii=False), 60),
+                 _short(json.dumps(item.get("expectedOutput"), ensure_ascii=False), 40)))
+    print("-- total=%d" % len(items))
+    return EXIT_OK
+
+
+def cmd_dataset_add(client, args):
+    if not args.name:
+        die("缺少数据集名", EXIT_USAGE)
+    if bool(args.input) == bool(args.from_trace):
+        die("--input 与 --from-trace 必须二选一", EXIT_USAGE)
+    body = {"datasetName": args.name}
+    if args.from_trace:
+        trace = client.request("GET", "/api/public/traces/" + _quote(args.from_trace)) or {}
+        if "input" not in trace or trace.get("input") is None:
+            die("该 trace 没有 input 字段，无法沉淀为用例：%s" % args.from_trace, EXIT_USAGE)
+        body["input"] = trace.get("input")
+        body["sourceTraceId"] = args.from_trace
+    else:
+        body["input"] = _json_arg(args.input, "--input")
+    if args.expected is not None:
+        body["expectedOutput"] = _json_arg(args.expected, "--expected")
+    if args.meta is not None:
+        body["metadata"] = _json_arg(args.meta, "--meta")
+    item = client.request("POST", "/api/public/dataset-items", body=body) or {}
+    if args.json:
+        dump_json(item)
+        return EXIT_OK
+    print("added item=%s dataset=%s status=%s%s"
+          % (item.get("id") or "-", item.get("datasetName") or args.name,
+             item.get("status") or "-",
+             " sourceTrace=" + args.from_trace if args.from_trace else ""))
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------- 子命令：run
+
+
+def cmd_run_bind(client, args):
+    body = {"runName": args.run, "datasetItemId": args.item, "traceId": args.trace}
+    if args.meta is not None:
+        body["metadata"] = _json_arg(args.meta, "--meta")
+    data = client.request("POST", "/api/public/dataset-run-items", body=body) or {}
+    if args.json:
+        dump_json(data)
+        return EXIT_OK
+    print("bound item=%s run=%s runId=%s trace=%s"
+          % (data.get("datasetItemId") or args.item, data.get("datasetRunName") or args.run,
+             data.get("datasetRunId") or "-", data.get("traceId") or args.trace))
+    return EXIT_OK
+
+
+def cmd_run_ls(client, args):
+    data = client.request(
+        "GET", "/api/public/datasets/%s/runs" % _quote(args.dataset)
+    ) or {}
+    if args.json:
+        dump_json(data)
+        return EXIT_OK
+    rows = data.get("data") or []
+    meta = data.get("meta") or {}
+    if not rows:
+        print("（该数据集还没有 run：%s）" % args.dataset)
+        return EXIT_OK
+    for row in rows:
+        print("%-30s id=%s created=%s meta=%s"
+              % ((row.get("name") or "-")[:30], row.get("id") or "-",
+                 (row.get("createdAt") or "-")[:19],
+                 _short(json.dumps(row.get("metadata"), ensure_ascii=False), 40)))
+    if meta:
+        print("-- page=%s/%s total=%s" % (meta.get("page", "?"),
+                                          meta.get("totalPages", "?"),
+                                          meta.get("totalItems", "?")))
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------- 子命令：score
+
+
+def cmd_score_push(client, args):
+    payload = build_score_payload(
+        args.trace, args.name, args.value, args.data_type,
+        args.string_value, args.comment, None,
+    )
+    data = client.request("POST", "/api/public/scores", body=payload) or {}
+    if args.json:
+        dump_json(data)
+        return EXIT_OK
+    print("score ok id=%s trace=%s name=%s dataType=%s value=%s"
+          % (data.get("id") or "-", args.trace, payload["name"], payload["dataType"],
+             json.dumps(payload["value"], ensure_ascii=False)))
+    return EXIT_OK
+
+
+def _load_batch_records(path):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        die("读不了打分文件 %s：%s" % (path, exc), EXIT_USAGE)
+    text = raw.strip()
+    if not text:
+        die("打分文件为空：%s" % path, EXIT_USAGE)
+    if text.startswith("["):
+        try:
+            records = json.loads(text)
+        except ValueError as exc:
+            die("打分文件不是合法 JSON 数组：%s" % exc, EXIT_USAGE)
+    else:
+        records = []
+        for lineno, line in enumerate(text.splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                records.append(json.loads(line))
+            except ValueError as exc:
+                die("第 %d 行不是合法 JSON（jsonl 每行一个对象）：%s" % (lineno, exc), EXIT_USAGE)
+    if not isinstance(records, list):
+        die("打分文件必须是对象数组（json）或每行一个对象（jsonl）", EXIT_USAGE)
+    return records
+
+
+def cmd_score_batch(client, args):
+    records = _load_batch_records(args.file)
+    ok = 0
+    failures = []
+    first_fail_code = None
+    for idx, rec in enumerate(records):
+        label = "第 %d 条" % (idx + 1)
+        if not isinstance(rec, dict):
+            failures.append((label, "不是对象"))
+            first_fail_code = first_fail_code or EXIT_USAGE
+            continue
+        trace_id = rec.get("traceId") or rec.get("trace")
+        name = rec.get("name") or rec.get("metric")
+        value = rec.get("value")
+        data_type = rec.get("dataType") or rec.get("data_type")
+        string_value = rec.get("stringValue") or rec.get("string_value")
+        try:
+            payload = build_score_payload(trace_id, name, value, data_type,
+                                          string_value, rec.get("comment"),
+                                          rec.get("metadata"), strict=False)
+        except ScoreError as exc:
+            failures.append((label, str(exc)))
+            first_fail_code = first_fail_code or EXIT_USAGE
+            continue
+        try:
+            data = client.request("POST", "/api/public/scores", body=payload) or {}
+        except SystemExit as exc:
+            failures.append((label, "HTTP 失败（exit %s）" % exc.code))
+            first_fail_code = first_fail_code or (exc.code or EXIT_UNREACHABLE)
+            continue
+        ok += 1
+        if args.json:
+            print(json.dumps({"index": idx + 1, "id": data.get("id"),
+                              "name": payload["name"]}, ensure_ascii=False))
+    for label, reason in failures:
+        sys.stderr.write("lf-eval: failed %s：%s\n" % (label, reason))
+    print("ok=%d failed=%d" % (ok, len(failures)))
+    return EXIT_OK if not failures else (first_fail_code or EXIT_UNREACHABLE)
+
+
+# ---------------------------------------------------------------- 子命令：config-sync
+
+
+def _norm_categories(cats):
+    if not cats:
+        return None
+    out = []
+    for cat in cats:
+        if not isinstance(cat, dict):
+            return cats
+        out.append({"label": cat.get("label"), "value": cat.get("value")})
+    return sorted(out, key=lambda c: (str(c.get("label")), c.get("value") or 0))
+
+
+def _num_eq(left, right):
+    if left is None and right is None:
+        return True
+    if left is None or right is None:
+        return False
+    try:
+        return abs(float(left) - float(right)) < 1e-9
+    except (TypeError, ValueError):
+        return left == right
+
+
+def _validate_config_entry(entry, idx):
+    where = "第 %d 条" % (idx + 1)
+    if not isinstance(entry, dict):
+        die("%s不是对象" % where, EXIT_USAGE)
+    unknown = set(entry) - {"name", "dataType", "minValue", "maxValue",
+                            "categories", "description"}
+    if unknown:
+        die("%s有未知字段 %s（只认 name/dataType/minValue/maxValue/categories/description）"
+            % (where, sorted(unknown)), EXIT_USAGE)
+    name = entry.get("name")
+    if not name or not isinstance(name, str):
+        die("%s缺 name" % where, EXIT_USAGE)
+    if len(name) > CONFIG_NAME_MAX:
+        die("%s的 name 超长（%d > %d，实测 API 上限 %d）：%s"
+            % (where, len(name), CONFIG_NAME_MAX, CONFIG_NAME_MAX, name), EXIT_USAGE)
+    data_type = (entry.get("dataType") or "").upper()
+    if data_type not in DATA_TYPES:
+        # 实测：服务端**不校验** dataType（传 TEXT 也 200），所以这一层必须自己拦。
+        die("%s的 dataType 只接受 %s：%s"
+            % (where, "|".join(DATA_TYPES), entry.get("dataType")), EXIT_USAGE)
+    cats = entry.get("categories")
+    if data_type == "CATEGORICAL":
+        if not isinstance(cats, list) or not cats:
+            die("%s是 CATEGORICAL，必须给非空 categories（[{label,value}]）" % where, EXIT_USAGE)
+        for cat in cats:
+            if not isinstance(cat, dict) or "label" not in cat or "value" not in cat:
+                die("%s的 categories 元素必须是 {label,value}" % where, EXIT_USAGE)
+    elif cats not in (None, []):
+        die("%s是 %s，不该带 categories" % (where, data_type), EXIT_USAGE)
+    for field in ("minValue", "maxValue"):
+        if entry.get(field) is not None and not isinstance(entry[field], (int, float)):
+            die("%s的 %s 必须是数字" % (where, field), EXIT_USAGE)
+    return {
+        "name": name,
+        "dataType": data_type,
+        "description": entry.get("description"),
+        "minValue": entry.get("minValue"),
+        "maxValue": entry.get("maxValue"),
+        "categories": _norm_categories(cats) if data_type == "CATEGORICAL" else None,
+    }
+
+
+def cmd_score_config_sync(client, args):
+    try:
+        with open(args.file, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except OSError as exc:
+        die("读不了规范文件 %s：%s" % (args.file, exc), EXIT_USAGE)
+    except ValueError as exc:
+        die("规范文件不是合法 JSON：%s" % exc, EXIT_USAGE)
+    if not isinstance(raw, list):
+        die("规范文件必须是对象数组", EXIT_USAGE)
+    desired = [_validate_config_entry(entry, idx) for idx, entry in enumerate(raw)]
+
+    existing = client.paginate("/api/public/score-configs", {}, 100)
+    by_name = {}
+    for cfg in existing:
+        # 已归档的规范视为“已处置”：不参与计数，否则人工归档掉的多余项会一直算漂移。
+        if cfg.get("isArchived"):
+            continue
+        by_name.setdefault(cfg.get("name"), []).append(cfg)
+
+    drifts = []
+    plan = []
+    for want in desired:
+        matches = by_name.get(want["name"]) or []
+        if len(matches) > 1:
+            drifts.append(
+                "drift: name=%s count=%d ids=%s → 同名多条，不猜不合并。"
+                "处置：PATCH /api/public/score-configs/<id> {\"isArchived\":true} 归档多余项"
+                "（实测 200；已归档项不计入漂移），Public API 无删除口"
+                % (want["name"], len(matches), [c.get("id") for c in matches])
+            )
+            continue
+        if not matches:
+            plan.append({"action": "create", "name": want["name"], "body": {
+                "name": want["name"], "dataType": want["dataType"],
+                **{k: want[k] for k in ("description", "minValue", "maxValue", "categories")
+                   if want[k] is not None},
+            }})
+            continue
+        current = matches[0]
+        if (current.get("dataType") or "").upper() != want["dataType"]:
+            drifts.append(
+                "drift: name=%s dataType 现状=%s 期望=%s → dataType 不可 PATCH"
+                "（实测服务端丢弃该字段），需人工重建"
+                % (want["name"], current.get("dataType"), want["dataType"])
+            )
+            continue
+        patch = {}
+        for field in PATCHABLE_FIELDS:
+            want_val = want[field]
+            have = current.get(field)
+            # 文件里省略（或显式 null）= 该字段不校验：PATCH 不接受 null（实测 400），
+            # 所以"清空字段"不在本命令的能力范围内，交人工处置。
+            if want_val is None:
+                continue
+            if field == "categories":
+                if _norm_categories(have) != want_val:
+                    patch[field] = want_val
+            elif field in ("minValue", "maxValue"):
+                if not _num_eq(have, want_val):
+                    patch[field] = want_val
+            elif (have or None) != want_val:
+                patch[field] = want_val
+        if patch:
+            plan.append({"action": "patch", "name": want["name"],
+                         "id": current.get("id"), "body": patch, "current": current})
+        else:
+            plan.append({"action": "ok", "name": want["name"]})
+
+    for line in drifts:
+        print(line)
+    if drifts:
+        note("检出 %d 条漂移，未做任何写入（先人工收敛再重跑）" % len(drifts))
+        return EXIT_USAGE
+
+    created = patched = unchanged = 0
+    for step in plan:
+        if step["action"] == "create":
+            if args.dry_run:
+                print("create: %s dataType=%s %s"
+                      % (step["name"], step["body"]["dataType"],
+                         _short(json.dumps({k: v for k, v in step["body"].items()
+                                            if k not in ("name", "dataType")},
+                                           ensure_ascii=False), 120)))
+                continue
+            data = client.request("POST", "/api/public/score-configs",
+                                  body=step["body"]) or {}
+            created += 1
+            print("create: %s id=%s" % (step["name"], data.get("id") or "-"))
+        elif step["action"] == "patch":
+            if args.dry_run:
+                print("patch:  %s id=%s %s" % (step["name"], step["id"],
+                                               _short(json.dumps(step["body"],
+                                                                 ensure_ascii=False), 160)))
+                continue
+            client.request("PATCH", "/api/public/score-configs/" + _quote(step["id"]),
+                           body=step["body"])
+            patched += 1
+            print("patch:  %s id=%s fields=%s"
+                  % (step["name"], step["id"], ",".join(sorted(step["body"]))))
+        else:
+            unchanged += 1
+            if args.dry_run:
+                print("ok:     %s（无差异）" % step["name"])
+    if args.json:
+        dump_json({"drift": drifts, "plan": plan,
+                   "created": created, "patched": patched, "unchanged": unchanged})
+        return EXIT_OK
+    if args.dry_run:
+        print("-- dry-run：create=%d patch=%d unchanged=%d（未写入）"
+              % (sum(1 for s in plan if s["action"] == "create"),
+                 sum(1 for s in plan if s["action"] == "patch"), unchanged))
+    else:
+        print("-- config-sync ok：created=%d patched=%d unchanged=%d"
+              % (created, patched, unchanged))
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------- CLI
+
+
+def split_globals(argv):
+    """把 --host / --timeout / --json 从任意位置提出来（子命令前后都能写）。"""
+    rest, host, timeout, as_json = [], None, None, False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--json":
+            as_json = True
+            i += 1
+            continue
+        if arg == "--host" and i + 1 < len(argv):
+            host = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--host="):
+            host = arg.split("=", 1)[1]
+            i += 1
+            continue
+        if arg == "--timeout" and i + 1 < len(argv):
+            timeout = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--timeout="):
+            timeout = arg.split("=", 1)[1]
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+    return rest, host, timeout, as_json
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="lf-eval",
+        description="Langfuse 评估闭环写入 CLI（dataset / run / score / score config）",
+        epilog="全局选项可放在子命令前后：--host / --timeout / --json。"
+               "本技能是写入面，只走集群内 Service 或独立鉴权的 /eval 网关。",
+    )
+    parser.add_argument("--host", help="Langfuse 地址（默认按 LANGFUSE_EVAL_HOST > "
+                                       "LANGFUSE_HOST > 集群内 Service > %s）" % DEFAULT_EVAL_HOST)
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
+                        help="HTTP 超时秒数（默认 10）")
+    parser.add_argument("--json", action="store_true", help="输出 API 原始 JSON（pretty）")
+    sub = parser.add_subparsers(dest="cmd", metavar="<command>")
+
+    sub.add_parser("health", help="连通性 + host 来源 + 凭据来源")
+
+    p_ds = sub.add_parser("dataset", help="任务集（dataset）操作")
+    ds = p_ds.add_subparsers(dest="dataset_cmd", metavar="<action>")
+
+    p = ds.add_parser("ls", help="列数据集")
+    p.add_argument("--limit", type=int, default=20, help="每页条数（默认 20）")
+    p.add_argument("--page", type=int, default=1, help="页码（默认 1）")
+
+    p = ds.add_parser("create", help="建数据集（已存在则复用）")
+    p.add_argument("name", help="数据集名")
+    p.add_argument("--description", help="描述")
+    p.add_argument("--metadata", help="JSON 对象")
+
+    p = ds.add_parser("pull", help="分页取全部用例（供本地 Runner 消费）")
+    p.add_argument("name", help="数据集名")
+    p.add_argument("--limit", type=int, default=100, help="每页条数（默认 100，上限 100）")
+    p.add_argument("--out", help="把 item 数组写进该文件")
+
+    p = ds.add_parser("add", help="加一条用例（--input 或 --from-trace 二选一）")
+    p.add_argument("name", help="数据集名")
+    p.add_argument("--input", help="输入 JSON")
+    p.add_argument("--from-trace", dest="from_trace", help="从该 trace 的 input 沉淀用例")
+    p.add_argument("--expected", help="期望输出 JSON")
+    p.add_argument("--meta", help="metadata JSON")
+
+    p_run = sub.add_parser("run", help="实验 run 操作")
+    rs = p_run.add_subparsers(dest="run_cmd", metavar="<action>")
+
+    p = rs.add_parser("bind", help="把 trace 绑定到某次 run 的某条用例")
+    p.add_argument("--dataset", required=True, help="数据集名")
+    p.add_argument("--run", required=True, help="run 名")
+    p.add_argument("--item", required=True, help="dataset item id")
+    p.add_argument("--trace", required=True, help="trace id")
+    p.add_argument("--meta", help="metadata JSON")
+
+    p = rs.add_parser("ls", help="列某数据集的 run")
+    p.add_argument("dataset", help="数据集名")
+
+    p_score = sub.add_parser("score", help="打分（L1/L2）与打分项规范")
+    sc = p_score.add_subparsers(dest="score_cmd", metavar="<action>")
+
+    p = sc.add_parser("push", help="写一条打分")
+    p.add_argument("--trace", required=True, help="trace id")
+    p.add_argument("--name", required=True, help="打分项名称")
+    p.add_argument("--value", required=True,
+                   help="NUMERIC 数字 / BOOLEAN true|false|1|0 / CATEGORICAL 忽略（用 --string-value）")
+    p.add_argument("--data-type", dest="data_type", default="NUMERIC",
+                   help="NUMERIC（默认）| BOOLEAN | CATEGORICAL")
+    p.add_argument("--string-value", dest="string_value",
+                   help="CATEGORICAL 的分类标签（必填）")
+    p.add_argument("--comment", help="评语")
+
+    p = sc.add_parser("batch", help="批量打分（json 数组或 jsonl）")
+    p.add_argument("--file", required=True, help="打分文件")
+
+    p = sc.add_parser("config-sync", help="按文件收敛打分项规范（幂等）")
+    p.add_argument("file", help="规范文件（对象数组）")
+    p.add_argument("--dry-run", dest="dry_run", action="store_true",
+                   help="只打印将执行的动作，不写入")
+
+    return parser
+
+
+def main(argv):
+    argv, host_flag, timeout_flag, json_flag = split_globals(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if timeout_flag is not None:
+        try:
+            args.timeout = float(timeout_flag)
+        except ValueError:
+            die("--timeout 必须是秒数：%s" % timeout_flag, EXIT_USAGE)
+    if json_flag:
+        args.json = True
+    if args.timeout <= 0:
+        die("--timeout 必须 > 0", EXIT_USAGE)
+    if not args.cmd:
+        parser.print_help(sys.stderr)
+        return EXIT_USAGE
+
+    if args.cmd == "dataset":
+        if not getattr(args, "dataset_cmd", None):
+            die("dataset 需要子动作：ls | create | pull | add", EXIT_USAGE)
+        if args.dataset_cmd == "ls":
+            if args.limit < 1 or args.limit > 100:
+                die("--limit 取值范围 1-100", EXIT_USAGE)
+            if args.page < 1:
+                die("--page 必须 ≥ 1", EXIT_USAGE)
+        if args.dataset_cmd == "pull":
+            if args.limit < 1 or args.limit > 100:
+                die("--limit 取值范围 1-100", EXIT_USAGE)
+    elif args.cmd == "run":
+        if not getattr(args, "run_cmd", None):
+            die("run 需要子动作：bind | ls", EXIT_USAGE)
+    elif args.cmd == "score":
+        if not getattr(args, "score_cmd", None):
+            die("score 需要子动作：push | batch | config-sync", EXIT_USAGE)
+
+    host, host_source = resolve_host(host_flag)
+    args.host_source = host_source
+    client = Client(host, args.timeout)
+
+    if args.cmd == "health":
+        return cmd_health(client, args)
+    if args.cmd == "dataset":
+        handler = {
+            "ls": cmd_dataset_ls,
+            "create": cmd_dataset_create,
+            "pull": cmd_dataset_pull,
+            "add": cmd_dataset_add,
+        }[args.dataset_cmd]
+        return handler(client, args)
+    if args.cmd == "run":
+        handler = {"bind": cmd_run_bind, "ls": cmd_run_ls}[args.run_cmd]
+        return handler(client, args)
+    handler = {
+        "push": cmd_score_push,
+        "batch": cmd_score_batch,
+        "config-sync": cmd_score_config_sync,
+    }[args.score_cmd]
+    return handler(client, args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
