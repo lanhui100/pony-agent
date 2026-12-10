@@ -144,6 +144,19 @@ watch(
   { immediate: true }
 );
 
+// 多 Agent / 任务看板在当前会话首次出现且用户尚未手动选择其他面板时自动展开，避免运行态进度被折叠隐藏。
+watch(
+  [hasSubagents, hasTeamTasks],
+  ([nextSubagents, nextTasks], [prevSubagents, prevTasks]) => {
+    if (workspacePanelsStore.activePanel) return;
+    if (nextSubagents && !prevSubagents) {
+      workspacePanelsStore.activePanel = "roster";
+    } else if (nextTasks && !prevTasks) {
+      workspacePanelsStore.activePanel = "tasks";
+    }
+  }
+);
+
 onMounted(() => {
   // 在侧边栏顶层托管轮询：即使初始会话无队友/子智能体/后台任务，运行中途新派生时也能及时感知。
   teamStore.startPolling();

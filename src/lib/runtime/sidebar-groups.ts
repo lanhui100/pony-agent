@@ -40,8 +40,15 @@ function byRecencyThenId(left: SessionOverview, right: SessionOverview): number 
   return left.conversationId < right.conversationId ? -1 : 1;
 }
 
-/** 存活判定：归档过滤的唯一入口（缺省 undefined ⇒ 存活；showArchived 为 true 时全显示）。 */
+/** 与后端 `pony_storage::session::is_main_session_id` 对齐：排除内部队友/子智能体会话。 */
+export function isMainSessionId(conversationId?: string | null): boolean {
+  const id = (conversationId ?? "").trim();
+  return !id.startsWith("team-") && !id.startsWith("teammate-") && !id.startsWith("subagent-");
+}
+
+/** 存活判定：归档与内部子会话过滤的唯一入口（缺省 undefined ⇒ 存活；showArchived 为 true 时显示归档）。 */
 export function isVisibleSession(session: SessionOverview, showArchived = false): boolean {
+  if (!isMainSessionId(session.conversationId)) return false;
   return showArchived || !session.archived;
 }
 
