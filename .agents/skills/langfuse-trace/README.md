@@ -16,9 +16,13 @@ bin/lf eval dataset ls
 bin/lf health                 # 依次检查两者连通性
 ```
 
-- 默认入口 `https://otel.ponyjob.top`（只读面，`Method(GET|HEAD)` 限定）；`--host` 或
-  `LANGFUSE_HOST` 可覆盖，直连集群内 Service 用 `--host http://10.43.11.9:3000`。
-- 凭据：`LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` → `/etc/cluster-infra-secrets/observability-secrets`
-  → `kubectl -n observability get secret observability-secrets`。密钥永不打印、永不入库。
-- 退出码：0 成功 / 2 用法 / 3 认证 / 4 不可达 / 5 未找到。
+- 环境无关：默认入口 `https://otel.ponyjob.top`（只读面，`Method(GET|HEAD)` 限定）；
+  覆盖顺序 `--host` > `LANGFUSE_TRACE_HOST` > `LANGFUSE_HOST` > 默认，
+  例：`bin/lf-trace --host http://127.0.0.1:3000 health`。
+- 凭据（三档，全在本机）：`LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` →
+  `LANGFUSE_CREDENTIALS_FILE` 指向的文件 → `${XDG_CONFIG_HOME:-$HOME/.config}/langfuse/credentials`
+  （每行 `KEY=VALUE`，建议 `chmod 600`）。密钥永不打印、永不入库。
+- 私有地址（loopback / RFC1918 / `*.local` / 无点主机名）自动绕开 `http_proxy`；
+  公网 host 仍尊重代理环境变量。
+- 退出码：0 成功 / 2 用法（含缺凭据）/ 3 认证 / 4 不可达 / 5 未找到。
 - 完整契约与校准样例见 `SKILL.md`。

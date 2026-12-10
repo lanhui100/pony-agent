@@ -16,7 +16,7 @@
 #   2 用法错误（未知参数、缺依赖、无法写入）
 #
 # 纪律：本脚本只复制技能文件，**不写任何凭据**；凭据只由 lf 在运行时从
-#   环境变量 / 秘密文件 / k8s Secret 读取。
+#   环境变量 / 本机凭据文件读取（见 SKILL.md「凭据」）。
 # ============================================================
 set -u
 
@@ -153,5 +153,5 @@ printf '[%s] 下一步：\n' "$PROG"
 printf '  %s/bin/lf-trace --help\n' "$DEST"
 printf '  %s/bin/lf-trace health\n' "$DEST"
 printf '  %s/bin/lf trace health   # 门面（需同时装 langfuse-eval）\n' "$DEST"
-printf '  凭据：LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY（或本机秘密文件 / kubectl 读取）\n'
+printf '  凭据：LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY，或 %s/.config/langfuse/credentials（chmod 600）\n' "$HOME"
 exit 0
