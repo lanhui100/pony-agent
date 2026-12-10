@@ -6,9 +6,14 @@
 bash install.sh            # 装到 <repo>/.agents/skills/langfuse-trace
 bash install.sh --global   # 装到 ~/.agents/skills/langfuse-trace
 
-bin/lf health
-bin/lf ls --since 24h --limit 10
-bin/lf tree <trace_id>
+bin/lf-trace health
+bin/lf-trace ls --since 24h --limit 10
+bin/lf-trace tree <trace_id>
+
+# 门面命令（装了 langfuse-eval 时可用；只转发，不合并实现）
+bin/lf trace tree <trace_id>
+bin/lf eval dataset ls
+bin/lf health                 # 依次检查两者连通性
 ```
 
 - 默认入口 `https://otel.ponyjob.top`（只读面，`Method(GET|HEAD)` 限定）；`--host` 或

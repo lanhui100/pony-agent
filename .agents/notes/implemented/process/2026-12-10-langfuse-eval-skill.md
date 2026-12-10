@@ -24,6 +24,10 @@ Status: implemented
   由 `toggle-langfuse-eval-route.sh --enable` 显式翻闸，授权 = tailnet/集群网段 `ipAllowList` + 项目 key）。
 - 只读面红线不动：`langfuse-trace` 仍只走 `GET/HEAD` 白名单路由，本技能不提供读 trace 的路径。
 
+- **用户面一个入口**：`lf trace …` → `bin/lf-trace`（只读）、`lf eval …` → `bin/lf-eval`（写入）、
+  `lf health` 依次检查两者。门面只做 exec 转发、不合并实现——只读侧代码里不存在写子命令，因此
+  `lf trace` 结构上不可能写 Langfuse。只读 CLI 由 `bin/lf` 更名为 `bin/lf-trace`，名字让位给门面。
+
 ## Alternatives considered
 
 1. **在 `langfuse-trace` 里加写子命令**：该技能的 SKILL.md 明确承诺「不提供任何写子命令」，

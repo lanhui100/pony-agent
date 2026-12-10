@@ -142,11 +142,16 @@ if ! cp "$SRC/bin/lf-eval" "$DEST/bin/lf-eval" 2>/dev/null; then
   exit 2
 fi
 chmod +x "$DEST/bin/lf-eval" 2>/dev/null || true
+# 门面命令（跨两个技能转发；单独装本技能时也带上，缺对端时会明确报错而不是静默）
+if [ -f "$SRC/bin/lf" ]; then
+  cp "$SRC/bin/lf" "$DEST/bin/lf" 2>/dev/null && chmod +x "$DEST/bin/lf" 2>/dev/null || true
+fi
 [ -f "$DEST/install.sh" ] && chmod +x "$DEST/install.sh" 2>/dev/null || true
 
 printf '[%s] 已安装 → %s\n' "$PROG" "$DEST"
 printf '[%s] 下一步：\n' "$PROG"
 printf '  %s/bin/lf-eval --help\n' "$DEST"
 printf '  %s/bin/lf-eval health\n' "$DEST"
+printf '  %s/bin/lf eval health   # 门面（需同时装 langfuse-trace）\n' "$DEST"
 printf '  凭据：LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY（或本机秘密文件 / kubectl 读取）\n'
 exit 0

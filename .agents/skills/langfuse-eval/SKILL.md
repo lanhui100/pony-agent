@@ -8,9 +8,11 @@ description: 何时用：要建评估任务集/沉淀用例/绑定实验 run/上
 ## 真相源
 
 - `bin/lf-eval` —— 本技能唯一执行入口（python3 标准库，零第三方依赖）；命令语义以它为准
+- `bin/lf` —— **门面命令**：`lf eval <子命令>` 转发到本技能、`lf trace <子命令>` 转发到
+  `langfuse-trace`；只做转发、不合并实现（写面与只读面的权限边界不因门面而混同）
 - `manifests/observability/otel-edge/50-langfuse-eval-write-route.yaml` —— 公网写入面的契约：
-  `/eval` 前缀、独立 basicAuth、方法白名单（GET|POST|PATCH）、`/eval/api/public/datasets/` 子树豁免；
-  **默认不启用**，是否翻闸由 toggle 脚本显式执行
+  `/eval` 前缀、`ipAllowList`（tailnet/集群网段）、方法白名单（GET|POST|PATCH）、
+  `/eval/api/public/datasets/` 子树豁免；**默认不启用**，是否翻闸由 toggle 脚本显式执行
 - `manifests/observability/otel-edge/45-langfuse-read-route.yaml` —— 只读面（`Method(GET|HEAD)`）：
   写请求打到那里只会 405，**不要**把本技能的 host 指向它
 - `.agents/skills/langfuse-trace/SKILL.md` —— 只读侧技能；查 trace / 看思考树走它，两边不重叠
@@ -71,7 +73,8 @@ description: 何时用：要建评估任务集/沉淀用例/绑定实验 run/上
 - `kubectl` 不可用/无权限时静默降级到下一档；`health` 会打印最终 host 与 host 来源。
 - 集群内地址（RFC1918/loopback/`*.svc`）**自动绕开** `http_proxy`：本机代理只做 CONNECT 隧道，
   明文 HTTP 转发会直接回 `501 forward_proxy_unsupported`（实测）。公网 host 仍尊重代理环境变量。
-- `/eval` 网关是**另一套** basicAuth，且网关会消费 `Authorization` 头；日常评估优先走集群内
+- `/eval` 网关用 `ipAllowList`（tailnet/集群网段）做网络层授权，**不改写** `Authorization` 头，
+  因此项目 key 能正常透传；日常评估优先走集群内
   Service，不要为了省事把写请求打到只读路由。
 
 ## 程序步骤（可复制）

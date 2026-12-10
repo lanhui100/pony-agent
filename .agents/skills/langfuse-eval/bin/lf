@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# ============================================================
+# lf —— Langfuse 门面命令（对外一个入口，对内两套权限边界）
+#
+#   lf trace <子命令…>   → langfuse-trace/bin/lf-trace（只读：按 trace_id 取思考树）
+#   lf eval  <子命令…>   → langfuse-eval/bin/lf-eval（写入：任务集/实验 run/打分）
+#   lf health            → 依次跑两者的 health（任一非零则非零退出）
+#
+# 为什么分两条路径而不是合并成一个 CLI：
+#   只读面是结构性红线（公网路由只放 GET/HEAD，技能里也不存在写子命令）。门面只做转发，
+#   不合并代码，任何一次 `lf trace …` 都不可能发出写请求。
+#
+# 退出码：0 成功 / 2 用法错误或找不到对应子技能 / 其它 = 透传子命令的退出码
+#        （子命令口径：0 成功、2 用法、3 认证、4 不可达、5 未找到）
+#
+# 二进制解析顺序（每个子技能独立解析）：
+#   1) $LF_TRACE_BIN / $LF_EVAL_BIN
+#   2) 与本文件同目录（同装在一个 skills 目录里时）
+#   3) 同级技能目录 <skills>/langfuse-{trace,eval}/bin/
+#   4) ~/.agents/skills/langfuse-{trace,eval}/bin/
+#   5) PATH 上的 lf-trace / lf-eval
+# ============================================================
+set -euo pipefail
+
+PROG="$(basename "$0")"
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+SKILLS_DIR="$(dirname "$(dirname "$SELF_DIR")")"
+
+usage() {
+  cat <<'EOF'
+用法：
+  lf trace <子命令…>    只读：health / whoami / ls / get / tree / obs / otel
+  lf eval  <子命令…>    写入：dataset … / run … / score … / health
+  lf health             依次检查两者连通性（任一失败则非零退出）
+  lf --help             本帮助
+
+示例：
+  lf trace ls --since 24h --limit 10
+  lf trace tree <trace_id>
+  lf eval dataset pull nightly-20261210 --json
+  lf eval score push --trace <id> --name eval.l1.schema --value 1 --data-type BOOLEAN
+
+说明：门面只做转发，不合并实现——`lf trace` 永远走只读技能，`lf eval` 永远走写入技能。
+EOF
+}
+
+die_usage() { printf '%s: %s\n\n' "$PROG" "$1" >&2; usage >&2; exit 2; }
+
+resolve_bin() {
+  local name="$1" envvar="$2" cand
+  eval "cand=\${$envvar:-}"
+  if [ -n "$cand" ]; then
+    [ -x "$cand" ] && { printf '%s' "$cand"; return 0; }
+    printf '%s: %s 指向的路径不可执行：%s\n' "$PROG" "$envvar" "$cand" >&2
+    return 2
+  fi
+  for cand in "$SELF_DIR/$name" "$SKILLS_DIR/langfuse-trace/bin/$name" \
+              "$SKILLS_DIR/langfuse-eval/bin/$name" \
+              "$HOME/.agents/skills/langfuse-trace/bin/$name" \
+              "$HOME/.agents/skills/langfuse-eval/bin/$name"; do
+    [ -x "$cand" ] && { printf '%s' "$cand"; return 0; }
+  done
+  cand="$(command -v "$name" 2>/dev/null || true)"
+  [ -n "$cand" ] && { printf '%s' "$cand"; return 0; }
+  return 1
+}
+
+dispatch() {
+  local target="$1" envvar="$2"; shift 2
+  local bin
+  if ! bin="$(resolve_bin "$target" "$envvar")"; then
+    printf '%s: 找不到 %s（安装对应技能：install.sh <repo>，或设 %s）\n' "$PROG" "$target" "$envvar" >&2
+    exit 2
+  fi
+  exec "$bin" "$@"
+}
+
+[ $# -ge 1 ] || die_usage "缺少子命令"
+
+case "$1" in
+  trace) shift; dispatch lf-trace LF_TRACE_BIN "$@" ;;
+  eval)  shift; dispatch lf-eval  LF_EVAL_BIN  "$@" ;;
+  health)
+    rc=0
+    for pair in "lf-trace:LF_TRACE_BIN" "lf-eval:LF_EVAL_BIN"; do
+      name="${pair%%:*}"; envvar="${pair##*:}"
+      printf '== %s ==\n' "$name"
+      if bin="$(resolve_bin "$name" "$envvar")"; then
+        "$bin" health || rc=$?
+      else
+        printf '%s: 未安装（跳过）\n' "$name"; rc=2
+      fi
+    done
+    exit "$rc"
+    ;;
+  -h|--help|help) usage; exit 0 ;;
+  *) die_usage "未知子命令：$1（只支持 trace / eval / health）" ;;
+esac
