@@ -413,6 +413,40 @@
         "scripts/start-tauri-dev.sh"
       ]
     },
+    "PONY_E2E_FILTER": {
+      "domain": "testing",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/desktop-e2e/run-suite.mjs"
+      ]
+    },
+    "PONY_E2E_KEEP_TMP": {
+      "domain": "testing",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "scripts/desktop-e2e/harness.mjs",
+        "scripts/desktop-e2e/run-suite.mjs",
+        "scripts/tauri-real-e2e-smoke.mjs"
+      ]
+    },
+    "PONY_E2E_SCREENSHOT": {
+      "domain": "testing",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/tauri-real-e2e-smoke.mjs"
+      ]
+    },
+    "PONY_E2E_SCREENSHOT_DIR": {
+      "domain": "testing",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/desktop-e2e/run-suite.mjs"
+      ]
+    },
     "PONY_GUARD_ALLOW_MAIN_PUSH": {
       "domain": "git-release",
       "in_env_example": false,
@@ -697,6 +731,15 @@
       "file_count": 1,
       "sample_files": [
         "crates/pony-storage/src/session/startup_repair.rs"
+      ]
+    },
+    "PONY_TAURI_BIN": {
+      "domain": "testing",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/desktop-e2e/harness.mjs",
+        "scripts/tauri-real-e2e-smoke.mjs"
       ]
     },
     "PONY_TEAM_POLICY_PROBE": {
