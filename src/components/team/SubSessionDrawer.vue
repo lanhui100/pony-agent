@@ -44,11 +44,81 @@ const isRunning = computed(() => isStatusRunning(props.target?.status));
 
 const kindLabel = computed(() => (props.target?.kind === "subagent" ? "子智能体" : "团队成员"));
 
+function statusLabel(status?: string | null): string {
+  switch ((status ?? "").toLowerCase()) {
+    case "running":
+      return "运行中";
+    case "active":
+      return "活跃";
+    case "provisioning":
+      return "启动中";
+    case "waiting_approval":
+      return "等待审批";
+    case "completed":
+      return "已完成";
+    case "failed":
+      return "失败";
+    case "inactive":
+      return "已空闲";
+    default:
+      return status || "未知";
+  }
+}
+
+function summarizeToolOutput(msg: DisplayMessage): string {
+  if (msg.detail) {
+    const firstLine = msg.detail.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? "";
+    if (firstLine && firstLine !== "参数" && firstLine !== "结果" && !firstLine.startsWith("{")) {
+      return firstLine.length > 120 ? `${firstLine.slice(0, 120)}…` : firstLine;
+    }
+  }
+  const raw = msg.content.trim();
+  if (!raw) return "";
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const ok = parsed.ok === false ? "失败" : "完成";
+    const result = parsed.result as Record<string, unknown> | undefined;
+    if (result && typeof result.subject === "string" && typeof result.status === "string") {
+      return `${result.subject}（${result.status}）`;
+    }
+    if (result && typeof result.delivered === "boolean") {
+      return result.delivered ? "消息已入队投递" : "消息未投递";
+    }
+    return `执行${ok}`;
+  } catch {
+    return raw.length > 120 ? `${raw.slice(0, 120)}…` : raw;
+  }
+}
+
 function normalizeMessages(view: SessionRuntimeView | null | undefined): DisplayMessage[] {
   if (!view) return [];
   const stateEntries: MessageStateEntry[] = view.messageState?.messages ?? [];
   if (stateEntries.length > 0) {
-    return stateEntries.map((entry, idx) => ({
+    // 后端 project_message_state 按 [user, assistant, tool...] 投影每轮；
+    // 抽屉线性渲染需按真实执行时序重排为 [user, tool..., assistant]。
+    const ordered: MessageStateEntry[] = [];
+    let i = 0;
+    while (i < stateEntries.length) {
+      const current = stateEntries[i];
+      if (current.role === "assistant") {
+        const tools: MessageStateEntry[] = [];
+        let j = i + 1;
+        while (
+          j < stateEntries.length &&
+          stateEntries[j].role === "tool" &&
+          (!current.turnId || !stateEntries[j].turnId || stateEntries[j].turnId === current.turnId)
+        ) {
+          tools.push(stateEntries[j]);
+          j += 1;
+        }
+        ordered.push(...tools, current);
+        i = j;
+      } else {
+        ordered.push(current);
+        i += 1;
+      }
+    }
+    return ordered.map((entry, idx) => ({
       id: entry.messageId || `msg-${idx}`,
       role: entry.role,
       content: entry.content ?? "",
@@ -209,7 +279,7 @@ onBeforeUnmount(() => {
                 :class="isRunning ? 'bg-emerald-50 text-emerald-700' : target.status === 'failed' ? 'bg-rose-50 text-rose-700' : 'bg-stone-100 text-stone-600'"
                 data-testid="subsession-drawer-status"
               >
-                {{ target.status }}
+                {{ statusLabel(target.status) }}
               </span>
             </div>
             <p class="mt-1 truncate font-mono text-[10px] text-stone-400" data-testid="subsession-drawer-id">
@@ -292,7 +362,19 @@ onBeforeUnmount(() => {
                 <pre class="mt-1 whitespace-pre-wrap break-words font-sans">{{ msg.reasoning }}</pre>
               </details>
 
-              <div v-if="msg.content" class="whitespace-pre-wrap break-words">{{ msg.content }}</div>
+              <template v-if="msg.role === 'tool'">
+                <div class="whitespace-pre-wrap break-words text-[11px] text-stone-700">
+                  {{ summarizeToolOutput(msg) }}
+                </div>
+                <details
+                  v-if="msg.detail || msg.content"
+                  class="mt-1.5 rounded bg-stone-100/70 px-2 py-1 text-[10px] text-stone-500"
+                >
+                  <summary class="cursor-pointer select-none text-stone-400">查看工具详情</summary>
+                  <pre class="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px]">{{ msg.detail || msg.content }}</pre>
+                </details>
+              </template>
+              <div v-else-if="msg.content" class="whitespace-pre-wrap break-words">{{ msg.content }}</div>
               <div v-else-if="msg.detail" class="whitespace-pre-wrap break-words font-mono text-[11px] text-stone-500">
                 {{ msg.detail }}
               </div>

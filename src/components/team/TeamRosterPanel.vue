@@ -39,6 +39,26 @@ function memberDotClass(status: TeammateStatus) {
   }
 }
 
+function memberStatusLabel(status: TeammateStatus): string {
+  switch (status) {
+    case "running":
+      return "运行中";
+    case "active":
+      return "活跃";
+    case "provisioning":
+      return "启动中";
+    case "failed":
+      return "失败";
+    default:
+      return "已空闲";
+  }
+}
+
+function showMemberRole(member: TeammateMember): boolean {
+  const role = member.role?.trim() ?? "";
+  return Boolean(role) && role.toLowerCase() !== member.name.trim().toLowerCase();
+}
+
 function subagentDotClass(status: SubagentRunStatus) {
   switch (status) {
     case "running":
@@ -62,9 +82,11 @@ function handleMemberClick(member: TeammateMember) {
     noticeText.value = `「${member.name}」尚无独立会话（未成功运行）`;
     return;
   }
+  const sameRole =
+    member.role && member.role.trim().toLowerCase() === member.name.trim().toLowerCase();
   teamStore.openSubSession({
     sessionId: member.session_id,
-    title: `${member.name}（${member.role}）`,
+    title: sameRole || !member.role?.trim() ? member.name : `${member.name}（${member.role}）`,
     kind: "teammate",
     status: member.status,
   });
@@ -148,13 +170,23 @@ onUnmounted(() => {
                   class="h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-200"
                   :class="memberDotClass(member.status)"
                   role="img"
-                  :aria-label="member.status"
+                  :aria-label="memberStatusLabel(member.status)"
                 />
                 <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
                   {{ member.name }}
                 </span>
-                <span class="shrink-0 text-[9px] uppercase tracking-[0.1em] text-stone-400">
+                <span
+                  v-if="showMemberRole(member)"
+                  class="shrink-0 text-[9px] uppercase tracking-[0.1em] text-stone-400"
+                >
                   {{ member.role }}
+                </span>
+                <span
+                  class="shrink-0 text-[10px]"
+                  :class="member.status === 'running' || member.status === 'active' ? 'text-emerald-600' : member.status === 'failed' ? 'text-rose-500' : 'text-stone-400'"
+                  data-testid="team-roster-status"
+                >
+                  {{ memberStatusLabel(member.status) }}
                 </span>
                 <ExternalLink
                   v-if="member.session_id && member.target !== 'lead'"

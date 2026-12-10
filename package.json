@@ -138,7 +138,9 @@
     "rust:lint:tools": "node scripts/check-clippy-baseline.mjs --package pony-tools --baseline scripts/clippy-baseline-tools.json",
     "rust:lint:tools:update": "node scripts/check-clippy-baseline.mjs --package pony-tools --baseline scripts/clippy-baseline-tools.json --update-baseline",
     "rust:lint:acp": "node scripts/check-clippy-baseline.mjs --package pony-acp --baseline scripts/clippy-baseline-acp.json",
-    "rust:lint:acp:update": "node scripts/check-clippy-baseline.mjs --package pony-acp --baseline scripts/clippy-baseline-acp.json --update-baseline"
+    "rust:lint:acp:update": "node scripts/check-clippy-baseline.mjs --package pony-acp --baseline scripts/clippy-baseline-acp.json --update-baseline",
+    "test:tauri:e2e:real": "node scripts/tauri-real-e2e-smoke.mjs",
+    "test:tauri:e2e:suite": "node scripts/desktop-e2e/run-suite.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1",

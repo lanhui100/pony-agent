@@ -1,6 +1,7 @@
 //! 会话列表、归档与 trace 上传命令。
 
 use crate::agent::control_plane::HostControlPlane;
+use crate::agent::session::is_main_session_id;
 use crate::agent::session::SessionOverview;
 use crate::blocking_helper::BlockingHelper;
 use tauri::AppHandle;
@@ -13,7 +14,14 @@ use tauri::State;
 /// `BlockingHelper::spawn`，SQLite 读落在 blocking 线程池；命令名/参数/成功返回形状不变。
 #[tauri::command]
 pub(crate) async fn list_sessions(app: AppHandle) -> Result<Vec<SessionOverview>, String> {
-    BlockingHelper::spawn(move || app.state::<HostControlPlane>().list_sessions()).await
+    BlockingHelper::spawn(move || {
+        app.state::<HostControlPlane>()
+            .list_sessions()
+            .into_iter()
+            .filter(|item| is_main_session_id(&item.conversation_id))
+            .collect()
+    })
+    .await
 }
 
 /// Trace tab 一键上传：手动上报指定会话的持久化 trace 至 PonySentry。
