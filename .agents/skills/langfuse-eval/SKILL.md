@@ -73,6 +73,7 @@ LANGFUSE_SECRET_KEY=sk-lf-...
 ```
 
 键名也兼容旧形态 `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` / `LANGFUSE_INIT_PROJECT_SECRET_KEY`。
+同一个文件里还可以放 `LANGFUSE_EVAL_TOKEN=<网关令牌>`——写面令牌与项目 key 一处配置，`health` 会打印来源 `file:<path>`。
 建议 `chmod 600`：文件对组/其他可读时只打一行 stderr 警告，**不**失败。
 
 **红线**：任何路径都不得把 key 写进输出、日志、argv 或仓库文件。认证走 HTTP
@@ -91,7 +92,7 @@ LANGFUSE_SECRET_KEY=sk-lf-...
 
 ## 写面网关令牌（公网写必需）
 
-- 来源固定两档：`--eval-token` > `LANGFUSE_EVAL_TOKEN`。设置后每个请求带
+- 来源三档：`--eval-token` > `LANGFUSE_EVAL_TOKEN` > 凭据文件里的同一键名（与 key 同文件，便于一处配置）。设置后每个请求带
   `X-Eval-Token: <token>` 头；未设置则**不发**该头。
 - 当 host 以 `/eval` 结尾且没配令牌时：**不阻断**本地演练，但 `health` 会打一行
   `WARN 公网写面需要 LANGFUSE_EVAL_TOKEN（或 --eval-token），否则会 401`。

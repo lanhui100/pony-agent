@@ -181,13 +181,28 @@ def resolve_host(explicit=None):
     return DEFAULT_EVAL_HOST, "default"
 
 
+def _token_from_path(path):
+    """从凭据文件里取 LANGFUSE_EVAL_TOKEN（与 key 同文件，便于一处配置）。"""
+    kv = _parse_kv_file(path)
+    if not kv:
+        return None
+    val = (kv.get("LANGFUSE_EVAL_TOKEN") or "").strip()
+    return val or None
+
+
 def resolve_eval_token(explicit=None):
-    """返回 (令牌, 来源)：--eval-token > $LANGFUSE_EVAL_TOKEN > (None, "none")。"""
+    """返回 (令牌, 来源)：--eval-token > $LANGFUSE_EVAL_TOKEN > 凭据文件的 LANGFUSE_EVAL_TOKEN > none。"""
     if explicit:
         return explicit.strip(), "--eval-token"
     val = (os.environ.get("LANGFUSE_EVAL_TOKEN") or "").strip()
     if val:
         return val, "$LANGFUSE_EVAL_TOKEN"
+    explicit_file = (os.environ.get("LANGFUSE_CREDENTIALS_FILE") or "").strip()
+    candidates = ([explicit_file] if explicit_file else []) + [DEFAULT_CREDENTIALS_FILE]
+    for path in candidates:
+        got = _token_from_path(path)
+        if got:
+            return got, "file:%s" % path
     return None, "none"
 
 
