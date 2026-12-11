@@ -98,9 +98,51 @@ fn parse_model_catalog_body(body: &str) -> Result<Vec<String>, String> {
             ids.len(),
             MODEL_CATALOG_LIMIT
         ));
-        ids.truncate(MODEL_CATALOG_LIMIT);
+        ids = truncate_by_family_fair_share(ids, MODEL_CATALOG_LIMIT);
     }
     Ok(ids)
+}
+
+/// 超上限时按「家族」（`<prefix>/...` 的前缀；无前缀则整条 id 自成一族）轮转取样，
+/// 最终按字典序还原。
+///
+/// 旧实现是直接 `truncate`：按 id 字典序切尾，`workbuddy/*` 这类排在字母表末尾的家族
+/// 会被**整族**丢掉。2026-12-11 实测事故即此形态——网关返回 1087 条、上限 1000，6 个
+/// `workbuddy/*` 全落在截断线外，本地注册表随之失去该家族，用户默认模型静默回落到
+/// 同名异源模型（`deepseek/deepseek-v4.1-flash`）。
+///
+/// 家族内按字典序取前缀、家族间轮转，保证每个家族都保住自己靠前的条目。
+fn truncate_by_family_fair_share(ids: Vec<String>, limit: usize) -> Vec<String> {
+    use std::collections::BTreeMap;
+    let mut buckets: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for id in &ids {
+        let family = id
+            .split_once('/')
+            .map(|(head, _)| head)
+            .unwrap_or(id.as_str());
+        buckets.entry(family).or_default().push(id);
+    }
+    let mut kept: Vec<String> = Vec::with_capacity(limit);
+    let mut round = 0usize;
+    while kept.len() < limit {
+        let mut progressed = false;
+        for bucket in buckets.values() {
+            if let Some(id) = bucket.get(round) {
+                kept.push((*id).clone());
+                progressed = true;
+                if kept.len() == limit {
+                    break;
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+        round += 1;
+    }
+    // 轮转顺序是「家族交错」，还原为字典序：面板与日志的口径必须稳定可比。
+    kept.sort();
+    kept
 }
 
 fn collect_model_ids(value: &Value) -> Vec<String> {
@@ -186,6 +228,53 @@ mod tests {
             parse_model_catalog_body(&json!({ "data": many }).to_string()).expect("cap parse");
         assert_eq!(ids.len(), MODEL_CATALOG_LIMIT);
         assert_eq!(ids.last().map(String::as_str), Some("m-00999"));
+    }
+
+    /// 2026-12-11 事故回归：截断不得按字典序整族丢弃排在字母表末尾的家族。
+    ///
+    /// 现场形态：网关返回 1087 条、上限 1000，`workbuddy/*` 排序后全部落在第 1000 条之后，
+    /// 本地注册表随之失去该家族 ⇒ 默认模型静默回落到同名异源模型，最终以无关的 404 收场。
+    #[test]
+    fn truncation_keeps_every_family_instead_of_dropping_the_alphabet_tail() {
+        // 30 个家族 × 40 条 = 1200 条，全部超上限；`zz-` 家族刻意排在字母表末尾。
+        let families: Vec<String> = (0..30)
+            .map(|index| {
+                if index == 29 {
+                    "zz-workbuddy".to_string()
+                } else {
+                    format!("fam{index:02}")
+                }
+            })
+            .collect();
+        let mut entries: Vec<Value> = Vec::new();
+        for family in &families {
+            for index in 0..40 {
+                entries.push(json!({ "id": format!("{family}/m{index:02}") }));
+            }
+        }
+        let ids = parse_model_catalog_body(&json!({ "data": entries }).to_string())
+            .expect("fair-share parse");
+
+        assert_eq!(ids.len(), MODEL_CATALOG_LIMIT, "截断后仍必须打满上限");
+        let kept_zz = ids
+            .iter()
+            .filter(|id| id.starts_with("zz-workbuddy/"))
+            .count();
+        assert!(
+            kept_zz > 0,
+            "字母表末尾的家族不得被整族丢弃（本次事故形态），实际保住 {kept_zz} 条"
+        );
+        // 每个家族都必须至少保住一条：轮转取样的直接目的。
+        for family in &families {
+            assert!(
+                ids.iter().any(|id| id.starts_with(&format!("{family}/"))),
+                "家族 {family} 在截断后消失了"
+            );
+        }
+        // 输出必须是字典序：面板与日志口径要稳定可比。
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(ids, sorted, "截断结果必须还原为字典序");
     }
 
     #[test]
