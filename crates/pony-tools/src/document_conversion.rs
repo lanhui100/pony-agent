@@ -492,6 +492,7 @@ mod tests {
             descriptor_id: "builtin:workspace_read_document".to_string(),
             arguments: serde_json::json!({ "path": "data.csv" }),
             session_id: None,
+            turn_id: None,
             workspace_root: None,
             // wave-62 A1（derivative 字段填充）：本用例不涉及取消语义。
             cancellation: None,
@@ -509,6 +510,7 @@ mod tests {
             descriptor_id: "builtin:workspace_read_document".to_string(),
             arguments: serde_json::json!({}),
             session_id: None,
+            turn_id: None,
             workspace_root: None,
             cancellation: None,
             steer_signal: None,
@@ -534,6 +536,7 @@ mod tests {
             descriptor_id: "builtin:workspace_read_document".to_string(),
             arguments: serde_json::json!({ "path": ext_csv.display().to_string() }),
             session_id: session.map(str::to_string),
+            turn_id: None,
             workspace_root: Some(root.display().to_string()),
             cancellation: None,
             steer_signal: None,

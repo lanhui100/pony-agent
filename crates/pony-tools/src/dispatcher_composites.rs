@@ -130,6 +130,9 @@ impl ToolExecutor for GovernedToolExecutor {
         if context.session_id.is_none() {
             context.session_id = exec_context.session_id.clone();
         }
+        if context.turn_id.is_none() {
+            context.turn_id = exec_context.turn_id.clone();
+        }
         if let Some(workspace_root) = &exec_context.workspace_root {
             context.workspace_root = Some(workspace_root.display().to_string());
         }

@@ -617,6 +617,7 @@ impl PrimitiveToolHandler for RouterPrimitiveHandler {
                 .as_deref()
                 .map(std::path::PathBuf::from),
             session_id: request.session_id.clone(),
+            turn_id: request.turn_id.clone(),
             // wave-62 A1（C5）：**必须**透传取消令牌——此前 `Default::default()` 在这里把
             // turn 令牌丢掉，真实 app 的 `Run` 因此永不观测 stop（双路 L3 复现的 BLOCKING）。
             cancellation: request.cancellation.clone(),
@@ -1742,5 +1743,113 @@ mod tests {
             "stderr must be preserved on non_zero_exit: {}",
             result.output
         );
+    }
+
+    #[test]
+    fn governed_write_and_edit_capture_rewind_pre_images_and_restore() {
+        struct RewindEnvAndTempGuard {
+            prev_snapshot_root: Option<std::ffi::OsString>,
+            root: std::path::PathBuf,
+        }
+        impl Drop for RewindEnvAndTempGuard {
+            fn drop(&mut self) {
+                match self.prev_snapshot_root.as_ref() {
+                    Some(prev) => std::env::set_var(pony_storage::session::SNAPSHOT_ROOT_ENV, prev),
+                    None => std::env::remove_var(pony_storage::session::SNAPSHOT_ROOT_ENV),
+                }
+                let _ = fs::remove_dir_all(&self.root);
+            }
+        }
+
+        let _env_guard = pony_test_support::env_lock();
+        let root = std::env::temp_dir().join(format!(
+            "pony-governed-rewind-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let workspace = root.join("ws");
+        let snapshot_root = root.join("snap");
+        fs::create_dir_all(&workspace).expect("create workspace");
+        fs::create_dir_all(&snapshot_root).expect("create snapshot root");
+
+        let _cleanup = RewindEnvAndTempGuard {
+            prev_snapshot_root: std::env::var_os(pony_storage::session::SNAPSHOT_ROOT_ENV),
+            root: root.clone(),
+        };
+        std::env::set_var(pony_storage::session::SNAPSHOT_ROOT_ENV, &snapshot_root);
+
+        fs::write(workspace.join("demo.txt"), "v0-initial\n").expect("seed demo.txt");
+        fs::write(workspace.join("edit_me.txt"), "alpha\nbeta\n").expect("seed edit_me.txt");
+
+        let executor = build_governed_executor(Some(workspace.clone()), None);
+        let bound = BoundGoverned::new(
+            &executor,
+            crate::dispatcher::DispatchContext {
+                session_id: Some("sess-gov-rewind".to_string()),
+                turn_id: Some("turn-gov-1".to_string()),
+                workspace_root: Some(workspace.display().to_string()),
+                ..Default::default()
+            },
+        );
+
+        // 1) Write existing file (with real expectedHash CAS, no env bypass)
+        let r1 = bound.execute(&same_call(
+            "Write",
+            json!({
+                "path": "demo.txt",
+                "content": "v1-edited\n",
+                "expectedHash": crate::tools::compute_content_sha256("v0-initial\n"),
+                "description": "update demo.txt"
+            }),
+        ));
+        assert_eq!(r1.status, "ok", "Write demo.txt failed: {}", r1.output);
+
+        // 2) Edit existing file via Edit tool (with expectedHash)
+        let r2 = bound.execute(&same_call(
+            "Edit",
+            json!({
+                "path": "edit_me.txt",
+                "oldText": "beta",
+                "newText": "gamma",
+                "expectedHash": crate::tools::compute_content_sha256("alpha\nbeta\n"),
+                "description": "edit edit_me.txt"
+            }),
+        ));
+        assert_eq!(r2.status, "ok", "Edit edit_me.txt failed: {}", r2.output);
+
+        // 3) Create new file via Write tool
+        let r3 = bound.execute(&same_call(
+            "Write",
+            json!({
+                "path": "new_file.txt",
+                "content": "created\n",
+                "description": "create new_file.txt"
+            }),
+        ));
+        assert_eq!(r3.status, "ok", "Write new_file.txt failed: {}", r3.output);
+
+        let store = pony_storage::session::RewindFileStore::new(&snapshot_root);
+        assert_eq!(
+            store.count_pre_images("sess-gov-rewind", "turn-gov-1"),
+            3,
+            "GovernedToolExecutor Write & Edit must forward turn_id and capture pre-images"
+        );
+
+        let outcome = store.restore_turns("sess-gov-rewind", &["turn-gov-1".to_string()]);
+        assert!(!outcome.degraded(), "restore must not degrade: {outcome:?}");
+        assert_eq!(outcome.restored.len(), 2);
+        assert_eq!(outcome.deleted.len(), 1);
+        assert_eq!(
+            fs::read_to_string(workspace.join("demo.txt")).expect("read restored demo"),
+            "v0-initial\n"
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.join("edit_me.txt")).expect("read restored edit_me"),
+            "alpha\nbeta\n"
+        );
+        assert!(!workspace.join("new_file.txt").exists());
     }
 }

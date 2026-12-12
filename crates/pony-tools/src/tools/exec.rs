@@ -36,6 +36,8 @@ pub struct ToolExecutionContext {
     /// 当前会话 id（wave-1 C5）：`TodoWrite` / `TodoList` / goal 工具参数缺省 session 时回退用它。
     /// 由 runtime / governed dispatch 注入；模型显式给出的 session 参数优先，不被覆盖。
     pub session_id: Option<String>,
+    /// 当前轮次 id（ADR 0113）：由 governed bridge 透传，供写工具记录撤回 pre-image。
+    pub turn_id: Option<String>,
     /// T2-1：本次调用的 turn 级治理事实（session/run/turn/workspace/授权模式/审批证据）。
     ///
     /// 由 runtime 在**每次工具调用**处按本 turn 的事实构造、随调用显式传入 —— 取代此前
