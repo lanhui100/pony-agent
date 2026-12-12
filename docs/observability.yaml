@@ -1461,7 +1461,7 @@ note: >-
   标题前后各 1 行、标题+源空行不叠成 3 行、代码块紧邻、连续列表项紧邻、`settings` 切换往返）；契约断言同步改写于 `tests/tui_process_fold_acceptance.rs`（A7/A8）。
   提交信息须带 [decl-change-approved]。
 
-  【归属登记（2026-12-12）｜Ctrl+T 抽屉：勾选字形纯文本化 + 历史会话三页签回填 + 桌面作业详情浅色化（ADR：.agents/notes/implemented/bug-fix/2026-12-12-tui-drawer-emoji-glyph-and-session-history-backfill.md；backlog: B1797076257161）】
+  【归属登记（2026-12-12）｜Ctrl+T 抽屉：勾选字形纯文本化 + 历史会话三页签回填 + 桌面作业详情前景提亮（ADR：.agents/notes/implemented/bug-fix/2026-12-12-tui-drawer-emoji-glyph-and-session-history-backfill.md；backlog: B1797076257161）】
   一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次只改**本地渲染层与本地视图重建**，
   无新增对外接口、无网络 IO、无新增后台任务、无 LLM 调用、无新增环境变量或依赖。
   (1) 变更面（全部本地）：`crates/pony-tui/src/tui/text.rs`（`GLYPH_CHECK` / `GLYPH_PAUSED` /
@@ -1469,7 +1469,7 @@ note: >-
   `tui/session_history.rs`（新增：只读历史快照 `from_traces`）、`tui/state.rs`（`history_snapshot` 字段）、
   `tui/runtime_bridge/session_ops.rs`（hydrate 末尾一次性写入）、`tui/task_center.rs` / `tui/jobs_panel.rs`
   （live 为空时的历史兜底渲染，不可选中）、`tui/selection.rs`（零宽字形选区列区间收敛）、
-  `src/components/jobs/JobDetailDrawer.vue` 与 `src/lib/jobOutputSanitizer.ts`（浅底深字配色）。
+  `src/components/jobs/JobDetailDrawer.vue` 与 `src/lib/jobOutputSanitizer.ts`（深底不变，前景提亮一档）。
   (2) 无新增取证面：不新增日志事件、不新增 span / metric；历史快照只从**已落库**的
   `turn_trace_history[].tool_activities[]` 重建，不新增磁盘 schema、不新增查询面、不读内存注册表。
   (3) 四维归属不变：tracing / issues 仍 applicable（落点不变 `agent/otel/mod.rs`、
@@ -1479,5 +1479,5 @@ note: >-
   （11 例：勾选带 VS15 且宽度为 1、四页签无裸勾选/无 Emoji 表现码位、折行宽度与 ratatui 一致、
   工具名清洗剥净 VS15、`from_traces` 五类视图重建、历史三页签回填、500ms 刷新不清快照、
   `reset_session_scope` 清空、畸形载荷不 panic 不造行、重复 id upsert 后者胜）；
-  桌面端 `tests/JobDetailDrawer.spec.ts`（9 例，含浅色外壳与 SGR 600 档前景断言）。
+  桌面端 `tests/JobDetailDrawer.spec.ts`（9 例，含深色外壳不变与 SGR 前景提亮档断言）。
   提交信息须带 [decl-change-approved]。

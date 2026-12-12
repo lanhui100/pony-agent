@@ -167,7 +167,7 @@ describe("JobDetailDrawer", () => {
     wrapper.unmount();
   });
 
-  it("renders unified light shell style with PID/ID copy and TUI-aligned shortcuts", async () => {
+  it("renders unified dark shell style with PID/ID copy and TUI-aligned shortcuts", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
@@ -185,8 +185,8 @@ describe("JobDetailDrawer", () => {
     });
     await flushPromises();
 
-    // 浅色暖白外壳（与应用 JobsPanel 列表卡同底色）+ PID / Job ID 标识
-    expect(wrapper.get('[data-testid="job-detail-drawer"]').classes()).toContain("bg-[#fbf8f3]");
+    // 统一深色终端面板 + PID / Job ID 标识
+    expect(wrapper.get('[data-testid="job-detail-drawer"]').classes()).toContain("bg-zinc-950");
     expect(wrapper.get('[data-testid="job-detail-pid"]').text()).toContain("PID 54321");
     expect(wrapper.get('[data-testid="job-detail-id"]').text()).toContain("#job-shell-99");
 
@@ -347,8 +347,8 @@ describe("JobDetailDrawer", () => {
       "\x1b[1;32mPASS\x1b[0m \x1b[38;5;196mtext\x1b[0m\n\x1b]0;title\x07\x1b[2J\u202e\x1b[31mFAIL\x1b[0m\n"
     );
     expect(parsed).toHaveLength(2);
-    expect(parsed[0][0]).toEqual({ text: "PASS", classes: "text-emerald-600 font-semibold" });
-    expect(parsed[1][0]).toEqual({ text: "FAIL", classes: "text-rose-600" });
+    expect(parsed[0][0]).toEqual({ text: "PASS", classes: "text-emerald-300 font-semibold" });
+    expect(parsed[1][0]).toEqual({ text: "FAIL", classes: "text-rose-300" });
 
     // 2) 组件渲染：SGR 色彩、/ 搜索、匹配计数、Esc 优先关闭搜索、# 行号切换
     tauriMocks.mockSafeInvoke.mockResolvedValue({
@@ -372,8 +372,8 @@ describe("JobDetailDrawer", () => {
 
     // SGR 颜色 span 渲染且不含原始转义符
     const outputEl = wrapper.get('[data-testid="job-detail-output"]');
-    expect(outputEl.html()).toContain("text-emerald-600");
-    expect(outputEl.html()).toContain("text-rose-600");
+    expect(outputEl.html()).toContain("text-emerald-300");
+    expect(outputEl.html()).toContain("text-rose-300");
     expect(outputEl.text()).toBe("OK line\nError first\nnormal\nerror second");
 
     // 按 / 打开搜索框

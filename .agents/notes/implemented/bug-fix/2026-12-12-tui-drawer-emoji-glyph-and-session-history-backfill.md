@@ -19,8 +19,9 @@ Status: implemented
    只有 goal 走 sidecar JSON，所以「只有 goals 还在」是结构性结果，不是某处投影写漏了。
    已核实落库侧完全够用：`session_turn_traces` 有 2193 条、`normalized_tool_activities` 72933 条，
    且 `argumentsText` / `resultText` 100% 齐全。
-3. **作业详情覆盖层正文区是深底**。桌面端 `src/components/jobs/JobDetailDrawer.vue` 此前整套
-   用 `zinc-950 / zinc-900` 深色终端风，而应用主界面是暖白浅色；用户明确要求内容区改浅色实现。
+3. **作业详情覆盖层正文区的字太暗、在深底上读不清**。桌面端 `src/components/jobs/JobDetailDrawer.vue`
+   整套是 `zinc-950 / zinc-900` 深色终端风，但大量正文/行号/次要文字落在 `text-zinc-400/500/600`，
+   深底上对比不足；用户明确诉求是**底色不变、把字体调亮**（第一版误读为「改浅底深字」，已即时否决）。
 
 ## Decision
 
@@ -54,15 +55,18 @@ Status: implemented
   「现在」）。历史行一律不可选中，`selectable_count` 维持只看 live；Jobs 历史行额外带
   「历史作业不可打开详情（进程已结束）」提示。历史作业状态恒 `Completed`，时长不显示（不编造时刻）。
 
-### 3) 作业详情覆盖层改浅底深字
+### 3) 作业详情覆盖层：底色不动，前景提亮一档
 
 - TUI 侧（`job_detail.rs`）保持陶土暖黑画布内的 `SURFACE` 弹窗，只做字形对齐（完成徽标走
-  `GLYPH_CHECK`）；用户要求的「浅色」针对桌面端抽屉。
-- 桌面端 `JobDetailDrawer.vue` 外壳由 `zinc-950/zinc-900` 改暖白（`#fbf8f3` 外壳、`#faf6ef`
-  header/footer、正文 `bg-white`），文字统一 `stone-800/600/500`，语义色由 `*-300/400`
-  （仅深底可读）提升到 `*-600`（浅底可读），SGR 背景由 `*-900/60` 改 `*-100`。
-  `src/lib/jobOutputSanitizer.ts` 的 `FG_CLASS_MAP` / `BG_CLASS_MAP` 与组件同源改档，
-  两侧不再各写一份色板。
+  `GLYPH_CHECK`）。
+- 桌面端 `JobDetailDrawer.vue`：**底色一律不动**（外壳 `bg-zinc-950`、header/footer
+  `bg-zinc-900/*`、正文 `bg-zinc-950` 全部保留），只把前景提亮一档 ——
+  正文 `text-zinc-100` → `text-zinc-50`、行号 `text-zinc-600` → `text-zinc-500`、
+  次要文字 `text-zinc-400/500` → `text-zinc-300/400`、语义色 `*-400`（红/绿/蓝/紫）
+  → `*-300`、`*-300` → `*-200`。
+  `src/lib/jobOutputSanitizer.ts` 的 `FG_CLASS_MAP` 与组件同源提亮一档，
+  **`BG_CLASS_MAP` 与所有 `bg-*` 一律不动**（SGR 背景码位仍映射 `*-900/60`）：
+  用户要的是「深色终端底 + 更亮的字」，不是白底黑字。
 
 ## Alternatives considered
 
@@ -75,8 +79,11 @@ Status: implemented
   而 `turn_trace_history` 已在 hydrate 时随 `SessionSnapshot` 一并加载，零新增 IO，故选它。
 - **历史与 live 并列渲染**：会出同一条任务两行（一行不可交互），用户无法判断哪行是「现在」；
   故选「live 全空才兜底」。
-- **桌面端抽屉改成 `dark:` 双主题**：用户只要求浅色，双主题要维护两套色板与两套测试断言，
-  成本高于收益；若将来需要深色模式再引入，见 Consequences 的复活条件。
+- **把抽屉整体改成浅底深字**：这是第一版实现，被用户当场否决 —— 「底色不变，是字体变浅」。
+  终端风抽屉的价值就在深底；改成暖白后与「终端输出」的语义直接冲突，且要连带改掉
+  SGR 背景映射（`*-900/60` → `*-100`）与全部配色断言，代价大而收益为负。故只提亮前景一档。
+- **只调正文色、不动语义色**：正文提亮后，`text-rose-400`/`text-emerald-400` 这类语义色
+  在深底上会显得比正文更暗，红绿告警反而退到背景层；故语义色同步提亮一档（`*-400`→`*-300`）。
 - **历史作业行允许打开详情**：进程已结束，`job_output` 注册表里没有句柄，打开只会得到空窗口并
   误导用户以为「输出丢了」；故显式提示不可打开。
 
@@ -86,8 +93,10 @@ Status: implemented
   折行/右对齐/鼠标命中不再因变体选择符错位。
 - 历史会话（`pony resume` / 切会话）的 Tasks、Agents、Jobs 三页签能看到本会话历史实体，
   且是只读的：不可选中、不可进入、不可打开作业详情；圈选与键位提示都不把历史行算进可选范围。
-- 桌面端作业详情抽屉与主界面同为暖白浅色，SGR 输出的前景/背景色在同档色板内可读。
+- 桌面端作业详情抽屉保持深色终端底，前景整体提亮一档：正文、行号、次要文字与语义色（红/绿/
+  蓝/紫）都比改前更亮，深底上不再有「看得见底、看不清字」的段落；SGR 背景色映射未动。
 - 已知局限：历史快照无时间戳，故历史作业/子智能体不显示时长（宁可空着也不显示假数字）。
-- 复活条件（深色主题）：若后续引入全局深色模式（`prefers-color-scheme: dark` 或设置项），
-  再为 `JobDetailDrawer` 增加 `dark:` 变体并同步 `jobOutputSanitizer` 的双档色板——届时两档色板
-  必须由同一份映射表派生，禁止再出现组件与 sanitizer 各写一份。
+- 复活条件（浅底/双主题）：若后续要支持浅色主题或 `prefers-color-scheme`，必须把
+  `JobDetailDrawer` 的前景与背景**成对**参数化（当前只提亮前景、背景写死深色），
+  且 `jobOutputSanitizer` 的 FG/BG 映射必须由同一份「主题 → 色板」表派生，
+  禁止再出现组件与 sanitizer 各写一份。
