@@ -8,14 +8,20 @@
 use super::super::{
     InteractionMode, TuiState, blank, ellipsize_width, str_width, theme, wrap_line,
 };
-use super::job_output_sanitizer::{sanitize_job_output_lines, strip_ansi_and_controls};
-use super::{JobStatus, compact_command, format_elapsed, sync_jobs_from_registry};
+use super::job_output_sanitizer::{
+    SGR_BOLD, SGR_DIM, SGR_ITALIC, SGR_UNDERLINE, SgrColor, SgrStyle, StyledSegment,
+    sanitize_job_output_lines, sanitize_job_output_styled_lines, strip_ansi_and_controls,
+};
+use super::{
+    JobStatus, compact_command, format_elapsed, format_elapsed_between, sync_jobs_from_registry,
+};
 use pony_agent_core::agent::jobs::{
-    JOB_BUFFER_CAP, JobKillArgs, JobOutputArgs, job_kill_scoped, job_output_scoped,
+    JOB_BUFFER_CAP, JobKillArgs, JobListArgs, JobOutputArgs, job_kill_scoped, job_list_scoped,
+    job_output_scoped,
 };
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use std::fmt::Write as _;
@@ -23,10 +29,11 @@ use std::time::{Duration, Instant};
 
 /// 运行态底部 Footer 提示。
 const JOB_DETAIL_OVERLAY_HINT: &str =
-    "↑↓/滚轮 滚动 · w 折行 · c 复制 · x 终止 · r 刷新 · Esc 关闭";
+    "↑↓ 滚动 · / 搜索 · w 折行 · # 行号 · c 复制 · x 终止 · Esc 关闭";
 
 /// 非运行态底部 Footer 提示（无需显示终止键）。
-const JOB_DETAIL_IDLE_HINT: &str = "↑↓/滚轮 滚动 · w 折行 · c 复制 · r 刷新 · Esc 关闭";
+const JOB_DETAIL_IDLE_HINT: &str =
+    "↑↓ 滚动 · / 搜索 · w 折行 · # 行号 · c 复制 · r 刷新 · Esc 关闭";
 
 /// OSC 52 剪贴板复制上限（与正文选区复制 1MB 上限对齐，防止超大输出阻塞终端 PTY）。
 pub(crate) const JOB_DETAIL_COPY_MAX_BYTES: usize = 1_000_000;
@@ -57,14 +64,57 @@ impl JobWrapMode {
     }
 }
 
+/// 行号列显示模式（枚举表达，避免 `struct_excessive_bools`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JobLineNumberMode {
+    #[default]
+    Hidden,
+    Visible,
+}
+
+impl JobLineNumberMode {
+    #[must_use]
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Hidden => Self::Visible,
+            Self::Visible => Self::Hidden,
+        }
+    }
+
+    #[must_use]
+    pub fn is_visible(self) -> bool {
+        matches!(self, Self::Visible)
+    }
+}
+
+/// 日志搜索栏输入态（枚举表达，避免 `struct_excessive_bools`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JobSearchMode {
+    #[default]
+    Inactive,
+    Editing,
+}
+
+impl JobSearchMode {
+    #[must_use]
+    pub fn is_editing(self) -> bool {
+        matches!(self, Self::Editing)
+    }
+}
+
 /// 日志正文渲染行缓存：仅在输出版本、可视宽度或折行模式变化时重算，避免每帧全量清洗/折行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct JobDetailRenderCache {
     output_rev: u64,
     content_w: usize,
     wrap_mode: JobWrapMode,
+    line_numbers: JobLineNumberMode,
+    h_scroll: usize,
+    search_query: String,
+    is_running: bool,
     /// `true` 表示输出为空（正文含 1 行占位提示，但 Footer 行计数应显示 `0-0/0`）。
     is_empty_output: bool,
+    match_lines: Vec<usize>,
     lines: Vec<Line<'static>>,
 }
 
@@ -75,20 +125,29 @@ pub struct JobDetailState {
     pub command: String,
     pub description: Option<String>,
     pub status: JobStatus,
+    pub pid: u32,
+    pub kind: Option<String>,
     pub started_at: u64,
+    pub finished_at: Option<u64>,
     pub exit_code: Option<i32>,
     pub output: String,
     pub cursor: usize,
     pub stdout_truncated: Option<bool>,
     pub stderr_truncated: Option<bool>,
     pub scroll: usize,
+    pub h_scroll: usize,
     pub follow_tail: bool,
     pub wrap_mode: JobWrapMode,
+    pub line_numbers: JobLineNumberMode,
+    pub search_mode: JobSearchMode,
+    pub search_query: String,
+    pub search_cursor: usize,
     pub command_expanded: bool,
     pub error: Option<String>,
     /// 输出变更版本号（供渲染缓存失效判定；直接修改 `output` 的测试路径由长度/末尾指纹兜底）。
     output_rev: u64,
     last_max_scroll: usize,
+    last_content_w: usize,
     local_notice: Option<(String, Instant)>,
     render_cache: Option<JobDetailRenderCache>,
 }
@@ -110,22 +169,39 @@ impl JobDetailState {
             command,
             description,
             status,
+            pid: 0,
+            kind: None,
             started_at,
+            finished_at: None,
             exit_code,
             output: String::new(),
             cursor,
             stdout_truncated: None,
             stderr_truncated: None,
             scroll: 0,
+            h_scroll: 0,
             follow_tail: true,
             wrap_mode: JobWrapMode::Wrap,
+            line_numbers: JobLineNumberMode::Hidden,
+            search_mode: JobSearchMode::Inactive,
+            search_query: String::new(),
+            search_cursor: 0,
             command_expanded: false,
             error: None,
             output_rev: 0,
             last_max_scroll: 0,
+            last_content_w: 80,
             local_notice: None,
             render_cache: None,
         }
+    }
+
+    /// 附加进程元信息（`pid` 与来源类型 `kind`），供 Shell 风格顶栏展示。
+    #[must_use]
+    pub fn with_process_meta(mut self, pid: u32, kind: Option<String>) -> Self {
+        self.pid = pid;
+        self.kind = kind.filter(|k| !k.trim().is_empty());
+        self
     }
 
     /// 详情标题：优先清洗后的中文描述，否则精简清洗后的命令。
@@ -171,22 +247,46 @@ impl JobDetailState {
 
     /// 确保日志正文渲染缓存与当前 `(content_w, wrap_mode, output_rev)` 同步。
     fn ensure_render_cache(&mut self, content_w: usize) {
+        self.last_content_w = content_w.max(8);
+        let is_running = self.status.is_running();
         let hit = self.render_cache.as_ref().is_some_and(|c| {
             c.output_rev == self.output_rev
                 && c.content_w == content_w
                 && c.wrap_mode == self.wrap_mode
+                && c.line_numbers == self.line_numbers
+                && c.h_scroll == self.h_scroll
+                && c.search_query == self.search_query
+                && c.is_running == is_running
         });
         if hit {
             return;
         }
-        let sanitized = sanitize_job_output_lines(&self.output);
-        let is_empty_output = sanitized.is_empty();
-        let lines = build_log_body_lines_from_sanitized(sanitized, self.wrap_mode, content_w);
+        let styled_lines = sanitize_job_output_styled_lines(&self.output);
+        let is_empty_output = styled_lines.is_empty();
+        let (lines, match_lines) = build_log_body_lines_from_styled(
+            styled_lines,
+            LogBodyRenderOpts {
+                wrap_mode: self.wrap_mode,
+                line_numbers: self.line_numbers,
+                content_w,
+                h_scroll: self.h_scroll,
+                is_running,
+            },
+            &self.search_query,
+        );
+        if self.search_cursor >= match_lines.len() {
+            self.search_cursor = 0;
+        }
         self.render_cache = Some(JobDetailRenderCache {
             output_rev: self.output_rev,
             content_w,
             wrap_mode: self.wrap_mode,
+            line_numbers: self.line_numbers,
+            h_scroll: self.h_scroll,
+            search_query: self.search_query.clone(),
+            is_running,
             is_empty_output,
+            match_lines,
             lines,
         });
     }
@@ -244,6 +344,10 @@ pub(crate) fn open_selected_job_detail(state: &mut TuiState) -> bool {
         timeout_ms: None,
         offset: Some(0),
     };
+    let (job_pid, job_kind) = job_list_scoped(JobListArgs {}, Some(state.session_id.as_str()))
+        .ok()
+        .and_then(|list| list.jobs.into_iter().find(|item| item.job_id == job.id))
+        .map_or((0, None), |item| (item.pid, Some(item.kind)));
     match job_output_scoped(args, Some(state.session_id.as_str())) {
         Ok(res) => {
             let mut detail = JobDetailState::new(
@@ -254,7 +358,8 @@ pub(crate) fn open_selected_job_detail(state: &mut TuiState) -> bool {
                 job.started_at,
                 res.exit_code,
                 res.cursor,
-            );
+            )
+            .with_process_meta(job_pid, job_kind);
             detail.stdout_truncated = res.stdout_truncated;
             detail.stderr_truncated = res.stderr_truncated;
             detail.append_output(&res.output);
@@ -300,6 +405,17 @@ pub(crate) fn refresh_job_detail(state: &mut TuiState) -> bool {
                     detail.local_notice = None;
                 }
                 let next_status = JobStatus::from_wire(&res.status);
+                if next_status.is_running() {
+                    detail.finished_at = None;
+                } else if detail.status.is_running() && detail.finished_at.is_none() {
+                    let now_secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    if now_secs > 0 {
+                        detail.finished_at = Some(now_secs);
+                    }
+                }
                 let changed = detail.status != next_status
                     || detail.exit_code != res.exit_code
                     || detail.cursor != res.cursor
@@ -401,10 +517,122 @@ pub(crate) fn scroll_job_detail_bottom(state: &mut TuiState) {
     }
 }
 
-/// 切换自动折行 / 单行截断模式（`w`），保持 `follow_tail` 不被意外重开。
+/// 切换自动折行 / 不折行横向平移模式（`w`），保持 `follow_tail` 不被意外重开。
 pub(crate) fn toggle_job_detail_wrap(state: &mut TuiState) {
     if let Some(detail) = state.job_detail.as_mut() {
         detail.wrap_mode = detail.wrap_mode.toggle();
+        if detail.wrap_mode.is_wrap() {
+            detail.h_scroll = 0;
+        }
+    }
+}
+
+/// 在不折行模式下横向平移日志视口（`←`/`→` 或 `h`/`l`）。
+pub(crate) fn pan_job_detail_horizontal(state: &mut TuiState, delta: isize) {
+    let Some(detail) = state.job_detail.as_mut() else {
+        return;
+    };
+    if detail.wrap_mode.is_wrap() {
+        return;
+    }
+    if delta < 0 {
+        detail.h_scroll = detail.h_scroll.saturating_sub(delta.unsigned_abs());
+    } else if delta > 0 {
+        detail.h_scroll = detail.h_scroll.saturating_add(delta.unsigned_abs()).min(4096);
+    }
+}
+
+/// 切换日志行号列显示（`#`）。
+pub(crate) fn toggle_job_detail_line_numbers(state: &mut TuiState) {
+    if let Some(detail) = state.job_detail.as_mut() {
+        detail.line_numbers = detail.line_numbers.toggle();
+    }
+}
+
+/// 进入日志搜索输入态（`/`）。
+pub(crate) fn start_job_detail_search(state: &mut TuiState) {
+    if let Some(detail) = state.job_detail.as_mut() {
+        detail.search_mode = JobSearchMode::Editing;
+    }
+}
+
+/// 向日志搜索词追加字符。
+pub(crate) fn push_job_detail_search_char(state: &mut TuiState, ch: char) {
+    if let Some(detail) = state.job_detail.as_mut() {
+        if detail.search_query.chars().count() < 128 {
+            detail.search_query.push(ch);
+            detail.search_cursor = 0;
+        }
+    }
+}
+
+/// 删除日志搜索词末尾字符。
+pub(crate) fn pop_job_detail_search_char(state: &mut TuiState) {
+    if let Some(detail) = state.job_detail.as_mut() {
+        detail.search_query.pop();
+        detail.search_cursor = 0;
+    }
+}
+
+/// 确认搜索并跳转到首个匹配行（退出编辑态，保留高亮与 `n`/`N` 跳转）。
+pub(crate) fn confirm_job_detail_search(state: &mut TuiState) {
+    if let Some(detail) = state.job_detail.as_mut() {
+        detail.search_mode = JobSearchMode::Inactive;
+        detail.search_cursor = 0;
+        jump_to_current_search_match(detail);
+    }
+}
+
+/// 清除当前搜索词并退出搜索态。
+pub(crate) fn clear_job_detail_search(state: &mut TuiState) {
+    if let Some(detail) = state.job_detail.as_mut() {
+        detail.search_mode = JobSearchMode::Inactive;
+        detail.search_query.clear();
+        detail.search_cursor = 0;
+    }
+}
+
+/// 在搜索匹配行之间跳转（`forward == true` 为 `n`，`false` 为 `N`）。
+pub(crate) fn step_job_detail_search_match(state: &mut TuiState, forward: bool) {
+    let Some(detail) = state.job_detail.as_mut() else {
+        return;
+    };
+    if detail.search_query.is_empty() {
+        return;
+    }
+    let width = detail.last_content_w.max(8);
+    detail.ensure_render_cache(width);
+    let total = detail
+        .render_cache
+        .as_ref()
+        .map_or(0, |c| c.match_lines.len());
+    if total == 0 {
+        detail.set_local_notice("未找到匹配日志行");
+        return;
+    }
+    detail.search_cursor = if forward {
+        (detail.search_cursor + 1) % total
+    } else if detail.search_cursor == 0 {
+        total - 1
+    } else {
+        detail.search_cursor - 1
+    };
+    jump_to_current_search_match(detail);
+}
+
+fn jump_to_current_search_match(detail: &mut JobDetailState) {
+    if detail.search_query.is_empty() {
+        return;
+    }
+    let width = detail.last_content_w.max(8);
+    detail.ensure_render_cache(width);
+    let target = detail
+        .render_cache
+        .as_ref()
+        .and_then(|c| c.match_lines.get(detail.search_cursor).copied());
+    if let Some(line_idx) = target {
+        detail.follow_tail = false;
+        detail.scroll = line_idx;
     }
 }
 
@@ -486,13 +714,24 @@ pub(crate) fn detail_render_lines(state: &TuiState) -> Vec<String> {
 /// 构造顶栏右侧的状态徽标文案（**不含行首图标**：`运行中 · 12s` / `已完成 · exit 0`）。
 ///
 /// 图标与文案在渲染处拆成两个 span：`✓` 恒灰（`theme::CHECK`），文案保留语义色。
-fn build_status_badge(detail: &JobDetailState) -> String {
-    let mut badge = status_zh(detail.status).to_string();
+fn detail_elapsed_text(detail: &JobDetailState) -> String {
     if detail.status.is_running() {
-        let elapsed = format_elapsed(detail.started_at);
-        if !elapsed.is_empty() {
-            let _ = write!(badge, " · {elapsed}");
-        }
+        format_elapsed(detail.started_at)
+    } else if let Some(ended_at) = detail.finished_at {
+        format_elapsed_between(detail.started_at, ended_at)
+    } else {
+        String::new()
+    }
+}
+
+fn build_status_badge(detail: &JobDetailState, include_pid: bool) -> String {
+    let mut badge = status_zh(detail.status).to_string();
+    if include_pid && detail.pid > 0 {
+        let _ = write!(badge, " · pid {}", detail.pid);
+    }
+    let elapsed = detail_elapsed_text(detail);
+    if !elapsed.is_empty() {
+        let _ = write!(badge, " · {elapsed}");
     }
     if let Some(code) = detail.exit_code {
         let _ = write!(badge, " · exit {code}");
@@ -504,7 +743,10 @@ fn build_status_badge(detail: &JobDetailState) -> String {
 fn build_meta_header_lines(detail: &JobDetailState, inner_w: usize) -> Vec<Line<'static>> {
     let mut rows: Vec<Line<'static>> = Vec::new();
     let content_w = inner_w.saturating_sub(4).max(8);
-    let prefix = "命令  ";
+    let prompt_prefix = "$ ";
+    let prompt_style = Style::default()
+        .fg(theme::ACCENT)
+        .add_modifier(Modifier::BOLD);
 
     // 先算折叠态行数以判定是否为「可折叠长命令」。
     let single_cmd = strip_ansi_and_controls(&detail.command)
@@ -513,8 +755,8 @@ fn build_meta_header_lines(detail: &JobDetailState, inner_w: usize) -> Vec<Line<
         .join(" ");
     let collapsed_wrapped = wrap_line(
         &Line::from(vec![
-            Span::styled(prefix, Style::default().fg(theme::MUTED)),
-            Span::styled(single_cmd, Style::default().fg(theme::INK_SOFT)),
+            Span::styled(prompt_prefix, prompt_style),
+            Span::styled(single_cmd, Style::default().fg(theme::INK)),
         ]),
         content_w,
     );
@@ -527,12 +769,12 @@ fn build_meta_header_lines(detail: &JobDetailState, inner_w: usize) -> Vec<Line<
             let clean_part = strip_ansi_and_controls(raw_part);
             let line = if line_idx == 0 {
                 Line::from(vec![
-                    Span::styled(prefix, Style::default().fg(theme::MUTED)),
-                    Span::styled(clean_part, Style::default().fg(theme::INK_SOFT)),
+                    Span::styled(prompt_prefix, prompt_style),
+                    Span::styled(clean_part, Style::default().fg(theme::INK)),
                 ])
             } else {
                 Line::from(Span::styled(
-                    format!("      {clean_part}"),
+                    format!("  {clean_part}"),
                     Style::default().fg(theme::INK_SOFT),
                 ))
             };
@@ -553,10 +795,19 @@ fn build_meta_header_lines(detail: &JobDetailState, inner_w: usize) -> Vec<Line<
             let hint_tag = " … (e 展开)";
             let plain: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
             let avail = content_w.saturating_sub(str_width(hint_tag)).max(4);
-            spans.push(Span::styled(
-                ellipsize_width(&plain, avail),
-                Style::default().fg(theme::INK_SOFT),
-            ));
+            if idx == 0 && plain.starts_with(prompt_prefix) {
+                spans.push(Span::styled(prompt_prefix, prompt_style));
+                let rest = &plain[prompt_prefix.len()..];
+                spans.push(Span::styled(
+                    ellipsize_width(rest, avail.saturating_sub(str_width(prompt_prefix)).max(2)),
+                    Style::default().fg(theme::INK),
+                ));
+            } else {
+                spans.push(Span::styled(
+                    ellipsize_width(&plain, avail),
+                    Style::default().fg(theme::INK_SOFT),
+                ));
+            }
             spans.push(Span::styled(hint_tag, Style::default().fg(theme::GHOST)));
         } else if is_last && detail.command_expanded && is_long_cmd {
             let hint_tag = if cmd_overflowed {
@@ -600,41 +851,300 @@ fn build_meta_header_lines(detail: &JobDetailState, inner_w: usize) -> Vec<Line<
     rows
 }
 
-/// 从已清洗行列表构造可滚动日志正文（折行或单行截断 + 左侧 2 列留白）。
-fn build_log_body_lines_from_sanitized(
-    sanitized: Vec<String>,
+/// 日志正文渲染参数（收拢字段，避免超参警告）。
+#[derive(Clone, Copy)]
+struct LogBodyRenderOpts {
     wrap_mode: JobWrapMode,
+    line_numbers: JobLineNumberMode,
     content_w: usize,
-) -> Vec<Line<'static>> {
-    if sanitized.is_empty() {
-        return vec![Line::from(vec![
-            Span::raw("  "),
-            Span::styled("（暂无输出）", Style::default().fg(theme::GHOST)),
-        ])];
+    h_scroll: usize,
+    is_running: bool,
+}
+
+fn sgr_color_to_ratatui(color: SgrColor) -> Color {
+    match color {
+        SgrColor::Black => Color::DarkGray,
+        SgrColor::Red => Color::Red,
+        SgrColor::Green => Color::Green,
+        SgrColor::Yellow => Color::Yellow,
+        SgrColor::Blue => Color::Blue,
+        SgrColor::Magenta => Color::Magenta,
+        SgrColor::Cyan => Color::Cyan,
+        SgrColor::White => Color::Gray,
+        SgrColor::BrightBlack => Color::DarkGray,
+        SgrColor::BrightRed => Color::LightRed,
+        SgrColor::BrightGreen => Color::LightGreen,
+        SgrColor::BrightYellow => Color::LightYellow,
+        SgrColor::BrightBlue => Color::LightBlue,
+        SgrColor::BrightMagenta => Color::LightMagenta,
+        SgrColor::BrightCyan => Color::LightCyan,
+        SgrColor::BrightWhite => Color::White,
+    }
+}
+
+fn sgr_to_ratatui_style(sgr: SgrStyle) -> Style {
+    let mut style = Style::default().fg(sgr.fg.map_or(theme::INK, sgr_color_to_ratatui));
+    if let Some(bg) = sgr.bg {
+        style = style.bg(sgr_color_to_ratatui(bg));
+    }
+    if sgr.modifiers & SGR_BOLD != 0 {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if sgr.modifiers & SGR_DIM != 0 {
+        style = style.add_modifier(Modifier::DIM);
+    }
+    if sgr.modifiers & SGR_ITALIC != 0 {
+        style = style.add_modifier(Modifier::ITALIC);
+    }
+    if sgr.modifiers & SGR_UNDERLINE != 0 {
+        style = style.add_modifier(Modifier::UNDERLINED);
+    }
+    style
+}
+
+/// 计算整行纯文本中大小写不敏感的搜索命中字节区间（逐字符校验 UTF-8 长度不变，防多字节切片 panic）。
+fn find_line_match_ranges(full_text: &str, query_lower: &str) -> (Vec<(usize, usize)>, bool) {
+    if query_lower.is_empty() {
+        return (Vec::new(), false);
+    }
+    let preserves_utf8_len = full_text
+        .chars()
+        .all(|c| c.len_utf8() == c.to_lowercase().map(char::len_utf8).sum::<usize>());
+    let lower = full_text.to_lowercase();
+    if !preserves_utf8_len || lower.len() != full_text.len() {
+        let matched = lower.contains(query_lower);
+        let ranges = if matched {
+            vec![(0, full_text.len())]
+        } else {
+            Vec::new()
+        };
+        return (ranges, matched);
+    }
+    let mut ranges = Vec::new();
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find(query_lower) {
+        let hit_start = pos + rel;
+        let hit_end = hit_start + query_lower.len();
+        if full_text.is_char_boundary(hit_start) && full_text.is_char_boundary(hit_end) {
+            ranges.push((hit_start, hit_end));
+        }
+        pos = hit_end;
+    }
+    let matched = !ranges.is_empty();
+    (ranges, matched)
+}
+
+/// 将行级匹配区间投影到各 SGR 片段，生成支持跨色彩边界高亮的 `Span` 列表。
+fn build_highlighted_line_spans(
+    segs: Vec<StyledSegment>,
+    query_lower: &str,
+) -> (Vec<Span<'static>>, bool) {
+    if query_lower.is_empty() {
+        let spans = segs
+            .into_iter()
+            .map(|seg| Span::styled(seg.text, sgr_to_ratatui_style(seg.style)))
+            .collect();
+        return (spans, false);
+    }
+    let mut full_text = String::new();
+    for seg in &segs {
+        full_text.push_str(&seg.text);
+    }
+    let (ranges, matched) = find_line_match_ranges(&full_text, query_lower);
+    if !matched {
+        let spans = segs
+            .into_iter()
+            .map(|seg| Span::styled(seg.text, sgr_to_ratatui_style(seg.style)))
+            .collect();
+        return (spans, false);
     }
 
-    let mut out: Vec<Line<'static>> = Vec::with_capacity(sanitized.len());
-    let text_style = Style::default().fg(theme::INK);
-    for raw_line in sanitized {
-        if raw_line.is_empty() {
-            out.push(blank());
+    let hl_style = Style::default()
+        .bg(theme::WARN)
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD);
+    let mut out = Vec::with_capacity(segs.len() + ranges.len());
+    let mut seg_offset = 0usize;
+    for seg in segs {
+        let seg_len = seg.text.len();
+        let seg_end = seg_offset + seg_len;
+        let base_style = sgr_to_ratatui_style(seg.style);
+        let mut cursor = 0usize;
+        for &(r_start, r_end) in &ranges {
+            if r_end <= seg_offset {
+                continue;
+            }
+            if r_start >= seg_end {
+                break;
+            }
+            let local_start = r_start.saturating_sub(seg_offset);
+            let local_end = r_end.min(seg_end).saturating_sub(seg_offset);
+            if local_start > cursor
+                && seg.text.is_char_boundary(cursor)
+                && seg.text.is_char_boundary(local_start)
+            {
+                out.push(Span::styled(seg.text[cursor..local_start].to_string(), base_style));
+            }
+            if local_end > local_start
+                && seg.text.is_char_boundary(local_start)
+                && seg.text.is_char_boundary(local_end)
+            {
+                out.push(Span::styled(seg.text[local_start..local_end].to_string(), hl_style));
+            }
+            cursor = cursor.max(local_end);
+        }
+        if cursor < seg_len && seg.text.is_char_boundary(cursor) {
+            out.push(Span::styled(seg.text[cursor..].to_string(), base_style));
+        }
+        seg_offset = seg_end;
+    }
+    (out, true)
+}
+
+/// 按显示列窗口 `[h_scroll, h_scroll + max_w)` 裁切单行 Span（供不折行模式横向平移）。
+fn slice_spans_horizontal(
+    spans: &[Span<'static>],
+    h_scroll: usize,
+    max_w: usize,
+) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut col = 0usize;
+    let mut taken = 0usize;
+    'outer: for span in spans {
+        let mut buf = String::new();
+        for ch in span.content.chars() {
+            let mut enc = [0u8; 4];
+            let cw = str_width(ch.encode_utf8(&mut enc));
+            if col + cw <= h_scroll {
+                col += cw;
+                continue;
+            }
+            if col < h_scroll {
+                // 宽字符跨过左边界，用单空格占位对齐
+                col += cw;
+                if taken < max_w {
+                    buf.push(' ');
+                    taken += 1;
+                }
+                continue;
+            }
+            if taken + cw > max_w {
+                if !buf.is_empty() {
+                    out.push(Span::styled(buf, span.style));
+                }
+                break 'outer;
+            }
+            buf.push(ch);
+            col += cw;
+            taken += cw;
+        }
+        if !buf.is_empty() {
+            out.push(Span::styled(buf, span.style));
+        }
+        if taken >= max_w {
+            break;
+        }
+    }
+    out
+}
+
+/// 从带安全 SGR 样式的行列表构造可滚动日志正文（支持折行/横向平移、可选行号与搜索高亮）。
+fn build_log_body_lines_from_styled(
+    styled_lines: Vec<Vec<StyledSegment>>,
+    opts: LogBodyRenderOpts,
+    search_query: &str,
+) -> (Vec<Line<'static>>, Vec<usize>) {
+    if styled_lines.is_empty() {
+        let empty_hint = if opts.is_running {
+            "（等待进程输出…）"
+        } else {
+            "（暂无输出）"
+        };
+        return (
+            vec![Line::from(vec![
+                Span::raw("  "),
+                Span::styled(empty_hint, Style::default().fg(theme::GHOST)),
+            ])],
+            Vec::new(),
+        );
+    }
+
+    let total_logical = styled_lines.len();
+    let num_digits = total_logical.to_string().len().max(2);
+    let gutter_w = if opts.line_numbers.is_visible() {
+        num_digits + 3
+    } else {
+        0
+    };
+    let text_w = opts.content_w.saturating_sub(gutter_w).max(8);
+    let query_lower = search_query.to_lowercase();
+    let mut out: Vec<Line<'static>> = Vec::with_capacity(total_logical);
+    let mut match_lines: Vec<usize> = Vec::new();
+    let gutter_style = Style::default().fg(theme::GHOST);
+
+    for (logical_idx, segs) in styled_lines.into_iter().enumerate() {
+        let gutter_first = if opts.line_numbers.is_visible() {
+            Some(Span::styled(
+                format!("{:>width$} │ ", logical_idx + 1, width = num_digits),
+                gutter_style,
+            ))
+        } else {
+            None
+        };
+        let gutter_cont = if opts.line_numbers.is_visible() {
+            Some(Span::styled(
+                format!("{:>width$} │ ", "", width = num_digits),
+                gutter_style,
+            ))
+        } else {
+            None
+        };
+
+        if segs.is_empty() {
+            if let Some(g) = gutter_first {
+                out.push(Line::from(vec![Span::raw("  "), g]));
+            } else {
+                out.push(blank());
+            }
             continue;
         }
-        if wrap_mode.is_wrap() {
-            for wrapped in wrap_line(&Line::from(Span::styled(raw_line, text_style)), content_w) {
-                let mut spans = Vec::with_capacity(wrapped.spans.len() + 1);
+
+        let (line_spans, line_matched) = build_highlighted_line_spans(segs, &query_lower);
+        let styled_line = Line::from(line_spans);
+        if opts.wrap_mode.is_wrap() {
+            for (wrap_idx, wrapped) in wrap_line(&styled_line, text_w).into_iter().enumerate() {
+                let row_index = out.len();
+                if wrap_idx == 0 && line_matched {
+                    match_lines.push(row_index);
+                }
+                let mut spans = Vec::with_capacity(wrapped.spans.len() + 2);
                 spans.push(Span::raw("  "));
+                if let Some(g) = if wrap_idx == 0 {
+                    gutter_first.clone()
+                } else {
+                    gutter_cont.clone()
+                } {
+                    spans.push(g);
+                }
                 spans.extend(wrapped.spans);
                 out.push(Line::from(spans));
             }
         } else {
-            out.push(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(ellipsize_width(&raw_line, content_w), text_style),
-            ]));
+            let row_index = out.len();
+            if line_matched {
+                match_lines.push(row_index);
+            }
+            let sliced = slice_spans_horizontal(&styled_line.spans, opts.h_scroll, text_w);
+            let mut spans = Vec::with_capacity(sliced.len() + 2);
+            spans.push(Span::raw("  "));
+            if let Some(g) = gutter_first {
+                spans.push(g);
+            }
+            spans.extend(sliced);
+            out.push(Line::from(spans));
         }
     }
-    out
+    (out, match_lines)
 }
 
 /// 计算并渲染右侧 1 列细滚动条（使用 `u128` 防止 32 位目标乘法溢出）。
@@ -756,18 +1266,43 @@ fn render_detail_footer(
             .min(metrics.total_lines)
     };
     let wrap_tag = if detail.wrap_mode.is_wrap() {
-        ""
+        String::new()
+    } else if detail.h_scroll > 0 {
+        format!("不折行(+{}) · ", detail.h_scroll)
     } else {
-        "不折行 · "
+        "不折行 · ".to_string()
+    };
+    let search_tag = if !detail.search_query.is_empty() && !detail.search_mode.is_editing() {
+        let total = detail
+            .render_cache
+            .as_ref()
+            .map_or(0, |c| c.match_lines.len());
+        if total == 0 {
+            "无匹配 · ".to_string()
+        } else {
+            format!("匹配 {}/{total} · ", detail.search_cursor + 1)
+        }
+    } else {
+        String::new()
     };
     let (follow_text, follow_color) = if metrics.is_following {
         ("● 跟随", theme::ACCENT)
     } else {
         ("‖ 暂停(G回底)", theme::WARN)
     };
-    let pos_text = format!("{wrap_tag}{start_row}-{end_row}/{} · ", metrics.total_lines);
+    let pos_text = format!(
+        "{search_tag}{wrap_tag}{start_row}-{end_row}/{} · ",
+        metrics.total_lines
+    );
     let right_w = str_width(&pos_text) + str_width(follow_text);
-    let (raw_left, left_color) = if let Some(notice) = detail.active_local_notice() {
+    let search_prompt = if detail.search_mode.is_editing() {
+        Some(format!("/{}█  (Enter 确认 · Esc 取消)", detail.search_query))
+    } else {
+        None
+    };
+    let (raw_left, left_color) = if let Some(prompt) = search_prompt.as_deref() {
+        (prompt, theme::ACCENT)
+    } else if let Some(notice) = detail.active_local_notice() {
         (notice, theme::ACCENT)
     } else if detail.status.is_running() {
         (JOB_DETAIL_OVERLAY_HINT, theme::GHOST)
@@ -815,15 +1350,21 @@ pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState)
 
     // 1. 固定顶栏：左标题（清洗并按可用宽度截断）+ 右状态徽标（图标恒灰 + 语义色文案）。
     let badge_glyph = detail.status.glyph();
-    let badge_text = build_status_badge(detail);
+    let full_badge = build_status_badge(detail, true);
+    let badge_text = if str_width(&full_badge) + str_width(badge_glyph) + 16 > inner_w {
+        build_status_badge(detail, false)
+    } else {
+        full_badge
+    };
     let badge_w = str_width(&badge_text) + str_width(badge_glyph) + 1;
-    let title_budget = inner_w.saturating_sub(badge_w + 6).max(6);
-    let title_clipped = ellipsize_width(&format!("后台任务 · {}", detail.title()), title_budget);
+    let title_budget = inner_w.saturating_sub(badge_w + 8).max(6);
+    let title_clipped = ellipsize_width(&detail.title(), title_budget);
     let title_gap = inner_w
-        .saturating_sub(str_width(&title_clipped) + badge_w + 4)
+        .saturating_sub(str_width(&title_clipped) + badge_w + 6)
         .max(1);
     let top_bar = Line::from(vec![
         Span::raw("  "),
+        Span::styled("❯ ", Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)),
         Span::styled(
             title_clipped,
             Style::default().fg(theme::INK).add_modifier(Modifier::BOLD),

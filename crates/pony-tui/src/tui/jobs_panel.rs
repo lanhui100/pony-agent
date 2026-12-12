@@ -125,6 +125,14 @@ pub(crate) fn format_elapsed(started_at: u64) -> String {
     format_elapsed_secs(now.saturating_sub(started_at))
 }
 
+/// 两个 Unix 秒时刻之间的运行时长（用于已结束任务保留最终耗时）。
+pub(crate) fn format_elapsed_between(started_at: u64, ended_at: u64) -> String {
+    if started_at == 0 || ended_at <= started_at {
+        return String::new();
+    }
+    format_elapsed_secs(ended_at.saturating_sub(started_at))
+}
+
 /// 运行时长（`started_at_ms` 为 Unix 毫秒口径，供子代理运行记录使用）。
 pub(crate) fn format_elapsed_ms(started_at_ms: u64) -> String {
     if started_at_ms == 0 {
@@ -342,11 +350,16 @@ mod job_detail;
 
 pub use self::job_detail::{JobDetailState, JobWrapMode};
 pub(crate) use self::job_detail::{
-    detail_copy_payload, kill_detail_job, open_selected_job_detail, refresh_job_detail,
-    render_detail, scroll_job_detail, scroll_job_detail_bottom, scroll_job_detail_top,
-    set_job_detail_notice, toggle_job_detail_command_expand, toggle_job_detail_wrap,
+    clear_job_detail_search, confirm_job_detail_search, detail_copy_payload, kill_detail_job,
+    open_selected_job_detail, pan_job_detail_horizontal, pop_job_detail_search_char,
+    push_job_detail_search_char, refresh_job_detail, render_detail, scroll_job_detail,
+    scroll_job_detail_bottom, scroll_job_detail_top, set_job_detail_notice,
+    start_job_detail_search, step_job_detail_search_match, toggle_job_detail_command_expand,
+    toggle_job_detail_line_numbers, toggle_job_detail_wrap,
 };
 #[cfg(test)]
 pub(crate) use self::job_detail::{JOB_DETAIL_COPY_MAX_BYTES, detail_render_lines};
 #[cfg(test)]
-pub(crate) use self::job_output_sanitizer::{sanitize_job_output_lines, strip_ansi_and_controls};
+pub(crate) use self::job_output_sanitizer::{
+    sanitize_job_output_lines, sanitize_job_output_styled_lines, strip_ansi_and_controls,
+};

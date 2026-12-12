@@ -96,3 +96,211 @@ export function formatJobElapsed(startedAtSec?: number | null, nowSec?: number):
   if (mins < 60) return `${mins}m${secs % 60}s`;
   return `${Math.floor(mins / 60)}h${mins % 60}m`;
 }
+
+// ---------------------------------------------------------------------------
+// 白名单安全 SGR 色彩解析（零 v-html，仅输出静态 Tailwind 类名）
+// ---------------------------------------------------------------------------
+
+export interface AnsiSegment {
+  text: string;
+  classes: string;
+}
+
+interface SgrState {
+  fg: string;
+  bg: string;
+  bold: boolean;
+  dim: boolean;
+  italic: boolean;
+  underline: boolean;
+}
+
+const FG_CLASS_MAP: Record<number, string> = {
+  30: "text-zinc-500",
+  31: "text-rose-400",
+  32: "text-emerald-400",
+  33: "text-amber-300",
+  34: "text-sky-400",
+  35: "text-fuchsia-400",
+  36: "text-cyan-300",
+  37: "text-zinc-200",
+  90: "text-zinc-400",
+  91: "text-rose-300",
+  92: "text-emerald-300",
+  93: "text-amber-200",
+  94: "text-sky-300",
+  95: "text-fuchsia-300",
+  96: "text-cyan-200",
+  97: "text-white",
+};
+
+const BG_CLASS_MAP: Record<number, string> = {
+  40: "bg-zinc-800",
+  41: "bg-rose-900/60",
+  42: "bg-emerald-900/60",
+  43: "bg-amber-900/60",
+  44: "bg-sky-900/60",
+  45: "bg-fuchsia-900/60",
+  46: "bg-cyan-900/60",
+  47: "bg-zinc-700/80",
+  100: "bg-zinc-700/70",
+  101: "bg-rose-800/60",
+  102: "bg-emerald-800/60",
+  103: "bg-amber-800/60",
+  104: "bg-sky-800/60",
+  105: "bg-fuchsia-800/60",
+  106: "bg-cyan-800/60",
+  107: "bg-zinc-600/80",
+};
+
+const MAX_SGR_PARAM_LEN = 64;
+const CSI_ANY_RE = /\x1b\[([0-?]*)([ -/]*)([@-~])/g;
+const PURE_SGR_PARAMS_RE = /^[0-9;]*$/;
+
+function resetSgrState(state: SgrState) {
+  state.fg = "";
+  state.bg = "";
+  state.bold = false;
+  state.dim = false;
+  state.italic = false;
+  state.underline = false;
+}
+
+function buildSgrClasses(state: SgrState): string {
+  const parts: string[] = [];
+  if (state.fg) parts.push(state.fg);
+  if (state.bg) parts.push(state.bg);
+  if (state.bold) parts.push("font-semibold");
+  if (state.dim) parts.push("opacity-65");
+  if (state.italic) parts.push("italic");
+  if (state.underline) parts.push("underline");
+  return parts.join(" ");
+}
+
+function applySgrParams(rawParams: string, state: SgrState) {
+  if (rawParams.length > MAX_SGR_PARAM_LEN) return;
+  if (!rawParams) {
+    resetSgrState(state);
+    return;
+  }
+  const codes = rawParams.split(";").map((part) => (part === "" ? 0 : Number.parseInt(part, 10)));
+  for (let i = 0; i < codes.length; i += 1) {
+    const code = codes[i];
+    if (Number.isNaN(code)) continue;
+    if (code === 0) {
+      resetSgrState(state);
+    } else if (code === 1) {
+      state.bold = true;
+    } else if (code === 2) {
+      state.dim = true;
+    } else if (code === 3) {
+      state.italic = true;
+    } else if (code === 4) {
+      state.underline = true;
+    } else if (code === 22) {
+      state.bold = false;
+      state.dim = false;
+    } else if (code === 23) {
+      state.italic = false;
+    } else if (code === 24) {
+      state.underline = false;
+    } else if (code === 39) {
+      state.fg = "";
+    } else if (code === 49) {
+      state.bg = "";
+    } else if (code === 38 || code === 48) {
+      const mode = codes[i + 1];
+      if (mode === 5) i += 2;
+      else if (mode === 2) i += 4;
+    } else if (FG_CLASS_MAP[code]) {
+      state.fg = FG_CLASS_MAP[code];
+    } else if (BG_CLASS_MAP[code]) {
+      state.bg = BG_CLASS_MAP[code];
+    }
+  }
+}
+
+function stripNonCsiControls(segment: string): string {
+  // 剥离字符串序列（OSC/DCS/SOS/PM/APC）、nF、非 CSI 的 2 字节 ESC、8-bit C1 与不可见/Bidi 控制字符
+  return segment
+    .replace(ANSI_STRING_SEQ_RE, "")
+    .replace(ANSI_NF_ESC_RE, "")
+    .replace(/\x1b[@-Z\\-_]/g, "")
+    .replace(C1_STRING_SEQ_RE, "")
+    .replace(C1_CSI_RE, "")
+    .replace(/\t/g, "    ")
+    .replace(
+      /[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,
+      ""
+    );
+}
+
+function appendStyledText(out: AnsiSegment[], text: string, state: SgrState) {
+  if (!text) return;
+  const classes = buildSgrClasses(state);
+  const prev = out[out.length - 1];
+  if (prev && prev.classes === classes) {
+    prev.text += text;
+  } else {
+    out.push({ text, classes });
+  }
+}
+
+function parseStyledSegment(segment: string, state: SgrState): AnsiSegment[] {
+  const safe = stripNonCsiControls(segment);
+  const out: AnsiSegment[] = [];
+  let lastIndex = 0;
+  CSI_ANY_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CSI_ANY_RE.exec(safe)) !== null) {
+    if (match.index > lastIndex) {
+      const text = safe.slice(lastIndex, match.index).replace(/\x1b/g, "");
+      appendStyledText(out, text, state);
+    }
+    const params = match[1] ?? "";
+    const intermediates = match[2] ?? "";
+    const finalByte = match[3] ?? "";
+    if (intermediates === "" && finalByte === "m" && PURE_SGR_PARAMS_RE.test(params)) {
+      applySgrParams(params, state);
+    }
+    lastIndex = CSI_ANY_RE.lastIndex;
+  }
+  if (lastIndex < safe.length) {
+    const tail = safe.slice(lastIndex).replace(/\x1b/g, "");
+    appendStyledText(out, tail, state);
+  }
+  return out;
+}
+
+/**
+ * 将原始后台任务输出解析为按行组织的白名单 SGR 样式片段（行数与文本与 `sanitizeJobOutput` 一致）。
+ */
+export function parseJobOutputAnsiLines(raw: string): AnsiSegment[][] {
+  if (!raw) return [];
+  const normalized = raw.replace(/\r\n/g, "\n");
+  const rawLines = normalized.split("\n");
+  if (normalized.endsWith("\n") && rawLines[rawLines.length - 1] === "") {
+    rawLines.pop();
+  }
+  const state: SgrState = {
+    fg: "",
+    bg: "",
+    bold: false,
+    dim: false,
+    italic: false,
+    underline: false,
+  };
+  return rawLines.map((line) => {
+    if (!line.includes("\r")) {
+      return parseStyledSegment(line, state);
+    }
+    let chosen: AnsiSegment[] = [];
+    for (const part of line.split("\r")) {
+      const segs = parseStyledSegment(part, state);
+      if (segs.some((s) => s.text.length > 0)) {
+        chosen = segs;
+      }
+    }
+    return chosen;
+  });
+}
