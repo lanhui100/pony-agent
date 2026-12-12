@@ -98,7 +98,7 @@ fn parse_model_catalog_body(body: &str) -> Result<Vec<String>, String> {
             ids.len(),
             MODEL_CATALOG_LIMIT
         ));
-        ids = truncate_by_family_fair_share(ids, MODEL_CATALOG_LIMIT);
+        ids = truncate_by_family_fair_share(&ids, MODEL_CATALOG_LIMIT);
     }
     Ok(ids)
 }
@@ -112,14 +112,13 @@ fn parse_model_catalog_body(body: &str) -> Result<Vec<String>, String> {
 /// 同名异源模型（`deepseek/deepseek-v4.1-flash`）。
 ///
 /// 家族内按字典序取前缀、家族间轮转，保证每个家族都保住自己靠前的条目。
-fn truncate_by_family_fair_share(ids: Vec<String>, limit: usize) -> Vec<String> {
+fn truncate_by_family_fair_share(ids: &[String], limit: usize) -> Vec<String> {
     use std::collections::BTreeMap;
     let mut buckets: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
-    for id in &ids {
+    for id in ids {
         let family = id
             .split_once('/')
-            .map(|(head, _)| head)
-            .unwrap_or(id.as_str());
+            .map_or(id.as_str(), |(head, _)| head);
         buckets.entry(family).or_default().push(id);
     }
     let mut kept: Vec<String> = Vec::with_capacity(limit);
