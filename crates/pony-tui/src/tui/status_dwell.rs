@@ -179,22 +179,56 @@ pub struct ToolActivity {
     last: Option<String>,
 }
 
+/// 规范化工具单行标签（折叠 `\r`/`\n` 与多余空白，避免控制字符进入状态行）。
+fn normalize_single_line_label(raw: &str) -> String {
+    raw.replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 规范化工具执行期状态词：`运行中 · {工具描述}`。
+///
+/// - 折叠 `\r`/`\n` 与多余空白；
+/// - 空描述回落为 `"运行中"`（避免悬空 `"运行中 ·"`）；
+/// - 消除高频 `Run` 工具中文名 `"运行"` 带来的叠词：
+///   - `"运行 · git status"` → `"运行中 · git status"`；
+///   - `"运行"` → `"运行中 · 命令"`。
+pub(crate) fn format_running_tool_status(detail: &str) -> String {
+    let normalized = normalize_single_line_label(detail);
+    if normalized.is_empty() {
+        return "运行中".to_string();
+    }
+    if let Some(rest) = normalized.strip_prefix("运行 · ") {
+        let rest = rest.trim();
+        return if rest.is_empty() {
+            "运行中 · 命令".to_string()
+        } else {
+            format!("运行中 · {rest}")
+        };
+    }
+    if normalized == "运行" {
+        return "运行中 · 命令".to_string();
+    }
+    format!("运行中 · {normalized}")
+}
+
 impl ToolActivity {
     /// 记录一次工具调用（`StreamToolCall` 的唯一写入点）。
     pub fn record_call(&mut self, label: &str) {
-        let label = label.trim();
+        let label = normalize_single_line_label(label);
         if label.is_empty() {
             return;
         }
         self.call_count = self.call_count.saturating_add(1);
-        self.running = Some(label.to_string());
+        self.running = Some(label);
     }
 
     /// 工具执行结束（`StreamToolResult`）：当前工具收口为「最近完成」。
     pub fn complete(&mut self, label: &str) {
-        let label = label.trim();
+        let label = normalize_single_line_label(label);
         if !label.is_empty() {
-            self.last = Some(label.to_string());
+            self.last = Some(label);
         }
         self.running = None;
     }
@@ -216,11 +250,9 @@ impl ToolActivity {
         self.last.as_deref()
     }
 
-    /// 执行期文案：`执行 · {当前工具}`；无运行中工具 ⇒ `None`。
+    /// 执行期文案：`运行中 · {当前工具}`；无运行中工具 ⇒ `None`。
     pub fn running_label(&self) -> Option<String> {
-        self.running
-            .as_deref()
-            .map(|label| format!("执行 · {label}"))
+        self.running.as_deref().map(format_running_tool_status)
     }
 
     /// 生成 / 思考期的聚合文案；本轮回合尚无工具 ⇒ `None`。
@@ -366,7 +398,7 @@ mod tests {
         let mut dwell = StatusDwell::new();
         dwell.observe(0, normal("生成中"));
         // 30ms 后工具开始（read_file 这种毫秒级工具），100ms 后工具结束。
-        dwell.observe(30, normal("执行 · read_file"));
+        dwell.observe(30, normal("运行中 · read_file"));
         assert_eq!(
             dwell.visible_text(),
             Some("生成中"),
@@ -383,8 +415,8 @@ mod tests {
         );
 
         // 驻留满 1200ms ⇒ 切到最新候选（中间被覆盖的候选不排队重放）。
-        dwell.observe(STATUS_DWELL_MS, normal("执行 · read_file"));
-        assert_eq!(dwell.visible_text(), Some("执行 · read_file"));
+        dwell.observe(STATUS_DWELL_MS, normal("运行中 · read_file"));
+        assert_eq!(dwell.visible_text(), Some("运行中 · read_file"));
         assert_eq!(dwell.next_wake_ms(), None);
     }
 
@@ -394,13 +426,13 @@ mod tests {
         dwell.observe(0, normal("生成中"));
         for (i, tool) in ["read_file", "grep", "shell"].iter().enumerate() {
             let now = 10 + i as u64 * 10;
-            dwell.observe(now, normal(&format!("执行 · {tool}")));
+            dwell.observe(now, normal(&format!("运行中 · {tool}")));
         }
         assert_eq!(dwell.visible_text(), Some("生成中"));
-        dwell.observe(STATUS_DWELL_MS, normal("执行 · shell"));
+        dwell.observe(STATUS_DWELL_MS, normal("运行中 · shell"));
         assert_eq!(
             dwell.visible_text(),
-            Some("执行 · shell"),
+            Some("运行中 · shell"),
             "只显示最新候选，不为被覆盖的 read_file/grep 补帧"
         );
     }
@@ -435,10 +467,10 @@ mod tests {
         for tick in (0..STATUS_DWELL_MS).step_by(100) {
             dwell.observe(tick, normal("生成中"));
         }
-        dwell.observe(STATUS_DWELL_MS, normal("执行 · shell"));
+        dwell.observe(STATUS_DWELL_MS, normal("运行中 · shell"));
         assert_eq!(
             dwell.visible_text(),
-            Some("执行 · shell"),
+            Some("运行中 · shell"),
             "同文本重复 observe 不得把驻留计时往后推"
         );
     }
@@ -449,8 +481,8 @@ mod tests {
         dwell.observe(0, normal("生成中"));
         dwell.observe(10, StatusCandidate::normal("生成中", StatusTone::Warn));
         assert_eq!(dwell.visible_tone(), Some(StatusTone::Warn));
-        dwell.observe(STATUS_DWELL_MS, normal("执行 · shell"));
-        assert_eq!(dwell.visible_text(), Some("执行 · shell"));
+        dwell.observe(STATUS_DWELL_MS, normal("运行中 · shell"));
+        assert_eq!(dwell.visible_text(), Some("运行中 · shell"));
     }
 
     #[test]
@@ -466,7 +498,7 @@ mod tests {
         );
         assert_eq!(
             activity.running_label().as_deref(),
-            Some("执行 · read_file · src/main.rs")
+            Some("运行中 · read_file · src/main.rs")
         );
 
         activity.complete("read_file · src/main.rs");
@@ -488,7 +520,7 @@ mod tests {
     fn dwell_reset_clears_visible_and_pending() {
         let mut dwell = StatusDwell::new();
         dwell.observe(0, normal("生成中"));
-        dwell.observe(10, normal("执行 · shell"));
+        dwell.observe(10, normal("运行中 · shell"));
         assert!(dwell.has_pending());
         dwell.reset();
         assert_eq!(dwell.visible_text(), None);

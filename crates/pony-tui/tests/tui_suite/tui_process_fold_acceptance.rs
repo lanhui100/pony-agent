@@ -696,8 +696,8 @@ fn a12_hidden_status_line_shows_current_tool() {
     let status = tui::hidden_tool_status_text(&state, 60)
         .expect("C10：工具执行期必须给出当前工具信息");
     assert!(
-        status.starts_with("执行 · "),
-        "C10：文案必须以 `执行 · ` 开头，实际 = {status}"
+        status.starts_with("运行中 · "),
+        "C10：文案必须以 `运行中 · ` 开头，实际 = {status}"
     );
     assert!(
         status.contains("shell") && status.contains("git status --short"),
@@ -711,7 +711,7 @@ fn a12_hidden_status_line_shows_current_tool() {
     let buf = screen(&mut state, 100, 30);
     let text = all_text(&buf);
     assert!(
-        squeeze(&text).contains(&squeeze("执行 · shell · git status --short")),
+        squeeze(&text).contains(&squeeze("运行中 · shell · git status --short")),
         "C10：隐藏态屏幕上必须看到状态行里的当前工具信息，实际屏幕 = {text}"
     );
     assert_eq!(
@@ -873,10 +873,10 @@ fn a15_folded_generation_keeps_tool_activity() {
         squeeze(&text).contains(&squeeze("生成中 · 1 个工具 · shell · git status --short")),
         "折叠态生成期状态行必须携带本轮工具活动，实际屏幕 = {text}"
     );
-    // ADR 0043 §决策 3：三态词互斥——生成期不得出现「执行 ·」。
+    // ADR 0043 §决策 3：三态词互斥——生成期不得出现「运行中 ·」。
     assert!(
-        !squeeze(&text).contains(&squeeze("执行 ·")),
-        "生成期状态行不得混入「执行 ·」词，实际屏幕 = {text}"
+        !squeeze(&text).contains(&squeeze("运行中 ·")),
+        "生成期状态行不得混入「运行中 ·」词，实际屏幕 = {text}"
     );
     // 过程仍处于折叠：工具行字形不得因状态行聚合而回流正文。
     for glyph in ["◦", "✓", "✕"] {

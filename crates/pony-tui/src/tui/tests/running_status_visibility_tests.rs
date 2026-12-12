@@ -39,8 +39,8 @@ fn tool_execution_keeps_running_status_visible() {
     );
     let (text, _tone) = status_word_base(&state);
     assert!(
-        text.contains("执行") && text.contains("Run"),
-        "工具执行期状态词必须点名在跑什么，实际 = {text:?}"
+        text.starts_with("运行中 · ") && text.contains("Run"),
+        "工具执行期状态词必须以「运行中 · 」开头并点名在跑什么，实际 = {text:?}"
     );
 }
 
@@ -606,4 +606,150 @@ fn thinking_and_waiting_status_omit_tool_count() {
         "生成期应保留工具活动，实际 = {:?}",
         candidate.text
     );
+}
+
+/// 状态行盲文使用 4 点高旋转帧，与工具行弧光 loading 区分视觉层级。
+#[test]
+fn status_line_uses_four_dot_braille_distinct_from_tool_loading() {
+    let exec_mode = RuntimeMode::ExecutingTool("Run".to_string());
+    for tick in 0..scroll_motion::AGENT_RUNNING_FRAMES.len() {
+        let expected = scroll_motion::AGENT_RUNNING_FRAMES[tick];
+        assert_eq!(
+            mode_status_icon(&RuntimeMode::Responding, tick),
+            expected,
+            "生成期状态行应使用 4 点高盲文帧"
+        );
+        assert_eq!(
+            mode_status_icon(&exec_mode, tick),
+            expected,
+            "工具执行期状态行应使用 4 点高盲文帧"
+        );
+        assert_ne!(
+            executing_tool_frame(tick),
+            expected,
+            "消息流中工具行保留弧光 loading，不得与状态行盲文撞形"
+        );
+    }
+}
+
+/// 从 ratatui `Buffer` 提取可读行（跳过宽字符续格，避免 CJK 字间出现伪空格）。
+fn buffer_rows(buf: &ratatui::buffer::Buffer) -> Vec<String> {
+    (0..buf.area.height)
+        .map(|y| {
+            let mut row = String::new();
+            let mut skip_next = false;
+            for x in 0..buf.area.width {
+                if skip_next {
+                    skip_next = false;
+                    continue;
+                }
+                let sym = buf[(x, y)].symbol();
+                row.push_str(sym);
+                if crate::tui::str_width(sym) >= 2 {
+                    skip_next = true;
+                }
+            }
+            row
+        })
+        .collect()
+}
+
+/// 真实 `ui()` 渲染到 ratatui Buffer：同帧中末条运行中工具行保留弧光 loading，
+/// 底部状态行使用 4 点高盲文 + 「运行中 · ...」 + 耗时，互不撞形。
+#[test]
+fn rendered_frame_separates_tool_arc_loading_and_status_four_dot_braille() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut state = state_in(RuntimeMode::ExecutingTool("读取文件".to_string()));
+    state.hide_process = false;
+    state.is_streaming = true;
+    state.spinner_tick = 2;
+    state.add_user_message("检查配置");
+    state.add_tool_event(true, "读取文件 · Cargo.toml");
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    terminal
+        .draw(|f| crate::tui::ui(f, &mut state))
+        .expect("draw frame");
+
+    let rows = buffer_rows(terminal.backend().buffer());
+    let tool_glyph = executing_tool_frame(state.spinner_tick);
+    let status_glyph = scroll_motion::AGENT_RUNNING_FRAMES[state.spinner_tick];
+
+    let tool_row = rows
+        .iter()
+        .find(|row| row.contains("读取文件 · Cargo.toml"))
+        .unwrap_or_else(|| panic!("未找到运行中工具行，屏幕 = {rows:#?}"));
+    assert!(
+        tool_row.contains(tool_glyph),
+        "末条工具行必须保留弧光 loading `{tool_glyph}`，实际行 = {tool_row:?}"
+    );
+    assert!(
+        !tool_row.contains(status_glyph),
+        "工具行不得使用状态行盲文 `{status_glyph}`，实际行 = {tool_row:?}"
+    );
+
+    let status_row = rows
+        .iter()
+        .find(|row| row.contains("运行中 · 读取文件"))
+        .unwrap_or_else(|| panic!("未找到底部状态行，屏幕 = {rows:#?}"));
+    assert!(
+        status_row.contains(status_glyph),
+        "底部状态行必须使用 4 点高盲文 `{status_glyph}`，实际行 = {status_row:?}"
+    );
+    assert!(
+        status_row.contains("秒"),
+        "底部状态行必须携带实时耗时，实际行 = {status_row:?}"
+    );
+}
+
+/// 边界覆盖：Run 中文名「运行」消重、空工具名、多行描述、以及窄终端截断不残留悬空 `·`。
+#[test]
+fn running_tool_status_handles_tautology_empty_multiline_and_narrow_width() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    // 1. Run 工具中文名叠词消重
+    assert_eq!(
+        crate::tui::status_dwell::format_running_tool_status("运行 · git status"),
+        "运行中 · git status"
+    );
+    assert_eq!(
+        crate::tui::status_dwell::format_running_tool_status("运行"),
+        "运行中 · 命令"
+    );
+
+    // 2. 空串与多行输入规范化
+    assert_eq!(
+        crate::tui::status_dwell::format_running_tool_status("   \n\r  "),
+        "运行中"
+    );
+    assert_eq!(
+        crate::tui::status_dwell::format_running_tool_status("shell · echo hi\nsecond line"),
+        "运行中 · shell · echo hi second line"
+    );
+
+    // 3. 窄终端（24x10）折叠态与非折叠态均不得产出悬空 `"运行中 ·"`
+    for hide_process in [false, true] {
+        let mut state = state_in(RuntimeMode::ExecutingTool("shell".to_string()));
+        state.hide_process = hide_process;
+        state.is_streaming = true;
+        state.add_user_message("hi");
+        state.add_tool_event(true, "shell · cargo test --workspace");
+        state.tool_activity.record_call("shell · cargo test --workspace");
+
+        let backend = TestBackend::new(24, 10);
+        let mut terminal = Terminal::new(backend).expect("create narrow terminal");
+        terminal
+            .draw(|f| crate::tui::ui(f, &mut state))
+            .expect("draw narrow frame");
+
+        let screen_text = buffer_rows(terminal.backend().buffer()).join("\n");
+        assert!(
+            !screen_text.contains("运行中 ·  "),
+            "窄终端 (hide_process={hide_process}) 不得出现悬空分隔符 `运行中 ·  `，屏幕 =\n{screen_text}"
+        );
+    }
 }

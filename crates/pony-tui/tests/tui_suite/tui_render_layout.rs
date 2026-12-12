@@ -703,9 +703,9 @@ fn conversation_hierarchy_and_streaming_render() {
     let squeezed_text = squeezed(&buf);
     assert!(squeezed_text.contains("生成中"), "流式活动行缺失");
     assert!(squeezed_text.contains("秒"), "流式活动行缺少耗时");
-    // ADR 0043 §决策 3：三态词互斥——`生成中` 与 `思考中`/`执行` 不得同屏（活动行只有一行）。
+    // ADR 0043 §决策 3：三态词互斥——`生成中` 与 `思考中`/`运行中` 不得同屏（活动行只有一行）。
     assert!(
-        !squeezed_text.contains("思考中") && !squeezed_text.contains("执行·"),
+        !squeezed_text.contains("思考中") && !squeezed_text.contains("运行中·"),
         "三态状态词必须互斥，实际屏幕: {squeezed_text:?}"
     );
 }

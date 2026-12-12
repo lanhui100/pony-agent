@@ -327,7 +327,7 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
             // 生成/思考期携带轮内工具活动（「刚做了什么」是折叠后唯一的过程信息）。
             let elapsed = elapsed_label(state);
             let budget = width
-                .saturating_sub(16)
+                .saturating_sub(RAIL + 2)
                 .saturating_sub(str_width(&elapsed));
             let (word, style) = status_line_now(state, budget);
             // B218：文本合成单点（门已由 `should_render_running_status` 判为开，故恒 `Some`；
