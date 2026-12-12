@@ -66,7 +66,7 @@ UiEvent::StreamToolCall(call) => {
     ctx.state.add_or_update_tool_event(&call, false);
     // 状态行聚合的唯一写入点①：记录本轮工具调用（折叠态下「刚做了什么」）。
     ctx.state.tool_activity.record_call(&call);
-    // 工具执行期不等待上游 ⇒ 退出等待窗口（否则「执行 · 工具」的状态词
+    // 工具执行期不等待上游 ⇒ 退出等待窗口（否则「运行中 · 工具」的状态词
     // 会被残留的等待态覆盖成一条与当前事实无关的等待文案）。
     ctx.state.upstream_idle.reset();
 }

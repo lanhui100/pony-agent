@@ -531,7 +531,10 @@ pub(crate) fn status_word_base(state: &TuiState) -> (String, StatusTone) {
         RuntimeMode::Thinking => ("思考中".to_string(), StatusTone::Faint),
         RuntimeMode::Responding => ("生成中".to_string(), StatusTone::Muted),
         RuntimeMode::ExecutingTool(name) => (
-            format!("执行 · {}", truncate_chars(&clean_tool_name_display(name), 20)),
+            crate::tui::status_dwell::format_running_tool_status(&truncate_chars(
+                &clean_tool_name_display(name),
+                20,
+            )),
             StatusTone::Faint,
         ),
         RuntimeMode::WaitingApproval => ("待确认".to_string(), StatusTone::Warn),
@@ -546,7 +549,7 @@ pub(crate) fn status_word_base(state: &TuiState) -> (String, StatusTone) {
 /// 装配状态行候选（**唯一**候选组装点）。
 ///
 /// 折叠态（`hide_process`）下工具行不渲染，状态行必须承担「在跑什么 / 刚跑完什么」：
-/// - 工具执行期：`执行 · {工具名} · {参数摘要}`；
+/// - 工具执行期：`运行中 · {工具名} · {参数摘要}`；
 /// - 生成期：`生成中 · {N 个工具 · 最近 {工具}}`（宽度不足时按档位截短）；
 /// - 思考中 / 等待响应中及停止、重试等覆盖态：仅保留状态词本身，不追加「N 个工具」。
 ///
@@ -555,8 +558,13 @@ pub(crate) fn status_line_candidate(state: &TuiState, budget: usize) -> StatusCa
     let (base, tone) = status_word_base(state);
     let urgency = status_urgency(state);
     if !state.hide_process {
+        let text = if budget == usize::MAX {
+            base
+        } else {
+            truncate_status_text(&base, budget)
+        };
         return StatusCandidate {
-            text: base,
+            text,
             urgency,
             tone,
         };
@@ -584,9 +592,20 @@ pub(crate) fn status_line_candidate(state: &TuiState, budget: usize) -> StatusCa
         }
     };
     StatusCandidate {
-        text: truncate_width(&text, budget.max(8)),
+        text: truncate_status_text(&text, budget),
         urgency,
         tone,
+    }
+}
+
+/// 截断状态行文本并清理截断后尾部悬空的 `·` 分隔符（避免窄屏切出 `"运行中 ·"`）。
+fn truncate_status_text(text: &str, budget: usize) -> String {
+    let truncated = truncate_width(text, budget.max(8));
+    let cleaned = truncated.trim_end().trim_end_matches('·').trim_end();
+    if cleaned.is_empty() {
+        truncated
+    } else {
+        cleaned.to_string()
     }
 }
 
@@ -700,10 +719,10 @@ pub fn hidden_tool_status_text(state: &TuiState, width: usize) -> Option<String>
             .filter(|content| !content.is_empty())
     });
     let text = match detail {
-        Some(content) => format!("执行 · {content}"),
-        None => format!("执行 · {tool_name}"),
+        Some(content) => crate::tui::status_dwell::format_running_tool_status(&content),
+        None => crate::tui::status_dwell::format_running_tool_status(&tool_name),
     };
-    Some(truncate_width(&text, width.max(8)))
+    Some(truncate_status_text(&text, width))
 }
 
 /// 契约 C8：把当前显示偏好落盘（`/settings` 与 `Ctrl+O` 共用同一写入点）。

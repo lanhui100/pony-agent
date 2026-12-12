@@ -28,13 +28,13 @@ pub fn clamp_render_scroll(offset: u32) -> u16 {
 
 // 状态感知动效字形集（精细化点阵与轨道流）：
 // 1. 思考中 (Thinking): 脉冲呼吸星芒 (· ✢ ✦ ✢)
-// 2. 生成中 (Responding): 盲文水滴波动 / 动态字符流 (⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
-// 3. 执行中 (ExecutingTool): 精致平滑弧光流 (◜ ◠ ◝ ◞ ◡ ◟)
+// 2. 状态行盲文 (Responding / ExecutingTool): 4 点高盲文旋转 (⣾ ⣽ ⣻ ⢿ ⡿ ⣟ ⣯ ⣷)
+//    与消息流里运行中工具行的弧光流 (◜ ◠ ◝ ◞ ◡ ◟) 区分视觉层级，避免同款双转圈。
+// 3. 工具行执行中 (executing_tool_frame): 精致平滑弧光流 (◜ ◠ ◝ ◞ ◡ ◟)
 const THINKING_FRAMES: &[&str] = &["·", "✢", "✦", "✢"];
-const RESPONDING_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const EXECUTING_FRAMES: &[&str] = &["◜", "◠", "◝", "◞", "◡", "◟"];
 const DEFAULT_SPINNER_FRAMES: &[&str] = &["·", "•", "●", "•"];
-/// 4 点高盲文旋转动效帧（用于任务抽屉中运行中 Agent 行首指示）。
+/// 4 点高盲文旋转动效帧（用于状态行运行态及任务抽屉中运行中 Agent 行首指示）。
 pub(crate) const AGENT_RUNNING_FRAMES: &[&str] = &["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 
 pub fn spinner_frame(tick: usize) -> &'static str {
@@ -44,8 +44,7 @@ pub fn spinner_frame(tick: usize) -> &'static str {
 pub fn mode_status_icon(mode: &RuntimeMode, tick: usize) -> &'static str {
     match mode {
         RuntimeMode::Thinking => THINKING_FRAMES[tick % THINKING_FRAMES.len()],
-        RuntimeMode::Responding => RESPONDING_FRAMES[tick % RESPONDING_FRAMES.len()],
-        RuntimeMode::ExecutingTool(_) => executing_tool_frame(tick),
+        RuntimeMode::Responding | RuntimeMode::ExecutingTool(_) => agent_running_frame(tick),
         _ => spinner_frame(tick),
     }
 }
@@ -58,7 +57,7 @@ pub(crate) fn executing_tool_frame(tick: usize) -> &'static str {
     EXECUTING_FRAMES[tick % EXECUTING_FRAMES.len()]
 }
 
-/// 任务抽屉中运行中 Agent 的 4 点高旋转动效帧。
+/// 状态行运行态与任务抽屉中运行中 Agent 共用的 4 点高盲文旋转动效帧。
 pub(crate) fn agent_running_frame(tick: usize) -> &'static str {
     AGENT_RUNNING_FRAMES[tick % AGENT_RUNNING_FRAMES.len()]
 }
