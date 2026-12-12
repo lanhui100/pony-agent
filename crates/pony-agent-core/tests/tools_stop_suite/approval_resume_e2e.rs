@@ -194,6 +194,7 @@ fn test_turn_input(session_id: &str, message: &str) -> TurnInput {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     }
 }
 

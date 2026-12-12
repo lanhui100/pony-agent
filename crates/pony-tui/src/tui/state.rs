@@ -575,6 +575,10 @@ pub struct TuiState {
     pub relaxed_spacing: bool,
     /// 会话权限模式（只读 / 工作区写入 / 完全访问），对齐内核 PermissionMode 契约。
     pub permission_mode: PermissionMode,
+    /// 会话级 Harness 模式显式覆盖（`/mode minimal|standard`）；`None` 时沿用全局设置或默认 Standard。
+    pub harness_mode: Option<pony_agent_core::agent::harness_mode::HarnessMode>,
+    /// 启动时从 `AppSettings` 读入的全局默认 Harness 模式（`Default` 为 `Standard`，零 IO）。
+    pub default_harness_mode: pony_agent_core::agent::harness_mode::HarnessMode,
     /// `/settings` 面板当前选中项下标（0 起，越界由渲染钳制）。
     pub settings_selected_index: usize,
     /// ADR 0113「撤回」：双击 Esc / `/rewind` 打开的覆盖层状态（`None` = 未打开）。
@@ -815,6 +819,8 @@ impl Default for TuiState {
             thinking_collapsed: false,
             relaxed_spacing: false,
             permission_mode: PermissionMode::WorkspaceWrite,
+            harness_mode: None,
+            default_harness_mode: pony_agent_core::agent::harness_mode::HarnessMode::Standard,
             settings_selected_index: 0,
             rewind_state: None,
             status_text: "Ready".to_string(),
@@ -938,6 +944,13 @@ impl TuiState {
             Some(path) => ProviderRegistryStore::with_path(path),
             None => ProviderRegistryStore::new(),
         }
+    }
+
+    /// 返回当前 TUI 会话生效的 Harness 模式（显式覆盖 > 会话存储 > 默认 Standard，不做文件 IO）。
+    pub fn effective_harness_mode(&self) -> pony_agent_core::agent::harness_mode::HarnessMode {
+        self.harness_mode
+            .or_else(|| pony_agent_core::agent::harness_mode::session_harness_mode(&self.session_id))
+            .unwrap_or(self.default_harness_mode)
     }
 
     /// 契约 P-5：写入一次性状态提示（非流式期按 TTL 渲染）。
@@ -1189,6 +1202,7 @@ impl TuiState {
         self.turn_started_at = None;
         self.runtime_mode = RuntimeMode::Ready;
         self.turn_usage = None;
+        self.harness_mode = None;
         self.total_input_tokens = 0;
         self.total_output_tokens = 0;
         self.total_cache_hit_tokens = 0;
@@ -2277,11 +2291,14 @@ impl TuiState {
         if self.input_buffer.starts_with('/') {
             let filter = self.input_buffer.to_lowercase();
             // 契约 C-6：必须返回全部匹配命令，行数上限由渲染侧按窗口可用行数裁定。
-            AVAILABLE_COMMANDS
+            // 精确匹配优先置顶（例如输入 `/mode` 时 `/mode` 排在 `/models` 之前，避免回车被前缀补全劫持）。
+            let mut matched: Vec<(&'static str, &'static str)> = AVAILABLE_COMMANDS
                 .iter()
                 .copied()
                 .filter(|(cmd, _)| cmd.to_lowercase().starts_with(&filter))
-                .collect()
+                .collect();
+            matched.sort_by_key(|(cmd, _)| usize::from(!cmd.eq_ignore_ascii_case(&filter)));
+            matched
         } else {
             Vec::new()
         }
@@ -2796,6 +2813,7 @@ impl TuiState {
         self.messages.clear();
         self.active_assistant_index = None;
         self.session_id = new_session_id();
+        self.harness_mode = None;
         self.status_text = "Context cleared".to_string();
         // C13/C23（换 session 的另一个入口）：排队消息与队列反馈同属会话作用域，必须一并清空。
         // 否则旧会话排的队会被派发进新 session（正文污染 + 与新会话 turn 交叠）。

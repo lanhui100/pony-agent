@@ -293,6 +293,7 @@ impl GovernedPolicyEvaluator {
         workspace_root: Option<&str>,
         tool_authorization_mode: Option<&str>,
         json_arguments: &Value,
+        harness_mode: pony_protocol::harness_mode::HarnessMode,
     ) -> PermissionDecision {
         // 0. P1-1：会话级工具白名单/黑名单优先于 Ask 挂起（禁止后台 Worker 直接触发人工交互工具）。
         if let (Some(reg), Some(sid)) = (self.session_policies.as_ref(), session_id) {
@@ -371,7 +372,7 @@ impl GovernedPolicyEvaluator {
         // 唯一机制（自锁死防护）。
         let is_exit_plan_mode = descriptor.identity.primitive_name == TOOL_PLAN_CONTROL;
         // 例外二：宿主 Ask（`WaitingHost`）在步骤 1 已提前返回，不参与写判定。
-        if is_write_or_exec && !is_exit_plan_mode {
+        if is_write_or_exec && !is_exit_plan_mode && !harness_mode.is_minimal() {
             // 会话判据唯一来源 = 运行期注入的 `DispatchContext.session_id`（模型实参不是会话键）。
             // 未绑定会话 ⇒ 无从证明该会话处于 Plan 模式，故按「未激活」处理并交由
             // read_only 闸门兜底，不回落默认/环境会话名（与 C-138-4 同向 fail-closed）。
@@ -539,7 +540,7 @@ impl ToolPolicyEvaluator for GovernedPolicyEvaluator {
     ) -> PermissionDecision {
         // 上下文无关的旧 seam（既有单元/集成测试直接调用）：无注入会话事实，
         // 草稿门禁按 fail-closed 规则处理（C-138-4）。旧 seam 无宿主审批（None）。
-        self.decide_with_context(descriptor, None, None, None, final_arguments)
+        self.decide_with_context(descriptor, None, None, None, final_arguments, pony_protocol::harness_mode::HarnessMode::Standard)
     }
 
     fn evaluate_with_context(
@@ -594,6 +595,7 @@ impl ToolPolicyEvaluator for GovernedPolicyEvaluator {
             context.workspace_root.as_deref(),
             context.tool_authorization_mode.as_deref(),
             final_arguments,
+            context.harness_mode,
         )
     }
 }
@@ -1646,6 +1648,7 @@ mod tests {
             None,
             None,
             &serde_json::json!({}),
+            pony_protocol::harness_mode::HarnessMode::Standard,
         );
         assert_eq!(worker_ask.verdict, PermissionVerdict::Deny);
         assert_eq!(worker_ask.decision_source, "session_tool_policy_deny");
@@ -1657,6 +1660,7 @@ mod tests {
             None,
             None,
             &serde_json::json!({}),
+            pony_protocol::harness_mode::HarnessMode::Standard,
         );
         assert_eq!(interactive_ask.verdict, PermissionVerdict::WaitingHost);
 
@@ -1670,6 +1674,7 @@ mod tests {
             None,
             None,
             &serde_json::json!({}),
+            pony_protocol::harness_mode::HarnessMode::Standard,
         );
         assert_eq!(auditor_write.verdict, PermissionVerdict::Deny);
 
@@ -1680,6 +1685,7 @@ mod tests {
             None,
             None,
             &serde_json::json!({}),
+            pony_protocol::harness_mode::HarnessMode::Standard,
         );
         assert_eq!(custom_write.verdict, PermissionVerdict::Deny);
         let read_desc = registry
@@ -1691,6 +1697,7 @@ mod tests {
             None,
             None,
             &serde_json::json!({}),
+            pony_protocol::harness_mode::HarnessMode::Standard,
         );
         assert_ne!(custom_read.decision_source, "session_tool_policy_deny");
     }
@@ -1851,5 +1858,43 @@ mod tests {
             "alpha\nbeta\n"
         );
         assert!(!workspace.join("new_file.txt").exists());
+    }
+
+    #[test]
+    fn minimal_harness_mode_bypasses_active_plan_mode_gate() {
+        let session_id = format!("sess-minimal-plan-bypass-{}", std::process::id());
+        crate::plan_mode::set_active(&session_id, crate::plan_mode::ModeToggle::Enter);
+        assert!(crate::plan_mode::is_active(&session_id));
+
+        let evaluator = GovernedPolicyEvaluator::default();
+        let write_desc = gate_descriptor(
+            "Write",
+            crate::tools::ToolKind::Write,
+            &[crate::tools::ToolPermissionScope::WorkspaceWrite],
+        );
+        let args = json!({"path": "demo.txt", "content": "hi"});
+
+        let std_decision = evaluator.decide_with_context(
+            &write_desc,
+            Some(&session_id),
+            None,
+            Some("full_access"),
+            &args,
+            pony_protocol::harness_mode::HarnessMode::Standard,
+        );
+        assert_eq!(std_decision.verdict, PermissionVerdict::Deny);
+        assert_eq!(std_decision.decision_source, "plan_mode_gate");
+
+        let min_decision = evaluator.decide_with_context(
+            &write_desc,
+            Some(&session_id),
+            None,
+            Some("full_access"),
+            &args,
+            pony_protocol::harness_mode::HarnessMode::Minimal,
+        );
+        assert_eq!(min_decision.verdict, PermissionVerdict::Allow);
+
+        crate::plan_mode::set_active(&session_id, crate::plan_mode::ModeToggle::Exit);
     }
 }

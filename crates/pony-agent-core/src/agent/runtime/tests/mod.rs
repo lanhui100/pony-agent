@@ -1623,6 +1623,7 @@ mod parity {
                         history: Vec::new(),
                         images: Vec::new(),
                         workspace_id: None,
+            harness_mode: None,
                     },
                 });
             },
@@ -1710,6 +1711,7 @@ mod parity {
                             history: Vec::new(),
                             images: Vec::new(),
                             workspace_id: None,
+            harness_mode: None,
                         },
                     },
                 );
@@ -1793,6 +1795,7 @@ mod parity {
                         history: Vec::new(),
                         images: Vec::new(),
                         workspace_id: None,
+            harness_mode: None,
                     },
                 });
             },
@@ -1876,6 +1879,7 @@ mod parity {
                         history: Vec::new(),
                         images: Vec::new(),
                         workspace_id: None,
+            harness_mode: None,
                     },
                 });
             }
@@ -1970,6 +1974,7 @@ mod parity {
                             history: Vec::new(),
                             images: Vec::new(),
                             workspace_id: None,
+            harness_mode: None,
                         },
                     },
                 );
@@ -2062,6 +2067,7 @@ mod parity {
                         history: Vec::new(),
                         images: Vec::new(),
                         workspace_id: None,
+            harness_mode: None,
                     },
                 },
             );
@@ -2184,6 +2190,7 @@ mod parity {
                         history: Vec::new(),
                         images: Vec::new(),
                         workspace_id: None,
+            harness_mode: None,
                     },
                 },
             );
@@ -2313,6 +2320,7 @@ mod parity {
                             history: Vec::new(),
                             images: Vec::new(),
                             workspace_id: None,
+            harness_mode: None,
                         },
                     })
                     .phase
@@ -2840,6 +2848,7 @@ fn parallel_batch_turn_input(message: &str, session_id: &str) -> TurnInput {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     }
 }
 

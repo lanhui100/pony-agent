@@ -162,6 +162,7 @@ pub const AVAILABLE_COMMANDS: &[(&str, &str)] = &[
     ("/permission", "查看或切换工具执行权限级别"),
     ("/settings", "设置 TUI 显示与交互偏好"),
     ("/plan", "进入 Plan 模式：写/执行锁定，出方案后 /approve 批准；/plan off 直接退出"),
+    ("/mode", "切换 Harness 模式（/mode minimal 极简 | /mode standard 标准）"),
     ("/goal", "设置或查看当前会话目标"),
     ("/approve", "批准当前会话已提交的 Plan 方案（退出 Plan 模式，解锁写/执行）"),
     ("/panel", "打开任务抽屉：Goal / Tasks / Agents / Jobs（同 Ctrl+T）"),

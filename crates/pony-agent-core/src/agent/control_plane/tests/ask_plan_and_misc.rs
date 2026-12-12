@@ -63,6 +63,7 @@ fn retrieved_context_queries_flow_through_control_plane() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 
@@ -249,6 +250,7 @@ fn lifecycle_boundary_checkpoint_does_not_override_default_submission_plan() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 
@@ -307,6 +309,7 @@ fn lifecycle_boundary_checkpoint_keeps_replay_required_when_latest_node_has_no_m
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
         let _ = runtime.run_turn(TurnInput {
             message: "继续检查 control_plane 的恢复判定。".to_string(),
@@ -321,6 +324,7 @@ fn lifecycle_boundary_checkpoint_keeps_replay_required_when_latest_node_has_no_m
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 

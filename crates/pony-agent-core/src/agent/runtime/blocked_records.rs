@@ -197,6 +197,7 @@ pub(super) fn build_skill_tool_result(
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         );
 
@@ -339,6 +340,7 @@ pub(super) fn build_skill_tool_result(
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         );
 

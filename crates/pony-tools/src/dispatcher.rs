@@ -93,6 +93,12 @@ pub struct DispatchContext {
     /// 阶段 ③：为子智能体子进程开启敏感环境变量清洗（过滤 API Key / PAT / 云凭据）。
     #[serde(default)]
     pub sanitize_env: bool,
+    /// Agent Harness 运行模式（缺省 `Standard`）。
+    #[serde(default)]
+    pub harness_mode: pony_protocol::harness_mode::HarnessMode,
+    /// 当前 provider 视觉输入能力（仅同进程运行态，不进线缆）。
+    #[serde(skip)]
+    pub vision_input_support: pony_protocol::harness_mode::VisionInputSupport,
 }
 
 fn default_host_control_available() -> bool {
@@ -112,6 +118,8 @@ impl Default for DispatchContext {
             turn_kind: crate::turn_kind::TurnKind::DirectHuman,
             allowed_write_scopes: None,
             sanitize_env: false,
+            harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
+            vision_input_support: pony_protocol::harness_mode::VisionInputSupport::Unsupported,
         }
     }
 }

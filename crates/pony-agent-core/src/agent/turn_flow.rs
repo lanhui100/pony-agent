@@ -47,6 +47,7 @@ pub struct PreparedTurn {
     pub ask_resume_native_pair: Option<(serde_json::Value, serde_json::Value)>,
     /// D7：本轮点名但未加载的待发信息（`prepare_turn` 首步算出，成功终态单发）。
     pub skill_miss: Option<crate::agent::skill_invocation::SkillMiss>,
+    pub harness_mode: pony_protocol::harness_mode::HarnessMode,
 }
 
 pub struct PlannedTurn {

@@ -117,6 +117,10 @@ pub struct TurnContext {
     pub images: Vec<TurnInputImage>,
     pub references_image: bool,
     pub workspace_mode: Option<String>,
+    #[serde(default)]
+    pub harness_mode: pony_protocol::harness_mode::HarnessMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meter_line: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -448,34 +452,26 @@ fn build_layered_turn_context(
     let current_user_message = ProviderMessage::user(effective_user_message_text.clone());
     let input_budget_tokens = input_budget_tokens(provider);
     let image_note = image_capability_note(provider, retrieved);
-    let base_semistable_context = provider_semistable_context_note(graph_name, provider, retrieved);
-    // Wave-61 C9：门控只求值一次并复用（两个视图必须同真同假，禁止二次求值）。
-    let team_policy_injected = agent_team_policy_enabled();
-    let mut base_texts = vec![base_system_prompt().to_string()];
-    if team_policy_injected {
-        base_texts.push(agent_team_policy_prompt().to_string());
-    }
-    let content = TurnPromptContent {
-        base: base_texts,
-        domain_profile: build_domain_profile_messages(
+    let content = if retrieved.turn_context.harness_mode.is_minimal() {
+        crate::agent::minimal_mode::build_minimal_turn_prompt_content(
             provider,
-            infer_domain_profile_prompt(graph_name, &retrieved.turn_context),
-        )
-        .into_iter()
-        .map(|message| message.content)
-        .collect(),
-        semistable: vec![base_semistable_context.note.clone()],
-        memory: build_memory_messages(retrieved)
-            .into_iter()
-            .map(|message| message.content)
-            .collect(),
-        // 易变段：一次渲染（含 goal/todo 全局读取），两个视图共享正文。
-        volatile: volatile_context_notes(
             retrieved,
-            planner_skills,
             image_note.as_deref(),
-            base_semistable_context.delta_notice.as_deref(),
-        ),
+            retrieved.turn_context.meter_line.as_deref(),
+        )
+    } else {
+        let base_semistable_context = provider_semistable_context_note(graph_name, provider, retrieved);
+        let mut base_texts = vec![base_system_prompt().to_string()];
+        if agent_team_policy_enabled() {
+            base_texts.push(agent_team_policy_prompt().to_string());
+        }
+        TurnPromptContent {
+            base: base_texts,
+            domain_profile: build_domain_profile_messages(provider, infer_domain_profile_prompt(graph_name, &retrieved.turn_context)).into_iter().map(|m| m.content).collect(),
+            semistable: vec![base_semistable_context.note.clone()],
+            memory: build_memory_messages(retrieved).into_iter().map(|m| m.content).collect(),
+            volatile: volatile_context_notes(retrieved, planner_skills, image_note.as_deref(), base_semistable_context.delta_notice.as_deref()),
+        }
     };
     let instruction_scope_sources = applicable_instruction_sources(retrieved);
     let raw_history = retrieved
@@ -659,8 +655,10 @@ pub(crate) fn stable_compaction_prefix(
     graph_name: &str,
     provider: &ProviderManager,
     session: &SessionSnapshot,
+    harness_mode: pony_protocol::harness_mode::HarnessMode,
 ) -> (Vec<ProviderMessage>, Vec<Value>) {
-    let retrieved = DefaultTurnContextBuilder.retrieve_context_state("", &[], None, session, None, None);
+    let mut retrieved = DefaultTurnContextBuilder.retrieve_context_state("", &[], None, session, None, None);
+    retrieved.turn_context.harness_mode = harness_mode;
     let layered = build_layered_turn_context(graph_name, provider, &retrieved, &[]);
     let input_prefix = [
         layered.base_system_messages,
@@ -803,6 +801,8 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
                 images: query.images.to_vec(),
                 references_image,
                 workspace_mode: query.workspace_mode.map(str::to_string),
+                harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
+                meter_line: None,
             },
             session_context: SessionContext {
                 conversation_id: query.session.conversation_id.clone(),
@@ -1032,6 +1032,7 @@ pub(crate) struct VolatileNotes {
 }
 
 impl VolatileNotes {
+    pub(crate) fn from_parts(body: Vec<String>, delta: Option<String>) -> Self { Self { body, delta } }
     /// 按视图渲染：`body… + truncation_note? + delta?`，与历史实现的拼接顺序逐字一致。
     pub(crate) fn render(&self, truncation_note: Option<&str>) -> String {
         let mut notes: Vec<&str> = self.body.iter().map(String::as_str).collect();

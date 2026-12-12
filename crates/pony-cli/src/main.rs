@@ -568,6 +568,7 @@ fn run_single_turn(
             images: Vec::new(),
             workspace_id: workspace_id.map(str::to_string),
             tool_authorization_mode: authorization,
+            harness_mode: args.harness_mode,
         },
     };
 
@@ -888,6 +889,43 @@ fn build_control_plane(args: &CliArgs) -> (HostControlPlane, PathBuf) {
     (control_plane, state_dir)
 }
 
+fn handle_repl_mode_command(
+    format: OutputFormat,
+    args: &mut CliArgs,
+    session_id: &str,
+    arg: &str,
+) {
+    let trimmed_arg = arg.trim();
+    if trimmed_arg.is_empty() {
+        let active = args
+            .harness_mode
+            .or_else(|| pony_agent_core::agent::harness_mode::session_harness_mode(session_id))
+            .unwrap_or_else(|| {
+                pony_agent_core::agent::app_settings::AppSettingsStore::new()
+                    .load_view()
+                    .harness_mode
+            });
+        human!(
+            format,
+            "Current harness mode: {} (usage: /mode minimal | /mode standard)",
+            active.as_str()
+        );
+    } else if let Some(mode) = pony_protocol::harness_mode::HarnessMode::parse_str(trimmed_arg) {
+        pony_agent_core::agent::harness_mode::set_session_harness_mode(session_id, mode);
+        args.harness_mode = Some(mode);
+        human!(
+            format,
+            "\x1b[32m✔ Harness mode switched to: {}\x1b[0m",
+            mode.as_str()
+        );
+    } else {
+        human!(
+            format,
+            "\x1b[31mInvalid harness mode `{trimmed_arg}` (expected: minimal | standard)\x1b[0m"
+        );
+    }
+}
+
 fn print_help(format: OutputFormat) {
     human!(format, "\x1b[1;33mCommands & Slash-commands:\x1b[0m");
     human!(
@@ -898,6 +936,7 @@ fn print_help(format: OutputFormat) {
         format,
         "  /compact  Compact the current conversation history"
     );
+    human!(format, "  /mode     Show or switch harness mode (/mode minimal | /mode standard)");
     human!(format, "  /help     Show this help message");
     human!(format, "  /exit     Exit the interactive session");
 }
@@ -951,6 +990,14 @@ fn print_usage_core_section(format: OutputFormat) {
     human!(
         format,
         "  -r, --resume <session-id>  Resume a specific session"
+    );
+    human!(
+        format,
+        "      --harness-mode <mode>  Harness mode: standard (default) | minimal"
+    );
+    human!(
+        format,
+        "      --minimal              Shorthand for --harness-mode minimal"
     );
     human!(format, "      --key, --api-key <key> Provider API key");
     human!(format, "");
@@ -2106,7 +2153,7 @@ fn main() {
         .map(|args| args.output_format)
         .unwrap_or(OutputFormat::Text);
     let observability = ObservabilityBootstrap::install(early_format);
-    let args = match parsed {
+    let mut args = match parsed {
         Ok(a) => a,
         Err(err) => {
             eprintln!("\x1b[31mArgument Error:\x1b[0m {err}");
@@ -2186,6 +2233,7 @@ fn main() {
         format,
         "\nType your message below (or '/help' for options, '/exit' to quit):"
     );
+    let cli_harness_mode = args.harness_mode;
     let stdin = io::stdin();
     let mut reader = stdin.lock();
 
@@ -2215,6 +2263,7 @@ fn main() {
                 }
                 SlashCommand::Clear => {
                     session_id = new_cli_session_id(&control_plane);
+                    args.harness_mode = cli_harness_mode;
                     tracker.record(&session_id);
                     human!(
                         format,
@@ -2234,6 +2283,10 @@ fn main() {
                         Err(_) => "\x1b[31m",
                     };
                     human!(format, "{color}{}\x1b[0m", compact_outcome_message(&result));
+                    continue;
+                }
+                SlashCommand::Mode(arg) => {
+                    handle_repl_mode_command(format, &mut args, &session_id, &arg);
                     continue;
                 }
                 SlashCommand::Unknown(u) => {

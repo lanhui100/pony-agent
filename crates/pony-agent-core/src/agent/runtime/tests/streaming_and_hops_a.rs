@@ -76,6 +76,7 @@ fn start_turn_stream_does_not_dispatch_unstable_prepare_or_context_hooks() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -163,6 +164,7 @@ fn start_turn_stream_fail_turn_policy_emits_failed_terminal_with_hook_evidence()
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -274,6 +276,7 @@ fn start_turn_stream_fail_turn_policy_on_tool_call_start_stops_before_tool_execu
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -369,6 +372,7 @@ fn start_turn_stream_fail_turn_policy_on_tool_call_end_stops_before_followup_mod
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -471,6 +475,7 @@ fn start_turn_stream_fail_turn_policy_on_checkpoint_boundary_emits_failed_instea
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -590,6 +595,7 @@ fn start_turn_stream_fail_turn_policy_on_finalize_boundary_emits_failed_with_ter
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -674,6 +680,7 @@ fn run_turn_fail_turn_policy_on_tool_call_end_returns_failed_before_followup_mod
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
 
     let request_bodies = server.finish();
@@ -752,6 +759,7 @@ fn start_turn_stream_persists_terminal_hook_traces_on_stable_boundaries() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -961,6 +969,7 @@ fn start_turn_stream_uses_sink_for_empty_input_failure() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -1009,6 +1018,7 @@ fn start_turn_stream_can_emit_cancelled_when_stop_requested_before_plan() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -1095,6 +1105,7 @@ fn run_turn_and_start_turn_stream_produce_equivalent_event_sequences() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
     // 同步入口成功终态的 TurnResult.phase 惯例为 "ready"（事件流终态仍为
     // turn/end completed——两者语义层不同）。
@@ -1138,6 +1149,7 @@ fn run_turn_and_start_turn_stream_produce_equivalent_event_sequences() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
     assert_eq!(failed_sync_result.phase, "failed", "sync turn must fail");
 
@@ -1300,6 +1312,7 @@ fn multi_hop_turn_rebuilds_timeline_with_per_hop_call_model_entries() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
     server.finish();
@@ -1422,6 +1435,7 @@ fn multi_hop_turn_rebuilds_timeline_with_per_hop_call_model_entries() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
     assert_eq!(sync_result.phase, "ready");
     sync_server.finish();
@@ -1549,6 +1563,7 @@ fn run_turn_measures_first_token_latency_from_turn_start_across_tool_hops() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
 
     assert_eq!(result.assistant_message, final_text);
@@ -1600,6 +1615,7 @@ fn run_turn_completes_multi_hop_tool_followups_in_single_turn() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
     let request_bodies = server.finish();
 
@@ -1731,6 +1747,7 @@ fn run_turn_accumulates_token_usage_across_tool_followups() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
 
     assert_eq!(result.phase, "ready");
@@ -1889,6 +1906,7 @@ fn run_turn_stops_followup_after_consecutive_identical_tool_failures() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
 
     assert_eq!(result.phase, "ready");
@@ -2066,6 +2084,7 @@ fn start_turn_stream_completes_after_multi_hop_followup_stream() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
     let request_bodies = server.finish();
@@ -2291,6 +2310,7 @@ fn start_turn_stream_fails_with_canonical_finalize_boundary_when_tool_hop_limit_
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -2386,6 +2406,7 @@ fn start_turn_stream_cancels_with_canonical_finalize_boundary_when_stop_is_reque
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -2499,6 +2520,7 @@ fn start_turn_stream_preserves_tool_error_activity_when_tool_execution_errors() 
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -2613,6 +2635,7 @@ fn start_turn_stream_emits_first_token_latency_on_reasoning_delta() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 

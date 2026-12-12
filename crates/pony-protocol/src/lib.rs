@@ -12,6 +12,7 @@ pub mod control_types;
 pub mod cost;
 pub mod error_code;
 pub mod event_bus;
+pub mod harness_mode;
 pub mod hooks;
 pub mod input;
 pub mod metrics_snapshot;

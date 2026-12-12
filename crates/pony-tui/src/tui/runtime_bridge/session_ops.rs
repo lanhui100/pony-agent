@@ -298,6 +298,52 @@ pub(crate) fn apply_plan_mode_switch(
     }
 }
 
+/// `/mode` 的参数提取：返回 `Some("")`（查询当前模式）或 `Some("minimal" | "standard" | ...)`。
+pub(crate) fn mode_command_arg(input: &str) -> Option<String> {
+    if match_command_token(input) != Some("/mode") {
+        return None;
+    }
+    Some(
+        input
+            .trim()
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim().to_string())
+            .unwrap_or_default(),
+    )
+}
+
+/// `/mode` 的落地实现：查询或切换当前会话的 Harness 模式（`Standard` | `Minimal`）。
+pub(crate) fn apply_harness_mode_switch(state: &mut TuiState, arg: &str) {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() {
+        let active = state.effective_harness_mode();
+        let label = if active.is_minimal() {
+            "minimal（极简）"
+        } else {
+            "standard（标准）"
+        };
+        let msg = format!("当前 Harness 模式：{label}（用法：/mode minimal | /mode standard）");
+        sub_session_notice(state, &msg);
+        return;
+    }
+    match pony_agent_core::agent::harness_mode::HarnessMode::parse_str(trimmed) {
+        Some(mode) => {
+            pony_agent_core::agent::harness_mode::set_session_harness_mode(&state.session_id, mode);
+            state.harness_mode = Some(mode);
+            let notice = if mode.is_minimal() {
+                "已切换为极简模式（Minimal）：仅保留核心 4 工具与精简提示词"
+            } else {
+                "已切换为标准模式（Standard）：恢复完整工具面与上下文"
+            };
+            sub_session_notice(state, notice);
+        }
+        None => {
+            let msg = format!("无效的 Harness 模式 `{trimmed}`（可选：minimal | standard）");
+            sub_session_notice(state, &msg);
+        }
+    }
+}
+
 /// C6：`/archive` 的参数提取（`match_command_token` 与命令表同源；`/archivex` 不是命令）。
 ///
 /// `/archive` 允许带参数（`/archive <id>`），故与 `/goal` 一样必须在**整串匹配**的
@@ -1128,5 +1174,56 @@ pub(crate) fn hydrate_state_from_session(
     state.scroll_offset = u32::MAX;
     state.auto_scroll = true; // 确保加载完毕后消息贴底显示
     state.mode = InteractionMode::Normal;
+    state.harness_mode = pony_agent_core::agent::harness_mode::session_harness_mode(session_id);
     state.status_text = format!("Resumed {session_id}");
+}
+
+#[cfg(test)]
+mod harness_mode_command_tests {
+    use super::*;
+    use pony_agent_core::agent::harness_mode::{
+        clear_session_harness_mode, session_harness_mode, HarnessMode,
+    };
+
+    #[test]
+    fn mode_command_arg_extracts_optional_argument() {
+        assert_eq!(mode_command_arg("/mode"), Some(String::new()));
+        assert_eq!(mode_command_arg("/mode minimal"), Some("minimal".to_string()));
+        assert_eq!(mode_command_arg("/mode   standard"), Some("standard".to_string()));
+        assert_eq!(mode_command_arg("/models"), None);
+        assert_eq!(mode_command_arg("hello"), None);
+    }
+
+    #[test]
+    fn apply_harness_mode_switch_updates_state_and_session_store() {
+        let mut state = TuiState {
+            session_id: "sess-tui-mode-test".to_string(),
+            ..TuiState::default()
+        };
+        clear_session_harness_mode(&state.session_id);
+        assert_eq!(state.harness_mode, None);
+        assert_eq!(state.effective_harness_mode(), HarnessMode::Standard);
+
+        apply_harness_mode_switch(&mut state, "minimal");
+        assert_eq!(state.harness_mode, Some(HarnessMode::Minimal));
+        assert_eq!(session_harness_mode(&state.session_id), Some(HarnessMode::Minimal));
+        assert_eq!(state.effective_harness_mode(), HarnessMode::Minimal);
+
+        apply_harness_mode_switch(&mut state, "standard");
+        assert_eq!(state.harness_mode, Some(HarnessMode::Standard));
+        assert_eq!(session_harness_mode(&state.session_id), Some(HarnessMode::Standard));
+
+        apply_harness_mode_switch(&mut state, "bogus");
+        assert_eq!(state.harness_mode, Some(HarnessMode::Standard));
+        assert!(state.status_notice.as_ref().map(|(msg, _)| msg.as_str()).unwrap_or_default().contains("无效"));
+
+        state.reset_session_scope();
+        assert_eq!(state.harness_mode, None);
+
+        state.set_input("/mode");
+        let matched = state.matching_commands();
+        assert_eq!(matched.first().map(|(cmd, _)| *cmd), Some("/mode"));
+
+        clear_session_harness_mode(&state.session_id);
+    }
 }

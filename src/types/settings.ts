@@ -1,7 +1,10 @@
 export type WorkspaceMode = "coding" | "work";
+export type HarnessMode = "standard" | "minimal";
 
 export type AppSettings = {
   workspaceMode: WorkspaceMode;
+  /** Harness 模式：standard（完整工具面与提示词，默认）| minimal（极简 4 核心工具 + 精简提示词） */
+  harnessMode?: HarnessMode;
   /**
    * Wave43 D7：全局轨迹上报开关（配置页「诊断与遥测」，落盘键 `agentTraceReporting`）。
    * 契约：缺省 `false`（默认关闭）；为 `false` 时 core 侧零 span 分配、零网络出口。

@@ -508,6 +508,7 @@ mod tests {
                     history: Vec::new(),
                     images: Vec::new(),
                     workspace_id: None,
+            harness_mode: None,
                 },
             },
         );
