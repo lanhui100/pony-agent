@@ -476,6 +476,8 @@ impl Default for RenderCache {
 pub struct TuiState {
     pub messages: Vec<ChatMessage>,
     pub input_buffer: String,
+    /// 长文本粘贴的折叠展示区间（纯展示元数据，不修改 `input_buffer` 原文）。
+    pub collapsed_pastes: Vec<CollapsedPasteSpan>,
     /// 输入光标（按 char 计数的插入点），与 input_buffer 严格同步。
     pub input_cursor: usize,
     /// Up/Down 垂直移动时保留的目标显示列；任何水平移动或编辑都会清空。
@@ -761,6 +763,7 @@ impl Default for TuiState {
         Self {
             messages: Vec::new(),
             input_buffer: String::new(),
+            collapsed_pastes: Vec::new(),
             input_cursor: 0,
             input_desired_col: None,
             is_streaming: false,
@@ -1536,6 +1539,9 @@ impl TuiState {
         self.add_provider_step = AddingProviderStep::Name;
         self.add_provider_form = AddProviderForm::default();
         self.input_buffer.clear();
+        self.collapsed_pastes.clear();
+        self.input_cursor = 0;
+        self.input_desired_col = None;
     }
 
     pub fn cancel_add_provider(&mut self) {
@@ -1543,6 +1549,9 @@ impl TuiState {
         self.add_provider_step = AddingProviderStep::Name;
         self.add_provider_form = AddProviderForm::default();
         self.input_buffer.clear();
+        self.collapsed_pastes.clear();
+        self.input_cursor = 0;
+        self.input_desired_col = None;
     }
 
     pub fn add_provider_input(&mut self, text: &str) {
@@ -2283,10 +2292,31 @@ impl TuiState {
     }
 }
 
+/// 长文本粘贴在输入框中的折叠展示区间（纯展示元数据，不修改 `input_buffer` 原文）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollapsedPasteSpan {
+    /// 在 `input_buffer` 中的起始 char 索引（含）。
+    pub start_char: usize,
+    /// 在 `input_buffer` 中的结束 char 索引（不含）。
+    pub end_char: usize,
+    /// 预览与截断展示文案（如 `[前28列预览… · 共 42 行]`）。
+    pub display_label: String,
+}
+
 impl TuiState {
     // ── 输入编辑（光标感知，按 char 索引，保证 CJK 安全）──────────────────
     pub fn input_char_len(&self) -> usize {
         self.input_buffer.chars().count()
+    }
+
+    /// 输入框是否以「用户未折叠的尾随 `\`」结尾（供 Enter 续行判定，避免把以 `\` 结尾的折叠粘贴误删）。
+    pub fn ends_with_uncollapsed_backslash(&self) -> bool {
+        let len = self.input_char_len();
+        self.input_buffer.ends_with('\\')
+            && !self
+                .collapsed_pastes
+                .iter()
+                .any(|span| span.end_char == len)
     }
 
     pub(crate) fn input_byte_index(&self, char_idx: usize) -> usize {
@@ -2296,9 +2326,37 @@ impl TuiState {
             .map_or(self.input_buffer.len(), |(byte, _)| byte)
     }
 
+    fn shift_collapsed_pastes_on_insert(&mut self, at_char: usize, delta: usize) {
+        self.collapsed_pastes
+            .retain(|span| !(span.start_char < at_char && at_char < span.end_char));
+        for span in &mut self.collapsed_pastes {
+            if span.start_char >= at_char {
+                span.start_char += delta;
+                span.end_char += delta;
+            }
+        }
+    }
+
+    fn remove_collapsed_paste_at(&mut self, span_index: usize) {
+        let span = self.collapsed_pastes.remove(span_index);
+        let removed_chars = span.end_char.saturating_sub(span.start_char);
+        let start_byte = self.input_byte_index(span.start_char);
+        let end_byte = self.input_byte_index(span.end_char);
+        self.input_buffer.replace_range(start_byte..end_byte, "");
+        for rest in &mut self.collapsed_pastes {
+            if rest.start_char >= span.end_char {
+                rest.start_char -= removed_chars;
+                rest.end_char -= removed_chars;
+            }
+        }
+        self.input_cursor = span.start_char;
+        self.input_desired_col = None;
+    }
+
     /// 整体替换输入内容，并把光标移到末尾（命令补全/回填专用）。
     pub fn set_input(&mut self, text: &str) {
         self.input_buffer = text.to_string();
+        self.collapsed_pastes.clear();
         self.input_cursor = self.input_buffer.chars().count();
         self.input_desired_col = None;
         self.splash_recent_selected = None;
@@ -2308,6 +2366,7 @@ impl TuiState {
         let cursor = self.input_cursor.min(self.input_char_len());
         let byte = self.input_byte_index(cursor);
         self.input_buffer.insert(byte, c);
+        self.shift_collapsed_pastes_on_insert(cursor, 1);
         self.input_cursor = cursor + 1;
         self.input_desired_col = None;
         self.splash_recent_selected = None;
@@ -2320,7 +2379,8 @@ impl TuiState {
     /// 契约 F-C：把粘贴文本整段插入输入缓冲（CRLF/CR → LF），**不提交、不触发发送**。
     ///
     /// 与逐字符 `insert_char` 等价但一次性 `insert_str`：大段粘贴不会退化成 O(n²)，
-    /// 光标按字符数（非字节数）前移，CJK 安全。
+    /// 光标按字符数（非字节数）前移，CJK 安全。超长粘贴在 Normal 模式下记录折叠展示元数据
+    /// （开头预览 + 截断摘要），**绝不修改 `input_buffer` 原文**。
     pub fn insert_paste(&mut self, text: &str) {
         let normalized = normalize_paste(text);
         if normalized.is_empty() {
@@ -2328,19 +2388,55 @@ impl TuiState {
         }
         let cursor = self.input_cursor.min(self.input_char_len());
         let byte = self.input_byte_index(cursor);
+        let inserted_chars = normalized.chars().count();
         self.input_buffer.insert_str(byte, &normalized);
-        self.input_cursor = cursor + normalized.chars().count();
+        self.shift_collapsed_pastes_on_insert(cursor, inserted_chars);
+        if self.mode == InteractionMode::Normal {
+            if let Some(display_label) =
+                super::render::composer::format_collapsed_paste_label(&normalized)
+            {
+                let insert_pos = self
+                    .collapsed_pastes
+                    .partition_point(|span| span.start_char < cursor);
+                self.collapsed_pastes.insert(
+                    insert_pos,
+                    CollapsedPasteSpan {
+                        start_char: cursor,
+                        end_char: cursor + inserted_chars,
+                        display_label,
+                    },
+                );
+            }
+        }
+        self.input_cursor = cursor + inserted_chars;
         self.input_desired_col = None;
+        self.splash_recent_selected = None;
     }
 
     pub fn backspace(&mut self) {
-        if self.input_cursor == 0 {
+        let cursor = self.input_cursor.min(self.input_char_len());
+        if cursor == 0 {
+            self.input_cursor = 0;
             return;
         }
-        let cursor = self.input_cursor.min(self.input_char_len());
-        let byte = self.input_byte_index(cursor - 1);
+        if let Some(span_idx) = self
+            .collapsed_pastes
+            .iter()
+            .position(|span| cursor > span.start_char && cursor <= span.end_char)
+        {
+            self.remove_collapsed_paste_at(span_idx);
+            return;
+        }
+        let del_char = cursor - 1;
+        let byte = self.input_byte_index(del_char);
         self.input_buffer.remove(byte);
-        self.input_cursor = cursor - 1;
+        for span in &mut self.collapsed_pastes {
+            if span.start_char > del_char {
+                span.start_char -= 1;
+                span.end_char -= 1;
+            }
+        }
+        self.input_cursor = del_char;
         self.input_desired_col = None;
     }
 
@@ -2349,21 +2445,50 @@ impl TuiState {
         if cursor >= self.input_char_len() {
             return;
         }
+        if let Some(span_idx) = self
+            .collapsed_pastes
+            .iter()
+            .position(|span| cursor >= span.start_char && cursor < span.end_char)
+        {
+            self.remove_collapsed_paste_at(span_idx);
+            return;
+        }
         let byte = self.input_byte_index(cursor);
         self.input_buffer.remove(byte);
+        for span in &mut self.collapsed_pastes {
+            if span.start_char > cursor {
+                span.start_char -= 1;
+                span.end_char -= 1;
+            }
+        }
         self.input_desired_col = None;
     }
 
     pub fn move_cursor_left(&mut self) {
-        if self.input_cursor > 0 {
-            self.input_cursor -= 1;
+        let cursor = self.input_cursor.min(self.input_char_len());
+        if let Some(span) = self
+            .collapsed_pastes
+            .iter()
+            .find(|span| cursor > span.start_char && cursor <= span.end_char)
+        {
+            self.input_cursor = span.start_char;
+        } else if cursor > 0 {
+            self.input_cursor = cursor - 1;
         }
         self.input_desired_col = None;
     }
 
     pub fn move_cursor_right(&mut self) {
-        if self.input_cursor < self.input_char_len() {
-            self.input_cursor += 1;
+        let len = self.input_char_len();
+        let cursor = self.input_cursor.min(len);
+        if let Some(span) = self
+            .collapsed_pastes
+            .iter()
+            .find(|span| cursor >= span.start_char && cursor < span.end_char)
+        {
+            self.input_cursor = span.end_char;
+        } else if cursor < len {
+            self.input_cursor = cursor + 1;
         }
         self.input_desired_col = None;
     }
@@ -2377,46 +2502,92 @@ impl TuiState {
         let width = self
             .last_input_rect
             .map_or(1, |rect| usize::from(rect.width.max(1)));
-        let (cursor, desired_col) = vertical_cursor_target(
+        let proj = super::render::composer::project_composer_display(
             &self.input_buffer,
             self.input_cursor,
+            &self.collapsed_pastes,
+        );
+        let (disp_cursor, desired_col) = vertical_cursor_target(
+            &proj.display_text,
+            proj.display_cursor,
             width,
             direction,
             self.input_desired_col,
         );
-        self.input_cursor = cursor;
+        self.input_cursor = proj.display_to_buffer_cursor_with_bias(disp_cursor, Some(direction));
         self.input_desired_col = desired_col;
     }
 
     pub fn cursor_line_home(&mut self) {
-        let chars: Vec<char> = self.input_buffer.chars().collect();
-        let mut idx = self.input_cursor.min(chars.len());
+        let proj = super::render::composer::project_composer_display(
+            &self.input_buffer,
+            self.input_cursor,
+            &self.collapsed_pastes,
+        );
+        let chars: Vec<char> = proj.display_text.chars().collect();
+        let mut idx = proj.display_cursor.min(chars.len());
         while idx > 0 && chars[idx - 1] != '\n' {
             idx -= 1;
         }
-        self.input_cursor = idx;
+        self.input_cursor = proj.display_to_buffer_cursor(idx);
         self.input_desired_col = None;
     }
 
     pub fn cursor_line_end(&mut self) {
-        let chars: Vec<char> = self.input_buffer.chars().collect();
-        let mut idx = self.input_cursor.min(chars.len());
+        let proj = super::render::composer::project_composer_display(
+            &self.input_buffer,
+            self.input_cursor,
+            &self.collapsed_pastes,
+        );
+        let chars: Vec<char> = proj.display_text.chars().collect();
+        let mut idx = proj.display_cursor.min(chars.len());
         while idx < chars.len() && chars[idx] != '\n' {
             idx += 1;
         }
-        self.input_cursor = idx;
+        self.input_cursor = proj.display_to_buffer_cursor(idx);
         self.input_desired_col = None;
     }
 
-    /// Ctrl+W：向左删除一个词。
+    /// Ctrl+W：向左删除一个词（光标紧跟在折叠粘贴块之后时整块删除）。
     pub fn delete_word_backward(&mut self) {
+        let cursor = self.input_cursor.min(self.input_char_len());
+        if let Some(span_idx) = self
+            .collapsed_pastes
+            .iter()
+            .position(|span| cursor > span.start_char && cursor <= span.end_char)
+        {
+            self.remove_collapsed_paste_at(span_idx);
+            return;
+        }
         let chars: Vec<char> = self.input_buffer.chars().collect();
-        let mut idx = self.input_cursor.min(chars.len());
+        let mut idx = cursor;
         while idx > 0 && chars[idx - 1].is_whitespace() {
+            if self
+                .collapsed_pastes
+                .iter()
+                .any(|span| idx > span.start_char && idx <= span.end_char)
+            {
+                break;
+            }
             self.backspace();
             idx -= 1;
         }
+        if let Some(span_idx) = self
+            .collapsed_pastes
+            .iter()
+            .position(|span| idx > span.start_char && idx <= span.end_char)
+        {
+            self.remove_collapsed_paste_at(span_idx);
+            return;
+        }
         while idx > 0 && !chars[idx - 1].is_whitespace() {
+            if self
+                .collapsed_pastes
+                .iter()
+                .any(|span| idx > span.start_char && idx <= span.end_char)
+            {
+                break;
+            }
             self.backspace();
             idx -= 1;
         }
@@ -2424,11 +2595,13 @@ impl TuiState {
 
     pub fn clear_input(&mut self) {
         self.input_desired_col = None;
-        let lines_count = composer_input_height(self.input_buffer.lines().count() + 1);
+        let display_text = super::render::composer::composer_display_text(self);
+        let lines_count = composer_input_height(display_text.lines().count() + 1);
         if lines_count > 2 {
             self.anim_composer_h = Some(lines_count);
         }
         self.input_buffer.clear();
+        self.collapsed_pastes.clear();
         self.input_cursor = 0;
     }
 

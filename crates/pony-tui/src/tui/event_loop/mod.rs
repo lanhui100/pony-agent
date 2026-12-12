@@ -878,10 +878,17 @@ pub(crate) fn tui_event_loop(
                             // C20 前置优先级（BLOCKING）：入队判定**之前**先让两条自救路径优先，
                             // 否则「行尾 `\` + Enter」会被排成聊天消息、`/he`+Enter 会把命令前缀排进队列。
                             let completion_visible = !ctx.state.matching_commands().is_empty();
-                            let pre_action = streaming_enter_pre_action(
+                            let pre_action = match streaming_enter_pre_action(
                                 &ctx.state.input_buffer,
                                 completion_visible,
-                            );
+                            ) {
+                                StreamingEnterPre::Newline
+                                    if !ctx.state.ends_with_uncollapsed_backslash() =>
+                                {
+                                    StreamingEnterPre::Submit
+                                }
+                                other => other,
+                            };
                             match pre_action {
                                 StreamingEnterPre::Newline | StreamingEnterPre::Complete => {
                                     // 交给下面的原换行分支 / 原补全分支。
