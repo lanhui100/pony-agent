@@ -804,6 +804,7 @@ mod tests {
             descriptor_id: "builtin:view_image".to_string(),
             arguments,
             session_id: None,
+            turn_id: None,
             workspace_root: None,
             // wave-62 A1（derivative 字段填充）：本用例不涉及取消语义。
             cancellation: None,
@@ -908,6 +909,7 @@ mod tests {
                 descriptor_id: "builtin:view_image".to_string(),
                 arguments: serde_json::json!({ "path": ext_img.display().to_string() }),
                 session_id: session.map(str::to_string),
+                turn_id: None,
                 workspace_root: Some(workspace.path().display().to_string()),
                 cancellation: None,
             steer_signal: None,

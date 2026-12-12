@@ -156,18 +156,15 @@ pub fn write_with_rewind_capture(
 /// - **fail-open**：抓取失败只留一行 stderr，绝不阻断写入——撤回是便利能力，不是写门；
 /// - 同一 `(session, turn, path)` 只抓第一次（存储侧幂等），多文件写不重复拷贝。
 pub fn capture_rewind_pre_image(context: &ToolExecutionContext, target: &Path) {
-    let Some(dispatch) = context.dispatch_context.as_ref() else {
-        return;
-    };
+    let dispatch = context.dispatch_context.as_ref();
     let session_id = dispatch
-        .session_id
-        .as_deref()
+        .and_then(|d| d.session_id.as_deref())
         .or(context.session_id.as_deref())
         .map(str::trim)
         .filter(|value| !value.is_empty());
     let turn_id = dispatch
-        .turn_id
-        .as_deref()
+        .and_then(|d| d.turn_id.as_deref())
+        .or(context.turn_id.as_deref())
         .map(str::trim)
         .filter(|value| !value.is_empty());
     let (Some(session_id), Some(turn_id)) = (session_id, turn_id) else {

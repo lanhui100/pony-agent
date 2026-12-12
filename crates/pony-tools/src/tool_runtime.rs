@@ -41,6 +41,10 @@ pub struct PrimitiveToolHandlerRequest {
     /// keys (PA-076 phase-7 review P1-2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// 当前轮次 id（ADR 0113）：经 `RouterPrimitiveHandler` 透传到 `ToolExecutionContext`，
+    /// 供写工具落盘前以 `(session_id, turn_id)` 记录撤回 pre-image。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     /// 会话级 workspace root（PA-080 P1-2 修复）：由 dispatch context 注入，工具权限判定
     /// 锚定在会话 workspace 而非进程 cwd。`None` 时 handler 回退构造时的默认 root。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,6 +85,7 @@ impl PrimitiveToolHandlerRequest {
             descriptor_id,
             arguments,
             session_id: context.session_id.clone(),
+            turn_id: context.turn_id.clone(),
             workspace_root: context.workspace_root.clone(),
             cancellation: context.turn_cancellation.clone(),
             steer_signal: context.steer_signal.clone(),
