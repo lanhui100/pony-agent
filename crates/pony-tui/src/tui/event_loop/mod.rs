@@ -871,8 +871,7 @@ pub(crate) fn tui_event_loop(
                         if disposition == StreamingKeyDisposition::QueueSubmit {
                             // C20 前置优先级（BLOCKING）：入队判定**之前**先让两条自救路径优先，
                             // 否则「行尾 `\` + Enter」会被排成聊天消息、`/he`+Enter 会把命令前缀排进队列。
-                            let completion_visible = !ctx.state.matching_commands().is_empty();
-                            let pre_action = resolve_streaming_enter_pre(&ctx.state, completion_visible);
+                            let pre_action = resolve_streaming_enter_pre(&ctx.state);
                             match pre_action {
                                 StreamingEnterPre::Newline | StreamingEnterPre::Complete => {
                                     // 交给下面的原换行分支 / 原补全分支。
@@ -1509,7 +1508,8 @@ fn running_clock_tick_ms(state: &TuiState) -> u64 {
     }
 }
 
-fn resolve_streaming_enter_pre(state: &TuiState, completion_visible: bool) -> StreamingEnterPre {
+fn resolve_streaming_enter_pre(state: &TuiState) -> StreamingEnterPre {
+    let completion_visible = !state.matching_commands().is_empty();
     match streaming_enter_pre_action(&state.input_buffer, completion_visible) {
         StreamingEnterPre::Newline if !state.ends_with_uncollapsed_backslash() => {
             StreamingEnterPre::Submit
