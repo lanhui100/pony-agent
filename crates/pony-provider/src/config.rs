@@ -948,14 +948,31 @@ impl ProviderRegistryStore {
             .or_else(|| storage.providers.first())
             .expect("default registry should always contain at least one provider");
 
-        let model = provider
-            .models
-            .iter()
-            .find(|item| {
-                Some(item.id.as_str()) == model_id
-                    || Some(item.model.as_str()) == model_id
-                    || Some(item.name.as_str()) == model_id
-            })
+        let matched = provider.models.iter().find(|item| {
+            Some(item.id.as_str()) == model_id
+                || Some(item.model.as_str()) == model_id
+                || Some(item.name.as_str()) == model_id
+        });
+        // 2026-12-11 事故：偏好里的默认模型已从注册表消失（目录截断删掉了 workbuddy 家族），
+        // 这里静默回落到 `selected_model_id`，用户看到的 header 仍是 workbuddy、实际发出的
+        // 却是另一家的同名模型，最终以「magpie knows no model」这种与真实原因无关的错误收场。
+        // 回落本身不改变（无模型时无法发请求），但必须留痕：口径分叉是可诊断的，不是玄学。
+        if model_id.is_some() && matched.is_none() {
+            pony_observability::otel::log::log_json_with_fields(
+                "warn",
+                "model_request_fallback",
+                None,
+                &[
+                    ("provider_name", serde_json::json!(provider.name)),
+                    ("requested_model", serde_json::json!(model_id.unwrap_or_default())),
+                    (
+                        "registered_model_count",
+                        serde_json::json!(provider.models.len()),
+                    ),
+                ],
+            );
+        }
+        let model = matched
             .or_else(|| {
                 provider
                     .selected_model_id
