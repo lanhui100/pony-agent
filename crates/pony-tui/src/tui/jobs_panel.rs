@@ -292,7 +292,7 @@ pub(crate) fn styled_lines(state: &TuiState, selected: Option<usize>) -> Vec<Vec
     rows
 }
 
-/// 单条作业的带样式片段：语义色图标 + 主文案 + 弱化时长；选中行铺 `SURFACE_SEL` + `▏` 选中条。
+/// 单条作业的带样式片段：语义色图标 + 主文案 + 弱化时长；选中行由渲染层整行铺 `SURFACE_SEL` + 主文案加粗（无前方竖线，零抖动）。
 ///
 /// 完成态 `✓` 走 `theme::CHECK`（恒灰）：勾选不参与语义色，避免整屏暖灰里出现彩色噪点。
 fn job_spans(job: &JobViewRow, selection: RowSelection) -> Vec<Span<'static>> {
@@ -303,15 +303,13 @@ fn job_spans(job: &JobViewRow, selection: RowSelection) -> Vec<Span<'static>> {
         JobStatus::Killed => Style::default().fg(theme::MUTED),
     };
     let mut spans: Vec<Span<'static>> = Vec::new();
-    if selection.is_selected() {
-        spans.push(Span::styled("▏", Style::default().fg(theme::ACCENT)));
-    }
     spans.push(Span::styled(job.status.glyph(), glyph_style));
     spans.push(Span::raw(" "));
     let text_style = if selection.is_selected() {
         Style::default()
             .fg(theme::INK)
             .bg(theme::SURFACE_SEL)
+            .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(theme::INK)
     };

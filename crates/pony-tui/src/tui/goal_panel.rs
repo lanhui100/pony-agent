@@ -11,6 +11,17 @@ use super::*;
 pub const GOAL_PANEL_HINT: &str = "/goal pause · resume · edit <目标> · complete · clear";
 
 /// `GoalPhase` → 中文短语（与 goal 横幅同一套译词，避免同一状态两处说法）。
+fn visible_stop_reason(
+    state: &TuiState,
+) -> Option<&pony_agent_core::agent::goal::GoalRoundStopReason> {
+    let goal = state.goal_state.as_ref()?;
+    if matches!(goal.phase, GoalPhase::Active | GoalPhase::Blocked) {
+        state.goal_rounds_stopped.as_ref()
+    } else {
+        None
+    }
+}
+
 fn phase_label(phase: &GoalPhase) -> &'static str {
     match phase {
         GoalPhase::Active => "进行中",
@@ -51,7 +62,7 @@ pub fn render_lines(state: &TuiState) -> Vec<String> {
     // 「已停止：」之类硬编码前缀：B193 的 `FirstRoundNotSucceeded` 语义是「从未启动」，
     // 旧前缀会把面板渲染成「已停止：…未启动」——一句自我否认，且前缀着色还会把
     // 「未启动」一并涂成 DANGER。前缀与配色一律改由枚举驱动。
-    if let Some(reason) = state.goal_rounds_stopped.as_ref() {
+    if let Some(reason) = visible_stop_reason(state) {
         lines.push(reason.visible_line());
     }
     lines.push(String::new());
@@ -83,14 +94,11 @@ pub fn render(f: &mut Frame, area: Rect, state: &TuiState) {
     let inner_w = (pw as usize).saturating_sub(2).max(8);
     let mut lines: Vec<Line<'static>> = Vec::new();
     // 停止行是本模块唯一「带严重级」的行：先算出它，`row_style` 按同一严重级着色。
-    let stopped = state
-        .goal_rounds_stopped
-        .as_ref()
+    let active_reason = visible_stop_reason(state);
+    let stopped = active_reason
         .map(pony_agent_core::agent::goal::GoalRoundStopReason::severity)
         .map(severity_for_goal_stop);
-    let stop_text = state
-        .goal_rounds_stopped
-        .as_ref()
+    let stop_text = active_reason
         .map(pony_agent_core::agent::goal::GoalRoundStopReason::visible_line);
     for text in render_lines(state) {
         if text.is_empty() {

@@ -1173,11 +1173,17 @@ fn teammate_six_status_glyphs_and_current_session_badge_render_accurately() {
             .unwrap_or_else(|| panic!("未找到包含 {needle} 的行: {lines:?}"))
     };
     assert!(find_line("失败队友").contains('✘'));
+    assert!(find_line("失败队友").ends_with(" · 失败"));
     assert!(find_line("中断队友").contains('⊘'));
-    assert!(find_line("运行队友").contains('●'));
+    assert!(find_line("中断队友").ends_with(" · 已中断"));
+    assert!(find_line("运行队友").contains(scroll_motion::AGENT_RUNNING_FRAMES[0]));
+    assert!(find_line("运行队友").ends_with(" · 运行中"));
     assert!(find_line("启动队友").contains('◌'));
+    assert!(find_line("启动队友").ends_with(" · 启动中"));
     assert!(find_line("待命队友").contains('○'));
+    assert!(find_line("待命队友").ends_with(" · 空闲"));
     assert!(find_line("停用队友").contains('○'));
+    assert!(find_line("停用队友").ends_with(" · 未激活"));
     let sub_line = find_line("当前子智能体");
     assert!(sub_line.contains('⏸'), "WaitingApproval 应显示 ⏸: {sub_line}");
     assert!(sub_line.contains("[当前]"), "当前所在子智能体行应显示 [当前] 徽标: {sub_line}");

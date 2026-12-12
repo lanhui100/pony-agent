@@ -297,9 +297,15 @@ fn goal_rows(state: &TuiState) -> Vec<Row> {
         }
     }
     rows.push(gap_row());
-    rows.push(goal_status_row(goal, state.goal_rounds_stopped.as_ref()));
-    if let Some(reason) = state.goal_rounds_stopped.as_ref() {
-        // 自动续轮已停：措辞由枚举唯一提供（B193 的「未启动」语义不得被硬编码前缀抹掉）。
+    let show_stopped = matches!(goal.phase, GoalPhase::Active | GoalPhase::Blocked);
+    let active_stopped = if show_stopped {
+        state.goal_rounds_stopped.as_ref()
+    } else {
+        None
+    };
+    rows.push(goal_status_row(goal, active_stopped));
+    if let Some(reason) = active_stopped {
+        // 自动续轮已停：仅在 Active/Blocked 阶段显示，Completed/Paused 态不再展示矛盾提示。
         let severity = severity_for_goal_stop(reason.severity());
         rows.push(simple_row(
             reason.visible_line(),
@@ -463,29 +469,69 @@ fn has_non_main_agent_sections(state: &TuiState) -> bool {
     has_teammates || !state.subagent_runs.is_empty() || !state.acp_delegates.is_empty()
 }
 
-fn return_to_main_row(selection: RowSelection) -> Row {
-    let mut row = select_prefix(selection);
-    row.push(Span::styled("↩", style_accent()));
-    row.push(Span::raw(" "));
-    row.push(Span::styled("返回主会话", select_body_style(selection)));
-    row.push(Span::styled("（Ctrl+↑ / /main）", style_faint()));
-    row
+/// 队友当前是否处于运行态（与 `teammate_status_visual` 同源：排除终态 `failed`/`interrupted`）。
+fn is_teammate_running(entry: &AgentRosterEntry) -> bool {
+    !entry.status.eq_ignore_ascii_case("failed")
+        && !entry.status.eq_ignore_ascii_case("interrupted")
+        && (entry.driving || entry.status.eq_ignore_ascii_case("running"))
 }
 
-/// 队友 6 态状态符号映射（与 `TeammateStatus` 的 wire 小写口径一一对应）。
-fn teammate_status_glyph(entry: &AgentRosterEntry) -> (&'static str, Style) {
+/// 抽屉正停留在 Agents 页签且存在需要驱动 4 点高旋转动效的条目。
+///
+/// 与渲染严格同源：仅在真正渲染盲文动效帧时返回 `true`（排除静态 `WaitingApproval` 与终态队友），
+/// 避免在静态界面下无意义地 160ms 空转重绘。
+pub(crate) fn has_running_agents_in_drawer(state: &TuiState) -> bool {
+    let Some(center) = state.task_center.as_ref() else {
+        return false;
+    };
+    if center.tab != TaskCenterTab::Agents {
+        return false;
+    }
+    let has_running_teammate = state.agent_roster_state.as_ref().is_some_and(|roster| {
+        roster
+            .entries
+            .iter()
+            .any(|entry| entry.target != "lead" && is_teammate_running(entry))
+    });
+    let has_running_subagent = state.subagent_runs.iter().any(|run| {
+        matches!(
+            run.status,
+            pony_agent_core::agent::orchestration::SubagentRunStatus::Running
+        )
+    });
+    has_running_teammate || has_running_subagent || !state.acp_delegates.is_empty()
+}
+
+fn return_to_main_row(selection: RowSelection) -> Row {
+    vec![
+        Span::styled("↩", style_accent()),
+        Span::raw(" "),
+        Span::styled("返回主会话", select_body_style(selection)),
+        Span::styled("（Ctrl+↑ / /main）", style_faint()),
+    ]
+}
+
+/// 队友状态映射：行首符号（运行中为 4 点高盲文动效）+ 行尾纯中文状态词 + 统一语义色。
+fn teammate_status_visual(
+    entry: &AgentRosterEntry,
+    spinner_tick: usize,
+) -> (&'static str, &'static str, Style) {
     if entry.status.eq_ignore_ascii_case("failed") {
-        ("✘", style_danger())
+        ("✘", "失败", style_danger())
     } else if entry.status.eq_ignore_ascii_case("interrupted") {
-        ("⊘", style_warn())
-    } else if entry.driving || entry.status.eq_ignore_ascii_case("running") {
-        ("●", style_accent())
+        ("⊘", "已中断", style_warn())
+    } else if is_teammate_running(entry) {
+        (agent_running_frame(spinner_tick), "运行中", style_accent())
     } else if entry.status.eq_ignore_ascii_case("provisioning") {
-        ("◌", style_accent())
+        ("◌", "启动中", style_accent())
+    } else if entry.status.eq_ignore_ascii_case("completed")
+        || entry.status.eq_ignore_ascii_case("done")
+    {
+        ("✓", "已完成", style_ink_soft())
     } else if entry.status.eq_ignore_ascii_case("inactive") {
-        ("○", style_faint())
+        ("○", "未激活", style_faint())
     } else {
-        ("○", style_muted())
+        ("○", "空闲", style_muted())
     }
 }
 
@@ -522,7 +568,12 @@ fn agents_rows(state: &TuiState) -> Vec<Row> {
                 } else {
                     RowSelection::Unselected
                 };
-                rows.push(teammate_row(entry, selection, current_session_id));
+                rows.push(teammate_row(
+                    entry,
+                    selection,
+                    current_session_id,
+                    state.spinner_tick,
+                ));
             }
         }
     }
@@ -531,13 +582,18 @@ fn agents_rows(state: &TuiState) -> Vec<Row> {
         for run in &state.subagent_runs {
             let selection = RowSelection::from_match(selected, pick_index);
             pick_index += 1;
-            rows.push(subagent_row(run, selection, current_session_id));
+            rows.push(subagent_row(
+                run,
+                selection,
+                current_session_id,
+                state.spinner_tick,
+            ));
         }
     }
     if !state.acp_delegates.is_empty() {
         rows.push(simple_row("ACP 委派 · 外部进程", style_muted()));
         for delegate in &state.acp_delegates {
-            rows.push(acp_row(delegate));
+            rows.push(acp_row(delegate, state.spinner_tick));
         }
     }
     if rows.is_empty() {
@@ -559,22 +615,19 @@ fn teammate_row(
     entry: &AgentRosterEntry,
     selection: RowSelection,
     current_session_id: &str,
+    spinner_tick: usize,
 ) -> Row {
-    let (glyph, glyph_style) = teammate_status_glyph(entry);
-    let mut row = select_prefix(selection);
-    row.push(Span::styled(glyph, glyph_style));
-    row.push(Span::raw(" "));
-    row.push(Span::styled(entry.name.clone(), select_body_style(selection)));
-    row.push(Span::styled(format!("（{}）", entry.role), style_muted()));
+    let (glyph, status_label, status_style) = teammate_status_visual(entry, spinner_tick);
+    let mut row = vec![
+        Span::styled(glyph, status_style),
+        Span::raw(" "),
+        Span::styled(entry.name.clone(), select_body_style(selection)),
+        Span::styled(format!("（{}）", entry.role), style_muted()),
+    ];
     if entry.session_id.as_deref() == Some(current_session_id) {
         row.push(Span::styled(" [当前]", style_accent()));
     }
-    if entry.pending_inbox > 0 {
-        row.push(Span::styled(
-            format!(" ✉{}", entry.pending_inbox),
-            style_warn(),
-        ));
-    }
+    row.push(Span::styled(format!(" · {status_label}"), status_style));
     row
 }
 
@@ -582,22 +635,25 @@ fn subagent_row(
     run: &SubagentViewRow,
     selection: RowSelection,
     current_session_id: &str,
+    spinner_tick: usize,
 ) -> Row {
-    let mut row = select_prefix(selection);
-    let glyph_style = match run.status {
-        pony_agent_core::agent::orchestration::SubagentRunStatus::Failed => style_danger(),
-        pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval => style_warn(),
-        pony_agent_core::agent::orchestration::SubagentRunStatus::Running => style_accent(),
-        pony_agent_core::agent::orchestration::SubagentRunStatus::Completed => style_check(),
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+    let (glyph, status_label, status_style) = match run.status {
+        SubagentRunStatus::Failed => ("✘", "失败", style_danger()),
+        SubagentRunStatus::WaitingApproval => ("⏸", "待审批", style_warn()),
+        SubagentRunStatus::Running => (agent_running_frame(spinner_tick), "运行中", style_accent()),
+        SubagentRunStatus::Completed => ("✓", "已完成", style_ink_soft()),
     };
-    row.push(Span::styled(run.glyph(), glyph_style));
-    row.push(Span::raw(" "));
     let text = if run.description.trim().is_empty() {
         "子智能体".to_string()
     } else {
         run.description.trim().to_string()
     };
-    row.push(Span::styled(text, select_body_style(selection)));
+    let mut row = vec![
+        Span::styled(glyph, status_style),
+        Span::raw(" "),
+        Span::styled(text, select_body_style(selection)),
+    ];
     if run.session_id == current_session_id {
         row.push(Span::styled(" [当前]", style_accent()));
     }
@@ -607,17 +663,20 @@ fn subagent_row(
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        row.push(Span::styled(format!(" · {error}"), style_danger()));
-    } else if !run.is_running() {
-        let elapsed = jobs_panel::format_elapsed_ms(run.started_at_ms);
-        if !elapsed.is_empty() {
-            row.push(Span::styled(format!(" · {elapsed}"), style_faint()));
+        row.push(Span::styled(format!(" · {status_label}：{error}"), style_danger()));
+    } else {
+        if !run.is_running() {
+            let elapsed = jobs_panel::format_elapsed_ms(run.started_at_ms);
+            if !elapsed.is_empty() {
+                row.push(Span::styled(format!(" · {elapsed}"), style_faint()));
+            }
         }
+        row.push(Span::styled(format!(" · {status_label}"), status_style));
     }
     row
 }
 
-fn acp_row(delegate: &AcpDelegateRow) -> Row {
+fn acp_row(delegate: &AcpDelegateRow, spinner_tick: usize) -> Row {
     let label = delegate
         .description
         .as_deref()
@@ -625,12 +684,13 @@ fn acp_row(delegate: &AcpDelegateRow) -> Row {
         .filter(|text| !text.is_empty())
         .map_or_else(|| last_path_segment(&delegate.cwd), str::to_string);
     vec![
-        Span::styled("●", style_accent()),
+        Span::styled(agent_running_frame(spinner_tick), style_accent()),
         Span::raw(" "),
         Span::styled(delegate.agent_id.clone(), style_muted()),
         Span::raw(" "),
         Span::styled(label, style_ink_soft()),
         Span::styled(" [外部进程 · 不可切入]", style_disabled()),
+        Span::styled(" · 运行中", style_accent()),
     ]
 }
 
@@ -642,21 +702,40 @@ fn last_path_segment(path: &str) -> String {
         .to_string()
 }
 
-/// 选中行前缀：`▏` 选中条（未选中为空；`RAIL` 缩进由渲染层统一补）。
-fn select_prefix(selection: RowSelection) -> Row {
-    if selection.is_selected() {
-        vec![Span::styled("▏", style_accent())]
-    } else {
-        Vec::new()
-    }
-}
-
 fn select_body_style(selection: RowSelection) -> Style {
     if selection.is_selected() {
-        style_ink().bg(theme::SURFACE_SEL)
+        style_ink()
+            .bg(theme::SURFACE_SEL)
+            .add_modifier(Modifier::BOLD)
     } else {
         style_ink()
     }
+}
+
+/// 给选中显示行铺满整行 `SURFACE_SEL` 底色（含左侧 `RAIL` 缩进与行尾补齐空格，零横向抖动）。
+///
+/// 在 `SURFACE_SEL` 底色上把极弱前景色 `theme::GHOST` 自动提亮至 `theme::MUTED`，保证选中行内
+/// 快捷键提示、耗时与「未激活」状态仍清晰可读。
+fn highlight_selected_line(line: Line<'static>, width: usize) -> Line<'static> {
+    let current_width = line.width();
+    let mut spans: Vec<Span<'static>> = line
+        .spans
+        .into_iter()
+        .map(|span| {
+            let mut style = span.style.bg(theme::SURFACE_SEL);
+            if style.fg == Some(theme::GHOST) {
+                style = style.fg(theme::MUTED);
+            }
+            Span::styled(span.content, style)
+        })
+        .collect();
+    if width > current_width {
+        spans.push(Span::styled(
+            " ".repeat(width - current_width),
+            Style::default().bg(theme::SURFACE_SEL),
+        ));
+    }
+    Line::from(spans).style(Style::default().bg(theme::SURFACE_SEL))
 }
 
 // -----------------------------------------------------------------------------
@@ -724,19 +803,7 @@ fn height_cap(available_height: u16) -> u16 {
 /// 渲染（[`render`]）与高度（[`height_for_width`]）都从这里派生，
 /// 保证「布局预留 N 行 == 实际画 N 行」。
 pub(crate) fn build_lines(state: &TuiState, width: usize) -> Vec<Line<'static>> {
-    let body_width = width.saturating_sub(RAIL).max(1);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for row in rows(state) {
-        if row.is_empty() {
-            lines.push(blank());
-            continue;
-        }
-        let line = Line::from(row);
-        for wrapped in wrap_line(&line, body_width) {
-            lines.push(prefix_rail(wrapped));
-        }
-    }
-    lines
+    build_lines_with_picks(state, width).0
 }
 
 /// 给内容行加 `RAIL` 前缀（左缩进与页签栏对齐）。
@@ -982,6 +1049,11 @@ fn build_lines_with_picks(
     width: usize,
 ) -> (Vec<Line<'static>>, Vec<Option<usize>>) {
     let body_width = width.saturating_sub(RAIL).max(1);
+    let selected = state
+        .task_center
+        .as_ref()
+        .filter(|center| center.tab.has_selectable_rows())
+        .map(|center| center.selected_index);
     let logical_rows = rows(state);
     let picks = row_pick_indices(state);
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -993,9 +1065,15 @@ fn build_lines_with_picks(
             line_picks.push(None);
             continue;
         }
+        let is_selected_row = pick.is_some() && pick == selected;
         let line = Line::from(row);
         for wrapped in wrap_line(&line, body_width) {
-            lines.push(prefix_rail(wrapped));
+            let rendered = prefix_rail(wrapped);
+            lines.push(if is_selected_row {
+                highlight_selected_line(rendered, width)
+            } else {
+                rendered
+            });
             line_picks.push(pick);
         }
     }

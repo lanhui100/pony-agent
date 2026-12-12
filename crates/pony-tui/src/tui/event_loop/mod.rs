@@ -239,7 +239,13 @@ pub(crate) fn tui_event_loop(
                 | InteractionMode::AddingProvider
                 | InteractionMode::EditingModelWindow
         );
-        let tick_ms = if ctx.state.is_streaming { 160 } else { 450 };
+        let tick_ms = if ctx.state.is_streaming
+            || crate::tui::task_center::has_running_agents_in_drawer(&ctx.state)
+        {
+            160
+        } else {
+            450
+        };
         if should_drive_running_clock(&ctx.state, awaiting_answer)
             && last_tick_instant.elapsed() >= Duration::from_millis(tick_ms)
         {

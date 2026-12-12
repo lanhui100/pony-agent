@@ -1000,9 +1000,17 @@ impl TuiState {
         reason: pony_agent_core::agent::goal::GoalRoundStopReason,
         status_line: String,
     ) {
+        self.clear_switch_blocked_notice();
+        if self.goal_state.as_ref().is_some_and(|goal| {
+            matches!(
+                goal.phase,
+                crate::GoalPhase::Completed | crate::GoalPhase::Paused
+            )
+        }) {
+            return;
+        }
         self.status_text = status_line;
         self.goal_rounds_stopped = Some(reason);
-        self.clear_switch_blocked_notice();
     }
 
     /// wave-60 §C9：`turn:stop_requested` 驱动的**纯状态迁移** —— 只进入「正在停止…」。
@@ -2182,6 +2190,23 @@ impl TuiState {
     }
 
     pub fn set_goal(&mut self, goal: TuiGoal) {
+        let prev_id_changed = self
+            .goal_state
+            .as_ref()
+            .is_some_and(|prev| prev.id != goal.id);
+        let resumed_to_active = goal.phase == crate::GoalPhase::Active
+            && self
+                .goal_state
+                .as_ref()
+                .is_some_and(|prev| prev.phase != crate::GoalPhase::Active);
+        if matches!(
+            goal.phase,
+            crate::GoalPhase::Completed | crate::GoalPhase::Paused
+        ) || prev_id_changed
+            || resumed_to_active
+        {
+            self.goal_rounds_stopped = None;
+        }
         self.goal_state = Some(goal);
     }
 
@@ -2190,6 +2215,7 @@ impl TuiState {
     /// 与 `active_goal_for_session` 同源：core 已删记录，UI 不得残留「已清除的目标」。
     pub fn clear_goal_banner(&mut self) {
         self.goal_state = None;
+        self.goal_rounds_stopped = None;
     }
 
     pub fn next_session(&mut self) {
