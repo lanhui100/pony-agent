@@ -310,7 +310,7 @@ fn status_style(status: JobStatus) -> Style {
     }
 }
 
-/// 顶栏徽标图标色：完成态 `✓` 恒灰（`theme::CHECK`），运行/失败/被杀保留语义色。
+/// 顶栏徽标图标色：完成态 `GLYPH_CHECK`（含 VS15）恒灰（`theme::CHECK`），运行/失败/被杀保留语义色。
 ///
 /// 只有勾选标记走灰；`●`/`✘` 若也灰化，会把「还在跑」「已失败」降级成静默信息。
 fn badge_glyph_style(status: JobStatus) -> Style {
@@ -718,7 +718,7 @@ pub(crate) fn detail_render_lines(state: &TuiState) -> Vec<String> {
 
 /// 构造顶栏右侧的状态徽标文案（**不含行首图标**：`运行中 · 12s` / `已完成 · exit 0`）。
 ///
-/// 图标与文案在渲染处拆成两个 span：`✓` 恒灰（`theme::CHECK`），文案保留语义色。
+/// 图标与文案在渲染处拆成两个 span：`GLYPH_CHECK` 恒灰（`theme::CHECK`），文案保留语义色。
 fn detail_elapsed_text(detail: &JobDetailState) -> String {
     if detail.status.is_running() {
         format_elapsed(detail.started_at)

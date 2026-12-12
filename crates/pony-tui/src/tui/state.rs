@@ -13,7 +13,8 @@ use crate::tui::{
     MouseSelectionState, PermissionChoice, PermissionMode, PermissionRequest, PermissionState,
     PlanModeState, ProviderItem, ProviderProtocol, ProviderReasoningEffort, ProviderRegistryStore,
     REASONING_EFFORT_OPTIONS, Rect,
-    STOPPING_KEY_HINT, SessionItem, SessionTitleOutcome, SessionUsageLedger, SettledTurnOutcome,
+    STOPPING_KEY_HINT, SessionHistorySnapshot, SessionItem, SessionTitleOutcome, SessionUsageLedger,
+    SettledTurnOutcome,
     StatusDwell, SubSessionContext, SubagentViewRow, SuspendedTurnContext, TaskBoardState,
     TaskCenterState, TaskGlance, TextCoord, ToolActivity, TuiGoal, TuiPreferences,
     TuiPreferencesStore, TuiTask, TurnMetricsSnapshot, UpstreamIdle,
@@ -735,6 +736,14 @@ pub struct TuiState {
     /// 若不在续轮开跑前把它登记为自身 `pending_user_turn`，链式第二次挂起就会认领失败，
     /// 第二次续轮再次丢原指令（同一个病只修一轮）。
     pub resume_instruction: Option<String>,
+    /// 契约（抽屉历史回填 2.2）：**已落库 turn trace** 重建的只读历史快照。
+    ///
+    /// 为什么需要：名册 / 子代理运行表 / ACP 注册表 / todo / 作业注册表全是进程内内存表，
+    /// `pony resume` 或进程重启后必然全空，抽屉三个页签对历史会话永远是空态。
+    /// 本字段只在 `hydrate_state_from_session` 末尾写入一次（权威落库快照），
+    /// **500ms 常驻刷新绝不触碰**（`status_bar::sync_task_glance` /
+    /// `projection::sync_drawer_live_sources`），这是「回填后不会被刷回空」的唯一保证。
+    pub history_snapshot: Option<SessionHistorySnapshot>,
     /// W3：Team 角色花名册面板（`None` = 未打开/已关闭）。
     pub agent_roster_state: Option<AgentRosterState>,
     /// 活跃 **ACP 委派**快照（Tasks 抽屉 Agents 页签的「ACP 委派」分区；空 = 无委派在跑）。
@@ -889,6 +898,7 @@ impl Default for TuiState {
             pending_user_turn: None,
             resume_instruction: None,
             agent_roster_state: None,
+            history_snapshot: None,
             acp_delegates: Vec::new(),
             subagent_runs: Vec::new(),
             return_session_id: None,
@@ -1264,6 +1274,10 @@ impl TuiState {
         // W3：花名册面板与"返回主会话"目标都绑定会话作用域，复位时一并清空
         //（调用方若需要保留 return_session_id，必须在 reset 之后再写入）。
         self.agent_roster_state = None;
+        // 契约（抽屉历史回填 2.2）：历史快照是**上一个会话的落库 trace**，属会话作用域；
+        // 切会话后不清会让新会话的抽屉继续展示旧会话的任务/子代理/作业（跨会话错挂）。
+        // 复位后由 hydrate 用新会话的权威快照重新回填。
+        self.history_snapshot = None;
         // ACP 委派快照同属会话作用域：切走后旧会话的在跑委派不得挂到新会话页签上。
         self.acp_delegates = Vec::new();
         // 子智能体运行快照同属会话作用域（同上）。

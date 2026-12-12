@@ -202,17 +202,23 @@ fn task_board_hides_uuid_and_uses_status_marks() {
         find_row(&buf, "task-").is_none(),
         "任务看板不得渲染内部 task_id/uuid"
     );
-    assert!(find_row(&buf, "✓").is_some(), "Completed 必须用非 Emoji `✓` 标记");
+    assert!(
+        find_row(&buf, GLYPH_CHECK).is_some(),
+        "Completed 必须用 GLYPH_CHECK（含 VS15）标记"
+    );
     assert!(find_row(&buf, "○").is_some(), "Pending 必须用 `○` 标记");
     assert!(
-        find_row(&buf, "[✓]").is_none(),
+        find_row(&buf, &format!("[{GLYPH_CHECK}]")).is_none(),
         "状态标记不得保留 `[ ]` 方括号形态"
     );
     assert!(
         find_row(&buf, "worker-1").is_some(),
         "@owner 右列必须保留"
     );
-    assert!(find_row(&buf, "⛔1").is_some(), "blocked_by 计数后缀必须保留");
+    assert!(
+        find_row(&buf, &format!("{GLYPH_BLOCKED}1")).is_some(),
+        "blocked_by 计数后缀必须保留"
+    );
     assert!(find_row(&buf, "已完成项").is_some(), "标题必须保留");
 }
 
@@ -262,9 +268,12 @@ fn tasks_tab_and_board_hide_resolved_or_completed_blockers() {
     let t2_line = &lines.iter().find(|(l, _)| l.contains("实现核心模块")).expect("t2").0;
     let t3_line = &lines.iter().find(|(l, _)| l.contains("已解锁待审")).expect("t3").0;
     let t4_line = &lines.iter().find(|(l, _)| l.contains("仍被阻塞的发布")).expect("t4").0;
-    assert!(!t2_line.contains("⛔"), "已完成任务不得再显示 ⛔: {t2_line}");
-    assert!(!t3_line.contains("⛔"), "前置依赖已全部完成时不得再显示 ⛔: {t3_line}");
-    assert!(t4_line.contains("⛔1"), "只应统计尚未完成的阻塞依赖数: {t4_line}");
+    assert!(!t2_line.contains(GLYPH_BLOCKED), "已完成任务不得再显示阻塞计数: {t2_line}");
+    assert!(!t3_line.contains(GLYPH_BLOCKED), "前置依赖已全部完成时不得再显示阻塞计数: {t3_line}");
+    assert!(
+        t4_line.contains(&format!("{GLYPH_BLOCKED}1")),
+        "只应统计尚未完成的阻塞依赖数: {t4_line}"
+    );
 
     // 2. 独立 TaskBoard 面板同口径
     let mut board_state = TuiState::default();
@@ -274,11 +283,14 @@ fn tasks_tab_and_board_hide_resolved_or_completed_blockers() {
     let y_t2 = find_row(&buf, "实现核心模块").expect("board t2");
     let y_t3 = find_row(&buf, "已解锁待审").expect("board t3");
     let y_t4 = find_row(&buf, "仍被阻塞的发布").expect("board t4");
-    assert_eq!(find_row(&buf, "⛔1"), Some(y_t4), "TaskBoard 仅未解阻塞任务行应显示 ⛔1");
-    let row_has_blocker = |y: u16| -> bool {
-        (0..buf.area.width).any(|x| buf[(x, y)].symbol().contains('⛔'))
-    };
-    assert!(!row_has_blocker(y_t2), "TaskBoard 已完成任务不得显示 ⛔");
-    assert!(!row_has_blocker(y_t3), "TaskBoard 已解锁任务不得显示 ⛔");
-    assert!(row_has_blocker(y_t4), "TaskBoard 仍被阻塞任务必须显示 ⛔");
+    assert_eq!(
+        find_row(&buf, &format!("{GLYPH_BLOCKED}1")),
+        Some(y_t4),
+        "TaskBoard 仅未解阻塞任务行应显示阻塞计数"
+    );
+    let row_has_blocker =
+        |y: u16| -> bool { (0..buf.area.width).any(|x| buf[(x, y)].symbol().starts_with(GLYPH_BLOCKED)) };
+    assert!(!row_has_blocker(y_t2), "TaskBoard 已完成任务不得显示阻塞计数");
+    assert!(!row_has_blocker(y_t3), "TaskBoard 已解锁任务不得显示阻塞计数");
+    assert!(row_has_blocker(y_t4), "TaskBoard 仍被阻塞任务必须显示阻塞计数");
 }

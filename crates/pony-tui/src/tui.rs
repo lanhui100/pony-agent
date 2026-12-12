@@ -228,6 +228,11 @@ mod status_bar;
 mod jobs_panel;
 #[path = "tui/task_center.rs"]
 mod task_center;
+// 历史会话的抽屉回填（进程内注册表在 resume 后必然全空 ⇒ 只读重建自落库 turn trace）。
+// 契约真源 `.dev-team/contract-drawer-fix.md` 问题 2。
+#[path = "tui/session_history.rs"]
+mod session_history;
+pub(crate) use self::session_history::SessionHistorySnapshot;
 #[path = "tui/permission_panel.rs"]
 mod permission_panel;
 // 这些再导出服务于「测试以 `#[path] mod tui;` 内联本文件」的多个测试二进制：
@@ -939,3 +944,9 @@ mod task_center_data_sources_tests;
 #[cfg(test)]
 #[path = "tui/tests/task_center_acp_and_jobs_tests.rs"]
 mod task_center_acp_and_jobs_tests;
+
+/// Ctrl+T 抽屉两个缺陷回归（契约真值 `.dev-team/contract-drawer-fix.md`）：
+/// 完成态勾选字形/宽度，以及历史会话加载后 Agents / Tasks / Jobs 三页签的回填。
+#[cfg(test)]
+#[path = "tui/tests/drawer_history_and_glyph_tests.rs"]
+mod drawer_history_and_glyph_tests;

@@ -309,6 +309,20 @@ pub fn extract_selected_text(lines: &[String], anchor: TextCoord, head: TextCoor
     }
 }
 
+/// 单个字形占据的显示列区间 `[start, end]`（闭区间，供选区判定用）。
+///
+/// 零宽字形（变体选择符 / ZWJ，`char_width == 0`）按「附着在前一个占列字形上」处理：
+/// 区间收缩为前一列（`display_col.saturating_sub(1)`），既不出现 `width - 1` 在
+/// `width == 0` 时的下溢 panic，也只在覆盖兜底字形那一列时才被选中（不吞相邻可见字符）。
+fn glyph_col_span(display_col: usize, width: usize) -> (usize, usize) {
+    if width == 0 {
+        let attached = display_col.saturating_sub(1);
+        (attached, attached)
+    } else {
+        (display_col, display_col + width - 1)
+    }
+}
+
 /// 显示列语义的精确选区提取（鼠标选区的真实路径）。
 ///
 /// - `anchor` / `head` 的 `col` 是**终端显示列**（宽字符占 2 列），不是 char 索引；
@@ -341,8 +355,7 @@ pub fn extract_selected_by_display_cols(
         let mut display_col = 0usize;
         for ch in line.chars() {
             let width = char_width(ch);
-            let ch_start = display_col;
-            let ch_end = display_col + width - 1;
+            let (ch_start, ch_end) = glyph_col_span(display_col, width);
             display_col += width;
             if ch_end >= col_from && ch_start <= col_to {
                 buf.push(ch);
@@ -429,8 +442,7 @@ fn slice_line_by_display_cols(line: &str, col_from: usize, col_to: usize) -> Str
     let mut display_col = 0usize;
     for ch in line.chars() {
         let width = char_width(ch);
-        let ch_start = display_col;
-        let ch_end = display_col + width.saturating_sub(1);
+        let (ch_start, ch_end) = glyph_col_span(display_col, width);
         display_col += width;
         if ch_end >= col_from && ch_start <= col_to {
             buf.push(ch);
@@ -489,8 +501,7 @@ pub fn apply_selection_highlight_with_col_offset(
             for ch in span.content.chars() {
                 // 宽字符占 2 列：旧实现每 char 只 +1 列，导致中文/emoji 行选区整体左漂。
                 let width = char_width(ch);
-                let ch_start = display_col;
-                let ch_end = display_col + width - 1;
+                let (ch_start, ch_end) = glyph_col_span(display_col, width);
                 display_col += width;
                 let is_sel = ch_end >= col_from && ch_start <= col_to;
                 if segment.is_empty() {
@@ -534,5 +545,55 @@ pub fn snap_hit_col(state: &TuiState, line: usize, raw_col: usize) -> usize {
         chat_line_plain_text(state, line)
             .map(|text| snap_col_to_glyph_start(&text, raw_col))
             .unwrap_or(raw_col)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glyph_col_span_shrinks_zero_width_to_previous_col() {
+        assert_eq!(glyph_col_span(0, 0), (0, 0));
+        assert_eq!(glyph_col_span(5, 0), (4, 4));
+        assert_eq!(glyph_col_span(0, 1), (0, 0));
+        assert_eq!(glyph_col_span(3, 2), (3, 4));
+    }
+
+    #[test]
+    fn extract_selected_by_display_cols_handles_zero_width_glyph() {
+        let line = format!("{} 任务 1/2", crate::tui::text::GLYPH_CHECK);
+        let lines = vec![line.clone()];
+        let first_col = extract_selected_by_display_cols(
+            &lines,
+            TextCoord { line: 0, col: 0 },
+            TextCoord { line: 0, col: 0 },
+        );
+        assert_eq!(first_col, crate::tui::text::GLYPH_CHECK);
+        assert!(first_col.contains('\u{fe0e}'));
+
+        let whole_line = extract_selected_by_display_cols(
+            &lines,
+            TextCoord { line: 0, col: 0 },
+            TextCoord {
+                line: 0,
+                col: usize::MAX,
+            },
+        );
+        assert!(whole_line.contains('\u{fe0e}'));
+    }
+
+    #[test]
+    fn apply_selection_highlight_handles_zero_width_glyph() {
+        let text = format!("{} 任务 1/2", crate::tui::text::GLYPH_CHECK);
+        let mut lines: Vec<Line<'static>> = vec![Line::from(text.clone())];
+        apply_selection_highlight(
+            &mut lines,
+            0,
+            Some((TextCoord { line: 0, col: 0 }, TextCoord { line: 0, col: 0 })),
+        );
+        let joined: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(joined, text);
+        assert!(joined.contains('\u{fe0e}'));
     }
 }

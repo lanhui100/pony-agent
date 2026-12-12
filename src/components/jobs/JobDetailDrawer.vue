@@ -693,7 +693,7 @@ onBeforeUnmount(() => {
       @click.self="emit('close')"
     >
       <aside
-        class="flex h-full w-full flex-col border-l border-zinc-800 bg-zinc-950 text-zinc-100 shadow-2xl transition-[max-width] duration-200"
+        class="flex h-full w-full flex-col border-l border-zinc-800 bg-zinc-950 text-zinc-50 shadow-2xl transition-[max-width] duration-200"
         :class="wideMode ? 'max-w-[92vw]' : 'max-w-[760px]'"
         data-testid="job-detail-drawer"
         role="dialog"
@@ -704,9 +704,9 @@ onBeforeUnmount(() => {
         <header class="border-b border-zinc-800/90 bg-zinc-900/90 px-4 py-2.5">
           <div class="flex items-center justify-between gap-3">
             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <Terminal class="h-4 w-4 shrink-0 text-emerald-400" />
+              <Terminal class="h-4 w-4 shrink-0 text-emerald-300" />
               <h2
-                class="truncate text-[13px] font-medium text-zinc-100"
+                class="truncate text-[13px] font-medium text-zinc-50"
                 data-testid="job-detail-title"
               >
                 {{ titleText }}
@@ -715,10 +715,10 @@ onBeforeUnmount(() => {
                 class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium"
                 :class="
                   isRunning
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
                     : isFailed
-                      ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-                      : 'border-zinc-700 bg-zinc-800/90 text-zinc-300'
+                      ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+                      : 'border-zinc-700 bg-zinc-800/90 text-zinc-200'
                 "
                 data-testid="job-detail-status"
               >
@@ -739,8 +739,8 @@ onBeforeUnmount(() => {
                 class="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px]"
                 :class="
                   exitCode === 0
-                    ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
-                    : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+                    ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'
+                    : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
                 "
                 data-testid="job-detail-exit-code"
               >
@@ -749,7 +749,7 @@ onBeforeUnmount(() => {
               <button
                 v-if="job.pid"
                 type="button"
-                class="shrink-0 rounded border border-zinc-800 bg-zinc-950/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-200"
+                class="shrink-0 rounded border border-zinc-800 bg-zinc-950/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
                 title="点击复制 PID"
                 data-testid="job-detail-pid"
                 @click="void copyText('pid')"
@@ -758,7 +758,7 @@ onBeforeUnmount(() => {
               </button>
               <button
                 type="button"
-                class="shrink-0 rounded border border-zinc-800 bg-zinc-950/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 transition hover:border-zinc-700 hover:text-zinc-200"
+                class="shrink-0 rounded border border-zinc-800 bg-zinc-950/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
                 :title="`点击复制 Job ID: ${job.job_id}`"
                 data-testid="job-detail-id"
                 @click="void copyText('job_id')"
@@ -775,7 +775,7 @@ onBeforeUnmount(() => {
                 :class="
                   killConfirmPending
                     ? 'border-rose-400 bg-rose-600/80 text-white hover:bg-rose-600'
-                    : 'border-rose-500/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+                    : 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
                 "
                 :disabled="isKillingCurrent"
                 :title="killConfirmPending ? '再次按 x 或点击确认终止' : '终止进程（连按两次 x）'"
@@ -787,7 +787,7 @@ onBeforeUnmount(() => {
               </button>
               <button
                 type="button"
-                class="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                class="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-50"
                 title="刷新输出 (r)"
                 data-testid="job-detail-refresh"
                 @click="
@@ -799,7 +799,7 @@ onBeforeUnmount(() => {
               </button>
               <button
                 type="button"
-                class="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                class="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-50"
                 :title="wideMode ? '恢复默认宽度' : '宽屏终端'"
                 data-testid="job-detail-wide-toggle"
                 @click="toggleWideMode"
@@ -809,7 +809,7 @@ onBeforeUnmount(() => {
               </button>
               <button
                 type="button"
-                class="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                class="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-50"
                 title="关闭 (Esc)"
                 data-testid="job-detail-close"
                 @click="emit('close')"
@@ -824,9 +824,9 @@ onBeforeUnmount(() => {
         <div
           class="flex items-start gap-2 border-b border-zinc-800/80 bg-zinc-900/50 px-4 py-2 font-mono text-[12px]"
         >
-          <span class="select-none font-semibold text-emerald-400">$</span>
+          <span class="select-none font-semibold text-emerald-300">$</span>
           <p
-            class="min-w-0 flex-1 break-all leading-[1.45] text-zinc-200"
+            class="min-w-0 flex-1 break-all leading-[1.45] text-zinc-100"
             :class="!commandExpanded && isLongCommand ? 'line-clamp-2' : 'whitespace-pre-wrap'"
             data-testid="job-detail-command"
           >
@@ -836,7 +836,7 @@ onBeforeUnmount(() => {
             <button
               v-if="isLongCommand"
               type="button"
-              class="inline-flex h-5 items-center gap-0.5 rounded px-1 text-[10px] text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+              class="inline-flex h-5 items-center gap-0.5 rounded px-1 text-[10px] text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-50"
               :title="commandExpanded ? '收起命令 (e)' : '展开完整命令 (e)'"
               data-testid="job-detail-command-toggle"
               @click="toggleCommandExpanded"
@@ -846,12 +846,12 @@ onBeforeUnmount(() => {
             </button>
             <button
               type="button"
-              class="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+              class="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-50"
               title="复制命令"
               data-testid="job-detail-copy-command"
               @click="void copyText('command')"
             >
-              <Check v-if="copiedTarget === 'command'" class="h-3 w-3 text-emerald-400" />
+              <Check v-if="copiedTarget === 'command'" class="h-3 w-3 text-emerald-300" />
               <Copy v-else class="h-3 w-3" />
             </button>
           </div>
@@ -863,19 +863,19 @@ onBeforeUnmount(() => {
           class="flex items-center gap-2 border-b border-zinc-800 bg-zinc-900/80 px-4 py-1.5 text-xs"
           data-testid="job-detail-search-bar"
         >
-          <Search class="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+          <Search class="h-3.5 w-3.5 shrink-0 text-zinc-300" />
           <input
             ref="searchInputRef"
             v-model="searchQuery"
             type="text"
             placeholder="搜索日志关键字… (Enter 下一个 / Shift+Enter 上一个 / Esc 关闭)"
-            class="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-zinc-100 placeholder-zinc-500 focus:outline-none"
+            class="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-zinc-50 placeholder-zinc-400 focus:outline-none"
             data-testid="job-detail-search-input"
             @keydown.enter="handleSearchEnter"
           />
           <span
             v-if="normalizedQuery"
-            class="shrink-0 font-mono text-[11px] text-zinc-400"
+            class="shrink-0 font-mono text-[11px] text-zinc-300"
             data-testid="job-detail-search-count"
           >
             {{
@@ -886,7 +886,7 @@ onBeforeUnmount(() => {
           </span>
           <button
             type="button"
-            class="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-35"
+            class="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-50 disabled:opacity-35"
             :disabled="matchLineIndices.length === 0"
             title="上一处匹配"
             data-testid="job-detail-search-prev"
@@ -896,7 +896,7 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-35"
+            class="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-50 disabled:opacity-35"
             :disabled="matchLineIndices.length === 0"
             title="下一处匹配"
             data-testid="job-detail-search-next"
@@ -906,7 +906,7 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            class="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+            class="inline-flex h-5 w-5 items-center justify-center rounded text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-50"
             title="关闭搜索 (Esc)"
             data-testid="job-detail-search-close"
             @click="closeSearch"
@@ -922,14 +922,14 @@ onBeforeUnmount(() => {
         >
           <div
             v-if="truncated"
-            class="rounded border border-amber-500/30 bg-amber-950/40 px-2.5 py-1 text-[11px] text-amber-300"
+            class="rounded border border-amber-500/30 bg-amber-950/40 px-2.5 py-1 text-[11px] text-amber-200"
             data-testid="job-detail-truncated"
           >
             输出超过 2MB 缓冲上限，已保留最新部分。
           </div>
           <div
             v-if="displayError"
-            class="flex items-start gap-2 rounded border border-rose-500/30 bg-rose-950/40 px-2.5 py-1.5 text-xs text-rose-300"
+            class="flex items-start gap-2 rounded border border-rose-500/30 bg-rose-950/40 px-2.5 py-1.5 text-xs text-rose-200"
             data-testid="job-detail-error"
           >
             <AlertCircle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -941,7 +941,7 @@ onBeforeUnmount(() => {
         <div class="relative flex min-h-0 flex-1 flex-col bg-zinc-950">
           <pre
             ref="outputPreRef"
-            class="min-h-0 flex-1 overflow-auto px-4 py-3 font-mono text-[12px] leading-[1.6] text-zinc-100 selection:bg-emerald-500/30"
+            class="min-h-0 flex-1 overflow-auto px-4 py-3 font-mono text-[12px] leading-[1.6] text-zinc-50 selection:bg-emerald-500/30"
             :class="wrapLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'"
             data-testid="job-detail-output"
             @scroll="handleOutputScroll"
@@ -950,7 +950,7 @@ onBeforeUnmount(() => {
             :class="row.lineIndex === activeMatchLineIndex ? 'bg-amber-500/15' : ''"
           ><span
             v-if="showLineNumbers"
-            class="mr-3 inline-block select-none text-right text-zinc-600"
+            class="mr-3 inline-block select-none text-right text-zinc-500"
             :style="{ minWidth: lineNumWidth }"
             data-testid="job-detail-line-num"
           >{{ row.lineIndex + 1 }}</span><template v-for="(piece, pIdx) in row.pieces" :key="pIdx"><mark
@@ -962,30 +962,30 @@ onBeforeUnmount(() => {
           <button
             v-if="!followTail && sanitizedOutput"
             type="button"
-            class="absolute right-4 bottom-3 inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/95 px-2.5 py-1 text-[11px] font-medium text-zinc-100 shadow-lg transition hover:border-zinc-600 hover:bg-zinc-800"
+            class="absolute right-4 bottom-3 inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/95 px-2.5 py-1 text-[11px] font-medium text-zinc-50 shadow-lg transition hover:border-zinc-600 hover:bg-zinc-800"
             title="回到底部并恢复跟随 (G)"
             data-testid="job-detail-follow-bottom"
             @click="resumeFollowTail"
           >
-            <ArrowDownToLine class="h-3 w-3 text-emerald-400" />
+            <ArrowDownToLine class="h-3 w-3 text-emerald-300" />
             <span>回到底部</span>
           </button>
         </div>
 
         <!-- Compact Terminal Footer Status Bar -->
         <footer
-          class="flex items-center justify-between gap-2 border-t border-zinc-800/90 bg-zinc-900/95 px-4 py-1.5 text-[11px] text-zinc-400"
+          class="flex items-center justify-between gap-2 border-t border-zinc-800/90 bg-zinc-900/95 px-4 py-1.5 text-[11px] text-zinc-300"
         >
           <div class="flex min-w-0 items-center gap-2">
-            <span class="shrink-0 font-mono text-zinc-300" data-testid="job-detail-line-count">
+            <span class="shrink-0 font-mono text-zinc-200" data-testid="job-detail-line-count">
               {{ lineCount }} 行
             </span>
             <span
               class="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px]"
               :class="
                 followTail
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                  : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
               "
               data-testid="job-detail-follow-state"
             >
@@ -993,12 +993,12 @@ onBeforeUnmount(() => {
             </span>
             <span
               v-if="killConfirmPending"
-              class="truncate font-mono text-[10px] font-medium text-rose-300"
+              class="truncate font-mono text-[10px] font-medium text-rose-200"
               data-testid="job-detail-kill-confirm-hint"
             >
               再次按 x 确认终止 · Esc 取消
             </span>
-            <span v-else class="hidden truncate font-mono text-[10px] text-zinc-500 sm:inline">
+            <span v-else class="hidden truncate font-mono text-[10px] text-zinc-400 sm:inline">
               / 搜索 · # 行号 · w 折行 · c 复制 · G 回底<template v-if="isRunning && onKill"> · xx 终止</template>
             </span>
           </div>
@@ -1009,8 +1009,8 @@ onBeforeUnmount(() => {
               class="inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[11px] transition"
               :class="
                 searchOpen
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                  : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
               "
               title="搜索日志 (/ 或 Ctrl+F)"
               data-testid="job-detail-search-toggle"
@@ -1023,8 +1023,8 @@ onBeforeUnmount(() => {
               class="inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[11px] transition"
               :class="
                 showLineNumbers
-                  ? 'border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
-                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                  ? 'border-zinc-700 bg-zinc-800 text-zinc-100 hover:bg-zinc-700'
+                  : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
               "
               title="切换行号 (#)"
               data-testid="job-detail-linenum-toggle"
@@ -1037,8 +1037,8 @@ onBeforeUnmount(() => {
               class="inline-flex h-6 items-center gap-1 rounded border px-2 text-[11px] transition"
               :class="
                 wrapLines
-                  ? 'border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
-                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                  ? 'border-zinc-700 bg-zinc-800 text-zinc-100 hover:bg-zinc-700'
+                  : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
               "
               :title="wrapLines ? '当前：自动折行（w 切换横向滚动）' : '当前：横向滚动（w 切换自动折行）'"
               data-testid="job-detail-wrap-toggle"
@@ -1049,13 +1049,13 @@ onBeforeUnmount(() => {
             </button>
             <button
               type="button"
-              class="inline-flex h-6 items-center gap-1 rounded border border-zinc-700 bg-zinc-800/80 px-2 text-[11px] text-zinc-200 transition hover:bg-zinc-700 disabled:opacity-40"
+              class="inline-flex h-6 items-center gap-1 rounded border border-zinc-700 bg-zinc-800/80 px-2 text-[11px] text-zinc-100 transition hover:bg-zinc-700 disabled:opacity-40"
               :disabled="!sanitizedOutput"
               title="复制清洗后的输出 (c)"
               data-testid="job-detail-copy-output"
               @click="void copyText('output')"
             >
-              <Check v-if="copiedTarget === 'output'" class="h-3 w-3 text-emerald-400" />
+              <Check v-if="copiedTarget === 'output'" class="h-3 w-3 text-emerald-300" />
               <Copy v-else class="h-3 w-3" />
               <span>{{ copiedTarget === "output" ? "已复制" : "复制输出" }}</span>
             </button>

@@ -615,7 +615,7 @@ fn render_toggle_row(
     let mut spans = vec![field_label_span(label, active, target)];
     for (index, (name, enabled)) in items.into_iter().enumerate() {
         let selected = active == target && index == cursor;
-        let check = if enabled { "✓" } else { "✗" };
+        let check = if enabled { GLYPH_CHECK } else { "✗" };
         let lead = if selected { "▸" } else { " " };
         let style = if selected {
             Style::default().fg(theme::ACCENT)
