@@ -790,6 +790,28 @@ def _validate_config_entry(entry, idx):
     }
 
 
+def cmd_score_config_ls(client, args):
+    rows = client.paginate("/api/public/score-configs", {}, 100)
+    active = [c for c in rows if not c.get("isArchived")]
+    by_name = {}
+    for cfg in active:
+        name = cfg.get("name")
+        cid = cfg.get("id")
+        if name and cid and name not in by_name:
+            by_name[name] = cid
+    if args.json:
+        dump_json({"data": active, "byName": by_name})
+        return EXIT_OK
+    if not active:
+        print("（无未归档打分项规范）")
+        return EXIT_OK
+    for cfg in active:
+        print("%-36s %-12s id=%s"
+              % ((cfg.get("name") or "-")[:36], cfg.get("dataType") or "-", cfg.get("id") or "-"))
+    print("-- active=%d total=%d" % (len(active), len(rows)))
+    return EXIT_OK
+
+
 def cmd_score_config_sync(client, args):
     try:
         with open(args.file, "r", encoding="utf-8") as fh:
@@ -869,30 +891,34 @@ def cmd_score_config_sync(client, args):
     for step in plan:
         if step["action"] == "create":
             if args.dry_run:
-                print("create: %s dataType=%s %s"
-                      % (step["name"], step["body"]["dataType"],
-                         _short(json.dumps({k: v for k, v in step["body"].items()
-                                            if k not in ("name", "dataType")},
-                                           ensure_ascii=False), 120)))
+                if not args.json:
+                    print("create: %s dataType=%s %s"
+                          % (step["name"], step["body"]["dataType"],
+                             _short(json.dumps({k: v for k, v in step["body"].items()
+                                                if k not in ("name", "dataType")},
+                                               ensure_ascii=False), 120)))
                 continue
             data = client.request("POST", "/api/public/score-configs",
                                   body=step["body"]) or {}
             created += 1
-            print("create: %s id=%s" % (step["name"], data.get("id") or "-"))
+            if not args.json:
+                print("create: %s id=%s" % (step["name"], data.get("id") or "-"))
         elif step["action"] == "patch":
             if args.dry_run:
-                print("patch:  %s id=%s %s" % (step["name"], step["id"],
-                                               _short(json.dumps(step["body"],
-                                                                 ensure_ascii=False), 160)))
+                if not args.json:
+                    print("patch:  %s id=%s %s" % (step["name"], step["id"],
+                                                   _short(json.dumps(step["body"],
+                                                                     ensure_ascii=False), 160)))
                 continue
             client.request("PATCH", "/api/public/score-configs/" + _quote(step["id"]),
                            body=step["body"])
             patched += 1
-            print("patch:  %s id=%s fields=%s"
-                  % (step["name"], step["id"], ",".join(sorted(step["body"]))))
+            if not args.json:
+                print("patch:  %s id=%s fields=%s"
+                      % (step["name"], step["id"], ",".join(sorted(step["body"]))))
         else:
             unchanged += 1
-            if args.dry_run:
+            if args.dry_run and not args.json:
                 print("ok:     %s（无差异）" % step["name"])
     if args.json:
         dump_json({"drift": drifts, "plan": plan,
@@ -1030,6 +1056,8 @@ def build_parser():
     p = sc.add_parser("batch", help="批量打分（json 数组或 jsonl）")
     p.add_argument("--file", required=True, help="打分文件")
 
+    sc.add_parser("config-ls", help="列未归档打分项规范（返回 name → id 映射）")
+
     p = sc.add_parser("config-sync", help="按文件收敛打分项规范（幂等）")
     p.add_argument("file", help="规范文件（对象数组）")
     p.add_argument("--dry-run", dest="dry_run", action="store_true",
@@ -1073,7 +1101,7 @@ def main(argv):
             die("--limit 必须 ≥ 1", EXIT_USAGE)
     elif args.cmd == "score":
         if not getattr(args, "score_cmd", None):
-            die("score 需要子动作：push | batch | config-sync", EXIT_USAGE)
+            die("score 需要子动作：push | batch | config-ls | config-sync", EXIT_USAGE)
 
     host, host_source = resolve_host(host_flag)
     args.host_source = host_source
@@ -1097,6 +1125,7 @@ def main(argv):
     handler = {
         "push": cmd_score_push,
         "batch": cmd_score_batch,
+        "config-ls": cmd_score_config_ls,
         "config-sync": cmd_score_config_sync,
     }[args.score_cmd]
     return handler(client, args)

@@ -2,7 +2,7 @@
   {
     "name": "eval.l2.task_pass",
     "dataType": "BOOLEAN",
-    "description": "L2 任务验收是否通过（预期匹配或验证命令退出码为 0）"
+    "description": "L2 声明式任务验收是否通过（文本/正则/JSON/终态断言）"
   },
   {
     "name": "eval.l1.exit_ok",
@@ -13,7 +13,7 @@
     "name": "eval.l1.loop_count",
     "dataType": "NUMERIC",
     "minValue": 0,
-    "description": "L1 连续重复同类工具调用（疑似死循环）次数"
+    "description": "L1 连续重复或周期交替工具调用（疑似死循环）次数"
   },
   {
     "name": "eval.l1.tool_error_rate",
@@ -26,8 +26,7 @@
     "name": "eval.l1.context_peak",
     "dataType": "NUMERIC",
     "minValue": 0,
-    "maxValue": 1,
-    "description": "L1 单轮 llm.chat 上下文窗口占比峰值（llm.context.ratio）"
+    "description": "L1 单轮 llm.chat 上下文窗口占比峰值（允许 > 1.0 以捕捉真实超窗）"
   },
   {
     "name": "eval.l1.cache_hit_ratio",
