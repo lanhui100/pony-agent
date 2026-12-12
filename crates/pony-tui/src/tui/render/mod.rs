@@ -878,15 +878,26 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
             selected.saturating_sub(pref_count),
             shown,
         );
+        let pool_count = state.model_preferences.delegation_pool.len();
+        let pool_suffix = if pool_count > 0 {
+            format!(" · 委派池 {pool_count}")
+        } else {
+            String::new()
+        };
         let title = if total > shown {
             format!(
-                "模型 · {}/{} · 优选 {}",
+                "模型 · {}/{} · 优选 {}{}",
                 selected + 1,
                 total,
-                state.model_preferences.preferred.len()
+                state.model_preferences.preferred.len(),
+                pool_suffix
             )
         } else {
-            format!("模型 · 优选 {}", state.model_preferences.preferred.len())
+            format!(
+                "模型 · 优选 {}{}",
+                state.model_preferences.preferred.len(),
+                pool_suffix
+            )
         };
         // 优选 caption + 优选行 + 1 行分区间距 + 全部模型 caption。
         let pref_rows = if preferred_items.is_empty() {
@@ -894,12 +905,12 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
         } else {
             preferred_items.len() + 3
         };
-        let rect = panel_rect(84, u16::try_from(shown + pref_rows).unwrap_or(u16::MAX).saturating_add(4));
+        let rect = panel_rect(88, u16::try_from(shown + pref_rows).unwrap_or(u16::MAX).saturating_add(4));
         let body = draw_panel(
             f,
             rect,
             &title,
-            "↑↓ 选择 · ↵ 确认 · ⌃D 设默认 · ⌃F 优选 · w 能力 · r 刷新 · Esc 取消",
+            "↑↓ · ↵ 确认 · ⌃D 默认 · ⌃F 优选 · ⌃P 委派池 · w 能力 · r 刷新 · Esc",
         );
         let inner_w = usize::from(body.width);
         let mut lines_out: Vec<Line<'static>> = Vec::new();

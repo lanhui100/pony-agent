@@ -487,3 +487,69 @@ fn model_panel_ctrl_f_reanchors_selection_to_same_model() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn model_panel_ctrl_p_toggles_delegation_pool_and_renders_tier_badge() {
+    let path = std::env::temp_dir().join(format!(
+        "pony_tui_delegation_pool_test_{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let store = pony_agent_core::agent::model_preferences::ModelPreferencesStore::with_path(
+        path.clone(),
+    );
+
+    let mut state = tui::TuiState::default();
+    state.current_provider_id = "provider-openai".to_string();
+    let mut light_model = model("gpt-mini", "GPT Mini");
+    light_model.tier = Some(pony_agent_core::agent::delegation::ModelTier::Light);
+    state.model_list = vec![light_model];
+    state.mode = tui::InteractionMode::SelectingModel;
+    state.selected_model_index = 0;
+
+    // Ctrl+P 加入委派池，使用限定名 provider/model 落盘
+    assert!(tui::apply_model_panel_shortcut(
+        &mut state,
+        &key(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &store,
+    ));
+    assert_eq!(
+        state.model_preferences.delegation_pool,
+        vec!["provider-openai/gpt-mini".to_string()]
+    );
+    assert_eq!(
+        store.load().delegation_pool,
+        vec!["provider-openai/gpt-mini".to_string()]
+    );
+
+    // 渲染应同时展示等级徽标「轻量」和「委派池」徽标
+    let buf = screen(&mut state, 120, 40);
+    let rendered = line_texts(&buf).join("\n");
+    assert!(rendered.contains("轻量"), "模型面板应展示分层等级徽标");
+    assert!(rendered.contains("委派池"), "模型面板应展示委派池徽标");
+
+    // 模拟外部同时存在裸名与限定名，再次 Ctrl+P 移出时两类条目应一并清理
+    store
+        .set_delegation_pool(vec![
+            "gpt-mini".to_string(),
+            "provider-openai/gpt-mini".to_string(),
+        ])
+        .expect("seed aliases");
+    state.model_preferences = store.load();
+    assert!(tui::apply_model_panel_shortcut(
+        &mut state,
+        &key(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &store,
+    ));
+    assert!(state.model_preferences.delegation_pool.is_empty());
+    assert!(store.load().delegation_pool.is_empty());
+
+    // 空列表时 Ctrl+P 仍应消费按键而不崩溃
+    state.model_list.clear();
+    assert!(tui::apply_model_panel_shortcut(
+        &mut state,
+        &key(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &store,
+    ));
+    let _ = std::fs::remove_file(&path);
+}

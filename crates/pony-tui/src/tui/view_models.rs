@@ -63,6 +63,8 @@ pub struct ModelItem {
     pub declared_context_window: Option<u32>,
     /// 生效窗口（声明值 > 预设补缺）；渲染直接用它，不在每帧读盘。
     pub context_window_tokens: Option<u32>,
+    /// 模型分层等级（light / standard / advanced）；未分级时为 None。
+    pub tier: Option<super::ModelTier>,
 }
 
 impl ModelItem {
@@ -76,6 +78,7 @@ impl ModelItem {
             name: name.into(),
             declared_context_window: None,
             context_window_tokens: None,
+            tier: None,
         }
     }
 }

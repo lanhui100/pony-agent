@@ -148,6 +148,10 @@ fn p1_b_orchestration_send_message_with_options_supports_silent_inject_and_deliv
         write_scopes: None,
         allowed_tools: None,
         use_worktree: None,
+        model: None,
+        tier: None,
+        required_capabilities: None,
+        reasoning_effort: None,
     })
     .expect("spawn_teammate");
 
@@ -202,6 +206,10 @@ fn p1_b_concurrent_same_delivery_id_enqueues_exactly_once() {
         write_scopes: None,
         allowed_tools: None,
         use_worktree: None,
+        model: None,
+        tier: None,
+        required_capabilities: None,
+        reasoning_effort: None,
     })
     .expect("spawn_teammate");
 

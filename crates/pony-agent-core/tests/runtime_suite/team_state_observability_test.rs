@@ -118,6 +118,10 @@ fn spawn_args(name: &str, prompt: &str) -> SpawnTeammateArgs {
         write_scopes: None,
         allowed_tools: None,
         use_worktree: None,
+        model: None,
+        tier: None,
+        required_capabilities: None,
+        reasoning_effort: None,
     }
 }
 

@@ -76,6 +76,7 @@ pub fn apply_models_discovered(
                     reasoning_budget_tokens: None,
                     protocol: Some(protocol.clone()),
                     base_url: None,
+                    tier: None,
                     capabilities: pony_agent_core::agent::config::ProviderModelCapabilities::default(),
                 },
             }

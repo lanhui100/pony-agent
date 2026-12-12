@@ -29,6 +29,7 @@ fn normalize_storage_deduplicates_model_values_within_provider() {
                     reasoning_budget_tokens: None,
                     protocol: Some(ProviderProtocol::OpenAiCompletions),
                     base_url: None,
+                    tier: None,
                     capabilities: ProviderModelCapabilities::default(),
                 },
                 ProviderModelConfig {
@@ -42,6 +43,7 @@ fn normalize_storage_deduplicates_model_values_within_provider() {
                     reasoning_budget_tokens: None,
                     protocol: Some(ProviderProtocol::OpenAiCompletions),
                     base_url: None,
+                    tier: None,
                     capabilities: ProviderModelCapabilities::default(),
                 },
             ],

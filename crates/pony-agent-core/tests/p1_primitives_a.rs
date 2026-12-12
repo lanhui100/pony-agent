@@ -294,6 +294,10 @@ fn p1_a_orchestration_subagent_sync_and_background_preserve_scoped_engine_across
             allowed_tools: None,
             use_worktree: None,
             timeout_ms: None,
+            model: None,
+            tier: None,
+            required_capabilities: None,
+            reasoning_effort: None,
         })
         .expect("subagent A")
     };
@@ -310,6 +314,10 @@ fn p1_a_orchestration_subagent_sync_and_background_preserve_scoped_engine_across
             allowed_tools: None,
             use_worktree: None,
             timeout_ms: None,
+            model: None,
+            tier: None,
+            required_capabilities: None,
+            reasoning_effort: None,
         })
         .expect("subagent B")
     };
@@ -330,6 +338,10 @@ fn p1_a_orchestration_subagent_sync_and_background_preserve_scoped_engine_across
             allowed_tools: None,
             use_worktree: None,
             timeout_ms: None,
+            model: None,
+            tier: None,
+            required_capabilities: None,
+            reasoning_effort: None,
         })
         .expect("bg subagent B");
         assert_eq!(bg.status, "running");
