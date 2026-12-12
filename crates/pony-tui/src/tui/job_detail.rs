@@ -592,8 +592,15 @@ pub(crate) fn clear_job_detail_search(state: &mut TuiState) {
     }
 }
 
-/// 在搜索匹配行之间跳转（`forward == true` 为 `n`，`false` 为 `N`）。
-pub(crate) fn step_job_detail_search_match(state: &mut TuiState, forward: bool) {
+/// 日志搜索匹配行跳转方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JobSearchDirection {
+    Next,
+    Prev,
+}
+
+/// 在搜索匹配行之间跳转（`Next` 为 `n`，`Prev` 为 `N`）。
+pub(crate) fn step_job_detail_search_match(state: &mut TuiState, direction: JobSearchDirection) {
     let Some(detail) = state.job_detail.as_mut() else {
         return;
     };
@@ -610,12 +617,10 @@ pub(crate) fn step_job_detail_search_match(state: &mut TuiState, forward: bool) 
         detail.set_local_notice("未找到匹配日志行");
         return;
     }
-    detail.search_cursor = if forward {
-        (detail.search_cursor + 1) % total
-    } else if detail.search_cursor == 0 {
-        total - 1
-    } else {
-        detail.search_cursor - 1
+    detail.search_cursor = match direction {
+        JobSearchDirection::Next => (detail.search_cursor + 1) % total,
+        JobSearchDirection::Prev if detail.search_cursor == 0 => total - 1,
+        JobSearchDirection::Prev => detail.search_cursor - 1,
     };
     jump_to_current_search_match(detail);
 }
@@ -724,9 +729,15 @@ fn detail_elapsed_text(detail: &JobDetailState) -> String {
     }
 }
 
-fn build_status_badge(detail: &JobDetailState, include_pid: bool) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PidBadgeMode {
+    Include,
+    Omit,
+}
+
+fn build_status_badge(detail: &JobDetailState, pid_mode: PidBadgeMode) -> String {
     let mut badge = status_zh(detail.status).to_string();
-    if include_pid && detail.pid > 0 {
+    if pid_mode == PidBadgeMode::Include && detail.pid > 0 {
         let _ = write!(badge, " · pid {}", detail.pid);
     }
     let elapsed = detail_elapsed_text(detail);
@@ -863,7 +874,7 @@ struct LogBodyRenderOpts {
 
 fn sgr_color_to_ratatui(color: SgrColor) -> Color {
     match color {
-        SgrColor::Black => Color::DarkGray,
+        SgrColor::Black | SgrColor::BrightBlack => Color::DarkGray,
         SgrColor::Red => Color::Red,
         SgrColor::Green => Color::Green,
         SgrColor::Yellow => Color::Yellow,
@@ -871,7 +882,6 @@ fn sgr_color_to_ratatui(color: SgrColor) -> Color {
         SgrColor::Magenta => Color::Magenta,
         SgrColor::Cyan => Color::Cyan,
         SgrColor::White => Color::Gray,
-        SgrColor::BrightBlack => Color::DarkGray,
         SgrColor::BrightRed => Color::LightRed,
         SgrColor::BrightGreen => Color::LightGreen,
         SgrColor::BrightYellow => Color::LightYellow,
@@ -1350,9 +1360,9 @@ pub(crate) fn render_detail(f: &mut Frame<'_>, area: Rect, state: &mut TuiState)
 
     // 1. 固定顶栏：左标题（清洗并按可用宽度截断）+ 右状态徽标（图标恒灰 + 语义色文案）。
     let badge_glyph = detail.status.glyph();
-    let full_badge = build_status_badge(detail, true);
+    let full_badge = build_status_badge(detail, PidBadgeMode::Include);
     let badge_text = if str_width(&full_badge) + str_width(badge_glyph) + 16 > inner_w {
-        build_status_badge(detail, false)
+        build_status_badge(detail, PidBadgeMode::Omit)
     } else {
         full_badge
     };

@@ -354,7 +354,7 @@ pub(crate) use self::job_detail::{
     open_selected_job_detail, pan_job_detail_horizontal, pop_job_detail_search_char,
     push_job_detail_search_char, refresh_job_detail, render_detail, scroll_job_detail,
     scroll_job_detail_bottom, scroll_job_detail_top, set_job_detail_notice,
-    start_job_detail_search, step_job_detail_search_match, toggle_job_detail_command_expand,
+    JobSearchDirection, start_job_detail_search, step_job_detail_search_match, toggle_job_detail_command_expand,
     toggle_job_detail_line_numbers, toggle_job_detail_wrap,
 };
 #[cfg(test)]

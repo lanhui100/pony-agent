@@ -964,10 +964,10 @@ fn handle_job_detail_key(ctx: &mut EventLoopCtx<'_>, key: KeyEvent) {
             crate::tui::jobs_panel::start_job_detail_search(&mut ctx.state);
         }
         KeyCode::Char('n') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            crate::tui::jobs_panel::step_job_detail_search_match(&mut ctx.state, true);
+            crate::tui::jobs_panel::step_job_detail_search_match(&mut ctx.state, crate::tui::jobs_panel::JobSearchDirection::Next);
         }
         KeyCode::Char('N') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            crate::tui::jobs_panel::step_job_detail_search_match(&mut ctx.state, false);
+            crate::tui::jobs_panel::step_job_detail_search_match(&mut ctx.state, crate::tui::jobs_panel::JobSearchDirection::Prev);
         }
         KeyCode::Char('#') => {
             crate::tui::jobs_panel::toggle_job_detail_line_numbers(&mut ctx.state);

@@ -1120,7 +1120,7 @@ fn jobs_detail_p1_safe_sgr_search_line_numbers_and_horizontal_pan() {
     assert!(screen_match1.contains("匹配 1/2"), "确认搜索后应显示 1/2 命中计数: {screen_match1}");
     assert!(!state.job_detail.as_ref().expect("detail").follow_tail, "跳转匹配应暂停自动跟随");
 
-    jobs_panel::step_job_detail_search_match(&mut state, true);
+    jobs_panel::step_job_detail_search_match(&mut state, jobs_panel::JobSearchDirection::Next);
     terminal
         .draw(|f| jobs_panel::render_detail(f, f.area(), &mut state))
         .expect("渲染下一个搜索命中");
