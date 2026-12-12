@@ -76,6 +76,10 @@ UiEvent::StreamToolResult(res) => {
     ctx.state.tool_activity.complete(&res);
     ctx.state.transition_runtime_mode(RuntimeMode::Responding);
 }
+UiEvent::SubagentSettled(text) => {
+    ctx.state.push_subagent_settled_notice(text);
+    ctx.dirty = true;
+}
 UiEvent::StreamSurfaceAppend(tokens) => {
     // B116：请求表面追加 ⇒ 下一跳上下文预估前进（采样值不动）。
     ctx.state.context_surface.note_surface_append(tokens);
@@ -720,4 +724,106 @@ fn handle_approval_resume_turn(
         run_id, turn_id_for_log, ctx.state.session_id
     );
     ctx.dirty = true;
+}
+
+
+/// 主会话空闲时自动唤醒新一轮 turn 消费后台子智能体/队友结算结果。
+///
+/// 不触碰用户输入框草稿、不进 `queued_user_messages`（不污染 `Alt+S` 排队面板），
+/// 也不新增用户气泡；时间线已由调用方写入面向用户的 `MessageRole::System` 条目。
+pub(super) fn dispatch_subagent_settlement_wakeup(
+    ctx: &mut EventLoopCtx<'_>,
+    prompt: String,
+    display_label: String,
+) {
+    let prov_id = resolve_active_provider_id(&ctx.state)
+        .unwrap_or_else(|| ctx.state.current_provider_id.clone());
+    if prov_id.trim().is_empty() {
+        ctx.state
+            .set_status_notice("后台任务已完成，当前未选择模型提供商，请手动继续");
+        return;
+    }
+    let has_api_key = {
+        let registry = ctx.state.registry_store();
+        let key_opt = registry.provider_api_key(Some(&prov_id));
+        !key_opt.as_deref().unwrap_or("").trim().is_empty()
+    };
+    if !has_api_key {
+        ctx.state
+            .set_status_notice("后台任务已完成，未配置模型 API Key，请手动继续");
+        return;
+    }
+
+    ctx.state.begin_turn_usage();
+    ctx.state.status_notice = None;
+    ctx.state.context_window_tokens = resolve_context_window_tokens(&ctx.state);
+    // 清理上一轮可能遗留的挂起/续轮上下文，避免汇总轮触发审批挂起时继承旧指令。
+    ctx.state.suspended_turn_context = None;
+    ctx.state.pending_user_turn = None;
+    ctx.state.resume_instruction = None;
+    ctx.state.is_streaming = true;
+    ctx.state.auto_scroll = true;
+    ctx.state.status_text = "Thinking...".to_string();
+    ctx.state.transition_runtime_mode(RuntimeMode::Connecting);
+    ctx.state.turn_started_at = Some(std::time::Instant::now());
+
+    let turn_id_str = format!("turn-subagent-wakeup-{}", uuid::Uuid::new_v4());
+    let turn_id_for_failure = turn_id_str.clone();
+    let sink = Arc::new(TuiTurnSink::new(ctx.tx.clone()));
+    let turn_sink_guard =
+        TuiTurnSinkGuard::new(&ctx.control_plane, &turn_id_str, Arc::clone(&sink));
+    let turn_control_plane = Arc::clone(&ctx.control_plane);
+    *ctx.current_turn_id
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(turn_id_str.clone());
+    ctx.state.stopping_turn_id = None;
+    ctx.state.streaming_turn_id = Some(turn_id_str.clone());
+
+    let mdl_id = ctx.state.model.clone();
+    let mut turn_input = build_turn_input(&ctx.state, prompt, prov_id, mdl_id);
+    turn_input.display_message = Some(display_label);
+
+    let inflight_for_turn = Arc::clone(&ctx.inflight_turns);
+    let turn_loop_in_flight_for_thread = Arc::clone(&ctx.turn_loop_in_flight);
+    let tx_turn = ctx.tx.clone();
+    let turn_thread = std::thread::spawn(move || {
+        let _retry_observer = install_tui_retry_observer(tx_turn.clone());
+        let _phase_observer = install_tui_phase_observer(tx_turn.clone());
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> Result<(), String> {
+            let _guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
+            let _turn_sink_guard = turn_sink_guard;
+            let session_id = require_turn_session_id(&turn_input)?;
+            let _in_flight_guard =
+                TurnLoopInFlightGuard::enter(turn_loop_in_flight_for_thread, &session_id);
+            let cmd = StartTurnStreamCommand {
+                turn_id: turn_id_str,
+                input: turn_input,
+            };
+            match turn_control_plane.start_turn_stream_checked(sink.as_ref(), cmd) {
+                Ok(pony_agent_core::agent::control_plane::TurnStreamOutcome::Unknown) => {
+                    Err("后台任务汇总轮次未产出终态事件".to_string())
+                }
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            }
+        }));
+        let failure = match outcome {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(format!("后台任务汇总轮次失败：{error}")),
+            Err(payload) => Some(format!(
+                "后台任务汇总轮次异常退出：{}",
+                panic_payload_message(payload.as_ref())
+            )),
+        };
+        if let Some(reason) = failure {
+            eprintln!(
+                "[pony-tui] subagent_wakeup_turn_failed: turn={turn_id_for_failure} reason={reason}"
+            );
+            let _ = tx_turn.send(UiEvent::StreamFailed(reason));
+        }
+    });
+    inflight_for_turn
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(turn_thread);
 }

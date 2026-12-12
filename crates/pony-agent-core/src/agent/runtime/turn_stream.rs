@@ -844,6 +844,13 @@ impl AgentRuntime {
             let pre_steers = control.take_pending_steers(turn_id);
             super::turn_steer::append_steers_to_tool_results(&mut executed_results, &pre_steers);
             super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &pre_steers);
+            super::turn_steer::drain_and_apply_subagent_settlements_to_tool_results(
+                sink,
+                control,
+                input.session_id.as_deref(),
+                turn_id,
+                &mut executed_results,
+            );
             let response = loop {
                 let pre_acc = accumulated_messages.clone();
                 let followup_outcome = self.run_stream_tool_followup_with_rescue(

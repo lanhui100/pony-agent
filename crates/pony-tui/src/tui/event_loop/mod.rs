@@ -23,7 +23,7 @@ use crate::tui::{
     apply_terminal_reentry, archive_command_arg, classify_input_poll, composer_buffer_for_dispatch,
     composer_control_action, composer_enter_action, composer_history_recall,
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
-    enqueue_subagent_settlement_notice, enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
+    enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
     input_is_alias, is_archive_shortcut, is_hide_process_shortcut, is_local_control_command,
     is_modal_mode, is_panel_command, is_permission_mode_shortcut, is_session_mutating_command,
     is_suspend_shortcut, is_ui_idle_for_dispatch, key_class_label, kill_selected_job,
@@ -339,9 +339,10 @@ pub(crate) fn tui_event_loop(
             ctx.dirty = true;
         }
 
-        // 后台子智能体结算通知自动入队：仅在主会话视图消费，复用下方 C15 派发闸门
-        // 在父会话空闲时自动唤醒新一轮 turn（流式/有草稿时自动排队）。
-        if consume_subagent_settlements(&mut ctx.state) {
+        // 后台子智能体/队友结算通知消费：
+        // - 运行中不抢占（交由 Core turn_stream 在步边界软注入并上抛时间线系统条目）；
+        // - 空闲时直接写入面向用户的时间线系统条目并自动唤醒主会话（不再污染 Alt+S 人类排队队列）。
+        if consume_subagent_settlements(&mut ctx) {
             ctx.dirty = true;
         }
 
@@ -1357,26 +1358,61 @@ pub(crate) fn tui_event_loop(
     Ok(ctx.state.session_id)
 }
 
-/// 消费后台子智能体结算通知并入队，返回是否改变了界面状态。
+/// 判定此刻是否允许宿主（TUI）在空闲态消费后台子智能体结算通知。
 ///
-/// 抽成函数而非内联：`tui_event_loop` 已逼近单函数行数门禁。语义与原内联块一致：
-/// 仅在主会话视图（`sub_session.is_none()`）消费；复用 C15 派发闸门，由其在父会话
-/// 空闲时自动提交唤醒，流式/有草稿时自动排队。
-fn consume_subagent_settlements(state: &mut TuiState) -> bool {
-    if state.sub_session.is_some() {
+/// 门禁不变量：
+/// - 子会话视图禁止消费父会话通知（B012）；
+/// - 运行中 / 在飞轮次线程期间不抢占（交由 Core `turn_stream` 在步边界软注入）；
+/// - 人类排队消息（`queued_user_messages`）与待回收的 `queue_dispatch_payload` 优先于后台唤醒。
+#[derive(Clone, Copy)]
+enum IdleSettlementBlocker {
+    Clear,
+    Blocked,
+}
+
+fn can_consume_idle_subagent_settlements(
+    state: &TuiState,
+    loop_blocker: IdleSettlementBlocker,
+) -> bool {
+    matches!(loop_blocker, IdleSettlementBlocker::Clear)
+        && state.sub_session.is_none()
+        && !state.is_streaming
+        && is_ui_idle_for_dispatch(state)
+        && state.queued_user_messages.is_empty()
+}
+
+/// 消费后台子智能体/队友结算通知（仅在主会话空闲时消费；运行中交由 Core 步边界软注入）。
+fn consume_subagent_settlements(ctx: &mut EventLoopCtx<'_>) -> bool {
+    let turn_in_flight = ctx
+        .turn_loop_in_flight
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&ctx.state.session_id);
+    let dispatch_pending = queue_dispatch_latch_active(ctx.queue_dispatch_deadline);
+    let loop_blocker = if turn_in_flight || dispatch_pending || ctx.queue_dispatch_payload.is_some() {
+        IdleSettlementBlocker::Blocked
+    } else {
+        IdleSettlementBlocker::Clear
+    };
+    if !can_consume_idle_subagent_settlements(&ctx.state, loop_blocker) {
         return false;
     }
     let notices = pony_agent_core::agent::orchestration::drain_subagent_settlements_for_session(
-        &state.session_id,
+        &ctx.state.session_id,
     );
     if notices.is_empty() {
         return false;
     }
-    let message = pony_agent_core::agent::orchestration::format_subagent_settlement_message(&notices);
-    if !enqueue_subagent_settlement_notice(&mut state.queued_user_messages, &message) {
-        return false;
+    let display_label =
+        pony_agent_core::agent::orchestration::format_settlement_timeline_label(&notices);
+    ctx.state.push_subagent_settled_notice(display_label.clone());
+    if pony_agent_core::agent::orchestration::settlement_notices_need_lead_wakeup(&notices)
+        && ctx.state.settlement_wakeup == crate::tui::SettlementAutoWakePolicy::Allowed
+    {
+        let prompt =
+            pony_agent_core::agent::orchestration::format_subagent_settlement_message(&notices);
+        host_events::dispatch_subagent_settlement_wakeup(ctx, prompt, display_label);
     }
-    state.set_status_notice("子智能体已结束 · 已自动回传结果");
     true
 }
 
@@ -1502,4 +1538,32 @@ pub(crate) fn task_center_consumes_arrow_key(key: &crossterm::event::KeyEvent) -
         key.code,
         KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
     ) && task_center_is_bare_arrow(key)
+}
+
+#[cfg(test)]
+mod subagent_settlement_gate_tests {
+    use super::*;
+
+    #[test]
+    fn idle_settlement_gate_respects_user_queue_inflight_and_sub_session() {
+        let mut state = TuiState::default();
+        assert!(can_consume_idle_subagent_settlements(&state, IdleSettlementBlocker::Clear));
+
+        // 1) 运行中或在飞轮次线程期间不抢占（交由 Core 步边界软注入）
+        state.is_streaming = true;
+        assert!(!can_consume_idle_subagent_settlements(&state, IdleSettlementBlocker::Clear));
+        state.is_streaming = false;
+        assert!(!can_consume_idle_subagent_settlements(&state, IdleSettlementBlocker::Blocked));
+
+        // 2) 人类排队队列或待回收派发载荷优先于后台唤醒
+        state.queued_user_messages.push("用户排队消息".to_string());
+        assert!(!can_consume_idle_subagent_settlements(&state, IdleSettlementBlocker::Clear));
+        state.queued_user_messages.clear();
+        assert!(!can_consume_idle_subagent_settlements(&state, IdleSettlementBlocker::Blocked));
+
+        // 3) 输入框有未发送草稿时仍允许消费（草稿不被触碰）
+        state.set_input("我正在写草稿");
+        assert!(can_consume_idle_subagent_settlements(&state, IdleSettlementBlocker::Clear));
+        assert_eq!(state.input_buffer, "我正在写草稿");
+    }
 }

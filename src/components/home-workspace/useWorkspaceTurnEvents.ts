@@ -469,9 +469,11 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
         const lastModelSequence = modelEntries[modelEntries.length - 1]!.sequence;
         toolOrder = lastModelSequence - 0.1 + toolIdx * 0.001;
       } else {
-        // 无 trace 链接且无 model hop：无条件锚定到正文之前，
-        // 规范化顺序 Reasoning < Tools < 正文 不依赖 reasoning 面板是否渲染。
-        toolOrder = assistantOrder - 0.1 + toolIdx * 0.001;
+        // 无 trace 链接且无 model hop：无条件锚定到正文之前；
+        // assistant 尚未创建（assistantOrder === Infinity）时回退到有限顺序，避免 Infinity 碰撞。
+        toolOrder = Number.isFinite(assistantOrder)
+          ? assistantOrder - 0.1 + toolIdx * 0.001
+          : toolIdx * 0.001;
       }
 
       events.push({
@@ -509,6 +511,51 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
           assistant: turn.assistant,
           content: cleanedContent,
           streaming: streamingContent
+        });
+      }
+    }
+
+    // 后台子任务/队友结算时间线系统提示：
+    // - 无 user 气泡的空闲唤醒/仅通知轮置于最上方（Lead 汇总回复之前，过滤非有限 order）；
+    // - 运行中软注入轮严格落在最新工具之后、下一跳思考/正文之前，避免插在 Hop2 reasoning 与 content 中间。
+    const systemNotices = turn.systemNotices ?? [];
+    if (systemNotices.length > 0) {
+      const finiteOrders = events.map((e) => e.order).filter(Number.isFinite);
+      const finiteToolOrders = events
+        .filter((e) => e.kind === "tools")
+        .map((e) => e.order)
+        .filter(Number.isFinite);
+      const maxToolOrder = finiteToolOrders.length > 0 ? Math.max(...finiteToolOrders) : null;
+
+      let baseSystemOrder: number;
+      if (!turn.user) {
+        const minOrder = finiteOrders.length > 0 ? Math.min(...finiteOrders) : 0;
+        baseSystemOrder = minOrder - 0.5;
+      } else if (modelEntries.length > 0) {
+        const lastModelSequence = modelEntries[modelEntries.length - 1]!.sequence;
+        if (maxToolOrder != null && maxToolOrder >= lastModelSequence) {
+          baseSystemOrder = maxToolOrder + 0.05;
+        } else {
+          // 落在上一跳工具之后、下一跳 reasoning (lastModelSequence - 0.2) 之前
+          baseSystemOrder = lastModelSequence - 0.25;
+        }
+      } else if (maxToolOrder != null) {
+        baseSystemOrder = maxToolOrder + 0.05;
+      } else if (Number.isFinite(assistantOrder)) {
+        baseSystemOrder = assistantOrder - 0.05;
+      } else {
+        baseSystemOrder = 0;
+      }
+
+      for (let noticeIdx = 0; noticeIdx < systemNotices.length; noticeIdx++) {
+        const notice = systemNotices[noticeIdx]!;
+        const text = notice.content.trim();
+        if (!text) continue;
+        events.push({
+          kind: "system",
+          key: `system-${notice.id}`,
+          order: baseSystemOrder + noticeIdx * 0.001,
+          text
         });
       }
     }
@@ -551,11 +598,15 @@ export function useWorkspaceTurnEvents(deps: WorkspaceTurnEventsDeps) {
         `${tool.id}:${tool.status ?? ""}:${tool.durationSeconds ?? ""}:${tool.content?.length ?? 0}:${tool.detail?.length ?? 0}:${tool.toolName ?? ""}`
       )
       .join(",");
+    const systemPart = (turn.systemNotices ?? [])
+      .map((notice) => `${notice.id}:${notice.content.length}`)
+      .join(",");
     return [
       turn.turnId,
       turn.user?.id ?? "-",
       assistantPart,
       toolsPart,
+      systemPart,
       `sr:${showReasoning}`,
       `at:${activeTurnId ?? ""}`,
       `last:${isLastTurn.value(turn.turnId)}`,

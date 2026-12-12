@@ -73,6 +73,7 @@ export type MergedToolCall = {
 export type AgentTurnEvent =
   | { kind: "reasoning"; key: string; order: number; assistant: ChatMessage; reasoningContent: string; streaming: boolean }
   | { kind: "tools"; key: string; order: number; tools: MergedToolCall[] }
+  | { kind: "system"; key: string; order: number; text: string }
   | { kind: "content"; key: string; order: number; assistant: ChatMessage; content: string; streaming: boolean };
 
 export type TurnBucket = {
@@ -81,6 +82,7 @@ export type TurnBucket = {
   assistant: ChatMessage | null;
   tools: ChatMessage[];
   mergedTools: MergedToolCall[];
+  systemNotices?: ChatMessage[];
 };
 
 export type CheckpointRollbackAction = "transcript_only" | "transcript_and_workspace";
@@ -672,6 +674,26 @@ const toolIconByCanonicalName: Record<string, any> = {
         </div>
 
         <div
+          v-else-if="event.kind === 'system'"
+          role="status"
+          class="my-1 flex items-center gap-2 rounded-md border border-stone-500/20 bg-stone-500/5 px-2.5 py-1 text-[12px] leading-5 text-stone-600 dark:text-stone-300"
+          data-testid="workspace-system-notice"
+        >
+          <span
+            class="h-1.5 w-1.5 shrink-0 rounded-full"
+            :class="
+              event.text.includes('失败') || event.text.includes('超时')
+                ? 'bg-rose-400/80'
+                : event.text.includes('已取消') || event.text.includes('等待审批')
+                  ? 'bg-amber-400/80'
+                  : 'bg-emerald-500/80'
+            "
+            aria-hidden="true"
+          />
+          <span class="min-w-0 break-words">{{ event.text }}</span>
+        </div>
+
+        <div
           v-else-if="event.kind === 'content'"
           class="assistant-response-panel"
         >
@@ -717,7 +739,7 @@ const toolIconByCanonicalName: Record<string, any> = {
       </template>
 
       <div
-        v-if="turn.assistant && !isAssistantStreaming(turn.assistant)"
+        v-if="turn.assistant && !isAssistantStreaming(turn.assistant) && turn.assistant.content.trim().length > 0"
         class="agent-action-bar ml-auto flex flex-wrap items-center justify-end gap-2"
         data-testid="workspace-agent-actions"
       >

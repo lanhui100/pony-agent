@@ -3,6 +3,7 @@
 
 use pony_protocol::provider_types::{ProviderMessage, ProviderRequest, ProviderRole};
 use pony_protocol::tool_contract::ToolResult;
+use pony_protocol::turn_stream_types::{TurnEventSink, TurnStreamEvent};
 use pony_tools::execution_control::ExecutionControlRegistry;
 use serde_json::{json, Value};
 
@@ -94,6 +95,129 @@ pub(super) fn record_persisted_steers(
     control.set_turn_user_message(turn_id, persisted_display.clone());
 }
 
+/// 将后台子智能体/队友结算摘要附着到工具结果尾部（步边界软注入）。
+///
+/// 与人类硬插队不同：不置位 `steer_signal`、不打断正在执行的工具、不污染用户消息气泡。
+pub(super) fn append_settlement_to_tool_results(results: &mut [ToolResult], settlement_message: &str) {
+    let trimmed = settlement_message.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let directive = format!(
+        "{trimmed}\n[系统提示] 上述后台任务刚刚结束，请结合结果继续当前工作或向用户汇总。"
+    );
+    let Some(last) = results.last_mut() else {
+        return;
+    };
+    if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&last.output) {
+        match map.get_mut("subagentSettlements") {
+            Some(Value::String(existing)) if !existing.is_empty() => {
+                existing.push_str("\n\n");
+                existing.push_str(trimmed);
+            }
+            _ => {
+                map.insert(
+                    "subagentSettlements".to_string(),
+                    Value::String(trimmed.to_string()),
+                );
+            }
+        }
+        match map.get_mut("summary") {
+            Some(Value::Object(summary)) => {
+                if let Some(Value::String(text)) = summary.get_mut("text") {
+                    text.push_str("\n\n");
+                    text.push_str(&directive);
+                } else {
+                    summary.insert("text".to_string(), Value::String(directive.clone()));
+                }
+            }
+            None => {
+                map.insert("summary".to_string(), json!({ "text": directive }));
+            }
+            // 若原工具输出把 `summary` 设为非对象值（字符串/null 等），绝不覆盖原字段
+            Some(_) => {}
+        }
+        if let Ok(serialized) = serde_json::to_string(&Value::Object(map)) {
+            last.output = serialized;
+            return;
+        }
+    }
+    last.output.push_str("\n\n");
+    last.output.push_str(&directive);
+}
+
+/// 在工具批次结束后、发起 `ToolFollowup` 前消费待处理的后台子智能体结算通知：
+/// 1) 拼入本跳工具结果尾部，让主会话下一跳立即感知；
+/// 2) 向前端发射 `"turn:subagent_settled"`（携带面向用户的时间线文案），不污染用户消息气泡。
+pub(super) fn drain_and_apply_subagent_settlements_to_tool_results(
+    sink: &impl TurnEventSink,
+    control: &ExecutionControlRegistry,
+    session_id: Option<&str>,
+    turn_id: &str,
+    results: &mut [ToolResult],
+) -> usize {
+    if results.is_empty() || control.is_stop_requested(turn_id) {
+        return 0;
+    }
+    let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return 0;
+    };
+    let notices = crate::agent::orchestration::drain_subagent_settlements_for_session(sid);
+    if notices.is_empty() {
+        return 0;
+    }
+    let model_message = crate::agent::orchestration::format_subagent_settlement_message(&notices);
+    append_settlement_to_tool_results(results, &model_message);
+    let display_text = crate::agent::orchestration::format_settlement_timeline_label(&notices);
+    sink.emit(
+        "turn:subagent_settled",
+        TurnStreamEvent {
+            event_id: None,
+            session_id: Some(sid.to_string()),
+            turn_id: turn_id.to_string(),
+            trace_id: crate::agent::otel::exported_trace_id(),
+            cost_usd: None,
+            kind: "subagent_settled".to_string(),
+            event_type: None,
+            event_version: None,
+            sequence: None,
+            emitted_at_ms: None,
+            phase: Some("subagent_settled".to_string()),
+            text: Some(display_text),
+            reasoning_content: None,
+            error: None,
+            provider_requested_name: None,
+            provider_name: None,
+            provider_protocol: None,
+            provider_model: None,
+            provider_source: None,
+            provider_mode: None,
+            fallback_reason: None,
+            build_context_observation: None,
+            input_tokens: None,
+            cache_hit_input_tokens: None,
+            reasoning_tokens: None,
+            output_tokens: None,
+            total_tokens: None,
+            first_token_latency_ms: None,
+            turn_duration_ms: None,
+            trace_steps: None,
+            trace_timeline: None,
+            tool_activities: None,
+            provider_call_records: None,
+            hook_trace_records: None,
+            session_summary: None,
+            step: None,
+            stop_reason: None,
+            metrics: None,
+            error_class: None,
+            attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
+            decision_summary: None,
+        },
+    );
+    notices.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +255,256 @@ mod tests {
         let parsed: Value = serde_json::from_str(&results[0].output).expect("output 必须保持合法 JSON");
         assert_eq!(parsed["midTurnUserSteer"], json!("不用跑了直接改配置"));
         assert!(parsed["summary"]["text"].as_str().unwrap().contains("不用跑了直接改配置"));
+    }
+
+    #[test]
+    fn drain_and_apply_subagent_settlements_injects_json_and_emits_user_facing_timeline_event() {
+        use std::sync::Mutex;
+        struct CaptureSink(Mutex<Vec<(String, TurnStreamEvent)>>);
+        impl TurnEventSink for CaptureSink {
+            fn emit(&self, name: &str, payload: TurnStreamEvent) {
+                self.0.lock().unwrap().push((name.to_string(), payload));
+            }
+        }
+
+        let sid = format!("sess-steer-settle-{}", uuid::Uuid::new_v4());
+        crate::agent::orchestration::record_subagent_settlement(
+            crate::agent::orchestration::SubagentSettlementNotice {
+                parent_session_id: sid.clone(),
+                subagent_id: "sub-review-1".to_string(),
+                description: "代码审查".to_string(),
+                stop_reason: "completed".to_string(),
+                output_preview: Some("已确认无阻塞问题".to_string()),
+                error: None,
+                settled_at_ms: 1_700_000_000_000,
+            },
+        );
+
+        let sink = CaptureSink(Mutex::new(Vec::new()));
+        let mut results = vec![ToolResult {
+            tool_name: "read_file".to_string(),
+            status: "ok".to_string(),
+            output: r#"{"ok":true,"summary":{"text":"读取成功"}}"#.to_string(),
+            duration_ms: 12,
+        }];
+
+        let control = ExecutionControlRegistry::new();
+        let count = drain_and_apply_subagent_settlements_to_tool_results(
+            &sink,
+            &control,
+            Some(&sid),
+            "turn-1",
+            &mut results,
+        );
+        assert_eq!(count, 1);
+
+        let parsed: Value = serde_json::from_str(&results[0].output).expect("must remain valid JSON");
+        assert!(parsed["subagentSettlements"].as_str().unwrap().contains("代码审查"));
+        assert!(parsed["summary"]["text"].as_str().unwrap().contains("已确认无阻塞问题"));
+
+        let events = sink.0.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "turn:subagent_settled");
+        let display = events[0].1.text.as_deref().unwrap();
+        assert_eq!(display, "✓ 「代码审查」已完成，结果已交给主会话");
+        assert!(!display.contains("sub-review-1"), "用户向时间线不得暴露内部 ID");
+        assert!(!display.contains("注入"), "用户向时间线不得含工程术语");
+
+        assert_eq!(
+            drain_and_apply_subagent_settlements_to_tool_results(&sink, &control, Some(&sid), "turn-1", &mut results),
+            0
+        );
+    }
+
+    #[test]
+    fn drain_skips_when_results_empty_or_stop_requested_without_losing_notices() {
+        use std::sync::Mutex;
+        struct CaptureSink(Mutex<Vec<String>>);
+        impl TurnEventSink for CaptureSink {
+            fn emit(&self, name: &str, _payload: TurnStreamEvent) {
+                self.0.lock().unwrap().push(name.to_string());
+            }
+        }
+        let sid = format!("sess-guard-{}", uuid::Uuid::new_v4());
+        crate::agent::orchestration::record_subagent_settlement(
+            crate::agent::orchestration::SubagentSettlementNotice {
+                parent_session_id: sid.clone(),
+                subagent_id: "sub-keep-1".to_string(),
+                description: "回归测试".to_string(),
+                stop_reason: "completed".to_string(),
+                output_preview: Some("全部通过".to_string()),
+                error: None,
+                settled_at_ms: 1,
+            },
+        );
+        let sink = CaptureSink(Mutex::new(Vec::new()));
+        let control = ExecutionControlRegistry::new();
+
+        // 1) results 为空时不得消费队列，也不得发事件
+        let mut empty_results: Vec<ToolResult> = Vec::new();
+        assert_eq!(
+            drain_and_apply_subagent_settlements_to_tool_results(
+                &sink,
+                &control,
+                Some(&sid),
+                "turn-stop-test",
+                &mut empty_results,
+            ),
+            0
+        );
+        assert!(sink.0.lock().unwrap().is_empty());
+
+        // 2) stop_requested 为真时同样不得消费队列
+        control.register_turn("turn-stop-test", Some(&sid), None);
+        control.request_stop("turn-stop-test", pony_tools::stop_escalation::StopReason::User);
+        let mut non_empty = vec![ToolResult {
+            tool_name: "read_file".to_string(),
+            status: "ok".to_string(),
+            output: "plain text output".to_string(),
+            duration_ms: 5,
+        }];
+        assert_eq!(
+            drain_and_apply_subagent_settlements_to_tool_results(
+                &sink,
+                &control,
+                Some(&sid),
+                "turn-stop-test",
+                &mut non_empty,
+            ),
+            0
+        );
+        assert!(sink.0.lock().unwrap().is_empty());
+
+        // 3) 通知仍安全留在队列中，后续正常 turn 可消费并追加到纯文本输出
+        assert_eq!(
+            drain_and_apply_subagent_settlements_to_tool_results(
+                &sink,
+                &control,
+                Some(&sid),
+                "turn-normal",
+                &mut non_empty,
+            ),
+            1
+        );
+        assert!(non_empty[0].output.contains("plain text output"));
+        assert!(non_empty[0].output.contains("回归测试"));
+        assert_eq!(sink.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn append_settlement_preserves_non_object_json_summary_and_partial_budget_clip() {
+        let mut results = vec![ToolResult {
+            tool_name: "custom".to_string(),
+            status: "ok".to_string(),
+            output: r#"{"summary":"raw-string-summary"}"#.to_string(),
+            duration_ms: 1,
+        }];
+        append_settlement_to_tool_results(&mut results, "[子智能体结算通知]\n- sub-1");
+        let parsed: Value = serde_json::from_str(&results[0].output).expect("valid json");
+        assert_eq!(parsed["summary"], "raw-string-summary", "不得覆盖非对象 summary");
+        assert!(parsed["subagentSettlements"].as_str().unwrap().contains("sub-1"));
+
+        use crate::agent::orchestration::{
+            format_settlement_timeline_label, format_subagent_settlement_message,
+            settlement_notices_need_lead_wakeup, SubagentSettlementNotice,
+        };
+        let mk = |id: &str, desc: &str, stop_reason: &str, preview: Option<String>| {
+            SubagentSettlementNotice {
+                parent_session_id: "s".to_string(),
+                subagent_id: id.to_string(),
+                description: desc.to_string(),
+                stop_reason: stop_reason.to_string(),
+                output_preview: preview,
+                error: None,
+                settled_at_ms: 1,
+            }
+        };
+        // 部分截断分支：5 * 550 = 2750，第 6 条剩 250 字触发部分截断
+        let p550 = "汉".repeat(550);
+        let partial_batch: Vec<_> = (0..6)
+            .map(|i| mk(&format!("p-{i}"), &format!("任务{i}"), "completed", Some(p550.clone())))
+            .collect();
+        let msg = format_subagent_settlement_message(&partial_batch);
+        assert!(msg.contains("…（已按本批上限截断）"));
+
+        // 空切片 / 空描述 / 多行描述 / UTF-8 超长截断 / 混合状态分支
+        assert_eq!(format_settlement_timeline_label(&[]), "");
+        assert!(!settlement_notices_need_lead_wakeup(&[]));
+        assert!(settlement_notices_need_lead_wakeup(&[mk("a", "x", "timeout", None)]));
+        assert!(settlement_notices_need_lead_wakeup(&[mk("a", "x", "failed", None)]));
+        assert_eq!(
+            format_settlement_timeline_label(&[mk("a", "  
+  ", "waiting_approval", None)]),
+            "⏳ 「后台任务」等待你的审批"
+        );
+        let long_desc = "非常长的中文后台任务描述信息".repeat(4);
+        let long_label = format_settlement_timeline_label(&[mk("a", &long_desc, "failed", None)]);
+        assert!(long_label.starts_with("✕ 「") && long_label.contains("…"));
+        let mixed_cancel = format_settlement_timeline_label(&[
+            mk("a", "审查", "completed", None),
+            mk("b", "构建", "cancelled", None),
+        ]);
+        assert!(mixed_cancel.contains("含已取消"));
+        let all_cancel = format_settlement_timeline_label(&[
+            mk("a", "审查", "cancelled", None),
+            mk("b", "构建", "cancelled", None),
+        ]);
+        assert!(all_cancel.starts_with("○ 2 项后台任务已取消"));
+        let has_err = format_settlement_timeline_label(&[
+            mk("a", "审查", "completed", None),
+            mk("b", "构建", "failed", None),
+        ]);
+        assert!(has_err.contains("含异常"));
+        let has_appr = format_settlement_timeline_label(&[
+            mk("a", "审查", "completed", None),
+            mk("b", "部署", "waiting_approval", None),
+        ]);
+        assert!(has_appr.contains("部分等待你的审批"));
+    }
+
+    #[test]
+    fn format_settlement_timeline_label_and_batch_budget_cap() {
+        use crate::agent::orchestration::{
+            format_settlement_timeline_label, format_subagent_settlement_message,
+            settlement_notices_need_lead_wakeup, SubagentSettlementNotice,
+        };
+        let mk = |id: &str, desc: &str, stop_reason: &str, preview: Option<String>| {
+            SubagentSettlementNotice {
+                parent_session_id: "s".to_string(),
+                subagent_id: id.to_string(),
+                description: desc.to_string(),
+                stop_reason: stop_reason.to_string(),
+                output_preview: preview,
+                error: None,
+                settled_at_ms: 1,
+            }
+        };
+        assert_eq!(
+            format_settlement_timeline_label(&[mk("a", "单测验证", "timeout", None)]),
+            "✕ 「单测验证」未完成（已超时），已通知主会话处理"
+        );
+        assert_eq!(
+            format_settlement_timeline_label(&[mk("a", "代码审查", "cancelled", None)]),
+            "○ 「代码审查」已取消"
+        );
+        assert!(!settlement_notices_need_lead_wakeup(&[
+            mk("a", "代码审查", "cancelled", None),
+            mk("b", "部署脚本", "waiting_approval", None),
+        ]));
+        assert!(settlement_notices_need_lead_wakeup(&[
+            mk("a", "代码审查", "cancelled", None),
+            mk("b", "单测验证", "completed", None),
+        ]));
+
+        let big_preview = "测".repeat(600);
+        let batch: Vec<_> = (0..8)
+            .map(|i| mk(&format!("sub-{i}"), &format!("任务{i}"), "completed", Some(big_preview.clone())))
+            .collect();
+        let label = format_settlement_timeline_label(&batch);
+        assert!(label.contains("8 项后台任务已完成"));
+        assert!(label.contains("等"));
+        let model_msg = format_subagent_settlement_message(&batch);
+        assert!(model_msg.contains("已达本批摘要上限"));
+        assert!(model_msg.contains("sub-7"), "所有子任务条目标题仍应保留");
     }
 }

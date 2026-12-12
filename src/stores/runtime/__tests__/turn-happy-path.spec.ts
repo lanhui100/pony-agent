@@ -340,8 +340,8 @@ describe("场景 1 · turn 快乐路径 golden master", () => {
     expect(store.turnTraceHistory[0]?.costUsd).toBe(0.0042);
     // delta 中的 traceId 在 started 落盘，completed 保持一致。
     expect(store.activeTraceId).toBe("trace-happy-1");
-    // 14 个 turn 监听器（13 个生命周期 + turn:retry）。
-    expect(backend.listenerCount()).toBe(14);
+    // 15 个 turn 监听器（13 个生命周期 + turn:retry + turn:subagent_settled）。
+    expect(backend.listenerCount()).toBe(15);
 
     // 落盘 payload：messages + 历史游标 + 运行态映射，逐字冻结（见 fixtures/turn-happy-path.json）。
     expect(runtimeSnapshot(store).persistence).toBeTruthy();

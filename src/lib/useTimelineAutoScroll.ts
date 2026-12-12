@@ -17,7 +17,7 @@ type UseTimelineAutoScrollOptions = {
   composerShellRef: Ref<HTMLElement | null>;
   workspaceContentColumnRef: Ref<HTMLElement | null>;
   isSubmitting: Ref<boolean>;
-  latestMessageRole: ComputedRef<"user" | "assistant" | "tool" | null>;
+  latestMessageRole: ComputedRef<"user" | "assistant" | "tool" | "system" | null>;
   latestTurnSignature: ComputedRef<string>;
   latestVisibleTurnLayoutSignature: ComputedRef<string>;
   getLatestUserMessageElement: () => HTMLElement | null;
@@ -322,7 +322,21 @@ let lastLayoutCompensationAtMs = 0;
   }
 
   function shouldShowScrollToLatestButton() {
-    return isLatestUserMessageBelowViewport();
+    if (isLatestUserMessageBelowViewport()) {
+      return true;
+    }
+    const viewport = getViewport();
+    const latestAgent = getLatestAgentMessageElement();
+    if (!viewport || !latestAgent) {
+      return false;
+    }
+    const latestUser = getLatestUserMessageElement();
+    const viewportRect = viewport.getBoundingClientRect();
+    const agentRect = latestAgent.getBoundingClientRect();
+    if (!latestUser || agentRect.top >= latestUser.getBoundingClientRect().top) {
+      return agentRect.top > viewportRect.bottom;
+    }
+    return false;
   }
 
   function cancelScrollLerp() {

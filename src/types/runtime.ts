@@ -537,7 +537,7 @@ export type HistoryBranchSwitchResult = HistoryControlResult & {
 export type ChatMessage = {
   id: string;
   turnId: string;
-  role: "user" | "assistant" | "tool";
+  role: "user" | "assistant" | "tool" | "system";
   content: string;
   attachments?: AttachmentMeta[];
   reasoningContent?: string | null;
@@ -559,7 +559,7 @@ export type ChatMessage = {
 export type MessageStateEntry = {
   messageId: string;
   turnId: string;
-  role: "user" | "assistant" | "tool" | string;
+  role: "user" | "assistant" | "tool" | "system" | string;
   content: string;
   attachments?: AttachmentMeta[];
   status?: "pending" | "done" | "error" | string | null;

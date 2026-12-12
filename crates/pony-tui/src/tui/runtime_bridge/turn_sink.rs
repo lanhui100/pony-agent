@@ -287,6 +287,11 @@ impl TurnEventSink for TuiTurnSink {
             "turn:started" => {
                 let _ = self.tx.send(UiEvent::TurnStarted);
             }
+            "turn:subagent_settled" => {
+                if let Some(text) = payload.text.filter(|t| !t.trim().is_empty()) {
+                    let _ = self.tx.send(UiEvent::SubagentSettled(text));
+                }
+            }
             "turn:delta" => {
                 // 契约 C1（`.dev-team/contract-matrix-thinking-bottom-gap.md`）：取载口径唯一化到
                 // `stream_delta_ui_payload`，正文与思考两条通道都不许丢（thinking 先于正文投递）。
@@ -727,5 +732,70 @@ mod terminal_seal_tests {
         assert_eq!(events.len(), 2, "旧轮迟到应被封口，新轮 goal-turn-2 事件必须正常透传");
         assert!(matches!(events[0], UiEvent::StreamCompleted));
         assert!(matches!(events[1], UiEvent::StreamDelta(_)));
+    }
+
+    #[test]
+    fn subagent_settled_event_routes_to_ui_timeline_without_touching_user_queue() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink = TuiTurnSink::new(tx);
+        let settled: TurnStreamEvent = serde_json::from_value(serde_json::json!({
+            "turnId": "turn-live-1",
+            "kind": "subagent_settled",
+            "phase": "subagent_settled",
+            "text": "✓ 「代码审查」已完成，结果已交给主会话",
+        }))
+        .expect("deserialize subagent_settled");
+        sink.emit("turn:subagent_settled", settled);
+
+        match rx.try_recv().expect("must emit UiEvent::SubagentSettled") {
+            UiEvent::SubagentSettled(text) => {
+                assert_eq!(text, "✓ 「代码审查」已完成，结果已交给主会话");
+            }
+            other => panic!("unexpected UiEvent: {other:?}"),
+        }
+
+        let mut state = crate::tui::TuiState::default();
+        state.append_assistant_chunk("前半段回答");
+        state.push_subagent_settled_notice("✓ 「代码审查」已完成，结果已交给主会话");
+        state.append_assistant_chunk("后半段汇总");
+        assert!(state.queued_user_messages.is_empty(), "结算通知不得进入人类排队队列");
+        assert_eq!(state.messages.len(), 3);
+        assert_eq!(state.messages[1].role, crate::tui::MessageRole::System);
+        assert_eq!(state.messages[1].content, "✓ 「代码审查」已完成，结果已交给主会话");
+        assert_eq!(state.messages[2].role, crate::tui::MessageRole::Assistant);
+        assert_eq!(state.messages[2].content, "后半段汇总");
+
+        state.streaming_turn_id = Some("t1".to_string());
+        state.apply_stop_terminal("t1", Some("user"));
+        assert_eq!(
+            state.settlement_wakeup,
+            crate::tui::SettlementAutoWakePolicy::SuppressedAfterUserStop
+        );
+        state.add_user_message("继续吧");
+        assert_eq!(
+            state.settlement_wakeup,
+            crate::tui::SettlementAutoWakePolicy::Allowed
+        );
+
+        // 非用户停止（如 watchdog/legacy）不抑制后续自动唤醒
+        state.streaming_turn_id = Some("t2".to_string());
+        state.apply_stop_terminal("t2", Some("watchdog"));
+        assert_eq!(
+            state.settlement_wakeup,
+            crate::tui::SettlementAutoWakePolicy::Allowed
+        );
+
+        // 用户停止后 clear_messages / reset_session_scope 复位唤醒策略
+        state.streaming_turn_id = Some("t3".to_string());
+        state.apply_stop_terminal("t3", Some("user"));
+        assert_eq!(
+            state.settlement_wakeup,
+            crate::tui::SettlementAutoWakePolicy::SuppressedAfterUserStop
+        );
+        state.clear_messages();
+        assert_eq!(
+            state.settlement_wakeup,
+            crate::tui::SettlementAutoWakePolicy::Allowed
+        );
     }
 }

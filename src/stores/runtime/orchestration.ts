@@ -113,6 +113,7 @@ import {
 } from "@/lib/runtime/sessions";
 import { createOrchestrationHistoryActions } from "./orchestration-history";
 import { createOrchestrationPreviewActions } from "./orchestration-preview";
+import { clearSubagentSettlementAutoWakeSuppression } from "./subagent-settlement-policy";
 import type { OrchestrationActions, OrchestrationGetters, RuntimeStoreThis } from "./types";
 
 async function resolveSubmissionForStore(store: RuntimeStoreThis): Promise<GraphRunSubmission> {
@@ -186,25 +187,46 @@ function applyStreamStartOutcome(
 export async function startGoalRound(
   store: RuntimeStoreThis,
   prompt: string,
-  displayMessage?: string | null
+  displayMessage?: string | null,
+  options?: { requestId?: string; failurePrefix?: string }
 ): Promise<boolean> {
   const normalizedPrompt = prompt.trim();
   if (store.isSubmitting || !normalizedPrompt || !isTauriAvailable()) {
     return false;
   }
 
+  const targetSessionId = store.sessionId;
   store.sessionNotice = null;
   store.isSubmitting = true;
-  await store.initializeTurnEvents();
+  let streamStarted = false;
+  let selectedProviderName: string | null = null;
+  let selectedProviderProtocol: string | null = null;
+  let selectedModelName: string | null = null;
+  let selectedProviderTracePatch: {
+    providerName: string | null;
+    providerProtocol: string | null;
+    providerModel: string | null;
+  } = {
+    providerName: null,
+    providerProtocol: null,
+    providerModel: null
+  };
+  const requestId = options?.requestId?.trim() || `turn-goal-${Date.now()}`;
+
+  try {
+    await store.initializeTurnEvents();
+    if (store.sessionId !== targetSessionId) {
+      return false;
+    }
 
   const providerStore = useProviderStore();
   const settingsStore = useSettingsStore();
   const selectedProvider = providerStore.currentProvider;
   const selectedModel = providerStore.currentModel;
-  const selectedProviderName = selectedProvider?.name ?? null;
-  const selectedProviderProtocol = selectedProvider?.protocol ?? null;
-  const selectedModelName = selectedModel?.model ?? selectedModel?.name ?? null;
-  const selectedProviderTracePatch = {
+  selectedProviderName = selectedProvider?.name ?? null;
+  selectedProviderProtocol = selectedProvider?.protocol ?? null;
+  selectedModelName = selectedModel?.model ?? selectedModel?.name ?? null;
+  selectedProviderTracePatch = {
     providerName: selectedProviderName,
     providerProtocol: selectedProviderProtocol,
     providerModel: selectedModelName
@@ -213,7 +235,6 @@ export async function startGoalRound(
   store.historyCursorMode = "live";
   store.initialRollbackActive = false;
 
-  const requestId = `turn-goal-${Date.now()}`;
   const goalDisplay = displayMessage?.trim() || normalizedPrompt;
   const payload: TurnInput = {
     message: normalizedPrompt,
@@ -276,8 +297,10 @@ export async function startGoalRound(
   }, false);
   store.scheduleDeferredPersist();
 
-  try {
     const submission = await resolveSubmissionForStore(store);
+    if (store.sessionId !== targetSessionId) {
+      return false;
+    }
     if (submission.command === "start_graph_run_stream") {
       const response = await safeInvoke<GraphRunStreamStartResponse>("start_graph_run_stream", {
         turnId: requestId,
@@ -285,7 +308,11 @@ export async function startGoalRound(
         goal: goalDisplay,
         input: payload
       });
+      if (store.sessionId !== targetSessionId) {
+        return false;
+      }
       applyStreamStartOutcome(store, response, null);
+      streamStarted = true;
       return true;
     }
     if (submission.command === "resume_graph_run_stream") {
@@ -294,7 +321,11 @@ export async function startGoalRound(
         runId: submission.runId,
         input: payload
       });
+      if (store.sessionId !== targetSessionId) {
+        return false;
+      }
       applyStreamStartOutcome(store, response, submission.runId);
+      streamStarted = true;
       return true;
     }
     const response = await safeInvoke<GraphRunStreamStartResponse>("continue_graph_run_stream", {
@@ -302,18 +333,26 @@ export async function startGoalRound(
       runId: submission.runId,
       input: payload
     });
+    if (store.sessionId !== targetSessionId) {
+      return false;
+    }
     applyStreamStartOutcome(store, response, submission.runId);
+    streamStarted = true;
     return true;
   } catch (error) {
+    if (store.sessionId !== targetSessionId) {
+      return false;
+    }
     const assistantMessage = store.ensureAssistantMessage(
       requestId,
       buildAssistantModelLabel(selectedProviderName, selectedModelName)
     );
     assistantMessage.reasoningContent = null;
     assistantMessage.status = "error";
-    assistantMessage.errorDetail = `目标自动推进失败：${String(error)}`;
+    const failurePrefix = options?.failurePrefix?.trim() || "目标自动推进失败";
+    assistantMessage.errorDetail = `${failurePrefix}：${String(error)}`;
     assistantMessage.modelName = buildAssistantModelLabel(selectedProviderName, selectedModelName);
-    store.error = `目标自动推进失败：${String(error)}`;
+    store.error = `${failurePrefix}：${String(error)}`;
     store.phase = "failed";
     store.activeTurnId = null;
     store.activeRunId = null;
@@ -336,7 +375,7 @@ export async function startGoalRound(
     store.persistHistory();
     return false;
   } finally {
-    if (store.phase === "failed") {
+    if (!streamStarted && store.sessionId === targetSessionId) {
       store.isSubmitting = false;
     }
   }
@@ -593,8 +632,9 @@ export const orchestrationActions = {
       return false;
     }
 
-    // C-9：提交新消息时清空上一条中性反馈，避免过期文案滞留在状态栏。
+    // C-9：提交新消息时清空上一条中性反馈，避免过期文案滞留在状态栏；同时解除停止后的后台唤醒抑制。
     this.sessionNotice = null;
+    clearSubagentSettlementAutoWakeSuppression(this.sessionId);
 
     this.isSubmitting = true;
 
