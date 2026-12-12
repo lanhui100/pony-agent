@@ -380,7 +380,7 @@ pub(crate) fn team_drain_settlements(session_id: Option<String>) -> Result<Value
 /// 将尚未消费的结算通知按原宿主会话安全回放，避免通知与结果摘要丢失。
 /// Fail-closed：仅接受 `parent_session_id == session_id` 的条目。
 #[tauri::command]
-pub fn team_requeue_settlements(
+pub(crate) fn team_requeue_settlements(
     session_id: Option<String>,
     notices: Vec<pony_agent_core::agent::orchestration::SubagentSettlementNotice>,
 ) -> Value {
