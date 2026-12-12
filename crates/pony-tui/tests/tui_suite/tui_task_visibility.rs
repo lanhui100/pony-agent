@@ -108,8 +108,14 @@ fn summary_lists_goal_plan_tasks_agents_jobs_in_order() {
     state.jobs_state = Some(JobsViewState::from_items(vec![job("running")]));
 
     let summary = tui::task_summary(&state).expect("摘要必须存在");
-    let positions = ["◎ 目标", "◇ Plan", "✓ 任务", "◆ 智能体", "◈ 后台"]
-        .map(|needle| summary.find(needle).unwrap_or_else(|| panic!("缺少 {needle} 段：{summary:?}")));
+    let positions = [
+        "◎ 目标",
+        "◇ Plan",
+        &format!("{} 任务", tui::GLYPH_CHECK),
+        "◆ 智能体",
+        "◈ 后台",
+    ]
+    .map(|needle| summary.find(needle).unwrap_or_else(|| panic!("缺少 {needle} 段：{summary:?}")));
     assert!(
         positions.windows(2).all(|pair| pair[0] < pair[1]),
         "摘要段顺序必须是 目标 → 计划 → 任务 → 智能体 → 后台，实际 {summary:?}"
@@ -129,7 +135,10 @@ fn summary_lists_goal_plan_tasks_agents_jobs_in_order() {
         !summary.contains("2/5") && summary.contains("◇ Plan 模式"),
         "Plan 段必须是纯模式标识、不得带任何数字：{summary:?}"
     );
-    assert!(summary.contains("✓ 任务 2/6"), "任务段必须是 done/total：{summary:?}");
+    assert!(
+        summary.contains(&format!("{} 任务 2/6", tui::GLYPH_CHECK)),
+        "任务段必须是 done/total：{summary:?}"
+    );
     assert!(summary.contains("(!1)"), "任务段必须标阻塞数：{summary:?}");
 }
 

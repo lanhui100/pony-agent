@@ -241,7 +241,7 @@ fn style_accent() -> Style {
     Style::default().fg(theme::ACCENT)
 }
 
-/// 勾选/完成标记（`✓`）专用：恒灰（token 见 `theme::CHECK`）。
+/// 勾选/完成标记（[`GLYPH_CHECK`]，含 VS15 强制文本呈现）专用：恒灰（token 见 `theme::CHECK`）。
 fn style_check() -> Style {
     Style::default().fg(theme::CHECK)
 }
@@ -278,8 +278,8 @@ fn goal_segment(state: &TuiState) -> Option<StyledSegment> {
                 ("◎", style_accent())
             }
         }
-        GoalPhase::Paused => ("‖", style_muted()),
-        GoalPhase::Blocked => ("✕", style_danger()),
+        GoalPhase::Paused => (GLYPH_PAUSED, style_muted()),
+        GoalPhase::Blocked => (GLYPH_BLOCKED, style_danger()),
     };
     Some(vec![
         Span::styled(glyph, glyph_style),
@@ -311,7 +311,7 @@ fn tasks_segment(glance: &TaskGlance) -> Option<StyledSegment> {
         return None;
     }
     let mut spans = vec![
-        Span::styled("✓", style_check()),
+        Span::styled(GLYPH_CHECK, style_check()),
         Span::styled(format!(" 任务 {done}/{total}"), style_muted()),
     ];
     if glance.team_blocked > 0 {

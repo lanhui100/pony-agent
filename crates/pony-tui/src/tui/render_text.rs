@@ -15,7 +15,9 @@ use crate::tui::{theme, RAIL};
 
 /// 极简字形集：只用三种标记，避免图标噪音。
 pub(crate) const GLYPH_RUNNING: &str = "◦";
-pub(crate) const GLYPH_DONE: &str = "✓";
+/// 完成标记别名：唯一真值在 [`crate::tui::GLYPH_CHECK`]（`✓` + VS15），
+/// 这里只保留既有符号名，避免消息区与抽屉各写一份字面量后再次漂移。
+pub(crate) const GLYPH_DONE: &str = crate::tui::text::GLYPH_CHECK;
 pub(crate) const GLYPH_FAIL: &str = "✕";
 pub(crate) const CARET: &str = "▏";
 

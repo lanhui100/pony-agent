@@ -9,7 +9,8 @@ use crate::tui::{
     history_tool_detail, interrupted_record_status_line, is_main_session_id, jobs_panel,
     last_context_input_tokens, match_command_token, new_session_id, now_epoch_ms, projection,
     resolve_context_window_tokens, resume_from_checkpoint, resume_interrupted_status_line,
-    resume_list, sanitize_model_protocol_text, session_usage_totals, step_sub_session_target, sub_session_candidates,
+    resume_list, sanitize_model_protocol_text, session_history, session_usage_totals,
+    step_sub_session_target, sub_session_candidates,
     subagent_runs_from_runtime, task_center, teammate_session_id, tui_goal_from_goal,
 };
 
@@ -1129,4 +1130,15 @@ pub(crate) fn hydrate_state_from_session(
     state.auto_scroll = true; // 确保加载完毕后消息贴底显示
     state.mode = InteractionMode::Normal;
     state.status_text = format!("Resumed {session_id}");
+
+    // 契约（抽屉历史回填 2.2）：名册 / 子代理运行表 / ACP 注册表 / todo / 作业注册表全是
+    // **进程内内存表**，`/resume`、队友与子会话切换、`pony resume` 启动三条路径在此刻必然为空
+    // （这正是三个页签「历史会话一片空白」的根因）。唯一可用的权威事实是已落库的
+    // `turn_trace_history`，故在这里一次性重建只读快照。
+    //
+    // 只写这一处：500ms 常驻刷新（`status_bar::sync_task_glance` /
+    // `projection::sync_drawer_live_sources`）不得触碰本字段，否则会被 live 空值刷回空。
+    state.history_snapshot = Some(session_history::from_traces(
+        &session_snapshot.turn_trace_history,
+    ));
 }

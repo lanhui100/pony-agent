@@ -7,8 +7,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 
 use crate::tui::{
-    CARET, KeyCode, KeyModifiers, ModelItem, ModelPreferencesStore, PermissionChoice,
-    PermissionMode, RAIL, TuiState, TuiTaskStatus, ask_pulse_glyph, blank,
+    CARET, GLYPH_BLOCKED, GLYPH_CHECK, KeyCode, KeyModifiers, ModelItem, ModelPreferencesStore,
+    PermissionChoice, PermissionMode, RAIL, TuiState, TuiTaskStatus, ask_pulse_glyph, blank,
     ellipsize_width, faint, format_context_window, model_panel_index_of, model_panel_item_at,
     pad_display, resume_list, session_tail, str_width, theme, truncate_chars, truncate_width,
 };
@@ -741,8 +741,8 @@ pub fn render_plan_panel_stub(f: &mut Frame<'_>, state: &TuiState) {
 
 /// W3：`/tasks`（及 Ctrl+T）的 Team 共享任务看板。
 ///
-/// 每行：`<状态符号> <subject> · ⛔n · 写域n`，右列 `@owner`；状态符号
-/// Completed `✓` / InProgress `●` / Pending `○` / Blocked `✕`。
+/// 每行：`<状态符号> <subject> · <GLYPH_BLOCKED>n · 写域n`，右列 `@owner`；状态符号
+/// Completed `GLYPH_CHECK` / InProgress `●` / Pending `○` / Blocked `✕`。
 /// 只展示状态符号与标题，不展示内部 task_id（`TuiTask.id` 仅用于内部排障）。
 pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
     let Some(board) = state.task_board_state.as_ref() else {
@@ -804,7 +804,7 @@ pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
         for (idx, task) in board.tasks.iter().enumerate().take(end).skip(start) {
             let is_focused = idx == selected;
             let status_mark = match task.status {
-                TuiTaskStatus::Completed => "✓",
+                TuiTaskStatus::Completed => GLYPH_CHECK,
                 TuiTaskStatus::InProgress => "●",
                 TuiTaskStatus::Pending => "○",
                 TuiTaskStatus::Blocked => "✕",
@@ -812,12 +812,12 @@ pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
 
             let owner_str = task.owner.as_deref().unwrap_or("unassigned");
             // W3：TeamTaskItem 的 blocked_by / write_scopes 也进面板（未解阻塞数 + 写域数），
-            // 与抽屉 Tasks 页签及底栏摘要保持同口径（已完成任务或依赖已完结不再显示 ⛔）。
+            // 与抽屉 Tasks 页签及底栏摘要保持同口径（已完成任务或依赖已完结不再显示阻塞计数）。
             let unresolved = crate::tui::task_center::unresolved_blocker_count(task, &completed_ids);
             let blocked_suffix = if unresolved == 0 {
                 String::new()
             } else {
-                format!(" · ⛔{unresolved}")
+                format!(" · {GLYPH_BLOCKED}{unresolved}")
             };
             let scopes_suffix = if task.write_scopes.is_empty() {
                 String::new()

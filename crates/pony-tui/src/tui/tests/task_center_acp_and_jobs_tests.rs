@@ -1404,7 +1404,10 @@ fn teammate_six_status_glyphs_and_current_session_badge_render_accurately() {
     assert!(find_line("停用队友").contains('○'));
     assert!(find_line("停用队友").ends_with(" · 未激活"));
     let sub_line = find_line("当前子智能体");
-    assert!(sub_line.contains('⏸'), "WaitingApproval 应显示 ⏸: {sub_line}");
+    assert!(
+        sub_line.contains(GLYPH_PAUSED),
+        "WaitingApproval 应显示 GLYPH_PAUSED（替代 Emoji 表现态 ⏸）: {sub_line}"
+    );
     assert!(sub_line.contains("[当前]"), "当前所在子智能体行应显示 [当前] 徽标: {sub_line}");
 }
 

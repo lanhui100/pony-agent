@@ -34,11 +34,12 @@ impl JobStatus {
         }
     }
 
-    /// 行首状态符号：与任务看板（`✓ ● ○ ✕`）同一套视觉语法。
+    /// 行首状态符号：与任务看板（`✓ ● ○ ✕`）同一套视觉语法；完成态走
+    /// [`GLYPH_CHECK`]（含 VS15），避免终端回落成彩色 emoji。
     pub fn glyph(self) -> &'static str {
         match self {
             Self::Running => "●",
-            Self::Completed => "✓",
+            Self::Completed => GLYPH_CHECK,
             Self::Failed => "✘",
             Self::Killed => "✕",
         }
@@ -268,18 +269,41 @@ fn job_line(job: &JobViewRow) -> String {
 ///
 /// 与 [`render_lines`] 同源（同一 `primary_text` / 统计口径），只是多了样式与选中态。
 pub(crate) fn styled_lines(state: &TuiState, selected: Option<usize>) -> Vec<Vec<Span<'static>>> {
-    let Some(view) = state.jobs_state.as_ref() else {
+    if let Some(view) = state
+        .jobs_state
+        .as_ref()
+        .filter(|view| !view.jobs.is_empty())
+    {
+        return live_jobs_lines(view, selected);
+    }
+    // 历史兜底：live 作业表为空（`None` 或空表）时才回落到本会话历史快照。
+    // 为什么不与 live 并列：历史作业恒 `Completed`，与「正在跑」的 live 行并列会让
+    // 「现在有什么在跑」这个唯一问题失去答案；且历史行不可打开详情，混排会误导用户点击。
+    if let Some(jobs) = state
+        .history_snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.jobs.as_slice())
+        .filter(|jobs| !jobs.is_empty())
+    {
+        return history_jobs_lines(jobs);
+    }
+    if state.jobs_state.is_none() {
         return vec![vec![Span::styled(
             "尚未同步后台任务",
             Style::default().fg(theme::GHOST),
         )]];
-    };
-    if view.jobs.is_empty() {
-        return vec![vec![Span::styled(
-            "当前没有后台任务",
-            Style::default().fg(theme::GHOST),
-        )]];
     }
+    vec![vec![Span::styled(
+        "当前没有后台任务",
+        Style::default().fg(theme::GHOST),
+    )]]
+}
+
+/// 历史作业不可打开详情的原因（逐字冻结，供渲染与验收测试共用）。
+pub(crate) const JOB_HISTORY_HINT: &str = "历史作业不可打开详情（进程已结束）";
+
+/// live 作业表的结构化行：统计行 → 作业行 → 空行 → 底部提示行。
+fn live_jobs_lines(view: &JobsViewState, selected: Option<usize>) -> Vec<Vec<Span<'static>>> {
     let (running, attention) = view.counts();
     let mut rows: Vec<Vec<Span<'static>>> = vec![vec![Span::styled(
         summary_text(view.jobs.len(), running, attention),
@@ -300,9 +324,35 @@ pub(crate) fn styled_lines(state: &TuiState, selected: Option<usize>) -> Vec<Vec
     rows
 }
 
+/// 历史作业的结构化行：与 live 同构（统计行 → 作业行 → 空行 → 提示行），
+/// 但**行一律不可选中**、提示行换成 [`JOB_HISTORY_HINT`]。
+///
+/// 为什么不可选中：进程已结束，作业详情（日志 / 退出码）已无处可取；把行算进可选范围
+/// 只会让 `↑↓` 停在一个按 Enter 没反应的位置。
+fn history_jobs_lines(jobs: &[JobViewRow]) -> Vec<Vec<Span<'static>>> {
+    let attention = jobs
+        .iter()
+        .filter(|job| job.status.needs_attention())
+        .count();
+    let mut rows: Vec<Vec<Span<'static>>> = vec![vec![Span::styled(
+        summary_text(jobs.len(), 0, attention),
+        Style::default().fg(theme::MUTED),
+    )]];
+    rows.extend(
+        jobs.iter()
+            .map(|job| job_spans(job, RowSelection::Unselected)),
+    );
+    rows.push(Vec::new());
+    rows.push(vec![Span::styled(
+        JOB_HISTORY_HINT,
+        Style::default().fg(theme::GHOST),
+    )]);
+    rows
+}
+
 /// 单条作业的带样式片段：语义色图标 + 主文案 + 弱化时长；选中行由渲染层整行铺 `SURFACE_SEL` + 主文案加粗（无前方竖线，零抖动）。
 ///
-/// 完成态 `✓` 走 `theme::CHECK`（恒灰）：勾选不参与语义色，避免整屏暖灰里出现彩色噪点。
+/// 完成态 `GLYPH_CHECK`（含 VS15）走 `theme::CHECK`（恒灰）：勾选不参与语义色，避免整屏暖灰里出现彩色噪点。
 fn job_spans(job: &JobViewRow, selection: RowSelection) -> Vec<Span<'static>> {
     let glyph_style = match job.status {
         JobStatus::Running => Style::default().fg(theme::ACCENT),

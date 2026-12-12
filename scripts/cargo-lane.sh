@@ -332,6 +332,11 @@ detect_cargo_subcommand() {
 
 TEST_TIMEOUT_CMD=()
 TEST_ENV=()
+# `env` 的 `-u NAME` 必须排在所有 `K=V` 赋值**之前**：GNU env 按位置解析，赋值之后再出现
+# `-u` 会被当成要执行的程序名 ⇒ `env: '-u': No such file or directory` + exit 127，
+# 测试根本没跑起来（team 会话继承 git 身份变量时必然踩到）。故取消变量单列一个数组，
+# 装配命令时排在 `TEST_ENV` / `ACCEL_ENV` 之前。
+TEST_UNSET_ENV=()
 ULIMIT_CMD=()
 CARGO_SUBCMD="$(detect_cargo_subcommand "$@")"
 is_test=0
@@ -542,7 +547,7 @@ if [ "$is_test" -eq 1 ]; then
   if [ "${PONY_TEST_KEEP_GIT_IDENTITY:-0}" != "1" ]; then
     for _git_var in GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
       if [ -n "${!_git_var:-}" ]; then
-        TEST_ENV+=("-u" "$_git_var")
+        TEST_UNSET_ENV+=("-u" "$_git_var")
         GIT_IDENTITY_SCRUBBED=1
       fi
     done
@@ -564,9 +569,9 @@ if [ "${GIT_IDENTITY_HINT:-0}" -eq 1 ]; then
 fi
 
 if [ "$LOCK_IMPL" = "flock" ]; then
-  CMD=(flock "$LOCK" "${CGROUP_CMD[@]}" "${IONICE_CMD[@]}" "${TEST_TIMEOUT_CMD[@]}" nice -n "$NICE_VALUE" "${ULIMIT_CMD[@]}" env "${ACCEL_ENV[@]}" "${TEST_ENV[@]}" "CARGO_BUILD_JOBS=$JOBS" "${FAST_LINK_CMD[@]}" cargo "$@")
+  CMD=(flock "$LOCK" "${CGROUP_CMD[@]}" "${IONICE_CMD[@]}" "${TEST_TIMEOUT_CMD[@]}" nice -n "$NICE_VALUE" "${ULIMIT_CMD[@]}" env "${TEST_UNSET_ENV[@]}" "${ACCEL_ENV[@]}" "${TEST_ENV[@]}" "CARGO_BUILD_JOBS=$JOBS" "${FAST_LINK_CMD[@]}" cargo "$@")
 else
-  CMD=("${CGROUP_CMD[@]}" "${IONICE_CMD[@]}" "${TEST_TIMEOUT_CMD[@]}" nice -n "$NICE_VALUE" "${ULIMIT_CMD[@]}" env "${ACCEL_ENV[@]}" "${TEST_ENV[@]}" "CARGO_BUILD_JOBS=$JOBS" "${FAST_LINK_CMD[@]}" cargo "$@")
+  CMD=("${CGROUP_CMD[@]}" "${IONICE_CMD[@]}" "${TEST_TIMEOUT_CMD[@]}" nice -n "$NICE_VALUE" "${ULIMIT_CMD[@]}" env "${TEST_UNSET_ENV[@]}" "${ACCEL_ENV[@]}" "${TEST_ENV[@]}" "CARGO_BUILD_JOBS=$JOBS" "${FAST_LINK_CMD[@]}" cargo "$@")
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then

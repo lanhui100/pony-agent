@@ -3,6 +3,24 @@
 
 use super::*;
 
+/// 完成态勾选标记：`✓` + VS15（U+FE0E）强制文本呈现。
+///
+/// 为什么必须带 VS15：`✓`(U+2713) 是 Emoji 候选码位（`Emoji=Yes`，默认 text
+/// presentation）。一旦终端把该码位交给彩色 emoji 字体（Windows Terminal 的
+/// Segoe UI Emoji、macOS 的 Apple Color Emoji），就会**无视 ANSI 前景色**画出彩色/紫色
+/// 字形，「勾选恒灰」的视觉契约当场失效。追加 VS15 是 Unicode 里唯一可机械表达的
+/// 「按文本呈现」请求，故渲染层只认这一个常量，禁止再出现裸 `"✓"`。
+pub const GLYPH_CHECK: &str = "✓\u{fe0e}";
+/// 暂停标记：`‖`（U+2016，纯文本单宽）。
+///
+/// 替代 `⏸`(U+23F8)：该码位 `Emoji_Presentation=Yes`，**必然**走彩色 emoji 字形，
+/// 加 VS15 也不保证降级；`‖` 是普通标点，任何终端都只按前景色画。
+pub const GLYPH_PAUSED: &str = "‖";
+/// 未解阻塞计数前缀：`✕`（U+2715，纯文本单宽）。
+///
+/// 替代 `⛔`(U+26D4)：同为 `Emoji_Presentation=Yes`，会被强制画成彩色符号。
+pub const GLYPH_BLOCKED: &str = "✕";
+
 /// 耗时的人类可读文本（中文单位，状态行与轮末摘要共用的唯一口径）。
 ///
 /// 分段：`<1分钟` 只给秒；`<1小时` 给分+秒；`>=1小时` 补小时段——分钟数不再无界
@@ -33,12 +51,25 @@ pub fn format_elapsed_seconds(ms: u64) -> String {
 
 pub fn clean_tool_name_display(name: &str) -> String {
     let base = name.split('·').next().unwrap_or(name).trim();
-    let cleaned = base
-        .trim_start_matches('●')
-        .trim_start_matches('✓')
-        .trim_start_matches('✔')
-        .trim();
-    cleaned.to_string()
+    // 逐字剥离「状态前缀 + 其后的 VS15」直到不再变化。
+    //
+    // 为什么必须是循环而不是一条 `trim_start_matches` 链：链式调用的每个 `trim_start_matches`
+    // 只剥一轮且顺序写死，`✔✓\u{fe0e}Run` 这种「两个不同标记相连」的串会在剥掉 `✔` 后
+    // 停在 `✓\u{fe0e}Run`（`✓` 的 trim 已经执行过了），零宽 VS15 也随之残留。循环把
+    // 「剥一个标记（含其 VS15）」做成幂等单元，任意标记组合与任意重复次数都能收敛到空。
+    let mut rest = base;
+    loop {
+        let stripped = rest
+            .strip_prefix('●')
+            .or_else(|| rest.strip_prefix('✓'))
+            .or_else(|| rest.strip_prefix('✔'))
+            .or_else(|| rest.strip_prefix('\u{fe0e}'));
+        match stripped {
+            Some(next) => rest = next,
+            None => break,
+        }
+    }
+    rest.trim().to_string()
 }
 
 /// 契约 F-C：粘贴文本归一化——CRLF / CR 统一为 LF，其余字符原样保留。
@@ -50,8 +81,15 @@ pub fn normalize_paste(text: &str) -> String {
 }
 
 /// 东亚宽字符按 2 列计宽，保证中文/emoji 折行与滚动偏移精确。
+///
+/// 变体选择符（U+FE00..=U+FE0F）与零宽连接符（ZWJ，U+200D）必须返回 0：它们只改变
+/// 前一码位的呈现方式，本身不占列。ratatui 0.29 内部走 unicode-width 0.2（已判 0 宽），
+/// 本函数若判 1 就会与 ratatui 差 1 列，折行与右对齐逐行错位。
 pub fn char_width(c: char) -> usize {
     let cp = c as u32;
+    if matches!(cp, 0xFE00..=0xFE0F | 0x200D) {
+        return 0;
+    }
     let wide = matches!(cp,
         0x1100..=0x115F
             | 0x2E80..=0x303E
@@ -188,7 +226,12 @@ pub fn pad_display(text: &str, width: usize) -> String {
 pub fn snap_col_to_glyph_start(text: &str, col: usize) -> usize {
     let mut display = 0usize;
     for ch in text.chars() {
-        let width = char_width(ch).max(1);
+        let width = char_width(ch);
+        // 零宽字形（变体选择符 / ZWJ）不占列，也不该成为吸附目标：跳过它继续找真正占列的
+        // 字形起点，否则带 VS15 的完成标记（`text::GLYPH_CHECK`）会让命中列整体右偏一列。
+        if width == 0 {
+            continue;
+        }
         if col < display + width {
             return display;
         }
