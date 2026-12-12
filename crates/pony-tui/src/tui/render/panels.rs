@@ -94,9 +94,39 @@ pub(crate) fn model_display_name(item: &ModelItem) -> String {
     }
 }
 
-/// 行右侧徽标：默认（Ctrl+D）/ 优选（Ctrl+F）/ 当前（正在使用），可叠加。
+fn delegation_pool_qualified_id(state: &TuiState, item_id: &str) -> String {
+    // 严格遵守无盘渲染纪律：仅读取内存态 current_provider_id，绝不在渲染热路径读盘。
+    let trimmed = state.current_provider_id.trim();
+    if trimmed.is_empty() || item_id.starts_with(&format!("{trimmed}/")) {
+        item_id.to_string()
+    } else {
+        format!("{trimmed}/{item_id}")
+    }
+}
+
+pub(crate) fn is_item_in_delegation_pool(state: &TuiState, item: &ModelItem) -> bool {
+    let qualified = delegation_pool_qualified_id(state, &item.id);
+    state.model_preferences.is_in_delegation_pool(&qualified)
+        || state.model_preferences.is_in_delegation_pool(&item.id)
+}
+
+fn format_model_tier_badge(tier: super::super::ModelTier) -> &'static str {
+    match tier {
+        super::super::ModelTier::Light => "轻量",
+        super::super::ModelTier::Standard => "标准",
+        super::super::ModelTier::Advanced => "高阶",
+    }
+}
+
+/// 行右侧徽标：等级 / 委派池（Ctrl+P）/ 默认（Ctrl+D）/ 优选（Ctrl+F）/ 当前（正在使用），可叠加。
 pub(crate) fn model_badges(state: &TuiState, item: &ModelItem) -> String {
     let mut parts: Vec<String> = Vec::new();
+    if let Some(tier) = item.tier {
+        parts.push(format_model_tier_badge(tier).to_string());
+    }
+    if is_item_in_delegation_pool(state, item) {
+        parts.push("委派池".to_string());
+    }
     if state.model_preferences.default_model.as_deref() == Some(item.id.as_str()) {
         parts.push("默认".to_string());
     }
@@ -144,7 +174,8 @@ pub fn apply_model_panel_shortcut(
     }
     let is_set_default = key.code == KeyCode::Char('d');
     let is_toggle_preferred = key.code == KeyCode::Char('f');
-    if !is_set_default && !is_toggle_preferred {
+    let is_toggle_pool = key.code == KeyCode::Char('p');
+    if !is_set_default && !is_toggle_preferred && !is_toggle_pool {
         return false;
     }
     // 列表为空时仍然消费该按键，避免掉进通用分支产生意外输入。
@@ -159,6 +190,36 @@ pub fn apply_model_panel_shortcut(
                 state.status_text = format!("默认模型已设为 {}", model_display_name(&item));
             }
             Err(error) => state.status_text = format!("保存默认模型失败：{error}"),
+        }
+        return true;
+    }
+    if is_toggle_pool {
+        let qualified = delegation_pool_qualified_id(state, &item.id);
+        let currently_in_pool = is_item_in_delegation_pool(state, &item);
+        let result = if currently_in_pool {
+            let latest = store.load();
+            let next: Vec<String> = latest
+                .delegation_pool
+                .into_iter()
+                .filter(|entry| {
+                    let trimmed = entry.trim();
+                    trimmed != qualified && trimmed != item.id
+                })
+                .collect();
+            store.set_delegation_pool(next).map(|prefs| (prefs, false))
+        } else {
+            store.toggle_delegation_pool(&qualified)
+        };
+        match result {
+            Ok((prefs, now_in_pool)) => {
+                state.model_preferences = prefs;
+                state.status_text = if now_in_pool {
+                    format!("已加入委派池：{}", model_display_name(&item))
+                } else {
+                    format!("已移出委派池：{}", model_display_name(&item))
+                };
+            }
+            Err(error) => state.status_text = format!("保存委派池出错：{error}"),
         }
         return true;
     }

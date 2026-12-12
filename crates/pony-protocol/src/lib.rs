@@ -10,6 +10,7 @@ pub mod capability_types;
 pub mod constants;
 pub mod control_types;
 pub mod cost;
+pub mod delegation;
 pub mod error_code;
 pub mod event_bus;
 pub mod hooks;

@@ -25,6 +25,7 @@ use pony_agent_core::agent::goal::{GoalActivation as AgentGoalActivation, GoalDa
 use pony_agent_core::agent::metrics_snapshot::{
     context_ratio_for_window, format_unit_fraction_percent, TurnMetricsSnapshot,
 };
+use pony_agent_core::agent::delegation::ModelTier;
 use pony_agent_core::agent::model_preferences::{ModelPreferences, ModelPreferencesStore};
 // 上下文窗口文案：模型面板徽标与 `w` 编辑器共用同一十进制口径（K=1000 / M=1_000_000），
 // 与桌面端 `formatTokenUnit` 对齐——三处各写一份就会出现「同一个窗口两个数字」。

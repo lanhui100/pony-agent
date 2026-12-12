@@ -476,7 +476,7 @@ fn build_layered_turn_context(
             image_note.as_deref(),
             base_semistable_context.delta_notice.as_deref(),
         ),
-    };
+    }.with_delegation_pool(crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context());
     let instruction_scope_sources = applicable_instruction_sources(retrieved);
     let raw_history = retrieved
         .session_context
@@ -1024,6 +1024,7 @@ fn shell_command_guidance(platform: &str) -> &'static str {
 /// （normalized / native），而两侧的「截断提示」文案不同（历史条数 vs 原生 transcript 条数）。
 /// 分段后正文只渲染一次——`goal::active_goal_for_session` / `todo::todo_list` 这些全局读取
 /// 也随之从每 turn 4 次降到 1 次；各视图只在自己的位置插入自己的截断说明。
+#[derive(Default)]
 pub(crate) struct VolatileNotes {
     /// 截断提示之前的正文段（环境 / 聚焦文件 / 活动目标 / 计划 / Run goal / 技能 / 图片提示）。
     body: Vec<String>,

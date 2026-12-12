@@ -151,6 +151,7 @@ pub use pony_tools::mcp_client;
 pub use pony_tools::mcp_config;
 pub use pony_tools::mcp_resources;
 pub use pony_protocol::metrics_snapshot;
+pub use pony_protocol::delegation;
 pub use pony_protocol::model_preferences;
 pub use pony_provider::model_window;
 pub mod orchestration;

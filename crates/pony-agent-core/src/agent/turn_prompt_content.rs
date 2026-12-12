@@ -53,6 +53,15 @@ pub(crate) struct TurnPromptContent {
 }
 
 impl TurnPromptContent {
+    pub(crate) fn with_delegation_pool(mut self, section: Option<String>) -> Self {
+        if let Some(text) = section {
+            if !text.trim().is_empty() {
+                self.semistable.push(text);
+            }
+        }
+        self
+    }
+
     /// normalized 预留前缀：稳定层 + 当前输入 + 易变提醒，顺序与 `flatten_layered_input_messages` 一致。
     pub(crate) fn normalized_prefix(
         &self,

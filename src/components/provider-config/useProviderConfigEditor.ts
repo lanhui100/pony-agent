@@ -21,6 +21,7 @@ import type {
   ProviderConfig,
   ProviderModelCapabilities,
   ProviderModelConfig,
+  ProviderModelTier,
   ProviderProtocol,
   ProviderProtocolEndpoint,
 } from "@/types/provider";
@@ -58,6 +59,8 @@ export function useProviderConfigEditor() {
     protocol: ProviderProtocol;
     /** 高级设置：模型级 Base URL 覆盖；空串 = 继承提供商该协议 endpoint。 */
     baseUrlOverride: string;
+    /** 模型分层等级：light | standard | advanced | null（未分级）。 */
+    tier: ProviderModelTier | null;
   };
 
   type EditorState = {
@@ -160,6 +163,7 @@ export function useProviderConfigEditor() {
     supportsAudioOutput: false,
     protocol: "openai-completions",
     baseUrlOverride: "",
+    tier: null,
   });
 
   const inputCapabilityOptions = [
@@ -243,6 +247,58 @@ export function useProviderConfigEditor() {
   // 徽标式常规项一键填入（十进制口径：256K=256000，与既有默认值一致）。
   const CONTEXT_TOKEN_PRESETS = [32000, 64000, 128000, 256000, 512000, 1000000];
   const MAX_OUTPUT_TOKEN_PRESETS = [4000, 8000, 16000, 32000, 64000, 128000];
+  const MODEL_TIER_OPTIONS: ReadonlyArray<{
+    value: ProviderModelTier | null;
+    label: string;
+    hint: string;
+  }> = [
+    { value: null, label: "未分级", hint: "不参与按等级路由" },
+    { value: "light", label: "轻量 (light)", hint: "探索、检索、轻量摘要" },
+    { value: "standard", label: "标准 (standard)", hint: "常规编码与测试执行" },
+    { value: "advanced", label: "高阶 (advanced)", hint: "架构设计、规划与疑难诊断" },
+  ];
+
+  function formatModelTierLabel(tier?: ProviderModelTier | null): string {
+    switch (tier) {
+      case "light":
+        return "轻量";
+      case "standard":
+        return "标准";
+      case "advanced":
+        return "高阶";
+      default:
+        return "未分级";
+    }
+  }
+
+  function isModelInDelegationPool(
+    providerId: string | null | undefined,
+    model: Pick<ProviderModelConfig, "id" | "model">,
+  ): boolean {
+    if (!providerId) {
+      return false;
+    }
+    return providerStore.isInDelegationPool(providerId, model);
+  }
+
+  async function toggleModelDelegationPool(
+    providerId: string | null | undefined,
+    model: Pick<ProviderModelConfig, "id" | "model" | "name">,
+  ) {
+    if (!providerId) {
+      return;
+    }
+    try {
+      const added = await providerStore.toggleDelegationPool(providerId, model);
+      showToast(
+        added
+          ? `已加入委派池：${model.name || model.model}`
+          : `已移出委派池：${model.name || model.model}`,
+      );
+    } catch (err) {
+      showToast(`更新委派池失败：${String(err)}`);
+    }
+  }
 
   function formatTokenUnit(value: number | null | undefined, fallback: string): string {
     const tokens = value && value > 0 ? value : null;
@@ -523,6 +579,7 @@ export function useProviderConfigEditor() {
       ? "openai-completions"
       : enabledProtocols[0] ?? "openai-completions";
     modelForm.baseUrlOverride = "";
+    modelForm.tier = null;
     resetCatalogState();
   }
 
@@ -571,6 +628,7 @@ export function useProviderConfigEditor() {
     modelForm.supportsAudioOutput = capabilities.supportsAudioOutput;
     modelForm.protocol = normalizeProtocolValue(model.protocol ?? modelForm.protocol);
     modelForm.baseUrlOverride = model.baseUrl?.trim() ?? "";
+    modelForm.tier = model.tier ?? null;
     resetCatalogState();
   }
 
@@ -1056,6 +1114,7 @@ export function useProviderConfigEditor() {
           // D6 高级设置：模型级协议（默认 openai-completions）+ Base URL 覆盖。
           protocol: modelForm.protocol,
           baseUrl: modelForm.baseUrlOverride.trim() || null,
+          tier: modelForm.tier,
         },
         resolveCapabilityDeclaration(
           modelForm.protocol,
@@ -1166,6 +1225,10 @@ export function useProviderConfigEditor() {
     HOVER_ACTIONS_CLASS,
     CONTEXT_TOKEN_PRESETS,
     MAX_OUTPUT_TOKEN_PRESETS,
+    MODEL_TIER_OPTIONS,
+    formatModelTierLabel,
+    isModelInDelegationPool,
+    toggleModelDelegationPool,
     formatTokenUnit,
     isProviderEntity,
     isModelEntity,

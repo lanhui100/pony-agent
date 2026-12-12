@@ -36,6 +36,10 @@ fn register_teammate(tag: &str) -> (String, String) {
         write_scopes: None,
         allowed_tools: None,
         use_worktree: None,
+        model: None,
+        tier: None,
+        required_capabilities: None,
+        reasoning_effort: None,
     })
     .expect("纯登记必须成功");
     let target = result.member.target.clone();

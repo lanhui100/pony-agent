@@ -18,6 +18,9 @@ pub struct ModelPreferences {
     /// 优选模型 id 列表（Ctrl+F 切换；保持插入顺序，用于「优选」栏排序）。
     #[serde(default)]
     pub preferred: Vec<String>,
+    /// 允许 Lead 委派子智能体/队友时选用的模型委派池（保持插入顺序，去重）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegation_pool: Vec<String>,
 }
 
 impl ModelPreferences {
@@ -54,6 +57,38 @@ impl ModelPreferences {
             }
         }
         out
+    }
+
+    pub fn is_in_delegation_pool(&self, model_id: &str) -> bool {
+        let needle = model_id.trim();
+        !needle.is_empty() && self.delegation_pool.iter().any(|id| id.trim() == needle)
+    }
+
+    /// 切换某模型是否进入委派池，返回切换后是否处于池中。
+    pub fn toggle_delegation_pool(&mut self, model_id: &str) -> bool {
+        let needle = model_id.trim();
+        if needle.is_empty() {
+            return false;
+        }
+        if let Some(pos) = self.delegation_pool.iter().position(|id| id.trim() == needle) {
+            self.delegation_pool.remove(pos);
+            false
+        } else {
+            self.delegation_pool.push(needle.to_string());
+            true
+        }
+    }
+
+    /// 整体替换委派池（自动 trim、忽略空串、去重并保持首次出现顺序）。
+    pub fn set_delegation_pool(&mut self, model_ids: Vec<String>) {
+        let mut deduped = Vec::new();
+        for raw in model_ids {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !deduped.iter().any(|existing: &String| existing == trimmed) {
+                deduped.push(trimmed.to_string());
+            }
+        }
+        self.delegation_pool = deduped;
     }
 }
 
@@ -119,6 +154,25 @@ impl ModelPreferencesStore {
         self.save(&prefs)?;
         Ok((prefs, now_preferred))
     }
+
+    /// 切换模型是否加入委派池并持久化，返回切换后的偏好快照与「现在是否在池中」。
+    pub fn toggle_delegation_pool(&self, model_id: &str) -> Result<(ModelPreferences, bool), String> {
+        let mut prefs = self.load();
+        if model_id.trim().is_empty() {
+            return Ok((prefs, false));
+        }
+        let in_pool = prefs.toggle_delegation_pool(model_id);
+        self.save(&prefs)?;
+        Ok((prefs, in_pool))
+    }
+
+    /// 整体更新委派池并持久化。
+    pub fn set_delegation_pool(&self, model_ids: Vec<String>) -> Result<ModelPreferences, String> {
+        let mut prefs = self.load();
+        prefs.set_delegation_pool(model_ids);
+        self.save(&prefs)?;
+        Ok(prefs)
+    }
 }
 
 #[cfg(test)]
@@ -177,5 +231,43 @@ mod tests {
         prefs.toggle_preferred("c");
         let ordered = prefs.order_preferred(["a", "b", "c"].into_iter());
         assert_eq!(ordered, vec!["b", "c", "a"]);
+    }
+
+    #[test]
+    fn delegation_pool_toggle_and_set_round_trips() {
+        let path = temp_path("delegation-pool");
+        let store = ModelPreferencesStore::with_path(&path);
+        let (prefs, on) = store.toggle_delegation_pool("gpt-5.4").unwrap();
+        assert!(on);
+        assert!(prefs.is_in_delegation_pool("gpt-5.4"));
+
+        let prefs = store
+            .set_delegation_pool(vec![
+                "  gpt-5.4 ".to_string(),
+                "".to_string(),
+                "gemini-2.5-flash".to_string(),
+                "gpt-5.4".to_string(),
+            ])
+            .unwrap();
+        assert_eq!(prefs.delegation_pool, vec!["gpt-5.4", "gemini-2.5-flash"]);
+
+        let loaded = ModelPreferencesStore::with_path(&path).load();
+        assert_eq!(loaded.delegation_pool, vec!["gpt-5.4", "gemini-2.5-flash"]);
+
+        let (prefs, on) = store.toggle_delegation_pool("gpt-5.4").unwrap();
+        assert!(!on);
+        assert_eq!(prefs.delegation_pool, vec!["gemini-2.5-flash"]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn legacy_preferences_without_delegation_pool_load_cleanly() {
+        let path = temp_path("legacy-no-pool");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"defaultModel":"gpt-5.4","preferred":["gpt-5.4"]}"#).unwrap();
+        let loaded = ModelPreferencesStore::with_path(&path).load();
+        assert_eq!(loaded.default_model.as_deref(), Some("gpt-5.4"));
+        assert!(loaded.delegation_pool.is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

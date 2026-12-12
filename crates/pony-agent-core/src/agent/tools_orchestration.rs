@@ -93,7 +93,15 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                         "subagent_timeout"
                     } else if err.starts_with("subagent_cancelled") {
                         "subagent_cancelled"
-                    } else if err.contains("write scope") {
+                    } else if err.starts_with("delegation_model_not_in_pool") {
+                        "delegation_model_not_in_pool"
+                    } else if err.starts_with("delegation_model_not_found") {
+                        "delegation_model_not_found"
+                    } else if err.starts_with("delegation_capability_unsatisfied") {
+                        "delegation_capability_unsatisfied"
+                    } else if err.starts_with("delegation_no_eligible_model") {
+                        "delegation_no_eligible_model"
+                    } else if err.starts_with("invalid_arguments") || err.contains("write scope") {
                         "invalid_arguments"
                     } else {
                         "subagent_failed"
@@ -380,7 +388,22 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                         })),
                         duration_ms: 0,
                     },
-                    Err(err) => error_result(TOOL_SPAWN_TEAMMATE, "spawn_failed", err, None),
+                    Err(err) => {
+                        let code = if err.starts_with("delegation_model_not_in_pool") {
+                            "delegation_model_not_in_pool"
+                        } else if err.starts_with("delegation_model_not_found") {
+                            "delegation_model_not_found"
+                        } else if err.starts_with("delegation_capability_unsatisfied") {
+                            "delegation_capability_unsatisfied"
+                        } else if err.starts_with("delegation_no_eligible_model") {
+                            "delegation_no_eligible_model"
+                        } else if err.starts_with("invalid_arguments") {
+                            "invalid_arguments"
+                        } else {
+                            "spawn_failed"
+                        };
+                        error_result(TOOL_SPAWN_TEAMMATE, code, err, None)
+                    }
                 }
             }
             Err(err) => error_result(
