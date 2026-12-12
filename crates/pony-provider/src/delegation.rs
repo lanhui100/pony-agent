@@ -189,7 +189,7 @@ fn to_pool_entry(provider: &ProviderConfigView, model: &ProviderModelConfig) -> 
         model: model.model.clone(),
         tier: model.tier,
         capabilities: model.capabilities.clone(),
-        default_reasoning_effort: model.reasoning_effort.clone(),
+        default_reasoning_effort: model.reasoning_effort,
         api_key_present: provider.api_key_present,
     }
 }
@@ -275,7 +275,7 @@ pub fn build_delegation_pool_entries(
 fn format_context_window(tokens: Option<u32>) -> String {
     match tokens {
         Some(n) if n >= 1_000_000 && n % 1_000_000 == 0 => format!("{}M", n / 1_000_000),
-        Some(n) if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1_000_000.0),
+        Some(n) if n >= 1_000_000 => format!("{:.1}M", f64::from(n) / 1_000_000.0),
         Some(n) if n >= 1_000 => format!("{}k", n / 1_000),
         Some(n) => n.to_string(),
         None => "default".to_string(),
@@ -336,15 +336,12 @@ fn apply_reasoning_effort(
         let ignored = requested.map(|_| "model_does_not_support_reasoning".to_string());
         return (selection, None, ignored);
     }
-    match requested {
-        Some(effort) => {
-            selection.reasoning_effort = Some(effort.clone());
-            (selection, Some(effort), None)
-        }
-        None => {
-            let applied = selection.reasoning_effort.clone();
-            (selection, applied, None)
-        }
+    if let Some(effort) = requested {
+        selection.reasoning_effort = Some(effort);
+        (selection, Some(effort), None)
+    } else {
+        let applied = selection.reasoning_effort;
+        (selection, applied, None)
     }
 }
 
@@ -424,16 +421,39 @@ fn host_provider_is_available(
     is_selection_available(host)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostAvailabilityCheck {
+    Required,
+    Skip,
+}
+
+struct DelegationRoutingCtx<'a, F, R> {
+    all_entries: &'a [DelegationPoolEntry],
+    pool_entries: &'a [DelegationPoolEntry],
+    prefs: &'a ModelPreferences,
+    host_selection: Option<&'a ResolvedProviderSelection>,
+    is_selection_available: &'a F,
+    resolve_fn: &'a R,
+}
+
+impl<F, R> DelegationRoutingCtx<'_, F, R> {
+    fn has_pool(&self) -> bool {
+        !self.prefs.delegation_pool.is_empty()
+    }
+}
+
 fn try_host_fallback(
     host_selection: Option<&ResolvedProviderSelection>,
     required_capabilities: &[ModelCapabilityTag],
     requested_effort: Option<ProviderReasoningEffort>,
     reason: Option<String>,
-    check_availability: bool,
+    availability: HostAvailabilityCheck,
     is_selection_available: &impl Fn(&ResolvedProviderSelection) -> bool,
 ) -> Option<DelegationResolution> {
     let host = host_selection?;
-    if check_availability && !host_provider_is_available(host, is_selection_available) {
+    if availability == HostAvailabilityCheck::Required
+        && !host_provider_is_available(host, is_selection_available)
+    {
         return None;
     }
     if !capabilities_satisfy(&host.capabilities, required_capabilities) {
@@ -453,17 +473,22 @@ fn try_host_fallback(
     })
 }
 
-fn resolve_explicit_model(
-    all_entries: &[DelegationPoolEntry],
-    pool_entries: &[DelegationPoolEntry],
-    has_pool: bool,
-    prefs: &ModelPreferences,
-    host_selection: Option<&ResolvedProviderSelection>,
+fn resolve_explicit_model<F, R>(
+    ctx: &DelegationRoutingCtx<'_, F, R>,
     request: &DelegationTargetRequest,
     model_selector: &str,
-    is_selection_available: &impl Fn(&ResolvedProviderSelection) -> bool,
-    resolve_fn: &impl Fn(&str, &str) -> ResolvedProviderSelection,
-) -> Result<DelegationResolution, DelegationError> {
+) -> Result<DelegationResolution, DelegationError>
+where
+    F: Fn(&ResolvedProviderSelection) -> bool,
+    R: Fn(&str, &str) -> ResolvedProviderSelection,
+{
+    let has_pool = ctx.has_pool();
+    let all_entries = ctx.all_entries;
+    let pool_entries = ctx.pool_entries;
+    let prefs = ctx.prefs;
+    let host_selection = ctx.host_selection;
+    let is_selection_available = ctx.is_selection_available;
+    let resolve_fn = ctx.resolve_fn;
     let search_space = if has_pool { pool_entries } else { all_entries };
     let matches = match_entries_by_selector(search_space, model_selector);
     let Some(entry) = pick_preferred_match(&matches, is_selection_available, resolve_fn) else {
@@ -488,7 +513,7 @@ fn resolve_explicit_model(
     if entry_is_available(entry, is_selection_available, resolve_fn) {
         return Ok(finalize_from_entry(
             entry,
-            request.reasoning_effort.clone(),
+            request.reasoning_effort,
             None,
             resolve_fn,
         ));
@@ -507,7 +532,7 @@ fn resolve_explicit_model(
         }) {
             return Ok(finalize_from_entry(
                 peer,
-                request.reasoning_effort.clone(),
+                request.reasoning_effort,
                 Some(format!("{unavailable_reason}->same_tier_pool")),
                 resolve_fn,
             ));
@@ -518,7 +543,7 @@ fn resolve_explicit_model(
         all_entries,
         prefs,
         &request.required_capabilities,
-        request.reasoning_effort.clone(),
+        request.reasoning_effort,
         format!("{unavailable_reason}->global_default"),
         is_selection_available,
         resolve_fn,
@@ -529,9 +554,9 @@ fn resolve_explicit_model(
     if let Some(res) = try_host_fallback(
         host_selection,
         &request.required_capabilities,
-        request.reasoning_effort.clone(),
+        request.reasoning_effort,
         Some(format!("{unavailable_reason}->host")),
-        true,
+        HostAvailabilityCheck::Required,
         is_selection_available,
     ) {
         return Ok(res);
@@ -548,16 +573,21 @@ fn resolve_explicit_model(
     })
 }
 
-fn resolve_declarative_target(
-    all_entries: &[DelegationPoolEntry],
-    pool_entries: &[DelegationPoolEntry],
-    has_pool: bool,
-    prefs: &ModelPreferences,
-    host_selection: Option<&ResolvedProviderSelection>,
+fn resolve_declarative_target<F, R>(
+    ctx: &DelegationRoutingCtx<'_, F, R>,
     request: &DelegationTargetRequest,
-    is_selection_available: &impl Fn(&ResolvedProviderSelection) -> bool,
-    resolve_fn: &impl Fn(&str, &str) -> ResolvedProviderSelection,
-) -> Result<DelegationResolution, DelegationError> {
+) -> Result<DelegationResolution, DelegationError>
+where
+    F: Fn(&ResolvedProviderSelection) -> bool,
+    R: Fn(&str, &str) -> ResolvedProviderSelection,
+{
+    let has_pool = ctx.has_pool();
+    let all_entries = ctx.all_entries;
+    let pool_entries = ctx.pool_entries;
+    let prefs = ctx.prefs;
+    let host_selection = ctx.host_selection;
+    let is_selection_available = ctx.is_selection_available;
+    let resolve_fn = ctx.resolve_fn;
     let candidates = if has_pool { pool_entries } else { all_entries };
     let eligible: Vec<&DelegationPoolEntry> = candidates
         .iter()
@@ -571,7 +601,7 @@ fn resolve_declarative_target(
         if let Some(matched) = eligible.iter().find(|e| e.tier == Some(target_tier)) {
             return Ok(finalize_from_entry(
                 matched,
-                request.reasoning_effort.clone(),
+                request.reasoning_effort,
                 None,
                 resolve_fn,
             ));
@@ -581,7 +611,7 @@ fn resolve_declarative_target(
             all_entries,
             prefs,
             &request.required_capabilities,
-            request.reasoning_effort.clone(),
+            request.reasoning_effort,
             format!("{miss_reason}->global_default"),
             is_selection_available,
             resolve_fn,
@@ -591,9 +621,9 @@ fn resolve_declarative_target(
         if let Some(res) = try_host_fallback(
             host_selection,
             &request.required_capabilities,
-            request.reasoning_effort.clone(),
+            request.reasoning_effort,
             Some(format!("{miss_reason}->host")),
-            true,
+            HostAvailabilityCheck::Required,
             is_selection_available,
         ) {
             return Ok(res);
@@ -615,7 +645,7 @@ fn resolve_declarative_target(
     if let Some(matched) = eligible.first() {
         return Ok(finalize_from_entry(
             matched,
-            request.reasoning_effort.clone(),
+            request.reasoning_effort,
             None,
             resolve_fn,
         ));
@@ -624,7 +654,7 @@ fn resolve_declarative_target(
         all_entries,
         prefs,
         &request.required_capabilities,
-        request.reasoning_effort.clone(),
+        request.reasoning_effort,
         "pool_capability_miss->global_default".to_string(),
         is_selection_available,
         resolve_fn,
@@ -634,9 +664,9 @@ fn resolve_declarative_target(
     if let Some(res) = try_host_fallback(
         host_selection,
         &request.required_capabilities,
-        request.reasoning_effort.clone(),
+        request.reasoning_effort,
         Some("pool_capability_miss->host".to_string()),
-        true,
+        HostAvailabilityCheck::Required,
         is_selection_available,
     ) {
         return Ok(res);
@@ -658,9 +688,9 @@ fn resolve_default_target(
     if let Some(res) = try_host_fallback(
         host_selection,
         &[],
-        request.reasoning_effort.clone(),
+        request.reasoning_effort,
         None,
-        false,
+        HostAvailabilityCheck::Skip,
         is_selection_available,
     ) {
         return Ok(res);
@@ -669,7 +699,7 @@ fn resolve_default_target(
         all_entries,
         prefs,
         &[],
-        request.reasoning_effort.clone(),
+        request.reasoning_effort,
         "no_host_selection->global_default".to_string(),
         is_selection_available,
         resolve_fn,
@@ -692,7 +722,14 @@ pub fn resolve_delegation_selection(
 ) -> Result<DelegationResolution, DelegationError> {
     let all_entries = all_registry_entries(registry);
     let pool_entries = build_delegation_pool_entries(registry, prefs);
-    let has_pool = !prefs.delegation_pool.is_empty();
+    let ctx = DelegationRoutingCtx {
+        all_entries: &all_entries,
+        pool_entries: &pool_entries,
+        prefs,
+        host_selection,
+        is_selection_available: &is_selection_available,
+        resolve_fn: &resolve_fn,
+    };
     let requested_model = request
         .model
         .as_deref()
@@ -700,30 +737,11 @@ pub fn resolve_delegation_selection(
         .filter(|s| !s.is_empty());
 
     if let Some(model_selector) = requested_model {
-        return resolve_explicit_model(
-            &all_entries,
-            &pool_entries,
-            has_pool,
-            prefs,
-            host_selection,
-            request,
-            model_selector,
-            &is_selection_available,
-            &resolve_fn,
-        );
+        return resolve_explicit_model(&ctx, request, model_selector);
     }
 
     if request.tier.is_some() || !request.required_capabilities.is_empty() {
-        return resolve_declarative_target(
-            &all_entries,
-            &pool_entries,
-            has_pool,
-            prefs,
-            host_selection,
-            request,
-            &is_selection_available,
-            &resolve_fn,
-        );
+        return resolve_declarative_target(&ctx, request);
     }
 
     resolve_default_target(

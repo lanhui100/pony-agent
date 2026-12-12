@@ -1,5 +1,10 @@
 //! 默认提供商与模型模板（从 config.rs 拆出以保持单文件规模在门禁上限内）。
-use super::*;
+use super::{
+    DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MODERN_MAX_OUTPUT_TOKENS, ProviderAuthType,
+    ProviderCapabilityPreset, ProviderConfigStorage, ProviderModelConfig, ProviderProtocol,
+    ProviderProtocolEndpoint, ProviderReasoningEffort, default_model_capabilities,
+    default_protocol_endpoint, default_secret_ref,
+};
 
 pub(super) fn default_deepseek_v4_pro_model() -> ProviderModelConfig {
     ProviderModelConfig {

@@ -1436,7 +1436,7 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
             .enable_env_sanitization();
         if let Some(cooldown) = spec.cooldown { builder = builder.cooldown_registry(cooldown); }
         if let Some(shared_sessions) = spec.shared_sessions { builder = builder.shared_session_store(shared_sessions); }
-        let selection_effort = spec.selection.as_ref().and_then(|s| s.reasoning_effort.clone());
+        let selection_effort = spec.selection.as_ref().and_then(|s| s.reasoning_effort);
         if let Some(selection) = spec.selection { builder = builder.provider_resolver(Box::new(FixedSelectionResolver::new(selection))); }
         let mut runtime = builder.build();
         if let Some(parent_traceparent) = spec.parent_traceparent { runtime.set_parent_traceparent(Some(parent_traceparent)); }

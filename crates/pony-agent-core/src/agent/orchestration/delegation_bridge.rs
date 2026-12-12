@@ -27,7 +27,7 @@ pub(crate) struct DelegationArgsOverlay<'a> {
     pub reasoning_effort: Option<&'a str>,
 }
 
-impl<'a> DelegationArgsOverlay<'a> {
+impl DelegationArgsOverlay<'_> {
     pub(crate) fn has_delegation_directives(&self) -> bool {
         self.model.map(str::trim).is_some_and(|s| !s.is_empty())
             || self.tier.map(str::trim).is_some_and(|s| !s.is_empty())
@@ -55,7 +55,7 @@ pub(crate) struct ResolvedDelegationOutcome {
     pub fallback_reason: Option<String>,
 }
 
-pub(crate) fn reasoning_effort_as_str(effort: &ProviderReasoningEffort) -> &'static str {
+pub(crate) fn reasoning_effort_as_str(effort: ProviderReasoningEffort) -> &'static str {
     match effort {
         ProviderReasoningEffort::Low => "low",
         ProviderReasoningEffort::Medium => "medium",
@@ -93,10 +93,8 @@ fn parse_target_request(
     let explicit_model = overlay.model.map(str::trim).filter(|s| !s.is_empty());
 
     let combined_model = match (explicit_model, provider_id, model_id) {
-        (Some(m), Some(p), _) => Some(qualify_with_provider(p, m)),
-        (Some(m), None, _) => Some(m.to_string()),
-        (None, Some(p), Some(m)) => Some(qualify_with_provider(p, m)),
-        (None, None, Some(m)) => Some(m.to_string()),
+        (Some(m), Some(p), _) | (None, Some(p), Some(m)) => Some(qualify_with_provider(p, m)),
+        (Some(m), None, _) | (None, None, Some(m)) => Some(m.to_string()),
         (None, Some(p), None) => {
             return Err(format!(
                 "invalid_arguments: 指定 provider_id '{p}' 时请同时提供 model 或 model_id"
@@ -168,7 +166,6 @@ pub(crate) fn resolve_orchestration_delegation_with(
         resolved_tier: resolution.tier.map(|t| t.as_str().to_string()),
         applied_reasoning_effort: resolution
             .applied_reasoning_effort
-            .as_ref()
             .map(|e| reasoning_effort_as_str(e).to_string()),
         fallback_reason: resolution.fallback_reason,
         selection: resolution.selection,
@@ -204,7 +201,6 @@ pub(crate) fn resolve_orchestration_delegation(
             resolved_tier: None,
             applied_reasoning_effort: selection
                 .reasoning_effort
-                .as_ref()
                 .map(|e| reasoning_effort_as_str(e).to_string()),
             fallback_reason: None,
             selection,
