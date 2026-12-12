@@ -900,16 +900,53 @@ fn handle_ask_user_escape(ctx: &mut EventLoopCtx<'_>) -> KeyFlow {
 }
 
 fn handle_job_detail_key(ctx: &mut EventLoopCtx<'_>, key: KeyEvent) {
+    let is_searching = ctx
+        .state
+        .job_detail
+        .as_ref()
+        .is_some_and(|d| d.search_mode.is_editing());
+    if is_searching {
+        match key.code {
+            KeyCode::Esc => crate::tui::jobs_panel::clear_job_detail_search(&mut ctx.state),
+            KeyCode::Enter => crate::tui::jobs_panel::confirm_job_detail_search(&mut ctx.state),
+            KeyCode::Backspace => crate::tui::jobs_panel::pop_job_detail_search_char(&mut ctx.state),
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                crate::tui::jobs_panel::push_job_detail_search_char(&mut ctx.state, c);
+            }
+            _ => {}
+        }
+        ctx.dirty = true;
+        return;
+    }
+
     match key.code {
         KeyCode::Esc => {
-            ctx.state.mode = InteractionMode::Normal;
-            ctx.state.job_detail = None;
+            let has_query = ctx
+                .state
+                .job_detail
+                .as_ref()
+                .is_some_and(|d| !d.search_query.is_empty());
+            if has_query {
+                crate::tui::jobs_panel::clear_job_detail_search(&mut ctx.state);
+            } else {
+                ctx.state.mode = InteractionMode::Normal;
+                ctx.state.job_detail = None;
+            }
         }
         KeyCode::Up | KeyCode::Char('k') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             crate::tui::jobs_panel::scroll_job_detail(&mut ctx.state, -1);
         }
         KeyCode::Down | KeyCode::Char('j') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             crate::tui::jobs_panel::scroll_job_detail(&mut ctx.state, 1);
+        }
+        KeyCode::Left | KeyCode::Char('h') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            crate::tui::jobs_panel::pan_job_detail_horizontal(&mut ctx.state, -8);
+        }
+        KeyCode::Right | KeyCode::Char('l') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            crate::tui::jobs_panel::pan_job_detail_horizontal(&mut ctx.state, 8);
         }
         KeyCode::PageUp => {
             crate::tui::jobs_panel::scroll_job_detail(&mut ctx.state, -10);
@@ -922,6 +959,18 @@ fn handle_job_detail_key(ctx: &mut EventLoopCtx<'_>, key: KeyEvent) {
         }
         KeyCode::End | KeyCode::Char('G') => {
             crate::tui::jobs_panel::scroll_job_detail_bottom(&mut ctx.state);
+        }
+        KeyCode::Char('/') => {
+            crate::tui::jobs_panel::start_job_detail_search(&mut ctx.state);
+        }
+        KeyCode::Char('n') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            crate::tui::jobs_panel::step_job_detail_search_match(&mut ctx.state, crate::tui::jobs_panel::JobSearchDirection::Next);
+        }
+        KeyCode::Char('N') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            crate::tui::jobs_panel::step_job_detail_search_match(&mut ctx.state, crate::tui::jobs_panel::JobSearchDirection::Prev);
+        }
+        KeyCode::Char('#') => {
+            crate::tui::jobs_panel::toggle_job_detail_line_numbers(&mut ctx.state);
         }
         KeyCode::Char('r' | 'R') => {
             crate::tui::jobs_panel::refresh_job_detail(&mut ctx.state);

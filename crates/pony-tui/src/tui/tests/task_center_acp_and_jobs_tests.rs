@@ -1005,6 +1005,225 @@ fn jobs_detail_command_expand_collapse_hints_empty_count_and_copy_cap() {
     assert!(notice.contains("1MB"), "超限复制必须提示仅复制最新 1MB: {notice}");
 }
 
+#[test]
+fn jobs_detail_shell_style_header_pid_prompt_and_frozen_elapsed() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Jobs);
+    state.mode = InteractionMode::JobDetail;
+    let detail = jobs_panel::JobDetailState::new(
+        "job-shell-p0".to_string(),
+        "cargo test -p pony-tui".to_string(),
+        Some("终端样式验证".to_string()),
+        jobs_panel::JobStatus::Running,
+        1_000,
+        None,
+        0,
+    )
+    .with_process_meta(42_198, Some("owned".to_string()));
+    state.job_detail = Some(detail);
+
+    let backend = ratatui::backend::TestBackend::new(110, 20);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
+    terminal
+        .draw(|f| jobs_panel::render_detail(f, f.area(), &mut state))
+        .expect("渲染运行态 Shell 详情");
+    let running_screen = dump_terminal_buf(terminal.backend().buffer());
+    assert!(running_screen.contains("❯ 终端样式验证"), "顶栏应采用 Shell 提示符标题: {running_screen}");
+    assert!(running_screen.contains("pid 42198"), "顶栏应展示进程 PID: {running_screen}");
+    assert!(running_screen.contains("$ cargo test -p pony-tui"), "命令区应采用 $ 提示符样式: {running_screen}");
+    assert!(running_screen.contains("等待进程输出"), "运行态空输出应提示等待进程输出: {running_screen}");
+
+    // 模拟任务结束后保留最终耗时
+    if let Some(d) = state.job_detail.as_mut() {
+        d.status = jobs_panel::JobStatus::Completed;
+        d.exit_code = Some(0);
+        d.finished_at = Some(1_045);
+    }
+    terminal
+        .draw(|f| jobs_panel::render_detail(f, f.area(), &mut state))
+        .expect("渲染结束态 Shell 详情");
+    let done_screen = dump_terminal_buf(terminal.backend().buffer());
+    assert!(done_screen.contains("45s"), "结束态应保留最终耗时: {done_screen}");
+    assert!(done_screen.contains("exit 0"), "结束态应显示退出码: {done_screen}");
+}
+
+#[test]
+fn jobs_detail_p1_safe_sgr_search_line_numbers_and_horizontal_pan() {
+    // 1) 白名单 SGR 解析：保留色彩与粗体，正确跳过 256 色参数，剥离 OSC/DCS/Bidi/清屏
+    let raw = "\x1b[1;32mPASS\x1b[0m \x1b[38;5;196mhot\x1b[0m\n\x1b]0;evil\x07\x1b[2J\u{202E}\x1b[31mERROR\x1b[0m: timeout\n";
+    let styled = jobs_panel::sanitize_job_output_styled_lines(raw);
+    assert_eq!(styled.len(), 2);
+    assert_eq!(styled[0][0].text, "PASS");
+    assert!(styled[0][0].style.fg.is_some());
+    assert_eq!(styled[0][0].style.modifiers & 1, 1);
+    let plain_line1: String = styled[1].iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(plain_line1, "ERROR: timeout");
+
+    // 2) TUI 行号、不折行横向平移、以及日志内搜索跳转
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Jobs);
+    state.mode = InteractionMode::JobDetail;
+    let mut detail = jobs_panel::JobDetailState::new(
+        "job-p1".to_string(),
+        "cargo test".to_string(),
+        Some("P1 终端能力".to_string()),
+        jobs_panel::JobStatus::Completed,
+        1_000,
+        Some(1),
+        100,
+    );
+    let long_tail = format!("{}RIGHT_EDGE_TOKEN", "a".repeat(95));
+    detail.append_output(&format!(
+        "\x1b[32mstep 1 ok\x1b[0m\n{long_tail}\n\x1b[31mERROR alpha\x1b[0m\ninfo middle\n\x1b[31merror beta\x1b[0m\n"
+    ));
+    state.job_detail = Some(detail);
+
+    let backend = ratatui::backend::TestBackend::new(80, 18);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
+
+    // 开启行号
+    jobs_panel::toggle_job_detail_line_numbers(&mut state);
+    terminal
+        .draw(|f| jobs_panel::render_detail(f, f.area(), &mut state))
+        .expect("渲染行号模式");
+    let screen_ln = dump_terminal_buf(terminal.backend().buffer());
+    assert!(screen_ln.contains(" 1 │ "), "开启行号后应渲染行号列: {screen_ln}");
+
+    // 切换不折行并向右平移，能看到超长行右侧末尾
+    jobs_panel::toggle_job_detail_wrap(&mut state);
+    jobs_panel::pan_job_detail_horizontal(&mut state, 60);
+    terminal
+        .draw(|f| jobs_panel::render_detail(f, f.area(), &mut state))
+        .expect("渲染不折行横向平移");
+    let screen_pan = dump_terminal_buf(terminal.backend().buffer());
+    assert!(screen_pan.contains("RIGHT_EDGE_TOKEN"), "横向平移后应可见长行右侧内容: {screen_pan}");
+    assert!(screen_pan.contains("不折行(+60)"), "Footer 应显示横向偏移量: {screen_pan}");
+
+    // 切回折行模式应自动清零 h_scroll
+    jobs_panel::toggle_job_detail_wrap(&mut state);
+    assert_eq!(state.job_detail.as_ref().expect("detail").h_scroll, 0);
+
+    // 搜索 error（大小写不敏感）：输入 -> 确认 -> 下一个匹配 -> 清除
+    jobs_panel::start_job_detail_search(&mut state);
+    for ch in "error".chars() {
+        jobs_panel::push_job_detail_search_char(&mut state, ch);
+    }
+    terminal
+        .draw(|f| jobs_panel::render_detail(f, f.area(), &mut state))
+        .expect("渲染搜索输入态");
+    let screen_typing = dump_terminal_buf(terminal.backend().buffer());
+    assert!(screen_typing.contains("/error█"), "搜索输入态应在 Footer 显示输入提示: {screen_typing}");
+
+    jobs_panel::confirm_job_detail_search(&mut state);
+    terminal
+        .draw(|f| jobs_panel::render_detail(f, f.area(), &mut state))
+        .expect("渲染搜索命中态");
+    let screen_match1 = dump_terminal_buf(terminal.backend().buffer());
+    assert!(screen_match1.contains("匹配 1/2"), "确认搜索后应显示 1/2 命中计数: {screen_match1}");
+    assert!(!state.job_detail.as_ref().expect("detail").follow_tail, "跳转匹配应暂停自动跟随");
+
+    jobs_panel::step_job_detail_search_match(&mut state, jobs_panel::JobSearchDirection::Next);
+    terminal
+        .draw(|f| jobs_panel::render_detail(f, f.area(), &mut state))
+        .expect("渲染下一个搜索命中");
+    let screen_match2 = dump_terminal_buf(terminal.backend().buffer());
+    assert!(screen_match2.contains("匹配 2/2"), "按 n 后应前进至 2/2: {screen_match2}");
+
+    jobs_panel::clear_job_detail_search(&mut state);
+    assert!(state.job_detail.as_ref().expect("detail").search_query.is_empty());
+}
+
+#[test]
+fn jobs_detail_p1_regressions_unicode_cjk_pan_narrow_search_and_malformed_sgr() {
+    // 1) 超长 SGR (>64B)、截断 38;5/38;2、8-bit C1 与含 SGR 的裸 \r 覆写
+    let overlong_sgr = format!("\x1b[{}mSAFE\x1b[0m", "31;".repeat(30));
+    let malformed = format!("{overlong_sgr}\n\x1b[38;5mA\x1b[38;2;255mB\u{009B}31mC\n\x1b[32m10%\r\x1b[33m100%\r\x1b[K\n");
+    let parsed = jobs_panel::sanitize_job_output_styled_lines(&malformed);
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[0].iter().map(|s| s.text.as_str()).collect::<String>(), "SAFE");
+    assert_eq!(parsed[1].iter().map(|s| s.text.as_str()).collect::<String>(), "ABC");
+    assert_eq!(parsed[2].iter().map(|s| s.text.as_str()).collect::<String>(), "100%");
+
+    // 2) Unicode 字节长抵消串（İ 2B->3B, K 3B->1B）搜索不 panic + 跨 SGR 片段搜索命中
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Jobs);
+    state.mode = InteractionMode::JobDetail;
+    let mut detail = jobs_panel::JobDetailState::new(
+        "job-p1-reg".to_string(),
+        "cargo test".to_string(),
+        Some("P1 回归".to_string()),
+        jobs_panel::JobStatus::Completed,
+        1_000,
+        Some(0),
+        10,
+    );
+    let mut body = String::from("İİ中K\n");
+    for i in 0..8 {
+        body.push_str(&format!("filler-{i:02} {}\n", "x".repeat(52)));
+    }
+    body.push_str("\x1b[31mError\x1b[0m: timeout\n");
+    for i in 0..10 {
+        body.push_str(&format!("tail-{i:02}\n"));
+    }
+    detail.append_output(&body);
+    state.job_detail = Some(detail);
+
+    // 在 48 列窄终端先渲染记录 last_content_w（52 列 filler 行会折成 2 行）
+    let backend = ratatui::backend::TestBackend::new(48, 16);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建窄测试终端");
+    terminal
+        .draw(|f| jobs_panel::render_detail(f, f.area(), &mut state))
+        .expect("窄屏初次渲染");
+
+    // 搜索 "中" 不得因 UTF-8 边界崩溃
+    jobs_panel::start_job_detail_search(&mut state);
+    jobs_panel::push_job_detail_search_char(&mut state, '中');
+    jobs_panel::confirm_job_detail_search(&mut state);
+    terminal
+        .draw(|f| jobs_panel::render_detail(f, f.area(), &mut state))
+        .expect("渲染 Unicode 搜索命中");
+    let s1 = dump_terminal_buf(terminal.backend().buffer());
+    assert!(s1.contains("匹配 1/1"), "Unicode 长度抵消串应安全命中: {s1}");
+
+    // 跨 SGR 片段搜索 "error: timeout" 必须命中且使用真实窄屏折行行号（> 9，而非 80 列时的 9）
+    jobs_panel::clear_job_detail_search(&mut state);
+    jobs_panel::start_job_detail_search(&mut state);
+    for ch in "error: timeout".chars() {
+        jobs_panel::push_job_detail_search_char(&mut state, ch);
+    }
+    jobs_panel::confirm_job_detail_search(&mut state);
+    let jumped_row = state.job_detail.as_ref().expect("detail").scroll;
+    assert!(jumped_row > 9, "窄屏折行后匹配视觉行号应大于 9，实际 {jumped_row}");
+    terminal
+        .draw(|f| jobs_panel::render_detail(f, f.area(), &mut state))
+        .expect("渲染跨 SGR 片段搜索");
+    let s2 = dump_terminal_buf(terminal.backend().buffer());
+    assert!(s2.contains("匹配 1/1"), "跨 SGR 片段搜索应命中: {s2}");
+    assert!(s2.contains("Error: timeout"), "跳转后屏幕应可见跨 SGR 命中行: {s2}");
+
+    // 3) 不折行模式下多 Span 的 CJK 右边界不得拼接后续 ASCII Span
+    let mut cjk_state = drawer_state_on(task_center::TaskCenterTab::Jobs);
+    cjk_state.mode = InteractionMode::JobDetail;
+    let mut cjk_detail = jobs_panel::JobDetailState::new(
+        "job-cjk".to_string(),
+        "echo".to_string(),
+        Some("CJK".to_string()),
+        jobs_panel::JobStatus::Completed,
+        1_000,
+        Some(0),
+        0,
+    );
+    // 构造窄屏：32 列终端 => 弹窗宽 28 => inner 26 => content_w 22 => 10 个中文字(20列) + "中"(2列超出或刚好) + 变色 "Z"
+    cjk_detail.append_output(&format!("{}\x1b[32mZ\x1b[0m\n", "中".repeat(12)));
+    cjk_state.job_detail = Some(cjk_detail);
+    jobs_panel::toggle_job_detail_wrap(&mut cjk_state);
+    jobs_panel::pan_job_detail_horizontal(&mut cjk_state, 1);
+    let backend_cjk = ratatui::backend::TestBackend::new(32, 14);
+    let mut term_cjk = ratatui::Terminal::new(backend_cjk).expect("创建 CJK 测试终端");
+    term_cjk
+        .draw(|f| jobs_panel::render_detail(f, f.area(), &mut cjk_state))
+        .expect("渲染 CJK 横向裁切");
+    let s_cjk = dump_terminal_buf(term_cjk.backend().buffer());
+    assert!(!s_cjk.contains('Z'), "CJK 右边界裁切后不得拼接后续 Span 的 Z: {s_cjk}");
+}
+
 
 #[test]
 fn task_center_arrow_guard_lets_ctrl_up_reach_return_to_main() {
