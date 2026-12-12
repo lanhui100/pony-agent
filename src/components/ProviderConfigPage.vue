@@ -51,6 +51,10 @@ const {
   HOVER_ACTIONS_CLASS,
   CONTEXT_TOKEN_PRESETS,
   MAX_OUTPUT_TOKEN_PRESETS,
+  MODEL_TIER_OPTIONS,
+  formatModelTierLabel,
+  isModelInDelegationPool,
+  toggleModelDelegationPool,
   formatTokenUnit,
   isProviderEntity,
   isCreateMode,
@@ -580,6 +584,36 @@ defineExpose({
 
                     <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
                       <div class="flex items-center gap-2 text-sm font-medium text-stone-900">
+                        模型等级
+                        <InfoTip text="用于 Lead 委派子智能体/队友时按任务复杂度分流：轻量（探索检索）、标准（常规编码）、高阶（架构规划/疑难诊断）。" />
+                      </div>
+                      <div class="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="模型等级">
+                        <Tooltip
+                          v-for="option in MODEL_TIER_OPTIONS"
+                          :key="option.label"
+                          :text="option.hint"
+                          side="top"
+                        >
+                          <button
+                            type="button"
+                            role="radio"
+                            :aria-checked="modelForm.tier === option.value"
+                            class="cursor-pointer rounded-[0.45rem] px-2.5 py-1 text-[11px] font-medium transition"
+                            :class="
+                              modelForm.tier === option.value
+                                ? 'bg-stone-900 text-stone-50'
+                                : 'bg-stone-100/90 text-stone-600 hover:bg-stone-200/80'
+                            "
+                            @click="modelForm.tier = option.value"
+                          >
+                            {{ option.label }}
+                          </button>
+                        </Tooltip>
+                      </div>
+                    </section>
+
+                    <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
+                      <div class="flex items-center gap-2 text-sm font-medium text-stone-900">
                         模型能力
                         <InfoTip text="能力保持输入 / 输出两行；图标悬停可查看说明，明暗表示启用与未启用。" />
                       </div>
@@ -762,14 +796,45 @@ defineExpose({
                         :aria-controls="`model-detail-${model.id}`"
                       >
                         <span class="min-w-0">
-                          <span class="block truncate text-[12px] font-medium text-stone-800">
-                            {{ model.name || "未命名模型" }}
+                          <span class="flex items-center gap-1.5 truncate text-[12px] font-medium text-stone-800">
+                            <span class="truncate">{{ model.name || "未命名模型" }}</span>
+                            <span
+                              v-if="model.tier"
+                              class="shrink-0 rounded bg-stone-200/80 px-1.5 py-0.5 text-[10px] font-medium text-stone-700"
+                            >
+                              {{ formatModelTierLabel(model.tier) }}
+                            </span>
                           </span>
                           <span class="mt-0.5 block truncate font-mono text-[11px] text-stone-500">
                             {{ model.protocol || detailProvider?.protocol }} · {{ model.model || "未填写模型 ID" }}
                           </span>
                         </span>
                       </button>
+
+                      <Tooltip
+                        v-if="detailProvider"
+                        :text="
+                          isModelInDelegationPool(detailProvider.id, model)
+                            ? '已在委派池中（点击移出）'
+                            : '点击加入 Lead 委派池'
+                        "
+                        side="top"
+                      >
+                        <button
+                          type="button"
+                          class="shrink-0 cursor-pointer rounded-[0.4rem] px-2 py-0.5 text-[10px] font-medium transition"
+                          :class="
+                            isModelInDelegationPool(detailProvider.id, model)
+                              ? 'bg-stone-900 text-stone-50'
+                              : 'bg-stone-200/70 text-stone-500 hover:bg-stone-300/70 hover:text-stone-700'
+                          "
+                          :aria-pressed="isModelInDelegationPool(detailProvider.id, model)"
+                          :data-testid="`model-row-pool-${model.id}`"
+                          @click.stop="toggleModelDelegationPool(detailProvider!.id, model)"
+                        >
+                          委派池
+                        </button>
+                      </Tooltip>
 
                       <div :class="HOVER_ACTIONS_CLASS" @click.stop>
                         <Tooltip v-if="modelActionsIdle" text="编辑" side="top">
@@ -969,6 +1034,36 @@ defineExpose({
                     </div>
                   </div>
                 </div>
+
+                <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
+                  <div class="flex items-center gap-2 text-sm font-medium text-stone-900">
+                    模型等级
+                    <InfoTip text="用于 Lead 委派子智能体/队友时按任务复杂度分流：轻量（探索检索）、标准（常规编码）、高阶（架构规划/疑难诊断）。" />
+                  </div>
+                  <div class="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="模型等级">
+                    <Tooltip
+                      v-for="option in MODEL_TIER_OPTIONS"
+                      :key="option.label"
+                      :text="option.hint"
+                      side="top"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        :aria-checked="modelForm.tier === option.value"
+                        class="cursor-pointer rounded-[0.45rem] px-2.5 py-1 text-[11px] font-medium transition"
+                        :class="
+                          modelForm.tier === option.value
+                            ? 'bg-stone-900 text-stone-50'
+                            : 'bg-stone-100/90 text-stone-600 hover:bg-stone-200/80'
+                        "
+                        @click="modelForm.tier = option.value"
+                      >
+                        {{ option.label }}
+                      </button>
+                    </Tooltip>
+                  </div>
+                </section>
 
                 <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
                   <div class="flex items-center gap-2 text-sm font-medium text-stone-900">
@@ -1192,6 +1287,15 @@ defineExpose({
                       </div>
                     </div>
                   </section>
+
+                <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
+                  <div class="flex items-center justify-between gap-2 text-sm font-medium text-stone-900">
+                    <span>模型等级</span>
+                    <span class="rounded bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-700">
+                      {{ formatModelTierLabel(detailModel.tier) }}
+                    </span>
+                  </div>
+                </section>
 
                 <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
                   <div class="text-sm font-medium text-stone-900">模型参数</div>

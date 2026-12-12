@@ -82,7 +82,7 @@ pub const CAPABILITY_CATALOG: &[CapabilityCatalogEntry] = &[
     },
 ];
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderModelCapabilities {
     pub context_window_tokens: Option<u32>,

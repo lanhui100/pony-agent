@@ -7,6 +7,14 @@ export type ProviderAuthType = "auto" | "bearer" | "x-api-key";
 
 export type ProviderReasoningEffort = "low" | "medium" | "high" | "max";
 
+export type ProviderModelTier = "light" | "standard" | "advanced";
+
+export type ModelPreferences = {
+  defaultModel?: string | null;
+  preferred: string[];
+  delegationPool?: string[];
+};
+
 export type ProviderCapabilityPresetId =
   | "auto"
   | "open-ai-chat"
@@ -58,6 +66,8 @@ export type ProviderModelIdentity = {
   protocol?: ProviderProtocol | null;
   /** 模型级 Base URL 覆盖；空串/空白在规范化时折叠为 null（= 继承提供商解析值）。 */
   baseUrl?: string | null;
+  /** 模型能力/智能等级（最多 3 级：light | standard | advanced）；缺席/null 表示未分级。 */
+  tier?: ProviderModelTier | null;
 };
 
 export type ProviderModelConfig = ProviderModelIdentity &

@@ -1,5 +1,6 @@
 pub mod compression;
 pub mod config;
+pub mod delegation;
 pub mod model_window;
 pub mod provider;
 pub mod retry;

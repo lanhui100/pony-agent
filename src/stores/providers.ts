@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
 import type {
+  ModelPreferences,
   ProviderAuthType,
   ProviderCapabilityPresetId,
   ProviderConfig,
@@ -8,6 +9,7 @@ import type {
   ProviderModelCapabilityDeclaration,
   ProviderModelConfig,
   ProviderModelIdentity,
+  ProviderModelTier,
   ProviderModelUserPolicy,
   ProviderProtocol,
   ProviderProtocolEndpoint,
@@ -499,6 +501,15 @@ export function resolveModelUserPolicy(
   };
 }
 
+export function normalizeModelTier(
+  tier: unknown,
+): ProviderModelTier | null {
+  if (tier === "light" || tier === "standard" || tier === "advanced") {
+    return tier;
+  }
+  return null;
+}
+
 export function buildProviderModelConfig(
   identity: ProviderModelIdentity,
   declaration: ProviderModelCapabilityDeclaration,
@@ -512,6 +523,7 @@ export function buildProviderModelConfig(
     ...identity,
     protocol: identity.protocol ?? null,
     baseUrl,
+    tier: normalizeModelTier(identity.tier),
     ...declaration,
     ...userPolicy,
   };
@@ -689,6 +701,7 @@ function normalizeModel(
       model: model.model,
       protocol,
       baseUrl: model.baseUrl ?? null,
+      tier: model.tier ?? null,
     },
     declaration,
     userPolicy,
@@ -795,7 +808,43 @@ type ProviderState = {
   loadingModels: boolean;
   catalogError: string | null;
   catalogModels: string[];
+  delegationPool: string[];
 };
+
+function delegationPoolAliases(
+  providerId: string,
+  model: Pick<ProviderModelConfig, "id" | "model">,
+): string[] {
+  const pid = providerId.trim();
+  const mid = model.id.trim();
+  const mval = model.model.trim();
+  const aliases = new Set<string>();
+  if (pid && mid) {
+    aliases.add(`${pid}/${mid}`);
+  }
+  if (pid && mval) {
+    aliases.add(`${pid}/${mval}`);
+  }
+  if (mid) {
+    aliases.add(mid);
+  }
+  if (mval) {
+    aliases.add(mval);
+  }
+  return Array.from(aliases);
+}
+
+function canonicalDelegationPoolSelector(
+  providerId: string,
+  model: Pick<ProviderModelConfig, "id" | "model">,
+): string {
+  const pid = providerId.trim();
+  const mid = model.id.trim() || model.model.trim();
+  if (!pid || mid.startsWith(`${pid}/`)) {
+    return mid;
+  }
+  return `${pid}/${mid}`;
+}
 
 export const useProviderStore = defineStore("providers", {
   state: (): ProviderState => ({
@@ -808,6 +857,7 @@ export const useProviderStore = defineStore("providers", {
     loadingModels: false,
     catalogError: null,
     catalogModels: [],
+    delegationPool: [],
   }),
   getters: {
     providers(state): ProviderConfig[] {
@@ -874,12 +924,54 @@ export const useProviderStore = defineStore("providers", {
           providers: registry.providers.map(normalizeProvider),
         };
         this.syncReasoningEffortFromCurrentModel();
+        await this.loadModelPreferences();
       } catch (error) {
         this.selectedReasoningEffort = null;
         this.error = `加载模型配置失败：${String(error)}`;
       } finally {
         this.loading = false;
       }
+    },
+    async loadModelPreferences() {
+      if (!isTauriAvailable()) {
+        return;
+      }
+      try {
+        const prefs = await safeInvoke<ModelPreferences>("load_model_preferences");
+        this.delegationPool = Array.isArray(prefs?.delegationPool)
+          ? prefs.delegationPool.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          : [];
+      } catch {
+        // 模型偏好读取失败不阻塞主配置页加载
+      }
+    },
+    isInDelegationPool(
+      providerId: string,
+      model: Pick<ProviderModelConfig, "id" | "model">,
+    ): boolean {
+      const aliases = delegationPoolAliases(providerId, model);
+      return this.delegationPool.some((entry) => aliases.includes(entry.trim()));
+    },
+    async toggleDelegationPool(
+      providerId: string,
+      model: Pick<ProviderModelConfig, "id" | "model">,
+    ): Promise<boolean> {
+      const aliases = delegationPoolAliases(providerId, model);
+      const currentlyInPool = this.isInDelegationPool(providerId, model);
+      const next = currentlyInPool
+        ? this.delegationPool.filter((entry) => !aliases.includes(entry.trim()))
+        : [...this.delegationPool, canonicalDelegationPoolSelector(providerId, model)];
+      if (!isTauriAvailable()) {
+        this.delegationPool = next;
+        return !currentlyInPool;
+      }
+      const saved = await safeInvoke<ModelPreferences>("save_delegation_pool", {
+        models: next,
+      });
+      this.delegationPool = Array.isArray(saved?.delegationPool)
+        ? saved.delegationPool.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        : [];
+      return !currentlyInPool;
     },
     async saveRegistry(options: { silent?: boolean } = {}) {
       // 立即写盘：先取消窗口内待合并的调度，避免随后再写一次相同内容。

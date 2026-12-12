@@ -299,14 +299,25 @@ pub fn model_items_for_provider(
     store: &ProviderRegistryStore,
     provider_id: &str,
 ) -> Vec<ModelItem> {
+    let view = store.load_view();
+    let tier_map: std::collections::HashMap<String, Option<super::ModelTier>> = view
+        .providers
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .map(|p| p.models.into_iter().map(|m| (m.id, m.tier)).collect())
+        .unwrap_or_default();
     list_context_windows(store)
         .into_iter()
         .filter(|entry| entry.provider_id == provider_id)
-        .map(|entry| ModelItem {
-            id: entry.model_id,
-            name: entry.model_name,
-            declared_context_window: entry.declared,
-            context_window_tokens: entry.effective,
+        .map(|entry| {
+            let tier = tier_map.get(&entry.model_id).copied().flatten();
+            ModelItem {
+                id: entry.model_id,
+                name: entry.model_name,
+                declared_context_window: entry.declared,
+                context_window_tokens: entry.effective,
+                tier,
+            }
         })
         .collect()
 }

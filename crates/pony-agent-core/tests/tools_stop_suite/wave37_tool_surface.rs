@@ -382,6 +382,10 @@ fn subargs(prompt: &str, timeout_ms: u64) -> SubagentArgs {
         allowed_tools: None,
         use_worktree: None,
         timeout_ms: Some(timeout_ms),
+        model: None,
+        tier: None,
+        required_capabilities: None,
+        reasoning_effort: None,
     }
 }
 
