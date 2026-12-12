@@ -618,6 +618,15 @@
         "crates/pony-observability/src/otel/mod.rs"
       ]
     },
+    "PONY_OTEL_FORCE_REPORT": {
+      "domain": "observability",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-cli/src/main.rs",
+        "scripts/eval/runner.py"
+      ]
+    },
     "PONY_OTEL_PROBE": {
       "domain": "observability",
       "in_env_example": false,

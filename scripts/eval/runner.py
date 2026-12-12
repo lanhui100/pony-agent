@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Pony Agent Harness 评估 Runner（零第三方依赖，复 bin/lf 门面）。
+"""Pony Agent Harness 评估 Runner（零第三方依赖，复用 bin/lf 门面）。
 
 职责边界：
   - 所有 Langfuse 读写全部经由 `.agents/skills/langfuse-eval/bin/lf`（`lf trace` / `lf eval`），
     本脚本不直接碰密钥、不直连 Langfuse HTTP API。
   - 驱动真实 `ponycli` 无头模式（`--output-format jsonl --result-json <path>`）执行任务，
-    结合 `lf trace` 拉回的真实观察树运行 L1 规则体检与 L2 确定性验收，最后通过 `lf eval`
+    结合 `lf trace` 拉回的真实观察树运行 L1 规则体检与 L2 声明式验收，最后通过 `lf eval`
     完成 `run bind` 与 `score batch` 落库。
 
 用法示例：
   python3 scripts/eval/runner.py sync-configs
-  python3 scripts/eval/runner.py score-trace <trace_id> [--push]
-  python3 scripts/eval/runner.py run --dataset pony-harness-core --run r-20261211
-  python3 scripts/eval/runner.py run --cases-file scripts/eval/sample-cases.json --dry-run
+  python3 scripts/eval/runner.py score-trace <trace_id> [--push] [--json]
+  python3 scripts/eval/runner.py run --dataset pony-harness-core --run r-20261211 [--fail-on-error]
+  python3 scripts/eval/runner.py run --cases-file scripts/eval/sample-cases.json --offline --json
 """
 
 import argparse
@@ -43,7 +43,12 @@ def _eprint(msg):
 
 def _run_lf(lf_bin, sub_args, expect_json=False, check=True):
     cmd = [lf_bin] + list(sub_args)
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except OSError as exc:
+        if check:
+            raise RuntimeError(f"无法执行 lf ({lf_bin}): {exc}") from exc
+        return 127, None if expect_json else "", str(exc)
     if check and proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()
         raise RuntimeError(f"lf 命令失败 (exit={proc.returncode}): {' '.join(sub_args)}\n{err}")
@@ -55,6 +60,17 @@ def _run_lf(lf_bin, sub_args, expect_json=False, check=True):
         return 0, json.loads(proc.stdout), proc.stderr
     except ValueError as exc:
         raise RuntimeError(f"lf 输出不是合法 JSON: {exc}\nstdout={proc.stdout[:300]}") from exc
+
+
+def _fetch_config_ids(lf_bin):
+    """拉取未归档 score-configs 的 name -> id 映射，供 CATEGORICAL 等打分关联 configId。"""
+    rc, data, err = _run_lf(
+        lf_bin, ["eval", "score", "config-ls", "--json"], expect_json=True, check=False
+    )
+    if rc == 0 and isinstance(data, dict) and isinstance(data.get("byName"), dict):
+        return data["byName"]
+    _eprint(f"WARN: 拉取 score-configs 失败（exit={rc}），打分将不附带 configId：{(err or '').strip()[:160]}")
+    return {}
 
 
 def _extract_prompt(item):
@@ -70,20 +86,43 @@ def _extract_prompt(item):
     return str(inp or "").strip()
 
 
-def _resolve_trace_for_session(lf_bin, session_id, retries=5, wait_secs=1.5):
-    """按 session_id 轮询 Langfuse 拿到最新 trace_id 与完整 trace 详情。"""
+def _expects_observations(envelope):
+    if not isinstance(envelope, dict):
+        return False
+    if envelope.get("tool_calls"):
+        return True
+    usage = envelope.get("usage")
+    if isinstance(usage, dict):
+        return (usage.get("input_tokens") or 0) > 0 or (usage.get("output_tokens") or 0) > 0
+    return False
+
+
+def _resolve_trace_for_session(lf_bin, session_id, envelope=None, retries=5, wait_secs=1.5):
+    """按 session_id 轮询 Langfuse 拿到最新 trace_id 与非空 observations 树。"""
     if not session_id:
         return None, None
+    need_obs = _expects_observations(envelope)
+    last_trace_id = None
+    last_full = None
+
     for attempt in range(retries):
-        rc, data, _ = _run_lf(
+        rc, data, err = _run_lf(
             lf_bin,
-            ["trace", "ls", "--session", session_id, "--limit", "5", "--json"],
+            ["trace", "ls", "--session", session_id, "--limit", "10", "--json"],
             expect_json=True,
             check=False,
         )
+        if rc in (2, 3, 4):
+            _eprint(f"ERROR: 查询 trace 失败（exit={rc}，立即中止重试）：{(err or '').strip()[:200]}")
+            return None, None
         rows = (data or {}).get("data") if isinstance(data, dict) else None
         if rc == 0 and isinstance(rows, list) and rows:
-            trace_id = rows[0].get("id")
+            rows_sorted = sorted(
+                rows,
+                key=lambda r: (str(r.get("timestamp") or ""), str(r.get("id") or "")),
+                reverse=True,
+            )
+            trace_id = rows_sorted[0].get("id")
             if trace_id:
                 rc2, full, _ = _run_lf(
                     lf_bin,
@@ -91,14 +130,20 @@ def _resolve_trace_for_session(lf_bin, session_id, retries=5, wait_secs=1.5):
                     expect_json=True,
                     check=False,
                 )
-                return trace_id, (full if rc2 == 0 else None)
+                if rc2 == 0 and isinstance(full, dict):
+                    last_trace_id, last_full = trace_id, full
+                    obs = full.get("observations") or []
+                    if obs or not need_obs:
+                        return trace_id, full
         if attempt + 1 < retries:
             time.sleep(wait_secs)
-    return None, None
+    return last_trace_id, last_full
 
 
-def _run_agent_case(agent_bin, prompt, result_path, workspace, permission_mode, timeout_secs):
-    """调用无头 ponycli（或兼容的自定义 agent 二进制）并返回 ResultEnvelope 字典。"""
+def _run_agent_case(
+    agent_bin, prompt, result_path, workspace, permission_mode, timeout_secs, force_otel=False
+):
+    """调用无头 ponycli（或兼容自定义 agent）并返回 ResultEnvelope 字典。"""
     argv = shlex.split(agent_bin) + [
         "-p",
         prompt,
@@ -114,11 +159,16 @@ def _run_agent_case(agent_bin, prompt, result_path, workspace, permission_mode, 
     if workspace:
         argv.extend(["--workspace", workspace])
 
+    child_env = dict(os.environ)
+    if force_otel:
+        child_env["PONY_OTEL_FORCE_REPORT"] = "1"
+
     started = time.monotonic()
     try:
         proc = subprocess.run(
             argv,
             cwd=workspace or REPO_ROOT,
+            env=child_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout_secs + 15,
@@ -126,6 +176,9 @@ def _run_agent_case(agent_bin, prompt, result_path, workspace, permission_mode, 
         )
         rc = proc.returncode
         stderr_tail = (proc.stderr or "").strip()[-400:]
+    except FileNotFoundError:
+        rc = 127
+        stderr_tail = f"agent command not found: {argv[0]} (use --agent-cmd to override)"
     except subprocess.TimeoutExpired:
         rc = 7
         stderr_tail = f"runner timeout after {timeout_secs + 15}s"
@@ -168,7 +221,8 @@ def _cmd_sync_configs(args):
 
 def _cmd_score_trace(args):
     _, trace, _ = _run_lf(args.lf_bin, ["trace", "get", args.trace_id, "--json"], expect_json=True)
-    l1 = evaluate_l1(args.trace_id, envelope=None, trace=trace)
+    config_ids = _fetch_config_ids(args.lf_bin) if args.push else {}
+    l1 = evaluate_l1(args.trace_id, envelope=None, trace=trace, config_ids=config_ids)
     result = {
         "trace_id": args.trace_id,
         "verdict": l1["verdict"],
@@ -195,18 +249,21 @@ def _cmd_score_trace(args):
         print("metrics:", json.dumps(l1["metrics"], ensure_ascii=False))
         for f in l1["findings"]:
             print(" -", f)
+    if args.fail_on_error and l1["verdict"] == "fail":
+        return 1
     return 0
 
 
 def _print_run_summary(report):
+    s = report["summary"]
     print(f"\n=== Harness Eval Summary: run={report['run_name']} dataset={report['dataset']} ===")
     print(
-        f"total={report['summary']['total']}  "
-        f"l2_pass={report['summary']['l2_passed']}/{report['summary']['l2_checked']}  "
-        f"l1_pass={report['summary']['l1_pass']}  "
-        f"l1_warn={report['summary']['l1_warn']}  "
-        f"l1_fail={report['summary']['l1_fail']}"
+        f"total={s['total']}  l2_pass={s['l2_passed']}/{s['l2_checked']}  "
+        f"l1_pass={s['l1_pass']}  l1_warn={s['l1_warn']}  l1_fail={s['l1_fail']}  "
+        f"missing_traces={s['missing_traces']}  bind_errors={s['bind_errors']}"
     )
+    if report.get("score_push_error"):
+        print(f"score_push_error: {report['score_push_error']}")
     print("")
     for row in report["cases"]:
         l2_str = "-" if row["l2_passed"] is None else ("PASS" if row["l2_passed"] else "FAIL")
@@ -221,26 +278,44 @@ def _print_run_summary(report):
 def _cmd_run(args):
     if args.cases_file:
         with open(args.cases_file, "r", encoding="utf-8") as fh:
-            items = json.load(fh)
+            raw_items = json.load(fh)
         dataset_name = args.dataset or os.path.basename(args.cases_file)
+        if not args.dataset and not args.offline and not args.dry_run:
+            _eprint("提示：--cases-file 未同时指定 --dataset，将跳过 run bind 与 Langfuse 写分")
     else:
         if not args.dataset:
             _eprint("必须指定 --dataset <name> 或 --cases-file <path>")
             return 2
-        _, items, _ = _run_lf(
+        _, raw_items, _ = _run_lf(
             args.lf_bin,
             ["eval", "dataset", "pull", args.dataset, "--json"],
             expect_json=True,
         )
         dataset_name = args.dataset
 
-    if not isinstance(items, list) or not items:
+    if not isinstance(raw_items, list) or not raw_items:
         _eprint(f"数据集为空：{dataset_name}")
         return 2
+
+    if args.include_archived:
+        items = raw_items
+    else:
+        items = [it for it in raw_items if str(it.get("status") or "ACTIVE").upper() == "ACTIVE"]
+        skipped = len(raw_items) - len(items)
+        if skipped:
+            _eprint(f"已跳过 {skipped} 条非 ACTIVE（已归档）用例（传 --include-archived 可包含）")
+    if not items:
+        _eprint(f"过滤后无 ACTIVE 用例：{dataset_name}")
+        return 2
+
+    online_write = (not args.offline) and (not args.dry_run) and bool(args.dataset)
+    config_ids = _fetch_config_ids(args.lf_bin) if online_write else {}
 
     run_name = args.run or ("eval-" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
     all_scores = []
     case_reports = []
+    missing_traces = 0
+    bind_errors = 0
 
     with tempfile.TemporaryDirectory(prefix="pony-eval-") as tmpdir:
         for idx, item in enumerate(items, 1):
@@ -258,57 +333,73 @@ def _cmd_run(args):
                 args.workspace,
                 perm,
                 args.timeout_secs,
+                force_otel=(not args.offline),
             )
             session_id = str(envelope.get("session_id") or "")
             trace_id = None
             trace_obj = None
-            if not args.offline and session_id:
-                trace_id, trace_obj = _resolve_trace_for_session(
-                    args.lf_bin,
-                    session_id,
-                    retries=args.trace_retries,
-                    wait_secs=args.trace_wait_secs,
-                )
+            if not args.offline:
+                if session_id:
+                    trace_id, trace_obj = _resolve_trace_for_session(
+                        args.lf_bin,
+                        session_id,
+                        envelope=envelope,
+                        retries=args.trace_retries,
+                        wait_secs=args.trace_wait_secs,
+                    )
+                if not trace_id:
+                    missing_traces += 1
+                    _eprint(
+                        f"WARN: item={item_id} 未在 Langfuse 查到 trace（session={session_id or '-'}），"
+                        "请检查 OTel 上报开关与 OTLP 连通性"
+                    )
 
             effective_trace_id = trace_id or f"local:{session_id or item_id}"
-            l1 = evaluate_l1(effective_trace_id, envelope=envelope, trace=trace_obj)
+            l1 = evaluate_l1(effective_trace_id, envelope=envelope, trace=trace_obj, config_ids=config_ids)
             l2_passed, l2_reason = verify_l2(item, envelope)
 
             case_scores = list(l1["scores"])
             if l2_passed is not None:
-                case_scores.append(
-                    {
-                        "traceId": effective_trace_id,
-                        "name": "eval.l2.task_pass",
-                        "value": 1 if l2_passed else 0,
-                        "dataType": "BOOLEAN",
-                        "comment": l2_reason,
-                    }
-                )
+                l2_rec = {
+                    "traceId": effective_trace_id,
+                    "name": "eval.l2.task_pass",
+                    "value": 1 if l2_passed else 0,
+                    "dataType": "BOOLEAN",
+                    "comment": l2_reason,
+                }
+                if config_ids.get("eval.l2.task_pass"):
+                    l2_rec["configId"] = config_ids["eval.l2.task_pass"]
+                case_scores.append(l2_rec)
 
             bound = False
-            if not args.dry_run and not args.offline and trace_id and args.dataset:
+            bind_error = None
+            if online_write and trace_id:
                 bind_meta = json.dumps({"runner": "scripts/eval/runner.py", "session_id": session_id})
-                _run_lf(
-                    args.lf_bin,
-                    [
-                        "eval",
-                        "run",
-                        "bind",
-                        "--dataset",
-                        args.dataset,
-                        "--run",
-                        run_name,
-                        "--item",
-                        item_id,
-                        "--trace",
-                        trace_id,
-                        "--meta",
-                        bind_meta,
-                    ],
-                )
-                bound = True
-                all_scores.extend(case_scores)
+                try:
+                    _run_lf(
+                        args.lf_bin,
+                        [
+                            "eval",
+                            "run",
+                            "bind",
+                            "--dataset",
+                            args.dataset,
+                            "--run",
+                            run_name,
+                            "--item",
+                            item_id,
+                            "--trace",
+                            trace_id,
+                            "--meta",
+                            bind_meta,
+                        ],
+                    )
+                    bound = True
+                    all_scores.extend(case_scores)
+                except RuntimeError as exc:
+                    bind_errors += 1
+                    bind_error = str(exc)
+                    _eprint(f"ERROR: run bind 失败 item={item_id}: {bind_error}")
 
             case_reports.append(
                 {
@@ -316,6 +407,7 @@ def _cmd_run(args):
                     "session_id": session_id,
                     "trace_id": trace_id,
                     "bound": bound,
+                    "bind_error": bind_error,
                     "l1_verdict": l1["verdict"],
                     "l1_findings": l1["findings"],
                     "l2_passed": l2_passed,
@@ -325,28 +417,37 @@ def _cmd_run(args):
             )
 
         pushed_scores = 0
-        if not args.dry_run and not args.offline and all_scores:
+        score_push_error = None
+        if online_write and all_scores:
             batch_path = os.path.join(tmpdir, "scores.jsonl")
             with open(batch_path, "w", encoding="utf-8") as fh:
                 for rec in all_scores:
                     fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            _run_lf(args.lf_bin, ["eval", "score", "batch", "--file", batch_path])
-            pushed_scores = len(all_scores)
+            try:
+                _run_lf(args.lf_bin, ["eval", "score", "batch", "--file", batch_path])
+                pushed_scores = len(all_scores)
+            except RuntimeError as exc:
+                score_push_error = str(exc)
+                _eprint(f"ERROR: score batch 失败: {score_push_error}")
 
     l2_checked = sum(1 for c in case_reports if c["l2_passed"] is not None)
     l2_passed_cnt = sum(1 for c in case_reports if c["l2_passed"] is True)
+    l1_fail_cnt = sum(1 for c in case_reports if c["l1_verdict"] == "fail")
     report = {
         "dataset": dataset_name,
         "run_name": run_name,
         "dry_run": bool(args.dry_run or args.offline),
         "pushed_scores": pushed_scores,
+        "score_push_error": score_push_error,
         "summary": {
             "total": len(case_reports),
             "l2_checked": l2_checked,
             "l2_passed": l2_passed_cnt,
             "l1_pass": sum(1 for c in case_reports if c["l1_verdict"] == "pass"),
             "l1_warn": sum(1 for c in case_reports if c["l1_verdict"] == "warn"),
-            "l1_fail": sum(1 for c in case_reports if c["l1_verdict"] == "fail"),
+            "l1_fail": l1_fail_cnt,
+            "missing_traces": missing_traces,
+            "bind_errors": bind_errors,
         },
         "cases": case_reports,
     }
@@ -360,7 +461,35 @@ def _cmd_run(args):
         sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     else:
         _print_run_summary(report)
+
+    if bind_errors > 0 or score_push_error or (online_write and missing_traces > 0):
+        return 1
+    if args.fail_on_error and (l1_fail_cnt > 0 or l2_passed_cnt < l2_checked):
+        return 1
     return 0
+
+
+def split_globals(argv):
+    """允许 --json 与 --lf-bin 放在子命令前或子命令后（与 lf-trace/lf-eval 一致）。"""
+    rest, lf_bin, as_json = [], None, False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--json":
+            as_json = True
+            i += 1
+            continue
+        if arg == "--lf-bin" and i + 1 < len(argv):
+            lf_bin = argv[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--lf-bin="):
+            lf_bin = arg.split("=", 1)[1]
+            i += 1
+            continue
+        rest.append(arg)
+        i += 1
+    return rest, lf_bin, as_json
 
 
 def build_parser():
@@ -379,6 +508,7 @@ def build_parser():
     p_st = sub.add_parser("score-trace", help="对单条已有 Langfuse trace 跑 L1 规则体检")
     p_st.add_argument("trace_id", help="Langfuse trace_id")
     p_st.add_argument("--push", action="store_true", help="将 L1 分数写回 Langfuse")
+    p_st.add_argument("--fail-on-error", action="store_true", help="L1 verdict=fail 时返回 exit 1")
 
     p_run = sub.add_parser("run", help="拉取数据集并驱动无头 ponycli 完成评估闭环")
     p_run.add_argument("--dataset", help="Langfuse 数据集名称")
@@ -390,6 +520,8 @@ def build_parser():
     p_run.add_argument("--timeout-secs", type=int, default=120, help="单条用例超时秒数")
     p_run.add_argument("--trace-retries", type=int, default=5, help="按 session 查 trace 的重试次数")
     p_run.add_argument("--trace-wait-secs", type=float, default=1.5, help="重试间隔秒数")
+    p_run.add_argument("--include-archived", action="store_true", help="包含非 ACTIVE（已归档）用例")
+    p_run.add_argument("--fail-on-error", action="store_true", help="任意 L1/L2 失败时返回 exit 1（CI 门禁用）")
     p_run.add_argument("--dry-run", action="store_true", help="只跑用例与打分，不绑定 run 也不写分")
     p_run.add_argument("--offline", action="store_true", help="完全离线模式（不调用 lf trace / lf eval）")
     p_run.add_argument("--report-out", help="将 JSON 评估报告写入文件")
@@ -397,8 +529,13 @@ def build_parser():
 
 
 def main(argv):
+    rest, lf_bin_flag, json_flag = split_globals(argv)
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(rest)
+    if lf_bin_flag is not None:
+        args.lf_bin = lf_bin_flag
+    if json_flag:
+        args.json = True
     if args.cmd == "sync-configs":
         return _cmd_sync_configs(args)
     if args.cmd == "score-trace":

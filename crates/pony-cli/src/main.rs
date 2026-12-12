@@ -1313,7 +1313,16 @@ impl ObservabilityBootstrap {
 
         // settings 优先（与 `src-tauri` 的 `load_app_settings` 等价的双路径同步）。
         let settings = pony_agent_core::agent::app_settings::AppSettingsStore::new().load_view();
-        pony_agent_core::agent::otel::set_agent_trace_reporting(settings.agent_trace_reporting);
+        let force_trace_reporting = matches!(
+            std::env::var("PONY_OTEL_FORCE_REPORT")
+                .ok()
+                .as_deref()
+                .map(str::trim),
+            Some("1" | "true" | "TRUE" | "yes" | "on")
+        );
+        pony_agent_core::agent::otel::set_agent_trace_reporting(
+            settings.agent_trace_reporting || force_trace_reporting,
+        );
         pony_agent_core::agent::cost::set_budget_usd(settings.cost_budget_usd);
         // Wave-7：用量治理策略（None ⇒ 默认：enforcement=false，软告警不阻断）。
         pony_agent_core::agent::usage_governance::set_policy(

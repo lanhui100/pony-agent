@@ -2,12 +2,19 @@
 # -*- coding: utf-8 -*-
 """Pony Agent Harness 评估打分引擎（L1 规则体检 + L2 声明式验收，零第三方依赖）。"""
 
+import hashlib
 import json
+import math
 import re
 
 LOOP_THRESHOLD = 3
+ALT_LOOP_CYCLES = 3
 CONTEXT_WARN_THRESHOLD = 0.85
 TOOL_ERROR_RATE_WARN = 0.30
+ALLOWED_VERIFY_KEYS = frozenset(
+    {"expected_exit_code", "expected_status", "contains", "not_contains", "regex"}
+)
+_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL | re.IGNORECASE)
 
 
 def _obs_attrs(obs):
@@ -26,24 +33,39 @@ def _as_float(val):
     if val is None or isinstance(val, bool):
         return None
     try:
-        return float(val)
+        out = float(val)
     except (TypeError, ValueError):
         return None
+    if math.isnan(out) or math.isinf(out):
+        return None
+    return out
 
 
 def _norm_signature(obs):
+    """返回完整入参的稳定 SHA-256 摘要；缺失入参时返回空串（禁止当成同参死循环）。"""
     name = str(obs.get("name") or "").strip()
     inp = obs.get("input")
     if inp is None:
-        sig = ""
-    elif isinstance(inp, str):
-        sig = " ".join(inp.split())[:200]
+        return (name, "")
+    if isinstance(inp, str):
+        norm = " ".join(inp.split())
+        if not norm:
+            return (name, "")
+        raw = norm.encode("utf-8", "replace")
     else:
         try:
-            sig = json.dumps(inp, ensure_ascii=False, sort_keys=True)[:200]
+            raw = json.dumps(inp, ensure_ascii=False, sort_keys=True).encode("utf-8", "replace")
         except TypeError:
-            sig = str(inp)[:200]
-    return (name, sig)
+            raw = str(inp).encode("utf-8", "replace")
+    return (name, hashlib.sha256(raw).hexdigest())
+
+
+def _is_non_fatal_tool_exit(attrs, obs):
+    """区分常规命令行非零退出（如 grep 无匹配）与真实工具异常，避免误报高报错率。"""
+    err = str(attrs.get("agent.tool.error") or "").strip().lower()
+    status = str(attrs.get("agent.tool.status") or "").strip().lower()
+    msg = str(obs.get("statusMessage") or "").strip().lower()
+    return err == "non_zero_exit" or status == "non_zero_exit" or msg == "non_zero_exit"
 
 
 def _extract_tool_events(envelope, trace):
@@ -62,11 +84,14 @@ def _extract_tool_events(envelope, trace):
             tool_name = str(attrs.get("gen_ai.tool.name") or obs.get("name") or "unknown")
             status = str(attrs.get("agent.tool.status") or "").lower()
             level = str(obs.get("level") or "").upper()
-            is_err = (
-                level == "ERROR"
-                or status in ("error", "failed", "timeout")
-                or bool(attrs.get("agent.tool.error"))
-            )
+            if _is_non_fatal_tool_exit(attrs, obs):
+                is_err = False
+            else:
+                is_err = (
+                    level == "ERROR"
+                    or status in ("error", "failed", "timeout", "denied")
+                    or bool(attrs.get("agent.tool.error"))
+                )
             _, sig = _norm_signature(obs)
             tools.append({"name": tool_name, "sig": sig, "error": is_err})
         if tools:
@@ -83,12 +108,24 @@ def _extract_tool_events(envelope, trace):
 
 
 def _count_tool_loops(tools):
+    """检测周期 1（连续同参 >=3 次）与周期 2（A->B 交替同参 >=3 轮）死循环。
+
+    无参数签名（sig == ""）的记录不参与同参死循环判定，避免离线模式误报；
+    返回 (loop_events, degraded)。
+    """
     if not tools:
-        return 0
+        return 0, False
+    degraded = any(not t["sig"] for t in tools)
+
+    # 1) 周期 1：连续 >= LOOP_THRESHOLD 次完全相同 (name, sig) 计 1 次循环事件（每多 1 步 +1）
     loops = 0
-    streak = 1
-    prev = (tools[0]["name"], tools[0]["sig"])
-    for item in tools[1:]:
+    streak = 0
+    prev = None
+    for item in tools:
+        if not item["sig"]:
+            streak = 0
+            prev = None
+            continue
         cur = (item["name"], item["sig"])
         if cur == prev:
             streak += 1
@@ -97,7 +134,54 @@ def _count_tool_loops(tools):
         else:
             streak = 1
             prev = cur
-    return loops
+
+    # 2) 周期 2：A -> B -> A -> B -> A -> B（至少 ALT_LOOP_CYCLES 轮且 A != B）
+    if loops == 0 and len(tools) >= ALT_LOOP_CYCLES * 2:
+        idx = 0
+        while idx <= len(tools) - ALT_LOOP_CYCLES * 2:
+            a = tools[idx]
+            b = tools[idx + 1]
+            if not a["sig"] or not b["sig"]:
+                idx += 1
+                continue
+            ka = (a["name"], a["sig"])
+            kb = (b["name"], b["sig"])
+            if ka == kb:
+                idx += 1
+                continue
+            cycles = 1
+            pos = idx + 2
+            while pos + 1 < len(tools):
+                na = (tools[pos]["name"], tools[pos]["sig"])
+                nb = (tools[pos + 1]["name"], tools[pos + 1]["sig"])
+                if tools[pos]["sig"] and tools[pos + 1]["sig"] and na == ka and nb == kb:
+                    cycles += 1
+                    pos += 2
+                else:
+                    break
+            if cycles >= ALT_LOOP_CYCLES:
+                loops += cycles - ALT_LOOP_CYCLES + 1
+                idx = pos
+            else:
+                idx += 1
+
+    return loops, degraded
+
+
+def _extract_obs_tokens(obs):
+    """兼容 Langfuse v3 的 usage / usageDetails / promptTokens+completionTokens 三种口径。"""
+    for field in ("usage", "usageDetails"):
+        bucket = obs.get(field)
+        if isinstance(bucket, dict):
+            i_tok = _as_float(bucket.get("input"))
+            o_tok = _as_float(bucket.get("output"))
+            if i_tok is not None or o_tok is not None:
+                return int(i_tok or 0), int(o_tok or 0)
+    pin = _as_float(obs.get("promptTokens"))
+    pout = _as_float(obs.get("completionTokens"))
+    if pin is not None or pout is not None:
+        return int(pin or 0), int(pout or 0)
+    return None
 
 
 def _extract_llm_metrics(envelope, trace):
@@ -112,20 +196,17 @@ def _extract_llm_metrics(envelope, trace):
         for obs in trace["observations"]:
             attrs = _obs_attrs(obs)
             ctx = _as_float(attrs.get("llm.context.ratio"))
-            if ctx is not None and 0.0 <= ctx <= 1.0:
+            if ctx is not None and ctx >= 0.0:
                 context_ratios.append(ctx)
             cache = _as_float(attrs.get("llm.context.cache_hit_ratio"))
             if cache is not None and 0.0 <= cache <= 1.0:
                 cache_ratios.append(cache)
             if str(obs.get("type") or "").upper() == "GENERATION":
-                usage = obs.get("usage")
-                if isinstance(usage, dict):
-                    i_tok = _as_float(usage.get("input"))
-                    o_tok = _as_float(usage.get("output"))
-                    if i_tok is not None or o_tok is not None:
-                        obs_in += int(i_tok or 0)
-                        obs_out += int(o_tok or 0)
-                        saw_usage = True
+                toks = _extract_obs_tokens(obs)
+                if toks is not None:
+                    obs_in += toks[0]
+                    obs_out += toks[1]
+                    saw_usage = True
         if saw_usage:
             total_tokens = obs_in + obs_out
 
@@ -151,6 +232,34 @@ def _extract_duration_secs(envelope, trace):
         lat = _as_float(trace.get("latency"))
         if lat is not None and lat >= 0:
             return round(lat, 3)
+    return None
+
+
+def _detect_trace_root_failure(trace):
+    """score-trace 模式下无 envelope 时，从根 agent.turn observation 判定终态是否失败。"""
+    if not isinstance(trace, dict) or not isinstance(trace.get("observations"), list):
+        return None
+    obs_list = trace["observations"]
+    if not obs_list:
+        return None
+    roots = [
+        o for o in obs_list
+        if (
+            str(o.get("name") or "") == "agent.turn"
+            or (
+                not o.get("parentObservationId")
+                and str(o.get("type") or "").upper() not in ("TOOL", "GENERATION")
+                and not str(o.get("name") or "").startswith("tool:")
+            )
+        )
+    ]
+    for obs in roots:
+        attrs = _obs_attrs(obs)
+        level = str(obs.get("level") or "").upper()
+        outcome = str(attrs.get("agent.turn.outcome") or "").lower()
+        err = attrs.get("agent.turn.error") or obs.get("statusMessage")
+        if level == "ERROR" or outcome in ("error", "failed", "cancelled", "timeout"):
+            return str(err or outcome or "root span level=ERROR")
     return None
 
 
@@ -191,13 +300,22 @@ def evaluate_l1(trace_id, envelope=None, trace=None, config_ids=None):
             "BOOLEAN",
             comment=None if exit_ok else str(envelope.get("failure_reason") or status),
         )
+    else:
+        root_err = _detect_trace_root_failure(trace)
+        if root_err is not None:
+            exit_ok = False
+            metrics["exit_ok"] = False
+            findings.append(f"FAIL: Trace 根 span 失败 ({root_err})")
+            add_score("eval.l1.exit_ok", 0, "BOOLEAN", comment=root_err)
 
     tools = _extract_tool_events(envelope, trace)
-    loop_count = _count_tool_loops(tools)
+    loop_count, loop_degraded = _count_tool_loops(tools)
     metrics["loop_count"] = loop_count
     metrics["tool_count"] = len(tools)
+    if loop_degraded:
+        metrics["loop_check_degraded"] = True
     if loop_count > 0:
-        findings.append(f"FAIL: 检测到 {loop_count} 次连续重复工具调用（阈值>={LOOP_THRESHOLD}）")
+        findings.append(f"FAIL: 检测到 {loop_count} 次重复/交替工具死循环")
     add_score("eval.l1.loop_count", loop_count, "NUMERIC")
 
     if tools:
@@ -212,9 +330,13 @@ def evaluate_l1(trace_id, envelope=None, trace=None, config_ids=None):
         add_score("eval.l1.tool_error_rate", 0.0, "NUMERIC")
 
     context_peak, cache_avg, total_tokens = _extract_llm_metrics(envelope, trace)
+    context_overflow = False
     if context_peak is not None:
         metrics["context_peak"] = round(context_peak, 4)
-        if context_peak >= CONTEXT_WARN_THRESHOLD:
+        if context_peak > 1.0:
+            context_overflow = True
+            findings.append(f"FAIL: 上下文超窗溢出 ({context_peak:.1%} > 100%)")
+        elif context_peak >= CONTEXT_WARN_THRESHOLD:
             findings.append(f"WARN: 上下文占比峰值过高 ({context_peak:.1%} >= {CONTEXT_WARN_THRESHOLD:.0%})")
         add_score("eval.l1.context_peak", round(context_peak, 4), "NUMERIC")
 
@@ -231,7 +353,7 @@ def evaluate_l1(trace_id, envelope=None, trace=None, config_ids=None):
         metrics["duration_secs"] = duration_secs
         add_score("eval.l1.duration_secs", duration_secs, "NUMERIC")
 
-    has_fail = (exit_ok is False) or (loop_count > 0)
+    has_fail = (exit_ok is False) or (loop_count > 0) or context_overflow
     has_warn = any(f.startswith("WARN:") for f in findings)
     verdict = "fail" if has_fail else ("warn" if has_warn else "pass")
     metrics["health_verdict"] = verdict
@@ -252,6 +374,8 @@ def evaluate_l1(trace_id, envelope=None, trace=None, config_ids=None):
 
 
 def _json_subset_match(expected, actual):
+    if isinstance(expected, bool) != isinstance(actual, bool):
+        return False
     if isinstance(expected, dict):
         if not isinstance(actual, dict):
             return False
@@ -267,6 +391,9 @@ def _try_parse_json(text):
     raw = (text or "").strip()
     if not raw:
         return None
+    m = _FENCE_RE.match(raw)
+    if m:
+        raw = m.group(1).strip()
     try:
         return json.loads(raw)
     except ValueError:
@@ -287,6 +414,9 @@ def verify_l2(item, envelope):
     checks = []
 
     if verify:
+        unknown = sorted(set(verify.keys()) - ALLOWED_VERIFY_KEYS)
+        if unknown:
+            checks.append((False, f"verify 包含未知键({','.join(unknown)})"))
         if "expected_exit_code" in verify:
             want_rc = verify["expected_exit_code"]
             ok = env.get("exit_code") == want_rc
@@ -303,10 +433,13 @@ def verify_l2(item, envelope):
             ok = str(needle) not in final_text
             checks.append((ok, f"not_contains({needle!r})={'OK' if ok else 'HIT'}"))
         for pattern in verify.get("regex") or []:
-            ok = re.search(str(pattern), final_text, re.MULTILINE) is not None
-            checks.append((ok, f"regex({pattern!r})={'OK' if ok else 'MISS'}"))
+            try:
+                ok = re.search(str(pattern), final_text, re.MULTILINE) is not None
+                checks.append((ok, f"regex({pattern!r})={'OK' if ok else 'MISS'}"))
+            except re.error as exc:
+                checks.append((False, f"regex_invalid({pattern!r}: {exc})"))
 
-    if expected is not None and not checks:
+    if expected is not None:
         if isinstance(expected, str):
             ok = expected.strip() in final_text
             checks.append((ok, f"expected_str={'OK' if ok else 'MISS'}"))
@@ -324,6 +457,9 @@ def verify_l2(item, envelope):
         else:
             ok = str(expected) in final_text
             checks.append((ok, f"expected_scalar={'OK' if ok else 'MISS'}"))
+
+    if not checks:
+        return None, "verify 未产生有效断言（跳过 task_pass）"
 
     passed = all(ok for ok, _ in checks)
     reason = "; ".join(desc for _, desc in checks)

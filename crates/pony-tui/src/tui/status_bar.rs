@@ -58,7 +58,7 @@ pub struct TaskGlance {
 pub(crate) const GLANCE_REFRESH_MS: u64 = 500;
 
 
-/// 统计队友花名册的 `(running, attention)` 计数（与 `teammate_status_glyph` 同口径，剔除宿主 `lead`）。
+/// 统计队友花名册的 `(running, attention)` 计数（与 `teammate_status_visual` 同口径，剔除宿主 `lead`）。
 pub(crate) fn count_teammate_glance(entries: &[AgentRosterEntry]) -> (usize, usize) {
     let mut agents_running = 0usize;
     let mut agents_attention = 0usize;

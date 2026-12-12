@@ -501,7 +501,7 @@ fn status_line_dynamic_middle_budget_respects_overflow_and_narrow_drop_order() {
 
 
 /// 回归守卫：Ctrl+T 任务抽屉四个页签（Goal / Tasks / Agents / Jobs）中的完成态勾选图标
-/// 必须统一使用非 Emoji 文本字符 `✓`（U+2713）且前景色恒为 `theme::CHECK`（灰），
+/// 必须统一使用非 Emoji 文本字符 `✓`（U+2713），其中 Agents 页签为清晰浅灰 `theme::INK_SOFT`，其余页签为 `theme::CHECK`（灰），
 /// 禁止出现 `✔`（U+2714，在 macOS/Windows 等终端会被渲染为紫色/彩色 Emoji 而忽略 ANSI 灰色）。
 #[test]
 fn task_center_all_tabs_render_completed_check_as_non_emoji_gray() {
@@ -546,10 +546,15 @@ fn task_center_all_tabs_render_completed_check_as_non_emoji_gray() {
                 );
                 if span.content.contains('✓') {
                     saw_check = true;
+                    let expected_fg = if tab == TaskCenterTab::Agents {
+                        theme::INK_SOFT
+                    } else {
+                        theme::CHECK
+                    };
                     assert_eq!(
                         span.style.fg,
-                        Some(theme::CHECK),
-                        "{tab:?} 页签的 `✓` 图标必须使用灰色 theme::CHECK，实际 style={:?}",
+                        Some(expected_fg),
+                        "{tab:?} 页签的 `✓` 图标必须使用预期浅灰/灰阶色，实际 style={:?}",
                         span.style
                     );
                 }
@@ -557,4 +562,332 @@ fn task_center_all_tabs_render_completed_check_as_non_emoji_gray() {
         }
         assert!(saw_check, "{tab:?} 页签应渲染至少一个完成态 `✓` 图标");
     }
+}
+
+#[test]
+fn goal_tab_and_panel_hide_rounds_stopped_when_completed_or_paused() {
+    let reason = pony_agent_core::agent::goal::GoalRoundStopReason::TurnSuspended;
+    for phase in [GoalPhase::Completed, GoalPhase::Paused] {
+        let mut state = TuiState::default();
+        state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Goal));
+        let mut goal = TuiGoal::new("g-1".into(), "完成任务".into(), Some(5));
+        goal.phase = phase;
+        goal.round_count = 2;
+        state.goal_state = Some(goal);
+        state.goal_rounds_stopped = Some(reason.clone());
+
+        let drawer_text: String = task_center::content_lines(&state)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !drawer_text.contains(&reason.visible_line()),
+            "{phase:?} 态下 Goal 抽屉不得显示残留的续轮停止行: {drawer_text}"
+        );
+        let panel_text = goal_panel::render_lines(&state).join("\n");
+        assert!(
+            !panel_text.contains(&reason.visible_line()),
+            "{phase:?} 态下 Ctrl+G 面板不得显示残留的续轮停止行: {panel_text}"
+        );
+    }
+
+    // set_goal 切到 Completed/Paused 以及 clear_goal_banner 都应清理 goal_rounds_stopped
+    let mut state = TuiState::default();
+    state.goal_rounds_stopped = Some(reason.clone());
+    let mut paused_goal = TuiGoal::new("g-2".into(), "暂停".into(), Some(5));
+    paused_goal.phase = GoalPhase::Paused;
+    paused_goal.round_count = 1;
+    state.set_goal(paused_goal);
+    assert!(state.goal_rounds_stopped.is_none());
+
+    state.goal_rounds_stopped = Some(reason);
+    state.clear_goal_banner();
+    assert!(state.goal_rounds_stopped.is_none());
+}
+
+#[test]
+fn agents_tab_animates_4dot_braille_hides_inbox_emoji_and_uses_trailing_labels() {
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+        target: "tm-1".into(),
+        name: "coder".into(),
+        role: "dev".into(),
+        status: "running".into(),
+        pending_inbox: 3,
+        driving: true,
+        session_id: Some("sess-1".into()),
+    }]));
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "sub-done".into(),
+        description: "清理代码".into(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+        started_at_ms: 0,
+        error: None,
+    }];
+
+    state.spinner_tick = 0;
+    let lines_t0 = task_center::content_lines(&state);
+    let coder_t0 = lines_t0.iter().find(|(t, _)| t.contains("coder")).unwrap().0.clone();
+    assert!(coder_t0.starts_with("⣾ "), "tick=0 应为 4 点高盲文帧 ⣾: {coder_t0}");
+    assert!(coder_t0.ends_with(" · 运行中"), "后方应只显示纯中文状态标签: {coder_t0}");
+    assert!(!coder_t0.contains('✉'), "不得显示尾部 ✉ 图标: {coder_t0}");
+
+    state.spinner_tick = 3;
+    let lines_t3 = task_center::content_lines(&state);
+    let coder_t3 = lines_t3.iter().find(|(t, _)| t.contains("coder")).unwrap().0.clone();
+    assert!(coder_t3.starts_with("⢿ "), "tick=3 应切到第 4 帧 ⢿: {coder_t3}");
+
+    let sub_done = lines_t0.iter().find(|(t, _)| t.contains("清理代码")).unwrap().0.clone();
+    assert!(sub_done.starts_with("✓ "));
+    assert!(sub_done.ends_with(" · 已完成"));
+    assert!(task_center::has_running_agents_in_drawer(&state));
+}
+
+#[test]
+fn task_center_selection_has_no_leading_bar_and_highlights_full_row() {
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    state.subagent_runs = vec![
+        SubagentViewRow {
+            session_id: "sub-1".into(),
+            description: "第一条".into(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+            started_at_ms: 0,
+            error: None,
+        },
+        SubagentViewRow {
+            session_id: "sub-2".into(),
+            description: "第二条".into(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+            started_at_ms: 0,
+            error: None,
+        },
+    ];
+
+    // 选中第 0 行与第 1 行时，两行文本内容与前缀列宽完全不变（无 ▏ 抖动）
+    let before = task_center::content_lines(&state);
+    let row0_sel = before.iter().find(|(t, _)| t.contains("第一条")).unwrap().0.clone();
+    assert!(!row0_sel.contains('▏'), "选中行不得包含前方竖线 ▏: {row0_sel}");
+
+    task_center::move_selection(&mut state, 1);
+    let after = task_center::content_lines(&state);
+    let row0_unsel = after.iter().find(|(t, _)| t.contains("第一条")).unwrap().0.clone();
+    assert_eq!(row0_sel, row0_unsel, "切换选中态时行文本与列位置不得发生任何偏移");
+
+    // 渲染到测试终端，确认选中行整行铺满 SURFACE_SEL 底色
+    let backend = ratatui::backend::TestBackend::new(60, 10);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
+    terminal
+        .draw(|f| {
+            let _ = task_center::render_with_hit_map(f, f.area(), &state);
+        })
+        .expect("渲染抽屉");
+    let buf = terminal.backend().buffer();
+    let mut found_selected_bg = false;
+    for y in 0..10 {
+        let row_str: String = (0..60).map(|x| buf[(x, y)].symbol()).collect();
+        let compact: String = row_str.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.contains("第二条") {
+            found_selected_bg = true;
+            assert!(!row_str.contains('▏'));
+            let mut x = 0u16;
+            while x < 60 {
+                let cell = &buf[(x, y)];
+                assert_eq!(
+                    cell.bg,
+                    theme::SURFACE_SEL,
+                    "选中行第 {x} 列应铺满 SURFACE_SEL 底色"
+                );
+                let step = Span::raw(cell.symbol()).width().max(1) as u16;
+                x = x.saturating_add(step);
+            }
+        }
+    }
+    assert!(found_selected_bg, "未在渲染缓冲中找到选中的第二条");
+}
+
+#[test]
+fn late_goal_rounds_stopped_ignored_when_paused_or_completed_and_cleared_on_resume() {
+    let reason = pony_agent_core::agent::goal::GoalRoundStopReason::Cancelled;
+    for phase in [GoalPhase::Completed, GoalPhase::Paused] {
+        let mut state = TuiState::default();
+        let mut goal = TuiGoal::new("g-late".into(), "目标".into(), Some(5));
+        goal.phase = phase;
+        state.set_goal(goal);
+        state.status_text = "目标已更新".into();
+
+        state.apply_goal_rounds_stopped(reason.clone(), reason.visible_line());
+        assert!(
+            state.goal_rounds_stopped.is_none(),
+            "{phase:?} 态收到迟到 GoalRoundsStopped 不得回写 goal_rounds_stopped"
+        );
+        assert_eq!(
+            state.status_text, "目标已更新",
+            "{phase:?} 态收到迟到 GoalRoundsStopped 不得覆盖 status_text"
+        );
+    }
+
+    // Blocked 态仍展示停止原因；从 Blocked 切回 Active（resume）或切换新目标 id 时应清空旧原因
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Goal));
+    let mut blocked = TuiGoal::new("g-blk".into(), "阻塞目标".into(), Some(5));
+    blocked.phase = GoalPhase::Blocked;
+    state.set_goal(blocked);
+    state.apply_goal_rounds_stopped(reason.clone(), reason.visible_line());
+    let blocked_text: String = task_center::content_lines(&state)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(blocked_text.contains(&reason.visible_line()));
+
+    let active_resumed = TuiGoal::new("g-blk".into(), "阻塞目标".into(), Some(5));
+    state.set_goal(active_resumed);
+    assert!(state.goal_rounds_stopped.is_none(), "从非 Active 切回 Active 必须清空旧停止原因");
+}
+
+#[test]
+fn drawer_running_clock_excludes_waiting_approval_and_failed_driving_teammates() {
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+        target: "tm-fail".into(),
+        name: "failed-dev".into(),
+        role: "dev".into(),
+        status: "failed".into(),
+        pending_inbox: 0,
+        driving: true,
+        session_id: Some("sess-fail".into()),
+    }]));
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "sub-wait".into(),
+        description: "等待审批".into(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval,
+        started_at_ms: 0,
+        error: None,
+    }];
+    assert!(
+        !task_center::has_running_agents_in_drawer(&state),
+        "静态 WaitingApproval 与 failed+driving 队友不应触发 160ms 空转"
+    );
+}
+
+#[test]
+fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    state.spinner_tick = 2;
+    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+        target: "tm-done".into(),
+        name: "reviewer".into(),
+        role: "review".into(),
+        status: "completed".into(),
+        pending_inbox: 2,
+        driving: false,
+        session_id: Some("sess-done".into()),
+    }]));
+    state.subagent_runs = vec![
+        SubagentViewRow {
+            session_id: "sub-err".into(),
+            description: "拉取代码".into(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::Failed,
+            started_at_ms: 0,
+            error: Some("timeout".into()),
+        },
+        SubagentViewRow {
+            session_id: "sub-fail-empty".into(),
+            description: "空错误失败".into(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::Failed,
+            started_at_ms: 0,
+            error: None,
+        },
+    ];
+    state.acp_delegates = vec![AcpDelegateRow {
+        delegate_id: 1,
+        agent_id: "codex".into(),
+        acp_session_id: "acp-1".into(),
+        host_session_id: None,
+        cwd: "/tmp/repo".into(),
+        started_at_ms: 0,
+        description: Some("修复脚本".into()),
+    }];
+
+    let lines = task_center::content_lines(&state);
+    let find = |needle: &str| {
+        lines
+            .iter()
+            .find(|(t, _)| t.contains(needle))
+            .unwrap()
+            .0
+            .clone()
+    };
+    let rev = find("reviewer");
+    assert!(rev.starts_with("✓ ") && rev.ends_with(" · 已完成") && !rev.contains('✉'), "{rev}");
+    assert!(find("拉取代码").ends_with(" · 失败：timeout"));
+    assert!(find("空错误失败").ends_with(" · 失败"));
+    let acp = find("修复脚本");
+    assert!(acp.starts_with("⣻ ") && acp.ends_with(" · 运行中"), "{acp}");
+}
+
+#[test]
+fn jobs_tab_and_cjk_wrapped_selection_have_full_row_highlight_and_readable_fg() {
+    // 1) Jobs 页签无 ▏、零偏移、选中行整行铺满 SURFACE_SEL 且 GHOST 提亮为 MUTED
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Jobs));
+    let mut j1 = job_row("job-1", jobs_panel::JobStatus::Running);
+    j1.description = Some("构建任务一".into());
+    let mut j2 = job_row("job-2", jobs_panel::JobStatus::Completed);
+    j2.description = Some("测试任务二".into());
+    state.jobs_state = Some(jobs_panel::JobsViewState {
+        jobs: vec![j1, j2],
+    });
+    let row0_sel = task_center::content_lines(&state)
+        .into_iter()
+        .find(|(t, _)| t.contains("构建任务一"))
+        .unwrap()
+        .0;
+    assert!(!row0_sel.contains('▏'));
+    task_center::move_selection(&mut state, 1);
+    let row0_unsel = task_center::content_lines(&state)
+        .into_iter()
+        .find(|(t, _)| t.contains("构建任务一"))
+        .unwrap()
+        .0;
+    assert_eq!(row0_sel, row0_unsel);
+
+    // 2) 窄宽度下 CJK 长文案折行，每一条续行均铺满 SURFACE_SEL 且不出现 GHOST 低对比度前景
+    let mut narrow_state = TuiState::default();
+    narrow_state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    narrow_state.subagent_runs = vec![SubagentViewRow {
+        session_id: "sub-cjk".into(),
+        description: "这是一段非常长的中文子智能体任务描述用来触发窄终端折行".into(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+        started_at_ms: 1,
+        error: None,
+    }];
+    let backend = ratatui::backend::TestBackend::new(28, 12);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建窄终端");
+    terminal
+        .draw(|f| {
+            let _ = task_center::render_with_hit_map(f, f.area(), &narrow_state);
+        })
+        .expect("渲染窄抽屉");
+    let buf = terminal.backend().buffer();
+    let mut highlighted_rows = 0usize;
+    for y in 0..12 {
+        if buf[(0, y)].bg == theme::SURFACE_SEL {
+            highlighted_rows += 1;
+            let mut x = 0u16;
+            while x < 28 {
+                let cell = &buf[(x, y)];
+                assert_eq!(cell.bg, theme::SURFACE_SEL);
+                assert_ne!(cell.fg, theme::GHOST, "选中行内不应残留低对比度 theme::GHOST");
+                let step = Span::raw(cell.symbol()).width().max(1) as u16;
+                x = x.saturating_add(step);
+            }
+        }
+    }
+    assert!(highlighted_rows >= 2, "长中文描述在 28 列宽下应折为多行且每行均高亮，实际 {highlighted_rows}");
 }

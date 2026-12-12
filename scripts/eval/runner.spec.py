@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""端到端自测：真实 lf 门面（lf-trace + lf-eval）+ 评估 Runner + 本地 Mock Langfuse v3 Server。
+"""端到端自测 + scoring.py 边界单测（零第三方依赖）。
 
-验证完整闭环：
-  1. `runner.py sync-configs` 幂等同步 9 条 score-configs（首次 create=9，二次 unchanged=9）
-  2. `runner.py run` 从 Mock Langfuse 拉取 2 条用例（1 条健康通过、1 条工具死循环+高上下文）
-     → 驱动 Mock 无头 agent 写入 `pony.headless.result.v1`
-     → `lf trace ls --session` / `lf trace get` 拉回真实观察树
-     → 计算 L1 规则体检与 L2 验收分
-     → `lf eval run bind` + `lf eval score batch` 写回 Mock Langfuse
-  3. 校验 Mock Langfuse 落库的 run bind、BOOLEAN (1/0)、NUMERIC、CATEGORICAL 分数与预期完全一致
-  4. `runner.py score-trace <id> --push` 独立对已有 trace 打分并写回
+覆盖：
+  1. `runner.py sync-configs --json` 输出严格合法 JSON，首次 create=9，二次 unchanged=9；
+  2. `runner.py run` 过滤 `ARCHIVED` 用例、拉取 `configId` 并透传给 CATEGORICAL/BOOLEAN 分数、
+     注入 `PONY_OTEL_FORCE_REPORT=1`、支持 `--json` 放在子命令后与 `--fail-on-error` 退出码；
+  3. `runner.py score-trace <id> --push` 独立打分并校验根 span 失败检测；
+  4. `scoring.py` 核心边界单测：离线 `tool_calls` 不误报死循环、`llm.context.ratio > 1.0` 超窗必报、
+     周期 2 交替死循环检测、Markdown 代码块 JSON L2 解析、`verify` 拼错键不白给 PASS、
+     `True != 1` 类型严格匹配、非法正则不崩溃、`non_zero_exit` 不误计高报错率。
 """
 
 import base64
@@ -28,6 +27,12 @@ REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 RUNNER_PY = os.path.join(SCRIPT_DIR, "runner.py")
 LF_BIN = os.path.join(REPO_ROOT, ".agents", "skills", "langfuse-eval", "bin", "lf")
 
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from scoring import evaluate_l1, verify_l2  # noqa: E402
+
+TEST_DATASET = "eval-selftest-20261211T000000"
 TEST_PUB = "pk-mock-selftest"
 TEST_SEC = "sk-mock-selftest"
 TEST_EVAL_TOKEN = "eval-token-mock-selftest"
@@ -37,16 +42,16 @@ EXPECTED_BASIC = "Basic " + base64.b64encode(f"{TEST_PUB}:{TEST_SEC}".encode()).
 class MockLangfuseState:
     def __init__(self):
         self.datasets = {
-            "pony-harness-selftest": {
+            TEST_DATASET: {
                 "id": "ds_001",
-                "name": "pony-harness-selftest",
+                "name": TEST_DATASET,
                 "updatedAt": "2026-12-11T00:00:00Z",
             }
         }
         self.items = [
             {
                 "id": "item_ok",
-                "datasetName": "pony-harness-selftest",
+                "datasetName": TEST_DATASET,
                 "status": "ACTIVE",
                 "input": {"prompt": "CASE_OK: compute 17 * 23"},
                 "expectedOutput": "391",
@@ -54,10 +59,18 @@ class MockLangfuseState:
             },
             {
                 "id": "item_loop",
-                "datasetName": "pony-harness-selftest",
+                "datasetName": TEST_DATASET,
                 "status": "ACTIVE",
                 "input": {"prompt": "CASE_LOOP: trigger repeated tool calls"},
                 "expectedOutput": {"status": "ok"},
+                "metadata": {},
+            },
+            {
+                "id": "item_archived",
+                "datasetName": TEST_DATASET,
+                "status": "ARCHIVED",
+                "input": {"prompt": "CASE_ARCHIVED: must be skipped"},
+                "expectedOutput": "never",
                 "metadata": {},
             },
         ]
@@ -65,6 +78,7 @@ class MockLangfuseState:
             "tr_ok_001": {
                 "id": "tr_ok_001",
                 "name": "pony-agent#turn-1",
+                "timestamp": "2026-12-11T00:00:05Z",
                 "sessionId": "sess_case_ok",
                 "latency": 1.25,
                 "observations": [
@@ -73,7 +87,7 @@ class MockLangfuseState:
                         "type": "GENERATION",
                         "name": "llm.chat",
                         "startTime": "2026-12-11T00:00:01Z",
-                        "usage": {"input": 500, "output": 120},
+                        "usageDetails": {"input": 500, "output": 120},
                         "metadata": {
                             "attributes": {
                                 "llm.context.ratio": 0.22,
@@ -95,6 +109,7 @@ class MockLangfuseState:
             "tr_loop_002": {
                 "id": "tr_loop_002",
                 "name": "pony-agent#turn-2",
+                "timestamp": "2026-12-11T00:01:10Z",
                 "sessionId": "sess_case_loop",
                 "latency": 4.8,
                 "observations": [
@@ -106,7 +121,7 @@ class MockLangfuseState:
                         "usage": {"input": 3000, "output": 400},
                         "metadata": {
                             "attributes": {
-                                "llm.context.ratio": 0.91,
+                                "llm.context.ratio": 1.08,
                                 "llm.context.cache_hit_ratio": 0.15,
                             }
                         },
@@ -128,6 +143,24 @@ class MockLangfuseState:
                         },
                     }
                     for i in range(4)
+                ],
+            },
+            "tr_root_err_003": {
+                "id": "tr_root_err_003",
+                "name": "pony-agent#turn-3",
+                "timestamp": "2026-12-11T00:02:00Z",
+                "sessionId": "sess_root_err",
+                "latency": 0.9,
+                "observations": [
+                    {
+                        "id": "obs_root_err",
+                        "type": "SPAN",
+                        "name": "agent.turn",
+                        "startTime": "2026-12-11T00:02:00Z",
+                        "level": "ERROR",
+                        "statusMessage": "provider_timeout",
+                        "metadata": {"attributes": {"agent.turn.outcome": "error"}},
+                    }
                 ],
             },
         }
@@ -252,7 +285,7 @@ def make_handler(state):
 
 
 MOCK_AGENT_SCRIPT = """#!/usr/bin/env python3
-import argparse, json, sys
+import argparse, json, os, sys
 
 p = argparse.ArgumentParser()
 p.add_argument("-p", required=True)
@@ -262,6 +295,8 @@ p.add_argument("--permission-mode")
 p.add_argument("--timeout-secs")
 p.add_argument("--workspace")
 args = p.parse_args()
+
+assert os.environ.get("PONY_OTEL_FORCE_REPORT") == "1", "expected PONY_OTEL_FORCE_REPORT=1 in online mode"
 
 if "CASE_OK" in args.p:
     env = {
@@ -276,7 +311,6 @@ if "CASE_OK" in args.p:
         "duration_ms": 1250,
         "failure_reason": None,
     }
-    rc = 0
 else:
     env = {
         "schema": "pony.headless.result.v1",
@@ -290,15 +324,87 @@ else:
         "duration_ms": 4800,
         "failure_reason": None,
     }
-    rc = 0
 
 with open(args.result_json, "w", encoding="utf-8") as fh:
     json.dump(env, fh)
-sys.exit(rc)
+sys.exit(0)
 """
 
 
+def run_scoring_unit_tests():
+    # 1) 离线 envelope.tool_calls 连续 3 次 read_file 不应误报死循环
+    offline_env = {
+        "status": "completed",
+        "exit_code": 0,
+        "tool_calls": [
+            {"name": "read_file", "status": "ok"},
+            {"name": "read_file", "status": "ok"},
+            {"name": "read_file", "status": "ok"},
+        ],
+        "usage": {"input_tokens": 100, "output_tokens": 20},
+        "duration_ms": 500,
+    }
+    res = evaluate_l1("local:1", envelope=offline_env, trace=None)
+    assert res["metrics"]["loop_count"] == 0, res
+    assert res["metrics"].get("loop_check_degraded") is True, res
+    assert res["verdict"] == "pass", res
+
+    # 2) 周期 2 交替死循环 A->B->A->B->A->B 必检出
+    alt_trace = {
+        "observations": [
+            {
+                "id": f"o{i}",
+                "type": "TOOL",
+                "name": "edit" if i % 2 == 0 else "test",
+                "startTime": f"2026-12-11T00:00:0{i}Z",
+                "input": {"f": "a.rs"} if i % 2 == 0 else {"cmd": "cargo test"},
+                "level": "DEFAULT",
+                "metadata": {},
+            }
+            for i in range(6)
+        ]
+    }
+    alt_res = evaluate_l1("tr:alt", envelope=None, trace=alt_trace)
+    assert alt_res["metrics"]["loop_count"] == 1 and alt_res["verdict"] == "fail", alt_res
+
+    # 3) non_zero_exit 不计入工具报错率
+    grep_trace = {
+        "observations": [
+            {
+                "id": "g1",
+                "type": "TOOL",
+                "name": "bash",
+                "startTime": "2026-12-11T00:00:01Z",
+                "input": {"cmd": "grep foo bar"},
+                "level": "ERROR",
+                "metadata": {"attributes": {"agent.tool.error": "non_zero_exit"}},
+            }
+        ]
+    }
+    grep_res = evaluate_l1("tr:grep", envelope=None, trace=grep_trace)
+    assert grep_res["metrics"]["tool_error_rate"] == 0.0 and grep_res["verdict"] == "pass", grep_res
+
+    # 4) L2 Markdown 代码块 JSON 解析通过
+    ok, _ = verify_l2(
+        {"expectedOutput": {"status": "ok", "count": 1}},
+        {"final_text": '```json\n{"status": "ok", "count": 1}\n```'},
+    )
+    assert ok is True
+
+    # 5) L2 True != 1 严格类型区分
+    ok_bool, _ = verify_l2({"expectedOutput": {"count": True}}, {"final_text": '{"count": 1}'})
+    assert ok_bool is False
+
+    # 6) L2 verify 拼错键不白给 PASS；非法正则不崩溃
+    ok_typo, reason_typo = verify_l2({"metadata": {"verify": {"typo_key": ["x"]}}}, {"final_text": "x"})
+    assert ok_typo is False and "未知键" in reason_typo
+    ok_re, reason_re = verify_l2({"metadata": {"verify": {"regex": ["[unclosed"]}}}, {"final_text": "x"})
+    assert ok_re is False and "regex_invalid" in reason_re
+
+
 def main():
+    run_scoring_unit_tests()
+
     state = MockLangfuseState()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
     port = server.server_address[1]
@@ -319,28 +425,30 @@ def main():
             env["LANGFUSE_TRACE_HOST"] = f"http://127.0.0.1:{port}"
             env["LANGFUSE_EVAL_HOST"] = f"http://127.0.0.1:{port}/eval"
 
-            # 1) sync-configs 首次建 9 条，二次全 unchanged
+            # 1) sync-configs --json（放子命令后）输出必须是严格合法 JSON，首次建 9 条，二次全 unchanged
             p1 = subprocess.run(
-                [sys.executable, RUNNER_PY, "--lf-bin", LF_BIN, "--json", "sync-configs"],
+                [sys.executable, RUNNER_PY, "--lf-bin", LF_BIN, "sync-configs", "--json"],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
                 check=True,
             )
-            assert len(state.score_configs) == 9, f"expected 9 score configs, got {len(state.score_configs)}"
+            sync1 = json.loads(p1.stdout)
+            assert sync1["created"] == 9 and len(state.score_configs) == 9, sync1
 
             p2 = subprocess.run(
-                [sys.executable, RUNNER_PY, "--lf-bin", LF_BIN, "--json", "sync-configs"],
+                [sys.executable, RUNNER_PY, "--lf-bin", LF_BIN, "sync-configs", "--json"],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
                 check=True,
             )
-            assert len(state.score_configs) == 9, "second sync-configs must be idempotent"
+            sync2 = json.loads(p2.stdout)
+            assert sync2["unchanged"] == 9 and len(state.score_configs) == 9, sync2
 
-            # 2) run 完整闭环
+            # 2) run 完整闭环（含 ARCHIVED 过滤、configId 透传、--json 放子命令后、--fail-on-error 返回 1）
             report_path = os.path.join(tmpdir, "report.json")
             p_run = subprocess.run(
                 [
@@ -348,10 +456,9 @@ def main():
                     RUNNER_PY,
                     "--lf-bin",
                     LF_BIN,
-                    "--json",
                     "run",
                     "--dataset",
-                    "pony-harness-selftest",
+                    TEST_DATASET,
                     "--run",
                     "selftest-run-1",
                     "--agent-cmd",
@@ -362,37 +469,49 @@ def main():
                     "0.1",
                     "--report-out",
                     report_path,
+                    "--fail-on-error",
+                    "--json",
                 ],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
-                check=True,
             )
+            assert p_run.returncode == 1, f"expected exit 1 with --fail-on-error, got {p_run.returncode}: {p_run.stderr}"
             report = json.loads(p_run.stdout)
-            assert report["summary"]["total"] == 2, report
+            assert report["summary"]["total"] == 2, report  # ARCHIVED item skipped
             assert report["summary"]["l2_passed"] == 1 and report["summary"]["l2_checked"] == 2, report
             assert report["summary"]["l1_pass"] == 1 and report["summary"]["l1_fail"] == 1, report
-            assert len(state.run_items) == 2, f"expected 2 bound run items, got {state.run_items}"
+            assert len(state.run_items) == 2, state.run_items
 
-            # 校验写入 Mock Langfuse 的关键分数
+            # 校验写入 Mock Langfuse 的关键分数与 configId
             by_trace = {}
             for sc in state.scores:
                 by_trace.setdefault(sc["traceId"], {})[sc["name"]] = sc
 
             assert by_trace["tr_ok_001"]["eval.l2.task_pass"]["value"] == 1
+            assert by_trace["tr_ok_001"]["eval.l2.task_pass"].get("configId"), "missing configId on task_pass"
             assert by_trace["tr_ok_001"]["eval.l1.health_verdict"]["value"] == "pass"
-            assert by_trace["tr_ok_001"]["eval.l1.loop_count"]["value"] == 0
+            assert by_trace["tr_ok_001"]["eval.l1.health_verdict"].get("configId"), "missing configId on verdict"
+            assert by_trace["tr_ok_001"]["eval.l1.total_tokens"]["value"] == 620  # via usageDetails
 
             assert by_trace["tr_loop_002"]["eval.l2.task_pass"]["value"] == 0
-            assert by_trace["tr_loop_002"]["eval.l1.loop_count"]["value"] == 2  # 4 consecutive calls -> 2 loops beyond threshold=3
-            assert by_trace["tr_loop_002"]["eval.l1.context_peak"]["value"] == 0.91
+            assert by_trace["tr_loop_002"]["eval.l1.loop_count"]["value"] == 2
+            assert by_trace["tr_loop_002"]["eval.l1.context_peak"]["value"] == 1.08  # >1.0 overflow caught!
             assert by_trace["tr_loop_002"]["eval.l1.health_verdict"]["value"] == "fail"
 
-            # 3) score-trace 独立对已有 trace 打分并写回
-            before_scores = len(state.scores)
+            # 3) score-trace 对根 span 失败的 trace 必判 fail
             p_st = subprocess.run(
-                [sys.executable, RUNNER_PY, "--lf-bin", LF_BIN, "--json", "score-trace", "tr_loop_002", "--push"],
+                [
+                    sys.executable,
+                    RUNNER_PY,
+                    "--lf-bin",
+                    LF_BIN,
+                    "score-trace",
+                    "tr_root_err_003",
+                    "--push",
+                    "--json",
+                ],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -401,9 +520,9 @@ def main():
             )
             st_out = json.loads(p_st.stdout)
             assert st_out["pushed"] is True and st_out["verdict"] == "fail", st_out
-            assert len(state.scores) > before_scores
+            assert st_out["metrics"]["exit_ok"] is False, st_out
 
-            print("EVAL_RUNNER_E2E_SELFTEST_OK (configs=9, bound=2, scores=%d)" % len(state.scores))
+            print("EVAL_RUNNER_E2E_SELFTEST_OK (unit=6, configs=9, bound=2, scores=%d)" % len(state.scores))
     finally:
         server.shutdown()
 

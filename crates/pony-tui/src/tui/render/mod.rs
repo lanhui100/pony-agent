@@ -141,7 +141,8 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
 
     // ── 底部区块尺寸：色带（1 行顶部内边距 + 输入区）+ 紧贴的指标行 ──────────
     let composer_text_width = usize::from(content.width.saturating_sub(3).max(1));
-    let visual_lines = layout_input(&state.input_buffer, composer_text_width).len();
+    let composer_display = composer::composer_display_text(state);
+    let visual_lines = layout_input(&composer_display, composer_text_width).len();
     // wave-39 v3 R9：正文 + 1 行呼吸（单行输入 = 2 行）；色带 = input_h + 顶部内边距。
     // wave-39 v4 R13：删除独立 CANVAS 间距行，input_h 末行即色带内呼吸行 → 间距视觉 2 行收为 1 行。
     // wave-41：发送时 Composer 高度平滑衰减收拢，正文平滑展开，底部平稳下移。
