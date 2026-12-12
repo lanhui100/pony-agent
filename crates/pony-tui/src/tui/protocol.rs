@@ -545,15 +545,6 @@ impl SubagentViewRow {
         self.status.needs_attention()
     }
 
-    /// 行首状态符号（与任务看板同一套视觉语法：`●` 运行 / `✓` 完成 / `✘` 失败）。
-    pub fn glyph(&self) -> &'static str {
-        match self.status {
-            pony_agent_core::agent::orchestration::SubagentRunStatus::Running => "●",
-            pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval => "⏸",
-            pony_agent_core::agent::orchestration::SubagentRunStatus::Completed => "✓",
-            pony_agent_core::agent::orchestration::SubagentRunStatus::Failed => "✘",
-        }
-    }
 }
 
 // -----------------------------------------------------------------------------

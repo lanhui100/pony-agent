@@ -25,7 +25,7 @@ use super::{EventLoopCtx, KeyFlow};
 
 pub(super) fn handle_normal_enter(ctx: &mut EventLoopCtx<'_>) -> KeyFlow {
 // 行尾反斜杠 + Enter：换行（不给网关发送半句话）
-if ctx.state.input_buffer.ends_with('\\') {
+if ctx.state.ends_with_uncollapsed_backslash() {
     ctx.state.backspace();
     ctx.state.insert_newline();
     return KeyFlow::ContinueLoop;

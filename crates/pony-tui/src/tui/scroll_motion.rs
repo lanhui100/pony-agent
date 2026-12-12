@@ -34,6 +34,8 @@ const THINKING_FRAMES: &[&str] = &["·", "✢", "✦", "✢"];
 const RESPONDING_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const EXECUTING_FRAMES: &[&str] = &["◜", "◠", "◝", "◞", "◡", "◟"];
 const DEFAULT_SPINNER_FRAMES: &[&str] = &["·", "•", "●", "•"];
+/// 4 点高盲文旋转动效帧（用于任务抽屉中运行中 Agent 行首指示）。
+pub(crate) const AGENT_RUNNING_FRAMES: &[&str] = &["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 
 pub fn spinner_frame(tick: usize) -> &'static str {
     DEFAULT_SPINNER_FRAMES[tick % DEFAULT_SPINNER_FRAMES.len()]
@@ -54,4 +56,9 @@ pub fn mode_status_icon(mode: &RuntimeMode, tick: usize) -> &'static str {
 /// `msg.content.clone()` 构造了一个临时 `RuntimeMode::ExecutingTool(String)`（每帧一次正文拷贝）。
 pub(crate) fn executing_tool_frame(tick: usize) -> &'static str {
     EXECUTING_FRAMES[tick % EXECUTING_FRAMES.len()]
+}
+
+/// 任务抽屉中运行中 Agent 的 4 点高旋转动效帧。
+pub(crate) fn agent_running_frame(tick: usize) -> &'static str {
+    AGENT_RUNNING_FRAMES[tick % AGENT_RUNNING_FRAMES.len()]
 }
