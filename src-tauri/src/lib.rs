@@ -128,6 +128,7 @@ pub fn run() {
             team::team_spawn_teammate,
             team::team_interrupt_agent,
             team::team_drain_settlements,
+            team::team_requeue_settlements,
             jobs::job_list,
             jobs::job_output,
             jobs::job_kill,

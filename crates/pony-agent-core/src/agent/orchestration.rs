@@ -819,6 +819,10 @@ pub struct SubagentSettlementNotice {
 const MAX_SUBAGENT_RUNS: usize = 64;
 const MAX_SUBAGENT_SETTLEMENTS_PER_SESSION: usize = 64;
 const SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS: usize = 600;
+const SUBAGENT_ERROR_PREVIEW_MAX_CHARS: usize = 400;
+const SUBAGENT_DESC_MAX_CHARS: usize = 120;
+const SUBAGENT_SETTLEMENT_BATCH_MAX_CHARS: usize = 3_000;
+const TIMELINE_DESC_MAX_CHARS: usize = 28;
 
 fn truncate_preview(text: &str, max_chars: usize) -> Option<String> {
     let trimmed = text.trim();
@@ -843,12 +847,12 @@ fn classify_subagent_stop_reason(err: Option<&str>) -> &'static str {
     }
 }
 
-fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
-    let desc = if notice.description.trim().is_empty() {
-        "未命名子任务"
-    } else {
-        notice.description.trim()
-    };
+fn format_single_settlement_line_with_budget(
+    notice: &SubagentSettlementNotice,
+    preview_budget: Option<&mut usize>,
+) -> String {
+    let desc = truncate_preview(&notice.description, SUBAGENT_DESC_MAX_CHARS)
+        .unwrap_or_else(|| "未命名子任务".to_string());
     let status_label = match notice.stop_reason.as_str() {
         "completed" => "已完成",
         "waiting_approval" => "等待审批",
@@ -857,7 +861,11 @@ fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
         _ => "执行失败",
     };
     let mut detail = format!("- {}（{}）状态：{}", notice.subagent_id, desc, status_label);
-    if let Some(err) = notice.error.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(err) = notice
+        .error
+        .as_deref()
+        .and_then(|e| truncate_preview(e, SUBAGENT_ERROR_PREVIEW_MAX_CHARS))
+    {
         use std::fmt::Write;
         let _ = write!(detail, "\n  错误：{err}");
     }
@@ -868,11 +876,103 @@ fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
         .filter(|s| !s.is_empty())
     {
         use std::fmt::Write;
-        let _ = write!(detail, "\n  输出摘要：{preview}");
+        if let Some(remaining) = preview_budget {
+            let preview_len = preview.chars().count();
+            if *remaining == 0 {
+                detail.push_str("\n  输出摘要：（已达本批摘要上限，请按子智能体 ID 查阅完整输出）");
+            } else if preview_len <= *remaining {
+                *remaining -= preview_len;
+                let _ = write!(detail, "\n  输出摘要：{preview}");
+            } else {
+                let clipped: String = preview.chars().take(*remaining).collect();
+                *remaining = 0;
+                let _ = write!(detail, "\n  输出摘要：{clipped}…（已按本批上限截断）");
+            }
+        } else {
+            let _ = write!(detail, "\n  输出摘要：{preview}");
+        }
     } else if notice.stop_reason == "completed" {
         detail.push_str("\n  输出摘要：（无文本输出）");
     }
     detail
+}
+
+fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
+    format_single_settlement_line_with_budget(notice, None)
+}
+
+fn timeline_task_label(description: &str) -> String {
+    let collapsed = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return "后台任务".to_string();
+    }
+    if collapsed.chars().count() <= TIMELINE_DESC_MAX_CHARS {
+        collapsed
+    } else {
+        let mut s: String = collapsed.chars().take(TIMELINE_DESC_MAX_CHARS).collect();
+        s.push('…');
+        s
+    }
+}
+
+/// 面向用户的时间线系统条目文案（TUI 与 Desktop 共用单一真源）。
+///
+/// 刻意不暴露内部 `subagent_id`、“结算通知”“注入当前轮”等工程术语，
+/// 让用户在主会话时间线一眼看懂哪些后台任务已完成或出现异常。
+pub fn format_settlement_timeline_label(notices: &[SubagentSettlementNotice]) -> String {
+    if notices.is_empty() {
+        return String::new();
+    }
+    if notices.len() == 1 {
+        let n = &notices[0];
+        let name = timeline_task_label(&n.description);
+        return match n.stop_reason.as_str() {
+            "completed" => format!("✓ 「{name}」已完成，结果已交给主会话"),
+            "waiting_approval" => format!("⏳ 「{name}」等待你的审批"),
+            "timeout" => format!("✕ 「{name}」未完成（已超时），已通知主会话处理"),
+            "cancelled" => format!("○ 「{name}」已取消"),
+            _ => format!("✕ 「{name}」执行失败，已通知主会话处理"),
+        };
+    }
+    let total = notices.len();
+    let mut names: Vec<String> = notices
+        .iter()
+        .take(3)
+        .map(|n| timeline_task_label(&n.description))
+        .collect();
+    if total > 3 {
+        if let Some(last) = names.last_mut() {
+            last.push_str(" 等");
+        }
+    }
+    let joined_names = names.join("、");
+    let has_error = notices
+        .iter()
+        .any(|n| !matches!(n.stop_reason.as_str(), "completed" | "waiting_approval" | "cancelled"));
+    let has_approval = notices.iter().any(|n| n.stop_reason == "waiting_approval");
+    let has_cancelled = notices.iter().any(|n| n.stop_reason == "cancelled");
+    let all_cancelled = notices.iter().all(|n| n.stop_reason == "cancelled");
+
+    if all_cancelled {
+        format!("○ {total} 项后台任务已取消（{joined_names}）")
+    } else if has_error {
+        format!("✕ {total} 项后台任务已结束（{joined_names}，含异常），已通知主会话处理")
+    } else if has_approval {
+        format!("⏳ {total} 项后台任务有进展（{joined_names}），部分等待你的审批")
+    } else if has_cancelled {
+        format!("✓ {total} 项后台任务已结束（{joined_names}，含已取消），结果已交给主会话")
+    } else {
+        format!("✓ {total} 项后台任务已完成（{joined_names}），结果已交给主会话")
+    }
+}
+
+/// 判断该批结算通知是否需要自动唤醒空闲的主会话。
+///
+/// 仅包含「已取消」或「等待审批」时无需自动消耗一轮模型调用。
+pub fn settlement_notices_need_lead_wakeup(notices: &[SubagentSettlementNotice]) -> bool {
+    notices
+        .iter()
+        .any(|n| !matches!(n.stop_reason.as_str(), "cancelled" | "waiting_approval"))
 }
 
 /// 后台子代理结算通知的**唯一 header 前缀**。
@@ -882,13 +982,17 @@ fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
 /// 落成的主会话 user 消息，其文本里的 `/name` 绝不能被当成用户手势。
 pub const SUBAGENT_SETTLEMENT_HEADER: &str = "[子智能体结算通知]";
 
-/// 将一条或多条子智能体结算通知格式化为父会话可直接消费的通知消息。
+/// 将一条或多条子智能体结算通知格式化为父会话可直接消费的通知消息（带合批字符预算上限）。
 pub fn format_subagent_settlement_message(notices: &[SubagentSettlementNotice]) -> String {
     let mut out = format!(
         "{SUBAGENT_SETTLEMENT_HEADER}\n以下后台子智能体已结束，请根据结果继续处理或汇总：\n"
     );
+    let mut preview_budget = SUBAGENT_SETTLEMENT_BATCH_MAX_CHARS;
     for notice in notices {
-        out.push_str(&format_single_settlement_line(notice));
+        out.push_str(&format_single_settlement_line_with_budget(
+            notice,
+            Some(&mut preview_budget),
+        ));
         out.push('\n');
     }
     out.trim_end().to_string()

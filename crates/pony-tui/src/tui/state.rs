@@ -73,6 +73,8 @@ pub enum UiEvent {
     StreamReasoning(String),
     StreamToolCall(String),
     StreamToolResult(String),
+    /// 后台子智能体/队友在步边界完成结算：向主会话时间线写入一条面向用户的系统条目。
+    SubagentSettled(String),
     /// B116：工具往返把新内容追加进**下一跳请求表面**（估算 token 数）。
     ///
     /// 唯一生产点：`TuiTurnSink` 在工具结果事件上按 `agent::session` 的估算纯函数算出；
@@ -471,6 +473,15 @@ impl Default for RenderCache {
     }
 }
 
+/// 空闲态子智能体结算自动唤醒策略（用枚举避免 struct_excessive_bools）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettlementAutoWakePolicy {
+    /// 允许在主会话空闲时自动唤醒新一轮汇总。
+    Allowed,
+    /// 用户刚主动停止本轮（Esc），仅在时间线记账，不自动拉起新一轮，直至用户再次发消息。
+    SuppressedAfterUserStop,
+}
+
 #[derive(Debug, Clone)]
 #[expect(clippy::struct_excessive_bools, reason = "TUI 核心状态结构体承载既有开关位")]
 pub struct TuiState {
@@ -743,6 +754,8 @@ pub struct TuiState {
     /// 契约（流式期输入）：流式期间提交的消息排队快照（FIFO）；`Vec::new()` = 空队列。
     /// 元素为提交时刻的输入正文，调度口径见 `drain_next_queued`。
     pub queued_user_messages: Vec<String>,
+    /// 空闲态子智能体结算是否允许自动唤醒主会话。
+    pub settlement_wakeup: SettlementAutoWakePolicy,
     /// C23：队列反馈的**短时常驻**文案（C2 已入队 / C4 被拒 / C6 队列满）。
     ///
     /// 与 `status_notice` 的区别：后者在流式期按契约 P-5 被抑制；本字段由
@@ -881,6 +894,7 @@ impl Default for TuiState {
             return_session_id: None,
             sub_session: None,
             queued_user_messages: Vec::new(),
+            settlement_wakeup: SettlementAutoWakePolicy::Allowed,
             queue_notice: None,
             render_cache: RenderCache::default(),
         }
@@ -990,6 +1004,22 @@ impl TuiState {
         self.auto_scroll = true;
     }
 
+    /// 向主会话时间线插入一条面向用户的后台任务系统条目（不进入人类排队队列）。
+    /// 同时清空 `active_assistant_index`，确保下一跳助手正文落在该系统条目之后而非倒插前文。
+    pub fn push_subagent_settled_notice(&mut self, text: impl Into<String>) {
+        let content = text.into();
+        if content.trim().is_empty() {
+            return;
+        }
+        self.active_assistant_index = None;
+        self.messages.push(ChatMessage {
+            role: MessageRole::System,
+            content,
+            timestamp_ms: now_epoch_ms(),
+        });
+        self.auto_scroll = true;
+    }
+
     /// PA-171 C1/C2：续轮停止的**纯状态迁移** —— 只写状态行与结构化原因，**不写消息区**。
     ///
     /// 为什么不再往 `messages` 补一行：轮末已由 [`Self::push_settled_turn_summary`] 给出
@@ -1076,6 +1106,9 @@ impl TuiState {
         self.upstream_idle.reset();
         self.clear_switch_blocked_notice();
         self.transition_runtime_mode(RuntimeMode::Ready);
+        if stop_reason == Some("user") {
+            self.settlement_wakeup = SettlementAutoWakePolicy::SuppressedAfterUserStop;
+        }
         self.status_text = match stop_reason {
             Some("user") => "已停止（用户中断）".to_string(),
             _ => "已停止".to_string(),
@@ -1212,6 +1245,7 @@ impl TuiState {
         // 否则 `/clear` / `/resume` / 队友会话切换（均经本方法 + hydrate）后，上一条会话排的队
         // 会被自动派发进新会话（跨会话正文污染 + 与新会话 turn 交叠）。
         self.queued_user_messages.clear();
+        self.settlement_wakeup = SettlementAutoWakePolicy::Allowed;
         // C23：队列反馈文案同属会话作用域，复位时一并清空（否则「排队已满」会跨会话残留）。
         self.queue_notice = None;
         // wave-60 §C8/C9：会话作用域复位 ⇒ 停止请求态、当前流式轮与双击上膛一并失效。
@@ -2619,6 +2653,7 @@ impl TuiState {
     }
 
     pub fn add_user_message(&mut self, text: &str) {
+        self.settlement_wakeup = SettlementAutoWakePolicy::Allowed;
         self.active_assistant_index = None;
         self.messages.push(ChatMessage {
             role: MessageRole::User,
@@ -2765,6 +2800,7 @@ impl TuiState {
         // C13/C23（换 session 的另一个入口）：排队消息与队列反馈同属会话作用域，必须一并清空。
         // 否则旧会话排的队会被派发进新 session（正文污染 + 与新会话 turn 交叠）。
         self.queued_user_messages.clear();
+        self.settlement_wakeup = SettlementAutoWakePolicy::Allowed;
         self.queue_notice = None;
         self.turn_in_flight = false;
         // 状态行聚合文本同属会话作用域（旧会话的工具计数不得带进新会话）。

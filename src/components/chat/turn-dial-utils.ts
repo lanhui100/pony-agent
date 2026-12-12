@@ -16,7 +16,10 @@ export function clampText(text: string, limit: number): string {
 }
 
 export function formatTurnSummary(turn: TurnBucket, turnNumber: number): TurnDialSummary {
-  const userContent = turn.user?.content ?? "";
+  const userContent =
+    turn.user?.content ??
+    turn.systemNotices?.map((notice) => notice.content.trim()).filter(Boolean).join(" · ") ??
+    "";
   const assistantContent = turn.assistant?.content ?? "";
 
   return {

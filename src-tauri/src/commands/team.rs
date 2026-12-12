@@ -344,28 +344,58 @@ fn update_task_for_session(
 /// 一次调用取走全部并清空，重复调用不会重复投递同一条。
 ///
 /// Fail-closed：未提供宿主会话 id 时返回空结果对象，绝不跨会话取走他人通知；
-/// 返回形状始终为 `{"notices": [...], "message": "..."}`，前端无需做数组/对象异构分支。
+/// 返回形状始终为 `{"notices": [...], "message": "...", "displayText": "...", "needsWakeup": bool}`，前端无需做数组/对象异构分支。
 #[tauri::command]
 pub(crate) fn team_drain_settlements(session_id: Option<String>) -> Result<Value, String> {
     let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return serde_json::to_value(serde_json::json!({
             "notices": Vec::<pony_agent_core::agent::orchestration::SubagentSettlementNotice>::new(),
             "message": "",
+            "displayText": "",
+            "needsWakeup": false,
         }))
         .map_err(|e| e.to_string());
     };
     let notices =
         pony_agent_core::agent::orchestration::drain_subagent_settlements_for_session(sid);
-    let message = if notices.is_empty() {
-        String::new()
+    let (message, display_text, needs_wakeup) = if notices.is_empty() {
+        (String::new(), String::new(), false)
     } else {
-        pony_agent_core::agent::orchestration::format_subagent_settlement_message(&notices)
+        (
+            pony_agent_core::agent::orchestration::format_subagent_settlement_message(&notices),
+            pony_agent_core::agent::orchestration::format_settlement_timeline_label(&notices),
+            pony_agent_core::agent::orchestration::settlement_notices_need_lead_wakeup(&notices),
+        )
     };
     serde_json::to_value(serde_json::json!({
         "notices": notices,
         "message": message,
+        "displayText": display_text,
+        "needsWakeup": needs_wakeup,
     }))
     .map_err(|e| e.to_string())
+}
+
+/// 当桌面端拉取结算期间发生会话切换、用户抢先发送或进入历史视图时，
+/// 将尚未消费的结算通知按原宿主会话安全回放，避免通知与结果摘要丢失。
+/// Fail-closed：仅接受 `parent_session_id == session_id` 的条目。
+#[tauri::command]
+pub(crate) fn team_requeue_settlements(
+    session_id: Option<String>,
+    notices: Vec<pony_agent_core::agent::orchestration::SubagentSettlementNotice>,
+) -> Value {
+    let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return serde_json::json!({ "requeued": 0usize });
+    };
+    let mut requeued = 0usize;
+    for notice in notices {
+        if notice.parent_session_id.trim() != sid {
+            continue;
+        }
+        pony_agent_core::agent::orchestration::record_subagent_settlement(notice);
+        requeued += 1;
+    }
+    serde_json::json!({ "requeued": requeued })
 }
 
 #[cfg(test)]
@@ -442,10 +472,14 @@ mod tests {
         let missing = team_drain_settlements(None).expect("missing session returns ok object");
         assert_eq!(missing["notices"], serde_json::json!([]));
         assert_eq!(missing["message"], serde_json::json!(""));
+        assert_eq!(missing["displayText"], serde_json::json!(""));
+        assert_eq!(missing["needsWakeup"], serde_json::json!(false));
 
         let empty = team_drain_settlements(Some(host_a.clone())).expect("empty returns ok object");
         assert_eq!(empty["notices"], serde_json::json!([]));
         assert_eq!(empty["message"], serde_json::json!(""));
+        assert_eq!(empty["displayText"], serde_json::json!(""));
+        assert_eq!(empty["needsWakeup"], serde_json::json!(false));
 
         // 为 host_b 记录结算通知（经公开结算接口验证跨会话隔离与拉取即消费）
         let sub_id = unique_id("subagent");
@@ -473,11 +507,68 @@ mod tests {
             "actual message: {:?}",
             b_first["message"]
         );
+        assert!(
+            b_first["displayText"]
+                .as_str()
+                .is_some_and(|t| t.contains("desktop settle check") && t.contains("已完成")),
+            "actual displayText: {:?}",
+            b_first["displayText"]
+        );
+        assert_eq!(b_first["needsWakeup"], serde_json::json!(true));
 
         // 再次拉取必须已清空
-        let b_second = team_drain_settlements(Some(host_b)).expect("drain B second");
+        let b_second = team_drain_settlements(Some(host_b.clone())).expect("drain B second");
         assert_eq!(b_second["notices"], serde_json::json!([]));
         assert_eq!(b_second["message"], serde_json::json!(""));
+        assert_eq!(b_second["displayText"], serde_json::json!(""));
+        assert_eq!(b_second["needsWakeup"], serde_json::json!(false));
+
+        // 仅 cancelled 结算时 needsWakeup 必须为 false
+        pony_agent_core::agent::orchestration::record_subagent_settlement(
+            pony_agent_core::agent::orchestration::SubagentSettlementNotice {
+                parent_session_id: host_b.clone(),
+                subagent_id: unique_id("subagent-cancel"),
+                description: "cancelled bg task".to_string(),
+                stop_reason: "cancelled".to_string(),
+                output_preview: None,
+                error: None,
+                settled_at_ms: 2,
+            },
+        );
+        let b_cancelled = team_drain_settlements(Some(host_b.clone())).expect("drain B cancelled");
+        assert_eq!(b_cancelled["needsWakeup"], serde_json::json!(false));
+        assert!(
+            b_cancelled["displayText"]
+                .as_str()
+                .is_some_and(|t| t.contains("已取消")),
+            "actual displayText: {:?}",
+            b_cancelled["displayText"]
+        );
+
+        // requeue 必须 fail-closed 过滤跨会话条目，并允许原会话再次拉取
+        let foreign_notice = pony_agent_core::agent::orchestration::SubagentSettlementNotice {
+            parent_session_id: "other-session".to_string(),
+            subagent_id: unique_id("subagent-foreign"),
+            description: "foreign".to_string(),
+            stop_reason: "completed".to_string(),
+            output_preview: Some("nope".to_string()),
+            error: None,
+            settled_at_ms: 3,
+        };
+        let own_notice = pony_agent_core::agent::orchestration::SubagentSettlementNotice {
+            parent_session_id: host_b.clone(),
+            subagent_id: unique_id("subagent-requeue"),
+            description: "requeued bg task".to_string(),
+            stop_reason: "completed".to_string(),
+            output_preview: Some("restored".to_string()),
+            error: None,
+            settled_at_ms: 4,
+        };
+        let req_res = team_requeue_settlements(Some(host_b.clone()), vec![foreign_notice, own_notice]);
+        assert_eq!(req_res["requeued"], serde_json::json!(1));
+        let b_requeued = team_drain_settlements(Some(host_b)).expect("drain requeued");
+        assert_eq!(b_requeued["notices"].as_array().map(Vec::len), Some(1));
+        assert_eq!(b_requeued["needsWakeup"], serde_json::json!(true));
     }
 
     #[test]

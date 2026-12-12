@@ -83,7 +83,7 @@ export function normalizeMessageStateStatus(status?: MessageStateEntry["status"]
 }
 
 export function chatMessageFromMessageStateEntry(entry: MessageStateEntry): ChatMessage | null {
-  if (entry.role !== "user" && entry.role !== "assistant" && entry.role !== "tool") {
+  if (entry.role !== "user" && entry.role !== "assistant" && entry.role !== "tool" && entry.role !== "system") {
     return null;
   }
 
@@ -419,15 +419,32 @@ export function hydrateMessagesFromHistory(
   let turnIndex = 0;
   let restoredHistoryIndex = 0;
 
+  const systemMessagesByTurnId = new Map<string, ChatMessage[]>();
+
   for (const message of persistedMessages ?? []) {
-    if (message.role !== "tool") {
+    if (message.role === "tool") {
+      const turnMessages = toolMessagesByTurnId.get(message.turnId) ?? [];
+      turnMessages.push({ ...message });
+      toolMessagesByTurnId.set(message.turnId, turnMessages);
       continue;
     }
-
-    const turnMessages = toolMessagesByTurnId.get(message.turnId) ?? [];
-    turnMessages.push({ ...message });
-    toolMessagesByTurnId.set(message.turnId, turnMessages);
+    if (message.role === "system" && message.content.trim()) {
+      const turnNotices = systemMessagesByTurnId.get(message.turnId) ?? [];
+      turnNotices.push({ ...message });
+      systemMessagesByTurnId.set(message.turnId, turnNotices);
+    }
   }
+
+  const appendSystemMessagesForTurn = (turnId: string | null) => {
+    if (!turnId) {
+      return;
+    }
+    const systemMessages = systemMessagesByTurnId.get(turnId);
+    if (systemMessages?.length) {
+      messages.push(...systemMessages.map((message) => ({ ...message })));
+      systemMessagesByTurnId.delete(turnId);
+    }
+  };
 
   const appendToolMessagesForTurn = (turnId: string | null, trace?: TurnTraceRecord | null) => {
     if (!turnId) {
@@ -438,10 +455,12 @@ export function hydrateMessagesFromHistory(
     if (toolMessages?.length) {
       messages.push(...toolMessages.map((message) => ({ ...message })));
       toolMessagesByTurnId.delete(turnId);
+      appendSystemMessagesForTurn(turnId);
       return;
     }
 
     messages.push(...buildToolMessagesFromTrace(trace, turnId));
+    appendSystemMessagesForTurn(turnId);
   };
 
   for (const item of history) {
@@ -500,5 +519,9 @@ export function hydrateMessagesFromHistory(
   }
 
   appendToolMessagesForTurn(currentTurnId, currentTrace);
+  // 保留仅含系统提示的独立轮次（例如 cancelled-only 后台子任务结算），刷新/切会话不丢失。
+  for (const remainingNotices of systemMessagesByTurnId.values()) {
+    messages.push(...remainingNotices.map((message) => ({ ...message })));
+  }
   return messages;
 }

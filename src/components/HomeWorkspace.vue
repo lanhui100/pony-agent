@@ -313,18 +313,27 @@ const turns = computed<TurnBucket[]>(() => {
   const buckets = new Map<string, TurnBucket>();
 
   for (const message of messages.value) {
+    if (message.role === "system" && !message.content.trim()) {
+      continue;
+    }
     const bucket = buckets.get(message.turnId) ?? {
       turnId: message.turnId,
       user: null,
       assistant: null,
       tools: [],
-      mergedTools: []
+      mergedTools: [],
+      systemNotices: []
     };
 
     if (message.role === "user") {
       bucket.user = message;
     } else if (message.role === "assistant") {
       bucket.assistant = message;
+    } else if (message.role === "system") {
+      if (message.content.trim()) {
+        bucket.systemNotices ??= [];
+        bucket.systemNotices.push(message);
+      }
     } else if (message.toolName || message.detail || message.content) {
       bucket.tools.push(message);
     }
@@ -555,7 +564,7 @@ function shouldShowAgentArticle(turn: TurnBucket) {
   // Wave-59 F1-3：等待首个信号（awaiting-first-signal）时同样返回 false ——
   // 该状态不渲染空 agent 壳（无 article、无 workspace-agent-actions），等待指示只在底部状态条。
   // wave-64 §2 F2：错误态不再是文章渲染条件（「错误详情」面板已移除，空正文不再渲染空壳）。
-  if (turn.tools.length > 0) {
+  if (turn.tools.length > 0 || (turn.systemNotices?.length ?? 0) > 0) {
     return true;
   }
   if (!turn.assistant) {

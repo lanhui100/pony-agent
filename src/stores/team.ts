@@ -1,6 +1,7 @@
 import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
 import type { SessionRuntimeView } from "@/types/runtime";
+import { setTeamSubSessionOpen } from "@/stores/runtime/subagent-settlement-policy";
 import type { SubagentRunItem, TeammateMember, TeamTaskItem } from "@/types/team";
 
 export type TeamSortMode = "created" | "progress";
@@ -93,10 +94,12 @@ export const useTeamStore = defineStore("team", {
 
     openSubSession(target: ActiveSubSessionTarget): void {
       this.activeSubSession = target;
+      setTeamSubSessionOpen(true);
     },
 
     closeSubSession(): void {
       this.activeSubSession = null;
+      setTeamSubSessionOpen(false);
     },
 
     async fetchSubSessionView(sessionId: string): Promise<SessionRuntimeView | null> {
@@ -134,6 +137,7 @@ export const useTeamStore = defineStore("team", {
           this.tasks = [];
           this.subagentRuns = [];
           this.activeSubSession = null;
+          setTeamSubSessionOpen(false);
           this.error = null;
         }
       }
@@ -144,6 +148,7 @@ export const useTeamStore = defineStore("team", {
         this.tasks = [];
         this.subagentRuns = [];
         this.activeSubSession = null;
+        setTeamSubSessionOpen(false);
         this.loading = false;
         return;
       }
@@ -185,6 +190,19 @@ export const useTeamStore = defineStore("team", {
               this.activeSubSession = { ...this.activeSubSession, status: matched.status };
             }
           }
+        } else if (seq === overviewRequestSeq && sid === this.currentSessionId) {
+          void Promise.all([
+            import("@/stores/runtime"),
+            import("@/stores/runtime/subagent-settlement"),
+          ]).then(([{ useRuntimeStore }, { drainIdleSubagentSettlements }]) => {
+            if (seq !== overviewRequestSeq || sid !== this.currentSessionId || this.activeSubSession) {
+              return;
+            }
+            const runtimeStore = useRuntimeStore();
+            if (runtimeStore.sessionId?.trim() === sid) {
+              void drainIdleSubagentSettlements(runtimeStore, { hasActiveSubSession: false });
+            }
+          }).catch(() => {});
         }
       } catch (err) {
         if (seq === overviewRequestSeq && sid === this.currentSessionId) {

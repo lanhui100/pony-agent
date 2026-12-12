@@ -49,6 +49,11 @@ import { resolveRuntimePhaseFromEvent } from "@/lib/runtime/phases";
 import { shouldAcceptTurnEvent } from "@/lib/runtime/sessions";
 import { refreshForTurn as refreshPlanForTurn } from "@/stores/plan";
 import { refreshForTurn as refreshGoalForTurn } from "@/stores/goal";
+import {
+  drainIdleSubagentSettlements,
+  pushSubagentSettledSystemNotice
+} from "./subagent-settlement";
+import { markSubagentSettlementAutoWakeSuppressed } from "./subagent-settlement-policy";
 import type {
   RuntimeStoreBuiltins,
   RuntimeStoreThis,
@@ -641,6 +646,25 @@ export const turnEventsActions = {
       this.updateActiveModelTraceFromAssistant(payload.turnId);
     });
 
+    await listen("turn:subagent_settled", (payload) => {
+      if (!isEventForCurrentSession(payload)) {
+        return;
+      }
+      if (!this.activeTurnId || this.activeTurnId !== payload.turnId) {
+        return;
+      }
+      if (isHistoricalMode(this.historyCursorMode)) {
+        return;
+      }
+      const noticeText = typeof payload.text === "string" ? payload.text.trim() : "";
+      if (!noticeText) {
+        return;
+      }
+      if (pushSubagentSettledSystemNotice(this, payload.turnId, noticeText)) {
+        this.scheduleDeferredPersist();
+      }
+    });
+
     await listen("turn:output_end", (payload) => {
       // Wave-59 F4-5 / D-59-9：retry 占位清零**不得**依赖 turnId 门禁。
       // 生产路径里本地 requestId 与后端回传 turnId 可能不同（submitTurn 用本地 id 建消息，
@@ -1108,13 +1132,15 @@ export const turnEventsActions = {
             }
           }).catch(() => {});
 
-          // 触发自动消费下一条排队消息
+          // 触发自动消费下一条排队消息（用户主动排队优先于后台子任务空闲唤醒）
           if (this.pendingQueuedMessages.length > 0 && !this.isSubmitting) {
             const nextMsg = this.dequeueNextMessage();
             if (nextMsg) {
               this.draftMessage = nextMsg.content;
               void this.submitTurn();
             }
+          } else if (!this.isSubmitting && !this.activeTurnId) {
+            void drainIdleSubagentSettlements(this);
           }
         });
 
@@ -1394,6 +1420,12 @@ export const turnEventsActions = {
     });
 
     await listen("turn:cancelled", (payload) => {
+      if (
+        payload.stopReason === "user" ||
+        (!payload.stopReason && (payload.error == null || payload.error === "stopped_by_user"))
+      ) {
+        markSubagentSettlementAutoWakeSuppressed(payload.sessionId ?? this.sessionId);
+      }
       // Wave-59 F4-5 / D-59-9：retry 占位清零**不得**依赖 turnId 门禁。
       // 生产路径里本地 requestId 与后端回传 turnId 可能不同（submitTurn 用本地 id 建消息，
       // 后端事件带自己的 turnId），若把清零放在 `activeTurnId !== payload.turnId` 之后，
