@@ -1684,13 +1684,7 @@ impl AgentRuntime {
         // wave-62 C2/C3：把本 turn 的取消令牌注入治理事实（registry 是唯一创建点）。
         // 之后 dispatch 闸门复用同一令牌，工具层（run_command）也据此真杀子进程。
         let active_cancel = control.cancellation_token(&turn_id).or_else(|| self.turn_cancellation.clone());
-        if let Some(context) = governed_context.as_mut() {
-            context.turn_cancellation.clone_from(&active_cancel);
-            context.steer_signal = control.steer_signal(&turn_id);
-            if context.turn_id.is_none() {
-                context.turn_id = Some(turn_id.clone());
-            }
-        }
+        if let Some(context) = governed_context.as_mut() { context.turn_cancellation.clone_from(&active_cancel); context.steer_signal = control.steer_signal(&turn_id); context.turn_id.get_or_insert_with(|| turn_id.clone()); }
         let _http_cancel_guard = pony_provider::provider::enter_http_cancellation_scope(active_cancel);
         // The one-shot Ask resume injection is consumed **after** the governance gate below
         // (ADR 0074/T8): a governance-blocked turn must not swallow the answer.
