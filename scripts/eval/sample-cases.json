@@ -1,0 +1,44 @@
+[
+  {
+    "id": "case-basic-math",
+    "input": {
+      "prompt": "请直接回答 17 * 23 等于多少，只输出数字。"
+    },
+    "expectedOutput": "391",
+    "metadata": {
+      "category": "sanity",
+      "permission_mode": "read-only",
+      "verify": {
+        "contains": ["391"]
+      }
+    }
+  },
+  {
+    "id": "case-repo-inspect",
+    "input": {
+      "prompt": "查看当前仓库的 package.json，告诉我它的 name 字段是什么。"
+    },
+    "expectedOutput": "pony-agent",
+    "metadata": {
+      "category": "tool-use",
+      "permission_mode": "read-only",
+      "verify": {
+        "contains": ["pony-agent"]
+      }
+    }
+  },
+  {
+    "id": "case-structured-json",
+    "input": {
+      "prompt": "返回一个合法 JSON 对象，包含字段 {\"status\": \"ok\", \"sum\": 42}，不要输出其它文字。"
+    },
+    "expectedOutput": {
+      "status": "ok",
+      "sum": 42
+    },
+    "metadata": {
+      "category": "structured-output",
+      "permission_mode": "read-only"
+    }
+  }
+]

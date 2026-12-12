@@ -1,0 +1,61 @@
+[
+  {
+    "name": "eval.l2.task_pass",
+    "dataType": "BOOLEAN",
+    "description": "L2 任务验收是否通过（预期匹配或验证命令退出码为 0）"
+  },
+  {
+    "name": "eval.l1.exit_ok",
+    "dataType": "BOOLEAN",
+    "description": "L1 无头执行是否以 exit_code=0 且 status=completed 结束"
+  },
+  {
+    "name": "eval.l1.loop_count",
+    "dataType": "NUMERIC",
+    "minValue": 0,
+    "description": "L1 连续重复同类工具调用（疑似死循环）次数"
+  },
+  {
+    "name": "eval.l1.tool_error_rate",
+    "dataType": "NUMERIC",
+    "minValue": 0,
+    "maxValue": 1,
+    "description": "L1 工具调用报错占比（failed_tools / total_tools）"
+  },
+  {
+    "name": "eval.l1.context_peak",
+    "dataType": "NUMERIC",
+    "minValue": 0,
+    "maxValue": 1,
+    "description": "L1 单轮 llm.chat 上下文窗口占比峰值（llm.context.ratio）"
+  },
+  {
+    "name": "eval.l1.cache_hit_ratio",
+    "dataType": "NUMERIC",
+    "minValue": 0,
+    "maxValue": 1,
+    "description": "L1 单轮 llm.chat 缓存命中率均值（llm.context.cache_hit_ratio）"
+  },
+  {
+    "name": "eval.l1.total_tokens",
+    "dataType": "NUMERIC",
+    "minValue": 0,
+    "description": "L1 整轮输入与输出总 Token 数"
+  },
+  {
+    "name": "eval.l1.duration_secs",
+    "dataType": "NUMERIC",
+    "minValue": 0,
+    "description": "L1 整轮端到端耗时（秒）"
+  },
+  {
+    "name": "eval.l1.health_verdict",
+    "dataType": "CATEGORICAL",
+    "description": "L1 规则体检综合判定（pass / warn / fail）",
+    "categories": [
+      { "label": "fail", "value": 0 },
+      { "label": "warn", "value": 1 },
+      { "label": "pass", "value": 2 }
+    ]
+  }
+]

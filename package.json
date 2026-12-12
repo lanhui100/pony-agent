@@ -140,7 +140,9 @@
     "rust:lint:acp": "node scripts/check-clippy-baseline.mjs --package pony-acp --baseline scripts/clippy-baseline-acp.json",
     "rust:lint:acp:update": "node scripts/check-clippy-baseline.mjs --package pony-acp --baseline scripts/clippy-baseline-acp.json --update-baseline",
     "test:tauri:e2e:real": "node scripts/tauri-real-e2e-smoke.mjs",
-    "test:tauri:e2e:suite": "node scripts/desktop-e2e/run-suite.mjs"
+    "test:tauri:e2e:suite": "node scripts/desktop-e2e/run-suite.mjs",
+    "eval:run": "python3 scripts/eval/runner.py",
+    "eval:selftest": "python3 scripts/eval/runner.spec.py"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1",
