@@ -380,12 +380,12 @@ pub(crate) fn team_drain_settlements(session_id: Option<String>) -> Result<Value
 /// 将尚未消费的结算通知按原宿主会话安全回放，避免通知与结果摘要丢失。
 /// Fail-closed：仅接受 `parent_session_id == session_id` 的条目。
 #[tauri::command]
-pub(crate) fn team_requeue_settlements(
+pub fn team_requeue_settlements(
     session_id: Option<String>,
     notices: Vec<pony_agent_core::agent::orchestration::SubagentSettlementNotice>,
-) -> Result<Value, String> {
+) -> Value {
     let Some(sid) = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(serde_json::json!({ "requeued": 0usize }));
+        return serde_json::json!({ "requeued": 0usize });
     };
     let mut requeued = 0usize;
     for notice in notices {
@@ -395,7 +395,7 @@ pub(crate) fn team_requeue_settlements(
         pony_agent_core::agent::orchestration::record_subagent_settlement(notice);
         requeued += 1;
     }
-    Ok(serde_json::json!({ "requeued": requeued }))
+    serde_json::json!({ "requeued": requeued })
 }
 
 #[cfg(test)]
@@ -564,8 +564,7 @@ mod tests {
             error: None,
             settled_at_ms: 4,
         };
-        let req_res = team_requeue_settlements(Some(host_b.clone()), vec![foreign_notice, own_notice])
-            .expect("requeue ok");
+        let req_res = team_requeue_settlements(Some(host_b.clone()), vec![foreign_notice, own_notice]);
         assert_eq!(req_res["requeued"], serde_json::json!(1));
         let b_requeued = team_drain_settlements(Some(host_b)).expect("drain requeued");
         assert_eq!(b_requeued["notices"].as_array().map(Vec::len), Some(1));

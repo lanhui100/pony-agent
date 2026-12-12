@@ -1,8 +1,6 @@
 import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
 import type { SessionRuntimeView } from "@/types/runtime";
-import { useRuntimeStore } from "@/stores/runtime";
-import { drainIdleSubagentSettlements } from "@/stores/runtime/subagent-settlement";
 import { setTeamSubSessionOpen } from "@/stores/runtime/subagent-settlement-policy";
 import type { SubagentRunItem, TeammateMember, TeamTaskItem } from "@/types/team";
 
@@ -193,10 +191,18 @@ export const useTeamStore = defineStore("team", {
             }
           }
         } else if (seq === overviewRequestSeq && sid === this.currentSessionId) {
-          const runtimeStore = useRuntimeStore();
-          if (runtimeStore.sessionId?.trim() === sid) {
-            void drainIdleSubagentSettlements(runtimeStore, { hasActiveSubSession: false });
-          }
+          void Promise.all([
+            import("@/stores/runtime"),
+            import("@/stores/runtime/subagent-settlement"),
+          ]).then(([{ useRuntimeStore }, { drainIdleSubagentSettlements }]) => {
+            if (seq !== overviewRequestSeq || sid !== this.currentSessionId || this.activeSubSession) {
+              return;
+            }
+            const runtimeStore = useRuntimeStore();
+            if (runtimeStore.sessionId?.trim() === sid) {
+              void drainIdleSubagentSettlements(runtimeStore, { hasActiveSubSession: false });
+            }
+          }).catch(() => {});
         }
       } catch (err) {
         if (seq === overviewRequestSeq && sid === this.currentSessionId) {
