@@ -441,11 +441,11 @@ mod tests {
         let style = RenderStyle::new(ColorMode::Plain, Verbosity::Normal);
         let call = format_tool_call(
             "Http",
-            Some(r#"{"api_key":"sk-ant-api03-secretvalue1234567890"}"#),
+            Some(r#"{"api_key":"sk-ant-api03-fakesecretvalue1234567890"}"#),
             0,
             style,
         );
-        assert!(!call.contains("sk-ant-api03-secretvalue1234567890"), "secret leaked: {call}");
+        assert!(!call.contains("sk-ant-api03-fakesecretvalue1234567890"), "secret leaked: {call}");
         let res = format_tool_result(
             "Bash",
             "completed",

@@ -242,7 +242,7 @@ fn handle_mock_http(stream: &mut std::net::TcpStream, stop: &AtomicBool) {
 
     if let Some(target_path) = user_text.strip_prefix("TRIGGER_READ_TOOL:") {
         if !has_tool {
-            let args_json = serde_json::json!({"file_path": target_path.trim()}).to_string();
+            let args_json = serde_json::json!({"path": target_path.trim()}).to_string();
             let c1 = serde_json::json!({
                 "id": "c-tool", "object": "chat.completion.chunk",
                 "choices": [{
@@ -380,9 +380,11 @@ fn text_mode_prints_clean_readable_tool_blocks_and_suppresses_json_log_noise() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(stdout.contains("Pony CLI · test-model"), "missing banner:\n{stdout}");
+    // 断言只锁语义（工具名 + 参数摘要呈现），不锁完整路径：Windows 临时目录路径较长，
+    // 参数摘要会按 `DEFAULT_MAX_ARG_CHARS` 截断，尾部文件名不保证出现在摘要里。
     assert!(
-        stdout.contains("⚡ Read") && stdout.contains("sample.txt"),
-        "missing tool call:\n{stdout}"
+        stdout.contains("⚡ Read") && stdout.contains("path="),
+        "missing tool call summary:\n{stdout}"
     );
     assert!(
         stdout.contains("✔ Read") && stdout.contains("│ "),
