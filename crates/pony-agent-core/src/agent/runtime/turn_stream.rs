@@ -2342,15 +2342,8 @@ impl AgentRuntime {
                         streamed_assistant_text.borrow_mut().clear();
                         continue;
                     }
-                    if super::overflow_rescue::is_context_overflow_error(&err)
-                        || pony_provider::is_local_missing_api_key_error(&err)
-                    {
-                        return Err(err);
-                    }
-                    pony_observability::otel::log::emit_diagnostic_line(&format!(
-                        "[pony-agent] 流式决策失败，fallback 到同步决策 (scope={scope}): session={} turn={turn_id_for_stream} error={err}",
-                        stream_session_id.as_deref().unwrap_or("-")
-                    ));
+                    if super::overflow_rescue::is_context_overflow_error(&err) || pony_provider::is_local_missing_api_key_error(&err) { return Err(err); }
+                    pony_observability::otel::log::emit_diagnostic_line(&format!("[pony-agent] 流式决策失败，fallback 到同步决策 (scope={scope}): session={} turn={turn_id_for_stream} error={err}", stream_session_id.as_deref().unwrap_or("-")));
                     return decide_sync(current_prepared, current_provider_meta);
                 }
             };
