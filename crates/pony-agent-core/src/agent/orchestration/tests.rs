@@ -2095,3 +2095,207 @@ pub(super) mod task_reopen_reassign_tests {
         assert_eq!(trimmed_mate.owner.as_deref(), Some("coder"));
     }
 }
+
+mod adversarial_lifecycle_regression_tests {
+    use super::super::*;
+
+    struct LocalTeammateCleanup(String);
+    impl Drop for LocalTeammateCleanup {
+        fn drop(&mut self) {
+            if let Some(m) = TEAM_STATE.teammates().as_mut() {
+                m.remove(&self.0);
+            }
+            if let Some(m) = TEAM_STATE.teammate_host_sessions().as_mut() {
+                m.remove(&self.0);
+            }
+            if let Some(m) = TEAM_STATE.teammate_sessions().as_mut() {
+                m.remove(&self.0);
+            }
+            if let Some(m) = TEAM_STATE.inboxes().as_mut() {
+                m.remove(&self.0);
+            }
+            if let Some(s) = TEAM_STATE.driving().as_mut() {
+                s.remove(&self.0);
+            }
+            if let Some(s) = TEAM_STATE.interrupted().as_mut() {
+                s.remove(&self.0);
+            }
+        }
+    }
+
+    #[test]
+    fn finish_subagent_run_preserves_frozen_finished_at_and_resets_when_running() {
+        let uid = Uuid::new_v4().simple().to_string();
+        let sid = format!("sub-freeze-{uid}");
+        let host = format!("host-freeze-{uid}");
+        register_subagent_run(&sid, "冻结校验", Some(&host));
+
+        // 首次终态写入冻结时间戳
+        finish_subagent_run_with_output(&sid, SubagentRunStatus::Failed, Some("subagent_cancelled"), None);
+        let first_finished = list_subagent_runs_for_session(&host)
+            .into_iter()
+            .find(|r| r.session_id == sid)
+            .and_then(|r| r.finished_at_ms)
+            .expect("首次终态必须写入 finished_at_ms");
+
+        // 人为回拨记录中的 finished_at_ms 以验证二次终态不覆写
+        {
+            let mut lock = TEAM_STATE.subagent_runs();
+            if let Some(runs) = lock.as_mut() {
+                if let Some(rec) = runs.iter_mut().find(|r| r.session_id == sid) {
+                    rec.finished_at_ms = Some(first_finished.saturating_sub(5_000));
+                }
+            }
+        }
+        let pinned = first_finished.saturating_sub(5_000);
+        finish_subagent_run_with_output(&sid, SubagentRunStatus::Failed, Some("late_error"), None);
+        let after_second = list_subagent_runs_for_session(&host)
+            .into_iter()
+            .find(|r| r.session_id == sid)
+            .and_then(|r| r.finished_at_ms);
+        assert_eq!(after_second, Some(pinned), "二次终态写入不得覆写已冻结的 finished_at_ms");
+
+        // 切回 Running 时必须清空 finished_at_ms
+        finish_subagent_run_with_output(&sid, SubagentRunStatus::Running, None, None);
+        let reopened = list_subagent_runs_for_session(&host)
+            .into_iter()
+            .find(|r| r.session_id == sid)
+            .and_then(|r| r.finished_at_ms);
+        assert_eq!(reopened, None, "切回 Running 时必须清空 finished_at_ms");
+    }
+
+    #[test]
+    fn drive_teammate_empty_inbox_resets_running_and_normalizes_target() {
+        let uid = Uuid::new_v4().simple().to_string();
+        let target = format!("mate-empty-{uid}");
+        let _cleanup = LocalTeammateCleanup(target.clone());
+        let host = format!("host-empty-{uid}");
+        let _ = register_teammate(
+            SpawnTeammateArgs {
+                name: target.clone(),
+                role: Some("coder".to_string()),
+                description: "test".to_string(),
+                prompt: String::new(),
+                context: None,
+                provider_id: None,
+                model_id: None,
+                write_scopes: None,
+                allowed_tools: None,
+                use_worktree: None,
+                model: None,
+                tier: None,
+                required_capabilities: None,
+                reasoning_effort: None,
+            },
+            &TeamCaller::lead(),
+        )
+        .expect("注册测试队友应成功");
+        set_teammate_host_session(&target, &host);
+        set_teammate_status(&target, TeammateStatus::Running);
+
+        // 传入带空格和大小写的目标名，仍应正确归一化并把 Running 收口回 Inactive
+        let mixed_case = format!("  {}  ", target.to_uppercase());
+        let res = drive_teammate_turn_in(&mixed_case, None).expect("空收件箱应正常返回 Ok(None)");
+        assert_eq!(res, None);
+
+        let status = TEAM_STATE
+            .teammates()
+            .as_ref()
+            .and_then(|m| m.get(&target))
+            .map(|m| m.status.clone());
+        assert_eq!(status, Some(TeammateStatus::Inactive), "空收件箱退出时 Running 必须收口回 Inactive");
+    }
+
+    #[test]
+    fn driving_guard_drop_recovers_unexpected_running_status_to_failed() {
+        let uid = Uuid::new_v4().simple().to_string();
+        let target = format!("mate-guard-{uid}");
+        let _cleanup = LocalTeammateCleanup(target.clone());
+        let host = format!("host-guard-{uid}");
+        let _ = register_teammate(
+            SpawnTeammateArgs {
+                name: target.clone(),
+                role: Some("coder".to_string()),
+                description: "test".to_string(),
+                prompt: String::new(),
+                context: None,
+                provider_id: None,
+                model_id: None,
+                write_scopes: None,
+                allowed_tools: None,
+                use_worktree: None,
+                model: None,
+                tier: None,
+                required_capabilities: None,
+                reasoning_effort: None,
+            },
+            &TeamCaller::lead(),
+        )
+        .expect("注册测试队友应成功");
+        set_teammate_host_session(&target, &host);
+        set_teammate_status(&target, TeammateStatus::Running);
+
+        {
+            let _guard = begin_driving(&target).expect("应能获取单飞守卫");
+            // 模拟驱动异常提前退出而未手动更新状态
+        }
+
+        let member = TEAM_STATE
+            .teammates()
+            .as_ref()
+            .and_then(|m| m.get(&target))
+            .cloned()
+            .expect("队友记录应存在");
+        assert_eq!(member.status, TeammateStatus::Failed, "DrivingGuard::drop 必须把遗留 Running 收口为 Failed");
+        assert!(member.last_error.is_some(), "应写入异常退出诊断信息");
+
+        // 正常退出前调用 disarm()，即使窗口内有并发 Steer 将状态置为 Running 也不得误踩为 Failed
+        set_teammate_status(&target, TeammateStatus::Running);
+        set_teammate_error(&target, None);
+        {
+            let mut guard = begin_driving(&target).expect("应能重新获取单飞守卫");
+            guard.disarm();
+        }
+        let after_disarm = TEAM_STATE
+            .teammates()
+            .as_ref()
+            .and_then(|m| m.get(&target))
+            .map(|m| m.status.clone());
+        assert_eq!(
+            after_disarm,
+            Some(TeammateStatus::Running),
+            "disarm() 后的正常析构不得把并发 Running 踩踏为 Failed"
+        );
+    }
+
+    #[test]
+    fn record_teammate_settlement_does_not_duplicate_lead_inbox() {
+        let uid = Uuid::new_v4().simple().to_string();
+        let host = format!("host-dedup-{uid}");
+        let marker = format!("unique-teammate-preview-{uid}");
+
+        record_teammate_settlement(SubagentSettlementNotice {
+            parent_session_id: host.clone(),
+            subagent_id: format!("team-{uid}"),
+            description: "前端联调".to_string(),
+            stop_reason: "completed".to_string(),
+            output_preview: Some(marker.clone()),
+            error: None,
+            settled_at_ms: now_unix_ms(),
+            actor_kind: Some(SettlementActorKind::Teammate),
+        });
+
+        // 结算队列应收到该通知
+        let drained = drain_subagent_settlements_for_session(&host);
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].actor_kind, Some(SettlementActorKind::Teammate));
+
+        // Lead 收件箱中不得额外出现该 preview（避免与 send_message("lead") 双倍重复）
+        let dup_in_lead = TEAM_STATE
+            .inboxes()
+            .as_ref()
+            .and_then(|map| map.get(LEAD_TARGET))
+            .is_some_and(|q| q.iter().any(|m| m.content.contains(&marker)));
+        assert!(!dup_in_lead, "record_teammate_settlement 不得向 Lead 收件箱重复投递");
+    }
+}

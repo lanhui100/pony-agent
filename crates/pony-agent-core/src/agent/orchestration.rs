@@ -431,19 +431,53 @@ pub struct SendMessageOptions {
     pub silent: bool,
 }
 
-/// 单飞标记的 RAII 句柄：**任何**退出路径（成功 / 引擎错误 / panic 展开）都会清除标记。
-struct DrivingGuard(String);
+/// 单飞标记的 RAII 句柄：**任何**退出路径（成功 / 引擎错误 / panic 展开）都会清除标记；
+/// 未显式 `disarm()` 即析构（例如 panic 展开）时，先在持有单飞槽期间将遗留 `Running` 收口为 `Failed`，再释放单飞标记。
+struct DrivingGuard {
+    target: String,
+    disarmed: bool,
+}
+
+impl DrivingGuard {
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+}
 
 impl Drop for DrivingGuard {
     fn drop(&mut self) {
+        let mut recovered_panic = false;
+        if !self.disarmed {
+            let mut teammates = TEAM_STATE.teammates();
+            if let Some(member) = teammates.as_mut().and_then(|m| m.get_mut(&self.target)) {
+                if member.status == TeammateStatus::Running {
+                    member.status = TeammateStatus::Failed;
+                    if member.last_error.is_none() {
+                        member.last_error = Some("teammate_driver_exited_unexpectedly".to_string());
+                    }
+                    recovered_panic = true;
+                }
+            }
+        }
         {
             let mut lock = TEAM_STATE.driving();
             if let Some(set) = lock.as_mut() {
-                set.remove(&self.0);
+                set.remove(&self.target);
             }
         }
-        touch_teammate_activity(&self.0);
+        touch_teammate_activity(&self.target);
+        if recovered_panic {
+            bump_team_activity();
+        }
     }
+}
+
+fn is_teammate_interrupted(target: &str) -> bool {
+    let target = normalize_target(target);
+    TEAM_STATE
+        .interrupted()
+        .as_ref()
+        .is_some_and(|set| set.contains(&target))
 }
 
 /// 尝试占据 target 的单飞标记；返回 `Some(guard)` 表示本次调用负责驱动。
@@ -457,7 +491,10 @@ fn begin_driving(target: &str) -> Option<DrivingGuard> {
         return None;
     }
     touch_teammate_activity(target);
-    Some(DrivingGuard(target.to_string()))
+    Some(DrivingGuard {
+        target: target.to_string(),
+        disarmed: false,
+    })
 }
 
 /// 标记某队友被中断（由 `interrupt_agent` 调用）。
@@ -662,6 +699,7 @@ pub(crate) fn teammate_provider_selection(target: &str) -> Option<ResolvedProvid
 /// 为什么忽略空 id：`SubagentRunOutcome.session_id` 由引擎给出，空串不构成可恢复会话，
 /// 写进去只会让 UI 打开一个"存在但空白"的会话。
 fn set_teammate_session(target: &str, session_id: &str) {
+    let target = normalize_target(target);
     let session_id = session_id.trim();
     if target == LEAD_TARGET || session_id.is_empty() {
         return;
@@ -669,7 +707,7 @@ fn set_teammate_session(target: &str, session_id: &str) {
     TEAM_STATE
         .teammate_sessions()
         .get_or_insert_with(HashMap::new)
-        .insert(target.to_string(), session_id.to_string());
+        .insert(target, session_id.to_string());
 }
 
 /// W3：读取 teammate 最近成功 turn 的子会话 id；未成功运行过 ⇒ `None`。
@@ -830,251 +868,10 @@ pub struct SubagentRunRecord {
     pub output_preview: Option<String>,
 }
 
-/// 后台子智能体结算通知（供父会话自动唤醒或 `drain_inbox` 回读）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentSettlementNotice {
-    pub parent_session_id: String,
-    pub subagent_id: String,
-    pub description: String,
-    /// `completed` / `timeout` / `cancelled` / `failed`
-    pub stop_reason: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_preview: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    pub settled_at_ms: u64,
-}
-
 /// 子智能体运行记录的保留上限：超出后淘汰**最早的非运行中**记录。
 ///
 /// 运行中记录永不淘汰（否则「在跑的子代理」会从界面上凭空消失）。
 const MAX_SUBAGENT_RUNS: usize = 64;
-const MAX_SUBAGENT_SETTLEMENTS_PER_SESSION: usize = 64;
-const SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS: usize = 600;
-const SUBAGENT_ERROR_PREVIEW_MAX_CHARS: usize = 400;
-const SUBAGENT_DESC_MAX_CHARS: usize = 120;
-const SUBAGENT_SETTLEMENT_BATCH_MAX_CHARS: usize = 3_000;
-const TIMELINE_DESC_MAX_CHARS: usize = 28;
-
-fn truncate_preview(text: &str, max_chars: usize) -> Option<String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let count = trimmed.chars().count();
-    if count <= max_chars {
-        Some(trimmed.to_string())
-    } else {
-        let mut s: String = trimmed.chars().take(max_chars).collect();
-        s.push('…');
-        Some(s)
-    }
-}
-
-fn classify_subagent_stop_reason(err: Option<&str>) -> &'static str {
-    match err.map(str::trim) {
-        Some(e) if e.starts_with("subagent_timeout") => "timeout",
-        Some(e) if e.starts_with("subagent_cancelled") => "cancelled",
-        _ => "failed",
-    }
-}
-
-fn format_single_settlement_line_with_budget(
-    notice: &SubagentSettlementNotice,
-    preview_budget: Option<&mut usize>,
-) -> String {
-    let desc = truncate_preview(&notice.description, SUBAGENT_DESC_MAX_CHARS)
-        .unwrap_or_else(|| "未命名子任务".to_string());
-    let status_label = match notice.stop_reason.as_str() {
-        "completed" => "已完成",
-        "waiting_approval" => "等待审批",
-        "timeout" => "已超时",
-        "cancelled" => "已取消",
-        _ => "执行失败",
-    };
-    let mut detail = format!("- {}（{}）状态：{}", notice.subagent_id, desc, status_label);
-    if let Some(err) = notice
-        .error
-        .as_deref()
-        .and_then(|e| truncate_preview(e, SUBAGENT_ERROR_PREVIEW_MAX_CHARS))
-    {
-        use std::fmt::Write;
-        let _ = write!(detail, "\n  错误：{err}");
-    }
-    if let Some(preview) = notice
-        .output_preview
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        use std::fmt::Write;
-        if let Some(remaining) = preview_budget {
-            let preview_len = preview.chars().count();
-            if *remaining == 0 {
-                detail.push_str("\n  输出摘要：（已达本批摘要上限，请按子智能体 ID 查阅完整输出）");
-            } else if preview_len <= *remaining {
-                *remaining -= preview_len;
-                let _ = write!(detail, "\n  输出摘要：{preview}");
-            } else {
-                let clipped: String = preview.chars().take(*remaining).collect();
-                *remaining = 0;
-                let _ = write!(detail, "\n  输出摘要：{clipped}…（已按本批上限截断）");
-            }
-        } else {
-            let _ = write!(detail, "\n  输出摘要：{preview}");
-        }
-    } else if notice.stop_reason == "completed" {
-        detail.push_str("\n  输出摘要：（无文本输出）");
-    }
-    detail
-}
-
-fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
-    format_single_settlement_line_with_budget(notice, None)
-}
-
-fn timeline_task_label(description: &str) -> String {
-    let collapsed = description.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        return "后台任务".to_string();
-    }
-    if collapsed.chars().count() <= TIMELINE_DESC_MAX_CHARS {
-        collapsed
-    } else {
-        let mut s: String = collapsed.chars().take(TIMELINE_DESC_MAX_CHARS).collect();
-        s.push('…');
-        s
-    }
-}
-
-/// 面向用户的时间线系统条目文案（TUI 与 Desktop 共用单一真源）。
-///
-/// 刻意不暴露内部 `subagent_id`、“结算通知”“注入当前轮”等工程术语，
-/// 让用户在主会话时间线一眼看懂哪些后台任务已完成或出现异常。
-pub fn format_settlement_timeline_label(notices: &[SubagentSettlementNotice]) -> String {
-    if notices.is_empty() {
-        return String::new();
-    }
-    if notices.len() == 1 {
-        let n = &notices[0];
-        let name = timeline_task_label(&n.description);
-        return match n.stop_reason.as_str() {
-            "completed" => format!("✓ 「{name}」已完成，结果已交给主会话"),
-            "waiting_approval" => format!("⏳ 「{name}」等待你的审批"),
-            "timeout" => format!("✕ 「{name}」未完成（已超时），已通知主会话处理"),
-            "cancelled" => format!("○ 「{name}」已取消"),
-            _ => format!("✕ 「{name}」执行失败，已通知主会话处理"),
-        };
-    }
-    let total = notices.len();
-    let mut names: Vec<String> = notices
-        .iter()
-        .take(3)
-        .map(|n| timeline_task_label(&n.description))
-        .collect();
-    if total > 3 {
-        if let Some(last) = names.last_mut() {
-            last.push_str(" 等");
-        }
-    }
-    let joined_names = names.join("、");
-    let has_error = notices
-        .iter()
-        .any(|n| !matches!(n.stop_reason.as_str(), "completed" | "waiting_approval" | "cancelled"));
-    let has_approval = notices.iter().any(|n| n.stop_reason == "waiting_approval");
-    let has_cancelled = notices.iter().any(|n| n.stop_reason == "cancelled");
-    let all_cancelled = notices.iter().all(|n| n.stop_reason == "cancelled");
-
-    if all_cancelled {
-        format!("○ {total} 项后台任务已取消（{joined_names}）")
-    } else if has_error {
-        format!("✕ {total} 项后台任务已结束（{joined_names}，含异常），已通知主会话处理")
-    } else if has_approval {
-        format!("⏳ {total} 项后台任务有进展（{joined_names}），部分等待你的审批")
-    } else if has_cancelled {
-        format!("✓ {total} 项后台任务已结束（{joined_names}，含已取消），结果已交给主会话")
-    } else {
-        format!("✓ {total} 项后台任务已完成（{joined_names}），结果已交给主会话")
-    }
-}
-
-/// 判断该批结算通知是否需要自动唤醒空闲的主会话。
-///
-/// 仅包含「已取消」或「等待审批」时无需自动消耗一轮模型调用。
-pub fn settlement_notices_need_lead_wakeup(notices: &[SubagentSettlementNotice]) -> bool {
-    notices
-        .iter()
-        .any(|n| !matches!(n.stop_reason.as_str(), "cancelled" | "waiting_approval"))
-}
-
-/// 后台子代理结算通知的**唯一 header 前缀**。
-///
-/// 生成方（[`format_subagent_settlement_message`]）与手势来源判定
-/// （`skill_invocation::MessageSource`）同源引用：结算通知是模型撰写的 `description`
-/// 落成的主会话 user 消息，其文本里的 `/name` 绝不能被当成用户手势。
-pub const SUBAGENT_SETTLEMENT_HEADER: &str = "[子智能体结算通知]";
-
-/// 将一条或多条子智能体结算通知格式化为父会话可直接消费的通知消息（带合批字符预算上限）。
-pub fn format_subagent_settlement_message(notices: &[SubagentSettlementNotice]) -> String {
-    let mut out = format!(
-        "{SUBAGENT_SETTLEMENT_HEADER}\n以下后台子智能体已结束，请根据结果继续处理或汇总：\n"
-    );
-    let mut preview_budget = SUBAGENT_SETTLEMENT_BATCH_MAX_CHARS;
-    for notice in notices {
-        out.push_str(&format_single_settlement_line_with_budget(
-            notice,
-            Some(&mut preview_budget),
-        ));
-        out.push('\n');
-    }
-    out.trim_end().to_string()
-}
-
-/// 记录一条后台子智能体结算通知，同步写入父会话唤醒队列、`lead` 收件箱，并触发团队活动边沿。
-pub fn record_subagent_settlement(notice: SubagentSettlementNotice) {
-    let parent = notice.parent_session_id.trim().to_string();
-    if parent.is_empty() {
-        return;
-    }
-    let inbox_line = format_single_settlement_line(&notice);
-    {
-        let mut lock = TEAM_STATE.subagent_settlements();
-        let map = lock.get_or_insert_with(HashMap::new);
-        let deque = map.entry(parent).or_default();
-        while deque.len() >= MAX_SUBAGENT_SETTLEMENTS_PER_SESSION {
-            deque.pop_front();
-        }
-        deque.push_back(notice);
-    }
-    {
-        let mut inbox_lock = TEAM_STATE.inboxes();
-        let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
-        let deque = inbox_map.entry(LEAD_TARGET.to_string()).or_default();
-        deque.push_back(QueuedMessage {
-            id: format!("subagent-settlement-{}", Uuid::new_v4()),
-            content: inbox_line,
-            is_steer: false,
-        });
-    }
-    bump_team_activity();
-}
-
-/// 取出并清空指定父会话名下尚未消费的全部后台子智能体结算通知。
-pub fn drain_subagent_settlements_for_session(
-    parent_session_id: &str,
-) -> Vec<SubagentSettlementNotice> {
-    let parent = parent_session_id.trim();
-    if parent.is_empty() {
-        return Vec::new();
-    }
-    let mut lock = TEAM_STATE.subagent_settlements();
-    let Some(map) = lock.as_mut() else {
-        return Vec::new();
-    };
-    map.remove(parent)
-        .map(|deque| deque.into_iter().collect())
-        .unwrap_or_default()
-}
 
 /// 登记一次「开始运行」的子代理（入口预分配 id 之后立即调用）。
 pub fn register_subagent_run(session_id: &str, description: &str, parent_session_id: Option<&str>) {
@@ -1153,7 +950,11 @@ pub fn finish_subagent_run_with_output(
                 record.status = status;
                 record.error = error.map(str::to_string);
                 if !status.is_running() {
-                    record.finished_at_ms = Some(now_unix_ms());
+                    if record.finished_at_ms.is_none() {
+                        record.finished_at_ms = Some(now_unix_ms());
+                    }
+                } else {
+                    record.finished_at_ms = None;
                 }
                 if let Some(preview) = output_preview {
                     record.output_preview = Some(preview.to_string());
@@ -1362,6 +1163,7 @@ fn settle_background_subagent(
                     output_preview: preview,
                     error: existing_error,
                     settled_at_ms,
+                    actor_kind: Some(SettlementActorKind::Subagent),
                 });
             }
         }
@@ -1383,6 +1185,7 @@ fn settle_background_subagent(
                     output_preview: None,
                     error: Some(err),
                     settled_at_ms,
+                    actor_kind: Some(SettlementActorKind::Subagent),
                 });
             }
         }
@@ -1510,13 +1313,13 @@ pub fn subagent_in_workspace_with_cancellation(
                 role_preset: None,
                 peer_write_scopes: None,
             };
-            let result = engine.run_turn_request(&request);
-            settle_background_subagent(
-                &bg_id,
-                bg_parent_session_id.as_deref(),
-                &bg_description,
-                result,
-            );
+            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                engine.run_turn_request(&request)
+            })) {
+                Ok(res) => res,
+                Err(payload) => Err(format_panic_error("subagent_panicked", &*payload)),
+            };
+            settle_background_subagent(&bg_id, bg_parent_session_id.as_deref(), &bg_description, result);
         });
         return Ok(SubagentResult {
             subagent_id,
@@ -1555,7 +1358,13 @@ pub fn subagent_in_workspace_with_cancellation(
         role_preset: None,
         peer_write_scopes: None,
     };
-    match engine.run_turn_request(&request) {
+    let sync_result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.run_turn_request(&request)
+    })) {
+        Ok(res) => res,
+        Err(payload) => Err(format_panic_error("subagent_panicked", &*payload)),
+    };
+    match sync_result {
         Ok(outcome) => {
             // P2：引擎回传真实会话 id 时以它为准（Stub 引擎可能忽略预分配 id）；
             // 为空才回落预分配值，保证返回值永远可检索。
@@ -2067,10 +1876,25 @@ where
                     .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
                 let _depth_ctx =
                     crate::agent::subagent_runtime::enter_subagent_depth(inherited_depth);
-                // guard 随线程存活/Drop ⇒ 所有退出路径（含 panic 展开）都清除单飞标记。
-                let _guard = guard;
-                if let Err(err) = drive_loop_in(&drive_target, owner.as_deref()) {
-                    eprintln!("[team] teammate drive failed ({}): {}", drive_target, err);
+                let mut active_guard = Some(guard);
+                while let Some(mut guard) = active_guard.take() {
+                    let loop_res = drive_loop_in(&drive_target, owner.as_deref());
+                    guard.disarm();
+                    drop(guard);
+                    match loop_res {
+                        Ok(()) => {
+                            // 消除「drain 返回空 → drop(guard)」窗口内的并发入队丢唤醒竞态。
+                            if inbox_pending_len(&drive_target) > 0
+                                && !is_teammate_interrupted(&drive_target)
+                            {
+                                active_guard = begin_driving(&drive_target);
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("[team] teammate drive failed ({}): {}", drive_target, err);
+                            break;
+                        }
+                    }
                 }
             });
             result.delivery_state = DELIVERY_STATE_DRIVING.to_string();
@@ -2820,6 +2644,9 @@ pub fn drive_teammate_turn_in(
     target: &str,
     workspace_root: Option<&std::path::Path>,
 ) -> Result<Option<String>, String> {
+    let target = normalize_target(target);
+    let target = target.as_str();
+
     // 检查点 #1（drain 之前）：已被 `interrupt_agent` 标记 → 消费标记并停止本轮驱动
     // （C7.4：中断在下一次 drain 边界前生效；引擎无回合内 stop API）。
     //
@@ -2835,7 +2662,17 @@ pub fn drive_teammate_turn_in(
         target: target.to_string(),
     })?;
     if result.messages.is_empty() {
-        // 收件箱为空＝唯一退出条件（Wave-61 C10-A2）。循环由 `drive_loop_in` 负责。
+        // 收件箱为空＝唯一退出条件（Wave-61 C10-A2）；仅在收件箱仍为空时把预置 Running 收口回 Inactive，
+        // 避免覆盖窗口内并发 Steer 刚写入的状态。
+        if inbox_pending_len(target) == 0
+            && TEAM_STATE
+                .teammates()
+                .as_ref()
+                .and_then(|m| m.get(target))
+                .is_some_and(|m| m.status == TeammateStatus::Running)
+        {
+            set_teammate_status(target, TeammateStatus::Inactive);
+        }
         return Ok(None);
     }
 
@@ -2899,7 +2736,13 @@ pub fn drive_teammate_turn_in(
                 role_preset: None,
                 peer_write_scopes: None,
             };
-            match engine.run_turn_request(&request) {
+            let run_res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                engine.run_turn_request(&request)
+            })) {
+                Ok(res) => res,
+                Err(payload) => Err(format_panic_error("teammate_panicked", &*payload)),
+            };
+            match run_res {
                 Ok(outcome) => {
                     // W3：成功 turn 的会话 id 登记进进程内可见性缓存（失败路径不写：避免
                     // `/agents` 把一次失败的孤儿会话当成可进入的子会话）。
@@ -2909,16 +2752,45 @@ pub fn drive_teammate_turn_in(
                 Err(err) => {
                     // Wave-61 C10.2 失败补偿：仅可重试/未执行失败放回队首；后置校验或确定性策略拒绝禁止重放。
                     let requeued = should_requeue_on_drive_error(&err);
-                    if requeued { requeue_messages(target, &result.messages); }
+                    if requeued {
+                        requeue_messages(target, &result.messages);
+                    }
                     set_teammate_status(target, TeammateStatus::Failed);
                     set_teammate_error(target, Some(err.clone()));
                     if target != LEAD_TARGET {
-                        let note = if requeued { format!("{} message(s) requeued", result.messages.len()) } else { "not requeued".to_string() };
+                        let note = if requeued {
+                            format!("{} message(s) requeued", result.messages.len())
+                        } else {
+                            "not requeued".to_string()
+                        };
                         let _ = send_message(SendMessageArgs {
                             target: LEAD_TARGET.to_string(),
                             message: format!("Teammate '{target}' turn failed ({note}): {err}"),
                             mode: Some(MessageDeliveryMode::Queue),
                         });
+                        if !requeued {
+                            if let Some(host) = teammate_host_session(target) {
+                                let desc = TEAM_STATE
+                                    .teammates()
+                                    .as_ref()
+                                    .and_then(|m| m.get(target))
+                                    .map(|m| m.name.clone())
+                                    .unwrap_or_else(|| target.to_string());
+                                let sid = teammate_session_id(target)
+                                    .unwrap_or_else(|| format!("teammate-{target}"));
+                                record_teammate_settlement(SubagentSettlementNotice {
+                                    parent_session_id: host,
+                                    subagent_id: sid,
+                                    description: desc,
+                                    stop_reason: classify_subagent_stop_reason(Some(&err))
+                                        .to_string(),
+                                    output_preview: None,
+                                    error: Some(err.clone()),
+                                    settled_at_ms: now_unix_ms(),
+                                    actor_kind: Some(SettlementActorKind::Teammate),
+                                });
+                            }
+                        }
                     }
                     return Err(err);
                 }
@@ -2951,12 +2823,37 @@ pub fn drive_teammate_turn_in(
     set_teammate_error(target, None);
 
     // 将产出的答复作为回执发送给 lead（经既有 `TEAM_STATE.inboxes` 投递，`drain_inbox` 可取）。
-    if target != "lead" {
+    if target != LEAD_TARGET {
         let _ = send_message(SendMessageArgs {
-            target: "lead".to_string(),
+            target: LEAD_TARGET.to_string(),
             message: format!("Teammate '{}' finished turn:\n{}", target, final_reply),
             mode: Some(MessageDeliveryMode::Queue),
         });
+        if engine_was_wired {
+            if let Some(host) = teammate_host_session(target) {
+                let desc = TEAM_STATE
+                    .teammates()
+                    .as_ref()
+                    .and_then(|m| m.get(target))
+                    .map(|m| m.name.clone())
+                    .unwrap_or_else(|| target.to_string());
+                let sid = teammate_session_id(target)
+                    .unwrap_or_else(|| format!("teammate-{target}"));
+                record_teammate_settlement(SubagentSettlementNotice {
+                    parent_session_id: host,
+                    subagent_id: sid,
+                    description: desc,
+                    stop_reason: "completed".to_string(),
+                    output_preview: truncate_preview(
+                        &final_reply,
+                        SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS,
+                    ),
+                    error: None,
+                    settled_at_ms: now_unix_ms(),
+                    actor_kind: Some(SettlementActorKind::Teammate),
+                });
+            }
+        }
     }
 
     Ok(Some(final_reply))
@@ -2968,6 +2865,19 @@ pub(super) enum HostEnforcement {
     Unchecked,
 }
 
+mod settlement;
+pub use settlement::{
+    drain_subagent_settlements_for_session, format_settlement_timeline_label,
+    format_subagent_settlement_message, record_subagent_settlement,
+    settlement_notices_need_lead_wakeup, SettlementActorKind, SubagentSettlementNotice,
+    SUBAGENT_SETTLEMENT_HEADER,
+};
+use settlement::{
+    classify_subagent_stop_reason, format_panic_error, record_teammate_settlement,
+    truncate_preview, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS,
+};
+#[cfg(test)]
+use settlement::format_single_settlement_line;
 mod tasks;
 pub(crate) mod delegation_bridge;
 pub use tasks::{

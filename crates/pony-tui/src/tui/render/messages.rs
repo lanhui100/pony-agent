@@ -5,7 +5,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use crate::tui::{
-    ChatMessage, GLYPH_DONE, GLYPH_FAIL, GLYPH_RUNNING, MessageRole, RAIL, RenderedLines,
+    ChatMessage, GLYPH_DONE, GLYPH_CHECK, GLYPH_FAIL, GLYPH_PAUSED, GLYPH_RUNNING, MessageRole, RAIL, RenderedLines,
     SystemMessageSeverity, TuiState, blank_rail, executing_tool_frame, faint, highlight_code_line,
     is_markdown_heading_line, muted, push_code_band_lang_header_with_meta,
     push_code_band_line_with_meta, push_code_band_padding_with_meta, push_markdown_line_with_meta,
@@ -180,18 +180,22 @@ pub(crate) fn message_lines_and_meta_with_ctx(
             out.push_blank_line();
         }
         MessageRole::System => {
-            let severity = system_message_severity(&message.content);
-            let text_style = severity_style(severity, muted());
-            let (glyph, glyph_style) = match severity {
-                SystemMessageSeverity::Error => (GLYPH_FAIL, text_style),
-                SystemMessageSeverity::Warning => ("!", text_style),
-                SystemMessageSeverity::Info => ("·", faint()),
-            };
+            let (glyph, glyph_style, text_style, body_text) =
+                split_leading_system_status_glyph(&message.content).unwrap_or_else(|| {
+                    let severity = system_message_severity(&message.content);
+                    let ts = severity_style(severity, muted());
+                    let (g, gs) = match severity {
+                        SystemMessageSeverity::Error => (GLYPH_FAIL, ts),
+                        SystemMessageSeverity::Warning => ("!", ts),
+                        SystemMessageSeverity::Info => ("·", faint()),
+                    };
+                    (g, gs, ts, message.content.as_str())
+                });
             if ctx.has_preceding_lines && !prev_is_tool && ctx.prev_trailing_blanks == 0 {
                 out.push_blank_line();
             }
             let prefix = vec![Span::styled(format!("{glyph} "), glyph_style)];
-            for (i, raw) in message.content.lines().enumerate() {
+            for (i, raw) in body_text.lines().enumerate() {
                 let (first, cont) = if i == 0 {
                     (prefix.clone(), rail_blank())
                 } else {
@@ -205,7 +209,7 @@ pub(crate) fn message_lines_and_meta_with_ctx(
                     width.saturating_sub(RAIL),
                 );
             }
-            if message.content.is_empty() {
+            if body_text.is_empty() {
                 let rail = rail_blank();
                 push_prefixed_with_meta(
                     &mut out,
@@ -220,6 +224,37 @@ pub(crate) fn message_lines_and_meta_with_ctx(
     out
 }
 
+
+/// 系统消息正文已自带行首状态图标（如子智能体/队友结算条目）时，直接提取该图标作为轨道前缀
+/// 并以图标语义权威决定正文颜色（避免全文关键词猜测把「排查失败原因」的完成条目误染红、或把超时条目降成灰）；
+/// 兼容旧格式 `"⏳ "` 并归一化为单宽纯文本 `GLYPH_PAUSED`（`‖`），保证严格契合 2 列轨道对齐。
+fn split_leading_system_status_glyph(content: &str) -> Option<(&'static str, Style, Style, &str)> {
+    if let Some(rest) = content
+        .strip_prefix("✓\u{fe0e} ")
+        .or_else(|| content.strip_prefix("✓ "))
+    {
+        return Some((GLYPH_CHECK, Style::default().fg(theme::CHECK), muted(), rest));
+    }
+    if let Some(rest) = content.strip_prefix("✕ ") {
+        let danger = Style::default().fg(theme::DANGER);
+        return Some(("✕", danger, danger, rest));
+    }
+    if let Some(rest) = content.strip_prefix("✘ ") {
+        let danger = Style::default().fg(theme::DANGER);
+        return Some(("✘", danger, danger, rest));
+    }
+    if let Some(rest) = content
+        .strip_prefix("‖ ")
+        .or_else(|| content.strip_prefix("⏳ "))
+    {
+        let warn = Style::default().fg(theme::WARN);
+        return Some((GLYPH_PAUSED, warn, warn, rest));
+    }
+    if let Some(rest) = content.strip_prefix("○ ") {
+        return Some(("○", faint(), muted(), rest));
+    }
+    None
+}
 
 fn render_assistant_message(
     out: &mut RenderedLines,

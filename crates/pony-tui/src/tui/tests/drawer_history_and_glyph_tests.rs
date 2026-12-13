@@ -268,6 +268,7 @@ fn completed_drawer_state(tab: task_center::TaskCenterTab) -> TuiState {
                 description: "已完成的子智能体".to_string(),
                 status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
                 started_at_ms: 0,
+                finished_at_ms: None,
                 error: None,
             }];
             state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {

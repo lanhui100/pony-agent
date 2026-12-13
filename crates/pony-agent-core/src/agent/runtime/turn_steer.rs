@@ -277,6 +277,7 @@ mod tests {
                 output_preview: Some("已确认无阻塞问题".to_string()),
                 error: None,
                 settled_at_ms: 1_700_000_000_000,
+                actor_kind: None,
             },
         );
 
@@ -306,7 +307,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].0, "turn:subagent_settled");
         let display = events[0].1.text.as_deref().unwrap();
-        assert_eq!(display, "✓ 「代码审查」已完成，结果已交给主会话");
+        assert_eq!(display, "✓\u{fe0e} 子智能体「代码审查」任务完成，已报告 lead");
         assert!(!display.contains("sub-review-1"), "用户向时间线不得暴露内部 ID");
         assert!(!display.contains("注入"), "用户向时间线不得含工程术语");
 
@@ -335,6 +336,7 @@ mod tests {
                 output_preview: Some("全部通过".to_string()),
                 error: None,
                 settled_at_ms: 1,
+                actor_kind: None,
             },
         );
         let sink = CaptureSink(Mutex::new(Vec::new()));
@@ -417,6 +419,7 @@ mod tests {
                 output_preview: preview,
                 error: None,
                 settled_at_ms: 1,
+                actor_kind: None,
             }
         };
         // 部分截断分支：5 * 550 = 2750，第 6 条剩 250 字触发部分截断
@@ -435,11 +438,15 @@ mod tests {
         assert_eq!(
             format_settlement_timeline_label(&[mk("a", "  
   ", "waiting_approval", None)]),
-            "⏳ 「后台任务」等待你的审批"
+            "‖ 子智能体「后台任务」等待你的审批"
+        );
+        assert_eq!(
+            format_settlement_timeline_label(&[mk("teammate-dev", "前端审查", "completed", None)]),
+            "✓\u{fe0e} 队友「前端审查」任务完成，已报告 lead"
         );
         let long_desc = "非常长的中文后台任务描述信息".repeat(4);
         let long_label = format_settlement_timeline_label(&[mk("a", &long_desc, "failed", None)]);
-        assert!(long_label.starts_with("✕ 「") && long_label.contains("…"));
+        assert!(long_label.starts_with("✕ 子智能体「") && long_label.contains("…"));
         let mixed_cancel = format_settlement_timeline_label(&[
             mk("a", "审查", "completed", None),
             mk("b", "构建", "cancelled", None),
@@ -449,7 +456,7 @@ mod tests {
             mk("a", "审查", "cancelled", None),
             mk("b", "构建", "cancelled", None),
         ]);
-        assert!(all_cancel.starts_with("○ 2 项后台任务已取消"));
+        assert!(all_cancel.starts_with("○ 2 个子智能体已取消"));
         let has_err = format_settlement_timeline_label(&[
             mk("a", "审查", "completed", None),
             mk("b", "构建", "failed", None),
@@ -460,6 +467,32 @@ mod tests {
             mk("b", "部署", "waiting_approval", None),
         ]);
         assert!(has_appr.contains("部分等待你的审批"));
+        assert_eq!(
+            format_settlement_timeline_label(&[mk("TEAM-Dev", "接口联调", "completed", None)]),
+            "✓\u{fe0e} 队友「接口联调」任务完成，已报告 lead"
+        );
+        let all_tm = format_settlement_timeline_label(&[
+            mk("team-a", "前端", "completed", None),
+            mk("team-b", "后端", "completed", None),
+        ]);
+        assert!(all_tm.starts_with("✓\u{fe0e} 2 名队友任务完成"));
+        let mixed_kind = format_settlement_timeline_label(&[
+            mk("sub-1", "审查", "completed", None),
+            mk("team-a", "联调", "completed", None),
+        ]);
+        assert!(mixed_kind.starts_with("✓\u{fe0e} 2 个子智能体/队友任务完成"));
+        let all_appr = format_settlement_timeline_label(&[
+            mk("a", "部署1", "waiting_approval", None),
+            mk("b", "部署2", "waiting_approval", None),
+        ]);
+        assert!(all_appr.starts_with("‖ 2 个子智能体等待你的审批"));
+        let err_and_appr = format_settlement_timeline_label(&[
+            mk("a", "构建", "failed", None),
+            mk("b", "部署", "waiting_approval", None),
+        ]);
+        assert!(err_and_appr.contains("含异常及待审批"));
+        let tm_msg = format_subagent_settlement_message(&[mk("team-a", "前端", "completed", None)]);
+        assert!(tm_msg.contains("以下队友任务已结束"));
     }
 
     #[test]
@@ -477,15 +510,16 @@ mod tests {
                 output_preview: preview,
                 error: None,
                 settled_at_ms: 1,
+                actor_kind: None,
             }
         };
         assert_eq!(
             format_settlement_timeline_label(&[mk("a", "单测验证", "timeout", None)]),
-            "✕ 「单测验证」未完成（已超时），已通知主会话处理"
+            "✕ 子智能体「单测验证」任务超时，已报告 lead"
         );
         assert_eq!(
             format_settlement_timeline_label(&[mk("a", "代码审查", "cancelled", None)]),
-            "○ 「代码审查」已取消"
+            "○ 子智能体「代码审查」已取消"
         );
         assert!(!settlement_notices_need_lead_wakeup(&[
             mk("a", "代码审查", "cancelled", None),
@@ -501,7 +535,7 @@ mod tests {
             .map(|i| mk(&format!("sub-{i}"), &format!("任务{i}"), "completed", Some(big_preview.clone())))
             .collect();
         let label = format_settlement_timeline_label(&batch);
-        assert!(label.contains("8 项后台任务已完成"));
+        assert!(label.contains("8 个子智能体任务完成"));
         assert!(label.contains("等"));
         let model_msg = format_subagent_settlement_message(&batch);
         assert!(model_msg.contains("已达本批摘要上限"));

@@ -753,3 +753,145 @@ fn running_tool_status_handles_tautology_empty_multiline_and_narrow_width() {
         );
     }
 }
+
+
+#[test]
+fn waiting_response_status_uses_four_dot_braille_and_settlement_system_row_has_no_leading_dot() {
+    // 1. 「等待响应中…」在 Thinking/Connecting 模式下也必须使用 4 点高盲文动效帧
+    let mut state = state_in(RuntimeMode::Thinking);
+    state.spinner_tick = 2;
+    state.upstream_idle.note_request_sent();
+    state.push_subagent_settled_notice("✓\u{fe0e} 子智能体「代码审查」任务完成，已报告 lead");
+    state.push_subagent_settled_notice("✕ 队友「reviewer」任务失败，已报告 lead");
+
+    let backend = ratatui::backend::TestBackend::new(100, 24);
+    let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
+    terminal.draw(|f| ui(f, &mut state)).expect("渲染界面");
+    let rows = buffer_rows(terminal.backend().buffer());
+
+    let waiting_row = rows
+        .iter()
+        .find(|r| r.contains("等待响应中"))
+        .unwrap_or_else(|| panic!("未找到等待响应中状态行：{rows:#?}"));
+    let expected_braille = scroll_motion::AGENT_RUNNING_FRAMES[2];
+    assert!(
+        waiting_row.contains(expected_braille),
+        "等待响应中前缀必须使用 4 点高盲文帧 {expected_braille}，实际 = {waiting_row:?}"
+    );
+
+    let done_row = rows
+        .iter()
+        .find(|r| r.contains("子智能体「代码审查」任务完成，已报告 lead"))
+        .unwrap_or_else(|| panic!("未找到子智能体完成消息行：{rows:#?}"));
+    assert!(
+        !done_row.contains("· ✓") && !done_row.contains("·✓"),
+        "消息线中子智能体完成条目状态图标前不得有额外的点：{done_row:?}"
+    );
+    assert!(
+        done_row.trim_start().starts_with('✓'),
+        "状态图标应直接位于行首：{done_row:?}"
+    );
+
+    let fail_row = rows
+        .iter()
+        .find(|r| r.contains("队友「reviewer」任务失败，已报告 lead"))
+        .unwrap_or_else(|| panic!("未找到队友失败消息行：{rows:#?}"));
+    assert!(
+        !fail_row.contains("✕ ✕"),
+        "失败结算条目不得重复渲染双 ✕ 图标：{fail_row:?}"
+    );
+}
+
+#[test]
+fn settlement_system_row_color_alignment_and_stopping_status_guard() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    // 1. 完成条目即使标题含「失败」，正文不得被关键词表误染红；超时条目必须整行危险色；
+    //    旧格式 `⏳ ` 必须归一化为单宽 `‖` 且普通系统消息保留 `· ` 前缀。
+    let mut state = state_in(RuntimeMode::Connecting);
+    state.spinner_tick = 3;
+    state.upstream_idle.note_request_sent();
+    state.push_subagent_settled_notice("✓\u{fe0e} 子智能体「排查登录失败原因」任务完成，已报告 lead");
+    state.push_subagent_settled_notice("✕ 队友「单测验证」任务超时，已报告 lead");
+    state.push_subagent_settled_notice("⏳ 队友「部署审批」等待你的审批");
+    state.push_subagent_settled_notice("普通系统提示");
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    terminal.draw(|f| ui(f, &mut state)).expect("draw frame");
+    let buf = terminal.backend().buffer();
+    let rows = buffer_rows(buf);
+
+    // Connecting 模式显示「等待响应中…」使用 4 点高盲文
+    let waiting_row = rows
+        .iter()
+        .find(|r| r.contains("等待响应中"))
+        .unwrap_or_else(|| panic!("未找到等待响应中行：{rows:#?}"));
+    assert!(
+        waiting_row.contains(scroll_motion::AGENT_RUNNING_FRAMES[3]),
+        "Connecting 模式下等待响应中必须使用 4 点高盲文：{waiting_row:?}"
+    );
+
+    // 完成条目含「失败」但正文颜色不得为 DANGER
+    let done_y = rows
+        .iter()
+        .position(|r| r.contains("排查登录失败原因"))
+        .expect("应找到完成条目");
+    let done_text_x = (0..buf.area.width)
+        .find(|&x| buf[(x, done_y as u16)].symbol() == "子")
+        .expect("应找到正文首字");
+    assert_ne!(
+        buf[(done_text_x, done_y as u16)].fg,
+        crate::tui::theme::DANGER,
+        "已完成条目即使描述含「失败」也不得染成错误红"
+    );
+
+    // 超时条目正文必须为 DANGER
+    let timeout_y = rows
+        .iter()
+        .position(|r| r.contains("任务超时，已报告 lead"))
+        .expect("应找到超时条目");
+    let timeout_text_x = (0..buf.area.width)
+        .find(|&x| buf[(x, timeout_y as u16)].symbol() == "队")
+        .expect("应找到超时正文首字");
+    assert_eq!(
+        buf[(timeout_text_x, timeout_y as u16)].fg,
+        crate::tui::theme::DANGER,
+        "超时失败条目正文应使用危险色"
+    );
+
+    // 旧格式 `⏳ ` 归一化为 `‖` 且无 `⏳` 残留
+    let appr_row = rows
+        .iter()
+        .find(|r| r.contains("部署审批"))
+        .expect("应找到审批条目");
+    assert!(appr_row.trim_start().starts_with('‖'), "应归一化为 ‖：{appr_row:?}");
+    assert!(!appr_row.contains('⏳'), "不得残留宽字符 ⏳：{appr_row:?}");
+
+    // 普通系统消息仍保留 `· ` 前缀
+    let plain_row = rows
+        .iter()
+        .find(|r| r.contains("普通系统提示"))
+        .expect("应找到普通系统消息");
+    assert!(plain_row.trim_start().starts_with("· "), "普通系统消息应保留 `· `：{plain_row:?}");
+
+    // 2. 等待首字节期间用户点停止（正在停止…）不得误用 4 点高盲文
+    let mut stopping = state_in(RuntimeMode::Thinking);
+    stopping.spinner_tick = 1;
+    stopping.upstream_idle.note_request_sent();
+    stopping.add_user_message("hi");
+    stopping.stopping_turn_id = Some("turn-stop-1".to_string());
+    let backend2 = TestBackend::new(100, 24);
+    let mut terminal2 = Terminal::new(backend2).expect("create test terminal");
+    terminal2.draw(|f| ui(f, &mut stopping)).expect("draw frame");
+    let rows2 = buffer_rows(terminal2.backend().buffer());
+    let stop_row = rows2
+        .iter()
+        .find(|r| r.contains("正在停止"))
+        .unwrap_or_else(|| panic!("未找到正在停止行：{rows2:#?}"));
+    assert!(
+        !stop_row.contains(scroll_motion::AGENT_RUNNING_FRAMES[1]),
+        "正在停止态不得因 awaiting_first_byte 误用 4 点盲文：{stop_row:?}"
+    );
+}

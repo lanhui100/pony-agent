@@ -531,6 +531,7 @@ pub struct SubagentViewRow {
     pub description: String,
     pub status: pony_agent_core::agent::orchestration::SubagentRunStatus,
     pub started_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
     pub error: Option<String>,
 }
 
