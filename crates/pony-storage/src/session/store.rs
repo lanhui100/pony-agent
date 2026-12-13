@@ -486,11 +486,11 @@ impl SessionStore {
             //
             // 因此这里只记录**为什么**需要修复（可归因），把落盘交给第一次真实写入：
             // 用户一旦发消息，snapshot 路径就会把该会话（以及全局注册表）按既有语义写下去。
-            eprintln!(
+            pony_observability::otel::log::emit_diagnostic_line(&format!(
                 "[pony-agent][session] startup_repair_deferred: reasons={} sessions={} — 派生修复留在内存，交给首次真实写入落盘",
                 repair_reasons.join(","),
                 store.sessions.len()
-            );
+            ));
         }
         store
     }

@@ -188,6 +188,21 @@ pub fn set_console_output(mode: ConsoleOutput) {
     LOG_TO_CONSOLE.store(matches!(mode, ConsoleOutput::Enabled), Ordering::SeqCst);
 }
 
+/// 查询控制台诊断输出是否开启（默认 `true`；CLI `text` 模式未传 `-v` 时为 `false`）。
+pub fn is_console_output_enabled() -> bool {
+    LOG_TO_CONSOLE.load(Ordering::SeqCst)
+}
+
+/// 输出底层诊断行：控制台开启时写 stderr；静默模式（如 CLI 默认 `text` 输出）下改走落盘 JSON 日志，
+/// 既不刷屏也不丢排障线索。
+pub fn emit_diagnostic_line(line: &str) {
+    if is_console_output_enabled() {
+        eprintln!("{line}");
+    } else if log_file_path().is_some() {
+        log_json("debug", line, None);
+    }
+}
+
 /// 缺省写出路径（stdout，或经 [`set_stderr_output`] 改道的 stderr；+ 可选文件 sink），失败静默降级。
 fn emit_stdout_and_file(line: &str) {
     let console_enabled = LOG_TO_CONSOLE.load(Ordering::SeqCst);
@@ -507,6 +522,48 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&backup);
+    }
+
+    #[test]
+    fn emit_diagnostic_line_writes_debug_json_to_file_when_suppressed() {
+        struct RestoreGuard {
+            prev_path: Option<PathBuf>,
+            dir: PathBuf,
+        }
+        impl Drop for RestoreGuard {
+            fn drop(&mut self) {
+                set_console_output(ConsoleOutput::Enabled);
+                if let Some(p) = self.prev_path.take() {
+                    set_log_file_path(p);
+                } else {
+                    *log_file_slot() = None;
+                }
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        let _guard = lock();
+        let dir = std::env::temp_dir().join(format!(
+            "pony-diag-line-test-{}",
+            std::process::id()
+        ));
+        let log_path = dir.join("pony-agent.log");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _restore = RestoreGuard {
+            prev_path: log_file_path(),
+            dir,
+        };
+        set_log_file_path(&log_path);
+        set_console_output(ConsoleOutput::Suppressed);
+
+        emit_diagnostic_line("[pony-provider] decision:start mode=stream");
+
+        let content = std::fs::read_to_string(&log_path).expect("log file must exist");
+        let last_line = content.lines().last().expect("at least one log line");
+        let parsed: serde_json::Value =
+            serde_json::from_str(last_line).expect("diagnostic line must be JSON");
+        assert_eq!(parsed["level"], "debug");
+        assert_eq!(parsed["message"], "[pony-provider] decision:start mode=stream");
     }
 
     #[test]

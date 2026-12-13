@@ -223,17 +223,19 @@ impl AgentRuntime {
             None => compaction_ops::compact_session_with_sessions_for_mode(&self.sessions, provider.clone(), &session_id, compaction_ops::CompactionMode::Forced, harness_mode),
         };
         match outcome {
-            Ok(outcome) if outcome.compacted => eprintln!(
-                "[pony-agent] auto compaction completed: compressed {} messages, kept {}",
-                outcome.compressed_count, outcome.kept_count
-            ),
-            Ok(outcome) => eprintln!(
+            Ok(outcome) if outcome.compacted => {
+                pony_observability::otel::log::emit_diagnostic_line(&format!(
+                    "[pony-agent] auto compaction completed: compressed {} messages, kept {}",
+                    outcome.compressed_count, outcome.kept_count
+                ))
+            }
+            Ok(outcome) => pony_observability::otel::log::emit_diagnostic_line(&format!(
                 "[pony-agent] auto compaction skipped: {} (not splittable at retain budget)",
                 outcome.reason
-            ),
-            Err(error) => eprintln!(
+            )),
+            Err(error) => pony_observability::otel::log::emit_diagnostic_line(&format!(
                 "[pony-agent] session compression failed: {error}, continuing without compression"
-            ),
+            )),
         }
     }
 

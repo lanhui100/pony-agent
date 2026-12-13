@@ -10,6 +10,7 @@ pub mod http_server;
 pub mod node_cli;
 pub mod node_hub_http;
 pub mod plugin_cli;
+pub mod provider_preflight;
 pub mod serve_cli;
 
 use pony_agent_core::agent::config::ProviderRegistryStore;

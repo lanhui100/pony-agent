@@ -26,10 +26,10 @@ impl FileSessionBackend {
 
 impl SessionBackend for FileSessionBackend {
     fn load_store(&self) -> Option<PersistedStore> {
-        eprintln!(
+        pony_observability::otel::log::emit_diagnostic_line(&format!(
             "[pony-agent][session] loading sessions from {}",
             self.storage_path.display()
-        );
+        ));
         load_store_from_path(&self.storage_path)
     }
 
@@ -49,10 +49,10 @@ impl SessionBackend for FileSessionBackend {
 
         let serialized = serde_json::to_string_pretty(store)
             .map_err(|error| format!("serialize session store failed: {error}"))?;
-        eprintln!(
+        pony_observability::otel::log::emit_diagnostic_line(&format!(
             "[pony-agent][session] saving sessions to {}",
             self.storage_path.display()
-        );
+        ));
         // T2-3：原子替换 —— 同目录写临时文件、`sync_all` 落盘、再 rename 到目标路径。
         // 不能直接 `fs::write(&self.storage_path, ...)`：那是就地截断写，且会**跟随符号链接**
         // 写穿到链接指向的另一个文件；进程中途被杀/断电会留下半截 JSON，整个会话库报废。

@@ -303,7 +303,10 @@ pub(super) fn looks_like_dynamic_prefix_content(content: &str) -> bool {
 }
 
 pub(super) fn provider_log(message: impl AsRef<str>) {
-    eprintln!("[pony-provider] {}", message.as_ref());
+    pony_observability::otel::log::emit_diagnostic_line(&format!(
+        "[pony-provider] {}",
+        message.as_ref()
+    ));
 }
 
 /// Stage3 P1–P5 协议/上游可观测前缀（error_code 注册表线码，String wire 兼容）。

@@ -642,17 +642,17 @@ fn commit_event_batch(
         return true;
     }
     if session_id.is_empty() {
-        eprintln!("[pony-agent][runtime] event flush skipped: missing session_id turn={turn_id}");
+        pony_observability::otel::log::emit_diagnostic_line(&format!("[pony-agent][runtime] event flush skipped: missing session_id turn={turn_id}"));
         return false;
     }
     // PA-095 #3（实施后审核 P1）：无事件后端（Memory/File）——事件无处可落，
     // "失败保留可重试"会变成不可满足的永久滞留（逐 turn 无界累积 + O(N) 重扫）。
     // 显式清除缓冲（contained 丢弃语义，与改造前行为对齐），仅记可观测日志。
     if !sessions.supports_turn_events() {
-        eprintln!(
+        pony_observability::otel::log::emit_diagnostic_line(&format!(
             "[pony-agent][runtime] event flush dropped: backend without event support session={session_id} turn={turn_id} events={}",
             batch.len()
-        );
+        ));
         return true;
     }
     let branch_id = sessions
@@ -672,14 +672,14 @@ fn commit_event_batch(
         events.clone(),
         event_times_ms,
     ) {
-        eprintln!(
+        pony_observability::otel::log::emit_diagnostic_line(&format!(
             "[pony-agent][runtime] event flush failed: session={session_id} turn={turn_id} events={} first_type={}",
             events.len(),
             events
                 .first()
                 .map(|e| e.type_name())
                 .unwrap_or("none")
-        );
+        ));
         return false;
     }
     // PA-093：水位同步 + 节点引用化升级（幂等；失败只记日志）。

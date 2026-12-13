@@ -188,26 +188,107 @@ fn validate_explicit_provider(
     }
 }
 
-/// 启动前校验显式 `--provider` 并打印与实际选路一致的启动横幅。
-fn validate_and_print_startup_banner(args: &CliArgs, format: OutputFormat) -> Result<(), String> {
-    let startup_registry = ProviderRegistryStore::new();
-    validate_explicit_provider(&startup_registry, args.provider.as_deref())?;
-    let preview_resolver = DynamicProviderResolver {
-        gateway_url: args.gateway_url.clone(),
-        gateway_explicit: args.gateway_explicit,
-        api_key: args.api_key.clone(),
-        api_key_explicit: args.api_key_explicit,
-        model: args.model.clone(),
-        registry: startup_registry,
+enum StartupError {
+    Usage(String),
+    Config(String),
+}
+
+/// 将交互菜单选中的 provider / model 回填到 `CliArgs`，清除陈旧的 gateway/api_key/model 覆盖态。
+fn apply_provider_choice(
+    args: &mut CliArgs,
+    choice: pony_cli::provider_preflight::ProviderChoice,
+) {
+    args.provider = Some(choice.provider_id);
+    args.gateway_explicit = false;
+    args.api_key = None;
+    args.api_key_explicit = false;
+    if let Some(model_id) = choice.model {
+        args.model = model_id;
+        args.model_explicit = true;
+    } else {
+        args.model_explicit = false;
+    }
+}
+
+/// 启动前校验显式 `--provider`、`text` 模式下预检 API Key（交互终端可弹菜单切换 provider/model），
+/// 再打印与实际选路一致的启动横幅。
+fn validate_and_print_startup_banner(
+    args: &mut CliArgs,
+    format: OutputFormat,
+) -> Result<(), StartupError> {
+    use pony_cli::provider_preflight::{
+        configured_providers, format_gateway_missing_key_message, format_missing_key_message,
+        has_api_key, prompt_provider_and_model,
     };
-    let preview = preview_resolver.resolve_provider_selection(
-        args.provider.as_deref(),
-        if args.model_explicit {
-            Some(args.model.as_str())
+    use std::io::IsTerminal;
+
+    let startup_registry = ProviderRegistryStore::new();
+    validate_explicit_provider(&startup_registry, args.provider.as_deref())
+        .map_err(StartupError::Usage)?;
+
+    let resolve_preview = |current_args: &CliArgs| {
+        let preview_resolver = DynamicProviderResolver {
+            gateway_url: current_args.gateway_url.clone(),
+            gateway_explicit: current_args.gateway_explicit,
+            api_key: current_args.api_key.clone(),
+            api_key_explicit: current_args.api_key_explicit,
+            model: current_args.model.clone(),
+            registry: ProviderRegistryStore::new(),
+        };
+        preview_resolver.resolve_provider_selection(
+            current_args.provider.as_deref(),
+            if current_args.model_explicit {
+                Some(current_args.model.as_str())
+            } else {
+                None
+            },
+        )
+    };
+
+    let mut preview = resolve_preview(args);
+    // `--result-json` 必须落盘失败态封套，跳过早退交由 `run_single_turn` + `persist_turn_result` 统一处理。
+    if format == OutputFormat::Text && args.result_json_path.is_none() && !has_api_key(&preview) {
+        if args.gateway_explicit {
+            return Err(StartupError::Config(format_gateway_missing_key_message(
+                &args.gateway_url,
+                &preview.model,
+            )));
+        }
+        let view = startup_registry.load_view();
+        let configured = configured_providers(&view);
+        let allow_interactive = args.timeout_secs.is_none()
+            && io::stdin().is_terminal()
+            && io::stderr().is_terminal()
+            && !configured.is_empty();
+        if allow_interactive {
+            let stdin = io::stdin();
+            let stderr = io::stderr();
+            let mut reader = stdin.lock();
+            let mut writer = stderr.lock();
+            let choice = prompt_provider_and_model(&preview, &configured, &mut reader, &mut writer)
+                .map_err(StartupError::Config)?;
+            let Some(choice) = choice else {
+                return Err(StartupError::Config("已取消：未选择可用 provider。".to_string()));
+            };
+            apply_provider_choice(args, choice);
+            preview = resolve_preview(args);
+            if !args.model_explicit {
+                args.model = preview.model.clone();
+            }
+            if !has_api_key(&preview) {
+                return Err(StartupError::Config(format_missing_key_message(
+                    &preview,
+                    &configured,
+                )));
+            }
         } else {
-            None
-        },
-    );
+            return Err(StartupError::Config(format_missing_key_message(
+                &preview,
+                &configured,
+            )));
+        }
+    }
+
     let verbosity = if args.verbose {
         Verbosity::Verbose
     } else {
@@ -2388,9 +2469,17 @@ fn main() {
     };
     let format = options.output_format;
 
-    if let Err(err) = validate_and_print_startup_banner(&args, format) {
-        eprintln!("\x1b[31mError:\x1b[0m {err}");
-        finish(ExitCode::Usage, observability);
+    if let Err(err) = validate_and_print_startup_banner(&mut args, format) {
+        match err {
+            StartupError::Usage(msg) => {
+                eprintln!("\x1b[31mError:\x1b[0m {msg}");
+                finish(ExitCode::Usage, observability);
+            }
+            StartupError::Config(msg) => {
+                eprintln!("\x1b[31m✘\x1b[0m {msg}");
+                finish(ExitCode::Config, observability);
+            }
+        }
     }
 
     let (control_plane, state_dir) = build_control_plane(&args);
@@ -2634,6 +2723,42 @@ fn emit_stdout_line(line: &str) {
 
 #[cfg(test)]
 mod dynamic_provider_resolver_tests {
+    #[test]
+    fn apply_provider_choice_clears_stale_overrides_and_sets_model_id() {
+        let mut args = super::parse_cli_args(&[
+            "ponycli".to_string(),
+            "-g".to_string(),
+            "http://127.0.0.1:8080".to_string(),
+            "--api-key".to_string(),
+            "stale-key".to_string(),
+            "-m".to_string(),
+            "gpt-4.1-mini".to_string(),
+        ])
+        .unwrap();
+        super::apply_provider_choice(
+            &mut args,
+            pony_cli::provider_preflight::ProviderChoice {
+                provider_id: "provider-deepseek".to_string(),
+                model: None,
+            },
+        );
+        assert_eq!(args.provider.as_deref(), Some("provider-deepseek"));
+        assert!(!args.gateway_explicit);
+        assert!(!args.api_key_explicit);
+        assert!(args.api_key.is_none());
+        assert!(!args.model_explicit);
+
+        super::apply_provider_choice(
+            &mut args,
+            pony_cli::provider_preflight::ProviderChoice {
+                provider_id: "provider-deepseek".to_string(),
+                model: Some("m-deepseek-reasoner".to_string()),
+            },
+        );
+        assert!(args.model_explicit);
+        assert_eq!(args.model, "m-deepseek-reasoner");
+    }
+
     use super::*;
     use pony_agent_core::agent::config::ProviderRegistryStore;
 

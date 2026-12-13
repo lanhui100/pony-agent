@@ -129,7 +129,7 @@ impl SessionStore {
         let mut workspaces = persisted.workspaces;
         if pony_protocol::workspace_types::bootstrap_default_workspace(&mut workspaces) {
             // 与 with_backend 同义：派生修复只留内存，交给首次真实写入落盘。
-            eprintln!(
+            pony_observability::otel::log::emit_diagnostic_line(
                 "[pony-agent][session] startup_repair_deferred: reasons=workspace_bootstrap sessions=0 — 稀疏装载不写盘"
             );
         }

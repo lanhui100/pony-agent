@@ -702,3 +702,145 @@ fn acp_serve_and_node_security_and_usage_guards() {
         Some(2)
     );
 }
+
+#[test]
+fn missing_api_key_exits_fast_with_config_code_and_zero_diagnostic_noise() {
+    let root = TempDirGuard::new("missing-key-preflight");
+    let out = run_isolated(root.path(), &["-p", "当前项目是什么项目？"]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "missing API key in text mode must exit with ExitCode::Config (3); stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        combined.contains("缺少 API Key"),
+        "expected concise missing API key hint, got:\n{combined}"
+    );
+    for forbidden in [
+        "[pony-agent][session]",
+        "[pony-agent][runtime]",
+        "[pony-runtime]",
+        "[pony-provider]",
+        "loading sessions from",
+        "saving sessions to",
+        "event flush dropped",
+    ] {
+        assert!(
+            !combined.contains(forbidden),
+            "internal diagnostic `{forbidden}` leaked on missing-key preflight:\n{combined}"
+        );
+    }
+    let sessions_file = root
+        .path()
+        .join(".pony-agent")
+        .join("cli-state")
+        .join("cli-sessions.json");
+    assert!(
+        !sessions_file.exists(),
+        "preflight must exit before creating/saving cli-sessions.json"
+    );
+
+    // `--result-json` in text mode must still write failure envelope on missing key.
+    let envelope_path = root.path().join("missing-key-result.json");
+    let with_envelope = run_isolated(
+        root.path(),
+        &[
+            "-p",
+            "hello",
+            "--result-json",
+            envelope_path.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        !with_envelope.status.success(),
+        "missing API key with --result-json must fail"
+    );
+    assert!(
+        envelope_path.exists(),
+        "missing API key with --result-json must still persist ResultEnvelope"
+    );
+
+    // `jsonl` mode must NOT be intercepted by text-mode preflight (stdout stays pure JSONL).
+    let jsonl_out = run_isolated(root.path(), &["-p", "hello", "--output-format", "jsonl"]);
+    assert!(!jsonl_out.status.success());
+    let jsonl_stdout = String::from_utf8_lossy(&jsonl_out.stdout);
+    for line in jsonl_stdout.lines().filter(|l| !l.trim().is_empty()) {
+        assert!(
+            serde_json::from_str::<serde_json::Value>(line).is_ok(),
+            "non-JSON line leaked to jsonl stdout on missing key: {line}"
+        );
+    }
+}
+
+#[test]
+fn text_mode_suppresses_internal_diagnostic_noise_and_verbose_restores_it() {
+    let root = TempDirGuard::new("diag-noise-gate");
+    let mock = MockGateway::start();
+
+    let quiet = run_isolated(
+        root.path(),
+        &[
+            "-g",
+            &mock.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "test-model",
+            "-p",
+            "TRIGGER_500",
+        ],
+    );
+    assert_eq!(quiet.status.code(), Some(4));
+    let quiet_err = String::from_utf8_lossy(&quiet.stderr);
+    for forbidden in [
+        "[pony-agent][session]",
+        "[pony-agent][runtime]",
+        "[pony-runtime]",
+        "[pony-provider]",
+        "loading sessions from",
+        "saving sessions to",
+        "event flush dropped",
+    ] {
+        assert!(
+            !quiet_err.contains(forbidden),
+            "default text mode must suppress `{forbidden}`, got stderr:\n{quiet_err}"
+        );
+    }
+
+    // Suppressed diagnostics must still be persisted to the log file.
+    let log_file = root.path().join(".pony-agent").join("logs").join("pony-agent.log");
+    if log_file.exists() {
+        let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+        assert!(
+            log_text.contains("[pony-provider]") || log_text.contains("[pony-runtime]"),
+            "suppressed diagnostics must still persist to pony-agent.log"
+        );
+    }
+
+    let verbose = run_isolated(
+        root.path(),
+        &[
+            "-v",
+            "-g",
+            &mock.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "test-model",
+            "-p",
+            "TRIGGER_500",
+        ],
+    );
+    assert_eq!(verbose.status.code(), Some(4));
+    let verbose_err = String::from_utf8_lossy(&verbose.stderr);
+    assert!(
+        verbose_err.contains("[pony-provider]") || verbose_err.contains("[pony-runtime]"),
+        "verbose mode (-v) must restore internal diagnostics on stderr, got:\n{verbose_err}"
+    );
+}
