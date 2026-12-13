@@ -26,6 +26,8 @@ pub(crate) use self::goal_runner::{
     apply_queue_feedback, report_goal_rounds_stopped, resume_goal_rounds_after_host_answer,
     run_goal_rounds, tui_queue_log,
 };
+#[cfg(test)]
+pub(crate) use self::session_ops::enter_subagent_session;
 pub(crate) use self::session_ops::{
     is_turn_loop_in_flight,
     ArchiveToggle, SelectionReset, apply_archive_plan, apply_harness_mode_switch, apply_plan_mode_switch, archive_command_arg, mode_command_arg,
