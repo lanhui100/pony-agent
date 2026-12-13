@@ -565,10 +565,13 @@ impl JobSession {
             .description
             .clone()
             .unwrap_or_else(|| self.command_line.clone());
-        let settled_at_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+        let settled_at_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
         emit_job_settlement_event(JobSettlementEvent {
             owner_session_id,
             job_id: self.job_id.clone(),
@@ -1045,7 +1048,7 @@ pub fn job_start_scoped_with_env(
         job,
     });
 
-    registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(job_id.clone(), session.clone());
+    registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(job_id.clone(), Arc::clone(&session));
     if session.owner.is_some() {
         spawn_completion_watcher(Arc::downgrade(&session));
     }
@@ -1202,12 +1205,6 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
     job_id
 }
 
-/// B009：promoted 作业的取消观察者（短生命周期，20ms tick）。
-///
-/// 退出条件（三者任一即退出，保证不常驻）：
-/// 1. `JobSession` 已被回收（`Weak::upgrade` 失败）；
-/// 2. 作业已进入终态（`status != "running"`，含被 `job_kill` 或自然结束）；
-/// 3. 令牌已取消 ⇒ 调 [`JobSession::kill_internal`] 落 `killed` 后退出。
 /// B1797122317934：Owned 作业的轻量退出观察者（15ms tick，进入终态即退出）。
 ///
 /// 进程一旦退出（无论 exit 0 还是非 0）即调用 `update_status()` 推进终态并触发即时结算通知，
@@ -1232,6 +1229,12 @@ fn spawn_completion_watcher(weak: std::sync::Weak<JobSession>) {
         .ok();
 }
 
+/// B009：promoted 作业的取消观察者（短生命周期，20ms tick）。
+///
+/// 退出条件（三者任一即退出，保证不常驻）：
+/// 1. `JobSession` 已被回收（`Weak::upgrade` 失败）；
+/// 2. 作业已进入终态（`status != "running"`，含被 `job_kill` 或自然结束）；
+/// 3. 令牌已取消 ⇒ 调 [`JobSession::kill_internal`] 落 `killed` 后退出。
 fn spawn_cancel_watcher(weak: std::sync::Weak<JobSession>) {
     std::thread::Builder::new()
         .name("promoted-cancel-watch".to_string())
