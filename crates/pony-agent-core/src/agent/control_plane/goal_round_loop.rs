@@ -201,6 +201,7 @@ pub(crate) fn build_continuation_input(
         tool_authorization_mode: Some(crate::agent::control_plane::continuation_tool_authorization_mode(
             inherited_authorization_mode,
         )),
+        harness_mode: None,
     }
 }
 

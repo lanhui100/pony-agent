@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
-import type { AppSettings, WorkspaceMode } from "@/types/settings";
+import type { AppSettings, HarnessMode, WorkspaceMode } from "@/types/settings";
 
 /**
  * Wave43 D7：`agentTraceReporting` 缺省 `false`——诊断上报默认关闭（隐私 fail-closed），
@@ -8,6 +8,7 @@ import type { AppSettings, WorkspaceMode } from "@/types/settings";
  */
 const DEFAULT_SETTINGS: AppSettings = {
   workspaceMode: "coding",
+  harnessMode: "standard",
   agentTraceReporting: false,
 };
 
@@ -42,6 +43,8 @@ export const useSettingsStore = defineStore("settings", {
   }),
   getters: {
     workspaceMode: (state) => state.settings.workspaceMode,
+    harnessMode: (state): HarnessMode =>
+      state.settings.harnessMode === "minimal" ? "minimal" : "standard",
     effectiveCostBudgetUsd: (state): number | null => {
       if (typeof state.costBudgetUsd === "number") return state.costBudgetUsd;
       if (typeof state.settings.costBudgetUsd === "number") return state.settings.costBudgetUsd;
@@ -105,6 +108,21 @@ export const useSettingsStore = defineStore("settings", {
       this.settings.workspaceMode = mode;
       await this.saveSettings();
     },
+    async setHarnessMode(mode: HarnessMode) {
+      const current: HarnessMode =
+        this.settings.harnessMode === "minimal" ? "minimal" : "standard";
+      if (current === mode) {
+        return;
+      }
+
+      const previous = this.settings.harnessMode;
+      this.settings.harnessMode = mode;
+      await this.saveSettings();
+
+      if (this.error) {
+        this.settings.harnessMode = previous;
+      }
+    },
     async setAgentTraceReporting(enabled: boolean) {
       if (this.settings.agentTraceReporting === enabled) {
         return;
@@ -149,6 +167,8 @@ function normalizeAppSettings(settings?: Partial<AppSettings> | null): AppSettin
     ...(settings ?? {}),
     workspaceMode:
       settings?.workspaceMode === "work" ? "work" : "coding",
+    harnessMode:
+      settings?.harnessMode === "minimal" ? "minimal" : "standard",
     // 老 settings.json 无该键（legacy）时回落 false；仅显式 true 才开启上报。
     agentTraceReporting: settings?.agentTraceReporting === true,
     otelEndpoint: settings?.otelEndpoint ?? undefined,

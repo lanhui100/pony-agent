@@ -62,9 +62,10 @@ use pony_agent_core::agent::tools::{ToolCall, ToolExecutor, ToolResult};
 // 2026-11-21 修订17：新增 /archive（契约 C6，真源 `.dev-team/contract-matrix-tui-resume-archive.md`；
 // Ctrl+X 与无参 /archive 同语义，紧随 /resume 入表）→ 真值 21 条。其余条目顺序/文案逐字未动，断言未放宽。
 // 2026-12-07 修订18：新增 /main（子会话返回主会话的斜杠兜底，与 Ctrl+↑ / /back 同语义，紧随 /teams 入表）→ 真值 22 条。
-const CONTRACT_COMMANDS: [&str; 22] = [
+// 2026-12-12 修订19：新增 /mode（Harness 模式切换：minimal | standard，紧随 /plan 入表）→ 真值 23 条。
+const CONTRACT_COMMANDS: [&str; 23] = [
     "/resume", "/archive", "/rewind", "/provider", "/models", "/thinking", "/permission",
-    "/settings", "/plan", "/goal", "/approve", "/panel", "/tasks", "/agents", "/teams", "/main",
+    "/settings", "/plan", "/mode", "/goal", "/approve", "/panel", "/tasks", "/agents", "/teams", "/main",
     "/clear", "/compact", "/title", "/help", "/update", "/quit",
 ];
 

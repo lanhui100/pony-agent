@@ -269,6 +269,12 @@ pub(crate) fn apply_plan_mode_switch(
     arg: &str,
 ) {
     let turn_off = arg.trim().eq_ignore_ascii_case("off");
+    if !turn_off && state.effective_harness_mode().is_minimal() {
+        state.set_status_notice(
+            "极简模式不支持 Plan 模式，请先执行 /mode standard 切回标准模式".to_string(),
+        );
+        return;
+    }
     match control_plane.plan_mode_set(
         &state.session_id,
         if turn_off {
@@ -296,6 +302,69 @@ pub(crate) fn apply_plan_mode_switch(
             });
         }
         Err(error) => state.set_status_notice(format!("Plan 模式切换失败：{error}")),
+    }
+}
+
+/// `/mode` 的参数提取：返回 `Some("")`（查询当前模式）或 `Some("minimal" | "standard" | ...)`。
+pub(crate) fn mode_command_arg(input: &str) -> Option<String> {
+    if match_command_token(input) != Some("/mode") {
+        return None;
+    }
+    Some(
+        input
+            .trim()
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim().to_string())
+            .unwrap_or_default(),
+    )
+}
+
+/// `/mode` 的落地实现：查询或切换当前会话的 Harness 模式（`Standard` | `Minimal`）。
+pub(crate) fn apply_harness_mode_switch(state: &mut TuiState, arg: &str) {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() {
+        let active = state.effective_harness_mode();
+        let label = if active.is_minimal() {
+            "minimal（极简）"
+        } else {
+            "standard（标准）"
+        };
+        let msg = format!("当前 Harness 模式：{label}（用法：/mode minimal | /mode standard）");
+        sub_session_notice(state, &msg);
+        return;
+    }
+    if let Some(mode) = pony_agent_core::agent::harness_mode::HarnessMode::parse_str(trimmed) {
+        let mut exited_plan = false;
+        if mode.is_minimal()
+            && (pony_agent_core::agent::plan_mode::is_active(&state.session_id)
+                || state.plan_state.as_ref().is_some_and(|p| p.active)
+                || state.mode == InteractionMode::PlanMode)
+        {
+            pony_agent_core::agent::plan_mode::set_active(
+                &state.session_id,
+                pony_agent_core::agent::plan_mode::ModeToggle::Exit,
+            );
+            if let Some(plan) = state.plan_state.as_mut() {
+                plan.active = false;
+            }
+            if state.mode == InteractionMode::PlanMode {
+                state.toggle_plan_mode();
+            }
+            exited_plan = true;
+        }
+        pony_agent_core::agent::harness_mode::set_session_harness_mode(&state.session_id, mode);
+        state.harness_mode = Some(mode);
+        let notice = if mode.is_minimal() && exited_plan {
+            "已退出 Plan 模式并切换为极简模式（Minimal）：仅保留核心 4 工具与精简提示词"
+        } else if mode.is_minimal() {
+            "已切换为极简模式（Minimal）：仅保留核心 4 工具与精简提示词"
+        } else {
+            "已切换为标准模式（Standard）：恢复完整工具面与上下文"
+        };
+        sub_session_notice(state, notice);
+    } else {
+        let msg = format!("无效的 Harness 模式 `{trimmed}`（可选：minimal | standard）");
+        sub_session_notice(state, &msg);
     }
 }
 
@@ -1129,6 +1198,7 @@ pub(crate) fn hydrate_state_from_session(
     state.scroll_offset = u32::MAX;
     state.auto_scroll = true; // 确保加载完毕后消息贴底显示
     state.mode = InteractionMode::Normal;
+    state.harness_mode = pony_agent_core::agent::harness_mode::session_harness_mode(session_id);
     state.status_text = format!("Resumed {session_id}");
 
     // 契约（抽屉历史回填 2.2）：名册 / 子代理运行表 / ACP 注册表 / todo / 作业注册表全是
@@ -1141,4 +1211,69 @@ pub(crate) fn hydrate_state_from_session(
     state.history_snapshot = Some(session_history::from_traces(
         &session_snapshot.turn_trace_history,
     ));
+}
+
+#[cfg(test)]
+mod harness_mode_command_tests {
+    use super::*;
+    use pony_agent_core::agent::harness_mode::{
+        clear_session_harness_mode, session_harness_mode, HarnessMode,
+    };
+
+    #[test]
+    fn mode_command_arg_extracts_optional_argument() {
+        assert_eq!(mode_command_arg("/mode"), Some(String::new()));
+        assert_eq!(mode_command_arg("/mode minimal"), Some("minimal".to_string()));
+        assert_eq!(mode_command_arg("/mode   standard"), Some("standard".to_string()));
+        assert_eq!(mode_command_arg("/models"), None);
+        assert_eq!(mode_command_arg("hello"), None);
+    }
+
+    #[test]
+    fn apply_harness_mode_switch_updates_state_and_session_store() {
+        let mut state = TuiState {
+            session_id: "sess-tui-mode-test".to_string(),
+            ..TuiState::default()
+        };
+        clear_session_harness_mode(&state.session_id);
+        assert_eq!(state.harness_mode, None);
+        assert_eq!(state.effective_harness_mode(), HarnessMode::Standard);
+
+        apply_harness_mode_switch(&mut state, "minimal");
+        assert_eq!(state.harness_mode, Some(HarnessMode::Minimal));
+        assert_eq!(session_harness_mode(&state.session_id), Some(HarnessMode::Minimal));
+        assert_eq!(state.effective_harness_mode(), HarnessMode::Minimal);
+
+        apply_harness_mode_switch(&mut state, "standard");
+        assert_eq!(state.harness_mode, Some(HarnessMode::Standard));
+        assert_eq!(session_harness_mode(&state.session_id), Some(HarnessMode::Standard));
+
+        apply_harness_mode_switch(&mut state, "bogus");
+        assert_eq!(state.harness_mode, Some(HarnessMode::Standard));
+        assert!(state.status_notice.as_ref().map(|(msg, _)| msg.as_str()).unwrap_or_default().contains("无效"));
+
+        state.reset_session_scope();
+        assert_eq!(state.harness_mode, None);
+
+        state.set_input("/mode");
+        let matched = state.matching_commands();
+        assert_eq!(matched.first().map(|(cmd, _)| *cmd), Some("/mode"));
+
+        // 处于 Plan 模式时切换至 minimal，必须显式退出 Plan 模式并提示用户。
+        pony_agent_core::agent::plan_mode::set_active(
+            &state.session_id,
+            pony_agent_core::agent::plan_mode::ModeToggle::Enter,
+        );
+        assert!(pony_agent_core::agent::plan_mode::is_active(&state.session_id));
+        apply_harness_mode_switch(&mut state, "minimal");
+        assert!(!pony_agent_core::agent::plan_mode::is_active(&state.session_id));
+        assert!(state
+            .status_notice
+            .as_ref()
+            .map(|(msg, _)| msg.as_str())
+            .unwrap_or_default()
+            .contains("已退出 Plan 模式"));
+
+        clear_session_harness_mode(&state.session_id);
+    }
 }

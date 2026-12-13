@@ -46,25 +46,46 @@ impl AgentRuntime {
         );
         let effective_images =
             self.resolve_turn_images(input, &preliminary_retrieved, &provider)?;
-        // ADR 0065 decision 8 / ADR 0066（T2）：模型工具面 = 内建面 + 已接入的外部工具
-        //（MCP/插件），外部条目按 (source_id, model_name) 稳定追加、会话内冻结；
-        // MCP 未配置或连接失败时该入口只返回内建面（fail-soft，不阻断会话启动）。
-        let mut tools = crate::agent::mcp_config::surface_tool_definitions();
-        if !self.tool_surface_policy.is_unrestricted() {
-            tools.retain(|tool| self.tool_surface_policy.is_allowed(tool.name));
+        let harness_mode = crate::agent::minimal_mode::resolve_turn_harness_mode(
+            Some(session.conversation_id.as_str()),
+            input.harness_mode,
+        );
+        let vision_support =
+            pony_protocol::harness_mode::VisionInputSupport::from(provider.supports_image_input());
+        let effective_policy = crate::agent::minimal_mode::effective_tool_surface_policy(
+            &self.tool_surface_policy,
+            harness_mode,
+            vision_support,
+        );
+        // ADR 0065 decision 8 / ADR 0066（T2）：Standard 模式 = 内建面 + 外部工具（MCP/插件）；
+        // Minimal 模式仅取内建面并按极简白名单过滤（跳过外部 MCP 工具注入）。
+        let mut tools = if harness_mode.is_minimal() {
+            crate::agent::tools::builtin_tools()
+        } else {
+            crate::agent::mcp_config::surface_tool_definitions()
+        };
+        if !effective_policy.is_unrestricted() {
+            tools.retain(|tool| effective_policy.is_allowed(tool.name));
         }
         Self::freeze_turn_request_header(&preliminary_retrieved, &provider, &tools);
-        let mut planner_skills = self.capability_registry.read().unwrap_or_else(|e| e.into_inner()).list_skills_for_planner();
-        if !self.tool_surface_policy.is_unrestricted() {
+        let mut planner_skills = if harness_mode.is_minimal() {
+            Vec::new()
+        } else {
+            self.capability_registry
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .list_skills_for_planner()
+        };
+        if !effective_policy.is_unrestricted() {
             planner_skills.retain(|skill| {
-                self.tool_surface_policy.is_allowed(&skill.skill_id)
+                effective_policy.is_allowed(&skill.skill_id)
                     && skill
                         .composed_capability_refs
                         .iter()
-                        .all(|cap| self.tool_surface_policy.is_allowed(cap))
+                        .all(|cap| effective_policy.is_allowed(cap))
             });
         }
-        let retrieved = if effective_images.is_empty() {
+        let mut retrieved = if effective_images.is_empty() {
             preliminary_retrieved
         } else {
             self.context_builder.retrieve_context_state(
@@ -76,8 +97,14 @@ impl AgentRuntime {
                 None,
             )
         };
-        // P3：每轮 pre-step 边界（附件校验通过、组装请求前）提交待生效的 Plan 模式切换意图。
-        let _ = crate::agent::plan_mode::commit_pending(&session.conversation_id);
+        retrieved.turn_context.harness_mode = harness_mode;
+        if harness_mode.is_minimal() {
+            retrieved.turn_context.meter_line =
+                Some(crate::agent::minimal_mode::build_minimal_meter_line(&provider, &session));
+        } else {
+            // P3：每轮 pre-step 边界（附件校验通过、组装请求前）提交待生效的 Plan 模式切换意图。
+            let _ = crate::agent::plan_mode::commit_pending(&session.conversation_id);
+        }
         let mut planning_request = self.context_builder.build_request(
             self.graph.name(),
             &provider,
@@ -87,7 +114,7 @@ impl AgentRuntime {
         // B144：工具面含跨 turn 可变来源时记账（幂等；只观测，不改请求内容）。
         planning_request
             .observation
-            .note_dynamic_tool_surface(crate::agent::mcp_config::tool_surface_is_dynamic());
+            .note_dynamic_tool_surface(!harness_mode.is_minimal() && crate::agent::mcp_config::tool_surface_is_dynamic());
         let build_context_observation = build_context_observation(&planning_request, &tools);
         let display_message = input
             .display_message
@@ -108,7 +135,7 @@ impl AgentRuntime {
         // D3：点名技能的手势注入——**只在本首步**装配一次（turn_stream 步进复用同一请求对象），
         // 以 user 角色尾巴落地（绝不进 developer `system-reminder`）；Ask 续轮不注入。
         let mut skill_miss = None;
-        if ask_resume_native_pair.is_none() {
+        if ask_resume_native_pair.is_none() && !harness_mode.is_minimal() {
             let session_id = input.session_id.as_deref().unwrap_or_default();
             let workspace_root =
                 crate::agent::context::resolve_session_instruction_root(&retrieved);
@@ -142,6 +169,7 @@ impl AgentRuntime {
             build_context_observation,
             ask_resume_native_pair,
             skill_miss,
+            harness_mode,
         })
     }
 
@@ -172,22 +200,27 @@ impl AgentRuntime {
             return;
         }
         let session_id = snapshot.conversation_id.clone();
+        let harness_mode = crate::agent::minimal_mode::resolve_turn_harness_mode(
+            Some(session_id.as_str()),
+            input.harness_mode,
+        );
         let outcome = match self.previous_larger_window_provider(&snapshot, provider) {
-            Some(larger_provider) => match compact_session_with_sessions(
+            Some(larger_provider) => match compaction_ops::compact_session_with_sessions_for_mode(
                 &self.sessions,
                 larger_provider,
                 &session_id,
-                true,
+                compaction_ops::CompactionMode::Forced,
+                harness_mode,
             ) {
                 Ok(outcome) => Ok(outcome),
                 Err(first_err) => {
                     runtime_log(format!(
                         "compact:model_switch_fallback session={session_id} err={first_err}"
                     ));
-                    compact_session_with_sessions(&self.sessions, provider.clone(), &session_id, true)
+                    compaction_ops::compact_session_with_sessions_for_mode(&self.sessions, provider.clone(), &session_id, compaction_ops::CompactionMode::Forced, harness_mode)
                 }
             },
-            None => compact_session_with_sessions(&self.sessions, provider.clone(), &session_id, true),
+            None => compaction_ops::compact_session_with_sessions_for_mode(&self.sessions, provider.clone(), &session_id, compaction_ops::CompactionMode::Forced, harness_mode),
         };
         match outcome {
             Ok(outcome) if outcome.compacted => eprintln!(

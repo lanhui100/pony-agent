@@ -67,6 +67,7 @@ fn run_turn_records_planner_trace_records_in_terminal_trace() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
 
     let _ = server.finish();
@@ -124,6 +125,7 @@ fn run_turn_records_capability_mediation_trace_for_forced_tool_planner() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
 
     assert!(result
@@ -197,6 +199,7 @@ fn run_turn_persists_terminal_hook_traces_on_completed_sync_turn() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
 
     let request_bodies = server.finish();
@@ -289,6 +292,7 @@ fn run_turn_fail_turn_policy_on_checkpoint_boundary_persists_failed_sync_trace()
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
 
     let request_bodies = server.finish();
@@ -366,6 +370,7 @@ fn run_turn_records_first_token_latency_for_reasoning_decision() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
 
     assert_eq!(result.phase, "ready");

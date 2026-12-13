@@ -226,7 +226,7 @@ pub fn queue_dispatch_fields(
 /// `/panel` `/agents` `/tasks` `/plan` `/models` `/thinking` `/settings` `/provider` `/help` `/update`。
 pub fn is_panel_command(command: &str) -> bool {
     const PANEL_COMMANDS: &[&str] = &[
-        "/panel", "/agents", "/teams", "/tasks", "/plan", "/models", "/thinking", "/settings",
+        "/panel", "/agents", "/teams", "/tasks", "/plan", "/mode", "/models", "/thinking", "/settings",
         "/provider", "/help", "/update",
     ];
     let trimmed = command.trim();

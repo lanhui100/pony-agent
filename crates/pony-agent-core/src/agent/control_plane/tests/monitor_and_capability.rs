@@ -683,6 +683,7 @@ fn load_model_monitor_summary_aggregates_existing_session_traces() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
         let _ = runtime.run_turn(TurnInput {
             message: "再继续第二轮".to_string(),
@@ -697,6 +698,7 @@ fn load_model_monitor_summary_aggregates_existing_session_traces() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 
@@ -1247,6 +1249,7 @@ fn load_model_monitor_summary_reads_capability_activity_from_runtime_generated_t
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
         assert_eq!(result.phase, "ready");
         assert_eq!(result.tool_activities.len(), 1);
@@ -1486,6 +1489,7 @@ fn monitor_and_drilldown_read_runtime_generated_capability_hook_evidence() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     });
     assert!(result
@@ -1553,6 +1557,7 @@ fn monitor_and_drilldown_read_runtime_generated_planner_hook_evidence() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     });
     assert!(result
@@ -1687,6 +1692,7 @@ fn monitor_and_drilldown_read_runtime_generated_skill_hook_evidence() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     });
     assert!(result
@@ -2321,6 +2327,7 @@ fn load_model_monitor_session_drilldown_returns_metrics_and_runtime_view() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 

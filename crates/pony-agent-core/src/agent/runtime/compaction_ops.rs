@@ -125,7 +125,24 @@ pub(crate) fn compact_session_with_sessions(
     } else {
         CompactionMode::CheckThreshold
     };
-    compact_session_with_retain_override(sessions, provider, session_id, mode, None)
+    compact_session_with_retain_override(
+        sessions,
+        provider,
+        session_id,
+        mode,
+        None,
+        crate::agent::minimal_mode::resolve_session_harness_mode(session_id),
+    )
+}
+
+pub(super) fn compact_session_with_sessions_for_mode(
+    sessions: &Arc<RwLock<SessionStore>>,
+    provider: ProviderManager,
+    session_id: &str,
+    mode: CompactionMode,
+    harness_mode: pony_protocol::harness_mode::HarnessMode,
+) -> Result<ManualCompactionOutcome, String> {
+    compact_session_with_retain_override(sessions, provider, session_id, mode, None, harness_mode)
 }
 
 /// 压缩共享实现：支持常规自动/手动压缩（`retain_override = None`）以及溢出自救时的
@@ -136,6 +153,7 @@ pub(super) fn compact_session_with_retain_override(
     session_id: &str,
     mode: CompactionMode,
     retain_override: Option<usize>,
+    harness_mode: pony_protocol::harness_mode::HarnessMode,
 ) -> Result<ManualCompactionOutcome, String> {
     let config = CompressionConfig::default();
 
@@ -196,6 +214,7 @@ pub(super) fn compact_session_with_retain_override(
         &base,
         &to_compress,
         &compressible_native,
+        harness_mode,
     );
     let summary_text = summarize_with_deadline(provider, request)?;
     let summary_message = wrap_summary_to_message(&summary_text);
@@ -318,10 +337,11 @@ fn build_compaction_request(
     session: &crate::agent::session::SessionSnapshot,
     to_compress: &[TurnHistoryMessage],
     compressible_native: &[Value],
+    harness_mode: pony_protocol::harness_mode::HarnessMode,
 ) -> ProviderRequest {
     let compaction_prompt = build_compression_system_prompt();
     let (stable_input_prefix, stable_native_prefix) =
-        crate::agent::context::stable_compaction_prefix("coding", provider, session);
+        crate::agent::context::stable_compaction_prefix("coding", provider, session, harness_mode);
 
     let mut input_messages = Vec::with_capacity(stable_input_prefix.len() + to_compress.len() + 1);
     input_messages.extend(stable_input_prefix);
@@ -587,7 +607,7 @@ mod tests {
         crate::agent::tool_pruner::prune_native_messages_in_place(&mut compressible_native);
 
         let request =
-            build_compaction_request(&provider, &session, &to_compress, &compressible_native);
+            build_compaction_request(&provider, &session, &to_compress, &compressible_native, pony_protocol::harness_mode::HarnessMode::Standard);
         assert!(
             !request.native_messages.is_empty(),
             "native-tool-flow 压缩请求必须走 prefix-fork native_messages"

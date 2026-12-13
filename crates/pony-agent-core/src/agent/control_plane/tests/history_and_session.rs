@@ -94,6 +94,7 @@ fn inspection_can_join_turn_and_session_views() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 
@@ -178,6 +179,7 @@ fn session_runtime_view_queries_flow_through_control_plane() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 
@@ -227,6 +229,7 @@ fn completed_session_can_project_checkpoint_lifecycle_boundary_without_recovery(
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 
@@ -287,6 +290,7 @@ fn retrieved_context_can_infer_active_graph_run_from_session_id() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph run should start");
@@ -490,6 +494,7 @@ fn lifecycle_boundary_checkpoint_projects_memory_write_evidence_from_session_sna
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 
@@ -705,6 +710,7 @@ fn inspection_can_infer_session_run_without_explicit_run_id() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     });
 
@@ -759,6 +765,7 @@ fn history_commands_and_runtime_view_follow_persisted_history_graph() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
         let _ = runtime.run_turn(TurnInput {
             message: "第二问".to_string(),
@@ -773,6 +780,7 @@ fn history_commands_and_runtime_view_follow_persisted_history_graph() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 
@@ -891,6 +899,7 @@ fn history_commands_and_runtime_view_follow_persisted_history_graph() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 
@@ -1019,6 +1028,7 @@ fn history_checkout_response_and_runtime_view_share_same_history_state_evidence_
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
         let _ = runtime.run_turn(TurnInput {
             message: "第二问".to_string(),
@@ -1033,6 +1043,7 @@ fn history_checkout_response_and_runtime_view_share_same_history_state_evidence_
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 
@@ -1178,6 +1189,7 @@ fn history_restore_fork_switch_responses_project_history_state_evidence() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
         let _ = runtime.run_turn(TurnInput {
             message: "第二问".to_string(),
@@ -1192,6 +1204,7 @@ fn history_restore_fork_switch_responses_project_history_state_evidence() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 
@@ -1352,6 +1365,7 @@ fn history_checkout_degrade_truth_source_does_not_depend_on_hooks_evidence() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
         let _ = runtime.run_turn(TurnInput {
             message: "第二问".to_string(),
@@ -1366,6 +1380,7 @@ fn history_checkout_degrade_truth_source_does_not_depend_on_hooks_evidence() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         });
     }
 

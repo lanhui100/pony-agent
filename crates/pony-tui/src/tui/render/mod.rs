@@ -91,7 +91,10 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     // ── Header：一行、无底色带、无徽章 ─────────────────────────────────────
     // 品牌锚点统一大写；工作区只显示 `~/<文件夹名称>`（全屏仅此一处，ADR 0078）；
     // 右槽是最新数值指标（token / 缓存 / 上下文 / 速度 / 首 token），无值时留空。
-    let ws_name = workspace_header_label_with_home(&state.workspace, state.home_dir.as_deref());
+    let mut ws_name = workspace_header_label_with_home(&state.workspace, state.home_dir.as_deref());
+    if state.effective_harness_mode().is_minimal() {
+        ws_name.push_str("  ·  MINIMAL");
+    }
     let right_meta = header_metrics_text(state);
     let left_w = HEADER_BRAND.len() + 5 + str_width(&ws_name);
     let right_w = str_width(&right_meta);

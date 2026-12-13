@@ -106,6 +106,9 @@ venv/
 # .dev-team 其余文档必须跟踪，故只忽略 tmp-* 前缀的临时脚本；temp-eval-env 是 loop 运行态。
 .dev-team/tmp-*
 temp-eval-env/
+# agent-team 审计运行期产物：各 verifier 的测试 log 与中间报告，供本地 review 复看，
+# 属过程产物不进仓（结论该沉淀时落备注/ADR，不靠忽略目录里的 log 追溯）。
+.dev-team/audit-agent-team/
 
 # 任务账本 v3 的本地活动批次指针（运行时产物，不入仓）
 backlog/.state/

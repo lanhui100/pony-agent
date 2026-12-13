@@ -633,6 +633,7 @@ fn handle_session_prompt(
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     };
     let plane = Arc::clone(&state.control_plane);

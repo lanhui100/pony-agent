@@ -30,6 +30,7 @@ pub enum SubCommand {
 pub enum SlashCommand {
     Clear,
     Compact,
+    Mode(String),
     Help,
     Exit,
     Unknown(String),
@@ -41,12 +42,16 @@ impl SlashCommand {
         if !trimmed.starts_with('/') {
             return None;
         }
-        match trimmed {
-            "/clear" => Some(Self::Clear),
-            "/compact" => Some(Self::Compact),
-            "/help" => Some(Self::Help),
-            "/exit" | "/quit" => Some(Self::Exit),
-            other => Some(Self::Unknown(other.to_string())),
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or_default();
+        let rest = parts.next().map(str::trim).unwrap_or_default();
+        match cmd {
+            "/clear" if rest.is_empty() => Some(Self::Clear),
+            "/compact" if rest.is_empty() => Some(Self::Compact),
+            "/mode" => Some(Self::Mode(rest.to_string())),
+            "/help" if rest.is_empty() => Some(Self::Help),
+            "/exit" | "/quit" if rest.is_empty() => Some(Self::Exit),
+            _ => Some(Self::Unknown(trimmed.to_string())),
         }
     }
 }
@@ -84,6 +89,8 @@ pub struct CliArgs {
     pub permission_mode_explicit: bool,
     /// 契约 C5：有界执行预算（秒）；`None` ⇒ 无界。
     pub timeout_secs: Option<u64>,
+    /// Harness 模式显式覆盖（`--harness-mode standard|minimal` 或 `--minimal`）；`None` 沿用会话/全局设置。
+    pub harness_mode: Option<pony_protocol::harness_mode::HarnessMode>,
     /// `-v` / `--verbose`：展开完整工具输出并将诊断日志输出到 stderr。
     pub verbose: bool,
     /// `-h` / `--help`：打印用法后以 Success(0) 退出。
@@ -121,6 +128,7 @@ impl Default for CliArgs {
             permission_mode: headless_defaults.permission_mode,
             permission_mode_explicit: false,
             timeout_secs: headless_defaults.timeout_secs,
+            harness_mode: None,
             verbose: std::env::var("PONY_CLI_VERBOSE")
                 .ok()
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
@@ -246,6 +254,24 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
                     ));
                 }
                 config.timeout_secs = Some(secs);
+            }
+            "--harness-mode" => {
+                idx += 1;
+                if idx >= args.len() {
+                    return Err("--harness-mode requires a value (standard|minimal)".to_string());
+                }
+                let raw = &args[idx];
+                let parsed = pony_protocol::harness_mode::HarnessMode::parse_str(raw).ok_or_else(
+                    || {
+                        format!(
+                            "invalid value `{raw}` for --harness-mode: expected `standard` or `minimal`"
+                        )
+                    },
+                )?;
+                config.harness_mode = Some(parsed);
+            }
+            "--minimal" => {
+                config.harness_mode = Some(pony_protocol::harness_mode::HarnessMode::Minimal);
             }
             "-v" | "--verbose" => {
                 config.verbose = true;
@@ -439,5 +465,48 @@ mod provider_flag_tests {
         .collect();
         let err_key = parse_cli_args(&args_key).expect_err("--provider + --api-key must conflict");
         assert!(err_key.contains("cannot be combined"));
+    }
+}
+
+#[cfg(test)]
+mod harness_mode_cli_tests {
+    use super::*;
+    use pony_protocol::harness_mode::HarnessMode;
+
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_cli_args_supports_harness_mode_and_minimal_flag() {
+        let default_args = parse_cli_args(&argv(&["ponycli"])).expect("default");
+        assert_eq!(default_args.harness_mode, None);
+
+        let minimal_flag = parse_cli_args(&argv(&["ponycli", "--minimal"])).expect("--minimal");
+        assert_eq!(minimal_flag.harness_mode, Some(HarnessMode::Minimal));
+
+        let explicit_std =
+            parse_cli_args(&argv(&["ponycli", "--harness-mode", "standard"])).expect("standard");
+        assert_eq!(explicit_std.harness_mode, Some(HarnessMode::Standard));
+
+        let explicit_min =
+            parse_cli_args(&argv(&["ponycli", "--harness-mode", "minimal"])).expect("minimal");
+        assert_eq!(explicit_min.harness_mode, Some(HarnessMode::Minimal));
+
+        let invalid = parse_cli_args(&argv(&["ponycli", "--harness-mode", "turbo"]));
+        assert!(invalid.is_err());
+    }
+
+    #[test]
+    fn slash_command_parses_mode_variants() {
+        assert_eq!(SlashCommand::parse("/mode"), Some(SlashCommand::Mode(String::new())));
+        assert_eq!(
+            SlashCommand::parse("/mode minimal"),
+            Some(SlashCommand::Mode("minimal".to_string()))
+        );
+        assert_eq!(
+            SlashCommand::parse("/mode   standard"),
+            Some(SlashCommand::Mode("standard".to_string()))
+        );
     }
 }

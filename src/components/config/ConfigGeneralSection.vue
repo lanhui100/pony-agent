@@ -33,6 +33,7 @@ import { openExternalUrl } from "@/lib/open-external-url";
 const settingsStore = useSettingsStore();
 const { settings, saving } = storeToRefs(settingsStore);
 const isCoding = computed(() => settings.value.workspaceMode === "coding");
+const isMinimalHarness = computed(() => settingsStore.harnessMode === "minimal");
 
 // ── PA-099：软件更新 ────────────────────────────────────────────────
 const updateStore = useUpdateStore();
@@ -104,6 +105,10 @@ function openReleasePage() {
 
 function chooseMode(mode: "coding" | "work") {
   void settingsStore.setWorkspaceMode(mode);
+}
+
+function chooseHarnessMode(mode: "standard" | "minimal") {
+  void settingsStore.setHarnessMode(mode);
 }
 
 const exaKey = ref("");
@@ -292,6 +297,42 @@ async function commitSubagentConcurrency() {
             <span>
               <span class="block text-sm font-medium">Work</span>
               <span class="block text-[12px] opacity-80">写作、分析、规划、文档；观测仅保留指标</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div class="space-y-2">
+        <div class="text-[12px] font-medium text-stone-500">Harness 模式</div>
+        <div class="grid grid-cols-2 gap-2 max-w-[680px]">
+          <button
+            type="button"
+            class="flex items-start gap-3 rounded-[0.5rem] border px-3 py-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70"
+            :class="!isMinimalHarness ? 'border-stone-900 bg-stone-900 text-amber-50' : 'border-stone-200 bg-white text-stone-800 hover:border-stone-300 hover:bg-stone-50'"
+            :disabled="saving"
+            data-testid="config-harness-standard"
+            @click="chooseHarnessMode('standard')"
+          >
+            <Check v-if="!isMinimalHarness" class="mt-0.5 h-4 w-4" />
+            <ChevronRight v-else class="mt-0.5 h-4 w-4 text-stone-400" />
+            <span>
+              <span class="block text-sm font-medium">Standard（默认）</span>
+              <span class="block text-[12px] opacity-80">完整工具面、Skills、Memory、Plan 与团队编排</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="flex items-start gap-3 rounded-[0.5rem] border px-3 py-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300/70"
+            :class="isMinimalHarness ? 'border-stone-900 bg-stone-900 text-amber-50' : 'border-stone-200 bg-white text-stone-800 hover:border-stone-300 hover:bg-stone-50'"
+            :disabled="saving"
+            data-testid="config-harness-minimal"
+            @click="chooseHarnessMode('minimal')"
+          >
+            <Check v-if="isMinimalHarness" class="mt-0.5 h-4 w-4" />
+            <ChevronRight v-else class="mt-0.5 h-4 w-4 text-stone-400" />
+            <span>
+              <span class="block text-sm font-medium">Minimal（极简）</span>
+              <span class="block text-[12px] opacity-80">仅保留 Run/Read/Edit/Write 核心工具与精简提示词，适合前沿强模型</span>
             </span>
           </button>
         </div>

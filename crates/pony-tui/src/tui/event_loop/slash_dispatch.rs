@@ -8,13 +8,13 @@ use crate::tui::{
     AVAILABLE_COMMANDS, ChatMessage, InteractionMode, MessageRole, PermissionMode, ProviderItem,
     ProviderRegistryStore, QueueFeedbackChannel, RuntimeMode, SelectionReset,
     StartTurnStreamCommand, SuspendedTurnContext, TaskCenterTab, TurnLoopInFlightGuard,
-    TuiTurnSink, TuiTurnSinkGuard, UiEvent, apply_archive_plan, apply_plan_mode_switch,
+    TuiTurnSink, TuiTurnSinkGuard, UiEvent, apply_archive_plan, apply_harness_mode_switch, apply_plan_mode_switch,
     apply_queue_feedback, archive_command_arg, build_turn_input, close_pending_request_overlay,
     first_round_stop_reason, gateway_display, goal_command, handle_approve_command, input_is_alias,
     install_tui_phase_observer, install_tui_retry_observer, is_agent_roster_command,
     match_command_token, model_items_for_provider, new_session_id, now_epoch_ms,
     open_or_toggle_task_center_tab, return_to_main_session, panic_payload_message, parse_command_input,
-    perform_update_check, persist_tui_preferences, plan_command_arg, projection, protocol_label,
+    mode_command_arg, perform_update_check, persist_tui_preferences, plan_command_arg, projection, protocol_label,
     push_queued_message, refresh_session_selector, report_goal_rounds_stopped,
     require_turn_session_id, resolve_active_provider_id, resolve_context_window_tokens, rewind,
     run_goal_rounds, spawn_model_discovery, sub_session_switch_blocked,
@@ -83,6 +83,12 @@ if !input.is_empty() {
     // `known_command` 分发之前判定。
     if let Some(arg) = plan_command_arg(&input) {
         apply_plan_mode_switch(&mut ctx.state, &ctx.control_plane, &arg);
+        ctx.dirty = true;
+        return KeyFlow::ContinueLoop;
+    }
+
+    if let Some(arg) = mode_command_arg(&input) {
+        apply_harness_mode_switch(&mut ctx.state, &arg);
         ctx.dirty = true;
         return KeyFlow::ContinueLoop;
     }

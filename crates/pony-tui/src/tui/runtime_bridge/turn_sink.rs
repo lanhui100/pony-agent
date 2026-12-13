@@ -606,6 +606,7 @@ pub fn build_turn_input(
         images: Vec::new(),
         workspace_id: state.active_workspace_id.clone(),
         tool_authorization_mode: Some(state.permission_mode.tool_authorization_mode().to_string()),
+        harness_mode: state.harness_mode,
     }
 }
 

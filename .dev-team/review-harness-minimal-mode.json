@@ -1,0 +1,230 @@
+{
+  "schema_version": 2,
+  "gate": "l3",
+  "verdict": "PASS",
+  "reviewed_commit": "e82c390634689642da22e2b75059c34adf63217c",
+  "base_commit": "25c4033a",
+  "audited_scopes": [
+    "crates/pony-protocol/src/harness_mode.rs",
+    "crates/pony-tools/src/harness_mode.rs",
+    "crates/pony-tools/src/minimal_prompt.rs",
+    "crates/pony-tools/src/governed_executor.rs",
+    "crates/pony-tools/src/app_settings.rs",
+    "crates/pony-agent-core/src/agent/minimal_mode.rs",
+    "crates/pony-agent-core/src/agent/context.rs",
+    "crates/pony-agent-core/src/agent/runtime/turn_prep.rs",
+    "crates/pony-agent-core/src/agent/runtime/tool_exec.rs",
+    "crates/pony-agent-core/src/agent/runtime/limits.rs",
+    "crates/pony-agent-core/src/agent/runtime/compaction_ops.rs",
+    "crates/pony-agent-core/src/agent/runtime/overflow_rescue.rs",
+    "crates/pony-agent-core/src/agent/subagent_runtime.rs",
+    "crates/pony-cli/src/lib.rs",
+    "crates/pony-cli/src/main.rs",
+    "crates/pony-tui/src/tui/runtime_bridge/session_ops.rs",
+    "crates/pony-tui/src/tui/runtime_bridge/turn_sink.rs",
+    "src/stores/settings.ts",
+    "src/components/config/ConfigGeneralSection.vue",
+    "docs/contracts/ts-contract.snapshot.json",
+    ".agents/notes/implemented/architecture/2026-12-12-harness-minimal-mode.md"
+  ],
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "subagent-882bdc36-aa71-40bf-9581-ded671200428",
+    "model": "workbuddy/deepseek-v4.1-flash",
+    "fresh_context": true
+  },
+  "executed_by": "lead:pa_01a26ad4-8b36-7a70-b21d-1a4da183c0db",
+  "attestation": {
+    "self_signed": true,
+    "degraded": true,
+    "degraded_reason": "3 路 L3 视角（契约/架构、运行时逻辑、三端入口与测试质量）均为独立 fresh-context subagent，但 advanced/standard tier 不可用回落 global_default 模型；最终裁决由 Lead 定点复核 file:line 与自跑机器门禁产出，非单点自证。"
+  },
+  "findings": [
+    {
+      "id": "B1",
+      "severity": "P0",
+      "file": "crates/pony-tools/src/governed_executor.rs",
+      "line": 375,
+      "issue": "`&& !harness_mode.is_minimal()` 让极简模式整体跳过 Plan 模式写/执行硬闸门：用户 /plan 锁定后切 minimal，Write/Edit/Run 直接 Allow；同时 turn_prep 在 minimal 下跳过 commit_pending 与 Plan 提示注入，界面仍显示锁定。ADR 未记录该放宽。",
+      "fix": "切 minimal 时清掉该会话 plan_mode active/pending 并显式提示，或极简下拒绝 /plan 让闸门保持生效；同步补 ADR。",
+      "evidence": "static read + 本次新增测试 minimal_harness_mode_bypasses_active_plan_mode_gate 把绕过固化为期望行为（cargo test -p pony-tools --lib harness_mode 绿）"
+    },
+    {
+      "id": "B2",
+      "severity": "P0",
+      "file": "crates/pony-agent-core/src/agent/context.rs",
+      "line": 465,
+      "issue": "team policy 门控从局部绑定改为 else 分支内直接调用，破坏 Wave-61 C9「函数体内单点求值」不变量。",
+      "fix": "把求值提到分支外恢复局部绑定；需要 minimal 短路时写成仍然单点求值的表达式（如 `let team_policy_injected = !is_minimal && agent_team_policy_enabled();`）。",
+      "evidence": "cargo test -p pony-agent-core --test runtime_suite → FAILED. 384 passed; 1 failed (c9_policy_gate_evaluated_once, panic at wave61_team_activation.rs:775)"
+    },
+    {
+      "id": "B3",
+      "severity": "P0",
+      "file": "crates/pony-tools/src/harness_mode.rs",
+      "line": 37,
+      "issue": "新增 clippy 债：redundant_closure_for_method_calls ×3（:37/:46/:55 的 unwrap_or_else(|e| e.into_inner())）+ pony-tui session_ops.rs:329 single_match_else ×1，四份 clippy 分册各自判红。",
+      "fix": "改代码：PoisonError::into_inner 直接传引用；match 单模式改 if let。禁止 npm run rust:lint:update 涨基线。",
+      "evidence": "npm run rust:lint / rust:lint:tools / rust:lint:cli / rust:lint:tui 全 exit 1；clippy-baseline FAIL 明细 live 3 / base 0 与 live 1 / base 0"
+    },
+    {
+      "id": "B4",
+      "severity": "P0",
+      "file": "tests/settings.store.spec.ts",
+      "line": 46,
+      "issue": "AppSettings 新增 harnessMode 后 save_app_settings 载荷多一键，该测试的逐键白名单断言未同步；本次提交未改 tests/。",
+      "fix": "断言补 harnessMode: \"standard\"，并建议新增「切 minimal → 载荷带 minimal」用例。",
+      "evidence": "npm test → Test Files 1 failed | 190 passed，失败 diff 显示 + \"harnessMode\": \"standard\""
+    },
+    {
+      "id": "P2-1",
+      "severity": "P2",
+      "file": "crates/pony-agent-core/src/agent/minimal_mode.rs",
+      "line": 28,
+      "issue": "HarnessMode 优先级解析存在两份同语义实现（core resolve_turn_harness_mode 与 tools HarnessModeStore::resolve / resolve_harness_mode），后者零消费者，易漂移。",
+      "fix": "收成单源：core 保留真源含 AppSettings 回落，tools 只留会话 store。",
+      "evidence": "grep resolve_harness_mode / HarnessModeStore:: 全仓仅测试与本文件引用"
+    },
+    {
+      "id": "P2-2",
+      "severity": "P2",
+      "file": "crates/pony-tools/src/app_settings.rs",
+      "line": 266,
+      "issue": "resolve_turn_harness_mode 每次调用都 load_view() → fs::read_to_string；一个 turn 内多路径重复读盘。",
+      "fix": "进程内缓存 HarnessMode 默认值，settings 保存时失效。",
+      "evidence": "static read of app_settings.rs:266-268 与调用点 turn_prep.rs / limits.rs / compaction_ops.rs"
+    },
+    {
+      "id": "P2-3",
+      "severity": "P2",
+      "file": "crates/pony-agent-core/src/agent/minimal_mode.rs",
+      "line": 200,
+      "issue": "新增 14 条 #[test] 有真断言，约 143 处 harness_mode: None 属结构性补全；缺「Standard 默认路径零变化」显式回归断言。",
+      "fix": "补一条：minimal 白名单外工具在 Standard 仍在工具面内、prompt 层数与内容不变。",
+      "evidence": "git diff 统计 + 逐文件阅读新增测试"
+    },
+    {
+      "id": "P2-4",
+      "severity": "P2",
+      "file": "crates/pony-agent-core/src/agent/runtime/batch_plan.rs",
+      "line": 221,
+      "issue": "视觉分支仅协议层有单测（minimal_mode_allowed_tools），provider.supports_image_input → TurnInput → DispatchContext → ToolExecutionContext 全链无端到端断言。",
+      "fix": "补一条视觉模型端到端用例，断言 ViewImage 出现在 minimal 有效工具面。",
+      "evidence": "static read"
+    },
+    {
+      "id": "P2-5",
+      "severity": "P2",
+      "file": "crates/pony-agent-core/src/agent/runtime/tests/core_and_regression.rs",
+      "line": 102,
+      "issue": "本次触及的 74 个 .rs 中 72 个不符合 cargo fmt（新增行缩进错位）；仓内无 fmt 门故不判红，但会放大后续 diff 噪声。",
+      "fix": "对本次改动文件跑 cargo fmt 后随修复提交。",
+      "evidence": "cargo fmt --all --check 输出与 git diff 名单交集 = 72；main 自身 613 文件不合规（无门）"
+    },
+    {
+      "id": "P2-6",
+      "severity": "P2",
+      "file": ".agents/notes/implemented/architecture/2026-12-12-harness-minimal-mode.md",
+      "line": 27,
+      "issue": "治理同步缺口：ADR 未记录 Plan 闸门放宽；无 backlog 账本留痕（0 个 backlog/log 变更）；docs/observability.yaml 未更新（新增 CLI flag / TUI 斜杠命令 / 桌面设置项）。",
+      "fix": "补 ADR 一条决策 + backlog record + observability 归属说明（或 N-A 结构性理由）。",
+      "evidence": "git diff --name-only | grep '^backlog/' = 0；observability gate.mjs exit 0（未越界）"
+    },
+    {
+      "id": "P3-1",
+      "severity": "P3",
+      "file": ".agents/notes/implemented/architecture/2026-12-12-harness-minimal-mode.md",
+      "line": 23,
+      "issue": "ADR 以「~165 词 / ~230 tokens」估算极简 prompt，未经实测。",
+      "fix": "以实测 token 数据替换估算值。",
+      "evidence": "static read"
+    },
+    {
+      "id": "P3-2",
+      "severity": "P3",
+      "file": "crates/pony-agent-core/src/agent/subagent_runtime.rs",
+      "line": 1459,
+      "issue": "子代理轮次硬钉 Some(HarnessMode::Standard) 语义正确但无注释说明，易被后人误当遗漏改成继承父级极简。",
+      "fix": "补一行注释说明「子代理不吃父级极简，避免工具面被裁空」。",
+      "evidence": "static read"
+    }
+  ],
+  "recheck": {
+    "baseline_after_merge": "25c4033a",
+    "b2_c9": "cargo test -p pony-agent-core --test runtime_suite -- c9_policy => FAILED. 0 passed; 1 failed",
+    "b4_frontend": "npx vitest run tests/settings.store.spec.ts => Tests 1 failed | 2 passed",
+    "b1_b3": "合并未触及相关代码行，仍成立"
+  },
+  "round2": {
+    "reviewed_commit": "a5c2abfa4ec32b0f4b66f7f8cff1aae0b5149660",
+    "base_commit": "25c4033a",
+    "verdict": "CHANGES_REQUIRED",
+    "closed": {
+      "B1": "plan gate 恒生效（governed_executor.rs:375 去掉 is_minimal 短路）；测试反转为 *_enforces_*（1 passed）；TUI 拒 /plan + 切 minimal 时 Exit（4 passed）；ADR 补记",
+      "B2": "context.rs:455 恢复单点求值；cargo test --test runtime_suite => 385 passed / 0 failed",
+      "B4": "tests/settings.store.spec.ts 补 harnessMode + 新增 minimal 用例；npm test => 192 files / 1705 passed / 13 skipped"
+    },
+    "still_open": {
+      "B3_prime": {
+        "file": "crates/pony-cli/src/main.rs",
+        "lines": [
+          1711,
+          1718
+        ],
+        "key": "clippy::map_unwrap_or",
+        "live_vs_base": "10 / 8",
+        "gate": "npm run rust:lint:cli => exit 1",
+        "fix": "argv.get(2).map_or(\"<missing>\", String::as_str)"
+      }
+    },
+    "p2_status": {
+      "P2-1": "部分（core 尾调 resolve_harness_mode，但仍保留重复预判）",
+      "P2-2": "未做（minimal_mode.rs:36 仍 load_view 读盘）",
+      "P2-3": "已补 standard_mode_preserves_base_tool_surface_zero_regression",
+      "P2-4": "已补策略层视觉用例，未到 DispatchContext 端到端",
+      "P2-5": "未做（5 个触及文件仍不合 cargo fmt；无门不判红）",
+      "P2-6": "未做（无 backlog 留痕 / docs/observability.yaml 未更新）",
+      "P3-1": "已改口为 82 词 / ~115 tokens（仍估算）",
+      "P3-2": "已补子代理固定 Standard 的理由注释"
+    },
+    "out_of_scope_changes": [
+      "crates/pony-cli/src/main.rs:237 TerminalSink 新增 turn:tool 打印臂（改变 --format text 输出；turn:tool_call/turn:tool_result 全仓无发射侧）",
+      "crates/pony-cli/src/main.rs:1001+ print_usage_host_services_section（新增 serve/acp-server/plugin/node 帮助分域）",
+      "crates/pony-cli/src/main.rs:1694+ sessions/config 未知子命令 exit 2 提示（B3' clippy 债来源）"
+    ]
+  },
+  "round3": {
+    "reviewed_commit": "e82c390634689642da22e2b75059c34adf63217c",
+    "base_commit": "origin/main@e903bf3d",
+    "verdict": "PASS",
+    "b3_prime_closed": {
+      "gate": "npm run rust:lint:cli => PASS (exit 0, 新增/恶化 0)",
+      "fix": "crates/pony-cli/src/main.rs:1711/1718 已改为 argv.get(2).map_or(\"<missing>\", String::as_str)",
+      "tui_contract": "slash_commands_acceptance 契约表 22→23（/mode 入表），16 passed"
+    },
+    "gates_green": [
+      "cargo check --all-targets (protocol/tools/core/cli/tui)",
+      "cargo test -p pony-agent-core --test runtime_suite => 385 passed / 0 failed",
+      "cargo test -p pony-agent-core --test tools_stop_suite wave37_tool_surface => 9 passed",
+      "cargo test -p pony-tui --test tui_suite slash_commands_acceptance => 16 passed",
+      "npm test => 192 files / 1705 passed / 13 skipped",
+      "rust:lint 及 tools/cli/tui/protocol/observability/provider/storage/acp/coverage/tauri 共 10 份全 PASS",
+      "size:check / crate-layering / ts-contract / adr:check / observability gate / backlog:gate 全 PASS"
+    ],
+    "known_baseline_failures": {
+      "tools_stop_suite_t1_builtin_surface_identity_is_frozen": "在 origin/main 同机复跑同样 FAILED（builtin:subagent input_schema 指纹漂移），属基线既有缺陷",
+      "tools_stop_suite_wave62_c2_dispatcher_observes_turn_cancellation_token": "在 origin/main 同机复跑同样 FAILED，属基线既有缺陷；CI 未跑该子集"
+    },
+    "remaining_out_of_scope": [
+      "crates/pony-cli/src/main.rs:237 TerminalSink 新增 turn:tool 打印臂（改变 --format text 输出；turn:tool_call/turn:tool_result 全仓无发射侧）",
+      "crates/pony-cli/src/main.rs:998/1003 print_usage_host_services_section（新增 serve/acp-server/plugin/node 帮助分域）",
+      "crates/pony-cli/src/main.rs:1709-1723 sessions/config 未知子命令 exit 2 提示"
+    ],
+    "remaining_p2": {
+      "P2-2": "未做（minimal_mode.rs:36 仍每轮 load_view 读盘）",
+      "P2-5": "未做（cargo fmt 全仓 616 文件不合规，含分支改动文件；无门不判红）",
+      "P2-6": "未做（无 backlog 留痕；docs/observability.yaml 未更新，gate.mjs exit 0）"
+    },
+    "recommendation": "可合并；建议把 3 处越界 CLI 改动拆成独立提交（尤其 turn:tool 打印臂改变用户可见输出）"
+  }
+}
