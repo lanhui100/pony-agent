@@ -709,6 +709,32 @@
         "scripts/release.mjs"
       ]
     },
+    "PONY_REVIEW_MODEL": {
+      "domain": "cli",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/pr-review.mjs",
+        ".github/workflows/pr-review.yml"
+      ]
+    },
+    "PONY_REVIEW_PROVIDER": {
+      "domain": "cli",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/pr-review.mjs"
+      ]
+    },
+    "PONY_REVIEW_USE_GATEWAY": {
+      "domain": "cli",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/pr-review.mjs",
+        ".github/workflows/pr-review.yml"
+      ]
+    },
     "PONY_REWIND_SNAPSHOT_DIR": {
       "domain": "general",
       "in_env_example": false,

@@ -346,7 +346,44 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     );
     assert.equal(crashRun.status, 2);
 
-    // 8f. --validate-json
+    // 8f. 空 diff -> exit 0 + Markdown 输出
+    const emptyMd = path.join(tmpRepo, "empty.md");
+    const emptyRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "HEAD", "--head", "HEAD", "-w", tmpRepo, "--out-markdown", emptyMd],
+      { encoding: "utf8" },
+    );
+    assert.equal(emptyRun.status, 0, emptyRun.stderr);
+    assert.match(fs.readFileSync(emptyMd, "utf8"), /空 diff/);
+
+    // 8g. 红线文件重命名为非红线路径（git mv）仍必须命中红线（防 --no-renames 绕过）
+    fs.mkdirSync(path.join(tmpRepo, ".github", "workflows"), { recursive: true });
+    fs.writeFileSync(path.join(tmpRepo, ".github", "workflows", "ci.yml"), "name: CI\n", "utf8");
+    git("add", ".github/workflows/ci.yml");
+    git("commit", "-q", "-m", "chore: add ci");
+    git("branch", "-f", "base-with-ci", "HEAD");
+    git("mv", ".github/workflows/ci.yml", "renamed-ci.txt");
+    git("commit", "-q", "-m", "refactor: rename ci");
+    const renameCheck = spawnSync(
+      process.execPath,
+      [SCRIPT, "--check-redline-only", "--base", "base-with-ci", "--head", "HEAD", "-w", tmpRepo],
+      { encoding: "utf8" },
+    );
+    assert.equal(renameCheck.status, 0, renameCheck.stderr);
+    const renamePayload = JSON.parse(renameCheck.stdout);
+    assert.equal(renamePayload.redline_hit, true, "重命名红线文件必须命中红线");
+    assert.ok(renamePayload.redline_matched.includes(".github/workflows/ci.yml"));
+
+    // 8h. 命中红线路径且审核 PASS -> merge_decision 必须是 needs_human_approval
+    const redlinePassRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "base-with-ci", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-json", outJson],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "pass" } },
+    );
+    assert.equal(redlinePassRun.status, 0, redlinePassRun.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "needs_human_approval");
+
+    // 8i. --validate-json
     const valFile = path.join(tmpRepo, "val.json");
     fs.writeFileSync(valFile, JSON.stringify({ pass: true, summary: "ok", blockers: [] }), "utf8");
     const valRun = spawnSync(process.execPath, [SCRIPT, "--validate-json", valFile], { encoding: "utf8" });

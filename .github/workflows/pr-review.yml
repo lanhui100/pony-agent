@@ -49,6 +49,7 @@ jobs:
             git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
             REDLINE_PATH="$TRUSTED_DIR/redline-paths.txt"
           fi
+          set +e
           node "$SCRIPT_PATH" \
             --check-redline-only \
             --base "$PR_BASE_SHA" \
@@ -127,7 +128,7 @@ jobs:
           PONY_REVIEW_USE_GATEWAY: "1"
           PONY_REVIEW_MODEL: ${{ vars.PONY_REVIEW_MODEL || 'deepseek-free' }}
         run: |
-          set +e
+          set -euo pipefail
           TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
           mkdir -p "$TRUSTED_DIR"
           SCRIPT_PATH="scripts/pr-review.mjs"

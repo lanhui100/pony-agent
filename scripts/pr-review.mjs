@@ -319,7 +319,7 @@ export function resolveMergeDecision(report, redlineMatched) {
 }
 
 function getChangedFiles(workspace, baseRef, headRef) {
-  const out = execFileSync("git", ["diff", "--name-only", `${baseRef}...${headRef}`], {
+  const out = execFileSync("git", ["-c", "core.quotepath=false", "diff", "--no-renames", "--name-only", `${baseRef}...${headRef}`], {
     cwd: workspace,
     encoding: "utf8",
   });
@@ -351,6 +351,7 @@ function parseArgs(argv) {
     workspace: process.cwd(),
     provider: DEFAULT_PROVIDER,
     model: DEFAULT_MODEL,
+    useGatewayEnv: process.env.PONY_REVIEW_USE_GATEWAY === "1",
     gateway: process.env.PONY_REVIEW_USE_GATEWAY === "1" ? (process.env.PONYLLM_GATEWAY_URL || "") : "",
     redlineFile: DEFAULT_REDLINE_FILE,
     ponycliBin: "",
@@ -398,6 +399,9 @@ function parseArgs(argv) {
       default:
         throw new Error(`未知参数: ${arg}`);
     }
+  }
+  if (opts.useGatewayEnv && !opts.gateway) {
+    throw new Error("已启用 PONY_REVIEW_USE_GATEWAY=1，但未提供 PONYLLM_GATEWAY_URL 或 --gateway（Fail-Closed）");
   }
   return opts;
 }
