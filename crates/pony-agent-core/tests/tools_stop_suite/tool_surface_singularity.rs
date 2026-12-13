@@ -345,9 +345,9 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     ("builtin:plan_control", "ExitPlanMode", "write", "model_visible", 0x6f4b8041524c0cf7),
     ("builtin:view_image", "ViewImage", "read", "model_visible", 0x2e5e324a17a5cab2),
     // subagent 增可选 `write_scopes` / `allowed_tools` / `use_worktree` / `timeout_ms` 且澄清共享工作区写域语义 ⇒ 同提交更新 golden hash。
-    ("builtin:subagent", "subagent", "composite", "model_visible", 0xa3bd34349aa6befb),
+    ("builtin:subagent", "subagent", "composite", "model_visible", 0x6a6cff1ccbd2830a),
     // spawn_teammate 增可选 `write_scopes` / `allowed_tools` / `use_worktree` 且澄清共享工作区写域语义 ⇒ 同提交更新 golden hash。
-    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0xc6aefde9308c8fe6),
+    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0x9bad0bdaebc8c6ed),
     // B246 + subagent-settlement：list_agents 增可选 `wait_ms` 并纳管运行中子智能体边沿说明 ⇒ 同提交更新 golden hash。
     ("builtin:list_agents", "list_agents", "interactive", "model_visible", 0xd4a2f51d9a2cf61f),
     ("builtin:send_message", "send_message", "interactive", "model_visible", 0xd06e563247ae205e),
