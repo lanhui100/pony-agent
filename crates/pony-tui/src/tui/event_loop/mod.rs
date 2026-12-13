@@ -335,7 +335,9 @@ pub(crate) fn tui_event_loop(
         // 常驻任务摘要 + 后台作业快照 + 抽屉 live 数据源（plan/todo）：全是进程内注册表（无网络），
         // 按 GLANCE_REFRESH_MS 节流刷新。
         if status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane) {
-            ctx.state.last_drawer_hit_map = None;
+            // 不在此处清空 last_drawer_hit_map：500ms 后台计时刷新若在 recv_timeout 前清掉命中表，
+            // 会静默吞掉用户在 Agents/Jobs 抽屉上的鼠标点击；下一帧渲染会自然覆盖命中表，
+            // 且 handle_drawer_mouse_down 已对 tab 与 selectable_count 做边界校验。
             ctx.dirty = true;
         }
 

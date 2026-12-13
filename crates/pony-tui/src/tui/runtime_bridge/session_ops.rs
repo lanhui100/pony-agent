@@ -714,6 +714,62 @@ pub(crate) fn enter_sub_session_at(
 /// 流程（契约）：候选定位 → 保存返回目标（仅首次）→ 切 `session_id` → 作用域复位 → hydrate
 /// → `mode=Normal` + 写 `sub_session` 身份。无会话 / 会话不可加载时给出可读提示并**留在花名册**
 /// （不静默失败、不进入空会话）。
+fn format_subagent_detail_fallback(label: &str, run: &crate::SubagentViewRow) -> String {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+    match run.status {
+        SubagentRunStatus::Running => format!(
+            "子智能体「{label}」正在运行中（尚无已落盘对话轮次），完成后将自动同步完整记录。"
+        ),
+        SubagentRunStatus::WaitingApproval => format!(
+            "子智能体「{label}」正在等待审批（尚无已落盘对话轮次）。"
+        ),
+        SubagentRunStatus::Failed => {
+            let reason = run
+                .error
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("未提供错误详情");
+            format!("子智能体「{label}」执行失败：{reason}")
+        }
+        SubagentRunStatus::Completed => format!(
+            "子智能体「{label}」已完成（暂无已落盘对话记录）。"
+        ),
+    }
+}
+
+fn find_subagent_view_row(state: &TuiState, session_id: &str) -> Option<crate::SubagentViewRow> {
+    if let Some(run) = state
+        .subagent_runs
+        .iter()
+        .find(|run| run.session_id == session_id)
+    {
+        return Some(run.clone());
+    }
+    let host = effective_host_session_id(state).to_string();
+    subagent_runs_from_runtime(&host)
+        .into_iter()
+        .find(|run| run.session_id == session_id)
+}
+
+fn enter_unpersisted_sub_session(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    candidate: SubSessionCandidate,
+    fallback_detail: String,
+    goal_cancel: &GoalRoundCancelToken,
+) {
+    let candidates = [candidate];
+    enter_sub_session_at(state, control_plane, &candidates, 0, goal_cancel);
+    if state.messages.is_empty() {
+        state.messages.push(ChatMessage {
+            role: MessageRole::System,
+            content: fallback_detail,
+            timestamp_ms: now_epoch_ms(),
+        });
+    }
+}
+
 pub(crate) fn enter_teammate_session(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
@@ -724,31 +780,61 @@ pub(crate) fn enter_teammate_session(
     if sub_session_switch_blocked(state, turn_loop_in_flight) {
         return false;
     }
+    let roster_entry = state
+        .agent_roster_state
+        .as_ref()
+        .and_then(|roster| roster.entries.iter().find(|e| e.target == target))
+        .cloned();
+    let known_session_id = roster_entry
+        .as_ref()
+        .and_then(|e| e.session_id.clone())
+        .or_else(|| teammate_session_id(target));
+    if let Some(sid) = known_session_id.as_deref() {
+        let _ = control_plane.hydrate_session(sid);
+    }
     let candidates = sub_session_candidates_from_runtime(state, control_plane);
-    let Some(index) = candidates
+    if let Some(index) = candidates
         .iter()
         .position(|candidate| candidate.target == target)
-    else {
-        // 候选已剔除不可进入的条目：这里按既有口径还原「为什么进不去」的可读提示。
-        let message = match teammate_session_id(target) {
-            None => "该 teammate 尚无独立会话（未成功运行）".to_string(),
-            // 说明：队友引擎跑在**独立建栈**里（独立 SessionStore 实例），其会话不会自动出现在
-            // 宿主 control plane 的内存会话表里 —— 这里如实提示"宿主暂不可加载"，绝不 hydrate 空会话。
-            Some(session_id) => {
-                format!("该 teammate 会话暂不可由宿主会话存储加载（{session_id}），无法进入")
-            }
+    {
+        enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
+        return true;
+    }
+    if let (Some(entry), Some(session_id)) = (roster_entry, known_session_id.clone()) {
+        let status_label = entry.status.trim();
+        let detail = if status_label.is_empty() {
+            format!("队友 {}（{}）当前暂无已落盘对话记录。", entry.target, entry.role)
+        } else {
+            format!(
+                "队友 {}（{}）当前状态：{}（暂无已落盘对话记录）。",
+                entry.target, entry.role, status_label
+            )
         };
-        sub_session_notice(state, &message);
-        return false;
+        let candidate = SubSessionCandidate {
+            target: entry.target,
+            name: entry.name,
+            role: entry.role,
+            session_id,
+        };
+        enter_unpersisted_sub_session(state, control_plane, candidate, detail, goal_cancel);
+        return true;
+    }
+    let message = match known_session_id {
+        None => "该 teammate 尚无独立会话（未成功运行）".to_string(),
+        Some(session_id) => {
+            format!("该 teammate 会话暂不可由宿主会话存储加载（{session_id}），无法进入")
+        }
     };
-    enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
-    true
+    sub_session_notice(state, &message);
+    false
 }
 
-/// W3b：进入选中的**子智能体**子会话（抽屉 Agents 页签的 `Enter`）。
+/// W3b / B1797133267606：进入选中的**子智能体**子会话（抽屉 Agents 页签的单击或 `Enter`）。
 ///
-/// 与 teammate 进入路径同构（候选定位 → 保存返回目标 → 切会话 → 作用域复位 → hydrate），
-/// 只是候选来源换成 `subagent-*` 会话；不可加载时给出可读提示并**留在抽屉**。
+/// 覆盖 running / waiting_approval / error(failed) / done(completed) 全状态：
+/// 1. 优先尝试 hydrate 并从宿主会话存储加载完整历史；
+/// 2. 若子智能体尚在运行中、首轮前即报错失败或尚未落盘，只要在当前运行表中存在该条目，
+///    同样切入与主会话一致的子会话详情视图并展示状态/错误摘要，不静默拒绝跳转。
 pub(crate) fn enter_subagent_session(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
@@ -759,19 +845,57 @@ pub(crate) fn enter_subagent_session(
     if sub_session_switch_blocked(state, turn_loop_in_flight) {
         return false;
     }
+    let _ = control_plane.hydrate_session(session_id);
+    let view_row = find_subagent_view_row(state, session_id);
     let candidates = sub_session_candidates_from_runtime(state, control_plane);
-    let Some(index) = candidates
+    if let Some(index) = candidates
         .iter()
         .position(|candidate| candidate.session_id == session_id)
-    else {
-        sub_session_notice(
+    {
+        enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
+        if let Some(run) = view_row.as_ref() {
+            if state.messages.is_empty() {
+                let label = if run.description.trim().is_empty() {
+                    "子智能体"
+                } else {
+                    run.description.trim()
+                };
+                state.messages.push(ChatMessage {
+                    role: MessageRole::System,
+                    content: format_subagent_detail_fallback(label, run),
+                    timestamp_ms: now_epoch_ms(),
+                });
+            }
+        }
+        return true;
+    }
+    if let Some(run) = view_row {
+        let label = if run.description.trim().is_empty() {
+            "子智能体".to_string()
+        } else {
+            run.description.trim().to_string()
+        };
+        let fallback_detail = format_subagent_detail_fallback(&label, &run);
+        let candidate = SubSessionCandidate {
+            target: session_id.to_string(),
+            name: label,
+            role: "subagent".to_string(),
+            session_id: session_id.to_string(),
+        };
+        enter_unpersisted_sub_session(
             state,
-            &format!("该子智能体会话暂不可由宿主会话存储加载（{session_id}），无法进入"),
+            control_plane,
+            candidate,
+            fallback_detail,
+            goal_cancel,
         );
-        return false;
-    };
-    enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
-    true
+        return true;
+    }
+    sub_session_notice(
+        state,
+        &format!("该子智能体会话暂不可由宿主会话存储加载（{session_id}），无法进入"),
+    );
+    false
 }
 
 /// 抽屉 `Jobs` 页签：终止选中的运行中作业（决策 1A 的 `x` / `Delete` / `Ctrl+K`）。
