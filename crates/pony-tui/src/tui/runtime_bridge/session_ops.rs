@@ -913,6 +913,10 @@ pub(crate) fn enter_teammate_session(
                     content: detail,
                     timestamp_ms: now_epoch_ms(),
                 });
+                if let Some(sub) = state.sub_session.as_mut() {
+                    sub.showing_placeholder = true;
+                }
+                state.invalidate_render_cache();
             }
         }
         return true;

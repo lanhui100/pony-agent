@@ -51,6 +51,7 @@ fn context(position: Option<(usize, usize)>) -> tui::SubSessionContext {
         name: "Ada".to_string(),
         role: "executor".to_string(),
         position,
+        showing_placeholder: false,
     }
 }
 
