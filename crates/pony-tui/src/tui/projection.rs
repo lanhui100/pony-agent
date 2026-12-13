@@ -243,6 +243,7 @@ pub fn subagent_runs_from_runtime(host_session_id: &str) -> Vec<SubagentViewRow>
             description: run.description,
             status: run.status,
             started_at_ms: run.started_at_ms,
+            finished_at_ms: run.finished_at_ms,
             error: run.error,
         })
         .collect();

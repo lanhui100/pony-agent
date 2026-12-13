@@ -146,6 +146,14 @@ pub(crate) fn format_elapsed_ms(started_at_ms: u64) -> String {
     format_elapsed_secs(now.saturating_sub(started_at_ms) / 1000)
 }
 
+/// 两个 Unix 毫秒时刻之间的运行时长（用于已结束子代理冻结最终耗时）。
+pub(crate) fn format_elapsed_ms_between(started_at_ms: u64, ended_at_ms: u64) -> String {
+    if started_at_ms == 0 || ended_at_ms <= started_at_ms {
+        return String::new();
+    }
+    format_elapsed_secs(ended_at_ms.saturating_sub(started_at_ms) / 1000)
+}
+
 /// 秒差 → 人读时长（`0` ⇒ 空串：刚开始的任务不显示「0s」噪声）。
 fn format_elapsed_secs(secs: u64) -> String {
     if secs == 0 {

@@ -10,7 +10,7 @@ use crate::tui::{
     AddingProviderStep, CARET, InteractionMode, REASONING_EFFORT_OPTIONS, TuiState,
     blank, blank_rail, calculate_scroll_offset, clamp_render_scroll, faint,
     goal_panel, hairline, inline_ask_height, inline_queue_height, ink, layout_input,
-    mode_status_icon, model_window_editor, muted, pad_display, permission_panel,
+    agent_running_frame, mode_status_icon, model_window_editor, muted, pad_display, permission_panel,
     push_prefixed, render_ask_inline, render_inline_queue, resume_list, rewind,
     build_empty_state_lines, shortcuts, str_width, task_center, theme, truncate_width,
     apply_selection_highlight,
@@ -337,8 +337,9 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
             // 防御性回落保证「算不出文案」也不会整行消失）。
             // B231：只拼「状态词 + 耗时」——状态行不追加「上游 / 首字节 / 已静默」等工程附注。
             let text = compose_running_status_text(state, &word, &elapsed).unwrap_or(word);
+            let icon = running_status_icon(state, &text);
             let prefix = vec![Span::styled(
-                format!("{} ", mode_status_icon(&state.runtime_mode, state.spinner_tick)),
+                format!("{icon} "),
                 Style::default().fg(theme::ACCENT_DIM),
             )];
             push_prefixed(
@@ -1069,5 +1070,13 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     // `/models` 面板之上的窗口编辑器（模态；`None` 时不画）。
     if state.mode == InteractionMode::EditingModelWindow {
         model_window_editor::render(f, state);
+    }
+}
+
+fn running_status_icon(state: &TuiState, text: &str) -> &'static str {
+    if text.starts_with("等待响应") {
+        agent_running_frame(state.spinner_tick)
+    } else {
+        mode_status_icon(&state.runtime_mode, state.spinner_tick)
     }
 }

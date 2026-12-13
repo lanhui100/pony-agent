@@ -496,6 +496,7 @@ mod tests {
                 output_preview: Some("done from bg".to_string()),
                 error: None,
                 settled_at_ms: 1,
+                actor_kind: None,
             },
         );
 
@@ -514,7 +515,7 @@ mod tests {
         assert!(
             b_first["displayText"]
                 .as_str()
-                .is_some_and(|t| t.contains("desktop settle check") && t.contains("已完成")),
+                .is_some_and(|t| t.contains("desktop settle check") && t.contains("任务完成")),
             "actual displayText: {:?}",
             b_first["displayText"]
         );
@@ -537,6 +538,7 @@ mod tests {
                 output_preview: None,
                 error: None,
                 settled_at_ms: 2,
+                actor_kind: None,
             },
         );
         let b_cancelled = team_drain_settlements(Some(host_b.clone())).expect("drain B cancelled");
@@ -558,6 +560,7 @@ mod tests {
             output_preview: Some("nope".to_string()),
             error: None,
             settled_at_ms: 3,
+            actor_kind: None,
         };
         let own_notice = pony_agent_core::agent::orchestration::SubagentSettlementNotice {
             parent_session_id: host_b.clone(),
@@ -567,6 +570,7 @@ mod tests {
             output_preview: Some("restored".to_string()),
             error: None,
             settled_at_ms: 4,
+            actor_kind: None,
         };
         let req_res = team_requeue_settlements(Some(host_b.clone()), vec![foreign_notice, own_notice]);
         assert_eq!(req_res["requeued"], serde_json::json!(1));

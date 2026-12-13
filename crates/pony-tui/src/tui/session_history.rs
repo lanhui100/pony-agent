@@ -307,6 +307,7 @@ fn apply_subagent(snapshot: &mut SessionHistorySnapshot, activity: &TurnToolActi
                 description,
                 status,
                 started_at_ms: 0,
+                finished_at_ms: None,
                 error,
             }
         }
@@ -323,6 +324,7 @@ fn apply_subagent(snapshot: &mut SessionHistorySnapshot, activity: &TurnToolActi
                 description,
                 status: SubagentRunStatus::Failed,
                 started_at_ms: 0,
+                finished_at_ms: None,
                 error: Some(error),
             }
         }

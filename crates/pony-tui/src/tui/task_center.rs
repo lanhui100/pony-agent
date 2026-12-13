@@ -683,16 +683,17 @@ fn history_agent_rows(snapshot: &SessionHistorySnapshot) -> Vec<Row> {
     rows
 }
 
-/// 历史子智能体行：与 live 同一套符号语法，但**绝不含 `[当前]` 标记**（历史行不属于当前会话）。
+/// 历史子智能体行：与 live 同一套符号语法（行首图标已表达状态，行尾不再附带状态文字标签），
+/// 且**绝不含 `[当前]` 标记**（历史行不属于当前会话）。
 fn history_subagent_row(run: &SubagentViewRow) -> Row {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
-    let (glyph, status_label, status_style) = match run.status {
-        SubagentRunStatus::Failed => ("✘", "失败", style_danger()),
-        SubagentRunStatus::WaitingApproval => (GLYPH_PAUSED, "待审批", style_warn()),
+    let (glyph, status_style) = match run.status {
+        SubagentRunStatus::Failed => ("✘", style_danger()),
+        SubagentRunStatus::WaitingApproval => (GLYPH_PAUSED, style_warn()),
         // 历史记录里不该有真正在跑的条目（进程已结束），但落库状态可能是 `running`：
         // 不画动效帧，避免界面谎报「还在跑」。
-        SubagentRunStatus::Running => ("○", "未完成", style_faint()),
-        SubagentRunStatus::Completed => (GLYPH_CHECK, "已完成", style_ink_soft()),
+        SubagentRunStatus::Running => ("○", style_faint()),
+        SubagentRunStatus::Completed => (GLYPH_CHECK, style_ink_soft()),
     };
     let text = if run.description.trim().is_empty() {
         "子智能体".to_string()
@@ -710,12 +711,7 @@ fn history_subagent_row(run: &SubagentViewRow) -> Row {
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        row.push(Span::styled(
-            format!(" · {status_label}：{error}"),
-            style_danger(),
-        ));
-    } else {
-        row.push(Span::styled(format!(" · {status_label}"), status_style));
+        row.push(Span::styled(format!(" · {error}"), style_danger()));
     }
     row
 }
@@ -765,11 +761,11 @@ fn subagent_row(
     spinner_tick: usize,
 ) -> Row {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
-    let (glyph, status_label, status_style) = match run.status {
-        SubagentRunStatus::Failed => ("✘", "失败", style_danger()),
-        SubagentRunStatus::WaitingApproval => (GLYPH_PAUSED, "待审批", style_warn()),
-        SubagentRunStatus::Running => (agent_running_frame(spinner_tick), "运行中", style_accent()),
-        SubagentRunStatus::Completed => (GLYPH_CHECK, "已完成", style_ink_soft()),
+    let (glyph, status_style) = match run.status {
+        SubagentRunStatus::Failed => ("✘", style_danger()),
+        SubagentRunStatus::WaitingApproval => (GLYPH_PAUSED, style_warn()),
+        SubagentRunStatus::Running => (agent_running_frame(spinner_tick), style_accent()),
+        SubagentRunStatus::Completed => (GLYPH_CHECK, style_ink_soft()),
     };
     let text = if run.description.trim().is_empty() {
         "子智能体".to_string()
@@ -784,21 +780,27 @@ fn subagent_row(
     if run.session_id == current_session_id {
         row.push(Span::styled(" [当前]", style_accent()));
     }
+    let elapsed = match run.status {
+        SubagentRunStatus::Running => jobs_panel::format_elapsed_ms(run.started_at_ms),
+        SubagentRunStatus::WaitingApproval => run
+            .finished_at_ms
+            .map(|ended_at_ms| jobs_panel::format_elapsed_ms_between(run.started_at_ms, ended_at_ms))
+            .unwrap_or_default(),
+        SubagentRunStatus::Completed | SubagentRunStatus::Failed => run
+            .finished_at_ms
+            .map(|ended_at_ms| jobs_panel::format_elapsed_ms_between(run.started_at_ms, ended_at_ms))
+            .unwrap_or_default(),
+    };
+    if !elapsed.is_empty() {
+        row.push(Span::styled(format!(" · {elapsed}"), style_faint()));
+    }
     if let Some(error) = run
         .error
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        row.push(Span::styled(format!(" · {status_label}：{error}"), style_danger()));
-    } else {
-        if !run.is_running() {
-            let elapsed = jobs_panel::format_elapsed_ms(run.started_at_ms);
-            if !elapsed.is_empty() {
-                row.push(Span::styled(format!(" · {elapsed}"), style_faint()));
-            }
-        }
-        row.push(Span::styled(format!(" · {status_label}"), status_style));
+        row.push(Span::styled(format!(" · {error}"), style_danger()));
     }
     row
 }

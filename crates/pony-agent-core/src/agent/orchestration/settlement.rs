@@ -1,0 +1,357 @@
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{bump_team_activity, teammate_target_for_session, QueuedMessage, LEAD_TARGET, TEAM_STATE};
+
+/// 结算通知的发起角色：显式区分后台子智能体与团队队友。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettlementActorKind {
+    Subagent,
+    Teammate,
+}
+
+/// 后台子智能体/队友结算通知（供父会话自动唤醒或 `drain_inbox` 回读）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentSettlementNotice {
+    pub parent_session_id: String,
+    pub subagent_id: String,
+    pub description: String,
+    /// `completed` / `waiting_approval` / `timeout` / `cancelled` / `failed`
+    pub stop_reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub settled_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_kind: Option<SettlementActorKind>,
+}
+
+pub(super) const MAX_SUBAGENT_SETTLEMENTS_PER_SESSION: usize = 64;
+pub(super) const SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS: usize = 600;
+const SUBAGENT_ERROR_PREVIEW_MAX_CHARS: usize = 400;
+const SUBAGENT_DESC_MAX_CHARS: usize = 120;
+const SUBAGENT_SETTLEMENT_BATCH_MAX_CHARS: usize = 3_000;
+const TIMELINE_DESC_MAX_CHARS: usize = 28;
+
+pub(super) fn truncate_preview(text: &str, max_chars: usize) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        let mut s: String = trimmed.chars().take(max_chars).collect();
+        s.push('…');
+        Some(s)
+    }
+}
+
+pub(super) fn classify_subagent_stop_reason(err: Option<&str>) -> &'static str {
+    match err.map(str::trim) {
+        Some(e) if e.starts_with("subagent_timeout") => "timeout",
+        Some(e) if e.starts_with("subagent_cancelled") => "cancelled",
+        _ => "failed",
+    }
+}
+
+/// 从 `catch_unwind` 的 panic payload 提取诊断文本（兼容 `&str` 与 `String`）。
+pub(super) fn extract_panic_message(payload: &(dyn std::any::Any + Send)) -> Option<String> {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        truncate_preview(s, 200)
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        truncate_preview(s, 200)
+    } else {
+        None
+    }
+}
+
+pub(super) fn format_panic_error(prefix: &str, payload: &(dyn std::any::Any + Send)) -> String {
+    match extract_panic_message(payload) {
+        Some(msg) => format!("{prefix}: {msg}"),
+        None => prefix.to_string(),
+    }
+}
+
+pub(super) fn settlement_actor_kind(notice: &SubagentSettlementNotice) -> SettlementActorKind {
+    if let Some(kind) = notice.actor_kind {
+        return kind;
+    }
+    let id = notice.subagent_id.trim();
+    let lower = id.to_ascii_lowercase();
+    if lower.starts_with("team-")
+        || lower.starts_with("teammate-")
+        || teammate_target_for_session(id).is_some()
+    {
+        SettlementActorKind::Teammate
+    } else {
+        SettlementActorKind::Subagent
+    }
+}
+
+fn actor_kind_label(kind: SettlementActorKind) -> &'static str {
+    match kind {
+        SettlementActorKind::Teammate => "队友",
+        SettlementActorKind::Subagent => "子智能体",
+    }
+}
+
+fn format_single_settlement_line_with_budget(
+    notice: &SubagentSettlementNotice,
+    preview_budget: Option<&mut usize>,
+) -> String {
+    let kind_label = actor_kind_label(settlement_actor_kind(notice));
+    let desc = truncate_preview(&notice.description, SUBAGENT_DESC_MAX_CHARS)
+        .unwrap_or_else(|| "未命名任务".to_string());
+    let status_label = match notice.stop_reason.as_str() {
+        "completed" => "已完成",
+        "waiting_approval" => "等待审批",
+        "timeout" => "已超时",
+        "cancelled" => "已取消",
+        _ => "执行失败",
+    };
+    let mut detail = format!(
+        "- [{}] {}（{}）状态：{}",
+        kind_label, notice.subagent_id, desc, status_label
+    );
+    if let Some(err) = notice
+        .error
+        .as_deref()
+        .and_then(|e| truncate_preview(e, SUBAGENT_ERROR_PREVIEW_MAX_CHARS))
+    {
+        use std::fmt::Write;
+        let _ = write!(detail, "\n  错误：{err}");
+    }
+    if let Some(preview) = notice
+        .output_preview
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        use std::fmt::Write;
+        if let Some(remaining) = preview_budget {
+            let preview_len = preview.chars().count();
+            if *remaining == 0 {
+                let _ = write!(
+                    detail,
+                    "\n  输出摘要：（已达本批摘要上限，请按{kind_label} ID 查阅完整输出）"
+                );
+            } else if preview_len <= *remaining {
+                *remaining -= preview_len;
+                let _ = write!(detail, "\n  输出摘要：{preview}");
+            } else {
+                let clipped: String = preview.chars().take(*remaining).collect();
+                *remaining = 0;
+                let _ = write!(detail, "\n  输出摘要：{clipped}…（已按本批上限截断）");
+            }
+        } else {
+            let _ = write!(detail, "\n  输出摘要：{preview}");
+        }
+    } else if notice.stop_reason == "completed" {
+        detail.push_str("\n  输出摘要：（无文本输出）");
+    }
+    detail
+}
+
+pub(super) fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
+    format_single_settlement_line_with_budget(notice, None)
+}
+
+fn timeline_task_label(description: &str) -> String {
+    let collapsed = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return "后台任务".to_string();
+    }
+    if collapsed.chars().count() <= TIMELINE_DESC_MAX_CHARS {
+        collapsed
+    } else {
+        let mut s: String = collapsed.chars().take(TIMELINE_DESC_MAX_CHARS).collect();
+        s.push('…');
+        s
+    }
+}
+
+/// 面向用户的时间线系统条目文案（TUI 与 Desktop 共用单一真源）：
+/// `<状态图标> <子智能体/队友>「名称」<动作>`。
+pub fn format_settlement_timeline_label(notices: &[SubagentSettlementNotice]) -> String {
+    if notices.is_empty() {
+        return String::new();
+    }
+    if notices.len() == 1 {
+        let n = &notices[0];
+        let kind = actor_kind_label(settlement_actor_kind(n));
+        let name = timeline_task_label(&n.description);
+        return match n.stop_reason.as_str() {
+            "completed" => format!("✓\u{fe0e} {kind}「{name}」任务完成，已报告 lead"),
+            "waiting_approval" => format!("‖ {kind}「{name}」等待你的审批"),
+            "timeout" => format!("✕ {kind}「{name}」任务超时，已报告 lead"),
+            "cancelled" => format!("○ {kind}「{name}」已取消"),
+            _ => format!("✕ {kind}「{name}」任务失败，已报告 lead"),
+        };
+    }
+
+    let total = notices.len();
+    let mut names: Vec<String> = notices
+        .iter()
+        .take(3)
+        .map(|n| timeline_task_label(&n.description))
+        .collect();
+    if total > 3 {
+        if let Some(last) = names.last_mut() {
+            last.push_str(" 等");
+        }
+    }
+    let joined = names.join("、");
+    let all_tm = notices
+        .iter()
+        .all(|n| settlement_actor_kind(n) == SettlementActorKind::Teammate);
+    let all_sub = notices
+        .iter()
+        .all(|n| settlement_actor_kind(n) == SettlementActorKind::Subagent);
+    let group = if all_tm {
+        "名队友"
+    } else if all_sub {
+        "个子智能体"
+    } else {
+        "个子智能体/队友"
+    };
+
+    let has_err = notices.iter().any(|n| {
+        !matches!(
+            n.stop_reason.as_str(),
+            "completed" | "waiting_approval" | "cancelled"
+        )
+    });
+    let has_appr = notices.iter().any(|n| n.stop_reason == "waiting_approval");
+    let all_appr = notices.iter().all(|n| n.stop_reason == "waiting_approval");
+    let has_cancel = notices.iter().any(|n| n.stop_reason == "cancelled");
+    let all_cancel = notices.iter().all(|n| n.stop_reason == "cancelled");
+
+    if all_cancel {
+        format!("○ {total} {group}已取消（{joined}）")
+    } else if all_appr {
+        format!("‖ {total} {group}等待你的审批（{joined}）")
+    } else if has_err && has_appr {
+        format!("✕ {total} {group}任务结束（{joined}，含异常及待审批），已报告 lead")
+    } else if has_err {
+        format!("✕ {total} {group}任务结束（{joined}，含异常），已报告 lead")
+    } else if has_appr {
+        format!("‖ {total} {group}有进展（{joined}），部分等待你的审批")
+    } else if has_cancel {
+        format!("✓\u{fe0e} {total} {group}任务结束（{joined}，含已取消），已报告 lead")
+    } else {
+        format!("✓\u{fe0e} {total} {group}任务完成（{joined}），已报告 lead")
+    }
+}
+
+/// 判断该批结算通知是否需要自动唤醒空闲的主会话。
+///
+/// 仅包含「已取消」或「等待审批」时无需自动消耗一轮模型调用。
+pub fn settlement_notices_need_lead_wakeup(notices: &[SubagentSettlementNotice]) -> bool {
+    notices
+        .iter()
+        .any(|n| !matches!(n.stop_reason.as_str(), "cancelled" | "waiting_approval"))
+}
+
+/// 后台子代理结算通知的**唯一 header 前缀**。
+///
+/// 生成方（[`format_subagent_settlement_message`]）与手势来源判定
+/// （`skill_invocation::MessageSource`）同源引用：结算通知是模型撰写的 `description`
+/// 落成的主会话 user 消息，其文本里的 `/name` 绝不能被当成用户手势。
+pub const SUBAGENT_SETTLEMENT_HEADER: &str = "[子智能体结算通知]";
+
+/// 将一条或多条子智能体/队友结算通知格式化为父会话可直接消费的通知消息（带合批字符预算上限）。
+pub fn format_subagent_settlement_message(notices: &[SubagentSettlementNotice]) -> String {
+    let all_tm = !notices.is_empty()
+        && notices
+            .iter()
+            .all(|n| settlement_actor_kind(n) == SettlementActorKind::Teammate);
+    let any_tm = notices
+        .iter()
+        .any(|n| settlement_actor_kind(n) == SettlementActorKind::Teammate);
+    let subject = if all_tm {
+        "以下队友任务已结束"
+    } else if any_tm {
+        "以下后台子智能体/队友任务已结束"
+    } else {
+        "以下后台子智能体已结束"
+    };
+    let mut out = format!("{SUBAGENT_SETTLEMENT_HEADER}\n{subject}，请根据结果继续处理或汇总：\n");
+    let mut preview_budget = SUBAGENT_SETTLEMENT_BATCH_MAX_CHARS;
+    for notice in notices {
+        out.push_str(&format_single_settlement_line_with_budget(
+            notice,
+            Some(&mut preview_budget),
+        ));
+        out.push('\n');
+    }
+    out.trim_end().to_string()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeadInboxDelivery {
+    AlsoEnqueue,
+    TimelineOnly,
+}
+
+fn record_settlement_inner(notice: SubagentSettlementNotice, delivery: LeadInboxDelivery) {
+    let parent = notice.parent_session_id.trim().to_string();
+    if parent.is_empty() {
+        return;
+    }
+    let inbox_line =
+        (delivery == LeadInboxDelivery::AlsoEnqueue).then(|| format_single_settlement_line(&notice));
+    {
+        let mut lock = TEAM_STATE.subagent_settlements();
+        let map = lock.get_or_insert_with(HashMap::new);
+        let deque = map.entry(parent).or_default();
+        while deque.len() >= MAX_SUBAGENT_SETTLEMENTS_PER_SESSION {
+            deque.pop_front();
+        }
+        deque.push_back(notice);
+    }
+    if let Some(content) = inbox_line {
+        let mut inbox_lock = TEAM_STATE.inboxes();
+        let inbox_map = inbox_lock.get_or_insert_with(HashMap::new);
+        let deque = inbox_map.entry(LEAD_TARGET.to_string()).or_default();
+        deque.push_back(QueuedMessage {
+            id: format!("subagent-settlement-{}", Uuid::new_v4()),
+            content,
+            is_steer: false,
+        });
+    }
+    bump_team_activity();
+}
+
+/// 记录一条后台子智能体结算通知，同步写入父会话唤醒队列、`lead` 收件箱，并触发团队活动边沿。
+pub fn record_subagent_settlement(notice: SubagentSettlementNotice) {
+    record_settlement_inner(notice, LeadInboxDelivery::AlsoEnqueue);
+}
+
+/// 记录一条队友轮次结算通知，仅写入父会话唤醒/时间线队列并触发团队活动边沿
+/// （队友回执已由 `send_message(target: "lead", ...)` 单独投递，避免 Lead 收件箱双倍重复）。
+pub(super) fn record_teammate_settlement(notice: SubagentSettlementNotice) {
+    record_settlement_inner(notice, LeadInboxDelivery::TimelineOnly);
+}
+
+/// 取出并清空指定父会话名下尚未消费的全部后台子智能体/队友结算通知。
+pub fn drain_subagent_settlements_for_session(
+    parent_session_id: &str,
+) -> Vec<SubagentSettlementNotice> {
+    let parent = parent_session_id.trim();
+    if parent.is_empty() {
+        return Vec::new();
+    }
+    let mut lock = TEAM_STATE.subagent_settlements();
+    let Some(map) = lock.as_mut() else {
+        return Vec::new();
+    };
+    map.remove(parent)
+        .map(|deque| deque.into_iter().collect())
+        .unwrap_or_default()
+}

@@ -181,6 +181,7 @@ fn agents_tab_lists_subagent_runs_and_allows_entering() {
         description: "梳理调用链".to_string(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
     let joined = task_center::content_lines(&state)
@@ -769,6 +770,7 @@ fn task_center_hit_map_maps_agents_teammates_and_subagents_and_skips_acp() {
         description: "分析构建日志".to_string(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
     state.acp_delegates = vec![AcpDelegateRow {
@@ -1380,6 +1382,7 @@ fn teammate_six_status_glyphs_and_current_session_badge_render_accurately() {
         description: "当前子智能体".to_string(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
 
@@ -1421,6 +1424,7 @@ fn sub_session_agents_tab_shows_clickable_return_to_main_at_pick_zero() {
         description: "检索代码".to_string(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
 
@@ -1556,6 +1560,7 @@ fn enter_sub_session_notice_return_to_main_and_current_session_short_circuit() {
         description: "未落库子代理".to_string(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
     enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
@@ -1605,6 +1610,7 @@ fn enter_sub_session_notice_return_to_main_and_current_session_short_circuit() {
         description: "代码检索".to_string(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
     state.scroll_offset = 42;
@@ -1683,6 +1689,7 @@ fn streaming_enter_subagent_is_blocked_with_notice_and_keeps_drawer_open() {
         description: "排查抽屉".to_string(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
 
@@ -1745,6 +1752,7 @@ fn streaming_return_to_main_is_blocked_with_notice_and_keeps_return_target() {
         description: "排查抽屉".to_string(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
     state.task_center.as_mut().expect("抽屉已打开").selected_index = 0;

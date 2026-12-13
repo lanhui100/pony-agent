@@ -240,6 +240,7 @@ fn running_subagent_counts_toward_agents_segment() {
         description: "跑测试".to_string(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
     state.task_glance.subagents_running = 1;
@@ -531,6 +532,7 @@ fn task_center_all_tabs_render_completed_check_as_non_emoji_gray() {
         description: "已完成子代理".into(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
     state.jobs_state = Some(jobs_panel::JobsViewState {
@@ -627,6 +629,7 @@ fn agents_tab_animates_4dot_braille_hides_inbox_emoji_and_uses_trailing_labels()
         description: "清理代码".into(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
 
@@ -647,7 +650,8 @@ fn agents_tab_animates_4dot_braille_hides_inbox_emoji_and_uses_trailing_labels()
         sub_done.starts_with(&format!("{GLYPH_CHECK} ")),
         "完成态必须用 GLYPH_CHECK（含 VS15）：{sub_done}"
     );
-    assert!(sub_done.ends_with(" · 已完成"));
+    assert!(!sub_done.contains("已完成"), "子智能体行首图标已表达状态，行尾不再显示状态文字标签：{sub_done}");
+    assert!(sub_done.ends_with("清理代码"), "无耗时且已完成时行尾直接结束于描述：{sub_done}");
     assert!(task_center::has_running_agents_in_drawer(&state));
 }
 
@@ -661,6 +665,7 @@ fn task_center_selection_has_no_leading_bar_and_highlights_full_row() {
             description: "第一条".into(),
             status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
             started_at_ms: 0,
+            finished_at_ms: None,
             error: None,
         },
         SubagentViewRow {
@@ -668,6 +673,7 @@ fn task_center_selection_has_no_leading_bar_and_highlights_full_row() {
             description: "第二条".into(),
             status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
             started_at_ms: 0,
+            finished_at_ms: None,
             error: None,
         },
     ];
@@ -772,6 +778,7 @@ fn drawer_running_clock_excludes_waiting_approval_and_failed_driving_teammates()
         description: "等待审批".into(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval,
         started_at_ms: 0,
+        finished_at_ms: None,
         error: None,
     }];
     assert!(
@@ -800,6 +807,7 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
             description: "拉取代码".into(),
             status: pony_agent_core::agent::orchestration::SubagentRunStatus::Failed,
             started_at_ms: 0,
+            finished_at_ms: None,
             error: Some("timeout".into()),
         },
         SubagentViewRow {
@@ -807,6 +815,7 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
             description: "空错误失败".into(),
             status: pony_agent_core::agent::orchestration::SubagentRunStatus::Failed,
             started_at_ms: 0,
+            finished_at_ms: None,
             error: None,
         },
     ];
@@ -836,8 +845,13 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
             && !rev.contains('✉'),
         "{rev}"
     );
-    assert!(find("拉取代码").ends_with(" · 失败：timeout"));
-    assert!(find("空错误失败").ends_with(" · 失败"));
+    let failed_with_err = find("拉取代码");
+    assert!(failed_with_err.starts_with("✘ "), "{failed_with_err}");
+    assert!(failed_with_err.ends_with(" · timeout"), "{failed_with_err}");
+    assert!(!failed_with_err.contains("失败"), "子智能体行尾不再重复「失败」标签：{failed_with_err}");
+    let failed_empty = find("空错误失败");
+    assert!(failed_empty.starts_with("✘ "), "{failed_empty}");
+    assert!(failed_empty.ends_with("空错误失败"), "空错误失败行尾不附带状态文字标签：{failed_empty}");
     let acp = find("修复脚本");
     assert!(acp.starts_with("⣻ ") && acp.ends_with(" · 运行中"), "{acp}");
 }
@@ -876,6 +890,7 @@ fn jobs_tab_and_cjk_wrapped_selection_have_full_row_highlight_and_readable_fg() 
         description: "这是一段非常长的中文子智能体任务描述用来触发窄终端折行".into(),
         status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
         started_at_ms: 1,
+        finished_at_ms: None,
         error: None,
     }];
     let backend = ratatui::backend::TestBackend::new(28, 12);
@@ -901,4 +916,91 @@ fn jobs_tab_and_cjk_wrapped_selection_have_full_row_highlight_and_readable_fg() 
         }
     }
     assert!(highlighted_rows >= 2, "长中文描述在 28 列宽下应折为多行且每行均高亮，实际 {highlighted_rows}");
+}
+
+
+#[test]
+fn subagent_rows_omit_trailing_status_labels_and_freeze_elapsed_after_completion() {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    // 2 小时前启动，但 42 秒后即已完成：若误用 now 计时会变成 2h0m，冻结后必须恒定为 42s。
+    let two_hours_ago_ms = now_ms.saturating_sub(2 * 3600 * 1000);
+    let completed_end_ms = two_hours_ago_ms + 42_000;
+    // 正在运行的子智能体：15 秒前启动，应显示实时计时。
+    let running_start_ms = now_ms.saturating_sub(15_000);
+
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    state.spinner_tick = 1;
+    state.subagent_runs = vec![
+        SubagentViewRow {
+            session_id: "sub-running".into(),
+            description: "代码库调研".into(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
+            started_at_ms: running_start_ms,
+            finished_at_ms: None,
+            error: None,
+        },
+        SubagentViewRow {
+            session_id: "sub-done-frozen".into(),
+            description: "已冻结的审核".into(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+            started_at_ms: two_hours_ago_ms,
+            finished_at_ms: Some(completed_end_ms),
+            error: None,
+        },
+        SubagentViewRow {
+            session_id: "sub-done-no-end".into(),
+            description: "无结束时刻的完成项".into(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+            started_at_ms: two_hours_ago_ms,
+            finished_at_ms: None,
+            error: None,
+        },
+        SubagentViewRow {
+            session_id: "sub-wait".into(),
+            description: "审批阻塞项".into(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval,
+            started_at_ms: two_hours_ago_ms,
+            finished_at_ms: Some(two_hours_ago_ms + 9_000),
+            error: None,
+        },
+    ];
+
+    let lines = task_center::content_lines(&state);
+    let find = |needle: &str| {
+        lines
+            .iter()
+            .find(|(t, _)| t.contains(needle))
+            .unwrap_or_else(|| panic!("未找到 {needle}: {lines:?}"))
+            .0
+            .clone()
+    };
+
+    let running_line = find("代码库调研");
+    assert!(running_line.starts_with("⣽ "), "{running_line}");
+    assert!(running_line.contains(" · ") && running_line.ends_with('s'), "运行中子智能体应显示实时计时：{running_line}");
+    assert!(!running_line.contains("运行中"), "运行中子智能体行尾不再显示「运行中」标签：{running_line}");
+
+    let frozen_line = find("已冻结的审核");
+    assert!(frozen_line.starts_with(&format!("{GLYPH_CHECK} ")), "{frozen_line}");
+    assert!(
+        frozen_line.ends_with(" · 42s"),
+        "已完成子智能体耗时必须冻结在 finished_at_ms - started_at_ms (42s)，不得继续随当前时间增长：{frozen_line}"
+    );
+    assert!(!frozen_line.contains("已完成"), "{frozen_line}");
+
+    let no_end_line = find("无结束时刻的完成项");
+    assert!(no_end_line.starts_with(&format!("{GLYPH_CHECK} ")), "{no_end_line}");
+    assert!(
+        no_end_line.ends_with("无结束时刻的完成项"),
+        "已完成且缺少 finished_at_ms 时不得回落 now 继续计时：{no_end_line}"
+    );
+
+    let wait_line = find("审批阻塞项");
+    assert!(wait_line.starts_with(&format!("{GLYPH_PAUSED} ")), "{wait_line}");
+    assert!(wait_line.ends_with(" · 9s"), "{wait_line}");
+    assert!(!wait_line.contains("待审批"), "{wait_line}");
 }
