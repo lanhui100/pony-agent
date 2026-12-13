@@ -112,7 +112,7 @@ fn record_audit(
         "capabilities": record.capabilities,
         "detail": record.detail,
     })) {
-        eprintln!("[pony-agent][plugin][audit] {line}");
+        pony_observability::otel::log::emit_diagnostic_line(&format!("[pony-agent][plugin][audit] {line}"));
     }
 }
 

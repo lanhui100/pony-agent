@@ -1321,10 +1321,10 @@ where
         match operation() {
             Ok(value) => {
                 if attempt > 0 {
-                    eprintln!(
+                    pony_observability::otel::log::emit_diagnostic_line(&format!(
                         "{}: succeeded on attempt {}/{}",
                         label, attempt, policy.config.max_retries
-                    );
+                    ));
                 }
                 budget.record_execution(start.elapsed().as_millis() as u64);
                 return Ok(value);
@@ -1332,10 +1332,10 @@ where
             Err((err, stream_state)) => {
                 let failure = policy.classify(&err);
                 if attempt > 0 {
-                    eprintln!(
+                    pony_observability::otel::log::emit_diagnostic_line(&format!(
                         "{}: attempt {}/{} failed: {} (class={:?})",
                         label, attempt, policy.config.max_retries, err, failure
-                    );
+                    ));
                 }
                 // N2（评审复核）：`decide` 的 `attempt` 是 **1-based 的下一次尝试序号**
                 // （`compute_delay(0)` 恒为 ZERO）。循环内 `attempt` 0-based，故 +1 统一口径

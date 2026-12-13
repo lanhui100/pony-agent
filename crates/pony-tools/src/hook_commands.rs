@@ -113,7 +113,7 @@ fn record_hook_audit(event: &str, hook_name: &str, detail: impl Into<String>) {
         "hookName": record.hook_name,
         "detail": record.detail,
     })) {
-        eprintln!("[pony-agent][hooks][audit] {line}");
+        pony_observability::otel::log::emit_diagnostic_line(&format!("[pony-agent][hooks][audit] {line}"));
     }
 }
 

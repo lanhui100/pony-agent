@@ -958,20 +958,24 @@ pub fn emit_event(
     payload.sequence = Some(next_sequence);
     payload.emitted_at_ms = Some(now_timestamp_ms());
 
-    eprintln!(
-        "[pony-agent][runtime] emit {} event_type={} turn={} seq={:?} phase={:?} text_len={} tools={}",
-        name,
-        payload.event_type.as_deref().unwrap_or("unknown"),
-        payload.turn_id,
-        payload.sequence,
-        payload.phase,
-        payload.text.as_ref().map(|text| text.len()).unwrap_or(0),
-        payload
-            .tool_activities
-            .as_ref()
-            .map(|tools| tools.len())
-            .unwrap_or(0)
-    );
+    let event_type = payload.event_type.as_deref().unwrap_or("unknown");
+    let is_high_freq_delta = name.contains("delta") || event_type.contains("delta");
+    if !is_high_freq_delta || pony_observability::otel::log::is_console_output_enabled() {
+        pony_observability::otel::log::emit_diagnostic_line(&format!(
+            "[pony-agent][runtime] emit {} event_type={} turn={} seq={:?} phase={:?} text_len={} tools={}",
+            name,
+            event_type,
+            payload.turn_id,
+            payload.sequence,
+            payload.phase,
+            payload.text.as_ref().map(|text| text.len()).unwrap_or(0),
+            payload
+                .tool_activities
+                .as_ref()
+                .map(|tools| tools.len())
+                .unwrap_or(0)
+        ));
+    }
     sink.emit(name, payload.clone());
     // PA-091：事件溯源——构造 TurnEvent 经全局注册表持久化（缓冲 + turn 终态 flush）。
     // 构造失败 fail loud（数据完整性错误）；持久化失败由注册通道 contained。
@@ -1757,7 +1761,7 @@ pub fn stream_text_chunks(
 }
 
 pub fn runtime_log(message: String) {
-    eprintln!("[pony-runtime] {}", message);
+    pony_observability::otel::log::emit_diagnostic_line(&format!("[pony-runtime] {}", message));
 }
 
 #[cfg(test)]

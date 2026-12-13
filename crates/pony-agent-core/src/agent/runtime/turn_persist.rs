@@ -230,9 +230,9 @@ impl AgentRuntime {
         if let Err(error) =
             crate::agent::turn_flow::flush_session_buffered_events(flush_session_key)
         {
-            eprintln!(
+            pony_observability::otel::log::emit_diagnostic_line(&format!(
                 "[pony-agent][runtime] pre-materialization event flush failed: {error}"
-            );
+            ));
         }
         let ledger_tokens = trace
             .as_ref()
