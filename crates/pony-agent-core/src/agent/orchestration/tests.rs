@@ -2298,4 +2298,80 @@ mod adversarial_lifecycle_regression_tests {
             .is_some_and(|q| q.iter().any(|m| m.content.contains(&marker)));
         assert!(!dup_in_lead, "record_teammate_settlement 不得向 Lead 收件箱重复投递");
     }
+
+    #[test]
+    fn job_nonzero_exit_notifies_main_agent_immediately_without_waiting_for_timeout() {
+        ensure_job_settlement_bridge_installed();
+        let parent_session = format!("job-settle-latency-{}", Uuid::new_v4());
+        let started_at = std::time::Instant::now();
+
+        #[cfg(unix)]
+        let args = pony_tools::jobs::JobStartArgs {
+            command: "sh".to_string(),
+            args: Some(vec![
+                "-c".to_string(),
+                "sleep 0.2; echo 'boom-stderr-42' >&2; exit 1".to_string(),
+            ]),
+            cwd: None,
+            timeout_ms: Some(15_000),
+            description: Some("0.2s 非零退出实测作业".to_string()),
+        };
+
+        #[cfg(windows)]
+        let args = pony_tools::jobs::JobStartArgs {
+            command: "cmd".to_string(),
+            args: Some(vec![
+                "/C".to_string(),
+                "ping -n 1 127.0.0.1 >nul & echo boom-stderr-42 1>&2 & exit /b 1".to_string(),
+            ]),
+            cwd: None,
+            timeout_ms: Some(15_000),
+            description: Some("0.2s 非零退出实测作业".to_string()),
+        };
+
+        let started = crate::agent::jobs::job_start_scoped(args, None, Some(&parent_session))
+            .expect("job_start_scoped 应成功启动");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut drained = Vec::new();
+        while std::time::Instant::now() < deadline {
+            drained = drain_subagent_settlements_for_session(&parent_session);
+            if !drained.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let elapsed_ms = started_at.elapsed().as_millis();
+
+        assert_eq!(
+            drained.len(),
+            1,
+            "非 0 退出作业必须在 3s 内（远小于 15s timeout）向主会话投递唯一结算通知，实际耗时 {elapsed_ms}ms"
+        );
+        // 0.2s 进程运行 + watcher 探测 + stderr 冲刷，总耗时应远低于 15,000ms 超时兜底
+        assert!(
+            elapsed_ms < 2_500,
+            "作业退出后通知时延过高（疑似退化为等超时）：elapsed={elapsed_ms}ms"
+        );
+        let notice = &drained[0];
+        assert_eq!(notice.subagent_id, format!("job:{}", started.job_id));
+        assert_eq!(notice.stop_reason, "failed");
+        assert_eq!(notice.actor_kind, Some(SettlementActorKind::Job));
+        assert!(
+            settlement_notices_need_lead_wakeup(&drained),
+            "非 0 退出作业结算通知必须触发空闲主会话自动唤醒"
+        );
+        let err = notice.error.as_deref().unwrap_or("");
+        assert!(
+            err.contains("exit_code=1") && err.contains("boom-stderr-42"),
+            "非 0 退出结算通知必须携带 exit_code 与 stderr 摘要，实际 error={err:?}"
+        );
+        // 确认幂等：二次 drain 不应重复投递
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(
+            drain_subagent_settlements_for_session(&parent_session).is_empty(),
+            "同一作业终态结算通知不得重复投递"
+        );
+    }
+
 }
