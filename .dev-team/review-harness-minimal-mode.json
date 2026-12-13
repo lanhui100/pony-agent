@@ -3,7 +3,7 @@
   "gate": "l3",
   "verdict": "FAIL",
   "reviewed_commit": "e345d7f0fd7f5bf34a03d9afe3e079c77b53af58",
-  "base_commit": "e903bf3d",
+  "base_commit": "25c4033a",
   "audited_scopes": [
     "crates/pony-protocol/src/harness_mode.rs",
     "crates/pony-tools/src/harness_mode.rs",
@@ -148,5 +148,11 @@
       "fix": "补一行注释说明「子代理不吃父级极简，避免工具面被裁空」。",
       "evidence": "static read"
     }
-  ]
+  ],
+  "recheck": {
+    "baseline_after_merge": "25c4033a",
+    "b2_c9": "cargo test -p pony-agent-core --test runtime_suite -- c9_policy => FAILED. 0 passed; 1 failed",
+    "b4_frontend": "npx vitest run tests/settings.store.spec.ts => Tests 1 failed | 2 passed",
+    "b1_b3": "合并未触及相关代码行，仍成立"
+  }
 }

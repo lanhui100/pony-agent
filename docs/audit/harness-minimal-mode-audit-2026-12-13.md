@@ -34,6 +34,13 @@
 | `audit-diff.sh --base origin/main` | PASS（82 文件 / 1460 行新增） | 0 |
 | `cargo fmt --all --check` | 本次触及的 74 个 `.rs` 中 72 个不合规（仓内无 fmt 门，见 P2-5） | 0（非门） |
 
+> **基线复验（2026-12-13，合并 `origin/main` 后）**：审核期间远端把 `origin/main` 合入本分支（`25c4033a`）。
+> 在合并后的基线上复跑了 B2 与 B4 两条，**均仍然复现**：
+> `cargo test -p pony-agent-core --test runtime_suite -- c9_policy` → `test result: FAILED. 0 passed; 1 failed`
+> （panic 仍在 `wave61_team_activation.rs:775`）；`npx vitest run tests/settings.store.spec.ts`
+> → `Tests 1 failed | 2 passed`。B1/B3 涉及的代码行在合并后逐字未变
+> （`governed_executor.rs:375`、`harness_mode.rs:37/46/55`、`session_ops.rs:329`），结论不变。
+
 ## 2. 阻断项（必修）
 
 ### B1. Plan 模式写/执行闸门在 Minimal 下被整体绕过
@@ -105,5 +112,6 @@
 4. B4 前端断言同步；
 5. 复跑：`npm run rust:lint*`（5 份）、`cargo test -p pony-agent-core --test runtime_suite`、`npm test`、`npm run adr:check` 全 exit 0；
 6. 建议同批补 backlog 留痕与 `docs/observability.yaml` 归属说明。
+7. 合入 `origin/main` 后重新复核一次（本次已复验 B2/B4 仍红，修完需在合并后基线上全绿）。
 
 > 机器回执：`.dev-team/review-harness-minimal-mode.json`（schema v2）。
