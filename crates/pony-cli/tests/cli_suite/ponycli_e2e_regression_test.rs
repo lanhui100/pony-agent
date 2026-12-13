@@ -242,7 +242,13 @@ fn handle_mock_http(stream: &mut std::net::TcpStream, stop: &AtomicBool) {
 
     if let Some(target_path) = user_text.strip_prefix("TRIGGER_READ_TOOL:") {
         if !has_tool {
-            let args_json = serde_json::json!({"path": target_path.trim()}).to_string();
+            // `Read`（gather_context）契约把 `description` 列入 required（`with_description`
+            // 注入），缺它会直接 `invalid_arguments`；这里按真实模型面构造完整参数。
+            let args_json = serde_json::json!({
+                "path": target_path.trim(),
+                "description": "读取测试样例文件",
+            })
+            .to_string();
             let c1 = serde_json::json!({
                 "id": "c-tool", "object": "chat.completion.chunk",
                 "choices": [{
