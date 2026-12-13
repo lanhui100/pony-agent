@@ -31,6 +31,88 @@ pub fn has_api_key(selection: &ResolvedProviderSelection) -> bool {
         .is_some_and(|value| !value.is_empty())
 }
 
+/// 将命令行传入的 `--provider <value>` 解析为注册表中的规范 `provider.id`。
+///
+/// 匹配优先级（均按无歧义原则 fail-closed）：
+/// 1. 精确匹配 `provider.id`；
+/// 2. 忽略大小写匹配 `provider.id`；
+/// 3. 忽略大小写匹配去掉 `provider-` 前缀后的短名（如 `openai` -> `provider-openai`）；
+/// 4. 忽略大小写匹配 `provider.name`（若存在同名多条记录则报错并列出候选 `id`）。
+pub fn resolve_provider_alias(view: &ProviderRegistryView, input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("`--provider` 不能为空".to_string());
+    }
+
+    if let Some(exact) = view.providers.iter().find(|provider| provider.id == trimmed) {
+        return Ok(exact.id.clone());
+    }
+
+    let ci_id_matches: Vec<&ProviderConfigView> = view
+        .providers
+        .iter()
+        .filter(|provider| provider.id.eq_ignore_ascii_case(trimmed))
+        .collect();
+    if ci_id_matches.len() == 1 {
+        return Ok(ci_id_matches[0].id.clone());
+    }
+
+    let prefixed = format!("provider-{trimmed}");
+    let prefix_matches: Vec<&ProviderConfigView> = view
+        .providers
+        .iter()
+        .filter(|provider| provider.id.eq_ignore_ascii_case(&prefixed))
+        .collect();
+    if prefix_matches.len() == 1 {
+        return Ok(prefix_matches[0].id.clone());
+    }
+
+    let name_matches: Vec<&ProviderConfigView> = view
+        .providers
+        .iter()
+        .filter(|provider| provider.name.trim().eq_ignore_ascii_case(trimmed))
+        .collect();
+    if name_matches.len() == 1 {
+        return Ok(name_matches[0].id.clone());
+    }
+    if name_matches.len() > 1 {
+        let ids = name_matches
+            .iter()
+            .map(|provider| provider.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "provider 名称 '{trimmed}' 存在多个匹配项，请使用精确 id：{ids}"
+        ));
+    }
+
+    if view.providers.is_empty() {
+        return Err(format!(
+            "未知 provider '{trimmed}'：当前注册表（providers.json）中无已配置 provider"
+        ));
+    }
+
+    let available = view
+        .providers
+        .iter()
+        .map(|provider| {
+            let short = provider
+                .id
+                .strip_prefix("provider-")
+                .unwrap_or(&provider.id);
+            if short == provider.id {
+                provider.id.clone()
+            } else {
+                format!("{short} ({})", provider.id)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "未知 provider '{trimmed}'；当前注册表可用 provider：{available}"
+    ))
+}
+
 /// 返回注册表中所有已配置 API Key 的 provider（保持注册表顺序）。
 #[must_use]
 pub fn configured_providers(view: &ProviderRegistryView) -> Vec<&ProviderConfigView> {
@@ -103,7 +185,14 @@ pub fn format_missing_key_message(
     lines.join("\n")
 }
 
-/// 在交互终端中弹出 provider（以及多模型时的 model）选择菜单。
+/// 交互菜单的颜色输出模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptColor {
+    Plain,
+    Ansi,
+}
+
+/// 在交互终端中弹出面向用户阅读友好的 provider（以及多模型时的 model）选择菜单（纯文本默认样式）。
 ///
 /// 返回 `Ok(Some(choice))` 表示用户选中并可继续执行；
 /// 返回 `Ok(None)` 表示用户取消、EOF 或连续无效输入。
@@ -113,36 +202,66 @@ pub fn prompt_provider_and_model<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
 ) -> Result<Option<ProviderChoice>, String> {
+    prompt_provider_and_model_styled(selection, configured, reader, writer, PromptColor::Plain)
+}
+
+/// 在交互终端中弹出 provider / model 选择菜单，支持纯文本或轻量 ANSI 高亮。
+pub fn prompt_provider_and_model_styled<R: BufRead, W: Write>(
+    selection: &ResolvedProviderSelection,
+    configured: &[&ProviderConfigView],
+    reader: &mut R,
+    writer: &mut W,
+    color: PromptColor,
+) -> Result<Option<ProviderChoice>, String> {
     if configured.is_empty() {
         return Ok(None);
     }
 
+    let (warn, bold, cyan, dim, green, reset) = match color {
+        PromptColor::Ansi => (
+            "\x1b[33m",
+            "\x1b[1m",
+            "\x1b[36m",
+            "\x1b[2m",
+            "\x1b[32m",
+            "\x1b[0m",
+        ),
+        PromptColor::Plain => ("", "", "", "", "", ""),
+    };
+
     writeln!(
         writer,
-        "⚠ 当前 provider `{}`（模型 `{}`）缺少 API Key（环境变量：`{}`）。",
-        selection.requested_name, selection.model, selection.api_key_env_var
+        "{warn}⚠{reset} 默认通道 {bold}{}{reset}（{}）未配置 API Key，请选择可用通道继续：\n",
+        selection.requested_name, selection.model
     )
     .map_err(|err| format!("写入交互提示失败：{err}"))?;
-    writeln!(writer, "请选择已配置密钥的 provider 继续：")
-        .map_err(|err| format!("写入交互提示失败：{err}"))?;
+
+    let name_width = configured
+        .iter()
+        .map(|provider| provider.name.chars().count())
+        .max()
+        .unwrap_or(10)
+        .clamp(10, 22);
 
     for (index, provider) in configured.iter().enumerate() {
         let model_label = default_model_label(provider);
+        let pad = name_width.saturating_sub(provider.name.chars().count());
+        let spacer = " ".repeat(pad + 2);
         writeln!(
             writer,
-            "  [{}] {} ({}) · 默认模型: {}",
+            "  {cyan}{}){reset} {bold}{}{reset}{spacer}{dim}{}{reset}",
             index + 1,
             provider.name,
-            provider.id,
             model_label
         )
         .map_err(|err| format!("写入交互提示失败：{err}"))?;
     }
+    writeln!(writer).map_err(|err| format!("写入交互提示失败：{err}"))?;
 
     let provider_prompt = if configured.len() == 1 {
-        "按回车使用 [1]，或输入 q 取消: ".to_string()
+        "选择 [1]（回车确认，q 取消）: ".to_string()
     } else {
-        format!("输入编号 [1-{}，回车默认 1，q 取消]: ", configured.len())
+        format!("选择 [1-{}]（回车默认 1，q 取消）: ", configured.len())
     };
     let Some(provider_idx) = read_menu_index(reader, writer, &provider_prompt, configured.len(), 0)?
     else {
@@ -150,7 +269,7 @@ pub fn prompt_provider_and_model<R: BufRead, W: Write>(
     };
 
     let chosen_provider = configured[provider_idx];
-    let chosen_model = if chosen_provider.models.len() > 1 {
+    let (chosen_model, chosen_model_display) = if chosen_provider.models.len() > 1 {
         let default_idx = chosen_provider
             .selected_model_id
             .as_deref()
@@ -161,30 +280,31 @@ pub fn prompt_provider_and_model<R: BufRead, W: Write>(
                     .position(|model| model.id == selected)
             })
             .unwrap_or(0);
-        writeln!(writer, "请选择 `{}` 的模型：", chosen_provider.name)
+        writeln!(writer, "\n选择 {bold}{}{reset} 的模型：\n", chosen_provider.name)
             .map_err(|err| format!("写入交互提示失败：{err}"))?;
         for (index, model) in chosen_provider.models.iter().enumerate() {
-            let suffix = if index == default_idx { " (默认)" } else { "" };
+            let suffix = if index == default_idx {
+                format!(" {dim}(默认){reset}")
+            } else {
+                String::new()
+            };
             writeln!(
                 writer,
-                "  [{}] {}{}",
+                "  {cyan}{}){reset} {}{}",
                 index + 1,
                 format_model_label(model),
                 suffix
             )
             .map_err(|err| format!("写入交互提示失败：{err}"))?;
         }
-        let default_display = chosen_provider
-            .models
-            .get(default_idx)
-            .map_or_else(|| "default".to_string(), format_model_label);
+        writeln!(writer).map_err(|err| format!("写入交互提示失败：{err}"))?;
         let Some(model_idx) = read_menu_index(
             reader,
             writer,
             &format!(
-                "输入编号 [1-{}，回车默认 {}，q 取消]: ",
+                "选择 [1-{}]（回车默认 {}，q 取消）: ",
                 chosen_provider.models.len(),
-                default_display
+                default_idx + 1
             ),
             chosen_provider.models.len(),
             default_idx,
@@ -192,17 +312,29 @@ pub fn prompt_provider_and_model<R: BufRead, W: Write>(
         else {
             return Ok(None);
         };
-        if model_idx == default_idx {
+        let display = chosen_provider
+            .models
+            .get(model_idx)
+            .map_or_else(|| default_model_label(chosen_provider), format_model_label);
+        let id = if model_idx == default_idx {
             None
         } else {
             chosen_provider
                 .models
                 .get(model_idx)
                 .map(|model| model.id.clone())
-        }
+        };
+        (id, display)
     } else {
-        None
+        (None, default_model_label(chosen_provider))
     };
+
+    writeln!(
+        writer,
+        "{green}✓{reset} 已切换至 {bold}{}{reset} · {}\n",
+        chosen_provider.name, chosen_model_display
+    )
+    .map_err(|err| format!("写入交互提示失败：{err}"))?;
 
     Ok(Some(ProviderChoice {
         provider_id: chosen_provider.id.clone(),
@@ -395,7 +527,9 @@ mod tests {
         );
         let rendered = String::from_utf8(writer).unwrap();
         assert!(rendered.contains("DeepSeek Think (deepseek-chat)"));
-        assert!(rendered.contains("按回车使用 [1]，或输入 q 取消:"));
+        assert!(rendered.contains("选择 [1]（回车确认，q 取消）: "));
+        assert!(rendered.contains("✓ 已切换至 DeepSeek · DeepSeek Think (deepseek-chat)"));
+        assert!(!rendered.contains("provider-deepseek"));
     }
 
     #[test]
@@ -472,5 +606,59 @@ mod tests {
         assert!(String::from_utf8(writer)
             .unwrap()
             .contains("无效输入次数过多"));
+    }
+
+    #[test]
+    fn resolve_provider_alias_supports_exact_short_prefix_and_name() {
+        let view = ProviderRegistryView {
+            upstream_policy: Default::default(),
+            failover_provider_ids: vec![],
+            selected_provider_id: Some("provider-openai".to_string()),
+            providers: vec![
+                sample_provider("provider-openai", "OpenAI", false, vec![]),
+                sample_provider("provider-deepseek", "DeepSeek", true, vec![]),
+                sample_provider("custom-gw", "My Gateway", true, vec![]),
+            ],
+        };
+
+        assert_eq!(
+            resolve_provider_alias(&view, "provider-openai").unwrap(),
+            "provider-openai"
+        );
+        assert_eq!(
+            resolve_provider_alias(&view, "openai").unwrap(),
+            "provider-openai"
+        );
+        assert_eq!(
+            resolve_provider_alias(&view, "DeepSeek").unwrap(),
+            "provider-deepseek"
+        );
+        assert_eq!(
+            resolve_provider_alias(&view, "my gateway").unwrap(),
+            "custom-gw"
+        );
+
+        let err = resolve_provider_alias(&view, "nonexistent").unwrap_err();
+        assert!(err.contains("openai (provider-openai)"));
+        assert!(err.contains("deepseek (provider-deepseek)"));
+        assert!(err.contains("custom-gw"));
+    }
+
+    #[test]
+    fn resolve_provider_alias_rejects_ambiguous_name_fail_closed() {
+        let view = ProviderRegistryView {
+            upstream_policy: Default::default(),
+            failover_provider_ids: vec![],
+            selected_provider_id: None,
+            providers: vec![
+                sample_provider("provider-a", "Shared", true, vec![]),
+                sample_provider("provider-b", "Shared", true, vec![]),
+            ],
+        };
+
+        let err = resolve_provider_alias(&view, "shared").unwrap_err();
+        assert!(err.contains("多个匹配项"));
+        assert!(err.contains("provider-a"));
+        assert!(err.contains("provider-b"));
     }
 }

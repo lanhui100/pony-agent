@@ -165,12 +165,12 @@ jobs:
       # 显式安装 Python 3.11；setup-python 在 Windows 上仅提供 python.exe，
       # 而 pony-tui 审计测试硬编码调用 Command::new("python3")，故补齐同目录 python3.exe 并验收 import。
       - uses: actions/setup-python@v5
-        if: needs.changes.outputs.needs_tui == 'true'
+        if: needs.changes.outputs.needs_tui == 'true' || needs.changes.outputs.needs_cli == 'true'
         with:
           python-version: "3.11"
 
       - name: Python 审计依赖（tools/tui-audit：Pillow + fontTools）
-        if: needs.changes.outputs.needs_tui == 'true'
+        if: needs.changes.outputs.needs_tui == 'true' || needs.changes.outputs.needs_cli == 'true'
         shell: pwsh
         run: |
           $pyDir = $env:pythonLocation

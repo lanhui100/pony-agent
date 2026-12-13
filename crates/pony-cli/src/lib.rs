@@ -374,21 +374,30 @@ pub fn execute_models_command(
     command: &ModelsCommand,
 ) -> Result<Vec<serde_json::Value>, String> {
     match command {
-        ModelsCommand::List { provider } => Ok(list_context_windows(store)
-            .iter()
-            .filter(|entry| {
-                provider
-                    .as_deref()
-                    .is_none_or(|wanted| entry.provider_id == wanted)
-            })
-            .map(model_window_report)
-            .collect()),
+        ModelsCommand::List { provider } => {
+            let resolved_provider = provider.as_deref().map(|raw| {
+                provider_preflight::resolve_provider_alias(&store.load_view(), raw)
+                    .unwrap_or_else(|_| raw.to_string())
+            });
+            Ok(list_context_windows(store)
+                .iter()
+                .filter(|entry| {
+                    resolved_provider
+                        .as_deref()
+                        .is_none_or(|wanted| entry.provider_id == wanted)
+                })
+                .map(model_window_report)
+                .collect())
+        }
         ModelsCommand::SetWindow {
             provider,
             model,
             window,
         } => {
-            let entry = set_context_window(store, provider, model, *window)?;
+            let resolved_provider =
+                provider_preflight::resolve_provider_alias(&store.load_view(), provider)
+                    .unwrap_or_else(|_| provider.clone());
+            let entry = set_context_window(store, &resolved_provider, model, *window)?;
             Ok(vec![model_window_report(&entry)])
         }
     }

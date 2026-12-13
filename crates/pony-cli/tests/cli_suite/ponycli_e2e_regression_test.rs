@@ -844,3 +844,40 @@ fn text_mode_suppresses_internal_diagnostic_noise_and_verbose_restores_it() {
         "verbose mode (-v) must restore internal diagnostics on stderr, got:\n{verbose_err}"
     );
 }
+
+#[test]
+fn e2e_provider_short_alias_resolves_without_prefix() {
+    let root = TempDirGuard::new("provider-short-alias");
+
+    // 1) `--provider openai` must resolve to `provider-openai` (exit 3 missing key, not exit 2 unknown provider).
+    let out = run_isolated(root.path(), &["--provider", "openai", "-p", "hi"]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "short alias `--provider openai` should resolve to provider-openai, stderr:
+{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("OPENAI_API_KEY"),
+        "expected OPENAI_API_KEY hint after resolving `openai`, got:
+{stderr}"
+    );
+
+    // 2) `models list --provider openai` must list provider-openai models.
+    let models_out = run_isolated(root.path(), &["models", "list", "--provider", "openai"]);
+    assert_eq!(
+        models_out.status.code(),
+        Some(0),
+        "models list --provider openai should succeed, stderr:
+{}",
+        String::from_utf8_lossy(&models_out.stderr)
+    );
+    let models_stdout = String::from_utf8_lossy(&models_out.stdout);
+    assert!(
+        models_stdout.contains("provider-openai"),
+        "models list --provider openai should return provider-openai entries, got:
+{models_stdout}"
+    );
+}
