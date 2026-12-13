@@ -238,6 +238,48 @@ impl JobKind {
     }
 }
 
+/// B1797122317934：后台作业进入终态（含非 0 退出）时向主会话推送的即时结算事件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobSettlementEvent {
+    pub owner_session_id: String,
+    pub job_id: String,
+    pub description: String,
+    pub command_line: String,
+    /// `"completed"` / `"failed"` / `"killed"`
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub output_preview: Option<String>,
+    pub stderr_preview: Option<String>,
+    pub settled_at_ms: u64,
+}
+
+pub type JobSettlementHook = Arc<dyn Fn(JobSettlementEvent) + Send + Sync>;
+
+fn settlement_hook_slot() -> &'static std::sync::RwLock<Option<JobSettlementHook>> {
+    static HOOK: OnceLock<std::sync::RwLock<Option<JobSettlementHook>>> = OnceLock::new();
+    HOOK.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// 注册后台作业终态结算回调（由 `pony-agent-core` 接入既有 settlement 总线）。
+pub fn set_job_settlement_hook(hook: JobSettlementHook) {
+    let mut guard = settlement_hook_slot()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = Some(hook);
+}
+
+fn emit_job_settlement_event(event: JobSettlementEvent) {
+    let hook = settlement_hook_slot()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(cb) = hook {
+        cb(event);
+    }
+}
+
+const JOB_STDERR_BUFFER_CAP: usize = 4096;
+
 /// Internal job session representation.
 struct JobSession {
     job_id: String,
@@ -246,6 +288,10 @@ struct JobSession {
     started_at: u64,
     child: Mutex<Option<Child>>,
     buffer: Arc<Mutex<RingBuffer>>,
+    /// 独立保留 stderr 尾部（最大 4 KiB），供非 0 退出结算通知携带清晰 stderr 摘要。
+    stderr_buffer: Arc<Mutex<RingBuffer>>,
+    /// 终态结算通知一次性闸门（避免 update_status / watcher / kill 重复投递）。
+    settlement_notified: AtomicBool,
     status: Mutex<String>, // "running", "completed", "failed", "killed"
     exit_code: Mutex<Option<i32>>,
     is_alive: Arc<AtomicBool>,
@@ -320,7 +366,10 @@ impl JobSession {
             // ProcessManager（那里还会取 child/state 锁），避免跨模块持锁。
             let reached_terminal = outcome.is_some();
             drop(status_guard);
-            if reached_terminal {
+            if let Some((ref st, code)) = outcome {
+                self.release_promoted_entry(manager, session_id, handle);
+                self.emit_settlement_if_needed(st, code);
+            } else if reached_terminal {
                 self.release_promoted_entry(manager, session_id, handle);
             }
             return outcome.unwrap_or_else(|| ("running".to_string(), None));
@@ -333,12 +382,16 @@ impl JobSession {
                 let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 self.kill_internal_locked(&mut child_guard, &mut status_guard, Some("timeout"));
                 *status_guard = "failed".to_string();
-                return ("failed".to_string(), *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+                let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                drop(child_guard);
+                drop(status_guard);
+                self.emit_settlement_if_needed("failed", code);
+                return ("failed".to_string(), code);
             }
         }
 
         let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(child) = child_guard.as_mut() {
+        let result = if let Some(child) = child_guard.as_mut() {
             match child.try_wait() {
                 Ok(Some(exit_status)) => {
                     self.is_alive.store(false, Ordering::Release);
@@ -350,18 +403,39 @@ impl JobSession {
                         "failed".to_string()
                     };
                     *status_guard = st.clone();
-                    (st, code)
+                    (st, code, true)
                 }
-                Ok(None) => ("running".to_string(), None),
+                Ok(None) => ("running".to_string(), None, false),
                 Err(_) => {
                     self.is_alive.store(false, Ordering::Release);
                     *status_guard = "failed".to_string();
-                    ("failed".to_string(), None)
+                    ("failed".to_string(), None, true)
                 }
             }
         } else {
-            (status_guard.clone(), *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+            (
+                status_guard.clone(),
+                *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+                false,
+            )
+        };
+        drop(child_guard);
+        drop(status_guard);
+        if result.2 {
+            if result.0 == "failed" {
+                let stderr_empty = self
+                    .stderr_buffer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .data
+                    .is_empty();
+                if stderr_empty {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            self.emit_settlement_if_needed(&result.0, result.1);
         }
+        (result.0, result.1)
     }
 
     /// 把一次 `poll` 的增量输出与截断标记并入本作业的 ring buffer（promoted 路径专用）。
@@ -375,8 +449,15 @@ impl JobSession {
             if !result.stdout.is_empty() && buffer.push(result.stdout.as_bytes()) > 0 {
                 self.stdout_truncated.store(true, Ordering::Release);
             }
-            if !result.stderr.is_empty() && buffer.push(result.stderr.as_bytes()) > 0 {
-                self.stderr_truncated.store(true, Ordering::Release);
+            if !result.stderr.is_empty() {
+                if buffer.push(result.stderr.as_bytes()) > 0 {
+                    self.stderr_truncated.store(true, Ordering::Release);
+                }
+                let _ = self
+                    .stderr_buffer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(result.stderr.as_bytes());
             }
         }
         if result.stdout_truncated {
@@ -426,6 +507,84 @@ impl JobSession {
         }
     }
 
+    fn emit_settlement_if_needed(&self, status: &str, exit_code: Option<i32>) {
+        if status == "running" {
+            return;
+        }
+        let Some(owner_session_id) = self.owner.clone() else {
+            return;
+        };
+        if self.settlement_notified.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let output_preview = {
+            let (slice, _) = self
+                .buffer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .read_from(0);
+            let text = crate::process::decode_process_output(&slice);
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                let tail: String = trimmed
+                    .chars()
+                    .rev()
+                    .take(600)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                Some(tail)
+            }
+        };
+        let stderr_preview = {
+            let (slice, _) = self
+                .stderr_buffer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .read_from(0);
+            let text = crate::process::decode_process_output(&slice);
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                let tail: String = trimmed
+                    .chars()
+                    .rev()
+                    .take(400)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                Some(tail)
+            }
+        };
+        let description = self
+            .description
+            .clone()
+            .unwrap_or_else(|| self.command_line.clone());
+        let settled_at_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        emit_job_settlement_event(JobSettlementEvent {
+            owner_session_id,
+            job_id: self.job_id.clone(),
+            description,
+            command_line: self.command_line.clone(),
+            status: status.to_string(),
+            exit_code,
+            output_preview,
+            stderr_preview,
+            settled_at_ms,
+        });
+    }
+
     fn kill_internal(&self, reason: Option<&str>) -> bool {
         // 契约 v4 / B005：promoted 作业的终止走 `ProcessManager::cancel`（自有进程树语义），
         // 不走 `child.kill`（此处无 Child 所有权）。
@@ -447,15 +606,24 @@ impl JobSession {
             }
             self.is_alive.store(false, Ordering::Release);
             *status_guard = "killed".to_string();
+            let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // B008：kill 后同步回收条目（放锁后再进 ProcessManager）。
             drop(status_guard);
             self.release_promoted_entry(manager, session_id, handle);
+            self.emit_settlement_if_needed("killed", code);
             return true;
         }
 
         let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut status_guard = self.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.kill_internal_locked(&mut child_guard, &mut status_guard, reason)
+        let killed = self.kill_internal_locked(&mut child_guard, &mut status_guard, reason);
+        let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(child_guard);
+        drop(status_guard);
+        if killed {
+            self.emit_settlement_if_needed("killed", code);
+        }
+        killed
     }
 
     fn kill_internal_locked(
@@ -800,6 +968,7 @@ pub fn job_start_scoped_with_env(
     let stderr = child.stderr.take();
 
     let ring_buffer = Arc::new(Mutex::new(RingBuffer::new(JOB_BUFFER_CAP)));
+    let stderr_buffer = Arc::new(Mutex::new(RingBuffer::new(JOB_STDERR_BUFFER_CAP)));
     let is_alive = Arc::new(AtomicBool::new(true));
 
     if let Some(mut out) = stdout {
@@ -824,6 +993,7 @@ pub fn job_start_scoped_with_env(
 
     if let Some(mut err) = stderr {
         let buf = Arc::clone(&ring_buffer);
+        let err_buf = Arc::clone(&stderr_buffer);
         std::thread::Builder::new()
             .name("job-stderr-drain".to_string())
             .spawn(move || {
@@ -834,6 +1004,7 @@ pub fn job_start_scoped_with_env(
                         Ok(n) => {
                             // owned 作业不追踪截断（CT-P7b 只要求 promoted 路径透传）。
                             let _ = buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(&temp[..n]);
+                            let _ = err_buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(&temp[..n]);
                         }
                         Err(_) => break,
                     }
@@ -859,6 +1030,8 @@ pub fn job_start_scoped_with_env(
         started_at,
         child: Mutex::new(Some(child)),
         buffer: ring_buffer,
+        stderr_buffer,
+        settlement_notified: AtomicBool::new(false),
         status: Mutex::new("running".to_string()),
         exit_code: Mutex::new(None),
         is_alive,
@@ -875,7 +1048,10 @@ pub fn job_start_scoped_with_env(
         job,
     });
 
-    registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(job_id.clone(), session);
+    registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(job_id.clone(), Arc::clone(&session));
+    if session.owner.is_some() {
+        spawn_completion_watcher(Arc::downgrade(&session));
+    }
 
     Ok(JobStartResult {
         job_id,
@@ -964,6 +1140,7 @@ pub fn register_promoted_with_description(spec: PromotedJobSpec) -> Result<Strin
 /// 两个公开入口为兼容既有 `Result` 签名而保留。
 fn register_promoted_spec(spec: PromotedJobSpec) -> String {
     let buffer = Arc::new(Mutex::new(RingBuffer::new(JOB_BUFFER_CAP)));
+    let stderr_buffer = Arc::new(Mutex::new(RingBuffer::new(JOB_STDERR_BUFFER_CAP)));
     // 契约 CT-P7b：首读快照若本身已超过 ring buffer 容量，同样置 truncated 标记。
     let mut stdout_truncated = spec.stdout_truncated;
     let mut stderr_truncated = spec.stderr_truncated;
@@ -972,8 +1149,14 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
         if !spec.first_stdout.is_empty() && buffer_guard.push(spec.first_stdout.as_bytes()) > 0 {
             stdout_truncated = true;
         }
-        if !spec.first_stderr.is_empty() && buffer_guard.push(spec.first_stderr.as_bytes()) > 0 {
-            stderr_truncated = true;
+        if !spec.first_stderr.is_empty() {
+            if buffer_guard.push(spec.first_stderr.as_bytes()) > 0 {
+                stderr_truncated = true;
+            }
+            let _ = stderr_buffer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(spec.first_stderr.as_bytes());
         }
     }
 
@@ -991,6 +1174,8 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
         // 无 Child 所有权：promoted 分支不读该字段。
         child: Mutex::new(None),
         buffer,
+        stderr_buffer,
+        settlement_notified: AtomicBool::new(false),
         status: Mutex::new("running".to_string()),
         exit_code: Mutex::new(None),
         is_alive: Arc::new(AtomicBool::new(true)),
@@ -1020,6 +1205,30 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
     job_id
 }
 
+/// B1797122317934：Owned 作业的轻量退出观察者（15ms tick，进入终态即退出）。
+///
+/// 进程一旦退出（无论 exit 0 还是非 0）即调用 `update_status()` 推进终态并触发即时结算通知，
+/// 避免主 agent 被动等待 `job_output(timeout_ms)` 超时兜底。
+fn spawn_completion_watcher(weak: std::sync::Weak<JobSession>) {
+    std::thread::Builder::new()
+        .name("job-completion-watch".to_string())
+        .spawn(move || {
+            const TICK: Duration = Duration::from_millis(15);
+            loop {
+                let Some(session) = weak.upgrade() else {
+                    return;
+                };
+                let (status, _) = session.update_status();
+                if status != "running" {
+                    return;
+                }
+                drop(session);
+                std::thread::sleep(TICK);
+            }
+        })
+        .ok();
+}
+
 /// B009：promoted 作业的取消观察者（短生命周期，20ms tick）。
 ///
 /// 退出条件（三者任一即退出，保证不常驻）：
@@ -1039,13 +1248,25 @@ fn spawn_cancel_watcher(weak: std::sync::Weak<JobSession>) {
                     .cancel
                     .as_ref()
                     .is_some_and(|token| token.is_cancelled());
-                let status = session.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-                if status != "running" {
-                    return;
-                }
                 if cancelled {
                     let _ = session.kill_internal(Some("cancelled"));
                     return;
+                }
+                if session.owner.is_some() {
+                    // 仅对归属会话的 promoted 作业主动推进终态探测，进程一退出即刻触发 settlement。
+                    let (status, _) = session.update_status();
+                    if status != "running" {
+                        return;
+                    }
+                } else {
+                    let status = session
+                        .status
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    if status != "running" {
+                        return;
+                    }
                 }
                 drop(session);
                 std::thread::sleep(TICK);

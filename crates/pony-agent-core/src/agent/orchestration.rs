@@ -2856,6 +2856,7 @@ pub(super) enum HostEnforcement {
 
 mod settlement;
 pub use settlement::{
+    ensure_job_settlement_bridge_installed,
     drain_subagent_settlements_for_session, format_settlement_timeline_label,
     format_subagent_settlement_message, record_subagent_settlement,
     settlement_notices_need_lead_wakeup, SettlementActorKind, SubagentSettlementNotice,

@@ -11,6 +11,7 @@ use super::{bump_team_activity, teammate_target_for_session, QueuedMessage, LEAD
 pub enum SettlementActorKind {
     Subagent,
     Teammate,
+    Job,
 }
 
 /// 后台子智能体/队友结算通知（供父会话自动唤醒或 `drain_inbox` 回读）。
@@ -84,7 +85,9 @@ pub(super) fn settlement_actor_kind(notice: &SubagentSettlementNotice) -> Settle
     }
     let id = notice.subagent_id.trim();
     let lower = id.to_ascii_lowercase();
-    if lower.starts_with("team-")
+    if lower.starts_with("job:") || lower.starts_with("job-") {
+        SettlementActorKind::Job
+    } else if lower.starts_with("team-")
         || lower.starts_with("teammate-")
         || teammate_target_for_session(id).is_some()
     {
@@ -98,6 +101,7 @@ fn actor_kind_label(kind: SettlementActorKind) -> &'static str {
     match kind {
         SettlementActorKind::Teammate => "队友",
         SettlementActorKind::Subagent => "子智能体",
+        SettlementActorKind::Job => "后台作业",
     }
 }
 
@@ -213,10 +217,20 @@ pub fn format_settlement_timeline_label(notices: &[SubagentSettlementNotice]) ->
     let all_sub = notices
         .iter()
         .all(|n| settlement_actor_kind(n) == SettlementActorKind::Subagent);
+    let all_job = notices
+        .iter()
+        .all(|n| settlement_actor_kind(n) == SettlementActorKind::Job);
+    let any_job = notices
+        .iter()
+        .any(|n| settlement_actor_kind(n) == SettlementActorKind::Job);
     let group = if all_tm {
         "名队友"
     } else if all_sub {
         "个子智能体"
+    } else if all_job {
+        "项后台作业"
+    } else if any_job {
+        "项后台任务"
     } else {
         "个子智能体/队友"
     };
@@ -271,13 +285,22 @@ pub fn format_subagent_settlement_message(notices: &[SubagentSettlementNotice]) 
         && notices
             .iter()
             .all(|n| settlement_actor_kind(n) == SettlementActorKind::Teammate);
+    let all_job = !notices.is_empty()
+        && notices
+            .iter()
+            .all(|n| settlement_actor_kind(n) == SettlementActorKind::Job);
     let any_tm = notices
         .iter()
         .any(|n| settlement_actor_kind(n) == SettlementActorKind::Teammate);
+    let any_job = notices
+        .iter()
+        .any(|n| settlement_actor_kind(n) == SettlementActorKind::Job);
     let subject = if all_tm {
         "以下队友任务已结束"
-    } else if any_tm {
-        "以下后台子智能体/队友任务已结束"
+    } else if all_job {
+        "以下后台作业已结束"
+    } else if any_tm || any_job {
+        "以下后台子智能体/队友/作业任务已结束"
     } else {
         "以下后台子智能体已结束"
     };
@@ -354,4 +377,47 @@ pub fn drain_subagent_settlements_for_session(
     map.remove(parent)
         .map(|deque| deque.into_iter().collect())
         .unwrap_or_default()
+}
+
+/// B1797122317934：将 `pony_tools::jobs` 作业终态事件桥接到既有 settlement 通知总线（幂等只注册一次）。
+///
+/// 作业一旦结束（含非 0 退出），即刻写入父会话的 settlement 队列：
+/// - 运行中：由 `turn_steer` 在下一跳拼入工具结果尾部；
+/// - 空闲时：由 TUI/Desktop `consume_subagent_settlements` 按策略自动唤醒主会话；
+/// - `killed` 映射为 `cancelled`（避免用户主动终止作业再触发额外模型调用）。
+pub fn ensure_job_settlement_bridge_installed() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        pony_tools::jobs::set_job_settlement_hook(std::sync::Arc::new(|event| {
+            let stop_reason = match event.status.as_str() {
+                "completed" => "completed",
+                "killed" => "cancelled",
+                _ => "failed",
+            };
+            let error = if stop_reason == "failed" {
+                match (event.exit_code, event.stderr_preview.as_deref()) {
+                    (Some(code), Some(stderr)) if !stderr.trim().is_empty() => {
+                        Some(format!("exit_code={code}: {}", stderr.trim()))
+                    }
+                    (Some(code), _) => Some(format!("exit_code={code}")),
+                    (None, Some(stderr)) if !stderr.trim().is_empty() => {
+                        Some(stderr.trim().to_string())
+                    }
+                    _ => Some("job failed".to_string()),
+                }
+            } else {
+                None
+            };
+            record_subagent_settlement(SubagentSettlementNotice {
+                parent_session_id: event.owner_session_id,
+                subagent_id: format!("job:{}", event.job_id),
+                description: event.description,
+                stop_reason: stop_reason.to_string(),
+                output_preview: event.output_preview,
+                error,
+                settled_at_ms: event.settled_at_ms,
+                actor_kind: Some(SettlementActorKind::Job),
+            });
+        }));
+    });
 }

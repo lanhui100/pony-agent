@@ -143,6 +143,7 @@ pub mod jobs {
         owner_session: Option<&str>,
     ) -> Result<pony_tools::jobs::JobStartResult, String> {
         let git_env = crate::agent::teammate_identity::git_identity_env_for_session(owner_session);
+        crate::agent::orchestration::ensure_job_settlement_bridge_installed();
         pony_tools::jobs::job_start_scoped_with_env(args, default_cwd, owner_session, &git_env)
     }
 }
