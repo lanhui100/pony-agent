@@ -2374,4 +2374,48 @@ mod adversarial_lifecycle_regression_tests {
         );
     }
 
+
+    #[test]
+    fn pr253_tool_router_installs_bridge_formats_raw_job_id_and_skips_lead_inbox() {
+        // 生产路径：仅构造 ToolRouter（不手调 ensure_job_settlement_bridge_installed）即完成桥接
+        let _router = crate::agent::tools::ToolRouter::new();
+        let parent_session = format!("job-e2e-router-{}", Uuid::new_v4());
+        let marker = format!("stderr-marker-{}", Uuid::new_v4());
+
+        let args = pony_tools::jobs::JobStartArgs {
+            command: "sh".to_string(),
+            args: Some(vec![
+                "-c".to_string(),
+                format!("echo '{marker}' >&2; exit 2"),
+            ]),
+            cwd: None,
+            timeout_ms: Some(10_000),
+            description: Some("生产路径桥接校验".to_string()),
+        };
+        let started = crate::agent::jobs::job_start_scoped(args, None, Some(&parent_session))
+            .expect("job_start_scoped");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut drained = Vec::new();
+        while std::time::Instant::now() < deadline {
+            drained = drain_subagent_settlements_for_session(&parent_session);
+            if !drained.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(drained.len(), 1);
+        let formatted = format_subagent_settlement_message(&drained);
+        assert!(
+            formatted.contains(&started.job_id) && !formatted.contains(&format!("job:{}", started.job_id)),
+            "格式化提示应直接展示真实 job_id 供 job_output/job_kill 调用，实际：{formatted}"
+        );
+        // 不得污染全局 lead 收件箱
+        let leaked_in_lead = TEAM_STATE
+            .inboxes()
+            .as_ref()
+            .and_then(|map| map.get(LEAD_TARGET))
+            .is_some_and(|q| q.iter().any(|m| m.content.contains(&marker)));
+        assert!(!leaked_in_lead, "后台作业结算不得写入全局 lead 收件箱");
+    }
 }

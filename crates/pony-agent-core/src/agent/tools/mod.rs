@@ -40,6 +40,7 @@ pub fn subagent_runtime_wired() -> bool {
 
 impl ToolRouter {
     pub fn new() -> Self {
+        crate::agent::orchestration::ensure_job_settlement_bridge_installed();
         Self(
             pony_tools::tools::ToolRouter::new()
                 .with_orchestration_bridge(std::sync::Arc::new(
@@ -52,6 +53,7 @@ impl ToolRouter {
     }
 
     pub fn with_workspace_root(workspace_root: std::path::PathBuf) -> Self {
+        crate::agent::orchestration::ensure_job_settlement_bridge_installed();
         Self(
             pony_tools::tools::ToolRouter::with_workspace_root(workspace_root)
                 .with_orchestration_bridge(std::sync::Arc::new(

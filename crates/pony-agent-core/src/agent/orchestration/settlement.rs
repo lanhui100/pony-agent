@@ -109,7 +109,16 @@ fn format_single_settlement_line_with_budget(
     notice: &SubagentSettlementNotice,
     preview_budget: Option<&mut usize>,
 ) -> String {
-    let kind_label = actor_kind_label(settlement_actor_kind(notice));
+    let actor_kind = settlement_actor_kind(notice);
+    let kind_label = actor_kind_label(actor_kind);
+    let display_id = if actor_kind == SettlementActorKind::Job {
+        notice
+            .subagent_id
+            .strip_prefix("job:")
+            .unwrap_or(&notice.subagent_id)
+    } else {
+        notice.subagent_id.as_str()
+    };
     let desc = truncate_preview(&notice.description, SUBAGENT_DESC_MAX_CHARS)
         .unwrap_or_else(|| "未命名任务".to_string());
     let status_label = match notice.stop_reason.as_str() {
@@ -121,7 +130,7 @@ fn format_single_settlement_line_with_budget(
     };
     let mut detail = format!(
         "- [{}] {}（{}）状态：{}",
-        kind_label, notice.subagent_id, desc, status_label
+        kind_label, display_id, desc, status_label
     );
     if let Some(err) = notice
         .error
@@ -363,9 +372,15 @@ pub(super) fn record_teammate_settlement(notice: SubagentSettlementNotice) {
 }
 
 /// 取出并清空指定父会话名下尚未消费的全部后台子智能体/队友结算通知。
+/// 记录一条后台作业结算通知，仅写入父会话唤醒/时间线队列并触发团队活动边沿（不污染全局 `lead` 收件箱）。
+fn record_job_settlement(notice: SubagentSettlementNotice) {
+    record_settlement_inner(notice, LeadInboxDelivery::TimelineOnly);
+}
+
 pub fn drain_subagent_settlements_for_session(
     parent_session_id: &str,
 ) -> Vec<SubagentSettlementNotice> {
+    ensure_job_settlement_bridge_installed();
     let parent = parent_session_id.trim();
     if parent.is_empty() {
         return Vec::new();
@@ -392,9 +407,15 @@ pub fn ensure_job_settlement_bridge_installed() {
             let stop_reason = match event.status.as_str() {
                 "completed" => "completed",
                 "killed" => "cancelled",
+                "timeout" => "timeout",
                 _ => "failed",
             };
-            let error = if stop_reason == "failed" {
+            let error = if stop_reason == "failed" || stop_reason == "timeout" {
+                let fallback = if stop_reason == "timeout" {
+                    "job timed out"
+                } else {
+                    "job failed"
+                };
                 match (event.exit_code, event.stderr_preview.as_deref()) {
                     (Some(code), Some(stderr)) if !stderr.trim().is_empty() => {
                         Some(format!("exit_code={code}: {}", stderr.trim()))
@@ -403,12 +424,12 @@ pub fn ensure_job_settlement_bridge_installed() {
                     (None, Some(stderr)) if !stderr.trim().is_empty() => {
                         Some(stderr.trim().to_string())
                     }
-                    _ => Some("job failed".to_string()),
+                    _ => Some(fallback.to_string()),
                 }
             } else {
                 None
             };
-            record_subagent_settlement(SubagentSettlementNotice {
+            record_job_settlement(SubagentSettlementNotice {
                 parent_session_id: event.owner_session_id,
                 subagent_id: format!("job:{}", event.job_id),
                 description: event.description,
