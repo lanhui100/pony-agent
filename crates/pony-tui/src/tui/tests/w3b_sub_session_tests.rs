@@ -21,6 +21,7 @@ fn context(position: Option<(usize, usize)>) -> SubSessionContext {
         name: "Ada".to_string(),
         role: "executor".to_string(),
         position,
+        showing_placeholder: false,
     }
 }
 

@@ -2110,3 +2110,84 @@ fn pr252_adversarial_unpersisted_subsession_sync_return_and_running_guard() {
     assert!(state.sub_session.is_none());
     assert!(state.return_session_id.is_none());
 }
+
+#[test]
+fn pr252_r2_sync_detail_clears_placeholder_preserves_modal_and_stops_polling() {
+    use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
+    use pony_agent_core::agent::tools::SubagentRunStatus;
+
+    let main_id = "r2-main-session".to_string();
+    let sub_id = "r2-sub-hydrate".to_string();
+
+    // 1. 初始未落盘：先进入占位态
+    let empty_cp = pony_agent_core::agent::control_plane::HostControlPlane::new();
+    let goal_cancel = crate::GoalRoundCancelToken::new();
+    let in_flight = crate::tui::runtime_bridge::TurnLoopInFlightRegistry::default();
+    let mut state = TuiState::default();
+    state.session_id = main_id.clone();
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: sub_id.clone(),
+        description: "异步分析子代理".to_string(),
+        status: SubagentRunStatus::Running,
+        error: None,
+        started_at_ms: 1,
+        finished_at_ms: None,
+    }];
+
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &empty_cp,
+        &sub_id,
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert!(
+        state
+            .sub_session
+            .as_ref()
+            .is_some_and(|s| s.showing_placeholder),
+        "未落盘子会话进入后必须标记 showing_placeholder = true"
+    );
+    assert!(state.messages[0].content.contains("正在运行中"));
+
+    // 2. 模拟用户打开一个模态面板，且子会话已完成落盘
+    state.mode = InteractionMode::ShortcutsHelp;
+    let saved_status = state.status_text.clone();
+    let mut store = pony_test_support::memory_only_session_store();
+    store
+        .append_turn_fallible(Some(&sub_id), "子任务指令", "子任务结论已落盘", None, Vec::new())
+        .expect("预置已落盘子会话");
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(store)
+        .build();
+    let hydrated_cp = HostControlPlaneBuilder::new().runtime(runtime).build();
+
+    assert!(crate::tui::runtime_bridge::sync_active_sub_session_detail(
+        &mut state,
+        &hydrated_cp,
+    ));
+    assert!(
+        !state
+            .sub_session
+            .as_ref()
+            .is_some_and(|s| s.showing_placeholder),
+        "落盘回填后必须清除 showing_placeholder 标记"
+    );
+    assert!(
+        !state
+            .messages
+            .iter()
+            .any(|m| m.content.contains("正在运行中")),
+        "原地回填必须先清空旧占位消息，不得残留到 messages[0]: {:?}",
+        state.messages
+    );
+    assert!(state.messages.iter().any(|m| m.content.contains("子任务结论已落盘")));
+    assert_eq!(state.mode, InteractionMode::ShortcutsHelp, "原地回填不得关闭当前打开的模态面板");
+    assert_eq!(state.status_text, saved_status, "原地回填不得用 Resumed 覆写子会话状态栏");
+
+    // 3. 再次调用 sync_active_sub_session_detail 必须返回 false（无自旋重刷）
+    assert!(!crate::tui::runtime_bridge::sync_active_sub_session_detail(
+        &mut state,
+        &hydrated_cp,
+    ));
+}

@@ -680,6 +680,7 @@ pub(crate) fn enter_sub_session_at(
         name: candidate.name.clone(),
         role: candidate.role.clone(),
         position: Some((index + 1, candidates.len())),
+        showing_placeholder: false,
     };
 
     let preserved_subagent_runs = state.subagent_runs.clone();
@@ -775,6 +776,10 @@ fn enter_unpersisted_sub_session(
             content: fallback_detail,
             timestamp_ms: now_epoch_ms(),
         });
+        if let Some(sub) = state.sub_session.as_mut() {
+            sub.showing_placeholder = true;
+        }
+        state.invalidate_render_cache();
     }
 }
 
@@ -797,12 +802,11 @@ pub(crate) fn sync_active_sub_session_detail(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
 ) -> bool {
-    if state.sub_session.is_none() || state.is_streaming {
-        return false;
-    }
-    let only_placeholder = state.messages.is_empty()
-        || (state.messages.len() == 1 && matches!(state.messages[0].role, MessageRole::System));
-    if !only_placeholder {
+    let showing_placeholder = state
+        .sub_session
+        .as_ref()
+        .is_some_and(|sub| sub.showing_placeholder);
+    if !showing_placeholder || state.is_streaming {
         return false;
     }
     let sid = state.session_id.clone();
@@ -815,10 +819,21 @@ pub(crate) fn sync_active_sub_session_detail(
             run_id: None,
         },
     );
-    if !runtime_view.session.history.is_empty()
-        || !runtime_view.session.turn_trace_history.is_empty()
-    {
+    if !runtime_view.session.history.is_empty() || !runtime_view.message_state.messages.is_empty() {
+        let prev_mode = state.mode.clone();
+        let prev_status_text = state.status_text.clone();
+        let prev_messages = std::mem::take(&mut state.messages);
+        state.invalidate_render_cache();
         hydrate_state_from_session(state, control_plane, &sid);
+        state.mode = prev_mode;
+        state.status_text = prev_status_text;
+        if let Some(sub) = state.sub_session.as_mut() {
+            sub.showing_placeholder = false;
+        }
+        if state.messages.is_empty() {
+            state.messages = prev_messages;
+        }
+        state.invalidate_render_cache();
         return true;
     }
     if let Some(row) = find_subagent_view_row(state, &sid) {
@@ -835,10 +850,12 @@ pub(crate) fn sync_active_sub_session_detail(
                 content: latest,
                 timestamp_ms: now_epoch_ms(),
             });
+            state.invalidate_render_cache();
             return true;
         }
         if state.messages[0].content != latest {
             state.messages[0].content = latest;
+            state.invalidate_render_cache();
             return true;
         }
     }
@@ -965,6 +982,10 @@ pub(crate) fn enter_subagent_session(
                     content: format_subagent_detail_fallback(label, run),
                     timestamp_ms: now_epoch_ms(),
                 });
+                if let Some(sub) = state.sub_session.as_mut() {
+                    sub.showing_placeholder = true;
+                }
+                state.invalidate_render_cache();
             }
         }
         return true;
