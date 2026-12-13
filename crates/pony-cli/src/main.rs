@@ -31,6 +31,10 @@ use pony_agent_core::agent::session::{
     new_session_id, new_session_id_unless, FileSessionBackend, SessionStore,
 };
 use pony_agent_core::agent::turn_flow::TurnEventSink;
+use pony_cli::format_text::{
+    format_banner, format_session_line, format_tool_call, format_tool_result, format_turn_failed,
+    format_turn_footer, RenderStyle,
+};
 use pony_cli::{
     execute_models_command, flag_value, parse_cli_args, parse_models_command, CliArgs,
     SlashCommand, SubCommand, MAX_TIMEOUT_SECS,
@@ -38,7 +42,7 @@ use pony_cli::{
 use std::collections::HashSet;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -204,24 +208,42 @@ fn validate_and_print_startup_banner(args: &CliArgs, format: OutputFormat) -> Re
             None
         },
     );
+    let style = RenderStyle::detect(args.verbose);
     human!(
         format,
-        "\x1b[1;32m=== Pony Agent CLI (Claude-Code Style) ===\x1b[0m"
+        "{}",
+        format_banner(
+            &preview.model,
+            &preview.requested_name,
+            &args.workspace,
+            style
+        )
     );
-    human!(format, "  Provider:    {}", preview.requested_name);
-    human!(format, "  Model:       {}", preview.model);
-    human!(format, "  Endpoint:    {}", preview.base_url);
-    human!(format, "  Workspace:   {}", args.workspace.display());
+    if args.verbose {
+        human!(format, "Endpoint · {}", preview.base_url);
+    }
     Ok(())
 }
 
 struct TerminalSink {
     is_streaming: Arc<AtomicBool>,
+    style: RenderStyle,
+    started_at: Instant,
+    in_prose_block: AtomicBool,
+    emitted_any_tool: AtomicBool,
+    tool_count: AtomicUsize,
 }
 
 impl TerminalSink {
-    fn new(is_streaming: Arc<AtomicBool>) -> Self {
-        Self { is_streaming }
+    fn new(is_streaming: Arc<AtomicBool>, style: RenderStyle) -> Self {
+        Self {
+            is_streaming,
+            style,
+            started_at: Instant::now(),
+            in_prose_block: AtomicBool::new(false),
+            emitted_any_tool: AtomicBool::new(false),
+            tool_count: AtomicUsize::new(0),
+        }
     }
 }
 
@@ -230,68 +252,107 @@ impl TurnEventSink for TerminalSink {
         match name {
             "turn:delta" => {
                 if let Some(text) = payload.text {
-                    print!("{text}");
-                    let _ = io::stdout().flush();
+                    if !text.is_empty() {
+                        if !self.in_prose_block.swap(true, Ordering::SeqCst)
+                            && self.emitted_any_tool.load(Ordering::SeqCst)
+                        {
+                            println!();
+                        }
+                        print!("{text}");
+                        let _ = io::stdout().flush();
+                    }
                 }
             }
             "turn:tool" => {
                 let is_started = payload.event_type.as_deref() == Some("turn.tool_call_started");
                 if let Some(act) = payload.tool_activities.as_ref().and_then(|a| a.last()) {
+                    if self.in_prose_block.swap(false, Ordering::SeqCst) {
+                        println!();
+                    }
                     if is_started || act.status == "running" {
+                        if self.emitted_any_tool.swap(true, Ordering::SeqCst) {
+                            println!();
+                        }
+                        self.tool_count.fetch_add(1, Ordering::SeqCst);
                         println!(
-                            "\n\x1b[33m⚡ [Tool Call]\x1b[0m {}: {}",
-                            act.name,
-                            act.arguments_text.as_deref().unwrap_or("")
-                        );
-                    } else if act.status == "error" || act.status == "denied" {
-                        println!(
-                            "\x1b[31m✘ [Tool Result]\x1b[0m {}: status={}, res={:?}",
-                            act.name, act.status, act.result_text
+                            "{}",
+                            format_tool_call(&act.name, act.arguments_text.as_deref(), self.style)
                         );
                     } else {
                         println!(
-                            "\x1b[32m✔ [Tool Result]\x1b[0m {}: status={}, res={:?}",
-                            act.name, act.status, act.result_text
+                            "{}",
+                            format_tool_result(
+                                &act.name,
+                                &act.status,
+                                act.result_text.as_deref(),
+                                act.duration_seconds,
+                                self.style,
+                            )
                         );
                     }
                     let _ = io::stdout().flush();
                 }
             }
             "turn:tool_call" => {
-                let call_info = payload
-                    .tool_activities
-                    .as_ref()
-                    .and_then(|a| a.last())
-                    .map(|act| format!("{}: {:?}", act.name, act.arguments_text))
-                    .or(payload.text);
-                println!("\n\x1b[33m⚡ [Tool Call]\x1b[0m {:?}", call_info);
+                if let Some(act) = payload.tool_activities.as_ref().and_then(|a| a.last()) {
+                    self.tool_count.fetch_add(1, Ordering::SeqCst);
+                    println!(
+                        "{}",
+                        format_tool_call(&act.name, act.arguments_text.as_deref(), self.style)
+                    );
+                    let _ = io::stdout().flush();
+                }
             }
             "turn:tool_result" => {
-                let res_info = payload
-                    .tool_activities
-                    .as_ref()
-                    .and_then(|a| a.last())
-                    .map(|act| {
-                        format!(
-                            "{}: status={:?}, res={:?}",
-                            act.name, act.status, act.result_text
+                if let Some(act) = payload.tool_activities.as_ref().and_then(|a| a.last()) {
+                    println!(
+                        "{}",
+                        format_tool_result(
+                            &act.name,
+                            &act.status,
+                            act.result_text.as_deref(),
+                            act.duration_seconds,
+                            self.style,
                         )
-                    })
-                    .or(payload.text);
-                println!("\x1b[32m✔ [Tool Result]\x1b[0m {:?}", res_info);
+                    );
+                    let _ = io::stdout().flush();
+                }
             }
             "turn:completed" => {
-                println!("\n\x1b[36m✔ [Turn Completed]\x1b[0m");
+                if self.in_prose_block.swap(false, Ordering::SeqCst) {
+                    println!();
+                }
+                let duration_ms = payload
+                    .turn_duration_ms
+                    .unwrap_or_else(|| self.started_at.elapsed().as_millis() as u64);
+                let tools = payload
+                    .tool_activities
+                    .as_ref()
+                    .map_or_else(|| self.tool_count.load(Ordering::SeqCst), Vec::len);
+                println!(
+                    "\n{}",
+                    format_turn_footer(
+                        duration_ms,
+                        tools,
+                        payload.input_tokens.unwrap_or(0),
+                        payload.output_tokens.unwrap_or(0),
+                        self.style,
+                    )
+                );
+                let _ = io::stdout().flush();
                 self.is_streaming.store(false, Ordering::SeqCst);
             }
             "turn:failed" => {
-                eprintln!("\n\x1b[31m✘ [Turn Failed]\x1b[0m error={:?}", payload.error);
+                if self.in_prose_block.swap(false, Ordering::SeqCst) {
+                    println!();
+                }
+                eprintln!(
+                    "\n{}",
+                    format_turn_failed(payload.error.as_deref(), self.style)
+                );
                 self.is_streaming.store(false, Ordering::SeqCst);
             }
             // 契约 C4/D2：`turn:suspended` 是**终态**（审批/ask 挂起，无头宿主无应答方）。
-            // 旧实现不认它 ⇒ `is_streaming` 永真 ⇒ CLI 死循环挂死。本分支只收敛状态、
-            // 不打印任何内容（text 模式输出逐字节不变），退出码由调用方映射为
-            // `ExitCode::PermissionDenied`(6)。
             "turn:suspended" => {
                 self.is_streaming.store(false, Ordering::SeqCst);
             }
@@ -363,7 +424,7 @@ struct CliTurnSink {
 }
 
 impl CliTurnSink {
-    fn new(format: OutputFormat) -> Self {
+    fn new(format: OutputFormat, verbose: bool) -> Self {
         let structured = match format {
             OutputFormat::Text => None,
             OutputFormat::Jsonl => Some(StructuredSink::Jsonl(headless::JsonlSink::new())),
@@ -371,7 +432,7 @@ impl CliTurnSink {
         };
         Self {
             format,
-            terminal: TerminalSink::new(Arc::new(AtomicBool::new(true))),
+            terminal: TerminalSink::new(Arc::new(AtomicBool::new(true)), RenderStyle::detect(verbose)),
             structured,
             facts: Mutex::new(TurnFacts::default()),
         }
@@ -553,13 +614,12 @@ fn run_single_turn(
     workspace_id: Option<&str>,
 ) -> TurnExecution {
     let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
-    let sink = Arc::new(CliTurnSink::new(options.output_format));
+    let sink = Arc::new(CliTurnSink::new(options.output_format, args.verbose));
     let started = Instant::now();
 
-    human!(
-        options.output_format,
-        "\x1b[1;34m[Pony Agent] Running turn...\x1b[0m"
-    );
+    if options.output_format != OutputFormat::Text || args.verbose {
+        eprintln!("[Pony Agent] Running turn...");
+    }
 
     let authorization = effective_authorization_mode(args, options);
     // 裁定 B5（v5 收窄）：只有用户**显式**指定了非 read_only 档位时才外显已知局限 ——
@@ -1065,6 +1125,10 @@ fn print_usage_core_section(format: OutputFormat) {
         format,
         "      --minimal              Shorthand for --harness-mode minimal"
     );
+    human!(
+        format,
+        "  -v, --verbose              Expand full tool output and print diagnostic logs to stderr"
+    );
     human!(format, "      --key, --api-key <key> Provider API key");
     human!(format, "");
 }
@@ -1338,8 +1402,9 @@ fn resolve_cli_session_id(
     control_plane: &HostControlPlane,
     tracker: &SessionTracker,
 ) -> String {
+    let style = RenderStyle::detect(args.verbose);
     let session_id = if let Some(res) = &args.resume_session_id {
-        human!(format, "  Session:     Resuming {}", res);
+        human!(format, "{}\n", format_session_line(res, "resumed", style));
         // C3.1 迁移必要条件（诊断面）：`--resume` 不新建会话、沿用请求的会话标识，必须留一条
         // **结构化**日志（json + trace_id；message 含 "session"），不再依赖裸 stderr 诊断。
         pony_agent_core::agent::otel::log::log_json_with_fields(
@@ -1354,19 +1419,16 @@ fn resolve_cli_session_id(
         res.clone()
     } else if args.continue_last {
         if let Some(last) = tracker.get_last() {
-            human!(format, "  Session:     Continuing {}", last);
+            human!(format, "{}\n", format_session_line(&last, "continued", style));
             last
         } else {
             let fresh = new_cli_session_id(control_plane);
-            human!(
-                format,
-                "  Session:     No previous session found, created {}",
-                fresh
-            );
+            human!(format, "{}\n", format_session_line(&fresh, "new", style));
             fresh
         }
     } else {
         let fresh = new_cli_session_id(&control_plane);
+        human!(format, "{}\n", format_session_line(&fresh, "new", style));
         fresh
     };
 
@@ -1411,10 +1473,14 @@ fn compose_final_prompt(args: &CliArgs, piped_input: Option<String>) -> Option<S
 struct ObservabilityBootstrap;
 
 impl ObservabilityBootstrap {
-    fn install(output_format: OutputFormat) -> Self {
-        // 契约 C1：结构化模式下把 JSON 诊断日志改道 stderr（默认 stdout，text 模式不变）。
-        if output_format != OutputFormat::Text {
+    fn install(output_format: OutputFormat, verbose: bool) -> Self {
+        // 契约 C1：结构化模式下 stdout 仅承载事件、诊断日志走 stderr；
+        // text 模式下默认仅落盘不刷屏，显式 `-v`/`--verbose` 时改道 stderr 展示。
+        if output_format != OutputFormat::Text || verbose {
             pony_agent_core::agent::otel::log::set_stderr_output(true);
+            pony_agent_core::agent::otel::log::set_console_output(true);
+        } else {
+            pony_agent_core::agent::otel::log::set_console_output(false);
         }
         // Wave-5 P0-A：日志落盘（复用 otel::log 的 512KiB 轮转 / 降级 / 脱敏实现，不另写一套）。
         if let Some(log_path) = pony_agent_core::agent::otel::log::bin_log_file_path() {
@@ -1708,14 +1774,14 @@ fn run_maintenance_subcommand_if_requested() -> Option<i32> {
     }
     match argv.get(1).map(String::as_str) {
         Some("sessions") => {
-            let sub = argv.get(2).map(String::as_str).unwrap_or("<missing>");
+            let sub = argv.get(2).map_or("<missing>", String::as_str);
             eprintln!(
                 "[ponycli] sessions：未知或缺少子命令 `{sub}`（可用：backfill | rebuild-index | export | import | migrate-logs | vacuum）"
             );
             Some(2)
         }
         Some("config") => {
-            let sub = argv.get(2).map(String::as_str).unwrap_or("<missing>");
+            let sub = argv.get(2).map_or("<missing>", String::as_str);
             eprintln!("[ponycli] config：未知或缺少子命令 `{sub}`（可用：effective）");
             Some(2)
         }
@@ -2236,7 +2302,8 @@ fn main() {
         .as_ref()
         .map(|args| args.output_format)
         .unwrap_or(OutputFormat::Text);
-    let observability = ObservabilityBootstrap::install(early_format);
+    let early_verbose = parsed.as_ref().is_ok_and(|args| args.verbose);
+    let observability = ObservabilityBootstrap::install(early_format, early_verbose);
     let mut args = match parsed {
         Ok(a) => a,
         Err(err) => {
