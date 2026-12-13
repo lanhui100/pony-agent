@@ -1850,7 +1850,6 @@ impl Inner {
         let handler_result =
             self.run_handler(request, ready, ledger, cancellation, context, surface);
         let cancelled = matches!(cancel_state, TurnCancelState::Cancelled)
-            || cancellation.is_cancelled()
             || context
                 .turn_cancellation
                 .as_ref()
