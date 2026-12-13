@@ -142,7 +142,9 @@
     "test:tauri:e2e:real": "node scripts/tauri-real-e2e-smoke.mjs",
     "test:tauri:e2e:suite": "node scripts/desktop-e2e/run-suite.mjs",
     "eval:run": "python3 scripts/eval/runner.py",
-    "eval:selftest": "python3 scripts/eval/runner.spec.py"
+    "eval:selftest": "python3 scripts/eval/runner.spec.py",
+    "review:pr": "node scripts/pr-review.mjs",
+    "review:pr:selftest": "node scripts/pr-review.spec.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1",

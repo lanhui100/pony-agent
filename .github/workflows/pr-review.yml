@@ -1,0 +1,119 @@
+name: PR Review & Redline Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  redline-gate:
+    name: Redline Path Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      redline_hit: ${{ steps.check.outputs.redline_hit }}
+      redline_count: ${{ steps.check.outputs.redline_count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check redline paths
+        id: check
+        run: |
+          node scripts/pr-review.mjs \
+            --check-redline-only \
+            --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Label needs-human-approval when redline paths matched
+        if: steps.check.outputs.redline_hit == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            try {
+              await github.rest.issues.createLabel({
+                owner,
+                repo,
+                name: "needs-human-approval",
+                color: "d93f0b",
+                description: "Touched redline path; requires human sign-off before merge",
+              });
+            } catch (_) {
+              // label already exists
+            }
+            await github.rest.issues.addLabels({
+              owner,
+              repo,
+              issue_number,
+              labels: ["needs-human-approval"],
+            });
+
+  ponycli-review:
+    name: ponycli Headless Review
+    needs: redline-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # 仅在仓库已配置 PONYLLM_GATEWAY_URL 与 PONYLLM_API_KEY 且非 fork PR 时运行
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && secrets.PONYLLM_GATEWAY_URL != '' && secrets.PONYLLM_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "1.91.1"
+      - name: Build ponycli (headless review runner)
+        run: cargo build -p pony-cli --bin ponycli
+      - name: Run ponycli headless review (ponyllm / deepseek-free)
+        id: review
+        continue-on-error: true
+        env:
+          PONYLLM_GATEWAY_URL: ${{ secrets.PONYLLM_GATEWAY_URL }}
+          PONYLLM_API_KEY: ${{ secrets.PONYLLM_API_KEY }}
+          PONY_REVIEW_USE_GATEWAY: "1"
+          PONY_REVIEW_MODEL: ${{ vars.PONY_REVIEW_MODEL || 'deepseek-free' }}
+        run: |
+          set +e
+          node scripts/pr-review.mjs \
+            --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}" \
+            --workspace "$GITHUB_WORKSPACE" \
+            --ponycli-bin "$GITHUB_WORKSPACE/target/debug/ponycli" \
+            --out-json /tmp/pr-review-result.json \
+            --out-markdown /tmp/pr-review-comment.md
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit $code
+      - name: Post PR review summary comment
+        if: always() && hashFiles('/tmp/pr-review-comment.md') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const body = fs.readFileSync("/tmp/pr-review-comment.md", "utf8");
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              body,
+            });
+      - name: Enforce Fail-Closed verdict
+        if: steps.review.outputs.exit_code != '0'
+        run: |
+          echo "ponycli headless review blocked merge (exit_code=${{ steps.review.outputs.exit_code }})"
+          exit 1

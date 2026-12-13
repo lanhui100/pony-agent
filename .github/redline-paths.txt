@@ -1,0 +1,21 @@
+# 红线路径清单（命中任意一条即标记 needs-human-approval，暂停自动合并）
+# 语法：支持以 # 开头的注释与 glob（* 匹配单段，** 匹配多段）
+
+# 1. 修改“裁判本身”：CI、门禁、审核与自动合并机制
+.github/workflows/**
+.github/redline-paths.txt
+.meta/**
+.githooks/**
+.agents/skills/pr-review/**
+scripts/pr-review*
+scripts/check-*
+scripts/git-guard*
+scripts/*baseline*.json
+
+# 2. 不可逆或高爆炸半径：权限、沙箱、存储迁移与发布
+**/sandbox*
+**/rule_sandbox*
+**/path_permission*
+crates/pony-storage/**
+scripts/release*
+scripts/install-cli*
