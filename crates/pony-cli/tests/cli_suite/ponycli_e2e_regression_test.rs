@@ -1,0 +1,696 @@
+//! `ponycli` 进程级端到端回归测试套件。
+//!
+//! 通过 `CARGO_BIN_EXE_ponycli` 在隔离临时目录下驱动真实二进制，覆盖：
+//! - 顶层帮助与维护子命令（`sessions` / `config`）`--help` 与 fail-closed 契约
+//! - `text` 模式下真实 `turn:tool` 事件的工具调用/结果排版、错误展示、折叠、`-v` / `PONY_CLI_VERBOSE=1` 与降噪
+//! - 无头 `jsonl` 纯净 stdout、`--result-json` 原子落盘与权限、`--timeout-secs`、上游 500 退出码映射
+//! - `plugin` 安装/校验/启停/篡改拦截/卸载全生命周期
+//! - `acp` / `serve` / `node` 安全与参数互斥护栏
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+/// RAII 临时目录守卫：即使测试 panic 也会自动清理，避免 `/tmp` 泄漏。
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(label: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("pony-cli-e2e-{label}-{}", uuid::Uuid::now_v7()));
+        fs::create_dir_all(&path).expect("create temp test dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn isolated_cmd(root: &Path, args: &[&str]) -> Command {
+    let home = root.join("home");
+    let cfg = root.join("xdg_config");
+    let state = root.join("xdg_state");
+    let data = root.join("data");
+    let ws = root.join("workspace");
+    for d in [&home, &cfg, &state, &data, &ws] {
+        let _ = fs::create_dir_all(d);
+    }
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ponycli"));
+    cmd.args(args)
+        .current_dir(&ws)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &cfg)
+        .env("XDG_STATE_HOME", &state)
+        .env("PONY_AGENT_DATA_DIR", &data)
+        .env_remove("PONYLLM_API_KEY")
+        .env_remove("PONYLLM_GATEWAY_URL")
+        .env_remove("PONY_CLI_VERBOSE")
+        .env_remove("NO_COLOR")
+        .env_remove("TERM")
+        .env_remove("PONY_OTEL_FORCE_REPORT")
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        cmd.env("USERPROFILE", &home)
+            .env("APPDATA", &cfg)
+            .env("LOCALAPPDATA", &state);
+    }
+    cmd
+}
+
+fn run_isolated(root: &Path, args: &[&str]) -> Output {
+    isolated_cmd(root, args).output().expect("spawn ponycli")
+}
+
+/// 极简本地 Mock OpenAI 兼容 SSE 网关，用于确定性端到端验证。
+struct MockGateway {
+    url: String,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl MockGateway {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock gateway");
+        let addr = listener.local_addr().expect("local addr");
+        listener
+            .set_nonblocking(true)
+            .expect("set nonblocking listener");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+
+        let handle = thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        handle_mock_http(&mut stream, &stop_flag);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for MockGateway {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn parse_content_length(header_bytes: &[u8]) -> usize {
+    let headers = String::from_utf8_lossy(header_bytes);
+    for line in headers.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        if k.eq_ignore_ascii_case("content-length") {
+            return v.trim().parse().unwrap_or(0);
+        }
+    }
+    0
+}
+
+fn read_http_body(stream: &mut std::net::TcpStream) -> String {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut content_len: usize = 0;
+
+    while let Ok(n) = stream.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if header_end.is_none() {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = Some(pos + 4);
+                content_len = parse_content_length(&buf[..pos]);
+            }
+        }
+        if let Some(end) = header_end {
+            if buf.len() >= end + content_len {
+                let slice_end = (end + content_len).min(buf.len());
+                return String::from_utf8_lossy(&buf[end..slice_end]).to_string();
+            }
+        }
+    }
+    let body_bytes = header_end.map_or(&[][..], |end| &buf[end..]);
+    String::from_utf8_lossy(body_bytes).to_string()
+}
+
+fn extract_user_and_tool_state(body: &str) -> (String, bool) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
+        return (String::new(), false);
+    };
+    let mut has_tool = false;
+    let mut last_user = String::new();
+    if let Some(msgs) = val.get("messages").and_then(|v| v.as_array()) {
+        for m in msgs {
+            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            if role == "tool" {
+                has_tool = true;
+            }
+            if role == "user" {
+                let text = match m.get("content") {
+                    Some(serde_json::Value::String(s)) => s.clone(),
+                    Some(serde_json::Value::Array(arr)) => arr
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => String::new(),
+                };
+                if !text.is_empty() && !text.trim_start().starts_with("<system-reminder>") {
+                    last_user = text;
+                }
+            }
+        }
+    }
+    (last_user.trim().to_string(), has_tool)
+}
+
+fn write_sse(stream: &mut std::net::TcpStream, chunks: &[serde_json::Value]) {
+    let mut payload = String::new();
+    for c in chunks {
+        payload.push_str("data: ");
+        payload.push_str(&c.to_string());
+        payload.push_str("\n\n");
+    }
+    payload.push_str("data: [DONE]\n\n");
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{payload}"
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn handle_mock_http(stream: &mut std::net::TcpStream, stop: &AtomicBool) {
+    let body = read_http_body(stream);
+    let (user_text, has_tool) = extract_user_and_tool_state(&body);
+
+    if user_text.contains("TRIGGER_500") {
+        let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"mock 500\"}}";
+        let _ = stream.write_all(resp.as_bytes());
+        return;
+    }
+
+    if user_text.contains("TRIGGER_SLOW") {
+        // 可中断慢响应：收到 stop 信号立即退出，避免 Drop::join 阻塞测试收口。
+        for _ in 0..80 {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let c = serde_json::json!({
+            "id": "slow", "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "late"}, "finish_reason": "stop"}]
+        });
+        write_sse(stream, &[c]);
+        return;
+    }
+
+    if let Some(target_path) = user_text.strip_prefix("TRIGGER_READ_TOOL:") {
+        if !has_tool {
+            let args_json = serde_json::json!({"file_path": target_path.trim()}).to_string();
+            let c1 = serde_json::json!({
+                "id": "c-tool", "object": "chat.completion.chunk",
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_read_1",
+                            "type": "function",
+                            "function": {
+                                "name": "Read",
+                                "arguments": args_json
+                            }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            });
+            let c2 = serde_json::json!({
+                "id": "c-tool", "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+            });
+            write_sse(stream, &[c1, c2]);
+            return;
+        }
+    }
+
+    let reply = if has_tool {
+        "MOCK_AFTER_TOOL_OK".to_string()
+    } else {
+        format!("MOCK_OK:{user_text}")
+    };
+    let c1 = serde_json::json!({
+        "id": "c-ok", "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "content": reply}, "finish_reason": null}]
+    });
+    let c2 = serde_json::json!({
+        "id": "c-ok", "object": "chat.completion.chunk",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18}
+    });
+    write_sse(stream, &[c1, c2]);
+}
+
+#[test]
+fn help_lists_host_plugin_and_node_subcommands() {
+    let root = TempDirGuard::new("help");
+    let out = run_isolated(root.path(), &["--help"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "--help must exit 0");
+    for expected in [
+        "Usage: ponycli",
+        "-v, --verbose",
+        "ponycli serve",
+        "ponycli acp-server",
+        "ponycli plugin",
+        "ponycli node connect",
+        "Exit codes:",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "--help missing `{expected}`:\n{stdout}"
+        );
+    }
+}
+
+#[test]
+fn sessions_and_config_help_and_fail_closed_contract() {
+    let root = TempDirGuard::new("maint-fail-closed");
+    // `--help` 必须零副作用退出 0
+    for args in [
+        &["sessions", "--help"][..],
+        &["config", "--help"][..],
+        &["models", "--help"][..],
+    ] {
+        let out = run_isolated(root.path(), args);
+        assert!(
+            out.status.success(),
+            "args {args:?} must exit 0, got {:?}",
+            out.status.code()
+        );
+    }
+    // 缺参或未知子命令必须 fail-closed 返回 exit 2
+    for args in [
+        &["sessions"][..],
+        &["sessions", "bogus"][..],
+        &["config"][..],
+        &["config", "bogus"][..],
+    ] {
+        let out = run_isolated(root.path(), args);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "args {args:?} must fail-closed with exit 2, got {:?} (stderr={})",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn text_mode_prints_clean_readable_tool_blocks_and_suppresses_json_log_noise() {
+    let root = TempDirGuard::new("text-tool");
+    let ws = root.path().join("workspace");
+    fs::create_dir_all(&ws).expect("mkdir ws");
+    let sample_abs = ws.join("sample.txt");
+    fs::write(
+        &sample_abs,
+        "line_one\nline_two\nline_three\nline_four\nline_five\nline_six\n",
+    )
+    .expect("write sample");
+
+    let prompt = format!("TRIGGER_READ_TOOL:{}", sample_abs.display());
+    let mock = MockGateway::start();
+    let out = run_isolated(
+        root.path(),
+        &[
+            "-g",
+            &mock.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "test-model",
+            "-p",
+            &prompt,
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "text turn failed: {:?}\nstderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("Pony CLI · test-model"), "missing banner:\n{stdout}");
+    assert!(
+        stdout.contains("⚡ Read") && stdout.contains("sample.txt"),
+        "missing tool call:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("✔ Read") && stdout.contains("│ "),
+        "missing indented tool result:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("pass -v to expand"),
+        "expected >4 lines tool output to fold by default:\n{stdout}"
+    );
+    assert!(stdout.contains("MOCK_AFTER_TOOL_OK"), "missing reply:\n{stdout}");
+    assert!(stdout.contains("✔ Done ·"), "missing footer:\n{stdout}");
+    assert!(
+        !stdout.contains("{\"level\":"),
+        "default text stdout must not leak OTel JSON logs:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("\x1b["),
+        "piped non-TTY stdout must not contain ANSI escape sequences:\n{stdout}"
+    );
+
+    // `-v` 展开全部工具行并在 stderr 输出诊断信息与 Endpoint 行
+    let verbose_out = run_isolated(
+        root.path(),
+        &[
+            "-g",
+            &mock.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "test-model",
+            "-v",
+            "-p",
+            &prompt,
+        ],
+    );
+    let verbose_stdout = String::from_utf8_lossy(&verbose_out.stdout);
+    let verbose_stderr = String::from_utf8_lossy(&verbose_out.stderr);
+    assert!(verbose_out.status.success(), "verbose text turn failed");
+    assert!(
+        verbose_stdout.contains("Endpoint ·")
+            && verbose_stdout.contains("line_six")
+            && !verbose_stdout.contains("pass -v to expand"),
+        "verbose mode must expand all lines & print Endpoint:\n{verbose_stdout}"
+    );
+    assert!(
+        verbose_stderr.contains("[Pony Agent] Running turn..."),
+        "verbose mode must route diagnostics to stderr:\n{verbose_stderr}"
+    );
+
+    // `PONY_CLI_VERBOSE=True`（大小写不敏感）同样展开
+    let env_verbose = isolated_cmd(
+        root.path(),
+        &[
+            "-g",
+            &mock.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "test-model",
+            "-p",
+            &prompt,
+        ],
+    )
+    .env("PONY_CLI_VERBOSE", "True")
+    .output()
+    .expect("spawn env verbose");
+    assert!(env_verbose.status.success());
+    assert!(String::from_utf8_lossy(&env_verbose.stdout).contains("line_six"));
+
+    // 工具失败时渲染 `✘ Read`
+    let missing_prompt = format!(
+        "TRIGGER_READ_TOOL:{}",
+        ws.join("does-not-exist.txt").display()
+    );
+    let err_tool = run_isolated(
+        root.path(),
+        &[
+            "-g",
+            &mock.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "test-model",
+            "-p",
+            &missing_prompt,
+        ],
+    );
+    let err_stdout = String::from_utf8_lossy(&err_tool.stdout);
+    assert!(err_tool.status.success());
+    assert!(
+        err_stdout.contains("✘ Read"),
+        "failed tool call must render ✘ Read:\n{err_stdout}"
+    );
+}
+
+#[test]
+fn headless_jsonl_pure_stdout_and_result_envelope_and_exit_codes() {
+    let root = TempDirGuard::new("headless");
+    let mock = MockGateway::start();
+
+    let no_prompt = run_isolated(root.path(), &["--output-format", "jsonl"]);
+    assert_eq!(no_prompt.status.code(), Some(2));
+
+    let envelope_path = root.path().join("result.json");
+    let ok = run_isolated(
+        root.path(),
+        &[
+            "-g",
+            &mock.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "test-model",
+            "-p",
+            "hello_jsonl",
+            "--output-format",
+            "jsonl",
+            "--result-json",
+            envelope_path.to_str().unwrap(),
+        ],
+    );
+    assert!(ok.status.success(), "jsonl turn must succeed");
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert!(!lines.is_empty(), "jsonl stdout must not be empty");
+    for line in &lines {
+        assert!(
+            serde_json::from_str::<serde_json::Value>(line).is_ok(),
+            "non-JSON line leaked to jsonl stdout: {line}"
+        );
+    }
+    let envelope: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&envelope_path).expect("read envelope"))
+            .expect("parse envelope");
+    assert_eq!(
+        envelope.get("schema").and_then(|v| v.as_str()),
+        Some("pony.headless.result.v1")
+    );
+    assert_eq!(
+        envelope.get("final_text").and_then(|v| v.as_str()),
+        Some("MOCK_OK:hello_jsonl")
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&envelope_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "result-json must be 0600");
+    }
+
+    let err500 = run_isolated(
+        root.path(),
+        &[
+            "-g",
+            &mock.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "test-model",
+            "-p",
+            "TRIGGER_500",
+            "--output-format",
+            "jsonl",
+        ],
+    );
+    assert_eq!(err500.status.code(), Some(4), "HTTP 500 must map to exit 4");
+
+    let timed_out = run_isolated(
+        root.path(),
+        &[
+            "-g",
+            &mock.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "test-model",
+            "-p",
+            "TRIGGER_SLOW",
+            "--output-format",
+            "jsonl",
+            "--timeout-secs",
+            "1",
+        ],
+    );
+    assert_eq!(timed_out.status.code(), Some(7), "timeout must exit 7");
+    assert!(
+        String::from_utf8_lossy(&timed_out.stdout).contains("headless:timeout"),
+        "jsonl timeout must emit headless:timeout marker"
+    );
+}
+
+#[test]
+fn plugin_cli_lifecycle_and_tamper_detection() {
+    let root = TempDirGuard::new("plugin-cli");
+    let reg = root.path().join("registry");
+    let bundle = root.path().join("demo-bundle");
+    fs::create_dir_all(bundle.join("bin")).unwrap();
+    fs::write(
+        bundle.join("plugin.json"),
+        r#"{"apiVersion":"pony-plugin-v1","name":"demo-e2e","version":"1.0.0","capabilities":["tools"],"tools":[{"name":"ping","description":"ping"}]}"#,
+    )
+    .unwrap();
+    fs::write(bundle.join("bin/sidecar.sh"), "#!/bin/sh\necho ok\n").unwrap();
+    fs::write(
+        bundle.join("bundle.json"),
+        r#"{"sidecar":{"command":"bin/sidecar.sh","args":[],"healthUrl":"http://127.0.0.1:9191/health","port":9191,"autoStart":false}}"#,
+    )
+    .unwrap();
+
+    let reg_str = reg.to_str().unwrap();
+    let bundle_str = bundle.to_str().unwrap();
+
+    assert!(run_isolated(
+        root.path(),
+        &["plugin", "install", bundle_str, "--registry-dir", reg_str, "--json"]
+    )
+    .status
+    .success());
+    assert!(!run_isolated(
+        root.path(),
+        &["plugin", "install", bundle_str, "--registry-dir", reg_str, "--json"]
+    )
+    .status
+    .success());
+    assert!(run_isolated(
+        root.path(),
+        &["plugin", "verify", "demo-e2e", "--registry-dir", reg_str, "--json"]
+    )
+    .status
+    .success());
+    assert!(run_isolated(
+        root.path(),
+        &["plugin", "enable", "demo-e2e", "--registry-dir", reg_str, "--json"]
+    )
+    .status
+    .success());
+    assert!(run_isolated(
+        root.path(),
+        &["plugin", "disable", "demo-e2e", "--registry-dir", reg_str, "--json"]
+    )
+    .status
+    .success());
+
+    fs::write(
+        bundle.join("plugin.json"),
+        r#"{"apiVersion":"pony-plugin-v1","name":"demo-e2e","version":"9.9.9"}"#,
+    )
+    .unwrap();
+    assert!(!run_isolated(
+        root.path(),
+        &["plugin", "verify", "demo-e2e", "--registry-dir", reg_str, "--json"]
+    )
+    .status
+    .success());
+
+    assert!(run_isolated(
+        root.path(),
+        &["plugin", "remove", "demo-e2e", "--registry-dir", reg_str, "--json"]
+    )
+    .status
+    .success());
+}
+
+#[test]
+fn acp_serve_and_node_security_and_usage_guards() {
+    let root = TempDirGuard::new("guards");
+
+    let acp_list = run_isolated(root.path(), &["acp", "--list"]);
+    assert!(acp_list.status.success());
+    let acp_out = String::from_utf8_lossy(&acp_list.stdout);
+    assert!(
+        acp_out
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok()),
+        "acp --list must emit valid JSONL"
+    );
+
+    assert_eq!(
+        run_isolated(
+            root.path(),
+            &["acp", "--agent", "opencode", "--list-sessions", "-p", "hi"]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_isolated(root.path(), &["serve", "--host", "0.0.0.0"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_isolated(
+            root.path(),
+            &["node", "connect", "--hub", "https://example.com:8080"]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_isolated(
+            root.path(),
+            &["node", "connect", "--hub", "http://10.0.0.2:8080"]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+}

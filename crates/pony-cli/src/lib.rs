@@ -5,6 +5,7 @@
 //! 不再用 `#[path = "../src/bin/cli.rs"]` 触发 bin-as-module 死代码掩蔽。
 
 pub mod acp_server;
+pub mod format_text;
 pub mod http_server;
 pub mod node_cli;
 pub mod node_hub_http;
@@ -83,6 +84,8 @@ pub struct CliArgs {
     pub permission_mode_explicit: bool,
     /// 契约 C5：有界执行预算（秒）；`None` ⇒ 无界。
     pub timeout_secs: Option<u64>,
+    /// `-v` / `--verbose`：展开完整工具输出并将诊断日志输出到 stderr。
+    pub verbose: bool,
     /// `-h` / `--help`：打印用法后以 Success(0) 退出。
     pub help_requested: bool,
 }
@@ -118,6 +121,9 @@ impl Default for CliArgs {
             permission_mode: headless_defaults.permission_mode,
             permission_mode_explicit: false,
             timeout_secs: headless_defaults.timeout_secs,
+            verbose: std::env::var("PONY_CLI_VERBOSE")
+                .ok()
+                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
             help_requested: false,
         }
     }
@@ -240,6 +246,9 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
                     ));
                 }
                 config.timeout_secs = Some(secs);
+            }
+            "-v" | "--verbose" => {
+                config.verbose = true;
             }
             "-h" | "--help" => {
                 config.help_requested = true;
