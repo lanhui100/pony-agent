@@ -112,6 +112,9 @@ jobs:
         if: steps.secrets_check.outputs.configured == 'true'
         with:
           toolchain: "1.91.1"
+      - name: Linux system deps (dbus / openssl / pkg-config)
+        if: steps.secrets_check.outputs.configured == 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
       - name: Build ponycli (headless review runner)
         if: steps.secrets_check.outputs.configured == 'true'
         run: cargo build -p pony-cli --bin ponycli

@@ -22,6 +22,11 @@ ponycli 每次启动都 `loading sessions` + `startup_repair_deferred` 回放，
 `run.stderr` 前 500 字符被这些噪声占满，真正的失败原因（`magpie knows no model ...`、
 `未提取到文本内容`）反而被挤出诊断窗口。
 
+其次，修好 stdout 后首次让 workflow 真正跑起来（PR #255），`Build ponycli` 步骤仍然失败：
+`ponycli` 的 Workspace 依赖链里有 `libdbus-sys`，而 `pr-review.yml` 的 runner 从未装过
+`libdbus-1-dev`（`ci.yml` 的 rust 面早有两个 job 装了这一步，而新加的 review job 漏了）——
+于是「secrets 已配置、review 步骤却永远跑不到」。
+
 ## Decision
 
 `spawnSync` 改 `stdio: ["ignore", "ignore", "pipe"]`：stdout 直接丢弃，只留 stderr 做诊断，
@@ -31,6 +36,11 @@ ponycli 每次启动都 `loading sessions` + `startup_repair_deferred` 回放，
 给人看的实时事件流；把它当数据源既无收益，又把「审核是否跑通」绑到了「事件流有多大」。
 `scripts/pr-review.spec.mjs` 新增 8j 用例：mock ponycli 先写 24 MB stdout 再落封套，
 断言脚本仍 `exit 0` 且 `merge_decision=auto_merge`——回退到缓冲 stdout 该用例立刻红。
+
+`.github/workflows/pr-review.yml` 的 `ponycli-review` job 在 build 之前补
+`sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config`，
+与 `ci.yml` 两处 rust job 的清单逐字对齐；步骤带同一个 `if: configured == 'true'`，
+保证未配置 secrets 时零额外耗时。
 
 ## Alternatives considered
 
@@ -48,6 +58,8 @@ ponycli 每次启动都 `loading sessions` + `startup_repair_deferred` 回放，
   Markdown 摘要（模型 `deepseek-free`，网关 `https://tokens.ponyjob.top`）。
 - 诊断面变窄但更准：`run.stderr` 只含真诊断（网关报错、SSE 解析失败原文），不再被
   session 回放日志淹没。
+- 远程 job 从「secrets 齐了但 build 必挂」变成「build 能过、review 真跑」：系统依赖清单与
+  `ci.yml` 对齐后，`ponycli` 的 dbus 链接依赖在 runner 上满足。
 - 已知残留（不在本条范围）：本机 `cli-sessions.json` 25 MB 导致的启动期回放噪声属另一条
   缺陷面，需单独治理；`deepseek-flash` 在网关 `magpie` 路由上不可用（`magpie knows no
   model "deepseek-flash"`），复审默认模型继续用 `deepseek-free`。
