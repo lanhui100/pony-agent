@@ -545,6 +545,8 @@ impl AgentRuntime {
             turn_kind,
             allowed_write_scopes: self.allowed_write_scopes.clone(),
             sanitize_env: self.sanitize_env,
+            harness_mode: crate::agent::minimal_mode::resolve_turn_harness_mode(input.session_id.as_deref(), input.harness_mode),
+            vision_input_support: pony_protocol::harness_mode::VisionInputSupport::from(self.resolve_provider(input).supports_image_input()),
         })
     }
 

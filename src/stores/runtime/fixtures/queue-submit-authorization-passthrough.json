@@ -10,6 +10,7 @@
       "modelId": null,
       "reasoningEffort": null,
       "workspaceMode": "coding",
+      "harnessMode": "standard",
       "toolAuthorizationMode": "read_only",
       "sessionId": "rt-session-main",
       "nodeId": null,

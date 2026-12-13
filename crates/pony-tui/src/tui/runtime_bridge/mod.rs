@@ -28,7 +28,7 @@ pub(crate) use self::goal_runner::{
 };
 pub(crate) use self::session_ops::{
     is_turn_loop_in_flight,
-    ArchiveToggle, SelectionReset, apply_archive_plan, apply_plan_mode_switch, archive_command_arg,
+    ArchiveToggle, SelectionReset, apply_archive_plan, apply_harness_mode_switch, apply_plan_mode_switch, archive_command_arg, mode_command_arg,
     enter_selected_agent_session, enter_teammate_session, highlighted_session_id, hydrate_goal_state,
     hydrate_state_from_session, kill_selected_job, open_or_toggle_task_center_tab,
     plan_command_arg, refresh_session_selector, return_to_main_session,

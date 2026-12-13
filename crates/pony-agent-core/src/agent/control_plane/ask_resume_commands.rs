@@ -821,6 +821,7 @@ mod ask_resume_fallback_tests {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         }
     }
 

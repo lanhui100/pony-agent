@@ -131,6 +131,35 @@ pub(super) fn max_consecutive_same_tool_failures_per_turn() -> usize {
     })
 }
 
+pub(super) fn same_tool_failure_limit_for_context(
+    governed_context: Option<&DispatchContext>,
+    session_id: Option<&str>,
+    explicit_harness_mode: Option<pony_protocol::harness_mode::HarnessMode>,
+) -> usize {
+    let mode = governed_context.map_or_else(
+        || crate::agent::minimal_mode::resolve_turn_harness_mode(session_id, explicit_harness_mode),
+        |ctx| ctx.harness_mode,
+    );
+    let has_explicit_override = {
+        #[cfg(test)]
+        let test_ov = SAME_TOOL_FAILURE_OVERRIDE.with(|slot| slot.get()) > 0;
+        #[cfg(not(test))]
+        let test_ov = false;
+        test_ov
+            || std::env::var(MAX_CONSECUTIVE_SAME_TOOL_FAILURES_ENV)
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .is_some_and(|v| (1..=MAX_ALLOWED_CONSECUTIVE_SAME_TOOL_FAILURES).contains(&v))
+    };
+    if has_explicit_override {
+        return max_consecutive_same_tool_failures_per_turn();
+    }
+    crate::agent::minimal_mode::effective_max_consecutive_same_tool_failures(
+        max_consecutive_same_tool_failures_per_turn(),
+        mode,
+    )
+}
+
 pub(super) fn parse_max_consecutive_same_tool_failures(raw: Option<&str>) -> usize {
     raw.and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|value| (1..=MAX_ALLOWED_CONSECUTIVE_SAME_TOOL_FAILURES).contains(value))

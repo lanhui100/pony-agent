@@ -68,6 +68,7 @@ fn recording_turn_event_sink_uses_fallback_summary_when_terminal_event_has_none(
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
             "retrieval summary fallback".to_string(),
         )
@@ -144,6 +145,7 @@ fn graph_run_can_start_and_wait_for_next_user_turn() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph run should start");
@@ -213,6 +215,7 @@ fn graph_run_planner_graph_decision_hooks_can_rewrite_decision_summary() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph run should start");
@@ -265,6 +268,7 @@ fn graph_run_can_continue_across_multiple_turns() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph run should start");
@@ -284,6 +288,7 @@ fn graph_run_can_continue_across_multiple_turns() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph run should continue");
@@ -323,6 +328,7 @@ fn graph_run_can_stop_resume_and_expose_checkpoint() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph run should start");
@@ -428,6 +434,7 @@ fn graph_run_can_stop_resume_and_expose_checkpoint() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph run should resume");
@@ -492,6 +499,7 @@ fn graph_run_stream_can_start_continue_and_resume() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph stream run should prepare");
@@ -543,6 +551,7 @@ fn graph_run_stream_can_start_continue_and_resume() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph stream run should continue");
@@ -580,6 +589,7 @@ fn graph_run_stream_can_start_continue_and_resume() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph stream run should resume");
@@ -658,6 +668,7 @@ fn running_graph_stream_uses_runtime_checkpoint_until_waiting_user_boundary() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph stream boundary run should prepare");
@@ -715,6 +726,7 @@ fn ordinary_start_graph_run_stream_does_not_enter_run_control_summary() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("ordinary graph stream should prepare");
@@ -920,6 +932,7 @@ fn inspection_can_include_graph_run_views() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     });
 
@@ -1025,6 +1038,7 @@ fn graph_sync_run_turn_persists_event_stream_end_to_end() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         });
         assert_eq!(result.phase, "ready", "sync turn must complete");
@@ -1357,6 +1371,7 @@ fn graph_run_stream_ask_suspends_returns_waiting_user_and_resumes_unique_termina
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("graph stream run should prepare");
@@ -1509,6 +1524,7 @@ fn graph_run_stream_normal_tool_turn_completes() {
                 history: Vec::new(),
                 images: Vec::new(),
                 workspace_id: None,
+            harness_mode: None,
             },
         })
         .expect("repro graph stream should prepare");

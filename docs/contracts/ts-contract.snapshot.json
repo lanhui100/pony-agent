@@ -16,6 +16,7 @@
       "rustSource": "crates/pony-agent-core/src/agent/runtime/types.rs:TurnInput",
       "serdeKeys": [
         "displayMessage",
+        "harnessMode",
         "history",
         "images",
         "message",

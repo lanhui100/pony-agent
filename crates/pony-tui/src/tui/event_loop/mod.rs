@@ -20,7 +20,7 @@ use crate::tui::{
     QueueFeedbackKind, QueueImmediateAction, QueuedUserMessage, SHUTDOWN_REQUESTED,
     STOP_SEQUENCE_MS, StopReason, StopSequenceState, SteerTurnCommand, StopTurnCommand, SubSessionShortcut,
     TurnLoopInFlightRegistry, TuiState, UiEvent, apply_archive_plan, apply_queue_feedback,
-    apply_terminal_reentry, archive_command_arg, classify_input_poll, composer_buffer_for_dispatch,
+    apply_terminal_reentry, archive_command_arg, mode_command_arg, classify_input_poll, composer_buffer_for_dispatch,
     composer_control_action, composer_enter_action, composer_history_recall,
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
     enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
@@ -887,6 +887,7 @@ pub(crate) fn tui_event_loop(
                                         // 交回命令分发，由 `apply_archive_plan` 的阻塞分支给出
                                         // 「本轮结束后可用 /archive」回执（不入队、不发送）。
                                         || archive_command_arg(&composer_text).is_some()
+                                        || mode_command_arg(&composer_text).is_some()
                                         || parse_command_input(&composer_text).is_some()
                                         || input_is_alias(&composer_text, "/exit")
                                         || input_is_alias(&composer_text, "/effort")

@@ -655,7 +655,7 @@ impl AgentRuntime {
                 // P1-3 第二道闸：同一工具连续失败（忽略入参/错误码差异）。既有指纹闸要求三元组
                 // 完全一致，模型换参数或换错误码即可绕过——实测 JobOutput 连续失败 5 次未停。
                 if consecutive_failures.same_tool_count()
-                    >= max_consecutive_same_tool_failures_per_turn()
+                    >= same_tool_failure_limit_for_context(governed_context, input.session_id.as_deref(), input.harness_mode)
                 {
                     self.fail_stream_turn_gated_dispatch(
                         sink,
@@ -673,7 +673,7 @@ impl AgentRuntime {
                         Some(turn_started_at.elapsed().as_millis() as u64),
                         completed_hops,
                         build_same_tool_consecutive_failure_error(
-                            max_consecutive_same_tool_failures_per_turn(),
+                            same_tool_failure_limit_for_context(governed_context, input.session_id.as_deref(), input.harness_mode),
                             &current_tool_call.name,
                             tool_result.output.as_str(),
                         ),
@@ -731,7 +731,7 @@ impl AgentRuntime {
                             session_id,
                             governed_context,
                             call,
-                            host_selection,
+                            host_selection, input.harness_mode,
                         )
                     }) {
                         Ok(outcomes) => outcomes,
@@ -745,7 +745,7 @@ impl AgentRuntime {
                                         session_id,
                                         governed_context,
                                         call,
-                                        host_selection,
+                                        host_selection, input.harness_mode,
                                     )
                                 })
                                 .collect()
@@ -757,7 +757,7 @@ impl AgentRuntime {
                         session_id,
                         governed_context,
                         &current_tool_calls[segment.calls.start],
-                        Some(provider.selection()),
+                        Some(provider.selection()), input.harness_mode,
                     )]
                 };
                 // 1c) 后阶段：逐调用（保序）回填；交互类工具命中即停批（后续段不执行）。
@@ -1752,7 +1752,7 @@ impl AgentRuntime {
             .as_ref()
             .map(|lease| lease.injection.clone());
         let mut prepared = match self.prepare_turn(&input, true, ask_injection.as_ref()) {
-            Ok(prepared) => prepared,
+            Ok(prepared) => { if let Some(ctx) = governed_context.as_mut() { ctx.harness_mode = prepared.harness_mode; } prepared }
             Err(error) => {
                 // wave-64 R1（BLOCKING，terminal-once）：`prepare_turn` 内含 auto-compaction 等
                 // 网络调用（耗时可能超过 C5 宽限期），期间宽限监督可先行把该轮收口为 cancelled；

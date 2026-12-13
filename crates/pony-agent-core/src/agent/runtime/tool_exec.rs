@@ -128,6 +128,7 @@ impl AgentRuntime {
     fn check_tool_surface_policy(
         &self,
         tool_call: &ToolCall,
+        context: &ToolExecutionContext,
     ) -> Option<(
         crate::agent::tools::ToolResult,
         crate::agent::telemetry::CapabilityInvocationRecord,
@@ -146,13 +147,18 @@ impl AgentRuntime {
             record.failure_layer = Some("runtime_tool_surface_policy".to_string());
             Some((result, record, Vec::new()))
         };
-        if !self.tool_surface_policy.is_allowed(&tool_call.name) {
+        let effective_policy = crate::agent::minimal_mode::effective_tool_surface_policy(
+            &self.tool_surface_policy,
+            context.harness_mode,
+            context.vision_input_support,
+        );
+        if !effective_policy.is_allowed(&tool_call.name) {
             return reject(format!(
                 "tool_not_allowed: 工具 `{}` 不在当前允许的工具面内，已拒绝执行。",
                 tool_call.name
             ));
         }
-        if !self.tool_surface_policy.is_unrestricted()
+        if !effective_policy.is_unrestricted()
             && pony_protocol::tool_contract::names::canonical_tool_name(&tool_call.name)
                 == Some("workspace_batch")
         {
@@ -163,7 +169,7 @@ impl AgentRuntime {
                         .or_else(|| child.get("name"))
                         .and_then(Value::as_str)
                         .unwrap_or("");
-                    if !child_name.is_empty() && !self.tool_surface_policy.is_allowed(child_name) {
+                    if !child_name.is_empty() && !effective_policy.is_allowed(child_name) {
                         return reject(format!(
                             "tool_not_allowed: 批处理子调用 `{child_name}` 不在当前允许的工具面内，已拒绝执行。"
                         ));
@@ -183,7 +189,7 @@ impl AgentRuntime {
         crate::agent::telemetry::CapabilityInvocationRecord,
         Vec<HookTraceRecord>,
     ) {
-        if let Some(rejected) = self.check_tool_surface_policy(tool_call) {
+        if let Some(rejected) = self.check_tool_surface_policy(tool_call, context) {
             return rejected;
         }
         let skill_opt = self

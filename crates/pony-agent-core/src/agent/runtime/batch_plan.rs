@@ -192,6 +192,7 @@ impl AgentRuntime {
         // W2：本 turn 宿主当前生效的 provider 选择（子代理/队友 provider 继承源）。
         // 由 `turn_sync` / `turn_stream` 从 `ProviderManager::selection()` 借用传入。
         provider_selection: Option<&crate::agent::config::ResolvedProviderSelection>,
+        explicit_harness_mode: Option<pony_protocol::harness_mode::HarnessMode>,
     ) -> ToolCallOutcome {
         let execution_context = ToolExecutionContext {
             workspace_root: self.resolve_session_workspace_root(session_id),
@@ -216,6 +217,16 @@ impl AgentRuntime {
                 .or_else(|| self.allowed_write_scopes.clone()),
             sanitize_env: governed_context.is_some_and(|context| context.sanitize_env)
                 || self.sanitize_env,
+            harness_mode: governed_context.map_or_else(
+                || crate::agent::minimal_mode::resolve_turn_harness_mode(session_id, explicit_harness_mode),
+                |context| context.harness_mode,
+            ),
+            vision_input_support: governed_context.map_or_else(
+                || pony_protocol::harness_mode::VisionInputSupport::from(
+                    provider_selection.is_some_and(|sel| sel.capabilities.supports_image_input),
+                ),
+                |context| context.vision_input_support,
+            ),
             ..Default::default()
         };
         let (result, invocation_record, capability_hook_trace_records) =

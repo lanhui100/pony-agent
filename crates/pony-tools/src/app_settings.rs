@@ -61,6 +61,9 @@ pub struct ToolRule {
 pub struct AppSettings {
     #[serde(default)]
     pub workspace_mode: WorkspaceMode,
+    /// Agent Harness 运行模式（落盘键 `harnessMode`，缺省 `standard`）。
+    #[serde(default)]
+    pub harness_mode: pony_protocol::harness_mode::HarnessMode,
     #[serde(default)]
     pub tool_rules: Vec<ToolRule>,
     /// 全局 Agent Trace 上报开关（落盘键 `agentTraceReporting`，缺省 `false`）。
@@ -117,6 +120,7 @@ impl std::fmt::Debug for AppSettings {
         formatter
             .debug_struct("AppSettings")
             .field("workspace_mode", &self.workspace_mode)
+            .field("harness_mode", &self.harness_mode)
             .field("tool_rules", &self.tool_rules)
             .field("agent_trace_reporting", &self.agent_trace_reporting)
             .field("otel_endpoint", &self.otel_endpoint)
@@ -174,6 +178,8 @@ struct AppSettingsStorage {
     #[serde(default)]
     workspace_mode: WorkspaceMode,
     #[serde(default)]
+    harness_mode: pony_protocol::harness_mode::HarnessMode,
+    #[serde(default)]
     tool_rules: Vec<ToolRule>,
     #[serde(default)]
     agent_trace_reporting: bool,
@@ -203,6 +209,7 @@ impl From<AppSettingsStorage> for AppSettings {
     fn from(value: AppSettingsStorage) -> Self {
         Self {
             workspace_mode: value.workspace_mode,
+            harness_mode: value.harness_mode,
             tool_rules: value.tool_rules,
             agent_trace_reporting: value.agent_trace_reporting,
             otel_endpoint: value.otel_endpoint,
@@ -223,6 +230,7 @@ impl From<AppSettings> for AppSettingsStorage {
     fn from(value: AppSettings) -> Self {
         Self {
             workspace_mode: value.workspace_mode,
+            harness_mode: value.harness_mode,
             tool_rules: value.tool_rules,
             agent_trace_reporting: value.agent_trace_reporting,
             otel_endpoint: value.otel_endpoint,

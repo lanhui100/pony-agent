@@ -1780,6 +1780,8 @@ fn retrieved_state(cwd: &Path, conversation_id: &str) -> RetrievedContextState {
             images: Vec::new(),
             references_image: false,
             workspace_mode: None,
+                harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
+                meter_line: None,
         },
         session_context: SessionContext {
             conversation_id: conversation_id.to_string(),

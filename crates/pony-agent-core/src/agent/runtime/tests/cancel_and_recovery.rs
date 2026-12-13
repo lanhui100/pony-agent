@@ -249,6 +249,7 @@ fn duplicate_tool_recovery_request_keeps_full_context() {
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
     );
 
@@ -399,6 +400,7 @@ fn same_tool_consecutive_failures_stop_turn_even_with_different_arguments() {
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
 
     let requests = server.finish();
@@ -737,6 +739,7 @@ fn governed_ask_host_answer_resumes_injects_unique_terminal_result_with_original
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
         RunTurnFacts {
             run_id: Some("run-ask-resume".to_string()),
@@ -864,6 +867,7 @@ fn governed_ask_resume_injects_terminal_result_into_next_turn_provider_context()
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
         RunTurnFacts {
             run_id: Some("run-ask-inject".to_string()),
@@ -933,6 +937,7 @@ fn governed_ask_resume_injects_terminal_result_into_next_turn_provider_context()
             history: Vec::new(),
             images: Vec::new(),
             workspace_id: None,
+            harness_mode: None,
         },
         RunTurnFacts {
             run_id: Some("run-ask-inject".to_string()),
@@ -1027,6 +1032,7 @@ fn run_turn_stops_batch_at_interactive_ask_and_leaves_remaining_calls_unexecuted
         history: Vec::new(),
         images: Vec::new(),
         workspace_id: None,
+            harness_mode: None,
     });
     let request_bodies = server.finish();
 

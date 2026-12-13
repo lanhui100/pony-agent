@@ -238,7 +238,7 @@ impl AgentRuntime {
                 }
                 // P1-3 第二道闸：同一工具连续失败（忽略入参/错误码差异），与流式路径同口径。
                 if consecutive_failures.same_tool_count()
-                    >= max_consecutive_same_tool_failures_per_turn()
+                    >= same_tool_failure_limit_for_context(governed_context, session_id, input.harness_mode)
                 {
                     return Err(self.fail_sync_turn_result(
                         Some(provider_meta),
@@ -247,7 +247,7 @@ impl AgentRuntime {
                         tool_activities,
                         hook_trace_records,
                         build_same_tool_consecutive_failure_error(
-                            max_consecutive_same_tool_failures_per_turn(),
+                            same_tool_failure_limit_for_context(governed_context, session_id, input.harness_mode),
                             &tool_call.name,
                             tool_result.output.as_str(),
                         ),
@@ -312,7 +312,7 @@ impl AgentRuntime {
                             session_id,
                             governed_context,
                             call,
-                            host_selection,
+                            host_selection, input.harness_mode,
                         )
                     }) {
                         Ok(outcomes) => outcomes,
@@ -326,7 +326,7 @@ impl AgentRuntime {
                                         session_id,
                                         governed_context,
                                         call,
-                                        host_selection,
+                                        host_selection, input.harness_mode,
                                     )
                                 })
                                 .collect()
@@ -337,7 +337,7 @@ impl AgentRuntime {
                         session_id,
                         governed_context,
                         &current_tool_calls[segment.calls.start],
-                        Some(provider.selection()),
+                        Some(provider.selection()), input.harness_mode,
                     )]
                 };
                 // 1c) 后阶段：逐调用（保序）回填；交互类工具命中即停批（后续段不执行）。
@@ -899,7 +899,7 @@ impl AgentRuntime {
         }
 
         let mut prepared = match self.prepare_turn(&input, false, ask_injection.as_ref()) {
-            Ok(prepared) => prepared,
+            Ok(prepared) => { if let Some(ctx) = governed_context.as_mut() { ctx.harness_mode = prepared.harness_mode; } prepared }
             Err(error) => {
                 otel_turn_scope.set_phase("failed");
                 return build_failed_turn_result(

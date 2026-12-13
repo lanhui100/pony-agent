@@ -360,6 +360,9 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
     state.model_preferences = ModelPreferencesStore::new().load();
     // 本轮 C11：显示偏好（产品默认「隐藏 + 折叠」）在启动时应用；缺失/损坏回落默认值。
     state.apply_tui_preferences(&TuiPreferencesStore::new().load());
+    state.default_harness_mode = pony_agent_core::agent::app_settings::AppSettingsStore::new()
+        .load_view()
+        .harness_mode;
     if let Some(default_model) = state.model_preferences.default_model.clone() {
         state.model = default_model;
     }

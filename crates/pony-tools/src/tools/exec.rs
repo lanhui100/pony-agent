@@ -67,6 +67,10 @@ pub struct ToolExecutionContext {
     pub allowed_write_scopes: Option<Vec<String>>,
     /// 阶段 ③：子智能体子进程敏感环境变量清洗开关。
     pub sanitize_env: bool,
+    /// 本轮生效的 Agent Harness 模式（缺省 `Standard`）。
+    pub harness_mode: pony_protocol::harness_mode::HarnessMode,
+    /// 当前 provider 视觉输入能力。
+    pub vision_input_support: pony_protocol::harness_mode::VisionInputSupport,
 }
 
 /// wave-1 C5：工具参数未显式给 session 时回退到执行上下文注入的会话 id。

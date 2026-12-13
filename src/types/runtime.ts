@@ -861,6 +861,7 @@ export type TurnInput = {
   modelId?: string | null;
   reasoningEffort?: ProviderReasoningEffort | null;
   workspaceMode?: "coding" | "work" | null;
+  harnessMode?: "standard" | "minimal" | null;
   toolAuthorizationMode?: ToolAuthorizationMode | null;
   sessionId?: string | null;
   nodeId?: string | null;

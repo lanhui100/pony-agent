@@ -94,6 +94,9 @@ pub struct TurnInput {
     /// Workspace 归属（PA-079）：携带时在会话首次持久化时盖章。
     #[serde(default)]
     pub workspace_id: Option<String>,
+    /// Agent Harness 运行模式覆写（`standard` | `minimal`；缺省回退会话覆盖与全局设置）。
+    #[serde(default)]
+    pub harness_mode: Option<pony_protocol::harness_mode::HarnessMode>,
 }
 
 
