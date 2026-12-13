@@ -49,7 +49,7 @@ reviewer 看到的就是「这个发布面批次做了什么」。
 | `dedup` | `at, id, context?` | 同 `fingerprint` 去重命中（`occurred_count+1`） |
 | `start` | `at, id, owner, paths[], session_id?` | 进入 `in_progress`（取租约） |
 | `release` | `at, id, owner?` | `in_progress → todo`（释放租约） |
-| `annotate` | `at, id, description?, priority?` | 更新描述/优先级 |
+| `annotate` | `at, id, description?, priority?, depends_on?` | 更新描述/优先级/依赖边（空数组 = 清空依赖） |
 | `resolve` | `at, id, evidence` | 闭环（终态；释放租约） |
 
 ## 记录模型（任务行，与 v2 字段逐字一致）
@@ -57,6 +57,9 @@ reviewer 看到的就是「这个发布面批次做了什么」。
 - 必填：`id`（`B\d{3,}`）/ `category`（`Defect|Task|Debt`）/ `priority`（`P0..P3`）/
   `status`（`todo|in_progress|done`）/ `title` / `created_at` / `metadata.fingerprint`。
 - 条件必填：`in_progress` → `owner` + `touched_paths`（≥1）；`done` → `evidence` + `closed_at`。
+- 可选（调度面，ADR 2026-12-13）：`depends_on`（`B...` 数组，前序任务全部 `done` 才可开工）/
+  `write_scopes`（仓内相对路径数组，计划写域）。`write_scopes` 与 `in_progress` 必填的
+  `touched_paths`（实际触碰）**不是一回事**：前者是计划，后者是事实，互不替代。
 - 未知字段一律拒绝；`description` ≤2000 字符；`metadata.triage_context` ≤8KiB。
 
 ## ID 与状态机
@@ -87,13 +90,14 @@ reviewer 看到的就是「这个发布面批次做了什么」。
 ## 命令
 
 ```bash
-node scripts/backlog.mjs record --category Defect --title "..." --fingerprint "core::x::y" --priority P1 [--surface tui] [--release 0.1.203]
+node scripts/backlog.mjs record --category Defect --title "..." --fingerprint "core::x::y" --priority P1 [--surface tui] [--release 0.1.203] [--depends-on B123,B124] [--write-scopes "src/a/**,crates/b/src"]
 node scripts/backlog.mjs start B123 --owner lane-1 --paths "a/b.rs,c/d.rs"
 node scripts/backlog.mjs heartbeat B123 --owner lane-1
 node scripts/backlog.mjs release B123
 node scripts/backlog.mjs resolve B123 --evidence "npm test 全绿"
-node scripts/backlog.mjs annotate B123 --priority P2 --description "..."
+node scripts/backlog.mjs annotate B123 --priority P2 --description "..." [--depends-on B120]   # --depends-on "" 清空依赖
 node scripts/backlog.mjs list [--surface tui]
+node scripts/backlog.mjs dispatch [--surface tui] [--max-parallel N] [--isolation shared|branch|worktree]   # 只读波次计划
 node scripts/backlog.mjs fold                  # 现算视图（JSON：活跃/批次/问题）
 node scripts/backlog.mjs lint
 node scripts/backlog.mjs doctor
@@ -103,11 +107,30 @@ node scripts/backlog.mjs batch {new [--surface <s>] [--release <v>]|show}
 node scripts/backlog.mjs reap [--id B123] [--minutes N] [--dry-run]
 ```
 
+## 调度面：依赖边与只读波次计划
+
+- **`depends_on` 是声明，不是执行**：账本只回答「谁必须先于谁」「现在哪些可开工」；
+  **谁来做、要不要 worktree、何时合并**归 `dev-team` 与 Lead 裁决。
+- **`dispatch` 只读**：`fold` → 取本面 `todo` → 按依赖链分层成波（同面 `todo` 之间的依赖
+  也算已满足，故一条 A→B→C 链会直接排成三波，不必等 `done` 重跑）→ 每波内按 `--max-parallel`
+  （默认 1）与 `write_scopes` 冲突继续切分 → 打印计划 JSON（`waves` / `blocked` / `in_flight` / `problems`）。
+  依赖落在计划面之外（在飞任务、别的面、悬空）的任务进 `blocked` 并写明 `waiting_on`。
+  它**不写账本、不 spawn 子代理、不建 worktree**；`--apply` 会被显式拒绝。
+  `--isolation` 只回显建议，默认 `shared`（理由见 ADR `2026-12-13`：同 crate 共享 `target/`，
+  `cargo-lane.sh` 已串行化构建，worktree 不增吞吐；仓库契约要求「并发才建 worktree」）。
+- **写域缺失 = 独占一波**：没有 `write_scopes` 的任务不会与任何任务并波，宁可慢也不误并。
+- **写域判定口径**：按路径段边界比交集（`src/app` 与 `src/app2` 不相交），`/**` 后缀归一后比较；
+  `..` 段在 `validateTask` 就被拒（越界路径无法按段判定）。
+- **单一真相源**：账本 `depends_on` 是唯一声明；执行侧看板的 `blocked_by` 由 Lead 从计划派生，
+  波次状态落 `.dev-team/state.json`，禁止两处各写一份手工 DAG。
+- **`lint` 校验 DAG**：悬空引用（指向不存在的 ID）、依赖环、自引用一律判红；
+  `write_scopes` 交集**不**在静态账本里判（路径是计划值，交集属开波期语义）。
+
 ## 门禁与验收
 
 - 门禁：`bash .meta/gates/backlog-gate.sh`（v3 = `lint` + `doctor` + `verify-archive`；
   v2 过渡期 = `lint` + `doctor` 只读兼容 + NOTE），已接 pre-commit、CI 与 `npm run verify`；
-  负样本自检：`bash .meta/gates/backlog-gate.spec.sh`（P1–P3 放行 + N1–N8 拒绝 + pre-commit 接线）。
+  负样本自检：`bash .meta/gates/backlog-gate.spec.sh`（P1–P5 放行 + N1–N12 拒绝 + pre-commit 接线）。
 - 本地钩子前提：`git config core.hooksPath .githooks`（新 clone 跑一次 `npm run hooks:install`）。
 
 ## 迁移（v2 → v3）

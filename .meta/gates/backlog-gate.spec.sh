@@ -12,6 +12,8 @@
 #   P1 v3 单批次合法 → 放行
 #   P2 v3 双批次（并发会话各自的批次）合并 → 放行（批次日志并集不冲突）
 #   P3 v2 过渡账本（tasks.jsonl，无 MODEL）→ 只读兼容放行 + NOTE
+#   P4 合法依赖边（depends_on/write_scopes）→ 放行；dispatch 链式分层 + 全 backlog 只读快照
+#   P5 依赖落在计划面之外（在飞）→ 门放行；dispatch 把该任务列入 blocked
 #   N1 批次首行非 batch.start → 拒绝（lint）
 #   N2 未知事件类型 → 拒绝（lint）
 #   N3 v2 记录缺 metadata.fingerprint → 拒绝（v2 只读 lint）
@@ -20,6 +22,10 @@
 #   N6 锁存而记录非 in_progress → 拒绝（租约-状态互斥）
 #   N7 有 backlog/log/ 但缺 MODEL（布局不一致）→ 拒绝（fail-closed）
 #   N8 无 node → fail-closed 拒绝
+#   N9 depends_on 悬空引用 → 拒绝（lint DAG）
+#   N10 depends_on 成环 → 拒绝（lint DAG）
+#   N11 depends_on 自引用 → 拒绝（validateTask）
+#   N12 dispatch --apply → 拒绝（只读计划器）
 #   H  pre-commit 接线：门在场 → commit 放行；门缺失 → fail-closed 拒绝
 # ============================================================
 set -u
@@ -63,6 +69,11 @@ task_line() {
   printf '%s' "{\"kind\":\"record\",\"at\":\"2026-01-01T00:00:01.000Z\",\"task\":{\"id\":\"$1\",\"category\":\"Task\",\"priority\":\"P1\",\"status\":\"todo\",\"title\":\"t\",\"created_at\":\"2026-01-01T00:00:01.000Z\",\"metadata\":{\"fingerprint\":\"f\"}}}"
 }
 
+# 带调度字段的任务行：$1=id，$2=depends_on 的 JSON 数组字面量，$3=write_scopes 的 JSON 数组字面量
+task_line_deps() {
+  printf '%s' "{\"kind\":\"record\",\"at\":\"2026-01-01T00:00:01.000Z\",\"task\":{\"id\":\"$1\",\"category\":\"Task\",\"priority\":\"P1\",\"status\":\"todo\",\"title\":\"t\",\"created_at\":\"2026-01-01T00:00:01.000Z\",\"metadata\":{\"fingerprint\":\"f-$1\"},\"depends_on\":$2,\"write_scopes\":$3}}"
+}
+
 expect_pass() {
   if ! run_gate "$1" >"$1/gate.out" 2>&1; then
     cat "$1/gate.out" >&2
@@ -104,6 +115,38 @@ if ! run_gate "$c" >"$c/gate.out" 2>&1; then
   fail "P3 v2 过渡账本未被放行"
 fi
 grep -qF 'v2' "$c/gate.out" || fail "P3 v2 过渡提示缺失"
+
+# P4 合法依赖边（depends_on/write_scopes）→ 放行；dispatch 只读且把链路分层排进多波
+c=$(mkcase pass-dag)
+batch "$c" "20260101T000000Z-tui-abcd" \
+  "$(task_line_deps B001 '[]' '["src/a/**"]')" \
+  "$(task_line_deps B002 '["B001"]' '["src/b/**"]')"
+expect_pass "$c" "P4 合法依赖边"
+# 只读快照：整个 backlog/ 的文件清单 + 内容（覆盖 log / .state / .locks 全部写入点）
+snapshot_backlog() { ( cd "$1" && find backlog -type f | sort | xargs -r cat | sha256sum && find backlog -type f | sort ); }
+before_snapshot=$(snapshot_backlog "$c")
+if ! ( cd "$c" && PONY_BACKLOG_ROOT="$c" node scripts/backlog.mjs dispatch --surface tui --max-parallel 2 >"$c/dispatch.out" 2>"$c/dispatch.err" ); then
+  cat "$c/dispatch.err" >&2
+  fail "P4 dispatch 未产出波次计划"
+fi
+grep -qF '"wave": 2' "$c/dispatch.out" || fail "P4 dispatch 未把链式依赖分层到第 2 波"
+grep -qF '"read_only": true' "$c/dispatch.out" || fail "P4 dispatch 未声明 read_only"
+grep -qF '"waiting_on"' "$c/dispatch.out" && fail "P4 同面 todo 依赖不应进 blocked（应分层排波）"
+after_snapshot=$(snapshot_backlog "$c")
+[ "$before_snapshot" = "$after_snapshot" ] || fail "P4 dispatch 改动了 backlog/（应只读：log/.state/.locks 皆不得写）"
+
+# P5 依赖落在计划面之外（在飞）→ 进 blocked 并写明 waiting_on
+c=$(mkcase pass-inflight-dag)
+batch "$c" "20260101T000000Z-tui-abcd" \
+  "$(task_line_deps B001 '[]' '["src/a/**"]')" \
+  '{"kind":"start","at":"2026-01-01T00:00:02.000Z","id":"B001","owner":"lane-1","paths":["src/a/x.rs"]}' \
+  '{"kind":"record","at":"2026-01-01T00:00:03.000Z","task":{"id":"B002","category":"Task","priority":"P1","status":"todo","title":"t","created_at":"2026-01-01T00:00:03.000Z","metadata":{"fingerprint":"f-B002"},"depends_on":["B001"],"write_scopes":["src/b/**"]}}'
+expect_pass "$c" "P5 在飞依赖不破门"
+if ! ( cd "$c" && PONY_BACKLOG_ROOT="$c" node scripts/backlog.mjs dispatch --surface tui >"$c/dispatch.out" 2>"$c/dispatch.err" ); then
+  cat "$c/dispatch.err" >&2
+  fail "P5 dispatch 未产出计划"
+fi
+grep -qF '"waiting_on"' "$c/dispatch.out" || fail "P5 在飞依赖未被列入 blocked"
 
 # N1 批次首行非 batch.start → 拒绝
 c=$(mkcase neg-no-batch-start)
@@ -162,6 +205,32 @@ if env -i PATH=/nonexistent PONYGO_WORKSPACE_ROOT="$c" PONY_BACKLOG_ROOT="$c" "$
 fi
 grep -qF 'fail-closed' "$c/gate.out" || fail "N8 拒绝文案缺失 fail-closed"
 
+# N9 depends_on 悬空引用 → 拒绝（lint DAG）
+c=$(mkcase neg-dangling-dep)
+batch "$c" "20260101T000000Z-tui-abcd" "$(task_line_deps B001 '["B999"]' '["src/a/**"]')"
+expect_fail "$c" "N9 悬空依赖" "悬空引用"
+
+# N10 depends_on 成环 → 拒绝（lint DAG）
+c=$(mkcase neg-dep-cycle)
+batch "$c" "20260101T000000Z-tui-abcd" \
+  "$(task_line_deps B001 '["B002"]' '["src/a/**"]')" \
+  "$(task_line_deps B002 '["B001"]' '["src/b/**"]')"
+expect_fail "$c" "N10 依赖环" "依赖环"
+
+# N11 depends_on 自引用 → 拒绝（validateTask）
+c=$(mkcase neg-self-dep)
+batch "$c" "20260101T000000Z-tui-abcd" "$(task_line_deps B001 '["B001"]' '["src/a/**"]')"
+expect_fail "$c" "N11 自引用" "自引用"
+
+# N12 dispatch --apply → 拒绝（只读计划器，派发属 Lead/dev-team）
+c=$(mkcase neg-dispatch-apply)
+batch "$c" "20260101T000000Z-tui-abcd" "$(task_line B001)"
+if ( cd "$c" && PONY_BACKLOG_ROOT="$c" node scripts/backlog.mjs dispatch --apply ) >"$c/apply.out" 2>&1; then
+  cat "$c/apply.out" >&2
+  fail "N12 dispatch --apply 未被拒绝"
+fi
+grep -qF '派发由 Lead / dev-team 执行' "$c/apply.out" || fail "N12 拒绝文案不是 --apply 专属分支（usage 顺带命中不算）"
+
 # H pre-commit 接线：门在场必须放行，门缺失必须 fail-closed 拒绝
 command -v git >/dev/null 2>&1 || fail "H 需要 git 才能验证 pre-commit 接线"
 h="$TMPDIR_SPEC/hook-wiring"
@@ -179,6 +248,11 @@ mkdir -p "$h"
   # H fixture 必须与真实仓的 pre-commit 前提一致：hook 无条件调 scripts/git-guard.mjs。
   cp "$ROOT/scripts/git-guard.mjs" scripts/git-guard.mjs
   cp "$GATE" .meta/gates/backlog-gate.sh
+  # pre-commit（ponygo-gate v2）在 adr-verify.sh 缺失时 fail-closed 拒绝。
+  # 本 spec 只验「backlog-gate 是否接进 pre-commit」，故给 ADR 门放一个放行桩；
+  # ADR 门自身的正负样本由 .meta/gates/adr-verify.spec.sh 负责，不在这里重复判。
+  printf '%s\n' '#!/bin/sh' 'exit 0' > .meta/gates/adr-verify.sh
+  chmod +x .meta/gates/adr-verify.sh
   printf 'v3\n' > backlog/MODEL
   printf '%s\n' "{\"kind\":\"batch.start\",\"model\":\"backlog-v3\",\"batch_id\":\"20260101T000000Z-tui-abcd\",\"surface\":\"tui\",\"created_at\":\"2026-01-01T00:00:00.000Z\"}" > backlog/log/20260101T000000Z-tui-abcd.jsonl
   printf '%s\n' "$(task_line B001)" >> backlog/log/20260101T000000Z-tui-abcd.jsonl
@@ -197,5 +271,5 @@ if ( cd "$h" && git commit -qm blocked ) >"$h/hook2.out" 2>&1; then
 fi
 grep -qF 'fail-closed' "$h/hook2.out" || fail "H 拒绝文案缺失 fail-closed"
 
-echo "backlog-gate.spec: PASS（P1–P3 放行 + N1–N8 拒绝 + H pre-commit 接线）"
+echo "backlog-gate.spec: PASS（P1–P5 放行 + N1–N12 拒绝 + H pre-commit 接线）"
 exit 0

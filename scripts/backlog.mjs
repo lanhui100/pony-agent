@@ -25,8 +25,13 @@
  *   dedup        {at, id, context?}            同 fingerprint 去重命中
  *   start        {at, id, owner, paths[], session_id?}
  *   release      {at, id, owner?}
- *   annotate     {at, id, description?, priority?}
+ *   annotate     {at, id, description?, priority?, depends_on?}
  *   resolve      {at, id, evidence}
+ *
+ * 调度面（可选字段，见 ADR 2026-12-13）：
+ *   depends_on   ["B..."]   前序任务 ID；全部 done 才可开工（lint 校验悬空/环/自引用）
+ *   write_scopes ["path/**"] 计划写域（仓内相对路径）；与 in_progress 的 touched_paths（实际触碰）区分
+ *   dispatch     只读波次计划：ready 集 → 拓扑分层 → 按 --max-parallel 与写域分组；不写账本、不 spawn
  *
  * 根解析：默认取**当前 worktree 顶层**（不是 git common dir）——每个分支/工作树写自己的
  * 批次日志并随 PR 提交；归档从各自检出树只读加载。`PONY_BACKLOG_ROOT` 可覆盖（测试/夹具）。
@@ -53,7 +58,10 @@ const TOP_KEYS = new Set([
   'id', 'category', 'priority', 'status', 'title', 'description',
   'created_at', 'updated_at', 'owner', 'touched_paths', 'evidence',
   'closed_at', 'archived_at', 'source_ref', 'metadata',
-  'leased_at', 'heartbeat_at'
+  'leased_at', 'heartbeat_at',
+  // 调度面（可选）：depends_on = 前序任务 ID，全部 done 才可开工；
+  // write_scopes = 计划写域（仓内相对路径），与 in_progress 的 touched_paths（实际触碰）严格区分。
+  'depends_on', 'write_scopes'
 ]);
 const META_KEYS = new Set(['fingerprint', 'occurred_count', 'triage_context']);
 const MAX_CONTEXT_BYTES = 8 * 1024;
@@ -344,6 +352,12 @@ function applyEvent(state, event, batch) {
       if (!row) { problems.push(`annotate 指向不存在的任务：${event.id}`); break; }
       if (event.description !== undefined) row.description = event.description;
       if (event.priority !== undefined) row.priority = event.priority;
+      if (event.depends_on !== undefined) {
+        // 空数组 = 显式清空依赖边；有值时按去重写入。
+        const deps = [...new Set(event.depends_on)];
+        if (deps.length) row.depends_on = deps;
+        else delete row.depends_on;
+      }
       row.updated_at = at;
       break;
     }
@@ -495,6 +509,33 @@ export function validateTask(row, { archived = false } = {}) {
       (typeof row.description !== 'string' || row.description.length > MAX_DESCRIPTION_CHARS)) {
     errors.push(`description 必须是 ≤${MAX_DESCRIPTION_CHARS} 字符的字符串`);
   }
+  if (row.depends_on !== undefined) {
+    const deps = row.depends_on;
+    if (!Array.isArray(deps) || deps.some(dep => typeof dep !== 'string' || !dep.trim())) {
+      errors.push('depends_on 必须是非空 ID 字符串数组');
+    } else {
+      if (new Set(deps).size !== deps.length) errors.push('depends_on 不得重复');
+      for (const dep of deps) {
+        if (!ID_RE.test(dep)) errors.push(`depends_on 含非法 ID \`${dep}\``);
+        if (dep === row.id) errors.push('depends_on 不得自引用');
+      }
+    }
+  }
+  if (row.write_scopes !== undefined) {
+    const scopes = row.write_scopes;
+    if (!Array.isArray(scopes) || scopes.some(scope => typeof scope !== 'string' || !scope.trim())) {
+      errors.push('write_scopes 必须是非空路径字符串数组');
+    } else {
+      if (new Set(scopes).size !== scopes.length) errors.push('write_scopes 不得重复');
+      for (const scope of scopes) {
+        if (scope.trim() !== scope || scope.startsWith('/') || scope === '.' || scope === './') {
+          errors.push(`write_scopes 含非法路径 \`${scope}\`（须为仓内相对路径）`);
+        } else if (scope.split('/').includes('..')) {
+          errors.push(`write_scopes 不得含 \`..\` 段（\`${scope}\`）：越出仓库根的路径无法按段判定交集`);
+        }
+      }
+    }
+  }
   if (row.status === 'in_progress') {
     if (typeof row.owner !== 'string' || !row.owner.trim()) errors.push('in_progress 必填 owner');
     if (!Array.isArray(row.touched_paths) || row.touched_paths.length === 0) {
@@ -509,6 +550,176 @@ export function validateTask(row, { archived = false } = {}) {
   }
   if (archived && row.status !== 'done') errors.push('归档记录必须是 done');
   return errors;
+}
+
+// ───────────────────────────── 依赖图（调度面） ─────────────────────────────
+
+/**
+ * 跨行 DAG 校验（fold 后判定）：悬空引用 + 依赖环。
+ * 自引用属单行不变量，已在 validateTask 拦住；这里保留同规则以覆盖手写批次事件。
+ * 不校验 write_scopes 交集：路径是计划值，交集属开波期语义（见 ADR 2026-12-13）。
+ */
+export function validateDependencyGraph(rows) {
+  const byId = rows instanceof Map ? rows : new Map([...rows].map(row => [row.id, row]));
+  const problems = [];
+  for (const row of byId.values()) {
+    for (const dep of row.depends_on ?? []) {
+      if (dep === row.id) problems.push(`${row.id} 依赖自引用`);
+      else if (!byId.has(dep)) problems.push(`${row.id} 依赖不存在的任务 ${dep}（悬空引用）`);
+    }
+  }
+  const WHITE = 0, GREY = 1, BLACK = 2;
+  const color = new Map();
+  const stack = [];
+  const visit = id => {
+    const state = color.get(id) ?? WHITE;
+    if (state === BLACK) return;
+    if (state === GREY) {
+      problems.push(`依赖环：${[...stack.slice(stack.indexOf(id)), id].join(' → ')}`);
+      return;
+    }
+    color.set(id, GREY);
+    stack.push(id);
+    for (const dep of byId.get(id)?.depends_on ?? []) {
+      if (byId.has(dep)) visit(dep);
+    }
+    stack.pop();
+    color.set(id, BLACK);
+  };
+  for (const id of byId.keys()) visit(id);
+  return [...new Set(problems)];
+}
+
+/** 写域是否重叠：按路径段边界判定（`src/app` 与 `src/app2` 不相交），支持 `/**` 后缀。 */
+export function scopesOverlap(a, b) {
+  // 先去尾斜杠再去 `/**`：`src/a/**/` 与 `src/a/**` 必须归一到同一形态，否则假阴性。
+  const norm = scope => String(scope).replace(/\\/g, '/').replace(/^\.\//, '')
+    .replace(/\/+$/, '').replace(/\/\*\*$/, '');
+  const x = norm(a);
+  const y = norm(b);
+  if (!x || !y) return true; // 根/空路径 = 全域
+  return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
+}
+
+/**
+ * 可达性判定：在 `rows` 的依赖图上，`from` 沿 depends_on 边能否到达 `target`。
+ * 用于 `annotate` 的写入前成环预检——比「跑全图后按字符串过滤环」可靠：
+ * 全图可能已有别的环，DFS 染色顺序会把新环的节点提前染黑而漏报。
+ */
+function reaches(rows, from, target) {
+  const seen = new Set();
+  const stack = [from];
+  while (stack.length) {
+    const current = stack.pop();
+    if (current === target) return true;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    for (const dep of rows.get(current)?.depends_on ?? []) stack.push(dep);
+  }
+  return false;
+}
+
+/** 新增 `deps` 作为 `id` 的前序是否会成环：任一 dep 沿边可达 id 即成环。 */
+function wouldCreateCycle(rows, id, deps) {
+  return deps.filter(dep => dep === id || reaches(rows, dep, id));
+}
+
+/** 优先级 → ID 的确定性排序（P0 在前）。 */
+function byPriorityThenId(a, b) {
+  return (PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority)) ||
+    String(a.id).localeCompare(String(b.id));
+}
+
+/**
+ * 只读波次计划：fold → `todo` 且依赖全 `done` → 拓扑分层 → 按 `maxParallel` 与写域分组。
+ *
+ * 不写账本、不 spawn、不建 worktree：派发属 Lead / dev-team 的职责（见 ADR 2026-12-13）。
+ * `write_scopes` 缺失的任务按「写域未知」处理——独占一个波次，避免与任何任务并波。
+ */
+export function planDispatch(paths, { surface, maxParallel = 1, isolation = 'shared' } = {}) {
+  const state = fold(paths);
+  const problems = [...state.problems, ...validateDependencyGraph(state.rows)];
+  const limit = Math.max(1, Math.trunc(Number(maxParallel)) || 1);
+  const scope = surface ? sanitizeSurface(surface) : undefined;
+  const inScope = row => !scope || row._surface === scope;
+  const rows = [...state.rows.values()];
+  const doneIds = new Set(rows.filter(row => row.status === 'done').map(row => row.id));
+  const todo = rows.filter(row => row.status === 'todo' && inScope(row));
+  const inFlight = rows.filter(row => row.status === 'in_progress' && inScope(row));
+  const blocked = [];
+  const ready = new Map();
+  const todoIds = new Set(todo.map(row => row.id));
+  for (const row of todo) {
+    // 依赖只要「已 done」或「在本次 todo 集内」就可排进计划（跨波链路），
+    // 其余（在飞 / 别的面 / 悬空）只能等，落 blocked 并写明原因。
+    const waiting = (row.depends_on ?? []).filter(dep => !doneIds.has(dep) && !todoIds.has(dep));
+    if (waiting.length) {
+      blocked.push({ id: row.id, priority: row.priority, waiting_on: waiting, reason: '依赖不在本次计划面内（在飞任务或跨面任务）' });
+    } else {
+      ready.set(row.id, row);
+    }
+  }
+
+  const waves = [];
+  const scheduled = new Set();
+  let remaining = [...ready.values()];
+  const inFlightScopes = inFlight.flatMap(row => row.write_scopes ?? []);
+  while (remaining.length) {
+    const candidates = remaining
+      .filter(row => (row.depends_on ?? []).every(dep => doneIds.has(dep) || scheduled.has(dep)))
+      .sort(byPriorityThenId);
+    if (!candidates.length) break; // 剩余任务互相等待（环/跨面依赖），由 problems 与 blocked 暴露
+    const wave = [];
+    const usedScopes = [...inFlightScopes];
+    for (const row of candidates) {
+      if (wave.length >= limit) break;
+      const scopes = row.write_scopes ?? [];
+      if (!scopes.length) {
+        if (wave.length === 0) wave.push(row); // 写域未知 → 独占本波
+        break;
+      }
+      if (scopes.some(s => usedScopes.some(u => scopesOverlap(s, u)))) continue;
+      wave.push(row);
+      usedScopes.push(...scopes);
+    }
+    if (!wave.length) break;
+    for (const row of wave) scheduled.add(row.id);
+    waves.push({
+      wave: waves.length + 1,
+      tasks: wave.map(row => ({
+        id: row.id,
+        priority: row.priority,
+        title: row.title,
+        surface: row._surface,
+        depends_on: row.depends_on ?? [],
+        write_scopes: row.write_scopes ?? []
+      }))
+    });
+    remaining = remaining.filter(row => !scheduled.has(row.id));
+  }
+  for (const row of remaining) {
+    const waiting = (row.depends_on ?? []).filter(dep => !scheduled.has(dep));
+    blocked.push({
+      id: row.id,
+      priority: row.priority,
+      ...(waiting.length
+        ? { waiting_on: waiting, reason: '前序任务未能排进本次计划（自身被阻塞或不在本面），需先解决其阻塞' }
+        : { reason: '与在飞任务的写域冲突或依赖不可达（见 problems）' })
+    });
+  }
+
+  return {
+    model: readModel(paths),
+    read_only: true,
+    surface: scope ?? null,
+    max_parallel: limit,
+    isolation,
+    isolation_note: 'isolation 仅作建议回显；worktree 由 Lead 按并发度与共享设施竞争度显式决定',
+    waves,
+    blocked,
+    in_flight: inFlight.map(row => ({ id: row.id, owner: row.owner, surface: row._surface })),
+    problems
+  };
 }
 
 // ───────────────────────────── 租约（与 v2 同语义） ─────────────────────────────
@@ -655,13 +866,19 @@ function requireActiveRow(state, id) {
   return row;
 }
 
-export function recordTask(paths, { category, priority = 'P1', title, description, fingerprint, context, surface, release, sessionId }) {
+export function recordTask(paths, { category, priority = 'P1', title, description, fingerprint, context, surface, release, sessionId, dependsOn = [], writeScopes = [] }) {
   requireModel(paths, { write: true });
   if (!CATEGORIES.includes(category)) throw new Error(`category 必须是 ${CATEGORIES.join('|')}`);
   if (!PRIORITIES.includes(priority)) throw new Error(`priority 必须是 ${PRIORITIES.join('|')}`);
   if (!title || !title.trim()) throw new Error('title 必填');
   if (!fingerprint || !fingerprint.trim()) throw new Error('fingerprint 必填（用于去重）');
+  const deps = [...new Set(dependsOn)];
+  const scopes = [...new Set(writeScopes)];
   const state = fold(paths);
+  const missing = deps.filter(dep => !state.rows.has(dep));
+  if (missing.length) {
+    throw new Error(`depends_on 指向不存在的任务：${missing.join(', ')}（先登记前序任务，或登记后再用 annotate --depends-on 补齐）`);
+  }
   const now = new Date().toISOString();
   const existing = state.active.find(row =>
     row.metadata?.fingerprint === fingerprint && (row.status === 'todo' || row.status === 'in_progress'));
@@ -678,6 +895,8 @@ export function recordTask(paths, { category, priority = 'P1', title, descriptio
     created_at: now,
     metadata: { fingerprint, occurred_count: 1, ...(context ? { triage_context: context } : {}) },
     ...(description ? { description } : {}),
+    ...(deps.length ? { depends_on: deps } : {}),
+    ...(scopes.length ? { write_scopes: scopes } : {}),
     ...(sessionId ? { source_ref: sessionId } : {})
   };
   const errors = validateTask(row);
@@ -717,19 +936,30 @@ export function releaseTask(paths, { id, owner, surface }) {
   return { id, batchId, lease };
 }
 
-export function annotateTask(paths, { id, description, priority, surface }) {
+export function annotateTask(paths, { id, description, priority, dependsOn, surface }) {
   requireModel(paths, { write: true });
   const state = fold(paths);
-  requireActiveRow(state, id);
-  if (description === undefined && priority === undefined) throw new Error('annotate 至少提供 --description 或 --priority');
+  const row = requireActiveRow(state, id);
+  if (description === undefined && priority === undefined && dependsOn === undefined) {
+    throw new Error('annotate 至少提供 --description、--priority 或 --depends-on');
+  }
   if (priority !== undefined && !PRIORITIES.includes(priority)) throw new Error(`priority 必须是 ${PRIORITIES.join('|')}`);
+  if (dependsOn !== undefined) {
+    if (dependsOn.some(dep => !ID_RE.test(dep))) throw new Error('depends_on 含非法 ID');
+    const missing = dependsOn.filter(dep => !state.rows.has(dep));
+    if (missing.length) throw new Error(`depends_on 指向不存在的任务：${missing.join(', ')}`);
+    if (dependsOn.includes(id)) throw new Error('depends_on 不得自引用');
+    const cycles = wouldCreateCycle(state.rows, id, dependsOn);
+    if (cycles.length) throw new Error(`依赖边会成环：新增前序 ${cycles.join(', ')} 已（直接或间接）依赖 ${id}`);
+  }
   const now = new Date().toISOString();
   const { batchId } = appendEvent(paths, {
     kind: 'annotate',
     at: now,
     id,
     ...(description !== undefined ? { description } : {}),
-    ...(priority !== undefined ? { priority } : {})
+    ...(priority !== undefined ? { priority } : {}),
+    ...(dependsOn !== undefined ? { depends_on: dependsOn } : {})
   }, { surface });
   return { id, batchId };
 }
@@ -803,6 +1033,8 @@ export function lintV3(paths) {
   }
   const leaseProblems = leaseConsistency(paths, state.active);
   problems.push(...leaseProblems.problems);
+  // 调度面：跨行 DAG（悬空引用 + 环）。done 任务同样在 rows 里，故已闭环的依赖边仍可解析。
+  problems.push(...validateDependencyGraph(state.rows));
   const stems = new Map();
   for (const batch of state.batches) {
     const seen = stems.get(batch.batchId) ?? 0;
@@ -918,7 +1150,8 @@ export function archiveBatches(paths, { release, before, dryRun = false } = {}) 
 function formatRow(row) {
   const owner = row.owner ? ` @${row.owner}` : '';
   const surface = row._surface && row._surface !== 'legacy' ? ` ·${row._surface}` : '';
-  return `${row.id} [${row.priority}/${row.status}] ${row.category}${owner}${surface} — ${row.title}`;
+  const deps = row.depends_on?.length ? ` ⟸ ${row.depends_on.join(',')}` : '';
+  return `${row.id} [${row.priority}/${row.status}] ${row.category}${owner}${surface}${deps} — ${row.title}`;
 }
 
 export function listRows(paths, { surface } = {}) {
@@ -944,9 +1177,23 @@ export function main(argv = process.argv.slice(2)) {
     const i = rest.indexOf(`--${name}`);
     return i === -1 ? fallback : rest[i + 1];
   };
+  const hasFlag = name => rest.includes(`--${name}`);
+  // 缺值判定（仅对「值必为普通 token」的旗标用）：`--flag --other` 或 `--flag` 收尾即缺值。
+  // 不能塞进 arg()：`--title "--foo"` / `--evidence "--x 修复"` 这类以 `--` 开头的合法值会被吞。
+  const missingValue = name => {
+    const i = rest.indexOf(`--${name}`);
+    if (i === -1) return false;
+    const value = rest[i + 1];
+    return value === undefined || value.startsWith('--');
+  };
+  const csv = name => (arg(name) ?? '').split(',').map(s => s.trim()).filter(Boolean);
   const surface = arg('surface', process.env.PONY_BACKLOG_SURFACE);
   switch (command) {
     case 'record': {
+      if (missingValue('depends-on') || missingValue('write-scopes')) {
+        console.error('用法: backlog record --category <Defect|Task|Debt> --title <s> [--depends-on a,b] [--write-scopes p,q] [--surface <s>]');
+        return 2;
+      }
       const res = recordTask(paths, {
         category: arg('category', arg('type', 'Task')),
         priority: arg('priority', 'P1'),
@@ -955,7 +1202,9 @@ export function main(argv = process.argv.slice(2)) {
         fingerprint: arg('fingerprint', 'manual'),
         surface,
         release: arg('release'),
-        sessionId: arg('session', currentSessionId() ?? undefined)
+        sessionId: arg('session', currentSessionId() ?? undefined),
+        dependsOn: csv('depends-on'),
+        writeScopes: csv('write-scopes')
       });
       console.log(res.type === 'dedup'
         ? `[backlog] 去重命中：${res.row.id}（频次 ${res.row.metadata.occurred_count}，批次 ${res.batchId}）`
@@ -1019,10 +1268,15 @@ export function main(argv = process.argv.slice(2)) {
       return 0;
     }
     case 'annotate': {
+      if (missingValue('depends-on')) {
+        console.error('用法: backlog annotate <ID> [--description <s>] [--priority P0..P3] [--depends-on a,b|--depends-on ""]');
+        return 2;
+      }
       const res = annotateTask(paths, {
         id: rest[0],
         description: arg('description'),
         priority: arg('priority'),
+        dependsOn: hasFlag('depends-on') ? csv('depends-on') : undefined,
         surface
       });
       console.log(`[backlog] ${res.id} 已更新注释（批次 ${res.batchId}）`);
@@ -1040,6 +1294,33 @@ export function main(argv = process.argv.slice(2)) {
       console.log(`=== backlog (${rows.length} 条活跃${surface ? `，surface=${sanitizeSurface(surface)}` : ''}) ===`);
       for (const row of rows) console.log(formatRow(row));
       return 0;
+    }
+    case 'dispatch': {
+      const usage = '用法: backlog dispatch [--surface <s>] [--max-parallel N] [--isolation shared|branch|worktree]（只读计划器，不支持 --apply）';
+      if (hasFlag('apply')) {
+        console.error('[backlog] dispatch 是只读计划器：派发由 Lead / dev-team 执行（见 ADR 2026-12-13）');
+        return 2;
+      }
+      const known = new Set(['--surface', '--max-parallel', '--isolation']);
+      for (let i = 0; i < rest.length; i += 1) {
+        const token = rest[i];
+        if (!known.has(token) || rest[i + 1] === undefined || rest[i + 1].startsWith('--')) {
+          console.error(usage);
+          return 2;
+        }
+        i += 1;
+      }
+      const rawParallel = arg('max-parallel', '1');
+      const isolation = arg('isolation', 'shared');
+      if (!/^\d+$/.test(String(rawParallel)) || Number(rawParallel) < 1 ||
+          !['shared', 'branch', 'worktree'].includes(isolation)) {
+        console.error(usage);
+        return 2;
+      }
+      const plan = planDispatch(paths, { surface, maxParallel: Number(rawParallel), isolation });
+      console.log(JSON.stringify(plan, null, 2));
+      for (const problem of plan.problems) console.error(`[backlog-dispatch] ${problem}`);
+      return plan.problems.length ? 1 : 0;
     }
     case 'fold': {
       const state = fold(paths);
@@ -1122,7 +1403,7 @@ export function main(argv = process.argv.slice(2)) {
       return 1;
     }
     default:
-      console.log('用法: backlog {record|list [--surface <s>]|start|heartbeat|release|resolve|annotate|reap|fold|lint|doctor|archive [--release <v>] [--before <ISO>] [--dry-run]|verify-archive|batch {new|show}}');
+      console.log('用法: backlog {record [--depends-on a,b] [--write-scopes p,q]|list [--surface <s>]|dispatch [--surface <s>] [--max-parallel N] [--isolation shared|branch|worktree]|start|heartbeat|release|resolve|annotate [--depends-on a,b]|reap|fold|lint|doctor|archive [--release <v>] [--before <ISO>] [--dry-run]|verify-archive|batch {new|show}}');
       return 1;
   }
 }

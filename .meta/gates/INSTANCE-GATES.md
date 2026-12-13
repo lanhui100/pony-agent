@@ -33,7 +33,7 @@
 | 承诺 | 命令 | 命中判据 |
 |---|---|---|
 | 账本记录合法且跨归档/租约对账干净 | `bash .meta/gates/backlog-gate.sh` | `lint`（批次头/事件结构/时间单调/fold 不变量/状态字段合法性/租约-状态互斥/ID 唯一）+ `doctor`（ID 重复/孤儿租约/租约-状态互斥/归档清单）+ `verify-archive`（归档批次 sha256 封存） |
-| 门自己会拒绝非法样本 | `bash .meta/gates/backlog-gate.spec.sh` | P1–P3 放行（v3 单批次 / 双批次并集 / v2 过渡）+ N1–N8（批次头缺失 / 未知事件 / v2 缺 fingerprint / 归档被改动 / 归档未入清单 / 锁存而记录非 in_progress / 有 log 缺 MODEL / 无 node）+ H（pre-commit 接线：门在场放行 / 门缺失 fail-closed） |
+| 门自己会拒绝非法样本 | `bash .meta/gates/backlog-gate.spec.sh` | P1–P5 放行（v3 单批次 / 双批次并集 / v2 过渡 / 合法依赖边 + dispatch 链式分层与全 backlog 只读快照 / 在飞依赖进 blocked）+ N1–N12（批次头缺失 / 未知事件 / v2 缺 fingerprint / 归档被改动 / 归档未入清单 / 锁存而记录非 in_progress / 有 log 缺 MODEL / 无 node / 依赖悬空 / 依赖成环 / 依赖自引用 / dispatch --apply）+ H（pre-commit 接线：门在场放行 / 门缺失 fail-closed） |
 | 临时产物不进版本库、不驱动发布链 | `bash .meta/gates/scratch-hygiene.sh` | `.scratch/` 被 Git 跟踪 / 根 `.gitignore` 缺 `.scratch/` 声明 / 发布安装链引用 `.scratch` |
 | 本地 Git 三层守卫（暂存 / 推送 / 提交信息） | `bash scripts/git-guard.spec.sh` | 正负样本断言隔离在 mktemp 临时仓库内，不触碰真实 `.git` |
 

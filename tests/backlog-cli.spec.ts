@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   acquireLease,
+  annotateTask,
   archiveBatches,
   doctor,
   fold,
@@ -14,6 +15,7 @@ import {
   lintAll,
   lintV2,
   listRows,
+  planDispatch,
   readJsonl,
   readLease,
   reapStaleLeases,
@@ -22,6 +24,7 @@ import {
   releaseTask,
   resolveLedgerRoot,
   resolveTask,
+  scopesOverlap,
   startTask,
   validateTask,
   verifyArchive,
@@ -112,6 +115,135 @@ describe('记录校验（字段口径与 v2 一致）', () => {
   it('triage_context 超过 8KiB 被拒', () => {
     const row = baseTask({ metadata: { fingerprint: 'f', triage_context: { blob: 'x'.repeat(9000) } } });
     expect(validateTask(row).join()).toMatch(/超限/);
+  });
+
+  it('depends_on / write_scopes 类型与形状校验；缺省不出现即合法', () => {
+    expect(validateTask(baseTask())).toEqual([]);
+    expect(validateTask(baseTask({ depends_on: [], write_scopes: [] }))).toEqual([]);
+    expect(validateTask(baseTask({ depends_on: ['B002'], write_scopes: ['src/a/**'] }))).toEqual([]);
+    expect(validateTask(baseTask({ depends_on: ['B002', 'B002'] })).join()).toMatch(/不得重复/);
+    expect(validateTask(baseTask({ depends_on: ['x1'] })).join()).toMatch(/非法 ID/);
+    expect(validateTask(baseTask({ depends_on: ['B001'] })).join()).toMatch(/自引用/);
+    expect(validateTask(baseTask({ depends_on: 'B002' })).join()).toMatch(/字符串数组/);
+    expect(validateTask(baseTask({ write_scopes: ['/abs'] })).join()).toMatch(/仓内相对路径/);
+    expect(validateTask(baseTask({ write_scopes: ['a', 'a'] })).join()).toMatch(/不得重复/);
+  });
+});
+
+describe('调度面：依赖图与只读波次计划', () => {
+  function seedDag() {
+    seedV3();
+    const a = recordTask(paths, { category: 'Task', title: 'A', fingerprint: 'f-a', surface: 'tui', writeScopes: ['src/a/**'] });
+    const b = recordTask(paths, {
+      category: 'Task', title: 'B', fingerprint: 'f-b', priority: 'P0', surface: 'tui',
+      writeScopes: ['src/b/**'], dependsOn: [a.row.id]
+    });
+    const c = recordTask(paths, { category: 'Task', title: 'C', fingerprint: 'f-c', surface: 'tui', writeScopes: ['src/a/sub/**'] });
+    return { a: a.row.id, b: b.row.id, c: c.row.id };
+  }
+
+  it('链式依赖跨波分层：同面 todo 依赖可排进后续波，不等 done', () => {
+    const { a, b, c } = seedDag();
+    const before = planDispatch(paths, { surface: 'tui', maxParallel: 2 });
+    expect(before.read_only).toBe(true);
+    expect(before.problems).toEqual([]);
+    expect(before.blocked).toEqual([]);
+    // A 与 C 写域重叠（src/a vs src/a/sub）→ 不同波；B 依赖 A → 排在其后的波
+    expect(before.waves.map(wave => wave.tasks.map(task => task.id))).toEqual([[a], [b, c]]);
+    resolveTask(paths, { id: a, evidence: 'fixture' });
+    const after = planDispatch(paths, { surface: 'tui', maxParallel: 2 });
+    expect(after.blocked).toEqual([]);
+    expect(after.waves.map(wave => wave.tasks.map(task => task.id))).toEqual([[b, c]]);
+  });
+
+  it('依赖落在本次计划面之外（在飞 / 跨面）→ 进 blocked 并写明原因', () => {
+    seedV3();
+    seedBatch('20260101T000000Z-tui-abcd', [
+      {
+        kind: 'record',
+        at: '2026-01-01T00:00:01.000Z',
+        task: baseTask({
+          id: 'B900',
+          status: 'in_progress',
+          owner: 'lane-1',
+          touched_paths: ['src/x/a.rs'],
+          metadata: { fingerprint: 'f-inflight', occurred_count: 1 }
+        })
+      },
+      {
+        kind: 'record',
+        at: '2026-01-01T00:00:02.000Z',
+        task: baseTask({
+          id: 'B901',
+          metadata: { fingerprint: 'f-needs-inflight', occurred_count: 1 },
+          depends_on: ['B900']
+        })
+      }
+    ]);
+    const plan = planDispatch(paths, { surface: 'tui', maxParallel: 2 });
+    expect(plan.waves).toEqual([]);
+    expect(plan.blocked).toHaveLength(1);
+    expect(plan.blocked[0]).toMatchObject({ id: 'B901', waiting_on: ['B900'] });
+    expect(plan.blocked[0].reason).toMatch(/不在本次计划面内/);
+    expect(plan.in_flight).toEqual([{ id: 'B900', owner: 'lane-1', surface: 'tui' }]);
+  });
+
+  it('同写域任务不并波；max-parallel 限制每波任务数', () => {
+    seedV3();
+    const a = recordTask(paths, { category: 'Task', title: 'A', fingerprint: 'f-a', surface: 'tui', writeScopes: ['src/a/**'] });
+    recordTask(paths, { category: 'Task', title: 'C', fingerprint: 'f-c', surface: 'tui', writeScopes: ['src/a/sub/**'] });
+    const plan = planDispatch(paths, { surface: 'tui', maxParallel: 5 });
+    expect(plan.waves.length).toBe(2); // 写域重叠 → 串行
+    expect(plan.waves[0].tasks[0].id).toBe(a.row.id);
+    const single = planDispatch(paths, { surface: 'tui', maxParallel: 1 });
+    expect(single.waves.every(wave => wave.tasks.length === 1)).toBe(true);
+  });
+
+  it('写域缺失的任务独占一波，不与任何任务并波', () => {
+    seedV3();
+    recordTask(paths, { category: 'Task', title: 'no-scope', fingerprint: 'f-x', surface: 'tui' });
+    recordTask(paths, { category: 'Task', title: 'scoped', fingerprint: 'f-y', surface: 'tui', writeScopes: ['src/b/**'] });
+    const plan = planDispatch(paths, { surface: 'tui', maxParallel: 4 });
+    expect(plan.waves.length).toBe(2);
+    expect(plan.waves.every(wave => wave.tasks.length === 1)).toBe(true);
+  });
+
+  it('lint 抓悬空引用与依赖环；annotate 拒绝写出成环边', () => {
+    seedV3();
+    const a = recordTask(paths, { category: 'Task', title: 'A', fingerprint: 'f-a', surface: 'tui' });
+    const b = recordTask(paths, { category: 'Task', title: 'B', fingerprint: 'f-b', surface: 'tui', dependsOn: [a.row.id] });
+    expect(() => annotateTask(paths, { id: a.row.id, dependsOn: [b.row.id] })).toThrow(/成环/);
+    seedBatch('20260102T000000Z-tui-ef01', [
+      { kind: 'record', at: '2026-01-02T00:00:01.000Z', task: { ...baseTask({ id: 'B900' }), depends_on: ['B999'] } }
+    ]);
+    expect(lintAll(paths).problems.join()).toMatch(/悬空引用/);
+  });
+
+  it('scopesOverlap 按路径段边界判定，`/**` 与尾斜杠归一后比较', () => {
+    expect(scopesOverlap('src/app', 'src/app2')).toBe(false);
+    expect(scopesOverlap('src/app', 'src/app/x.rs')).toBe(true);
+    expect(scopesOverlap('src/a/**', 'src/a/b/**')).toBe(true);
+    expect(scopesOverlap('src/a/**/', 'src/a/b')).toBe(true); // 尾斜杠 + `/**` 归一
+    expect(scopesOverlap('crates/x/src', 'crates/y/src')).toBe(false);
+  });
+
+  it('旧环存在时，annotate 仍能拒绝新增成环边（可达性判定，不受染色顺序影响）', () => {
+    seedV3();
+    // 预置 B802 ↔ B803 旧环，B803 → B801
+    seedBatch('20260101T000000Z-tui-abcd', [
+      { kind: 'record', at: '2026-01-01T00:00:01.000Z', task: baseTask({ id: 'B801', metadata: { fingerprint: 'f-801', occurred_count: 1 } }) },
+      { kind: 'record', at: '2026-01-01T00:00:01.000Z', task: baseTask({ id: 'B802', depends_on: ['B803'], metadata: { fingerprint: 'f-802', occurred_count: 1 } }) },
+      { kind: 'record', at: '2026-01-01T00:00:01.000Z', task: baseTask({ id: 'B803', depends_on: ['B802', 'B801'], metadata: { fingerprint: 'f-803', occurred_count: 1 } }) }
+    ]);
+    // 新增 B801 → B802 会形成 B801→B802→B803→B801 新环，必须拒绝
+    expect(() => annotateTask(paths, { id: 'B801', dependsOn: ['B802'] })).toThrow(/成环/);
+    // 合法边不误拒：B802 已在 B803 的前序链上，给 B803 再挂 B801 不构成环（既有边）
+    expect(() => annotateTask(paths, { id: 'B803', dependsOn: ['B801'] })).not.toThrow();
+  });
+
+  it('write_scopes 拒绝 `..` 越界段', () => {
+    expect(validateTask(baseTask({ write_scopes: ['../outside'] })).join()).toMatch(/不得含/);
+    expect(validateTask(baseTask({ write_scopes: ['src/a/../b'] })).join()).toMatch(/不得含/);
   });
 });
 
@@ -443,6 +575,57 @@ describe('CLI 冒烟', () => {
       }
       expect(code).toBe(2);
     }
+  });
+
+  it('调度面参数缺值 / 非法一律 exit 2，不把下一个旗标当值', () => {
+    seedV3();
+    const record = recordTask(paths, { category: 'Task', title: 't', fingerprint: 'f-t', surface: 'tui' });
+    for (const args of [
+      ['record', '--category', 'Task', '--title', 'x', '--fingerprint', 'f-x', '--depends-on'],
+      ['record', '--category', 'Task', '--title', 'x', '--fingerprint', 'f-x', '--depends-on', '--title', 'y'],
+      ['record', '--category', 'Task', '--title', 'x', '--fingerprint', 'f-x', '--write-scopes', '--surface', 'tui'],
+      ['annotate', record.row.id, '--depends-on'],
+      ['annotate', record.row.id, '--depends-on', '--priority', 'P0'],
+      ['dispatch', '--apply'],
+      ['dispatch', '--max-parallel', '0'],
+      ['dispatch', '--max-parallel'],
+      ['dispatch', '--isolation', 'weird'],
+      ['dispatch', '--unknown', 'x']
+    ]) {
+      let code = 0;
+      try {
+        execFileSync(process.execPath, [SCRIPT, ...args], { cwd: path.resolve('.'), env: env(), encoding: 'utf8', stdio: 'pipe' });
+      } catch (error: any) {
+        code = error.status;
+      }
+      expect(code, `args: ${args.join(' ')}`).toBe(2);
+    }
+  });
+
+  it('dispatch 成功路径 exit 0 且输出计划 JSON', () => {
+    seedV3();
+    recordTask(paths, { category: 'Task', title: 'a', fingerprint: 'f-a', surface: 'tui', writeScopes: ['src/a/**'] });
+    const out = execFileSync(process.execPath, [SCRIPT, 'dispatch', '--surface', 'tui', '--max-parallel', '2'], {
+      cwd: path.resolve('.'), env: env(), encoding: 'utf8'
+    });
+    const plan = JSON.parse(out);
+    expect(plan.read_only).toBe(true);
+    expect(plan.waves).toHaveLength(1);
+    expect(plan.problems).toEqual([]);
+  });
+
+  it('以 `--` 开头的合法值不被缺值判定吞掉（dash 值回归）', () => {
+    seedV3();
+    const out = execFileSync(process.execPath, [
+      SCRIPT, 'record', '--category', 'Task', '--title', '--foo 修复', '--fingerprint', 'f-dash', '--surface', 'tui'
+    ], { cwd: path.resolve('.'), env: env(), encoding: 'utf8' });
+    expect(out).toMatch(/--foo 修复/);
+    const row = listRows(paths)[0];
+    expect(row.title).toBe('--foo 修复');
+    execFileSync(process.execPath, [SCRIPT, 'resolve', row.id, '--evidence', '--x 已修复'], {
+      cwd: path.resolve('.'), env: env(), encoding: 'utf8'
+    });
+    expect(fold(paths).done[0].evidence).toBe('--x 已修复');
   });
 });
 
