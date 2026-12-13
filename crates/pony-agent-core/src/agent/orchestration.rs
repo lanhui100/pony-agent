@@ -949,12 +949,10 @@ pub fn finish_subagent_run_with_output(
             if let Some(record) = runs.iter_mut().find(|run| run.session_id == session_id) {
                 record.status = status;
                 record.error = error.map(str::to_string);
-                if !status.is_running() {
-                    if record.finished_at_ms.is_none() {
-                        record.finished_at_ms = Some(now_unix_ms());
-                    }
-                } else {
+                if status.is_running() {
                     record.finished_at_ms = None;
+                } else if record.finished_at_ms.is_none() {
+                    record.finished_at_ms = Some(now_unix_ms());
                 }
                 if let Some(preview) = output_preview {
                     record.output_preview = Some(preview.to_string());
@@ -1192,6 +1190,46 @@ fn settle_background_subagent(
     }
 }
 
+fn run_turn_request_catching_panic(
+    engine: &dyn crate::agent::subagent_runtime::SubagentTurnEngine,
+    request: &crate::agent::subagent_runtime::SubagentRunRequest<'_>,
+    panic_prefix: &str,
+) -> Result<crate::agent::subagent_runtime::SubagentRunOutcome, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        engine.run_turn_request(request)
+    })) {
+        Ok(res) => res,
+        Err(payload) => Err(format_panic_error(panic_prefix, &*payload)),
+    }
+}
+
+fn emit_teammate_settlement(
+    target: &str,
+    stop_reason: &str,
+    output_preview: Option<String>,
+    error: Option<String>,
+) {
+    let Some(host) = teammate_host_session(target) else {
+        return;
+    };
+    let desc = TEAM_STATE
+        .teammates()
+        .as_ref()
+        .and_then(|m| m.get(target))
+        .map_or_else(|| target.to_string(), |m| m.name.clone());
+    let sid = teammate_session_id(target).unwrap_or_else(|| format!("teammate-{target}"));
+    record_teammate_settlement(SubagentSettlementNotice {
+        parent_session_id: host,
+        subagent_id: sid,
+        description: desc,
+        stop_reason: stop_reason.to_string(),
+        output_preview,
+        error,
+        settled_at_ms: now_unix_ms(),
+        actor_kind: Some(SettlementActorKind::Teammate),
+    });
+}
+
 pub fn subagent_in_workspace_with_cancellation(
     args: SubagentArgs,
     workspace_root: Option<&std::path::Path>,
@@ -1313,12 +1351,7 @@ pub fn subagent_in_workspace_with_cancellation(
                 role_preset: None,
                 peer_write_scopes: None,
             };
-            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                engine.run_turn_request(&request)
-            })) {
-                Ok(res) => res,
-                Err(payload) => Err(format_panic_error("subagent_panicked", &*payload)),
-            };
+            let result = run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked");
             settle_background_subagent(&bg_id, bg_parent_session_id.as_deref(), &bg_description, result);
         });
         return Ok(SubagentResult {
@@ -1358,13 +1391,7 @@ pub fn subagent_in_workspace_with_cancellation(
         role_preset: None,
         peer_write_scopes: None,
     };
-    let sync_result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        engine.run_turn_request(&request)
-    })) {
-        Ok(res) => res,
-        Err(payload) => Err(format_panic_error("subagent_panicked", &*payload)),
-    };
-    match sync_result {
+    match run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked") {
         Ok(outcome) => {
             // P2：引擎回传真实会话 id 时以它为准（Stub 引擎可能忽略预分配 id）；
             // 为空才回落预分配值，保证返回值永远可检索。
@@ -2736,13 +2763,7 @@ pub fn drive_teammate_turn_in(
                 role_preset: None,
                 peer_write_scopes: None,
             };
-            let run_res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                engine.run_turn_request(&request)
-            })) {
-                Ok(res) => res,
-                Err(payload) => Err(format_panic_error("teammate_panicked", &*payload)),
-            };
-            match run_res {
+            match run_turn_request_catching_panic(engine.as_ref(), &request, "teammate_panicked") {
                 Ok(outcome) => {
                     // W3：成功 turn 的会话 id 登记进进程内可见性缓存（失败路径不写：避免
                     // `/agents` 把一次失败的孤儿会话当成可进入的子会话）。
@@ -2769,27 +2790,12 @@ pub fn drive_teammate_turn_in(
                             mode: Some(MessageDeliveryMode::Queue),
                         });
                         if !requeued {
-                            if let Some(host) = teammate_host_session(target) {
-                                let desc = TEAM_STATE
-                                    .teammates()
-                                    .as_ref()
-                                    .and_then(|m| m.get(target))
-                                    .map(|m| m.name.clone())
-                                    .unwrap_or_else(|| target.to_string());
-                                let sid = teammate_session_id(target)
-                                    .unwrap_or_else(|| format!("teammate-{target}"));
-                                record_teammate_settlement(SubagentSettlementNotice {
-                                    parent_session_id: host,
-                                    subagent_id: sid,
-                                    description: desc,
-                                    stop_reason: classify_subagent_stop_reason(Some(&err))
-                                        .to_string(),
-                                    output_preview: None,
-                                    error: Some(err.clone()),
-                                    settled_at_ms: now_unix_ms(),
-                                    actor_kind: Some(SettlementActorKind::Teammate),
-                                });
-                            }
+                            emit_teammate_settlement(
+                                target,
+                                classify_subagent_stop_reason(Some(&err)),
+                                None,
+                                Some(err.clone()),
+                            );
                         }
                     }
                     return Err(err);
@@ -2830,29 +2836,12 @@ pub fn drive_teammate_turn_in(
             mode: Some(MessageDeliveryMode::Queue),
         });
         if engine_was_wired {
-            if let Some(host) = teammate_host_session(target) {
-                let desc = TEAM_STATE
-                    .teammates()
-                    .as_ref()
-                    .and_then(|m| m.get(target))
-                    .map(|m| m.name.clone())
-                    .unwrap_or_else(|| target.to_string());
-                let sid = teammate_session_id(target)
-                    .unwrap_or_else(|| format!("teammate-{target}"));
-                record_teammate_settlement(SubagentSettlementNotice {
-                    parent_session_id: host,
-                    subagent_id: sid,
-                    description: desc,
-                    stop_reason: "completed".to_string(),
-                    output_preview: truncate_preview(
-                        &final_reply,
-                        SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS,
-                    ),
-                    error: None,
-                    settled_at_ms: now_unix_ms(),
-                    actor_kind: Some(SettlementActorKind::Teammate),
-                });
-            }
+            emit_teammate_settlement(
+                target,
+                "completed",
+                truncate_preview(&final_reply, SUBAGENT_OUTPUT_PREVIEW_MAX_CHARS),
+                None,
+            );
         }
     }
 

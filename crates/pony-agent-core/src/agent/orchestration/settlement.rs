@@ -293,12 +293,19 @@ pub fn format_subagent_settlement_message(notices: &[SubagentSettlementNotice]) 
     out.trim_end().to_string()
 }
 
-fn record_settlement_inner(notice: SubagentSettlementNotice, push_to_lead_inbox: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeadInboxDelivery {
+    AlsoEnqueue,
+    TimelineOnly,
+}
+
+fn record_settlement_inner(notice: SubagentSettlementNotice, delivery: LeadInboxDelivery) {
     let parent = notice.parent_session_id.trim().to_string();
     if parent.is_empty() {
         return;
     }
-    let inbox_line = push_to_lead_inbox.then(|| format_single_settlement_line(&notice));
+    let inbox_line =
+        (delivery == LeadInboxDelivery::AlsoEnqueue).then(|| format_single_settlement_line(&notice));
     {
         let mut lock = TEAM_STATE.subagent_settlements();
         let map = lock.get_or_insert_with(HashMap::new);
@@ -323,13 +330,13 @@ fn record_settlement_inner(notice: SubagentSettlementNotice, push_to_lead_inbox:
 
 /// 记录一条后台子智能体结算通知，同步写入父会话唤醒队列、`lead` 收件箱，并触发团队活动边沿。
 pub fn record_subagent_settlement(notice: SubagentSettlementNotice) {
-    record_settlement_inner(notice, true);
+    record_settlement_inner(notice, LeadInboxDelivery::AlsoEnqueue);
 }
 
 /// 记录一条队友轮次结算通知，仅写入父会话唤醒/时间线队列并触发团队活动边沿
 /// （队友回执已由 `send_message(target: "lead", ...)` 单独投递，避免 Lead 收件箱双倍重复）。
 pub(super) fn record_teammate_settlement(notice: SubagentSettlementNotice) {
-    record_settlement_inner(notice, false);
+    record_settlement_inner(notice, LeadInboxDelivery::TimelineOnly);
 }
 
 /// 取出并清空指定父会话名下尚未消费的全部后台子智能体/队友结算通知。
