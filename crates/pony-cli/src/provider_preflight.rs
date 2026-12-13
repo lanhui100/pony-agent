@@ -470,6 +470,8 @@ mod tests {
             upstream_policy: Default::default(),
             selected_provider_id: Some("provider-openai".to_string()),
             failover_provider_ids: vec![],
+            preferred_model_ids: vec![],
+            delegation_pool: vec![],
             providers: vec![
                 sample_provider("provider-openai", "OpenAI", false, vec![]),
                 sample_provider("provider-deepseek", "DeepSeek", true, vec![]),
@@ -613,6 +615,8 @@ mod tests {
         let view = ProviderRegistryView {
             upstream_policy: Default::default(),
             failover_provider_ids: vec![],
+            preferred_model_ids: vec![],
+            delegation_pool: vec![],
             selected_provider_id: Some("provider-openai".to_string()),
             providers: vec![
                 sample_provider("provider-openai", "OpenAI", false, vec![]),
@@ -649,6 +653,8 @@ mod tests {
         let view = ProviderRegistryView {
             upstream_policy: Default::default(),
             failover_provider_ids: vec![],
+            preferred_model_ids: vec![],
+            delegation_pool: vec![],
             selected_provider_id: None,
             providers: vec![
                 sample_provider("provider-a", "Shared", true, vec![]),

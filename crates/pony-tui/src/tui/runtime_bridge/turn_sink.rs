@@ -532,6 +532,7 @@ pub(crate) fn sync_state_with_registry(state: &mut TuiState) {
     }
     let registry = state.registry_store();
     let view = registry.load_view();
+    crate::sync_model_preferences_from_view(state, &view);
     if let Some(p) = view.providers.iter().find(|p| p.id == state.current_provider_id) {
         if let Some(sel) = p.selected_model_id.as_ref() {
             if p.models.iter().any(|m| &m.id == sel) {

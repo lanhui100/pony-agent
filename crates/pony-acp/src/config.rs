@@ -173,7 +173,7 @@ impl std::error::Error for AcpConfigError {}
 /// 必须是**绝对路径**；目录不存在时由 [`save_agents`] 创建。
 pub fn agents_file_path() -> PathBuf {
     // `dirs::config_dir()` 在 Linux = `$XDG_CONFIG_HOME`（缺省 `$HOME/.config`），
-    // 与 `providers.json` / `model-preferences.json` 同一解析口径（单一真值，不另立名单）。
+    // 与 `providers.json` 同一解析口径（单一真值，不另立名单）。
     // B230：Windows 的 `dirs::config_dir()` = KnownFolder(RoamingAppData)，忽略 XDG；而本仓
     // ACP 清单的冻结契约就是「经 `$XDG_CONFIG_HOME/pony-agent/acp-agents.json` 发现」。
     // 故显式优先读已有的 `XDG_CONFIG_HOME`（不新增 env 变量），让契约在 Windows 上同样成立，

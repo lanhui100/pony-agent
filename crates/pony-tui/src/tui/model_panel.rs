@@ -19,7 +19,7 @@ fn preferred_count(state: &TuiState) -> usize {
     state
         .model_list
         .iter()
-        .filter(|item| state.model_preferences.is_preferred(&item.id))
+        .filter(|item| is_model_preferred(state, &item.id))
         .count()
 }
 
@@ -45,4 +45,25 @@ pub fn model_panel_index_of(state: &TuiState, id: &str) -> Option<usize> {
         .iter()
         .position(|item| item.id == id)
         .map(|pos| preferred.len() + pos)
+}
+/// 从 `providers.json` 视图同步默认模型、优选列表与委派池到 TUI 状态。
+pub fn sync_model_preferences_from_view(
+    state: &mut TuiState,
+    view: &pony_agent_core::agent::config::ProviderRegistryView,
+) {
+    state.default_model_id = view
+        .active_default_model_id()
+        .map(str::to_string);
+    state.preferred_model_ids.clone_from(&view.preferred_model_ids);
+    state.delegation_pool.clone_from(&view.delegation_pool);
+}
+
+pub fn is_model_preferred(state: &TuiState, model_id: &str) -> bool {
+    let needle = model_id.trim();
+    !needle.is_empty() && state.preferred_model_ids.iter().any(|id| id.trim() == needle)
+}
+
+pub fn is_model_in_delegation_pool(state: &TuiState, model_id: &str) -> bool {
+    let needle = model_id.trim();
+    !needle.is_empty() && state.delegation_pool.iter().any(|id| id.trim() == needle)
 }

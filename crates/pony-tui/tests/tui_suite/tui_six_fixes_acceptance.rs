@@ -7,7 +7,7 @@
 use pony_tui as tui;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use pony_agent_core::agent::model_preferences::ModelPreferencesStore;
+use pony_agent_core::agent::config::ProviderRegistryStore;
 use ratatui::backend::TestBackend;
 use ratatui::style::Modifier;
 use ratatui::Terminal;
@@ -268,40 +268,65 @@ fn mouse_hit_test_and_highlight_agree_on_cjk_columns() {
 
 // ── #3 模型面板：Ctrl+D 默认 / Ctrl+F 优选 / 优选栏前置 ──────────────────────
 
+fn seed_test_registry(path: &std::path::Path) -> ProviderRegistryStore {
+    let _ = std::fs::create_dir_all(path.parent().unwrap());
+    let json = r#"{
+  "providers": [
+    {
+      "id": "provider-test",
+      "name": "TestProvider",
+      "protocol": "openai-completions",
+      "base_url": "https://example.invalid/v1",
+      "api_key_env_var": "TEST_API_KEY",
+      "models": [
+        { "id": "alpha", "name": "Model Alpha", "model": "alpha", "temperature": 0.2, "maxOutputTokens": 4096 },
+        { "id": "beta", "name": "Model Beta", "model": "beta", "temperature": 0.2, "maxOutputTokens": 4096 }
+      ],
+      "selected_model_id": "alpha"
+    }
+  ],
+  "selected_provider_id": "provider-test"
+}"#;
+    std::fs::write(path, json).expect("write test providers.json");
+    ProviderRegistryStore::with_path(path)
+}
+
 #[test]
 fn model_panel_shortcuts_persist_default_and_preferred_to_disk() {
     let dir = std::env::temp_dir().join(format!("pony-six-fixes-{}", std::process::id()));
-    let path = dir.join("model-preferences.json");
-    let store = ModelPreferencesStore::with_path(&path);
+    let path = dir.join("providers.json");
+    let store = seed_test_registry(&path);
 
     let mut state = tui::TuiState::default();
+    state.current_provider_id = "provider-test".to_string();
     state.model_list = vec![model("alpha", "Model Alpha"), model("beta", "Model Beta")];
     state.selected_model_index = 1;
 
-    // Ctrl+D：设默认 + 落盘 + 同步 state
+    // Ctrl+D：设默认 + 落盘 providers.json + 同步 state
     assert!(tui::apply_model_panel_shortcut(
         &mut state,
         &key(KeyCode::Char('d'), KeyModifiers::CONTROL),
         &store
     ));
-    assert_eq!(store.load().default_model.as_deref(), Some("beta"));
-    assert_eq!(state.model_preferences.default_model.as_deref(), Some("beta"));
+    assert_eq!(store.load_view().active_default_model_id(), Some("beta"));
+    assert_eq!(state.default_model_id.as_deref(), Some("beta"));
     assert_eq!(state.model, "beta", "设为默认同时应切换当前模型");
 
-    // Ctrl+F：切换优选 + 落盘；再按一次取消（幂等对）
+    // Ctrl+F：切换优选 + 落盘 providers.json；再按一次取消（幂等对）
     assert!(tui::apply_model_panel_shortcut(
         &mut state,
         &key(KeyCode::Char('f'), KeyModifiers::CONTROL),
         &store
     ));
-    assert_eq!(store.load().preferred, vec!["beta".to_string()]);
-    assert!(state.model_preferences.is_preferred("beta"));
+    assert_eq!(store.load_view().preferred_model_ids, vec!["beta".to_string()]);
+    assert!(state.preferred_model_ids.iter().any(|id| id == "beta"));
     assert!(tui::apply_model_panel_shortcut(
         &mut state,
         &key(KeyCode::Char('f'), KeyModifiers::CONTROL),
         &store
     ));
-    assert!(store.load().preferred.is_empty());
+    assert!(store.load_view().preferred_model_ids.is_empty());
+    store.validate_disk_file().expect("providers.json must pass strict validation");
 
     // 裸 d / f 不是面板快捷键（不能被吞掉）。
     assert!(!tui::apply_model_panel_shortcut(
@@ -319,8 +344,8 @@ fn model_panel_lists_preferred_section_before_full_list() {
     state.add_user_message("x");
     state.mode = tui::InteractionMode::SelectingModel;
     state.model_list = vec![model("alpha", "Model Alpha"), model("beta", "Model Beta")];
-    state.model_preferences.preferred = vec!["beta".to_string()];
-    state.model_preferences.default_model = Some("alpha".to_string());
+    state.preferred_model_ids = vec!["beta".to_string()];
+    state.default_model_id = Some("alpha".to_string());
 
     let buf = screen(&mut state, 120, 40);
     let lines = line_texts(&buf);
@@ -356,7 +381,7 @@ fn model_panel_lists_preferred_section_before_full_list() {
 fn model_panel_preferred_rows_are_navigable_and_selectable() {
     let mut state = tui::TuiState::default();
     state.model_list = vec![model("alpha", "Model Alpha"), model("beta", "Model Beta")];
-    state.model_preferences.preferred = vec!["beta".to_string()];
+    state.preferred_model_ids = vec!["beta".to_string()];
     state.mode = tui::InteractionMode::SelectingModel;
 
     // ↑ 能进入优选行，↵ 确认优选模型（回归：旧实现优选行仅展示、不可选中）。
@@ -391,7 +416,7 @@ fn model_panel_preferred_row_highlight_follows_selection() {
     state.add_user_message("x");
     state.mode = tui::InteractionMode::SelectingModel;
     state.model_list = vec![model("alpha", "Model Alpha"), model("beta", "Model Beta")];
-    state.model_preferences.preferred = vec!["beta".to_string()];
+    state.preferred_model_ids = vec!["beta".to_string()];
     state.selected_model_index = 0; // 优选行 beta
 
     let buf = screen(&mut state, 120, 40);
@@ -434,7 +459,7 @@ fn model_panel_preferred_and_full_list_have_one_blank_row_between() {
     state.add_user_message("x");
     state.mode = tui::InteractionMode::SelectingModel;
     state.model_list = vec![model("alpha", "Model Alpha"), model("beta", "Model Beta")];
-    state.model_preferences.preferred = vec!["beta".to_string()];
+    state.preferred_model_ids = vec!["beta".to_string()];
 
     let buf = screen(&mut state, 120, 40);
     let lines = line_texts(&buf);
@@ -457,8 +482,8 @@ fn model_panel_preferred_and_full_list_have_one_blank_row_between() {
 #[test]
 fn model_panel_ctrl_f_reanchors_selection_to_same_model() {
     let dir = std::env::temp_dir().join(format!("pony-model-panel-reanchor-{}", std::process::id()));
-    let path = dir.join("model-preferences.json");
-    let store = ModelPreferencesStore::with_path(&path);
+    let path = dir.join("providers.json");
+    let store = seed_test_registry(&path);
 
     let mut state = tui::TuiState::default();
     state.model_list = vec![model("alpha", "Model Alpha"), model("beta", "Model Beta")];
@@ -495,9 +520,7 @@ fn model_panel_ctrl_p_toggles_delegation_pool_and_renders_tier_badge() {
         std::process::id()
     ));
     let _ = std::fs::remove_file(&path);
-    let store = pony_agent_core::agent::model_preferences::ModelPreferencesStore::with_path(
-        path.clone(),
-    );
+    let store = seed_test_registry(&path);
 
     let mut state = tui::TuiState::default();
     state.current_provider_id = "provider-openai".to_string();
@@ -514,11 +537,11 @@ fn model_panel_ctrl_p_toggles_delegation_pool_and_renders_tier_badge() {
         &store,
     ));
     assert_eq!(
-        state.model_preferences.delegation_pool,
+        state.delegation_pool,
         vec!["provider-openai/gpt-mini".to_string()]
     );
     assert_eq!(
-        store.load().delegation_pool,
+        store.load_view().delegation_pool,
         vec!["provider-openai/gpt-mini".to_string()]
     );
 
@@ -535,14 +558,14 @@ fn model_panel_ctrl_p_toggles_delegation_pool_and_renders_tier_badge() {
             "provider-openai/gpt-mini".to_string(),
         ])
         .expect("seed aliases");
-    state.model_preferences = store.load();
+    state.delegation_pool = store.load_view().delegation_pool;
     assert!(tui::apply_model_panel_shortcut(
         &mut state,
         &key(KeyCode::Char('p'), KeyModifiers::CONTROL),
         &store,
     ));
-    assert!(state.model_preferences.delegation_pool.is_empty());
-    assert!(store.load().delegation_pool.is_empty());
+    assert!(state.delegation_pool.is_empty());
+    assert!(store.load_view().delegation_pool.is_empty());
 
     // 空列表时 Ctrl+P 仍应消费按键而不崩溃
     state.model_list.clear();

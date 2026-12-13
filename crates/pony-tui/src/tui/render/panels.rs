@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 
 use crate::tui::{
-    CARET, GLYPH_BLOCKED, GLYPH_CHECK, KeyCode, KeyModifiers, ModelItem, ModelPreferencesStore,
+    CARET, GLYPH_BLOCKED, GLYPH_CHECK, KeyCode, KeyModifiers, ModelItem, ProviderRegistryStore,
     PermissionChoice, PermissionMode, RAIL, TuiState, TuiTaskStatus, ask_pulse_glyph, blank,
     ellipsize_width, faint, format_context_window, model_panel_index_of, model_panel_item_at,
     pad_display, resume_list, session_tail, str_width, theme, truncate_chars, truncate_width,
@@ -106,8 +106,8 @@ fn delegation_pool_qualified_id(state: &TuiState, item_id: &str) -> String {
 
 pub(crate) fn is_item_in_delegation_pool(state: &TuiState, item: &ModelItem) -> bool {
     let qualified = delegation_pool_qualified_id(state, &item.id);
-    state.model_preferences.is_in_delegation_pool(&qualified)
-        || state.model_preferences.is_in_delegation_pool(&item.id)
+    crate::is_model_in_delegation_pool(state, &qualified)
+        || crate::is_model_in_delegation_pool(state, &item.id)
 }
 
 fn format_model_tier_badge(tier: super::super::ModelTier) -> &'static str {
@@ -127,10 +127,10 @@ pub(crate) fn model_badges(state: &TuiState, item: &ModelItem) -> String {
     if is_item_in_delegation_pool(state, item) {
         parts.push("委派池".to_string());
     }
-    if state.model_preferences.default_model.as_deref() == Some(item.id.as_str()) {
+    if state.default_model_id.as_deref() == Some(item.id.as_str()) {
         parts.push("默认".to_string());
     }
-    if state.model_preferences.is_preferred(&item.id) {
+    if crate::is_model_preferred(state, &item.id) {
         parts.push("优选".to_string());
     }
     if item.id == state.model {
@@ -155,7 +155,7 @@ pub(crate) fn model_preferred_items(state: &TuiState) -> Vec<ModelItem> {
     state
         .model_list
         .iter()
-        .filter(|item| state.model_preferences.is_preferred(&item.id))
+        .filter(|item| crate::is_model_preferred(state, &item.id))
         .cloned()
         .collect()
 }
@@ -167,7 +167,7 @@ pub(crate) fn model_preferred_items(state: &TuiState) -> Vec<ModelItem> {
 pub fn apply_model_panel_shortcut(
     state: &mut TuiState,
     key: &crossterm::event::KeyEvent,
-    store: &ModelPreferencesStore,
+    store: &ProviderRegistryStore,
 ) -> bool {
     if !key.modifiers.contains(KeyModifiers::CONTROL) {
         return false;
@@ -183,9 +183,11 @@ pub fn apply_model_panel_shortcut(
         return true;
     };
     if is_set_default {
-        match store.set_default_model(&item.id) {
-            Ok(prefs) => {
-                state.model_preferences = prefs;
+        let provider_id = (!state.current_provider_id.trim().is_empty())
+            .then_some(state.current_provider_id.as_str());
+        match store.set_default_model(provider_id, &item.id) {
+            Ok(view) => {
+                crate::sync_model_preferences_from_view(state, &view);
                 state.model.clone_from(&item.id);
                 state.status_text = format!("默认模型已设为 {}", model_display_name(&item));
             }
@@ -197,7 +199,7 @@ pub fn apply_model_panel_shortcut(
         let qualified = delegation_pool_qualified_id(state, &item.id);
         let currently_in_pool = is_item_in_delegation_pool(state, &item);
         let result = if currently_in_pool {
-            let latest = store.load();
+            let latest = store.load_view();
             let next: Vec<String> = latest
                 .delegation_pool
                 .into_iter()
@@ -206,13 +208,13 @@ pub fn apply_model_panel_shortcut(
                     trimmed != qualified && trimmed != item.id
                 })
                 .collect();
-            store.set_delegation_pool(next).map(|prefs| (prefs, false))
+            store.set_delegation_pool(next).map(|view| (view, false))
         } else {
-            store.toggle_delegation_pool(&qualified)
+            store.toggle_delegation_pool_model(&qualified)
         };
         match result {
-            Ok((prefs, now_in_pool)) => {
-                state.model_preferences = prefs;
+            Ok((view, now_in_pool)) => {
+                crate::sync_model_preferences_from_view(state, &view);
                 state.status_text = if now_in_pool {
                     format!("已加入委派池：{}", model_display_name(&item))
                 } else {
@@ -223,9 +225,9 @@ pub fn apply_model_panel_shortcut(
         }
         return true;
     }
-    match store.toggle_preferred(&item.id) {
-        Ok((prefs, now_preferred)) => {
-            state.model_preferences = prefs;
+    match store.toggle_preferred_model(&item.id) {
+        Ok((view, now_preferred)) => {
+            crate::sync_model_preferences_from_view(state, &view);
             // 优选栏行数 ±1 会平移统一索引空间：把选中重锚回同一模型，避免快捷键连按时漂移。
             if let Some(index) = model_panel_index_of(state, &item.id) {
                 state.selected_model_index = index;

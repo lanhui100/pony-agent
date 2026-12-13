@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::tui::{
     AddingProviderStep, ArchiveToggle, AskSubmitVerdict, ChatMessage, InteractionMode, MessageRole,
-    ModelPreferencesStore, NextQuestion, PermissionChoice, ProviderRegistryStore, SelectionReset,
+    NextQuestion, PermissionChoice, ProviderRegistryStore, SelectionReset,
     UiEvent, apply_approval_decision, apply_model_panel_shortcut, ask_answer_values,
     ask_selected_index, ask_submit_verdict, dispatch_approval_resume, enter_teammate_session,
     highlighted_session_id, model_items_for_provider, now_epoch_ms, persist_tui_preferences,
@@ -201,10 +201,11 @@ if ctx.state.mode == InteractionMode::EditingModelWindow {
 
 if ctx.state.mode == InteractionMode::SelectingModel {
     // Ctrl+D（设默认）/ Ctrl+F（切换优选）是「写盘」动作，走独立可测函数。
+    let registry_store = ctx.state.registry_store();
     if apply_model_panel_shortcut(
         &mut ctx.state,
         &key,
-        &ModelPreferencesStore::new(),
+        &registry_store,
     ) {
         return KeyFlow::ContinueLoop;
     }

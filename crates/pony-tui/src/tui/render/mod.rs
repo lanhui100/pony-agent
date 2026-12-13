@@ -882,7 +882,7 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
             selected.saturating_sub(pref_count),
             shown,
         );
-        let pool_count = state.model_preferences.delegation_pool.len();
+        let pool_count = state.delegation_pool.len();
         let pool_suffix = if pool_count > 0 {
             format!(" · 委派池 {pool_count}")
         } else {
@@ -893,13 +893,13 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
                 "模型 · {}/{} · 优选 {}{}",
                 selected + 1,
                 total,
-                state.model_preferences.preferred.len(),
+                state.preferred_model_ids.len(),
                 pool_suffix
             )
         } else {
             format!(
                 "模型 · 优选 {}{}",
-                state.model_preferences.preferred.len(),
+                state.preferred_model_ids.len(),
                 pool_suffix
             )
         };

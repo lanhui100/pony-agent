@@ -89,9 +89,9 @@ fn fixture(tag: &str) -> (std::path::PathBuf, String) {
                     "capabilityPreset": "open-ai-chat"
                 }
             ],
-            "selectedModelId": "model-declared"
+            "selected_model_id": "model-declared"
         }],
-        "selectedProviderId": "provider-demo"
+        "selected_provider_id": "provider-demo"
     });
     std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).expect("write fixture");
     (path, "provider-demo".to_string())

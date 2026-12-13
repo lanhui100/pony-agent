@@ -17,7 +17,6 @@ pub mod harness_mode;
 pub mod hooks;
 pub mod input;
 pub mod metrics_snapshot;
-pub mod model_preferences;
 pub mod path_auth;
 pub mod present;
 pub mod provider_types;

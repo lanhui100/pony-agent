@@ -1,7 +1,6 @@
 import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
 import type {
-  ModelPreferences,
   ProviderAuthType,
   ProviderCapabilityPresetId,
   ProviderConfig,
@@ -923,26 +922,17 @@ export const useProviderStore = defineStore("providers", {
           ...registry,
           providers: registry.providers.map(normalizeProvider),
         };
+        this.delegationPool = Array.isArray(registry.delegationPool)
+          ? registry.delegationPool.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0,
+            )
+          : [];
         this.syncReasoningEffortFromCurrentModel();
-        await this.loadModelPreferences();
       } catch (error) {
         this.selectedReasoningEffort = null;
         this.error = `加载模型配置失败：${String(error)}`;
       } finally {
         this.loading = false;
-      }
-    },
-    async loadModelPreferences() {
-      if (!isTauriAvailable()) {
-        return;
-      }
-      try {
-        const prefs = await safeInvoke<ModelPreferences>("load_model_preferences");
-        this.delegationPool = Array.isArray(prefs?.delegationPool)
-          ? prefs.delegationPool.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-          : [];
-      } catch {
-        // 模型偏好读取失败不阻塞主配置页加载
       }
     },
     isInDelegationPool(
@@ -963,14 +953,20 @@ export const useProviderStore = defineStore("providers", {
         : [...this.delegationPool, canonicalDelegationPoolSelector(providerId, model)];
       if (!isTauriAvailable()) {
         this.delegationPool = next;
+        if (this.registry) {
+          this.registry.delegationPool = next;
+        }
         return !currentlyInPool;
       }
-      const saved = await safeInvoke<ModelPreferences>("save_delegation_pool", {
+      const saved = await safeInvoke<ProviderRegistry>("save_delegation_pool", {
         models: next,
       });
       this.delegationPool = Array.isArray(saved?.delegationPool)
         ? saved.delegationPool.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
         : [];
+      if (this.registry) {
+        this.registry.delegationPool = this.delegationPool;
+      }
       return !currentlyInPool;
     },
     async saveRegistry(options: { silent?: boolean } = {}) {

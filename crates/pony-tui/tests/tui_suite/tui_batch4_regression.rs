@@ -122,6 +122,8 @@ fn registry_view(provider_ids: &[&str]) -> ProviderRegistryView {
         // PA-172 §2.2 additive 字段（编译衍生补齐；本夹具不测策略面）。
         upstream_policy: Default::default(),
         failover_provider_ids: Vec::new(),
+        preferred_model_ids: Vec::new(),
+        delegation_pool: Vec::new(),
         providers: provider_ids
             .iter()
             .map(|id| empty_provider(id))
@@ -335,9 +337,9 @@ fn n17e_discovery_roundtrip_on_disk_keeps_user_declared_window() {
                     "capabilityPreset": "open-ai-chat"
                 }
             ],
-            "selectedModelId": "m-declared"
+            "selected_model_id": "m-declared"
         }],
-        "selectedProviderId": "pdisk"
+        "selected_provider_id": "pdisk"
     });
     std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).expect("write fixture");
 

@@ -169,7 +169,6 @@ pub fn run() {
             settings::fetch_provider_models,
             settings::get_service_api_key,
             settings::set_service_api_key,
-            settings::load_model_preferences,
             settings::save_delegation_pool,
             capability::list_available_tools,
             capability::list_capability_sources,
