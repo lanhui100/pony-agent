@@ -293,7 +293,7 @@ impl GovernedPolicyEvaluator {
         workspace_root: Option<&str>,
         tool_authorization_mode: Option<&str>,
         json_arguments: &Value,
-        harness_mode: pony_protocol::harness_mode::HarnessMode,
+        _harness_mode: pony_protocol::harness_mode::HarnessMode,
     ) -> PermissionDecision {
         // 0. P1-1：会话级工具白名单/黑名单优先于 Ask 挂起（禁止后台 Worker 直接触发人工交互工具）。
         if let (Some(reg), Some(sid)) = (self.session_policies.as_ref(), session_id) {
@@ -372,7 +372,7 @@ impl GovernedPolicyEvaluator {
         // 唯一机制（自锁死防护）。
         let is_exit_plan_mode = descriptor.identity.primitive_name == TOOL_PLAN_CONTROL;
         // 例外二：宿主 Ask（`WaitingHost`）在步骤 1 已提前返回，不参与写判定。
-        if is_write_or_exec && !is_exit_plan_mode && !harness_mode.is_minimal() {
+        if is_write_or_exec && !is_exit_plan_mode {
             // 会话判据唯一来源 = 运行期注入的 `DispatchContext.session_id`（模型实参不是会话键）。
             // 未绑定会话 ⇒ 无从证明该会话处于 Plan 模式，故按「未激活」处理并交由
             // read_only 闸门兜底，不回落默认/环境会话名（与 C-138-4 同向 fail-closed）。
@@ -1861,8 +1861,8 @@ mod tests {
     }
 
     #[test]
-    fn minimal_harness_mode_bypasses_active_plan_mode_gate() {
-        let session_id = format!("sess-minimal-plan-bypass-{}", std::process::id());
+    fn minimal_harness_mode_enforces_active_plan_mode_gate() {
+        let session_id = format!("sess-minimal-plan-gate-{}", std::process::id());
         crate::plan_mode::set_active(&session_id, crate::plan_mode::ModeToggle::Enter);
         assert!(crate::plan_mode::is_active(&session_id));
 
@@ -1893,7 +1893,8 @@ mod tests {
             &args,
             pony_protocol::harness_mode::HarnessMode::Minimal,
         );
-        assert_eq!(min_decision.verdict, PermissionVerdict::Allow);
+        assert_eq!(min_decision.verdict, PermissionVerdict::Deny);
+        assert_eq!(min_decision.decision_source, "plan_mode_gate");
 
         crate::plan_mode::set_active(&session_id, crate::plan_mode::ModeToggle::Exit);
     }

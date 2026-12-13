@@ -41,12 +41,35 @@ describe("settings store", () => {
     await store.setWorkspaceMode("work");
 
     expect(store.workspaceMode).toBe("work");
-    // Wave43 D7：落盘载荷必须同时携带全局 trace 上报开关（缺省 false）。
+    // Wave43 D7：落盘载荷必须同时携带全局 trace 上报开关（缺省 false）与 harnessMode（缺省 standard）。
     // 键逐一列出（禁止用 objectContaining 放宽到失去约束）。
     expect(tauriMocks.mockSafeInvoke).toHaveBeenCalledWith("save_app_settings", {
       settings: {
         workspaceMode: "work",
-        agentTraceReporting: false
+        agentTraceReporting: false,
+        harnessMode: "standard"
+      }
+    });
+    expect(store.notice).toBe("应用设置已保存。");
+  });
+
+  it("saves harness mode updates through tauri settings", async () => {
+    tauriMocks.mockIsTauriAvailable.mockReturnValue(true);
+    tauriMocks.mockSafeInvoke.mockResolvedValueOnce({
+      workspaceMode: "coding",
+      agentTraceReporting: false,
+      harnessMode: "minimal"
+    });
+
+    const store = useSettingsStore();
+    await store.setHarnessMode("minimal");
+
+    expect(store.harnessMode).toBe("minimal");
+    expect(tauriMocks.mockSafeInvoke).toHaveBeenCalledWith("save_app_settings", {
+      settings: {
+        workspaceMode: "coding",
+        agentTraceReporting: false,
+        harnessMode: "minimal"
       }
     });
     expect(store.notice).toBe("应用设置已保存。");

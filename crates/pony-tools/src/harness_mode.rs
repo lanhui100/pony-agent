@@ -34,7 +34,10 @@ impl HarnessModeStore {
         if key.is_empty() {
             return None;
         }
-        let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let map = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.get(key).copied()
     }
 
@@ -43,7 +46,10 @@ impl HarnessModeStore {
         if key.is_empty() {
             return;
         }
-        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.insert(key.to_string(), mode);
     }
 
@@ -52,7 +58,10 @@ impl HarnessModeStore {
         if key.is_empty() {
             return;
         }
-        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.remove(key);
     }
 
@@ -115,7 +124,11 @@ mod tests {
             HarnessMode::Minimal
         );
         assert_eq!(
-            store.resolve(Some("s1"), Some(HarnessMode::Standard), HarnessMode::Minimal),
+            store.resolve(
+                Some("s1"),
+                Some(HarnessMode::Standard),
+                HarnessMode::Minimal
+            ),
             HarnessMode::Standard
         );
 

@@ -234,6 +234,29 @@ impl TurnEventSink for TerminalSink {
                     let _ = io::stdout().flush();
                 }
             }
+            "turn:tool" => {
+                let is_started = payload.event_type.as_deref() == Some("turn.tool_call_started");
+                if let Some(act) = payload.tool_activities.as_ref().and_then(|a| a.last()) {
+                    if is_started || act.status == "running" {
+                        println!(
+                            "\n\x1b[33m⚡ [Tool Call]\x1b[0m {}: {}",
+                            act.name,
+                            act.arguments_text.as_deref().unwrap_or("")
+                        );
+                    } else if act.status == "error" || act.status == "denied" {
+                        println!(
+                            "\x1b[31m✘ [Tool Result]\x1b[0m {}: status={}, res={:?}",
+                            act.name, act.status, act.result_text
+                        );
+                    } else {
+                        println!(
+                            "\x1b[32m✔ [Tool Result]\x1b[0m {}: status={}, res={:?}",
+                            act.name, act.status, act.result_text
+                        );
+                    }
+                    let _ = io::stdout().flush();
+                }
+            }
             "turn:tool_call" => {
                 let call_info = payload
                     .tool_activities
@@ -911,13 +934,32 @@ fn handle_repl_mode_command(
             active.as_str()
         );
     } else if let Some(mode) = pony_protocol::harness_mode::HarnessMode::parse_str(trimmed_arg) {
+        let exited_plan = if mode.is_minimal()
+            && pony_agent_core::agent::plan_mode::is_active(session_id)
+        {
+            pony_agent_core::agent::plan_mode::set_active(
+                session_id,
+                pony_agent_core::agent::plan_mode::ModeToggle::Exit,
+            );
+            true
+        } else {
+            false
+        };
         pony_agent_core::agent::harness_mode::set_session_harness_mode(session_id, mode);
         args.harness_mode = Some(mode);
-        human!(
-            format,
-            "\x1b[32m✔ Harness mode switched to: {}\x1b[0m",
-            mode.as_str()
-        );
+        if exited_plan {
+            human!(
+                format,
+                "\x1b[32m✔ Exited Plan mode and switched harness mode to: {}\x1b[0m",
+                mode.as_str()
+            );
+        } else {
+            human!(
+                format,
+                "\x1b[32m✔ Harness mode switched to: {}\x1b[0m",
+                mode.as_str()
+            );
+        }
     } else {
         human!(
             format,
@@ -953,7 +995,31 @@ fn print_usage(format: OutputFormat) {
     print_usage_headless_section(format);
     print_usage_maintenance_section(format);
     print_usage_acp_section(format);
+    print_usage_host_services_section(format);
     print_usage_exit_codes(format);
+}
+
+/// `print_usage` 的服务与插件子命令分域片段。
+fn print_usage_host_services_section(format: OutputFormat) {
+    human!(format, "Server, plugin & edge-node subcommands:");
+    human!(
+        format,
+        "  ponycli serve [--host <ip>] [--port <port>] [--token <secret>] [--workspace <dir>] [--data-dir <dir>]"
+    );
+    human!(
+        format,
+        "  ponycli acp-server [--workspace <dir>] [--data-dir <dir>]"
+    );
+    human!(
+        format,
+        "  ponycli plugin <install|list|enable|disable|verify|remove> [args] [--registry-dir <dir>] [--json]"
+    );
+    human!(
+        format,
+        "  ponycli node connect --hub <http://host:port> [--node-id <id>] [--token <secret>]"
+    );
+    human!(format, "  Run `ponycli <subcommand> --help` for full options.");
+    human!(format, "");
 }
 
 /// `print_usage` 的分域片段（纯拆分：输出逐字一致）。
@@ -1628,7 +1694,7 @@ fn run_maintenance_subcommand_if_requested() -> Option<i32> {
         }
         return None;
     }
-    run_sessions_backfill_if_requested()
+    if let Some(code) = run_sessions_backfill_if_requested()
         .or_else(run_sessions_rebuild_index_if_requested)
         .or_else(run_sessions_export_if_requested)
         .or_else(run_sessions_import_if_requested)
@@ -1637,6 +1703,24 @@ fn run_maintenance_subcommand_if_requested() -> Option<i32> {
         .or_else(run_config_effective_if_requested)
         // 模型配置面（窗口声明）：与 TUI `/models` 的 `w` 同一真源，定点写入不整份重写。
         .or_else(run_models_subcommand_if_requested)
+    {
+        return Some(code);
+    }
+    match argv.get(1).map(String::as_str) {
+        Some("sessions") => {
+            let sub = argv.get(2).map(String::as_str).unwrap_or("<missing>");
+            eprintln!(
+                "[ponycli] sessions：未知或缺少子命令 `{sub}`（可用：backfill | rebuild-index | export | import | migrate-logs | vacuum）"
+            );
+            Some(2)
+        }
+        Some("config") => {
+            let sub = argv.get(2).map(String::as_str).unwrap_or("<missing>");
+            eprintln!("[ponycli] config：未知或缺少子命令 `{sub}`（可用：effective）");
+            Some(2)
+        }
+        _ => None,
+    }
 }
 
 /// `ponycli config effective`：打印**生效策略**报告（单行 JSON 到 stdout，exit 0）。

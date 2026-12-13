@@ -452,17 +452,13 @@ fn build_layered_turn_context(
     let current_user_message = ProviderMessage::user(effective_user_message_text.clone());
     let input_budget_tokens = input_budget_tokens(provider);
     let image_note = image_capability_note(provider, retrieved);
+    let team_policy_injected = agent_team_policy_enabled();
     let content = if retrieved.turn_context.harness_mode.is_minimal() {
-        crate::agent::minimal_mode::build_minimal_turn_prompt_content(
-            provider,
-            retrieved,
-            image_note.as_deref(),
-            retrieved.turn_context.meter_line.as_deref(),
-        )
+        crate::agent::minimal_mode::build_minimal_turn_prompt_content(provider, retrieved, image_note.as_deref(), retrieved.turn_context.meter_line.as_deref())
     } else {
         let base_semistable_context = provider_semistable_context_note(graph_name, provider, retrieved);
         let mut base_texts = vec![base_system_prompt().to_string()];
-        if agent_team_policy_enabled() {
+        if team_policy_injected {
             base_texts.push(agent_team_policy_prompt().to_string());
         }
         TurnPromptContent {

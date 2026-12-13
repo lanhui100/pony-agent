@@ -1457,8 +1457,10 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
                 images: Vec::new(),
                 workspace_id: spec.workspace_id,
                 tool_authorization_mode: None,
-        harness_mode: Some(pony_protocol::harness_mode::HarnessMode::Standard),
-    },
+                // 子代理固定运行在 Standard 模式：由 `build_subagent_tool_surface_policy`
+                // 独立控制工具白/黑名单与协作能力，不随父会话的极简模式裁剪。
+                harness_mode: Some(pony_protocol::harness_mode::HarnessMode::Standard),
+            },
         );
         sink.into_turn_result(prompt_copy)
     })) {

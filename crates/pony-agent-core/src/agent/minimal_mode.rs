@@ -13,9 +13,7 @@ use crate::agent::provider::ProviderManager;
 use crate::agent::runtime::ToolSurfacePolicy;
 use crate::agent::session::{last_context_input_tokens, SessionSnapshot};
 use crate::agent::turn_prompt_content::TurnPromptContent;
-use pony_protocol::harness_mode::{
-    minimal_mode_allowed_tools, HarnessMode, VisionInputSupport,
-};
+use pony_protocol::harness_mode::{minimal_mode_allowed_tools, HarnessMode, VisionInputSupport};
 use pony_tools::minimal_prompt::{
     build_minimal_volatile_body, minimal_base_prompt, MinimalVolatileContextInput,
 };
@@ -31,12 +29,12 @@ pub(crate) fn resolve_turn_harness_mode(
     if let Some(mode) = explicit {
         return mode;
     }
-    if let Some(session_mode) =
-        session_id.and_then(pony_tools::harness_mode::session_harness_mode)
+    if let Some(session_mode) = session_id.and_then(pony_tools::harness_mode::session_harness_mode)
     {
         return session_mode;
     }
-    AppSettingsStore::new().load_view().harness_mode
+    let fallback = AppSettingsStore::new().load_view().harness_mode;
+    pony_tools::harness_mode::resolve_harness_mode(session_id, explicit, fallback)
 }
 
 /// 解析会话级（用于后台压缩等无 `TurnInput` 路径）生效的 `HarnessMode`。
@@ -218,7 +216,6 @@ mod tests {
         use crate::agent::config::{
             ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern,
         };
-        use pony_protocol::provider_types::{ProviderAuthType, ProviderProtocol};
         use crate::agent::context::{
             stable_compaction_prefix, DefaultTurnContextBuilder, TurnContextBuilder,
         };
@@ -226,6 +223,7 @@ mod tests {
             build_missing_run_control_audit_summary, HistoryStateAuditSummary, SessionSnapshot,
             TurnTraceRecord,
         };
+        use pony_protocol::provider_types::{ProviderAuthType, ProviderProtocol};
 
         let provider = ProviderManager::new(ResolvedProviderSelection {
             requested_name: "test-provider".to_string(),
@@ -293,12 +291,8 @@ mod tests {
             None,
             None,
         );
-        let content = build_minimal_turn_prompt_content(
-            &provider,
-            &retrieved,
-            None,
-            Some(meter.as_str()),
-        );
+        let content =
+            build_minimal_turn_prompt_content(&provider, &retrieved, None, Some(meter.as_str()));
         assert_eq!(content.base.len(), 1);
         assert!(content.base[0].starts_with("You are Pony Agent"));
         assert!(content.domain_profile.is_empty());
@@ -312,5 +306,67 @@ mod tests {
         assert_eq!(input_prefix.len(), 1);
         assert!(input_prefix[0].content.starts_with("You are Pony Agent"));
         assert_eq!(native_prefix.len(), 1);
+    }
+
+    #[test]
+    fn standard_mode_preserves_base_tool_surface_zero_regression() {
+        let base = ToolSurfacePolicy {
+            allowed_tools: Some(vec![
+                "Read".to_string(),
+                "TodoWrite".to_string(),
+                "subagent".to_string(),
+            ]),
+            denied_tools: vec!["Run".to_string()],
+        };
+        let resolved = effective_tool_surface_policy(
+            &base,
+            HarnessMode::Standard,
+            VisionInputSupport::Unsupported,
+        );
+        assert_eq!(resolved.allowed_tools, base.allowed_tools);
+        assert_eq!(resolved.denied_tools, base.denied_tools);
+    }
+
+    #[test]
+    fn vision_capable_provider_enables_view_image_in_minimal_mode() {
+        use crate::agent::config::{
+            ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern,
+        };
+        use pony_protocol::provider_types::{ProviderAuthType, ProviderProtocol};
+
+        let vision_provider = ProviderManager::new(ResolvedProviderSelection {
+            requested_name: "vision-provider".to_string(),
+            provider_name: "vision-provider".to_string(),
+            protocol: ProviderProtocol::OpenAiCompletions,
+            base_url: "https://example.invalid/v1".to_string(),
+            auth_type: ProviderAuthType::Auto,
+            api_key_env_var: "TEST_API_KEY".to_string(),
+            api_key: Some("test-key".to_string()),
+            model: "vision-model".to_string(),
+            temperature: 0.2,
+            max_output_tokens: 4096,
+            reasoning_effort: None,
+            reasoning_budget_tokens: None,
+            capabilities: ProviderModelCapabilities {
+                supports_tools: true,
+                supports_streaming: true,
+                supports_image_input: true,
+                context_window_tokens: Some(128_000),
+                ..Default::default()
+            },
+            thinking_param_pattern: ThinkingParamPattern::None,
+        });
+
+        let vision = VisionInputSupport::from(vision_provider.supports_image_input());
+        assert_eq!(vision, VisionInputSupport::Supported);
+        let policy = effective_tool_surface_policy(
+            &ToolSurfacePolicy::default(),
+            HarnessMode::Minimal,
+            vision,
+        );
+        assert!(policy.is_allowed("ViewImage"));
+        assert!(policy.is_allowed("Run"));
+        assert!(!policy.is_allowed("TodoWrite"));
+        assert!(minimal_base_prompt(vision).contains("ViewImage"));
     }
 }

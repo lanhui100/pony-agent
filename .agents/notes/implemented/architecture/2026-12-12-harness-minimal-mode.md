@@ -25,6 +25,7 @@ Status: implemented
    - `stable_compaction_prefix()` 同步感知会话 `HarnessMode`，确保 Prefix-Fork 压缩前缀与主对话 KV-Cache 一致。
 3. **双守门工具裁剪与防误熔断**：
    - 在 `crates/pony-agent-core/src/agent/minimal_mode.rs` 实现 `effective_tool_surface_policy()`，将极简白名单与 `self.tool_surface_policy` 取交集（绝不放宽子代理限制），并在 `turn_prep.rs`（跳过外部 MCP、Skills 与 Plan 提交）与 `tool_exec.rs`（经 `DispatchContext` → `ToolExecutionContext` 透传）实施双守门。
+   - **Plan 模式安全边界**：`governed_executor` 始终强制执行 `plan_mode_gate`（不因极简模式静默绕过写/执行保护）；在 TUI/CLI 中从 Plan 模式切换至 `/mode minimal` 时显式退出 Plan 模式并回执提示，在极简模式下调用 `/plan` 时明确拒绝并提示先切回 `standard`。
    - 在 `limits.rs` 中对 `HarnessMode::Minimal` 将 `max_consecutive_same_tool_failures` 下界放宽至 12（`Standard` 保持 4），避免探索与调试高度集中在 `Run` 上时因连续 4 次非零退出触发误熔断。
 4. **三端入口与契约同步**：
    - CLI（`crates/pony-cli`）支持 `--harness-mode <standard|minimal>` 与 `--minimal`；TUI（`crates/pony-tui`）支持 `/mode [minimal|standard]` 斜杠命令与状态提示；Desktop UI（`src/types/`、`src/stores/`、`src/components/config/`）同步 TS 类型、设置开关与 `TurnInput.harnessMode` 透传。

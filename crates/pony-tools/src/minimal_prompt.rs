@@ -7,7 +7,7 @@
 
 use pony_protocol::harness_mode::VisionInputSupport;
 
-/// 极简模式稳定系统提示词（纯文本，~165 词 / ~230 tokens）。
+/// 极简模式稳定系统提示词（纯文本，82 词 / ~115 tokens）。
 pub const MINIMAL_BASE_PROMPT: &str = "\
 You are Pony Agent, a helpful software engineering assistant.
 
@@ -85,8 +85,12 @@ mod tests {
 
     #[test]
     fn minimal_prompt_preserves_pony_agent_identity_prefix() {
-        assert!(minimal_base_prompt(VisionInputSupport::Unsupported).starts_with("You are Pony Agent"));
-        assert!(minimal_base_prompt(VisionInputSupport::Supported).starts_with("You are Pony Agent"));
+        assert!(
+            minimal_base_prompt(VisionInputSupport::Unsupported).starts_with("You are Pony Agent")
+        );
+        assert!(
+            minimal_base_prompt(VisionInputSupport::Supported).starts_with("You are Pony Agent")
+        );
         assert!(!minimal_base_prompt(VisionInputSupport::Unsupported).contains("ViewImage"));
         assert!(minimal_base_prompt(VisionInputSupport::Supported).contains("ViewImage"));
     }
