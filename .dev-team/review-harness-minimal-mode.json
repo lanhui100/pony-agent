@@ -154,5 +154,43 @@
     "b2_c9": "cargo test -p pony-agent-core --test runtime_suite -- c9_policy => FAILED. 0 passed; 1 failed",
     "b4_frontend": "npx vitest run tests/settings.store.spec.ts => Tests 1 failed | 2 passed",
     "b1_b3": "合并未触及相关代码行，仍成立"
+  },
+  "round2": {
+    "reviewed_commit": "a5c2abfa4ec32b0f4b66f7f8cff1aae0b5149660",
+    "base_commit": "25c4033a",
+    "verdict": "CHANGES_REQUIRED",
+    "closed": {
+      "B1": "plan gate 恒生效（governed_executor.rs:375 去掉 is_minimal 短路）；测试反转为 *_enforces_*（1 passed）；TUI 拒 /plan + 切 minimal 时 Exit（4 passed）；ADR 补记",
+      "B2": "context.rs:455 恢复单点求值；cargo test --test runtime_suite => 385 passed / 0 failed",
+      "B4": "tests/settings.store.spec.ts 补 harnessMode + 新增 minimal 用例；npm test => 192 files / 1705 passed / 13 skipped"
+    },
+    "still_open": {
+      "B3_prime": {
+        "file": "crates/pony-cli/src/main.rs",
+        "lines": [
+          1711,
+          1718
+        ],
+        "key": "clippy::map_unwrap_or",
+        "live_vs_base": "10 / 8",
+        "gate": "npm run rust:lint:cli => exit 1",
+        "fix": "argv.get(2).map_or(\"<missing>\", String::as_str)"
+      }
+    },
+    "p2_status": {
+      "P2-1": "部分（core 尾调 resolve_harness_mode，但仍保留重复预判）",
+      "P2-2": "未做（minimal_mode.rs:36 仍 load_view 读盘）",
+      "P2-3": "已补 standard_mode_preserves_base_tool_surface_zero_regression",
+      "P2-4": "已补策略层视觉用例，未到 DispatchContext 端到端",
+      "P2-5": "未做（5 个触及文件仍不合 cargo fmt；无门不判红）",
+      "P2-6": "未做（无 backlog 留痕 / docs/observability.yaml 未更新）",
+      "P3-1": "已改口为 82 词 / ~115 tokens（仍估算）",
+      "P3-2": "已补子代理固定 Standard 的理由注释"
+    },
+    "out_of_scope_changes": [
+      "crates/pony-cli/src/main.rs:237 TerminalSink 新增 turn:tool 打印臂（改变 --format text 输出；turn:tool_call/turn:tool_result 全仓无发射侧）",
+      "crates/pony-cli/src/main.rs:1001+ print_usage_host_services_section（新增 serve/acp-server/plugin/node 帮助分域）",
+      "crates/pony-cli/src/main.rs:1694+ sessions/config 未知子命令 exit 2 提示（B3' clippy 债来源）"
+    ]
   }
 }

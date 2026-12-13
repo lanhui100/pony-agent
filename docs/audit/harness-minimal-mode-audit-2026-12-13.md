@@ -11,6 +11,8 @@
 
 **`FAIL`，不可合并。** 4 处硬红（其中 3 处是 CI 已在跑的门），另有 1 处未被 ADR 记录的权限闸门放宽。
 
+> **现状（2026-12-13 第二轮）**：修复提交 `a5c2abfa` 已闭环 B1/B2/B4 并补了多条 P2；仍红 1 处（`rust:lint:cli`）且引入一处越界改动。最新逐条状态与判定见 **§6**。本篇 §1–§5 记录的是 `e345d7f0` 上的原始判定，保留作为对比基线。
+
 | 项 | 结果 | Exit |
 |---|---|---|
 | `cargo check --all-targets`（protocol/tools/core/cli/tui） | PASS | 0 |
@@ -113,5 +115,53 @@
 5. 复跑：`npm run rust:lint*`（5 份）、`cargo test -p pony-agent-core --test runtime_suite`、`npm test`、`npm run adr:check` 全 exit 0；
 6. 建议同批补 backlog 留痕与 `docs/observability.yaml` 归属说明。
 7. 合入 `origin/main` 后重新复核一次（本次已复验 B2/B4 仍红，修完需在合并后基线上全绿）。
+
+## 6. 第二轮复验（`a5c2abfa`，2026-12-13）
+
+- **被审对象**：`a5c2abfa fix(harness): resolve L3 audit blockers B1-B4 and P2/P3 follow-ups`（10 文件 / +274 −56）
+- **基线**：`25c4033a`（已含 `origin/main`）；复验方式同 §1：独立 worktree（detached）+ 逐条实跑原生 Exit Code
+
+### 6.1 逐条状态
+
+| 编号 | 状态 | 机器证据 |
+|---|---|---|
+| B1 Plan 闸门 | **已闭环** | `governed_executor.rs:375` 去掉 `&& !harness_mode.is_minimal()`；测试反转为 `minimal_harness_mode_enforces_active_plan_mode_gate`（断言 Deny + `plan_mode_gate`）→ `cargo test -p pony-tools --lib minimal_harness_mode_enforces` = 1 passed；TUI `session_ops.rs:273` 在 minimal 下拒绝 `/plan`、`:350+` 切 minimal 时 `set_active(Exit)` 并回执（`cargo test -p pony-tui --lib harness_mode` 2 passed，含「切 minimal 必退 Plan」断言）；CLI `handle_repl_mode_command` 同步 Exit + 提示（`cargo test -p pony-cli --lib/--bins` 6 + 10 passed）；ADR 补「Plan 模式安全边界」一条 |
+| B2 C9 | **已闭环** | `context.rs:455` 恢复 `let team_policy_injected = agent_team_policy_enabled();`，分支内复用 → `cargo test -p pony-agent-core --test runtime_suite` = **385 passed / 0 failed** |
+| B3 clippy | **未闭环（重心换了）** | `rust:lint`、`rust:lint:tools`、`rust:lint:tui`、`rust:lint:protocol/observability/provider/storage/acp/coverage/tauri` 全 exit 0；**`rust:lint:cli` exit 1**，新键见 §6.2 |
+| B4 前端断言 | **已闭环** | `tests/settings.store.spec.ts` 补 `harnessMode` 并新增「切 minimal」用例 → `npm test` = **192 文件 / 1705 passed / 13 skipped** |
+| P2-1 双实现 | 部分 | core 尾调 `resolve_harness_mode`，但仍保留自带的 explicit/session 预判（同一优先级判两遍），真源仍两份 |
+| P2-2 每轮读盘 | 未做 | `minimal_mode.rs:36` 仍 `AppSettingsStore::new().load_view()`，无缓存 |
+| P2-3 Standard 零回归断言 | 已补 | `standard_mode_preserves_base_tool_surface_zero_regression` |
+| P2-4 视觉链 | 已补（策略层） | `vision_capable_provider_enables_view_image_in_minimal_mode`（provider → `VisionInputSupport` → policy；仍未到 `DispatchContext` 端到端） |
+| P2-5 格式 | 未做 | 本次触及 5 个 `.rs`（含 `context.rs` / `subagent_runtime.rs` / `main.rs` / `governed_executor.rs` / `session_ops.rs`）仍不合 `cargo fmt`（仓内无 fmt 门，不判红） |
+| P2-6 治理留痕 | 未做 | 提交未含 `backlog/` 与 `docs/observability.yaml` |
+| P3-1 token 估算 | 已改口 | 文档改为「82 词 / ~115 tokens」（仍是估算，未附实测） |
+| P3-2 子代理注释 | 已补 | `subagent_runtime.rs` 补「子代理固定 Standard、不随父会话极简裁剪」理由 |
+
+### 6.2 新增阻断项 B3′（本次修复引入）
+
+- **位置**：`crates/pony-cli/src/main.rs:1711`、`:1718`
+- **代码**：`let sub = argv.get(2).map(String::as_str).unwrap_or("<missing>");`
+- **机器证据**：`npm run rust:lint:cli` → exit 1；`[clippy-baseline] 实测 2660 / 基线 3056　新增/恶化 1`，`+ clippy::map_unwrap_or  crates/pony-cli/src/main.rs  live 10 / base 8`
+- **最小修复**：改 `argv.get(2).map_or("<missing>", String::as_str)`；**不要** `rust:lint:update` 涨基线。
+- **影响**：CI `ponygo-governance` 的 `rust:lint:cli` 步骤会拦（`.github/workflows/ci.yml:157/269`）。
+
+### 6.3 越界改动（建议拆出后再进 PR）
+
+修复提交夹了三处与审核结论无关的 CLI 改动，属「顺手带的」而非本次审核要求：
+
+1. `TurnEventSink for TerminalSink` 新增 `turn:tool` 打印臂（`main.rs:237`）。查证：全仓 `turn:tool_call` / `turn:tool_result` **只有消费侧**（`pony-tui/src/tui/runtime_bridge/turn_sink.rs:352/370`、`pony-cli/src/main.rs:260/272`），core 只发 `turn:tool`（`turn_stream.rs:236/387`）⇒ 旧文本模式实际打不出工具调用，这一臂是**行为变化**（文本 stdout 多出工具行），与 harness 极简模式无关，且会改 `--format text` 的既有输出。
+2. `print_usage_host_services_section`（`main.rs:1001+`）：新增 serve / acp-server / plugin / node 帮助分域。
+3. `run_maintenance_subcommand_if_requested`（`main.rs:1694+`）：新增 `sessions` / `config` 未知子命令的 exit 2 提示 —— §6.2 的两行 clippy 债正来自这里。
+
+### 6.4 本轮判定
+
+**`CHANGES_REQUIRED`（比首轮大幅收敛）。** B1/B2/B4 已闭环且证据齐全，P2-3/P2-4/P3 已补；剩余为：
+
+1. B3′：`map_or` 改掉让 `rust:lint:cli` 转绿（唯一机器红）；
+2. 越界三处拆分或说明必要性（尤其 `turn:tool` 臂的文本输出行为变化）；
+3. 可选的 P2-2（读盘缓存）、P2-5（fmt）、P2-6（backlog + observability 归属）。
+
+上述 1、2 完成后可转 `PASS`；无需再回看 B1/B2/B4。
 
 > 机器回执：`.dev-team/review-harness-minimal-mode.json`（schema v2）。
