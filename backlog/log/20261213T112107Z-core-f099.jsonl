@@ -1,0 +1,4 @@
+{"kind":"batch.start","model":"backlog-v3","batch_id":"20261213T112107Z-core-f099","surface":"core","created_at":"2026-12-13T11:21:07.133Z"}
+{"kind":"resolve","at":"2026-12-13T11:21:07.207Z","id":"B1796819716073","evidence":"已于 PR #220 (14d6ee7f) 完整落地 skill_invocation 手势路由与契约测试；本次复核主干代码在位并补记账本闭环"}
+{"kind":"resolve","at":"2026-12-13T11:21:07.275Z","id":"B1797078022991","evidence":"已于 PR #238 (e903bf3d，关联重复号 B1797076257161) 完整落地 GLYPH_CHECK+VS15、session_history 三页签回填与 JobDetailDrawer 前景提亮；本次补记账本闭环"}
+{"kind":"resolve","at":"2026-12-13T11:21:07.342Z","id":"B1796819716190","evidence":"已于 PR #238 (e903bf3d) 拆分 TEST_UNSET_ENV 置于 K=V 赋值之前；复测 GIT_AUTHOR_NAME=teammate:test bash scripts/cargo-lane.sh --dry-run test 输出 env -u GIT_AUTHOR_NAME 位于赋值前且 exit 0"}
