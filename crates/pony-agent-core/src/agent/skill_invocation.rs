@@ -153,12 +153,20 @@ fn build_key_index(
 
 /// 非斜杠形态的左边界：行首，或前一个字符不是字母数字、也不是 `/`
 /// （`/name` 的合法性由斜杠分支单独判定；`a/name`、`命令/name` 一律不算点名）。
-fn left_boundary_ok(skeleton: &[(char, bool)], position: usize) -> bool {
+fn is_boundary_word_char(ch: char, key_is_ascii: bool) -> bool {
+    if key_is_ascii {
+        ch.is_ascii_alphanumeric()
+    } else {
+        ch.is_alphanumeric()
+    }
+}
+
+fn left_boundary_ok(skeleton: &[(char, bool)], position: usize, key_is_ascii: bool) -> bool {
     if position == 0 {
         return true;
     }
     let (previous, _) = skeleton[position - 1];
-    previous != '/' && !previous.is_alphanumeric()
+    previous != '/' && !is_boundary_word_char(previous, key_is_ascii)
 }
 
 /// 归一骨架：`(字符, 是否分隔符)`。空白与 `_` 变成分隔符 `-`（字符数 1:1），
@@ -247,6 +255,7 @@ pub fn scan_skill_gestures(
         if key_chars.is_empty() || key_chars.len() > width {
             continue;
         }
+        let key_is_ascii = key_chars.iter().all(char::is_ascii);
         for start in 0..=width - key_chars.len() {
             let matches_key = key_chars
                 .iter()
@@ -256,8 +265,8 @@ pub fn scan_skill_gestures(
                 continue;
             }
             let end = start + key_chars.len();
-            // 尾部边界：后面不能再接字母数字（`/dev-teams` 不算点名 `dev-team`）。
-            if end < width && skeleton[end].0.is_alphanumeric() {
+            // 尾部边界：ASCII 技能名后允许紧接中文（如 `dev team诊断并修复`），但不得接 ASCII 字母数字（`/dev-teams` 不算点名 `dev-team`）。
+            if end < width && is_boundary_word_char(skeleton[end].0, key_is_ascii) {
                 continue;
             }
             if start > 0 && skeleton[start - 1].0 == '/' {
@@ -269,7 +278,7 @@ pub fn scan_skill_gestures(
                 if !(slash_ok && tail_ok) {
                     continue;
                 }
-            } else if !left_boundary_ok(&skeleton, start) {
+            } else if !left_boundary_ok(&skeleton, start, key_is_ascii) {
                 continue;
             }
             hits.push((start, bucket[0]));
@@ -512,35 +521,23 @@ pub(crate) fn build_turn_injection(
     if skills.is_empty() {
         return outcome;
     }
-    let name_candidates: Vec<SkillGestureCandidate<'_>> = skills
+    // D6 完整单轮扫描：始终带全量 aliases，保证同轮混合点名（规范名 + 别名）与跨技能别名冲突全弃语义严格成立。
+    let alias_sets = skill_alias_sets(&skills);
+    let alias_refs: Vec<Vec<&str>> = alias_sets
         .iter()
-        .map(|skill| SkillGestureCandidate {
+        .map(|aliases| aliases.iter().map(String::as_str).collect())
+        .collect();
+    let candidates: Vec<SkillGestureCandidate<'_>> = skills
+        .iter()
+        .enumerate()
+        .map(|(index, skill)| SkillGestureCandidate {
             name: skill.name.as_str(),
             model_invocable: skill.model_invocable,
             user_invocable: skill.user_invocable,
-            aliases: &[],
+            aliases: alias_refs[index].as_slice(),
         })
         .collect();
-    let mut scan = scan_skill_gestures(source, user_message, &name_candidates);
-    if scan.matched.is_empty() && scan.warnings.is_empty() {
-        // D6 第二轮：名字没命中时才读盘解析 aliases，避免每轮为全部技能多读一遍 SKILL.md。
-        let alias_sets = skill_alias_sets(&skills);
-        let alias_refs: Vec<Vec<&str>> = alias_sets
-            .iter()
-            .map(|aliases| aliases.iter().map(String::as_str).collect())
-            .collect();
-        let alias_candidates: Vec<SkillGestureCandidate<'_>> = skills
-            .iter()
-            .enumerate()
-            .map(|(index, skill)| SkillGestureCandidate {
-                name: skill.name.as_str(),
-                model_invocable: skill.model_invocable,
-                user_invocable: skill.user_invocable,
-                aliases: alias_refs[index].as_slice(),
-            })
-            .collect();
-        scan = scan_skill_gestures(source, user_message, &alias_candidates);
-    }
+    let scan = scan_skill_gestures(source, user_message, &candidates);
 
     outcome.warnings.clone_from(&scan.warnings);
     outcome

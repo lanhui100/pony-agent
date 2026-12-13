@@ -702,3 +702,30 @@ fn assembly_is_deterministic_and_dedupes_same_skill() {
         "装配侧同样要按首见顺序去重"
     );
 }
+
+#[test]
+fn cjk_unspaced_natural_language_mentions_still_trigger_ascii_skills() {
+    let candidates = vec![SkillGestureCandidate {
+        name: "dev-team",
+        model_invocable: true,
+        user_invocable: true,
+        aliases: &[],
+    }];
+    for msg in ["dev team诊断并修复", "请用dev team来做", "用dev-team排查问题"] {
+        let scan = scan_skill_gestures(MessageSource::User, msg, &candidates);
+        assert_eq!(
+            scan.matched,
+            vec!["dev-team".to_string()],
+            "中文无空格自然语言点名必须命中: {msg}"
+        );
+    }
+    // ASCII 粘连词仍不得误命中
+    for msg in ["mydev team", "dev teams", "a/dev-team", "命令/dev-team"] {
+        let scan = scan_skill_gestures(MessageSource::User, msg, &candidates);
+        assert!(
+            scan.matched.is_empty(),
+            "非法边界不得误命中: {msg}, actual={:?}",
+            scan.matched
+        );
+    }
+}
