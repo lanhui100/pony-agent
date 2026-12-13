@@ -31,6 +31,88 @@ pub fn has_api_key(selection: &ResolvedProviderSelection) -> bool {
         .is_some_and(|value| !value.is_empty())
 }
 
+/// 将命令行传入的 `--provider <value>` 解析为注册表中的规范 `provider.id`。
+///
+/// 匹配优先级（均按无歧义原则 fail-closed）：
+/// 1. 精确匹配 `provider.id`；
+/// 2. 忽略大小写匹配 `provider.id`；
+/// 3. 忽略大小写匹配去掉 `provider-` 前缀后的短名（如 `openai` -> `provider-openai`）；
+/// 4. 忽略大小写匹配 `provider.name`（若存在同名多条记录则报错并列出候选 `id`）。
+pub fn resolve_provider_alias(view: &ProviderRegistryView, input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("`--provider` 不能为空".to_string());
+    }
+
+    if let Some(exact) = view.providers.iter().find(|provider| provider.id == trimmed) {
+        return Ok(exact.id.clone());
+    }
+
+    let ci_id_matches: Vec<&ProviderConfigView> = view
+        .providers
+        .iter()
+        .filter(|provider| provider.id.eq_ignore_ascii_case(trimmed))
+        .collect();
+    if ci_id_matches.len() == 1 {
+        return Ok(ci_id_matches[0].id.clone());
+    }
+
+    let prefixed = format!("provider-{trimmed}");
+    let prefix_matches: Vec<&ProviderConfigView> = view
+        .providers
+        .iter()
+        .filter(|provider| provider.id.eq_ignore_ascii_case(&prefixed))
+        .collect();
+    if prefix_matches.len() == 1 {
+        return Ok(prefix_matches[0].id.clone());
+    }
+
+    let name_matches: Vec<&ProviderConfigView> = view
+        .providers
+        .iter()
+        .filter(|provider| provider.name.trim().eq_ignore_ascii_case(trimmed))
+        .collect();
+    if name_matches.len() == 1 {
+        return Ok(name_matches[0].id.clone());
+    }
+    if name_matches.len() > 1 {
+        let ids = name_matches
+            .iter()
+            .map(|provider| provider.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "provider 名称 '{trimmed}' 存在多个匹配项，请使用精确 id：{ids}"
+        ));
+    }
+
+    if view.providers.is_empty() {
+        return Err(format!(
+            "未知 provider '{trimmed}'：当前注册表（providers.json）中无已配置 provider"
+        ));
+    }
+
+    let available = view
+        .providers
+        .iter()
+        .map(|provider| {
+            let short = provider
+                .id
+                .strip_prefix("provider-")
+                .unwrap_or(&provider.id);
+            if short == provider.id {
+                provider.id.clone()
+            } else {
+                format!("{short} ({})", provider.id)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "未知 provider '{trimmed}'；当前注册表可用 provider：{available}"
+    ))
+}
+
 /// 返回注册表中所有已配置 API Key 的 provider（保持注册表顺序）。
 #[must_use]
 pub fn configured_providers(view: &ProviderRegistryView) -> Vec<&ProviderConfigView> {
@@ -472,5 +554,59 @@ mod tests {
         assert!(String::from_utf8(writer)
             .unwrap()
             .contains("无效输入次数过多"));
+    }
+
+    #[test]
+    fn resolve_provider_alias_supports_exact_short_prefix_and_name() {
+        let view = ProviderRegistryView {
+            upstream_policy: Default::default(),
+            failover_provider_ids: vec![],
+            selected_provider_id: Some("provider-openai".to_string()),
+            providers: vec![
+                sample_provider("provider-openai", "OpenAI", false, vec![]),
+                sample_provider("provider-deepseek", "DeepSeek", true, vec![]),
+                sample_provider("custom-gw", "My Gateway", true, vec![]),
+            ],
+        };
+
+        assert_eq!(
+            resolve_provider_alias(&view, "provider-openai").unwrap(),
+            "provider-openai"
+        );
+        assert_eq!(
+            resolve_provider_alias(&view, "openai").unwrap(),
+            "provider-openai"
+        );
+        assert_eq!(
+            resolve_provider_alias(&view, "DeepSeek").unwrap(),
+            "provider-deepseek"
+        );
+        assert_eq!(
+            resolve_provider_alias(&view, "my gateway").unwrap(),
+            "custom-gw"
+        );
+
+        let err = resolve_provider_alias(&view, "nonexistent").unwrap_err();
+        assert!(err.contains("openai (provider-openai)"));
+        assert!(err.contains("deepseek (provider-deepseek)"));
+        assert!(err.contains("custom-gw"));
+    }
+
+    #[test]
+    fn resolve_provider_alias_rejects_ambiguous_name_fail_closed() {
+        let view = ProviderRegistryView {
+            upstream_policy: Default::default(),
+            failover_provider_ids: vec![],
+            selected_provider_id: None,
+            providers: vec![
+                sample_provider("provider-a", "Shared", true, vec![]),
+                sample_provider("provider-b", "Shared", true, vec![]),
+            ],
+        };
+
+        let err = resolve_provider_alias(&view, "shared").unwrap_err();
+        assert!(err.contains("多个匹配项"));
+        assert!(err.contains("provider-a"));
+        assert!(err.contains("provider-b"));
     }
 }

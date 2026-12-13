@@ -163,29 +163,17 @@ impl ProviderSelectionResolver for DynamicProviderResolver {
     }
 }
 
-/// 校验显式 `--provider <id>` 是否存在于注册表；未命中时 fail-closed 并列出可用 provider id。
-fn validate_explicit_provider(
+/// 校验并将显式 `--provider <id|name>` 归一化为注册表中的规范 `provider.id`；
+/// 支持完整 id、省略 `provider-` 前缀的短名或无歧义的展示名，未命中或歧义时 fail-closed。
+fn resolve_explicit_provider(
     store: &ProviderRegistryStore,
-    provider_id: Option<&str>,
-) -> Result<(), String> {
-    let Some(pid) = provider_id else {
-        return Ok(());
+    provider_input: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(raw) = provider_input else {
+        return Ok(None);
     };
     let view = store.load_view();
-    if view.providers.iter().any(|p| p.id == pid) {
-        return Ok(());
-    }
-    let available: Vec<&str> = view.providers.iter().map(|p| p.id.as_str()).collect();
-    if available.is_empty() {
-        Err(format!(
-            "未知 provider '{pid}'：当前注册表（providers.json）中无已配置 provider"
-        ))
-    } else {
-        Err(format!(
-            "未知 provider '{pid}'；当前注册表可用 provider：{}",
-            available.join(", ")
-        ))
-    }
+    pony_cli::provider_preflight::resolve_provider_alias(&view, raw).map(Some)
 }
 
 enum StartupError {
@@ -223,7 +211,7 @@ fn validate_and_print_startup_banner(
     use std::io::IsTerminal;
 
     let startup_registry = ProviderRegistryStore::new();
-    validate_explicit_provider(&startup_registry, args.provider.as_deref())
+    args.provider = resolve_explicit_provider(&startup_registry, args.provider.as_deref())
         .map_err(StartupError::Usage)?;
 
     let resolve_preview = |current_args: &CliArgs| {
@@ -1224,7 +1212,7 @@ fn print_usage_core_section(format: OutputFormat) {
     );
     human!(
         format,
-        "      --provider <id>        Registry provider id (mutually exclusive with --gateway/--api-key)"
+        "      --provider <id|name>   Registry provider id or short name, e.g. openai (mutually exclusive with --gateway/--api-key)"
     );
     human!(
         format,
@@ -2932,9 +2920,9 @@ mod dynamic_provider_resolver_tests {
     fn validate_explicit_provider_rejects_unknown_id_fail_closed() {
         let (store, dir) = test_registry_store("validate-unknown");
         seed_custom_provider(&store);
-        assert!(validate_explicit_provider(&store, None).is_ok());
-        assert!(validate_explicit_provider(&store, Some("custom-reg")).is_ok());
-        let err = validate_explicit_provider(&store, Some("nonexistent-provider"))
+        assert!(resolve_explicit_provider(&store, None).is_ok());
+        assert!(resolve_explicit_provider(&store, Some("custom-reg")).is_ok());
+        let err = resolve_explicit_provider(&store, Some("nonexistent-provider"))
             .expect_err("unknown provider must fail closed");
         assert!(err.contains("nonexistent-provider"));
         assert!(err.contains("custom-reg"));
