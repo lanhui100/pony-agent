@@ -185,7 +185,14 @@ pub fn format_missing_key_message(
     lines.join("\n")
 }
 
-/// 在交互终端中弹出 provider（以及多模型时的 model）选择菜单。
+/// 交互菜单的颜色输出模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptColor {
+    Plain,
+    Ansi,
+}
+
+/// 在交互终端中弹出面向用户阅读友好的 provider（以及多模型时的 model）选择菜单（纯文本默认样式）。
 ///
 /// 返回 `Ok(Some(choice))` 表示用户选中并可继续执行；
 /// 返回 `Ok(None)` 表示用户取消、EOF 或连续无效输入。
@@ -195,36 +202,66 @@ pub fn prompt_provider_and_model<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
 ) -> Result<Option<ProviderChoice>, String> {
+    prompt_provider_and_model_styled(selection, configured, reader, writer, PromptColor::Plain)
+}
+
+/// 在交互终端中弹出 provider / model 选择菜单，支持纯文本或轻量 ANSI 高亮。
+pub fn prompt_provider_and_model_styled<R: BufRead, W: Write>(
+    selection: &ResolvedProviderSelection,
+    configured: &[&ProviderConfigView],
+    reader: &mut R,
+    writer: &mut W,
+    color: PromptColor,
+) -> Result<Option<ProviderChoice>, String> {
     if configured.is_empty() {
         return Ok(None);
     }
 
+    let (warn, bold, cyan, dim, green, reset) = match color {
+        PromptColor::Ansi => (
+            "\x1b[33m",
+            "\x1b[1m",
+            "\x1b[36m",
+            "\x1b[2m",
+            "\x1b[32m",
+            "\x1b[0m",
+        ),
+        PromptColor::Plain => ("", "", "", "", "", ""),
+    };
+
     writeln!(
         writer,
-        "⚠ 当前 provider `{}`（模型 `{}`）缺少 API Key（环境变量：`{}`）。",
-        selection.requested_name, selection.model, selection.api_key_env_var
+        "{warn}⚠{reset} 默认通道 {bold}{}{reset}（{}）未配置 API Key，请选择可用通道继续：\n",
+        selection.requested_name, selection.model
     )
     .map_err(|err| format!("写入交互提示失败：{err}"))?;
-    writeln!(writer, "请选择已配置密钥的 provider 继续：")
-        .map_err(|err| format!("写入交互提示失败：{err}"))?;
+
+    let name_width = configured
+        .iter()
+        .map(|provider| provider.name.chars().count())
+        .max()
+        .unwrap_or(10)
+        .clamp(10, 22);
 
     for (index, provider) in configured.iter().enumerate() {
         let model_label = default_model_label(provider);
+        let pad = name_width.saturating_sub(provider.name.chars().count());
+        let spacer = " ".repeat(pad + 2);
         writeln!(
             writer,
-            "  [{}] {} ({}) · 默认模型: {}",
+            "  {cyan}{}){reset} {bold}{}{reset}{spacer}{dim}{}{reset}",
             index + 1,
             provider.name,
-            provider.id,
             model_label
         )
         .map_err(|err| format!("写入交互提示失败：{err}"))?;
     }
+    writeln!(writer).map_err(|err| format!("写入交互提示失败：{err}"))?;
 
     let provider_prompt = if configured.len() == 1 {
-        "按回车使用 [1]，或输入 q 取消: ".to_string()
+        "选择 [1]（回车确认，q 取消）: ".to_string()
     } else {
-        format!("输入编号 [1-{}，回车默认 1，q 取消]: ", configured.len())
+        format!("选择 [1-{}]（回车默认 1，q 取消）: ", configured.len())
     };
     let Some(provider_idx) = read_menu_index(reader, writer, &provider_prompt, configured.len(), 0)?
     else {
@@ -232,7 +269,7 @@ pub fn prompt_provider_and_model<R: BufRead, W: Write>(
     };
 
     let chosen_provider = configured[provider_idx];
-    let chosen_model = if chosen_provider.models.len() > 1 {
+    let (chosen_model, chosen_model_display) = if chosen_provider.models.len() > 1 {
         let default_idx = chosen_provider
             .selected_model_id
             .as_deref()
@@ -243,30 +280,31 @@ pub fn prompt_provider_and_model<R: BufRead, W: Write>(
                     .position(|model| model.id == selected)
             })
             .unwrap_or(0);
-        writeln!(writer, "请选择 `{}` 的模型：", chosen_provider.name)
+        writeln!(writer, "\n选择 {bold}{}{reset} 的模型：\n", chosen_provider.name)
             .map_err(|err| format!("写入交互提示失败：{err}"))?;
         for (index, model) in chosen_provider.models.iter().enumerate() {
-            let suffix = if index == default_idx { " (默认)" } else { "" };
+            let suffix = if index == default_idx {
+                format!(" {dim}(默认){reset}")
+            } else {
+                String::new()
+            };
             writeln!(
                 writer,
-                "  [{}] {}{}",
+                "  {cyan}{}){reset} {}{}",
                 index + 1,
                 format_model_label(model),
                 suffix
             )
             .map_err(|err| format!("写入交互提示失败：{err}"))?;
         }
-        let default_display = chosen_provider
-            .models
-            .get(default_idx)
-            .map_or_else(|| "default".to_string(), format_model_label);
+        writeln!(writer).map_err(|err| format!("写入交互提示失败：{err}"))?;
         let Some(model_idx) = read_menu_index(
             reader,
             writer,
             &format!(
-                "输入编号 [1-{}，回车默认 {}，q 取消]: ",
+                "选择 [1-{}]（回车默认 {}，q 取消）: ",
                 chosen_provider.models.len(),
-                default_display
+                default_idx + 1
             ),
             chosen_provider.models.len(),
             default_idx,
@@ -274,17 +312,29 @@ pub fn prompt_provider_and_model<R: BufRead, W: Write>(
         else {
             return Ok(None);
         };
-        if model_idx == default_idx {
+        let display = chosen_provider
+            .models
+            .get(model_idx)
+            .map_or_else(|| default_model_label(chosen_provider), format_model_label);
+        let id = if model_idx == default_idx {
             None
         } else {
             chosen_provider
                 .models
                 .get(model_idx)
                 .map(|model| model.id.clone())
-        }
+        };
+        (id, display)
     } else {
-        None
+        (None, default_model_label(chosen_provider))
     };
+
+    writeln!(
+        writer,
+        "{green}✓{reset} 已切换至 {bold}{}{reset} · {}\n",
+        chosen_provider.name, chosen_model_display
+    )
+    .map_err(|err| format!("写入交互提示失败：{err}"))?;
 
     Ok(Some(ProviderChoice {
         provider_id: chosen_provider.id.clone(),
@@ -477,7 +527,9 @@ mod tests {
         );
         let rendered = String::from_utf8(writer).unwrap();
         assert!(rendered.contains("DeepSeek Think (deepseek-chat)"));
-        assert!(rendered.contains("按回车使用 [1]，或输入 q 取消:"));
+        assert!(rendered.contains("选择 [1]（回车确认，q 取消）: "));
+        assert!(rendered.contains("✓ 已切换至 DeepSeek · DeepSeek Think (deepseek-chat)"));
+        assert!(!rendered.contains("provider-deepseek"));
     }
 
     #[test]

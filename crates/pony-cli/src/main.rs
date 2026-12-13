@@ -206,7 +206,7 @@ fn validate_and_print_startup_banner(
 ) -> Result<(), StartupError> {
     use pony_cli::provider_preflight::{
         configured_providers, format_gateway_missing_key_message, format_missing_key_message,
-        has_api_key, prompt_provider_and_model,
+        has_api_key, prompt_provider_and_model_styled, PromptColor,
     };
     use std::io::IsTerminal;
 
@@ -253,7 +253,18 @@ fn validate_and_print_startup_banner(
             let stderr = io::stderr();
             let mut reader = stdin.lock();
             let mut writer = stderr.lock();
-            let choice = prompt_provider_and_model(&preview, &configured, &mut reader, &mut writer)
+            let prompt_color = if std::env::var_os("NO_COLOR").is_none() {
+                PromptColor::Ansi
+            } else {
+                PromptColor::Plain
+            };
+            let choice = prompt_provider_and_model_styled(
+                &preview,
+                &configured,
+                &mut reader,
+                &mut writer,
+                prompt_color,
+            )
                 .map_err(StartupError::Config)?;
             let Some(choice) = choice else {
                 return Err(StartupError::Config("已取消：未选择可用 provider。".to_string()));
