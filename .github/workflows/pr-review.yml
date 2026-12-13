@@ -1,0 +1,181 @@
+name: PR Review & Redline Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  redline-gate:
+    name: Redline Path Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      redline_hit: ${{ steps.check.outputs.redline_hit }}
+      redline_count: ${{ steps.check.outputs.redline_count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check redline paths using trusted base rules
+        id: check
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # 优先从受信 base 提交提取裁判脚本与红线规则，防止 PR 篡改自身门禁；
+          # 仅在首次引入（base 尚无该文件）时回退当前工作区文件。
+          TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
+          mkdir -p "$TRUSTED_DIR"
+          SCRIPT_PATH="scripts/pr-review.mjs"
+          REDLINE_PATH=".github/redline-paths.txt"
+          if git cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+            git show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+            SCRIPT_PATH="$TRUSTED_DIR/pr-review.mjs"
+          fi
+          if git cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
+            git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
+            REDLINE_PATH="$TRUSTED_DIR/redline-paths.txt"
+          fi
+          node "$SCRIPT_PATH" \
+            --check-redline-only \
+            --base "$PR_BASE_SHA" \
+            --head "$PR_HEAD_SHA" \
+            --redline-file "$REDLINE_PATH" \
+            --github-output "$GITHUB_OUTPUT"
+      - name: Label needs-human-approval when redline paths matched
+        if: steps.check.outputs.redline_hit == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            try {
+              await github.rest.issues.createLabel({
+                owner,
+                repo,
+                name: "needs-human-approval",
+                color: "d93f0b",
+                description: "Touched redline path; requires human sign-off before merge",
+              });
+            } catch (_) {
+              // label already exists
+            }
+            await github.rest.issues.addLabels({
+              owner,
+              repo,
+              issue_number,
+              labels: ["needs-human-approval"],
+            });
+
+  ponycli-review:
+    name: ponycli Headless Review
+    needs: redline-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # 仅在同仓 PR 上运行（fork PR 无 secrets 权限）；secrets 校验在 step env 内完成
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Check gateway secrets availability
+        id: secrets_check
+        env:
+          GW_URL: ${{ secrets.PONYLLM_GATEWAY_URL }}
+          GW_KEY: ${{ secrets.PONYLLM_API_KEY }}
+        run: |
+          if [ -n "$GW_URL" ] && [ -n "$GW_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "PONYLLM_GATEWAY_URL / PONYLLM_API_KEY not configured; skipping ponycli headless review."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.secrets_check.outputs.configured == 'true'
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        if: steps.secrets_check.outputs.configured == 'true'
+        with:
+          node-version: 22
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        if: steps.secrets_check.outputs.configured == 'true'
+        with:
+          toolchain: "1.91.1"
+      - name: Build ponycli (headless review runner)
+        if: steps.secrets_check.outputs.configured == 'true'
+        run: cargo build -p pony-cli --bin ponycli
+      - name: Run ponycli headless review (ponyllm / deepseek-free)
+        id: review
+        if: steps.secrets_check.outputs.configured == 'true'
+        continue-on-error: true
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PONYLLM_GATEWAY_URL: ${{ secrets.PONYLLM_GATEWAY_URL }}
+          PONYLLM_API_KEY: ${{ secrets.PONYLLM_API_KEY }}
+          PONY_REVIEW_USE_GATEWAY: "1"
+          PONY_REVIEW_MODEL: ${{ vars.PONY_REVIEW_MODEL || 'deepseek-free' }}
+        run: |
+          set -euo pipefail
+          TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
+          mkdir -p "$TRUSTED_DIR"
+          SCRIPT_PATH="scripts/pr-review.mjs"
+          REDLINE_PATH=".github/redline-paths.txt"
+          if git cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+            git show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+            SCRIPT_PATH="$TRUSTED_DIR/pr-review.mjs"
+          fi
+          if git cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
+            git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
+            REDLINE_PATH="$TRUSTED_DIR/redline-paths.txt"
+          fi
+          set +e
+          node "$SCRIPT_PATH" \
+            --base "$PR_BASE_SHA" \
+            --head "$PR_HEAD_SHA" \
+            --workspace "$GITHUB_WORKSPACE" \
+            --redline-file "$REDLINE_PATH" \
+            --ponycli-bin "$GITHUB_WORKSPACE/target/debug/ponycli" \
+            --out-json "$RUNNER_TEMP/pr-review-result.json" \
+            --out-markdown "$RUNNER_TEMP/pr-review-comment.md"
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit $code
+      - name: Post PR review summary comment
+        if: always() && steps.secrets_check.outputs.configured == 'true'
+        env:
+          COMMENT_FILE: ${{ runner.temp }}/pr-review-comment.md
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const file = process.env.COMMENT_FILE;
+            if (!file || !fs.existsSync(file)) {
+              core.info("No PR review comment markdown generated; skipping comment.");
+              return;
+            }
+            const body = fs.readFileSync(file, "utf8");
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              body,
+            });
+      - name: Enforce Fail-Closed verdict
+        if: steps.secrets_check.outputs.configured == 'true' && steps.review.outputs.exit_code != '0'
+        env:
+          EXIT_CODE: ${{ steps.review.outputs.exit_code }}
+        run: |
+          echo "ponycli headless review blocked merge (exit_code=${EXIT_CODE})"
+          exit 1

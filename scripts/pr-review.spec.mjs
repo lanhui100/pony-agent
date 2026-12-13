@@ -1,0 +1,396 @@
+#!/usr/bin/env node
+/**
+ * scripts/pr-review.spec.mjs —— pr-review.mjs 单元测试与端到端 CLI 自检。
+ */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  buildPonycliArgs,
+  extractJsonPayload,
+  extractReviewTextFromEnvelope,
+  loadRedlinePatterns,
+  matchRedlinePaths,
+  parseTimeoutSecs,
+  renderMarkdownReport,
+  resolveMergeDecision,
+  validateReviewReport,
+} from "./pr-review.mjs";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
+
+// 1. 合法 PASS 样本与合并判定
+{
+  const report = validateReviewReport({
+    pass: true,
+    summary: "契约、逻辑与测试均通过",
+    blockers: [],
+    notes: ["可顺手合并重复常量"],
+  });
+  assert.equal(report.pass, true);
+  assert.equal(report.blockers.length, 0);
+  assert.deepEqual(report.notes, ["可顺手合并重复常量"]);
+  assert.equal(resolveMergeDecision(report, []), "auto_merge");
+  assert.equal(
+    resolveMergeDecision(report, [".github/workflows/ci.yml"]),
+    "needs_human_approval",
+  );
+}
+
+// 2. 合法 CHANGES_REQUESTED 样本 + P0 自动排在 P1 前
+{
+  const raw = extractJsonPayload([
+    "```json",
+    JSON.stringify({
+      pass: false,
+      summary: "存在 1 项 P0 与 1 项 P1",
+      blockers: [
+        {
+          level: "P1",
+          at: "crates/pony-cli/src/lib.rs:42 (parse_cli_args)",
+          why: "缺少边界单测",
+          fix: "补充非法参数用例",
+          verify: "cargo test -p pony-cli --lib",
+        },
+        {
+          level: "P0",
+          at: "crates/pony-cli/src/main.rs:412 (run_maintenance)",
+          why: "未知子命令返回退出码 1",
+          fix: "改为退出码 2",
+          verify: "cargo test -p pony-cli --test cli_suite",
+        },
+      ],
+    }),
+    "```",
+  ].join("\n"));
+  const report = validateReviewReport(raw);
+  assert.equal(report.pass, false);
+  assert.equal(report.blockers.length, 2);
+  assert.equal(report.blockers[0].level, "P0");
+  assert.equal(report.blockers[1].level, "P1");
+  assert.equal(resolveMergeDecision(report, []), "changes_requested");
+
+  const md = renderMarkdownReport({
+    report,
+    redlineMatched: [],
+    mergeDecision: "changes_requested",
+    providerLabel: "ponyllm",
+    model: "deepseek-free",
+  });
+  assert.match(md, /CHANGES_REQUESTED/);
+  assert.match(md, /ponyllm \/ deepseek-free/);
+  assert.match(md, /\*\*\[P0\]\*\*/);
+}
+
+// 3. 负样本：Fail-Closed 拒绝多代码块、夹杂文本、语义冲突、非法级别、缺字段
+{
+  assert.throws(
+    () => extractJsonPayload("```json\n{\"pass\":true}\n```\n```json\n{\"pass\":false}\n```"),
+    /单一 JSON 契约/,
+  );
+  assert.throws(
+    () => extractJsonPayload("额外说明文字\n```json\n{\"pass\":true}\n```"),
+    /额外文本/,
+  );
+  assert.throws(
+    () => extractJsonPayload("说明：{\"pass\":true}"),
+    /无法从审核输出中解析合法单一 JSON 对象/,
+  );
+  assert.throws(
+    () => validateReviewReport({
+      pass: true,
+      summary: "自相矛盾",
+      blockers: [{ level: "P1", at: "a.rs:1", why: "x", fix: "y", verify: "z" }],
+    }),
+    /语义冲突/,
+  );
+  assert.throws(
+    () => validateReviewReport({ pass: false, summary: "无阻断项却不通过", blockers: [] }),
+    /语义冲突/,
+  );
+  assert.throws(
+    () => validateReviewReport({
+      pass: false,
+      summary: "P2 不能进 blockers",
+      blockers: [{ level: "P2", at: "a.rs:1", why: "x", fix: "y", verify: "z" }],
+    }),
+    /P0 或 P1/,
+  );
+  assert.throws(
+    () => validateReviewReport({
+      pass: false,
+      summary: "缺少 verify",
+      blockers: [{ level: "P0", at: "a.rs:1", why: "x", fix: "y" }],
+    }),
+    /verify/,
+  );
+}
+
+// 4. ResultEnvelope 终态与 schema 强校验（防止超时/失败的残留 final_text 绕过）
+{
+  const ok = extractReviewTextFromEnvelope({
+    schema: "pony.headless.result.v1",
+    status: "completed",
+    exit_code: 0,
+    failure_reason: null,
+    final_text: "{\"pass\":true,\"summary\":\"ok\",\"blockers\":[]}",
+  });
+  assert.match(ok, /"pass":true/);
+
+  assert.throws(
+    () => extractReviewTextFromEnvelope({
+      schema: "pony.headless.result.v1",
+      status: "timeout",
+      exit_code: 7,
+      failure_reason: "timeout",
+      final_text: "{\"pass\":true,\"summary\":\"partial\",\"blockers\":[]}",
+    }),
+    /终态未完成/,
+  );
+  assert.throws(
+    () => extractReviewTextFromEnvelope({
+      schema: "pony.headless.result.v1",
+      status: "completed",
+      exit_code: 1,
+      failure_reason: null,
+      final_text: "{\"pass\":true,\"summary\":\"ok\",\"blockers\":[]}",
+    }),
+    /退出码非零/,
+  );
+  assert.throws(
+    () => extractReviewTextFromEnvelope({
+      schema: "unknown.v0",
+      status: "completed",
+      exit_code: 0,
+      final_text: "{}",
+    }),
+    /未知 result-json 封套 schema/,
+  );
+}
+
+// 5. --timeout-secs 边界校验
+{
+  assert.equal(parseTimeoutSecs("300"), 300);
+  assert.equal(parseTimeoutSecs(86400), 86400);
+  assert.throws(() => parseTimeoutSecs("abc"), /整数/);
+  assert.throws(() => parseTimeoutSecs("10abc"), /整数/);
+  assert.throws(() => parseTimeoutSecs("0"), /超出允许范围/);
+  assert.throws(() => parseTimeoutSecs("-5"), /整数/);
+  assert.throws(() => parseTimeoutSecs("86401"), /超出允许范围/);
+}
+
+// 6. 红线路径命中检测（含递归目录、governed_executor、供应链与缺失/空文件 Fail-Closed）
+{
+  const patterns = loadRedlinePatterns(path.join(REPO_ROOT, ".github", "redline-paths.txt"));
+  const hits = matchRedlinePaths(
+    [
+      "crates/pony-cli/src/format_text.rs",
+      ".github/workflows/ci.yml",
+      "crates/pony-tools/src/path_permission.rs",
+      "crates/pony-tools/src/rule_sandbox/vm.rs",
+      "crates/pony-tools/src/governed_executor.rs",
+      "crates/pony-storage/src/migrations.rs",
+      "scripts/pr-review.mjs",
+      "Cargo.lock",
+      "docs/guide.md",
+    ],
+    patterns,
+  );
+  assert.deepEqual(hits, [
+    ".github/workflows/ci.yml",
+    "crates/pony-tools/src/path_permission.rs",
+    "crates/pony-tools/src/rule_sandbox/vm.rs",
+    "crates/pony-tools/src/governed_executor.rs",
+    "crates/pony-storage/src/migrations.rs",
+    "scripts/pr-review.mjs",
+    "Cargo.lock",
+  ]);
+
+  assert.throws(() => loadRedlinePatterns("/nonexistent/redline-paths.txt"), /Fail-Closed/);
+  const tmpEmpty = path.join(os.tmpdir(), `empty-redline-${Date.now()}.txt`);
+  fs.writeFileSync(tmpEmpty, "# only comments\n\n", "utf8");
+  try {
+    assert.throws(() => loadRedlinePatterns(tmpEmpty), /无有效规则/);
+  } finally {
+    fs.rmSync(tmpEmpty, { force: true });
+  }
+}
+
+// 7. ponycli 参数装配（默认 ponyllm/deepseek-free 与网关模式互斥）
+{
+  const providerArgs = buildPonycliArgs({
+    provider: "ponyllm",
+    model: "deepseek-free",
+    gateway: "",
+    workspace: "/tmp/ws",
+    resultJsonPath: "/tmp/r.json",
+    timeoutSecs: 300,
+    prompt: "review",
+  });
+  assert.ok(providerArgs.includes("--provider"));
+  assert.ok(providerArgs.includes("ponyllm"));
+  assert.ok(providerArgs.includes("deepseek-free"));
+  assert.ok(!providerArgs.includes("-g"));
+
+  const gatewayArgs = buildPonycliArgs({
+    provider: "ponyllm",
+    model: "deepseek-free",
+    gateway: "https://gw.example.com",
+    workspace: "/tmp/ws",
+    resultJsonPath: "/tmp/r.json",
+    timeoutSecs: 300,
+    prompt: "review",
+  });
+  assert.ok(gatewayArgs.includes("-g"));
+  assert.ok(!gatewayArgs.includes("--provider"));
+}
+
+// 8. 端到端 CLI 执行自检（临时 git 仓库 + mock ponycli：PASS / CHANGES_REQUESTED / Fail-Closed / --check-redline-only / --validate-json）
+{
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pr-review-e2e-"));
+  const git = (...args) => {
+    const r = spawnSync("git", args, { cwd: tmpRepo, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+  };
+  try {
+    git("init", "-q");
+    git("config", "user.email", "spec@example.invalid");
+    git("config", "user.name", "spec");
+    fs.mkdirSync(path.join(tmpRepo, ".github"), { recursive: true });
+    fs.copyFileSync(
+      path.join(REPO_ROOT, ".github", "redline-paths.txt"),
+      path.join(tmpRepo, ".github", "redline-paths.txt"),
+    );
+    fs.writeFileSync(path.join(tmpRepo, "hello.rs"), "fn main() {}\n", "utf8");
+    git("add", ".");
+    git("commit", "-q", "-m", "chore: base");
+    git("branch", "-M", "main");
+    git("checkout", "-q", "-b", "feat/demo");
+    fs.writeFileSync(path.join(tmpRepo, "hello.rs"), "fn main() { println!(\"hi\"); }\n", "utf8");
+    git("add", "hello.rs");
+    git("commit", "-q", "-m", "feat: print hi");
+
+    // 8a. --check-redline-only + --github-output
+    const ghOut = path.join(tmpRepo, "gh-out.txt");
+    const redlineRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--check-redline-only", "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--github-output", ghOut],
+      { encoding: "utf8" },
+    );
+    assert.equal(redlineRun.status, 0, redlineRun.stderr);
+    assert.match(fs.readFileSync(ghOut, "utf8"), /redline_hit=false/);
+
+    // 构造 mock ponycli 可执行脚本（通过环境变量控制行为）
+    const mockBin = path.join(tmpRepo, "mock-ponycli.mjs");
+    fs.writeFileSync(
+      mockBin,
+      [
+        `#!${process.execPath}`,
+        'import fs from "node:fs";',
+        'const idx = process.argv.indexOf("--result-json");',
+        'const outPath = idx >= 0 ? process.argv[idx + 1] : "";',
+        'const mode = process.env.MOCK_MODE || "pass";',
+        'if (mode === "crash") process.exit(3);',
+        'const envelope = mode === "pass"',
+        '  ? { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: true, summary: "all good", blockers: [], notes: [] }) }',
+        '  : mode === "block"',
+        '  ? { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: false, summary: "found p0", blockers: [{ level: "P0", at: "hello.rs:1", why: "bug", fix: "fix", verify: "cargo test" }] }) }',
+        '  : { schema: "pony.headless.result.v1", status: "timeout", exit_code: 7, failure_reason: "timeout", final_text: JSON.stringify({ pass: true, summary: "partial", blockers: [] }) };',
+        'fs.writeFileSync(outPath, JSON.stringify(envelope), "utf8");',
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    fs.chmodSync(mockBin, 0o755);
+
+    const outJson = path.join(tmpRepo, "out.json");
+    const outMd = path.join(tmpRepo, "out.md");
+
+    // 8b. PASS -> exit 0
+    const passRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "pass" } },
+    );
+    assert.equal(passRun.status, 0, passRun.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "auto_merge");
+    assert.match(fs.readFileSync(outMd, "utf8"), /PASS \(Auto-Merge Eligible\)/);
+
+    // 8c. CHANGES_REQUESTED -> exit 1
+    const blockRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "block" } },
+    );
+    assert.equal(blockRun.status, 1, blockRun.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "changes_requested");
+    assert.match(fs.readFileSync(outMd, "utf8"), /CHANGES_REQUESTED/);
+
+    // 8d. Timeout envelope -> Fail-Closed exit 2 + Fail-Closed Markdown
+    const timeoutRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-markdown", outMd],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "timeout" } },
+    );
+    assert.equal(timeoutRun.status, 2);
+    assert.match(fs.readFileSync(outMd, "utf8"), /FAIL-CLOSED/);
+
+    // 8e. ponycli crash -> Fail-Closed exit 2
+    const crashRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "crash" } },
+    );
+    assert.equal(crashRun.status, 2);
+
+    // 8f. 空 diff -> exit 0 + Markdown 输出
+    const emptyMd = path.join(tmpRepo, "empty.md");
+    const emptyRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "HEAD", "--head", "HEAD", "-w", tmpRepo, "--out-markdown", emptyMd],
+      { encoding: "utf8" },
+    );
+    assert.equal(emptyRun.status, 0, emptyRun.stderr);
+    assert.match(fs.readFileSync(emptyMd, "utf8"), /空 diff/);
+
+    // 8g. 红线文件重命名为非红线路径（git mv）仍必须命中红线（防 --no-renames 绕过）
+    fs.mkdirSync(path.join(tmpRepo, ".github", "workflows"), { recursive: true });
+    fs.writeFileSync(path.join(tmpRepo, ".github", "workflows", "ci.yml"), "name: CI\n", "utf8");
+    git("add", ".github/workflows/ci.yml");
+    git("commit", "-q", "-m", "chore: add ci");
+    git("branch", "-f", "base-with-ci", "HEAD");
+    git("mv", ".github/workflows/ci.yml", "renamed-ci.txt");
+    git("commit", "-q", "-m", "refactor: rename ci");
+    const renameCheck = spawnSync(
+      process.execPath,
+      [SCRIPT, "--check-redline-only", "--base", "base-with-ci", "--head", "HEAD", "-w", tmpRepo],
+      { encoding: "utf8" },
+    );
+    assert.equal(renameCheck.status, 0, renameCheck.stderr);
+    const renamePayload = JSON.parse(renameCheck.stdout);
+    assert.equal(renamePayload.redline_hit, true, "重命名红线文件必须命中红线");
+    assert.ok(renamePayload.redline_matched.includes(".github/workflows/ci.yml"));
+
+    // 8h. 命中红线路径且审核 PASS -> merge_decision 必须是 needs_human_approval
+    const redlinePassRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "base-with-ci", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-json", outJson],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "pass" } },
+    );
+    assert.equal(redlinePassRun.status, 0, redlinePassRun.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "needs_human_approval");
+
+    // 8i. --validate-json
+    const valFile = path.join(tmpRepo, "val.json");
+    fs.writeFileSync(valFile, JSON.stringify({ pass: true, summary: "ok", blockers: [] }), "utf8");
+    const valRun = spawnSync(process.execPath, [SCRIPT, "--validate-json", valFile], { encoding: "utf8" });
+    assert.equal(valRun.status, 0, valRun.stderr);
+  } finally {
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
+  }
+}
+
+console.log("pr-review.spec.mjs: ALL PASS");
