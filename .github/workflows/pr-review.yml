@@ -49,7 +49,6 @@ jobs:
             git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
             REDLINE_PATH="$TRUSTED_DIR/redline-paths.txt"
           fi
-          set +e
           node "$SCRIPT_PATH" \
             --check-redline-only \
             --base "$PR_BASE_SHA" \
@@ -141,6 +140,7 @@ jobs:
             git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
             REDLINE_PATH="$TRUSTED_DIR/redline-paths.txt"
           fi
+          set +e
           node "$SCRIPT_PATH" \
             --base "$PR_BASE_SHA" \
             --head "$PR_HEAD_SHA" \
