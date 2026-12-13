@@ -29,7 +29,7 @@ pub(crate) use self::goal_runner::{
 #[cfg(test)]
 pub(crate) use self::session_ops::enter_subagent_session;
 pub(crate) use self::session_ops::{
-    is_turn_loop_in_flight,
+    active_sub_session_is_background_running, is_turn_loop_in_flight, sync_active_sub_session_detail,
     ArchiveToggle, SelectionReset, apply_archive_plan, apply_harness_mode_switch, apply_plan_mode_switch, archive_command_arg, mode_command_arg,
     enter_selected_agent_session, enter_teammate_session, highlighted_session_id, hydrate_goal_state,
     hydrate_state_from_session, kill_selected_job, open_or_toggle_task_center_tab,

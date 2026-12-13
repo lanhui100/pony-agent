@@ -1275,7 +1275,7 @@ fn sync_task_glance_refreshes_agent_roster_clamps_selection_and_reports_dirty() 
     let dirty_first = status_bar::sync_task_glance(&mut state, &control_plane);
     assert!(
         dirty_first,
-        "名册与 selected_index 发生变化时 sync_task_glance 必须返回 true 触发重绘与命中表失效"
+        "名册与 selected_index 发生变化时 sync_task_glance 必须返回 true 触发当帧重绘并刷新命中表"
     );
 
     let refreshed = state
@@ -2040,4 +2040,73 @@ fn switch_blocked_cleanup_preserves_unrelated_queue_notice_and_agents_hint_track
     state.turn_in_flight = true;
     state.clear_messages();
     assert!(!state.turn_in_flight);
+}
+
+#[test]
+fn pr252_adversarial_unpersisted_subsession_sync_return_and_running_guard() {
+    use pony_agent_core::agent::tools::SubagentRunStatus;
+
+    let control_plane = pony_agent_core::agent::control_plane::HostControlPlane::new();
+    let goal_cancel = crate::GoalRoundCancelToken::new();
+    let in_flight = crate::tui::runtime_bridge::TurnLoopInFlightRegistry::default();
+    let mut state = TuiState::default();
+    state.session_id = "unpersisted-main".to_string();
+    state.subagent_runs = vec![
+        SubagentViewRow {
+            session_id: "subagent-run-1".to_string(),
+            description: "后台运行子代理".to_string(),
+            status: SubagentRunStatus::Running,
+            error: None,
+            started_at_ms: 1,
+            finished_at_ms: None,
+        },
+        SubagentViewRow {
+            session_id: "subagent-wait-2".to_string(),
+            description: "待审批子代理".to_string(),
+            status: SubagentRunStatus::WaitingApproval,
+            error: None,
+            started_at_ms: 2,
+            finished_at_ms: None,
+        },
+    ];
+
+    // 1. 进入未落盘 Running 子会话：不显示 1/1 序号徽标，且禁止并发提交普通消息
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &control_plane,
+        "subagent-run-1",
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert_eq!(state.sub_session.as_ref().and_then(|s| s.position), None);
+    assert!(crate::tui::runtime_bridge::active_sub_session_is_background_running(&state));
+
+    // 2. 运行态跃迁为 Failed 后，sync_active_sub_session_detail 自动原地刷新占位摘要且解除运行锁
+    state.subagent_runs[0].status = SubagentRunStatus::Failed;
+    state.subagent_runs[0].error = Some("provider timeout".to_string());
+    assert!(crate::tui::runtime_bridge::sync_active_sub_session_detail(
+        &mut state,
+        &control_plane,
+    ));
+    assert!(state.messages[0].content.contains("provider timeout"));
+    assert!(!crate::tui::runtime_bridge::active_sub_session_is_background_running(&state));
+
+    // 3. 嵌套切换到第二个未落盘子会话后，return_session_id 仍保真为主会话，且即使主会话未落盘也能成功返回
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &control_plane,
+        "subagent-wait-2",
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert_eq!(state.return_session_id.as_deref(), Some("unpersisted-main"));
+    assert!(crate::tui::runtime_bridge::return_to_main_session(
+        &mut state,
+        &control_plane,
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert_eq!(state.session_id, "unpersisted-main");
+    assert!(state.sub_session.is_none());
+    assert!(state.return_session_id.is_none());
 }
