@@ -401,6 +401,9 @@ assert_contains "P34 test 默认通过 env -u 取消 GIT_AUTHOR_NAME" "$out" "-u
 assert_contains "P34 test 默认通过 env -u 取消 GIT_AUTHOR_EMAIL" "$out" "-u GIT_AUTHOR_EMAIL"
 assert_contains "P34 test 默认清除 git 身份时打印恢复提示" "$out" "PONY_TEST_KEEP_GIT_IDENTITY=1"
 
+out=$(GIT_AUTHOR_NAME="" PONY_TEST_KEEP_GIT_IDENTITY=0 bash "$LANE" --dry-run test -p pony-agent-core --lib 2>&1)
+assert_contains "P34 test 默认清除空串 GIT_AUTHOR_NAME" "$out" "-u GIT_AUTHOR_NAME"
+
 out=$(GIT_AUTHOR_NAME=teammate:alice GIT_AUTHOR_EMAIL=alice@test.local PONY_TEST_KEEP_GIT_IDENTITY=1 GIT_IDENTITY_HINT=1 bash "$LANE" --dry-run test -p pony-agent-core --lib 2>&1)
 assert_not_contains "P34 关闭剥离时不记录 git-identity(scrubbed)" "$out" "git-identity(scrubbed)"
 assert_not_contains "P34 关闭剥离时不传 -u GIT_AUTHOR_NAME" "$out" "-u GIT_AUTHOR_NAME"

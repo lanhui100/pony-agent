@@ -151,22 +151,27 @@ fn build_key_index(
     (index, conflicts, conflicted_keys)
 }
 
+#[derive(Clone, Copy)]
+enum KeyScript {
+    Ascii,
+    NonAscii,
+}
+
 /// 非斜杠形态的左边界：行首，或前一个字符不是字母数字、也不是 `/`
 /// （`/name` 的合法性由斜杠分支单独判定；`a/name`、`命令/name` 一律不算点名）。
-fn is_boundary_word_char(ch: char, key_is_ascii: bool) -> bool {
-    if key_is_ascii {
-        ch.is_ascii_alphanumeric()
-    } else {
-        ch.is_alphanumeric()
+fn is_boundary_word_char(ch: char, key_script: KeyScript) -> bool {
+    match key_script {
+        KeyScript::Ascii => ch.is_ascii_alphanumeric(),
+        KeyScript::NonAscii => ch.is_alphanumeric(),
     }
 }
 
-fn left_boundary_ok(skeleton: &[(char, bool)], position: usize, key_is_ascii: bool) -> bool {
+fn left_boundary_ok(skeleton: &[(char, bool)], position: usize, key_script: KeyScript) -> bool {
     if position == 0 {
         return true;
     }
     let (previous, _) = skeleton[position - 1];
-    previous != '/' && !is_boundary_word_char(previous, key_is_ascii)
+    previous != '/' && !is_boundary_word_char(previous, key_script)
 }
 
 /// 归一骨架：`(字符, 是否分隔符)`。空白与 `_` 变成分隔符 `-`（字符数 1:1），
@@ -255,7 +260,7 @@ pub fn scan_skill_gestures(
         if key_chars.is_empty() || key_chars.len() > width {
             continue;
         }
-        let key_is_ascii = key_chars.iter().all(char::is_ascii);
+        let key_script = if key_chars.iter().all(char::is_ascii) { KeyScript::Ascii } else { KeyScript::NonAscii };
         for start in 0..=width - key_chars.len() {
             let matches_key = key_chars
                 .iter()
@@ -266,7 +271,7 @@ pub fn scan_skill_gestures(
             }
             let end = start + key_chars.len();
             // 尾部边界：ASCII 技能名后允许紧接中文（如 `dev team诊断并修复`），但不得接 ASCII 字母数字（`/dev-teams` 不算点名 `dev-team`）。
-            if end < width && is_boundary_word_char(skeleton[end].0, key_is_ascii) {
+            if end < width && is_boundary_word_char(skeleton[end].0, key_script) {
                 continue;
             }
             if start > 0 && skeleton[start - 1].0 == '/' {
@@ -278,7 +283,7 @@ pub fn scan_skill_gestures(
                 if !(slash_ok && tail_ok) {
                     continue;
                 }
-            } else if !left_boundary_ok(&skeleton, start, key_is_ascii) {
+            } else if !left_boundary_ok(&skeleton, start, key_script) {
                 continue;
             }
             hits.push((start, bucket[0]));
@@ -718,5 +723,69 @@ mod tests {
                 scan.matched
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod turn_injection_d6_tests {
+    use super::*;
+    use std::fs;
+
+    fn write_skill(root: &std::path::Path, dir: &str, name: &str, aliases: &[&str], body: &str) {
+        let skill_dir = root.join(".agents").join("skills").join(dir);
+        fs::create_dir_all(&skill_dir).expect("create skill dir");
+        let alias_yaml = if aliases.is_empty() {
+            String::new()
+        } else {
+            let items: Vec<String> = aliases.iter().map(|a| format!("  - {a}")).collect();
+            format!("aliases:\n{}\n", items.join("\n"))
+        };
+        let path = skill_dir.join("SKILL.md");
+        fs::write(
+            &path,
+            format!("---\nname: {name}\ndescription: test {name}\n{alias_yaml}---\n{body}\n"),
+        )
+        .expect("write SKILL.md");
+    }
+
+    #[test]
+    fn build_turn_injection_loads_aliases_for_mixed_mention_and_enforces_d6_conflict() {
+        let tmp = std::env::temp_dir().join(format!("pony-skill-d6-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).expect("create tmp");
+
+        // 1. Mixed canonical + alias mention in same turn must inject both skills
+        write_skill(&tmp, "alpha-skill", "alpha-skill", &[], "ALPHA BODY");
+        write_skill(&tmp, "beta-skill", "beta-skill", &["beta-nick"], "BETA BODY");
+        let outcome = build_turn_injection(
+            "sess-user-1",
+            "请同时使用 alpha-skill 和 beta-nick 处理",
+            &tmp,
+            32_000,
+        );
+        let injected = outcome.assembly.expect("mixed mention should assemble");
+        assert_eq!(injected.injected, vec!["alpha-skill", "beta-skill"]);
+
+        // 2. Canonical name of alpha-skill conflicts with alias of gamma-skill -> D6 drops both with warning
+        write_skill(&tmp, "gamma-skill", "gamma-skill", &["alpha-skill"], "GAMMA BODY");
+        let conflict_outcome = build_turn_injection(
+            "sess-user-2",
+            "请使用 alpha-skill 处理",
+            &tmp,
+            32_000,
+        );
+        assert!(
+            conflict_outcome.assembly.is_none(),
+            "规范名与别名冲突时 D6 必须全弃不注入"
+        );
+        assert!(
+            conflict_outcome
+                .warnings
+                .iter()
+                .any(|w| w.contains("skill/alias_conflict")),
+            "冲突全弃必须记录 skill/alias_conflict 告警: {:?}",
+            conflict_outcome.warnings
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
