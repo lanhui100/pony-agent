@@ -3,16 +3,16 @@
  * scripts/pr-review.mjs —— ponycli 无头 PR 审核与红线门禁统一入口。
  *
  * 职责：
- *   1) 读取 git diff（base..head）并对照 .github/redline-paths.txt 判定红线路径；
+ *   1) 读取 git diff（base..head）并对照 .github/redline-paths.txt 判定红线路径（缺失/空文件 Fail-Closed）；
  *   2) 默认调用 `ponycli --provider ponyllm -m deepseek-free`（或经 --gateway 走直连网关）
  *      以只读无头模式执行 `.agents/skills/pr-review/SKILL.md`；
- *   3) 对输出 JSON 执行严格 Fail-Closed 校验（P0/P1 排序、字段完备、语义自洽）；
- *   4) 产出规范化 JSON 报告与可直贴 PR 的 Markdown 摘要。
+ *   3) 对 ResultEnvelope 终态与审核 JSON 执行严格 Fail-Closed 校验（P0/P1 排序、单块 JSON、字段完备、语义自洽）；
+ *   4) 产出规范化 JSON 报告与可直贴 PR 的 Markdown 摘要（含空 diff 与 Fail-Closed 诊断）。
  *
  * 退出码：
  *   0 = pass: true（可自动合并或进入 needs-human-approval）
  *   1 = pass: false（存在 P0/P1 blockers，需 Coding Agent 修复）
- *   2 = Fail-Closed 错误（ponycli 异常/超时、JSON 解析或 Schema 失败、参数/git 错误）
+ *   2 = Fail-Closed 错误（ponycli 异常/超时、JSON 解析或 Schema 失败、参数/红线文件/git 错误）
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -25,6 +25,8 @@ const DEFAULT_PROVIDER = process.env.PONY_REVIEW_PROVIDER || "ponyllm";
 const DEFAULT_MODEL = process.env.PONY_REVIEW_MODEL || "deepseek-free";
 const DEFAULT_REDLINE_FILE = ".github/redline-paths.txt";
 const DEFAULT_TIMEOUT_SECS = 300;
+const MAX_TIMEOUT_SECS = 86400;
+const EXPECTED_ENVELOPE_SCHEMA = "pony.headless.result.v1";
 const VALID_LEVELS = new Set(["P0", "P1"]);
 
 export function globToRegExp(pattern) {
@@ -57,13 +59,17 @@ export function globToRegExp(pattern) {
 
 export function loadRedlinePatterns(redlineFilePath) {
   if (!fs.existsSync(redlineFilePath)) {
-    return [];
+    throw new Error(`红线路径配置文件不存在（Fail-Closed）：${redlineFilePath}`);
   }
   const content = fs.readFileSync(redlineFilePath, "utf8");
-  return content
+  const patterns = content
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith("#"));
+  if (patterns.length === 0) {
+    throw new Error(`红线路径配置文件为空或无有效规则（Fail-Closed）：${redlineFilePath}`);
+  }
+  return patterns;
 }
 
 export function matchRedlinePaths(changedFiles, patterns) {
@@ -79,22 +85,49 @@ export function matchRedlinePaths(changedFiles, patterns) {
   return matched;
 }
 
+export function parseTimeoutSecs(rawValue) {
+  if (typeof rawValue === "number") {
+    if (!Number.isInteger(rawValue) || rawValue < 1 || rawValue > MAX_TIMEOUT_SECS) {
+      throw new Error(`--timeout-secs 必须是 1..${MAX_TIMEOUT_SECS} 的整数，实际为 ${rawValue}`);
+    }
+    return rawValue;
+  }
+  const str = String(rawValue ?? "").trim();
+  if (!/^\d+$/.test(str)) {
+    throw new Error(`--timeout-secs 必须是 1..${MAX_TIMEOUT_SECS} 的整数，实际为 ${JSON.stringify(rawValue)}`);
+  }
+  const parsed = Number.parseInt(str, 10);
+  if (parsed < 1 || parsed > MAX_TIMEOUT_SECS) {
+    throw new Error(`--timeout-secs 超出允许范围（1..${MAX_TIMEOUT_SECS}），实际为 ${parsed}`);
+  }
+  return parsed;
+}
+
 export function extractJsonPayload(rawText) {
   if (typeof rawText !== "string" || rawText.trim().length === 0) {
     throw new Error("审核输出为空");
   }
   const trimmed = rawText.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  try {
-    return JSON.parse(candidate);
-  } catch {
-    const firstBrace = candidate.indexOf("{");
-    const lastBrace = candidate.lastIndexOf("}");
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+  const fenceRegex = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
+  const matches = [...trimmed.matchAll(fenceRegex)];
+  if (matches.length > 1) {
+    throw new Error(`审核输出包含 ${matches.length} 个代码块，违反单一 JSON 契约（Fail-Closed）`);
+  }
+  if (matches.length === 1) {
+    const outside = trimmed.replace(fenceRegex, "").trim();
+    if (outside.length > 0) {
+      throw new Error("审核输出在 JSON 代码块之外夹杂额外文本（Fail-Closed）");
     }
-    throw new Error("无法从审核输出中解析合法 JSON");
+    try {
+      return JSON.parse(matches[0][1].trim());
+    } catch (err) {
+      throw new Error(`代码块内 JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    throw new Error("无法从审核输出中解析合法单一 JSON 对象");
   }
 }
 
@@ -146,15 +179,16 @@ export function validateReviewReport(raw) {
     if (!Array.isArray(raw.notes)) {
       throw new Error("`notes` 必须是字符串数组");
     }
-    normalizedNotes = raw.notes.map((n, idx) => {
-      if (typeof n !== "string") {
-        throw new Error(`notes[${idx}] 必须是字符串`);
-      }
-      return n.trim();
-    }).filter((n) => n.length > 0);
+    normalizedNotes = raw.notes
+      .map((n, idx) => {
+        if (typeof n !== "string") {
+          throw new Error(`notes[${idx}] 必须是字符串`);
+        }
+        return n.trim();
+      })
+      .filter((n) => n.length > 0);
   }
 
-  // P0 排在 P1 之前，指导 Coding Agent 优先修复根因
   normalizedBlockers.sort((a, b) => (a.level === b.level ? 0 : a.level === "P0" ? -1 : 1));
 
   return {
@@ -166,27 +200,31 @@ export function validateReviewReport(raw) {
 }
 
 export function extractReviewTextFromEnvelope(envelope) {
-  if (!envelope || typeof envelope !== "object") {
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
     throw new Error("result-json 封套不是合法对象");
   }
-  const candidates = [
-    envelope.final_text,
-    envelope.final_response,
-    envelope.response,
-    envelope.output,
-    envelope.text,
-    envelope.result?.final_text,
-    envelope.result?.text,
-  ];
-  for (const text of candidates) {
-    if (typeof text === "string" && text.trim().length > 0) {
-      return text;
-    }
+  if (envelope.schema !== undefined && envelope.schema !== EXPECTED_ENVELOPE_SCHEMA) {
+    throw new Error(`未知 result-json 封套 schema：${JSON.stringify(envelope.schema)}`);
   }
-  throw new Error("result-json 封套中未找到最终答复文本");
+  if (envelope.status !== "completed") {
+    throw new Error(
+      `ponycli 审核终态未完成（status=${JSON.stringify(envelope.status)}, failure_reason=${JSON.stringify(envelope.failure_reason ?? null)}）`,
+    );
+  }
+  if (envelope.exit_code !== 0) {
+    throw new Error(`ponycli 封套退出码非零（exit_code=${JSON.stringify(envelope.exit_code)}）`);
+  }
+  if (envelope.failure_reason !== undefined && envelope.failure_reason !== null) {
+    throw new Error(`ponycli 封套携带失败原因（failure_reason=${JSON.stringify(envelope.failure_reason)}）`);
+  }
+  if (typeof envelope.final_text !== "string" || envelope.final_text.trim().length === 0) {
+    throw new Error("result-json 封套中缺少非空 `final_text`");
+  }
+  return envelope.final_text;
 }
 
 export function buildPonycliArgs(opts) {
+  const timeoutSecs = parseTimeoutSecs(opts.timeoutSecs);
   const args = [];
   if (opts.gateway) {
     args.push("-g", opts.gateway);
@@ -205,7 +243,7 @@ export function buildPonycliArgs(opts) {
     "--permission-mode",
     "deny",
     "--timeout-secs",
-    String(opts.timeoutSecs),
+    String(timeoutSecs),
     "-p",
     opts.prompt,
   );
@@ -261,6 +299,17 @@ export function renderMarkdownReport({ report, redlineMatched, mergeDecision, pr
     }
   }
   return `${lines.join("\n")}\n`;
+}
+
+export function renderFailClosedMarkdown({ errorMessage, providerLabel, model }) {
+  return [
+    "## ponycli PR 审核结论：⛔ FAIL-CLOSED（审核异常阻断）",
+    "",
+    `- **失败原因**：${errorMessage}`,
+    `- **审核模型**：\`${providerLabel} / ${model}\``,
+    "- **处理建议**：请检查审核日志、模型网关或输出格式后重新触发本检查。",
+    "",
+  ].join("\n");
 }
 
 export function resolveMergeDecision(report, redlineMatched) {
@@ -331,7 +380,7 @@ function parseArgs(argv) {
       case "--gateway": opts.gateway = next(); break;
       case "--redline-file": opts.redlineFile = next(); break;
       case "--ponycli-bin": opts.ponycliBin = next(); break;
-      case "--timeout-secs": opts.timeoutSecs = Number.parseInt(next(), 10); break;
+      case "--timeout-secs": opts.timeoutSecs = parseTimeoutSecs(next()); break;
       case "--out-json": opts.outJson = next(); break;
       case "--out-markdown": opts.outMarkdown = next(); break;
       case "--check-redline-only": opts.checkRedlineOnly = true; break;
@@ -355,111 +404,137 @@ function parseArgs(argv) {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
+  const providerLabel = opts.gateway ? "gateway" : opts.provider;
 
-  if (opts.validateJson) {
-    const raw = fs.readFileSync(opts.validateJson, "utf8");
-    const validated = validateReviewReport(extractJsonPayload(raw));
-    console.log(JSON.stringify(validated, null, 2));
-    process.exit(validated.pass ? 0 : 1);
-  }
+  try {
+    if (opts.validateJson) {
+      const raw = fs.readFileSync(opts.validateJson, "utf8");
+      const validated = validateReviewReport(extractJsonPayload(raw));
+      console.log(JSON.stringify(validated, null, 2));
+      process.exit(validated.pass ? 0 : 1);
+    }
 
-  const redlinePath = path.isAbsolute(opts.redlineFile)
-    ? opts.redlineFile
-    : path.join(opts.workspace, opts.redlineFile);
-  const patterns = loadRedlinePatterns(redlinePath);
-  const changedFiles = getChangedFiles(opts.workspace, opts.base, opts.head);
-  const redlineMatched = matchRedlinePaths(changedFiles, patterns);
+    const redlinePath = path.isAbsolute(opts.redlineFile)
+      ? opts.redlineFile
+      : path.join(opts.workspace, opts.redlineFile);
+    const patterns = loadRedlinePatterns(redlinePath);
+    const changedFiles = getChangedFiles(opts.workspace, opts.base, opts.head);
+    const redlineMatched = matchRedlinePaths(changedFiles, patterns);
 
-  if (opts.checkRedlineOnly) {
-    const payload = {
-      base: opts.base,
-      head: opts.head,
-      changed_count: changedFiles.length,
-      redline_hit: redlineMatched.length > 0,
-      redline_matched: redlineMatched,
-    };
-    if (opts.githubOutput) {
-      fs.appendFileSync(
-        opts.githubOutput,
-        `redline_hit=${payload.redline_hit}\nredline_count=${redlineMatched.length}\n`,
+    if (opts.checkRedlineOnly) {
+      const payload = {
+        base: opts.base,
+        head: opts.head,
+        changed_count: changedFiles.length,
+        redline_hit: redlineMatched.length > 0,
+        redline_matched: redlineMatched,
+      };
+      if (opts.githubOutput) {
+        fs.appendFileSync(
+          opts.githubOutput,
+          `redline_hit=${payload.redline_hit}\nredline_count=${redlineMatched.length}\n`,
+          "utf8",
+        );
+      }
+      console.log(JSON.stringify(payload, null, 2));
+      process.exit(0);
+    }
+
+    if (changedFiles.length === 0) {
+      const report = { pass: true, summary: "空 diff，无代码变更需要审核", blockers: [], notes: [] };
+      const mergeDecision = resolveMergeDecision(report, []);
+      const output = {
+        ...report,
+        provider: providerLabel,
+        model: opts.model,
+        redline_matched: [],
+        merge_decision: mergeDecision,
+      };
+      if (opts.outJson) fs.writeFileSync(opts.outJson, `${JSON.stringify(output, null, 2)}\n`, "utf8");
+      if (opts.outMarkdown) {
+        fs.writeFileSync(
+          opts.outMarkdown,
+          renderMarkdownReport({ report, redlineMatched: [], mergeDecision, providerLabel, model: opts.model }),
+          "utf8",
+        );
+      }
+      console.log(JSON.stringify(output, null, 2));
+      process.exit(0);
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pony-pr-review-"));
+    const resultJsonPath = path.join(tmpDir, "ponycli-result.json");
+    try {
+      const prompt = buildReviewPrompt({
+        baseRef: opts.base,
+        headRef: opts.head,
+        changedFiles,
+        redlineMatched,
+      });
+      const cliArgs = buildPonycliArgs({
+        provider: opts.provider,
+        model: opts.model,
+        gateway: opts.gateway,
+        workspace: opts.workspace,
+        resultJsonPath,
+        timeoutSecs: opts.timeoutSecs,
+        prompt,
+      });
+      const bin = resolvePonycliBin(opts.ponycliBin, opts.workspace);
+      const run = spawnSync(bin, cliArgs, {
+        cwd: opts.workspace,
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      if (run.error) {
+        throw new Error(`启动 ponycli 失败（${bin}）：${run.error.message}`);
+      }
+      if (run.status !== 0) {
+        throw new Error(`ponycli 异常退出（exit=${run.status}）：${(run.stderr || "").slice(0, 500)}`);
+      }
+      if (!fs.existsSync(resultJsonPath)) {
+        throw new Error("ponycli 未产出 --result-json 封套文件（Fail-Closed）");
+      }
+      const envelope = JSON.parse(fs.readFileSync(resultJsonPath, "utf8"));
+      const replyText = extractReviewTextFromEnvelope(envelope);
+      const report = validateReviewReport(extractJsonPayload(replyText));
+      const mergeDecision = resolveMergeDecision(report, redlineMatched);
+      const finalPayload = {
+        ...report,
+        provider: providerLabel,
+        model: opts.model,
+        redline_matched: redlineMatched,
+        merge_decision: mergeDecision,
+      };
+      if (opts.outJson) {
+        fs.writeFileSync(opts.outJson, `${JSON.stringify(finalPayload, null, 2)}\n`, "utf8");
+      }
+      if (opts.outMarkdown) {
+        const md = renderMarkdownReport({
+          report,
+          redlineMatched,
+          mergeDecision,
+          providerLabel,
+          model: opts.model,
+        });
+        fs.writeFileSync(opts.outMarkdown, md, "utf8");
+      }
+      console.log(JSON.stringify(finalPayload, null, 2));
+      process.exit(report.pass ? 0 : 1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (opts.outMarkdown) {
+      fs.writeFileSync(
+        opts.outMarkdown,
+        renderFailClosedMarkdown({ errorMessage: msg, providerLabel, model: opts.model }),
         "utf8",
       );
     }
-    console.log(JSON.stringify(payload, null, 2));
-    process.exit(0);
-  }
-
-  if (changedFiles.length === 0) {
-    const report = { pass: true, summary: "空 diff，无代码变更需要审核", blockers: [], notes: [] };
-    const mergeDecision = resolveMergeDecision(report, []);
-    const output = { ...report, redline_matched: [], merge_decision: mergeDecision };
-    if (opts.outJson) fs.writeFileSync(opts.outJson, `${JSON.stringify(output, null, 2)}\n`, "utf8");
-    console.log(JSON.stringify(output, null, 2));
-    process.exit(0);
-  }
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pony-pr-review-"));
-  const resultJsonPath = path.join(tmpDir, "ponycli-result.json");
-  try {
-    const prompt = buildReviewPrompt({
-      baseRef: opts.base,
-      headRef: opts.head,
-      changedFiles,
-      redlineMatched,
-    });
-    const cliArgs = buildPonycliArgs({
-      provider: opts.provider,
-      model: opts.model,
-      gateway: opts.gateway,
-      workspace: opts.workspace,
-      resultJsonPath,
-      timeoutSecs: opts.timeoutSecs,
-      prompt,
-    });
-    const bin = resolvePonycliBin(opts.ponycliBin, opts.workspace);
-    const run = spawnSync(bin, cliArgs, {
-      cwd: opts.workspace,
-      encoding: "utf8",
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    if (run.error) {
-      throw new Error(`启动 ponycli 失败（${bin}）：${run.error.message}`);
-    }
-    if (run.status !== 0) {
-      throw new Error(`ponycli 异常退出（exit=${run.status}）：${(run.stderr || "").slice(0, 500)}`);
-    }
-    if (!fs.existsSync(resultJsonPath)) {
-      throw new Error("ponycli 未产出 --result-json 封套文件（Fail-Closed）");
-    }
-    const envelope = JSON.parse(fs.readFileSync(resultJsonPath, "utf8"));
-    const replyText = extractReviewTextFromEnvelope(envelope);
-    const report = validateReviewReport(extractJsonPayload(replyText));
-    const mergeDecision = resolveMergeDecision(report, redlineMatched);
-    const providerLabel = opts.gateway ? "gateway" : opts.provider;
-    const finalPayload = {
-      ...report,
-      provider: providerLabel,
-      model: opts.model,
-      redline_matched: redlineMatched,
-      merge_decision: mergeDecision,
-    };
-    if (opts.outJson) {
-      fs.writeFileSync(opts.outJson, `${JSON.stringify(finalPayload, null, 2)}\n`, "utf8");
-    }
-    if (opts.outMarkdown) {
-      const md = renderMarkdownReport({
-        report,
-        redlineMatched,
-        mergeDecision,
-        providerLabel,
-        model: opts.model,
-      });
-      fs.writeFileSync(opts.outMarkdown, md, "utf8");
-    }
-    console.log(JSON.stringify(finalPayload, null, 2));
-    process.exit(report.pass ? 0 : 1);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    console.error(`[pr-review FAIL-CLOSED] ${msg}`);
+    process.exit(2);
   }
 }
 
