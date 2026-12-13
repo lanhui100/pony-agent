@@ -14,7 +14,7 @@ use ratatui::backend::CrosstermBackend;
 
 use crate::tui::{
     AgentRuntimeBuilder, AskUserQuestion, ChatMessage, HostControlPlaneBuilder, IsTerminal,
-    MessageRole, ModelPreferencesStore, ProviderRegistryStore, QuestionOption, ResumeTarget, SessionStore, TerminalGuard,
+    MessageRole, ProviderRegistryStore, QuestionOption, ResumeTarget, SessionStore, TerminalGuard,
     TuiPreferencesStore, TuiState, UiEvent, capture_terminal_state, detect_home_dir, event_loop,
     install_panic_restore_hook, install_shutdown_signal_handlers, io,
     keyboard_enhancement_push_flags, now_epoch_ms, persistence_status, restore_terminal_modes, ui,
@@ -356,16 +356,11 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
     // 启动即与注册表对齐：`selected_provider_id` / `selected_model_id` 必须真正生效，
     // 否则 header 显示的模型与实际发送口径分叉（wave-35c 遗留：sync 函数此前无调用点）。
     sync_state_with_registry(&mut state);
-    // Ctrl+D 的默认模型优先于注册表默认：偏好文件缺失时保持注册表口径不变。
-    state.model_preferences = ModelPreferencesStore::new().load();
     // 本轮 C11：显示偏好（产品默认「隐藏 + 折叠」）在启动时应用；缺失/损坏回落默认值。
     state.apply_tui_preferences(&TuiPreferencesStore::new().load());
     state.default_harness_mode = pony_agent_core::agent::app_settings::AppSettingsStore::new()
         .load_view()
         .harness_mode;
-    if let Some(default_model) = state.model_preferences.default_model.clone() {
-        state.model = default_model;
-    }
     // 启动性能：先出首帧（初始化页），控制面在后台线程装载 —— 装载期间界面持续重绘，
     // 用户不再面对空白的备用屏。见 `build_control_plane_after_first_frame`。
     let control_plane = Arc::new(build_control_plane_after_first_frame(

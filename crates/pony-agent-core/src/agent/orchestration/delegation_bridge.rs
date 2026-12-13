@@ -10,7 +10,6 @@ use crate::agent::config::{
     ModelCapabilityTag, ModelTier, ProviderReasoningEffort, ProviderRegistryStore,
     ProviderRegistryView, ProviderSelectionResolver, ResolvedProviderSelection,
 };
-use pony_protocol::model_preferences::{ModelPreferences, ModelPreferencesStore};
 use pony_provider::delegation::{
     build_delegation_pool_entries, is_selection_available_in_cooldown,
     render_delegation_pool_context, resolve_delegation_selection, DelegationTargetRequest,
@@ -144,7 +143,6 @@ fn parse_target_request(
 /// 纯函数委派解析（便于单测注入内存注册表、偏好与冷却注册表）。
 pub(crate) fn resolve_orchestration_delegation_with(
     registry: &ProviderRegistryView,
-    prefs: &ModelPreferences,
     host_selection: Option<&ResolvedProviderSelection>,
     overlay: &DelegationArgsOverlay<'_>,
     is_selection_available: impl Fn(&ResolvedProviderSelection) -> bool,
@@ -153,7 +151,6 @@ pub(crate) fn resolve_orchestration_delegation_with(
     let request = parse_target_request(overlay)?;
     let resolution = resolve_delegation_selection(
         registry,
-        prefs,
         host_selection,
         &request,
         is_selection_available,
@@ -177,11 +174,11 @@ pub(crate) fn resolve_orchestration_delegation_with(
 /// 2. 或用户已配置非空 `delegation_pool` 且调用方传入了 `provider_id` / `model_id` 覆盖
 ///    （防止经由旧字段绕过委派池白名单）。
 pub(crate) fn should_use_delegation_router(
-    prefs: &ModelPreferences,
+    registry: &ProviderRegistryView,
     overlay: &DelegationArgsOverlay<'_>,
 ) -> bool {
     overlay.has_delegation_directives()
-        || (!prefs.delegation_pool.is_empty() && overlay.has_legacy_provider_or_model_override())
+        || (!registry.delegation_pool.is_empty() && overlay.has_legacy_provider_or_model_override())
 }
 
 /// 编排层默认入口（接入 PA-171 全局冷却注册表）。
@@ -189,8 +186,9 @@ pub(crate) fn resolve_orchestration_delegation(
     host_selection: Option<&ResolvedProviderSelection>,
     overlay: &DelegationArgsOverlay<'_>,
 ) -> Result<Option<ResolvedDelegationOutcome>, String> {
-    let prefs = ModelPreferencesStore::new().load();
-    if !should_use_delegation_router(&prefs, overlay) {
+    let store = ProviderRegistryStore::new();
+    let registry = store.load_view();
+    if !should_use_delegation_router(&registry, overlay) {
         let legacy = super::resolve_optional_teammate_provider_selection(
             host_selection,
             overlay.provider_id,
@@ -207,12 +205,9 @@ pub(crate) fn resolve_orchestration_delegation(
         }));
     }
 
-    let store = ProviderRegistryStore::new();
-    let registry = store.load_view();
     let cooldown = ProviderCooldownRegistry::global();
     resolve_orchestration_delegation_with(
         &registry,
-        &prefs,
         host_selection,
         overlay,
         |sel| is_selection_available_in_cooldown(cooldown, sel),
@@ -224,29 +219,28 @@ pub(crate) fn resolve_orchestration_delegation(
 
 pub(crate) fn render_lead_delegation_pool_context_with(
     subagent_depth: u32,
-    prefs: &ModelPreferences,
     load_registry: impl FnOnce() -> ProviderRegistryView,
 ) -> Option<String> {
-    if subagent_depth > 0 || prefs.delegation_pool.is_empty() {
+    if subagent_depth > 0 {
         return None;
     }
     let registry = load_registry();
-    let entries = build_delegation_pool_entries(&registry, prefs);
+    if registry.delegation_pool.is_empty() {
+        return None;
+    }
+    let entries = build_delegation_pool_entries(&registry);
     render_delegation_pool_context(&entries)
 }
 
 /// 仅为宿主 Lead 会话（`current_subagent_depth() == 0`）渲染委派池上下文。
 ///
-/// 当用户未配置委派池时立即返回 `None`（不读 `providers.json`，零 token 开销）。
+/// 当用户未配置委派池时立即返回 `None`（零 token 开销）。
 pub(crate) fn render_lead_delegation_pool_context() -> Option<String> {
     let depth = crate::agent::subagent_runtime::current_subagent_depth();
     if depth > 0 {
         return None;
     }
-    let prefs = ModelPreferencesStore::new().load();
-    render_lead_delegation_pool_context_with(depth, &prefs, || {
-        ProviderRegistryStore::new().load_view()
-    })
+    render_lead_delegation_pool_context_with(depth, || ProviderRegistryStore::new().load_view())
 }
 
 #[cfg(test)]
@@ -301,6 +295,8 @@ mod tests {
 
     fn test_registry() -> ProviderRegistryView {
         ProviderRegistryView {
+            preferred_model_ids: vec![],
+            delegation_pool: vec![],
             providers: vec![
                 make_provider(
                     "p-main",
@@ -424,12 +420,8 @@ mod tests {
 
     #[test]
     fn parses_tier_short_capability_aliases_and_reasoning_effort() {
-        let reg = test_registry();
-        let prefs = ModelPreferences {
-            default_model: None,
-            preferred: vec![],
-            delegation_pool: vec!["fast-light".to_string(), "gpt-6.3-astra".to_string()],
-        };
+        let mut reg = test_registry();
+        reg.delegation_pool = vec!["fast-light".to_string(), "gpt-6.3-astra".to_string()];
         let caps = vec!["vid".to_string(), "aud".to_string()];
         let overlay = DelegationArgsOverlay {
             tier: Some("advanced"),
@@ -439,7 +431,6 @@ mod tests {
         };
         let out = resolve_orchestration_delegation_with(
             &reg,
-            &prefs,
             None,
             &overlay,
             |_| true,
@@ -459,10 +450,8 @@ mod tests {
     #[test]
     fn rejects_invalid_tier_or_effort_with_invalid_arguments_prefix() {
         let reg = test_registry();
-        let prefs = ModelPreferences::default();
         let err = resolve_orchestration_delegation_with(
             &reg,
-            &prefs,
             None,
             &DelegationArgsOverlay {
                 tier: Some("frontier"),
@@ -476,7 +465,6 @@ mod tests {
 
         let err = resolve_orchestration_delegation_with(
             &reg,
-            &prefs,
             None,
             &DelegationArgsOverlay {
                 reasoning_effort: Some("ultra"),
@@ -491,21 +479,16 @@ mod tests {
 
     #[test]
     fn legacy_provider_model_override_cannot_bypass_configured_delegation_pool() {
-        let reg = test_registry();
-        let prefs = ModelPreferences {
-            default_model: None,
-            preferred: vec![],
-            delegation_pool: vec!["fast-light".to_string()],
-        };
+        let mut reg = test_registry();
+        reg.delegation_pool = vec!["fast-light".to_string()];
         let overlay = DelegationArgsOverlay {
             provider_id: Some("p-main"),
             model_id: Some("gpt-6.3-astra"),
             ..Default::default()
         };
-        assert!(should_use_delegation_router(&prefs, &overlay));
+        assert!(should_use_delegation_router(&reg, &overlay));
         let err = resolve_orchestration_delegation_with(
             &reg,
-            &prefs,
             None,
             &overlay,
             |_| true,
@@ -517,15 +500,11 @@ mod tests {
 
     #[test]
     fn provider_id_plus_slash_model_preserves_provider_qualification() {
-        let reg = test_registry();
-        let prefs = ModelPreferences {
-            default_model: None,
-            preferred: vec![],
-            delegation_pool: vec![
-                "provider-openai/gpt-4.1-mini".to_string(),
-                "provider-openrouter/openai/gpt-4.1-mini".to_string(),
-            ],
-        };
+        let mut reg = test_registry();
+        reg.delegation_pool = vec![
+            "provider-openai/gpt-4.1-mini".to_string(),
+            "provider-openrouter/openai/gpt-4.1-mini".to_string(),
+        ];
         let overlay = DelegationArgsOverlay {
             provider_id: Some("openrouter"),
             model: Some("openai/gpt-4.1-mini"),
@@ -533,7 +512,6 @@ mod tests {
         };
         let out = resolve_orchestration_delegation_with(
             &reg,
-            &prefs,
             None,
             &overlay,
             |_| true,
@@ -547,12 +525,9 @@ mod tests {
 
     #[test]
     fn pa171_cooldown_skips_cooling_model_and_falls_back_to_global_default() {
-        let reg = test_registry();
-        let prefs = ModelPreferences {
-            default_model: Some("global-default".to_string()),
-            preferred: vec![],
-            delegation_pool: vec!["fast-light".to_string()],
-        };
+        let mut reg = test_registry();
+        reg.selected_provider_id = Some("p-fallback".to_string());
+        reg.delegation_pool = vec!["fast-light".to_string()];
         let cooldown = ProviderCooldownRegistry::new();
         let cooled_sel = resolve_from(&reg)("p-main", "m-light");
         cooldown.enter(
@@ -566,7 +541,6 @@ mod tests {
         };
         let out = resolve_orchestration_delegation_with(
             &reg,
-            &prefs,
             None,
             &overlay,
             |sel| is_selection_available_in_cooldown(&cooldown, sel),
@@ -583,28 +557,21 @@ mod tests {
 
     #[test]
     fn lead_context_skips_subagent_depth_and_empty_pool_and_populates_both_views() {
-        let reg = test_registry();
-        let prefs = ModelPreferences {
-            default_model: None,
-            preferred: vec![],
-            delegation_pool: vec!["fast-light".to_string()],
-        };
+        let mut reg = test_registry();
+        reg.delegation_pool = vec!["fast-light".to_string()];
         // 子智能体深度 > 0 绝不注入且不触发注册表读取
-        let sub_ctx = render_lead_delegation_pool_context_with(1, &prefs, || {
+        let sub_ctx = render_lead_delegation_pool_context_with(1, || {
             panic!("subagent depth must not load registry")
         });
         assert!(sub_ctx.is_none());
 
-        // 空池不注入且不触发注册表读取
-        let empty_ctx = render_lead_delegation_pool_context_with(
-            0,
-            &ModelPreferences::default(),
-            || panic!("empty pool must not load registry"),
-        );
+        // 空池不注入
+        let empty_reg = test_registry();
+        let empty_ctx = render_lead_delegation_pool_context_with(0, || empty_reg);
         assert!(empty_ctx.is_none());
 
         // Lead 深度 0 + 非空池同时覆盖 normalized 与 native 双视图
-        let lead_ctx = render_lead_delegation_pool_context_with(0, &prefs, || reg.clone())
+        let lead_ctx = render_lead_delegation_pool_context_with(0, || reg.clone())
             .expect("lead context should render");
         let content = TurnPromptContent {
             base: vec!["base".to_string()],

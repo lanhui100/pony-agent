@@ -95,21 +95,23 @@ describe("delegation pool management", () => {
     const store = useProviderStore();
     const model = { id: "model-fast", model: "gpt-4.1-mini" };
 
-    // 1. load_model_preferences 返回 Rust #[serde(rename_all = "camelCase")] 结构
+    // 1. load_provider_registry 直接返回 providers.json 单一真源中的 delegationPool
     invokeMock.mockResolvedValueOnce({
-      defaultModel: "provider-openai/model-fast",
-      preferred: ["model-fast"],
+      providers: [],
+      selectedProviderId: "provider-openai",
+      preferredModelIds: ["model-fast"],
       delegationPool: ["provider-openai/model-fast"],
     });
-    await store.loadModelPreferences();
-    expect(invokeMock).toHaveBeenCalledWith("load_model_preferences", undefined);
+    await store.loadRegistry();
+    expect(invokeMock).toHaveBeenCalledWith("load_provider_registry", undefined);
     expect(store.delegationPool).toEqual(["provider-openai/model-fast"]);
     expect(store.isInDelegationPool("provider-openai", model)).toBe(true);
 
     // 2. 移出最后一个元素时，Rust skip_serializing_if = "Vec::is_empty" 省略 delegationPool 键
     invokeMock.mockResolvedValueOnce({
-      defaultModel: "provider-openai/model-fast",
-      preferred: ["model-fast"],
+      providers: [],
+      selectedProviderId: "provider-openai",
+      preferredModelIds: ["model-fast"],
     });
     const removed = await store.toggleDelegationPool("provider-openai", model);
     expect(removed).toBe(false);

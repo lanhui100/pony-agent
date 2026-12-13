@@ -7,6 +7,8 @@ fn normalize_storage_deduplicates_model_values_within_provider() {
     let normalized = normalize_storage(ProviderRegistryStorage {
         upstream_policy: UpstreamPolicyStorage::default(),
         failover_provider_ids: Vec::new(),
+        preferred_model_ids: Vec::new(),
+        delegation_pool: Vec::new(),
         providers: vec![ProviderConfigStorage {
             id: "provider-openai".to_string(),
             name: "openai".to_string(),

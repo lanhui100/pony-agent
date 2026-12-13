@@ -9,12 +9,6 @@ export type ProviderReasoningEffort = "low" | "medium" | "high" | "max";
 
 export type ProviderModelTier = "light" | "standard" | "advanced";
 
-export type ModelPreferences = {
-  defaultModel?: string | null;
-  preferred: string[];
-  delegationPool?: string[];
-};
-
 export type ProviderCapabilityPresetId =
   | "auto"
   | "open-ai-chat"
@@ -109,6 +103,10 @@ export type ProviderRegistry = {
    * 可选：缺省/空数组 ⇒ 关闭换手（G2）。链长上限 8，卫生（未知/重复/自身）由后端解析时判定。
    */
   failoverProviderIds?: string[];
+  /** 优选模型 id 列表（与 TUI Ctrl+F 共享 providers.json 单一真源）。 */
+  preferredModelIds?: string[];
+  /** Lead 委派子智能体/队友允许选用的模型委派池（与 TUI Ctrl+P 共享 providers.json 单一真源）。 */
+  delegationPool?: string[];
 };
 
 export type ApiKeyWriteResult = {

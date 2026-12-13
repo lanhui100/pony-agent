@@ -1,7 +1,7 @@
 //! TUI 显示偏好持久化：过程隐藏（hide_process）、思考折叠（thinking_collapsed）、
 //! 宽松行距（relaxed_spacing）与默认权限模式（default_permission_mode）。
 //!
-//! 存储与 `model-preferences.json` 同目录（`<config_dir>/pony-agent/tui-preferences.json`），
+//! 存储与 `providers.json` 同目录（`<config_dir>/pony-agent/tui-preferences.json`），
 //! 但**独立成文件**：这些是纯终端渲染侧开关与默认选项，与 `providers.json`（provider 注册表契约）
 //! 和桌面端 `settings.json`（前端契约）互不相干，混写会污染既有迁移链与前端类型定义，
 //! 因此单独成文件、独立演进；文件里的字段缺失一律按产品默认（隐藏 + 折叠 + workspace_write）处理，

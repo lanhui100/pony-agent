@@ -1,10 +1,10 @@
 //! 模型委派池、三级分层路由与思考强度门控。
 //!
 //! 职责：
-//! 1. 根据 `ProviderRegistryView` 与 `ModelPreferences.delegation_pool` 构建确定性排序的委派池视图；
+//! 1. 根据 `ProviderRegistryView.delegation_pool` 构建确定性排序的委派池视图；
 //! 2. 生成紧凑、缓存友好的 Lead 上下文委派池清单；
 //! 3. 按 `model` / `tier` / `required_capabilities` / `reasoning_effort` 解析子智能体与队友的目标模型，
-//!    支持全局默认模型（`ModelPreferences.default_model`）回落、冷却感知、能力硬约束 fail-closed
+//!    支持全局默认模型（`providers.json` 的 `selected_provider_id` / `selected_model_id`）回落、冷却感知、能力硬约束 fail-closed
 //!    以及非推理模型 `reasoning_effort` 安全忽略。
 
 use crate::config::{
@@ -13,7 +13,6 @@ use crate::config::{
     ProviderSelectionResolver, ResolvedProviderSelection,
 };
 use crate::provider::{cooldown_key_for, ProviderCooldownRegistry};
-use pony_protocol::model_preferences::ModelPreferences;
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -248,17 +247,16 @@ fn match_entries_by_selector<'a>(
         .collect()
 }
 
-/// 根据注册表与 `ModelPreferences.delegation_pool` 构建确定性排序的委派池条目。
+/// 根据注册表（`providers.json`）中的 `delegation_pool` 构建确定性排序的委派池条目。
 pub fn build_delegation_pool_entries(
     registry: &ProviderRegistryView,
-    prefs: &ModelPreferences,
 ) -> Vec<DelegationPoolEntry> {
-    if prefs.delegation_pool.is_empty() {
+    if registry.delegation_pool.is_empty() {
         return Vec::new();
     }
     let all = all_registry_entries(registry);
     let mut entries: Vec<DelegationPoolEntry> = Vec::new();
-    for sel in &prefs.delegation_pool {
+    for sel in &registry.delegation_pool {
         for matched in match_entries_by_selector(&all, sel) {
             if !entries
                 .iter()
@@ -387,18 +385,15 @@ fn pick_preferred_match<'a>(
 
 fn try_global_default_fallback(
     all_entries: &[DelegationPoolEntry],
-    prefs: &ModelPreferences,
+    registry: &ProviderRegistryView,
     required_capabilities: &[ModelCapabilityTag],
     requested_effort: Option<ProviderReasoningEffort>,
     reason: String,
     is_selection_available: &impl Fn(&ResolvedProviderSelection) -> bool,
     resolve_fn: &impl Fn(&str, &str) -> ResolvedProviderSelection,
 ) -> Option<DelegationResolution> {
-    let default_model = prefs.default_model.as_deref()?.trim();
-    if default_model.is_empty() {
-        return None;
-    }
-    let matches = match_entries_by_selector(all_entries, default_model);
+    let default_selector = registry.active_default_model_selector()?;
+    let matches = match_entries_by_selector(all_entries, &default_selector);
     let entry = matches.into_iter().find(|e| {
         entry_is_available(e, is_selection_available, resolve_fn)
             && capabilities_satisfy(&e.capabilities, required_capabilities)
@@ -430,7 +425,7 @@ enum HostAvailabilityCheck {
 struct DelegationRoutingCtx<'a, F, R> {
     all_entries: &'a [DelegationPoolEntry],
     pool_entries: &'a [DelegationPoolEntry],
-    prefs: &'a ModelPreferences,
+    registry: &'a ProviderRegistryView,
     host_selection: Option<&'a ResolvedProviderSelection>,
     is_selection_available: &'a F,
     resolve_fn: &'a R,
@@ -438,7 +433,7 @@ struct DelegationRoutingCtx<'a, F, R> {
 
 impl<F, R> DelegationRoutingCtx<'_, F, R> {
     fn has_pool(&self) -> bool {
-        !self.prefs.delegation_pool.is_empty()
+        !self.registry.delegation_pool.is_empty()
     }
 }
 
@@ -485,7 +480,7 @@ where
     let has_pool = ctx.has_pool();
     let all_entries = ctx.all_entries;
     let pool_entries = ctx.pool_entries;
-    let prefs = ctx.prefs;
+    let registry = ctx.registry;
     let host_selection = ctx.host_selection;
     let is_selection_available = ctx.is_selection_available;
     let resolve_fn = ctx.resolve_fn;
@@ -541,7 +536,7 @@ where
 
     if let Some(res) = try_global_default_fallback(
         all_entries,
-        prefs,
+        registry,
         &request.required_capabilities,
         request.reasoning_effort,
         format!("{unavailable_reason}->global_default"),
@@ -584,7 +579,7 @@ where
     let has_pool = ctx.has_pool();
     let all_entries = ctx.all_entries;
     let pool_entries = ctx.pool_entries;
-    let prefs = ctx.prefs;
+    let registry = ctx.registry;
     let host_selection = ctx.host_selection;
     let is_selection_available = ctx.is_selection_available;
     let resolve_fn = ctx.resolve_fn;
@@ -609,7 +604,7 @@ where
         let miss_reason = format!("tier_unavailable:{}", target_tier.as_str());
         if let Some(res) = try_global_default_fallback(
             all_entries,
-            prefs,
+            registry,
             &request.required_capabilities,
             request.reasoning_effort,
             format!("{miss_reason}->global_default"),
@@ -652,7 +647,7 @@ where
     }
     if let Some(res) = try_global_default_fallback(
         all_entries,
-        prefs,
+        registry,
         &request.required_capabilities,
         request.reasoning_effort,
         "pool_capability_miss->global_default".to_string(),
@@ -679,7 +674,7 @@ where
 
 fn resolve_default_target(
     all_entries: &[DelegationPoolEntry],
-    prefs: &ModelPreferences,
+    registry: &ProviderRegistryView,
     host_selection: Option<&ResolvedProviderSelection>,
     request: &DelegationTargetRequest,
     is_selection_available: &impl Fn(&ResolvedProviderSelection) -> bool,
@@ -697,7 +692,7 @@ fn resolve_default_target(
     }
     if let Some(res) = try_global_default_fallback(
         all_entries,
-        prefs,
+        registry,
         &[],
         request.reasoning_effort,
         "no_host_selection->global_default".to_string(),
@@ -714,18 +709,17 @@ fn resolve_default_target(
 /// 纯函数委派解析器（便于单测与无盘调用）。
 pub fn resolve_delegation_selection(
     registry: &ProviderRegistryView,
-    prefs: &ModelPreferences,
     host_selection: Option<&ResolvedProviderSelection>,
     request: &DelegationTargetRequest,
     is_selection_available: impl Fn(&ResolvedProviderSelection) -> bool,
     resolve_fn: impl Fn(&str, &str) -> ResolvedProviderSelection,
 ) -> Result<DelegationResolution, DelegationError> {
     let all_entries = all_registry_entries(registry);
-    let pool_entries = build_delegation_pool_entries(registry, prefs);
+    let pool_entries = build_delegation_pool_entries(registry);
     let ctx = DelegationRoutingCtx {
         all_entries: &all_entries,
         pool_entries: &pool_entries,
-        prefs,
+        registry,
         host_selection,
         is_selection_available: &is_selection_available,
         resolve_fn: &resolve_fn,
@@ -746,7 +740,7 @@ pub fn resolve_delegation_selection(
 
     resolve_default_target(
         &all_entries,
-        prefs,
+        registry,
         host_selection,
         request,
         &is_selection_available,
@@ -765,7 +759,6 @@ pub fn is_selection_available_in_cooldown(
 /// 面向运行时的便捷入口：直接从 `ProviderRegistryStore` 加载注册表并解析。
 pub fn resolve_delegation_from_store(
     store: &ProviderRegistryStore,
-    prefs: &ModelPreferences,
     host_selection: Option<&ResolvedProviderSelection>,
     request: &DelegationTargetRequest,
     is_selection_available: impl Fn(&ResolvedProviderSelection) -> bool,
@@ -773,7 +766,6 @@ pub fn resolve_delegation_from_store(
     let registry = store.load_view();
     resolve_delegation_selection(
         &registry,
-        prefs,
         host_selection,
         request,
         is_selection_available,
@@ -944,9 +936,11 @@ mod tests {
                     )],
                 ),
             ],
-            selected_provider_id: Some("p-std".to_string()),
+            selected_provider_id: Some("p-default".to_string()),
             upstream_policy: Default::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
         }
     }
 
@@ -996,17 +990,13 @@ mod tests {
 
     #[test]
     fn pool_context_renders_deterministically_even_with_unsorted_input() {
-        let registry = sample_registry();
-        let prefs = ModelPreferences {
-            default_model: Some("global-default-model".to_string()),
-            preferred: vec![],
-            delegation_pool: vec![
-                "gpt-6.3-astra".to_string(),
-                "fast-mini".to_string(),
-                "coder-std".to_string(),
-            ],
-        };
-        let mut entries = build_delegation_pool_entries(&registry, &prefs);
+        let mut registry = sample_registry();
+        registry.delegation_pool = vec![
+            "gpt-6.3-astra".to_string(),
+            "fast-mini".to_string(),
+            "coder-std".to_string(),
+        ];
+        let mut entries = build_delegation_pool_entries(&registry);
         assert_eq!(
             entries.iter().map(|e| e.model.as_str()).collect::<Vec<_>>(),
             vec!["fast-mini", "coder-std", "gpt-6.3-astra"]
@@ -1050,13 +1040,10 @@ mod tests {
             selected_provider_id: Some("provider-openai".to_string()),
             upstream_policy: Default::default(),
             failover_provider_ids: Vec::new(),
-        };
-        let prefs = ModelPreferences {
-            default_model: None,
-            preferred: vec![],
+            preferred_model_ids: Vec::new(),
             delegation_pool: vec!["openai/gpt-4.1-mini".to_string()],
         };
-        let pool = build_delegation_pool_entries(&registry, &prefs);
+        let pool = build_delegation_pool_entries(&registry);
         assert_eq!(pool.len(), 1);
         assert_eq!(pool[0].provider_id, "provider-openrouter");
 
@@ -1066,7 +1053,6 @@ mod tests {
         };
         let res = resolve_delegation_selection(
             &registry,
-            &prefs,
             None,
             &req,
             |_| true,
@@ -1107,10 +1093,7 @@ mod tests {
             selected_provider_id: None,
             upstream_policy: Default::default(),
             failover_provider_ids: Vec::new(),
-        };
-        let prefs = ModelPreferences {
-            default_model: None,
-            preferred: vec![],
+            preferred_model_ids: Vec::new(),
             delegation_pool: vec!["p-allowed/shared-model".to_string()],
         };
         let req = DelegationTargetRequest {
@@ -1119,7 +1102,6 @@ mod tests {
         };
         let err = resolve_delegation_selection(
             &registry,
-            &prefs,
             None,
             &req,
             |_| true,
@@ -1131,12 +1113,8 @@ mod tests {
 
     #[test]
     fn explicit_model_unavailable_fallback_chain_same_tier_global_default_host_and_fail_closed() {
-        let registry = sample_registry();
-        let prefs = ModelPreferences {
-            default_model: Some("global-default-model".to_string()),
-            preferred: vec![],
-            delegation_pool: vec!["coder-std".to_string(), "coder-std-peer".to_string()],
-        };
+        let mut registry = sample_registry();
+        registry.delegation_pool = vec!["coder-std".to_string(), "coder-std-peer".to_string()];
         let host = make_host("host-model", "host-provider", caps_std_reasoning());
         let req = DelegationTargetRequest {
             model: Some("coder-std".to_string()),
@@ -1146,7 +1124,6 @@ mod tests {
         // 1) 同级池内可用模型优先
         let res = resolve_delegation_selection(
             &registry,
-            &prefs,
             Some(&host),
             &req,
             |sel| sel.provider_name != "std-provider",
@@ -1163,7 +1140,6 @@ mod tests {
         // 2) 同级池内也不可用 → 全局默认
         let res = resolve_delegation_selection(
             &registry,
-            &prefs,
             Some(&host),
             &req,
             |sel| !matches!(sel.provider_name.as_str(), "std-provider" | "std-peer-provider"),
@@ -1180,7 +1156,6 @@ mod tests {
         // 3) 全局默认也不可用 → 宿主模型
         let res = resolve_delegation_selection(
             &registry,
-            &prefs,
             Some(&host),
             &req,
             |sel| !matches!(sel.provider_name.as_str(), "std-provider" | "std-peer-provider" | "default-provider"),
@@ -1196,18 +1171,14 @@ mod tests {
             required_capabilities: vec![ModelCapabilityTag::VideoInput],
             ..Default::default()
         };
-        let prefs_video = ModelPreferences {
-            default_model: Some("global-default-model".to_string()),
-            preferred: vec![],
-            delegation_pool: vec!["gpt-6.3-astra".to_string()],
-        };
+        let mut registry_video = sample_registry();
+        registry_video.delegation_pool = vec!["gpt-6.3-astra".to_string()];
         let err = resolve_delegation_selection(
-            &registry,
-            &prefs_video,
+            &registry_video,
             Some(&host),
             &video_req,
             |sel| sel.provider_name != "adv-provider",
-            fake_resolve(&registry),
+            fake_resolve(&registry_video),
         )
         .unwrap_err();
         assert_eq!(err.code(), "delegation_capability_unsatisfied");
@@ -1216,11 +1187,9 @@ mod tests {
     #[test]
     fn empty_pool_supports_explicit_tier_and_capability_routing() {
         let registry = sample_registry();
-        let prefs = ModelPreferences::default();
 
         let res = resolve_delegation_selection(
             &registry,
-            &prefs,
             None,
             &DelegationTargetRequest {
                 model: Some("fast-mini".to_string()),
@@ -1234,7 +1203,6 @@ mod tests {
 
         let err = resolve_delegation_selection(
             &registry,
-            &prefs,
             None,
             &DelegationTargetRequest {
                 model: Some("non-existent".to_string()),
@@ -1248,7 +1216,6 @@ mod tests {
 
         let res = resolve_delegation_selection(
             &registry,
-            &prefs,
             None,
             &DelegationTargetRequest {
                 tier: Some(ModelTier::Advanced),
@@ -1265,17 +1232,11 @@ mod tests {
     #[test]
     fn default_branch_inherits_host_or_falls_back_to_global_default() {
         let registry = sample_registry();
-        let prefs = ModelPreferences {
-            default_model: Some("global-default-model".to_string()),
-            preferred: vec![],
-            delegation_pool: vec![],
-        };
         let host = make_host("host-non-reason", "host-provider", caps_text_only());
 
         // 继承宿主并清理非推理模型残留 reasoning_effort / budget
         let res = resolve_delegation_selection(
             &registry,
-            &prefs,
             Some(&host),
             &DelegationTargetRequest::default(),
             |_| true,
@@ -1289,7 +1250,6 @@ mod tests {
         // 无宿主 → 全局默认
         let res = resolve_delegation_selection(
             &registry,
-            &prefs,
             None,
             &DelegationTargetRequest::default(),
             |_| true,
@@ -1303,9 +1263,10 @@ mod tests {
         );
 
         // 两者皆无 → NoEligibleModel
+        let mut no_default_registry = sample_registry();
+        no_default_registry.selected_provider_id = None;
         let err = resolve_delegation_selection(
-            &registry,
-            &ModelPreferences::default(),
+            &no_default_registry,
             None,
             &DelegationTargetRequest::default(),
             |_| true,
@@ -1317,12 +1278,9 @@ mod tests {
 
     #[test]
     fn ignores_reasoning_effort_safely_for_non_reasoning_model() {
-        let registry = sample_registry();
-        let prefs = ModelPreferences {
-            default_model: None,
-            preferred: vec![],
-            delegation_pool: vec!["fast-mini".to_string()],
-        };
+        let mut registry = sample_registry();
+        registry.selected_provider_id = None;
+        registry.delegation_pool = vec!["fast-mini".to_string()];
         let req = DelegationTargetRequest {
             tier: Some(ModelTier::Light),
             reasoning_effort: Some(ProviderReasoningEffort::Low),
@@ -1330,7 +1288,6 @@ mod tests {
         };
         let res = resolve_delegation_selection(
             &registry,
-            &prefs,
             None,
             &req,
             |_| true,
@@ -1348,19 +1305,14 @@ mod tests {
 
     #[test]
     fn rejects_explicit_model_outside_configured_pool() {
-        let registry = sample_registry();
-        let prefs = ModelPreferences {
-            default_model: Some("global-default-model".to_string()),
-            preferred: vec![],
-            delegation_pool: vec!["fast-mini".to_string()],
-        };
+        let mut registry = sample_registry();
+        registry.delegation_pool = vec!["fast-mini".to_string()];
         let req = DelegationTargetRequest {
             model: Some("coder-std".to_string()),
             ..Default::default()
         };
         let err = resolve_delegation_selection(
             &registry,
-            &prefs,
             None,
             &req,
             |_| true,

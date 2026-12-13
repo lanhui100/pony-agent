@@ -75,6 +75,8 @@ fn save_view_normalizes_ids_env_var_and_legacy_reasoning_fields() {
         .save_view(ProviderRegistryView {
             upstream_policy: Default::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             selected_provider_id: Some("missing-provider".to_string()),
             providers: vec![ProviderConfigView {
                 id: "".to_string(),
@@ -160,6 +162,8 @@ fn save_and_reload_keep_custom_only_registry_without_default_reinsertion() {
         .save_view(ProviderRegistryView {
             upstream_policy: Default::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             selected_provider_id: Some("ppx".to_string()),
             providers: vec![ProviderConfigView {
                 id: "ppx".to_string(),
@@ -256,6 +260,8 @@ fn resolve_selection_falls_back_to_env_when_secret_store_is_empty() {
         .save_view_without_env_sync(ProviderRegistryView {
             upstream_policy: Default::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             selected_provider_id: Some("legacy-provider".to_string()),
             providers: vec![ProviderConfigView {
                 id: "legacy-provider".to_string(),
@@ -310,6 +316,8 @@ fn resolve_selection_falls_back_to_selected_provider_and_model() {
         .save_view(ProviderRegistryView {
             upstream_policy: Default::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             selected_provider_id: Some("beta-provider".to_string()),
             providers: vec![
                 ProviderConfigView {
@@ -426,6 +434,8 @@ fn save_view_without_env_sync_keeps_key_out_of_runtime_resolution() {
         .save_view_without_env_sync(ProviderRegistryView {
             upstream_policy: Default::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             selected_provider_id: Some("provider-no-sync".to_string()),
             providers: vec![ProviderConfigView {
                 id: "provider-no-sync".to_string(),
@@ -483,6 +493,8 @@ fn removing_provider_clears_persisted_secret() {
         .save_view(ProviderRegistryView {
             upstream_policy: Default::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             selected_provider_id: Some("provider-to-remove".to_string()),
             providers: vec![ProviderConfigView {
                 id: "provider-to-remove".to_string(),
@@ -523,6 +535,8 @@ fn removing_provider_clears_persisted_secret() {
         .save_view(ProviderRegistryView {
             upstream_policy: Default::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             selected_provider_id: None,
             providers: vec![],
         })

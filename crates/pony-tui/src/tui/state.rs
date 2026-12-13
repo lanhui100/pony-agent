@@ -8,7 +8,7 @@ use crate::tui::{
     AVAILABLE_COMMANDS, AcpDelegateRow, AddProviderForm, AddProviderPayload, AddingProviderStep,
     AgentRosterState, AskUserQuestion, AskUserState, ComposerVerticalDirection,
     ContextSurfaceLedger, JobDetailState, JobsViewState, KeyCode, LineBreakKind, LineCopyMeta, ManualCompactionOutcome,
-    MessageRenderCtx, ModelItem, ModelPreferences, ModelPreferencesStore, ModelWindowEditState,
+    MessageRenderCtx, ModelItem, ModelWindowEditState,
     trailing_blank_lines,
     MouseSelectionState, PermissionChoice, PermissionMode, PermissionRequest, PermissionState,
     PlanModeState, ProviderItem, ProviderProtocol, ProviderReasoningEffort, ProviderRegistryStore,
@@ -628,7 +628,9 @@ pub struct TuiState {
     pub model_list: Vec<ModelItem>,
     pub selected_model_index: usize,
     /// Ctrl+D 默认模型 / Ctrl+F 优选列表（磁盘持久化，独立于 providers.json 契约）。
-    pub model_preferences: ModelPreferences,
+    pub default_model_id: Option<String>,
+    pub preferred_model_ids: Vec<String>,
+    pub delegation_pool: Vec<String>,
     /// `/models` 面板 `w` 打开的上下文窗口编辑器状态（`None` = 编辑器未打开）。
     /// 缓冲与错误都放在这里（不借用 Composer），避免编辑窗口时吞掉用户草稿。
     pub model_window_edit: Option<ModelWindowEditState>,
@@ -855,7 +857,9 @@ impl Default for TuiState {
             model_list: Vec::new(),
             selected_model_index: 0,
             // 磁盘偏好由 run_tui 启动时加载并覆盖（Default 不做 IO，保证测试与快照可复现）。
-            model_preferences: ModelPreferences::default(),
+            default_model_id: None,
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             model_window_edit: None,
             reasoning_effort: None,
             selected_reasoning_effort_index: 0,
@@ -1781,12 +1785,11 @@ impl TuiState {
 
     pub fn open_model_selector(&mut self, list: Vec<ModelItem>) {
         self.model_list = list;
-        // 每次打开都与磁盘对齐：Ctrl+D / Ctrl+F 之外的外部改动（手改文件、其他实例）也能看到。
-        self.model_preferences = ModelPreferencesStore::new().load();
-        // 初始选中锚定统一导航空间（优选栏前置）：默认模型若已优选则落在其优选行。
+        // 每次打开都与磁盘 providers.json 对齐（单一真源）。
+        let view = self.registry_store().load_view();
+        crate::sync_model_preferences_from_view(self, &view);
         self.selected_model_index = self
-            .model_preferences
-            .default_model
+            .default_model_id
             .as_ref()
             .and_then(|id| model_panel_index_of(self, id))
             .unwrap_or(0);

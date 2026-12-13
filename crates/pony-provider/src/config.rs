@@ -18,6 +18,7 @@ use defaults::{
     model_uniqueness_key,
 };
 mod gateway_defaults;
+mod validation;
 pub use capabilities::{
     ProviderCapabilityPreset, ProviderModelCapabilities, ProviderReasoningEffort,
 };
@@ -712,6 +713,10 @@ pub struct ProviderRegistryView {
     pub upstream_policy: UpstreamPolicy,
     #[serde(default, deserialize_with = "de_vec_string_lenient")]
     pub failover_provider_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preferred_model_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegation_pool: Vec<String>,
     pub providers: Vec<ProviderConfigView>,
     pub selected_provider_id: Option<String>,
 }
@@ -744,6 +749,10 @@ struct ProviderRegistryStorage {
     upstream_policy: UpstreamPolicyStorage,
     #[serde(default, deserialize_with = "de_vec_string_lenient")]
     failover_provider_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    preferred_model_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    delegation_pool: Vec<String>,
     providers: Vec<ProviderConfigStorage>,
     selected_provider_id: Option<String>,
 }
@@ -1064,6 +1073,7 @@ impl ProviderRegistryStore {
     }
 
     fn write_storage(&self, storage: &ProviderRegistryStorage) -> Result<(), String> {
+        validation::validate_registry_storage_semantics(storage)?;
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("create provider config directory failed: {}", error))?;
@@ -1078,9 +1088,27 @@ impl ProviderRegistryStore {
 
     fn load_storage(&self) -> ProviderRegistryStorage {
         if let Ok(content) = fs::read_to_string(&self.path) {
-            match serde_json::from_str::<ProviderRegistryStorage>(&content) {
+            match validation::validate_registry_json(&content).and_then(|()| {
+                serde_json::from_str::<ProviderRegistryStorage>(&content)
+                    .map_err(|err| format!("providers.json 反序列化失败: {err}"))
+                    .and_then(|storage| {
+                        validation::validate_registry_storage_semantics(&storage)?;
+                        Ok(storage)
+                    })
+            }) {
                 Ok(storage) => return normalize_storage(storage),
-                Err(_) => backup_invalid_registry_file(&self.path),
+                Err(reason) => {
+                    pony_observability::otel::log::log_json_with_fields(
+                        "warn",
+                        "provider_registry_validation_failed",
+                        None,
+                        &[
+                            ("path", serde_json::json!(self.path.display().to_string())),
+                            ("reason", serde_json::json!(reason)),
+                        ],
+                    );
+                    backup_invalid_registry_file(&self.path);
+                }
             }
         }
 
@@ -1154,6 +1182,8 @@ fn storage_from_view(view: ProviderRegistryView) -> ProviderRegistryStorage {
         // PA-172 §2.2：视图层 camelCase → 存储层 snake_case（全透传，round-trip 不丢）。
         upstream_policy: UpstreamPolicyStorage::from(view.upstream_policy),
         failover_provider_ids: view.failover_provider_ids,
+        preferred_model_ids: validation::normalize_string_list(view.preferred_model_ids),
+        delegation_pool: validation::normalize_string_list(view.delegation_pool),
         providers: view
             .providers
             .into_iter()
@@ -1246,6 +1276,8 @@ fn build_view_from_storage(
     ProviderRegistryView {
         upstream_policy: UpstreamPolicy::from(storage.upstream_policy),
         failover_provider_ids: storage.failover_provider_ids,
+        preferred_model_ids: storage.preferred_model_ids,
+        delegation_pool: storage.delegation_pool,
         selected_provider_id: storage.selected_provider_id.clone(),
         providers: storage
             .providers
@@ -1371,6 +1403,8 @@ fn default_registry() -> ProviderRegistryStorage {
     ProviderRegistryStorage {
         upstream_policy: UpstreamPolicyStorage::default(),
         failover_provider_ids: Vec::new(),
+        preferred_model_ids: Vec::new(),
+        delegation_pool: Vec::new(),
         selected_provider_id: Some("provider-ppx".to_string()),
         providers: default_provider_templates(),
     }
@@ -1492,6 +1526,8 @@ fn normalize_storage(mut storage: ProviderRegistryStorage) -> ProviderRegistrySt
     if storage.providers.is_empty() {
         return default_registry();
     }
+    storage.preferred_model_ids = validation::normalize_string_list(storage.preferred_model_ids);
+    storage.delegation_pool = validation::normalize_string_list(storage.delegation_pool);
 
     for provider in &mut storage.providers {
         if provider.id.trim().is_empty() {
@@ -2256,6 +2292,8 @@ mod tests {
         let storage = normalize_storage(ProviderRegistryStorage {
             upstream_policy: UpstreamPolicyStorage::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             providers: Vec::new(),
             selected_provider_id: Some("provider-deepseek".to_string()),
         });
@@ -2281,6 +2319,8 @@ mod tests {
         let migrated = normalize_storage(ProviderRegistryStorage {
             upstream_policy: UpstreamPolicyStorage::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             providers: vec![ProviderConfigStorage {
                 id: "provider-deepseek".to_string(),
                 name: "deepseek".to_string(),
@@ -2329,6 +2369,8 @@ mod tests {
         let prefixed_existing = normalize_storage(ProviderRegistryStorage {
             upstream_policy: UpstreamPolicyStorage::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             providers: vec![ProviderConfigStorage {
                 id: "provider-deepseek".to_string(),
                 name: "deepseek".to_string(),
@@ -2523,6 +2565,8 @@ mod tests {
         let storage = ProviderRegistryStorage {
             upstream_policy: UpstreamPolicyStorage::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             providers: vec![ProviderConfigStorage {
                 id: "multi-protocol".to_string(),
                 name: "multi".to_string(),
@@ -2653,6 +2697,8 @@ mod tests {
         let disabled_endpoint_storage = ProviderRegistryStorage {
             upstream_policy: UpstreamPolicyStorage::default(),
             failover_provider_ids: Vec::new(),
+            preferred_model_ids: Vec::new(),
+            delegation_pool: Vec::new(),
             providers: vec![ProviderConfigStorage {
                 id: "closed-shop".to_string(),
                 name: "closed".to_string(),
@@ -2747,7 +2793,7 @@ mod tests {
         // 单一自定义提供商、无 secret_ref/无存储密钥；避免默认注册表与本机环境变量干扰。
         fs::write(
             &path,
-            r#"{"providers":[{"id":"p-a","name":"a","protocol":"openai-completions","base_url":"https://a.example.invalid/v1","api_key_env_var":"PONY_TEST_UNSET_KEY","models":[]}],"selectedProviderId":"p-a"}"#,
+            r#"{"providers":[{"id":"p-a","name":"a","protocol":"openai-completions","base_url":"https://a.example.invalid/v1","api_key_env_var":"PONY_TEST_UNSET_KEY","models":[{"id":"m-a","name":"m-a","model":"m-a","temperature":0.2,"maxOutputTokens":4096}],"selected_model_id":"m-a"}],"selected_provider_id":"p-a"}"#,
         )
         .expect("write registry");
 
