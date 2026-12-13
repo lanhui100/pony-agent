@@ -334,11 +334,7 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
             // 防御性回落保证「算不出文案」也不会整行消失）。
             // B231：只拼「状态词 + 耗时」——状态行不追加「上游 / 首字节 / 已静默」等工程附注。
             let text = compose_running_status_text(state, &word, &elapsed).unwrap_or(word);
-            let icon = if text.starts_with("等待响应") {
-                agent_running_frame(state.spinner_tick)
-            } else {
-                mode_status_icon(&state.runtime_mode, state.spinner_tick)
-            };
+            let icon = running_status_icon(state, &text);
             let prefix = vec![Span::styled(
                 format!("{icon} "),
                 Style::default().fg(theme::ACCENT_DIM),
@@ -1071,5 +1067,13 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     // `/models` 面板之上的窗口编辑器（模态；`None` 时不画）。
     if state.mode == InteractionMode::EditingModelWindow {
         model_window_editor::render(f, state);
+    }
+}
+
+fn running_status_icon(state: &TuiState, text: &str) -> &'static str {
+    if text.starts_with("等待响应") {
+        agent_running_frame(state.spinner_tick)
+    } else {
+        mode_status_icon(&state.runtime_mode, state.spinner_tick)
     }
 }
