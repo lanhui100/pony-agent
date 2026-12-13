@@ -1835,7 +1835,6 @@ impl Inner {
         started: Instant,
         cancel_state: TurnCancelState,
     ) -> ToolOutcome {
-        let cancelled = matches!(cancel_state, TurnCancelState::Cancelled);
         let is_plan_control_host = descriptor.identity.primitive_name
             == pony_protocol::tool_contract::TOOL_PLAN_CONTROL
             && context.host_control_available;
@@ -1850,6 +1849,12 @@ impl Inner {
             .flatten();
         let handler_result =
             self.run_handler(request, ready, ledger, cancellation, context, surface);
+        let cancelled = matches!(cancel_state, TurnCancelState::Cancelled)
+            || cancellation.is_cancelled()
+            || context
+                .turn_cancellation
+                .as_ref()
+                .is_some_and(|token| token.is_cancelled());
         let is_plan_review_pending = is_plan_control_host
             && matches!(
                 &handler_result,
