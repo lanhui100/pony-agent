@@ -11,7 +11,7 @@
 
 **`FAIL`，不可合并。** 4 处硬红（其中 3 处是 CI 已在跑的门），另有 1 处未被 ADR 记录的权限闸门放宽。
 
-> **现状（2026-12-13 第二轮）**：修复提交 `a5c2abfa` 已闭环 B1/B2/B4 并补了多条 P2；仍红 1 处（`rust:lint:cli`）且引入一处越界改动。最新逐条状态与判定见 **§6**。本篇 §1–§5 记录的是 `e345d7f0` 上的原始判定，保留作为对比基线。
+> **现状（2026-12-13 第三轮，HEAD `e82c3906`）**：B1/B2/B3/B4 全部闭环，`rust:lint` 十份分册、`runtime_suite`、`npm test`、size/contract/adr/layering/observability/backlog 门全绿。剩余仅 3 处**与审核结论无关的越界改动**（详见 §7.2），不影响门禁但建议拆出。本篇 §1–§5 记录 `e345d7f0` 原始判定、§6 记 `a5c2abfa` 中间态，均保留作对比基线。
 
 | 项 | 结果 | Exit |
 |---|---|---|
@@ -163,5 +163,51 @@
 3. 可选的 P2-2（读盘缓存）、P2-5（fmt）、P2-6（backlog + observability 归属）。
 
 上述 1、2 完成后可转 `PASS`；无需再回看 B1/B2/B4。
+
+## 7. 第三轮复验（`4d7f10be` + `e82c3906`，2026-12-13）
+
+- **被审对象**：`4d7f10be fix(ci): sync /mode in TUI slash command contract and fix pony-cli map_unwrap_or`
+  ＋ `e82c3906 fix(ci): revert unintended concurrent main.rs edit while keeping map_unwrap_or fix`
+- **基线**：`a5c2abfa`；HEAD 上再跑一遍全套门禁
+
+### 7.1 B3′ 已闭环
+
+| 项 | 结果 |
+|---|---|
+| `npm run rust:lint:cli` | **PASS**（`实测 2660 / 基线 3056　新增/恶化 0`，exit 0） |
+| 修法核对 | `main.rs:1711/1718` 已改为 `argv.get(2).map_or("<missing>", String::as_str)`，未涨基线 |
+| `crates/pony-tui/tests/tui_suite/slash_commands_acceptance.rs` | 契约表 22 → 23 条，`/mode` 紧随 `/plan` 入表；`cargo test -p pony-tui --test tui_suite slash_commands_acceptance` = **16 passed** |
+
+### 7.2 HEAD 上仍存在的越界改动（与审核结论无关，建议拆出）
+
+三处均在 `crates/pony-cli/src/main.rs`，相对 `origin/main` 为**新增**（main 上计数为 0），且 `e82c3906` 的 revert 未覆盖：
+
+1. `TerminalSink` 新增 `"turn:tool" => {...}` 打印臂（`main.rs:237`）：core 只发 `turn:tool`（`turn_stream.rs:236/387`），`turn:tool_call` / `turn:tool_result` 全仓**无发射侧**（只有 `pony-tui` 与 `pony-cli` 两处消费臂）⇒ 这是 `--format text` 输出**行为变化**（stdout 多出 ⚡/✔/✘ 工具行），与 harness 极简模式无关。
+2. `print_usage_host_services_section`（`main.rs:998/1003`）：新增 serve / acp-server / plugin / node 帮助分域。
+3. `sessions` / `config` 未知子命令的 exit 2 提示（`main.rs:1709-1723`）：与 `--minimal` / `/mode` 无关的 CLI 行为新增。
+
+> 判断：这三处不是审核要求修的，也未触任何门；但按「最小必要闭包」原则应拆到独立提交（其中第 1 项会改变用户可见输出，需单独 review）。
+
+### 7.3 其它口径修正（本轮新发现）
+
+- **`tools_stop_suite` 有 2 条预存在红**：`tool_surface_singularity::t1_builtin_surface_identity_is_frozen`（`builtin:subagent` input_schema 指纹变了）与 `wave62_tool_cancel::c2_dispatcher_observes_turn_cancellation_token`（令牌 cancel 未 fail-closed 为 Cancelled）。**在 `origin/main` 同机复跑同样 2 红**（`worktree + --test-threads=1` 复现）⇒ 属基线既有缺陷，不计入本分支。CI 只跑 `tools_stop_suite wave37_tool_surface` 子集（9 passed），故不拦。
+- **P2-5 格式仍未做**：`cargo fmt --all --check` 全仓 616 文件不合规（基线 613），分支改动文件里仍有 `context.rs` / `governed_executor.rs` / `session_ops.rs` 等；仓内无 fmt 门，不判红。
+- **P2-2 / P2-6 仍未做**：`minimal_mode.rs:36` 仍每轮 `load_view()` 读盘；无 `backlog/` 留痕、`docs/observability.yaml` 未更新（`gate.mjs` exit 0，不拦）。
+
+### 7.4 最终判定
+
+**`PASS`（可合并）**，附 3 条建议项。依据：B1–B4 全部闭环且机器证据齐全；本分支相对 `origin/main` 的全量门禁绿：
+
+| 门 | 结果 |
+|---|---|
+| `cargo check --all-targets`（protocol/tools/core/cli/tui） | PASS |
+| `cargo test -p pony-agent-core --test runtime_suite` | PASS 385 / 0 |
+| `cargo test -p pony-agent-core --test tools_stop_suite wave37_tool_surface` | PASS 9 / 0 |
+| `cargo test -p pony-tui --test tui_suite slash_commands_acceptance` | PASS 16 / 0 |
+| `npm test` | PASS 192 files / 1705 tests / 13 skipped |
+| `rust:lint` + tools/cli/tui/protocol/observability/provider/storage/acp/coverage/tauri（10 份） | 全 PASS |
+| `size:check` / `crate-layering` / `ts-contract` / `adr:check` / `observability gate` / `backlog:gate` | 全 PASS |
+
+**合并前建议（非阻断）**：把 §7.2 的三处越界改动拆成独立提交（尤其第 1 项会改 `--format text` 输出）；其余 P2-2/P2-5/P2-6 可作为后续跟踪项。
 
 > 机器回执：`.dev-team/review-harness-minimal-mode.json`（schema v2）。

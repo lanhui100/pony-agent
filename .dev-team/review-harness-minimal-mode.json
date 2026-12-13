@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
   "gate": "l3",
-  "verdict": "FAIL",
-  "reviewed_commit": "e345d7f0fd7f5bf34a03d9afe3e079c77b53af58",
+  "verdict": "PASS",
+  "reviewed_commit": "e82c390634689642da22e2b75059c34adf63217c",
   "base_commit": "25c4033a",
   "audited_scopes": [
     "crates/pony-protocol/src/harness_mode.rs",
@@ -192,5 +192,39 @@
       "crates/pony-cli/src/main.rs:1001+ print_usage_host_services_section（新增 serve/acp-server/plugin/node 帮助分域）",
       "crates/pony-cli/src/main.rs:1694+ sessions/config 未知子命令 exit 2 提示（B3' clippy 债来源）"
     ]
+  },
+  "round3": {
+    "reviewed_commit": "e82c390634689642da22e2b75059c34adf63217c",
+    "base_commit": "origin/main@e903bf3d",
+    "verdict": "PASS",
+    "b3_prime_closed": {
+      "gate": "npm run rust:lint:cli => PASS (exit 0, 新增/恶化 0)",
+      "fix": "crates/pony-cli/src/main.rs:1711/1718 已改为 argv.get(2).map_or(\"<missing>\", String::as_str)",
+      "tui_contract": "slash_commands_acceptance 契约表 22→23（/mode 入表），16 passed"
+    },
+    "gates_green": [
+      "cargo check --all-targets (protocol/tools/core/cli/tui)",
+      "cargo test -p pony-agent-core --test runtime_suite => 385 passed / 0 failed",
+      "cargo test -p pony-agent-core --test tools_stop_suite wave37_tool_surface => 9 passed",
+      "cargo test -p pony-tui --test tui_suite slash_commands_acceptance => 16 passed",
+      "npm test => 192 files / 1705 passed / 13 skipped",
+      "rust:lint 及 tools/cli/tui/protocol/observability/provider/storage/acp/coverage/tauri 共 10 份全 PASS",
+      "size:check / crate-layering / ts-contract / adr:check / observability gate / backlog:gate 全 PASS"
+    ],
+    "known_baseline_failures": {
+      "tools_stop_suite_t1_builtin_surface_identity_is_frozen": "在 origin/main 同机复跑同样 FAILED（builtin:subagent input_schema 指纹漂移），属基线既有缺陷",
+      "tools_stop_suite_wave62_c2_dispatcher_observes_turn_cancellation_token": "在 origin/main 同机复跑同样 FAILED，属基线既有缺陷；CI 未跑该子集"
+    },
+    "remaining_out_of_scope": [
+      "crates/pony-cli/src/main.rs:237 TerminalSink 新增 turn:tool 打印臂（改变 --format text 输出；turn:tool_call/turn:tool_result 全仓无发射侧）",
+      "crates/pony-cli/src/main.rs:998/1003 print_usage_host_services_section（新增 serve/acp-server/plugin/node 帮助分域）",
+      "crates/pony-cli/src/main.rs:1709-1723 sessions/config 未知子命令 exit 2 提示"
+    ],
+    "remaining_p2": {
+      "P2-2": "未做（minimal_mode.rs:36 仍每轮 load_view 读盘）",
+      "P2-5": "未做（cargo fmt 全仓 616 文件不合规，含分支改动文件；无门不判红）",
+      "P2-6": "未做（无 backlog 留痕；docs/observability.yaml 未更新，gate.mjs exit 0）"
+    },
+    "recommendation": "可合并；建议把 3 处越界 CLI 改动拆成独立提交（尤其 turn:tool 打印臂改变用户可见输出）"
   }
 }
