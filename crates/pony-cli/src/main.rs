@@ -8,7 +8,7 @@
 //! `.dev-team/contract-matrix-wave59-headless.md` v4）。
 //!
 //! 分模式的硬约束（契约 C1 / 裁定 B4）：
-//! - `text`（默认）：与基线**逐字节兼容**（横幅/事件仍走 stdout，ANSI 保留）；
+//! - `text`（默认）：面向人类阅读的紧凑排版（非 TTY / `NO_COLOR` 自动去色，诊断日志默认仅落盘、`-v` 输出到 stderr）；
 //!   `--permission-mode` 未显式给出时传 `None`（向后兼容）；
 //! - `jsonl` / `sse`：**stdout 只承载结构化事件**，横幅/诊断一律改走 stderr；
 //!   权限档位默认 `read_only`（fail-closed）。
@@ -31,14 +31,18 @@ use pony_agent_core::agent::session::{
     new_session_id, new_session_id_unless, FileSessionBackend, SessionStore,
 };
 use pony_agent_core::agent::turn_flow::TurnEventSink;
+use pony_cli::format_text::{
+    format_banner, format_session_line, format_tool_call, format_tool_result, format_turn_failed,
+    format_turn_footer, RenderStyle, Verbosity,
+};
 use pony_cli::{
     execute_models_command, flag_value, parse_cli_args, parse_models_command, CliArgs,
     SlashCommand, SubCommand, MAX_TIMEOUT_SECS,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -204,24 +208,56 @@ fn validate_and_print_startup_banner(args: &CliArgs, format: OutputFormat) -> Re
             None
         },
     );
+    let verbosity = if args.verbose {
+        Verbosity::Verbose
+    } else {
+        Verbosity::Normal
+    };
+    let style = RenderStyle::detect(verbosity);
     human!(
         format,
-        "\x1b[1;32m=== Pony Agent CLI (Claude-Code Style) ===\x1b[0m"
+        "{}",
+        format_banner(
+            &preview.model,
+            &preview.requested_name,
+            &args.workspace,
+            style
+        )
     );
-    human!(format, "  Provider:    {}", preview.requested_name);
-    human!(format, "  Model:       {}", preview.model);
-    human!(format, "  Endpoint:    {}", preview.base_url);
-    human!(format, "  Workspace:   {}", args.workspace.display());
+    if args.verbose {
+        let safe_url = pony_agent_core::agent::ponysentry::sanitize(&preview.base_url);
+        human!(format, "Endpoint · {safe_url}");
+    }
     Ok(())
 }
 
 struct TerminalSink {
     is_streaming: Arc<AtomicBool>,
+    style: RenderStyle,
+    started_at: Instant,
+    in_prose_block: AtomicBool,
+    emitted_any_tool: AtomicBool,
+    tool_count: AtomicUsize,
+    rendered_activities: Mutex<HashMap<String, String>>,
 }
 
 impl TerminalSink {
-    fn new(is_streaming: Arc<AtomicBool>) -> Self {
-        Self { is_streaming }
+    fn new(is_streaming: Arc<AtomicBool>, style: RenderStyle) -> Self {
+        Self {
+            is_streaming,
+            style,
+            started_at: Instant::now(),
+            in_prose_block: AtomicBool::new(false),
+            emitted_any_tool: AtomicBool::new(false),
+            tool_count: AtomicUsize::new(0),
+            rendered_activities: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn flush_prose_line(&self) {
+        if self.in_prose_block.swap(false, Ordering::SeqCst) {
+            println!();
+        }
     }
 }
 
@@ -230,72 +266,144 @@ impl TurnEventSink for TerminalSink {
         match name {
             "turn:delta" => {
                 if let Some(text) = payload.text {
-                    print!("{text}");
-                    let _ = io::stdout().flush();
+                    if !text.is_empty() {
+                        if !self.in_prose_block.swap(true, Ordering::SeqCst)
+                            && self.emitted_any_tool.load(Ordering::SeqCst)
+                        {
+                            println!();
+                        }
+                        print!("{text}");
+                        let _ = io::stdout().flush();
+                    }
                 }
             }
             "turn:tool" => {
-                let is_started = payload.event_type.as_deref() == Some("turn.tool_call_started");
-                if let Some(act) = payload.tool_activities.as_ref().and_then(|a| a.last()) {
-                    if is_started || act.status == "running" {
-                        println!(
-                            "\n\x1b[33m⚡ [Tool Call]\x1b[0m {}: {}",
-                            act.name,
-                            act.arguments_text.as_deref().unwrap_or("")
-                        );
-                    } else if act.status == "error" || act.status == "denied" {
-                        println!(
-                            "\x1b[31m✘ [Tool Result]\x1b[0m {}: status={}, res={:?}",
-                            act.name, act.status, act.result_text
-                        );
-                    } else {
-                        println!(
-                            "\x1b[32m✔ [Tool Result]\x1b[0m {}: status={}, res={:?}",
-                            act.name, act.status, act.result_text
-                        );
+                if let Some(activities) = payload.tool_activities.as_ref() {
+                    let mut seen = self
+                        .rendered_activities
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut printed = false;
+                    for act in activities {
+                        let status_key = act.status.clone();
+                        if seen.get(&act.id).is_some_and(|prev| prev == &status_key) {
+                            continue;
+                        }
+                        let is_first_for_id = !seen.contains_key(&act.id);
+                        seen.insert(act.id.clone(), status_key);
+
+                        self.flush_prose_line();
+                        let indent = usize::from(act.parent_activity_id.is_some());
+                        if matches!(act.status.as_str(), "running" | "planned" | "pending") {
+                            if indent == 0 && self.emitted_any_tool.swap(true, Ordering::SeqCst) {
+                                println!();
+                            }
+                            if indent == 0 && is_first_for_id {
+                                self.tool_count.fetch_add(1, Ordering::SeqCst);
+                            }
+                            println!(
+                                "{}",
+                                format_tool_call(
+                                    &act.name,
+                                    act.arguments_text.as_deref(),
+                                    indent,
+                                    self.style
+                                )
+                            );
+                        } else {
+                            if indent == 0 && is_first_for_id {
+                                if self.emitted_any_tool.swap(true, Ordering::SeqCst) {
+                                    println!();
+                                }
+                                self.tool_count.fetch_add(1, Ordering::SeqCst);
+                            }
+                            println!(
+                                "{}",
+                                format_tool_result(
+                                    &act.name,
+                                    &act.status,
+                                    act.result_text.as_deref(),
+                                    act.duration_seconds,
+                                    indent,
+                                    self.style,
+                                )
+                            );
+                        }
+                        printed = true;
                     }
-                    let _ = io::stdout().flush();
+                    if printed {
+                        let _ = io::stdout().flush();
+                    }
                 }
             }
             "turn:tool_call" => {
-                let call_info = payload
-                    .tool_activities
-                    .as_ref()
-                    .and_then(|a| a.last())
-                    .map(|act| format!("{}: {:?}", act.name, act.arguments_text))
-                    .or(payload.text);
-                println!("\n\x1b[33m⚡ [Tool Call]\x1b[0m {:?}", call_info);
+                if let Some(act) = payload.tool_activities.as_ref().and_then(|a| a.last()) {
+                    self.flush_prose_line();
+                    if self.emitted_any_tool.swap(true, Ordering::SeqCst) {
+                        println!();
+                    }
+                    self.tool_count.fetch_add(1, Ordering::SeqCst);
+                    println!(
+                        "{}",
+                        format_tool_call(&act.name, act.arguments_text.as_deref(), 0, self.style)
+                    );
+                    let _ = io::stdout().flush();
+                }
             }
             "turn:tool_result" => {
-                let res_info = payload
-                    .tool_activities
-                    .as_ref()
-                    .and_then(|a| a.last())
-                    .map(|act| {
-                        format!(
-                            "{}: status={:?}, res={:?}",
-                            act.name, act.status, act.result_text
+                if let Some(act) = payload.tool_activities.as_ref().and_then(|a| a.last()) {
+                    self.flush_prose_line();
+                    println!(
+                        "{}",
+                        format_tool_result(
+                            &act.name,
+                            &act.status,
+                            act.result_text.as_deref(),
+                            act.duration_seconds,
+                            0,
+                            self.style,
                         )
-                    })
-                    .or(payload.text);
-                println!("\x1b[32m✔ [Tool Result]\x1b[0m {:?}", res_info);
+                    );
+                    let _ = io::stdout().flush();
+                }
             }
             "turn:completed" => {
-                println!("\n\x1b[36m✔ [Turn Completed]\x1b[0m");
+                self.flush_prose_line();
+                let elapsed_ms =
+                    u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let duration_ms = payload.turn_duration_ms.unwrap_or(elapsed_ms);
+                let tools = payload.tool_activities.as_ref().map_or_else(
+                    || self.tool_count.load(Ordering::SeqCst),
+                    |acts| {
+                        acts.iter()
+                            .filter(|a| a.parent_activity_id.is_none())
+                            .count()
+                    },
+                );
+                println!(
+                    "\n{}",
+                    format_turn_footer(
+                        duration_ms,
+                        tools,
+                        payload.input_tokens.unwrap_or(0),
+                        payload.output_tokens.unwrap_or(0),
+                        self.style,
+                    )
+                );
+                let _ = io::stdout().flush();
                 self.is_streaming.store(false, Ordering::SeqCst);
             }
             "turn:failed" => {
-                eprintln!("\n\x1b[31m✘ [Turn Failed]\x1b[0m error={:?}", payload.error);
+                self.flush_prose_line();
+                eprintln!(
+                    "\n{}",
+                    format_turn_failed(payload.error.as_deref(), self.style)
+                );
                 self.is_streaming.store(false, Ordering::SeqCst);
             }
             // 契约 C4/D2：`turn:suspended` 是**终态**（审批/ask 挂起，无头宿主无应答方）。
-            // 旧实现不认它 ⇒ `is_streaming` 永真 ⇒ CLI 死循环挂死。本分支只收敛状态、
-            // 不打印任何内容（text 模式输出逐字节不变），退出码由调用方映射为
-            // `ExitCode::PermissionDenied`(6)。
-            "turn:suspended" => {
-                self.is_streaming.store(false, Ordering::SeqCst);
-            }
-            "turn:output_end" => {
+            "turn:suspended" | "turn:output_end" => {
+                self.flush_prose_line();
                 self.is_streaming.store(false, Ordering::SeqCst);
             }
             _ => {}
@@ -363,7 +471,7 @@ struct CliTurnSink {
 }
 
 impl CliTurnSink {
-    fn new(format: OutputFormat) -> Self {
+    fn new(format: OutputFormat, verbosity: Verbosity) -> Self {
         let structured = match format {
             OutputFormat::Text => None,
             OutputFormat::Jsonl => Some(StructuredSink::Jsonl(headless::JsonlSink::new())),
@@ -371,7 +479,7 @@ impl CliTurnSink {
         };
         Self {
             format,
-            terminal: TerminalSink::new(Arc::new(AtomicBool::new(true))),
+            terminal: TerminalSink::new(Arc::new(AtomicBool::new(true)), RenderStyle::detect(verbosity)),
             structured,
             facts: Mutex::new(TurnFacts::default()),
         }
@@ -553,13 +661,17 @@ fn run_single_turn(
     workspace_id: Option<&str>,
 ) -> TurnExecution {
     let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
-    let sink = Arc::new(CliTurnSink::new(options.output_format));
+    let verbosity = if args.verbose {
+        Verbosity::Verbose
+    } else {
+        Verbosity::Normal
+    };
+    let sink = Arc::new(CliTurnSink::new(options.output_format, verbosity));
     let started = Instant::now();
 
-    human!(
-        options.output_format,
-        "\x1b[1;34m[Pony Agent] Running turn...\x1b[0m"
-    );
+    if options.output_format != OutputFormat::Text || args.verbose {
+        eprintln!("[Pony Agent] Running turn...");
+    }
 
     let authorization = effective_authorization_mode(args, options);
     // 裁定 B5（v5 收窄）：只有用户**显式**指定了非 read_only 档位时才外显已知局限 ——
@@ -1065,6 +1177,10 @@ fn print_usage_core_section(format: OutputFormat) {
         format,
         "      --minimal              Shorthand for --harness-mode minimal"
     );
+    human!(
+        format,
+        "  -v, --verbose              Expand full tool output and print diagnostic logs to stderr"
+    );
     human!(format, "      --key, --api-key <key> Provider API key");
     human!(format, "");
 }
@@ -1338,8 +1454,13 @@ fn resolve_cli_session_id(
     control_plane: &HostControlPlane,
     tracker: &SessionTracker,
 ) -> String {
+    let style = RenderStyle::detect(if args.verbose {
+        Verbosity::Verbose
+    } else {
+        Verbosity::Normal
+    });
     let session_id = if let Some(res) = &args.resume_session_id {
-        human!(format, "  Session:     Resuming {}", res);
+        human!(format, "{}\n", format_session_line(res, "resumed", style));
         // C3.1 迁移必要条件（诊断面）：`--resume` 不新建会话、沿用请求的会话标识，必须留一条
         // **结构化**日志（json + trace_id；message 含 "session"），不再依赖裸 stderr 诊断。
         pony_agent_core::agent::otel::log::log_json_with_fields(
@@ -1354,19 +1475,16 @@ fn resolve_cli_session_id(
         res.clone()
     } else if args.continue_last {
         if let Some(last) = tracker.get_last() {
-            human!(format, "  Session:     Continuing {}", last);
+            human!(format, "{}\n", format_session_line(&last, "continued", style));
             last
         } else {
             let fresh = new_cli_session_id(control_plane);
-            human!(
-                format,
-                "  Session:     No previous session found, created {}",
-                fresh
-            );
+            human!(format, "{}\n", format_session_line(&fresh, "new", style));
             fresh
         }
     } else {
         let fresh = new_cli_session_id(&control_plane);
+        human!(format, "{}\n", format_session_line(&fresh, "new", style));
         fresh
     };
 
@@ -1411,14 +1529,24 @@ fn compose_final_prompt(args: &CliArgs, piped_input: Option<String>) -> Option<S
 struct ObservabilityBootstrap;
 
 impl ObservabilityBootstrap {
-    fn install(output_format: OutputFormat) -> Self {
-        // 契约 C1：结构化模式下把 JSON 诊断日志改道 stderr（默认 stdout，text 模式不变）。
-        if output_format != OutputFormat::Text {
-            pony_agent_core::agent::otel::log::set_stderr_output(true);
-        }
-        // Wave-5 P0-A：日志落盘（复用 otel::log 的 512KiB 轮转 / 降级 / 脱敏实现，不另写一套）。
+    fn install(output_format: OutputFormat, verbosity: Verbosity) -> Self {
+        // Wave-5 P0-A：先装配日志落盘路径（512KiB 轮转 / 降级 / 脱敏），再决定控制台静默，
+        // 避免无落盘目录时诊断日志静默丢失。
         if let Some(log_path) = pony_agent_core::agent::otel::log::bin_log_file_path() {
             pony_agent_core::agent::otel::log::set_log_file_path(log_path);
+        }
+        // 契约 C1：结构化模式下 stdout 仅承载事件、诊断日志走 stderr；
+        // text 模式下默认仅落盘不刷屏，显式 `-v`/`--verbose` 时改道 stderr 展示。
+        if output_format != OutputFormat::Text || verbosity.is_verbose() {
+            pony_agent_core::agent::otel::log::set_stderr_output(true);
+            pony_agent_core::agent::otel::log::set_console_output(
+                pony_agent_core::agent::otel::log::ConsoleOutput::Enabled,
+            );
+        } else {
+            pony_agent_core::agent::otel::log::set_stderr_output(true);
+            pony_agent_core::agent::otel::log::set_console_output(
+                pony_agent_core::agent::otel::log::ConsoleOutput::Suppressed,
+            );
         }
         // Wave-5 P0-B：仅 CLI/TUI 打开 core 侧 turn 失败上报（桌面端由前端 `TurnExecutionFailed`
         // 上报，保持关闭以避免重复 issue）。
@@ -2201,29 +2329,19 @@ fn run_version_flag_if_requested() -> Option<i32> {
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+fn run_early_intercept_subcommand() -> Option<i32> {
+    // `--version` 与维护/宿主子命令均在常规参数解析与 observability 装配之前拦截。
+    run_version_flag_if_requested()
+        .or_else(run_maintenance_subcommand_if_requested)
+        .or_else(run_acp_subcommand_if_requested)
+        .or_else(pony_cli::serve_cli::run_serve_subcommand_if_requested)
+        .or_else(pony_cli::acp_server::run_acp_server_subcommand_if_requested)
+        .or_else(pony_cli::plugin_cli::run_plugin_subcommand_if_requested)
+        .or_else(pony_cli::node_cli::run_node_subcommand_if_requested)
+}
+
 fn main() {
-    // `--version` 优先于其余一切：不装 observability、不解析参数、不读配置。
-    if let Some(code) = run_version_flag_if_requested() {
-        std::process::exit(code);
-    }
-    // ADR 0099 维护子命令必须在常规参数解析之前拦截（否则会被当成非法参数）。
-    if let Some(code) = run_maintenance_subcommand_if_requested() {
-        std::process::exit(code);
-    }
-    // B151/P2：ACP 宿主形态同属「解析之前拦截」的命名空间（`ponycli acp ...`）。
-    if let Some(code) = run_acp_subcommand_if_requested() {
-        std::process::exit(code);
-    }
-    if let Some(code) = pony_cli::serve_cli::run_serve_subcommand_if_requested() {
-        std::process::exit(code);
-    }
-    if let Some(code) = pony_cli::acp_server::run_acp_server_subcommand_if_requested() {
-        std::process::exit(code);
-    }
-    if let Some(code) = pony_cli::plugin_cli::run_plugin_subcommand_if_requested() {
-        std::process::exit(code);
-    }
-    if let Some(code) = pony_cli::node_cli::run_node_subcommand_if_requested() {
+    if let Some(code) = run_early_intercept_subcommand() {
         std::process::exit(code);
     }
     let _runtime_guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
@@ -2234,9 +2352,13 @@ fn main() {
     // 非法 `--output-format` 会走到 Usage(2) 分支；此时先按 text 装配（改为 stderr 也无害）。
     let early_format = parsed
         .as_ref()
-        .map(|args| args.output_format)
-        .unwrap_or(OutputFormat::Text);
-    let observability = ObservabilityBootstrap::install(early_format);
+        .map_or(OutputFormat::Text, |args| args.output_format);
+    let early_verbosity = if parsed.as_ref().is_ok_and(|args| args.verbose) {
+        Verbosity::Verbose
+    } else {
+        Verbosity::Normal
+    };
+    let observability = ObservabilityBootstrap::install(early_format, early_verbosity);
     let mut args = match parsed {
         Ok(a) => a,
         Err(err) => {
@@ -2312,7 +2434,6 @@ fn main() {
         finish(ExitCode::Usage, observability);
     }
 
-    human!(format, "  Session ID:  {}", session_id);
     human!(
         format,
         "\nType your message below (or '/help' for options, '/exit' to quit):"

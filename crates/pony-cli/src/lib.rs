@@ -5,6 +5,7 @@
 //! 不再用 `#[path = "../src/bin/cli.rs"]` 触发 bin-as-module 死代码掩蔽。
 
 pub mod acp_server;
+pub mod format_text;
 pub mod http_server;
 pub mod node_cli;
 pub mod node_hub_http;
@@ -90,6 +91,8 @@ pub struct CliArgs {
     pub timeout_secs: Option<u64>,
     /// Harness 模式显式覆盖（`--harness-mode standard|minimal` 或 `--minimal`）；`None` 沿用会话/全局设置。
     pub harness_mode: Option<pony_protocol::harness_mode::HarnessMode>,
+    /// `-v` / `--verbose`：展开完整工具输出并将诊断日志输出到 stderr。
+    pub verbose: bool,
     /// `-h` / `--help`：打印用法后以 Success(0) 退出。
     pub help_requested: bool,
 }
@@ -126,6 +129,9 @@ impl Default for CliArgs {
             permission_mode_explicit: false,
             timeout_secs: headless_defaults.timeout_secs,
             harness_mode: None,
+            verbose: std::env::var("PONY_CLI_VERBOSE")
+                .ok()
+                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
             help_requested: false,
         }
     }
@@ -266,6 +272,9 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             }
             "--minimal" => {
                 config.harness_mode = Some(pony_protocol::harness_mode::HarnessMode::Minimal);
+            }
+            "-v" | "--verbose" => {
+                config.verbose = true;
             }
             "-h" | "--help" => {
                 config.help_requested = true;

@@ -397,6 +397,15 @@
         "scripts/invoke-rust-target.mjs"
       ]
     },
+    "PONY_CLI_VERBOSE": {
+      "domain": "general",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "crates/pony-cli/src/lib.rs",
+        "crates/pony-cli/tests/cli_suite/ponycli_e2e_regression_test.rs"
+      ]
+    },
     "PONY_CONTRACTS_DIR": {
       "domain": "general",
       "in_env_example": false,
