@@ -273,7 +273,7 @@ fn validate_and_print_startup_banner(
             apply_provider_choice(args, choice);
             preview = resolve_preview(args);
             if !args.model_explicit {
-                args.model = preview.model.clone();
+                args.model.clone_from(&preview.model);
             }
             if !has_api_key(&preview) {
                 return Err(StartupError::Config(format_missing_key_message(

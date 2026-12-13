@@ -58,8 +58,7 @@ pub fn default_model_label(provider: &ProviderConfigView) -> String {
         .as_deref()
         .and_then(|selected| provider.models.iter().find(|model| model.id == selected))
         .or_else(|| provider.models.first())
-        .map(format_model_label)
-        .unwrap_or_else(|| "(default)".to_string())
+        .map_or_else(|| "(default)".to_string(), format_model_label)
 }
 
 /// 构造显式 `--gateway` 缺少 `--api-key` 时的简洁错误提示（避免交互默认回车误切云端 provider）。
@@ -178,8 +177,7 @@ pub fn prompt_provider_and_model<R: BufRead, W: Write>(
         let default_display = chosen_provider
             .models
             .get(default_idx)
-            .map(format_model_label)
-            .unwrap_or_else(|| "default".to_string());
+            .map_or_else(|| "default".to_string(), format_model_label);
         let Some(model_idx) = read_menu_index(
             reader,
             writer,
