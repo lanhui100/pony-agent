@@ -590,7 +590,10 @@ describe('CLI 冒烟', () => {
       ['dispatch', '--max-parallel', '0'],
       ['dispatch', '--max-parallel'],
       ['dispatch', '--isolation', 'weird'],
-      ['dispatch', '--unknown', 'x']
+      ['dispatch', '--unknown', 'x'],
+      ['dispatch', '--surface', ''],
+      ['dispatch', '--surface', '   '],
+      ['dispatch', '--surface', 'tui', '--surface', 'core']
     ]) {
       let code = 0;
       try {

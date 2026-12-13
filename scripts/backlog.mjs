@@ -353,7 +353,9 @@ function applyEvent(state, event, batch) {
       if (event.description !== undefined) row.description = event.description;
       if (event.priority !== undefined) row.priority = event.priority;
       if (event.depends_on !== undefined) {
-        if (!Array.isArray(event.depends_on)) {
+        if (row.status === 'done') {
+          problems.push(`已闭环任务不得修改 depends_on：${event.id}`);
+        } else if (!Array.isArray(event.depends_on)) {
           problems.push(`annotate(${event.id}) 的 depends_on 必须是数组`);
         } else {
           // 空数组 = 显式清空依赖边；有值时按去重写入。
@@ -550,7 +552,8 @@ function validateWriteScopes(scopes) {
     errors.push('write_scopes 必须是非空路径字符串数组');
     return errors;
   }
-  if (new Set(scopes).size !== scopes.length) errors.push('write_scopes 不得重复');
+  const normalizedScopes = scopes.map((item) => (typeof item === 'string' ? item.replace(/\\/g, '/') : item));
+  if (new Set(normalizedScopes).size !== normalizedScopes.length) errors.push('write_scopes 不得重复');
   for (const scope of scopes) {
     const norm = scope.replace(/\\/g, '/');
     const segs = norm.split('/');
@@ -619,10 +622,10 @@ export function validateDependencyGraph(rows) {
 /** 写域是否重叠：按路径段边界判定（`src/app` 与 `src/app2` 不相交），对通配段保守截断至首个通配段之前。 */
 export function scopesOverlap(a, b) {
   const norm = scope => {
-    const segs = String(scope).replace(/\\/g, '/').split('/').filter(seg => seg !== '' && seg !== '.');
+    const segs = String(scope).trim().replace(/\\/g, '/').split('/').filter(seg => seg !== '' && seg !== '.');
     const prefix = [];
     for (const seg of segs) {
-      if (seg.includes('*') || seg.includes('?')) break;
+      if (seg.includes('*') || seg.includes('?') || seg.includes('[') || seg.includes('{')) break;
       prefix.push(seg);
     }
     return prefix.join('/');
@@ -1217,7 +1220,8 @@ export function archiveBatches(paths, { release, before, dryRun = false } = {}) 
 function formatRow(row) {
   const owner = row.owner ? ` @${row.owner}` : '';
   const surface = row._surface && row._surface !== 'legacy' ? ` ·${row._surface}` : '';
-  const deps = row.depends_on?.length ? ` ⟸ ${row.depends_on.join(',')}` : '';
+  const depList = depsOf(row);
+  const deps = depList.length ? ` ⟸ ${depList.join(',')}` : '';
   return `${row.id} [${row.priority}/${row.status}] ${row.category}${owner}${surface}${deps} — ${row.title}`;
 }
 
