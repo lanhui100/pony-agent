@@ -662,3 +662,94 @@ describe('批次 id / 归档清单格式', () => {
     expect(crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')).toBe(match[1]);
   });
 });
+
+describe('PR #250 对抗审核回归（depends_on / scopesOverlap / in_flight 隔离 / annotate 终态）', () => {
+  it('scopesOverlap 处理根通配、单层通配、重复斜杠与 ./ 段无假阴性', () => {
+    expect(scopesOverlap('**', 'src/a')).toBe(true);
+    expect(scopesOverlap('src/*', 'src/a.rs')).toBe(true);
+    expect(scopesOverlap('src/a/**/**', 'src/a/b')).toBe(true);
+    expect(scopesOverlap('src//a', 'src/a')).toBe(true);
+    expect(scopesOverlap('././src/a', 'src/a')).toBe(true);
+    expect(scopesOverlap('src/./a', 'src/a')).toBe(true);
+    expect(scopesOverlap('src/app', 'src/app2')).toBe(false);
+  });
+
+  it('recordTask 拒绝反斜杠越界与盘符路径（含 dedup 路径）', () => {
+    seedV3();
+    recordTask(paths, { category: 'Task', title: 'orig', fingerprint: 'f-dup', surface: 'core' });
+    expect(() => recordTask(paths, {
+      category: 'Task', title: 'bad1', fingerprint: 'f-bad1', surface: 'core', writeScopes: ['..\\outside']
+    })).toThrow(/write_scopes/);
+    expect(() => recordTask(paths, {
+      category: 'Task', title: 'bad2', fingerprint: 'f-dup', surface: 'core', writeScopes: ['C:\\abs']
+    })).toThrow(/write_scopes/);
+  });
+
+  it('手写非法非数组 depends_on 时 fold/lint/dispatch 报结构化 problem 而不抛 TypeError', () => {
+    seedV3();
+    const a = recordTask(paths, { category: 'Task', title: 'a', fingerprint: 'f-a', surface: 'core' });
+    const badLog = path.join(paths.logsDir, '20261213T235959Z-core-bad1.jsonl');
+    fs.writeFileSync(badLog, [
+      JSON.stringify({ kind: 'batch.start', model: 'backlog-v3', batch_id: '20261213T235959Z-core-bad1', surface: 'core', created_at: '2026-12-13T23:59:59Z' }),
+      JSON.stringify({ kind: 'annotate', at: '2026-12-13T23:59:59.500Z', id: a.row.id, depends_on: 'B002' })
+    ].join('\n') + '\n');
+    const plan = planDispatch(paths, { surface: 'core', maxParallel: 2 });
+    expect(plan.problems.some(msg => msg.includes('depends_on 必须是数组'))).toBe(true);
+  });
+
+  it('planDispatch 对在飞任务的 touched_paths 与跨面占用生效，且不让未知写域任务并波或饿死后续不相交任务', () => {
+    seedV3();
+    const inFlight = recordTask(paths, { category: 'Task', title: 'inflight', fingerprint: 'f-if', surface: 'core' });
+    startTask(paths, { id: inFlight.row.id, owner: 'u1', touchedPaths: ['src/shared/a.rs'], surface: 'core' });
+    fs.rmSync(paths.stateBatch, { force: true });
+    const conflict = recordTask(paths, { category: 'Task', title: 'conflict', fingerprint: 'f-cf', surface: 'tui', writeScopes: ['src/shared/**'] });
+    const unknown = recordTask(paths, { category: 'Task', title: 'unknown', fingerprint: 'f-un', surface: 'tui' });
+    const safe = recordTask(paths, { category: 'Task', title: 'safe', fingerprint: 'f-sf', surface: 'tui', writeScopes: ['src/other/**'] });
+    const plan = planDispatch(paths, { surface: 'tui', maxParallel: 3 });
+    expect(plan.waves).toHaveLength(1);
+    expect(plan.waves[0].tasks.map(t => t.id)).toEqual([safe.row.id]);
+    expect(plan.blocked.map(b => b.id).sort()).toEqual([conflict.row.id, unknown.row.id].sort());
+  });
+
+  it('planDispatch 阻塞归因不把已 done 前序误报为 waiting_on，且未知写域不饿死同波后续不相交任务', () => {
+    seedV3();
+    const doneDep = recordTask(paths, { category: 'Task', title: 'done', fingerprint: 'f-d', surface: 'core' });
+    resolveTask(paths, { id: doneDep.row.id, evidence: 'ok', surface: 'core' });
+    const inFlight = recordTask(paths, { category: 'Task', title: 'if', fingerprint: 'f-i', surface: 'core', writeScopes: ['src/a/**'] });
+    startTask(paths, { id: inFlight.row.id, owner: 'u1', touchedPaths: ['src/a/1.rs'], surface: 'core' });
+    const blockedByScope = recordTask(paths, {
+      category: 'Task', title: 'bs', fingerprint: 'f-bs', surface: 'core',
+      dependsOn: [doneDep.row.id], writeScopes: ['src/a/**']
+    });
+    const plan1 = planDispatch(paths, { surface: 'core', maxParallel: 2 });
+    const bItem = plan1.blocked.find(b => b.id === blockedByScope.row.id);
+    expect(bItem).toBeDefined();
+    expect(bItem?.waiting_on).toBeUndefined();
+    expect(bItem?.reason).toMatch(/写域冲突/);
+  });
+
+  it('无在飞任务时，P0 有写域 + P1 无写域 + P2 不相交写域应把 P0 与 P2 并入第 1 波', () => {
+    seedV3();
+    const p0 = recordTask(paths, { category: 'Task', priority: 'P0', title: 'p0', fingerprint: 'f-p0', surface: 'core', writeScopes: ['src/a/**'] });
+    const p1 = recordTask(paths, { category: 'Task', priority: 'P1', title: 'p1', fingerprint: 'f-p1', surface: 'core' });
+    const p2 = recordTask(paths, { category: 'Task', priority: 'P2', title: 'p2', fingerprint: 'f-p2', surface: 'core', writeScopes: ['src/b/**'] });
+    const plan = planDispatch(paths, { surface: 'core', maxParallel: 3 });
+    expect(plan.waves.map(w => w.tasks.map(t => t.id))).toEqual([[p0.row.id, p2.row.id], [p1.row.id]]);
+  });
+
+  it('annotateTask 拒绝修改已 done 任务的 depends_on，并对 depends_on 去重', () => {
+    seedV3();
+    const a = recordTask(paths, { category: 'Task', title: 'a', fingerprint: 'f-a', surface: 'core' });
+    const b = recordTask(paths, { category: 'Task', title: 'b', fingerprint: 'f-b', surface: 'core' });
+    resolveTask(paths, { id: a.row.id, evidence: 'ok', surface: 'core' });
+    expect(() => annotateTask(paths, { id: a.row.id, dependsOn: [b.row.id], surface: 'core' })).toThrow(/done/);
+    annotateTask(paths, { id: b.row.id, dependsOn: [a.row.id, a.row.id], surface: 'core' });
+    const state = fold(paths);
+    expect(state.rows.get(b.row.id)?.depends_on).toEqual([a.row.id]);
+  });
+
+  it('未初始化账本上 planDispatch 返回结构化 problem（fail-closed）', () => {
+    const emptyPlan = planDispatch(paths, { surface: 'core', maxParallel: 1 });
+    expect(emptyPlan.problems.some(msg => msg.includes('账本未启用'))).toBe(true);
+  });
+});
