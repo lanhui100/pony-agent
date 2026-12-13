@@ -1552,7 +1552,7 @@ fn enter_sub_session_notice_return_to_main_and_current_session_short_circuit() {
     let goal_cancel = GoalRoundCancelToken::new();
     let in_flight = TurnLoopInFlightRegistry::default();
 
-    // 1. 不可加载目标：保持抽屉打开
+    // 1. 运行中但尚未落库的子代理（B1797133267606）：同样应切入子会话详情视图并关闭抽屉
     let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
     state.session_id = main_id.clone();
     state.subagent_runs = vec![SubagentViewRow {
@@ -1564,7 +1564,57 @@ fn enter_sub_session_notice_return_to_main_and_current_session_short_circuit() {
         error: None,
     }];
     enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
-    assert!(state.task_center.is_some(), "目标不可加载时抽屉必须保持打开");
+    assert!(state.task_center.is_none(), "运行中子代理进入详情后应关闭抽屉");
+    assert_eq!(state.session_id, "subagent-missing-store");
+    assert_eq!(state.return_session_id.as_deref(), Some(main_id.as_str()));
+    assert!(
+        state.messages.iter().any(|m| m.content.contains("正在运行中")),
+        "未落库的运行中子代理详情页应展示运行中摘要: {:?}",
+        state.messages
+    );
+    // 复原回主会话以便后续子用例验证
+    state.session_id = main_id.clone();
+    state.return_session_id = None;
+    state.sub_session = None;
+    state.messages.clear();
+
+    // 1b. 失败态（error）且尚未落库的子代理：切入详情视图并展示错误摘要
+    state.task_center = Some(task_center::TaskCenterState::open_tab(
+        task_center::TaskCenterTab::Agents,
+    ));
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "subagent-failed-early".to_string(),
+        description: "失败子代理".to_string(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Failed,
+        started_at_ms: 0,
+        finished_at_ms: Some(1200),
+        error: Some("provider timeout".to_string()),
+    }];
+    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
+    assert!(state.task_center.is_none(), "失败态子代理进入详情后应关闭抽屉");
+    assert_eq!(state.session_id, "subagent-failed-early");
+    assert_eq!(state.return_session_id.as_deref(), Some(main_id.as_str()));
+    assert!(
+        state.messages.iter().any(|m| m.content.contains("执行失败") && m.content.contains("provider timeout")),
+        "失败态子代理详情页应展示错误原因: {:?}",
+        state.messages
+    );
+    state.session_id = main_id.clone();
+    state.return_session_id = None;
+    state.sub_session = None;
+    state.messages.clear();
+
+    // 1c. 真正不存在于存储与运行表的未知子代理：仍保持无法进入提示
+    assert!(
+        !crate::tui::runtime_bridge::enter_subagent_session(
+            &mut state,
+            &control_plane,
+            "subagent-totally-unknown",
+            &goal_cancel,
+            &in_flight,
+        ),
+        "未知子代理应返回 false"
+    );
     assert!(state.status_text.contains("无法进入"));
 
     // 2. enter_sub_session_at 区分 subagent 与 teammate 文案
