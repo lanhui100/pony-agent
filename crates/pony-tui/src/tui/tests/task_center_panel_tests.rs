@@ -367,7 +367,10 @@ fn status_bar_agents_and_tasks_use_bang_badge() {
     state.task_glance.agents_running = 1;
     state.task_glance.agents_attention = 1;
     let summary = task_summary(&state).expect("摘要必须存在");
-    assert!(summary.contains("✓ 任务 1/4 (!2)"), "任务阻塞应为 (!2)：{summary}");
+    assert!(
+        summary.contains(&format!("{GLYPH_CHECK} 任务 1/4 (!2)")),
+        "任务阻塞应为 (!2)：{summary}"
+    );
     assert!(summary.contains("◆ 智能体 1 (!1)"), "智能体异常应为 (!1)：{summary}");
 
     state.task_glance.agents_running = 0;
@@ -640,7 +643,10 @@ fn agents_tab_animates_4dot_braille_hides_inbox_emoji_and_uses_trailing_labels()
     assert!(coder_t3.starts_with("⢿ "), "tick=3 应切到第 4 帧 ⢿: {coder_t3}");
 
     let sub_done = lines_t0.iter().find(|(t, _)| t.contains("清理代码")).unwrap().0.clone();
-    assert!(sub_done.starts_with("✓ "));
+    assert!(
+        sub_done.starts_with(&format!("{GLYPH_CHECK} ")),
+        "完成态必须用 GLYPH_CHECK（含 VS15）：{sub_done}"
+    );
     assert!(sub_done.ends_with(" · 已完成"));
     assert!(task_center::has_running_agents_in_drawer(&state));
 }
@@ -824,7 +830,12 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
             .clone()
     };
     let rev = find("reviewer");
-    assert!(rev.starts_with("✓ ") && rev.ends_with(" · 已完成") && !rev.contains('✉'), "{rev}");
+    assert!(
+        rev.starts_with(&format!("{GLYPH_CHECK} "))
+            && rev.ends_with(" · 已完成")
+            && !rev.contains('✉'),
+        "{rev}"
+    );
     assert!(find("拉取代码").ends_with(" · 失败：timeout"));
     assert!(find("空错误失败").ends_with(" · 失败"));
     let acp = find("修复脚本");

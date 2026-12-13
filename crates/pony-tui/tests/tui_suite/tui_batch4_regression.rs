@@ -243,6 +243,7 @@ fn model(id: &str, temperature: f32, window: Option<u32>) -> ProviderModelConfig
         reasoning_budget_tokens: None,
         protocol: Some(ProviderProtocol::OpenAiCompletions),
         base_url: None,
+        tier: None,
         capabilities: ProviderModelCapabilities {
             context_window_tokens: window,
             ..Default::default()

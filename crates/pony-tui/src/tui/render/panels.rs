@@ -7,8 +7,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 
 use crate::tui::{
-    CARET, KeyCode, KeyModifiers, ModelItem, ModelPreferencesStore, PermissionChoice,
-    PermissionMode, RAIL, TuiState, TuiTaskStatus, ask_pulse_glyph, blank,
+    CARET, GLYPH_BLOCKED, GLYPH_CHECK, KeyCode, KeyModifiers, ModelItem, ModelPreferencesStore,
+    PermissionChoice, PermissionMode, RAIL, TuiState, TuiTaskStatus, ask_pulse_glyph, blank,
     ellipsize_width, faint, format_context_window, model_panel_index_of, model_panel_item_at,
     pad_display, resume_list, session_tail, str_width, theme, truncate_chars, truncate_width,
 };
@@ -94,9 +94,39 @@ pub(crate) fn model_display_name(item: &ModelItem) -> String {
     }
 }
 
-/// 行右侧徽标：默认（Ctrl+D）/ 优选（Ctrl+F）/ 当前（正在使用），可叠加。
+fn delegation_pool_qualified_id(state: &TuiState, item_id: &str) -> String {
+    // 严格遵守无盘渲染纪律：仅读取内存态 current_provider_id，绝不在渲染热路径读盘。
+    let trimmed = state.current_provider_id.trim();
+    if trimmed.is_empty() || item_id.starts_with(&format!("{trimmed}/")) {
+        item_id.to_string()
+    } else {
+        format!("{trimmed}/{item_id}")
+    }
+}
+
+pub(crate) fn is_item_in_delegation_pool(state: &TuiState, item: &ModelItem) -> bool {
+    let qualified = delegation_pool_qualified_id(state, &item.id);
+    state.model_preferences.is_in_delegation_pool(&qualified)
+        || state.model_preferences.is_in_delegation_pool(&item.id)
+}
+
+fn format_model_tier_badge(tier: super::super::ModelTier) -> &'static str {
+    match tier {
+        super::super::ModelTier::Light => "轻量",
+        super::super::ModelTier::Standard => "标准",
+        super::super::ModelTier::Advanced => "高阶",
+    }
+}
+
+/// 行右侧徽标：等级 / 委派池（Ctrl+P）/ 默认（Ctrl+D）/ 优选（Ctrl+F）/ 当前（正在使用），可叠加。
 pub(crate) fn model_badges(state: &TuiState, item: &ModelItem) -> String {
     let mut parts: Vec<String> = Vec::new();
+    if let Some(tier) = item.tier {
+        parts.push(format_model_tier_badge(tier).to_string());
+    }
+    if is_item_in_delegation_pool(state, item) {
+        parts.push("委派池".to_string());
+    }
     if state.model_preferences.default_model.as_deref() == Some(item.id.as_str()) {
         parts.push("默认".to_string());
     }
@@ -144,7 +174,8 @@ pub fn apply_model_panel_shortcut(
     }
     let is_set_default = key.code == KeyCode::Char('d');
     let is_toggle_preferred = key.code == KeyCode::Char('f');
-    if !is_set_default && !is_toggle_preferred {
+    let is_toggle_pool = key.code == KeyCode::Char('p');
+    if !is_set_default && !is_toggle_preferred && !is_toggle_pool {
         return false;
     }
     // 列表为空时仍然消费该按键，避免掉进通用分支产生意外输入。
@@ -159,6 +190,36 @@ pub fn apply_model_panel_shortcut(
                 state.status_text = format!("默认模型已设为 {}", model_display_name(&item));
             }
             Err(error) => state.status_text = format!("保存默认模型失败：{error}"),
+        }
+        return true;
+    }
+    if is_toggle_pool {
+        let qualified = delegation_pool_qualified_id(state, &item.id);
+        let currently_in_pool = is_item_in_delegation_pool(state, &item);
+        let result = if currently_in_pool {
+            let latest = store.load();
+            let next: Vec<String> = latest
+                .delegation_pool
+                .into_iter()
+                .filter(|entry| {
+                    let trimmed = entry.trim();
+                    trimmed != qualified && trimmed != item.id
+                })
+                .collect();
+            store.set_delegation_pool(next).map(|prefs| (prefs, false))
+        } else {
+            store.toggle_delegation_pool(&qualified)
+        };
+        match result {
+            Ok((prefs, now_in_pool)) => {
+                state.model_preferences = prefs;
+                state.status_text = if now_in_pool {
+                    format!("已加入委派池：{}", model_display_name(&item))
+                } else {
+                    format!("已移出委派池：{}", model_display_name(&item))
+                };
+            }
+            Err(error) => state.status_text = format!("保存委派池出错：{error}"),
         }
         return true;
     }
@@ -741,8 +802,8 @@ pub fn render_plan_panel_stub(f: &mut Frame<'_>, state: &TuiState) {
 
 /// W3：`/tasks`（及 Ctrl+T）的 Team 共享任务看板。
 ///
-/// 每行：`<状态符号> <subject> · ⛔n · 写域n`，右列 `@owner`；状态符号
-/// Completed `✓` / InProgress `●` / Pending `○` / Blocked `✕`。
+/// 每行：`<状态符号> <subject> · <GLYPH_BLOCKED>n · 写域n`，右列 `@owner`；状态符号
+/// Completed `GLYPH_CHECK` / InProgress `●` / Pending `○` / Blocked `✕`。
 /// 只展示状态符号与标题，不展示内部 task_id（`TuiTask.id` 仅用于内部排障）。
 pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
     let Some(board) = state.task_board_state.as_ref() else {
@@ -804,7 +865,7 @@ pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
         for (idx, task) in board.tasks.iter().enumerate().take(end).skip(start) {
             let is_focused = idx == selected;
             let status_mark = match task.status {
-                TuiTaskStatus::Completed => "✓",
+                TuiTaskStatus::Completed => GLYPH_CHECK,
                 TuiTaskStatus::InProgress => "●",
                 TuiTaskStatus::Pending => "○",
                 TuiTaskStatus::Blocked => "✕",
@@ -812,12 +873,12 @@ pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
 
             let owner_str = task.owner.as_deref().unwrap_or("unassigned");
             // W3：TeamTaskItem 的 blocked_by / write_scopes 也进面板（未解阻塞数 + 写域数），
-            // 与抽屉 Tasks 页签及底栏摘要保持同口径（已完成任务或依赖已完结不再显示 ⛔）。
+            // 与抽屉 Tasks 页签及底栏摘要保持同口径（已完成任务或依赖已完结不再显示阻塞计数）。
             let unresolved = crate::tui::task_center::unresolved_blocker_count(task, &completed_ids);
             let blocked_suffix = if unresolved == 0 {
                 String::new()
             } else {
-                format!(" · ⛔{unresolved}")
+                format!(" · {GLYPH_BLOCKED}{unresolved}")
             };
             let scopes_suffix = if task.write_scopes.is_empty() {
                 String::new()

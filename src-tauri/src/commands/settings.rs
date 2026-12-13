@@ -153,3 +153,16 @@ pub(crate) fn set_service_api_key(service: String, key: String) -> Result<(), St
     let store = pony_agent_core::agent::config::ProviderRegistryStore::new();
     store.set_service_api_key(&service, &key)
 }
+
+#[tauri::command]
+pub(crate) fn load_model_preferences() -> pony_agent_core::agent::model_preferences::ModelPreferences {
+    pony_agent_core::agent::model_preferences::ModelPreferencesStore::new().load()
+}
+
+#[tauri::command]
+pub(crate) fn save_delegation_pool(
+    models: Vec<String>,
+) -> Result<pony_agent_core::agent::model_preferences::ModelPreferences, String> {
+    pony_agent_core::agent::model_preferences::ModelPreferencesStore::new()
+        .set_delegation_pool(models)
+}

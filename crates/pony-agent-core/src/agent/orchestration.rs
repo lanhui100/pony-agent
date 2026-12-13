@@ -222,6 +222,14 @@ pub struct SubagentArgs {
     /// 可选壁钟超时（毫秒）；`None` 或 `Some(0)` 表示不设壁钟硬超时，由取消令牌与步数/Token 预算控制。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_capabilities: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,6 +237,14 @@ pub struct SubagentResult {
     pub subagent_id: String,
     pub status: String,
     pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 // ==========================================
@@ -317,6 +333,14 @@ pub struct SpawnTeammateArgs {
     /// 队友的 `session_id` 跨轮固定，故 worktree 路径按它复用而非每轮新建。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_worktree: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_capabilities: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -328,6 +352,14 @@ pub struct SpawnTeammateResult {
     /// `not_started`（空 prompt 或引擎未接线，未投递任何消息）/ `failed`（投递报错）。
     #[serde(default)]
     pub delivery_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1383,11 +1415,21 @@ pub fn subagent_in_workspace_with_cancellation(
     let denied_tools = default_subagent_denied_tools();
 
     // W2 失败前置：**先解析**，解析失败立即返回 —— 绝不先起后台线程再异步失败。
-    let selection = resolve_optional_teammate_provider_selection(
+    let delegation = delegation_bridge::resolve_orchestration_delegation(
         host_selection,
-        args.provider_id.as_deref(),
-        args.model_id.as_deref(),
+        &delegation_bridge::DelegationArgsOverlay {
+            provider_id: args.provider_id.as_deref(),
+            model_id: args.model_id.as_deref(),
+            model: args.model.as_deref(),
+            tier: args.tier.as_deref(),
+            required_capabilities: args.required_capabilities.as_deref(),
+            reasoning_effort: args.reasoning_effort.as_deref(),
+        },
     )?;
+    let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = match delegation {
+        Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason),
+        None => (None, None, None, None, None),
+    };
 
     // W3 trace：**派发时**捕获宿主当前 turn 的 traceparent（同步与后台两条路径都继承同一 trace）。
     // P3：工具层若已预创建 `tool.call` span，这里拿到的是该 span —— 子 turn 因此成为工具的子节点。
@@ -1480,6 +1522,10 @@ pub fn subagent_in_workspace_with_cancellation(
             subagent_id,
             status: "running".to_string(),
             output: None,
+            resolved_model,
+            resolved_tier,
+            reasoning_effort: applied_effort,
+            fallback_reason,
         });
     }
 
@@ -1526,6 +1572,10 @@ pub fn subagent_in_workspace_with_cancellation(
                 subagent_id: resolved_id,
                 status: status_label.to_string(),
                 output: Some(outcome.final_text),
+                resolved_model,
+                resolved_tier,
+                reasoning_effort: applied_effort,
+                fallback_reason,
             })
         }
         Err(err) => {
@@ -1715,11 +1765,21 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     let normalized_allowed_tools = normalize_optional_allowed_tools(args.allowed_tools.clone());
 
     // 1) 失败前置：先解析（无 host 且无显式覆盖时允许 None，保持 legacy 语义）。
-    let selection = resolve_optional_teammate_provider_selection(
+    let delegation = delegation_bridge::resolve_orchestration_delegation(
         host_selection,
-        args.provider_id.as_deref(),
-        args.model_id.as_deref(),
+        &delegation_bridge::DelegationArgsOverlay {
+            provider_id: args.provider_id.as_deref(),
+            model_id: args.model_id.as_deref(),
+            model: args.model.as_deref(),
+            tier: args.tier.as_deref(),
+            required_capabilities: args.required_capabilities.as_deref(),
+            reasoning_effort: args.reasoning_effort.as_deref(),
+        },
     )?;
+    let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = match delegation {
+        Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason),
+        None => (None, None, None, None, None),
+    };
     // W3 trace：**派发时**捕获宿主当前 turn 的 traceparent（此刻仍在宿主 turn 的活动上下文内）。
     let parent_traceparent = crate::agent::otel::current_traceparent();
 
@@ -1791,10 +1851,9 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
 
     // 回读运行态：`result.member` 是登记快照（恒 `active`），模型据此无法判断驱动是否真的
     // 起来了。这里在返回前用名册真值覆盖一次，`status` / `is_driving` / `last_error` 同源。
-    if let Some(snapshot) = teammate_snapshot(&target) {
-        result.member = snapshot;
-    }
-
+    if let Some(snapshot) = teammate_snapshot(&target) { result.member = snapshot; }
+    result.resolved_model = resolved_model; result.resolved_tier = resolved_tier;
+    result.reasoning_effort = applied_effort; result.fallback_reason = fallback_reason;
     Ok(result)
 }
 
@@ -1903,6 +1962,10 @@ fn register_teammate(
         SpawnTeammateResult {
             member,
             delivery_state: DELIVERY_STATE_NOT_STARTED.to_string(),
+            resolved_model: None,
+            resolved_tier: None,
+            reasoning_effort: None,
+            fallback_reason: None,
         },
         target,
         initial_prompt,
@@ -2906,6 +2969,7 @@ pub(super) enum HostEnforcement {
 }
 
 mod tasks;
+pub(crate) mod delegation_bridge;
 pub use tasks::{
     set_team_task_host_session, task_write_scope_overlap_warnings,
     task_write_scope_overlap_warnings_for_session, team_task_create, team_task_create_as,

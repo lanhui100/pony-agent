@@ -177,7 +177,7 @@ fn style_warn() -> Style {
     Style::default().fg(theme::WARN)
 }
 
-/// 勾选/完成标记（非 Emoji `✓` U+2713）专用：恒灰（token 见 `theme::CHECK`）。
+/// 勾选/完成标记（[`GLYPH_CHECK`]，含 VS15 强制文本呈现）专用：恒灰（token 见 `theme::CHECK`）。
 fn style_check() -> Style {
     Style::default().fg(theme::CHECK)
 }
@@ -330,9 +330,9 @@ fn goal_status_row(
                 ("◎", style_accent())
             }
         }
-        GoalPhase::Paused => ("⏸", style_muted()),
-        GoalPhase::Blocked => ("⛔", style_danger()),
-        GoalPhase::Completed => ("✓", style_check()),
+        GoalPhase::Paused => (GLYPH_PAUSED, style_muted()),
+        GoalPhase::Blocked => (GLYPH_BLOCKED, style_danger()),
+        GoalPhase::Completed => (GLYPH_CHECK, style_check()),
     };
     let rounds = match goal.max_rounds {
         Some(max) => format!("{}/{max} 轮", goal.round_count),
@@ -366,8 +366,31 @@ fn tasks_rows(state: &TuiState) -> Vec<Row> {
         .as_ref()
         .map_or(&[][..], |board| board.tasks.as_slice());
     if todos.is_empty() && team.is_empty() {
+        // 历史兜底：live 两源（会话 todo / 团队看板）**同时为空**时才回落到本会话历史快照。
+        // 为什么不与 live 并列：历史与 live 是同一批任务的两个时态，并列会让同一条任务
+        // 在抽屉里出现两行（其中一行不可交互），用户无法判断哪一行才是「现在」。
+        if let Some(snapshot) = state
+            .history_snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.has_task_rows())
+        {
+            return history_task_rows(snapshot);
+        }
         return vec![simple_row("当前没有任务", style_faint())];
     }
+    task_group_rows(todos, team)
+}
+
+/// Tasks 页签的历史兜底行：首行「只读」标题 + 与 live 逐字同源的任务排版。
+fn history_task_rows(snapshot: &SessionHistorySnapshot) -> Vec<Row> {
+    let mut rows = vec![simple_row("本会话历史（只读）", style_muted())];
+    rows.extend(task_group_rows(&snapshot.todos, &snapshot.team_tasks));
+    rows
+}
+
+/// 任务分组排版（live 与历史兜底共用）：会话 todo 分区 + 团队任务分区，
+/// 两块都非空时插呼吸行与各自的分区标题。
+fn task_group_rows(todos: &[TuiTask], team: &[TuiTask]) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     let both = !todos.is_empty() && !team.is_empty();
     if !todos.is_empty() {
@@ -427,7 +450,7 @@ fn task_progress(tasks: &[TuiTask]) -> String {
 
 fn task_row(task: &TuiTask, completed_ids: &HashSet<&str>) -> Row {
     let (glyph, glyph_style) = match task.status {
-        TuiTaskStatus::Completed => ("✓", style_check()),
+        TuiTaskStatus::Completed => (GLYPH_CHECK, style_check()),
         TuiTaskStatus::InProgress => ("●", style_accent()),
         TuiTaskStatus::Pending => ("○", style_faint()),
         TuiTaskStatus::Blocked => ("✕", style_danger()),
@@ -447,7 +470,7 @@ fn task_row(task: &TuiTask, completed_ids: &HashSet<&str>) -> Row {
     }
     let unresolved = unresolved_blocker_count(task, completed_ids);
     if unresolved > 0 {
-        row.push(Span::styled(format!(" ⛔{unresolved}"), style_warn()));
+        row.push(Span::styled(format!(" {GLYPH_BLOCKED}{unresolved}"), style_warn()));
     }
     row
 }
@@ -527,7 +550,7 @@ fn teammate_status_visual(
     } else if entry.status.eq_ignore_ascii_case("completed")
         || entry.status.eq_ignore_ascii_case("done")
     {
-        ("✓", "已完成", style_ink_soft())
+        (GLYPH_CHECK, "已完成", style_ink_soft())
     } else if entry.status.eq_ignore_ascii_case("inactive") {
         ("○", "未激活", style_faint())
     } else {
@@ -596,6 +619,15 @@ fn agents_rows(state: &TuiState) -> Vec<Row> {
             rows.push(acp_row(delegate, state.spinner_tick));
         }
     }
+    // 历史兜底：live 三源（非 lead 名册 / 子智能体运行表 / ACP 活跃注册表）**全空**时才补历史分区。
+    // 为什么不与 live 并列：历史行不可选中（子会话不保证仍能加载），混进 live 列表会让同一
+    // 子会话出现两次，且行焦点要跨过一串「按了没反应」的行。
+    if let Some(history) = history_agent_section(state) {
+        if !rows.is_empty() {
+            rows.push(gap_row());
+        }
+        rows.extend(history);
+    }
     if rows.is_empty() {
         return vec![simple_row("当前没有子智能体", style_faint())];
     }
@@ -609,6 +641,101 @@ fn agents_rows(state: &TuiState) -> Vec<Row> {
         rows.push(simple_row(hint, style_faint()));
     }
     rows
+}
+
+/// Agents 页签历史兜底分区的**唯一判据**：live 三源全空 + 快照有 agent 条目 ⇒ `Some(rows)`。
+///
+/// 抽成函数是为了让 [`agents_rows`] 与 [`row_pick_indices`] 共用同一判据：
+/// 两处条件一旦漂移，鼠标命中与键盘选中的行号就会错位。
+fn history_agent_section(state: &TuiState) -> Option<Vec<Row>> {
+    if has_non_main_agent_sections(state) {
+        return None;
+    }
+    let snapshot = state
+        .history_snapshot
+        .as_ref()
+        .filter(|snapshot| snapshot.has_agent_rows())?;
+    Some(history_agent_rows(snapshot))
+}
+
+/// Agents 页签的历史兜底分区（契约 2.3）：`子智能体（历史）` / `ACP 委派（历史）`。
+///
+/// 行一律不可选中：历史子会话未必还能加载，把不可进入的行算进 `pick_index` 会让
+/// `↑↓` 与鼠标命中指到一个按了没反应的行上（键位提示也就不该出现）。
+fn history_agent_rows(snapshot: &SessionHistorySnapshot) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    if !snapshot.subagents.is_empty() {
+        rows.push(simple_row("子智能体（历史）", style_muted()));
+        rows.extend(
+            snapshot
+                .subagents
+                .iter()
+                .map(|run| history_subagent_row(run)),
+        );
+    }
+    if !snapshot.acp.is_empty() {
+        if !rows.is_empty() {
+            rows.push(gap_row());
+        }
+        rows.push(simple_row("ACP 委派（历史）", style_muted()));
+        rows.extend(snapshot.acp.iter().map(history_acp_row));
+    }
+    rows
+}
+
+/// 历史子智能体行：与 live 同一套符号语法，但**绝不含 `[当前]` 标记**（历史行不属于当前会话）。
+fn history_subagent_row(run: &SubagentViewRow) -> Row {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+    let (glyph, status_label, status_style) = match run.status {
+        SubagentRunStatus::Failed => ("✘", "失败", style_danger()),
+        SubagentRunStatus::WaitingApproval => (GLYPH_PAUSED, "待审批", style_warn()),
+        // 历史记录里不该有真正在跑的条目（进程已结束），但落库状态可能是 `running`：
+        // 不画动效帧，避免界面谎报「还在跑」。
+        SubagentRunStatus::Running => ("○", "未完成", style_faint()),
+        SubagentRunStatus::Completed => (GLYPH_CHECK, "已完成", style_ink_soft()),
+    };
+    let text = if run.description.trim().is_empty() {
+        "子智能体".to_string()
+    } else {
+        run.description.trim().to_string()
+    };
+    let mut row = vec![
+        Span::styled(glyph, status_style),
+        Span::raw(" "),
+        Span::styled(text, select_body_style(RowSelection::Unselected)),
+    ];
+    if let Some(error) = run
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        row.push(Span::styled(
+            format!(" · {status_label}：{error}"),
+            style_danger(),
+        ));
+    } else {
+        row.push(Span::styled(format!(" · {status_label}"), status_style));
+    }
+    row
+}
+
+/// 历史 ACP 委派行：委派已结束，故不画转动帧、不写「运行中」。
+fn history_acp_row(delegate: &AcpDelegateRow) -> Row {
+    let label = delegate
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map_or_else(|| last_path_segment(&delegate.cwd), str::to_string);
+    vec![
+        Span::styled("○", style_faint()),
+        Span::raw(" "),
+        Span::styled(delegate.agent_id.clone(), style_muted()),
+        Span::raw(" "),
+        Span::styled(label, style_ink_soft()),
+        Span::styled(" [外部进程 · 已结束]", style_disabled()),
+    ]
 }
 
 fn teammate_row(
@@ -640,9 +767,9 @@ fn subagent_row(
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
     let (glyph, status_label, status_style) = match run.status {
         SubagentRunStatus::Failed => ("✘", "失败", style_danger()),
-        SubagentRunStatus::WaitingApproval => ("⏸", "待审批", style_warn()),
+        SubagentRunStatus::WaitingApproval => (GLYPH_PAUSED, "待审批", style_warn()),
         SubagentRunStatus::Running => (agent_running_frame(spinner_tick), "运行中", style_accent()),
-        SubagentRunStatus::Completed => ("✓", "已完成", style_ink_soft()),
+        SubagentRunStatus::Completed => (GLYPH_CHECK, "已完成", style_ink_soft()),
     };
     let text = if run.description.trim().is_empty() {
         "子智能体".to_string()
@@ -968,6 +1095,19 @@ pub(crate) fn hit_test(hit_map: &TaskCenterHitMap, x: u16, y: u16) -> Option<Tas
     Some(TaskCenterClickHit::InsideDrawer)
 }
 
+/// Jobs 页签历史兜底时的拾取口径：与 `history_jobs_lines` 逐行同长、**全 `None`**。
+///
+/// 历史作业不可打开详情，故不给任何可选下标；返回 `None` 表示「没有历史作业，走空态单行」。
+fn history_jobs_picks(state: &TuiState) -> Option<Vec<Option<usize>>> {
+    let jobs = state
+        .history_snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.jobs.len())
+        .filter(|count| *count > 0)?;
+    // 统计行 + 每条作业 + 空行 + 提示行。
+    Some(vec![None; jobs + 3])
+}
+
 /// 每个逻辑行对应的可选条目下标（与 `agents_selected_row` / `jobs_selected_row` 口径完全一致）。
 fn row_pick_indices(state: &TuiState) -> Vec<Option<usize>> {
     let Some(center) = state.task_center.as_ref() else {
@@ -1015,6 +1155,16 @@ fn row_pick_indices(state: &TuiState) -> Vec<Option<usize>> {
                     out.push(None);
                 }
             }
+            if let Some(history) = history_agent_section(state) {
+                // 与 `agents_rows` 的历史分区逐行同口径：gap + 分区标题 + 行全是 `None`。
+                // 漏掉这些 `None` 会让「鼠标点第 N 行」与「↑↓ 选第 N 项」错位到 live 行上。
+                if !out.is_empty() {
+                    out.push(None); // gap_row
+                }
+                for _row in history {
+                    out.push(None);
+                }
+            }
             if out.is_empty() {
                 out.push(None);
             } else if pick_index > 0 {
@@ -1025,10 +1175,10 @@ fn row_pick_indices(state: &TuiState) -> Vec<Option<usize>> {
         }
         TaskCenterTab::Jobs => {
             let Some(view) = state.jobs_state.as_ref() else {
-                return vec![None];
+                return history_jobs_picks(state).unwrap_or_else(|| vec![None]);
             };
             if view.jobs.is_empty() {
-                return vec![None];
+                return history_jobs_picks(state).unwrap_or_else(|| vec![None]);
             }
             let mut out = Vec::with_capacity(view.jobs.len() + 3);
             out.push(None); // 统计行
