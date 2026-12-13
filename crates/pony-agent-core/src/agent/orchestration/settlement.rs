@@ -220,14 +220,19 @@ pub fn format_settlement_timeline_label(notices: &[SubagentSettlementNotice]) ->
     let all_job = notices
         .iter()
         .all(|n| settlement_actor_kind(n) == SettlementActorKind::Job);
+    let any_job = notices
+        .iter()
+        .any(|n| settlement_actor_kind(n) == SettlementActorKind::Job);
     let group = if all_tm {
         "名队友"
     } else if all_sub {
         "个子智能体"
     } else if all_job {
         "项后台作业"
-    } else {
+    } else if any_job {
         "项后台任务"
+    } else {
+        "个子智能体/队友"
     };
 
     let has_err = notices.iter().any(|n| {
