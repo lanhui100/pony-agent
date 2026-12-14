@@ -107,7 +107,6 @@ pub fn finalize_envelope_with_persist_result(
     }
 }
 
-
 /// 原子写结果封套（C3：tmp + rename，父目录按需创建，0600 权限，create_new 拒绝跟随符号链接）。
 pub fn write_result_envelope(path: &Path, envelope: &ResultEnvelope) -> Result<(), String> {
     let payload =
@@ -152,7 +151,6 @@ pub fn write_result_envelope(path: &Path, envelope: &ResultEnvelope) -> Result<(
     })
 }
 
-
 /// `--output-format json` 终态单对象输出：向 stdout 写出唯一一行 `ResultEnvelope` JSON。
 ///
 /// 在 `json` 模式下封套是唯一交付物，任何序列化或 stdout 写入/刷新失败（含 EPIPE/ENOSPC）
@@ -185,18 +183,23 @@ pub fn emit_json_envelope(
     Ok(())
 }
 
-/// `--output-format json` 早期失败（Usage/Config/Argument Error/REPL 拒绝）时向 stdout 输出结构化封套。
+/// `--output-format json` 早期失败（Usage/Config/Argument Error/REPL 拒绝）时向 stdout 输出结构化封套，
+/// 若 stdout 写入/刷新失败则 fail-closed 将最终退出码升级为 `ExitCode::Internal (1)`。
 pub fn emit_early_json_failure(
     format: OutputFormat,
     code: ExitCode,
     reason: &str,
     output_dead: &AtomicBool,
     on_write_err: fn(&io::Error),
-) {
+) -> ExitCode {
     if format != OutputFormat::Json {
-        return;
+        return code;
     }
-    let _ = emit_json_envelope(&build_early_failure_envelope(code, reason), output_dead, on_write_err);
+    if emit_json_envelope(&build_early_failure_envelope(code, reason), output_dead, on_write_err).is_err() {
+        ExitCode::Internal
+    } else {
+        code
+    }
 }
 
 #[cfg(test)]
