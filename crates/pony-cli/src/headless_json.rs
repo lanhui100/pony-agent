@@ -84,6 +84,25 @@ pub fn detect_early_flag(raw_args: &[String], flags: &[&str]) -> bool {
         .any(|arg| flags.iter().any(|flag| arg == flag))
 }
 
+/// 轻量预探测原始命令行是否显式指定了 `--result-json <path>`（按最后一次取值生效），
+/// 供 `parse_cli_args` 失败时的早退路径同样落盘结果封套。
+pub fn detect_early_result_json_path(raw_args: &[String]) -> Option<std::path::PathBuf> {
+    let mut detected = None;
+    let mut idx = 1;
+    while idx < raw_args.len() {
+        if raw_args[idx] == "--result-json" {
+            if let Some(value) = raw_args.get(idx + 1) {
+                if !value.trim().is_empty() {
+                    detected = Some(std::path::PathBuf::from(value));
+                }
+                idx += 1;
+            }
+        }
+        idx += 1;
+    }
+    detected
+}
+
 /// 构造早期失败（Usage / Config / Argument Error / REPL 拒绝）的结构化 `ResultEnvelope`。
 pub fn build_early_failure_envelope(code: ExitCode, reason: &str) -> ResultEnvelope {
     ResultEnvelope {
@@ -203,23 +222,64 @@ pub fn emit_json_envelope(
     Ok(())
 }
 
-/// `--output-format json` 早期失败（Usage/Config/Argument Error/REPL 拒绝）时向 stdout 输出结构化封套，
-/// 若 stdout 写入/刷新失败则 fail-closed 将最终退出码升级为 `ExitCode::Internal (1)`。
+/// 在 `json` 模式下写出 stdout 封套并与 `--result-json` 保持严格同源：
+/// 若 stdout 写失败，则重建 `Failed/Internal(1)` 封套并原子回写 `--result-json`（回写亦失败时移除旧文件，
+/// 杜绝残留 `completed/0`），确保进程退出码与落盘封套一致。
+pub fn emit_json_and_reconcile_result_file(
+    envelope: &ResultEnvelope,
+    exit_code: ExitCode,
+    result_json_path: Option<&Path>,
+    output_dead: &AtomicBool,
+    on_write_err: fn(&io::Error),
+) -> ExitCode {
+    match emit_json_envelope(envelope, output_dead, on_write_err) {
+        Ok(()) => exit_code,
+        Err(err) => {
+            let (failed_env, failed_code) =
+                finalize_envelope_with_persist_result(envelope, exit_code, Err(err));
+            if let Some(path) = result_json_path {
+                if write_result_envelope(path, &failed_env).is_err() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            failed_code
+        }
+    }
+}
+
+/// 早期失败（Usage/Config/Argument Error/REPL 拒绝）统一收口：
+/// 若同时配置了 `--result-json` 则先落盘并按 fail-closed 定稿，随后在 `json` 模式下写出 stdout 封套
+/// 并与 `--result-json` 保持严格同源（任一路径写失败均升级为 `ExitCode::Internal (1)`）。
 pub fn emit_early_json_failure(
     format: OutputFormat,
     code: ExitCode,
     reason: &str,
+    result_json_path: Option<&Path>,
     output_dead: &AtomicBool,
     on_write_err: fn(&io::Error),
 ) -> ExitCode {
-    if format != OutputFormat::Json {
+    if format != OutputFormat::Json && result_json_path.is_none() {
         return code;
     }
-    if emit_json_envelope(&build_early_failure_envelope(code, reason), output_dead, on_write_err).is_err() {
-        ExitCode::Internal
-    } else {
-        code
+    let initial = build_early_failure_envelope(code, reason);
+    let persist_res = result_json_path.map_or(Ok(()), |path| {
+        let res = write_result_envelope(path, &initial);
+        if let Err(ref err) = res {
+            eprintln!("[pony-headless] 写入 --result-json 失败（fail-closed）：{err}");
+        }
+        res
+    });
+    let (final_env, final_code) = finalize_envelope_with_persist_result(&initial, code, persist_res);
+    if format != OutputFormat::Json {
+        return final_code;
     }
+    emit_json_and_reconcile_result_file(
+        &final_env,
+        final_code,
+        result_json_path,
+        output_dead,
+        on_write_err,
+    )
 }
 
 #[cfg(test)]

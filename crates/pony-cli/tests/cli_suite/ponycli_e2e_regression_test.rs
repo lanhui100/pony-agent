@@ -973,9 +973,30 @@ fn output_format_json_no_persist_and_acp_rejection_e2e() {
     );
     }
 
-    // 2) Argument Error (`--output-format json --no-persist -c`) must still emit single ResultEnvelope JSON on stdout
-    let arg_err_out = run_isolated(root.path(), &["--output-format", "json", "--no-persist", "-c"]);
+    // 2) Argument Error (`--output-format json --no-persist -c --result-json <file>`) must emit stdout & file envelope
+    let early_rj = root.path().join("early-arg-result.json");
+    let early_rj_str = early_rj.to_string_lossy().to_string();
+    let arg_err_out = run_isolated(
+        root.path(),
+        &["--output-format", "json", "--no-persist", "-c", "--result-json", &early_rj_str],
+    );
     assert_eq!(arg_err_out.status.code(), Some(2));
+    let early_rj_val: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(&early_rj).expect("early Argument Error must write --result-json"),
+    )
+    .expect("valid early --result-json");
+    assert_eq!(early_rj_val["status"], "failed");
+    assert_eq!(early_rj_val["exit_code"], 2);
+
+    // 2b) Early REPL rejection with unwritable --result-json dir must escalate to exit 1
+    let bad_early_dir = root.path().join("unwritable-early-dir");
+    fs::create_dir_all(&bad_early_dir).expect("create bad early dir");
+    let bad_early_str = bad_early_dir.to_string_lossy().to_string();
+    let bad_early_out = run_isolated(
+        root.path(),
+        &["--output-format", "json", "--no-persist", "--result-json", &bad_early_str],
+    );
+    assert_eq!(bad_early_out.status.code(), Some(1));
     let arg_stdout = String::from_utf8_lossy(&arg_err_out.stdout);
     let arg_env: serde_json::Value = serde_json::from_str(arg_stdout.trim())
         .unwrap_or_else(|e| panic!("Argument Error under --output-format json must emit ResultEnvelope JSON: {e}; raw={arg_stdout:?}"));
@@ -1194,12 +1215,16 @@ fn output_format_json_stdout_write_failure_dev_full_e2e() {
             .write(true)
             .open("/dev/full")
             .expect("open /dev/full");
+        let full_rj = root.path().join("dev-full-reconciled.json");
+        let full_rj_str = full_rj.to_string_lossy().to_string();
         let full_out = isolated_cmd(
             root.path(),
             &[
                 "--output-format",
                 "json",
                 "--no-persist",
+                "--result-json",
+                &full_rj_str,
                 "-g",
                 &gw.url,
                 "--api-key",
@@ -1220,6 +1245,12 @@ fn output_format_json_stdout_write_failure_dev_full_e2e() {
             "json stdout write error (/dev/full) must fail-closed with exit 1, stderr: {}",
             String::from_utf8_lossy(&full_out.stderr)
         );
+        let reconciled: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(&full_rj).expect("reconciled --result-json must exist after /dev/full"),
+        )
+        .expect("valid reconciled --result-json");
+        assert_eq!(reconciled["status"], "failed", "must not leave stale completed envelope: {reconciled}");
+        assert_eq!(reconciled["exit_code"], 1, "reconciled exit_code must match process exit 1: {reconciled}");
         // Early-exit paths (REPL rejection & Argument Error) must also escalate to exit 1 on stdout write failure.
         for early_args in [
             &["--output-format", "json", "--no-persist"][..],

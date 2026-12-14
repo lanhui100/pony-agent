@@ -36,8 +36,9 @@ use pony_cli::format_text::{
     format_turn_footer, RenderStyle, Verbosity,
 };
 use pony_cli::headless_json::{
-    detect_early_flag, detect_early_output_format, emit_early_json_failure,
-    emit_json_envelope, finalize_envelope_with_persist_result, select_console_output, should_suppress_stderr_chatter,
+    detect_early_flag, detect_early_output_format, detect_early_result_json_path,
+    emit_early_json_failure, emit_json_and_reconcile_result_file,
+    finalize_envelope_with_persist_result, select_console_output, should_suppress_stderr_chatter,
     write_result_envelope, NoisePreference, PersistenceMode,
 };
 use pony_cli::{
@@ -2405,17 +2406,15 @@ fn run_early_intercept_subcommand() -> Option<i32> {
 }
 
 /// v5 B-BLOCKING-2：json/jsonl/sse 是机读模式，不接受交互式 REPL，缺失输入时一律退 `Usage(2)`。
-fn reject_machine_readable_repl(format: OutputFormat, observability: ObservabilityBootstrap) -> ! {
+fn reject_machine_readable_repl(format: OutputFormat, result_json_path: Option<&Path>, observability: ObservabilityBootstrap) -> ! {
     let label = match format {
         OutputFormat::Json => "json",
         OutputFormat::Jsonl => "jsonl",
         OutputFormat::Sse => "sse",
         OutputFormat::Text => unreachable!("text 模式不会进入本分支"),
     };
-    let msg = format!(
-        "--output-format {label} 是机读模式，不接受交互式 REPL；请用 -p <prompt> 或通过 stdin 管道传入输入（Usage，exit 2）"
-    );
-    let exit_code = emit_early_json_failure(format, ExitCode::Usage, &msg, &OUTPUT_DEAD, mark_output_dead);
+    let msg = format!("--output-format {label} 是机读模式，不接受交互式 REPL；请用 -p <prompt> 或通过 stdin 管道传入输入（Usage，exit 2）");
+    let exit_code = emit_early_json_failure(format, ExitCode::Usage, &msg, result_json_path, &OUTPUT_DEAD, mark_output_dead);
     eprintln!("[pony-headless] {msg}");
     finish(exit_code, observability);
 }
@@ -2448,7 +2447,8 @@ fn main() {
     let mut args = match parsed {
         Ok(a) => a,
         Err(err) => {
-            let exit_code = emit_early_json_failure(early_format, ExitCode::Usage, &err, &OUTPUT_DEAD, mark_output_dead);
+            let early_rj = detect_early_result_json_path(&raw_args);
+            let exit_code = emit_early_json_failure(early_format, ExitCode::Usage, &err, early_rj.as_deref(), &OUTPUT_DEAD, mark_output_dead);
             eprintln!("\x1b[31mArgument Error:\x1b[0m {err}");
             finish(exit_code, observability);
         }
@@ -2478,12 +2478,12 @@ fn main() {
     if let Err(err) = validate_and_print_startup_banner(&mut args, format) {
         match err {
             StartupError::Usage(msg) => {
-                let exit_code = emit_early_json_failure(format, ExitCode::Usage, &msg, &OUTPUT_DEAD, mark_output_dead);
+                let exit_code = emit_early_json_failure(format, ExitCode::Usage, &msg, args.result_json_path.as_deref(), &OUTPUT_DEAD, mark_output_dead);
                 eprintln!("\x1b[31mError:\x1b[0m {msg}");
                 finish(exit_code, observability);
             }
             StartupError::Config(msg) => {
-                let exit_code = emit_early_json_failure(format, ExitCode::Config, &msg, &OUTPUT_DEAD, mark_output_dead);
+                let exit_code = emit_early_json_failure(format, ExitCode::Config, &msg, args.result_json_path.as_deref(), &OUTPUT_DEAD, mark_output_dead);
                 eprintln!("\x1b[31m✘\x1b[0m {msg}");
                 finish(exit_code, observability);
             }
@@ -2516,9 +2516,9 @@ fn main() {
         );
         let (final_envelope, mut exit_code) = persist_turn_result(&execution, &options);
         if format == OutputFormat::Json {
-            if emit_json_envelope(&final_envelope, &OUTPUT_DEAD, mark_output_dead).is_err() {
-                exit_code = ExitCode::Internal;
-            }
+            exit_code = emit_json_and_reconcile_result_file(
+                &final_envelope, exit_code, options.result_json_path.as_deref(), &OUTPUT_DEAD, mark_output_dead,
+            );
         } else {
             flush_events(&execution.events);
         }
@@ -2526,7 +2526,7 @@ fn main() {
     }
 
     if format != OutputFormat::Text {
-        reject_machine_readable_repl(format, observability);
+        reject_machine_readable_repl(format, options.result_json_path.as_deref(), observability);
     }
 
     human!(
