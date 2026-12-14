@@ -24,7 +24,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const DEFAULT_PROVIDER = process.env.PONY_REVIEW_PROVIDER || "ponyllm";
 const DEFAULT_MODEL = process.env.PONY_REVIEW_MODEL || "deepseek-free";
 const DEFAULT_REDLINE_FILE = ".github/redline-paths.txt";
-const DEFAULT_TIMEOUT_SECS = 300;
+const DEFAULT_TIMEOUT_SECS = 1800;
 const MAX_TIMEOUT_SECS = 86400;
 const EXPECTED_ENVELOPE_SCHEMA = "pony.headless.result.v1";
 const VALID_LEVELS = new Set(["P0", "P1"]);
@@ -392,7 +392,7 @@ function parseArgs(argv) {
         console.log(
           "Usage: node scripts/pr-review.mjs [--base origin/main] [--head HEAD] [-w <dir>]\n" +
           "  [--provider ponyllm] [-m deepseek-free] [-g <gateway-url>]\n" +
-          "  [--timeout-secs 300] [--out-json <path>] [--out-markdown <path>]\n" +
+          "  [--timeout-secs 1800] [--out-json <path>] [--out-markdown <path>]\n" +
           "  [--check-redline-only] [--validate-json <path>]",
         );
         process.exit(0);

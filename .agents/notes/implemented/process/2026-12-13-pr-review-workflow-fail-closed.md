@@ -12,6 +12,9 @@ Status: implemented
 1. 对 `PONYLLM_GATEWAY_URL` 与 `PONYLLM_API_KEY` 去空白后分别校验非空（绝不回显密钥值）；
 2. 任一缺失时写入 `configured=false`，输出 `::error::` 明确指出缺失的 secret 名称，并以 `exit 1` 失败退出，直接阻塞该 PR 的 `ponycli Headless Review` 检查。
 
+
+- Increase the headless model review timeout budget from `300s` (5 min) to `1800s` (30 min) in both `scripts/pr-review.mjs` (`DEFAULT_TIMEOUT_SECS`) and `.github/workflows/pr-review.yml` (`--timeout-secs 1800`), with job `timeout-minutes: 40` to cover build overhead so larger or concurrent PR reviews do not waste tokens and fail with `ExitCode::Timeout (7)`.
+
 ## Alternatives considered
 
 - **继续静默跳过仅打 Warning**：会继续在 PR 检查栏呈现绿色 `success`，违背 Fail-Closed 门禁语义，容易让未审核代码合入主干。

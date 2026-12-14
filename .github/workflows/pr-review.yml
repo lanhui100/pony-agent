@@ -84,7 +84,7 @@ jobs:
     name: ponycli Headless Review
     needs: redline-gate
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     # 仅在同仓 PR 上运行（fork PR 无 secrets 权限）；secrets 校验在 step env 内完成
     if: github.event.pull_request.head.repo.full_name == github.repository
     steps:
@@ -161,6 +161,7 @@ jobs:
             --workspace "$GITHUB_WORKSPACE" \
             --redline-file "$REDLINE_PATH" \
             --ponycli-bin "$GITHUB_WORKSPACE/target/debug/ponycli" \
+            --timeout-secs 1800 \
             --out-json "$RUNNER_TEMP/pr-review-result.json" \
             --out-markdown "$RUNNER_TEMP/pr-review-comment.md"
           code=$?
