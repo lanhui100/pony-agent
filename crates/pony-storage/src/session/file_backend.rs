@@ -255,3 +255,41 @@ impl Drop for MemorySessionBackend {
         let _ = fs::remove_dir_all(&self.attachment_root);
     }
 }
+
+/// 纯内存且不触发默认工作区磁盘引导的后端（供 `--no-persist` 零落盘路径使用）。
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct EphemeralMemorySessionBackend {
+    pub(super) attachment_root: PathBuf,
+}
+
+impl SessionBackend for EphemeralMemorySessionBackend {
+    fn load_store(&self) -> Option<PersistedStore> {
+        None
+    }
+
+    fn save_store(&self, _store: &PersistedStore) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn attachment_root(&self) -> Option<PathBuf> {
+        Some(self.attachment_root.clone())
+    }
+
+    fn skip_default_workspace_bootstrap(&self) -> bool {
+        true
+    }
+}
+
+impl super::store::SessionStore {
+    /// 纯内存会话存储，且跳过默认工作区磁盘引导（不创建 `~/pony_agent` 或 `Documents\pony_agent`），
+    /// 供无头 `--no-persist` 零磁盘写入路径使用。
+    pub fn memory_only_without_bootstrap() -> Self {
+        Self::with_backend(Box::new(EphemeralMemorySessionBackend {
+            attachment_root: std::env::temp_dir().join(format!(
+                "pony-agent-ephemeral-attachments-{}",
+                uuid::Uuid::new_v4().simple()
+            )),
+        }))
+    }
+}

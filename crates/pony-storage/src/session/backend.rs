@@ -429,6 +429,11 @@ pub trait SessionBackend: Send + Sync {
         SeparateTraceTableMode::Off
     }
 
+    /// 是否跳过默认工作区磁盘引导（如 `~/pony_agent`）；纯内存零落盘路径返回 `true`。
+    fn skip_default_workspace_bootstrap(&self) -> bool {
+        false
+    }
+
     /// ADR 0099 阶段 0（E5）→ ADR 0107 §5 P1：后端是否只读。
     ///
     /// P1 起「抢不到库级锁 ⇒ 整库降级只读」已取消，本方法等价于

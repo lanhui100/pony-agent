@@ -394,7 +394,7 @@ impl SessionStore {
         // Documents\pony_agent / Unix ~/pony_agent，缺失即自动创建并登记；
         // 既有 default 登记永不静默迁移）。
         let mut workspaces = persisted.workspaces;
-        if pony_protocol::workspace_types::bootstrap_default_workspace(&mut workspaces) {
+        if !backend.skip_default_workspace_bootstrap() && pony_protocol::workspace_types::bootstrap_default_workspace(&mut workspaces) {
             repair_reasons.push("workspace_bootstrap");
             should_save = true;
         }

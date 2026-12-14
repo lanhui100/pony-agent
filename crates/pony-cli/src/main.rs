@@ -1047,7 +1047,7 @@ fn build_control_plane(args: &CliArgs) -> (HostControlPlane, PathBuf) {
     };
 
     let (session_store, graph_store) = if args.no_persist {
-        (SessionStore::memory_only(), GraphRunStore::new())
+        (SessionStore::memory_only_without_bootstrap(), GraphRunStore::new())
     } else {
         let _ = std::fs::create_dir_all(&state_dir);
         let session_path = state_dir.join("cli-sessions.json");
@@ -2519,9 +2519,11 @@ fn main() {
             &prompt,
             bound_workspace_id.as_deref(),
         );
-        let (final_envelope, exit_code) = persist_turn_result(&execution, &options);
+        let (final_envelope, mut exit_code) = persist_turn_result(&execution, &options);
         if format == OutputFormat::Json {
-            emit_json_envelope(&final_envelope, &OUTPUT_DEAD, mark_output_dead);
+            if emit_json_envelope(&final_envelope, &OUTPUT_DEAD, mark_output_dead).is_err() {
+                exit_code = ExitCode::Internal;
+            }
         } else {
             flush_events(&execution.events);
         }

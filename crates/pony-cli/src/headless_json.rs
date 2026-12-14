@@ -118,10 +118,10 @@ pub fn write_result_envelope(path: &Path, envelope: &ResultEnvelope) -> Result<(
                 .map_err(|err| format!("无法创建结果目录 `{}`: {err}", parent.display()))?;
         }
     }
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "pony-headless-result.json".to_string());
+    let file_name = path.file_name().map_or_else(
+        || "pony-headless-result.json".to_string(),
+        |name| name.to_string_lossy().to_string(),
+    );
     let nonce = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple());
     let tmp_path = path.with_file_name(format!(".{file_name}.tmp-{nonce}"));
 
@@ -154,30 +154,35 @@ pub fn write_result_envelope(path: &Path, envelope: &ResultEnvelope) -> Result<(
 
 
 /// `--output-format json` 终态单对象输出：向 stdout 写出唯一一行 `ResultEnvelope` JSON。
+///
+/// 在 `json` 模式下封套是唯一交付物，任何序列化或 stdout 写入/刷新失败（含 EPIPE/ENOSPC）
+/// 均返回 `Err`，由调用方 fail-closed 升级进程退出码为 `ExitCode::Internal (1)`。
 pub fn emit_json_envelope(
     envelope: &ResultEnvelope,
     output_dead: &AtomicBool,
     on_write_err: fn(&io::Error),
-) {
+) -> Result<(), String> {
     if output_dead.load(Ordering::SeqCst) {
-        return;
+        return Err("stdout 已关闭".to_string());
     }
     let payload = match serde_json::to_string(envelope) {
         Ok(json) => json,
         Err(err) => {
             eprintln!("[pony-headless] ResultEnvelope 序列化失败：{err}");
-            return;
+            return Err(format!("ResultEnvelope 序列化失败: {err}"));
         }
     };
     let stdout = io::stdout();
     let mut handle = stdout.lock();
     if let Err(err) = writeln!(handle, "{payload}") {
         on_write_err(&err);
-        return;
+        return Err(format!("stdout 写入失败: {err}"));
     }
     if let Err(err) = handle.flush() {
         on_write_err(&err);
+        return Err(format!("stdout 刷新失败: {err}"));
     }
+    Ok(())
 }
 
 /// `--output-format json` 早期失败（Usage/Config/Argument Error/REPL 拒绝）时向 stdout 输出结构化封套。
@@ -191,7 +196,7 @@ pub fn emit_early_json_failure(
     if format != OutputFormat::Json {
         return;
     }
-    emit_json_envelope(&build_early_failure_envelope(code, reason), output_dead, on_write_err);
+    let _ = emit_json_envelope(&build_early_failure_envelope(code, reason), output_dead, on_write_err);
 }
 
 #[cfg(test)]

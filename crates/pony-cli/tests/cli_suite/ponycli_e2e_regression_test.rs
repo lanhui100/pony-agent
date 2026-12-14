@@ -927,6 +927,14 @@ fn output_format_json_no_persist_and_acp_rejection_e2e() {
         xdg_log_dir.display(),
         home_log_dir.display()
     );
+    let default_ws_unix = root.path().join("home").join("pony_agent");
+    let default_ws_docs = root.path().join("home").join("Documents");
+    assert!(
+        !default_ws_unix.exists() && !default_ws_docs.exists(),
+        "--no-persist must not bootstrap default workspace directory ({} or {})",
+        default_ws_unix.display(),
+        default_ws_docs.display()
+    );
 
     // 1b) Negative control: the exact same command WITHOUT `--no-persist` must materialize
     //     both cli-state and local log directory, proving the assertions above are non-vacuous.
@@ -986,4 +994,172 @@ fn output_format_json_no_persist_and_acp_rejection_e2e() {
         "ponycli acp --output-format json must reject fail-closed with exit 2, stderr: {}",
         String::from_utf8_lossy(&acp_out.stderr)
     );
+}
+
+
+#[test]
+fn output_format_json_real_turn_quiet_persist_failure_and_http_500_e2e() {
+    let gw = MockGateway::start();
+    let root = TempDirGuard::new("json-real-turn");
+
+    // (a) Happy turn with `--output-format json --quiet --no-persist`:
+    //     stdout strictly 1 line valid ResultEnvelope, stderr free of chatter, zero HOME/state writes.
+    let ok_out = run_isolated(
+        root.path(),
+        &[
+            "--output-format",
+            "json",
+            "--quiet",
+            "--no-persist",
+            "-g",
+            &gw.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "mock-model",
+            "-p",
+            "hello",
+        ],
+    );
+    assert_eq!(
+        ok_out.status.code(),
+        Some(0),
+        "happy json turn must exit 0, stderr: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    let ok_stdout = String::from_utf8_lossy(&ok_out.stdout);
+    let ok_lines: Vec<&str> = ok_stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(
+        ok_lines.len(),
+        1,
+        "json mode must emit strictly 1 JSON line on stdout, got {} lines: {ok_stdout:?}",
+        ok_lines.len()
+    );
+    let ok_env: serde_json::Value = serde_json::from_str(ok_lines[0])
+        .unwrap_or_else(|e| panic!("invalid ResultEnvelope JSON: {e}; raw={ok_stdout:?}"));
+    assert_eq!(ok_env["schema"], "pony.headless.result.v1");
+    assert_eq!(ok_env["status"], "completed");
+    assert_eq!(ok_env["exit_code"], 0);
+    assert!(
+        ok_env["final_text"].as_str().is_some_and(|t| !t.trim().is_empty()),
+        "happy turn envelope must include non-empty final_text: {ok_env}"
+    );
+    let ok_stderr = String::from_utf8_lossy(&ok_out.stderr);
+    assert!(
+        !ok_stderr.contains("Running turn") && !ok_stderr.contains("Session ·"),
+        "json --quiet must suppress stderr chatter, got: {ok_stderr}"
+    );
+    assert!(!root.path().join("home").join("pony_agent").exists());
+    assert!(!root.path().join("home").join("Documents").exists());
+    assert!(!root.path().join("home").join(".pony-agent").join("cli-state").exists());
+    assert!(!root.path().join("xdg_state").join("pony-agent").join("logs").exists());
+    assert!(!root.path().join("home").join(".local").join("state").join("pony-agent").join("logs").exists());
+
+    // (b) `--output-format json --result-json <existing_dir>` (unwritable path):
+    //     fail-closed exit 1 + stdout envelope status=failed, exit_code=1, failure_reason non-empty.
+    let bad_result_dir = root.path().join("unwritable-dir-target");
+    fs::create_dir_all(&bad_result_dir).expect("create bad result dir");
+    let bad_dir_str = bad_result_dir.to_string_lossy().to_string();
+    let persist_fail_out = run_isolated(
+        root.path(),
+        &[
+            "--output-format",
+            "json",
+            "--no-persist",
+            "--result-json",
+            &bad_dir_str,
+            "-g",
+            &gw.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "mock-model",
+            "-p",
+            "hello",
+        ],
+    );
+    assert_eq!(
+        persist_fail_out.status.code(),
+        Some(1),
+        "--result-json write failure must escalate to exit 1, stderr: {}",
+        String::from_utf8_lossy(&persist_fail_out.stderr)
+    );
+    let pf_stdout = String::from_utf8_lossy(&persist_fail_out.stdout);
+    let pf_lines: Vec<&str> = pf_stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(pf_lines.len(), 1, "expected 1 JSON line on stdout: {pf_stdout:?}");
+    let pf_env: serde_json::Value = serde_json::from_str(pf_lines[0]).expect("valid fail envelope");
+    assert_eq!(pf_env["status"], "failed");
+    assert_eq!(pf_env["exit_code"], 1);
+    assert!(
+        pf_env["failure_reason"].as_str().is_some_and(|r| !r.trim().is_empty()),
+        "expected failure_reason on --result-json write failure: {pf_env}"
+    );
+
+    // (c) Failure turn (mock HTTP 500) under `--output-format json --quiet`:
+    //     strictly 1 JSON line on stdout and exit code matching classify_failure (4 = ProviderNetwork).
+    let err_out = run_isolated(
+        root.path(),
+        &[
+            "--output-format",
+            "json",
+            "--quiet",
+            "--no-persist",
+            "-g",
+            &gw.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "mock-model",
+            "-p",
+            "TRIGGER_500",
+        ],
+    );
+    assert_eq!(
+        err_out.status.code(),
+        Some(4),
+        "HTTP 500 under json mode must exit 4 (ProviderNetwork), stderr: {}",
+        String::from_utf8_lossy(&err_out.stderr)
+    );
+    let err_stdout = String::from_utf8_lossy(&err_out.stdout);
+    let err_lines: Vec<&str> = err_stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(err_lines.len(), 1, "expected 1 JSON line on HTTP 500: {err_stdout:?}");
+    let err_env: serde_json::Value = serde_json::from_str(err_lines[0]).expect("valid 500 envelope");
+    assert_eq!(err_env["schema"], "pony.headless.result.v1");
+    assert_eq!(err_env["status"], "failed");
+    assert_eq!(err_env["exit_code"], 4);
+
+    // (d) Unix stdout write failure (`/dev/full`) under `--output-format json` must fail-closed (exit 1).
+    #[cfg(unix)]
+    if std::path::Path::new("/dev/full").exists() {
+        let dev_full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .expect("open /dev/full");
+        let full_out = isolated_cmd(
+            root.path(),
+            &[
+                "--output-format",
+                "json",
+                "--no-persist",
+                "-g",
+                &gw.url,
+                "--api-key",
+                "test-key",
+                "-m",
+                "mock-model",
+                "-p",
+                "hello",
+            ],
+        )
+            .stdout(std::process::Stdio::from(dev_full))
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("run ponycli with stdout=/dev/full");
+        assert_eq!(
+            full_out.status.code(),
+            Some(1),
+            "json stdout write error (/dev/full) must fail-closed with exit 1, stderr: {}",
+            String::from_utf8_lossy(&full_out.stderr)
+        );
+    }
 }
