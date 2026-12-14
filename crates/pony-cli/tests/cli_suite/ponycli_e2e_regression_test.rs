@@ -1068,6 +1068,45 @@ fn output_format_json_real_turn_quiet_persist_failure_and_http_500_e2e() {
     assert!(!root.path().join("home").join(".pony-agent").join("cli-state").exists());
     assert!(!root.path().join("xdg_state").join("pony-agent").join("logs").exists());
     assert!(!root.path().join("home").join(".local").join("state").join("pony-agent").join("logs").exists());
+    let no_persist_baselines = root.path().join("data").join("PonyAgent").join("session_baselines");
+    assert!(
+        !no_persist_baselines.exists(),
+        "--no-persist must not write session_baselines ({})",
+        no_persist_baselines.display()
+    );
+
+    // (a2) Negative control: real turn WITHOUT `--no-persist` must materialize session_baselines files.
+    let persist_turn_root = TempDirGuard::new("json-real-turn-persist-control");
+    let persist_turn_out = run_isolated(
+        persist_turn_root.path(),
+        &[
+            "--output-format",
+            "json",
+            "--quiet",
+            "-g",
+            &gw.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "mock-model",
+            "-p",
+            "hello",
+        ],
+    );
+    assert_eq!(persist_turn_out.status.code(), Some(0));
+    let persist_baselines = persist_turn_root
+        .path()
+        .join("data")
+        .join("PonyAgent")
+        .join("session_baselines");
+    let baseline_count = fs::read_dir(&persist_baselines)
+        .map(|rd| rd.filter_map(Result::ok).count())
+        .unwrap_or(0);
+    assert!(
+        baseline_count > 0,
+        "without --no-persist, real turn must write session_baselines files under {}",
+        persist_baselines.display()
+    );
 
     // (b) `--output-format json --result-json <existing_dir>` (unwritable path):
     //     fail-closed exit 1 + stdout envelope status=failed, exit_code=1, failure_reason non-empty.
@@ -1142,9 +1181,15 @@ fn output_format_json_real_turn_quiet_persist_failure_and_http_500_e2e() {
     assert_eq!(err_env["status"], "failed");
     assert_eq!(err_env["exit_code"], 4);
 
+}
+
+#[test]
+fn output_format_json_stdout_write_failure_dev_full_e2e() {
     // (d) Unix stdout write failure (`/dev/full`) under `--output-format json` must fail-closed (exit 1).
     #[cfg(unix)]
     if std::path::Path::new("/dev/full").exists() {
+        let gw = MockGateway::start();
+        let root = TempDirGuard::new("json-dev-full");
         let dev_full = fs::OpenOptions::new()
             .write(true)
             .open("/dev/full")

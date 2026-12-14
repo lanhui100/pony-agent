@@ -37,7 +37,7 @@ use pony_cli::format_text::{
 };
 use pony_cli::headless_json::{
     detect_early_flag, detect_early_output_format, emit_early_json_failure,
-    emit_json_envelope, finalize_envelope_with_persist_result, should_suppress_stderr_chatter,
+    emit_json_envelope, finalize_envelope_with_persist_result, select_console_output, should_suppress_stderr_chatter,
     write_result_envelope, NoisePreference, PersistenceMode,
 };
 use pony_cli::{
@@ -1604,18 +1604,13 @@ impl ObservabilityBootstrap {
             if let Some(log_path) = pony_agent_core::agent::otel::log::bin_log_file_path() {
                 pony_agent_core::agent::otel::log::set_log_file_path(log_path);
             }
+        } else {
+            pony_agent_core::agent::workspace_hotloader::disable_baseline_persistence();
         }
         // 契约 C1：结构化模式下 stdout 仅承载事件/终态 JSON、诊断日志走 stderr；
         // 显式 `-q`/`--quiet` 或 `--output-format json`（未显式 `-v`）时抑制 stderr 控制台输出。
         pony_agent_core::agent::otel::log::set_stderr_output(true);
-        let suppress = should_suppress_stderr_chatter(output_format, noise);
-        let console = if !suppress && (output_format != OutputFormat::Text || verbosity.is_verbose()) {
-            pony_agent_core::agent::otel::log::ConsoleOutput::Enabled
-        } else if persistence == PersistenceMode::NoPersist {
-            pony_agent_core::agent::otel::log::ConsoleOutput::SuppressedStrict
-        } else {
-            pony_agent_core::agent::otel::log::ConsoleOutput::Suppressed
-        };
+        let console = select_console_output(output_format, verbosity, noise, persistence);
         pony_agent_core::agent::otel::log::set_console_output(console);
         // Wave-5 P0-B：仅 CLI/TUI 打开 core 侧 turn 失败上报（桌面端由前端 `TurnExecutionFailed`
         // 上报，保持关闭以避免重复 issue）。

@@ -35,6 +35,26 @@ pub fn should_suppress_stderr_chatter(format: OutputFormat, noise: NoisePreferen
     }
 }
 
+/// 根据输出格式、详细级别、噪声偏好与持久化策略选择 OTel 控制台日志模式：
+/// `SuppressedStrict` 仅在显式静默（`-q`/`--quiet` 或 `--output-format json` 默认静默）且 `--no-persist` 时启用；
+/// 纯 `text + --no-persist`（未静默）保持 `Suppressed`，无文件 sink 时仍可将 `warn`/`error` 回落到 stderr。
+pub fn select_console_output(
+    format: OutputFormat,
+    verbosity: crate::format_text::Verbosity,
+    noise: NoisePreference,
+    persistence: PersistenceMode,
+) -> pony_agent_core::agent::otel::log::ConsoleOutput {
+    use pony_agent_core::agent::otel::log::ConsoleOutput;
+    let suppress = should_suppress_stderr_chatter(format, noise);
+    if !suppress && (format != OutputFormat::Text || verbosity.is_verbose()) {
+        ConsoleOutput::Enabled
+    } else if suppress && persistence == PersistenceMode::NoPersist {
+        ConsoleOutput::SuppressedStrict
+    } else {
+        ConsoleOutput::Suppressed
+    }
+}
+
 /// 轻量预探测原始命令行是否显式指定了 `--output-format <val>`（按最后一次有效取值生效）。
 ///
 /// 用于 `parse_cli_args` 失败（Argument Error）时的早退路径，确保显式请求 `--output-format json`
@@ -208,6 +228,33 @@ mod tests {
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn select_console_output_matrix() {
+        use crate::format_text::Verbosity;
+        use pony_agent_core::agent::otel::log::ConsoleOutput;
+
+        // Text + Default + NoPersist must stay Suppressed (so warn/error still fall back to stderr)
+        assert_eq!(
+            select_console_output(OutputFormat::Text, Verbosity::Normal, NoisePreference::Default, PersistenceMode::NoPersist),
+            ConsoleOutput::Suppressed
+        );
+        // Text + Quiet + NoPersist -> SuppressedStrict
+        assert_eq!(
+            select_console_output(OutputFormat::Text, Verbosity::Normal, NoisePreference::Quiet, PersistenceMode::NoPersist),
+            ConsoleOutput::SuppressedStrict
+        );
+        // Json + Default + NoPersist -> SuppressedStrict
+        assert_eq!(
+            select_console_output(OutputFormat::Json, Verbosity::Normal, NoisePreference::Default, PersistenceMode::NoPersist),
+            ConsoleOutput::SuppressedStrict
+        );
+        // Json + Verbose + NoPersist -> Enabled
+        assert_eq!(
+            select_console_output(OutputFormat::Json, Verbosity::Verbose, NoisePreference::Verbose, PersistenceMode::NoPersist),
+            ConsoleOutput::Enabled
+        );
     }
 
     #[test]

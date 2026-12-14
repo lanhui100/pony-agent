@@ -770,6 +770,15 @@ pub fn constitution_source_paths(workspace_root: &Path, global_homes: &[PathBuf]
     paths
 }
 
+static BASELINE_PERSISTENCE_DISABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 禁用进程级 `session_baselines`（`baseline-*.json` / `header-*.json`）落盘，
+/// 供 `ponycli --no-persist` 零会话磁盘增长路径调用。
+pub fn disable_baseline_persistence() {
+    BASELINE_PERSISTENCE_DISABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 fn default_baseline_persistence_dir() -> Option<PathBuf> {
     #[cfg(test)]
     {
@@ -777,6 +786,9 @@ fn default_baseline_persistence_dir() -> Option<PathBuf> {
     }
     #[cfg(not(test))]
     {
+        if BASELINE_PERSISTENCE_DISABLED.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         pony_protocol::sqlite_paths::data_dir_override()
             .or_else(dirs::data_local_dir)
             .map(|root| root.join("PonyAgent").join("session_baselines"))
@@ -799,6 +811,9 @@ impl WorkspaceHotloader {
     }
 
     fn baseline_artifact_path(&self, key: &SessionBaselineKey, kind: &str) -> Option<PathBuf> {
+        if BASELINE_PERSISTENCE_DISABLED.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         let dir = self.persistence_dir.as_ref()?;
         let digest = fnv1a_hash(format!("{}\0{}\0{kind}", key.0, key.1).as_bytes());
         Some(dir.join(format!("{kind}-{digest:016x}.json")))
