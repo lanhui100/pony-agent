@@ -288,18 +288,11 @@ pub(crate) fn tui_event_loop(
         // 常驻任务摘要 + 后台作业快照 + 抽屉 live 数据源（plan/todo）以及未落盘子会话详情同步：
         // 必须在 terminal.draw 之前执行，确保列表/滚动更新后当帧立刻重绘并刷新 last_drawer_hit_map，
         // 既不吞点击，也不留 120ms 错位点击窗口。
-        let glance_tick_due = ctx.state.last_glance_sync.is_none_or(|last| {
-            last.elapsed().as_millis() >= status_bar::GLANCE_REFRESH_MS as u128
-        });
+        let glance_tick_due = ctx.state.last_glance_sync.is_none_or(|last| last.elapsed().as_millis() >= u128::from(status_bar::GLANCE_REFRESH_MS));
         if status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane) {
             ctx.dirty = true;
         }
-        if glance_tick_due
-            && crate::tui::runtime_bridge::sync_active_sub_session_detail(
-                &mut ctx.state,
-                &ctx.control_plane,
-            )
-        {
+        if glance_tick_due && crate::tui::runtime_bridge::sync_active_sub_session_detail(&mut ctx.state, &ctx.control_plane) {
             ctx.dirty = true;
         }
         if ctx.dirty {

@@ -879,7 +879,7 @@ pub(crate) fn enter_teammate_session(
         .and_then(|roster| roster.entries.iter().find(|e| e.target == target))
         .cloned()
         .or_else(|| {
-            agent_roster_state_for_session(&host_sid)
+            agent_roster_state_for_session(host_sid)
                 .entries
                 .into_iter()
                 .find(|e| e.target == target)
