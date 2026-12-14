@@ -546,7 +546,7 @@ if [ "$is_test" -eq 1 ]; then
   # 显式 `PONY_TEST_KEEP_GIT_IDENTITY=1` 可关掉（验证泄漏场景本身时用）。
   if [ "${PONY_TEST_KEEP_GIT_IDENTITY:-0}" != "1" ]; then
     for _git_var in GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
-      if [ -n "${!_git_var:-}" ]; then
+      if [ -n "${!_git_var+x}" ]; then
         TEST_UNSET_ENV+=("-u" "$_git_var")
         GIT_IDENTITY_SCRUBBED=1
       fi

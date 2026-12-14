@@ -702,3 +702,54 @@ fn assembly_is_deterministic_and_dedupes_same_skill() {
         "装配侧同样要按首见顺序去重"
     );
 }
+
+#[test]
+fn cjk_unspaced_natural_language_mentions_still_trigger_ascii_skills() {
+    let candidates = vec![SkillGestureCandidate {
+        name: "dev-team",
+        model_invocable: true,
+        user_invocable: true,
+        aliases: &[],
+    }];
+    for msg in ["dev team诊断并修复", "请用dev team来做", "用dev-team排查问题"] {
+        let scan = scan_skill_gestures(MessageSource::User, msg, &candidates);
+        assert_eq!(
+            scan.matched,
+            vec!["dev-team".to_string()],
+            "中文无空格自然语言点名必须命中: {msg}"
+        );
+    }
+    // ASCII 粘连词仍不得误命中
+    for msg in ["mydev team", "dev teams", "a/dev-team", "命令/dev-team"] {
+        let scan = scan_skill_gestures(MessageSource::User, msg, &candidates);
+        assert!(
+            scan.matched.is_empty(),
+            "非法边界不得误命中: {msg}, actual={:?}",
+            scan.matched
+        );
+    }
+}
+
+#[test]
+fn non_ascii_alias_requires_boundary_and_rejects_embedded_cjk_substrings() {
+    let candidates = vec![SkillGestureCandidate {
+        name: "dev-team",
+        model_invocable: true,
+        user_invocable: true,
+        aliases: &["开发团队"],
+    }];
+    for msg in ["用 /开发团队", "用 开发团队 来做"] {
+        let scan = scan_skill_gestures(MessageSource::User, msg, &candidates);
+        assert_eq!(
+            scan.matched,
+            vec!["dev-team".to_string()],
+            "带边界的中文别名点名必须命中: {msg}"
+        );
+    }
+    let embedded = scan_skill_gestures(MessageSource::User, "请用开发团队来做", &candidates);
+    assert!(
+        embedded.matched.is_empty(),
+        "中文正文无边界子串不得误触发中文别名: {:?}",
+        embedded.matched
+    );
+}
