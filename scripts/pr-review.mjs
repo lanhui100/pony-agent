@@ -26,6 +26,15 @@ const DEFAULT_MODEL = process.env.PONY_REVIEW_MODEL || "deepseek-free";
 const DEFAULT_REDLINE_FILE = ".github/redline-paths.txt";
 const DEFAULT_TIMEOUT_SECS = 1800;
 const MAX_TIMEOUT_SECS = 86400;
+const DEFAULT_MAX_RETRIES = 2;
+const MAX_RETRIES_CAP = 5;
+const DEFAULT_RETRY_BASE_DELAY_SECS = 15;
+const MAX_RETRY_BASE_DELAY_SECS = 300;
+const MIN_RETRY_REMAINING_SECS = 30;
+const STDERR_TAIL_LIMIT = 1000;
+// 仅重试可恢复的上游 provider/网关网络退出码（ExitCode::ProviderNetwork = 4）。
+// Usage(2)/Config(3)/PermissionDenied(6)/Timeout(7) 等一律不重试，保持 Fail-Closed。
+const RETRYABLE_EXIT_CODES = new Set([4]);
 const EXPECTED_ENVELOPE_SCHEMA = "pony.headless.result.v1";
 const VALID_LEVELS = new Set(["P0", "P1"]);
 
@@ -101,6 +110,57 @@ export function parseTimeoutSecs(rawValue) {
     throw new Error(`--timeout-secs 超出允许范围（1..${MAX_TIMEOUT_SECS}），实际为 ${parsed}`);
   }
   return parsed;
+}
+
+export function parseNonNegativeInt(flagName, rawValue, maxValue) {
+  if (typeof rawValue === "number") {
+    if (!Number.isInteger(rawValue) || rawValue < 0 || rawValue > maxValue) {
+      throw new Error(`${flagName} 必须是 0..${maxValue} 的整数，实际为 ${rawValue}`);
+    }
+    return rawValue;
+  }
+  const str = String(rawValue ?? "").trim();
+  if (!/^\d+$/.test(str)) {
+    throw new Error(`${flagName} 必须是 0..${maxValue} 的整数，实际为 ${JSON.stringify(rawValue)}`);
+  }
+  const parsed = Number.parseInt(str, 10);
+  if (parsed < 0 || parsed > maxValue) {
+    throw new Error(`${flagName} 超出允许范围（0..${maxValue}），实际为 ${parsed}`);
+  }
+  return parsed;
+}
+
+export function isRetryablePonycliExit(status) {
+  return Number.isInteger(status) && RETRYABLE_EXIT_CODES.has(status);
+}
+
+export function computeRetryDelaySecs(
+  attemptIndex,
+  baseDelaySecs = DEFAULT_RETRY_BASE_DELAY_SECS,
+  randomFn = Math.random,
+) {
+  if (!Number.isInteger(attemptIndex) || attemptIndex < 1) {
+    throw new Error(`attemptIndex 必须是 >= 1 的整数，实际为 ${attemptIndex}`);
+  }
+  if (baseDelaySecs <= 0) return 0;
+  const expDelay = Math.min(120, baseDelaySecs * (3 ** (attemptIndex - 1)));
+  const maxJitter = Math.min(15, Math.max(1, Math.round(expDelay * 0.5)));
+  const r = Math.min(1, Math.max(0, Number(randomFn())));
+  const jitter = Math.floor(r * (maxJitter + 1));
+  return expDelay + jitter;
+}
+
+export function formatStderrExcerpt(stderr, maxChars = STDERR_TAIL_LIMIT) {
+  const trimmed = String(stderr || "").trim();
+  if (!trimmed) return "(stderr 为空)";
+  if (trimmed.length <= maxChars) return trimmed;
+  const omitted = trimmed.length - maxChars;
+  return `...(已截断前 ${omitted} 字符)...\n${trimmed.slice(-maxChars)}`;
+}
+
+function sleepSync(ms) {
+  if (ms <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.trunc(ms));
 }
 
 export function extractJsonPayload(rawText) {
@@ -356,6 +416,8 @@ function parseArgs(argv) {
     redlineFile: DEFAULT_REDLINE_FILE,
     ponycliBin: "",
     timeoutSecs: DEFAULT_TIMEOUT_SECS,
+    maxRetries: DEFAULT_MAX_RETRIES,
+    retryBaseDelaySecs: DEFAULT_RETRY_BASE_DELAY_SECS,
     outJson: "",
     outMarkdown: "",
     checkRedlineOnly: false,
@@ -382,6 +444,8 @@ function parseArgs(argv) {
       case "--redline-file": opts.redlineFile = next(); break;
       case "--ponycli-bin": opts.ponycliBin = next(); break;
       case "--timeout-secs": opts.timeoutSecs = parseTimeoutSecs(next()); break;
+      case "--max-retries": opts.maxRetries = parseNonNegativeInt("--max-retries", next(), MAX_RETRIES_CAP); break;
+      case "--retry-base-delay-secs": opts.retryBaseDelaySecs = parseNonNegativeInt("--retry-base-delay-secs", next(), MAX_RETRY_BASE_DELAY_SECS); break;
       case "--out-json": opts.outJson = next(); break;
       case "--out-markdown": opts.outMarkdown = next(); break;
       case "--check-redline-only": opts.checkRedlineOnly = true; break;
@@ -392,7 +456,8 @@ function parseArgs(argv) {
         console.log(
           "Usage: node scripts/pr-review.mjs [--base origin/main] [--head HEAD] [-w <dir>]\n" +
           "  [--provider ponyllm] [-m deepseek-free] [-g <gateway-url>]\n" +
-          "  [--timeout-secs 1800] [--out-json <path>] [--out-markdown <path>]\n" +
+          "  [--timeout-secs 1800] [--max-retries 2] [--retry-base-delay-secs 15]\n" +
+          "  [--out-json <path>] [--out-markdown <path>]\n" +
           "  [--check-redline-only] [--validate-json <path>]",
         );
         process.exit(0);
@@ -475,30 +540,64 @@ function main() {
         changedFiles,
         redlineMatched,
       });
-      const cliArgs = buildPonycliArgs({
-        provider: opts.provider,
-        model: opts.model,
-        gateway: opts.gateway,
-        workspace: opts.workspace,
-        resultJsonPath,
-        timeoutSecs: opts.timeoutSecs,
-        prompt,
-      });
       const bin = resolvePonycliBin(opts.ponycliBin, opts.workspace);
+      const totalAttempts = opts.maxRetries + 1;
+      const overallStartMs = Date.now();
+      const minRemainingForRetry = Math.min(
+        MIN_RETRY_REMAINING_SECS,
+        Math.max(1, Math.floor(opts.timeoutSecs / 2)),
+      );
       // stdout 在 `--output-format jsonl` 下承载逐事件流（含整段工具结果），单次审核实测
       // 可达数十 MB；spawnSync 一旦缓冲 stdout 就会 ENOBUFS 直接判死（B1797…，线上首跑即踩）。
       // 审核结论只走 --result-json 封套文件，故 stdout 直接丢弃，仅保留 stderr 供诊断。
-      const run = spawnSync(bin, cliArgs, {
-        cwd: opts.workspace,
-        encoding: "utf8",
-        stdio: ["ignore", "ignore", "pipe"],
-        maxBuffer: 4 * 1024 * 1024,
-      });
-      if (run.error) {
-        throw new Error(`启动 ponycli 失败（${bin}）：${run.error.message}`);
-      }
-      if (run.status !== 0) {
-        throw new Error(`ponycli 异常退出（exit=${run.status}）：${(run.stderr || "").slice(0, 500)}`);
+      for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
+        const elapsedSecs = Math.floor((Date.now() - overallStartMs) / 1000);
+        const remainingSecs = opts.timeoutSecs - elapsedSecs;
+        if (remainingSecs < 1) {
+          throw new Error(`总审核超时预算已耗尽（${opts.timeoutSecs}s，已尝试 ${attempt - 1}/${totalAttempts} 次）`);
+        }
+        fs.rmSync(resultJsonPath, { force: true });
+        const cliArgs = buildPonycliArgs({
+          provider: opts.provider,
+          model: opts.model,
+          gateway: opts.gateway,
+          workspace: opts.workspace,
+          resultJsonPath,
+          timeoutSecs: remainingSecs,
+          prompt,
+        });
+        const run = spawnSync(bin, cliArgs, {
+          cwd: opts.workspace,
+          encoding: "utf8",
+          stdio: ["ignore", "ignore", "pipe"],
+          maxBuffer: 4 * 1024 * 1024,
+        });
+        if (run.error) {
+          throw new Error(`启动 ponycli 失败（${bin}）：${run.error.message}`);
+        }
+        if (run.status === 0) {
+          break;
+        }
+        const stderrExcerpt = formatStderrExcerpt(run.stderr);
+        if (isRetryablePonycliExit(run.status) && attempt < totalAttempts) {
+          const delaySecs = computeRetryDelaySecs(attempt, opts.retryBaseDelaySecs);
+          const elapsedAfterRunSecs = Math.floor((Date.now() - overallStartMs) / 1000);
+          const remainingAfterSleep = opts.timeoutSecs - elapsedAfterRunSecs - delaySecs;
+          if (remainingAfterSleep >= minRemainingForRetry) {
+            console.error(
+              `[pr-review] ponycli 上游网络异常（exit=${run.status}，第 ${attempt}/${totalAttempts} 次尝试），` +
+              `等待 ${delaySecs}s 后重试（剩余预算 ${remainingAfterSleep}s）...`,
+            );
+            sleepSync(delaySecs * 1000);
+            continue;
+          }
+          throw new Error(
+            `ponycli 上游网络异常（exit=${run.status}，第 ${attempt}/${totalAttempts} 次尝试），` +
+            `剩余超时预算不足以继续重试（需退避 ${delaySecs}s，总预算 ${opts.timeoutSecs}s）：${stderrExcerpt}`,
+          );
+        }
+        const attemptSuffix = totalAttempts > 1 ? `，已尝试 ${attempt}/${totalAttempts} 次` : "";
+        throw new Error(`ponycli 异常退出（exit=${run.status}${attemptSuffix}）：${stderrExcerpt}`);
       }
       if (!fs.existsSync(resultJsonPath)) {
         throw new Error("ponycli 未产出 --result-json 封套文件（Fail-Closed）");
