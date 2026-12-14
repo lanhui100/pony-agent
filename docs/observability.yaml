@@ -1481,3 +1481,21 @@ note: >-
   `reset_session_scope` 清空、畸形载荷不 panic 不造行、重复 id upsert 后者胜）；
   桌面端 `tests/JobDetailDrawer.spec.ts`（9 例，含深色外壳不变与 SGR 前景提亮档断言）。
   提交信息须带 [decl-change-approved]。
+
+  【归属登记（2026-12-14）｜ponycli 无头单对象 JSON 输出、--quiet 降噪与 --no-persist 零落盘（ADR：.agents/notes/implemented/feature/2026-12-14-ponycli-json-quiet-no-persist.md；backlog: B1797220819631）】
+  一行结论：四维归属不变，metrics / logs 维持结构性 N-A —— 本次只扩展 CLI 输出格式契约与本地日志/控制台静默边界，
+  无常驻 HTTP 端点、无新增后端采集器或依赖。
+  (1) 变更面：`crates/pony-cli/src/headless_json.rs`（`--output-format json` 单行 `pony.headless.result.v1` 封套发射、
+  `select_console_output` 与 stdout/result-json 写失败 fail-closed 升级退出码）、`crates/pony-cli/src/main.rs`
+  （`--no-persist` 跳过 `set_log_file_path`、`SessionStore::memory_only_without_bootstrap()`、`disable_baseline_persistence()`）、
+  `crates/pony-observability/src/otel/log.rs`（新增 `ConsoleOutput::SuppressedStrict` 仅用于 `--no-persist` 且显式 quiet/json 静默）、
+  `crates/pony-storage/src/session/{backend,file_backend,store}.rs` 与 `crates/pony-tools/src/workspace_hotloader.rs`。
+  (2) 日志面边界：`--no-persist` 跳过本地 `pony-agent.log` 落盘与 `session_baselines` 写入；纯 `text + --no-persist`（未 `-q`）
+  仍走 `ConsoleOutput::Suppressed` 使 `warn`/`error` 回落 stderr，仅 `-q`/`--output-format json`（未 `-v`）+ `--no-persist`
+  走 `ConsoleOutput::SuppressedStrict` 收口于 `crates/pony-observability/src/otel/log.rs`。
+  (3) 四维归属不变：tracing / issues 仍 applicable（落点不变 `agent/otel/mod.rs`、`agent/ponysentry/client.rs`）；
+  metrics / logs 维持结构性 N-A（CLI 为短生命周期单发进程，无常驻监听地址与 `/metrics` 端点）。不新增 applicable 判定、不新增 enforcement_point。
+  (4) 行为门落在测试层：`crates/pony-cli/src/headless_json.rs`（`select_console_output_matrix`、`suppress_chatter_matrix` 等）、
+  `crates/pony-observability/src/otel/log.rs`（8 项控制台静默单测）与 `crates/pony-cli/tests/cli_suite/ponycli_e2e_regression_test.rs`
+  （真实 turn JSON 单行、`/dev/full` 写失败升级、`session_baselines` 正负对照与 ACP 拒绝 E2E）。
+  提交信息须带 [decl-change-approved]。

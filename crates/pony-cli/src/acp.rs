@@ -82,6 +82,12 @@ fn run_acp_client_mode(args: &[String]) -> i32 {
         );
     }
 
+    if parsed.output_format == OutputFormat::Json {
+        return acp_usage_error(
+            "`ponycli acp` 暂不支持 `--output-format json`（请改用 `text` 或 `jsonl`）",
+        );
+    }
+
     // 1) `--list`：内置 + 用户清单逐行 JSON（缺文件回落内置两条默认）。
     if parsed.list {
         return acp_list_agents();
@@ -228,6 +234,11 @@ fn parse_acp_cli_args(args: &[String]) -> Result<AcpCliArgs, i32> {
                     Err(message) => return Err(acp_usage_error(&message)),
                 };
                 parsed.output_format = match OutputFormat::from_str(&value) {
+                    Ok(OutputFormat::Json) => {
+                        return Err(acp_usage_error(
+                            "ponycli acp 暂不支持 --output-format json（acp 模式只接受 text|jsonl|sse，不得静默退化）",
+                        ))
+                    }
                     Ok(format) => format,
                     Err(error) => {
                         return Err(acp_usage_error(&format!(
@@ -305,6 +316,10 @@ fn run_acp_single_turn(
         OutputFormat::Text => {
             let sink = AcpTextSink;
             acp_run_prompt(session, blocks, &sink)
+        }
+        OutputFormat::Json => {
+            eprintln!("参数错误：ponycli acp 暂不支持 --output-format json（acp 模式只接受 text|jsonl|sse）");
+            2
         }
     }
 }

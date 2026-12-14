@@ -16,7 +16,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// 日志单文件体积上限（字节）= 512KiB（Wave-4 C4.2；与 NFR `observability.log_file_max_bytes` 对齐）。
@@ -164,15 +164,21 @@ fn build_json_line(
 /// 进程级输出目标开关：默认 `false`（stdout）⇒ 既有调用方行为逐字节不变。
 static LOG_TO_STDERR: AtomicBool = AtomicBool::new(false);
 
-/// 进程级控制台输出开关：默认 `true` ⇒ 既有调用方行为逐字节不变；
-/// 设为 `false` 时仅写落盘文件 sink（若文件 sink 未就绪则自动降级到 stderr，避免诊断丢失）。
-static LOG_TO_CONSOLE: AtomicBool = AtomicBool::new(true);
+const CONSOLE_ENABLED: u8 = 0;
+const CONSOLE_SUPPRESSED: u8 = 1;
+const CONSOLE_SUPPRESSED_STRICT: u8 = 2;
+
+/// 进程级控制台输出模式：默认 `CONSOLE_ENABLED` ⇒ 既有调用方行为逐字节不变；
+/// `CONSOLE_SUPPRESSED` 仅写落盘文件 sink（若文件 sink 未就绪则降级到 stderr，避免诊断丢失）；
+/// `CONSOLE_SUPPRESSED_STRICT` 严格静默（即使无文件 sink 也不回退到控制台，供 `--no-persist` + `--quiet`/`--output-format json` 使用）。
+static CONSOLE_MODE: AtomicU8 = AtomicU8::new(CONSOLE_ENABLED);
 
 /// JSON 日志控制台输出模式（语义枚举，避免裸 bool 参数）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleOutput {
     Enabled,
     Suppressed,
+    SuppressedStrict,
 }
 
 /// 把 JSON 日志行的缺省输出目标从 stdout 改道 stderr（幂等）。调用方：无头 CLI 在
@@ -185,12 +191,17 @@ pub fn set_stderr_output(enabled: bool) {
 
 /// 控制 JSON 日志是否输出到控制台（stdout/stderr）；不影响文件落盘 sink。
 pub fn set_console_output(mode: ConsoleOutput) {
-    LOG_TO_CONSOLE.store(matches!(mode, ConsoleOutput::Enabled), Ordering::SeqCst);
+    let encoded = match mode {
+        ConsoleOutput::Enabled => CONSOLE_ENABLED,
+        ConsoleOutput::Suppressed => CONSOLE_SUPPRESSED,
+        ConsoleOutput::SuppressedStrict => CONSOLE_SUPPRESSED_STRICT,
+    };
+    CONSOLE_MODE.store(encoded, Ordering::SeqCst);
 }
 
 /// 查询控制台诊断输出是否开启（默认 `true`；CLI `text` 模式未传 `-v` 时为 `false`）。
 pub fn is_console_output_enabled() -> bool {
-    LOG_TO_CONSOLE.load(Ordering::SeqCst)
+    CONSOLE_MODE.load(Ordering::SeqCst) == CONSOLE_ENABLED
 }
 
 /// 输出底层诊断行：控制台开启时写 stderr；静默模式（如 CLI 默认 `text` 输出）下改走落盘 JSON 日志，
@@ -203,18 +214,54 @@ pub fn emit_diagnostic_line(line: &str) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileSinkPresence {
+    Present,
+    Absent,
+}
+
+impl FileSinkPresence {
+    fn current() -> Self {
+        if log_file_path().is_some() {
+            Self::Present
+        } else {
+            Self::Absent
+        }
+    }
+}
+
+fn should_emit_to_console(mode: u8, sink: FileSinkPresence) -> bool {
+    match mode {
+        CONSOLE_ENABLED => true,
+        CONSOLE_SUPPRESSED => sink == FileSinkPresence::Absent,
+        _ => false,
+    }
+}
+
+fn write_console_if_enabled<W: Write>(
+    line: &str,
+    mode: u8,
+    sink: FileSinkPresence,
+    writer: &mut W,
+) {
+    if should_emit_to_console(mode, sink) {
+        let _ = writeln!(writer, "{line}");
+        let _ = writer.flush();
+    }
+}
+
 /// 缺省写出路径（stdout，或经 [`set_stderr_output`] 改道的 stderr；+ 可选文件 sink），失败静默降级。
 fn emit_stdout_and_file(line: &str) {
-    let console_enabled = LOG_TO_CONSOLE.load(Ordering::SeqCst);
-    let has_file_sink = log_file_path().is_some();
-    if console_enabled || !has_file_sink {
-        let mut handle: Box<dyn Write> = if LOG_TO_STDERR.load(Ordering::SeqCst) || !console_enabled {
-            Box::new(std::io::stderr())
-        } else {
-            Box::new(std::io::stdout())
-        };
-        let _ = writeln!(handle, "{line}");
-        let _ = handle.flush();
+    let mode = CONSOLE_MODE.load(Ordering::SeqCst);
+    let sink = FileSinkPresence::current();
+    if should_emit_to_console(mode, sink) {
+        let mut handle: Box<dyn Write> =
+            if LOG_TO_STDERR.load(Ordering::SeqCst) || mode != CONSOLE_ENABLED {
+                Box::new(std::io::stderr())
+            } else {
+                Box::new(std::io::stdout())
+            };
+        write_console_if_enabled(line, mode, sink, &mut handle);
         drop(handle);
     }
     append_to_file(line);
@@ -600,5 +647,55 @@ mod tests {
         log_json("info", "suppressed-console-file-check", None);
         let written = std::fs::read_to_string(&log_path).expect("log file must exist");
         assert!(written.contains("suppressed-console-file-check"));
+    }
+
+    #[test]
+    fn suppressed_strict_does_not_fallback_to_console_without_file_sink() {
+        struct RestoreGuard {
+            prev_path: Option<PathBuf>,
+        }
+        impl Drop for RestoreGuard {
+            fn drop(&mut self) {
+                set_console_output(ConsoleOutput::Enabled);
+                if let Some(p) = self.prev_path.take() {
+                    set_log_file_path(p);
+                } else {
+                    *log_file_slot() = None;
+                }
+            }
+        }
+
+        let _guard = lock();
+        let _restore = RestoreGuard {
+            prev_path: log_file_path(),
+        };
+        *log_file_slot() = None;
+        set_console_output(ConsoleOutput::SuppressedStrict);
+        assert!(!is_console_output_enabled());
+
+        let mut buf = Vec::new();
+        write_console_if_enabled(
+            r#"{"level":"info","message":"must-not-leak"}"#,
+            CONSOLE_MODE.load(Ordering::SeqCst),
+            FileSinkPresence::current(),
+            &mut buf,
+        );
+        assert!(
+            buf.is_empty(),
+            "SuppressedStrict without file sink must not leak any bytes to console"
+        );
+
+        // Contrast: regular Suppressed without file sink still falls back to stderr for diagnostics.
+        set_console_output(ConsoleOutput::Suppressed);
+        write_console_if_enabled(
+            r#"{"level":"info","message":"fallback"}"#,
+            CONSOLE_MODE.load(Ordering::SeqCst),
+            FileSinkPresence::current(),
+            &mut buf,
+        );
+        assert!(
+            String::from_utf8_lossy(&buf).contains("fallback"),
+            "Suppressed without file sink preserves legacy stderr fallback"
+        );
     }
 }

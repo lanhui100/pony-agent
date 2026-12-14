@@ -30,10 +30,11 @@ use std::time::Duration;
 /// 结果封套的固定 schema 标识（冻结值，不得按波次变更）。
 pub const RESULT_ENVELOPE_SCHEMA: &str = "pony.headless.result.v1";
 
-/// 输出形态：纯文本 / JSON Lines / Server-Sent Events。
+/// 输出形态：纯文本 / 终态单 JSON 对象 / JSON Lines / Server-Sent Events。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
     Text,
+    Json,
     Jsonl,
     Sse,
 }
@@ -48,10 +49,11 @@ impl FromStr for OutputFormat {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "text" => Ok(OutputFormat::Text),
+            "json" => Ok(OutputFormat::Json),
             "jsonl" => Ok(OutputFormat::Jsonl),
             "sse" => Ok(OutputFormat::Sse),
             other => Err(format!(
-                "无效的 --output-format 取值 `{other}`（可选：text | jsonl | sse）"
+                "无效的 --output-format 取值 `{other}`（可选：text | json | jsonl | sse）"
             )),
         }
     }
