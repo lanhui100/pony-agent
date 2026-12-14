@@ -936,8 +936,10 @@ fn output_format_json_no_persist_and_acp_rejection_e2e() {
         default_ws_docs.display()
     );
 
-    // 1b) Negative control: the exact same command WITHOUT `--no-persist` must materialize
-    //     both cli-state and local log directory, proving the assertions above are non-vacuous.
+    // 1b) Negative control (Unix): on Windows, `dirs::home_dir()` reads Win32 KnownFolder
+    //     (ignoring `USERPROFILE`), so `HOME`-based directory creation is verified on Unix.
+    #[cfg(unix)]
+    {
     let control_root = TempDirGuard::new("json-persist-control");
     let control_out = run_isolated(control_root.path(), &["--output-format", "json"]);
     assert_eq!(control_out.status.code(), Some(2));
@@ -969,6 +971,7 @@ fn output_format_json_no_persist_and_acp_rejection_e2e() {
         control_xdg_log.display(),
         control_home_log.display()
     );
+    }
 
     // 2) Argument Error (`--output-format json --no-persist -c`) must still emit single ResultEnvelope JSON on stdout
     let arg_err_out = run_isolated(root.path(), &["--output-format", "json", "--no-persist", "-c"]);
