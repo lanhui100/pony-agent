@@ -292,7 +292,7 @@ pub(crate) fn tui_event_loop(
         if status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane) {
             ctx.dirty = true;
         }
-        if glance_tick_due && crate::tui::runtime_bridge::sync_active_sub_session_detail(&mut ctx.state, &ctx.control_plane) {
+        if glance_tick_due && !in_flight_now && crate::tui::runtime_bridge::sync_active_sub_session_detail(&mut ctx.state, &ctx.control_plane, &ctx.turn_loop_in_flight) {
             ctx.dirty = true;
         }
         if ctx.dirty {

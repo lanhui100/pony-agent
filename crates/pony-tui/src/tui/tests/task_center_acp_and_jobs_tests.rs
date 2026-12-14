@@ -2087,6 +2087,7 @@ fn pr252_adversarial_unpersisted_subsession_sync_return_and_running_guard() {
     assert!(crate::tui::runtime_bridge::sync_active_sub_session_detail(
         &mut state,
         &control_plane,
+        &in_flight,
     ));
     assert!(state.messages[0].content.contains("provider timeout"));
     assert!(!crate::tui::runtime_bridge::active_sub_session_is_background_running(&state));
@@ -2165,6 +2166,7 @@ fn pr252_r2_sync_detail_clears_placeholder_preserves_modal_and_stops_polling() {
     assert!(crate::tui::runtime_bridge::sync_active_sub_session_detail(
         &mut state,
         &hydrated_cp,
+        &in_flight,
     ));
     assert!(
         !state
@@ -2189,5 +2191,74 @@ fn pr252_r2_sync_detail_clears_placeholder_preserves_modal_and_stops_polling() {
     assert!(!crate::tui::runtime_bridge::sync_active_sub_session_detail(
         &mut state,
         &hydrated_cp,
+        &in_flight,
     ));
+}
+
+#[test]
+fn pr252_r3_sync_detail_skips_when_turn_loop_in_flight_even_if_not_streaming() {
+    use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
+    use pony_agent_core::agent::tools::SubagentRunStatus;
+
+    let main_id = "r3-main-session".to_string();
+    let sub_id = "r3-sub-in-flight".to_string();
+    let empty_cp = pony_agent_core::agent::control_plane::HostControlPlane::new();
+    let goal_cancel = crate::GoalRoundCancelToken::new();
+    let in_flight = crate::tui::runtime_bridge::TurnLoopInFlightRegistry::default();
+    let mut state = TuiState::default();
+    state.session_id = main_id;
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: sub_id.clone(),
+        description: "跨轮在飞子代理".to_string(),
+        status: SubagentRunStatus::Running,
+        error: None,
+        started_at_ms: 1,
+        finished_at_ms: None,
+    }];
+
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &empty_cp,
+        &sub_id,
+        &goal_cancel,
+        &in_flight,
+    ));
+    let before_messages: Vec<String> = state.messages.iter().map(|m| m.content.clone()).collect();
+
+    let mut store = pony_test_support::memory_only_session_store();
+    store
+        .append_turn_fallible(Some(&sub_id), "子任务指令", "落盘快照消息", None, Vec::new())
+        .expect("预置已落盘子会话");
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(store)
+        .build();
+    let hydrated_cp = HostControlPlaneBuilder::new().runtime(runtime).build();
+
+    // 模拟跨轮假阴性窗口：is_streaming == false，但 turn_loop_in_flight 仍登记该会话在飞
+    state.is_streaming = false;
+    in_flight.lock().unwrap().insert(sub_id.clone());
+    assert!(
+        !crate::tui::runtime_bridge::sync_active_sub_session_detail(
+            &mut state,
+            &hydrated_cp,
+            &in_flight,
+        ),
+        "在飞轮次窗口内即使 is_streaming=false 也不得触发破坏性 mem::take + hydrate"
+    );
+    let after_messages: Vec<String> = state.messages.iter().map(|m| m.content.clone()).collect();
+    assert_eq!(after_messages, before_messages, "在飞窗口内 state.messages 必须逐字不变");
+    assert!(
+        state.sub_session.as_ref().is_some_and(|s| s.showing_placeholder),
+        "被在飞守卫拦截时必须保留 showing_placeholder = true 供终态后刷新"
+    );
+
+    // 轮次真正结束后解除在飞登记，下一次 tick 可正常完成落盘回填
+    in_flight.lock().unwrap().remove(&sub_id);
+    assert!(crate::tui::runtime_bridge::sync_active_sub_session_detail(
+        &mut state,
+        &hydrated_cp,
+        &in_flight,
+    ));
+    assert!(state.messages.iter().any(|m| m.content.contains("落盘快照消息")));
+    assert!(!state.sub_session.as_ref().is_some_and(|s| s.showing_placeholder));
 }

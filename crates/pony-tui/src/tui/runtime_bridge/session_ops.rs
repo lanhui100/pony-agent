@@ -801,12 +801,16 @@ pub(crate) fn active_sub_session_is_background_running(state: &TuiState) -> bool
 pub(crate) fn sync_active_sub_session_detail(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    turn_loop_in_flight: &TurnLoopInFlightRegistry,
 ) -> bool {
     let showing_placeholder = state
         .sub_session
         .as_ref()
         .is_some_and(|sub| sub.showing_placeholder);
-    if !showing_placeholder || state.is_streaming {
+    if !showing_placeholder
+        || state.is_streaming
+        || is_turn_loop_in_flight(turn_loop_in_flight, &state.session_id)
+    {
         return false;
     }
     let sid = state.session_id.clone();
@@ -827,11 +831,13 @@ pub(crate) fn sync_active_sub_session_detail(
         hydrate_state_from_session(state, control_plane, &sid);
         state.mode = prev_mode;
         state.status_text = prev_status_text;
-        if let Some(sub) = state.sub_session.as_mut() {
-            sub.showing_placeholder = false;
-        }
         if state.messages.is_empty() {
             state.messages = prev_messages;
+            state.invalidate_render_cache();
+            return false;
+        }
+        if let Some(sub) = state.sub_session.as_mut() {
+            sub.showing_placeholder = false;
         }
         state.invalidate_render_cache();
         return true;
