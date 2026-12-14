@@ -66,3 +66,5 @@ ponycli 每次启动都 `loading sessions` + `startup_repair_deferred` 回放，
 - 已知残留（不在本条范围）：本机 `cli-sessions.json` 25 MB 导致的启动期回放噪声属另一条
   缺陷面，需单独治理；`deepseek-flash` 在网关 `magpie` 路由上不可用（`magpie knows no
   model "deepseek-flash"`），复审默认模型继续用 `deepseek-free`。
+
+> **2026-12-14 更新**：`scripts/pr-review.mjs` 后续已切换至 `ponycli --output-format json --quiet --no-persist` 并将 `stdout`/`stderr` 均直写临时文件以消费单行 `ResultEnvelope`，详见 `../feature/2026-12-14-pr-review-adopt-json-quiet-no-persist.md`。

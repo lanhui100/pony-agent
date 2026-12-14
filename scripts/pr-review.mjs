@@ -307,14 +307,27 @@ export function parseSingleResultEnvelopeFromStdout(rawStdout) {
   return parsed;
 }
 
-function readFailureReasonFromStdout(filePath) {
+function readFailureDiagFromStdout(filePath) {
   if (!fs.existsSync(filePath)) return "";
   try {
     const stat = fs.statSync(filePath);
-    if (stat.size === 0 || stat.size > 2 * 1024 * 1024) return "";
+    if (stat.size === 0) return "";
+    if (stat.size > 2 * 1024 * 1024) {
+      return `envelope stdout 过大（${stat.size} 字节，超出 2MB 诊断解析上限）`;
+    }
     const envelope = parseSingleResultEnvelopeFromStdout(fs.readFileSync(filePath, "utf8"));
     if (typeof envelope.failure_reason === "string" && envelope.failure_reason.trim()) {
-      return formatStderrExcerpt(envelope.failure_reason, STDERR_TAIL_LIMIT);
+      return `envelope.failure_reason=${formatStderrExcerpt(envelope.failure_reason, STDERR_TAIL_LIMIT)}`;
+    }
+    if (typeof envelope.status === "string" && envelope.status.trim()) {
+      const parts = [`envelope.status=${envelope.status.trim()}`];
+      if (Number.isInteger(envelope.exit_code)) {
+        parts.push(`exit_code=${envelope.exit_code}`);
+      }
+      if (typeof envelope.turn_id === "string" && envelope.turn_id.trim()) {
+        parts.push(`turn_id=${envelope.turn_id.trim()}`);
+      }
+      return parts.join(", ");
     }
   } catch {
     // 忽略非 JSON stdout，回退 stderr 诊断
@@ -651,12 +664,12 @@ function main() {
           break;
         }
         const stderrTail = readStderrTail(stderrLogPath);
-        const envelopeReason = readFailureReasonFromStdout(stdoutLogPath);
+        const envelopeDiag = readFailureDiagFromStdout(stdoutLogPath);
         const hasStderr = stderrTail !== "(stderr 为空)";
-        const diagExcerpt = envelopeReason
-          ? (hasStderr && !stderrTail.includes(envelopeReason)
-            ? `envelope.failure_reason=${envelopeReason} | stderr=${stderrTail}`
-            : `envelope.failure_reason=${envelopeReason}`)
+        const diagExcerpt = envelopeDiag
+          ? (hasStderr && !stderrTail.includes(envelopeDiag)
+            ? `${envelopeDiag} | stderr=${stderrTail}`
+            : envelopeDiag)
           : stderrTail;
         if (isRetryablePonycliExit(run.status) && attempt < totalAttempts) {
           const delaySecs = computeRetryDelaySecs(attempt, opts.retryBaseDelaySecs);

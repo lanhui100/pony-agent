@@ -346,6 +346,11 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
         '  process.stdout.write(JSON.stringify(errEnv) + "\\n");',
         '  process.exit(3);',
         '}',
+        'if (mode === "quiet-timeout-null-reason") {',
+        '  const errEnv = { schema: "pony.headless.result.v1", status: "timeout", exit_code: 7, turn_id: "turn-99", failure_reason: null, final_text: "" };',
+        '  process.stdout.write(JSON.stringify(errEnv) + "\\n");',
+        '  process.exit(7);',
+        '}',
         'if (mode === "both-stderr-and-envelope-fail") {',
         '  process.stderr.write("warning: incidental workspace registry notice\\n");',
         '  const errEnv = { schema: "pony.headless.result.v1", status: "failed", exit_code: 3, failure_reason: "HUGE_PREFIX_".repeat(250) + "REAL_ENVELOPE_ROOT_CAUSE", final_text: "" };',
@@ -425,6 +430,20 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     );
     assert.equal(quietFailRun.status, 2);
     assert.match(fs.readFileSync(quietFailMd, "utf8"), /auth_missing_api_key_from_envelope/);
+
+    // 8e-2a. --quiet 下 Timeout 终态（status="timeout", exit_code=7, failure_reason=null, stderr 为空）不得退化为 (stderr 为空)
+    const quietTimeoutMd = path.join(tmpRepo, "quiet-timeout.md");
+    const quietTimeoutRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-markdown", quietTimeoutMd, "--max-retries", "0"],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "quiet-timeout-null-reason" } },
+    );
+    assert.equal(quietTimeoutRun.status, 2);
+    const quietTimeoutText = fs.readFileSync(quietTimeoutMd, "utf8");
+    assert.match(quietTimeoutText, /envelope\.status=timeout/);
+    assert.match(quietTimeoutText, /exit_code=7/);
+    assert.match(quietTimeoutText, /turn_id=turn-99/);
+    assert.doesNotMatch(quietTimeoutText, /\(stderr 为空\)/);
 
     // 8e-2b. stderr 有偶发告警且 stdout 含超长 failure_reason 时，必须同时保留并截断 failure_reason，防止掩盖根因或撑爆 PR 评论
     const bothFailMd = path.join(tmpRepo, "both-fail.md");
