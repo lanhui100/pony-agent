@@ -175,6 +175,8 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
 // 5. --timeout-secs 边界校验
 {
   assert.equal(parseTimeoutSecs("300"), 300);
+  assert.equal(parseTimeoutSecs("1800"), 1800);
+  assert.match(spawnSync(process.execPath, [SCRIPT, "--help"], { encoding: "utf8" }).stdout, /--timeout-secs 1800/);
   assert.equal(parseTimeoutSecs(86400), 86400);
   assert.throws(() => parseTimeoutSecs("abc"), /整数/);
   assert.throws(() => parseTimeoutSecs("10abc"), /整数/);

@@ -84,21 +84,32 @@ jobs:
     name: ponycli Headless Review
     needs: redline-gate
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     # 仅在同仓 PR 上运行（fork PR 无 secrets 权限）；secrets 校验在 step env 内完成
     if: github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - name: Check gateway secrets availability
+      - name: Check gateway secrets availability (fail-closed)
         id: secrets_check
         env:
           GW_URL: ${{ secrets.PONYLLM_GATEWAY_URL }}
           GW_KEY: ${{ secrets.PONYLLM_API_KEY }}
         run: |
-          if [ -n "$GW_URL" ] && [ -n "$GW_KEY" ]; then
+          set -euo pipefail
+          GW_URL_TRIMMED="$(printf '%s' "${GW_URL:-}" | tr -d '[:space:]')"
+          GW_KEY_TRIMMED="$(printf '%s' "${GW_KEY:-}" | tr -d '[:space:]')"
+          missing=()
+          if [ -z "$GW_URL_TRIMMED" ]; then
+            missing+=("PONYLLM_GATEWAY_URL")
+          fi
+          if [ -z "$GW_KEY_TRIMMED" ]; then
+            missing+=("PONYLLM_API_KEY")
+          fi
+          if [ "${#missing[@]}" -eq 0 ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "PONYLLM_GATEWAY_URL / PONYLLM_API_KEY not configured; skipping ponycli headless review."
+            echo "::error::Missing required repository secret(s): ${missing[*]}. Blocking merge (fail-closed) instead of skipping ponycli headless review."
+            exit 1
           fi
       - uses: actions/checkout@v4
         if: steps.secrets_check.outputs.configured == 'true'
@@ -150,6 +161,7 @@ jobs:
             --workspace "$GITHUB_WORKSPACE" \
             --redline-file "$REDLINE_PATH" \
             --ponycli-bin "$GITHUB_WORKSPACE/target/debug/ponycli" \
+            --timeout-secs 1800 \
             --out-json "$RUNNER_TEMP/pr-review-result.json" \
             --out-markdown "$RUNNER_TEMP/pr-review-comment.md"
           code=$?
