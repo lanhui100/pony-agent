@@ -285,6 +285,16 @@ pub(crate) fn tui_event_loop(
             }
             ctx.dirty = true;
         }
+        // 常驻任务摘要 + 后台作业快照 + 抽屉 live 数据源（plan/todo）以及未落盘子会话详情同步：
+        // 必须在 terminal.draw 之前执行，确保列表/滚动更新后当帧立刻重绘并刷新 last_drawer_hit_map，
+        // 既不吞点击，也不留 120ms 错位点击窗口。
+        let glance_tick_due = ctx.state.last_glance_sync.is_none_or(|last| last.elapsed().as_millis() >= u128::from(status_bar::GLANCE_REFRESH_MS));
+        if status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane) {
+            ctx.dirty = true;
+        }
+        if glance_tick_due && !in_flight_now && crate::tui::runtime_bridge::sync_active_sub_session_detail(&mut ctx.state, &ctx.control_plane, &ctx.turn_loop_in_flight) {
+            ctx.dirty = true;
+        }
         if ctx.dirty {
             ctx.terminal.draw(|f| ui(f, &mut ctx.state))?;
             ctx.dirty = false;
@@ -332,14 +342,7 @@ pub(crate) fn tui_event_loop(
             cap_poll_ms = Some(cap_poll_ms.map_or(remaining, |cap| cap.min(remaining)));
         }
 
-        // 常驻任务摘要 + 后台作业快照 + 抽屉 live 数据源（plan/todo）：全是进程内注册表（无网络），
-        // 按 GLANCE_REFRESH_MS 节流刷新。
-        if status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane) {
-            // 不在此处清空 last_drawer_hit_map：500ms 后台计时刷新若在 recv_timeout 前清掉命中表，
-            // 会静默吞掉用户在 Agents/Jobs 抽屉上的鼠标点击；下一帧渲染会自然覆盖命中表，
-            // 且 handle_drawer_mouse_down 已对 tab 与 selectable_count 做边界校验。
-            ctx.dirty = true;
-        }
+
 
         // 后台子智能体/队友结算通知消费：
         // - 运行中不抢占（交由 Core turn_stream 在步边界软注入并上抛时间线系统条目）；

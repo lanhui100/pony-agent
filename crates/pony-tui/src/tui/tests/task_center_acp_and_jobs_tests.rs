@@ -1275,7 +1275,7 @@ fn sync_task_glance_refreshes_agent_roster_clamps_selection_and_reports_dirty() 
     let dirty_first = status_bar::sync_task_glance(&mut state, &control_plane);
     assert!(
         dirty_first,
-        "名册与 selected_index 发生变化时 sync_task_glance 必须返回 true 触发重绘与命中表失效"
+        "名册与 selected_index 发生变化时 sync_task_glance 必须返回 true 触发当帧重绘并刷新命中表"
     );
 
     let refreshed = state
@@ -2040,4 +2040,225 @@ fn switch_blocked_cleanup_preserves_unrelated_queue_notice_and_agents_hint_track
     state.turn_in_flight = true;
     state.clear_messages();
     assert!(!state.turn_in_flight);
+}
+
+#[test]
+fn pr252_adversarial_unpersisted_subsession_sync_return_and_running_guard() {
+    use pony_agent_core::agent::tools::SubagentRunStatus;
+
+    let control_plane = pony_agent_core::agent::control_plane::HostControlPlane::new();
+    let goal_cancel = crate::GoalRoundCancelToken::new();
+    let in_flight = crate::tui::runtime_bridge::TurnLoopInFlightRegistry::default();
+    let mut state = TuiState::default();
+    state.session_id = "unpersisted-main".to_string();
+    state.subagent_runs = vec![
+        SubagentViewRow {
+            session_id: "subagent-run-1".to_string(),
+            description: "后台运行子代理".to_string(),
+            status: SubagentRunStatus::Running,
+            error: None,
+            started_at_ms: 1,
+            finished_at_ms: None,
+        },
+        SubagentViewRow {
+            session_id: "subagent-wait-2".to_string(),
+            description: "待审批子代理".to_string(),
+            status: SubagentRunStatus::WaitingApproval,
+            error: None,
+            started_at_ms: 2,
+            finished_at_ms: None,
+        },
+    ];
+
+    // 1. 进入未落盘 Running 子会话：不显示 1/1 序号徽标，且禁止并发提交普通消息
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &control_plane,
+        "subagent-run-1",
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert_eq!(state.sub_session.as_ref().and_then(|s| s.position), None);
+    assert!(crate::tui::runtime_bridge::active_sub_session_is_background_running(&state));
+
+    // 2. 运行态跃迁为 Failed 后，sync_active_sub_session_detail 自动原地刷新占位摘要且解除运行锁
+    state.subagent_runs[0].status = SubagentRunStatus::Failed;
+    state.subagent_runs[0].error = Some("provider timeout".to_string());
+    assert!(crate::tui::runtime_bridge::sync_active_sub_session_detail(
+        &mut state,
+        &control_plane,
+        &in_flight,
+    ));
+    assert!(state.messages[0].content.contains("provider timeout"));
+    assert!(!crate::tui::runtime_bridge::active_sub_session_is_background_running(&state));
+
+    // 3. 嵌套切换到第二个未落盘子会话后，return_session_id 仍保真为主会话，且即使主会话未落盘也能成功返回
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &control_plane,
+        "subagent-wait-2",
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert_eq!(state.return_session_id.as_deref(), Some("unpersisted-main"));
+    assert!(crate::tui::runtime_bridge::return_to_main_session(
+        &mut state,
+        &control_plane,
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert_eq!(state.session_id, "unpersisted-main");
+    assert!(state.sub_session.is_none());
+    assert!(state.return_session_id.is_none());
+}
+
+#[test]
+fn pr252_r2_sync_detail_clears_placeholder_preserves_modal_and_stops_polling() {
+    use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
+    use pony_agent_core::agent::tools::SubagentRunStatus;
+
+    let main_id = "r2-main-session".to_string();
+    let sub_id = "r2-sub-hydrate".to_string();
+
+    // 1. 初始未落盘：先进入占位态
+    let empty_cp = pony_agent_core::agent::control_plane::HostControlPlane::new();
+    let goal_cancel = crate::GoalRoundCancelToken::new();
+    let in_flight = crate::tui::runtime_bridge::TurnLoopInFlightRegistry::default();
+    let mut state = TuiState::default();
+    state.session_id = main_id.clone();
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: sub_id.clone(),
+        description: "异步分析子代理".to_string(),
+        status: SubagentRunStatus::Running,
+        error: None,
+        started_at_ms: 1,
+        finished_at_ms: None,
+    }];
+
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &empty_cp,
+        &sub_id,
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert!(
+        state
+            .sub_session
+            .as_ref()
+            .is_some_and(|s| s.showing_placeholder),
+        "未落盘子会话进入后必须标记 showing_placeholder = true"
+    );
+    assert!(state.messages[0].content.contains("正在运行中"));
+
+    // 2. 模拟用户打开一个模态面板，且子会话已完成落盘
+    state.mode = InteractionMode::ShortcutsHelp;
+    let saved_status = state.status_text.clone();
+    let mut store = pony_test_support::memory_only_session_store();
+    store
+        .append_turn_fallible(Some(&sub_id), "子任务指令", "子任务结论已落盘", None, Vec::new())
+        .expect("预置已落盘子会话");
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(store)
+        .build();
+    let hydrated_cp = HostControlPlaneBuilder::new().runtime(runtime).build();
+
+    assert!(crate::tui::runtime_bridge::sync_active_sub_session_detail(
+        &mut state,
+        &hydrated_cp,
+        &in_flight,
+    ));
+    assert!(
+        !state
+            .sub_session
+            .as_ref()
+            .is_some_and(|s| s.showing_placeholder),
+        "落盘回填后必须清除 showing_placeholder 标记"
+    );
+    assert!(
+        !state
+            .messages
+            .iter()
+            .any(|m| m.content.contains("正在运行中")),
+        "原地回填必须先清空旧占位消息，不得残留到 messages[0]: {:?}",
+        state.messages
+    );
+    assert!(state.messages.iter().any(|m| m.content.contains("子任务结论已落盘")));
+    assert_eq!(state.mode, InteractionMode::ShortcutsHelp, "原地回填不得关闭当前打开的模态面板");
+    assert_eq!(state.status_text, saved_status, "原地回填不得用 Resumed 覆写子会话状态栏");
+
+    // 3. 再次调用 sync_active_sub_session_detail 必须返回 false（无自旋重刷）
+    assert!(!crate::tui::runtime_bridge::sync_active_sub_session_detail(
+        &mut state,
+        &hydrated_cp,
+        &in_flight,
+    ));
+}
+
+#[test]
+fn pr252_r3_sync_detail_skips_when_turn_loop_in_flight_even_if_not_streaming() {
+    use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
+    use pony_agent_core::agent::tools::SubagentRunStatus;
+
+    let main_id = "r3-main-session".to_string();
+    let sub_id = "r3-sub-in-flight".to_string();
+    let empty_cp = pony_agent_core::agent::control_plane::HostControlPlane::new();
+    let goal_cancel = crate::GoalRoundCancelToken::new();
+    let in_flight = crate::tui::runtime_bridge::TurnLoopInFlightRegistry::default();
+    let mut state = TuiState::default();
+    state.session_id = main_id;
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: sub_id.clone(),
+        description: "跨轮在飞子代理".to_string(),
+        status: SubagentRunStatus::Running,
+        error: None,
+        started_at_ms: 1,
+        finished_at_ms: None,
+    }];
+
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &empty_cp,
+        &sub_id,
+        &goal_cancel,
+        &in_flight,
+    ));
+    let before_messages: Vec<String> = state.messages.iter().map(|m| m.content.clone()).collect();
+
+    let mut store = pony_test_support::memory_only_session_store();
+    store
+        .append_turn_fallible(Some(&sub_id), "子任务指令", "落盘快照消息", None, Vec::new())
+        .expect("预置已落盘子会话");
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(store)
+        .build();
+    let hydrated_cp = HostControlPlaneBuilder::new().runtime(runtime).build();
+
+    // 模拟跨轮假阴性窗口：is_streaming == false，但 turn_loop_in_flight 仍登记该会话在飞
+    state.is_streaming = false;
+    in_flight.lock().unwrap().insert(sub_id.clone());
+    assert!(
+        !crate::tui::runtime_bridge::sync_active_sub_session_detail(
+            &mut state,
+            &hydrated_cp,
+            &in_flight,
+        ),
+        "在飞轮次窗口内即使 is_streaming=false 也不得触发破坏性 mem::take + hydrate"
+    );
+    let after_messages: Vec<String> = state.messages.iter().map(|m| m.content.clone()).collect();
+    assert_eq!(after_messages, before_messages, "在飞窗口内 state.messages 必须逐字不变");
+    assert!(
+        state.sub_session.as_ref().is_some_and(|s| s.showing_placeholder),
+        "被在飞守卫拦截时必须保留 showing_placeholder = true 供终态后刷新"
+    );
+
+    // 轮次真正结束后解除在飞登记，下一次 tick 可正常完成落盘回填
+    in_flight.lock().unwrap().remove(&sub_id);
+    assert!(crate::tui::runtime_bridge::sync_active_sub_session_detail(
+        &mut state,
+        &hydrated_cp,
+        &in_flight,
+    ));
+    assert!(state.messages.iter().any(|m| m.content.contains("落盘快照消息")));
+    assert!(!state.sub_session.as_ref().is_some_and(|s| s.showing_placeholder));
 }

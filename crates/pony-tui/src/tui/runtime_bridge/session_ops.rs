@@ -680,15 +680,20 @@ pub(crate) fn enter_sub_session_at(
         name: candidate.name.clone(),
         role: candidate.role.clone(),
         position: Some((index + 1, candidates.len())),
+        showing_placeholder: false,
     };
 
+    let preserved_subagent_runs = state.subagent_runs.clone();
     state.mode = InteractionMode::Normal;
     state.agent_roster_state = None;
     // 统一收口：停旧会话续轮 → 复位作用域 → hydrate（含 goal）。
     switch_session_scope(state, control_plane, &session_id, goal_cancel);
-    // 作用域复位会清空这两个字段，故在其后写回（保留最初的主会话 id）。
+    // 作用域复位会清空这些归属主会话的视图字段，故在其后写回（保留最初的主会话 id 与子智能体运行表）。
     state.return_session_id = Some(main_session_id);
     state.sub_session = Some(context);
+    if state.subagent_runs.is_empty() && !preserved_subagent_runs.is_empty() {
+        state.subagent_runs = preserved_subagent_runs;
+    }
     // 契约 §6.2：换会话即重建面板 —— 旧会话的面板必须收掉，新会话的未决 Ask 必须立刻出现。
     let _ = sync_pending_control_request(state, control_plane);
     let is_subagent = candidate.role == "subagent";
@@ -761,13 +766,106 @@ fn enter_unpersisted_sub_session(
 ) {
     let candidates = [candidate];
     enter_sub_session_at(state, control_plane, &candidates, 0, goal_cancel);
+    // P2-1：未落盘入口不显示误导性的 `1/1` 序号徽标。
+    if let Some(sub) = state.sub_session.as_mut() {
+        sub.position = None;
+    }
     if state.messages.is_empty() {
         state.messages.push(ChatMessage {
             role: MessageRole::System,
             content: fallback_detail,
             timestamp_ms: now_epoch_ms(),
         });
+        if let Some(sub) = state.sub_session.as_mut() {
+            sub.showing_placeholder = true;
+        }
+        state.invalidate_render_cache();
     }
+}
+
+/// P1-3：当前是否停留在正在后台运行/待审批的子智能体会话详情页（禁止普通文本提交，防并发写同一会话）。
+pub(crate) fn active_sub_session_is_background_running(state: &TuiState) -> bool {
+    if state.sub_session.is_none() {
+        return false;
+    }
+    find_subagent_view_row(state, &state.session_id).is_some_and(|row| {
+        matches!(
+            row.status,
+            pony_agent_core::agent::tools::SubagentRunStatus::Running
+                | pony_agent_core::agent::tools::SubagentRunStatus::WaitingApproval
+        )
+    })
+}
+
+/// P1-2：当用户停留在未落盘/占位态的子会话详情页时，自动检测落盘或状态跃迁并原地刷新，避免永久卡在占位文案。
+pub(crate) fn sync_active_sub_session_detail(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    turn_loop_in_flight: &TurnLoopInFlightRegistry,
+) -> bool {
+    let showing_placeholder = state
+        .sub_session
+        .as_ref()
+        .is_some_and(|sub| sub.showing_placeholder);
+    if !showing_placeholder
+        || state.is_streaming
+        || is_turn_loop_in_flight(turn_loop_in_flight, &state.session_id)
+    {
+        return false;
+    }
+    let sid = state.session_id.clone();
+    let _ = control_plane.hydrate_session(&sid);
+    let runtime_view = control_plane.load_session_runtime_view(
+        pony_agent_core::agent::control_plane::SessionRuntimeViewQuery {
+            session_id: Some(sid.clone()),
+            turn_id: None,
+            node_id: None,
+            run_id: None,
+        },
+    );
+    if !runtime_view.session.history.is_empty() || !runtime_view.message_state.messages.is_empty() {
+        let prev_mode = state.mode.clone();
+        let prev_status_text = state.status_text.clone();
+        let prev_messages = std::mem::take(&mut state.messages);
+        state.invalidate_render_cache();
+        hydrate_state_from_session(state, control_plane, &sid);
+        state.mode = prev_mode;
+        state.status_text = prev_status_text;
+        if state.messages.is_empty() {
+            state.messages = prev_messages;
+            state.invalidate_render_cache();
+            return false;
+        }
+        if let Some(sub) = state.sub_session.as_mut() {
+            sub.showing_placeholder = false;
+        }
+        state.invalidate_render_cache();
+        return true;
+    }
+    if let Some(row) = find_subagent_view_row(state, &sid) {
+        let label = state
+            .sub_session
+            .as_ref()
+            .map(|s| s.name.clone())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| row.description.clone());
+        let latest = format_subagent_detail_fallback(&label, &row);
+        if state.messages.is_empty() {
+            state.messages.push(ChatMessage {
+                role: MessageRole::System,
+                content: latest,
+                timestamp_ms: now_epoch_ms(),
+            });
+            state.invalidate_render_cache();
+            return true;
+        }
+        if state.messages[0].content != latest {
+            state.messages[0].content = latest;
+            state.invalidate_render_cache();
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn enter_teammate_session(
@@ -780,11 +878,18 @@ pub(crate) fn enter_teammate_session(
     if sub_session_switch_blocked(state, turn_loop_in_flight) {
         return false;
     }
+    let host_sid = effective_host_session_id(state);
     let roster_entry = state
         .agent_roster_state
         .as_ref()
         .and_then(|roster| roster.entries.iter().find(|e| e.target == target))
-        .cloned();
+        .cloned()
+        .or_else(|| {
+            agent_roster_state_for_session(host_sid)
+                .entries
+                .into_iter()
+                .find(|e| e.target == target)
+        });
     let known_session_id = roster_entry
         .as_ref()
         .and_then(|e| e.session_id.clone())
@@ -798,6 +903,28 @@ pub(crate) fn enter_teammate_session(
         .position(|candidate| candidate.target == target)
     {
         enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
+        if state.messages.is_empty() {
+            if let Some(entry) = roster_entry {
+                let status_label = entry.status.trim();
+                let detail = if status_label.is_empty() {
+                    format!("队友 {}（{}）当前暂无已落盘对话记录。", entry.target, entry.role)
+                } else {
+                    format!(
+                        "队友 {}（{}）当前状态：{}（暂无已落盘对话记录）。",
+                        entry.target, entry.role, status_label
+                    )
+                };
+                state.messages.push(ChatMessage {
+                    role: MessageRole::System,
+                    content: detail,
+                    timestamp_ms: now_epoch_ms(),
+                });
+                if let Some(sub) = state.sub_session.as_mut() {
+                    sub.showing_placeholder = true;
+                }
+                state.invalidate_render_cache();
+            }
+        }
         return true;
     }
     if let (Some(entry), Some(session_id)) = (roster_entry, known_session_id.clone()) {
@@ -865,6 +992,10 @@ pub(crate) fn enter_subagent_session(
                     content: format_subagent_detail_fallback(label, run),
                     timestamp_ms: now_epoch_ms(),
                 });
+                if let Some(sub) = state.sub_session.as_mut() {
+                    sub.showing_placeholder = true;
+                }
+                state.invalidate_render_cache();
             }
         }
         return true;
@@ -954,6 +1085,7 @@ pub(crate) fn open_or_toggle_task_center_tab(
     projection::sync_drawer_sources(state, control_plane);
     state.refresh_agent_roster();
     state.task_center = Some(TaskCenterState::open_tab(tab));
+    state.last_drawer_hit_map = None;
 }
 
 /// 抽屉当前是否在 `Jobs` 页签。
@@ -1099,10 +1231,12 @@ pub(crate) fn return_to_main_session(
         sub_session_notice(state, "没有可返回的主会话（当前已在主会话）");
         return false;
     };
-    if !session_is_loadable(control_plane, &main_session_id) {
-        sub_session_notice(state, &format!("主会话 {main_session_id} 已不可加载"));
+    if main_session_id.trim().is_empty() {
+        sub_session_notice(state, "没有可返回的主会话（主会话标识为空）");
         return false;
     }
+    // P1-4：先 hydrate 主会话；即使主会话尚未落盘（例如首轮异常中止），也允许回到空主会话，避免锁死在子会话。
+    let _ = control_plane.hydrate_session(&main_session_id);
 
     state.mode = InteractionMode::Normal;
     state.agent_roster_state = None;

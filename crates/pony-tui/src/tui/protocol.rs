@@ -572,6 +572,8 @@ pub struct SubSessionContext {
     pub role: String,
     /// 候选序列中的 1-based 位置与总数；无法定位时 `None`（徽标省略序号）。
     pub position: Option<(usize, usize)>,
+    /// 当前消息区展示的是尚未落盘时的回退占位文案，需要随后台落盘自动原地刷新一次。
+    pub showing_placeholder: bool,
 }
 
 /// 子会话切换方向（Ctrl+←=Prev / Ctrl+→=Next）。

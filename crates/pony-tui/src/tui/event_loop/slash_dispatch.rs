@@ -385,6 +385,17 @@ if !input.is_empty() {
         return KeyFlow::ContinueLoop;
     }
 
+    // P1-3：当前停留在后台运行/待审批的子智能体会话详情页时，禁止提交普通文本，避免与后台子智能体并发写同一会话。
+    if crate::tui::runtime_bridge::active_sub_session_is_background_running(&ctx.state) {
+        ctx.state.set_input(&input);
+        ctx.state
+            .set_status_notice("该子智能体正在后台运行中，暂不可发送新消息");
+        ctx.queue_dispatch_deadline = None;
+        ctx.queue_dispatch_payload = None;
+        ctx.dirty = true;
+        return KeyFlow::ContinueLoop;
+    }
+
     // 预先检查当前 provider 是否有 API key
     let prov_id = resolve_active_provider_id(&ctx.state)
         .unwrap_or_else(|| ctx.state.current_provider_id.clone());
