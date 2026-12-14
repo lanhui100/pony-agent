@@ -353,10 +353,16 @@ function applyEvent(state, event, batch) {
       if (event.description !== undefined) row.description = event.description;
       if (event.priority !== undefined) row.priority = event.priority;
       if (event.depends_on !== undefined) {
-        // 空数组 = 显式清空依赖边；有值时按去重写入。
-        const deps = [...new Set(event.depends_on)];
-        if (deps.length) row.depends_on = deps;
-        else delete row.depends_on;
+        if (row.status === 'done') {
+          problems.push(`已闭环任务不得修改 depends_on：${event.id}`);
+        } else if (!Array.isArray(event.depends_on)) {
+          problems.push(`annotate(${event.id}) 的 depends_on 必须是数组`);
+        } else {
+          // 空数组 = 显式清空依赖边；有值时按去重写入。
+          const deps = [...new Set(event.depends_on)];
+          if (deps.length) row.depends_on = deps;
+          else delete row.depends_on;
+        }
       }
       row.updated_at = at;
       break;
@@ -522,19 +528,7 @@ export function validateTask(row, { archived = false } = {}) {
     }
   }
   if (row.write_scopes !== undefined) {
-    const scopes = row.write_scopes;
-    if (!Array.isArray(scopes) || scopes.some(scope => typeof scope !== 'string' || !scope.trim())) {
-      errors.push('write_scopes 必须是非空路径字符串数组');
-    } else {
-      if (new Set(scopes).size !== scopes.length) errors.push('write_scopes 不得重复');
-      for (const scope of scopes) {
-        if (scope.trim() !== scope || scope.startsWith('/') || scope === '.' || scope === './') {
-          errors.push(`write_scopes 含非法路径 \`${scope}\`（须为仓内相对路径）`);
-        } else if (scope.split('/').includes('..')) {
-          errors.push(`write_scopes 不得含 \`..\` 段（\`${scope}\`）：越出仓库根的路径无法按段判定交集`);
-        }
-      }
-    }
+    errors.push(...validateWriteScopes(row.write_scopes));
   }
   if (row.status === 'in_progress') {
     if (typeof row.owner !== 'string' || !row.owner.trim()) errors.push('in_progress 必填 owner');
@@ -552,6 +546,41 @@ export function validateTask(row, { archived = false } = {}) {
   return errors;
 }
 
+function validateWriteScopes(scopes) {
+  const errors = [];
+  if (!Array.isArray(scopes) || scopes.some(scope => typeof scope !== 'string' || !scope.trim())) {
+    errors.push('write_scopes 必须是非空路径字符串数组');
+    return errors;
+  }
+  const normalizedScopes = scopes.map((item) => (typeof item === 'string' ? item.replace(/\\/g, '/') : item));
+  if (new Set(normalizedScopes).size !== normalizedScopes.length) errors.push('write_scopes 不得重复');
+  for (const scope of scopes) {
+    const norm = scope.replace(/\\/g, '/');
+    const segs = norm.split('/');
+    if (
+      scope.trim() !== scope ||
+      norm.startsWith('/') ||
+      /^[A-Za-z]:/.test(norm) ||
+      norm === '.' ||
+      norm === './' ||
+      segs.some(seg => seg === '' || seg === '.')
+    ) {
+      errors.push(`write_scopes 含非法路径 \`${scope}\`（须为规范仓内相对路径）`);
+    } else if (segs.includes('..')) {
+      errors.push(`write_scopes 不得含 \`..\` 段（\`${scope}\`）：越出仓库根的路径无法按段判定交集`);
+    }
+  }
+  return errors;
+}
+
+function depsOf(row) {
+  return Array.isArray(row?.depends_on) ? row.depends_on : [];
+}
+
+function scopesOf(row) {
+  return Array.isArray(row?.write_scopes) ? row.write_scopes : [];
+}
+
 // ───────────────────────────── 依赖图（调度面） ─────────────────────────────
 
 /**
@@ -563,7 +592,7 @@ export function validateDependencyGraph(rows) {
   const byId = rows instanceof Map ? rows : new Map([...rows].map(row => [row.id, row]));
   const problems = [];
   for (const row of byId.values()) {
-    for (const dep of row.depends_on ?? []) {
+    for (const dep of depsOf(row)) {
       if (dep === row.id) problems.push(`${row.id} 依赖自引用`);
       else if (!byId.has(dep)) problems.push(`${row.id} 依赖不存在的任务 ${dep}（悬空引用）`);
     }
@@ -580,7 +609,7 @@ export function validateDependencyGraph(rows) {
     }
     color.set(id, GREY);
     stack.push(id);
-    for (const dep of byId.get(id)?.depends_on ?? []) {
+    for (const dep of depsOf(byId.get(id))) {
       if (byId.has(dep)) visit(dep);
     }
     stack.pop();
@@ -590,14 +619,20 @@ export function validateDependencyGraph(rows) {
   return [...new Set(problems)];
 }
 
-/** 写域是否重叠：按路径段边界判定（`src/app` 与 `src/app2` 不相交），支持 `/**` 后缀。 */
+/** 写域是否重叠：按路径段边界判定（`src/app` 与 `src/app2` 不相交），对通配段保守截断至首个通配段之前。 */
 export function scopesOverlap(a, b) {
-  // 先去尾斜杠再去 `/**`：`src/a/**/` 与 `src/a/**` 必须归一到同一形态，否则假阴性。
-  const norm = scope => String(scope).replace(/\\/g, '/').replace(/^\.\//, '')
-    .replace(/\/+$/, '').replace(/\/\*\*$/, '');
+  const norm = scope => {
+    const segs = String(scope).trim().replace(/\\/g, '/').split('/').filter(seg => seg !== '' && seg !== '.');
+    const prefix = [];
+    for (const seg of segs) {
+      if (seg.includes('*') || seg.includes('?') || seg.includes('[') || seg.includes('{')) break;
+      prefix.push(seg);
+    }
+    return prefix.join('/');
+  };
   const x = norm(a);
   const y = norm(b);
-  if (!x || !y) return true; // 根/空路径 = 全域
+  if (!x || !y) return true; // 根/空/顶层通配 = 全域
   return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
 }
 
@@ -614,7 +649,7 @@ function reaches(rows, from, target) {
     if (current === target) return true;
     if (seen.has(current)) continue;
     seen.add(current);
-    for (const dep of rows.get(current)?.depends_on ?? []) stack.push(dep);
+    for (const dep of depsOf(rows.get(current))) stack.push(dep);
   }
   return false;
 }
@@ -631,14 +666,18 @@ function byPriorityThenId(a, b) {
 }
 
 /**
- * 只读波次计划：fold → `todo` 且依赖全 `done` → 拓扑分层 → 按 `maxParallel` 与写域分组。
+ * 只读波次计划：fold → 同面 `todo`（依赖已 `done` 或在本次计划面内）→ 拓扑分层 → 按 `maxParallel` 与写域分组。
  *
  * 不写账本、不 spawn、不建 worktree：派发属 Lead / dev-team 的职责（见 ADR 2026-12-13）。
- * `write_scopes` 缺失的任务按「写域未知」处理——独占一个波次，避免与任何任务并波。
+ * `write_scopes` 缺失的任务按「写域未知」处理——独占一个波次，且在存在任意在飞任务时暂不排波，避免误并。
  */
 export function planDispatch(paths, { surface, maxParallel = 1, isolation = 'shared' } = {}) {
+  const model = readModel(paths);
   const state = fold(paths);
   const problems = [...state.problems, ...validateDependencyGraph(state.rows)];
+  if (model !== MODEL && model !== 'v2') {
+    problems.unshift('账本未启用（缺 backlog/MODEL 与 tasks.jsonl）');
+  }
   const limit = Math.max(1, Math.trunc(Number(maxParallel)) || 1);
   const scope = surface ? sanitizeSurface(surface) : undefined;
   const inScope = row => !scope || row._surface === scope;
@@ -646,15 +685,25 @@ export function planDispatch(paths, { surface, maxParallel = 1, isolation = 'sha
   const doneIds = new Set(rows.filter(row => row.status === 'done').map(row => row.id));
   const todo = rows.filter(row => row.status === 'todo' && inScope(row));
   const inFlight = rows.filter(row => row.status === 'in_progress' && inScope(row));
+  // 仓库文件系统跨发布面共享：在飞写域冲突判定必须覆盖全仓所有 in_progress 任务，并合并 write_scopes 与 touched_paths。
+  const allInFlight = rows.filter(row => row.status === 'in_progress');
   const blocked = [];
   const ready = new Map();
   const todoIds = new Set(todo.map(row => row.id));
   for (const row of todo) {
     // 依赖只要「已 done」或「在本次 todo 集内」就可排进计划（跨波链路），
     // 其余（在飞 / 别的面 / 悬空）只能等，落 blocked 并写明原因。
-    const waiting = (row.depends_on ?? []).filter(dep => !doneIds.has(dep) && !todoIds.has(dep));
+    const waiting = depsOf(row).filter(dep => !doneIds.has(dep) && !todoIds.has(dep));
     if (waiting.length) {
-      blocked.push({ id: row.id, priority: row.priority, waiting_on: waiting, reason: '依赖不在本次计划面内（在飞任务或跨面任务）' });
+      const hasDangling = waiting.some(dep => !state.rows.has(dep));
+      blocked.push({
+        id: row.id,
+        priority: row.priority,
+        waiting_on: waiting,
+        reason: hasDangling
+          ? '依赖指向不存在的任务（悬空引用，见 problems）'
+          : '依赖不在本次计划面内（在飞任务或跨面任务）'
+      });
     } else {
       ready.set(row.id, row);
     }
@@ -663,20 +712,30 @@ export function planDispatch(paths, { surface, maxParallel = 1, isolation = 'sha
   const waves = [];
   const scheduled = new Set();
   let remaining = [...ready.values()];
-  const inFlightScopes = inFlight.flatMap(row => row.write_scopes ?? []);
+  const inFlightScopes = allInFlight.flatMap(row => {
+    const merged = [
+      ...scopesOf(row),
+      ...(Array.isArray(row.touched_paths) ? row.touched_paths : [])
+    ];
+    return merged.length ? merged : ['']; // 无声明写域与 touched_paths 的在飞任务按全域占用处理
+  });
   while (remaining.length) {
     const candidates = remaining
-      .filter(row => (row.depends_on ?? []).every(dep => doneIds.has(dep) || scheduled.has(dep)))
+      .filter(row => depsOf(row).every(dep => doneIds.has(dep) || scheduled.has(dep)))
       .sort(byPriorityThenId);
     if (!candidates.length) break; // 剩余任务互相等待（环/跨面依赖），由 problems 与 blocked 暴露
     const wave = [];
     const usedScopes = [...inFlightScopes];
     for (const row of candidates) {
       if (wave.length >= limit) break;
-      const scopes = row.write_scopes ?? [];
+      const scopes = scopesOf(row);
       if (!scopes.length) {
-        if (wave.length === 0) wave.push(row); // 写域未知 → 独占本波
-        break;
+        if (allInFlight.length > 0) continue; // 存在在飞任务时，写域未知任务不得并波
+        if (wave.length === 0) {
+          wave.push(row); // 写域未知 → 独占本波
+          break;
+        }
+        continue; // 本波已有带写域任务，跳过未知写域项，避免饿死后续不相交任务
       }
       if (scopes.some(s => usedScopes.some(u => scopesOverlap(s, u)))) continue;
       wave.push(row);
@@ -691,20 +750,23 @@ export function planDispatch(paths, { surface, maxParallel = 1, isolation = 'sha
         priority: row.priority,
         title: row.title,
         surface: row._surface,
-        depends_on: row.depends_on ?? [],
-        write_scopes: row.write_scopes ?? []
+        depends_on: depsOf(row),
+        write_scopes: scopesOf(row)
       }))
     });
     remaining = remaining.filter(row => !scheduled.has(row.id));
   }
   for (const row of remaining) {
-    const waiting = (row.depends_on ?? []).filter(dep => !scheduled.has(dep));
+    const waiting = depsOf(row).filter(dep => !doneIds.has(dep) && !scheduled.has(dep));
+    const unknownScopeWithInFlight = scopesOf(row).length === 0 && allInFlight.length > 0;
     blocked.push({
       id: row.id,
       priority: row.priority,
       ...(waiting.length
         ? { waiting_on: waiting, reason: '前序任务未能排进本次计划（自身被阻塞或不在本面），需先解决其阻塞' }
-        : { reason: '与在飞任务的写域冲突或依赖不可达（见 problems）' })
+        : unknownScopeWithInFlight
+          ? { reason: '写域未知且当前存在在飞任务，暂不并波（补齐 write_scopes 或等待在飞任务结束）' }
+          : { reason: '与在飞任务的写域冲突或依赖不可达（见 problems）' })
     });
   }
 
@@ -874,6 +936,10 @@ export function recordTask(paths, { category, priority = 'P1', title, descriptio
   if (!fingerprint || !fingerprint.trim()) throw new Error('fingerprint 必填（用于去重）');
   const deps = [...new Set(dependsOn)];
   const scopes = [...new Set(writeScopes)];
+  if (scopes.length) {
+    const scopeErrors = validateWriteScopes(scopes);
+    if (scopeErrors.length) throw new Error(`write_scopes 非法：${scopeErrors.join('；')}`);
+  }
   const state = fold(paths);
   const missing = deps.filter(dep => !state.rows.has(dep));
   if (missing.length) {
@@ -884,7 +950,8 @@ export function recordTask(paths, { category, priority = 'P1', title, descriptio
     row.metadata?.fingerprint === fingerprint && (row.status === 'todo' || row.status === 'in_progress'));
   if (existing) {
     const { batchId } = appendEvent(paths, { kind: 'dedup', at: now, id: existing.id, ...(context ? { context } : {}) }, { surface });
-    return { type: 'dedup', row: existing, batchId };
+    const ignoredSchedulingFields = deps.length > 0 || scopes.length > 0;
+    return { type: 'dedup', row: existing, batchId, ignoredSchedulingFields };
   }
   const row = {
     id: allocateId(state),
@@ -944,12 +1011,15 @@ export function annotateTask(paths, { id, description, priority, dependsOn, surf
     throw new Error('annotate 至少提供 --description、--priority 或 --depends-on');
   }
   if (priority !== undefined && !PRIORITIES.includes(priority)) throw new Error(`priority 必须是 ${PRIORITIES.join('|')}`);
+  let normalizedDeps;
   if (dependsOn !== undefined) {
-    if (dependsOn.some(dep => !ID_RE.test(dep))) throw new Error('depends_on 含非法 ID');
-    const missing = dependsOn.filter(dep => !state.rows.has(dep));
+    if (row.status === 'done') throw new Error(`${id} 已闭环（done 是终态，不得修改 depends_on）`);
+    normalizedDeps = [...new Set(dependsOn)];
+    if (normalizedDeps.some(dep => !ID_RE.test(dep))) throw new Error('depends_on 含非法 ID');
+    const missing = normalizedDeps.filter(dep => !state.rows.has(dep));
     if (missing.length) throw new Error(`depends_on 指向不存在的任务：${missing.join(', ')}`);
-    if (dependsOn.includes(id)) throw new Error('depends_on 不得自引用');
-    const cycles = wouldCreateCycle(state.rows, id, dependsOn);
+    if (normalizedDeps.includes(id)) throw new Error('depends_on 不得自引用');
+    const cycles = wouldCreateCycle(state.rows, id, normalizedDeps);
     if (cycles.length) throw new Error(`依赖边会成环：新增前序 ${cycles.join(', ')} 已（直接或间接）依赖 ${id}`);
   }
   const now = new Date().toISOString();
@@ -959,7 +1029,7 @@ export function annotateTask(paths, { id, description, priority, dependsOn, surf
     id,
     ...(description !== undefined ? { description } : {}),
     ...(priority !== undefined ? { priority } : {}),
-    ...(dependsOn !== undefined ? { depends_on: dependsOn } : {})
+    ...(normalizedDeps !== undefined ? { depends_on: normalizedDeps } : {})
   }, { surface });
   return { id, batchId };
 }
@@ -1150,7 +1220,8 @@ export function archiveBatches(paths, { release, before, dryRun = false } = {}) 
 function formatRow(row) {
   const owner = row.owner ? ` @${row.owner}` : '';
   const surface = row._surface && row._surface !== 'legacy' ? ` ·${row._surface}` : '';
-  const deps = row.depends_on?.length ? ` ⟸ ${row.depends_on.join(',')}` : '';
+  const depList = depsOf(row);
+  const deps = depList.length ? ` ⟸ ${depList.join(',')}` : '';
   return `${row.id} [${row.priority}/${row.status}] ${row.category}${owner}${surface}${deps} — ${row.title}`;
 }
 
@@ -1209,6 +1280,9 @@ export function main(argv = process.argv.slice(2)) {
       console.log(res.type === 'dedup'
         ? `[backlog] 去重命中：${res.row.id}（频次 ${res.row.metadata.occurred_count}，批次 ${res.batchId}）`
         : `[backlog] 已登记 ${res.row.id}：${res.row.title}（批次 ${res.batchId}）`);
+      if (res.type === 'dedup' && res.ignoredSchedulingFields) {
+        console.log('[backlog] 提示：去重命中未修改原任务 depends_on/write_scopes，如需更新请用 annotate');
+      }
       console.log(`[backlog] 记得把 backlog/log/${res.batchId}.jsonl 与本 PR 一起提交`);
       return 0;
     }
@@ -1302,12 +1376,15 @@ export function main(argv = process.argv.slice(2)) {
         return 2;
       }
       const known = new Set(['--surface', '--max-parallel', '--isolation']);
+      const seen = new Set();
       for (let i = 0; i < rest.length; i += 1) {
         const token = rest[i];
-        if (!known.has(token) || rest[i + 1] === undefined || rest[i + 1].startsWith('--')) {
+        const val = rest[i + 1];
+        if (!known.has(token) || seen.has(token) || val === undefined || !val.trim() || val.startsWith('--')) {
           console.error(usage);
           return 2;
         }
+        seen.add(token);
         i += 1;
       }
       const rawParallel = arg('max-parallel', '1');
