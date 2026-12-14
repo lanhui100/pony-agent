@@ -691,10 +691,10 @@ describe('PR #250 对抗审核回归（depends_on / scopesOverlap / in_flight �
   it('手写非法非数组 depends_on 时 fold/lint/dispatch 报结构化 problem 而不抛 TypeError', () => {
     seedV3();
     const a = recordTask(paths, { category: 'Task', title: 'a', fingerprint: 'f-a', surface: 'core' });
-    const badLog = path.join(paths.logsDir, '20261213T235959Z-core-bad1.jsonl');
+    const badLog = path.join(paths.logsDir, '99991231T235959Z-core-bad1.jsonl');
     fs.writeFileSync(badLog, [
-      JSON.stringify({ kind: 'batch.start', model: 'backlog-v3', batch_id: '20261213T235959Z-core-bad1', surface: 'core', created_at: '2026-12-13T23:59:59Z' }),
-      JSON.stringify({ kind: 'annotate', at: '2026-12-13T23:59:59.500Z', id: a.row.id, depends_on: 'B002' })
+      JSON.stringify({ kind: 'batch.start', model: 'backlog-v3', batch_id: '99991231T235959Z-core-bad1', surface: 'core', created_at: '9999-12-31T23:59:59Z' }),
+      JSON.stringify({ kind: 'annotate', at: '9999-12-31T23:59:59.500Z', id: a.row.id, depends_on: 'B002' })
     ].join('\n') + '\n');
     const plan = planDispatch(paths, { surface: 'core', maxParallel: 2 });
     expect(plan.problems.some(msg => msg.includes('depends_on 必须是数组'))).toBe(true);
