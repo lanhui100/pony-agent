@@ -1,0 +1,2 @@
+{"kind":"batch.start","model":"backlog-v3","batch_id":"20261214T131151Z-cli-1616","surface":"cli","created_at":"2026-12-14T13:11:51.577Z"}
+{"kind":"resolve","at":"2026-12-14T13:11:51.671Z","id":"B1797220819699","evidence":"Switched scripts/pr-review.mjs to ponycli --output-format json --quiet --no-persist single ResultEnvelope mode with strict Fail-Closed validation and E2E tests"}
