@@ -287,3 +287,108 @@ fn c7_summary_line_does_not_reuse_diagnostic_probe_prefix() {
         "C7：汇总行必须承载自身统计字段，实际 = {summary:?}"
     );
 }
+
+// ── B1797239027843：空 SSE 流可重试/可换手与负例护栏 ─────────────────────────
+
+#[test]
+fn empty_sse_stream_with_data_frames_classifies_as_retryable_and_failover_eligible() {
+    let raw_sse = concat!(
+        r#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"","arguments":""}}]}}]}"#,
+        "\n\n",
+        "data: [DONE]\n\n"
+    );
+    let mut deltas = Vec::new();
+    let err = collect_openai_sse_message_from_reader(
+        std::io::Cursor::new(raw_sse.as_bytes()),
+        "https://api.example.com/v1/chat/completions",
+        &mut |chunk| deltas.push(chunk),
+    )
+    .expect_err("有 data 帧但零文本且无有效工具调用必须返回空流错误");
+
+    assert!(
+        err.contains("未提取到文本内容"),
+        "空 SSE 流错误必须包含 `未提取到文本内容`，实际 = {err:?}"
+    );
+    let wrapped = format!(
+        "解析 provider SSE 流失败: {err}; elapsed=15ms; endpoint=https://api.example.com/v1/chat/completions"
+    );
+
+    let policy = crate::retry::ProviderRetryPolicy::new(crate::retry::BackoffConfig::default());
+    for candidate in [&err, &wrapped] {
+        let kind = policy.classify(candidate);
+        assert!(
+            matches!(kind, crate::retry::FailureKind::TransientRetryable { .. }),
+            "空 SSE 流错误必须判为 TransientRetryable: {candidate} -> {kind:?}"
+        );
+        assert_eq!(
+            crate::retry::classify_error_class(candidate),
+            "network",
+            "空 SSE 流错误应归为 network 类: {candidate}"
+        );
+        assert!(
+            crate::retry::failover_eligible(candidate),
+            "空 SSE 流错误必须允许换手: {candidate}"
+        );
+    }
+}
+
+#[test]
+fn malformed_sse_chunk_json_error_stays_non_retryable() {
+    let raw_sse = "data: {not-valid-json\n\ndata: [DONE]\n\n";
+    let mut deltas = Vec::new();
+    let err = collect_openai_sse_message_from_reader(
+        std::io::Cursor::new(raw_sse.as_bytes()),
+        "https://api.example.com/v1/chat/completions",
+        &mut |chunk| deltas.push(chunk),
+    )
+    .expect_err("畸形 JSON SSE chunk 必须返回解析错误");
+
+    let wrapped = format!(
+        "解析 provider SSE 流失败: {err}; elapsed=15ms; endpoint=https://api.example.com/v1/chat/completions"
+    );
+    let policy = crate::retry::ProviderRetryPolicy::new(crate::retry::BackoffConfig::default());
+    for candidate in [&err, &wrapped] {
+        let kind = policy.classify(candidate);
+        assert!(
+            matches!(kind, crate::retry::FailureKind::NonRetryable { .. }),
+            "真实畸形 SSE JSON 解析错误必须保持 NonRetryable: {candidate} -> {kind:?}"
+        );
+        assert!(
+            !crate::retry::failover_eligible(candidate),
+            "真实畸形 SSE JSON 解析错误不得触发换手: {candidate}"
+        );
+    }
+}
+
+#[test]
+fn pure_reasoning_with_empty_name_non_empty_args_tool_call_keeps_repair_path() {
+    let raw_sse = concat!(
+        r#"data: {"choices":[{"delta":{"reasoning_content":"let me read the file"}}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_repair_1","function":{"name":"","arguments":"{\"path\":\"src/lib.rs\"}"}}]}}]}"#,
+        "\n\n",
+        "data: [DONE]\n\n"
+    );
+    let mut deltas = Vec::new();
+    let message = collect_openai_sse_message_from_reader(
+        std::io::Cursor::new(raw_sse.as_bytes()),
+        "https://api.example.com/v1/chat/completions",
+        &mut |chunk| deltas.push(chunk),
+    )
+    .expect("纯 reasoning + 空名非空参数 tool call 必须走既有修复路径，不得误判为空流错误");
+
+    assert!(message.output_text.is_empty());
+    assert_eq!(
+        message.reasoning_content.as_deref(),
+        Some("let me read the file")
+    );
+    assert_eq!(message.tool_calls.len(), 1);
+    assert_eq!(message.tool_calls[0].call_id.as_deref(), Some("call_repair_1"));
+    assert_eq!(message.tool_calls[0].name, "");
+    assert_eq!(
+        message.tool_calls[0].arguments,
+        json!({"path": "src/lib.rs"})
+    );
+}
