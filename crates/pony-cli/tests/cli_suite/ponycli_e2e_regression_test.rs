@@ -882,6 +882,13 @@ fn e2e_provider_short_alias_resolves_without_prefix() {
     );
 }
 
+fn has_session_banner_line(output: &str) -> bool {
+    output.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with("Session") && trimmed.contains('·')
+    })
+}
+
 #[test]
 fn output_format_json_no_persist_and_acp_rejection_e2e() {
     let root = TempDirGuard::new("json-no-persist");
@@ -899,7 +906,7 @@ fn output_format_json_no_persist_and_acp_rejection_e2e() {
     let repl_stdout = String::from_utf8_lossy(&repl_out.stdout);
     let repl_stderr = String::from_utf8_lossy(&repl_out.stderr);
     assert!(
-        !repl_stderr.contains("Session ·"),
+        !has_session_banner_line(&repl_stderr),
         "json mode must suppress `Session ·` chatter on stderr, got: {repl_stderr}"
     );
     let repl_env: serde_json::Value = serde_json::from_str(repl_stdout.trim())
@@ -1081,7 +1088,7 @@ fn output_format_json_real_turn_quiet_persist_failure_and_http_500_e2e() {
     );
     let ok_stderr = String::from_utf8_lossy(&ok_out.stderr);
     assert!(
-        !ok_stderr.contains("Running turn") && !ok_stderr.contains("Session ·"),
+        !ok_stderr.contains("Running turn") && !has_session_banner_line(&ok_stderr),
         "json --quiet must suppress stderr chatter, got: {ok_stderr}"
     );
     assert!(!root.path().join("home").join("pony_agent").exists());
@@ -1273,4 +1280,66 @@ fn output_format_json_stdout_write_failure_dev_full_e2e() {
             );
         }
     }
+}
+
+
+#[test]
+fn output_format_text_quiet_session_banner_control_e2e() {
+    let gw = MockGateway::start();
+    let root = TempDirGuard::new("text-quiet-session-control");
+
+    // Positive control: text mode WITHOUT `-q` must print the `Session  · <id>` banner line.
+    let verbose_out = run_isolated(
+        root.path(),
+        &[
+            "--no-persist",
+            "-g",
+            &gw.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "mock-model",
+            "-p",
+            "hello",
+        ],
+    );
+    assert_eq!(verbose_out.status.code(), Some(0));
+    let combined_default = format!(
+        "{}
+{}",
+        String::from_utf8_lossy(&verbose_out.stdout),
+        String::from_utf8_lossy(&verbose_out.stderr)
+    );
+    assert!(
+        has_session_banner_line(&combined_default),
+        "text mode without -q must emit `Session  ·` banner line, got: {combined_default}"
+    );
+
+    // Negative control: text mode WITH `-q` must suppress the `Session  · <id>` banner line.
+    let quiet_out = run_isolated(
+        root.path(),
+        &[
+            "-q",
+            "--no-persist",
+            "-g",
+            &gw.url,
+            "--api-key",
+            "test-key",
+            "-m",
+            "mock-model",
+            "-p",
+            "hello",
+        ],
+    );
+    assert_eq!(quiet_out.status.code(), Some(0));
+    let combined_quiet = format!(
+        "{}
+{}",
+        String::from_utf8_lossy(&quiet_out.stdout),
+        String::from_utf8_lossy(&quiet_out.stderr)
+    );
+    assert!(
+        !has_session_banner_line(&combined_quiet),
+        "text mode with -q must suppress `Session  ·` banner line, got: {combined_quiet}"
+    );
 }
