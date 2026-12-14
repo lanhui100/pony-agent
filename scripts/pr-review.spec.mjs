@@ -10,10 +10,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildPonycliArgs,
+  computeRetryDelaySecs,
   extractJsonPayload,
   extractReviewTextFromEnvelope,
+  formatStderrExcerpt,
+  isRetryablePonycliExit,
   loadRedlinePatterns,
   matchRedlinePaths,
+  parseNonNegativeInt,
   parseTimeoutSecs,
   renderMarkdownReport,
   resolveMergeDecision,
@@ -416,9 +420,122 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     );
     assert.equal(floodRun.status, 0, floodRun.stderr);
     assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "auto_merge");
+    // 8k. exit=4（ProviderNetwork）自动重试并在第 3 次成功 -> exit 0
+    const counterFile = path.join(tmpRepo, "retry-counter.txt");
+    const retryBin = path.join(tmpRepo, "retry-ponycli.mjs");
+    fs.writeFileSync(
+      retryBin,
+      [
+        `#!${process.execPath}`,
+        'import fs from "node:fs";',
+        'const counterPath = process.env.RETRY_COUNTER_FILE;',
+        'const failCount = Number(process.env.RETRY_FAIL_COUNT || "0");',
+        'const exitCode = Number(process.env.RETRY_EXIT_CODE || "4");',
+        'const prev = fs.existsSync(counterPath) ? Number(fs.readFileSync(counterPath, "utf8")) : 0;',
+        'const cur = prev + 1;',
+        'fs.writeFileSync(counterPath, String(cur), "utf8");',
+        'if (cur <= failCount) {',
+        '  process.stderr.write("otel_init_noise_".repeat(120) + "\\nROOT_CAUSE_HTTP_502_BAD_GATEWAY_ATTEMPT_" + cur + "\\n");',
+        '  process.exit(exitCode);',
+        '}',
+        'const idx = process.argv.indexOf("--result-json");',
+        'const outPath = idx >= 0 ? process.argv[idx + 1] : "";',
+        'const envelope = { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: true, summary: "recovered on retry", blockers: [], notes: [] }) };',
+        'fs.writeFileSync(outPath, JSON.stringify(envelope), "utf8");',
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    fs.chmodSync(retryBin, 0o755);
+
+    fs.rmSync(counterFile, { force: true });
+    const retryPassRun = spawnSync(
+      process.execPath,
+      [
+        SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo,
+        "--ponycli-bin", retryBin, "--max-retries", "2", "--retry-base-delay-secs", "0",
+        "--out-json", outJson,
+      ],
+      { encoding: "utf8", env: { ...process.env, RETRY_COUNTER_FILE: counterFile, RETRY_FAIL_COUNT: "2", RETRY_EXIT_CODE: "4" } },
+    );
+    assert.equal(retryPassRun.status, 0, retryPassRun.stderr);
+    assert.equal(fs.readFileSync(counterFile, "utf8"), "3");
+    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).summary, "recovered on retry");
+
+    // 8l. exit=4 耗尽重试 -> Fail-Closed exit 2，且 stderr 尾部根因必须保留（不被头部噪声淹没）
+    fs.rmSync(counterFile, { force: true });
+    const retryExhaustMd = path.join(tmpRepo, "retry-exhaust.md");
+    const retryExhaustRun = spawnSync(
+      process.execPath,
+      [
+        SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo,
+        "--ponycli-bin", retryBin, "--max-retries", "2", "--retry-base-delay-secs", "0",
+        "--out-markdown", retryExhaustMd,
+      ],
+      { encoding: "utf8", env: { ...process.env, RETRY_COUNTER_FILE: counterFile, RETRY_FAIL_COUNT: "5", RETRY_EXIT_CODE: "4" } },
+    );
+    assert.equal(retryExhaustRun.status, 2);
+    assert.equal(fs.readFileSync(counterFile, "utf8"), "3");
+    const exhaustMdText = fs.readFileSync(retryExhaustMd, "utf8");
+    assert.match(exhaustMdText, /已尝试 3\/3 次/);
+    assert.match(exhaustMdText, /ROOT_CAUSE_HTTP_502_BAD_GATEWAY_ATTEMPT_3/);
+
+    // 8m. 不可重试退出码（exit=7 Timeout / exit=3 Config）不得触发重试，首败即 Fail-Closed
+    for (const nonRetryableCode of ["3", "7"]) {
+      fs.rmSync(counterFile, { force: true });
+      const noRetryRun = spawnSync(
+        process.execPath,
+        [
+          SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo,
+          "--ponycli-bin", retryBin, "--max-retries", "2", "--retry-base-delay-secs", "0",
+        ],
+        { encoding: "utf8", env: { ...process.env, RETRY_COUNTER_FILE: counterFile, RETRY_FAIL_COUNT: "5", RETRY_EXIT_CODE: nonRetryableCode } },
+      );
+      assert.equal(noRetryRun.status, 2);
+      assert.equal(fs.readFileSync(counterFile, "utf8"), "1", `exit=${nonRetryableCode} 不得重试`);
+    }
+
+    // 8n. 退避时间超过剩余超时预算时立即 Fail-Closed，不得无谓 sleep
+    fs.rmSync(counterFile, { force: true });
+    const budgetAbortRun = spawnSync(
+      process.execPath,
+      [
+        SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo,
+        "--ponycli-bin", retryBin, "--timeout-secs", "5", "--max-retries", "2", "--retry-base-delay-secs", "10",
+      ],
+      { encoding: "utf8", env: { ...process.env, RETRY_COUNTER_FILE: counterFile, RETRY_FAIL_COUNT: "5", RETRY_EXIT_CODE: "4" } },
+    );
+    assert.equal(budgetAbortRun.status, 2);
+    assert.equal(fs.readFileSync(counterFile, "utf8"), "1");
+    assert.match(budgetAbortRun.stderr, /剩余超时预算不足以继续重试/);
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
   }
+}
+
+// 9. 重试判定、退避抖动与 stderr 尾部截取单测
+{
+  assert.equal(isRetryablePonycliExit(4), true);
+  for (const code of [0, 1, 2, 3, 5, 6, 7, null, undefined]) {
+    assert.equal(isRetryablePonycliExit(code), false);
+  }
+  assert.equal(computeRetryDelaySecs(1, 0), 0);
+  assert.equal(computeRetryDelaySecs(1, 15, () => 0), 15);
+  assert.equal(computeRetryDelaySecs(1, 15, () => 0.9999), 23);
+  assert.equal(computeRetryDelaySecs(2, 15, () => 0), 45);
+  assert.equal(computeRetryDelaySecs(2, 15, () => 0.9999), 60);
+  assert.equal(computeRetryDelaySecs(3, 15, () => 0), 120);
+
+  assert.equal(parseNonNegativeInt("--max-retries", "0", 5), 0);
+  assert.equal(parseNonNegativeInt("--max-retries", "2", 5), 2);
+  assert.throws(() => parseNonNegativeInt("--max-retries", "-1", 5), /整数/);
+  assert.throws(() => parseNonNegativeInt("--max-retries", "6", 5), /超出允许范围/);
+
+  assert.equal(formatStderrExcerpt("   "), "(stderr 为空)");
+  assert.equal(formatStderrExcerpt("short error", 100), "short error");
+  const longStderr = "NOISE_HEAD_".repeat(200) + "REAL_UPSTREAM_503_ERROR";
+  const excerpt = formatStderrExcerpt(longStderr, 80);
+  assert.match(excerpt, /已截断前/);
+  assert.match(excerpt, /REAL_UPSTREAM_503_ERROR$/);
 }
 
 console.log("pr-review.spec.mjs: ALL PASS");
