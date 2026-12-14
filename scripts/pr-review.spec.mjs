@@ -316,7 +316,10 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     const outJson = path.join(tmpRepo, "out.json");
     const outMd = path.join(tmpRepo, "out.md");
 
-    // 8b. PASS -> exit 0
+    // 8b. PASS -> exit 0（且成功路径退出前必须清理临时目录，不得在 os.tmpdir() 泄漏 pony-pr-review-*）
+    const beforeTmpDirs = new Set(
+      fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("pony-pr-review-")),
+    );
     const passRun = spawnSync(
       process.execPath,
       [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd],
@@ -325,6 +328,10 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     assert.equal(passRun.status, 0, passRun.stderr);
     assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "auto_merge");
     assert.match(fs.readFileSync(outMd, "utf8"), /PASS \(Auto-Merge Eligible\)/);
+    const leakedTmpDirs = fs
+      .readdirSync(os.tmpdir())
+      .filter((name) => name.startsWith("pony-pr-review-") && !beforeTmpDirs.has(name));
+    assert.deepEqual(leakedTmpDirs, [], `成功路径不得泄漏临时目录: ${leakedTmpDirs.join(", ")}`);
 
     // 8c. CHANGES_REQUESTED -> exit 1
     const blockRun = spawnSync(

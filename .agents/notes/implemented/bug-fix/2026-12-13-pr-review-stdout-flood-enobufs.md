@@ -32,6 +32,9 @@ ponycli 每次启动都 `loading sessions` + `startup_repair_deferred` 回放，
 `spawnSync` 改 `stdio: ["ignore", "ignore", "pipe"]`：stdout 直接丢弃，只留 stderr 做诊断，
 `maxBuffer` 降到 4 MiB 仅约束 stderr。
 
+> **后续修订（2026-12-14）**：上述「stderr 走 4 MiB `pipe`」方案已被
+> `.agents/notes/implemented/bug-fix/2026-12-14-pr-review-stderr-tempfile-and-retry.md` 取代（改为直写临时文件并按字节偏移读取尾部），stdout 丢弃与 workflow 依赖决策保持不变。
+
 判据：审核结论的唯一事实源是 `--result-json` 封套（`pony.headless.result.v1`），stdout 只是
 给人看的实时事件流；把它当数据源既无收益，又把「审核是否跑通」绑到了「事件流有多大」。
 `scripts/pr-review.spec.mjs` 新增 8j 用例：mock ponycli 先写 24 MB stdout 再落封套，

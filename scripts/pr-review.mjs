@@ -29,7 +29,7 @@ const MAX_TIMEOUT_SECS = 86400;
 const DEFAULT_MAX_RETRIES = 2;
 const MAX_RETRIES_CAP = 5;
 const DEFAULT_RETRY_BASE_DELAY_SECS = 15;
-const MAX_RETRY_BASE_DELAY_SECS = 300;
+const MAX_RETRY_BASE_DELAY_SECS = 120;
 const MIN_RETRY_REMAINING_SECS = 30;
 const STDERR_TAIL_LIMIT = 1000;
 // 仅重试可恢复的上游 provider/网关网络退出码（ExitCode::ProviderNetwork = 4）。
@@ -554,6 +554,7 @@ function main() {
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pony-pr-review-"));
     const resultJsonPath = path.join(tmpDir, "ponycli-result.json");
+    let exitCode = 0;
     try {
       const prompt = buildReviewPrompt({
         baseRef: opts.base,
@@ -655,10 +656,11 @@ function main() {
         fs.writeFileSync(opts.outMarkdown, md, "utf8");
       }
       console.log(JSON.stringify(finalPayload, null, 2));
-      process.exit(report.pass ? 0 : 1);
+      exitCode = report.pass ? 0 : 1;
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+    process.exit(exitCode);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (opts.outMarkdown) {
