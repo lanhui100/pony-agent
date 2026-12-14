@@ -2420,9 +2420,9 @@ fn reject_machine_readable_repl(format: OutputFormat, observability: Observabili
     let msg = format!(
         "--output-format {label} 是机读模式，不接受交互式 REPL；请用 -p <prompt> 或通过 stdin 管道传入输入（Usage，exit 2）"
     );
-    emit_early_json_failure(format, ExitCode::Usage, &msg, &OUTPUT_DEAD, mark_output_dead);
+    let exit_code = emit_early_json_failure(format, ExitCode::Usage, &msg, &OUTPUT_DEAD, mark_output_dead);
     eprintln!("[pony-headless] {msg}");
-    finish(ExitCode::Usage, observability);
+    finish(exit_code, observability);
 }
 
 fn main() {
@@ -2453,9 +2453,9 @@ fn main() {
     let mut args = match parsed {
         Ok(a) => a,
         Err(err) => {
-            emit_early_json_failure(early_format, ExitCode::Usage, &err, &OUTPUT_DEAD, mark_output_dead);
+            let exit_code = emit_early_json_failure(early_format, ExitCode::Usage, &err, &OUTPUT_DEAD, mark_output_dead);
             eprintln!("\x1b[31mArgument Error:\x1b[0m {err}");
-            finish(ExitCode::Usage, observability);
+            finish(exit_code, observability);
         }
     };
 
@@ -2483,14 +2483,14 @@ fn main() {
     if let Err(err) = validate_and_print_startup_banner(&mut args, format) {
         match err {
             StartupError::Usage(msg) => {
-                emit_early_json_failure(format, ExitCode::Usage, &msg, &OUTPUT_DEAD, mark_output_dead);
+                let exit_code = emit_early_json_failure(format, ExitCode::Usage, &msg, &OUTPUT_DEAD, mark_output_dead);
                 eprintln!("\x1b[31mError:\x1b[0m {msg}");
-                finish(ExitCode::Usage, observability);
+                finish(exit_code, observability);
             }
             StartupError::Config(msg) => {
-                emit_early_json_failure(format, ExitCode::Config, &msg, &OUTPUT_DEAD, mark_output_dead);
+                let exit_code = emit_early_json_failure(format, ExitCode::Config, &msg, &OUTPUT_DEAD, mark_output_dead);
                 eprintln!("\x1b[31m✘\x1b[0m {msg}");
-                finish(ExitCode::Config, observability);
+                finish(exit_code, observability);
             }
         }
     }

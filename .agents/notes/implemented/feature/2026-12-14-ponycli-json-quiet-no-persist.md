@@ -18,7 +18,7 @@ Status: implemented
 2. **新增 `-q` / `--quiet`**（且 `--output-format json` 未显式 `-v` 时默认启用同等降噪）：
    - 抑制启动横幅、`[Pony Agent] Running turn...` 与 OTel 控制台 `stderr` 输出，仅保留真实错误诊断。
 3. **新增 `--no-persist`**：
-   - `build_control_plane` 使用 `SessionStore::memory_only()` 与内存态 `GraphRunStore::new()`，不创建/写入 `~/.pony-agent/cli-state/`，也不写 `last_session_id.txt`（含 REPL `/clear` 路径）与本地 `pony-agent.log` 日志文件，同时仍只读加载用户配置、provider 注册表与本地插件/技能。
+   - `build_control_plane` 使用 `SessionStore::memory_only_without_bootstrap()` 与内存态 `GraphRunStore::new()`，不创建/写入 `~/.pony-agent/cli-state/`，也不写 `last_session_id.txt`（含 REPL `/clear` 路径）与本地 `pony-agent.log` 日志文件，同时仍只读加载用户配置、provider 注册表与本地插件/技能。
    - 参数解析阶段 fail-closed 拒绝 `--no-persist` 与 `-c/--continue`、`-r/--resume` 组合。
 
 ## Alternatives considered

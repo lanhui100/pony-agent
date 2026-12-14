@@ -1175,5 +1175,26 @@ fn output_format_json_real_turn_quiet_persist_failure_and_http_500_e2e() {
             "json stdout write error (/dev/full) must fail-closed with exit 1, stderr: {}",
             String::from_utf8_lossy(&full_out.stderr)
         );
+        // Early-exit paths (REPL rejection & Argument Error) must also escalate to exit 1 on stdout write failure.
+        for early_args in [
+            &["--output-format", "json", "--no-persist"][..],
+            &["--output-format", "json", "--no-persist", "-c"][..],
+        ] {
+            let dev_full_early = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .expect("open /dev/full for early exit");
+            let early_full_out = isolated_cmd(root.path(), early_args)
+                .stdout(std::process::Stdio::from(dev_full_early))
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .expect("run early exit ponycli with stdout=/dev/full");
+            assert_eq!(
+                early_full_out.status.code(),
+                Some(1),
+                "early json exit ({early_args:?}) with stdout=/dev/full must fail-closed with exit 1, stderr: {}",
+                String::from_utf8_lossy(&early_full_out.stderr)
+            );
+        }
     }
 }
