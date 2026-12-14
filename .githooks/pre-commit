@@ -1,9 +1,12 @@
 #!/bin/sh
-# >>> ponygo-gate: adr-verify v1 >>>
+# >>> ponygo-gate: adr-verify v2 >>>
 if [ -f "$(git rev-parse --show-toplevel)/.meta/gates/adr-verify.sh" ]; then
   bash "$(git rev-parse --show-toplevel)/.meta/gates/adr-verify.sh" || exit 1
+else
+  printf '[pre-commit] 拒绝：缺失 .meta/gates/adr-verify.sh（A1 不可判定 = fail-closed）→ 跑 ponygo init 补回\n' >&2
+  exit 1
 fi
-# <<< ponygo-gate: adr-verify v1 <<<
+# <<< ponygo-gate: adr-verify v2 <<<
 # L1 pre-commit：秒级预算——暂存卫生 + 决策记录校验。不跑类型/测试/构建。
 # 决策记录门由上文 ponygo-gate (adr-verify.sh) 统一真源保障（校验 .agents/notes/）。
 # 暂存卫生改由 scripts/git-guard.mjs 无条件执行：旧实现在 pwsh 缺席时整段静默跳过，

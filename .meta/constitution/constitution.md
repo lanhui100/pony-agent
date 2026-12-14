@@ -25,3 +25,4 @@
 3. 删除代码前先搜消费者；恢复条件立法，拒绝「以后可能用得上」式怀旧。
 4. 每个事实一个家：文档治理规则的家是 `docs/AGENTS.md`（agent 自动加载），人读契约是 README；改行为/契约的那次提交同步更新对应文档。
 5. 非平凡交付必须在 backlog 账本留痕（record / start / resolve；v3 记账即写本会话批次日志，随 PR 提交 `backlog/log/<批次>.jsonl`）；账本一致性与租约对账由 `backlog-gate`（lint + doctor + verify-archive）机械校验，证据成立性靠 review。
+6. 编码前先读规范：动手改代码前先加载并遵循 `docs/AGENTS.md` 与 `docs/standards/`（工程/文档/spec 三份），而非留到提交前才自审；凡脚本可查的新规同提交配门禁（G.3）。
