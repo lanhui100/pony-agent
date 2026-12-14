@@ -366,8 +366,7 @@ impl SessionLogSink {
 /// wave-acp-delegate C6.2：从单条持久化命令里提取**会话创建时刻**的下界提示。
 ///
 /// 只取「命令自身携带的真实时间证据」，不猜、不用 now() 兜底：
-/// - `FlushEvents` ⇒ 本批事件的最早产生时刻（批次首批 = turn 起点 ⇒ 会话首条活动）；
-/// - `UpsertTurn` ⇒ 该 turn 的 `started_at_ms`。
+/// - `FlushEvents` ⇒ 本批事件的最早产生时刻（批次首批 = turn 起点 ⇒ 会话首条活动）。
 ///
 /// `None` ⇒ 该命令不含时间证据（调用方回落 `now()`，与改造前行为一致）。
 fn command_creation_hint(command: &PersistCommand) -> Option<u64> {
@@ -377,9 +376,6 @@ fn command_creation_hint(command: &PersistCommand) -> Option<u64> {
             .copied()
             .filter(|stamp| *stamp > 0)
             .min(),
-        PersistCommand::UpsertTurn { turn, .. } => {
-            turn.started_at_ms.filter(|stamp| *stamp > 0)
-        }
         _ => None,
     }
 }

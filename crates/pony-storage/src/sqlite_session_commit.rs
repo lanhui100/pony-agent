@@ -1966,11 +1966,7 @@ impl SqliteSessionBackend {
         // 覆盖语义：先清本会话的索引行（否则日志里已删掉的内容会残留在索引里）。
         for table in [
             "normalized_messages",
-            "normalized_turns",
             "normalized_turn_traces",
-            "normalized_trace_steps",
-            "normalized_trace_timeline",
-            "normalized_tool_activities",
             "normalized_history_nodes",
             "normalized_history_cursor",
             "normalized_history_branches",

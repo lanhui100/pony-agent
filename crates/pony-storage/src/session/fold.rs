@@ -21,7 +21,7 @@
 //!      升序（同 ordinal 按到达顺序）；
 //!    - `UpdateSessionMeta`：`Option<Option<T>>` 三态（`None` 不改 / `Some(None)` 清空 /
 //!      `Some(Some(v))` 赋值），其余字段 `COALESCE` 语义（`None` 保持原值）；
-//!    - `UpdateHistoryNode` / `UpdateCursor` / `UpdateBranch` / `UpsertTurn`：upsert；
+//!    - `UpdateHistoryNode` / `UpdateCursor` / `UpdateBranch`：upsert；
 //!    - 会话级派生字段（`event_watermark` / `last_commit_watermark`）取自 cursor 行，
 //!      与 `load_store` 的取值口径一致。
 //! 3. **未知/坏命令 fail loud**：任何不认识的 `cmd.type`、坏信封、缺字段、会话归属
@@ -71,9 +71,7 @@ use std::path::Path;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::backend::{
-    PersistCommand, SessionBackend, SessionMetaPatch, TraceTerminalPatch, TurnStateRecord,
-};
+use super::backend::{PersistCommand, SessionBackend, SessionMetaPatch, TraceTerminalPatch};
 use super::log_store::{SessionLogMeta, SessionLogStore};
 use super::types::{
     HistoryBranch, HistoryCursor, HistoryNode, LongTermMemoryRecord, SessionState,
@@ -320,8 +318,6 @@ pub struct FoldedSession {
     /// 而不是整批塌缩到 flush 时刻。旧日志缺 `eventTimes` 时按批首时间回落（见
     /// [`decode_event_times`]），保持读写双向兼容。
     pub event_records: Vec<FoldedTurnEvent>,
-    /// `UpsertTurn` 折叠出的 turn 行（`normalized_turns` 的投影源，按 turn_id upsert）。
-    pub turns: Vec<TurnStateRecord>,
 }
 
 // ---------------------------------------------------------------------------
@@ -335,9 +331,9 @@ enum FoldCommand {
         message: TurnHistoryMessage,
         ordinal: usize,
     },
-    UpsertTurn {
-        session_id: String,
-        turn: TurnStateRecord,
+    /// B1797239431882：已下线的 `upsert_turn` 历史日志事件，解码后作为 no-op 跳过以保向后兼容。
+    LegacyUpsertTurn {
+        session_id: Option<String>,
     },
     AppendTrace {
         session_id: String,
@@ -489,21 +485,6 @@ fn payload<T: DeserializeOwned>(
         .map_err(|error| malformed(seq, kind, format!("field `{field}`: {error}")))
 }
 
-/// `TurnStateRecord`（`backend.rs` 未实现 `Deserialize`）的解码。
-fn decode_turn(value: &Value, seq: u64, kind: &str) -> Result<TurnStateRecord, FoldError> {
-    Ok(TurnStateRecord {
-        turn_id: required_str(value, seq, kind, "turnId")?.to_string(),
-        ordinal: optional_u64(value, "ordinal").unwrap_or(0) as usize,
-        phase: optional_str(value, "phase"),
-        status: optional_str(value, "status"),
-        user_message_id: optional_str(value, "userMessageId"),
-        assistant_message_id: optional_str(value, "assistantMessageId"),
-        started_at_ms: optional_u64(value, "startedAtMs"),
-        completed_at_ms: optional_u64(value, "completedAtMs"),
-        updated_at_ms: optional_u64(value, "updatedAtMs").unwrap_or(0),
-    })
-}
-
 /// `TraceTerminalPatch`（`backend.rs` 未实现 `Deserialize`）的解码。
 fn decode_terminal_patch(
     value: &Value,
@@ -568,15 +549,11 @@ impl FoldCommand {
                 message: payload(value, seq, kind, "message")?,
                 ordinal: required_u64(value, seq, kind, "ordinal")? as usize,
             },
-            "upsert_turn" => {
-                let turn_value = value
-                    .get("turn")
-                    .ok_or_else(|| malformed(seq, kind, "missing payload field `turn`"))?;
-                Self::UpsertTurn {
-                    session_id: required_str(value, seq, kind, "sessionId")?.to_string(),
-                    turn: decode_turn(turn_value, seq, kind)?,
-                }
-            }
+            // B1797239431882：`PersistCommand::UpsertTurn` 与 `normalized_turns` 已下线；
+            // 历史 `session.jsonl` 若含 `"upsert_turn"`，解码为 no-op 避免阻断旧会话加载。
+            "upsert_turn" => Self::LegacyUpsertTurn {
+                session_id: optional_str(value, "sessionId"),
+            },
             "append_trace" => Self::AppendTrace {
                 session_id: required_str(value, seq, kind, "sessionId")?.to_string(),
                 trace: payload(value, seq, kind, "trace")?,
@@ -664,7 +641,6 @@ impl FoldCommand {
     fn session_id(&self) -> Option<&str> {
         match self {
             Self::AppendMessage { session_id, .. }
-            | Self::UpsertTurn { session_id, .. }
             | Self::AppendTrace { session_id, .. }
             | Self::UpdateTraceTerminal { session_id, .. }
             | Self::AppendHookRecords { session_id, .. }
@@ -678,6 +654,7 @@ impl FoldCommand {
             | Self::UpdateSessionMemory { session_id, .. }
             | Self::RemoveSession { session_id }
             | Self::FlushEvents { session_id, .. } => Some(session_id),
+            Self::LegacyUpsertTurn { session_id } => session_id.as_deref(),
             Self::PublishMetadata => None,
         }
     }
@@ -711,7 +688,6 @@ struct Folder {
     state: Option<SessionState>,
     messages: Vec<MessageRow>,
     traces: Vec<TraceRow>,
-    turns: Vec<TurnStateRecord>,
     nodes: Vec<HistoryNode>,
     branches: Vec<HistoryBranch>,
     cursor: Option<HistoryCursor>,
@@ -795,11 +771,6 @@ impl Folder {
                         message,
                     });
                 }
-            }
-            FoldCommand::UpsertTurn { turn, .. } => {
-                // `INSERT OR REPLACE`：删旧插新 ⇒ 位置移到末尾（与索引行序一致）。
-                self.turns.retain(|existing| existing.turn_id != turn.turn_id);
-                self.turns.push(turn);
             }
             FoldCommand::AppendTrace {
                 trace, trace_order, ..
@@ -953,11 +924,9 @@ impl Folder {
                     });
                 }
             }
-            FoldCommand::PublishMetadata => {
-                // 全局元数据（key/value，无会话归属）不属于会话状态，也不该出现在
-                // 会话日志里（写侧 `command_session_id` 返回 None 时跳过）；若出现，
-                // fold 按 N/A 处理，不污染会话状态、也不报错。
-            }
+            // B1797239431882：`LegacyUpsertTurn` 为已下线命令的向后兼容 no-op；
+            // `PublishMetadata` 为全局元数据（key/value，无会话归属），同样不污染会话状态。
+            FoldCommand::LegacyUpsertTurn { .. } | FoldCommand::PublishMetadata => {}
         }
         Ok(())
     }
@@ -1024,7 +993,6 @@ impl Folder {
             deleted: self.deleted,
             event_rows: self.event_rows,
             event_records: self.event_records,
-            turns: self.turns,
         })
     }
 }
@@ -2498,24 +2466,28 @@ mod tests {
         // 编码器的字段一个不漏（未知/坏字段由 fold 的严格解码兜住）。
         let commands = vec![
             append_text(0, "pa_all", "user", "u", 0),
-            envelope(
-                1,
-                &PersistCommand::UpsertTurn {
-                    epoch: 1,
-                    session_id: "pa_all".to_string(),
-                    turn: TurnStateRecord {
-                        turn_id: "turn-1".to_string(),
-                        ordinal: 0,
-                        phase: Some("completed".to_string()),
-                        status: None,
-                        user_message_id: Some("turn-1-user".to_string()),
-                        assistant_message_id: None,
-                        started_at_ms: Some(1),
-                        completed_at_ms: Some(2),
-                        updated_at_ms: 3,
-                    },
-                },
-            ),
+            // 历史 `session.jsonl` 若残留已下线的 `"upsert_turn"` 命令，fold 必须作为 no-op 安全跳过。
+            LogEvent {
+                seq: 1,
+                ts: 1_762_500_000_001,
+                cmd: serde_json::json!({
+                    "type": "upsert_turn",
+                    "encodingVersion": 1,
+                    "epoch": 1,
+                    "sessionId": "pa_all",
+                    "turn": {
+                        "turnId": "turn-1",
+                        "ordinal": 0,
+                        "phase": "completed",
+                        "status": null,
+                        "userMessageId": "turn-1-user",
+                        "assistantMessageId": null,
+                        "startedAtMs": 1,
+                        "completedAtMs": 2,
+                        "updatedAtMs": 3,
+                    }
+                }),
+            },
             envelope(
                 2,
                 &PersistCommand::UpdateCursor {
@@ -2548,8 +2520,7 @@ mod tests {
             ),
         ];
         let folded = fold_session(&commands).expect("every variant decodes");
-        assert_eq!(folded.turns.len(), 1);
-        assert_eq!(folded.turns[0].phase.as_deref(), Some("completed"));
+        assert_eq!(folded.state.history.len(), 1);
         assert_eq!(folded.state.event_watermark, 7);
         assert_eq!(folded.state.last_commit_watermark, 7);
         assert_eq!(folded.event_rows, 0);

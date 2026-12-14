@@ -112,11 +112,6 @@ pub enum PersistCommand {
         message: TurnHistoryMessage,
         ordinal: usize,
     },
-    UpsertTurn {
-        epoch: u64,
-        session_id: String,
-        turn: TurnStateRecord,
-    },
     AppendTrace {
         epoch: u64,
         session_id: String,
@@ -235,20 +230,6 @@ pub enum PersistCommand {
         key: String,
         value: String,
     },
-}
-
-/// turn 的规范化记录（normalized_turns 行）。
-#[derive(Clone, Debug)]
-pub struct TurnStateRecord {
-    pub turn_id: String,
-    pub ordinal: usize,
-    pub phase: Option<String>,
-    pub status: Option<String>,
-    pub user_message_id: Option<String>,
-    pub assistant_message_id: Option<String>,
-    pub started_at_ms: Option<u64>,
-    pub completed_at_ms: Option<u64>,
-    pub updated_at_ms: u64,
 }
 
 /// trace 终态补丁（normalized_turn_traces 更新）。
@@ -372,7 +353,6 @@ impl PersistCommand {
     pub fn epoch(&self) -> u64 {
         match self {
             PersistCommand::AppendMessage { epoch, .. }
-            | PersistCommand::UpsertTurn { epoch, .. }
             | PersistCommand::AppendTrace { epoch, .. }
             | PersistCommand::UpdateTraceTerminal { epoch, .. }
             | PersistCommand::AppendHookRecords { epoch, .. }

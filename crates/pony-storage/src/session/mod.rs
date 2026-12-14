@@ -114,7 +114,7 @@ pub use backend::{
     BackfillReport, CommitOutcome, PersistCommand, PersistCommandOutcome, SeparateTraceTableMode,
     SessionBackend, SessionBackendMutationResult, SessionBackendTraceLoadResult, SessionMetaEntry,
     SessionMetaPatch, SessionTraceMutation, TargetedSessionLoad, TraceMigrationState,
-    TraceTerminalPatch, TurnStateRecord,
+    TraceTerminalPatch,
 };
 pub use file_backend::FileSessionBackend;
 pub use id::{
