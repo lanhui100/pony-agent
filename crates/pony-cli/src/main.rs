@@ -35,6 +35,11 @@ use pony_cli::format_text::{
     format_banner, format_session_line, format_tool_call, format_tool_result, format_turn_failed,
     format_turn_footer, RenderStyle, Verbosity,
 };
+use pony_cli::headless_json::{
+    detect_early_flag, detect_early_output_format, emit_early_json_failure,
+    emit_json_envelope, finalize_envelope_with_persist_result, should_suppress_stderr_chatter,
+    write_result_envelope,
+};
 use pony_cli::{
     execute_models_command, flag_value, parse_cli_args, parse_models_command, CliArgs,
     SlashCommand, SubCommand, MAX_TIMEOUT_SECS,
@@ -293,20 +298,22 @@ fn validate_and_print_startup_banner(
     } else {
         Verbosity::Normal
     };
-    let style = RenderStyle::detect(verbosity);
-    human!(
-        format,
-        "{}",
-        format_banner(
-            &preview.model,
-            &preview.requested_name,
-            &args.workspace,
-            style
-        )
-    );
-    if args.verbose {
-        let safe_url = pony_agent_core::agent::ponysentry::sanitize(&preview.base_url);
-        human!(format, "Endpoint · {safe_url}");
+    if !should_suppress_stderr_chatter(format, args.quiet, args.verbose) {
+        let style = RenderStyle::detect(verbosity);
+        human!(
+            format,
+            "{}",
+            format_banner(
+                &preview.model,
+                &preview.requested_name,
+                &args.workspace,
+                style
+            )
+        );
+        if args.verbose {
+            let safe_url = pony_agent_core::agent::ponysentry::sanitize(&preview.base_url);
+            human!(format, "Endpoint · {safe_url}");
+        }
     }
     Ok(())
 }
@@ -553,7 +560,7 @@ struct CliTurnSink {
 impl CliTurnSink {
     fn new(format: OutputFormat, verbosity: Verbosity) -> Self {
         let structured = match format {
-            OutputFormat::Text => None,
+            OutputFormat::Text | OutputFormat::Json => None,
             OutputFormat::Jsonl => Some(StructuredSink::Jsonl(headless::JsonlSink::new())),
             OutputFormat::Sse => Some(StructuredSink::Sse(headless::SseSink::new())),
         };
@@ -749,7 +756,9 @@ fn run_single_turn(
     let sink = Arc::new(CliTurnSink::new(options.output_format, verbosity));
     let started = Instant::now();
 
-    if options.output_format != OutputFormat::Text || args.verbose {
+    if !should_suppress_stderr_chatter(options.output_format, args.quiet, args.verbose)
+        && (options.output_format != OutputFormat::Text || args.verbose)
+    {
         eprintln!("[Pony Agent] Running turn...");
     }
 
@@ -833,7 +842,9 @@ fn run_single_turn(
     // 超时后事件流不得无声截断（v5 A-ADV「补终止标记」）：补一条**宿主命名空间**的
     // 终止标记（`headless:` 前缀，不冒充 runtime 的 `turn:*` 事件）。它只说明「本进程
     // 到点收工、流在此截断」，不宣称 turn 已结束（worker 不可抢占，见契约 B1）。
-    if status == TurnStatus::Timeout && options.output_format != OutputFormat::Text {
+    if status == TurnStatus::Timeout
+        && matches!(options.output_format, OutputFormat::Jsonl | OutputFormat::Sse)
+    {
         if let Some(marker) = host_timeout_marker(&turn_id, session_id) {
             sink.emit("headless:timeout", marker);
         }
@@ -882,71 +893,22 @@ fn run_single_turn(
     }
 }
 
-/// 原子写结果封套（C3：tmp + rename，父目录按需创建）。
-///
-/// v5 B-ADV1（安全）：
-/// * 临时名**不可预测**（`.name.tmp-<pid>-<随机 uuid>`），避免同目录内被抢占/预置；
-/// * `create_new(true)` —— 目标已存在（含符号链接）直接失败，绝不跟随符号链接写入；
-/// * 文件权限 `0600`（仅属主可读写；封套含会话/输出内容）；
-/// * 写完 flush 再 `rename`，同目录 rename 原子（不会留下半个封套）。
-fn write_result_envelope(path: &Path, envelope: &ResultEnvelope) -> Result<(), String> {
-    let payload =
-        serde_json::to_string_pretty(envelope).map_err(|err| format!("封套序列化失败: {err}"))?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("无法创建结果目录 `{}`: {err}", parent.display()))?;
-        }
-    }
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "pony-headless-result.json".to_string());
-    let nonce = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple());
-    let tmp_path = path.with_file_name(format!(".{file_name}.tmp-{nonce}"));
-
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp_path).map_err(|err| {
-        format!(
-            "创建临时封套 `{}` 失败（create_new，拒绝覆盖/跟随符号链接）: {err}",
-            tmp_path.display()
-        )
-    })?;
-    let write_result = file
-        .write_all(payload.as_bytes())
-        .and_then(|()| file.flush());
-    drop(file);
-    if let Err(err) = write_result {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("写入临时封套 `{}` 失败: {err}", tmp_path.display()));
-    }
-    std::fs::rename(&tmp_path, path).map_err(|err| {
-        let _ = std::fs::remove_file(&tmp_path);
-        format!("封套原子重命名到 `{}` 失败: {err}", path.display())
-    })
-}
-
 /// 落盘结果封套并给出**最终进程退出码**（契约 C3）。
 ///
 /// `--result-json` 未给 ⇒ 原样返回终态退出码。给了但写盘失败 ⇒ 封套这一交付承诺落空，
 /// 按 fail-closed 升级为 [`ExitCode::Internal`]（不得把「承诺的产物没落盘」报成 Success）。
-fn persist_turn_result(execution: &TurnExecution, options: &HeadlessOptions) -> ExitCode {
+fn persist_turn_result(
+    execution: &TurnExecution,
+    options: &HeadlessOptions,
+) -> (ResultEnvelope, ExitCode) {
     let Some(path) = options.result_json_path.as_deref() else {
-        return execution.exit_code;
+        return (execution.envelope.clone(), execution.exit_code);
     };
-    match write_result_envelope(path, &execution.envelope) {
-        Ok(()) => execution.exit_code,
-        Err(err) => {
-            eprintln!("\x1b[31mResult Envelope Error:\x1b[0m {err}");
-            ExitCode::Internal
-        }
+    let result = write_result_envelope(path, &execution.envelope);
+    if let Err(err) = &result {
+        eprintln!("\x1b[31mResult Envelope Error:\x1b[0m {err}");
     }
+    finalize_envelope_with_persist_result(&execution.envelope, execution.exit_code, result)
 }
 
 /// 把结构化事件一次性写到 stdout（C1：stdout 只承载事件）。
@@ -1073,10 +1035,6 @@ fn build_control_plane(args: &CliArgs) -> (HostControlPlane, PathBuf) {
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".pony-agent")
         .join("cli-state");
-    let _ = std::fs::create_dir_all(&state_dir);
-
-    let session_path = state_dir.join("cli-sessions.json");
-    let graph_path = state_dir.join("cli-graph.json");
 
     let resolver = DynamicProviderResolver {
         gateway_url: args.gateway_url.clone(),
@@ -1088,16 +1046,26 @@ fn build_control_plane(args: &CliArgs) -> (HostControlPlane, PathBuf) {
         registry: ProviderRegistryStore::new(),
     };
 
+    let (session_store, graph_store) = if args.no_persist {
+        (SessionStore::memory_only(), GraphRunStore::new())
+    } else {
+        let _ = std::fs::create_dir_all(&state_dir);
+        let session_path = state_dir.join("cli-sessions.json");
+        let graph_path = state_dir.join("cli-graph.json");
+        (
+            SessionStore::with_backend(Box::new(FileSessionBackend::new(session_path))),
+            GraphRunStore::persistent(graph_path),
+        )
+    };
+
     let runtime_builder = AgentRuntimeBuilder::new()
-        .session_store(SessionStore::with_backend(Box::new(
-            FileSessionBackend::new(session_path),
-        )))
+        .session_store(session_store)
         .provider_resolver(Box::new(resolver))
         .workspace_root(args.workspace.clone());
 
     let control_plane = HostControlPlaneBuilder::new()
         .runtime_builder(runtime_builder)
-        .graph_run_store(GraphRunStore::persistent(graph_path))
+        .graph_run_store(graph_store)
         .with_local_plugins()
         .build();
 
@@ -1270,9 +1238,12 @@ fn print_usage_headless_section(format: OutputFormat) {
     human!(format, "Headless delivery form (wave-59 / PA-164):");
     human!(
         format,
-        "  --output-format <fmt>      text | jsonl | sse (default: text)"
+        "  --output-format <fmt>      text | json | jsonl | sse (default: text)"
     );
+    human!(format, "                             json: stdout emits a single final ResultEnvelope JSON (default quiet stderr)");
     human!(format, "                             jsonl/sse: stdout carries events only, diagnostics go to stderr");
+    human!(format, "  -q, --quiet                Suppress non-error stderr diagnostics and startup banner");
+    human!(format, "  --no-persist               Keep session & graph state in memory only (no writes to ~/.pony-agent/cli-state)");
     human!(format, "  --result-json <path>       Write the result envelope (pony.headless.result.v1) atomically");
     human!(
         format,
@@ -1294,7 +1265,7 @@ fn print_usage_headless_section(format: OutputFormat) {
     human!(format, "                               text      : NOT passed (None) — unrestricted, byte-compatible baseline");
     human!(
         format,
-        "                               jsonl/sse : deny (read_only) — fail-closed"
+        "                               json/jsonl/sse : deny (read_only) — fail-closed"
     );
     human!(format, "  --timeout-secs <n>         Bound the turn (0..=86400); expiry exits with code 7 (Timeout)");
     human!(format, "                             jsonl/sse: a `headless:timeout` marker line is emitted on expiry");
@@ -1302,7 +1273,7 @@ fn print_usage_headless_section(format: OutputFormat) {
     human!(format, "");
     human!(
         format,
-        "Machine-readable modes (jsonl / sse) require -p or piped stdin — no interactive REPL"
+        "Machine-readable modes (json / jsonl / sse) require -p or piped stdin — no interactive REPL"
     );
     human!(format, "(without either, the CLI exits 2 Usage).");
     human!(format, "");
@@ -1534,13 +1505,16 @@ fn resolve_cli_session_id(
     control_plane: &HostControlPlane,
     tracker: &SessionTracker,
 ) -> String {
+    let suppress = should_suppress_stderr_chatter(format, args.quiet, args.verbose);
     let style = RenderStyle::detect(if args.verbose {
         Verbosity::Verbose
     } else {
         Verbosity::Normal
     });
     let session_id = if let Some(res) = &args.resume_session_id {
-        human!(format, "{}\n", format_session_line(res, "resumed", style));
+        if !suppress {
+            human!(format, "{}\n", format_session_line(res, "resumed", style));
+        }
         // C3.1 迁移必要条件（诊断面）：`--resume` 不新建会话、沿用请求的会话标识，必须留一条
         // **结构化**日志（json + trace_id；message 含 "session"），不再依赖裸 stderr 诊断。
         pony_agent_core::agent::otel::log::log_json_with_fields(
@@ -1555,16 +1529,22 @@ fn resolve_cli_session_id(
         res.clone()
     } else if args.continue_last {
         if let Some(last) = tracker.get_last() {
-            human!(format, "{}\n", format_session_line(&last, "continued", style));
+            if !suppress {
+                human!(format, "{}\n", format_session_line(&last, "continued", style));
+            }
             last
         } else {
             let fresh = new_cli_session_id(control_plane);
-            human!(format, "{}\n", format_session_line(&fresh, "new", style));
+            if !suppress {
+                human!(format, "{}\n", format_session_line(&fresh, "new", style));
+            }
             fresh
         }
     } else {
-        let fresh = new_cli_session_id(&control_plane);
-        human!(format, "{}\n", format_session_line(&fresh, "new", style));
+        let fresh = new_cli_session_id(control_plane);
+        if !suppress {
+            human!(format, "{}\n", format_session_line(&fresh, "new", style));
+        }
         fresh
     };
 
@@ -1609,25 +1589,31 @@ fn compose_final_prompt(args: &CliArgs, piped_input: Option<String>) -> Option<S
 struct ObservabilityBootstrap;
 
 impl ObservabilityBootstrap {
-    fn install(output_format: OutputFormat, verbosity: Verbosity) -> Self {
-        // Wave-5 P0-A：先装配日志落盘路径（512KiB 轮转 / 降级 / 脱敏），再决定控制台静默，
-        // 避免无落盘目录时诊断日志静默丢失。
-        if let Some(log_path) = pony_agent_core::agent::otel::log::bin_log_file_path() {
-            pony_agent_core::agent::otel::log::set_log_file_path(log_path);
+    fn install(
+        output_format: OutputFormat,
+        verbosity: Verbosity,
+        quiet: bool,
+        no_persist: bool,
+    ) -> Self {
+        // Wave-5 P0-A：先装配日志落盘路径（512KiB 轮转 / 降级 / 脱敏），再决定控制台静默；
+        // `--no-persist` 时跳过本地日志落盘，保持严格零磁盘写入。
+        if !no_persist {
+            if let Some(log_path) = pony_agent_core::agent::otel::log::bin_log_file_path() {
+                pony_agent_core::agent::otel::log::set_log_file_path(log_path);
+            }
         }
-        // 契约 C1：结构化模式下 stdout 仅承载事件、诊断日志走 stderr；
-        // text 模式下默认仅落盘不刷屏，显式 `-v`/`--verbose` 时改道 stderr 展示。
-        if output_format != OutputFormat::Text || verbosity.is_verbose() {
-            pony_agent_core::agent::otel::log::set_stderr_output(true);
-            pony_agent_core::agent::otel::log::set_console_output(
-                pony_agent_core::agent::otel::log::ConsoleOutput::Enabled,
-            );
+        // 契约 C1：结构化模式下 stdout 仅承载事件/终态 JSON、诊断日志走 stderr；
+        // 显式 `-q`/`--quiet` 或 `--output-format json`（未显式 `-v`）时抑制 stderr 控制台输出。
+        pony_agent_core::agent::otel::log::set_stderr_output(true);
+        let suppress = should_suppress_stderr_chatter(output_format, quiet, verbosity.is_verbose());
+        let console = if !suppress && (output_format != OutputFormat::Text || verbosity.is_verbose()) {
+            pony_agent_core::agent::otel::log::ConsoleOutput::Enabled
+        } else if no_persist {
+            pony_agent_core::agent::otel::log::ConsoleOutput::SuppressedStrict
         } else {
-            pony_agent_core::agent::otel::log::set_stderr_output(true);
-            pony_agent_core::agent::otel::log::set_console_output(
-                pony_agent_core::agent::otel::log::ConsoleOutput::Suppressed,
-            );
-        }
+            pony_agent_core::agent::otel::log::ConsoleOutput::Suppressed
+        };
+        pony_agent_core::agent::otel::log::set_console_output(console);
         // Wave-5 P0-B：仅 CLI/TUI 打开 core 侧 turn 失败上报（桌面端由前端 `TurnExecutionFailed`
         // 上报，保持关闭以避免重复 issue）。
         pony_agent_core::agent::ponysentry::enable_turn_failure_capture(true);
@@ -2420,6 +2406,22 @@ fn run_early_intercept_subcommand() -> Option<i32> {
         .or_else(pony_cli::node_cli::run_node_subcommand_if_requested)
 }
 
+/// v5 B-BLOCKING-2：json/jsonl/sse 是机读模式，不接受交互式 REPL，缺失输入时一律退 `Usage(2)`。
+fn reject_machine_readable_repl(format: OutputFormat, observability: ObservabilityBootstrap) -> ! {
+    let label = match format {
+        OutputFormat::Json => "json",
+        OutputFormat::Jsonl => "jsonl",
+        OutputFormat::Sse => "sse",
+        OutputFormat::Text => unreachable!("text 模式不会进入本分支"),
+    };
+    let msg = format!(
+        "--output-format {label} 是机读模式，不接受交互式 REPL；请用 -p <prompt> 或通过 stdin 管道传入输入（Usage，exit 2）"
+    );
+    emit_early_json_failure(format, ExitCode::Usage, &msg, &OUTPUT_DEAD, mark_output_dead);
+    eprintln!("[pony-headless] {msg}");
+    finish(ExitCode::Usage, observability);
+}
+
 fn main() {
     if let Some(code) = run_early_intercept_subcommand() {
         std::process::exit(code);
@@ -2432,16 +2434,24 @@ fn main() {
     // 非法 `--output-format` 会走到 Usage(2) 分支；此时先按 text 装配（改为 stderr 也无害）。
     let early_format = parsed
         .as_ref()
-        .map_or(OutputFormat::Text, |args| args.output_format);
-    let early_verbosity = if parsed.as_ref().is_ok_and(|args| args.verbose) {
+        .map_or_else(|_| detect_early_output_format(&raw_args), |a| a.output_format);
+    let early_verbosity = if parsed.as_ref().is_ok_and(|a| a.verbose) {
         Verbosity::Verbose
     } else {
         Verbosity::Normal
     };
-    let observability = ObservabilityBootstrap::install(early_format, early_verbosity);
+    let early_quiet = parsed
+        .as_ref()
+        .map_or_else(|_| detect_early_flag(&raw_args, &["-q", "--quiet"]), |a| a.quiet);
+    let early_no_persist = parsed
+        .as_ref()
+        .map_or_else(|_| detect_early_flag(&raw_args, &["--no-persist"]), |a| a.no_persist);
+    let observability =
+        ObservabilityBootstrap::install(early_format, early_verbosity, early_quiet, early_no_persist);
     let mut args = match parsed {
         Ok(a) => a,
         Err(err) => {
+            emit_early_json_failure(early_format, ExitCode::Usage, &err, &OUTPUT_DEAD, mark_output_dead);
             eprintln!("\x1b[31mArgument Error:\x1b[0m {err}");
             finish(ExitCode::Usage, observability);
         }
@@ -2471,10 +2481,12 @@ fn main() {
     if let Err(err) = validate_and_print_startup_banner(&mut args, format) {
         match err {
             StartupError::Usage(msg) => {
+                emit_early_json_failure(format, ExitCode::Usage, &msg, &OUTPUT_DEAD, mark_output_dead);
                 eprintln!("\x1b[31mError:\x1b[0m {msg}");
                 finish(ExitCode::Usage, observability);
             }
             StartupError::Config(msg) => {
+                emit_early_json_failure(format, ExitCode::Config, &msg, &OUTPUT_DEAD, mark_output_dead);
                 eprintln!("\x1b[31m✘\x1b[0m {msg}");
                 finish(ExitCode::Config, observability);
             }
@@ -2489,7 +2501,9 @@ fn main() {
 
     let mut session_id = resolve_cli_session_id(&args, format, &control_plane, &tracker);
 
-    tracker.record(&session_id);
+    if !args.no_persist {
+        tracker.record(&session_id);
+    }
 
     let final_prompt = compose_final_prompt(&args, read_stdin_if_piped());
 
@@ -2503,23 +2517,17 @@ fn main() {
             &prompt,
             bound_workspace_id.as_deref(),
         );
-        flush_events(&execution.events);
-        let exit_code = persist_turn_result(&execution, &options);
+        let (final_envelope, exit_code) = persist_turn_result(&execution, &options);
+        if format == OutputFormat::Json {
+            emit_json_envelope(&final_envelope, &OUTPUT_DEAD, mark_output_dead);
+        } else {
+            flush_events(&execution.events);
+        }
         finish(exit_code, observability);
     }
 
-    // v5 B-BLOCKING-2：jsonl/sse 是机读流模式，不接受交互式 REPL —— 否则失败轮次会以
-    // `finish(Success)` 收口，进程退 0 而封套写 failed/4，C2 与 C3 同时被击穿。
     if format != OutputFormat::Text {
-        let label = match format {
-            OutputFormat::Jsonl => "jsonl",
-            OutputFormat::Sse => "sse",
-            OutputFormat::Text => unreachable!("text 模式不会进入本分支"),
-        };
-        eprintln!(
-            "[pony-headless] --output-format {label} 是机读流模式，不接受交互式 REPL；请用 -p <prompt> 或通过 stdin 管道传入输入（Usage，exit 2）"
-        );
-        finish(ExitCode::Usage, observability);
+        reject_machine_readable_repl(format, observability);
     }
 
     human!(
@@ -2557,7 +2565,9 @@ fn main() {
                 SlashCommand::Clear => {
                     session_id = new_cli_session_id(&control_plane);
                     args.harness_mode = cli_harness_mode;
-                    tracker.record(&session_id);
+                    if !args.no_persist {
+                        tracker.record(&session_id);
+                    }
                     human!(
                         format,
                         "\x1b[32m✔ Context cleared. Switched to new session: {}\x1b[0m",
@@ -2938,5 +2948,44 @@ mod dynamic_provider_resolver_tests {
         assert!(err.contains("nonexistent-provider"));
         assert!(err.contains("custom-reg"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_mode_discards_intermediate_events_and_enforces_read_only_default() {
+        let sink = CliTurnSink::new(OutputFormat::Json, Verbosity::Normal);
+        let delta: TurnStreamEvent = serde_json::from_value(serde_json::json!({
+            "turnId": "t-1",
+            "sessionId": "s-1",
+            "kind": "turn:delta",
+            "text": "partial "
+        }))
+        .expect("delta event");
+        let done: TurnStreamEvent = serde_json::from_value(serde_json::json!({
+            "turnId": "t-1",
+            "sessionId": "s-1",
+            "kind": "turn:completed",
+            "text": "final answer"
+        }))
+        .expect("completed event");
+        sink.emit("turn:delta", delta);
+        sink.emit("turn:completed", done);
+
+        assert!(sink.take_events().is_empty(), "json mode must discard intermediate stream events");
+        assert_eq!(sink.observed_outcome(), Some(HeadlessOutcome::Completed));
+        assert_eq!(sink.facts().final_text, "final answer");
+
+        let args = CliArgs {
+            output_format: OutputFormat::Json,
+            ..CliArgs::default()
+        };
+        let opts = HeadlessOptions {
+            output_format: OutputFormat::Json,
+            ..HeadlessOptions::default()
+        };
+        assert_eq!(
+            effective_authorization_mode(&args, &opts).as_deref(),
+            Some("read_only"),
+            "json mode must default to fail-closed read_only"
+        );
     }
 }

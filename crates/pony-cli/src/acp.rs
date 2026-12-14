@@ -228,6 +228,11 @@ fn parse_acp_cli_args(args: &[String]) -> Result<AcpCliArgs, i32> {
                     Err(message) => return Err(acp_usage_error(&message)),
                 };
                 parsed.output_format = match OutputFormat::from_str(&value) {
+                    Ok(OutputFormat::Json) => {
+                        return Err(acp_usage_error(
+                            "ponycli acp 暂不支持 --output-format json（acp 模式只接受 text|jsonl|sse，不得静默退化）",
+                        ))
+                    }
                     Ok(format) => format,
                     Err(error) => {
                         return Err(acp_usage_error(&format!(
@@ -305,6 +310,10 @@ fn run_acp_single_turn(
         OutputFormat::Text => {
             let sink = AcpTextSink;
             acp_run_prompt(session, blocks, &sink)
+        }
+        OutputFormat::Json => {
+            eprintln!("参数错误：ponycli acp 暂不支持 --output-format json（acp 模式只接受 text|jsonl|sse）");
+            2
         }
     }
 }

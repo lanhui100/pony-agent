@@ -6,6 +6,7 @@
 
 pub mod acp_server;
 pub mod format_text;
+pub mod headless_json;
 pub mod http_server;
 pub mod node_cli;
 pub mod node_hub_http;
@@ -94,6 +95,10 @@ pub struct CliArgs {
     pub harness_mode: Option<pony_protocol::harness_mode::HarnessMode>,
     /// `-v` / `--verbose`：展开完整工具输出并将诊断日志输出到 stderr。
     pub verbose: bool,
+    /// `-q` / `--quiet`：静默非错误诊断日志与启动横幅（抑制 stderr 过程噪声）。
+    pub quiet: bool,
+    /// `--no-persist`：使用内存态会话与图状态存储，不向 `~/.pony-agent/cli-state` 落盘，仍保留只读配置/技能。
+    pub no_persist: bool,
     /// `-h` / `--help`：打印用法后以 Success(0) 退出。
     pub help_requested: bool,
 }
@@ -133,6 +138,8 @@ impl Default for CliArgs {
             verbose: std::env::var("PONY_CLI_VERBOSE")
                 .ok()
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
+            quiet: false,
+            no_persist: false,
             help_requested: false,
         }
     }
@@ -213,7 +220,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             "--output-format" => {
                 idx += 1;
                 if idx >= args.len() {
-                    return Err("--output-format requires a value (text|jsonl|sse)".to_string());
+                    return Err("--output-format requires a value (text|json|jsonl|sse)".to_string());
                 }
                 config.output_format = OutputFormat::from_str(&args[idx]).map_err(|err| {
                     format!("{err}（非法 --output-format 必须被拒绝，不得静默退化为 text）")
@@ -276,6 +283,14 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             }
             "-v" | "--verbose" => {
                 config.verbose = true;
+                config.quiet = false;
+            }
+            "-q" | "--quiet" => {
+                config.quiet = true;
+                config.verbose = false;
+            }
+            "--no-persist" => {
+                config.no_persist = true;
             }
             "-h" | "--help" => {
                 config.help_requested = true;
@@ -294,6 +309,12 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
     if config.provider.is_some() && (config.gateway_explicit || config.api_key_explicit) {
         return Err(
             "--provider cannot be combined with --gateway or --api-key (choose either registry provider or explicit gateway override)".to_string(),
+        );
+    }
+    if config.no_persist && (config.continue_last || config.resume_session_id.is_some()) {
+        return Err(
+            "--no-persist 不能与 -c/--continue 或 -r/--resume 同时使用（内存态无历史会话可恢复）"
+                .to_string(),
         );
     }
 
@@ -518,5 +539,55 @@ mod harness_mode_cli_tests {
             SlashCommand::parse("/mode   standard"),
             Some(SlashCommand::Mode("standard".to_string()))
         );
+    }
+}
+
+#[cfg(test)]
+mod json_quiet_no_persist_tests {
+    use super::*;
+
+    fn to_args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_cli_args_supports_json_quiet_and_no_persist() {
+        let parsed = parse_cli_args(&to_args(&[
+            "ponycli",
+            "--output-format",
+            "json",
+            "--quiet",
+            "--no-persist",
+            "-p",
+            "hello",
+        ]))
+        .expect("json + quiet + no-persist should parse");
+        assert_eq!(parsed.output_format, OutputFormat::Json);
+        assert!(parsed.quiet);
+        assert!(!parsed.verbose);
+        assert!(parsed.no_persist);
+        assert_eq!(parsed.prompt.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn parse_cli_args_quiet_and_verbose_override_each_other_by_order() {
+        let quiet_wins = parse_cli_args(&to_args(&["ponycli", "-v", "-q"])).expect("parse -v -q");
+        assert!(quiet_wins.quiet);
+        assert!(!quiet_wins.verbose);
+
+        let verbose_wins = parse_cli_args(&to_args(&["ponycli", "-q", "-v"])).expect("parse -q -v");
+        assert!(verbose_wins.verbose);
+        assert!(!verbose_wins.quiet);
+    }
+
+    #[test]
+    fn parse_cli_args_rejects_no_persist_combined_with_continue_or_resume() {
+        let err_c = parse_cli_args(&to_args(&["ponycli", "--no-persist", "-c"]))
+            .expect_err("--no-persist -c must fail closed");
+        assert!(err_c.contains("--no-persist"));
+
+        let err_r = parse_cli_args(&to_args(&["ponycli", "--no-persist", "-r", "sess-1"]))
+            .expect_err("--no-persist -r must fail closed");
+        assert!(err_r.contains("--no-persist"));
     }
 }

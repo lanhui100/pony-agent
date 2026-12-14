@@ -304,11 +304,13 @@ fn c2_terminal_status_maps_to_frozen_exit_codes() {
 fn c1_output_format_parses_frozen_cli_tokens() {
     // Arrange + Act
     let text = OutputFormat::from_str("text");
+    let json = OutputFormat::from_str("json");
     let jsonl = OutputFormat::from_str("jsonl");
     let sse = OutputFormat::from_str("sse");
 
-    // Assert: 契约 C1 冻结的三个 `--output-format` 取值必须可解析
+    // Assert: 契约 C1 冻结的 `--output-format` 取值必须可解析
     assert_eq!(text.expect("`text` 必须可解析"), OutputFormat::Text);
+    assert_eq!(json.expect("`json` 必须可解析"), OutputFormat::Json);
     assert_eq!(jsonl.expect("`jsonl` 必须可解析"), OutputFormat::Jsonl);
     assert_eq!(sse.expect("`sse` 必须可解析"), OutputFormat::Sse);
 }

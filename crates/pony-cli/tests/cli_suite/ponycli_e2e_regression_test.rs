@@ -881,3 +881,63 @@ fn e2e_provider_short_alias_resolves_without_prefix() {
 {models_stdout}"
     );
 }
+
+#[test]
+fn output_format_json_no_persist_and_acp_rejection_e2e() {
+    let root = TempDirGuard::new("json-no-persist");
+
+    // 1) `--output-format json --no-persist` without prompt (REPL rejected):
+    //    must exit 2, emit single valid ResultEnvelope JSON on stdout, emit no `Session ·` chatter,
+    //    and create ZERO files under `$HOME/.pony-agent/cli-state` or `$XDG_STATE_HOME/pony-agent/logs`.
+    let repl_out = run_isolated(root.path(), &["--output-format", "json", "--no-persist"]);
+    assert_eq!(
+        repl_out.status.code(),
+        Some(2),
+        "json mode without prompt must exit 2, stderr: {}",
+        String::from_utf8_lossy(&repl_out.stderr)
+    );
+    let repl_stdout = String::from_utf8_lossy(&repl_out.stdout);
+    let repl_stderr = String::from_utf8_lossy(&repl_out.stderr);
+    assert!(
+        !repl_stderr.contains("Session ·"),
+        "json mode must suppress `Session ·` chatter on stderr, got: {repl_stderr}"
+    );
+    let repl_env: serde_json::Value = serde_json::from_str(repl_stdout.trim())
+        .unwrap_or_else(|e| panic!("stdout must be single valid ResultEnvelope JSON: {e}; raw={repl_stdout:?}"));
+    assert_eq!(repl_env["schema"], "pony.headless.result.v1");
+    assert_eq!(repl_env["status"], "failed");
+    assert_eq!(repl_env["exit_code"], 2);
+    assert!(
+        !root.path().join(".pony-agent").join("cli-state").exists(),
+        "--no-persist must not create $HOME/.pony-agent/cli-state"
+    );
+    assert!(
+        !root.path().join(".local").join("state").join("pony-agent").join("logs").exists(),
+        "--no-persist must not create local log directory"
+    );
+
+    // 2) Argument Error (`--output-format json --no-persist -c`) must still emit single ResultEnvelope JSON on stdout
+    let arg_err_out = run_isolated(root.path(), &["--output-format", "json", "--no-persist", "-c"]);
+    assert_eq!(arg_err_out.status.code(), Some(2));
+    let arg_stdout = String::from_utf8_lossy(&arg_err_out.stdout);
+    let arg_env: serde_json::Value = serde_json::from_str(arg_stdout.trim())
+        .unwrap_or_else(|e| panic!("Argument Error under --output-format json must emit ResultEnvelope JSON: {e}; raw={arg_stdout:?}"));
+    assert_eq!(arg_env["schema"], "pony.headless.result.v1");
+    assert_eq!(arg_env["status"], "failed");
+    assert_eq!(arg_env["exit_code"], 2);
+    assert!(
+        arg_env["failure_reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("--no-persist")),
+        "expected failure_reason to explain --no-persist conflict, got: {arg_env}"
+    );
+
+    // 3) `ponycli acp --output-format json` must fail-closed with exit 2
+    let acp_out = run_isolated(root.path(), &["acp", "--output-format", "json", "-p", "hi"]);
+    assert_eq!(
+        acp_out.status.code(),
+        Some(2),
+        "ponycli acp --output-format json must reject fail-closed with exit 2, stderr: {}",
+        String::from_utf8_lossy(&acp_out.stderr)
+    );
+}
