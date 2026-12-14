@@ -112,3 +112,8 @@ temp-eval-env/
 
 # 任务账本 v3 的本地活动批次指针（运行时产物，不入仓）
 backlog/.state/
+
+# 本地凭据：langfuse 技能从 <cwd>/.env 读 LANGFUSE_*（沙箱无 $HOME 时的凭据家），永不入仓
+.env
+.env.*
+!.env.example

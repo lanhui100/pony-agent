@@ -24,6 +24,7 @@ import urllib.request
 
 DEFAULT_HOST = "https://otel.ponyjob.top"
 DEFAULT_TIMEOUT = 10.0
+_ENV_SEARCH_DEPTH = 3   # cwd 起向上找 .env 的层数（cwd、父、祖父）
 
 
 def _default_credentials_file():
@@ -34,7 +35,28 @@ def _default_credentials_file():
     return os.path.join(base, "langfuse", "credentials")
 
 
+def _env_file_candidates():
+    """从当前目录向上找 `.env`：沙箱/临时容器里没有可写的 $HOME 时，凭据的家。
+
+    最多向上 `_ENV_SEARCH_DEPTH` 层，近者优先。只用来**读** `LANGFUSE_*` 键，
+    不 source、不把文件内容灌进进程环境（`.env` 常含无关变量，注入会污染行为）。
+    """
+    out = []
+    try:
+        cur = os.path.abspath(os.getcwd())
+    except OSError:
+        return out
+    for _ in range(_ENV_SEARCH_DEPTH):
+        out.append(os.path.join(cur, ".env"))
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return out
+
+
 DEFAULT_CREDENTIALS_FILE = _default_credentials_file()
+ENV_FILE_CANDIDATES = _env_file_candidates()
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -117,13 +139,18 @@ def _creds_from_path(path, explicit=False):
 
 
 def resolve_creds(required=True):
-    """固定顺序：环境变量 → $LANGFUSE_CREDENTIALS_FILE → 默认凭据文件。"""
+    """固定顺序：环境变量 → $LANGFUSE_CREDENTIALS_FILE → 项目 .env（向上 3 层）→ 默认凭据文件。"""
     got = _creds_from_env()
     if got:
         return got
     explicit = (os.environ.get("LANGFUSE_CREDENTIALS_FILE") or "").strip()
     if explicit:
         got = _creds_from_path(explicit, explicit=True)
+        if got:
+            return got
+    # 沙箱/临时容器常没有 $HOME（或不可写），此时 `<cwd>/.env` 是唯一可行的凭据家。
+    for path in ENV_FILE_CANDIDATES:
+        got = _creds_from_path(path)
         if got:
             return got
     got = _creds_from_path(DEFAULT_CREDENTIALS_FILE)
@@ -135,7 +162,8 @@ def resolve_creds(required=True):
         "缺少 Langfuse 凭据，按顺序设置其一：\n"
         "  1) 环境变量 LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY\n"
         "  2) LANGFUSE_CREDENTIALS_FILE=<文件>\n"
-        "  3) %s（建议 chmod 600）\n"
+        "  3) 工作目录 .env（向上最多 3 层，键名同上；沙箱场景首选）\n"
+        "  4) %s（建议 chmod 600）\n"
         "文件格式：每行 KEY=VALUE（允许 # 注释与空行）；键名可用 "
         "LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY 或 "
         "LANGFUSE_INIT_PROJECT_PUBLIC_KEY/LANGFUSE_INIT_PROJECT_SECRET_KEY。"
