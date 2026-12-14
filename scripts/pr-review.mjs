@@ -158,6 +158,27 @@ export function formatStderrExcerpt(stderr, maxChars = STDERR_TAIL_LIMIT) {
   return `...(已截断前 ${omitted} 字符)...\n${trimmed.slice(-maxChars)}`;
 }
 
+export function readStderrTail(filePath, maxChars = STDERR_TAIL_LIMIT) {
+  if (!fs.existsSync(filePath)) return "(stderr 为空)";
+  const stat = fs.statSync(filePath);
+  if (stat.size === 0) return "(stderr 为空)";
+  const maxBytes = Math.max(4096, maxChars * 4);
+  if (stat.size <= maxBytes) {
+    return formatStderrExcerpt(fs.readFileSync(filePath, "utf8"), maxChars);
+  }
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, stat.size - maxBytes);
+    const tailText = buf.subarray(0, bytesRead).toString("utf8").trim();
+    if (!tailText) return "(stderr 为空)";
+    const tailSlice = tailText.length > maxChars ? tailText.slice(-maxChars) : tailText;
+    return `...(stderr 共 ${stat.size} 字节，仅展示末尾)...\n${tailSlice}`;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function sleepSync(ms) {
   if (ms <= 0) return;
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.trunc(ms));
@@ -547,9 +568,10 @@ function main() {
         MIN_RETRY_REMAINING_SECS,
         Math.max(1, Math.floor(opts.timeoutSecs / 2)),
       );
-      // stdout 在 `--output-format jsonl` 下承载逐事件流（含整段工具结果），单次审核实测
-      // 可达数十 MB；spawnSync 一旦缓冲 stdout 就会 ENOBUFS 直接判死（B1797…，线上首跑即踩）。
-      // 审核结论只走 --result-json 封套文件，故 stdout 直接丢弃，仅保留 stderr 供诊断。
+      const stderrLogPath = path.join(tmpDir, "ponycli-stderr.log");
+      // stdout 在 `--output-format jsonl` 下承载逐事件流，单次审核可达数十 MB；
+      // 复杂 PR 的 stderr 日志也实测突破 4MB，使用 pipe 缓冲同样会触发 spawnSync ENOBUFS。
+      // 因此 stdout 直接丢弃、stderr 直写临时文件，失败时仅按字节偏移读取末尾片段供诊断。
       for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
         const elapsedSecs = Math.floor((Date.now() - overallStartMs) / 1000);
         const remainingSecs = opts.timeoutSecs - elapsedSecs;
@@ -557,6 +579,7 @@ function main() {
           throw new Error(`总审核超时预算已耗尽（${opts.timeoutSecs}s，已尝试 ${attempt - 1}/${totalAttempts} 次）`);
         }
         fs.rmSync(resultJsonPath, { force: true });
+        fs.rmSync(stderrLogPath, { force: true });
         const cliArgs = buildPonycliArgs({
           provider: opts.provider,
           model: opts.model,
@@ -566,19 +589,24 @@ function main() {
           timeoutSecs: remainingSecs,
           prompt,
         });
-        const run = spawnSync(bin, cliArgs, {
-          cwd: opts.workspace,
-          encoding: "utf8",
-          stdio: ["ignore", "ignore", "pipe"],
-          maxBuffer: 4 * 1024 * 1024,
-        });
+        const stderrFd = fs.openSync(stderrLogPath, "w");
+        let run;
+        try {
+          run = spawnSync(bin, cliArgs, {
+            cwd: opts.workspace,
+            encoding: "utf8",
+            stdio: ["ignore", "ignore", stderrFd],
+          });
+        } finally {
+          fs.closeSync(stderrFd);
+        }
         if (run.error) {
           throw new Error(`启动 ponycli 失败（${bin}）：${run.error.message}`);
         }
         if (run.status === 0) {
           break;
         }
-        const stderrExcerpt = formatStderrExcerpt(run.stderr);
+        const stderrExcerpt = readStderrTail(stderrLogPath);
         if (isRetryablePonycliExit(run.status) && attempt < totalAttempts) {
           const delaySecs = computeRetryDelaySecs(attempt, opts.retryBaseDelaySecs);
           const elapsedAfterRunSecs = Math.floor((Date.now() - overallStartMs) / 1000);
