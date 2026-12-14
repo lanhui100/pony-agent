@@ -19,6 +19,7 @@ import {
   matchRedlinePaths,
   parseNonNegativeInt,
   parseTimeoutSecs,
+  readStderrTail,
   renderMarkdownReport,
   resolveMergeDecision,
   validateReviewReport,
@@ -315,7 +316,10 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     const outJson = path.join(tmpRepo, "out.json");
     const outMd = path.join(tmpRepo, "out.md");
 
-    // 8b. PASS -> exit 0
+    // 8b. PASS -> exit 0（且成功路径退出前必须清理临时目录，不得在 os.tmpdir() 泄漏 pony-pr-review-*）
+    const beforeTmpDirs = new Set(
+      fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("pony-pr-review-")),
+    );
     const passRun = spawnSync(
       process.execPath,
       [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd],
@@ -324,6 +328,10 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     assert.equal(passRun.status, 0, passRun.stderr);
     assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "auto_merge");
     assert.match(fs.readFileSync(outMd, "utf8"), /PASS \(Auto-Merge Eligible\)/);
+    const leakedTmpDirs = fs
+      .readdirSync(os.tmpdir())
+      .filter((name) => name.startsWith("pony-pr-review-") && !beforeTmpDirs.has(name));
+    assert.deepEqual(leakedTmpDirs, [], `成功路径不得泄漏临时目录: ${leakedTmpDirs.join(", ")}`);
 
     // 8c. CHANGES_REQUESTED -> exit 1
     const blockRun = spawnSync(
@@ -507,6 +515,52 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     assert.equal(budgetAbortRun.status, 2);
     assert.equal(fs.readFileSync(counterFile, "utf8"), "1");
     assert.match(budgetAbortRun.stderr, /剩余超时预算不足以继续重试/);
+
+    // 8o. stderr 洪泛（8 MB 日志，超过原 4 MB maxBuffer）不得触发 ENOBUFS，且失败时尾部根因完整保留
+    const stderrFloodBin = path.join(tmpRepo, "stderr-flood-ponycli.mjs");
+    fs.writeFileSync(
+      stderrFloodBin,
+      [
+        `#!${process.execPath}`,
+        'import fs from "node:fs";',
+        'const chunk = "e".repeat(1024 * 1024);',
+        "for (let i = 0; i < 8; i += 1) process.stderr.write(chunk);",
+        'process.stderr.write("\\nTAIL_MARKER_AFTER_8MB_STDERR\\n");',
+        'if (process.env.STDERR_FLOOD_FAIL === "1") process.exit(3);',
+        'const idx = process.argv.indexOf("--result-json");',
+        'const outPath = idx >= 0 ? process.argv[idx + 1] : "";',
+        'const envelope = { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: true, summary: "stderr flood ok", blockers: [], notes: [] }) };',
+        'fs.writeFileSync(outPath, JSON.stringify(envelope), "utf8");',
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    fs.chmodSync(stderrFloodBin, 0o755);
+
+    const stderrFloodPass = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", stderrFloodBin, "--out-json", outJson],
+      { encoding: "utf8" },
+    );
+    assert.equal(stderrFloodPass.status, 0, stderrFloodPass.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).summary, "stderr flood ok");
+
+    const stderrFloodFailMd = path.join(tmpRepo, "stderr-flood-fail.md");
+    const stderrFloodFail = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", stderrFloodBin, "--out-markdown", stderrFloodFailMd],
+      { encoding: "utf8", env: { ...process.env, STDERR_FLOOD_FAIL: "1" } },
+    );
+    assert.equal(stderrFloodFail.status, 2);
+    const floodFailMdText = fs.readFileSync(stderrFloodFailMd, "utf8");
+    assert.doesNotMatch(floodFailMdText, /ENOBUFS/);
+    assert.match(floodFailMdText, /TAIL_MARKER_AFTER_8MB_STDERR/);
+
+    // readStderrTail 直接单测
+    const tailTmp = path.join(tmpRepo, "big-stderr.log");
+    fs.writeFileSync(tailTmp, "x".repeat(20000) + "FINAL_ERROR_LINE", "utf8");
+    const tailResult = readStderrTail(tailTmp, 64);
+    assert.match(tailResult, /仅展示末尾/);
+    assert.match(tailResult, /FINAL_ERROR_LINE$/);
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
   }
