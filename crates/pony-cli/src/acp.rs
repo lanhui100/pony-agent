@@ -82,6 +82,12 @@ fn run_acp_client_mode(args: &[String]) -> i32 {
         );
     }
 
+    if parsed.output_format == OutputFormat::Json {
+        return acp_usage_error(
+            "`ponycli acp` 暂不支持 `--output-format json`（请改用 `text` 或 `jsonl`）",
+        );
+    }
+
     // 1) `--list`：内置 + 用户清单逐行 JSON（缺文件回落内置两条默认）。
     if parsed.list {
         return acp_list_agents();

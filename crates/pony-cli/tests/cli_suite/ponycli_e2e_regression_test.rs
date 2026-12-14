@@ -986,13 +986,24 @@ fn output_format_json_no_persist_and_acp_rejection_e2e() {
         "expected failure_reason to explain --no-persist conflict, got: {arg_env}"
     );
 
-    // 3) `ponycli acp --output-format json` must fail-closed with exit 2
-    let acp_out = run_isolated(root.path(), &["acp", "--output-format", "json", "-p", "hi"]);
+    // 3) `ponycli acp --agent <id> --output-format json` must fail-closed with exit 2 BEFORE spawning agent
+    let acp_out = run_isolated(
+        root.path(),
+        &["acp", "--agent", "opencode", "--output-format", "json", "-p", "hi"],
+    );
+    let acp_stderr = String::from_utf8_lossy(&acp_out.stderr);
     assert_eq!(
         acp_out.status.code(),
         Some(2),
-        "ponycli acp --output-format json must reject fail-closed with exit 2, stderr: {}",
-        String::from_utf8_lossy(&acp_out.stderr)
+        "ponycli acp --agent opencode --output-format json must reject fail-closed with exit 2, stderr: {acp_stderr}"
+    );
+    assert!(
+        acp_stderr.contains("--output-format json") && !acp_stderr.contains("必须显式给出 --agent"),
+        "ACP rejection must hit json guard rather than missing --agent guard, stderr: {acp_stderr}"
+    );
+    assert!(
+        !acp_stderr.contains("[ponycli] acp: agent="),
+        "ACP json rejection must happen before spawning any external agent, stderr: {acp_stderr}"
     );
 }
 

@@ -257,10 +257,15 @@ impl Drop for MemorySessionBackend {
 }
 
 /// 纯内存且不触发默认工作区磁盘引导的后端（供 `--no-persist` 零落盘路径使用）。
-#[doc(hidden)]
 #[derive(Debug)]
-pub struct EphemeralMemorySessionBackend {
-    pub(super) attachment_root: PathBuf,
+struct EphemeralMemorySessionBackend {
+    attachment_root: PathBuf,
+}
+
+impl Drop for EphemeralMemorySessionBackend {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.attachment_root);
+    }
 }
 
 impl SessionBackend for EphemeralMemorySessionBackend {
