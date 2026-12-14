@@ -56,13 +56,17 @@ description: 何时用：要建评估任务集/沉淀用例/绑定实验 run/上
 （传 `TEXT` 也 200），所以白名单校验必须在 CLI 侧；已归档的 config 仍出现在 GET 列表里
 （带 `isArchived: true`）。
 
-## 凭据（只读本机三档，永不打印、零入库）
+## 凭据（只读本机四档，永不打印、零入库）
 
 解析顺序（`lf-eval` 内部固定，与 `langfuse-trace` 完全一致）：
 
 1. 环境变量 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`
 2. `LANGFUSE_CREDENTIALS_FILE` 指向的文件
-3. `${XDG_CONFIG_HOME:-$HOME/.config}/langfuse/credentials`
+3. **工作目录 `.env`**（从 cwd 向上最多 3 层，近者优先）——沙箱/临时容器首选
+4. `${XDG_CONFIG_HOME:-$HOME/.config}/langfuse/credentials`
+
+第 3 档是为**没有 `$HOME`（或不可写）的沙箱**准备的：虚拟容器里往往只有一个工作目录，
+把凭据写在 `<cwd>/.env` 即可。只读 `LANGFUSE_*` 键，**不 source** 文件、不把其余变量灌进进程环境。
 
 文件格式：每行 `KEY=VALUE`，允许 `#` 注释与空行：
 
@@ -74,6 +78,8 @@ LANGFUSE_SECRET_KEY=sk-lf-...
 
 键名也兼容旧形态 `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` / `LANGFUSE_INIT_PROJECT_SECRET_KEY`。
 同一个文件里还可以放 `LANGFUSE_EVAL_TOKEN=<网关令牌>`——写面令牌与项目 key 一处配置，`health` 会打印来源 `file:<path>`。
+令牌的解析顺序与凭据一致（`--eval-token` > `$LANGFUSE_EVAL_TOKEN` > 上述任一文件的 `LANGFUSE_EVAL_TOKEN`），
+因此沙箱里把 key 与令牌都写进 `<cwd>/.env` 即可，无需 `$HOME`。
 建议 `chmod 600`：文件对组/其他可读时只打一行 stderr 警告，**不**失败。
 
 **红线**：任何路径都不得把 key 写进输出、日志、argv 或仓库文件。认证走 HTTP
@@ -92,7 +98,7 @@ LANGFUSE_SECRET_KEY=sk-lf-...
 
 ## 写面网关令牌（公网写必需）
 
-- 来源三档：`--eval-token` > `LANGFUSE_EVAL_TOKEN` > 凭据文件里的同一键名（与 key 同文件，便于一处配置）。设置后每个请求带
+- 来源三档：`--eval-token` > `LANGFUSE_EVAL_TOKEN` > 凭据文件 / `.env` 里的同一键名（与 key 同文件，便于一处配置）。设置后每个请求带
   `X-Eval-Token: <token>` 头；未设置则**不发**该头。
 - 当 host 以 `/eval` 结尾且没配令牌时：**不阻断**本地演练，但 `health` 会打一行
   `WARN 公网写面需要 LANGFUSE_EVAL_TOKEN（或 --eval-token），否则会 401`。
@@ -166,7 +172,7 @@ lf-eval score config-sync score-configs.json             # 缺失→建；有差
 | 码 | 含义 | 常见原因 |
 |---|---|---|
 | 0 | 成功 | 含 `dataset create` 复用已存在库、`config-sync` 无差异 |
-| 2 | 用法或校验失败 | 未知参数、缺凭据（三档都没有）、缺 `--input/--from-trace`、`--value` 与 dataType 不匹配、`name` 超 35 字符、`config-sync` 检出漂移（`drift:`） |
+| 2 | 用法或校验失败 | 未知参数、缺凭据（四档都没有）、缺 `--input/--from-trace`、`--value` 与 dataType 不匹配、`name` 超 35 字符、`config-sync` 检出漂移（`drift:`） |
 | 3 | 认证失败 | 401/403：key 错、吊销、不属于该项目 |
 | 4 | 不可达 | DNS/TLS/超时/连接拒绝/5xx、被 `http_proxy` 拦截成 501 |
 | 5 | 未找到 | 404：数据集/trace/item 不存在或不属于授权项目 |

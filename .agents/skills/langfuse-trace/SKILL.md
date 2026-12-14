@@ -17,11 +17,16 @@ description: 何时用：用户说“查 trace / 看这次为什么这么答 / �
 
 ## 凭据（只读、永不打印、零入库）
 
-解析顺序（`lf` 内部固定，无需手动拼；三档全在本机，不依赖任何集群对象）：
+解析顺序（`lf` 内部固定，无需手动拼；四档全在本机，不依赖任何集群对象）：
 
 1. 环境变量 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`
 2. `LANGFUSE_CREDENTIALS_FILE` 指向的文件
-3. `${XDG_CONFIG_HOME:-$HOME/.config}/langfuse/credentials`
+3. **工作目录 `.env`**（从 cwd 向上最多 3 层，近者优先）——沙箱/临时容器首选
+4. `${XDG_CONFIG_HOME:-$HOME/.config}/langfuse/credentials`
+
+第 3 档是为**没有 `$HOME`（或不可写）的沙箱**准备的：虚拟容器里往往只有一个工作目录，
+把凭据写在 `<cwd>/.env` 即可，无需创建家目录。只读 `LANGFUSE_*` 键，**不 source** 文件、
+不把其余变量灌进进程环境。`.env` 命中后仍照常校验权限（组/其他可读只警告）。
 
 文件格式：每行 `KEY=VALUE`，允许 `#` 注释与空行：
 
