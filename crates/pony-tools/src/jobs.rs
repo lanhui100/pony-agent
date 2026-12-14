@@ -923,6 +923,13 @@ pub fn job_start_scoped(
 }
 
 /// 显式 DI 入口：由宿主/ToolRouter 注入会话级附加环境变量（如队友 git 身份），替代 L0 全局 host_hooks。
+struct DrainDoneGuard(Arc<AtomicBool>);
+impl Drop for DrainDoneGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 pub fn job_start_scoped_with_env(
     args: JobStartArgs,
     workspace_root: Option<&Path>,
@@ -1009,13 +1016,6 @@ pub fn job_start_scoped_with_env(
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-
-    struct DrainDoneGuard(Arc<AtomicBool>);
-    impl Drop for DrainDoneGuard {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
-        }
-    }
 
     let ring_buffer = Arc::new(Mutex::new(RingBuffer::new(JOB_BUFFER_CAP)));
     let stderr_buffer = Arc::new(Mutex::new(RingBuffer::new(JOB_STDERR_BUFFER_CAP)));

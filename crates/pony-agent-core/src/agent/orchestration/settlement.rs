@@ -128,10 +128,7 @@ fn format_single_settlement_line_with_budget(
         "cancelled" => "已取消",
         _ => "执行失败",
     };
-    let mut detail = format!(
-        "- [{}] {}（{}）状态：{}",
-        kind_label, display_id, desc, status_label
-    );
+    let mut detail = format!("- [{kind_label}] {display_id}（{desc}）状态：{status_label}");
     if let Some(err) = notice
         .error
         .as_deref()
