@@ -108,6 +108,7 @@ pub mod governed_executor {
         session_policies: Option<std::sync::Arc<SessionPolicyRegistry>>,
         mut hooks: GovernedRouterHooks,
     ) -> GovernedToolExecutor {
+        crate::agent::orchestration::ensure_job_settlement_bridge_installed();
         let defaults = core_router_hooks();
         if hooks.orchestration_bridge.is_none() {
             hooks.orchestration_bridge = defaults.orchestration_bridge;

@@ -214,6 +214,28 @@ impl RingBuffer {
         }
         (slice, total)
     }
+
+    /// 仅复制尾部最多 `max_bytes` 字节，并返回头部是否发生截断（供预览避免克隆完整 2 MiB 缓冲）。
+    fn read_tail(&self, max_bytes: usize) -> (Vec<u8>, bool) {
+        let len = self.data.len();
+        let take = len.min(max_bytes);
+        let start_idx = len.saturating_sub(take);
+        let truncated_head = self.head_cursor > 0 || start_idx > 0;
+        let mut slice = Vec::with_capacity(take);
+        for i in start_idx..len {
+            slice.push(self.data[i]);
+        }
+        (slice, truncated_head)
+    }
+}
+
+/// 当环形缓冲头部发生截断时，跳过最多 3 个残缺的 UTF-8 续字节（`10xxxxxx`），避免首字符出现 U+FFFD。
+fn skip_leading_utf8_continuations(bytes: &[u8]) -> &[u8] {
+    let mut skip = 0usize;
+    while skip < 3 && skip < bytes.len() && (bytes[skip] & 0xC0) == 0x80 {
+        skip += 1;
+    }
+    &bytes[skip..]
 }
 
 /// 后台 job 的来源（契约 v4 / B005）。
@@ -245,7 +267,7 @@ pub struct JobSettlementEvent {
     pub job_id: String,
     pub description: String,
     pub command_line: String,
-    /// `"completed"` / `"failed"` / `"killed"`
+    /// `"completed"` / `"failed"` / `"timeout"` / `"killed"`
     pub status: String,
     pub exit_code: Option<i32>,
     pub output_preview: Option<String>,
@@ -292,6 +314,9 @@ struct JobSession {
     stderr_buffer: Arc<Mutex<RingBuffer>>,
     /// 终态结算通知一次性闸门（避免 update_status / watcher / kill 重复投递）。
     settlement_notified: AtomicBool,
+    /// Owned 作业 stdout/stderr 读取线程 EOF 完成标记（避免进程刚退出时漏读尾段输出）。
+    stdout_done: Arc<AtomicBool>,
+    stderr_done: Arc<AtomicBool>,
     status: Mutex<String>, // "running", "completed", "failed", "killed"
     exit_code: Mutex<Option<i32>>,
     is_alive: Arc<AtomicBool>,
@@ -364,13 +389,10 @@ impl JobSession {
             };
             // B008：终态后回收 ProcessManager 条目。必须在**释放 `status` 锁之后**再进
             // ProcessManager（那里还会取 child/state 锁），避免跨模块持锁。
-            let reached_terminal = outcome.is_some();
             drop(status_guard);
             if let Some((ref st, code)) = outcome {
                 self.release_promoted_entry(manager, session_id, handle);
                 self.emit_settlement_if_needed(st, code);
-            } else if reached_terminal {
-                self.release_promoted_entry(manager, session_id, handle);
             }
             return outcome.unwrap_or_else(|| ("running".to_string(), None));
         }
@@ -385,7 +407,8 @@ impl JobSession {
                 let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 drop(child_guard);
                 drop(status_guard);
-                self.emit_settlement_if_needed("failed", code);
+                self.wait_for_pipes_drained(Duration::from_millis(250));
+                self.emit_settlement_if_needed("timeout", code);
                 return ("failed".to_string(), code);
             }
         }
@@ -422,17 +445,7 @@ impl JobSession {
         drop(child_guard);
         drop(status_guard);
         if result.2 {
-            if result.0 == "failed" {
-                let stderr_empty = self
-                    .stderr_buffer
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .data
-                    .is_empty();
-                if stderr_empty {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
+            self.wait_for_pipes_drained(Duration::from_millis(250));
             self.emit_settlement_if_needed(&result.0, result.1);
         }
         (result.0, result.1)
@@ -507,6 +520,19 @@ impl JobSession {
         }
     }
 
+    /// 等待 Owned 作业的 stdout/stderr 读取线程到达 EOF（设上限防孙进程继承句柄卡死）。
+    fn wait_for_pipes_drained(&self, max_wait: Duration) {
+        let start = Instant::now();
+        while !(self.stdout_done.load(Ordering::Acquire)
+            && self.stderr_done.load(Ordering::Acquire))
+        {
+            if start.elapsed() >= max_wait {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn emit_settlement_if_needed(&self, status: &str, exit_code: Option<i32>) {
         if status == "running" {
             return;
@@ -518,12 +544,17 @@ impl JobSession {
             return;
         }
         let output_preview = {
-            let (slice, _) = self
+            let (slice, truncated_head) = self
                 .buffer
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .read_from(0);
-            let text = crate::process::decode_process_output(&slice);
+                .read_tail(4096);
+            let bytes = if truncated_head {
+                skip_leading_utf8_continuations(&slice)
+            } else {
+                &slice
+            };
+            let text = crate::process::decode_process_output(bytes);
             let trimmed = text.trim();
             if trimmed.is_empty() {
                 None
@@ -540,12 +571,17 @@ impl JobSession {
             }
         };
         let stderr_preview = {
-            let (slice, _) = self
+            let (slice, truncated_head) = self
                 .stderr_buffer
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .read_from(0);
-            let text = crate::process::decode_process_output(&slice);
+                .read_tail(2048);
+            let bytes = if truncated_head {
+                skip_leading_utf8_continuations(&slice)
+            } else {
+                &slice
+            };
+            let text = crate::process::decode_process_output(bytes);
             let trimmed = text.trim();
             if trimmed.is_empty() {
                 None
@@ -614,8 +650,12 @@ impl JobSession {
             return true;
         }
 
-        let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // 与 update_status 保持严格一致的加锁顺序：先 status，再 child（消除 AB-BA 死锁）。
         let mut status_guard = self.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *status_guard != "running" {
+            return false;
+        }
+        let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let killed = self.kill_internal_locked(&mut child_guard, &mut status_guard, reason);
         let code = *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         drop(child_guard);
@@ -762,10 +802,9 @@ impl JobRegistry {
         // Enforce max history jobs retention
         while self.order.len() > MAX_HISTORY_JOBS {
             if let Some(old_id) = self.order.pop_front() {
-                // If it is dead/finished, remove it from active_jobs
+                // If it is dead/finished, remove it from active_jobs (non-blocking atomic check under registry lock)
                 if let Some(s) = self.active_jobs.get(&old_id) {
-                    let (st, _) = s.update_status();
-                    if st != "running" {
+                    if !s.is_alive.load(Ordering::Acquire) {
                         self.active_jobs.remove(&old_id);
                     } else {
                         // Keep running jobs
@@ -778,7 +817,11 @@ impl JobRegistry {
     }
 
     fn get(&self, job_id: &str) -> Option<Arc<JobSession>> {
-        self.active_jobs.get(job_id).cloned()
+        let normalized = job_id.strip_prefix("job:").unwrap_or(job_id);
+        self.active_jobs
+            .get(job_id)
+            .or_else(|| self.active_jobs.get(normalized))
+            .cloned()
     }
 
     pub fn list(&self) -> Vec<Arc<JobSession>> {
@@ -880,6 +923,13 @@ pub fn job_start_scoped(
 }
 
 /// 显式 DI 入口：由宿主/ToolRouter 注入会话级附加环境变量（如队友 git 身份），替代 L0 全局 host_hooks。
+struct DrainDoneGuard(Arc<AtomicBool>);
+impl Drop for DrainDoneGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 pub fn job_start_scoped_with_env(
     args: JobStartArgs,
     workspace_root: Option<&Path>,
@@ -970,12 +1020,16 @@ pub fn job_start_scoped_with_env(
     let ring_buffer = Arc::new(Mutex::new(RingBuffer::new(JOB_BUFFER_CAP)));
     let stderr_buffer = Arc::new(Mutex::new(RingBuffer::new(JOB_STDERR_BUFFER_CAP)));
     let is_alive = Arc::new(AtomicBool::new(true));
+    let stdout_done = Arc::new(AtomicBool::new(stdout.is_none()));
+    let stderr_done = Arc::new(AtomicBool::new(stderr.is_none()));
 
     if let Some(mut out) = stdout {
         let buf = Arc::clone(&ring_buffer);
-        std::thread::Builder::new()
+        let done_flag = Arc::clone(&stdout_done);
+        let spawned = std::thread::Builder::new()
             .name("job-stdout-drain".to_string())
             .spawn(move || {
+                let _guard = DrainDoneGuard(done_flag);
                 let mut temp = [0u8; 4096];
                 loop {
                     match out.read(&mut temp) {
@@ -987,16 +1041,20 @@ pub fn job_start_scoped_with_env(
                         Err(_) => break,
                     }
                 }
-            })
-            .ok();
+            });
+        if spawned.is_err() {
+            stdout_done.store(true, Ordering::Release);
+        }
     }
 
     if let Some(mut err) = stderr {
         let buf = Arc::clone(&ring_buffer);
         let err_buf = Arc::clone(&stderr_buffer);
-        std::thread::Builder::new()
+        let done_flag = Arc::clone(&stderr_done);
+        let spawned = std::thread::Builder::new()
             .name("job-stderr-drain".to_string())
             .spawn(move || {
+                let _guard = DrainDoneGuard(done_flag);
                 let mut temp = [0u8; 4096];
                 loop {
                     match err.read(&mut temp) {
@@ -1009,8 +1067,10 @@ pub fn job_start_scoped_with_env(
                         Err(_) => break,
                     }
                 }
-            })
-            .ok();
+            });
+        if spawned.is_err() {
+            stderr_done.store(true, Ordering::Release);
+        }
     }
 
     let job_id = uuid::Uuid::new_v4().to_string();
@@ -1032,6 +1092,8 @@ pub fn job_start_scoped_with_env(
         buffer: ring_buffer,
         stderr_buffer,
         settlement_notified: AtomicBool::new(false),
+        stdout_done,
+        stderr_done,
         status: Mutex::new("running".to_string()),
         exit_code: Mutex::new(None),
         is_alive,
@@ -1176,6 +1238,8 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
         buffer,
         stderr_buffer,
         settlement_notified: AtomicBool::new(false),
+        stdout_done: Arc::new(AtomicBool::new(true)),
+        stderr_done: Arc::new(AtomicBool::new(true)),
         status: Mutex::new("running".to_string()),
         exit_code: Mutex::new(None),
         is_alive: Arc::new(AtomicBool::new(true)),
@@ -1865,5 +1929,49 @@ mod registry_handle_isolation_tests {
             Some(&owner_b),
         );
         let _ = job_a.job_id;
+    }
+
+    #[test]
+    fn pr253_ring_buffer_tail_utf8_prefix_lookup_and_idempotent_kill() {
+        use super::*;
+        // 1. RingBuffer::read_tail + skip_leading_utf8_continuations avoids U+FFFD on split CJK
+        let mut rb = RingBuffer::new(10);
+        rb.push("中文测试数据".as_bytes()); // 18 bytes -> head_cursor = 8, starts mid-UTF-8 char
+        let (tail, truncated) = rb.read_tail(10);
+        assert!(truncated);
+        let clean = skip_leading_utf8_continuations(&tail);
+        let decoded = crate::process::decode_process_output(clean);
+        assert!(!decoded.contains('\u{FFFD}'), "不应出现首部 UTF-8 替换字符：{decoded:?}");
+        assert!(decoded.ends_with("数据"), "尾部内容应完整保留：{decoded:?}");
+
+        // 2. Owned job: job: prefix lookup tolerance + kill after exit returns false (no duplicate killpg)
+        let owner = format!("pr253-jobs-owner-{}", uuid::Uuid::new_v4());
+        let started = job_start_scoped(
+            JobStartArgs {
+                command: "sh".to_string(),
+                args: Some(vec!["-c".to_string(), "echo ok".to_string()]),
+                cwd: None,
+                timeout_ms: Some(5_000),
+                description: Some("quick-exit".to_string()),
+            },
+            None,
+            Some(&owner),
+        )
+        .expect("start quick-exit");
+        let prefixed = format!("job:{}", started.job_id);
+        let out = job_output_scoped(
+            JobOutputArgs {
+                job_id: prefixed.clone(),
+                offset: Some(0),
+                wait: Some(true),
+                timeout_ms: Some(3_000),
+            },
+            Some(&owner),
+        )
+        .expect("job_output should accept job: prefix");
+        assert_eq!(out.status, "completed");
+        let kill_res = job_kill_scoped(JobKillArgs { job_id: prefixed, reason: None }, Some(&owner))
+            .expect("job_kill lookup should succeed");
+        assert!(!kill_res.killed, "已退出作业不得重复执行 kill");
     }
 }

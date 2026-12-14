@@ -30,6 +30,7 @@ export interface TeamDrainSettlementsResponse {
     output_preview?: string | null;
     error?: string | null;
     settled_at_ms: number;
+    actor_kind?: "subagent" | "teammate" | "job" | null;
   }>;
   message: string;
   displayText?: string;
