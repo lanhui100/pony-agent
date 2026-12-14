@@ -166,15 +166,22 @@ impl ProviderManager {
             return Err(error);
         }
 
-        match self.config.protocol {
+        let entry = if calls.len() == 1 && results.len() == 1 {
+            "continue_with_tool_result_stream_bounded"
+        } else {
+            "dispatch_followup_stream_bounded"
+        };
+        let mut raw_error: Option<String> = None;
+        // 跨 attempt / 跨协议累计：一旦发出可见 Text 增量即置位，既禁止自动重试重复上屏，
+        // 也表明流式安全已永久禁止换手（不再误报为「换手已推迟」）。
+        let emitted_visible = std::cell::Cell::new(false);
+        let result = match self.config.protocol {
             ProviderProtocol::OpenAiCompletions | ProviderProtocol::OpenAiResponses => {
                 // 流式断流/超时等网络瞬态错误允许退避重试；仅在用户显式取消或发出可见文本后放弃。
                 let on_delta_cell = std::cell::RefCell::new(on_delta);
                 // PA-174 F1 的**流式对偶**：每次尝试前重置为入口时的 pristine 快照，
                 // 避免重试向 `accumulated_messages` 尾部重复追加 `assistant + tool`。
                 let base_messages = accumulated_messages.clone();
-                // 跨 attempt 累计：一旦发出可见 Text 增量即置位，禁止自动重试导致重复上屏。
-                let emitted_visible = std::cell::Cell::new(false);
                 retry_provider_followup_stream_timeout_with_policy(
                     "followup_stream",
                     &self.policy,
@@ -187,7 +194,7 @@ impl ProviderManager {
                             }
                             delta_sink(chunk);
                         };
-                        match self.config.protocol {
+                        let outcome = match self.config.protocol {
                             ProviderProtocol::OpenAiResponses => self
                                 .send_responses_tool_followup_stream_request(
                                     guard,
@@ -209,13 +216,23 @@ impl ProviderManager {
                                 results,
                                 &mut record_visible,
                             ),
+                        };
+                        if let Err(error) = &outcome {
+                            raw_error = Some(error.clone());
                         }
+                        outcome
                     },
                     &|| guard.cancel_requested() || emitted_visible.get(),
                 )
             }
-            ProviderProtocol::AnthropicMessages => self
-                .send_anthropic_tool_followup_stream_request(
+            ProviderProtocol::AnthropicMessages => {
+                let mut record_visible = |chunk: ProviderStreamChunk| {
+                    if matches!(chunk, ProviderStreamChunk::Text(_)) {
+                        emitted_visible.set(true);
+                    }
+                    on_delta(chunk);
+                };
+                self.send_anthropic_tool_followup_stream_request(
                     guard,
                     request,
                     tools,
@@ -223,9 +240,19 @@ impl ProviderManager {
                     assistant_message,
                     calls,
                     results,
-                    &mut on_delta,
-                ),
+                    &mut record_visible,
+                )
+            }
+        };
+        if let Err(error) = &result {
+            let cancelled = guard.cancel_requested()
+                || error.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE);
+            if !cancelled && !emitted_visible.get() {
+                let verdict_source = raw_error.as_deref().unwrap_or(error.as_str());
+                self.maybe_log_deferred_stream_failover(entry, verdict_source);
+            }
         }
+        result
     }
 }
 

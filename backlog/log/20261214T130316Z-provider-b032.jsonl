@@ -1,0 +1,3 @@
+{"kind":"batch.start","model":"backlog-v3","batch_id":"20261214T130316Z-provider-b032","surface":"provider","created_at":"2026-12-14T13:03:16.443Z"}
+{"kind":"start","at":"2026-12-14T13:03:16.515Z","id":"B1797239629080","owner":"agent-team-w2","paths":["crates/pony-provider/src/retry.rs","crates/pony-provider/src/provider/mod.rs","crates/pony-provider/src/provider/batch_followup_stream.rs","crates/pony-provider/src/provider/tests.rs","crates/pony-provider/src/provider/tests_failover.rs"],"session_id":"agent-team-w2"}
+{"kind":"resolve","at":"2026-12-14T13:03:16.560Z","id":"B1797239629080","evidence":"cargo test -p pony-provider --tests 284/284 PASS; cargo clippy -p pony-provider --all-targets exit 0; size:check 0 new violations; 2-way adversarial review APPROVE"}

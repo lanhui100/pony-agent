@@ -435,6 +435,9 @@ pub const RATE_LIMIT_LONG_BACKOFF_HINTS: &[&str] = &[
     "429",
     "rate limit",
     "rate_limit",
+    // B1797239629080：`ensure_not_cooling()` 产出 `（rate_limited）`，`hint_matches` 强制词边界，
+    // 导致 `"rate_limit"` 无法命中 `"rate_limited"` ⇒ 冷却短路错误误落 `"other"` 且 `failover_eligible == false`。
+    "rate_limited",
     "ratelimit",
     "too many requests",
     "tpm",
@@ -2562,13 +2565,14 @@ mod tests {
 
     #[test]
     fn stage2_rate_limit_hints_registry_matches_contract() {
-        // R2.4 九词（PA-171 C3-S2：只扩展 usage limit / allowance）：常量即断言。
+        // R2.4 十词（PA-171 C3-S2 扩展 usage limit / allowance；B1797239629080 增补 rate_limited）：常量即断言。
         assert_eq!(
             RATE_LIMIT_LONG_BACKOFF_HINTS,
             &[
                 "429",
                 "rate limit",
                 "rate_limit",
+                "rate_limited",
                 "ratelimit",
                 "too many requests",
                 "tpm",
@@ -2977,6 +2981,46 @@ mod tests {
         assert!(matches!(policy.classify(bad_req), FailureKind::NonRetryable { .. }), "{bad_req}");
         assert_eq!(classify_error_class(bad_req), "bad_request", "{bad_req}");
         assert!(!failover_eligible(bad_req), "{bad_req}");
+    }
+
+    /// B1797239629080：`ensure_not_cooling()` 产出的冷却短路文案（`rate_limited` 与 `quota`）
+    /// 必须命中 `classify_error_class` / `failover_eligible` / `is_rate_limit_cooldown_error`，
+    /// 同时保持 `ProviderRetryPolicy::classify` 为 NonRetryable（不触发单跳重试）。
+    #[test]
+    fn b1797239629080_cooldown_short_circuit_errors_are_failover_eligible() {
+        let policy = ProviderRetryPolicy::new(BackoffConfig::default());
+
+        let rate_limited_err = append_cooldown_marker(
+            "provider primary-demo 处于限流冷却中（rate_limited），预计 60s 后恢复；本次未发起请求；retry_after=60",
+            CooldownMarkerSource::ShortCircuit,
+        );
+        assert!(rate_limited_err.contains("provider_cooldown_active=short_circuit"));
+        assert_eq!(classify_error_class(&rate_limited_err), "rate_limited");
+        assert!(
+            failover_eligible(&rate_limited_err),
+            "rate_limited cooldown short-circuit must be failover_eligible"
+        );
+        assert!(is_rate_limit_cooldown_error(&rate_limited_err));
+        assert!(is_rate_limit_error(&rate_limited_err));
+        assert!(
+            !policy.classify(&rate_limited_err).is_retryable(),
+            "cooldown short-circuit must remain NonRetryable in classify()"
+        );
+
+        let quota_err = append_cooldown_marker(
+            "provider primary-demo 处于限流冷却中（quota），预计 120s 后恢复；本次未发起请求；retry_after=120",
+            CooldownMarkerSource::ShortCircuit,
+        );
+        assert_eq!(classify_error_class(&quota_err), "quota");
+        assert!(
+            failover_eligible(&quota_err),
+            "quota cooldown short-circuit must be failover_eligible"
+        );
+        assert!(is_rate_limit_cooldown_error(&quota_err));
+        assert!(
+            !policy.classify(&quota_err).is_retryable(),
+            "quota cooldown short-circuit must remain NonRetryable in classify()"
+        );
     }
 }
 

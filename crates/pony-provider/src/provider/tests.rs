@@ -2913,6 +2913,9 @@
         );
     }
 
+    #[path = "tests_failover.rs"]
+    mod tests_failover;
+
     #[path = "tests_retry_window.rs"]
     mod tests_retry_window;
 

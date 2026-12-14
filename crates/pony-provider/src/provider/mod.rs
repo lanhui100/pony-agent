@@ -609,6 +609,43 @@ impl ProviderManager {
         ))
     }
 
+    /// B1797239629080：构造流式入口「换手已推迟」结构化日志行。
+    ///
+    /// 返回 `Some(line)` 当且仅当已配置非空换手链且 `error` 满足 [`crate::retry::failover_eligible`]；
+    /// 未配换手链或非换手类错误返回 `None`（不刷无关噪音）。
+    pub(super) fn format_deferred_stream_failover_log(
+        &self,
+        entry: &str,
+        error: &str,
+    ) -> Option<String> {
+        let chain = self.failover.as_ref()?;
+        if chain.is_empty() || !crate::retry::failover_eligible(error) {
+            return None;
+        }
+        let error_class = crate::retry::classify_error_class(error);
+        let candidate_ids: Vec<&str> = chain
+            .selections
+            .iter()
+            .map(|selection| selection.provider_name.as_str())
+            .collect();
+        Some(format!(
+            "provider_failover_deferred_stream_entry entry={} provider_id={} error_class={} failover_candidates_count={} failover_candidates={}",
+            entry,
+            self.config.provider_name,
+            error_class,
+            candidate_ids.len(),
+            candidate_ids.join(","),
+        ))
+    }
+
+    /// B1797239629080：按 ADR `2026-11-09-provider-failover-and-upstream-policy`，
+    /// 流式入口暂不执行换手；当错误可换手且已配置候选链时，通过 `provider_log` 留下结构化记录。
+    pub(super) fn maybe_log_deferred_stream_failover(&self, entry: &str, error: &str) {
+        if let Some(line) = self.format_deferred_stream_failover_log(entry, error) {
+            provider_log(line);
+        }
+    }
+
     /// 单跳决策（既有语义逐字保留：无换手、无策略外行为）。
     /// 返回 `(结果, 最后一次 attempt 的**原始**错误文本)`。
     ///
@@ -739,6 +776,7 @@ impl ProviderManager {
         // B1795488338107 评审 B1：与 followup 流式臂同构——已发出可见文本增量后禁止自动
         // 重试（否则 attempt 1 的半截正文与 attempt 2 的输出会重复上屏，且污染首字延迟）。
         let emitted_visible = std::cell::Cell::new(false);
+        let mut raw_error: Option<String> = None;
         let result = retry_provider_decision_stream_with_policy(
             "decision_stream",
             &self.policy,
@@ -750,7 +788,7 @@ impl ProviderManager {
                     }
                     delta_sink(chunk);
                 };
-                match self.config.protocol {
+                let outcome = match self.config.protocol {
                     ProviderProtocol::OpenAiCompletions => self
                         .send_openai_tool_decision_stream_request(
                             guard,
@@ -768,7 +806,11 @@ impl ProviderManager {
                     ProviderProtocol::AnthropicMessages => {
                         self.send_anthropic_tool_decision_request(request, tools)
                     }
+                };
+                if let Err(error) = &outcome {
+                    raw_error = Some(error.clone());
                 }
+                outcome
             },
             &|| emitted_visible.get(),
         );
@@ -788,6 +830,15 @@ impl ProviderManager {
                 Ok(decision)
             }
             Err(error) => {
+                let cancelled = guard.cancel_requested()
+                    || error.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE);
+                if !cancelled && !emitted_visible.get() {
+                    let verdict_source = raw_error.as_deref().unwrap_or(error.as_str());
+                    self.maybe_log_deferred_stream_failover(
+                        "decide_with_tools_stream_bounded",
+                        verdict_source,
+                    );
+                }
                 provider_log(format!("decision:error {}", error));
                 Err(error)
             }
