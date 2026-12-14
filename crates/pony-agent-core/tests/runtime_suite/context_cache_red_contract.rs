@@ -212,16 +212,10 @@ fn test_cross_turn_native_prefix_is_byte_identical_with_trailing_system_reminder
     }
 }
 
-/// B1797122413219：Prompt Cache 前缀稳定性机械自检（对照 dsh 审计基线）。
-///
-/// 逐消息比对：
-/// 1) Turn 1 发出的尾部 `<system-reminder>` 若未落盘进 `provider_native_transcript`，
-///    Turn 2 在 `User_1` 之后的首条消息即发生字节分叉（公共前缀停在 `u1_pos + 1`）；
-///    若原样落盘，则 Turn 1 完整消息列成为 Turn 2 的严格真前缀。
-/// 2) 同工作区下不同 `session_id` 的请求，当前会因 `semistable` 头部的 `Session label`
-///    产生首段系统消息分叉（供 Wave 3 改造前后的回归基线量化）。
+/// B1797122413219 正向不变量：当 Turn 1 实际发出的尾部 `<system-reminder>` 原样落盘进
+/// `provider_native_transcript` 时，`req1.native_messages` 必须 100% 成为 `req2.native_messages` 的逐字节真前缀。
 #[test]
-fn prompt_cache_prefix_divergence_audit_self_check() {
+fn prompt_cache_persisted_tail_reminder_preserves_full_turn1_prefix() {
     use pony_agent_core::agent::config::{
         ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern,
     };
@@ -244,9 +238,7 @@ fn prompt_cache_prefix_divergence_audit_self_check() {
         reasoning_effort: None,
         reasoning_budget_tokens: None,
         capabilities: ProviderModelCapabilities {
-            context_window_tokens: Some(128_000),
             supports_tools: true,
-            supports_streaming: true,
             supports_image_input: false,
             supports_reasoning: true,
             ..Default::default()
@@ -255,10 +247,10 @@ fn prompt_cache_prefix_divergence_audit_self_check() {
     });
     let builder = DefaultTurnContextBuilder;
     let store = SessionStore::memory_only();
-    let sid_a = "cache-audit-session-a";
-    let sid_b = "cache-audit-session-b";
+    let sid = "cache-audit-session-persisted";
 
-    let make_env = || EnvironmentInfo {
+    let mut snap = store.snapshot_at_readonly(Some(sid), None, &[]);
+    snap.env_info = Some(EnvironmentInfo {
         cwd: "/tmp/ws".to_string(),
         platform: "linux".to_string(),
         shell: Some("bash".to_string()),
@@ -267,10 +259,7 @@ fn prompt_cache_prefix_divergence_audit_self_check() {
         timezone: Some("UTC".to_string()),
         is_git_repo: true,
         git_branch: Some("main".to_string()),
-    };
-
-    let mut snap = store.snapshot_at_readonly(Some(sid_a), None, &[]);
-    snap.env_info = Some(make_env());
+    });
     snap.turn_count = 1;
     snap.last_referenced_file = Some("src/lib.rs".to_string());
 
@@ -293,27 +282,6 @@ fn prompt_cache_prefix_divergence_audit_self_check() {
         "User_1 后的消息应为尾部 <system-reminder>"
     );
 
-    let common_prefix_len = |a: &[serde_json::Value], b: &[serde_json::Value]| -> usize {
-        a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
-    };
-
-    // 现状对照：落盘 provider_native_transcript 时丢弃了 Turn 1 的尾部 <system-reminder>
-    let mut snap_dropped = snap.clone();
-    snap_dropped.provider_native_transcript = vec![
-        json!({ "role": "user", "content": "第一步排查缓存" }),
-        json!({ "role": "assistant", "content": "已定位根因" }),
-    ];
-    snap_dropped.turn_count = 2;
-    let r2_dropped =
-        builder.retrieve_context_state("第二步验证", &[], Some("coding"), &snap_dropped, None, None);
-    let req2_dropped = builder.build_request("coding", &provider, &r2_dropped, &[]);
-    assert_eq!(
-        common_prefix_len(&req1.native_messages, &req2_dropped.native_messages),
-        u1_pos + 1,
-        "丢弃尾部 <system-reminder> 时，Turn 2 在 User_1 后第 1 条消息即发生分叉"
-    );
-
-    // 理想对照（DSH 语义）：原样落盘尾部 <system-reminder> 后，Turn 1 整段成为 Turn 2 的真前缀
     let mut snap_persisted = snap.clone();
     snap_persisted.provider_native_transcript = vec![
         json!({ "role": "user", "content": "第一步排查缓存" }),
@@ -321,25 +289,121 @@ fn prompt_cache_prefix_divergence_audit_self_check() {
         json!({ "role": "assistant", "content": "已定位根因" }),
     ];
     snap_persisted.turn_count = 2;
-    let r2_persisted =
-        builder.retrieve_context_state("第二步验证", &[], Some("coding"), &snap_persisted, None, None);
-    let req2_persisted = builder.build_request("coding", &provider, &r2_persisted, &[]);
+    let r2 = builder.retrieve_context_state("第二步验证", &[], Some("coding"), &snap_persisted, None, None);
+    let req2 = builder.build_request("coding", &provider, &r2, &[]);
+    let common_prefix = req1
+        .native_messages
+        .iter()
+        .zip(req2.native_messages.iter())
+        .take_while(|(x, y)| x == y)
+        .count();
     assert_eq!(
-        common_prefix_len(&req1.native_messages, &req2_persisted.native_messages),
+        common_prefix,
         req1.native_messages.len(),
         "持久化尾部 <system-reminder> 后，Turn 1 全量消息前缀必须在 Turn 2 中 100% 保持逐字节一致"
     );
+}
 
-    // 跨会话对照：同工作区不同 session_id 当前在 semistable 头部发生分叉（Session label）
-    let mut snap_b = store.snapshot_at_readonly(Some(sid_b), None, &[]);
+/// Wave 1 正向红基线（`#[ignore]`，不锁死缺陷）：
+/// 工具输出长度处于 `8,193..=12,000` 区间时，轮内发送与跨轮 `prune_native_messages_in_place`
+/// 回放形态必须一致；Wave 1 统一 `PROVIDER_FOLLOWUP` 与 `TRANSCRIPT` 预算后去掉 `#[ignore]` 转绿。
+#[test]
+#[ignore = "Wave 1 red baseline: unify PruneBudget::PROVIDER_FOLLOWUP and PruneBudget::TRANSCRIPT"]
+fn red_wave1_tool_result_over_8192_stays_stable_between_followup_and_transcript_prune() {
+    use pony_protocol::tool_pruner::{prune_native_messages_in_place, split_head_tail, PruneBudget};
+    use serde_json::json;
+
+    let payload = "x".repeat(9_000);
+    // 轮内 follow-up（12k 预算）发送原文（未裁剪）
+    assert!(
+        split_head_tail(&payload, PruneBudget::PROVIDER_FOLLOWUP).is_none(),
+        "9,000 字符在 PROVIDER_FOLLOWUP 预算内原文发送"
+    );
+    let mut replay = vec![json!({
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "content": payload,
+    })];
+    prune_native_messages_in_place(&mut replay);
+    assert_eq!(
+        replay[0]["content"].as_str(),
+        Some(payload.as_str()),
+        "跨轮 transcript 回放不得改写轮内已发送的工具结果字节形态"
+    );
+}
+
+/// Wave 3 正向红基线（`#[ignore]`，不锁死缺陷）：
+/// 同工作区下不同 `session_id` 的请求在 `User_1` 之前必须共享完整系统前缀；
+/// Wave 3 将 `Session label` 移出 `semistable` 头部后去掉 `#[ignore]` 转绿。
+#[test]
+#[ignore = "Wave 3 red baseline: move Session label out of semistable system header"]
+fn red_wave3_cross_session_same_workspace_shares_prefix_up_to_user1() {
+    use pony_agent_core::agent::config::{
+        ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern,
+    };
+    use pony_agent_core::agent::context::{DefaultTurnContextBuilder, TurnContextBuilder};
+    use pony_agent_core::agent::provider::{ProviderAuthType, ProviderManager, ProviderProtocol};
+    use pony_agent_core::agent::session::{EnvironmentInfo, SessionStore};
+
+    let provider = ProviderManager::new(ResolvedProviderSelection {
+        requested_name: "deepseek".to_string(),
+        provider_name: "deepseek".to_string(),
+        protocol: ProviderProtocol::OpenAiCompletions,
+        base_url: "https://example.invalid/v1".to_string(),
+        auth_type: ProviderAuthType::Auto,
+        api_key_env_var: "DEEPSEEK_API_KEY".to_string(),
+        api_key: Some("test-key".to_string()),
+        model: "deepseek-chat".to_string(),
+        temperature: 0.2,
+        max_output_tokens: 4096,
+        reasoning_effort: None,
+        reasoning_budget_tokens: None,
+        capabilities: ProviderModelCapabilities {
+            supports_tools: true,
+            supports_image_input: false,
+            supports_reasoning: true,
+            ..Default::default()
+        },
+        thinking_param_pattern: ThinkingParamPattern::EffortStandard,
+    });
+    let builder = DefaultTurnContextBuilder;
+    let store = SessionStore::memory_only();
+    let make_env = || EnvironmentInfo {
+        cwd: "/tmp/ws".to_string(),
+        platform: "linux".to_string(),
+        shell: Some("bash".to_string()),
+        os_version: None,
+        current_date: "2026-12-13".to_string(),
+        timezone: Some("UTC".to_string()),
+        is_git_repo: true,
+        git_branch: Some("main".to_string()),
+    };
+
+    let mut snap_a = store.snapshot_at_readonly(Some("cache-cross-a"), None, &[]);
+    snap_a.env_info = Some(make_env());
+    snap_a.turn_count = 1;
+    let r_a = builder.retrieve_context_state("第一步排查缓存", &[], Some("coding"), &snap_a, None, None);
+    let req_a = builder.build_request("coding", &provider, &r_a, &[]);
+
+    let mut snap_b = store.snapshot_at_readonly(Some("cache-cross-b"), None, &[]);
     snap_b.env_info = Some(make_env());
     snap_b.turn_count = 1;
-    snap_b.last_referenced_file = Some("src/lib.rs".to_string());
     let r_b = builder.retrieve_context_state("第一步排查缓存", &[], Some("coding"), &snap_b, None, None);
     let req_b = builder.build_request("coding", &provider, &r_b, &[]);
-    let cross_session_common = common_prefix_len(&req1.native_messages, &req_b.native_messages);
+
+    let u1_pos = req_a
+        .native_messages
+        .iter()
+        .position(|m| m["content"] == "第一步排查缓存")
+        .expect("req_a 应包含 User_1");
+    let common_prefix = req_a
+        .native_messages
+        .iter()
+        .zip(req_b.native_messages.iter())
+        .take_while(|(x, y)| x == y)
+        .count();
     assert!(
-        cross_session_common < u1_pos,
-        "当前 Session label 位于 semistable 头部，跨会话在 User_1 之前即分叉（common={cross_session_common}, u1_pos={u1_pos}）"
+        common_prefix >= u1_pos,
+        "同工作区跨会话应在 User_1 之前共享完整系统前缀（common={common_prefix}, u1_pos={u1_pos}）"
     );
 }
