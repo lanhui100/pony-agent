@@ -59,8 +59,12 @@ Status: implemented
 - 沙箱/容器里只需 `printf 'LANGFUSE_PUBLIC_KEY=…\nLANGFUSE_SECRET_KEY=…\n' > .env` 即可用：
   零 export、零家目录；`lf health` 的"凭据来源"会打印 `file:<path>/.env`，可诊断。
 - 机器可查的承诺配了非零退出命令：`bash tests/acceptance/lf_env_creds_test.sh`
-  （11 项：命中 / 向上搜索 / 无关键降级 / 两级优先级 / 不注入 / 零泄露）。全部离线：
-  用 bogus key + 不可达 host，以 exit 4 vs 2 区分"凭据被接受"与"未命中"，不向真实实例发请求。
+  （19 项：命中 / 向上搜索 / 无关键降级 / 两级优先级 / 不注入 / 零泄露 / 负控自证）。
+  全部离线：起一个本地 stub HTTP 服务让 `health` 成功，**判据取「凭据来源」行**
+  （`env` / `file:<path>` / `none`）而不是退出码——退出码只能回答"有没有拿到凭据"，
+  回答不了"拿到的是哪一档"（env 与 .env 同时在场时都是 4，只看退出码的断言恒绿）。
+  每个场景对 lf-trace 与 lf-eval 各断言一次（两侧实现单边漂移即红）；
+  E8 是负控自证：把 `.env` 档移到最高优先级后，E4 的断言必须变红，否则说明它是假门禁。
 - 与 cluster-infra 的同一变更保持同构（那边记于
   `cluster-infra:.agents/notes/implemented/feature/2026-12-14-langfuse-skill-env-file-credentials.md`）；
   两仓 `lf-eval` 版本不同（本仓含 `score-config ls` 等新功能），故本仓按锚点手工移植补丁，
