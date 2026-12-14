@@ -214,16 +214,37 @@ pub fn emit_diagnostic_line(line: &str) {
     }
 }
 
-fn should_emit_to_console(mode: u8, has_file_sink: bool) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileSinkPresence {
+    Present,
+    Absent,
+}
+
+impl FileSinkPresence {
+    fn current() -> Self {
+        if log_file_path().is_some() {
+            Self::Present
+        } else {
+            Self::Absent
+        }
+    }
+}
+
+fn should_emit_to_console(mode: u8, sink: FileSinkPresence) -> bool {
     match mode {
         CONSOLE_ENABLED => true,
-        CONSOLE_SUPPRESSED => !has_file_sink,
+        CONSOLE_SUPPRESSED => sink == FileSinkPresence::Absent,
         _ => false,
     }
 }
 
-fn write_console_if_enabled<W: Write>(line: &str, mode: u8, has_file_sink: bool, writer: &mut W) {
-    if should_emit_to_console(mode, has_file_sink) {
+fn write_console_if_enabled<W: Write>(
+    line: &str,
+    mode: u8,
+    sink: FileSinkPresence,
+    writer: &mut W,
+) {
+    if should_emit_to_console(mode, sink) {
         let _ = writeln!(writer, "{line}");
         let _ = writer.flush();
     }
@@ -232,15 +253,15 @@ fn write_console_if_enabled<W: Write>(line: &str, mode: u8, has_file_sink: bool,
 /// 缺省写出路径（stdout，或经 [`set_stderr_output`] 改道的 stderr；+ 可选文件 sink），失败静默降级。
 fn emit_stdout_and_file(line: &str) {
     let mode = CONSOLE_MODE.load(Ordering::SeqCst);
-    let has_file_sink = log_file_path().is_some();
-    if should_emit_to_console(mode, has_file_sink) {
+    let sink = FileSinkPresence::current();
+    if should_emit_to_console(mode, sink) {
         let mut handle: Box<dyn Write> =
             if LOG_TO_STDERR.load(Ordering::SeqCst) || mode != CONSOLE_ENABLED {
                 Box::new(std::io::stderr())
             } else {
                 Box::new(std::io::stdout())
             };
-        write_console_if_enabled(line, mode, has_file_sink, &mut handle);
+        write_console_if_enabled(line, mode, sink, &mut handle);
         drop(handle);
     }
     append_to_file(line);
@@ -656,7 +677,7 @@ mod tests {
         write_console_if_enabled(
             r#"{"level":"info","message":"must-not-leak"}"#,
             CONSOLE_MODE.load(Ordering::SeqCst),
-            log_file_path().is_some(),
+            FileSinkPresence::current(),
             &mut buf,
         );
         assert!(
@@ -669,7 +690,7 @@ mod tests {
         write_console_if_enabled(
             r#"{"level":"info","message":"fallback"}"#,
             CONSOLE_MODE.load(Ordering::SeqCst),
-            log_file_path().is_some(),
+            FileSinkPresence::current(),
             &mut buf,
         );
         assert!(

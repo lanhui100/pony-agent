@@ -907,13 +907,59 @@ fn output_format_json_no_persist_and_acp_rejection_e2e() {
     assert_eq!(repl_env["schema"], "pony.headless.result.v1");
     assert_eq!(repl_env["status"], "failed");
     assert_eq!(repl_env["exit_code"], 2);
+    let cli_state_dir = root.path().join("home").join(".pony-agent").join("cli-state");
+    let xdg_log_dir = root.path().join("xdg_state").join("pony-agent").join("logs");
+    let home_log_dir = root
+        .path()
+        .join("home")
+        .join(".local")
+        .join("state")
+        .join("pony-agent")
+        .join("logs");
     assert!(
-        !root.path().join(".pony-agent").join("cli-state").exists(),
-        "--no-persist must not create $HOME/.pony-agent/cli-state"
+        !cli_state_dir.exists(),
+        "--no-persist must not create $HOME/.pony-agent/cli-state ({})",
+        cli_state_dir.display()
     );
     assert!(
-        !root.path().join(".local").join("state").join("pony-agent").join("logs").exists(),
-        "--no-persist must not create local log directory"
+        !xdg_log_dir.exists() && !home_log_dir.exists(),
+        "--no-persist must not create local log directory ({} or {})",
+        xdg_log_dir.display(),
+        home_log_dir.display()
+    );
+
+    // 1b) Negative control: the exact same command WITHOUT `--no-persist` must materialize
+    //     both cli-state and local log directory, proving the assertions above are non-vacuous.
+    let control_root = TempDirGuard::new("json-persist-control");
+    let control_out = run_isolated(control_root.path(), &["--output-format", "json"]);
+    assert_eq!(control_out.status.code(), Some(2));
+    let control_cli_state = control_root
+        .path()
+        .join("home")
+        .join(".pony-agent")
+        .join("cli-state");
+    let control_xdg_log = control_root
+        .path()
+        .join("xdg_state")
+        .join("pony-agent")
+        .join("logs");
+    let control_home_log = control_root
+        .path()
+        .join("home")
+        .join(".local")
+        .join("state")
+        .join("pony-agent")
+        .join("logs");
+    assert!(
+        control_cli_state.exists(),
+        "without --no-persist, cli-state directory must be created ({})",
+        control_cli_state.display()
+    );
+    assert!(
+        control_xdg_log.exists() || control_home_log.exists(),
+        "without --no-persist, local log directory must be created ({} or {})",
+        control_xdg_log.display(),
+        control_home_log.display()
     );
 
     // 2) Argument Error (`--output-format json --no-persist -c`) must still emit single ResultEnvelope JSON on stdout

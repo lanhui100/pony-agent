@@ -10,10 +10,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::path::Path;
 use std::str::FromStr;
 
+/// stderr 噪声偏好（语义枚举，避免 bool 参数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoisePreference {
+    Default,
+    Quiet,
+    Verbose,
+}
+
+/// 持久化策略（语义枚举，避免 bool 参数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersistenceMode {
+    Persist,
+    NoPersist,
+}
+
 /// 是否抑制 stderr 过程性噪声（启动横幅、`Session ·` 行、`Running turn...`、OTel 控制台日志）：
 /// 显式 `-q`/`--quiet`，或在 `--output-format json` 下未显式开启 `-v`/`--verbose` 时默认静默。
-pub fn should_suppress_stderr_chatter(format: OutputFormat, quiet: bool, verbose: bool) -> bool {
-    quiet || (format == OutputFormat::Json && !verbose)
+pub fn should_suppress_stderr_chatter(format: OutputFormat, noise: NoisePreference) -> bool {
+    match noise {
+        NoisePreference::Quiet => true,
+        NoisePreference::Verbose => false,
+        NoisePreference::Default => format == OutputFormat::Json,
+    }
 }
 
 /// 轻量预探测原始命令行是否显式指定了 `--output-format <val>`（按最后一次有效取值生效）。
@@ -185,13 +204,13 @@ mod tests {
 
     #[test]
     fn suppress_chatter_matrix() {
-        assert!(should_suppress_stderr_chatter(OutputFormat::Json, false, false));
-        assert!(!should_suppress_stderr_chatter(OutputFormat::Json, false, true));
-        assert!(should_suppress_stderr_chatter(OutputFormat::Json, true, false));
-        assert!(should_suppress_stderr_chatter(OutputFormat::Jsonl, true, false));
-        assert!(!should_suppress_stderr_chatter(OutputFormat::Jsonl, false, false));
-        assert!(!should_suppress_stderr_chatter(OutputFormat::Text, false, false));
-        assert!(should_suppress_stderr_chatter(OutputFormat::Text, true, false));
+        assert!(should_suppress_stderr_chatter(OutputFormat::Json, NoisePreference::Default));
+        assert!(!should_suppress_stderr_chatter(OutputFormat::Json, NoisePreference::Verbose));
+        assert!(should_suppress_stderr_chatter(OutputFormat::Json, NoisePreference::Quiet));
+        assert!(should_suppress_stderr_chatter(OutputFormat::Jsonl, NoisePreference::Quiet));
+        assert!(!should_suppress_stderr_chatter(OutputFormat::Jsonl, NoisePreference::Default));
+        assert!(!should_suppress_stderr_chatter(OutputFormat::Text, NoisePreference::Default));
+        assert!(should_suppress_stderr_chatter(OutputFormat::Text, NoisePreference::Quiet));
     }
 
     #[test]

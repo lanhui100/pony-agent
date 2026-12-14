@@ -38,7 +38,7 @@ use pony_cli::format_text::{
 use pony_cli::headless_json::{
     detect_early_flag, detect_early_output_format, emit_early_json_failure,
     emit_json_envelope, finalize_envelope_with_persist_result, should_suppress_stderr_chatter,
-    write_result_envelope,
+    write_result_envelope, NoisePreference, PersistenceMode,
 };
 use pony_cli::{
     execute_models_command, flag_value, parse_cli_args, parse_models_command, CliArgs,
@@ -298,7 +298,7 @@ fn validate_and_print_startup_banner(
     } else {
         Verbosity::Normal
     };
-    if !should_suppress_stderr_chatter(format, args.quiet, args.verbose) {
+    if !should_suppress_stderr_chatter(format, noise_preference_of(args)) {
         let style = RenderStyle::detect(verbosity);
         human!(
             format,
@@ -756,7 +756,7 @@ fn run_single_turn(
     let sink = Arc::new(CliTurnSink::new(options.output_format, verbosity));
     let started = Instant::now();
 
-    if !should_suppress_stderr_chatter(options.output_format, args.quiet, args.verbose)
+    if !should_suppress_stderr_chatter(options.output_format, noise_preference_of(args))
         && (options.output_format != OutputFormat::Text || args.verbose)
     {
         eprintln!("[Pony Agent] Running turn...");
@@ -1505,7 +1505,7 @@ fn resolve_cli_session_id(
     control_plane: &HostControlPlane,
     tracker: &SessionTracker,
 ) -> String {
-    let suppress = should_suppress_stderr_chatter(format, args.quiet, args.verbose);
+    let suppress = should_suppress_stderr_chatter(format, noise_preference_of(args));
     let style = RenderStyle::detect(if args.verbose {
         Verbosity::Verbose
     } else {
@@ -1586,18 +1586,21 @@ fn compose_final_prompt(args: &CliArgs, piped_input: Option<String>) -> Option<S
 ///
 /// 日志落盘路径取 `otel::log::bin_log_file_path()` 单源（轮转 512KiB / 降级 / 脱敏同样复用
 /// `otel::log` 既有实现），本文件不再自持一份路径规则。
+fn noise_preference_of(args: &CliArgs) -> NoisePreference {
+    if args.quiet { NoisePreference::Quiet } else if args.verbose { NoisePreference::Verbose } else { NoisePreference::Default }
+}
 struct ObservabilityBootstrap;
 
 impl ObservabilityBootstrap {
     fn install(
         output_format: OutputFormat,
         verbosity: Verbosity,
-        quiet: bool,
-        no_persist: bool,
+        noise: NoisePreference,
+        persistence: PersistenceMode,
     ) -> Self {
         // Wave-5 P0-A：先装配日志落盘路径（512KiB 轮转 / 降级 / 脱敏），再决定控制台静默；
         // `--no-persist` 时跳过本地日志落盘，保持严格零磁盘写入。
-        if !no_persist {
+        if persistence == PersistenceMode::Persist {
             if let Some(log_path) = pony_agent_core::agent::otel::log::bin_log_file_path() {
                 pony_agent_core::agent::otel::log::set_log_file_path(log_path);
             }
@@ -1605,10 +1608,10 @@ impl ObservabilityBootstrap {
         // 契约 C1：结构化模式下 stdout 仅承载事件/终态 JSON、诊断日志走 stderr；
         // 显式 `-q`/`--quiet` 或 `--output-format json`（未显式 `-v`）时抑制 stderr 控制台输出。
         pony_agent_core::agent::otel::log::set_stderr_output(true);
-        let suppress = should_suppress_stderr_chatter(output_format, quiet, verbosity.is_verbose());
+        let suppress = should_suppress_stderr_chatter(output_format, noise);
         let console = if !suppress && (output_format != OutputFormat::Text || verbosity.is_verbose()) {
             pony_agent_core::agent::otel::log::ConsoleOutput::Enabled
-        } else if no_persist {
+        } else if persistence == PersistenceMode::NoPersist {
             pony_agent_core::agent::otel::log::ConsoleOutput::SuppressedStrict
         } else {
             pony_agent_core::agent::otel::log::ConsoleOutput::Suppressed
@@ -2432,22 +2435,21 @@ fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
     let parsed = parse_cli_args(&raw_args);
     // 非法 `--output-format` 会走到 Usage(2) 分支；此时先按 text 装配（改为 stderr 也无害）。
-    let early_format = parsed
-        .as_ref()
-        .map_or_else(|_| detect_early_output_format(&raw_args), |a| a.output_format);
-    let early_verbosity = if parsed.as_ref().is_ok_and(|a| a.verbose) {
-        Verbosity::Verbose
+    let early_format = parsed.as_ref().map_or_else(|_| detect_early_output_format(&raw_args), |a| a.output_format);
+    let early_verbosity = if parsed.as_ref().is_ok_and(|a| a.verbose) { Verbosity::Verbose } else { Verbosity::Normal };
+    let early_noise = if parsed.as_ref().map_or_else(|_| detect_early_flag(&raw_args, &["-q", "--quiet"]), |a| a.quiet) {
+        NoisePreference::Quiet
+    } else if early_verbosity.is_verbose() {
+        NoisePreference::Verbose
     } else {
-        Verbosity::Normal
+        NoisePreference::Default
     };
-    let early_quiet = parsed
-        .as_ref()
-        .map_or_else(|_| detect_early_flag(&raw_args, &["-q", "--quiet"]), |a| a.quiet);
-    let early_no_persist = parsed
-        .as_ref()
-        .map_or_else(|_| detect_early_flag(&raw_args, &["--no-persist"]), |a| a.no_persist);
-    let observability =
-        ObservabilityBootstrap::install(early_format, early_verbosity, early_quiet, early_no_persist);
+    let early_persist = if parsed.as_ref().map_or_else(|_| detect_early_flag(&raw_args, &["--no-persist"]), |a| a.no_persist) {
+        PersistenceMode::NoPersist
+    } else {
+        PersistenceMode::Persist
+    };
+    let observability = ObservabilityBootstrap::install(early_format, early_verbosity, early_noise, early_persist);
     let mut args = match parsed {
         Ok(a) => a,
         Err(err) => {
