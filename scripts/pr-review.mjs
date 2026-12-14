@@ -485,10 +485,14 @@ function main() {
         prompt,
       });
       const bin = resolvePonycliBin(opts.ponycliBin, opts.workspace);
+      // stdout 在 `--output-format jsonl` 下承载逐事件流（含整段工具结果），单次审核实测
+      // 可达数十 MB；spawnSync 一旦缓冲 stdout 就会 ENOBUFS 直接判死（B1797…，线上首跑即踩）。
+      // 审核结论只走 --result-json 封套文件，故 stdout 直接丢弃，仅保留 stderr 供诊断。
       const run = spawnSync(bin, cliArgs, {
         cwd: opts.workspace,
         encoding: "utf8",
-        maxBuffer: 16 * 1024 * 1024,
+        stdio: ["ignore", "ignore", "pipe"],
+        maxBuffer: 4 * 1024 * 1024,
       });
       if (run.error) {
         throw new Error(`启动 ponycli 失败（${bin}）：${run.error.message}`);

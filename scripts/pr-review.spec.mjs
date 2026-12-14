@@ -388,6 +388,32 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     fs.writeFileSync(valFile, JSON.stringify({ pass: true, summary: "ok", blockers: [] }), "utf8");
     const valRun = spawnSync(process.execPath, [SCRIPT, "--validate-json", valFile], { encoding: "utf8" });
     assert.equal(valRun.status, 0, valRun.stderr);
+
+    // 8j. stdout 洪泛（24 MB jsonl 事件流）不得让脚本以 ENOBUFS 判死：
+    // 审核结论只来自 --result-json 封套，stdout 必须是丢弃出口（线上首跑实测踩坑）。
+    const floodBin = path.join(tmpRepo, "flood-ponycli.mjs");
+    fs.writeFileSync(
+      floodBin,
+      [
+        `#!${process.execPath}`,
+        'import fs from "node:fs";',
+        'const chunk = "x".repeat(1024 * 1024);',
+        "for (let i = 0; i < 24; i += 1) process.stdout.write(chunk);",
+        'const idx = process.argv.indexOf("--result-json");',
+        'const outPath = idx >= 0 ? process.argv[idx + 1] : "";',
+        'const envelope = { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: true, summary: "flood ok", blockers: [], notes: [] }) };',
+        'fs.writeFileSync(outPath, JSON.stringify(envelope), "utf8");',
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    fs.chmodSync(floodBin, 0o755);
+    const floodRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", floodBin, "--out-json", outJson],
+      { encoding: "utf8" },
+    );
+    assert.equal(floodRun.status, 0, floodRun.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "auto_merge");
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });
   }
