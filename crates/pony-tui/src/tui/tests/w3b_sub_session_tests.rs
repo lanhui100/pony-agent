@@ -12,6 +12,9 @@ fn roster_entry(target: &str, session: Option<&str>) -> AgentRosterEntry {
         pending_inbox: 0,
         driving: false,
         session_id: session.map(str::to_string),
+        model: None,
+        started_at_ms: None,
+        finished_at_ms: None,
     }
 }
 
