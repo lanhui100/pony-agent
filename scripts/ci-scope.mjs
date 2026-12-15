@@ -18,7 +18,13 @@
 //   needs_tui=true|false
 //   needs_cli=true|false
 //   needs_tauri=true|false
-//   scope_reason=code|docs-only|empty-diff|no-base|error
+//   needs_review=true|false
+//   scope_reason=code|docs-only|frontend-only|empty-diff|no-base|error
+//
+// needs_review：本次改动是否需要 **LLM 代码审查**（`ponycli Headless Review`）。
+//   口径 = 「有没有任何一条路径落在 docs-only 之外」，即 `needs_rust || needs_frontend`。
+//   为什么复用本脚本而不是在 workflow 里另写白名单：文档面判定只能有一份真值，
+//   两处各写一遍必然漂移（改了一处忘另一处 = 门禁静默失效）。
 import { execFileSync } from "node:child_process";
 
 // 即使文件以 .md 结尾也要跑全量的树：.meta 的 lint 表是真值源、.github 里是 CI 自身、
@@ -95,6 +101,23 @@ function isDocsOnlyFile(file) {
   return false;
 }
 
+// 审查可跳过面：比 docs-only 更窄——**排除 `.agents/skills/`**。
+//
+// 为什么单独一套口径：skills 是喂给 agent 的可执行契约（触发条件、步骤、硬底线），
+// 改它等同于改 agent 行为，只是文件后缀恰好是 .md。把它算进「低价值文档」会让
+// 最有杠杆的一类改动失去独立审查。
+const REVIEW_SKIP_PREFIXES = ["docs/", "backlog/", "openspec/", ".agents/notes/"];
+
+function isReviewSkippableFile(file) {
+  if (UNSAFE_PREFIXES.some((p) => file.startsWith(p))) return false;
+  // docs/contracts 是 Rust 测试的读盘事实源，与 isDocsOnlyFile 同口径排除。
+  if (file.startsWith("docs/contracts/")) return false;
+  if (REVIEW_SKIP_PREFIXES.some((p) => file.startsWith(p))) return true;
+  // 根级 markdown（README.md / AGENTS.md…）纯文案。
+  if (!file.includes("/") && file.endsWith(".md")) return true;
+  return false;
+}
+
 function classifyFiles(files) {
   if (files.length === 0) {
     return {
@@ -104,6 +127,8 @@ function classifyFiles(files) {
       needs_tui: false,
       needs_cli: false,
       needs_tauri: false,
+      // 空 diff 无需审查（没有东西可审）。
+      needs_review: false,
       scope_reason: "empty-diff",
     };
   }
@@ -114,8 +139,11 @@ function classifyFiles(files) {
   let needs_tui = false;
   let needs_cli = false;
   let needs_tauri = false;
+  // 全部改动都落在「审查可跳过」面时，才不跑 LLM 审查；一条不满足就审。
+  let allReviewSkippable = true;
 
   for (const file of files) {
+    if (!isReviewSkippableFile(file)) allReviewSkippable = false;
     if (isDocsOnlyFile(file)) {
       continue;
     }
@@ -204,6 +232,9 @@ function classifyFiles(files) {
     needs_tui,
     needs_cli,
     needs_tauri,
+    // LLM 审查面：用**自己的**更窄口径（见 isReviewSkippableFile），不复用 needs_rust——
+    // `.agents/skills/` 对 Rust 是文档面，但它是给 agent 的可执行契约，改它即改行为，必须审。
+    needs_review: !allReviewSkippable,
     scope_reason: needs_rust ? "code" : needs_frontend ? "frontend-only" : "docs-only",
   };
 }
@@ -257,6 +288,7 @@ function main() {
     needs_tui: true,
     needs_cli: true,
     needs_tauri: true,
+    needs_review: true,
     scope_reason: "no-base",
   };
   let changed = [];
@@ -276,6 +308,7 @@ function main() {
       needs_tui: true,
       needs_cli: true,
       needs_tauri: true,
+      needs_review: true,
       scope_reason: `error:${error instanceof Error ? error.message : String(error)}`,
     };
   }
@@ -291,6 +324,7 @@ function main() {
     console.log(`needs_tui=${flags.needs_tui}`);
     console.log(`needs_cli=${flags.needs_cli}`);
     console.log(`needs_tauri=${flags.needs_tauri}`);
+    console.log(`needs_review=${flags.needs_review}`);
     console.log(`scope_reason=${flags.scope_reason.replace(/\n/g, " ")}`);
   }
 }

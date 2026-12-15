@@ -80,13 +80,53 @@ jobs:
               labels: ["needs-human-approval"],
             });
 
+  review-scope:
+    name: Review Scope (docs-only skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needs_review: ${{ steps.scope.outputs.needs_review }}
+      scope_reason: ${{ steps.scope.outputs.scope_reason }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 要 diff PR base 与 HEAD；浅克隆拿不到 base ⇒ 退化成「永远审查」（fail-safe 方向）。
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 变更面判定（复用 ci-scope，不另写文档白名单）
+        id: scope
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # 从**受信 base** 取判定脚本：否则本 PR 改 ci-scope.mjs 就能让自己跳过审查
+          # （与 redline-gate 提取受信裁判同款理由）。base 无该文件时才回退工作区版本。
+          TRUSTED_DIR="$RUNNER_TEMP/trusted-review-scope"
+          mkdir -p "$TRUSTED_DIR"
+          SCRIPT_PATH="scripts/ci-scope.mjs"
+          if git cat-file -e "${PR_BASE_SHA}:scripts/ci-scope.mjs" 2>/dev/null; then
+            git show "${PR_BASE_SHA}:scripts/ci-scope.mjs" > "$TRUSTED_DIR/ci-scope.mjs"
+            SCRIPT_PATH="$TRUSTED_DIR/ci-scope.mjs"
+          fi
+          # ci-scope 恒 exit 0，异常已内部降级为 needs_review=true（fail-safe）。
+          node "$SCRIPT_PATH" --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"
+
   ponycli-review:
     name: ponycli Headless Review
-    needs: redline-gate
+    needs: [redline-gate, review-scope]
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    # 仅在同仓 PR 上运行（fork PR 无 secrets 权限）；secrets 校验在 step env 内完成
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # 三重条件：
+    #   1) 仅同仓 PR（fork PR 无 secrets 权限）；
+    #   2) 本次改动不在「审查可跳过面」内（纯文档/账本/ADR PR 不跑，省 ~20min 与网关 token）；
+    #   3) 红线命中时**照旧审查**——裁判自身改动不能被自己的跳过规则豁免。
+    if: |
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (needs.review-scope.outputs.needs_review == 'true' || needs.redline-gate.outputs.redline_hit == 'true')
     steps:
       - name: Check gateway secrets availability (fail-closed)
         id: secrets_check

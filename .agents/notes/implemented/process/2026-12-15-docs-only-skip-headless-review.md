@@ -1,0 +1,81 @@
+# Agent Note: 纯文档 PR 跳过 `ponycli Headless Review`（判定复用 `ci-scope`）
+
+Status: implemented
+
+## Problem
+
+`ponycli Headless Review` 对每个同仓 PR 无条件运行，实测单次 20 分 21 秒（run 49549504342，2026-12-15），
+其中绝大部分墙钟花在 `cargo build -p pony-cli --bin ponycli` 与一次网关 LLM 往返。
+
+但本仓高频 PR 类型不是代码：账本归档、ADR 记录、文档与规格更新占多数
+（[2026-11-20-ci-scope-split.md](2026-11-20-ci-scope-split.md) 已就 Rust 全量门做过同源判断——
+"32 分钟机器时间换一行 JSONL 的校验，不能拿保守当理由"）。LLM 审查是同一个问题的第二份账单：
+一篇 `.md` 的措辞改动不需要模型去审"是否存在并发缺陷或契约破坏"，而且它还有两项额外成本：
+网关 token 与一个会**误报阻断**的判定面（本次实证：PR #284 因 `provider_model` 归因缺口被判 P1 阻断，
+该项确实是真缺陷，但与文档 PR 完全无关）。
+
+结论：跳过判定本身不缺理由，缺的是**判定真值只有一份**。若在 workflow 里另写一套"哪些路径算文档"
+的白名单，它必然与 `scripts/ci-scope.mjs` 漂移——改了一处忘另一处，门禁静默失效。
+
+## Decision
+
+1. **判定真值仍只有 `scripts/ci-scope.mjs` 一份**，新增输出字段 `needs_review`：
+
+   | 情形 | `needs_review` | 理由 |
+   |---|---|---|
+   | `docs/`、`backlog/`、`openspec/`、`.agents/notes/`、根级 `*.md` | `false` | 纯文案与账本，无代码语义 |
+   | `docs/contracts/` | `true` | Rust 测试读盘事实源（与 `needs_rust` 同款排除） |
+   | `.agents/skills/` | `true` | 喂给 agent 的**可执行契约**，改它即改行为，只是后缀恰好是 `.md` |
+   | 代码面 / 前端面 / 未知路径 | `true` | fail-safe |
+   | 空 diff | `false` | 没有东西可审 |
+   | base 解析失败 / 脚本异常 | `true` | fail-safe：宁可多跑一次 |
+
+   `.agents/skills/` 刻意与 `isDocsOnlyFile` **不同口径**：它对 Rust 是文档面（不跑编译门），
+   对审查面是代码面（必须审）。两套口径各自写在同一个文件里，而不是散到两个系统。
+
+2. **`pr-review.yml` 新增前置 `review-scope` job**，把 `needs_review` 传给 `ponycli-review` 的 `if`：
+
+   ```yaml
+   if: |
+     github.event.pull_request.head.repo.full_name == github.repository &&
+     (needs.review-scope.outputs.needs_review == 'true' || needs.redline-gate.outputs.redline_hit == 'true')
+   ```
+
+3. **两条硬约束（不因跳过而放宽）**：
+   - **判定脚本从受信 base 取**（`git show "${PR_BASE_SHA}:scripts/ci-scope.mjs"`），与 `redline-gate`
+     提取受信裁判同款理由——否则本 PR 改一行 `ci-scope.mjs` 就能让自己跳过审查。
+   - **红线命中时照旧审查**（`|| needs.redline-gate.outputs.redline_hit == 'true'`）：
+     改 `.github/`、`.meta/`、`scripts/pr-review*`、`crates/pony-storage/` 等"裁判与高爆炸半径"路径的 PR，
+     即使它同时改了文档，也仍然走 LLM 审查。
+4. **可观测**：`review-scope` job 输出 `scope_reason`，跳过时检查栏可见 `Review Scope` 的结论，
+   不需要点进日志猜"为什么没审"。
+
+## Alternatives considered
+
+- **方案 A（采纳）：`ci-scope` 扩一个字段 + workflow 前置 job 消费它**。判定与 Rust 分流同源同文件，
+  两套口径（`isDocsOnlyFile` / `isReviewSkippableFile`）并排放在一起，漂移在 review 时一眼可见；
+  受信 base 提取让跳过规则自身不可被 PR 篡改。
+- **方案 B：在 `pr-review.yml` 里用 `paths-ignore` / 内联 glob 白名单**。落选：这是第二份真值。
+  `ci-scope.mjs` 的 `SAFE_PREFIXES` 与 `docs/contracts/` 例外一旦调整，workflow 那份不会跟着变，
+  结果是"改了判定以为生效、其实没生效"——正是本仓 `ci-scope` 建立时要消灭的形态。
+- **方案 C：把 `.agents/skills/` 也算进文档面一起跳过**。落选：skills 是 agent 的执行契约
+  （触发条件、步骤、硬底线），改它等同于改 agent 行为；把它算作"低价值文档"会让**最有杠杆**的一类
+  改动失去独立审查。宁可多审一类。
+- **方案 D：整体关掉 `ponycli-review`，改成本地按需运行**。落选：它虽然不在必需检查里
+  （ruleset 只要求 `verify` / `governance` / `release-check`），但它是代码 PR 唯一的独立 LLM 审查面，
+  本次 PR #284 就靠它抓出了真实的 P1 归因缺口；整条砍掉等于把"有人审"换成"没人审"。
+- **方案 E：保留审查但对文档 PR 只发评论不阻断**。落选：仍要付 20 分钟构建与一次网关往返，
+  省不掉主要成本，还多出一个"绿了但没审"的模糊态。
+
+## Consequences
+
+- 纯文档/账本/ADR PR 省掉约 20 分钟墙钟与一次网关 LLM 往返；代码 PR 行为完全不变。
+- `scripts/ci-scope.spec.sh` 新增 13 条正负样本（Q1–Q4 跳过、R1–R6 必须审、S 空 diff、T no-base fail-safe），
+  其中 R4/R5 专门锁住 `.agents/skills/` 的两套口径不同、R6 锁住"混合改动不能被文档那条稀释成跳过"。
+- 跳过只在**非必需检查**上生效；`verify` / `governance` / `release-check` 三条必需检查不受影响，
+  文档 PR 仍要过账本门、ADR 门与体积门。
+- 新风险（靠 review）：`isReviewSkippableFile` 新增前缀时若顺手把 skills 类路径写进去，
+  spec 的 R4 会判红；但"该不该把一个新目录算作文档"仍是判断项，机械门只保证现有口径不漂移。
+- 真源：`.github/workflows/pr-review.yml`、`scripts/ci-scope.mjs`；
+  自检 `bash scripts/ci-scope.spec.sh`；相关前案 [2026-11-20-ci-scope-split.md](2026-11-20-ci-scope-split.md)、
+  [2026-12-13-pr-review-workflow-fail-closed.md](2026-12-13-pr-review-workflow-fail-closed.md)。

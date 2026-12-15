@@ -168,6 +168,33 @@ assert_flag "N5 底层 pony-protocol 不触发 needs_frontend" "$BASE_SHA" "$HEA
 assert_flag "O no-base fail-safe -> needs_tui=true" "0000000000000000000000000000000000000000" HEAD needs_tui true
 assert_flag "P docs-only -> needs_frontend=false" "$BASE_SHA" "$HEAD_DOCS" needs_frontend false
 
+# ---------- 审查面（needs_review）：docs-only 跳过 LLM 审查，其余一律审 ----------
+# 负样本：纯文档/账本/ADR/根级 md 不跑 LLM 审查（省 ~20min + 网关 token）
+assert_flag "Q1 文档树跳过审查" "$BASE_SHA" "$HEAD_DOCS" needs_review false
+assert_flag "Q2 账本归档跳过审查" "$BASE_SHA" "$HEAD_BACKLOG" needs_review false
+assert_flag "Q3 根级 markdown 跳过审查" "$BASE_SHA" "$HEAD_ROOT_MD" needs_review false
+assert_flag "Q4 决策记录跳过审查" "$BASE_SHA" "$HEAD_ADR" needs_review false
+
+# 正样本：代码面/前端面/skills 必须审查（skills 是 agent 的可执行契约，不是低价值文档）
+assert_flag "R1 crate 源码必须审查" "$BASE_SHA" "$HEAD_CRATE" needs_review true
+assert_flag "R2 前端 UI 必须审查" "$BASE_SHA" "$HEAD_FRONT" needs_review true
+assert_flag "R3 CI 定义必须审查" "$BASE_SHA" "$HEAD_CI" needs_review true
+
+HEAD_SKILL="$(commit_case skill-md .agents/skills/dev-team/SKILL.md)"
+assert_flag "R4 .agents/skills 改动必须审查（可执行契约）" "$BASE_SHA" "$HEAD_SKILL" needs_review true
+# 同时确认它与 Rust 面口径不同：skills 对 Rust 仍是文档面（不跑 Rust）
+assert_scope "R5 .agents/skills 改动仍跳过 Rust" "$BASE_SHA" false docs-only "$HEAD_SKILL"
+
+# 混合改动：一条代码 + 一条文档 ⇒ 必须审查（不能被文档那条「稀释」成跳过）
+HEAD_MIXED="$(commit_case mixed docs/architecture/guide.md crates/pony-agent-core/src/lib.rs)"
+assert_flag "R6 混合改动必须审查" "$BASE_SHA" "$HEAD_MIXED" needs_review true
+
+# 空 diff：没有东西可审
+assert_flag "S 空 diff 不审查" "$BASE_SHA" "$BASE_SHA" needs_review false
+
+# fail-safe：base 不可解析时必须审查（宁可多跑一次）
+assert_flag "T no-base fail-safe -> needs_review=true" "0000000000000000000000000000000000000000" HEAD needs_review true
+
 if [ "$FAIL" -ne 0 ]; then
   echo "ci-scope.spec: 有断言失败" >&2
   exit 1
