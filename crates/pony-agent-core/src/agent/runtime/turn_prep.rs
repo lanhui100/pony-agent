@@ -835,6 +835,26 @@ impl AgentRuntime {
     }
 }
 
+/// 出线缆前的工具名终局归一化：把「描述符 id 或任意已知形态的名字」收敛到**模型可见名**。
+///
+/// 与 `pony_protocol::tool_contract::product_visible_tool_name` 的唯一差别是**先剥 `builtin:`
+/// 前缀**。原因：该函数走 `canonical_tool_name`，而它的匹配表只登记产品名与 primitive 名
+/// （`Ask` / `ask_user` / `ask.user`），**不剥前缀**，于是事故形态 `builtin:ask_user` 未命中、
+/// 被当作外部/动态工具名原样透传，防线对历史脏名完全无效（t1d 冻死用例抓到的缺口）。
+///
+/// **只剥 `builtin:`**：它是本仓内建工具的命名空间前缀，剥掉后剩下的 `ask_user` /
+/// `plan_control` 正是已登记的 primitive 名，映射结果确定。`mcp:` / `skill:` / `dynamic:` 属于
+/// 外部工具，其产品名就是注册名本身；若也剥前缀，外部工具可能恰好撞上内建 primitive 名而被
+/// 静默改写成内建产品名，故这些前缀一律原样透传。
+///
+/// 映射语义真源仍是 `canonical_tool_name`（经 `product_visible_tool_name` 复用），本函数只做
+/// 前缀还原，不新增第二份名字表。
+fn ask_injection_wire_tool_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let primitive_or_product = trimmed.strip_prefix("builtin:").unwrap_or(trimmed);
+    pony_protocol::tool_contract::product_visible_tool_name(primitive_or_product)
+}
+
 /// Phase-4 P0 (design.md Decision 5): seed a consumed Ask resume injection into the provider
 /// request as a completed assistant tool-call + terminal tool-result pair, inserted immediately
 /// before the current user message. The model sees the host's answer keyed to the original
@@ -844,9 +864,17 @@ fn inject_ask_resume_into_planning_request(
     injection: &GraphAskResumeInjection,
     request: &mut ProviderRequest,
 ) -> (Value, Value) {
+    // **出线缆前的最后一跳归一化（防线，不是唯一防线）**：注入对象的源头已在
+    // `build_session_injection` 落模型可见名，但已落盘的注入（跨版本升级、崩溃恢复、
+    // `sweep_unlanded_answer_landings` 重建）可能带着历史脏名（例如描述符 id
+    // `builtin:ask_user`）。这对合成消息会原样成为线缆上的 `function.name`，而
+    // `openai_safe_tool_name` 只做字符合法化、不做语义映射，脏名会被上游以
+    // `INVALID_TOOL_CALL` 拒绝整轮请求。因此在这里用单点真源收敛一次（含 `builtin:` 前缀
+    // 剥离，见 `ask_injection_wire_tool_name`）；外部/动态工具名原样透传。
+    let tool_name = ask_injection_wire_tool_name(&injection.tool_name);
     let tool_call = ToolCall {
         call_id: Some(injection.call_id.clone()),
-        name: injection.tool_name.clone(),
+        name: tool_name.clone(),
         arguments: injection
             .assistant_transcript
             .get("assistantMessage")
@@ -855,7 +883,7 @@ fn inject_ask_resume_into_planning_request(
         plan: None,
     };
     let tool_result = ToolResult {
-        tool_name: injection.tool_name.clone(),
+        tool_name,
         status: "ok".to_string(),
         output: injection.terminal_result.to_string(),
         duration_ms: 0,
