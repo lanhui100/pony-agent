@@ -37,6 +37,10 @@ const STDERR_TAIL_LIMIT = 1000;
 const RETRYABLE_EXIT_CODES = new Set([4]);
 const EXPECTED_ENVELOPE_SCHEMA = "pony.headless.result.v1";
 const VALID_LEVELS = new Set(["P0", "P1"]);
+const REVIEW_EMBED_SCHEMA = "pony.pr.review.v1";
+const REVIEW_EMBED_TAG = "pony-review-json";
+const MAX_PATTERN_LENGTH = 64;
+const UNCATEGORIZED_PATTERN = "uncategorized";
 
 export function globToRegExp(pattern) {
   const normalized = pattern.replace(/\\/g, "/").trim();
@@ -212,6 +216,50 @@ export function extractJsonPayload(rawText) {
   }
 }
 
+export function normalizeBlockerPattern(rawPattern) {
+  if (rawPattern === undefined || rawPattern === null) {
+    return UNCATEGORIZED_PATTERN;
+  }
+  if (typeof rawPattern !== "string") {
+    throw new Error(`blocker.pattern 必须是字符串，实际为 ${typeof rawPattern}`);
+  }
+  const normalized = rawPattern
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, MAX_PATTERN_LENGTH)
+    .replace(/-+$/g, "");
+  if (normalized.length === 0) {
+    throw new Error(`blocker.pattern 不能为空或仅包含无效字符，实际为 ${JSON.stringify(rawPattern)}`);
+  }
+  return normalized;
+}
+
+export function embedReviewJsonComment(payload) {
+  const safeJson = JSON.stringify(payload)
+    .replaceAll("-->", "--\\u003e")
+    .replaceAll("--!>", "--!\\u003e")
+    .replaceAll("<!--", "\\u003c!--");
+  return `<!-- ${REVIEW_EMBED_TAG}\n${safeJson}\n-->`;
+}
+
+export function extractEmbeddedReviewJson(markdownBody) {
+  if (typeof markdownBody !== "string" || markdownBody.length === 0) return null;
+  const re = new RegExp(`<!--\\s*${REVIEW_EMBED_TAG}\\s+([\\s\\S]*?)\\s*-->`, "g");
+  const matches = [...markdownBody.matchAll(re)];
+  if (matches.length === 0) return null;
+  const rawJson = matches[matches.length - 1][1].trim();
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    if (parsed.schema !== REVIEW_EMBED_SCHEMA) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export function validateReviewReport(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("审核报告必须是 JSON 对象");
@@ -239,8 +287,15 @@ export function validateReviewReport(raw) {
         throw new Error(`blockers[${idx}].${field} 必须是非空字符串`);
       }
     }
+    let pattern;
+    try {
+      pattern = normalizeBlockerPattern(item.pattern);
+    } catch (err) {
+      throw new Error(`blockers[${idx}].pattern 非法：${err instanceof Error ? err.message : String(err)}`);
+    }
     return {
       level,
+      pattern,
       at: item.at.trim(),
       why: item.why.trim(),
       fix: item.fix.trim(),
@@ -399,7 +454,7 @@ export function buildReviewPrompt({ baseRef, headRef, changedFiles, redlineMatch
     `要求：`,
     `1. 自主结合变更复杂度与风险面决定单路速审或按正交维度并行派发只读子智能体对抗复核；`,
     `2. 严禁修改任何文件；`,
-    `3. 最终回复必须只输出符合 SKILL.md 约定的单个 JSON 对象（pass / summary / blockers / notes），不要输出任何额外文字。`,
+    `3. 最终回复必须只输出符合 SKILL.md 约定的单个 JSON 对象（pass / summary / blockers[含稳定短标识 pattern] / notes），不要输出任何额外文字。`,
   ].join("\n\n");
 }
 
@@ -422,7 +477,8 @@ export function renderMarkdownReport({ report, redlineMatched, mergeDecision, pr
   if (report.blockers.length > 0) {
     lines.push("", "### 阻断项（按 P0 → P1 排序）", "");
     for (const b of report.blockers) {
-      lines.push(`- **[${b.level}]** \`${b.at}\``);
+      const patternBadge = b.pattern && b.pattern !== UNCATEGORIZED_PATTERN ? ` (\`${b.pattern}\`)` : "";
+      lines.push(`- **[${b.level}]** \`${b.at}\`${patternBadge}`);
       lines.push(`  - **原因**：${b.why}`);
       lines.push(`  - **验收标准**：${b.fix}`);
       lines.push(`  - **验证命令**：\`${b.verify}\``);
@@ -434,6 +490,18 @@ export function renderMarkdownReport({ report, redlineMatched, mergeDecision, pr
       lines.push(`- ${note}`);
     }
   }
+  const embedded = embedReviewJsonComment({
+    schema: REVIEW_EMBED_SCHEMA,
+    pass: report.pass,
+    merge_decision: mergeDecision,
+    provider: providerLabel,
+    model,
+    redline_matched: redlineMatched,
+    summary: report.summary,
+    blockers: report.blockers,
+    notes: report.notes,
+  });
+  lines.push("", embedded);
   return `${lines.join("\n")}\n`;
 }
 
