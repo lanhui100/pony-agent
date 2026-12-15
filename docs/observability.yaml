@@ -496,6 +496,10 @@ note: >-
       `product_visible_tool_name` 收敛到模型可见名；`turn_prep.rs` 的出线缆前再归一化一次（防线，非唯一防线）；
       `graph_resume_ask` 真实 resume 成功返回新增 `resumed: true`（additive 线缆键，`landed` 取值不变）；
       TUI `submit_ask_answer_json` 改为只读 `resumed` 布尔判定续轮。无新增网络端点、依赖、环境变量或持久化 schema 变更。
+  (7) 声明变更批准（2026-12-15，`[decl-change-approved]`）：本次对 `docs/observability.yaml` 的改动是
+      **纯追加归属登记**——只新增上面 (1)–(6) 这段文字，解释既有实现（Ask 注入工具名收敛 + 续轮判定）
+      在新场景下的四维归属。**不新增/不删除/不改动任何 `enforcement_points`**（path / guarantees /
+      forbidden_in_other_files 三项判据零变化），不放宽也不收紧任何既有门禁，因此对门禁行为无影响。
   【wave-tui-process-fold 归属登记（2026-11-07）｜TUI 右侧滚动条 + 思考折叠 + `/settings` 面板 + Agent 过程默认隐藏（ADR 0079）】
   一行结论：四维归属不变，metrics/logs 结构性 N-A —— TUI 随进程启停、无对外接口/网络 IO/后台任务/LLM 调用新增，
   只改本地渲染层与本地偏好文件 `tui-preferences.json`；不新增收口点，不伪造 /metrics。
