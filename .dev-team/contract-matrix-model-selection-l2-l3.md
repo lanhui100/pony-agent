@@ -171,3 +171,56 @@ if was_native != now_native || old_provider.model() != new_provider.model()
 - 一切 cargo 走 `bash scripts/cargo-lane.sh`，`max_jobs_per_lane=8`，一次只跟一个 `-p`。
 - `--release` / 全量回归只由 Lead 走 `--heavy` 独跑。
 - 每波收口前 Lead 从 HEAD 导出干净树验证编译。
+
+---
+
+## 5. Lead 裁决（2026-12-15，W-C 收口后）
+
+`wc-test` 提出 5 个契约未写清的点，逐条裁决如下。前三条**补进契约真值**，
+避免下一次改这条分支的人重犯。
+
+### 裁决 1：窗口收缩必须同时约束两个面（补进契约）
+
+**契约原文**（§3.1）只写「按新窗口裁剪」，未说裁哪些面。**裁决：必须两个面都裁。**
+
+理由：hop 边界的累积态有**两个并行载体**——
+`ProviderRequest.input`（role/content 物化历史）与 `accumulated_messages`（native 往返）。
+只裁后者时，`input` 仍带着按旧大窗口累积的全量历史 ⇒ 换到小窗口模型必 400。
+这不是理论风险：W-C 第一版实现只裁了 native 面，C1 测试立刻红（「hop2 仍带最早那条历史」）。
+
+**新增契约条款**：窗口收缩重裁剪必须同时覆盖 `request.input` 与 `native_messages`；
+任一面的裁剪缺失都视为未实现该条。
+
+### 裁决 2：判据按「输入预算」而非裸窗口（补进契约）
+
+契约说「≤ 新窗口」，实现用的是 `context::input_budget_tokens`（= 窗口 − 输出预留 − 安全边距，
+两者最多差约 4k token）。
+
+**裁决：按输入预算。** 理由：裸窗口是物理容量，实际可用的输入空间必然要给输出与安全边距留位；
+按裸窗口判会让「估算刚好卡在窗口线上」的请求仍被上游拒。测试断言按窗口（更宽）因此恒真于实现，
+这是**有意的宽松**——测试锁的是「裁剪发生了」，不是复刻预算公式（复刻会让测试与实现同步腐化）。
+
+### 裁决 3：notice 事件名**不作为契约**，但文案语义是契约（补进契约）
+
+实现选了 `turn:model_selection_applied` + `kind=model_selection_applied`。
+**裁决：事件名属实现细节，不进契约；但「用户可见文案必须含新模型标识、且能区分已选/已生效」
+是契约。** 理由：事件名是 UI 接线细节，钉死会让后续调整需要改契约；
+而「用户能不能分辨这两态」是产品语义，必须锁。
+
+测试按此裁决只锁「非正文通道有文本提到新模型」+「未换绑时静默」，不锁事件名。
+
+### 裁决 4：强度降级**已**落入归因字段（纠正 `wc-test` 的观察）
+
+`wc-test` 收据称「实现只落了日志」。**这条观察不准确**：实现同时做了两件事——
+① 记 `turn:model-selection-reasoning-downgraded` 日志；
+② 向 `next_request.observation.prefix_mutation_reasons` 写入
+`PrefixMutationReason::ModelSelectionChanged`（去重后写入）。
+
+契约要求「登记」的载体**定为归因字段**（机器可判、可随事件下发），日志是辅助排障面。
+C3 测试断言的正是事件里携带该原因——它绿了，说明登记确实发生了。
+
+### 裁决 5：CA2（窗口为 `None`）本波不覆盖
+
+**裁决：留作后续独立条目。** 理由：`input_budget_tokens` 对 `None` 已有既有兜底
+（`FALLBACK_INPUT_BUDGET_TOKENS`），本波未改动该路径，混进 C1 会让「窗口收缩」与
+「未知窗口兜底」两个语义纠缠。任务书只要求 C1–C3，已达成。
