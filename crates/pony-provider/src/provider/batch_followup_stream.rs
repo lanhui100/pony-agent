@@ -92,14 +92,28 @@ impl ProviderManager {
         let request_cow = self.sanitize_request(request);
         let request = request_cow.as_ref();
         if !self.config.capabilities.supports_streaming {
-            let response = self.continue_with_tool_results(
+            let response = match self.continue_with_tool_results(
                 request,
                 tools,
                 accumulated_messages,
                 assistant_message,
                 calls,
                 results,
-            )?;
+            ) {
+                Ok(response) => response,
+                Err(error) => {
+                    let cancelled = guard.cancel_requested()
+                        || error.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE);
+                    let emitted_visible = false;
+                    if !cancelled && !emitted_visible {
+                        self.maybe_log_deferred_stream_failover(
+                            "continue_with_tool_results_stream_bounded",
+                            &error,
+                        );
+                    }
+                    return Err(error);
+                }
+            };
             replay_sync_response_as_deltas(&response, &mut on_delta);
             return Ok(response);
         }
@@ -169,7 +183,7 @@ impl ProviderManager {
         let entry = if calls.len() == 1 && results.len() == 1 {
             "continue_with_tool_result_stream_bounded"
         } else {
-            "dispatch_followup_stream_bounded"
+            "continue_with_tool_results_stream_bounded"
         };
         let mut raw_error: Option<String> = None;
         // 跨 attempt / 跨协议累计：一旦发出可见 Text 增量即置位，既禁止自动重试重复上屏，

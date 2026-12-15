@@ -609,41 +609,38 @@ impl ProviderManager {
         ))
     }
 
-    /// B1797239629080：构造流式入口「换手已推迟」结构化日志行。
-    ///
-    /// 返回 `Some(line)` 当且仅当已配置非空换手链且 `error` 满足 [`crate::retry::failover_eligible`]；
-    /// 未配换手链或非换手类错误返回 `None`（不刷无关噪音）。
-    pub(super) fn format_deferred_stream_failover_log(
-        &self,
-        entry: &str,
-        error: &str,
-    ) -> Option<String> {
-        let chain = self.failover.as_ref()?;
+    /// B1797239629080：按 ADR `2026-11-09-provider-failover-and-upstream-policy`，
+    /// 流式入口暂不执行换手；当已配置非空换手链且 `error` 满足 [`crate::retry::failover_eligible`] 时，
+    /// 经 `log_json_with_fields` 输出封闭结构化 JSON 事件（字段名与 `provider_failover_*` 对齐）。
+    pub(super) fn maybe_log_deferred_stream_failover(&self, entry: &str, error: &str) {
+        let Some(chain) = self.failover.as_ref() else {
+            return;
+        };
         if chain.is_empty() || !crate::retry::failover_eligible(error) {
-            return None;
+            return;
         }
         let error_class = crate::retry::classify_error_class(error);
-        let candidate_ids: Vec<&str> = chain
+        let candidate_names: Vec<&str> = chain
             .selections
             .iter()
             .map(|selection| selection.provider_name.as_str())
             .collect();
-        Some(format!(
-            "provider_failover_deferred_stream_entry entry={} provider_id={} error_class={} failover_candidates_count={} failover_candidates={}",
-            entry,
-            self.config.provider_name,
-            error_class,
-            candidate_ids.len(),
-            candidate_ids.join(","),
-        ))
-    }
-
-    /// B1797239629080：按 ADR `2026-11-09-provider-failover-and-upstream-policy`，
-    /// 流式入口暂不执行换手；当错误可换手且已配置候选链时，通过 `provider_log` 留下结构化记录。
-    pub(super) fn maybe_log_deferred_stream_failover(&self, entry: &str, error: &str) {
-        if let Some(line) = self.format_deferred_stream_failover_log(entry, error) {
-            provider_log(line);
-        }
+        pony_observability::otel::log::log_json_with_fields(
+            "warn",
+            "provider_failover_deferred_stream_entry",
+            None,
+            &[
+                ("entry", serde_json::json!(entry)),
+                ("provider_name", serde_json::json!(self.config.provider_name)),
+                ("model", serde_json::json!(self.config.model)),
+                ("error_class", serde_json::json!(error_class)),
+                (
+                    "failover_candidates_count",
+                    serde_json::json!(candidate_names.len()),
+                ),
+                ("failover_candidates", serde_json::json!(candidate_names)),
+            ],
+        );
     }
 
     /// 单跳决策（既有语义逐字保留：无换手、无策略外行为）。
@@ -1034,14 +1031,28 @@ impl ProviderManager {
         let request_cow = self.sanitize_request(request);
         let request = request_cow.as_ref();
         if !self.config.capabilities.supports_streaming {
-            let response = self.continue_with_tool_result(
+            let response = match self.continue_with_tool_result(
                 request,
                 tools,
                 accumulated_messages,
                 assistant_message,
                 tool_call,
                 tool_result,
-            )?;
+            ) {
+                Ok(response) => response,
+                Err(error) => {
+                    let cancelled = guard.cancel_requested()
+                        || error.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE);
+                    let emitted_visible = false;
+                    if !cancelled && !emitted_visible {
+                        self.maybe_log_deferred_stream_failover(
+                            "continue_with_tool_result_stream_bounded",
+                            &error,
+                        );
+                    }
+                    return Err(error);
+                }
+            };
             replay_sync_response_as_deltas(&response, &mut on_delta);
             return Ok(response);
         }

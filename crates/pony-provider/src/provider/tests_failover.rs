@@ -1,6 +1,7 @@
 //! 跨 provider 换手与流式推迟换手回归测试（B1797239629080；从 `provider/tests.rs` 外移，守住单文件规模棘轮）。
 
 use super::*;
+use crate::config::UpstreamPolicy;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -25,6 +26,64 @@ fn make_test_selection(name: &str, base_url: String) -> ResolvedProviderSelectio
         capabilities: ProviderModelCapabilities::default(),
         thinking_param_pattern: ThinkingParamPattern::None,
     }
+}
+
+fn make_test_request() -> ProviderRequest {
+    ProviderRequest {
+        model: "demo-model".to_string(),
+        input: vec![ProviderMessage::user("ping")],
+        images: Vec::new(),
+        native_messages: Vec::new(),
+        observation: ProviderRequestObservation::default(),
+        temperature: 0.0,
+        max_output_tokens: 128,
+    }
+}
+
+fn make_test_tool_call(id: &str, name: &str) -> ToolCall {
+    ToolCall {
+        call_id: Some(id.to_string()),
+        name: name.to_string(),
+        arguments: json!({"path": "README.md"}),
+        plan: None,
+    }
+}
+
+fn make_test_tool_result(_id: &str, name: &str) -> ToolResult {
+    ToolResult {
+        tool_name: name.to_string(),
+        status: "ok".to_string(),
+        output: "file content".to_string(),
+        duration_ms: 1,
+    }
+}
+
+fn single_attempt_policy() -> UpstreamPolicy {
+    UpstreamPolicy {
+        decision_max_attempts: 1,
+        ..UpstreamPolicy::default()
+    }
+}
+
+fn spawn_mock_http_status_server(
+    status_line: &'static str,
+    extra_headers: &'static str,
+    body: &'static str,
+) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock HTTP server");
+    let addr = listener.local_addr().expect("mock server addr");
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept HTTP request");
+        let mut buf = [0_u8; 4096];
+        let _ = stream.read(&mut buf);
+        let response = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: text/plain\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    });
+    (format!("http://{addr}/v1"), handle)
 }
 
 struct LogCaptureGuard {
@@ -60,6 +119,27 @@ impl LogCaptureGuard {
     fn read_logs(&self) -> String {
         std::fs::read_to_string(&self.log_path).unwrap_or_default()
     }
+
+    fn read_json_lines(&self) -> Vec<serde_json::Value> {
+        self.read_logs()
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .unwrap_or_else(|err| panic!("invalid JSON log line: {err}; line={line}"))
+            })
+            .collect()
+    }
+
+    fn deferred_failover_events(&self) -> Vec<serde_json::Value> {
+        self.read_json_lines()
+            .into_iter()
+            .filter(|entry| {
+                entry.get("message").and_then(serde_json::Value::as_str)
+                    == Some("provider_failover_deferred_stream_entry")
+            })
+            .collect()
+    }
 }
 
 impl Drop for LogCaptureGuard {
@@ -82,7 +162,6 @@ fn b1797239629080_failover_decide_with_tools_hands_off_on_rate_limited_cooldown(
     let runtime = tokio::runtime::Runtime::new().expect("create Tokio runtime");
     let _guard = runtime.enter();
 
-    // 备用 provider 的本地 mock HTTP 服务：返回一条有效 OpenAI chat completion。
     let backup_listener = TcpListener::bind("127.0.0.1:0").expect("bind backup mock server");
     let backup_addr = backup_listener.local_addr().expect("backup addr");
     let backup_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -114,13 +193,10 @@ fn b1797239629080_failover_decide_with_tools_hands_off_on_rate_limited_cooldown(
             body.len(),
             body
         );
-        stream
-            .write_all(response.as_bytes())
-            .expect("write backup response");
-        stream.flush().expect("flush backup response");
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
     });
 
-    // 主 provider 指向一个绝不应被触达的回环端口（冷却短路必须 0 次 HTTP）。
     let primary_listener = TcpListener::bind("127.0.0.1:0").expect("bind primary guard socket");
     let primary_addr = primary_listener.local_addr().expect("primary addr");
     primary_listener
@@ -144,16 +220,7 @@ fn b1797239629080_failover_decide_with_tools_hands_off_on_rate_limited_cooldown(
         .with_cooldown_registry(registry)
         .with_failover(ProviderFailoverChain::new(vec![backup_config]));
 
-    let request = ProviderRequest {
-        model: "demo-model".to_string(),
-        input: vec![ProviderMessage::user("ping")],
-        images: Vec::new(),
-        native_messages: Vec::new(),
-        observation: ProviderRequestObservation::default(),
-        temperature: 0.0,
-        max_output_tokens: 128,
-    };
-
+    let request = make_test_request();
     let decision = manager
         .decide_with_tools(&request, &[])
         .expect("failover must hand off to backup provider when primary is in rate_limited cooldown");
@@ -174,127 +241,408 @@ fn b1797239629080_failover_decide_with_tools_hands_off_on_rate_limited_cooldown(
     );
 }
 
-/// B1797239629080：流式入口推迟换手的结构化日志仅在「已配置候选链 + failover_eligible 错误」
-/// 时产出，并包含 `entry`、`provider_id`、`error_class` 与候选计数/列表。
+/// B1797239629080：真实入口 `decide_with_tools_stream_bounded` 遇到 mock 503 且已配置换手链时，
+/// 必须落盘结构化 JSON 事件 `provider_failover_deferred_stream_entry` 并带根级契约字段。
 #[test]
-fn b1797239629080_deferred_stream_failover_log_helper_formats_cleanly() {
-    let rate_limited_cooldown = crate::retry::append_cooldown_marker(
-        "provider primary 处于限流冷却中（rate_limited），预计 60s 后恢复；本次未发起请求；retry_after=60",
-        crate::retry::CooldownMarkerSource::ShortCircuit,
+fn b1797239629080_decide_stream_503_logs_structured_deferred_failover_json() {
+    let runtime = tokio::runtime::Runtime::new().expect("create Tokio runtime");
+    let _guard = runtime.enter();
+    let capture = LogCaptureGuard::enter("decide-503");
+
+    let (base_url, server) =
+        spawn_mock_http_status_server("503 Service Unavailable", "", "upstream overloaded");
+
+    let primary = make_test_selection("primary-503", base_url);
+    let manager = ProviderManager::new(primary)
+        .with_policy(single_attempt_policy())
+        .with_failover(ProviderFailoverChain::new(vec![
+            make_test_selection("backup-a", "http://127.0.0.1:9/v1".to_string()),
+            make_test_selection("backup-b", "http://127.0.0.1:9/v1".to_string()),
+        ]));
+
+    let request = make_test_request();
+    let guard = ProviderStreamGuard::without_cancel();
+    let _err = manager
+        .decide_with_tools_stream_bounded(&guard, &request, &[], |_| {})
+        .expect_err("mock 503 must return error");
+    server.join().expect("mock server thread finished");
+
+    let events = capture.deferred_failover_events();
+    assert_eq!(
+        events.len(),
+        1,
+        "expected exactly 1 deferred failover event; logs={}",
+        capture.read_logs()
     );
-
-    // 未配置换手链 ⇒ 不产出推迟日志。
-    let without_chain = ProviderManager::new(make_test_selection(
-        "primary",
-        "https://primary.example.test/v1".to_string(),
-    ));
-    assert!(
-        without_chain
-            .format_deferred_stream_failover_log(
-                "decide_with_tools_stream_bounded",
-                &rate_limited_cooldown
-            )
-            .is_none(),
-        "no failover chain configured => no deferred log"
-    );
-
-    let with_chain = ProviderManager::new(make_test_selection(
-        "primary",
-        "https://primary.example.test/v1".to_string(),
-    ))
-    .with_failover(ProviderFailoverChain::new(vec![
-        make_test_selection("backup-a", "https://backup-a.example.test/v1".to_string()),
-        make_test_selection("backup-b", "https://backup-b.example.test/v1".to_string()),
-    ]));
-
-    // 非换手类错误（400 / 500）⇒ 不产出推迟日志。
-    assert!(
-        with_chain
-            .format_deferred_stream_failover_log(
-                "decide_with_tools_stream_bounded",
-                "provider 返回错误状态：400 Bad Request"
-            )
-            .is_none()
-    );
-    assert!(
-        with_chain
-            .format_deferred_stream_failover_log(
-                "continue_with_tool_result_stream_bounded",
-                "provider 返回错误状态：500 Internal Server Error"
-            )
-            .is_none()
-    );
-
-    // 可换手错误（rate_limited 冷却短路）⇒ 产出结构化日志行。
-    let line = with_chain
-        .format_deferred_stream_failover_log(
-            "decide_with_tools_stream_bounded",
-            &rate_limited_cooldown,
-        )
-        .expect("eligible error with failover chain must produce structured log");
-    assert!(line.starts_with("provider_failover_deferred_stream_entry "));
-    assert!(line.contains("entry=decide_with_tools_stream_bounded"));
-    assert!(line.contains("provider_id=primary"));
-    assert!(line.contains("error_class=rate_limited"));
-    assert!(line.contains("failover_candidates_count=2"));
-    assert!(line.contains("failover_candidates=backup-a,backup-b"));
-
-    // 流式 followup 入口同样可格式化。
-    let followup_line = with_chain
-        .format_deferred_stream_failover_log(
-            "dispatch_followup_stream_bounded",
-            "调用 provider 失败：operation timed out after 45000ms",
-        )
-        .expect("timeout error with failover chain must produce structured log");
-    assert!(followup_line.contains("entry=dispatch_followup_stream_bounded"));
-    assert!(followup_line.contains("error_class=timeout"));
+    let event = &events[0];
+    assert_eq!(event["level"], json!("warn"));
+    assert_eq!(event["message"], json!("provider_failover_deferred_stream_entry"));
+    assert_eq!(event["entry"], json!("decide_with_tools_stream_bounded"));
+    assert_eq!(event["provider_name"], json!("primary-503"));
+    assert_eq!(event["model"], json!("demo-model"));
+    assert_eq!(event["error_class"], json!("other"));
+    assert_eq!(event["failover_candidates_count"], json!(2));
+    assert_eq!(event["failover_candidates"], json!(["backup-a", "backup-b"]));
 }
 
-/// B1797239629080：attempt 1 失败（如 503）后用户取消流式请求时，
-/// 不得把陈旧的 `raw_error` 喂给 `provider_failover_deferred_stream_entry` 误报推迟换手。
+/// B1797239629080：真实入口 `decide_with_tools_stream_bounded` 遇到 mock 429 时，
+/// 必须输出 `error_class == "rate_limited"` 的结构化 JSON 推迟换手事件。
+#[test]
+fn b1797239629080_decide_stream_429_logs_structured_deferred_failover_json() {
+    let runtime = tokio::runtime::Runtime::new().expect("create Tokio runtime");
+    let _guard = runtime.enter();
+    let capture = LogCaptureGuard::enter("decide-429");
+
+    let (base_url, server) = spawn_mock_http_status_server(
+        "429 Too Many Requests",
+        "Retry-After: 60\r\n",
+        "rate limit exceeded",
+    );
+
+    let primary = make_test_selection("primary-429", base_url);
+    let manager = ProviderManager::new(primary)
+        .with_policy(single_attempt_policy())
+        .with_failover(ProviderFailoverChain::new(vec![make_test_selection(
+            "backup-rl",
+            "http://127.0.0.1:9/v1".to_string(),
+        )]));
+
+    let request = make_test_request();
+    let guard = ProviderStreamGuard::without_cancel();
+    let _err = manager
+        .decide_with_tools_stream_bounded(&guard, &request, &[], |_| {})
+        .expect_err("mock 429 must return error");
+    server.join().expect("mock server thread finished");
+
+    let events = capture.deferred_failover_events();
+    assert_eq!(
+        events.len(),
+        1,
+        "expected exactly 1 deferred failover event for 429; logs={}",
+        capture.read_logs()
+    );
+    let event = &events[0];
+    assert_eq!(event["entry"], json!("decide_with_tools_stream_bounded"));
+    assert_eq!(event["provider_name"], json!("primary-429"));
+    assert_eq!(event["error_class"], json!("rate_limited"));
+    assert_eq!(event["failover_candidates_count"], json!(1));
+    assert_eq!(event["failover_candidates"], json!(["backup-rl"]));
+}
+
+/// B1797239629080：真实入口 `continue_with_tool_result_stream_bounded`（流式 1:1）遇到 503 时，
+/// 必须记录公开入口名 `continue_with_tool_result_stream_bounded` 与结构化字段。
+#[test]
+fn b1797239629080_followup_single_stream_503_logs_structured_deferred_failover_json() {
+    let runtime = tokio::runtime::Runtime::new().expect("create Tokio runtime");
+    let _guard = runtime.enter();
+    let capture = LogCaptureGuard::enter("followup-single-503");
+
+    let (base_url, server) =
+        spawn_mock_http_status_server("503 Service Unavailable", "", "service unavailable");
+
+    let primary = make_test_selection("primary-followup-1", base_url);
+    let manager = ProviderManager::new(primary)
+        .with_policy(single_attempt_policy())
+        .with_failover(ProviderFailoverChain::new(vec![make_test_selection(
+            "backup-followup",
+            "http://127.0.0.1:9/v1".to_string(),
+        )]));
+
+    let request = make_test_request();
+    let mut accumulated = Vec::new();
+    let call = make_test_tool_call("call_1", "read_file");
+    let result = make_test_tool_result("call_1", "read_file");
+    let guard = ProviderStreamGuard::without_cancel();
+    let _err = manager
+        .continue_with_tool_result_stream_bounded(
+            &guard,
+            &request,
+            &[],
+            &mut accumulated,
+            None,
+            &call,
+            &result,
+            |_| {},
+        )
+        .expect_err("mock 503 on single followup stream must return error");
+    server.join().expect("mock server thread finished");
+
+    let events = capture.deferred_failover_events();
+    assert_eq!(
+        events.len(),
+        1,
+        "expected exactly 1 deferred failover event; logs={}",
+        capture.read_logs()
+    );
+    let event = &events[0];
+    assert_eq!(
+        event["entry"],
+        json!("continue_with_tool_result_stream_bounded")
+    );
+    assert_eq!(event["provider_name"], json!("primary-followup-1"));
+    assert_eq!(event["error_class"], json!("other"));
+    assert_eq!(event["failover_candidates_count"], json!(1));
+    assert_eq!(event["failover_candidates"], json!(["backup-followup"]));
+}
+
+/// B1797239629080：真实入口 `continue_with_tool_result_stream_bounded` 在 `!supports_streaming`
+/// 且同步 followup 返回可换手错误（Anthropic 503 无本地 fallback）时，同样补记 deferred 事件。
+#[test]
+fn b1797239629080_followup_single_non_streaming_503_logs_deferred_failover_json() {
+    let runtime = tokio::runtime::Runtime::new().expect("create Tokio runtime");
+    let _guard = runtime.enter();
+    let capture = LogCaptureGuard::enter("followup-single-nonstream-503");
+
+    let (base_url, server) =
+        spawn_mock_http_status_server("503 Service Unavailable", "", "anthropic overloaded");
+
+    let mut primary = make_test_selection("primary-anth-sync", base_url);
+    primary.protocol = ProviderProtocol::AnthropicMessages;
+    primary.capabilities.supports_streaming = false;
+    let manager = ProviderManager::new(primary)
+        .with_policy(single_attempt_policy())
+        .with_failover(ProviderFailoverChain::new(vec![make_test_selection(
+            "backup-anth",
+            "http://127.0.0.1:9/v1".to_string(),
+        )]));
+
+    let request = make_test_request();
+    let mut accumulated = Vec::new();
+    let call = make_test_tool_call("call_1", "read_file");
+    let result = make_test_tool_result("call_1", "read_file");
+    let guard = ProviderStreamGuard::without_cancel();
+    let _err = manager
+        .continue_with_tool_result_stream_bounded(
+            &guard,
+            &request,
+            &[],
+            &mut accumulated,
+            None,
+            &call,
+            &result,
+            |_| {},
+        )
+        .expect_err("mock 503 on non-streaming single followup must return error");
+    server.join().expect("mock server thread finished");
+
+    let events = capture.deferred_failover_events();
+    assert_eq!(
+        events.len(),
+        1,
+        "expected exactly 1 deferred failover event for non-streaming single followup; logs={}",
+        capture.read_logs()
+    );
+    let event = &events[0];
+    assert_eq!(
+        event["entry"],
+        json!("continue_with_tool_result_stream_bounded")
+    );
+    assert_eq!(event["provider_name"], json!("primary-anth-sync"));
+    assert_eq!(event["error_class"], json!("other"));
+    assert_eq!(event["failover_candidates_count"], json!(1));
+    assert_eq!(event["failover_candidates"], json!(["backup-anth"]));
+}
+
+/// B1797239629080：真实入口 `continue_with_tool_results_stream_bounded`（N>1，流式通道）遇到 503 时，
+/// 必须以公开入口名 `continue_with_tool_results_stream_bounded` 记录结构化事件（不得泄露内部函数名）。
+#[test]
+fn b1797239629080_followup_batch_stream_503_logs_public_entry_name_json() {
+    let runtime = tokio::runtime::Runtime::new().expect("create Tokio runtime");
+    let _guard = runtime.enter();
+    let capture = LogCaptureGuard::enter("followup-batch-stream-503");
+
+    let (base_url, server) =
+        spawn_mock_http_status_server("503 Service Unavailable", "", "batch stream overloaded");
+
+    let primary = make_test_selection("primary-batch-stream", base_url);
+    let manager = ProviderManager::new(primary)
+        .with_policy(single_attempt_policy())
+        .with_failover(ProviderFailoverChain::new(vec![make_test_selection(
+            "backup-batch",
+            "http://127.0.0.1:9/v1".to_string(),
+        )]));
+
+    let request = make_test_request();
+    let mut accumulated = Vec::new();
+    let calls = vec![
+        make_test_tool_call("call_1", "read_file"),
+        make_test_tool_call("call_2", "list_dir"),
+    ];
+    let results = vec![
+        make_test_tool_result("call_1", "read_file"),
+        make_test_tool_result("call_2", "list_dir"),
+    ];
+    let guard = ProviderStreamGuard::without_cancel();
+    let _err = manager
+        .continue_with_tool_results_stream_bounded(
+            &guard,
+            &request,
+            &[],
+            &mut accumulated,
+            None,
+            &calls,
+            &results,
+            |_| {},
+        )
+        .expect_err("mock 503 on batch followup stream must return error");
+    server.join().expect("mock server thread finished");
+
+    let events = capture.deferred_failover_events();
+    assert_eq!(
+        events.len(),
+        1,
+        "expected exactly 1 deferred failover event for batch stream; logs={}",
+        capture.read_logs()
+    );
+    let event = &events[0];
+    assert_eq!(
+        event["entry"],
+        json!("continue_with_tool_results_stream_bounded")
+    );
+    assert_eq!(event["provider_name"], json!("primary-batch-stream"));
+    assert_eq!(event["error_class"], json!("other"));
+    assert_eq!(event["failover_candidates_count"], json!(1));
+    assert_eq!(event["failover_candidates"], json!(["backup-batch"]));
+}
+
+/// B1797239629080：真实入口 `continue_with_tool_results_stream_bounded`（N>1，`supports_streaming=false`）
+/// 走同步批量通道遇到 503 时，同样必须补记 `entry == "continue_with_tool_results_stream_bounded"` 的结构化事件。
+#[test]
+fn b1797239629080_followup_batch_non_streaming_503_logs_deferred_failover_json() {
+    let runtime = tokio::runtime::Runtime::new().expect("create Tokio runtime");
+    let _guard = runtime.enter();
+    let capture = LogCaptureGuard::enter("followup-batch-nonstream-503");
+
+    let (base_url, server) =
+        spawn_mock_http_status_server("503 Service Unavailable", "", "batch sync overloaded");
+
+    let mut primary = make_test_selection("primary-batch-sync", base_url);
+    primary.capabilities.supports_streaming = false;
+    let manager = ProviderManager::new(primary)
+        .with_policy(single_attempt_policy())
+        .with_failover(ProviderFailoverChain::new(vec![make_test_selection(
+            "backup-batch-sync",
+            "http://127.0.0.1:9/v1".to_string(),
+        )]));
+
+    let request = make_test_request();
+    let mut accumulated = Vec::new();
+    let calls = vec![
+        make_test_tool_call("call_1", "read_file"),
+        make_test_tool_call("call_2", "list_dir"),
+    ];
+    let results = vec![
+        make_test_tool_result("call_1", "read_file"),
+        make_test_tool_result("call_2", "list_dir"),
+    ];
+    let guard = ProviderStreamGuard::without_cancel();
+    let _err = manager
+        .continue_with_tool_results_stream_bounded(
+            &guard,
+            &request,
+            &[],
+            &mut accumulated,
+            None,
+            &calls,
+            &results,
+            |_| {},
+        )
+        .expect_err("mock 503 on non-streaming batch followup must return error");
+    server.join().expect("mock server thread finished");
+
+    let events = capture.deferred_failover_events();
+    assert_eq!(
+        events.len(),
+        1,
+        "expected exactly 1 deferred failover event for non-streaming batch followup; logs={}",
+        capture.read_logs()
+    );
+    let event = &events[0];
+    assert_eq!(
+        event["entry"],
+        json!("continue_with_tool_results_stream_bounded")
+    );
+    assert_eq!(event["provider_name"], json!("primary-batch-sync"));
+    assert_eq!(event["error_class"], json!("other"));
+    assert_eq!(event["failover_candidates_count"], json!(1));
+    assert_eq!(event["failover_candidates"], json!(["backup-batch-sync"]));
+}
+
+/// B1797239629080 负例：真实入口遇到 HTTP 400（不可换手错误）时，不得输出 deferred failover 事件。
+#[test]
+fn b1797239629080_decide_stream_400_does_not_log_deferred_failover() {
+    let runtime = tokio::runtime::Runtime::new().expect("create Tokio runtime");
+    let _guard = runtime.enter();
+    let capture = LogCaptureGuard::enter("decide-400");
+
+    let (base_url, server) =
+        spawn_mock_http_status_server("400 Bad Request", "", "invalid request payload");
+
+    let primary = make_test_selection("primary-400", base_url);
+    let manager = ProviderManager::new(primary)
+        .with_policy(single_attempt_policy())
+        .with_failover(ProviderFailoverChain::new(vec![make_test_selection(
+            "backup-ok",
+            "http://127.0.0.1:9/v1".to_string(),
+        )]));
+
+    let request = make_test_request();
+    let guard = ProviderStreamGuard::without_cancel();
+    let _err = manager
+        .decide_with_tools_stream_bounded(&guard, &request, &[], |_| {})
+        .expect_err("mock 400 must return error");
+    server.join().expect("mock server thread finished");
+
+    let lines = capture.read_json_lines();
+    assert!(
+        lines.iter().any(|entry| {
+            entry
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|msg| msg.contains("decision:error"))
+        }),
+        "diagnostic logging must be active; logs={}",
+        capture.read_logs()
+    );
+    assert!(
+        capture.deferred_failover_events().is_empty(),
+        "400 Bad Request must NOT emit provider_failover_deferred_stream_entry; logs={}",
+        capture.read_logs()
+    );
+}
+
+/// B1797239629080 负例：attempt 1 真实写完并收到 503（写入可换手 `raw_error`），
+/// 随后在重试退避前由钩子触发取消，最终返回取消错误且不得误报 `provider_failover_deferred_stream_entry`。
 #[test]
 fn b1797239629080_stream_cancellation_after_retryable_attempt_does_not_log_deferred_failover() {
     let runtime = tokio::runtime::Runtime::new().expect("create Tokio runtime");
     let _guard = runtime.enter();
     let capture = LogCaptureGuard::enter("cancel");
 
-    let cancel_token = Arc::new(pony_protocol::budget::CancellationToken::new());
-    let cancel_for_server = Arc::clone(&cancel_token);
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
-    let addr = listener.local_addr().expect("mock addr");
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept attempt 1");
-        let mut buf = [0_u8; 4096];
-        let _ = stream.read(&mut buf);
-        // 触发 attempt 1 可重试 503（会写入 raw_error），同时置位取消标志使退避立即终止。
-        cancel_for_server.cancel();
-        let body = "service temporarily unavailable";
-        let response = format!(
-            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream
-            .write_all(response.as_bytes())
-            .expect("write 503 response");
-        stream.flush().expect("flush 503 response");
-    });
+    let (base_url, server) = spawn_mock_http_status_server(
+        "503 Service Unavailable",
+        "",
+        "service temporarily unavailable",
+    );
 
-    let primary = make_test_selection("primary-cancel", format!("http://{addr}/v1"));
+    let cancel_token = Arc::new(pony_protocol::budget::CancellationToken::new());
+    let cancel_for_observer = Arc::clone(&cancel_token);
+    let observed_retry_class = Arc::new(Mutex::new(None::<String>));
+    let observed_for_observer = Arc::clone(&observed_retry_class);
+    // attempt 1 真正读完 503 并进入重试退避决策后，再触发取消——确保 `raw_error` 是真实 503。
+    let _retry_observer = crate::retry::install_retry_observer(Box::new(move |notice| {
+        if let Ok(mut slot) = observed_for_observer.lock() {
+            *slot = Some(notice.error_class.clone());
+        }
+        cancel_for_observer.cancel();
+    }));
+
+    let primary = make_test_selection("primary-cancel", base_url);
     let backup = make_test_selection("backup-ok", "http://127.0.0.1:9/v1".to_string());
     let manager = ProviderManager::new(primary)
         .with_failover(ProviderFailoverChain::new(vec![backup]));
 
-    let request = ProviderRequest {
-        model: "demo-model".to_string(),
-        input: vec![ProviderMessage::user("ping")],
-        images: Vec::new(),
-        native_messages: Vec::new(),
-        observation: ProviderRequestObservation::default(),
-        temperature: 0.0,
-        max_output_tokens: 128,
-    };
-
+    let request = make_test_request();
     let _cancel_scope = enter_http_cancellation_scope(Some(Arc::clone(&cancel_token)));
     let cancel_check = || cancel_token.is_cancelled();
     let guard = ProviderStreamGuard::with_cancel_check(&cancel_check);
@@ -303,22 +651,34 @@ fn b1797239629080_stream_cancellation_after_retryable_attempt_does_not_log_defer
         .expect_err("cancelled stream must return error");
     server.join().expect("server thread finished");
 
+    assert_eq!(
+        observed_retry_class.lock().unwrap().as_deref(),
+        Some("other"),
+        "attempt 1 must genuinely receive HTTP 503 before cancellation fires"
+    );
     assert!(
         err.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE),
         "expected cancellation error, got: {err}"
     );
-    let logs = capture.read_logs();
+    let lines = capture.read_json_lines();
     assert!(
-        logs.contains("decision:error"),
-        "diagnostic logging must be active; logs={logs}"
+        lines.iter().any(|entry| {
+            entry
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|msg| msg.contains("decision:error"))
+        }),
+        "diagnostic logging must be active; logs={}",
+        capture.read_logs()
     );
     assert!(
-        !logs.contains("provider_failover_deferred_stream_entry"),
-        "cancellation must NOT emit provider_failover_deferred_stream_entry; logs={logs}"
+        capture.deferred_failover_events().is_empty(),
+        "cancellation must NOT emit provider_failover_deferred_stream_entry; logs={}",
+        capture.read_logs()
     );
 }
 
-/// B1797239629080：流式响应已发出可见 `ProviderStreamChunk::Text` 后中途断流/失败，
+/// B1797239629080 负例：流式响应已发出可见 `ProviderStreamChunk::Text` 后中途断流/失败，
 /// 此时流安全永久禁止换手（并非「推迟」），不得日志误报 `provider_failover_deferred_stream_entry`。
 #[test]
 fn b1797239629080_stream_failure_after_visible_text_does_not_log_deferred_failover() {
@@ -332,15 +692,12 @@ fn b1797239629080_stream_failure_after_visible_text_does_not_log_deferred_failov
         let (mut stream, _) = listener.accept().expect("accept stream request");
         let mut buf = [0_u8; 4096];
         let _ = stream.read(&mut buf);
-        // 发送一条可见 Text delta 后声明更大的 Content-Length 并直接 EOF 断流，触发流式读体失败。
         let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"partial visible text\"}}]}\n\n";
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n{sse}"
         );
-        stream
-            .write_all(response.as_bytes())
-            .expect("write partial SSE");
-        stream.flush().expect("flush partial SSE");
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
     });
 
     let primary = make_test_selection("primary-midstream", format!("http://{addr}/v1"));
@@ -348,16 +705,7 @@ fn b1797239629080_stream_failure_after_visible_text_does_not_log_deferred_failov
     let manager = ProviderManager::new(primary)
         .with_failover(ProviderFailoverChain::new(vec![backup]));
 
-    let request = ProviderRequest {
-        model: "demo-model".to_string(),
-        input: vec![ProviderMessage::user("ping")],
-        images: Vec::new(),
-        native_messages: Vec::new(),
-        observation: ProviderRequestObservation::default(),
-        temperature: 0.0,
-        max_output_tokens: 128,
-    };
-
+    let request = make_test_request();
     let mut deltas = Vec::new();
     let guard = ProviderStreamGuard::without_cancel();
     let err = manager
@@ -371,13 +719,20 @@ fn b1797239629080_stream_failure_after_visible_text_does_not_log_deferred_failov
             .any(|chunk| matches!(chunk, ProviderStreamChunk::Text(text) if text == "partial visible text")),
         "expected visible Text delta before failure, got: {deltas:?} (err={err})"
     );
-    let logs = capture.read_logs();
+    let lines = capture.read_json_lines();
     assert!(
-        logs.contains("decision:error"),
-        "diagnostic logging must be active; logs={logs}"
+        lines.iter().any(|entry| {
+            entry
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|msg| msg.contains("decision:error"))
+        }),
+        "diagnostic logging must be active; logs={}",
+        capture.read_logs()
     );
     assert!(
-        !logs.contains("provider_failover_deferred_stream_entry"),
-        "failure after visible text must NOT emit provider_failover_deferred_stream_entry; logs={logs}"
+        capture.deferred_failover_events().is_empty(),
+        "failure after visible text must NOT emit provider_failover_deferred_stream_entry; logs={}",
+        capture.read_logs()
     );
 }

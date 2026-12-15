@@ -1498,4 +1498,25 @@ note: >-
   (4) 行为门落在测试层：`crates/pony-cli/src/headless_json.rs`（`select_console_output_matrix`、`suppress_chatter_matrix` 等）、
   `crates/pony-observability/src/otel/log.rs`（8 项控制台静默单测）与 `crates/pony-cli/tests/cli_suite/ponycli_e2e_regression_test.rs`
   （真实 turn JSON 单行、`/dev/full` 写失败升级、`session_baselines` 正负对照与 ACP 拒绝 E2E）。
+  【归属登记（2026-12-14）｜provider `rate_limited` 冷却换手资格修复与流式推迟换手事件 `provider_failover_deferred_stream_entry`（ADR：.agents/notes/implemented/bug-fix/2026-12-14-provider-failover-cooldown-eligibility.md；backlog: B1797239629080）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次仅增补本地重试码表一项词条并新增一条**本地结构化 JSONL 取证事件**
+  `provider_failover_deferred_stream_entry`，无新增对外接口、网络 IO、后台常驻任务、`/metrics` 出口或远端遥测上送。
+  (1) 四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`、
+      `crates/pony-observability/src/ponysentry/client.rs`），metrics / logs 维持结构性 N-A
+      （桌面/TUI 无常驻监听地址、无 `/metrics`、Prometheus pull 与节点日志采集前提均不成立）。
+  (2) 新增本地结构化事件（仅登记，非远端遥测出口）：
+      - 事件名：`provider_failover_deferred_stream_entry`（`level="warn"`，经 `pony_observability::otel::log::log_json_with_fields`
+        落盘至既有 `<app_data_dir>/logs/pony-agent.log` 单行 JSONL + `trace_id` + 512KiB 轮转通道，**不上送** Loki / Sentry / Tempo）。
+      - 封闭字段：`entry`（公开入口名：`decide_with_tools_stream_bounded` / `continue_with_tool_result_stream_bounded` /
+        `continue_with_tool_results_stream_bounded`）、`provider_name`、`model`、`error_class`、
+        `failover_candidates_count`、`failover_candidates`（字符串数组），与既有 `provider_failover_switched` /
+        `provider_failover_skipped_cooldown` / `provider_failover_exhausted` 同通道同口径。
+      - 门控：仅在 `!cancelled && !emitted_visible && !chain.is_empty() && failover_eligible(verdict_source)` 满足时记录，
+        覆盖流式通道与 `!supports_streaming` 同步回退分支；不含凭据、请求正文或用户内容。
+  (3) 码表变更：`crates/pony-provider/src/retry.rs` 的 `RATE_LIMIT_LONG_BACKOFF_HINTS` 增补 `"rate_limited"`，
+      使 `ensure_not_cooling()` 冷却短路错误正确满足 `failover_eligible == true`（`classify()` 维持 `NonRetryable`）。
+  (4) 收口点：不新增 enforcement_point（无新网络出口、无新异常边界）；行为门落在测试层——
+      `crates/pony-provider/src/retry.rs`（`b1797239629080_cooldown_short_circuit_errors_are_failover_eligible`）与
+      `crates/pony-provider/src/provider/tests_failover.rs`（同步冷却换手 + 真实流式/非流式入口 503/429 正例与
+      400/退避期取消/已发可见 Text 负例，全部解析落盘 JSON 根级字段断言）。
   提交信息须带 [decl-change-approved]。
