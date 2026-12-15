@@ -8,6 +8,10 @@
 //! 禁止再把 `selected_model_index` 直接当 `model_list` 下标。
 
 use super::*;
+use pony_agent_core::agent::model_selection::{
+    ModelSelection, SessionModelSelectionRegistry,
+};
+use std::sync::Arc;
 
 /// 统一导航空间总行数。
 pub fn model_panel_len(state: &TuiState) -> usize {
@@ -59,11 +63,9 @@ pub fn sync_model_preferences_from_view(
 }
 
 /// C7 落盘：把选中的模型写回 `providers.json` 的 `selected_model_id`（当前 provider 槽位）。
-///
-/// 真源仍是注册表视图：先 `load_view` → 改当前 provider 的 `selected_model_id` → `save_view`，
-/// 与 `select_current_provider` 同款。两条失败都不静默吞：用户会以为选择已持久化，
-/// 重启才发现回退，正是 C7 要消灭的缺陷形态。
-pub fn persist_selected_model(state: &mut TuiState, model_id: &str) {
+/// 返回是否落盘成功——会话级「已选未用」必须以此为门控（失败则不写）。
+/// 两条失败都不静默吞：用户会以为选择已持久化，重启才发现回退，正是 C7 要消灭的缺陷形态。
+pub fn persist_selected_model(state: &mut TuiState, model_id: &str) -> bool {
     let registry = state.registry_store();
     let mut view = registry.load_view();
     match view
@@ -73,15 +75,46 @@ pub fn persist_selected_model(state: &mut TuiState, model_id: &str) {
     {
         Some(provider) => {
             provider.selected_model_id = Some(model_id.to_string());
-            if let Err(error) = registry.save_view(view) {
-                state.set_status_notice(format!("模型切换保存失败: {error}"));
+            match registry.save_view(view) {
+                Ok(_) => true,
+                Err(error) => {
+                    state.set_status_notice(format!("模型切换保存失败: {error}"));
+                    false
+                }
             }
         }
-        None => state.set_status_notice(format!(
-            "模型切换未落盘: 当前提供商 {} 不在注册表中",
-            state.current_provider_id
-        )),
+        None => {
+            state.set_status_notice(format!(
+                "模型切换未落盘: 当前提供商 {} 不在注册表中",
+                state.current_provider_id
+            ));
+            false
+        }
     }
+}
+
+/// 契约 §1.2：把「用户已选、尚未被任何真实调用消费」写进会话级两态状态。
+/// 未接线 / 宿主拒绝空身份都静默跳过：落盘已成功、界面已说「已切换」，再弹提示只会误导用户。
+pub fn publish_session_model_selection(state: &TuiState, model_id: &str) {
+    let Some(registry) = state.model_selection_registry.as_ref() else {
+        return;
+    };
+    registry.set_pending(
+        &state.session_id,
+        ModelSelection {
+            provider_id: state.current_provider_id.clone(),
+            model_id: model_id.to_string(),
+            reasoning_effort: state.reasoning_effort,
+        },
+    );
+}
+
+/// 契约 §1.2：注入会话级注册表（唯一生产调用点：`run_tui` 拿到控制面之后）。
+pub fn attach_model_selection_registry(
+    state: &mut TuiState,
+    registry: Arc<SessionModelSelectionRegistry>,
+) {
+    state.model_selection_registry = Some(registry);
 }
 
 pub fn is_model_preferred(state: &TuiState, model_id: &str) -> bool {

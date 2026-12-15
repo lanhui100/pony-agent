@@ -154,3 +154,51 @@ dsh 用会话日志事件做真相源正是为了避免这一点。
 
 否决：需要写入方与读取方共同维护版本，且版本号本身也是轮次入参——绕了一圈仍然把状态
 放在轮次里，只是加了一个间接层。
+
+---
+
+## W-A 补充章节：写入点接线（2026-12-15，第二阶段第一波）
+
+### 为什么必须单独做这一波
+
+第一批次交付后审查确认：`set_pending` / `record_used` **零生产调用方**，会话级分支恒为 `None`。
+状态容器写了没人读、读了没人写，等于空转。W-A 的唯一目标就是把这个空容器变成活链路。
+
+### 决策
+
+1. **TUI 写入点**：`select_current_model` 在 `save_view` **成功之后**才 `set_pending`
+   （`persisted` 布尔门控）。理由：落盘是用户的持久化意图，registry 是本进程的即时意图；
+   落盘失败时写 registry 会造成「重启后回退但本次生效」的不一致。
+2. **桌面写入点**：新增 Tauri 命令 `set_session_model_selection`，前端 `selectModel` 在落盘后
+   fail-soft 调用。空串/空白三元组 fail-closed 拒绝，不写半有效状态。
+3. **`build_turn_input` 的判定逻辑**（本波最关键的设计点）：不是无条件改传 `None`，而是比对
+   「registry 当前记录」与「界面选中值」：
+   - **一致** ⇒ 逐字保持既有行为（传 `Some(provider_id)/Some(model_id)`），零行为漂移；
+   - **分歧** ⇒ 传 `(None, None)`，把决定权交给会话级解析（`pending ?? last_used ?? 默认`）。
+   这样做的收益：在 registry 为空、会话无记录、或两者本就一致时，行为与改造前**完全相同**，
+   不会因为引入 registry 而改变任何既有路径。
+4. **注入点唯一**：`run_tui` 拿到控制面后调 `attach_model_selection_registry`。
+   未注入时所有写入点是 no-op（`Option::None` 短路），不会 panic。
+
+### Alternatives considered
+
+- **无条件在 `build_turn_input` 传 `None`**：
+  拒绝。这会让**所有**既有用户路径都改走会话级解析，而 registry 在用户从未切换过模型时是空的，
+  等于把「显式传参」这条久经考验的路径整体换掉。风险远大于收益，且违反最小改动原则。
+- **让 TUI 直接持有 `HostControlPlane` 引用**：
+  拒绝。TUI 只需要「写一个 selection」这一个能力，持有整个控制面会把控制面的生命周期、
+  线程安全与测试替身复杂度传染给 UI 层，属于过度耦合。只注入 registry 句柄即可。
+- **桌面端 IPC 由前端直连数据库/文件**：
+  拒绝。违反「Rust 核心与前端渲染职责分离」宪章条款，前端不得直接操作持久化面。
+- **落盘失败时也写 registry**：
+  拒绝。会造成「本次会话生效、重启后失效」的静默不一致，比不生效更难排查。
+- **不加 `attach_model_selection_registry` 注入点，让测试手动注入**：
+  拒绝（这正是第一波差点犯的错）。测试手动注入只能证明「注入后会写」，
+  证明不了「生产路径会注入」。`bootstrap.rs` 那一行缺失时，所有测试仍会绿——典型的假绿。
+
+### 本波未做的事（如实记录）
+
+- 会话级 selection 的**退休**（`record_used` 清空 `pending`）留给 W-B：
+  它必须与「请求真正发出」这个事件绑定，本波还没有 hop 边界可挂。
+- 跨协议族 native transcript 重建：属 W-B。
+- L3 的三项连续性保障（notice / 窗口收缩 / 强度降级）：属 W-C。

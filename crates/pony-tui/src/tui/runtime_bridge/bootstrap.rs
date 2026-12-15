@@ -375,6 +375,13 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
         audit_ask_bootstrap(&control_plane, &state.session_id);
     }
 
+    // W-A：把控制面的会话级模型选择注册表挂到 TUI 状态上。
+    // 不注入 ⇒ `select_current_model` 的 `set_pending` 永不触发，会话级分支恒为 None。
+    crate::tui::model_panel::attach_model_selection_registry(
+        &mut state,
+        control_plane.model_selection_registry(),
+    );
+
     // wave-38 D1：启动时将当前 workspace 登记到控制面，并记住 id。
     state.active_workspace_id = control_plane
         .ensure_workspace_for_root(&state.workspace.display().to_string())

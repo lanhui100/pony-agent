@@ -1,6 +1,7 @@
 //! TUI 核心状态模型（`TuiState`）与渲染缓存/会话状态方法（Wave C：从 `tui.rs` 外移并合并 `impl TuiState`）。
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use ratatui::text::Line;
 
@@ -21,7 +22,7 @@ use crate::tui::{
     acp_delegates_from_runtime, agent_roster_state_for_session, compose_approval_resume_message,
     composer_input_height, effective_host_session_id, message_lines_and_meta_with_ctx,
     model_panel_index_of, model_panel_item_at, model_panel_len, new_session_id, normalize_paste,
-    persist_selected_model,
+    persist_selected_model, publish_session_model_selection,
     now_epoch_ms, resolve_active_provider_id, rewind, settled_turn_summary, str_width,
     subagent_runs_from_runtime, task_center, turn_usage_totals_from_snapshot,
     vertical_cursor_target,
@@ -720,9 +721,13 @@ pub struct TuiState {
     pub mode_stack: Vec<InteractionMode>,
     /// 契约 P-5：一次性状态提示（文案 + 产生时刻）。非流式期按 TTL 渲染，提交新消息时清空。
     pub status_notice: Option<(String, std::time::Instant)>,
-    /// 契约 P-1：provider 注册表落盘路径覆盖（`None` ⇒ `ProviderRegistryStore::new()` 的默认路径）。
-    /// 抽出为字段是为了可注入：测试用临时目录，生产保持默认，不在热路径硬编码用户目录。
+    /// 契约 P-1：provider 注册表落盘路径覆盖（`None` ⇒ 默认路径）；抽出为字段以便测试注入临时目录。
     pub provider_registry_path: Option<PathBuf>,
+    /// 会话级模型选择注册表句柄（`None` ⇒ 未接线：写入点静默跳过，读路径恒传显式值）。
+    /// `Option` 而非必填：句柄属宿主控制面（首帧后才装载），且测试需构造未接线态锁 A2/A3。
+    /// 唯一生产注入点：`run_tui` 拿到控制面后 `attach_model_selection_registry`。
+    pub model_selection_registry:
+        Option<Arc<pony_agent_core::agent::model_selection::SessionModelSelectionRegistry>>,
     /// wave-60 §C9：停止请求进行中的轮次（`Some(turn_id)` = 「正在停止…」，**不是**终态）。
     /// 终态由 `turn:cancelled` 事件清空；流式期经 `status_word` 呈现，不走 notice 通道。
     pub stopping_turn_id: Option<String>,
@@ -903,6 +908,8 @@ impl Default for TuiState {
             mode_stack: Vec::new(),
             status_notice: None,
             provider_registry_path: None,
+            // 未接线即 `None`：控制面在首帧之后才装载，注入点见 `run_tui`。
+            model_selection_registry: None,
             stopping_turn_id: None,
             streaming_turn_id: None,
             suspended_turn_context: None,
@@ -1820,8 +1827,10 @@ impl TuiState {
         if let Some(m) = model_panel_item_at(self, self.selected_model_index) {
             self.model.clone_from(&m.id);
             self.status_text = format!("Switched model to {}", m.name);
-            // C7 落盘修复：此前只改内存 `self.model`，重启后回落到旧模型。
-            persist_selected_model(self, &m.id);
+            // 契约 §1.2 / A1：落盘失败则不写会话级状态，避免「本次生效、重启回退」自相矛盾。
+            if persist_selected_model(self, &m.id) {
+                publish_session_model_selection(self, &m.id);
+            }
         }
         // 覆盖层退出必须按栈恢复（不能硬写 Normal，否则会丢掉 PlanMode）。
         self.end_overlay();

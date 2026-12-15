@@ -583,22 +583,49 @@ pub(crate) fn handle_approve_command(control_plane: &HostControlPlane, state: &m
 ///
 /// 契约口径（逐字对齐现发送点，勿增删字段语义）：
 /// - `workspace_id` 取 `state.active_workspace_id.clone()`（本期修复的唯一目的字段）；
+/// - `provider_id` / `model_id` 见下「会话级交棒」；
 /// - 其余字段与现发送点一致：`message` 透传、`display_message: None`、
-///   `provider_id: Some(provider_id)`、`model_id: Some(model_id)`、
 ///   `reasoning_effort: state.reasoning_effort`、`workspace_mode: None`、
 ///   `session_id: Some(state.session_id.clone())`、`node_id: None`、
 ///   `history`/`images` 为空 Vec、`plan_execution_approval: None`。
+///
+/// # 会话级交棒（契约 §1.3，L2 生效的关键）
+///
+/// 旧实现恒传 `Some(provider_id)/Some(model_id)`，而 `resolve_provider_for_session` 的
+/// **显式值优先**语义会把会话级分支永久短路——用户在会话中途切模型，下一跳永远仍用旧模型。
+/// 但不能简单改成 `None`：那会改变「用户从未切过」时的首跳行为（回归风险）。
+///
+/// 故按「是否已发生会话内偏离」判定：
+/// - registry 为空 / 该会话无记录 / 记录与界面当前选择**一致** ⇒ 传显式值（逐字保持既有行为）；
+/// - 记录存在且与界面当前选择**不同** ⇒ 两者都传 `None`，把决定权交回会话级分支
+///   （「下一跳生效」由 hop 边界重解析实现，W-B）。
+///
+/// 比较前两边都 `trim()`：注册表落的是归一化后的值（见 `normalize_identity`），
+/// 拿未裁白的界面值直接比会让 `"m-a "` 与 `"m-a"` 被判成偏离，触发无谓的交棒。
 pub fn build_turn_input(
     state: &TuiState,
     message: String,
     provider_id: String,
     model_id: String,
 ) -> TurnInput {
+    let session_selection_diverged = state
+        .model_selection_registry
+        .as_ref()
+        .and_then(|registry| registry.current(&state.session_id))
+        .is_some_and(|current| {
+            current.provider_id.trim() != provider_id.trim()
+                || current.model_id.trim() != model_id.trim()
+        });
+    let (provider_id, model_id) = if session_selection_diverged {
+        (None, None)
+    } else {
+        (Some(provider_id), Some(model_id))
+    };
     TurnInput {
         message,
         display_message: None,
-        provider_id: Some(provider_id),
-        model_id: Some(model_id),
+        provider_id,
+        model_id,
         reasoning_effort: state.reasoning_effort,
         workspace_mode: None,
         session_id: Some(state.session_id.clone()),

@@ -109,6 +109,21 @@ export type ProviderRegistry = {
   delegationPool?: string[];
 };
 
+/**
+ * 会话级模型选择的 IPC 载荷（`set_session_model_selection`，camelCase 与 Tauri 参数名逐字对齐）。
+ *
+ * 为什么与 `providers.json` 的 `selectedModelId` 分开：前者是**用户级偏好**（落盘、跨重启），
+ * 后者是**本进程内该会话的「已选未用」**（不落盘）。两者语义不同，混用会让「界面说切了、
+ * 这一轮仍用旧模型」重新变成不可判定的状态。
+ */
+export type SessionModelSelectionRequest = {
+  sessionId: string;
+  providerId: string;
+  modelId: string;
+  /** 未指定交给 provider 默认（`null`），不是「降到最低档」。 */
+  reasoningEffort: ProviderReasoningEffort | null;
+};
+
 export type ApiKeyWriteResult = {
   providerId: string;
   envVarName: string;

@@ -1628,4 +1628,31 @@ note: >-
       （新增 `GLYPH_CROSS == "✘"`、`GLYPH_BLOCKED == GLYPH_CROSS`、`render_text::GLYPH_FAIL == GLYPH_CROSS`
       三条真值断言），并同步 `running_status_visibility_tests.rs`、`tests/tui_suite/tui_task_visibility.rs`、
       `tests/tui_suite/tui_process_fold_acceptance.rs` 与 `tools/tui-audit/checks.py` 的正则口径。
+  【归属登记（2026-12-15）｜W-A 会话级模型选择写入点接线（ADR：.agents/notes/implemented/architecture/2026-12-15-session-model-selection-two-state.md 的 W-A 补充章节；backlog: B1797342936646）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次新增**一个 Tauri IPC 命令**与**一处进程内写调用**，
+  无新增网络出口、无常驻后台任务、无新增磁盘 schema、无远端遥测通道变更。
+  (1) 变更面：
+      - `src-tauri/src/commands/model.rs`（NEW）：`set_session_model_selection` 命令，入参
+        `(session_id, provider_id, model_id)`，写 `HostControlPlane::model_selection_registry()` 的
+        `set_pending`；空串/空白三元组一律拒绝（fail-closed，不写半有效状态）。
+        这是**本地进程内 IPC**，不发起任何出站网络请求。
+      - `crates/pony-tui/src/tui/state.rs`：`select_current_model` 在 `save_view` 成功后追加
+        `set_pending`（`persisted` 布尔门控，落盘失败则不写）；新增
+        `attach_model_selection_registry`（唯一生产注入点）。
+      - `crates/pony-tui/src/tui/runtime_bridge/bootstrap.rs`：`run_tui` 里把控制面的 registry
+        注入 TUI 状态。不注入则写入点实际不会被触发——这是本波的关键接线。
+      - `crates/pony-tui/src/tui/runtime_bridge/turn_sink.rs`：`build_turn_input` 按「会话级记录
+        与界面是否分歧」决定传 `None` 还是显式值（分歧 ⇒ 交会话级解析；一致 ⇒ 逐字保持既有行为）。
+      - `src/stores/providers.ts`：`selectModel` 落盘后 fail-soft 调 IPC（失败只记日志不阻断用户操作）。
+      - `src/types/provider.ts`：新增 `SessionModelSelectionRequest` 类型。
+  (2) 无新增取证面：不新增日志事件名、不新增 span / metric、不新增 enforcement_point。
+      IPC 拒绝路径的错误串走既有 Tauri 命令错误通道（前端 `catch` 后 `console.warn`），
+      不新建遥测通道。四维归属不变：tracing / issues 仍 applicable（落点不变
+      `crates/pony-observability/src/otel/mod.rs`、`crates/pony-observability/src/ponysentry/client.rs`）；
+      metrics / logs 维持结构性 N-A（桌面/TUI 随进程启停，无稳定可达 `/metrics`，
+      也不产生节点侧 fluentd 采集路径）。
+  (3) 行为门落在测试层：`crates/pony-tui/tests/tui_suite/model_selection_write_path.rs`（4 例：
+      A1 落盘与 registry 同步写、A2 未接线仍落盘、A3 registry 缺失时传显式值、
+      A4 分歧/一致两种 `build_turn_input` 判定）、`src/stores/__tests__/model-selection-ipc.spec.ts`
+      （3 例：IPC 成功、IPC 失败 fail-soft 不抛、参数形状 camelCase 对齐）。
       提交信息须带 [decl-change-approved]。

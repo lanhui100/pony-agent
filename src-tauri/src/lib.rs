@@ -13,8 +13,8 @@ use crate::commands::diagnostics::StreamDebugMetricsState;
 use crate::commands::settings::load_app_settings;
 use crate::commands::{
     jobs,
-    acp, ask, capability, diagnostics, goal, history, host, plan, session, settings, system, team,
-    turn, workspace,
+    acp, ask, capability, diagnostics, goal, history, host, model, plan, session, settings, system,
+    team, turn, workspace,
 };
 use crate::turn_task_registry::TurnTaskRegistry;
 use tauri::Manager;
@@ -170,6 +170,7 @@ pub fn run() {
             settings::get_service_api_key,
             settings::set_service_api_key,
             settings::save_delegation_pool,
+            model::set_session_model_selection,
             capability::list_available_tools,
             capability::list_capability_sources,
             capability::apply_mcp_source_snapshot,

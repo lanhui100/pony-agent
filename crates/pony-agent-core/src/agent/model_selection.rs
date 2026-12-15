@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::sync::{PoisonError, RwLock};
 
-use pony_protocol::model_selection::{
+pub use pony_protocol::model_selection::{
     current_selection, fold_pending, fold_retired, ModelSelection, ModelSelectionState,
 };
 
