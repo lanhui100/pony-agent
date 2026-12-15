@@ -8,6 +8,10 @@
 .githooks/**
 .agents/skills/pr-review/**
 scripts/pr-review*
+# 审查跳过判定真值源：改它 = 改「哪些 PR 不必被 LLM 审查」，与 pr-review 裁判同等级。
+# 红线现在只作重点提示不阻断合并（见首行），所以「命中即强制审查」是裁判类改动仅剩的兜底，
+# 这条必须留在清单里，否则放宽跳过面可以既不触发提示也不触发审查。
+scripts/ci-scope*
 scripts/check-*
 scripts/git-guard*
 scripts/audit/**

@@ -87,8 +87,15 @@ assert_scope() {
 # assert_flag <用例名> <base> <head> <字段名> <期望值>
 assert_flag() {
   local name="$1" base="$2" head="$3" key="$4" want="$5"
-  local out got
+  local out got code
   out="$(cd "$REPO" && node "$CI_SCOPE" --base "$base" --head "$head" 2>&1)"
+  code=$?
+  # ci-scope 的硬契约第 2 条：永远 exit 0（它的输出是下游 job 的 if 输入，
+  # 非零退出会让 changes job 失败、Rust job 被 skip、required check 消失）。
+  if [ "$code" -ne 0 ]; then
+    fail "$name：脚本必须恒 exit 0，实测 exit=$code（输出：$out）"
+    return
+  fi
   got="$(printf '%s\n' "$out" | sed -n "s/^${key}=//p")"
   if [ "$got" != "$want" ]; then
     fail "$name：${key} 期望 ${want}，实测 ${got:-<空>}"
@@ -167,6 +174,121 @@ assert_flag "N5 底层 pony-protocol 不触发 needs_frontend" "$BASE_SHA" "$HEA
 
 assert_flag "O no-base fail-safe -> needs_tui=true" "0000000000000000000000000000000000000000" HEAD needs_tui true
 assert_flag "P docs-only -> needs_frontend=false" "$BASE_SHA" "$HEAD_DOCS" needs_frontend false
+
+# ---------- 审查面（needs_review）：docs-only 跳过 LLM 审查，其余一律审 ----------
+# 负样本：纯文档/账本/ADR/根级 md 不跑 LLM 审查（省 ~20min + 网关 token）
+assert_flag "Q1 文档树跳过审查" "$BASE_SHA" "$HEAD_DOCS" needs_review false
+assert_flag "Q2 账本归档跳过审查" "$BASE_SHA" "$HEAD_BACKLOG" needs_review false
+assert_flag "Q3 根级 markdown 跳过审查" "$BASE_SHA" "$HEAD_ROOT_MD" needs_review false
+assert_flag "Q4 决策记录跳过审查" "$BASE_SHA" "$HEAD_ADR" needs_review false
+
+# 正样本：代码面/前端面/skills 必须审查（skills 是 agent 的可执行契约，不是低价值文档）
+assert_flag "R1 crate 源码必须审查" "$BASE_SHA" "$HEAD_CRATE" needs_review true
+assert_flag "R2 前端 UI 必须审查" "$BASE_SHA" "$HEAD_FRONT" needs_review true
+assert_flag "R3 CI 定义必须审查" "$BASE_SHA" "$HEAD_CI" needs_review true
+
+HEAD_SKILL="$(commit_case skill-md .agents/skills/dev-team/SKILL.md)"
+assert_flag "R4 .agents/skills 改动必须审查（可执行契约）" "$BASE_SHA" "$HEAD_SKILL" needs_review true
+# 同时确认它与 Rust 面口径不同：skills 对 Rust 仍是文档面（不跑 Rust）
+assert_scope "R5 .agents/skills 改动仍跳过 Rust" "$BASE_SHA" false docs-only "$HEAD_SKILL"
+
+# 混合改动：一条代码 + 一条文档 ⇒ 必须审查（不能被文档那条「稀释」成跳过）
+HEAD_MIXED="$(commit_case mixed docs/architecture/guide.md crates/pony-agent-core/src/lib.rs)"
+assert_flag "R6 混合改动必须审查" "$BASE_SHA" "$HEAD_MIXED" needs_review true
+
+# 空 diff：没有东西可审
+assert_flag "S 空 diff 不审查" "$BASE_SHA" "$BASE_SHA" needs_review false
+
+# fail-safe：base 不可解析时必须审查（宁可多跑一次）
+assert_flag "T no-base fail-safe -> needs_review=true" "0000000000000000000000000000000000000000" HEAD needs_review true
+
+# ---------- 重命名绕过（独立审查 P1）：把代码/契约文件 git mv 到文档面必须仍触发门禁 ----------
+# git 默认开重命名检测：`git mv crates/x/src/lib.rs docs/x.md` 只输出目标路径，
+# 分类器会看成"纯文档改动"，Rust 门与 LLM 审查同时被静默跳过。故 listChanged 必须 --no-renames。
+RENAME_REPO="$WORK/rename-repo"
+mkdir -p "$RENAME_REPO"
+(
+  cd "$RENAME_REPO" || exit 1
+  git init -q
+  git config user.email spec@example.com
+  git config user.name spec
+  git config commit.gpgsign false
+  mkdir -p crates/pony-agent-core/src docs .agents/skills/pr-review
+  printf 'fn x() {}\n' > crates/pony-agent-core/src/lib.rs
+  printf '# skill\n' > .agents/skills/pr-review/SKILL.md
+  git add -A
+  git commit -qm "chore: init"
+)
+RENAME_BASE="$(cd "$RENAME_REPO" && git rev-parse HEAD)"
+(
+  cd "$RENAME_REPO" || exit 1
+  git mv crates/pony-agent-core/src/lib.rs docs/moved-code.md
+  git commit -qm "chore: mv code into docs"
+)
+RENAME_HEAD="$(cd "$RENAME_REPO" && git rev-parse HEAD)"
+rename_out="$(cd "$RENAME_REPO" && node "$CI_SCOPE" --base "$RENAME_BASE" --head "$RENAME_HEAD" 2>&1)"
+rename_review="$(printf '%s\n' "$rename_out" | sed -n 's/^needs_review=//p')"
+rename_rust="$(printf '%s\n' "$rename_out" | sed -n 's/^needs_rust=//p')"
+if [ "$rename_review" = "true" ] && [ "$rename_rust" = "true" ]; then
+  ok "U1 代码文件 git mv 进 docs/ 仍触发 Rust 门与 LLM 审查"
+else
+  fail "U1 代码文件 git mv 进 docs/ 被误判为文档面（needs_review=$rename_review needs_rust=$rename_rust）—— 重命名绕过"
+fi
+
+# U2 必须用**独立 baseline**：若沿用 RENAME_BASE，diff 里始终残留 U1 已删除的 crates 代码路径，
+# 那条路径本身就会让 needs_review=true ⇒ 即使 skills 误入跳过面也会假绿（假阳性回归样本）。
+SKILL_REPO="$WORK/skill-rename-repo"
+mkdir -p "$SKILL_REPO"
+(
+  cd "$SKILL_REPO" || exit 1
+  git init -q
+  git config user.email spec@example.com
+  git config user.name spec
+  git config commit.gpgsign false
+  mkdir -p .agents/skills/pr-review docs
+  printf '# skill\n' > .agents/skills/pr-review/SKILL.md
+  printf 'x\n' > docs/keep.md
+  git add -A
+  git commit -qm "chore: init"
+)
+SKILL_BASE="$(cd "$SKILL_REPO" && git rev-parse HEAD)"
+(
+  cd "$SKILL_REPO" || exit 1
+  git mv .agents/skills/pr-review/SKILL.md docs/skill-moved.md
+  git commit -qm "chore: mv skill into docs"
+)
+SKILL_HEAD="$(cd "$SKILL_REPO" && git rev-parse HEAD)"
+rename_review2="$(cd "$SKILL_REPO" && node "$CI_SCOPE" --base "$SKILL_BASE" --head "$SKILL_HEAD" 2>&1 | sed -n 's/^needs_review=//p')"
+if [ "$rename_review2" = "true" ]; then
+  ok "U2 .agents/skills 文件 git mv 进 docs/ 仍触发审查（独立 baseline）"
+else
+  fail "U2 .agents/skills 文件 git mv 进 docs/ 被误判为文档面（needs_review=$rename_review2）"
+fi
+
+# ---------- 目录里混入非文案文件（独立审查 note）：docs/ 下的 .yaml 是真值源，不能跳过审查 ----------
+HEAD_DOC_YAML="$(commit_case docs-yaml docs/observability.yaml)"
+assert_flag "V1 docs/observability.yaml 必须审查（声明真值源）" "$BASE_SHA" "$HEAD_DOC_YAML" needs_review true
+HEAD_OPENSPEC="$(commit_case openspec-cfg openspec/specs/x/config.yaml)"
+assert_flag "V2 openspec 下的 yaml 必须审查（配置非文案）" "$BASE_SHA" "$HEAD_OPENSPEC" needs_review true
+# 反向：同目录的纯文案仍跳过
+HEAD_DOC_MD="$(commit_case docs-md docs/architecture/note.md)"
+assert_flag "V3 docs 下的 markdown 仍跳过审查" "$BASE_SHA" "$HEAD_DOC_MD" needs_review false
+
+# ---------- agent 常载治理契约（第三轮独立审查 P1）：是 .md 但改它即改 agent 行为 ----------
+# 与 `.agents/skills/` 同款理由：判定依据是「谁会自动读它」，不是扩展名。
+HEAD_ROOT_AGENTS="$(commit_case root-agents AGENTS.md)"
+assert_flag "W1 根 AGENTS.md 必须审查（常载 standing orders）" "$BASE_SHA" "$HEAD_ROOT_AGENTS" needs_review true
+assert_scope "W2 根 AGENTS.md 仍跳过 Rust（文案不改编译面）" "$BASE_SHA" false docs-only "$HEAD_ROOT_AGENTS"
+
+HEAD_DOCS_AGENTS="$(commit_case docs-agents docs/AGENTS.md)"
+assert_flag "W3 docs/AGENTS.md 必须审查（文档标准真源）" "$BASE_SHA" "$HEAD_DOCS_AGENTS" needs_review true
+
+HEAD_STANDARDS="$(commit_case standards docs/standards/engineering.md)"
+assert_flag "W4 docs/standards/ 必须审查（编码前必读规范）" "$BASE_SHA" "$HEAD_STANDARDS" needs_review true
+
+# 反向：同目录的普通文档仍跳过（避免「整棵树都不跳」的过度收紧）
+HEAD_DOC_ARCH="$(commit_case doc-arch docs/architecture/overview.md)"
+assert_flag "W5 docs/architecture 普通文档仍跳过审查" "$BASE_SHA" "$HEAD_DOC_ARCH" needs_review false
 
 if [ "$FAIL" -ne 0 ]; then
   echo "ci-scope.spec: 有断言失败" >&2

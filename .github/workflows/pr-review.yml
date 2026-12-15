@@ -62,6 +62,80 @@ jobs:
       # 红线路径仅作 Pony Agent Review 的重点核查提示（见 .github/redline-paths.txt），
       # 不再打 needs-human-approval 标签，审核通过后直接自动 Squash 合并。
 
+  review-scope:
+    name: Review Scope (docs-only skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      needs_review: ${{ steps.scope.outputs.needs_review }}
+      scope_reason: ${{ steps.scope.outputs.scope_reason }}
+    steps:
+      # pull_request_target 下默认检出的是 base；判定要比对 PR 的实际改动，
+      # 故显式检出 head，且不保留凭据（只读用途）。
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 变更面判定（复用 ci-scope，不另写文档白名单）
+        id: scope
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # 判定脚本一律从**受信 base** 读取（与 redline-gate 同款理由）：否则本 PR 改
+          # scripts/ci-scope.mjs 就能让自己跳过审查。缺失即 fail-closed，绝不回退 PR 工作区副本。
+          TRUSTED_DIR="$RUNNER_TEMP/trusted-review-scope"
+          mkdir -p "$TRUSTED_DIR"
+          if ! git cat-file -e "${PR_BASE_SHA}:scripts/ci-scope.mjs" 2>/dev/null; then
+            echo "::warning::受信 base 无 scripts/ci-scope.mjs，无法判定变更面，按 fail-closed 照常审查"
+            echo "needs_review=true" >> "$GITHUB_OUTPUT"
+            echo "scope_reason=trusted-base-missing" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Review Scope"
+              echo ""
+              echo "受信 base 缺少 \`scripts/ci-scope.mjs\` ⇒ fail-closed：照常审查。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git show "${PR_BASE_SHA}:scripts/ci-scope.mjs" > "$TRUSTED_DIR/ci-scope.mjs"
+          SCOPE_SCRIPT="$TRUSTED_DIR/ci-scope.mjs"
+          # ci-scope 恒 exit 0，异常已内部降级为 needs_review=true（fail-safe）。
+          # 但受信 base 版脚本可能**还没有** needs_review 字段（本规则上线时正是此状态）：
+          # 那就不写该键。故先在独立文件里判定「键在不在」，缺失即补 true——
+          # 绝不能把「读不到判定」读成「不需要审」。
+          SCOPE_OUT="$RUNNER_TEMP/review-scope.out"
+          node "$SCOPE_SCRIPT" --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" > "$SCOPE_OUT"
+          cat "$SCOPE_OUT" >> "$GITHUB_OUTPUT"
+          if ! grep -q '^needs_review=' "$SCOPE_OUT"; then
+            echo "::warning::受信 base 版 ci-scope 未输出 needs_review（旧版本），按 fail-closed 处理：照常审查"
+            echo "needs_review=true" >> "$GITHUB_OUTPUT"
+          fi
+          # 可观测：把结论写进 job summary。scope_reason 描述的是 Rust/前端编译面
+          # （与 needs_rust/needs_frontend 同轴），与 needs_review 正交
+          # （`.agents/skills/*.md` 会是 scope_reason=docs-only 但 needs_review=true），故分开陈述。
+          {
+            echo "### Review Scope"
+            echo ""
+            echo "\`\`\`"
+            cat "$SCOPE_OUT"
+            echo "\`\`\`"
+            echo ""
+            if grep -qx 'needs_review=false' "$SCOPE_OUT"; then
+              echo "- 是否运行 LLM 审查：**跳过**（改动全落在纯文案面）"
+            else
+              echo "- 是否运行 LLM 审查：**运行**"
+            fi
+            echo "- 注：\`scope_reason\` 只描述 Rust/前端编译面，与审查面正交。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   revoke-auto-merge:
     name: Revoke Stale Auto-Merge
     runs-on: ubuntu-latest
@@ -84,14 +158,28 @@ jobs:
 
   ponycli-review:
     name: Pony Agent Review
-    needs: redline-gate
+    needs: [redline-gate, review-scope]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
       contents: read
       issues: write
-    # 仅在同仓 PR 上运行（fork PR 无 secrets 权限）；secrets 校验在 step env 内完成
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # 条件（任一成立即审查）：
+    #   0) `!cancelled()` 必须显式写：不含状态函数的 job `if` 会被 GitHub 隐式套一层
+    #      `success()`，那样 needs.review-scope 一失败本 job 就被 skip，下面那些兜底分支
+    #      根本不会执行（fail-closed 变 fail-skip）；
+    #   1) 仅同仓 PR（fork PR 无 secrets 权限）；secrets 校验在 step env 内完成；
+    #   2) **只有显式 `needs_review == 'false'` 才跳过**——空串/键缺失/拼写漂移一律照审，
+    #      因为受信 base 版 ci-scope 可能还没有该字段（本规则上线时正是此状态）；
+    #   3) 红线命中时照旧审查：红线现在只作"重点提示"不阻断合并（见 redline-paths.txt 首行
+    #      与 #288），少了人工复核这一层，LLM 审查就是裁判类改动仅剩的兜底。
+    if: |
+      !cancelled() &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (needs.review-scope.result != 'success' ||
+       needs.redline-gate.result != 'success' ||
+       needs.review-scope.outputs.needs_review != 'false' ||
+       needs.redline-gate.outputs.redline_hit == 'true')
     steps:
       - name: Check gateway secrets availability (fail-closed)
         id: secrets_check
@@ -214,11 +302,22 @@ jobs:
 
   auto-merge:
     name: Auto-Merge (Squash)
-    needs: [revoke-auto-merge, ponycli-review]
+    needs: [revoke-auto-merge, ponycli-review, review-scope]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # 只消费受信审核结果；本 job 不检出、不执行任何 PR 代码。
-    if: github.event.pull_request.head.repo.full_name == github.repository && needs.ponycli-review.result == 'success'
+    # 两种通过形态都要认：
+    #   a) 审查真跑了且 PASS（result == 'success'）；
+    #   b) 审查**因纯文案面被正当跳过**（result == 'skipped' 且 review-scope 明确给出
+    #      needs_review == 'false'）。否则文档/账本 PR 永远等不到 auto-merge，
+    #      「跳过审查」会退化成「永远合不进去」。
+    # 注意 skipped 的判定必须锚在 review-scope 的显式结论上，不能只看 result——
+    # 否则 review-scope 自身失败导致的 skip 也会被当成本当跳过而放行。
+    if: |
+      !cancelled() &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (needs.ponycli-review.result == 'success' ||
+       (needs.ponycli-review.result == 'skipped' && needs.review-scope.outputs.needs_review == 'false'))
     permissions:
       contents: write
       pull-requests: write

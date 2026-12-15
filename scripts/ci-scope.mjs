@@ -18,7 +18,16 @@
 //   needs_tui=true|false
 //   needs_cli=true|false
 //   needs_tauri=true|false
-//   scope_reason=code|docs-only|empty-diff|no-base|error
+//   needs_review=true|false
+//   scope_reason=code|docs-only|frontend-only|empty-diff|no-base|error
+//
+// needs_review：本次改动是否需要 **LLM 代码审查**（`ponycli Headless Review`）。
+//   口径 = `isReviewSkippableFile` 对**全部**变更路径都返回 true 时才是 false，否则 true。
+//   **不是** `needs_rust || needs_frontend`：`.agents/skills/*.md` 两者皆 false（对 Rust 是文档面），
+//   却必须审查（它是 agent 的可执行契约）。同理根 `AGENTS.md`、`docs/AGENTS.md`、`docs/standards/`
+//   都是 agent 自动加载的治理契约，改它们等于改 agent 行为，一并排除在跳过面外。
+//   为什么复用本脚本而不是在 workflow 里另写白名单：文档面判定只能有一份真值，
+//   两处各写一遍必然漂移（改了一处忘另一处 = 门禁静默失效）。
 import { execFileSync } from "node:child_process";
 
 // 即使文件以 .md 结尾也要跑全量的树：.meta 的 lint 表是真值源、.github 里是 CI 自身、
@@ -95,6 +104,47 @@ function isDocsOnlyFile(file) {
   return false;
 }
 
+// 审查可跳过面：比 docs-only 更窄——**排除 `.agents/skills/`**。
+//
+// 为什么单独一套口径：skills 是喂给 agent 的可执行契约（触发条件、步骤、硬底线），
+// 改它等同于改 agent 行为，只是文件后缀恰好是 .md。把它算进「低价值文档」会让
+// 最有杠杆的一类改动失去独立审查。
+const REVIEW_SKIP_PREFIXES = ["docs/", "backlog/", "openspec/", ".agents/notes/"];
+
+// agent 自动加载的**治理契约**文档：虽然是 .md，但改它等于改 agent 行为，与 `.agents/skills/`
+// 同等级，必须审查。判定依据是「谁会自动读它」，不是扩展名。
+//   - 根 `AGENTS.md`：常载 standing orders / 行为准则 / 全项目入口地图；
+//   - `docs/AGENTS.md`：文档标准（tier 分类法、写作规则、防腐化自查表）；
+//   - `docs/standards/`：工程 / 文档 / spec 三份编码前必读规范。
+const REVIEW_ALWAYS_PATHS = ["AGENTS.md", "docs/AGENTS.md"];
+const REVIEW_ALWAYS_PREFIXES = ["docs/standards/"];
+
+function isReviewAlwaysRequired(file) {
+  return (
+    REVIEW_ALWAYS_PATHS.includes(file) ||
+    REVIEW_ALWAYS_PREFIXES.some((p) => file.startsWith(p))
+  );
+}
+
+// 跳过面**只认文案类扩展名**：目录前缀本身不是证据。
+// 反例（真实存在）：`docs/observability.yaml` 是可观测性声明真值源、`openspec/**/config.yaml`
+// 是规格配置——它们落在文档目录里，但改它们会改门禁与运行时归属，不能算「低价值文档」。
+const REVIEW_SKIP_EXTENSIONS = [".md", ".markdown", ".txt", ".jsonl"];
+
+function isReviewSkippableFile(file) {
+  if (UNSAFE_PREFIXES.some((p) => file.startsWith(p))) return false;
+  // agent 常载治理契约优先于「目录 + 文案扩展名」的白名单。
+  if (isReviewAlwaysRequired(file)) return false;
+  // docs/contracts 是 Rust 测试的读盘事实源，与 isDocsOnlyFile 同口径排除。
+  if (file.startsWith("docs/contracts/")) return false;
+  const lowered = file.toLowerCase();
+  const prose = REVIEW_SKIP_EXTENSIONS.some((ext) => lowered.endsWith(ext));
+  if (REVIEW_SKIP_PREFIXES.some((p) => file.startsWith(p))) return prose;
+  // 根级 markdown（README.md / AGENTS.md…）纯文案。
+  if (!file.includes("/") && lowered.endsWith(".md")) return true;
+  return false;
+}
+
 function classifyFiles(files) {
   if (files.length === 0) {
     return {
@@ -104,6 +154,8 @@ function classifyFiles(files) {
       needs_tui: false,
       needs_cli: false,
       needs_tauri: false,
+      // 空 diff 无需审查（没有东西可审）。
+      needs_review: false,
       scope_reason: "empty-diff",
     };
   }
@@ -114,8 +166,11 @@ function classifyFiles(files) {
   let needs_tui = false;
   let needs_cli = false;
   let needs_tauri = false;
+  // 全部改动都落在「审查可跳过」面时，才不跑 LLM 审查；一条不满足就审。
+  let allReviewSkippable = true;
 
   for (const file of files) {
+    if (!isReviewSkippableFile(file)) allReviewSkippable = false;
     if (isDocsOnlyFile(file)) {
       continue;
     }
@@ -204,6 +259,9 @@ function classifyFiles(files) {
     needs_tui,
     needs_cli,
     needs_tauri,
+    // LLM 审查面：用**自己的**更窄口径（见 isReviewSkippableFile），不复用 needs_rust——
+    // `.agents/skills/` 对 Rust 是文档面，但它是给 agent 的可执行契约，改它即改行为，必须审。
+    needs_review: !allReviewSkippable,
     scope_reason: needs_rust ? "code" : needs_frontend ? "frontend-only" : "docs-only",
   };
 }
@@ -233,10 +291,18 @@ function resolveBase(base) {
 }
 
 function listChanged(base, head) {
-  const stdout = execFileSync("git", ["diff", "--name-only", base, head], {
-    encoding: "utf8",
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  // `--no-renames` 是**门禁正确性**要求，不是风格选择：
+  // git 默认开重命名检测（diff.renames=true, Git 2.9+），`git mv crates/x/src/lib.rs docs/x.md`
+  // 只会输出目标路径 `docs/x.md` ⇒ 分类器看到的是纯文档改动，Rust 门与 LLM 审查同时被静默跳过。
+  // 关掉检测后旧路径与新路径都出现，代码面那条照旧命中。
+  // （同款理由见 scripts/pr-review.mjs 的红线检查：它已显式用 --no-renames 并有回归样本。）
+  // `-c core.quotepath=false`：否则非 ASCII 路径被输出成 "docs/\344\270\255\346\226\207.md"
+  // 这类八进制转义串，前缀/后缀匹配全部失效 ⇒ 纯中文文档 PR 退化为全量门（方向 fail-safe 但白跑）。
+  const stdout = execFileSync(
+    "git",
+    ["-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", base, head],
+    { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
+  );
   return stdout
     .split("\n")
     .map((line) => line.trim())
@@ -257,6 +323,7 @@ function main() {
     needs_tui: true,
     needs_cli: true,
     needs_tauri: true,
+    needs_review: true,
     scope_reason: "no-base",
   };
   let changed = [];
@@ -276,6 +343,7 @@ function main() {
       needs_tui: true,
       needs_cli: true,
       needs_tauri: true,
+      needs_review: true,
       scope_reason: `error:${error instanceof Error ? error.message : String(error)}`,
     };
   }
@@ -291,6 +359,7 @@ function main() {
     console.log(`needs_tui=${flags.needs_tui}`);
     console.log(`needs_cli=${flags.needs_cli}`);
     console.log(`needs_tauri=${flags.needs_tauri}`);
+    console.log(`needs_review=${flags.needs_review}`);
     console.log(`scope_reason=${flags.scope_reason.replace(/\n/g, " ")}`);
   }
 }
