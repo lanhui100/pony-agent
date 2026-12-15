@@ -20,8 +20,10 @@
  *
  * ## 判定规则
  *
- * - **D1**：`docs/observability.yaml` 出现在本次变更中，但 HEAD 提交信息不含
- *   `[decl-change-approved]` → 违规（声明变更必须显式批准）。
+ * - **D1**：`docs/observability.yaml` 出现在本次变更中，但区间内**最后一次非 merge
+ *   提交**（即真正产出当前声明内容的提交）的信息不含 `[decl-change-approved]`
+ *   → 违规（声明变更必须显式批准）。merge commit 不计入判定：`pull_request` 事件
+ *   检出的是 merge ref，自动生成的 merge 消息不可能带口令，详见 `ruleD1` 注释。
  * - **A（越界实现）**：除收口点自身外，任何变更文件命中某收口点的
  *   `forbidden_in_other_files[].pattern` → 违规。豁免：`tests/`、`docs/`、`fixtures/`、`*.md`
  *   （与权威器同口径）。
@@ -191,10 +193,25 @@ function ruleD1(files) {
   // 一次性全红，门禁随即被无视。为什么不用 some(任一提交带口令)：实测可绕——
   // 先提交一个带口令的改动，再追加一个不带口令的改动，就能搭便车通过。
   // 「最后一次」两头都堵住：任何未批准的追加都会成为最后一次，从而被拦。
+  //
+  // **为什么必须 `--no-merges`（ADR 2026-12-15）**：
+  // GitHub Actions 的 `pull_request` 事件检出的是 **merge ref**（`refs/pull/N/merge`），
+  // HEAD 是 GitHub 自动生成的 merge commit（消息形如 `Merge <head-sha> into <base-sha>`）。
+  // 当 base 侧也动过声明（main 上他人的改动，常态）时，merge 的结果树与两个父都不同，
+  // `git log -- <path>` 的历史简化就不会省略这个 merge commit，它于是成为「最后一次动过
+  // 声明的提交」；而自动生成的消息**永远不可能**带批准口令 ⇒ 凡「PR 改声明 + 走
+  // pull_request」必然假红（PR #282 实证）。跳过 merge commit 后取到的是 PR 里真实的手写
+  // 提交，口令才有地方放得下。
+  //
+  // **这不放宽判据**：merge commit 不携带任何内容——它的树是父提交内容的合并结果，
+  // 声明的每一条真实改动都来自某个非 merge 提交。任何未批准的追加仍会成为「最后一次
+  // 非 merge 改动」而被拦（D1-c/D1-e 锁死这条：--no-merges 后搭便车防线一字未动）。
   let latest = null;
   if (baseRef) {
     try {
-      latest = git(["log", `${baseRef}..HEAD`, "-1", "--pretty=%H", "--", DECL_PATH]).trim() || null;
+      latest =
+        git(["log", `${baseRef}..HEAD`, "-1", "--no-merges", "--pretty=%H", "--", DECL_PATH]).trim() ||
+        null;
     } catch {
       latest = null;
     }

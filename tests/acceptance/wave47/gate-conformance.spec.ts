@@ -242,4 +242,82 @@ describe("wave47 D1 声明批准语义（仓库内引擎）", () => {
     },
     30_000,
   );
+
+  /**
+   * 构造 GitHub `pull_request` 事件检出的 `refs/pull/N/merge` 形态：
+   *
+   *   main ──o──o (main 停在 merge 的第一父，即 base)
+   *          \
+   *           feat ──o  (声明改动)
+   *                \
+   *                 HEAD = merge commit（自动生成，消息无口令）
+   *
+   * 两个关键构造点：
+   * 1. **base 侧也必须动过声明**。只有 merge 结果树与两个父都不同，git 的历史
+   *    简化（`git log -- <path>` 默认 --simplify-history）才不会把 merge commit
+   *    省略掉——这正是线上 PR #282 的真实形态（main 侧已有他人的声明改动）。
+   * 2. **merge 后必须把 main 拨回第一父**。否则 `main..HEAD` 是空区间，
+   *    `changedFiles()` 拿不到声明改动，D1 直接空转，测出来是假绿。
+   */
+  function mergeIntoMain(dir, message) {
+    execFileSync("git", ["checkout", "-q", "main"], { cwd: dir, stdio: "ignore" });
+    const decl = path.join(dir, "docs/observability.yaml");
+    // base 侧改文件头部（不与 feat 侧的追加行冲突，保证 auto-merge 成功）
+    fs.writeFileSync(decl, `# main-side-touch\n${fs.readFileSync(decl, "utf-8")}`, "utf-8");
+    execFileSync("git", ["commit", "-qam", "docs: main side decl touch [decl-change-approved]"], {
+      cwd: dir,
+      stdio: "ignore",
+    });
+    execFileSync("git", ["merge", "-q", "--no-ff", "feat", "-m", message], {
+      cwd: dir,
+      stdio: "ignore",
+    });
+    // HEAD 留在 merge commit（detached，与线上检出 merge ref 一致），
+    // main 退回第一父 = 「base 指向 main、HEAD 是 merge commit」。
+    execFileSync("git", ["checkout", "-q", "--detach"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["branch", "-f", "main", "HEAD^1"], { cwd: dir, stdio: "ignore" });
+  }
+
+  it(
+    "D1-d: 已批准的声明改动 + 之后一层无口令 merge commit（GitHub merge ref）→ 放行",
+    () => {
+      const dir = fixtureWithBase();
+      try {
+        commitDecl(dir, "docs: approved [decl-change-approved]");
+        mergeIntoMain(dir, "Merge feat into main");
+        // 前置断言：HEAD 确实是双父 merge commit，夹具形态没跑偏
+        const parents = execFileSync("git", ["rev-list", "--parents", "-1", "HEAD"], {
+          cwd: dir,
+          encoding: "utf-8",
+        })
+          .trim()
+          .split(/\s+/).length;
+        expect(parents).toBe(3); // 自身 + 2 个父
+        expect(runGate(dir).code).toBe(0);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    "D1-e: merge commit 之后再追加未批准的真实声明改动 → 仍拦截（--no-merges 不打穿搭便车防线）",
+    () => {
+      const dir = fixtureWithBase();
+      try {
+        commitDecl(dir, "docs: approved [decl-change-approved]");
+        mergeIntoMain(dir, "Merge feat into main");
+        // 切回 feat 继续提交：等价于「PR 分支上又推了一个未批准的声明改动」，
+        // 再被 merge 一次。此时区间内最后一次真实改动仍是未批准的那一个。
+        execFileSync("git", ["checkout", "-q", "feat"], { cwd: dir, stdio: "ignore" });
+        commitDecl(dir, "docs: sneaky unapproved after merge");
+        mergeIntoMain(dir, "Merge feat into main (2nd)");
+        expect(runGate(dir).code).toBe(2);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 });
