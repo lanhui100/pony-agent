@@ -18,7 +18,11 @@ pub(crate) const GLYPH_RUNNING: &str = "◦";
 /// 完成标记别名：唯一真值在 [`crate::tui::GLYPH_CHECK`]（`✓` + VS15），
 /// 这里只保留既有符号名，避免消息区与抽屉各写一份字面量后再次漂移。
 pub(crate) const GLYPH_DONE: &str = crate::tui::text::GLYPH_CHECK;
-pub(crate) const GLYPH_FAIL: &str = "✕";
+/// 失败标记别名：唯一真值在 [`crate::tui::GLYPH_CROSS`]（`✘`）。
+///
+/// 消息区此前自带一份 `✕` 字面量，与抽屉里的 `✘` 并存成两种叉；现在只留别名，
+/// 禁止再写任何叉号字面量。
+pub(crate) const GLYPH_FAIL: &str = crate::tui::text::GLYPH_CROSS;
 pub(crate) const CARET: &str = "▏";
 
 pub(crate) fn ink() -> Style {

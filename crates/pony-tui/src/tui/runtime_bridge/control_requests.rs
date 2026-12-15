@@ -732,9 +732,11 @@ pub(crate) fn build_approval_resume_turn_input(
 ///
 /// 中途推进（`NextQuestion::Advance`）不得走到这里 —— 否则控制面会拿着半份答案继续执行。
 ///
-/// C2 返回值语义：`Some(run_id)` = `answer_ask` 与 `graph_resume_ask` 均成功，**需要续轮**，
-/// 由调用方把续轮派发到事件循环（见 `UiEvent::AskResumeTurn`）；`None` = 不需要/不能续轮
-/// （作答失败或无 run 身份，两种情形都已上屏可读提示）。按键分支**绝不**同步跑 turn。
+/// C2 返回值语义：`Some(run_id)` = `graph_resume_ask` **真的把 graph run 恢复成可续**
+/// （`resumed == true`），由调用方把续轮派发到事件循环（见 `UiEvent::AskResumeTurn`）；
+/// `None` = 不需要/不能续轮（作答失败、无 run 身份，或 `resumed == false`——答案已由会话级
+/// 一次性注入落点、原轮仍在跑并会自己消费，此时再新起一轮会撞
+/// `Graph run ... already has an active turn`）。按键分支**绝不**同步跑 turn。
 pub(crate) fn submit_ask_answers(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
@@ -837,8 +839,40 @@ pub(crate) fn submit_ask_answer_json(
                         resume_version,
                         answer_json,
                     ) {
-                        // 作答成功 ≠ 本轮已继续：这里只登记「需要续轮」，由事件循环发起。
-                        Ok(_) => resume_target = Some(run_id),
+                        // 作答成功 ≠ 本轮已继续。`graph_resume_ask` 的 Ok 有三种语义，只有
+                        // `resumed == true`（真的把 graph run 恢复成可续）才需要新起续轮；
+                        // `landed = session_injection` / `already_landed` 时原轮仍在跑（或已
+                        // 跑完），答案由会话注入落点，新起一轮只会撞
+                        // `Graph run ... already has an active turn`。
+                        // 缺失 `resumed` 键的旧语义按**不续轮**保守处理：少起一轮的代价是用户
+                        // 多发一条消息，多起一轮的代价是并发 turn + 又一次上游失败。
+                        Ok(value) => {
+                            let resumed = value
+                                .get("resumed")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            if resumed {
+                                resume_target = Some(run_id);
+                            } else {
+                                let landed = value
+                                    .get("landed")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("unknown");
+                                // `reason` 必须由 `landed` 派生，不能写死：`session_injection`
+                                // （答案已由会话注入落点、原轮会自己消费）与 `already_landed`
+                                // （幂等重放，答案早已落点）是两种不同成因，写死会让按 reason
+                                // 检索时归因错位。
+                                let reason = match landed {
+                                    "session_injection" => "answer_landed_by_session_injection",
+                                    "already_landed" => "answer_already_landed",
+                                    _ => "resume_not_performed",
+                                };
+                                eprintln!(
+                                    "[pony-tui] ask_resume_skipped: request={request_id} \
+                                     run={run_id} landed={landed} reason={reason}"
+                                );
+                            }
+                        }
                         Err(error) => {
                             report_control_request_error(
                                 state,

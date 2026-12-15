@@ -235,13 +235,15 @@ fn split_leading_system_status_glyph(content: &str) -> Option<(&'static str, Sty
     {
         return Some((GLYPH_CHECK, Style::default().fg(theme::CHECK), muted(), rest));
     }
-    if let Some(rest) = content.strip_prefix("✕ ") {
+    // 三种历史叉号一律归一化为 [`GLYPH_FAIL`]（`✘`）：`✕`(U+2715) 是旧阻塞/终止前缀、
+    // `✗`(U+2717) 是旧禁用位前缀，存量会话日志里都还带着它们，渲染侧必须照收不误。
+    if let Some(rest) = content
+        .strip_prefix("✕ ")
+        .or_else(|| content.strip_prefix("✗ "))
+        .or_else(|| content.strip_prefix("✘ "))
+    {
         let danger = Style::default().fg(theme::DANGER);
-        return Some(("✕", danger, danger, rest));
-    }
-    if let Some(rest) = content.strip_prefix("✘ ") {
-        let danger = Style::default().fg(theme::DANGER);
-        return Some(("✘", danger, danger, rest));
+        return Some((GLYPH_FAIL, danger, danger, rest));
     }
     if let Some(rest) = content
         .strip_prefix("‖ ")

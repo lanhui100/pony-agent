@@ -242,4 +242,190 @@ describe("wave47 D1 声明批准语义（仓库内引擎）", () => {
     },
     30_000,
   );
+
+  /**
+   * 构造 GitHub `pull_request` 事件检出的 `refs/pull/N/merge` 形态：
+   *
+   *   main ──o──o (main 停在 merge 的第一父，即 base)
+   *          \
+   *           feat ──o  (声明改动)
+   *                \
+   *                 HEAD = merge commit（自动生成，消息无口令）
+   *
+   * 两个关键构造点：
+   * 1. **base 侧也必须动过声明**。只有 merge 结果树与两个父都不同，git 的历史
+   *    简化（`git log -- <path>` 默认 --simplify-history）才不会把 merge commit
+   *    省略掉——这正是线上 PR #282 的真实形态（main 侧已有他人的声明改动）。
+   * 2. **merge 后必须把 main 拨回第一父**。否则 `main..HEAD` 是空区间，
+   *    `changedFiles()` 拿不到声明改动，D1 直接空转，测出来是假绿。
+   */
+  function mergeIntoMain(dir, message) {
+    execFileSync("git", ["checkout", "-q", "main"], { cwd: dir, stdio: "ignore" });
+    const decl = path.join(dir, "docs/observability.yaml");
+    // base 侧改文件头部（不与 feat 侧的追加行冲突，保证 auto-merge 成功）
+    fs.writeFileSync(decl, `# main-side-touch\n${fs.readFileSync(decl, "utf-8")}`, "utf-8");
+    execFileSync("git", ["commit", "-qam", "docs: main side decl touch [decl-change-approved]"], {
+      cwd: dir,
+      stdio: "ignore",
+    });
+    execFileSync("git", ["merge", "-q", "--no-ff", "feat", "-m", message], {
+      cwd: dir,
+      stdio: "ignore",
+    });
+    // HEAD 留在 merge commit（detached，与线上检出 merge ref 一致），
+    // main 退回第一父 = 「base 指向 main、HEAD 是 merge commit」。
+    execFileSync("git", ["checkout", "-q", "--detach"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["branch", "-f", "main", "HEAD^1"], { cwd: dir, stdio: "ignore" });
+  }
+
+  it(
+    "D1-d: 已批准的声明改动 + 之后一层无口令 merge commit（GitHub merge ref）→ 放行",
+    () => {
+      const dir = fixtureWithBase();
+      try {
+        commitDecl(dir, "docs: approved [decl-change-approved]");
+        mergeIntoMain(dir, "Merge feat into main");
+        // 前置断言：HEAD 确实是双父 merge commit，夹具形态没跑偏
+        const parents = execFileSync("git", ["rev-list", "--parents", "-1", "HEAD"], {
+          cwd: dir,
+          encoding: "utf-8",
+        })
+          .trim()
+          .split(/\s+/).length;
+        expect(parents).toBe(3); // 自身 + 2 个父
+        expect(runGate(dir).code).toBe(0);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    "D1-e: merge commit 之后再追加未批准的真实声明改动 → 仍拦截（--no-merges 不打穿搭便车防线）",
+    () => {
+      const dir = fixtureWithBase();
+      try {
+        commitDecl(dir, "docs: approved [decl-change-approved]");
+        mergeIntoMain(dir, "Merge feat into main");
+        // 切回 feat 继续提交：等价于「PR 分支上又推了一个未批准的声明改动」，
+        // 再被 merge 一次。此时区间内最后一次真实改动仍是未批准的那一个。
+        execFileSync("git", ["checkout", "-q", "feat"], { cwd: dir, stdio: "ignore" });
+        commitDecl(dir, "docs: sneaky unapproved after merge");
+        mergeIntoMain(dir, "Merge feat into main (2nd)");
+        expect(runGate(dir).code).toBe(2);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+  /**
+   * 静态口径一致性：workflow 内联的 D1「最后一次改动」选取必须与 `gate.mjs` 同口径。
+   *
+   * 为什么需要这条：`observability-gate.yml` 里有一份**内联复制**的 `LATEST=` 计算，供
+   * 「runner 有 skill ⇒ 走权威器 `audit-diff.sh`」那条分支使用。`gate.mjs` 与它天然是两份
+   * 调用点（`--decl-approved` 是权威器入参，调用方必须自己算口令位），删不掉任何一份。
+   * 于是口径漂移只能靠断言守住：`gate.mjs` 已加 `--no-merges`（ADR 2026-12-15），
+   * 内联那份若漏加，带 skill 的 runner 会重新选中 merge commit 并假红（PR #282 实测：
+   * 日志里 `declaration changed in 4be9f8ae…; flag=none`，`4be9f8ae` 就是 merge commit）。
+   */
+  it("D1-f: workflow 内联与 gate.mjs 都按 --cc 判「merge 是否自带内容」（口径同源）", () => {
+    const workflow = fs.readFileSync(
+      path.resolve(__dirname, "../../../.github/workflows/observability-gate.yml"),
+      "utf-8"
+    );
+    const gate = fs.readFileSync(GATE, "utf-8");
+
+    // 两处都必须用 combined diff 判定「merge 是否自带内容」——这是区分 clean auto-merge
+    // 与冲突解决/evil merge 的唯一判据。任一处退回「一刀切 --no-merges」都会打穿 D1 契约。
+    expect(workflow, "workflow 内联必须用 git diff-tree --cc 判 merge 自带内容").toContain(
+      "diff-tree --cc"
+    );
+    expect(gate, "gate.mjs 必须用 diff-tree --cc 判 merge 自带内容").toContain('"diff-tree", "--cc"');
+
+    // 反向断言：两处都不得再出现「一刀切跳过 merge」的写法。
+    const flatNoMerges = /git log\b[^\n]*--no-merges/;
+    expect(flatNoMerges.test(workflow), "workflow 不得退回一刀切 --no-merges").toBe(false);
+    expect(flatNoMerges.test(gate), "gate.mjs 不得退回一刀切 --no-merges").toBe(false);
+  });
+
+  /**
+   * 构造「冲突解决时手改声明」的 merge commit（evil merge / conflict-resolution merge）。
+   *
+   * 与 `mergeIntoMain` 的关键差别：merge 用 `--no-commit` 停下，**在合并结果上追加一行
+   * 未批准内容**再提交 ⇒ 该 merge 自身对声明文件有 combined diff，必须参与口令判定。
+   * 这是 headless review P1 blocker 的场景：一刀切 `--no-merges` 会跳过它、退而选中更早的
+   * 已批准提交，于是未批准内容被静默放行。
+   */
+  function mergeWithConflictResolution(dir, message, extraLine) {
+    execFileSync("git", ["checkout", "-q", "main"], { cwd: dir, stdio: "ignore" });
+    const decl = path.join(dir, "docs/observability.yaml");
+    fs.writeFileSync(decl, `# main-side-touch\n${fs.readFileSync(decl, "utf-8")}`, "utf-8");
+    execFileSync("git", ["commit", "-qam", "docs: main side decl touch [decl-change-approved]"], {
+      cwd: dir,
+      stdio: "ignore",
+    });
+    execFileSync("git", ["checkout", "-q", "feat"], { cwd: dir, stdio: "ignore" });
+    // --no-commit：让 merge 停在合并结果上，便于模拟「解决冲突时手改声明」
+    try {
+      execFileSync("git", ["merge", "--no-commit", "--no-ff", "main"], { cwd: dir, stdio: "ignore" });
+    } catch {
+      // 冲突时 merge 返回非零是预期的，合并结果仍在工作树里
+    }
+    fs.appendFileSync(decl, `${extraLine}\n`, "utf-8");
+    execFileSync("git", ["add", "docs/observability.yaml"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["commit", "-qm", message], { cwd: dir, stdio: "ignore" });
+    // HEAD 留在 merge commit，main 退回第一父（与线上检出 merge ref 一致）
+    execFileSync("git", ["checkout", "-q", "--detach"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["branch", "-f", "main", "HEAD^1"], { cwd: dir, stdio: "ignore" });
+  }
+
+  it(
+    "D1-g: 已批准改动 + 冲突解决时追加未批准内容的 merge commit（消息无口令）→ 必须拦截",
+    () => {
+      const dir = fixtureWithBase();
+      try {
+        commitDecl(dir, "docs: approved [decl-change-approved]");
+        mergeWithConflictResolution(dir, "Merge main into feat", "# unapproved merge resolution");
+        // 前置断言：HEAD 是双父 merge，且它自身对声明文件有 combined diff（夹具形态正确）
+        const parents = execFileSync("git", ["rev-list", "--parents", "-1", "HEAD"], {
+          cwd: dir,
+          encoding: "utf-8",
+        })
+          .trim()
+          .split(/\s+/).length;
+        expect(parents).toBe(3);
+        const cc = execFileSync("git", ["diff-tree", "--cc", "-r", "HEAD", "--", "docs/observability.yaml"], {
+          cwd: dir,
+          encoding: "utf-8",
+        }).trim().split("\n").filter(Boolean);
+        expect(cc.length, "夹具必须让 merge 自身带 combined diff 块").toBeGreaterThan(1);
+        // 核心断言：一刀切 --no-merges 会 exit 0（放过），正确判据必须 exit 2
+        expect(runGate(dir).code, "evil merge 引入的未批准声明改动必须被拦").toBe(2);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  it(
+    "D1-h: 同上但 merge commit 消息带口令 → 放行（不是把所有自带内容的 merge 一律拦死）",
+    () => {
+      const dir = fixtureWithBase();
+      try {
+        commitDecl(dir, "docs: approved [decl-change-approved]");
+        mergeWithConflictResolution(
+          dir,
+          "Merge main into feat [decl-change-approved]",
+          "# approved merge resolution"
+        );
+        expect(runGate(dir).code, "自带内容但已显式批准的 merge 应放行").toBe(0);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 });

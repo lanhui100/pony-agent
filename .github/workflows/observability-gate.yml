@@ -55,12 +55,34 @@ jobs:
           fi
           echo "base=${BASE:-none}"
 
-          # 声明变更的批准口令由提交信息承载，判定对象是「产出当前声明内容的那个提交」
-          # ＝区间内最后一次动过声明的提交（与 scripts/observability/gate.mjs 同口径）：
+          # 声明变更的批准口令由提交信息承载，判定对象是「区间内最后一次**实际产出声明内容**
+          # 的提交」（与 scripts/observability/gate.mjs 的 selectDeclaringCommit 同口径）。
+          #
+          # 为什么不能一刀切 `--no-merges`：pull_request 事件检出 merge ref，HEAD 是 GitHub 自动
+          # 生成的 merge commit，其消息永远不可能带口令；当 base 侧也动过声明（常态）时它会成为
+          # 「最后一次改动」⇒ 结构性假红。但 merge commit 在**冲突解决 / evil merge** 时能真实
+          # 引入声明内容，一刀切跳过会让未批准内容被静默放行（headless review 的 P1 blocker）。
+          #
+          # 正确判据：区间内按新→旧遍历动过声明的提交，取第一个「非 merge」或「自带内容的
+          # merge」；clean auto-merge 跳过。自带内容用 `git diff-tree --cc` 判：clean 只输出 sha
+          # 一行，冲突解决/evil merge 会输出 `diff --cc` 块。循环必然终止（候选集有限）。
           FLAG=""
           if [ -n "$BASE" ] && git diff --name-only "${BASE}...HEAD" 2>/dev/null | grep -qx 'docs/observability.yaml'; then
-            LATEST=$(git log "${BASE}..HEAD" -1 --pretty=%H -- docs/observability.yaml)
-            if git log -1 --pretty=%B "$LATEST" | grep -q '\[decl-change-approved\]'; then
+            LATEST=""
+            for CAND in $(git log "${BASE}..HEAD" --pretty=%H -- docs/observability.yaml); do
+              PARENTS=$(git rev-list --parents -1 "$CAND" | wc -w)
+              if [ "$PARENTS" -le 2 ]; then
+                LATEST="$CAND"
+                break
+              fi
+              # merge commit：只有自带 diff 块（行数 > 1）时才算「产出了内容」
+              CC_LINES=$(git diff-tree --cc -r "$CAND" -- docs/observability.yaml | grep -c '[^[:space:]]' || true)
+              if [ "${CC_LINES:-0}" -gt 1 ]; then
+                LATEST="$CAND"
+                break
+              fi
+            done
+            if [ -n "$LATEST" ] && git log -1 --pretty=%B "$LATEST" | grep -q '\[decl-change-approved\]'; then
               FLAG="--decl-approved"
             fi
             echo "declaration changed in ${LATEST:-working-tree}; flag=${FLAG:-none}"

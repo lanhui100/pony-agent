@@ -446,7 +446,7 @@ mod tests {
         );
         let long_desc = "非常长的中文后台任务描述信息".repeat(4);
         let long_label = format_settlement_timeline_label(&[mk("a", &long_desc, "failed", None)]);
-        assert!(long_label.starts_with("✕ 子智能体「") && long_label.contains("…"));
+        assert!(long_label.starts_with("✘ 子智能体「") && long_label.contains("…"));
         let mixed_cancel = format_settlement_timeline_label(&[
             mk("a", "审查", "completed", None),
             mk("b", "构建", "cancelled", None),
@@ -515,7 +515,7 @@ mod tests {
         };
         assert_eq!(
             format_settlement_timeline_label(&[mk("a", "单测验证", "timeout", None)]),
-            "✕ 子智能体「单测验证」任务超时，已报告 lead"
+            "✘ 子智能体「单测验证」任务超时，已报告 lead"
         );
         assert_eq!(
             format_settlement_timeline_label(&[mk("a", "代码审查", "cancelled", None)]),

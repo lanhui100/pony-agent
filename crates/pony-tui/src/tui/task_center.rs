@@ -453,7 +453,7 @@ fn task_row(task: &TuiTask, completed_ids: &HashSet<&str>) -> Row {
         TuiTaskStatus::Completed => (GLYPH_CHECK, style_check()),
         TuiTaskStatus::InProgress => ("●", style_accent()),
         TuiTaskStatus::Pending => ("○", style_faint()),
-        TuiTaskStatus::Blocked => ("✕", style_danger()),
+        TuiTaskStatus::Blocked => (GLYPH_CROSS, style_danger()),
     };
     let text_style = if task.status == TuiTaskStatus::Completed {
         style_muted()
@@ -540,7 +540,7 @@ fn teammate_status_visual(
     spinner_tick: usize,
 ) -> (&'static str, &'static str, Style) {
     if entry.status.eq_ignore_ascii_case("failed") {
-        ("✘", "失败", style_danger())
+        (GLYPH_CROSS, "失败", style_danger())
     } else if entry.status.eq_ignore_ascii_case("interrupted") {
         ("⊘", "已中断", style_warn())
     } else if is_teammate_running(entry) {
@@ -688,7 +688,7 @@ fn history_agent_rows(snapshot: &SessionHistorySnapshot) -> Vec<Row> {
 fn history_subagent_row(run: &SubagentViewRow) -> Row {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
     let (glyph, status_style) = match run.status {
-        SubagentRunStatus::Failed => ("✘", style_danger()),
+        SubagentRunStatus::Failed => (GLYPH_CROSS, style_danger()),
         SubagentRunStatus::WaitingApproval => (GLYPH_PAUSED, style_warn()),
         // 历史记录里不该有真正在跑的条目（进程已结束），但落库状态可能是 `running`：
         // 不画动效帧，避免界面谎报「还在跑」。
@@ -762,7 +762,7 @@ fn subagent_row(
 ) -> Row {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
     let (glyph, status_style) = match run.status {
-        SubagentRunStatus::Failed => ("✘", style_danger()),
+        SubagentRunStatus::Failed => (GLYPH_CROSS, style_danger()),
         SubagentRunStatus::WaitingApproval => (GLYPH_PAUSED, style_warn()),
         SubagentRunStatus::Running => (agent_running_frame(spinner_tick), style_accent()),
         SubagentRunStatus::Completed => (GLYPH_CHECK, style_ink_soft()),

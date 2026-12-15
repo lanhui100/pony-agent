@@ -957,7 +957,7 @@ def check_conversation(c: Checks, ctx: Ctx) -> None:
     c.add(
         "conversation.tool_line_visible",
         "tool activity line (Read) is visible with a status glyph",
-        tool_row is not None and re.search(r"[✓◦✕]\s*读取 \(Read\)", tool_line or ""),
+        tool_row is not None and re.search(r"[✓◦✘✕]\s*读取 \(Read\)", tool_line or ""),
         f"row {tool_row} :: {clip(tool_line)}" if tool_line else "missing tool line",
     )
     c.add(
@@ -987,7 +987,7 @@ def check_conversation(c: Checks, ctx: Ctx) -> None:
             f"shared_col={user_col}",
         )
 
-    no_error = not re.search(r"(?m)^\s*[✕·]?\s*(Error:|错误|失败)", text) and "Error:" not in text
+    no_error = not re.search(r"(?m)^\s*[✘✕·]?\s*(Error:|错误|失败)", text) and "Error:" not in text
     c.add(
         "conversation.no_error_rendered",
         "successful turn shows no error message",
@@ -1343,8 +1343,8 @@ def check_error(c: Checks, ctx: Ctx) -> None:
     c.add(
         "error.error_glyph",
         "error row carries the failure glyph",
-        any("✕" in ln for ln in cap.lines),
-        next((f"row {i} :: {clip(ln)}" for i, ln in enumerate(cap.lines) if "✕" in ln), "no ✕ glyph"),
+        any(("✘" in ln or "✕" in ln) for ln in cap.lines),
+        next((f"row {i} :: {clip(ln)}" for i, ln in enumerate(cap.lines) if "✘" in ln or "✕" in ln), "no cross glyph"),
     )
     c.add(
         "error.reason_included",

@@ -107,8 +107,11 @@ traceparent: 00-6eb3ce536b0f481bada70e7b6d04d804-fe0cf6d9b8d541bb-01
 
 - 逐提交全查 → 引入口令约定前的历史改动会一次性全红，门禁随即被无视；
 - 任一提交带口令 → 实测可搭便车：先批准一次，再追加未批准改动即可绕过；
-- 最终口径：**区间内最后一次动过声明的提交**必须带 `[decl-change-approved]`。两端都堵住，
-  并由 D1-a/b/c 三条回归用例锁定。
+- 最终口径：**区间内最后一次实际产出声明内容的提交**必须带 `[decl-change-approved]`。两端都堵住，
+  由 D1-a/b/c 锁定（2026-12-15 补充：需排除 merge ref 的结构性假红，但**不能**一刀切跳过 merge
+  commit —— 冲突解决/evil merge 会真实引入内容，跳过即静默放行。正确判据是只跳过
+  `git diff-tree --cc` 无自身差异的 clean auto-merge，由 D1-d/e/f/g/h 锁定，详见 ADR
+  `.agents/notes/implemented/process/2026-12-15-observability-gate-d1-ignore-merge-commits.md`）。
 
 ## 已清偿的既有红项（原与本轮改动无关）
 

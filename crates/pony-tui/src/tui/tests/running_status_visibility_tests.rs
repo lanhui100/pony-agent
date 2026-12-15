@@ -762,7 +762,7 @@ fn waiting_response_status_uses_four_dot_braille_and_settlement_system_row_has_n
     state.spinner_tick = 2;
     state.upstream_idle.note_request_sent();
     state.push_subagent_settled_notice("✓\u{fe0e} 子智能体「代码审查」任务完成，已报告 lead");
-    state.push_subagent_settled_notice("✕ 队友「reviewer」任务失败，已报告 lead");
+    state.push_subagent_settled_notice("✘ 队友「reviewer」任务失败，已报告 lead");
 
     let backend = ratatui::backend::TestBackend::new(100, 24);
     let mut terminal = ratatui::Terminal::new(backend).expect("创建测试终端");
@@ -797,8 +797,8 @@ fn waiting_response_status_uses_four_dot_braille_and_settlement_system_row_has_n
         .find(|r| r.contains("队友「reviewer」任务失败，已报告 lead"))
         .unwrap_or_else(|| panic!("未找到队友失败消息行：{rows:#?}"));
     assert!(
-        !fail_row.contains("✕ ✕"),
-        "失败结算条目不得重复渲染双 ✕ 图标：{fail_row:?}"
+        !fail_row.contains("✘ ✘"),
+        "失败结算条目不得重复渲染双 ✘ 图标：{fail_row:?}"
     );
 }
 
@@ -813,7 +813,7 @@ fn settlement_system_row_color_alignment_and_stopping_status_guard() {
     state.spinner_tick = 3;
     state.upstream_idle.note_request_sent();
     state.push_subagent_settled_notice("✓\u{fe0e} 子智能体「排查登录失败原因」任务完成，已报告 lead");
-    state.push_subagent_settled_notice("✕ 队友「单测验证」任务超时，已报告 lead");
+    state.push_subagent_settled_notice("✘ 队友「单测验证」任务超时，已报告 lead");
     state.push_subagent_settled_notice("⏳ 队友「部署审批」等待你的审批");
     state.push_subagent_settled_notice("普通系统提示");
 
