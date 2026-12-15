@@ -244,3 +244,51 @@ dsh 用会话日志事件做真相源正是为了避免这一点。
 ### 本波未做（留给 W-C）
 
 notice 消息、窗口收缩重裁剪、思考强度降级登记——三者都是「切换成功之后」的连续性问题。
+
+---
+
+## W-C 补充章节：跨模型连续性（2026-12-15，第二阶段第三波）
+
+### 决策
+
+1. **窗口收缩要裁两个面，不能只裁 native 转录**。`ProviderRequest` 里历史有两条并行载体：
+   `input`（role/content 物化）与 `native_messages`（族无关转录）。只裁后者时，
+   出站请求体仍带着按旧大窗口累积的 `input` ⇒ 换到小窗口模型必 400。
+   两个面分别复用 `context::truncate_history_messages` 与
+   `tool_pruner::prune_older_tool_results_in_place`，**不新造裁剪算法**。
+2. **强度降级不是改请求头，而是判定 + 登记**。`ProviderRequest` 上根本没有强度字段
+   （它只有 model/input/images/native_messages/observation/temperature/max_output_tokens）；
+   强度是 provider 自身 config 的一部分（`selection().reasoning_effort`）。
+   所以这里做的是「判定换过去之后强度是否还成立」并把
+   `PrefixMutationReason::ModelSelectionChanged` 写进
+   `observation.prefix_mutation_reasons`——机器可判的归因字段，不是只有人看的日志。
+3. **notice 复用既有 emit 出口**：`emit_stream_event_with_step` + 既有 `kind` 约定，
+   不新增协议类型、不改 `TurnEventSink` trait。只在真的换绑成功时发，
+   零行为变更路径必须静默（由反向测试锁住）。
+4. **裁剪必须在 `*planning_request = next_request` 之前**：赋值会 move 掉
+   `next_request`（实测 `E0382`）。
+
+### Alternatives considered
+
+- **只裁 `native_messages`（第一版做法）**：
+  拒绝。C1 测试立刻红：超限历史走的是 `request.input`，只裁转录等于没裁。
+  这是本波唯一的真缺陷，由测试先红发现。
+- **在 turn_prep 里复制一份 history 裁剪逻辑**：
+  拒绝。`truncate_history_messages` 已实现「从尾部往前装 + 按 turn 边界收口」，
+  复制会造出第二份预算口径。只把可见性从 `fn` 提升为 `pub(crate) fn`，逻辑逐字未动。
+- **用 `context_window::truncate_native_messages` 处理 native 面**：
+  拒绝。它是 `pub(super)`（模块内可见），跨模块不可用；为它再放宽一层可见性，
+  收益不抵风险。pruner 同样保留尾部保护窗口、同样保证工具往返配对。
+- **强度降级改成往请求里塞一个「已降级」标记字段**：
+  拒绝。`ProviderRequest` 是 wire 面结构，加字段等于改序列化契约；
+  而这件事的消费者是缓存归因（`prefix_mutation_reasons`）与 trace，不是上游。
+- **notice 新建一个协议事件类型**：
+  拒绝。`TurnStreamEvent` 是通用结构，`kind` 就是为这种分类存在的；
+  新增类型会同时改 trait 与所有实现，越界。
+- **窗口收缩时直接丢弃全部历史（保底不 400）**：
+  拒绝。丢光历史等于让新模型失忆，比 400 更糟——用户会得到答非所问的结果
+  且没有任何报错。裁剪必须保留尽可能多的尾部上下文。
+
+### 本波未做
+
+无。L3 三项（notice / 窗口收缩 / 强度降级）均已交付并测试。

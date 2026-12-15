@@ -298,7 +298,101 @@ impl AgentRuntime {
         next_request.model = candidate.model().to_string();
         next_request.temperature = candidate.temperature();
         next_request.max_output_tokens = candidate.max_output_tokens();
+        // ⑤b W-C 任务 3（L3）：思考强度降级。强度**不在** `ProviderRequest` 上（它是
+        //    provider 自身 config 的一部分：`selection().reasoning_effort`），所以这里不改请求头，
+        //    而是判定「换过去之后强度是否还成立」并登记事实。
+        //    为什么要登记而不是静默：`resolve_provider_for_session` 对不支持 reasoning 的
+        //    provider 会把强度置 None（既有行为），用户看不到这条降级；而本轮前缀在
+        //    强度维度上已不可复现，必须让缓存归因知道「这次换了模型且强度变了」。
+        let old_effort = current.selection().reasoning_effort;
+        let new_effort = candidate.selection().reasoning_effort;
+        if old_effort.is_some() && !candidate.selection().capabilities.supports_reasoning {
+            runtime_log(format!(
+                "turn:model-selection-reasoning-downgraded provider={} model={} from={old_effort:?} to={new_effort:?} reason=new-model-lacks-reasoning reason_code={:?}",
+                candidate.name(),
+                candidate.model(),
+                pony_protocol::provider_types::PrefixMutationReason::ModelSelectionChanged
+            ));
+        } else if old_effort != new_effort {
+            runtime_log(format!(
+                "turn:model-selection-reasoning-changed provider={} model={} from={old_effort:?} to={new_effort:?} reason_code={:?}",
+                candidate.name(),
+                candidate.model(),
+                pony_protocol::provider_types::PrefixMutationReason::ModelSelectionChanged
+            ));
+        }
+        // ⑤d 登记「本轮前缀在模型维度不可复现」（契约 §3.1）。换模型 ⇒ 上游换了缓存命名
+        //    空间，旧前缀在新模型上不可命中；强度若同时降级，连历史正文的解析口径都可能变。
+        //    写进请求的 `observation.prefix_mutation_reasons`，让缓存归因与 trace 都能看见，
+        //    而不是只留一条日志（日志是给人看的，归因字段才是给机器用的）。
+        if !next_request
+            .observation
+            .prefix_mutation_reasons
+            .contains(&pony_protocol::provider_types::PrefixMutationReason::ModelSelectionChanged)
+        {
+            next_request
+                .observation
+                .prefix_mutation_reasons
+                .push(pony_protocol::provider_types::PrefixMutationReason::ModelSelectionChanged);
+        }
         let transcript_rebuilt = next_accumulated.is_some();
+        // ⑤c W-C 任务 1（L3）：窗口收缩重裁剪。必须在 `*planning_request = next_request`
+        //    **之前**做——赋值会 move 掉它。
+        let old_budget = crate::agent::context::input_budget_tokens(current);
+        let new_budget = crate::agent::context::input_budget_tokens(&candidate);
+        if let (Some(old_budget), Some(new_budget)) = (old_budget, new_budget) {
+            if new_budget < old_budget {
+                // 面 1：`request.input`（role/content 物化历史）。复用既有
+                // `truncate_history_messages`（预算真值源同一套：从尾部往前装、按 turn 边界收口），
+                // 不新造裁剪算法。保留位取最后一条（本轮用户消息），它必须留下。
+                let reserved: Vec<_> = next_request
+                    .input
+                    .last()
+                    .cloned()
+                    .into_iter()
+                    .collect();
+                let history_len = next_request.input.len();
+                let history: Vec<_> = next_request
+                    .input
+                    .iter()
+                    .take(history_len.saturating_sub(1))
+                    .cloned()
+                    .collect();
+                let (kept, truncated) =
+                    crate::agent::context::truncate_history_messages(
+                        history,
+                        &reserved,
+                        Some(new_budget),
+                    );
+                let mut rebuilt = kept;
+                rebuilt.extend(reserved);
+                next_request.input = rebuilt;
+                // 面 2：`native_messages`（族无关转录）。工具往返配对由 pruner 保证
+                //（保留尾部 2 条保护窗口）。
+                let before_tokens =
+                    crate::agent::compression::estimate_native_transcript_tokens(
+                        accumulated_messages,
+                    );
+                let pruned = if before_tokens > new_budget {
+                    crate::agent::tool_pruner::prune_older_tool_results_in_place(
+                        accumulated_messages,
+                        2,
+                        crate::agent::tool_pruner::PruneBudget::TRANSCRIPT,
+                    )
+                } else {
+                    0
+                };
+                let after_tokens =
+                    crate::agent::compression::estimate_native_transcript_tokens(
+                        accumulated_messages,
+                    );
+                runtime_log(format!(
+                    "turn:model-selection-window-shrunk provider={} model={} old_budget={old_budget} new_budget={new_budget} input_messages_truncated={truncated} native_tokens_before={before_tokens} native_tokens_after={after_tokens} pruned_results={pruned} action=re-trim",
+                    candidate.name(),
+                    candidate.model()
+                ));
+            }
+        }
         *planning_request = next_request;
         if let Some(rebuilt) = next_accumulated {
             *accumulated_messages = rebuilt;

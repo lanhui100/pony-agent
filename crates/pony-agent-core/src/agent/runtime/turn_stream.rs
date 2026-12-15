@@ -801,7 +801,45 @@ impl AgentRuntime {
                 let rebound_meta = provider_event_meta(&rebound);
                 context_observation = build_context_observation(&planning_request, tools);
                 active_provider_meta = rebound_meta.clone();
-                hop_provider_meta = Some(rebound_meta);
+                hop_provider_meta = Some(rebound_meta.clone());
+                // ── W-C 任务 2（L3）：切换 notice ──
+                // 只在**真的换绑成功**时发（失败/未换绑路径不经过这个分支）⇒ 零行为变更路径静默。
+                // 复用既有 `emit_stream_event_with_step` 与既有 `kind` 约定：不新增协议类型、
+                // 不改 `TurnEventSink` trait。文案回答「什么时候起用新模型」，
+                // 让 UI 能把「已选」（用户点了）与「已生效」（本跳起真的在用）区分开。
+                emit_stream_event_with_step(
+                    sink,
+                    "turn:model_selection_applied",
+                    turn_id.to_string(),
+                    "model_selection_applied",
+                    Some("calling_model"),
+                    Some(format!(
+                        "下一条消息起使用 {}/{}",
+                        rebound.name(),
+                        rebound.model()
+                    )),
+                    None,
+                    Some(&rebound_meta),
+                    None,
+                    None,
+                    None,
+                    Some(context_observation.clone()),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    input.session_id.clone(),
+                    Some(completed_hops as u32),
+                );
                 hop_provider = Some(rebound);
             }
             // followup 段的 provider：换绑过就用换绑后的（这是本迭代真实发出的那一跳）。
@@ -1135,12 +1173,9 @@ impl AgentRuntime {
             }
             if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) { self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(), Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), Some(accumulated_turn_text.clone()), native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records)); return; }
 
-            // ── W-B（契约 §2 / B3）：本 hop 的 followup 请求**已真实发出并拿到响应**。 ──
-            // 挂点选择：放在「响应不是失败终态」之后、`next_tool_calls` 分流之前——
-            // ① 失败/超预算两条路径已 return，不会误退；② 在分流之前，因此「继续下一 hop」
-            // 与「本轮收尾」两条路径都会退休；③ 退休后 `hop_applied_selection` 与 registry
-            // 的 `last_used` 一致，下一跳的零开销判定成立（BA3）。
-            // 幂等：`record_used` 是折叠写入，同一 selection 重复调用结果不变（B3）。
+            // W-B（契约 §2 / B3）：followup 请求已真实发出并拿到响应，退休。
+            // 放在失败/超预算两条 return 之后、「继续下一 hop」与「本轮收尾」分流之前，
+            // 两条路径都会退休；且失败轮不会误退。
             if let Some(selection) = hop_applied_selection.as_ref() {
                 self.retire_session_model_selection(input, selection);
             }

@@ -1354,3 +1354,796 @@ fn b5_failed_rebind_falls_back_to_previous_provider_without_breaking_turn() {
          若出现 m-ghost 说明采用了不可用的解析结果，若请求数不足 3 说明失败把这一跳吞了"
     );
 }
+
+// ---------------------------------------------------------------------------
+// W-C：L3 跨模型连续性（契约 §3.1 三件事 / §3.2 C1–C5 / §3.3 CA1–CA2）
+//
+// 观测面与 B 波一致：真起回环 HTTP 服务捕获**出站请求体**，断言的是「线上真的发了什么」，
+// 不是「内存里记了个字段」。三条用例共用下面一套 W-C 夹具。
+// ---------------------------------------------------------------------------
+
+/// 出站模型画像：同一回环服务上，按模型 id 区分窗口大小与 reasoning 能力。
+const WC_WIDE_MODEL: &str = "m-wide";
+const WC_NARROW_MODEL: &str = "m-narrow";
+const WC_THINK_MODEL: &str = "m-think";
+const WC_PLAIN_MODEL: &str = "m-plain";
+const WC_WIDE_WINDOW: u32 = 128_000;
+/// 契约 §3.1「新窗口更小」的收缩目标。
+///
+/// 取值理由：它必须**大于** system/指令前缀（否则任何请求都装不下，用例永远红且不可转绿），
+/// 又必须**小于** system + 构造的历史（否则构不出「超限」）。实测本仓 system 前缀约 6k token，
+/// 下面的 `wc_long_history(200)` 约 40k token ⇒ 32k 落在两者之间，两侧余量都在 4 倍以上，
+/// 不随文档长度漂移而 flaky。
+const WC_NARROW_WINDOW: u32 = 32_768;
+
+/// 按**真实上游语义**拒收超窗口请求的回环服务（C1 的「不 400」观测面）。
+///
+/// # 为什么不能复用 `WbTurnLoopback`
+///
+/// `WbTurnLoopback` 恒返回 200 ⇒「切到小窗口不 400」这条断言**恒真**，等于没断言。
+/// 本服务在应答前先按请求体自己的 `model` 查窗口、把 `messages` 的 token 估算与窗口比对，
+/// 超了就返回 400 + `context_length_exceeded`（与 OpenAI 真实报文同形）。
+/// 于是「不裁剪的实现」会真的被拒，而不是恰好蒙对。
+struct WcWindowLoopback {
+    base_url: String,
+    bodies: Arc<Mutex<Vec<String>>>,
+    /// 被 400 拒掉的 (model, 请求 token, 窗口)：C1 的核心观测面。
+    rejections: Arc<Mutex<Vec<(String, usize, usize)>>>,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WcWindowLoopback {
+    fn start(responses: Vec<serde_json::Value>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
+        let address = listener.local_addr().expect("读取回环地址");
+        listener.set_nonblocking(true).expect("回环端口设非阻塞");
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let bodies_for_thread = Arc::clone(&bodies);
+        let rejections = Arc::new(Mutex::new(Vec::new()));
+        let rejections_for_thread = Arc::clone(&rejections);
+        let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shutdown_for_thread = Arc::clone(&shutdown);
+        let handle = std::thread::spawn(move || {
+            let mut served = 0usize;
+            loop {
+                if shutdown_for_thread.load(Ordering::SeqCst) {
+                    return;
+                }
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let Some(body) = read_http_request_body(&mut stream) else {
+                            continue;
+                        };
+                        bodies_for_thread
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push(body.clone());
+                        // 真实上游语义：超窗口 ⇒ 400 + context_length_exceeded。
+                        let over_limit = wc_body_tokens(&body)
+                            .zip(wc_body_model(&body))
+                            .and_then(|(tokens, model)| {
+                                let window = wc_window_for(&model);
+                                (tokens > window).then_some((model, tokens, window))
+                            });
+                        let (status_line, payload) = match over_limit {
+                            Some((model, tokens, window)) => {
+                                rejections_for_thread
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .push((model, tokens, window));
+                                (
+                                    "HTTP/1.1 400 Bad Request",
+                                    serde_json::json!({
+                                        "error": {
+                                            "message": format!(
+                                                "This model's maximum context length is {window} tokens. However, your messages resulted in {tokens} tokens.",
+                                            ),
+                                            "code": "context_length_exceeded",
+                                            "type": "invalid_request_error",
+                                        }
+                                    }),
+                                )
+                            }
+                            None => {
+                                let payload = responses.get(served).cloned().unwrap_or_else(|| {
+                                    serde_json::json!({
+                                        "choices": [{"message": {"role": "assistant", "content": "（超出预期的多余请求）"}}],
+                                        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                                    })
+                                });
+                                served += 1;
+                                ("HTTP/1.1 200 OK", payload)
+                            }
+                        };
+                        let payload = payload.to_string();
+                        let response = format!(
+                            "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            payload.len(),
+                            payload
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        Self {
+            base_url: format!("http://{address}/v1"),
+            bodies,
+            rejections,
+            shutdown,
+            handle: Some(handle),
+        }
+    }
+
+    fn bodies(&self) -> Vec<String> {
+        self.bodies
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn rejections(&self) -> Vec<(String, usize, usize)> {
+        self.rejections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 收口：停掉回环线程并返回**出站 model 序列**（按发出顺序）。
+    fn finish(mut self) -> Vec<String> {
+        self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        self.bodies()
+            .iter()
+            .map(|body| {
+                wc_body_model(body)
+                    .unwrap_or_else(|| panic!("请求体必须携带 model 字段；body = {body}"))
+            })
+            .collect()
+    }
+}
+
+/// 模型 id ⇒ 上下文窗口（与 `WcResolver` 同一张表，避免两处口径分叉）。
+fn wc_window_for(model: &str) -> usize {
+    WcResolver::profile(model).0 as usize
+}
+
+/// 请求体里 `messages` 的 token 估算（与实现同一口径：`estimate_native_message_tokens`）。
+fn wc_body_tokens(body: &str) -> Option<usize> {
+    let parsed: serde_json::Value = serde_json::from_str(body).ok()?;
+    let messages = parsed.get("messages")?.as_array()?;
+    Some(
+        messages
+            .iter()
+            .map(crate::agent::compression::estimate_native_message_tokens)
+            .sum(),
+    )
+}
+
+/// 请求体里的 `model`（缺字段 ⇒ `None`，由调用方决定是否 panic）。
+fn wc_body_model(body: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(body).ok()?;
+    parsed.get("model")?.as_str().map(str::to_string)
+}
+
+/// W-C 解析器替身：窗口与 reasoning 能力**随模型而变**（这是本波三条断言的构造基础）。
+///
+/// - `m-wide`：128k 窗口、不支持 reasoning（对照基线，走非 native 流）；
+/// - `m-narrow`：2048 窗口、不支持 reasoning（C1 的收缩目标）；
+/// - `m-think`：128k 窗口、支持 reasoning 且强度参数走 `reasoning_effort`（C3 的旧 provider）；
+/// - `m-plain`：128k 窗口、不支持 reasoning（C3 的降级目标）。
+struct WcResolver {
+    base_url: String,
+}
+
+impl WcResolver {
+    /// (窗口, 是否支持 reasoning, 强度参数形态)
+    fn profile(model: &str) -> (u32, bool, ThinkingParamPattern) {
+        match model {
+            WC_NARROW_MODEL => (WC_NARROW_WINDOW, false, ThinkingParamPattern::None),
+            WC_THINK_MODEL => (WC_WIDE_WINDOW, true, ThinkingParamPattern::EffortStandard),
+            _ => (WC_WIDE_WINDOW, false, ThinkingParamPattern::None),
+        }
+    }
+}
+
+impl ProviderSelectionResolver for WcResolver {
+    fn resolve_provider_selection(
+        &self,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+    ) -> ResolvedProviderSelection {
+        let model = model_id.unwrap_or(WC_WIDE_MODEL).to_string();
+        let (window, supports_reasoning, thinking_param_pattern) = Self::profile(&model);
+        ResolvedProviderSelection {
+            requested_name: provider_id.unwrap_or("p-wc").to_string(),
+            provider_name: provider_id.unwrap_or("p-wc").to_string(),
+            protocol: ProviderProtocol::OpenAiCompletions,
+            base_url: self.base_url.clone(),
+            auth_type: ProviderAuthType::Auto,
+            api_key_env_var: "MODEL_SELECTION_TEST_KEY".to_string(),
+            api_key: Some("test-token".to_string()),
+            model,
+            temperature: 0.2,
+            max_output_tokens: 1024,
+            reasoning_effort: None,
+            reasoning_budget_tokens: None,
+            capabilities: ProviderModelCapabilities {
+                context_window_tokens: Some(window),
+                supports_tools: false,
+                supports_streaming: false,
+                supports_image_input: false,
+                supports_reasoning,
+                ..Default::default()
+            },
+            thinking_param_pattern,
+        }
+    }
+}
+
+/// W-C 事件 sink：记录 (事件名, 完整 payload)。
+///
+/// 与 `WbSink` 的区别只有一处——它保留 payload，因为 C2 要断言「notice 文案里出现了新模型」，
+/// C3 要断言「事件里的 prefix mutation 原因含 ModelSelectionChanged」。只记事件名读不到这两件事。
+struct WcEventSink {
+    events: Mutex<Vec<(String, TurnStreamEvent)>>,
+}
+
+impl WcEventSink {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn events(&self) -> Vec<(String, TurnStreamEvent)> {
+        self.events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn saw(&self, expected: &str) -> bool {
+        self.events()
+            .iter()
+            .any(|(name, _)| name == expected)
+    }
+
+    /// 所有非空 `text` 的 (事件名, 文本)：notice 的观测面（系统消息必须可见且带模型标识）。
+    fn texts(&self) -> Vec<(String, String)> {
+        self.events()
+            .into_iter()
+            .filter_map(|(name, payload)| payload.text.map(|text| (name, text)))
+            .filter(|(_, text)| !text.trim().is_empty())
+            .collect()
+    }
+
+    /// 事件里携带 `PrefixMutationReason::ModelSelectionChanged` 的**事件名**列表。
+    ///
+    /// 走 `build_context_observation.prefix_mutation_reasons`：契约 §3.1 要求强度降级/换模型
+    /// 登记 `ModelSelectionChanged`，而观察块是这条登记唯一的线缆载体。
+    fn events_with_model_selection_changed(&self) -> Vec<String> {
+        self.events()
+            .into_iter()
+            .filter(|(_, payload)| {
+                payload
+                    .build_context_observation
+                    .as_ref()
+                    .is_some_and(|observation| {
+                        observation.prefix_mutation_reasons.contains(
+                            &crate::agent::provider::PrefixMutationReason::ModelSelectionChanged,
+                        )
+                    })
+            })
+            .map(|(name, _)| name)
+            .collect()
+    }
+}
+
+impl TurnEventSink for WcEventSink {
+    fn emit(&self, name: &str, payload: TurnStreamEvent) {
+        self.events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((name.to_string(), payload));
+    }
+}
+
+/// 结构化日志捕获守卫：把 `emit_diagnostic_line` 的落盘 sink 指到临时文件，退出时恢复。
+///
+/// # 为什么需要它
+///
+/// 契约 §3.1 对强度降级的登记口径是「`PrefixMutationReason::ModelSelectionChanged` + 结构化日志」，
+/// §3.2 C3 写的是「日志/事件里有记录」——**日志侧成立即满足契约**。当前实现正是走日志
+/// （`turn:model-selection-reasoning-downgraded ... reason_code=ModelSelectionChanged`），
+/// 事件面没有任何载体。若只断言事件，就会把一条合规实现判红（假红），反过来只断言「turn 没失败」
+/// 又完全测不到登记这件事。所以这里真去读日志文件。
+///
+/// # 全局状态
+///
+/// `set_log_file_path` / `set_console_output` 是进程级开关，故本守卫持一把静态锁串行化自己；
+/// 退出时恢复 console 模式并删临时目录。其它并发用例的诊断行可能也落进本文件，
+/// 因此断言只按**特定子串**过滤，不做「文件里只有这一行」这类脆断言。
+struct WcLogCapture {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prev_console_enabled: bool,
+    log_path: std::path::PathBuf,
+    dir: std::path::PathBuf,
+}
+
+impl WcLogCapture {
+    fn enter(tag: &str) -> Self {
+        static LOCK: Mutex<()> = Mutex::new(());
+        let lock = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev_console_enabled = pony_observability::otel::log::is_console_output_enabled();
+        let dir = std::env::temp_dir().join(format!(
+            "pony-agent-core-model-selection-log-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let log_path = dir.join("pony-agent.log");
+        pony_observability::otel::log::set_log_file_path(&log_path);
+        // 只有静默控制台时诊断行才走落盘 sink（见 `emit_diagnostic_line`）。
+        pony_observability::otel::log::set_console_output(
+            pony_observability::otel::log::ConsoleOutput::Suppressed,
+        );
+        Self {
+            _lock: lock,
+            prev_console_enabled,
+            log_path,
+            dir,
+        }
+    }
+
+    fn logs(&self) -> String {
+        std::fs::read_to_string(&self.log_path).unwrap_or_default()
+    }
+}
+
+impl Drop for WcLogCapture {
+    fn drop(&mut self) {
+        let mode = if self.prev_console_enabled {
+            pony_observability::otel::log::ConsoleOutput::Enabled
+        } else {
+            pony_observability::otel::log::ConsoleOutput::Suppressed
+        };
+        pony_observability::otel::log::set_console_output(mode);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// 一轮带历史与思考强度的输入（provider 留空 ⇒ 走会话级分支，与 B 波同口径）。
+fn wc_turn_input(
+    session: &str,
+    history: Vec<crate::agent::session::TurnHistoryMessage>,
+    reasoning_effort: Option<crate::agent::config::ProviderReasoningEffort>,
+) -> TurnInput {
+    TurnInput {
+        history,
+        reasoning_effort,
+        ..turn_input(session, None)
+    }
+}
+
+/// 构造 `count` 条超限历史：每条带 `wc-c1-history-<序号>` 标记 + 填充正文。
+///
+/// 标记的作用是让「这段历史有没有出现在出站请求体里」在**线上证据**上可判，
+/// 不依赖任何内存字段。200 条约 40k token：大于 32k 的窄窗口、远小于 128k 的宽窗口。
+fn wc_long_history(count: usize) -> Vec<crate::agent::session::TurnHistoryMessage> {
+    (0..count)
+        .map(|index| crate::agent::session::TurnHistoryMessage {
+            role: if index % 2 == 0 { "user" } else { "assistant" }.to_string(),
+            content: format!("wc-c1-history-{index:03} {}", "x".repeat(800)),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// 取出站请求体的 `messages` 数组（缺字段即 panic，失败信息带原文）。
+fn wc_messages(body: &str) -> Vec<serde_json::Value> {
+    let parsed: serde_json::Value = serde_json::from_str(body)
+        .unwrap_or_else(|error| panic!("出站请求体必须是合法 JSON：{error}；body = {body}"));
+    parsed
+        .get("messages")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_else(|| panic!("出站请求体必须携带 messages 数组；body = {body}"))
+}
+
+/// 估算请求体里**历史消息**的 token（只统计带标记的那些，口径与实现同源）。
+fn wc_history_tokens(messages: &[serde_json::Value]) -> usize {
+    messages
+        .iter()
+        .filter(|message| {
+            message
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|text| text.contains("wc-c1-history"))
+        })
+        .map(crate::agent::compression::estimate_native_message_tokens)
+        .sum()
+}
+
+/// 请求体顶层出现思考强度字段的键名（`reasoning_effort` / `reasoning` / `thinking`）。
+///
+/// 三个键覆盖三种既有 wire 形态：OpenAI 标准强度、Responses API 的 `reasoning.effort`、
+/// Anthropic 与 DeepSeek thinking 的 `thinking` 开关。任一出现都说明强度仍被发出。
+fn wc_strength_keys(body: &str) -> Vec<String> {
+    let parsed: serde_json::Value = serde_json::from_str(body)
+        .unwrap_or_else(|error| panic!("出站请求体必须是合法 JSON：{error}；body = {body}"));
+    ["reasoning_effort", "reasoning", "thinking"]
+        .into_iter()
+        .filter(|key| parsed.get(*key).is_some())
+        .map(str::to_string)
+        .collect()
+}
+
+/// C1（契约 §3.2 C1/C2 + §3.3 CA1）：切到**窗口更小**的模型 ⇒ 历史按新窗口裁剪，且请求不 400。
+///
+/// # 为什么这样构造
+///
+/// 128k 窗口的 `m-wide` 先完整发出 200 条历史（≈40k token）；工具执行期用户切到 32k 窗口的
+/// `m-narrow`，hop 边界重解析后 hop2 若把同一份历史原样带上，就必然超出新窗口。
+///
+/// 回环服务按**真实上游语义**工作：先按请求体自己的 `model` 查窗口，token 估算超了就回 400。
+/// 因此「不裁剪」不是「恰好没 400」，而是真的会被拒——这条断言不会平凡成立。
+///
+/// # 防假绿
+///
+/// 另加三条**线上证据**：① hop1 出站请求体里历史 token 估算 > 32k（真的超了新窗口）；
+/// ② hop2 出站请求体里**找不到最早那条历史标记**且 messages 条数严格小于 hop1（裁剪真的发生了）；
+/// ③ 回环服务的 400 计数为 0（没有被拒过）。
+#[test]
+fn c1_shrinking_window_trims_history_and_turn_still_succeeds() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：首跳 128k 窗口，工具执行时切到 32k 窗口
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    registry.set_pending(SESSION_A, sel("p-wc", WC_WIDE_MODEL));
+    let provider = WcWindowLoopback::start(vec![
+        wb_tool_decision(),
+        wb_final_answer("小窗口模型已完成本跳。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(WcResolver {
+            base_url: provider.base_url.clone(),
+        }),
+        Box::new(SwitchingToolExecutor {
+            registry: Arc::clone(&registry),
+            session: SESSION_A.to_string(),
+            next: sel("p-wc", WC_NARROW_MODEL),
+        }),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WcEventSink::new();
+    let history = wc_long_history(200);
+
+    // Act
+    runtime.start_turn_stream(
+        &sink,
+        "turn-wc-c1".to_string(),
+        wc_turn_input(SESSION_A, history, None),
+    );
+    let bodies = provider.bodies();
+    let rejections = provider.rejections();
+    let models = provider.finish();
+
+    // Assert 1：两跳都真的发出去了，且第二跳确实换成了小窗口模型
+    assert_eq!(
+        models,
+        vec![WC_WIDE_MODEL.to_string(), WC_NARROW_MODEL.to_string()],
+        "C1: 本用例必须产生「大窗口首跳 + 小窗口 followup」两次真实出站，实际 = {models:?}"
+    );
+    let hop1 = wc_messages(&bodies[0]);
+    let hop2 = wc_messages(&bodies[1]);
+
+    // Assert 2（前置）：超限历史真的进了 hop1 的请求体——否则后续「被裁掉」无意义
+    assert!(
+        bodies[0].contains("wc-c1-history-000"),
+        "C1 前置：hop1 出站请求体必须带上最早那条历史（否则本用例构造的超限历史没生效）"
+    );
+    let hop1_history_tokens = wc_history_tokens(&hop1);
+    assert!(
+        hop1_history_tokens > WC_NARROW_WINDOW as usize,
+        "C1 前置：hop1 携带的历史必须超出新窗口 {WC_NARROW_WINDOW}，实际估算 = {hop1_history_tokens} token"
+    );
+
+    // Assert 3（核心 · 不 400）：回环服务按真实上游语义拒收超窗口请求，本次一个都没有
+    assert!(
+        rejections.is_empty(),
+        "C1: 上游按真实语义拒收超窗口请求（400 context_length_exceeded），本次不得出现被拒；\
+         实际被拒 = {rejections:?}（若 hop2 出现 m-narrow，说明小窗口模型收到了超限历史）"
+    );
+
+    // Assert 4（核心 · 裁剪真的发生）：hop2 不得再带上最早那条历史，且条数严格变少
+    assert!(
+        !bodies[1].contains("wc-c1-history-000"),
+        "C1: 切到 {WC_NARROW_WINDOW} 窗口后，hop2 出站请求体仍带着最早那条历史 ⇒ 没有按新窗口裁剪\
+         （不裁剪只是「这次恰好没 400」，不是本契约要的连续性保障）"
+    );
+    assert!(
+        hop2.len() < hop1.len(),
+        "C1: hop2 的 messages 条数必须严格小于 hop1（裁剪的可观测证据）；实际 hop1={} hop2={}",
+        hop1.len(),
+        hop2.len()
+    );
+
+    // Assert 5（核心 · 契约原文口径）：**整份** hop2 请求体的 token 估算必须落进新窗口。
+    //
+    // 这一条直接对应契约 §3.2 C1 的字面要求（「断言发送的 messages token 估算 ≤ 新窗口」），
+    // 也是唯一能抓住「只删了几条、总量仍超窗口」这类半吊子裁剪的断言。
+    let hop2_tokens: usize = hop2
+        .iter()
+        .map(crate::agent::compression::estimate_native_message_tokens)
+        .sum();
+    assert!(
+        hop2_tokens <= WC_NARROW_WINDOW as usize,
+        "C1: hop2 请求体整体 token 估算必须 ≤ 新窗口 {WC_NARROW_WINDOW}（契约 §3.2 C1 原文），\
+         实际 = {hop2_tokens} token（消息数 {}）",
+        hop2.len()
+    );
+
+    // Assert 6（防过度裁剪）：最近的历史必须**留下**——裁剪是「丢最旧」，不是「清空历史」。
+    //
+    // 没有这条的话，一个「把历史全删了」的实现也能满足上面所有断言（token 当然 ≤ 窗口），
+    // 而它会把跨模型连续性彻底毁掉：新模型对刚才聊过什么一无所知。
+    assert!(
+        bodies[1].contains("wc-c1-history-199"),
+        "C1: 裁剪必须是「丢最旧、留最新」，hop2 请求体不得连最近一条历史（wc-c1-history-199）都丢掉\
+         （清空历史会毁掉跨模型连续性）"
+    );
+
+    // Assert 7：turn 正常收口，没有被上游 400 拖成 failed
+    assert!(
+        sink.saw("turn:completed"),
+        "C1: 裁剪后本轮必须正常完成（未观察到 turn:completed）"
+    );
+    assert!(
+        !sink.saw("turn:failed"),
+        "C1: 换到更小窗口不得把本轮打成 failed（观察到 turn:failed）"
+    );
+}
+
+/// C2（契约 §3.2 C4）：换绑成功后必须向用户发出一条可识别的 notice，且文案含**新模型**标识。
+///
+/// # 观测面
+///
+/// 事件 sink 的非空 `text`。判据刻意宽松（只要求「有一条文本类事件提到新模型」），
+/// 因为契约 §3.1 只规定 notice 复用既有 system notice 通道、文案为「下一条消息使用 <model>」，
+/// **没有**钉死事件名。反向的严格性由下面那条「未换绑不得有 notice」用例承担。
+#[test]
+fn c2_switch_emits_notice_naming_the_new_model() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：首跳 m-wide，工具执行时切到 m-narrow
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    registry.set_pending(SESSION_A, sel("p-wc", WC_WIDE_MODEL));
+    let provider = WbTurnLoopback::start(vec![
+        wb_tool_decision(),
+        wb_final_answer("切换后的模型完成了 followup。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(WcResolver {
+            base_url: provider.base_url.clone(),
+        }),
+        Box::new(SwitchingToolExecutor {
+            registry: Arc::clone(&registry),
+            session: SESSION_A.to_string(),
+            next: sel("p-wc", WC_NARROW_MODEL),
+        }),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WcEventSink::new();
+
+    // Act
+    runtime.start_turn_stream(
+        &sink,
+        "turn-wc-c2".to_string(),
+        wc_turn_input(SESSION_A, Vec::new(), None),
+    );
+    let models = provider.finish();
+
+    // Assert 1（前置）：切换真的发生了，否则 notice 无从谈起
+    assert_eq!(
+        models,
+        vec![WC_WIDE_MODEL.to_string(), WC_NARROW_MODEL.to_string()],
+        "C2 前置：本用例必须真实完成「m-wide → m-narrow」的 hop 边界切换，实际 = {models:?}"
+    );
+
+    // Assert 2（核心）：存在一条**非正文通道**的文本类事件提到新模型 ⇒ notice 对用户可见。
+    //
+    // 为什么要排除 `turn:delta` / `turn:output_end`：那是模型自己产出的正文通道。若只要求
+    // 「某条文本含 m-narrow」，模型在回答里复述一遍模型名就会让本条假绿——而用户其实什么
+    // 提示都没收到。notice 必须走正文之外的通道（系统消息/切换事件）才算数。
+    let texts = sink.texts();
+    let notice_candidates: Vec<&(String, String)> = texts
+        .iter()
+        .filter(|(name, _)| name != "turn:delta" && name != "turn:output_end")
+        .filter(|(_, text)| text.contains(WC_NARROW_MODEL))
+        .collect();
+    assert!(
+        !notice_candidates.is_empty(),
+        "C2: 换绑成功后必须在正文之外发出 notice，且文案含新模型 {WC_NARROW_MODEL}（供 UI 直接呈现）；\
+         实际全部文本类事件 = {texts:?}"
+    );
+}
+
+/// C2 反向（契约 §3.2 C5 零副作用锁）：**未换绑**的 turn 不得发出 notice。
+///
+/// # 为什么这条不可省
+///
+/// 「切换时发 notice」很容易顺手写成「每个 turn 都播报当前模型」，那会让每次对话都多一条
+/// 噪声系统消息。本用例断言：会话级选择与首跳实际使用的完全一致时，任何文本类事件都不得
+/// 出现模型标识；同时 `ModelSelectionChanged` 这条 prefix mutation 登记也不得出现
+/// （未换模型 ⇒ 前缀在模型维度完全可复现，登记它就是伪造事实）。
+#[test]
+fn c2_unchanged_selection_emits_no_notice_and_no_model_selection_changed_reason() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：registry 里的选择与首跳实际使用的完全一致（pending 存在但不构成「变化」）
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    registry.set_pending(SESSION_A, sel("p-wc", WC_WIDE_MODEL));
+    let provider = WbTurnLoopback::start(vec![
+        wb_tool_decision(),
+        wb_final_answer("同一模型继续完成。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(WcResolver {
+            base_url: provider.base_url.clone(),
+        }),
+        // 无写入的普通工具执行器：全程 selection 不变
+        Box::new(ListFilesToolExecutor),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WcEventSink::new();
+
+    // Act
+    runtime.start_turn_stream(
+        &sink,
+        "turn-wc-c2-reverse".to_string(),
+        wc_turn_input(SESSION_A, Vec::new(), None),
+    );
+    let models = provider.finish();
+
+    // Assert 1（前置）：确实是「没切换」的两跳（两跳同模型）
+    assert_eq!(
+        models,
+        vec![WC_WIDE_MODEL.to_string(), WC_WIDE_MODEL.to_string()],
+        "C2 反向前置：未换绑的轮次两跳必须是同一模型，实际 = {models:?}"
+    );
+
+    // Assert 2（核心）：没有任何文本类事件提到模型 ⇒ 没发 notice
+    let texts = sink.texts();
+    let leaked: Vec<(String, String)> = texts
+        .into_iter()
+        .filter(|(_, text)| text.contains(WC_WIDE_MODEL) || text.contains(WC_NARROW_MODEL))
+        .collect();
+    assert!(
+        leaked.is_empty(),
+        "C2 反向：未换绑的轮次不得发出任何带模型标识的 notice（零行为变更），实际 = {leaked:?}"
+    );
+
+    // Assert 3：未换模型不得登记 ModelSelectionChanged（否则前缀失效归因被伪造）
+    let mutated = sink.events_with_model_selection_changed();
+    assert!(
+        mutated.is_empty(),
+        "C2 反向：未换绑的轮次不得出现 ModelSelectionChanged 登记，实际出现在事件 = {mutated:?}"
+    );
+}
+
+/// C3（契约 §3.1 强度降级 + §3.2 C3）：切到不支持 reasoning 的 provider ⇒ 出站请求体不再带强度字段，
+/// turn 正常完成，且降级被登记为 `ModelSelectionChanged`。
+///
+/// # 三层断言的分工（哪层是真红相）
+///
+/// 1. hop1 出站请求体带 `reasoning_effort: "max"`——前置，证明旧 provider 确实在发强度；
+/// 2. hop2 出站请求体**没有**任何强度字段——wire 层降级，这一层在现状下可能已成立
+///    （强度字段由新 provider 的 selection 决定），因此它不是本用例的红相来源；
+/// 3. 登记面（日志 **或** 事件里出现 `ModelSelectionChanged`）——契约 §3.1 明确要求「降级并登记」，
+///    这是现状**未落地**的那一半，也是本用例的红相来源。
+#[test]
+fn c3_switching_to_non_reasoning_provider_drops_effort_and_records_model_selection_changed() {
+    let _guard = TestRuntimeGuard::new();
+    // 日志捕获必须在**发请求之前**接上，否则降级那行诊断不会落进本用例的文件。
+    let log_capture = WcLogCapture::enter("c3");
+    // Arrange：首跳 m-think（支持 reasoning、强度走 reasoning_effort），工具执行时切到 m-plain
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    registry.set_pending(SESSION_A, sel("p-wc", WC_THINK_MODEL));
+    let provider = WbTurnLoopback::start(vec![
+        wb_tool_decision(),
+        wb_final_answer("不支持 reasoning 的模型完成了 followup。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(WcResolver {
+            base_url: provider.base_url.clone(),
+        }),
+        Box::new(SwitchingToolExecutor {
+            registry: Arc::clone(&registry),
+            session: SESSION_A.to_string(),
+            next: sel("p-wc", WC_PLAIN_MODEL),
+        }),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WcEventSink::new();
+
+    // Act：显式要求最高强度（`max`），旧 provider 支持 ⇒ 必须真的发出去
+    runtime.start_turn_stream(
+        &sink,
+        "turn-wc-c3".to_string(),
+        wc_turn_input(
+            SESSION_A,
+            Vec::new(),
+            Some(crate::agent::config::ProviderReasoningEffort::Max),
+        ),
+    );
+    let bodies = provider.bodies();
+    let models = provider.finish();
+
+    // Assert 1（前置）：切换真的发生
+    assert_eq!(
+        models,
+        vec![WC_THINK_MODEL.to_string(), WC_PLAIN_MODEL.to_string()],
+        "C3 前置：本用例必须真实完成「m-think → m-plain」的 hop 边界切换，实际 = {models:?}"
+    );
+
+    // Assert 2（前置）：hop1 的强度字段真的发出去了（否则「hop2 没有」毫无意义）
+    let hop1_strength = wc_strength_keys(&bodies[0]);
+    assert!(
+        hop1_strength.contains(&"reasoning_effort".to_string()),
+        "C3 前置：支持 reasoning 的旧 provider 必须在请求体里发出 reasoning_effort，实际顶层强度键 = {hop1_strength:?}；\
+         body = {}",
+        bodies[0]
+    );
+    let hop1_body: serde_json::Value = serde_json::from_str(&bodies[0]).expect("hop1 请求体是 JSON");
+    assert_eq!(
+        hop1_body
+            .get("reasoning_effort")
+            .and_then(serde_json::Value::as_str),
+        Some("max"),
+        "C3 前置：hop1 发出的强度必须是用户显式要求的 max"
+    );
+
+    // Assert 3（核心 · wire 层）：切到不支持 reasoning 的 provider 后，强度字段必须消失
+    let hop2_strength = wc_strength_keys(&bodies[1]);
+    assert!(
+        hop2_strength.is_empty(),
+        "C3: 新 provider 不支持 reasoning ⇒ hop2 出站请求体不得携带任何强度字段，实际 = {hop2_strength:?}；\
+         body = {}",
+        bodies[1]
+    );
+
+    // Assert 4：强度不兼容不得把本轮打成 400/failed
+    assert!(
+        sink.saw("turn:completed"),
+        "C3: 强度降级后本轮必须正常完成（未观察到 turn:completed）"
+    );
+    assert!(
+        !sink.saw("turn:failed"),
+        "C3: 强度不兼容不得把本轮打成 failed（观察到 turn:failed）"
+    );
+
+    // Assert 5（核心 · 登记面）：契约 §3.1「降级并登记」+ §3.2 C3「日志/事件里有 ModelSelectionChanged」。
+    //
+    // 口径是**二选一**：结构化日志里有，或事件观察块里有，任一成立即满足契约。当前实现走日志，
+    // 因此这里同时读日志文件与事件 sink，两侧都读不到才判红（真失败 = 降级完全没留痕）。
+    let event_mutated = sink.events_with_model_selection_changed();
+    let logs = log_capture.logs();
+    let logged_downgrade = logs.lines().any(|line| {
+        line.contains("model-selection-reasoning-downgraded")
+            && line.contains("ModelSelectionChanged")
+    });
+    assert!(
+        logged_downgrade || !event_mutated.is_empty(),
+        "C3: 换 provider 导致的强度降级必须留下 PrefixMutationReason::ModelSelectionChanged 记录\
+         （契约 §3.1「降级并登记」/ §3.2 C3「日志或事件里有记录」）。\
+         日志里未找到 `model-selection-reasoning-downgraded ... ModelSelectionChanged`，\
+         事件里也未找到该原因；事件携带该原因的事件 = {event_mutated:?}；日志尾 = {}",
+        logs.lines().rev().take(8).collect::<Vec<_>>().join(" | ")
+    );
+}
