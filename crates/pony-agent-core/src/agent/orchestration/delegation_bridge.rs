@@ -314,6 +314,7 @@ mod tests {
                             protocol: Some(ProviderProtocol::OpenAiResponses),
                             base_url: None,
                             tier: Some(ModelTier::Light),
+                            note: None,
                             capabilities: make_caps(false, false, false),
                         },
                         ProviderModelConfig {
@@ -328,6 +329,7 @@ mod tests {
                             protocol: Some(ProviderProtocol::OpenAiResponses),
                             base_url: None,
                             tier: Some(ModelTier::Advanced),
+                            note: None,
                             capabilities: make_caps(true, true, true),
                         },
                     ],
@@ -347,6 +349,7 @@ mod tests {
                         protocol: Some(ProviderProtocol::OpenAiResponses),
                         base_url: None,
                         tier: Some(ModelTier::Standard),
+                        note: None,
                         capabilities: make_caps(true, false, false),
                     }],
                 ),
@@ -365,6 +368,7 @@ mod tests {
                         protocol: Some(ProviderProtocol::OpenAiResponses),
                         base_url: None,
                         tier: Some(ModelTier::Light),
+                        note: None,
                         capabilities: make_caps(false, false, false),
                     }],
                 ),
@@ -383,6 +387,7 @@ mod tests {
                         protocol: Some(ProviderProtocol::OpenAiResponses),
                         base_url: None,
                         tier: Some(ModelTier::Standard),
+                        note: None,
                         capabilities: make_caps(true, false, false),
                     }],
                 ),
@@ -583,10 +588,10 @@ mod tests {
         .with_delegation_pool(Some(lead_ctx.clone()));
 
         let norm = content.normalized_prefix(None, ProviderMessage::user("hi"));
-        assert!(norm.iter().any(|m| m.content.contains("[Delegation Model Pool]")));
+        assert!(norm.iter().any(|m| m.content.contains("[Smart Route Pool]")));
         let native = content.native_prefix(None, json!({"role": "user", "content": "hi"}));
         assert!(native
             .iter()
-            .any(|m| m["content"].as_str().unwrap_or("").contains("[Delegation Model Pool]")));
+            .any(|m| m["content"].as_str().unwrap_or("").contains("[Smart Route Pool]")));
     }
 }

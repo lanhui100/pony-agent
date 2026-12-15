@@ -303,7 +303,7 @@ use self::view_models::format_session_row_time;
 pub use self::model_window_editor::ModelWindowEditState;
 // 模型面板列表的唯一构建入口：窗口徽标 / 声明来源随行携带，
 // 四个「打开或刷新面板」的路径共用它（各写一份就会有一半行缺字段）。
-use self::model_window_editor::model_items_for_provider;
+pub use self::model_window_editor::{model_items_for_provider, smart_route_model_items};
 
 pub use protocol::*;
 

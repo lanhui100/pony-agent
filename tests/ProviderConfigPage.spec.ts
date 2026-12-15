@@ -685,4 +685,49 @@ describe("ProviderConfigPage hierarchical layout (ADR 0013)", () => {
     // 回落到下一个提供商的视图
     expect(wrapper.get("section h2").text()).toBe("Beta");
   });
+
+  it("opens Smart Route overview panel even when model list accordion is collapsed and allows removing entries", async () => {
+    seedRegistry();
+    const store = useProviderStore();
+    store.delegationPool = ["provider-alpha/model-a1", "provider-beta/model-b1"];
+    if (store.registry) {
+      store.registry.delegationPool = [...store.delegationPool];
+    }
+    const wrapper = await mountProviderPage();
+
+    // 默认态模型列表折叠（modelSectionOpen = false），点击「智选总览」仍应直接可见且不困在 0fr 容器内
+    expect(wrapper.get('[data-testid="model-list-body"]').attributes("data-open")).toBe("false");
+    await wrapper.get('[data-testid="smart-route-overview-toggle"]').trigger("click");
+    const panel = wrapper.get('[data-testid="smart-route-overview-panel"]');
+    expect(panel.exists()).toBe(true);
+    expect(panel.text()).toContain("Alpha One");
+    expect(panel.text()).toContain("Beta Solo");
+    // 面板不在 #model-list-body 内部
+    expect(wrapper.get('[data-testid="model-list-body"]').find('[data-testid="smart-route-overview-panel"]').exists()).toBe(false);
+
+    // 逐个移出直到空态
+    const removeButtons = panel.findAll("button");
+    expect(removeButtons.length).toBe(2);
+    await removeButtons[0]!.trigger("click");
+    await Promise.resolve();
+    await wrapper.get('[data-testid="smart-route-overview-panel"] button').trigger("click");
+    await Promise.resolve();
+    expect(wrapper.get('[data-testid="smart-route-overview-panel"]').text()).toContain("尚未加入任何智选模型");
+  });
+
+  it("saves normalized model note without UTF-16 maxlength truncation", async () => {
+    seedRegistry();
+    const wrapper = await mountProviderPage();
+
+    await wrapper.get('[data-testid="model-row-edit-model-a1"]').trigger("click");
+    const noteInput = wrapper.get('[data-testid="model-note-input-edit"]');
+    expect(noteInput.attributes("maxlength")).toBeUndefined();
+    await noteInput.setValue("  🚀 前端与样式强，响应快  ");
+    await wrapper.get('[data-testid="model-edit-save-model-a1"]').trigger("click");
+    await Promise.resolve();
+
+    const store = useProviderStore();
+    const updated = store.registry?.providers[0]?.models.find((m) => m.id === "model-a1");
+    expect(updated?.note).toBe("🚀 前端与样式强，响应快");
+  });
 });

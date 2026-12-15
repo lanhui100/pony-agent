@@ -1594,3 +1594,14 @@ note: >-
       三条真值断言），并同步 `running_status_visibility_tests.rs`、`tests/tui_suite/tui_task_visibility.rs`、
       `tests/tui_suite/tui_process_fold_acceptance.rs` 与 `tools/tui-audit/checks.py` 的正则口径。
       提交信息须带 [decl-change-approved]。
+  【归属登记（2026-12-15）｜智选（Smart Route）模型等级自动推断、简短备注与跨端配置交互（ADR：.agents/notes/implemented/feature/2026-12-15-smart-route-model-tier-and-note.md）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次仅在本地配置模型（`providers.json` 新增可选 `note` 字段，
+  `delegation_pool` 键名保持兼容）、纯函数分层推断（`infer_model_tier` / `normalize_model_note`）、Lead 提示词渲染
+  （`[Smart Route Pool]`）及 TUI/桌面端本地配置视图上迭代，无新增网络出口、后台任务、LLM 调用通道或新异常边界；
+  不新增收口点，不伪造 /metrics。
+  (1) 四维归属不变：tracing / issues 仍 applicable（落点不变），metrics / logs 维持结构性 N-A。
+  (2) 行为门落在跨端单测与验收测试：`pony-protocol`（`delegation::tests`）、`pony-provider`（`delegation::tests` +
+      `model_window::tests`）、`pony-agent-core`（`delegation_bridge::tests`）、`pony-tui`（`model_window_editor_tests` +
+      `tui_six_fixes_acceptance` 跨提供商 `Ctrl+D`/`Enter`/`Preferred` 钳位回归）及前端 `provider-tier.spec.ts` /
+      `ProviderConfigPage.spec.ts`。
+  提交信息须带 [decl-change-approved]。

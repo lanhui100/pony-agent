@@ -934,6 +934,7 @@ fn test_resolver_registry_first_for_ponyllm() {
             protocol: Some(ProviderProtocol::OpenAiCompletions),
             base_url: None,
             tier: None,
+            note: None,
             capabilities: Default::default(),
         }],
         selected_model_id: Some("custom-model".to_string()),

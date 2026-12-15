@@ -530,7 +530,7 @@ fn model_panel_ctrl_p_toggles_delegation_pool_and_renders_tier_badge() {
     state.mode = tui::InteractionMode::SelectingModel;
     state.selected_model_index = 0;
 
-    // Ctrl+P 加入委派池，使用限定名 provider/model 落盘
+    // Ctrl+P 加入智选池，使用限定名 provider/model 落盘
     assert!(tui::apply_model_panel_shortcut(
         &mut state,
         &key(KeyCode::Char('p'), KeyModifiers::CONTROL),
@@ -545,11 +545,11 @@ fn model_panel_ctrl_p_toggles_delegation_pool_and_renders_tier_badge() {
         vec!["provider-openai/gpt-mini".to_string()]
     );
 
-    // 渲染应同时展示等级徽标「轻量」和「委派池」徽标
+    // 渲染应同时展示等级徽标「轻量」和「智选」徽标
     let buf = screen(&mut state, 120, 40);
     let rendered = line_texts(&buf).join("\n");
     assert!(rendered.contains("轻量"), "模型面板应展示分层等级徽标");
-    assert!(rendered.contains("委派池"), "模型面板应展示委派池徽标");
+    assert!(rendered.contains("智选"), "模型面板应展示智选徽标");
 
     // 模拟外部同时存在裸名与限定名，再次 Ctrl+P 移出时两类条目应一并清理
     store
@@ -574,5 +574,153 @@ fn model_panel_ctrl_p_toggles_delegation_pool_and_renders_tier_badge() {
         &key(KeyCode::Char('p'), KeyModifiers::CONTROL),
         &store,
     ));
+    let _ = std::fs::remove_file(&path);
+}
+
+
+#[test]
+fn smart_route_view_ctrl_d_sets_target_provider_default_and_enter_updates_window() {
+    let path = std::env::temp_dir().join(format!(
+        "pony-tui-smart-route-cross-provider-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    std::fs::write(
+        &path,
+        r#"{
+          "selected_provider_id": "prov-a",
+          "delegation_pool": ["prov-a/shared-id", "prov-b/shared-id"],
+          "providers": [
+            {
+              "id": "prov-a",
+              "name": "Provider A",
+              "protocol": "openai-responses",
+              "base_url": "https://a.example.com/v1",
+              "api_key_env_var": "TEST_API_KEY_A",
+              "selected_model_id": "shared-id",
+              "models": [
+                {
+                  "id": "shared-id",
+                  "name": "Shared A",
+                  "model": "gpt-4.1-mini",
+                  "temperature": 0.7,
+                  "maxOutputTokens": 16000,
+                  "capabilities": { "contextWindowTokens": 128000 }
+                }
+              ]
+            },
+            {
+              "id": "prov-b",
+              "name": "Provider B",
+              "protocol": "openai-responses",
+              "base_url": "https://b.example.com/v1",
+              "api_key_env_var": "TEST_API_KEY_B",
+              "selected_model_id": "shared-id",
+              "models": [
+                {
+                  "id": "shared-id",
+                  "name": "Shared B",
+                  "model": "gpt-5.4",
+                  "temperature": 0.7,
+                  "maxOutputTokens": 16000,
+                  "capabilities": { "contextWindowTokens": 400000 }
+                }
+              ]
+            }
+          ]
+        }"#,
+    )
+    .expect("seed two providers");
+    let store = ProviderRegistryStore::with_path(path.clone());
+    let view = store.load_view();
+
+    let mut state = tui::TuiState::default();
+    state.current_provider_id = "prov-a".to_string();
+    state.model = "shared-id".to_string();
+    state.context_window_tokens = 128_000;
+    tui::sync_model_preferences_from_view(&mut state, &view);
+    state.model_list = tui::model_items_for_provider(&store, "prov-a");
+    state.smart_route_items = tui::smart_route_model_items(&store);
+    state.mode = tui::InteractionMode::SelectingModel;
+    state.model_panel_filter = tui::ModelPanelFilter::SmartRoute;
+
+    // SmartRoute 按高阶(prov-b/gpt-5.4) -> 轻量(prov-a/gpt-4.1-mini) 排序，索引 0 为 prov-b
+    assert_eq!(state.smart_route_items.len(), 2);
+    assert_eq!(state.smart_route_items[0].provider_id, "prov-b");
+    state.selected_model_index = 0;
+
+    // Ctrl+D 必须把 prov-b 设为默认提供商，而不是写错到 prov-a
+    assert!(tui::apply_model_panel_shortcut(
+        &mut state,
+        &key(KeyCode::Char('d'), KeyModifiers::CONTROL),
+        &store,
+    ));
+    let after = store.load_view();
+    assert_eq!(after.selected_provider_id.as_deref(), Some("prov-b"));
+    assert_eq!(state.current_provider_id, "prov-b");
+    assert_eq!(state.default_provider_id.as_deref(), Some("prov-b"));
+    assert_eq!(state.context_window_tokens, 400_000);
+
+    // 切回索引 1 (prov-a) 按 Enter 切换模型应同步更新 provider 与 context_window_tokens
+    state.selected_model_index = 1;
+    let picked = state.select_current_model();
+    assert!(picked.is_some());
+    assert_eq!(state.current_provider_id, "prov-a");
+    assert_eq!(state.context_window_tokens, 128_000);
+
+    // 空智选视图下 Enter 应返回 None，不触发伪造切换消息
+    state.smart_route_items.clear();
+    state.mode = tui::InteractionMode::SelectingModel;
+    state.model_panel_filter = tui::ModelPanelFilter::SmartRoute;
+    state.selected_model_index = 0;
+    assert!(state.select_current_model().is_none());
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn preferred_view_ctrl_f_removing_last_item_clamps_selected_index() {
+    let path = std::env::temp_dir().join(format!(
+        "pony-tui-preferred-clamp-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let store = seed_test_registry(&path);
+    store.toggle_preferred_model("gpt-4o").expect("prefer 1");
+    store.toggle_preferred_model("gpt-mini").expect("prefer 2");
+    let view = store.load_view();
+
+    let mut state = tui::TuiState::default();
+    state.current_provider_id = "provider-openai".to_string();
+    tui::sync_model_preferences_from_view(&mut state, &view);
+    state.model_list = vec![model("gpt-4o", "GPT-4o"), model("gpt-mini", "GPT Mini")];
+    state.mode = tui::InteractionMode::SelectingModel;
+    state.model_panel_filter = tui::ModelPanelFilter::Preferred;
+    state.selected_model_index = 1; // 选中末尾项 gpt-mini
+
+    // 在 Preferred 视图移出末尾项，索引应自动钳位到 0（剩余唯一项）而不是停在越界索引 1
+    assert!(tui::apply_model_panel_shortcut(
+        &mut state,
+        &key(KeyCode::Char('f'), KeyModifiers::CONTROL),
+        &store,
+    ));
+    assert_eq!(tui::model_panel_len(&state), 1);
+    assert_eq!(state.selected_model_index, 0);
+    assert_eq!(
+        tui::model_panel_item_at(&state, state.selected_model_index)
+            .map(|m| m.id)
+            .as_deref(),
+        Some("gpt-4o")
+    );
+
+    // 继续移出最后一项，索引归零
+    assert!(tui::apply_model_panel_shortcut(
+        &mut state,
+        &key(KeyCode::Char('f'), KeyModifiers::CONTROL),
+        &store,
+    ));
+    assert_eq!(tui::model_panel_len(&state), 0);
+    assert_eq!(state.selected_model_index, 0);
+
     let _ = std::fs::remove_file(&path);
 }

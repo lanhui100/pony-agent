@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::tui::{
     AddingProviderStep, ArchiveToggle, AskSubmitVerdict, ChatMessage, InteractionMode, MessageRole,
     NextQuestion, PermissionChoice, ProviderRegistryStore, SelectionReset,
-    UiEvent, apply_approval_decision, apply_model_panel_shortcut, ask_answer_values,
+    UiEvent, apply_approval_decision, apply_model_panel_shortcut, apply_model_panel_tier_cycle, ask_answer_values,
     ask_selected_index, ask_submit_verdict, dispatch_approval_resume, enter_teammate_session,
     highlighted_session_id, model_items_for_provider, now_epoch_ms, persist_tui_preferences,
     plan_mode_consumes_key, refresh_session_selector, report_control_request_error,
@@ -207,11 +207,20 @@ if ctx.state.mode == InteractionMode::SelectingModel {
         &key,
         &registry_store,
     ) {
+        ctx.dirty = true;
         return KeyFlow::ContinueLoop;
     }
     match key.code {
         KeyCode::Esc => {
             ctx.state.cancel_model_selector();
+        }
+        KeyCode::Tab => {
+            ctx.state.cycle_model_panel_filter();
+            ctx.dirty = true;
+        }
+        KeyCode::Char('t' | 'T') => {
+            apply_model_panel_tier_cycle(&mut ctx.state, &registry_store);
+            ctx.dirty = true;
         }
         KeyCode::Up => {
             ctx.state.prev_model();
@@ -220,12 +229,13 @@ if ctx.state.mode == InteractionMode::SelectingModel {
             ctx.state.next_model();
         }
         KeyCode::Enter => {
-            ctx.state.select_current_model();
-            ctx.state.messages.push(ChatMessage {
-                role: MessageRole::System,
-                content: format!("已切换模型为: {}", ctx.state.model),
-                timestamp_ms: now_epoch_ms(),
-            });
+            if ctx.state.select_current_model().is_some() {
+                ctx.state.messages.push(ChatMessage {
+                    role: MessageRole::System,
+                    content: format!("已切换模型为: {}", ctx.state.model),
+                    timestamp_ms: now_epoch_ms(),
+                });
+            }
         }
         // wave-35b：面板内 `r`/`R` 对当前 provider 无条件重新远程拉取
         //（线程化，面板保持；不受 is_streaming 影响——分支先于流式守卫）。
