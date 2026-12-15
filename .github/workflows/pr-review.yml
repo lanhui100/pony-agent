@@ -164,6 +164,8 @@ jobs:
     permissions:
       contents: read
       issues: write
+      # 发布审核结论评论走 PR issue-comments，缺 pull-requests: write 会 403 Resource not accessible by integration
+      pull-requests: write
     # 条件（任一成立即审查）：
     #   0) `!cancelled()` 必须显式写：不含状态函数的 job `if` 会被 GitHub 隐式套一层
     #      `success()`，那样 needs.review-scope 一失败本 job 就被 skip，下面那些兜底分支
