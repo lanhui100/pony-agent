@@ -3,8 +3,9 @@ use super::*;
 use crate::agent::skill_invocation as skill_inv;
 use crate::agent::turn_flow::emit_stream_failed_attributed;
 // claim_failed_terminal 迁至 `turn_control`（终态闸门与其状态机同住），调用点保持不变。
-use super::stream_support::flush_tail_delta_frames;
+use super::stream_support::{drain_next_tool_calls, flush_tail_delta_frames};
 use super::turn_control::claim_failed_terminal;
+use super::turn_prep::{HopBoundaryCtx, HopRebindSlot};
 
 /// wave-64 R2：流式决策因用户停止而中断、取消终态已在 fallback 之前派发时的控制流哨兵。
 ///
@@ -707,21 +708,12 @@ impl AgentRuntime {
             }};
         }
 
-        // W-B（契约 §2.2）：hop 边界可换绑的 provider 槽位。
-        //
-        // 不改 `provider` 参数签名（会传染全部调用方与 11 处使用点），改为「Option 槽位 +
-        // 按段遮蔽」：`None` ⇒ 从未换绑，逐字沿用入参。工具段在换绑点之前、followup 段在
-        // 之后，两段引用互不重叠，换绑赋值因此不与活引用打架。
-        let mut hop_provider: Option<ProviderManager> = None;
-        let mut hop_provider_meta: Option<ProviderEventMeta> = None;
-        let mut hop_applied_selection: Option<crate::agent::model_selection::ModelSelection> = None;
-        // 遮蔽之后仍需「从未换绑时的基线」句柄。
-        let turn_provider: &ProviderManager = provider;
-        let turn_provider_meta: &ProviderEventMeta = provider_meta;
+        // W-B（契约 §2.2）：换绑槽位承载 hop 边界的 provider 替换，未换绑时逐字沿用入参。
+        let mut hop_rebind = HopRebindSlot::new(provider, provider_meta);
 
         loop {
             // 工具执行段（该段不使用 meta）。
-            let provider: &ProviderManager = hop_provider.as_ref().unwrap_or(turn_provider);
+            let provider: &ProviderManager = hop_rebind.provider();
             accumulated_turn_text.push_str(&current_assistant_output_text);
             control.set_turn_partial_text(turn_id, accumulated_turn_text.as_str());
             // ── 1) 执行本 hop 的**整批**调用（段内可并发；规划与引擎接线见 `batch_plan`）──
@@ -786,66 +778,24 @@ impl AgentRuntime {
                 }
             }
 
-            // ── 1.5) hop 边界：会话级「已选未用」在**下一跳请求发出前**生效（契约 §2.1）──
-            // 位置与契约 §2.2 的字面「`loop {` 开头」有偏差（收据已记）：循环头比真正的
-            // 下一跳早一整段——工具执行在本迭代内，用户正是在那段窗口里切的模型。只放在
-            // 循环头会让本迭代的 followup 仍用旧 provider，等于「切了还要再等一跳」。
-            if let Some(rebound) = self.rebind_provider_at_hop_boundary(
+            // ── 1.5) hop 边界：会话级「已选未用」在下一跳请求发出前生效（契约 §2.1）──
+            // 位置偏离契约字面「循环头」：工具执行在本迭代内，用户正在那段窗口里切模型。
+            hop_rebind.rebind_if_needed(HopBoundaryCtx {
+                runtime: self,
+                sink,
+                turn_id,
                 input,
-                hop_provider.as_ref().unwrap_or(turn_provider),
-                &mut hop_applied_selection,
-                &mut planning_request,
-                &mut accumulated_messages,
-                &prior_batches,
-            ) {
-                let rebound_meta = provider_event_meta(&rebound);
-                context_observation = build_context_observation(&planning_request, tools);
-                active_provider_meta = rebound_meta.clone();
-                hop_provider_meta = Some(rebound_meta.clone());
-                // ── W-C 任务 2（L3）：切换 notice ──
-                // 只在**真的换绑成功**时发（失败/未换绑路径不经过这个分支）⇒ 零行为变更路径静默。
-                // 复用既有 `emit_stream_event_with_step` 与既有 `kind` 约定：不新增协议类型、
-                // 不改 `TurnEventSink` trait。文案回答「什么时候起用新模型」，
-                // 让 UI 能把「已选」（用户点了）与「已生效」（本跳起真的在用）区分开。
-                emit_stream_event_with_step(
-                    sink,
-                    "turn:model_selection_applied",
-                    turn_id.to_string(),
-                    "model_selection_applied",
-                    Some("calling_model"),
-                    Some(format!(
-                        "下一条消息起使用 {}/{}",
-                        rebound.name(),
-                        rebound.model()
-                    )),
-                    None,
-                    Some(&rebound_meta),
-                    None,
-                    None,
-                    None,
-                    Some(context_observation.clone()),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    input.session_id.clone(),
-                    Some(completed_hops as u32),
-                );
-                hop_provider = Some(rebound);
-            }
-            // followup 段的 provider：换绑过就用换绑后的（这是本迭代真实发出的那一跳）。
-            let provider: &ProviderManager = hop_provider.as_ref().unwrap_or(turn_provider);
-            let provider_meta: &ProviderEventMeta =
-                hop_provider_meta.as_ref().unwrap_or(turn_provider_meta);
+                tools,
+                completed_hops,
+                planning_request: &mut planning_request,
+                accumulated_messages: &mut accumulated_messages,
+                prior_batches: &prior_batches,
+                context_observation: &mut context_observation,
+                active_provider_meta: &mut active_provider_meta,
+            });
+            // followup 段：换绑过就用换绑后的（这是本迭代真实发出的那一跳）。
+            let provider: &ProviderManager = hop_rebind.provider();
+            let provider_meta: &ProviderEventMeta = hop_rebind.meta();
 
             // ── 2) 批后**一次** followup：N==1 逐字走既有 1:1 流式入口，N>1 走 D2 批量入口 ──
             let followup_model_hook_trace_records = self
@@ -1144,54 +1094,31 @@ impl AgentRuntime {
             ) {
                 // PA-171 C4：工具 followup 的**模型调用**失败 ⇒ 触发方 `provider_followup_failed`
                 // （`fallback_reason` 记录触发阶段；provider_source/mode 仍取本轮真实来源）。
-                self.fail_stream_turn_gated_dispatch_tagged(
-                    sink,
-                    control,
-                    input.session_id.as_deref(),
-                    turn_id,
-                    persisted_display.as_str(),
-                    Some(provider_meta),
-                    Some(context_observation.clone()),
+                // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
+                let (trace, acts, calls, hooks) = (
                     self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
                     tool_activities.clone(),
                     provider_call_records.clone(),
                     hook_trace_records.clone(),
-                    first_token_latency.get(),
-                    Some(turn_started_at.elapsed().as_millis() as u64),
-                    completed_hops,
-                    error,
-                    // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
-                    Some(accumulated_turn_text.clone()),
-                    native_transcript_for_failed_turn(
-                        provider.protocol(),
-                        user_message,
-                        &hop_records,
-                    ),
+                );
+                let transcript =
+                    native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records);
+                self.fail_stream_turn_gated_dispatch_tagged(
+                    sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
+                    Some(provider_meta), Some(context_observation.clone()), trace, acts, calls, hooks,
+                    first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64),
+                    completed_hops, error, Some(accumulated_turn_text.clone()), transcript,
                     "provider_followup_failed",
                 );
                 return;
             }
             if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) { self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(), Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), Some(accumulated_turn_text.clone()), native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records)); return; }
 
-            // W-B（契约 §2 / B3）：followup 请求已真实发出并拿到响应，退休。
-            // 放在失败/超预算两条 return 之后、「继续下一 hop」与「本轮收尾」分流之前，
-            // 两条路径都会退休；且失败轮不会误退。
-            if let Some(selection) = hop_applied_selection.as_ref() {
-                self.retire_session_model_selection(input, selection);
-            }
+            // W-B（B3）：响应已到手才退休；放在两条失败 return 之后，失败轮不会误退。
+            hop_rebind.retire_applied(self, input);
 
-            // 本 hop 之后是否还有调用：单值字段是「还有调用」的总开关（恢复路径会把它清空），
-            // 复数位给出整批（D3b 起 OpenAI 流式入口全量上报；测试替身只填单值时回落单批）。
-            let mut next_tool_calls: Vec<ToolCall> = match response.tool_call.take() {
-                Some(single) => {
-                    let mut calls = std::mem::take(&mut response.tool_calls);
-                    if calls.is_empty() {
-                        calls.push(single);
-                    }
-                    calls
-                }
-                None => Vec::new(),
-            };
+            // 本 hop 之后是否还有调用：单值字段是总开关，复数位给出整批（D3b 口径，见 helper）。
+            let mut next_tool_calls = drain_next_tool_calls(&mut response);
 
             if let Some(next_tool_call) = next_tool_calls.first().cloned() {
                 let normalized = match normalize_tool_directive(
@@ -1203,29 +1130,19 @@ impl AgentRuntime {
                 ) {
                     Ok(normalized) => normalized,
                     Err(error) => {
+                        // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
+                        let transcript = native_transcript_for_failed_turn(
+                            provider.protocol(), user_message, &hop_records,
+                        );
                         self.fail_stream_turn_gated_dispatch(
-                            sink,
-                            control,
-                            input.session_id.as_deref(),
-                            turn_id,
-                            persisted_display.as_str(),
-                            Some(provider_meta),
+                            sink, control, input.session_id.as_deref(), turn_id,
+                            persisted_display.as_str(), Some(provider_meta),
                             Some(context_observation.clone()),
                             self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
-                            tool_activities.clone(),
-                            provider_call_records.clone(),
-                            hook_trace_records.clone(),
-                            first_token_latency.get(),
-                            Some(turn_started_at.elapsed().as_millis() as u64),
-                            completed_hops,
-                            error,
-                            // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
-                            Some(accumulated_turn_text.clone()),
-                            native_transcript_for_failed_turn(
-                                provider.protocol(),
-                                user_message,
-                                &hop_records,
-                            ),
+                            tool_activities.clone(), provider_call_records.clone(),
+                            hook_trace_records.clone(), first_token_latency.get(),
+                            Some(turn_started_at.elapsed().as_millis() as u64), completed_hops,
+                            error, Some(accumulated_turn_text.clone()), transcript,
                         );
                         return;
                     }
@@ -2916,8 +2833,7 @@ impl AgentRuntime {
             return;
         }
 
-        // W-B（契约 §2 / B3）：首跳请求已真实发出并拿到响应，此刻才是「已生效」。
-        // 放在构造处会让「已选」在未被任何调用消费前就变成「已生效」。
+        // W-B（B3）：首跳响应已到手才是「已生效」；放在构造处会让「已选」直接变「已生效」。
         self.retire_matching_session_model_selection(&input, &provider);
 
         if self.should_cancel_turn(control, &turn_id) {

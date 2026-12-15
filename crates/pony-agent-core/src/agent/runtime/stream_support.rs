@@ -4,6 +4,22 @@ use std::collections::BTreeMap;
 
 pub(super) const STREAM_REASONING_BATCH_CHARS: usize = 96;
 
+/// 本 hop 之后是否还有调用：单值字段是「还有调用」的总开关（恢复路径会把它清空），
+/// 复数位给出整批（D3b 起 OpenAI 流式入口全量上报；测试替身只填单值时回落单批）。
+/// 从 `turn_stream.rs::handle_stream_tool_turn` 外移（该函数已顶到规模基线）。
+pub(super) fn drain_next_tool_calls(response: &mut ProviderResponse) -> Vec<ToolCall> {
+    match response.tool_call.take() {
+        Some(single) => {
+            let mut calls = std::mem::take(&mut response.tool_calls);
+            if calls.is_empty() {
+                calls.push(single);
+            }
+            calls
+        }
+        None => Vec::new(),
+    }
+}
+
 /// F3（I2）：followup 收尾把 pending 的 delta 帧**无视合并窗口**一次发完。
 ///
 /// 语义契约：允许合并，禁止丢最终帧——收尾点若因窗口未到而丢帧，前端会少最后一段正文。

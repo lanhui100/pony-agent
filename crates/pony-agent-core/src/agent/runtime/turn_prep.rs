@@ -2,6 +2,114 @@
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
 use super::*;
 
+/// hop 边界可换绑的 provider 槽位（W-B 契约 §2.2）。
+///
+/// 不改 `handle_stream_tool_turn` 的 `provider` 参数签名（会传染全部调用方与 11 处使用点），
+/// 改用「槽位 + 按段取用」：`None` ⇒ 从未换绑，逐字沿用基线句柄。
+pub(crate) struct HopRebindSlot<'a> {
+    baseline: &'a ProviderManager,
+    baseline_meta: &'a ProviderEventMeta,
+    rebound: Option<ProviderManager>,
+    rebound_meta: Option<ProviderEventMeta>,
+    applied: Option<crate::agent::model_selection::ModelSelection>,
+}
+
+/// hop 边界换绑的入参打包（参数太多，逐个传会淹没调用点）。
+pub(crate) struct HopBoundaryCtx<'a, S: TurnEventSink> {
+    pub runtime: &'a AgentRuntime,
+    pub sink: &'a S,
+    pub turn_id: &'a str,
+    pub input: &'a TurnInput,
+    pub tools: &'a [ToolDefinition],
+    pub completed_hops: usize,
+    pub planning_request: &'a mut ProviderRequest,
+    pub accumulated_messages: &'a mut Vec<Value>,
+    pub prior_batches: &'a [(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)],
+    pub context_observation: &'a mut BuildContextObservation,
+    pub active_provider_meta: &'a mut ProviderEventMeta,
+}
+
+impl<'a> HopRebindSlot<'a> {
+    pub(crate) fn new(
+        baseline: &'a ProviderManager,
+        baseline_meta: &'a ProviderEventMeta,
+    ) -> Self {
+        Self {
+            baseline,
+            baseline_meta,
+            rebound: None,
+            rebound_meta: None,
+            applied: None,
+        }
+    }
+
+    /// 工具段取用的句柄（换绑前 = 基线）。
+    pub(crate) fn provider(&self) -> &ProviderManager {
+        self.rebound.as_ref().unwrap_or(self.baseline)
+    }
+
+    /// followup 段取用的 meta（换绑后 = 新 provider 的 meta）。
+    pub(crate) fn meta(&self) -> &ProviderEventMeta {
+        self.rebound_meta.as_ref().unwrap_or(self.baseline_meta)
+    }
+
+    /// 在 hop 边界应用会话级「已选未用」；成功时刷新观测并发出切换 notice。
+    pub(crate) fn rebind_if_needed<S: TurnEventSink>(&mut self, ctx: HopBoundaryCtx<'_, S>) {
+        let HopBoundaryCtx {
+            runtime,
+            sink,
+            turn_id,
+            input,
+            tools,
+            completed_hops,
+            planning_request,
+            accumulated_messages,
+            prior_batches,
+            context_observation,
+            active_provider_meta,
+        } = ctx;
+        let Self {
+            baseline,
+            rebound,
+            applied,
+            ..
+        } = self;
+        let current: &ProviderManager = rebound.as_ref().unwrap_or(*baseline);
+        let Some(rebounded) = runtime.rebind_provider_at_hop_boundary(
+            input,
+            current,
+            applied,
+            planning_request,
+            accumulated_messages,
+            prior_batches,
+        ) else {
+            return;
+        };
+        let meta = provider_event_meta(&rebounded);
+        *context_observation = build_context_observation(planning_request, tools);
+        *active_provider_meta = meta.clone();
+        runtime.emit_model_selection_applied(
+            sink,
+            turn_id,
+            &rebounded,
+            &meta,
+            context_observation,
+            input.session_id.clone(),
+            completed_hops,
+        );
+        self.rebound_meta = Some(meta);
+        self.rebound = Some(rebounded);
+    }
+
+    /// 请求已真实发出并拿到响应后退休（B3）；失败轮不会走到这里。
+    pub(crate) fn retire_applied(&self, runtime: &AgentRuntime, input: &TurnInput) {
+        if let Some(selection) = self.applied.as_ref() {
+            runtime.retire_session_model_selection(input, selection);
+        }
+    }
+}
+
+
 impl AgentRuntime {
     pub(crate) fn prepare_turn(
         &self,
@@ -336,63 +444,8 @@ impl AgentRuntime {
                 .push(pony_protocol::provider_types::PrefixMutationReason::ModelSelectionChanged);
         }
         let transcript_rebuilt = next_accumulated.is_some();
-        // ⑤c W-C 任务 1（L3）：窗口收缩重裁剪。必须在 `*planning_request = next_request`
-        //    **之前**做——赋值会 move 掉它。
-        let old_budget = crate::agent::context::input_budget_tokens(current);
-        let new_budget = crate::agent::context::input_budget_tokens(&candidate);
-        if let (Some(old_budget), Some(new_budget)) = (old_budget, new_budget) {
-            if new_budget < old_budget {
-                // 面 1：`request.input`（role/content 物化历史）。复用既有
-                // `truncate_history_messages`（预算真值源同一套：从尾部往前装、按 turn 边界收口），
-                // 不新造裁剪算法。保留位取最后一条（本轮用户消息），它必须留下。
-                let reserved: Vec<_> = next_request
-                    .input
-                    .last()
-                    .cloned()
-                    .into_iter()
-                    .collect();
-                let history_len = next_request.input.len();
-                let history: Vec<_> = next_request
-                    .input
-                    .iter()
-                    .take(history_len.saturating_sub(1))
-                    .cloned()
-                    .collect();
-                let (kept, truncated) =
-                    crate::agent::context::truncate_history_messages(
-                        history,
-                        &reserved,
-                        Some(new_budget),
-                    );
-                let mut rebuilt = kept;
-                rebuilt.extend(reserved);
-                next_request.input = rebuilt;
-                // 面 2：`native_messages`（族无关转录）。工具往返配对由 pruner 保证
-                //（保留尾部 2 条保护窗口）。
-                let before_tokens =
-                    crate::agent::compression::estimate_native_transcript_tokens(
-                        accumulated_messages,
-                    );
-                let pruned = if before_tokens > new_budget {
-                    crate::agent::tool_pruner::prune_older_tool_results_in_place(
-                        accumulated_messages,
-                        2,
-                        crate::agent::tool_pruner::PruneBudget::TRANSCRIPT,
-                    )
-                } else {
-                    0
-                };
-                let after_tokens =
-                    crate::agent::compression::estimate_native_transcript_tokens(
-                        accumulated_messages,
-                    );
-                runtime_log(format!(
-                    "turn:model-selection-window-shrunk provider={} model={} old_budget={old_budget} new_budget={new_budget} input_messages_truncated={truncated} native_tokens_before={before_tokens} native_tokens_after={after_tokens} pruned_results={pruned} action=re-trim",
-                    candidate.name(),
-                    candidate.model()
-                ));
-            }
-        }
+        // ⑤c W-C 任务 1（L3）：窗口收缩重裁剪（实现见 `retrim_for_shrunk_window`）。
+        Self::retrim_for_shrunk_window(&mut next_request, accumulated_messages, current, &candidate);
         *planning_request = next_request;
         if let Some(rebuilt) = next_accumulated {
             *accumulated_messages = rebuilt;
@@ -410,6 +463,112 @@ impl AgentRuntime {
             transcript_rebuilt
         ));
         Some(candidate)
+    }
+
+    /// W-C 任务 2（L3）：换绑成功后发一条「已生效」notice（`turn:model_selection_applied`）。
+    ///
+    /// 复用既有 `emit_stream_event_with_step` 与既有 `kind` 约定：不新增协议类型、
+    /// 不改 `TurnEventSink` trait。文案回答「什么时候起用新模型」，让 UI 把「已选」（用户点了）
+    /// 与「已生效」（本跳起真的在用）区分开。失败/未换绑路径不经过这里 ⇒ 零行为变更路径静默。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn emit_model_selection_applied<S: TurnEventSink>(
+        &self,
+        sink: &S,
+        turn_id: &str,
+        rebound: &ProviderManager,
+        rebound_meta: &ProviderEventMeta,
+        context_observation: &BuildContextObservation,
+        session_id: Option<String>,
+        completed_hops: usize,
+    ) {
+        emit_stream_event_with_step(
+            sink,
+            "turn:model_selection_applied",
+            turn_id.to_string(),
+            "model_selection_applied",
+            Some("calling_model"),
+            Some(format!(
+                "下一条消息起使用 {}/{}",
+                rebound.name(),
+                rebound.model()
+            )),
+            None,
+            Some(rebound_meta),
+            None,
+            None,
+            None,
+            Some(context_observation.clone()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            session_id,
+            Some(completed_hops as u32),
+        );
+    }
+
+    /// W-C 任务 1（L3）：新模型窗口严格更小时重新裁剪，避免下一跳 400。
+    ///
+    /// 两个面都必须裁：`request.input`（role/content 物化历史）与 `native_messages`（族无关转录）。
+    /// 只裁一个面，另一个仍超窗口 ⇒ 400 照旧；裁剪算法复用既有真值源，不新造。
+    fn retrim_for_shrunk_window(
+        request: &mut ProviderRequest,
+        accumulated_messages: &mut [Value],
+        current: &ProviderManager,
+        candidate: &ProviderManager,
+    ) {
+        let (Some(old_budget), Some(new_budget)) = (
+            crate::agent::context::input_budget_tokens(current),
+            crate::agent::context::input_budget_tokens(candidate),
+        ) else {
+            return;
+        };
+        if new_budget >= old_budget {
+            return;
+        }
+        // 面 1：保留位取最后一条（本轮用户消息），它必须留下。
+        let reserved: Vec<_> = request.input.last().cloned().into_iter().collect();
+        let history: Vec<_> = request
+            .input
+            .iter()
+            .take(request.input.len().saturating_sub(1))
+            .cloned()
+            .collect();
+        let (mut rebuilt, truncated) = crate::agent::context::truncate_history_messages(
+            history,
+            &reserved,
+            Some(new_budget),
+        );
+        rebuilt.extend(reserved);
+        request.input = rebuilt;
+        // 面 2：工具往返配对由 pruner 保证（保留尾部 2 条保护窗口）。
+        let before_tokens =
+            crate::agent::compression::estimate_native_transcript_tokens(accumulated_messages);
+        let pruned = if before_tokens > new_budget {
+            crate::agent::tool_pruner::prune_older_tool_results_in_place(
+                accumulated_messages,
+                2,
+                crate::agent::tool_pruner::PruneBudget::TRANSCRIPT,
+            )
+        } else {
+            0
+        };
+        let after_tokens =
+            crate::agent::compression::estimate_native_transcript_tokens(accumulated_messages);
+        runtime_log(format!(
+            "turn:model-selection-window-shrunk provider={} model={} old_budget={old_budget} new_budget={new_budget} input_messages_truncated={truncated} native_tokens_before={before_tokens} native_tokens_after={after_tokens} pruned_results={pruned} action=re-trim",
+            candidate.name(),
+            candidate.model()
+        ));
     }
 
     /// 当会话发生模型切换且新模型窗口严格更小时，解析上一轮使用的较大窗口 provider，

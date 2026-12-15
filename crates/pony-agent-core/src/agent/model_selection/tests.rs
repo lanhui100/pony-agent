@@ -1406,65 +1406,17 @@ impl WcWindowLoopback {
         let shutdown_for_thread = Arc::clone(&shutdown);
         let handle = std::thread::spawn(move || {
             let mut served = 0usize;
-            loop {
-                if shutdown_for_thread.load(Ordering::SeqCst) {
-                    return;
-                }
+            while !shutdown_for_thread.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let _ = stream.set_nonblocking(false);
-                        let Some(body) = read_http_request_body(&mut stream) else {
-                            continue;
-                        };
-                        bodies_for_thread
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .push(body.clone());
-                        // 真实上游语义：超窗口 ⇒ 400 + context_length_exceeded。
-                        let over_limit = wc_body_tokens(&body)
-                            .zip(wc_body_model(&body))
-                            .and_then(|(tokens, model)| {
-                                let window = wc_window_for(&model);
-                                (tokens > window).then_some((model, tokens, window))
-                            });
-                        let (status_line, payload) = match over_limit {
-                            Some((model, tokens, window)) => {
-                                rejections_for_thread
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                    .push((model, tokens, window));
-                                (
-                                    "HTTP/1.1 400 Bad Request",
-                                    serde_json::json!({
-                                        "error": {
-                                            "message": format!(
-                                                "This model's maximum context length is {window} tokens. However, your messages resulted in {tokens} tokens.",
-                                            ),
-                                            "code": "context_length_exceeded",
-                                            "type": "invalid_request_error",
-                                        }
-                                    }),
-                                )
-                            }
-                            None => {
-                                let payload = responses.get(served).cloned().unwrap_or_else(|| {
-                                    serde_json::json!({
-                                        "choices": [{"message": {"role": "assistant", "content": "（超出预期的多余请求）"}}],
-                                        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-                                    })
-                                });
-                                served += 1;
-                                ("HTTP/1.1 200 OK", payload)
-                            }
-                        };
-                        let payload = payload.to_string();
-                        let response = format!(
-                            "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            payload.len(),
-                            payload
+                        wc_serve_connection(
+                            &mut stream,
+                            &bodies_for_thread,
+                            &rejections_for_thread,
+                            &responses,
+                            &mut served,
                         );
-                        let _ = stream.write_all(response.as_bytes());
-                        let _ = stream.flush();
                     }
                     Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -1509,6 +1461,77 @@ impl WcWindowLoopback {
                     .unwrap_or_else(|| panic!("请求体必须携带 model 字段；body = {body}"))
             })
             .collect()
+    }
+}
+
+/// 处理一条回环连接：记录请求体，超窗口返回 400，否则按脚本吐下一个响应。
+fn wc_serve_connection(
+    stream: &mut std::net::TcpStream,
+    bodies: &Arc<Mutex<Vec<String>>>,
+    rejections: &Arc<Mutex<Vec<(String, usize, usize)>>>,
+    responses: &[serde_json::Value],
+    served: &mut usize,
+) {
+    let Some(body) = read_http_request_body(stream) else {
+        return;
+    };
+    bodies
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(body.clone());
+    let (status_line, payload) = wc_response_for(&body, rejections, responses, served);
+    let payload = payload.to_string();
+    let response = format!(
+        "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
+/// 超窗口 ⇒ 400 + `context_length_exceeded`（真实上游语义）；否则取脚本里的下一个响应。
+fn wc_response_for(
+    body: &str,
+    rejections: &Arc<Mutex<Vec<(String, usize, usize)>>>,
+    responses: &[serde_json::Value],
+    served: &mut usize,
+) -> (&'static str, serde_json::Value) {
+    let over_limit =
+        wc_body_tokens(body)
+            .zip(wc_body_model(body))
+            .and_then(|(tokens, model)| {
+                let window = wc_window_for(&model);
+                (tokens > window).then_some((model, tokens, window))
+            });
+    match over_limit {
+        Some((model, tokens, window)) => {
+            rejections
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((model, tokens, window));
+            let message = format!(
+                "This model's maximum context length is {window} tokens. However, your messages resulted in {tokens} tokens.",
+            );
+            let payload = serde_json::json!({
+                "error": {
+                    "message": message,
+                    "code": "context_length_exceeded",
+                    "type": "invalid_request_error",
+                }
+            });
+            ("HTTP/1.1 400 Bad Request", payload)
+        }
+        None => {
+            let payload = responses.get(*served).cloned().unwrap_or_else(|| {
+                serde_json::json!({
+                    "choices": [{"message": {"role": "assistant", "content": "（超出预期的多余请求）"}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                })
+            });
+            *served += 1;
+            ("HTTP/1.1 200 OK", payload)
+        }
     }
 }
 
