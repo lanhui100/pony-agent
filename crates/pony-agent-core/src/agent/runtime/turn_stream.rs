@@ -707,7 +707,21 @@ impl AgentRuntime {
             }};
         }
 
+        // W-B（契约 §2.2）：hop 边界可换绑的 provider 槽位。
+        //
+        // 不改 `provider` 参数签名（会传染全部调用方与 11 处使用点），改为「Option 槽位 +
+        // 按段遮蔽」：`None` ⇒ 从未换绑，逐字沿用入参。工具段在换绑点之前、followup 段在
+        // 之后，两段引用互不重叠，换绑赋值因此不与活引用打架。
+        let mut hop_provider: Option<ProviderManager> = None;
+        let mut hop_provider_meta: Option<ProviderEventMeta> = None;
+        let mut hop_applied_selection: Option<crate::agent::model_selection::ModelSelection> = None;
+        // 遮蔽之后仍需「从未换绑时的基线」句柄。
+        let turn_provider: &ProviderManager = provider;
+        let turn_provider_meta: &ProviderEventMeta = provider_meta;
+
         loop {
+            // 工具执行段（该段不使用 meta）。
+            let provider: &ProviderManager = hop_provider.as_ref().unwrap_or(turn_provider);
             accumulated_turn_text.push_str(&current_assistant_output_text);
             control.set_turn_partial_text(turn_id, accumulated_turn_text.as_str());
             // ── 1) 执行本 hop 的**整批**调用（段内可并发；规划与引擎接线见 `batch_plan`）──
@@ -771,6 +785,29 @@ impl AgentRuntime {
                     break;
                 }
             }
+
+            // ── 1.5) hop 边界：会话级「已选未用」在**下一跳请求发出前**生效（契约 §2.1）──
+            // 位置与契约 §2.2 的字面「`loop {` 开头」有偏差（收据已记）：循环头比真正的
+            // 下一跳早一整段——工具执行在本迭代内，用户正是在那段窗口里切的模型。只放在
+            // 循环头会让本迭代的 followup 仍用旧 provider，等于「切了还要再等一跳」。
+            if let Some(rebound) = self.rebind_provider_at_hop_boundary(
+                input,
+                hop_provider.as_ref().unwrap_or(turn_provider),
+                &mut hop_applied_selection,
+                &mut planning_request,
+                &mut accumulated_messages,
+                &prior_batches,
+            ) {
+                let rebound_meta = provider_event_meta(&rebound);
+                context_observation = build_context_observation(&planning_request, tools);
+                active_provider_meta = rebound_meta.clone();
+                hop_provider_meta = Some(rebound_meta);
+                hop_provider = Some(rebound);
+            }
+            // followup 段的 provider：换绑过就用换绑后的（这是本迭代真实发出的那一跳）。
+            let provider: &ProviderManager = hop_provider.as_ref().unwrap_or(turn_provider);
+            let provider_meta: &ProviderEventMeta =
+                hop_provider_meta.as_ref().unwrap_or(turn_provider_meta);
 
             // ── 2) 批后**一次** followup：N==1 逐字走既有 1:1 流式入口，N>1 走 D2 批量入口 ──
             let followup_model_hook_trace_records = self
@@ -1097,6 +1134,16 @@ impl AgentRuntime {
                 return;
             }
             if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) { self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(), Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), Some(accumulated_turn_text.clone()), native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records)); return; }
+
+            // ── W-B（契约 §2 / B3）：本 hop 的 followup 请求**已真实发出并拿到响应**。 ──
+            // 挂点选择：放在「响应不是失败终态」之后、`next_tool_calls` 分流之前——
+            // ① 失败/超预算两条路径已 return，不会误退；② 在分流之前，因此「继续下一 hop」
+            // 与「本轮收尾」两条路径都会退休；③ 退休后 `hop_applied_selection` 与 registry
+            // 的 `last_used` 一致，下一跳的零开销判定成立（BA3）。
+            // 幂等：`record_used` 是折叠写入，同一 selection 重复调用结果不变（B3）。
+            if let Some(selection) = hop_applied_selection.as_ref() {
+                self.retire_session_model_selection(input, selection);
+            }
 
             // 本 hop 之后是否还有调用：单值字段是「还有调用」的总开关（恢复路径会把它清空），
             // 复数位给出整批（D3b 起 OpenAI 流式入口全量上报；测试替身只填单值时回落单批）。
@@ -2771,8 +2818,7 @@ impl AgentRuntime {
             if !claim_failed_terminal(control, &turn_id) {
                 return;
             }
-            let trace_steps = self.telemetry_builder.failed_trace_before_tool();
-            self.update_execution_checkpoint(
+            let trace_steps = self.telemetry_builder.failed_trace_before_tool();            self.update_execution_checkpoint(
                 control,
                 &turn_id,
                 "failed",
@@ -2834,6 +2880,10 @@ impl AgentRuntime {
             otel_turn_scope.set_phase("failed");
             return;
         }
+
+        // W-B（契约 §2 / B3）：首跳请求已真实发出并拿到响应，此刻才是「已生效」。
+        // 放在构造处会让「已选」在未被任何调用消费前就变成「已生效」。
+        self.retire_matching_session_model_selection(&input, &provider);
 
         if self.should_cancel_turn(control, &turn_id) {
             self.cancel_stream_turn(

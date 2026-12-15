@@ -32,9 +32,10 @@ use crate::agent::config::{
 use crate::agent::control_plane::{HostControlPlaneBuilder, RunTurnCommand};
 use crate::agent::model_selection::SessionModelSelectionRegistry;
 use crate::agent::provider::{ProviderAuthType, ProviderProtocol};
-use crate::agent::runtime::TurnInput;
+use crate::agent::runtime::{TurnInput, TurnStreamEvent};
 use crate::agent::runtime_helper::TestRuntimeGuard;
 use crate::agent::session::SessionStore;
+use crate::agent::turn_flow::TurnEventSink;
 
 // ---------------------------------------------------------------------------
 // 夹具
@@ -744,5 +745,612 @@ fn a4_clear_session_on_missing_session_is_idempotent() {
         registry.current("session-does-not-exist"),
         None,
         "A4: 清理后陌生会话仍必须是 None（幂等、无副作用）"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// W-B（L2 hop 边界重解析）· B1–B5
+// ---------------------------------------------------------------------------
+//
+// # 观测面与注入点（先读这段再看用例）
+//
+// - 所有断言都落在**真实回环 HTTP 服务的出站请求体**（`models()`）上，
+//   而不是「内存里记了个字段」：只有真正发出去的 model 才算证据。
+// - 「首跳之后、下一跳之前切模型」的**确定性注入点**是工具执行器：
+//   流式 hop 循环的顺序是「hop1 请求 → 工具执行 → hop2 请求」，
+//   工具执行恰好落在 hop 边界的窗口内，不需要 sleep，也不靠线程竞速。
+// - 契约 §2.2 写的插入点（`turn_stream.rs` 的 `loop {` 开头）位于**工具执行之前**，
+//   而 hop2 的请求是在同一次迭代的 followup 阶段发出的。要实现 §2.5/B1
+//   「hop2 的请求体已是新模型」，重解析就必须发生在 followup 请求之前
+//   （即工具执行之后），不能只在循环头做一次。见收据
+//   `.dev-team/wb-test-red-receipt.md` 的「契约待澄清」一节。
+// - 用例走**流式入口**（`start_turn_stream`），因为契约把 hop 循环定位在
+//   `runtime/turn_stream.rs`；同步入口（`run_turn`）用的是另一份 hop 循环
+//   （`turn_sync.rs`），本波写域未包含它。
+// - provider 夹具故意设 `supports_streaming: false`：这样流式入口内部走
+//   buffered 决策/followup（普通 JSON 往返），hop 循环不变，便于用请求体对拍。
+
+/// B1–B5 共用的回环服务：按序返回给定响应体，捕获每个出站请求体。
+///
+/// 与既有 `LoopbackProvider` 的差别只有收口方式：本夹具用非阻塞 accept +
+/// shutdown 标志，**请求数不足时不会把用例挂死**（红相阶段这是必要的——
+/// 未实现重解析时 hop2 仍会发出，但断言失败必须立即可见，不能等 join 超时）。
+struct WbTurnLoopback {
+    base_url: String,
+    bodies: Arc<Mutex<Vec<String>>>,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WbTurnLoopback {
+    fn start(responses: Vec<serde_json::Value>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
+        let address = listener.local_addr().expect("读取回环地址");
+        listener.set_nonblocking(true).expect("回环端口设非阻塞");
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let bodies_for_thread = Arc::clone(&bodies);
+        let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shutdown_for_thread = Arc::clone(&shutdown);
+        let handle = std::thread::spawn(move || {
+            let mut served = 0usize;
+            loop {
+                if shutdown_for_thread.load(Ordering::SeqCst) {
+                    return;
+                }
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let Some(body) = read_http_request_body(&mut stream) else {
+                            continue;
+                        };
+                        bodies_for_thread
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push(body);
+                        // 队列耗尽后的多余请求也必须被应答，否则客户端会一直等，
+                        // 用例失败信息会被超时噪声盖住。
+                        let payload = responses
+                            .get(served)
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!({
+                                "choices": [{"message": {"role": "assistant", "content": "（超出预期的多余请求）"}}],
+                                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                            }))
+                            .to_string();
+                        served += 1;
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            payload.len(),
+                            payload
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        Self {
+            base_url: format!("http://{address}/v1"),
+            bodies,
+            shutdown,
+            handle: Some(handle),
+        }
+    }
+
+    fn bodies(&self) -> Vec<String> {
+        self.bodies
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 出站请求体里的 `model` 序列（真实发出去的值）。
+    fn models(&self) -> Vec<String> {
+        self.bodies()
+            .iter()
+            .map(|body| {
+                let parsed: serde_json::Value = serde_json::from_str(body)
+                    .unwrap_or_else(|error| panic!("请求体必须是合法 JSON：{error}；body = {body}"));
+                parsed
+                    .get("model")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_else(|| panic!("请求体必须携带 model 字段；body = {body}"))
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// 收口：停掉回环线程并返回**出站 model 序列**（B1–B5 的断言面）。
+    fn finish(mut self) -> Vec<String> {
+        self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        self.models()
+    }
+}
+
+/// 事件 sink：只记事件名，用于断言 turn 是否走了终态（不参与 B1–B5 的主断言面）。
+struct WbSink {
+    names: Mutex<Vec<String>>,
+}
+
+impl WbSink {
+    fn new() -> Self {
+        Self {
+            names: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn saw(&self, expected: &str) -> bool {
+        self.names
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .any(|name| name == expected)
+    }
+}
+
+impl TurnEventSink for WbSink {
+    fn emit(&self, name: &str, _payload: TurnStreamEvent) {
+        self.names
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(name.to_string());
+    }
+}
+
+/// 工具执行器：执行时把会话级选择改成 `next`（= 「用户此刻切模型」）。
+///
+/// 为什么用它当注入点：工具执行在 hop1 请求之后、hop2 请求之前，
+/// 是 hop 边界窗口内唯一由生产代码确定性调用的扩展点。
+struct SwitchingToolExecutor {
+    registry: Arc<SessionModelSelectionRegistry>,
+    session: String,
+    next: ModelSelection,
+}
+
+impl crate::agent::tools::ToolExecutor for SwitchingToolExecutor {
+    fn execute(
+        &self,
+        call: &crate::agent::tools::ToolCall,
+    ) -> crate::agent::tools::ToolResult {
+        self.registry.set_pending(&self.session, self.next.clone());
+        crate::agent::tools::ToolResult {
+            tool_name: call.name.clone(),
+            status: "ok".to_string(),
+            output: "{\"entries\":[\"Cargo.toml\"]}".to_string(),
+            duration_ms: 1,
+        }
+    }
+}
+
+/// 解析器：只认 (p-a, m-a) 这颗身份，其它一律解析成**不可用**的 selection
+/// （空 base_url + 无凭证），用来模拟契约 §2.5 B5「新 provider 解析失败」。
+struct GhostFallbackResolver {
+    base_url: String,
+    ghost_model: String,
+}
+
+impl ProviderSelectionResolver for GhostFallbackResolver {
+    fn resolve_provider_selection(
+        &self,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+    ) -> ResolvedProviderSelection {
+        let known = !matches!(provider_id, Some(id) if id != "p-a");
+        if known {
+            return ResolvedProviderSelection {
+                requested_name: provider_id.unwrap_or("p-a").to_string(),
+                provider_name: provider_id.unwrap_or("p-a").to_string(),
+                protocol: ProviderProtocol::OpenAiCompletions,
+                base_url: self.base_url.clone(),
+                auth_type: ProviderAuthType::Auto,
+                api_key_env_var: "MODEL_SELECTION_TEST_KEY".to_string(),
+                api_key: Some("test-token".to_string()),
+                model: model_id.unwrap_or("m-a").to_string(),
+                temperature: 0.2,
+                max_output_tokens: 1024,
+                reasoning_effort: None,
+                reasoning_budget_tokens: None,
+                capabilities: ProviderModelCapabilities {
+                    context_window_tokens: Some(128_000),
+                    supports_tools: false,
+                    supports_streaming: false,
+                    supports_image_input: false,
+                    supports_reasoning: false,
+                    ..Default::default()
+                },
+                thinking_param_pattern: ThinkingParamPattern::None,
+            };
+        }
+        // 「解析失败」的可观测形态：不可用的 endpoint + 无凭证。
+        eprintln!(
+            "[wb-test] 未知 provider {provider_id:?}/{model_id:?} 解析为不可用 selection（模拟凭证缺失）"
+        );
+        ResolvedProviderSelection {
+            requested_name: provider_id.unwrap_or_default().to_string(),
+            provider_name: provider_id.unwrap_or_default().to_string(),
+            protocol: ProviderProtocol::OpenAiCompletions,
+            base_url: String::new(),
+            auth_type: ProviderAuthType::Auto,
+            api_key_env_var: "MODEL_SELECTION_TEST_KEY".to_string(),
+            api_key: None,
+            model: self.ghost_model.clone(),
+            temperature: 0.2,
+            max_output_tokens: 1024,
+            reasoning_effort: None,
+            reasoning_budget_tokens: None,
+            capabilities: ProviderModelCapabilities {
+                context_window_tokens: Some(128_000),
+                supports_tools: false,
+                supports_streaming: false,
+                supports_image_input: false,
+                supports_reasoning: false,
+                ..Default::default()
+            },
+            thinking_param_pattern: ThinkingParamPattern::None,
+        }
+    }
+}
+
+/// 一条工具决策响应（首跳返回工具调用，逼出 followup 即下一跳）。
+fn wb_tool_decision() -> serde_json::Value {
+    wb_tool_decision_at(".")
+}
+
+/// 同上，但指定工具参数——同一 turn 内要发**两次**工具调用时必须换参数，
+/// 否则同签名重复调用闸（默认 limit=2）会介入，干扰 hop 边界观测。
+fn wb_tool_decision_at(path: &str) -> serde_json::Value {
+    serde_json::json!({
+        "choices": [{
+            "message": {
+                "role": "assistant",
+                "content": "先调用 workspace_list_files。",
+                "tool_calls": [{
+                    "id": format!("call_workspace_list_files_{}", path.replace(['.', '/'], "_")),
+                    "type": "function",
+                    "function": {
+                        "name": "workspace_list_files",
+                        "arguments": serde_json::json!({"path": path, "limit": 5}).to_string()
+                    }
+                }]
+            }
+        }],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+    })
+}
+
+/// 一条终答响应（followup 收口）。
+fn wb_final_answer(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "choices": [{"message": {"role": "assistant", "content": text}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+    })
+}
+
+/// 构造一个走**流式入口**的 runtime（registry 未注入时保持 `None`）。
+fn wb_runtime(
+    resolver: Box<dyn ProviderSelectionResolver>,
+    tool_executor: Box<dyn crate::agent::tools::ToolExecutor>,
+    registry: Option<Arc<SessionModelSelectionRegistry>>,
+) -> crate::agent::runtime::AgentRuntime {
+    let mut runtime = crate::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(SessionStore::memory_only())
+        .provider_resolver(resolver)
+        .tool_executor(tool_executor)
+        .build();
+    if let Some(registry) = registry {
+        runtime.set_model_selection_registry(Arc::clone(&registry));
+    }
+    runtime
+}
+
+/// B1（契约 §2.5）：hop 边界检测到 selection 变化 ⇒ **下一跳真的换成新模型**。
+///
+/// 这是本波最核心的断言。注入点在工具执行器（hop1 之后、hop2 之前），
+/// 断言面是 hop2 的**出站请求体** `model`。
+/// 若 hop 边界没有重解析，hop2 仍是 `m-a` ⇒ 本条失败。
+#[test]
+fn b1_hop_boundary_selection_change_switches_next_hop_model() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：首跳用 m-a（会话级），工具执行时切成 m-b
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    registry.set_pending(SESSION_A, sel("p-a", "m-a"));
+    let provider = WbTurnLoopback::start(vec![
+        wb_tool_decision(),
+        wb_final_answer("已切换到新模型完成 followup。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(EchoResolver {
+            base_url: provider.base_url.clone(),
+            fallback_model: "m-registry-default".to_string(),
+        }),
+        Box::new(SwitchingToolExecutor {
+            registry: Arc::clone(&registry),
+            session: SESSION_A.to_string(),
+            next: sel("p-a", "m-b"),
+        }),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WbSink::new();
+
+    // Act：走流式入口（hop 循环在 turn_stream.rs）
+    runtime.start_turn_stream(&sink, "turn-wb-b1".to_string(), turn_input(SESSION_A, None));
+    let models = provider.finish();
+
+    // Assert 1：本轮确实产生了首跳 + followup 两次真实出站
+    assert_eq!(
+        models.len(),
+        2,
+        "B1: 工具轮必须产生首跳 + followup 两次 provider 调用，实际 = {models:?}"
+    );
+    // Assert 2：首跳用切换前的模型（前提校验——否则后续断言无意义）
+    assert_eq!(
+        models[0], "m-a",
+        "B1 前置：首跳必须使用会话级当前选择 m-a，实际 = {:?}",
+        models[0]
+    );
+    // Assert 3：核心——hop 边界重解析后，hop2 的出站 model 必须是新模型
+    assert_eq!(
+        models[1], "m-b",
+        "B1: hop1 结束后写入 pending=m-b ⇒ hop2 的出站请求体 model 必须是 m-b。\
+         实际 = {:?}（若仍为 m-a，说明 hop 边界没有重解析 provider）",
+        models[1]
+    );
+}
+
+/// B2（契约 §2.5 B6 / §2.6 BA3）：selection 未变化 ⇒ 行为零变更（防过度修复）。
+///
+/// 观测面说明：`ProviderManager` 的重建次数在公开 API 上不可直接读数，
+/// 因此这里断言的是**出站证据**——两跳用同一模型、且打到同一 endpoint
+/// （本轮所有请求都由同一个回环服务承接，若 hop2 被重绑到别的 provider
+/// 就收不到第二个请求）。不做「resolver 被调用几次」的断言：
+/// turn 级本来就有多处解析点（prepare / governed context），次数不是重建的可靠代理。
+#[test]
+fn b2_unchanged_selection_keeps_next_hop_on_same_model_and_endpoint() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：registry 里的选择与首跳实际使用的完全一致（pending 存在但不构成「变化」）
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    registry.set_pending(SESSION_A, sel("p-a", "m-same"));
+    let provider = WbTurnLoopback::start(vec![
+        wb_tool_decision(),
+        wb_final_answer("同一模型继续完成。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(EchoResolver {
+            base_url: provider.base_url.clone(),
+            fallback_model: "m-registry-default".to_string(),
+        }),
+        // 无写入的普通工具执行器：全程 selection 不变
+        Box::new(ListFilesToolExecutor),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WbSink::new();
+
+    // Act
+    runtime.start_turn_stream(&sink, "turn-wb-b2".to_string(), turn_input(SESSION_A, None));
+    let models = provider.finish();
+
+    // Assert 1：两跳都真的发出去了（端点未变 ⇒ 两条都到达同一回环服务）
+    assert_eq!(
+        models.len(),
+        2,
+        "B2: 端点未变时两跳都必须打到同一回环服务，实际请求数 = {}",
+        models.len()
+    );
+    // Assert 2：两跳模型逐字相同（selection 未变化 ⇒ 零重绑、零漂移）
+    assert_eq!(
+        models[0], "m-same",
+        "B2 前置：首跳必须用会话级选择 m-same，实际 = {:?}",
+        models[0]
+    );
+    assert_eq!(
+        models[1], "m-same",
+        "B2: selection 未变化时 hop2 必须继续用 m-same（防过度修复把每跳都重绑）。\
+         实际 = {:?}",
+        models[1]
+    );
+}
+
+/// B3（契约 §2.5 B6）：registry 未接线（`None`）⇒ 完全跳过，零行为变更。
+///
+/// 断言：多跳 turn 正常完成，两跳都用解析器默认模型。
+#[test]
+fn b3_unwired_registry_is_fully_skipped() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：runtime 不注入 registry（model_selection = None），且 TurnInput 无显式模型
+    let provider = WbTurnLoopback::start(vec![
+        wb_tool_decision(),
+        wb_final_answer("未接线时按默认模型完成。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(EchoResolver {
+            base_url: provider.base_url.clone(),
+            fallback_model: "m-registry-default".to_string(),
+        }),
+        Box::new(ListFilesToolExecutor),
+        None,
+    );
+    let sink = WbSink::new();
+
+    // Act
+    runtime.start_turn_stream(&sink, "turn-wb-b3".to_string(), turn_input(SESSION_A, None));
+    let models = provider.finish();
+
+    // Assert 1：多跳 turn 正常完成（未接线不得阻断工具轮）
+    assert_eq!(
+        models.len(),
+        2,
+        "B3: 未接线时多跳 turn 仍必须完整跑完，实际请求数 = {}",
+        models.len()
+    );
+    assert!(
+        sink.saw("turn:completed"),
+        "B3: 未接线时 turn 必须正常收口（未观察到 turn:completed）"
+    );
+    // Assert 2：全用解析器默认模型（会话级分支被完全跳过）
+    for (index, model) in models.iter().enumerate() {
+        assert_eq!(
+            model, "m-registry-default",
+            "B3: 未接线时第 {index} 跳必须用注册表默认模型，实际 = {model:?}"
+        );
+    }
+}
+
+/// B4（契约 §2.5 B3）：`record_used` 退休语义——请求成功后选择由 `last_used` 接管。
+///
+/// # 为什么不断言「pending 内部已清空」
+///
+/// `pending` / `last_used` 是两态状态的**内部**字段，生产 API 只暴露
+/// `current()`（= `pending ?? last_used`）。「pending 未清」与「已退休为 last_used」
+/// 两种状态在 pending 非空时对 `current()` 的影响恒等，因此「pending 已清空」
+/// 在本波写域内**无法真断言**（加 `#[cfg(test)]` 读口只能读到同一份被断言逻辑
+/// 污染的状态，且任务书禁止改生产 API）。
+///
+/// # 因此本条断言什么
+///
+/// 断言 `record_used` 的**定义性后果**：turn 结束后的 `current()` 必须等于该 turn
+/// 最后一次**真实发出**的模型（取值来自出站请求体，不取自 registry 自述）。
+///
+/// **可判别范围（如实标注，别当成全覆盖）**：
+/// - 能抓住：退休完全缺失 / 记错值 —— 只要「pending 最终值 ≠ 最后出站模型」即红。
+/// - **抓不住**：当 pending 最终值恰好等于最后出站模型时，「已退休」与
+///   「pending 残留」在本用例内不可区分。这类缺陷只能靠调用点存在性 review
+///   （`retire_session_model_selection` 是否被 hop 循环真实调用），不是本用例的覆盖。
+/// - 前提依赖：本用例的模型序列由 B1 的修复状态决定。B1 未修复时它同样红
+///   （出站 `[m-a, m-a]` 而 pending 停在 `m-b`），但那时红的原因是 B1，不是退休。
+#[test]
+fn b4_record_used_retires_to_last_used_selection() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：首跳 m-a，工具执行时切到 m-b；同一 session 再跑一轮
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    registry.set_pending(SESSION_A, sel("p-a", "m-a"));
+    let provider = WbTurnLoopback::start(vec![
+        wb_tool_decision(),
+        wb_final_answer("切换到 m-b 完成 followup。"),
+        wb_final_answer("第二轮沿用已生效的模型。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(EchoResolver {
+            base_url: provider.base_url.clone(),
+            fallback_model: "m-registry-default".to_string(),
+        }),
+        Box::new(SwitchingToolExecutor {
+            registry: Arc::clone(&registry),
+            session: SESSION_A.to_string(),
+            next: sel("p-a", "m-b"),
+        }),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WbSink::new();
+
+    // Act 1：多跳 turn（hop1 = m-a，工具执行切到 m-b）
+    runtime.start_turn_stream(&sink, "turn-wb-b4-1".to_string(), turn_input(SESSION_A, None));
+    // Act 2：同一 session 的第二轮，不再写入任何 pending
+    runtime.start_turn_stream(&sink, "turn-wb-b4-2".to_string(), turn_input(SESSION_A, None));
+    let models = provider.finish();
+
+    // Assert 0：三轮真实出站（首轮两跳 + 第二轮首跳），前提校验
+    assert_eq!(
+        models.len(),
+        3,
+        "B4 前置：必须产生首轮两跳 + 第二轮一跳，实际 = {models:?}"
+    );
+
+    // Assert 1：退休的必须是**真实使用**的模型——turn 结束后的 current() 对齐出站末值
+    let last_used_outbound = models[1].clone();
+    let current_after_turn = registry
+        .current(SESSION_A)
+        .as_ref()
+        .map(|s| s.model_id.clone());
+    assert_eq!(
+        current_after_turn.as_deref(),
+        Some(last_used_outbound.as_str()),
+        "B4: 请求成功后必须把**真实发出**的模型退休进 last_used。\
+         出站末值 = {last_used_outbound:?}，而 current() = {current_after_turn:?} \
+         （不等即说明退休没发生，current() 仍停在「已选未用」的 pending 上）"
+    );
+
+    // Assert 2：不重复退休 / 不产生假变化——第二轮首跳必须与第一轮末跳同模型
+    assert_eq!(
+        models[2], models[1],
+        "B4: 退休后（pending 已清）第二轮必须沿用 last_used，不得漂移。\
+         实际 = {models:?}"
+    );
+    // Assert 3：反向探针——第二轮不得回落到解析器默认模型
+    assert_ne!(
+        models[2], "m-registry-default",
+        "B4: 第二轮不得回落到注册表默认模型（那说明会话级状态整份丢了）"
+    );
+}
+
+/// B5（契约 §2.5 B5 / §2.6 BA1）：重解析失败必须 fail-soft——不 panic、不中断 turn。
+///
+/// # 为什么必须造**两次**工具 hop
+///
+/// 契约 §2.2 的插入点是 `loop {` 开头。首跳 decision 发生在进入该循环之前，
+/// 所以「循环头的 rebind」最早只能在**第二次**迭代生效。只造一次工具调用时
+/// 循环只会跑一轮，rebind 根本没有机会尝试——那样写出来的 B5 会是假绿
+/// （它证明的是「没尝试」，不是「尝试失败后回退」）。
+///
+/// # 观测面
+///
+/// `GhostFallbackResolver` 把未知身份解析成**不可用** selection
+/// （空 `base_url` + 无凭证）。若实现不加可用性校验就采用它，
+/// 这一跳的请求根本到不了回环服务（空 URL）⇒ 请求数少一个、turn 走 failed。
+/// 因此「回环服务收满 3 个请求、全是 m-a、且 turn completed」同时证明：
+/// 解析确实尝试过、失败被识别、旧 provider 被沿用、turn 没被拖挂。
+#[test]
+fn b5_failed_rebind_falls_back_to_previous_provider_without_breaking_turn() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：registry 指向注册表里不存在的 provider/model
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    registry.set_pending(SESSION_A, sel("p-a", "m-a"));
+    let provider = WbTurnLoopback::start(vec![
+        // 首跳 decision：给工具 ⇒ 迭代 1
+        wb_tool_decision_at("."),
+        // 迭代 1 的 followup 又给工具（换参数避开同签名闸）⇒ 迭代 2
+        wb_tool_decision_at("./crates"),
+        // 迭代 2 的 followup：终答
+        wb_final_answer("换模型失败后沿用旧 provider 完成。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(GhostFallbackResolver {
+            base_url: provider.base_url.clone(),
+            ghost_model: "m-ghost".to_string(),
+        }),
+        Box::new(SwitchingToolExecutor {
+            registry: Arc::clone(&registry),
+            session: SESSION_A.to_string(),
+            next: sel("p-ghost", "m-ghost"),
+        }),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WbSink::new();
+
+    // Act：迭代 2 的循环头会尝试把 provider 换成 p-ghost/m-ghost（解析结果为不可用）
+    runtime.start_turn_stream(&sink, "turn-wb-b5".to_string(), turn_input(SESSION_A, None));
+    let models = provider.finish();
+
+    // Assert 1：turn 没有被换模型失败拖挂（终态是完成，不是失败）
+    assert!(
+        sink.saw("turn:completed"),
+        "B5: 重解析失败不得中断 turn（未观察到 turn:completed）"
+    );
+    // Assert 2：三跳全部真实发往旧 provider（失败的 selection 一个都没被采用）
+    assert_eq!(
+        models,
+        vec![
+            "m-a".to_string(),
+            "m-a".to_string(),
+            "m-a".to_string()
+        ],
+        "B5: 重解析失败后每一跳都必须沿用旧 provider 的 m-a；\
+         若出现 m-ghost 说明采用了不可用的解析结果，若请求数不足 3 说明失败把这一跳吞了"
     );
 }

@@ -173,6 +173,151 @@ impl AgentRuntime {
         })
     }
 
+    // ── W-B（L2）：hop 边界重解析 ─────────────────────────────────────────────
+
+    /// hop 边界重解析：把会话级「已选未用」在本 hop 的请求上真正生效（契约矩阵 §2）。
+    ///
+    /// 为什么在 hop 循环里而不是 `prepare_turn`：那里一圈只跑一次，而用户完全可以在一个 turn
+    /// **中途**换模型；契约要的是「下一跳生效」（对标 dsh 的 applies at the next step）。
+    ///
+    /// 返回值：`Some(新 provider)` ⇒ 调用方换用并把观测/请求头一起刷新；`None` ⇒ 一切照旧。
+    /// 「照旧」覆盖四种无事发生：未接线 / 无会话标识 / 无选择 / 选到的就是当前身份。
+    ///
+    /// 事务性：请求头与转录先在副本上算完再一次性提交——任何失败都不留
+    /// 「provider 换了、`request.model` 还是旧的」这种半状态（那正是本波要修的洞）。
+    /// 失败**不** panic（契约 B5 / BA1）：只留痕并保留旧 provider。
+    pub(crate) fn rebind_provider_at_hop_boundary(
+        &self,
+        input: &TurnInput,
+        current: &ProviderManager,
+        applied: &mut Option<crate::agent::model_selection::ModelSelection>,
+        planning_request: &mut ProviderRequest,
+        accumulated_messages: &mut Vec<Value>,
+        prior_batches: &[(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)],
+    ) -> Option<ProviderManager> {
+        // ① 显式入参优先（契约 §1 / B2）：本轮 `TurnInput` 已显式指定身份 ⇒ 会话级选择
+        //    既不参与重解析、也不该被退休。未接线（`None`）⇒ 整段跳过（零行为变更）。
+        if input.provider_id.is_some() || input.model_id.is_some() {
+            return None;
+        }
+        let registry = self.model_selection.as_ref()?;
+        let session_id = input.session_id.as_deref()?;
+        let selection = registry.current(session_id)?;
+        // ② 与「本 turn 已生效的选择」比对：同一选择不重复解析（BA3 的零开销路径）。
+        if applied.as_ref() == Some(&selection) {
+            return None;
+        }
+        let candidate = self.resolve_provider_for_session(
+            Some(session_id),
+            Some(selection.provider_id.as_str()),
+            Some(selection.model_id.as_str()),
+            selection.reasoning_effort,
+        );
+        // ③ 解析回同一身份（注册表别名 / 未知 id 被 `resolve_selection` 静默回落）⇒
+        //    没有可切换的事实。必须记账，否则每跳都会重复解析（BA3）；同时留痕，
+        //    让「选了却没换」在日志里可判，而不是玄学。
+        if candidate.name() == current.name()
+            && candidate.model() == current.model()
+            && candidate.protocol_label() == current.protocol_label()
+        {
+            *applied = Some(selection.clone());
+            runtime_log(format!(
+                "turn:model-selection-rebind-skip reason=resolves-to-current provider={} model={} requested_provider={} requested_model={}",
+                current.name(),
+                current.model(),
+                selection.provider_id,
+                selection.model_id
+            ));
+            return None;
+        }
+        // ③b 解析结果**可用性**校验（契约 B5 / BA1：fail-soft，不得 panic 也不得照用）。
+        //
+        // `resolve_selection` 对未知身份是**静默回落**（找不到 provider 会退到注册表选中项 /
+        // 第一个 provider），所以「解析出来了」不等于「可用」。若把无凭证 / 无 endpoint 的
+        // selection 直接采用，这一跳的请求根本发不出去，turn 会被拖成 failed——比「没换成」
+        // 更难排查。判定只用**结构性事实**（有没有 key、有没有地址），不猜业务意图。
+        let candidate_selection = candidate.selection();
+        if candidate_selection.api_key.is_none() || candidate_selection.base_url.trim().is_empty()
+        {
+            *applied = Some(selection);
+            runtime_log(format!(
+                "turn:model-selection-rebind-unusable provider={} model={} has_api_key={} has_base_url={} action=keep-current",
+                candidate.name(),
+                candidate.model(),
+                candidate_selection.api_key.is_some(),
+                !candidate_selection.base_url.trim().is_empty()
+            ));
+            return None;
+        }
+        // ④ 转录重建判定（契约 §2.4）：协议族 / native tool flow / 模型任一变化，
+        //    本 turn 已累积的转录就不再处于同一可复用口径。
+        let family_changed =
+            candidate.protocol().is_openai_family() != current.protocol().is_openai_family();
+        let transcript_sensitive = family_changed
+            || candidate.requires_provider_native_tool_flow()
+                != current.requires_provider_native_tool_flow()
+            || candidate.model() != current.model();
+        let mut next_request = planning_request.clone();
+        if family_changed {
+            // 跨族：旧 native transcript 的块形状（Anthropic 的 `tool_use` 块 / OpenAI 的
+            // `tool_calls`）在新族里直接非法 ⇒ 必须先降到族无关的 role/content 物化，
+            // **再**重建。顺序不能反：重建以 `native_messages` 为基线，先重建后替换等于
+            // 把旧族块原样搬进新族请求（复用 Ask 续轮同一函数，不新增实现）。
+            next_request.native_messages =
+                crate::agent::turn_prompt_content::native_messages_from_provider_input(
+                    &next_request.input,
+                );
+        }
+        let mut next_accumulated: Option<Vec<Value>> = None;
+        if transcript_sensitive {
+            match candidate.rebuild_followup_messages_for_batches(&next_request, prior_batches) {
+                Ok(rebuilt) => next_accumulated = Some(rebuilt),
+                Err(error) if family_changed => {
+                    // fail-soft：跨族且重建失败 ⇒ **不切换**。带着旧族转录发新族请求必然
+                    // 400（或更糟：静默丢工具往返），比「这次没生效」更难排查。
+                    *applied = Some(selection);
+                    runtime_log(format!(
+                        "turn:model-selection-rebind-failed provider={}->{} model={}->{} error={error} action=keep-current",
+                        current.name(),
+                        candidate.name(),
+                        current.model(),
+                        candidate.model()
+                    ));
+                    return None;
+                }
+                Err(error) => {
+                    // 同族重建失败：转录形状仍兼容，保留原累积消息继续切换。
+                    runtime_log(format!(
+                        "turn:model-selection-rebind-transcript-kept error={error} reason=same-protocol-family"
+                    ));
+                }
+            }
+        }
+        // ⑤ 请求头三字段必须跟 provider 走：全仓请求体只读 `request.model`，
+        //    换了 provider 不改它 ⇒ 端点换了、模型没换（本波要修的就是这个洞）。
+        next_request.model = candidate.model().to_string();
+        next_request.temperature = candidate.temperature();
+        next_request.max_output_tokens = candidate.max_output_tokens();
+        let transcript_rebuilt = next_accumulated.is_some();
+        *planning_request = next_request;
+        if let Some(rebuilt) = next_accumulated {
+            *accumulated_messages = rebuilt;
+        }
+        *applied = Some(selection);
+        runtime_log(format!(
+            "turn:model-selection-rebind provider={}->{} model={}->{} protocol={}->{} family_changed={} transcript_rebuilt={}",
+            current.name(),
+            candidate.name(),
+            current.model(),
+            candidate.model(),
+            current.protocol_label(),
+            candidate.protocol_label(),
+            family_changed,
+            transcript_rebuilt
+        ));
+        Some(candidate)
+    }
+
     /// 当会话发生模型切换且新模型窗口严格更小时，解析上一轮使用的较大窗口 provider，
     /// 以便先用原模型完成摘要预压，避免新小模型在压缩请求本身溢出。
     fn auto_compact_before_turn(&self, input: &TurnInput, provider: &ProviderManager) {

@@ -57,6 +57,73 @@ impl AgentRuntime {
         }
     }
 
+    /// 会话级选择退休：`pending` → `last_used`（契约 §2 / B3）。
+    ///
+    /// 挂点语义是「请求**真的发出去了**」——不是「构造请求时」。提前退休会让「已选」在
+    /// 尚未被任何调用消费前就变成「已生效」，正是两态设计要区分的那件事。
+    ///
+    /// `selection` 是**刚刚真的被用掉**的那份选择（由调用点判定），本函数只做两件守卫：
+    /// ① 显式身份入参的轮次不退休（会话级选择并未参与解析，写 `last_used` 等于伪造事实）；
+    /// ② 若 `registry` 当前态已不是这份选择（请求在飞期间用户又切了一次）则不写——
+    /// 盲写会把新选择抹成旧值，表现为「切了没生效，而且再也切不过去」。
+    pub(crate) fn retire_session_model_selection(
+        &self,
+        input: &TurnInput,
+        selection: &crate::agent::model_selection::ModelSelection,
+    ) {
+        if input.provider_id.is_some() || input.model_id.is_some() {
+            return;
+        }
+        let (Some(registry), Some(session_id)) =
+            (self.model_selection.as_ref(), input.session_id.as_deref())
+        else {
+            return;
+        };
+        if registry.current(session_id).as_ref() != Some(selection) {
+            runtime_log(format!(
+                "turn:model-selection-retire-skip reason=selection-moved session={session_id} used_model={}",
+                selection.model_id
+            ));
+            return;
+        }
+        registry.record_used(session_id, selection.clone());
+    }
+
+    /// 首跳退休：会话当前选择解析出的身份就是本次请求**实际用的** provider 时才退休。
+    ///
+    /// 与 [`Self::retire_session_model_selection`] 的分工：hop 内的调用点手里已有「刚刚用掉的
+    /// selection」，可直接退；首跳没有这份句柄（`prepare_turn` 解析完到响应返回隔着一次网络
+    /// 往返），只能用身份比对反推「这条 selection 是否真的对应本次请求」。
+    pub(crate) fn retire_matching_session_model_selection(
+        &self,
+        input: &TurnInput,
+        provider: &ProviderManager,
+    ) {
+        if input.provider_id.is_some() || input.model_id.is_some() {
+            return;
+        }
+        let (Some(registry), Some(session_id)) =
+            (self.model_selection.as_ref(), input.session_id.as_deref())
+        else {
+            return;
+        };
+        let Some(selection) = registry.current(session_id) else {
+            return;
+        };
+        let candidate = self.resolve_provider_for_session(
+            Some(session_id),
+            Some(selection.provider_id.as_str()),
+            Some(selection.model_id.as_str()),
+            selection.reasoning_effort,
+        );
+        if candidate.name() == provider.name()
+            && candidate.model() == provider.model()
+            && candidate.protocol_label() == provider.protocol_label()
+        {
+            self.retire_session_model_selection(input, &selection);
+        }
+    }
+
     pub(crate) fn resolve_provider_for(
         &self,
         provider_id: Option<&str>,
