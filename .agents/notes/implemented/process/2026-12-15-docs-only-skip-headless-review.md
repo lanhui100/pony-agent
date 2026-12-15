@@ -27,6 +27,7 @@ Status: implemented
    | 上述目录里的**非文案扩展名**（如 `docs/observability.yaml`、`openspec/**/config.yaml`） | `true` | 目录前缀不是证据：这些是声明/配置真值源 |
    | `docs/contracts/` | `true` | Rust 测试读盘事实源（与 `needs_rust` 同款排除） |
    | `.agents/skills/` | `true` | 喂给 agent 的**可执行契约**，改它即改行为，只是后缀恰好是 `.md` |
+   | 根 `AGENTS.md`、`docs/AGENTS.md`、`docs/standards/` | `true` | 同上：agent **自动加载**的治理契约（常载 standing orders / 文档标准 / 编码前必读规范） |
    | 代码面 / 前端面 / 未知路径 | `true` | fail-safe |
    | 空 diff | `false` | 没有东西可审 |
    | base 解析失败 / 脚本异常 | `true` | fail-safe：宁可多跑一次 |
@@ -37,9 +38,14 @@ Status: implemented
 2. **`pr-review.yml` 新增前置 `review-scope` job**，把 `needs_review` 传给 `ponycli-review` 的 `if`：
 
    ```yaml
+   # 实际口径（首轮写成 == 'true' 是错的，见下方 fail-closed 段）：
    if: |
+     !cancelled() &&
      github.event.pull_request.head.repo.full_name == github.repository &&
-     (needs.review-scope.outputs.needs_review == 'true' || needs.redline-gate.outputs.redline_hit == 'true')
+     (needs.review-scope.result != 'success' ||
+      needs.redline-gate.result != 'success' ||
+      needs.review-scope.outputs.needs_review != 'false' ||
+      needs.redline-gate.outputs.redline_hit == 'true')
    ```
 
 3. **两条硬约束（不因跳过而放宽）**：
@@ -82,10 +88,12 @@ Status: implemented
 ## Consequences
 
 - 纯文档/账本/ADR PR 省掉约 20 分钟墙钟与一次网关 LLM 往返；代码 PR 行为完全不变。
-- `scripts/ci-scope.spec.sh` 新增 18 条正负样本（全量 48 条）：
+- `scripts/ci-scope.spec.sh` 新增 23 条正负样本（全量 53 条）：
   Q1–Q4 跳过面、R1–R6 必须审、S 空 diff、T no-base fail-safe、
-  U1–U2 重命名绕过、V1–V3 目录内非文案文件。其中 R4/R5 锁住 `.agents/skills/` 两套口径不同、
-  R6 锁住"混合改动不能被文档那条稀释成跳过"、U1/U2 锁住 `git mv` 进文档面不得绕过门禁。
+  U1–U2 重命名绕过、V1–V3 目录内非文案文件、W1–W5 agent 常载契约文档。
+  其中 R4 锁 `.agents/skills/` 必须审、**R5 是反向断言**（skills 仍跳过 Rust 门，锁的是两套口径分离）、
+  R6 锁"混合改动不能被文档那条稀释成跳过"、U1/U2 锁 `git mv` 进文档面不得绕过门禁、
+  W1/W3/W4 锁 agent 常载契约文档必须审、W2 锁它们仍跳过 Rust、W5 锁普通架构文档仍跳过。
 - 跳过只在**非必需检查**上生效；`verify` / `governance` / `release-check` 三条 required checks 不受影响，
   文档 PR 仍要过账本门、ADR 门与体积门。
 - 跳过规则自身受红线保护：`scripts/ci-scope*` 已登记进 `.github/redline-paths.txt` 第 1 类
@@ -100,6 +108,14 @@ Status: implemented
     故 `if` 必须以 `!cancelled()` 开头。
   - 受信 base 里取不到 `scripts/ci-scope.mjs` 时**不再回退到 PR 工作区副本**
     （那等于让 PR 用自己改过的脚本判自己），直接落 `needs_review=true`。
+  第三轮又抓出一处**自相矛盾**（`review-skip-agent-contract-md`）：本记录一边以
+  "skills 是 agent 可执行契约"为由把它排除在跳过面外，一边把根 `AGENTS.md`
+  当成"根级 markdown 纯文案"跳过——而根 `AGENTS.md` 承载常载 standing orders 且由 agent 自动加载，
+  `docs/AGENTS.md` 与 `docs/standards/` 同理。已改为按**「谁会自动读它」**判定，
+  与扩展名无关（`REVIEW_ALWAYS_PATHS` / `REVIEW_ALWAYS_PREFIXES`）。
+  另修：`git diff` 补 `-c core.quotepath=false`（否则非 ASCII 路径被八进制转义，纯中文文档 PR
+  会退化为全量门——方向 fail-safe 但白跑）；U2 回归样本改用独立 baseline
+  （原先与 U1 共用 base，diff 里残留已删代码路径 ⇒ 假绿）。
 - 新风险（靠 review）：`isReviewSkippableFile` 新增前缀时若顺手把 skills 类路径写进去，
   spec 的 R4 会判红；但"该不该把一个新目录算作文档"仍是判断项，机械门只保证现有口径不漂移。
 - 真源：`.github/workflows/pr-review.yml`、`scripts/ci-scope.mjs`；

@@ -84,6 +84,9 @@ jobs:
     name: Review Scope (docs-only skip)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # 只读判定，不需要仓库级 write 权限（顶层给了 issues/pull-requests write 供其他 job 用）。
+    permissions:
+      contents: read
     outputs:
       needs_review: ${{ steps.scope.outputs.needs_review }}
       scope_reason: ${{ steps.scope.outputs.scope_reason }}
@@ -134,12 +137,18 @@ jobs:
             echo "needs_review=true" >> "$GITHUB_OUTPUT"
           fi
           # 可观测：把判定结论写进 job summary（ADR 承诺「检查栏可见」，不只留在原始日志）。
+          # scope_reason 描述的是 Rust/前端编译面（与 needs_rust/needs_frontend 同轴），
+          # 与 needs_review 正交（`.agents/skills/*.md` 会是 scope_reason=docs-only 但 needs_review=true）。
+          # 显式打印两行结论，避免读者把 scope_reason 误当成「要不要审查」。
           {
             echo "### Review Scope"
             echo ""
             echo "\`\`\`"
             cat "$SCOPE_OUT"
             echo "\`\`\`"
+            echo ""
+            echo "- 是否运行 LLM 审查：**$(grep -q '^needs_review=false$' "$SCOPE_OUT" && echo '跳过（纯文案面）' || echo '运行')**"
+            echo "- 注：\`scope_reason\` 只描述 Rust/前端编译面，与审查面正交。"
           } >> "$GITHUB_STEP_SUMMARY"
 
   ponycli-review:
