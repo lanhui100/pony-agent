@@ -287,7 +287,7 @@ export function writeGuidelineProposals(candidates, guidelinesDir, { dryRun = fa
   return written;
 }
 
-async function fetchRepoPrComments({ repo, token, maxPages }) {
+async function fetchRepoPrComments({ repo, token, maxPages, trustedAuthors = new Set(['github-actions[bot]']) }) {
   const comments = [];
   for (let page = 1; page <= maxPages; page += 1) {
     const url = `https://api.github.com/repos/${repo}/issues/comments?sort=updated&direction=desc&per_page=100&page=${page}`;
@@ -303,9 +303,10 @@ async function fetchRepoPrComments({ repo, token, maxPages }) {
     const batch = await resp.json();
     if (!Array.isArray(batch) || batch.length === 0) break;
     for (const item of batch) {
-      if (typeof item?.html_url === "string" && item.html_url.includes("/pull/")) {
-        comments.push(item);
-      }
+      if (typeof item?.html_url !== "string" || !item.html_url.includes("/pull/")) continue;
+      const login = item?.user?.login;
+      if (trustedAuthors && trustedAuthors.size > 0 && !trustedAuthors.has(login)) continue;
+      comments.push(item);
     }
     if (batch.length < 100) break;
   }
@@ -322,7 +323,7 @@ async function openGuidelineProposalPr({ repo, token, workspace, baseBranch, wri
   git("checkout", "-b", branchName);
   git("add", ...writtenFiles.map((w) => w.file_path));
   const patterns = writtenFiles.map((w) => w.pattern).join(", ");
-  git("commit", "-m", `docs(standards): propose coding guidelines from repeated PR blockers (${patterns})`);
+  git("commit", "-m", `docs(standards): propose coding guidelines from repeated PR blockers (${patterns})`, "--", ...writtenFiles.map((w) => w.file_path));
   try {
     execFileSync("git", ["push", "-u", "origin", branchName], {
       cwd: workspace,
@@ -456,7 +457,8 @@ async function main() {
 
   const output = {
     ...summary,
-    written_files: written,
+    planned_files: written,
+    written_files: opts.write ? written : [],
     dry_run: !opts.write,
     created_pr: createdPr,
   };

@@ -39,6 +39,7 @@ const EXPECTED_ENVELOPE_SCHEMA = "pony.headless.result.v1";
 const VALID_LEVELS = new Set(["P0", "P1"]);
 const REVIEW_EMBED_SCHEMA = "pony.pr.review.v1";
 const REVIEW_EMBED_TAG = "pony-review-json";
+const MIN_PATTERN_LENGTH = 2;
 const MAX_PATTERN_LENGTH = 64;
 const UNCATEGORIZED_PATTERN = "uncategorized";
 
@@ -227,11 +228,12 @@ export function normalizeBlockerPattern(rawPattern) {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, MAX_PATTERN_LENGTH)
-    .replace(/-+$/g, "");
-  if (normalized.length === 0) {
-    throw new Error(`blocker.pattern 不能为空或仅包含无效字符，实际为 ${JSON.stringify(rawPattern)}`);
+    .replace(/^-+|-+$/g, "");
+  if (normalized.length < MIN_PATTERN_LENGTH || normalized.length > MAX_PATTERN_LENGTH) {
+    throw new Error(
+      `blocker.pattern 规范化后长度必须在 ${MIN_PATTERN_LENGTH}..${MAX_PATTERN_LENGTH} 之间，` +
+      `实际为 ${normalized.length}（${JSON.stringify(rawPattern)}）`,
+    );
   }
   return normalized;
 }
@@ -246,7 +248,7 @@ export function embedReviewJsonComment(payload) {
 
 export function extractEmbeddedReviewJson(markdownBody) {
   if (typeof markdownBody !== "string" || markdownBody.length === 0) return null;
-  const re = new RegExp(`<!--\\s*${REVIEW_EMBED_TAG}\\s+([\\s\\S]*?)\\s*-->`, "g");
+  const re = new RegExp(`^<!--\\s*${REVIEW_EMBED_TAG}\\r?\\n([^\\r\\n]+)\\r?\\n-->$`, "gm");
   const matches = [...markdownBody.matchAll(re)];
   if (matches.length === 0) return null;
   const rawJson = matches[matches.length - 1][1].trim();

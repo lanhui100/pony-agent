@@ -704,10 +704,12 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.equal(normalizeBlockerPattern(undefined), "uncategorized");
   assert.equal(normalizeBlockerPattern(null), "uncategorized");
   assert.equal(normalizeBlockerPattern("Missing_Error Context!"), "missing-error-context");
-  assert.equal(normalizeBlockerPattern("a".repeat(80)).length, 64);
+  assert.equal(normalizeBlockerPattern("a".repeat(64)).length, 64);
   assert.throws(() => normalizeBlockerPattern(123), /必须是字符串/);
-  assert.throws(() => normalizeBlockerPattern("   "), /不能为空/);
-  assert.throws(() => normalizeBlockerPattern("!!!"), /不能为空/);
+  assert.throws(() => normalizeBlockerPattern("   "), /长度必须在 2\.\.64/);
+  assert.throws(() => normalizeBlockerPattern("!!!"), /长度必须在 2\.\.64/);
+  assert.throws(() => normalizeBlockerPattern("x"), /长度必须在 2\.\.64/);
+  assert.throws(() => normalizeBlockerPattern("a".repeat(65)), /长度必须在 2\.\.64/);
 
   assert.throws(
     () => validateReviewReport({
@@ -754,6 +756,24 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.equal(extracted.blockers[0].pattern, "html-comment-breakout");
   assert.equal(extracted.blockers[0].why, "payload with --> must stay escaped");
   assert.deepEqual(extracted.redline_matched, ["scripts/pr-review.mjs"]);
+
+  // 正文含未闭合的 <!-- pony-review-json 字面量时，不得干扰文末权威隐藏注释块的无损提取
+  const openerInProse = validateReviewReport({
+    pass: false,
+    summary: "mentions <!-- pony-review-json opener in prose",
+    blockers: [{ level: "P1", pattern: "a-b", at: "a:1", why: "w", fix: "f", verify: "v" }],
+  });
+  const openerMd = renderMarkdownReport({
+    report: openerInProse,
+    redlineMatched: [],
+    mergeDecision: "changes_requested",
+    providerLabel: "p",
+    model: "m",
+  });
+  const openerExtracted = extractEmbeddedReviewJson(openerMd);
+  assert.ok(openerExtracted, "正文含未闭合 pony-review-json 字面量时仍必须成功提取文末块");
+  assert.equal(openerExtracted.summary, "mentions <!-- pony-review-json opener in prose");
+  assert.equal(openerExtracted.blockers[0].pattern, "a-b");
 
   // 非法/缺失注释块返回 null
   assert.equal(extractEmbeddedReviewJson("plain markdown without comment"), null);

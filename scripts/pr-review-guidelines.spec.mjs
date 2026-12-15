@@ -304,6 +304,8 @@ function makeComment({ prNumber, commentId, createdAt, report, mergeDecision = "
     assert.equal(dryRun.status, 0, dryRun.stderr);
     const dryPayload = JSON.parse(dryRun.stdout);
     assert.equal(dryPayload.dry_run, true);
+    assert.equal(dryPayload.written_files.length, 0);
+    assert.equal(dryPayload.planned_files.length, 1);
     assert.equal(dryPayload.candidates.length, 1);
     assert.equal(dryPayload.candidates[0].pattern, "missing-regression-test");
     assert.equal(fs.existsSync(path.join(guidelinesDir, "missing-regression-test.md")), false);
@@ -339,7 +341,7 @@ function makeComment({ prNumber, commentId, createdAt, report, mergeDecision = "
     );
     assert.throws(
       () => writeGuidelineProposals([{ pattern: "!!!", highest_level: "P1", distinct_pr_count: 3, verify_commands: [], examples: [] }], guidelinesDir, { dryRun: true }),
-      /不能为空/,
+      /长度必须在 2\.\.64/,
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
