@@ -120,6 +120,7 @@ pub use compaction_ops::{compact_outcome_message, ManualCompactionOutcome};
 pub use title_ops::{normalize_title_output, SessionTitleOutcome, TITLE_NO_USER_MESSAGE_ERROR_CODE};
 pub(crate) use compaction_ops::compact_session_with_sessions;
 pub(crate) use title_ops::generate_session_title_with_sessions;
+pub(crate) use turn_control::{claim_terminal_status, log_terminal_dispatch_suppressed};
 pub use types::{PlannerGraphDecisionDispatchOutcome, RunTurnFacts, SUSPENDED_TURN_PHASE, TurnInput, TurnResult, TurnStreamEvent};
 
 /// Which store key a peeked Ask injection came from (run-scoped vs session-scoped).
@@ -523,7 +524,7 @@ impl AgentRuntime {
                 crate::agent::dispatcher::TurnKind::DirectHuman
             }
         });
-        Some(DispatchContext {
+        let dispatch_context = DispatchContext {
             session_id: input.session_id.clone(),
             run_id: facts.run_id.clone(),
             turn_id: facts.turn_id.clone(),
@@ -547,7 +548,13 @@ impl AgentRuntime {
             sanitize_env: self.sanitize_env,
             harness_mode: crate::agent::minimal_mode::resolve_turn_harness_mode(input.session_id.as_deref(), input.harness_mode),
             vision_input_support: pony_protocol::harness_mode::VisionInputSupport::from(self.resolve_provider(input).supports_image_input()),
-        })
+        };
+        #[cfg(test)]
+        record_observed_dispatch_turn_kind(
+            dispatch_context.session_id.clone(),
+            dispatch_context.turn_kind,
+        );
+        Some(dispatch_context)
     }
 
     pub(crate) fn resolve_session_workspace_root(
@@ -703,3 +710,48 @@ impl AgentRuntime {
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+thread_local! {
+    static OBSERVED_DISPATCH_TURN_KINDS: std::cell::RefCell<
+        Option<Vec<(Option<String>, crate::agent::dispatcher::TurnKind)>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn record_observed_dispatch_turn_kind(
+    session_id: Option<String>,
+    turn_kind: crate::agent::dispatcher::TurnKind,
+) {
+    OBSERVED_DISPATCH_TURN_KINDS.with(|slot| {
+        if let Some(records) = slot.borrow_mut().as_mut() {
+            records.push((session_id, turn_kind));
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) struct ObservedDispatchTurnKindsGuard;
+
+#[cfg(test)]
+impl ObservedDispatchTurnKindsGuard {
+    pub(crate) fn install() -> Self {
+        OBSERVED_DISPATCH_TURN_KINDS.with(|slot| {
+            *slot.borrow_mut() = Some(Vec::new());
+        });
+        Self
+    }
+
+    pub(crate) fn snapshot(&self) -> Vec<(Option<String>, crate::agent::dispatcher::TurnKind)> {
+        OBSERVED_DISPATCH_TURN_KINDS.with(|slot| slot.borrow().clone().unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+impl Drop for ObservedDispatchTurnKindsGuard {
+    fn drop(&mut self) {
+        OBSERVED_DISPATCH_TURN_KINDS.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+    }
+}

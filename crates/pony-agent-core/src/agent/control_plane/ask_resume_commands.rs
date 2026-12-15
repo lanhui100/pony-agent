@@ -22,6 +22,21 @@ use super::*;
 /// 新建 run 时的兜底 goal：`prepare_start_graph_run_stream` 对空 goal 直接 `Err`，绝不留空串。
 const ASK_AWARE_FALLBACK_GOAL: &str = "宿主流式轮次（Ask 可恢复）";
 
+/// B1797239231314：Ask 恢复轮回落（`BoundContinuation::NotContinuable`）时，短窗口冷却等待的轮询步长。
+const ASK_RESUME_COOLDOWN_POLL_STEP: std::time::Duration = std::time::Duration::from_millis(50);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskResumeCooldownWaitOutcome {
+    /// 当前 provider 未处于冷却期，无需等待。
+    NotCooling,
+    /// 处于短窗口 `rate_limited` 冷却期（`<= SHORT_429_WAIT_MAX_MS`）并已等至冷却过期。
+    Waited { waited_ms: u64 },
+    /// 处于长冷却期（`> SHORT_429_WAIT_MAX_MS`）或非限流类冷却（如 `quota`），不静默等待。
+    Skipped { remaining_ms: u64, class: &'static str },
+    /// 等待短窗口冷却期间收到取消信号，立即中止。
+    Cancelled { waited_ms: u64 },
+}
+
 /// run-bound 续跑的两种结局（[`HostControlPlane::continue_bound_graph_run_stream`] 的返回）。
 ///
 /// `Executed` 携带整份单步结果，variant 尺寸差触 `large_enum_variant`；该 enum 只作为
@@ -48,6 +63,15 @@ impl HostControlPlane {
         sink: &S,
         command: StartTurnStreamCommand,
     ) -> Result<(), String> {
+        self.start_ask_aware_turn_stream_with_kind(sink, command, None)
+    }
+
+    fn start_ask_aware_turn_stream_with_kind<S: TurnEventSink>(
+        &self,
+        sink: &S,
+        command: StartTurnStreamCommand,
+        turn_kind: Option<crate::agent::dispatcher::TurnKind>,
+    ) -> Result<(), String> {
         let session_id_for_flush = command
             .input
             .session_id
@@ -56,7 +80,10 @@ impl HostControlPlane {
         // PA-095 #3：入口返回前补提交缓冲事件（终态发射时 sessions 锁可能被 trace 持久化
         // worker 占用而被 try_write 保留；此时锁已释放）。
         match self.prepare_ask_aware_graph_run_stream(&command) {
-            Some(prepared) => {
+            Some(mut prepared) => {
+                if turn_kind.is_some() {
+                    prepared.turn_kind = turn_kind;
+                }
                 let run_id = prepared.run_id.clone();
                 let turn_id = prepared.turn_id.clone();
                 let step = self.execute_tracked_graph_run_stream_step(sink, prepared);
@@ -123,7 +150,7 @@ impl HostControlPlane {
                     &session_id_for_flush,
                     sink,
                 );
-                self.start_turn_stream_legacy(&hb_sink, command);
+                self.start_turn_stream_legacy(&hb_sink, command, turn_kind);
                 let (phase, err) = hb_sink
                     .last_terminal_outcome()
                     .unwrap_or_else(|| ("completed".to_string(), None));
@@ -227,11 +254,26 @@ impl HostControlPlane {
                     &[
                         ("run_id", serde_json::json!(run_id)),
                         ("turn_id", serde_json::json!(turn_id)),
+                        ("turn_kind", serde_json::json!("AskResume")),
                         ("error", serde_json::json!(error)),
                     ],
                 );
-                // 回落分支复用**同一个** recording sink：终态采集面与 run-bound 路径一致。
-                match self.start_ask_aware_turn_stream(&recording, command) {
+                if let AskResumeCooldownWaitOutcome::Cancelled { waited_ms } =
+                    self.prepare_ask_resume_fallback_cooldown(run_id, &command)
+                {
+                    return Ok(self.closeout_ask_resume_cooldown_cancelled(
+                        &recording,
+                        &turn_id,
+                        command.input.session_id.as_deref(),
+                        waited_ms,
+                    ));
+                }
+                // 回落分支复用**同一个** recording sink，并显式保留 `TurnKind::AskResume` 权威类别。
+                match self.start_ask_aware_turn_stream_with_kind(
+                    &recording,
+                    command,
+                    Some(crate::agent::dispatcher::TurnKind::AskResume),
+                ) {
                     Ok(()) => Ok(self.reduce_turn_outcome(&recording, &turn_id)),
                     Err(error) => Err(error),
                 }
@@ -476,6 +518,7 @@ impl HostControlPlane {
         &self,
         sink: &S,
         command: StartTurnStreamCommand,
+        turn_kind: Option<crate::agent::dispatcher::TurnKind>,
     ) {
         self.execution_control.register_turn(
             &command.turn_id,
@@ -504,11 +547,16 @@ impl HostControlPlane {
         // streaming 路径一致）——终态信封（event_id/sequence 等）写回 trace 记录，
         // 否则 trace 缓存行 watermark 停留 0，无法可靠判断缓存是否覆盖事件流。
         let recording_sink = RecordingTurnEventSink::new(sink);
-        runtime.start_turn_stream_with_control(
+        let facts = crate::agent::runtime::RunTurnFacts {
+            turn_kind,
+            ..crate::agent::runtime::RunTurnFacts::default()
+        };
+        runtime.start_turn_stream_with_control_and_facts(
             &recording_sink,
             &self.execution_control,
             command.turn_id,
             command.input,
+            facts,
         );
         if let Some((
             session_id,
@@ -532,6 +580,191 @@ impl HostControlPlane {
         }
         drop(runtime);
         let _ = crate::agent::turn_flow::flush_session_buffered_events(&session_id_for_flush);
+    }
+
+    /// B1797239231314：Ask 恢复轮回落前检查当前 provider 的冷却状态：
+    /// - 短窗口 `rate_limited` 冷却（剩余 `<= SHORT_429_WAIT_MAX_MS`）：可取消地等过剩余窗口
+    ///   （含 `COOLDOWN_EXPIRY_SLACK_MS` 余量），避免用户刚作答的回落轮直接 0-HTTP 短路；
+    /// - 长冷却（`> SHORT_429_WAIT_MAX_MS`）或 `quota` 等非限流冷却：绝不静默干等，留给下游
+    ///   `ensure_not_cooling()` 以自洽文案快速失败；
+    /// - 等待期间收到取消信号：立即中止等待，由调用层通过 `claim_terminal_status` +
+    ///   `emit_stream_cancelled` 收口为正式 `turn:cancelled` 终态并返回 `Ok(TurnStreamOutcome::Cancelled)`。
+    fn prepare_ask_resume_fallback_cooldown(
+        &self,
+        run_id: &str,
+        command: &StartTurnStreamCommand,
+    ) -> AskResumeCooldownWaitOutcome {
+        let turn_id = command.turn_id.as_str();
+        let outcome = self.wait_out_short_ask_resume_cooldown(command);
+        match outcome {
+            AskResumeCooldownWaitOutcome::NotCooling => {}
+            AskResumeCooldownWaitOutcome::Waited { waited_ms } => {
+                crate::agent::otel::log::log_json_with_fields(
+                    "info",
+                    "ask-resume fallback waited out short provider cooldown before starting turn",
+                    None,
+                    &[
+                        ("run_id", serde_json::json!(run_id)),
+                        ("turn_id", serde_json::json!(turn_id)),
+                        ("waited_ms", serde_json::json!(waited_ms)),
+                    ],
+                );
+            }
+            AskResumeCooldownWaitOutcome::Skipped {
+                remaining_ms,
+                class,
+            } => {
+                crate::agent::otel::log::log_json_with_fields(
+                    "warn",
+                    "ask-resume fallback skipped long or non-rate-limit provider cooldown; letting turn fail fast",
+                    None,
+                    &[
+                        ("run_id", serde_json::json!(run_id)),
+                        ("turn_id", serde_json::json!(turn_id)),
+                        ("remaining_ms", serde_json::json!(remaining_ms)),
+                        ("cooldown_class", serde_json::json!(class)),
+                    ],
+                );
+            }
+            AskResumeCooldownWaitOutcome::Cancelled { waited_ms } => {
+                crate::agent::otel::log::log_json_with_fields(
+                    "info",
+                    "ask-resume fallback cancelled while waiting out short provider cooldown",
+                    None,
+                    &[
+                        ("run_id", serde_json::json!(run_id)),
+                        ("turn_id", serde_json::json!(turn_id)),
+                        ("waited_ms", serde_json::json!(waited_ms)),
+                    ],
+                );
+            }
+        }
+        outcome
+    }
+
+    /// 冷却等待期被取消时的正式终态收口：
+    /// 原子认领 `cancelled` 终态、经 recording sink 发射恰一条 `turn:cancelled` 事件、
+    /// 清理会话取消令牌并返回 `TurnStreamOutcome::Cancelled`（不返回 `Err`，避免宿主合成 `StreamFailed`）。
+    fn closeout_ask_resume_cooldown_cancelled<S: TurnEventSink>(
+        &self,
+        sink: &RecordingTurnEventSink<'_, S>,
+        turn_id: &str,
+        session_id: Option<&str>,
+        waited_ms: u64,
+    ) -> TurnStreamOutcome {
+        let claimed = crate::agent::runtime::claim_terminal_status(
+            &self.execution_control,
+            turn_id,
+            "cancelled",
+        );
+        let stop_reason = self
+            .execution_control
+            .load_checkpoint(Some(turn_id), None)
+            .and_then(|checkpoint| checkpoint.stop_reason);
+        let error = format!("stopped_by_{}", stop_reason.as_deref().unwrap_or("user"));
+        if claimed {
+            crate::agent::turn_flow::emit_stream_cancelled(
+                sink,
+                turn_id.to_string(),
+                None,
+                Vec::new(),
+                None,
+                None,
+                Some(waited_ms),
+                None,
+                None,
+                None,
+                error,
+                session_id.map(str::to_string),
+                stop_reason,
+            );
+        } else {
+            crate::agent::runtime::log_terminal_dispatch_suppressed(
+                turn_id,
+                "cancelled",
+                "ask_resume_fallback_cooldown",
+            );
+        }
+        if let Some(sid) = session_id {
+            self.cancel_tree.remove_session(sid);
+        }
+        TurnStreamOutcome::Cancelled
+    }
+
+    fn wait_out_short_ask_resume_cooldown(
+        &self,
+        command: &StartTurnStreamCommand,
+    ) -> AskResumeCooldownWaitOutcome {
+        let cooldown_key = {
+            let runtime = self.runtime.read().expect("runtime lock poisoned");
+            let provider = runtime.resolve_provider(&command.input);
+            pony_provider::provider::cooldown_key_for(provider.selection())
+        };
+        let Some(remaining) = self.cooldown_registry.remaining(&cooldown_key) else {
+            return AskResumeCooldownWaitOutcome::NotCooling;
+        };
+        let remaining_ms = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
+        let class = self
+            .cooldown_registry
+            .class_for(&cooldown_key)
+            .unwrap_or("rate_limited");
+        if class != "rate_limited" || remaining_ms > pony_provider::retry::SHORT_429_WAIT_MAX_MS {
+            return AskResumeCooldownWaitOutcome::Skipped {
+                remaining_ms,
+                class,
+            };
+        }
+
+        let session_id = command.input.session_id.as_deref();
+        // 等待前确保会话取消令牌处于活跃态：复用未取消令牌，重置可能遗留的已取消令牌，
+        // 避免上一轮取消污染同会话后续冷却等待（与 `TrackedSessionGuard::begin` 同口径）。
+        if let Some(sid) = session_id {
+            let _ = self.cancel_tree.ensure_session_token(sid);
+        }
+        // B1797239231314：在进入等待循环前先登记 turn，使 `HostControlPlane::stop_turn`
+        // （TUI Ctrl+C / Esc / Alt+S）能立即命中 `execution_control.request_stop` 并返回 `accepted=true`。
+        // 后续 `register_turn` 会沿用已置位的 `stop_requested_at_ms` 与取消令牌，不会覆盖停止状态。
+        self.execution_control
+            .register_turn(&command.turn_id, session_id, None);
+        let is_cancelled = || {
+            self.execution_control.is_stop_requested(&command.turn_id)
+                || session_id.is_some_and(|sid| self.cancel_tree.is_session_cancelled(sid))
+        };
+        let target_wait = remaining.saturating_add(std::time::Duration::from_millis(
+            pony_provider::retry::COOLDOWN_EXPIRY_SLACK_MS,
+        ));
+        let started = std::time::Instant::now();
+        let deadline = started + target_wait;
+        loop {
+            if is_cancelled() {
+                return AskResumeCooldownWaitOutcome::Cancelled {
+                    waited_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                };
+            }
+            if self.cooldown_registry.remaining(&cooldown_key).is_none() {
+                if is_cancelled() {
+                    return AskResumeCooldownWaitOutcome::Cancelled {
+                        waited_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    };
+                }
+                return AskResumeCooldownWaitOutcome::Waited {
+                    waited_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                };
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                if is_cancelled() {
+                    return AskResumeCooldownWaitOutcome::Cancelled {
+                        waited_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    };
+                }
+                return AskResumeCooldownWaitOutcome::Waited {
+                    waited_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                };
+            }
+            let step = (deadline - now).min(ASK_RESUME_COOLDOWN_POLL_STEP);
+            std::thread::sleep(step);
+        }
     }
 }
 
@@ -609,7 +842,12 @@ mod ask_resume_fallback_tests {
     }
 
     /// 终态事件名（本轮只允许出现**一个**终态）。
-    const TERMINAL_EVENTS: [&str; 3] = ["turn:completed", "turn:failed", "turn:suspended"];
+    const TERMINAL_EVENTS: [&str; 4] = [
+        "turn:completed",
+        "turn:failed",
+        "turn:cancelled",
+        "turn:suspended",
+    ];
 
     fn terminal_events(sink: &RecordingSink) -> Vec<String> {
         sink.names()
@@ -783,6 +1021,30 @@ mod ask_resume_fallback_tests {
             .provider_resolver(Box::new(StaticProviderResolver {
                 selection: provider_selection(base_url),
             }))
+            .workspace_root(workspace)
+            .build();
+        HostControlPlaneBuilder::new()
+            .runtime(runtime)
+            .graph_run_store(GraphRunStore::new())
+            .build()
+    }
+
+    /// 装配生产同源 `GovernedToolExecutor` 的隔离控制面，使运行时构建真实 `DispatchContext`
+    /// 并将 `TurnKind` 权威类别透传至执行层。
+    fn control_plane_with_governed_mock_provider(
+        base_url: String,
+        workspace: &std::path::Path,
+    ) -> HostControlPlane {
+        let governed = crate::agent::governed_executor::build_governed_executor(
+            Some(workspace.to_path_buf()),
+            None,
+        );
+        let runtime = AgentRuntimeBuilder::new()
+            .session_store(SessionStore::memory_only())
+            .provider_resolver(Box::new(StaticProviderResolver {
+                selection: provider_selection(base_url),
+            }))
+            .tool_executor(Box::new(governed))
             .workspace_root(workspace)
             .build();
         HostControlPlaneBuilder::new()
@@ -1110,5 +1372,473 @@ mod ask_resume_fallback_tests {
                 .any(|name| name == "turn:suspended"),
             "回落轮不得留下无终态的 suspended（静默挂起正是本工单要根治的症状）"
         );
+    }
+
+    fn seed_failed_run(
+        control_plane: &HostControlPlane,
+        run_id: &str,
+        session_id: Option<&str>,
+    ) {
+        let mut run = crate::agent::graph::GraphEngine::new("state-machine-v1").start_run(
+            run_id,
+            "seeded terminal failed run",
+            session_id,
+        );
+        run.phase = GraphRunPhase::Failed;
+        let mut graph_runs = control_plane
+            .graph_runs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        control_plane.graph_runner.start_run(&mut graph_runs, run);
+    }
+
+    fn now_unix_ms_for_test() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0)
+    }
+
+    fn enter_provider_cooldown(
+        control_plane: &HostControlPlane,
+        base_url: String,
+        remaining_ms: u64,
+        class: &'static str,
+    ) -> String {
+        let key = pony_provider::provider::cooldown_key_for(&provider_selection(base_url));
+        control_plane.cooldown_registry().enter(
+            &key,
+            pony_provider::provider::ProviderCooldownEntry {
+                until_unix_ms: now_unix_ms_for_test().saturating_add(remaining_ms),
+                class,
+                retry_after_s: Some((remaining_ms / 1_000).max(1)),
+            },
+        );
+        key
+    }
+
+    /// B1797239231314：终态 `Failed` graph run 上用户提交 Ask 答案触发回落时，
+    /// 若 provider 仅剩短窗口 `rate_limited` 冷却（<= `SHORT_429_WAIT_MAX_MS`），
+    /// 回落路径应等过短冷却再发起真实 HTTP，不得直接 0-HTTP 短路失败。
+    #[test]
+    fn continue_fallback_from_terminal_failed_run_waits_out_short_rate_limit_cooldown_and_completes() {
+        const REPLY_TEXT: &str = "短冷却过后 Ask 回落轮已完成。";
+        const SESSION_ID: &str = "session-ask-resume-short-cooldown";
+        const FAILED_RUN_ID: &str = "run-terminal-failed-short-cooldown";
+
+        let server = MockProviderServer::start(REPLY_TEXT);
+        let workspace = isolated_workspace("fallback-short-cooldown");
+        let control_plane = control_plane_with_mock_provider(server.base_url.clone(), &workspace);
+        seed_failed_run(&control_plane, FAILED_RUN_ID, Some(SESSION_ID));
+        let key = enter_provider_cooldown(
+            &control_plane,
+            server.base_url.clone(),
+            400,
+            "rate_limited",
+        );
+
+        let sink = RecordingSink::default();
+        let command = StartTurnStreamCommand {
+            turn_id: "turn-ask-resume-short-cooldown-1".to_string(),
+            input: fallback_turn_input(SESSION_ID, "继续处理 Ask 答案"),
+        };
+
+        let started = std::time::Instant::now();
+        let outcome =
+            control_plane.continue_ask_resume_turn_stream_checked(&sink, FAILED_RUN_ID, command);
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed >= std::time::Duration::from_millis(350),
+            "短冷却回落必须真实等过冷却窗口（避免过短窗口假绿），实际耗时 = {elapsed:?}"
+        );
+        assert_eq!(
+            outcome,
+            Ok(TurnStreamOutcome::Completed),
+            "终态 run 回落遇到短窗口限流冷却时应等过冷却并完成本轮，实际 = {outcome:?}"
+        );
+        assert!(
+            server.request_count() >= 1,
+            "回落轮必须真的发出 HTTP 请求，而不是 0-HTTP 冷却短路，实际请求数 = {}",
+            server.request_count()
+        );
+        assert_eq!(
+            terminal_events(&sink),
+            vec!["turn:completed".to_string()],
+            "终态事件应为单个 turn:completed"
+        );
+        let completed = sink.events_named("turn:completed");
+        assert_eq!(
+            completed[0].text.as_deref(),
+            Some(REPLY_TEXT),
+            "回落轮正文必须逐字等于 mock 回复"
+        );
+        assert!(
+            control_plane.cooldown_registry().remaining(&key).is_none(),
+            "等待结束后短冷却窗口应已自然过期"
+        );
+    }
+
+    /// B1797239231314：长冷却（> 30s）绝不能静默干等，必须快速失败且保持 0 HTTP。
+    #[test]
+    fn continue_fallback_does_not_wait_out_long_cooldown_and_fails_fast() {
+        const SESSION_ID: &str = "session-ask-resume-long-cooldown";
+        const FAILED_RUN_ID: &str = "run-terminal-failed-long-cooldown";
+
+        let server = MockProviderServer::start("不应被调用");
+        let workspace = isolated_workspace("fallback-long-cooldown");
+        let control_plane = control_plane_with_mock_provider(server.base_url.clone(), &workspace);
+        seed_failed_run(&control_plane, FAILED_RUN_ID, Some(SESSION_ID));
+        enter_provider_cooldown(
+            &control_plane,
+            server.base_url.clone(),
+            60_000,
+            "rate_limited",
+        );
+
+        let sink = RecordingSink::default();
+        let command = StartTurnStreamCommand {
+            turn_id: "turn-ask-resume-long-cooldown-1".to_string(),
+            input: fallback_turn_input(SESSION_ID, "长冷却快速失败单测"),
+        };
+
+        let started = std::time::Instant::now();
+        let outcome =
+            control_plane.continue_ask_resume_turn_stream_checked(&sink, FAILED_RUN_ID, command);
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "长冷却不得静默等待 30s+，实际耗时 = {elapsed:?}"
+        );
+        assert_eq!(
+            server.request_count(),
+            0,
+            "长冷却快速失败必须保持 0 HTTP"
+        );
+        match outcome {
+            Ok(TurnStreamOutcome::Failed { error }) => {
+                let err_text = error.unwrap_or_default();
+                assert!(
+                    err_text.contains("provider_cooldown_active=short_circuit")
+                        || err_text.contains("限流冷却中"),
+                    "失败文案应清晰说明处于冷却短路，实际 = {err_text:?}"
+                );
+            }
+            other => panic!("长冷却回落应快速失败返回 TurnStreamOutcome::Failed，实际 = {other:?}"),
+        }
+    }
+
+    /// B1797239231314：非限流类冷却（如 `quota`）即使剩余时长短也不静默等待，直接快速失败。
+    #[test]
+    fn continue_fallback_does_not_wait_out_short_quota_cooldown_and_fails_fast() {
+        const SESSION_ID: &str = "session-ask-resume-quota-cooldown";
+        const FAILED_RUN_ID: &str = "run-terminal-failed-quota-cooldown";
+
+        let server = MockProviderServer::start("不应被调用");
+        let workspace = isolated_workspace("fallback-quota-cooldown");
+        let control_plane = control_plane_with_mock_provider(server.base_url.clone(), &workspace);
+        seed_failed_run(&control_plane, FAILED_RUN_ID, Some(SESSION_ID));
+        enter_provider_cooldown(&control_plane, server.base_url.clone(), 5_000, "quota");
+
+        let sink = RecordingSink::default();
+        let command = StartTurnStreamCommand {
+            turn_id: "turn-ask-resume-quota-cooldown-1".to_string(),
+            input: fallback_turn_input(SESSION_ID, "配额冷却快速失败单测"),
+        };
+
+        let started = std::time::Instant::now();
+        let outcome =
+            control_plane.continue_ask_resume_turn_stream_checked(&sink, FAILED_RUN_ID, command);
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "quota 冷却不得静默等待，实际耗时 = {elapsed:?}"
+        );
+        assert_eq!(server.request_count(), 0, "quota 冷却必须保持 0 HTTP");
+        assert!(
+            matches!(outcome, Ok(TurnStreamOutcome::Failed { .. })),
+            "quota 冷却回落应快速失败，实际 = {outcome:?}"
+        );
+    }
+
+    /// 轮询等待短冷却逻辑完成 `execution_control.register_turn`，避免固定 `sleep` 竞态。
+    fn wait_for_registered_checkpoint(
+        control_plane: &HostControlPlane,
+        turn_id: &str,
+        session_id: &str,
+    ) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while control_plane
+            .execution_control
+            .load_checkpoint(Some(turn_id), Some(session_id))
+            .is_none()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "等待 turn checkpoint 预登记超时（turn_id={turn_id}, session_id={session_id}）"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// B1797239231314：等待短窗口冷却期间若会话被取消，必须立即中止等待、发射 `turn:cancelled`、
+    /// 返回 `Ok(TurnStreamOutcome::Cancelled)` 且清理会话取消令牌。
+    #[test]
+    fn continue_fallback_short_cooldown_wait_aborts_immediately_on_cancel() {
+        const SESSION_ID: &str = "session-ask-resume-cancel-cooldown";
+        const FAILED_RUN_ID: &str = "run-terminal-failed-cancel-cooldown";
+        const TURN_ID: &str = "turn-ask-resume-cancel-cooldown-1";
+
+        let server = MockProviderServer::start("取消后不应被调用");
+        let workspace = isolated_workspace("fallback-cancel-cooldown");
+        let control_plane = Arc::new(control_plane_with_mock_provider(
+            server.base_url.clone(),
+            &workspace,
+        ));
+        seed_failed_run(&control_plane, FAILED_RUN_ID, Some(SESSION_ID));
+        enter_provider_cooldown(
+            &control_plane,
+            server.base_url.clone(),
+            10_000,
+            "rate_limited",
+        );
+
+        let cancel_token = control_plane.cancel_tree().ensure_session_token(SESSION_ID);
+        let cp_for_cancel = Arc::clone(&control_plane);
+        let cancel_thread = std::thread::spawn(move || {
+            wait_for_registered_checkpoint(&cp_for_cancel, TURN_ID, SESSION_ID);
+            cancel_token.cancel();
+        });
+
+        let sink = RecordingSink::default();
+        let command = StartTurnStreamCommand {
+            turn_id: TURN_ID.to_string(),
+            input: fallback_turn_input(SESSION_ID, "取消短冷却等待单测"),
+        };
+
+        let started = std::time::Instant::now();
+        let outcome =
+            control_plane.continue_ask_resume_turn_stream_checked(&sink, FAILED_RUN_ID, command);
+        let elapsed = started.elapsed();
+        cancel_thread.join().expect("cancel thread must join");
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "取消信号到来后必须立即退出冷却等待（不得等满 10s），实际耗时 = {elapsed:?}"
+        );
+        assert_eq!(
+            outcome,
+            Ok(TurnStreamOutcome::Cancelled),
+            "冷却等待期间被取消应返回 Ok(TurnStreamOutcome::Cancelled)，实际 = {outcome:?}"
+        );
+        assert_eq!(
+            terminal_events(&sink),
+            vec!["turn:cancelled".to_string()],
+            "冷却等待期间被取消必须发射恰一条 turn:cancelled 终态事件"
+        );
+        assert!(
+            !control_plane.cancel_tree().is_session_cancelled(SESSION_ID),
+            "取消收口后应清理会话取消令牌，避免污染同会话后续等待"
+        );
+        assert_eq!(
+            server.request_count(),
+            0,
+            "取消后不得发起任何 HTTP 请求"
+        );
+        let checkpoint = control_plane
+            .execution_control
+            .load_checkpoint(Some(TURN_ID), Some(SESSION_ID))
+            .expect("预登记的 turn checkpoint 应存在");
+        assert_eq!(checkpoint.status, "cancelled");
+    }
+
+    /// B1797239231314：等待短窗口冷却期间若宿主调用 `stop_turn`（Ctrl+C / Esc / Alt+S），
+    /// 必须命中已预登记的 turn（`accepted == true`）、立即中止等待、发射恰一条 `turn:cancelled`
+    /// 并返回 `Ok(TurnStreamOutcome::Cancelled)`、以 0 HTTP 退出并收口 checkpoint。
+    #[test]
+    fn continue_fallback_short_cooldown_wait_aborts_immediately_on_stop_turn() {
+        const SESSION_ID: &str = "session-ask-resume-stop-turn-cooldown";
+        const FAILED_RUN_ID: &str = "run-terminal-failed-stop-turn-cooldown";
+        const TURN_ID: &str = "turn-ask-resume-stop-turn-cooldown-1";
+
+        let server = MockProviderServer::start("stop_turn 后不应被调用");
+        let workspace = isolated_workspace("fallback-stop-turn-cooldown");
+        let control_plane = Arc::new(control_plane_with_mock_provider(
+            server.base_url.clone(),
+            &workspace,
+        ));
+        seed_failed_run(&control_plane, FAILED_RUN_ID, Some(SESSION_ID));
+        enter_provider_cooldown(
+            &control_plane,
+            server.base_url.clone(),
+            10_000,
+            "rate_limited",
+        );
+
+        let cp_for_stop = Arc::clone(&control_plane);
+        let stop_thread = std::thread::spawn(move || {
+            wait_for_registered_checkpoint(&cp_for_stop, TURN_ID, SESSION_ID);
+            cp_for_stop.stop_turn(StopTurnCommand {
+                turn_id: TURN_ID.to_string(),
+                stop_reason: Some(crate::agent::stop_escalation::StopReason::User),
+            })
+        });
+
+        let sink = RecordingSink::default();
+        let command = StartTurnStreamCommand {
+            turn_id: TURN_ID.to_string(),
+            input: fallback_turn_input(SESSION_ID, "stop_turn 取消短冷却等待单测"),
+        };
+
+        let started = std::time::Instant::now();
+        let outcome =
+            control_plane.continue_ask_resume_turn_stream_checked(&sink, FAILED_RUN_ID, command);
+        let elapsed = started.elapsed();
+        let stop_resp = stop_thread.join().expect("stop_turn thread must join");
+
+        assert!(
+            stop_resp.accepted,
+            "等待短冷却期间调用 stop_turn 必须被接受（accepted=true），实际 = {stop_resp:?}"
+        );
+        assert_eq!(
+            stop_resp.state, "stopping",
+            "stop_turn 应返回 stopping 状态，实际 = {stop_resp:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "stop_turn 后必须立即退出冷却等待（不得等满 10s），实际耗时 = {elapsed:?}"
+        );
+        assert_eq!(
+            outcome,
+            Ok(TurnStreamOutcome::Cancelled),
+            "stop_turn 中止冷却等待后应返回 Ok(TurnStreamOutcome::Cancelled)，实际 = {outcome:?}"
+        );
+        assert_eq!(
+            terminal_events(&sink),
+            vec!["turn:cancelled".to_string()],
+            "stop_turn 中止冷却等待后必须发射恰一条 turn:cancelled 终态事件"
+        );
+        let cancelled_events = sink.events_named("turn:cancelled");
+        assert_eq!(cancelled_events.len(), 1);
+        assert_eq!(cancelled_events[0].turn_id, TURN_ID);
+        assert_eq!(cancelled_events[0].session_id.as_deref(), Some(SESSION_ID));
+        assert_eq!(cancelled_events[0].stop_reason.as_deref(), Some("user"));
+        assert!(
+            !control_plane.cancel_tree().is_session_cancelled(SESSION_ID),
+            "stop_turn 取消收口后应清理会话取消令牌，避免污染同会话后续等待"
+        );
+        assert_eq!(
+            server.request_count(),
+            0,
+            "stop_turn 取消后不得发起任何 HTTP 请求"
+        );
+        let checkpoint = control_plane
+            .execution_control
+            .load_checkpoint(Some(TURN_ID), Some(SESSION_ID))
+            .expect("预登记的 turn checkpoint 应存在");
+        assert_eq!(
+            checkpoint.status, "cancelled",
+            "取消退出后 checkpoint 必须收口为 cancelled，避免遗留 running 态触发 stop_escalation"
+        );
+    }
+
+    /// PR #274 P1 回归锁：`continue_ask_resume_turn_stream_checked` 因终态 `Failed` run
+    /// 触发 `NotContinuable` 回落到 graph 路径时，传给执行层的真实运行时
+    /// `DispatchContext.turn_kind` 必须保持 `TurnKind::AskResume`（不得退化为
+    /// `None` / `DirectHuman`）。
+    #[test]
+    fn continue_fallback_from_terminal_failed_run_preserves_ask_resume_turn_kind() {
+        const SESSION_ID: &str = "session-ask-resume-fallback-turn-kind";
+        const FAILED_RUN_ID: &str = "run-terminal-failed-turn-kind";
+        const REPLY_TEXT: &str = "终态 Failed run 回落轮已按 AskResume 权威执行完毕。";
+
+        let _observer = crate::agent::runtime::ObservedDispatchTurnKindsGuard::install();
+        let server = MockProviderServer::start(REPLY_TEXT);
+        let workspace = isolated_workspace("fallback-turn-kind");
+        let control_plane =
+            control_plane_with_governed_mock_provider(server.base_url.clone(), &workspace);
+        seed_failed_run(&control_plane, FAILED_RUN_ID, Some(SESSION_ID));
+
+        let sink = RecordingSink::default();
+        let command = StartTurnStreamCommand {
+            turn_id: "turn-ask-resume-fallback-kind-1".to_string(),
+            input: fallback_turn_input(SESSION_ID, "用户已回复 Ask，请继续执行"),
+        };
+
+        let outcome =
+            control_plane.continue_ask_resume_turn_stream_checked(&sink, FAILED_RUN_ID, command);
+
+        assert_eq!(
+            outcome,
+            Ok(TurnStreamOutcome::Completed),
+            "终态 Failed run 回落轮应正常完成，实际 = {outcome:?}"
+        );
+        assert_eq!(
+            server.request_count(),
+            1,
+            "回落轮必须真的调用过一次 provider"
+        );
+        assert_eq!(
+            _observer.snapshot(),
+            vec![(
+                Some(SESSION_ID.to_string()),
+                crate::agent::dispatcher::TurnKind::AskResume,
+            )],
+            "回落路径构造的运行时 DispatchContext.turn_kind 必须保持 TurnKind::AskResume"
+        );
+        let completed = sink.events_named("turn:completed");
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].text.as_deref(), Some(REPLY_TEXT));
+    }
+
+    /// PR #274 补充回归锁：无 run 事实的 legacy 回落入口 `start_turn_stream_legacy`
+    /// 同样必须把 `Some(TurnKind::AskResume)` 透传至 `RunTurnFacts.turn_kind` 与运行时
+    /// `DispatchContext.turn_kind`。
+    #[test]
+    fn start_turn_stream_legacy_preserves_ask_resume_turn_kind() {
+        const SESSION_ID: &str = "session-ask-resume-legacy-turn-kind";
+        const REPLY_TEXT: &str = "legacy 回落轮已按 AskResume 权威执行完毕。";
+
+        let _observer = crate::agent::runtime::ObservedDispatchTurnKindsGuard::install();
+        let server = MockProviderServer::start(REPLY_TEXT);
+        let workspace = isolated_workspace("fallback-legacy-turn-kind");
+        let control_plane =
+            control_plane_with_governed_mock_provider(server.base_url.clone(), &workspace);
+
+        let sink = RecordingSink::default();
+        let command = StartTurnStreamCommand {
+            turn_id: "turn-ask-resume-legacy-kind-1".to_string(),
+            input: fallback_turn_input(SESSION_ID, "用户已回复 Ask，走 legacy 回落"),
+        };
+
+        control_plane.start_turn_stream_legacy(
+            &sink,
+            command,
+            Some(crate::agent::dispatcher::TurnKind::AskResume),
+        );
+
+        assert_eq!(
+            terminal_events(&sink),
+            vec!["turn:completed".to_string()],
+            "legacy 回落轮应以单个 turn:completed 收口"
+        );
+        assert_eq!(
+            server.request_count(),
+            1,
+            "legacy 回落轮必须真的调用过一次 provider"
+        );
+        assert_eq!(
+            _observer.snapshot(),
+            vec![(
+                Some(SESSION_ID.to_string()),
+                crate::agent::dispatcher::TurnKind::AskResume,
+            )],
+            "legacy 回落路径构造的运行时 DispatchContext.turn_kind 必须保持 TurnKind::AskResume"
+        );
+        let completed = sink.events_named("turn:completed");
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].text.as_deref(), Some(REPLY_TEXT));
     }
 }
