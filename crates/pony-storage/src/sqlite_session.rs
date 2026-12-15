@@ -1672,7 +1672,7 @@ impl SqliteSessionBackend {
                 }
             }
             Ok(None) => slim_raw_json_absent = true,
-            Err(rusqlite::Error::QueryReturnedNoRows) | Err(_) => {}
+            Err(_) => {}
         }
         if patched_any {
             BackfillOutcome::Patched
