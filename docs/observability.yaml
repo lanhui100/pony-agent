@@ -471,6 +471,31 @@ note: >-
       - `ask-resume fallback waited out short provider cooldown before starting turn`（info）
       - `ask-resume fallback skipped long or non-rate-limit provider cooldown; letting turn fail fast`（warn）
       - `ask-resume fallback cancelled while waiting out short provider cooldown`（info，随后走 `claim_terminal_status` + `emit_stream_cancelled` 发射 `turn:cancelled` 并返回 `Ok(TurnStreamOutcome::Cancelled)`）。
+  【ask-resume 注入工具名与误续轮归属登记（2026-12-15）｜作答 Ask 后 400 INVALID_TOOL_CALL + 误起并发续轮】
+  根因两条（详见 ADR `.agents/notes/implemented/bug-fix/2026-12-15-ask-resume-injection-toolname-and-false-resume.md`）：
+  ① 会话级 Ask 注入把描述符 id（`builtin:ask_user` / `builtin:plan_control`）当线缆工具名写进
+  `GraphAskResumeInjection`，`openai_safe_tool_name` 只做 `.` → `__dot__` 字符合法化、不做语义映射 ⇒
+  上游以 `INVALID_TOOL_CALL` 拒绝整轮；② TUI 把 `graph_resume_ask` 的任意 `Ok` 当成「需要续轮」，
+  而 `landed=session_injection` / `already_landed` 时原轮仍在跑 ⇒ 新起一轮撞 `already has an active turn`。
+  (1) tracing｜**适用，落点不变**（`crates/pony-agent-core/src/agent/otel/mod.rs`），无新增 span 名与属性键：
+      修复只改注入对象的 `tool_name` 取值与 TUI 的续轮判定，`agent.turn` / `llm.chat` 的产生时机与键集合零变化。
+  (2) issues｜**适用，落点不变**（`crates/pony-agent-core/src/agent/ponysentry/client.rs`）：不新增 ingest 出口、
+      不新增异常码族。`INVALID_TOOL_CALL` 是**上游返回**的 provider 错误码（经既有 provider 错误通道上报），
+      本仓不定义、不复制它，因此不触碰 `error_classifier` 收口点。
+  (3) metrics｜**结构性 N/A，理由与本文档 metrics 维度声明同源**：桌面端无常驻监听地址、无 Service、不进集群。
+      「作答后是否误起续轮」的唯一真值源是会话事件流（`turn:*` 序列与 `turn:ask-injection-acked`），
+      再建计数器即第二真值源。
+  (4) logs｜**结构性 N/A，理由与本文档 logs 维度声明同源**（桌面端进程不在容器内，节点侧 fluentd 不 tail 该路径）。
+      本波新增 1 条本地面单行日志：`[pony-tui] ask_resume_skipped: request=… run=… landed=… reason=answer_landed_by_session_injection`，
+      走 TUI 的 stderr 改道落 `~/.pony-agent/tui-logs/tui-runtime.log`；字段仅含 request_id / run_id / landed 枚举值，
+      **不含**用户答题正文与凭据。既有 `[pony-tui] ask_resume_*` 通道与优先级规则不变。
+  (5) 收口点：**不新增 enforcement_point**。工具名映射的单点真源仍为
+      `crates/pony-protocol/src/tool_contract/names.rs`（`canonical_tool_name` / `product_visible_tool_name`），
+      本次修复是**消费**该真源而非新建第二份映射；`error_boundary` / `http_client` / `error_classifier` 均未改动。
+  (6) 非遥测变更（仅登记）：`ask_plan_commands.rs` 的 `AskResumeTool` 改由 primitive 名经
+      `product_visible_tool_name` 收敛到模型可见名；`turn_prep.rs` 的出线缆前再归一化一次（防线，非唯一防线）；
+      `graph_resume_ask` 真实 resume 成功返回新增 `resumed: true`（additive 线缆键，`landed` 取值不变）；
+      TUI `submit_ask_answer_json` 改为只读 `resumed` 布尔判定续轮。无新增网络端点、依赖、环境变量或持久化 schema 变更。
   【wave-tui-process-fold 归属登记（2026-11-07）｜TUI 右侧滚动条 + 思考折叠 + `/settings` 面板 + Agent 过程默认隐藏（ADR 0079）】
   一行结论：四维归属不变，metrics/logs 结构性 N-A —— TUI 随进程启停、无对外接口/网络 IO/后台任务/LLM 调用新增，
   只改本地渲染层与本地偏好文件 `tui-preferences.json`；不新增收口点，不伪造 /metrics。
