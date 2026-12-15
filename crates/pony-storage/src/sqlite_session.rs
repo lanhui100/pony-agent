@@ -436,21 +436,6 @@ impl SqliteSessionBackend {
                 history_state_evidence_json TEXT,
                 memory_json TEXT
              );
-             CREATE TABLE IF NOT EXISTS normalized_turns (
-                session_id TEXT NOT NULL,
-                turn_id TEXT NOT NULL,
-                ordinal INTEGER NOT NULL,
-                phase TEXT,
-                status TEXT,
-                user_message_id TEXT,
-                assistant_message_id TEXT,
-                started_at_ms INTEGER,
-                completed_at_ms INTEGER,
-                created_at_ms INTEGER,
-                updated_at_ms INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (session_id, turn_id),
-                FOREIGN KEY (session_id) REFERENCES normalized_sessions(session_id) ON DELETE CASCADE
-             );
              CREATE TABLE IF NOT EXISTS normalized_messages (
                 session_id TEXT NOT NULL,
                 message_id TEXT NOT NULL,
@@ -491,64 +476,6 @@ impl SqliteSessionBackend {
                 PRIMARY KEY (session_id, turn_id),
                 FOREIGN KEY (session_id) REFERENCES normalized_sessions(session_id) ON DELETE CASCADE
              );
-             CREATE TABLE IF NOT EXISTS normalized_trace_steps (
-                session_id TEXT NOT NULL,
-                turn_id TEXT NOT NULL,
-                ordinal INTEGER NOT NULL,
-                kind TEXT,
-                state TEXT,
-                label TEXT,
-                text TEXT,
-                error TEXT,
-                duration_ms INTEGER,
-                extension_json TEXT,
-                raw_json TEXT,
-                PRIMARY KEY (session_id, turn_id, ordinal),
-                FOREIGN KEY (session_id, turn_id) REFERENCES normalized_turn_traces(session_id, turn_id) ON DELETE CASCADE
-             );
-             CREATE TABLE IF NOT EXISTS normalized_trace_timeline (
-                session_id TEXT NOT NULL,
-                turn_id TEXT NOT NULL,
-                entry_id TEXT NOT NULL,
-                sequence INTEGER NOT NULL,
-                kind TEXT,
-                label TEXT,
-                state TEXT,
-                text TEXT,
-                reasoning_content TEXT,
-                duration_ms INTEGER,
-                extension_json TEXT,
-                raw_json TEXT,
-                PRIMARY KEY (session_id, turn_id, entry_id),
-                FOREIGN KEY (session_id, turn_id) REFERENCES normalized_turn_traces(session_id, turn_id) ON DELETE CASCADE
-             );
-             CREATE INDEX IF NOT EXISTS idx_normalized_timeline_seq
-                ON normalized_trace_timeline (session_id, turn_id, sequence);
-             CREATE TABLE IF NOT EXISTS normalized_tool_activities (
-                session_id TEXT NOT NULL,
-                turn_id TEXT NOT NULL,
-                activity_id TEXT NOT NULL,
-                timeline_entry_id TEXT,
-                parent_activity_id TEXT,
-                name TEXT NOT NULL,
-                canonical_tool_name TEXT,
-                status TEXT NOT NULL,
-                description TEXT,
-                arguments_preview TEXT,
-                result_preview TEXT,
-                result_bytes INTEGER,
-                result_truncated INTEGER NOT NULL DEFAULT 0,
-                error_json TEXT,
-                duration_seconds REAL,
-                created_at_ms INTEGER,
-                extension_json TEXT,
-                raw_json TEXT,
-                timeline_variants_json TEXT,
-                PRIMARY KEY (session_id, turn_id, activity_id),
-                FOREIGN KEY (session_id, turn_id) REFERENCES normalized_turn_traces(session_id, turn_id) ON DELETE CASCADE
-             );
-             CREATE INDEX IF NOT EXISTS idx_normalized_tool_activities_turn
-                ON normalized_tool_activities (session_id, turn_id, created_at_ms);
              CREATE TABLE IF NOT EXISTS normalized_history_branches (
                 session_id TEXT NOT NULL,
                 branch_id TEXT NOT NULL,
@@ -605,6 +532,15 @@ impl SqliteSessionBackend {
              );",
         )
         .map_err(|e| format!("normalized schema: {e}"))?;
+        // B1797239431882：清理零生产写入、零读取的 4 张死表（ADR 0099/0102 + slim_index_mode 下
+        // `session.jsonl` 为真源，SQLite 仅作轻量索引）。幂等迁移：旧库打开时自动清理。
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS normalized_tool_activities;
+             DROP TABLE IF EXISTS normalized_trace_timeline;
+             DROP TABLE IF EXISTS normalized_trace_steps;
+             DROP TABLE IF EXISTS normalized_turns;",
+        )
+        .map_err(|e| format!("drop dead normalized tables: {e}"))?;
         // Wave-7 B001：用量账本纯增量迁移（仅 CREATE ... IF NOT EXISTS；**不 bump** EVENT_SCHEMA_VERSION，
         // 也不触碰任何既有表）。迁移失败只降级告警 + 去重 issue，绝不阻断会话库使用（G1.4/G3）。
         if let Err(error) = crate::usage_ledger::ensure_ledger_schema(conn) {
@@ -1204,7 +1140,6 @@ impl SqliteSessionBackend {
         if !matches!(command, PersistCommand::PublishMetadata { .. }) {
             let session_id = match command {
                 PersistCommand::AppendMessage { session_id, .. }
-                | PersistCommand::UpsertTurn { session_id, .. }
                 | PersistCommand::AppendTrace { session_id, .. }
                 | PersistCommand::UpdateTraceTerminal { session_id, .. }
                 | PersistCommand::AppendHookRecords { session_id, .. }
@@ -1234,29 +1169,6 @@ impl SqliteSessionBackend {
                 ..
             } => {
                 Self::apply_append_message_tx(tx, session_id, message, *ordinal)?;
-            }
-            PersistCommand::UpsertTurn {
-                session_id, turn, ..
-            } => {
-                tx.execute(
-                    "INSERT OR REPLACE INTO normalized_turns
-                     (session_id, turn_id, ordinal, phase, status, user_message_id, assistant_message_id,
-                      started_at_ms, completed_at_ms, created_at_ms, updated_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10)",
-                    params![
-                        session_id,
-                        turn.turn_id,
-                        turn.ordinal,
-                        turn.phase,
-                        turn.status.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default()),
-                        turn.user_message_id,
-                        turn.assistant_message_id,
-                        turn.started_at_ms,
-                        turn.completed_at_ms,
-                        turn.updated_at_ms,
-                    ],
-                )
-                .map_err(|e| format!("upsert turn: {e}"))?;
             }
             PersistCommand::AppendTrace {
                 session_id,
@@ -6315,6 +6227,68 @@ mod tests {
             "rebuilt trace has no clock fields"
         );
 
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn opening_legacy_db_drops_dead_normalized_turn_tables_idempotently() {
+        let dir = unique_dir("drop-dead-normalized-turn-tables");
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join("sessions.db");
+        {
+            let conn = Connection::open(&db_path).expect("open legacy db");
+            conn.execute_batch(
+                "CREATE TABLE normalized_sessions (session_id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', updated_at_ms INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE normalized_turn_traces (session_id TEXT NOT NULL, turn_id TEXT NOT NULL, PRIMARY KEY (session_id, turn_id));
+                 CREATE TABLE normalized_turns (session_id TEXT NOT NULL, turn_id TEXT NOT NULL, ordinal INTEGER NOT NULL, PRIMARY KEY (session_id, turn_id), FOREIGN KEY (session_id) REFERENCES normalized_sessions(session_id) ON DELETE CASCADE);
+                 CREATE TABLE normalized_trace_steps (session_id TEXT NOT NULL, turn_id TEXT NOT NULL, ordinal INTEGER NOT NULL, PRIMARY KEY (session_id, turn_id, ordinal), FOREIGN KEY (session_id, turn_id) REFERENCES normalized_turn_traces(session_id, turn_id) ON DELETE CASCADE);
+                 CREATE TABLE normalized_trace_timeline (session_id TEXT NOT NULL, turn_id TEXT NOT NULL, entry_id TEXT NOT NULL, sequence INTEGER NOT NULL, PRIMARY KEY (session_id, turn_id, entry_id), FOREIGN KEY (session_id, turn_id) REFERENCES normalized_turn_traces(session_id, turn_id) ON DELETE CASCADE);
+                 CREATE INDEX idx_normalized_timeline_seq ON normalized_trace_timeline (session_id, turn_id, sequence);
+                 CREATE TABLE normalized_tool_activities (session_id TEXT NOT NULL, turn_id TEXT NOT NULL, activity_id TEXT NOT NULL, created_at_ms INTEGER, PRIMARY KEY (session_id, turn_id, activity_id), FOREIGN KEY (session_id, turn_id) REFERENCES normalized_turn_traces(session_id, turn_id) ON DELETE CASCADE);
+                 CREATE INDEX idx_normalized_tool_activities_turn ON normalized_tool_activities (session_id, turn_id, created_at_ms);",
+            )
+            .expect("seed legacy dead tables");
+        }
+
+        let backend = SqliteSessionBackend::new(db_path.clone());
+        {
+            let conn = backend.connection().expect("connection");
+            let guard = conn.as_ref().expect("initialized");
+            let exists = |kind: &str, name: &str| -> i64 {
+                guard
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = ?1 AND name = ?2",
+                        params![kind, name],
+                        |row| row.get(0),
+                    )
+                    .expect("query sqlite_master")
+            };
+            for dead_table in [
+                "normalized_turns",
+                "normalized_trace_steps",
+                "normalized_trace_timeline",
+                "normalized_tool_activities",
+            ] {
+                assert_eq!(exists("table", dead_table), 0, "dead table `{dead_table}` must be dropped");
+            }
+            for dead_index in ["idx_normalized_timeline_seq", "idx_normalized_tool_activities_turn"] {
+                assert_eq!(exists("index", dead_index), 0, "dead index `{dead_index}` must be dropped");
+            }
+            for active_table in [
+                "normalized_sessions",
+                "normalized_messages",
+                "normalized_turn_traces",
+                "normalized_history_nodes",
+                "normalized_history_cursor",
+                "normalized_history_branches",
+            ] {
+                assert_eq!(exists("table", active_table), 1, "active table `{active_table}` must remain");
+            }
+        }
+        drop(backend);
+
+        let reopened = SqliteSessionBackend::new(db_path);
+        assert!(reopened.connection().is_ok(), "reopening after drop must succeed");
         fs::remove_dir_all(&dir).ok();
     }
 }

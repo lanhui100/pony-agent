@@ -13,13 +13,13 @@
 //!
 //! 为什么不直接给 `PersistCommand` 加 `#[derive(Serialize)]`：`backend.rs` 不在本阶段
 //! 的写域内（见 task-5），且命令里混有未实现 `Serialize` 的记录类型
-//! （`TurnStateRecord` / `TraceTerminalPatch` / `SessionMetaPatch`）。本模块用一层显式
+//! （`TraceTerminalPatch` / `SessionMetaPatch`）。本模块用一层显式
 //! 编码把它们逐字段落盘：**字段一个不漏**（真源不允许静默丢字段），未实现的类型也
 //! 不例外。
 
 use serde_json::{json, Value};
 
-use super::backend::{PersistCommand, SessionMetaPatch, TraceTerminalPatch, TurnStateRecord};
+use super::backend::{PersistCommand, SessionMetaPatch, TraceTerminalPatch};
 use super::types::{HistoryBranch, HistoryCursor, HistoryNode, TurnHistoryMessage, TurnTraceRecord};
 use pony_protocol::hooks::HookTraceRecord;
 use pony_protocol::turn_event::TurnEvent;
@@ -35,7 +35,6 @@ pub const SESSION_LOG_COMMAND_ENCODING_VERSION: u64 = 1;
 pub fn command_session_id(command: &PersistCommand) -> Option<&str> {
     match command {
         PersistCommand::AppendMessage { session_id, .. }
-        | PersistCommand::UpsertTurn { session_id, .. }
         | PersistCommand::AppendTrace { session_id, .. }
         | PersistCommand::UpdateTraceTerminal { session_id, .. }
         | PersistCommand::AppendHookRecords { session_id, .. }
@@ -68,17 +67,6 @@ pub fn command_to_value(command: &PersistCommand) -> Result<Value, String> {
             "sessionId": session_id,
             "message": serialize(message)?,
             "ordinal": ordinal,
-        }),
-        PersistCommand::UpsertTurn {
-            epoch,
-            session_id,
-            turn,
-        } => json!({
-            "type": "upsert_turn",
-            "encodingVersion": SESSION_LOG_COMMAND_ENCODING_VERSION,
-            "epoch": epoch,
-            "sessionId": session_id,
-            "turn": turn_state_to_value(turn),
         }),
         PersistCommand::AppendTrace {
             epoch,
@@ -279,21 +267,6 @@ fn encode_flush_events(
 
 fn serialize<T: serde::Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| format!("encode command payload: {error}"))
-}
-
-/// `TurnStateRecord`（`backend.rs`，未实现 `Serialize`）→ JSON。
-fn turn_state_to_value(turn: &TurnStateRecord) -> Value {
-    json!({
-        "turnId": turn.turn_id,
-        "ordinal": turn.ordinal,
-        "phase": turn.phase,
-        "status": turn.status,
-        "userMessageId": turn.user_message_id,
-        "assistantMessageId": turn.assistant_message_id,
-        "startedAtMs": turn.started_at_ms,
-        "completedAtMs": turn.completed_at_ms,
-        "updatedAtMs": turn.updated_at_ms,
-    })
 }
 
 /// `TraceTerminalPatch`（`backend.rs`，未实现 `Serialize`）→ JSON。
