@@ -2924,4 +2924,68 @@ mod slim_and_bco_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn backfill_observation_ref_distinguishes_slim_null_missing_and_patched() {
+        use super::super::BackfillOutcome;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_nanos();
+        let dir = std::env::temp_dir().join(format!("pony-slim-backfill-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("sessions.db");
+
+        let backend = SqliteSessionBackend::new_slim(db_path.clone());
+        let mut store = SessionStore::with_backend(Box::new(SqliteSessionBackend::new_slim(db_path.clone())));
+        let _ = store.append_turn(Some("s1"), "q1", "a1", None, Vec::new());
+        let mut slot = backend.connection().expect("conn");
+        let conn = slot.as_mut().expect("init");
+        let tx = conn.transaction().expect("tx");
+
+        // 1. Slim mode: append_trace_slim_tx writes raw_json = NULL, skips session_turn_traces.
+        let slim_trace = TurnTraceRecord { turn_id: "t-slim".to_string(), phase: "completed".to_string(), updated_at: 1000, ..Default::default() };
+        append_trace_slim_tx(&tx, "s1", 0, &slim_trace).expect("append slim trace");
+        assert_eq!(
+            backend.backfill_trace_observation_ref_tx(&tx, "s1", "t-slim", "bco:t-slim:1"),
+            BackfillOutcome::SkippedSlimRawJsonAbsent,
+        );
+        let slim_raw: Option<String> = tx
+            .query_row(
+                "SELECT raw_json FROM normalized_turn_traces WHERE session_id = 's1' AND turn_id = 't-slim'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("slim row exists");
+        assert!(slim_raw.is_none(), "slim row raw_json must stay NULL");
+
+        // 2. Missing row: neither table has (s1, t-missing).
+        assert_eq!(
+            backend.backfill_trace_observation_ref_tx(&tx, "s1", "t-missing", "bco:t-missing:1"),
+            BackfillOutcome::MissingTraceRow,
+        );
+
+        // 3. Non-slim mode: normalized_turn_traces has raw_json = Some(...) -> patched.
+        let full_raw = r#"{"turnId":"t-full","buildContextObservation":{"requestFormat":"chat"}}"#;
+        tx.execute(
+            "INSERT INTO normalized_turn_traces (session_id, turn_id, trace_order, phase, updated_at_ms, raw_json, event_watermark)
+             VALUES ('s1', 't-full', 1, 'completed', 2000, ?1, 0)",
+            params![full_raw],
+        )
+        .expect("insert non-slim normalized trace");
+        assert_eq!(
+            backend.backfill_trace_observation_ref_tx(&tx, "s1", "t-full", "bco:t-full:2"),
+            BackfillOutcome::Patched,
+        );
+        let patched_raw: String = tx
+            .query_row(
+                "SELECT raw_json FROM normalized_turn_traces WHERE session_id = 's1' AND turn_id = 't-full'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("patched raw_json");
+        assert!(patched_raw.contains(r#""buildContextObservation":null"#));
+        assert!(patched_raw.contains(r#""buildContextObservationRef":"bco:t-full:2""#));
+
+        drop(tx);
+        drop(slot);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

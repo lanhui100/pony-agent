@@ -38,6 +38,9 @@ const SQLITE_TRACE_HISTORY_LIMIT: usize = 24;
 pub static TEST_INJECT_FLUSH_FAILURE_DB_SUFFIX: std::sync::Mutex<Option<String>> =
     std::sync::Mutex::new(None);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackfillOutcome { Patched, SkippedSlimRawJsonAbsent, MissingTraceRow }
+
 /// PA-095 #7：trace 行 JSON 打补丁——buildContextObservation 置空 +
 /// buildContextObservationRef 写入（camelCase 与 TurnTraceRecord serde 一致）。
 /// 只动这两个键，其余键原样保留；解析失败返回 None（调用方记日志跳过）。
@@ -1533,40 +1536,27 @@ impl SqliteSessionBackend {
         // （session_turn_traces.trace_data 与 normalized_turn_traces.raw_json），
         // trace 行不再内嵌 observation 副本（引用加载路径 PA-094 已有）。
         for (observation_turn_id, reference) in &observation_refs {
-            self.backfill_trace_observation_ref_tx(
-                tx,
-                session_id,
-                observation_turn_id,
-                reference,
-            );
+            let _ = self.backfill_trace_observation_ref_tx(tx, session_id, observation_turn_id, reference);
         }
         Ok(())
     }
 
     /// PA-095 #7：把外置 observation 引用回填到 trace 缓存行 JSON
     /// （buildContextObservation 置空 + buildContextObservationRef 写入）。
-    /// 两张表任一命中即算成功；两表均无该 turn 行时记日志跳过（live 行尚未落库）。
-    fn backfill_trace_observation_ref_tx(
-        &self,
-        tx: &rusqlite::Transaction<'_>,
-        session_id: &str,
-        turn_id: &str,
-        reference: &str,
-    ) {
+    /// 命中可打补丁行返回 Patched；slim 模式下 normalized_turn_traces.raw_json 为 NULL 属预期静默跳过；
+    /// 两表均无该 turn 行时记日志跳过（live 行尚未落库）。
+    pub(crate) fn backfill_trace_observation_ref_tx(&self, tx: &rusqlite::Transaction<'_>, session_id: &str, turn_id: &str, reference: &str) -> BackfillOutcome {
         let mut patched_any = false;
-        if let Some((data,)) = tx
-            .query_row(
-                "SELECT trace_data FROM session_turn_traces WHERE session_id = ?1 AND turn_id = ?2",
-                params![session_id, turn_id],
-                |row| row.get::<_, String>(0).map(|data| (data,)),
-            )
-            .ok()
-        {
+        let mut slim_raw_json_absent = false;
+        if let Ok(data) = tx.query_row(
+            "SELECT trace_data FROM session_turn_traces WHERE session_id = ?1 AND turn_id = ?2",
+            params![session_id, turn_id],
+            |row| row.get::<_, String>(0),
+        ) {
             if let Some(patched) = patch_trace_json_observation_ref(&data, reference) {
                 if tx
                     .execute(
-                        "UPDATE session_turn_traces SET trace_data = ?3
-                         WHERE session_id = ?1 AND turn_id = ?2",
+                        "UPDATE session_turn_traces SET trace_data = ?3 WHERE session_id = ?1 AND turn_id = ?2",
                         params![session_id, turn_id, patched],
                     )
                     .is_ok()
@@ -1575,31 +1565,36 @@ impl SqliteSessionBackend {
                 }
             }
         }
-        if let Some((raw,)) = tx
-            .query_row(
-                "SELECT raw_json FROM normalized_turn_traces WHERE session_id = ?1 AND turn_id = ?2",
-                params![session_id, turn_id],
-                |row| row.get::<_, String>(0).map(|raw| (raw,)),
-            )
-            .ok()
-        {
-            if let Some(patched) = patch_trace_json_observation_ref(&raw, reference) {
-                if tx
-                    .execute(
-                        "UPDATE normalized_turn_traces SET raw_json = ?3
-                         WHERE session_id = ?1 AND turn_id = ?2",
-                        params![session_id, turn_id, patched],
-                    )
-                    .is_ok()
-                {
-                    patched_any = true;
+        match tx.query_row(
+            "SELECT raw_json FROM normalized_turn_traces WHERE session_id = ?1 AND turn_id = ?2",
+            params![session_id, turn_id],
+            |row| row.get::<_, Option<String>>(0),
+        ) {
+            Ok(Some(raw)) => {
+                if let Some(patched) = patch_trace_json_observation_ref(&raw, reference) {
+                    if tx
+                        .execute(
+                            "UPDATE normalized_turn_traces SET raw_json = ?3 WHERE session_id = ?1 AND turn_id = ?2",
+                            params![session_id, turn_id, patched],
+                        )
+                        .is_ok()
+                    {
+                        patched_any = true;
+                    }
                 }
             }
+            Ok(None) => slim_raw_json_absent = true,
+            Err(_) => {}
         }
-        if !patched_any {
+        if patched_any {
+            BackfillOutcome::Patched
+        } else if slim_raw_json_absent {
+            BackfillOutcome::SkippedSlimRawJsonAbsent
+        } else {
             eprintln!(
                 "[pony-agent][session] observation ref backfill skipped: no trace row session={session_id} turn={turn_id}"
             );
+            BackfillOutcome::MissingTraceRow
         }
     }
 
