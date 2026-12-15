@@ -1,0 +1,108 @@
+//! 红相验收 · C2「子代理实时事件镜像」。
+//!
+//! 契约：`.dev-team/contract-matrix-subagent-session-view.md` §C2
+//! —— core 暴露进程级观察者槽，`SubagentStreamCollectorSink` 在完成自身收集后
+//! 原样把 `(name, payload)` 转发给观察者；观察者缺失时零开销且收集语义不变。
+//!
+//! 红相判据：实现前因找不到 `set_subagent_event_observer` 等符号而**编译失败**。
+
+use std::sync::{Arc, Mutex};
+
+use pony_agent_core::agent::runtime::TurnStreamEvent;
+use pony_agent_core::agent::subagent_runtime::{
+    clear_subagent_event_observer, forward_subagent_event_to_observer, set_subagent_event_observer,
+};
+use pony_agent_core::agent::turn_flow::TurnEventSink;
+
+/// 记录型观察者：把收到的 `(事件名, sessionId)` 逐条存进共享向量。
+#[derive(Default)]
+struct RecordingSink {
+    seen: Mutex<Vec<(String, Option<String>)>>,
+}
+
+impl RecordingSink {
+    fn snapshot(&self) -> Vec<(String, Option<String>)> {
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl TurnEventSink for RecordingSink {
+    fn emit(&self, name: &str, payload: TurnStreamEvent) {
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((name.to_string(), payload.session_id));
+    }
+}
+
+fn event(session_id: &str, text: &str) -> TurnStreamEvent {
+    serde_json::from_value(serde_json::json!({
+        "turnId": format!("subagent:{session_id}:1"),
+        "sessionId": session_id,
+        "text": text,
+        "kind": "delta",
+    }))
+    .expect("TurnStreamEvent 必须可由 wire JSON 反序列化")
+}
+
+/// C2：注册观察者后，转发入口必须把 `(name, payload)` 原样送达。
+#[test]
+fn observer_receives_forwarded_subagent_events() {
+    clear_subagent_event_observer();
+    let sink = Arc::new(RecordingSink::default());
+    set_subagent_event_observer(sink.clone());
+
+    forward_subagent_event_to_observer("turn:delta", &event("subagent-c2", "分析中"));
+    forward_subagent_event_to_observer("turn:completed", &event("subagent-c2", "完成"));
+
+    let seen = sink.snapshot();
+    assert_eq!(
+        seen,
+        vec![
+            ("turn:delta".to_string(), Some("subagent-c2".to_string())),
+            ("turn:completed".to_string(), Some("subagent-c2".to_string())),
+        ],
+        "C2 失败：观察者必须收到原样转发的 (name, payload.session_id)"
+    );
+    clear_subagent_event_observer();
+}
+
+/// C2 对抗注入（L2-AT-1）：未注册观察者时转发不得 panic（零开销静默丢弃）。
+#[test]
+fn forward_without_observer_is_silent_and_does_not_panic() {
+    clear_subagent_event_observer();
+    forward_subagent_event_to_observer("turn:delta", &event("subagent-c2-none", "无观察者"));
+    forward_subagent_event_to_observer("turn:failed", &event("subagent-c2-none", "失败"));
+    // 走到这里即证明未 panic；再确认清空后注册-清空幂等。
+    clear_subagent_event_observer();
+    clear_subagent_event_observer();
+}
+
+/// C2 对抗注入（L2-AT-2）：观察者替换后旧观察者不再收到事件（槽语义唯一）。
+#[test]
+fn replacing_observer_stops_old_delivery() {
+    clear_subagent_event_observer();
+    let first = Arc::new(RecordingSink::default());
+    let second = Arc::new(RecordingSink::default());
+
+    set_subagent_event_observer(first.clone());
+    forward_subagent_event_to_observer("turn:delta", &event("subagent-c2-r", "第一批"));
+
+    set_subagent_event_observer(second.clone());
+    forward_subagent_event_to_observer("turn:delta", &event("subagent-c2-r", "第二批"));
+
+    assert_eq!(
+        first.snapshot().len(),
+        1,
+        "C2 失败：被替换的旧观察者不得继续收事件"
+    );
+    assert_eq!(
+        second.snapshot().len(),
+        1,
+        "C2 失败：新观察者必须收到替换后的事件"
+    );
+    clear_subagent_event_observer();
+}
