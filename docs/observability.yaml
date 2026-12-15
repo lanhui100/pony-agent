@@ -1576,3 +1576,21 @@ note: >-
   (4) 收口点：不新增 enforcement_point；既有 `error_boundary` / `http_client` 本次未改动。行为门落在测试层——
       `crates/pony-tui/src/tui/tests/wave43_unit_tests.rs` 新增 6 例（转义还原与反斜杠保留、多行分行渲染、
       正文非粗体、占位 GHOST + 光标恒宽、粘贴路由与回落），`tests/tui_suite` 的 510 例全绿。
+  【归属登记（2026-12-15）｜TUI 否定态字形收敛为单一 `✘`（ADR：.agents/notes/implemented/bug-fix/2026-12-15-tui-unified-cross-glyph.md；backlog: B1797328220358）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次只改**终端渲染字形与本地文案字面量**，
+  无新增对外接口、无网络 IO、无后台任务、无 LLM 调用、无新增环境变量或依赖、无 schema 变更。
+  (1) 变更面（全部本地渲染/文案）：`crates/pony-tui/src/tui/text.rs`（新增唯一真源 `GLYPH_CROSS = "✘"`，
+      `GLYPH_BLOCKED` 降为语义别名）、`tui/render_text.rs`（`GLYPH_FAIL` 降为别名）、
+      `tui/task_center.rs` / `tui/render/panels.rs` / `tui/render/messages.rs` / `tui/jobs_panel.rs` /
+      `tui/model_window_editor.rs`（渲染点改用常量，作业面板失败与被杀合并为同一叉号）、
+      `crates/pony-agent-core/src/agent/orchestration/settlement.rs`（结算行前缀 `✕` → `✘`）。
+  (2) 无新增取证面：不新增日志事件、不新增 span / metric；消息区 `split_leading_system_status_glyph`
+      仍接受旧前缀 `✕ ` / `✗ ` 并归一化为 `✘`，属**渲染兼容读**，不改变任何落盘字段。
+  (3) 四维归属不变：tracing / issues 仍 applicable（落点不变 `agent/otel/mod.rs`、
+      `agent/ponysentry/client.rs`）；metrics / logs 维持结构性 N-A（桌面/TUI 无常驻监听地址、
+      无 `/metrics`、Prometheus pull 模型不成立）。不新增 applicable 判定、不新增 enforcement_point。
+  (4) 行为门落在测试层：`crates/pony-tui/src/tui/tests/drawer_history_and_glyph_tests.rs`
+      （新增 `GLYPH_CROSS == "✘"`、`GLYPH_BLOCKED == GLYPH_CROSS`、`render_text::GLYPH_FAIL == GLYPH_CROSS`
+      三条真值断言），并同步 `running_status_visibility_tests.rs`、`tests/tui_suite/tui_task_visibility.rs`、
+      `tests/tui_suite/tui_process_fold_acceptance.rs` 与 `tools/tui-audit/checks.py` 的正则口径。
+      提交信息须带 [decl-change-approved]。

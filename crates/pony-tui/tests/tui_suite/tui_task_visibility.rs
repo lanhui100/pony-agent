@@ -162,7 +162,7 @@ fn summary_marks_goal_without_auto_rounds_by_icon_only() {
 fn summary_marks_paused_and_blocked_goal_by_icon() {
     for (phase, glyph) in [
         (GoalPhase::Paused, "‖ 目标"),
-        (GoalPhase::Blocked, "✕ 目标"),
+        (GoalPhase::Blocked, "✘ 目标"),
     ] {
         let mut state = TuiState::default();
         state.set_goal(goal(1, Some(5), phase));

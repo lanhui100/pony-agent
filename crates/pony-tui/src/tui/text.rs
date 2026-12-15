@@ -16,10 +16,20 @@ pub const GLYPH_CHECK: &str = "✓\u{fe0e}";
 /// 替代 `⏸`(U+23F8)：该码位 `Emoji_Presentation=Yes`，**必然**走彩色 emoji 字形，
 /// 加 VS15 也不保证降级；`‖` 是普通标点，任何终端都只按前景色画。
 pub const GLYPH_PAUSED: &str = "‖";
-/// 未解阻塞计数前缀：`✕`（U+2715，纯文本单宽）。
+/// 统一叉号：`✘`（U+2718 HEAVY BALLOT X，纯文本单宽）。
 ///
-/// 替代 `⛔`(U+26D4)：同为 `Emoji_Presentation=Yes`，会被强制画成彩色符号。
-pub const GLYPH_BLOCKED: &str = "✕";
+/// **全 TUI 唯一的「否定」字形真源**：阻塞任务、失败队友、被杀作业、失败工具行、
+/// 禁用开关位一律走这一个常量。此前同一语义并存三种码位（`✕` U+2715 阻塞/终止、
+/// `✘` U+2718 失败、`✗` U+2717 禁用），用户在底栏与抽屉里会看到「两种叉」。
+///
+/// 为什么这个码位不会变彩色：`✘` **不在** UCD `emoji-data.txt` 的 `Emoji` 属性内
+/// （同族只有在册的 `✔`(U+2714) 与 `✖`(U+2716)），因此无需 VS15 也不会被终端回落到
+/// 彩色 emoji 字体，只按 ANSI 前景色绘制。
+pub const GLYPH_CROSS: &str = "✘";
+/// 未解阻塞计数前缀：与 [`GLYPH_CROSS`] 同源，仅保留语义名让调用点读起来是「阻塞」。
+///
+/// 历史：曾用 `✕`(U+2715)，替代更早的 `⛔`(U+26D4)（`Emoji_Presentation=Yes`，必然彩色）。
+pub const GLYPH_BLOCKED: &str = GLYPH_CROSS;
 
 /// 耗时的人类可读文本（中文单位，状态行与轮末摘要共用的唯一口径）。
 ///

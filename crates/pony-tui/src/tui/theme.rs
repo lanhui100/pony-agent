@@ -35,7 +35,8 @@ pub const WARN: Color = Color::Rgb(199, 176, 126);
 /// 呈现）。渲染层禁止再出现裸 `✓` / `✔` / `✅` / `⛔` / `⏸`：这些码位或被终端回落到
 /// 彩色 emoji 字体（`✔` U+2714、`✓` U+2713 为 Emoji 候选），或是 `Emoji_Presentation=Yes`
 /// （`✅` U+2705、`⛔` U+26D4、`⏸` U+23F8），会**无视 ANSI 前景色**画出彩色/紫色字形。
-/// 暂停与阻塞分别走 [`crate::tui::GLYPH_PAUSED`] / [`crate::tui::GLYPH_BLOCKED`]。
+/// 暂停与所有「否定」态（阻塞/失败/终止）分别走 [`crate::tui::GLYPH_PAUSED`] /
+/// [`crate::tui::GLYPH_CROSS`]。
 pub const CHECK: Color = MUTED;
 
 // ── VS Code Dark+ / Modern 经典语法配色 ──

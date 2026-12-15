@@ -29,6 +29,9 @@ Status: implemented
 
 - `crates/pony-tui/src/tui/text.rs` 新增唯一常量：`GLYPH_CHECK = "✓\u{fe0e}"`、
   `GLYPH_PAUSED = "‖"`（替代 U+23F8）、`GLYPH_BLOCKED = "✕"`（替代 U+26D4）。
+  （**部分取代**：`GLYPH_BLOCKED` 的码位已由
+  `2026-12-15-tui-unified-cross-glyph.md` 改为 `✘`(U+2718)，常量名保留为别名；
+  本条关于 emoji 候选码位与 VS15 的其余决定仍有效。）
   面板渲染路径（`task_center` / `jobs_panel` / `job_detail` / `status_bar` / `render/panels` /
   `render_text` / `model_window_editor`）一律引用常量，禁止再出现裸 `✓` / `✔` / `✅` / `⛔` / `⏸`。
 - `text::char_width` 对 U+FE00..=U+FE0F（变体选择符）与 U+200D（ZWJ）返回 `0`。

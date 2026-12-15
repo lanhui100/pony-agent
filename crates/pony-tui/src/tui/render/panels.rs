@@ -805,7 +805,7 @@ pub fn render_plan_panel_stub(f: &mut Frame<'_>, state: &TuiState) {
 /// W3：`/tasks`（及 Ctrl+T）的 Team 共享任务看板。
 ///
 /// 每行：`<状态符号> <subject> · <GLYPH_BLOCKED>n · 写域n`，右列 `@owner`；状态符号
-/// Completed `GLYPH_CHECK` / InProgress `●` / Pending `○` / Blocked `✕`。
+/// Completed `GLYPH_CHECK` / InProgress `●` / Pending `○` / Blocked `GLYPH_CROSS`（`✘`）。
 /// 只展示状态符号与标题，不展示内部 task_id（`TuiTask.id` 仅用于内部排障）。
 pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
     let Some(board) = state.task_board_state.as_ref() else {
@@ -870,7 +870,7 @@ pub fn render_task_board_stub(f: &mut Frame<'_>, state: &TuiState) {
                 TuiTaskStatus::Completed => GLYPH_CHECK,
                 TuiTaskStatus::InProgress => "●",
                 TuiTaskStatus::Pending => "○",
-                TuiTaskStatus::Blocked => "✕",
+                TuiTaskStatus::Blocked => GLYPH_BLOCKED,
             };
 
             let owner_str = task.owner.as_deref().unwrap_or("unassigned");

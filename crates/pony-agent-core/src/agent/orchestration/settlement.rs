@@ -199,9 +199,9 @@ pub fn format_settlement_timeline_label(notices: &[SubagentSettlementNotice]) ->
         return match n.stop_reason.as_str() {
             "completed" => format!("✓\u{fe0e} {kind}「{name}」任务完成，已报告 lead"),
             "waiting_approval" => format!("‖ {kind}「{name}」等待你的审批"),
-            "timeout" => format!("✕ {kind}「{name}」任务超时，已报告 lead"),
+            "timeout" => format!("✘ {kind}「{name}」任务超时，已报告 lead"),
             "cancelled" => format!("○ {kind}「{name}」已取消"),
-            _ => format!("✕ {kind}「{name}」任务失败，已报告 lead"),
+            _ => format!("✘ {kind}「{name}」任务失败，已报告 lead"),
         };
     }
 
@@ -257,9 +257,9 @@ pub fn format_settlement_timeline_label(notices: &[SubagentSettlementNotice]) ->
     } else if all_appr {
         format!("‖ {total} {group}等待你的审批（{joined}）")
     } else if has_err && has_appr {
-        format!("✕ {total} {group}任务结束（{joined}，含异常及待审批），已报告 lead")
+        format!("✘ {total} {group}任务结束（{joined}，含异常及待审批），已报告 lead")
     } else if has_err {
-        format!("✕ {total} {group}任务结束（{joined}，含异常），已报告 lead")
+        format!("✘ {total} {group}任务结束（{joined}，含异常），已报告 lead")
     } else if has_appr {
         format!("‖ {total} {group}有进展（{joined}），部分等待你的审批")
     } else if has_cancel {
