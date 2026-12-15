@@ -992,6 +992,8 @@ impl AgentRuntime {
                 Some(response.provider_mode.as_str()),
                 // wave-54 C4：协议归一上下文输入口径（anthropic ⇒ input + cache_read）。
                 Some(provider.protocol_label()),
+                // per-call 归因：本次 followup 调用真实使用的模型。
+                Some(provider.model()),
                 response.token_usage.as_ref(),
                 if provider_call_used_true_stream {
                     pure_call_window.first_token_latency_ms
@@ -2749,6 +2751,8 @@ impl AgentRuntime {
             Some(first_decision.provider_mode.as_str()),
             // wave-54 C4：协议归一上下文输入口径（anthropic ⇒ input + cache_read）。
             Some(provider.protocol_label()),
+            // per-call 归因：本次首跳调用真实使用的模型。
+            Some(provider.model()),
             first_decision.token_usage.as_ref(),
             if initial_latency_kind == ProviderLatencyKind::ProviderStream {
                 initial_call_first_token_latency_ms

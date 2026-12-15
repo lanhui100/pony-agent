@@ -171,6 +171,7 @@ fn model_monitor_session_drilldown_preserves_failed_and_cancelled_terminal_evide
                     attempts: None,
                     failed_attempt_ms: None,
                     prelude_ms: None,
+                    provider_model: None,
                 }],
                 hook_trace_records: vec![crate::agent::hooks::HookTraceRecord {
                     hook_name: "observe.failed-finalize".to_string(),
@@ -279,6 +280,7 @@ fn model_monitor_session_drilldown_preserves_failed_and_cancelled_terminal_evide
                     attempts: None,
                     failed_attempt_ms: None,
                     prelude_ms: None,
+                    provider_model: None,
                 }],
                 hook_trace_records: vec![crate::agent::hooks::HookTraceRecord {
                     hook_name: "observe.cancelled-finalize".to_string(),
@@ -1104,6 +1106,7 @@ fn monitor_summary_aggregates_mixed_sync_and_stream_terminal_truth_from_persiste
                 attempts: None,
                 failed_attempt_ms: None,
                 prelude_ms: None,
+                provider_model: None,
             }],
             ..crate::agent::session::TurnTraceRecord::default()
         },
@@ -1153,6 +1156,7 @@ fn monitor_summary_aggregates_mixed_sync_and_stream_terminal_truth_from_persiste
                 attempts: None,
                 failed_attempt_ms: None,
                 prelude_ms: None,
+                provider_model: None,
             }],
             ..crate::agent::session::TurnTraceRecord::default()
         },

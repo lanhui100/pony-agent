@@ -145,6 +145,11 @@ pub struct HostControlPlane {
     plugin_sidecars: Arc<pony_tools::plugin_host::PluginSidecarManager>,
     /// P1-1：按控制面实例隔离的会话级工具白/黑名单与角色预设注册表。
     session_policies: Arc<pony_tools::governed_executor::SessionPolicyRegistry>,
+    /// 会话级模型选择的两态状态（`pending` / `last_used`），进程内、按 `session_id` 隔离。
+    ///
+    /// 为什么挂在控制面上：它是「这个会话当前该用哪个模型」的唯一真相源，
+    /// 生命周期与控制面一致；放进程级全局单例会让多个控制面互相污染。
+    model_selection: Arc<crate::agent::model_selection::SessionModelSelectionRegistry>,
 }
 
 impl HostControlPlane {
@@ -158,6 +163,16 @@ impl HostControlPlane {
     #[cfg(test)]
     pub fn event_flush_channel(&self) -> Arc<crate::agent::turn_flow::EventFlushFn> {
         Arc::clone(&self.event_flush_channel)
+    }
+
+    /// 会话级模型选择注册表句柄（只读入口：返回 clone 的 `Arc`）。
+    ///
+    /// 调用方拿到共享句柄后自行 `set_pending` / `record_used` / `current`；
+    /// 控制面只负责持有与生命周期，不代做解析决策（解析优先级见契约 §1）。
+    pub fn model_selection_registry(
+        &self,
+    ) -> Arc<crate::agent::model_selection::SessionModelSelectionRegistry> {
+        Arc::clone(&self.model_selection)
     }
 }
 
@@ -542,6 +557,12 @@ impl HostControlPlaneBuilder {
             self.graph_runs.unwrap_or_else(GraphRunStore::new),
         ));
         runtime.set_graph_run_store(Arc::clone(&graph_runs));
+        // 会话级模型选择：宿主面写、runtime 读，必须是同一个 `Arc`，否则「切了模型不生效」。
+        // 先在此建句柄并注入 runtime，再把它交给 `HostControlPlane`（构造字面量里复用同一份）。
+        let model_selection = Arc::new(
+            crate::agent::model_selection::SessionModelSelectionRegistry::new(),
+        );
+        runtime.set_model_selection_registry(Arc::clone(&model_selection));
         let ask_dispatcher = self.ask_dispatcher.or_else(|| runtime.governed_dispatcher()).unwrap_or_else(default_ask_dispatcher);
         if let Some(secs) = self.default_ask_timeout_seconds { ask_dispatcher.set_default_ask_timeout_seconds(Some(secs)); }
         // ADR 0074: one durable Ask store shared by the host surface and the dispatcher, so an Ask
@@ -591,6 +612,7 @@ impl HostControlPlaneBuilder {
             event_bus: Arc::new(crate::agent::sse_adapter::ControlPlaneEventBus::new()),
             plugin_sidecars: agent_state_commands::init_plugin_sidecars(self.load_local_plugins.then(pony_tools::plugin_host::bundle::PluginRegistry::default_local), &ask_dispatcher),
             session_policies,
+            model_selection,
         }
     }
 }

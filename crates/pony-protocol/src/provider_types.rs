@@ -183,6 +183,12 @@ pub enum PrefixMutationReason {
     /// 内建面是编译期常量；外部通道在会话中途连接/重载/断开会改变 tools 数组，
     /// 而 tools 属于 provider 前缀缓存的一部分 ⇒ 该轮前缀在工具维度不可复现。
     ToolSurfaceDynamic,
+    /// 会话级模型选择发生变化（换 provider / 换模型 / 换思考强度）。
+    ///
+    /// 换模型意味着上游换了一个缓存命名空间：旧前缀在新模型上不可命中，
+    /// 且历史正文可能被新模型以不同方式解析 ⇒ 该轮前缀在模型维度不可复现。
+    /// additive 新增：旧记录不含该值，反序列化不受影响。
+    ModelSelectionChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

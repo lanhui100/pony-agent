@@ -42,6 +42,7 @@ fn base_record() -> ProviderCallCacheRecord {
         attempts: None,
         failed_attempt_ms: None,
         prelude_ms: None,
+        provider_model: None,
     }
 }
 

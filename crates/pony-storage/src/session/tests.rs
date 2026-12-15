@@ -3803,6 +3803,7 @@ fn file_backend_roundtrip_restores_failed_terminal_envelope_and_existing_evidenc
                 attempts: None,
                 failed_attempt_ms: None,
                 prelude_ms: None,
+                provider_model: None,
             }],
             hook_trace_records: vec![HookTraceRecord {
                 hook_name: "observe.sync-finalize-failturn".to_string(),
@@ -4094,6 +4095,7 @@ fn file_backend_roundtrip_restores_cancelled_terminal_envelope_and_existing_evid
                 attempts: None,
                 failed_attempt_ms: None,
                 prelude_ms: None,
+                provider_model: None,
             }],
             hook_trace_records: vec![HookTraceRecord {
                 hook_name: "observe.cancelled-finalize".to_string(),

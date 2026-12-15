@@ -990,6 +990,8 @@ impl AgentRuntime {
             Some(first_decision.provider_mode.as_str()),
             // wave-54 C4：协议归一上下文输入口径（anthropic ⇒ input + cache_read）。
             Some(provider.protocol_label()),
+            // per-call 归因：本次首跳调用真实使用的模型。
+            Some(provider.model()),
             first_decision.token_usage.as_ref(),
             None,
             initial_decision_duration_ms,

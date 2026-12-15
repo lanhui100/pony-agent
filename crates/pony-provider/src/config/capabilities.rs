@@ -27,14 +27,14 @@ pub struct CapabilityCatalogEntry {
     pub preset: ProviderCapabilityPreset,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ProviderReasoningEffort {
-    Low,
-    Medium,
-    High,
-    Max,
-}
+/// 思考强度档位：真源已下沉到 `pony-protocol`（`model_selection::ReasoningEffort`）。
+///
+/// 为什么下沉：本枚举是 provider 能力面与协议面共用的纯值域，而依赖方向是
+/// `pony-provider → pony-protocol`。协议层的 `ModelSelection` 必须携带它，
+/// 若定义留在 provider 侧，协议类型就无法引用（反向引用会形成 crate 循环依赖）。
+///
+/// 重导出保证全仓既有引用路径逐字不变，是纯位置迁移而非协议变更。
+pub use pony_protocol::model_selection::ReasoningEffort as ProviderReasoningEffort;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]

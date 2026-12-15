@@ -1547,3 +1547,38 @@ note: >-
   (4) 收口点：不新增 enforcement_point；既有 `error_boundary` / `http_client` 本次未改动。行为门落在测试层——
       `crates/pony-tui/src/tui/tests/wave43_unit_tests.rs` 新增 6 例（转义还原与反斜杠保留、多行分行渲染、
       正文非粗体、占位 GHOST + 光标恒宽、粘贴路由与回落），`tests/tui_suite` 的 510 例全绿。
+  【归属登记（2026-12-15）｜会话级模型选择两态 + per-call 模型归因（ADR：.agents/notes/implemented/architecture/2026-12-15-session-model-selection-two-state.md；backlog: B1797324014360）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次在既有 per-call 遥测记录上**新增一个字段**
+  `provider_model`，并新增一个纯值域枚举变体与一个进程内注册表；无新增对外接口、无新增网络 IO、
+  无新增后台常驻任务、无新增 `/metrics` 出口、无远端遥测上送通道变更。
+  (1) 变更面（全部在既有通道内）：
+      - `crates/pony-protocol/src/telemetry.rs`：`ProviderCallCacheRecord` 增
+        `#[serde(default, skip_serializing_if = "Option::is_none")] pub provider_model: Option<String>`
+        ——additive，键缺席 = 未知，禁止空串占位；旧记录反序列化缺省 `None`，旧消费者不读即行为不变。
+      - `crates/pony-protocol/src/provider_types.rs`：`PrefixMutationReason` 增变体
+        `ModelSelectionChanged`（wire 值 `model_selection_changed`）。
+      - `crates/pony-protocol/src/model_selection.rs`：`ModelSelection` / `ModelSelectionState` 纯值域
+        + 三个纯折叠函数（无 IO、无锁、无全局状态）；`ReasoningEffort` 值域由
+        `pony-provider` 下沉至此（纯位置迁移，76 处引用路径逐字不变）。
+      - `crates/pony-agent-core/src/agent/model_selection.rs`：`SessionModelSelectionRegistry`
+        （按 session 分桶的进程内 `RwLock<HashMap>`），挂 `HostControlPlane`；不落盘、不产生新的
+        磁盘 schema 或查询面。
+      - `crates/pony-agent-core/src/agent/runtime/stream_support.rs` 等 6 个记录构造点回填
+        `provider_model`（取 `provider.model()` = 上游 wire 真实发出的 model，见下 (2)）。
+      - `crates/pony-tui/src/tui/state.rs`：`select_current_model` 补 `save_view` 落盘（既有缺陷修复）。
+  (2) `provider_model` 的取值真值性（本批次被审查质疑，已用代码证据复核）：全仓 10 处请求体的
+      `"model"` 只读 `request.model`，**0 处** `body["model"] =` 覆写；换手候选 provider 收到的是
+      **同一个 `request` 对象**（`failover_decide_with_tools` 把原 request 直接交给
+      `hop_manager.decide_with_tools_single_hop`），`candidate.model` 只进日志字段、从不进 wire。
+      故换手场景下记录的仍是真实发出值，**不是**假真值；也因此**不**需要给 `ProviderDecision`
+      增「实际使用模型」字段（避免为不存在的问题扩公开类型面）。
+  (3) 无新增取证面：不新增日志事件名、不新增 span / metric、不新增 enforcement_point。
+      拒绝路径新增一条 `tracing::warn!(target: "model_selection")`，走既有 tracing 落点，不新建通道。
+      四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`、
+      `crates/pony-observability/src/ponysentry/client.rs`）；metrics / logs 维持结构性 N-A
+      （桌面/TUI/CLI 随进程启停，无稳定可达的 `/metrics`，也不产生节点侧 fluentd 采集路径）。
+  (4) 行为门落在测试层：`crates/pony-protocol/tests/model_selection.rs`（8 例，含 C5 wire 面
+      `provider_model` 为 `None` 时键缺席、旧记录缺字段反序列化为 `None`、C6 枚举 additive）、
+      `crates/pony-agent-core/src/agent/model_selection/tests.rs`（11 例，含 C1-C5 行为面与 A1-A4 注入）、
+      `crates/pony-tui/tests/tui_suite/model_selection_persistence.rs`（2 例，C7 落盘回归锁）。
+      提交信息须带 [decl-change-approved]。

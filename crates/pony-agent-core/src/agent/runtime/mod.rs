@@ -209,6 +209,13 @@ pub struct AgentRuntime {
     max_tokens: Option<u64>,
     /// 阶段 ③：为子智能体子进程开启敏感环境变量清洗。
     sanitize_env: bool,
+    /// 会话级模型选择注册表句柄（`None` = 未接线，解析退回既有注册表默认行为）。
+    ///
+    /// 与 `graph_runs` 同款注入模式：宿主控制面把**同一个** `Arc` 注入进来，
+    /// 用户在控制面写入的会话级选择才能被 turn 的 provider 解析看见。
+    /// 之所以是 `Option`：`AgentRuntime` 的构造路径（含子智能体/队友的独立 runtime）
+    /// 不都持有控制面，未接线时必须与接线前逐字等价，而不是伪造一个空注册表。
+    model_selection: Option<Arc<crate::agent::model_selection::SessionModelSelectionRegistry>>,
 }
 
 impl AgentRuntime {
@@ -299,6 +306,7 @@ impl AgentRuntime {
             max_tool_followups: None,
             max_tokens: None,
             sanitize_env: false,
+            model_selection: None,
         }
     }
 
@@ -356,6 +364,18 @@ impl AgentRuntime {
     /// is immediately visible to the host surface.
     pub fn set_graph_run_store(&mut self, store: Arc<Mutex<GraphRunStore>>) {
         self.graph_runs = Some(store);
+    }
+
+    /// 注入会话级模型选择注册表（与 [`Self::set_graph_run_store`] 同款共享 `Arc` 模式）。
+    ///
+    /// 宿主控制面持有唯一的 `Arc<SessionModelSelectionRegistry>`，用户在 UI 上切换模型时
+    /// 写进它；注入后同一份 `Arc` 被 turn 的 provider 解析读取，切换才真正生效。
+    /// 未接线时字段保持 `None`，解析退回「显式入参 → 注册表默认选中项」的既有行为，零变更。
+    pub fn set_model_selection_registry(
+        &mut self,
+        registry: Arc<crate::agent::model_selection::SessionModelSelectionRegistry>,
+    ) {
+        self.model_selection = Some(registry);
     }
 
     pub fn graph_run_store(&self) -> Option<Arc<Mutex<GraphRunStore>>> {

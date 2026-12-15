@@ -5321,6 +5321,7 @@ mod tests {
             attempts: None,
             failed_attempt_ms: None,
             prelude_ms: None,
+            provider_model: None,
         }];
         session.turn_trace_history = vec![trace];
         assert!(backend.upsert_session("s1", &session));

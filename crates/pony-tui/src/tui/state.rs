@@ -1819,6 +1819,29 @@ impl TuiState {
         if let Some(m) = model_panel_item_at(self, self.selected_model_index) {
             self.model.clone_from(&m.id);
             self.status_text = format!("Switched model to {}", m.name);
+            // 落盘修复（C7）：此前只改内存 `self.model`，重启后回落到旧模型。
+            // 真源仍是 `providers.json` 的 `selected_model_id`：写当前 provider 的选中项，
+            // 与 `select_current_provider` 同款（先 load_view → 改 → save_view）。
+            let registry = self.registry_store();
+            let mut view = registry.load_view();
+            match view
+                .providers
+                .iter_mut()
+                .find(|p| p.id == self.current_provider_id)
+            {
+                Some(provider) => {
+                    provider.selected_model_id = Some(m.id.clone());
+                    if let Err(error) = registry.save_view(view) {
+                        self.set_status_notice(format!("模型切换保存失败: {error}"));
+                    }
+                }
+                // 当前 provider 不在注册表里：内存已切但无落点。
+                // 不静默吞掉——用户会以为选择已持久化，重启才发现回退。
+                None => self.set_status_notice(format!(
+                    "模型切换未落盘: 当前提供商 {} 不在注册表中",
+                    self.current_provider_id
+                )),
+            }
         }
         // 覆盖层退出必须按栈恢复（不能硬写 Normal，否则会丢掉 PlanMode）。
         self.end_overlay();

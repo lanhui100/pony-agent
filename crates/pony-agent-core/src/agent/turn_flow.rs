@@ -2240,6 +2240,7 @@ mod tests {
                 attempts: None,
                 failed_attempt_ms: None,
                 prelude_ms: None,
+                provider_model: None,
             },
             crate::agent::telemetry::ProviderCallCacheRecord {
                 upstream_status: None, // B139：非 2xx 才写值；此处无真实状态码 ⇒ 留空
@@ -2265,6 +2266,7 @@ mod tests {
                 attempts: None,
                 failed_attempt_ms: None,
                 prelude_ms: None,
+                provider_model: None,
             },
         ]);
         let per_call_events = build_provider_usage_event("turn:completed", &payload);

@@ -312,6 +312,16 @@ pub(super) fn build_provider_call_cache_record(
     provider_source: Option<&str>,
     provider_mode: Option<&str>,
     protocol_label: Option<&str>,
+    // per-call 归因：本次调用**上游 wire 上真实发出的** provider 侧 model id。
+    //
+    // 口径（2026-12-15 复核，结论：不变量成立，无需新增字段）：
+    // 全部 10 处 wire body 的 `"model"` 只读 `request.model`（`grep '"model": request.model'`），
+    // 全仓 **0 处** `body["model"] = ` 覆写 ⇒ 换手候选 provider 收到的是**同一个 request 对象**
+    // （`failover_decide_with_tools` 把原 `request` 直接交给 `hop_manager.decide_with_tools_single_hop`），
+    // `candidate.model` 只进日志字段、**从不进 wire**。因此 `request.model`（= 调用点的
+    // `provider.model()`）就是本次调用线上真实使用的模型，换手场景下同样是真值而非假真值。
+    // 未知时传 `None`（键缺席），禁止空串占位。
+    provider_model: Option<&str>,
     token_usage: Option<&TokenUsage>,
     first_token_latency_ms: Option<u64>,
     turn_duration_ms: Option<u64>,
@@ -360,7 +370,21 @@ pub(super) fn build_provider_call_cache_record(
         attempts: retry.attempts,
         failed_attempt_ms: retry.failed_attempt_ms,
         prelude_ms: retry.prelude_ms,
+        provider_model: normalize_provider_model(provider_model),
     }
+}
+
+/// per-call 归因的落值守卫：空白 ⇒ `None`（键缺席 = 未知）。
+///
+/// 契约 C5 明确「禁止空串占位」：空串在 wire 上是一个**看起来有值**的假真值，
+/// 下游 `provider_facts` / trace 归因会把它当已知模型渲染成空模型名。
+/// 调用点传的是 `provider.model()`，配置缺 model 时它就是空串——在这里单点收敛，
+/// 比要求 6 个调用点各自判空更难漏。
+fn normalize_provider_model(provider_model: Option<&str>) -> Option<String> {
+    provider_model
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(str::to_string)
 }
 
 /// wave-54 C4：上下文输入口径（协议归一）。
@@ -459,6 +483,8 @@ pub(super) fn push_buffered_followup_call_record(
         Some(response.provider_mode.as_str()),
         // wave-54 C4：协议归一上下文输入口径（anthropic ⇒ input + cache_read）。
         Some(provider.protocol_label()),
+        // per-call 归因：本次 followup 调用真实使用的模型。
+        Some(provider.model()),
         response.token_usage.as_ref(),
         None,
         Some(pure_call_window.duration_ms),

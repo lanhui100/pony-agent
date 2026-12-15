@@ -329,7 +329,9 @@ export type PrefixMutationReason =
   | "truncation_note_changed"
   | "history_boundary_shifted"
   | "native_transcript_boundary_shifted"
-  | "tool_surface_dynamic";
+  | "tool_surface_dynamic"
+  /** 会话级模型选择发生变化（换 provider / 换模型 / 换思考强度）⇒ 前缀在模型维度不可复现。 */
+  | "model_selection_changed";
 
 export type ContextRefreshReason =
   | "initial_build"
@@ -385,6 +387,9 @@ export type ProviderCallCacheRecord = {
   /** B139：上游 HTTP 响应状态码。**仅非 2xx** 时有值；缺失 = 本次调用没有失败。
    *  用途：把配额抖动（429）样本从速率比较里筛掉，而不是靠错误正文猜。 */
   upstreamStatus?: number | null;
+  /** per-call 归因：本次调用**真实使用**的模型标识（与 Rust `provider_model` 对齐）。
+   *  首跳与每个 followup 各记各的；缺失表示**未知**，禁止空串占位冒充真值。 */
+  providerModel?: string | null;
 };
 
 export type BuildContextObservation = {

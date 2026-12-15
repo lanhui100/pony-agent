@@ -4,11 +4,57 @@ use super::*;
 
 impl AgentRuntime {
     pub(crate) fn resolve_provider(&self, input: &TurnInput) -> ProviderManager {
-        self.resolve_provider_for(
+        self.resolve_provider_for_session(
+            input.session_id.as_deref(),
             input.provider_id.as_deref(),
             input.model_id.as_deref(),
             input.reasoning_effort.clone(),
         )
+    }
+
+    /// 按契约 §1 的优先级解析 provider：
+    /// `显式 TurnInput.provider_id/model_id ?? registry.pending(session) ?? registry.last_used(session)
+    ///  ?? provider registry 默认选中项`。
+    ///
+    /// 显式分支逐字等价既有行为：只要 `provider_id` 或 `model_id` 任一为 `Some`，
+    /// **身份**（provider / model）就整体沿用入参，会话级选择绝不参与——否则「用户显式指定」
+    /// 会被上一次的会话级残留静默改写。
+    ///
+    /// **思考强度是独立维度**：`TurnInput.reasoning_effort`（`runtime/types.rs`）与
+    /// `provider_id` / `model_id` 无关，桌面端就是
+    /// `providerId: selectedProvider?.id ?? null` + `reasoningEffort: currentReasoningEffort ?? null`
+    /// 两条互不依赖的赋值（`src/stores/runtime/orchestration.ts`）。所以用户完全可能
+    /// 「只设强度、不带模型」：此时 `explicit == false` 但 `reasoning_effort` 是 `Some`。
+    /// 会话级分支因此**不得**整体替换强度，只能补缺：显式入参优先，缺失时才用会话级值
+    /// （`reasoning_effort.or(selection.reasoning_effort)` —— `Option::or` 是「左边有值用左边」，
+    /// 方向不能写反，否则会话级残留会静默覆盖用户本次显式指定的强度）。
+    ///
+    /// 会话级分支只在身份两者**都**为 `None`、且 runtime 已接线
+    /// （`model_selection` 为 `Some`）且拿到了 `session_id` 时生效。
+    pub(crate) fn resolve_provider_for_session(
+        &self,
+        session_id: Option<&str>,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+        reasoning_effort: Option<ProviderReasoningEffort>,
+    ) -> ProviderManager {
+        let explicit = provider_id.is_some() || model_id.is_some();
+        let session_selection = if explicit {
+            None
+        } else {
+            session_id
+                .zip(self.model_selection.as_ref())
+                .and_then(|(session_id, registry)| registry.current(session_id))
+        };
+        match session_selection {
+            Some(selection) => self.resolve_provider_for(
+                Some(selection.provider_id.as_str()),
+                Some(selection.model_id.as_str()),
+                // 强度维度只补缺、不替换：显式入参有值就恒用显式值（见上方文档）。
+                reasoning_effort.or(selection.reasoning_effort),
+            ),
+            None => self.resolve_provider_for(provider_id, model_id, reasoning_effort),
+        }
     }
 
     pub(crate) fn resolve_provider_for(

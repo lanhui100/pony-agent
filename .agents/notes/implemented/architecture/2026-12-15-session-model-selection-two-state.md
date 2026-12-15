@@ -1,0 +1,156 @@
+# Agent Note: 会话级模型选择（pending/last_used 两态）与 per-call 模型归因
+
+Status: implemented
+
+## Problem
+
+会话运行中切换模型时，界面会显示「已切换模型」的系统消息，但轮次内仍然继续使用旧模型。
+用户无法判断「已选」与「已生效」的差别，也无法从 trace 里看出某一跳到底用了哪个模型。
+
+根因是三处结构性缺失（不是某个函数漏调用）：
+
+1. **真相源错位**：模型选择只存在于 `TurnInput.provider_id` / `model_id` 这一轮次入参里。
+   `prepare_turn` 在轮次入口调一次 `resolve_provider(input)`，把 selection 焊死进
+   `ProviderManager`，此后整个轮次（含全部工具 followup）复用同一个不可变引用
+   （`turn_stream.rs` 的 `handle_stream_tool_turn(provider: &ProviderManager, ...)`）。
+2. **没有会话级状态**：`HostControlPlane` 里没有任何「这个会话当前想用哪个模型」的槽位。
+   桌面端 `selectModel` 只改 `providers.json`；TUI 的 `select_current_model` 更弱——只改内存
+   `self.model`，**连 `save_view` 都没调**，切了等于没切，重启回退。
+3. **per-call 归因缺失**：`ProviderCallCacheRecord` 有 token、延迟、重试、状态码，
+   唯独**没有模型字段**。所以「这一跳用的哪个模型」在数据上不可回答。
+
+对标 `deepseek-harness`：它的模型选择是**会话级持久事实**（`model/selection` 事件），
+投影成 `{ lastUsed, pending }` 两态，每个 step 开头 `agent.model.current()` 重读一次，
+step 内冻结。官方文档把这个契约写死为 "applies at the next step"。
+
+## Decision
+
+分两批次推进，本 ADR 记录第一批次（L1 + L4）。
+
+**L1：把选择真相源上移到会话级，建立两态状态机。**
+
+新增 `ModelSelection { provider_id, model_id, reasoning_effort }` 与
+`ModelSelectionState { last_used, pending }`（`crates/pony-protocol/src/model_selection.rs`），
+以及三个纯折叠函数：
+
+- `fold_pending(state, sel)`：选择即写入 pending，last_used 保留；
+- `fold_retired(state, used)`：请求真正发出后把 pending 退休进 last_used；
+- `current_selection(state)`：`pending ?? last_used ?? None`。
+
+解析优先级（单一真源，见契约矩阵 §1）：
+
+```
+显式 TurnInput.provider_id/model_id
+  ?? registry.pending(session)
+  ?? registry.last_used(session)
+  ?? provider registry 默认选中项（既有兜底，零变更）
+```
+
+显式分支必须与今天**逐字等价**：13 个既有 `ProviderSelectionResolver` 实现零改动。
+
+进程内注册表 `SessionModelSelectionRegistry`（`RwLock<HashMap<String, ModelSelectionState>>`）
+挂在 `HostControlPlane` 上，与 `SessionPolicyRegistry` 同构。
+
+**不落盘**：落盘仍是 `providers.json` 的 `selected_model_id`（用户级偏好）。两态状态机活在
+进程内，因为它的唯一消费者是 L2 的 hop 边界重解析；本批次只交付**读路径与状态容器**，
+避免「先落盘再改语义」造成的二次迁移。
+
+**本批次未交付「写入点」——必须如实记录（2026-12-15 二轮审查纠正）**：
+
+- `SessionModelSelectionRegistry` 的 `set_pending` / `record_used` 目前**零生产调用方**
+  （仅 `model_selection/tests.rs` 内测试调用）。`model_selection_registry()` getter 同样零生产调用方。
+- 因此 `resolve_provider_for_session` 的会话级分支在生产中**恒为 `None`**，永远走显式/默认路径。
+  这条分支是 L2 的挂载点，不是本批次生效的运行时行为。
+- **两个用户痛点的实际修复走的是既有路径，与注册表无关**：
+  TUI 走 `state.rs` 的 `save_view` 落盘 → 下一轮 `turn_sink.rs` 显式传 `model_id`；
+  桌面走 `providers.ts` 落盘 → `orchestration.ts` 显式传 `modelId`。
+- 结论：本批次的真实价值 = ①TUI 落盘缺陷修复 ②per-call 模型归因 ③两态状态容器与读路径就位。
+  **不是**「会话级切换已生效」——那要等 L2 把写入点接上（TUI `build_turn_input` 目前恒传
+  `Some(provider_id)/Some(model_id)`，会话级分支在用户路径上不可达）。
+
+**L4：可观测性。**
+
+- `ProviderCallCacheRecord.provider_model: Option<String>`——per-call 归因。
+  键缺席 = 未知，禁止空串占位。
+  口径核对（2026-12-15 审查后复核）：`provider_model` 记的是**上游 wire 上真实发出的
+  model id**。全仓 10 处请求体只读 `request.model`，**0 处** `body["model"] =` 覆写；
+  换手候选 provider 收到的是**同一个 `request` 对象**（`failover_decide_with_tools`
+  把原 request 直接交给 `hop_manager.decide_with_tools_single_hop`），`candidate.model`
+  只进日志、从不进 wire。所以 `request.model`（即调用点的 `provider.model()`）在换手场景下
+  仍是真值，不需要在 `ProviderDecision` 上加「实际使用模型」字段。
+- `PrefixMutationReason::ModelSelectionChanged`——标记缓存前缀因换模型而作废。
+- `src/types/runtime.ts` 同步 `providerModel` 镜像。
+
+**顺带修复**：TUI `select_current_model` 补 `save_view` 落盘。
+
+## Consequences
+
+**正面**
+
+- 「已选」与「已生效」在数据上第一次可区分，UI 与 trace 都能回答「这一跳用了哪个模型」。
+- TUI 切模型不再静默失效（现状是真缺陷，不是设计取舍）。
+- L2（hop 边界重解析）拿到地基：只需在每跳开头读 `current_selection` 并重解析 provider，
+  不需要再设计状态模型。
+
+**代价与约束**
+
+- 两态状态机是进程内状态：进程重启后 pending 丢失，回落到 `providers.json` 的选中项。
+  这在 L2 之前无用户可见影响（因为 L2 之前没有消费者）。
+- **桌面端会话级 IPC `set_session_model_selection` 本批次未实现（下移 L2）。**
+  事实核对：`grep -rn "set_session_model_selection" src-tauri/ src/` **零命中**，
+  该命令不存在，`src/stores/providers.ts` 的 `selectModel` 只做本地注册表写入 +
+  `scheduleRegistryPersist()` 落盘，**没有**任何 IPC 调用。
+  不下沉的原因：本批次目标仓 `src-tauri/` 里既无同类会话级命令可复用（无
+  `#[tauri::command]` 的模型选择入口），前端也没有任何消费者需要「会话级选择」——
+  `selectModel` 改的是**用户级偏好**（`providers.json` 的 `selected_model_id`），
+  语义正确且已生效。为一个没有消费者的命令发明 IPC 面，只会多一个无人调用、
+  无人测试、随 L2 语义变更而要重写的接口。
+  故本批次**如实不做**，等 L2（hop 边界重解析）真正产生「会话级选择」消费者时，
+  由 L2 的 ADR 定义该 IPC 的形状与 fail-soft 契约。
+  此前本文「桌面端 IPC 是 fail-soft」的表述是**文档先于实现的错误声明**，
+  已在此更正（`grep` 零命中是判定证据）。
+  理由：选择本身已经落盘到 `providers.json`，会话级状态只是加速路径。
+- `provider_model` 是 additive 字段，旧记录反序列化缺省 `None`，旧消费者不读即行为不变。
+
+**明确不做（Non-Goals，下一批次）**
+
+- **桌面端会话级 IPC `set_session_model_selection`**：本批次无既有命令可复用、无独立消费者，
+  随 L2 一起做（理由见上「代价与约束」）。`src/stores/providers.ts` 的 `selectModel`
+  本批次维持「只改用户级偏好并落盘」，不追加 IPC 调用。
+- **L2**：hop 边界重解析。真正的「下一跳生效」。
+- **L3**：跨模型连续性——notice 消息、窗口收缩强制压缩、思考强度降级登记。
+
+L2 的真实风险被低估：跨协议族切换时 `native_messages` 不兼容
+（`requires_provider_native_tool_flow()` 判 `is_openai_family() && supports_reasoning`），
+需要走 `native_messages_from_provider_input` 重建；窗口收缩可能导致下一跳直接 400；
+换模型必然 cache miss。这些都需要独立设计与独立 ADR。
+
+## Alternatives considered
+
+**A. 只在 hop 边界重解析，不建会话级状态（纯 L2 先行）**
+
+runtime 每跳去读 `providers.json`。否决：那是个跨线程共享文件，语义上比轮次快照更糟——
+每跳一次磁盘 IO，且多个会话并发时读到的是同一个全局选中项，无法表达「会话 A 用 X、会话 B 用 Y」。
+dsh 用会话日志事件做真相源正是为了避免这一点。
+
+**B. 直接落盘两态状态（把 pending/last_used 写进会话日志）**
+
+更接近 dsh 的形态。否决（本批次）：落盘意味着线格式变更、迁移、跨端同步三件事一起做，
+而 L2 才是它的消费者。在消费者出现前落盘，等于为一个未验证的设计付迁移成本。
+若 L2 落地后确认需要跨进程恢复，再按会话日志事件的形式补落盘。
+
+**C. 只做 L4（可观测性），不做 L1**
+
+最小改动，能立刻回答「这一跳用了哪个模型」。否决：不解决用户实际痛点（切了不生效），
+且 L4 的价值依赖 L1 提供的「期望模型」对照——只有 per-call 实际模型而没有期望模型，
+无法判定「该换没换」。
+
+**D. 把模型选择做成 `ExecutionControlRegistry` 的控制位（仿 steer）**
+
+否决：steer 是**轮内瞬态指令**（消费即清空），模型选择是**会话级持久偏好**（跨轮存活）。
+语义不同，混进同一注册表会让两类状态的生命周期纠缠。
+
+**E. 在 `TurnInput` 上加 `model_selection_revision` 之类的版本号，靠版本比对触发重解析**
+
+否决：需要写入方与读取方共同维护版本，且版本号本身也是轮次入参——绕了一圈仍然把状态
+放在轮次里，只是加了一个间接层。
