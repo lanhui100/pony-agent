@@ -8,9 +8,9 @@
 //!    以及非推理模型 `reasoning_effort` 安全忽略。
 
 use crate::config::{
-    ModelCapabilityTag, ModelTier, ProviderConfigView, ProviderModelCapabilities,
-    ProviderModelConfig, ProviderReasoningEffort, ProviderRegistryStore, ProviderRegistryView,
-    ProviderSelectionResolver, ResolvedProviderSelection,
+    infer_model_tier, ModelCapabilityTag, ModelTier, ProviderConfigView,
+    ProviderModelCapabilities, ProviderModelConfig, ProviderReasoningEffort, ProviderRegistryStore,
+    ProviderRegistryView, ProviderSelectionResolver, ResolvedProviderSelection,
 };
 use crate::provider::{cooldown_key_for, ProviderCooldownRegistry};
 use std::cmp::Ordering;
@@ -25,6 +25,8 @@ pub struct DelegationPoolEntry {
     pub model_name: String,
     pub model: String,
     pub tier: Option<ModelTier>,
+    pub note: Option<String>,
+    pub is_preferred: bool,
     pub capabilities: ProviderModelCapabilities,
     pub default_reasoning_effort: Option<ProviderReasoningEffort>,
     pub api_key_present: bool,
@@ -98,7 +100,7 @@ impl fmt::Display for DelegationError {
                 pool_models,
             } => write!(
                 f,
-                "模型 '{requested}' 不在用户配置的委派池中（当前允许: {}）",
+                "模型 '{requested}' 不在用户配置的智选池中（当前允许: {}）",
                 pool_models.join(", ")
             ),
             DelegationError::ModelNotFound { requested } => {
@@ -174,19 +176,30 @@ fn tier_sort_key(tier: Option<ModelTier>) -> u8 {
 fn cmp_pool_entry(a: &DelegationPoolEntry, b: &DelegationPoolEntry) -> Ordering {
     tier_sort_key(a.tier)
         .cmp(&tier_sort_key(b.tier))
+        .then_with(|| b.is_preferred.cmp(&a.is_preferred))
         .then_with(|| a.model.cmp(&b.model))
         .then_with(|| a.provider_id.cmp(&b.provider_id))
         .then_with(|| a.model_id.cmp(&b.model_id))
 }
 
-fn to_pool_entry(provider: &ProviderConfigView, model: &ProviderModelConfig) -> DelegationPoolEntry {
+fn to_pool_entry(
+    provider: &ProviderConfigView,
+    model: &ProviderModelConfig,
+    preferred_model_ids: &[String],
+) -> DelegationPoolEntry {
+    let is_preferred = preferred_model_ids.iter().any(|pref| {
+        let p = pref.trim();
+        p == model.id || p == model.model
+    });
     DelegationPoolEntry {
         provider_id: provider.id.clone(),
         provider_name: provider.name.clone(),
         model_id: model.id.clone(),
         model_name: model.name.clone(),
         model: model.model.clone(),
-        tier: model.tier,
+        tier: model.tier.or_else(|| infer_model_tier(&model.model)),
+        note: model.note.clone(),
+        is_preferred,
         capabilities: model.capabilities.clone(),
         default_reasoning_effort: model.reasoning_effort,
         api_key_present: provider.api_key_present,
@@ -197,7 +210,7 @@ fn all_registry_entries(registry: &ProviderRegistryView) -> Vec<DelegationPoolEn
     let mut entries = Vec::new();
     for provider in &registry.providers {
         for model in &provider.models {
-            entries.push(to_pool_entry(provider, model));
+            entries.push(to_pool_entry(provider, model, &registry.preferred_model_ids));
         }
     }
     entries.sort_by(cmp_pool_entry);
@@ -291,7 +304,7 @@ pub fn render_delegation_pool_context(entries: &[DelegationPoolEntry]) -> Option
     available.sort_by(|a, b| cmp_pool_entry(a, b));
 
     let mut lines = Vec::with_capacity(available.len() + 3);
-    lines.push("[Delegation Model Pool]".to_string());
+    lines.push("[Smart Route Pool]".to_string());
     lines.push(
         "Calling `subagent` or `spawn_teammate` supports optional `model`, `tier` (`light` | `standard` | `advanced`), `required_capabilities`, and `reasoning_effort` (`low` | `medium` | `high` | `max`, effective only when `reason` is listed):"
             .to_string(),
@@ -308,13 +321,18 @@ pub fn render_delegation_pool_context(entries: &[DelegationPoolEntry]) -> Option
             caps.join(",")
         };
         let ctx = format_context_window(entry.capabilities.context_window_tokens);
+        let note_suffix = entry
+            .note
+            .as_deref()
+            .map(|n| format!(" | note={n}"))
+            .unwrap_or_default();
         lines.push(format!(
-            "- `{}` | tier={} | caps={} | ctx={} | provider={}",
-            entry.model, tier_label, caps_text, ctx, entry.provider_name
+            "- `{}` | tier={} | caps={} | ctx={} | provider={}{}",
+            entry.model, tier_label, caps_text, ctx, entry.provider_name, note_suffix
         ));
     }
     lines.push(
-        "Guidelines: use `light` + `low` effort for codebase exploration/search; `standard` for guided implementation/tests; `advanced` for architecture/planning/hard debugging. For image/video/audio tasks, pass `required_capabilities` and pick a capable model."
+        "Guidelines: match task complexity & effort — exploration/search/summary -> `light` + `low`; guided coding/tests/refactor -> `standard` + `medium`; architecture/planning/hard debugging -> `advanced` + `high` (or `max`). For image/video/audio tasks, pass `required_capabilities` and pick a capable model; honor user `note` hints when choosing among peers."
             .to_string(),
     );
     Some(lines.join("\n"))
@@ -668,7 +686,7 @@ where
     }
     Err(DelegationError::CapabilityUnsatisfied {
         required: request.required_capabilities.clone(),
-        detail: "委派池、全局默认模型与宿主模型均不满足所需能力".to_string(),
+        detail: "智选池、全局默认模型与宿主模型均不满足所需能力".to_string(),
     })
 }
 
@@ -801,6 +819,7 @@ mod tests {
             protocol: Some(ProviderProtocol::OpenAiResponses),
             base_url: None,
             tier,
+            note: None,
             capabilities: caps,
         }
     }
@@ -1320,5 +1339,36 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code(), "delegation_model_not_in_pool");
+    }
+
+    #[test]
+    fn smart_route_pool_infers_tier_includes_note_and_prefers_starred_peer() {
+        let mut mini = make_model("m-mini", "gpt-4.1-mini", None, caps_text_only());
+        mini.note = Some("检索极快、成本低".to_string());
+        let mut alpha = make_model("m-alpha", "alpha-light", Some(ModelTier::Light), caps_text_only());
+        alpha.note = None;
+        let mut zeta = make_model("m-zeta", "zeta-light", Some(ModelTier::Light), caps_text_only());
+        zeta.note = Some("用户优选轻量模型".to_string());
+
+        let mut reg = sample_registry();
+        reg.providers = vec![make_provider("p1", "OpenAI", true, vec![mini, alpha, zeta])];
+        reg.preferred_model_ids = vec!["m-zeta".to_string()];
+        reg.delegation_pool = vec![
+            "p1/m-mini".to_string(),
+            "p1/m-alpha".to_string(),
+            "p1/m-zeta".to_string(),
+        ];
+
+        let entries = build_delegation_pool_entries(&reg);
+        assert_eq!(entries.len(), 3);
+        // m-mini has tier: None but auto-infers Light; m-zeta is preferred so ranks first within Light.
+        assert_eq!(entries[0].model_id, "m-zeta");
+        assert!(entries.iter().all(|e| e.tier == Some(ModelTier::Light)));
+
+        let rendered = render_delegation_pool_context(&entries).expect("rendered");
+        assert!(rendered.contains("[Smart Route Pool]"));
+        assert!(rendered.contains("| note=检索极快、成本低"));
+        assert!(rendered.contains("| note=用户优选轻量模型"));
+        assert!(!rendered.contains("alpha-light | tier=light | caps=tools | ctx=default | provider=OpenAI | note="));
     }
 }

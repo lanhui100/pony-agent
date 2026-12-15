@@ -9,7 +9,8 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use crate::tui::{
     CARET, GLYPH_BLOCKED, GLYPH_CHECK, KeyCode, KeyModifiers, ModelItem, ProviderRegistryStore,
     PermissionChoice, PermissionMode, RAIL, TuiState, TuiTaskStatus, ask_pulse_glyph, blank,
-    ellipsize_width, faint, format_context_window, model_panel_index_of, model_panel_item_at,
+    ellipsize_width, faint, format_context_window, model_panel_index_of_qualified,
+    model_panel_item_at,
     pad_display, resume_list, session_tail, str_width, theme, truncate_chars, truncate_width,
 };
 
@@ -94,9 +95,18 @@ pub(crate) fn model_display_name(item: &ModelItem) -> String {
     }
 }
 
-fn delegation_pool_qualified_id(state: &TuiState, item_id: &str) -> String {
-    // 严格遵守无盘渲染纪律：仅读取内存态 current_provider_id，绝不在渲染热路径读盘。
-    let trimmed = state.current_provider_id.trim();
+fn item_provider_id<'a>(state: &'a TuiState, item: &'a ModelItem) -> &'a str {
+    let item_pid = item.provider_id.trim();
+    if item_pid.is_empty() {
+        state.current_provider_id.trim()
+    } else {
+        item_pid
+    }
+}
+
+fn delegation_pool_qualified_id(provider_id: &str, item_id: &str) -> String {
+    // 严格遵守无盘渲染纪律：仅读取内存态 provider_id，绝不在渲染热路径读盘。
+    let trimmed = provider_id.trim();
     if trimmed.is_empty() || item_id.starts_with(&format!("{trimmed}/")) {
         item_id.to_string()
     } else {
@@ -105,9 +115,17 @@ fn delegation_pool_qualified_id(state: &TuiState, item_id: &str) -> String {
 }
 
 pub(crate) fn is_item_in_delegation_pool(state: &TuiState, item: &ModelItem) -> bool {
-    let qualified = delegation_pool_qualified_id(state, &item.id);
-    crate::is_model_in_delegation_pool(state, &qualified)
-        || crate::is_model_in_delegation_pool(state, &item.id)
+    let pid = item_provider_id(state, item);
+    if !state.smart_route_items.is_empty() {
+        return state
+            .smart_route_items
+            .iter()
+            .any(|s| s.id == item.id && (pid.is_empty() || s.provider_id == pid));
+    }
+    let aliases = crate::delegation_pool_aliases(pid, &item.id, &item.model);
+    aliases
+        .iter()
+        .any(|alias| crate::is_model_in_delegation_pool(state, alias))
 }
 
 fn format_model_tier_badge(tier: super::super::ModelTier) -> &'static str {
@@ -118,36 +136,161 @@ fn format_model_tier_badge(tier: super::super::ModelTier) -> &'static str {
     }
 }
 
-/// 行右侧徽标：等级 / 委派池（Ctrl+P）/ 默认（Ctrl+D）/ 优选（Ctrl+F）/ 当前（正在使用），可叠加。
-pub(crate) fn model_badges(state: &TuiState, item: &ModelItem) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(tier) = item.tier {
-        parts.push(format_model_tier_badge(tier).to_string());
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolMembership {
+    InPool,
+    Outside,
+}
+
+fn tier_badge_text(
+    item: &ModelItem,
+    membership: PoolMembership,
+) -> Option<(String, ratatui::style::Color)> {
+    match item.tier {
+        Some(super::super::ModelTier::Advanced) => {
+            let label = if item.declared_tier.is_some() {
+                "高阶".to_string()
+            } else {
+                "高阶·推断".to_string()
+            };
+            Some((label, theme::EMPHASIS))
+        }
+        Some(super::super::ModelTier::Standard) => {
+            let label = if item.declared_tier.is_some() {
+                "标准".to_string()
+            } else {
+                "标准·推断".to_string()
+            };
+            Some((label, theme::SUCCESS))
+        }
+        Some(super::super::ModelTier::Light) => {
+            let label = if item.declared_tier.is_some() {
+                "轻量".to_string()
+            } else {
+                "轻量·推断".to_string()
+            };
+            Some((label, theme::INK_SOFT))
+        }
+        None if membership == PoolMembership::InPool => Some(("未分级".to_string(), theme::WARN)),
+        None => None,
     }
-    if is_item_in_delegation_pool(state, item) {
-        parts.push("委派池".to_string());
+}
+
+/// 模型面板彩色列表行：把「智选」和「能力等级」独立着色，避免淹没在暗灰尾注里。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ModelRowRenderOpts {
+    pub(crate) selected: bool,
+    pub(crate) show_provider: bool,
+}
+
+pub(crate) fn model_list_row(
+    opts: ModelRowRenderOpts,
+    state: &TuiState,
+    item: &ModelItem,
+    width: usize,
+) -> Line<'static> {
+    let bg = if opts.selected {
+        theme::SURFACE_SEL
+    } else {
+        theme::SURFACE
+    };
+    let bar = if opts.selected { "▏" } else { " " };
+    let left_style = if opts.selected {
+        Style::default()
+            .fg(theme::INK)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::INK_SOFT).bg(bg)
+    };
+    let muted_style = Style::default().fg(theme::MUTED).bg(bg);
+    let faint_style = Style::default().fg(theme::FAINT).bg(bg);
+
+    let in_pool = is_item_in_delegation_pool(state, item);
+    let mut badge_segments: Vec<(String, Style)> = Vec::new();
+    if in_pool {
+        badge_segments.push((
+            "智选".to_string(),
+            Style::default()
+                .fg(theme::ACCENT)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ));
     }
-    if state.default_model_id.as_deref() == Some(item.id.as_str()) {
-        parts.push("默认".to_string());
+    let membership = if in_pool { PoolMembership::InPool } else { PoolMembership::Outside };
+    if let Some((tier_text, color)) = tier_badge_text(item, membership) {
+        badge_segments.push((tier_text, Style::default().fg(color).bg(bg)));
+    }
+    let item_pid = item_provider_id(state, item);
+    let is_default_provider = state.default_provider_id.is_none()
+        || item_pid.is_empty()
+        || state.default_provider_id.as_deref() == Some(item_pid);
+    if is_default_provider && state.default_model_id.as_deref() == Some(item.id.as_str()) {
+        badge_segments.push(("默认".to_string(), muted_style));
     }
     if crate::is_model_preferred(state, &item.id) {
-        parts.push("优选".to_string());
+        badge_segments.push(("优选".to_string(), muted_style));
     }
-    if item.id == state.model {
-        parts.push("当前".to_string());
+    if item.id == state.model
+        && (item.provider_id.trim().is_empty() || item.provider_id == state.current_provider_id)
+    {
+        badge_segments.push(("当前".to_string(), muted_style));
     }
-    // 上下文窗口必须显示**来源**：声明值裸写，预设补缺加后缀。
-    // 这是「按当前窗口算的百分比对不对」在界面上唯一可自查的地方（`w` 可直接改）。
-    // 不再写 `ctx` 前缀：列里只有窗口一个数值型徽标，前缀纯占宽（ADR 2026-11-18）。
     if let Some(window) = item.context_window_tokens {
         let label = format_context_window(window);
-        parts.push(if item.declared_context_window.is_some() {
+        let text = if item.declared_context_window.is_some() {
             label
         } else {
             format!("{label}·预设")
-        });
+        };
+        badge_segments.push((text, faint_style));
     }
-    parts.join(" · ")
+
+    let mut right_spans: Vec<Span<'static>> = Vec::new();
+    let mut right_w: usize = 0;
+    let max_right_w = width.saturating_sub(14);
+    for (idx, (text, style)) in badge_segments.into_iter().enumerate() {
+        let sep = if idx == 0 { "" } else { " · " };
+        let piece_w = str_width(sep) + str_width(&text);
+        if right_w + piece_w > max_right_w {
+            break;
+        }
+        if !sep.is_empty() {
+            right_spans.push(Span::styled(sep.to_string(), faint_style));
+        }
+        right_spans.push(Span::styled(text, style));
+        right_w += piece_w;
+    }
+
+    let mut left_label = model_display_name(item);
+    if opts.show_provider && !item.provider_name.trim().is_empty() {
+        left_label = format!("{} [{}]", left_label, item.provider_name);
+    }
+    if let Some(note) = item.note.as_deref().filter(|s| !s.trim().is_empty()) {
+        left_label = format!("{left_label} — {note}");
+    }
+
+    let left_w = width.saturating_sub(3 + right_w);
+    let left_txt = pad_display(&truncate_width(&left_label, left_w), left_w);
+    let used = 2 + left_w + right_w;
+
+    let mut spans = vec![
+        Span::styled(
+            bar,
+            if opts.selected {
+                Style::default().fg(theme::ACCENT).bg(bg)
+            } else {
+                Style::default().bg(bg)
+            },
+        ),
+        Span::styled(format!(" {left_txt}"), left_style),
+    ];
+    spans.extend(right_spans);
+    spans.push(Span::styled(
+        " ".repeat(width.saturating_sub(used)),
+        Style::default().bg(bg),
+    ));
+    Line::from(spans)
 }
 
 /// 「优选」栏条目：按当前 provider 的模型顺序过滤已优选 id（保持稳定顺序便于对位）。
@@ -183,12 +326,25 @@ pub fn apply_model_panel_shortcut(
         return true;
     };
     if is_set_default {
-        let provider_id = (!state.current_provider_id.trim().is_empty())
-            .then_some(state.current_provider_id.as_str());
+        let target_pid = item_provider_id(state, &item).to_string();
+        let provider_id = (!target_pid.is_empty()).then_some(target_pid.as_str());
         match store.set_default_model(provider_id, &item.id) {
             Ok(view) => {
                 crate::sync_model_preferences_from_view(state, &view);
+                if !target_pid.is_empty() && target_pid != state.current_provider_id {
+                    state.current_provider_id.clone_from(&target_pid);
+                    state.model_list =
+                        crate::tui::model_window_editor::model_items_for_provider(store, &target_pid);
+                    state.smart_route_items =
+                        crate::tui::model_window_editor::smart_route_model_items(store);
+                }
                 state.model.clone_from(&item.id);
+                if let Some(tokens) = item.context_window_tokens {
+                    state.context_window_tokens = tokens;
+                }
+                if let Some(index) = model_panel_index_of_qualified(state, &target_pid, &item.id) {
+                    state.selected_model_index = index;
+                }
                 state.status_text = format!("默认模型已设为 {}", model_display_name(&item));
             }
             Err(error) => state.status_text = format!("保存默认模型失败：{error}"),
@@ -196,42 +352,23 @@ pub fn apply_model_panel_shortcut(
         return true;
     }
     if is_toggle_pool {
-        let qualified = delegation_pool_qualified_id(state, &item.id);
-        let currently_in_pool = is_item_in_delegation_pool(state, &item);
-        let result = if currently_in_pool {
-            let latest = store.load_view();
-            let next: Vec<String> = latest
-                .delegation_pool
-                .into_iter()
-                .filter(|entry| {
-                    let trimmed = entry.trim();
-                    trimmed != qualified && trimmed != item.id
-                })
-                .collect();
-            store.set_delegation_pool(next).map(|view| (view, false))
-        } else {
-            store.toggle_delegation_pool_model(&qualified)
-        };
-        match result {
-            Ok((view, now_in_pool)) => {
-                crate::sync_model_preferences_from_view(state, &view);
-                state.status_text = if now_in_pool {
-                    format!("已加入委派池：{}", model_display_name(&item))
-                } else {
-                    format!("已移出委派池：{}", model_display_name(&item))
-                };
-            }
-            Err(error) => state.status_text = format!("保存委派池出错：{error}"),
-        }
+        apply_model_panel_pool_toggle(state, &item, store);
         return true;
     }
+    let target_pid = item_provider_id(state, &item).to_string();
     match store.toggle_preferred_model(&item.id) {
         Ok((view, now_preferred)) => {
             crate::sync_model_preferences_from_view(state, &view);
-            // 优选栏行数 ±1 会平移统一索引空间：把选中重锚回同一模型，避免快捷键连按时漂移。
-            if let Some(index) = model_panel_index_of(state, &item.id) {
-                state.selected_model_index = index;
-            }
+            // 优选栏行数 ±1 或「仅看优选」移出条目后会改变总行数：重锚或钳位防越界。
+            let total = crate::model_panel_len(state);
+            state.selected_model_index =
+                model_panel_index_of_qualified(state, &target_pid, &item.id).unwrap_or_else(|| {
+                    if total == 0 {
+                        0
+                    } else {
+                        state.selected_model_index.min(total - 1)
+                    }
+                });
             state.status_text = if now_preferred {
                 format!("已加入优选：{}", model_display_name(&item))
             } else {
@@ -239,6 +376,119 @@ pub fn apply_model_panel_shortcut(
             };
         }
         Err(error) => state.status_text = format!("保存优选出错：{error}"),
+    }
+    true
+}
+
+
+fn apply_model_panel_pool_toggle(
+    state: &mut TuiState,
+    item: &ModelItem,
+    store: &ProviderRegistryStore,
+) {
+    let pid = item_provider_id(state, item).to_string();
+    let qualified = delegation_pool_qualified_id(&pid, &item.id);
+    let mut aliases = crate::delegation_pool_aliases(&pid, &item.id, &item.model);
+    let pname = item.provider_name.trim();
+    if !pname.is_empty() {
+        aliases.push(format!("{pname}/{}", item.id.trim()));
+        if !item.model.trim().is_empty() && item.model.trim() != item.id.trim() {
+            aliases.push(format!("{pname}/{}", item.model.trim()));
+        }
+    }
+    let currently_in_pool = is_item_in_delegation_pool(state, item);
+    let result = if currently_in_pool {
+        let latest = store.load_view();
+        let next: Vec<String> = latest
+            .delegation_pool
+            .into_iter()
+            .filter(|entry| !aliases.iter().any(|a| a == entry.trim()))
+            .collect();
+        store.set_delegation_pool(next).map(|view| (view, false))
+    } else {
+        store.toggle_delegation_pool_model(&qualified)
+    };
+    match result {
+        Ok((view, now_in_pool)) => {
+            crate::sync_model_preferences_from_view(state, &view);
+            state.smart_route_items =
+                crate::tui::model_window_editor::smart_route_model_items(store);
+            let total = crate::model_panel_len(state);
+            state.selected_model_index =
+                model_panel_index_of_qualified(state, &pid, &item.id).unwrap_or_else(|| {
+                    if total == 0 {
+                        0
+                    } else {
+                        state.selected_model_index.min(total - 1)
+                    }
+                });
+            state.status_text = if now_in_pool {
+                format!("已加入智选：{}", model_display_name(item))
+            } else {
+                format!("已移出智选：{}", model_display_name(item))
+            };
+        }
+        Err(error) => state.status_text = format!("保存智选出错：{error}"),
+    }
+}
+
+/// 模型面板 `t` 键快速循环切换当前高亮模型的等级：自动（清除声明）→ 轻量 → 标准 → 高阶 → 自动。
+pub fn apply_model_panel_tier_cycle(
+    state: &mut TuiState,
+    store: &ProviderRegistryStore,
+) -> bool {
+    let Some(item) = model_panel_item_at(state, state.selected_model_index) else {
+        return true;
+    };
+    let target_provider_id = item_provider_id(state, &item).to_string();
+    if target_provider_id.is_empty() {
+        state.status_text = "未识别当前提供商，无法设置模型等级".to_string();
+        return true;
+    }
+    let next_tier = match item.declared_tier {
+        None => Some(super::super::ModelTier::Light),
+        Some(super::super::ModelTier::Light) => Some(super::super::ModelTier::Standard),
+        Some(super::super::ModelTier::Standard) => Some(super::super::ModelTier::Advanced),
+        Some(super::super::ModelTier::Advanced) => None,
+    };
+    let patch = pony_agent_core::agent::model_window::ModelCapabilitiesPatch {
+        tier: Some(next_tier),
+        ..Default::default()
+    };
+    match pony_agent_core::agent::model_window::update_model_capabilities(
+        store,
+        &target_provider_id,
+        &item.id,
+        &patch,
+    ) {
+        Ok(updated) => {
+            let list_pid = if state.current_provider_id.trim().is_empty() {
+                target_provider_id.clone()
+            } else {
+                state.current_provider_id.clone()
+            };
+            state.model_list =
+                crate::tui::model_window_editor::model_items_for_provider(store, &list_pid);
+            state.smart_route_items =
+                crate::tui::model_window_editor::smart_route_model_items(store);
+            if let Some(index) =
+                model_panel_index_of_qualified(state, &target_provider_id, &item.id)
+            {
+                state.selected_model_index = index;
+            }
+            let name = model_display_name(&item);
+            state.status_text = match updated.declared_tier {
+                Some(tier) => format!("模型等级已设为 {}：{name}", format_model_tier_badge(tier)),
+                None => match updated.effective_tier {
+                    Some(inferred) => format!(
+                        "模型等级已恢复自动（推断：{}）：{name}",
+                        format_model_tier_badge(inferred)
+                    ),
+                    None => format!("模型等级已清除：{name}"),
+                },
+            };
+        }
+        Err(error) => state.status_text = format!("保存模型等级出错：{error}"),
     }
     true
 }

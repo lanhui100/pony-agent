@@ -19,6 +19,7 @@ pub(super) fn default_deepseek_v4_pro_model() -> ProviderModelConfig {
         protocol: Some(ProviderProtocol::OpenAiCompletions),
         base_url: None,
         tier: None,
+        note: None,
         capabilities: default_model_capabilities(&ProviderProtocol::OpenAiCompletions, "deepseek-v4-pro"),
     }
 }
@@ -60,6 +61,7 @@ pub(super) fn default_provider_templates() -> Vec<ProviderConfigStorage> {
                 protocol: Some(ProviderProtocol::OpenAiCompletions),
                 base_url: None,
                 tier: None,
+                note: None,
                 capabilities: default_model_capabilities(&ProviderProtocol::OpenAiCompletions, "gpt-5.4"),
             }],
             supported_protocols: vec![ProviderProtocol::OpenAiCompletions],
@@ -95,6 +97,7 @@ pub(super) fn default_provider_templates() -> Vec<ProviderConfigStorage> {
                 protocol: Some(ProviderProtocol::OpenAiCompletions),
                 base_url: None,
                 tier: None,
+                note: None,
                 capabilities: default_model_capabilities(&ProviderProtocol::OpenAiCompletions, "gpt-4.1-mini"),
             }],
             supported_protocols: vec![ProviderProtocol::OpenAiCompletions],
@@ -130,6 +133,7 @@ pub(super) fn default_provider_templates() -> Vec<ProviderConfigStorage> {
                 protocol: Some(ProviderProtocol::OpenAiCompletions),
                 base_url: None,
                 tier: None,
+                note: None,
                 capabilities: default_model_capabilities(
                     &ProviderProtocol::OpenAiCompletions,
                     "openai/gpt-4.1-mini",
@@ -169,6 +173,7 @@ pub(super) fn default_provider_templates() -> Vec<ProviderConfigStorage> {
                     protocol: Some(ProviderProtocol::OpenAiCompletions),
                     base_url: None,
                     tier: None,
+                    note: None,
                     capabilities: default_model_capabilities(
                         &ProviderProtocol::OpenAiCompletions,
                         "deepseek-v4-flash",
@@ -209,6 +214,7 @@ pub(super) fn default_provider_templates() -> Vec<ProviderConfigStorage> {
                 protocol: Some(ProviderProtocol::AnthropicMessages),
                 base_url: None,
                 tier: None,
+                note: None,
                 capabilities: default_model_capabilities(
                     &ProviderProtocol::AnthropicMessages,
                     "claude-3-7-sonnet-latest",

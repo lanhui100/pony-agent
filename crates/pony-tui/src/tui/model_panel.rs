@@ -1,17 +1,17 @@
-//! 模型面板统一导航空间（ADR 0100）：优选栏前置 + 全部模型，索引与渲染行一一对应。
-//!
-//! 旧实现里优选行仅展示、`selected_model_index` 只覆盖 `model_list`，导致优选模型
-//! 看得见选不中。本模块把索引空间收敛为「优选栏行数 + 全部模型行数」，高亮 / ↵ 确认 /
-//! Ctrl+D / Ctrl+F 共用同一映射；同一模型允许在两栏各出现一次。
+//! 模型面板统一导航空间（ADR 0100）：支持「全部（优选前置） / 优选 / 智选（跨提供商总览）」三种视图。
 //!
 //! 消费纪律：面板选中一律经 `model_panel_item_at` / `model_panel_index_of` 解释，
 //! 禁止再把 `selected_model_index` 直接当 `model_list` 下标。
 
 use super::*;
 
-/// 统一导航空间总行数。
+/// 统一导航空间总行数（随当前视图筛选变化）。
 pub fn model_panel_len(state: &TuiState) -> usize {
-    state.model_list.len() + preferred_count(state)
+    match state.model_panel_filter {
+        ModelPanelFilter::All => state.model_list.len() + preferred_count(state),
+        ModelPanelFilter::Preferred => preferred_count(state),
+        ModelPanelFilter::SmartRoute => state.smart_route_items.len(),
+    }
 }
 
 /// 优选栏行数（不克隆条目，供导航边界与索引偏移使用）。
@@ -23,37 +23,80 @@ fn preferred_count(state: &TuiState) -> usize {
         .count()
 }
 
-/// 统一索引 → 模型条目：小于优选行数命中优选栏，否则偏移后命中全部模型列表。
+/// 统一索引 → 模型条目。
 pub fn model_panel_item_at(state: &TuiState, index: usize) -> Option<ModelItem> {
-    let pref_count = preferred_count(state);
-    if index < pref_count {
-        model_preferred_items(state).get(index).cloned()
-    } else {
-        state.model_list.get(index - pref_count).cloned()
+    match state.model_panel_filter {
+        ModelPanelFilter::All => {
+            let pref_count = preferred_count(state);
+            if index < pref_count {
+                model_preferred_items(state).get(index).cloned()
+            } else {
+                state.model_list.get(index - pref_count).cloned()
+            }
+        }
+        ModelPanelFilter::Preferred => model_preferred_items(state).get(index).cloned(),
+        ModelPanelFilter::SmartRoute => state.smart_route_items.get(index).cloned(),
     }
 }
 
-/// 模型 id → 统一索引（优选栏优先）：Ctrl+F 切换优选 / 列表刷新后重锚选中项，
-/// 保证索引空间变化时选中身份不漂移。
+/// 模型 id → 统一索引：快捷键切换或列表刷新后重锚选中项，保证选中身份不漂移。
 pub fn model_panel_index_of(state: &TuiState, id: &str) -> Option<usize> {
-    let preferred = model_preferred_items(state);
-    if let Some(pos) = preferred.iter().position(|item| item.id == id) {
-        return Some(pos);
+    match state.model_panel_filter {
+        ModelPanelFilter::All => {
+            let preferred = model_preferred_items(state);
+            if let Some(pos) = preferred.iter().position(|item| item.id == id) {
+                return Some(pos);
+            }
+            state
+                .model_list
+                .iter()
+                .position(|item| item.id == id)
+                .map(|pos| preferred.len() + pos)
+        }
+        ModelPanelFilter::Preferred => model_preferred_items(state)
+            .iter()
+            .position(|item| item.id == id),
+        ModelPanelFilter::SmartRoute => state
+            .smart_route_items
+            .iter()
+            .position(|item| item.id == id),
     }
-    state
-        .model_list
-        .iter()
-        .position(|item| item.id == id)
-        .map(|pos| preferred.len() + pos)
 }
-/// 从 `providers.json` 视图同步默认模型、优选列表与委派池到 TUI 状态。
+
+/// `(provider_id, model_id)` → 统一索引：跨提供商智选视图下按复合键重锚，避免同名 `model_id` 漂移。
+#[must_use]
+pub fn model_panel_index_of_qualified(
+    state: &TuiState,
+    provider_id: &str,
+    id: &str,
+) -> Option<usize> {
+    if state.model_panel_filter == ModelPanelFilter::SmartRoute {
+        let pid = provider_id.trim();
+        if !pid.is_empty() {
+            if let Some(pos) = state
+                .smart_route_items
+                .iter()
+                .position(|item| item.provider_id == pid && item.id == id)
+            {
+                return Some(pos);
+            }
+        }
+    }
+    model_panel_index_of(state, id)
+}
+
+/// 从 `providers.json` 视图同步默认模型、优选列表与智选池到 TUI 状态。
 pub fn sync_model_preferences_from_view(
     state: &mut TuiState,
     view: &pony_agent_core::agent::config::ProviderRegistryView,
 ) {
-    state.default_model_id = view
-        .active_default_model_id()
-        .map(str::to_string);
+    state.default_provider_id = view
+        .selected_provider_id
+        .as_deref()
+        .and_then(|id| view.providers.iter().find(|p| p.id == id))
+        .or_else(|| view.providers.first())
+        .map(|p| p.id.clone());
+    state.default_model_id = view.active_default_model_id().map(str::to_string);
     state.preferred_model_ids.clone_from(&view.preferred_model_ids);
     state.delegation_pool.clone_from(&view.delegation_pool);
 }
@@ -66,4 +109,85 @@ pub fn is_model_preferred(state: &TuiState, model_id: &str) -> bool {
 pub fn is_model_in_delegation_pool(state: &TuiState, model_id: &str) -> bool {
     let needle = model_id.trim();
     !needle.is_empty() && state.delegation_pool.iter().any(|id| id.trim() == needle)
+}
+
+/// 兼容 `provider/id`、`provider/model`、`id`、`model` 四种口径判定模型是否在智选池中。
+#[must_use]
+pub fn delegation_pool_aliases(provider_id: &str, model_id: &str, model_name: &str) -> Vec<String> {
+    let pid = provider_id.trim();
+    let mid = model_id.trim();
+    let mval = model_name.trim();
+    let mut out = Vec::with_capacity(4);
+    if !pid.is_empty() && !mid.is_empty() {
+        out.push(format!("{pid}/{mid}"));
+    }
+    if !pid.is_empty() && !mval.is_empty() && mval != mid {
+        out.push(format!("{pid}/{mval}"));
+    }
+    if !mid.is_empty() {
+        out.push(mid.to_string());
+    }
+    if !mval.is_empty() && mval != mid {
+        out.push(mval.to_string());
+    }
+    out
+}
+
+impl TuiState {
+    pub fn open_model_selector(&mut self, list: Vec<ModelItem>) {
+        self.model_list = list;
+        self.model_panel_filter = ModelPanelFilter::All;
+        // 每次打开都与磁盘 providers.json 对齐（单一真源）。
+        let store = self.registry_store();
+        let view = store.load_view();
+        crate::sync_model_preferences_from_view(self, &view);
+        self.smart_route_items = crate::tui::model_window_editor::smart_route_model_items(&store);
+        self.selected_model_index = self
+            .default_model_id
+            .as_ref()
+            .and_then(|id| model_panel_index_of(self, id))
+            .unwrap_or(0);
+        // 覆盖层：进入前模式入栈，关闭时按栈恢复（PlanMode 等非 Normal 模式不被静默丢弃）。
+        self.begin_overlay(InteractionMode::SelectingModel);
+    }
+
+    pub fn cycle_model_panel_filter(&mut self) {
+        self.model_panel_filter = self.model_panel_filter.next();
+        self.selected_model_index = 0;
+    }
+
+    pub fn cancel_model_selector(&mut self) {
+        self.end_overlay();
+        self.model_list.clear();
+    }
+
+    pub fn next_model(&mut self) {
+        let total = model_panel_len(self);
+        if total > 0 && self.selected_model_index + 1 < total {
+            self.selected_model_index += 1;
+        }
+    }
+
+    pub fn prev_model(&mut self) {
+        if self.selected_model_index > 0 {
+            self.selected_model_index -= 1;
+        }
+    }
+
+    pub fn select_current_model(&mut self) -> Option<ModelItem> {
+        let picked = model_panel_item_at(self, self.selected_model_index);
+        if let Some(ref m) = picked {
+            if !m.provider_id.trim().is_empty() && m.provider_id != self.current_provider_id {
+                self.current_provider_id.clone_from(&m.provider_id);
+            }
+            self.model.clone_from(&m.id);
+            if let Some(tokens) = m.context_window_tokens {
+                self.context_window_tokens = tokens;
+            }
+            self.status_text = format!("Switched model to {}", m.name);
+        }
+        // 覆盖层退出必须按栈恢复（不能硬写 Normal，否则会丢掉 PlanMode）。
+        self.end_overlay();
+        picked
+    }
 }

@@ -509,6 +509,75 @@ export function normalizeModelTier(
   return null;
 }
 
+export const MODEL_NOTE_MAX_CHARS = 60;
+
+export function normalizeModelNote(note: unknown): string | null {
+  if (typeof note !== "string") {
+    return null;
+  }
+  // 剔除非空白控制字符（与 Rust normalize_model_note 保持一致）
+  const sanitized = note.replace(/[\u0000-\u0008\u000E-\u001F\u007F-\u0084\u0086-\u009F]/g, "");
+  const collapsed = sanitized.trim().replace(/\s+/g, " ");
+  if (!collapsed) {
+    return null;
+  }
+  const truncated = Array.from(collapsed).slice(0, MODEL_NOTE_MAX_CHARS).join("").trim();
+  return truncated || null;
+}
+
+export function inferModelTier(model: string): ProviderModelTier | null {
+  const trimmed = model.trim().replace(/^\/+|\/+$/g, "");
+  const segment = trimmed.split("/").pop()?.trim().toLowerCase() ?? "";
+  if (!segment) {
+    return null;
+  }
+  const tokens = segment.split(/[^a-z0-9]+/).filter(Boolean);
+  const dotTokens = segment.split(/[^a-z0-9.]+/).filter(Boolean);
+  const has = (needle: string) => tokens.includes(needle);
+  const hasAny = (needles: string[]) => needles.some((n) => has(n));
+  const hasFamily = (prefix: string) =>
+    tokens.some(
+      (t) =>
+        t === prefix ||
+        (t.startsWith(prefix) && t.length > prefix.length && /^[0-9]+$/.test(t.slice(prefix.length))),
+    );
+  const SMALL_PARAM_SIZES = new Set([
+    "0.5b", "1b", "1.5b", "1.7b", "2b", "2.7b", "3b", "3.8b", "4b", "7b", "8b",
+  ]);
+  const hasSmallParam = dotTokens.some((t) => SMALL_PARAM_SIZES.has(t));
+  const hasGptMajor = (major: string) =>
+    tokens.some((t, idx) => t === "gpt" && tokens[idx + 1] === major);
+
+  const isLightCore =
+    hasAny(["mini", "nano", "haiku", "lite", "small", "tiny", "instant", "air", "scout"]) ||
+    hasSmallParam ||
+    segment.includes("gpt-3.5") ||
+    (hasFamily("qwen") && has("turbo"));
+  const isReasoningFlag = hasAny(["r1", "reasoner", "thinking"]);
+
+  if (isLightCore || (has("flash") && !isReasoningFlag)) {
+    return "light";
+  }
+  if (
+    hasAny(["opus", "pro", "ultra", "max", "heavy", "o1", "o3", "o4", "codex"]) ||
+    isReasoningFlag ||
+    hasGptMajor("5") ||
+    segment.startsWith("gpt-5")
+  ) {
+    return "advanced";
+  }
+  if (
+    hasAny(["sonnet", "plus", "coder", "chat", "medium", "gpt4", "gpt4o"]) ||
+    hasGptMajor("4") ||
+    segment.startsWith("gpt-4") ||
+    (hasFamily("deepseek") && hasAny(["v3", "v4", "v2"])) ||
+    ["kimi", "glm", "doubao", "grok", "llama", "mistral", "qwen"].some((f) => hasFamily(f))
+  ) {
+    return "standard";
+  }
+  return null;
+}
+
 export function buildProviderModelConfig(
   identity: ProviderModelIdentity,
   declaration: ProviderModelCapabilityDeclaration,
@@ -523,6 +592,7 @@ export function buildProviderModelConfig(
     protocol: identity.protocol ?? null,
     baseUrl,
     tier: normalizeModelTier(identity.tier),
+    note: normalizeModelNote(identity.note),
     ...declaration,
     ...userPolicy,
   };
@@ -701,6 +771,7 @@ function normalizeModel(
       protocol,
       baseUrl: model.baseUrl ?? null,
       tier: model.tier ?? null,
+      note: model.note ?? null,
     },
     declaration,
     userPolicy,
@@ -910,6 +981,11 @@ export const useProviderStore = defineStore("providers", {
       try {
         if (!isTauriAvailable()) {
           this.registry = createBrowserRegistry();
+          this.delegationPool = Array.isArray(this.registry.delegationPool)
+            ? this.registry.delegationPool.filter(
+                (item): item is string => typeof item === "string" && item.trim().length > 0,
+              )
+            : [];
           this.notice =
             "当前是浏览器预览模式，模型配置只用于界面预览，不会写入本地 providers.json。";
           return;
@@ -935,22 +1011,30 @@ export const useProviderStore = defineStore("providers", {
         this.loading = false;
       }
     },
+    currentDelegationPool(): string[] {
+      const raw =
+        this.delegationPool.length > 0
+          ? this.delegationPool
+          : (this.registry?.delegationPool ?? []);
+      return raw.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
+    },
     isInDelegationPool(
       providerId: string,
       model: Pick<ProviderModelConfig, "id" | "model">,
     ): boolean {
       const aliases = delegationPoolAliases(providerId, model);
-      return this.delegationPool.some((entry) => aliases.includes(entry.trim()));
+      return this.currentDelegationPool().some((entry) => aliases.includes(entry.trim()));
     },
     async toggleDelegationPool(
       providerId: string,
       model: Pick<ProviderModelConfig, "id" | "model">,
     ): Promise<boolean> {
       const aliases = delegationPoolAliases(providerId, model);
-      const currentlyInPool = this.isInDelegationPool(providerId, model);
+      const currentPool = this.currentDelegationPool();
+      const currentlyInPool = currentPool.some((entry) => aliases.includes(entry.trim()));
       const next = currentlyInPool
-        ? this.delegationPool.filter((entry) => !aliases.includes(entry.trim()))
-        : [...this.delegationPool, canonicalDelegationPoolSelector(providerId, model)];
+        ? currentPool.filter((entry) => !aliases.includes(entry.trim()))
+        : [...currentPool, canonicalDelegationPoolSelector(providerId, model)];
       if (!isTauriAvailable()) {
         this.delegationPool = next;
         if (this.registry) {
@@ -1009,6 +1093,11 @@ export const useProviderStore = defineStore("providers", {
           ...registry,
           providers: registry.providers.map(normalizeProvider),
         };
+        this.delegationPool = Array.isArray(registry.delegationPool)
+          ? registry.delegationPool.filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0,
+            )
+          : [];
         // 回写后的模型用户策略就是本次落盘的真相源：这里只兜底“当前模型不支持思考”，
         // 不能用模型默认值无条件覆盖用户刚选的强度，否则选择永远回落到默认。
         if (!this.currentModel?.capabilities?.supportsReasoning) {

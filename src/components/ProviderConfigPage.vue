@@ -52,7 +52,11 @@ const {
   CONTEXT_TOKEN_PRESETS,
   MAX_OUTPUT_TOKEN_PRESETS,
   MODEL_TIER_OPTIONS,
+  MODEL_NOTE_MAX_CHARS,
   formatModelTierLabel,
+  effectiveModelTierLabel,
+  smartRouteOverviewOpen,
+  smartRouteEntries,
   isModelInDelegationPool,
   toggleModelDelegationPool,
   formatTokenUnit,
@@ -414,6 +418,21 @@ defineExpose({
                   <span class="truncate text-sm font-semibold text-stone-950">模型列表</span>
                 </button>
 
+                <button
+                  type="button"
+                  class="shrink-0 cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition"
+                  :class="
+                    smartRouteOverviewOpen
+                      ? 'bg-stone-900 text-stone-50'
+                      : 'bg-stone-100 text-stone-600 hover:bg-stone-200/80'
+                  "
+                  :aria-pressed="smartRouteOverviewOpen"
+                  data-testid="smart-route-overview-toggle"
+                  @click.stop="smartRouteOverviewOpen = !smartRouteOverviewOpen"
+                >
+                  智选总览 ({{ smartRouteEntries.length }})
+                </button>
+
                 <div v-if="modelActionsIdle" :class="HOVER_ACTIONS_CLASS" @click.stop>
                   <Tooltip v-if="detailProvider" text="添加模型" side="top">
                     <button
@@ -428,6 +447,43 @@ defineExpose({
                   </Tooltip>
                 </div>
               </div>
+
+                <div
+                  v-if="smartRouteOverviewOpen"
+                  class="mt-2 mb-1 space-y-1.5 rounded-[0.45rem] border border-amber-200/70 bg-amber-50/40 p-2.5"
+                  data-testid="smart-route-overview-panel"
+                >
+                  <div class="flex items-center justify-between text-[11px] font-medium text-stone-700">
+                    <span>跨提供商智选（Smart Route）阵容</span>
+                    <span class="text-stone-400">按 高阶 → 标准 → 轻量 排序</span>
+                  </div>
+                  <p v-if="smartRouteEntries.length === 0" class="py-1 text-[11px] text-stone-500">
+                    尚未加入任何智选模型；点击任意模型行右侧的「智选」按钮即可纳入。
+                  </p>
+                  <div
+                    v-for="entry in smartRouteEntries"
+                    :key="`${entry.providerId}/${entry.model.id}`"
+                    class="flex items-center justify-between gap-2 rounded-[0.35rem] bg-white/85 px-2.5 py-1.5"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1.5 text-[12px] font-medium text-stone-800">
+                        <span class="truncate">{{ entry.model.name || entry.model.model }}</span>
+                        <span class="shrink-0 rounded bg-stone-200/80 px-1.5 py-0.5 text-[10px] text-stone-700">{{ entry.tierLabel }}</span>
+                        <span class="shrink-0 rounded bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-500">{{ entry.providerName }}</span>
+                      </div>
+                      <p v-if="entry.model.note" class="mt-0.5 truncate text-[11px] text-stone-500">
+                        {{ entry.model.note }}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      class="shrink-0 cursor-pointer rounded px-2 py-0.5 text-[10px] font-medium text-stone-500 hover:bg-stone-200/70 hover:text-stone-900"
+                      @click="toggleModelDelegationPool(entry.providerId, entry.model)"
+                    >
+                      移出
+                    </button>
+                  </div>
+                </div>
 
               <div
                 id="model-list-body"
@@ -585,7 +641,7 @@ defineExpose({
                     <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
                       <div class="flex items-center gap-2 text-sm font-medium text-stone-900">
                         模型等级
-                        <InfoTip text="用于 Lead 委派子智能体/队友时按任务复杂度分流：轻量（探索检索）、标准（常规编码）、高阶（架构规划/疑难诊断）。" />
+                        <InfoTip text="用于 Lead 智选（Smart Route）按任务复杂度分流：轻量（探索检索）、标准（常规编码）、高阶（架构规划/疑难诊断）。" />
                       </div>
                       <div class="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="模型等级">
                         <Tooltip
@@ -610,6 +666,18 @@ defineExpose({
                           </button>
                         </Tooltip>
                       </div>
+                      <label class="mt-2.5 block space-y-1 text-[11px] text-stone-500">
+                        <span class="flex items-center justify-between">
+                          <span>简短备注（注入智选上下文，说明该模型擅长什么）</span>
+                          <span class="font-mono text-[10px]" :class="Array.from(modelForm.note).length > MODEL_NOTE_MAX_CHARS ? 'text-rose-600 font-medium' : 'text-stone-400'">{{ Array.from(modelForm.note).length }}/{{ MODEL_NOTE_MAX_CHARS }}</span>
+                        </span>
+                        <Input
+                          :model-value="modelForm.note"
+                          placeholder="例如：前端与样式强，响应快；复杂后端架构一般"
+                          data-testid="model-note-input-create"
+                          @update:model-value="modelForm.note = $event"
+                        />
+                      </label>
                     </section>
 
                     <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
@@ -799,14 +867,15 @@ defineExpose({
                           <span class="flex items-center gap-1.5 truncate text-[12px] font-medium text-stone-800">
                             <span class="truncate">{{ model.name || "未命名模型" }}</span>
                             <span
-                              v-if="model.tier"
-                              class="shrink-0 rounded bg-stone-200/80 px-1.5 py-0.5 text-[10px] font-medium text-stone-700"
+                              v-if="effectiveModelTierLabel(model)"
+                              class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                              :class="model.tier ? 'bg-stone-200/80 text-stone-700' : 'bg-stone-100 text-stone-500'"
                             >
-                              {{ formatModelTierLabel(model.tier) }}
+                              {{ effectiveModelTierLabel(model) }}
                             </span>
                           </span>
                           <span class="mt-0.5 block truncate font-mono text-[11px] text-stone-500">
-                            {{ model.protocol || detailProvider?.protocol }} · {{ model.model || "未填写模型 ID" }}
+                            {{ model.protocol || detailProvider?.protocol }} · {{ model.model || "未填写模型 ID" }}<template v-if="model.note"> · {{ model.note }}</template>
                           </span>
                         </span>
                       </button>
@@ -815,8 +884,8 @@ defineExpose({
                         v-if="detailProvider"
                         :text="
                           isModelInDelegationPool(detailProvider.id, model)
-                            ? '已在委派池中（点击移出）'
-                            : '点击加入 Lead 委派池'
+                            ? '已在智选池中（点击移出）'
+                            : '点击加入智选（Smart Route）'
                         "
                         side="top"
                       >
@@ -832,7 +901,7 @@ defineExpose({
                           :data-testid="`model-row-pool-${model.id}`"
                           @click.stop="toggleModelDelegationPool(detailProvider!.id, model)"
                         >
-                          委派池
+                          智选
                         </button>
                       </Tooltip>
 
@@ -1038,7 +1107,7 @@ defineExpose({
                 <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
                   <div class="flex items-center gap-2 text-sm font-medium text-stone-900">
                     模型等级
-                    <InfoTip text="用于 Lead 委派子智能体/队友时按任务复杂度分流：轻量（探索检索）、标准（常规编码）、高阶（架构规划/疑难诊断）。" />
+                    <InfoTip text="用于 Lead 智选（Smart Route）按任务复杂度分流：轻量（探索检索）、标准（常规编码）、高阶（架构规划/疑难诊断）。" />
                   </div>
                   <div class="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="模型等级">
                     <Tooltip
@@ -1063,6 +1132,18 @@ defineExpose({
                       </button>
                     </Tooltip>
                   </div>
+                  <label class="mt-2.5 block space-y-1 text-[11px] text-stone-500">
+                    <span class="flex items-center justify-between">
+                      <span>简短备注（注入智选上下文）</span>
+                      <span class="font-mono text-[10px]" :class="Array.from(modelForm.note).length > MODEL_NOTE_MAX_CHARS ? 'text-rose-600 font-medium' : 'text-stone-400'">{{ Array.from(modelForm.note).length }}/{{ MODEL_NOTE_MAX_CHARS }}</span>
+                    </span>
+                    <Input
+                      :model-value="modelForm.note"
+                      placeholder="例如：前端与样式强，响应快；复杂后端架构一般"
+                      data-testid="model-note-input-edit"
+                      @update:model-value="modelForm.note = $event"
+                    />
+                  </label>
                 </section>
 
                 <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
@@ -1292,9 +1373,12 @@ defineExpose({
                   <div class="flex items-center justify-between gap-2 text-sm font-medium text-stone-900">
                     <span>模型等级</span>
                     <span class="rounded bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-700">
-                      {{ formatModelTierLabel(detailModel.tier) }}
+                      {{ effectiveModelTierLabel(detailModel) || formatModelTierLabel(detailModel.tier) }}
                     </span>
                   </div>
+                  <p v-if="detailModel.note" class="mt-1.5 text-[12px] text-stone-600">
+                    备注：{{ detailModel.note }}
+                  </p>
                 </section>
 
                 <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">

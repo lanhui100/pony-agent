@@ -1,11 +1,16 @@
-//! 模型分层（最多 3 级）与能力标签协议定义，供模型注册、委派池路由与工具契约共用。
+//! 模型分层（最多 3 级）、能力标签与简短备注协议定义，供模型注册、智选（Smart Route）与工具契约共用。
 //!
 //! - [`ModelTier`]：同一维度（能力/智能档位）的三级划分：`light`（轻量）、`standard`（标准）、`advanced`（高阶）。
+//! - [`infer_model_tier`]：按常见模型名规则提供预设等级推断（声明值优先，未声明时作为补缺）。
+//! - [`normalize_model_note`]：规范化用户填写的模型简短备注（单行、去首尾空白、上限 60 字符）。
 //! - [`ModelCapabilityTag`]：面向多模态与推理演进的可扩展能力标签（含图像/视频/音频输入输出、推理、工具调用），
 //!   便于后续按提供商自动采集参数（如 Google / OpenAI 音视频多模态模型）时零破坏接入。
 
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
+
+/// 模型简短备注的最大字符数（按 Unicode 标量值计数，中文/英文一致）。
+pub const MODEL_NOTE_MAX_CHARS: usize = 60;
 
 /// 模型能力/智能等级（同维度三级）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -72,6 +77,121 @@ where
     Ok(ModelTier::parse_str(raw).ok())
 }
 
+/// 规整模型简短备注：剔除非空白控制字符、合并空白与换行为单空格、去首尾空白、截断至 [`MODEL_NOTE_MAX_CHARS`] 字符。
+///
+/// 空串或纯空白返回 `None`。
+#[must_use]
+pub fn normalize_model_note(raw: &str) -> Option<String> {
+    let sanitized: String = raw
+        .chars()
+        .filter(|c| !c.is_control() || c.is_whitespace())
+        .collect();
+    let collapsed = sanitized.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let truncated: String = collapsed.chars().take(MODEL_NOTE_MAX_CHARS).collect();
+    let trimmed = truncated.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// 宽容反序列化可选模型简短备注：非字符串或纯空白一律降级为 `None`，超长自动截断至 60 字符。
+///
+/// # Errors
+///
+/// 仅当底层 `Deserializer` 本身反序列化 JSON 值失败时返回错误。
+pub fn deserialize_option_model_note_lenient<'de, D>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(raw) = value.as_ref().and_then(serde_json::Value::as_str) else {
+        return Ok(None);
+    };
+    Ok(normalize_model_note(raw))
+}
+
+/// 基于常见模型命名规则的预设等级推断（仅用于未显式声明 `tier` 时的默认补缺）。
+///
+/// 判定优先级：轻量标识（含 `mini`/`nano`/`haiku`/非推理 `flash`/小参数量等）→ 高阶标识（`opus`/`pro`/`o1`/`o3`/`r1`/`thinking`/`gpt-5` 等）→ 标准标识（`sonnet`/`gpt-4`/`deepseek-v3`/主流家族等）。
+#[must_use]
+pub fn infer_model_tier(model: &str) -> Option<ModelTier> {
+    let trimmed = model.trim().trim_matches('/');
+    let name = trimmed
+        .rsplit('/')
+        .next()
+        .unwrap_or(trimmed)
+        .trim()
+        .to_ascii_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    let tokens: Vec<&str> = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let dot_tokens: Vec<&str> = name
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+        .filter(|s| !s.is_empty())
+        .collect();
+    let has = |needle: &str| tokens.contains(&needle);
+    let has_any = |needles: &[&str]| needles.iter().any(|n| has(n));
+    let has_family = |prefix: &str| {
+        tokens.iter().any(|t| {
+            *t == prefix
+                || (t.starts_with(prefix)
+                    && t.len() > prefix.len()
+                    && t[prefix.len()..].bytes().all(|b| b.is_ascii_digit()))
+        })
+    };
+    let has_small_param = dot_tokens.iter().any(|t| {
+        matches!(
+            *t,
+            "0.5b" | "1b" | "1.5b" | "1.7b" | "2b" | "2.7b" | "3b" | "3.8b" | "4b" | "7b" | "8b"
+        )
+    });
+    let has_gpt_major = |major: &str| tokens.windows(2).any(|w| w[0] == "gpt" && w[1] == major);
+
+    let is_light_core = has_any(&[
+        "mini", "nano", "haiku", "lite", "small", "tiny", "instant", "air", "scout",
+    ]) || has_small_param
+        || name.contains("gpt-3.5")
+        || (has_family("qwen") && has("turbo"));
+    let is_reasoning_flag = has_any(&["r1", "reasoner", "thinking"]);
+
+    if is_light_core || (has("flash") && !is_reasoning_flag) {
+        return Some(ModelTier::Light);
+    }
+
+    if has_any(&[
+        "opus", "pro", "ultra", "max", "heavy", "o1", "o3", "o4", "codex",
+    ]) || is_reasoning_flag
+        || has_gpt_major("5")
+        || name.starts_with("gpt-5")
+    {
+        return Some(ModelTier::Advanced);
+    }
+
+    if has_any(&["sonnet", "plus", "coder", "chat", "medium", "gpt4", "gpt4o"])
+        || has_gpt_major("4")
+        || name.starts_with("gpt-4")
+        || (has_family("deepseek") && has_any(&["v3", "v4", "v2"]))
+        || ["kimi", "glm", "doubao", "grok", "llama", "mistral", "qwen"]
+            .iter()
+            .any(|f| has_family(f))
+    {
+        return Some(ModelTier::Standard);
+    }
+
+    None
+}
+
 /// 可扩展的模型能力标签，与 `ProviderModelCapabilities` 布尔位对齐。
 ///
 /// 未来模型持续新增音频/视频等多模态能力时，只需在此处与能力结构体同步扩展即可。
@@ -120,7 +240,7 @@ impl ModelCapabilityTag {
         }
     }
 
-    /// 紧凑展示标签（用于 Lead 上下文委派池清单，减少 token 占用）。
+    /// 紧凑展示标签（用于 Lead 上下文智选清单，减少 token 占用）。
     pub fn short_label(self) -> &'static str {
         match self {
             ModelCapabilityTag::ImageInput => "img",
@@ -187,6 +307,61 @@ mod tests {
         assert_eq!(unknown.tier, None);
         let missing: Wrapper = serde_json::from_str(r#"{}"#).unwrap();
         assert_eq!(missing.tier, None);
+    }
+
+    #[test]
+    fn normalize_model_note_collapses_whitespace_and_truncates_to_limit() {
+        assert_eq!(normalize_model_note("   \n\t  "), None);
+        assert_eq!(
+            normalize_model_note("  前端样式强\n 响应快  "),
+            Some("前端样式强 响应快".to_string())
+        );
+        assert_eq!(
+            normalize_model_note("safe\x1b[31m\x00\x07text"),
+            Some("safe[31mtext".to_string())
+        );
+        let long = "测".repeat(80);
+        let normalized = normalize_model_note(&long).unwrap();
+        assert_eq!(normalized.chars().count(), MODEL_NOTE_MAX_CHARS);
+    }
+
+    #[test]
+    fn infer_model_tier_handles_common_families() {
+        assert_eq!(infer_model_tier("gpt-4.1-mini"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("openai/gpt-5-nano"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("claude-3-5-haiku"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("gemini-2.5-flash"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("gemini-2.5-flash-lite"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("o4-mini"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("qwen3-turbo"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("qwen2.5-turbo"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("qwen2.5-1.5b"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("qwen2.5-0.5b"), Some(ModelTier::Light));
+
+        assert_eq!(infer_model_tier("claude-sonnet-4"), Some(ModelTier::Standard));
+        assert_eq!(infer_model_tier("gpt-4.1"), Some(ModelTier::Standard));
+        assert_eq!(infer_model_tier("deepseek-chat"), Some(ModelTier::Standard));
+        assert_eq!(infer_model_tier("qwen3-coder"), Some(ModelTier::Standard));
+        assert_eq!(infer_model_tier("qwen3-32b"), Some(ModelTier::Standard));
+        assert_eq!(infer_model_tier("qwen2.5-72b-instruct"), Some(ModelTier::Standard));
+        assert_eq!(infer_model_tier("llama3.1-70b"), Some(ModelTier::Standard));
+
+        assert_eq!(infer_model_tier("claude-opus-4-6"), Some(ModelTier::Advanced));
+        assert_eq!(infer_model_tier("gemini-2.5-pro"), Some(ModelTier::Advanced));
+        assert_eq!(infer_model_tier("gemini-2.5-flash-thinking"), Some(ModelTier::Advanced));
+        assert_eq!(infer_model_tier("deepseek-r1"), Some(ModelTier::Advanced));
+        assert_eq!(infer_model_tier("o3"), Some(ModelTier::Advanced));
+        assert_eq!(infer_model_tier("gpt-5.4"), Some(ModelTier::Advanced));
+        assert_eq!(infer_model_tier("openai:gpt-5"), Some(ModelTier::Advanced));
+        assert_eq!(infer_model_tier("deepseek/deepseek-r1:free"), Some(ModelTier::Advanced));
+        assert_eq!(infer_model_tier("google/gemini-2.5-flash:free"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("openai/gpt-4.1-mini:online"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("azure-gpt-5"), Some(ModelTier::Advanced));
+        assert_eq!(infer_model_tier("openai/gpt-5/"), Some(ModelTier::Advanced));
+        assert_eq!(infer_model_tier("deepseek-v4-pro"), Some(ModelTier::Advanced));
+
+        assert_eq!(infer_model_tier("custom-private-model"), None);
+        assert_eq!(infer_model_tier("   "), None);
     }
 
     #[test]
