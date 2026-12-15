@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
   issues: write
   pull-requests: write
 
@@ -55,33 +55,11 @@ jobs:
             --head "$PR_HEAD_SHA" \
             --redline-file "$REDLINE_PATH" \
             --github-output "$GITHUB_OUTPUT"
-      - name: Label needs-human-approval when redline paths matched
-        if: steps.check.outputs.redline_hit == 'true' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const { owner, repo } = context.repo;
-            const issue_number = context.payload.pull_request.number;
-            try {
-              await github.rest.issues.createLabel({
-                owner,
-                repo,
-                name: "needs-human-approval",
-                color: "d93f0b",
-                description: "Touched redline path; requires human sign-off before merge",
-              });
-            } catch (_) {
-              // label already exists
-            }
-            await github.rest.issues.addLabels({
-              owner,
-              repo,
-              issue_number,
-              labels: ["needs-human-approval"],
-            });
+      # 红线路径仅作 Pony Agent Review 的重点核查提示（见 .github/redline-paths.txt），
+      # 不再打 needs-human-approval 标签，审核通过后直接自动 Squash 合并。
 
   ponycli-review:
-    name: ponycli Headless Review
+    name: Pony Agent Review
     needs: redline-gate
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -108,7 +86,7 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::error::Missing required repository secret(s): ${missing[*]}. Blocking merge (fail-closed) instead of skipping ponycli headless review."
+            echo "::error::Missing required repository secret(s): ${missing[*]}. Blocking merge (fail-closed) instead of skipping Pony Agent Review."
             exit 1
           fi
       - uses: actions/checkout@v4
@@ -126,10 +104,10 @@ jobs:
       - name: Linux system deps (dbus / openssl / pkg-config)
         if: steps.secrets_check.outputs.configured == 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
-      - name: Build ponycli (headless review runner)
+      - name: Build ponycli (Pony Agent Review runner)
         if: steps.secrets_check.outputs.configured == 'true'
         run: cargo build -p pony-cli --bin ponycli
-      - name: Run ponycli headless review (ponyllm / deepseek-free)
+      - name: Run Pony Agent Review (ponyllm / deepseek-free)
         id: review
         if: steps.secrets_check.outputs.configured == 'true'
         continue-on-error: true
@@ -192,5 +170,18 @@ jobs:
         env:
           EXIT_CODE: ${{ steps.review.outputs.exit_code }}
         run: |
-          echo "ponycli headless review blocked merge (exit_code=${EXIT_CODE})"
+          echo "Pony Agent Review blocked merge (exit_code=${EXIT_CODE})"
           exit 1
+      - name: Auto-merge PR after review pass (squash)
+        if: steps.secrets_check.outputs.configured == 'true' && steps.review.outputs.exit_code == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          # 审核通过即启用 GitHub auto-merge：等待 verify/governance/release-check 等全部必需检查通过后
+          # 由 GitHub 自动 Squash 合并并删除源分支，不绕过任何 CI 门禁，无需人工点 Merge。
+          if ! gh pr merge "$PR_URL" --squash --auto --delete-branch; then
+            echo "::error::Pony Agent Review 已通过，但启用自动合并失败；请确认仓库 Settings 已开启 Allow auto-merge。"
+            exit 1
+          fi

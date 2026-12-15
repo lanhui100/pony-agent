@@ -27,3 +27,5 @@ Status: implemented
 
 - 正面：本地预审与远程 PR 复审共用同一技能与校验脚本，阻断项自带 `P0/P1` 优先级、精确符号位置与验证命令，可直接回流给 Coding Agent 修复；红线路径被确定性拦截。
 - 风险与注意：远程 `ponycli-review` job 需在仓库配置 `PONYLLM_GATEWAY_URL` 与 `PONYLLM_API_KEY` secrets 后才会激活；若未来调整 `ponycli --result-json` 封套字段名，需同步更新 `scripts/pr-review.mjs` 的 `extractReviewTextFromEnvelope` 及其自检。
+
+> 2026-12-15 部分取代：红线路径人工审批分流已由 [2026-12-15-auto-merge-and-pony-agent-review.md](2026-12-15-auto-merge-and-pony-agent-review.md) 改为审核通过后自动合并，审核名称改为 Pony Agent Review；其余设计不变。
