@@ -719,7 +719,7 @@ fn a12_hidden_status_line_shows_current_tool() {
         1,
         "C10：隐藏态工具信息只允许出现在状态行（工具行本身必须隐藏），实际屏幕 = {text}"
     );
-    for glyph in ["◦", "✓", "✕"] {
+    for glyph in ["◦", "✓", "✘"] {
         assert!(
             !text.contains(glyph),
             "C10：隐藏态不得渲染工具行字形 `{glyph}`，实际屏幕 = {text}"
@@ -879,7 +879,7 @@ fn a15_folded_generation_keeps_tool_activity() {
         "生成期状态行不得混入「运行中 ·」词，实际屏幕 = {text}"
     );
     // 过程仍处于折叠：工具行字形不得因状态行聚合而回流正文。
-    for glyph in ["◦", "✓", "✕"] {
+    for glyph in ["◦", "✓", "✘"] {
         assert!(
             !text.contains(glyph),
             "折叠态不得渲染工具行字形 `{glyph}`，实际屏幕 = {text}"

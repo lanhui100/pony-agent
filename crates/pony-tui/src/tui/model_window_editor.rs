@@ -615,7 +615,7 @@ fn render_toggle_row(
     let mut spans = vec![field_label_span(label, active, target)];
     for (index, (name, enabled)) in items.into_iter().enumerate() {
         let selected = active == target && index == cursor;
-        let check = if enabled { GLYPH_CHECK } else { "✗" };
+        let check = if enabled { GLYPH_CHECK } else { GLYPH_CROSS };
         let lead = if selected { "▸" } else { " " };
         let style = if selected {
             Style::default().fg(theme::ACCENT)
@@ -625,7 +625,7 @@ fn render_toggle_row(
             faint()
         };
         // 勾选符号恒灰（`theme::CHECK`）：焦点由 `▸` 与文字色表达，勾选不参与强调色。
-        // 禁用态 `✗` 与同行的 name 同档（`faint()`），避免一行内出现两种灰。
+        // 禁用态 `✘` 与同行的 name 同档（`faint()`），避免一行内出现两种灰。
         let check_style = if enabled {
             Style::default().fg(theme::CHECK)
         } else {

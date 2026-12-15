@@ -2,7 +2,7 @@
 //!
 //! 缺陷 1：完成态勾选 `✓`(U+2713) 在部分终端回落成彩色 emoji 字体，无视 ANSI 灰色；
 //! `⏸`(U+23F8) / `⛔`(U+26D4) 更是 `Emoji_Presentation=Yes`，必然彩色。契约要求
-//! 统一走 `text::GLYPH_CHECK`（`✓` + VS15 U+FE0E）、`GLYPH_PAUSED`(`‖`)、`GLYPH_BLOCKED`(`✕`)，
+//! 统一走 `text::GLYPH_CHECK`（`✓` + VS15 U+FE0E）、`GLYPH_PAUSED`(`‖`)、`GLYPH_CROSS`(`✘`)，
 //! 且宽度必须把变体选择符算 0 宽（否则与 ratatui 的 unicode-width 差 1 列，折行逐行错位）。
 //!
 //! 缺陷 2：历史会话加载后 Agents / Tasks / Jobs 三页签空——这三块数据全在进程内内存表。
@@ -222,11 +222,18 @@ fn a1_check_glyph_carries_vs15_and_width_is_one() {
         );
     }
 
-    // 契约 1.1 的替代字形：暂停/阻塞必须换成纯文本单宽码位。
+    // 契约 1.1 的替代字形：暂停/否定态必须换成纯文本单宽码位，且否定态全 TUI 唯一。
     assert_eq!(crate::tui::text::GLYPH_PAUSED, "‖");
-    assert_eq!(crate::tui::text::GLYPH_BLOCKED, "✕");
+    assert_eq!(crate::tui::text::GLYPH_CROSS, "✘");
+    assert_eq!(crate::tui::text::GLYPH_BLOCKED, crate::tui::text::GLYPH_CROSS);
     assert_text_presentation_only(crate::tui::text::GLYPH_PAUSED, "GLYPH_PAUSED");
-    assert_text_presentation_only(crate::tui::text::GLYPH_BLOCKED, "GLYPH_BLOCKED");
+    assert_text_presentation_only(crate::tui::text::GLYPH_CROSS, "GLYPH_CROSS");
+    // 交叉断言：消息区的失败字形必须与抽屉共用同一个常量，否则两处会再次漂移成两种叉。
+    assert_eq!(
+        crate::tui::render_text::GLYPH_FAIL,
+        crate::tui::text::GLYPH_CROSS,
+        "消息区失败字形必须与抽屉共用同一个常量"
+    );
 }
 
 /// 构造「完成态」抽屉状态：四个页签各自的完成数据都填满。

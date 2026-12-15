@@ -34,14 +34,17 @@ impl JobStatus {
         }
     }
 
-    /// 行首状态符号：与任务看板（`✓ ● ○ ✕`）同一套视觉语法；完成态走
+    /// 行首状态符号：与任务看板（`✓ ● ○ ✘`）同一套视觉语法；完成态走
     /// [`GLYPH_CHECK`]（含 VS15），避免终端回落成彩色 emoji。
+    ///
+    /// 失败与被杀**共用同一个叉号** [`GLYPH_CROSS`]：两者对用户都是「这个作业没成」，
+    /// 区别由行尾状态词（`failed` / `killed`）承担，不靠字形再加一层分叉。
     pub fn glyph(self) -> &'static str {
         match self {
             Self::Running => "●",
             Self::Completed => GLYPH_CHECK,
-            Self::Failed => "✘",
-            Self::Killed => "✕",
+            // 失败与被杀对用户都是「这个作业没成」：共用同一叉号，区别只由行尾状态词承担。
+            Self::Failed | Self::Killed => GLYPH_CROSS,
         }
     }
 
