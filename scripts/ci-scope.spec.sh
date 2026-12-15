@@ -87,8 +87,15 @@ assert_scope() {
 # assert_flag <用例名> <base> <head> <字段名> <期望值>
 assert_flag() {
   local name="$1" base="$2" head="$3" key="$4" want="$5"
-  local out got
+  local out got code
   out="$(cd "$REPO" && node "$CI_SCOPE" --base "$base" --head "$head" 2>&1)"
+  code=$?
+  # ci-scope 的硬契约第 2 条：永远 exit 0（它的输出是下游 job 的 if 输入，
+  # 非零退出会让 changes job 失败、Rust job 被 skip、required check 消失）。
+  if [ "$code" -ne 0 ]; then
+    fail "$name：脚本必须恒 exit 0，实测 exit=$code（输出：$out）"
+    return
+  fi
   got="$(printf '%s\n' "$out" | sed -n "s/^${key}=//p")"
   if [ "$got" != "$want" ]; then
     fail "$name：${key} 期望 ${want}，实测 ${got:-<空>}"

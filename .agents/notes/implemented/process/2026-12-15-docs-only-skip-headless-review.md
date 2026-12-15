@@ -61,9 +61,16 @@ Status: implemented
 - **方案 C：把 `.agents/skills/` 也算进文档面一起跳过**。落选：skills 是 agent 的执行契约
   （触发条件、步骤、硬底线），改它等同于改 agent 行为；把它算作"低价值文档"会让**最有杠杆**的一类
   改动失去独立审查。宁可多审一类。
-- **方案 D：整体关掉 `ponycli-review`，改成本地按需运行**。落选：它虽然不在必需检查里
-  （ruleset 只要求 `verify` / `governance` / `release-check`），但它是代码 PR 唯一的独立 LLM 审查面，
-  本次 PR #284 就靠它抓出了真实的 P1 归因缺口；整条砍掉等于把"有人审"换成"没人审"。
+- **方案 D：整体关掉 `ponycli-review`，改成本地按需运行**。落选：它在仓库文档口径里被称作
+  "必检门禁"（[2026-12-13-pr-review-workflow-fail-closed.md](2026-12-13-pr-review-workflow-fail-closed.md)
+  的用词），且是代码 PR 唯一的独立 LLM 审查面——本次 PR #284 就靠它抓出了真实的 P1 归因缺口；
+  整条砍掉等于把"有人审"换成"没人审"。
+
+  口径澄清（两处用词不冲突，指的不是同一件事）：那条 ADR 说的"必检"是**该 job 自己不许静默假绿**
+  （缺密钥必须红，不许 `success` 了事）；而 GitHub 分支保护层面的 **required status checks**
+  只登记 `verify` / `governance` / `release-check`（`gh api repos/.../rules/branches/main` 实测）。
+  本记录据此判断"跳过省的是时间与 token，不是解阻塞"，并把这条差别写进 Consequences，
+  避免后来者把"跳过"误读成"少了一道能挡合并的门"。
 - **方案 E：保留审查但对文档 PR 只发评论不阻断**。落选：仍要付 20 分钟构建与一次网关往返，
   省不掉主要成本，还多出一个"绿了但没审"的模糊态。
 
@@ -72,8 +79,15 @@ Status: implemented
 - 纯文档/账本/ADR PR 省掉约 20 分钟墙钟与一次网关 LLM 往返；代码 PR 行为完全不变。
 - `scripts/ci-scope.spec.sh` 新增 13 条正负样本（Q1–Q4 跳过、R1–R6 必须审、S 空 diff、T no-base fail-safe），
   其中 R4/R5 专门锁住 `.agents/skills/` 的两套口径不同、R6 锁住"混合改动不能被文档那条稀释成跳过"。
-- 跳过只在**非必需检查**上生效；`verify` / `governance` / `release-check` 三条必需检查不受影响，
+- 跳过只在**非必需检查**上生效；`verify` / `governance` / `release-check` 三条 required checks 不受影响，
   文档 PR 仍要过账本门、ADR 门与体积门。
+- 跳过规则自身受红线保护：`scripts/ci-scope*` 已登记进 `.github/redline-paths.txt` 第 1 类
+  "修改裁判本身"，放宽跳过面的 PR 会命中 `redline_hit` ⇒ 打 `needs-human-approval` 并强制走 LLM 审查。
+- fail-closed 的实现细节（首轮独立审查抓出的 P1，已修）：`ponycli-review` 的 `if` 写成
+  `needs_review != 'false'` 而非 `== 'true'`，因为受信 base 版 `ci-scope.mjs` 可能还没有该字段
+  （本规则上线时正是此状态），把"读不到判定"当成"不需要审"会静默丢审查；
+  同时 `review-scope` 在脚本未输出该键时显式补 `true` 并打 `::warning::`，
+  `if` 另加 `needs.review-scope.result != 'success'` 覆盖 job 级失败。
 - 新风险（靠 review）：`isReviewSkippableFile` 新增前缀时若顺手把 skills 类路径写进去，
   spec 的 R4 会判红；但"该不该把一个新目录算作文档"仍是判断项，机械门只保证现有口径不漂移。
 - 真源：`.github/workflows/pr-review.yml`、`scripts/ci-scope.mjs`；

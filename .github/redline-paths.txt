@@ -8,6 +8,9 @@
 .githooks/**
 .agents/skills/pr-review/**
 scripts/pr-review*
+# 审查跳过判定真值源：改它 = 改「哪些 PR 不必被 LLM 审查」，
+# 与 pr-review 裁判同等级（否则放宽跳过面可绕过人工签核，且不触发强制审查兜底）。
+scripts/ci-scope*
 scripts/check-*
 scripts/git-guard*
 scripts/audit/**

@@ -113,7 +113,24 @@ jobs:
             SCRIPT_PATH="$TRUSTED_DIR/ci-scope.mjs"
           fi
           # ci-scope 恒 exit 0，异常已内部降级为 needs_review=true（fail-safe）。
-          node "$SCRIPT_PATH" --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"
+          # 但受信 base 版脚本可能**还没有** needs_review 字段（本规则上线时正是此状态）：
+          # 那种情况下它压根不会写出该键。所以先在独立文件里判定「键在不在」，
+          # 缺失即显式补 true —— 绝不能把「读不到判定」读成「不需要审」。
+          SCOPE_OUT="$RUNNER_TEMP/review-scope.out"
+          node "$SCRIPT_PATH" --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" > "$SCOPE_OUT"
+          cat "$SCOPE_OUT" >> "$GITHUB_OUTPUT"
+          if ! grep -q '^needs_review=' "$SCOPE_OUT"; then
+            echo "::warning::受信 base 版 ci-scope 未输出 needs_review（旧版本），按 fail-closed 处理：照常审查"
+            echo "needs_review=true" >> "$GITHUB_OUTPUT"
+          fi
+          # 可观测：把判定结论写进 job summary（ADR 承诺「检查栏可见」，不只留在原始日志）。
+          {
+            echo "### Review Scope"
+            echo ""
+            echo "\`\`\`"
+            cat "$SCOPE_OUT"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   ponycli-review:
     name: ponycli Headless Review
@@ -122,11 +139,15 @@ jobs:
     timeout-minutes: 40
     # 三重条件：
     #   1) 仅同仓 PR（fork PR 无 secrets 权限）；
-    #   2) 本次改动不在「审查可跳过面」内（纯文档/账本/ADR PR 不跑，省 ~20min 与网关 token）；
-    #   3) 红线命中时**照旧审查**——裁判自身改动不能被自己的跳过规则豁免。
+    #   2) **只有显式 `needs_review == 'false'` 才跳过**——空串/键缺失/拼写漂移一律照审。
+    #      这是 fail-closed 的关键：受信 base 版 ci-scope 可能还没有该字段（本规则上线时
+    #      正是此状态），写成 `== 'true'` 会让「读不到判定」等价于「不需要审」。
+    #   3) 红线命中时照旧审查——裁判自身改动不能被自己的跳过规则豁免。
     if: |
       github.event.pull_request.head.repo.full_name == github.repository &&
-      (needs.review-scope.outputs.needs_review == 'true' || needs.redline-gate.outputs.redline_hit == 'true')
+      (needs.review-scope.result != 'success' ||
+       needs.review-scope.outputs.needs_review != 'false' ||
+       needs.redline-gate.outputs.redline_hit == 'true')
     steps:
       - name: Check gateway secrets availability (fail-closed)
         id: secrets_check
