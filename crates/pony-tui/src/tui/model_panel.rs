@@ -106,9 +106,34 @@ pub fn is_model_preferred(state: &TuiState, model_id: &str) -> bool {
     !needle.is_empty() && state.preferred_model_ids.iter().any(|id| id.trim() == needle)
 }
 
+/// 精确匹配（仅比较选择器字面量）。渲染/快捷键等消费方请改用
+/// [`is_model_item_in_delegation_pool`]，它会按 `smart_route_items` 快照与别名口径判定。
 pub fn is_model_in_delegation_pool(state: &TuiState, model_id: &str) -> bool {
     let needle = model_id.trim();
     !needle.is_empty() && state.delegation_pool.iter().any(|id| id.trim() == needle)
+}
+
+/// 按「`smart_route_items` 快照优先，否则别名口径」判定某个模型是否在智选池中。
+///
+/// 单源封装，避免调用方各自拼接别名导致口径漂移。
+#[must_use]
+pub fn is_model_item_in_delegation_pool(
+    state: &TuiState,
+    provider_id: &str,
+    id: &str,
+    model: &str,
+) -> bool {
+    let pid = provider_id.trim();
+    if !state.smart_route_items.is_empty() {
+        return state
+            .smart_route_items
+            .iter()
+            .any(|s| s.id == id && (pid.is_empty() || s.provider_id == pid));
+    }
+    let aliases = delegation_pool_aliases(provider_id, id, model);
+    aliases
+        .iter()
+        .any(|alias| is_model_in_delegation_pool(state, alias))
 }
 
 /// 兼容 `provider/id`、`provider/model`、`id`、`model` 四种口径判定模型是否在智选池中。
@@ -152,8 +177,22 @@ impl TuiState {
     }
 
     pub fn cycle_model_panel_filter(&mut self) {
+        let anchor = model_panel_item_at(self, self.selected_model_index)
+            .map(|item| (item.provider_id, item.id));
         self.model_panel_filter = self.model_panel_filter.next();
-        self.selected_model_index = 0;
+        let total = model_panel_len(self);
+        self.selected_model_index = match anchor {
+            Some((provider_id, id)) => {
+                let index = model_panel_index_of_qualified(self, &provider_id, &id)
+                    .or_else(|| model_panel_index_of(self, &id));
+                match (index, total) {
+                    (Some(pos), _) if pos < total => pos,
+                    (_, 0) => 0,
+                    _ => total.saturating_sub(1),
+                }
+            }
+            None => 0,
+        };
     }
 
     pub fn cancel_model_selector(&mut self) {
@@ -185,9 +224,12 @@ impl TuiState {
                 self.context_window_tokens = tokens;
             }
             self.status_text = format!("Switched model to {}", m.name);
+            // 覆盖层退出必须按栈恢复（不能硬写 Normal，否则会丢掉 PlanMode）。
+            self.end_overlay();
+        } else {
+            // 空视图：保持选择面板打开，避免把「无模型可选」静默当作已确认。
+            self.set_status_notice("当前视图没有可选模型");
         }
-        // 覆盖层退出必须按栈恢复（不能硬写 Normal，否则会丢掉 PlanMode）。
-        self.end_overlay();
         picked
     }
 }

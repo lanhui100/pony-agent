@@ -46,9 +46,18 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.equal(resolveMergeDecision(report, []), "auto_merge");
   assert.equal(
     resolveMergeDecision(report, [".github/workflows/ci.yml"]),
-    "auto_merge",
-    "命中红线路径仅作提示，审核 PASS 仍应自动合并就绪",
+    "needs_human_approval",
+    "命中红线路径时即使审核 PASS 也必须阻断自动合并并要求人工确认",
   );
+  const redlineMd = renderMarkdownReport({
+    report,
+    redlineMatched: [".github/workflows/ci.yml"],
+    mergeDecision: "needs_human_approval",
+    providerLabel: "ponyllm",
+    model: "deepseek-free",
+  });
+  assert.match(redlineMd, /⚠️ PASS \(Needs Human Approval\)/);
+  assert.match(redlineMd, /命中红线路径（需人工确认合并，不自动合并）/);
 }
 
 // 2. 合法 CHANGES_REQUESTED 样本 + P0 自动排在 P1 前
@@ -382,17 +391,25 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     const outMd = path.join(tmpRepo, "out.md");
 
     // 8b. PASS -> exit 0（且成功路径退出前必须清理临时目录，不得在 os.tmpdir() 泄漏 pony-pr-review-*）
+    const passGhOut = path.join(tmpRepo, "gh-out-pass.txt");
     const beforeTmpDirs = new Set(
       fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("pony-pr-review-")),
     );
     const passRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd],
+      [
+        SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo,
+        "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd,
+        "--github-output", passGhOut,
+      ],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "pass" } },
     );
     assert.equal(passRun.status, 0, passRun.stderr);
     assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "auto_merge");
     assert.match(fs.readFileSync(outMd, "utf8"), /PASS \(Auto-Merge Eligible\)/);
+    const passGhOutText = fs.readFileSync(passGhOut, "utf8");
+    assert.match(passGhOutText, /^merge_decision=auto_merge$/m);
+    assert.match(passGhOutText, /^reviewed_head=HEAD$/m);
     const leakedTmpDirs = fs
       .readdirSync(os.tmpdir())
       .filter((name) => name.startsWith("pony-pr-review-") && !beforeTmpDirs.has(name));
@@ -473,15 +490,19 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     assert.equal(noiseRun.status, 2);
     assert.match(fs.readFileSync(noiseMd, "utf8"), /必须恰好包含 1 行 JSON 封套/);
 
-    // 8f. 空 diff -> exit 0 + Markdown 输出
+    // 8f. 空 diff -> exit 0 + Markdown 输出 + --github-output
     const emptyMd = path.join(tmpRepo, "empty.md");
+    const emptyGhOut = path.join(tmpRepo, "gh-out-empty.txt");
     const emptyRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "HEAD", "--head", "HEAD", "-w", tmpRepo, "--out-markdown", emptyMd],
+      [SCRIPT, "--base", "HEAD", "--head", "HEAD", "-w", tmpRepo, "--out-markdown", emptyMd, "--github-output", emptyGhOut],
       { encoding: "utf8" },
     );
     assert.equal(emptyRun.status, 0, emptyRun.stderr);
     assert.match(fs.readFileSync(emptyMd, "utf8"), /空 diff/);
+    const emptyGhOutText = fs.readFileSync(emptyGhOut, "utf8");
+    assert.match(emptyGhOutText, /^merge_decision=auto_merge$/m);
+    assert.match(emptyGhOutText, /^reviewed_head=HEAD$/m);
 
     // 8g. 红线文件重命名为非红线路径（git mv）仍必须命中红线（防 --no-renames 绕过）
     fs.mkdirSync(path.join(tmpRepo, ".github", "workflows"), { recursive: true });
@@ -501,18 +522,26 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     assert.equal(renamePayload.redline_hit, true, "重命名红线文件必须命中红线");
     assert.ok(renamePayload.redline_matched.includes(".github/workflows/ci.yml"));
 
-    // 8h. 命中红线路径且审核 PASS -> 不再人工审批：merge_decision 必须为 auto_merge 且报告为自动合并就绪
+    // 8h. 命中红线路径且审核 PASS -> 阻断自动合并：merge_decision 必须为 needs_human_approval 且写入 github-output
+    const redlineGhOut = path.join(tmpRepo, "gh-out-redline.txt");
     const redlinePassRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "base-with-ci", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd],
+      [
+        SCRIPT, "--base", "base-with-ci", "--head", "HEAD", "-w", tmpRepo,
+        "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd,
+        "--github-output", redlineGhOut,
+      ],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "pass" } },
     );
     assert.equal(redlinePassRun.status, 0, redlinePassRun.stderr);
-    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "auto_merge");
+    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "needs_human_approval");
     const redlinePassMd = fs.readFileSync(outMd, "utf8");
-    assert.match(redlinePassMd, /PASS \(Auto-Merge Eligible\)/);
-    assert.match(redlinePassMd, /命中红线路径（仅重点核查提示，不阻断自动合并）/);
-    assert.doesNotMatch(redlinePassMd, /Needs Human Approval/);
+    assert.match(redlinePassMd, /⚠️ PASS \(Needs Human Approval\)/);
+    assert.match(redlinePassMd, /命中红线路径（需人工确认合并，不自动合并）/);
+    assert.doesNotMatch(redlinePassMd, /Auto-Merge Eligible/);
+    const redlineGhOutText = fs.readFileSync(redlineGhOut, "utf8");
+    assert.match(redlineGhOutText, /^merge_decision=needs_human_approval$/m);
+    assert.match(redlineGhOutText, /^reviewed_head=HEAD$/m);
 
     // 8i. --validate-json
     const valFile = path.join(tmpRepo, "val.json");

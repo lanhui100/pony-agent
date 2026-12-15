@@ -4,7 +4,7 @@ name: PR Review & Redline Gate
 # PR 无法靠修改 workflow 自身来绕过审核或伪造自动合并。
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
   group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
@@ -21,15 +21,22 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-    outputs:
-      redline_hit: ${{ steps.check.outputs.redline_hit }}
-      redline_count: ${{ steps.check.outputs.redline_count }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout PR head (isolated subdirectory, no persisted credentials)
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: pr-head
           fetch-depth: 0
           persist-credentials: false
+      - name: Assert workspace root has no PR files
+        run: |
+          set -euo pipefail
+          if [ -e "$GITHUB_WORKSPACE/.cargo/config.toml" ] || [ -e "$GITHUB_WORKSPACE/.cargo" ]; then
+            echo "::error::工作区根目录不得存在 PR 检出文件或 .cargo 配置。"
+            exit 1
+          fi
+          test ! -e "$GITHUB_WORKSPACE/.cargo/config.toml"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -40,27 +47,29 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
           # 审核脚本与红线规则一律从受信 base 提交读取；缺失即 Fail-Closed，绝不回退到 PR 工作区文件。
           TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
           mkdir -p "$TRUSTED_DIR"
-          if ! git cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+          if ! git -C "$PR_HEAD_WS" cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
             echo "::error::受信 base 提交缺少 scripts/pr-review.mjs（fail-closed：禁止回退 PR 工作区脚本）。"
             exit 1
           fi
-          if ! git cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
+          if ! git -C "$PR_HEAD_WS" cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
             echo "::error::受信 base 提交缺少 .github/redline-paths.txt（fail-closed）。"
             exit 1
           fi
-          git show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
-          git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
+          git -C "$PR_HEAD_WS" show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+          git -C "$PR_HEAD_WS" show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
           node "$TRUSTED_DIR/pr-review.mjs" \
             --check-redline-only \
             --base "$PR_BASE_SHA" \
             --head "$PR_HEAD_SHA" \
+            --workspace "$PR_HEAD_WS" \
             --redline-file "$TRUSTED_DIR/redline-paths.txt" \
             --github-output "$GITHUB_OUTPUT"
-      # 红线路径仅作 Pony Agent Review 的重点核查提示（见 .github/redline-paths.txt），
-      # 不再打 needs-human-approval 标签，审核通过后直接自动 Squash 合并。
+      # 命中红线路径时，Pony Agent Review 会输出 merge_decision=needs_human_approval，
+      # 阻断自动合并并要求人工确认合并（见 .github/redline-paths.txt）。
 
   revoke-auto-merge:
     name: Revoke Stale Auto-Merge
@@ -78,9 +87,32 @@ jobs:
         run: |
           set -euo pipefail
           # 新提交推上来先撤销旧 auto-merge，避免「上次 PASS 已武装、本次审核失败仍被合并」。
-          if ! gh pr merge "$PR_URL" --disable-auto; then
-            echo "::warning::未能撤销 auto-merge（可能尚未启用）；继续执行审核。"
+          if ! auto_enabled="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"; then
+            echo "::error::查询 PR autoMergeRequest 状态失败（fail-closed：拒绝在不确定状态下继续放行）。"
+            exit 1
           fi
+          if [ "$auto_enabled" = "false" ]; then
+            echo "PR 未启用 auto-merge，无需撤销。"
+            exit 0
+          fi
+          if [ "$auto_enabled" != "true" ]; then
+            echo "::error::查询 PR autoMergeRequest 返回意外值 '${auto_enabled}'（fail-closed）。"
+            exit 1
+          fi
+          delays=(2 4)
+          for attempt in 1 2 3; do
+            if gh pr merge "$PR_URL" --disable-auto; then
+              echo "已撤销既有 auto-merge（第 ${attempt}/3 次尝试）。"
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              delay="${delays[$((attempt - 1))]}"
+              echo "::warning::第 ${attempt}/3 次撤销 auto-merge 失败，${delay}s 后重试..."
+              sleep "$delay"
+            fi
+          done
+          echo "::error::连续 3 次撤销既有 auto-merge 均失败（fail-closed）。"
+          exit 1
 
   ponycli-review:
     name: Pony Agent Review
@@ -90,6 +122,9 @@ jobs:
     permissions:
       contents: read
       issues: write
+    outputs:
+      merge_decision: ${{ steps.review.outputs.merge_decision }}
+      reviewed_head: ${{ steps.review.outputs.reviewed_head }}
     # 仅在同仓 PR 上运行（fork PR 无 secrets 权限）；secrets 校验在 step env 内完成
     if: github.event.pull_request.head.repo.full_name == github.repository
     steps:
@@ -116,21 +151,31 @@ jobs:
             echo "::error::Missing required repository secret(s): ${missing[*]}. Blocking merge (fail-closed) instead of skipping Pony Agent Review."
             exit 1
           fi
-      - name: Checkout PR head (read-only review target, no persisted credentials)
+      - name: Checkout PR head (isolated subdirectory, no persisted credentials)
         if: steps.secrets_check.outputs.configured == 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: pr-head
           fetch-depth: 0
           persist-credentials: false
-      - name: Checkout trusted base (review runner source)
+      - name: Checkout trusted base (isolated review runner & workspace)
         if: steps.secrets_check.outputs.configured == 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: trusted-base
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
+      - name: Assert workspace root has no PR files (cargo config isolation)
+        if: steps.secrets_check.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          if [ -e "$GITHUB_WORKSPACE/.cargo/config.toml" ] || [ -e "$GITHUB_WORKSPACE/.cargo" ]; then
+            echo "::error::工作区根目录不得存在 PR 检出文件或 .cargo 配置（防止 trusted-base cargo build 继承不可信配置）。"
+            exit 1
+          fi
+          test ! -e "$GITHUB_WORKSPACE/.cargo/config.toml"
       - uses: actions/setup-node@v4
         if: steps.secrets_check.outputs.configured == 'true'
         with:
@@ -159,26 +204,46 @@ jobs:
           PONY_REVIEW_MODEL: ${{ vars.PONY_REVIEW_MODEL || 'deepseek-free' }}
         run: |
           set -euo pipefail
+          TRUSTED_WS="$GITHUB_WORKSPACE/trusted-base"
+          PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
+          # 将 PR head 对象导入受信 base 对象库（不将 PR 文件检出到 trusted-base 工作树）
+          if ! actual_head="$(git -C "$PR_HEAD_WS" rev-parse HEAD)" || [ "$actual_head" != "$PR_HEAD_SHA" ]; then
+            echo "::error::pr-head 目录 HEAD (${actual_head:-<empty>}) 与预期 PR_HEAD_SHA (${PR_HEAD_SHA}) 不一致（fail-closed）。"
+            exit 1
+          fi
+          if ! git -C "$TRUSTED_WS" fetch --no-tags "$PR_HEAD_WS" HEAD; then
+            echo "::error::无法从隔离目录 pr-head 导入 PR head 对象 ${PR_HEAD_SHA} 到 trusted-base（fail-closed）。"
+            exit 1
+          fi
+          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::导入后 trusted-base 仍缺少 PR head 提交对象 ${PR_HEAD_SHA}（fail-closed）。"
+            exit 1
+          fi
+          if ! git -C "$TRUSTED_WS" merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA" >/dev/null 2>&1; then
+            echo "::error::trusted-base 对象库无法计算 ${PR_BASE_SHA} 与 ${PR_HEAD_SHA} 的 merge-base（fail-closed）。"
+            exit 1
+          fi
           TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
           mkdir -p "$TRUSTED_DIR"
-          if ! git cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
             echo "::error::受信 base 提交缺少 scripts/pr-review.mjs（fail-closed：禁止回退 PR 工作区脚本）。"
             exit 1
           fi
-          if ! git cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
+          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
             echo "::error::受信 base 提交缺少 .github/redline-paths.txt（fail-closed）。"
             exit 1
           fi
-          git show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
-          git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
+          git -C "$TRUSTED_WS" show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+          git -C "$TRUSTED_WS" show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
           set +e
           node "$TRUSTED_DIR/pr-review.mjs" \
             --base "$PR_BASE_SHA" \
             --head "$PR_HEAD_SHA" \
-            --workspace "$GITHUB_WORKSPACE" \
+            --workspace "$TRUSTED_WS" \
             --redline-file "$TRUSTED_DIR/redline-paths.txt" \
-            --ponycli-bin "$GITHUB_WORKSPACE/trusted-base/target/debug/ponycli" \
+            --ponycli-bin "$TRUSTED_WS/target/debug/ponycli" \
             --timeout-secs 1800 \
+            --github-output "$GITHUB_OUTPUT" \
             --out-json "$RUNNER_TEMP/pr-review-result.json" \
             --out-markdown "$RUNNER_TEMP/pr-review-comment.md"
           code=$?
@@ -218,7 +283,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # 只消费受信审核结果；本 job 不检出、不执行任何 PR 代码。
-    if: github.event.pull_request.head.repo.full_name == github.repository && needs.ponycli-review.result == 'success'
+    if: github.event.pull_request.head.repo.full_name == github.repository && needs.revoke-auto-merge.result == 'success' && needs.ponycli-review.result == 'success' && needs.ponycli-review.outputs.merge_decision == 'auto_merge'
     permissions:
       contents: write
       pull-requests: write
@@ -227,11 +292,37 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          REVIEWED_SHA: ${{ needs.ponycli-review.outputs.reviewed_head }}
         run: |
           set -euo pipefail
-          # 审核通过即启用 GitHub auto-merge：等待 verify/governance/release-check 等全部必需检查通过后
-          # 由 GitHub 自动 Squash 合并并删除源分支，不绕过任何 CI 门禁，无需人工点 Merge。
-          if ! gh pr merge "$PR_URL" --squash --auto --delete-branch; then
+          if ! is_draft="$(gh pr view "$PR_URL" --json isDraft --jq '.isDraft')"; then
+            echo "::error::查询 PR isDraft 状态失败（fail-closed）。"
+            exit 1
+          fi
+          if [ "$is_draft" = "true" ]; then
+            echo "PR 当前处于 Draft 状态，跳过启用 auto-merge；转为 Ready for review 后将由 ready_for_review 事件重新审核并武装。"
+            exit 0
+          fi
+          if [ "$is_draft" != "false" ]; then
+            echo "::error::查询 PR isDraft 返回意外值 '${is_draft}'（fail-closed）。"
+            exit 1
+          fi
+          if [ -z "$REVIEWED_SHA" ]; then
+            echo "::error::缺少受信审核产出的 reviewed_head SHA（fail-closed）。"
+            exit 1
+          fi
+          if ! current_sha="$(gh pr view "$PR_URL" --json headRefOid --jq '.headRefOid')"; then
+            echo "::error::查询 PR 当前 headRefOid 失败（fail-closed）。"
+            exit 1
+          fi
+          if [ "$current_sha" != "$REVIEWED_SHA" ]; then
+            echo "::error::PR 当前 head (${current_sha}) 与已审核提交 (${REVIEWED_SHA}) 不一致，拒绝启用 auto-merge（fail-closed）。"
+            exit 1
+          fi
+          # 审核通过、未命中红线且 head SHA 一致即启用 GitHub auto-merge（锁定 reviewed head SHA）：
+          # 等待 verify/governance/release-check 等全部必需检查通过后由 GitHub 自动 Squash 合并并删除源分支，
+          # 不绕过任何 CI 门禁，无需人工点 Merge。
+          if ! gh pr merge "$PR_URL" --squash --auto --delete-branch --match-head-commit "$REVIEWED_SHA"; then
             echo "::error::Pony Agent Review 已通过，但启用自动合并失败；请确认仓库 Settings 已开启 Allow auto-merge。"
             exit 1
           fi

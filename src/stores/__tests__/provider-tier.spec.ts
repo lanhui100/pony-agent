@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -88,6 +90,27 @@ describe("delegation pool management", () => {
     expect(removed).toBe(false);
     expect(store.delegationPool).toEqual([]);
     expect(store.isInDelegationPool("provider-openai", model)).toBe(false);
+  });
+
+  it("recognizes and removes legacy providerName/model aliases when providerName is passed", async () => {
+    setActivePinia(createPinia());
+    const store = useProviderStore();
+    const model = { id: "model-id", model: "gpt-4.1-mini" };
+
+    store.delegationPool = ["Provider One/model-id"];
+    expect(store.isInDelegationPool("prov-id", model, "Provider One")).toBe(true);
+    expect(store.isInDelegationPool("prov-id", model)).toBe(false);
+
+    const removed = await store.toggleDelegationPool("prov-id", model, "Provider One");
+    expect(removed).toBe(false);
+    expect(store.delegationPool).toEqual([]);
+    expect(store.isInDelegationPool("prov-id", model, "Provider One")).toBe(false);
+
+    store.delegationPool = ["Provider One/gpt-4.1-mini", "other-provider/other-model"];
+    expect(store.isInDelegationPool("prov-id", model, "Provider One")).toBe(true);
+    const removedModelAlias = await store.toggleDelegationPool("prov-id", model, "Provider One");
+    expect(removedModelAlias).toBe(false);
+    expect(store.delegationPool).toEqual(["other-provider/other-model"]);
   });
 
   it("reads and persists camelCase delegationPool via Tauri IPC including omitted empty key and error rollback", async () => {
@@ -181,5 +204,27 @@ describe("delegation pool management", () => {
 
     expect(inferModelTier("custom-private-model")).toBeNull();
     expect(inferModelTier("   ")).toBeNull();
+  });
+
+  it("matches shared smart-route-parity.json fixture for tier and note", () => {
+    const raw = fs.readFileSync(
+      path.resolve(process.cwd(), "tests/fixtures/smart-route-parity.json"),
+      "utf8",
+    );
+    const fixture = JSON.parse(raw) as {
+      tier: Array<{ model: string; expected: "light" | "standard" | "advanced" | null }>;
+      note: Array<{ input: string; expected: string | null }>;
+    };
+    expect(fixture.tier.length).toBeGreaterThan(0);
+    expect(fixture.note.length).toBeGreaterThan(0);
+
+    for (const item of fixture.tier) {
+      expect(inferModelTier(item.model), `tier mismatch for ${item.model}`).toBe(item.expected);
+    }
+    for (const item of fixture.note) {
+      expect(normalizeModelNote(item.input), `note mismatch for ${JSON.stringify(item.input)}`).toBe(
+        item.expected,
+      );
+    }
   });
 });

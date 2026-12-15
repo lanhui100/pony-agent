@@ -339,22 +339,24 @@ export function useProviderConfigEditor() {
   function isModelInDelegationPool(
     providerId: string | null | undefined,
     model: Pick<ProviderModelConfig, "id" | "model">,
+    providerName?: string,
   ): boolean {
     if (!providerId) {
       return false;
     }
-    return providerStore.isInDelegationPool(providerId, model);
+    return providerStore.isInDelegationPool(providerId, model, providerName);
   }
 
   async function toggleModelDelegationPool(
     providerId: string | null | undefined,
     model: Pick<ProviderModelConfig, "id" | "model" | "name">,
+    providerName?: string,
   ) {
     if (!providerId) {
       return;
     }
     try {
-      const added = await providerStore.toggleDelegationPool(providerId, model);
+      const added = await providerStore.toggleDelegationPool(providerId, model, providerName);
       showToast(
         added
           ? `已加入智选：${model.name || model.model}`
@@ -1156,6 +1158,11 @@ export function useProviderConfigEditor() {
     const name = modelForm.name.trim();
     const modelIdValue = modelForm.model.trim();
     if (!name || !modelIdValue) {
+      return;
+    }
+
+    if (Array.from(modelForm.note).length > MODEL_NOTE_MAX_CHARS) {
+      showToast(`简短备注最多 ${MODEL_NOTE_MAX_CHARS} 个字符，请裁剪后再保存`);
       return;
     }
 

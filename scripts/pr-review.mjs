@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * scripts/pr-review.mjs —— Pony Agent Review（无头只读 PR 审核与红线提示）统一入口。
+ * scripts/pr-review.mjs —— Pony Agent Review（无头只读 PR 审核与红线门禁）统一入口。
  *
  * 职责：
  *   1) 读取 git diff（base..head）并对照 .github/redline-paths.txt 判定红线路径（缺失/空文件 Fail-Closed）；
@@ -10,7 +10,7 @@
  *   4) 产出规范化 JSON 报告与可直贴 PR 的 Markdown 摘要（含空 diff 与 Fail-Closed 诊断）。
  *
  * 退出码：
- *   0 = pass: true（审核通过；红线命中仅作提示，合并判定仍为 auto_merge）
+ *   0 = pass: true（审核通过；未命中红线为 auto_merge，命中红线为 needs_human_approval 不自动合并）
  *   1 = pass: false（存在 P0/P1 blockers，需 Coding Agent 修复）
  *   2 = Fail-Closed 错误（ponycli 异常/超时、JSON 解析或 Schema 失败、参数/红线文件/git 错误）
  */
@@ -463,7 +463,9 @@ export function buildReviewPrompt({ baseRef, headRef, changedFiles, redlineMatch
 export function renderMarkdownReport({ report, redlineMatched, mergeDecision, providerLabel, model }) {
   const badge = !report.pass
     ? "❌ CHANGES_REQUESTED"
-    : "✅ PASS (Auto-Merge Eligible)";
+    : mergeDecision === "needs_human_approval"
+      ? "⚠️ PASS (Needs Human Approval)"
+      : "✅ PASS (Auto-Merge Eligible)";
   const lines = [
     `## Pony Agent Review 审核结论：${badge}`,
     "",
@@ -472,7 +474,7 @@ export function renderMarkdownReport({ report, redlineMatched, mergeDecision, pr
     `- **审核模型**：\`${providerLabel} / ${model}\``,
   ];
   if (redlineMatched.length > 0) {
-    lines.push(`- **命中红线路径（仅重点核查提示，不阻断自动合并）**：${redlineMatched.map((f) => `\`${f}\``).join(", ")}`);
+    lines.push(`- **命中红线路径（需人工确认合并，不自动合并）**：${redlineMatched.map((f) => `\`${f}\``).join(", ")}`);
   }
   if (report.blockers.length > 0) {
     lines.push("", "### 阻断项（按 P0 → P1 排序）", "");
@@ -516,9 +518,9 @@ export function renderFailClosedMarkdown({ errorMessage, providerLabel, model })
   ].join("\n");
 }
 
-export function resolveMergeDecision(report, _redlineMatched) {
-  // 红线路径仅作审核重点提示，不再要求人工批准：审核 PASS 一律自动合并就绪。
+export function resolveMergeDecision(report, redlineMatched = []) {
   if (!report.pass) return "changes_requested";
+  if (Array.isArray(redlineMatched) && redlineMatched.length > 0) return "needs_human_approval";
   return "auto_merge";
 }
 
@@ -615,6 +617,18 @@ function parseArgs(argv) {
   return opts;
 }
 
+function appendGithubReviewOutput(outputPath, mergeDecision, headRef) {
+  if (!outputPath) return;
+  if (/[\r\n]/.test(String(mergeDecision)) || /[\r\n]/.test(String(headRef))) {
+    throw new Error("github-output 字段包含非法换行符（Fail-Closed）");
+  }
+  fs.appendFileSync(
+    outputPath,
+    `merge_decision=${mergeDecision}\nreviewed_head=${headRef}\n`,
+    "utf8",
+  );
+}
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const providerLabel = opts.gateway ? "gateway" : opts.provider;
@@ -671,6 +685,7 @@ function main() {
           "utf8",
         );
       }
+      appendGithubReviewOutput(opts.githubOutput, mergeDecision, opts.head);
       console.log(JSON.stringify(output, null, 2));
       process.exit(0);
     }
@@ -787,6 +802,7 @@ function main() {
         });
         fs.writeFileSync(opts.outMarkdown, md, "utf8");
       }
+      appendGithubReviewOutput(opts.githubOutput, mergeDecision, opts.head);
       console.log(JSON.stringify(finalPayload, null, 2));
       exitCode = report.pass ? 0 : 1;
     } finally {

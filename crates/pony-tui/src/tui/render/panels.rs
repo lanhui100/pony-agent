@@ -116,16 +116,7 @@ fn delegation_pool_qualified_id(provider_id: &str, item_id: &str) -> String {
 
 pub(crate) fn is_item_in_delegation_pool(state: &TuiState, item: &ModelItem) -> bool {
     let pid = item_provider_id(state, item);
-    if !state.smart_route_items.is_empty() {
-        return state
-            .smart_route_items
-            .iter()
-            .any(|s| s.id == item.id && (pid.is_empty() || s.provider_id == pid));
-    }
-    let aliases = crate::delegation_pool_aliases(pid, &item.id, &item.model);
-    aliases
-        .iter()
-        .any(|alias| crate::is_model_in_delegation_pool(state, alias))
+    crate::is_model_item_in_delegation_pool(state, pid, &item.id, &item.model)
 }
 
 fn format_model_tier_badge(tier: super::super::ModelTier) -> &'static str {

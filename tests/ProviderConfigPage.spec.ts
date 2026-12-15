@@ -730,4 +730,22 @@ describe("ProviderConfigPage hierarchical layout (ADR 0013)", () => {
     const updated = store.registry?.providers[0]?.models.find((m) => m.id === "model-a1");
     expect(updated?.note).toBe("🚀 前端与样式强，响应快");
   });
+
+  it("rejects saving model note longer than 60 code points instead of silently truncating", async () => {
+    seedRegistry();
+    const wrapper = await mountProviderPage();
+
+    await wrapper.get('[data-testid="model-row-edit-model-a1"]').trigger("click");
+    const noteInput = wrapper.get('[data-testid="model-note-input-edit"]');
+    await noteInput.setValue("测".repeat(61));
+    await wrapper.get('[data-testid="model-edit-save-model-a1"]').trigger("click");
+    await Promise.resolve();
+
+    const store = useProviderStore();
+    const updated = store.registry?.providers[0]?.models.find((m) => m.id === "model-a1");
+    expect(updated?.note ?? null).toBeNull();
+    expect(wrapper.get('[data-testid="provider-toast"]').text()).toContain(
+      "简短备注最多 60 个字符，请裁剪后再保存",
+    );
+  });
 });

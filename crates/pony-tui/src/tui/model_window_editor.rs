@@ -277,7 +277,11 @@ impl ModelWindowEditState {
 
     fn push_typed_char(&mut self, ch: char) -> bool {
         if self.focus == CapabilityFocus::Note {
-            if ch.is_control() || self.note_buffer.chars().count() >= MODEL_NOTE_MAX_CHARS {
+            if ch.is_control() {
+                return false;
+            }
+            if self.note_buffer.chars().count() >= MODEL_NOTE_MAX_CHARS {
+                self.error = Some(format!("简短备注最多 {MODEL_NOTE_MAX_CHARS} 个字符"));
                 return false;
             }
             self.note_buffer.push(ch);
@@ -1076,5 +1080,25 @@ mod unit_tests {
         assert_eq!(edit.buffer, "1M");
         edit.cycle_preset(-1);
         assert_eq!(edit.buffer, "512K");
+    }
+
+    #[test]
+    fn note_input_over_limit_reports_error_without_mutating_buffer() {
+        let mut edit = sample_edit_state();
+        edit.focus = CapabilityFocus::Note;
+        edit.note_buffer = "测".repeat(MODEL_NOTE_MAX_CHARS);
+        assert!(!edit.push_typed_char('x'));
+        assert_eq!(edit.note_buffer.chars().count(), MODEL_NOTE_MAX_CHARS);
+        assert_eq!(
+            edit.error.as_deref(),
+            Some("简短备注最多 60 个字符"),
+            "满 60 字符后继续输入必须给出可见错误提示"
+        );
+
+        // 退格后的合法输入清空错误并写入
+        edit.note_buffer.pop();
+        assert!(edit.push_typed_char('x'));
+        assert!(edit.error.is_none());
+        assert_eq!(edit.note_buffer.chars().count(), MODEL_NOTE_MAX_CHARS);
     }
 }
