@@ -79,9 +79,7 @@ pub(super) fn recover_tool_followup_completion<P: crate::agent::provider::Provid
             Some(provider_mode_snapshot.as_str()),
             // wave-54 C4：恢复路径无协议信息（ProviderResponse 不带 protocol_label）⇒
             // 不臆造口径，按非 anthropic 规则（input 已含缓存命中）。
-            None,
-            // per-call 归因：恢复调用用的就是当前 provider 生效的模型。
-            Some(provider.model()),
+            None, Some(provider.model()), // 归因：恢复调用即当前 provider 生效模型。
             token_usage_snapshot.as_ref(),
             None,
             Some(duration_ms),
@@ -330,9 +328,7 @@ pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider:
             Some(provider_mode_snapshot.as_str()),
             // wave-54 C4：恢复路径无协议信息（ProviderResponse 不带 protocol_label）⇒
             // 不臆造口径，按非 anthropic 规则（input 已含缓存命中）。
-            None,
-            // per-call 归因：恢复调用用的就是当前 provider 生效的模型。
-            Some(provider.model()),
+            None, Some(provider.model()), // 归因：恢复调用即当前 provider 生效模型。
             token_usage_snapshot.as_ref(),
             if latency_kind == ProviderLatencyKind::ProviderStream {
                 pure_call_window.first_token_latency_ms

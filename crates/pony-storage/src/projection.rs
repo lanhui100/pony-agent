@@ -1316,13 +1316,10 @@ impl Projection<MetricsProjectionState> for MetricsProjectionState {
                     // context_input_tokens 留空（UI 回退上下文解析，禁止臆造口径）。
                     usage_origin: usage.origin.map(str::to_string),
                     context_input_tokens: None,
-                    attempts: *attempts,
-                    failed_attempt_ms: *failed_attempt_ms,
-                    prelude_ms: *prelude_ms,
-                    // B139：trace 重建路径不携带上游状态码 ⇒ 留空（与 context_input_tokens 同款：禁止臆造口径）。
-                    upstream_status: None,
-                    // per-call 归因：trace 重建路径无 provider 侧 model id ⇒ 留空（同款口径）。
-                    provider_model: None,
+                    attempts: *attempts, failed_attempt_ms: *failed_attempt_ms, prelude_ms: *prelude_ms,
+                    // B139 / per-call 归因：trace 重建路径不携带上游状态码与 provider 侧 model id
+                    // ⇒ 两者一律留空（与 context_input_tokens 同款：禁止臆造口径）。
+                    upstream_status: None, provider_model: None,
                 });
                 // PA-094：per-turn ProviderCallCacheRecord 重建（design.md §5）。
                 // 重建字段集：request_kind、usage 四桶、cache_hit/cache_miss、
@@ -1353,13 +1350,10 @@ impl Projection<MetricsProjectionState> for MetricsProjectionState {
                     // context_input_tokens 留空（UI 回退上下文解析，禁止臆造口径）。
                     usage_origin: usage.origin.map(str::to_string),
                     context_input_tokens: None,
-                    attempts: *attempts,
-                    failed_attempt_ms: *failed_attempt_ms,
-                    prelude_ms: *prelude_ms,
-                    // B139：trace 重建路径不携带上游状态码 ⇒ 留空（与 context_input_tokens 同款：禁止臆造口径）。
-                    upstream_status: None,
-                    // per-call 归因：trace 重建路径无 provider 侧 model id ⇒ 留空（同款口径）。
-                    provider_model: None,
+                    attempts: *attempts, failed_attempt_ms: *failed_attempt_ms, prelude_ms: *prelude_ms,
+                    // B139 / per-call 归因：trace 重建路径不携带上游状态码与 provider 侧 model id
+                    // ⇒ 两者一律留空（与 context_input_tokens 同款：禁止臆造口径）。
+                    upstream_status: None, provider_model: None,
                 };
                 // addReplacing：同一 (turn_id, step) 原位覆盖（与 totals 替换语义一致）。
                 if let Some(index) = state.record_index.get(&(turn_id.clone(), *step)).copied() {

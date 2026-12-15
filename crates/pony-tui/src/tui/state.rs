@@ -21,6 +21,7 @@ use crate::tui::{
     acp_delegates_from_runtime, agent_roster_state_for_session, compose_approval_resume_message,
     composer_input_height, effective_host_session_id, message_lines_and_meta_with_ctx,
     model_panel_index_of, model_panel_item_at, model_panel_len, new_session_id, normalize_paste,
+    persist_selected_model,
     now_epoch_ms, resolve_active_provider_id, rewind, settled_turn_summary, str_width,
     subagent_runs_from_runtime, task_center, turn_usage_totals_from_snapshot,
     vertical_cursor_target,
@@ -1819,29 +1820,8 @@ impl TuiState {
         if let Some(m) = model_panel_item_at(self, self.selected_model_index) {
             self.model.clone_from(&m.id);
             self.status_text = format!("Switched model to {}", m.name);
-            // 落盘修复（C7）：此前只改内存 `self.model`，重启后回落到旧模型。
-            // 真源仍是 `providers.json` 的 `selected_model_id`：写当前 provider 的选中项，
-            // 与 `select_current_provider` 同款（先 load_view → 改 → save_view）。
-            let registry = self.registry_store();
-            let mut view = registry.load_view();
-            match view
-                .providers
-                .iter_mut()
-                .find(|p| p.id == self.current_provider_id)
-            {
-                Some(provider) => {
-                    provider.selected_model_id = Some(m.id.clone());
-                    if let Err(error) = registry.save_view(view) {
-                        self.set_status_notice(format!("模型切换保存失败: {error}"));
-                    }
-                }
-                // 当前 provider 不在注册表里：内存已切但无落点。
-                // 不静默吞掉——用户会以为选择已持久化，重启才发现回退。
-                None => self.set_status_notice(format!(
-                    "模型切换未落盘: 当前提供商 {} 不在注册表中",
-                    self.current_provider_id
-                )),
-            }
+            // C7 落盘修复：此前只改内存 `self.model`，重启后回落到旧模型。
+            persist_selected_model(self, &m.id);
         }
         // 覆盖层退出必须按栈恢复（不能硬写 Normal，否则会丢掉 PlanMode）。
         self.end_overlay();

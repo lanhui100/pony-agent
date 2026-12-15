@@ -58,6 +58,32 @@ pub fn sync_model_preferences_from_view(
     state.delegation_pool.clone_from(&view.delegation_pool);
 }
 
+/// C7 落盘：把选中的模型写回 `providers.json` 的 `selected_model_id`（当前 provider 槽位）。
+///
+/// 真源仍是注册表视图：先 `load_view` → 改当前 provider 的 `selected_model_id` → `save_view`，
+/// 与 `select_current_provider` 同款。两条失败都不静默吞：用户会以为选择已持久化，
+/// 重启才发现回退，正是 C7 要消灭的缺陷形态。
+pub fn persist_selected_model(state: &mut TuiState, model_id: &str) {
+    let registry = state.registry_store();
+    let mut view = registry.load_view();
+    match view
+        .providers
+        .iter_mut()
+        .find(|p| p.id == state.current_provider_id)
+    {
+        Some(provider) => {
+            provider.selected_model_id = Some(model_id.to_string());
+            if let Err(error) = registry.save_view(view) {
+                state.set_status_notice(format!("模型切换保存失败: {error}"));
+            }
+        }
+        None => state.set_status_notice(format!(
+            "模型切换未落盘: 当前提供商 {} 不在注册表中",
+            state.current_provider_id
+        )),
+    }
+}
+
 pub fn is_model_preferred(state: &TuiState, model_id: &str) -> bool {
     let needle = model_id.trim();
     !needle.is_empty() && state.preferred_model_ids.iter().any(|id| id.trim() == needle)
