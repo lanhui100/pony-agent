@@ -20,10 +20,10 @@
  *
  * ## 判定规则
  *
- * - **D1**：`docs/observability.yaml` 出现在本次变更中，但区间内**最后一次非 merge
- *   提交**（即真正产出当前声明内容的提交）的信息不含 `[decl-change-approved]`
- *   → 违规（声明变更必须显式批准）。merge commit 不计入判定：`pull_request` 事件
- *   检出的是 merge ref，自动生成的 merge 消息不可能带口令，详见 `ruleD1` 注释。
+ * - **D1**：`docs/observability.yaml` 出现在本次变更中，但区间内**最后一次实际产出
+ *   声明内容的提交**的信息不含 `[decl-change-approved]` → 违规（声明变更必须显式批准）。
+ *   「实际产出内容」的判据见 `selectDeclaringCommit`：**自带内容**的 merge commit 算数，
+ *   纯 clean auto-merge 不算（后者不引入任何内容，且其消息由平台生成、不可能带口令）。
  * - **A（越界实现）**：除收口点自身外，任何变更文件命中某收口点的
  *   `forbidden_in_other_files[].pattern` → 违规。豁免：`tests/`、`docs/`、`fixtures/`、`*.md`
  *   （与权威器同口径）。
@@ -184,6 +184,50 @@ function isExempt(file) {
 }
 
 // ---------------------------------------------------------------- 规则
+/**
+ * 取区间 `baseRef..HEAD` 内**最后一次实际产出声明内容的提交**。
+ *
+ * 判据（顺序即优先级，新 → 旧）：
+ * 1. **非 merge 提交** ⇒ 直接选中（它自己就是内容的产出者）；
+ * 2. **自带内容的 merge 提交** ⇒ 选中（冲突解决 / evil merge 会在这里引入真实改动，
+ *    必须参与口令判定，否则未批准内容会被静默放行）；
+ * 3. **clean auto-merge** ⇒ 跳过（它的树只是两个父的合并结果，未引入任何自身内容；
+ *    且其消息由 GitHub 生成，永远不可能带口令，计入即结构性假红）。
+ *
+ * 返回 null 表示区间内没有任何候选（调用方回退到 HEAD 提交信息，用于本地预检）。
+ */
+function selectDeclaringCommit(baseRef) {
+  const candidates = git(["log", `${baseRef}..HEAD`, "--pretty=%H", "--", DECL_PATH])
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (const sha of candidates) {
+    if (!isMergeCommit(sha)) return sha;
+    if (mergeBringsOwnContent(sha)) return sha;
+  }
+  return null;
+}
+
+/** 父提交数 > 1 即 merge commit（`rev-list --parents` 首列是自身，随后是父）。 */
+function isMergeCommit(sha) {
+  const fields = git(["rev-list", "--parents", "-1", sha]).trim().split(/\s+/).filter(Boolean);
+  return fields.length > 2;
+}
+
+/**
+ * merge 是否对声明文件**自带内容**。
+ *
+ * `git diff-tree --cc` 只展示「相对所有父都不同」的合并块（combined diff）：clean auto-merge
+ * 里每个区块都与至少一个父相同，因此不产生 diff 块，输出仅 merge 自身的 sha 一行；
+ * 冲突解决或 evil merge 改写了内容，才会出现 `diff --cc` 块。
+ */
+function mergeBringsOwnContent(sha) {
+  const out = git(["diff-tree", "--cc", "-r", sha, "--", DECL_PATH]);
+  const lines = out.split("\n").filter((line) => line.trim().length > 0);
+  // 首行恒为 sha；出现任何 diff 块即说明 merge 自身引入了内容。
+  return lines.length > 1;
+}
+
 function ruleD1(files) {
   if (!files.includes(DECL_PATH)) return;
 
@@ -194,24 +238,28 @@ function ruleD1(files) {
   // 先提交一个带口令的改动，再追加一个不带口令的改动，就能搭便车通过。
   // 「最后一次」两头都堵住：任何未批准的追加都会成为最后一次，从而被拦。
   //
-  // **为什么必须 `--no-merges`（ADR 2026-12-15）**：
+  // **为什么要区分「自带内容的 merge」与「clean auto-merge」（ADR 2026-12-15）**：
   // GitHub Actions 的 `pull_request` 事件检出的是 **merge ref**（`refs/pull/N/merge`），
   // HEAD 是 GitHub 自动生成的 merge commit（消息形如 `Merge <head-sha> into <base-sha>`）。
   // 当 base 侧也动过声明（main 上他人的改动，常态）时，merge 的结果树与两个父都不同，
-  // `git log -- <path>` 的历史简化就不会省略这个 merge commit，它于是成为「最后一次动过
-  // 声明的提交」；而自动生成的消息**永远不可能**带批准口令 ⇒ 凡「PR 改声明 + 走
-  // pull_request」必然假红（PR #282 实证）。跳过 merge commit 后取到的是 PR 里真实的手写
-  // 提交，口令才有地方放得下。
+  // `git log -- <path>` 的历史简化就不会省略它，它于是成为「最后一次动过声明的提交」；
+  // 而自动生成的消息**永远不可能**带口令 ⇒ 凡「PR 改声明 + 走 pull_request」必然假红
+  // （PR #282 实证）。
   //
-  // **这不放宽判据**：merge commit 不携带任何内容——它的树是父提交内容的合并结果，
-  // 声明的每一条真实改动都来自某个非 merge 提交。任何未批准的追加仍会成为「最后一次
-  // 非 merge 改动」而被拦（D1-c/D1-e 锁死这条：--no-merges 后搭便车防线一字未动）。
+  // 但**不能因此一刀切 `--no-merges`**：merge commit 在**冲突解决**（PR 分支 `git merge main`
+  // 后手改声明）或手工 evil merge 时可以真实引入声明内容。一刀切会把它跳过、退而选中更早的
+  // 已批准提交，于是未批准内容被静默放行（headless review 的 P1 blocker 实证：区间内先有带
+  // 口令的提交 A，随后 merge M 在解决冲突时追加未批准内容，`--no-merges -1` 仍选中 A ⇒ exit 0）。
+  //
+  // 正确判据：在区间内**按新到旧**遍历动过声明的提交，取第一个「非 merge」或「自带内容的
+  // merge」作为「最后一次实际产出内容的提交」；纯 clean auto-merge 跳过（它不引入内容）。
+  // 「自带内容」用 `git diff-tree --cc -r <sha> -- DECL_PATH` 判定：clean auto-merge 只输出
+  // merge 自身的 sha 行，冲突解决/evil merge 会输出完整 `diff --cc` 块。
+  // 循环必然终止：候选集是有限列表，每次前进一个提交。
   let latest = null;
   if (baseRef) {
     try {
-      latest =
-        git(["log", `${baseRef}..HEAD`, "-1", "--no-merges", "--pretty=%H", "--", DECL_PATH]).trim() ||
-        null;
+      latest = selectDeclaringCommit(baseRef);
     } catch {
       latest = null;
     }

@@ -1,4 +1,4 @@
-# Agent Note: 可观测性门禁 D1 跳过 merge commit，消除 PR merge ref 的结构性假红
+# Agent Note: 可观测性门禁 D1 只跳过「不引入内容」的 clean auto-merge，消除 PR merge ref 假红而不放过 evil merge
 
 Status: implemented
 
@@ -44,15 +44,39 @@ e47819ca docs(observability): ... [decl-change-approved]   ← 正确的那个
 
 ## Decision
 
-`ruleD1` 选取「最后一次改动」的 `git log` 加 `--no-merges`，只认真实的手写提交：
+`ruleD1` 不再按「非 merge」一刀切，而是按「**是否实际产出内容**」选取：在区间内按新→旧遍历
+动过声明的提交，取第一个满足「非 merge」**或**「自带内容的 merge」的提交。
 
 ```js
-git(["log", `${baseRef}..HEAD`, "-1", "--no-merges", "--pretty=%H", "--", DECL_PATH])
+function selectDeclaringCommit(baseRef) {
+  for (const sha of git(["log", `${baseRef}..HEAD`, "--pretty=%H", "--", DECL_PATH])...) {
+    if (!isMergeCommit(sha)) return sha;              // 手写提交：它就是内容产出者
+    if (mergeBringsOwnContent(sha)) return sha;       // evil merge：必须参与口令判定
+    // clean auto-merge：不引入内容，跳过
+  }
+}
+// 自带内容 = `git diff-tree --cc -r <sha> -- <path>` 输出超过「仅 sha 一行」
 ```
 
-**为什么这不放宽判据**：merge commit 不携带任何内容——它的树只是父提交内容的合并结果，
-声明的每一条真实改动都来自某个非 merge 提交。跳过 merge 后，「最后一次」仍然覆盖区间内
-全部真实改动，任何未批准的追加依旧会成为最后一次而非被拦。
+**为什么这不是一刀切 `--no-merges`（初版方案，被 review 否决）**：merge commit 在
+**冲突解决**（PR 分支 `git merge main` 后手改声明）或手工 evil merge 时**可以真实引入内容**。
+一刀切会跳过它、退而选中更早的已批准提交，于是未批准内容被静默放行——直接打穿 D1
+「任何未批准的追加都会被拦」的既有契约。机械复现（headless review 的 P1 blocker）：
+
+```
+$ git log main..HEAD -1 --pretty='%h %s' -- docs/observability.yaml
+e4a20b2 Merge main into feat          ← 这个 merge 在冲突解决时追加了未批准内容
+$ git log main..HEAD -1 --no-merges --pretty='%h %s' -- docs/observability.yaml
+8e7f95c docs: approved [decl-change-approved]   ← 跳到已批准的旧提交，门禁放行
+```
+
+**为什么 `--cc` 能区分两者**：`git diff-tree --cc` 只展示「相对所有父都不同」的合并块。
+clean auto-merge 里每个区块都至少与一个父相同 ⇒ 不产生 diff 块，输出仅 merge 自身的 sha 一行；
+冲突解决/evil merge 改写了内容 ⇒ 出现完整 `diff --cc` 块。实测：clean = 1 行，冲突解决 = 12 行。
+
+**这不放宽判据**：只有「相对所有父都无自身差异」的 merge 被跳过，而这类 merge 在数学上
+不可能引入任何内容；任何真实改动（含 evil merge 的）仍会成为「最后一次实际产出内容的提交」
+而被要求口令。D1-c/D1-e/D1-g 锁死搭便车与 evil merge 两条路径。
 
 D1 的三条既有语义一字未改（测试断言原样保留）：
 
@@ -72,6 +96,10 @@ exit 1（D1-d `expected 2 to be +0`）；修复后同命令 exit 0（10/10 通�
 
 ## Alternatives considered
 
+0. **（初版方案，已否决）一刀切 `git log --no-merges` 跳过所有 merge commit**。否决理由：
+   它在「clean auto-merge」这一种形态下是对的，但把「冲突解决时手改声明」的 merge 一起跳过了，
+   未批准内容被静默放行（复现见 Decision）。这是 headless review 抓到的 P1 blocker，
+   修复后改用 `--cc` 精确判定「merge 是否自带内容」。
 1. **改用 `GITHUB_SHA` 直接取 head 提交的信息**——被否。`GITHUB_SHA` 在
    `pull_request` 事件里指向的就是 merge commit，同样拿不到口令；要拿到 PR 的真实头提交得
    先 `git rev-parse HEAD^2`，把「事件语义知识」耦合进门禁脚本，本地预检（无 GitHub 环境变量）
