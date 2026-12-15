@@ -16,7 +16,7 @@ description: 何时用：对工作区或 PR 分支执行无头（headless）只�
    - `P0`（致命）：安全越权、数据损坏、崩溃、核心契约/退出码/协议破坏。
    - `P1`（严重）：明确逻辑错误、关键边界漏处理、资源/并发缺陷、缺失关键回归测试。
    - `P2`（建议/风格）：不放入 `blockers`，仅在有价值时放入 `notes`，不阻断合并。
-   - 每一条 `blocker` 必须提供精确位置、根因事实、验收标准与最小验证命令，使下游 Coding Agent 可以直接定位、修复并自证。
+   - 每一条 `blocker` 必须提供稳定的根因模式短标识 `pattern`、精确位置、根因事实、验收标准与最小验证命令，使下游 Coding Agent 可以直接定位、修复、自证并跨 PR 聚合沉淀为 Coding Guideline。
 
 ## 二、编排指导原则（自主伸缩）
 
@@ -38,6 +38,7 @@ description: 何时用：对工作区或 PR 分支执行无头（headless）只�
   "blockers": [
     {
       "level": "P0",
+      "pattern": "unknown-subcommand-exit-code",
       "at": "path/to/file.rs:120-135 (symbol_name)",
       "why": "具体违背的契约或可触发的缺陷事实（附关键行/证据）",
       "fix": "修复后应满足的验收标准",
@@ -54,4 +55,5 @@ description: 何时用：对工作区或 PR 分支执行无头（headless）只�
 - 当 `pass` 为 `true` 时，`blockers` 必须为空数组 `[]`。
 - 当 `blockers` 非空时，`pass` 必须为 `false`。
 - `blockers[].level` 只允许 `"P0"` 或 `"P1"`。
+- `blockers[].pattern` 为稳定的小写 kebab-case 根因短标识（例如 `missing-error-context`、`quiet-timeout-null-reason`、`redline-rename-bypass`，长度 2–64 字符），描述可复用的错误模式而非具体 PR 号或行号。
 - `notes` 可为空数组 `[]`，元素必须为简短字符串。

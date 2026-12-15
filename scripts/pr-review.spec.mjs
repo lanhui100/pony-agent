@@ -11,7 +11,10 @@ import { fileURLToPath } from "node:url";
 import {
   buildPonycliArgs,
   computeRetryDelaySecs,
+  embedReviewJsonComment,
+  extractEmbeddedReviewJson,
   extractJsonPayload,
+  normalizeBlockerPattern,
   extractReviewTextFromEnvelope,
   formatStderrExcerpt,
   isRetryablePonycliExit,
@@ -693,6 +696,88 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   const excerpt = formatStderrExcerpt(longStderr, 80);
   assert.match(excerpt, /已截断前/);
   assert.match(excerpt, /REAL_UPSTREAM_503_ERROR$/);
+}
+
+
+// 10. blocker.pattern 规范化与隐藏 pony-review-json 注释块内嵌/防注入解析
+{
+  assert.equal(normalizeBlockerPattern(undefined), "uncategorized");
+  assert.equal(normalizeBlockerPattern(null), "uncategorized");
+  assert.equal(normalizeBlockerPattern("Missing_Error Context!"), "missing-error-context");
+  assert.equal(normalizeBlockerPattern("a".repeat(64)).length, 64);
+  assert.throws(() => normalizeBlockerPattern(123), /必须是字符串/);
+  assert.throws(() => normalizeBlockerPattern("   "), /长度必须在 2\.\.64/);
+  assert.throws(() => normalizeBlockerPattern("!!!"), /长度必须在 2\.\.64/);
+  assert.throws(() => normalizeBlockerPattern("x"), /长度必须在 2\.\.64/);
+  assert.throws(() => normalizeBlockerPattern("a".repeat(65)), /长度必须在 2\.\.64/);
+
+  assert.throws(
+    () => validateReviewReport({
+      pass: false,
+      summary: "bad pattern",
+      blockers: [{ level: "P1", pattern: "   ", at: "a.rs:1", why: "x", fix: "y", verify: "z" }],
+    }),
+    /pattern 非法/,
+  );
+
+  // 含 HTML 注释闭合符 --> 与 <!-- 的内容不得提前闭合注释块，且必须无损往返
+  const trickyReport = validateReviewReport({
+    pass: false,
+    summary: "contains --> and <!-- safely",
+    blockers: [
+      {
+        level: "P0",
+        pattern: "Html_Comment_Breakout",
+        at: "scripts/pr-review.mjs:400",
+        why: "payload with --> must stay escaped",
+        fix: "escape --> inside JSON",
+        verify: "echo <!-- ok -->",
+      },
+    ],
+    notes: ["note --> end"],
+  });
+  assert.equal(trickyReport.blockers[0].pattern, "html-comment-breakout");
+
+  const md = renderMarkdownReport({
+    report: trickyReport,
+    redlineMatched: ["scripts/pr-review.mjs"],
+    mergeDecision: "changes_requested",
+    providerLabel: "ponyllm",
+    model: "deepseek-free",
+  });
+  assert.match(md, /`html-comment-breakout`/);
+  assert.match(md, /<!-- pony-review-json/);
+  const extracted = extractEmbeddedReviewJson(md);
+  assert.ok(extracted, "必须能从渲染的 Markdown 提取 pony-review-json");
+  assert.equal(extracted.schema, "pony.pr.review.v1");
+  assert.equal(extracted.pass, false);
+  assert.equal(extracted.merge_decision, "changes_requested");
+  assert.equal(extracted.summary, "contains --> and <!-- safely");
+  assert.equal(extracted.blockers[0].pattern, "html-comment-breakout");
+  assert.equal(extracted.blockers[0].why, "payload with --> must stay escaped");
+  assert.deepEqual(extracted.redline_matched, ["scripts/pr-review.mjs"]);
+
+  // 正文含未闭合的 <!-- pony-review-json 字面量时，不得干扰文末权威隐藏注释块的无损提取
+  const openerInProse = validateReviewReport({
+    pass: false,
+    summary: "mentions <!-- pony-review-json opener in prose",
+    blockers: [{ level: "P1", pattern: "a-b", at: "a:1", why: "w", fix: "f", verify: "v" }],
+  });
+  const openerMd = renderMarkdownReport({
+    report: openerInProse,
+    redlineMatched: [],
+    mergeDecision: "changes_requested",
+    providerLabel: "p",
+    model: "m",
+  });
+  const openerExtracted = extractEmbeddedReviewJson(openerMd);
+  assert.ok(openerExtracted, "正文含未闭合 pony-review-json 字面量时仍必须成功提取文末块");
+  assert.equal(openerExtracted.summary, "mentions <!-- pony-review-json opener in prose");
+  assert.equal(openerExtracted.blockers[0].pattern, "a-b");
+
+  // 非法/缺失注释块返回 null
+  assert.equal(extractEmbeddedReviewJson("plain markdown without comment"), null);
+  assert.equal(extractEmbeddedReviewJson(embedReviewJsonComment({ schema: "other.v0" })), null);
 }
 
 console.log("pr-review.spec.mjs: ALL PASS");

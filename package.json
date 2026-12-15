@@ -144,7 +144,7 @@
     "eval:run": "python3 scripts/eval/runner.py",
     "eval:selftest": "python3 scripts/eval/runner.spec.py",
     "review:pr": "node scripts/pr-review.mjs",
-    "review:pr:selftest": "node scripts/pr-review.spec.mjs"
+    "review:pr:selftest": "node scripts/pr-review.spec.mjs && node scripts/pr-review-guidelines.spec.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.1",
