@@ -1048,6 +1048,10 @@ impl HostControlPlane {
         let mut value = serde_json::to_value(&outcome)
             .map_err(|error| format!("failed to serialize ask resume outcome: {error}"))?;
         if let Some(object) = value.as_object_mut() {
+            // `resumed` 是**唯一**的「要不要新起续轮」契约位，与另两条 `resumed: false` 分支
+            // 对称：调用方读它，不读 `Ok(_)`。`landed` 只描述答案落点，取值保持不变（已有冻结
+            // 验收测试按字面量断言 `resume` / `session_injection` / `already_landed`）。
+            object.insert("resumed".to_string(), json!(true));
             object.insert("landed".to_string(), json!("resume"));
         }
         Ok(value)
@@ -1180,11 +1184,28 @@ impl AskResumeTool {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    /// 底层注册面 primitive 名（`ask_user` / `plan_control`）。常量真源在
+    /// `pony_protocol::tool_contract::tool_ids`，本方法只负责「哪个 Ask 形态」的选型。
+    fn primitive_name(self) -> &'static str {
         match self {
-            Self::AskUser => "builtin:ask_user",
-            Self::PlanControl => "builtin:plan_control",
+            Self::AskUser => pony_protocol::tool_contract::TOOL_ASK_USER,
+            Self::PlanControl => pony_protocol::tool_contract::TOOL_PLAN_CONTROL,
         }
+    }
+
+    /// **模型可见（线缆）工具名**：`Ask` / `ExitPlanMode`。
+    ///
+    /// 复用 `pony_protocol::tool_contract::product_visible_tool_name` 作为单点真源，传入
+    /// `primitive_name()`（primitive 名，**不是**产品名）：该函数内部先过
+    /// `canonical_tool_name` 归一，因此 primitive 名与产品名都收敛到同一个模型可见名；未登记
+    /// 的名字原样透传，外部/动态工具不会被误改名。
+    ///
+    /// 这里**绝不能**再返回描述符 id（`builtin:ask_user` 之类）：注入会被拼成一对原生
+    /// assistant tool_call + tool result 直接上线缆，而 `openai_safe_tool_name` 只做 `.` →
+    /// `__dot__` 的字符替换、不做语义映射，描述符 id 会被上游以 `INVALID_TOOL_CALL` 拒绝
+    /// （事故与决策见 ADR `2026-12-15-ask-resume-injection-toolname-and-false-resume`）。
+    fn model_visible_name(self) -> String {
+        pony_protocol::tool_contract::product_visible_tool_name(self.primitive_name())
     }
 }
 
@@ -1205,13 +1226,15 @@ fn build_session_injection(
     resume_tool: AskResumeTool,
 ) -> GraphAskResumeInjection {
     let _ = session_id;
-    let tool_name = resume_tool.as_str();
+    // 线缆工具名必须是模型可见名（`Ask` / `ExitPlanMode`），不能是描述符 id：这对合成消息
+    // 会原样作为 `function.name` 发出（见 `model_visible_name` 的注释与 2026-12-15 ADR）。
+    let tool_name = resume_tool.model_visible_name();
     GraphAskResumeInjection {
         request_id: request_id.to_string(),
         run_id: run_id.unwrap_or_default().to_string(),
         turn_id: turn_id.to_string(),
         call_id: call_id.to_string(),
-        tool_name: tool_name.to_string(),
+        tool_name: tool_name.clone(),
         assistant_transcript: Value::Null,
         terminal_result: json!({
             "toolCallId": call_id,

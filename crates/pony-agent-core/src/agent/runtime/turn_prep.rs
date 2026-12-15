@@ -844,9 +844,17 @@ fn inject_ask_resume_into_planning_request(
     injection: &GraphAskResumeInjection,
     request: &mut ProviderRequest,
 ) -> (Value, Value) {
+    // **出线缆前的最后一跳归一化（防线，不是唯一防线）**：注入对象的源头已在
+    // `build_session_injection` 落模型可见名，但已落盘的注入（跨版本升级、崩溃恢复、
+    // `sweep_unlanded_answer_landings` 重建）可能带着历史脏名（例如描述符 id
+    // `builtin:ask_user`）。这对合成消息会原样成为线缆上的 `function.name`，而
+    // `openai_safe_tool_name` 只做字符合法化、不做语义映射，脏名会被上游以
+    // `INVALID_TOOL_CALL` 拒绝整轮请求。因此在这里用单点真源
+    // `product_visible_tool_name` 收敛一次；未登记的（外部/动态）工具名原样透传。
+    let tool_name = pony_protocol::tool_contract::product_visible_tool_name(&injection.tool_name);
     let tool_call = ToolCall {
         call_id: Some(injection.call_id.clone()),
-        name: injection.tool_name.clone(),
+        name: tool_name.clone(),
         arguments: injection
             .assistant_transcript
             .get("assistantMessage")
@@ -855,7 +863,7 @@ fn inject_ask_resume_into_planning_request(
         plan: None,
     };
     let tool_result = ToolResult {
-        tool_name: injection.tool_name.clone(),
+        tool_name,
         status: "ok".to_string(),
         output: injection.terminal_result.to_string(),
         duration_ms: 0,
