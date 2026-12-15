@@ -146,16 +146,18 @@ pristine 快照」，**流式 1:1 臂从未加**（`continue_with_tool_result_st
   （事件 `delay_ms == 90000`）。三者均做过 fail-first：分别红在上述数值。
 - 三个窗口用例均已做 **fail-first 验证**：临时禁用窗口消费后分别红在
   `500 vs 8000`、`60000 vs 0`、`20000 vs 90000`（不是「删掉逻辑仍然绿」的假绿）。
-- **429 的适用范围已从「一律短路」扩展（B1795506800001 落地）**：真实 HTTP 429 仍在 4 个
-  出口先经 `enter_cooldown` 打标，但标记值现在区分**来源**
-  （`CooldownMarkerSource::{Entered, ShortCircuit}`，标记落在头部段、只读头部段解析，
-  正文不可劫持）。`Followup` 作用域在**全部**满足下列条件时允许在预算内等过冷却：
-  来源 `entered`（本轮真收到过响应）、分类 `rate_limited`（排除 quota）、
-  `0 < Retry-After <= SHORT_429_WAIT_MAX_MS`(30s)、`窗口 + COOLDOWN_EXPIRY_SLACK_MS`(250ms)
-  装得进剩余预算、本跳等待次数 `< SHORT_429_MAX_WAITS`(2)。等待**不切入** 20s→40s 盲猜曲线
-  （否则 `Retry-After: 8` 会被 `window.max(20_000)` 强拉成 20s），且醒来时注册表窗口已
-  自然过期 ⇒ 全程不给 `ensure_not_cooling` 开后门。`Decision` 作用域与 `short_circuit`
-  来源仍维持「冷却期 0 次 HTTP」的 PA-171 C3 契约。
+- **429 的适用范围已从「一律短路」扩展（B1795506800001 落地，后由
+  [2026-12-14-decision-short-429-wait.md](2026-12-14-decision-short-429-wait.md) /
+  B1797239095876 扩展至 `Decision`）**：真实 HTTP 429 仍在 4 个出口先经 `enter_cooldown`
+  打标，但标记值区分**来源**（`CooldownMarkerSource::{Entered, ShortCircuit}`，标记落在
+  头部段、只读头部段解析，正文不可劫持）。当**全部**满足「`entered` 来源 + 分类
+  `rate_limited` + `0 < 窗口 ≤ 30s`（`SHORT_429_WAIT_MAX_MS`）+ `窗口 + 250ms`
+  （`COOLDOWN_EXPIRY_SLACK_MS`）装得进剩余预算 + 本跳等待次数 `< 2`
+  （`SHORT_429_MAX_WAITS`）且未耗尽重试预算」时，Decision/Followup 均适用预算内等过冷却
+  后重试；等待**不切入** 20s→40s 盲猜曲线（否则 `Retry-After: 8` 会被
+  `window.max(20_000)` 强拉成 20s），且醒来时注册表窗口已自然过期 ⇒ 全程不给
+  `ensure_not_cooling` 开后门。`short_circuit` 与 `quota`（以及缺失或 `> 30s` / 超预算的
+  窗口）仍立即 Abort，保持「冷却期 0 次 HTTP」红线。
 - **请求体字节闸门已落地（B1795506800002）**：`serialize_request_body_with_size_gate` 在 4 个
   HTTP 出口序列化后校验字节硬上限（原档位「纯文本 512 KiB / 含图 10 MiB + 256 KiB 软告警」
   **已被** [2026-11-26-request-body-gate-align-gateway-limit.md](2026-11-26-request-body-gate-align-gateway-limit.md)

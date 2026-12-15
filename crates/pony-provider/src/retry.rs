@@ -992,13 +992,12 @@ pub fn is_auth_error(error: &str) -> bool {
 
 /// L3-B ADVISORY：provider 已在冷却期的结构化标记（HTTP 出口登记冷却 / 冷却短路时追加）。
 ///
-/// 重试编排见此标记立即 Abort（**全 scope**：Decision 与 Followup 都不 sleep、不再发 HTTP），
-/// 这是「冷却期 0 次 HTTP」在编排层的唯一判据（不依赖错误分类，避免把正常限流重试误伤）。
-///
 /// 标记值区分**来源**（[`CooldownMarkerSource`]）：`entered` = 本轮真的收到过上游响应并登记
-/// 冷却；`short_circuit` = 发送前即被冷却短路（本轮 0 次 HTTP）。B1795506800001 的
-/// 「短窗口 429 是否值得在预算内等过冷却」只对 `entered` 开放——`short_circuit` 若也放行，
-/// 冷却期内会反复排队重试，破坏「冷却期 0 次 HTTP」。
+/// 冷却；`short_circuit` = 发送前即被冷却短路（本轮 0 次 HTTP）。重试编排见此标记默认立即
+/// Abort（不依赖错误分类，避免把正常限流重试误伤）；唯一放行条件为 `entered` 来源 + 分类
+/// `rate_limited` + `0 < 窗口 ≤ 30s` + `窗口 + 250ms` 装得进剩余预算 + 本跳等待次数 `< 2`，
+/// Decision/Followup 均适用（见 `eligible_short_429_wait_ms`）；`short_circuit` 与 `quota`
+/// 仍立即 Abort（冷却期 0 次 HTTP，防止冷却期内反复排队重撞上游）。
 pub const COOLDOWN_ACTIVE_MARKER: &str = "provider_cooldown_active=";
 
 /// 冷却标记的来源（写入错误文本头部段的结构化值）。
@@ -1023,7 +1022,7 @@ impl CooldownMarkerSource {
 ///
 /// L3-B BLOCKING（B1795506800001 复核）：标记必须落在 `；响应正文` **之前**且判定只读头部段。
 /// 旧实现拼在字符串尾部 + `is_cooldown_active_error` 扫全文，上游正文里出现该字样就能
-/// 触发全 scope 短路——与 [`append_retry_after_marker`] 的「正文不可劫持」口径相悖。
+/// 触发冷却短路——与 [`append_retry_after_marker`] 的「正文不可劫持」口径相悖。
 pub fn append_cooldown_marker(err: &str, source: CooldownMarkerSource) -> String {
     // 幂等只看头部段：正文里同名 token 不得短路权威来源的写入。
     if cooldown_marker_source(err).is_some() {
@@ -1067,11 +1066,12 @@ pub fn is_cooldown_short_circuit_error(err: &str) -> bool {
     cooldown_marker_source(err) == Some(CooldownMarkerSource::ShortCircuit)
 }
 
-/// B1795506800001：Followup 作用域允许「在预算内等过冷却期」的**显式短窗口**上限（30s）。
+/// B1795506800001 / B1797239095876：短窗口 429 在预算内等过冷却期的**显式短窗口**上限（30s）。
 ///
-/// 严格小于默认冷却窗口 60s：只有「上游明确说 30s 内恢复」才值得等，更长的窗口交给
-/// 冷却 + 换手，避免单跳不可取消阻塞。`Retry-After` 缺失或超此上限一律维持既有
-/// 「冷却短路即 Abort」语义。
+/// 适用范围统一为：`entered` 来源 + 分类 `rate_limited` + `0 < 窗口 ≤ 30s` + `窗口 + 250ms`
+/// 装得进剩余预算 + 本跳等待次数 `< 2`，Decision/Followup 均适用；`short_circuit` 与
+/// `quota`（以及 `Retry-After` 缺失或超此上限）仍立即 Abort。30s 严格小于默认冷却窗口
+/// 60s：只有「上游明确说 30s 内恢复」才值得等，更长的窗口交给冷却 + 换手。
 pub const SHORT_429_WAIT_MAX_MS: u64 = 30_000;
 
 /// B1795506800001：短窗口等待后越过冷却登记的计时抖动余量（ms）。
