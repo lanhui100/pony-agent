@@ -1,11 +1,11 @@
 ---
 name: pr-review
-description: 何时用：对工作区或 PR 分支执行无头（headless）只读代码审核，产出机器可判定的精简 JSON 结论供自动合并与 Coding Agent 自动修复闭环消费。
+description: 何时用：对工作区或 PR 分支执行 Pony Agent Review（无头只读代码审核），产出机器可判定的精简 JSON 结论供自动合并与 Coding Agent 自动修复闭环消费。
 ---
 
-# pr-review —— `ponycli` 无头 PR 审核指导原则
+# pr-review —— Pony Agent Review 指导原则
 
-本技能用于 `ponycli` 无头审核流水线（本地预审与 PR 后复审通用）。遵循**硬底线锁质量、指导原则给编排空间**的设计，不写死僵化的行数或步骤模板。
+本技能用于 Pony Agent Review 流水线（`ponycli` 无头只读执行；本地预审与 PR 后复审通用）。遵循**硬底线锁质量、指导原则给编排空间**的设计，不写死僵化的行数或步骤模板。
 
 ## 一、不可妥协的硬底线
 

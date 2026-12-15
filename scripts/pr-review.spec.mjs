@@ -46,7 +46,8 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.equal(resolveMergeDecision(report, []), "auto_merge");
   assert.equal(
     resolveMergeDecision(report, [".github/workflows/ci.yml"]),
-    "needs_human_approval",
+    "auto_merge",
+    "命中红线路径仅作提示，审核 PASS 仍应自动合并就绪",
   );
 }
 
@@ -500,14 +501,18 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     assert.equal(renamePayload.redline_hit, true, "重命名红线文件必须命中红线");
     assert.ok(renamePayload.redline_matched.includes(".github/workflows/ci.yml"));
 
-    // 8h. 命中红线路径且审核 PASS -> merge_decision 必须是 needs_human_approval
+    // 8h. 命中红线路径且审核 PASS -> 不再人工审批：merge_decision 必须为 auto_merge 且报告为自动合并就绪
     const redlinePassRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "base-with-ci", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-json", outJson],
+      [SCRIPT, "--base", "base-with-ci", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "pass" } },
     );
     assert.equal(redlinePassRun.status, 0, redlinePassRun.stderr);
-    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "needs_human_approval");
+    assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "auto_merge");
+    const redlinePassMd = fs.readFileSync(outMd, "utf8");
+    assert.match(redlinePassMd, /PASS \(Auto-Merge Eligible\)/);
+    assert.match(redlinePassMd, /命中红线路径（仅重点核查提示，不阻断自动合并）/);
+    assert.doesNotMatch(redlinePassMd, /Needs Human Approval/);
 
     // 8i. --validate-json
     const valFile = path.join(tmpRepo, "val.json");

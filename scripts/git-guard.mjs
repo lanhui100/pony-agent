@@ -295,7 +295,7 @@ function guardPrePush() {
     if (branch === PROTECTED_BRANCH) {
       if (!allowMainPush) {
         violations.push(
-          `禁止直接推送 ${PROTECTED_BRANCH}：请推送特性分支并通过 PR 合并（人工点 Merge）。` +
+          `禁止直接推送 ${PROTECTED_BRANCH}：请推送特性分支并通过 PR 合并（Pony Agent Review 通过后自动 Squash 合并）。` +
             `灾备场景确需直推时显式设置 ${ALLOW_PROTECTED_PUSH_ENV}=1 并在提交信息说明理由。`
         );
       }
