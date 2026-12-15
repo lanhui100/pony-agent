@@ -90,6 +90,8 @@ jobs:
     permissions:
       contents: read
       issues: write
+      # 发布审核结论评论走 PR issue-comments，缺 pull-requests: write 会 403 Resource not accessible by integration
+      pull-requests: write
     # 仅在同仓 PR 上运行（fork PR 无 secrets 权限）；secrets 校验在 step env 内完成
     if: github.event.pull_request.head.repo.full_name == github.repository
     steps:
