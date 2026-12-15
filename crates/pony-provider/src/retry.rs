@@ -384,6 +384,10 @@ pub const UPSTREAM_NETWORK_HINTS: &[&str] =
 /// B254 C2（对照 dsh `TRANSPORT` 可重试 / `MALFORMED_RESPONSE` 不可重试的二分）：
 /// body 读失败/断流属于**传输层**事实，必须可重试；完整 SSE 帧内的 JSON 解析失败
 /// （`type=decode；sse 解析失败` 一类）仍不在此表 ⇒ 保持 NonRetryable。
+/// B1797239027843：上游返回了 SSE `data:` 帧但未提取到任何文本或有效工具调用
+/// （`流式返回中未提取到文本内容`）属于上游空流抖动，与断流/EOF 同属传输层瞬时故障
+/// （可重试 + 可换手，归 `network`）；`未找到 SSE data 事件`、畸形 JSON chunk、
+/// 畸形 DSML 协议块均不在此表，保持 NonRetryable。
 pub const UPSTREAM_TRANSPORT_HINTS: &[&str] = &[
     "type=connect",
     "type=request",
@@ -391,6 +395,7 @@ pub const UPSTREAM_TRANSPORT_HINTS: &[&str] = &[
     "unexpected eof",
     "error reading a body",
     "connection closed before message completed",
+    "流式返回中未提取到文本内容",
 ];
 pub const UPSTREAM_BAD_REQUEST_HINTS: &[&str] =
     &["400", "401", "403", "404", "422", "407", "413"];
@@ -628,15 +633,16 @@ fn hints_match(lower: &str, hints: &[&str]) -> bool {
 }
 
 fn hint_matches(lower: &str, hint: &str) -> bool {
+    let check_left = hint.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+    let check_right = hint.chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric());
     for (start, matched) in lower.match_indices(hint) {
-        // 数字码:前后不得紧邻字母数字(挡住 `1502` 里的 `502`、`429001` 里的 `429`、
-        // `429abc`/`abc429`/`error_429x` 等污染片段;独立 `429` 仍命中,PA-143)。
-        // 按字符判定(char 边界安全),多字节字母数字同样粘住。
-        if lower[..start].chars().next_back().is_some_and(is_word_char) {
+        // 数字码与 ASCII 词组:首尾为 ASCII 字母数字时,对应侧不得紧邻字母数字
+        // (挡住 `1502`/`429001`/`429abc` 等污染片段;中文短语无空格分词,不套用词边界)。
+        if check_left && lower[..start].chars().next_back().is_some_and(is_word_char) {
             continue;
         }
         let end = start + matched.len();
-        if lower[end..].chars().next().is_some_and(is_word_char) {
+        if check_right && lower[end..].chars().next().is_some_and(is_word_char) {
             continue;
         }
         return true;
@@ -2937,6 +2943,40 @@ mod tests {
             }
             other => panic!("必须投影为 llm/retry，实际 = {other:?}"),
         }
+    }
+
+    #[test]
+    fn empty_sse_stream_is_transient_retryable_and_failover_eligible() {
+        let policy = ProviderRetryPolicy::new(BackoffConfig::default());
+        for err in [
+            "provider 流式返回中未提取到文本内容；响应预览: https://api.example.com/v1/chat/completions",
+            "解析 provider SSE 流失败: provider 流式返回中未提取到文本内容；响应预览: https://api.example.com/v1; elapsed=42ms; endpoint=https://api.example.com/v1",
+            "上游流式返回中未提取到文本内容；响应预览: https://api.example.com/v1",
+            "错误:流式返回中未提取到文本内容",
+            "provider流式返回中未提取到文本内容",
+        ] {
+            assert!(matches!(policy.classify(err), FailureKind::TransientRetryable { .. }), "{err}");
+            assert_eq!(classify_error_class(err), "network", "{err}");
+            assert!(failover_eligible(err), "{err}");
+        }
+    }
+
+    #[test]
+    fn malformed_sse_and_non_empty_parse_errors_remain_non_retryable() {
+        let policy = ProviderRetryPolicy::new(BackoffConfig::default());
+        for err in [
+            "解析 provider SSE 流失败: 解析 provider SSE chunk 失败: expected value at line 1 column 1; 原始 chunk: {bad; elapsed=12ms; endpoint=https://api.example.com/v1",
+            "解析 provider SSE 流失败: provider 流式返回中未找到 SSE data 事件；响应预览: https://api.example.com/v1; elapsed=12ms; endpoint=https://api.example.com/v1",
+            "解析 provider SSE 流失败: provider 流式返回中仅包含未闭合或畸形 DSML 工具调用协议，未提取到文本或有效工具调用；响应预览: https://api.example.com/v1; elapsed=12ms; endpoint=https://api.example.com/v1",
+        ] {
+            assert!(matches!(policy.classify(err), FailureKind::NonRetryable { .. }), "{err}");
+            assert!(!failover_eligible(err), "{err}");
+        }
+        // Negative: HTTP 400 body quoting bare "未提取到文本内容" must stay bad_request + NonRetryable + no failover.
+        let bad_req = r#"provider 返回错误状态 400；响应正文: {"error":{"message":"未提取到文本内容"}}"#;
+        assert!(matches!(policy.classify(bad_req), FailureKind::NonRetryable { .. }), "{bad_req}");
+        assert_eq!(classify_error_class(bad_req), "bad_request", "{bad_req}");
+        assert!(!failover_eligible(bad_req), "{bad_req}");
     }
 }
 
