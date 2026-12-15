@@ -1029,6 +1029,30 @@ mod ask_resume_fallback_tests {
             .build()
     }
 
+    /// 装配生产同源 `GovernedToolExecutor` 的隔离控制面，使运行时构建真实 `DispatchContext`
+    /// 并将 `TurnKind` 权威类别透传至执行层。
+    fn control_plane_with_governed_mock_provider(
+        base_url: String,
+        workspace: &std::path::Path,
+    ) -> HostControlPlane {
+        let governed = crate::agent::governed_executor::build_governed_executor(
+            Some(workspace.to_path_buf()),
+            None,
+        );
+        let runtime = AgentRuntimeBuilder::new()
+            .session_store(SessionStore::memory_only())
+            .provider_resolver(Box::new(StaticProviderResolver {
+                selection: provider_selection(base_url),
+            }))
+            .tool_executor(Box::new(governed))
+            .workspace_root(workspace)
+            .build();
+        HostControlPlaneBuilder::new()
+            .runtime(runtime)
+            .graph_run_store(GraphRunStore::new())
+            .build()
+    }
+
     /// 用例独占工作区根（Ask 只做治理判定，不落业务文件）。
     fn isolated_workspace(test_name: &str) -> std::path::PathBuf {
         let unique = format!(
@@ -1409,7 +1433,7 @@ mod ask_resume_fallback_tests {
         let key = enter_provider_cooldown(
             &control_plane,
             server.base_url.clone(),
-            200,
+            400,
             "rate_limited",
         );
 
@@ -1419,9 +1443,15 @@ mod ask_resume_fallback_tests {
             input: fallback_turn_input(SESSION_ID, "继续处理 Ask 答案"),
         };
 
+        let started = std::time::Instant::now();
         let outcome =
             control_plane.continue_ask_resume_turn_stream_checked(&sink, FAILED_RUN_ID, command);
+        let elapsed = started.elapsed();
 
+        assert!(
+            elapsed >= std::time::Duration::from_millis(350),
+            "短冷却回落必须真实等过冷却窗口（避免过短窗口假绿），实际耗时 = {elapsed:?}"
+        );
         assert_eq!(
             outcome,
             Ok(TurnStreamOutcome::Completed),
@@ -1712,5 +1742,103 @@ mod ask_resume_fallback_tests {
             checkpoint.status, "cancelled",
             "取消退出后 checkpoint 必须收口为 cancelled，避免遗留 running 态触发 stop_escalation"
         );
+    }
+
+    /// PR #274 P1 回归锁：`continue_ask_resume_turn_stream_checked` 因终态 `Failed` run
+    /// 触发 `NotContinuable` 回落到 graph 路径时，传给执行层的真实运行时
+    /// `DispatchContext.turn_kind` 必须保持 `TurnKind::AskResume`（不得退化为
+    /// `None` / `DirectHuman`）。
+    #[test]
+    fn continue_fallback_from_terminal_failed_run_preserves_ask_resume_turn_kind() {
+        const SESSION_ID: &str = "session-ask-resume-fallback-turn-kind";
+        const FAILED_RUN_ID: &str = "run-terminal-failed-turn-kind";
+        const REPLY_TEXT: &str = "终态 Failed run 回落轮已按 AskResume 权威执行完毕。";
+
+        let _observer = crate::agent::runtime::ObservedDispatchTurnKindsGuard::install();
+        let server = MockProviderServer::start(REPLY_TEXT);
+        let workspace = isolated_workspace("fallback-turn-kind");
+        let control_plane =
+            control_plane_with_governed_mock_provider(server.base_url.clone(), &workspace);
+        seed_failed_run(&control_plane, FAILED_RUN_ID, Some(SESSION_ID));
+
+        let sink = RecordingSink::default();
+        let command = StartTurnStreamCommand {
+            turn_id: "turn-ask-resume-fallback-kind-1".to_string(),
+            input: fallback_turn_input(SESSION_ID, "用户已回复 Ask，请继续执行"),
+        };
+
+        let outcome =
+            control_plane.continue_ask_resume_turn_stream_checked(&sink, FAILED_RUN_ID, command);
+
+        assert_eq!(
+            outcome,
+            Ok(TurnStreamOutcome::Completed),
+            "终态 Failed run 回落轮应正常完成，实际 = {outcome:?}"
+        );
+        assert_eq!(
+            server.request_count(),
+            1,
+            "回落轮必须真的调用过一次 provider"
+        );
+        assert_eq!(
+            _observer.snapshot(),
+            vec![(
+                Some(SESSION_ID.to_string()),
+                crate::agent::dispatcher::TurnKind::AskResume,
+            )],
+            "回落路径构造的运行时 DispatchContext.turn_kind 必须保持 TurnKind::AskResume"
+        );
+        let completed = sink.events_named("turn:completed");
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].text.as_deref(), Some(REPLY_TEXT));
+    }
+
+    /// PR #274 补充回归锁：无 run 事实的 legacy 回落入口 `start_turn_stream_legacy`
+    /// 同样必须把 `Some(TurnKind::AskResume)` 透传至 `RunTurnFacts.turn_kind` 与运行时
+    /// `DispatchContext.turn_kind`。
+    #[test]
+    fn start_turn_stream_legacy_preserves_ask_resume_turn_kind() {
+        const SESSION_ID: &str = "session-ask-resume-legacy-turn-kind";
+        const REPLY_TEXT: &str = "legacy 回落轮已按 AskResume 权威执行完毕。";
+
+        let _observer = crate::agent::runtime::ObservedDispatchTurnKindsGuard::install();
+        let server = MockProviderServer::start(REPLY_TEXT);
+        let workspace = isolated_workspace("fallback-legacy-turn-kind");
+        let control_plane =
+            control_plane_with_governed_mock_provider(server.base_url.clone(), &workspace);
+
+        let sink = RecordingSink::default();
+        let command = StartTurnStreamCommand {
+            turn_id: "turn-ask-resume-legacy-kind-1".to_string(),
+            input: fallback_turn_input(SESSION_ID, "用户已回复 Ask，走 legacy 回落"),
+        };
+
+        control_plane.start_turn_stream_legacy(
+            &sink,
+            command,
+            Some(crate::agent::dispatcher::TurnKind::AskResume),
+        );
+
+        assert_eq!(
+            terminal_events(&sink),
+            vec!["turn:completed".to_string()],
+            "legacy 回落轮应以单个 turn:completed 收口"
+        );
+        assert_eq!(
+            server.request_count(),
+            1,
+            "legacy 回落轮必须真的调用过一次 provider"
+        );
+        assert_eq!(
+            _observer.snapshot(),
+            vec![(
+                Some(SESSION_ID.to_string()),
+                crate::agent::dispatcher::TurnKind::AskResume,
+            )],
+            "legacy 回落路径构造的运行时 DispatchContext.turn_kind 必须保持 TurnKind::AskResume"
+        );
+        let completed = sink.events_named("turn:completed");
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].text.as_deref(), Some(REPLY_TEXT));
     }
 }
