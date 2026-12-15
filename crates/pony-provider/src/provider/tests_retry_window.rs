@@ -600,3 +600,247 @@ fn followup_short_circuit_429_never_waits() {
         0
     );
 }
+
+#[test]
+fn decision_short_window_429_entered_waits_then_retries() {
+    let sleeper = crate::retry::FakeSleeper::new();
+    let attempts = std::cell::Cell::new(0_u32);
+    let rate_limited = crate::retry::append_cooldown_active_marker(
+        "provider 返回错误状态：429 Too Many Requests；retry_after=1；响应正文：slow down",
+    );
+    let (result, report): (Result<(), String>, SingleHopRetryReport) =
+        retry_provider_scoped_with_report_config(
+            "decision_stream",
+            ProviderRetryScope::Decision,
+            crate::retry::BackoffConfig {
+                initial_delay_ms: 500,
+                multiplier: 2.0,
+                max_delay_ms: 8_000,
+                max_retries: 3,
+                total_budget_ms: 60_000,
+                jitter_kind: crate::retry::JitterKind::None,
+            },
+            crate::retry::RetryMode::Normal,
+            || {
+                let next = attempts.get() + 1;
+                attempts.set(next);
+                if next == 1 {
+                    Err(rate_limited.clone())
+                } else {
+                    Ok(())
+                }
+            },
+            &sleeper,
+            None,
+        );
+
+    assert!(
+        result.is_ok(),
+        "Decision 作用域命中 entered 短窗口 429 必须等过冷却后重试成功，实际={result:?}"
+    );
+    assert_eq!(attempts.get(), 2, "恰好重试一次");
+    let expected_wait = 1_000 + crate::retry::COOLDOWN_EXPIRY_SLACK_MS;
+    assert_eq!(
+        sleeper.total_slept.load(std::sync::atomic::Ordering::Relaxed),
+        expected_wait,
+        "必须睡满「上游窗口 1s + 抖动余量」再重试"
+    );
+    assert_eq!(report.attempts_total, 2);
+    assert_eq!(report.slept_ms, expected_wait);
+    assert_eq!(report.scope, "decision");
+    assert!(!report.switched_to_rl);
+}
+
+#[test]
+fn decision_short_circuit_429_never_waits() {
+    let sleeper = crate::retry::FakeSleeper::new();
+    let attempts = std::cell::Cell::new(0_u32);
+    let short_circuit = crate::retry::append_cooldown_marker(
+        "provider test 处于限流冷却中，预计 1s 后恢复；本次未发起请求；retry_after=1",
+        crate::retry::CooldownMarkerSource::ShortCircuit,
+    );
+    let (result, report): (Result<(), String>, SingleHopRetryReport) =
+        retry_provider_scoped_with_report_config(
+            "decision_stream",
+            ProviderRetryScope::Decision,
+            crate::retry::BackoffConfig::default(),
+            crate::retry::RetryMode::Normal,
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(short_circuit.clone())
+            },
+            &sleeper,
+            None,
+        );
+
+    assert!(result.is_err());
+    assert_eq!(attempts.get(), 1, "Decision 遇到 short_circuit 冷却必须立即 Abort");
+    assert_eq!(
+        sleeper.total_slept.load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert_eq!(report.attempts_total, 1);
+    assert_eq!(report.slept_ms, 0);
+}
+
+#[test]
+fn decision_long_window_429_entered_immediately_aborts() {
+    let sleeper = crate::retry::FakeSleeper::new();
+    let attempts = std::cell::Cell::new(0_u32);
+    let rate_limited = crate::retry::append_cooldown_active_marker(
+        "provider 返回错误状态：429 Too Many Requests；retry_after=31；响应正文：slow down",
+    );
+    let (result, report): (Result<(), String>, SingleHopRetryReport) =
+        retry_provider_scoped_with_report_config(
+            "decision_stream",
+            ProviderRetryScope::Decision,
+            crate::retry::BackoffConfig {
+                initial_delay_ms: 500,
+                multiplier: 2.0,
+                max_delay_ms: 8_000,
+                max_retries: 3,
+                total_budget_ms: 60_000,
+                jitter_kind: crate::retry::JitterKind::None,
+            },
+            crate::retry::RetryMode::Normal,
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(rate_limited.clone())
+            },
+            &sleeper,
+            None,
+        );
+
+    assert!(result.is_err());
+    assert_eq!(attempts.get(), 1, "Decision 遇到 >30s 窗口必须立即 Abort");
+    assert_eq!(
+        sleeper.total_slept.load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert_eq!(report.attempts_total, 1);
+    assert_eq!(report.slept_ms, 0);
+}
+
+#[test]
+fn decision_short_window_429_exceeding_budget_immediately_aborts() {
+    let sleeper = crate::retry::FakeSleeper::new();
+    let attempts = std::cell::Cell::new(0_u32);
+    let rate_limited = crate::retry::append_cooldown_active_marker(
+        "provider 返回错误状态：429 Too Many Requests；retry_after=10；响应正文：slow down",
+    );
+    let (result, report): (Result<(), String>, SingleHopRetryReport) =
+        retry_provider_scoped_with_report_config(
+            "decision_stream",
+            ProviderRetryScope::Decision,
+            crate::retry::BackoffConfig {
+                initial_delay_ms: 500,
+                multiplier: 2.0,
+                max_delay_ms: 8_000,
+                max_retries: 3,
+                total_budget_ms: 5_000,
+                jitter_kind: crate::retry::JitterKind::None,
+            },
+            crate::retry::RetryMode::Normal,
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(rate_limited.clone())
+            },
+            &sleeper,
+            None,
+        );
+
+    assert!(result.is_err());
+    assert_eq!(attempts.get(), 1, "Decision 短窗口超出剩余预算时必须立即 Abort");
+    assert_eq!(
+        sleeper.total_slept.load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert_eq!(report.attempts_total, 1);
+    assert_eq!(report.slept_ms, 0);
+}
+
+#[test]
+fn decision_short_window_429_respects_attempt_limit_on_repeated_429() {
+    let sleeper = crate::retry::FakeSleeper::new();
+    let attempts = std::cell::Cell::new(0_u32);
+    let rate_limited = crate::retry::append_cooldown_active_marker(
+        "provider 返回错误状态：429 Too Many Requests；retry_after=1；响应正文：slow down",
+    );
+    let (result, report): (Result<(), String>, SingleHopRetryReport) =
+        retry_provider_scoped_with_report_config(
+            "decision_stream",
+            ProviderRetryScope::Decision,
+            crate::retry::BackoffConfig {
+                initial_delay_ms: 500,
+                multiplier: 2.0,
+                max_delay_ms: 8_000,
+                max_retries: 1,
+                total_budget_ms: 60_000,
+                jitter_kind: crate::retry::JitterKind::None,
+            },
+            crate::retry::RetryMode::Normal,
+            || {
+                attempts.set(attempts.get() + 1);
+                Err(rate_limited.clone())
+            },
+            &sleeper,
+            None,
+        );
+
+    assert!(result.is_err());
+    assert_eq!(attempts.get(), 2, "max_retries=1 最多尝试 2 次，不得超额跑到第 3 次");
+    let expected_wait = 1_000 + crate::retry::COOLDOWN_EXPIRY_SLACK_MS;
+    assert_eq!(
+        sleeper.total_slept.load(std::sync::atomic::Ordering::Relaxed),
+        expected_wait,
+        "只在第 1 次失败后睡一次，第 2 次触达重试上限后立即 Abort"
+    );
+    assert_eq!(report.attempts_total, 2);
+    assert_eq!(report.slept_ms, expected_wait);
+    assert_eq!(report.exhausted_reason, Some("attempt_limit_exhausted"));
+}
+
+#[test]
+fn decision_short_window_429_on_last_attempt_after_503s_does_not_exceed_max_retries() {
+    let sleeper = crate::retry::FakeSleeper::new();
+    let attempts = std::cell::Cell::new(0_u32);
+    let rate_limited = crate::retry::append_cooldown_active_marker(
+        "provider 返回错误状态：429 Too Many Requests；retry_after=1；响应正文：slow down",
+    );
+    let (result, report): (Result<(), String>, SingleHopRetryReport) =
+        retry_provider_scoped_with_report_config(
+            "decision_stream",
+            ProviderRetryScope::Decision,
+            crate::retry::BackoffConfig {
+                initial_delay_ms: 500,
+                multiplier: 2.0,
+                max_delay_ms: 8_000,
+                max_retries: 2,
+                total_budget_ms: 60_000,
+                jitter_kind: crate::retry::JitterKind::None,
+            },
+            crate::retry::RetryMode::Normal,
+            || {
+                let next = attempts.get() + 1;
+                attempts.set(next);
+                if next <= 2 {
+                    Err("provider 返回错误状态：503 Service Unavailable".to_string())
+                } else {
+                    Err(rate_limited.clone())
+                }
+            },
+            &sleeper,
+            None,
+        );
+
+    assert!(result.is_err());
+    assert_eq!(attempts.get(), 3, "2 次 503 用尽 max_retries=2 后，第 3 次 429 必须立即 Abort");
+    assert_eq!(
+        sleeper.total_slept.load(std::sync::atomic::Ordering::Relaxed),
+        1_500,
+        "只包含前两次 503 的退避（500ms + 1000ms），末次 429 不得再睡"
+    );
+    assert_eq!(report.attempts_total, 3);
+    assert_eq!(report.slept_ms, 1_500);
+    assert_eq!(report.exhausted_reason, Some("attempt_limit_exhausted"));
+}

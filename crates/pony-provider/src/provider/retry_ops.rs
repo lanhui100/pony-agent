@@ -47,9 +47,10 @@ pub(super) fn extract_provider_error_detail(err: &str) -> String {
 pub use pony_protocol::dsml::{display_dsml_protocol_text, sanitize_dsml_protocol_text, strip_dsml_protocol_text};
 
 
-/// PA-100/PA-171：重试作用域。rate-limit 长退避只对 followup 生效——对话首跳
-/// （decision/decision_stream）命中限流/配额时**首跳即 Abort**（C3-P2：0 次 sleep，
-/// 冷却由 HTTP 出口登记），非限流瞬时错误仍走短退避快败进既有 fallback，
+/// PA-100/PA-171/B1797239095876：重试作用域。rate-limit 长退避只对 followup 生效——对话首跳
+/// （decision/decision_stream）命中限流/配额时默认**首跳即 Abort**（C3-P2：0 次 sleep，
+/// 冷却由 HTTP 出口登记），但命中显式短窗口 429（`entered` 且 `Retry-After <= 30s` 且装得进
+/// 剩余预算）时与 followup 同口径等过冷却后重试；非限流瞬时错误仍走短退避快败进既有 fallback，
 /// 避免用户在看到任何输出前先白等一分钟。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProviderRetryScope {
@@ -309,19 +310,25 @@ where
     )
 }
 
-/// B1795506800001：**短窗口 429 的预算内等待**准入判定（唯一处）。
+/// B1795506800001 / B1797239095876：**短窗口 429 的预算内等待**准入判定（唯一处）。
 ///
 /// 准入必须**同时**满足（任一不满足 ⇒ 维持既有冷却短路 Abort）：
-/// Followup 作用域 + `entered` 来源 + `rate_limited` + `0 < Retry-After <= SHORT_429_WAIT_MAX_MS`
-/// + `window + 抖动余量` 装得进剩余预算 + 本跳等待次数未超上限。
+/// `Decision` 或 `Followup` 作用域 + `entered` 来源（`short_circuit` 绝不等待）+ `rate_limited`
+/// + `0 < Retry-After <= SHORT_429_WAIT_MAX_MS` + `window + 抖动余量` 装得进剩余预算
+/// + 本跳等待次数未超上限。
 pub(super) fn eligible_short_429_wait_ms(
     scope: ProviderRetryScope,
     err: &str,
     short_429_waits: u32,
     budget: &RetryBudget,
 ) -> Option<u64> {
-    if scope != ProviderRetryScope::Followup
-        || crate::retry::cooldown_marker_source(err) != Some(crate::retry::CooldownMarkerSource::Entered)
+    if budget.is_exhausted()
+        || !matches!(
+            scope,
+            ProviderRetryScope::Decision | ProviderRetryScope::Followup
+        )
+        || crate::retry::cooldown_marker_source(err)
+            != Some(crate::retry::CooldownMarkerSource::Entered)
         || crate::retry::classify_error_class(err) != "rate_limited"
         || short_429_waits >= crate::retry::SHORT_429_MAX_WAITS
     {
