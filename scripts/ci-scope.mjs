@@ -108,13 +108,20 @@ function isDocsOnlyFile(file) {
 // 最有杠杆的一类改动失去独立审查。
 const REVIEW_SKIP_PREFIXES = ["docs/", "backlog/", "openspec/", ".agents/notes/"];
 
+// 跳过面**只认文案类扩展名**：目录前缀本身不是证据。
+// 反例（真实存在）：`docs/observability.yaml` 是可观测性声明真值源、`openspec/**/config.yaml`
+// 是规格配置——它们落在文档目录里，但改它们会改门禁与运行时归属，不能算「低价值文档」。
+const REVIEW_SKIP_EXTENSIONS = [".md", ".markdown", ".txt", ".jsonl"];
+
 function isReviewSkippableFile(file) {
   if (UNSAFE_PREFIXES.some((p) => file.startsWith(p))) return false;
   // docs/contracts 是 Rust 测试的读盘事实源，与 isDocsOnlyFile 同口径排除。
   if (file.startsWith("docs/contracts/")) return false;
-  if (REVIEW_SKIP_PREFIXES.some((p) => file.startsWith(p))) return true;
+  const lowered = file.toLowerCase();
+  const prose = REVIEW_SKIP_EXTENSIONS.some((ext) => lowered.endsWith(ext));
+  if (REVIEW_SKIP_PREFIXES.some((p) => file.startsWith(p))) return prose;
   // 根级 markdown（README.md / AGENTS.md…）纯文案。
-  if (!file.includes("/") && file.endsWith(".md")) return true;
+  if (!file.includes("/") && lowered.endsWith(".md")) return true;
   return false;
 }
 
@@ -264,7 +271,12 @@ function resolveBase(base) {
 }
 
 function listChanged(base, head) {
-  const stdout = execFileSync("git", ["diff", "--name-only", base, head], {
+  // `--no-renames` 是**门禁正确性**要求，不是风格选择：
+  // git 默认开重命名检测（diff.renames=true, Git 2.9+），`git mv crates/x/src/lib.rs docs/x.md`
+  // 只会输出目标路径 `docs/x.md` ⇒ 分类器看到的是纯文档改动，Rust 门与 LLM 审查同时被静默跳过。
+  // 关掉检测后旧路径与新路径都出现，代码面那条照旧命中。
+  // （同款理由见 scripts/pr-review.mjs 的红线检查：它已显式用 --no-renames 并有回归样本。）
+  const stdout = execFileSync("git", ["diff", "--name-only", "--no-renames", base, head], {
     encoding: "utf8",
     stdio: ["pipe", "pipe", "pipe"],
   });

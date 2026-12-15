@@ -107,11 +107,21 @@ jobs:
           # （与 redline-gate 提取受信裁判同款理由）。base 无该文件时才回退工作区版本。
           TRUSTED_DIR="$RUNNER_TEMP/trusted-review-scope"
           mkdir -p "$TRUSTED_DIR"
-          SCRIPT_PATH="scripts/ci-scope.mjs"
-          if git cat-file -e "${PR_BASE_SHA}:scripts/ci-scope.mjs" 2>/dev/null; then
-            git show "${PR_BASE_SHA}:scripts/ci-scope.mjs" > "$TRUSTED_DIR/ci-scope.mjs"
-            SCRIPT_PATH="$TRUSTED_DIR/ci-scope.mjs"
+          # base 里取不到判定脚本 ⇒ **不回退到 PR 工作区副本**（那样跳过规则由 PR 自己说了算）。
+          # 直接按 fail-closed 落 needs_review=true 并退出，不给「拿 PR 的脚本判 PR」留口子。
+          if ! git cat-file -e "${PR_BASE_SHA}:scripts/ci-scope.mjs" 2>/dev/null; then
+            echo "::warning::受信 base 无 scripts/ci-scope.mjs，无法判定变更面，按 fail-closed 照常审查"
+            echo "needs_review=true" >> "$GITHUB_OUTPUT"
+            echo "scope_reason=trusted-base-missing" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Review Scope"
+              echo ""
+              echo "受信 base 缺少 \`scripts/ci-scope.mjs\` ⇒ fail-closed：照常审查。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          git show "${PR_BASE_SHA}:scripts/ci-scope.mjs" > "$TRUSTED_DIR/ci-scope.mjs"
+          SCRIPT_PATH="$TRUSTED_DIR/ci-scope.mjs"
           # ci-scope 恒 exit 0，异常已内部降级为 needs_review=true（fail-safe）。
           # 但受信 base 版脚本可能**还没有** needs_review 字段（本规则上线时正是此状态）：
           # 那种情况下它压根不会写出该键。所以先在独立文件里判定「键在不在」，
@@ -143,9 +153,14 @@ jobs:
     #      这是 fail-closed 的关键：受信 base 版 ci-scope 可能还没有该字段（本规则上线时
     #      正是此状态），写成 `== 'true'` 会让「读不到判定」等价于「不需要审」。
     #   3) 红线命中时照旧审查——裁判自身改动不能被自己的跳过规则豁免。
+    #   4) **必须显式写 `!cancelled()`**：不含状态函数的 job `if` 会被 GitHub 隐式套一层
+    #      `success()`——那样 `needs.review-scope` 一失败，本 job 直接被 skip，
+    #      下面那些 `!= 'success'` 的兜底分支根本不会被执行（fail-closed 变成 fail-skip）。
     if: |
+      !cancelled() &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       (needs.review-scope.result != 'success' ||
+       needs.redline-gate.result != 'success' ||
        needs.review-scope.outputs.needs_review != 'false' ||
        needs.redline-gate.outputs.redline_hit == 'true')
     steps:

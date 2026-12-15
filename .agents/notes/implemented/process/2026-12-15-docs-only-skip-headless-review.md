@@ -23,7 +23,8 @@ Status: implemented
 
    | 情形 | `needs_review` | 理由 |
    |---|---|---|
-   | `docs/`、`backlog/`、`openspec/`、`.agents/notes/`、根级 `*.md` | `false` | 纯文案与账本，无代码语义 |
+   | `docs/`、`backlog/`、`openspec/`、`.agents/notes/` 下的 `.md`/`.markdown`/`.txt`/`.jsonl`、根级 `*.md` | `false` | 纯文案与账本，无代码语义 |
+   | 上述目录里的**非文案扩展名**（如 `docs/observability.yaml`、`openspec/**/config.yaml`） | `true` | 目录前缀不是证据：这些是声明/配置真值源 |
    | `docs/contracts/` | `true` | Rust 测试读盘事实源（与 `needs_rust` 同款排除） |
    | `.agents/skills/` | `true` | 喂给 agent 的**可执行契约**，改它即改行为，只是后缀恰好是 `.md` |
    | 代码面 / 前端面 / 未知路径 | `true` | fail-safe |
@@ -47,8 +48,12 @@ Status: implemented
    - **红线命中时照旧审查**（`|| needs.redline-gate.outputs.redline_hit == 'true'`）：
      改 `.github/`、`.meta/`、`scripts/pr-review*`、`crates/pony-storage/` 等"裁判与高爆炸半径"路径的 PR，
      即使它同时改了文档，也仍然走 LLM 审查。
-4. **可观测**：`review-scope` job 输出 `scope_reason`，跳过时检查栏可见 `Review Scope` 的结论，
-   不需要点进日志猜"为什么没审"。
+4. **可观测**：`review-scope` job 输出 `scope_reason` 并写入 `$GITHUB_STEP_SUMMARY`，
+   跳过时检查栏可见 `Review Scope` 的结论，不需要点进日志猜"为什么没审"。
+5. **`git diff` 必须 `--no-renames`**：git 默认开重命名检测，`git mv crates/x/src/lib.rs docs/x.md`
+   只会输出目标路径 ⇒ 分类器把代码搬迁看成纯文档改动，Rust 门与 LLM 审查同时静默跳过。
+   这是**既有漏洞**（`needs_rust` 一直受影响），本记录把它一并收口；`scripts/pr-review.mjs`
+   的红线检查早有同款处理与回归样本，此处对齐。
 
 ## Alternatives considered
 
@@ -77,8 +82,10 @@ Status: implemented
 ## Consequences
 
 - 纯文档/账本/ADR PR 省掉约 20 分钟墙钟与一次网关 LLM 往返；代码 PR 行为完全不变。
-- `scripts/ci-scope.spec.sh` 新增 13 条正负样本（Q1–Q4 跳过、R1–R6 必须审、S 空 diff、T no-base fail-safe），
-  其中 R4/R5 专门锁住 `.agents/skills/` 的两套口径不同、R6 锁住"混合改动不能被文档那条稀释成跳过"。
+- `scripts/ci-scope.spec.sh` 新增 18 条正负样本（全量 48 条）：
+  Q1–Q4 跳过面、R1–R6 必须审、S 空 diff、T no-base fail-safe、
+  U1–U2 重命名绕过、V1–V3 目录内非文案文件。其中 R4/R5 锁住 `.agents/skills/` 两套口径不同、
+  R6 锁住"混合改动不能被文档那条稀释成跳过"、U1/U2 锁住 `git mv` 进文档面不得绕过门禁。
 - 跳过只在**非必需检查**上生效；`verify` / `governance` / `release-check` 三条 required checks 不受影响，
   文档 PR 仍要过账本门、ADR 门与体积门。
 - 跳过规则自身受红线保护：`scripts/ci-scope*` 已登记进 `.github/redline-paths.txt` 第 1 类
@@ -86,8 +93,13 @@ Status: implemented
 - fail-closed 的实现细节（首轮独立审查抓出的 P1，已修）：`ponycli-review` 的 `if` 写成
   `needs_review != 'false'` 而非 `== 'true'`，因为受信 base 版 `ci-scope.mjs` 可能还没有该字段
   （本规则上线时正是此状态），把"读不到判定"当成"不需要审"会静默丢审查；
-  同时 `review-scope` 在脚本未输出该键时显式补 `true` 并打 `::warning::`，
-  `if` 另加 `needs.review-scope.result != 'success'` 覆盖 job 级失败。
+  同时 `review-scope` 在脚本未输出该键时显式补 `true` 并打 `::warning::`。
+  第二轮独立审查又抓出两处，均已修：
+  - `if` 里若不含任何状态函数，GitHub 会**隐式套一层 `success()`**，导致
+    `needs.review-scope.result != 'success'` 这些兜底分支永远不执行（fail-closed 变 fail-skip）；
+    故 `if` 必须以 `!cancelled()` 开头。
+  - 受信 base 里取不到 `scripts/ci-scope.mjs` 时**不再回退到 PR 工作区副本**
+    （那等于让 PR 用自己改过的脚本判自己），直接落 `needs_review=true`。
 - 新风险（靠 review）：`isReviewSkippableFile` 新增前缀时若顺手把 skills 类路径写进去，
   spec 的 R4 会判红；但"该不该把一个新目录算作文档"仍是判断项，机械门只保证现有口径不漂移。
 - 真源：`.github/workflows/pr-review.yml`、`scripts/ci-scope.mjs`；

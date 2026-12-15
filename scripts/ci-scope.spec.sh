@@ -202,6 +202,61 @@ assert_flag "S 空 diff 不审查" "$BASE_SHA" "$BASE_SHA" needs_review false
 # fail-safe：base 不可解析时必须审查（宁可多跑一次）
 assert_flag "T no-base fail-safe -> needs_review=true" "0000000000000000000000000000000000000000" HEAD needs_review true
 
+# ---------- 重命名绕过（独立审查 P1）：把代码/契约文件 git mv 到文档面必须仍触发门禁 ----------
+# git 默认开重命名检测：`git mv crates/x/src/lib.rs docs/x.md` 只输出目标路径，
+# 分类器会看成"纯文档改动"，Rust 门与 LLM 审查同时被静默跳过。故 listChanged 必须 --no-renames。
+RENAME_REPO="$WORK/rename-repo"
+mkdir -p "$RENAME_REPO"
+(
+  cd "$RENAME_REPO" || exit 1
+  git init -q
+  git config user.email spec@example.com
+  git config user.name spec
+  git config commit.gpgsign false
+  mkdir -p crates/pony-agent-core/src docs .agents/skills/pr-review
+  printf 'fn x() {}\n' > crates/pony-agent-core/src/lib.rs
+  printf '# skill\n' > .agents/skills/pr-review/SKILL.md
+  git add -A
+  git commit -qm "chore: init"
+)
+RENAME_BASE="$(cd "$RENAME_REPO" && git rev-parse HEAD)"
+(
+  cd "$RENAME_REPO" || exit 1
+  git mv crates/pony-agent-core/src/lib.rs docs/moved-code.md
+  git commit -qm "chore: mv code into docs"
+)
+RENAME_HEAD="$(cd "$RENAME_REPO" && git rev-parse HEAD)"
+rename_out="$(cd "$RENAME_REPO" && node "$CI_SCOPE" --base "$RENAME_BASE" --head "$RENAME_HEAD" 2>&1)"
+rename_review="$(printf '%s\n' "$rename_out" | sed -n 's/^needs_review=//p')"
+rename_rust="$(printf '%s\n' "$rename_out" | sed -n 's/^needs_rust=//p')"
+if [ "$rename_review" = "true" ] && [ "$rename_rust" = "true" ]; then
+  ok "U1 代码文件 git mv 进 docs/ 仍触发 Rust 门与 LLM 审查"
+else
+  fail "U1 代码文件 git mv 进 docs/ 被误判为文档面（needs_review=$rename_review needs_rust=$rename_rust）—— 重命名绕过"
+fi
+
+(
+  cd "$RENAME_REPO" || exit 1
+  git mv .agents/skills/pr-review/SKILL.md docs/skill-moved.md
+  git commit -qm "chore: mv skill into docs"
+)
+RENAME_HEAD2="$(cd "$RENAME_REPO" && git rev-parse HEAD)"
+rename_review2="$(cd "$RENAME_REPO" && node "$CI_SCOPE" --base "$RENAME_BASE" --head "$RENAME_HEAD2" 2>&1 | sed -n 's/^needs_review=//p')"
+if [ "$rename_review2" = "true" ]; then
+  ok "U2 .agents/skills 文件 git mv 进 docs/ 仍触发审查"
+else
+  fail "U2 .agents/skills 文件 git mv 进 docs/ 被误判为文档面（needs_review=$rename_review2）"
+fi
+
+# ---------- 目录里混入非文案文件（独立审查 note）：docs/ 下的 .yaml 是真值源，不能跳过审查 ----------
+HEAD_DOC_YAML="$(commit_case docs-yaml docs/observability.yaml)"
+assert_flag "V1 docs/observability.yaml 必须审查（声明真值源）" "$BASE_SHA" "$HEAD_DOC_YAML" needs_review true
+HEAD_OPENSPEC="$(commit_case openspec-cfg openspec/specs/x/config.yaml)"
+assert_flag "V2 openspec 下的 yaml 必须审查（配置非文案）" "$BASE_SHA" "$HEAD_OPENSPEC" needs_review true
+# 反向：同目录的纯文案仍跳过
+HEAD_DOC_MD="$(commit_case docs-md docs/architecture/note.md)"
+assert_flag "V3 docs 下的 markdown 仍跳过审查" "$BASE_SHA" "$HEAD_DOC_MD" needs_review false
+
 if [ "$FAIL" -ne 0 ]; then
   echo "ci-scope.spec: 有断言失败" >&2
   exit 1
