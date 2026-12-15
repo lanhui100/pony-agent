@@ -1912,6 +1912,87 @@ fn c1_shrinking_window_trims_history_and_turn_still_succeeds() {
     );
 }
 
+/// C1 观测面自检（非契约条目，是**防假绿守卫**）：`WcWindowLoopback` 必须真的会拒收超窗口请求。
+///
+/// # 为什么需要这条
+///
+/// C1 的核心断言之一是「回环服务一次都没拒」。若拒收逻辑本身失效（比如窗口查表永远返回 128k），
+/// 那条断言会**恒真**——C1 就退化成「turn 没失败」，正是任务书禁止的假绿形态。
+/// 本用例对拒收器做正负样本：超窗口必 400、窗口内必 200、拒收记录带真实数字。
+#[test]
+fn c1_window_loopback_rejects_over_window_requests() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：200 条历史 ≈ 40k token，超 m-narrow(32k)、不超 m-wide(128k)
+    let provider = WcWindowLoopback::start(vec![wb_final_answer("正常窗口应答。")]);
+    let history = wc_long_history(200);
+    let over = serde_json::json!({
+        "model": WC_NARROW_MODEL,
+        "messages": history
+            .iter()
+            .map(|message| serde_json::json!({ "role": message.role, "content": message.content }))
+            .collect::<Vec<_>>(),
+    })
+    .to_string();
+    let within = serde_json::json!({
+        "model": WC_WIDE_MODEL,
+        "messages": [{ "role": "user", "content": "hi" }],
+    })
+    .to_string();
+
+    // Act：先打超窗口请求，再打正常请求
+    let over_status = wc_post_raw(&provider.base_url, &over);
+    let within_status = wc_post_raw(&provider.base_url, &within);
+    let rejections = provider.rejections();
+    let _ = provider.finish();
+
+    // Assert 1：超窗口必须被 400 拒（否则 C1 的「没拒过」是空断言）
+    assert!(
+        over_status.contains("400"),
+        "C1 守卫：超窗口请求必须被拒为 400，实际状态行 = {over_status:?}"
+    );
+    // Assert 2：窗口内请求必须放行（否则拒收器过严，C1 会因无关原因红）
+    assert!(
+        within_status.contains("200"),
+        "C1 守卫：窗口内的请求必须放行 200，实际状态行 = {within_status:?}"
+    );
+    // Assert 3：拒收记录带真实数字（token 确实超了窗口），不是空壳
+    assert_eq!(
+        rejections.len(),
+        1,
+        "C1 守卫：必须恰好记录一条拒收，实际 = {rejections:?}"
+    );
+    let (model, tokens, window) = &rejections[0];
+    assert_eq!(model, WC_NARROW_MODEL, "C1 守卫：被拒的必须是小窗口模型");
+    assert!(
+        tokens > window,
+        "C1 守卫：拒收记录的 token({tokens}) 必须真的超过窗口({window})"
+    );
+}
+
+/// 发一条最小 HTTP POST，返回状态行（只用于拒收器自检，不参与契约断言）。
+fn wc_post_raw(base_url: &str, body: &str) -> String {
+    use std::io::{BufRead, BufReader};
+    let address = base_url
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .expect("base_url 必须含 host:port");
+    let mut stream = std::net::TcpStream::connect(address).expect("连接回环服务");
+    let request = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .expect("写入请求体");
+    stream.flush().expect("刷新请求");
+    let mut status_line = String::new();
+    BufReader::new(stream)
+        .read_line(&mut status_line)
+        .expect("读取状态行");
+    status_line.trim().to_string()
+}
+
 /// C2（契约 §3.2 C4）：换绑成功后必须向用户发出一条可识别的 notice，且文案含**新模型**标识。
 ///
 /// # 观测面
