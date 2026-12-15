@@ -858,9 +858,18 @@ pub(crate) fn submit_ask_answer_json(
                                     .get("landed")
                                     .and_then(serde_json::Value::as_str)
                                     .unwrap_or("unknown");
+                                // `reason` 必须由 `landed` 派生，不能写死：`session_injection`
+                                // （答案已由会话注入落点、原轮会自己消费）与 `already_landed`
+                                // （幂等重放，答案早已落点）是两种不同成因，写死会让按 reason
+                                // 检索时归因错位。
+                                let reason = match landed {
+                                    "session_injection" => "answer_landed_by_session_injection",
+                                    "already_landed" => "answer_already_landed",
+                                    _ => "resume_not_performed",
+                                };
                                 eprintln!(
                                     "[pony-tui] ask_resume_skipped: request={request_id} \
-                                     run={run_id} landed={landed} reason=answer_landed_by_session_injection"
+                                     run={run_id} landed={landed} reason={reason}"
                                 );
                             }
                         }
