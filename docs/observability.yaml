@@ -464,6 +464,13 @@ note: >-
       (7.3) 宿主契约对齐（ADR 0074 新 Ask 契约）：TUI 的 4 处 legacy 调用迁到 scoped 入口
             （`answer_ask_in_session` ×1、`cancel_ask_in_session` ×3，session 取当前会话 id）；
             `graph_resume_ask` 与续轮派发逻辑不变。四维归属不变。
+  (8) PR #274 追加登记（2026-12-14｜Ask 失败回落保留 `TurnKind::AskResume` 并可取消地等过短窗口 429 冷却）：
+      四维归属与收口点不变（tracing/issues 落点不变，metrics/logs 仍为结构性 N/A，不新增 enforcement_point）。
+      在 `crates/pony-agent-core/src/agent/control_plane/ask_resume_commands.rs` 新增 3 条 core 侧本地 JSON 日志点
+      （落 `<app_data_dir>/logs/pony-agent.log`，字段仅含 `run_id` / `turn_id` / `waited_ms` / `remaining_ms` / `cooldown_class`，不含正文与凭据）：
+      - `ask-resume fallback waited out short provider cooldown before starting turn`（info）
+      - `ask-resume fallback skipped long or non-rate-limit provider cooldown; letting turn fail fast`（warn）
+      - `ask-resume fallback cancelled while waiting out short provider cooldown`（info，随后走 `claim_terminal_status` + `emit_stream_cancelled` 发射 `turn:cancelled` 并返回 `Ok(TurnStreamOutcome::Cancelled)`）。
   【wave-tui-process-fold 归属登记（2026-11-07）｜TUI 右侧滚动条 + 思考折叠 + `/settings` 面板 + Agent 过程默认隐藏（ADR 0079）】
   一行结论：四维归属不变，metrics/logs 结构性 N-A —— TUI 随进程启停、无对外接口/网络 IO/后台任务/LLM 调用新增，
   只改本地渲染层与本地偏好文件 `tui-preferences.json`；不新增收口点，不伪造 /metrics。
