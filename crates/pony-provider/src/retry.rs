@@ -435,6 +435,9 @@ pub const RATE_LIMIT_LONG_BACKOFF_HINTS: &[&str] = &[
     "429",
     "rate limit",
     "rate_limit",
+    // B1797239629080：`ensure_not_cooling()` 产出 `（rate_limited）`，`hint_matches` 强制词边界，
+    // 导致 `"rate_limit"` 无法命中 `"rate_limited"` ⇒ 冷却短路错误误落 `"other"` 且 `failover_eligible == false`。
+    "rate_limited",
     "ratelimit",
     "too many requests",
     "tpm",
@@ -2562,13 +2565,14 @@ mod tests {
 
     #[test]
     fn stage2_rate_limit_hints_registry_matches_contract() {
-        // R2.4 九词（PA-171 C3-S2：只扩展 usage limit / allowance）：常量即断言。
+        // R2.4 十词（PA-171 C3-S2 扩展 usage limit / allowance；B1797239629080 增补 rate_limited）：常量即断言。
         assert_eq!(
             RATE_LIMIT_LONG_BACKOFF_HINTS,
             &[
                 "429",
                 "rate limit",
                 "rate_limit",
+                "rate_limited",
                 "ratelimit",
                 "too many requests",
                 "tpm",

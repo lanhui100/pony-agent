@@ -609,6 +609,40 @@ impl ProviderManager {
         ))
     }
 
+    /// B1797239629080：按 ADR `2026-11-09-provider-failover-and-upstream-policy`，
+    /// 流式入口暂不执行换手；当已配置非空换手链且 `error` 满足 [`crate::retry::failover_eligible`] 时，
+    /// 经 `log_json_with_fields` 输出封闭结构化 JSON 事件（字段名与 `provider_failover_*` 对齐）。
+    pub(super) fn maybe_log_deferred_stream_failover(&self, entry: &str, error: &str) {
+        let Some(chain) = self.failover.as_ref() else {
+            return;
+        };
+        if chain.is_empty() || !crate::retry::failover_eligible(error) {
+            return;
+        }
+        let error_class = crate::retry::classify_error_class(error);
+        let candidate_names: Vec<&str> = chain
+            .selections
+            .iter()
+            .map(|selection| selection.provider_name.as_str())
+            .collect();
+        pony_observability::otel::log::log_json_with_fields(
+            "warn",
+            "provider_failover_deferred_stream_entry",
+            None,
+            &[
+                ("entry", serde_json::json!(entry)),
+                ("provider_name", serde_json::json!(self.config.provider_name)),
+                ("model", serde_json::json!(self.config.model)),
+                ("error_class", serde_json::json!(error_class)),
+                (
+                    "failover_candidates_count",
+                    serde_json::json!(candidate_names.len()),
+                ),
+                ("failover_candidates", serde_json::json!(candidate_names)),
+            ],
+        );
+    }
+
     /// 单跳决策（既有语义逐字保留：无换手、无策略外行为）。
     /// 返回 `(结果, 最后一次 attempt 的**原始**错误文本)`。
     ///
@@ -739,6 +773,7 @@ impl ProviderManager {
         // B1795488338107 评审 B1：与 followup 流式臂同构——已发出可见文本增量后禁止自动
         // 重试（否则 attempt 1 的半截正文与 attempt 2 的输出会重复上屏，且污染首字延迟）。
         let emitted_visible = std::cell::Cell::new(false);
+        let mut raw_error: Option<String> = None;
         let result = retry_provider_decision_stream_with_policy(
             "decision_stream",
             &self.policy,
@@ -750,7 +785,7 @@ impl ProviderManager {
                     }
                     delta_sink(chunk);
                 };
-                match self.config.protocol {
+                let outcome = match self.config.protocol {
                     ProviderProtocol::OpenAiCompletions => self
                         .send_openai_tool_decision_stream_request(
                             guard,
@@ -768,7 +803,11 @@ impl ProviderManager {
                     ProviderProtocol::AnthropicMessages => {
                         self.send_anthropic_tool_decision_request(request, tools)
                     }
+                };
+                if let Err(error) = &outcome {
+                    raw_error = Some(error.clone());
                 }
+                outcome
             },
             &|| emitted_visible.get(),
         );
@@ -788,6 +827,15 @@ impl ProviderManager {
                 Ok(decision)
             }
             Err(error) => {
+                let cancelled = guard.cancel_requested()
+                    || error.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE);
+                if !cancelled && !emitted_visible.get() {
+                    let verdict_source = raw_error.as_deref().unwrap_or(error.as_str());
+                    self.maybe_log_deferred_stream_failover(
+                        "decide_with_tools_stream_bounded",
+                        verdict_source,
+                    );
+                }
                 provider_log(format!("decision:error {}", error));
                 Err(error)
             }
@@ -983,14 +1031,28 @@ impl ProviderManager {
         let request_cow = self.sanitize_request(request);
         let request = request_cow.as_ref();
         if !self.config.capabilities.supports_streaming {
-            let response = self.continue_with_tool_result(
+            let response = match self.continue_with_tool_result(
                 request,
                 tools,
                 accumulated_messages,
                 assistant_message,
                 tool_call,
                 tool_result,
-            )?;
+            ) {
+                Ok(response) => response,
+                Err(error) => {
+                    let cancelled = guard.cancel_requested()
+                        || error.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE);
+                    let emitted_visible = false;
+                    if !cancelled && !emitted_visible {
+                        self.maybe_log_deferred_stream_failover(
+                            "continue_with_tool_result_stream_bounded",
+                            &error,
+                        );
+                    }
+                    return Err(error);
+                }
+            };
             replay_sync_response_as_deltas(&response, &mut on_delta);
             return Ok(response);
         }
