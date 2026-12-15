@@ -950,3 +950,9 @@ mod task_center_acp_and_jobs_tests;
 #[cfg(test)]
 #[path = "tui/tests/drawer_history_and_glyph_tests.rs"]
 mod drawer_history_and_glyph_tests;
+
+/// T3 契约：`submit_ask_answer_json` 只在 `graph_resume_ask` 返回 `resumed == true` 时才新起续轮
+/// （ADR `2026-12-15-ask-resume-injection-toolname-and-false-resume`）。
+#[cfg(test)]
+#[path = "tui/tests/ask_resume_decision_tests.rs"]
+mod ask_resume_decision_tests;

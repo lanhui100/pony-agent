@@ -6,6 +6,7 @@ mod ask_pending_adversarial;
 mod ask_pending_contract;
 mod ask_persistence_acceptance;
 mod ask_resume_e2e;
+mod ask_resume_wire_contract;
 mod ask_user_acceptance;
 mod b193_2_goal_stop_visibility_contract;
 mod b223_write_denied_hint_acceptance;
