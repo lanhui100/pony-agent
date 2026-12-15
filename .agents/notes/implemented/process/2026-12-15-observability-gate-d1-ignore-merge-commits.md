@@ -96,3 +96,24 @@ exit 1（D1-d `expected 2 to be +0`）；修复后同命令 exit 0（10/10 通�
 - 本地预检（`GATE_BASE=HEAD`）行为不变：本地区间通常无 merge commit，`--no-merges` 是空操作。
 - 局限（靠 review）：本修复只处理 merge commit 这一层。若某天 CI 改为 squash/rebase 合并并
   检出别的 ref 形态，需重新核对 `latest` 的选取口径——门禁不会自动发现这一点。
+
+### 追加（同日，同一缺陷的第二处真源）
+
+**问题**：`.github/workflows/observability-gate.yml` 里还有一份**内联复制**的 D1 判定
+（`LATEST=$(git log ... -1 --pretty=%H -- docs/observability.yaml)`），用于「本机/自带 skill 的
+runner 走权威器 `audit-diff.sh`，GitHub 托管 runner 没有 skill 才走 `gate.mjs`」这条分支。
+只改 `gate.mjs` 时，带 skill 的 runner 仍按旧口径选中 merge commit。
+
+**实证**：修复 `gate.mjs` 后重跑 PR #282，`Observability Gate` 转绿，但该 job 日志仍打印
+`declaration changed in 4be9f8aea9e8e56fd48ba3b109a1eb629066db43; flag=none` —— `4be9f8ae` 正是
+GitHub 生成的 merge commit。本次之所以没红，是因为该 runner 恰好没有 skill、最终走的是
+`gate.mjs`；内联那段算出的 `FLAG` 空串被后面的引擎覆盖了。**判定结果绿了，但双源漂移仍在**：
+换一台带 skill 的 runner（自建/本地预检）就会立刻复现假红。
+
+**处置**：给 workflow 内联那一处同样加 `--no-merges`，并写清与 `gate.mjs` 同口径、判据由
+D1-a~e 守护。两处必须同改，否则口径再次分裂。
+
+**为什么不把内联那段删掉、统一只留 `gate.mjs`**：`audit-diff.sh` 是权威器（skill 分发、
+跨仓复用），`--decl-approved` 是它的入参，调用方必须自己算出口令位——这个 `FLAG` 计算无法
+下沉进权威器而不改变其签名。所以「算 FLAG」这件事天然有两份调用点，只能靠「同口径 + 同测试
+守护」约束，不能靠删代码消除。

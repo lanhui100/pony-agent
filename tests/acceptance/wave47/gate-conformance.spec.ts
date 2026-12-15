@@ -320,4 +320,37 @@ describe("wave47 D1 声明批准语义（仓库内引擎）", () => {
     },
     30_000,
   );
+  /**
+   * 静态口径一致性：workflow 内联的 D1「最后一次改动」选取必须与 `gate.mjs` 同口径。
+   *
+   * 为什么需要这条：`observability-gate.yml` 里有一份**内联复制**的 `LATEST=` 计算，供
+   * 「runner 有 skill ⇒ 走权威器 `audit-diff.sh`」那条分支使用。`gate.mjs` 与它天然是两份
+   * 调用点（`--decl-approved` 是权威器入参，调用方必须自己算口令位），删不掉任何一份。
+   * 于是口径漂移只能靠断言守住：`gate.mjs` 已加 `--no-merges`（ADR 2026-12-15），
+   * 内联那份若漏加，带 skill 的 runner 会重新选中 merge commit 并假红（PR #282 实测：
+   * 日志里 `declaration changed in 4be9f8ae…; flag=none`，`4be9f8ae` 就是 merge commit）。
+   */
+  it("D1-f: workflow 内联的 LATEST 选取与 gate.mjs 同口径（都排除 merge commit）", () => {
+    const workflow = fs.readFileSync(
+      path.resolve(__dirname, "../../../.github/workflows/observability-gate.yml"),
+      "utf-8"
+    );
+    // 定位内联那段 LATEST 计算行（声明路径是它唯一的锚点）
+    const latestLine = workflow
+      .split("\n")
+      .find((line) => line.includes("LATEST=$(git log") && line.includes("docs/observability.yaml"));
+    expect(latestLine, "workflow 里必须存在内联的 LATEST 计算（删掉它请同步改 ADR）").toBeTruthy();
+    expect(
+      latestLine,
+      "内联 LATEST 必须带 --no-merges，否则 merge ref 上会选中 merge commit 造成假红"
+    ).toContain("--no-merges");
+
+    // 反向对照：仓库内引擎也必须带，防止有人只改一边
+    const gate = fs.readFileSync(GATE, "utf-8");
+    const gateLatest = gate
+      .split("\n")
+      .find((line) => line.includes("log") && line.includes("--pretty=%H") && line.includes("DECL_PATH"));
+    expect(gateLatest, "gate.mjs 里必须存在 D1 的 LATEST 计算").toBeTruthy();
+    expect(gateLatest, "gate.mjs 的 LATEST 必须带 --no-merges").toContain("--no-merges");
+  });
 });

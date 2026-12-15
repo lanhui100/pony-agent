@@ -56,10 +56,18 @@ jobs:
           echo "base=${BASE:-none}"
 
           # 声明变更的批准口令由提交信息承载，判定对象是「产出当前声明内容的那个提交」
-          # ＝区间内最后一次动过声明的提交（与 scripts/observability/gate.mjs 同口径）：
+          # ＝区间内最后一次动过声明的**非 merge** 提交（与 scripts/observability/gate.mjs 同口径）。
+          #
+          # 为什么必须 --no-merges：pull_request 事件检出的是 merge ref，HEAD 是 GitHub 自动
+          # 生成的 merge commit，消息永远不可能带口令。当 base 侧也动过声明（main 上他人的改动，
+          # 常态）时，merge 结果树与两个父都不同，git 历史简化不会省略它 ⇒ 它成为「最后一次动过
+          # 声明的提交」⇒ 凡「PR 改声明 + 走 pull_request」必然假红。跳过 merge commit 后取到的
+          # 是真实手写提交，口令才有地方放。这不放宽判据：merge commit 不携带任何内容，任何未批准
+          # 的追加仍会成为「最后一次非 merge 改动」而被拦（ADR 2026-12-15；判据由
+          # tests/acceptance/wave47/gate-conformance.spec.ts 的 D1-a~e 守护）。
           FLAG=""
           if [ -n "$BASE" ] && git diff --name-only "${BASE}...HEAD" 2>/dev/null | grep -qx 'docs/observability.yaml'; then
-            LATEST=$(git log "${BASE}..HEAD" -1 --pretty=%H -- docs/observability.yaml)
+            LATEST=$(git log "${BASE}..HEAD" -1 --no-merges --pretty=%H -- docs/observability.yaml)
             if git log -1 --pretty=%B "$LATEST" | grep -q '\[decl-change-approved\]'; then
               FLAG="--decl-approved"
             fi
