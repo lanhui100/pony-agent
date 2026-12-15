@@ -544,3 +544,214 @@ fn test_ask_multi_select_enter_without_checks_submits_focused_option() {
         "未勾选时答案取焦点项，不得是空答案"
     );
 }
+
+// ── 提问面板：换行解析 / 层次 / 占位与光标 / 粘贴路由 ─────────────────────────
+
+use ratatui::style::Modifier;
+
+fn ask_state_with_question(question: &str) -> TuiState {
+    let mut state = TuiState::default();
+    state.start_ask_user(
+        "req-layout".to_string(),
+        vec![AskUserQuestion {
+            id: "q1".to_string(),
+            header: Some("验收分支".to_string()),
+            question: question.to_string(),
+            multi_select: false,
+            plan_review: None,
+            options: vec![QuestionOption {
+                label: "是".to_string(),
+                description: None,
+            }],
+        }],
+    );
+    state
+}
+
+fn rendered_rows(state: &TuiState, width: u16, height: u16) -> Vec<String> {
+    let backend = ratatui::backend::TestBackend::new(width, height);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|f| render_ask_inline(f, f.area(), state))
+        .expect("draw");
+    let buf = terminal.backend().buffer();
+    (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect::<String>()
+        })
+        .collect()
+}
+
+#[test]
+fn test_ask_question_lines_decodes_escaped_newlines_into_separate_rows() {
+    // 模型把换行写成 JSON 双层转义时，TUI 拿到的是字面 `\n` 两个字符。
+    assert_eq!(
+        ask_question_lines("第一行\\n第二行", 60),
+        vec!["第一行".to_string(), "第二行".to_string()],
+        "字面 \\n 必须还原成真实换行，不得整段挤在一行"
+    );
+    assert_eq!(
+        ask_question_lines("第一行\n第二行", 60),
+        vec!["第一行".to_string(), "第二行".to_string()],
+        "真实换行同样逐行渲染"
+    );
+    // 非换行转义的反斜杠序列原样保留（`\t` 例外，它是制表符）。
+    assert_eq!(
+        ask_question_lines(r"正则 \d+ 与 \\ 双反斜杠", 60),
+        vec![r"正则 \d+ 与 \\ 双反斜杠".to_string()],
+        "非换行转义的反斜杠序列必须原样保留"
+    );
+}
+
+#[test]
+fn test_ask_panel_renders_multiline_question_without_literal_backslash_n() {
+    let state = ask_state_with_question("第一段问题\\n第二段问题");
+    let rows = rendered_rows(&state, 80, 14);
+    // CJK 在 buffer 里每字占两格（第二格是空白占位），比较前先去空白。
+    let squeezed: Vec<String> = rows
+        .iter()
+        .map(|row| row.chars().filter(|ch| !ch.is_whitespace()).collect())
+        .collect();
+    let text = squeezed.join("\n");
+    assert!(
+        !text.contains("\\n"),
+        "面板不得把字面反斜杠 n 画给用户：{text}"
+    );
+    let first = squeezed.iter().position(|r| r.contains("第一段问题"));
+    let second = squeezed.iter().position(|r| r.contains("第二段问题"));
+    assert!(
+        matches!((first, second), (Some(a), Some(b)) if a < b),
+        "两段问题必须分行渲染：{text}"
+    );
+}
+
+#[test]
+fn test_ask_question_body_is_not_bold() {
+    // 层次靠「标题 chip 加粗 + 正文常规」拉开；正文再加粗会让整块都在喊。
+    let state = ask_state_with_question("请确认交付范围");
+    let backend = ratatui::backend::TestBackend::new(80, 12);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|f| render_ask_inline(f, f.area(), &state))
+        .expect("draw");
+    let buf = terminal.backend().buffer();
+    let mut bold_hits = 0usize;
+    for y in 0..12 {
+        for x in 0..80 {
+            let cell = &buf[(x, y)];
+            if cell.symbol() == "请" && cell.modifier.contains(Modifier::BOLD) {
+                bold_hits += 1;
+            }
+        }
+    }
+    assert_eq!(bold_hits, 0, "问题正文必须是常规字重（不加粗）");
+}
+
+#[test]
+fn test_ask_custom_input_placeholder_is_ghost_and_caret_width_stable() {
+    let mut state = ask_state_with_question("继续吗？");
+    // 前置：焦点落在「自定义输入」槽位（options.len() == 1）。
+    {
+        let ask = state.ask_user_state.as_mut().unwrap();
+        ask.selected_option_index = 1;
+        ask.is_custom_input_active = true;
+    }
+
+    let rows_at = |tick: usize| -> Vec<Line<'static>> {
+        let ask = state.ask_user_state.as_ref().unwrap();
+        ask_custom_input_rows(ask, AskRowFocus::Focused, tick, 60)
+    };
+    // 呼吸两帧必须**逐行等宽**：旧实现只有亮帧多一个 `▏`，宽度变化会让折行行数（进而面板高度）抖动。
+    let widths: Vec<Vec<usize>> = [0usize, 1]
+        .iter()
+        .map(|&tick| rows_at(tick).iter().map(line_display_width).collect())
+        .collect();
+    assert_eq!(widths[0], widths[1], "光标呼吸不得改变任何一行宽度");
+    // 亮帧确实画了光标（否则「恒宽」是靠不画光标骗过去的）。
+    let caret_drawn = rows_at(0)
+        .iter()
+        .flat_map(|row| row.spans.iter())
+        .any(|span| span.content.as_ref() == CARET);
+    assert!(caret_drawn, "亮帧必须画出光标");
+
+    // 占位用最弱前景色、不加粗，且不得冒充真实输入内容。
+    let rows = rows_at(0);
+    let placeholder_span = rows[0]
+        .spans
+        .iter()
+        .find(|span| span.content.contains(ASK_CUSTOM_INPUT_PLACEHOLDER))
+        .expect("空态必须渲染占位文案");
+    assert_eq!(
+        placeholder_span.style.fg,
+        Some(theme::GHOST),
+        "占位必须是轻量显示（GHOST），不能与真实输入同色"
+    );
+    assert!(
+        !placeholder_span.style.add_modifier.contains(Modifier::BOLD),
+        "占位不得加粗"
+    );
+
+    // 有内容后占位必须消失，且内容用正文色。
+    let mut typed = state.clone();
+    typed.ask_user_state.as_mut().unwrap().custom_input = "已输入".to_string();
+    let typed_rows = ask_custom_input_rows(
+        typed.ask_user_state.as_ref().unwrap(),
+        AskRowFocus::Focused,
+        0,
+        60,
+    );
+    let typed_text: String = typed_rows[0]
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        !typed_text.contains(ASK_CUSTOM_INPUT_PLACEHOLDER),
+        "已输入内容后不得再显示占位：{typed_text}"
+    );
+    let content_span = typed_rows[0]
+        .spans
+        .iter()
+        .find(|span| span.content.as_ref() == "已输入")
+        .expect("已输入内容必须渲染");
+    assert_eq!(content_span.style.fg, Some(theme::INK), "真实内容用正文色");
+}
+
+#[test]
+fn test_paste_routes_into_ask_custom_input_when_focused() {
+    let mut state = ask_state_with_question("请补充说明");
+    {
+        let ask = state.ask_user_state.as_mut().unwrap();
+        ask.selected_option_index = 1;
+        ask.is_custom_input_active = true;
+    }
+
+    let consumed = state.insert_paste_routed("第一行\n第二行");
+    assert!(consumed, "Ask 自由输入聚焦时粘贴必须由面板消费");
+    assert_eq!(
+        state.ask_user_state.as_ref().unwrap().custom_input,
+        "第一行 第二行",
+        "多行粘贴要折叠成单行，与键入路径同形状"
+    );
+    assert!(
+        state.input_buffer.is_empty(),
+        "粘贴不得再落进被面板遮挡的 Composer：{:?}",
+        state.input_buffer
+    );
+}
+
+#[test]
+fn test_paste_falls_back_to_composer_when_ask_custom_input_not_focused() {
+    let mut state = ask_state_with_question("请选择");
+    {
+        let ask = state.ask_user_state.as_mut().unwrap();
+        ask.selected_option_index = 0;
+        ask.is_custom_input_active = false;
+    }
+    let consumed = state.insert_paste_routed("粘贴内容");
+    assert!(!consumed, "未聚焦自由输入时粘贴仍归 Composer");
+    assert_eq!(state.input_buffer, "粘贴内容");
+    assert!(state.ask_user_state.as_ref().unwrap().custom_input.is_empty());
+}
