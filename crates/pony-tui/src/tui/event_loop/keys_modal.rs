@@ -46,7 +46,7 @@ if ctx.state.mode == InteractionMode::SelectingSession {
         }
         // 契约 C6/C7：面板内 `w` 切换「全部工作区 / 仅本区」，切换后**重新取数**并复位选中
         // （作用域变了，旧索引指向的行可能已不存在）。
-        KeyCode::Char('w' | 'W') => {
+        KeyCode::Char('w' | 'W') if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
             ctx.state.show_all_workspace_sessions = !ctx.state.show_all_workspace_sessions;
             refresh_session_selector(
                 &mut ctx.state,
@@ -218,7 +218,11 @@ if ctx.state.mode == InteractionMode::SelectingModel {
             ctx.state.cycle_model_panel_filter();
             ctx.dirty = true;
         }
-        KeyCode::Char('t' | 'T') => {
+        KeyCode::Char('t' | 'T')
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
             apply_model_panel_tier_cycle(&mut ctx.state, &registry_store);
             ctx.dirty = true;
         }
@@ -240,7 +244,7 @@ if ctx.state.mode == InteractionMode::SelectingModel {
         // wave-35b：面板内 `r`/`R` 对当前 provider 无条件重新远程拉取
         //（线程化，面板保持；不受 is_streaming 影响——分支先于流式守卫）。
         // 完成后由 ModelsDiscovered 处理器刷新 model_list 与选中项。
-        KeyCode::Char('r' | 'R') => {
+        KeyCode::Char('r' | 'R') if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
             let prov_id = resolve_active_provider_id(&ctx.state)
                 .unwrap_or_else(|| ctx.state.current_provider_id.clone());
             ctx.state.status_text = "正在拉取模型列表…".to_string();

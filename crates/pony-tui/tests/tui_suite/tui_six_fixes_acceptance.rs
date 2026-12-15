@@ -724,3 +724,89 @@ fn preferred_view_ctrl_f_removing_last_item_clamps_selected_index() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+
+#[test]
+fn apply_models_discovered_does_not_clone_template_tier_or_note() {
+    let path = std::env::temp_dir().join(format!(
+        "pony-tui-discover-no-clone-tier-note-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let store = seed_test_registry(&path);
+    let mut view = store.load_view();
+    let provider = view
+        .providers
+        .iter_mut()
+        .find(|p| p.id == "provider-test")
+        .expect("provider-test");
+    provider.models[0].tier = Some(pony_agent_core::agent::delegation::ModelTier::Light);
+    provider.models[0].note = Some("前端样式强，响应快".to_string());
+
+    tui::apply_models_discovered(
+        &mut view,
+        "provider-test",
+        &["alpha".to_string(), "newly-discovered-model".to_string()],
+    )
+    .expect("apply discovered models");
+
+    let provider = view
+        .providers
+        .iter()
+        .find(|p| p.id == "provider-test")
+        .expect("provider-test");
+    let existing = provider.models.iter().find(|m| m.id == "alpha").expect("alpha");
+    assert_eq!(
+        existing.tier,
+        Some(pony_agent_core::agent::delegation::ModelTier::Light),
+        "已登记模型的 tier 必须保留"
+    );
+    assert_eq!(
+        existing.note.as_deref(),
+        Some("前端样式强，响应快"),
+        "已登记模型的 note 必须保留"
+    );
+
+    let newly = provider
+        .models
+        .iter()
+        .find(|m| m.id == "newly-discovered-model")
+        .expect("newly-discovered-model");
+    assert_eq!(newly.tier, None, "新发现模型不得继承模板的 tier");
+    assert_eq!(newly.note, None, "新发现模型不得继承模板的 note");
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn model_panel_ctrl_t_does_not_cycle_tier_or_write_disk() {
+    let path = std::env::temp_dir().join(format!(
+        "pony-tui-ctrl-t-guard-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let store = seed_test_registry(&path);
+    let before_raw = std::fs::read_to_string(&path).expect("read before");
+
+    let mut state = tui::TuiState::default();
+    state.current_provider_id = "provider-test".to_string();
+    state.model_list = tui::model_items_for_provider(&store, "provider-test");
+    state.mode = tui::InteractionMode::SelectingModel;
+    state.selected_model_index = 0;
+
+    // Ctrl+T 不应被 apply_model_panel_shortcut 消费，也不应修改磁盘 providers.json 的 tier
+    assert!(!tui::apply_model_panel_shortcut(
+        &mut state,
+        &key(KeyCode::Char('t'), KeyModifiers::CONTROL),
+        &store,
+    ));
+    let after_raw = std::fs::read_to_string(&path).expect("read after");
+    assert_eq!(before_raw, after_raw, "Ctrl+T 不得写盘修改 providers.json");
+    assert_eq!(
+        store.load_view().providers[0].models[0].tier,
+        None,
+        "Ctrl+T 不得修改模型 declared_tier"
+    );
+
+    let _ = std::fs::remove_file(&path);
+}

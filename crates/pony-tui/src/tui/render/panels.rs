@@ -136,7 +136,16 @@ fn format_model_tier_badge(tier: super::super::ModelTier) -> &'static str {
     }
 }
 
-fn tier_badge_text(item: &ModelItem, in_pool: bool) -> Option<(String, ratatui::style::Color)> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolMembership {
+    InPool,
+    Outside,
+}
+
+fn tier_badge_text(
+    item: &ModelItem,
+    membership: PoolMembership,
+) -> Option<(String, ratatui::style::Color)> {
     match item.tier {
         Some(super::super::ModelTier::Advanced) => {
             let label = if item.declared_tier.is_some() {
@@ -162,7 +171,7 @@ fn tier_badge_text(item: &ModelItem, in_pool: bool) -> Option<(String, ratatui::
             };
             Some((label, theme::INK_SOFT))
         }
-        None if in_pool => Some(("未分级".to_string(), theme::WARN)),
+        None if membership == PoolMembership::InPool => Some(("未分级".to_string(), theme::WARN)),
         None => None,
     }
 }
@@ -208,7 +217,8 @@ pub(crate) fn model_list_row(
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    if let Some((tier_text, color)) = tier_badge_text(item, in_pool) {
+    let membership = if in_pool { PoolMembership::InPool } else { PoolMembership::Outside };
+    if let Some((tier_text, color)) = tier_badge_text(item, membership) {
         badge_segments.push((tier_text, Style::default().fg(color).bg(bg)));
     }
     let item_pid = item_provider_id(state, item);

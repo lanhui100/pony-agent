@@ -20,7 +20,7 @@ use crate::tui::{
     TuiPreferencesStore, TuiTask, TurnMetricsSnapshot, UpstreamIdle,
     acp_delegates_from_runtime, agent_roster_state_for_session, compose_approval_resume_message,
     composer_input_height, effective_host_session_id, message_lines_and_meta_with_ctx,
-    model_panel_index_of, model_panel_item_at, model_panel_len, new_session_id, normalize_paste,
+    new_session_id, normalize_paste,
     now_epoch_ms, resolve_active_provider_id, rewind, settled_turn_summary, str_width,
     subagent_runs_from_runtime, task_center, turn_usage_totals_from_snapshot,
     vertical_cursor_target,
@@ -1789,63 +1789,6 @@ impl TuiState {
         } else {
             None
         }
-    }
-
-    pub fn open_model_selector(&mut self, list: Vec<ModelItem>) {
-        self.model_list = list;
-        self.model_panel_filter = ModelPanelFilter::All;
-        // 每次打开都与磁盘 providers.json 对齐（单一真源）。
-        let store = self.registry_store();
-        let view = store.load_view();
-        crate::sync_model_preferences_from_view(self, &view);
-        self.smart_route_items = crate::tui::model_window_editor::smart_route_model_items(&store);
-        self.selected_model_index = self
-            .default_model_id
-            .as_ref()
-            .and_then(|id| model_panel_index_of(self, id))
-            .unwrap_or(0);
-        // 覆盖层：进入前模式入栈，关闭时按栈恢复（PlanMode 等非 Normal 模式不被静默丢弃）。
-        self.begin_overlay(InteractionMode::SelectingModel);
-    }
-
-    pub fn cycle_model_panel_filter(&mut self) {
-        self.model_panel_filter = self.model_panel_filter.next();
-        self.selected_model_index = 0;
-    }
-
-    pub fn cancel_model_selector(&mut self) {
-        self.end_overlay();
-        self.model_list.clear();
-    }
-
-    pub fn next_model(&mut self) {
-        let total = model_panel_len(self);
-        if total > 0 && self.selected_model_index + 1 < total {
-            self.selected_model_index += 1;
-        }
-    }
-
-    pub fn prev_model(&mut self) {
-        if self.selected_model_index > 0 {
-            self.selected_model_index -= 1;
-        }
-    }
-
-    pub fn select_current_model(&mut self) -> Option<ModelItem> {
-        let picked = model_panel_item_at(self, self.selected_model_index);
-        if let Some(ref m) = picked {
-            if !m.provider_id.trim().is_empty() && m.provider_id != self.current_provider_id {
-                self.current_provider_id.clone_from(&m.provider_id);
-            }
-            self.model.clone_from(&m.id);
-            if let Some(tokens) = m.context_window_tokens {
-                self.context_window_tokens = tokens;
-            }
-            self.status_text = format!("Switched model to {}", m.name);
-        }
-        // 覆盖层退出必须按栈恢复（不能硬写 Normal，否则会丢掉 PlanMode）。
-        self.end_overlay();
-        picked
     }
 
     /// 底面行右槽的思考档位标签：直接输出 provider 契约里的英文档位（`low`/`medium`/`high`/`max`），
