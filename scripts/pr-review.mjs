@@ -4,8 +4,8 @@
  *
  * 职责：
  *   1) 读取 git diff（base..head）并对照 .github/redline-paths.txt 判定红线路径（缺失/空文件 Fail-Closed）；
- *   2) 默认调用 `ponycli --provider ponyllm -m deepseek-free`（或经 --gateway 走直连网关）
- *      以只读无头模式执行 `.agents/skills/pr-review/SKILL.md`；
+ *   2) 默认调用 `ponycli --provider ponyllm -m deepseek-free --output-format json --quiet --no-persist`
+ *      （或经 --gateway 走直连网关）以只读无头零落盘模式执行 `.agents/skills/pr-review/SKILL.md`；
  *   3) 对 ResultEnvelope 终态与审核 JSON 执行严格 Fail-Closed 校验（P0/P1 排序、单块 JSON、字段完备、语义自洽）；
  *   4) 产出规范化 JSON 报告与可直贴 PR 的 Markdown 摘要（含空 diff 与 Fail-Closed 诊断）。
  *
@@ -280,6 +280,61 @@ export function validateReviewReport(raw) {
   };
 }
 
+export function parseSingleResultEnvelopeFromStdout(rawStdout) {
+  if (typeof rawStdout !== "string" || rawStdout.trim().length === 0) {
+    throw new Error("ponycli stdout 未产出 ResultEnvelope JSON（Fail-Closed）");
+  }
+  const lines = rawStdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length !== 1) {
+    throw new Error(
+      `ponycli --output-format json stdout 必须恰好包含 1 行 JSON 封套，实际为 ${lines.length} 行（Fail-Closed）`,
+    );
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(lines[0]);
+  } catch (err) {
+    throw new Error(
+      `ponycli stdout ResultEnvelope JSON 解析失败（Fail-Closed）：${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("ponycli stdout ResultEnvelope 必须是 JSON 对象（Fail-Closed）");
+  }
+  return parsed;
+}
+
+function readFailureDiagFromStdout(filePath) {
+  if (!fs.existsSync(filePath)) return "";
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.size === 0) return "";
+    if (stat.size > 2 * 1024 * 1024) {
+      return `envelope stdout 过大（${stat.size} 字节，超出 2MB 诊断解析上限）`;
+    }
+    const envelope = parseSingleResultEnvelopeFromStdout(fs.readFileSync(filePath, "utf8"));
+    if (typeof envelope.failure_reason === "string" && envelope.failure_reason.trim()) {
+      return `envelope.failure_reason=${formatStderrExcerpt(envelope.failure_reason, STDERR_TAIL_LIMIT)}`;
+    }
+    if (typeof envelope.status === "string" && envelope.status.trim()) {
+      const parts = [`envelope.status=${envelope.status.trim()}`];
+      if (Number.isInteger(envelope.exit_code)) {
+        parts.push(`exit_code=${envelope.exit_code}`);
+      }
+      if (typeof envelope.turn_id === "string" && envelope.turn_id.trim()) {
+        parts.push(`turn_id=${envelope.turn_id.trim()}`);
+      }
+      return parts.join(", ");
+    }
+  } catch {
+    // 忽略非 JSON stdout，回退 stderr 诊断
+  }
+  return "";
+}
+
 export function extractReviewTextFromEnvelope(envelope) {
   if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
     throw new Error("result-json 封套不是合法对象");
@@ -318,9 +373,9 @@ export function buildPonycliArgs(opts) {
     "-w",
     opts.workspace,
     "--output-format",
-    "jsonl",
-    "--result-json",
-    opts.resultJsonPath,
+    "json",
+    "--quiet",
+    "--no-persist",
     "--permission-mode",
     "deny",
     "--timeout-secs",
@@ -553,7 +608,7 @@ function main() {
     }
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pony-pr-review-"));
-    const resultJsonPath = path.join(tmpDir, "ponycli-result.json");
+    const stdoutLogPath = path.join(tmpDir, "ponycli-stdout.json");
     let exitCode = 0;
     try {
       const prompt = buildReviewPrompt({
@@ -570,35 +625,36 @@ function main() {
         Math.max(1, Math.floor(opts.timeoutSecs / 2)),
       );
       const stderrLogPath = path.join(tmpDir, "ponycli-stderr.log");
-      // stdout 在 `--output-format jsonl` 下承载逐事件流，单次审核可达数十 MB；
-      // 复杂 PR 的 stderr 日志也实测突破 4MB，使用 pipe 缓冲同样会触发 spawnSync ENOBUFS。
-      // 因此 stdout 直接丢弃、stderr 直写临时文件，失败时仅按字节偏移读取末尾片段供诊断。
+      // `--output-format json --quiet --no-persist` 仅在 stdout 输出单行 ResultEnvelope JSON；
+      // 为彻底规避 spawnSync pipe 缓冲上限（ENOBUFS），stdout 与 stderr 均直写临时文件，
+      // 成功时严格解析单行封套，失败时读取 stderr 末尾（若 quiet 下 stderr 为空则回退封套 failure_reason）。
       for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
         const elapsedSecs = Math.floor((Date.now() - overallStartMs) / 1000);
         const remainingSecs = opts.timeoutSecs - elapsedSecs;
         if (remainingSecs < 1) {
           throw new Error(`总审核超时预算已耗尽（${opts.timeoutSecs}s，已尝试 ${attempt - 1}/${totalAttempts} 次）`);
         }
-        fs.rmSync(resultJsonPath, { force: true });
+        fs.rmSync(stdoutLogPath, { force: true });
         fs.rmSync(stderrLogPath, { force: true });
         const cliArgs = buildPonycliArgs({
           provider: opts.provider,
           model: opts.model,
           gateway: opts.gateway,
           workspace: opts.workspace,
-          resultJsonPath,
           timeoutSecs: remainingSecs,
           prompt,
         });
+        const stdoutFd = fs.openSync(stdoutLogPath, "w");
         const stderrFd = fs.openSync(stderrLogPath, "w");
         let run;
         try {
           run = spawnSync(bin, cliArgs, {
             cwd: opts.workspace,
             encoding: "utf8",
-            stdio: ["ignore", "ignore", stderrFd],
+            stdio: ["ignore", stdoutFd, stderrFd],
           });
         } finally {
+          fs.closeSync(stdoutFd);
           fs.closeSync(stderrFd);
         }
         if (run.error) {
@@ -607,7 +663,14 @@ function main() {
         if (run.status === 0) {
           break;
         }
-        const stderrExcerpt = readStderrTail(stderrLogPath);
+        const stderrTail = readStderrTail(stderrLogPath);
+        const envelopeDiag = readFailureDiagFromStdout(stdoutLogPath);
+        const hasStderr = stderrTail !== "(stderr 为空)";
+        const diagExcerpt = envelopeDiag
+          ? (hasStderr && !stderrTail.includes(envelopeDiag)
+            ? `${envelopeDiag} | stderr=${stderrTail}`
+            : envelopeDiag)
+          : stderrTail;
         if (isRetryablePonycliExit(run.status) && attempt < totalAttempts) {
           const delaySecs = computeRetryDelaySecs(attempt, opts.retryBaseDelaySecs);
           const elapsedAfterRunSecs = Math.floor((Date.now() - overallStartMs) / 1000);
@@ -622,16 +685,17 @@ function main() {
           }
           throw new Error(
             `ponycli 上游网络异常（exit=${run.status}，第 ${attempt}/${totalAttempts} 次尝试），` +
-            `剩余超时预算不足以继续重试（需退避 ${delaySecs}s，总预算 ${opts.timeoutSecs}s）：${stderrExcerpt}`,
+            `剩余超时预算不足以继续重试（需退避 ${delaySecs}s，总预算 ${opts.timeoutSecs}s）：${diagExcerpt}`,
           );
         }
         const attemptSuffix = totalAttempts > 1 ? `，已尝试 ${attempt}/${totalAttempts} 次` : "";
-        throw new Error(`ponycli 异常退出（exit=${run.status}${attemptSuffix}）：${stderrExcerpt}`);
+        const signalSuffix = run.status === null && run.signal ? `, signal=${run.signal}` : "";
+        throw new Error(`ponycli 异常退出（exit=${run.status}${signalSuffix}${attemptSuffix}）：${diagExcerpt}`);
       }
-      if (!fs.existsSync(resultJsonPath)) {
-        throw new Error("ponycli 未产出 --result-json 封套文件（Fail-Closed）");
+      if (!fs.existsSync(stdoutLogPath)) {
+        throw new Error("ponycli stdout 未产出 ResultEnvelope JSON（Fail-Closed）");
       }
-      const envelope = JSON.parse(fs.readFileSync(resultJsonPath, "utf8"));
+      const envelope = parseSingleResultEnvelopeFromStdout(fs.readFileSync(stdoutLogPath, "utf8"));
       const replyText = extractReviewTextFromEnvelope(envelope);
       const report = validateReviewReport(extractJsonPayload(replyText));
       const mergeDecision = resolveMergeDecision(report, redlineMatched);

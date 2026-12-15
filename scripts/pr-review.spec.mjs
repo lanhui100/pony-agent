@@ -18,6 +18,7 @@ import {
   loadRedlinePatterns,
   matchRedlinePaths,
   parseNonNegativeInt,
+  parseSingleResultEnvelopeFromStdout,
   parseTimeoutSecs,
   readStderrTail,
   renderMarkdownReport,
@@ -135,7 +136,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   );
 }
 
-// 4. ResultEnvelope 终态与 schema 强校验（防止超时/失败的残留 final_text 绕过）
+// 4. ResultEnvelope 终态、schema 与 stdout 单行强校验（防止超时/失败的残留 final_text 或杂音绕过）
 {
   const ok = extractReviewTextFromEnvelope({
     schema: "pony.headless.result.v1",
@@ -175,6 +176,28 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     }),
     /未知 result-json 封套 schema/,
   );
+
+  // parseSingleResultEnvelopeFromStdout 单行 JSON 封套解析
+  const parsed = parseSingleResultEnvelopeFromStdout(
+    "{\"schema\":\"pony.headless.result.v1\",\"status\":\"completed\",\"exit_code\":0}\r\n",
+  );
+  assert.equal(parsed.status, "completed");
+  assert.throws(() => parseSingleResultEnvelopeFromStdout(""), /未产出 ResultEnvelope/);
+  assert.throws(() => parseSingleResultEnvelopeFromStdout("   \n  "), /未产出 ResultEnvelope/);
+  assert.throws(
+    () => parseSingleResultEnvelopeFromStdout("{\"a\":1}\n{\"b\":2}\n"),
+    /必须恰好包含 1 行 JSON 封套/,
+  );
+  assert.throws(
+    () => parseSingleResultEnvelopeFromStdout("not-json-line\n"),
+    /JSON 解析失败/,
+  );
+  for (const nonObj of ["null\n", "[]\n", "123\n", "\"str\"\n"]) {
+    assert.throws(
+      () => parseSingleResultEnvelopeFromStdout(nonObj),
+      /必须是 JSON 对象/,
+    );
+  }
 }
 
 // 5. --timeout-secs 边界校验
@@ -227,14 +250,13 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   }
 }
 
-// 7. ponycli 参数装配（默认 ponyllm/deepseek-free 与网关模式互斥）
+// 7. ponycli 参数装配（--output-format json --quiet --no-persist，不再使用 jsonl / --result-json）
 {
   const providerArgs = buildPonycliArgs({
     provider: "ponyllm",
     model: "deepseek-free",
     gateway: "",
     workspace: "/tmp/ws",
-    resultJsonPath: "/tmp/r.json",
     timeoutSecs: 300,
     prompt: "review",
   });
@@ -242,21 +264,31 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.ok(providerArgs.includes("ponyllm"));
   assert.ok(providerArgs.includes("deepseek-free"));
   assert.ok(!providerArgs.includes("-g"));
+  const fmtIdx = providerArgs.indexOf("--output-format");
+  assert.ok(fmtIdx >= 0 && providerArgs[fmtIdx + 1] === "json", "必须使用 --output-format json");
+  assert.ok(providerArgs.includes("--quiet"), "必须携带 --quiet");
+  assert.ok(providerArgs.includes("--no-persist"), "必须携带 --no-persist");
+  assert.ok(!providerArgs.includes("--result-json"), "不得再传递 --result-json");
+  assert.ok(!providerArgs.includes("jsonl"), "不得再使用 jsonl");
 
   const gatewayArgs = buildPonycliArgs({
     provider: "ponyllm",
     model: "deepseek-free",
     gateway: "https://gw.example.com",
     workspace: "/tmp/ws",
-    resultJsonPath: "/tmp/r.json",
     timeoutSecs: 300,
     prompt: "review",
   });
   assert.ok(gatewayArgs.includes("-g"));
   assert.ok(!gatewayArgs.includes("--provider"));
+  const gwFmtIdx = gatewayArgs.indexOf("--output-format");
+  assert.ok(gwFmtIdx >= 0 && gatewayArgs[gwFmtIdx + 1] === "json");
+  assert.ok(gatewayArgs.includes("--quiet"));
+  assert.ok(gatewayArgs.includes("--no-persist"));
+  assert.ok(!gatewayArgs.includes("--result-json"));
 }
 
-// 8. 端到端 CLI 执行自检（临时 git 仓库 + mock ponycli：PASS / CHANGES_REQUESTED / Fail-Closed / --check-redline-only / --validate-json）
+// 8. 端到端 CLI 执行自检（临时 git 仓库 + mock ponycli：stdout 单行 ResultEnvelope + 重试 + ENOBUFS + Fail-Closed）
 {
   const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pr-review-e2e-"));
   const git = (...args) => {
@@ -291,23 +323,52 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     assert.equal(redlineRun.status, 0, redlineRun.stderr);
     assert.match(fs.readFileSync(ghOut, "utf8"), /redline_hit=false/);
 
-    // 构造 mock ponycli 可执行脚本（通过环境变量控制行为）
+    const MOCK_ASSERT_ARGS = [
+      'const args = process.argv.slice(2);',
+      'const fmtIdx = args.indexOf("--output-format");',
+      'if (fmtIdx < 0 || args[fmtIdx + 1] !== "json" || !args.includes("--quiet") || !args.includes("--no-persist") || args.includes("--result-json")) {',
+      '  process.stderr.write("INVALID_ARGS: " + JSON.stringify(args) + "\\n");',
+      '  process.exit(2);',
+      '}',
+    ];
+
+    // 构造 mock ponycli 可执行脚本：强制校验 --output-format json --quiet --no-persist，并从 stdout 输出单行 ResultEnvelope
     const mockBin = path.join(tmpRepo, "mock-ponycli.mjs");
     fs.writeFileSync(
       mockBin,
       [
         `#!${process.execPath}`,
-        'import fs from "node:fs";',
-        'const idx = process.argv.indexOf("--result-json");',
-        'const outPath = idx >= 0 ? process.argv[idx + 1] : "";',
+        ...MOCK_ASSERT_ARGS,
         'const mode = process.env.MOCK_MODE || "pass";',
         'if (mode === "crash") process.exit(3);',
+        'if (mode === "quiet-fail") {',
+        '  const errEnv = { schema: "pony.headless.result.v1", status: "failed", exit_code: 3, failure_reason: "auth_missing_api_key_from_envelope", final_text: "" };',
+        '  process.stdout.write(JSON.stringify(errEnv) + "\\n");',
+        '  process.exit(3);',
+        '}',
+        'if (mode === "quiet-timeout-null-reason") {',
+        '  const errEnv = { schema: "pony.headless.result.v1", status: "timeout", exit_code: 7, turn_id: "turn-99", failure_reason: null, final_text: "" };',
+        '  process.stdout.write(JSON.stringify(errEnv) + "\\n");',
+        '  process.exit(7);',
+        '}',
+        'if (mode === "both-stderr-and-envelope-fail") {',
+        '  process.stderr.write("warning: incidental workspace registry notice\\n");',
+        '  const errEnv = { schema: "pony.headless.result.v1", status: "failed", exit_code: 3, failure_reason: "HUGE_PREFIX_".repeat(250) + "REAL_ENVELOPE_ROOT_CAUSE", final_text: "" };',
+        '  process.stdout.write(JSON.stringify(errEnv) + "\\n");',
+        '  process.exit(3);',
+        '}',
+        'if (mode === "multiline-noise") {',
+        '  process.stdout.write("unexpected stdout banner\\n");',
+        '  const okEnv = { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: true, summary: "all good", blockers: [], notes: [] }) };',
+        '  process.stdout.write(JSON.stringify(okEnv) + "\\n");',
+        '  process.exit(0);',
+        '}',
         'const envelope = mode === "pass"',
         '  ? { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: true, summary: "all good", blockers: [], notes: [] }) }',
         '  : mode === "block"',
         '  ? { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: false, summary: "found p0", blockers: [{ level: "P0", at: "hello.rs:1", why: "bug", fix: "fix", verify: "cargo test" }] }) }',
         '  : { schema: "pony.headless.result.v1", status: "timeout", exit_code: 7, failure_reason: "timeout", final_text: JSON.stringify({ pass: true, summary: "partial", blockers: [] }) };',
-        'fs.writeFileSync(outPath, JSON.stringify(envelope), "utf8");',
+        'process.stdout.write(JSON.stringify(envelope) + "\\n");',
       ].join("\n") + "\n",
       "utf8",
     );
@@ -360,6 +421,54 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     );
     assert.equal(crashRun.status, 2);
 
+    // 8e-2. --quiet 下 stderr 为空且非零退出时，回退提取 stdout ResultEnvelope.failure_reason
+    const quietFailMd = path.join(tmpRepo, "quiet-fail.md");
+    const quietFailRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-markdown", quietFailMd],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "quiet-fail" } },
+    );
+    assert.equal(quietFailRun.status, 2);
+    assert.match(fs.readFileSync(quietFailMd, "utf8"), /auth_missing_api_key_from_envelope/);
+
+    // 8e-2a. --quiet 下 Timeout 终态（status="timeout", exit_code=7, failure_reason=null, stderr 为空）不得退化为 (stderr 为空)
+    const quietTimeoutMd = path.join(tmpRepo, "quiet-timeout.md");
+    const quietTimeoutRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-markdown", quietTimeoutMd, "--max-retries", "0"],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "quiet-timeout-null-reason" } },
+    );
+    assert.equal(quietTimeoutRun.status, 2);
+    const quietTimeoutText = fs.readFileSync(quietTimeoutMd, "utf8");
+    assert.match(quietTimeoutText, /envelope\.status=timeout/);
+    assert.match(quietTimeoutText, /exit_code=7/);
+    assert.match(quietTimeoutText, /turn_id=turn-99/);
+    assert.doesNotMatch(quietTimeoutText, /\(stderr 为空\)/);
+
+    // 8e-2b. stderr 有偶发告警且 stdout 含超长 failure_reason 时，必须同时保留并截断 failure_reason，防止掩盖根因或撑爆 PR 评论
+    const bothFailMd = path.join(tmpRepo, "both-fail.md");
+    const bothFailRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-markdown", bothFailMd],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "both-stderr-and-envelope-fail" } },
+    );
+    assert.equal(bothFailRun.status, 2);
+    const bothFailText = fs.readFileSync(bothFailMd, "utf8");
+    assert.match(bothFailText, /REAL_ENVELOPE_ROOT_CAUSE/);
+    assert.match(bothFailText, /已截断前/);
+    assert.match(bothFailText, /incidental workspace registry notice/);
+    assert.ok(bothFailText.length < 2500, `Fail-Closed Markdown 不得被超长 failure_reason 撑爆，实际长度=${bothFailText.length}`);
+
+    // 8e-3. stdout 混入多行杂音 -> Fail-Closed exit 2
+    const noiseMd = path.join(tmpRepo, "noise.md");
+    const noiseRun = spawnSync(
+      process.execPath,
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-markdown", noiseMd],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "multiline-noise" } },
+    );
+    assert.equal(noiseRun.status, 2);
+    assert.match(fs.readFileSync(noiseMd, "utf8"), /必须恰好包含 1 行 JSON 封套/);
+
     // 8f. 空 diff -> exit 0 + Markdown 输出
     const emptyMd = path.join(tmpRepo, "empty.md");
     const emptyRun = spawnSync(
@@ -403,31 +512,28 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     const valRun = spawnSync(process.execPath, [SCRIPT, "--validate-json", valFile], { encoding: "utf8" });
     assert.equal(valRun.status, 0, valRun.stderr);
 
-    // 8j. stdout 洪泛（24 MB jsonl 事件流）不得让脚本以 ENOBUFS 判死：
-    // 审核结论只来自 --result-json 封套，stdout 必须是丢弃出口（线上首跑实测踩坑）。
-    const floodBin = path.join(tmpRepo, "flood-ponycli.mjs");
+    // 8j. 超大单行 stdout ResultEnvelope（> 6 MB，超过 Node spawnSync 默认 1 MB maxBuffer）不得触发 ENOBUFS
+    const largeStdoutBin = path.join(tmpRepo, "large-stdout-ponycli.mjs");
     fs.writeFileSync(
-      floodBin,
+      largeStdoutBin,
       [
         `#!${process.execPath}`,
-        'import fs from "node:fs";',
-        'const chunk = "x".repeat(1024 * 1024);',
-        "for (let i = 0; i < 24; i += 1) process.stdout.write(chunk);",
-        'const idx = process.argv.indexOf("--result-json");',
-        'const outPath = idx >= 0 ? process.argv[idx + 1] : "";',
-        'const envelope = { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: true, summary: "flood ok", blockers: [], notes: [] }) };',
-        'fs.writeFileSync(outPath, JSON.stringify(envelope), "utf8");',
+        ...MOCK_ASSERT_ARGS,
+        'const bigNote = "n".repeat(6 * 1024 * 1024);',
+        'const envelope = { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: true, summary: "large stdout ok", blockers: [], notes: [bigNote] }) };',
+        'process.stdout.write(JSON.stringify(envelope) + "\\n");',
       ].join("\n") + "\n",
       "utf8",
     );
-    fs.chmodSync(floodBin, 0o755);
-    const floodRun = spawnSync(
+    fs.chmodSync(largeStdoutBin, 0o755);
+    const largeStdoutRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", floodBin, "--out-json", outJson],
-      { encoding: "utf8" },
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", largeStdoutBin, "--out-json", outJson],
+      { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
     );
-    assert.equal(floodRun.status, 0, floodRun.stderr);
+    assert.equal(largeStdoutRun.status, 0, largeStdoutRun.stderr);
     assert.equal(JSON.parse(fs.readFileSync(outJson, "utf8")).merge_decision, "auto_merge");
+
     // 8k. exit=4（ProviderNetwork）自动重试并在第 3 次成功 -> exit 0
     const counterFile = path.join(tmpRepo, "retry-counter.txt");
     const retryBin = path.join(tmpRepo, "retry-ponycli.mjs");
@@ -436,6 +542,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
       [
         `#!${process.execPath}`,
         'import fs from "node:fs";',
+        ...MOCK_ASSERT_ARGS,
         'const counterPath = process.env.RETRY_COUNTER_FILE;',
         'const failCount = Number(process.env.RETRY_FAIL_COUNT || "0");',
         'const exitCode = Number(process.env.RETRY_EXIT_CODE || "4");',
@@ -446,10 +553,8 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
         '  process.stderr.write("otel_init_noise_".repeat(120) + "\\nROOT_CAUSE_HTTP_502_BAD_GATEWAY_ATTEMPT_" + cur + "\\n");',
         '  process.exit(exitCode);',
         '}',
-        'const idx = process.argv.indexOf("--result-json");',
-        'const outPath = idx >= 0 ? process.argv[idx + 1] : "";',
         'const envelope = { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: true, summary: "recovered on retry", blockers: [], notes: [] }) };',
-        'fs.writeFileSync(outPath, JSON.stringify(envelope), "utf8");',
+        'process.stdout.write(JSON.stringify(envelope) + "\\n");',
       ].join("\n") + "\n",
       "utf8",
     );
@@ -522,15 +627,13 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
       stderrFloodBin,
       [
         `#!${process.execPath}`,
-        'import fs from "node:fs";',
+        ...MOCK_ASSERT_ARGS,
         'const chunk = "e".repeat(1024 * 1024);',
         "for (let i = 0; i < 8; i += 1) process.stderr.write(chunk);",
         'process.stderr.write("\\nTAIL_MARKER_AFTER_8MB_STDERR\\n");',
         'if (process.env.STDERR_FLOOD_FAIL === "1") process.exit(3);',
-        'const idx = process.argv.indexOf("--result-json");',
-        'const outPath = idx >= 0 ? process.argv[idx + 1] : "";',
         'const envelope = { schema: "pony.headless.result.v1", status: "completed", exit_code: 0, failure_reason: null, final_text: JSON.stringify({ pass: true, summary: "stderr flood ok", blockers: [], notes: [] }) };',
-        'fs.writeFileSync(outPath, JSON.stringify(envelope), "utf8");',
+        'process.stdout.write(JSON.stringify(envelope) + "\\n");',
       ].join("\n") + "\n",
       "utf8",
     );

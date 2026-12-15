@@ -33,3 +33,5 @@ Status: implemented
 - `ENOBUFS` 在 `stdout` 与 `stderr` 两条通道上均被根除；`scripts/pr-review.spec.mjs` 8o 用例实测 8 MiB `stderr` 洪泛在成功与失败路径均无 `ENOBUFS` 且保留尾部根因。
 - `os.tmpdir()` 不再在成功审核后残留 `pony-pr-review-*` 目录（8b 用例已加回归断言）。
 - 多 PR 并行触发网关瞬时抖动时可通过退避抖动自动恢复，重试耗尽或预算不足仍严格保持 Fail-Closed 阻断。
+
+> **2026-12-14 更新**：`scripts/pr-review.mjs` 后续已切换至 `ponycli --output-format json --quiet --no-persist` 并将 `stdout`/`stderr` 均直写临时文件以消费单行 `ResultEnvelope`，详见 `../feature/2026-12-14-pr-review-adopt-json-quiet-no-persist.md`。
