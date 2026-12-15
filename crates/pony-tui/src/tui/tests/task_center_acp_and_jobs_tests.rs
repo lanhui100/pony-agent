@@ -1403,15 +1403,89 @@ fn teammate_six_status_glyphs_and_current_session_badge_render_accurately() {
     assert!(find_line("启动队友").contains('◌'));
     assert!(find_line("启动队友").ends_with(" · 启动中"));
     assert!(find_line("待命队友").contains('○'));
-    assert!(find_line("待命队友").ends_with(" · 空闲"));
+    assert!(
+        find_line("待命队友").ends_with(" · 排队中"),
+        "active（有待驱动消息）应显示「排队中」而不是「空闲」: {}",
+        find_line("待命队友")
+    );
     assert!(find_line("停用队友").contains('○'));
-    assert!(find_line("停用队友").ends_with(" · 未激活"));
+    assert!(
+        find_line("停用队友").ends_with(" · 空闲"),
+        "inactive（上一轮已收口）应显示「空闲」: {}",
+        find_line("停用队友")
+    );
     let sub_line = find_line("当前子智能体");
     assert!(
         sub_line.contains(GLYPH_PAUSED),
         "WaitingApproval 应显示 GLYPH_PAUSED（替代 Emoji 表现态 ⏸）: {sub_line}"
     );
     assert!(sub_line.contains("[当前]"), "当前所在子智能体行应显示 [当前] 徽标: {sub_line}");
+}
+
+/// 分区之间必须有呼吸空行；默认占位角色 `teammate` 不上屏，显式角色仍保留。
+#[test]
+fn agents_sections_are_separated_by_gap_and_default_teammate_role_is_hidden() {
+    let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
+    state.agent_roster_state = Some(AgentRosterState::new(vec![
+        AgentRosterEntry {
+            target: "alice".to_string(),
+            name: "Alice".to_string(),
+            role: "teammate".to_string(),
+            status: "inactive".to_string(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("sess-alice".to_string()),
+        },
+        AgentRosterEntry {
+            target: "bob".to_string(),
+            name: "Bob".to_string(),
+            role: "reviewer".to_string(),
+            status: "inactive".to_string(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("sess-bob".to_string()),
+        },
+    ]));
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "subagent-gap".to_string(),
+        description: "梳理调用链".to_string(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+        started_at_ms: 0,
+        finished_at_ms: None,
+        error: None,
+    }];
+
+    let lines: Vec<String> = task_center::content_lines(&state)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    let alice = lines
+        .iter()
+        .position(|text| text.contains("Alice"))
+        .unwrap_or_else(|| panic!("未找到 Alice 行: {lines:?}"));
+    assert!(
+        !lines[alice].contains("teammate"),
+        "默认占位角色 teammate 不得上屏: {}",
+        lines[alice]
+    );
+    let bob = lines
+        .iter()
+        .position(|text| text.contains("Bob"))
+        .unwrap_or_else(|| panic!("未找到 Bob 行: {lines:?}"));
+    assert!(
+        lines[bob].contains("（reviewer）"),
+        "显式角色必须保留: {}",
+        lines[bob]
+    );
+    let sub_title = lines
+        .iter()
+        .position(|text| text.trim() == "子智能体")
+        .unwrap_or_else(|| panic!("未找到子智能体分区标题: {lines:?}"));
+    assert!(
+        lines[sub_title - 1].trim().is_empty(),
+        "队友与子智能体分区之间必须留一空行: {:?}",
+        &lines[alice..=sub_title]
+    );
 }
 
 #[test]
