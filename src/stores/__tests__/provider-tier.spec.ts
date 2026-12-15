@@ -1,6 +1,5 @@
-import fs from "node:fs";
-import path from "node:path";
 import { createPinia, setActivePinia } from "pinia";
+import parityFixture from "../../../tests/fixtures/smart-route-parity.json";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -207,11 +206,7 @@ describe("delegation pool management", () => {
   });
 
   it("matches shared smart-route-parity.json fixture for tier and note", () => {
-    const raw = fs.readFileSync(
-      path.resolve(process.cwd(), "tests/fixtures/smart-route-parity.json"),
-      "utf8",
-    );
-    const fixture = JSON.parse(raw) as {
+    const fixture = parityFixture as {
       tier: Array<{ model: string; expected: "light" | "standard" | "advanced" | null }>;
       note: Array<{ input: string; expected: string | null }>;
     };
