@@ -1,7 +1,8 @@
 //! Ask（`ask_user`）内联问答面板：行口径、选项折行、多选标记与渲染（原 `tui.rs` 内联实现，机械外移）。
 //!
 //! 一处口径：面板高度（[`inline_ask_height`]）与渲染（[`render_ask_inline`]）共用
-//! [`ask_option_rows`] / [`ask_custom_input_label`] / [`ask_key_hint`]，行数不会分叉。
+//! [`ask_question_lines`] / [`ask_option_rows`] / [`ask_custom_input_rows`] / [`ask_key_hint`]，
+//! 行数不会分叉。
 
 use super::*;
 
@@ -44,6 +45,31 @@ pub fn wrap_ask_question(question: &str, first_width: usize, rest_width: usize) 
 /// 折行后的续行按同一缩进对齐，保证文字始终落在标签列、绝不越过面板右缘。
 pub const ASK_OPTION_INDENT: usize = 5;
 
+/// 自定义输入的**占位**文案（空字段时显示，用最弱前景色，绝不冒充真实内容）。
+pub const ASK_CUSTOM_INPUT_PLACEHOLDER: &str = "自定义输入…";
+
+/// 提问正文 → 渲染行：先还原字面转义换行，再按真实换行分段、逐段按宽度折行。
+///
+/// 高度计算与渲染**共用**本函数，两者行数不会分叉。
+pub fn ask_question_lines(question: &str, width: usize) -> Vec<String> {
+    let decoded = decode_escaped_newlines(question);
+    let limit = width.max(1);
+    let mut out: Vec<String> = Vec::new();
+    for raw in decoded.lines() {
+        let line = raw.trim_end();
+        if line.is_empty() {
+            // 空行是模型有意给出的段落分隔：保留成一行空白，不要被折行吞掉。
+            out.push(String::new());
+        } else {
+            out.extend(wrap_ask_question(line, limit, limit));
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
 /// Ask 面板右侧留白：正文不与面板右缘贴边（与左侧 RAIL 一起构成对称呼吸）。
 pub const ASK_RIGHT_GUTTER: usize = 1;
 
@@ -70,25 +96,6 @@ pub fn ask_option_marker(question: &AskUserQuestion, ask: &AskUserState, index: 
         "●"
     } else {
         "○"
-    }
-}
-
-/// 「自定义输入」行的文本（焦点态带呼吸光标）。
-///
-/// 高度计算与渲染**共用**本函数：光标是一个 1 列字符，各自算一次会让「预留高度」与实际
-/// 渲染行数在边界宽度上分叉（面板被裁掉最后一行）。
-pub fn ask_custom_input_label(ask: &AskUserState, focused: bool, tick: usize) -> String {
-    let caret = if focused && tick % 2 == 0 { CARET } else { "" };
-    if ask.custom_input.is_empty() {
-        if focused {
-            format!("自定义输入{caret}")
-        } else {
-            "自定义输入…".to_string()
-        }
-    } else if focused {
-        format!("{}{caret}", ask.custom_input)
-    } else {
-        ask.custom_input.clone()
     }
 }
 
@@ -137,17 +144,42 @@ pub fn ask_key_hint(ask: &AskUserState) -> &'static str {
     }
 }
 
-/// 一条选项渲染成**若干行**：长标签 / 长说明按显示宽度折行，绝不省略、绝不越过面板右缘。
+/// 选项行的焦点态。
 ///
-/// 行结构 ` 轨标 标记 标签  说明`；续行按 [`ASK_OPTION_INDENT`] 缩进对齐标签列，焦点行整块
-/// `SURFACE_SEL` 铺底（含续行），让「当前焦点」在折行后仍是一个完整色块而不是半行。
-pub fn ask_option_rows(
-    focused: bool,
+/// 为什么不用 `bool`：调用点 `rows(true, …)` 读不出语义，且仓内 lint 表把「bool 形参」
+/// 按零容忍登记（`.meta/lints/clippy.toml` 的 `max-fn-params-bools=0`）。公开的
+/// [`ask_option_rows`] 保留既有 bool 签名（外部契约不因 lint 而改），内部实现一律走枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskRowFocus {
+    Idle,
+    Focused,
+}
+
+impl AskRowFocus {
+    fn from_bool(focused: bool) -> Self {
+        if focused {
+            Self::Focused
+        } else {
+            Self::Idle
+        }
+    }
+
+    fn is_focused(self) -> bool {
+        matches!(self, Self::Focused)
+    }
+}
+
+/// 把一段**已带样式的**内容折行成选项行：前缀（轨标 + 标记）、续行缩进、右侧铺底。
+///
+/// 选项行与「自定义输入」行共用本函数——两处若各写一份折行/缩进/铺底，面板宽度一变
+/// 就会一条对一条错（高度口径随之漂移）。
+fn ask_rows_from_content(
+    focus: AskRowFocus,
     marker: &str,
-    label: &str,
-    description: &str,
+    content: Vec<Span<'static>>,
     width: usize,
 ) -> Vec<Line<'static>> {
+    let focused = focus.is_focused();
     let bg = if focused {
         theme::SURFACE_SEL
     } else {
@@ -158,21 +190,8 @@ pub fn ask_option_rows(
     } else {
         Style::default().bg(bg)
     };
-    let label_style = if focused {
-        Style::default()
-            .fg(theme::INK)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(theme::INK_SOFT).bg(bg)
-    };
     let marker_style = if focused {
         Style::default().fg(theme::ACCENT).bg(bg)
-    } else {
-        Style::default().fg(theme::MUTED).bg(bg)
-    };
-    let desc_style = if focused {
-        Style::default().fg(theme::INK_SOFT).bg(bg)
     } else {
         Style::default().fg(theme::MUTED).bg(bg)
     };
@@ -181,11 +200,6 @@ pub fn ask_option_rows(
     let text_width = width
         .saturating_sub(ASK_OPTION_INDENT + ASK_RIGHT_GUTTER)
         .max(4);
-    let mut content: Vec<Span<'static>> = vec![Span::styled(label.to_string(), label_style)];
-    if !description.trim().is_empty() {
-        content.push(Span::styled("  ", Style::default().bg(bg)));
-        content.push(Span::styled(description.trim().to_string(), desc_style));
-    }
 
     let mut rows: Vec<Line<'static>> = Vec::new();
     for (index, line) in wrap_line(&Line::from(content), text_width)
@@ -215,6 +229,85 @@ pub fn ask_option_rows(
     rows
 }
 
+/// 一条选项渲染成**若干行**：长标签 / 长说明按显示宽度折行，绝不省略、绝不越过面板右缘。
+///
+/// 行结构 ` 轨标 标记 标签  说明`；续行按 [`ASK_OPTION_INDENT`] 缩进对齐标签列，焦点行整块
+/// `SURFACE_SEL` 铺底（含续行），让「当前焦点」在折行后仍是一个完整色块而不是半行。
+pub fn ask_option_rows(
+    focused: bool,
+    marker: &str,
+    label: &str,
+    description: &str,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let bg = if focused {
+        theme::SURFACE_SEL
+    } else {
+        theme::CANVAS
+    };
+    let label_style = if focused {
+        Style::default()
+            .fg(theme::INK)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::INK_SOFT).bg(bg)
+    };
+    let desc_style = if focused {
+        Style::default().fg(theme::INK_SOFT).bg(bg)
+    } else {
+        Style::default().fg(theme::MUTED).bg(bg)
+    };
+
+    let mut content: Vec<Span<'static>> = vec![Span::styled(label.to_string(), label_style)];
+    if !description.trim().is_empty() {
+        content.push(Span::styled("  ", Style::default().bg(bg)));
+        content.push(Span::styled(description.trim().to_string(), desc_style));
+    }
+    ask_rows_from_content(AskRowFocus::from_bool(focused), marker, content, width)
+}
+
+/// 「自定义输入」行：空态是**占位**（最弱前景、非粗体，明确"这不是已输入内容"），
+/// 有内容时才是正文色。
+///
+/// 光标恒定占 **1 列**：旧实现只在呼吸的偶数帧插入 `▏`，行宽每 450ms 变一次，
+/// 折行行数与面板高度随之抖动。现在亮/暗两帧写的是同一个 1 列单元，宽度恒等。
+pub fn ask_custom_input_rows(
+    ask: &AskUserState,
+    focus: AskRowFocus,
+    tick: usize,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let focused = focus.is_focused();
+    let bg = if focused {
+        theme::SURFACE_SEL
+    } else {
+        theme::CANVAS
+    };
+    let mut content: Vec<Span<'static>> = Vec::new();
+    let typing = !ask.custom_input.is_empty();
+    if typing {
+        content.push(Span::styled(
+            ask.custom_input.clone(),
+            Style::default().fg(theme::INK).bg(bg),
+        ));
+    } else {
+        content.push(Span::styled(
+            ASK_CUSTOM_INPUT_PLACEHOLDER,
+            Style::default().fg(theme::GHOST).bg(bg),
+        ));
+    }
+    if focused {
+        // 亮帧画 `▏`，暗帧画等宽空格：字形变、宽度不变 ⇒ 不抖。
+        let caret = if tick.is_multiple_of(2) { CARET } else { " " };
+        content.push(Span::styled(
+            caret,
+            Style::default().fg(theme::ACCENT).bg(bg),
+        ));
+    }
+    ask_rows_from_content(focus, "›", content, width)
+}
+
 /// 内联 Ask 面板高度（渲染与几何计算的**唯一**口径）。
 ///
 /// 结构自上而下：发丝线 1 + 上内边距 1 + 标题 1 + 问题正文(≥1) + 问答间距 1 +
@@ -240,12 +333,10 @@ pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
     }
     let prompt = ask
         .current_question()
-        .map(|q| q.question.trim().replace('\n', " "))
+        .map(|q| q.question.trim())
         .unwrap_or_default();
     let question_width = width.saturating_sub(RAIL + ASK_RIGHT_GUTTER).max(8);
-    let question_rows = wrap_ask_question(&prompt, question_width, question_width)
-        .len()
-        .max(1);
+    let question_rows = ask_question_lines(prompt, question_width).len().max(1);
     let option_rows = ask
         .current_question()
         .map(|question| {
@@ -262,9 +353,13 @@ pub fn inline_ask_height(state: &TuiState, width: usize) -> u16 {
                 .len();
             }
             let focused = ask.selected_option_index == question.options.len();
-            let label = ask_custom_input_label(ask, focused, state.spinner_tick);
-            let description = if focused { "↵ 提交" } else { "" };
-            rows + ask_option_rows(focused, ">", &label, description, width).len()
+            rows + ask_custom_input_rows(
+                ask,
+                AskRowFocus::from_bool(focused),
+                state.spinner_tick,
+                width,
+            )
+            .len()
         })
         .unwrap_or(0);
     let needed = 6 + question_rows + option_rows;
@@ -299,9 +394,7 @@ pub fn render_ask_inline(f: &mut Frame, area: Rect, state: &TuiState) {
     fill(f, area, theme::CANVAS);
     let width = area.width as usize;
     let budget = area.height as usize;
-    let question_style = Style::default()
-        .fg(theme::TERRACOTTA_BRIGHT)
-        .add_modifier(Modifier::BOLD);
+    let question_style = Style::default().fg(theme::INK);
 
     // ── head：发丝线 + 上内边距 + 标题 + 问题正文 + 问答间距 ──────────────────
     let mut head: Vec<Line<'static>> = Vec::new();
@@ -347,9 +440,12 @@ pub fn render_ask_inline(f: &mut Frame, area: Rect, state: &TuiState) {
 
     // 问题正文**独占整块**：与「提问」chip 分行的原因是长问题折行后仍要能按段落阅读，
     // 挤在标题行里会让每一行都变成「chip + 半句问题」的碎读。
+    //
+    // 字重：正文用常规字重（不加粗）。层次靠「chip 用强调色加粗 / 正文用正文色常规」拉开，
+    // 若正文也加粗，整块都在喊，反而看不出哪一行是标题。
     let question = ask
         .current_question()
-        .map(|q| q.question.trim().replace('\n', " "))
+        .map(|q| q.question.trim())
         .unwrap_or_default();
     let question_indent = " ".repeat(RAIL);
     let question_width = width.saturating_sub(RAIL + ASK_RIGHT_GUTTER).max(8);
@@ -359,7 +455,7 @@ pub fn render_ask_inline(f: &mut Frame, area: Rect, state: &TuiState) {
             Span::styled("无等待确认的问题", faint()),
         ]));
     } else {
-        for segment in wrap_ask_question(&question, question_width, question_width) {
+        for segment in ask_question_lines(question, question_width) {
             head.push(Line::from(vec![
                 Span::raw(question_indent.clone()),
                 Span::styled(segment, question_style),
@@ -383,9 +479,12 @@ pub fn render_ask_inline(f: &mut Frame, area: Rect, state: &TuiState) {
             ));
         }
         let focused = ask.selected_option_index == question.options.len();
-        let label = ask_custom_input_label(ask, focused, state.spinner_tick);
-        let description = if focused { "↵ 提交" } else { "" };
-        body.extend(ask_option_rows(focused, ">", &label, description, width));
+        body.extend(ask_custom_input_rows(
+            ask,
+            AskRowFocus::from_bool(focused),
+            state.spinner_tick,
+            width,
+        ));
     }
 
     // ── tail：键位提示 + 下内边距 ────────────────────────────────────────────
@@ -499,17 +598,32 @@ fn render_plan_review_inline(
         tail.push(blank());
     }
     if ask.is_custom_input_active {
-        let caret = if state.spinner_tick.is_multiple_of(2) { CARET } else { "" };
-        let raw_input = if ask.custom_input.is_empty() {
-            format!("修改意见› 输入后回车提交{caret}")
+        // 占位用最弱前景色（明确「这不是已输入内容」）；光标恒占 1 列（亮帧 `▏` / 暗帧空格），
+        // 折行行数不随呼吸变化 —— 旧实现增删字符会让输入行每 450ms 抖一次。
+        let caret = if state.spinner_tick.is_multiple_of(2) {
+            CARET
         } else {
-            format!("修改意见› {}{caret}", ask.custom_input)
+            " "
         };
-        for seg in wrap_ask_question(&raw_input, content_width, content_width) {
-            tail.push(Line::from(vec![
-                Span::raw(indent.clone()),
-                Span::styled(seg, Style::default().fg(theme::INK)),
-            ]));
+        let typing = !ask.custom_input.is_empty();
+        let text = if typing {
+            ask.custom_input.as_str()
+        } else {
+            "输入修改意见后回车提交"
+        };
+        let text_style = if typing {
+            Style::default().fg(theme::INK)
+        } else {
+            Style::default().fg(theme::GHOST)
+        };
+        let mut spans = vec![
+            Span::raw(indent.clone()),
+            Span::styled("修改意见› ", Style::default().fg(theme::MUTED)),
+            Span::styled(text.to_string(), text_style),
+        ];
+        spans.push(Span::styled(caret, Style::default().fg(theme::ACCENT)));
+        for seg in wrap_line(&Line::from(spans), content_width + indent.len()) {
+            tail.push(seg);
         }
     } else if compact_width {
         tail.push(Line::from(vec![
@@ -627,4 +741,46 @@ fn render_plan_review_inline(
         Paragraph::new(lines).style(Style::default().bg(theme::CANVAS)),
         area,
     );
+}
+
+// ── 输入路由：Ask 面板的自由输入与 Composer 的粘贴归属 ────────────────────────
+//
+// 为什么挂在 `ask_panel` 而不是 `state.rs`：判据、渲染与键位处理是同一件事的三面
+// （`ask.is_custom_input_active` 决定字符键去哪、也决定粘贴去哪），放在一处才不会分叉；
+// 另外 `state.rs` 已贴 3000 行规模门。
+
+impl TuiState {
+    /// Ask 面板的自由输入当前是否正在接收键入（含「方案审阅」的修改意见输入）。
+    ///
+    /// 与键位处理同一判据：`ask.is_custom_input_active` 为真时字符键写进
+    /// `ask.custom_input`，粘贴必须走同一条路。
+    pub fn ask_custom_input_focused(&self) -> bool {
+        self.mode == InteractionMode::AskUserQuestion
+            && self
+                .ask_user_state
+                .as_ref()
+                .is_some_and(|ask| ask.is_custom_input_active)
+    }
+
+    /// 契约 F-C 延伸：bracketed paste 落到**当前真正接收键入**的字段。
+    ///
+    /// 旧实现无条件写 `input_buffer`：Ask 面板自由输入聚焦时粘贴既没进输入框（用户看到
+    /// 「字打进去了、粘贴却没出现」），文本还悄悄留在被面板遮挡的 Composer 里，下一次
+    /// 提交可能把它当消息发出去。返回 `true` 表示本次粘贴已被 Ask 面板消费。
+    ///
+    /// 自定义输入是**单行**字段（键盘只有末尾追加与退格），故按 [`paste_to_single_line`]
+    /// 折叠换行，与键入路径保持同一形状。
+    pub fn insert_paste_routed(&mut self, text: &str) -> bool {
+        if self.ask_custom_input_focused() {
+            let single_line = paste_to_single_line(text);
+            if let Some(ask) = self.ask_user_state.as_mut() {
+                if !single_line.is_empty() {
+                    ask.custom_input.push_str(&single_line);
+                }
+            }
+            return true;
+        }
+        self.insert_paste(text);
+        false
+    }
 }

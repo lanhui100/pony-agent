@@ -1527,3 +1527,23 @@ note: >-
       `crates/pony-provider/src/provider/tests_failover.rs`（同步冷却换手 + 真实流式/非流式入口 503/429 正例与
       400/退避期取消/已发可见 Text 负例，全部解析落盘 JSON 根级字段断言）。
   提交信息须带 [decl-change-approved]。
+  【归属登记（2026-12-15）｜TUI 提问面板排版、字面换行还原、自定义输入占位/光标与粘贴归属（ADR：.agents/notes/implemented/bug-fix/2026-12-15-tui-ask-panel-typography-and-paste-routing.md；backlog: B1797317443023）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次只改 TUI 本地渲染层（`crates/pony-tui/src/tui/ask_panel.rs`
+  的字重/换行/占位/光标）与事件循环的粘贴路由（`event_loop/mod.rs` 的 `UiEvent::InputPaste`），无新增对外接口、
+  网络 IO、后台任务、LLM 调用、依赖或持久化 schema 变更；不新增收口点，不伪造 /metrics。
+  (1) 四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-agent-core/src/agent/otel/mod.rs`、
+      `crates/pony-agent-core/src/agent/ponysentry/client.rs`），metrics / logs 维持结构性 N-A
+      （TUI 是随进程启停的终端渲染面，无稳定可达的 `/metrics`，也不产生节点侧 fluentd 采集路径）。
+  (2) 本轮 N-A 的结构性理由与本文档维度声明同源：变更全部发生在终端像素与本地内存状态上——问题正文由
+      `TERRACOTTA_BRIGHT+BOLD` 降为 `theme::INK` 常规字重；新增纯函数 `text::decode_escaped_newlines` /
+      `text::paste_to_single_line` 与 `ask_panel::ask_question_lines`（高度与渲染共用同一口径）；
+      自定义输入占位改 `theme::GHOST` 且光标改为「亮帧 `▏` / 暗帧空格」的恒 1 列单元。这些都不产生新的
+      观测面，也不改变任何既有 span / 指标 / 日志字段。
+  (3) 粘贴路由的行为变更（仅登记，非遥测变更）：`UiEvent::InputPaste` 改调
+      `TuiState::insert_paste_routed`（挂在 `ask_panel.rs` 的 `impl TuiState` 分块）。判据与键位处理同一条
+      （`ask.is_custom_input_active`）：Ask 面板自由输入聚焦时粘贴折叠为单行写入 `ask.custom_input` 并返回
+      `true`，未聚焦时回落既有 `insert_paste`（Composer）。**不新增日志点**——该路径的失败模式是"文本落错字段"，
+      已在渲染层可见（用户直接看到输入框是否有字），再发一条本地日志只会重复既有信息。
+  (4) 收口点：不新增 enforcement_point；既有 `error_boundary` / `http_client` 本次未改动。行为门落在测试层——
+      `crates/pony-tui/src/tui/tests/wave43_unit_tests.rs` 新增 6 例（转义还原与反斜杠保留、多行分行渲染、
+      正文非粗体、占位 GHOST + 光标恒宽、粘贴路由与回落），`tests/tui_suite` 的 510 例全绿。

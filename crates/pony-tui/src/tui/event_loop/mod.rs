@@ -1207,8 +1207,10 @@ pub(crate) fn tui_event_loop(
                 // 契约 F-C：粘贴只插入输入缓冲，**绝不提交**（提交仍由用户按 Enter 决定）。
                 // C9（`tui-streaming-input`）：流式期粘贴与键盘编辑同口径 —— 照样插入缓冲，
                 // 不再早退（旧实现 `if ctx.state.is_streaming { continue; }` 让流式中粘贴被静默丢弃）。
+                // 路由：Ask 面板的自由输入聚焦时，粘贴必须写进那个字段（与键入同一条路），
+                // 否则文本会落进被面板遮住的 Composer，用户看不到、还可能在下次提交时被当消息发出去。
                 UiEvent::InputPaste(text) => {
-                    ctx.state.insert_paste(&text);
+                    ctx.state.insert_paste_routed(&text);
                     ctx.dirty = true;
                 }
                 // 2026-11-14：上游重试进度（唯一真值来源，见 `agent::retry::notify_provider_retry`）。

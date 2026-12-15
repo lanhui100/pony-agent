@@ -80,6 +80,67 @@ pub fn normalize_paste(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// 把提问正文里的**字面转义**还原成真实换行（`\n` / `\r\n` / `\r` / `\t`）。
+///
+/// 为什么需要：`ask_user` 的 `question` 来自模型实参。模型常把换行写成 JSON 的
+/// `"\\n"`（双层转义），到 TUI 手里就是两个字符 `\` + `n`；不还原就会把
+/// 「第一行\n第二行」原样画给用户看（看到的是反斜杠 n，而不是换行）。
+///
+/// 取舍：`\n` **一律**视为换行——字面 `\n` 无法区分「模型写的换行」与「Windows 路径里的
+/// `\new`」。提问正文以自然语言为主，把「换行没生效」判为更严重的错误。制表符还原成
+/// 单个空格而不是 `\t`：终端里 `\t` 的跳格宽度不可控，会让折行与右对齐算错。其余反斜杠
+/// 序列（如 `\d`、`\\`）原样保留。
+pub fn decode_escaped_newlines(text: &str) -> String {
+    if !text.contains('\\') {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch != '\\' || i + 1 >= chars.len() {
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        match chars[i + 1] {
+            'n' => {
+                out.push('\n');
+                i += 2;
+            }
+            'r' => {
+                // 字面 `\r\n`（4 个合法字符）整体还原成单个 LF，避免多出一个空行。
+                let four_chars = chars.get(i + 2) == Some(&'\\') && chars.get(i + 3) == Some(&'n');
+                out.push('\n');
+                i += if four_chars { 4 } else { 2 };
+            }
+            't' => {
+                out.push(' ');
+                i += 2;
+            }
+            _ => {
+                out.push('\\');
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// 粘贴文本 → **单行**自由输入：先归一换行，再把换行折叠成空格。
+///
+/// 提问面板的自定义输入是单行字段（键盘只有末尾追加与退格）；多行粘贴原样塞进去
+/// 会在渲染时折成一团，提交后模型收到的也是一条带 `\n` 的「单行」答案。
+pub fn paste_to_single_line(text: &str) -> String {
+    normalize_paste(text)
+        .split('\n')
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// 东亚宽字符按 2 列计宽，保证中文/emoji 折行与滚动偏移精确。
 ///
 /// 变体选择符（U+FE00..=U+FE0F）与零宽连接符（ZWJ，U+200D）必须返回 0：它们只改变
