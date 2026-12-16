@@ -39,6 +39,7 @@
 #   PONY_BUILD_JOBS / PONY_BUILD_LOCK / PONY_BUILD_NICE / PONY_BUILD_LOAD_FACTOR
 #   PONY_BUILD_CGROUP / PONY_BUILD_CPU_QUOTA / PONY_BUILD_MEM_HIGH / PONY_BUILD_MEM_MAX / PONY_BUILD_IO_WEIGHT
 #   PONY_BUILD_IONICE / PONY_TEST_THREADS / PONY_TEST_TIMEOUT / PONY_TEST_ULIMIT_KB / PONY_TEST_ISOLATE_DATA_DIR
+#   PONY_BUILD_LANE_NONBLOCKING（=1 等价 --non-blocking：锁被占或高负载立即 exit 75，支持 flock 与 mkdir 双锁）
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -48,14 +49,24 @@ HEAVY=0
 DRY_RUN=0
 ALLOW_BUSY=0
 NO_WAIT=0
+NON_BLOCKING=0
 STRICT=0
 MAX_WAIT=300
+case "${PONY_BUILD_LANE_NONBLOCKING:-0}" in
+  0|false|off|'') NON_BLOCKING=0 ;;
+  1|true|on) NON_BLOCKING=1 ;;
+  *)
+    echo "[cargo-lane] 用法错误：PONY_BUILD_LANE_NONBLOCKING 只接受 0|1|true|false|on|off，收到 ${PONY_BUILD_LANE_NONBLOCKING}" >&2
+    exit 2
+    ;;
+esac
 while [ $# -gt 0 ]; do
   case "$1" in
     --heavy) HEAVY=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --allow-busy) ALLOW_BUSY=1; shift ;;
     --no-wait) NO_WAIT=1; shift ;;
+    --non-blocking) NON_BLOCKING=1; shift ;;
     --strict) STRICT=1; shift ;;
     --max-wait) MAX_WAIT="${2:-300}"; shift 2 ;;
     --) shift; break ;;
@@ -127,6 +138,9 @@ elif gate_passes; then
   echo "[cargo-lane] load 熔断：通过（load1=$(read_load1) ≤ 上限 $CEILING = $CORES 核 × $LOAD_FACTOR）"
 elif [ "$DRY_RUN" -eq 1 ]; then
   echo "[cargo-lane] load 熔断：当前 load1=$(read_load1) > 上限 $CEILING，实际执行会先等待（dry-run 不等待）"
+elif [ "$NON_BLOCKING" -eq 1 ]; then
+  echo "[cargo-lane] load 熔断：非阻塞跳过（--non-blocking），load1=$(read_load1) > 上限 $CEILING（exit 75）" >&2
+  exit 75
 elif [ "$NO_WAIT" -eq 1 ]; then
   echo "[cargo-lane] load 熔断：拒绝执行（--no-wait），load1=$(read_load1) > 上限 $CEILING" >&2
   exit 3
@@ -569,7 +583,11 @@ if [ "${GIT_IDENTITY_HINT:-0}" -eq 1 ]; then
 fi
 
 if [ "$LOCK_IMPL" = "flock" ]; then
-  CMD=(flock "$LOCK" "${CGROUP_CMD[@]}" "${IONICE_CMD[@]}" "${TEST_TIMEOUT_CMD[@]}" nice -n "$NICE_VALUE" "${ULIMIT_CMD[@]}" env "${TEST_UNSET_ENV[@]}" "${ACCEL_ENV[@]}" "${TEST_ENV[@]}" "CARGO_BUILD_JOBS=$JOBS" "${FAST_LINK_CMD[@]}" cargo "$@")
+  if [ "$NON_BLOCKING" -eq 1 ]; then
+    CMD=(flock -n -E 75 "$LOCK" "${CGROUP_CMD[@]}" "${IONICE_CMD[@]}" "${TEST_TIMEOUT_CMD[@]}" nice -n "$NICE_VALUE" "${ULIMIT_CMD[@]}" env "${TEST_UNSET_ENV[@]}" "${ACCEL_ENV[@]}" "${TEST_ENV[@]}" "CARGO_BUILD_JOBS=$JOBS" "${FAST_LINK_CMD[@]}" cargo "$@")
+  else
+    CMD=(flock "$LOCK" "${CGROUP_CMD[@]}" "${IONICE_CMD[@]}" "${TEST_TIMEOUT_CMD[@]}" nice -n "$NICE_VALUE" "${ULIMIT_CMD[@]}" env "${TEST_UNSET_ENV[@]}" "${ACCEL_ENV[@]}" "${TEST_ENV[@]}" "CARGO_BUILD_JOBS=$JOBS" "${FAST_LINK_CMD[@]}" cargo "$@")
+  fi
 else
   CMD=("${CGROUP_CMD[@]}" "${IONICE_CMD[@]}" "${TEST_TIMEOUT_CMD[@]}" nice -n "$NICE_VALUE" "${ULIMIT_CMD[@]}" env "${TEST_UNSET_ENV[@]}" "${ACCEL_ENV[@]}" "${TEST_ENV[@]}" "CARGO_BUILD_JOBS=$JOBS" "${FAST_LINK_CMD[@]}" cargo "$@")
 fi
@@ -580,7 +598,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
     printf '%s\n' "${CMD[*]}" | sed 's/  */ /g'
   else
     # 无 flock 的平台要如实展示实际用的锁，不能假装有 flock
-    printf 'mkdir-lock %s.d ; %s\n' "$LOCK" "$(printf '%s' "${CMD[*]}" | sed 's/  */ /g')"
+    if [ "$NON_BLOCKING" -eq 1 ]; then
+      printf 'mkdir-lock --non-blocking %s.d ; %s\n' "$LOCK" "$(printf '%s' "${CMD[*]}" | sed 's/  */ /g')"
+    else
+      printf 'mkdir-lock %s.d ; %s\n' "$LOCK" "$(printf '%s' "${CMD[*]}" | sed 's/  */ /g')"
+    fi
   fi
   exit 0
 fi
@@ -588,29 +610,57 @@ fi
 # ── mkdir 锁路径（无 flock 平台）────────────────────────────────────────
 LOCK_DIR="$LOCK.d"
 acquire_mkdir_lock() {
-  local waited=0 stale_pid=""
+  local waited=0 stale_pid="" reclaimed=0 stale_trash=""
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    stale_pid=""
     if [ -f "$LOCK_DIR/pid" ]; then
       stale_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
       if [ -n "${stale_pid:-}" ] && ! kill -0 "$stale_pid" 2>/dev/null; then
-        echo "[cargo-lane] 回收陈旧锁：$LOCK_DIR（pid $stale_pid 已不存在）" >&2
-        rm -f "$LOCK_DIR/pid"
-        rmdir "$LOCK_DIR" 2>/dev/null || true
-        continue
+        # 先原子 rename 移走陈旧锁目录，仅成功者清理，避免并发回收者误删刚建好的新锁（TOCTOU）
+        stale_trash="$LOCK_DIR.stale.$$.$RANDOM"
+        if mv "$LOCK_DIR" "$stale_trash" 2>/dev/null; then
+          echo "[cargo-lane] 回收陈旧锁：$LOCK_DIR（pid $stale_pid 已不存在）" >&2
+          rm -f "$stale_trash/pid"
+          rmdir "$stale_trash" 2>/dev/null || true
+        fi
+        if [ "$NON_BLOCKING" -eq 1 ]; then
+          if [ "$reclaimed" -eq 0 ]; then
+            reclaimed=1
+            continue
+          fi
+        else
+          continue
+        fi
       fi
+    fi
+    if [ "$NON_BLOCKING" -eq 1 ]; then
+      echo "[cargo-lane] 锁被占用（--non-blocking，mkdir 锁 $LOCK_DIR，持有者 pid：${stale_pid:-未知}），立即跳过（exit 75）" >&2
+      if [ -n "${AUTO_DATA_DIR:-}" ] && [ -d "$AUTO_DATA_DIR" ]; then
+        rm -rf "$AUTO_DATA_DIR"
+      fi
+      exit 75
     fi
     sleep 0.2
     waited=$((waited + 1))
     if [ "$waited" -ge 1500 ]; then
       echo "[cargo-lane] fail-closed：等待 mkdir 锁 $LOCK_DIR 超过 300s（持有者 pid：${stale_pid:-未知}）" >&2
+      if [ -n "${AUTO_DATA_DIR:-}" ] && [ -d "$AUTO_DATA_DIR" ]; then
+        rm -rf "$AUTO_DATA_DIR"
+      fi
       exit 3
     fi
   done
   printf '%s\n' "$$" > "$LOCK_DIR/pid"
 }
 release_mkdir_lock() {
-  rm -f "$LOCK_DIR/pid"
-  rmdir "$LOCK_DIR" 2>/dev/null || true
+  local owner_pid=""
+  if [ -f "$LOCK_DIR/pid" ]; then
+    owner_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [ "$owner_pid" = "$$" ]; then
+      rm -f "$LOCK_DIR/pid"
+      rmdir "$LOCK_DIR" 2>/dev/null || true
+    fi
+  fi
 }
 
 CMD_PID=""

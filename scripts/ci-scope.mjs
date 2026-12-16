@@ -29,6 +29,8 @@
 //   为什么复用本脚本而不是在 workflow 里另写白名单：文档面判定只能有一份真值，
 //   两处各写一遍必然漂移（改了一处忘另一处 = 门禁静默失效）。
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // 即使文件以 .md 结尾也要跑全量的树：.meta 的 lint 表是真值源、.github 里是 CI 自身、
 // scripts/Cargo 根定义影响全工作区。路径一旦落在这里，全量判定短路为 true。
@@ -173,7 +175,7 @@ function isReviewSkippableFile(file) {
   return false;
 }
 
-function classifyFiles(files) {
+export function classifyFiles(files) {
   if (files.length === 0) {
     return {
       needs_rust: false,
@@ -392,5 +394,21 @@ function main() {
   }
 }
 
-main();
-process.exit(0);
+function isDirectInvocation() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    const entryUrl = pathToFileURL(fs.realpathSync(entry)).href;
+    const selfUrl = pathToFileURL(fs.realpathSync(fileURLToPath(import.meta.url))).href;
+    return process.platform === "win32"
+      ? entryUrl.toLowerCase() === selfUrl.toLowerCase()
+      : entryUrl === selfUrl;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectInvocation()) {
+  main();
+  process.exit(0);
+}

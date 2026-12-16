@@ -64,6 +64,9 @@ jobs:
           npm run artifacts:spec
           npm run test:ui-guard:selftest
           npm run verify:gate:selftest
+          npm run pre-push:selftest
+          npm run ci:win-guard:selftest
+          npm run ci:win-guard:check
           bash scripts/cargo-lane.spec.sh
 
       # dev-team 就绪纪律的机械看守（backlog:B1795571368443）：SKILL 的「测试证据须由非执行者
