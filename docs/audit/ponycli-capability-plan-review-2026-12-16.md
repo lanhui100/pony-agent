@@ -3,10 +3,11 @@
 > 审阅对象：[`2026-12-16-ponycli-composable-capability-refactoring-plan`](../../.agents/notes/proposed/architecture/2026-12-16-ponycli-composable-capability-refactoring-plan.md)（ADR，Status: proposed）与其配套设计稿 [`ponycli-composable-capability-refactoring-plan.md`](../architecture/ponycli-composable-capability-refactoring-plan.md)。
 > 审阅分支：`docs/ponycli-composable-capability-refactoring-plan`，两轮对同一份方案：
 > - **第一轮** @ `94a34612`（基于 `f9396e54`，+245 行）→ 3 硬伤 + 7 结构性漏洞 + 13 细节，见 §一–§六；
-> - **第二轮** @ `03b9b432`（+261/−113 修订版）→ 上轮全部实质闭环，新发现 4 必修 + 3 建议，见 **§七**。
+> - **第二轮** @ `03b9b432`（+261/−113 修订版）→ 上轮全部实质闭环，新发现 4 必修 + 3 建议，见 **§七**；
+> - **第三轮** @ `ad4dfd19`（N1–N7 修订版，+62/−43）→ 上轮全部实质闭环，新发现 3 项 P1 + 5 项 P2，见 **§八**。
 >
 > 审阅日期：2026-12-16。全部结论均为对仓库真实文件的实查，复现命令见各轮附录。
-> 结论：**收敛通过（有条件）** —— 方向与修法均认可；第一轮清单已逐条核销，剩余 4 项（N1–N4）是「实施第一枪会打红」的口径问题，非方向问题，修完即可进入 Wave 1a。本报告作为该方案的审阅证据随分支留档。
+> **结论：通过，可以实施。** 三轮累计：3 硬伤 + 7 结构性漏洞 + 13 细节 + 4 必修 + 3 建议（第一、二轮）全部实质闭环；第三轮剩余 3 项 P1 均为「补一张映射表 / 补两个文件到变更范围 / 改一个函数签名」的文档级补充，可在对应 Wave 的首个 PR 内消化，不构成方案重做。本报告作为该方案的审阅证据随分支留档。
 
 ---
 
@@ -309,6 +310,134 @@ cd - && git worktree remove /tmp/rev-r2
 
 ---
 
+## 八、第三轮复审（对 `ad4dfd19`）：实施准入判定
+
+> 复审对象：`ad4dfd19`（`docs(architecture): incorporate round-2 review fixes N1-N7`，+62/−43，纯文档）。
+> 复审日期：2026-12-16。方法：重读两份文档全文 + 对每条修订做代码实查 + 机械复核（脚本见 8.6）。
+> **判定：通过，可以实施。** 第二轮 N1–N7 全部实质闭环；本轮新发现 3 项须在对应 Wave 开工前补进文档（P1，都是「写清映射」而非「改设计」），另有 5 条 P2 文字级。
+
+### 8.1 第二轮清单的闭环核验
+
+| 编号 | 修订位置 | 实查判定 |
+| :--- | :--- | :--- |
+| **N1** 模块粒度 / 双挂 | §3.2 模块表 + §3.2 Step 2 + §3.3.1 `ModuleId::AcpDelegate` | ✅ **真闭环**。`AcpDelegateModule` 独立成行，`FullTeamOrchestrationModule` 缩为 11 项且明确「不含 `TOOL_ACP_DELEGATE`」；矩阵 `headless_workspace_write` 行的行内括号已删。机械复核：13 个模块表 + `McpOverlay` = 14 个 `ModuleId`，并集 47、条目 48（`TOOL_SUBAGENT` 双挂），**5 个配方逐一无重复**（实测 0/0/0/0/0），`interactive_full` 恰 47 项。Step 2 已加跨模块唯一性校验并点名 `contract.rs:378-383` 的 `duplicate descriptor id` 硬错。 |
+| **N2** 双序 | §4 Wave 2 验收 1 (a)/(b) | ✅ **真闭环且修对了**。实查 TS1 `FROZEN_BUILTIN_SURFACE_ORDER` 是 `surface_tool_definitions()` 的 `tool.name`，即 `builtin_tools()` 定义序（首项 `time_now`）；`BUILTIN_GOLDEN` 是 `registry.descriptors` 产品槽位序（首项 `workspace_run_command`）。方案把 (a) 锚 `Vec<ToolDefinition>` 定义序、(b) 锚 `descriptors` 槽位序 + Golden Hash，两条各归其位，不再互相打架。 |
+| **N3** 物理裁剪分 Wave | §4 不变量 3 + Wave 2 验收 2 / Wave 3 验收 2 + ADR Risk 3 | ✅ **真闭环**。Wave 2 只断言 Dispatcher 快照，Wave 3 断言 `TurnCapabilitySnapshot.model_tools`，中间态在 §4 与 ADR Risks 双处明示「模型输入面短期仍沿用旧全量列表」。 |
+| **N4** observability 口令 | §4 不变量 2 + Wave 1a/1b/2/4a 验收 + ADR 验收 2 | ✅ 闭环。三处均写 `GATE_BASE=origin/main node scripts/observability/gate.mjs` 与 `[decl-change-approved]`；`gate.mjs:41` 的 `APPROVAL_TOKEN` 与 `:58-71` 的 `HEAD~1` 回落实测一致。 |
+| **N5** `RecipeExtension` 身份 | §3.2 Step 3 | ✅ 闭环。`source = Dynamic` / `descriptor_id = "dynamic:git_read:<subcmd>"` / `source_id = "recipe-extension:git-read"` 三项与 `validate_descriptor_identity`（`contract.rs:557-630`）的命名空间规则逐条吻合；`Dynamic` 前缀要求 `dynamic:`、非 Builtin 不得用 `builtin-tools` provenance、外部源不得撞保留别名（`contract.rs:633`），全部满足。 |
+| **N6** 只读挂写工具 | §3.2 `GoalModule` + `TodoModule` 拆分；矩阵 `Todo` 列 | ✅ **真闭环**。实测 `headless_readonly`（22 项）与 `readonly_auditor`（18 项）均不含 `TOOL_TODO_WRITE`/`TOOL_TODO_LIST`；`TOOL_TODO_WRITE` 的 `ToolKind::Write`（`names.rs:379`）因此不会再「挂着必被拒」。 |
+| **N7** 复合 authority 静态写死 | §3.2 `ToolBinding::Composite` 注释 + Step 2 | ✅ 闭环。改为按 `active_primitives ∩ READ_ONLY_PRIMITIVES`（`governed_executor.rs:56-64`）动态派生，与 `register_composite_handler_with_authority`（`dispatcher.rs:867`）的注入式签名一致。 |
+
+### 8.2 本轮新发现 P1：3 项，须在对应 Wave 开工前补进文档
+
+**M1 `--permission-mode full-access` 没有配方落点（Wave 4a 会遇到）**
+
+§3.4 只写「按 `--permission-mode` 选 `Recipe::headless_readonly` 或 `Recipe::headless_workspace_write`」，三档里 `full-access` 无对应；而 5 个配方的默认 `PermissionProfile` 只覆盖 `ReadOnly` / `WorkspaceWrite`，**没有任何配方是 `FullAccess`**。照此实施，`--permission-mode full-access` 要么被静默降级成 `workspace_write`，要么无定义行为。
+
+现网语义（`governed_executor.rs:482`）是 `full_access` 唯一实际分支 = 允许工作区外读取；PA-167 也已在 `--help` 里声明「`workspace-write` / `full-access` 目前与不传等价，只有 `deny` 有强制分支」。
+
+**建议**：在 §3.4 补一行映射表 —— `full-access ⇒ Recipe::headless_workspace_write + base_policy.profile = FullAccess`（模块面同 workspace-write，仅 `allows_external_read()` 放开），并在 Wave 4a 验收加「三档各自落到哪个配方」的断言。这样 `allows_external_read()` 这个新 API 才有真实调用点。
+
+**M2 `allow_global_skill_symlink_escape` 的改动链未写，且红线标了但变更范围没列（Wave 1a/2 会遇到）**
+
+§3.1 把 `allow_global_skill_symlink_escape` 放进 `ExecutionPolicy` 并注「收紧 `path_permission.rs:167-175`」。但实查该处只是调用点，真正的策略是 `trusted_skill_roots_with_policy`（`path_permission.rs:413-437`）里**硬编码** `push_trust_root(&mut roots, spec.dir, true)`（全局根永远 `allow_symlink_escape = true`）。要让它受策略控制，必须改这个函数的签名并穿透 3 个消费点：`skill_body.rs:104`、`path_permission.rs:493-502`、`workspace_hotloader.rs:2197`。
+
+方案 Wave 2 的变更范围列了 `pony-tools/src/capabilities/` 等，**没有 `path_permission.rs`**，但红线命中却写了 `**/path_permission*` —— 说明作者已预判会碰它，只是没写进范围。
+
+**建议**：Wave 2 变更范围补 `crates/pony-tools/src/path_permission.rs`、`skill_body.rs`、`workspace_hotloader.rs`，并在 §3.1 写明「`trusted_skill_roots_with_policy` 增加策略入参，3 个消费点同提交穿透」。否则实施者会以为只在 Stage-1 判一下就够，结果是字段进了结构体但没人读。
+
+**M3 `RecipeExtension` 的「仅某些配方挂载」仍无表达手段（N1 同类问题在 `GitRead` 复发）**
+
+矩阵 `GitRead` 行写的是 `✓ (仅内建 GitDiff)` vs `✓ (GitDiff + 只读扩展)` —— 这和第 N1 轮被判定违规的「`FullTeamOrchestration ✓（不含 acp_delegate）`」是**同一类行内特例**，只是从 `AcpDelegate` 挪到了 `GitRead` 的扩展部分。
+
+根因在契约：`Recipe` 只有 `id` / `modules` / `base_policy`，`CapabilityModule::register(&self, assembler: &mut ToolAssembler)` **拿不到配方上下文**，模块无法「在只读配方里多注册几个扩展、在交互配方里少注册」。
+
+**建议（二选一，都很小）**：
+- 把 `register` 签名改为 `register(&self, ctx: &AssemblyContext)`，`AssemblyContext` 携带 `recipe_id` + `base_policy` + `&mut ToolAssembler`；或
+- `Recipe` 加 `extensions: &'static [ExtensionId]`，装配器按此决定是否向模块索取扩展。
+
+同时把矩阵里 `GitRead` 的括号改成独立一行（如新增 `GitReadExtensions` 模块或 `ExtensionId::GitReadOnly`），让「模块级纯挂载」这条自述在全文真正成立。
+
+### 8.3 本轮 P2：5 条文字级，随 Wave 顺手收
+
+| 位置 | 问题 | 修法 |
+| :--- | :--- | :--- |
+| §3.2 `CapabilityModule` trait | `register(&self, assembler: &mut ToolAssembler)` 用的是 `ToolAssembler`，而 §3.2-3 与 Wave 2 全篇用 `AgentAssembler`；两个名字指向同一物，`AssembledCapabilities` 只出现 1 次无定义，`PolicyHook` 出现 2 次无定义 | 统一为 `AgentAssembler`（或反向统一），给 `AssembledCapabilities` / `PolicyHook` 各补一行签名 |
+| §3.2 模块表 | `McpOverlay` 是 14 个 `ModuleId` 之一、矩阵有整行，但模块表里没有对应条目（只在 Step 4 文字中） | 补一行 `McpOverlay` 条目，说明它是「投影期过滤器」而非 primitive 容器 |
+| §4 Wave 1b/3/4a 验收 | `cli_acceptance.rs`、`ponycli_e2e_regression_test.rs`、`tests/prompt_tool_consistency.rs` 三处路径不对；实际分别在 `crates/pony-cli/tests/cli_suite/`、`crates/pony-agent-core/tests/tools_stop_suite/` | 写全路径 |
+| §3.4 `InteractiveRepl` 映射 | REPL 归入 `NonInteractive` 后，`AcpDelegate` / `AskUser` / `PlanMode` 均不再挂载；现网 REPL 是能看到 `acp_delegate` 的（`SessionToolPolicy` 只在 role preset 下生效，CLI 不设） | 在 Wave 4a 验收里显式列「REPL 用户可见工具面变化」，避免被当成回归 bug |
+| §3.2 Step 3 | `model_name` 举例 `"GitLog"` 未说明是否进 `names.rs` 的 `model_visible_tool_name_opt` 表；不进则 telemetry 会把该工具记成 `Run`（`names.rs:334` 的 `unwrap_or("Run")` 兜底） | 补一句「`RecipeExtension` 的 `model_name` 须同时登记 `model_visible_tool_name_opt`，否则 trace 记成 `Run`」 |
+
+### 8.4 为什么判定「可以实施」
+
+1. **机制层没有遗留错误**：H1 的胜者漂移、N2 的双序、N3 的切换点，这三条会让实施直接写错代码的问题都已根治，且修法与代码事实逐条对齐。
+2. **契约层可编译**：`ExecutionPolicy` / `Recipe` / `ModuleId` / `CapabilityModule` / `ToolBinding` 四类签名齐备；`ModuleId` 14 变体与模块表一一对应；`from_descriptors` / `register_composite_handler_with_authority` / `TurnToolView::from_registry` / `validate_descriptor_identity` 全部是真实存在的 API。
+3. **门禁层可执行**：每个 Wave 的验收都指向真实存在的测试文件或脚本（路径笔误不影响定位），observability 口令与 `GATE_BASE` 已写明，红线路径与 `.github/redline-paths.txt` 对得上。
+4. **本轮 3 项 P1 都是「补映射」，不是「改结构」**：M1 加一张三档→配方映射表、M2 补两个文件到变更范围、M3 改一个函数签名。均可在 Wave 1a/2 的第一个 PR 内消化，不构成方案重做。
+
+### 8.5 实施建议顺序（不改方案，只排风险）
+
+1. **Wave 1a 先补 M1 的映射表与 M2 的改动链**（都是文档改动，与 1a 代码同 PR）。
+2. Wave 1a 的核心交付（`ExecutionPolicy` + `remove host_control_available` + Stage-2 归约）本身与 M1/M2 无耦合，可先动。
+3. **Wave 2 开工前落 M3 的签名决定**（`AssemblyContext` vs `Recipe.extensions`），否则 `GitReadModule` 写不下去。
+4. Wave 2 与 Wave 3 之间确实存在中间态，按 ADR Risk 3 的说明接受，不要试图在 Wave 2 里顺手改 `turn_prep.rs`。
+
+### 8.6 复现命令（本轮）
+
+```bash
+git worktree add --detach /tmp/rev3 ad4dfd19 && cd /tmp/rev3
+
+# 8.1 N1/N6：模块表 ↔ tool_ids ↔ builtin_tools 三向双射 + 逐配方无重复
+python3 - <<'EOF'
+import re
+s=open('docs/architecture/ponycli-composable-capability-refactoring-plan.md').read()
+mods={m.group(1):re.findall(r'`(TOOL_[A-Z_]+)`',m.group(2))
+      for m in re.finditer(r'`([A-Za-z]+Module)`\s*\|\s*([^|]*)\|',s)}
+ids=open('crates/pony-protocol/src/tool_contract/tool_ids.rs').read()
+bt=set(re.findall(r'name:\s*(TOOL_[A-Z_]+)',open('crates/pony-protocol/src/tool_contract/schema.rs').read()))
+allv=[t for v in mods.values() for t in v]
+print(len(allv), len(set(allv)), len(bt), sorted(bt-set(allv)), sorted(set(allv)-bt))
+recipes={"interactive_full":['FsRead','FsWrite','GitRead','Shell','AskUser','PlanMode','Goal','Todo','Web','CoreUtility','FullTeamOrchestration','AcpDelegate'],
+ "headless_readonly":['FsRead','GitRead','Goal','CoreUtility','ReadOnlySubagent'],
+ "readonly_auditor":['FsRead','GitRead','CoreUtility']}
+for r,ms in recipes.items():
+    toks=[t for m in ms for t in mods[m+'Module']]
+    print(r,len(toks),"dup=",len(toks)-len(set(toks)))
+EOF
+
+# 8.1 N2：两个序确实不同（所以必须拆两条断言）
+python3 - <<'EOF'
+import re
+t=open('crates/pony-agent-core/tests/tools_stop_suite/tool_surface_order_contract.rs').read()
+ts1=re.findall(r'"([^"]+)"',re.search(r'FROZEN_BUILTIN_SURFACE_ORDER[^=]*=\s*&\[(.*?)\];',t,re.S).group(1))
+g=re.findall(r'\("builtin:([a-z_0-9]+)"',open('crates/pony-agent-core/tests/tools_stop_suite/tool_surface_singularity.rs').read())
+print(len(ts1),len(g),ts1[0],g[0],"same=",ts1==g)
+EOF
+
+# 8.2 M1：full_access 的唯一实际分支 + 5 配方 profile 无 FullAccess
+sed -n '480,486p' crates/pony-tools/src/governed_executor.rs
+grep -n "默认 \`PermissionProfile\`" docs/architecture/ponycli-composable-capability-refactoring-plan.md
+
+# 8.2 M2：策略根硬编码 true + 3 个消费点
+sed -n '413,437p' crates/pony-tools/src/path_permission.rs
+grep -rn "trusted_skill_roots_with_policy" crates/
+
+# 8.2 M3：Recipe 字段与 register 签名（无配方上下文）
+sed -n '/pub struct Recipe {/,/^}/p' docs/architecture/ponycli-composable-capability-refactoring-plan.md
+sed -n '/pub trait CapabilityModule/,/^   }/p' docs/architecture/ponycli-composable-capability-refactoring-plan.md
+
+# 8.3 测试文件真实路径
+find . -name "cli_acceptance.rs" -o -name "prompt_tool_consistency.rs" -o -name "ponycli_e2e_regression_test.rs" | grep -v target
+
+# ADR 门与链接
+bash .agents/skills/write-adr/verify-note.sh .agents/notes/proposed/architecture/2026-12-16-ponycli-composable-capability-refactoring-plan.md
+npm run adr:check
+
+cd - && git worktree remove /tmp/rev3
+```
+
+---
+
 ## 附录：复现命令
 
 ```bash
@@ -359,5 +488,3 @@ EOF
 # 收口
 cd - && git worktree remove /tmp/rev-ponycli
 ```
-
----
