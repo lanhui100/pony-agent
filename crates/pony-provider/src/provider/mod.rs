@@ -1470,7 +1470,7 @@ impl ProviderManager {
         let body = with_anthropic_request_options(
             json!({
                 "model": request.model,
-                "system": anthropic_system_text(&request.input),
+                "system": anthropic_system_payload(&request.input),
                 "messages": messages,
                 "temperature": request.temperature,
                 "max_tokens": request.max_output_tokens,
@@ -1690,7 +1690,7 @@ impl ProviderManager {
         let body = with_anthropic_request_options(
             json!({
                 "model": request.model,
-                "system": anthropic_system_text(&request.input),
+                "system": anthropic_system_payload(&request.input),
                 "messages": anthropic_messages_with_tool_result(request, accumulated_messages, assistant_message, tool_call, tool_result),
                 "temperature": request.temperature,
                 "max_tokens": request.max_output_tokens,
@@ -1799,7 +1799,7 @@ impl ProviderManager {
         let body = with_anthropic_request_options(
             json!({
                 "model": request.model,
-                "system": anthropic_system_text(&request.input),
+                "system": anthropic_system_payload(&request.input),
                 "messages": messages,
                 "temperature": request.temperature,
                 "max_tokens": request.max_output_tokens,
@@ -2495,7 +2495,7 @@ impl ProviderManager {
         let body = with_anthropic_request_options(
             json!({
                 "model": request.model,
-                "system": anthropic_system_text(&request.input),
+                "system": anthropic_system_payload(&request.input),
                 "messages": anthropic_conversation_messages(request),
                 "temperature": request.temperature,
                 "max_tokens": request.max_output_tokens,

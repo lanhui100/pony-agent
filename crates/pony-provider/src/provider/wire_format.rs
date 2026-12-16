@@ -247,6 +247,8 @@ pub fn surface_contract_views(
             .filter(|view| owned_primitives.contains(&view.execution_primitive.as_str()))
             .collect()
     };
+    // 外部/MCP 工具按名称字典序稳定排序，防止并发注册顺序漂移击穿 Prompt Cache 前缀。
+    external_views.sort_by(|a, b| a.name.cmp(&b.name));
     let mut seen_names: std::collections::HashSet<String> =
         views.iter().map(|view| view.name.clone()).collect();
     for view in external_views {
@@ -296,7 +298,7 @@ pub(super) fn openai_tools_payload(tools: &[ToolDefinition]) -> Vec<Value> {
 pub(super) fn anthropic_tools_payload(tools: &[ToolDefinition]) -> Vec<Value> {
     let contract_views = surface_contract_views(tools);
 
-    contract_views
+    let mut payload: Vec<Value> = contract_views
         .iter()
         .map(|tool| {
             json!({
@@ -305,7 +307,12 @@ pub(super) fn anthropic_tools_payload(tools: &[ToolDefinition]) -> Vec<Value> {
                 "input_schema": tool.input_schema.clone()
             })
         })
-        .collect()
+        .collect();
+    // 在工具列表末尾放置 ephemeral cache_control 断点，启用 Anthropic Tools 级 Prompt Caching。
+    if let Some(last) = payload.last_mut().and_then(Value::as_object_mut) {
+        last.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+    }
+    payload
 }
 
 pub(super) fn provider_tool_contract_views(
