@@ -1,6 +1,6 @@
 # Pony Agent 组合式能力装配与零阻断 CLI 增量重构方案
 
-- **状态**：Proposed（已完成双路对抗自审与外部实查审阅 `docs/audit/ponycli-capability-plan-review-2026-12-16.md` 全量修订，待人工批准；结论基于源码核查与人工审阅，落地以各 Wave 机械门禁为准）
+- **状态**：Proposed（已完成双路对抗自审与两轮外部实查审阅 `docs/audit/ponycli-capability-plan-review-2026-12-16.md` 全量收敛修订，待人工批准；结论基于源码核查与人工审阅，落地以各 Wave 机械门禁为准）
 - **日期**：2026-12-16
 - **目标范围**：`pony-protocol`、`pony-tools`、`pony-agent-core`、`pony-cli`、`pony-tui`、`src-tauri`、`scripts/pr-review.mjs`
 - **关联文档**：拟议 ADR [`2026-12-16-ponycli-composable-capability-refactoring-plan.md`](../../.agents/notes/proposed/architecture/2026-12-16-ponycli-composable-capability-refactoring-plan.md) · 审阅记录 [`ponycli-capability-plan-review-2026-12-16.md`](../audit/ponycli-capability-plan-review-2026-12-16.md)
@@ -38,8 +38,8 @@
 
 借鉴 DeepSeek Harness（DSH）的**空内核 + 垂直能力包 + 组合根做加法装配**思想，结合 Rust 静态类型、Workspace 分层与既有门禁约束，确立 7 条不可违背的架构不变量：
 
-1. **静态边界装配期消灭（Zero-Load Principle）**：由 Agent 形态与启动参数静态决定的禁用能力（如无头下的 `ask_user` / `echo_input` / `plan_control`、只读下的 `workspace_write_file` / `workspace_edit_file` / `workspace_run_command` / `acp_delegate`、无头未预授权的审批型 MCP 工具），**在装配期根本不加载**——不进实例级 `ToolRegistrySnapshot`、不进发给模型的 `ToolDefinition`、不进 `CapabilityRegistry` 可见面与 `LocalTurnPlanner`、不进实例级 System Prompt、不注册 Handler。0 Token 浪费、0 额外轮次。
-2. **先全量定胜者、后子集裁剪（Anti-Winner-Drift Invariant）**：`ToolRegistrySnapshot::from_builtin_definitions` 会按传入集合重算多对一产品名胜者与 `ToolExposure`（`contract.rs:271-311`），若直接向其传子集会导致被裁产品名静默漂移到低优先级 primitive（如不挂 `workspace_run_command` 时 `time_now` 顶替产品名 `Run`）。因此装配算法**必须先从全量 47 项 `ToolRegistrySnapshot::builtin()` 定好 winner / exposure / 槽位序，再按挂载集合过滤 descriptors 并经 `ToolRegistrySnapshot::from_descriptors(snapshot_id, ...)` 构造实例快照**。
+1. **静态边界装配期消灭（Zero-Load Principle）**：由 Agent 形态与启动参数静态决定的禁用能力（如无头下的 `ask_user` / `echo_input` / `plan_control`、只读下的 `workspace_write_file` / `workspace_edit_file` / `workspace_run_command` / `todo_write` / `acp_delegate`、无头未预授权的审批型 MCP 工具），**在装配期根本不加载**——不进实例级 `ToolRegistrySnapshot`、不进发给模型的 `ToolDefinition`（Wave 3 切换）、不进 `CapabilityRegistry` 可见面与 `LocalTurnPlanner`、不进实例级 System Prompt、不注册 Handler。0 Token 浪费、0 额外轮次。
+2. **先全量定胜者、后子集裁剪（Anti-Winner-Drift Invariant）**：`ToolRegistrySnapshot::from_builtin_definitions` 会按传入集合重算多对一产品名胜者与 `ToolExposure`（`contract.rs:271-311`），若直接向其传子集会导致被裁产品名静默漂移到低优先级 primitive（如不挂 `workspace_run_command` 时 `time_now` 顶替产品名 `Run`）。因此装配算法**必须先从全量 47 项 `ToolRegistrySnapshot::builtin()` 定好 winner / exposure / 槽位序，再按挂载集合过滤 descriptors 并经 `ToolRegistrySnapshot::from_descriptors(snapshot_id, ...)` 构造实例快照**，同时在装配期校验跨模块 primitive 唯一性（防重复注册）。
 3. **动态边界策略注入 + 单调求交门禁（Monotonic Gate Intersection）**：仅对已加载工具的**参数相关动态边界**（如 `workspace_read_file` 越界读路径、`ToolRule::Ask`）保留运行期守卫；Stage-1 所有规则采用**单调收紧求交**（绝不允许白名单提前短路绕过只读/路径/Plan/Deny 门禁），Stage-2 在 `PolicyEngine::evaluate_with_context` **返回前**（早于 `child_dispatch.rs:175` preflight）将 `NonInteractive` 下的 `ApprovalRequired | WaitingHost` 折叠为 `PermissionVerdict::Deny`（单子项失败不影响 `workspace_batch` 同批合法只读子项）。
 4. **Crate 分层零倒挂与存储/线缆兼容不变量**：
    - 严格保持 `pony-protocol` → `pony-tools` → `pony-agent-core` → `pony-cli`/`pony-tui`/`src-tauri` 单向依赖，绝不让 `pony-protocol` 反向依赖 `pony-tools`；
@@ -95,13 +95,14 @@
    pub enum ToolBinding {
        /// 标准内建 primitive handler（绑定到 ToolRouter 或专用 handler）
        Primitive { primitive: &'static str, handler: Arc<dyn PrimitiveToolHandler> },
-       /// 复合工具（workspace_batch / workspace_gather_context），经 register_composite_handler_with_authority 注册，authority 由装配器注入的共享 AuthorizeStore/PolicyEngine 提供
+       /// 复合工具（workspace_batch / workspace_gather_context），经 register_composite_handler_with_authority 注册；
+       /// 子工具只读权限集由装配器从当前已挂载 active_primitives ∩ READ_ONLY_PRIMITIVES 动态派生，不再使用静态写死切片
        Composite { primitive: &'static str },
        /// 延迟/注册表托管工具：不注册 composite handler；
        /// - TOOL_MCP_RESOURCE_READ 走既有 mcp_resource_read_deferred_handler（tools/mod.rs:256）；
        /// - TOOL_TOOL_SEARCH 走 tool_search_deferred_handler（tools/mod.rs:257）并在 agent-core tool_exec.rs:344 拦截。
        DeferredBuiltIn { primitive: &'static str },
-       /// Recipe 专属扩展工具（不进 47 项内建冻结表；装配期校验不与任何内建产品名或内部 canonical 名冲突，避免被 wire_format.rs:210-223 / 326 静默丢弃）
+       /// Recipe 专属扩展工具（不进 47 项内建冻结表；须遵守 contract.rs:557-600 的 Dynamic 身份规范）
        RecipeExtension { descriptor: ToolDescriptor, handler: Arc<dyn PrimitiveToolHandler> },
    }
 
@@ -112,18 +113,19 @@
        fn policy_hooks(&self) -> Vec<Arc<dyn PolicyHook>> { Vec::new() }
    }
    ```
-2. **内建垂直能力包清单（统一使用 `TOOL_*` 常量名 + 模型可见名，杜绝虚构或混层命名）**
+2. **内建垂直能力包清单（统一使用 `TOOL_*` 常量名 + 模型可见名；`interactive_full` 覆盖全部 47 项无重叠）**
    - 位于 `pony-tools/src/capabilities/`：
 
    | 模块 | 包含 primitive（`tool_ids.rs` 常量） | 模型可见名 / 说明 |
    | :--- | :--- | :--- |
-   | `FsReadModule` | `TOOL_WORKSPACE_READ_FILE`, `TOOL_WORKSPACE_READ_FILE_SEGMENT`, `TOOL_WORKSPACE_GATHER_CONTEXT`, `TOOL_WORKSPACE_LIST_FILES`, `TOOL_WORKSPACE_PATH_INFO`, `TOOL_WORKSPACE_SEARCH_TEXT`, `TOOL_WORKSPACE_GLOB_FILES`, `TOOL_FUZZY_FILE_SEARCH`, `TOOL_WORKSPACE_READ_DOCUMENT`, `TOOL_VIEW_IMAGE`, `TOOL_SPILL_READ`, `TOOL_WORKSPACE_BATCH` | `Read`, `List`, `Search`, `Glob`, `FuzzySearch`, `ReadDocument`, `ViewImage`, `SpillRead`, `Batch`（含 `PathGuardHook`，透传 `allow_global_skill_symlink_escape`） |
+   | `FsReadModule` | `TOOL_WORKSPACE_READ_FILE`, `TOOL_WORKSPACE_READ_FILE_SEGMENT`, `TOOL_WORKSPACE_GATHER_CONTEXT`, `TOOL_WORKSPACE_LIST_FILES`, `TOOL_WORKSPACE_PATH_INFO`, `TOOL_WORKSPACE_SEARCH_TEXT`, `TOOL_WORKSPACE_GLOB_FILES`, `TOOL_FUZZY_FILE_SEARCH`, `TOOL_WORKSPACE_READ_DOCUMENT`, `TOOL_VIEW_IMAGE`, `TOOL_SPILL_READ`, `TOOL_WORKSPACE_BATCH` | `Read`, `List`, `Search`, `Glob`, `FuzzySearch`, `ReadDocument`, `ViewImage`, `SpillRead`, `Batch`（含 `PathGuardHook`，透传 `allow_global_skill_symlink_escape`；复合工具子权限集按已挂载 `active_primitives ∩ READ_ONLY_PRIMITIVES` 动态派生） |
    | `FsWriteModule` | `TOOL_WORKSPACE_WRITE_FILE`, `TOOL_WORKSPACE_EDIT_FILE` | `Write`, `Edit` |
-   | `GitReadModule` | 收编 `TOOL_GIT_DIFF_REMOTE`；可选只读子命令（`log`/`show`/`status`/`rev-parse`/`merge-base`）以 `ToolBinding::RecipeExtension` 仅在 `headless_readonly` 挂载 | `GitDiff` + 扩展只读 Git 工具（无 shell 直调 `Command::new("git").args(...)`，封禁 `--output`/`--ext-diff`/`-c`/`--exec-path`/`--git-dir`/`--work-tree`，拒绝 `-` 前缀 ref 并在路径前插 `--`，清理 `GIT_EXTERNAL_DIFF`/`GIT_PAGER`/`GIT_CONFIG_PARAMETERS`/`GIT_CONFIG_COUNT`） |
+   | `GitReadModule` | 收编 `TOOL_GIT_DIFF_REMOTE`；可选只读子命令（`log`/`show`/`status`/`rev-parse`/`merge-base`）以 `ToolBinding::RecipeExtension` 仅在 `headless_readonly` / `readonly_auditor` 挂载 | `GitDiff` + 扩展只读 Git 工具（无 shell 直调 `Command::new("git").args(...)`，封禁 `--output`/`--ext-diff`/`-c`/`--exec-path`/`--git-dir`/`--work-tree`，拒绝 `-` 前缀 ref 并在路径前插 `--`，清理 `GIT_EXTERNAL_DIFF`/`GIT_PAGER`/`GIT_CONFIG_PARAMETERS`/`GIT_CONFIG_COUNT`） |
    | `ShellModule` | `TOOL_WORKSPACE_RUN_COMMAND`, `TOOL_JOB_START`, `TOOL_JOB_OUTPUT`, `TOOL_JOB_KILL`, `TOOL_JOB_LIST` | `Run`, `JobStart`, `JobOutput`, `JobKill`, `JobList`（含沙箱与破坏性命令守卫） |
    | `AskUserModule` | `TOOL_ASK_USER`, `TOOL_ECHO_INPUT` | 产品名 `Ask`（主胜者 `ask_user`；仅 `Interactive` 宿主挂载） |
    | `PlanModeModule` | `TOOL_PLAN_CONTROL` | `ExitPlanMode` + Plan 写门禁钩子（仅 `Interactive` 宿主挂载） |
-   | `GoalTodoModule` | `TOOL_TODO_WRITE`, `TOOL_TODO_LIST`, `TOOL_CREATE_GOAL`, `TOOL_GET_GOAL`, `TOOL_UPDATE_GOAL` | `TodoWrite`, `TodoList`, `CreateGoal`, `GetGoal`, `UpdateGoal` |
+   | `GoalModule` | `TOOL_CREATE_GOAL`, `TOOL_GET_GOAL`, `TOOL_UPDATE_GOAL` | `CreateGoal`, `GetGoal`, `UpdateGoal`（只读模式下允许作为审查锚点） |
+   | `TodoModule` | `TOOL_TODO_WRITE`, `TOOL_TODO_LIST` | `TodoWrite`, `TodoList`（因 `TOOL_TODO_WRITE` 为 `ToolKind::Write`（`names.rs:379`），独立拆分后在 `ReadOnly` 配方中物理不挂载，严守 Zero-Load 原则） |
    | `WebModule` | `TOOL_WEB_FETCH_URL`, `TOOL_WEB_SEARCH_QUERY` | `WebFetch`, `WebSearch` |
    | `CoreUtilityModule` | `TOOL_TIME_NOW`, `TOOL_PRESENT`, `TOOL_SKILL_LOAD`, `TOOL_MCP_RESOURCE_READ`, `TOOL_TOOL_SEARCH` | `TimeNow`（Internal，非 `Run` 胜者）, `Present`, `SkillLoad`, `McpResourceRead`, `ToolSearch` |
 
@@ -131,15 +133,24 @@
 
    | 模块 | 包含 primitive（`tool_ids.rs` 常量） | 说明 |
    | :--- | :--- | :--- |
-   | `ReadOnlySubagentModule` | `TOOL_SUBAGENT` | 强制经 `narrow()` 锁定为 `ReadOnly + NonInteractive`，专供 `headless_readonly` / `pr-review.mjs:459` 并行复核 |
-   | `FullTeamOrchestrationModule` | `TOOL_SUBAGENT`, `TOOL_WORKFLOW`, `TOOL_SPAWN_TEAMMATE`, `TOOL_LIST_AGENTS`, `TOOL_SEND_MESSAGE`, `TOOL_INTERRUPT_AGENT`, `TOOL_DRAIN_INBOX`, `TOOL_TEAM_TASK_CREATE`, `TOOL_TEAM_TASK_UPDATE`, `TOOL_TEAM_TASK_LIST`, `TOOL_TEAM_TASK_GET`, `TOOL_ACP_DELEGATE` | `ReadOnly` 下不挂载 `TOOL_ACP_DELEGATE`；`NonInteractive` 下为 `runtime/mod.rs:541-547` 注入 `FailClosedPermissionHandler`；`acp_delegate` 的 `capabilities_hint.{fs,terminal}` 与父 `ExecutionPolicy` 求交 |
+   | `ReadOnlySubagentModule` | `TOOL_SUBAGENT` | 强制经 `narrow()` 锁定为 `ReadOnly + NonInteractive`，专供 `headless_readonly` / `pr-review.mjs:459` 并行复核；与 `FullTeamOrchestrationModule` 互斥 |
+   | `FullTeamOrchestrationModule` | `TOOL_SUBAGENT`, `TOOL_WORKFLOW`, `TOOL_SPAWN_TEAMMATE`, `TOOL_LIST_AGENTS`, `TOOL_SEND_MESSAGE`, `TOOL_INTERRUPT_AGENT`, `TOOL_DRAIN_INBOX`, `TOOL_TEAM_TASK_CREATE`, `TOOL_TEAM_TASK_UPDATE`, `TOOL_TEAM_TASK_LIST`, `TOOL_TEAM_TASK_GET` | 11 项编排原语（不含 `TOOL_ACP_DELEGATE`）；所有派生链强制 `parent_policy.narrow(&child_policy)` |
+   | `AcpDelegateModule` | `TOOL_ACP_DELEGATE` | 独立拆出以对齐模块级挂载粒度；仅 `interactive_full` 默认挂载；`NonInteractive` 下为 `runtime/mod.rs:541-547` 注入 `FailClosedPermissionHandler`；`capabilities_hint.{fs,terminal}` 强制与父 `ExecutionPolicy` 求交 |
 
-3. **`AgentAssembler` 装配算法与 `AssembledCapabilities`（修复 H1 + §三-b + MCP 全局通道边界）**
-   - **Step 1（全量定胜者，绝不重算）**：读取全量 47 项 `full_snapshot = ToolRegistrySnapshot::builtin()`（保留每个 primitive 的权威 `model_name`、`exposure` 与 `slot` 顺序）。
-   - **Step 2（集合裁剪）**：仅保留挂载模块声明的内建 primitive 集合对应的 descriptors（保持原有相对顺序），**绝不再调 `from_builtin_definitions(subset)`**，从根源杜绝 `time_now` 顶替 `Run` 等产品名静默漂移。
-   - **Step 3（扩展工具接入与快照 ID）**：校验每个 `RecipeExtension` 的 `model_name` 不与 47 项内建产品名或内部 canonical 名冲突，按 `(source_id, model_name)` 追加于过滤后的 descriptors 尾部，使用 `ToolRegistrySnapshot::from_descriptors(format!("recipe:{}@v1", recipe.id), descriptors)` 生成实例级快照；配套由 `TurnToolView::from_registry(&snapshot)` 派生既有授权面（不改动 `TurnToolView` 结构体本身）。
+3. **`AgentAssembler` 装配算法与 `AssembledCapabilities`（修复 H1、N1、N5、N7 + MCP 全局通道边界）**
+   - **Step 1（全量定胜者，绝不重算）**：读取全量 47 项 `full_snapshot = ToolRegistrySnapshot::builtin()`（保留每个 primitive 的权威 `model_name`、`exposure` 与 `slot` 顺序），同时保留 `builtin_tools()` 的定义序用于生成模型工具面 `Vec<ToolDefinition>`。
+   - **Step 2（跨模块唯一性校验 + 集合裁剪）**：
+     - 收集所有挂载模块声明的内建 primitive 集合，**在装配期强制校验跨模块无重复 primitive**（防止同时挂载 `ReadOnlySubagent` 与 `FullTeamOrchestration` 触发 `contract.rs:378-383` 的 `"tool registry contains duplicate descriptor id"` 硬错）；
+     - 仅保留挂载集合对应的 descriptors（保持原槽位相对顺序），**绝不再调 `from_builtin_definitions(subset)`**，从根源杜绝 `time_now` 顶替 `Run` 等产品名静默漂移；
+     - 为 `ToolBinding::Composite`（`workspace_batch` / `workspace_gather_context`）按 `active_primitives ∩ READ_ONLY_PRIMITIVES`（`governed_executor.rs:56-64`）动态派生复合子权限集并传给 `register_composite_handler_with_authority`。
+   - **Step 3（扩展工具身份规范与快照 ID）**：每个 `RecipeExtension` 必须符合 `contract.rs:557-600`（`validate_descriptor_identity`）规范：
+     - `source = ToolDescriptorSource::Dynamic`
+     - `descriptor_id = "dynamic:git_read:<subcmd>"`（如 `"dynamic:git_read:log"`）
+     - `handler_provenance.source_id = "recipe-extension:git-read"`（显式非 `"builtin-tools"`）
+     - `model_name`（如 `"GitLog"`）在装配期校验不与 47 项内建产品名、内部 canonical 名及保留别名（`is_reserved_builtin_alias`，`contract.rs:633`）冲突；
+     - 按 `(source_id, model_name)` 追加于过滤后的 descriptors 尾部，使用 `ToolRegistrySnapshot::from_descriptors(format!("recipe:{}@v1", recipe.id), descriptors)` 生成实例级快照；配套由 `TurnToolView::from_registry(&snapshot)` 派生既有授权面（不改动 `TurnToolView` 结构体本身）。
    - **Step 4（`McpOverlay` 投影期过滤，保留进程级全局通道）**：`install_mcp_tool_channel`（`mcp_config.rs:1209-1215`）继续作为进程级共享单例供多实例（TUI + subagent + teammate）复用；**过滤发生在每个实例的投影期而非安装期**。`HostControlPlane::load_mcp_sources`（`capability_commands.rs:113-128`）更新全局通道后，各实例的 `McpOverlay` 按自身 `ExecutionPolicy` 投影外部工具（`NonInteractive` 下跳过未预授权且 `requires_approval == true` 的工具），通过 `swap_tool_surface` 原子刷新实例视图。
-   - **Step 5（轮初冻结 `TurnCapabilitySnapshot`）**：`prepare_turn` 轮初一次性冻结不可变 `TurnCapabilitySnapshot`（新命名，不与 `pony_protocol::tool_contract::TurnToolView` 冲突），内含 `model_tools`、`active_primitives`、`tool_surface_is_dynamic`、`rendered_base_prompt: Arc<str>`、`rendered_team_policy: Option<Arc<str>>`，同时透传给主对话与 Prefix-Fork `CompactionPrefixContext`。
+   - **Step 5（轮初冻结 `TurnCapabilitySnapshot`）**：`prepare_turn` 轮初一次性冻结不可变 `TurnCapabilitySnapshot`（新命名，不与 `pony_protocol::tool_contract::TurnToolView` 冲突），内含 `model_tools`（定义序）、`active_primitives`、`tool_surface_is_dynamic`、`rendered_base_prompt: Arc<str>`、`rendered_team_policy: Option<Arc<str>>`，同时透传给主对话与 Prefix-Fork `CompactionPrefixContext`。
 
 4. **两段式 `PolicyEngine`（单调求交 + 返回前归约）**
    - **Stage-1（单调求交，无提前短路 Allow）**：
@@ -157,7 +168,7 @@
 
 ### 3.3 `pony-agent-core`：`Recipe` 契约、实例级 Prompt 与多消费点收口
 
-#### 3.3.1 `Recipe` 契约定义与 5 配方 × 模块对照矩阵（新增，修复 H2）
+#### 3.3.1 `Recipe` 契约定义与 5 配方 × 模块对照矩阵（模块级纯挂载，无行内特例）
 
 在 `crates/pony-agent-core/src/agent/recipes.rs` 定义显式可编译契约：
 
@@ -170,11 +181,13 @@ pub enum ModuleId {
     Shell,
     AskUser,
     PlanMode,
-    GoalTodo,
+    Goal,
+    Todo,
     Web,
     CoreUtility,
     ReadOnlySubagent,
     FullTeamOrchestration,
+    AcpDelegate,
     McpOverlay,
 }
 
@@ -186,7 +199,7 @@ pub struct Recipe {
 }
 ```
 
-5 个标准配方与模块挂载矩阵（`✓` 挂载 · `—` 物理不加载）：
+5 个标准配方与模块挂载矩阵（`✓` 挂载 · `—` 物理不加载；`interactive_full` 共挂载 47 项内建 primitive，零重叠）：
 
 | 模块 (`ModuleId`) | `interactive_full` (Desktop/TUI/Server) | `headless_readonly` (CLI 只读 / PR Review) | `headless_workspace_write` (CLI 自动修复) | `background_worker` (后台子智能体) | `readonly_auditor` (只读审计子智能体) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -196,11 +209,13 @@ pub struct Recipe {
 | `Shell` | ✓ | — | ✓ | ✓ | — |
 | `AskUser` | ✓ | — | — | — | — |
 | `PlanMode` | ✓ | — | — | — | — |
-| `GoalTodo` | ✓ | ✓ | ✓ | ✓ | — |
+| `Goal` | ✓ | ✓ | ✓ | ✓ | — |
+| `Todo` | ✓ | — | ✓ | ✓ | — |
 | `Web` | ✓ | — | ✓ | ✓ | — |
 | `CoreUtility` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `ReadOnlySubagent` | — | ✓ | — | — | — |
-| `FullTeamOrchestration` | ✓ | — | ✓ (不含 `acp_delegate` 写提权) | — | — |
+| `FullTeamOrchestration` | ✓ | — | ✓ | — | — |
+| `AcpDelegate` | ✓ | — | — | — | — |
 | `McpOverlay` | ✓ | ✓ (仅免审批只读) | ✓ (仅免审批) | ✓ (仅免审批) | — |
 | **默认 `HostInteraction`** | `Interactive` | `NonInteractive` | `NonInteractive` | `NonInteractive` | `NonInteractive` |
 | **默认 `PermissionProfile`** | `WorkspaceWrite` | `ReadOnly` | `WorkspaceWrite` | `WorkspaceWrite` | `ReadOnly` |
@@ -218,6 +233,7 @@ pub struct Recipe {
    - 先将 `stable_compaction_prefix` 等辅助函数从 `crates/pony-agent-core/src/agent/context.rs`（当前 2995 行）拆出至新文件 `agent/context_compaction_prefix.rs`，确保 `context.rs` 净减行，远离 3000 行 `size:check` 红线。
    - `CompactionPrefixContext`（`compaction_ops.rs:50`）与 `build_layered_turn_context` 统一消费轮初冻结的 `TurnCapabilitySnapshot`，保证主对话与 Prefix-Fork 压缩逐字节一致。
 3. **补齐双轨消费点与子会话单调收紧**
+   - `turn_prep.rs:319` 在 Wave 3 切换为读取 `TurnCapabilitySnapshot.model_tools`（不再直读全局 `surface_tool_definitions()`），使模型可见工具面与实例级 `ToolRegistrySnapshot` 彻底统一；
    - `CapabilityRegistry` 的 `ToolSearch`（`tool_exec.rs:344-363, 541-600`）与 `list_skills_for_planner`（`turn_prep.rs:324-340`）以 `TurnCapabilitySnapshot.active_primitives` + `ExecutionPolicy` 做交集过滤；
    - `LocalTurnPlanner`（`planner.rs:84-89, 243-320`）接入 `active_primitives`，未装配工具不得本地合成调用；
    - 将 `ExecutionPolicy` 穿透 `SubagentRunRequest`、`SubagentWorkerSpec`、`TeamState`、`execute_workflow` 与 `execute_acp_delegate`（`capabilities_hint` 与父 policy 求交），无条件执行 `parent_policy.narrow(&child_policy)`；
@@ -242,30 +258,32 @@ pub struct Recipe {
 
 > **全局治理与回滚不变量**：
 > 1. **零存储/线缆破坏**：不改动 `crates/pony-storage` 表结构与 `PendingControlRequest` / `cli-sessions.json` 格式，`DispatchContext` 新增字段全用 `#[serde(default, skip_serializing_if = "Option::is_none")]` 并跑 `npm run contract:check`，任意 Wave 可独立 `git revert`。
-> 2. **可观测性声明与留痕**：Wave 1a 开工时按规范创建 `backlog/log/<批次>.jsonl` 任务单；凡触及 CLI 参数、MCP 过滤、策略判定或工具面裁剪的 Wave，须同步更新 `docs/observability.yaml` 四维归属并通过 `node scripts/observability/gate.mjs`。
-> 3. **红线人工合入**：命中 `.github/redline-paths.txt` 的 Wave 均明确标注，走人工确认合入（不走 auto-merge）。
+> 2. **可观测性声明、审批令牌与 `GATE_BASE`**：Wave 1a 开工时按规范创建 `backlog/log/<批次>.jsonl` 任务单；凡触及 CLI 参数、MCP 过滤、策略判定或工具面裁剪的 Wave，须同步更新 `docs/observability.yaml` 四维归属，**修改 `docs/observability.yaml` 的 commit message 必须包含 `[decl-change-approved]`**（`scripts/observability/gate.mjs:41` 强制校验，否则 exit 2），并执行 `GATE_BASE=origin/main node scripts/observability/gate.mjs`（避免本地多提交分支未设 `GATE_BASE` 时退回 `HEAD~1` 产生假绿）。
+> 3. **红线人工合入与中间过渡态**：命中 `.github/redline-paths.txt` 的 Wave 均明确标注，走人工确认合入（不走 auto-merge）。Wave 2 合入后至 Wave 3 合入前存在短暂中间态——Dispatcher 快照已物理剔除禁用工具，但 `turn_prep.rs:319` 尚未切换至 `TurnCapabilitySnapshot`，模型输入面仍沿用旧全量列表；Wave 3 合入后彻底对齐。
 
 | Wave | 核心交付 | 变更范围 & 红线标注 | 验收门禁 |
 | :--- | :--- | :--- | :--- |
-| **Wave 1a：契约与归约底座（Review 止血核心）** | 1. `pony-protocol` 新增 `ExecutionPolicy` / `HostInteraction` / `PermissionProfile`（`headless::PermissionMode` 设为类型别名）/ `ExecutionBudget`（保留 `max_tool_hops` 与 `max_tool_followups` 双字段）及 `narrow()`；<br>2. 移除 `runtime/mod.rs:534` 与 `pony-tui/bootstrap.rs:183` 硬编码；<br>3. `PolicyEngine` 落地 Stage-1 单调求交 + Stage-2 返回前归约（含 `TOOL_PLAN_CONTROL` 无头拒绝与 `FailClosedPermissionHandler`）。 | `pony-protocol`、`pony-tools`、`pony-agent-core`、`pony-tui`、`docs/observability.yaml`<br>**红线命中**：`**/governed_executor*`（需人工确认合并） | 1. 属性测试：`NonInteractive` 下遍历全工具/越界读/`ToolRule::Ask`/`ExitPlanMode`/`workspace_batch` 混合越界读，`turn:suspended` 与 `PendingControlRequest` 恒为 0；<br>2. `headless_contract.rs`、`npm run contract:check`、`node scripts/observability/gate.mjs` 全绿。 |
-| **Wave 1b：`ponycli` 入口解耦与接入 `NonInteractive`** | 1. 新增 `CliInvocationMode`，修 `main.rs:253`（PTY 卡死）与 `main.rs:2505`（`-p`+pipe 死锁）；<br>2. `Headless` / `InteractiveRepl` 注入 `NonInteractive`，`serve` / `acp_server` 保持 `Interactive`；<br>3. `pr-review.mjs` 用既有 `--permission-mode deny` 直接生效零阻断。 | `crates/pony-cli/`、`docs/observability.yaml`<br>**红线命中**：无 | `p2_a_http_sse_server`、`p2_b_acp_server`、`cli_acceptance.rs` 全绿；新增 PTY+`-p` 缺 Key 立即 exit 3、`-p`+未关闭 pipe 不阻塞测试；`node scripts/observability/gate.mjs` 通过。 |
-| **Wave 2：垂直能力包、`AgentAssembler`、`Recipe` 与子会话继承** | 1. `pony-tools/src/capabilities/` 建立 `CapabilityModule`（`Primitive`/`Composite`/`DeferredBuiltIn`/`RecipeExtension`）与 `AgentAssembler`（**先全量 47 项定 winner/exposure，后子集裁剪 + `from_descriptors(recipe_snapshot_id)`**）；<br>2. 垂直拆出 §3.2 全部模块（含无 shell 直调且清洗参数/环境变量的 `GitReadModule`、投影期过滤的 `McpOverlay`）；<br>3. `pony-agent-core` 落地 `recipes.rs`（5 配方）、`ReadOnlySubagentModule` / `FullTeamOrchestrationModule`，并贯通子智能体/队友/`workflow`/`acp_delegate` 的 `narrow()` 继承（移除 `subagent_runtime.rs:1541` 硬编码 `None`）。 | `pony-tools/src/capabilities/`、`pony-agent-core/src/agent/{capabilities/, recipes.rs, subagent_runtime.rs, orchestration.rs, tools_orchestration.rs}`、`governed_executor.rs`、`docs/observability.yaml`<br>**红线命中**：`**/governed_executor*`、`**/path_permission*`（需人工确认合并） | 1. **全量锚定门禁**：`AgentAssembler::assemble(Recipe::interactive_full)` 输出与 **TS1 `FROZEN_BUILTIN_SURFACE_ORDER` 47 项逐项含序相等**且匹配 `tool_surface_singularity.rs` Golden Hash（不再仅测旧壳函数）；<br>2. **子集防漂移门禁（H1）**：遍历全部 5 个 `Recipe`，断言任意存活产品名的 winner primitive 与全量 47 项一致（如 `headless_readonly` 绝不出现 `Run -> time_now`），且禁用工具物理不存在；<br>3. `GitReadModule` 注入对抗测试、`scripts/check-crate-layering.mjs`、`node scripts/observability/gate.mjs` 全绿。 |
-| **Wave 3：实例级 Prompt、双轨消费点与 KV Cache 对齐** | 1. 先从 `context.rs` 拆出 `context_compaction_prefix.rs`（净减行）；<br>2. `prompt_contract.rs` 新增 `render_system_prompt_for`（统一 `visible()` 至 `active_primitives`、未装配不 panic、含空段兜底），覆盖 `workspace_hotloader.rs:1683`；`TEAM_POLICY_TEMPLATE` 仅受 `FullTeamOrchestration` 门控，`ReadOnlySubagent` 用独立指引；<br>3. `turn_prep.rs` 轮初冻结 `TurnCapabilitySnapshot`（不动 `TurnToolView`）透传主对话与 `CompactionPrefixContext`；<br>4. `CapabilityRegistry`（`ToolSearch` / `planner_skills`）与 `LocalTurnPlanner` 接入 `active_primitives` 交集过滤。 | `pony-tools/src/tools/prompt_contract.rs`、`workspace_hotloader.rs`、`pony-agent-core/src/agent/{context.rs, context_compaction_prefix.rs, planner.rs, runtime/{turn_prep.rs, compaction_ops.rs, tool_exec.rs}}`<br>**红线命中**：无 | 1. `tests/prompt_tool_consistency.rs`（PT1–PT6）、`context.rs:2829`（4309 字节断言）、`wave25_capability_honesty_test.rs` 全绿；<br>2. `size:check` 通过且 `context.rs` 行数净降；<br>3. 无头只读 Agent 主对话与 Prefix-Fork `stable_input_prefix` / 工具列表逐字节一致，无悬空标题。 |
-| **Wave 4a：`ponycli` 配方切换与新参数上线** | 1. `ponycli` 组合根全面切换至 5 标准 `Recipe`；<br>2. 上线 `--non-interactive`、`--allowed-tools`、`--disallowed-tools`、`--max-tool-hops`（同提交更新 `docs/contracts/env-vars.json` 与 `docs/observability.yaml`，100% 兼容旧 `--permission-mode deny`）。 | `crates/pony-cli/`、`docs/contracts/env-vars.json`、`docs/observability.yaml`<br>**红线命中**：无 | `cli_acceptance.rs`、`ponycli_e2e_regression_test.rs`、`node scripts/observability/gate.mjs` 全绿；新增无头只读并行 `subagent` 端到端测试。 |
+| **Wave 1a：契约与归约底座（Review 止血核心）** | 1. `pony-protocol` 新增 `ExecutionPolicy` / `HostInteraction` / `PermissionProfile`（`headless::PermissionMode` 设为类型别名）/ `ExecutionBudget`（保留 `max_tool_hops` 与 `max_tool_followups` 双字段）及 `narrow()`；<br>2. 移除 `runtime/mod.rs:534` 与 `pony-tui/bootstrap.rs:183` 硬编码；<br>3. `PolicyEngine` 落地 Stage-1 单调求交 + Stage-2 返回前归约（含 `TOOL_PLAN_CONTROL` 无头拒绝与 `FailClosedPermissionHandler`）。 | `pony-protocol`、`pony-tools`、`pony-agent-core`、`pony-tui`、`docs/observability.yaml`<br>**红线命中**：`**/governed_executor*`（需人工确认合并） | 1. 属性测试：`NonInteractive` 下遍历全工具/越界读/`ToolRule::Ask`/`ExitPlanMode`/`workspace_batch` 混合越界读，`turn:suspended` 与 `PendingControlRequest` 恒为 0；<br>2. `headless_contract.rs`、`npm run contract:check`、`GATE_BASE=origin/main node scripts/observability/gate.mjs`（含 `[decl-change-approved]`）全绿。 |
+| **Wave 1b：`ponycli` 入口解耦与接入 `NonInteractive`** | 1. 新增 `CliInvocationMode`，修 `main.rs:253`（PTY 卡死）与 `main.rs:2505`（`-p`+pipe 死锁）；<br>2. `Headless` / `InteractiveRepl` 注入 `NonInteractive`，`serve` / `acp_server` 保持 `Interactive`；<br>3. `pr-review.mjs` 用既有 `--permission-mode deny` 直接生效零阻断。 | `crates/pony-cli/`、`docs/observability.yaml`<br>**红线命中**：无 | `p2_a_http_sse_server`、`p2_b_acp_server`、`cli_acceptance.rs` 全绿；新增 PTY+`-p` 缺 Key 立即 exit 3、`-p`+未关闭 pipe 不阻塞测试；`GATE_BASE=origin/main node scripts/observability/gate.mjs` 通过。 |
+| **Wave 2：垂直能力包、`AgentAssembler`、`Recipe` 与子会话继承** | 1. `pony-tools/src/capabilities/` 建立 `CapabilityModule`（`Primitive`/`Composite`/`DeferredBuiltIn`/`RecipeExtension`）与 `AgentAssembler`（**先全量 47 项定 winner/exposure，校验跨模块 primitive 唯一性，后子集裁剪 + `from_descriptors(recipe_snapshot_id)`**，复合工具权限集按 `active_primitives ∩ READ_ONLY_PRIMITIVES` 动态派生）；<br>2. 垂直拆出 §3.2 全部模块（含 `Goal`/`Todo` 分离、无 shell 直调且遵守 `Dynamic` 身份规范的 `GitReadModule`、投影期过滤的 `McpOverlay`）；<br>3. `pony-agent-core` 落地 `recipes.rs`（5 配方）、`ReadOnlySubagentModule` / `FullTeamOrchestrationModule` / `AcpDelegateModule`，并贯通子智能体/队友/`workflow`/`acp_delegate` 的 `narrow()` 继承（移除 `subagent_runtime.rs:1541` 硬编码 `None`）。 | `pony-tools/src/capabilities/`、`pony-agent-core/src/agent/{capabilities/, recipes.rs, subagent_runtime.rs, orchestration.rs, tools_orchestration.rs}`、`governed_executor.rs`、`docs/observability.yaml`<br>**红线命中**：`**/governed_executor*`、`**/path_permission*`（需人工确认合并） | 1. **双序全量锚定门禁（N2）**：`AgentAssembler::assemble(Recipe::interactive_full)` 产出的 **(a) 模型工具面 `Vec<ToolDefinition>`（定义序）== TS1 `FROZEN_BUILTIN_SURFACE_ORDER` 47 项逐项含序相等**，且 **(b) `ToolRegistrySnapshot.descriptors`（产品槽位序）== `tool_surface_singularity.rs` `BUILTIN_GOLDEN` 47 项逐项含序相等并匹配 Golden Hash**；<br>2. **子集防漂移与 Dispatcher 物理裁剪门禁（H1/N1/N3）**：遍历全部 5 个 `Recipe`，断言无重复 primitive、任意存活产品名 winner 与全量 47 项一致（绝不出现 `Run -> time_now`）、**Dispatcher 快照**物理不含禁用工具；<br>3. `GitReadModule` 注入对抗与 `validate_descriptor_identity` 测试、`scripts/check-crate-layering.mjs`、`GATE_BASE=origin/main node scripts/observability/gate.mjs` 全绿。 |
+| **Wave 3：实例级 Prompt、模型工具面切换与 KV Cache 对齐** | 1. 先从 `context.rs` 拆出 `context_compaction_prefix.rs`（净减行）；<br>2. `prompt_contract.rs` 新增 `render_system_prompt_for`（统一 `visible()` 至 `active_primitives`、未装配不 panic、含空段兜底），覆盖 `workspace_hotloader.rs:1683`；`TEAM_POLICY_TEMPLATE` 仅受 `FullTeamOrchestration` 门控，`ReadOnlySubagent` 用独立指引；<br>3. `turn_prep.rs:319` 改由轮初冻结的 `TurnCapabilitySnapshot` 提供模型工具面（不动 `TurnToolView`），透传主对话与 `CompactionPrefixContext`；<br>4. `CapabilityRegistry`（`ToolSearch` / `planner_skills`）与 `LocalTurnPlanner` 接入 `active_primitives` 交集过滤。 | `pony-tools/src/tools/prompt_contract.rs`、`workspace_hotloader.rs`、`pony-agent-core/src/agent/{context.rs, context_compaction_prefix.rs, planner.rs, runtime/{turn_prep.rs, compaction_ops.rs, tool_exec.rs}}`<br>**红线命中**：无 | 1. `tests/prompt_tool_consistency.rs`（PT1–PT6）、`context.rs:2829`（4309 字节断言）、`wave25_capability_honesty_test.rs` 全绿；<br>2. **模型工具面物理裁剪门禁（N3）**：全部 5 个 `Recipe` 下 `TurnCapabilitySnapshot.model_tools` 物理不含禁用工具定义，消除 Wave 2→3 中间态；<br>3. `size:check` 通过且 `context.rs` 行数净降；无头只读 Agent 主对话与 Prefix-Fork `stable_input_prefix` / 工具列表逐字节一致，无悬空标题。 |
+| **Wave 4a：`ponycli` 配方切换与新参数上线** | 1. `ponycli` 组合根全面切换至 5 标准 `Recipe`；<br>2. 上线 `--non-interactive`、`--allowed-tools`、`--disallowed-tools`、`--max-tool-hops`（同提交更新 `docs/contracts/env-vars.json` 与 `docs/observability.yaml`，100% 兼容旧 `--permission-mode deny`）。 | `crates/pony-cli/`、`docs/contracts/env-vars.json`、`docs/observability.yaml`<br>**红线命中**：无 | `cli_acceptance.rs`、`ponycli_e2e_regression_test.rs`、`GATE_BASE=origin/main node scripts/observability/gate.mjs`（含 `[decl-change-approved]`）全绿；新增无头只读并行 `subagent` 端到端测试。 |
 | **Wave 4b：`pr-review.mjs` 参数升级（独立合入）** | 待 Wave 4a 合入主干且 `pr-review.yml` 的 `trusted-base` `ponycli` 二进制缓存刷新后，升级 `scripts/pr-review.mjs` 显式传入 `--non-interactive` 与新参数。 | `scripts/pr-review.mjs`<br>**红线命中**：`scripts/pr-review*`（需人工确认合并） | `scripts/pr-review.mjs` 单测与真实 PR Review 工作流端到端 PASS。 |
 | **Wave 5：收编旧碎片与最终清理** | 1. `SessionRolePreset::BackgroundWorker` / `ReadOnlyAuditor` 迁移至 `Recipe::background_worker` / `Recipe::readonly_auditor`；<br>2. 移除旧 `denied_tools` 手写黑名单、`subagent_runtime.rs` 冗余 `ToolSurfacePolicy` 重复过滤及散落 `== Some("full_access")` 硬编码；<br>3. 完成剩余内建工具模块垂直拆分。 | `pony-tools`、`pony-agent-core`<br>**红线命中**：`**/governed_executor*`（需人工确认合并） | 全量 `cargo test` + `npm run verify`（含 `check-crate-layering.mjs` / `size:check` / `contract:check`）+ clippy 零新增债。 |
 
 ---
 
-## 5. 审核缺陷闭环总表（含自审与外部实查审阅 `b67d1d69`）
+## 5. 审核缺陷闭环总表（含自审与两轮外部实查审阅 `b67d1d69` / `bdad5a2d`）
 
 | 审核来源 | 问题摘要 | 方案修订闭环 |
 | :--- | :--- | :--- |
-| 外部审阅 H1 | `from_builtin_definitions(subset)` 会重算产品名胜者导致 `Run -> time_now` 等静默漂移 | 改为先从全量 47 项 `ToolRegistrySnapshot::builtin()` 定 winner/exposure，再过滤 descriptors 经 `from_descriptors(recipe_snapshot_id, ...)` 建快照；Wave 2 增加子集防漂移断言 |
-| 外部审阅 H2 | `Recipe` 全文引用但无定义与模块矩阵 | 新增 §3.3.1 `Recipe` 契约结构、`ModuleId` 与 5 配方 × 模块完整对照表 |
-| 外部审阅 H3 | `TurnToolView` 与 `pony_protocol::tool_contract::TurnToolView` 撞名污染授权面 | 轮初冻结对象改名 `TurnCapabilitySnapshot`；显式声明 `TurnToolView` 不动 |
-| 外部审阅 §三-a/b | TS1/TS2 锚在旧壳函数；`RecipeExtension` 接入 `from_descriptors` 与 `snapshot_id` 未写清 | Wave 2 验收直接锚定装配器全量输出 == TS1 47 项；明确 `snapshot_id = format!("recipe:{}@v1", recipe.id)` 与命名防冲突校验 |
-| 外部审阅 §三-c/d | `PermissionProfile` 与 `PermissionMode` 双源；`--max-tool-hops` 错绑 `max_tool_followups` | `PermissionMode` 设为 `PermissionProfile` 类型别名；`ExecutionBudget` 保留 `max_tool_hops` 与 `max_tool_followups` 独立字段 |
-| 外部审阅 §三-e/f/g | `acp_delegate` 实受 `capabilities_hint` 门控；缺 observability 声明与 gate；CLI stdin/PTY 非 Review 实际成因 | 修正 `acp_delegate` 根因与修法（hint 与父 policy 求交）；Wave 1a/1b/2/4a 纳入 `docs/observability.yaml` 与 `gate.mjs`；区分 Review 阻断成因与通用 CLI 健壮性缺陷 |
-| 外部审阅 P2 全部 | ADR 相对链接 3→4 级；模块清单统一 `TOOL_*` 常量；修正 `DeferredBuiltIn`/`Composite` 描述；`DispatchContext` 线缆兼容；Wave 1 拆 1a/1b；状态改 `Proposed`；补 backlog 与 MCP 投影期过滤说明 | 全部逐条吸收至 §1–§4 与配套 ADR |
+| 外部审阅 R1 H1 | `from_builtin_definitions(subset)` 会重算产品名胜者导致 `Run -> time_now` 等静默漂移 | 先从全量 47 项 `ToolRegistrySnapshot::builtin()` 定 winner/exposure，再过滤 descriptors 经 `from_descriptors(recipe_snapshot_id, ...)` 建快照；Wave 2 增加子集防漂移断言 |
+| 外部审阅 R1 H2 | `Recipe` 全文引用但无定义与模块矩阵 | 新增 §3.3.1 `Recipe` 契约结构、`ModuleId` 与 5 配方 × 模块完整对照表 |
+| 外部审阅 R1 H3 | `TurnToolView` 与 `pony_protocol::tool_contract::TurnToolView` 撞名污染授权面 | 轮初冻结对象改名 `TurnCapabilitySnapshot`；显式声明 `TurnToolView` 不动 |
+| 外部审阅 R1 §三 & P2 | TS1/TS2 锚点、`RecipeExtension` 接入、`PermissionMode` 双源、`--max-tool-hops` 字段映射、`acp_delegate` hint 门控、observability gate、CLI 成因定性及全部 P2 项 | 已在首轮修订（`03b9b432`）全部逐条吸收至 §1–§4 与配套 ADR |
+| 外部审阅 R2 **N1** | `headless_workspace_write` 行内排除 `acp_delegate` 违反模块粒度；`ReadOnlySubagent` 与 `FullTeamOrchestration` 均含 `TOOL_SUBAGENT` 缺防重门禁 | 独立拆出 `AcpDelegateModule`（`ModuleId::AcpDelegate`），消除行内特例；`AgentAssembler` 增加跨模块 primitive 唯一性校验（对齐 `contract.rs:378-383`） |
+| 外部审阅 R2 **N2** | TS1 `FROZEN_BUILTIN_SURFACE_ORDER`（定义序）与 `BUILTIN_GOLDEN`（产品槽位序）为两种不同顺序，合并断言必败 | Wave 2 验收拆分为独立双序断言：模型工具面 `Vec<ToolDefinition>` 对齐 TS1 定义序；`ToolRegistrySnapshot.descriptors` 对齐 `BUILTIN_GOLDEN` 槽位序与 Golden Hash |
+| 外部审阅 R2 **N3** | 模型可见工具面在 Wave 3 才于 `turn_prep.rs:319` 切换，Wave 2 无法断言模型面物理不含禁用工具 | 按 Wave 拆分物理裁剪门禁：Wave 2 验收 Dispatcher 快照，Wave 3 验收 `TurnCapabilitySnapshot.model_tools`，并在 §4 与 ADR 风险中明示 Wave 2→3 中间过渡态 |
+| 外部审阅 R2 **N4** | `observability/gate.mjs` 修改 `docs/observability.yaml` 须带 `[decl-change-approved]`，且未设 `GATE_BASE` 时本地退回 `HEAD~1` | §4 与 ADR 显式要求 `GATE_BASE=origin/main node scripts/observability/gate.mjs` 及 commit message 携带 `[decl-change-approved]` |
+| 外部审阅 R2 **N5–N7** | `RecipeExtension` 缺 `Dynamic` 身份规范；`GoalTodoModule` 含 `ToolKind::Write` 的 `TOOL_TODO_WRITE` 违背只读 Zero-Load；复合工具权限集静态写死 | 补齐 `ToolDescriptorSource::Dynamic` / `dynamic:git_read:<subcmd>` / `source_id = "recipe-extension:git-read"` 规范；将 `GoalTodoModule` 拆为 `GoalModule` + `TodoModule`（只读不挂 `Todo`）；复合子权限集改为按 `active_primitives ∩ READ_ONLY_PRIMITIVES` 动态派生 |
 | 双路自审 Round 1–2 | Crate 单向依赖、Prefix-Fork KV Cache、`context.rs` 3000 行红线、Stage-1 单调求交、无 Shell 注入 `GitReadModule`、子会话 `narrow()`、47 项基数与空段兜底 | 均已保留并在本版中进一步细化落地 |
