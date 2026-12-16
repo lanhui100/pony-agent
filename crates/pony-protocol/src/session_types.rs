@@ -490,6 +490,11 @@ pub struct SessionState {
     /// serde default 兼容旧数据（旧会话恒 `None` ⇒ 来源仍为派生）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_title: Option<String>,
+    /// 最近一次上下文压缩（Stage-1 持久化剪枝或 Stage-2 摘要）时的末条 trace `turn_id` 水位。
+    /// `last_context_input_tokens` 停止于该水位之前，避免压缩后未收到新 provider usage 时
+    /// 复用过期压缩前读数误触发二次压缩。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_compacted_trace_turn_id: Option<String>,
 }
 
 impl SessionState {
@@ -685,6 +690,9 @@ pub struct SessionSnapshot {
     /// Workspace 归属投影（PA-079）：None → 默认 workspace。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
+    /// 最近一次上下文压缩时的末条 trace `turn_id` 水位（供 `last_context_input_tokens` 过滤过期读数）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_compacted_trace_turn_id: Option<String>,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

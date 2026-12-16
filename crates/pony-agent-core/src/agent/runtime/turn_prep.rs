@@ -214,9 +214,10 @@ impl AgentRuntime {
             input.harness_mode,
         );
         let outcome = match self.previous_larger_window_provider(&snapshot, provider) {
-            Some(larger_provider) => match compaction_ops::compact_session_with_sessions_for_mode(
+            Some(larger_provider) => match compaction_ops::compact_session_with_sessions_for_mode_and_threshold(
                 &self.sessions,
                 larger_provider,
+                Some(provider),
                 &session_id,
                 compaction_ops::CompactionMode::Auto,
                 harness_mode,
@@ -244,6 +245,12 @@ impl AgentRuntime {
             ),
         };
         match outcome {
+            Ok(outcome) if outcome.compacted && outcome.reason == "pruned_tool_results" => {
+                pony_observability::otel::log::emit_diagnostic_line(&format!(
+                    "[pony-agent] auto compaction completed (stage-1 pruner): pruned {} oversized tool results, kept {} messages",
+                    outcome.compressed_count, outcome.kept_count
+                ))
+            }
             Ok(outcome) if outcome.compacted => pony_observability::otel::log::emit_diagnostic_line(&format!(
                 "[pony-agent] auto compaction completed: compressed {} messages, kept {}",
                 outcome.compressed_count, outcome.kept_count

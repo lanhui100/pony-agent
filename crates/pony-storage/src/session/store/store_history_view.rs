@@ -97,6 +97,7 @@ pub(super) fn default_snapshot_for_session(
         title_override: None,
         archived: false,
         ai_title: None,
+        last_compacted_trace_turn_id: None,
     };
     snapshot_from_state(&session, Vec::new(), node_id, workspace_cwd)
 }

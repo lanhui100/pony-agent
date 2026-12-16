@@ -211,7 +211,8 @@ fn snapshot_of(conversation_id: &str, history: Vec<TurnHistoryMessage>, transcri
         latest_node_id: None,
         env_info: None,
         workspace_id: None,
-    }
+    },
+    last_compacted_trace_turn_id: None,
 }
 
 fn snapshot_from_state(state: &SessionState) -> SessionSnapshot {
@@ -239,7 +240,8 @@ fn snapshot_from_state(state: &SessionState) -> SessionSnapshot {
         latest_node_id: state.history_cursor.branch_head_node_id.clone(),
         env_info: None,
         workspace_id: state.workspace_id.clone(),
-    }
+    },
+    last_compacted_trace_turn_id: None,
 }
 
 fn trace(turn_id: &str) -> TurnTraceRecord {

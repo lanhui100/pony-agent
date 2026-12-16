@@ -39,6 +39,10 @@ impl SessionStore {
         let mut staged = self.ensure_session(&session_key).clone();
         staged.history = compacted_history;
         staged.provider_native_transcript = compacted_transcript.clone();
+        staged.last_compacted_trace_turn_id = staged
+            .turn_trace_history
+            .last()
+            .map(|trace| trace.turn_id.clone());
         refresh_session_metadata(&mut staged, true);
         commit_history_node_from_live_state(&mut staged, HistoryNodeKind::TurnCommitted, None);
         let summary_for_event = summary_message.clone();

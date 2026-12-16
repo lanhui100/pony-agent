@@ -277,6 +277,7 @@ mod tests {
             latest_node_id: None,
             env_info: None,
             workspace_id: None,
+            last_compacted_trace_turn_id: None,
         };
 
         let meter = build_minimal_meter_line(&provider, &session);

@@ -65,6 +65,7 @@ pub(super) fn default_sessions() -> SessionMap {
             archived: false,
             event_watermark: 0,
             last_commit_watermark: 0,
+            last_compacted_trace_turn_id: None,
         },
     );
     sessions

@@ -264,7 +264,8 @@ fn index_only_session(session_id: &str, title: &str, contents: &[&str]) -> Sessi
         workspace_id: None,
         title_override: Some(title.to_string()),
         archived: true,
-    }
+    },
+    last_compacted_trace_turn_id: None,
 }
 
 // ---------------------------------------------------------------------------

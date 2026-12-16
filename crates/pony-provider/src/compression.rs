@@ -1120,4 +1120,46 @@ Some trailing text"#;
         );
         assert!(threshold < window, "水位必须严格早于窗口硬顶");
     }
+
+    #[test]
+    fn test_context_pressure_spike_guard_exact_boundaries_and_overflow_safety() {
+        // layered == 0 with measured == Some(0) is valid (not a spike).
+        let zero = ContextPressure {
+            history_tokens: 0,
+            transcript_tokens: 0,
+            measured_input_tokens: Some(0),
+        };
+        assert_eq!(zero.plausible_measured_upper(), PROXY_SYSTEM_TOOLS_ALLOWANCE_TOKENS);
+        assert!(!zero.is_measured_spike());
+        assert_eq!(zero.effective_tokens(), 0);
+
+        // Exact boundary: measured == plausible_measured_upper() is accepted; +1 is rejected as spike.
+        let layered = 10_000;
+        let upper = layered * PROXY_SPIKE_MULTIPLIER + PROXY_SYSTEM_TOOLS_ALLOWANCE_TOKENS;
+        let at_upper = ContextPressure {
+            history_tokens: layered,
+            transcript_tokens: layered,
+            measured_input_tokens: Some(upper),
+        };
+        assert!(!at_upper.is_measured_spike());
+        assert_eq!(at_upper.effective_tokens(), upper);
+
+        let above_upper = ContextPressure {
+            history_tokens: layered,
+            transcript_tokens: layered,
+            measured_input_tokens: Some(upper + 1),
+        };
+        assert!(above_upper.is_measured_spike());
+        assert_eq!(above_upper.effective_tokens(), layered);
+
+        // Saturating arithmetic safety at usize::MAX.
+        let max_layered = ContextPressure {
+            history_tokens: usize::MAX,
+            transcript_tokens: 0,
+            measured_input_tokens: Some(usize::MAX),
+        };
+        assert_eq!(max_layered.plausible_measured_upper(), usize::MAX);
+        assert!(!max_layered.is_measured_spike());
+        assert_eq!(max_layered.effective_tokens(), usize::MAX);
+    }
 }

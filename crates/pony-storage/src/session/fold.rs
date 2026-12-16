@@ -723,6 +723,7 @@ impl Folder {
             title_override: None,
             archived: false,
             ai_title: None,
+            last_compacted_trace_turn_id: None,
         })
     }
 
@@ -845,7 +846,13 @@ impl Folder {
                 // transcript **整份替换**：被摘要覆盖的轮次在压缩里是真删掉的，
                 // 追加语义无法表达「基线前移」。后续 `AppendProviderTranscript`
                 // 继续在这份新基线上 extend。
-                self.state().provider_native_transcript = transcript;
+                let latest_trace_turn_id = self
+                    .traces
+                    .last()
+                    .map(|row| row.turn_id.clone());
+                let state = self.state();
+                state.provider_native_transcript = transcript;
+                state.last_compacted_trace_turn_id = latest_trace_turn_id;
             }
             FoldCommand::UpdateCursor { cursor, .. } => {
                 self.cursor = Some(cursor);
@@ -2587,6 +2594,7 @@ mod tests {
             title_override: None,
             archived: false,
             ai_title: None,
+            last_compacted_trace_turn_id: None,
         }
     }
 

@@ -673,6 +673,7 @@ fn p1_rebuilt_history_reaches_request() {
         latest_node_id: None,
         env_info: None,
         workspace_id: None,
+        last_compacted_trace_turn_id: None,
     };
 
     // ── Act：走真实上下文构建入口。 ───────────────────────────────────────────────

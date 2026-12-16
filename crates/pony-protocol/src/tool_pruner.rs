@@ -174,7 +174,8 @@ pub fn prune_native_messages_persistent(
     if messages.is_empty() {
         return PruneOutcome::default();
     }
-    let mut protected_indices = std::collections::HashSet::with_capacity(protect_tail_tool_messages);
+    let cap = protect_tail_tool_messages.min(messages.len());
+    let mut protected_indices = std::collections::HashSet::with_capacity(cap);
     if protect_tail_tool_messages > 0 {
         for (idx, msg) in messages.iter().enumerate().rev() {
             if message_contains_tool_result(msg) {
@@ -197,27 +198,61 @@ pub fn prune_native_messages_persistent(
     outcome
 }
 
+fn prune_text_if_smaller(text: &str, budget: PruneBudget) -> Option<(String, usize)> {
+    let before_chars = text.chars().count();
+    let Cow::Owned(pruned) = prune_tool_result_with_budget(text, budget) else {
+        return None;
+    };
+    let after_chars = pruned.chars().count();
+    if after_chars >= before_chars {
+        return None;
+    }
+    Some((pruned, before_chars - after_chars))
+}
+
+fn prune_text_blocks_array_in_place(items: &mut [Value], budget: PruneBudget) -> PruneOutcome {
+    let mut changed = false;
+    let mut chars_saved = 0usize;
+    for item in items {
+        if item.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        let pruned = item
+            .get("text")
+            .and_then(Value::as_str)
+            .and_then(|text| prune_text_if_smaller(text, budget));
+        if let Some((new_text, saved)) = pruned {
+            item["text"] = Value::String(new_text);
+            chars_saved += saved;
+            changed = true;
+        }
+    }
+    if changed {
+        PruneOutcome {
+            pruned_count: 1,
+            chars_saved,
+        }
+    } else {
+        PruneOutcome::default()
+    }
+}
+
 fn prune_single_native_message(message: &mut Value, budget: PruneBudget) -> PruneOutcome {
     match message.get("role").and_then(Value::as_str) {
-        Some("tool") => {
-            if let Some(content_str) = message.get("content").and_then(Value::as_str) {
-                if content_str.contains(PRUNE_MARKER) {
-                    return PruneOutcome::default();
+        Some("tool") => match message.get_mut("content") {
+            Some(Value::String(content_str)) => {
+                if let Some((pruned, saved)) = prune_text_if_smaller(content_str, budget) {
+                    *content_str = pruned;
+                    return PruneOutcome {
+                        pruned_count: 1,
+                        chars_saved: saved,
+                    };
                 }
-                let before_chars = content_str.chars().count();
-                if let Cow::Owned(pruned) = prune_tool_result_with_budget(content_str, budget) {
-                    let after_chars = pruned.chars().count();
-                    if let Some(map) = message.as_object_mut() {
-                        map.insert("content".to_string(), Value::String(pruned));
-                        return PruneOutcome {
-                            pruned_count: 1,
-                            chars_saved: before_chars.saturating_sub(after_chars),
-                        };
-                    }
-                }
+                PruneOutcome::default()
             }
-            PruneOutcome::default()
-        }
+            Some(Value::Array(items)) => prune_text_blocks_array_in_place(items, budget),
+            _ => PruneOutcome::default(),
+        },
         Some("user") => prune_anthropic_user_tool_results_with_stats(message, budget),
         _ => PruneOutcome::default(),
     }
@@ -254,53 +289,18 @@ fn prune_anthropic_tool_result_block_with_stats(
     block: &mut Value,
     budget: PruneBudget,
 ) -> PruneOutcome {
-    match block.get("content") {
+    match block.get_mut("content") {
         Some(Value::String(text)) => {
-            if text.contains(PRUNE_MARKER) {
-                return PruneOutcome::default();
-            }
-            let before_chars = text.chars().count();
-            if let Cow::Owned(pruned) = prune_tool_result_with_budget(text, budget) {
-                let after_chars = pruned.chars().count();
-                block["content"] = Value::String(pruned);
+            if let Some((pruned, saved)) = prune_text_if_smaller(text, budget) {
+                *text = pruned;
                 return PruneOutcome {
                     pruned_count: 1,
-                    chars_saved: before_chars.saturating_sub(after_chars),
+                    chars_saved: saved,
                 };
             }
             PruneOutcome::default()
         }
-        Some(Value::Array(items)) => {
-            let mut changed = false;
-            let mut chars_saved = 0usize;
-            let mut updated = items.clone();
-            for item in &mut updated {
-                if item.get("type").and_then(Value::as_str) != Some("text") {
-                    continue;
-                }
-                let Some(text) = item.get("text").and_then(Value::as_str) else {
-                    continue;
-                };
-                if text.contains(PRUNE_MARKER) {
-                    continue;
-                }
-                let before_chars = text.chars().count();
-                if let Cow::Owned(pruned) = prune_tool_result_with_budget(text, budget) {
-                    let after_chars = pruned.chars().count();
-                    item["text"] = Value::String(pruned);
-                    chars_saved += before_chars.saturating_sub(after_chars);
-                    changed = true;
-                }
-            }
-            if changed {
-                block["content"] = Value::Array(updated);
-                return PruneOutcome {
-                    pruned_count: 1,
-                    chars_saved,
-                };
-            }
-            PruneOutcome::default()
-        }
+        Some(Value::Array(items)) => prune_text_blocks_array_in_place(items, budget),
         _ => PruneOutcome::default(),
     }
 }
@@ -547,6 +547,87 @@ mod tests {
         assert_eq!(tail.chars().count(), 2_500);
         assert_eq!(head.chars().next(), Some('中'));
         assert_eq!(tail.chars().next(), Some('中'));
+    }
+
+    #[test]
+    fn test_prune_persistent_edge_cases_empty_zero_and_oversized_protect_tail() {
+        let mut empty: Vec<Value> = Vec::new();
+        assert_eq!(
+            prune_native_messages_persistent(&mut empty, usize::MAX, PruneBudget::TRANSCRIPT),
+            PruneOutcome::default()
+        );
+
+        let big = "x".repeat(12_000);
+        let mut msgs = vec![json!({ "role": "tool", "tool_call_id": "t1", "content": big })];
+        // protect_tail_tool_messages >= total_tool_messages (including usize::MAX) must not panic or prune.
+        let kept = prune_native_messages_persistent(&mut msgs, usize::MAX, PruneBudget::TRANSCRIPT);
+        assert_eq!(kept, PruneOutcome::default());
+        assert_eq!(msgs[0]["content"].as_str().unwrap().len(), 12_000);
+
+        // protect_tail_tool_messages == 0 prunes every oversized tool message.
+        let pruned = prune_native_messages_persistent(&mut msgs, 0, PruneBudget::TRANSCRIPT);
+        assert_eq!(pruned.pruned_count, 1);
+        assert!(pruned.chars_saved > 5_000);
+    }
+
+    #[test]
+    fn test_prune_persistent_handles_anthropic_and_openai_array_content_and_utf8() {
+        // Multi-byte CJK + emoji content exceeding TRANSCRIPT threshold.
+        let cjk_big = "中🚀".repeat(5_000);
+        let mut msgs = vec![
+            json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "u1",
+                    "content": [
+                        { "type": "text", "text": cjk_big },
+                        { "type": "image", "source": { "type": "base64", "data": "AAAA" } }
+                    ]
+                }]
+            }),
+            json!({
+                "role": "tool",
+                "tool_call_id": "o1",
+                "content": [
+                    { "type": "text", "text": "y".repeat(12_000) }
+                ]
+            }),
+            json!({
+                "role": "tool",
+                "tool_call_id": "tail",
+                "content": "z".repeat(12_000)
+            }),
+        ];
+
+        let outcome = prune_native_messages_persistent(&mut msgs, 1, PruneBudget::TRANSCRIPT);
+        assert_eq!(outcome.pruned_count, 2);
+        assert!(outcome.chars_saved > 8_000);
+        // Image block must remain intact.
+        assert_eq!(
+            msgs[0]["content"][0]["content"][1]["source"]["data"],
+            "AAAA"
+        );
+        // Anthropic text block pruned safely on UTF-8 char boundary.
+        let anth_text = msgs[0]["content"][0]["content"][0]["text"].as_str().unwrap();
+        assert!(anth_text.contains(PRUNE_MARKER));
+        // OpenAI array tool content pruned.
+        let oai_text = msgs[1]["content"][0]["text"].as_str().unwrap();
+        assert!(oai_text.contains(PRUNE_MARKER));
+        // Protected tail untouched.
+        assert_eq!(msgs[2]["content"].as_str().unwrap().len(), 12_000);
+    }
+
+    #[test]
+    fn test_prune_persistent_prunes_large_log_quoting_prune_marker_and_remains_idempotent() {
+        let quoted_log = format!("prefix {} {}", PRUNE_MARKER, "a".repeat(12_000));
+        let mut msgs = vec![json!({ "role": "tool", "tool_call_id": "q1", "content": quoted_log })];
+        let first = prune_native_messages_persistent(&mut msgs, 0, PruneBudget::TRANSCRIPT);
+        assert_eq!(first.pruned_count, 1);
+        assert!(first.chars_saved > 5_000);
+
+        let second = prune_native_messages_persistent(&mut msgs, 0, PruneBudget::TRANSCRIPT);
+        assert_eq!(second, PruneOutcome::default(), "second pass must be strictly idempotent");
     }
 }
 
