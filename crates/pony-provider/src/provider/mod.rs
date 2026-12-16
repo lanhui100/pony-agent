@@ -387,6 +387,10 @@ impl ProviderManager {
         self.config.max_output_tokens
     }
 
+    pub fn reasoning_budget_tokens(&self) -> Option<u32> {
+        self.config.reasoning_budget_tokens
+    }
+
     /// 该 provider 模型是否具备流式输出能力。
     pub fn supports_streaming(&self) -> bool {
         self.config.capabilities.supports_streaming

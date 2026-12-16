@@ -192,6 +192,8 @@ fn snapshot_of(conversation_id: &str, history: Vec<TurnHistoryMessage>, transcri
         title: "中断轮续跑验收".to_string(),
         summary: "摘要".to_string(),
         history,
+        display_history: Vec::new(),
+        replace_generation: 0,
         attachment_assets: Vec::new(),
         provider_native_transcript: transcript,
         turn_trace_history: Vec::new(),
@@ -211,6 +213,7 @@ fn snapshot_of(conversation_id: &str, history: Vec<TurnHistoryMessage>, transcri
         latest_node_id: None,
         env_info: None,
         workspace_id: None,
+        last_compacted_trace_turn_id: None,
     }
 }
 
@@ -220,6 +223,8 @@ fn snapshot_from_state(state: &SessionState) -> SessionSnapshot {
         title: state.title.clone(),
         summary: state.summary.clone(),
         history: state.history.clone(),
+        display_history: Vec::new(),
+        replace_generation: 0,
         attachment_assets: Vec::new(),
         provider_native_transcript: state.provider_native_transcript.clone(),
         turn_trace_history: state.turn_trace_history.clone(),
@@ -239,6 +244,7 @@ fn snapshot_from_state(state: &SessionState) -> SessionSnapshot {
         latest_node_id: state.history_cursor.branch_head_node_id.clone(),
         env_info: None,
         workspace_id: state.workspace_id.clone(),
+        last_compacted_trace_turn_id: None,
     }
 }
 
@@ -341,9 +347,12 @@ fn crafted_accident_state() -> SessionState {
         ..Default::default()
     };
     SessionState {
+        display_history: Vec::new(),
+        replace_generation: 0,
         conversation_id: SID.to_string(),
         title: "中断轮续跑验收".to_string(),
         ai_title: None,
+        last_compacted_trace_turn_id: None,
         summary: "摘要".to_string(),
         history: node_two.history.clone(),
         provider_native_transcript: Vec::new(),

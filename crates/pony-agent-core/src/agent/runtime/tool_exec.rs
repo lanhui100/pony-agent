@@ -150,6 +150,25 @@ impl AgentRuntime {
             .with_cooldown_registry(Arc::clone(&self.cooldown_registry))
     }
 
+    /// 解析 provider 且保留模型配置自带的默认 `reasoning_effort`（供压缩调用保持与主对话一致）。
+    pub(crate) fn resolve_provider_preserving_reasoning(
+        &self,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+    ) -> ProviderManager {
+        let mut selection = self
+            .provider_resolver
+            .resolve_provider_selection(provider_id, model_id);
+        if !selection.capabilities.supports_reasoning {
+            selection.reasoning_effort = None;
+        }
+        let chain = self.provider_resolver.resolve_failover_chain(&selection);
+        ProviderManager::new(selection)
+            .with_policy(self.provider_resolver.upstream_policy())
+            .with_failover(crate::agent::provider::ProviderFailoverChain::new(chain))
+            .with_cooldown_registry(Arc::clone(&self.cooldown_registry))
+    }
+
     pub(crate) fn resolve_tool_call(
         &self,
         user_message: &str,

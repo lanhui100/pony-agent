@@ -81,6 +81,13 @@ pub fn calculate_threshold_tokens(
 /// （溢出是硬失败，宁可多裁一点。）
 pub const FALLBACK_INPUT_BUDGET_TOKENS: usize = 32_000;
 
+/// 代理层（如 `ponyllm`）usage 异常毛刺防护：
+/// 合法的 `measured_input_tokens` 覆盖「分层上下文（估算器与真实 tokenizer 差异 ≤3x）+
+/// system prompt / 工具定义 / memory（宽容上限 64k tokens）」。
+/// 超出该包络的瞬时 5x 异常毛刺一律判定为脏读数，回退到本地分层估算，避免误触发压缩。
+pub const PROXY_SPIKE_MULTIPLIER: usize = 3;
+pub const PROXY_SYSTEM_TOOLS_ALLOWANCE_TOKENS: usize = 64_000;
+
 /// 上下文压力的唯一定义。
 ///
 /// 两条记忆载体必须**一起**计入：native-tool-flow 会话的真实上下文是
@@ -105,14 +112,30 @@ impl ContextPressure {
         self.history_tokens.max(self.transcript_tokens)
     }
 
+    /// 允许的 `measured_input_tokens` 合理上界（超过则视为上游代理 usage 异常毛刺）。
+    pub fn plausible_measured_upper(&self) -> usize {
+        self.layered_tokens()
+            .saturating_mul(PROXY_SPIKE_MULTIPLIER)
+            .saturating_add(PROXY_SYSTEM_TOOLS_ALLOWANCE_TOKENS)
+    }
+
+    /// 判断上游上报的 `measured_input_tokens` 是否属于异常毛刺（如 5x 代理 usage 漂移）。
+    pub fn is_measured_spike(&self) -> bool {
+        self.measured_input_tokens
+            .is_some_and(|measured| measured > self.plausible_measured_upper())
+    }
+
     /// 用于阈值比较的压力值。
     ///
     /// 真实计量（含 system prompt + 工具面）与分层估算（含尚未发出的新内容）
-    /// 覆盖的口径不同，取二者较大者：任一侧已经到水位都说明该压缩了。
+    /// 覆盖的口径不同，正常情况下取二者较大者；但当 `measured_input_tokens` 明显超出
+    /// 合理物理包络（`is_measured_spike()`）时拒绝采信毛刺，回退到 `layered_tokens()`。
     pub fn effective_tokens(&self) -> usize {
         match self.measured_input_tokens {
-            Some(measured) => measured.max(self.layered_tokens()),
-            None => self.layered_tokens(),
+            Some(measured) if measured <= self.plausible_measured_upper() => {
+                measured.max(self.layered_tokens())
+            }
+            _ => self.layered_tokens(),
         }
     }
 
@@ -418,6 +441,7 @@ Guidelines:
 - Be specific and detailed. Include file paths, function names, error messages, and user preferences verbatim where relevant.
 - Do not include code snippets — record what was done and why, not the full code.
 - Focus on information that the next agent needs to continue without asking the user to repeat themselves.
+- Do not call any tools; output only the <session_summary>...</session_summary> text directly.
 - If the conversation is in Chinese, write the summary in Chinese. Otherwise, write in English."#.to_string()
 }
 
@@ -426,9 +450,10 @@ Guidelines:
 /// 这个前缀将放在摘要之前，作为一条 user 消息注入历史，
 /// 告诉后续模型这是前一轮对话的压缩摘要。
 pub fn build_summary_prefix() -> String {
-    r#"The following is a compressed summary of earlier conversation that was compacted to save context space. Use this to understand what has been done and continue the work without repeating steps.
-
-<session_summary>"#.to_string()
+    format!(
+        "{} that was compacted to save context space. Use this to understand what has been done and continue the work without repeating steps.\n\n<session_summary>",
+        pony_protocol::session_types::COMPACTION_SUMMARY_PREFIX
+    )
 }
 
 /// 构建摘要后缀
@@ -453,6 +478,7 @@ pub fn wrap_summary_to_message(summary_text: &str) -> TurnHistoryMessage {
     TurnHistoryMessage {
         role: "user".to_string(),
         content,
+        kind: Some(pony_protocol::session_types::HistoryMessageKind::CompactionCheckpoint),
         ..Default::default()
     }
 }
@@ -842,6 +868,36 @@ mod tests {
     }
 
     #[test]
+    fn test_context_pressure_rejects_proxy_usage_spike() {
+        // 典型 ponyllm 5x 代理毛刺：本地分层仅 20k，代理错报 180k（> 20k*3 + 64k = 124k）
+        let spike = ContextPressure {
+            history_tokens: 8_000,
+            transcript_tokens: 20_000,
+            measured_input_tokens: Some(180_000),
+        };
+        assert!(spike.is_measured_spike());
+        assert_eq!(spike.effective_tokens(), 20_000);
+
+        // 真实高水位（本地 85k + system/tools 25k = 110k <= 85k*3 + 64k）：正常采信
+        let genuine_high = ContextPressure {
+            history_tokens: 30_000,
+            transcript_tokens: 85_000,
+            measured_input_tokens: Some(110_000),
+        };
+        assert!(!genuine_high.is_measured_spike());
+        assert_eq!(genuine_high.effective_tokens(), 110_000);
+
+        // 空会话遭遇 100k 脏读数：拒绝采信
+        let empty_spike = ContextPressure {
+            history_tokens: 0,
+            transcript_tokens: 0,
+            measured_input_tokens: Some(100_000),
+        };
+        assert!(empty_spike.is_measured_spike());
+        assert_eq!(empty_spike.effective_tokens(), 0);
+    }
+
+    #[test]
     fn test_extract_summary_content() {
         let response = r#"Some preamble
 <session_summary>
@@ -1066,5 +1122,47 @@ Some trailing text"#;
             "1M 默认下水位取触发比例 0.8（压力预算 919_616 更晚），实际 {threshold}"
         );
         assert!(threshold < window, "水位必须严格早于窗口硬顶");
+    }
+
+    #[test]
+    fn test_context_pressure_spike_guard_exact_boundaries_and_overflow_safety() {
+        // layered == 0 with measured == Some(0) is valid (not a spike).
+        let zero = ContextPressure {
+            history_tokens: 0,
+            transcript_tokens: 0,
+            measured_input_tokens: Some(0),
+        };
+        assert_eq!(zero.plausible_measured_upper(), PROXY_SYSTEM_TOOLS_ALLOWANCE_TOKENS);
+        assert!(!zero.is_measured_spike());
+        assert_eq!(zero.effective_tokens(), 0);
+
+        // Exact boundary: measured == plausible_measured_upper() is accepted; +1 is rejected as spike.
+        let layered = 10_000;
+        let upper = layered * PROXY_SPIKE_MULTIPLIER + PROXY_SYSTEM_TOOLS_ALLOWANCE_TOKENS;
+        let at_upper = ContextPressure {
+            history_tokens: layered,
+            transcript_tokens: layered,
+            measured_input_tokens: Some(upper),
+        };
+        assert!(!at_upper.is_measured_spike());
+        assert_eq!(at_upper.effective_tokens(), upper);
+
+        let above_upper = ContextPressure {
+            history_tokens: layered,
+            transcript_tokens: layered,
+            measured_input_tokens: Some(upper + 1),
+        };
+        assert!(above_upper.is_measured_spike());
+        assert_eq!(above_upper.effective_tokens(), layered);
+
+        // Saturating arithmetic safety at usize::MAX.
+        let max_layered = ContextPressure {
+            history_tokens: usize::MAX,
+            transcript_tokens: 0,
+            measured_input_tokens: Some(usize::MAX),
+        };
+        assert_eq!(max_layered.plausible_measured_upper(), usize::MAX);
+        assert!(!max_layered.is_measured_spike());
+        assert_eq!(max_layered.effective_tokens(), usize::MAX);
     }
 }

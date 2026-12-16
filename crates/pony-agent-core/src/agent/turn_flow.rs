@@ -54,6 +54,8 @@ pub struct PreparedTurn {
     /// 新选择」。生产路径的 `TurnInput` 恒带显式身份（界面当前选择），若不分这两种，
     /// 要么显式压死中途切换（bug），要么显式彻底失效（破坏契约 §1 显式优先）。
     pub turn_start_selection: Option<crate::agent::model_selection::ModelSelection>,
+    /// 本轮 `planning_request` 所基于的会话 `replace_generation`（用于 PR 4 溢出自救与 hop-boundary 压缩门控）。
+    pub surface_replace_generation: u64,
 }
 
 pub struct PlannedTurn {
@@ -2784,6 +2786,8 @@ pub enum LlmRequestMode {
     ToolFollowup,
     /// 拦截式收尾（重复调用 / follow-up 超限 / 同工具连续失败）后的恢复请求。
     ToolRecovery,
+    /// Prefix-Fork 上下文压缩摘要请求。
+    Compaction,
 }
 
 impl LlmRequestMode {
@@ -2792,6 +2796,7 @@ impl LlmRequestMode {
             LlmRequestMode::Initial => "initial",
             LlmRequestMode::ToolFollowup => "tool_followup",
             LlmRequestMode::ToolRecovery => "tool_recovery",
+            LlmRequestMode::Compaction => "compaction",
         }
     }
 }

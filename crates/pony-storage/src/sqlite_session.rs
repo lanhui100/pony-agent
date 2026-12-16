@@ -1751,7 +1751,7 @@ impl SqliteSessionBackend {
                 conversation_id: session_id.to_string(),
                 title: String::new(),
                 summary: String::new(),
-                history: Vec::new(),
+                history: Vec::new(), display_history: Vec::new(), replace_generation: 0,
                 provider_native_transcript: Vec::new(),
                 turn_trace_history: Vec::new(),
                 trace_migration_state: TraceMigrationState::TraceTableAuthoritative,
@@ -1768,6 +1768,7 @@ impl SqliteSessionBackend {
                 history_cursor: HistoryCursor::default(),
                 workspace_id: None,
                 title_override: None, ai_title: None,
+                last_compacted_trace_turn_id: None,
                 archived: false,
                 event_watermark: 0,
                 last_commit_watermark: 0,
@@ -1933,7 +1934,7 @@ impl SqliteSessionBackend {
                 conversation_id: session_id.clone(),
                 title,
                 summary,
-                history: Vec::new(),
+                history: Vec::new(), display_history: Vec::new(), replace_generation: 0,
                 provider_native_transcript: provider_native_transcript_json
                     .and_then(|raw| serde_json::from_str(&raw).ok())
                     .unwrap_or_default(),
@@ -1958,7 +1959,7 @@ impl SqliteSessionBackend {
                 last_commit_watermark: 0,
                 workspace_id,
                 title_override,
-                archived: archived != 0, ai_title: None,
+                archived: archived != 0, ai_title: None, last_compacted_trace_turn_id: None,
             };
             // 记忆四件套（memory_json）
             if let Some(raw) = memory_json {
@@ -3562,7 +3563,7 @@ mod tests {
             conversation_id: id.to_string(),
             title: title.to_string(),
             summary: String::new(),
-            history: Vec::new(),
+            history: Vec::new(), display_history: Vec::new(), replace_generation: 0,
             provider_native_transcript: Vec::new(),
             turn_trace_history: Vec::new(),
             trace_migration_state: TraceMigrationState::default(),
@@ -3579,6 +3580,7 @@ mod tests {
             history_cursor: HistoryCursor::default(),
             workspace_id: None,
             title_override: None, ai_title: None,
+            last_compacted_trace_turn_id: None,
             archived: false,
             event_watermark: 0,
             last_commit_watermark: 0,
@@ -4289,7 +4291,7 @@ mod tests {
             conversation_id: "s1".to_string(),
             title: "t".to_string(),
             summary: "s".to_string(),
-            history: Vec::new(),
+            history: Vec::new(), display_history: Vec::new(), replace_generation: 0,
             provider_native_transcript: Vec::new(),
             turn_trace_history: Vec::new(),
             trace_migration_state: super::TraceMigrationState::TraceTableAuthoritative,
@@ -4306,6 +4308,7 @@ mod tests {
             history_cursor: Default::default(),
             workspace_id: None,
             title_override: None, ai_title: None,
+            last_compacted_trace_turn_id: None,
             archived: false,
             event_watermark: 0,
             last_commit_watermark: 0,

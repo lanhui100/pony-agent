@@ -11,8 +11,11 @@ fn session_state_for_backend_keeps_legacy_blob_intact_under_write_separate() {
         conversation_id: "s1".to_string(),
         title: "t".to_string(),
         ai_title: None,
+        last_compacted_trace_turn_id: None,
         summary: "s".to_string(),
         history: Vec::new(),
+        display_history: Vec::new(),
+        replace_generation: 0,
         provider_native_transcript: Vec::new(),
         turn_trace_history: vec![TurnTraceRecord {
             turn_id: "turn-1".to_string(),
@@ -57,8 +60,11 @@ fn collect_trace_union_merges_top_level_and_node_traces() {
         conversation_id: "s1".to_string(),
         title: "t".to_string(),
         ai_title: None,
+        last_compacted_trace_turn_id: None,
         summary: "s".to_string(),
         history: Vec::new(),
+        display_history: Vec::new(),
+        replace_generation: 0,
         provider_native_transcript: Vec::new(),
         turn_trace_history: vec![TurnTraceRecord {
             turn_id: "turn-1".to_string(),
@@ -148,4 +154,3 @@ fn collect_trace_union_merges_top_level_and_node_traces() {
     assert_eq!(turn_ids, vec!["turn-1".to_string(), "turn-2".to_string()]);
 }
 // ── PA-093 checkpoint 引用化（阶段 3）测试 ──
-

@@ -654,6 +654,8 @@ fn p1_rebuilt_history_reaches_request() {
         title: "P1 会话".to_string(),
         summary: String::new(),
         history: rebuilt,
+        display_history: Vec::new(),
+        replace_generation: 0,
         attachment_assets: Vec::new(),
         provider_native_transcript: Vec::new(),
         turn_trace_history: Vec::new(),
@@ -673,6 +675,7 @@ fn p1_rebuilt_history_reaches_request() {
         latest_node_id: None,
         env_info: None,
         workspace_id: None,
+        last_compacted_trace_turn_id: None,
     };
 
     // ── Act：走真实上下文构建入口。 ───────────────────────────────────────────────

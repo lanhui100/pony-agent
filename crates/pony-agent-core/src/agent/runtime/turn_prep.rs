@@ -1,6 +1,13 @@
 // turn_prep: 轮次准备（prepare_turn / plan_turn）与 planner / capability / skill 各类 envelope 与 trace 记录构建。
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
 use super::*;
+use crate::agent::capability_bridge::SkillDescriptor;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnPrepMode {
+    Initial,
+    PostCompactionRebuild,
+}
 
 /// hop 边界可换绑的 provider 槽位（W-B 契约 §2.2）。
 ///
@@ -26,6 +33,19 @@ pub(crate) struct HopRebindBook {
     pub(crate) applied: Option<crate::agent::model_selection::ModelSelection>,
     pub(crate) skipped: Option<crate::agent::model_selection::ModelSelection>,
     pub(crate) turn_start_selection: Option<crate::agent::model_selection::ModelSelection>,
+    /// 本跳是否已因**窗口收缩**按新预算裁剪过请求面（W-C × #302 压缩的交点）。
+    ///
+    /// 为什么需要这个标记：换绑成功且新模型窗口更小时，`rebind_provider_at_hop_boundary`
+    /// 已经把这一跳要发出去的 `request.input` 与 native 转录裁进新预算（面 1 + 面 2），
+    /// 请求本身是安全的。但 #302 的 hop 边界压缩（`prepare_hop_boundary_compaction`）
+    /// 在换绑**之后**运行，它读的是**会话快照全量历史**（`snapshot.history` /
+    /// `provider_native_transcript`），完全看不到上面那份裁剪结果，于是会拿超限历史去
+    /// 请求压缩——而压缩请求本身仍受新模型小窗口约束，直接被 400 拒掉（实测
+    /// `context_length_exceeded: 42196 > 32768`）。
+    ///
+    /// 语义边界：只抑制「同一跳、窗口刚收缩过」的压缩。换绑没发生或窗口没缩时该字段为
+    /// `false`，压缩行为逐字不变（#302 的既有语义完全保留）。
+    pub(crate) shrunk_this_hop: bool,
 }
 
 /// 显式 `TurnInput` 身份是否给「本轮中途改写的会话级选择」让位（审查 P1）。
@@ -81,6 +101,7 @@ impl<'a> HopRebindSlot<'a> {
                 applied: None,
                 skipped: None,
                 turn_start_selection,
+                shrunk_this_hop: false,
             },
         }
     }
@@ -143,6 +164,15 @@ impl<'a> HopRebindSlot<'a> {
         self.rebound = Some(rebounded);
     }
 
+    /// 本跳换绑侧的裁剪状态（供 hop 边界压缩门控直接消费，调用点不必自己转换）。
+    pub(crate) fn rebind_trim(&self) -> super::overflow_rescue::RebindTrim {
+        if self.book.shrunk_this_hop {
+            super::overflow_rescue::RebindTrim::AlreadyTrimmed
+        } else {
+            super::overflow_rescue::RebindTrim::Untrimmed
+        }
+    }
+
     /// 请求已真实发出并拿到响应后退休（B3）；失败轮不会走到这里。
     ///
     /// 只退休 `applied`（真换绑成功那一份）。`skipped` 是「解析过但没换」的记账，
@@ -165,6 +195,45 @@ impl AgentRuntime {
         reject_empty: bool,
         ask_injection: Option<&GraphAskResumeInjection>,
     ) -> Result<PreparedTurn, String> {
+        self.prepare_turn_with_options(
+            input,
+            reject_empty,
+            ask_injection,
+            TurnPrepMode::Initial,
+            None,
+        )
+    }
+
+    /// 压缩/溢出自救后的延迟系统提示词重建入口：跳过重复 `auto_compact_before_turn`、
+    /// `plan_mode::commit_pending` 及重复手势告警日志，且可固定当前 turn 的 `provider`，
+    /// 仅基于最新已压缩会话快照刷新 system prompt、`meter_line` 与 `planning_request`
+    /// （正常 intra-turn hop 不调用，确保 KV cache 前缀冻结不变）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "mirrors prepare_turn reject_empty flag")]
+    pub(super) fn rebuild_prepared_turn_after_compaction(
+        &self,
+        input: &TurnInput,
+        reject_empty: bool,
+        ask_injection: Option<&GraphAskResumeInjection>,
+        pinned_provider: Option<&ProviderManager>,
+    ) -> Result<PreparedTurn, String> {
+        self.prepare_turn_with_options(
+            input,
+            reject_empty,
+            ask_injection,
+            TurnPrepMode::PostCompactionRebuild,
+            pinned_provider,
+        )
+    }
+
+    #[expect(clippy::fn_params_excessive_bools, reason = "mirrors prepare_turn reject_empty flag")]
+    fn prepare_turn_with_options(
+        &self,
+        input: &TurnInput,
+        reject_empty: bool,
+        ask_injection: Option<&GraphAskResumeInjection>,
+        mode: TurnPrepMode,
+        pinned_provider: Option<&ProviderManager>,
+    ) -> Result<PreparedTurn, String> {
         let user_message = if reject_empty {
             let trimmed = input.message.trim();
             if trimmed.is_empty() {
@@ -182,9 +251,15 @@ impl AgentRuntime {
             .as_ref()
             .zip(input.session_id.as_deref())
             .and_then(|(registry, session_id)| registry.current(session_id));
-        let provider = self.resolve_provider(input);
+        // 溢出自救重跑时 main 固定了 provider（`pinned_provider`）；两者正交：
+        // 快照只用于 hop 边界判「是否发生了中途改写」，pinned 决定本轮首跳用谁。
+        let provider = pinned_provider
+            .cloned()
+            .unwrap_or_else(|| self.resolve_provider(input));
         let workspace_mode = input.workspace_mode.as_deref();
-        self.auto_compact_before_turn(input, &provider);
+        if mode == TurnPrepMode::Initial {
+            self.auto_compact_before_turn(input, &provider);
+        }
 
         // 获取最终（可能已压缩）的快照
         let session = {
@@ -213,41 +288,9 @@ impl AgentRuntime {
             Some(session.conversation_id.as_str()),
             input.harness_mode,
         );
-        let vision_support =
-            pony_protocol::harness_mode::VisionInputSupport::from(provider.supports_image_input());
-        let effective_policy = crate::agent::minimal_mode::effective_tool_surface_policy(
-            &self.tool_surface_policy,
-            harness_mode,
-            vision_support,
-        );
-        // ADR 0065 decision 8 / ADR 0066（T2）：Standard 模式 = 内建面 + 外部工具（MCP/插件）；
-        // Minimal 模式仅取内建面并按极简白名单过滤（跳过外部 MCP 工具注入）。
-        let mut tools = if harness_mode.is_minimal() {
-            crate::agent::tools::builtin_tools()
-        } else {
-            crate::agent::mcp_config::surface_tool_definitions()
-        };
-        if !effective_policy.is_unrestricted() {
-            tools.retain(|tool| effective_policy.is_allowed(tool.name));
-        }
+        let (tools, planner_skills) =
+            self.resolve_tool_surface_and_skills(&provider, harness_mode);
         Self::freeze_turn_request_header(&preliminary_retrieved, &provider, &tools);
-        let mut planner_skills = if harness_mode.is_minimal() {
-            Vec::new()
-        } else {
-            self.capability_registry
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .list_skills_for_planner()
-        };
-        if !effective_policy.is_unrestricted() {
-            planner_skills.retain(|skill| {
-                effective_policy.is_allowed(&skill.skill_id)
-                    && skill
-                        .composed_capability_refs
-                        .iter()
-                        .all(|cap| effective_policy.is_allowed(cap))
-            });
-        }
         let mut retrieved = if effective_images.is_empty() {
             preliminary_retrieved
         } else {
@@ -264,7 +307,7 @@ impl AgentRuntime {
         if harness_mode.is_minimal() {
             retrieved.turn_context.meter_line =
                 Some(crate::agent::minimal_mode::build_minimal_meter_line(&provider, &session));
-        } else {
+        } else if mode == TurnPrepMode::Initial {
             // P3：每轮 pre-step 边界（附件校验通过、组装请求前）提交待生效的 Plan 模式切换意图。
             let _ = crate::agent::plan_mode::commit_pending(&session.conversation_id);
         }
@@ -311,7 +354,9 @@ impl AgentRuntime {
                 budget_tokens,
             );
             // ADVISORY：告警落结构化日志（truncated / alias_conflict / disabled 可按 session 检索）。
-            crate::agent::skill_invocation::log_gesture_warnings(session_id, &gesture.warnings);
+            if mode == TurnPrepMode::Initial {
+                crate::agent::skill_invocation::log_gesture_warnings(session_id, &gesture.warnings);
+            }
             if let Some(assembly) = gesture.assembly.as_ref() {
                 crate::agent::skill_invocation::append_injection_as_user_tail(
                     &mut planning_request,
@@ -334,6 +379,7 @@ impl AgentRuntime {
             skill_miss,
             harness_mode,
             turn_start_selection,
+            surface_replace_generation: session.replace_generation,
         })
     }
 
@@ -519,6 +565,9 @@ impl AgentRuntime {
         //      载体（`openai_messages_with_tool_result` 在 accumulated 非空时直接采用它），
         //      先裁后重建会让裁剪结果被覆盖（审查 P1）。
         if let Some(new_budget) = shrunk_window_budget {
+            // 登记「本跳已按新窗口裁剪」：hop 边界压缩据此跳过（否则它读会话全量历史，
+            // 拿超限内容去请求压缩会被新模型小窗口 400）。见 `shrunk_this_hop` 文档。
+            book.shrunk_this_hop = true;
             let (native_tokens_before, native_tokens_after, pruned) =
                 Self::prune_accumulated_for_window(accumulated_messages, new_budget);
             runtime_log(format!(
@@ -686,6 +735,15 @@ impl AgentRuntime {
             crate::agent::session::last_context_input_tokens(&snapshot)
                 .map(|tokens| tokens as usize),
         );
+        if pressure.is_measured_spike() {
+            runtime_log(format!(
+                "compact:measured_usage_spike session={} measured={:?} layered={} plausible_upper={}",
+                snapshot.conversation_id,
+                pressure.measured_input_tokens,
+                pressure.layered_tokens(),
+                pressure.plausible_measured_upper(),
+            ));
+        }
         if !crate::agent::compression::should_compress_pressure(pressure, provider, &config) {
             return;
         }
@@ -694,25 +752,54 @@ impl AgentRuntime {
             Some(session_id.as_str()),
             input.harness_mode,
         );
-        let outcome = match self.previous_larger_window_provider(&snapshot, provider) {
-            Some(larger_provider) => match compaction_ops::compact_session_with_sessions_for_mode(
+        let workspace_mode = input.workspace_mode.as_deref();
+        let outcome = if let Some(larger_provider) =
+            self.previous_larger_window_provider(&snapshot, provider)
+        {
+            let larger_ctx =
+                self.compaction_prefix_context(&larger_provider, harness_mode, workspace_mode);
+            match compaction_ops::compact_session_with_sessions_for_mode_and_threshold(
                 &self.sessions,
                 larger_provider,
+                Some(provider),
                 &session_id,
-                compaction_ops::CompactionMode::Forced,
-                harness_mode,
+                compaction_ops::CompactionMode::Auto,
+                &larger_ctx,
             ) {
                 Ok(outcome) => Ok(outcome),
                 Err(first_err) => {
                     runtime_log(format!(
                         "compact:model_switch_fallback session={session_id} err={first_err}"
                     ));
-                    compaction_ops::compact_session_with_sessions_for_mode(&self.sessions, provider.clone(), &session_id, compaction_ops::CompactionMode::Forced, harness_mode)
+                    let prefix_ctx =
+                        self.compaction_prefix_context(provider, harness_mode, workspace_mode);
+                    compaction_ops::compact_session_with_sessions_for_mode(
+                        &self.sessions,
+                        provider.clone(),
+                        &session_id,
+                        compaction_ops::CompactionMode::Auto,
+                        &prefix_ctx,
+                    )
                 }
-            },
-            None => compaction_ops::compact_session_with_sessions_for_mode(&self.sessions, provider.clone(), &session_id, compaction_ops::CompactionMode::Forced, harness_mode),
+            }
+        } else {
+            let prefix_ctx =
+                self.compaction_prefix_context(provider, harness_mode, workspace_mode);
+            compaction_ops::compact_session_with_sessions_for_mode(
+                &self.sessions,
+                provider.clone(),
+                &session_id,
+                compaction_ops::CompactionMode::Auto,
+                &prefix_ctx,
+            )
         };
         match outcome {
+            Ok(outcome) if outcome.compacted && outcome.reason == "pruned_tool_results" => {
+                pony_observability::otel::log::emit_diagnostic_line(&format!(
+                    "[pony-agent] auto compaction completed (stage-1 pruner): pruned {} oversized tool results, kept {} messages",
+                    outcome.compressed_count, outcome.kept_count
+                ));
+            }
             Ok(outcome) if outcome.compacted => pony_observability::otel::log::emit_diagnostic_line(&format!(
                 "[pony-agent] auto compaction completed: compressed {} messages, kept {}",
                 outcome.compressed_count, outcome.kept_count
@@ -725,6 +812,51 @@ impl AgentRuntime {
                 "[pony-agent] session compression failed: {error}, continuing without compression"
             )),
         }
+    }
+
+    /// 单一真相源：按 `provider` 视觉能力与 `harness_mode` 解析当前生效的工具面与 planner skills。
+    ///
+    /// 主对话 `prepare_turn` 与 Prefix-Fork 压缩共用本函数，保证工具列表与系统前缀严格一致以复用 KV Cache。
+    pub(crate) fn resolve_tool_surface_and_skills(
+        &self,
+        provider: &ProviderManager,
+        harness_mode: pony_protocol::harness_mode::HarnessMode,
+    ) -> (Vec<ToolDefinition>, Vec<SkillDescriptor>) {
+        let vision_support =
+            pony_protocol::harness_mode::VisionInputSupport::from(provider.supports_image_input());
+        let effective_policy = crate::agent::minimal_mode::effective_tool_surface_policy(
+            &self.tool_surface_policy,
+            harness_mode,
+            vision_support,
+        );
+        // ADR 0065 decision 8 / ADR 0066（T2）：Standard 模式 = 内建面 + 外部工具（MCP/插件）；
+        // Minimal 模式仅取内建面并按极简白名单过滤（跳过外部 MCP 工具注入）。
+        let mut tools = if harness_mode.is_minimal() {
+            crate::agent::tools::builtin_tools()
+        } else {
+            crate::agent::mcp_config::surface_tool_definitions()
+        };
+        if !effective_policy.is_unrestricted() {
+            tools.retain(|tool| effective_policy.is_allowed(tool.name));
+        }
+        let mut planner_skills = if harness_mode.is_minimal() {
+            Vec::new()
+        } else {
+            self.capability_registry
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .list_skills_for_planner()
+        };
+        if !effective_policy.is_unrestricted() {
+            planner_skills.retain(|skill| {
+                effective_policy.is_allowed(&skill.skill_id)
+                    && skill
+                        .composed_capability_refs
+                        .iter()
+                        .all(|cap| effective_policy.is_allowed(cap))
+            });
+        }
+        (tools, planner_skills)
     }
 
     fn freeze_turn_request_header(

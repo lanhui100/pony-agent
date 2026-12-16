@@ -200,6 +200,8 @@ fn index_only_row_payload(session: &SessionState) -> Result<String, String> {
         summary: session.summary.clone(),
         // 内容字段一律清空（见函数 doc：它们随轮次增长，日志真源已承载）。
         history: Vec::new(),
+        display_history: Vec::new(),
+        replace_generation: 0,
         provider_native_transcript: Vec::new(),
         turn_trace_history: Vec::new(),
         trace_migration_state: session.trace_migration_state.clone(),
@@ -220,6 +222,7 @@ fn index_only_row_payload(session: &SessionState) -> Result<String, String> {
         title_override: session.title_override.clone(),
         archived: session.archived,
         ai_title: None,
+        last_compacted_trace_turn_id: None,
     };
     // 标记键刻意放在**未知字段**位（`SessionState` 没有它）：老读者 serde 忽略，
     // 新读者用它区分「整包 blob」与「轻量索引行」。
@@ -632,7 +635,11 @@ impl SqliteSessionBackend {
         }
         let empty_ids: Vec<String> = sessions
             .iter()
-            .filter(|(_, state)| state.history.is_empty())
+            .filter(|(_, state)| {
+                state.history.is_empty()
+                    || (state.display_history.is_empty()
+                        && state.history.iter().any(pony_protocol::session_types::TurnHistoryMessage::is_compaction_checkpoint))
+            })
             .map(|(session_id, _)| session_id.clone())
             .collect();
         if empty_ids.is_empty() {
@@ -708,12 +715,7 @@ impl SqliteSessionBackend {
                         (seq, branch_id, event)
                     })
                     .collect();
-                crate::session::history_from_branch_events(
-                    &events,
-                    &initial_branch,
-                    &node_branch,
-                    &branches,
-                )
+                crate::projection_timeline::rebuild_branch_history_and_timeline(&events, &initial_branch, &node_branch, &branches)
             } else {
                 // 无血缘元数据：单分支（旧形态）照常重建；**多分支事件流无法判定**活动血缘
                 // ⇒ 保持空 + warn（绝不合并全分支）。
@@ -734,13 +736,14 @@ impl SqliteSessionBackend {
                     .into_iter()
                     .map(|(seq, _branch_id, event)| (seq, event))
                     .collect();
-                crate::session::history_from_turn_events(&events)
+                crate::projection_timeline::rebuild_single_history_and_timeline(&events)
             };
-            if history.is_empty() {
-                continue;
-            }
+            let (history, timeline, replace_gen) = history;
+            if history.is_empty() { continue; }
             if let Some(state) = sessions.get_mut(session_id.as_str()) {
-                state.history = history;
+                if state.history.is_empty() { state.history = history; }
+                state.replace_generation = replace_gen;
+                if replace_gen > 0 { state.display_history = timeline; }
                 rebuilt += 1;
             }
         }

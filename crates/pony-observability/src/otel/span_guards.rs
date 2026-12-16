@@ -16,7 +16,7 @@ use super::{
     ATTR_GOVERNANCE_WINDOW, ATTR_LANGFUSE_OBSERVATION_COMPLETION_START_TIME,
     ATTR_LANGFUSE_OBSERVATION_COST_DETAILS, ATTR_LANGFUSE_OBSERVATION_INPUT,
     ATTR_LANGFUSE_OBSERVATION_OUTPUT, ATTR_LANGFUSE_OBSERVATION_TYPE,
-    ATTR_LANGFUSE_OBSERVATION_USAGE_DETAILS, ATTR_LLM_CALL_DURATION_MS,
+    ATTR_LANGFUSE_OBSERVATION_USAGE_DETAILS, ATTR_LANGFUSE_SESSION_ID, ATTR_LLM_CALL_DURATION_MS,
     ATTR_LLM_CALL_GENERATION_MS, ATTR_LLM_CALL_TTFT_MS, ATTR_LLM_CONTEXT_CACHE_HIT_RATIO,
     ATTR_LLM_RETRY_WAIT_MS, ATTR_PONY_COST_PRICED, OBSERVATION_TYPE_TOOL,
     SPAN_GOVERNANCE_DECIDE, SPAN_LLM_CHAT, SPAN_TOOL_CALL, TURN_ERROR_PREFIX_LLM_FAILED,
@@ -354,8 +354,24 @@ impl LlmSpanGuard {
         }
     }
 
-    /// 记录上游调用失败（脱敏后置 `Status::error` 并向活动 turn 聚合错误）。
-    pub fn record_error(&mut self, error: &str) {
+    /// 当无活跃 `agent.turn`（如独立手动 `/compact`）时补写 `langfuse.session.id`，
+    /// 避免独立 LLM 调用在 Langfuse 成为无会话归属的孤儿 span。
+    pub fn record_session_id_fallback(&mut self, session_id: &str) {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() || crate::otel::current_active_turn_session_id().is_some() {
+            return;
+        }
+        if let Some(span) = self.span.as_mut() {
+            span.set_attribute(KeyValue::new(
+                ATTR_LANGFUSE_SESSION_ID,
+                crate::ponysentry::sanitize(trimmed),
+            ));
+        }
+    }
+
+    /// 记录上游调用失败（仅置本 `llm.chat` span 为 `Status::error`，不向父 `agent.turn` 传播）。
+    /// 供尽力而为的辅助调用（如 `auto_compact_before_turn`）使用，避免辅助失败污染正常完成的主 turn。
+    pub fn record_error_without_turn_propagation(&mut self, error: &str) {
         if self.span.is_none() {
             return;
         }
@@ -371,6 +387,14 @@ impl LlmSpanGuard {
             trimmed.to_string()
         };
         self.error_message = Some(message);
+    }
+
+    /// 记录上游调用失败（脱敏后置 `Status::error` 并向活动 turn 聚合错误）。
+    pub fn record_error(&mut self, error: &str) {
+        if self.span.is_none() {
+            return;
+        }
+        self.record_error_without_turn_propagation(error);
         mark_active_turn_error(TURN_ERROR_PREFIX_LLM_FAILED);
     }
 
@@ -939,5 +963,30 @@ pub fn record_tool_call_span_with_call_id_and_kind(
         }
         // 失败路径同样 end：`set_status` 之后直接 end，绝不提前 return → span 不泄漏。
         span.end_with_timestamp(ended_at);
+    }
+}
+
+#[cfg(test)]
+mod compaction_span_tests {
+    use super::*;
+
+    #[test]
+    fn record_error_without_turn_propagation_does_not_poison_active_turn() {
+        let _turn = crate::otel::begin_turn_trace("compaction-sess-1", "compaction-turn-1", 1);
+        let mut guard = start_llm_span_with_provider("openai", Some("deepseek"), Some("deepseek-chat"), "chat");
+        guard.record_error_without_turn_propagation("compaction timeout");
+        drop(guard);
+        let propagated = crate::otel::take_active_turn_error();
+        assert!(
+            propagated.is_none(),
+            "compaction 辅助调用失败不得污染父 agent.turn 的 error 状态，got: {propagated:?}"
+        );
+    }
+
+    #[test]
+    fn record_session_id_fallback_is_safe_without_active_turn() {
+        let mut guard = start_llm_span_with_provider("openai", Some("deepseek"), Some("deepseek-chat"), "chat");
+        guard.record_session_id_fallback("manual-compact-session");
+        drop(guard);
     }
 }

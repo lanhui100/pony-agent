@@ -34,15 +34,24 @@ pub(in crate::session) fn enrich_history_from_traces(
     history: &mut [TurnHistoryMessage],
     turn_trace_history: &[TurnTraceRecord],
 ) {
-    let msg_count = history.len();
+    let logical_msg_count = history
+        .iter()
+        .filter(|msg| !msg.is_compaction_checkpoint())
+        .count();
     let trace_count = turn_trace_history.len();
-    if msg_count == 0 || trace_count == 0 {
+    if logical_msg_count == 0 || trace_count == 0 {
         return;
     }
-    let offset = trace_count.saturating_sub(msg_count / 2);
+    let offset = trace_count.saturating_sub(logical_msg_count / 2);
 
-    for (i, msg) in history.iter_mut().enumerate() {
-        let turn_idx = i / 2;
+    let mut logical_idx = 0usize;
+    for msg in history.iter_mut() {
+        if msg.is_compaction_checkpoint() {
+            // 压缩检查点为单条合成节点，不参与 (user, assistant) 奇偶配对，不得写入 turn_id。
+            continue;
+        }
+        let turn_idx = logical_idx / 2;
+        logical_idx += 1;
         let trace_idx = turn_idx + offset;
 
         if msg.turn_id.is_some() {
@@ -74,6 +83,8 @@ pub(super) fn default_snapshot_for_session(
         title: default_session_title(),
         summary: DEFAULT_SESSION_SUMMARY.to_string(),
         history: Vec::new(),
+        display_history: Vec::new(),
+        replace_generation: 0,
         provider_native_transcript: Vec::new(),
         turn_trace_history: Vec::new(),
         trace_migration_state: TraceMigrationState::LegacyBlob,
@@ -97,6 +108,7 @@ pub(super) fn default_snapshot_for_session(
         title_override: None,
         archived: false,
         ai_title: None,
+        last_compacted_trace_turn_id: None,
     };
     snapshot_from_state(&session, Vec::new(), node_id, workspace_cwd)
 }
@@ -104,6 +116,19 @@ pub(super) fn default_snapshot_for_session(
 /// env note 的 env_info（R1）：`workspace_cwd` 可用 → 基于该工作区 root 收集
 /// （cwd=会话实际工作目录，git 判定也基于 root）；None（解析全失败且进程 cwd 不可得）
 /// → 原 `collect_env_info()` 兜底（进程 cwd，不 panic）。
+/// 对双投影 `display_history` 做与 `history` 同口径的 trace 元数据补全。
+pub(super) fn enriched_display_history(
+    display_history: &[TurnHistoryMessage],
+    turn_trace_history: &[TurnTraceRecord],
+) -> Vec<TurnHistoryMessage> {
+    if display_history.is_empty() {
+        return Vec::new();
+    }
+    let mut enriched = display_history.to_vec();
+    enrich_history_from_traces(&mut enriched, turn_trace_history);
+    enriched
+}
+
 pub(super) fn snapshot_env_info(workspace_cwd: Option<&str>) -> EnvironmentInfo {
     match workspace_cwd {
         Some(cwd) => collect_env_info_for_workspace(Path::new(cwd)),

@@ -95,6 +95,8 @@ fn oversized_single_turn_transcript() -> Vec<serde_json::Value> {
 
 fn session_with_transcript(transcript: Vec<serde_json::Value>) -> SessionSnapshot {
     SessionSnapshot {
+        display_history: Vec::new(),
+        replace_generation: 0,
         conversation_id: "test-session-adr0123-supplement".to_string(),
         title: "ADR0123 补充验收".to_string(),
         summary: "摘要".to_string(),
@@ -129,6 +131,7 @@ fn session_with_transcript(transcript: Vec<serde_json::Value>) -> SessionSnapsho
         latest_node_id: None,
         env_info: None,
         workspace_id: None,
+        last_compacted_trace_turn_id: None,
     }
 }
 

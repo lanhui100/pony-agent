@@ -400,3 +400,75 @@ prune_accumulated_for_window()    // 面 2，晚于重建
   且裁剪口径与 `build_layered_turn_context` 完全同源。
 - **同步路径也复制一套 hop 重绑**：拒绝。零调用方的路径上复制 200 行重绑逻辑，
   等于给未来留下两份必然漂移的实现。范围边界写进本节，需要时再补。
+
+## 合并 main 后的交点缺陷：hop 边界压缩把已裁剪的请求重新撑破（2026-12-16，第五阶段）
+
+### 问题
+
+本分支与 main 合并（main 已含 #302「hop-boundary pre-step compaction」）后，三条 W-C
+窗口收缩用例由绿转红，其中 `c1_shrinking_window_trims_history_and_turn_still_succeeds`
+的直接现象是「期望 2 次真实出站、实际 3 次」，而第 3 次的响应是 400。
+
+线上日志给出了根因：
+
+```
+turn:hop-prestep-failed session=session-model-selection-a
+  err=provider 返回错误状态：400 Bad Request
+  响应正文：{"error":{"code":"context_length_exceeded",
+    "message":"This model's maximum context length is 32768 tokens.
+               However, your messages resulted in 42196 tokens."}}
+```
+
+两个改动各自都是对的，错在**执行顺序与数据面不一致**：
+
+1. 本波换绑（`rebind_provider_at_hop_boundary`）在窗口收缩时已经把**这一跳要发出去的**
+   请求面裁进新预算（面 1 `request.input` + 面 2 native 转录），所以 followup 请求本身是安全的；
+2. #302 的 `prepare_hop_boundary_compaction` 在换绑**之后**运行，它读的是**会话快照全量历史**
+   （`snapshot.history` / `provider_native_transcript`），完全看不到第 1 步那份裁剪结果；
+3. 于是它判断「超阈值、该压缩」，拿 42196 tokens 的历史去请求压缩——而压缩请求本身仍受
+   新模型 32768 的小窗口约束，直接被 400 拒掉。压缩失败后 turn 继续用未压缩状态走 followup，
+   于是多出一次失败出站。
+
+这不是「测试过时」，是**真实的线上缺陷**：用户在 turn 中途切到小窗口模型，会先吃一次
+无意义的 400，日志里表现为 `hop-prestep-failed`，很容易被误读成「压缩功能坏了」。
+
+### Decision
+
+`HopRebindBook` 新增 `shrunk_this_hop` 标记，换绑成功且窗口收缩时置位；
+`turn_stream.rs` 的 hop 边界压缩门控读该标记（`HopRebindSlot::window_shrunk_this_hop()`），
+**本跳跳过压缩**，并留一行 `turn:hop-prestep-skipped-shrunk-window` 日志。
+
+语义边界刻意收窄：只抑制「同一跳、窗口刚收缩过」这一次压缩。换绑没发生、或换了模型但
+窗口没缩小时该标记为 `false`，`prepare_hop_boundary_compaction` 的行为逐字不变——#302 的
+既有语义（含 `replace_generation` 门控、`prestep_attempted_generation` 防重复）完全保留。
+
+为什么「跳过」是安全的：换绑的裁剪已经保证**这一跳真正发出去的请求**落在新窗口内（面 1 +
+面 2 覆盖 `openai_messages_with_tool_result` 在 accumulated 非空时采用的那条 wire 路径）。
+压缩在这里的唯一价值是「省 token」，而它当前的输入面注定失败；等下一跳（窗口不再收缩）
+压缩会照常按 #302 的规则运行。
+
+### 验证
+
+- 修复后 `model_selection` 28 例全绿（修复前 25 passed / 3 failed）；
+- **回退负样本**：把门控改成 `if false && …` 后，恰好这 3 条转红
+  （`c1_shrinking_window_…`、`p1_3_second_boundary_shrink_…`、
+  `p1_second_hop_boundary_shrink_also_trims_outbound_request`），其余 25 条仍绿
+  ⇒ 证明这 3 条真的由该修复转绿，不是假绿；
+- core lib 全量 640 例、pony-tui lib 421 例全绿；
+- `cargo check --workspace --all-targets` exit 0。
+
+### Alternatives considered
+
+- **让 `prepare_hop_boundary_compaction` 改读 `accumulated_messages`（即换绑裁好的那份）**：
+  拒绝。它需要的是**会话级**压缩（改写 `snapshot.history` 与 `display_history` 双投影），
+  入参天然是全量快照；把它改成读某一跳的 wire 面，等于把「会话压缩」降级成「这一跳临时瘦身」，
+  会让 #302 的双投影与 `replace_generation` 语义一起失真。这是修错层。
+- **把换绑挪到压缩之后**：拒绝。换绑必须在「下一跳请求发出前」生效（契约 §2.1），
+  而压缩也要在发请求前完成；两者都在这个窗口里，挪顺序只是把 400 换个位置出现
+  （压缩会按**旧**大窗口判断「不需要压缩」，然后 followup 用未裁剪历史撞小窗口）。
+- **换绑时顺手把会话快照也裁掉**：拒绝。会话历史是持久事实（用户可见的 UI 时间线），
+  换模型不该销毁历史；那是压缩该做的事，不是切换模型的副作用。
+- **压缩失败时重试一次（用裁剪后的面）**：拒绝。多一次必然失败的请求只是把 400 变成
+  两个 400；根因是「输入面选错了」，不是「重试不够」。
+- **只改测试期望（接受 3 次出站）**：拒绝。第 3 次是 400 失败请求，把它写进期望等于
+  把线上缺陷固化成契约——这正是「测试服从实现」的反模式。

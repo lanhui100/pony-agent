@@ -1,3 +1,4 @@
+use crate::agent::provider::ProviderRequestObservation;
 use super::*;
 
 use crate::agent::config::{

@@ -248,6 +248,8 @@ mod tests {
             thinking_param_pattern: ThinkingParamPattern::None,
         });
         let session = SessionSnapshot {
+            display_history: Vec::new(),
+            replace_generation: 0,
             conversation_id: "session-minimal-1".to_string(),
             title: "Minimal Test".to_string(),
             summary: String::new(),
@@ -277,6 +279,7 @@ mod tests {
             latest_node_id: None,
             env_info: None,
             workspace_id: None,
+            last_compacted_trace_turn_id: None,
         };
 
         let meter = build_minimal_meter_line(&provider, &session);
@@ -301,8 +304,8 @@ mod tests {
         let volatile_text = content.volatile.render(None);
         assert!(volatile_text.contains("[meter] turn 2"));
 
-        let (input_prefix, native_prefix) =
-            stable_compaction_prefix("test-graph", &provider, &session, HarnessMode::Minimal);
+        let (input_prefix, native_prefix, _stable_obs, _semi_obs) =
+            stable_compaction_prefix("test-graph", &provider, &session, HarnessMode::Minimal, &[], None);
         assert_eq!(input_prefix.len(), 1);
         assert!(input_prefix[0].content.starts_with("You are Pony Agent"));
         assert_eq!(native_prefix.len(), 1);

@@ -382,6 +382,8 @@ pub fn interrupted_record_status_line(
         Some(HistoryMessageKind::Error) => Some(INTERRUPTED_ERROR_LINE),
         // B274：降级是「已交付但打折」，第三种续跑判断。
         Some(HistoryMessageKind::Degraded) => Some(DEGRADED_TURN_LINE),
+        // 压缩检查点不是中断记录，由时间线渲染器单独呈现为「会话已压缩」分隔行。
+        Some(HistoryMessageKind::CompactionCheckpoint) => None,
         None => {
             let trimmed = content.trim();
             if trimmed == pony_agent_core::agent::session::CANCELLED_TURN_SENTINEL {
@@ -500,6 +502,14 @@ mod interrupted_record_status_tests {
         let parsed: HistoryMessageKind = serde_json::from_str("\"degraded\"").unwrap();
         assert_eq!(parsed, HistoryMessageKind::Degraded);
         // 旧二进制读新值不炸开：未知 wire 落到 Interrupted（非正常收口的保守桶）。
+        let cp_wire = serde_json::to_string(&HistoryMessageKind::CompactionCheckpoint).unwrap();
+        assert_eq!(cp_wire, "\"compaction_checkpoint\"");
+        let cp_parsed: HistoryMessageKind = serde_json::from_str(&cp_wire).unwrap();
+        assert_eq!(cp_parsed, HistoryMessageKind::CompactionCheckpoint);
+        assert_eq!(
+            interrupted_record_status_line("summary", Some(HistoryMessageKind::CompactionCheckpoint)),
+            None
+        );
         let unknown: HistoryMessageKind = serde_json::from_str("\"some_future_kind\"").unwrap();
         assert_eq!(unknown, HistoryMessageKind::Interrupted);
     }
