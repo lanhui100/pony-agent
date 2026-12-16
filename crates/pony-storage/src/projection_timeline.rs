@@ -142,6 +142,7 @@ pub fn display_history_from_turn_events(
 }
 
 /// 从多分支事件流按血缘重建 UI 时间线与替换代数（复用 B222 去重口径）。
+#[expect(clippy::implicit_hasher, reason = "internal branch lookup map uses default std HashMap")]
 pub fn display_history_from_turn_events_with_branches(
     events: &[(u64, String, TurnEvent)],
     initial_branch: &str,
@@ -189,6 +190,7 @@ pub fn rebuild_single_history_and_timeline(
 }
 
 /// 多分支事件流按血缘同时重建 Model Surface (`history`)、UI Timeline (`display_history`) 与替换代数。
+#[expect(clippy::implicit_hasher, reason = "internal branch lookup map uses default std HashMap")]
 pub fn rebuild_branch_history_and_timeline(
     events: &[(u64, String, TurnEvent)],
     initial_branch: &str,
