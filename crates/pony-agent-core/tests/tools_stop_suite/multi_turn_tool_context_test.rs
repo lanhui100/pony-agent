@@ -115,6 +115,7 @@ fn test_multi_turn_tool_transcript_retained_and_pruned_in_new_turn() {
         latest_node_id: None,
         env_info: None,
         workspace_id: None,
+        last_compacted_trace_turn_id: None,
     };
 
     // 第 2 轮用户提问
@@ -263,6 +264,7 @@ fn test_incomplete_tool_roundtrip_is_safely_recovered_not_wiped() {
         latest_node_id: None,
         env_info: None,
         workspace_id: None,
+        last_compacted_trace_turn_id: None,
     };
 
     let user_message_turn2 = "继续下一步";

@@ -196,6 +196,7 @@ fn index_only_session(session_id: &str, title: &str, contents: &[&str]) -> Sessi
         conversation_id: session_id.to_string(),
         title: title.to_string(),
         ai_title: None,
+        last_compacted_trace_turn_id: None,
         summary: "只有索引行，没有日志文件".to_string(),
         history: contents
             .iter()

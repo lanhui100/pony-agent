@@ -77,6 +77,7 @@ fn rich_session(id: &str, title: &str, at: u64) -> SessionState {
         conversation_id: id.to_string(),
         title: title.to_string(),
         ai_title: None,
+        last_compacted_trace_turn_id: None,
         summary: format!("{title}-summary"),
         history: vec![
             user_msg(&format!("{title}-hello"), "t1"),
@@ -101,8 +102,7 @@ fn rich_session(id: &str, title: &str, at: u64) -> SessionState {
         workspace_id: None,
         title_override: None,
         archived: false,
-    },
-    last_compacted_trace_turn_id: None,
+    }
 }
 
 fn json_of<T: serde::Serialize>(value: &T) -> serde_json::Value {
