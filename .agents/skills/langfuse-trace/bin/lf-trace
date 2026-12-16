@@ -13,6 +13,8 @@
 
 import argparse
 import base64
+import gzip
+import http.client
 import ipaddress
 import json
 import os
@@ -243,16 +245,30 @@ class Client(object):
                 url += "?" + urllib.parse.urlencode(pairs)
         req = urllib.request.Request(url, method="GET")
         req.add_header("Accept", "application/json")
+        req.add_header("Accept-Encoding", "gzip")
         if auth:
             creds = self.creds(required=True)
             token = base64.b64encode(
                 ("%s:%s" % (creds[0], creds[1])).encode("utf-8")
             ).decode("ascii")
             req.add_header("Authorization", "Basic " + token)
+        body = b""
+        status = 0
         try:
-            with self._opener.open(req, timeout=self.timeout) as resp:
-                body = resp.read()
-                status = resp.status
+            for attempt in range(3):
+                try:
+                    with self._opener.open(req, timeout=self.timeout) as resp:
+                        raw_body = resp.read()
+                        status = resp.status
+                        if (resp.headers.get("Content-Encoding") or "").lower() == "gzip" and raw_body:
+                            body = gzip.decompress(raw_body)
+                        else:
+                            body = raw_body
+                    break
+                except (http.client.IncompleteRead, http.client.RemoteDisconnected, ConnectionResetError) as exc:
+                    if attempt < 2:
+                        continue
+                    die("响应被截断（重试 3 次后仍失败）%s：%s" % (self.host, exc), EXIT_UNREACHABLE)
         except urllib.error.HTTPError as exc:
             body = exc.read()
             status = exc.code
