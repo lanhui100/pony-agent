@@ -249,7 +249,7 @@ impl AgentRuntime {
                 pony_observability::otel::log::emit_diagnostic_line(&format!(
                     "[pony-agent] auto compaction completed (stage-1 pruner): pruned {} oversized tool results, kept {} messages",
                     outcome.compressed_count, outcome.kept_count
-                ))
+                ));
             }
             Ok(outcome) if outcome.compacted => pony_observability::otel::log::emit_diagnostic_line(&format!(
                 "[pony-agent] auto compaction completed: compressed {} messages, kept {}",
