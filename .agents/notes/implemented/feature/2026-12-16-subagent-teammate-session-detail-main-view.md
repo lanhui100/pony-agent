@@ -31,8 +31,11 @@ Backlog: B1797377863212
 
 2. **实时面补齐（C2）**：`SubagentStreamCollectorSink` 过去只把增量攒在自己肚子里等整轮
    结束，没有任何外发出口。新增进程级观察者槽
-   `set_subagent_event_observer(Arc<dyn TurnEventSink>)`，sink 在完成自身收集后
-   **原样转发** `(name, payload)` 给观察者；转发在锁外执行（先 clone Arc 再释放锁），
+   `set_subagent_event_observer(Arc<dyn TurnEventSink + Send + Sync>)`
+   （`SubagentEventObserver` 别名：trait 本身不带 `Send + Sync`，而静态槽要求 `Sync`），
+   sink 在 `emit` 里**先原样**把 `(name, payload)` 转发给观察者，**再**做本地收集。
+   顺序不能反：收集分支会 `unwrap_or_default` / `mem::take` 消费掉 `payload.text`，
+   放后面转发只能送出被掏空的事件。转发在锁外执行（先 clone Arc 再释放锁），
    避免持锁回调。观察者缺失时零开销，收集语义（终态判定 / `into_turn_result`）逐字不变。
    桌面端在启动时注册一个 `TauriTurnEventSink` 形态的观察者，于是子会话的
    `turn:delta` / `turn:tool` / 终态事件与主会话走同一套 Tauri 事件通道。
@@ -54,6 +57,12 @@ Backlog: B1797377863212
   造成持续压力。放弃。
 - **在 sink 内直接持有 Tauri AppHandle**：会把桌面依赖塞进 core（违反 Rust 核心与前端
   职责分离的架构不变量）。改为「core 定义观察者 trait 槽 + 宿主注册实现」。采纳后者。
+- **删除 `SubSessionDrawer` 抽屉**：删除会连带废掉 `teamStore.openSubSession` 与既有
+  `team-subsession.spec.ts` 的契约面，且「快速扫一眼不动主视图」仍是有用场景。改为
+  **保留抽屉并降级为次级入口**（列表行尾一个「预览」小按钮），主点击走主视图。采纳后者。
+- **把 `subSessionTarget` 做成非冻结的局部 store**：会让「谁在决定渲染血缘条」出现第二
+  真源，且 `HomeWorkspace` 已直接依赖 runtime store。改为纳入 runtime store 表面并
+  同步冻结清单（83/18/97 → 84/19/99）。采纳后者。
 
 ## Consequences
 
@@ -66,3 +75,12 @@ Backlog: B1797377863212
 
 见 `.dev-team/contract-matrix-subagent-session-view.md` 的 C1-C7 逐条验收，以及
 `.dev-team/red-receipt-subsession-view.md`（红相）与合并后全量门禁收据。
+
+实测收据（全部在本工作树真实运行）：
+- 红相：C1 运行期失败（history=0）、C2 缺符号编译失败、C3/C4 `TypeError: ... is not a function`；
+- 绿相：`cargo test --test subagent_session_view_hydrate` 2/2、`--test subagent_event_observer` 3/3；
+- 前端全量：193 文件 / 1739 用例全绿；覆盖率 88.02 / 87.41 / 79.59 / 87.44（阈值 88/87/79/87）；
+- Rust：`cargo check -p pony-agent-core --all-targets` 通过；`cargo check -p pony-agent --all-targets` 通过；
+  `npm run rust:lint` 新增 0、`npm run rust:lint:tauri` 新增 0；
+- 其它：`npm run size:check` 0 new violation；`node scripts/observability/gate.mjs` 通过；
+  `write-adr/verify-note.sh` 通过。

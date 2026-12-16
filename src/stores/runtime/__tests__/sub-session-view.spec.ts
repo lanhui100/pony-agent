@@ -84,6 +84,43 @@ describe("subSessionTarget 生命周期（C3）", () => {
     expect(store.sessionId).toBe(PARENT_ID);
   });
 
+  it("C3 边界：切换被 sessionOperation 拦下时 openSubSessionView 必须回滚路由", async () => {
+    const store = harness.getStore();
+    store.sessionId = PARENT_ID;
+    store.subSessionTarget = null;
+    // 模拟「另一个会话切换正在飞」：switchSession 会因 sessionOperation 直接 return。
+    store.sessionOperation = "creating";
+
+    await store.openSubSessionView({
+      sessionId: SUB_ID,
+      parentSessionId: PARENT_ID,
+      title: "子智能体分析",
+      kind: "subagent",
+      status: "running"
+    });
+
+    expect(store.sessionId).toBe(PARENT_ID);
+    expect(store.subSessionTarget).toBeNull();
+  });
+
+  it("C3 边界：返回主会话被拦下时保留 target（用户可重试）", async () => {
+    const store = harness.getStore();
+    store.subSessionTarget = {
+      sessionId: SUB_ID,
+      parentSessionId: PARENT_ID,
+      title: "子智能体分析",
+      kind: "subagent",
+      status: "running"
+    };
+    store.sessionId = SUB_ID;
+    store.sessionOperation = "creating";
+
+    await store.closeSubSessionView();
+
+    expect(store.sessionId).toBe(SUB_ID);
+    expect(store.subSessionTarget?.sessionId).toBe(SUB_ID);
+  });
+
   it("C3 边界：从子会话切到别的会话时血缘条必须清空（不残留）", async () => {
     const store = harness.getStore();
     const backend = harness.backend();

@@ -317,6 +317,7 @@ export const sessionCatalogActions = {
      * 血缘条会闪断；而 `switchSession` 内部对 `subSessionTarget` 只读、不改写。
      */
     async openSubSessionView(this: RuntimeStoreThis, target: SubSessionTarget) {
+      const previous = this.subSessionTarget;
       this.subSessionTarget = {
         sessionId: target.sessionId,
         parentSessionId: target.parentSessionId,
@@ -325,6 +326,11 @@ export const sessionCatalogActions = {
         status: target.status
       };
       await this.switchSession(target.sessionId);
+      // 切换可能被 `sessionOperation`（别的切换在飞）拦下而不生效 —— 此时必须回滚路由，
+      // 否则血缘条会挂在**不属于**该子会话的当前会话上（界面说「在看子会话」但实际没切）。
+      if (this.sessionId !== target.sessionId) {
+        this.subSessionTarget = previous;
+      }
     },
 
     /**
@@ -339,7 +345,8 @@ export const sessionCatalogActions = {
       if (!target) {
         return;
       }
-      this.subSessionTarget = null;
+      // 不在此处预先清空：`switchSession` 切到「非当前子会话」时自会清（C3 边界），
+      // 而若切换被 `sessionOperation` 拦下，保留 target 才能让用户重试「返回主会话」。
       await this.switchSession(target.parentSessionId);
     },
 
