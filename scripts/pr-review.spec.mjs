@@ -522,6 +522,39 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     assert.equal(renamePayload.redline_hit, true, "重命名红线文件必须命中红线");
     assert.ok(renamePayload.redline_matched.includes(".github/workflows/ci.yml"));
 
+    // 8g-2. 含引号/特殊字符的路径不得借 git C 引用转义绕过红线（-z 原始路径解析）
+    const quotedPath = ".github/workflows/x\"y.yml";
+    fs.writeFileSync(path.join(tmpRepo, quotedPath), "name: Quoted\n", "utf8");
+    git("add", quotedPath);
+    git("commit", "-q", "-m", "chore: add quoted redline path");
+    const quotedCheck = spawnSync(
+      process.execPath,
+      [SCRIPT, "--check-redline-only", "--base", "HEAD~1", "--head", "HEAD", "-w", tmpRepo],
+      { encoding: "utf8" },
+    );
+    assert.equal(quotedCheck.status, 0, quotedCheck.stderr);
+    const quotedPayload = JSON.parse(quotedCheck.stdout);
+    assert.equal(quotedPayload.redline_hit, true, "含引号的路径不得绕过红线匹配");
+    assert.ok(quotedPayload.redline_matched.includes(quotedPath));
+    const quotedReviewRun = spawnSync(
+      process.execPath,
+      [
+        SCRIPT, "--base", "HEAD~1", "--head", "HEAD", "-w", tmpRepo,
+        "--ponycli-bin", mockBin, "--out-json", outJson,
+      ],
+      { encoding: "utf8", env: { ...process.env, MOCK_MODE: "pass" } },
+    );
+    assert.equal(quotedReviewRun.status, 0, quotedReviewRun.stderr);
+    const quotedResult = JSON.parse(fs.readFileSync(outJson, "utf8"));
+    assert.equal(
+      quotedResult.merge_decision,
+      "needs_human_approval",
+      "含引号路径命中红线后审核 PASS 仍必须阻断自动合并",
+    );
+    assert.ok(quotedResult.redline_matched.includes(quotedPath));
+    // 后续用例以 main...HEAD 断言 auto_merge，需撤回本临时提交，避免红线路径污染后续 diff
+    git("reset", "--hard", "HEAD~1");
+
     // 8h. 命中红线路径且审核 PASS -> 阻断自动合并：merge_decision 必须为 needs_human_approval 且写入 github-output
     const redlineGhOut = path.join(tmpRepo, "gh-out-redline.txt");
     const redlinePassRun = spawnSync(

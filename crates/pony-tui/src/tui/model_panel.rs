@@ -63,22 +63,50 @@ pub fn model_panel_index_of(state: &TuiState, id: &str) -> Option<usize> {
     }
 }
 
-/// `(provider_id, model_id)` → 统一索引：跨提供商智选视图下按复合键重锚，避免同名 `model_id` 漂移。
+/// 判断条目是否属于指定 provider：条目未带 provider_id 时按当前 provider 解释（与渲染口径一致）。
+fn item_belongs_to_provider(item: &ModelItem, current_provider_id: &str, provider_id: &str) -> bool {
+    let item_pid = if item.provider_id.trim().is_empty() {
+        current_provider_id.trim()
+    } else {
+        item.provider_id.trim()
+    };
+    !provider_id.is_empty() && item_pid == provider_id
+}
+
+/// `(provider_id, model_id)` → 统一索引：跨提供商重锚时优先按复合键匹配，
+/// 避免同名 `model_id` 在 All / Preferred / SmartRoute 任一视图漂移到另一 provider。
 #[must_use]
 pub fn model_panel_index_of_qualified(
     state: &TuiState,
     provider_id: &str,
     id: &str,
 ) -> Option<usize> {
-    if state.model_panel_filter == ModelPanelFilter::SmartRoute {
-        let pid = provider_id.trim();
-        if !pid.is_empty() {
-            if let Some(pos) = state
-                .smart_route_items
-                .iter()
-                .position(|item| item.provider_id == pid && item.id == id)
-            {
-                return Some(pos);
+    let pid = provider_id.trim();
+    if !pid.is_empty() {
+        let preferred = model_preferred_items(state);
+        let find_qualified = |items: &[ModelItem]| {
+            items.iter().position(|item| {
+                item_belongs_to_provider(item, &state.current_provider_id, pid) && item.id == id
+            })
+        };
+        match state.model_panel_filter {
+            ModelPanelFilter::SmartRoute => {
+                if let Some(pos) = find_qualified(&state.smart_route_items) {
+                    return Some(pos);
+                }
+            }
+            ModelPanelFilter::Preferred => {
+                if let Some(pos) = find_qualified(&preferred) {
+                    return Some(pos);
+                }
+            }
+            ModelPanelFilter::All => {
+                if let Some(pos) = find_qualified(&preferred) {
+                    return Some(pos);
+                }
+                if let Some(pos) = find_qualified(&state.model_list) {
+                    return Some(preferred.len() + pos);
+                }
             }
         }
     }

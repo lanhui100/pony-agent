@@ -14,7 +14,7 @@ description: 何时用：多会话/多 worktree 并行开发时的 git 操作—
    后加入者必须开 worktree（主工作区不与他人共用索引）。回退条件见
    [2026-11-20-worktree-on-demand](../../notes/implemented/process/2026-11-20-worktree-on-demand.md)。
 2. 分支名 `<类型>/<任务号或主题>`；提交信息 Conventional Commits。
-3. `main` 只能经 PR 前进；同仓 PR 在 Pony Agent Review 通过后由 GitHub auto-merge 自动 Squash 合并且删除源分支（等全部必需检查绿后生效，不绕过门禁）。
+3. `main` 只能经 PR 前进；同仓 PR 在 Pony Agent Review 通过后由 GitHub auto-merge 自动 Squash 合并且删除源分支（等全部必需检查绿后生效，不绕过门禁）；命中 `.github/redline-paths.txt` 的 PR 即使审核 PASS 也不自动合并，需人工确认合并。
 4. 发版只额外推 tag，不推进 `main` 历史。
 
 ## 日常流程
@@ -37,7 +37,7 @@ git commit -m "feat(tui): 一句话说清改了什么"
 git push -u origin feat/B999-my-change
 gh pr create --fill
 
-# 4) Pony Agent Review 通过后自动启用 GitHub Squash auto-merge；等全部必需检查（verify 等）绿后自动合并
+# 4) Pony Agent Review 通过后自动启用 GitHub Squash auto-merge；等全部必需检查（verify 等）绿后自动合并（命中 redline-paths 则停在此步，人工确认合并）
 #    纯文档/账本 PR 只跑轻量门（ci-scope 判定），代码 PR 才跑全量 Rust
 
 # 5) 收口
@@ -68,7 +68,7 @@ git -C ~/pony-agent branch -d feat/B999-my-change
 git switch -c chore/release-v0.1.200 origin/main
 npm run release                      # 本地 bump + commit（不提前打 tag），不推送
 git push -u origin chore/release-v0.1.200
-gh pr create --fill                  # → Pony Agent Review 通过后自动 Squash 合并（与普通 PR 一致）
+gh pr create --fill                  # → Pony Agent Review 通过后自动 Squash 合并（与普通 PR 一致；红线命中需人工确认合并）
 npm run release:push                 # 校验 origin/main 已含目标版本后基于 origin/main 打 tag 并推送；未合入则 exit 1 且本地零副作用
 ```
 
@@ -98,7 +98,7 @@ npm run release:push                 # 校验 origin/main 已含目标版本后�
 2. **切分支**：`git fetch origin main` → `git switch -c <类型>/<任务号或主题> origin/main`。
 3. **提交**：`git add <paths>` → `git commit -m "<type>(<scope>): <subject>"`；钩子会自动跑暂存卫生、尾随换行、敏感信息、提交信息规范与 ADR/账本门。
 4. **推送**：`git push -u origin <分支>`；pre-push 会拒绝直推 `main`、拒绝改写远端既有历史、拒绝不合规分支名。
-5. **提 PR**：`gh pr create --fill`，Pony Agent Review 通过后自动启用 GitHub Squash auto-merge，等全部必需检查绿后自动合并（全仓统一 Squash）。
+5. **提 PR**：`gh pr create --fill`，Pony Agent Review 通过后自动启用 GitHub Squash auto-merge，等全部必需检查绿后自动合并（全仓统一 Squash）；命中 `.github/redline-paths.txt` 时审核通过也需人工确认合并。
 6. **收口**：切回 `main` 并 `git pull --ff-only` → 删本地分支 → 并发场景另跑 `npm run git:prune`（dry-run）再 `npm run git:prune:apply` 清孤儿 worktree。
 7. **发版**：`chore/release-v*` 分支 → `npm run release` → PR 用 **Squash** 合并 → `npm run release:push`（基于 `origin/main` 打 tag 并推送）。
 

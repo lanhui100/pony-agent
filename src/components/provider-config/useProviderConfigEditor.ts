@@ -310,7 +310,7 @@ export function useProviderConfigEditor() {
     }> = [];
     for (const provider of providers) {
       for (const model of provider.models) {
-        if (!providerStore.isInDelegationPool(provider.id, model)) {
+        if (!providerStore.isInDelegationPool(provider.id, model, provider.name)) {
           continue;
         }
         const effectiveTier = model.tier ?? inferModelTier(model.model);

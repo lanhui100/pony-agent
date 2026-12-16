@@ -90,7 +90,9 @@ export function matchRedlinePaths(changedFiles, patterns) {
   const compiled = patterns.map((p) => ({ pattern: p, re: globToRegExp(p) }));
   const matched = [];
   for (const rawFile of changedFiles) {
-    const file = rawFile.replace(/\\/g, "/").trim();
+    // 路径来自 `git diff -z` 的 NUL 分隔原文：不做 trim / 引号反解，
+    // 否则含引号、首尾空白或控制字符的路径会绕过红线匹配（fail-closed）。
+    const file = rawFile.replace(/\\/g, "/");
     if (!file) continue;
     if (compiled.some(({ re }) => re.test(file))) {
       matched.push(file);
@@ -525,14 +527,14 @@ export function resolveMergeDecision(report, redlineMatched = []) {
 }
 
 function getChangedFiles(workspace, baseRef, headRef) {
-  const out = execFileSync("git", ["-c", "core.quotepath=false", "diff", "--no-renames", "--name-only", `${baseRef}...${headRef}`], {
-    cwd: workspace,
-    encoding: "utf8",
-  });
-  return out
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  // 必须用 -z（NUL 分隔）读取原始路径：git 对含引号/反斜杠/控制字符的路径会输出 C 引用形式，
+  // 行切分会拿到带引号的伪路径并绕过红线 glob；-z 输出不受 core.quotepath/引用转义影响。
+  const out = execFileSync(
+    "git",
+    ["diff", "-z", "--no-renames", "--name-only", `${baseRef}...${headRef}`],
+    { cwd: workspace, encoding: "utf8" },
+  );
+  return out.split("\0").filter((s) => s.length > 0);
 }
 
 function resolvePonycliBin(explicitBin, workspace) {

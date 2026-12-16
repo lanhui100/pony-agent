@@ -748,4 +748,27 @@ describe("ProviderConfigPage hierarchical layout (ADR 0013)", () => {
       "简短备注最多 60 个字符，请裁剪后再保存",
     );
   });
+
+  it("shows legacy providerName/model aliases in Smart Route overview and allows removal", async () => {
+    seedRegistry();
+    const store = useProviderStore();
+    // legacy 别名：用 provider.name（Alpha）而非 provider.id 记录，总览必须与模型行判定一致
+    store.delegationPool = ["Alpha/model-a1"];
+    if (store.registry) {
+      store.registry.delegationPool = [...store.delegationPool];
+    }
+    const wrapper = await mountProviderPage();
+
+    await wrapper.get('[data-testid="smart-route-overview-toggle"]').trigger("click");
+    const panel = wrapper.get('[data-testid="smart-route-overview-panel"]');
+    expect(panel.text()).toContain("Alpha One");
+
+    await panel.get("button").trigger("click");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(useProviderStore().delegationPool).toEqual([]);
+    expect(wrapper.get('[data-testid="model-row-pool-model-a1"]').attributes("aria-pressed")).toBe(
+      "false",
+    );
+  });
 });
