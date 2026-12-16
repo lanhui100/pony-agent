@@ -1,6 +1,7 @@
 // overflow_rescue: 上游返回 UpstreamContextOverflow / RequiresRequestMutation 时的受控溢出自救。
 use super::compaction_ops::{
     compact_session_with_retain_override, concurrent_suffix, read_session_snapshot, CompactionMode,
+    CompactionPrefixContext,
 };
 use super::{
     build_context_observation, provider_event_meta, runtime_log, AgentRuntime,
@@ -75,11 +76,12 @@ impl AgentRuntime {
         provider_meta: &mut ProviderEventMeta,
         error: String,
     ) -> Result<(), String> {
+        let prefix_ctx = self.compaction_prefix_context(&prepared.provider, prepared.harness_mode);
         match rescue_session_after_context_overflow(
             &self.sessions,
             &prepared.provider,
             input.session_id.as_deref(),
-            prepared.harness_mode,
+            &prefix_ctx,
         ) {
             Ok(true) => {
                 *prepared = self.prepare_turn(input, empty_mode.reject_empty(), ask_injection)?;
@@ -132,11 +134,16 @@ impl AgentRuntime {
         accumulated_messages: &mut Vec<Value>,
         error: String,
     ) -> Result<(), String> {
+        let harness_mode = crate::agent::minimal_mode::resolve_turn_harness_mode(
+            input.session_id.as_deref(),
+            input.harness_mode,
+        );
+        let prefix_ctx = self.compaction_prefix_context(provider, harness_mode);
         match rescue_session_after_context_overflow(
             &self.sessions,
             provider,
             input.session_id.as_deref(),
-            crate::agent::minimal_mode::resolve_turn_harness_mode(input.session_id.as_deref(), input.harness_mode),
+            &prefix_ctx,
         ) {
             Ok(true) => {
                 let rebuilt =
@@ -390,7 +397,7 @@ pub(super) fn rescue_session_after_context_overflow(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: &ProviderManager,
     session_id: Option<&str>,
-    harness_mode: pony_protocol::harness_mode::HarnessMode,
+    prefix_ctx: &CompactionPrefixContext,
 ) -> Result<bool, String> {
     let Some(session_id) = session_id.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(false);
@@ -406,7 +413,7 @@ pub(super) fn rescue_session_after_context_overflow(
         session_id,
         CompactionMode::Forced,
         Some(0),
-        harness_mode,
+        prefix_ctx,
     ) {
         if outcome.compacted {
             let after = read_session_snapshot(sessions, session_id);
@@ -655,7 +662,8 @@ mod tests {
 
         let before_tokens = estimate_native_transcript_tokens(&transcript);
         let provider = ProviderManager::new(make_selection("http://127.0.0.1:1/v1".to_string()));
-        let rescued = rescue_session_after_context_overflow(&sessions, &provider, Some(sid), pony_protocol::harness_mode::HarnessMode::Standard)
+        let prefix_ctx = CompactionPrefixContext::minimal_fallback(pony_protocol::harness_mode::HarnessMode::Standard);
+        let rescued = rescue_session_after_context_overflow(&sessions, &provider, Some(sid), &prefix_ctx)
             .expect("single-turn fallback trim must succeed without network");
         assert!(rescued, "must shrink oversized single-turn transcript");
 

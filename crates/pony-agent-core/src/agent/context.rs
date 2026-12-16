@@ -646,16 +646,18 @@ fn flatten_layered_native_messages(context: &LayeredTurnContext) -> Vec<Value> {
     messages
 }
 
-/// 为 Prefix-Fork 上下文压缩构建会话的稳定系统前缀（与主对话 KV 前缀一致，不含易变提醒与当前用户输入）。
+/// 为 Prefix-Fork 上下文压缩构建会话的稳定系统前缀与请求观测（与主对话 KV 前缀一致，不含易变提醒与当前用户输入）。
 pub(crate) fn stable_compaction_prefix(
     graph_name: &str,
     provider: &ProviderManager,
     session: &SessionSnapshot,
     harness_mode: pony_protocol::harness_mode::HarnessMode,
-) -> (Vec<ProviderMessage>, Vec<Value>) {
+    planner_skills: &[SkillDescriptor],
+) -> (Vec<ProviderMessage>, Vec<Value>, ProviderRequestObservation) {
     let mut retrieved = DefaultTurnContextBuilder.retrieve_context_state("", &[], None, session, None, None);
     retrieved.turn_context.harness_mode = harness_mode;
-    let layered = build_layered_turn_context(graph_name, provider, &retrieved, &[]);
+    let layered = build_layered_turn_context(graph_name, provider, &retrieved, planner_skills);
+    let observation = build_request_observation_from_layered_context(&layered);
     let input_prefix = [
         layered.base_system_messages,
         layered.domain_profile_messages,
@@ -670,7 +672,7 @@ pub(crate) fn stable_compaction_prefix(
         layered.native_memory_messages,
     ]
     .concat();
-    (input_prefix, native_prefix)
+    (input_prefix, native_prefix, observation)
 }
 
 fn build_request_observation_from_layered_context(
