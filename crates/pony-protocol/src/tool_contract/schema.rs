@@ -768,7 +768,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
         // W37-C1：JobStart —— 后台长任务启动。
         ToolDefinition {
             name: TOOL_JOB_START,
-            description: "在当前工作区后台启动一个长任务进程（如 dev server、watch 构建），立即返回 jobId，可用 JobOutput 轮询输出、JobKill 终止。",
+            description: "在当前工作区后台启动一个长任务进程（如 dev server、watch 构建、长编译/测试），立即返回 jobId。作业结束（含非 0 退出或超时）会自动向主会话上报结算通知（空闲时自动唤醒，运行中在下一跳步边界注入）；不要用 Run(`sleep ...`) 或忙轮询 JobOutput 等待，如需本轮内事件驱动等待请用 list_agents(wait_ms=...)，按需用 JobOutput 续读输出或 JobKill 终止。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {
@@ -938,13 +938,13 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_LIST_AGENTS,
-            description: "列出团队花名册与当前会话的子智能体运行记录及状态。可选 wait_ms：先等待下一次团队或运行中子智能体边沿（成员状态 / 消息 / 任务 / 子智能体结算）再列举；无活跃成员或运行中子智能体时立即返回。",
+            description: "列出团队花名册与当前会话的子智能体运行记录及状态。可选 wait_ms：先等待下一次团队、运行中子智能体或后台作业边沿（成员状态 / 消息 / 任务 / 子智能体或后台作业结算）再列举；若已有未消费结算通知或无任何活跃成员/子智能体/后台作业则立即返回。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {
                     "wait_ms": {
                         "type": "integer",
-                        "description": "可选等待毫秒数（10000-3600000）。省略则立即列举；给出时按团队或运行中子智能体边沿等待，超时后照常列举。"
+                        "description": "可选等待毫秒数（10000-3600000）。省略则立即列举；给出时按团队、运行中子智能体或后台作业边沿事件驱动等待，超时后照常列举。"
                     }
                 },
                 "additionalProperties": false

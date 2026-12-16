@@ -374,6 +374,99 @@ fn record_job_settlement(notice: SubagentSettlementNotice) {
     record_settlement_inner(notice, LeadInboxDelivery::TimelineOnly);
 }
 
+/// 检查指定父会话名下是否存在尚未消费的后台子智能体/队友/作业结算通知（不消费队列）。
+pub fn has_pending_settlements_for_session(parent_session_id: &str) -> bool {
+    ensure_job_settlement_bridge_installed();
+    let parent = parent_session_id.trim();
+    if parent.is_empty() {
+        return false;
+    }
+    let lock = TEAM_STATE.subagent_settlements();
+    lock.as_ref()
+        .and_then(|map| map.get(parent))
+        .is_some_and(|deque| !deque.is_empty())
+}
+
+/// 按宿主会话上下文等待团队成员、运行中子智能体或后台作业的下一次边沿变化（`wait_agent_for_session` 核心实现）。
+///
+/// 零丢边沿顺序：
+/// 1. 前置捕获 `baseline = team_activity_version()`；
+/// 2. 若本会话已有未消费 settlement，立即返回（不阻塞、不误报 `no-active-peer`）；
+/// 3. 检查活跃队友、运行中子智能体、以及本会话运行中/结算在途的后台作业；
+/// 4. 二次检查未消费 settlement（承接步骤 3 刚触发的作业终态转换或并发入队）；
+/// 5. 无任何活跃对象则立即返回 `no-active-peer`，否则基于步骤 1 的 `baseline` 阻塞等待边沿。
+pub(super) fn wait_agent_for_session_impl(
+    args: &super::WaitAgentArgs,
+    caller: &super::TeamCaller,
+    host_session_id: Option<&str>,
+) -> super::WaitAgentResult {
+    const DEFAULT_WAIT_MS: u64 = 30_000;
+    const MIN_WAIT_MS: u64 = 10_000;
+    const MAX_WAIT_MS: u64 = 3_600_000;
+
+    ensure_job_settlement_bridge_installed();
+    let normalized_host = host_session_id.map(str::trim).filter(|s| !s.is_empty());
+    let baseline = super::team_activity_version();
+
+    if normalized_host.is_some_and(has_pending_settlements_for_session) {
+        return super::WaitAgentResult {
+            timed_out: false,
+            no_progress: None,
+        };
+    }
+
+    let has_active_peer = {
+        let lock = TEAM_STATE.teammates();
+        if let Some(ref map) = *lock {
+            map.iter().any(|(target, member)| {
+                target != "lead"
+                    && target != &caller.name
+                    && (member.status == super::TeammateStatus::Running
+                        || member.status == super::TeammateStatus::Provisioning)
+            })
+        } else {
+            false
+        }
+    };
+    let has_running_subagent = normalized_host.is_some_and(|host| {
+        let lock = TEAM_STATE.subagent_runs();
+        lock.as_ref().is_some_and(|runs| {
+            runs.iter().any(|run| {
+                run.parent_session_id.as_deref() == Some(host) && run.status.is_running()
+            })
+        })
+    });
+    let has_running_job = normalized_host.is_some_and(pony_tools::jobs::has_running_jobs_for_session);
+
+    if normalized_host.is_some_and(has_pending_settlements_for_session) {
+        return super::WaitAgentResult {
+            timed_out: false,
+            no_progress: None,
+        };
+    }
+
+    if !has_active_peer && !has_running_subagent && !has_running_job {
+        return super::WaitAgentResult {
+            timed_out: false,
+            no_progress: Some(super::WaitAgentNoProgress {
+                reason: "no-active-peer".to_string(),
+                message: "No active Team member, subagent, or background job is running."
+                    .to_string(),
+            }),
+        };
+    }
+
+    let timeout_ms = args
+        .timeout_ms
+        .unwrap_or(DEFAULT_WAIT_MS)
+        .clamp(MIN_WAIT_MS, MAX_WAIT_MS);
+    let resumed = super::wait_for_team_activity(baseline, std::time::Duration::from_millis(timeout_ms));
+    super::WaitAgentResult {
+        timed_out: !resumed,
+        no_progress: None,
+    }
+}
+
 pub fn drain_subagent_settlements_for_session(
     parent_session_id: &str,
 ) -> Vec<SubagentSettlementNotice> {

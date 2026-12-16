@@ -375,6 +375,12 @@ impl AgentRuntime {
             // wave-acp-delegate C6.1：step 边界增量落盘（上一 hop 已闭合，先落盘再发下一跳；
             // drain-on-success：失败保留缓冲可重试，终态 flush 仍负责剩余事件）。
             let _ = flush_step_boundary_events(session_id);
+            if !self.is_turn_cancelled() {
+                let _ = super::turn_steer::drain_and_apply_subagent_settlements_to_tool_results_sync(
+                    session_id,
+                    &mut executed_results,
+                );
+            }
             let (mut response, pure_call_window) = match self.run_sync_tool_followup_with_rescue(
                 input, ask_injection, &prior_batches, provider, &mut planning_request,
                 &mut active_provider_meta, &mut context_observation, tools,
