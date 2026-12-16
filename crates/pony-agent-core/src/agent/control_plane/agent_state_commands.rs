@@ -26,6 +26,7 @@ const HEARTBEAT_THROTTLE_MS: u64 = 5_000;
 pub(crate) struct TrackedSessionGuard<'a> {
     plane: &'a HostControlPlane,
     session_id: String,
+    session_token: crate::agent::cancel_tree::CancelToken,
     finished: bool,
     _subagent_ctx: crate::agent::subagent_runtime::ScopedSubagentContextGuard,
 }
@@ -37,7 +38,7 @@ impl<'a> TrackedSessionGuard<'a> {
         phase_detail: &str,
     ) -> Self {
         let session_id = session_id.into();
-        plane.cancel_tree.ensure_session_token(&session_id);
+        let session_token = plane.cancel_tree.ensure_session_token(&session_id);
         plane.agent_state_tracker.mark_working(
             &session_id,
             Some(phase_detail.to_string()),
@@ -50,14 +51,25 @@ impl<'a> TrackedSessionGuard<'a> {
         Self {
             plane,
             session_id,
+            session_token,
             finished: false,
             _subagent_ctx: subagent_ctx,
         }
     }
 
+    fn is_superseded(&self) -> bool {
+        !self
+            .plane
+            .cancel_tree
+            .is_current_session_token(&self.session_id, &self.session_token)
+    }
+
     /// 按单回合终态字符串（`completed`/`failed`/`cancelled`/`suspended`）收口。
     pub(crate) fn finish_from_turn_phase(mut self, phase: &str, error: Option<String>) {
         self.finished = true;
+        if self.is_superseded() {
+            return;
+        }
         let now_ms = now_event_ms();
         let lower = phase.to_ascii_lowercase();
         if self.plane.cancel_tree.is_session_cancelled(&self.session_id) || lower == "cancelled" {
@@ -97,6 +109,9 @@ impl<'a> TrackedSessionGuard<'a> {
         error: Option<String>,
     ) {
         self.finished = true;
+        if self.is_superseded() {
+            return;
+        }
         let now_ms = now_event_ms();
         if self.plane.cancel_tree.is_session_cancelled(&self.session_id)
             || matches!(
@@ -137,6 +152,9 @@ impl<'a> TrackedSessionGuard<'a> {
     /// 按显式错误收口；若会话已被外部取消，保留 `Interrupted` 而不被 `Failed` 覆写。
     pub(crate) fn finish_failed(mut self, error: String) {
         self.finished = true;
+        if self.is_superseded() {
+            return;
+        }
         let now_ms = now_event_ms();
         if self.plane.cancel_tree.is_session_cancelled(&self.session_id) {
             self.plane.cancel_session_tree(&self.session_id);
@@ -156,7 +174,7 @@ impl<'a> TrackedSessionGuard<'a> {
 
 impl Drop for TrackedSessionGuard<'_> {
     fn drop(&mut self) {
-        if !self.finished {
+        if !self.finished && !self.is_superseded() {
             let was_cancelled = self
                 .plane
                 .cancel_tree

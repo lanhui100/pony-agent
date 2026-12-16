@@ -2912,6 +2912,12 @@ pub fn drive_teammate_turn_in(
         }
     };
 
+    // 检查点 #3（引擎执行期间收到中断）：保留 Interrupted，不得被收口覆写回 Inactive。
+    if take_interrupted(target) {
+        set_teammate_status(target, TeammateStatus::Interrupted);
+        return Ok(None);
+    }
+
     // 收口（C7.2）：引擎真正执行过 → `Running → Inactive`；无引擎的降级路径沿用既有
     // `Active` 口径（见上方 None 分支注释，避免与冻结 e2e 用例冲突）。
     set_teammate_status(

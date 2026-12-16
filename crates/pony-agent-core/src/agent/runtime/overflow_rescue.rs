@@ -1942,23 +1942,46 @@ mod tests {
 
         let handle = thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 65536];
-                let _ = stream.read(&mut buf);
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 8192];
+                let mut header_end = None;
+                let mut content_len: usize = 0;
+                while let Ok(n) = stream.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        let sep = raw.windows(4).position(|w| w == b"\r\n\r\n");
+                        if let Some(pos) = sep {
+                            header_end = Some(pos + 4);
+                            let headers = String::from_utf8_lossy(&raw[..pos]);
+                            for line in headers.lines() {
+                                if let Some(val) = line
+                                    .strip_prefix("Content-Length:")
+                                    .or_else(|| line.strip_prefix("content-length:"))
+                                {
+                                    content_len = val.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    if header_end.is_some_and(|end| raw.len() >= end + content_len) {
+                        break;
+                    }
+                }
                 calls_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let sse = concat!(
                     r#"data: {"choices":[{"delta":{"content":"<session_summary>hop prestep summary</session_summary>"},"finish_reason":"stop"}]}"#, "\n\n",
                     "data: [DONE]\n\n",
                 );
                 let http = format!(
-                    "HTTP/1.1 200 OK
-Content-Type: text/event-stream
-Content-Length: {}
-Connection: close
-
-{sse}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
                     sse.len()
                 );
                 stream.write_all(http.as_bytes()).expect("write sse");
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
             }
         });
 
