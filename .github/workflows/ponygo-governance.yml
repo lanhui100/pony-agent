@@ -29,6 +29,11 @@ jobs:
       - run: bash .meta/gates/ci-verify.sh
       - run: bash .meta/gates/scratch-hygiene.sh && bash .meta/gates/scratch-hygiene.spec.sh
       - run: bash scripts/git-guard.spec.sh
+      # Actions 事件策略 × workflow 触发声明一致性（真源 ADR 2026-12-16-actions-event-policy-blocks-workflow-run）。
+      # CI 只跑 selftest：`GET /actions/policies` 是管理员级端点，GITHUB_TOKEN 读不到（403），
+      # 全量判定须在有 admin 的本地/推送前跑 `npm run actions:policy`。正负样本在此同批执行，
+      # 保证判定层接线不会静默退化（该脚本早期版本正是接线错了、却自检全绿）。
+      - run: npm run actions:policy:selftest
       # ci-scope 决定「本次改动要不要跑 Rust 全量门」：判错方向等于门禁静默消失，
       # 故其正负样本必须与门禁本体同批执行（spec 内部在临时仓库里跑，不读真实工作区）。
       - run: bash scripts/ci-scope.spec.sh
