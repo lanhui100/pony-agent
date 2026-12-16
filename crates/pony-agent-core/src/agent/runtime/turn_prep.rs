@@ -1,6 +1,7 @@
 // turn_prep: 轮次准备（prepare_turn / plan_turn）与 planner / capability / skill 各类 envelope 与 trace 记录构建。
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
 use super::*;
+use crate::agent::capability_bridge::SkillDescriptor;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TurnPrepMode {
@@ -99,41 +100,9 @@ impl AgentRuntime {
             Some(session.conversation_id.as_str()),
             input.harness_mode,
         );
-        let vision_support =
-            pony_protocol::harness_mode::VisionInputSupport::from(provider.supports_image_input());
-        let effective_policy = crate::agent::minimal_mode::effective_tool_surface_policy(
-            &self.tool_surface_policy,
-            harness_mode,
-            vision_support,
-        );
-        // ADR 0065 decision 8 / ADR 0066（T2）：Standard 模式 = 内建面 + 外部工具（MCP/插件）；
-        // Minimal 模式仅取内建面并按极简白名单过滤（跳过外部 MCP 工具注入）。
-        let mut tools = if harness_mode.is_minimal() {
-            crate::agent::tools::builtin_tools()
-        } else {
-            crate::agent::mcp_config::surface_tool_definitions()
-        };
-        if !effective_policy.is_unrestricted() {
-            tools.retain(|tool| effective_policy.is_allowed(tool.name));
-        }
+        let (tools, planner_skills) =
+            self.resolve_tool_surface_and_skills(&provider, harness_mode);
         Self::freeze_turn_request_header(&preliminary_retrieved, &provider, &tools);
-        let mut planner_skills = if harness_mode.is_minimal() {
-            Vec::new()
-        } else {
-            self.capability_registry
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .list_skills_for_planner()
-        };
-        if !effective_policy.is_unrestricted() {
-            planner_skills.retain(|skill| {
-                effective_policy.is_allowed(&skill.skill_id)
-                    && skill
-                        .composed_capability_refs
-                        .iter()
-                        .all(|cap| effective_policy.is_allowed(cap))
-            });
-        }
         let mut retrieved = if effective_images.is_empty() {
             preliminary_retrieved
         } else {
@@ -265,36 +234,46 @@ impl AgentRuntime {
             Some(session_id.as_str()),
             input.harness_mode,
         );
-        let outcome = match self.previous_larger_window_provider(&snapshot, provider) {
-            Some(larger_provider) => match compaction_ops::compact_session_with_sessions_for_mode_and_threshold(
+        let workspace_mode = input.workspace_mode.as_deref();
+        let outcome = if let Some(larger_provider) =
+            self.previous_larger_window_provider(&snapshot, provider)
+        {
+            let larger_ctx =
+                self.compaction_prefix_context(&larger_provider, harness_mode, workspace_mode);
+            match compaction_ops::compact_session_with_sessions_for_mode_and_threshold(
                 &self.sessions,
                 larger_provider,
                 Some(provider),
                 &session_id,
                 compaction_ops::CompactionMode::Auto,
-                harness_mode,
+                &larger_ctx,
             ) {
                 Ok(outcome) => Ok(outcome),
                 Err(first_err) => {
                     runtime_log(format!(
                         "compact:model_switch_fallback session={session_id} err={first_err}"
                     ));
+                    let prefix_ctx =
+                        self.compaction_prefix_context(provider, harness_mode, workspace_mode);
                     compaction_ops::compact_session_with_sessions_for_mode(
                         &self.sessions,
                         provider.clone(),
                         &session_id,
                         compaction_ops::CompactionMode::Auto,
-                        harness_mode,
+                        &prefix_ctx,
                     )
                 }
-            },
-            None => compaction_ops::compact_session_with_sessions_for_mode(
+            }
+        } else {
+            let prefix_ctx =
+                self.compaction_prefix_context(provider, harness_mode, workspace_mode);
+            compaction_ops::compact_session_with_sessions_for_mode(
                 &self.sessions,
                 provider.clone(),
                 &session_id,
                 compaction_ops::CompactionMode::Auto,
-                harness_mode,
-            ),
+                &prefix_ctx,
+            )
         };
         match outcome {
             Ok(outcome) if outcome.compacted && outcome.reason == "pruned_tool_results" => {
@@ -315,6 +294,51 @@ impl AgentRuntime {
                 "[pony-agent] session compression failed: {error}, continuing without compression"
             )),
         }
+    }
+
+    /// 单一真相源：按 `provider` 视觉能力与 `harness_mode` 解析当前生效的工具面与 planner skills。
+    ///
+    /// 主对话 `prepare_turn` 与 Prefix-Fork 压缩共用本函数，保证工具列表与系统前缀严格一致以复用 KV Cache。
+    pub(crate) fn resolve_tool_surface_and_skills(
+        &self,
+        provider: &ProviderManager,
+        harness_mode: pony_protocol::harness_mode::HarnessMode,
+    ) -> (Vec<ToolDefinition>, Vec<SkillDescriptor>) {
+        let vision_support =
+            pony_protocol::harness_mode::VisionInputSupport::from(provider.supports_image_input());
+        let effective_policy = crate::agent::minimal_mode::effective_tool_surface_policy(
+            &self.tool_surface_policy,
+            harness_mode,
+            vision_support,
+        );
+        // ADR 0065 decision 8 / ADR 0066（T2）：Standard 模式 = 内建面 + 外部工具（MCP/插件）；
+        // Minimal 模式仅取内建面并按极简白名单过滤（跳过外部 MCP 工具注入）。
+        let mut tools = if harness_mode.is_minimal() {
+            crate::agent::tools::builtin_tools()
+        } else {
+            crate::agent::mcp_config::surface_tool_definitions()
+        };
+        if !effective_policy.is_unrestricted() {
+            tools.retain(|tool| effective_policy.is_allowed(tool.name));
+        }
+        let mut planner_skills = if harness_mode.is_minimal() {
+            Vec::new()
+        } else {
+            self.capability_registry
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .list_skills_for_planner()
+        };
+        if !effective_policy.is_unrestricted() {
+            planner_skills.retain(|skill| {
+                effective_policy.is_allowed(&skill.skill_id)
+                    && skill
+                        .composed_capability_refs
+                        .iter()
+                        .all(|cap| effective_policy.is_allowed(cap))
+            });
+        }
+        (tools, planner_skills)
     }
 
     fn freeze_turn_request_header(

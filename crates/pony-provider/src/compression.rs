@@ -441,6 +441,7 @@ Guidelines:
 - Be specific and detailed. Include file paths, function names, error messages, and user preferences verbatim where relevant.
 - Do not include code snippets — record what was done and why, not the full code.
 - Focus on information that the next agent needs to continue without asking the user to repeat themselves.
+- Do not call any tools; output only the <session_summary>...</session_summary> text directly.
 - If the conversation is in Chinese, write the summary in Chinese. Otherwise, write in English."#.to_string()
 }
 

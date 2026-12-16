@@ -304,8 +304,8 @@ mod tests {
         let volatile_text = content.volatile.render(None);
         assert!(volatile_text.contains("[meter] turn 2"));
 
-        let (input_prefix, native_prefix) =
-            stable_compaction_prefix("test-graph", &provider, &session, HarnessMode::Minimal);
+        let (input_prefix, native_prefix, _stable_obs, _semi_obs) =
+            stable_compaction_prefix("test-graph", &provider, &session, HarnessMode::Minimal, &[], None);
         assert_eq!(input_prefix.len(), 1);
         assert!(input_prefix[0].content.starts_with("You are Pony Agent"));
         assert_eq!(native_prefix.len(), 1);

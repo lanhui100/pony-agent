@@ -2778,6 +2778,8 @@ pub enum LlmRequestMode {
     ToolFollowup,
     /// 拦截式收尾（重复调用 / follow-up 超限 / 同工具连续失败）后的恢复请求。
     ToolRecovery,
+    /// Prefix-Fork 上下文压缩摘要请求。
+    Compaction,
 }
 
 impl LlmRequestMode {
@@ -2786,6 +2788,7 @@ impl LlmRequestMode {
             LlmRequestMode::Initial => "initial",
             LlmRequestMode::ToolFollowup => "tool_followup",
             LlmRequestMode::ToolRecovery => "tool_recovery",
+            LlmRequestMode::Compaction => "compaction",
         }
     }
 }

@@ -2443,6 +2443,12 @@ fn take_active_turn_error() -> Option<String> {
 /// 把当前活跃 turn 的会话 id 作为 `langfuse.session.id` 属性压入子 span 属性表。
 ///
 /// 语义（K4.1）：无活跃 turn / session_id 为空或纯空白 ⇒ **不输出该键**（禁止空串/伪造值）。
+pub(super) fn current_active_turn_session_id() -> Option<String> {
+    current_active_turn()
+        .map(|entry| entry.session_id)
+        .filter(|value| !value.trim().is_empty())
+}
+
 fn push_active_session_attribute(attributes: &mut Vec<KeyValue>) {
     let Some(session_id) = current_active_turn()
         .map(|entry| entry.session_id)
