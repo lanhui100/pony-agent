@@ -40,6 +40,7 @@ impl EmptyInputMode {
 /// - `prestep_attempted_generation`：已执行过 hop-boundary `pre-step` 压缩检查的代数（防止 1-turn 会话每跳重复空转）；
 /// - `rescued_from_generation`：已从哪个代数触发过溢出自救（同代不重复自救，代数推进后允许后续超长 hop 再次受控自救）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(clippy::struct_field_names, reason = "explicit generation suffix distinguishes surface, prestep, and rescue generations")]
 pub(super) struct FollowupCompactionState {
     pub surface_generation: u64,
     pub prestep_attempted_generation: Option<u64>,

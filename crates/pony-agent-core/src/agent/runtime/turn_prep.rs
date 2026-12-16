@@ -28,6 +28,7 @@ impl AgentRuntime {
     /// `plan_mode::commit_pending` 及重复手势告警日志，且可固定当前 turn 的 `provider`，
     /// 仅基于最新已压缩会话快照刷新 system prompt、`meter_line` 与 `planning_request`
     /// （正常 intra-turn hop 不调用，确保 KV cache 前缀冻结不变）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "mirrors prepare_turn reject_empty flag")]
     pub(super) fn rebuild_prepared_turn_after_compaction(
         &self,
         input: &TurnInput,
@@ -44,6 +45,7 @@ impl AgentRuntime {
         )
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "mirrors prepare_turn reject_empty flag")]
     fn prepare_turn_with_options(
         &self,
         input: &TurnInput,
