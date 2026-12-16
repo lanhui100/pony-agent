@@ -131,6 +131,7 @@ fn session_with_transcript(transcript: Vec<serde_json::Value>) -> SessionSnapsho
         latest_node_id: None,
         env_info: None,
         workspace_id: None,
+        last_compacted_trace_turn_id: None,
     }
 }
 

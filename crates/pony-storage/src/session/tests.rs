@@ -97,6 +97,7 @@ fn snapshot_enriched_history_metadata() {
             conversation_id: session_id.to_string(),
             title: DEFAULT_SESSION_TITLE.to_string(),
             ai_title: None,
+            last_compacted_trace_turn_id: None,
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: vec![
                 TurnHistoryMessage {
@@ -214,6 +215,7 @@ fn pa095_seed_single_node_session(store: &mut SessionStore, session_id: &str) {
             conversation_id: session_id.to_string(),
             title: DEFAULT_SESSION_TITLE.to_string(),
             ai_title: None,
+            last_compacted_trace_turn_id: None,
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: Vec::new(),
             provider_native_transcript: Vec::new(),
@@ -419,6 +421,7 @@ fn checkout_history_node_metadata() {
             conversation_id: session_id.to_string(),
             title: DEFAULT_SESSION_TITLE.to_string(),
             ai_title: None,
+            last_compacted_trace_turn_id: None,
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: vec![
                 TurnHistoryMessage {
@@ -541,6 +544,7 @@ fn ensure_history_graph_inserts_initial_root_node_for_legacy_sessions() {
             conversation_id: session_id.to_string(),
             title: DEFAULT_SESSION_TITLE.to_string(),
             ai_title: None,
+            last_compacted_trace_turn_id: None,
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: vec![
                 TurnHistoryMessage {
@@ -2840,6 +2844,7 @@ fn snapshot_keeps_structured_reasoning_content_in_native_transcript() {
             conversation_id: session_id.to_string(),
             title: DEFAULT_SESSION_TITLE.to_string(),
             ai_title: None,
+            last_compacted_trace_turn_id: None,
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: vec![TurnHistoryMessage {
                 role: "user".to_string(),
@@ -4363,6 +4368,7 @@ fn session_state_for_backend_strips_node_traces_and_writes_refs() {
         conversation_id: "s1".to_string(),
         title: "t".to_string(),
         ai_title: None,
+        last_compacted_trace_turn_id: None,
         summary: "s".to_string(),
         history: Vec::new(),
         display_history: Vec::new(),

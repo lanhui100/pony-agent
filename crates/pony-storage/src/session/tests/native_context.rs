@@ -16,6 +16,7 @@ fn snapshot_heals_legacy_native_transcript_without_reasoning_content() {
             conversation_id: session_id.to_string(),
             title: DEFAULT_SESSION_TITLE.to_string(),
             ai_title: None,
+            last_compacted_trace_turn_id: None,
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: vec![TurnHistoryMessage {
                 role: "user".to_string(),
@@ -97,6 +98,7 @@ fn snapshot_heals_incomplete_native_tool_roundtrip() {
             conversation_id: session_id.to_string(),
             title: DEFAULT_SESSION_TITLE.to_string(),
             ai_title: None,
+            last_compacted_trace_turn_id: None,
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: vec![
                 TurnHistoryMessage {
@@ -430,6 +432,7 @@ fn snapshot_does_not_persist_tool_result_pruning() {
             conversation_id: session_id.to_string(),
             title: DEFAULT_SESSION_TITLE.to_string(),
             ai_title: None,
+            last_compacted_trace_turn_id: None,
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: vec![TurnHistoryMessage {
                 role: "user".to_string(),
@@ -503,6 +506,7 @@ fn snapshot_preserves_tool_turn_transcript_when_final_assistant_lacks_reasoning(
             conversation_id: session_id.to_string(),
             title: DEFAULT_SESSION_TITLE.to_string(),
             ai_title: None,
+            last_compacted_trace_turn_id: None,
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: vec![TurnHistoryMessage {
                 role: "user".to_string(),
@@ -583,6 +587,7 @@ fn snapshot_preserves_multi_turn_session_with_null_reasoning_steps_pa01a22b4e() 
             conversation_id: session_id.to_string(),
             title: DEFAULT_SESSION_TITLE.to_string(),
             ai_title: None,
+            last_compacted_trace_turn_id: None,
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: vec![
                 TurnHistoryMessage {

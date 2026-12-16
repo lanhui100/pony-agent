@@ -114,20 +114,25 @@ pub fn session_usage_totals(session: &SessionSnapshot) -> SessionUsageTotals {
 }
 
 /// 恢复会话时的「当前上下文占用」：末次已结算调用的上下文输入（ADR 0035 S1）。
+/// 若会话在最近一次压缩后尚未产生新的带 usage 的 trace，返回 `None` 以免复用压缩前的过期读数。
 pub fn last_context_input_tokens(session: &SessionSnapshot) -> Option<u64> {
-    session
-        .turn_trace_history
-        .iter()
-        .rev()
-        .find_map(|trace| {
-            trace
-                .provider_call_records
-                .last()
-                .and_then(call_context_input)
-                .or(trace.context_input_tokens)
-                .or(trace.input_tokens)
-        })
-        .filter(|tokens| *tokens > 0)
+    let invalidated_turn_id = session.last_compacted_trace_turn_id.as_deref();
+    for trace in session.turn_trace_history.iter().rev() {
+        if invalidated_turn_id == Some(trace.turn_id.as_str()) {
+            break;
+        }
+        if let Some(tokens) = trace
+            .provider_call_records
+            .last()
+            .and_then(call_context_input)
+            .or(trace.context_input_tokens)
+            .or(trace.input_tokens)
+            .filter(|tokens| *tokens > 0)
+        {
+            return Some(tokens);
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -387,6 +392,7 @@ mod tests {
             latest_node_id: None,
             env_info: None,
             workspace_id: None,
+            last_compacted_trace_turn_id: None,
         };
         let totals = session_usage_totals(&session);
         assert_eq!(totals.output_tokens, 60, "输出必须是 per-call Σ，不是末次调用 30");
@@ -453,13 +459,14 @@ mod tests {
             latest_node_id: None,
             env_info: None,
             workspace_id: None,
+            last_compacted_trace_turn_id: None,
         }));
         assert_eq!(ledger.totals().output_tokens, 2, "恢复必须用历史真值覆盖，不得叠加恢复前的实时值");
     }
 
     #[test]
     fn last_context_input_prefers_last_call() {
-        let session = SessionSnapshot {
+        let mut session = SessionSnapshot {
             conversation_id: "s".into(),
             title: String::new(),
             summary: String::new(),
@@ -488,8 +495,25 @@ mod tests {
             latest_node_id: None,
             env_info: None,
             workspace_id: None,
+            last_compacted_trace_turn_id: None,
         };
         assert_eq!(last_context_input_tokens(&session), Some(900), "上下文占用取末次已结算调用");
+        // 压缩水位标记在最后一个已结算 turn 时，应失效旧读数；后续失败/无 usage turn 也不得回退到旧读数。
+        session.last_compacted_trace_turn_id = Some(session.turn_trace_history.last().unwrap().turn_id.clone());
+        assert_eq!(last_context_input_tokens(&session), None, "压缩后未产生新 usage 前必须返回 None");
+        let mut failed_turn = session.turn_trace_history[0].clone();
+        failed_turn.turn_id = "turn-failed-after-compact".to_string();
+        failed_turn.provider_call_records.clear();
+        failed_turn.context_input_tokens = None;
+        failed_turn.input_tokens = None;
+        session.turn_trace_history.push(failed_turn);
+        assert_eq!(last_context_input_tokens(&session), None, "无 usage 的失败 turn 不得回退到压缩前旧读数");
+        let mut fresh_turn = session.turn_trace_history[0].clone();
+        fresh_turn.turn_id = "turn-fresh-after-compact".to_string();
+        fresh_turn.provider_call_records.clear();
+        fresh_turn.context_input_tokens = Some(420);
+        session.turn_trace_history.push(fresh_turn);
+        assert_eq!(last_context_input_tokens(&session), Some(420), "新 turn 上报 usage 后恢复返回新读数");
     }
 
     // ---- B116：上下文占用投影账本 ----

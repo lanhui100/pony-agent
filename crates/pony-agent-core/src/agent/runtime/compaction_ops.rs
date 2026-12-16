@@ -42,7 +42,7 @@ pub const COMPACTION_HISTORY_CHANGED_ERROR_CODE: &str = "compaction_history_chan
 #[serde(rename_all = "camelCase")]
 pub struct ManualCompactionOutcome {
     pub compacted: bool,
-    /// "compacted" | "history_too_short" | "below_threshold"
+    /// "compacted" | "pruned_tool_results" | "history_too_short" | "below_threshold" | "summary_not_smaller"
     pub reason: String,
     pub compressed_count: usize,
     pub kept_count: usize,
@@ -71,6 +71,13 @@ impl ManualCompactionOutcome {
 /// - `Err`：含错误摘要，**不得**出现"已压缩"。
 pub fn compact_outcome_message(result: &Result<ManualCompactionOutcome, String>) -> String {
     match result {
+        Ok(outcome) if outcome.compacted && outcome.reason == "pruned_tool_results" => format!(
+            "已压缩（裁剪 {} 条过长工具输出），保留 {} 条（tokens {} → {}）",
+            outcome.compressed_count,
+            outcome.kept_count,
+            outcome.before_tokens,
+            outcome.after_tokens
+        ),
         Ok(outcome) if outcome.compacted => format!(
             "已压缩 {} 条消息，保留 {} 条（tokens {} → {}）",
             outcome.compressed_count,
@@ -106,7 +113,12 @@ impl AgentRuntime {
 
 #[derive(Clone, Copy)]
 pub(super) enum CompactionMode {
+    /// 先检查阈值；达标后优先 Stage-1 持久化工具剪枝，若压力已回落阈值以下则短路跳过 LLM 摘要。
     CheckThreshold,
+    /// 自动压缩（调用方已判定当前目标 provider 达到水位）：优先 Stage-1 持久化工具剪枝，
+    /// 若剪枝后压力回落阈值以下则零 LLM 调用短路；否则进入 Stage-2 摘要。
+    Auto,
+    /// 强制压缩（用户显式 `/compact` 或溢出自救）：必跑 Stage-2 摘要，回写时一并持久化修剪保留尾部的超大工具输出。
     Forced,
 }
 
@@ -145,11 +157,52 @@ pub(super) fn compact_session_with_sessions_for_mode(
     compact_session_with_retain_override(sessions, provider, session_id, mode, None, harness_mode)
 }
 
+/// 模型切换场景专用：用旧的更大窗口 `provider` 执行 Stage-2 摘要，同时按新目标 `threshold_provider`
+/// 判定 Stage-1 剪枝是否已足以回落到目标窗口阈值以下。
+pub(super) fn compact_session_with_sessions_for_mode_and_threshold(
+    sessions: &Arc<RwLock<SessionStore>>,
+    provider: ProviderManager,
+    threshold_provider: Option<&ProviderManager>,
+    session_id: &str,
+    mode: CompactionMode,
+    harness_mode: pony_protocol::harness_mode::HarnessMode,
+) -> Result<ManualCompactionOutcome, String> {
+    compact_session_with_options(
+        sessions,
+        provider,
+        threshold_provider,
+        session_id,
+        mode,
+        None,
+        harness_mode,
+    )
+}
+
 /// 压缩共享实现：支持常规自动/手动压缩（`retain_override = None`）以及溢出自救时的
 /// 收紧保留预算（`retain_override = Some(tokens)`）。
 pub(super) fn compact_session_with_retain_override(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: ProviderManager,
+    session_id: &str,
+    mode: CompactionMode,
+    retain_override: Option<usize>,
+    harness_mode: pony_protocol::harness_mode::HarnessMode,
+) -> Result<ManualCompactionOutcome, String> {
+    compact_session_with_options(
+        sessions,
+        provider,
+        None,
+        session_id,
+        mode,
+        retain_override,
+        harness_mode,
+    )
+}
+
+fn compact_session_with_options(
+    sessions: &Arc<RwLock<SessionStore>>,
+    provider: ProviderManager,
+    threshold_provider: Option<&ProviderManager>,
     session_id: &str,
     mode: CompactionMode,
     retain_override: Option<usize>,
@@ -163,14 +216,23 @@ pub(super) fn compact_session_with_retain_override(
     let base_transcript = base.provider_native_transcript.clone();
     let before_tokens = estimate_history_tokens(&base_history)
         .max(estimate_native_transcript_tokens(&base_transcript));
+    let raw_measured =
+        crate::agent::session::last_context_input_tokens(&base).map(|tokens| tokens as usize);
+    let effective_threshold_provider = threshold_provider.unwrap_or(&provider);
     let pressure = ContextPressure::from_layers(&base_history, &base_transcript)
-        .with_measured_input_tokens(
-            crate::agent::session::last_context_input_tokens(&base).map(|tokens| tokens as usize),
-        );
+        .with_measured_input_tokens(raw_measured);
+    let pre_measured_spike = pressure.is_measured_spike();
+    if pre_measured_spike {
+        runtime_log(format!(
+            "compact:measured_usage_spike session={session_id} measured={raw_measured:?} layered={} plausible_upper={}",
+            pressure.layered_tokens(),
+            pressure.plausible_measured_upper(),
+        ));
+    }
 
     // 2) 非强制模式下未达水位：不改写历史，且**零 LLM 调用**。
     if matches!(mode, CompactionMode::CheckThreshold)
-        && !should_compress_pressure(pressure, &provider, &config)
+        && !should_compress_pressure(pressure, effective_threshold_provider, &config)
     {
         return Ok(ManualCompactionOutcome::untouched(
             "below_threshold",
@@ -179,10 +241,32 @@ pub(super) fn compact_session_with_retain_override(
         ));
     }
 
+    // 2.5) Stage-1 持久化 ToolResultPruner（覆盖全表面，仅保护最近 N 条工具输出）：
+    //      在 Auto / CheckThreshold 模式下，若仅靠持久化剪枝即可把压力降回目标阈值以下，
+    //      直接落盘并短路跳过 Stage-2 LLM 摘要（零 LLM 成本、零语义损失）。
+    if matches!(mode, CompactionMode::CheckThreshold | CompactionMode::Auto)
+        && retain_override.is_none()
+        && !base_transcript.is_empty()
+    {
+        let sanitized_measured = (!pre_measured_spike).then_some(raw_measured).flatten();
+        if let Some(short_circuited) = try_stage1_persistent_prune_short_circuit(
+            sessions,
+            effective_threshold_provider,
+            session_id,
+            &base_history,
+            &base_transcript,
+            sanitized_measured,
+            before_tokens,
+            &config,
+        )? {
+            return Ok(short_circuited);
+        }
+    }
+
     // 3) 按 **token 预算**（同时计入 `provider_native_transcript` 体积）切分；没有可压缩区间时
     //    同样不改写历史（也**零 LLM 调用**）。provider 未声明窗口时退回「当前体积 × retain_ratio」。
     let retain_tokens = retain_override.unwrap_or_else(|| {
-        retain_tokens_for(&provider, &config)
+        retain_tokens_for(effective_threshold_provider, &config)
             .unwrap_or_else(|| (before_tokens as f64 * config.retain_ratio) as usize)
     });
     let (to_compress, to_keep) =
@@ -284,6 +368,7 @@ pub(super) fn compact_session_with_retain_override(
         retained_user_turns,
         Some(&summary_for_log),
     );
+    prune_retained_tail_transcript(session_id, &mut new_transcript);
     new_transcript.extend(appended_transcript);
     let transcript_after_len = new_transcript.len();
     let after_tokens =
@@ -311,6 +396,94 @@ pub(super) fn compact_session_with_retain_override(
         before_tokens,
         after_tokens,
     })
+}
+
+/// Stage-1 持久化工具结果剪枝：覆盖整条 `provider_native_transcript`（仅保护最近 N 条工具输出）。
+/// 若剪枝后估算压力回落到阈值以下，则短写锁持久化剪枝结果并短路返回 `Ok(Some(outcome))`（零 LLM 调用）；
+/// 否则返回 `Ok(None)`，由调用方继续执行 Stage-2 LLM 摘要。
+#[expect(clippy::too_many_arguments, reason = "stage-1 short-circuit needs session store, provider, baseline layers, and threshold config")]
+fn try_stage1_persistent_prune_short_circuit(
+    sessions: &Arc<RwLock<SessionStore>>,
+    threshold_provider: &ProviderManager,
+    session_id: &str,
+    base_history: &[TurnHistoryMessage],
+    base_transcript: &[Value],
+    sanitized_measured: Option<usize>,
+    before_tokens: usize,
+    config: &CompressionConfig,
+) -> Result<Option<ManualCompactionOutcome>, String> {
+    let before_transcript_tokens = estimate_native_transcript_tokens(base_transcript);
+    let mut pruned_transcript = base_transcript.to_vec();
+    let prune_outcome = crate::agent::tool_pruner::prune_native_messages_persistent(
+        &mut pruned_transcript,
+        crate::agent::tool_pruner::DEFAULT_PERSISTENT_PROTECT_TAIL_MESSAGES,
+        crate::agent::tool_pruner::PruneBudget::TRANSCRIPT,
+    );
+    if prune_outcome.pruned_count == 0 {
+        return Ok(None);
+    }
+    let after_transcript_tokens = estimate_native_transcript_tokens(&pruned_transcript);
+    let saved_tokens = before_transcript_tokens.saturating_sub(after_transcript_tokens);
+    // 已在剪枝前判定并剥离毛刺：此处直接用 `adjusted_measured.max(post_layered)` 对比目标阈值，
+    // 既避免剪枝后 `3x` 上界收缩导致合法 `adjusted_measured` 被误杀为毛刺，也避免毛刺减去
+    // `saved_tokens` 后反向跌入合法区间导致假阳性。
+    let adjusted_measured = sanitized_measured.map(|m| m.saturating_sub(saved_tokens));
+    let post_layered = ContextPressure::from_layers(base_history, &pruned_transcript).layered_tokens();
+    let post_effective = adjusted_measured.unwrap_or(0).max(post_layered);
+    let still_over_threshold =
+        crate::agent::compression::compression_threshold_tokens(threshold_provider, config)
+            .is_some_and(|threshold| post_effective > threshold);
+    if still_over_threshold {
+        return Ok(None);
+    }
+
+    let mut store = sessions.write().unwrap_or_else(|e| {
+        tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
+        e.into_inner()
+    });
+    let current = store.snapshot_at_readonly(Some(session_id), None, &[]);
+    let appended_history = concurrent_suffix(base_history, &current.history, "history")?;
+    let appended_transcript = concurrent_suffix(
+        base_transcript,
+        &current.provider_native_transcript,
+        "transcript",
+    )?;
+    let mut new_history = base_history.to_vec();
+    new_history.extend(appended_history);
+    pruned_transcript.extend(appended_transcript);
+    let after_tokens = estimate_history_tokens(&new_history)
+        .max(estimate_native_transcript_tokens(&pruned_transcript));
+    let kept_count = new_history.len();
+    // 传空摘要：仅持久化裁剪后的 native transcript，不改写对话历史也不写入 HistorySquash 事件。
+    store.commit_compaction(Some(session_id), new_history, pruned_transcript, String::new());
+    drop(store);
+
+    runtime_log(format!(
+        "compact:stage1_pruner_short_circuit session={session_id} pruned={} chars_saved={} before_tokens={before_tokens} after_tokens={after_tokens}",
+        prune_outcome.pruned_count, prune_outcome.chars_saved,
+    ));
+    Ok(Some(ManualCompactionOutcome {
+        compacted: true,
+        reason: "pruned_tool_results".to_string(),
+        compressed_count: prune_outcome.pruned_count,
+        kept_count,
+        before_tokens,
+        after_tokens,
+    }))
+}
+
+fn prune_retained_tail_transcript(session_id: &str, transcript: &mut [Value]) {
+    let tail_prune = crate::agent::tool_pruner::prune_native_messages_persistent(
+        transcript,
+        crate::agent::tool_pruner::DEFAULT_PERSISTENT_PROTECT_TAIL_MESSAGES,
+        crate::agent::tool_pruner::PruneBudget::TRANSCRIPT,
+    );
+    if tail_prune.pruned_count > 0 {
+        runtime_log(format!(
+            "compact:stage2_retained_tail_pruned session={session_id} pruned={} chars_saved={}",
+            tail_prune.pruned_count, tail_prune.chars_saved
+        ));
+    }
 }
 
 /// 读取会话快照（短读锁，锁毒化按既有惯例恢复）。
@@ -505,6 +678,95 @@ mod tests {
     }
 
     #[test]
+    fn compact_message_pruned_tool_results_satisfies_c7_contract() {
+        let message = compact_outcome_message(&Ok(outcome(true, "pruned_tool_results")));
+        assert!(message.contains("已压缩"), "{message}");
+        assert!(message.contains("18"), "{message}");
+        assert!(message.contains("6"), "{message}");
+        assert!(message.contains("工具输出"), "{message}");
+    }
+
+    #[test]
+    fn stage1_persistent_pruner_short_circuits_llm_and_persists_transcript() {
+        let selection = crate::agent::config::ResolvedProviderSelection {
+            requested_name: "unreachable".to_string(),
+            provider_name: "unreachable".to_string(),
+            protocol: crate::agent::provider::ProviderProtocol::OpenAiCompletions,
+            // 不可达地址：若 Stage-1 未短路而误触发 Stage-2 LLM 调用，测试必失败
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            auth_type: crate::agent::provider::ProviderAuthType::Auto,
+            api_key_env_var: "TEST_KEY".to_string(),
+            api_key: Some("k".to_string()),
+            model: "test-32k".to_string(),
+            temperature: 0.2,
+            max_output_tokens: 2048,
+            reasoning_effort: None,
+            reasoning_budget_tokens: None,
+            capabilities: crate::agent::config::ProviderModelCapabilities {
+                supports_tools: true,
+                context_window_tokens: Some(32_000),
+                ..Default::default()
+            },
+            thinking_param_pattern: crate::agent::config::ThinkingParamPattern::EffortStandard,
+        };
+        let provider = ProviderManager::new(selection);
+        let sessions = Arc::new(RwLock::new(crate::agent::session::SessionStore::memory_only()));
+        let sid = "stage1-short-circuit";
+        let giant_tool = "z".repeat(48_000);
+        let transcript = vec![
+            serde_json::json!({ "role": "user", "content": "read 1" }),
+            serde_json::json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "c1", "type": "function", "function": { "name": "Read", "arguments": "{}" } }] }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c1", "content": giant_tool }),
+            serde_json::json!({ "role": "assistant", "content": "done 1" }),
+            serde_json::json!({ "role": "user", "content": "read 2" }),
+            serde_json::json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "c2", "type": "function", "function": { "name": "Read", "arguments": "{}" } }] }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c2", "content": giant_tool }),
+            serde_json::json!({ "role": "assistant", "content": "done 2" }),
+            serde_json::json!({ "role": "user", "content": "read 3" }),
+            serde_json::json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "c3", "type": "function", "function": { "name": "Read", "arguments": "{}" } }] }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c3", "content": "small recent output 1" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c4", "content": "small recent output 2" }),
+            serde_json::json!({ "role": "assistant", "content": "done 3" }),
+        ];
+        {
+            let mut store = sessions.write().unwrap();
+            let _ = store.append_turn_fallible(Some(sid), "read 1", "done 1", None, Vec::new());
+            let _ = store.append_turn_fallible(Some(sid), "read 2", "done 2", None, Vec::new());
+            let _ = store.append_turn_fallible(
+                Some(sid),
+                "read 3",
+                "done 3",
+                Some(transcript),
+                Vec::new(),
+            );
+        }
+
+        let outcome = compact_session_with_sessions_for_mode(
+            &sessions,
+            provider,
+            sid,
+            CompactionMode::Auto,
+            pony_protocol::harness_mode::HarnessMode::Standard,
+        )
+        .expect("Stage-1 应零 LLM 短路成功");
+        assert!(outcome.compacted);
+        assert_eq!(outcome.reason, "pruned_tool_results");
+        assert_eq!(outcome.compressed_count, 2);
+        assert!(outcome.after_tokens < outcome.before_tokens);
+
+        let after = read_session_snapshot(&sessions, sid);
+        assert_eq!(after.history.len(), 6, "Stage-1 短路不得改写对话文本历史");
+        assert!(after.provider_native_transcript[2]["content"]
+            .as_str()
+            .unwrap()
+            .contains(crate::agent::tool_pruner::PRUNE_MARKER));
+        assert!(after.provider_native_transcript[6]["content"]
+            .as_str()
+            .unwrap()
+            .contains(crate::agent::tool_pruner::PRUNE_MARKER));
+    }
+
+    #[test]
     fn compact_message_success_carries_both_counts() {
         let message = compact_outcome_message(&Ok(outcome(true, "compacted")));
         assert!(message.contains("已压缩"), "{message}");
@@ -624,5 +886,249 @@ mod tests {
             matches!(m.role, crate::agent::provider::ProviderRole::Developer)
                 && m.content.starts_with("Previous assistant reply:")
         }));
+    }
+
+    fn spawn_fast_400_server() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
+        let addr = listener.local_addr().expect("local_addr");
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::{Read, Write};
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let resp = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 28\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"nope\"}}";
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    fn provider_with_url_and_window(base_url: String, window: u32) -> ProviderManager {
+        let selection = crate::agent::config::ResolvedProviderSelection {
+            requested_name: "test".to_string(),
+            provider_name: "test".to_string(),
+            protocol: crate::agent::provider::ProviderProtocol::OpenAiCompletions,
+            base_url,
+            auth_type: crate::agent::provider::ProviderAuthType::Auto,
+            api_key_env_var: "TEST_KEY".to_string(),
+            api_key: Some("k".to_string()),
+            model: format!("test-{window}"),
+            temperature: 0.2,
+            max_output_tokens: 2048,
+            reasoning_effort: None,
+            reasoning_budget_tokens: None,
+            capabilities: crate::agent::config::ProviderModelCapabilities {
+                supports_tools: true,
+                context_window_tokens: Some(window),
+                ..Default::default()
+            },
+            thinking_param_pattern: crate::agent::config::ThinkingParamPattern::EffortStandard,
+        };
+        ProviderManager::new(selection)
+    }
+
+    fn unreachable_provider_with_window(window: u32) -> ProviderManager {
+        let selection = crate::agent::config::ResolvedProviderSelection {
+            requested_name: "unreachable".to_string(),
+            provider_name: "unreachable".to_string(),
+            protocol: crate::agent::provider::ProviderProtocol::OpenAiCompletions,
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            auth_type: crate::agent::provider::ProviderAuthType::Auto,
+            api_key_env_var: "TEST_KEY".to_string(),
+            api_key: Some("k".to_string()),
+            model: format!("test-{window}"),
+            temperature: 0.2,
+            max_output_tokens: 2048,
+            reasoning_effort: None,
+            reasoning_budget_tokens: None,
+            capabilities: crate::agent::config::ProviderModelCapabilities {
+                supports_tools: true,
+                context_window_tokens: Some(window),
+                ..Default::default()
+            },
+            thinking_param_pattern: crate::agent::config::ThinkingParamPattern::EffortStandard,
+        };
+        ProviderManager::new(selection)
+    }
+
+    fn make_trace_with_measured(turn_id: &str, measured: u64) -> crate::agent::session::TurnTraceRecord {
+        serde_json::from_value(serde_json::json!({
+            "turnId": turn_id,
+            "title": "t",
+            "phase": "completed",
+            "inputTokens": measured,
+            "contextInputTokens": measured,
+            "outputTokens": 100,
+            "updatedAt": 1
+        }))
+        .expect("valid TurnTraceRecord json")
+    }
+
+    #[test]
+    fn stage1_model_switch_checks_target_threshold_not_larger_provider() {
+        // 切换场景：旧 provider 200k，目标 provider 16k（阈值 ~11k）。
+        // 裁剪后残留 ~15k：低于 200k 但仍高于 16k 目标阈值，Stage-1 绝不可误短路！
+        let larger = provider_with_url_and_window(spawn_fast_400_server(), 200_000);
+        let target_small = unreachable_provider_with_window(16_000);
+        let sessions = Arc::new(RwLock::new(crate::agent::session::SessionStore::memory_only()));
+        let sid = "model-switch-target-threshold";
+        let giant_tool = "a".repeat(20_000);
+        let kept_large_tail = "b".repeat(52_000); // ~13k tokens, protected tail -> post_layered > 11k
+        let transcript = vec![
+            serde_json::json!({ "role": "user", "content": "u1" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c1", "content": giant_tool }),
+            serde_json::json!({ "role": "assistant", "content": "a1" }),
+            serde_json::json!({ "role": "user", "content": "u2" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c2", "content": kept_large_tail }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c3", "content": "small" }),
+            serde_json::json!({ "role": "assistant", "content": "a2" }),
+        ];
+        {
+            let mut store = sessions.write().unwrap();
+            let _ = store.append_turn_fallible(Some(sid), "u1", "a1", None, Vec::new());
+            let _ = store.append_turn_fallible(Some(sid), "u2", "a2", Some(transcript), Vec::new());
+        }
+
+        // 因为 Stage-1 必须判定仍高于 target_small 阈值并转入 Stage-2（unreachable 127.0.0.1:9），
+        // 所以调用应返回 Err（网络失败），而非误短路 Ok(pruned_tool_results)！
+        let result = compact_session_with_sessions_for_mode_and_threshold(
+            &sessions,
+            larger,
+            Some(&target_small),
+            sid,
+            CompactionMode::Auto,
+            pony_protocol::harness_mode::HarnessMode::Standard,
+        );
+        assert!(
+            result.is_err(),
+            "post-prune pressure exceeds target_small window; Stage-1 must NOT short-circuit against larger provider: {result:?}"
+        );
+    }
+
+    #[test]
+    fn stage1_invalidates_stale_measured_usage_and_preserves_prior_summary() {
+        let provider = unreachable_provider_with_window(32_000);
+        let sessions = Arc::new(RwLock::new(crate::agent::session::SessionStore::memory_only()));
+        let sid = "stage1-watermark-and-summary";
+        let prior_summary = "<session_summary>previous stage-2 summary</session_summary>";
+        let giant_tool = "z".repeat(80_000);
+        let transcript = vec![
+            serde_json::json!({ "role": "user", "content": prior_summary }),
+            serde_json::json!({ "role": "user", "content": "read 1" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c1", "content": giant_tool }),
+            serde_json::json!({ "role": "assistant", "content": "done 1" }),
+            serde_json::json!({ "role": "user", "content": "read 2" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c2", "content": "ok 1" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c3", "content": "ok 2" }),
+            serde_json::json!({ "role": "assistant", "content": "done 2" }),
+        ];
+        {
+            let mut store = sessions.write().unwrap();
+            let _ = store.append_turn_fallible(Some(sid), prior_summary, "ack", None, Vec::new());
+            let _ = store.append_turn_fallible(Some(sid), "read 1", "done 1", None, Vec::new());
+            let _ = store.append_turn_fallible(Some(sid), "read 2", "done 2", Some(transcript), Vec::new());
+            // 注入压缩前的真实高水位 usage（28k > 32k 窗口阈值 ~24k）
+            store.record_turn_trace(Some(sid), make_trace_with_measured("turn-pre-compact", 28_000));
+        }
+
+        // 第一次：Stage-1 剪枝把 28k 拉回到阈值以下，零 LLM 短路成功。
+        let first = compact_session_with_sessions_for_mode(
+            &sessions,
+            provider.clone(),
+            sid,
+            CompactionMode::CheckThreshold,
+            pony_protocol::harness_mode::HarnessMode::Standard,
+        )
+        .expect("first Stage-1 must short-circuit");
+        assert!(first.compacted);
+        assert_eq!(first.reason, "pruned_tool_results");
+
+        // 校验：先前 Stage-2 摘要完好无损，且 last_context_input_tokens 已失效为 None。
+        let snap = read_session_snapshot(&sessions, sid);
+        assert_eq!(snap.history[0].content, prior_summary);
+        assert_eq!(snap.provider_native_transcript[0]["content"], prior_summary);
+        assert_eq!(crate::agent::session::last_context_input_tokens(&snap), None);
+
+        // 立即重入 CheckThreshold（尚未有新 provider usage）：必须返回 below_threshold，绝不误触发 Stage-2！
+        let second = compact_session_with_sessions_for_mode(
+            &sessions,
+            provider,
+            sid,
+            CompactionMode::CheckThreshold,
+            pony_protocol::harness_mode::HarnessMode::Standard,
+        )
+        .expect("re-entry after Stage-1 must not hit Stage-2");
+        assert!(!second.compacted);
+        assert_eq!(second.reason, "below_threshold");
+    }
+
+    #[test]
+    fn stage1_valid_measured_does_not_falsely_trip_post_prune_spike_guard() {
+        // 100k 窗口（阈值 ~80k）：base_transcript 约 40k（含一个 120k chars ≈ 30k tokens 可剪工具输出），
+        // raw_measured = 110k（合法：110k <= 40k*3 + 64k = 184k）。
+        // 剪枝省 ~28k 后 adjusted_measured ≈ 82k > 80k，仍超阈值，绝不能因为 post_layered 降到 12k
+        // 就把 82k 误判为毛刺而错误短路！
+        let provider = provider_with_url_and_window(spawn_fast_400_server(), 100_000);
+        let sessions = Arc::new(RwLock::new(crate::agent::session::SessionStore::memory_only()));
+        let sid = "stage1-valid-measured-no-false-spike";
+        let giant_old = "a".repeat(120_000);
+        let tail_payload = "b".repeat(20_000);
+        let transcript = vec![
+            serde_json::json!({ "role": "user", "content": "u1" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c1", "content": giant_old }),
+            serde_json::json!({ "role": "assistant", "content": "a1" }),
+            serde_json::json!({ "role": "user", "content": "u2" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c2", "content": tail_payload }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c3", "content": "ok" }),
+            serde_json::json!({ "role": "assistant", "content": "a2" }),
+        ];
+        {
+            let mut store = sessions.write().unwrap();
+            let _ = store.append_turn_fallible(Some(sid), "u1", "a1", None, Vec::new());
+            let _ = store.append_turn_fallible(Some(sid), "u2", "a2", Some(transcript), Vec::new());
+            store.record_turn_trace(Some(sid), make_trace_with_measured("turn-high-valid", 110_000));
+        }
+
+        let result = compact_session_with_sessions_for_mode(
+            &sessions,
+            provider,
+            sid,
+            CompactionMode::Auto,
+            pony_protocol::harness_mode::HarnessMode::Standard,
+        );
+        assert!(
+            result.is_err(),
+            "adjusted_measured (~82k) still exceeds 80k threshold; Stage-1 must NOT falsely short-circuit: {result:?}"
+        );
+    }
+
+    #[test]
+    fn stage2_prune_retained_tail_transcript_handles_empty_short_and_long() {
+        let mut empty: Vec<Value> = Vec::new();
+        prune_retained_tail_transcript("s", &mut empty);
+        assert!(empty.is_empty());
+
+        let big = "k".repeat(12_000);
+        let mut short = vec![
+            serde_json::json!({ "role": "tool", "tool_call_id": "t1", "content": big }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "t2", "content": big }),
+        ];
+        prune_retained_tail_transcript("s", &mut short);
+        assert_eq!(short[0]["content"].as_str().unwrap().len(), 12_000);
+        assert_eq!(short[1]["content"].as_str().unwrap().len(), 12_000);
+
+        let mut long = vec![
+            serde_json::json!({ "role": "tool", "tool_call_id": "t1", "content": big }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "t2", "content": big }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "t3", "content": big }),
+        ];
+        prune_retained_tail_transcript("s", &mut long);
+        assert!(long[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(crate::agent::tool_pruner::PRUNE_MARKER));
+        assert_eq!(long[1]["content"].as_str().unwrap().len(), 12_000);
+        assert_eq!(long[2]["content"].as_str().unwrap().len(), 12_000);
     }
 }

@@ -2060,6 +2060,7 @@ impl SessionStore {
                     workspace_id: None,
                     title_override: None,
                     archived: false,
+                    last_compacted_trace_turn_id: None,
                 },
             );
         }
@@ -2811,8 +2812,7 @@ fn snapshot_from_state(
         enrich_history_from_traces(&mut enriched_history, &selected_node.turn_trace_history);
         return SessionSnapshot {
             conversation_id: session.conversation_id.clone(),
-            // 顶层标题走单一投影点：override 优先于节点冻结的派生标题
-            // （历史节点列表本身仍保留提交时刻标题，见 project_lightweight_nodes）。
+            // 顶层标题走单一投影点（override 优先于节点冻结派生标题）。
             title: session.effective_title().to_string(),
             summary: selected_node.summary.clone(),
             history: enriched_history,
@@ -2833,8 +2833,7 @@ fn snapshot_from_state(
             turn_count: selected_node.turn_count,
             last_referenced_file: selected_node.last_referenced_file.clone(),
             updated_at_ms: session.updated_at_ms,
-            // PA-088：轻量投影——节点不携带完整 trace（避免 IPC payload 膨胀导致前端
-            // JSON.parse 卡死）；选中节点的 trace 已放快照顶层 turn_trace_history。
+            // PA-088：轻量投影——节点不携带完整 trace，选中节点 trace 放快照顶层。
             history_nodes: project_lightweight_nodes(&session.history_nodes),
             history_branches: session.history_branches.clone(),
             history_cursor,
@@ -2842,6 +2841,7 @@ fn snapshot_from_state(
             latest_node_id,
             env_info: Some(snapshot_env_info(workspace_cwd.as_deref())),
             workspace_id: session.workspace_id.clone(),
+            last_compacted_trace_turn_id: session.last_compacted_trace_turn_id.clone(),
         };
     }
 
@@ -2861,10 +2861,7 @@ fn snapshot_from_state(
         memory_write_evidence: session.memory_write_evidence.clone(),
         memory_write_hook_trace_records: session.memory_write_hook_trace_records.clone(),
         history_state_evidence: session.history_state_evidence.clone(),
-        history_state_audit_summary: build_history_state_audit_summary(
-            &session.history_cursor,
-            &session.history_state_evidence,
-        ),
+        history_state_audit_summary: build_history_state_audit_summary(&session.history_cursor, &session.history_state_evidence),
         run_control_audit_summary: build_missing_run_control_audit_summary(),
         turn_count: session.turn_count,
         last_referenced_file: session.last_referenced_file.clone(),
@@ -2877,6 +2874,7 @@ fn snapshot_from_state(
         latest_node_id,
         env_info: Some(snapshot_env_info(workspace_cwd.as_deref())),
         workspace_id: session.workspace_id.clone(),
+        last_compacted_trace_turn_id: session.last_compacted_trace_turn_id.clone(),
     }
 }
 

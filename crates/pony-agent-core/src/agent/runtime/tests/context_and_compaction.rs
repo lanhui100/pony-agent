@@ -116,6 +116,7 @@ fn recent_image_recall_requires_latest_user_turn_to_have_attachments() {
         latest_node_id: None,
         env_info: None,
         workspace_id: None,
+        last_compacted_trace_turn_id: None,
     };
 
     let retrieved =
@@ -174,6 +175,7 @@ fn recent_image_recall_uses_retrieved_context_when_latest_user_turn_has_attachme
         latest_node_id: None,
         env_info: None,
         workspace_id: None,
+        last_compacted_trace_turn_id: None,
     };
 
     let retrieved =

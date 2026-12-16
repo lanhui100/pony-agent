@@ -241,6 +241,7 @@ fn legacy_state(session_id: &str, title: &str, workspace_id: Option<&str>) -> Se
         conversation_id: session_id.to_string(),
         title: title.to_string(),
         ai_title: None,
+        last_compacted_trace_turn_id: None,
         summary: format!("{title} 摘要"),
         history,
         provider_native_transcript: Vec::new(),

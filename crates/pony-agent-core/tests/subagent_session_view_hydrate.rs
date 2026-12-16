@@ -68,6 +68,7 @@ fn subagent_session(id: &str, at: u64) -> SessionState {
         conversation_id: id.to_string(),
         title: "子智能体会话".to_string(),
         ai_title: None,
+        last_compacted_trace_turn_id: None,
         summary: "子智能体完成了一次分析".to_string(),
         history: vec![
             user_msg("分析这个测试失败的原因", "t1"),
