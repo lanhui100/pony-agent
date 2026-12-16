@@ -324,6 +324,20 @@ impl CancellationTree {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.remove(session_id);
     }
+
+    /// 仅当当前登记令牌仍与 `token` 相同才移除，避免滞后守卫误删新回合的令牌。
+    pub fn remove_session_if_token(&self, session_id: &str, token: &CancelToken) {
+        let mut guard = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .get(session_id)
+            .is_some_and(|existing| Arc::ptr_eq(&existing.node, &token.node))
+        {
+            guard.remove(session_id);
+        }
+    }
 }
 
 #[cfg(test)]

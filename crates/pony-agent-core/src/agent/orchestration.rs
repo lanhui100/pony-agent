@@ -483,10 +483,8 @@ impl Drop for DrivingGuard {
 
 fn is_teammate_interrupted(target: &str) -> bool {
     let target = normalize_target(target);
-    TEAM_STATE
-        .interrupted()
-        .as_ref()
-        .is_some_and(|set| set.contains(&target))
+    TEAM_STATE.interrupted().as_ref().is_some_and(|set| set.contains(&target))
+        || TEAM_STATE.teammates().as_ref().and_then(|m| m.get(&target)).is_some_and(|m| m.status == TeammateStatus::Interrupted)
 }
 
 /// 尝试占据 target 的单飞标记；返回 `Some(guard)` 表示本次调用负责驱动。
