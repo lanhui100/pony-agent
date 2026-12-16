@@ -117,6 +117,7 @@ jobs:
           toolchain: "1.91.1"
           components: clippy
           cache: false
+          rustflags: ""
 
       - uses: taiki-e/install-action@v2
         with:
@@ -235,6 +236,7 @@ jobs:
           toolchain: "1.91.1"
           components: clippy
           cache: false
+          rustflags: ""
 
       - uses: taiki-e/install-action@v2
         with:
@@ -356,6 +358,7 @@ jobs:
           toolchain: "1.91.1"
           components: clippy
           cache: false
+          rustflags: ""
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -409,6 +412,7 @@ jobs:
         with:
           toolchain: "1.91.1"
           cache: false
+          rustflags: ""
       - uses: Swatinem/rust-cache@v2
         if: needs.changes.outputs.needs_rust != 'false'
         with:
