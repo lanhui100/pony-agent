@@ -257,10 +257,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
-          # **必须落在 PR workspace 之外**：cargo 会沿父目录向上读 `.cargo/config.toml`。
-          # 放到 $RUNNER_TEMP 下，其父目录链里不存在 PR 可写的 .cargo/config.toml。
-          path: ${{ runner.temp }}/trusted-base
-          fetch-depth: 1
+          # actions/checkout 只允许检出到 workspace 之内（检出到 $RUNNER_TEMP 会直接报
+          # "Repository path ... is not under ..." 并 fail-closed）。隔离不靠路径在不在
+          # workspace 内，而靠：PR head 一律检出到 pr-head/ 子目录 + 断言 workspace 根
+          # 不存在 PR 文件与 .cargo 配置，故 cargo 从 trusted-base 向上读不到不可信配置。
+          path: trusted-base
+          fetch-depth: 0
           persist-credentials: false
       - name: Assert workspace root has no PR files (cargo config isolation)
         if: steps.secrets_check.outputs.configured == 'true'
@@ -284,20 +286,22 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
       - name: Build ponycli from trusted base (Pony Agent Review runner)
         if: steps.secrets_check.outputs.configured == 'true'
-        env:
-          # 与上方 checkout 的 path 保持同一来源，避免两处漂移。
-          TRUSTED_BASE: ${{ runner.temp }}/trusted-base
+        working-directory: trusted-base
         run: |
           set -euo pipefail
-          # 纵深防御：即便检出路径被人改回 workspace 内，这里也拒绝在 PR 可写的
-          # .cargo/config.toml 之下构建（cargo 会沿父目录读取它）。
-          case "$TRUSTED_BASE" in
-            "$GITHUB_WORKSPACE"/*)
-              echo "::error::受信 base 落在 PR workspace 内（fail-closed：cargo 会读到 PR 的 .cargo/config.toml）。"
+          # 纵深防御：受信 base 必须是 workspace 的子目录（不是根），且 workspace 根不得存在
+          # PR 可写的 .cargo/config.toml —— cargo 会沿父目录向上读取它。
+          case "$PWD" in
+            "$GITHUB_WORKSPACE"/?*) ;;
+            *)
+              echo "::error::受信 base 检出目录非法（fail-closed）。"
               exit 1
               ;;
           esac
-          cd "$TRUSTED_BASE"
+          if [ -e "$GITHUB_WORKSPACE/.cargo/config.toml" ] || [ -e "$GITHUB_WORKSPACE/.cargo" ]; then
+            echo "::error::workspace 根存在 .cargo 配置（fail-closed：cargo 会读到不可信配置）。"
+            exit 1
+          fi
           cargo build -p pony-cli --bin ponycli
       - name: Run Pony Agent Review (ponyllm / deepseek-free)
         id: review
@@ -312,7 +316,7 @@ jobs:
           PONY_REVIEW_MODEL: ${{ vars.PONY_REVIEW_MODEL || 'deepseek-free' }}
         run: |
           set -euo pipefail
-          TRUSTED_WS="$RUNNER_TEMP/trusted-base"
+          TRUSTED_WS="$GITHUB_WORKSPACE/trusted-base"
           PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
           # 将 PR head 对象导入受信 base 对象库（不将 PR 文件检出到 trusted-base 工作树）
           if ! actual_head="$(git -C "$PR_HEAD_WS" rev-parse HEAD)" || [ "$actual_head" != "$PR_HEAD_SHA" ]; then
