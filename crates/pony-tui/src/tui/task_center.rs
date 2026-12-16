@@ -562,30 +562,63 @@ fn teammate_status_visual(
 ///
 /// 间距是**阅读必需**而不是装饰：三块内容（队友 / 子智能体 / ACP 委派）紧贴时读起来像
 /// 一整张表，用户分不清「这行是队友还是子智能体」。空行不占可选槽位（`None`）。
-fn push_agent_section(out: &mut Vec<(Row, Option<usize>)>, title: &str) {
-    if !out.is_empty() {
-        out.push((gap_row(), None));
+/// 逻辑排版行：主内容片段 + 可选右对齐尾部片段（例如 Agents 页签中的耗时）。
+struct LayoutRow {
+    spans: Row,
+    right: Option<Span<'static>>,
+}
+
+impl LayoutRow {
+    fn plain(spans: Row) -> Self {
+        Self { spans, right: None }
     }
-    out.push((simple_row(title, style_muted()), None));
+
+    fn with_right(spans: Row, right: Option<Span<'static>>) -> Self {
+        Self { spans, right }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.spans.is_empty() && self.right.is_none()
+    }
+
+    fn into_flat_row(mut self) -> Row {
+        if let Some(right) = self.right {
+            if !right.content.is_empty() {
+                self.spans
+                    .push(Span::styled(format!(" · {}", right.content), right.style));
+            }
+        }
+        self.spans
+    }
+}
+
+fn push_agent_section(out: &mut Vec<(LayoutRow, Option<usize>)>, title: &str) {
+    if !out.is_empty() {
+        out.push((LayoutRow::plain(gap_row()), None));
+    }
+    out.push((LayoutRow::plain(simple_row(title, style_muted())), None));
 }
 
 /// Agents 页签的**唯一布局真值源**：逻辑行 + 该行对应的可选条目下标。
 ///
-/// 渲染（[`agents_rows`]）、鼠标命中表（[`row_pick_indices`]）与 `↑↓` 定位
+/// 渲染（[`agents_layout_rows`]）、鼠标命中表（[`row_pick_indices`]）与 `↑↓` 定位
 /// （[`agents_selected_row`]）三处全部从本函数派生。此前三处各自复刻「分区标题 / 可选槽位 /
 /// 空行」的规则，任何一次布局调整（例如给分区之间补间距）都会让「鼠标点第 N 行」与
 /// 「↑↓ 选第 N 项」错位到别的行上。
-fn agents_layout(state: &TuiState) -> Vec<(Row, Option<usize>)> {
+fn agents_layout(state: &TuiState) -> Vec<(LayoutRow, Option<usize>)> {
     let selected = state
         .task_center
         .as_ref()
         .map(|center| center.selected_index);
     let current_session_id = state.session_id.as_str();
-    let mut out: Vec<(Row, Option<usize>)> = Vec::new();
+    let mut out: Vec<(LayoutRow, Option<usize>)> = Vec::new();
     let mut pick_index = 0usize;
     if state.return_session_id.is_some() {
         let selection = RowSelection::from_match(selected, pick_index);
-        out.push((return_to_main_row(selection), Some(pick_index)));
+        out.push((
+            LayoutRow::plain(return_to_main_row(selection)),
+            Some(pick_index),
+        ));
         pick_index += 1;
     }
     if let Some(roster) = state.agent_roster_state.as_ref() {
@@ -630,7 +663,7 @@ fn agents_layout(state: &TuiState) -> Vec<(Row, Option<usize>)> {
     if !state.acp_delegates.is_empty() {
         push_agent_section(&mut out, "ACP 委派 · 外部进程");
         for delegate in &state.acp_delegates {
-            out.push((acp_row(delegate, state.spinner_tick), None));
+            out.push((LayoutRow::plain(acp_row(delegate, state.spinner_tick)), None));
         }
     }
     // 历史兜底：live 三源（非 lead 名册 / 子智能体运行表 / ACP 活跃注册表）**全空**时才补历史分区。
@@ -638,27 +671,30 @@ fn agents_layout(state: &TuiState) -> Vec<(Row, Option<usize>)> {
     // 子会话出现两次，且行焦点要跨过一串「按了没反应」的行。
     if let Some(history) = history_agent_section(state) {
         if !out.is_empty() {
-            out.push((gap_row(), None));
+            out.push((LayoutRow::plain(gap_row()), None));
         }
-        out.extend(history.into_iter().map(|row| (row, None)));
+        out.extend(history.into_iter().map(|row| (LayoutRow::plain(row), None)));
     }
     if out.is_empty() {
-        return vec![(simple_row("当前没有子智能体", style_faint()), None)];
+        return vec![(
+            LayoutRow::plain(simple_row("当前没有子智能体", style_faint())),
+            None,
+        )];
     }
     if pick_index > 0 {
-        out.push((gap_row(), None));
+        out.push((LayoutRow::plain(gap_row()), None));
         let hint = if state.is_streaming || state.turn_in_flight {
             AGENTS_STREAMING_HINT
         } else {
             AGENTS_HINT
         };
-        out.push((simple_row(hint, style_faint()), None));
+        out.push((LayoutRow::plain(simple_row(hint, style_faint())), None));
     }
     out
 }
 
-/// Agents 页签的逻辑行（渲染用；口径与 [`agents_layout`] 同源）。
-fn agents_rows(state: &TuiState) -> Vec<Row> {
+/// Agents 页签的排版行（渲染用；口径与 [`agents_layout`] 同源）。
+fn agents_layout_rows(state: &TuiState) -> Vec<LayoutRow> {
     agents_layout(state)
         .into_iter()
         .map(|(row, _pick)| row)
@@ -667,7 +703,7 @@ fn agents_rows(state: &TuiState) -> Vec<Row> {
 
 /// Agents 页签历史兜底分区的**唯一判据**：live 三源全空 + 快照有 agent 条目 ⇒ `Some(rows)`。
 ///
-/// 抽成函数是为了让 [`agents_rows`] 与 [`row_pick_indices`] 共用同一判据：
+/// 抽成函数是为了让 [`agents_layout_rows`] 与 [`row_pick_indices`] 共用同一判据：
 /// 两处条件一旦漂移，鼠标命中与键盘选中的行号就会错位。
 fn history_agent_section(state: &TuiState) -> Option<Vec<Row>> {
     if has_non_main_agent_sections(state) {
@@ -727,6 +763,14 @@ fn history_subagent_row(run: &SubagentViewRow) -> Row {
         Span::raw(" "),
         Span::styled(text, select_body_style(RowSelection::Unselected)),
     ];
+    if let Some(model) = run
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        row.push(Span::styled(format!(" {model}"), style_faint()));
+    }
     if let Some(error) = run
         .error
         .as_deref()
@@ -768,12 +812,28 @@ fn meaningful_teammate_role(role: &str) -> Option<&str> {
     (!role.is_empty() && !role.eq_ignore_ascii_case(DEFAULT_TEAMMATE_ROLE)).then_some(role)
 }
 
+fn teammate_elapsed(entry: &AgentRosterEntry) -> String {
+    if is_teammate_running(entry) {
+        entry
+            .started_at_ms
+            .map(jobs_panel::format_elapsed_ms)
+            .unwrap_or_default()
+    } else {
+        match (entry.started_at_ms, entry.finished_at_ms) {
+            (Some(started_at_ms), Some(finished_at_ms)) => {
+                jobs_panel::format_elapsed_ms_between(started_at_ms, finished_at_ms)
+            }
+            _ => String::new(),
+        }
+    }
+}
+
 fn teammate_row(
     entry: &AgentRosterEntry,
     selection: RowSelection,
     current_session_id: &str,
     spinner_tick: usize,
-) -> Row {
+) -> LayoutRow {
     let (glyph, status_label, status_style) = teammate_status_visual(entry, spinner_tick);
     let mut row = vec![
         Span::styled(glyph, status_style),
@@ -783,11 +843,21 @@ fn teammate_row(
     if let Some(role) = meaningful_teammate_role(&entry.role) {
         row.push(Span::styled(format!("（{role}）"), style_muted()));
     }
+    if let Some(model) = entry
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        row.push(Span::styled(format!(" {model}"), style_faint()));
+    }
     if entry.session_id.as_deref() == Some(current_session_id) {
         row.push(Span::styled(" [当前]", style_accent()));
     }
     row.push(Span::styled(format!(" · {status_label}"), status_style));
-    row
+    let elapsed = teammate_elapsed(entry);
+    let right = (!elapsed.is_empty()).then(|| Span::styled(elapsed, style_faint()));
+    LayoutRow::with_right(row, right)
 }
 
 fn subagent_row(
@@ -795,7 +865,7 @@ fn subagent_row(
     selection: RowSelection,
     current_session_id: &str,
     spinner_tick: usize,
-) -> Row {
+) -> LayoutRow {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
     let (glyph, status_style) = match run.status {
         SubagentRunStatus::Failed => (GLYPH_CROSS, style_danger()),
@@ -813,8 +883,24 @@ fn subagent_row(
         Span::raw(" "),
         Span::styled(text, select_body_style(selection)),
     ];
+    if let Some(model) = run
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        row.push(Span::styled(format!(" {model}"), style_faint()));
+    }
     if run.session_id == current_session_id {
         row.push(Span::styled(" [当前]", style_accent()));
+    }
+    if let Some(error) = run
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        row.push(Span::styled(format!(" · {error}"), style_danger()));
     }
     let elapsed = match run.status {
         SubagentRunStatus::Running => jobs_panel::format_elapsed_ms(run.started_at_ms),
@@ -827,18 +913,8 @@ fn subagent_row(
             .map(|ended_at_ms| jobs_panel::format_elapsed_ms_between(run.started_at_ms, ended_at_ms))
             .unwrap_or_default(),
     };
-    if !elapsed.is_empty() {
-        row.push(Span::styled(format!(" · {elapsed}"), style_faint()));
-    }
-    if let Some(error) = run
-        .error
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        row.push(Span::styled(format!(" · {error}"), style_danger()));
-    }
-    row
+    let right = (!elapsed.is_empty()).then(|| Span::styled(elapsed, style_faint()));
+    LayoutRow::with_right(row, right)
 }
 
 fn acp_row(delegate: &AcpDelegateRow, spinner_tick: usize) -> Row {
@@ -919,17 +995,25 @@ fn jobs_rows(state: &TuiState) -> Vec<Row> {
 // 行装配（唯一真值）
 // -----------------------------------------------------------------------------
 
-/// 当前页签的逻辑行（未折行）：渲染与 `content_lines` 投影共用同一装配点。
-pub(crate) fn rows(state: &TuiState) -> Vec<Row> {
+/// 当前页签的排版行（未折行）：含可选右对齐尾部片段。
+fn layout_rows(state: &TuiState) -> Vec<LayoutRow> {
     let Some(center) = state.task_center.as_ref() else {
         return Vec::new();
     };
     match center.tab {
-        TaskCenterTab::Goal => goal_rows(state),
-        TaskCenterTab::Tasks => tasks_rows(state),
-        TaskCenterTab::Agents => agents_rows(state),
-        TaskCenterTab::Jobs => jobs_rows(state),
+        TaskCenterTab::Goal => goal_rows(state).into_iter().map(LayoutRow::plain).collect(),
+        TaskCenterTab::Tasks => tasks_rows(state).into_iter().map(LayoutRow::plain).collect(),
+        TaskCenterTab::Agents => agents_layout_rows(state),
+        TaskCenterTab::Jobs => jobs_rows(state).into_iter().map(LayoutRow::plain).collect(),
     }
+}
+
+/// 当前页签的逻辑行（未折行，右对齐片段平铺为 `" · <right>"`）：供 `content_lines` 与既有单测使用。
+pub(crate) fn rows(state: &TuiState) -> Vec<Row> {
+    layout_rows(state)
+        .into_iter()
+        .map(LayoutRow::into_flat_row)
+        .collect()
 }
 
 /// 逻辑行 → `(纯文本, 首片段样式)`：保持既有测试与 `task_center_lines` 导出可用。
@@ -942,6 +1026,37 @@ pub fn content_lines(state: &TuiState) -> Vec<(String, Style)> {
             (text, style)
         })
         .collect()
+}
+
+/// 把一条非空 `LayoutRow` 按 `body_width` 折行，并把 `right` 片段右对齐贴在最后一行末尾。
+fn wrap_layout_row(row: LayoutRow, body_width: usize) -> Vec<Line<'static>> {
+    let mut wrapped = if row.spans.is_empty() {
+        Vec::new()
+    } else {
+        wrap_line(&Line::from(row.spans), body_width)
+    };
+    if let Some(right) = row.right.filter(|span| !span.content.is_empty()) {
+        let right_w = right.width();
+        let fits_last = wrapped
+            .last()
+            .is_some_and(|last| last.width() + 1 + right_w <= body_width);
+        if fits_last {
+            if let Some(last) = wrapped.last_mut() {
+                let pad = body_width.saturating_sub(last.width() + right_w);
+                last.spans.push(Span::raw(" ".repeat(pad)));
+                last.spans.push(right);
+            }
+        } else {
+            let pad = body_width.saturating_sub(right_w);
+            let mut spans = Vec::with_capacity(2);
+            if pad > 0 {
+                spans.push(Span::raw(" ".repeat(pad)));
+            }
+            spans.push(right);
+            wrapped.push(Line::from(spans));
+        }
+    }
+    wrapped
 }
 
 // -----------------------------------------------------------------------------
@@ -1002,14 +1117,14 @@ pub fn selection_line_offset(state: &TuiState, width: usize) -> Option<usize> {
     let body_width = width.saturating_sub(RAIL).max(1);
     let target_row = selected_row_index(state)?;
     let mut offset = 0usize;
-    for (index, row) in rows(state).into_iter().enumerate() {
+    for (index, row) in layout_rows(state).into_iter().enumerate() {
         if index == target_row {
             return Some(offset);
         }
         let wrapped = if row.is_empty() {
             1
         } else {
-            wrap_line(&Line::from(row), body_width).len()
+            wrap_layout_row(row, body_width).len()
         };
         offset += wrapped;
     }
@@ -1148,7 +1263,7 @@ fn build_lines_with_picks(
         .as_ref()
         .filter(|center| center.tab.has_selectable_rows())
         .map(|center| center.selected_index);
-    let logical_rows = rows(state);
+    let logical_rows = layout_rows(state);
     let picks = row_pick_indices(state);
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut line_picks: Vec<Option<usize>> = Vec::new();
@@ -1160,8 +1275,7 @@ fn build_lines_with_picks(
             continue;
         }
         let is_selected_row = pick.is_some() && pick == selected;
-        let line = Line::from(row);
-        for wrapped in wrap_line(&line, body_width) {
+        for wrapped in wrap_layout_row(row, body_width) {
             let rendered = prefix_rail(wrapped);
             lines.push(if is_selected_row {
                 highlight_selected_line(rendered, width)

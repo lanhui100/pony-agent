@@ -25,7 +25,7 @@ use crate::tui::{
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
     enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
     input_is_alias, is_archive_shortcut, is_hide_process_shortcut, is_local_control_command,
-    is_modal_mode, is_panel_command, is_permission_mode_shortcut, is_session_mutating_command,
+    is_modal_mode, is_panel_command, is_session_mutating_command, should_handle_global_permission_shortcut,
     is_suspend_shortcut, is_ui_idle_for_dispatch, key_class_label, kill_selected_job,
     model_items_for_provider, new_goal_round_loop_lease_registry, next_stop_identity, now_epoch_ms,
     now_ms, orphan_dispatch_payload, parse_command_input, persist_tui_preferences, projection,
@@ -485,8 +485,12 @@ pub(crate) fn tui_event_loop(
                         continue;
                     }
 
-                    // 全局快捷键（任意模态可用）：Ctrl+P 轮转切换工具执行权限。
-                    if is_permission_mode_shortcut(key.code, key.modifiers) {
+                    // 全局快捷键（模型面板除外，面板内 Ctrl+P 用于加入/移出智选）：Ctrl+P 轮转切换工具执行权限。
+                    if should_handle_global_permission_shortcut(
+                        &ctx.state.mode,
+                        key.code,
+                        key.modifiers,
+                    ) {
                         ctx.state.rotate_permission_mode();
                         persist_tui_preferences(&ctx.state);
                         let notice = format!("权限模式已切换为: {}", ctx.state.permission_mode_label());

@@ -357,6 +357,9 @@ pub(super) mod subagent_and_host_session_tests {
             description: String::new(),
             is_driving: false,
             last_error: None,
+            model: None,
+            started_at_ms: None,
+            finished_at_ms: None,
         };
         {
             let mut lock = TEAM_STATE.teammates();
@@ -1198,6 +1201,9 @@ pub(super) mod cross_session_authorization_tests {
                     description: String::new(),
                     is_driving: false,
                     last_error: None,
+                    model: None,
+                    started_at_ms: None,
+                    finished_at_ms: None,
                 },
             );
         }
@@ -1278,6 +1284,9 @@ pub(super) mod cross_session_authorization_tests {
                     description: String::new(),
                     is_driving: false,
                     last_error: None,
+                    model: None,
+                    started_at_ms: None,
+                    finished_at_ms: None,
                 },
             );
         }
@@ -1507,6 +1516,9 @@ pub(super) mod task_reopen_reassign_tests {
                     description: String::new(),
                     is_driving: false,
                     last_error: None,
+                    model: None,
+                    started_at_ms: None,
+                    finished_at_ms: None,
                 },
             );
         }
@@ -1683,6 +1695,9 @@ pub(super) mod task_reopen_reassign_tests {
                     description: String::new(),
                     is_driving: false,
                     last_error: None,
+                    model: None,
+                    started_at_ms: None,
+                    finished_at_ms: None,
                 },
             );
         }
@@ -2417,5 +2432,116 @@ mod adversarial_lifecycle_regression_tests {
             .and_then(|map| map.get(LEAD_TARGET))
             .is_some_and(|q| q.iter().any(|m| m.content.contains(&marker)));
         assert!(!leaked_in_lead, "后台作业结算不得写入全局 lead 收件箱");
+    }
+
+    #[test]
+    fn teammate_timing_transitions_cover_steer_interrupt_and_panic_guard() {
+        let target = "timing-state-machine-worker";
+        let host = "host-timing-state-machine";
+        {
+            let mut lock = TEAM_STATE.teammates();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                target.to_string(),
+                TeammateMember {
+                    target: target.to_string(),
+                    name: target.to_string(),
+                    role: "executor".to_string(),
+                    status: TeammateStatus::Active,
+                    description: String::new(),
+                    is_driving: false,
+                    last_error: None,
+                    model: None,
+                    started_at_ms: None,
+                    finished_at_ms: None,
+                },
+            );
+        }
+        set_teammate_host_session(target, host);
+        set_teammate_model(target, Some("gpt-5-mini"));
+
+        let snapshot = || {
+            TEAM_STATE
+                .teammates()
+                .as_ref()
+                .and_then(|m| m.get(target))
+                .cloned()
+                .expect("member exists")
+        };
+
+        // 1. Active -> Steer(Running)：首次唤醒必须写入 started_at_ms，且模型名保留。
+        enqueue_message_in_host(
+            SendMessageArgs {
+                target: target.to_string(),
+                message: "第一轮".to_string(),
+                mode: Some(MessageDeliveryMode::Steer),
+            },
+            Some(host),
+        )
+        .expect("steer enqueue 1");
+        let s1 = snapshot();
+        assert_eq!(s1.status, TeammateStatus::Running);
+        assert_eq!(s1.model.as_deref(), Some("gpt-5-mini"));
+        assert!(s1.started_at_ms.is_some(), "Steer 首次进入 Running 必须写入 started_at_ms");
+        assert!(s1.finished_at_ms.is_none(), "Running 状态不得带 finished_at_ms");
+
+        // 2. Running -> Inactive：正常收口必须冻结 finished_at_ms。
+        set_teammate_status(target, TeammateStatus::Inactive);
+        let s2 = snapshot();
+        assert_eq!(s2.status, TeammateStatus::Inactive);
+        assert!(s2.finished_at_ms.is_some(), "Inactive 必须冻结 finished_at_ms");
+
+        // 3. Inactive -> Steer(Running)：再次唤醒必须清空 finished_at_ms 并开启新一轮计时。
+        enqueue_message_in_host(
+            SendMessageArgs {
+                target: target.to_string(),
+                message: "第二轮".to_string(),
+                mode: Some(MessageDeliveryMode::Steer),
+            },
+            Some(host),
+        )
+        .expect("steer enqueue 2");
+        let s3 = snapshot();
+        assert_eq!(s3.status, TeammateStatus::Running);
+        assert!(s3.started_at_ms.is_some());
+        assert!(s3.finished_at_ms.is_none(), "Steer 重入 Running 必须清空上一轮 finished_at_ms");
+
+        // 4. Running -> interrupt_agent(Interrupted)：中断必须立即冻结 finished_at_ms。
+        interrupt_agent_as_for_host(
+            InterruptAgentArgs {
+                target: target.to_string(),
+                reason: None,
+            },
+            &TeamCaller::lead(),
+            Some(host),
+        )
+        .expect("interrupt");
+        let s4 = snapshot();
+        assert_eq!(s4.status, TeammateStatus::Interrupted);
+        assert!(s4.finished_at_ms.is_some(), "interrupt_agent 必须冻结 finished_at_ms");
+
+        // 5. Running -> DrivingGuard::drop(Failed)：panic 兜底收口必须冻结 finished_at_ms。
+        set_teammate_status(target, TeammateStatus::Running);
+        assert!(snapshot().finished_at_ms.is_none());
+        {
+            let _guard = DrivingGuard {
+                target: target.to_string(),
+                disarmed: false,
+            };
+        }
+        let s5 = snapshot();
+        assert_eq!(s5.status, TeammateStatus::Failed);
+        assert!(s5.finished_at_ms.is_some(), "DrivingGuard::drop 兜底 Failed 必须冻结 finished_at_ms");
+
+        // 清理全局静态状态
+        if let Some(map) = TEAM_STATE.teammates().as_mut() {
+            map.remove(target);
+        }
+        if let Some(map) = TEAM_STATE.inboxes().as_mut() {
+            map.remove(target);
+        }
+        if let Some(map) = TEAM_STATE.teammate_host_sessions().as_mut() {
+            map.remove(target);
+        }
     }
 }
