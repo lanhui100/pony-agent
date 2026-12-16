@@ -158,6 +158,8 @@ pub use pony_tools::mcp_config;
 pub use pony_tools::mcp_resources;
 pub use pony_protocol::metrics_snapshot;
 pub use pony_protocol::delegation;
+pub mod model_selection;
+pub use model_selection::{ModelSelection, ModelSelectionState, SessionModelSelectionRegistry};
 pub use pony_provider::model_window;
 pub mod orchestration;
 pub use pony_observability::otel;

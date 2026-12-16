@@ -180,6 +180,14 @@ pub struct ProviderCallCacheRecord {
     /// 只能给一个布尔，无法区分 429 / 503 / 业务配额耗尽。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_status: Option<u16>,
+    /// per-call 归因：本次调用**真实使用**的模型标识（provider 侧 model id）。
+    ///
+    /// 首跳与每个工具 followup 各记各的：轮次中途若换模型，不同 call 会记录不同值。
+    /// 键缺席（`None`）表示**未知**——禁止空串 `""` 占位冒充真值（与 `usage_origin` 同口径）。
+    ///
+    /// additive：旧记录反序列化缺省 `None`，旧消费者不读即行为不变；值由写入侧在结算处填入。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_model: Option<String>,
 }
 
 /// wave-acp-delegate C5.1：一次 provider 调用的**重试观测口径**——上面三个 additive 字段的

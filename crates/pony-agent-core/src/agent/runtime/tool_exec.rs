@@ -4,11 +4,125 @@ use super::*;
 
 impl AgentRuntime {
     pub(crate) fn resolve_provider(&self, input: &TurnInput) -> ProviderManager {
-        self.resolve_provider_for(
+        self.resolve_provider_for_session(
+            input.session_id.as_deref(),
             input.provider_id.as_deref(),
             input.model_id.as_deref(),
             input.reasoning_effort.clone(),
         )
+    }
+
+    /// 按契约 §1 的优先级解析 provider：
+    /// `显式 TurnInput.provider_id/model_id ?? registry.pending(session) ?? registry.last_used(session)
+    ///  ?? provider registry 默认选中项`。
+    ///
+    /// 显式分支逐字等价既有行为：只要 `provider_id` 或 `model_id` 任一为 `Some`，
+    /// **身份**（provider / model）就整体沿用入参，会话级选择绝不参与——否则「用户显式指定」
+    /// 会被上一次的会话级残留静默改写。
+    ///
+    /// **思考强度是独立维度**：`TurnInput.reasoning_effort`（`runtime/types.rs`）与
+    /// `provider_id` / `model_id` 无关，桌面端就是
+    /// `providerId: selectedProvider?.id ?? null` + `reasoningEffort: currentReasoningEffort ?? null`
+    /// 两条互不依赖的赋值（`src/stores/runtime/orchestration.ts`）。所以用户完全可能
+    /// 「只设强度、不带模型」：此时 `explicit == false` 但 `reasoning_effort` 是 `Some`。
+    /// 会话级分支因此**不得**整体替换强度，只能补缺：显式入参优先，缺失时才用会话级值
+    /// （`reasoning_effort.or(selection.reasoning_effort)` —— `Option::or` 是「左边有值用左边」，
+    /// 方向不能写反，否则会话级残留会静默覆盖用户本次显式指定的强度）。
+    ///
+    /// 会话级分支只在身份两者**都**为 `None`、且 runtime 已接线
+    /// （`model_selection` 为 `Some`）且拿到了 `session_id` 时生效。
+    pub(crate) fn resolve_provider_for_session(
+        &self,
+        session_id: Option<&str>,
+        provider_id: Option<&str>,
+        model_id: Option<&str>,
+        reasoning_effort: Option<ProviderReasoningEffort>,
+    ) -> ProviderManager {
+        let explicit = provider_id.is_some() || model_id.is_some();
+        let session_selection = if explicit {
+            None
+        } else {
+            session_id
+                .zip(self.model_selection.as_ref())
+                .and_then(|(session_id, registry)| registry.current(session_id))
+        };
+        match session_selection {
+            Some(selection) => self.resolve_provider_for(
+                Some(selection.provider_id.as_str()),
+                Some(selection.model_id.as_str()),
+                // 强度维度只补缺、不替换：显式入参有值就恒用显式值（见上方文档）。
+                reasoning_effort.or(selection.reasoning_effort),
+            ),
+            None => self.resolve_provider_for(provider_id, model_id, reasoning_effort),
+        }
+    }
+
+    /// 会话级选择退休：`pending` → `last_used`（契约 §2 / B3）。
+    ///
+    /// 挂点语义是「请求**真的发出去了**」——不是「构造请求时」。提前退休会让「已选」在
+    /// 尚未被任何调用消费前就变成「已生效」，正是两态设计要区分的那件事。
+    ///
+    /// `selection` 是**刚刚真的被用掉**的那份选择（由调用点判定），本函数只做一件守卫：
+    /// 若 `registry` 当前态已不是这份选择（请求在飞期间用户又切了一次）则不写——
+    /// 盲写会把新选择抹成旧值，表现为「切了没生效，而且再也切不过去」。
+    ///
+    /// **不再对显式身份早退**（审查 P1）：生产路径的 `TurnInput` 恒带界面当前选择
+    /// （TUI `build_turn_input` / 桌面 `orchestration.ts`），若在此早退，用户在一个 turn
+    /// 中途切模型后即使下一跳真的换了、也永远不会被退休——`pending` 永驻、`last_used`
+    /// 永不更新，正是本波要修的洞。防误退靠两件事，都结构性可判：
+    /// ① 调用点只在「请求真的发出并拿到响应」后调用（失败轮早 return）；
+    /// ② 下面的 `registry.current == selection` 等值判定——没被本次请求消费的选择
+    ///    （含显式压住的情形）在这里必然不等，写不进去。
+    pub(crate) fn retire_session_model_selection(
+        &self,
+        input: &TurnInput,
+        selection: &crate::agent::model_selection::ModelSelection,
+    ) {
+        let (Some(registry), Some(session_id)) =
+            (self.model_selection.as_ref(), input.session_id.as_deref())
+        else {
+            return;
+        };
+        if registry.current(session_id).as_ref() != Some(selection) {
+            runtime_log(format!(
+                "turn:model-selection-retire-skip reason=selection-moved session={session_id} used_model={}",
+                selection.model_id
+            ));
+            return;
+        }
+        registry.record_used(session_id, selection.clone());
+    }
+
+    /// 首跳退休：会话当前选择解析出的身份就是本次请求**实际用的** provider 时才退休。
+    ///
+    /// 与 [`Self::retire_session_model_selection`] 的分工：hop 内的调用点手里已有「刚刚用掉的
+    /// selection」，可直接退；首跳没有这份句柄（`prepare_turn` 解析完到响应返回隔着一次网络
+    /// 往返），只能用身份比对反推「这条 selection 是否真的对应本次请求」。
+    pub(crate) fn retire_matching_session_model_selection(
+        &self,
+        input: &TurnInput,
+        provider: &ProviderManager,
+    ) {
+        let (Some(registry), Some(session_id)) =
+            (self.model_selection.as_ref(), input.session_id.as_deref())
+        else {
+            return;
+        };
+        let Some(selection) = registry.current(session_id) else {
+            return;
+        };
+        let candidate = self.resolve_provider_for_session(
+            Some(session_id),
+            Some(selection.provider_id.as_str()),
+            Some(selection.model_id.as_str()),
+            selection.reasoning_effort,
+        );
+        if candidate.name() == provider.name()
+            && candidate.model() == provider.model()
+            && candidate.protocol_label() == provider.protocol_label()
+        {
+            self.retire_session_model_selection(input, &selection);
+        }
     }
 
     pub(crate) fn resolve_provider_for(

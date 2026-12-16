@@ -1576,6 +1576,41 @@ note: >-
   (4) 收口点：不新增 enforcement_point；既有 `error_boundary` / `http_client` 本次未改动。行为门落在测试层——
       `crates/pony-tui/src/tui/tests/wave43_unit_tests.rs` 新增 6 例（转义还原与反斜杠保留、多行分行渲染、
       正文非粗体、占位 GHOST + 光标恒宽、粘贴路由与回落），`tests/tui_suite` 的 510 例全绿。
+  【归属登记（2026-12-15）｜会话级模型选择两态 + per-call 模型归因（ADR：.agents/notes/implemented/architecture/2026-12-15-session-model-selection-two-state.md；backlog: B1797324014360）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次在既有 per-call 遥测记录上**新增一个字段**
+  `provider_model`，并新增一个纯值域枚举变体与一个进程内注册表；无新增对外接口、无新增网络 IO、
+  无新增后台常驻任务、无新增 `/metrics` 出口、无远端遥测上送通道变更。
+  (1) 变更面（全部在既有通道内）：
+      - `crates/pony-protocol/src/telemetry.rs`：`ProviderCallCacheRecord` 增
+        `#[serde(default, skip_serializing_if = "Option::is_none")] pub provider_model: Option<String>`
+        ——additive，键缺席 = 未知，禁止空串占位；旧记录反序列化缺省 `None`，旧消费者不读即行为不变。
+      - `crates/pony-protocol/src/provider_types.rs`：`PrefixMutationReason` 增变体
+        `ModelSelectionChanged`（wire 值 `model_selection_changed`）。
+      - `crates/pony-protocol/src/model_selection.rs`：`ModelSelection` / `ModelSelectionState` 纯值域
+        + 三个纯折叠函数（无 IO、无锁、无全局状态）；`ReasoningEffort` 值域由
+        `pony-provider` 下沉至此（纯位置迁移，76 处引用路径逐字不变）。
+      - `crates/pony-agent-core/src/agent/model_selection.rs`：`SessionModelSelectionRegistry`
+        （按 session 分桶的进程内 `RwLock<HashMap>`），挂 `HostControlPlane`；不落盘、不产生新的
+        磁盘 schema 或查询面。
+      - `crates/pony-agent-core/src/agent/runtime/stream_support.rs` 等 6 个记录构造点回填
+        `provider_model`（取 `provider.model()` = 上游 wire 真实发出的 model，见下 (2)）。
+      - `crates/pony-tui/src/tui/state.rs`：`select_current_model` 补 `save_view` 落盘（既有缺陷修复）。
+  (2) `provider_model` 的取值真值性（本批次被审查质疑，已用代码证据复核）：全仓 10 处请求体的
+      `"model"` 只读 `request.model`，**0 处** `body["model"] =` 覆写；换手候选 provider 收到的是
+      **同一个 `request` 对象**（`failover_decide_with_tools` 把原 request 直接交给
+      `hop_manager.decide_with_tools_single_hop`），`candidate.model` 只进日志字段、从不进 wire。
+      故换手场景下记录的仍是真实发出值，**不是**假真值；也因此**不**需要给 `ProviderDecision`
+      增「实际使用模型」字段（避免为不存在的问题扩公开类型面）。
+  (3) 无新增取证面：不新增日志事件名、不新增 span / metric、不新增 enforcement_point。
+      拒绝路径新增一条 `tracing::warn!(target: "model_selection")`，走既有 tracing 落点，不新建通道。
+      四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`、
+      `crates/pony-observability/src/ponysentry/client.rs`）；metrics / logs 维持结构性 N-A
+      （桌面/TUI/CLI 随进程启停，无稳定可达的 `/metrics`，也不产生节点侧 fluentd 采集路径）。
+  (4) 行为门落在测试层：`crates/pony-protocol/tests/model_selection.rs`（8 例，含 C5 wire 面
+      `provider_model` 为 `None` 时键缺席、旧记录缺字段反序列化为 `None`、C6 枚举 additive）、
+      `crates/pony-agent-core/src/agent/model_selection/tests.rs`（11 例，含 C1-C5 行为面与 A1-A4 注入）、
+      `crates/pony-tui/tests/tui_suite/model_selection_persistence.rs`（2 例，C7 落盘回归锁）。
+      提交信息须带 [decl-change-approved]。
   【归属登记（2026-12-15）｜TUI 否定态字形收敛为单一 `✘`（ADR：.agents/notes/implemented/bug-fix/2026-12-15-tui-unified-cross-glyph.md；backlog: B1797328220358）】
   一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次只改**终端渲染字形与本地文案字面量**，
   无新增对外接口、无网络 IO、无后台任务、无 LLM 调用、无新增环境变量或依赖、无 schema 变更。
@@ -1593,7 +1628,111 @@ note: >-
       （新增 `GLYPH_CROSS == "✘"`、`GLYPH_BLOCKED == GLYPH_CROSS`、`render_text::GLYPH_FAIL == GLYPH_CROSS`
       三条真值断言），并同步 `running_status_visibility_tests.rs`、`tests/tui_suite/tui_task_visibility.rs`、
       `tests/tui_suite/tui_process_fold_acceptance.rs` 与 `tools/tui-audit/checks.py` 的正则口径。
+  【归属登记（2026-12-15）｜W-A 会话级模型选择写入点接线（ADR：.agents/notes/implemented/architecture/2026-12-15-session-model-selection-two-state.md 的 W-A 补充章节；backlog: B1797342936646）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次新增**一个 Tauri IPC 命令**与**一处进程内写调用**，
+  无新增网络出口、无常驻后台任务、无新增磁盘 schema、无远端遥测通道变更。
+  (1) 变更面：
+      - `src-tauri/src/commands/model.rs`（NEW）：`set_session_model_selection` 命令，入参
+        `(session_id, provider_id, model_id)`，写 `HostControlPlane::model_selection_registry()` 的
+        `set_pending`；空串/空白三元组一律拒绝（fail-closed，不写半有效状态）。
+        这是**本地进程内 IPC**，不发起任何出站网络请求。
+      - `crates/pony-tui/src/tui/state.rs`：`select_current_model` 在 `save_view` 成功后追加
+        `set_pending`（`persisted` 布尔门控，落盘失败则不写）；新增
+        `attach_model_selection_registry`（唯一生产注入点）。
+      - `crates/pony-tui/src/tui/runtime_bridge/bootstrap.rs`：`run_tui` 里把控制面的 registry
+        注入 TUI 状态。不注入则写入点实际不会被触发——这是本波的关键接线。
+      - `crates/pony-tui/src/tui/runtime_bridge/turn_sink.rs`：`build_turn_input` 按「会话级记录
+        与界面是否分歧」决定传 `None` 还是显式值（分歧 ⇒ 交会话级解析；一致 ⇒ 逐字保持既有行为）。
+      - `src/stores/providers.ts`：`selectModel` 落盘后 fail-soft 调 IPC（失败只记日志不阻断用户操作）。
+      - `src/types/provider.ts`：新增 `SessionModelSelectionRequest` 类型。
+  (2) 无新增取证面：不新增日志事件名、不新增 span / metric、不新增 enforcement_point。
+      IPC 拒绝路径的错误串走既有 Tauri 命令错误通道（前端 `catch` 后 `console.warn`），
+      不新建遥测通道。四维归属不变：tracing / issues 仍 applicable（落点不变
+      `crates/pony-observability/src/otel/mod.rs`、`crates/pony-observability/src/ponysentry/client.rs`）；
+      metrics / logs 维持结构性 N-A（桌面/TUI 随进程启停，无稳定可达 `/metrics`，
+      也不产生节点侧 fluentd 采集路径）。
+  (3) 行为门落在测试层：`crates/pony-tui/tests/tui_suite/model_selection_write_path.rs`（4 例：
+      A1 落盘与 registry 同步写、A2 未接线仍落盘、A3 registry 缺失时传显式值、
+      A4 分歧/一致两种 `build_turn_input` 判定）、`src/stores/__tests__/model-selection-ipc.spec.ts`
+      （3 例：IPC 成功、IPC 失败 fail-soft 不抛、参数形状 camelCase 对齐）。
       提交信息须带 [decl-change-approved]。
+  【归属登记（2026-12-15）｜W-B L2 hop 边界重解析（ADR：.agents/notes/implemented/architecture/2026-12-15-session-model-selection-two-state.md 的 W-B 补充章节）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次在既有 hop 循环内**新增一个纯本地决策点**，
+  无新增网络出口、无新增常驻任务、无新增磁盘 schema、无远端遥测通道变更。
+  (1) 变更面：
+      - `crates/pony-agent-core/src/agent/runtime/turn_prep.rs`：新增
+        `rebind_provider_at_hop_boundary`（hop 边界按会话级 selection 重解析 provider，事务性提交：
+        请求头 + 累积转录 + 已生效记账）与其槽位 `HopRebindSlot` / 入参 `HopBoundaryCtx`
+        （2026-12-16 重构收敛，行为不变）。纯本地，无网络 IO、无锁新增。
+      - `crates/pony-agent-core/src/agent/runtime/turn_stream.rs`：hop 循环内一行槽位声明 +
+        一行 `rebind_if_needed` 调用 + 两处退休调用点（原「1.5) hop 边界」段已收敛进槽位）。
+      - `crates/pony-agent-core/src/agent/runtime/tool_exec.rs`：新增
+        `retire_session_model_selection` / `retire_matching_session_model_selection`。
+  (2) 新增取证面：**沿用既有 tracing 落点**，新增 4 个 `runtime_log` 事件名，均为单行、
+      不含凭证与完整请求体：`turn:model-selection-rebind`、`turn:model-selection-rebind-skip`、
+      `turn:model-selection-rebind-failed`、`turn:model-selection-rebind-unusable`。
+      未新增 span、未新增 metric、未新增 enforcement_point。四维归属不变：
+      tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`、
+      `crates/pony-observability/src/ponysentry/client.rs`）；metrics / logs 维持结构性 N-A。
+  (3) 行为门落在测试层：`crates/pony-agent-core/src/agent/model_selection/tests.rs`
+      新增 B1–B5（5 例）：B1 hop 边界切换真生效（回环 HTTP 捕获出站请求体）、
+      B2 未变化零行为漂移、B3 未接线全跳过、B4 退休语义、B5 解析失败 fail-soft 不炸 turn。
+      提交信息须带 [decl-change-approved]。
+  【归属登记（2026-12-15）｜W-C L3 跨模型连续性（ADR：.agents/notes/implemented/architecture/2026-12-15-session-model-selection-two-state.md 的 W-C 补充章节）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次在既有换绑路径上**新增一个本地裁剪步骤、
+  一条 notice 事件与一处归因字段写入**，无新增网络出口、无新增常驻任务、无新增磁盘 schema。
+  (1) 变更面：
+      - `crates/pony-agent-core/src/agent/runtime/turn_prep.rs`：换绑成功后新增窗口收缩重裁剪
+        （`request.input` 复用 `context::truncate_history_messages`；
+        `native_messages` 复用 `tool_pruner::prune_older_tool_results_in_place`）、
+        强度降级判定，并向 `observation.prefix_mutation_reasons` 写入
+        `PrefixMutationReason::ModelSelectionChanged`。
+      - `crates/pony-agent-core/src/agent/context.rs`：`truncate_history_messages` 可见性
+        `fn` → `pub(crate) fn`（**逻辑逐字未动**，纯可见性放宽）。
+      - `crates/pony-agent-core/src/agent/runtime/turn_prep.rs`：换绑成功后新增一条
+        `turn:model_selection_applied` notice（`emit_model_selection_applied`，复用既有
+        `emit_stream_event_with_step`，不新增协议类型、不改 `TurnEventSink` trait）；
+        窗口收缩重裁剪外移为 `retrim_for_shrunk_window`（2026-12-16 重构，行为不变）。
+  (2) 新增取证面：沿用既有 tracing 落点，新增 3 个 `runtime_log` 事件名
+      （`turn:model-selection-window-shrunk`、`turn:model-selection-reasoning-downgraded`、
+      `turn:model-selection-reasoning-changed`）+ 1 条 `turn:model_selection_applied` 用户可见
+      notice（走既有 turn 事件流，前端已有消费面）。均单行、不含凭证与完整请求体。
+      未新增 span、未新增 metric、未新增 enforcement_point。四维归属不变：
+      tracing / issues 仍 applicable；metrics / logs 维持结构性 N-A。
+  (3) 行为门落在测试层：`crates/pony-agent-core/src/agent/model_selection/tests.rs`
+      新增 W-C 4 例：C1 小窗口裁剪真的发生且不 400（hop1 历史超限前置 + hop2 不再带最早
+      历史 + 条数严格变少 + turn completed）、C2 notice 含新模型、C2 反向（未换绑静默）、
+      C3 强度降级登记 `ModelSelectionChanged` 且不 failed。
+      提交信息须带 [decl-change-approved]。
+  【归属登记（2026-12-16）｜PR 284 审核 P1 修复（ADR：.agents/notes/implemented/architecture/2026-12-15-session-model-selection-two-state.md 的「审核修复章节」）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次只调整既有换绑/退休/裁剪的**判定顺序与
+  记账字段**，无新增网络出口、无新增常驻任务、无新增磁盘 schema、无新增事件名。
+  (1) 变更面：
+      - `crates/pony-agent-core/src/agent/runtime/turn_prep.rs`：`HopRebindSlot.applied` 拆成
+        `HopRebindBook{applied, skipped, turn_start_selection}`（跳过分支不再进退休路径）；
+        显式身份早退改为「起点快照比对」（`explicit_allows_mid_turn_rebind`）；
+        窗口收缩拆成 `shrunk_window_budget` / `trim_request_input_for_window` /
+        `prune_accumulated_for_window` 三步并按「先裁 request、再重建转录、最后裁重建结果」重排
+        （原 `retrim_for_shrunk_window` 被上述三步取代，日志事件名不变）。
+      - `crates/pony-agent-core/src/agent/runtime/tool_exec.rs`：两个 retire 函数去掉显式身份早退，
+        防误退改由「响应到手后才调用」+「registry.current == 本次用掉的选择」等值判定承担。
+      - `crates/pony-agent-core/src/agent/runtime/turn_sync.rs`：同步路径补首跳退休（原零退休 ⇒
+        pending 永驻）。仍在既有 tracing 落点内，不新增事件名。
+      - `crates/pony-agent-core/src/agent/model_selection.rs`：新增 `state()` 只读两态快照
+        （`pending` / `last_used` 分开读），供 UI 区分「已选 / 已生效」与测试断言两态不变量；
+        无 IO、无锁语义变化（复用同把 RwLock 的读路径）。
+      - `crates/pony-agent-core/src/agent/control_plane/history_commands.rs`：`delete_session`
+        接线 `clear_session`（原零生产调用方）。本地状态清理，无新增外部边界。
+      - `crates/pony-agent-core/src/agent/turn_flow.rs`：`PreparedTurn` 增加
+        `turn_start_selection` 字段（轮次级内存快照，不落盘、不出 wire）。
+  (2) 新增取证面：无。日志事件名集合与 W-C 登记逐字一致
+      （`turn:model-selection-window-shrunk` / `-reasoning-downgraded` / `-reasoning-changed` /
+      `turn:model_selection_applied`），未新增 span / metric / enforcement_point。
+  (3) 行为门落在测试层：`crates/pony-agent-core/src/agent/model_selection/tests.rs`
+      新增 4 例 P1 回归：生产形状（显式身份 + 中途写 pending）hop2 真换模型且退休、
+      起点前 pending 仍被显式压住（反向锁）、不可用目标不得退休为 `last_used`、
+      三跳 turn 在第二个边界收缩窗口后 hop3 仍被裁进新窗口。已做回退负样本验证
+      （回退三处修复后三条新用例 + 1 条既有用例转红）。
   【归属登记（2026-12-15）｜智选（Smart Route）模型等级自动推断、简短备注与跨端配置交互（ADR：.agents/notes/implemented/feature/2026-12-15-smart-route-model-tier-and-note.md）】
   一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次仅在本地配置模型（`providers.json` 新增可选 `note` 字段，
   `delegation_pool` 键名保持兼容）、纯函数分层推断（`infer_model_tier` / `normalize_model_note`）、Lead 提示词渲染

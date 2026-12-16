@@ -48,6 +48,7 @@ fn record(input: u64, cache_hit: u64, output: u64, duration: u64) -> ProviderCal
         attempts: None,
         failed_attempt_ms: None,
         prelude_ms: None,
+        provider_model: None,
     }
 }
 

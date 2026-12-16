@@ -48,6 +48,12 @@ pub struct PreparedTurn {
     /// D7：本轮点名但未加载的待发信息（`prepare_turn` 首步算出，成功终态单发）。
     pub skill_miss: Option<crate::agent::skill_invocation::SkillMiss>,
     pub harness_mode: pony_protocol::harness_mode::HarnessMode,
+    /// 本轮**起点**读到的会话级模型选择（`prepare_turn` 解析 provider 那一刻的快照）。
+    ///
+    /// 用途（审查 P1）：区分「本轮开始前就已存在的 pending」与「本轮中途被用户改写的
+    /// 新选择」。生产路径的 `TurnInput` 恒带显式身份（界面当前选择），若不分这两种，
+    /// 要么显式压死中途切换（bug），要么显式彻底失效（破坏契约 §1 显式优先）。
+    pub turn_start_selection: Option<crate::agent::model_selection::ModelSelection>,
     /// 本轮 `planning_request` 所基于的会话 `replace_generation`（用于 PR 4 溢出自救与 hop-boundary 压缩门控）。
     pub surface_replace_generation: u64,
 }
@@ -2242,6 +2248,7 @@ mod tests {
                 attempts: None,
                 failed_attempt_ms: None,
                 prelude_ms: None,
+                provider_model: None,
             },
             crate::agent::telemetry::ProviderCallCacheRecord {
                 upstream_status: None, // B139：非 2xx 才写值；此处无真实状态码 ⇒ 留空
@@ -2267,6 +2274,7 @@ mod tests {
                 attempts: None,
                 failed_attempt_ms: None,
                 prelude_ms: None,
+                provider_model: None,
             },
         ]);
         let per_call_events = build_provider_usage_event("turn:completed", &payload);

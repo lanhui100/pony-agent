@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
+import { getFrontendRecorderStats } from "@/lib/frontend-flight-recorder";
 import type {
   ProviderAuthType,
   ProviderCapabilityPresetId,
@@ -14,6 +15,7 @@ import type {
   ProviderProtocolEndpoint,
   ProviderReasoningEffort,
   ProviderRegistry,
+  SessionModelSelectionRequest,
 } from "@/types/provider";
 
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 1000000;
@@ -27,6 +29,58 @@ let registryPersistChain: Promise<void> = Promise.resolve();
 
 // 协议家族（能力目录匹配用）：openai 族 = completions + responses 两值。
 type ProviderProtocolFamily = "openai" | "anthropic";
+
+/**
+ * 取「当前会话 id」用于会话级模型选择写入。
+ *
+ * 为什么读 flight recorder 而不是 `useRuntimeStore()`：`runtime` store 已经静态依赖本 store
+ * （`runtime/orchestration.ts` → `useProviderStore`），本文件再反向 import 就是环。
+ * flight recorder 是 lib 层（只依赖 `@/lib/tauri`）里**唯一**已被各会话切换点统一重绑
+ * （submit / switchSession / enterFreshSession）的当前会话事实，故借它读，不新造第二份真相。
+ *
+ * 返回 `null` 表示「尚无绑定会话」：此时**不写**会话级 registry。首轮之前的模型切换
+ * 不需要它——下一跳的显式 `provider_id/model_id` 本来就是新选择。
+ */
+function activeSessionIdForModelSelection(): string | null {
+  const bound = getFrontendRecorderStats().activeSessionId?.trim();
+  return bound && bound.length > 0 ? bound : null;
+}
+
+/**
+ * 契约 §1.1 / A6：把「已选未用」写进宿主进程内的会话级两态状态（fail-soft）。
+ *
+ * 三种跳过都**不是**错误：无 Tauri（浏览器预览）、无会话绑定、宿主拒绝空身份。
+ * 失败一律只 `console.warn`——本地落盘已完成，用户的选择没丢，丢的只是「下一跳立即生效」。
+ */
+async function publishSessionModelSelection(request: {
+  sessionId: string | null;
+  providerId: string;
+  modelId: string;
+  reasoningEffort: ProviderReasoningEffort | null;
+}): Promise<void> {
+  const sessionId = request.sessionId?.trim();
+  if (!sessionId || !isTauriAvailable()) {
+    return;
+  }
+
+  try {
+    const payload: SessionModelSelectionRequest = {
+      sessionId,
+      providerId: request.providerId,
+      modelId: request.modelId,
+      reasoningEffort: request.reasoningEffort,
+    };
+    await safeInvoke<void>("set_session_model_selection", payload);
+  } catch (error) {
+    // 契约 A6：IPC 失败不抛错、不回滚本地落盘。
+    console.warn("[providers] 会话级模型选择写入失败（已落盘，下一跳可能仍用旧模型）", {
+      sessionId,
+      providerId: request.providerId,
+      modelId: request.modelId,
+      error: String(error),
+    });
+  }
+}
 
 export function protocolFamilyOf(protocol: ProviderProtocol): ProviderProtocolFamily {
   return protocol === "anthropic-messages" ? "anthropic" : "openai";
@@ -1201,7 +1255,7 @@ export const useProviderStore = defineStore("providers", {
       // 选择即偏好：调用方无需记得保存，窗口内合并写盘。
       this.scheduleRegistryPersist();
     },
-    selectModel(providerId: string, modelId: string) {
+    selectModel(providerId: string, modelId: string, sessionId?: string | null) {
       if (!this.registry) {
         return;
       }
@@ -1218,6 +1272,16 @@ export const useProviderStore = defineStore("providers", {
       this.syncReasoningEffortFromCurrentModel();
       // 选择即偏好：调用方无需记得保存，窗口内合并写盘。
       this.scheduleRegistryPersist();
+      // 契约 §1.1 / A6：落盘是用户级偏好（真源 providers.json）。会话级「已选未用」
+      // 是**另一份**事实（进程内两态状态），必须同时写入下一跳才会真正切模型。
+      // fail-soft：IPC 失败不回滚、不抛错——选择已落盘，重启后仍是新模型，
+      // 丢的只是「本会话下一跳立即生效」。
+      void publishSessionModelSelection({
+        sessionId: sessionId?.trim() || activeSessionIdForModelSelection(),
+        providerId,
+        modelId,
+        reasoningEffort: this.selectedReasoningEffort,
+      });
     },
     setCurrentReasoningEffort(value: ProviderReasoningEffort | null) {
       const currentModel = this.currentModel;

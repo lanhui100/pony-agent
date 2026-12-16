@@ -991,6 +991,8 @@ impl AgentRuntime {
             Some(first_decision.provider_mode.as_str()),
             // wave-54 C4：协议归一上下文输入口径（anthropic ⇒ input + cache_read）。
             Some(provider.protocol_label()),
+            // per-call 归因：本次首跳调用真实使用的模型。
+            Some(provider.model()),
             first_decision.token_usage.as_ref(),
             None,
             initial_decision_duration_ms,
@@ -1051,8 +1053,8 @@ impl AgentRuntime {
             otel_turn_scope.set_phase("failed");
             return result;
         }
-        let mut planning_hook_trace_records = initial_model_hook_trace_records.clone();
-        planning_hook_trace_records.extend(planner_hook_trace_records.clone());
+        // W-B（B3）同步路径对齐：首跳响应到手后才退休；本函数无 hop 重绑（范围见 ADR）。
+        self.retire_matching_session_model_selection(&input, &provider); let mut planning_hook_trace_records = initial_model_hook_trace_records.clone(); planning_hook_trace_records.extend(planner_hook_trace_records.clone());
         let (
             assistant_message,
             assistant_reasoning_content,

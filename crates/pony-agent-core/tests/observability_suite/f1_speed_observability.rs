@@ -98,6 +98,7 @@ fn record(
         attempts: None,
         failed_attempt_ms: None,
         prelude_ms: None,
+        provider_model: None,
     }
 }
 

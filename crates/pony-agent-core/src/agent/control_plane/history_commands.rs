@@ -629,6 +629,10 @@ impl HostControlPlane {
         self.mailbox.clear_target(&command.session_id);
         self.session_cache.remove(&command.session_id);
         self.event_bus.clear_session(&command.session_id);
+        // 会话级模型选择两态状态同理：只按 session_id 增长、无上限，且 id 被复用时会
+        // 读到上一会话的「已选/已生效」（审查非阻断项指出 `clear_session` 零生产调用方）。
+        // 幂等无副作用（`HashMap::remove`），会话不存在时静默返回。
+        self.model_selection_registry().clear_session(&command.session_id);
         let _ = self.storage_port.sessions().delete_snapshot(&command.session_id);
         let clear_res = if self.has_custom_goal_scope {
             self.goal_scope().clear_goal(&command.session_id)

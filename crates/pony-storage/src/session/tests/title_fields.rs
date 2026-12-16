@@ -154,4 +154,3 @@ fn collect_trace_union_merges_top_level_and_node_traces() {
     assert_eq!(turn_ids, vec!["turn-1".to_string(), "turn-2".to_string()]);
 }
 // ── PA-093 checkpoint 引用化（阶段 3）测试 ──
-

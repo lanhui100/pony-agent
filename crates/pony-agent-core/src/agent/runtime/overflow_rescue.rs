@@ -147,6 +147,18 @@ pub(super) fn restore_accumulated_after_steer(
     }
 }
 
+/// 换绑侧是否已经按新模型窗口裁剪过本跳请求面（W-C × #302 压缩的接口）。
+///
+/// 用枚举而不是 `bool`：本函数已有多个 bool 参数，再加一个裸 bool 会触发
+/// `clippy::fn_params_excessive_bools`，而调用点上的 `true`/`false` 也读不出语义。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum RebindTrim {
+    /// 换绑没发生、或窗口没收缩 ⇒ 压缩按 #302 既有规则运行。
+    Untrimmed,
+    /// 换绑已把本跳请求面裁进新预算 ⇒ 跳过本次压缩（理由见函数文档）。
+    AlreadyTrimmed,
+}
+
 impl AgentRuntime {
     /// 延迟系统提示词与 followup 状态重建：仅在会话 `replace_generation` 推进后调用，
     /// 跳过冗余 `auto_compact_before_turn`，固定当前 turn 的 `provider`，并在所有可失败步骤
@@ -199,9 +211,18 @@ impl AgentRuntime {
     ///    - 若并发压缩已推进 `replace_generation`，直接延迟重建 `planning_request` 与 `accumulated_messages`；
     ///    - 否则若存在可压缩的历史轮次，主动触发一次会话压缩并延迟重建系统提示词与 followup 消息；
     /// 3. 失败/不可压缩一律 best-effort 降级放行，不阻塞当前 hop。
+    ///
+    /// `rebind_trim` 为 [`RebindTrim::AlreadyTrimmed`] ⇒ **跳过**本次压缩。为什么必须跳过：
+    /// - 本条压缩读的是**会话快照全量历史**（`snapshot.history` / `provider_native_transcript`），
+    ///   看不到换绑按新模型窗口裁好的请求面；
+    /// - 而它又在换绑之后运行，于是会拿超限历史去请求压缩，被新模型的小窗口 400 拒掉
+    ///   （实测 `context_length_exceeded: 42196 > 32768`）；
+    /// - 请求安全性已由换绑的裁剪保证，跳过只损失「省 token」这点收益；
+    ///   下一跳窗口不再收缩时压缩照常运行。
     #[expect(clippy::too_many_arguments, reason = "hop-boundary pre-step compaction updates request, meta, observation, accumulated messages, and generation state")]
     pub(super) fn prepare_hop_boundary_compaction(
         &self,
+        rebind_trim: RebindTrim,
         input: &TurnInput,
         empty_mode: EmptyInputMode,
         ask_injection: Option<&GraphAskResumeInjection>,
@@ -216,6 +237,10 @@ impl AgentRuntime {
         pending_results: &[ToolResult],
         compaction_state: &mut FollowupCompactionState,
     ) -> bool {
+        if rebind_trim == RebindTrim::AlreadyTrimmed {
+            runtime_log("turn:hop-prestep-skipped-shrunk-window reason=rebind-already-trimmed".to_string());
+            return false;
+        }
         super::tool_recovery::maybe_soft_trim_accumulated_followup_messages(
             provider,
             accumulated_messages,
@@ -491,6 +516,7 @@ impl AgentRuntime {
         loop {
             if !hop_rescued {
                 self.prepare_hop_boundary_compaction(
+                    RebindTrim::Untrimmed,
                     input,
                     EmptyInputMode::AllowEmpty,
                     ask_injection,
@@ -1901,6 +1927,7 @@ mod tests {
         let mut state = FollowupCompactionState::new(initial_gen);
 
         let compacted = runtime.prepare_hop_boundary_compaction(
+            RebindTrim::Untrimmed,
             &input,
             EmptyInputMode::RejectEmpty,
             None,
@@ -2012,6 +2039,7 @@ mod tests {
         let mut state = FollowupCompactionState::new(initial_gen);
 
         let compacted = runtime.prepare_hop_boundary_compaction(
+            RebindTrim::Untrimmed,
             &input,
             EmptyInputMode::RejectEmpty,
             None,
@@ -2073,6 +2101,7 @@ mod tests {
         let mut state = FollowupCompactionState::new(initial_gen);
 
         let compacted = runtime.prepare_hop_boundary_compaction(
+            RebindTrim::Untrimmed,
             &input,
             EmptyInputMode::RejectEmpty,
             None,
@@ -2123,6 +2152,7 @@ mod tests {
         let mut state = FollowupCompactionState::new(initial_gen);
 
         let compacted = runtime.prepare_hop_boundary_compaction(
+            RebindTrim::Untrimmed,
             &input,
             EmptyInputMode::RejectEmpty,
             None,
@@ -2188,6 +2218,7 @@ mod tests {
         let mut state = FollowupCompactionState::new(initial_gen);
 
         let compacted = runtime.prepare_hop_boundary_compaction(
+            RebindTrim::Untrimmed,
             &input,
             EmptyInputMode::RejectEmpty,
             None,

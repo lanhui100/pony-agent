@@ -1550,7 +1550,7 @@ pub(crate) fn input_budget_tokens(provider: &ProviderManager) -> Option<usize> {
     Some(input_budget as usize)
 }
 
-fn truncate_history_messages(
+pub(crate) fn truncate_history_messages(
     history: Vec<ProviderMessage>,
     reserved_messages: &[ProviderMessage],
     input_budget_tokens: Option<usize>,

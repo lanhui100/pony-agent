@@ -9,6 +9,185 @@ enum TurnPrepMode {
     PostCompactionRebuild,
 }
 
+/// hop 边界可换绑的 provider 槽位（W-B 契约 §2.2）。
+///
+/// 不改 `handle_stream_tool_turn` 的 `provider` 参数签名（会传染全部调用方与 11 处使用点），
+/// 改用「槽位 + 按段取用」：`None` ⇒ 从未换绑，逐字沿用基线句柄。
+pub(crate) struct HopRebindSlot<'a> {
+    baseline: &'a ProviderManager,
+    baseline_meta: &'a ProviderEventMeta,
+    rebound: Option<ProviderManager>,
+    rebound_meta: Option<ProviderEventMeta>,
+    book: HopRebindBook,
+}
+
+/// hop 边界换绑的记账（P1 审查：`applied` 与 `skipped` 语义不同，**必须分开**）。
+///
+/// - `applied`：**真正换绑成功**、本跳会用它发请求的选择 ⇒ 响应到手后退休为 `last_used`；
+/// - `skipped`：解析过但结论是「本轮不切」（解析回当前身份 / 目标不可用 / 跨族重建失败），
+///   只用于防每跳重复解析，**绝不**进入退休路径；
+/// - `turn_start_selection`：本轮起点（`prepare_turn` 解析 provider 那一刻）读到的会话级
+///   选择快照，用来区分「起点前已存在的 pending」与「本轮中途写进来的新选择」。
+#[derive(Default)]
+pub(crate) struct HopRebindBook {
+    pub(crate) applied: Option<crate::agent::model_selection::ModelSelection>,
+    pub(crate) skipped: Option<crate::agent::model_selection::ModelSelection>,
+    pub(crate) turn_start_selection: Option<crate::agent::model_selection::ModelSelection>,
+    /// 本跳是否已因**窗口收缩**按新预算裁剪过请求面（W-C × #302 压缩的交点）。
+    ///
+    /// 为什么需要这个标记：换绑成功且新模型窗口更小时，`rebind_provider_at_hop_boundary`
+    /// 已经把这一跳要发出去的 `request.input` 与 native 转录裁进新预算（面 1 + 面 2），
+    /// 请求本身是安全的。但 #302 的 hop 边界压缩（`prepare_hop_boundary_compaction`）
+    /// 在换绑**之后**运行，它读的是**会话快照全量历史**（`snapshot.history` /
+    /// `provider_native_transcript`），完全看不到上面那份裁剪结果，于是会拿超限历史去
+    /// 请求压缩——而压缩请求本身仍受新模型小窗口约束，直接被 400 拒掉（实测
+    /// `context_length_exceeded: 42196 > 32768`）。
+    ///
+    /// 语义边界：只抑制「同一跳、窗口刚收缩过」的压缩。换绑没发生或窗口没缩时该字段为
+    /// `false`，压缩行为逐字不变（#302 的既有语义完全保留）。
+    pub(crate) shrunk_this_hop: bool,
+}
+
+/// 显式 `TurnInput` 身份是否给「本轮中途改写的会话级选择」让位（审查 P1）。
+///
+/// 背景：生产路径（TUI 的 `build_turn_input`、桌面 `orchestration.ts`）回传的是**界面当前
+/// 选择**，因此 `input.provider_id/model_id` 在生产里恒为 `Some(..)`。若按字面实现
+/// 「显式即整轮否决」，用户在一个 turn 中途切换的模型对在飞的 turn 永远不生效——正是
+/// 本波要修的用户痛点，也是 ADR 主场景。
+///
+/// 判据只用两个结构事实：
+/// - 无显式身份 ⇒ 让位（会话级选择本来就该参与解析）；
+/// - 有显式身份 ⇒ 只有当会话级选择**相对本轮起点被改写过**（`turn_start_selection`
+///   与当前 `selection` 不等）才让位。起点前就存在的 `pending` 仍由显式身份压住，
+///   契约 §1 / B2「显式优先不变」因此逐字保持（C3 用例锁的就是这条）。
+fn explicit_allows_mid_turn_rebind(
+    input: &TurnInput,
+    selection: &crate::agent::model_selection::ModelSelection,
+    turn_start_selection: Option<&crate::agent::model_selection::ModelSelection>,
+) -> bool {
+    if input.provider_id.is_none() && input.model_id.is_none() {
+        return true;
+    }
+    turn_start_selection != Some(selection)
+}
+
+/// hop 边界换绑的入参打包（参数太多，逐个传会淹没调用点）。
+pub(crate) struct HopBoundaryCtx<'a, S: TurnEventSink> {
+    pub runtime: &'a AgentRuntime,
+    pub sink: &'a S,
+    pub turn_id: &'a str,
+    pub input: &'a TurnInput,
+    pub tools: &'a [ToolDefinition],
+    pub completed_hops: usize,
+    pub planning_request: &'a mut ProviderRequest,
+    pub accumulated_messages: &'a mut Vec<Value>,
+    pub prior_batches: &'a [(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)],
+    pub context_observation: &'a mut BuildContextObservation,
+    pub active_provider_meta: &'a mut ProviderEventMeta,
+}
+
+impl<'a> HopRebindSlot<'a> {
+    pub(crate) fn new(
+        baseline: &'a ProviderManager,
+        baseline_meta: &'a ProviderEventMeta,
+        turn_start_selection: Option<crate::agent::model_selection::ModelSelection>,
+    ) -> Self {
+        Self {
+            baseline,
+            baseline_meta,
+            rebound: None,
+            rebound_meta: None,
+            book: HopRebindBook {
+                applied: None,
+                skipped: None,
+                turn_start_selection,
+                shrunk_this_hop: false,
+            },
+        }
+    }
+
+    /// 工具段取用的句柄（换绑前 = 基线）。
+    pub(crate) fn provider(&self) -> &ProviderManager {
+        self.rebound.as_ref().unwrap_or(self.baseline)
+    }
+
+    /// followup 段取用的 meta（换绑后 = 新 provider 的 meta）。
+    pub(crate) fn meta(&self) -> &ProviderEventMeta {
+        self.rebound_meta.as_ref().unwrap_or(self.baseline_meta)
+    }
+
+    /// 在 hop 边界应用会话级「已选未用」；成功时刷新观测并发出切换 notice。
+    pub(crate) fn rebind_if_needed<S: TurnEventSink>(&mut self, ctx: HopBoundaryCtx<'_, S>) {
+        let HopBoundaryCtx {
+            runtime,
+            sink,
+            turn_id,
+            input,
+            tools,
+            completed_hops,
+            planning_request,
+            accumulated_messages,
+            prior_batches,
+            context_observation,
+            active_provider_meta,
+        } = ctx;
+        let Self {
+            baseline,
+            rebound,
+            book,
+            ..
+        } = self;
+        let current: &ProviderManager = rebound.as_ref().unwrap_or(*baseline);
+        let Some(rebounded) = runtime.rebind_provider_at_hop_boundary(
+            input,
+            current,
+            book,
+            planning_request,
+            accumulated_messages,
+            prior_batches,
+        ) else {
+            return;
+        };
+        let meta = provider_event_meta(&rebounded);
+        *context_observation = build_context_observation(planning_request, tools);
+        *active_provider_meta = meta.clone();
+        AgentRuntime::emit_model_selection_applied(
+            sink,
+            turn_id,
+            &rebounded,
+            &meta,
+            context_observation,
+            input.session_id.clone(),
+            completed_hops,
+        );
+        self.rebound_meta = Some(meta);
+        self.rebound = Some(rebounded);
+    }
+
+    /// 本跳换绑侧的裁剪状态（供 hop 边界压缩门控直接消费，调用点不必自己转换）。
+    pub(crate) fn rebind_trim(&self) -> super::overflow_rescue::RebindTrim {
+        if self.book.shrunk_this_hop {
+            super::overflow_rescue::RebindTrim::AlreadyTrimmed
+        } else {
+            super::overflow_rescue::RebindTrim::Untrimmed
+        }
+    }
+
+    /// 请求已真实发出并拿到响应后退休（B3）；失败轮不会走到这里。
+    ///
+    /// 只退休 `applied`（真换绑成功那一份）。`skipped` 是「解析过但没换」的记账，
+    /// 它对应的选择从未被任何请求消费，退休它等于伪造 `last_used`（P1 审查项）。
+    ///
+    /// 只读不 take：`retire_session_model_selection` 自带「registry.current 与本次用掉的
+    /// 选择等值」判定，重复调用幂等；而 `&mut` 会与循环里仍在用的 `provider()` 借用冲突。
+    pub(crate) fn retire_applied(&self, runtime: &AgentRuntime, input: &TurnInput) {
+        if let Some(selection) = self.book.applied.as_ref() {
+            runtime.retire_session_model_selection(input, selection);
+        }
+    }
+}
+
+
 impl AgentRuntime {
     pub(crate) fn prepare_turn(
         &self,
@@ -65,6 +244,15 @@ impl AgentRuntime {
             normalize_user_message(&input.message)
         };
 
+        // 起点快照：必须在 `resolve_provider` **之前**取——本轮中途用户改写 pending 后，
+        // 重跑 `prepare_turn`（溢出自救）会得到新快照，那正是新的起点。
+        let turn_start_selection = self
+            .model_selection
+            .as_ref()
+            .zip(input.session_id.as_deref())
+            .and_then(|(registry, session_id)| registry.current(session_id));
+        // 溢出自救重跑时 main 固定了 provider（`pinned_provider`）；两者正交：
+        // 快照只用于 hop 边界判「是否发生了中途改写」，pinned 决定本轮首跳用谁。
         let provider = pinned_provider
             .cloned()
             .unwrap_or_else(|| self.resolve_provider(input));
@@ -190,8 +378,338 @@ impl AgentRuntime {
             ask_resume_native_pair,
             skill_miss,
             harness_mode,
+            turn_start_selection,
             surface_replace_generation: session.replace_generation,
         })
+    }
+
+    // ── W-B（L2）：hop 边界重解析 ─────────────────────────────────────────────
+
+    /// hop 边界重解析：把会话级「已选未用」在本 hop 的请求上真正生效（契约矩阵 §2）。
+    ///
+    /// 为什么在 hop 循环里而不是 `prepare_turn`：那里一圈只跑一次，而用户完全可以在一个 turn
+    /// **中途**换模型；契约要的是「下一跳生效」（对标 dsh 的 applies at the next step）。
+    ///
+    /// 返回值：`Some(新 provider)` ⇒ 调用方换用并把观测/请求头一起刷新；`None` ⇒ 一切照旧。
+    /// 「照旧」覆盖四种无事发生：未接线 / 无会话标识 / 无选择 / 选到的就是当前身份。
+    ///
+    /// 事务性：请求头与转录先在副本上算完再一次性提交——任何失败都不留
+    /// 「provider 换了、`request.model` 还是旧的」这种半状态（那正是本波要修的洞）。
+    /// 失败**不** panic（契约 B5 / BA1）：只留痕并保留旧 provider。
+    pub(crate) fn rebind_provider_at_hop_boundary(
+        &self,
+        input: &TurnInput,
+        current: &ProviderManager,
+        book: &mut HopRebindBook,
+        planning_request: &mut ProviderRequest,
+        accumulated_messages: &mut Vec<Value>,
+        prior_batches: &[(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)],
+    ) -> Option<ProviderManager> {
+        // 未接线（`None`）/ 无会话标识 / 无选择 ⇒ 整段跳过（零行为变更）。
+        let registry = self.model_selection.as_ref()?;
+        let session_id = input.session_id.as_deref()?;
+        let selection = registry.current(session_id)?;
+        // ① 显式身份是否让位（契约 §1 / B2 与审查 P1 的交点）：判据见
+        //    `explicit_allows_mid_turn_rebind` —— 起点前已存在的 pending 仍由显式压住，
+        //    本轮中途被改写的新选择则必须能在下一跳生效。
+        if !explicit_allows_mid_turn_rebind(input, &selection, book.turn_start_selection.as_ref()) {
+            return None;
+        }
+        // ② 防重复解析（BA3）：同一选择解析过一次就够，无论上次是成功还是跳过。
+        if book.applied.as_ref() == Some(&selection) || book.skipped.as_ref() == Some(&selection) {
+            return None;
+        }
+        let candidate = self.resolve_provider_for_session(
+            Some(session_id),
+            Some(selection.provider_id.as_str()),
+            Some(selection.model_id.as_str()),
+            selection.reasoning_effort,
+        );
+        // ③ 解析回同一身份（注册表别名 / 未知 id 被 `resolve_selection` 静默回落）⇒
+        //    没有可切换的事实。必须记账，否则每跳都会重复解析（BA3）；同时留痕，
+        //    让「选了却没换」在日志里可判，而不是玄学。
+        if candidate.name() == current.name()
+            && candidate.model() == current.model()
+            && candidate.protocol_label() == current.protocol_label()
+        {
+            book.skipped = Some(selection.clone());
+            runtime_log(format!(
+                "turn:model-selection-rebind-skip reason=resolves-to-current provider={} model={} requested_provider={} requested_model={}",
+                current.name(),
+                current.model(),
+                selection.provider_id,
+                selection.model_id
+            ));
+            return None;
+        }
+        // ③b 解析结果**可用性**校验（契约 B5 / BA1：fail-soft，不得 panic 也不得照用）。
+        //
+        // `resolve_selection` 对未知身份是**静默回落**（找不到 provider 会退到注册表选中项 /
+        // 第一个 provider），所以「解析出来了」不等于「可用」。若把无凭证 / 无 endpoint 的
+        // selection 直接采用，这一跳的请求根本发不出去，turn 会被拖成 failed——比「没换成」
+        // 更难排查。判定只用**结构性事实**（有没有 key、有没有地址），不猜业务意图。
+        let candidate_selection = candidate.selection();
+        if candidate_selection.api_key.is_none() || candidate_selection.base_url.trim().is_empty()
+        {
+            book.skipped = Some(selection);
+            runtime_log(format!(
+                "turn:model-selection-rebind-unusable provider={} model={} has_api_key={} has_base_url={} action=keep-current",
+                candidate.name(),
+                candidate.model(),
+                candidate_selection.api_key.is_some(),
+                !candidate_selection.base_url.trim().is_empty()
+            ));
+            return None;
+        }
+        // ④ 转录重建判定（契约 §2.4）：协议族 / native tool flow / 模型任一变化，
+        //    本 turn 已累积的转录就不再处于同一可复用口径。
+        let family_changed =
+            candidate.protocol().is_openai_family() != current.protocol().is_openai_family();
+        let transcript_sensitive = family_changed
+            || candidate.requires_provider_native_tool_flow()
+                != current.requires_provider_native_tool_flow()
+            || candidate.model() != current.model();
+        let mut next_request = planning_request.clone();
+        // ⑤c-1 面 1（审查 P1 retrim-overwritten-by-transcript-rebuild）：
+        //      窗口收缩**先**裁 `request.input`，且必须早于下面的转录重建 —— 重建以
+        //      `request.input` 为基线物化，先重建后裁剪等于让裁剪结果被重建结果覆盖。
+        let shrunk_window_budget = Self::shrunk_window_budget(current, &candidate);
+        let input_messages_truncated = match shrunk_window_budget {
+            Some(new_budget) => Self::trim_request_input_for_window(&mut next_request, new_budget),
+            None => 0,
+        };
+        if family_changed {
+            // 跨族：旧 native transcript 的块形状（Anthropic 的 `tool_use` 块 / OpenAI 的
+            // `tool_calls`）在新族里直接非法 ⇒ 必须先降到族无关的 role/content 物化，
+            // **再**重建。顺序不能反：重建以 `native_messages` 为基线，先重建后替换等于
+            // 把旧族块原样搬进新族请求（复用 Ask 续轮同一函数，不新增实现）。
+            next_request.native_messages =
+                crate::agent::turn_prompt_content::native_messages_from_provider_input(
+                    &next_request.input,
+                );
+        }
+        let mut next_accumulated: Option<Vec<Value>> = None;
+        if transcript_sensitive {
+            match candidate.rebuild_followup_messages_for_batches(&next_request, prior_batches) {
+                Ok(rebuilt) => next_accumulated = Some(rebuilt),
+                Err(error) if family_changed => {
+                    // fail-soft：跨族且重建失败 ⇒ **不切换**。带着旧族转录发新族请求必然
+                    // 400（或更糟：静默丢工具往返），比「这次没生效」更难排查。
+                    book.skipped = Some(selection);
+                    runtime_log(format!(
+                        "turn:model-selection-rebind-failed provider={}->{} model={}->{} error={error} action=keep-current",
+                        current.name(),
+                        candidate.name(),
+                        current.model(),
+                        candidate.model()
+                    ));
+                    return None;
+                }
+                Err(error) => {
+                    // 同族重建失败：转录形状仍兼容，保留原累积消息继续切换。
+                    runtime_log(format!(
+                        "turn:model-selection-rebind-transcript-kept error={error} reason=same-protocol-family"
+                    ));
+                }
+            }
+        }
+        // ⑤ 请求头三字段必须跟 provider 走：全仓请求体只读 `request.model`，
+        //    换了 provider 不改它 ⇒ 端点换了、模型没换（本波要修的就是这个洞）。
+        next_request.model = candidate.model().to_string();
+        next_request.temperature = candidate.temperature();
+        next_request.max_output_tokens = candidate.max_output_tokens();
+        // ⑤b W-C 任务 3（L3）：思考强度降级。强度**不在** `ProviderRequest` 上（它是
+        //    provider 自身 config 的一部分：`selection().reasoning_effort`），所以这里不改请求头，
+        //    而是判定「换过去之后强度是否还成立」并登记事实。
+        //    为什么要登记而不是静默：`resolve_provider_for_session` 对不支持 reasoning 的
+        //    provider 会把强度置 None（既有行为），用户看不到这条降级；而本轮前缀在
+        //    强度维度上已不可复现，必须让缓存归因知道「这次换了模型且强度变了」。
+        let old_effort = current.selection().reasoning_effort;
+        let new_effort = candidate.selection().reasoning_effort;
+        if old_effort.is_some() && !candidate.selection().capabilities.supports_reasoning {
+            runtime_log(format!(
+                "turn:model-selection-reasoning-downgraded provider={} model={} from={old_effort:?} to={new_effort:?} reason=new-model-lacks-reasoning reason_code={:?}",
+                candidate.name(),
+                candidate.model(),
+                pony_protocol::provider_types::PrefixMutationReason::ModelSelectionChanged
+            ));
+        } else if old_effort != new_effort {
+            runtime_log(format!(
+                "turn:model-selection-reasoning-changed provider={} model={} from={old_effort:?} to={new_effort:?} reason_code={:?}",
+                candidate.name(),
+                candidate.model(),
+                pony_protocol::provider_types::PrefixMutationReason::ModelSelectionChanged
+            ));
+        }
+        // ⑤d 登记「本轮前缀在模型维度不可复现」（契约 §3.1）。换模型 ⇒ 上游换了缓存命名
+        //    空间，旧前缀在新模型上不可命中；强度若同时降级，连历史正文的解析口径都可能变。
+        //    写进请求的 `observation.prefix_mutation_reasons`，让缓存归因与 trace 都能看见，
+        //    而不是只留一条日志（日志是给人看的，归因字段才是给机器用的）。
+        if !next_request
+            .observation
+            .prefix_mutation_reasons
+            .contains(&pony_protocol::provider_types::PrefixMutationReason::ModelSelectionChanged)
+        {
+            next_request
+                .observation
+                .prefix_mutation_reasons
+                .push(pony_protocol::provider_types::PrefixMutationReason::ModelSelectionChanged);
+        }
+        let transcript_rebuilt = next_accumulated.is_some();
+        *planning_request = next_request;
+        if let Some(rebuilt) = next_accumulated {
+            *accumulated_messages = rebuilt;
+        }
+        // ⑤c-2 面 2：把**最终要发出去的** native 转录裁进新预算。位置必须在
+        //      `*accumulated_messages = rebuilt` **之后** —— 重建结果才是这一跳的 wire
+        //      载体（`openai_messages_with_tool_result` 在 accumulated 非空时直接采用它），
+        //      先裁后重建会让裁剪结果被覆盖（审查 P1）。
+        if let Some(new_budget) = shrunk_window_budget {
+            // 登记「本跳已按新窗口裁剪」：hop 边界压缩据此跳过（否则它读会话全量历史，
+            // 拿超限内容去请求压缩会被新模型小窗口 400）。见 `shrunk_this_hop` 文档。
+            book.shrunk_this_hop = true;
+            let (native_tokens_before, native_tokens_after, pruned) =
+                Self::prune_accumulated_for_window(accumulated_messages, new_budget);
+            runtime_log(format!(
+                "turn:model-selection-window-shrunk provider={} model={} new_budget={new_budget} input_messages_truncated={input_messages_truncated} native_tokens_before={native_tokens_before} native_tokens_after={native_tokens_after} pruned_results={pruned} action=re-trim",
+                candidate.name(),
+                candidate.model()
+            ));
+        }
+        book.applied = Some(selection);
+        runtime_log(format!(
+            "turn:model-selection-rebind provider={}->{} model={}->{} protocol={}->{} family_changed={} transcript_rebuilt={}",
+            current.name(),
+            candidate.name(),
+            current.model(),
+            candidate.model(),
+            current.protocol_label(),
+            candidate.protocol_label(),
+            family_changed,
+            transcript_rebuilt
+        ));
+        Some(candidate)
+    }
+
+    /// W-C 任务 2（L3）：换绑成功后发一条「已生效」notice（`turn:model_selection_applied`）。
+    ///
+    /// 复用既有 `emit_stream_event_with_step` 与既有 `kind` 约定：不新增协议类型、
+    /// 不改 `TurnEventSink` trait。文案回答「什么时候起用新模型」，让 UI 把「已选」（用户点了）
+    /// 与「已生效」（本跳起真的在用）区分开。失败/未换绑路径不经过这里 ⇒ 零行为变更路径静默。
+    pub(crate) fn emit_model_selection_applied<S: TurnEventSink>(
+        sink: &S,
+        turn_id: &str,
+        rebound: &ProviderManager,
+        rebound_meta: &ProviderEventMeta,
+        context_observation: &BuildContextObservation,
+        session_id: Option<String>,
+        completed_hops: usize,
+    ) {
+        emit_stream_event_with_step(
+            sink,
+            "turn:model_selection_applied",
+            turn_id.to_string(),
+            "model_selection_applied",
+            Some("calling_model"),
+            Some(format!(
+                "下一条消息起使用 {}/{}",
+                rebound.name(),
+                rebound.model()
+            )),
+            None,
+            Some(rebound_meta),
+            None,
+            None,
+            None,
+            Some(context_observation.clone()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            session_id,
+            u32::try_from(completed_hops).ok(),
+        );
+    }
+
+    /// W-C 任务 1（L3）：窗口收缩判据——新模型输入预算严格更小时返回新预算。
+    ///
+    /// 判据按「输入预算」而非裸窗口（Lead 裁决 2）：`input_budget_tokens` 已扣掉输出预留
+    /// 与安全边距，按裸窗口判会让「估算刚好卡在窗口线上」的请求仍被上游拒。
+    fn shrunk_window_budget(
+        current: &ProviderManager,
+        candidate: &ProviderManager,
+    ) -> Option<usize> {
+        let old_budget = crate::agent::context::input_budget_tokens(current)?;
+        let new_budget = crate::agent::context::input_budget_tokens(candidate)?;
+        (new_budget < old_budget).then_some(new_budget)
+    }
+
+    /// 面 1：把 `request.input`（role/content 物化历史）裁进新预算。
+    ///
+    /// 保留位 = **稳定系统前缀 + 最后一条（本轮用户消息）**，与 `build_layered_turn_context`
+    /// 自己的裁剪口径同源（那里 `reserved_messages = content.normalized_prefix(..)`）。
+    /// 只保最后一条会让「丢最旧」把 system/指令层一起丢掉——模型失去全部行为约束，
+    /// 比 400 更难排查。其余历史复用既有真值源 `truncate_history_messages`，不新造算法。
+    fn trim_request_input_for_window(request: &mut ProviderRequest, new_budget: usize) -> usize {
+        use crate::agent::provider::ProviderRole;
+        let prefix_len = request
+            .input
+            .iter()
+            .take_while(|message| {
+                matches!(message.role, ProviderRole::System | ProviderRole::Developer)
+            })
+            .count()
+            .min(request.input.len().saturating_sub(1));
+        let mut reserved: Vec<_> = request.input.iter().take(prefix_len).cloned().collect();
+        reserved.extend(request.input.last().cloned());
+        let history: Vec<_> = request
+            .input
+            .iter()
+            .skip(prefix_len)
+            .take(request.input.len().saturating_sub(prefix_len + 1))
+            .cloned()
+            .collect();
+        let (mut kept, truncated) =
+            crate::agent::context::truncate_history_messages(history, &reserved, Some(new_budget));
+        let mut next = reserved;
+        // 顺序：前缀 → 保留的中间段 → 当前用户消息（`reserved` 末位是它，已移出）。
+        let current_user = next.pop();
+        next.append(&mut kept);
+        next.extend(current_user);
+        request.input = next;
+        truncated
+    }
+
+    /// 面 2：把**最终要发出去的** native 转录（`accumulated_messages`）裁进新预算。
+    ///
+    /// 工具往返配对由 pruner 保证（保留尾部 2 条保护窗口），不新造裁剪算法。
+    fn prune_accumulated_for_window(
+        accumulated_messages: &mut [Value],
+        new_budget: usize,
+    ) -> (usize, usize, usize) {
+        let before_tokens =
+            crate::agent::compression::estimate_native_transcript_tokens(accumulated_messages);
+        let pruned = if before_tokens > new_budget {
+            crate::agent::tool_pruner::prune_older_tool_results_in_place(
+                accumulated_messages,
+                2,
+                crate::agent::tool_pruner::PruneBudget::TRANSCRIPT,
+            )
+        } else {
+            0
+        };
+        let after_tokens =
+            crate::agent::compression::estimate_native_transcript_tokens(accumulated_messages);
+        (before_tokens, after_tokens, pruned)
     }
 
     /// 当会话发生模型切换且新模型窗口严格更小时，解析上一轮使用的较大窗口 provider，
