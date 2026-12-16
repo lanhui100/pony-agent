@@ -2835,4 +2835,47 @@ mod adversarial_lifecycle_regression_tests {
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].subagent_id, format!("job:{job_id}"));
     }
+
+    #[test]
+    fn settlement_signal_listener_pushes_session_id_and_auto_unsubscribes_on_false() {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+        let target_session = format!("signal-push-{}", Uuid::new_v4());
+        let observed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let observed_ref = Arc::clone(&observed);
+        let calls_ref = Arc::clone(&calls);
+        let target_clone = target_session.clone();
+        register_settlement_signal_listener(Arc::new(move |sid| {
+            if sid != target_clone {
+                return true;
+            }
+            calls_ref.fetch_add(1, Ordering::Relaxed);
+            observed_ref.lock().unwrap().push(sid.to_string());
+            // 首次返回 true，第二次返回 false 触发自动注销
+            calls_ref.load(Ordering::Relaxed) < 2
+        }));
+
+        let mk_notice = |idx: usize| SubagentSettlementNotice {
+            parent_session_id: target_session.clone(),
+            subagent_id: format!("job:sig-{idx}"),
+            description: "信号推送测试".to_string(),
+            stop_reason: "completed".to_string(),
+            output_preview: None,
+            error: None,
+            settled_at_ms: idx as u64,
+            actor_kind: Some(SettlementActorKind::Job),
+        };
+
+        record_subagent_settlement(mk_notice(1));
+        record_subagent_settlement(mk_notice(2));
+        record_subagent_settlement(mk_notice(3));
+
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "返回 false 后监听器应自动注销，不再接收第 3 次推送");
+        assert_eq!(
+            *observed.lock().unwrap(),
+            vec![target_session.clone(), target_session.clone()]
+        );
+        let _ = drain_subagent_settlements_for_session(&target_session);
+    }
 }

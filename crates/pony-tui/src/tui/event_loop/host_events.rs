@@ -421,7 +421,8 @@ UiEvent::GoalAutoStartAborted { session_id } => {
         | UiEvent::QueuedAutoSubmit
         | UiEvent::InputPaste(_)
         | UiEvent::PermissionDecided { .. }
-        | UiEvent::AskUserAnswered { .. } => {}
+        | UiEvent::AskUserAnswered { .. }
+        | UiEvent::SettlementReady { .. } => {}
     }
     KeyFlow::Fallthrough
 }

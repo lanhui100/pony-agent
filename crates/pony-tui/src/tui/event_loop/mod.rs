@@ -103,6 +103,17 @@ pub(crate) fn tui_event_loop(
     // 契约 F-F：`NO_COLOR` 的进程级环境变量**只在单线程启动期改一次**（run_tui / demo 入口开头）。
     // 多线程环境里 `env::remove_var` 与 libc 读环境变量竞争是 UB（Rust 2024 起直接标 unsafe），
     // 故这里不再触碰进程环境。
+    let tx_settlement = tx.clone();
+    pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
+        move |session_id| {
+            tx_settlement
+                .send(UiEvent::SettlementReady {
+                    session_id: session_id.to_string(),
+                })
+                .is_ok()
+        },
+    ));
+
     let tx_events = tx.clone();
     std::thread::spawn(move || {
         loop {
@@ -360,6 +371,11 @@ pub(crate) fn tui_event_loop(
             Ok(event) => {
                 ctx.dirty = true;
                 match event {
+                UiEvent::SettlementReady { session_id } => {
+                    if session_id == ctx.state.session_id && consume_subagent_settlements(&mut ctx) {
+                        ctx.dirty = true;
+                    }
+                }
                 UiEvent::Resized => {
                     // 契约（修订11 步骤2）：尺寸变化必须失效布局缓存。
                     ctx.state.invalidate_render_cache();

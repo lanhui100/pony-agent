@@ -2905,7 +2905,8 @@ pub use settlement::{
     drain_subagent_settlements_for_session, ensure_job_settlement_bridge_installed,
     format_settlement_timeline_label, format_subagent_settlement_message,
     has_pending_settlements_for_session, record_subagent_settlement,
-    settlement_notices_need_lead_wakeup, SettlementActorKind, SubagentSettlementNotice,
+    register_settlement_signal_listener, settlement_notices_need_lead_wakeup,
+    SettlementActorKind, SettlementSignalListener, SubagentSettlementNotice,
     SUBAGENT_SETTLEMENT_HEADER,
 };
 use settlement::{

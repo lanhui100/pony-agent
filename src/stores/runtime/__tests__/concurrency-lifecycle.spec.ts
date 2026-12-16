@@ -2,7 +2,7 @@
  * 场景 6（task-1）· 并发与生命周期 + store 表面契约（84 state / 19 getters / 99 actions）
  *
  * 覆盖：
- * - 并发 `initializeTurnEvents()` 幂等（单例 initPromise，15 个监听器只注册一次）；
+ * - 并发 `initializeTurnEvents()` 幂等（单例 initPromise，16 个监听器只注册一次）；
  * - `disposeTurnEvents()` 在初始化中途调用：先等在飞 init 落定再清理，全部句柄 unlisten，可重新注册；
  * - delta 风暴 5000 条（固定次数循环 + 固定毫秒推进，确定性，无 sleep）；
  * - store 表面契约：状态键/getter/action 名字集合与 fact-map 逐项对账，
@@ -154,6 +154,7 @@ const UNCOVERED_ACTIONS: Array<{ name: string; reason: string }> = [
 ];
 
 const EXPECTED_LISTENER_NAMES = [
+  "session:settlement_ready",
   "turn:cancelled",
   "turn:checkpoint_persisted",
   "turn:completed",
@@ -208,7 +209,7 @@ describe("场景 6 · 并发与生命周期", () => {
     }
   });
 
-  it("并发 initializeTurnEvents 幂等：单例 initPromise，15 个监听器只注册一次", async () => {
+  it("并发 initializeTurnEvents 幂等：单例 initPromise，16 个监听器只注册一次", async () => {
     const store = harness.getStore();
     const backend = harness.backend();
 
@@ -218,13 +219,13 @@ describe("场景 6 · 并发与生命周期", () => {
       store.initializeTurnEvents()
     ]);
     expect(store.eventsReady).toBe(true);
-    expect(tauriMocks.mockSafeListen).toHaveBeenCalledTimes(15);
-    expect(backend.listenerCount()).toBe(15);
+    expect(tauriMocks.mockSafeListen).toHaveBeenCalledTimes(16);
+    expect(backend.listenerCount()).toBe(16);
     expect(backend.listenerNames()).toEqual(EXPECTED_LISTENER_NAMES);
 
     // 已就绪后再次调用：早退，不重复注册。
     await store.initializeTurnEvents();
-    expect(tauriMocks.mockSafeListen).toHaveBeenCalledTimes(15);
+    expect(tauriMocks.mockSafeListen).toHaveBeenCalledTimes(16);
     expect(backend.unlistenCount).toBe(0);
   });
 
@@ -246,13 +247,13 @@ describe("场景 6 · 并发与生命周期", () => {
 
     expect(store.eventsReady).toBe(false);
     expect(backend.listenerCount()).toBe(0);
-    expect(backend.unlistenCount).toBe(15);
+    expect(backend.unlistenCount).toBe(16);
 
     // 重新初始化：句柄重新登记，事件可再次驱动（无残留/无重复）。
     await store.initializeTurnEvents();
     expect(store.eventsReady).toBe(true);
-    expect(backend.listenerCount()).toBe(15);
-    expect(tauriMocks.mockSafeListen).toHaveBeenCalledTimes(30);
+    expect(backend.listenerCount()).toBe(16);
+    expect(tauriMocks.mockSafeListen).toHaveBeenCalledTimes(32);
   });
 
   it("delta 风暴 5000 条（固定循环 + 固定毫秒推进）：合并写次数/字符数确定，无丢字/无重复", async () => {

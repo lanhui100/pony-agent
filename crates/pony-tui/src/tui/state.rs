@@ -76,6 +76,8 @@ pub enum UiEvent {
     StreamToolResult(String),
     /// 后台子智能体/队友在步边界完成结算：向主会话时间线写入一条面向用户的系统条目。
     SubagentSettled(String),
+    /// 后台子智能体/队友/作业结算入队推送信号（立即唤醒 TUI 事件循环消费，替代 120ms 轮询等待）。
+    SettlementReady { session_id: String },
     /// B116：工具往返把新内容追加进**下一跳请求表面**（估算 token 数）。
     ///
     /// 唯一生产点：`TuiTurnSink` 在工具结果事件上按 `agent::session` 的估算纯函数算出；
