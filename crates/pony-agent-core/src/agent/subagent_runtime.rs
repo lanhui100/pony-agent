@@ -1473,6 +1473,35 @@ impl crate::agent::turn_flow::TurnEventSink for SubagentStreamCollectorSink {
     }
 }
 
+/// 测试探针：**走真实 `SubagentStreamCollectorSink::emit`** 跑一串事件，返回
+/// (是否见到终态, 收集到的增量正文, 收集到的助手正文)。
+///
+/// 为什么需要它：`subagent_event_observer.rs` 早期直接调 `forward_subagent_event_to_observer`，
+/// 那条路径绕过了 `emit` 里的「先转发、后收集」顺序 —— 若有人把转发挪到收集之后
+/// （payload.text 已被 `mem::take` 掏空），测试照样绿。这个探针复用生产 sink 与生产 emit，
+/// 顺序一旦被改就会立刻被 `payload.text` 断言抓到。
+///
+/// `#[doc(hidden)]`：仅测试与诊断使用，不是对外 API。
+#[doc(hidden)]
+pub fn subagent_collector_sink_probe(
+    events: &[(&str, crate::agent::runtime::TurnStreamEvent)],
+) -> (bool, String, String) {
+    use crate::agent::turn_flow::TurnEventSink;
+    let sink = SubagentStreamCollectorSink::new();
+    for (name, payload) in events {
+        sink.emit(name, payload.clone());
+    }
+    let state = sink
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (
+        state.saw_terminal,
+        state.delta_text.clone(),
+        state.assistant_message.clone(),
+    )
+}
+
 fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::runtime::TurnResult, String> {
     match catch_unwind(AssertUnwindSafe(move || {
         let prompt_copy = spec.prompt.clone();

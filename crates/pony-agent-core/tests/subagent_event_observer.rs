@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use pony_agent_core::agent::runtime::TurnStreamEvent;
 use pony_agent_core::agent::subagent_runtime::{
     clear_subagent_event_observer, forward_subagent_event_to_observer, set_subagent_event_observer,
+    subagent_collector_sink_probe,
 };
 use pony_agent_core::agent::turn_flow::TurnEventSink;
 
@@ -24,14 +25,17 @@ fn observer_test_guard() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// 记录型观察者：把收到的 `(事件名, sessionId)` 逐条存进共享向量。
+/// 记录型观察者：把收到的 `(事件名, sessionId, text)` 逐条存进共享向量。
+///
+/// 必须连 `text` 一起记：C2 的「先转发、后收集」顺序只有用正文存在性才能判死 ——
+/// 收集分支会 `mem::take(payload.text)`，顺序一旦颠倒，观察者收到的是被掏空的事件。
 #[derive(Default)]
 struct RecordingSink {
-    seen: Mutex<Vec<(String, Option<String>)>>,
+    seen: Mutex<Vec<(String, Option<String>, Option<String>)>>,
 }
 
 impl RecordingSink {
-    fn snapshot(&self) -> Vec<(String, Option<String>)> {
+    fn snapshot(&self) -> Vec<(String, Option<String>, Option<String>)> {
         self.seen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -44,7 +48,7 @@ impl TurnEventSink for RecordingSink {
         self.seen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((name.to_string(), payload.session_id));
+            .push((name.to_string(), payload.session_id, payload.text));
     }
 }
 
@@ -73,11 +77,56 @@ fn observer_receives_forwarded_subagent_events() {
     assert_eq!(
         seen,
         vec![
-            ("turn:delta".to_string(), Some("subagent-c2".to_string())),
-            ("turn:completed".to_string(), Some("subagent-c2".to_string())),
+            (
+                "turn:delta".to_string(),
+                Some("subagent-c2".to_string()),
+                Some("分析中".to_string())
+            ),
+            (
+                "turn:completed".to_string(),
+                Some("subagent-c2".to_string()),
+                Some("完成".to_string())
+            ),
         ],
-        "C2 失败：观察者必须收到原样转发的 (name, payload.session_id)"
+        "C2 失败：观察者必须收到原样转发的 (name, payload.session_id, payload.text)"
     );
+    clear_subagent_event_observer();
+}
+
+/// C2 生产路径（评审 P1 `observer-test-bypasses-collector-sink`）：
+/// 必须经过真实 `SubagentStreamCollectorSink::emit`，而不是直接调转发函数。
+///
+/// 判据（对顺序敏感，改顺序必红）：
+/// 1. 观察者收到的 `text` 与输入一致（转发发生在收集 `mem::take` 之前）；
+/// 2. 收集侧仍拿到该增量（转发不破坏收集语义）；
+/// 3. 终态到达后 `saw_terminal=true` 且助手正文收口为终态文本。
+#[test]
+fn collector_sink_emit_forwards_before_collecting() {
+    let _guard = observer_test_guard();
+    clear_subagent_event_observer();
+    let sink = Arc::new(RecordingSink::default());
+    set_subagent_event_observer(sink.clone());
+
+    let (saw_terminal, delta_text, assistant_text) = subagent_collector_sink_probe(&[
+        ("turn:delta", event("subagent-c2-probe", "第一段")),
+        ("turn:delta", event("subagent-c2-probe", "第二段")),
+        ("turn:completed", event("subagent-c2-probe", "收口正文")),
+    ]);
+
+    let seen = sink.snapshot();
+    assert_eq!(
+        seen.iter().map(|(n, _, t)| (n.as_str(), t.as_deref())).collect::<Vec<_>>(),
+        vec![
+            ("turn:delta", Some("第一段")),
+            ("turn:delta", Some("第二段")),
+            ("turn:completed", Some("收口正文")),
+        ],
+        "C2 失败：观察者必须收到**未被收集掏空**的正文（转发必须在收集之前）"
+    );
+    assert!(saw_terminal, "C2 失败：终态事件后收集侧必须见到 saw_terminal");
+    assert_eq!(delta_text, "第一段第二段", "C2 失败：收集侧增量正文不得丢失");
+    assert_eq!(assistant_text, "收口正文", "C2 失败：收集侧助手正文必须收口为终态文本");
+
     clear_subagent_event_observer();
 }
 

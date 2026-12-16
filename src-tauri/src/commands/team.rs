@@ -299,6 +299,7 @@ fn spawn_teammate_for_session(
 /// 真源，模型可见路径也走它），本命令只做参数透传，不造第二套口径。
 #[tauri::command]
 pub(crate) fn team_send_message(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
     session_id: Option<String>,
     target: String,
     message: String,
@@ -310,13 +311,18 @@ pub(crate) fn team_send_message(
     else {
         return Err("team_send_message requires a host session id".to_string());
     };
+    // 与 `team_spawn_teammate` 同口径取工作区根：队友被驱动时会以它作 cwd，
+    // 传 `None` 会让自定义工作区下的续轮落到回落根目录。
+    let raw_root = control_plane.get_workspace_root();
+    let trimmed_root = raw_root.trim();
+    let workspace_root = (!trimmed_root.is_empty()).then(|| std::path::Path::new(trimmed_root));
     let res = pony_agent_core::agent::orchestration::send_message_in_workspace_for_host(
         pony_agent_core::agent::orchestration::SendMessageArgs {
             target,
             message,
             mode: None,
         },
-        None,
+        workspace_root,
         Some(host),
     )?;
     serde_json::to_value(res).map_err(|e| e.to_string())

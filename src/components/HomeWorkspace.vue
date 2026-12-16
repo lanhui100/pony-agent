@@ -494,6 +494,11 @@ const historyNodeById = computed(() => {
 });
 
 const canUndoLastTurn = computed(() => {
+  // 契约 C5：只读子会话（subagent）视图不允许撤回 —— 撤回会改写子智能体的历史，
+  // 而那是只读视角（review note：Ctrl/Cmd+Z 曾能直接撤销子会话轮次）。
+  if (subSessionIsReadOnly.value) {
+    return false;
+  }
   const latestTurn = turns.value[turns.value.length - 1] ?? null;
   return (
     Boolean(latestTurn?.turnId && checkpointEntryForTurn(latestTurn.turnId)) &&

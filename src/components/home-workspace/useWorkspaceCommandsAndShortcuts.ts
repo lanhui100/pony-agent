@@ -450,7 +450,15 @@ export function useWorkspaceCommandsAndShortcuts(
     if (subTarget.kind === "subagent") {
       // 只读视图：仅在运行中允许「停止」；已收口时按钮本身就是 disabled，这里再兜一层。
       if (isSubmitting.value && !draftMessage.value.trim()) {
-        await runtimeStore.stopTurn();
+        // 必须按子会话 id 精确取消（评审 P1）：子代理在独立 ExecutionControlRegistry 里跑，
+        // 宿主的 stop_turn / stop_graph_run 命中不到它的 turnId。
+        const stopped = await useTeamStore().interruptSubAgent(
+          subTarget.parentSessionId,
+          subTarget.sessionId
+        );
+        if (!stopped) {
+          runtimeStore.setSessionNotice("停止子智能体失败，请稍后重试");
+        }
       }
       return true;
     }
