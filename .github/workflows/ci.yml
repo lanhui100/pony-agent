@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # 同一 PR 新提交到达时取消陈旧在跑 CI（push 到 main 永不取消）
 concurrency:
