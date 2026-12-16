@@ -1,0 +1,66 @@
+{
+  "schema_version": 2,
+  "verdict": "DEGRADED",
+  "audited_scopes": [
+    ".dev-team/contract-matrix-subagent-session-view.md",
+    ".dev-team/nfr-baseline.json",
+    ".dev-team/red-receipt-subsession-view.md",
+    ".agents/notes/implemented/feature/2026-12-16-subagent-teammate-session-detail-main-view.md",
+    "crates/pony-agent-core/src/agent/control_plane/history_commands.rs",
+    "crates/pony-agent-core/src/agent/subagent_runtime.rs",
+    "crates/pony-agent-core/tests/subagent_event_observer.rs",
+    "crates/pony-agent-core/tests/subagent_session_view_hydrate.rs",
+    "src-tauri/src/commands/team.rs",
+    "src-tauri/src/lib.rs",
+    "src/components/HomeWorkspace.vue",
+    "src/components/chat/WorkspaceComposer.vue",
+    "src/components/home-workspace/useWorkspaceCommandsAndShortcuts.ts",
+    "src/components/team/TeamRosterPanel.vue",
+    "src/stores/runtime/__tests__/concurrency-lifecycle.spec.ts",
+    "src/stores/runtime/__tests__/contract-surface.spec.ts",
+    "src/stores/runtime/__tests__/sub-session-view.spec.ts",
+    "src/stores/runtime/orchestration.ts",
+    "src/stores/runtime/session-catalog.ts",
+    "src/stores/runtime/state.ts",
+    "src/stores/runtime/types.ts",
+    "tests/HomeWorkspace.spec.ts"
+  ],
+  "findings": [
+    {
+      "file": "src/stores/runtime/session-catalog.ts",
+      "line": 318,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "summary": "openSubSessionView 未处理 switchSession 被 sessionOperation 拦下的情况：血缘条会挂在并未切过去的当前会话上（已修：切换未生效即回滚 routing）。",
+      "counterexample_cmd": "cd /home/dm/pony-agent-worktrees/subagent-session-detail && rg -n 'this.sessionId !== target.sessionId' src/stores/runtime/session-catalog.ts"
+    },
+    {
+      "file": "src/stores/runtime/session-catalog.ts",
+      "line": 336,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "summary": "closeSubSessionView 原实现先清空 target 再切会话：切换被拦下时用户失去可重试的「返回主会话」入口（已修：清空交给 switchSession 边界）。",
+      "counterexample_cmd": "cd /home/dm/pony-agent-worktrees/subagent-session-detail && npx vitest run src/stores/runtime/__tests__/sub-session-view.spec.ts"
+    },
+    {
+      "file": "src/stores/runtime/orchestration.ts",
+      "line": 903,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "summary": "新增 subSessionTarget 后若普通会话切换不清理会残留血缘条（已修：switchSession 与 enterFreshSession 两处清理边界 + 2 条边界测试）。",
+      "counterexample_cmd": "cd /home/dm/pony-agent-worktrees/subagent-session-detail && rg -n 'subSessionTarget = null' src/stores/runtime/orchestration.ts"
+    }
+  ],
+  "reviewer": {
+    "kind": "lead",
+    "session_id": "pa_01a27a77-8914-76d0-9096-160a7e3dfcf9",
+    "fresh_context": true
+  },
+  "executed_by": "pa_01a27a77-8914-76d0-9096-160a7e3dfcf9",
+  "reviewed_commit": "3e13362c",
+  "attestation": {
+    "self_signed": true,
+    "degraded": true,
+    "note": "实施收口审查由 Lead 自签（独立 Reviewer subagent 因 approval_resume_unavailable 失败，见 meta-retrospective 通信拓扑一节）。自审发现并修复 3 条 ADVISORY（open/close 失败回滚、普通切换清理边界），全部补了边界测试与真实命令收据；L3-P 六问：1) 契约逐条有测试 2) 无第二真源 3) additive 4) core 不依赖 Tauri 5) 无持久化 schema 变更 6) 门禁真实复跑（vitest 全量 / 覆盖率 / clippy 两包 / cargo check / size / observability / adr）。"
+  }
+}
