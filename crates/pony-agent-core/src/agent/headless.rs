@@ -19,7 +19,7 @@
 
 use crate::agent::runtime::TurnStreamEvent;
 use crate::agent::turn_flow::TurnEventSink;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -227,54 +227,7 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
 ///
 /// v2（Lead 裁定 D1）删除了 v1 的 `decide()` —— 无头侧无法自行裁决单次工具调用
 /// （无策略求值接缝），只做模式透传，严禁在上层伪造放行结论。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermissionMode {
-    ReadOnly,
-    WorkspaceWrite,
-    FullAccess,
-}
-
-impl Default for PermissionMode {
-    fn default() -> Self {
-        Self::WorkspaceWrite
-    }
-}
-
-impl FromStr for PermissionMode {
-    type Err = String;
-
-    /// 解析 CLI 传入的 `--permission-mode` 取值。
-    ///
-    /// 接受：`deny` / `read-only` / `read_only` → [`PermissionMode::ReadOnly`]；
-    /// `workspace-write` / `workspace_write` → [`PermissionMode::WorkspaceWrite`]；
-    /// `full-access` / `full_access` → [`PermissionMode::FullAccess`]；其余一律 `Err`（fail-closed）。
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "deny" | "read-only" | "read_only" => Ok(PermissionMode::ReadOnly),
-            "workspace-write" | "workspace_write" => Ok(PermissionMode::WorkspaceWrite),
-            "full-access" | "full_access" => Ok(PermissionMode::FullAccess),
-            other => Err(format!(
-                "无效的 --permission-mode 取值 `{other}`（可选：deny | read-only | read_only | \
-                 workspace-write | workspace_write | full-access | full_access）"
-            )),
-        }
-    }
-}
-
-impl PermissionMode {
-    /// 映射为宿主 `tool_authorization_mode` 的字符串取值：
-    /// `"read_only"` / `"workspace_write"` / `"full_access"`。
-    ///
-    /// 真值源：`governed_executor.rs:310-333`（仅 `read_only` 有实际分支，见类型级说明）。
-    pub fn tool_authorization_mode(self) -> &'static str {
-        match self {
-            PermissionMode::ReadOnly => "read_only",
-            PermissionMode::WorkspaceWrite => "workspace_write",
-            PermissionMode::FullAccess => "full_access",
-        }
-    }
-}
+pub type PermissionMode = pony_protocol::execution_policy::PermissionProfile;
 
 /// 有界执行的运行结局（[`run_with_deadline`] 的返回值，sink 终态查询同此类型）。
 ///

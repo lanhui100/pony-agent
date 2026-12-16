@@ -286,6 +286,7 @@ impl GovernedPolicyEvaluator {
     /// 解锁写权限的唯一路径是「用户批准 `ExitPlanMode` 提交的方案」或 `/plan off`
     /// （ADR 2026-11-27-plan-mode-dsh-alignment-and-task-count）。该形参保留是为了让
     /// `DispatchContext` 的既有字段与调用面零改动（线缆兼容），语义上已是惰性数据。
+    #[cfg_attr(not(test), allow(dead_code))]
     fn decide_with_context(
         &self,
         descriptor: &crate::tools::ToolDescriptor,
@@ -293,71 +294,91 @@ impl GovernedPolicyEvaluator {
         workspace_root: Option<&str>,
         tool_authorization_mode: Option<&str>,
         json_arguments: &Value,
-        _harness_mode: pony_protocol::harness_mode::HarnessMode,
+        harness_mode: pony_protocol::harness_mode::HarnessMode,
     ) -> PermissionDecision {
-        // 0. P1-1：会话级工具白名单/黑名单优先于 Ask 挂起（禁止后台 Worker 直接触发人工交互工具）。
+        self.decide_with_policy(
+            descriptor,
+            session_id,
+            workspace_root,
+            tool_authorization_mode,
+            json_arguments,
+            harness_mode,
+            None,
+            true,
+        )
+    }
+
+    fn decide_with_policy(
+        &self,
+        descriptor: &crate::tools::ToolDescriptor,
+        session_id: Option<&str>,
+        workspace_root: Option<&str>,
+        tool_authorization_mode: Option<&str>,
+        json_arguments: &Value,
+        _harness_mode: pony_protocol::harness_mode::HarnessMode,
+        execution_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+        host_control_available: bool,
+    ) -> PermissionDecision {
+        use pony_protocol::execution_policy::PermissionProfile;
+
+        let is_non_interactive = !host_control_available
+            || execution_policy.is_some_and(|p| !p.is_interactive());
+
+        // 计算单调收紧后的有效权限档位（ExecutionPolicy.profile ∩ tool_authorization_mode）
+        let mode_profile = tool_authorization_mode
+            .and_then(PermissionProfile::from_authorization_mode);
+        let effective_profile = match (execution_policy.map(|p| p.profile), mode_profile) {
+            (Some(a), Some(b)) => a.narrow(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => PermissionProfile::WorkspaceWrite,
+        };
+
+        let model_name = descriptor.identity.model_name.as_str();
+        let primitive_name = descriptor.identity.primitive_name.as_str();
+        let descriptor_id = descriptor.identity.descriptor_id.as_str();
+
+        // ── Stage-1（单调求交，绝不允许 Allow 提前短路绕过只读/路径/Plan/Deny 门禁）──
+
+        // 1. ExecutionPolicy.disallowed_tools 最高优先级拒绝
+        if let Some(policy) = execution_policy {
+            if policy.is_tool_disallowed(model_name, primitive_name, descriptor_id) {
+                return PermissionDecision {
+                    verdict: PermissionVerdict::Deny,
+                    decision_source: "execution_policy_disallowed_tool".to_string(),
+                    reason: Some(format!(
+                        "Tool `{model_name}` is explicitly disallowed by execution policy."
+                    )),
+                };
+            }
+            // 2. ExecutionPolicy.allowed_tools 前置准入交集（未命中即 Deny；命中后继续向下检查）
+            if !policy.is_tool_in_allowed_set(model_name, primitive_name, descriptor_id) {
+                return PermissionDecision {
+                    verdict: PermissionVerdict::Deny,
+                    decision_source: "execution_policy_not_in_allowed_tools".to_string(),
+                    reason: Some(format!(
+                        "Tool `{model_name}` is not in the execution policy allowed_tools set."
+                    )),
+                };
+            }
+        }
+
+        // 3. 会话级工具白名单/黑名单（SessionPolicyRegistry）优先于 Ask 挂起
         if let (Some(reg), Some(sid)) = (self.session_policies.as_ref(), session_id) {
             if let Some(policy) = reg.get_policy(sid) {
-                if !policy.is_tool_allowed(
-                    &descriptor.identity.model_name,
-                    &descriptor.identity.primitive_name,
-                    &descriptor.identity.descriptor_id,
-                ) {
+                if !policy.is_tool_allowed(model_name, primitive_name, descriptor_id) {
                     return PermissionDecision {
                         verdict: PermissionVerdict::Deny,
                         decision_source: "session_tool_policy_deny".to_string(),
                         reason: Some(format!(
-                            "Tool `{}` is denied by session tool policy for session `{sid}`",
-                            descriptor.identity.model_name
+                            "Tool `{model_name}` is denied by session tool policy for session `{sid}`"
                         )),
                     };
                 }
             }
         }
 
-        let is_ask = descriptor.identity.model_name == "Ask"
-            || descriptor.identity.primitive_name == "echo_input"
-            || descriptor.identity.primitive_name == TOOL_ASK_USER;
-        if is_ask {
-            return PermissionDecision {
-                verdict: PermissionVerdict::WaitingHost,
-                decision_source: "ask_descriptor".to_string(),
-                reason: None,
-            };
-        }
-
-        // 1. 工具级规则匹配（优先级高于默认判定与 Plan 门禁）
-        for rule in &self.rules {
-            if rule.matcher.matches(&descriptor.identity.model_name)
-                || rule.matcher.matches(&descriptor.identity.primitive_name)
-                || rule.matcher.matches(&descriptor.identity.descriptor_id)
-            {
-                return match rule.action {
-                    crate::app_settings::RuleAction::Allow => PermissionDecision {
-                        verdict: PermissionVerdict::Allow,
-                        decision_source: "tool_rule_allow".to_string(),
-                        reason: rule.reason.clone(),
-                    },
-                    crate::app_settings::RuleAction::Ask => {
-                        self.tool_rule_ask_decision(session_id, descriptor, rule.reason.clone())
-                    }
-                    crate::app_settings::RuleAction::Deny => PermissionDecision {
-                        verdict: PermissionVerdict::Deny,
-                        decision_source: "tool_rule_deny".to_string(),
-                        reason: rule.reason.clone().or_else(|| {
-                            Some(format!("Tool `{}` matched deny rule", descriptor.identity.model_name))
-                        }),
-                    },
-                };
-            }
-        }
-
-        // 2. Plan 模式门禁（ADR 2026-11-27-plan-mode-dsh-alignment-and-task-count，方案 1A）：
-        // 会话处于 Plan 模式时**硬拦截写/执行类工具**，只放行只读检索、提问与退出审查工具。
-        // 退出路径唯一：宿主 Ask 批准 `ExitPlanMode`（或宿主 `/plan off`）。
-        // 判定与 read_only 闸门**同口径**——按权限事实（`kind` + descriptor 声明的 scopes），
-        // 不看名字，否则外部工具（MCP/插件，`kind = External`）只要声明 `workspace_write`
-        // 就能在 Plan 模式下绕过写保护（L3-B-C 实测过的同类漂移）。
+        // 4. PermissionProfile::ReadOnly 门禁（按语义分类 ToolKind + typed scopes，不看名称）
         let is_write_or_exec = matches!(
             descriptor.kind,
             crate::tools::ToolKind::Write | crate::tools::ToolKind::Execute
@@ -368,14 +389,70 @@ impl GovernedPolicyEvaluator {
                     | crate::tools::ToolPermissionScope::WorkspaceExecute
             )
         });
-        // 例外一：`ExitPlanMode`（primitive `plan_control`）自身必须可调用——它是解除本门禁的
-        // 唯一机制（自锁死防护）。
-        let is_exit_plan_mode = descriptor.identity.primitive_name == TOOL_PLAN_CONTROL;
-        // 例外二：宿主 Ask（`WaitingHost`）在步骤 1 已提前返回，不参与写判定。
+        if effective_profile == PermissionProfile::ReadOnly && is_write_or_exec {
+            return PermissionDecision {
+                verdict: PermissionVerdict::Deny,
+                decision_source: "tool_authorization_mode_read_only".to_string(),
+                reason: Some("当前会话处于只读模式（工作区查看），禁止执行写入与执行类操作。".to_string()),
+            };
+        }
+
+        // 5. NonInteractive 下显式拦截 TOOL_PLAN_CONTROL（防止 ExitPlanMode 在 Allow 分支返回误导性 awaitingReview: true）
+        let is_exit_plan_mode = primitive_name == TOOL_PLAN_CONTROL;
+        if is_non_interactive && is_exit_plan_mode {
+            return PermissionDecision {
+                verdict: PermissionVerdict::Deny,
+                decision_source: "non_interactive_plan_control_denied".to_string(),
+                reason: Some(
+                    "ExitPlanMode is unavailable in non-interactive execution mode.".to_string(),
+                ),
+            };
+        }
+
+        // 6. Ask 类原语（Interactive 下挂起 WaitingHost，NonInteractive 下由 Stage-2 折叠为 Deny）
+        let is_ask = model_name == "Ask"
+            || primitive_name == "echo_input"
+            || primitive_name == TOOL_ASK_USER;
+        if is_ask {
+            let decision = PermissionDecision {
+                verdict: PermissionVerdict::WaitingHost,
+                decision_source: "ask_descriptor".to_string(),
+                reason: None,
+            };
+            return Self::fold_non_interactive(decision, is_non_interactive);
+        }
+
+        // 7. app_settings::ToolRule（Deny 立即拦截；Ask/Allow 记录后继续接受 Plan 与 Path 门禁单调求交）
+        let mut matched_rule_ask: Option<Option<String>> = None;
+        let mut matched_rule_allow: Option<Option<String>> = None;
+        for rule in &self.rules {
+            if rule.matcher.matches(model_name)
+                || rule.matcher.matches(primitive_name)
+                || rule.matcher.matches(descriptor_id)
+            {
+                match rule.action {
+                    crate::app_settings::RuleAction::Deny => {
+                        return PermissionDecision {
+                            verdict: PermissionVerdict::Deny,
+                            decision_source: "tool_rule_deny".to_string(),
+                            reason: rule.reason.clone().or_else(|| {
+                                Some(format!("Tool `{model_name}` matched deny rule"))
+                            }),
+                        };
+                    }
+                    crate::app_settings::RuleAction::Ask => {
+                        matched_rule_ask = Some(rule.reason.clone());
+                    }
+                    crate::app_settings::RuleAction::Allow => {
+                        matched_rule_allow = Some(rule.reason.clone());
+                    }
+                }
+                break;
+            }
+        }
+
+        // 8. Plan 模式门禁（会话处于 Plan 模式时硬拦截写/执行类工具，仅豁免 ExitPlanMode）
         if is_write_or_exec && !is_exit_plan_mode {
-            // 会话判据唯一来源 = 运行期注入的 `DispatchContext.session_id`（模型实参不是会话键）。
-            // 未绑定会话 ⇒ 无从证明该会话处于 Plan 模式，故按「未激活」处理并交由
-            // read_only 闸门兜底，不回落默认/环境会话名（与 C-138-4 同向 fail-closed）。
             if let Some(session_id) = session_id {
                 if crate::plan_mode::is_active(session_id) {
                     return PermissionDecision {
@@ -391,50 +468,96 @@ impl GovernedPolicyEvaluator {
             }
         }
 
-        // 3. 路径安全门禁（PA-080 / 审批联动）：`full_access` 或本会话已授权外部读取时放行。
+        // 9. 路径安全门禁（PA-080 / 审批联动）：`FullAccess` 或本会话已授权外部读取时放行
         if let Some(decision) = self.path_gate_decision(
             descriptor,
             session_id,
             workspace_root,
-            tool_authorization_mode,
+            effective_profile,
             json_arguments,
         ) {
-            return decision;
+            return Self::fold_non_interactive(decision, is_non_interactive);
         }
 
-        // 4. 外部来源尊重 `requires_approval`（ADR 0066 decision 5 / T2 裁决，fail-closed）。
-        //
-        // 口径：**只有**外部来源（MCP / 插件 / 动态工具，即 provenance 不是 `builtin-tools`）
-        // 且 descriptor 显式声明 `requires_approval` 时才要求宿主审批；内建工具行为保持不变
-        // （绝不能顺手把 45 个内建工具的审批面一起翻掉）。
-        // 位置刻意放在最后一步之前：用户工具规则（Allow/Ask/Deny）、Plan 草稿门禁、路径授权
-        // 的既有结果优先，本条只把"原本会默认放行"的外部工具提升为 Ask。
+        // 10. ToolRule::Ask 判定（本会话已授权则放行，否则 ApprovalRequired → Stage-2 归约）
+        if let Some(reason) = matched_rule_ask {
+            let decision = self.tool_rule_ask_decision(session_id, descriptor, reason);
+            return Self::fold_non_interactive(decision, is_non_interactive);
+        }
+
+        // 11. 外部来源尊重 `requires_approval`（若显式命中 ToolRule::Allow 或本会话已授权则放行）
         if descriptor.handler_provenance.source_id != "builtin-tools"
             && descriptor.permission_declaration.requires_approval
         {
-            if self.session_tool_approved(session_id, &descriptor.identity.descriptor_id) {
+            if let Some(reason) = matched_rule_allow {
+                return PermissionDecision {
+                    verdict: PermissionVerdict::Allow,
+                    decision_source: "tool_rule_allow".to_string(),
+                    reason,
+                };
+            }
+            if self.session_tool_approved(session_id, descriptor_id) {
                 return PermissionDecision {
                     verdict: PermissionVerdict::Allow,
                     decision_source: "session_tool_approval".to_string(),
                     reason: None,
                 };
             }
-            return PermissionDecision {
+            let decision = PermissionDecision {
                 verdict: PermissionVerdict::ApprovalRequired,
                 decision_source: "external_requires_approval".to_string(),
                 reason: Some(format!(
-                    "外部工具 `{}`（来源 `{}`）声明需要审批，调用前需要宿主授权。",
-                    descriptor.identity.model_name, descriptor.handler_provenance.source_id
+                    "外部工具 `{model_name}`（来源 `{}`）声明需要审批，调用前需要宿主授权。",
+                    descriptor.handler_provenance.source_id
                 )),
+            };
+            return Self::fold_non_interactive(decision, is_non_interactive);
+        }
+
+        if let Some(reason) = matched_rule_allow {
+            return PermissionDecision {
+                verdict: PermissionVerdict::Allow,
+                decision_source: "tool_rule_allow".to_string(),
+                reason,
             };
         }
 
-        // 5. 默认放行
+        // 12. 默认放行
         PermissionDecision {
             verdict: PermissionVerdict::Allow,
             decision_source: "governed_default".to_string(),
             reason: None,
         }
+    }
+
+    /// Stage-2 唯一出口归约器（Wave 1a）：
+    /// `NonInteractive` 模式下，任何 `ApprovalRequired | WaitingHost` 在返回给 dispatcher/preflight 前
+    /// 强制折叠为 `PermissionVerdict::Deny`（`decision_source = "non_interactive_policy_fold"`），
+    /// 彻底杜绝 `turn:suspended` 与 `PendingControlRequest` 持久化，同时保证 `workspace_batch` 中
+    /// 单子项越界读仅该项失败而不污染同批合法只读子项。
+    fn fold_non_interactive(
+        decision: PermissionDecision,
+        is_non_interactive: bool,
+    ) -> PermissionDecision {
+        if is_non_interactive
+            && matches!(
+                decision.verdict,
+                PermissionVerdict::ApprovalRequired | PermissionVerdict::WaitingHost
+            )
+        {
+            return PermissionDecision {
+                verdict: PermissionVerdict::Deny,
+                decision_source: "non_interactive_policy_fold".to_string(),
+                reason: Some(format!(
+                    "Non-interactive execution policy denied approval/interaction request (original: {}): {}",
+                    decision.decision_source,
+                    decision
+                        .reason
+                        .unwrap_or_else(|| "host interaction unavailable".to_string()),
+                )),
+            };
+        }
+        decision
     }
 
     /// 本会话是否已被授予该工具的免审批（TUI「本会话允许」写入的进程内会话授权表）。
@@ -468,18 +591,18 @@ impl GovernedPolicyEvaluator {
 
     /// 路径安全门禁（PA-080 / 审批联动）：文件读类工具访问工作区外且未获授权时要求审批。
     ///
-    /// `full_access` 模式或本会话已授予工作区外读取权限时直接放行（返回 `None`）；
+    /// `FullAccess` 模式或本会话已授予工作区外读取权限时直接放行（返回 `None`）；
     /// 非文件读类工具、无路径参数、已授权路径同样返回 `None`。
     fn path_gate_decision(
         &self,
         descriptor: &crate::tools::ToolDescriptor,
         session_id: Option<&str>,
         workspace_root: Option<&str>,
-        tool_authorization_mode: Option<&str>,
+        effective_profile: pony_protocol::execution_policy::PermissionProfile,
         json_arguments: &Value,
     ) -> Option<PermissionDecision> {
         let auth_store = self.authorize_store.as_ref()?;
-        let external_read = if tool_authorization_mode.map(str::trim) == Some("full_access")
+        let external_read = if effective_profile.allows_external_read()
             || auth_store.has_session_external_read(session_id)
         {
             crate::path_permission::ExternalRead::Allow
@@ -540,7 +663,16 @@ impl ToolPolicyEvaluator for GovernedPolicyEvaluator {
     ) -> PermissionDecision {
         // 上下文无关的旧 seam（既有单元/集成测试直接调用）：无注入会话事实，
         // 草稿门禁按 fail-closed 规则处理（C-138-4）。旧 seam 无宿主审批（None）。
-        self.decide_with_context(descriptor, None, None, None, final_arguments, pony_protocol::harness_mode::HarnessMode::Standard)
+        self.decide_with_policy(
+            descriptor,
+            None,
+            None,
+            None,
+            final_arguments,
+            pony_protocol::harness_mode::HarnessMode::Standard,
+            None,
+            true,
+        )
     }
 
     fn evaluate_with_context(
@@ -550,52 +682,17 @@ impl ToolPolicyEvaluator for GovernedPolicyEvaluator {
         final_arguments: &Value,
         context: &DispatchContext,
     ) -> PermissionDecision {
-        // 0. 检查前端传入的会话级授权模式 (tool_authorization_mode)
-        if let Some(auth_mode) = context.tool_authorization_mode.as_deref() {
-            // T7（执行闸门半）：判定走**语义分类** `ToolKind`。
-            // ADR 0065 decision 5（PA-076 T1）：权限判定只读 descriptor 声明的权限事实
-            // （`ToolPermissionFacts` = `kind` + typed `ToolPermissionDeclaration.scopes`），
-            // **名称不参与权限判定**。此前的 `primitive_name ∈ {write,edit,bash,execute}` /
-            // model_name 小写嗅探是真实漏洞：外部写工具（MCP / 插件）名字不在字面量表内，
-            // 只读模式下会被直接放行（fail-open）；反过来，字面量判据也无法覆盖将来新增的
-            // 写类 primitive。声明 workspace.write / workspace.execute 即视为写/执行类，
-            // 与工具叫什么名字无关。
-            let declares_write_or_exec = descriptor
-                .permission_declaration
-                .scopes
-                .iter()
-                .any(|scope| {
-                    matches!(
-                        scope,
-                        crate::tools::ToolPermissionScope::WorkspaceWrite
-                            | crate::tools::ToolPermissionScope::WorkspaceExecute
-                    )
-                });
-            let is_write_or_exec = declares_write_or_exec
-                || matches!(
-                    descriptor.kind,
-                    crate::tools::ToolKind::Write
-                        | crate::tools::ToolKind::Execute
-                );
-
-            if auth_mode == "read_only" && is_write_or_exec {
-                return PermissionDecision {
-                    verdict: PermissionVerdict::Deny,
-                    decision_source: "tool_authorization_mode_read_only".to_string(),
-                    reason: Some("当前会话处于只读模式（工作区查看），禁止执行写入与执行类操作。".to_string()),
-                };
-            }
-        }
-
         // PA-141：审批证据**仅**来自宿主注入的 `DispatchContext`；
         // `final_arguments`（模型可控）不参与审批判定（C-141-3）。
-        self.decide_with_context(
+        self.decide_with_policy(
             descriptor,
             context.session_id.as_deref(),
             context.workspace_root.as_deref(),
             context.tool_authorization_mode.as_deref(),
             final_arguments,
             context.harness_mode,
+            context.execution_policy.as_ref(),
+            context.host_control_available,
         )
     }
 }

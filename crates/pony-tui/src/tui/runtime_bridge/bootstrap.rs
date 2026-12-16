@@ -178,9 +178,11 @@ pub(crate) fn audit_ask_bootstrap(control_plane: &HostControlPlane, session_id: 
         );
         return;
     };
+    let execution_policy = pony_agent_core::execution_policy::ExecutionPolicy::interactive_default();
     let context = pony_agent_core::agent::dispatcher::DispatchContext {
         session_id: Some(session_id.to_string()),
-        host_control_available: true,
+        host_control_available: execution_policy.is_interactive(),
+        execution_policy: Some(execution_policy),
         ..Default::default()
     };
     let outcome = control_plane.ask_dispatcher.dispatch_governed(

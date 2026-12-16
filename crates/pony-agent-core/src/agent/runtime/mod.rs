@@ -218,6 +218,8 @@ pub struct AgentRuntime {
     /// 之所以是 `Option`：`AgentRuntime` 的构造路径（含子智能体/队友的独立 runtime）
     /// 不都持有控制面，未接线时必须与接线前逐字等价，而不是伪造一个空注册表。
     model_selection: Option<Arc<crate::agent::model_selection::SessionModelSelectionRegistry>>,
+    /// Wave 1a：显式注入的执行策略上限（`None` = 未显式配置，由当轮 `tool_authorization_mode` 决定 profile，保持既有宿主兼容）。
+    execution_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
 }
 
 impl AgentRuntime {
@@ -225,7 +227,13 @@ impl AgentRuntime {
         DesktopRuntimePreset::build()
     }
 
+    /// 当前运行时显式注入的执行策略（Wave 1a）。
+    pub fn execution_policy(&self) -> Option<&pony_protocol::execution_policy::ExecutionPolicy> {
+        self.execution_policy.as_ref()
+    }
+
     /// 当前 workspace root（PA-078 宿主 `get_workspace_root` 读取）。
+
     pub fn workspace_root(&self) -> Option<&str> {
         self.workspace_root.as_deref()
     }
@@ -309,6 +317,7 @@ impl AgentRuntime {
             max_tokens: None,
             sanitize_env: false,
             model_selection: None,
+            execution_policy: None,
         }
     }
 
@@ -546,30 +555,57 @@ impl AgentRuntime {
                 crate::agent::dispatcher::TurnKind::DirectHuman
             }
         });
-        let dispatch_context = DispatchContext {
-            session_id: input.session_id.clone(),
-            run_id: facts.run_id.clone(),
-            turn_id: facts.turn_id.clone(),
-            workspace_root: resolved_workspace_root,
-            host_control_available: true,
-            tool_authorization_mode: input.tool_authorization_mode.clone(),
-            turn_cancellation: self.turn_cancellation.clone(),
-            steer_signal: None,
-            // B161：生产注入 ACP 权限 handler（Ask 面板往返入口）。
-            // 不预造 authorization：`ControlRequestAuthorization::for_request(pending, answer)`
-            // 是 per-request 事实，由宿主在消费时派生；handler 只持 dispatcher。
-            acp_permission: self.governed_dispatcher().map(|dispatcher| {
+        let mode_profile = input
+            .tool_authorization_mode
+            .as_deref()
+            .and_then(pony_protocol::execution_policy::PermissionProfile::from_authorization_mode);
+        let effective_policy = match &self.execution_policy {
+            Some(runtime_policy) => {
+                let mut narrowed = runtime_policy.clone();
+                if let Some(p) = mode_profile {
+                    narrowed.profile = narrowed.profile.narrow(p);
+                }
+                narrowed
+            }
+            None => {
+                let mut policy = pony_protocol::execution_policy::ExecutionPolicy::interactive_default();
+                if let Some(p) = mode_profile {
+                    policy.profile = p;
+                }
+                policy
+            }
+        };
+        let host_control_available = effective_policy.is_interactive();
+        let acp_permission = if host_control_available {
+            self.governed_dispatcher().map(|dispatcher| {
                 Arc::new(
                     crate::acp::session::DispatcherPermissionHandler::without_pinned_authorization(
                         dispatcher,
                     ),
                 ) as Arc<dyn crate::acp::client::PermissionHandler>
-            }),
+            })
+        } else {
+            Some(
+                Arc::new(pony_protocol::acp_protocol::FailClosedPermissionHandler)
+                    as Arc<dyn crate::acp::client::PermissionHandler>,
+            )
+        };
+        let dispatch_context = DispatchContext {
+            session_id: input.session_id.clone(),
+            run_id: facts.run_id.clone(),
+            turn_id: facts.turn_id.clone(),
+            workspace_root: resolved_workspace_root,
+            host_control_available,
+            tool_authorization_mode: input.tool_authorization_mode.clone(),
+            turn_cancellation: self.turn_cancellation.clone(),
+            steer_signal: None,
+            acp_permission,
             turn_kind,
             allowed_write_scopes: self.allowed_write_scopes.clone(),
             sanitize_env: self.sanitize_env,
             harness_mode: crate::agent::minimal_mode::resolve_turn_harness_mode(input.session_id.as_deref(), input.harness_mode),
             vision_input_support: pony_protocol::harness_mode::VisionInputSupport::from(self.resolve_provider(input).supports_image_input()),
+            execution_policy: Some(effective_policy),
         };
         #[cfg(test)]
         record_observed_dispatch_turn_kind(

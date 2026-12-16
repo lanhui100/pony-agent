@@ -1242,3 +1242,16 @@ mod tests {
 pub trait PermissionHandler: Send + Sync + std::fmt::Debug {
     fn decide(&self, request: &RequestPermissionRequest) -> RequestPermissionResponse;
 }
+
+/// 非交互宿主专用 ACP 权限应答器（Wave 1a）：
+/// 立即以 `RequestPermissionOutcome::Cancelled` fail-closed，绝不写 `PendingControlRequest` 也不轮询等待。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FailClosedPermissionHandler;
+
+impl PermissionHandler for FailClosedPermissionHandler {
+    fn decide(&self, _request: &RequestPermissionRequest) -> RequestPermissionResponse {
+        RequestPermissionResponse {
+            outcome: RequestPermissionOutcome::Cancelled,
+        }
+    }
+}

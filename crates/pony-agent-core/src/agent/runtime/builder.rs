@@ -24,6 +24,7 @@ pub struct AgentRuntimeBuilder {
     max_tool_followups: Option<usize>,
     max_tokens: Option<u64>,
     sanitize_env: bool,
+    execution_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
 }
 
 
@@ -50,6 +51,7 @@ impl AgentRuntimeBuilder {
             max_tool_followups: None,
             max_tokens: None,
             sanitize_env: false,
+            execution_policy: None,
         }
     }
 
@@ -186,6 +188,16 @@ impl AgentRuntimeBuilder {
         self
     }
 
+    /// Wave 1a：显式注入统一执行策略契约（缺省为 `None`，未注入时由单轮 `tool_authorization_mode` 决定 `profile` 且按交互态运行）。
+    #[must_use]
+    pub fn execution_policy(
+        mut self,
+        policy: pony_protocol::execution_policy::ExecutionPolicy,
+    ) -> Self {
+        self.execution_policy = Some(policy);
+        self
+    }
+
     #[must_use]
     pub fn enable_env_sanitization(mut self) -> Self {
         self.sanitize_env = true;
@@ -259,6 +271,7 @@ impl AgentRuntimeBuilder {
         runtime.max_tool_followups = self.max_tool_followups;
         runtime.max_tokens = self.max_tokens;
         runtime.sanitize_env = self.sanitize_env;
+        runtime.execution_policy = self.execution_policy;
         runtime
     }
 }
