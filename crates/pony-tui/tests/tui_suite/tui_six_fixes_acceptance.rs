@@ -674,6 +674,11 @@ fn smart_route_view_ctrl_d_sets_target_provider_default_and_enter_updates_window
     state.model_panel_filter = tui::ModelPanelFilter::SmartRoute;
     state.selected_model_index = 0;
     assert!(state.select_current_model().is_none());
+    assert_eq!(
+        state.mode,
+        tui::InteractionMode::SelectingModel,
+        "空视图按 Enter 不得关闭模型选择面板"
+    );
 
     let _ = std::fs::remove_file(&path);
 }
@@ -806,6 +811,125 @@ fn model_panel_ctrl_t_does_not_cycle_tier_or_write_disk() {
         store.load_view().providers[0].models[0].tier,
         None,
         "Ctrl+T 不得修改模型 declared_tier"
+    );
+
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn tab_view_switch_preserves_selected_model_anchor() {
+    // 两个 provider 暴露同名 model id：锚点必须按 (provider_id, id) 复合键保持身份，
+    // 否则切到 All / Preferred 会漂移到列表里另一个 provider 的同名模型（空洞测试防线）。
+    let mut state = tui::TuiState::default();
+    state.current_provider_id = "prov-a".to_string();
+    let mut item_a = model("shared-model", "Model A");
+    item_a.provider_id = "prov-a".to_string();
+    let mut item_b = model("shared-model", "Model B");
+    item_b.provider_id = "prov-b".to_string();
+    // All/Preferred 列表里 prov-b 在前（若退化为仅按 id 匹配会漂到 prov-b）
+    state.model_list = vec![item_b.clone(), item_a.clone()];
+    state.smart_route_items = vec![item_b, item_a];
+    state.preferred_model_ids = vec!["shared-model".to_string()];
+    state.model_panel_filter = tui::ModelPanelFilter::SmartRoute;
+    // SmartRoute 视图下标 1 = Model A (prov-a)
+    state.selected_model_index = 1;
+
+    state.cycle_model_panel_filter();
+    assert_eq!(state.model_panel_filter, tui::ModelPanelFilter::All);
+    let current = tui::model_panel_item_at(&state, state.selected_model_index)
+        .expect("切换视图后仍应有选中项");
+    assert_eq!(current.id, "shared-model");
+    assert_eq!(current.provider_id, "prov-a", "All 视图重锚必须保留 provider 身份");
+
+    state.cycle_model_panel_filter();
+    assert_eq!(state.model_panel_filter, tui::ModelPanelFilter::Preferred);
+    let current = tui::model_panel_item_at(&state, state.selected_model_index)
+        .expect("切到 Preferred 后仍应有选中项");
+    assert_eq!(current.provider_id, "prov-a", "Preferred 视图重锚必须保留 provider 身份");
+
+    state.cycle_model_panel_filter();
+    assert_eq!(state.model_panel_filter, tui::ModelPanelFilter::SmartRoute);
+    let current = tui::model_panel_item_at(&state, state.selected_model_index)
+        .expect("切回 SmartRoute 后仍应有选中项");
+    assert_eq!(current.provider_id, "prov-a");
+    assert_eq!(current.id, "shared-model");
+}
+
+
+#[test]
+fn model_panel_ctrl_p_bypasses_global_permission_shortcut_and_toggles_smart_route() {
+    assert!(
+        !tui::should_handle_global_permission_shortcut(
+            &tui::InteractionMode::SelectingModel,
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL,
+        ),
+        "模型面板内 Ctrl+P 不得被全局权限切换快捷键拦截"
+    );
+    assert!(
+        tui::should_handle_global_permission_shortcut(
+            &tui::InteractionMode::Normal,
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL,
+        ),
+        "Normal 模式下 Ctrl+P 仍应触发权限模式轮转"
+    );
+
+    let path = std::env::temp_dir().join(format!(
+        "pony-tui-ctrl-p-smart-route-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let store = seed_test_registry(&path);
+
+    let mut state = tui::TuiState::default();
+    state.current_provider_id = "provider-test".to_string();
+    state.model_list = tui::model_items_for_provider(&store, "provider-test");
+    state.mode = tui::InteractionMode::SelectingModel;
+    state.selected_model_index = 0;
+
+    // 按 Ctrl+P 加入智选，状态提示与智选列表同步更新
+    assert!(tui::apply_model_panel_shortcut(
+        &mut state,
+        &key(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &store,
+    ));
+    assert!(
+        state.status_text.contains("已加入智选"),
+        "应提示已加入智选，实际：{:?}",
+        state.status_text
+    );
+    assert!(
+        state
+            .delegation_pool
+            .iter()
+            .any(|id| id == "provider-test/alpha"),
+        "delegation_pool 应包含 provider-test/alpha：{:?}",
+        state.delegation_pool
+    );
+    assert_eq!(state.smart_route_items.len(), 1);
+
+    // 渲染模型面板帧，列表行必须出现「智选」徽章
+    let backend = ratatui::backend::TestBackend::new(100, 26);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| tui::ui(frame, &mut state))
+        .expect("draw");
+    let buf = terminal.backend().buffer();
+    let mut lines: Vec<String> = Vec::new();
+    for y in 0..buf.area.height {
+        let mut line = String::new();
+        for x in 0..buf.area.width {
+            let sym = buf[(x, y)].symbol();
+            if sym != " " {
+                line.push_str(sym);
+            }
+        }
+        lines.push(line);
+    }
+    assert!(
+        lines.iter().any(|l| l.contains("ModelAlpha") && l.contains("智选")),
+        "Model Alpha 列表行应渲染「智选」标识：{lines:#?}"
     );
 
     let _ = std::fs::remove_file(&path);

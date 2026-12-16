@@ -4,7 +4,7 @@ name: PR Review & Redline Gate
 # PR 无法靠修改 workflow 自身来绕过审核或伪造自动合并。
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
   group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
@@ -25,11 +25,21 @@ jobs:
       redline_hit: ${{ steps.check.outputs.redline_hit }}
       redline_count: ${{ steps.check.outputs.redline_count }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout PR head (isolated subdirectory, no persisted credentials)
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: pr-head
           fetch-depth: 0
           persist-credentials: false
+      - name: Assert workspace root has no PR files
+        run: |
+          set -euo pipefail
+          if [ -e "$GITHUB_WORKSPACE/.cargo/config.toml" ] || [ -e "$GITHUB_WORKSPACE/.cargo" ]; then
+            echo "::error::工作区根目录不得存在 PR 检出文件或 .cargo 配置。"
+            exit 1
+          fi
+          test ! -e "$GITHUB_WORKSPACE/.cargo/config.toml"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -40,27 +50,103 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
           # 审核脚本与红线规则一律从受信 base 提交读取；缺失即 Fail-Closed，绝不回退到 PR 工作区文件。
           TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
           mkdir -p "$TRUSTED_DIR"
-          if ! git cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+          if ! git -C "$PR_HEAD_WS" cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
             echo "::error::受信 base 提交缺少 scripts/pr-review.mjs（fail-closed：禁止回退 PR 工作区脚本）。"
             exit 1
           fi
-          if ! git cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
+          if ! git -C "$PR_HEAD_WS" cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
             echo "::error::受信 base 提交缺少 .github/redline-paths.txt（fail-closed）。"
             exit 1
           fi
-          git show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
-          git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
+          git -C "$PR_HEAD_WS" show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+          git -C "$PR_HEAD_WS" show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
           node "$TRUSTED_DIR/pr-review.mjs" \
             --check-redline-only \
             --base "$PR_BASE_SHA" \
             --head "$PR_HEAD_SHA" \
+            --workspace "$PR_HEAD_WS" \
             --redline-file "$TRUSTED_DIR/redline-paths.txt" \
             --github-output "$GITHUB_OUTPUT"
-      # 红线路径仅作 Pony Agent Review 的重点核查提示（见 .github/redline-paths.txt），
-      # 不再打 needs-human-approval 标签，审核通过后直接自动 Squash 合并。
+      # 命中红线路径时，Pony Agent Review 会输出 merge_decision=needs_human_approval，
+      # 阻断自动合并并要求人工确认合并（见 .github/redline-paths.txt）。
+
+  review-scope:
+    name: Review Scope (docs-only skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      needs_review: ${{ steps.scope.outputs.needs_review }}
+      scope_reason: ${{ steps.scope.outputs.scope_reason }}
+    steps:
+      # pull_request_target 下默认检出的是 base；判定要比对 PR 的实际改动，
+      # 故显式检出 head，且不保留凭据（只读用途）。
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 变更面判定（复用 ci-scope，不另写文档白名单）
+        id: scope
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # 判定脚本一律从**受信 base** 读取（与 redline-gate 同款理由）：否则本 PR 改
+          # scripts/ci-scope.mjs 就能让自己跳过审查。缺失即 fail-closed，绝不回退 PR 工作区副本。
+          TRUSTED_DIR="$RUNNER_TEMP/trusted-review-scope"
+          mkdir -p "$TRUSTED_DIR"
+          if ! git cat-file -e "${PR_BASE_SHA}:scripts/ci-scope.mjs" 2>/dev/null; then
+            echo "::warning::受信 base 无 scripts/ci-scope.mjs，无法判定变更面，按 fail-closed 照常审查"
+            echo "needs_review=true" >> "$GITHUB_OUTPUT"
+            echo "scope_reason=trusted-base-missing" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Review Scope"
+              echo ""
+              echo "受信 base 缺少 \`scripts/ci-scope.mjs\` ⇒ fail-closed：照常审查。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git show "${PR_BASE_SHA}:scripts/ci-scope.mjs" > "$TRUSTED_DIR/ci-scope.mjs"
+          SCOPE_SCRIPT="$TRUSTED_DIR/ci-scope.mjs"
+          # ci-scope 恒 exit 0，异常已内部降级为 needs_review=true（fail-safe）。
+          # 但受信 base 版脚本可能**还没有** needs_review 字段（本规则上线时正是此状态）：
+          # 那就不写该键。故先在独立文件里判定「键在不在」，缺失即补 true——
+          # 绝不能把「读不到判定」读成「不需要审」。
+          SCOPE_OUT="$RUNNER_TEMP/review-scope.out"
+          node "$SCOPE_SCRIPT" --base "$PR_BASE_SHA" --head "$PR_HEAD_SHA" > "$SCOPE_OUT"
+          cat "$SCOPE_OUT" >> "$GITHUB_OUTPUT"
+          if ! grep -q '^needs_review=' "$SCOPE_OUT"; then
+            echo "::warning::受信 base 版 ci-scope 未输出 needs_review（旧版本），按 fail-closed 处理：照常审查"
+            echo "needs_review=true" >> "$GITHUB_OUTPUT"
+          fi
+          # 可观测：把结论写进 job summary。scope_reason 描述的是 Rust/前端编译面
+          # （与 needs_rust/needs_frontend 同轴），与 needs_review 正交
+          # （`.agents/skills/*.md` 会是 scope_reason=docs-only 但 needs_review=true），故分开陈述。
+          {
+            echo "### Review Scope"
+            echo ""
+            echo "\`\`\`"
+            cat "$SCOPE_OUT"
+            echo "\`\`\`"
+            echo ""
+            if grep -qx 'needs_review=false' "$SCOPE_OUT"; then
+              echo "- 是否运行 LLM 审查：**跳过**（改动全落在纯文案面）"
+            else
+              echo "- 是否运行 LLM 审查：**运行**"
+            fi
+            echo "- 注：\`scope_reason\` 只描述 Rust/前端编译面，与审查面正交。"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   revoke-auto-merge:
     name: Revoke Stale Auto-Merge
@@ -78,20 +164,62 @@ jobs:
         run: |
           set -euo pipefail
           # 新提交推上来先撤销旧 auto-merge，避免「上次 PASS 已武装、本次审核失败仍被合并」。
-          if ! gh pr merge "$PR_URL" --disable-auto; then
-            echo "::warning::未能撤销 auto-merge（可能尚未启用）；继续执行审核。"
+          if ! auto_enabled="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"; then
+            echo "::error::查询 PR autoMergeRequest 状态失败（fail-closed：拒绝在不确定状态下继续放行）。"
+            exit 1
           fi
+          if [ "$auto_enabled" = "false" ]; then
+            echo "PR 未启用 auto-merge，无需撤销。"
+            exit 0
+          fi
+          if [ "$auto_enabled" != "true" ]; then
+            echo "::error::查询 PR autoMergeRequest 返回意外值 '${auto_enabled}'（fail-closed）。"
+            exit 1
+          fi
+          delays=(2 4)
+          for attempt in 1 2 3; do
+            if gh pr merge "$PR_URL" --disable-auto; then
+              echo "已撤销既有 auto-merge（第 ${attempt}/3 次尝试）。"
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              delay="${delays[$((attempt - 1))]}"
+              echo "::warning::第 ${attempt}/3 次撤销 auto-merge 失败，${delay}s 后重试..."
+              sleep "$delay"
+            fi
+          done
+          echo "::error::连续 3 次撤销既有 auto-merge 均失败（fail-closed）。"
+          exit 1
 
   ponycli-review:
     name: Pony Agent Review
-    needs: redline-gate
+    needs: [redline-gate, review-scope]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
       contents: read
       issues: write
-    # 仅在同仓 PR 上运行（fork PR 无 secrets 权限）；secrets 校验在 step env 内完成
-    if: github.event.pull_request.head.repo.full_name == github.repository
+      # 发布审核结论评论走 PR issue-comments，缺 pull-requests: write 会 403 Resource not accessible by integration
+      pull-requests: write
+    outputs:
+      merge_decision: ${{ steps.review.outputs.merge_decision }}
+      reviewed_head: ${{ steps.review.outputs.reviewed_head }}
+    # 条件（任一成立即审查）：
+    #   0) `!cancelled()` 必须显式写：不含状态函数的 job `if` 会被 GitHub 隐式套一层
+    #      `success()`，那样 needs.review-scope 一失败本 job 就被 skip，下面那些兜底分支
+    #      根本不会执行（fail-closed 变 fail-skip）；
+    #   1) 仅同仓 PR（fork PR 无 secrets 权限）；secrets 校验在 step env 内完成；
+    #   2) **只有显式 `needs_review == 'false'` 才跳过**——空串/键缺失/拼写漂移一律照审，
+    #      因为受信 base 版 ci-scope 可能还没有该字段（本规则上线时正是此状态）；
+    #   3) 红线命中时照旧审查：命中红线即使审核 PASS 也会判定 needs_human_approval（阻断自动合并），
+    #      且 LLM 审查仍作为重点核查把关。
+    if: |
+      !cancelled() &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (needs.review-scope.result != 'success' ||
+       needs.redline-gate.result != 'success' ||
+       needs.review-scope.outputs.needs_review != 'false' ||
+       needs.redline-gate.outputs.redline_hit == 'true')
     steps:
       - name: Check gateway secrets availability (fail-closed)
         id: secrets_check
@@ -116,21 +244,35 @@ jobs:
             echo "::error::Missing required repository secret(s): ${missing[*]}. Blocking merge (fail-closed) instead of skipping Pony Agent Review."
             exit 1
           fi
-      - name: Checkout PR head (read-only review target, no persisted credentials)
+      - name: Checkout PR head (isolated subdirectory, no persisted credentials)
         if: steps.secrets_check.outputs.configured == 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: pr-head
           fetch-depth: 0
           persist-credentials: false
-      - name: Checkout trusted base (review runner source)
+      - name: Checkout trusted base (isolated review runner & workspace)
         if: steps.secrets_check.outputs.configured == 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
+          # actions/checkout 只允许检出到 workspace 之内（检出到 $RUNNER_TEMP 会直接报
+          # "Repository path ... is not under ..." 并 fail-closed）。隔离不靠路径在不在
+          # workspace 内，而靠：PR head 一律检出到 pr-head/ 子目录 + 断言 workspace 根
+          # 不存在 PR 文件与 .cargo 配置，故 cargo 从 trusted-base 向上读不到不可信配置。
           path: trusted-base
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
+      - name: Assert workspace root has no PR files (cargo config isolation)
+        if: steps.secrets_check.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          if [ -e "$GITHUB_WORKSPACE/.cargo/config.toml" ] || [ -e "$GITHUB_WORKSPACE/.cargo" ]; then
+            echo "::error::工作区根目录不得存在 PR 检出文件或 .cargo 配置（防止 trusted-base cargo build 继承不可信配置）。"
+            exit 1
+          fi
+          test ! -e "$GITHUB_WORKSPACE/.cargo/config.toml"
       - uses: actions/setup-node@v4
         if: steps.secrets_check.outputs.configured == 'true'
         with:
@@ -145,7 +287,22 @@ jobs:
       - name: Build ponycli from trusted base (Pony Agent Review runner)
         if: steps.secrets_check.outputs.configured == 'true'
         working-directory: trusted-base
-        run: cargo build -p pony-cli --bin ponycli
+        run: |
+          set -euo pipefail
+          # 纵深防御：受信 base 必须是 workspace 的子目录（不是根），且 workspace 根不得存在
+          # PR 可写的 .cargo/config.toml —— cargo 会沿父目录向上读取它。
+          case "$PWD" in
+            "$GITHUB_WORKSPACE"/?*) ;;
+            *)
+              echo "::error::受信 base 检出目录非法（fail-closed）。"
+              exit 1
+              ;;
+          esac
+          if [ -e "$GITHUB_WORKSPACE/.cargo/config.toml" ] || [ -e "$GITHUB_WORKSPACE/.cargo" ]; then
+            echo "::error::workspace 根存在 .cargo 配置（fail-closed：cargo 会读到不可信配置）。"
+            exit 1
+          fi
+          cargo build -p pony-cli --bin ponycli
       - name: Run Pony Agent Review (ponyllm / deepseek-free)
         id: review
         if: steps.secrets_check.outputs.configured == 'true'
@@ -159,26 +316,46 @@ jobs:
           PONY_REVIEW_MODEL: ${{ vars.PONY_REVIEW_MODEL || 'deepseek-free' }}
         run: |
           set -euo pipefail
+          TRUSTED_WS="$GITHUB_WORKSPACE/trusted-base"
+          PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
+          # 将 PR head 对象导入受信 base 对象库（不将 PR 文件检出到 trusted-base 工作树）
+          if ! actual_head="$(git -C "$PR_HEAD_WS" rev-parse HEAD)" || [ "$actual_head" != "$PR_HEAD_SHA" ]; then
+            echo "::error::pr-head 目录 HEAD (${actual_head:-<empty>}) 与预期 PR_HEAD_SHA (${PR_HEAD_SHA}) 不一致（fail-closed）。"
+            exit 1
+          fi
+          if ! git -C "$TRUSTED_WS" fetch --no-tags "$PR_HEAD_WS" HEAD; then
+            echo "::error::无法从隔离目录 pr-head 导入 PR head 对象 ${PR_HEAD_SHA} 到 trusted-base（fail-closed）。"
+            exit 1
+          fi
+          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::导入后 trusted-base 仍缺少 PR head 提交对象 ${PR_HEAD_SHA}（fail-closed）。"
+            exit 1
+          fi
+          if ! git -C "$TRUSTED_WS" merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA" >/dev/null 2>&1; then
+            echo "::error::trusted-base 对象库无法计算 ${PR_BASE_SHA} 与 ${PR_HEAD_SHA} 的 merge-base（fail-closed）。"
+            exit 1
+          fi
           TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
           mkdir -p "$TRUSTED_DIR"
-          if ! git cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
             echo "::error::受信 base 提交缺少 scripts/pr-review.mjs（fail-closed：禁止回退 PR 工作区脚本）。"
             exit 1
           fi
-          if ! git cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
+          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
             echo "::error::受信 base 提交缺少 .github/redline-paths.txt（fail-closed）。"
             exit 1
           fi
-          git show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
-          git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
+          git -C "$TRUSTED_WS" show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+          git -C "$TRUSTED_WS" show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
           set +e
           node "$TRUSTED_DIR/pr-review.mjs" \
             --base "$PR_BASE_SHA" \
             --head "$PR_HEAD_SHA" \
-            --workspace "$GITHUB_WORKSPACE" \
+            --workspace "$TRUSTED_WS" \
             --redline-file "$TRUSTED_DIR/redline-paths.txt" \
-            --ponycli-bin "$GITHUB_WORKSPACE/trusted-base/target/debug/ponycli" \
+            --ponycli-bin "$TRUSTED_WS/target/debug/ponycli" \
             --timeout-secs 1800 \
+            --github-output "$GITHUB_OUTPUT" \
             --out-json "$RUNNER_TEMP/pr-review-result.json" \
             --out-markdown "$RUNNER_TEMP/pr-review-comment.md"
           code=$?
@@ -214,11 +391,30 @@ jobs:
 
   auto-merge:
     name: Auto-Merge (Squash)
-    needs: [revoke-auto-merge, ponycli-review]
+    # redline-gate 也必须列进来：否则它红了本 job 仍可跑（见下方 if 里的显式成功的判定）。
+    needs: [revoke-auto-merge, redline-gate, review-scope, ponycli-review]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # 只消费受信审核结果；本 job 不检出、不执行任何 PR 代码。
-    if: github.event.pull_request.head.repo.full_name == github.repository && needs.ponycli-review.result == 'success'
+    #
+    # 这里**不能**用裸 `if:` 依赖 GitHub 的隐式 `success()` 来挡门禁失败：为了让「纯文案 PR
+    # 因跳过审查也能自动合并」成立，必须写状态函数，而一旦写了就丢掉了隐式 success()。
+    # 所以把「上游门禁必须成功」逐条显式写回来——否则 redline-gate / revoke-auto-merge
+    # 红着的时候本 job 照样 `gh pr merge --auto`，等于把 fail-closed 门禁改成 fail-open。
+    #
+    # 通过形态只有两种：
+    #   a) 审查真跑了且 PASS 且未命中红线（ponycli-review == 'success' && merge_decision == 'auto_merge'）；
+    #   b) 审查**因纯文案面被正当跳过**（ponycli-review == 'skipped' && review-scope 显式给出
+    #      needs_review == 'false' && redline-gate 显式给出 redline_hit == 'false'）。
+    #      命中红线时无论是否文案均由人工确认合并，不触发 auto-merge。
+    if: |
+      !cancelled() &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.redline-gate.result == 'success' &&
+      needs.revoke-auto-merge.result == 'success' &&
+      needs.review-scope.result == 'success' &&
+      ((needs.ponycli-review.result == 'success' && needs.ponycli-review.outputs.merge_decision == 'auto_merge') ||
+       (needs.ponycli-review.result == 'skipped' && needs.review-scope.outputs.needs_review == 'false' && needs.redline-gate.outputs.redline_hit == 'false'))
     permissions:
       contents: write
       pull-requests: write
@@ -227,11 +423,53 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          REVIEW_RESULT: ${{ needs.ponycli-review.result }}
+          REVIEWED_SHA: ${{ needs.ponycli-review.outputs.reviewed_head }}
+          NEEDS_REVIEW: ${{ needs.review-scope.outputs.needs_review }}
+          REDLINE_HIT: ${{ needs.redline-gate.outputs.redline_hit }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          # 审核通过即启用 GitHub auto-merge：等待 verify/governance/release-check 等全部必需检查通过后
-          # 由 GitHub 自动 Squash 合并并删除源分支，不绕过任何 CI 门禁，无需人工点 Merge。
-          if ! gh pr merge "$PR_URL" --squash --auto --delete-branch; then
-            echo "::error::Pony Agent Review 已通过，但启用自动合并失败；请确认仓库 Settings 已开启 Allow auto-merge。"
+          if ! is_draft="$(gh pr view "$PR_URL" --json isDraft --jq '.isDraft')"; then
+            echo "::error::查询 PR isDraft 状态失败（fail-closed）。"
+            exit 1
+          fi
+          if [ "$is_draft" = "true" ]; then
+            echo "PR 当前处于 Draft 状态，跳过启用 auto-merge；转为 Ready for review 后将由 ready_for_review 事件重新审核并武装。"
+            exit 0
+          fi
+          if [ "$is_draft" != "false" ]; then
+            echo "::error::查询 PR isDraft 返回意外值 '${is_draft}'（fail-closed）。"
+            exit 1
+          fi
+          if [ "$REVIEW_RESULT" = "success" ]; then
+            TARGET_SHA="$REVIEWED_SHA"
+            if [ -z "$TARGET_SHA" ]; then
+              echo "::error::缺少受信审核产出的 reviewed_head SHA（fail-closed）。"
+              exit 1
+            fi
+          elif [ "$REVIEW_RESULT" = "skipped" ] && [ "$NEEDS_REVIEW" = "false" ] && [ "$REDLINE_HIT" = "false" ]; then
+            TARGET_SHA="$EVENT_HEAD_SHA"
+            if [ -z "$TARGET_SHA" ]; then
+              echo "::error::纯文案跳过路径缺少事件 head SHA（fail-closed）。"
+              exit 1
+            fi
+          else
+            echo "::error::非法的审核状态组合（review=${REVIEW_RESULT}, needs_review=${NEEDS_REVIEW}, redline=${REDLINE_HIT}，fail-closed）。"
+            exit 1
+          fi
+          if ! current_sha="$(gh pr view "$PR_URL" --json headRefOid --jq '.headRefOid')"; then
+            echo "::error::查询 PR 当前 headRefOid 失败（fail-closed）。"
+            exit 1
+          fi
+          if [ "$current_sha" != "$TARGET_SHA" ]; then
+            echo "::error::PR 当前 head (${current_sha}) 与目标锁定提交 (${TARGET_SHA}) 不一致，拒绝启用 auto-merge（fail-closed）。"
+            exit 1
+          fi
+          # 审核通过（或纯文案正当跳过）、未命中红线且 head SHA 一致即启用 GitHub auto-merge（锁定目标 head SHA）：
+          # 等待 verify/governance/release-check 等全部必需检查通过后由 GitHub 自动 Squash 合并并删除源分支，
+          # 不绕过任何 CI 门禁，无需人工点 Merge。
+          if ! gh pr merge "$PR_URL" --squash --auto --delete-branch --match-head-commit "$TARGET_SHA"; then
+            echo "::error::启用自动合并失败；请确认仓库 Settings 已开启 Allow auto-merge。"
             exit 1
           fi

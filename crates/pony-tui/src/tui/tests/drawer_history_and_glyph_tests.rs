@@ -277,6 +277,7 @@ fn completed_drawer_state(tab: task_center::TaskCenterTab) -> TuiState {
                 started_at_ms: 0,
                 finished_at_ms: None,
                 error: None,
+                model: None,
             }];
             state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
                 target: "executor-glyph".to_string(),
@@ -286,6 +287,9 @@ fn completed_drawer_state(tab: task_center::TaskCenterTab) -> TuiState {
                 pending_inbox: 0,
                 driving: false,
                 session_id: Some("teammate-session-glyph".to_string()),
+                model: None,
+                started_at_ms: None,
+                finished_at_ms: None,
             }]));
         }
         task_center::TaskCenterTab::Jobs => {

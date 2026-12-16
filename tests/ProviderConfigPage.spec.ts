@@ -730,4 +730,45 @@ describe("ProviderConfigPage hierarchical layout (ADR 0013)", () => {
     const updated = store.registry?.providers[0]?.models.find((m) => m.id === "model-a1");
     expect(updated?.note).toBe("🚀 前端与样式强，响应快");
   });
+
+  it("rejects saving model note longer than 60 code points instead of silently truncating", async () => {
+    seedRegistry();
+    const wrapper = await mountProviderPage();
+
+    await wrapper.get('[data-testid="model-row-edit-model-a1"]').trigger("click");
+    const noteInput = wrapper.get('[data-testid="model-note-input-edit"]');
+    await noteInput.setValue("测".repeat(61));
+    await wrapper.get('[data-testid="model-edit-save-model-a1"]').trigger("click");
+    await Promise.resolve();
+
+    const store = useProviderStore();
+    const updated = store.registry?.providers[0]?.models.find((m) => m.id === "model-a1");
+    expect(updated?.note ?? null).toBeNull();
+    expect(wrapper.get('[data-testid="provider-toast"]').text()).toContain(
+      "简短备注最多 60 个字符，请裁剪后再保存",
+    );
+  });
+
+  it("shows legacy providerName/model aliases in Smart Route overview and allows removal", async () => {
+    seedRegistry();
+    const store = useProviderStore();
+    // legacy 别名：用 provider.name（Alpha）而非 provider.id 记录，总览必须与模型行判定一致
+    store.delegationPool = ["Alpha/model-a1"];
+    if (store.registry) {
+      store.registry.delegationPool = [...store.delegationPool];
+    }
+    const wrapper = await mountProviderPage();
+
+    await wrapper.get('[data-testid="smart-route-overview-toggle"]').trigger("click");
+    const panel = wrapper.get('[data-testid="smart-route-overview-panel"]');
+    expect(panel.text()).toContain("Alpha One");
+
+    await panel.get("button").trigger("click");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(useProviderStore().delegationPool).toEqual([]);
+    expect(wrapper.get('[data-testid="model-row-pool-model-a1"]').attributes("aria-pressed")).toBe(
+      "false",
+    );
+  });
 });

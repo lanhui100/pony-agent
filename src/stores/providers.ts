@@ -511,13 +511,30 @@ export function normalizeModelTier(
 
 export const MODEL_NOTE_MAX_CHARS = 60;
 
+// 剔除非空白控制字符（Cc）与不可见 Unicode 格式/双向控制字符（Cf 等），与 Rust `normalize_model_note` 保持 1:1 一致：
+// Cc(非空白): U+0000..U+0008, U+000E..U+001F, U+007F..U+0084, U+0086..U+009F
+// Cf/格式符: U+00AD, U+061C, U+180E, U+200B..U+200F, U+202A..U+202E, U+2060..U+2064, U+2066..U+206F, U+FEFF, U+FFF9..U+FFFB
+const STRIPPED_MODEL_NOTE_CHARS_RE =
+  /[\u0000-\u0008\u000E-\u001F\u007F-\u0084\u0086-\u009F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF\uFFF9-\uFFFB]/g;
+
+const SMALL_PARAM_TOKEN_RE = /^(\d+(?:\.\d+)?)b$/;
+
+function isSmallParamToken(token: string): boolean {
+  const match = SMALL_PARAM_TOKEN_RE.exec(token);
+  if (!match) {
+    return false;
+  }
+  const value = Number(match[1]);
+  return Number.isFinite(value) && value > 0 && value <= 8.0;
+}
+
 export function normalizeModelNote(note: unknown): string | null {
   if (typeof note !== "string") {
     return null;
   }
-  // 剔除非空白控制字符（与 Rust normalize_model_note 保持一致）
-  const sanitized = note.replace(/[\u0000-\u0008\u000E-\u001F\u007F-\u0084\u0086-\u009F]/g, "");
-  const collapsed = sanitized.trim().replace(/\s+/g, " ");
+  const sanitized = note.replace(STRIPPED_MODEL_NOTE_CHARS_RE, "");
+  // 显式将 U+0085 (NEL) 按空白折叠，并在折叠后 trim，与 Rust `split_whitespace` 完全一致
+  const collapsed = sanitized.replace(/[\s\u0085]+/g, " ").trim();
   if (!collapsed) {
     return null;
   }
@@ -541,12 +558,22 @@ export function inferModelTier(model: string): ProviderModelTier | null {
         t === prefix ||
         (t.startsWith(prefix) && t.length > prefix.length && /^[0-9]+$/.test(t.slice(prefix.length))),
     );
-  const SMALL_PARAM_SIZES = new Set([
-    "0.5b", "1b", "1.5b", "1.7b", "2b", "2.7b", "3b", "3.8b", "4b", "7b", "8b",
-  ]);
-  const hasSmallParam = dotTokens.some((t) => SMALL_PARAM_SIZES.has(t));
+  const hasSmallParam = dotTokens.some(isSmallParamToken);
+  const isGptFamilyToken = (t: string) => t === "gpt" || t === "chatgpt";
   const hasGptMajor = (major: string) =>
-    tokens.some((t, idx) => t === "gpt" && tokens[idx + 1] === major);
+    tokens.some((t, idx) => {
+      if (!isGptFamilyToken(t)) {
+        return false;
+      }
+      const next = tokens[idx + 1];
+      if (!next) {
+        return false;
+      }
+      return (
+        next === major ||
+        (next.startsWith(major) && /^[a-z]/.test(next.slice(major.length)))
+      );
+    });
 
   const isLightCore =
     hasAny(["mini", "nano", "haiku", "lite", "small", "tiny", "instant", "air", "scout"]) ||
@@ -559,17 +586,20 @@ export function inferModelTier(model: string): ProviderModelTier | null {
     return "light";
   }
   if (
-    hasAny(["opus", "pro", "ultra", "max", "heavy", "o1", "o3", "o4", "codex"]) ||
+    hasAny(["opus", "pro", "ultra", "max", "heavy", "large", "o1", "o3", "o4", "codex"]) ||
     isReasoningFlag ||
     hasGptMajor("5") ||
-    segment.startsWith("gpt-5")
+    segment.startsWith("gpt-5") ||
+    segment.startsWith("chatgpt-5")
   ) {
     return "advanced";
   }
   if (
-    hasAny(["sonnet", "plus", "coder", "chat", "medium", "gpt4", "gpt4o"]) ||
+    hasAny(["sonnet", "plus", "coder", "chat", "medium", "gpt4", "gpt4o", "chatgpt4", "chatgpt4o"]) ||
     hasGptMajor("4") ||
     segment.startsWith("gpt-4") ||
+    segment.startsWith("chatgpt-4") ||
+    (tokens.some(isGptFamilyToken) && has("oss")) ||
     (hasFamily("deepseek") && hasAny(["v3", "v4", "v2"])) ||
     ["kimi", "glm", "doubao", "grok", "llama", "mistral", "qwen"].some((f) => hasFamily(f))
   ) {
@@ -884,8 +914,10 @@ type ProviderState = {
 function delegationPoolAliases(
   providerId: string,
   model: Pick<ProviderModelConfig, "id" | "model">,
+  providerName?: string,
 ): string[] {
   const pid = providerId.trim();
+  const pname = providerName?.trim() ?? "";
   const mid = model.id.trim();
   const mval = model.model.trim();
   const aliases = new Set<string>();
@@ -894,6 +926,12 @@ function delegationPoolAliases(
   }
   if (pid && mval) {
     aliases.add(`${pid}/${mval}`);
+  }
+  if (pname && mid) {
+    aliases.add(`${pname}/${mid}`);
+  }
+  if (pname && mval) {
+    aliases.add(`${pname}/${mval}`);
   }
   if (mid) {
     aliases.add(mid);
@@ -1021,15 +1059,17 @@ export const useProviderStore = defineStore("providers", {
     isInDelegationPool(
       providerId: string,
       model: Pick<ProviderModelConfig, "id" | "model">,
+      providerName?: string,
     ): boolean {
-      const aliases = delegationPoolAliases(providerId, model);
+      const aliases = delegationPoolAliases(providerId, model, providerName);
       return this.currentDelegationPool().some((entry) => aliases.includes(entry.trim()));
     },
     async toggleDelegationPool(
       providerId: string,
       model: Pick<ProviderModelConfig, "id" | "model">,
+      providerName?: string,
     ): Promise<boolean> {
-      const aliases = delegationPoolAliases(providerId, model);
+      const aliases = delegationPoolAliases(providerId, model, providerName);
       const currentPool = this.currentDelegationPool();
       const currentlyInPool = currentPool.some((entry) => aliases.includes(entry.trim()));
       const next = currentlyInPool

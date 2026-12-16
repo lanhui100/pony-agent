@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "verdict": "DEGRADED",
+  "audited_scopes": [
+    ".dev-team/contract-matrix-audit-p0-p2.md",
+    ".github/workflows/pr-review.yml",
+    "scripts/pr-review.mjs",
+    "crates/pony-protocol/src/delegation.rs",
+    "crates/pony-provider/src/delegation.rs",
+    "src/stores/providers.ts",
+    "crates/pony-tui/src/tui/model_panel.rs",
+    "crates/pony-tui/src/tui/model_window_editor.rs",
+    "src/components/provider-config/useProviderConfigEditor.ts"
+  ],
+  "findings": [],
+  "reviewer": {
+    "kind": "lead",
+    "session_id": "pa_01a27a67-3380-7c10-8cc9-b70e93279085",
+    "fresh_context": true
+  },
+  "executed_by": "pa_01a27a67-3380-7c10-8cc9-b70e93279085",
+  "reviewed_commit": "3c1991f4",
+  "attestation": {
+    "self_signed": true,
+    "degraded": true,
+    "note": "计划阶段方案对抗审查：独立子代理因上游 429 限流未能执行，由 Lead 在全新读取的审计结论与契约矩阵上自审；结论标 DEGRADED 不冒充独立审查。"
+  }
+}

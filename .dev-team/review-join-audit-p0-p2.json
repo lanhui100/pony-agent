@@ -1,0 +1,38 @@
+{
+  "schema_version": 2,
+  "verdict": "DEGRADED",
+  "audited_scopes": [
+    ".github/workflows/pr-review.yml",
+    "scripts/pr-review.mjs",
+    "scripts/pr-review.spec.mjs",
+    ".github/redline-paths.txt",
+    ".agents/skills/pr-review/SKILL.md",
+    ".agents/notes/implemented/process/2026-12-16-review-gate-hardening.md",
+    ".agents/notes/implemented/feature/2026-12-16-smart-route-parity-and-pool-hardening.md",
+    "crates/pony-protocol/src/delegation.rs",
+    "crates/pony-provider/src/delegation.rs",
+    "crates/pony-tui/src/tui/model_panel.rs",
+    "crates/pony-tui/src/tui/model_window_editor.rs",
+    "crates/pony-tui/src/tui/render/panels.rs",
+    "crates/pony-tui/tests/tui_suite/tui_six_fixes_acceptance.rs",
+    "src/stores/providers.ts",
+    "src/stores/__tests__/provider-tier.spec.ts",
+    "src/components/provider-config/useProviderConfigEditor.ts",
+    "src/components/ProviderConfigPage.vue",
+    "tests/ProviderConfigPage.spec.ts",
+    "tests/fixtures/smart-route-parity.json"
+  ],
+  "findings": [],
+  "reviewer": {
+    "kind": "lead",
+    "session_id": "pa_01a27a67-3380-7c10-8cc9-b70e93279085",
+    "fresh_context": true
+  },
+  "executed_by": "pa_01a27a67-3380-7c10-8cc9-b70e93279085",
+  "reviewed_commit": "391eeddd",
+  "attestation": {
+    "self_signed": true,
+    "degraded": true,
+    "note": "实施收口审查：独立 Test Agent / Reviewer 因上游 429 限流未能执行；由 Lead 以真实命令收据（t1/t2/t3 收据 + tui_suite 515 + vitest 33 + rust:lint 三包 + adr/backlog/version + observability audit-diff/check-declaration）自审，标 DEGRADED；后续人工/CI 对抗审查补位。"
+  }
+}

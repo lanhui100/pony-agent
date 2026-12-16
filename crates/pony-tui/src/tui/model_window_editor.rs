@@ -2,23 +2,23 @@
 //!
 //! ## 为什么需要它
 //!
-//! 上下文窗口、布尔能力与采样策略都是**逐模型配置**（`providers[].models[]`），
+//! 上下文窗口、多模态能力、最大输出与智选分层都是**逐模型配置**（`providers[].models[]`），
 //! 本编辑器提供 TUI 内直接编辑入口：
 //! - 上下文窗口（常用规格快选 + `200000` / `200K` / `1M` 手输，留空恢复跟随预设）
 //! - 多模态输入（图片 / 视频 / 音频）
-//! - 核心能力（工具 / 流式 / 推理）
 //! - 多模态输出（图片 / 视频 / 音频）
 //! - 最大输出（常用规格快选 + `8000` / `64K` 手输）
-//! - 采样温度（`←`/`→` 按 0.1 步进 + 手输 `0.0` ~ `2.0`）
+//! - 能力等级（智选分层：自动 / 轻量 / 标准 / 高阶）
+//! - 简短备注（≤60 字，注入智选上下文）
 //!
 //! ## 纪律
 //!
 //! - **写入走 `agent::model_window`**：定点改键，未声明的模型保持未声明（不会被
 //!   「保存一次就全部固化成默认值」）；本模块不碰 `save_view`。
 //! - **留空 / `-` = 恢复跟随预设**（删键），不是写 0、也不是写预设默认值。
-//! - **改布尔能力才落能力族**：预设分支会忽略声明布尔值，故仅当布尔能力与生效值
-//!   存在差异时切 `capabilityPreset=custom` 并显式落全部 9 项布尔能力；只改窗口 /
-//!   最大输出 / 采样温度时不固化 `custom`。
+//! - **改布尔能力才落能力族**：预设分支会忽略声明布尔值，故仅当多模态能力与生效值
+//!   存在差异时切 `capabilityPreset=custom` 并保留原有核心能力；只改窗口 / 最大输出 /
+//!   等级 / 备注时不固化 `custom`。
 //! - **失败不静默**：解析错误 / 未命中模型 / 落盘失败一律留在面板里显示，不关面板、不谎报成功。
 //! - 面板渲染只读 `state`（窗口与能力在列表构建时一次读盘），不在每帧访问文件系统。
 
@@ -27,23 +27,20 @@ use pony_agent_core::agent::config::{
     normalize_model_note, ModelTier, DEFAULT_CONTEXT_WINDOW_TOKENS, MODEL_NOTE_MAX_CHARS,
 };
 use pony_agent_core::agent::model_window::{
-    find_context_window, format_context_window, format_temperature, list_context_windows,
-    parse_context_window_input, parse_max_output_tokens_input, parse_temperature_input,
-    update_model_capabilities, ModelCapabilitiesPatch, ModelCapabilityFlags,
-    ModelCoreCapabilities, ModelInputCapabilities, ModelOutputCapabilities, CONTEXT_WINDOW_PRESETS,
-    MAX_OUTPUT_TOKEN_PRESETS, MAX_TEMPERATURE, MIN_TEMPERATURE, TEMPERATURE_STEP,
+    find_context_window, format_context_window, list_context_windows, parse_context_window_input,
+    parse_max_output_tokens_input, update_model_capabilities, ModelCapabilitiesPatch,
+    ModelCapabilityFlags, ModelCoreCapabilities, ModelInputCapabilities, ModelOutputCapabilities,
+    CONTEXT_WINDOW_PRESETS, MAX_OUTPUT_TOKEN_PRESETS,
 };
 
 /// 编辑器内的字段焦点（6 行依次切换）：
-/// 上下文窗口 → 多模态输入 → 核心能力 → 多模态输出 → 最大输出 → 采样温度。
+/// 上下文窗口 → 多模态输入 → 多模态输出 → 最大输出 → 能力等级 → 简短备注。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapabilityFocus {
     Window,
     Inputs,
-    Core,
     Outputs,
     MaxOutput,
-    Temperature,
     Tier,
     Note,
 }
@@ -52,11 +49,9 @@ impl CapabilityFocus {
     const fn next(self) -> Self {
         match self {
             Self::Window => Self::Inputs,
-            Self::Inputs => Self::Core,
-            Self::Core => Self::Outputs,
+            Self::Inputs => Self::Outputs,
             Self::Outputs => Self::MaxOutput,
-            Self::MaxOutput => Self::Temperature,
-            Self::Temperature => Self::Tier,
+            Self::MaxOutput => Self::Tier,
             Self::Tier => Self::Note,
             Self::Note => Self::Window,
         }
@@ -66,11 +61,9 @@ impl CapabilityFocus {
         match self {
             Self::Window => Self::Note,
             Self::Inputs => Self::Window,
-            Self::Core => Self::Inputs,
-            Self::Outputs => Self::Core,
+            Self::Outputs => Self::Inputs,
             Self::MaxOutput => Self::Outputs,
-            Self::Temperature => Self::MaxOutput,
-            Self::Tier => Self::Temperature,
+            Self::Tier => Self::MaxOutput,
             Self::Note => Self::Tier,
         }
     }
@@ -95,10 +88,8 @@ pub struct ModelWindowEditState {
     pub original_inputs: ModelInputCapabilities,
     /// 当前勾选的输入模态。
     pub inputs: ModelInputCapabilities,
-    /// 打开编辑器时的生效核心能力。
+    /// 打开编辑器时的生效核心能力（面板不编辑，保存多模态变更时原样保留）。
     pub original_core: ModelCoreCapabilities,
-    /// 当前勾选的核心能力。
-    pub core: ModelCoreCapabilities,
     /// 打开编辑器时的生效输出模态。
     pub original_outputs: ModelOutputCapabilities,
     /// 当前勾选的输出模态。
@@ -107,10 +98,6 @@ pub struct ModelWindowEditState {
     pub original_max_output_tokens: u32,
     /// 最大输出长度输入缓冲。
     pub max_output_buffer: String,
-    /// 打开编辑器时的采样温度。
-    pub original_temperature: f32,
-    /// 采样温度输入缓冲。
-    pub temperature_buffer: String,
     /// 打开编辑器时的显式等级声明。
     pub original_declared_tier: Option<ModelTier>,
     /// 当前选择的等级声明（`None` = 跟随预设推断）。
@@ -124,8 +111,6 @@ pub struct ModelWindowEditState {
     pub(crate) focus: CapabilityFocus,
     /// 输入模态焦点下高亮的项：0 图片 / 1 视频 / 2 音频。
     pub input_index: usize,
-    /// 核心能力焦点下高亮的项：0 工具 / 1 流式 / 2 推理。
-    pub core_index: usize,
     /// 输出模态焦点下高亮的项：0 图片 / 1 视频 / 2 音频。
     pub output_index: usize,
     /// 上次提交的错误（解析失败 / 未命中 / 落盘失败），成功提交时清空。
@@ -164,12 +149,6 @@ impl ModelWindowEditState {
             .unwrap_or(self.original_max_output_tokens)
     }
 
-    fn current_temperature(&self) -> f32 {
-        parse_temperature_input(&self.temperature_buffer)
-            .ok()
-            .unwrap_or(self.original_temperature)
-    }
-
     fn cycle_preset(&mut self, step: isize) {
         let next = next_preset_value(CONTEXT_WINDOW_PRESETS, self.current_window_tokens(), step);
         self.buffer = format_context_window(next);
@@ -186,25 +165,9 @@ impl ModelWindowEditState {
         self.error = None;
     }
 
-    fn step_temperature(&mut self, step: isize) {
-        let delta = if step < 0 {
-            -TEMPERATURE_STEP
-        } else {
-            TEMPERATURE_STEP
-        };
-        let next = ((self.current_temperature() + delta)
-            .clamp(MIN_TEMPERATURE, MAX_TEMPERATURE)
-            * 10.0)
-            .round()
-            / 10.0;
-        self.temperature_buffer = format_temperature(next);
-        self.error = None;
-    }
-
     fn move_toggle_cursor(&mut self, delta: isize) {
         let cursor = match self.focus {
             CapabilityFocus::Inputs => &mut self.input_index,
-            CapabilityFocus::Core => &mut self.core_index,
             CapabilityFocus::Outputs => &mut self.output_index,
             _ => return,
         };
@@ -217,11 +180,6 @@ impl ModelWindowEditState {
                 0 => self.inputs.image = !self.inputs.image,
                 1 => self.inputs.video = !self.inputs.video,
                 _ => self.inputs.audio = !self.inputs.audio,
-            },
-            CapabilityFocus::Core => match self.core_index {
-                0 => self.core.tools = !self.core.tools,
-                1 => self.core.streaming = !self.core.streaming,
-                _ => self.core.reasoning = !self.core.reasoning,
             },
             CapabilityFocus::Outputs => match self.output_index {
                 0 => self.outputs.image = !self.outputs.image,
@@ -237,12 +195,8 @@ impl ModelWindowEditState {
         match self.focus {
             CapabilityFocus::Window => Some(&mut self.buffer),
             CapabilityFocus::MaxOutput => Some(&mut self.max_output_buffer),
-            CapabilityFocus::Temperature => Some(&mut self.temperature_buffer),
             CapabilityFocus::Note => Some(&mut self.note_buffer),
-            CapabilityFocus::Inputs
-            | CapabilityFocus::Core
-            | CapabilityFocus::Outputs
-            | CapabilityFocus::Tier => None,
+            CapabilityFocus::Inputs | CapabilityFocus::Outputs | CapabilityFocus::Tier => None,
         }
     }
 
@@ -265,11 +219,10 @@ impl ModelWindowEditState {
     fn handle_horizontal_step(&mut self, step: isize) {
         match self.focus {
             CapabilityFocus::Window => self.cycle_preset(step),
-            CapabilityFocus::Inputs | CapabilityFocus::Core | CapabilityFocus::Outputs => {
+            CapabilityFocus::Inputs | CapabilityFocus::Outputs => {
                 self.move_toggle_cursor(step);
             }
             CapabilityFocus::MaxOutput => self.cycle_max_output_preset(step),
-            CapabilityFocus::Temperature => self.step_temperature(step),
             CapabilityFocus::Tier => self.cycle_tier(step),
             CapabilityFocus::Note => {}
         }
@@ -277,7 +230,11 @@ impl ModelWindowEditState {
 
     fn push_typed_char(&mut self, ch: char) -> bool {
         if self.focus == CapabilityFocus::Note {
-            if ch.is_control() || self.note_buffer.chars().count() >= MODEL_NOTE_MAX_CHARS {
+            if ch.is_control() {
+                return false;
+            }
+            if self.note_buffer.chars().count() >= MODEL_NOTE_MAX_CHARS {
+                self.error = Some(format!("简短备注最多 {MODEL_NOTE_MAX_CHARS} 个字符"));
                 return false;
             }
             self.note_buffer.push(ch);
@@ -286,9 +243,7 @@ impl ModelWindowEditState {
         }
         let allowed = match self.focus {
             CapabilityFocus::Window | CapabilityFocus::MaxOutput => accepts_window_char(ch),
-            CapabilityFocus::Temperature => accepts_temperature_char(ch),
             CapabilityFocus::Inputs
-            | CapabilityFocus::Core
             | CapabilityFocus::Outputs
             | CapabilityFocus::Tier
             | CapabilityFocus::Note => false,
@@ -306,7 +261,7 @@ impl ModelWindowEditState {
 
     fn current_flags(&self) -> ModelCapabilityFlags {
         ModelCapabilityFlags {
-            core: self.core,
+            core: self.original_core,
             input_media: self.inputs,
             output_media: self.outputs,
         }
@@ -445,13 +400,10 @@ impl TuiState {
             original_inputs: entry.inputs,
             inputs: entry.inputs,
             original_core: entry.core,
-            core: entry.core,
             original_outputs: entry.outputs,
             outputs: entry.outputs,
             original_max_output_tokens: entry.max_output_tokens,
             max_output_buffer: entry.max_output_tokens.to_string(),
-            original_temperature: entry.temperature,
-            temperature_buffer: format_temperature(entry.temperature),
             original_declared_tier: entry.declared_tier,
             declared_tier: entry.declared_tier,
             effective_tier: entry.effective_tier,
@@ -459,7 +411,6 @@ impl TuiState {
             note_buffer: entry.note.unwrap_or_default(),
             focus: CapabilityFocus::Window,
             input_index: 0,
-            core_index: 0,
             output_index: 0,
             error: None,
         });
@@ -512,7 +463,7 @@ impl TuiState {
                 if self.model_window_edit.as_ref().is_some_and(|edit| {
                     matches!(
                         edit.focus,
-                        CapabilityFocus::Inputs | CapabilityFocus::Core | CapabilityFocus::Outputs
+                        CapabilityFocus::Inputs | CapabilityFocus::Outputs
                     )
                 }) =>
             {
@@ -569,7 +520,6 @@ impl TuiState {
         let current_flags = edit.current_flags();
         let original_flags = edit.original_flags();
         let original_max_output = edit.original_max_output_tokens;
-        let original_temp = edit.original_temperature;
         let original_declared_tier = edit.original_declared_tier;
         let desired_declared_tier = edit.declared_tier;
         let original_note = edit.original_note.clone();
@@ -583,15 +533,10 @@ impl TuiState {
             Ok(value) => value,
             Err(error) => return self.fail_model_window_editor(error),
         };
-        let parsed_temp = match parse_temperature_input(&edit.temperature_buffer) {
-            Ok(value) => value,
-            Err(error) => return self.fail_model_window_editor(error),
-        };
 
         let window_changed = parsed_window != declared_window;
         let flags_changed = current_flags != original_flags;
         let max_output_changed = parsed_max_output != original_max_output;
-        let temp_changed = (parsed_temp - original_temp).abs() > 1e-4;
         let tier_changed = desired_declared_tier != original_declared_tier;
         let note_changed = desired_note != original_note;
 
@@ -600,7 +545,6 @@ impl TuiState {
         if !window_changed
             && !flags_changed
             && !max_output_changed
-            && !temp_changed
             && !tier_changed
             && !note_changed
         {
@@ -618,7 +562,7 @@ impl TuiState {
             context_window: window_changed.then_some(parsed_window),
             flags: flags_changed.then_some(current_flags),
             max_output_tokens: max_output_changed.then_some(parsed_max_output),
-            temperature: temp_changed.then_some(parsed_temp),
+            temperature: None,
             tier: tier_changed.then_some(desired_declared_tier),
             note: note_changed.then_some(desired_note),
         };
@@ -683,10 +627,6 @@ impl TuiState {
 
 fn accepts_window_char(ch: char) -> bool {
     ch.is_ascii_digit() || matches!(ch, 'k' | 'K' | 'm' | 'M' | '_' | '.')
-}
-
-fn accepts_temperature_char(ch: char) -> bool {
-    ch.is_ascii_digit() || ch == '.'
 }
 
 /// 居中面板矩形（`panel_rect` 是 `ui()` 里的局部闭包，模块内不可见；
@@ -785,7 +725,7 @@ pub fn render(f: &mut Frame, state: &TuiState) {
     let Some(edit) = state.model_window_edit.as_ref() else {
         return;
     };
-    let rect = editor_rect(f.area(), 82, 21);
+    let rect = editor_rect(f.area(), 82, 19);
     let body = draw_panel(
         f,
         rect,
@@ -862,17 +802,6 @@ fn append_capability_rows(
         edit.input_index,
     ));
     rows.push(render_toggle_row(
-        "核心能力  ",
-        [
-            ("工具", edit.core.tools),
-            ("流式", edit.core.streaming),
-            ("推理", edit.core.reasoning),
-        ],
-        edit.focus,
-        CapabilityFocus::Core,
-        edit.core_index,
-    ));
-    rows.push(render_toggle_row(
         "多模态输出",
         [
             ("图片", edit.outputs.image),
@@ -897,17 +826,6 @@ fn append_capability_rows(
         MAX_OUTPUT_TOKEN_PRESETS,
         Some(edit.current_max_output_tokens()),
     ));
-    let temp_value = if edit.temperature_buffer.is_empty() {
-        Span::styled("0.0 ~ 2.0", faint())
-    } else {
-        Span::styled(edit.temperature_buffer.clone(), ink())
-    };
-    rows.push(Line::from(vec![
-        field_label_span("采样温度  ", edit.focus, CapabilityFocus::Temperature),
-        temp_value,
-        caret_span(spinner_tick, edit.focus, CapabilityFocus::Temperature),
-        Span::styled("   (←/→ ±0.1 · 0.0~2.0)", faint()),
-    ]));
 }
 
 /// 按显示列宽从尾部保留最新输入（CJK 宽字符超宽时前加 `…`，保证光标与字数计数始终可见）。
@@ -1015,13 +933,10 @@ mod unit_tests {
             original_inputs: ModelInputCapabilities::default(),
             inputs: ModelInputCapabilities::default(),
             original_core: ModelCoreCapabilities::default(),
-            core: ModelCoreCapabilities::default(),
             original_outputs: ModelOutputCapabilities::default(),
             outputs: ModelOutputCapabilities::default(),
             original_max_output_tokens: 64_000,
             max_output_buffer: "64000".into(),
-            original_temperature: 0.2,
-            temperature_buffer: "0.2".into(),
             original_declared_tier: None,
             declared_tier: None,
             effective_tier: None,
@@ -1029,7 +944,6 @@ mod unit_tests {
             note_buffer: String::new(),
             focus: CapabilityFocus::Window,
             input_index: 0,
-            core_index: 0,
             output_index: 0,
             error: None,
         }
@@ -1076,5 +990,25 @@ mod unit_tests {
         assert_eq!(edit.buffer, "1M");
         edit.cycle_preset(-1);
         assert_eq!(edit.buffer, "512K");
+    }
+
+    #[test]
+    fn note_input_over_limit_reports_error_without_mutating_buffer() {
+        let mut edit = sample_edit_state();
+        edit.focus = CapabilityFocus::Note;
+        edit.note_buffer = "测".repeat(MODEL_NOTE_MAX_CHARS);
+        assert!(!edit.push_typed_char('x'));
+        assert_eq!(edit.note_buffer.chars().count(), MODEL_NOTE_MAX_CHARS);
+        assert_eq!(
+            edit.error.as_deref(),
+            Some("简短备注最多 60 个字符"),
+            "满 60 字符后继续输入必须给出可见错误提示"
+        );
+
+        // 退格后的合法输入清空错误并写入
+        edit.note_buffer.pop();
+        assert!(edit.push_typed_char('x'));
+        assert!(edit.error.is_none());
+        assert_eq!(edit.note_buffer.chars().count(), MODEL_NOTE_MAX_CHARS);
     }
 }

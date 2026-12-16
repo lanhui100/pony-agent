@@ -469,6 +469,9 @@ pub struct AgentRosterEntry {
     pub pending_inbox: usize,
     pub driving: bool,
     pub session_id: Option<String>,
+    pub model: Option<String>,
+    pub started_at_ms: Option<u64>,
+    pub finished_at_ms: Option<u64>,
 }
 
 /// `/agents` 面板状态：条目快照 + 当前选择（`selected` 恒落在 `0..len`，空表时为 0）。
@@ -533,6 +536,7 @@ pub struct SubagentViewRow {
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
     pub error: Option<String>,
+    pub model: Option<String>,
 }
 
 impl SubagentViewRow {
@@ -545,7 +549,6 @@ impl SubagentViewRow {
     pub fn needs_attention(&self) -> bool {
         self.status.needs_attention()
     }
-
 }
 
 // -----------------------------------------------------------------------------
