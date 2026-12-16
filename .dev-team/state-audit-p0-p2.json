@@ -1,0 +1,63 @@
+{
+  "wave": "audit-p0-p2",
+  "status": "completed",
+  "task_tier": "C",
+  "tier_basis": "安全敏感（CI 审核门禁/自动合并权限面）+ 跨模块多文件（workflow/scripts + pony-protocol + pony-provider + pony-tui + desktop TS/Vue）+ CI 外部 GitHub API 调用；命中机械分级触发: 外部 IO / 多模块 / 安全边界",
+  "baseline_commit": "3c1991f4",
+  "branch": "fix/audit-p0-p2",
+  "worktree": "/home/dm/pony-agent (clean main workspace; feature branch feat/model-selection-l2-l3 preserved)",
+  "previous_wave_state": "历史 state 保留在 .dev-team/state.json（wave=runtime-store-split 等，不在本波覆盖）",
+  "regression_baseline": {
+    "cmd": "node scripts/pr-review.spec.mjs; npx vitest run src/stores/__tests__/provider-tier.spec.ts; cargo-lane test delegate",
+    "artifact": ".dev-team/regression-baseline-audit-p0-p2.json",
+    "status": "to-be-recorded"
+  },
+  "observability": {
+    "audit_diff": "exit 0",
+    "check_declaration": "exit 0"
+  },
+  "waves": {
+    "wave-1": {
+      "members": [
+        "task-f745d644-a735-4d09-883f-27b64a541f76",
+        "task-18048ef2-4cf5-40fe-9d91-3c49487c325b"
+      ],
+      "status": "completed",
+      "write_scope_overlaps": []
+    },
+    "wave-2": {
+      "members": [
+        "task-77e122b4-431c-4c06-8c16-76f6da5ca020"
+      ],
+      "status": "completed",
+      "blocked_by": [
+        "wave-1"
+      ],
+      "note": "T3 依赖 T2 providers.ts API 与共享夹具"
+    },
+    "wave-3": {
+      "members": [
+        "task-d029cb6f-6273-4e2e-b24e-5c4df5c61dc1"
+      ],
+      "status": "completed",
+      "blocked_by": [
+        "wave-2"
+      ],
+      "note": "并发会话已占用 feat/model-selection-l2-l3 worktree；在 integrate/model-selection-l2-l3-on-main 完成合并与语义移植"
+    }
+  },
+  "phase": "phase-5-meta-retrospective",
+  "commits": {
+    "fix_branch": "391eeddd",
+    "integrate_branch": "b0d22188"
+  },
+  "quota_degradation": {
+    "affected": [
+      "executor-rust (T2 主体完成未收尾)",
+      "executor-ui (T3 未开工)",
+      "审查子代理全部失败"
+    ],
+    "remediation": "Lead 补位完成 T2 收尾/T3/T4；审查收据标记 DEGRADED + self_signed=true；待 CI/人工补独立验证"
+  },
+  "verification": ".dev-team/verification-receipt.md"
+}

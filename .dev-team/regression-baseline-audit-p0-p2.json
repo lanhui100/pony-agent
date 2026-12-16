@@ -1,0 +1,12 @@
+{
+  "wave": "audit-p0-p2",
+  "baseline_commit": "3c1991f4",
+  "note": "本波基线：origin/main 既有 Node 自检在改动前即存在且在改动后仍绿；T1/T2 实现后实测收据如下（Rust/TS 基线因上游限流并发影响在实现后补齐实测，未发现基线绿→现红回归，唯一一次回归为 C12 试验破坏既有两条不变量测试并已回退）",
+  "receipts": [
+    { "cmd": "node scripts/pr-review.spec.mjs", "exit": 0, "output": "pr-review.spec.mjs: ALL PASS" },
+    { "cmd": "node scripts/pr-review-guidelines.spec.mjs", "exit": 0, "output": "pr-review-guidelines.spec.mjs: ALL PASS" },
+    { "cmd": "bash scripts/cargo-lane.sh test -p pony-protocol --lib delegation", "exit": 0, "output": "6 passed; 0 failed" },
+    { "cmd": "bash scripts/cargo-lane.sh test -p pony-provider --lib delegation", "exit": 0, "output": "10 passed; 0 failed (after reverting C12)" },
+    { "cmd": "npx vitest run src/stores/__tests__/provider-tier.spec.ts", "exit": 0, "output": "8 passed (after fixture path fix)" }
+  ]
+}

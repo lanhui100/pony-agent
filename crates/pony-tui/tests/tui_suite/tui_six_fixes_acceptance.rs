@@ -674,6 +674,11 @@ fn smart_route_view_ctrl_d_sets_target_provider_default_and_enter_updates_window
     state.model_panel_filter = tui::ModelPanelFilter::SmartRoute;
     state.selected_model_index = 0;
     assert!(state.select_current_model().is_none());
+    assert_eq!(
+        state.mode,
+        tui::InteractionMode::SelectingModel,
+        "空视图按 Enter 不得关闭模型选择面板"
+    );
 
     let _ = std::fs::remove_file(&path);
 }
@@ -809,6 +814,45 @@ fn model_panel_ctrl_t_does_not_cycle_tier_or_write_disk() {
     );
 
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn tab_view_switch_preserves_selected_model_anchor() {
+    // 两个 provider 暴露同名 model id：锚点必须按 (provider_id, id) 复合键保持身份，
+    // 否则切到 All / Preferred 会漂移到列表里另一个 provider 的同名模型（空洞测试防线）。
+    let mut state = tui::TuiState::default();
+    state.current_provider_id = "prov-a".to_string();
+    let mut item_a = model("shared-model", "Model A");
+    item_a.provider_id = "prov-a".to_string();
+    let mut item_b = model("shared-model", "Model B");
+    item_b.provider_id = "prov-b".to_string();
+    // All/Preferred 列表里 prov-b 在前（若退化为仅按 id 匹配会漂到 prov-b）
+    state.model_list = vec![item_b.clone(), item_a.clone()];
+    state.smart_route_items = vec![item_b, item_a];
+    state.preferred_model_ids = vec!["shared-model".to_string()];
+    state.model_panel_filter = tui::ModelPanelFilter::SmartRoute;
+    // SmartRoute 视图下标 1 = Model A (prov-a)
+    state.selected_model_index = 1;
+
+    state.cycle_model_panel_filter();
+    assert_eq!(state.model_panel_filter, tui::ModelPanelFilter::All);
+    let current = tui::model_panel_item_at(&state, state.selected_model_index)
+        .expect("切换视图后仍应有选中项");
+    assert_eq!(current.id, "shared-model");
+    assert_eq!(current.provider_id, "prov-a", "All 视图重锚必须保留 provider 身份");
+
+    state.cycle_model_panel_filter();
+    assert_eq!(state.model_panel_filter, tui::ModelPanelFilter::Preferred);
+    let current = tui::model_panel_item_at(&state, state.selected_model_index)
+        .expect("切到 Preferred 后仍应有选中项");
+    assert_eq!(current.provider_id, "prov-a", "Preferred 视图重锚必须保留 provider 身份");
+
+    state.cycle_model_panel_filter();
+    assert_eq!(state.model_panel_filter, tui::ModelPanelFilter::SmartRoute);
+    let current = tui::model_panel_item_at(&state, state.selected_model_index)
+        .expect("切回 SmartRoute 后仍应有选中项");
+    assert_eq!(current.provider_id, "prov-a");
+    assert_eq!(current.id, "shared-model");
 }
 
 

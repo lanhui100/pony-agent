@@ -478,7 +478,7 @@ defineExpose({
                     <button
                       type="button"
                       class="shrink-0 cursor-pointer rounded px-2 py-0.5 text-[10px] font-medium text-stone-500 hover:bg-stone-200/70 hover:text-stone-900"
-                      @click="toggleModelDelegationPool(entry.providerId, entry.model)"
+                      @click="toggleModelDelegationPool(entry.providerId, entry.model, entry.providerName)"
                     >
                       移出
                     </button>
@@ -883,7 +883,7 @@ defineExpose({
                       <Tooltip
                         v-if="detailProvider"
                         :text="
-                          isModelInDelegationPool(detailProvider.id, model)
+                          isModelInDelegationPool(detailProvider.id, model, detailProvider.name)
                             ? '已在智选池中（点击移出）'
                             : '点击加入智选（Smart Route）'
                         "
@@ -893,13 +893,13 @@ defineExpose({
                           type="button"
                           class="shrink-0 cursor-pointer rounded-[0.4rem] px-2 py-0.5 text-[10px] font-medium transition"
                           :class="
-                            isModelInDelegationPool(detailProvider.id, model)
+                            isModelInDelegationPool(detailProvider.id, model, detailProvider.name)
                               ? 'bg-stone-900 text-stone-50'
                               : 'bg-stone-200/70 text-stone-500 hover:bg-stone-300/70 hover:text-stone-700'
                           "
-                          :aria-pressed="isModelInDelegationPool(detailProvider.id, model)"
+                          :aria-pressed="isModelInDelegationPool(detailProvider.id, model, detailProvider.name)"
                           :data-testid="`model-row-pool-${model.id}`"
-                          @click.stop="toggleModelDelegationPool(detailProvider!.id, model)"
+                          @click.stop="toggleModelDelegationPool(detailProvider!.id, model, detailProvider!.name)"
                         >
                           智选
                         </button>

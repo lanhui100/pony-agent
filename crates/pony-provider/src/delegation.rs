@@ -332,7 +332,7 @@ pub fn render_delegation_pool_context(entries: &[DelegationPoolEntry]) -> Option
         ));
     }
     lines.push(
-        "Guidelines: match task complexity & effort — exploration/search/summary -> `light` + `low`; guided coding/tests/refactor -> `standard` + `medium`; architecture/planning/hard debugging -> `advanced` + `high` (or `max`). For image/video/audio tasks, pass `required_capabilities` and pick a capable model; honor user `note` hints when choosing among peers."
+        "Guidelines: match task complexity & effort — exploration/search/summary -> `light` + `low`; guided coding/tests/refactor -> `standard` + `medium`; architecture/planning/hard debugging -> `advanced` + `high` (or `max`). For image/video/audio tasks, pass `required_capabilities` and pick a capable model (without `tier`, preferred capable models are chosen first, otherwise the lowest-tier capable model); honor user `note` hints when choosing among peers."
             .to_string(),
     );
     Some(lines.join("\n"))
@@ -401,6 +401,11 @@ fn pick_preferred_match<'a>(
         .or_else(|| matches.first().copied())
 }
 
+/// 尝试回落到注册表中的全局默认模型。
+///
+/// 设计语义（fail-soft）：当智选池内目标模型或同级候选不可用/缺失时，回落到全局默认模型
+/// 在全量注册表 `all_entries` 中解析，允许全局默认模型不在 `delegation_pool` 内，以避免
+/// 用户默认可用模型被池边界阻断；但仍严格受可用性与 `required_capabilities` 硬约束限制。
 fn try_global_default_fallback(
     all_entries: &[DelegationPoolEntry],
     registry: &ProviderRegistryView,
@@ -655,7 +660,12 @@ where
         });
     }
 
-    if let Some(matched) = eligible.first() {
+    if let Some(matched) = eligible
+        .iter()
+        .copied()
+        .find(|e| e.is_preferred)
+        .or_else(|| eligible.first().copied())
+    {
         return Ok(finalize_from_entry(
             matched,
             request.reasoning_effort,
@@ -690,6 +700,11 @@ where
     })
 }
 
+/// 无显式 `model` / `tier` / `required_capabilities`（仅默认继承或携带 `reasoning_effort` 等弱指令）时的默认目标解析。
+///
+/// 设计语义：优先直接继承当前宿主模型，且采用 [`HostAvailabilityCheck::Skip`]，
+/// 因为宿主会话此刻已在运行（避免因冷却/凭据探测与当前宿主执行态不一致而误切走）；
+/// 仅在无宿主选择时回落到全局默认模型。
 fn resolve_default_target(
     all_entries: &[DelegationPoolEntry],
     registry: &ProviderRegistryView,
@@ -1370,5 +1385,48 @@ mod tests {
         assert!(rendered.contains("| note=检索极快、成本低"));
         assert!(rendered.contains("| note=用户优选轻量模型"));
         assert!(!rendered.contains("alpha-light | tier=light | caps=tools | ctx=default | provider=OpenAI | note="));
+    }
+
+    #[test]
+    fn capability_only_delegation_prefers_preferred_model_otherwise_lowest_tier() {
+        let mut light_img = make_model("m-light-img", "vision-light", Some(ModelTier::Light), caps_std_reasoning());
+        light_img.capabilities.supports_reasoning = false;
+        let adv_img = make_model("m-adv-img", "vision-adv", Some(ModelTier::Advanced), caps_multimodal_advanced());
+
+        let mut reg = sample_registry();
+        reg.providers = vec![make_provider("p1", "OpenAI", true, vec![light_img, adv_img])];
+        reg.delegation_pool = vec!["p1/m-light-img".to_string(), "p1/m-adv-img".to_string()];
+
+        let req = DelegationTargetRequest {
+            tier: None,
+            required_capabilities: vec![ModelCapabilityTag::ImageInput],
+            ..Default::default()
+        };
+
+        // 无 preferred 时选最低等级（Light）
+        reg.preferred_model_ids.clear();
+        let res_no_pref = resolve_delegation_selection(
+            &reg,
+            None,
+            &req,
+            |_| true,
+            fake_resolve(&reg),
+        )
+        .unwrap();
+        assert_eq!(res_no_pref.model_id, "vision-light");
+        assert_eq!(res_no_pref.tier, Some(ModelTier::Light));
+
+        // advanced 标记为 preferred 时，未指定 tier 的能力约束请求优先选 preferred advanced
+        reg.preferred_model_ids = vec!["m-adv-img".to_string()];
+        let res_pref = resolve_delegation_selection(
+            &reg,
+            None,
+            &req,
+            |_| true,
+            fake_resolve(&reg),
+        )
+        .unwrap();
+        assert_eq!(res_pref.model_id, "vision-adv");
+        assert_eq!(res_pref.tier, Some(ModelTier::Advanced));
     }
 }

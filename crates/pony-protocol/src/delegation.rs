@@ -77,14 +77,36 @@ where
     Ok(ModelTier::parse_str(raw).ok())
 }
 
-/// 规整模型简短备注：剔除非空白控制字符、合并空白与换行为单空格、去首尾空白、截断至 [`MODEL_NOTE_MAX_CHARS`] 字符。
+/// 判断字符是否属于需要剥离的不可见 Unicode 格式/双向控制字符（Cf 等）。
 ///
-/// 空串或纯空白返回 `None`。
+/// 显式枚举区间以与前端 `normalizeModelNote` 保持跨语言 1:1 一致：
+/// U+00AD、U+061C、U+180E、U+200B..=U+200F、U+202A..=U+202E、
+/// U+2060..=U+2064、U+2066..=U+206F、U+FEFF、U+FFF9..=U+FFFB。
+fn is_stripped_note_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
+}
+
+/// 规整模型简短备注：剔除非空白控制字符（Cc）与不可见格式/双向控制字符（Cf 等，见
+/// [`is_stripped_note_format_char`]）、合并所有空白（含 U+0085 NEL）为单空格、去首尾空白、
+/// 截断至 [`MODEL_NOTE_MAX_CHARS`] 个 Unicode 码点并修剪尾随空白。
+///
+/// 空串或纯空白/格式符返回 `None`。
 #[must_use]
 pub fn normalize_model_note(raw: &str) -> Option<String> {
     let sanitized: String = raw
         .chars()
-        .filter(|c| !c.is_control() || c.is_whitespace())
+        .filter(|c| (!c.is_control() || c.is_whitespace()) && !is_stripped_note_format_char(*c))
         .collect();
     let collapsed = sanitized.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
@@ -97,6 +119,31 @@ pub fn normalize_model_note(raw: &str) -> Option<String> {
     } else {
         Some(trimmed.to_string())
     }
+}
+
+/// 判断点分词 token 是否形如 `<num>b`（`^\d+(\.\d+)?b$`）且参数规模 `0 < value <= 8.0`。
+fn is_small_param_token(token: &str) -> bool {
+    let Some(num) = token.strip_suffix('b') else {
+        return false;
+    };
+    let mut parts = num.split('.');
+    let Some(int_part) = parts.next() else {
+        return false;
+    };
+    if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if let Some(frac_part) = parts.next() {
+        if frac_part.is_empty() || !frac_part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    if parts.next().is_some() {
+        return false;
+    }
+    num.parse::<f64>()
+        .ok()
+        .is_some_and(|v| v.is_finite() && v > 0.0 && v <= 8.0)
 }
 
 /// 宽容反序列化可选模型简短备注：非字符串或纯空白一律降级为 `None`，超长自动截断至 60 字符。
@@ -119,7 +166,7 @@ where
 
 /// 基于常见模型命名规则的预设等级推断（仅用于未显式声明 `tier` 时的默认补缺）。
 ///
-/// 判定优先级：轻量标识（含 `mini`/`nano`/`haiku`/非推理 `flash`/小参数量等）→ 高阶标识（`opus`/`pro`/`o1`/`o3`/`r1`/`thinking`/`gpt-5` 等）→ 标准标识（`sonnet`/`gpt-4`/`deepseek-v3`/主流家族等）。
+/// 判定优先级：轻量标识（含 `mini`/`nano`/`haiku`/非推理 `flash`/≤8B 参数量等）→ 高阶标识（`opus`/`pro`/`large`/`o1`/`o3`/`r1`/`thinking`/`gpt-5`/`chatgpt-5` 等）→ 标准标识（`sonnet`/`gpt-4`/`chatgpt-4`/`gpt-oss`/`deepseek-v3`/主流家族等）。
 #[must_use]
 pub fn infer_model_tier(model: &str) -> Option<ModelTier> {
     let trimmed = model.trim().trim_matches('/');
@@ -150,13 +197,19 @@ pub fn infer_model_tier(model: &str) -> Option<ModelTier> {
                     && t[prefix.len()..].bytes().all(|b| b.is_ascii_digit()))
         })
     };
-    let has_small_param = dot_tokens.iter().any(|t| {
-        matches!(
-            *t,
-            "0.5b" | "1b" | "1.5b" | "1.7b" | "2b" | "2.7b" | "3b" | "3.8b" | "4b" | "7b" | "8b"
-        )
-    });
-    let has_gpt_major = |major: &str| tokens.windows(2).any(|w| w[0] == "gpt" && w[1] == major);
+    let has_small_param = dot_tokens.iter().any(|t| is_small_param_token(t));
+    let is_gpt_family_token = |t: &str| t == "gpt" || t == "chatgpt";
+    let has_gpt_major = |major: &str| {
+        tokens.windows(2).any(|w| {
+            is_gpt_family_token(w[0])
+                && (w[1] == major
+                    || (w[1].starts_with(major)
+                        && w[1]
+                            .as_bytes()
+                            .get(major.len())
+                            .is_some_and(u8::is_ascii_alphabetic)))
+        })
+    };
 
     let is_light_core = has_any(&[
         "mini", "nano", "haiku", "lite", "small", "tiny", "instant", "air", "scout",
@@ -170,17 +223,21 @@ pub fn infer_model_tier(model: &str) -> Option<ModelTier> {
     }
 
     if has_any(&[
-        "opus", "pro", "ultra", "max", "heavy", "o1", "o3", "o4", "codex",
+        "opus", "pro", "ultra", "max", "heavy", "large", "o1", "o3", "o4", "codex",
     ]) || is_reasoning_flag
         || has_gpt_major("5")
         || name.starts_with("gpt-5")
+        || name.starts_with("chatgpt-5")
     {
         return Some(ModelTier::Advanced);
     }
 
-    if has_any(&["sonnet", "plus", "coder", "chat", "medium", "gpt4", "gpt4o"])
-        || has_gpt_major("4")
+    if has_any(&[
+        "sonnet", "plus", "coder", "chat", "medium", "gpt4", "gpt4o", "chatgpt4", "chatgpt4o",
+    ]) || has_gpt_major("4")
         || name.starts_with("gpt-4")
+        || name.starts_with("chatgpt-4")
+        || (tokens.iter().any(|t| is_gpt_family_token(t)) && has("oss"))
         || (has_family("deepseek") && has_any(&["v3", "v4", "v2"]))
         || ["kimi", "glm", "doubao", "grok", "llama", "mistral", "qwen"]
             .iter()
@@ -362,6 +419,48 @@ mod tests {
 
         assert_eq!(infer_model_tier("custom-private-model"), None);
         assert_eq!(infer_model_tier("   "), None);
+    }
+
+    #[test]
+    fn smart_route_parity_fixture_matches_rust_tier_and_note() {
+        #[derive(Deserialize)]
+        struct TierCase {
+            model: String,
+            expected: Option<ModelTier>,
+        }
+        #[derive(Deserialize)]
+        struct NoteCase {
+            input: String,
+            expected: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct ParityFixture {
+            tier: Vec<TierCase>,
+            note: Vec<NoteCase>,
+        }
+
+        let raw = include_str!("../../../tests/fixtures/smart-route-parity.json");
+        let fixture: ParityFixture =
+            serde_json::from_str(raw).expect("valid smart-route-parity.json fixture");
+        assert!(!fixture.tier.is_empty());
+        assert!(!fixture.note.is_empty());
+
+        for case in &fixture.tier {
+            assert_eq!(
+                infer_model_tier(&case.model),
+                case.expected,
+                "tier mismatch for model `{}`",
+                case.model
+            );
+        }
+        for case in &fixture.note {
+            assert_eq!(
+                normalize_model_note(&case.input),
+                case.expected,
+                "note mismatch for input `{:?}`",
+                case.input
+            );
+        }
     }
 
     #[test]
