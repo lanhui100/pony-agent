@@ -776,6 +776,17 @@ impl SessionSnapshot {
         }
     }
 }
+
+impl SessionSnapshot {
+    /// 面向 UI 展示的完整会话时间线（保留压缩前历史 + 原位压缩检查点）。
+    pub fn ui_timeline(&self) -> &[TurnHistoryMessage] {
+        if self.display_history.is_empty() {
+            &self.history
+        } else {
+            &self.display_history
+        }
+    }
+}
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryStateAuditActionSummary {
