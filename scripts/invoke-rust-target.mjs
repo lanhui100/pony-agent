@@ -23,6 +23,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 /** 槽位 → target 目录。新增槽位两条路（.mjs / .ps1）必须同步，否则 parity 用例红。 */
 export const SLOT_TARGET_DIRS = Object.freeze({
   check: 'target-check',
+  clippy: 'target-check-clippy',
   test: 'target-test',
   release: 'target',
   'exact-a': 'target-test-exact-a',

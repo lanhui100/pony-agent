@@ -129,6 +129,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v0-rust-clippy
+          workspaces: . -> target-check-clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
           prefix-key: v0-rust-test
           workspaces: . -> target-test
 
@@ -164,26 +169,15 @@ jobs:
             node scripts/invoke-rust-target.mjs check check --workspace --exclude pony-agent --lib --bins
           fi
 
-      - name: Clippy 棘轮门 + 门自检（Linux 分册；存量冻结，新增/恶化即红）
+      - name: Clippy 棘轮门 + 门自检（Linux 全工作区收敛分册，target-check-clippy 槽位）
         run: |
           npm run rust:lint:selftest
+          npm run rust:lint:coverage
           npm run rust:lint
 
-      - name: Clippy 棘轮门（src-tauri 分册；Linux 分册，B244 扩面）
+      - name: Clippy 棘轮门（src-tauri 分册；Linux 分册，按需执行）
         if: needs.changes.outputs.needs_tauri != 'false'
         run: npm run rust:lint:tauri
-
-      - name: Clippy 棘轮门（全工作区 8 crate 分册；Linux 分册，B1795916673284）
-        run: |
-          npm run rust:lint:coverage
-          npm run rust:lint:tui
-          npm run rust:lint:cli
-          npm run rust:lint:protocol
-          npm run rust:lint:observability
-          npm run rust:lint:provider
-          npm run rust:lint:storage
-          npm run rust:lint:tools
-          npm run rust:lint:acp
 
       - name: Core 跨平台全量单元、集成与文档测试（Linux nextest + --doc）
         if: needs.changes.outputs.needs_core != 'false'
@@ -253,6 +247,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v0-rust-clippy
+          workspaces: . -> target-check-clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
           prefix-key: v0-rust-test
           workspaces: . -> target-test
 
@@ -277,41 +276,22 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Clippy 棘轮门 + 门自检（Windows 分册；存量冻结，新增/恶化即红）
+      - name: Clippy 棘轮门 + 门自检（Windows 全工作区收敛分册，target-check-clippy 槽位）
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          npm run rust:lint:selftest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run rust:lint
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($script in @('rust:lint:selftest', 'rust:lint:coverage', 'rust:lint')) {
+            npm run $script
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
-      - name: Clippy 棘轮门（src-tauri 分册；Windows 分册，B244 扩面）
+      - name: Clippy 棘轮门（src-tauri 分册；Windows 分册，按需执行）
         if: needs.changes.outputs.needs_tauri != 'false'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           npm run rust:lint:tauri
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Clippy 棘轮门（全工作区 8 crate 分册；Windows 分册，B1795916673284）
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          foreach ($script in @(
-            'rust:lint:coverage',
-            'rust:lint:tui',
-            'rust:lint:cli',
-            'rust:lint:protocol',
-            'rust:lint:observability',
-            'rust:lint:provider',
-            'rust:lint:storage',
-            'rust:lint:tools',
-            'rust:lint:acp'
-          )) {
-            npm run $script
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
 
       # 完整 Windows 专属语义测试面（ADR 2026-12-16 §3，覆盖全仓全部非空 cfg(windows)/cfg(not(unix)) 门控测试）：
       - name: Core Windows 专属测试面（lib + tools_stop_suite + 跨进程锁/权限/verbatim 路径）
@@ -382,6 +362,11 @@ jobs:
           prefix-key: v0-rust-check
           workspaces: . -> target-check
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v0-rust-clippy
+          workspaces: . -> target-check-clippy
+
       - name: macOS 工作区编译检查（deny-warnings 与发版构建对齐）
         env:
           RUSTFLAGS: -D warnings
@@ -393,26 +378,15 @@ jobs:
             node scripts/invoke-rust-target.mjs check check --workspace --exclude pony-agent --lib --bins
           fi
 
-      - name: Clippy 棘轮门 + 门自检（macOS 分册）
+      - name: Clippy 棘轮门 + 门自检（macOS 全工作区收敛分册，target-check-clippy 槽位）
         run: |
           npm run rust:lint:selftest
+          npm run rust:lint:coverage
           npm run rust:lint
 
-      - name: Clippy 棘轮门（src-tauri 分册；macOS 分册）
+      - name: Clippy 棘轮门（src-tauri 分册；macOS 分册，按需执行）
         if: needs.changes.outputs.needs_tauri != 'false'
         run: npm run rust:lint:tauri
-
-      - name: Clippy 棘轮门（全工作区 8 crate 分册；macOS 分册）
-        run: |
-          npm run rust:lint:coverage
-          npm run rust:lint:tui
-          npm run rust:lint:cli
-          npm run rust:lint:protocol
-          npm run rust:lint:observability
-          npm run rust:lint:provider
-          npm run rust:lint:storage
-          npm run rust:lint:tools
-          npm run rust:lint:acp
 
   # release 面编译门（Ruleset 必过项，严格禁止添加 job 级 if:；真源 ADR 2026-12-01-release-profile-compile-gate）。
   release-check:

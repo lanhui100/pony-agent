@@ -30,10 +30,14 @@ describe('invoke-rust-target 槽位调用器', () => {
     expect(source).toContain("Invoke-PonyPosixTwin -Name 'invoke-rust-target'");
     expect(source).toContain('-AlwaysDelegate');
     expect(source).toContain('invoke-rust-target.mjs');
+    const validateSetMatch = source.match(/\[ValidateSet\(([^)]+)\)\]/);
+    expect(validateSetMatch).not.toBeNull();
+    const ps1Slots = [...(validateSetMatch?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+    expect(ps1Slots).toEqual(Object.keys(SLOT_TARGET_DIRS).sort());
   });
 
 
-  it('六个 cargo 槽位都映射到各自的 target 目录', () => {
+  it('七个 cargo 槽位都映射到各自的 target 目录（含 target-check-clippy）', () => {
     for (const [slot, targetDir] of Object.entries(SLOT_TARGET_DIRS)) {
       const invocation = buildCargoInvocation(slot, ['check'], '/repo');
       expect(invocation.args.slice(0, 5)).toEqual([
@@ -46,6 +50,7 @@ describe('invoke-rust-target 槽位调用器', () => {
       expect(invocation.cwd).toBe('/repo');
       expect(invocation.command).toBe('cargo');
     }
+    expect(SLOT_TARGET_DIRS.clippy).toBe('target-check-clippy');
     expect(SLOT_TARGET_DIRS.release).toBe('target');
   });
 

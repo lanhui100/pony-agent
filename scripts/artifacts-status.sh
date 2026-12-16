@@ -29,7 +29,7 @@ done
 # 已知产物目录（缺失记 0，不报错）：Rust 多槽位 + 前端构建产物。
 # 不含 node_modules：它是前端**依赖**（npm install 的输入），既不是本仓构建产物，
 # clean-targets.sh 也不负责清它；计入「产物合计」只会让数字虚高（审核 P2）。
-DIRS=(target target-check target-test target-perf target-test-exact-a target-test-exact-b target-test-exact-c dist coverage)
+DIRS=(target target-check target-check-clippy target-test target-perf target-test-exact-a target-test-exact-b target-test-exact-c dist coverage)
 total_kb=0
 rows=()
 for rel in "${DIRS[@]}"; do

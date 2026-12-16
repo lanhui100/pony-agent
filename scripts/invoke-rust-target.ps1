@@ -9,7 +9,7 @@
 
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet("check", "test", "release", "exact-a", "exact-b", "exact-c")]
+  [ValidateSet("check", "clippy", "test", "release", "exact-a", "exact-b", "exact-c")]
   [string]$Slot,
 
   [Parameter(ValueFromRemainingArguments = $true)]
