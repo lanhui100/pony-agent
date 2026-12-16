@@ -1661,10 +1661,11 @@ note: >-
   无新增网络出口、无新增常驻任务、无新增磁盘 schema、无远端遥测通道变更。
   (1) 变更面：
       - `crates/pony-agent-core/src/agent/runtime/turn_prep.rs`：新增
-        `rebind_provider_at_hop_boundary`，在 hop 边界按会话级 selection 重解析 provider，
-        事务性提交（请求头 + 累积转录 + 已生效记账）。纯本地，无网络 IO、无锁新增。
-      - `crates/pony-agent-core/src/agent/runtime/turn_stream.rs`：hop 循环内新增「1.5) hop 边界」
-        段与两处退休调用点。
+        `rebind_provider_at_hop_boundary`（hop 边界按会话级 selection 重解析 provider，事务性提交：
+        请求头 + 累积转录 + 已生效记账）与其槽位 `HopRebindSlot` / 入参 `HopBoundaryCtx`
+        （2026-12-16 重构收敛，行为不变）。纯本地，无网络 IO、无锁新增。
+      - `crates/pony-agent-core/src/agent/runtime/turn_stream.rs`：hop 循环内一行槽位声明 +
+        一行 `rebind_if_needed` 调用 + 两处退休调用点（原「1.5) hop 边界」段已收敛进槽位）。
       - `crates/pony-agent-core/src/agent/runtime/tool_exec.rs`：新增
         `retire_session_model_selection` / `retire_matching_session_model_selection`。
   (2) 新增取证面：**沿用既有 tracing 落点**，新增 4 个 `runtime_log` 事件名，均为单行、
@@ -1688,9 +1689,10 @@ note: >-
         `PrefixMutationReason::ModelSelectionChanged`。
       - `crates/pony-agent-core/src/agent/context.rs`：`truncate_history_messages` 可见性
         `fn` → `pub(crate) fn`（**逻辑逐字未动**，纯可见性放宽）。
-      - `crates/pony-agent-core/src/agent/runtime/turn_stream.rs`：换绑成功分支新增一条
-        `turn:model_selection_applied` notice（复用既有 `emit_stream_event_with_step`，
-        不新增协议类型、不改 `TurnEventSink` trait）。
+      - `crates/pony-agent-core/src/agent/runtime/turn_prep.rs`：换绑成功后新增一条
+        `turn:model_selection_applied` notice（`emit_model_selection_applied`，复用既有
+        `emit_stream_event_with_step`，不新增协议类型、不改 `TurnEventSink` trait）；
+        窗口收缩重裁剪外移为 `retrim_for_shrunk_window`（2026-12-16 重构，行为不变）。
   (2) 新增取证面：沿用既有 tracing 落点，新增 3 个 `runtime_log` 事件名
       （`turn:model-selection-window-shrunk`、`turn:model-selection-reasoning-downgraded`、
       `turn:model-selection-reasoning-changed`）+ 1 条 `turn:model_selection_applied` 用户可见
