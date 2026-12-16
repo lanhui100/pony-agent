@@ -574,7 +574,14 @@ impl ProviderManager {
             if let Some(reg) = &self.cooldown_registry {
                 hop_manager = hop_manager.with_cooldown_registry(std::sync::Arc::clone(reg));
             }
-            match hop_manager.decide_with_tools_single_hop(request, tools).0 {
+            // 换手到备用 provider 时重写请求模型为候选自身的 model，避免把主 provider 的
+            // 带前缀/专属模型名透传给备用 provider 导致 400/404 unknown model。
+            let mut hop_request = request.clone();
+            let candidate_model = candidate.model.trim();
+            if !candidate_model.is_empty() {
+                hop_request.model = candidate_model.to_string();
+            }
+            match hop_manager.decide_with_tools_single_hop(&hop_request, tools).0 {
                 Ok(decision) => {
                     provider_log(format!(
                         "decision:failover-success hop={} from={} to={}",
