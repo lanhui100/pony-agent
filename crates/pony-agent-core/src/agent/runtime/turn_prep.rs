@@ -174,8 +174,9 @@ impl AgentRuntime {
             input.harness_mode,
         );
         let workspace_mode = input.workspace_mode.as_deref();
-        let outcome = match self.previous_larger_window_provider(&snapshot, provider) {
-            Some(larger_provider) => {
+        let outcome = if let Some(larger_provider) =
+            self.previous_larger_window_provider(&snapshot, provider)
+        {
                 let larger_ctx = self.compaction_prefix_context(
                     &larger_provider,
                     harness_mode,
@@ -207,8 +208,7 @@ impl AgentRuntime {
                         )
                     }
                 }
-            }
-            None => {
+        } else {
                 let prefix_ctx =
                     self.compaction_prefix_context(provider, harness_mode, workspace_mode);
                 compaction_ops::compact_session_with_sessions_for_mode(
@@ -218,7 +218,6 @@ impl AgentRuntime {
                     compaction_ops::CompactionMode::Forced,
                     &prefix_ctx,
                 )
-            }
         };
         match outcome {
             Ok(outcome) if outcome.compacted => pony_observability::otel::log::emit_diagnostic_line(&format!(

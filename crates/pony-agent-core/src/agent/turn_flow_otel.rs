@@ -61,13 +61,19 @@ pub(crate) fn finish_llm_span_decision<P: ProviderClient>(
         elapsed_ms,
         ttft_ms,
         first_token_wall_time,
-        true,
+        TurnErrorPropagation::Propagate,
     );
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TurnErrorPropagation {
+    Propagate,
+    LocalOnly,
+}
+
 /// 与 [`finish_llm_span_decision`] 相同，但允许调用方控制失败是否向父 `agent.turn` 传播
-/// （尽力而为的压缩调用传 `false`，避免污染主对话 turn outcome）。
-#[expect(clippy::too_many_arguments, reason = "span finalization mirrors finish_llm_span_decision plus propagation flag")]
+/// （尽力而为的压缩调用传 `TurnErrorPropagation::LocalOnly`，避免污染主对话 turn outcome）。
+#[expect(clippy::too_many_arguments, reason = "span finalization mirrors finish_llm_span_decision plus propagation mode")]
 pub(crate) fn finish_llm_span_decision_with_propagation<P: ProviderClient>(
     llm_span: &mut LlmSpanGuard,
     provider: &P,
@@ -76,7 +82,7 @@ pub(crate) fn finish_llm_span_decision_with_propagation<P: ProviderClient>(
     elapsed_ms: u64,
     ttft_ms: Option<u64>,
     first_token_wall_time: Option<SystemTime>,
-    propagate_turn_error: bool,
+    propagation: TurnErrorPropagation,
 ) {
     llm_span.record_call_timing(Some(elapsed_ms), ttft_ms);
     if let Some(at) = first_token_wall_time {
@@ -98,7 +104,7 @@ pub(crate) fn finish_llm_span_decision_with_propagation<P: ProviderClient>(
             }
         }
         Err(error) => {
-            if propagate_turn_error {
+            if propagation == TurnErrorPropagation::Propagate {
                 llm_span.record_error(error);
             } else {
                 llm_span.record_error_without_turn_propagation(error);

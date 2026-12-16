@@ -39,7 +39,7 @@ pub const COMPACTION_EMPTY_SUMMARY_ERROR_CODE: &str = "empty_summary";
 pub const COMPACTION_HISTORY_CHANGED_ERROR_CODE: &str = "compaction_history_changed";
 
 /// 压缩摘要调用意外返回工具调用（含「前言 + tool_call」）时的错误码：拒绝写入以免静默丢历史。
-pub const COMPACTION_UNEXPECTED_TOOL_CALL_ERROR_CODE: &str = "compaction_unexpected_tool_call";
+pub(crate) const COMPACTION_UNEXPECTED_TOOL_CALL_ERROR_CODE: &str = "compaction_unexpected_tool_call";
 
 /// Prefix-Fork 压缩摘要默认输出上限（tokens）。
 const COMPACTION_MAX_OUTPUT_TOKENS: u32 = 2048;
@@ -56,6 +56,7 @@ pub(crate) struct CompactionPrefixContext {
 }
 
 impl CompactionPrefixContext {
+    #[cfg(test)]
     pub(crate) fn minimal_fallback(
         harness_mode: pony_protocol::harness_mode::HarnessMode,
     ) -> Self {
@@ -236,6 +237,7 @@ pub(super) fn compact_session_with_sessions_for_mode(
 
 /// 压缩共享实现：支持常规自动/手动压缩（`retain_override = None`）以及溢出自救时的
 /// 收紧保留预算（`retain_override = Some(tokens)`）。
+#[expect(clippy::needless_pass_by_value, reason = "preserves existing signature for callers across runtime")]
 pub(super) fn compact_session_with_retain_override(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: ProviderManager,
@@ -301,7 +303,7 @@ pub(super) fn compact_session_with_retain_override(
         prefix_ctx,
     );
     let summary_text =
-        summarize_with_deadline(session_id, provider, request, prefix_ctx.tools.clone())?;
+        summarize_with_deadline(session_id, &provider, &request, prefix_ctx.tools.clone())?;
     let summary_message = wrap_summary_to_message(&summary_text);
     // F3：空摘要（空串/仅空白/仅有 `<session_summary></session_summary>` 壳）一律中止，
     // 不得用空摘要替换历史，也不得报成功。
@@ -452,8 +454,10 @@ fn prefix_fork_safe_input_budget(
     provider: &ProviderManager,
     max_output_tokens: u32,
 ) -> Option<usize> {
-    let window = provider.context_window_tokens()? as usize;
-    let reserve_output = (max_output_tokens as usize).saturating_mul(2);
+    let window = usize::try_from(provider.context_window_tokens()?).unwrap_or(usize::MAX);
+    let reserve_output = usize::try_from(max_output_tokens)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(2);
     let ninety_pct = window.saturating_mul(90) / 100;
     Some(ninety_pct.min(window.saturating_sub(reserve_output)))
 }
@@ -610,6 +614,12 @@ fn build_compaction_request(
     )
 }
 
+type CompactionWorkerPayload = (
+    Result<crate::agent::provider::ProviderDecision, String>,
+    Option<u64>,
+    Option<std::time::SystemTime>,
+);
+
 fn summarize_attempt_with_deadline(
     session_id: &str,
     provider: &ProviderManager,
@@ -633,12 +643,7 @@ fn summarize_attempt_with_deadline(
     llm_span.record_session_id_fallback(session_id);
     let started_at = std::time::Instant::now();
 
-    type WorkerPayload = (
-        Result<crate::agent::provider::ProviderDecision, String>,
-        Option<u64>,
-        Option<std::time::SystemTime>,
-    );
-    let (tx, rx) = mpsc::channel::<WorkerPayload>();
+    let (tx, rx) = mpsc::channel::<CompactionWorkerPayload>();
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_for_worker = Arc::clone(&cancel);
     let provider_for_worker = provider.clone();
@@ -669,7 +674,7 @@ fn summarize_attempt_with_deadline(
         } else {
             provider_for_worker.decide_with_tools(&request_for_worker, &tools)
         };
-        let ttft_ms = first_token_time.map(|t| t.duration_since(started_at).as_millis() as u64);
+        let ttft_ms = first_token_time.map(|t| u64::try_from(t.duration_since(started_at).as_millis()).unwrap_or(u64::MAX));
         // 接收端可能已因超时返回：发送失败是可接受的（结果已无人等待）。
         let _ = tx.send((result, ttft_ms, first_token_wall_time));
     });
@@ -694,7 +699,7 @@ fn summarize_attempt_with_deadline(
             None,
         ),
     };
-    let elapsed_ms = started_at.elapsed().as_millis() as u64;
+    let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
     // 压缩调用的错误不向父 `agent.turn` 传播，避免尽力而为的预压失败污染正常完成的主 turn。
     crate::agent::turn_flow_otel::finish_llm_span_decision_with_propagation(
         &mut llm_span,
@@ -704,7 +709,7 @@ fn summarize_attempt_with_deadline(
         elapsed_ms,
         ttft_ms,
         first_token_wall_time,
-        false,
+        crate::agent::turn_flow_otel::TurnErrorPropagation::LocalOnly,
     );
     decision_result
 }
@@ -730,15 +735,15 @@ fn unexpected_tool_call_names(decision: &crate::agent::provider::ProviderDecisio
 ///   而是记录告警并在剩余预算内以空工具表 `&[]` 自动重试一次，确保不静默丢历史。
 fn summarize_with_deadline(
     session_id: &str,
-    provider: ProviderManager,
-    request: ProviderRequest,
+    provider: &ProviderManager,
+    request: &ProviderRequest,
     tools: Vec<ToolDefinition>,
 ) -> Result<String, String> {
     let total_deadline = Duration::from_secs(COMPACTION_TIMEOUT_SECS);
     let overall_start = std::time::Instant::now();
     let had_tools = !tools.is_empty();
     let first =
-        summarize_attempt_with_deadline(session_id, &provider, &request, tools, total_deadline)?;
+        summarize_attempt_with_deadline(session_id, provider, request, tools, total_deadline)?;
     let tool_names = unexpected_tool_call_names(&first);
     if tool_names.is_empty() {
         return Ok(first.output_text);
@@ -756,8 +761,8 @@ fn summarize_with_deadline(
         if remaining >= Duration::from_secs(1) {
             let retry = summarize_attempt_with_deadline(
                 session_id,
-                &provider,
-                &request,
+                provider,
+                request,
                 Vec::new(),
                 remaining,
             )?;
