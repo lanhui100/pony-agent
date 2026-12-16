@@ -113,12 +113,16 @@ function toggleJobs() {
 async function refreshSidebarPanels(sid: string) {
   const normalized = sid?.trim();
   if (!normalized) return;
+  // 契约 C5 边界：子会话视图下 `sessionId` 是子会话 id，而团队/计划/目标/作业都挂在
+  // **宿主**会话上。若直接把子会话 id 传下去，进入子会话会让团队面板瞬间清空
+  // （成员名册没了 → 无法再切成员）。故统一回落到宿主 id。
+  const hostId = runtimeStore.subSessionTarget?.parentSessionId?.trim() || normalized;
   await Promise.allSettled([
-    planStore.fetchMode(normalized),
-    planStore.listTodos(normalized),
-    goalStore.fetchGoal(normalized),
-    teamStore.fetchTeamOverview(normalized),
-    jobsStore.fetchJobs(normalized)
+    planStore.fetchMode(hostId),
+    planStore.listTodos(hostId),
+    goalStore.fetchGoal(hostId),
+    teamStore.fetchTeamOverview(hostId),
+    jobsStore.fetchJobs(hostId)
   ]);
   if (
     (planStore.mode.active || Boolean(planStore.mode.plan) || planStore.todos.length > 0) &&

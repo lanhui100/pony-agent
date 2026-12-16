@@ -126,6 +126,7 @@ pub fn run() {
             team::team_reassign_task,
             team::team_create_task,
             team::team_spawn_teammate,
+            team::team_send_message,
             team::team_interrupt_agent,
             team::team_drain_settlements,
             team::team_requeue_settlements,
@@ -227,6 +228,14 @@ fn setup_desktop_app(app: &mut tauri::App) {
     if let Err(e) = platform::setup_tray(app) {
         eprintln!("[tray-warning] failed to setup tray icon: {e}");
     }
+
+    // 契约 C2（`.dev-team/contract-matrix-subagent-session-view.md`）：
+    // 把子代理事件镜像到同一条 Tauri 事件通道，桌面端因此能在「点开子智能体/队友会话」后
+    // 与主会话一样实时渲染流式增量（此前 sink 只在自己肚子里攒，界面只能等整轮落盘再拉）。
+    // 注册失败不阻塞启动：观察者缺失时事件只是不外发（子会话历史仍可在轮末回放）。
+    pony_agent_core::agent::subagent_runtime::set_subagent_event_observer(std::sync::Arc::new(
+        tauri_adapter::TauriTurnEventSink::new(app.handle().clone()),
+    ));
 
     // Wave43 D2/D3：provider 进程启动时装配一次（开关只翻转 flag，不重建 provider）。
     // 装配失败必须降级为日志：trace 不可用绝不阻塞主业务启动。

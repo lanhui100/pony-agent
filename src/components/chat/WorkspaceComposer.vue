@@ -33,6 +33,11 @@ import PermissionModeIcon from "@/components/chat/PermissionModeIcon.vue";
 type ComposerActionKind = "submit" | "resume" | "continue" | "restart";
 
 const props = defineProps<{
+  /**
+   * 契约 C5：子智能体子会话是**只读**视图（其轮次由主会话派发，用户不得直接续聊）。
+   * 为 `true` 时输入区禁用、主按钮只剩「停止」（运行中）或全禁用（已收口）。
+   */
+  readOnlySubSession?: boolean;
   showReasoningContent: boolean;
   canUndoLastTurn: boolean;
   undoShortcutLabel: string;
@@ -290,6 +295,10 @@ const primaryActionDisabled = computed(() => {
   if (sessionOperation.value) {
     return true;
   }
+  // 契约 C5：只读子会话下，只有「停止正在跑的子智能体」这一个动作可用。
+  if (props.readOnlySubSession) {
+    return !(isSubmitting.value && !draftMessage.value.trim());
+  }
   // wave-60 §C7：停止请求已受理 ⇒ 主按钮进入「进行中」禁用外观（不得重复派发停止请求）。
   // 真源是 store 的 `phase==="stopping"`（同一微任务内翻转），此处只读、不另存一份状态。
   if (isSubmitting.value && runtimeStore.phase === "stopping") {
@@ -303,6 +312,11 @@ const primaryActionDisabled = computed(() => {
 });
 
 const primaryActionTitle = computed(() => {
+  if (props.readOnlySubSession) {
+    return isSubmitting.value
+      ? "停止该子智能体的当前轮次"
+      : "子智能体会话为只读视图（其轮次由主会话派发）";
+  }
   if (isSubmitting.value) {
     if (draftMessage.value.trim().length > 0) {
       return "直接插队发送（实时注入当前轮次）";
@@ -1016,10 +1030,11 @@ onBeforeUnmount(() => {
       <template v-else>
         <textarea
           :value="draftMessage"
-          :disabled="Boolean(sessionOperation)"
+          :disabled="Boolean(sessionOperation) || readOnlySubSession"
+          :readonly="readOnlySubSession"
           data-testid="workspace-composer-input"
         class="min-h-[82px] w-full resize-none bg-transparent px-0 py-0 text-[13px] leading-[1.55] text-stone-800 outline-none placeholder:text-[12px] placeholder:font-normal placeholder:tracking-[0.01em] placeholder:text-stone-400/70"
-        placeholder="输入消息，按 Enter 发送，Shift+Enter 换行。"
+        :placeholder="readOnlySubSession ? '子智能体会话为只读视图，无法直接输入。' : '输入消息，按 Enter 发送，Shift+Enter 换行。'"
         @input="runtimeStore.setDraftMessage(($event.target as HTMLTextAreaElement).value)"
         @keydown="handleComposerKeydown"
       />

@@ -215,6 +215,68 @@ export const useTeamStore = defineStore("team", {
       }
     },
 
+    /**
+     * 契约 C5：中断一个**子智能体**（按子会话 id 精确取消）。
+     *
+     * 为什么不能复用运行时 `stopTurn()`：子代理跑在独立的 ExecutionControlRegistry 里，
+     * 宿主的 `stop_turn` / `stop_graph_run` 找不到它的 turnId（评审 P1
+     * `subsession-stop-targets-host-registry`）。core 的 `interrupt_agent` 会按
+     * `session_id` 命中 subagent run 并 `cancel_session`，是唯一起作用的路径。
+     */
+    async interruptSubAgent(
+      hostSessionId: string | null | undefined,
+      subAgentSessionId: string
+    ): Promise<boolean> {
+      const sid = hostSessionId?.trim() || this.currentSessionId?.trim() || "";
+      if (!sid || !subAgentSessionId.trim()) {
+        this.error = "缺少宿主会话或子会话 id，无法停止子智能体";
+        return false;
+      }
+      if (!isTauriAvailable()) return false;
+      try {
+        await safeInvoke("team_interrupt_agent", {
+          sessionId: sid,
+          target: subAgentSessionId.trim(),
+          reason: "用户在主视图停止子智能体",
+        });
+        return true;
+      } catch (err) {
+        this.error = String(err);
+        return false;
+      }
+    },
+
+    /**
+     * 契约 C5/C7：向队友投递一条消息（宿主归属校验 fail-closed 在 core，这里只透传）。
+     *
+     * 为什么放 store：前端分层契约禁止组件直调 IPC（`scripts/check-frontend-layering.mjs`）。
+     * `hostSessionId` 由调用方显式传入 —— 处于子会话视图时 `runtimeStore.sessionId` 是子会话 id，
+     * 不能拿它当宿主（否则 core 的归属校验会拒，或更糟：投到错的会话）。
+     */
+    async sendTeammateMessage(
+      hostSessionId: string | null | undefined,
+      target: string,
+      message: string
+    ): Promise<boolean> {
+      const sid = hostSessionId?.trim() || this.currentSessionId?.trim() || "";
+      if (!sid) {
+        this.error = "缺少宿主会话，无法投递消息";
+        return false;
+      }
+      if (!isTauriAvailable()) return false;
+      try {
+        await safeInvoke("team_send_message", {
+          sessionId: sid,
+          target,
+          message,
+        });
+        return true;
+      } catch (err) {
+        this.error = String(err);
+        return false;
+      }
+    },
+
     async claimTask(taskId: string, expectedRevision: number, owner: string): Promise<boolean> {
       const sid = this.currentSessionId;
       if (!sid) return false;

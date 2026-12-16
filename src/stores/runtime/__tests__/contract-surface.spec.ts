@@ -6,9 +6,9 @@
  * 既有 23 条等价用例也只能证明「已搬部分的正确性」，不能证明「完整性」。
  *
  * 本文件补的是完整性判据（三个正交断言）：
- *   1. `Object.keys(store.$state)` == 83 键（逐项对账）；
- *   2. 18 个 getter 在 store 上齐全，且「函数式 getter / 值式 getter」归属不漂移；
- *   3. store 上全部「函数型自有键」== 97 actions ∪ 2 个函数式 getter —— 漏搬（missing）
+ *   1. `Object.keys(store.$state)` == 84 键（逐项对账）；
+ *   2. 19 个 getter 在 store 上齐全，且「函数式 getter / 值式 getter」归属不漂移；
+ *   3. store 上全部「函数型自有键」== 99 actions ∪ 3 个函数式 getter —— 漏搬（missing）
  *      与多出/重名（extra）分别以可读列表断言。
  *
  * 唯一清单来源：`src/stores/runtime/types.ts` 的 `FrozenStateKeys`（:174-198）、
@@ -27,7 +27,7 @@ import type {
   RuntimeStoreState
 } from "@/stores/runtime/types";
 
-/** 事实图 §1 / types.ts `FrozenStateKeys`：83 个状态键。 */
+/** 事实图 §1 / types.ts `FrozenStateKeys`：84 个状态键。 */
 const STATE_KEY_NAMES = [
   "sessionId", "sessionList", "sessionOperation", "sessionHydrating", "deletingSessionSet",
   "sessionSwitchToken", "sessionError", "sessionNotice", "runningSessionMap", "completedSessionSet",
@@ -48,10 +48,11 @@ const STATE_KEY_NAMES = [
   "latestExecutionCheckpoint", "latestGraphRunSubmissionPlan",
   "latestGraphRunControlBoundaryEvidence", "latestRunControlAuditSummary",
   "latestHistoryStateAuditSummary", "pendingQueuedMessages", "queueDeliveryMode",
-  "toolAuthorizationMode", "health", "availableTools", "capabilitySources", "capabilities"
+  "toolAuthorizationMode", "health", "availableTools", "capabilitySources", "capabilities",
+  "subSessionTarget"
 ] as const satisfies readonly (keyof RuntimeStoreState)[];
 
-/** 事实图 §2 / types.ts `FrozenGetterKeys`：18 个 getter（12 方法式 + 6 箭头式，同列）。 */
+/** 事实图 §2 / types.ts `FrozenGetterKeys`：19 个 getter（13 方法式 + 6 箭头式，同列）。 */
 const GETTER_NAMES = [
   // 12 个方法式 getter
   "phaseLabel", "isHistoricalMode", "isSessionDeleting", "conversationCheckpointEntries",
@@ -60,11 +61,11 @@ const GETTER_NAMES = [
   "governanceBlockDetail",
   // 6 个箭头式 getter
   "activeTraceId", "sessionTotalCostUsd", "hasUnpricedTurns", "usageGovernanceSummary",
-  "canSubmitPrompt", "isInputDisabled"
+  "canSubmitPrompt", "isInputDisabled", "isInSubSession"
 ] as const satisfies readonly (keyof RuntimeStoreGetters)[];
 
 /**
- * 18 个 getter 中**返回值本身是函数**的两个（`isSessionDeleting` / `isSessionRunning` 返回
+ * 19 个 getter 中**返回值本身是函数**的两个（`isSessionDeleting` / `isSessionRunning` 返回
  * `(sessionId) => boolean`）。它们既是 getter 又出现在「函数型自有键」集合里，
  * 故 action 全集断言必须显式把这 2 个键剔除，否则会误判为「多出 action」。
  */
@@ -73,7 +74,7 @@ const FUNCTION_GETTER_NAMES = [
   "isSessionRunning"
 ] as const satisfies readonly (keyof RuntimeStoreGetters)[];
 
-/** 事实图 §3 / types.ts `FrozenActionKeys`：97 个 action（96 + `performHistoryOperation`）。 */
+/** 事实图 §3 / types.ts `FrozenActionKeys`：99 个 action（98 + `performHistoryOperation`）。 */
 const ACTION_NAMES = [
   "loadSessionCatalog", "deleteSession", "forkHistoryNode", "switchHistoryBranch", "setSessionNotice",
   "renameSession", "archiveSession", "unarchiveSession", "loadSessionRuntimeViewState",
@@ -100,7 +101,8 @@ const ACTION_NAMES = [
   "restoreBranchHead", "applyExecutionCheckpoint", "applyMessageStateDelta", "applyOutputEnd",
   "fetchHealth", "runBrowserPreviewTurn", "cancelBrowserPreviewTurn",
   "handleSubmissionWatchdogTimeout", "persistHistory", "updatePersistedBackgroundSession",
-  "shouldProcessTurnEvent", "commitTurnEventCursor", "registerTurnEventListeners"
+  "shouldProcessTurnEvent", "commitTurnEventCursor", "registerTurnEventListeners",
+  "openSubSessionView", "closeSubSessionView"
 ] as const satisfies readonly (keyof RuntimeStoreActions)[];
 
 type StoreRecord = Record<string, unknown>;
@@ -112,7 +114,7 @@ function ownMemberNames(store: unknown): string[] {
   );
 }
 
-describe("契约门禁 · store 表面完整性（83 state / 18 getters / 97 actions）", () => {
+describe("契约门禁 · store 表面完整性（84 state / 19 getters / 99 actions）", () => {
   let store: ReturnType<typeof useRuntimeStore>;
   let record: StoreRecord;
 
@@ -123,7 +125,7 @@ describe("契约门禁 · store 表面完整性（83 state / 18 getters / 97 act
     record = store as unknown as StoreRecord;
   });
 
-  it("state：Object.keys(store.$state) 与 83 键冻结清单双向零差集", () => {
+  it("state：Object.keys(store.$state) 与 84 键冻结清单双向零差集", () => {
     const actual: string[] = Object.keys(store.$state).sort();
     // 显式放宽为 string[]：`satisfies` 元组的 `includes` 只接受字面量联合，此处需要按任意键名比对。
     const expected: string[] = [...STATE_KEY_NAMES].sort();
@@ -134,12 +136,12 @@ describe("契约门禁 · store 表面完整性（83 state / 18 getters / 97 act
     // 先断「缺失 / 多余」清单（失败信息直接给出键名），再断计数。
     expect(missing, `store.$state 缺少状态键：${JSON.stringify(missing)}`).toEqual([]);
     expect(extra, `store.$state 多出状态键：${JSON.stringify(extra)}`).toEqual([]);
-    expect(STATE_KEY_NAMES).toHaveLength(83);
-    expect(new Set(STATE_KEY_NAMES).size).toBe(83);
-    expect(actual).toHaveLength(83);
+    expect(STATE_KEY_NAMES).toHaveLength(84);
+    expect(new Set(STATE_KEY_NAMES).size).toBe(84);
+    expect(actual).toHaveLength(84);
   });
 
-  it("getters：18 个 getter 齐全，且函数式/值式归属不漂移（多出即报）", () => {
+  it("getters：19 个 getter 齐全，且函数式/值式归属不漂移（多出即报）", () => {
     const missing = GETTER_NAMES.filter((name) => !(name in record));
     const functionGetters = GETTER_NAMES.filter((name) => typeof record[name] === "function");
     const valueGetters = GETTER_NAMES.filter((name) => typeof record[name] !== "function");
@@ -167,11 +169,11 @@ describe("契约门禁 · store 表面完整性（83 state / 18 getters / 97 act
       surfaceValueGetters,
       `store 上多出未登记的值式 getter：${JSON.stringify(extraValueGetters)}`
     ).toEqual([...valueGetters].sort());
-    expect(GETTER_NAMES).toHaveLength(18);
-    expect(new Set(GETTER_NAMES).size).toBe(18);
+    expect(GETTER_NAMES).toHaveLength(19);
+    expect(new Set(GETTER_NAMES).size).toBe(19);
   });
 
-  it("actions：97 个 action 全部可调用，「函数型自有键」集合无漏搬/无多出重名", () => {
+  it("actions：99 个 action 全部可调用，「函数型自有键」集合无漏搬/无多出重名", () => {
     const functionKeys = ownMemberNames(store)
       .filter((key) => typeof record[key] === "function")
       .sort();
@@ -191,9 +193,9 @@ describe("契约门禁 · store 表面完整性（83 state / 18 getters / 97 act
       extraFunctionKeys,
       `store 上多出未登记的函数型成员（漏登记 / 重名 action）：${JSON.stringify(extraFunctionKeys)}`
     ).toEqual([]);
-    expect(ACTION_NAMES).toHaveLength(97);
-    expect(new Set(ACTION_NAMES).size, "ACTION_NAMES 清单内部有重名").toBe(97);
-    // 双向集合相等（不只是「各方向无差」的重复表述）：函数型自有键 == 97 actions ∪ 2 函数式 getter。
-    expect(functionKeys).toHaveLength(99);
+    expect(ACTION_NAMES).toHaveLength(99);
+    expect(new Set(ACTION_NAMES).size, "ACTION_NAMES 清单内部有重名").toBe(99);
+    // 双向集合相等（不只是「各方向无差」的重复表述）：函数型自有键 == 99 actions ∪ 2 函数式 getter。
+    expect(functionKeys).toHaveLength(101);
   });
 });

@@ -307,6 +307,15 @@ pub struct TeammateMember {
     /// 上一轮驱动失败的错误文本；成功收口或被重新驱动时清空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// 该队友实际使用的模型名（来自路由解析结果；`None` = 继承默认或未解析）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 最近一轮驱动开始时刻（Unix 毫秒）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    /// 最近一轮驱动结束时刻（Unix 毫秒；运行中为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -451,7 +460,7 @@ impl Drop for DrivingGuard {
             let mut teammates = TEAM_STATE.teammates();
             if let Some(member) = teammates.as_mut().and_then(|m| m.get_mut(&self.target)) {
                 if member.status == TeammateStatus::Running {
-                    member.status = TeammateStatus::Failed;
+                    apply_teammate_status_transition(member, TeammateStatus::Failed);
                     if member.last_error.is_none() {
                         member.last_error = Some("teammate_driver_exited_unexpectedly".to_string());
                     }
@@ -866,6 +875,9 @@ pub struct SubagentRunRecord {
     /// 最终输出摘要（仅正常完成且非空时有值）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_preview: Option<String>,
+    /// 该子智能体实际使用的模型名（来自路由解析结果）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// 子智能体运行记录的保留上限：超出后淘汰**最早的非运行中**记录。
@@ -891,6 +903,7 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
         error: None,
         finished_at_ms: None,
         output_preview: None,
+        model: None,
     };
     {
         let mut lock = TEAM_STATE.subagent_runs();
@@ -907,6 +920,33 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
         }
     }
     bump_team_activity();
+}
+
+/// 为已登记的子代理运行补充实际解析出的模型名（未知 id 或空白静默忽略）。
+pub fn set_subagent_run_model(session_id: &str, model: Option<&str>) {
+    let target = session_id.trim();
+    let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
+        return;
+    };
+    if target.is_empty() {
+        return;
+    }
+    let mut changed = false;
+    {
+        let mut lock = TEAM_STATE.subagent_runs();
+        if let Some(record) = lock
+            .as_mut()
+            .and_then(|runs| runs.iter_mut().rev().find(|run| run.session_id == target))
+        {
+            if record.model.as_deref() != Some(model) {
+                record.model = Some(model.to_string());
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        bump_team_activity();
+    }
 }
 
 /// 读取子代理运行注册表中的当前状态（未知 id 返回 `None`）。
@@ -1307,6 +1347,7 @@ pub fn subagent_in_workspace_with_cancellation(
     // TUI Agents 页签的可见性来源：预分配 id 之后立即登记「运行中」，两条路径收尾时更新终态。
     let run_description = args.description.clone();
     register_subagent_run(&subagent_id, &run_description, parent_session_id);
+    set_subagent_run_model(&subagent_id, resolved_model.as_deref());
 
     if is_bg {
         let bg_id = subagent_id.clone();
@@ -1651,6 +1692,9 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     if let Some(selection) = selection {
         set_teammate_provider(&target, selection);
     }
+    if let Some(model_name) = resolved_model.as_deref() {
+        set_teammate_model(&target, Some(model_name));
+    }
     if target != pre_target {
         set_teammate_write_scopes(&target, normalized_write_scopes);
         set_teammate_allowed_tools(&target, normalized_allowed_tools);
@@ -1735,6 +1779,9 @@ fn register_teammate(
         description: args.description,
         is_driving: false,
         last_error: None,
+        model: None,
+        started_at_ms: None,
+        finished_at_ms: None,
     };
 
     // 1. 在独立的作用域内先完成 `TEAM_STATE.teammates` 登记，立即释放锁
@@ -1749,6 +1796,9 @@ fn register_teammate(
             description: "Team Lead Orchestrator".to_string(),
             is_driving: false,
             last_error: None,
+            model: None,
+            started_at_ms: None,
+            finished_at_ms: None,
         });
         if map.contains_key(&target) {
             return Err(format!(
@@ -1822,6 +1872,9 @@ pub fn list_agents() -> Result<ListAgentsResult, String> {
                 description: "Team Lead Orchestrator".to_string(),
                 is_driving: false,
                 last_error: None,
+                model: None,
+                started_at_ms: None,
+                finished_at_ms: None,
             },
         );
         *lock = Some(map);
@@ -2168,7 +2221,7 @@ fn enqueue_message_unchecked(
                 if member.status != TeammateStatus::Running
                     && member.status != TeammateStatus::Provisioning
                 {
-                    member.status = TeammateStatus::Running;
+                    apply_teammate_status_transition(member, TeammateStatus::Running);
                 }
             }
             MessageDeliveryMode::Queue => {
@@ -2222,22 +2275,65 @@ fn enqueue_message_unchecked(
     ))
 }
 
+/// 统一队友状态迁移与计时维护：进入 `Running` 时重置起止时间，进入终态时冻结 `finished_at_ms`。
+fn apply_teammate_status_transition(member: &mut TeammateMember, next: TeammateStatus) -> bool {
+    if next == TeammateStatus::Running {
+        if member.status == TeammateStatus::Running
+            && member.started_at_ms.is_some()
+            && member.finished_at_ms.is_none()
+        {
+            return false;
+        }
+        member.started_at_ms = Some(now_unix_ms());
+        member.finished_at_ms = None;
+        member.status = next;
+        return true;
+    }
+    let mut changed = member.status != next;
+    if matches!(
+        next,
+        TeammateStatus::Inactive | TeammateStatus::Failed | TeammateStatus::Interrupted
+    ) && member.started_at_ms.is_some()
+        && member.finished_at_ms.is_none()
+    {
+        member.finished_at_ms = Some(now_unix_ms());
+        changed = true;
+    }
+    member.status = next;
+    changed
+}
+
 /// 队友状态写入（独立作用域持锁，绝不与收件箱锁嵌套，避免锁序反转）。
 fn set_teammate_status(target: &str, status: TeammateStatus) {
     let mut touch_activity = false;
     update_teammate(target, |member| {
-        if member.status == status {
+        let was_running = member.status == TeammateStatus::Running;
+        if !apply_teammate_status_transition(member, status.clone()) {
             return false;
         }
-        if status == TeammateStatus::Running || member.status == TeammateStatus::Running {
+        if status == TeammateStatus::Running || was_running {
             touch_activity = true;
         }
-        member.status = status;
         true
     });
     if touch_activity {
         touch_teammate_activity(target);
     }
+}
+
+/// 记录队友实际解析出的模型名；与状态写入同源、同一把锁。
+fn set_teammate_model(target: &str, model: Option<&str>) {
+    let next = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
+    update_teammate(target, |member| {
+        if member.model == next {
+            return false;
+        }
+        member.model.clone_from(&next);
+        true
+    });
 }
 
 /// 记录（或清空）上一轮驱动的失败文本；与状态写入同源、同一把锁。
@@ -2413,7 +2509,7 @@ fn interrupt_agent_inner(
             .ok_or_else(|| format!("Teammate target not found: {}", args.target))?;
         let prev = member.status.clone();
         // B1795535505312：中断是独立终态，不得与「正常收口」共用 `Inactive`。
-        member.status = TeammateStatus::Interrupted;
+        apply_teammate_status_transition(member, TeammateStatus::Interrupted);
         (prev, TeammateStatus::Interrupted)
     };
 

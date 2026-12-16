@@ -1,4 +1,4 @@
-# 红线路径清单（命中任意一条仅作 Pony Agent Review 重点提示，不阻断自动合并）
+# 红线路径清单（命中任意一条 → 需人工确认合并，不自动合并）
 # 语法：支持以 # 开头的注释与 glob（* 匹配单段，** 匹配多段）
 
 # 1. 修改“裁判本身”：CI、门禁、审核、审计与自动合并机制
@@ -8,6 +8,9 @@
 .githooks/**
 .agents/skills/pr-review/**
 scripts/pr-review*
+# 审查跳过判定真值源：改它 = 改「哪些 PR 不必被 LLM 审查」，与 pr-review 裁判同等级；
+# 命中本清单既强制走 LLM 审查，也在审核通过后阻断自动合并、交由人工确认合并。
+scripts/ci-scope*
 scripts/check-*
 scripts/git-guard*
 scripts/audit/**

@@ -346,6 +346,19 @@ impl HostControlPlane {
     }
 
     pub fn load_session_runtime_view(&self, query: SessionRuntimeViewQuery) -> SessionRuntimeView {
+        // 契约 C1（`.dev-team/contract-matrix-subagent-session-view.md`）：稀疏会话存储下
+        // 未装载会话的 `snapshot_at_readonly` 只返回缺省快照（并记
+        // `session_read_unloaded_denied`），表现为「点开子智能体/队友会话看不到历史」。
+        // 调用顺序契约（见上方 `hydrate_session` 文档）在此强制成立：先按需定向装载，
+        // 再读快照。TUI 的 `/agents` 进入路径本就先 hydrate，桌面端此前漏了这一步。
+        if let Some(session_id) = query
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            self.hydrate_session(session_id);
+        }
         let checkpoint = self.load_execution_checkpoint(ExecutionCheckpointQuery {
             turn_id: query.turn_id,
             session_id: query.session_id.clone(),

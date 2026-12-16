@@ -370,6 +370,40 @@ const turns = computed<TurnBucket[]>(() => {
   return Array.from(buckets.values());
 });
 
+/**
+ * 契约 C5：子会话视图的分流判据（单一真源 = `runtimeStore.subSessionTarget`）。
+ * - 子智能体：只读（轮次由主会话派发，用户不能直接续聊）；
+ * - 队友：可发送（经 `team_send_message`），输入区保持可用。
+ */
+const subSessionTarget = computed(() => runtimeStore.subSessionTarget);
+const subSessionIsReadOnly = computed(() => subSessionTarget.value?.kind === "subagent");
+const subSessionKindLabel = computed(() =>
+  subSessionTarget.value?.kind === "subagent" ? "子智能体" : "团队成员"
+);
+const subSessionStatusLabel = computed(() => {
+  const status = subSessionTarget.value?.status?.trim().toLowerCase() ?? "";
+  switch (status) {
+    case "running":
+      return "运行中";
+    case "waiting_approval":
+      return "等待审批";
+    case "active":
+      return "活跃";
+    case "provisioning":
+      return "启动中";
+    case "completed":
+      return "已完成";
+    case "failed":
+      return "失败";
+    case "interrupted":
+      return "已中断";
+    case "inactive":
+      return "已空闲";
+    default:
+      return subSessionTarget.value?.status || "未知";
+  }
+});
+
 const visibleTurns = computed<TurnBucket[]>(() => {
   const cutoffTurnId = optimisticRollbackTurnId.value;
   if (!cutoffTurnId) {
@@ -460,6 +494,11 @@ const historyNodeById = computed(() => {
 });
 
 const canUndoLastTurn = computed(() => {
+  // 契约 C5：只读子会话（subagent）视图不允许撤回 —— 撤回会改写子智能体的历史，
+  // 而那是只读视角（review note：Ctrl/Cmd+Z 曾能直接撤销子会话轮次）。
+  if (subSessionIsReadOnly.value) {
+    return false;
+  }
   const latestTurn = turns.value[turns.value.length - 1] ?? null;
   return (
     Boolean(latestTurn?.turnId && checkpointEntryForTurn(latestTurn.turnId)) &&
@@ -1269,6 +1308,35 @@ watch(
         </div>
       </div>
     </Teleport>
+    <!-- 契约 C5：子会话血缘条 —— 让「我现在看的是谁的子会话」与「怎么回去」始终可见。 -->
+    <div
+      v-if="subSessionTarget"
+      class="mx-auto flex w-full max-w-[46.4rem] items-center gap-2 px-4 pt-3 sm:px-5"
+      data-testid="subsession-lineage-bar"
+    >
+      <button
+        type="button"
+        class="inline-flex items-center gap-1 rounded-full border border-stone-200 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-stone-600 transition hover:bg-stone-100"
+        data-testid="subsession-lineage-back"
+        @click="void runtimeStore.closeSubSessionView()"
+      >
+        ← 返回主会话
+      </button>
+      <span class="shrink-0 rounded-full bg-stone-100 px-2 py-0.5 text-[10px] text-stone-500">
+        {{ subSessionKindLabel }}
+      </span>
+      <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-stone-700" data-testid="subsession-lineage-title">
+        {{ subSessionTarget.title }}
+      </span>
+      <span
+        class="shrink-0 rounded-full px-2 py-0.5 text-[10px]"
+        :class="subSessionIsReadOnly ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'"
+        data-testid="subsession-lineage-status"
+      >
+        {{ subSessionStatusLabel }}{{ subSessionIsReadOnly ? " · 只读" : "" }}
+      </span>
+    </div>
+
     <QueuedMessagesBubble
       :messages="pendingQueuedMessages"
       @steer="(id) => runtimeStore.promoteToSteer(id)"
@@ -1350,6 +1418,7 @@ watch(
     />
 
     <WorkspaceComposer
+      :read-only-sub-session="subSessionIsReadOnly"
       :show-reasoning-content="showReasoningContent"
       :can-undo-last-turn="canUndoLastTurn"
       :undo-shortcut-label="undoShortcutLabel"

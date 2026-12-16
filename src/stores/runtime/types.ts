@@ -95,6 +95,35 @@ export type RuntimeStoreState = RuntimeState & {
   /** wave-metrics（task-4）：最近一条 `turn` 事件携带的 `TurnMetricsSnapshot`（Rust 单一结算产物）。 */
   liveMetrics: TurnMetricsSnapshot | null;
   retryProgress: TurnRetryProgress | null;
+  /**
+   * 子会话视图目标（契约 C3，`.dev-team/contract-matrix-subagent-session-view.md`）。
+   *
+   * `null` = 正在看主会话；非 `null` = 主对话区已切入该子智能体/队友会话，
+   * `parentSessionId` 用于「返回主会话」。`sessionId` 本身由 `switchSession` 承载，
+   * 本字段只补「这是谁的子会话」这条路由信息（单一真源：会话身份仍是 `sessionId`）。
+   */
+  subSessionTarget: SubSessionTarget | null;
+};
+
+/** 子会话视图目标（契约 C3）。 */
+export type SubSessionTarget = {
+  /** 子会话 id（`subagent-*` / `team-*`）。 */
+  sessionId: string;
+  /** 返回目标：宿主会话 id。 */
+  parentSessionId: string;
+  /** 展示标题（子智能体描述 / 队友名）。 */
+  title: string;
+  /** 类型：决定底部输入框是只读（子智能体）还是可发送（队友）。 */
+  kind: "subagent" | "teammate";
+  /** 最近一次已知状态（running / completed / failed / ...），仅用于徽标展示。 */
+  status: string;
+  /**
+   * 队友的稳定投递标识（`team_send_message.target`）。
+   *
+   * 为什么快照进来：发送资格不能绑在「团队名册里还能查到这名成员」上 —— 名册按宿主
+   * 会话作用域刷新，一旦作用域被重置（切换、面板重拉）名册会短暂为空，发送就会丢。
+   */
+  sendTarget?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -105,7 +134,7 @@ export type SessionCatalogState = Pick<
   RuntimeStoreState,
   "sessionId" | "sessionList" | "sessionOperation" | "sessionHydrating" |
   "deletingSessionSet" | "sessionSwitchToken" | "sessionError" | "sessionNotice" |
-  "runningSessionMap" | "completedSessionSet" | "failedSessionSet"
+  "runningSessionMap" | "completedSessionSet" | "failedSessionSet" | "subSessionTarget"
 >;
 
 export type WorkspaceState = Pick<
@@ -194,7 +223,7 @@ export type FrozenStateKeys =
   "latestGraphRunControlBoundaryEvidence" | "latestRunControlAuditSummary" |
   "latestHistoryStateAuditSummary" | "pendingQueuedMessages" | "queueDeliveryMode" |
   "toolAuthorizationMode" | "health" | "availableTools" | "capabilitySources" |
-  "capabilities"
+  "capabilities" | "subSessionTarget"
 ;
 
 // ---------------------------------------------------------------------------
@@ -226,6 +255,8 @@ export interface SessionCatalogGetters {
   isSessionDeleting(this: RuntimeStoreThis, state: RuntimeStoreState): (sessionId: string) => boolean;
   /** :655 */
   isSessionRunning(this: RuntimeStoreThis, state: RuntimeStoreState): (sessionId: string) => boolean;
+  /** 契约 C3：当前主对话区是否处于子会话视图（`subSessionTarget !== null`）。 */
+  isInSubSession(this: RuntimeStoreThis, state: RuntimeStoreState): boolean;
 }
 
 export interface WorkspaceGetters {
@@ -536,6 +567,15 @@ export interface OrchestrationActions {
   cancelBrowserPreviewTurn(turnId: string): boolean;
   /** :1198 */
   handleSubmissionWatchdogTimeout(turnId: string): void;
+  /**
+   * 契约 C3：切入子会话主视图 —— 先记住路由信息（含返回目标），再复用主会话加载链路切换。
+   */
+  openSubSessionView(target: SubSessionTarget): Promise<void>;
+  /**
+   * 契约 C3：返回主会话 —— 清空路由信息并切回 `parentSessionId`；
+   * `subSessionTarget === null` 时幂等（不切换会话、不抛错）。
+   */
+  closeSubSessionView(): Promise<void>;
   /** :1317 */
   persistHistory(): void;
   /** :1384 */
@@ -581,7 +621,8 @@ export type FrozenGetterKeys =
   "isSessionRunning" | "failedTurnRetry" | "agentRuntimeStatus" | "activeTraceId" |
   "sessionTotalCostUsd" | "hasUnpricedTurns" | "formattedSessionCost" |
   "isCostBudgetExceeded" | "costBudgetWarningMessage" | "usageGovernanceSummary" |
-  "formattedGovernanceCost" | "governanceBlockDetail" | "canSubmitPrompt" | "isInputDisabled";
+  "formattedGovernanceCost" | "governanceBlockDetail" | "canSubmitPrompt" | "isInputDisabled" |
+  "isInSubSession";
 
 /** 事实图 §3 的 97 个 action 名（96 + performHistoryOperation 泛型辅助）。 */
 export type FrozenActionKeys =
@@ -615,7 +656,8 @@ export type FrozenActionKeys =
   "applyExecutionCheckpoint" | "applyMessageStateDelta" | "applyOutputEnd" | "fetchHealth" |
   "runBrowserPreviewTurn" | "cancelBrowserPreviewTurn" | "handleSubmissionWatchdogTimeout" |
   "persistHistory" | "updatePersistedBackgroundSession" | "shouldProcessTurnEvent" |
-  "commitTurnEventCursor" | "registerTurnEventListeners";
+  "commitTurnEventCursor" | "registerTurnEventListeners" |
+  "openSubSessionView" | "closeSubSessionView";
 
 export interface RuntimeStoreGetters
   extends SessionCatalogGetters,

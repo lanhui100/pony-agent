@@ -242,6 +242,7 @@ fn running_subagent_counts_toward_agents_segment() {
         started_at_ms: 0,
         finished_at_ms: None,
         error: None,
+        model: None,
     }];
     state.task_glance.subagents_running = 1;
     let summary = task_summary(&state).expect("有运行中子代理时智能体段必须出现");
@@ -534,6 +535,7 @@ fn task_center_all_tabs_render_completed_check_as_non_emoji_gray() {
         started_at_ms: 0,
         finished_at_ms: None,
         error: None,
+        model: None,
     }];
     state.jobs_state = Some(jobs_panel::JobsViewState {
         jobs: vec![job_row("job-done", jobs_panel::JobStatus::Completed)],
@@ -623,6 +625,9 @@ fn agents_tab_animates_4dot_braille_hides_inbox_emoji_and_uses_trailing_labels()
         pending_inbox: 3,
         driving: true,
         session_id: Some("sess-1".into()),
+        model: None,
+        started_at_ms: None,
+        finished_at_ms: None,
     }]));
     state.subagent_runs = vec![SubagentViewRow {
         session_id: "sub-done".into(),
@@ -631,6 +636,7 @@ fn agents_tab_animates_4dot_braille_hides_inbox_emoji_and_uses_trailing_labels()
         started_at_ms: 0,
         finished_at_ms: None,
         error: None,
+        model: None,
     }];
 
     state.spinner_tick = 0;
@@ -667,6 +673,7 @@ fn task_center_selection_has_no_leading_bar_and_highlights_full_row() {
             started_at_ms: 0,
             finished_at_ms: None,
             error: None,
+            model: None,
         },
         SubagentViewRow {
             session_id: "sub-2".into(),
@@ -675,6 +682,7 @@ fn task_center_selection_has_no_leading_bar_and_highlights_full_row() {
             started_at_ms: 0,
             finished_at_ms: None,
             error: None,
+            model: None,
         },
     ];
 
@@ -772,6 +780,9 @@ fn drawer_running_clock_excludes_waiting_approval_and_failed_driving_teammates()
         pending_inbox: 0,
         driving: true,
         session_id: Some("sess-fail".into()),
+        model: None,
+        started_at_ms: None,
+        finished_at_ms: None,
     }]));
     state.subagent_runs = vec![SubagentViewRow {
         session_id: "sub-wait".into(),
@@ -780,6 +791,7 @@ fn drawer_running_clock_excludes_waiting_approval_and_failed_driving_teammates()
         started_at_ms: 0,
         finished_at_ms: None,
         error: None,
+        model: None,
     }];
     assert!(
         !task_center::has_running_agents_in_drawer(&state),
@@ -800,6 +812,9 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
         pending_inbox: 2,
         driving: false,
         session_id: Some("sess-done".into()),
+        model: None,
+        started_at_ms: None,
+        finished_at_ms: None,
     }]));
     state.subagent_runs = vec![
         SubagentViewRow {
@@ -809,6 +824,7 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
             started_at_ms: 0,
             finished_at_ms: None,
             error: Some("timeout".into()),
+            model: None,
         },
         SubagentViewRow {
             session_id: "sub-fail-empty".into(),
@@ -817,6 +833,7 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
             started_at_ms: 0,
             finished_at_ms: None,
             error: None,
+            model: None,
         },
     ];
     state.acp_delegates = vec![AcpDelegateRow {
@@ -892,6 +909,7 @@ fn jobs_tab_and_cjk_wrapped_selection_have_full_row_highlight_and_readable_fg() 
         started_at_ms: 1,
         finished_at_ms: None,
         error: None,
+        model: None,
     }];
     let backend = ratatui::backend::TestBackend::new(28, 12);
     let mut terminal = ratatui::Terminal::new(backend).expect("创建窄终端");
@@ -942,6 +960,7 @@ fn subagent_rows_omit_trailing_status_labels_and_freeze_elapsed_after_completion
             started_at_ms: running_start_ms,
             finished_at_ms: None,
             error: None,
+            model: None,
         },
         SubagentViewRow {
             session_id: "sub-done-frozen".into(),
@@ -950,6 +969,7 @@ fn subagent_rows_omit_trailing_status_labels_and_freeze_elapsed_after_completion
             started_at_ms: two_hours_ago_ms,
             finished_at_ms: Some(completed_end_ms),
             error: None,
+            model: None,
         },
         SubagentViewRow {
             session_id: "sub-done-no-end".into(),
@@ -958,6 +978,7 @@ fn subagent_rows_omit_trailing_status_labels_and_freeze_elapsed_after_completion
             started_at_ms: two_hours_ago_ms,
             finished_at_ms: None,
             error: None,
+            model: None,
         },
         SubagentViewRow {
             session_id: "sub-wait".into(),
@@ -966,6 +987,7 @@ fn subagent_rows_omit_trailing_status_labels_and_freeze_elapsed_after_completion
             started_at_ms: two_hours_ago_ms,
             finished_at_ms: Some(two_hours_ago_ms + 9_000),
             error: None,
+            model: None,
         },
     ];
 
@@ -1003,4 +1025,187 @@ fn subagent_rows_omit_trailing_status_labels_and_freeze_elapsed_after_completion
     assert!(wait_line.starts_with(&format!("{GLYPH_PAUSED} ")), "{wait_line}");
     assert!(wait_line.ends_with(" · 9s"), "{wait_line}");
     assert!(!wait_line.contains("待审批"), "{wait_line}");
+}
+
+#[test]
+fn agents_tab_renders_faint_model_name_and_right_aligned_elapsed_for_teammates_and_subagents() {
+    use crate::tui::protocol::{AgentRosterEntry, AgentRosterState, SubagentViewRow};
+    use crate::tui::theme;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let ten_secs_ago = now_ms.saturating_sub(10_000);
+    let two_hours_ago = now_ms.saturating_sub(7_200_000);
+
+    let mut state = TuiState::default();
+    let mut center = TaskCenterState::new();
+    center.tab = TaskCenterTab::Agents;
+    state.task_center = Some(center);
+    // 让选中行指向第 0 个可选条目（alice），同时测试未选中条目（bob / sub-done）的 GHOST 轻显色。
+    state.agent_roster_state = Some(AgentRosterState {
+        selected: 0,
+        entries: vec![
+            AgentRosterEntry {
+                target: "alice".into(),
+                name: "alice".into(),
+                role: "审核员".into(),
+                status: "running".into(),
+                pending_inbox: 0,
+                driving: true,
+                session_id: Some("sess-alice".into()),
+                model: Some("claude-sonnet-4".into()),
+                started_at_ms: Some(ten_secs_ago),
+                finished_at_ms: None,
+            },
+            AgentRosterEntry {
+                target: "bob".into(),
+                name: "bob".into(),
+                role: "teammate".into(),
+                status: "inactive".into(),
+                pending_inbox: 0,
+                driving: false,
+                session_id: Some("sess-bob".into()),
+                model: Some("gpt-5-mini".into()),
+                started_at_ms: Some(two_hours_ago),
+                finished_at_ms: Some(two_hours_ago + 35_000),
+            },
+        ],
+    });
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "sub-done".into(),
+        description: "安全复核".into(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+        started_at_ms: two_hours_ago,
+        finished_at_ms: Some(two_hours_ago + 42_000),
+        error: None,
+        model: Some("gemini-2.5-pro".into()),
+    }];
+
+    let width = 80usize;
+    let lines = task_center::build_lines(&state, width);
+    let find_line = |needle: &str| {
+        lines
+            .iter()
+            .find(|line| {
+                let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+                text.contains(needle)
+            })
+            .unwrap_or_else(|| panic!("未找到 {needle}"))
+    };
+
+    // 1. 选中队友（alice）：模型名在名字/角色后轻显（选中态从 GHOST 提亮为 MUTED），实时计时右对齐至 width。
+    let alice = find_line("alice");
+    assert_eq!(alice.width(), width, "选中队友行应铺满整行宽度");
+    let alice_model = alice
+        .spans
+        .iter()
+        .find(|s| s.content.contains("claude-sonnet-4"))
+        .expect("队友行应包含模型名");
+    assert_eq!(alice_model.style.fg, Some(theme::MUTED));
+    let alice_last = alice.spans.last().expect("应有右对齐计时片段");
+    assert!(
+        alice_last.content.ends_with('s'),
+        "运行中队友末尾应为实时计时：{:?}",
+        alice_last.content
+    );
+    assert_eq!(alice_last.style.fg, Some(theme::MUTED));
+
+    // 2. 未选中队友（bob）：模型名使用 GHOST 轻显色，冻结耗时 35s 贴右对齐至 width。
+    let bob = find_line("bob");
+    assert_eq!(bob.width(), width, "未选中队友行含右对齐计时时总宽应贴齐 width");
+    let bob_model = bob
+        .spans
+        .iter()
+        .find(|s| s.content.contains("gpt-5-mini"))
+        .expect("未选中队友行应包含模型名");
+    assert_eq!(bob_model.style.fg, Some(theme::GHOST));
+    let bob_last = bob.spans.last().expect("应有右对齐计时片段");
+    assert_eq!(bob_last.content.as_ref(), "35s");
+    assert_eq!(bob_last.style.fg, Some(theme::GHOST));
+
+    // 3. 未选中子智能体（安全复核）：模型名使用 GHOST 轻显色，冻结耗时 42s 贴右对齐至 width。
+    let sub = find_line("安全复核");
+    assert_eq!(sub.width(), width, "子智能体行含右对齐计时时总宽应贴齐 width");
+    let sub_model = sub
+        .spans
+        .iter()
+        .find(|s| s.content.contains("gemini-2.5-pro"))
+        .expect("子智能体行应包含模型名");
+    assert_eq!(sub_model.style.fg, Some(theme::GHOST));
+    let sub_last = sub.spans.last().expect("应有右对齐计时片段");
+    assert_eq!(sub_last.content.as_ref(), "42s");
+    assert_eq!(sub_last.style.fg, Some(theme::GHOST));
+    let sub_text: String = sub.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(
+        !sub_text.contains(" · 42s"),
+        "渲染态耗时应右对齐贴边，不再以「 · 42s」紧跟正文：{sub_text}"
+    );
+}
+
+#[test]
+fn agents_tab_narrow_width_wraps_right_aligned_timer_and_preserves_offset() {
+    use crate::tui::protocol::SubagentViewRow;
+    use crate::tui::theme;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let start_ms = now_ms.saturating_sub(120_000);
+
+    let mut state = TuiState::default();
+    let mut center = TaskCenterState::new();
+    center.tab = TaskCenterTab::Agents;
+    center.selected_index = 1;
+    state.task_center = Some(center);
+    state.subagent_runs = vec![
+        SubagentViewRow {
+            session_id: "sub-narrow-1".into(),
+            description: "超长子智能体任务描述用于触发窄屏折行".into(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::Failed,
+            started_at_ms: start_ms,
+            finished_at_ms: Some(start_ms + 42_000),
+            error: Some("工具超时".into()),
+            model: Some("claude-sonnet-4".into()),
+        },
+        SubagentViewRow {
+            session_id: "sub-narrow-2".into(),
+            description: "第二项任务".into(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+            started_at_ms: start_ms,
+            finished_at_ms: Some(start_ms + 7_000),
+            error: None,
+            model: Some("gpt-5-mini".into()),
+        },
+    ];
+
+    let width = 30usize;
+    let lines = task_center::build_lines(&state, width);
+    // 第 0 项被折行后，第 1 项的 selection_line_offset 必须与实际渲染行号严格一致。
+    let offset = task_center::selection_line_offset(&state, width).expect("selected offset");
+    let selected_text: String = lines[offset]
+        .spans
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(
+        selected_text.contains("第二项任务"),
+        "折行后 selection_line_offset 必须精准指向第二项任务，实际 lines[{offset}]={selected_text:?}"
+    );
+    assert_eq!(lines[offset].width(), width);
+
+    // 第 0 项包含 model + error + 右对齐 42s，且每行不超过 width。
+    for line in &lines {
+        assert!(line.width() <= width, "渲染行宽度不得超出 {width}: {:?}", line);
+    }
+    let timer_line = lines
+        .iter()
+        .find(|line| line.spans.last().is_some_and(|s| s.content.as_ref() == "42s"))
+        .expect("窄屏折行后 42s 仍应右对齐渲染");
+    assert_eq!(timer_line.width(), width);
+    assert_eq!(timer_line.spans.last().unwrap().style.fg, Some(theme::GHOST));
 }
