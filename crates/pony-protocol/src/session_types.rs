@@ -275,6 +275,7 @@ pub fn is_compaction_summary_text(content: &str) -> bool {
         || (trimmed.starts_with("<session_summary>") && trimmed.contains("</session_summary>"))
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde skip_serializing_if requires &T")]
 fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }

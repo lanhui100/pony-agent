@@ -637,7 +637,7 @@ impl SqliteSessionBackend {
             .filter(|(_, state)| {
                 state.history.is_empty()
                     || (state.display_history.is_empty()
-                        && state.history.iter().any(|m| m.is_compaction_checkpoint()))
+                        && state.history.iter().any(pony_protocol::session_types::TurnHistoryMessage::is_compaction_checkpoint))
             })
             .map(|(session_id, _)| session_id.clone())
             .collect();

@@ -190,6 +190,7 @@ impl SessionStore {
 /// - 保留压缩前的全部历史消息（不清空会话视图）；
 /// - 在被压缩区间与保留窗口的边界处原位插入 `CompactionCheckpoint` 节点；
 /// - 仅当 `summary_message` 非空时激活（兼容无摘要的 `replace_session_history` 测试入口）。
+///
 /// 统一计算压缩后 `history` 中保留窗口的起始下标（跳过首条摘要检查点）。
 fn compacted_retained_start(
     compacted_history: &[TurnHistoryMessage],
