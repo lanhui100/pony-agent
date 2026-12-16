@@ -78,7 +78,7 @@ impl AgentRuntime {
         provider_call_records: &mut Vec<ProviderCallCacheRecord>,
         governed_context: Option<&DispatchContext>,
         ask_resume_native_pair: Option<&(Value, Value)>,
-        skill_miss: Option<&crate::agent::skill_invocation::SkillMiss>,
+        skill_miss: Option<&crate::agent::skill_invocation::SkillMiss>, surface_replace_generation: u64,
     ) {
         let mut active_provider_meta = provider_meta.clone();
         let mut context_observation = build_context_observation(&planning_request, tools);
@@ -104,7 +104,7 @@ impl AgentRuntime {
         let mut persisted_display = display_message.to_string();
         let mut accumulated_messages: Vec<Value> = Vec::new();
         let mut prior_batches: Vec<(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)> = Vec::new();
-        let mut followup_compaction_state = super::overflow_rescue::FollowupCompactionState::new(self.current_session_replace_generation(input.session_id.as_deref()));
+        let mut followup_compaction_state = super::overflow_rescue::FollowupCompactionState::new(surface_replace_generation);
         // B017：本轮**已产出**的 assistant 正文累积器。每进入一次 hop 循环就把该 hop 的 assistant
         // 正文追加进来（`current_assistant_output_text` 只在新 hop 响应到达时更新，故不会重复计入）。
         // 用途：失败终态（hook 失败 / 熔断闸）把它交给 `emit_stream_failed`，避免 trace
@@ -833,14 +833,12 @@ impl AgentRuntime {
             let delta_turn_id = turn_id.to_string();
             let supports_true_streaming_followup = provider.supports_true_streaming_followup();
             // PA-095 #4：本次 followup call 的 hop 索引（Copy 捕获进 delta 闭包）。
-            self.prepare_hop_boundary_compaction(input, super::overflow_rescue::EmptyInputMode::RejectEmpty, ask_injection, &prior_batches, provider, &mut planning_request, &mut active_provider_meta, &mut context_observation, tools, &mut accumulated_messages, &mut followup_compaction_state);
             let followup_step = completed_hops as u32;
             let mut provider_call_first_token_latency = Rc::new(Cell::new(None));
             let mut reasoning_batcher = Rc::new(RefCell::new(StreamReasoningBatcher::default()));
             let mut delta_coalescer = Rc::new(RefCell::new(StreamDeltaCoalescer::new()));
             let mut provider_call_started_at = crate::agent::retry::begin_provider_attempt_window();
             let current_assistant_ref = current_assistant_message.as_ref();
-            let context_obs_snapshot = context_observation.clone();
             let pre_steers = control.take_pending_steers(turn_id);
             super::turn_steer::append_steers_to_tool_results(&mut executed_results, &pre_steers);
             super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &pre_steers);
@@ -851,8 +849,10 @@ impl AgentRuntime {
                 turn_id,
                 &mut executed_results,
             );
+            self.prepare_hop_boundary_compaction(input, super::overflow_rescue::EmptyInputMode::RejectEmpty, ask_injection, &prior_batches, provider, &mut planning_request, &mut active_provider_meta, &mut context_observation, tools, &mut accumulated_messages, &executed_calls, &executed_results, &mut followup_compaction_state);
+            let context_obs_snapshot = context_observation.clone();
             let response = loop {
-                let pre_acc = accumulated_messages.clone();
+                let (pre_acc, pre_gen) = (accumulated_messages.clone(), followup_compaction_state.surface_generation);
                 let followup_outcome = self.run_stream_tool_followup_with_rescue(
                     control, turn_id, input, ask_injection, &prior_batches, provider,
                     &mut planning_request, &mut active_provider_meta, &mut context_observation,
@@ -924,7 +924,7 @@ impl AgentRuntime {
                 );
                 match followup_outcome {
                     Ok(response) if !control.has_pending_steer(turn_id) => break response,
-                    Ok(_) => { accumulated_messages = pre_acc; let steers = control.take_pending_steers(turn_id); super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers); super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers); }
+                    Ok(_) => { super::overflow_rescue::restore_accumulated_after_steer(provider, &planning_request, &prior_batches, &mut accumulated_messages, pre_acc, pre_gen, followup_compaction_state.surface_generation); let steers = control.take_pending_steers(turn_id); super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers); super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers); }
                     Err((error, tagged)) => {
                         if self.should_cancel_turn(control, turn_id) {
                             self.cancel_stream_turn(
@@ -937,7 +937,7 @@ impl AgentRuntime {
                             return;
                         }
                         if control.has_pending_steer(turn_id) {
-                            accumulated_messages = pre_acc;
+                            super::overflow_rescue::restore_accumulated_after_steer(provider, &planning_request, &prior_batches, &mut accumulated_messages, pre_acc, pre_gen, followup_compaction_state.surface_generation);
                             let steers = control.take_pending_steers(turn_id);
                             super::turn_steer::append_steers_to_tool_results(&mut executed_results, &steers);
                             super::turn_steer::record_persisted_steers(&mut persisted_display, control, turn_id, &steers);
@@ -2739,7 +2739,7 @@ impl AgentRuntime {
             tools,
             planning_request,
             build_context_observation,
-            ask_resume_native_pair,
+            ask_resume_native_pair, surface_replace_generation,
             ..
         } = prepared;
         let provider_meta = provider_event_meta(&provider);
@@ -2883,7 +2883,7 @@ impl AgentRuntime {
                 &mut provider_call_records,
                 governed_context.as_ref(),
                 ask_resume_native_pair.as_ref(),
-                skill_miss.as_ref(),
+                skill_miss.as_ref(), surface_replace_generation,
             );
             // 工具子轮的成功/失败/取消都在 handle_stream_tool_turn 内部发射终态，外层拿不到
             // 返回值；这里按终态 checkpoint.status 回读相位（不改 helper 签名）。

@@ -2,6 +2,12 @@
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnPrepMode {
+    Initial,
+    PostCompactionRebuild,
+}
+
 impl AgentRuntime {
     pub(crate) fn prepare_turn(
         &self,
@@ -9,10 +15,17 @@ impl AgentRuntime {
         reject_empty: bool,
         ask_injection: Option<&GraphAskResumeInjection>,
     ) -> Result<PreparedTurn, String> {
-        self.prepare_turn_with_options(input, reject_empty, ask_injection, true)
+        self.prepare_turn_with_options(
+            input,
+            reject_empty,
+            ask_injection,
+            TurnPrepMode::Initial,
+            None,
+        )
     }
 
-    /// 压缩/溢出自救后的延迟系统提示词重建入口：跳过重复 `auto_compact_before_turn`，
+    /// 压缩/溢出自救后的延迟系统提示词重建入口：跳过重复 `auto_compact_before_turn`、
+    /// `plan_mode::commit_pending` 及重复手势告警日志，且可固定当前 turn 的 `provider`，
     /// 仅基于最新已压缩会话快照刷新 system prompt、`meter_line` 与 `planning_request`
     /// （正常 intra-turn hop 不调用，确保 KV cache 前缀冻结不变）。
     pub(super) fn rebuild_prepared_turn_after_compaction(
@@ -20,15 +33,15 @@ impl AgentRuntime {
         input: &TurnInput,
         reject_empty: bool,
         ask_injection: Option<&GraphAskResumeInjection>,
+        pinned_provider: Option<&ProviderManager>,
     ) -> Result<PreparedTurn, String> {
-        self.prepare_turn_with_options(input, reject_empty, ask_injection, false)
-    }
-
-    pub(super) fn current_session_replace_generation(&self, session_id: Option<&str>) -> u64 {
-        let Some(session_id) = session_id.map(str::trim).filter(|value| !value.is_empty()) else {
-            return 0;
-        };
-        compaction_ops::read_session_snapshot(&self.sessions, session_id).replace_generation
+        self.prepare_turn_with_options(
+            input,
+            reject_empty,
+            ask_injection,
+            TurnPrepMode::PostCompactionRebuild,
+            pinned_provider,
+        )
     }
 
     fn prepare_turn_with_options(
@@ -36,7 +49,8 @@ impl AgentRuntime {
         input: &TurnInput,
         reject_empty: bool,
         ask_injection: Option<&GraphAskResumeInjection>,
-        run_auto_compact: bool,
+        mode: TurnPrepMode,
+        pinned_provider: Option<&ProviderManager>,
     ) -> Result<PreparedTurn, String> {
         let user_message = if reject_empty {
             let trimmed = input.message.trim();
@@ -48,9 +62,11 @@ impl AgentRuntime {
             normalize_user_message(&input.message)
         };
 
-        let provider = self.resolve_provider(input);
+        let provider = pinned_provider
+            .cloned()
+            .unwrap_or_else(|| self.resolve_provider(input));
         let workspace_mode = input.workspace_mode.as_deref();
-        if run_auto_compact {
+        if mode == TurnPrepMode::Initial {
             self.auto_compact_before_turn(input, &provider);
         }
 
@@ -132,7 +148,7 @@ impl AgentRuntime {
         if harness_mode.is_minimal() {
             retrieved.turn_context.meter_line =
                 Some(crate::agent::minimal_mode::build_minimal_meter_line(&provider, &session));
-        } else {
+        } else if mode == TurnPrepMode::Initial {
             // P3：每轮 pre-step 边界（附件校验通过、组装请求前）提交待生效的 Plan 模式切换意图。
             let _ = crate::agent::plan_mode::commit_pending(&session.conversation_id);
         }
@@ -179,7 +195,9 @@ impl AgentRuntime {
                 budget_tokens,
             );
             // ADVISORY：告警落结构化日志（truncated / alias_conflict / disabled 可按 session 检索）。
-            crate::agent::skill_invocation::log_gesture_warnings(session_id, &gesture.warnings);
+            if mode == TurnPrepMode::Initial {
+                crate::agent::skill_invocation::log_gesture_warnings(session_id, &gesture.warnings);
+            }
             if let Some(assembly) = gesture.assembly.as_ref() {
                 crate::agent::skill_invocation::append_injection_as_user_tail(
                     &mut planning_request,

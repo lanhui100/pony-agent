@@ -40,7 +40,7 @@ impl AgentRuntime {
         first_token_latency_ms: Option<u64>,
         provider_call_records: &mut Vec<ProviderCallCacheRecord>,
         governed_context: Option<&DispatchContext>,
-        ask_resume_native_pair: Option<&(Value, Value)>,
+        ask_resume_native_pair: Option<&(Value, Value)>, surface_replace_generation: u64,
     ) -> Result<SyncToolTurnOutcome, TurnResult> {
         let session_id = input.session_id.as_deref();
         let mut active_provider_meta = provider_meta.clone();
@@ -65,7 +65,7 @@ impl AgentRuntime {
         let mut consecutive_failures = ConsecutiveFailureTracker::new();
         let mut accumulated_messages: Vec<Value> = Vec::new();
         let mut prior_batches: Vec<(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)> = Vec::new();
-        let mut followup_compaction_state = super::overflow_rescue::FollowupCompactionState::new(self.current_session_replace_generation(input.session_id.as_deref()));
+        let mut followup_compaction_state = super::overflow_rescue::FollowupCompactionState::new(surface_replace_generation);
         // D4（W28b / B018 后续）：批内执行段规划见 `batch_plan`；开关 `PONY_AGENT_PARALLEL_TOOLS`
         // 默认关 ⇒ 每段都是「预阶段 → 执行 → 后阶段」的单调用段，逐调用交织语义与本波之前逐字一致。
         let mut executed_calls: Vec<ToolCall> = Vec::new();
@@ -980,7 +980,7 @@ impl AgentRuntime {
             tools,
             planning_request,
             build_context_observation,
-            ask_resume_native_pair,
+            ask_resume_native_pair, surface_replace_generation,
             ..
         } = prepared;
         let ask_pair = ask_resume_native_pair;
@@ -1073,7 +1073,7 @@ impl AgentRuntime {
                 &sync_turn_id, &input, ask_injection.as_ref(), user_message.clone(), display_message.clone(),
                 &provider, &provider_meta, &tools, planning_request, &first_decision, tool_calls,
                 planning_hook_trace_records.clone(), initial_visible_first_token_latency_ms,
-                &mut provider_call_records, governed_context.as_ref(), ask_pair.as_ref(),
+                &mut provider_call_records, governed_context.as_ref(), ask_pair.as_ref(), surface_replace_generation,
             ) {
                 Ok(outcome) => (
                     outcome.assistant_message,
