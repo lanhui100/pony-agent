@@ -394,7 +394,7 @@ fn summarize_with_deadline_forwards_active_tools_in_http_payload() {
         build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx);
     assert!(!pruned);
 
-    let summary = summarize_with_deadline("http-prefix-fork", provider, request, prefix_ctx.tools.clone())
+    let summary = summarize_with_deadline("http-prefix-fork", &provider, &request, prefix_ctx.tools.clone())
         .expect("mock compaction succeeds");
     server_handle.join().expect("server thread");
 
@@ -661,8 +661,8 @@ fn summarize_with_deadline_rejects_preamble_plus_tool_call_and_retries_without_t
 
     let summary = summarize_with_deadline(
         "tool-call-guard",
-        provider,
-        request,
+        &provider,
+        &request,
         prefix_ctx.tools.clone(),
     )
     .expect("retry without tools should recover cleanly");
