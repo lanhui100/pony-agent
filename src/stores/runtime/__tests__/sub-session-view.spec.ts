@@ -108,6 +108,23 @@ describe("subSessionTarget 生命周期（C3）", () => {
     expect(store.isInSubSession).toBe(false);
   });
 
+  it("C3 边界：新建会话（enterFreshSession）必须清空子会话路由", () => {
+    const store = harness.getStore();
+    store.subSessionTarget = {
+      sessionId: SUB_ID,
+      parentSessionId: PARENT_ID,
+      title: "子智能体分析",
+      kind: "subagent",
+      status: "running"
+    };
+    store.sessionId = SUB_ID;
+
+    store.enterFreshSession();
+
+    expect(store.subSessionTarget).toBeNull();
+    expect(store.isInSubSession).toBe(false);
+  });
+
   it("L2-AT：target 为 null 时 closeSubSessionView 幂等（不切换会话、不抛错）", async () => {
     const store = harness.getStore();
     store.sessionId = PARENT_ID;
