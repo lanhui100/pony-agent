@@ -46,7 +46,7 @@ use pony_cli::{
     SlashCommand, SubCommand, MAX_TIMEOUT_SECS,
 };
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -209,12 +209,12 @@ fn apply_provider_choice(
 fn validate_and_print_startup_banner(
     args: &mut CliArgs,
     format: OutputFormat,
+    invocation_mode: pony_cli::invocation_mode::CliInvocationMode,
 ) -> Result<(), StartupError> {
     use pony_cli::provider_preflight::{
         configured_providers, format_gateway_missing_key_message, format_missing_key_message,
         has_api_key, prompt_provider_and_model_styled, PromptColor,
     };
-    use std::io::IsTerminal;
 
     let startup_registry = ProviderRegistryStore::new();
     args.provider = resolve_explicit_provider(&startup_registry, args.provider.as_deref())
@@ -250,10 +250,8 @@ fn validate_and_print_startup_banner(
         }
         let view = startup_registry.load_view();
         let configured = configured_providers(&view);
-        let allow_interactive = args.timeout_secs.is_none()
-            && io::stdin().is_terminal()
-            && io::stderr().is_terminal()
-            && !configured.is_empty();
+        let allow_interactive =
+            invocation_mode.allows_startup_provider_prompt(args.timeout_secs, !configured.is_empty());
         if allow_interactive {
             let stdin = io::stdin();
             let stderr = io::stderr();
@@ -983,17 +981,6 @@ fn handle_init(workspace: &std::path::Path, format: OutputFormat) -> Result<(), 
     Ok(())
 }
 
-fn read_stdin_if_piped() -> Option<String> {
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
-        let mut buffer = String::new();
-        if std::io::stdin().read_to_string(&mut buffer).is_ok() && !buffer.trim().is_empty() {
-            return Some(buffer);
-        }
-    }
-    None
-}
-
 struct SessionTracker {
     last_session_file: PathBuf,
 }
@@ -1031,7 +1018,10 @@ fn new_cli_session_id(control_plane: &HostControlPlane) -> String {
     new_session_id_unless(|candidate| existing.contains(candidate)).unwrap_or_else(new_session_id)
 }
 
-fn build_control_plane(args: &CliArgs) -> (HostControlPlane, PathBuf) {
+fn build_control_plane(
+    args: &CliArgs,
+    invocation_mode: pony_cli::invocation_mode::CliInvocationMode,
+) -> (HostControlPlane, PathBuf) {
     let state_dir = dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".pony-agent")
@@ -1059,10 +1049,13 @@ fn build_control_plane(args: &CliArgs) -> (HostControlPlane, PathBuf) {
         )
     };
 
+    let execution_policy =
+        pony_cli::invocation_mode::build_cli_execution_policy(args, invocation_mode);
     let runtime_builder = AgentRuntimeBuilder::new()
         .session_store(session_store)
         .provider_resolver(Box::new(resolver))
-        .workspace_root(args.workspace.clone());
+        .workspace_root(args.workspace.clone())
+        .execution_policy(execution_policy);
 
     let control_plane = HostControlPlaneBuilder::new()
         .runtime_builder(runtime_builder)
@@ -1550,25 +1543,6 @@ fn resolve_cli_session_id(
     };
 
     session_id
-}
-
-/// 组装本轮输入：`-p` 与 stdin 管道文本按既有优先级合并（纯搬迁，行为逐字等价）。
-fn compose_final_prompt(args: &CliArgs, piped_input: Option<String>) -> Option<String> {
-    let final_prompt = match (args.prompt.clone(), piped_input) {
-        (Some(p), Some(pipe)) => Some(format!(
-            "Context piped from stdin:\n```\n{}\n```\n\nPrompt:\n{}",
-            pipe.trim(),
-            p
-        )),
-        (None, Some(pipe)) => Some(format!(
-            "Context piped from stdin:\n```\n{}\n```",
-            pipe.trim()
-        )),
-        (Some(p), None) => Some(p),
-        (None, None) => None,
-    };
-
-    final_prompt
 }
 
 /// 可观测性引导（Wave-5 P0 修复：CLI/TUI 交付形态此前**完全没有** tracing 与 issue 引导）。
@@ -2475,7 +2449,8 @@ fn main() {
     };
     let format = options.output_format;
 
-    if let Err(err) = validate_and_print_startup_banner(&mut args, format) {
+    let invocation_mode = pony_cli::invocation_mode::CliInvocationMode::detect_from_process(&args, false);
+    if let Err(err) = validate_and_print_startup_banner(&mut args, format, invocation_mode) {
         match err {
             StartupError::Usage(msg) => {
                 let exit_code = emit_early_json_failure(format, ExitCode::Usage, &msg, args.result_json_path.as_deref(), &OUTPUT_DEAD, mark_output_dead);
@@ -2490,7 +2465,7 @@ fn main() {
         }
     }
 
-    let (control_plane, state_dir) = build_control_plane(&args);
+    let (control_plane, state_dir) = build_control_plane(&args, invocation_mode);
     let control_plane = Arc::new(control_plane);
     // r1-dim6 F1：把 `-w` 登记为 workspace 并作为会话归属的唯一来源（与 TUI 同构）。
     let bound_workspace_id = bind_workspace_id(&control_plane, &args.workspace);
@@ -2502,7 +2477,10 @@ fn main() {
         tracker.record(&session_id);
     }
 
-    let final_prompt = compose_final_prompt(&args, read_stdin_if_piped());
+    let piped_input = pony_cli::invocation_mode::CliInvocationMode::should_read_piped_stdin(&args)
+        .then(pony_cli::invocation_mode::read_stdin_if_piped)
+        .flatten();
+    let final_prompt = pony_cli::invocation_mode::compose_final_prompt(&args, piped_input);
 
     if let Some(prompt) = final_prompt {
         // 单发（无头）路径：退出码＝终态映射（契约 C2）。

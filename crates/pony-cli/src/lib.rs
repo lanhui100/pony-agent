@@ -8,6 +8,7 @@ pub mod acp_server;
 pub mod format_text;
 pub mod headless_json;
 pub mod http_server;
+pub mod invocation_mode;
 pub mod node_cli;
 pub mod node_hub_http;
 pub mod plugin_cli;
