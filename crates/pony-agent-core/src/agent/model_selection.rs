@@ -108,6 +108,20 @@ impl SessionModelSelectionRegistry {
         guard.get(key).and_then(current_selection).cloned()
     }
 
+    /// 两态快照：`pending` 与 `last_used` 分开读出（`current()` 只能看到合并后的结果）。
+    ///
+    /// 为什么必须有这条读路径：UI 要区分「已选」与「已生效」，而审查 P1 要求
+    /// 「没真正发出过请求的选择不得进 `last_used`」——只靠 `current()`（`pending ?? last_used`）
+    /// 无法判定退休是否被误触发，测试也就无法证明两态不变量成立。
+    pub fn state(&self, session_id: &str) -> Option<ModelSelectionState> {
+        let key = session_id.trim();
+        if key.is_empty() {
+            return None;
+        }
+        let guard = self.states.read().unwrap_or_else(PoisonError::into_inner);
+        guard.get(key).cloned()
+    }
+
     /// 清空某会话的两态状态（会话销毁 / 用户显式重置时调用）。
     ///
     /// 不存在时幂等无副作用（**对抗注入 A4**）：`HashMap::remove` 天然如此，

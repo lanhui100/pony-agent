@@ -1704,6 +1704,35 @@ note: >-
       历史 + 条数严格变少 + turn completed）、C2 notice 含新模型、C2 反向（未换绑静默）、
       C3 强度降级登记 `ModelSelectionChanged` 且不 failed。
       提交信息须带 [decl-change-approved]。
+  【归属登记（2026-12-16）｜PR 284 审核 P1 修复（ADR：.agents/notes/implemented/architecture/2026-12-15-session-model-selection-two-state.md 的「审核修复章节」）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次只调整既有换绑/退休/裁剪的**判定顺序与
+  记账字段**，无新增网络出口、无新增常驻任务、无新增磁盘 schema、无新增事件名。
+  (1) 变更面：
+      - `crates/pony-agent-core/src/agent/runtime/turn_prep.rs`：`HopRebindSlot.applied` 拆成
+        `HopRebindBook{applied, skipped, turn_start_selection}`（跳过分支不再进退休路径）；
+        显式身份早退改为「起点快照比对」（`explicit_allows_mid_turn_rebind`）；
+        窗口收缩拆成 `shrunk_window_budget` / `trim_request_input_for_window` /
+        `prune_accumulated_for_window` 三步并按「先裁 request、再重建转录、最后裁重建结果」重排
+        （原 `retrim_for_shrunk_window` 被上述三步取代，日志事件名不变）。
+      - `crates/pony-agent-core/src/agent/runtime/tool_exec.rs`：两个 retire 函数去掉显式身份早退，
+        防误退改由「响应到手后才调用」+「registry.current == 本次用掉的选择」等值判定承担。
+      - `crates/pony-agent-core/src/agent/runtime/turn_sync.rs`：同步路径补首跳退休（原零退休 ⇒
+        pending 永驻）。仍在既有 tracing 落点内，不新增事件名。
+      - `crates/pony-agent-core/src/agent/model_selection.rs`：新增 `state()` 只读两态快照
+        （`pending` / `last_used` 分开读），供 UI 区分「已选 / 已生效」与测试断言两态不变量；
+        无 IO、无锁语义变化（复用同把 RwLock 的读路径）。
+      - `crates/pony-agent-core/src/agent/control_plane/history_commands.rs`：`delete_session`
+        接线 `clear_session`（原零生产调用方）。本地状态清理，无新增外部边界。
+      - `crates/pony-agent-core/src/agent/turn_flow.rs`：`PreparedTurn` 增加
+        `turn_start_selection` 字段（轮次级内存快照，不落盘、不出 wire）。
+  (2) 新增取证面：无。日志事件名集合与 W-C 登记逐字一致
+      （`turn:model-selection-window-shrunk` / `-reasoning-downgraded` / `-reasoning-changed` /
+      `turn:model_selection_applied`），未新增 span / metric / enforcement_point。
+  (3) 行为门落在测试层：`crates/pony-agent-core/src/agent/model_selection/tests.rs`
+      新增 4 例 P1 回归：生产形状（显式身份 + 中途写 pending）hop2 真换模型且退休、
+      起点前 pending 仍被显式压住（反向锁）、不可用目标不得退休为 `last_used`、
+      三跳 turn 在第二个边界收缩窗口后 hop3 仍被裁进新窗口。已做回退负样本验证
+      （回退三处修复后三条新用例 + 1 条既有用例转红）。
   【归属登记（2026-12-15）｜智选（Smart Route）模型等级自动推断、简短备注与跨端配置交互（ADR：.agents/notes/implemented/feature/2026-12-15-smart-route-model-tier-and-note.md）】
   一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次仅在本地配置模型（`providers.json` 新增可选 `note` 字段，
   `delegation_pool` 键名保持兼容）、纯函数分层推断（`infer_model_tier` / `normalize_model_note`）、Lead 提示词渲染

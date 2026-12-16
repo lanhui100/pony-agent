@@ -62,18 +62,22 @@ impl AgentRuntime {
     /// 挂点语义是「请求**真的发出去了**」——不是「构造请求时」。提前退休会让「已选」在
     /// 尚未被任何调用消费前就变成「已生效」，正是两态设计要区分的那件事。
     ///
-    /// `selection` 是**刚刚真的被用掉**的那份选择（由调用点判定），本函数只做两件守卫：
-    /// ① 显式身份入参的轮次不退休（会话级选择并未参与解析，写 `last_used` 等于伪造事实）；
-    /// ② 若 `registry` 当前态已不是这份选择（请求在飞期间用户又切了一次）则不写——
+    /// `selection` 是**刚刚真的被用掉**的那份选择（由调用点判定），本函数只做一件守卫：
+    /// 若 `registry` 当前态已不是这份选择（请求在飞期间用户又切了一次）则不写——
     /// 盲写会把新选择抹成旧值，表现为「切了没生效，而且再也切不过去」。
+    ///
+    /// **不再对显式身份早退**（审查 P1）：生产路径的 `TurnInput` 恒带界面当前选择
+    /// （TUI `build_turn_input` / 桌面 `orchestration.ts`），若在此早退，用户在一个 turn
+    /// 中途切模型后即使下一跳真的换了、也永远不会被退休——`pending` 永驻、`last_used`
+    /// 永不更新，正是本波要修的洞。防误退靠两件事，都结构性可判：
+    /// ① 调用点只在「请求真的发出并拿到响应」后调用（失败轮早 return）；
+    /// ② 下面的 `registry.current == selection` 等值判定——没被本次请求消费的选择
+    ///    （含显式压住的情形）在这里必然不等，写不进去。
     pub(crate) fn retire_session_model_selection(
         &self,
         input: &TurnInput,
         selection: &crate::agent::model_selection::ModelSelection,
     ) {
-        if input.provider_id.is_some() || input.model_id.is_some() {
-            return;
-        }
         let (Some(registry), Some(session_id)) =
             (self.model_selection.as_ref(), input.session_id.as_deref())
         else {
@@ -99,9 +103,6 @@ impl AgentRuntime {
         input: &TurnInput,
         provider: &ProviderManager,
     ) {
-        if input.provider_id.is_some() || input.model_id.is_some() {
-            return;
-        }
         let (Some(registry), Some(session_id)) =
             (self.model_selection.as_ref(), input.session_id.as_deref())
         else {

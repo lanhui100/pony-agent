@@ -292,3 +292,111 @@ notice 消息、窗口收缩重裁剪、思考强度降级登记——三者都�
 ### 本波未做
 
 无。L3 三项（notice / 窗口收缩 / 强度降级）均已交付并测试。
+
+## 审核修复章节：PR 284 三条 P1（2026-12-16，第四阶段）
+
+`Pony Agent Review` 在 2026-12-16T00:49 给出 CHANGES_REQUESTED，列了三条 P1。三条都是
+**真缺陷**（不是风格问题），且都被同一类测试盲区掩盖：既有用例一律用
+`turn_input(SESSION_A, None)` 驱动，而生产路径（TUI `build_turn_input`、桌面
+`orchestration.ts`）**恒带显式身份**。下面按「缺陷 → 修法 → 反向证据」记录。
+
+### P1-1 `explicit-turn-input-blocks-session-selection`
+
+**缺陷**：`rebind_provider_at_hop_boundary` 开头 `if input.provider_id.is_some()
+|| input.model_id.is_some() { return None }`，两个 retire 函数同款早退。生产路径恒传界面
+当前选择 ⇒ 用户在一个 turn 中途切模型，下一跳永远仍用旧模型，`pending` 也永不退休。
+ADR 主场景（「界面已切换、轮次内仍用旧模型」）在生产里依然复现。
+
+**修法**：显式身份**不是整轮否决，而是「起点快照否决」**。`prepare_turn` 在
+`resolve_provider` 之前拍一张 `turn_start_selection` 快照放进 `PreparedTurn`；hop 边界只在
+「当前 `registry.current` 与这张快照**不等**」时才让位给会话级选择：
+
+```
+显式身份存在 && current == turn_start  ⇒ 显式优先（契约 §1 / B2 逐字保持）
+显式身份存在 && current != turn_start  ⇒ 本轮中途被改写，让位（下一跳生效）
+无显式身份                              ⇒ 让位（本来就该参与解析）
+```
+
+退休侧同步去掉早退：`retire_session_model_selection` / `retire_matching_session_model_selection`
+不再看 `input.provider_id/model_id`，防误退改由「调用点只在响应到手后调用」+
+「`registry.current == 本次用掉的选择` 等值判定」承担——两者都是结构性事实，
+不依赖对显式身份的猜测。
+
+**反向证据**：`p1_explicit_turn_input_still_honors_mid_turn_switch`（生产形状 + 中途切换
+⇒ hop2 出站 model == 新模型，且 `last_used` == 新模型、`pending` 清空）与
+`p1_explicit_turn_input_still_wins_over_preexisting_pending`（起点前的 pending 仍被显式压住）。
+回退本修复后前者红、后者仍绿——证明两条锁的是不同行为，不是同一件事的两种写法。
+
+### P1-2 `retire-marks-unused-selection-last-used`
+
+**缺陷**：`*applied = Some(selection)` 同时承担「防重复解析」与「可退休」两种语义。跳过分支
+（③ 解析回当前身份 / ③b 目标不可用 / ③c 跨族重建失败）也写它，随后
+`hop_rebind.retire_applied` 把**从未发出过请求**的选择写进 `last_used` 并清空 `pending`，
+两态不变量被破坏。
+
+**修法**：把两种语义拆成两个字段，收进 `HopRebindBook`：
+`applied`（真换绑成功 ⇒ 可退休）与 `skipped`（解析过但不切 ⇒ 只防重复解析）。
+`retire_applied` 只读 `applied`。防重复解析改成 `applied == sel || skipped == sel`。
+
+**反向证据**：`p1_unusable_rebind_target_is_not_retired_as_last_used`——pending 指向缺凭证
+provider 时，`last_used` 不得变成该不可用选择、`pending` 必须原样保留。回退本修复即红。
+
+### P1-3 `retrim-overwritten-by-transcript-rebuild`
+
+**缺陷**：顺序是「先用未裁剪的 `next_request` 重建转录 → 再 retrim → 最后
+`*accumulated_messages = rebuilt`」。最后一步用「基于未裁剪 input 物化出的转录」覆盖了
+retrim 结果；而 `openai_messages_with_tool_result` 在 accumulated 非空时直接采用它，
+**跳过** `request.input` 的裁剪 ⇒ 第 2 个及以后的 hop 边界收缩窗口后，小窗口模型仍收到
+超限历史。
+
+**修法**：顺序改成「**先**裁 `request.input` → 再重建转录 → **最后**裁重建结果」：
+
+```
+shrunk_window_budget()        // 判据：input_budget_tokens 严格变小
+trim_request_input_for_window()   // 面 1，早于重建
+rebuild_followup_messages_for_batches()  // 以已裁剪的 request 为基线
+*accumulated_messages = rebuilt
+prune_accumulated_for_window()    // 面 2，晚于重建
+```
+
+顺带修正面 1 的保留位：原实现只保「最后一条（本轮用户消息）」，会把 system/指令前缀
+一起当历史丢掉——模型失去全部行为约束。现在保留位 = 稳定系统前缀 + 当前用户消息，
+与 `build_layered_turn_context` 自己的裁剪口径同源。
+
+**反向证据**：`p1_second_hop_boundary_shrink_also_trims_outbound_request`——三跳
+（宽 → 中 → 窄），断言 hop3 不含最早历史、整份 token ≤ 窄窗口、最近历史仍在、不 400。
+必须三跳：P1-3 只在 `prior_batches` 非空的那个边界暴露。回退本修复即红。
+
+### 同批修的非阻断项
+
+- **同步路径 `run_turn` 首跳退休**：原同步路径既无 hop 重绑也无退休 ⇒ pending 永驻。
+  补上首跳 `retire_matching_session_model_selection`。**hop 重绑仍只在流式路径**：
+  桌面（`start_graph_run_stream`）与 TUI 都走流式入口，同步 `run_turn` 当前无前端调用方，
+  不为它复制一套重绑。
+- **`clear_session` 接线**：会话删除时清掉两态状态（原零生产调用方 ⇒ 按 session_id 无界
+  增长、id 复用会读到上一会话的选择）。
+- **TUI 偏离比较不含 `reasoning_effort`**：**不改**。强度是独立维度，
+  `TurnInput.reasoning_effort` 本身就会被 `resolve_provider_for_session` 采纳
+  （`reasoning_effort.or(selection.reasoning_effort)`），不需要借道会话级分支；
+  把它并进「偏离」判定反而会让「只改强度」误触发一次 provider 重解析。
+- **入参长度约束**：`set_session_model_selection` 的三字段长度上限**未加**。
+  注册表已按 `session_id` 分桶且会话删除时清理，超长 id 的风险面是「内存占用」，
+  与既有 `SessionPolicyRegistry` 同构、同口径；单独给这一条加限制会造成两个注册表
+  不一致的入参契约。
+
+### Alternatives considered
+
+- **把两个 retire 函数改成「只在无显式身份时退休」，并让生产路径不传显式身份**
+  （审查给的另一条可选路）：拒绝。那会把「界面当前选择」这个事实从 `TurnInput` 上抹掉，
+  首跳解析、per-call 归因、子代理继承全都依赖它；改一个字段的语义去绕开一个分支判断，
+  代价远大于收益。
+- **`turn_start_selection` 改存在 `AgentRuntime` 上而不是 `PreparedTurn` 上**：
+  拒绝。它是**轮次级**事实，放 runtime 会让并发 turn 互相覆盖；放 `PreparedTurn` 天然
+  随轮次生命周期，且溢出自救重跑 `prepare_turn` 时会自动刷新成新起点（正是想要的语义）。
+- **跳过记账与退休候选共用一个 `Option`，靠额外 bool 区分**：拒绝。两个 `Option` 字段
+  在类型上就表达了「这是两种事实」，比一个 `Option + bool` 更难写错。
+- **窗口收缩改成「先重建、再对重建结果裁一次」**（审查给的另一种顺序）：等价可行，
+  但那条路要在裁剪后重新估算并可能二次重建；「先裁 input 再重建」只重建一次，
+  且裁剪口径与 `build_layered_turn_context` 完全同源。
+- **同步路径也复制一套 hop 重绑**：拒绝。零调用方的路径上复制 200 行重绑逻辑，
+  等于给未来留下两份必然漂移的实现。范围边界写进本节，需要时再补。

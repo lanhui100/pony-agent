@@ -1052,8 +1052,8 @@ impl AgentRuntime {
             otel_turn_scope.set_phase("failed");
             return result;
         }
-        let mut planning_hook_trace_records = initial_model_hook_trace_records.clone();
-        planning_hook_trace_records.extend(planner_hook_trace_records.clone());
+        // W-B（B3）同步路径对齐：首跳响应到手后才退休；本函数无 hop 重绑（范围见 ADR）。
+        self.retire_matching_session_model_selection(&input, &provider); let mut planning_hook_trace_records = initial_model_hook_trace_records.clone(); planning_hook_trace_records.extend(planner_hook_trace_records.clone());
         let (
             assistant_message,
             assistant_reasoning_content,

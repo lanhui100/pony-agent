@@ -929,6 +929,36 @@ impl crate::agent::tools::ToolExecutor for SwitchingToolExecutor {
     }
 }
 
+/// 顺序切换执行器：**每次**工具调用都按脚本推进一格写入 `pending`。
+///
+/// 与 [`SwitchingToolExecutor`] 的差别：后者每次都写同一个目标，只能测「切一次」；
+/// 多跳收缩用例需要「第一个边界切到中窗口、第二个边界切到窄窗口」，否则走不到
+/// `prior_batches` 非空的那个边界（P1-3 缺陷的唯一暴露点）。
+struct SequenceSwitchingToolExecutor {
+    registry: Arc<SessionModelSelectionRegistry>,
+    session: String,
+    sequence: Vec<ModelSelection>,
+    cursor: AtomicUsize,
+}
+
+impl crate::agent::tools::ToolExecutor for SequenceSwitchingToolExecutor {
+    fn execute(
+        &self,
+        call: &crate::agent::tools::ToolCall,
+    ) -> crate::agent::tools::ToolResult {
+        let index = self.cursor.fetch_add(1, Ordering::SeqCst);
+        if let Some(next) = self.sequence.get(index) {
+            self.registry.set_pending(&self.session, next.clone());
+        }
+        crate::agent::tools::ToolResult {
+            tool_name: call.name.clone(),
+            status: "ok".to_string(),
+            output: "{\"entries\":[\"Cargo.toml\"]}".to_string(),
+            duration_ms: 1,
+        }
+    }
+}
+
 /// 解析器：只认 (p-a, m-a) 这颗身份，其它一律解析成**不可用**的 selection
 /// （空 base_url + 无凭证），用来模拟契约 §2.5 B5「新 provider 解析失败」。
 struct GhostFallbackResolver {
@@ -1367,7 +1397,15 @@ const WC_WIDE_MODEL: &str = "m-wide";
 const WC_NARROW_MODEL: &str = "m-narrow";
 const WC_THINK_MODEL: &str = "m-think";
 const WC_PLAIN_MODEL: &str = "m-plain";
+/// 中窗口模型：只用于「第二个 hop 边界才收缩」的多跳用例（P1-3 回归）。
+///
+/// 为什么需要第三档：P1-3 的缺陷只在**第 2 个及以后的 hop 边界**暴露（那时
+/// `prior_batches` 非空、`accumulated_messages` 非空）。要走到第二个边界，第一跳
+/// 的切换目标必须**仍装得下**历史（否则第一跳就 400，测不到第二个边界）。
+const WC_MID_MODEL: &str = "m-mid";
 const WC_WIDE_WINDOW: u32 = 128_000;
+/// 中窗口：大于构造历史（约 40k）而小于宽窗口 ⇒ 第一跳切过去不裁剪、也不 400。
+const WC_MID_WINDOW: u32 = 65_536;
 /// 契约 §3.1「新窗口更小」的收缩目标。
 ///
 /// 取值理由：它必须**大于** system/指令前缀（否则任何请求都装不下，用例永远红且不可转绿），
@@ -1573,6 +1611,7 @@ impl WcResolver {
     fn profile(model: &str) -> (u32, bool, ThinkingParamPattern) {
         match model {
             WC_NARROW_MODEL => (WC_NARROW_WINDOW, false, ThinkingParamPattern::None),
+            WC_MID_MODEL => (WC_MID_WINDOW, false, ThinkingParamPattern::None),
             WC_THINK_MODEL => (WC_WIDE_WINDOW, true, ThinkingParamPattern::EffortStandard),
             _ => (WC_WIDE_WINDOW, false, ThinkingParamPattern::None),
         }
@@ -2249,5 +2288,256 @@ fn c3_switching_to_non_reasoning_provider_drops_effort_and_records_model_selecti
          日志里未找到 `model-selection-reasoning-downgraded ... ModelSelectionChanged`，\
          事件里也未找到该原因；事件携带该原因的事件 = {event_mutated:?}；日志尾 = {}",
         logs.lines().rev().take(8).collect::<Vec<_>>().join(" | ")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// PR 284 审核 P1 回归（三条阻断项的机器可判证据）
+//
+// 三条缺陷的共同点：既有用例都用 `turn_input(SESSION_A, None)`（无显式身份），
+// 而生产路径恒带显式身份。于是「显式早退」把整条链路短路，用例却是绿的。
+// 下面三条一律按**生产形状**驱动：`provider_id = Some(旧 provider)` +
+// `model_id = Some(旧模型)`，中途由工具执行器改写 registry.pending。
+// ---------------------------------------------------------------------------
+
+/// P1-1 回归：生产形状（显式身份 = 旧模型）+ 本轮中途写入 pending ⇒ **下一跳必须换成新模型**，
+/// 且响应到手后该选择退休为 `last_used`。
+///
+/// 缺陷形态：`rebind_provider_at_hop_boundary` 开头 `if input.provider_id.is_some()
+/// || input.model_id.is_some() { return None }`，两个 retire 函数同款早退。生产路径
+/// （TUI `build_turn_input`、桌面 `orchestration.ts`）恒传界面当前选择 ⇒ 中途切换永不生效、
+/// pending 永不退休，正是本波要修的用户痛点。
+#[test]
+fn p1_explicit_turn_input_still_honors_mid_turn_switch() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：会话级起点 = m-a；工具执行时改成 m-b
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    registry.set_pending(SESSION_A, sel("p-a", "m-a"));
+    let provider = WbTurnLoopback::start(vec![
+        wb_tool_decision(),
+        wb_final_answer("显式身份轮次也换成了新模型。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(EchoResolver {
+            base_url: provider.base_url.clone(),
+            fallback_model: "m-registry-default".to_string(),
+        }),
+        Box::new(SwitchingToolExecutor {
+            registry: Arc::clone(&registry),
+            session: SESSION_A.to_string(),
+            next: sel("p-a", "m-b"),
+        }),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WbSink::new();
+
+    // Act：**生产形状**——显式 provider/model 都指向起手时的 m-a
+    let mut input = turn_input(SESSION_A, Some("m-a"));
+    input.provider_id = Some("p-a".to_string());
+    runtime.start_turn_stream(&sink, "turn-p1-explicit".to_string(), input);
+    let models = provider.finish();
+
+    // Assert 1：hop2 真的换成了 m-b（不是被显式身份压死）
+    assert_eq!(
+        models,
+        vec!["m-a".to_string(), "m-b".to_string()],
+        "P1-1: 生产形状（显式身份=起手模型）下，本轮中途写入的 pending 必须在下一跳生效；\
+         若 hop2 仍是 m-a，说明显式身份把会话级切换整条短路了（审查 P1 原缺陷）。实际 = {models:?}"
+    );
+
+    // Assert 2：退休落到「真正发出过请求」的那份选择上
+    let state = registry.state(SESSION_A).expect("P1-1: 会话级两态必须已写入");
+    assert_eq!(
+        state.last_used.as_ref().map(|s| s.model_id.as_str()),
+        Some("m-b"),
+        "P1-1: 真实用掉的 m-b 必须退休为 last_used，实际 = {:?}",
+        state.last_used
+    );
+    assert_eq!(
+        state.pending, None,
+        "P1-1: 退休后 pending 必须清空（两态不变量），实际 = {:?}",
+        state.pending
+    );
+}
+
+/// P1-1 反向锁：**起点前就存在的 pending** 仍由显式身份压住（契约 §1 / B2 显式优先不变）。
+///
+/// 没有这条，把早退整段删掉也能让上面的用例变绿——那会破坏显式优先契约（C3 锁的行为）。
+#[test]
+fn p1_explicit_turn_input_still_wins_over_preexisting_pending() {
+    let _guard = TestRuntimeGuard::new();
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    // 起点前：pending 指向 m-b（与本次显式 m-a 不同）
+    registry.set_pending(SESSION_A, sel("p-a", "m-b"));
+    let provider = WbTurnLoopback::start(vec![
+        wb_tool_decision(),
+        wb_final_answer("显式身份压住起点前的 pending。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(EchoResolver {
+            base_url: provider.base_url.clone(),
+            fallback_model: "m-registry-default".to_string(),
+        }),
+        Box::new(ListFilesToolExecutor),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WbSink::new();
+    let mut input = turn_input(SESSION_A, Some("m-a"));
+    input.provider_id = Some("p-a".to_string());
+    runtime.start_turn_stream(&sink, "turn-p1-explicit-preexisting".to_string(), input);
+    let models = provider.finish();
+
+    assert_eq!(
+        models,
+        vec!["m-a".to_string(), "m-a".to_string()],
+        "P1-1 反向：起点前已存在的 pending 必须被显式身份压住（契约 §1 显式优先）；\
+         若 hop2 变成 m-b，说明早退被整段删掉、显式优先契约破了。实际 = {models:?}"
+    );
+}
+
+/// P1-2 回归：目标不可用（缺凭证）时，**不得**把它退休成 `last_used`。
+///
+/// 缺陷形态：`*applied = Some(selection)` 同时承担「防重复解析」与「可退休」两种语义，
+/// 跳过分支也写它 ⇒ `retire_applied` 把从未发出过请求的选择写进 `last_used` 并清空
+/// `pending`，两态不变量被破坏（后续轮次会拿不可用选择当解析输入）。
+#[test]
+fn p1_unusable_rebind_target_is_not_retired_as_last_used() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：起点 p-a/m-a 可用；工具执行时切到 p-ghost/m-ghost（解析器判为不可用）
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    registry.set_pending(SESSION_A, sel("p-a", "m-a"));
+    let provider = WbTurnLoopback::start(vec![
+        wb_tool_decision_at("."),
+        wb_tool_decision_at("./crates"),
+        wb_final_answer("不可用的切换目标被跳过，本轮照常完成。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(GhostFallbackResolver {
+            base_url: provider.base_url.clone(),
+            ghost_model: "m-ghost".to_string(),
+        }),
+        Box::new(SwitchingToolExecutor {
+            registry: Arc::clone(&registry),
+            session: SESSION_A.to_string(),
+            next: sel("p-ghost", "m-ghost"),
+        }),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WbSink::new();
+    runtime.start_turn_stream(&sink, "turn-p1-unusable".to_string(), turn_input(SESSION_A, None));
+    let models = provider.finish();
+
+    // Assert 1：三跳全部真实发往旧 provider（不可用目标一个都没被采用）
+    assert_eq!(
+        models,
+        vec!["m-a".to_string(), "m-a".to_string(), "m-a".to_string()],
+        "P1-2 前置：不可用目标不得被采用，实际 = {models:?}"
+    );
+
+    // Assert 2（核心）：两态不得被不可用选择污染
+    let state = registry.state(SESSION_A).expect("P1-2: 会话级两态必须存在");
+    assert_ne!(
+        state.last_used.as_ref().map(|s| s.model_id.as_str()),
+        Some("m-ghost"),
+        "P1-2: 从未发出过请求的不可用选择**不得**进 last_used（审查 P1 原缺陷）；实际 = {:?}",
+        state.last_used
+    );
+    assert_eq!(
+        state.pending.as_ref().map(|s| s.model_id.as_str()),
+        Some("m-ghost"),
+        "P1-2: 跳过不构成退休 ⇒ pending 必须原样保留（用户仍可修好凭证后再切）；实际 = {:?}",
+        state.pending
+    );
+}
+
+/// P1-3 回归：**第二个** hop 边界才发生窗口收缩时，hop3 出站请求体也必须已被裁进新窗口。
+///
+/// 缺陷形态：`retrim_for_shrunk_window` 在 `rebuild_followup_messages_for_batches` **之后**
+/// 调用，而 `*accumulated_messages = rebuilt` 又会用「基于未裁剪 input 物化出的转录」覆盖
+/// retrim 的结果；同时 `openai_messages_with_tool_result` 在 accumulated 非空时直接采用它，
+/// 跳过 `request.input` 的裁剪 ⇒ 小窗口模型仍收到超限历史。
+///
+/// 为什么必须三跳：只有第 2 个边界才 `prior_batches` 非空、`accumulated_messages` 非空。
+/// 第一跳切到中窗口（仍装得下，不触发裁剪）是为了让 turn 能走到第二个边界。
+#[test]
+fn p1_second_hop_boundary_shrink_also_trims_outbound_request() {
+    let _guard = TestRuntimeGuard::new();
+    // Arrange：宽窗口起点 → 第一边界切中窗口 → 第二边界切窄窗口
+    let registry = Arc::new(SessionModelSelectionRegistry::new());
+    registry.set_pending(SESSION_A, sel("p-wc", WC_WIDE_MODEL));
+    let provider = WcWindowLoopback::start(vec![
+        wb_tool_decision_at("."),
+        wb_tool_decision_at("./crates"),
+        wb_final_answer("第二个边界收缩后仍然完成。"),
+    ]);
+    let mut runtime = wb_runtime(
+        Box::new(WcResolver {
+            base_url: provider.base_url.clone(),
+        }),
+        Box::new(SequenceSwitchingToolExecutor {
+            registry: Arc::clone(&registry),
+            session: SESSION_A.to_string(),
+            sequence: vec![sel("p-wc", WC_MID_MODEL), sel("p-wc", WC_NARROW_MODEL)],
+            cursor: AtomicUsize::new(0),
+        }),
+        Some(Arc::clone(&registry)),
+    );
+    let sink = WcEventSink::new();
+    let history = wc_long_history(200);
+
+    // Act
+    runtime.start_turn_stream(
+        &sink,
+        "turn-p1-second-boundary".to_string(),
+        wc_turn_input(SESSION_A, history, None),
+    );
+    let bodies = provider.bodies();
+    let rejections = provider.rejections();
+    let models = provider.finish();
+
+    // Assert 1（前置）：三跳真的发出去，且边界按脚本逐级切换
+    assert_eq!(
+        models,
+        vec![
+            WC_WIDE_MODEL.to_string(),
+            WC_MID_MODEL.to_string(),
+            WC_NARROW_MODEL.to_string()
+        ],
+        "P1-3 前置：必须是「宽 → 中 → 窄」三次真实出站，实际 = {models:?}"
+    );
+
+    // Assert 2（核心 · 不 400）：窄窗口那一跳不得被上游拒
+    assert!(
+        rejections.is_empty(),
+        "P1-3: 第二个边界收缩后 hop3 不得被上游按超窗口拒收；实际被拒 = {rejections:?}"
+    );
+
+    // Assert 3（核心 · 裁剪真的发生）：hop3 不得再带最早那条历史
+    assert!(
+        !bodies[2].contains("wc-c1-history-000"),
+        "P1-3: hop3（窄窗口）仍带着最早那条历史 ⇒ 裁剪被转录重建覆盖了（审查 P1 原缺陷）"
+    );
+
+    // Assert 4（契约 §3.2 C1 字面口径）：hop3 整份请求体 token 估算 ≤ 窄窗口
+    let hop3 = wc_messages(&bodies[2]);
+    let hop3_tokens: usize = hop3
+        .iter()
+        .map(crate::agent::compression::estimate_native_message_tokens)
+        .sum();
+    assert!(
+        hop3_tokens <= WC_NARROW_WINDOW as usize,
+        "P1-3: hop3 请求体整体 token 估算必须 ≤ 窄窗口 {WC_NARROW_WINDOW}，实际 = {hop3_tokens}"
+    );
+
+    // Assert 5（防过度裁剪）：最近一条历史必须留下
+    assert!(
+        bodies[2].contains("wc-c1-history-199"),
+        "P1-3: 裁剪必须是「丢最旧、留最新」，hop3 不得连最近一条历史都丢掉"
+    );
+
+    // Assert 6：turn 正常收口
+    assert!(
+        sink.saw("turn:completed"),
+        "P1-3: 收缩后本轮必须正常完成（未观察到 turn:completed）"
     );
 }

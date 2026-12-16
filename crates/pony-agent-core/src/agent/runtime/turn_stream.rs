@@ -80,6 +80,7 @@ impl AgentRuntime {
         governed_context: Option<&DispatchContext>,
         ask_resume_native_pair: Option<&(Value, Value)>,
         skill_miss: Option<&crate::agent::skill_invocation::SkillMiss>,
+        turn_start_selection: Option<crate::agent::model_selection::ModelSelection>,
     ) {
         let mut active_provider_meta = provider_meta.clone();
         let mut context_observation = build_context_observation(&planning_request, tools);
@@ -709,7 +710,7 @@ impl AgentRuntime {
         }
 
         // W-B（契约 §2.2）：换绑槽位承载 hop 边界的 provider 替换，未换绑时逐字沿用入参。
-        let mut hop_rebind = HopRebindSlot::new(provider, provider_meta);
+        let mut hop_rebind = HopRebindSlot::new(provider, provider_meta, turn_start_selection);
 
         loop {
             // 工具执行段（该段不使用 meta）。
@@ -778,8 +779,7 @@ impl AgentRuntime {
                 }
             }
 
-            // ── 1.5) hop 边界：会话级「已选未用」在下一跳请求发出前生效（契约 §2.1）──
-            // 位置偏离契约字面「循环头」：工具执行在本迭代内，用户正在那段窗口里切模型。
+            // ── 1.5) hop 边界：会话级「已选未用」在下一跳请求发出前生效（契约 §2.1；位置取工具段之后，因为用户正在那段窗口里切模型）──
             hop_rebind.rebind_if_needed(HopBoundaryCtx {
                 runtime: self,
                 sink,
@@ -2738,8 +2738,7 @@ impl AgentRuntime {
             tools,
             planning_request,
             build_context_observation,
-            ask_resume_native_pair,
-            ..
+            ask_resume_native_pair, turn_start_selection, ..
         } = prepared;
         let provider_meta = provider_event_meta(&provider);
         let mut provider_call_records = vec![build_provider_call_cache_record(
@@ -2884,7 +2883,7 @@ impl AgentRuntime {
                 &mut provider_call_records,
                 governed_context.as_ref(),
                 ask_resume_native_pair.as_ref(),
-                skill_miss.as_ref(),
+                skill_miss.as_ref(), turn_start_selection,
             );
             // 工具子轮的成功/失败/取消都在 handle_stream_tool_turn 内部发射终态，外层拿不到
             // 返回值；这里按终态 checkpoint.status 回读相位（不改 helper 签名）。
