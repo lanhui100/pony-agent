@@ -34,7 +34,7 @@ jobs:
       - run: bash scripts/ci-scope.spec.sh
       - run: bash .meta/gates/backlog-gate.sh
       - run: bash .meta/gates/backlog-gate.spec.sh
-      # 零外部依赖的 Node/Bash 契约与构建治理自检（秒级快速阻断；需要 node_modules 的 frontend:layering 放在 ci.yml/verify 的 npm ci 之后）
+      # 零外部依赖的 Node/Bash 契约与构建治理自检（秒级快速阻断；需要 node_modules 的 frontend:layering 放在 ci.yml/verify-frontend 的 npm ci 之后）
       - run: |
           npm run version:check
           npm run version:check:selftest
@@ -62,6 +62,8 @@ jobs:
           npm run env:selftest
           npm run env:check
           npm run artifacts:spec
+          npm run test:ui-guard:selftest
+          npm run verify:gate:selftest
           bash scripts/cargo-lane.spec.sh
 
       # dev-team 就绪纪律的机械看守（backlog:B1795571368443）：SKILL 的「测试证据须由非执行者

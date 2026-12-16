@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> **2026-12-16 拓扑演进补充**（ADR [`2026-12-16-ci-pipeline-time-economics-and-windows-split`](../../proposed/process/2026-12-16-ci-pipeline-time-economics-and-windows-split.md)）：`verify` 从单台 Windows job 演进为 `ubuntu-latest` 轻量 fail-closed 聚合门禁（`scripts/verify-ci-gate.mjs`），上游拆分为 `verify-frontend`、`verify-linux`、`verify-win`、`verify-macos`（按需）与 `release-check`（无 job 级 `if:`）。原三条设计约束（`verify` 名称与必过语义不变、fail-safe 方向跑全量、`changes` 恒 exit 0）100% 承接。
+
 ## Problem
 
 单人维护 + 多 AI 会话的仓库里，PR 的机械闸门只有一条 `verify`，而这条闸门的成本几乎全部来自

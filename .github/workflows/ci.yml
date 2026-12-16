@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 jobs:
-  # 变更面判定：单点决定「本次改动是否落在 Rust 编译/测试面内」。
+  # 变更面判定：单点决定「本次改动落在哪些编译/测试面内」。
   # fail-safe 口径：base 解析不了 / 脚本意外 ⇒ needs_rust=true（多跑一次，绝不少跑一次）。
   changes:
     runs-on: ubuntu-latest
@@ -49,10 +49,13 @@ jobs:
           if [ -z "$BASE" ]; then BASE="$EVENT_BEFORE"; fi
           node scripts/ci-scope.mjs --base "$BASE" >> "$GITHUB_OUTPUT"
 
-  verify:
+  # L3 前端快速门（Ubuntu，纯前端 PR 绝不启动 Windows runner）：
+  # 保留 fetch-depth: 0 + fetch-tags: true（tests/release-notes.spec.ts 依赖历史 tag v0.1.113/v0.1.114）。
+  verify-frontend:
     needs: changes
-    runs-on: windows-latest
-    timeout-minutes: 60
+    if: needs.changes.outputs.needs_frontend != 'false' || needs.changes.outputs.needs_tauri != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,215 +67,117 @@ jobs:
           node-version: 22
           cache: npm
 
-      # 以下 Rust 步骤统一挂 needs_rust：纯文档/账本 PR 不该为一次 .md 改动付 Windows
-      # 全量 cargo 构建（实测 32min，见 ADR 2026-11-20-ci-scope-split）。
-      # 「必过」语义不变：job 名仍是 verify、仍必然出现并 success，只是内部跳过编译面。
+      - name: 安装依赖
+        run: npm ci
+
+      # frontend:layering 依赖 node_modules 里的 typescript，必须在 npm ci 之后执行。
+      - name: 前端分层架构门禁（frontend:layering）
+        if: needs.changes.outputs.needs_frontend != 'false'
+        run: |
+          npm run frontend:layering:selftest
+          npm run frontend:layering:check
+
+      - name: 类型检查与前端构建
+        run: npm run build
+
+      # B1795831357716 + ADR 2026-12-16：一次全量 test:coverage 覆盖全部 193 spec（含 V10-1/2/4），
+      # 随后直接消费 coverage-summary.json 执行重锚版 UI 护栏校验（消除二次 Vitest 启动）；
+      # V10-3 串行全量复跑（231.6s）已迁至 L5 nightly-regression.yml（push: main + 每日定时）。
+      - name: 前端单元测试 + 覆盖率门（含 V10-1/2/4）
+        if: needs.changes.outputs.needs_frontend != 'false'
+        run: npm run test:coverage
+
+      - name: 核心 UI 组件覆盖率护栏（消费 coverage-summary.json，防稀释重锚）
+        if: needs.changes.outputs.needs_frontend != 'false'
+        run: npm run test:ui-guard:from-coverage
+
+  # L4 跨平台全量验证（Ubuntu，取代原 core-platform-check 的 Ubuntu 分支）：
+  # 承接全部跨平台 cargo check / Clippy / nextest / --doc / 同进程回归 / TUI(含 tui_audit_* 与 PTY) / Tauri 测试。
+  verify-linux:
+    needs: changes
+    if: needs.changes.outputs.needs_rust != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      PONY_BUILD_LANE: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - uses: actions-rust-lang/setup-rust-toolchain@v1
-        if: needs.changes.outputs.needs_rust == 'true'
         with:
           # B245：与 rust-toolchain.toml 同值，clippy 门基线按该工具链生成；显式写死避免 action 默认取 latest。
-          # 禁用内置 rust-cache：下文显式按 check/test 槽位分别缓存，避免重复上传下载。
           toolchain: "1.91.1"
           components: clippy
           cache: false
 
       - uses: taiki-e/install-action@v2
-        if: needs.changes.outputs.needs_rust == 'true'
         with:
           tool: cargo-nextest
 
-      # 缓存必须对齐 AGENTS.md 的 target 槽位约定：check 与 test 分别设 prefix-key 隔离缓存
-      - uses: Swatinem/rust-cache@v2
-        if: needs.changes.outputs.needs_rust == 'true'
-        with:
-          prefix-key: v0-rust-check
-          workspaces: . -> target-check
-
-      - uses: Swatinem/rust-cache@v2
-        if: needs.changes.outputs.needs_rust == 'true'
-        with:
-          prefix-key: v0-rust-test
-          workspaces: . -> target-test
-
-      # 零外部依赖的治理/契约/敏感信息/规模棘轮门已由必过检查 ponygo-governance（ubuntu，10s 级）统一覆盖，
-      # 这里仅保留 Windows 特有的 PowerShell 薄壳入口验证，避免在 Windows runner 上重复执行。
-      - name: 版本同步校验（Windows pwsh 薄壳入口）
-        shell: pwsh
-        run: ./scripts/check-version-sync.ps1
-
-      - name: 安装依赖
-        if: needs.changes.outputs.needs_frontend == 'true' || needs.changes.outputs.needs_tauri == 'true'
-        run: npm ci
-
-      # frontend:layering 依赖 node_modules 里的 typescript，必须在 npm ci 之后执行。
-      - name: 前端分层架构门禁（frontend:layering）
-        if: needs.changes.outputs.needs_frontend == 'true'
-        run: |
-          npm run frontend:layering:selftest
-          npm run frontend:layering:check
-
-      - name: 类型检查与前端构建（产出 dist/ 供后续 Tauri 集成与回归复用）
-        if: needs.changes.outputs.needs_frontend == 'true' || needs.changes.outputs.needs_tauri == 'true'
-        run: npm run build
-
-      # B1795831357716：前端步骤改用 test:coverage —— 同一次 run 既判用例红绿又判覆盖率门。
-      - name: 前端单元测试 + 覆盖率门
-        if: needs.changes.outputs.needs_frontend == 'true'
-        run: npm run test:coverage
-
-      # 与本地 npm run verify 对齐：核心 UI 组件专项覆盖率护栏（此前仅本地运行、CI 缺失）。
-      - name: 核心 UI 组件覆盖率护栏（test:ui-guard）
-        if: needs.changes.outputs.needs_frontend == 'true'
-        run: npm run test:ui-guard
-
-      # B1795831357586：V10-3 冻结基线校验（含全量重跑，显式 opt-in）。
-      - name: V10 冻结基线校验（含全量重跑，显式 opt-in）
-        if: needs.changes.outputs.needs_frontend == 'true'
-        run: npm run test:v10-freeze
-
-      # 加 --workspace --lib --bins 使 pony-tui / pony-cli 也在 Windows 上接受 -D warnings 校验；
-      # cargo check 不涉及最终链接，保持 RUSTFLAGS=-D warnings 以复用既有 v0-rust-check 缓存指纹。
-      # 注：debug 模式下 src-tauri 依赖 tauri.conf.json::devUrl 跳过 dist/ 存在性检查。
-      - name: Rust 全工作区检查（shared 槽位，deny-warnings 与发版构建对齐）
-        if: needs.changes.outputs.needs_rust == 'true'
-        env:
-          RUSTFLAGS: -D warnings
-        run: node scripts/invoke-rust-target.mjs check check --workspace --lib --bins
-
-      # Clippy 棘轮门（B244）：存量在 scripts/clippy-baseline*.json 的 platforms.win32 分册冻结。
-      - name: Clippy 棘轮门 + 门自检（Windows 分册；存量冻结，新增/恶化即红）
-        if: needs.changes.outputs.needs_rust == 'true'
-        run: |
-          npm run rust:lint:selftest
-          npm run rust:lint
-
-      - name: Clippy 棘轮门（src-tauri 分册；第二份基线，B244 扩面）
-        if: needs.changes.outputs.needs_rust == 'true' && needs.changes.outputs.needs_tauri == 'true'
-        run: npm run rust:lint:tauri
-
-      - name: Clippy 棘轮门（全工作区 8 crate 分册；Windows 分册，B1795916673284）
-        if: needs.changes.outputs.needs_rust == 'true'
-        run: |
-          npm run rust:lint:coverage
-          npm run rust:lint:tui
-          npm run rust:lint:cli
-          npm run rust:lint:protocol
-          npm run rust:lint:observability
-          npm run rust:lint:provider
-          npm run rust:lint:storage
-          npm run rust:lint:tools
-          npm run rust:lint:acp
-
-      # 显式安装 Python 3.11；setup-python 在 Windows 上仅提供 python.exe，
-      # 而 pony-tui 审计测试硬编码调用 Command::new("python3")，故补齐同目录 python3.exe 并验收 import。
-      - uses: actions/setup-python@v5
-        if: needs.changes.outputs.needs_tui == 'true' || needs.changes.outputs.needs_cli == 'true'
-        with:
-          python-version: "3.11"
-
-      - name: Python 审计依赖（tools/tui-audit：Pillow + fontTools）
-        if: needs.changes.outputs.needs_tui == 'true' || needs.changes.outputs.needs_cli == 'true'
-        shell: pwsh
-        run: |
-          $pyDir = $env:pythonLocation
-          if ($pyDir -and -not (Test-Path (Join-Path $pyDir "python3.exe"))) {
-            Copy-Item (Join-Path $pyDir "python.exe") (Join-Path $pyDir "python3.exe")
-          }
-          python3 -m pip install --disable-pip-version-check pillow fonttools
-          if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
-          python3 -c "import PIL, fontTools; print(PIL.__file__)"
-          if ($LASTEXITCODE -ne 0) { throw "python3 PIL/fontTools verification failed (exit $LASTEXITCODE)" }
-
-      - name: Core 单元与集成测试（含 Windows Job 生命周期；nextest 进程级隔离防 OnceLock 互染）
-        if: needs.changes.outputs.needs_core == 'true'
-        run: |
-          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core --no-fail-fast
-          npm run cargo:test:shared -- -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core --doc --no-fail-fast
-
-      - name: Core 同进程套件防污染回归（B1796399094254：runtime_suite + tools_stop_suite::wave37）
-        if: needs.changes.outputs.needs_core == 'true'
-        run: |
-          npm run cargo:test:shared -- -p pony-agent-core --test runtime_suite -- --test-threads=4
-          npm run cargo:test:shared -- -p pony-agent-core --test tools_stop_suite wave37_tool_surface -- --test-threads=4
-
-      - name: TUI 与 CLI 套件测试
-        if: needs.changes.outputs.needs_tui == 'true' || needs.changes.outputs.needs_cli == 'true'
-        run: node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-tui -p pony-cli --no-fail-fast
-
-      - name: Tauri 宿主测试（src-tauri lib 单测 + 5 个集成回归）
-        if: needs.changes.outputs.needs_tauri == 'true'
-        run: node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent --no-fail-fast
-
-  core-platform-check:
-    needs: changes
-    if: needs.changes.outputs.needs_rust == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS 暂挂（2026-12-15，ADR 2026-12-15-pause-macos-ci-matrix）：当前无 macOS 发版计划，
-        # 不为每轮 PR 付 macOS runner 排队与执行时间。恢复只需在仓库 Variables 新增
-        # CI_MACOS_ENABLED=true（零代码改动）；缺省或其他值一律只跑 ubuntu。
-        os: ${{ fromJSON(vars.CI_MACOS_ENABLED == 'true' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          # B245：与 rust-toolchain.toml 同值，clippy 门基线按该工具链生成；显式写死避免 action 默认取 latest。
-          toolchain: "1.91.1"
-          components: clippy
-          cache: false
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v0-rust-check
           workspaces: . -> target-check
+
       - uses: Swatinem/rust-cache@v2
-        if: runner.os == 'Linux'
         with:
           prefix-key: v0-rust-test
           workspaces: . -> target-test
+
       - name: Linux 系统依赖（core + tauri 2 合并单次安装）
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends \
             libdbus-1-dev libssl-dev pkg-config \
             libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev
-      # 非 Tauri 改动排除 pony-agent 以控制 macos-latest 编译耗时；
-      # Tauri 改动时在 debug 模式下依赖 tauri.conf.json::devUrl 跳过 dist/ 检查。
-      - name: 非 Windows cfg 工作区编译检查（deny-warnings 与发版构建对齐）
+
+      # tools/tui-audit/render_ansi.py 仅在 Linux 上验证（硬编码 Linux 字体路径）；仅 TUI/CLI 变动时按需安装。
+      - uses: actions/setup-python@v5
+        if: needs.changes.outputs.needs_tui != 'false' || needs.changes.outputs.needs_cli != 'false'
+        with:
+          python-version: "3.11"
+
+      - name: Python 审计依赖（tools/tui-audit：Pillow + fontTools）
+        if: needs.changes.outputs.needs_tui != 'false' || needs.changes.outputs.needs_cli != 'false'
+        run: |
+          python3 -m pip install --disable-pip-version-check pillow fonttools
+          python3 -c "import PIL, fontTools; print(PIL.__file__)"
+
+      # Check 保持全量含 pony-test-support，绝不缩小 deny-warnings 面；
+      # 非 Tauri 改动仅排除 pony-agent（debug 模式下 src-tauri 依赖 tauri.conf.json::devUrl 跳过 dist/ 检查）。
+      - name: Rust 工作区编译检查（Linux，deny-warnings 与发版构建对齐）
         env:
           RUSTFLAGS: -D warnings
           NEEDS_TAURI: ${{ needs.changes.outputs.needs_tauri }}
         run: |
-          if [ "$NEEDS_TAURI" = "true" ]; then
+          if [ "$NEEDS_TAURI" != "false" ]; then
             node scripts/invoke-rust-target.mjs check check --workspace --lib --bins
           else
             node scripts/invoke-rust-target.mjs check check --workspace --exclude pony-agent --lib --bins
           fi
 
-      - name: Clippy 棘轮门 + 门自检（各平台分册；存量冻结，新增/恶化即红）
-        if: runner.os != 'Windows'
+      - name: Clippy 棘轮门 + 门自检（Linux 分册；存量冻结，新增/恶化即红）
         run: |
           npm run rust:lint:selftest
           npm run rust:lint
 
-      - name: Clippy 棘轮门（src-tauri 分册；第二份基线，B244 扩面）
-        if: runner.os != 'Windows' && needs.changes.outputs.needs_tauri == 'true'
+      - name: Clippy 棘轮门（src-tauri 分册；Linux 分册，B244 扩面）
+        if: needs.changes.outputs.needs_tauri != 'false'
         run: npm run rust:lint:tauri
 
-      # 全工作区 8 crate 分册（Linux/macOS 分册已齐备，与 Windows 分册同步看守）。
-      # macOS 暂挂期间 darwin 分册冻结在册但无 CI 值守（见 ADR 2026-12-15-pause-macos-ci-matrix）。
-      - name: Clippy 棘轮门（全工作区 8 crate 分册；Linux/macOS 分册，B1795916673284）
-        if: runner.os != 'Windows' && needs.changes.outputs.needs_rust == 'true'
+      - name: Clippy 棘轮门（全工作区 8 crate 分册；Linux 分册，B1795916673284）
         run: |
+          npm run rust:lint:coverage
           npm run rust:lint:tui
           npm run rust:lint:cli
-          npm run rust:lint:coverage
           npm run rust:lint:protocol
           npm run rust:lint:observability
           npm run rust:lint:provider
@@ -280,58 +185,294 @@ jobs:
           npm run rust:lint:tools
           npm run rust:lint:acp
 
-      - name: 工作区底层及核心 crate lib 单元测试（Linux-only）
-        if: runner.os == 'Linux' && needs.changes.outputs.needs_core == 'true'
-        env:
-          RUSTFLAGS: -D warnings
-        run: node scripts/invoke-rust-target.mjs test test -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core --lib
-
-      - name: TUI 与 CLI 单元测试（Linux-only）
-        if: runner.os == 'Linux' && (needs.changes.outputs.needs_tui == 'true' || needs.changes.outputs.needs_cli == 'true')
-        env:
-          RUSTFLAGS: -D warnings
-        run: node scripts/invoke-rust-target.mjs test test -p pony-tui -p pony-cli --lib
-
-      - name: Tauri 宿主 lib 单元测试（Linux-only）
-        if: runner.os == 'Linux' && needs.changes.outputs.needs_tauri == 'true'
-        env:
-          RUSTFLAGS: -D warnings
-        run: node scripts/invoke-rust-target.mjs test test -p pony-agent --lib
-
-      # 与上面三步保持同一 RUSTFLAGS=-D warnings，避免 target-test 槽位指纹漂移触发全量重编。
-      - name: Core Linux 集成：PTY 族（Windows 上已平台 gating）
-        if: runner.os == 'Linux' && needs.changes.outputs.needs_tui == 'true'
-        env:
-          RUSTFLAGS: -D warnings
+      - name: Core 跨平台全量单元、集成与文档测试（Linux nextest + --doc）
+        if: needs.changes.outputs.needs_core != 'false'
         run: |
-          node scripts/invoke-rust-target.mjs test test --package=pony-tui --test tui_suite -- tui_startup_input_guard
-          node scripts/invoke-rust-target.mjs test test --package=pony-tui --test tui_suite -- tui_overlay_cancel_acceptance
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core --no-fail-fast
+          npm run cargo:test:shared -- -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core --doc --no-fail-fast
 
-  # release 面编译门（真源 ADR 2026-12-01-release-profile-compile-gate）。
+      - name: Core 同进程套件防污染回归（B1796399094254：runtime_suite + tools_stop_suite::wave37）
+        if: needs.changes.outputs.needs_core != 'false'
+        run: |
+          npm run cargo:test:shared -- -p pony-agent-core --test runtime_suite -- --test-threads=4
+          npm run cargo:test:shared -- -p pony-agent-core --test tools_stop_suite wave37_tool_surface -- --test-threads=4
+
+      - name: TUI 与 CLI 套件全量测试（Linux，含 tui_audit_* 与 PTY 族）
+        if: needs.changes.outputs.needs_tui != 'false' || needs.changes.outputs.needs_cli != 'false'
+        run: node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-tui -p pony-cli --no-fail-fast
+
+      - name: Tauri 宿主全量测试（Linux，src-tauri lib 单测 + 5 个集成回归）
+        if: needs.changes.outputs.needs_tauri != 'false'
+        run: node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent --no-fail-fast
+
+  # L4 Windows 专属验证（W1 单台瘦身 job，仅在 needs_rust != 'false' 时启动）：
+  # 去除前端构建/Vitest/Python 裸装，保留完整 Windows 编译/Clippy 与全部 Windows 专属语义测试面；
+  # 其余跨平台非专属集成测试在 Windows 上的兜底由 L5 nightly-regression.yml 每日覆盖。
+  verify-win:
+    needs: changes
+    if: needs.changes.outputs.needs_rust != 'false'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Windows Defender 工作目录与 Cargo 缓存排除（best-effort）
+        shell: pwsh
+        run: |
+          try {
+            $cargoDir = Join-Path $env:USERPROFILE ".cargo"
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoDir -ErrorAction Stop
+            Write-Host "Added Windows Defender exclusions for workspace and .cargo"
+          } catch {
+            Write-Host "::notice::Skipped Defender exclusion (best-effort): $($_.Exception.Message)"
+          }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "1.91.1"
+          components: clippy
+          cache: false
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v0-rust-check
+          workspaces: . -> target-check
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v0-rust-test
+          workspaces: . -> target-test
+
+      # 版本一致性本体已由 ponygo-governance（ubuntu）必跑，此处顺带验证 Windows pwsh 薄壳入口。
+      - name: 版本同步校验（Windows pwsh 薄壳入口）
+        shell: pwsh
+        run: ./scripts/check-version-sync.ps1
+
+      # 使用 CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS 保留 .cargo/config.toml 的 rust-lld 链接器，
+      # 避免全局 RUSTFLAGS 覆盖 config.toml 导致 proc-macro/build-script 回退到慢速 link.exe；
+      # 且保持含 pony-test-support，仅在 needs_tauri == 'false' 时排除 pony-agent。
+      - name: Rust 工作区编译检查（Windows，保留 rust-lld + deny-warnings）
+        shell: pwsh
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C linker=rust-lld -D warnings"
+          NEEDS_TAURI: ${{ needs.changes.outputs.needs_tauri }}
+        run: |
+          if ($env:NEEDS_TAURI -ne "false") {
+            node scripts/invoke-rust-target.mjs check check --workspace --lib --bins
+          } else {
+            node scripts/invoke-rust-target.mjs check check --workspace --exclude pony-agent --lib --bins
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Clippy 棘轮门 + 门自检（Windows 分册；存量冻结，新增/恶化即红）
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm run rust:lint:selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run rust:lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Clippy 棘轮门（src-tauri 分册；Windows 分册，B244 扩面）
+        if: needs.changes.outputs.needs_tauri != 'false'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm run rust:lint:tauri
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Clippy 棘轮门（全工作区 8 crate 分册；Windows 分册，B1795916673284）
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($script in @(
+            'rust:lint:coverage',
+            'rust:lint:tui',
+            'rust:lint:cli',
+            'rust:lint:protocol',
+            'rust:lint:observability',
+            'rust:lint:provider',
+            'rust:lint:storage',
+            'rust:lint:tools',
+            'rust:lint:acp'
+          )) {
+            npm run $script
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      # 完整 Windows 专属语义测试面（ADR 2026-12-16 §3，覆盖全仓全部非空 cfg(windows)/cfg(not(unix)) 门控测试）：
+      - name: Core Windows 专属测试面（lib + tools_stop_suite + 跨进程锁/权限/verbatim 路径）
+        if: needs.changes.outputs.needs_core != 'false'
+        shell: pwsh
+        run: |
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci --lib -p pony-protocol -p pony-tools -p pony-acp -p pony-provider -p pony-storage -p pony-agent-core --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent-core --test tools_stop_suite --test p0_infra_foundation --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent-core --test session_storage_suite -E 'test(p1_multiprocess_writers::) | test(storage_stage0_busy_locked_retry::) | test(test_support_data_dir_isolation::)' --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent-core --test runtime_suite -E 'test(skill_invocation_policy_contract::) | test(teammate_git_identity_test::) | test(default_workspace_red_phase::) | test(wave58_singleton_isolation::)' --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent-core --test acp_suite -E 'test(acp_capabilities_contract::)' --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: TUI Windows 专属测试面（lib + dialog/render_layout）
+        if: needs.changes.outputs.needs_tui != 'false'
+        shell: pwsh
+        run: |
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci --lib -p pony-tui --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-tui --test tui_suite -E 'test(tui_dialog_wave39::) | test(tui_render_layout::)' --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: CLI Windows 专属测试面（ponycli_e2e_regression）
+        if: needs.changes.outputs.needs_cli != 'false'
+        shell: pwsh
+        run: |
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-cli --test cli_suite -E 'test(ponycli_e2e_regression_test::)' --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Tauri 宿主全量测试（Windows，src-tauri lib 单测 + 5 个集成回归）
+        if: needs.changes.outputs.needs_tauri != 'false'
+        shell: pwsh
+        run: |
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # 承接 ADR 2026-12-15-pause-macos-ci-matrix：缺省关闭，在仓库 Variables 新增 CI_MACOS_ENABLED=true 即可零代码恢复。
+  verify-macos:
+    needs: changes
+    if: vars.CI_MACOS_ENABLED == 'true' && needs.changes.outputs.needs_rust != 'false'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      PONY_BUILD_LANE: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "1.91.1"
+          components: clippy
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v0-rust-check
+          workspaces: . -> target-check
+
+      - name: macOS 工作区编译检查（deny-warnings 与发版构建对齐）
+        env:
+          RUSTFLAGS: -D warnings
+          NEEDS_TAURI: ${{ needs.changes.outputs.needs_tauri }}
+        run: |
+          if [ "$NEEDS_TAURI" != "false" ]; then
+            node scripts/invoke-rust-target.mjs check check --workspace --lib --bins
+          else
+            node scripts/invoke-rust-target.mjs check check --workspace --exclude pony-agent --lib --bins
+          fi
+
+      - name: Clippy 棘轮门 + 门自检（macOS 分册）
+        run: |
+          npm run rust:lint:selftest
+          npm run rust:lint
+
+      - name: Clippy 棘轮门（src-tauri 分册；macOS 分册）
+        if: needs.changes.outputs.needs_tauri != 'false'
+        run: npm run rust:lint:tauri
+
+      - name: Clippy 棘轮门（全工作区 8 crate 分册；macOS 分册）
+        run: |
+          npm run rust:lint:coverage
+          npm run rust:lint:tui
+          npm run rust:lint:cli
+          npm run rust:lint:protocol
+          npm run rust:lint:observability
+          npm run rust:lint:provider
+          npm run rust:lint:storage
+          npm run rust:lint:tools
+          npm run rust:lint:acp
+
+  # release 面编译门（Ruleset 必过项，严格禁止添加 job 级 if:；真源 ADR 2026-12-01-release-profile-compile-gate）。
   release-check:
     needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      PONY_BUILD_LANE: "0"
+      CARGO_BUILD_JOBS: "4"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - uses: actions-rust-lang/setup-rust-toolchain@v1
-        if: needs.changes.outputs.needs_rust == 'true'
+        if: needs.changes.outputs.needs_rust != 'false'
         with:
           toolchain: "1.91.1"
           cache: false
       - uses: Swatinem/rust-cache@v2
-        if: needs.changes.outputs.needs_rust == 'true'
+        if: needs.changes.outputs.needs_rust != 'false'
         with:
           prefix-key: v0-rust-release-check
           workspaces: . -> target
       - name: Linux 系统依赖（dbus / openssl / pkg-config）
-        if: needs.changes.outputs.needs_rust == 'true'
+        if: needs.changes.outputs.needs_rust != 'false'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
       - name: release 面编译（可发布面 pony / ponycli，deny-warnings 与发版构建对齐）
-        if: needs.changes.outputs.needs_rust == 'true'
+        if: needs.changes.outputs.needs_rust != 'false'
         env:
           RUSTFLAGS: -D warnings
         run: npm run cargo:check:release
+
+  # 轻量 fail-closed 聚合门禁（Ruleset 必过项，保持名称 `verify` 不变）。
+  # 真值矩阵由 scripts/verify-ci-gate.mjs（附正负样本单测）强制执行。
+  verify:
+    needs: [changes, verify-frontend, verify-linux, verify-win, verify-macos, release-check]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 聚合门禁 fail-closed 真值矩阵校验
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          NEEDS_RUST: ${{ needs.changes.outputs.needs_rust }}
+          NEEDS_FRONTEND: ${{ needs.changes.outputs.needs_frontend }}
+          NEEDS_TAURI: ${{ needs.changes.outputs.needs_tauri }}
+          CI_MACOS_ENABLED: ${{ vars.CI_MACOS_ENABLED }}
+          VERIFY_FRONTEND_RESULT: ${{ needs.verify-frontend.result }}
+          VERIFY_LINUX_RESULT: ${{ needs.verify-linux.result }}
+          VERIFY_WIN_RESULT: ${{ needs.verify-win.result }}
+          VERIFY_MACOS_RESULT: ${{ needs.verify-macos.result }}
+          RELEASE_CHECK_RESULT: ${{ needs.release-check.result }}
+        run: node scripts/verify-ci-gate.mjs

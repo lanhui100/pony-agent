@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> **2026-12-16 拓扑演进补充**（ADR [`2026-12-16-ci-pipeline-time-economics-and-windows-split`](../../proposed/process/2026-12-16-ci-pipeline-time-economics-and-windows-split.md)）：`core-platform-check` 已拆分为 `verify-linux` 与独立条件 job `verify-macos`（`if: vars.CI_MACOS_ENABLED == 'true' && needs.changes.outputs.needs_rust != 'false'`）。`CI_MACOS_ENABLED=true` 零代码恢复开关与「不将 macOS 放进 L5 定时夜跑」的既定决策完全保持不变。
+
 配套：[2026-12-02-pause-macos-cli-release](2026-12-02-pause-macos-cli-release.md)（已停 macOS 制品发布，注明「若后续要连 CI 一起摘，另立决策」；本条即该决策）。
 
 ## Problem
