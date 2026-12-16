@@ -304,20 +304,30 @@ jobs:
 
   auto-merge:
     name: Auto-Merge (Squash)
-    needs: [revoke-auto-merge, ponycli-review, review-scope]
+    # redline-gate 也必须列进来：否则它红了本 job 仍可跑（见下方 if 里的显式成功的判定）。
+    needs: [revoke-auto-merge, redline-gate, review-scope, ponycli-review]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # 只消费受信审核结果；本 job 不检出、不执行任何 PR 代码。
-    # 两种通过形态都要认：
-    #   a) 审查真跑了且 PASS（result == 'success'）；
-    #   b) 审查**因纯文案面被正当跳过**（result == 'skipped' 且 review-scope 明确给出
+    #
+    # 这里**不能**用裸 `if:` 依赖 GitHub 的隐式 `success()` 来挡门禁失败：为了让「纯文案 PR
+    # 因跳过审查也能自动合并」成立，必须写状态函数，而一旦写了就丢掉了隐式 success()。
+    # 所以把「上游门禁必须成功」逐条显式写回来——否则 redline-gate / revoke-auto-merge
+    # 红着的时候本 job 照样 `gh pr merge --auto`，等于把 fail-closed 门禁改成 fail-open。
+    #
+    # 通过形态只有两种：
+    #   a) 审查真跑了且 PASS（ponycli-review == 'success'）；
+    #   b) 审查**因纯文案面被正当跳过**（== 'skipped' 且 review-scope 显式给出
     #      needs_review == 'false'）。否则文档/账本 PR 永远等不到 auto-merge，
     #      「跳过审查」会退化成「永远合不进去」。
-    # 注意 skipped 的判定必须锚在 review-scope 的显式结论上，不能只看 result——
-    # 否则 review-scope 自身失败导致的 skip 也会被当成本当跳过而放行。
+    # skipped 的放行必须锚在 review-scope 的显式结论上：只看 result 的话，
+    # review-scope 自身失败导致的 skip 也会被当成正当跳过。
     if: |
       !cancelled() &&
       github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.redline-gate.result == 'success' &&
+      needs.revoke-auto-merge.result == 'success' &&
+      needs.review-scope.result == 'success' &&
       (needs.ponycli-review.result == 'success' ||
        (needs.ponycli-review.result == 'skipped' && needs.review-scope.outputs.needs_review == 'false'))
     permissions:

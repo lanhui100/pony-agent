@@ -290,6 +290,18 @@ assert_flag "W4 docs/standards/ 必须审查（编码前必读规范）" "$BASE_
 HEAD_DOC_ARCH="$(commit_case doc-arch docs/architecture/overview.md)"
 assert_flag "W5 docs/architecture 普通文档仍跳过审查" "$BASE_SHA" "$HEAD_DOC_ARCH" needs_review false
 
+# ---------- 第四轮独立审查：常载契约的别名绕过 ----------
+# W6：CLAUDE.md 是指向 AGENTS.md 的被跟踪软链，只改软链指向同样能改 agent 读到的指令。
+HEAD_CLAUDE="$(commit_case claude-md CLAUDE.md)"
+assert_flag "W6 CLAUDE.md（指向 AGENTS.md 的软链）必须审查" "$BASE_SHA" "$HEAD_CLAUDE" needs_review true
+
+# W7/W8：Windows/macOS 大小写不敏感，agents.md 与 AGENTS.md 是同一文件。
+HEAD_LOWER_ROOT="$(commit_case agents-lower agents.md)"
+assert_flag "W7 根 agents.md（大小写变体）必须审查" "$BASE_SHA" "$HEAD_LOWER_ROOT" needs_review true
+
+HEAD_LOWER_DOCS="$(commit_case docs-agents-lower docs/agents.md)"
+assert_flag "W8 docs/agents.md（大小写变体）必须审查" "$BASE_SHA" "$HEAD_LOWER_DOCS" needs_review true
+
 if [ "$FAIL" -ne 0 ]; then
   echo "ci-scope.spec: 有断言失败" >&2
   exit 1

@@ -27,7 +27,7 @@ Status: implemented
    | 上述目录里的**非文案扩展名**（如 `docs/observability.yaml`、`openspec/**/config.yaml`） | `true` | 目录前缀不是证据：这些是声明/配置真值源 |
    | `docs/contracts/` | `true` | Rust 测试读盘事实源（与 `needs_rust` 同款排除） |
    | `.agents/skills/` | `true` | 喂给 agent 的**可执行契约**，改它即改行为，只是后缀恰好是 `.md` |
-   | 根 `AGENTS.md`、`docs/AGENTS.md`、`docs/standards/` | `true` | 同上：agent **自动加载**的治理契约（常载 standing orders / 文档标准 / 编码前必读规范） |
+   | 根 `AGENTS.md`、`docs/AGENTS.md`、`docs/standards/`、`CLAUDE.md` | `true` | 同上：agent **自动加载**的治理契约（常载 standing orders / 文档标准 / 编码前必读规范；`CLAUDE.md` 是指向 `AGENTS.md` 的**被跟踪软链**，只改指向同样能改 agent 读到的指令）。这些路径与 `docs/standards/` 一律**小写比较**——Windows/macOS 大小写不敏感，`docs/agents.md` 就是 `docs/AGENTS.md` |
    | 代码面 / 前端面 / 未知路径 | `true` | fail-safe |
    | 空 diff | `false` | 没有东西可审 |
    | base 解析失败 / 脚本异常 | `true` | fail-safe：宁可多跑一次 |
@@ -91,12 +91,12 @@ Status: implemented
 ## Consequences
 
 - 纯文档/账本/ADR PR 省掉约 20 分钟墙钟与一次网关 LLM 往返；代码 PR 行为完全不变。
-- `scripts/ci-scope.spec.sh` 新增 23 条正负样本（全量 53 条）：
+- `scripts/ci-scope.spec.sh` 新增 26 条正负样本（全量 56 条）：
   Q1–Q4 跳过面、R1–R6 必须审、S 空 diff、T no-base fail-safe、
-  U1–U2 重命名绕过、V1–V3 目录内非文案文件、W1–W5 agent 常载契约文档。
+  U1–U2 重命名绕过、V1–V3 目录内非文案文件、W1–W8 agent 常载契约文档（含 `CLAUDE.md` 软链与大小写变体）。
   其中 R4 锁 `.agents/skills/` 必须审、**R5 是反向断言**（skills 仍跳过 Rust 门，锁的是两套口径分离）、
   R6 锁"混合改动不能被文档那条稀释成跳过"、U1/U2 锁 `git mv` 进文档面不得绕过门禁、
-  W1/W3/W4 锁 agent 常载契约文档必须审、W2 锁它们仍跳过 Rust、W5 锁普通架构文档仍跳过。
+  W1/W3/W4 锁 agent 常载契约文档必须审、W2 锁它们仍跳过 Rust、W5 锁普通架构文档仍跳过、W6–W8 锁软链与大小写别名绕过。
 - 跳过只在**非必需检查**上生效；`verify` / `governance` / `release-check` 三条 required checks 不受影响，
   文档 PR 仍要过账本门、ADR 门与体积门。
 - 跳过规则自身受红线保护：`scripts/ci-scope*` 已登记进 `.github/redline-paths.txt` 第 1 类
@@ -118,6 +118,16 @@ Status: implemented
     故 `if` 必须以 `!cancelled()` 开头。
   - 受信 base 里取不到 `scripts/ci-scope.mjs` 时**不再回退到 PR 工作区副本**
     （那等于让 PR 用自己改过的脚本判自己），直接落 `needs_review=true`。
+  第四轮（本轮）抓出三条，其中一条是本 PR 自己引入的回归：
+  - `review-skip-agent-memory-file`：`CLAUDE.md` 是指向 `AGENTS.md` 的**被跟踪软链**，
+    只改软链指向即可换掉 agent 读到的指令，而它落在根级 `*.md` 兜底里被判可跳过；
+  - `review-skip-path-case-alias`：`REVIEW_ALWAYS_PATHS` 用了大小写敏感精确匹配，
+    而 Windows/macOS 上 `docs/agents.md` 与 `docs/AGENTS.md` 是同一文件；
+  - `automerge-gate-failure-fail-open`（**本 PR 引入**）：为了让「跳过审查的纯文案 PR 也能自动合并」
+    必须写状态函数，而一旦写 `if` 就丢掉了 GitHub 隐式的 `success()`，
+    `redline-gate` / `revoke-auto-merge` 红了 `auto-merge` 照样 `gh pr merge --auto` ——
+    把 fail-closed 门禁改成 fail-open。修法：把上游门禁的显式成功判定逐条写回，
+    并把 `redline-gate` 补进 `needs`。
   第三轮又抓出一处**自相矛盾**（`review-skip-agent-contract-md`）：本记录一边以
   "skills 是 agent 可执行契约"为由把它排除在跳过面外，一边把根 `AGENTS.md`
   当成"根级 markdown 纯文案"跳过——而根 `AGENTS.md` 承载常载 standing orders 且由 agent 自动加载，
