@@ -7,6 +7,8 @@
 //!
 //! 本命令只负责写入那份额外事实，不碰落盘（落盘由前端既有的 `save_provider_registry` 负责）。
 
+#![expect(clippy::needless_pass_by_value, reason = "Tauri command 参数反序列化要求按值传入")]
+
 use tauri::State;
 
 use crate::agent::control_plane::HostControlPlane;
