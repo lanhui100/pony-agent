@@ -377,13 +377,14 @@ function selftest() {
   // 旧入口守卫比 `import.meta.url` 与 `file://${path.resolve(...)}` 字符串，在含空格/中文/
   // Windows/软链接路径下永不相等 ⇒ main() 从不执行、静默 exit 0。这条用例子进程调用脚本，
   // 断言 stdout 非空且退出码为 0，防止再次退化成「静默无操作却报绿」。
-  // 子进程带哨兵环境变量：否则它会再跑 selftest → 再 spawn → 无限递归。
-  if (!process.env.PONY_ACTIONS_POLICY_SELFTEST_CHILD) {
+  // 子进程带哨兵 argv：否则它会再跑 selftest → 再 spawn → 无限递归。
+  // 用 argv 而不是环境变量：新增 PONY_* 环境变量要登记 docs/contracts/env-vars.json
+  // （env:check 门禁会判红），为一个测试内部哨兵引入公共命名面是过度设计。
+  if (!process.argv.includes("--selftest-child")) {
     const selfScript = fileURLToPath(import.meta.url);
-    const spawned = spawnSync(process.execPath, [selfScript, "--selftest"], {
+    const spawned = spawnSync(process.execPath, [selfScript, "--selftest", "--selftest-child"], {
       encoding: "utf8",
       cwd: REPO_ROOT,
-      env: { ...process.env, PONY_ACTIONS_POLICY_SELFTEST_CHILD: "1" },
     });
     cases.push({
       name: "S16 直接调用必产生输出（非静默 exit 0）",

@@ -81,8 +81,10 @@ PR 审核（`workbuddy/deepseek-v4.1-flash`）给出两条 P1 —— 都是**门
 ### 同步修的非阻断项
 
 - **入口守卫的 S16 递归陷阱**：S16 用 `spawnSync` 子进程跑 `--selftest` 会无限递归
-  （子进程再跑 selftest → 再 spawn）。加哨兵环境变量 `PONY_ACTIONS_POLICY_SELFTEST_CHILD`
-  阻断递归。
+  （子进程再跑 selftest → 再 spawn）。加哨兵 argv `--selftest-child` 阻断递归。
+  为什么用 argv 不用环境变量：新增 `PONY_*` 环境变量必须登记 `docs/contracts/env-vars.json`，
+  否则 `npm run env:check` 判红（首版用了 `PONY_ACTIONS_POLICY_SELFTEST_CHILD`，CI 实测
+  `[env-registry] FAIL 未登记环境变量` 后被换掉）——为测试内部哨兵引入公共命名面是过度设计。
 - **错误分类收窄**：原先 catch 里对任意异常做 `/\b(403|404)\b/` 分类，策略详情读取若因
   「策略在列表与详情之间被删」返回 404，会被误判成「凭据无 admin（exit 0 跳过）」。
   现在**只有策略列表读取失败**才做权限分类，详情及后续一律 fail-closed → `undecidable`。
