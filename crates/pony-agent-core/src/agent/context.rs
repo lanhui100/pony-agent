@@ -646,33 +646,27 @@ fn flatten_layered_native_messages(context: &LayeredTurnContext) -> Vec<Value> {
     messages
 }
 
-/// 为 Prefix-Fork 上下文压缩构建会话的稳定系统前缀与请求观测（与主对话 KV 前缀一致，不含易变提醒与当前用户输入）。
+/// 为 Prefix-Fork 上下文压缩构建会话的稳定系统前缀与前缀观测文本（透传 `workspace_mode`，不含易变提醒）。
 pub(crate) fn stable_compaction_prefix(
     graph_name: &str,
     provider: &ProviderManager,
     session: &SessionSnapshot,
     harness_mode: pony_protocol::harness_mode::HarnessMode,
     planner_skills: &[SkillDescriptor],
-) -> (Vec<ProviderMessage>, Vec<Value>, ProviderRequestObservation) {
-    let mut retrieved = DefaultTurnContextBuilder.retrieve_context_state("", &[], None, session, None, None);
+    workspace_mode: Option<&str>,
+) -> (Vec<ProviderMessage>, Vec<Value>, String, String) {
+    let mut retrieved = DefaultTurnContextBuilder.retrieve_context_state("", &[], workspace_mode, session, None, None);
     retrieved.turn_context.harness_mode = harness_mode;
     let layered = build_layered_turn_context(graph_name, provider, &retrieved, planner_skills);
-    let observation = build_request_observation_from_layered_context(&layered);
-    let input_prefix = [
-        layered.base_system_messages,
-        layered.domain_profile_messages,
-        layered.project_instruction_messages,
-        layered.memory_messages,
-    ]
-    .concat();
-    let native_prefix = [
-        layered.native_base_system_messages,
-        layered.native_domain_profile_messages,
-        layered.native_project_instruction_messages,
-        layered.native_memory_messages,
-    ]
-    .concat();
-    (input_prefix, native_prefix, observation)
+    let stable_obs = build_request_observation_from_layered_context(&layered).stable_prefix_text;
+    let semi_obs = if !layered.native_project_instruction_messages.is_empty() || !layered.native_memory_messages.is_empty() {
+        join_non_empty_sections(&[render_native_messages_for_observation(&layered.native_project_instruction_messages), render_native_messages_for_observation(&layered.native_memory_messages)])
+    } else {
+        join_non_empty_sections(&[render_provider_messages_for_observation(&layered.project_instruction_messages), render_provider_messages_for_observation(&layered.memory_messages)])
+    };
+    let input_prefix = [layered.base_system_messages, layered.domain_profile_messages, layered.project_instruction_messages, layered.memory_messages].concat();
+    let native_prefix = [layered.native_base_system_messages, layered.native_domain_profile_messages, layered.native_project_instruction_messages, layered.native_memory_messages].concat();
+    (input_prefix, native_prefix, stable_obs, semi_obs)
 }
 
 fn build_request_observation_from_layered_context(

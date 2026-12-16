@@ -53,6 +53,31 @@ pub(crate) fn finish_llm_span_decision<P: ProviderClient>(
     ttft_ms: Option<u64>,
     first_token_wall_time: Option<SystemTime>,
 ) {
+    finish_llm_span_decision_with_propagation(
+        llm_span,
+        provider,
+        request,
+        result,
+        elapsed_ms,
+        ttft_ms,
+        first_token_wall_time,
+        true,
+    );
+}
+
+/// 与 [`finish_llm_span_decision`] 相同，但允许调用方控制失败是否向父 `agent.turn` 传播
+/// （尽力而为的压缩调用传 `false`，避免污染主对话 turn outcome）。
+#[expect(clippy::too_many_arguments, reason = "span finalization mirrors finish_llm_span_decision plus propagation flag")]
+pub(crate) fn finish_llm_span_decision_with_propagation<P: ProviderClient>(
+    llm_span: &mut LlmSpanGuard,
+    provider: &P,
+    request: &ProviderRequest,
+    result: &Result<ProviderDecision, String>,
+    elapsed_ms: u64,
+    ttft_ms: Option<u64>,
+    first_token_wall_time: Option<SystemTime>,
+    propagate_turn_error: bool,
+) {
     llm_span.record_call_timing(Some(elapsed_ms), ttft_ms);
     if let Some(at) = first_token_wall_time {
         llm_span.record_completion_start_time(at);
@@ -73,7 +98,11 @@ pub(crate) fn finish_llm_span_decision<P: ProviderClient>(
             }
         }
         Err(error) => {
-            llm_span.record_error(error);
+            if propagate_turn_error {
+                llm_span.record_error(error);
+            } else {
+                llm_span.record_error_without_turn_propagation(error);
+            }
         }
     }
 }

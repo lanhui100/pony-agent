@@ -131,6 +131,7 @@ fn prefix_fork_preserves_unmutated_native_prefix_and_observation_within_budget()
         tools: crate::agent::tools::builtin_tools(),
         planner_skills: Vec::new(),
         harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
+        workspace_mode: None,
     };
 
     let (request, pruned_for_overflow) =
@@ -206,6 +207,7 @@ fn compaction_prefix_context_uses_runtime_graph_name_and_active_tools() {
     let ctx = runtime.compaction_prefix_context(
         &provider,
         pony_protocol::harness_mode::HarnessMode::Minimal,
+        None,
     );
     assert_eq!(ctx.graph_name, runtime.graph.name());
     assert!(
@@ -341,15 +343,9 @@ fn summarize_with_deadline_forwards_active_tools_in_http_payload() {
         };
         *captured_for_server.lock().unwrap() = read_http_request_body(&mut stream);
         let sse = concat!(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"<session_summary>goal: ok</session_summary>\"}}]}
-
-",
-            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":15}}
-
-",
-            "data: [DONE]
-
-"
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<session_summary>goal: ok</session_summary>\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":15}}\n\n",
+            "data: [DONE]\n\n"
         );
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -392,12 +388,13 @@ fn summarize_with_deadline_forwards_active_tools_in_http_payload() {
         tools: crate::agent::tools::builtin_tools(),
         planner_skills: Vec::new(),
         harness_mode: pony_protocol::harness_mode::HarnessMode::Minimal,
+        workspace_mode: None,
     };
     let (request, pruned) =
         build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx);
     assert!(!pruned);
 
-    let summary = summarize_with_deadline(provider, request, prefix_ctx.tools.clone())
+    let summary = summarize_with_deadline("http-prefix-fork", provider, request, prefix_ctx.tools.clone())
         .expect("mock compaction succeeds");
     server_handle.join().expect("server thread");
 
@@ -411,5 +408,286 @@ fn summarize_with_deadline_forwards_active_tools_in_http_payload() {
     assert!(
         !tools_arr.is_empty(),
         "tools array forwarded to provider must not be empty"
+    );
+}
+
+
+#[test]
+fn compaction_max_output_tokens_respects_anthropic_reasoning_budget_and_provider_cap() {
+    let mut sel = crate::agent::config::ResolvedProviderSelection {
+        requested_name: "anthropic".to_string(),
+        provider_name: "anthropic".to_string(),
+        protocol: crate::agent::provider::ProviderProtocol::AnthropicMessages,
+        base_url: "https://example.invalid".to_string(),
+        auth_type: crate::agent::provider::ProviderAuthType::Auto,
+        api_key_env_var: "ANTHROPIC_API_KEY".to_string(),
+        api_key: Some("test-key".to_string()),
+        model: "claude-sonnet".to_string(),
+        temperature: 0.2,
+        max_output_tokens: 8192,
+        reasoning_effort: None,
+        reasoning_budget_tokens: Some(4096),
+        capabilities: crate::agent::config::ProviderModelCapabilities {
+            supports_tools: true,
+            supports_reasoning: true,
+            context_window_tokens: Some(200_000),
+            ..Default::default()
+        },
+        thinking_param_pattern: crate::agent::config::ThinkingParamPattern::AnthropicThinking,
+    };
+    let thinking_provider = ProviderManager::new(sel.clone());
+    let max_tokens = compaction_max_output_tokens(&thinking_provider);
+    assert!(
+        max_tokens > 4096,
+        "Anthropic thinking 模式下 max_output_tokens ({max_tokens}) 必须严格大于 reasoning_budget_tokens (4096)"
+    );
+    assert_eq!(max_tokens, 6144);
+
+    sel.reasoning_budget_tokens = None;
+    sel.max_output_tokens = 1024;
+    let small_cap_provider = ProviderManager::new(sel);
+    assert_eq!(compaction_max_output_tokens(&small_cap_provider), 1024);
+}
+
+#[test]
+fn workspace_mode_work_propagates_to_compaction_stable_prefix() {
+    let provider = make_test_provider(Some(128_000));
+    let session = crate::agent::session::SessionStore::memory_only()
+        .snapshot_at_readonly(Some("work-mode-prefix"), None, &[]);
+    let to_compress = vec![turn("user", "整理周报"), turn("assistant", "已整理")];
+    let coding_ctx = CompactionPrefixContext {
+        graph_name: "coding".to_string(),
+        tools: Vec::new(),
+        planner_skills: Vec::new(),
+        harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
+        workspace_mode: Some("coding".to_string()),
+    };
+    let work_ctx = CompactionPrefixContext {
+        workspace_mode: Some("work".to_string()),
+        ..coding_ctx.clone()
+    };
+    let (coding_req, _) =
+        build_compaction_request(&provider, &session, &to_compress, &[], &coding_ctx);
+    let (work_req, _) =
+        build_compaction_request(&provider, &session, &to_compress, &[], &work_ctx);
+    assert_ne!(
+        coding_req.observation.stable_prefix_text,
+        work_req.observation.stable_prefix_text,
+        "work 模式必须注入对应 domain profile，与 coding 模式区分以保持主对话 KV Cache 一致"
+    );
+    assert!(
+        work_req.observation.volatile_input_text.contains("<session_summary>"),
+        "volatile_input_text 应精确反映压缩指令"
+    );
+}
+
+#[test]
+fn compaction_provider_scans_backwards_past_empty_traces_and_preserves_reasoning_effort() {
+    let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+    struct ReasoningResolver {
+        recorded: Arc<std::sync::Mutex<Vec<(Option<String>, Option<String>)>>>,
+    }
+    impl crate::agent::config::ProviderSelectionResolver for ReasoningResolver {
+        fn resolve_provider_selection(
+            &self,
+            provider_id: Option<&str>,
+            model_id: Option<&str>,
+        ) -> crate::agent::config::ResolvedProviderSelection {
+            self.recorded
+                .lock()
+                .unwrap()
+                .push((provider_id.map(str::to_string), model_id.map(str::to_string)));
+            crate::agent::config::ResolvedProviderSelection {
+                requested_name: provider_id.unwrap_or("default").to_string(),
+                provider_name: provider_id.unwrap_or("default").to_string(),
+                protocol: crate::agent::provider::ProviderProtocol::OpenAiCompletions,
+                base_url: "https://example.invalid/v1".to_string(),
+                auth_type: crate::agent::provider::ProviderAuthType::Auto,
+                api_key_env_var: "TEST_KEY".to_string(),
+                api_key: Some("k".to_string()),
+                model: model_id.unwrap_or("m").to_string(),
+                temperature: 0.2,
+                max_output_tokens: 4096,
+                reasoning_effort: Some(crate::agent::config::ProviderReasoningEffort::Medium),
+                reasoning_budget_tokens: None,
+                capabilities: crate::agent::config::ProviderModelCapabilities {
+                    supports_tools: true,
+                    supports_reasoning: true,
+                    context_window_tokens: Some(128_000),
+                    ..Default::default()
+                },
+                thinking_param_pattern: crate::agent::config::ThinkingParamPattern::EffortStandard,
+            }
+        }
+    }
+    let runtime = crate::agent::runtime::AgentRuntime::with_dependencies(
+        crate::agent::session::SessionStore::memory_only(),
+        Box::new(ReasoningResolver {
+            recorded: Arc::clone(&recorded),
+        }),
+        Box::new(crate::agent::tools::ToolRouter::default()),
+        Box::new(crate::agent::planner::LocalTurnPlanner),
+        Box::new(crate::agent::context::DefaultTurnContextBuilder),
+        Box::new(crate::agent::telemetry::DefaultTurnTelemetryBuilder),
+    );
+    let sid = "reverse-scan-session";
+    {
+        let mut store = runtime.sessions.write().unwrap();
+        let _ = store.snapshot_at(Some(sid), None, &[]);
+        store.record_turn_trace(
+            Some(sid),
+            crate::agent::session::TurnTraceRecord {
+                turn_id: "t1".to_string(),
+                provider_name: Some("deepseek".to_string()),
+                provider_model: Some("deepseek-reasoner".to_string()),
+                ..Default::default()
+            },
+        );
+        // 模拟后续一轮失败/取消：provider_name 为 None
+        store.record_turn_trace(
+            Some(sid),
+            crate::agent::session::TurnTraceRecord {
+                turn_id: "t2-failed".to_string(),
+                provider_name: None,
+                provider_model: None,
+                ..Default::default()
+            },
+        );
+    }
+    let resolved = runtime.compaction_provider_for_session(Some(sid));
+    assert_eq!(resolved.name(), "deepseek");
+    assert_eq!(resolved.model(), "deepseek-reasoner");
+}
+
+#[test]
+fn prefix_fork_budget_handles_small_windows_none_window_and_tools_overhead() {
+    let none_provider = make_test_provider(None);
+    assert_eq!(prefix_fork_safe_input_budget(&none_provider, 2048), None);
+
+    let tiny_provider = make_test_provider(Some(2048));
+    assert_eq!(prefix_fork_safe_input_budget(&tiny_provider, 2048), Some(0));
+
+    let tools = crate::agent::tools::builtin_tools();
+    assert!(estimate_tools_tokens(&tools) > 100);
+    assert_eq!(estimate_tools_tokens(&[]), 0);
+}
+
+#[test]
+fn summarize_with_deadline_rejects_preamble_plus_tool_call_and_retries_without_tools() {
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    let addr = listener.local_addr().expect("local addr");
+    let request_bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let bodies_for_server = Arc::clone(&request_bodies);
+
+    let server_handle = std::thread::spawn(move || {
+        // 第 1 次请求：模型违规返回「前言文本 + tool_call」
+        if let Ok((mut stream, _)) = listener.accept() {
+            bodies_for_server
+                .lock()
+                .unwrap()
+                .push(read_http_request_body(&mut stream));
+            let sse = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Let me check the files first.\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}]}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":20}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+        // 第 2 次请求：空工具表重试，模型正常返回 <session_summary>
+        if let Ok((mut stream, _)) = listener.accept() {
+            bodies_for_server
+                .lock()
+                .unwrap()
+                .push(read_http_request_body(&mut stream));
+            let sse = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"<session_summary>goal: recovered</session_summary>\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":18}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let selection = crate::agent::config::ResolvedProviderSelection {
+        requested_name: "mock-openai".to_string(),
+        provider_name: "mock-openai".to_string(),
+        protocol: crate::agent::provider::ProviderProtocol::OpenAiCompletions,
+        base_url: format!("http://{addr}/v1"),
+        auth_type: crate::agent::provider::ProviderAuthType::Auto,
+        api_key_env_var: "MOCK_API_KEY".to_string(),
+        api_key: Some("test-key".to_string()),
+        model: "mock-model".to_string(),
+        temperature: 0.2,
+        max_output_tokens: 2048,
+        reasoning_effort: None,
+        reasoning_budget_tokens: None,
+        capabilities: crate::agent::config::ProviderModelCapabilities {
+            supports_tools: true,
+            context_window_tokens: Some(128_000),
+            ..Default::default()
+        },
+        thinking_param_pattern: crate::agent::config::ThinkingParamPattern::EffortStandard,
+    };
+    let provider = ProviderManager::new(selection);
+    let session = crate::agent::session::SessionStore::memory_only()
+        .snapshot_at_readonly(Some("tool-call-guard"), None, &[]);
+    let to_compress = vec![turn("user", "u1"), turn("assistant", "a1")];
+    let raw_native = vec![
+        serde_json::json!({ "role": "user", "content": "u1" }),
+        serde_json::json!({ "role": "assistant", "content": "a1" }),
+    ];
+    let prefix_ctx = CompactionPrefixContext {
+        graph_name: "coding".to_string(),
+        tools: crate::agent::tools::builtin_tools(),
+        planner_skills: Vec::new(),
+        harness_mode: pony_protocol::harness_mode::HarnessMode::Minimal,
+        workspace_mode: None,
+    };
+    let (request, _) =
+        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx);
+
+    let summary = summarize_with_deadline(
+        "tool-call-guard",
+        provider,
+        request,
+        prefix_ctx.tools.clone(),
+    )
+    .expect("retry without tools should recover cleanly");
+    server_handle.join().expect("server thread");
+
+    assert!(
+        summary.contains("<session_summary>goal: recovered</session_summary>"),
+        "不得把第 1 次的前言文本当作摘要返回，got: {summary}"
+    );
+    let bodies = request_bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2, "触发意外 tool_call 后应精确发起 1 次无工具重试");
+    let first_json: Value = serde_json::from_str(&bodies[0]).expect("first JSON");
+    let second_json: Value = serde_json::from_str(&bodies[1]).expect("second JSON");
+    assert!(
+        first_json
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty()),
+        "第 1 次请求应携带激活 tools 走 Prefix-Fork"
+    );
+    assert!(
+        second_json
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_none_or(|arr| arr.is_empty()),
+        "第 2 次重试请求必须清空 tools 防止再次触发工具调用"
     );
 }

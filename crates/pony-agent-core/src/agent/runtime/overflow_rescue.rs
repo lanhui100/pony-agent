@@ -76,7 +76,11 @@ impl AgentRuntime {
         provider_meta: &mut ProviderEventMeta,
         error: String,
     ) -> Result<(), String> {
-        let prefix_ctx = self.compaction_prefix_context(&prepared.provider, prepared.harness_mode);
+        let prefix_ctx = self.compaction_prefix_context(
+            &prepared.provider,
+            prepared.harness_mode,
+            input.workspace_mode.as_deref(),
+        );
         match rescue_session_after_context_overflow(
             &self.sessions,
             &prepared.provider,
@@ -138,7 +142,11 @@ impl AgentRuntime {
             input.session_id.as_deref(),
             input.harness_mode,
         );
-        let prefix_ctx = self.compaction_prefix_context(provider, harness_mode);
+        let prefix_ctx = self.compaction_prefix_context(
+            provider,
+            harness_mode,
+            input.workspace_mode.as_deref(),
+        );
         match rescue_session_after_context_overflow(
             &self.sessions,
             provider,

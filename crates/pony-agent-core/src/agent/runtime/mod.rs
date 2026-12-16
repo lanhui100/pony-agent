@@ -118,7 +118,9 @@ pub use builder::{AgentRuntimeBuilder, DesktopRuntimePreset};
 pub use turn_control::ASK_RESUME_UNAVAILABLE_CODE;
 pub use compaction_ops::{compact_outcome_message, ManualCompactionOutcome};
 pub use title_ops::{normalize_title_output, SessionTitleOutcome, TITLE_NO_USER_MESSAGE_ERROR_CODE};
-pub(crate) use compaction_ops::compact_session_with_sessions_and_context;
+pub(crate) use compaction_ops::{
+    compact_session_with_sessions_and_context, last_session_provider_identity,
+};
 pub(crate) use title_ops::generate_session_title_with_sessions;
 pub(crate) use turn_control::{claim_terminal_status, log_terminal_dispatch_suppressed};
 pub use types::{PlannerGraphDecisionDispatchOutcome, RunTurnFacts, SUSPENDED_TURN_PHASE, TurnInput, TurnResult, TurnStreamEvent};

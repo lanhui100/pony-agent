@@ -173,9 +173,14 @@ impl AgentRuntime {
             Some(session_id.as_str()),
             input.harness_mode,
         );
+        let workspace_mode = input.workspace_mode.as_deref();
         let outcome = match self.previous_larger_window_provider(&snapshot, provider) {
             Some(larger_provider) => {
-                let larger_ctx = self.compaction_prefix_context(&larger_provider, harness_mode);
+                let larger_ctx = self.compaction_prefix_context(
+                    &larger_provider,
+                    harness_mode,
+                    workspace_mode,
+                );
                 match compaction_ops::compact_session_with_sessions_for_mode(
                     &self.sessions,
                     larger_provider,
@@ -188,7 +193,11 @@ impl AgentRuntime {
                         runtime_log(format!(
                             "compact:model_switch_fallback session={session_id} err={first_err}"
                         ));
-                        let prefix_ctx = self.compaction_prefix_context(provider, harness_mode);
+                        let prefix_ctx = self.compaction_prefix_context(
+                            provider,
+                            harness_mode,
+                            workspace_mode,
+                        );
                         compaction_ops::compact_session_with_sessions_for_mode(
                             &self.sessions,
                             provider.clone(),
@@ -200,7 +209,8 @@ impl AgentRuntime {
                 }
             }
             None => {
-                let prefix_ctx = self.compaction_prefix_context(provider, harness_mode);
+                let prefix_ctx =
+                    self.compaction_prefix_context(provider, harness_mode, workspace_mode);
                 compaction_ops::compact_session_with_sessions_for_mode(
                     &self.sessions,
                     provider.clone(),

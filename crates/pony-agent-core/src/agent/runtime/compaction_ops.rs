@@ -38,10 +38,13 @@ pub const COMPACTION_EMPTY_SUMMARY_ERROR_CODE: &str = "empty_summary";
 /// 历史在压缩期间被并发改写（非同源追加）时的错误码：放弃写入而不是覆盖丢数据。
 pub const COMPACTION_HISTORY_CHANGED_ERROR_CODE: &str = "compaction_history_changed";
 
-/// Prefix-Fork 压缩摘要输出上限（tokens）。
+/// 压缩摘要调用意外返回工具调用（含「前言 + tool_call」）时的错误码：拒绝写入以免静默丢历史。
+pub const COMPACTION_UNEXPECTED_TOOL_CALL_ERROR_CODE: &str = "compaction_unexpected_tool_call";
+
+/// Prefix-Fork 压缩摘要默认输出上限（tokens）。
 const COMPACTION_MAX_OUTPUT_TOKENS: u32 = 2048;
 
-/// True Prefix-Fork 压缩上下文：与主对话共用同一 `graph_name`、工具面与 planner skills，
+/// True Prefix-Fork 压缩上下文：与主对话共用同一 `graph_name`、工具面、planner skills 与 `workspace_mode`，
 /// 保证压缩请求的 `system` + `tools` 前缀与主对话完全一致，最大化 KV Cache 命中率。
 #[derive(Clone)]
 pub(crate) struct CompactionPrefixContext {
@@ -49,6 +52,7 @@ pub(crate) struct CompactionPrefixContext {
     pub tools: Vec<ToolDefinition>,
     pub planner_skills: Vec<SkillDescriptor>,
     pub harness_mode: pony_protocol::harness_mode::HarnessMode,
+    pub workspace_mode: Option<String>,
 }
 
 impl CompactionPrefixContext {
@@ -60,6 +64,7 @@ impl CompactionPrefixContext {
             tools: Vec::new(),
             planner_skills: Vec::new(),
             harness_mode,
+            workspace_mode: None,
         }
     }
 }
@@ -121,53 +126,64 @@ pub fn compact_outcome_message(result: &Result<ManualCompactionOutcome, String>)
     }
 }
 
+/// 从会话最近一条包含有效 `provider_name` 的 trace 记录逆序提取 `(provider_name, provider_model)`。
+/// 跳过失败/中断的无 provider 记录，避免错误回落到全局默认 provider。
+pub(crate) fn last_session_provider_identity(
+    sessions: &Arc<RwLock<SessionStore>>,
+    session_id: &str,
+) -> Option<(String, Option<String>)> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let snapshot = read_session_snapshot(sessions, trimmed);
+    snapshot.turn_trace_history.iter().rev().find_map(|trace| {
+        let name = trace
+            .provider_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())?;
+        let model = trace
+            .provider_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        Some((name.to_string(), model))
+    })
+}
+
 impl AgentRuntime {
-    /// 解析会话压缩用的 provider（Provider Parity）：
-    /// 优先沿用该会话最近一轮实际使用的 `(provider_name, provider_model)`，
-    /// 保证与主对话共享同一上游模型/协议与 KV Cache；无历史 trace 时回落默认主对话 provider
-    /// （不再借道轻量 `title_provider`）。
-    ///
-    /// 单独抽出是为了让控制面只在**解析 provider 与前缀上下文期间**持 `runtime` 读锁（毫秒级），
-    /// 不再把读锁跨到网络调用上（审查 F2a）。
+    /// 根据已读取的会话 `(provider_name, provider_model)` 提示解析压缩 provider，
+    /// 保留模型默认 `reasoning_effort`（不借道 `title_provider`，也不持嵌套锁）。
+    pub(crate) fn resolve_compaction_provider(
+        &self,
+        provider_hint: Option<&(String, Option<String>)>,
+    ) -> ProviderManager {
+        match provider_hint {
+            Some((name, model)) => {
+                self.resolve_provider_preserving_reasoning(Some(name.as_str()), model.as_deref())
+            }
+            None => self.resolve_provider_preserving_reasoning(None, None),
+        }
+    }
+
+    /// 兼容/测试入口：按会话 ID 解析压缩 provider。
+    #[cfg(test)]
     pub(crate) fn compaction_provider_for_session(
         &self,
         session_id: Option<&str>,
     ) -> ProviderManager {
-        let session_provider = session_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .and_then(|id| {
-                let store = self.sessions.read().unwrap_or_else(|e| {
-                    tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
-                    e.into_inner()
-                });
-                let snapshot = store.snapshot_at_readonly(Some(id), None, &[]);
-                let last_trace = snapshot.turn_trace_history.last()?;
-                let name = last_trace
-                    .provider_name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())?;
-                let model = last_trace
-                    .provider_model
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty());
-                Some((name.to_string(), model.map(str::to_string)))
-            });
-        match session_provider {
-            Some((name, model)) => {
-                self.resolve_provider_for(Some(name.as_str()), model.as_deref(), None)
-            }
-            None => self.resolve_provider_for(None, None, None),
-        }
+        let hint = session_id.and_then(|id| last_session_provider_identity(&self.sessions, id));
+        self.resolve_compaction_provider(hint.as_ref())
     }
 
-    /// 构建与当前主对话一致的 Prefix-Fork 压缩上下文（`graph_name` + 工具面 + planner skills）。
+    /// 构建与当前主对话一致的 Prefix-Fork 压缩上下文（`graph_name` + 工具面 + planner skills + `workspace_mode`）。
     pub(crate) fn compaction_prefix_context(
         &self,
         provider: &ProviderManager,
         harness_mode: pony_protocol::harness_mode::HarnessMode,
+        workspace_mode: Option<&str>,
     ) -> CompactionPrefixContext {
         let (tools, planner_skills) = self.resolve_tool_surface_and_skills(provider, harness_mode);
         CompactionPrefixContext {
@@ -175,6 +191,10 @@ impl AgentRuntime {
             tools,
             planner_skills,
             harness_mode,
+            workspace_mode: workspace_mode
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
         }
     }
 }
@@ -187,20 +207,8 @@ pub(super) enum CompactionMode {
 
 /// 手动压缩的唯一实现（契约 C-1；控制面 `HostControlPlane::compact_session` 由这里进入）。
 ///
-/// 三段式：短读快照 → 无锁摘要 → 短写回写。控制面只在解析 provider 时持 `runtime` 读锁，
+/// 三段式：短读快照 → 无锁摘要 → 短写回写。控制面只在解析 provider 与前缀上下文时持短读锁，
 /// 之后带着 `sessions` 的 `Arc` 直接调用本函数（审查 F2a：网络调用期间零持锁）。
-#[allow(dead_code)]
-pub(crate) fn compact_session_with_sessions(
-    sessions: &Arc<RwLock<SessionStore>>,
-    provider: ProviderManager,
-    session_id: &str,
-    force: bool,
-) -> Result<ManualCompactionOutcome, String> {
-    let harness_mode = crate::agent::minimal_mode::resolve_session_harness_mode(session_id);
-    let prefix_ctx = CompactionPrefixContext::minimal_fallback(harness_mode);
-    compact_session_with_sessions_and_context(sessions, provider, session_id, force, &prefix_ctx)
-}
-
 pub(crate) fn compact_session_with_sessions_and_context(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: ProviderManager,
@@ -292,7 +300,8 @@ pub(super) fn compact_session_with_retain_override(
         &raw_compressible_native,
         prefix_ctx,
     );
-    let summary_text = summarize_with_deadline(provider, request, prefix_ctx.tools.clone())?;
+    let summary_text =
+        summarize_with_deadline(session_id, provider, request, prefix_ctx.tools.clone())?;
     let summary_message = wrap_summary_to_message(&summary_text);
     // F3：空摘要（空串/仅空白/仅有 `<session_summary></session_summary>` 壳）一律中止，
     // 不得用空摘要替换历史，也不得报成功。
@@ -405,30 +414,69 @@ pub(super) fn read_session_snapshot(
     store.snapshot_at_readonly(Some(session_id), None, &[])
 }
 
+/// 计算压缩请求的安全 `max_output_tokens`：
+/// - 若模型配置了 `reasoning_budget_tokens`（如 Anthropic Thinking），必须严格满足
+///   `max_tokens > reasoning_budget_tokens`（避免上游 400），同时不超过 `provider.max_output_tokens()`
+///   （除非模型自身 `max_output_tokens <= budget`，此时至少抬升至 `budget + 1`）；
+/// - 否则取 `COMPACTION_MAX_OUTPUT_TOKENS` 与模型上限的较小值（至少 1）。
+fn compaction_max_output_tokens(provider: &ProviderManager) -> u32 {
+    let provider_cap = provider.max_output_tokens().max(1);
+    if let Some(budget) = provider.reasoning_budget_tokens() {
+        let min_valid = budget.saturating_add(1);
+        let desired = budget.saturating_add(COMPACTION_MAX_OUTPUT_TOKENS);
+        desired.min(provider_cap).max(min_valid)
+    } else {
+        COMPACTION_MAX_OUTPUT_TOKENS.min(provider_cap)
+    }
+}
+
+/// 估算随 Prefix-Fork 请求下发的工具定义 schema token 开销（与文本 token 估算口径对齐）。
+fn estimate_tools_tokens(tools: &[ToolDefinition]) -> usize {
+    if tools.is_empty() {
+        return 0;
+    }
+    let total_chars: usize = tools
+        .iter()
+        .map(|tool| {
+            tool.name.len()
+                + tool.description.len()
+                + tool.input_schema.to_string().len()
+                + 32
+        })
+        .sum();
+    (total_chars / 3).max(1)
+}
+
 /// 计算安全 Prefix-Fork 摘要输入预算（为摘要输出预留足够余量，避免压缩请求本身溢出）。
-fn prefix_fork_safe_input_budget(provider: &ProviderManager) -> Option<usize> {
+fn prefix_fork_safe_input_budget(
+    provider: &ProviderManager,
+    max_output_tokens: u32,
+) -> Option<usize> {
     let window = provider.context_window_tokens()? as usize;
-    let reserve_output = (COMPACTION_MAX_OUTPUT_TOKENS as usize).saturating_mul(2);
+    let reserve_output = (max_output_tokens as usize).saturating_mul(2);
     let ninety_pct = window.saturating_mul(90) / 100;
     Some(ninety_pct.min(window.saturating_sub(reserve_output)))
 }
 
 /// 准备 Prefix-Fork 原生消息片段：
 /// - 默认保持前缀**原样不修改**（仅在存在未闭合/孤儿工具往返时做协议闭合），以最大化 KV Cache 命中率；
-/// - 仅当整条请求估算 token 超出安全输入预算时，才回退执行 `prune_native_messages_in_place` 降体积。
-/// 返回 `(prepared_native, pruned_for_overflow)`。
+/// - 仅当整条请求估算 token（含 `tools` schema 开销）超出安全输入预算时，才回退执行
+///   `prune_native_messages_in_place` 降体积；
+/// - 返回 `(prepared_native, pruned_for_overflow)`，其中 `pruned_for_overflow` 仅在剪枝实际改写内容时为 `true`。
 fn prepare_prefix_fork_native_slice(
     provider: &ProviderManager,
     stable_native_prefix: &[Value],
     raw_compressible_native: &[Value],
     compaction_prompt: &str,
+    tools: &[ToolDefinition],
+    max_output_tokens: u32,
 ) -> (Vec<Value>, bool) {
     if raw_compressible_native.is_empty() {
         return (Vec::new(), false);
     }
     let (repaired, _) =
         crate::agent::tool_pruner::repair_and_filter_tool_roundtrips(raw_compressible_native);
-    let Some(safe_budget) = prefix_fork_safe_input_budget(provider) else {
+    let Some(safe_budget) = prefix_fork_safe_input_budget(provider, max_output_tokens) else {
         return (repaired, false);
     };
     let prompt_tokens = estimate_native_message_tokens(&serde_json::json!({
@@ -437,22 +485,25 @@ fn prepare_prefix_fork_native_slice(
     }));
     let total_tokens = estimate_native_transcript_tokens(stable_native_prefix)
         .saturating_add(estimate_native_transcript_tokens(&repaired))
-        .saturating_add(prompt_tokens);
+        .saturating_add(prompt_tokens)
+        .saturating_add(estimate_tools_tokens(tools));
     if total_tokens <= safe_budget {
         return (repaired, false);
     }
+    let before_prune = repaired.clone();
     let mut pruned = repaired;
     crate::agent::tool_pruner::prune_native_messages_in_place(&mut pruned);
+    let actually_pruned = pruned != before_prune;
     let (repaired_pruned, _) =
         crate::agent::tool_pruner::repair_and_filter_tool_roundtrips(&pruned);
-    (repaired_pruned, true)
+    (repaired_pruned, actually_pruned)
 }
 
 /// 构建 True Prefix-Fork 摘要请求：
 /// - 若存在原生 transcript，在 `native_messages` 中复用与主对话一致的稳定系统前缀 + 未修改的真实
 ///   `user`/`assistant`/`tool` 往返（仅超窗时回退剪枝），并在尾部以 `user` 消息追加压缩指令以复用 KV Cache；
-/// - 同步填充 `ProviderRequestObservation`（含稳定前缀/半稳定上下文与动态工具面标记）；
-/// - 非原生路径在 `input` 中保留 `user` 与 `Previous assistant reply:` 角色区分（不再混为纯 `user`）。
+/// - 同步基于实际下发段构建精确的 `ProviderRequestObservation`（含动态工具面标记）；
+/// - 采样温度与输出上限均与 `provider` 配置对齐，避免破坏缓存键或触发 Anthropic thinking 400。
 fn build_compaction_request(
     provider: &ProviderManager,
     session: &crate::agent::session::SessionSnapshot,
@@ -461,18 +512,16 @@ fn build_compaction_request(
     prefix_ctx: &CompactionPrefixContext,
 ) -> (ProviderRequest, bool) {
     let compaction_prompt = build_compression_system_prompt();
-    let (stable_input_prefix, stable_native_prefix, mut observation) =
+    let max_output_tokens = compaction_max_output_tokens(provider);
+    let (stable_input_prefix, stable_native_prefix, stable_prefix_text, semi_stable_prefix_text) =
         crate::agent::context::stable_compaction_prefix(
             &prefix_ctx.graph_name,
             provider,
             session,
             prefix_ctx.harness_mode,
             &prefix_ctx.planner_skills,
+            prefix_ctx.workspace_mode.as_deref(),
         );
-    observation.note_dynamic_tool_surface(
-        !prefix_ctx.harness_mode.is_minimal()
-            && crate::agent::mcp_config::tool_surface_is_dynamic(),
-    );
 
     let mut input_messages = Vec::with_capacity(stable_input_prefix.len() + to_compress.len() + 1);
     input_messages.extend(stable_input_prefix);
@@ -488,28 +537,64 @@ fn build_compaction_request(
     }
     input_messages.push(ProviderMessage::user(compaction_prompt.clone()));
 
-    let (native_messages, pruned_for_overflow) = if raw_compressible_native.is_empty()
-        || !provider.supports_native_tool_transcript_replay()
-    {
-        (Vec::new(), false)
-    } else {
-        let (prepared_native, pruned) = prepare_prefix_fork_native_slice(
-            provider,
-            &stable_native_prefix,
-            raw_compressible_native,
-            &compaction_prompt,
-        );
-        let mut native = Vec::with_capacity(
-            stable_native_prefix.len() + prepared_native.len() + 1,
-        );
-        native.extend(stable_native_prefix);
-        native.extend(prepared_native);
-        native.push(serde_json::json!({
-            "role": "user",
-            "content": compaction_prompt,
-        }));
-        (native, pruned)
+    let (native_messages, pruned_for_overflow, body_observation_text) =
+        if raw_compressible_native.is_empty()
+            || !provider.supports_native_tool_transcript_replay()
+        {
+            let text_body = to_compress
+                .iter()
+                .map(|m| format!("{}:{}", m.role, m.content))
+                .collect::<Vec<_>>()
+                .join("
+");
+            (Vec::new(), false, text_body)
+        } else {
+            let (prepared_native, pruned) = prepare_prefix_fork_native_slice(
+                provider,
+                &stable_native_prefix,
+                raw_compressible_native,
+                &compaction_prompt,
+                &prefix_ctx.tools,
+                max_output_tokens,
+            );
+            let native_body = prepared_native
+                .iter()
+                .filter_map(|v| serde_json::to_string(v).ok())
+                .collect::<Vec<_>>()
+                .join("
+");
+            let mut native = Vec::with_capacity(
+                stable_native_prefix.len() + prepared_native.len() + 1,
+            );
+            native.extend(stable_native_prefix);
+            native.extend(prepared_native);
+            native.push(serde_json::json!({
+                "role": "user",
+                "content": compaction_prompt,
+            }));
+            (native, pruned, native_body)
+        };
+
+    let semi_stable_context_text = match (
+        semi_stable_prefix_text.is_empty(),
+        body_observation_text.is_empty(),
+    ) {
+        (true, true) => String::new(),
+        (true, false) => body_observation_text,
+        (false, true) => semi_stable_prefix_text,
+        (false, false) => format!("{semi_stable_prefix_text}
+{body_observation_text}"),
     };
+    let mut observation = crate::agent::provider::ProviderRequestObservation {
+        stable_prefix_text,
+        semi_stable_context_text,
+        volatile_input_text: compaction_prompt,
+        ..Default::default()
+    };
+    observation.note_dynamic_tool_surface(
+        !prefix_ctx.harness_mode.is_minimal()
+            && crate::agent::mcp_config::tool_surface_is_dynamic(),
+    );
 
     (
         ProviderRequest {
@@ -518,28 +603,20 @@ fn build_compaction_request(
             images: Vec::new(),
             native_messages,
             observation,
-            temperature: 0.3,
-            max_output_tokens: COMPACTION_MAX_OUTPUT_TOKENS,
+            temperature: provider.temperature(),
+            max_output_tokens,
         },
         pruned_for_overflow,
     )
 }
 
-/// 带**确定性墙钟上界**与**统一 OTel / Langfuse 观测**的摘要调用（审查 F2b）。
-///
-/// 为什么需要外层 deadline：`ProviderStreamGuard` 的 deadline 只在收到帧时检查，半开连接下
-/// 永不触发（只能等 provider 的 180s 读空闲预算）；因此把调用放进 worker 线程，由调用方
-/// `recv_timeout` 兜底。真流式 provider 同时接入同一 deadline + 取消位，超时后能协作退出；
-/// 非流式 provider（含 anthropic 同步路径）由外层 deadline 兜底。
-///
-/// **OTel 归属**：`LlmSpanGuard` 在调用线程创建与收口，自动挂接当前活跃 `agent.turn` 父 span
-/// 与会话 ID（消除 Langfuse 压缩盲区），并传入与主对话一致的 `tools` 数组维持 Prefix-Fork KV Cache。
-fn summarize_with_deadline(
-    provider: ProviderManager,
-    request: ProviderRequest,
+fn summarize_attempt_with_deadline(
+    session_id: &str,
+    provider: &ProviderManager,
+    request: &ProviderRequest,
     tools: Vec<ToolDefinition>,
-) -> Result<String, String> {
-    let deadline = Duration::from_secs(COMPACTION_TIMEOUT_SECS);
+    deadline: Duration,
+) -> Result<crate::agent::provider::ProviderDecision, String> {
     let streamable = provider.supports_true_streaming_decision();
     let transport = if streamable {
         crate::agent::otel::LLM_REQUEST_TRANSPORT_STREAM
@@ -547,12 +624,13 @@ fn summarize_with_deadline(
         crate::agent::otel::LLM_REQUEST_TRANSPORT_BUFFERED
     };
     let mut llm_span = crate::agent::turn_flow_otel::start_llm_span_for_request(
-        &provider,
-        &request,
+        provider,
+        request,
         crate::agent::turn_flow::LlmRequestMode::Compaction,
         transport,
         None,
     );
+    llm_span.record_session_id_fallback(session_id);
     let started_at = std::time::Instant::now();
 
     type WorkerPayload = (
@@ -617,16 +695,86 @@ fn summarize_with_deadline(
         ),
     };
     let elapsed_ms = started_at.elapsed().as_millis() as u64;
-    crate::agent::turn_flow_otel::finish_llm_span_decision(
+    // 压缩调用的错误不向父 `agent.turn` 传播，避免尽力而为的预压失败污染正常完成的主 turn。
+    crate::agent::turn_flow_otel::finish_llm_span_decision_with_propagation(
         &mut llm_span,
-        &provider,
-        &request,
+        provider,
+        request,
         &decision_result,
         elapsed_ms,
         ttft_ms,
         first_token_wall_time,
+        false,
     );
-    decision_result.map(|decision| decision.output_text)
+    decision_result
+}
+
+fn unexpected_tool_call_names(decision: &crate::agent::provider::ProviderDecision) -> Vec<String> {
+    let mut names: Vec<String> = decision
+        .tool_calls
+        .iter()
+        .map(|call| call.name.clone())
+        .collect();
+    if names.is_empty() {
+        if let Some(call) = decision.tool_call.as_ref() {
+            names.push(call.name.clone());
+        }
+    }
+    names
+}
+
+/// 带**确定性墙钟上界**、**统一 OTel / Langfuse 观测**与**意外工具调用兜底**的摘要调用（审查 F2b）。
+///
+/// - 首次请求传入与主对话一致的 `tools` 数组维持 Prefix-Fork KV Cache；
+/// - 若模型在 `tool_choice: "auto"` 下仍输出工具调用（含「前言文本 + tool_call」），绝不把前言当作摘要写入历史，
+///   而是记录告警并在剩余预算内以空工具表 `&[]` 自动重试一次，确保不静默丢历史。
+fn summarize_with_deadline(
+    session_id: &str,
+    provider: ProviderManager,
+    request: ProviderRequest,
+    tools: Vec<ToolDefinition>,
+) -> Result<String, String> {
+    let total_deadline = Duration::from_secs(COMPACTION_TIMEOUT_SECS);
+    let overall_start = std::time::Instant::now();
+    let had_tools = !tools.is_empty();
+    let first =
+        summarize_attempt_with_deadline(session_id, &provider, &request, tools, total_deadline)?;
+    let tool_names = unexpected_tool_call_names(&first);
+    if tool_names.is_empty() {
+        return Ok(first.output_text);
+    }
+
+    tracing::warn!(
+        target: "pony_agent::compaction",
+        session_id,
+        attempted_tools = ?tool_names,
+        has_preamble_text = !first.output_text.trim().is_empty(),
+        "compaction model emitted unexpected tool call under prefix-fork; retrying without tools"
+    );
+    if had_tools {
+        let remaining = total_deadline.saturating_sub(overall_start.elapsed());
+        if remaining >= Duration::from_secs(1) {
+            let retry = summarize_attempt_with_deadline(
+                session_id,
+                &provider,
+                &request,
+                Vec::new(),
+                remaining,
+            )?;
+            let retry_tools = unexpected_tool_call_names(&retry);
+            if retry_tools.is_empty() {
+                return Ok(retry.output_text);
+            }
+            return Err(format!(
+                "{COMPACTION_UNEXPECTED_TOOL_CALL_ERROR_CODE}: compaction retry still emitted tool call(s): {}",
+                retry_tools.join(", ")
+            ));
+        }
+    }
+    Err(format!(
+        "{COMPACTION_UNEXPECTED_TOOL_CALL_ERROR_CODE}: compaction model emitted tool call(s) instead of summary: {}",
+        tool_names.join(", ")
+    ))
 }
 
 /// 取出「wrap 后的摘要消息」里属于模型输出的正文（剥掉固定前后缀）。
