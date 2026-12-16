@@ -1,0 +1,127 @@
+name: Nightly Regression
+
+# L5 低频重回归（ADR 2026-12-16-ci-pipeline-time-economics-and-windows-split §5）：
+#   1. push: main + 每日定时 + 手动：运行 V10-3 冻结基线串行全量复跑（231.6s，显式修订 B1795831357586）；
+#   2. 每日 UTC 19:00 定时 + 手动：在 Windows 上运行全量非专属集成套件 + --doc 兜底；
+#   3. 尊重 ADR 2026-12-15-pause-macos-ci-matrix，本工作流不含 macOS 任务。
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  v10-freeze-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # V10-3 会重跑全量 Vitest（含 tests/release-notes.spec.ts 对历史 tag 的校验）
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: V10-3 冻结基线串行全量复跑（test:v10-freeze）
+        run: npm run test:v10-freeze
+
+  windows-full-regression:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Windows Defender 工作目录与 Cargo 缓存排除（best-effort）
+        shell: pwsh
+        run: |
+          try {
+            $cargoDir = Join-Path $env:USERPROFILE ".cargo"
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoDir -ErrorAction Stop
+            Write-Host "Added Windows Defender exclusions for workspace and .cargo"
+          } catch {
+            Write-Host "::notice::Skipped Defender exclusion (best-effort): $($_.Exception.Message)"
+          }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "1.91.1"
+          cache: false
+          rustflags: ""
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v0-rust-test
+          workspaces: . -> target-test
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Python 审计依赖（tools/tui-audit：Pillow + fontTools）
+        shell: pwsh
+        run: |
+          $pyDir = $env:pythonLocation
+          if ($pyDir -and -not (Test-Path (Join-Path $pyDir "python3.exe"))) {
+            Copy-Item (Join-Path $pyDir "python.exe") (Join-Path $pyDir "python3.exe")
+          }
+          python3 -m pip install --disable-pip-version-check pillow fonttools
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE)" }
+          python3 -c "import PIL, fontTools; print(PIL.__file__)"
+          if ($LASTEXITCODE -ne 0) { throw "python3 PIL/fontTools verification failed (exit $LASTEXITCODE)" }
+
+      - name: Core Windows 全量单元、集成与文档测试（nextest + --doc）
+        shell: pwsh
+        run: |
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run cargo:test:shared -- -p pony-protocol -p pony-observability -p pony-storage -p pony-provider -p pony-tools -p pony-acp -p pony-agent-core --doc --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Core 同进程套件防污染回归（Windows）
+        shell: pwsh
+        run: |
+          npm run cargo:test:shared -- -p pony-agent-core --test runtime_suite -- --test-threads=4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run cargo:test:shared -- -p pony-agent-core --test tools_stop_suite wave37_tool_surface -- --test-threads=4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: TUI 与 CLI Windows 全量测试
+        shell: pwsh
+        run: |
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-tui -p pony-cli --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Tauri 宿主 Windows 全量测试
+        shell: pwsh
+        run: |
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

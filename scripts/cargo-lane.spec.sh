@@ -414,6 +414,97 @@ assert_not_contains "P34 非 test 子命令时不记录 git-identity(scrubbed)" 
 assert_not_contains "P34 非 test 子命令时不传 -u GIT_AUTHOR_NAME" "$out" "-u GIT_AUTHOR_NAME"
 assert_not_contains "P34 非 test 子命令且父环境污染 GIT_IDENTITY_HINT=1 时不误打提示" "$out" "PONY_TEST_KEEP_GIT_IDENTITY=1"
 
+# P35（Phase 3 非阻塞双锁与高负载立即跳过）：--non-blocking / PONY_BUILD_LANE_NONBLOCKING=1
+if command -v flock >/dev/null 2>&1; then
+  out=$(PONY_BUILD_LOCK_IMPL=flock bash "$LANE" --non-blocking --dry-run check -p pony-agent-core --lib 2>&1)
+  assert_contains "P35a flock --non-blocking dry-run 注入 flock -n -E 75" "$out" "flock -n -E 75 /tmp/pony-agent-build.lock"
+  out=$(PONY_BUILD_LOCK_IMPL=flock PONY_BUILD_LANE_NONBLOCKING=1 bash "$LANE" --dry-run check -p pony-agent-core --lib 2>&1)
+  assert_contains "P35b flock PONY_BUILD_LANE_NONBLOCKING=1 等价 --non-blocking" "$out" "flock -n -E 75 /tmp/pony-agent-build.lock"
+else
+  printf 'SKIP P35a/b flock 分支（当前环境无 flock）\n'
+fi
+
+out=$(PONY_BUILD_LOCK_IMPL=mkdir bash "$LANE" --non-blocking --dry-run check -p pony-agent-core --lib 2>&1)
+assert_contains "P35a mkdir --non-blocking dry-run 展示 mkdir-lock --non-blocking" "$out" "mkdir-lock --non-blocking /tmp/pony-agent-build.lock.d"
+
+out=$(PONY_BUILD_LOCK_IMPL=mkdir PONY_BUILD_LANE_NONBLOCKING=1 bash "$LANE" --dry-run check -p pony-agent-core --lib 2>&1)
+assert_contains "P35b mkdir PONY_BUILD_LANE_NONBLOCKING=1 等价 --non-blocking" "$out" "mkdir-lock --non-blocking /tmp/pony-agent-build.lock.d"
+
+out=$(PONY_BUILD_LANE_NONBLOCKING=bogus bash "$LANE" --dry-run check 2>&1); code=$?
+if [ "$code" -eq 2 ] && printf '%s' "$out" | grep -qF "PONY_BUILD_LANE_NONBLOCKING"; then
+  printf 'PASS P35b 非法 PONY_BUILD_LANE_NONBLOCKING fail-closed（exit 2）\n'
+else
+  printf 'FAIL P35b 非法 PONY_BUILD_LANE_NONBLOCKING 未 fail-closed（exit %s，输出：%s）\n' "$code" "$out"
+  FAIL=1
+fi
+
+# P35c：高负载 + --non-blocking 立即 exit 75，不等待 300s 也不启动 cargo
+PONY_BUILD_LOAD_FACTOR=-1 bash "$LANE" --non-blocking check --this-should-not-run >/dev/null 2>&1; code=$?
+if [ "$code" -eq 75 ]; then
+  printf 'PASS P35c 高负载 --non-blocking 立即 exit 75\n'
+else
+  printf 'FAIL P35c 高负载 --non-blocking 期望 exit 75，实际 %s\n' "$code"
+  FAIL=1
+fi
+
+# P35d：flock 真实锁竞争下 --non-blocking 立即 exit 75（通过 ready 文件同步避免固定 sleep 竞态）
+P35_TMP="$(mktemp -d "${TMPDIR:-/tmp}/cargo-lane-p35.XXXXXX")"
+P35_LOCK="$P35_TMP/test.lock"
+P35_READY="$P35_TMP/ready"
+if command -v flock >/dev/null 2>&1; then
+  (
+    exec 9>"$P35_LOCK"
+    flock -x 9
+    : > "$P35_READY"
+    exec sleep 5
+  ) &
+  holder_pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    [ -f "$P35_READY" ] && break
+    sleep 0.05
+  done
+  PONY_BUILD_LOCK="$P35_LOCK" PONY_BUILD_LOCK_IMPL=flock PONY_BUILD_CGROUP=0 PONY_BUILD_IONICE=0 \
+    bash "$LANE" --allow-busy --non-blocking --version >/dev/null 2>&1; code=$?
+  kill "$holder_pid" 2>/dev/null || true
+  wait "$holder_pid" 2>/dev/null || true
+  if [ "$code" -eq 75 ]; then
+    printf 'PASS P35d flock 锁被占时 --non-blocking 立即 exit 75\n'
+  else
+    printf 'FAIL P35d flock 锁被占时期望 exit 75，实际 %s\n' "$code"
+    FAIL=1
+  fi
+else
+  printf 'SKIP P35d 当前环境无 flock\n'
+fi
+
+# P35e：mkdir 锁被存活 PID 占用时 --non-blocking 立即 exit 75，且不破坏持有者锁目录
+P35_MKLOCK="$P35_TMP/mk.lock"
+mkdir -p "$P35_MKLOCK.d"
+printf '%s\n' "$$" > "$P35_MKLOCK.d/pid"
+PONY_BUILD_LOCK="$P35_MKLOCK" PONY_BUILD_LOCK_IMPL=mkdir PONY_BUILD_CGROUP=0 PONY_BUILD_IONICE=0 \
+  bash "$LANE" --allow-busy --non-blocking --version >/dev/null 2>&1; code=$?
+if [ "$code" -eq 75 ] && [ -d "$P35_MKLOCK.d" ] && [ "$(cat "$P35_MKLOCK.d/pid" 2>/dev/null)" = "$$" ]; then
+  printf 'PASS P35e mkdir 锁被存活 PID 占用时 --non-blocking 立即 exit 75 且不破坏持有者锁\n'
+else
+  printf 'FAIL P35e mkdir 锁竞争失败（exit %s，dir_exists=%s）\n' "$code" "$( [ -d "$P35_MKLOCK.d" ] && echo yes || echo no )"
+  FAIL=1
+fi
+
+# P35f：mkdir 锁为确定性已退出 PID 陈旧锁时 --non-blocking 原子回收并成功执行
+(true) &
+dead_pid=$!
+wait "$dead_pid"
+printf '%s\n' "$dead_pid" > "$P35_MKLOCK.d/pid"
+out=$(PONY_BUILD_LOCK="$P35_MKLOCK" PONY_BUILD_LOCK_IMPL=mkdir PONY_BUILD_CGROUP=0 PONY_BUILD_IONICE=0 \
+  bash "$LANE" --allow-busy --non-blocking --version 2>&1); code=$?
+if [ "$code" -eq 0 ] && printf '%s' "$out" | grep -qF "cargo " && [ ! -d "$P35_MKLOCK.d" ]; then
+  printf 'PASS P35f mkdir 陈旧死亡 PID 锁在 --non-blocking 下原子回收并成功执行\n'
+else
+  printf 'FAIL P35f mkdir 陈旧锁回收失败（exit %s，输出：%s）\n' "$code" "$out"
+  FAIL=1
+fi
+rm -rf "$P35_TMP"
+
 if [ "$FAIL" -ne 0 ]; then
   echo "cargo-lane.spec: FAILED"
   exit 1

@@ -4,6 +4,7 @@
   "thresholds_kb": {
     "target": 67108864,
     "target-check": 12582912,
+    "target-check-clippy": 12582912,
     "target-test": 26214400,
     "target-perf": 4194304,
     "target-test-exact-a": 8388608,

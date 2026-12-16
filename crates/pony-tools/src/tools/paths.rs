@@ -249,7 +249,7 @@ impl ToolRouter {
             ));
         }
         if zone == PermissionZone::ControlledTmp {
-            let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            let canonical_root = normalize_if_verbatim(&std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
             if let Ok(rel) = canonical
                 .strip_prefix(&canonical_root)
                 .or_else(|_| canonical.strip_prefix(root))
@@ -273,7 +273,7 @@ impl ToolRouter {
                 ),
             ));
         }
-        let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let canonical_root = normalize_if_verbatim(&std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
         let rel = canonical
             .strip_prefix(&canonical_root)
             .or_else(|_| canonical.strip_prefix(root))

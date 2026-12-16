@@ -305,6 +305,17 @@ impl CancellationTree {
             .is_some_and(CancelToken::is_cancelled)
     }
 
+    /// 判断 `token` 是否仍为该会话当前注册的取消令牌（用于区分已被新回合替换的滞后守卫）。
+    pub fn is_current_session_token(&self, session_id: &str, token: &CancelToken) -> bool {
+        let guard = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .get(session_id)
+            .is_some_and(|existing| Arc::ptr_eq(&existing.node, &token.node))
+    }
+
     /// 清理已完结会话的取消令牌（避免长生命周期控制面内存无限增长）。
     pub fn remove_session(&self, session_id: &str) {
         let mut guard = self
@@ -312,6 +323,20 @@ impl CancellationTree {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.remove(session_id);
+    }
+
+    /// 仅当当前登记令牌仍与 `token` 相同才移除，避免滞后守卫误删新回合的令牌。
+    pub fn remove_session_if_token(&self, session_id: &str, token: &CancelToken) {
+        let mut guard = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .get(session_id)
+            .is_some_and(|existing| Arc::ptr_eq(&existing.node, &token.node))
+        {
+            guard.remove(session_id);
+        }
     }
 }
 

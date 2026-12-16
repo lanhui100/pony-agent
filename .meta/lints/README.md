@@ -109,9 +109,10 @@ CLIPPY_CONF_DIR=.meta/lints cargo clippy -p pony-agent-core --lib --bins
   只写本平台分册，不动其他分册）；
 - 禁止套用别平台口径（否则 Windows 一跑必假红，或 Linux 基线被 Windows 存量污染）；
 - B244 起 `linux` / `win32` / `darwin` 三分册齐备（各由 `lint-baseline-bootstrap` 工作流在
-  对应平台生成、维护者 review 后合入），CI 三分支各自执行本平台分册；**macOS 分支自 2026-12-15
-  暂挂**（ADR `2026-12-15-pause-macos-ci-matrix`）：darwin 分册冻结在册但暂无人值守，恢复由
-  仓库 Variables 的 `CI_MACOS_ENABLED=true` 开关控制；
+  对应平台生成、维护者 review 后合入），CI 由 `verify-linux` / `verify-win` / `verify-macos`
+  各自执行本平台分册；**macOS 分支（`verify-macos`）自 2026-12-15 暂挂**（ADR
+  `2026-12-15-pause-macos-ci-matrix`，2026-12-16 由 `core-platform-check` 拆为独立条件 job）：
+  darwin 分册冻结在册但暂无人值守，恢复由仓库 Variables 的 `CI_MACOS_ENABLED=true` 开关控制；
 - 新增平台/新增扫描面（如 `src-tauri` 第二份基线 `scripts/clippy-baseline-src-tauri.json`、
   B1795831357716 的 `clippy-baseline-tui.json` / `clippy-baseline-cli.json`）也必须走 bootstrap
   生成，禁止手抄或套用别平台口径；
@@ -166,10 +167,10 @@ CLIPPY_CONF_DIR=.meta/lints cargo clippy -p pony-agent-core --lib --bins
 
 ## 8. 诚实条款（本门不覆盖什么）
 
-- **平台面**：`linux` / `win32` / `darwin` 三分册齐备（B244），CI 各平台分支跑本平台分册；
-  平台分册缺失仍 exit 2（fail-closed）。**macOS 分支自 2026-12-15 暂挂**（ADR
-  `2026-12-15-pause-macos-ci-matrix`），darwin 分册暂无人值守——macOS 专属代码路径的 lint 存量
-  变化要等 `CI_MACOS_ENABLED=true` 恢复后才会被看守。
+- **平台面**：`linux` / `win32` / `darwin` 三分册齐备（B244），CI 由 `verify-linux` /
+  `verify-win` / `verify-macos` 各自跑本平台分册；平台分册缺失仍 exit 2（fail-closed）。
+  **macOS 分支（`verify-macos`）自 2026-12-15 暂挂**（ADR `2026-12-15-pause-macos-ci-matrix`），
+  darwin 分册暂无人值守——macOS 专属代码路径的 lint 存量变化要等 `CI_MACOS_ENABLED=true` 恢复后才会被看守。
 - **扫描包**：第一份基线扫 `-p pony-agent-core`；第二份基线
   `scripts/clippy-baseline-src-tauri.json` 扫 `-p pony-agent`（src-tauri，含 `platform.rs`
   的 `ShellExecuteW` 安全边界），同样按平台分册、经 bootstrap 生成。

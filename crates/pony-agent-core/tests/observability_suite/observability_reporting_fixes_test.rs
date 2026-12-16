@@ -952,8 +952,8 @@ fn t6_static_wiring() {
 
     let finish_calls = turn_flow.matches("finish_llm_span_").count();
     assert_eq!(
-        finish_calls, 6,
-        "PA51-C3-T6：`turn_flow.rs` 必须恰好 6 处 `finish_llm_span_*(` 委托（4 处 1:1 + 2 处批量包装；不得漏接/多接），实际 {finish_calls}"
+        finish_calls, 7,
+        "PA51-C3-T6：`turn_flow.rs` 必须恰好 7 处 `finish_llm_span_*(` 委托（含 mid-turn steer 路径；不得漏接/多接），实际 {finish_calls}"
     );
     assert!(
         turn_flow_otel.contains("record_usage_details("),

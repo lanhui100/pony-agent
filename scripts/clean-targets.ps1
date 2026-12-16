@@ -82,6 +82,7 @@ if ($WithFrontend) {
 # Fixed-name target directories.
 $fixedTargets = @(
   "target-check",
+  "target-check-clippy",
   "target-test",
   "target-perf",
   "target-test-exact-a",
@@ -104,7 +105,7 @@ $wildcardPatterns = @(
   "target-codex-*",
   "target-test-session-*",
   "target-test-exact-*",
-  "target-check-tests-*"
+  "target-check-*"
 )
 
 $searchRoots = @($root, (Join-Path $root "src-tauri"))

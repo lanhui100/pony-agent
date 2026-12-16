@@ -1,9 +1,8 @@
 name: lint-baseline-bootstrap
 
-# B244：Windows/macOS 的 clippy 棘轮基线分册**必须在对应平台生成**（cfg(windows)/cfg(unix)
-# 让违例集合不同，禁止套用 Linux 口径）。本工作流只在 workflow_dispatch 手动触发：
-# 各平台跑一次 `rust:lint:update --allow-growth`（首建册）并上传 scripts/clippy-baseline.json，
-# 由维护者下载、review diff 后合入（基线是棘轮存量账，不接受 CI 自动写入）。
+# B244 + ADR 2026-12-16：Windows/macOS 的 clippy 棘轮基线分册**必须在对应平台生成**
+# （cfg(windows)/cfg(unix) 让违例集合不同，禁止套用 Linux 口径）。本工作流只在 workflow_dispatch 手动触发：
+# 各平台生成 2 份收敛基线（workspace + src-tauri）并上传，由维护者下载、review diff 后合入。
 on:
   workflow_dispatch:
 
@@ -18,8 +17,14 @@ jobs:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      PONY_BUILD_LANE: "0"
+      CARGO_BUILD_JOBS: "4"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
       - uses: actions/setup-node@v4
         with:
@@ -34,44 +39,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v0-rust-check
-          workspaces: . -> target-check
+          prefix-key: v0-rust-clippy
+          workspaces: . -> target-check-clippy
 
-      - name: 生成 pony-agent-core 分册（首建，允许存量）
-        run: node scripts/check-clippy-baseline.mjs --update-baseline --allow-growth
+      - name: 生成全工作区收敛分册（排除 pony-test-support 与 pony-agent）
+        run: node scripts/check-clippy-baseline.mjs --workspace --baseline scripts/clippy-baseline-workspace.json --update-baseline --allow-growth
 
-      # B244：src-tauri 扫描面（第二份基线，包名 pony-agent）。与 core 分册同平台生成。
-      - name: 生成 src-tauri 分册（首建，允许存量）
+      - name: 生成 src-tauri 分册（包名 pony-agent）
         run: node scripts/check-clippy-baseline.mjs --package pony-agent --baseline scripts/clippy-baseline-src-tauri.json --update-baseline --allow-growth
-
-      # B1795831357716：10-crate 拆分后 pony-tui / pony-cli 的告警面脱管，两份新基线同样
-      # 必须**各平台分别生成**（cfg(windows)/cfg(unix) 让违例集合不同，套用别平台口径必然假红）。
-      - name: 生成 pony-tui 分册（首建，允许存量）
-        run: node scripts/check-clippy-baseline.mjs --package pony-tui --baseline scripts/clippy-baseline-tui.json --update-baseline --allow-growth
-
-      - name: 生成 pony-cli 分册（首建，允许存量）
-        run: node scripts/check-clippy-baseline.mjs --package pony-cli --baseline scripts/clippy-baseline-cli.json --update-baseline --allow-growth
-
-      - name: 生成 6 个底层 crate 分册（首建，允许存量）
-        shell: bash
-        run: |
-          for pkg in pony-protocol pony-observability pony-provider pony-storage pony-tools pony-acp; do
-            short="${pkg#pony-}"
-            node scripts/check-clippy-baseline.mjs --package "$pkg" --baseline "scripts/clippy-baseline-${short}.json" --update-baseline --allow-growth
-          done
 
       - uses: actions/upload-artifact@v4
         with:
           name: clippy-baselines-${{ runner.os }}
           path: |
-            scripts/clippy-baseline.json
+            scripts/clippy-baseline-workspace.json
             scripts/clippy-baseline-src-tauri.json
-            scripts/clippy-baseline-tui.json
-            scripts/clippy-baseline-cli.json
-            scripts/clippy-baseline-protocol.json
-            scripts/clippy-baseline-observability.json
-            scripts/clippy-baseline-provider.json
-            scripts/clippy-baseline-storage.json
-            scripts/clippy-baseline-tools.json
-            scripts/clippy-baseline-acp.json
           if-no-files-found: error

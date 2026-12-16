@@ -41,7 +41,13 @@ import {
   parseLintTable,
   platformSection,
   serializeBaselineEntries,
-  totalOf
+  totalOf,
+  DEFAULTS,
+  WORKSPACE_EXCLUDED_PACKAGES,
+  WORKSPACE_SENTINEL_PACKAGE,
+  buildCargoCommand,
+  childEnv,
+  checkWorkspaceCoverage,
 } from "./check-clippy-baseline.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -421,9 +427,9 @@ check("C10 --from-json 缺文件 → exit 2；夹具流不许写默认基线（�
   assert.match(comboNoPath.stderr, /需同时显式指定 --baseline/);
 
   // 显式指向受控基线：主流程拒，且基线文件字节不得变化
-  const controlled = path.join(REPO_ROOT, "scripts", "clippy-baseline.json");
+  const controlled = path.join(REPO_ROOT, "scripts", "clippy-baseline-workspace.json");
   const before = fs.readFileSync(controlled, "utf8");
-  const comboDefault = runGate(["--from-json", FIXTURE_STREAM, "--lints", FIXTURE_TABLE, "--platform", "linux", "--baseline", "scripts/clippy-baseline.json", "--update-baseline"]);
+  const comboDefault = runGate(["--from-json", FIXTURE_STREAM, "--lints", FIXTURE_TABLE, "--platform", "linux", "--workspace", "--baseline", "scripts/clippy-baseline-workspace.json", "--update-baseline"]);
   assert.equal(comboDefault.status, 2);
   assert.match(comboDefault.stderr, /不得写入受控基线/);
   assert.equal(fs.readFileSync(controlled, "utf8"), before, "受控基线字节不得变化");
@@ -486,7 +492,7 @@ check("C15 --print-command 只打印命令且含表内旗标（-W 与 -A 都在�
   const run = runGate(["--print-command", "--lints", FIXTURE_TABLE]);
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout.split("\n").filter(Boolean).length, 1);
-  assert.match(run.stdout, /check clippy -p pony-agent-core --lib --bins --message-format json --/);
+  assert.match(run.stdout, /clippy clippy -p pony-agent-core --lib --bins --message-format json --/);
   assert.match(run.stdout, /-Wclippy::unwrap_used/);
   assert.match(run.stdout, /-Amissing_docs/);
 });
@@ -549,6 +555,117 @@ if (process.platform !== "win32") {
     assert.match(run.stdout || "", /用法/);
   });
 }
+
+
+check("P2-1 childEnv 清空 RUSTFLAGS、CARGO_ENCODED_RUSTFLAGS 与所有 CARGO_TARGET_*_RUSTFLAGS", () => {
+  const sanitized = childEnv("/tmp/clippy-conf", {
+    PATH: "/usr/bin",
+    RUSTFLAGS: "-D warnings",
+    CARGO_ENCODED_RUSTFLAGS: "-D\x1fwarnings",
+    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C linker=rust-lld -D warnings",
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-D warnings",
+    KEEP_ME: "ok"
+  });
+  assert.equal("RUSTFLAGS" in sanitized, false);
+  assert.equal("CARGO_ENCODED_RUSTFLAGS" in sanitized, false);
+  assert.equal("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS" in sanitized, false);
+  assert.equal("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS" in sanitized, false);
+  assert.equal(sanitized.KEEP_ME, "ok");
+  assert.equal(sanitized.CLIPPY_CONF_DIR, "/tmp/clippy-conf");
+});
+
+check("P2-2 --workspace 命令使用 clippy 槽位并写死 --exclude pony-test-support --exclude pony-agent", () => {
+  const cmd = buildCargoCommand({
+    repoRoot: REPO_ROOT,
+    packageName: WORKSPACE_SENTINEL_PACKAGE,
+    workspace: true,
+    allTargets: false,
+    flags: ["-Wclippy::all"],
+    lintTable: ".meta/lints/lints.toml",
+    invokeRustTarget: DEFAULTS.invokeRustTarget
+  });
+  assert.equal(cmd.args[1], "clippy");
+  assert.equal(cmd.args[2], "clippy");
+  assert.equal(cmd.args[3], "--workspace");
+  assert.deepEqual(cmd.args.slice(4, 8), ["--exclude", "pony-test-support", "--exclude", "pony-agent"]);
+});
+
+check("P2-3 --workspace 与 --package 互斥（exit 2）；--check-coverage --strict-platforms 覆盖全部生产成员", () => {
+  const conflict = runGate(["--workspace", "--package", "pony-agent-core", "--print-command"]);
+  assert.equal(conflict.status, 2);
+  assert.match(conflict.stderr, /互斥/);
+
+  const cov = checkWorkspaceCoverage({ repoRoot: REPO_ROOT, strictPlatforms: true });
+  assert.equal(cov.ok, true, JSON.stringify(cov));
+  assert.ok(cov.covered.length >= 9);
+});
+
+
+check("P2-4 受控基线写保护同时覆盖 src-tauri 基线；--package __workspace__ 被拒（exit 2）", () => {
+  const tauriControlled = path.join(REPO_ROOT, "scripts", "clippy-baseline-src-tauri.json");
+  const before = fs.readFileSync(tauriControlled, "utf8");
+  const refused = runGate([
+    "--from-json", FIXTURE_STREAM, "--lints", FIXTURE_TABLE, "--platform", "linux",
+    "--package", "pony-agent", "--baseline", "scripts/clippy-baseline-src-tauri.json", "--update-baseline"
+  ]);
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /不得写入受控基线/);
+  assert.equal(fs.readFileSync(tauriControlled, "utf8"), before);
+
+  const reserved = runGate(["--package", "__workspace__", "--print-command"]);
+  assert.equal(reserved.status, 2);
+  assert.match(reserved.stderr, /内部保留名/);
+});
+
+check("P2-5 assertBaselineMatchesCall 拒绝工作区 excludes 篡改；checkWorkspaceCoverage 负样本 fail-closed", () => {
+  const dir = tmpDir();
+  const badExcludesDoc = {
+    version: 2,
+    package: WORKSPACE_SENTINEL_PACKAGE,
+    excludes: ["pony-test-support"],
+    targets: ["--lib", "--bins"],
+    clippy_toml_sha256: CLIPPY_SHA,
+    platforms: { linux: { toolchain: "spec", generated_at: "2026-12-16T00:00:00Z", lints_sha256: FIXTURE_FP, entries: EXPECTED } }
+  };
+  const badPath = writeJson(path.join(dir, "ws-bad.json"), badExcludesDoc);
+  const runBad = runGate(["--from-json", FIXTURE_STREAM, "--lints", FIXTURE_TABLE, "--platform", "linux", "--workspace", "--baseline", badPath]);
+  assert.equal(runBad.status, 2);
+  assert.match(runBad.stderr, /excludes/);
+
+  // 构造临时迷你仓验证 checkWorkspaceCoverage 负样本（缺 tauri、缺平台、非法基线）
+  const miniRepo = tmpDir();
+  fs.writeFileSync(path.join(miniRepo, "Cargo.toml"), '[workspace]\nmembers = ["crates/a", "src-tauri"]\n');
+  fs.mkdirSync(path.join(miniRepo, "crates/a"), { recursive: true });
+  fs.mkdirSync(path.join(miniRepo, "src-tauri"), { recursive: true });
+  fs.mkdirSync(path.join(miniRepo, "scripts"), { recursive: true });
+  fs.writeFileSync(path.join(miniRepo, "crates/a/Cargo.toml"), '[package]\nname = "crate-a"\n');
+  fs.writeFileSync(path.join(miniRepo, "src-tauri/Cargo.toml"), '[package]\nname = "pony-agent"\n');
+  const validWs = {
+    version: 2,
+    package: WORKSPACE_SENTINEL_PACKAGE,
+    excludes: [...WORKSPACE_EXCLUDED_PACKAGES],
+    targets: ["--lib", "--bins"],
+    clippy_toml_sha256: CLIPPY_SHA,
+    platforms: { linux: { toolchain: "spec", generated_at: "2026-12-16T00:00:00Z", lints_sha256: FIXTURE_FP, entries: EXPECTED } }
+  };
+  writeJson(path.join(miniRepo, "scripts/clippy-baseline-workspace.json"), validWs);
+  // 缺 rust:lint:tauri 且缺 win32/darwin 平台
+  writeJson(path.join(miniRepo, "package.json"), {
+    scripts: { "rust:lint": "node scripts/check-clippy-baseline.mjs --workspace --baseline scripts/clippy-baseline-workspace.json" }
+  });
+  const covFail = checkWorkspaceCoverage({ repoRoot: miniRepo, strictPlatforms: true });
+  assert.equal(covFail.ok, false);
+  assert.equal(covFail.missingCoverage.length, 1);
+  assert.equal(covFail.missingCoverage[0].name, "pony-agent");
+  assert.equal(covFail.missingPlatforms.length, 1);
+
+  // 空平台分册（被 loadBaseline 拦截，不能 fail-open）
+  writeJson(path.join(miniRepo, "scripts/clippy-baseline-workspace.json"), {
+    ...validWs,
+    platforms: { linux: {} }
+  });
+  assert.throws(() => checkWorkspaceCoverage({ repoRoot: miniRepo, strictPlatforms: false }));
+});
 
 // ── 汇总 ────────────────────────────────────────────────────────────────
 const failed = results.filter((entry) => !entry.ok);

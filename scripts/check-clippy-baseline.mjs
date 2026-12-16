@@ -3,7 +3,7 @@
  * scripts/check-clippy-baseline.mjs —— Rust lint 棘轮门（存量冻结，新增/恶化即红）
  *
  * 契约真源：`.meta/lints/lints.toml`（表）+ `.meta/lints/clippy.toml`（阈值）+ 本脚本 +
- * `scripts/clippy-baseline.json`（存量账，**按平台分册**）；决策与备选见 ADR
+ * `scripts/clippy-baseline-workspace.json` + `scripts/clippy-baseline-src-tauri.json`（存量账，**按平台分册**）；决策与备选见 ADR
  * `.agents/notes/implemented/process/2026-11-18-rust-quality-gate-and-skills.md`。
  *
  * 为什么不是 `[workspace.lints]`：本仓 CI 用 `RUSTFLAGS=-D warnings` 做既有严格门。若把 lint 写进
@@ -34,7 +34,7 @@
  *   2 门自身错误：用法错误、表/阈值不可解析、口径指纹不符、平台分册缺失、基线损坏/元数据不符、
  *     未知 lint、扫描面失效、cargo 未能完成扫描（原生退出码写进消息，不再原样透传以免与"1"混淆）
  *
- * 副作用：仅向 cargo 的 `--target-dir`（槽位 check → target-check/）写入构建产物，可重复运行。
+ * 副作用：仅向 cargo 的 `--target-dir`（槽位 clippy → target-check-clippy/）写入构建产物，可重复运行。
  * 环境：子进程清空 RUSTFLAGS / CARGO_ENCODED_RUSTFLAGS（门自持 lint 级别），
  *   并设 CLIPPY_CONF_DIR=<repo>/.meta/lints（确定性，不依赖向上搜索）。
  *
@@ -58,12 +58,21 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+export const WORKSPACE_SENTINEL_PACKAGE = "__workspace__";
+/**
+ * --workspace 模式强制排除清单（仅 Clippy 排除 pony-test-support 阻断 pony-protocol/test-support
+ * feature unification；排除 pony-agent 隔离 src-tauri 的 tokio/full，由独立基线看守）。
+ */
+export const WORKSPACE_EXCLUDED_PACKAGES = Object.freeze(["pony-test-support", "pony-agent"]);
+
 export const DEFAULTS = Object.freeze({
   lintTable: ".meta/lints/lints.toml",
   clippyConfDir: ".meta/lints",
   clippyTomlName: "clippy.toml",
-  baseline: "scripts/clippy-baseline.json",
+  baseline: "scripts/clippy-baseline-workspace.json",
+  workspaceBaseline: "scripts/clippy-baseline-workspace.json",
   packageName: "pony-agent-core",
+  slot: "clippy",
   invokeRustTarget: "scripts/invoke-rust-target.mjs"
 });
 
@@ -447,16 +456,28 @@ export function platformSection(doc, platform, baselinePath) {
 
 // ────────────────────────────── 进程与环境 ──────────────────────────────
 
-export function buildCargoCommand({ repoRoot, packageName, allTargets, flags, lintTable, invokeRustTarget }) {
+export function buildCargoCommand({
+  repoRoot,
+  packageName,
+  workspace = false,
+  excludes = WORKSPACE_EXCLUDED_PACKAGES,
+  slot = DEFAULTS.slot,
+  allTargets,
+  flags,
+  lintTable,
+  invokeRustTarget
+}) {
   const targets = allTargets ? ["--all-targets"] : ["--lib", "--bins"];
+  const scopeArgs = workspace
+    ? ["--workspace", ...excludes.flatMap((pkg) => ["--exclude", pkg])]
+    : ["-p", packageName];
   return {
     command: process.execPath,
     args: [
       path.join(repoRoot, invokeRustTarget),
-      "check",
+      slot,
       "clippy",
-      "-p",
-      packageName,
+      ...scopeArgs,
       ...targets,
       "--message-format",
       "json",
@@ -464,7 +485,7 @@ export function buildCargoCommand({ repoRoot, packageName, allTargets, flags, li
       ...flags
     ],
     description:
-      `node ${invokeRustTarget} check clippy -p ${packageName} ${targets.join(" ")} ` +
+      `node ${invokeRustTarget} ${slot} clippy ${scopeArgs.join(" ")} ${targets.join(" ")} ` +
       `--message-format json -- ${flags.join(" ")}   # 表：${lintTable}`
   };
 }
@@ -485,12 +506,16 @@ function withCargoBinOnPath(baseEnv = process.env) {
   return { ...baseEnv, PATH: parts.join(path.delimiter) };
 }
 
-function childEnv(clippyConfDir) {
-  const env = { ...withCargoBinOnPath(process.env), CLIPPY_CONF_DIR: clippyConfDir, CARGO_TERM_COLOR: "never" };
+export function childEnv(clippyConfDir, baseEnv = process.env) {
+  const env = { ...withCargoBinOnPath(baseEnv), CLIPPY_CONF_DIR: clippyConfDir, CARGO_TERM_COLOR: "never" };
   // 门自持 lint 级别：继承 -D warnings 会把可数的 warning 变 error（clippy 以 101 退出），
-  // 棘轮失去"记账"面。RUSTFLAGS 的严格性由既有 cargo:check:shared 步骤承担。
-  delete env.RUSTFLAGS;
-  delete env.CARGO_ENCODED_RUSTFLAGS;
+  // 棘轮失去"记账"面。同时防御性清空所有 CARGO_TARGET_*_RUSTFLAGS（如 Windows rust-lld + -D warnings），
+  // 避免 target 级 RUSTFLAGS 泄漏进 Clippy 槽位。
+  for (const key of Object.keys(env)) {
+    if (/^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_TARGET_.*_RUSTFLAGS)$/i.test(key)) {
+      delete env[key];
+    }
+  }
   return env;
 }
 
@@ -529,7 +554,8 @@ const USAGE = `用法：node scripts/check-clippy-baseline.mjs [选项]
   --from-json <file>       不跑 cargo，直接解析已捕获的 cargo JSON 流（自检/离线复算；与 --update-baseline 互斥）
   --lints <path>           lint 表路径（默认 ${DEFAULTS.lintTable}；自检用）
   --config-dir <path>      clippy.toml 目录（默认 ${DEFAULTS.clippyConfDir}）
-  --package <name>         扫描包（默认 ${DEFAULTS.packageName}）
+  --package <name>         扫描包（默认 ${DEFAULTS.packageName}；与 --workspace 互斥）
+  --workspace              扫描全工作区（固定 --exclude pony-test-support --exclude pony-agent，槽位 clippy）
   --json                   输出机器可读结果（stdout 只有 JSON）
   --print-command          只打印将执行的 cargo 命令
   --check-coverage         校验 Cargo.toml 全部非测试工作区成员均已接入 rust:lint* 门禁
@@ -544,6 +570,8 @@ export function parseArgs(argv) {
     lintTable: DEFAULTS.lintTable,
     clippyConfDir: DEFAULTS.clippyConfDir,
     packageName: DEFAULTS.packageName,
+    workspace: false,
+    packageExplicit: false,
     platform: process.platform,
     allTargets: false,
     json: false,
@@ -575,6 +603,7 @@ export function parseArgs(argv) {
       if (!value || value.startsWith("--")) throw new ConfigError(`${token} 缺少参数值`);
       options[takesValue[token]] = value;
       if (token === "--baseline") options.baselineExplicit = true;
+      if (token === "--package") options.packageExplicit = true;
       i += 1;
       continue;
     }
@@ -606,7 +635,23 @@ export function parseArgs(argv) {
       options.strictPlatforms = true;
       continue;
     }
+    if (token === "--workspace") {
+      options.workspace = true;
+      continue;
+    }
     throw new ConfigError(`未知参数 "${token}"（本门零容错，不做前缀匹配）`);
+  }
+  if (options.workspace && options.packageExplicit) {
+    throw new ConfigError("--workspace 与 --package 互斥（工作区模式固定扫描非 Tauri/非 test-support 全部成员）");
+  }
+  if (options.packageExplicit && options.packageName === WORKSPACE_SENTINEL_PACKAGE) {
+    throw new ConfigError(`不得通过 --package 传入内部保留名 "${WORKSPACE_SENTINEL_PACKAGE}"，请改用 --workspace`);
+  }
+  if (options.workspace) {
+    options.packageName = WORKSPACE_SENTINEL_PACKAGE;
+    if (!options.baselineExplicit) {
+      options.baseline = DEFAULTS.workspaceBaseline;
+    }
   }
   if (options.allowGrowth && !options.updateBaseline) {
     throw new ConfigError("--allow-growth 只在 --update-baseline 下有效");
@@ -657,15 +702,32 @@ export function checkWorkspaceCoverage({ repoRoot = REPO_ROOT, strictPlatforms =
   const scripts = pkgJson.scripts || {};
 
   const coveredByPkg = new Map();
+  let workspaceEntry = null;
   for (const [scriptName, cmd] of Object.entries(scripts)) {
     if (!scriptName.startsWith("rust:lint")) continue;
     if (typeof cmd !== "string" || !cmd.includes("check-clippy-baseline.mjs")) continue;
-    if (cmd.includes("--update-baseline") || cmd.includes("--json") || cmd.includes("--check-coverage")) continue;
+    if (
+      cmd.includes("--update-baseline") ||
+      cmd.includes("--json") ||
+      cmd.includes("--check-coverage") ||
+      cmd.includes("--print-command") ||
+      cmd.includes("--from-json") ||
+      /(^|\s)(-h|--help)(\s|$)/.test(cmd)
+    ) continue;
+    const isWs = /\s--workspace(\s|$)/.test(cmd);
     const pkgMatch = cmd.match(/--package\s+([^\s]+)/);
+    if (isWs && pkgMatch) {
+      throw new ConfigError(`脚本 ${scriptName} 同时包含 --workspace 与 --package（互斥）`);
+    }
     const baseMatch = cmd.match(/--baseline\s+([^\s]+)/);
+    if (isWs) {
+      const baseline = baseMatch ? baseMatch[1] : DEFAULTS.workspaceBaseline;
+      workspaceEntry = { scriptName, baseline, workspace: true };
+      continue;
+    }
     const packageName = pkgMatch ? pkgMatch[1] : DEFAULTS.packageName;
     const baseline = baseMatch ? baseMatch[1] : DEFAULTS.baseline;
-    coveredByPkg.set(packageName, { scriptName, baseline });
+    coveredByPkg.set(packageName, { scriptName, baseline, workspace: false });
   }
 
   const missingCoverage = [];
@@ -675,7 +737,10 @@ export function checkWorkspaceCoverage({ repoRoot = REPO_ROOT, strictPlatforms =
 
   for (const member of members) {
     if (COVERAGE_EXCLUDED_PACKAGES.has(member.name)) continue;
-    const entry = coveredByPkg.get(member.name);
+    let entry = coveredByPkg.get(member.name);
+    if (!entry && workspaceEntry && !WORKSPACE_EXCLUDED_PACKAGES.includes(member.name)) {
+      entry = workspaceEntry;
+    }
     if (!entry) {
       missingCoverage.push(member);
       continue;
@@ -685,8 +750,22 @@ export function checkWorkspaceCoverage({ repoRoot = REPO_ROOT, strictPlatforms =
       missingBaseline.push({ ...member, ...entry });
       continue;
     }
-    const doc = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
-    if (doc.package !== member.name) {
+    const doc = loadBaseline(baselinePath);
+    if (entry.workspace) {
+      if (doc.package !== WORKSPACE_SENTINEL_PACKAGE) {
+        throw new ConfigError(`工作区基线 ${entry.baseline} 的 package=${doc.package} 必须为 ${WORKSPACE_SENTINEL_PACKAGE}`);
+      }
+      const docExcludes = Array.isArray(doc.excludes) ? [...doc.excludes].sort() : [];
+      const expectedExcludes = [...WORKSPACE_EXCLUDED_PACKAGES].sort();
+      if (
+        docExcludes.length !== expectedExcludes.length ||
+        !docExcludes.every((val, idx) => val === expectedExcludes[idx])
+      ) {
+        throw new ConfigError(
+          `工作区基线 ${entry.baseline} 的 excludes=${JSON.stringify(doc.excludes)} 与常量 ${JSON.stringify(WORKSPACE_EXCLUDED_PACKAGES)} 不符`
+        );
+      }
+    } else if (doc.package !== member.name) {
       throw new ConfigError(`基线 ${entry.baseline} 的 package=${doc.package} 与成员 ${member.name} 不符`);
     }
     const platforms = Object.keys(doc.platforms || {});
@@ -736,9 +815,23 @@ function main(argv) {
   const clippyConfDir = path.resolve(repoRoot, options.clippyConfDir);
 
   // 夹具流（--from-json）永远不许写进受控基线：那是"用自检数据覆盖真实存量账"。
-  if (options.fromJson && options.updateBaseline && baselinePath === path.resolve(repoRoot, DEFAULTS.baseline)) {
+  const normalizeDirForCompare = (dirPath) => {
+    let resolved = path.resolve(dirPath);
+    try {
+      resolved = fs.realpathSync(resolved);
+    } catch {
+      // 目录尚未创建时退回 path.resolve
+    }
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  const scriptsDir = normalizeDirForCompare(path.resolve(repoRoot, "scripts"));
+  const baselineDir = normalizeDirForCompare(path.dirname(baselinePath));
+  const isControlledBaseline =
+    baselineDir === scriptsDir &&
+    /^clippy-baseline.*\.json$/i.test(path.basename(baselinePath));
+  if (options.fromJson && options.updateBaseline && isControlledBaseline) {
     throw new ConfigError(
-      `拒绝：--from-json 不得写入受控基线 ${DEFAULTS.baseline}（夹具流只能写 --baseline 指定的临时文件）`
+      `拒绝：--from-json 不得写入受控基线 ${path.relative(repoRoot, baselinePath)}（夹具流只能写 --baseline 指定的临时文件）`
     );
   }
 
@@ -758,6 +851,9 @@ function main(argv) {
   const cargo = buildCargoCommand({
     repoRoot,
     packageName: options.packageName,
+    workspace: options.workspace,
+    excludes: WORKSPACE_EXCLUDED_PACKAGES,
+    slot: DEFAULTS.slot,
     allTargets: options.allTargets,
     flags,
     lintTable: options.lintTable,
@@ -883,6 +979,7 @@ function main(argv) {
         "Rust lint 棘轮基线（存量冻结，按平台分册）：只许删条目或下调 count；新增/恶化由 npm run rust:lint 判红；" +
         "重基线须人工 review diff 后提交（含上涨时需 --allow-growth）。",
       package: options.packageName,
+      ...(options.workspace ? { excludes: [...WORKSPACE_EXCLUDED_PACKAGES] } : {}),
       targets,
       clippy_toml_sha256: clippyTomlSha,
       platforms
@@ -967,7 +1064,7 @@ function main(argv) {
     `[clippy-baseline] 实测 ${liveTotal} / 基线 ${baseTotal}　新增/恶化 ${newViolations.length}　可瘦身 ${tightenings.length}`
   ];
   if (ok) {
-    lines.push("[clippy-baseline] PASS：无新增债（存量见 scripts/clippy-baseline.json）");
+    lines.push(`[clippy-baseline] PASS：无新增债（存量见 ${path.relative(repoRoot, baselinePath)}）`);
     for (const row of tightenings.slice(0, 5)) {
       lines.push(`  ↓ 可瘦身 ${row.lint}  ${row.path}  ${row.base} → ${row.live}（基线可下调）`);
     }
@@ -990,6 +1087,18 @@ export function assertBaselineMatchesCall(doc, options, targets, clippyTomlSha) 
     throw new ConfigError(
       `基线扫描面不符：基线是 package=${doc.package}，本次是 ${options.packageName}（换包等于换口径，需另建基线或改回）`
     );
+  }
+  if (options.workspace || doc.package === WORKSPACE_SENTINEL_PACKAGE) {
+    const docExcludes = Array.isArray(doc.excludes) ? [...doc.excludes].sort() : [];
+    const expectedExcludes = [...WORKSPACE_EXCLUDED_PACKAGES].sort();
+    const sameExcludes =
+      docExcludes.length === expectedExcludes.length &&
+      docExcludes.every((val, idx) => val === expectedExcludes[idx]);
+    if (!sameExcludes) {
+      throw new ConfigError(
+        `工作区基线扫描面不符：基线 excludes=${JSON.stringify(doc.excludes)}，期望 ${JSON.stringify(WORKSPACE_EXCLUDED_PACKAGES)}`
+      );
+    }
   }
   const sameTargets = doc.targets.length === targets.length && doc.targets.every((value, index) => value === targets[index]);
   if (!sameTargets) {

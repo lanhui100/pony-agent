@@ -328,6 +328,16 @@
         "scripts/run-test-layer.mjs"
       ]
     },
+    "PONY_BUILD_LANE_NONBLOCKING": {
+      "domain": "build-infra",
+      "in_env_example": false,
+      "file_count": 3,
+      "sample_files": [
+        "scripts/cargo-lane.sh",
+        "scripts/cargo-lane.spec.sh",
+        "scripts/pre-push-check.mjs"
+      ]
+    },
     "PONY_BUILD_LOAD_FACTOR": {
       "domain": "build-test",
       "in_env_example": false,
@@ -767,6 +777,15 @@
       "file_count": 1,
       "sample_files": [
         "crates/pony-tools/src/plugin_host/loader.rs"
+      ]
+    },
+    "PONY_SKIP_PUSH_RUST_CHECK": {
+      "domain": "build-infra",
+      "in_env_example": false,
+      "file_count": 2,
+      "sample_files": [
+        "scripts/pre-push-check.mjs",
+        "scripts/pre-push-check.spec.mjs"
       ]
     },
     "PONY_STARTUP_SELF_HEAL_BUDGET_MS": {

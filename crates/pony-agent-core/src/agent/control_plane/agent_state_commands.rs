@@ -26,6 +26,8 @@ const HEARTBEAT_THROTTLE_MS: u64 = 5_000;
 pub(crate) struct TrackedSessionGuard<'a> {
     plane: &'a HostControlPlane,
     session_id: String,
+    owner_turn_id: Option<String>,
+    session_token: crate::agent::cancel_tree::CancelToken,
     finished: bool,
     _subagent_ctx: crate::agent::subagent_runtime::ScopedSubagentContextGuard,
 }
@@ -36,8 +38,17 @@ impl<'a> TrackedSessionGuard<'a> {
         session_id: impl Into<String>,
         phase_detail: &str,
     ) -> Self {
+        Self::begin_for_turn(plane, session_id, phase_detail, None)
+    }
+
+    pub(crate) fn begin_for_turn(
+        plane: &'a HostControlPlane,
+        session_id: impl Into<String>,
+        phase_detail: &str,
+        owner_turn_id: Option<String>,
+    ) -> Self {
         let session_id = session_id.into();
-        plane.cancel_tree.ensure_session_token(&session_id);
+        let session_token = plane.cancel_tree.ensure_session_token(&session_id);
         plane.agent_state_tracker.mark_working(
             &session_id,
             Some(phase_detail.to_string()),
@@ -50,24 +61,51 @@ impl<'a> TrackedSessionGuard<'a> {
         Self {
             plane,
             session_id,
+            owner_turn_id,
+            session_token,
             finished: false,
             _subagent_ctx: subagent_ctx,
         }
     }
 
+    fn is_superseded(&self) -> bool {
+        if !self
+            .plane
+            .cancel_tree
+            .is_current_session_token(&self.session_id, &self.session_token)
+        {
+            return true;
+        }
+        if let Some(owner_turn_id) = self.owner_turn_id.as_deref() {
+            if self
+                .plane
+                .execution_control
+                .active_turn_ids_for_session(&self.session_id)
+                .iter()
+                .any(|tid| tid != owner_turn_id)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 按单回合终态字符串（`completed`/`failed`/`cancelled`/`suspended`）收口。
     pub(crate) fn finish_from_turn_phase(mut self, phase: &str, error: Option<String>) {
         self.finished = true;
+        if self.is_superseded() {
+            return;
+        }
         let now_ms = now_event_ms();
         let lower = phase.to_ascii_lowercase();
         if self.plane.cancel_tree.is_session_cancelled(&self.session_id) || lower == "cancelled" {
-            self.plane.cancel_session_tree(&self.session_id);
+            self.plane.cancel_session_tree_for_turn(&self.session_id, self.owner_turn_id.as_deref());
             self.plane.agent_state_tracker.mark_interrupted(
                 &self.session_id,
                 error.or_else(|| Some("turn_cancelled".to_string())),
                 now_ms,
             );
-            self.plane.cancel_tree.remove_session(&self.session_id);
+            self.plane.cancel_tree.remove_session_if_token(&self.session_id, &self.session_token);
         } else if lower == "suspended" {
             self.plane.agent_state_tracker.mark_waiting_approval(
                 &self.session_id,
@@ -81,12 +119,12 @@ impl<'a> TrackedSessionGuard<'a> {
                 error.or_else(|| Some("turn_failed".to_string())),
                 now_ms,
             );
-            self.plane.cancel_tree.remove_session(&self.session_id);
+            self.plane.cancel_tree.remove_session_if_token(&self.session_id, &self.session_token);
         } else {
             self.plane
                 .agent_state_tracker
                 .mark_idle(&self.session_id, now_ms);
-            self.plane.cancel_tree.remove_session(&self.session_id);
+            self.plane.cancel_tree.remove_session_if_token(&self.session_id, &self.session_token);
         }
     }
 
@@ -97,6 +135,9 @@ impl<'a> TrackedSessionGuard<'a> {
         error: Option<String>,
     ) {
         self.finished = true;
+        if self.is_superseded() {
+            return;
+        }
         let now_ms = now_event_ms();
         if self.plane.cancel_tree.is_session_cancelled(&self.session_id)
             || matches!(
@@ -105,13 +146,13 @@ impl<'a> TrackedSessionGuard<'a> {
                     | crate::agent::graph::GraphRunPhase::Paused
             )
         {
-            self.plane.cancel_session_tree(&self.session_id);
+            self.plane.cancel_session_tree_for_turn(&self.session_id, self.owner_turn_id.as_deref());
             self.plane.agent_state_tracker.mark_interrupted(
                 &self.session_id,
                 error.or_else(|| Some("graph_run_interrupted".to_string())),
                 now_ms,
             );
-            self.plane.cancel_tree.remove_session(&self.session_id);
+            self.plane.cancel_tree.remove_session_if_token(&self.session_id, &self.session_token);
         } else if *phase == crate::agent::graph::GraphRunPhase::WaitingUser {
             self.plane.agent_state_tracker.mark_waiting_approval(
                 &self.session_id,
@@ -125,21 +166,24 @@ impl<'a> TrackedSessionGuard<'a> {
                 error.or_else(|| Some("graph_run_failed".to_string())),
                 now_ms,
             );
-            self.plane.cancel_tree.remove_session(&self.session_id);
+            self.plane.cancel_tree.remove_session_if_token(&self.session_id, &self.session_token);
         } else {
             self.plane
                 .agent_state_tracker
                 .mark_idle(&self.session_id, now_ms);
-            self.plane.cancel_tree.remove_session(&self.session_id);
+            self.plane.cancel_tree.remove_session_if_token(&self.session_id, &self.session_token);
         }
     }
 
     /// 按显式错误收口；若会话已被外部取消，保留 `Interrupted` 而不被 `Failed` 覆写。
     pub(crate) fn finish_failed(mut self, error: String) {
         self.finished = true;
+        if self.is_superseded() {
+            return;
+        }
         let now_ms = now_event_ms();
         if self.plane.cancel_tree.is_session_cancelled(&self.session_id) {
-            self.plane.cancel_session_tree(&self.session_id);
+            self.plane.cancel_session_tree_for_turn(&self.session_id, self.owner_turn_id.as_deref());
             self.plane.agent_state_tracker.mark_interrupted(
                 &self.session_id,
                 Some("turn_cancelled".to_string()),
@@ -150,19 +194,19 @@ impl<'a> TrackedSessionGuard<'a> {
                 .agent_state_tracker
                 .mark_failed(&self.session_id, Some(error), now_ms);
         }
-        self.plane.cancel_tree.remove_session(&self.session_id);
+        self.plane.cancel_tree.remove_session_if_token(&self.session_id, &self.session_token);
     }
 }
 
 impl Drop for TrackedSessionGuard<'_> {
     fn drop(&mut self) {
-        if !self.finished {
+        if !self.finished && !self.is_superseded() {
             let was_cancelled = self
                 .plane
                 .cancel_tree
                 .is_session_cancelled(&self.session_id);
             // 先级联取消全部后代子代理/任务，防止 panic 留下孤儿。
-            self.plane.cancel_session_tree(&self.session_id);
+            self.plane.cancel_session_tree_for_turn(&self.session_id, self.owner_turn_id.as_deref());
             if !was_cancelled {
                 self.plane.agent_state_tracker.mark_failed(
                     &self.session_id,
@@ -170,7 +214,7 @@ impl Drop for TrackedSessionGuard<'_> {
                     now_event_ms(),
                 );
             }
-            self.plane.cancel_tree.remove_session(&self.session_id);
+            self.plane.cancel_tree.remove_session_if_token(&self.session_id, &self.session_token);
         }
     }
 }
@@ -296,7 +340,12 @@ impl HostControlPlane {
             .session_id
             .clone()
             .unwrap_or_else(|| crate::agent::session::DEFAULT_SESSION_ID.to_string());
-        let state_guard = self.begin_tracked_session(&session_id, "streaming_turn");
+        let state_guard = TrackedSessionGuard::begin_for_turn(
+            self,
+            &session_id,
+            "streaming_turn",
+            Some(prepared.turn_id.clone()),
+        );
         let hb_sink = HeartbeatTurnEventSink::new(self, &session_id, sink);
         match self.execute_graph_run_stream_step(&hb_sink, prepared) {
             Ok(response) => {
@@ -557,6 +606,14 @@ impl HostControlPlane {
     /// 3) 联动停止 `execution_control` 中属于这些会话的活跃 turn（避免直调 `cancel_session_tree` 漏停）；
     /// 4) 终止这些会话名下所有后台作业及子进程组（POSIX `killpg` / Windows Job Object），确保无孤儿进程。
     pub fn cancel_session_tree(&self, session_id: &str) -> usize {
+        self.cancel_session_tree_for_turn(session_id, None)
+    }
+
+    fn cancel_session_tree_for_turn(
+        &self,
+        session_id: &str,
+        owner_turn_id: Option<&str>,
+    ) -> usize {
         let now_ms = now_event_ms();
         let (cancelled, cancelled_sessions) =
             self.cancel_tree.cancel_session_tree_collecting(session_id);
@@ -589,6 +646,9 @@ impl HostControlPlane {
         }
         for sid in &affected {
             for turn_id in self.execution_control.active_turn_ids_for_session(sid) {
+                if sid == session_id && owner_turn_id.is_some_and(|owner| owner != turn_id) {
+                    continue;
+                }
                 let _ = self
                     .execution_control
                     .request_stop(&turn_id, crate::agent::stop_escalation::StopReason::User);

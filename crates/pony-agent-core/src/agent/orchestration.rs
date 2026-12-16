@@ -483,10 +483,8 @@ impl Drop for DrivingGuard {
 
 fn is_teammate_interrupted(target: &str) -> bool {
     let target = normalize_target(target);
-    TEAM_STATE
-        .interrupted()
-        .as_ref()
-        .is_some_and(|set| set.contains(&target))
+    TEAM_STATE.interrupted().as_ref().is_some_and(|set| set.contains(&target))
+        || TEAM_STATE.teammates().as_ref().and_then(|m| m.get(&target)).is_some_and(|m| m.status == TeammateStatus::Interrupted)
 }
 
 /// 尝试占据 target 的单飞标记；返回 `Some(guard)` 表示本次调用负责驱动。
@@ -2911,6 +2909,12 @@ pub fn drive_teammate_turn_in(
             )
         }
     };
+
+    // 检查点 #3（引擎执行期间收到中断）：保留 Interrupted，不得被收口覆写回 Inactive。
+    if take_interrupted(target) {
+        set_teammate_status(target, TeammateStatus::Interrupted);
+        return Ok(None);
+    }
 
     // 收口（C7.2）：引擎真正执行过 → `Running → Inactive`；无引擎的降级路径沿用既有
     // `Active` 口径（见上方 None 分支注释，避免与冻结 e2e 用例冲突）。
