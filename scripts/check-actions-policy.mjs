@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ============================================================
-// actions-policy-check.mjs —— 仓库 Actions 事件策略 × workflow 触发声明的一致性门禁
+// check-actions-policy.mjs —— 仓库 Actions 事件策略 × workflow 触发声明的一致性门禁
 //
 // 为什么需要这条门（真源 ADR：.agents/notes/implemented/bug-fix/
 // 2026-12-16-actions-event-policy-blocks-workflow-run.md）：
@@ -13,9 +13,9 @@
 // 这种跨边界依赖结构上不可能靠 review 兜住，只能靠机器逐项比对。
 //
 // 用法：
-//   node scripts/actions-policy-check.mjs              # 判定（缺项 exit 1）
-//   node scripts/actions-policy-check.mjs --json       # 一行机读 JSON
-//   node scripts/actions-policy-check.mjs --selftest   # 纯本地正负样本自检（不联网）
+//   node scripts/check-actions-policy.mjs              # 判定（缺项 exit 1）
+//   node scripts/check-actions-policy.mjs --json       # 一行机读 JSON
+//   node scripts/check-actions-policy.mjs --selftest   # 纯本地正负样本自检（不联网）
 //
 // 退出码（冻结）：0 = 一致或跳过；1 = 存在未被白名单覆盖的触发事件；
 //   2 = fail-closed（无法判定：策略读取失败/形状意外，不猜、不放行）。
@@ -30,7 +30,8 @@
 // restrict_action_events 策略。后者的语义是「本仓未启用该限制」——此时 workflow 的
 // 任何触发都不受白名单约束，没有可校验的承诺。跳过必须打印理由，不允许静默 exit 0。
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -92,7 +93,18 @@ export function extractWorkflowEvents(text) {
     if (childIndent === -1) childIndent = indent;
     if (indent !== childIndent) continue;
 
-    const m = /^([A-Za-z_][A-Za-z0-9_-]*):/.exec(trimmed);
+    // 块状列表形态 `on:` / `  - push`：旧实现只认映射键，这种合法写法会被判
+    // 「未解析出任何 on: 事件」而误报 violation。这里补上列表项识别。
+    const listItem = /^-\s+([\w-]+)\s*(?:#.*)?$/.exec(trimmed);
+    if (listItem) {
+      events.push(listItem[1]);
+      continue;
+    }
+
+    // 键允许带引号：`"workflow_run":` / `'workflow_run':`（YAML 合法写法）。
+    // 旧实现只认裸键 ⇒ 带引号的 `workflow_run` 会被**静默丢弃**（假阴性方向），
+    // 恰好是最危险的一种：漏掉的正是那条需要被白名单覆盖的事件。
+    const m = /^["']?([A-Za-z_][A-Za-z0-9_-]*)["']?\s*:/.exec(trimmed);
     if (m) events.push(m[1]);
   }
 
@@ -146,6 +158,12 @@ function evaluate(policies, workflowTexts, loadDetail = loadPolicyDetail) {
     return { status: "skipped", findings, notes };
   }
 
+  // 覆盖计数（P1 审查 `policy-coverage-vacuous-ok`）：策略存在但没有任何受保护 workflow
+  // 命中它的 include 时，下面的循环体一次都不执行，旧实现会返回 `ok` 并打印「触发声明与
+  // 事件白名单一致」——从未比较过任何事件却宣称一致。策略是在代码之外被改的，这种「零命中」
+  // 只能说明**本门禁看不见它**，属不可判定，不是通过。
+  let matchedPairs = 0;
+
   for (const detail of restricting) {
     const policy = detail;
     const include = detail?.conditions?.workflow_path?.include ?? [];
@@ -160,10 +178,22 @@ function evaluate(policies, workflowTexts, loadDetail = loadPolicyDetail) {
       };
     }
 
+    // include 里出现无法与受保护表精确对上的模式（通配符 / 未纳管路径）⇒ 显式报出。
+    // 静默 continue 会让「策略改宽成 .github/workflows/*」这类变更完全逃过本门禁。
+    for (const pattern of include) {
+      if (!GUARDED_WORKFLOWS.includes(pattern)) {
+        findings.push(
+          `策略 ${policy.id} 的 include 含 \`${pattern}\`，无法与受保护 workflow 表精确对应` +
+            `（受保护表：[${GUARDED_WORKFLOWS.join(", ")}]）⇒ 该模式覆盖的 workflow 未受本门禁看守`,
+        );
+      }
+    }
+
     for (const wf of GUARDED_WORKFLOWS) {
       const matched =
         include.some((pattern) => pattern === wf) && !exclude.some((pattern) => pattern === wf);
       if (!matched) continue;
+      matchedPairs += 1;
 
       const text = workflowTexts.get(wf);
       if (text === undefined) {
@@ -192,7 +222,19 @@ function evaluate(policies, workflowTexts, loadDetail = loadPolicyDetail) {
     }
   }
 
-  return { status: findings.length === 0 ? "ok" : "violation", findings, notes };
+  if (findings.length > 0) return { status: "violation", findings, notes };
+  if (matchedPairs === 0) {
+    return {
+      status: "undecidable",
+      findings,
+      notes: [
+        ...notes,
+        "存在 restrict_action_events 策略，但没有任何受保护 workflow 命中其 include ⇒ " +
+          "无法判定一致性（不是通过）",
+      ],
+    };
+  }
+  return { status: "ok", findings, notes };
 }
 
 // ---------------------------------------------------------------- selftest
@@ -228,6 +270,20 @@ function selftest() {
     "S4 只取 on: 段、遇同级缩进即停",
     extractWorkflowEvents("on:\n  push:\n    branches: [main]\njobs:\n  push:\n    runs-on: x\n"),
     ["push"],
+  );
+
+  // S17: 带引号的事件键不得被静默丢弃（假阴性方向最危险：漏的正是该被覆盖的事件）
+  check(
+    "S17 带引号的事件键 \"workflow_run\": 不丢",
+    extractWorkflowEvents(["name: X", "on:", '  "pull_request_target":', "  'workflow_run':", "jobs:", "  a:", "    runs-on: x"].join("\n")),
+    ["pull_request_target", "workflow_run"],
+  );
+
+  // S18: 块状列表形态 `on:` / `  - push`（合法 YAML，旧实现会误报「未解析出任何事件」）
+  check(
+    "S18 块状列表 on: / - push 被识别",
+    extractWorkflowEvents(["name: X", "on:", "  - push", "  - workflow_run", "jobs:", "  a:", "    runs-on: x"].join("\n")),
+    ["push", "workflow_run"],
   );
 
   // S5: 白名单判定正样本
@@ -275,6 +331,34 @@ function selftest() {
     "skipped",
   );
 
+  // S13/S14/S15：锁 P1 审查 `policy-coverage-vacuous-ok` —— 零命中/未纳管模式不得判 ok。
+  const mkPolicyWithInclude = (include, allowed) => ({
+    id: 1,
+    conditions: { workflow_path: { include, exclude: [] } },
+    rules: [{ type: "restrict_action_events", parameters: { allowed_events: allowed } }],
+  });
+
+  // S13: include 用 glob（无任何精确命中）⇒ 必须非 ok（旧实现返回 ok 并打印「一致」）
+  check(
+    "S13 判定层：include 为 glob → 非 ok",
+    evaluate([{ id: 1 }], wfMap, () => mkPolicyWithInclude([".github/workflows/*"], ["pull_request_target", "workflow_run"])).status,
+    "violation",
+  );
+
+  // S14: include 指向未纳入 GUARDED_WORKFLOWS 的 workflow ⇒ 必须非 ok
+  check(
+    "S14 判定层：include 指向未纳管 workflow → 非 ok",
+    evaluate([{ id: 1 }], wfMap, () => mkPolicyWithInclude([".github/workflows/ci.yml"], ["pull_request_target"])).status,
+    "violation",
+  );
+
+  // S15: include 为空（策略存在但覆盖为空）⇒ 零命中，必须 undecidable 而非 ok
+  check(
+    "S15 判定层：include 为空 → undecidable（零命中不冒充通过）",
+    evaluate([{ id: 1 }], wfMap, () => mkPolicyWithInclude([], ["pull_request_target"])).status,
+    "undecidable",
+  );
+
   // S8: 受保护 workflow 表非空（空表会让整条门禁静默失效）
   cases.push({
     name: "S8 GUARDED_WORKFLOWS 非空",
@@ -289,6 +373,26 @@ function selftest() {
     cases.push({ name: `S9 受保护文件存在: ${wf}`, ok: exists, actual: exists, expected: true });
   }
 
+  // S16：锁 P1 审查 `entry-guard-url-path-mismatch-silent-noop` —— 直接调用必须真有输出。
+  // 旧入口守卫比 `import.meta.url` 与 `file://${path.resolve(...)}` 字符串，在含空格/中文/
+  // Windows/软链接路径下永不相等 ⇒ main() 从不执行、静默 exit 0。这条用例子进程调用脚本，
+  // 断言 stdout 非空且退出码为 0，防止再次退化成「静默无操作却报绿」。
+  // 子进程带哨兵环境变量：否则它会再跑 selftest → 再 spawn → 无限递归。
+  if (!process.env.PONY_ACTIONS_POLICY_SELFTEST_CHILD) {
+    const selfScript = fileURLToPath(import.meta.url);
+    const spawned = spawnSync(process.execPath, [selfScript, "--selftest"], {
+      encoding: "utf8",
+      cwd: REPO_ROOT,
+      env: { ...process.env, PONY_ACTIONS_POLICY_SELFTEST_CHILD: "1" },
+    });
+    cases.push({
+      name: "S16 直接调用必产生输出（非静默 exit 0）",
+      ok: spawned.status === 0 && spawned.stdout.trim().length > 0,
+      actual: { status: spawned.status, stdoutLen: spawned.stdout.trim().length },
+      expected: { status: 0, stdoutLen: ">0" },
+    });
+  }
+
   const failed = cases.filter((c) => !c.ok);
   for (const c of cases) {
     const mark = c.ok ? "PASS" : "FAIL";
@@ -297,8 +401,8 @@ function selftest() {
   }
   console.log(
     failed.length === 0
-      ? `\nactions-policy-check selftest: ${cases.length} 例全部通过`
-      : `\nactions-policy-check selftest: ${failed.length}/${cases.length} 例失败`,
+      ? `\ncheck-actions-policy selftest: ${cases.length} 例全部通过`
+      : `\ncheck-actions-policy selftest: ${failed.length}/${cases.length} 例失败`,
   );
   return failed.length === 0 ? 0 : 1;
 }
@@ -316,34 +420,49 @@ function main(argv) {
   }
 
   let result;
+  let policies;
+  // 只有**策略列表读取**失败才做「凭据无 admin」分类：`GET /actions/policies` 是管理员级端点，
+  // CI 的 GITHUB_TOKEN 读不到（403/404），把它判成永久红会让红门被无视，比不设门更糟。
+  // 分类只在这一处：详情读取（`/actions/policies/{id}`）的 404 更可能是「策略在列表与详情之间
+  // 被删」或形状意外，按权限放过会把真实失败伪装成「跳过」。所以详情及后续一律 fail-closed。
   try {
-    result = evaluate(loadPolicies(), workflowTexts);
+    policies = loadPolicies();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const ghMissing = /ENOENT/.test(message);
-    // 403/404：CI 的 GITHUB_TOKEN 无 admin 权限读仓库策略（该端点为管理员级）。
-    // 这是权限事实而非配置错误 ⇒ 归 unauthorized（exit 0）并大声提示须本地跑，
-    // 否则接进 CI 就是永久红，红门很快会被无视，比不设门更糟。
-    const unauthorized = /\b(403|404)\b/.test(message) || /admin/i.test(message);
-    if (ghMissing) {
+    if (/ENOENT/.test(message)) {
+      policies = null;
       result = {
         status: "skipped",
         findings: [],
         notes: ["未找到 gh CLI ⇒ 无法读取仓库 Actions 策略，跳过（本机无 gh 时不做判定）"],
       };
-    } else if (unauthorized) {
+    } else if (/\b(403|404)\b/.test(message) || /admin/i.test(message)) {
+      policies = null;
       result = {
         status: "unauthorized",
         findings: [],
         notes: [
           "当前凭据无 admin 权限读仓库 Actions 策略（该端点为管理员级）⇒ 跳过全量判定。" +
-            "此门禁的全量形态须在有 admin 的本地/推送前执行：node scripts/actions-policy-check.mjs",
+            "此门禁的全量形态须在有 admin 的本地/推送前执行：node scripts/check-actions-policy.mjs",
         ],
       };
     } else {
+      policies = null;
       result = {
         status: "undecidable",
-        findings: [`读取仓库 Actions 策略失败（fail-closed，不猜）：${message}`],
+        findings: [`读取仓库 Actions 策略列表失败（fail-closed，不猜）：${message}`],
+        notes: [],
+      };
+    }
+  }
+  if (policies !== null) {
+    try {
+      result = evaluate(policies, workflowTexts);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      result = {
+        status: "undecidable",
+        findings: [`读取策略详情/判定失败（fail-closed，不猜）：${message}`],
         notes: [],
       };
     }
@@ -359,9 +478,9 @@ function main(argv) {
       }),
     );
   } else {
-    for (const note of result.notes) console.log(`actions-policy-check: ${note}`);
+    for (const note of result.notes) console.log(`check-actions-policy: ${note}`);
     for (const finding of result.findings) console.error(`::error::${finding}`);
-    if (result.status === "ok") console.log("actions-policy-check: 通过（触发声明与事件白名单一致）");
+    if (result.status === "ok") console.log("check-actions-policy: 通过（触发声明与事件白名单一致）");
   }
 
   if (result.status === "ok" || result.status === "skipped" || result.status === "unauthorized") {
@@ -370,6 +489,25 @@ function main(argv) {
   return result.status === "violation" ? 1 : 2;
 }
 
-if (process.argv[1] && import.meta.url === `file://${path.resolve(process.argv[1])}`) {
+// 入口守卫必须**按路径比较**，不能比 `import.meta.url` 与 `file://${path.resolve(...)}` 字符串：
+// 前者是百分号编码的 URL（空格→%20、CJK→%E4…、Windows→file:///C:/…），后者是原始路径拼接的
+// 伪 URL，两者在含空格/中文/Windows/软链接路径下永不相等 ⇒ main() 从不执行、脚本静默 exit 0。
+// 本门禁的全量判定只存在本地（CI 只跑 selftest），静默 exit 0 等于门禁不存在——正是本文件头部
+// 明令禁止的「静默跳过」。仓内正确写法见 scripts/backlog.mjs / scripts/check-secrets.mjs。
+function isDirectInvocation() {
+  if (!process.argv[1]) return false;
+  try {
+    // realpath 两侧：软链接路径调用时 argv[1] 是链接路径、import.meta.url 是真实路径。
+    return (
+      fs.realpathSync(path.resolve(process.argv[1])) ===
+      fs.realpathSync(fileURLToPath(import.meta.url))
+    );
+  } catch {
+    // realpath 失败（文件被删/权限）⇒ 退回纯路径比较，仍然按路径而非 URL 字符串。
+    return path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  }
+}
+
+if (isDirectInvocation()) {
   process.exit(main(process.argv.slice(2)));
 }
