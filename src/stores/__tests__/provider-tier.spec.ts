@@ -4,6 +4,9 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   buildProviderModelConfig,
   createDefaultCapabilities,
+  inferModelTier,
+  MODEL_NOTE_MAX_CHARS,
+  normalizeModelNote,
   normalizeModelTier,
   resolveCapabilityDeclaration,
   resolveModelUserPolicy,
@@ -126,5 +129,57 @@ describe("delegation pool management", () => {
       store.toggleDelegationPool("provider-openai", model),
     ).rejects.toThrow("disk full");
     expect(store.delegationPool).toEqual([]);
+  });
+
+  it("normalizes short model notes, strips control chars, and counts Unicode code points", () => {
+    expect(normalizeModelNote("  前端样式强\n 响应快  ")).toBe("前端样式强 响应快");
+    expect(normalizeModelNote("safe\u001b[31m\u0000\u0007text")).toBe("safe[31mtext");
+    expect(normalizeModelNote("   ")).toBeNull();
+    const longNote = "测".repeat(MODEL_NOTE_MAX_CHARS + 20);
+    expect(Array.from(normalizeModelNote(longNote) ?? "").length).toBe(MODEL_NOTE_MAX_CHARS);
+    // 代理对 emoji 按码点计数，60 个 🚀 不应被 UTF-16 长度误截为 30
+    const emojiNote = "🚀".repeat(MODEL_NOTE_MAX_CHARS + 5);
+    expect(Array.from(normalizeModelNote(emojiNote) ?? "").length).toBe(MODEL_NOTE_MAX_CHARS);
+    // 截断落点若为空格，应自动修剪尾空格
+    const trailingSpaceAtCut = `${"a".repeat(MODEL_NOTE_MAX_CHARS - 1)} b`;
+    expect(normalizeModelNote(trailingSpaceAtCut)).toBe("a".repeat(MODEL_NOTE_MAX_CHARS - 1));
+  });
+
+  it("infers preset model tiers aligned with Rust infer_model_tier", () => {
+    expect(inferModelTier("gpt-4.1-mini")).toBe("light");
+    expect(inferModelTier("openai/gpt-5-nano")).toBe("light");
+    expect(inferModelTier("claude-3-5-haiku")).toBe("light");
+    expect(inferModelTier("gemini-2.5-flash")).toBe("light");
+    expect(inferModelTier("gemini-2.5-flash-lite")).toBe("light");
+    expect(inferModelTier("o4-mini")).toBe("light");
+    expect(inferModelTier("qwen3-turbo")).toBe("light");
+    expect(inferModelTier("qwen2.5-turbo")).toBe("light");
+    expect(inferModelTier("qwen2.5-1.5b")).toBe("light");
+    expect(inferModelTier("qwen2.5-0.5b")).toBe("light");
+
+    expect(inferModelTier("claude-sonnet-4")).toBe("standard");
+    expect(inferModelTier("gpt-4.1")).toBe("standard");
+    expect(inferModelTier("deepseek-chat")).toBe("standard");
+    expect(inferModelTier("qwen3-coder")).toBe("standard");
+    expect(inferModelTier("qwen3-32b")).toBe("standard");
+    expect(inferModelTier("qwen2.5-72b-instruct")).toBe("standard");
+    expect(inferModelTier("llama3.1-70b")).toBe("standard");
+
+    expect(inferModelTier("claude-opus-4-6")).toBe("advanced");
+    expect(inferModelTier("gemini-2.5-pro")).toBe("advanced");
+    expect(inferModelTier("gemini-2.5-flash-thinking")).toBe("advanced");
+    expect(inferModelTier("deepseek-r1")).toBe("advanced");
+    expect(inferModelTier("o3")).toBe("advanced");
+    expect(inferModelTier("gpt-5.4")).toBe("advanced");
+    expect(inferModelTier("openai:gpt-5")).toBe("advanced");
+    expect(inferModelTier("deepseek/deepseek-r1:free")).toBe("advanced");
+    expect(inferModelTier("google/gemini-2.5-flash:free")).toBe("light");
+    expect(inferModelTier("openai/gpt-4.1-mini:online")).toBe("light");
+    expect(inferModelTier("azure-gpt-5")).toBe("advanced");
+    expect(inferModelTier("openai/gpt-5/")).toBe("advanced");
+    expect(inferModelTier("deepseek-v4-pro")).toBe("advanced");
+
+    expect(inferModelTier("custom-private-model")).toBeNull();
+    expect(inferModelTier("   ")).toBeNull();
   });
 });

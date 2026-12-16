@@ -24,7 +24,7 @@
 //! 两个入口共用 [`parse_context_window_input`] / [`format_context_window`]，口径与桌面端
 //! `ProviderConfigPage.vue` 的 `formatTokenUnit` 一致（十进制 1000 / 1_000_000）。
 
-use crate::config::{ProviderModelConfig, ProviderRegistryStore};
+use crate::config::{infer_model_tier, normalize_model_note, ModelTier, ProviderModelConfig, ProviderRegistryStore};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -205,6 +205,10 @@ pub struct ModelCapabilitiesPatch {
     pub max_output_tokens: Option<u32>,
     /// `None` = 不动；`Some(temperature)` = 定点更新 `temperature`。
     pub temperature: Option<f32>,
+    /// `None` = 不动；`Some(None)` = 删键（恢复预设推断）；`Some(Some(tier))` = 声明等级。
+    pub tier: Option<Option<ModelTier>>,
+    /// `None` = 不动；`Some(None)` = 删键（清空备注）；`Some(Some(note))` = 规整后落盘（≤60 字）。
+    pub note: Option<Option<String>>,
 }
 
 /// 一个模型的窗口与能力视图：声明值（磁盘真值）与生效值（声明 > 预设补缺）并列。
@@ -235,6 +239,12 @@ pub struct ModelContextWindow {
     pub max_output_tokens: u32,
     /// 当前生效的采样温度。
     pub temperature: f32,
+    /// `providers.json` 里显式声明的模型等级；`None` = 未声明（跟随预设推断）。
+    pub declared_tier: Option<ModelTier>,
+    /// 生效模型等级（`declared_tier` 优先，否则按模型名预设推断）。
+    pub effective_tier: Option<ModelTier>,
+    /// 用户填写的模型简短备注（≤60 字符，注入智选上下文）。
+    pub note: Option<String>,
 }
 
 impl ModelContextWindow {
@@ -294,6 +304,9 @@ pub fn list_context_windows(store: &ProviderRegistryStore) -> Vec<ModelContextWi
                 outputs: ModelOutputCapabilities::from(&model.capabilities),
                 max_output_tokens: model.max_output_tokens,
                 temperature: model.temperature,
+                declared_tier: model.tier,
+                effective_tier: model.tier.or_else(|| infer_model_tier(&model.model)),
+                note: model.note.clone(),
             });
         }
     }
@@ -345,6 +358,8 @@ pub fn set_model_capabilities(
             flags,
             max_output_tokens: None,
             temperature: None,
+            tier: None,
+            note: None,
         },
     )
 }
@@ -422,6 +437,40 @@ pub fn update_model_capabilities(
         let rounded = (f64::from(temp) * 1000.0).round() / 1000.0;
         object.insert("temperature".to_string(), json!(rounded));
         mutated = true;
+    }
+
+    if let Some(tier_patch) = patch.tier {
+        let object = model
+            .as_object_mut()
+            .ok_or_else(|| "模型条目不是 JSON 对象".to_string())?;
+        match tier_patch {
+            Some(tier) => {
+                object.insert("tier".to_string(), json!(tier.as_str()));
+                mutated = true;
+            }
+            None => {
+                if object.remove("tier").is_some() {
+                    mutated = true;
+                }
+            }
+        }
+    }
+
+    if let Some(ref note_patch) = patch.note {
+        let object = model
+            .as_object_mut()
+            .ok_or_else(|| "模型条目不是 JSON 对象".to_string())?;
+        match note_patch.as_deref().and_then(normalize_model_note) {
+            Some(normalized) => {
+                object.insert("note".to_string(), json!(normalized));
+                mutated = true;
+            }
+            None => {
+                if object.remove("note").is_some() {
+                    mutated = true;
+                }
+            }
+        }
     }
 
     if mutated {
@@ -1108,6 +1157,8 @@ mod tests {
                 flags: None,
                 max_output_tokens: Some(32_000),
                 temperature: Some(0.7),
+                tier: None,
+                note: None,
             },
         )
         .expect("update policy");
@@ -1157,6 +1208,8 @@ mod tests {
                 }),
                 max_output_tokens: Some(128_000),
                 temperature: Some(0.5),
+                tier: None,
+                note: None,
             },
         )
         .expect("update full flags");
@@ -1216,5 +1269,41 @@ mod tests {
         assert_eq!(format_temperature(0.2), "0.2");
         assert_eq!(format_temperature(0.0), "0.0");
         assert_eq!(format_temperature(0.25), "0.25");
+    }
+
+    #[test]
+    fn updating_tier_and_note_persists_and_clears_surgically() {
+        let root = temp_root("tier-note");
+        let path = write_fixture(&root);
+        let store = ProviderRegistryStore::with_path(&path);
+
+        let updated = update_model_capabilities(
+            &store,
+            "provider-demo",
+            "model-declared",
+            &ModelCapabilitiesPatch {
+                tier: Some(Some(ModelTier::Advanced)),
+                note: Some(Some("  架构设计强\n 复杂排错稳  ".to_string())),
+                ..Default::default()
+            },
+        )
+        .expect("update tier and note");
+        assert_eq!(updated.declared_tier, Some(ModelTier::Advanced));
+        assert_eq!(updated.effective_tier, Some(ModelTier::Advanced));
+        assert_eq!(updated.note.as_deref(), Some("架构设计强 复杂排错稳"));
+
+        let cleared = update_model_capabilities(
+            &store,
+            "provider-demo",
+            "model-declared",
+            &ModelCapabilitiesPatch {
+                tier: Some(None),
+                note: Some(None),
+                ..Default::default()
+            },
+        )
+        .expect("clear tier and note");
+        assert_eq!(cleared.declared_tier, None);
+        assert_eq!(cleared.note, None);
     }
 }

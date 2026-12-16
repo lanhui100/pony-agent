@@ -73,6 +73,7 @@ impl Drop for TempDir {
 /// 造一个模型配置（只填本断言面需要的字段，能力面用默认值）。
 fn model_config(id: &str) -> ProviderModelConfig {
     ProviderModelConfig {
+        note: None,
         id: id.to_string(),
         name: id.to_string(),
         model: id.to_string(),

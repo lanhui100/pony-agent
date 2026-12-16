@@ -23,7 +23,9 @@
 //! - 面板渲染只读 `state`（窗口与能力在列表构建时一次读盘），不在每帧访问文件系统。
 
 use super::*;
-use pony_agent_core::agent::config::DEFAULT_CONTEXT_WINDOW_TOKENS;
+use pony_agent_core::agent::config::{
+    normalize_model_note, ModelTier, DEFAULT_CONTEXT_WINDOW_TOKENS, MODEL_NOTE_MAX_CHARS,
+};
 use pony_agent_core::agent::model_window::{
     find_context_window, format_context_window, format_temperature, list_context_windows,
     parse_context_window_input, parse_max_output_tokens_input, parse_temperature_input,
@@ -42,6 +44,8 @@ pub(crate) enum CapabilityFocus {
     Outputs,
     MaxOutput,
     Temperature,
+    Tier,
+    Note,
 }
 
 impl CapabilityFocus {
@@ -52,18 +56,22 @@ impl CapabilityFocus {
             Self::Core => Self::Outputs,
             Self::Outputs => Self::MaxOutput,
             Self::MaxOutput => Self::Temperature,
-            Self::Temperature => Self::Window,
+            Self::Temperature => Self::Tier,
+            Self::Tier => Self::Note,
+            Self::Note => Self::Window,
         }
     }
 
     const fn prev(self) -> Self {
         match self {
-            Self::Window => Self::Temperature,
+            Self::Window => Self::Note,
             Self::Inputs => Self::Window,
             Self::Core => Self::Inputs,
             Self::Outputs => Self::Core,
             Self::MaxOutput => Self::Outputs,
             Self::Temperature => Self::MaxOutput,
+            Self::Tier => Self::Temperature,
+            Self::Note => Self::Tier,
         }
     }
 }
@@ -103,6 +111,16 @@ pub struct ModelWindowEditState {
     pub original_temperature: f32,
     /// 采样温度输入缓冲。
     pub temperature_buffer: String,
+    /// 打开编辑器时的显式等级声明。
+    pub original_declared_tier: Option<ModelTier>,
+    /// 当前选择的等级声明（`None` = 跟随预设推断）。
+    pub declared_tier: Option<ModelTier>,
+    /// 当前生效等级（含预设推断，供回显提示）。
+    pub effective_tier: Option<ModelTier>,
+    /// 打开编辑器时的备注。
+    pub original_note: Option<String>,
+    /// 简短备注输入缓冲（上限 60 字符）。
+    pub note_buffer: String,
     pub(crate) focus: CapabilityFocus,
     /// 输入模态焦点下高亮的项：0 图片 / 1 视频 / 2 音频。
     pub input_index: usize,
@@ -220,8 +238,28 @@ impl ModelWindowEditState {
             CapabilityFocus::Window => Some(&mut self.buffer),
             CapabilityFocus::MaxOutput => Some(&mut self.max_output_buffer),
             CapabilityFocus::Temperature => Some(&mut self.temperature_buffer),
-            CapabilityFocus::Inputs | CapabilityFocus::Core | CapabilityFocus::Outputs => None,
+            CapabilityFocus::Note => Some(&mut self.note_buffer),
+            CapabilityFocus::Inputs
+            | CapabilityFocus::Core
+            | CapabilityFocus::Outputs
+            | CapabilityFocus::Tier => None,
         }
+    }
+
+    fn cycle_tier(&mut self, step: isize) {
+        const TIER_CYCLE: [Option<ModelTier>; 4] = [
+            None,
+            Some(ModelTier::Light),
+            Some(ModelTier::Standard),
+            Some(ModelTier::Advanced),
+        ];
+        let idx = TIER_CYCLE
+            .iter()
+            .position(|t| *t == self.declared_tier)
+            .unwrap_or(0);
+        let next = wrap_index(idx, TIER_CYCLE.len(), step);
+        self.declared_tier = TIER_CYCLE[next];
+        self.error = None;
     }
 
     fn handle_horizontal_step(&mut self, step: isize) {
@@ -232,14 +270,28 @@ impl ModelWindowEditState {
             }
             CapabilityFocus::MaxOutput => self.cycle_max_output_preset(step),
             CapabilityFocus::Temperature => self.step_temperature(step),
+            CapabilityFocus::Tier => self.cycle_tier(step),
+            CapabilityFocus::Note => {}
         }
     }
 
     fn push_typed_char(&mut self, ch: char) -> bool {
+        if self.focus == CapabilityFocus::Note {
+            if ch.is_control() || self.note_buffer.chars().count() >= MODEL_NOTE_MAX_CHARS {
+                return false;
+            }
+            self.note_buffer.push(ch);
+            self.error = None;
+            return true;
+        }
         let allowed = match self.focus {
             CapabilityFocus::Window | CapabilityFocus::MaxOutput => accepts_window_char(ch),
             CapabilityFocus::Temperature => accepts_temperature_char(ch),
-            CapabilityFocus::Inputs | CapabilityFocus::Core | CapabilityFocus::Outputs => false,
+            CapabilityFocus::Inputs
+            | CapabilityFocus::Core
+            | CapabilityFocus::Outputs
+            | CapabilityFocus::Tier
+            | CapabilityFocus::Note => false,
         };
         if !allowed {
             return false;
@@ -294,32 +346,70 @@ fn next_preset_value(presets: &[u32], current: Option<u32>, step: isize) -> u32 
     presets[next]
 }
 
-/// 某个 provider 的模型行：窗口声明与生效值随行携带，渲染期不读盘。
+fn entry_to_model_item(
+    entry: pony_agent_core::agent::model_window::ModelContextWindow,
+) -> ModelItem {
+    ModelItem {
+        id: entry.model_id,
+        name: entry.model_name,
+        model: entry.model,
+        provider_id: entry.provider_id,
+        provider_name: entry.provider_name,
+        declared_context_window: entry.declared,
+        context_window_tokens: entry.effective,
+        declared_tier: entry.declared_tier,
+        tier: entry.effective_tier,
+        note: entry.note,
+    }
+}
+
+/// 某个 provider 的模型行：窗口声明、生效等级与简短备注随行携带，渲染期不读盘。
 pub fn model_items_for_provider(
     store: &ProviderRegistryStore,
     provider_id: &str,
 ) -> Vec<ModelItem> {
-    let view = store.load_view();
-    let tier_map: std::collections::HashMap<String, Option<super::ModelTier>> = view
-        .providers
-        .into_iter()
-        .find(|p| p.id == provider_id)
-        .map(|p| p.models.into_iter().map(|m| (m.id, m.tier)).collect())
-        .unwrap_or_default();
     list_context_windows(store)
         .into_iter()
         .filter(|entry| entry.provider_id == provider_id)
-        .map(|entry| {
-            let tier = tier_map.get(&entry.model_id).copied().flatten();
-            ModelItem {
-                id: entry.model_id,
-                name: entry.model_name,
-                declared_context_window: entry.declared,
-                context_window_tokens: entry.effective,
-                tier,
-            }
-        })
+        .map(entry_to_model_item)
         .collect()
+}
+
+fn smart_route_display_rank(tier: Option<ModelTier>) -> u8 {
+    match tier {
+        Some(ModelTier::Advanced) => 0,
+        Some(ModelTier::Standard) => 1,
+        Some(ModelTier::Light) => 2,
+        None => 3,
+    }
+}
+
+/// 跨所有提供商汇总已加入智选（Smart Route）的模型，按「高阶 → 标准 → 轻量 → 未分级」排序。
+///
+/// 直接复用核心路由 `build_delegation_pool_entries` 作为单一真源，避免 TUI 与路由匹配口径漂移。
+pub fn smart_route_model_items(store: &ProviderRegistryStore) -> Vec<ModelItem> {
+    let view = store.load_view();
+    let resolved = pony_agent_core::agent::provider_delegation::build_delegation_pool_entries(&view);
+    if resolved.is_empty() {
+        return Vec::new();
+    }
+    let allowed: std::collections::HashSet<(String, String)> = resolved
+        .into_iter()
+        .map(|entry| (entry.provider_id, entry.model_id))
+        .collect();
+    let mut items: Vec<ModelItem> = list_context_windows(store)
+        .into_iter()
+        .filter(|entry| allowed.contains(&(entry.provider_id.clone(), entry.model_id.clone())))
+        .map(entry_to_model_item)
+        .collect();
+    items.sort_by(|a, b| {
+        smart_route_display_rank(a.tier)
+            .cmp(&smart_route_display_rank(b.tier))
+            .then_with(|| a.provider_name.cmp(&b.provider_name))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    items
 }
 
 impl TuiState {
@@ -330,8 +420,11 @@ impl TuiState {
         let Some(item) = model_panel_item_at(self, self.selected_model_index) else {
             return Err("模型面板为空，没有可编辑的模型".to_string());
         };
-        let provider_id =
-            resolve_active_provider_id(self).unwrap_or_else(|| self.current_provider_id.clone());
+        let provider_id = if item.provider_id.trim().is_empty() {
+            resolve_active_provider_id(self).unwrap_or_else(|| self.current_provider_id.clone())
+        } else {
+            item.provider_id.clone()
+        };
         let store = self.registry_store();
         let entry = find_context_window(&store, &provider_id, &item.id)
             .ok_or_else(|| format!("注册表里没有模型 `{}`（{provider_id}）", item.name))?;
@@ -359,6 +452,11 @@ impl TuiState {
             max_output_buffer: entry.max_output_tokens.to_string(),
             original_temperature: entry.temperature,
             temperature_buffer: format_temperature(entry.temperature),
+            original_declared_tier: entry.declared_tier,
+            declared_tier: entry.declared_tier,
+            effective_tier: entry.effective_tier,
+            original_note: entry.note.clone(),
+            note_buffer: entry.note.unwrap_or_default(),
             focus: CapabilityFocus::Window,
             input_index: 0,
             core_index: 0,
@@ -472,6 +570,10 @@ impl TuiState {
         let original_flags = edit.original_flags();
         let original_max_output = edit.original_max_output_tokens;
         let original_temp = edit.original_temperature;
+        let original_declared_tier = edit.original_declared_tier;
+        let desired_declared_tier = edit.declared_tier;
+        let original_note = edit.original_note.clone();
+        let desired_note = normalize_model_note(&edit.note_buffer);
 
         let parsed_window = match parse_context_window_input(&edit.buffer) {
             Ok(value) => value,
@@ -490,10 +592,18 @@ impl TuiState {
         let flags_changed = current_flags != original_flags;
         let max_output_changed = parsed_max_output != original_max_output;
         let temp_changed = (parsed_temp - original_temp).abs() > 1e-4;
+        let tier_changed = desired_declared_tier != original_declared_tier;
+        let note_changed = desired_note != original_note;
 
         // 没有任何变化就不写盘（避免「打开即保存」把文件 mtime 与内容无谓地刷一遍，
         // 也避免把预设补缺固化成显式声明）。
-        if !window_changed && !flags_changed && !max_output_changed && !temp_changed {
+        if !window_changed
+            && !flags_changed
+            && !max_output_changed
+            && !temp_changed
+            && !tier_changed
+            && !note_changed
+        {
             let window = edit
                 .effective
                 .map(format_context_window)
@@ -509,6 +619,8 @@ impl TuiState {
             flags: flags_changed.then_some(current_flags),
             max_output_tokens: max_output_changed.then_some(parsed_max_output),
             temperature: temp_changed.then_some(parsed_temp),
+            tier: tier_changed.then_some(desired_declared_tier),
+            note: note_changed.then_some(desired_note),
         };
 
         let store = self.registry_store();
@@ -519,11 +631,20 @@ impl TuiState {
 
         // 面板列表整份重读（同一 provider 下其它条目也可能被外部改过），
         // 再按模型 id 重锚选中项，避免刷新后高亮漂移到第一行。
-        self.model_list = model_items_for_provider(&store, &provider_id);
-        self.selected_model_index = model_panel_index_of(self, &model_id).unwrap_or(0);
+        let list_provider_id = if self.current_provider_id.trim().is_empty() {
+            provider_id.clone()
+        } else {
+            self.current_provider_id.clone()
+        };
+        self.model_list = model_items_for_provider(&store, &list_provider_id);
+        self.smart_route_items = smart_route_model_items(&store);
+        self.selected_model_index =
+            model_panel_index_of_qualified(self, &provider_id, &model_id).unwrap_or(0);
 
-        // 改的就是当前在用的模型 ⇒ 立即更新右上角上下文分母（不必等下一轮重读注册表）。
-        if self.model == model_id || self.model == model {
+        // 改的就是当前提供商下在用的模型 ⇒ 立即更新右上角上下文分母（不必等下一轮重读注册表）。
+        let same_provider =
+            self.current_provider_id.trim().is_empty() || provider_id == self.current_provider_id;
+        if same_provider && (self.model == model_id || self.model == model) {
             self.context_window_tokens = entry
                 .effective
                 .or(entry.declared)
@@ -664,7 +785,7 @@ pub fn render(f: &mut Frame, state: &TuiState) {
     let Some(edit) = state.model_window_edit.as_ref() else {
         return;
     };
-    let rect = editor_rect(f.area(), 78, 19);
+    let rect = editor_rect(f.area(), 82, 21);
     let body = draw_panel(
         f,
         rect,
@@ -713,7 +834,22 @@ pub fn render(f: &mut Frame, state: &TuiState) {
         edit.current_window_tokens(),
     ));
 
-    // 2. 多模态输入
+    append_capability_rows(&mut rows, edit, state.spinner_tick);
+
+    append_tier_and_note_rows(&mut rows, edit, state.spinner_tick, inner_w);
+
+    f.render_widget(
+        Paragraph::new(rows).style(Style::default().bg(theme::SURFACE)),
+        body,
+    );
+}
+
+
+fn append_capability_rows(
+    rows: &mut Vec<Line<'static>>,
+    edit: &ModelWindowEditState,
+    spinner_tick: usize,
+) {
     rows.push(render_toggle_row(
         "多模态输入",
         [
@@ -725,8 +861,6 @@ pub fn render(f: &mut Frame, state: &TuiState) {
         CapabilityFocus::Inputs,
         edit.input_index,
     ));
-
-    // 3. 核心能力
     rows.push(render_toggle_row(
         "核心能力  ",
         [
@@ -738,8 +872,6 @@ pub fn render(f: &mut Frame, state: &TuiState) {
         CapabilityFocus::Core,
         edit.core_index,
     ));
-
-    // 4. 多模态输出
     rows.push(render_toggle_row(
         "多模态输出",
         [
@@ -751,8 +883,6 @@ pub fn render(f: &mut Frame, state: &TuiState) {
         CapabilityFocus::Outputs,
         edit.output_index,
     ));
-
-    // 5. 最大输出 + 常用规格
     let max_output_value = if edit.max_output_buffer.is_empty() {
         Span::styled("请输入正整数（如 64K）", faint())
     } else {
@@ -761,14 +891,12 @@ pub fn render(f: &mut Frame, state: &TuiState) {
     rows.push(Line::from(vec![
         field_label_span("最大输出  ", edit.focus, CapabilityFocus::MaxOutput),
         max_output_value,
-        caret_span(state.spinner_tick, edit.focus, CapabilityFocus::MaxOutput),
+        caret_span(spinner_tick, edit.focus, CapabilityFocus::MaxOutput),
     ]));
     rows.push(render_preset_row(
         MAX_OUTPUT_TOKEN_PRESETS,
         Some(edit.current_max_output_tokens()),
     ));
-
-    // 6. 采样温度
     let temp_value = if edit.temperature_buffer.is_empty() {
         Span::styled("0.0 ~ 2.0", faint())
     } else {
@@ -777,8 +905,85 @@ pub fn render(f: &mut Frame, state: &TuiState) {
     rows.push(Line::from(vec![
         field_label_span("采样温度  ", edit.focus, CapabilityFocus::Temperature),
         temp_value,
-        caret_span(state.spinner_tick, edit.focus, CapabilityFocus::Temperature),
+        caret_span(spinner_tick, edit.focus, CapabilityFocus::Temperature),
         Span::styled("   (←/→ ±0.1 · 0.0~2.0)", faint()),
+    ]));
+}
+
+/// 按显示列宽从尾部保留最新输入（CJK 宽字符超宽时前加 `…`，保证光标与字数计数始终可见）。
+fn tail_truncate_width(text: &str, max_width: usize) -> String {
+    if str_width(text) <= max_width {
+        return text.to_string();
+    }
+    if max_width <= 1 {
+        return "…".to_string();
+    }
+    let budget = max_width - 1;
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 0;
+    for ch in text.chars().rev() {
+        let mut buf = [0u8; 4];
+        let w = str_width(ch.encode_utf8(&mut buf));
+        if used + w > budget {
+            break;
+        }
+        kept.push(ch);
+        used += w;
+    }
+    kept.reverse();
+    let mut out = String::with_capacity(text.len());
+    out.push('…');
+    for ch in kept {
+        out.push(ch);
+    }
+    out
+}
+
+fn append_tier_and_note_rows(
+    rows: &mut Vec<Line<'static>>,
+    edit: &ModelWindowEditState,
+    spinner_tick: usize,
+    inner_w: usize,
+) {
+    // 7. 能力等级（智选分层）
+    let tier_display = match edit.declared_tier {
+        Some(tier) => format!("{}（手动）", tier.display_label_zh()),
+        None => match edit.effective_tier {
+            Some(inferred) => format!("自动（推断：{}）", inferred.display_label_zh()),
+            None => "自动（未分级）".to_string(),
+        },
+    };
+    rows.push(Line::from(vec![
+        field_label_span("能力等级  ", edit.focus, CapabilityFocus::Tier),
+        Span::styled(
+            tier_display,
+            if edit.declared_tier.is_some() {
+                Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
+            } else {
+                ink()
+            },
+        ),
+        Span::styled("   (←/→ 切换：自动/轻量/标准/高阶)", faint()),
+    ]));
+
+    // 8. 简短备注（≤60 字，注入智选上下文；CJK 超宽时尾部滑动窗口显示）
+    let note_len = edit.note_buffer.chars().count();
+    let counter_text = format!("   ({note_len}/{MODEL_NOTE_MAX_CHARS})");
+    // 扣除标签 "  › 简短备注  " (16列) + 光标 (1列) + 计数宽度
+    let note_budget = inner_w.saturating_sub(17 + str_width(&counter_text)).max(8);
+    let note_value = if edit.note_buffer.is_empty() {
+        Span::styled(
+            truncate_width("可选，如：前端与样式强，响应快", note_budget),
+            faint(),
+        )
+    } else {
+        Span::styled(tail_truncate_width(&edit.note_buffer, note_budget), ink())
+    };
+    rows.push(Line::from(vec![
+        field_label_span("简短备注  ", edit.focus, CapabilityFocus::Note),
+        note_value,
+        caret_span(spinner_tick, edit.focus, CapabilityFocus::Note),
+        Span::styled(counter_text, faint()),
     ]));
 
     rows.push(Line::from(Span::styled(
@@ -791,11 +996,6 @@ pub fn render(f: &mut Frame, state: &TuiState) {
             Style::default().fg(theme::DANGER),
         )));
     }
-
-    f.render_widget(
-        Paragraph::new(rows).style(Style::default().bg(theme::SURFACE)),
-        body,
-    );
 }
 
 #[cfg(test)]
@@ -822,6 +1022,11 @@ mod unit_tests {
             max_output_buffer: "64000".into(),
             original_temperature: 0.2,
             temperature_buffer: "0.2".into(),
+            original_declared_tier: None,
+            declared_tier: None,
+            effective_tier: None,
+            original_note: None,
+            note_buffer: String::new(),
             focus: CapabilityFocus::Window,
             input_index: 0,
             core_index: 0,

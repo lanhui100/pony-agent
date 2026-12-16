@@ -428,6 +428,8 @@ fn up_down_and_tab_navigate_all_six_rows_without_changing_window_preset() {
         model_window_editor::CapabilityFocus::Outputs,
         model_window_editor::CapabilityFocus::MaxOutput,
         model_window_editor::CapabilityFocus::Temperature,
+        model_window_editor::CapabilityFocus::Tier,
+        model_window_editor::CapabilityFocus::Note,
         model_window_editor::CapabilityFocus::Window,
     ] {
         state.handle_model_window_editor_key(&key(KeyCode::Down));
@@ -437,16 +439,16 @@ fn up_down_and_tab_navigate_all_six_rows_without_changing_window_preset() {
         );
     }
 
-    // ↑ 与 Shift+Tab (BackTab) 反向回绕到采样温度、最大输出。
+    // ↑ 与 Shift+Tab (BackTab) 反向回绕到简短备注、能力等级。
     state.handle_model_window_editor_key(&key(KeyCode::Up));
     assert_eq!(
         state.model_window_edit.as_ref().expect("edit").focus,
-        model_window_editor::CapabilityFocus::Temperature
+        model_window_editor::CapabilityFocus::Note
     );
     state.handle_model_window_editor_key(&key(KeyCode::BackTab));
     assert_eq!(
         state.model_window_edit.as_ref().expect("edit").focus,
-        model_window_editor::CapabilityFocus::MaxOutput
+        model_window_editor::CapabilityFocus::Tier
     );
 }
 
@@ -495,9 +497,10 @@ fn max_output_and_temperature_edit_without_freezing_custom_preset() {
     open_panel(&mut state, &provider_id, "model-declared");
     state.open_model_window_editor().expect("open editor");
 
-    // 切到最大输出（↑ ↑）：原值 64000 → 按 → 快选到 128K。
-    state.handle_model_window_editor_key(&key(KeyCode::Up));
-    state.handle_model_window_editor_key(&key(KeyCode::Up));
+    // 切到最大输出（↑ × 4，越过 备注/等级/温度）：原值 64000 → 按 → 快选到 128K。
+    for _ in 0..4 {
+        state.handle_model_window_editor_key(&key(KeyCode::Up));
+    }
     state.handle_model_window_editor_key(&key(KeyCode::Right));
     assert_eq!(
         state
@@ -544,8 +547,10 @@ fn invalid_temperature_keeps_editor_open_and_writes_nothing() {
     state.open_model_window_editor().expect("open editor");
     let before = std::fs::read_to_string(&path).expect("read before");
 
-    // ↑ 直接到采样温度，清空并输入 2.5（超范围）。
-    state.handle_model_window_editor_key(&key(KeyCode::Up));
+    // ↑ × 3 到采样温度（越过 备注/等级），清空并输入 2.5（超范围）。
+    for _ in 0..3 {
+        state.handle_model_window_editor_key(&key(KeyCode::Up));
+    }
     state.handle_model_window_editor_key(&key(KeyCode::Delete));
     for ch in "2.5".chars() {
         state.handle_model_window_editor_key(&key(KeyCode::Char(ch)));
@@ -594,4 +599,36 @@ fn render_moves_focus_chevron_across_all_six_editable_rows() {
         }
         state.handle_model_window_editor_key(&key(KeyCode::Down));
     }
+}
+
+
+#[test]
+fn tier_and_note_edit_and_persist_in_capability_editor() {
+    let (path, provider_id) = fixture("tier-note-tui");
+    let mut state = TuiState::default();
+    state.provider_registry_path = Some(path);
+    open_panel(&mut state, &provider_id, "model-declared");
+    state.open_model_window_editor().expect("open editor");
+
+    // ↑ × 2 到能力等级，按 → 选「轻量」，再按 → 选「标准」
+    state.handle_model_window_editor_key(&key(KeyCode::Up));
+    state.handle_model_window_editor_key(&key(KeyCode::Up));
+    state.handle_model_window_editor_key(&key(KeyCode::Right));
+    state.handle_model_window_editor_key(&key(KeyCode::Right));
+    assert_eq!(
+        state.model_window_edit.as_ref().expect("edit").declared_tier,
+        Some(ModelTier::Standard)
+    );
+
+    // ↓ 到简短备注，输入中文备注
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
+    for ch in "编码快、单测稳".chars() {
+        state.handle_model_window_editor_key(&key(KeyCode::Char(ch)));
+    }
+    assert!(state.handle_model_window_editor_key(&key(KeyCode::Enter)));
+
+    let raw = registry_json(&state);
+    let model = &raw["providers"][0]["models"][0];
+    assert_eq!(model["tier"], serde_json::json!("standard"));
+    assert_eq!(model["note"], serde_json::json!("编码快、单测稳"));
 }

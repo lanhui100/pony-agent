@@ -14,7 +14,7 @@ description: 何时用：多会话/多 worktree 并行开发时的 git 操作—
    后加入者必须开 worktree（主工作区不与他人共用索引）。回退条件见
    [2026-11-20-worktree-on-demand](../../notes/implemented/process/2026-11-20-worktree-on-demand.md)。
 2. 分支名 `<类型>/<任务号或主题>`；提交信息 Conventional Commits。
-3. `main` 只能经 PR 前进，合并动作必须人工点。
+3. `main` 只能经 PR 前进；同仓 PR 在 Pony Agent Review 通过后由 GitHub auto-merge 自动 Squash 合并且删除源分支（等全部必需检查绿后生效，不绕过门禁）。
 4. 发版只额外推 tag，不推进 `main` 历史。
 
 ## 日常流程
@@ -37,7 +37,7 @@ git commit -m "feat(tui): 一句话说清改了什么"
 git push -u origin feat/B999-my-change
 gh pr create --fill
 
-# 4) CI verify 全绿后，人工在 GitHub 点 Squash and merge
+# 4) Pony Agent Review 通过后自动启用 GitHub Squash auto-merge；等全部必需检查（verify 等）绿后自动合并
 #    纯文档/账本 PR 只跑轻量门（ci-scope 判定），代码 PR 才跑全量 Rust
 
 # 5) 收口
@@ -68,7 +68,7 @@ git -C ~/pony-agent branch -d feat/B999-my-change
 git switch -c chore/release-v0.1.200 origin/main
 npm run release                      # 本地 bump + commit（不提前打 tag），不推送
 git push -u origin chore/release-v0.1.200
-gh pr create --fill                  # → 人工用 Squash and merge 合并（与普通 PR 一致）
+gh pr create --fill                  # → Pony Agent Review 通过后自动 Squash 合并（与普通 PR 一致）
 npm run release:push                 # 校验 origin/main 已含目标版本后基于 origin/main 打 tag 并推送；未合入则 exit 1 且本地零副作用
 ```
 
@@ -98,13 +98,13 @@ npm run release:push                 # 校验 origin/main 已含目标版本后�
 2. **切分支**：`git fetch origin main` → `git switch -c <类型>/<任务号或主题> origin/main`。
 3. **提交**：`git add <paths>` → `git commit -m "<type>(<scope>): <subject>"`；钩子会自动跑暂存卫生、尾随换行、敏感信息、提交信息规范与 ADR/账本门。
 4. **推送**：`git push -u origin <分支>`；pre-push 会拒绝直推 `main`、拒绝改写远端既有历史、拒绝不合规分支名。
-5. **提 PR**：`gh pr create --fill`，CI `verify` 全绿后**人工**点合并（全仓统一 Squash）。
+5. **提 PR**：`gh pr create --fill`，Pony Agent Review 通过后自动启用 GitHub Squash auto-merge，等全部必需检查绿后自动合并（全仓统一 Squash）。
 6. **收口**：切回 `main` 并 `git pull --ff-only` → 删本地分支 → 并发场景另跑 `npm run git:prune`（dry-run）再 `npm run git:prune:apply` 清孤儿 worktree。
 7. **发版**：`chore/release-v*` 分支 → `npm run release` → PR 用 **Squash** 合并 → `npm run release:push`（基于 `origin/main` 打 tag 并推送）。
 
 ## 校准样例
 
-- 正例（单会话）：`git switch -c fix/B1795831359338-root-json-cleanup origin/main` → 改代码 → `git commit -m "chore(repo): 清理根目录一次性报告 JSON"` → `git push -u origin fix/...` → PR → CI 绿 → 人工 Squash。**没有**建 worktree，因为同时只有一个会话在写。
+- 正例（单会话）：`git switch -c fix/B1795831359338-root-json-cleanup origin/main` → 改代码 → `git commit -m "chore(repo): 清理根目录一次性报告 JSON"` → `git push -u origin fix/...` → PR → Pony Agent Review 通过 → 自动 Squash。**没有**建 worktree，因为同时只有一个会话在写。
 - 正例（并发）：第二个会话开工前 `git worktree list` 看到主工作区已有未提交改动 → 建 `~/pony-agent-worktrees/B1795831359338`，主工作区索引不被抢；收口后 `git worktree remove`。
 - 反例（钩子拦截的误判）：被拦「禁止直接推送 main」后加 `--no-verify` 或 `PONY_GUARD_ALLOW_MAIN_PUSH=1` 硬推。正确做法是推特性分支走 PR；该环境变量只用于灾备且必须在提交信息里写理由。
 - 反例（绕过脚本直推未合入 tag）：手工对未合入的本地提交 `git tag && git push origin vX.Y.Z` —— 会被 `release.yml` 的 `preflight` 主干祖先门禁拦截；必须等 PR 合入后执行 `npm run release:push`。

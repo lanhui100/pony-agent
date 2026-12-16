@@ -430,6 +430,7 @@ mod tests {
             protocol: Some(ProviderProtocol::OpenAiCompletions),
             base_url: None,
             tier: None,
+            note: None,
             capabilities: ProviderModelCapabilities::default(),
         }
     }

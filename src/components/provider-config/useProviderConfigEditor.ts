@@ -10,6 +10,9 @@ import {
 } from "lucide-vue-next";
 import {
   buildProviderModelConfig,
+  inferModelTier,
+  MODEL_NOTE_MAX_CHARS,
+  normalizeModelNote,
   createDefaultCapabilities,
   defaultBaseUrlFor,
   resolveCapabilityDeclaration,
@@ -59,8 +62,10 @@ export function useProviderConfigEditor() {
     protocol: ProviderProtocol;
     /** 高级设置：模型级 Base URL 覆盖；空串 = 继承提供商该协议 endpoint。 */
     baseUrlOverride: string;
-    /** 模型分层等级：light | standard | advanced | null（未分级）。 */
+    /** 模型分层等级：light | standard | advanced | null（自动/未分级）。 */
     tier: ProviderModelTier | null;
+    /** 用户简短备注（≤60 字符）。 */
+    note: string;
   };
 
   type EditorState = {
@@ -164,6 +169,7 @@ export function useProviderConfigEditor() {
     protocol: "openai-completions",
     baseUrlOverride: "",
     tier: null,
+    note: "",
   });
 
   const inputCapabilityOptions = [
@@ -252,7 +258,7 @@ export function useProviderConfigEditor() {
     label: string;
     hint: string;
   }> = [
-    { value: null, label: "未分级", hint: "不参与按等级路由" },
+    { value: null, label: "自动", hint: "按常见模型名预设自动推断；未命中时为未分级" },
     { value: "light", label: "轻量 (light)", hint: "探索、检索、轻量摘要" },
     { value: "standard", label: "标准 (standard)", hint: "常规编码与测试执行" },
     { value: "advanced", label: "高阶 (advanced)", hint: "架构设计、规划与疑难诊断" },
@@ -270,6 +276,65 @@ export function useProviderConfigEditor() {
         return "未分级";
     }
   }
+
+  function effectiveModelTierLabel(model: Pick<ProviderModelConfig, "tier" | "model">): string | null {
+    if (model.tier) {
+      return formatModelTierLabel(model.tier);
+    }
+    const inferred = inferModelTier(model.model);
+    return inferred ? `${formatModelTierLabel(inferred)}·自动` : null;
+  }
+
+  const smartRouteOverviewOpen = ref(false);
+
+  const smartRouteEntries = computed(() => {
+    const providers = providerStore.registry?.providers ?? [];
+    const rank = (tier: ProviderModelTier | null): number => {
+      switch (tier) {
+        case "advanced":
+          return 0;
+        case "standard":
+          return 1;
+        case "light":
+          return 2;
+        default:
+          return 3;
+      }
+    };
+    const items: Array<{
+      providerId: string;
+      providerName: string;
+      model: ProviderModelConfig;
+      effectiveTier: ProviderModelTier | null;
+      tierLabel: string;
+    }> = [];
+    for (const provider of providers) {
+      for (const model of provider.models) {
+        if (!providerStore.isInDelegationPool(provider.id, model)) {
+          continue;
+        }
+        const effectiveTier = model.tier ?? inferModelTier(model.model);
+        const tierLabel = model.tier
+          ? formatModelTierLabel(model.tier)
+          : effectiveTier
+            ? `${formatModelTierLabel(effectiveTier)}·自动`
+            : "未分级";
+        items.push({
+          providerId: provider.id,
+          providerName: provider.name,
+          model,
+          effectiveTier,
+          tierLabel,
+        });
+      }
+    }
+    items.sort((a, b) => {
+      const diff = rank(a.effectiveTier) - rank(b.effectiveTier);
+      if (diff !== 0) return diff;
+      return a.providerName.localeCompare(b.providerName) || (a.model.name || a.model.model).localeCompare(b.model.name || b.model.model);
+    });
+    return items;
+  });
 
   function isModelInDelegationPool(
     providerId: string | null | undefined,
@@ -292,11 +357,11 @@ export function useProviderConfigEditor() {
       const added = await providerStore.toggleDelegationPool(providerId, model);
       showToast(
         added
-          ? `已加入委派池：${model.name || model.model}`
-          : `已移出委派池：${model.name || model.model}`,
+          ? `已加入智选：${model.name || model.model}`
+          : `已移出智选：${model.name || model.model}`,
       );
     } catch (err) {
-      showToast(`更新委派池失败：${String(err)}`);
+      showToast(`更新智选失败：${String(err)}`);
     }
   }
 
@@ -580,6 +645,7 @@ export function useProviderConfigEditor() {
       : enabledProtocols[0] ?? "openai-completions";
     modelForm.baseUrlOverride = "";
     modelForm.tier = null;
+    modelForm.note = "";
     resetCatalogState();
   }
 
@@ -629,6 +695,7 @@ export function useProviderConfigEditor() {
     modelForm.protocol = normalizeProtocolValue(model.protocol ?? modelForm.protocol);
     modelForm.baseUrlOverride = model.baseUrl?.trim() ?? "";
     modelForm.tier = model.tier ?? null;
+    modelForm.note = model.note ?? "";
     resetCatalogState();
   }
 
@@ -1115,6 +1182,7 @@ export function useProviderConfigEditor() {
           protocol: modelForm.protocol,
           baseUrl: modelForm.baseUrlOverride.trim() || null,
           tier: modelForm.tier,
+          note: normalizeModelNote(modelForm.note),
         },
         resolveCapabilityDeclaration(
           modelForm.protocol,
@@ -1226,7 +1294,11 @@ export function useProviderConfigEditor() {
     CONTEXT_TOKEN_PRESETS,
     MAX_OUTPUT_TOKEN_PRESETS,
     MODEL_TIER_OPTIONS,
+    MODEL_NOTE_MAX_CHARS,
     formatModelTierLabel,
+    effectiveModelTierLabel,
+    smartRouteOverviewOpen,
+    smartRouteEntries,
     isModelInDelegationPool,
     toggleModelDelegationPool,
     formatTokenUnit,

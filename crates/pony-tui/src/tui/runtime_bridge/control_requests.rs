@@ -61,8 +61,10 @@ pub fn apply_models_discovered(
                     model.id.clone_from(id);
                     model.name.clone_from(id);
                     model.model.clone_from(id);
-                    // 窗口是逐模型声明：新条目不得顶替模板的数字，交回能力预设决定。
+                    // 窗口、能力等级与简短备注均为逐模型用户声明：新条目不得继承模板值。
                     model.capabilities.context_window_tokens = None;
+                    model.tier = None;
+                    model.note = None;
                     model
                 }
                 None => ProviderModelConfig {
@@ -77,6 +79,7 @@ pub fn apply_models_discovered(
                     protocol: Some(protocol.clone()),
                     base_url: None,
                     tier: None,
+                    note: None,
                     capabilities: pony_agent_core::agent::config::ProviderModelCapabilities::default(),
                 },
             }

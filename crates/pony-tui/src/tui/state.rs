@@ -9,7 +9,7 @@ use crate::tui::{
     AVAILABLE_COMMANDS, AcpDelegateRow, AddProviderForm, AddProviderPayload, AddingProviderStep,
     AgentRosterState, AskUserQuestion, AskUserState, ComposerVerticalDirection,
     ContextSurfaceLedger, JobDetailState, JobsViewState, KeyCode, LineBreakKind, LineCopyMeta, ManualCompactionOutcome,
-    MessageRenderCtx, ModelItem, ModelWindowEditState,
+    MessageRenderCtx, ModelItem, ModelPanelFilter, ModelWindowEditState,
     trailing_blank_lines,
     MouseSelectionState, PermissionChoice, PermissionMode, PermissionRequest, PermissionState,
     PlanModeState, ProviderItem, ProviderProtocol, ProviderReasoningEffort, ProviderRegistryStore,
@@ -21,8 +21,7 @@ use crate::tui::{
     TuiPreferencesStore, TuiTask, TurnMetricsSnapshot, UpstreamIdle,
     acp_delegates_from_runtime, agent_roster_state_for_session, compose_approval_resume_message,
     composer_input_height, effective_host_session_id, message_lines_and_meta_with_ctx,
-    model_panel_index_of, model_panel_item_at, model_panel_len, new_session_id, normalize_paste,
-    persist_selected_model, publish_session_model_selection,
+    new_session_id, normalize_paste,
     now_epoch_ms, resolve_active_provider_id, rewind, settled_turn_summary, str_width,
     subagent_runs_from_runtime, task_center, turn_usage_totals_from_snapshot,
     vertical_cursor_target,
@@ -630,9 +629,14 @@ pub struct TuiState {
     pub model_list: Vec<ModelItem>,
     pub selected_model_index: usize,
     /// Ctrl+D 默认模型 / Ctrl+F 优选列表（磁盘持久化，独立于 providers.json 契约）。
+    pub default_provider_id: Option<String>,
     pub default_model_id: Option<String>,
     pub preferred_model_ids: Vec<String>,
     pub delegation_pool: Vec<String>,
+    /// 模型面板当前视图筛选（全部 / 优选 / 智选跨提供商总览）。
+    pub model_panel_filter: ModelPanelFilter,
+    /// 跨提供商智选模型快照（打开面板或修改智选/等级时更新，渲染期零读盘）。
+    pub smart_route_items: Vec<ModelItem>,
     /// `/models` 面板 `w` 打开的上下文窗口编辑器状态（`None` = 编辑器未打开）。
     /// 缓冲与错误都放在这里（不借用 Composer），避免编辑窗口时吞掉用户草稿。
     pub model_window_edit: Option<ModelWindowEditState>,
@@ -863,9 +867,12 @@ impl Default for TuiState {
             model_list: Vec::new(),
             selected_model_index: 0,
             // 磁盘偏好由 run_tui 启动时加载并覆盖（Default 不做 IO，保证测试与快照可复现）。
+            default_provider_id: None,
             default_model_id: None,
             preferred_model_ids: Vec::new(),
             delegation_pool: Vec::new(),
+            model_panel_filter: ModelPanelFilter::All,
+            smart_route_items: Vec::new(),
             model_window_edit: None,
             reasoning_effort: None,
             selected_reasoning_effort_index: 0,
@@ -1789,51 +1796,6 @@ impl TuiState {
         } else {
             None
         }
-    }
-
-    pub fn open_model_selector(&mut self, list: Vec<ModelItem>) {
-        self.model_list = list;
-        // 每次打开都与磁盘 providers.json 对齐（单一真源）。
-        let view = self.registry_store().load_view();
-        crate::sync_model_preferences_from_view(self, &view);
-        self.selected_model_index = self
-            .default_model_id
-            .as_ref()
-            .and_then(|id| model_panel_index_of(self, id))
-            .unwrap_or(0);
-        // 覆盖层：进入前模式入栈，关闭时按栈恢复（PlanMode 等非 Normal 模式不被静默丢弃）。
-        self.begin_overlay(InteractionMode::SelectingModel);
-    }
-
-    pub fn cancel_model_selector(&mut self) {
-        self.end_overlay();
-        self.model_list.clear();
-    }
-
-    pub fn next_model(&mut self) {
-        let total = model_panel_len(self);
-        if total > 0 && self.selected_model_index + 1 < total {
-            self.selected_model_index += 1;
-        }
-    }
-
-    pub fn prev_model(&mut self) {
-        if self.selected_model_index > 0 {
-            self.selected_model_index -= 1;
-        }
-    }
-
-    pub fn select_current_model(&mut self) {
-        if let Some(m) = model_panel_item_at(self, self.selected_model_index) {
-            self.model.clone_from(&m.id);
-            self.status_text = format!("Switched model to {}", m.name);
-            // 契约 §1.2 / A1：落盘失败则不写会话级状态，避免「本次生效、重启回退」自相矛盾。
-            if persist_selected_model(self, &m.id) {
-                publish_session_model_selection(self, &m.id);
-            }
-        }
-        // 覆盖层退出必须按栈恢复（不能硬写 Normal，否则会丢掉 PlanMode）。
-        self.end_overlay();
     }
 
     /// 底面行右槽的思考档位标签：直接输出 provider 契约里的英文档位（`low`/`medium`/`high`/`max`），

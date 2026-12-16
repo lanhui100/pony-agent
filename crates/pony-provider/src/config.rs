@@ -24,7 +24,7 @@ pub use capabilities::{
 };
 pub use capabilities::{undeclared_model_capabilities, CAPABILITY_CATALOG};
 pub use gateway_defaults::{gateway_api_key_from_env_or_legacy_config, gateway_fallback_selection};
-pub use pony_protocol::delegation::{ModelCapabilityTag, ModelTier};
+pub use pony_protocol::delegation::{infer_model_tier, normalize_model_note, ModelCapabilityTag, ModelTier, MODEL_NOTE_MAX_CHARS};
 
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
 const LEGACY_DEFAULT_MAX_OUTPUT_TOKENS: u32 = 1200;
@@ -336,6 +336,13 @@ pub struct ProviderModelConfig {
         deserialize_with = "pony_protocol::delegation::deserialize_option_model_tier_lenient"
     )]
     pub tier: Option<ModelTier>,
+    /// 用户填写的模型简短备注（单行、上限 60 字符），注入智选上下文供主模型参考。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "pony_protocol::delegation::deserialize_option_model_note_lenient"
+    )]
+    pub note: Option<String>,
     /// 整段缺席 ⇒ [`undeclared_model_capabilities`]（窗口未声明，交给预设补缺）。
     #[serde(default = "undeclared_model_capabilities")]
     pub capabilities: ProviderModelCapabilities,
@@ -1583,6 +1590,7 @@ fn normalize_storage(mut storage: ProviderRegistryStorage) -> ProviderRegistrySt
                 protocol: Some(provider.protocol.clone()),
                 base_url: None,
                 tier: None,
+                note: None,
                 capabilities: default_model_capabilities(
                     &provider.protocol,
                     default_model(&provider.protocol),
@@ -2343,6 +2351,7 @@ mod tests {
                     protocol: Some(ProviderProtocol::OpenAiCompletions),
                     base_url: None,
                     tier: None,
+                    note: None,
                     capabilities: ProviderModelCapabilities::default(),
                 }],
                 supported_protocols: vec![ProviderProtocol::OpenAiCompletions],
@@ -2394,6 +2403,7 @@ mod tests {
                         protocol: Some(ProviderProtocol::OpenAiCompletions),
                         base_url: None,
                         tier: None,
+                        note: None,
                         capabilities: ProviderModelCapabilities::default(),
                     },
                     ProviderModelConfig {
@@ -2408,6 +2418,7 @@ mod tests {
                         protocol: Some(ProviderProtocol::OpenAiCompletions),
                         base_url: None,
                         tier: None,
+                        note: None,
                         capabilities: ProviderModelCapabilities::default(),
                     },
                 ],
@@ -2592,6 +2603,7 @@ mod tests {
                         protocol: None,
                         base_url: None,
                         tier: None,
+                        note: None,
                         capabilities: ProviderModelCapabilities::default(),
                     },
                     ProviderModelConfig {
@@ -2606,6 +2618,7 @@ mod tests {
                         protocol: Some(ProviderProtocol::AnthropicMessages),
                         base_url: Some("  https://override.example/  ".to_string()),
                         tier: None,
+                        note: None,
                         capabilities: ProviderModelCapabilities::default(),
                     },
                     ProviderModelConfig {
@@ -2620,6 +2633,7 @@ mod tests {
                         protocol: Some(ProviderProtocol::OpenAiResponses),
                         base_url: None,
                         tier: None,
+                        note: None,
                         capabilities: ProviderModelCapabilities::default(),
                     },
                     ProviderModelConfig {
@@ -2634,6 +2648,7 @@ mod tests {
                         protocol: Some(ProviderProtocol::OpenAiCompletions),
                         base_url: None,
                         tier: None,
+                        note: None,
                         capabilities: ProviderModelCapabilities::default(),
                     },
                 ],
@@ -2721,6 +2736,7 @@ mod tests {
                     protocol: Some(ProviderProtocol::AnthropicMessages),
                     base_url: None,
                     tier: None,
+                    note: None,
                     capabilities: ProviderModelCapabilities::default(),
                 }],
                 supported_protocols: vec![ProviderProtocol::OpenAiCompletions],

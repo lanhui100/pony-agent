@@ -1,5 +1,6 @@
 //! TUI 渲染子系统入口（Wave B：从 `tui.rs` 外移）。
 
+use crate::ModelPanelFilter;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
@@ -867,92 +868,7 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     }
 
     if state.mode == InteractionMode::SelectingModel {
-        // Ctrl+F 优选项整体前置于列表之上，并参与统一导航（ADR 0100）：
-        // 索引空间 = 优选栏行数 + 全部模型行数，高亮 / 确认 / 快捷键共用 model_panel_item_at 映射。
-        let preferred_items = model_preferred_items(state);
-        let pref_count = preferred_items.len();
-        let total = pref_count + state.model_list.len();
-        let shown = state.model_list.len().min(12.min(max_rows)).max(1);
-        let selected = state
-            .selected_model_index
-            .min(total.saturating_sub(1));
-        // 选中落在优选栏时全部模型窗口回顶；否则按偏移锚定滚动窗口。
-        let (start, end) = panel_window(
-            state.model_list.len(),
-            selected.saturating_sub(pref_count),
-            shown,
-        );
-        let pool_count = state.delegation_pool.len();
-        let pool_suffix = if pool_count > 0 {
-            format!(" · 委派池 {pool_count}")
-        } else {
-            String::new()
-        };
-        let title = if total > shown {
-            format!(
-                "模型 · {}/{} · 优选 {}{}",
-                selected + 1,
-                total,
-                state.preferred_model_ids.len(),
-                pool_suffix
-            )
-        } else {
-            format!(
-                "模型 · 优选 {}{}",
-                state.preferred_model_ids.len(),
-                pool_suffix
-            )
-        };
-        // 优选 caption + 优选行 + 1 行分区间距 + 全部模型 caption。
-        let pref_rows = if preferred_items.is_empty() {
-            0
-        } else {
-            preferred_items.len() + 3
-        };
-        let rect = panel_rect(88, u16::try_from(shown + pref_rows).unwrap_or(u16::MAX).saturating_add(4));
-        let body = draw_panel(
-            f,
-            rect,
-            &title,
-            "↑↓ · ↵ 确认 · ⌃D 默认 · ⌃F 优选 · ⌃P 委派池 · w 能力 · r 刷新 · Esc",
-        );
-        let inner_w = usize::from(body.width);
-        let mut lines_out: Vec<Line<'static>> = Vec::new();
-        if !preferred_items.is_empty() {
-            lines_out.push(Line::from(Span::styled(" 优选", faint())));
-            for (idx, item) in preferred_items.iter().enumerate() {
-                lines_out.push(list_row(
-                    idx == selected,
-                    &model_display_name(item),
-                    &model_badges(state, item),
-                    inner_w,
-                ));
-            }
-            // 优选栏与全部模型之间留 1 行页面底色间距（ADR 0100）。
-            lines_out.push(Line::from(""));
-            lines_out.push(Line::from(Span::styled(" 全部模型", faint())));
-        }
-        if state.model_list.is_empty() {
-            lines_out.push(Line::from(Span::styled(
-                "  当前提供商没有可用模型",
-                faint(),
-            )));
-        } else {
-            for (idx, item) in state.model_list.iter().enumerate().take(end).skip(start) {
-                let selected_row = pref_count + idx == selected;
-                let right = model_badges(state, item);
-                lines_out.push(list_row(
-                    selected_row,
-                    &model_display_name(item),
-                    &right,
-                    inner_w,
-                ));
-            }
-        }
-        f.render_widget(
-            Paragraph::new(lines_out).style(Style::default().bg(theme::SURFACE)),
-            body,
-        );
+        render_model_selector_panel(f, state, max_rows, &panel_rect);
     }
 
     if state.mode == InteractionMode::SelectingReasoningEffort {
@@ -1079,4 +995,219 @@ fn running_status_icon(state: &TuiState, text: &str) -> &'static str {
     } else {
         mode_status_icon(&state.runtime_mode, state.spinner_tick)
     }
+}
+
+fn render_model_selector_panel(
+    f: &mut Frame<'_>,
+    state: &TuiState,
+    max_rows: usize,
+    panel_rect: &dyn Fn(u16, u16) -> Rect,
+) {
+        let filter = state.model_panel_filter;
+        let preferred_items = model_preferred_items(state);
+        let pref_count = preferred_items.len();
+        let pool_count = state.smart_route_items.len();
+        let total = crate::model_panel_len(state);
+        let selected = state.selected_model_index.min(total.saturating_sub(1));
+
+        let view_label = match filter {
+            ModelPanelFilter::All => "全部",
+            ModelPanelFilter::Preferred => "仅看优选",
+            ModelPanelFilter::SmartRoute => "智选总览",
+        };
+        let pool_suffix = if pool_count > 0 {
+            format!(" · 智选 {pool_count}")
+        } else {
+            String::new()
+        };
+        let title = if total > 0 {
+            format!(
+                "模型 · {view_label} {}/{} · 优选 {}{}",
+                selected + 1,
+                total,
+                state.preferred_model_ids.len(),
+                pool_suffix
+            )
+        } else {
+            format!(
+                "模型 · {view_label} · 优选 {}{}",
+                state.preferred_model_ids.len(),
+                pool_suffix
+            )
+        };
+
+        let tab_bar = model_selector_tab_bar(filter, pref_count, state.smart_route_items.len());
+
+        let list_len = match filter {
+            ModelPanelFilter::All => state.model_list.len(),
+            ModelPanelFilter::Preferred => pref_count,
+            ModelPanelFilter::SmartRoute => state.smart_route_items.len(),
+        };
+        let shown = list_len.min(12.min(max_rows.saturating_sub(2))).max(1);
+        let extra_rows = match filter {
+            ModelPanelFilter::All if !preferred_items.is_empty() => preferred_items.len() + 5,
+            _ => 2,
+        };
+        let rect = panel_rect(
+            96,
+            u16::try_from(shown + extra_rows)
+                .unwrap_or(u16::MAX)
+                .saturating_add(4),
+        );
+        let body = draw_panel(
+            f,
+            rect,
+            &title,
+            "↑↓ · ↵ 确认 · t 等级 · ⌃P 智选 · ⌃D 默认 · ⌃F 优选 · w 能力 · Esc",
+        );
+        let inner_w = usize::from(body.width);
+        let mut lines_out: Vec<Line<'static>> = vec![tab_bar, Line::from("")];
+
+        match filter {
+            ModelPanelFilter::All => {
+                let (start, end) = panel_window(
+                    state.model_list.len(),
+                    selected.saturating_sub(pref_count),
+                    shown,
+                );
+                if !preferred_items.is_empty() {
+                    lines_out.push(Line::from(Span::styled(" 优选", faint())));
+                    for (idx, item) in preferred_items.iter().enumerate() {
+                        lines_out.push(panels::model_list_row(
+                            panels::ModelRowRenderOpts {
+                                selected: idx == selected,
+                                show_provider: false,
+                            },
+                            state,
+                            item,
+                            inner_w,
+                        ));
+                    }
+                    lines_out.push(Line::from(""));
+                    lines_out.push(Line::from(Span::styled(" 全部模型", faint())));
+                }
+                if state.model_list.is_empty() {
+                    lines_out.push(Line::from(Span::styled(
+                        "  当前提供商没有可用模型",
+                        faint(),
+                    )));
+                } else {
+                    for (idx, item) in state.model_list.iter().enumerate().take(end).skip(start) {
+                        lines_out.push(panels::model_list_row(
+                            panels::ModelRowRenderOpts {
+                                selected: pref_count + idx == selected,
+                                show_provider: false,
+                            },
+                            state,
+                            item,
+                            inner_w,
+                        ));
+                    }
+                }
+            }
+            ModelPanelFilter::Preferred => {
+                let (start, end) = panel_window(pref_count, selected, shown);
+                if preferred_items.is_empty() {
+                    lines_out.push(Line::from(Span::styled(
+                        "  暂无优选模型（在全部视图按 Ctrl+F 加入）",
+                        faint(),
+                    )));
+                } else {
+                    for (idx, item) in preferred_items.iter().enumerate().take(end).skip(start) {
+                        lines_out.push(panels::model_list_row(
+                            panels::ModelRowRenderOpts {
+                                selected: idx == selected,
+                                show_provider: false,
+                            },
+                            state,
+                            item,
+                            inner_w,
+                        ));
+                    }
+                }
+            }
+            ModelPanelFilter::SmartRoute => {
+                let (start, end) = panel_window(state.smart_route_items.len(), selected, shown);
+                if state.smart_route_items.is_empty() {
+                    lines_out.push(Line::from(Span::styled(
+                        "  尚未配置智选模型（在全部视图按 Ctrl+P 加入，支持跨提供商组合）",
+                        faint(),
+                    )));
+                } else {
+                    for (idx, item) in state
+                        .smart_route_items
+                        .iter()
+                        .enumerate()
+                        .take(end)
+                        .skip(start)
+                    {
+                        lines_out.push(panels::model_list_row(
+                            panels::ModelRowRenderOpts {
+                                selected: idx == selected,
+                                show_provider: true,
+                            },
+                            state,
+                            item,
+                            inner_w,
+                        ));
+                    }
+                }
+            }
+        }
+        f.render_widget(
+            Paragraph::new(lines_out).style(Style::default().bg(theme::SURFACE)),
+            body,
+        );
+}
+
+fn model_selector_tab_bar(
+    filter: ModelPanelFilter,
+    pref_count: usize,
+    smart_count: usize,
+) -> Line<'static> {
+    let active_tab_style = Style::default()
+        .fg(theme::ACCENT)
+        .add_modifier(Modifier::BOLD);
+    Line::from(vec![
+        Span::raw(" "),
+        Span::styled(
+            if filter == ModelPanelFilter::All {
+                "[全部]"
+            } else {
+                " 全部 "
+            },
+            if filter == ModelPanelFilter::All {
+                active_tab_style
+            } else {
+                faint()
+            },
+        ),
+        Span::raw("  "),
+        Span::styled(
+            if filter == ModelPanelFilter::Preferred {
+                format!("[优选 {pref_count}]")
+            } else {
+                format!(" 优选 {pref_count} ")
+            },
+            if filter == ModelPanelFilter::Preferred {
+                active_tab_style
+            } else {
+                faint()
+            },
+        ),
+        Span::raw("  "),
+        Span::styled(
+            if filter == ModelPanelFilter::SmartRoute {
+                format!("[智选 {smart_count}]")
+            } else {
+                format!(" 智选 {smart_count} ")
+            },
+            if filter == ModelPanelFilter::SmartRoute {
+                active_tab_style
+            } else {
+                faint()
+            },
+        ),
+        Span::styled("   (Tab 切视图 · r 刷新)", faint()),
+    ])
 }

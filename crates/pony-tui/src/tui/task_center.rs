@@ -552,27 +552,41 @@ fn teammate_status_visual(
     {
         (GLYPH_CHECK, "已完成", style_ink_soft())
     } else if entry.status.eq_ignore_ascii_case("inactive") {
-        ("○", "未激活", style_faint())
+        ("○", "空闲", style_faint())
     } else {
-        ("○", "空闲", style_muted())
+        ("○", "排队中", style_muted())
     }
 }
 
-fn agents_rows(state: &TuiState) -> Vec<Row> {
+/// 在 Agents 布局里开一个新分区：前面已有内容时先垫一空行（分区间距），再放分区标题。
+///
+/// 间距是**阅读必需**而不是装饰：三块内容（队友 / 子智能体 / ACP 委派）紧贴时读起来像
+/// 一整张表，用户分不清「这行是队友还是子智能体」。空行不占可选槽位（`None`）。
+fn push_agent_section(out: &mut Vec<(Row, Option<usize>)>, title: &str) {
+    if !out.is_empty() {
+        out.push((gap_row(), None));
+    }
+    out.push((simple_row(title, style_muted()), None));
+}
+
+/// Agents 页签的**唯一布局真值源**：逻辑行 + 该行对应的可选条目下标。
+///
+/// 渲染（[`agents_rows`]）、鼠标命中表（[`row_pick_indices`]）与 `↑↓` 定位
+/// （[`agents_selected_row`]）三处全部从本函数派生。此前三处各自复刻「分区标题 / 可选槽位 /
+/// 空行」的规则，任何一次布局调整（例如给分区之间补间距）都会让「鼠标点第 N 行」与
+/// 「↑↓ 选第 N 项」错位到别的行上。
+fn agents_layout(state: &TuiState) -> Vec<(Row, Option<usize>)> {
     let selected = state
         .task_center
         .as_ref()
         .map(|center| center.selected_index);
     let current_session_id = state.session_id.as_str();
-    let mut rows: Vec<Row> = Vec::new();
+    let mut out: Vec<(Row, Option<usize>)> = Vec::new();
     let mut pick_index = 0usize;
     if state.return_session_id.is_some() {
         let selection = RowSelection::from_match(selected, pick_index);
+        out.push((return_to_main_row(selection), Some(pick_index)));
         pick_index += 1;
-        rows.push(return_to_main_row(selection));
-        if has_non_main_agent_sections(state) {
-            rows.push(gap_row());
-        }
     }
     if let Some(roster) = state.agent_roster_state.as_ref() {
         let teammates: Vec<&AgentRosterEntry> = roster
@@ -581,66 +595,74 @@ fn agents_rows(state: &TuiState) -> Vec<Row> {
             .filter(|entry| entry.target != "lead")
             .collect();
         if !teammates.is_empty() {
-            rows.push(simple_row("队友", style_muted()));
+            push_agent_section(&mut out, "队友");
             for entry in teammates {
                 // 只有「能进入」的行才占用一个可选槽位（顺序与 `agent_picks` 一致）。
-                let selection = if entry.session_id.is_some() {
-                    let selection = RowSelection::from_match(selected, pick_index);
+                let pick = if entry.session_id.is_some() {
+                    let index = pick_index;
                     pick_index += 1;
-                    selection
+                    Some(index)
                 } else {
-                    RowSelection::Unselected
+                    None
                 };
-                rows.push(teammate_row(
-                    entry,
-                    selection,
-                    current_session_id,
-                    state.spinner_tick,
+                let selection = pick.map_or(RowSelection::Unselected, |index| {
+                    RowSelection::from_match(selected, index)
+                });
+                out.push((
+                    teammate_row(entry, selection, current_session_id, state.spinner_tick),
+                    pick,
                 ));
             }
         }
     }
     if !state.subagent_runs.is_empty() {
-        rows.push(simple_row("子智能体", style_muted()));
+        push_agent_section(&mut out, "子智能体");
         for run in &state.subagent_runs {
-            let selection = RowSelection::from_match(selected, pick_index);
+            let index = pick_index;
             pick_index += 1;
-            rows.push(subagent_row(
-                run,
-                selection,
-                current_session_id,
-                state.spinner_tick,
+            let selection = RowSelection::from_match(selected, index);
+            out.push((
+                subagent_row(run, selection, current_session_id, state.spinner_tick),
+                Some(index),
             ));
         }
     }
     if !state.acp_delegates.is_empty() {
-        rows.push(simple_row("ACP 委派 · 外部进程", style_muted()));
+        push_agent_section(&mut out, "ACP 委派 · 外部进程");
         for delegate in &state.acp_delegates {
-            rows.push(acp_row(delegate, state.spinner_tick));
+            out.push((acp_row(delegate, state.spinner_tick), None));
         }
     }
     // 历史兜底：live 三源（非 lead 名册 / 子智能体运行表 / ACP 活跃注册表）**全空**时才补历史分区。
     // 为什么不与 live 并列：历史行不可选中（子会话不保证仍能加载），混进 live 列表会让同一
     // 子会话出现两次，且行焦点要跨过一串「按了没反应」的行。
     if let Some(history) = history_agent_section(state) {
-        if !rows.is_empty() {
-            rows.push(gap_row());
+        if !out.is_empty() {
+            out.push((gap_row(), None));
         }
-        rows.extend(history);
+        out.extend(history.into_iter().map(|row| (row, None)));
     }
-    if rows.is_empty() {
-        return vec![simple_row("当前没有子智能体", style_faint())];
+    if out.is_empty() {
+        return vec![(simple_row("当前没有子智能体", style_faint()), None)];
     }
     if pick_index > 0 {
-        rows.push(gap_row());
+        out.push((gap_row(), None));
         let hint = if state.is_streaming || state.turn_in_flight {
             AGENTS_STREAMING_HINT
         } else {
             AGENTS_HINT
         };
-        rows.push(simple_row(hint, style_faint()));
+        out.push((simple_row(hint, style_faint()), None));
     }
-    rows
+    out
+}
+
+/// Agents 页签的逻辑行（渲染用；口径与 [`agents_layout`] 同源）。
+fn agents_rows(state: &TuiState) -> Vec<Row> {
+    agents_layout(state)
+        .into_iter()
+        .map(|(row, _pick)| row)
+        .collect()
 }
 
 /// Agents 页签历史兜底分区的**唯一判据**：live 三源全空 + 快照有 agent 条目 ⇒ `Some(rows)`。
@@ -734,6 +756,18 @@ fn history_acp_row(delegate: &AcpDelegateRow) -> Row {
     ]
 }
 
+/// `spawn_teammate` 未显式指定 `role` 时后端填的占位角色（真值源：
+/// `pony_agent_core::agent::orchestration::register_teammate` 的
+/// `role.unwrap_or_else(|| "teammate")`）。它不携带分工信息，上屏只会变成
+/// 「名字（teammate）」这种同义反复。
+const DEFAULT_TEAMMATE_ROLE: &str = "teammate";
+
+/// 队友行尾的角色徽标：空白与默认占位角色一律返回 `None`（不上屏）。
+fn meaningful_teammate_role(role: &str) -> Option<&str> {
+    let role = role.trim();
+    (!role.is_empty() && !role.eq_ignore_ascii_case(DEFAULT_TEAMMATE_ROLE)).then_some(role)
+}
+
 fn teammate_row(
     entry: &AgentRosterEntry,
     selection: RowSelection,
@@ -745,8 +779,10 @@ fn teammate_row(
         Span::styled(glyph, status_style),
         Span::raw(" "),
         Span::styled(entry.name.clone(), select_body_style(selection)),
-        Span::styled(format!("（{}）", entry.role), style_muted()),
     ];
+    if let Some(role) = meaningful_teammate_role(&entry.role) {
+        row.push(Span::styled(format!("（{role}）"), style_muted()));
+    }
     if entry.session_id.as_deref() == Some(current_session_id) {
         row.push(Span::styled(" [当前]", style_accent()));
     }
@@ -844,7 +880,7 @@ fn select_body_style(selection: RowSelection) -> Style {
 /// 给选中显示行铺满整行 `SURFACE_SEL` 底色（含左侧 `RAIL` 缩进与行尾补齐空格，零横向抖动）。
 ///
 /// 在 `SURFACE_SEL` 底色上把极弱前景色 `theme::GHOST` 自动提亮至 `theme::MUTED`，保证选中行内
-/// 快捷键提示、耗时与「未激活」状态仍清晰可读。
+/// 快捷键提示、耗时与「空闲」状态仍清晰可读。
 fn highlight_selected_line(line: Line<'static>, width: usize) -> Line<'static> {
     let current_width = line.width();
     let mut spans: Vec<Span<'static>> = line
@@ -992,48 +1028,9 @@ fn selected_row_index(state: &TuiState) -> Option<usize> {
 
 /// Agents 页签：第 N 个可选条目对应的逻辑行下标。
 fn agents_selected_row(state: &TuiState, selected: usize) -> Option<usize> {
-    let mut pick_index = 0usize;
-    let mut row_index = 0usize;
-    if state.return_session_id.is_some() {
-        if pick_index == selected {
-            return Some(row_index);
-        }
-        pick_index += 1;
-        row_index += 1;
-        if has_non_main_agent_sections(state) {
-            row_index += 1; // gap_row
-        }
-    }
-    if let Some(roster) = state.agent_roster_state.as_ref() {
-        let teammates: Vec<&AgentRosterEntry> = roster
-            .entries
-            .iter()
-            .filter(|entry| entry.target != "lead")
-            .collect();
-        if !teammates.is_empty() {
-            row_index += 1; // 分区标题
-            for entry in teammates {
-                if entry.session_id.is_some() {
-                    if pick_index == selected {
-                        return Some(row_index);
-                    }
-                    pick_index += 1;
-                }
-                row_index += 1;
-            }
-        }
-    }
-    if !state.subagent_runs.is_empty() {
-        row_index += 1; // 分区标题
-        for _run in &state.subagent_runs {
-            if pick_index == selected {
-                return Some(row_index);
-            }
-            pick_index += 1;
-            row_index += 1;
-        }
-    }
-    None
+    agents_layout(state)
+        .into_iter()
+        .position(|(_row, pick)| pick == Some(selected))
 }
 
 /// Jobs 页签：第 N 条作业对应的逻辑行下标（首行是统计行）。
@@ -1116,65 +1113,10 @@ fn row_pick_indices(state: &TuiState) -> Vec<Option<usize>> {
         return Vec::new();
     };
     match center.tab {
-        TaskCenterTab::Agents => {
-            let mut out = Vec::new();
-            let mut pick_index = 0usize;
-            if state.return_session_id.is_some() {
-                out.push(Some(pick_index));
-                pick_index += 1;
-                if has_non_main_agent_sections(state) {
-                    out.push(None); // gap_row
-                }
-            }
-            if let Some(roster) = state.agent_roster_state.as_ref() {
-                let teammates: Vec<&AgentRosterEntry> = roster
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.target != "lead")
-                    .collect();
-                if !teammates.is_empty() {
-                    out.push(None); // 分区标题
-                    for entry in teammates {
-                        if entry.session_id.is_some() {
-                            out.push(Some(pick_index));
-                            pick_index += 1;
-                        } else {
-                            out.push(None);
-                        }
-                    }
-                }
-            }
-            if !state.subagent_runs.is_empty() {
-                out.push(None); // 分区标题
-                for _run in &state.subagent_runs {
-                    out.push(Some(pick_index));
-                    pick_index += 1;
-                }
-            }
-            if !state.acp_delegates.is_empty() {
-                out.push(None); // 分区标题
-                for _delegate in &state.acp_delegates {
-                    out.push(None);
-                }
-            }
-            if let Some(history) = history_agent_section(state) {
-                // 与 `agents_rows` 的历史分区逐行同口径：gap + 分区标题 + 行全是 `None`。
-                // 漏掉这些 `None` 会让「鼠标点第 N 行」与「↑↓ 选第 N 项」错位到 live 行上。
-                if !out.is_empty() {
-                    out.push(None); // gap_row
-                }
-                for _row in history {
-                    out.push(None);
-                }
-            }
-            if out.is_empty() {
-                out.push(None);
-            } else if pick_index > 0 {
-                out.push(None);
-                out.push(None);
-            }
-            out
-        }
+        TaskCenterTab::Agents => agents_layout(state)
+            .into_iter()
+            .map(|(_row, pick)| pick)
+            .collect(),
         TaskCenterTab::Jobs => {
             let Some(view) = state.jobs_state.as_ref() else {
                 return history_jobs_picks(state).unwrap_or_else(|| vec![None]);

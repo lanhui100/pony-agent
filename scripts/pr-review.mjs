@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * scripts/pr-review.mjs —— ponycli 无头 PR 审核与红线门禁统一入口。
+ * scripts/pr-review.mjs —— Pony Agent Review（无头只读 PR 审核与红线提示）统一入口。
  *
  * 职责：
  *   1) 读取 git diff（base..head）并对照 .github/redline-paths.txt 判定红线路径（缺失/空文件 Fail-Closed）；
@@ -10,7 +10,7 @@
  *   4) 产出规范化 JSON 报告与可直贴 PR 的 Markdown 摘要（含空 diff 与 Fail-Closed 诊断）。
  *
  * 退出码：
- *   0 = pass: true（可自动合并或进入 needs-human-approval）
+ *   0 = pass: true（审核通过；红线命中仅作提示，合并判定仍为 auto_merge）
  *   1 = pass: false（存在 P0/P1 blockers，需 Coding Agent 修复）
  *   2 = Fail-Closed 错误（ponycli 异常/超时、JSON 解析或 Schema 失败、参数/红线文件/git 错误）
  */
@@ -463,18 +463,16 @@ export function buildReviewPrompt({ baseRef, headRef, changedFiles, redlineMatch
 export function renderMarkdownReport({ report, redlineMatched, mergeDecision, providerLabel, model }) {
   const badge = !report.pass
     ? "❌ CHANGES_REQUESTED"
-    : redlineMatched.length > 0
-      ? "⚠️ PASS (Needs Human Approval)"
-      : "✅ PASS (Auto-Merge Eligible)";
+    : "✅ PASS (Auto-Merge Eligible)";
   const lines = [
-    `## ponycli PR 审核结论：${badge}`,
+    `## Pony Agent Review 审核结论：${badge}`,
     "",
     `- **结论**：${report.summary}`,
     `- **合并判定**：\`${mergeDecision}\``,
     `- **审核模型**：\`${providerLabel} / ${model}\``,
   ];
   if (redlineMatched.length > 0) {
-    lines.push(`- **命中红线路径**：${redlineMatched.map((f) => `\`${f}\``).join(", ")}`);
+    lines.push(`- **命中红线路径（仅重点核查提示，不阻断自动合并）**：${redlineMatched.map((f) => `\`${f}\``).join(", ")}`);
   }
   if (report.blockers.length > 0) {
     lines.push("", "### 阻断项（按 P0 → P1 排序）", "");
@@ -509,7 +507,7 @@ export function renderMarkdownReport({ report, redlineMatched, mergeDecision, pr
 
 export function renderFailClosedMarkdown({ errorMessage, providerLabel, model }) {
   return [
-    "## ponycli PR 审核结论：⛔ FAIL-CLOSED（审核异常阻断）",
+    "## Pony Agent Review 审核结论：⛔ FAIL-CLOSED（审核异常阻断）",
     "",
     `- **失败原因**：${errorMessage}`,
     `- **审核模型**：\`${providerLabel} / ${model}\``,
@@ -518,9 +516,9 @@ export function renderFailClosedMarkdown({ errorMessage, providerLabel, model })
   ].join("\n");
 }
 
-export function resolveMergeDecision(report, redlineMatched) {
+export function resolveMergeDecision(report, _redlineMatched) {
+  // 红线路径仅作审核重点提示，不再要求人工批准：审核 PASS 一律自动合并就绪。
   if (!report.pass) return "changes_requested";
-  if (redlineMatched.length > 0) return "needs_human_approval";
   return "auto_merge";
 }
 

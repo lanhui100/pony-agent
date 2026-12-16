@@ -60,8 +60,10 @@ export type ProviderModelIdentity = {
   protocol?: ProviderProtocol | null;
   /** 模型级 Base URL 覆盖；空串/空白在规范化时折叠为 null（= 继承提供商解析值）。 */
   baseUrl?: string | null;
-  /** 模型能力/智能等级（最多 3 级：light | standard | advanced）；缺席/null 表示未分级。 */
+  /** 模型能力/智能等级（最多 3 级：light | standard | advanced）；缺席/null 表示按预设自动推断（未命中时未分级）。 */
   tier?: ProviderModelTier | null;
+  /** 用户填写的模型简短备注（单行、上限 60 字符），注入智选上下文供主模型参考。 */
+  note?: string | null;
 };
 
 export type ProviderModelConfig = ProviderModelIdentity &
@@ -105,7 +107,7 @@ export type ProviderRegistry = {
   failoverProviderIds?: string[];
   /** 优选模型 id 列表（与 TUI Ctrl+F 共享 providers.json 单一真源）。 */
   preferredModelIds?: string[];
-  /** Lead 委派子智能体/队友允许选用的模型委派池（与 TUI Ctrl+P 共享 providers.json 单一真源）。 */
+  /** Lead 智选（Smart Route）允许为子智能体/队友选用的模型列表（与 TUI Ctrl+P 共享 providers.json 单一真源）。 */
   delegationPool?: string[];
 };
 

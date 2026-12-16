@@ -54,17 +54,47 @@ pub struct ProviderItem {
     pub base_url: String,
 }
 
+/// 模型面板视图筛选标签（`Tab` 键循环切换）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModelPanelFilter {
+    #[default]
+    All,
+    Preferred,
+    SmartRoute,
+}
+
+impl ModelPanelFilter {
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::All => Self::Preferred,
+            Self::Preferred => Self::SmartRoute,
+            Self::SmartRoute => Self::All,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelItem {
     pub id: String,
     pub name: String,
+    /// 线上模型名（请求体里的 `model` 字段），用于智选池多口径匹配。
+    pub model: String,
+    /// 所属提供商 ID（跨提供商智选总览与快捷键落盘使用）。
+    pub provider_id: String,
+    /// 所属提供商名称（跨提供商智选总览展示使用）。
+    pub provider_name: String,
     /// `providers.json` 里显式声明的上下文窗口（`None` = 未声明，跟随能力预设）。
     /// 与 `context_window_tokens` 必须分开：面板要能说清「这个数是我填的，还是预设补的」。
     pub declared_context_window: Option<u32>,
     /// 生效窗口（声明值 > 预设补缺）；渲染直接用它，不在每帧读盘。
     pub context_window_tokens: Option<u32>,
-    /// 模型分层等级（light / standard / advanced）；未分级时为 None。
+    /// `providers.json` 中显式声明的模型等级；`None` = 跟随预设推断。
+    pub declared_tier: Option<super::ModelTier>,
+    /// 生效模型分层等级（声明值优先，否则预设推断）；未分级时为 None。
     pub tier: Option<super::ModelTier>,
+    /// 用户填写的模型简短备注（≤60 字符）。
+    pub note: Option<String>,
 }
 
 impl ModelItem {
@@ -73,12 +103,18 @@ impl ModelItem {
     /// 供未接注册表的调用方与测试构造：窗口字段必须显式建模，但这里的「不知道」是合法状态
     /// （例如面板用空列表占位），不该逼每个调用方各写两个 `None`。
     pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        let id = id.into();
         Self {
-            id: id.into(),
+            model: id.clone(),
+            id,
             name: name.into(),
+            provider_id: String::new(),
+            provider_name: String::new(),
             declared_context_window: None,
             context_window_tokens: None,
+            declared_tier: None,
             tier: None,
+            note: None,
         }
     }
 }

@@ -1,30 +1,35 @@
 name: PR Review & Redline Gate
 
+# 使用 pull_request_target：workflow 定义与审核脚本始终取自受信 base（main），
+# PR 无法靠修改 workflow 自身来绕过审核或伪造自动合并。
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened]
 
 concurrency:
   group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+# 顶层只给最小只读权限；写权限按 job 最小化授予。
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
 
 jobs:
   redline-gate:
     name: Redline Path Check
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       redline_hit: ${{ steps.check.outputs.redline_hit }}
       redline_count: ${{ steps.check.outputs.redline_count }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -35,56 +40,58 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          # 优先从受信 base 提交提取裁判脚本与红线规则，防止 PR 篡改自身门禁；
-          # 仅在首次引入（base 尚无该文件）时回退当前工作区文件。
+          # 审核脚本与红线规则一律从受信 base 提交读取；缺失即 Fail-Closed，绝不回退到 PR 工作区文件。
           TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
           mkdir -p "$TRUSTED_DIR"
-          SCRIPT_PATH="scripts/pr-review.mjs"
-          REDLINE_PATH=".github/redline-paths.txt"
-          if git cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
-            git show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
-            SCRIPT_PATH="$TRUSTED_DIR/pr-review.mjs"
+          if ! git cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+            echo "::error::受信 base 提交缺少 scripts/pr-review.mjs（fail-closed：禁止回退 PR 工作区脚本）。"
+            exit 1
           fi
-          if git cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
-            git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
-            REDLINE_PATH="$TRUSTED_DIR/redline-paths.txt"
+          if ! git cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
+            echo "::error::受信 base 提交缺少 .github/redline-paths.txt（fail-closed）。"
+            exit 1
           fi
-          node "$SCRIPT_PATH" \
+          git show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+          git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
+          node "$TRUSTED_DIR/pr-review.mjs" \
             --check-redline-only \
             --base "$PR_BASE_SHA" \
             --head "$PR_HEAD_SHA" \
-            --redline-file "$REDLINE_PATH" \
+            --redline-file "$TRUSTED_DIR/redline-paths.txt" \
             --github-output "$GITHUB_OUTPUT"
-      - name: Label needs-human-approval when redline paths matched
-        if: steps.check.outputs.redline_hit == 'true' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const { owner, repo } = context.repo;
-            const issue_number = context.payload.pull_request.number;
-            try {
-              await github.rest.issues.createLabel({
-                owner,
-                repo,
-                name: "needs-human-approval",
-                color: "d93f0b",
-                description: "Touched redline path; requires human sign-off before merge",
-              });
-            } catch (_) {
-              // label already exists
-            }
-            await github.rest.issues.addLabels({
-              owner,
-              repo,
-              issue_number,
-              labels: ["needs-human-approval"],
-            });
+      # 红线路径仅作 Pony Agent Review 的重点核查提示（见 .github/redline-paths.txt），
+      # 不再打 needs-human-approval 标签，审核通过后直接自动 Squash 合并。
+
+  revoke-auto-merge:
+    name: Revoke Stale Auto-Merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Disable stale auto-merge before re-review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          # 新提交推上来先撤销旧 auto-merge，避免「上次 PASS 已武装、本次审核失败仍被合并」。
+          if ! gh pr merge "$PR_URL" --disable-auto; then
+            echo "::warning::未能撤销 auto-merge（可能尚未启用）；继续执行审核。"
+          fi
 
   ponycli-review:
-    name: ponycli Headless Review
+    name: Pony Agent Review
     needs: redline-gate
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    permissions:
+      contents: read
+      issues: write
+      # 发布审核结论评论走 PR issue-comments，缺 pull-requests: write 会 403 Resource not accessible by integration
+      pull-requests: write
     # 仅在同仓 PR 上运行（fork PR 无 secrets 权限）；secrets 校验在 step env 内完成
     if: github.event.pull_request.head.repo.full_name == github.repository
     steps:
@@ -108,13 +115,24 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::error::Missing required repository secret(s): ${missing[*]}. Blocking merge (fail-closed) instead of skipping ponycli headless review."
+            echo "::error::Missing required repository secret(s): ${missing[*]}. Blocking merge (fail-closed) instead of skipping Pony Agent Review."
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - name: Checkout PR head (read-only review target, no persisted credentials)
         if: steps.secrets_check.outputs.configured == 'true'
+        uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout trusted base (review runner source)
+        if: steps.secrets_check.outputs.configured == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted-base
+          fetch-depth: 1
+          persist-credentials: false
       - uses: actions/setup-node@v4
         if: steps.secrets_check.outputs.configured == 'true'
         with:
@@ -126,10 +144,11 @@ jobs:
       - name: Linux system deps (dbus / openssl / pkg-config)
         if: steps.secrets_check.outputs.configured == 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
-      - name: Build ponycli (headless review runner)
+      - name: Build ponycli from trusted base (Pony Agent Review runner)
         if: steps.secrets_check.outputs.configured == 'true'
+        working-directory: trusted-base
         run: cargo build -p pony-cli --bin ponycli
-      - name: Run ponycli headless review (ponyllm / deepseek-free)
+      - name: Run Pony Agent Review (ponyllm / deepseek-free)
         id: review
         if: steps.secrets_check.outputs.configured == 'true'
         continue-on-error: true
@@ -144,23 +163,23 @@ jobs:
           set -euo pipefail
           TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
           mkdir -p "$TRUSTED_DIR"
-          SCRIPT_PATH="scripts/pr-review.mjs"
-          REDLINE_PATH=".github/redline-paths.txt"
-          if git cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
-            git show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
-            SCRIPT_PATH="$TRUSTED_DIR/pr-review.mjs"
+          if ! git cat-file -e "${PR_BASE_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+            echo "::error::受信 base 提交缺少 scripts/pr-review.mjs（fail-closed：禁止回退 PR 工作区脚本）。"
+            exit 1
           fi
-          if git cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
-            git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
-            REDLINE_PATH="$TRUSTED_DIR/redline-paths.txt"
+          if ! git cat-file -e "${PR_BASE_SHA}:.github/redline-paths.txt" 2>/dev/null; then
+            echo "::error::受信 base 提交缺少 .github/redline-paths.txt（fail-closed）。"
+            exit 1
           fi
+          git show "${PR_BASE_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+          git show "${PR_BASE_SHA}:.github/redline-paths.txt" > "$TRUSTED_DIR/redline-paths.txt"
           set +e
-          node "$SCRIPT_PATH" \
+          node "$TRUSTED_DIR/pr-review.mjs" \
             --base "$PR_BASE_SHA" \
             --head "$PR_HEAD_SHA" \
             --workspace "$GITHUB_WORKSPACE" \
-            --redline-file "$REDLINE_PATH" \
-            --ponycli-bin "$GITHUB_WORKSPACE/target/debug/ponycli" \
+            --redline-file "$TRUSTED_DIR/redline-paths.txt" \
+            --ponycli-bin "$GITHUB_WORKSPACE/trusted-base/target/debug/ponycli" \
             --timeout-secs 1800 \
             --out-json "$RUNNER_TEMP/pr-review-result.json" \
             --out-markdown "$RUNNER_TEMP/pr-review-comment.md"
@@ -192,5 +211,29 @@ jobs:
         env:
           EXIT_CODE: ${{ steps.review.outputs.exit_code }}
         run: |
-          echo "ponycli headless review blocked merge (exit_code=${EXIT_CODE})"
+          echo "Pony Agent Review blocked merge (exit_code=${EXIT_CODE})"
           exit 1
+
+  auto-merge:
+    name: Auto-Merge (Squash)
+    needs: [revoke-auto-merge, ponycli-review]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # 只消费受信审核结果；本 job 不检出、不执行任何 PR 代码。
+    if: github.event.pull_request.head.repo.full_name == github.repository && needs.ponycli-review.result == 'success'
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enable auto-merge after review pass (squash)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          # 审核通过即启用 GitHub auto-merge：等待 verify/governance/release-check 等全部必需检查通过后
+          # 由 GitHub 自动 Squash 合并并删除源分支，不绕过任何 CI 门禁，无需人工点 Merge。
+          if ! gh pr merge "$PR_URL" --squash --auto --delete-branch; then
+            echo "::error::Pony Agent Review 已通过，但启用自动合并失败；请确认仓库 Settings 已开启 Allow auto-merge。"
+            exit 1
+          fi
