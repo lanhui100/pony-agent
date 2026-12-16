@@ -117,6 +117,13 @@ export type SubSessionTarget = {
   kind: "subagent" | "teammate";
   /** 最近一次已知状态（running / completed / failed / ...），仅用于徽标展示。 */
   status: string;
+  /**
+   * 队友的稳定投递标识（`team_send_message.target`）。
+   *
+   * 为什么快照进来：发送资格不能绑在「团队名册里还能查到这名成员」上 —— 名册按宿主
+   * 会话作用域刷新，一旦作用域被重置（切换、面板重拉）名册会短暂为空，发送就会丢。
+   */
+  sendTarget?: string;
 };
 
 // ---------------------------------------------------------------------------

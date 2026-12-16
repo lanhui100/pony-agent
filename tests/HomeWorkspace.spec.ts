@@ -5749,6 +5749,24 @@ it.skip("renders message-level checkpoint actions only for non-latest assistant 
       }
     });
 
+    it("子会话视图下按 Enter 不得落到 submitTurn（P0 enter 分流）", async () => {
+      const runtimeStore = useRuntimeStore();
+      const submitSpy = vi.spyOn(runtimeStore, "submitTurn").mockResolvedValue(true);
+      runtimeStore.subSessionTarget = { ...subTarget };
+      runtimeStore.sessionId = subTarget.sessionId;
+      runtimeStore.setDraftMessage("这条不应被当作主会话提交");
+      const wrapper = mountWorkspace();
+      await nextTick();
+
+      const input = wrapper.find('[data-testid="workspace-composer-input"]');
+      expect(input.exists()).toBe(true);
+      await input.trigger("keydown", { key: "Enter" });
+      await nextTick();
+
+      expect(submitSpy).not.toHaveBeenCalled();
+      wrapper.unmount();
+    });
+
     it("队友类型不显示「只读」后缀（可续聊）", async () => {
       const runtimeStore = useRuntimeStore();
       runtimeStore.subSessionTarget = {

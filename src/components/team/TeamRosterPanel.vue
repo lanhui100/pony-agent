@@ -91,7 +91,8 @@ function handleMemberClickFromMainView(member: TeammateMember) {
     parentSessionId: teamStore.currentSessionId ?? runtimeStore.sessionId,
     title: sameRole || !member.role?.trim() ? member.name : `${member.name}（${member.role}）`,
     kind: "teammate",
-    status: member.status
+    status: member.status,
+    sendTarget: member.target
   });
 }
 

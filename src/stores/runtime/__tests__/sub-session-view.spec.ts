@@ -174,6 +174,80 @@ describe("subSessionTarget 生命周期（C3）", () => {
 });
 
 describe("子会话实时渲染复用（C4）", () => {
+  it("子会话为当前会话时 turn:delta 实时进缓冲、turn:completed 收口 isSubmitting", async () => {
+    const store = harness.getStore();
+    const backend = harness.backend();
+    backend.routeValue("load_session_runtime_view", {
+      session: { conversationId: SUB_ID, history: [], turnTraceHistory: [], attachmentAssets: [] },
+      messageState: { sessionId: SUB_ID, revision: "r1", messages: [] }
+    });
+    backend.routeValue("list_sessions", []);
+    backend.routeValue("load_retrieved_context", null);
+
+    await store.openSubSessionView({
+      sessionId: SUB_ID,
+      parentSessionId: PARENT_ID,
+      title: "子智能体分析",
+      kind: "subagent",
+      status: "running"
+    });
+
+    await store.initializeTurnEvents();
+
+    // 子会话的实时流：本机没有本地 submitTurn 的 activeTurnId，事件仍必须被当前轮接管。
+    backend.emit("turn:delta", {
+      sessionId: SUB_ID,
+      turnId: "sub-turn-1",
+      kind: "delta",
+      eventId: "ev-1",
+      eventType: "turn.output_delta",
+      eventVersion: "1.0",
+      sequence: 1,
+      emittedAtMs: 1000,
+      text: "正在分析测试失败原因"
+    });
+
+    expect(store.streamBufferText).toContain("正在分析测试失败原因");
+    expect(store.isSubmitting).toBe(true);
+
+    backend.emit("turn:completed", {
+      sessionId: SUB_ID,
+      turnId: "sub-turn-1",
+      kind: "completed",
+      eventId: "ev-2",
+      eventType: "turn.completed",
+      eventVersion: "1.0",
+      sequence: 2,
+      emittedAtMs: 2000,
+      text: "分析完成"
+    });
+
+    expect(store.isSubmitting).toBe(false);
+  });
+
+  it("主会话的 turn:delta 不得被当成子会话当前轮流式渲染", async () => {
+    const store = harness.getStore();
+    const backend = harness.backend();
+    store.sessionId = PARENT_ID;
+    store.subSessionTarget = null;
+    await store.initializeTurnEvents();
+
+    backend.emit("turn:delta", {
+      sessionId: PARENT_ID,
+      turnId: "host-turn-1",
+      kind: "delta",
+      eventId: "ev-9",
+      eventType: "turn.output_delta",
+      eventVersion: "1.0",
+      sequence: 1,
+      emittedAtMs: 1000,
+      text: "主会话自己的流"
+    });
+
+    // activeTurnId 不匹配 → 主会话事件按原样被门禁挡下（不污染子会话语义）。
+    expect(store.streamBufferText).toBe("");
+  });
+
   it("子会话为当前会话时 turn:delta 写入流式缓冲、turn:completed 收口", async () => {
     const store = harness.getStore();
     const backend = harness.backend();

@@ -49,6 +49,30 @@
       "severity": "ADVISORY",
       "summary": "新增 subSessionTarget 后若普通会话切换不清理会残留血缘条（已修：switchSession 与 enterFreshSession 两处清理边界 + 2 条边界测试）。",
       "counterexample_cmd": "cd /home/dm/pony-agent-worktrees/subagent-session-detail && rg -n 'subSessionTarget = null' src/stores/runtime/orchestration.ts"
+    },
+    {
+      "file": "src/components/home-workspace/useWorkspaceCommandsAndShortcuts.ts",
+      "line": 315,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "summary": "CI Pony Agent Review P0 subsession-enter-bypasses-send-routing：Enter 直接落 submitTurn/steerActiveTurn，绕过子会话分流（已修：抽 handleSubSessionPrimaryAction 共用入口 + Enter 先行拦截 + 组件测试）。",
+      "counterexample_cmd": "cd /home/dm/pony-agent-worktrees/subagent-session-detail && rg -n 'handleSubSessionPrimaryAction' src/components/home-workspace/useWorkspaceCommandsAndShortcuts.ts"
+    },
+    {
+      "file": "src/stores/runtime/types.ts",
+      "line": 110,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "summary": "CI Review P1 teammate-send-lost-after-roster-scope-reset：发送资格此前绑定团队名册反查（作用域重置后查不到就丢）；已修为打开时快照 sendTarget + 侧栏面板回落宿主 id。",
+      "counterexample_cmd": "cd /home/dm/pony-agent-worktrees/subagent-session-detail && rg -n 'sendTarget' src/stores/runtime/types.ts src/components/team/TeamRosterPanel.vue"
+    },
+    {
+      "file": "src/stores/runtime/turn-events.ts",
+      "line": 273,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "summary": "CI Review P1 subsession-turn-events-dropped-by-active-turn-gate：子会话流事件被 activeTurnId 门挡掉；已修 ownsCurrentTurn/isSubSessionCurrentStream + delta 接管轮次身份，并补真实事件驱动测试。",
+      "counterexample_cmd": "cd /home/dm/pony-agent-worktrees/subagent-session-detail && npx vitest run src/stores/runtime/__tests__/sub-session-view.spec.ts"
     }
   ],
   "reviewer": {
@@ -61,6 +85,6 @@
   "attestation": {
     "self_signed": true,
     "degraded": true,
-    "note": "实施收口审查由 Lead 自签（独立 Reviewer subagent 因 approval_resume_unavailable 失败，见 meta-retrospective 通信拓扑一节）。自审发现并修复 3 条 ADVISORY（open/close 失败回滚、普通切换清理边界），全部补了边界测试与真实命令收据；L3-P 六问：1) 契约逐条有测试 2) 无第二真源 3) additive 4) core 不依赖 Tauri 5) 无持久化 schema 变更 6) 门禁真实复跑（vitest 全量 / 覆盖率 / clippy 两包 / cargo check / size / observability / adr）。"
+    "note": "实施收口审查由 Lead 自签（独立 Reviewer subagent 因 approval_resume_unavailable 失败，见 meta-retrospective 通信拓扑一节）。自审发现并修复 3 条 ADVISORY（open/close 失败回滚、普通切换清理边界），全部补了边界测试与真实命令收据；L3-P 六问：1) 契约逐条有测试 2) 无第二真源 3) additive 4) core 不依赖 Tauri 5) 无持久化 schema 变更 6) 门禁真实复跑（vitest 全量 / 覆盖率 / clippy 两包 / cargo check / size / observability / adr）。 追加：CI 自动评审（Pony Agent Review）抓到 1 个 P0 + 2 个 P1，均已修复并补测试；另修 1 条前端分层违规（组件直调 safeInvoke → 下沉 team store action）。"
   }
 }

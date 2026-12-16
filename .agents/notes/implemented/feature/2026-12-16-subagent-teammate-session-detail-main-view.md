@@ -46,6 +46,26 @@ Backlog: B1797377863212
    （返回主会话 / 标题 / 状态 / 类型），底部输入框按类型分流：subagent 只读（保留停止），
    teammate 可发送（经新增的 `team_send_message`，走宿主归属校验 fail-closed）。
 
+### 4. 子会话实时流的轮次接管（CI 评审 P1 修复）
+
+事件门禁原来是「`activeTurnId === payload.turnId` 才算当前轮」，但子会话视图里用户**没有**
+走本地 `submitTurn`，`activeTurnId` 恒为空 ⇒ `turn:delta` / 终态都被挡掉。改为在
+`registerTurnEventListeners` 内定义 `isSubSessionCurrentStream`（当前会话 == 该子会话）
+与 `ownsCurrentTurn`（本地轮次匹配 或 子会话当前流），所有门禁统一走后者；`turn:delta`
+命中子会话流时顺手接管 `activeTurnId` / `isSubmitting`，让流式气泡与「停止」按钮状态正确。
+主会话事件语义不变（不匹配 `activeTurnId` 照旧挡下）。
+
+### 5. 提交路径唯一入口与稳定投递标识（CI 评审 P0/P1 修复）
+
+- Enter 与发送按钮共用 `handleSubSessionPrimaryAction()`：此前 Enter 直接落
+  `submitTurn()` / `steerActiveTurn()`，会把子会话 id 当主会话提交（P0）。
+- `SubSessionTarget.sendTarget` 快照队友的投递标识：发送资格不再依赖团队名册反查
+  （名册按宿主会话作用域刷新，作用域重置瞬间查不到成员就会丢消息，P1）。
+- 侧栏面板（团队/计划/目标/作业）在子会话视图下回落到**宿主** session id：
+  否则进入子会话会把团队名册清空（P1 的同源问题）。
+- IPC 一律归 store（新增 `teamStore.sendTeammateMessage`）：组件直调 `safeInvoke` 违反
+  前端分层契约（CI `frontend:layering:check` 抓到）。
+
 ## Alternatives considered
 
 - **继续增强抽屉（保留独立渲染栈）**：成本最低，但要重写一套消息流 / 思考 / 工具卡片 /
