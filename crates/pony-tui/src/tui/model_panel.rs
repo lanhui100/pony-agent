@@ -68,29 +68,23 @@ pub fn sync_model_preferences_from_view(
 pub fn persist_selected_model(state: &mut TuiState, model_id: &str) -> bool {
     let registry = state.registry_store();
     let mut view = registry.load_view();
-    match view
+    let Some(provider) = view
         .providers
         .iter_mut()
         .find(|p| p.id == state.current_provider_id)
-    {
-        Some(provider) => {
-            provider.selected_model_id = Some(model_id.to_string());
-            match registry.save_view(view) {
-                Ok(_) => true,
-                Err(error) => {
-                    state.set_status_notice(format!("模型切换保存失败: {error}"));
-                    false
-                }
-            }
-        }
-        None => {
-            state.set_status_notice(format!(
-                "模型切换未落盘: 当前提供商 {} 不在注册表中",
-                state.current_provider_id
-            ));
-            false
-        }
+    else {
+        state.set_status_notice(format!(
+            "模型切换未落盘: 当前提供商 {} 不在注册表中",
+            state.current_provider_id
+        ));
+        return false;
+    };
+    provider.selected_model_id = Some(model_id.to_string());
+    if let Err(error) = registry.save_view(view) {
+        state.set_status_notice(format!("模型切换保存失败: {error}"));
+        return false;
     }
+    true
 }
 
 /// 契约 §1.2：把「用户已选、尚未被任何真实调用消费」写进会话级两态状态。

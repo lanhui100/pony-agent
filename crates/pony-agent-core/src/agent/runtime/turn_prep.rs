@@ -88,7 +88,7 @@ impl<'a> HopRebindSlot<'a> {
         let meta = provider_event_meta(&rebounded);
         *context_observation = build_context_observation(planning_request, tools);
         *active_provider_meta = meta.clone();
-        runtime.emit_model_selection_applied(
+        AgentRuntime::emit_model_selection_applied(
             sink,
             turn_id,
             &rebounded,
@@ -470,9 +470,7 @@ impl AgentRuntime {
     /// 复用既有 `emit_stream_event_with_step` 与既有 `kind` 约定：不新增协议类型、
     /// 不改 `TurnEventSink` trait。文案回答「什么时候起用新模型」，让 UI 把「已选」（用户点了）
     /// 与「已生效」（本跳起真的在用）区分开。失败/未换绑路径不经过这里 ⇒ 零行为变更路径静默。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn emit_model_selection_applied<S: TurnEventSink>(
-        &self,
         sink: &S,
         turn_id: &str,
         rebound: &ProviderManager,
@@ -512,7 +510,7 @@ impl AgentRuntime {
             None,
             None,
             session_id,
-            Some(completed_hops as u32),
+            u32::try_from(completed_hops).ok(),
         );
     }
 
