@@ -291,6 +291,43 @@ fn spawn_teammate_for_session(
     serde_json::to_value(res).map_err(|e| e.to_string())
 }
 
+/// 向队友投递一条消息（契约 C7）。
+///
+/// 归属校验 fail-closed：无宿主会话 id 一律拒绝——跨会话投递会把 A 会话的用户输入
+/// 塞进 B 会话的队友收件箱。真正的判据在 core
+/// [`pony_agent_core::agent::orchestration::send_message_in_workspace_for_host`]（同一条
+/// 真源，模型可见路径也走它），本命令只做参数透传，不造第二套口径。
+#[tauri::command]
+pub(crate) fn team_send_message(
+    control_plane: tauri::State<'_, crate::agent::control_plane::HostControlPlane>,
+    session_id: Option<String>,
+    target: String,
+    message: String,
+) -> Result<Value, String> {
+    let Some(host) = session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Err("team_send_message requires a host session id".to_string());
+    };
+    // 与 `team_spawn_teammate` 同口径取工作区根：队友被驱动时会以它作 cwd，
+    // 传 `None` 会让自定义工作区下的续轮落到回落根目录。
+    let raw_root = control_plane.get_workspace_root();
+    let trimmed_root = raw_root.trim();
+    let workspace_root = (!trimmed_root.is_empty()).then(|| std::path::Path::new(trimmed_root));
+    let res = pony_agent_core::agent::orchestration::send_message_in_workspace_for_host(
+        pony_agent_core::agent::orchestration::SendMessageArgs {
+            target,
+            message,
+            mode: None,
+        },
+        workspace_root,
+        Some(host),
+    )?;
+    serde_json::to_value(res).map_err(|e| e.to_string())
+}
+
 /// 中断队友（保留收件箱；下一次 drain 边界前停止）。仅 Team Lead 可用。
 #[tauri::command]
 pub(crate) fn team_interrupt_agent(

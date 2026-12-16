@@ -318,6 +318,12 @@ export function useWorkspaceCommandsAndShortcuts(
         return;
       }
       event.preventDefault();
+      // 契约 C5（P0 subsession-enter-bypasses-send-routing）：Enter 与发送按钮必须共用同一
+      // 分流入口 —— 子会话视图下 Enter 绝不允许落到 submitTurn/steerActiveTurn。
+      if (runtimeStore.subSessionTarget) {
+        void handleSubSessionPrimaryAction();
+        return;
+      }
       // C-8：斜杠命令与发送按钮共用同一入口（运行中拒绝执行的守卫在 executeSlashCommand 内）。
       const slashCommand = resolveSlashCommand();
       if (slashCommand) {
@@ -427,7 +433,73 @@ export function useWorkspaceCommandsAndShortcuts(
     }
   }
 
+  /**
+   * 契约 C5：子会话视图下的主操作（**发送按钮与 Enter 共用这一个入口**）。
+   *
+   * 为什么必须共用：Enter 曾经直接落到 `submitTurn()` / `steerActiveTurn()`，把子会话 id
+   * 当主会话提交（P0 `subsession-enter-bypasses-send-routing`）。任何新增的提交路径都必须
+   * 先过这里，再谈斜杠命令与 submitTurn。
+   *
+   * 返回 `true` 表示「已由子会话语义接管」，调用方直接返回即可。
+   */
+  async function handleSubSessionPrimaryAction(): Promise<boolean> {
+    const subTarget = runtimeStore.subSessionTarget;
+    if (!subTarget) {
+      return false;
+    }
+    if (subTarget.kind === "subagent") {
+      // 只读视图：仅在运行中允许「停止」；已收口时按钮本身就是 disabled，这里再兜一层。
+      if (isSubmitting.value && !draftMessage.value.trim()) {
+        // 必须按子会话 id 精确取消（评审 P1）：子代理在独立 ExecutionControlRegistry 里跑，
+        // 宿主的 stop_turn / stop_graph_run 命中不到它的 turnId。
+        const stopped = await useTeamStore().interruptSubAgent(
+          subTarget.parentSessionId,
+          subTarget.sessionId
+        );
+        if (!stopped) {
+          runtimeStore.setSessionNotice("停止子智能体失败，请稍后重试");
+        }
+      }
+      return true;
+    }
+    // 队友：输入框内容经 `team_send_message` 投递进该队友收件箱（宿主归属校验在 core）。
+    const text = draftMessage.value.trim();
+    if (!text) {
+      return true;
+    }
+    const teamStore = useTeamStore();
+    // 稳定投递标识优先取打开时快照的 `sendTarget`，名册只是兜底 —— 名册按宿主会话作用域
+    // 刷新，作用域被重置的那一小段时间里查不到成员，不能因此把发送判死（P1
+    // `teammate-send-lost-after-roster-scope-reset`）。
+    const member = teamStore.members.find(
+      (item) => item.session_id === subTarget.sessionId
+    );
+    const target = subTarget.sendTarget?.trim() || member?.target?.trim() || "";
+    if (!target) {
+      runtimeStore.setSessionNotice("该队友已不在名册中，无法发送");
+      return true;
+    }
+    // IPC 归 store（前端分层契约：组件禁直调 safeInvoke）；宿主 id 取 parentSessionId，
+    // 因为此刻 `sessionId` 已是子会话 id。
+    const delivered = await teamStore.sendTeammateMessage(
+      subTarget.parentSessionId,
+      target,
+      text
+    );
+    if (!delivered) {
+      runtimeStore.setSessionNotice("投递失败，请稍后重试");
+      return true;
+    }
+    runtimeStore.setDraftMessage("");
+    runtimeStore.setSessionNotice(`已投递给 ${member?.name ?? target}`);
+    return true;
+  }
+
   async function handlePrimaryAction() {
+    // 契约 C5：子会话视图下主按钮语义按类型分流（**必须**在斜杠命令与 submitTurn 之前判）。
+    if (await handleSubSessionPrimaryAction()) {
+      return;
+    }
     // C-8：发送按钮同样走斜杠命令唯一入口（运行中拒绝执行的守卫在 executeSlashCommand 内）。
     const slashCommand = resolveSlashCommand();
     if (slashCommand) {

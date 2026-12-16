@@ -266,6 +266,19 @@ export const turnEventsActions = {
       );
     };
 
+    // 契约 C4：子会话视图下「当前会话」就是该子会话 —— 用户没有在本地走 submitTurn，
+    // 所以 `activeTurnId` 为空；若不接管这一轮的 turnId，`turn:delta` 与终态事件都会被
+    // `activeTurnId !== payload.turnId` 门禁挡掉（表现为：切入运行中的子智能体一片空白，
+    // 只能等它跑完再重进）。这里按「当前会话归属 + 子会话身份」判定即可拥有当前轮。
+    const isSubSessionCurrentStream = (payload: TurnStreamEvent) =>
+      Boolean(
+        this.subSessionTarget &&
+          this.subSessionTarget.sessionId === payload.sessionId &&
+          isEventForCurrentSession(payload)
+      );
+    const ownsCurrentTurn = (payload: TurnStreamEvent) =>
+      this.activeTurnId === payload.turnId || isSubSessionCurrentStream(payload);
+
     // F5b（A 级）：**边等边登记** —— 每个句柄一注册成功就立刻进注册表，
     // 任一次 `safeListen` reject 时由 `initializeTurnEvents` 的回滚路径统一 unlisten，
     // 杜绝「前 N-1 个句柄随局部变量栈帧丢失 ⇒ 永久泄漏 + 重试后 delta 双写」。
@@ -296,7 +309,7 @@ export const turnEventsActions = {
       if (!isEventForCurrentSession(payload)) {
         return;
       }
-      if (this.activeTurnId !== payload.turnId) {
+      if (!ownsCurrentTurn(payload)) {
         return;
       }
       if (!this.shouldProcessTurnEvent(payload)) {
@@ -375,7 +388,7 @@ export const turnEventsActions = {
     });
 
     await listen("turn:delta", (payload) => {
-      if (this.activeTurnId !== payload.turnId || !isEventForCurrentSession(payload)) {
+      if (!isEventForCurrentSession(payload) || !ownsCurrentTurn(payload)) {
         if (payload.sessionId) {
           const bg = this.runningSessionMap[payload.sessionId];
           if (bg && bg.turnId === payload.turnId) {
@@ -395,6 +408,11 @@ export const turnEventsActions = {
       }
       if (!this.shouldProcessTurnEvent(payload)) {
         return;
+      }
+      // 契约 C4：子会话流事件 → 接管轮次身份与运行态（本机没有本地 submitTurn 的 activeTurnId）。
+      if (this.activeTurnId !== payload.turnId && isSubSessionCurrentStream(payload)) {
+        this.activeTurnId = payload.turnId;
+        this.isSubmitting = true;
       }
       this.commitTurnEventCursor(payload);
       this.rearmSubmissionWatchdog(payload.turnId);
@@ -462,7 +480,7 @@ export const turnEventsActions = {
       if (!isEventForCurrentSession(payload)) {
         return;
       }
-      if (this.activeTurnId !== payload.turnId) {
+      if (!ownsCurrentTurn(payload)) {
         return;
       }
       if (!this.shouldProcessTurnEvent(payload)) {
@@ -510,7 +528,7 @@ export const turnEventsActions = {
       // wave-metrics（task-4）：快照必须早于任何 turnId/去重门禁落库 ——
       // 该轮指标不能因后续早退分支被吞掉（`null`/缺键 ⇒ 保持不变，I7）。
       this.applyMetricsSnapshot(payload.metrics);
-      if (this.activeTurnId !== payload.turnId) {
+      if (!ownsCurrentTurn(payload)) {
         return;
       }
       if (!this.shouldProcessTurnEvent(payload)) {
@@ -554,7 +572,7 @@ export const turnEventsActions = {
       }
       // wave-metrics（task-4）：同 phase_changed —— 会话归属判定后立即落库，早于 turnId 门禁。
       this.applyMetricsSnapshot(payload.metrics);
-      if (this.activeTurnId !== payload.turnId) {
+      if (!ownsCurrentTurn(payload)) {
         return;
       }
       if (!this.shouldProcessTurnEvent(payload)) {
@@ -596,7 +614,7 @@ export const turnEventsActions = {
       if (!isEventForCurrentSession(payload)) {
         return;
       }
-      if (this.activeTurnId !== payload.turnId) {
+      if (!ownsCurrentTurn(payload)) {
         return;
       }
       if (!this.shouldProcessTurnEvent(payload)) {
@@ -650,7 +668,7 @@ export const turnEventsActions = {
       if (!isEventForCurrentSession(payload)) {
         return;
       }
-      if (!this.activeTurnId || this.activeTurnId !== payload.turnId) {
+      if (!this.activeTurnId || !ownsCurrentTurn(payload)) {
         return;
       }
       if (isHistoricalMode(this.historyCursorMode)) {
@@ -703,7 +721,7 @@ export const turnEventsActions = {
           return;
         }
       }
-      if (this.activeTurnId !== payload.turnId) {
+      if (!ownsCurrentTurn(payload)) {
         return;
       }
       if (!this.shouldProcessTurnEvent(payload)) {
@@ -726,7 +744,7 @@ export const turnEventsActions = {
       if (isEventForCurrentSession(payload)) {
         this.applyMetricsSnapshot(payload.metrics);
       }
-      if (this.activeTurnId !== payload.turnId) {
+      if (!ownsCurrentTurn(payload)) {
         return;
       }
       if (!this.shouldProcessTurnEvent(payload)) {
@@ -792,7 +810,7 @@ export const turnEventsActions = {
           return;
         }
       }
-      if (this.activeTurnId !== payload.turnId || !isEventForCurrentSession(payload)) {
+      if (!isEventForCurrentSession(payload) || !ownsCurrentTurn(payload)) {
         return;
       }
       // Wave-59 B-59-1：终态必须无条件复位 hop 级流式类型。
@@ -1206,7 +1224,7 @@ export const turnEventsActions = {
           return;
         }
       }
-      if (this.activeTurnId !== payload.turnId || !isEventForCurrentSession(payload)) {
+      if (!isEventForCurrentSession(payload) || !ownsCurrentTurn(payload)) {
         return;
       }
       // Wave-59 B-59-1：终态必须无条件复位 hop 级流式类型。
@@ -1444,7 +1462,7 @@ export const turnEventsActions = {
         }
       }
 
-      if (this.activeTurnId !== payload.turnId || !isEventForCurrentSession(payload)) {
+      if (!isEventForCurrentSession(payload) || !ownsCurrentTurn(payload)) {
         return;
       }
       // Wave-59 B-59-1：终态必须无条件复位 hop 级流式类型。
@@ -1619,7 +1637,7 @@ export const turnEventsActions = {
       if (payload.sessionId && this.runningSessionMap[payload.sessionId]) {
         return;
       }
-      if (this.activeTurnId !== payload.turnId) {
+      if (!ownsCurrentTurn(payload)) {
         return;
       }
       this.enterStoppingPhase();
@@ -1648,7 +1666,7 @@ export const turnEventsActions = {
         }
       }
 
-      if (this.activeTurnId !== payload.turnId || !isEventForCurrentSession(payload)) {
+      if (!isEventForCurrentSession(payload) || !ownsCurrentTurn(payload)) {
         return;
       }
       // Wave-59 B-59-1：终态必须无条件复位 hop 级流式类型。

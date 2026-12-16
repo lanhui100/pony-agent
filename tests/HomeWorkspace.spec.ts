@@ -5680,4 +5680,109 @@ it.skip("renders message-level checkpoint actions only for non-latest assistant 
       expect(latestScrollDebugEvent("keyboard-nav:scroll-to-top")).toBeUndefined();
     });
   });
+
+  // 契约 C5（`.dev-team/contract-matrix-subagent-session-view.md`）：
+  // 子会话视图下主对话区顶部必须渲染血缘条（返回主会话 + 类型 + 标题 + 状态），
+  // 主会话（subSessionTarget === null）时不得渲染。
+  describe("子会话血缘条（C5）", () => {
+    const subTarget = {
+      sessionId: "subagent-c5-fixture",
+      parentSessionId: "rt-session-main",
+      title: "分析这个测试失败的原因",
+      kind: "subagent" as const,
+      status: "running"
+    };
+
+    it("subSessionTarget 非空时渲染血缘条并显示类型/标题/状态/只读后缀", async () => {
+      const runtimeStore = useRuntimeStore();
+      runtimeStore.subSessionTarget = subTarget;
+      const wrapper = mountWorkspace();
+      await nextTick();
+
+      const bar = wrapper.find('[data-testid="subsession-lineage-bar"]');
+      expect(bar.exists()).toBe(true);
+      expect(bar.text()).toContain("返回主会话");
+      expect(bar.text()).toContain("子智能体");
+      expect(bar.text()).toContain("分析这个测试失败的原因");
+      expect(bar.text()).toContain("运行中");
+      expect(bar.text()).toContain("只读");
+      wrapper.unmount();
+    });
+
+    it("主会话（subSessionTarget === null）不渲染血缘条", async () => {
+      const runtimeStore = useRuntimeStore();
+      runtimeStore.subSessionTarget = null;
+      const wrapper = mountWorkspace();
+      await nextTick();
+
+      expect(wrapper.find('[data-testid="subsession-lineage-bar"]').exists()).toBe(false);
+      wrapper.unmount();
+    });
+
+    it("点击「返回主会话」调用 closeSubSessionView", async () => {
+      const runtimeStore = useRuntimeStore();
+      runtimeStore.subSessionTarget = { ...subTarget };
+      const closeSpy = vi
+        .spyOn(runtimeStore, "closeSubSessionView")
+        .mockResolvedValue(undefined);
+      const wrapper = mountWorkspace();
+      await nextTick();
+
+      await wrapper.find('[data-testid="subsession-lineage-back"]').trigger("click");
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      wrapper.unmount();
+    });
+
+    it("状态徽标覆盖 failed / completed / 未知 分支", async () => {
+      const runtimeStore = useRuntimeStore();
+      for (const [status, expected] of [
+        ["failed", "失败"],
+        ["completed", "已完成"],
+        ["weird-status", "weird-status"]
+      ] as const) {
+        runtimeStore.subSessionTarget = { ...subTarget, status };
+        const wrapper = mountWorkspace();
+        await nextTick();
+        const label = wrapper.find('[data-testid="subsession-lineage-status"]');
+        expect(label.text()).toContain(expected);
+        wrapper.unmount();
+      }
+    });
+
+    it("子会话视图下按 Enter 不得落到 submitTurn（P0 enter 分流）", async () => {
+      const runtimeStore = useRuntimeStore();
+      const submitSpy = vi.spyOn(runtimeStore, "submitTurn").mockResolvedValue(true);
+      runtimeStore.subSessionTarget = { ...subTarget };
+      runtimeStore.sessionId = subTarget.sessionId;
+      runtimeStore.setDraftMessage("这条不应被当作主会话提交");
+      const wrapper = mountWorkspace();
+      await nextTick();
+
+      const input = wrapper.find('[data-testid="workspace-composer-input"]');
+      expect(input.exists()).toBe(true);
+      await input.trigger("keydown", { key: "Enter" });
+      await nextTick();
+
+      expect(submitSpy).not.toHaveBeenCalled();
+      wrapper.unmount();
+    });
+
+    it("队友类型不显示「只读」后缀（可续聊）", async () => {
+      const runtimeStore = useRuntimeStore();
+      runtimeStore.subSessionTarget = {
+        ...subTarget,
+        kind: "teammate",
+        title: "队友-a",
+        status: "active"
+      };
+      const wrapper = mountWorkspace();
+      await nextTick();
+
+      const bar = wrapper.find('[data-testid="subsession-lineage-bar"]');
+      expect(bar.text()).toContain("团队成员");
+      expect(bar.text()).toContain("活跃");
+      expect(bar.text()).not.toContain("只读");
+      wrapper.unmount();
+    });
+  });
 });

@@ -159,6 +159,8 @@ export function createInitialState(): RuntimeStoreState {
     streamDebugTextCharsFlushed: 0,
     pendingThrottledTraceTimeline: null,
     traceTimelineThrottleTimerId: null,
-    submissionWatchdogTimerId: null
+    submissionWatchdogTimerId: null,
+    /** 契约 C3：子会话视图路由信息（null = 主会话）。 */
+    subSessionTarget: null as import("./types").SubSessionTarget | null
   };
 }

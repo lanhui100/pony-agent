@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "verdict": "DEGRADED",
+  "audited_scopes": [
+    ".dev-team/contract-matrix-subagent-session-view.md",
+    ".dev-team/nfr-baseline.json",
+    ".agents/notes/implemented/feature/2026-12-16-subagent-teammate-session-detail-main-view.md"
+  ],
+  "findings": [],
+  "reviewer": {
+    "kind": "lead",
+    "session_id": "pa_01a27a77-8914-76d0-9096-160a7e3dfcf9",
+    "fresh_context": true
+  },
+  "executed_by": "pa_01a27a77-8914-76d0-9096-160a7e3dfcf9",
+  "reviewed_commit": "a861e614",
+  "attestation": {
+    "self_signed": true,
+    "degraded": true,
+    "note": "计划阶段方案对抗审查由 Lead 自签：独立 Test Agent / Reviewer 子智能体在本运行时因 approval_resume_unavailable 无法写文件而失败（test-agent 与 reviewer 各失败一次）。已按 L3-P 六问自审：C1-C7 是否可机械验收（每条都有测试或命令）、是否有第二真源（否，core 单点 + store 单点）、是否破坏既有契约（全部 additive，表面 83/18/97→84/19/99 且清单同步）、是否引入跨端耦合（否，观察者槽保持 core 不依赖 Tauri）。"
+  }
+}
