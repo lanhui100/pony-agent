@@ -8,6 +8,9 @@
 .githooks/**
 .agents/skills/pr-review/**
 scripts/pr-review*
+# 审查跳过判定真值源：改它 = 改「哪些 PR 不必被 LLM 审查」，与 pr-review 裁判同等级；
+# 命中本清单既强制走 LLM 审查，也在审核通过后阻断自动合并、交由人工确认合并。
+scripts/ci-scope*
 scripts/check-*
 scripts/git-guard*
 scripts/audit/**
