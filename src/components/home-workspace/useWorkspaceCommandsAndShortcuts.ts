@@ -17,6 +17,7 @@ import {
   type DesktopSlashCommand,
 } from "@/lib/chat/slash-commands";
 import { extractErrorMessage } from "@/lib/error-utils";
+import { safeInvoke } from "@/lib/tauri";
 import { StopSequenceState } from "@/lib/runtime/stop-sequence";
 
 /** 斜杠命令在运行中被拒绝时的统一文案（Enter 与发送按钮共用）。 */
@@ -428,6 +429,38 @@ export function useWorkspaceCommandsAndShortcuts(
   }
 
   async function handlePrimaryAction() {
+    // 契约 C5：子会话视图下主按钮语义按类型分流（**必须**在斜杠命令与 submitTurn 之前判，
+    // 否则会把子会话 id 当主会话提交，直接把一轮对话写进子智能体/队友的会话里）。
+    const subTarget = runtimeStore.subSessionTarget;
+    if (subTarget) {
+      if (subTarget.kind === "subagent") {
+        // 只读视图：仅在运行中允许「停止」；已收口时按钮本身就是 disabled，这里再兜一层。
+        if (isSubmitting.value && !draftMessage.value.trim()) {
+          await runtimeStore.stopTurn();
+        }
+        return;
+      }
+      // 队友：输入框内容经 `team_send_message` 投递进该队友收件箱（宿主归属校验在 core）。
+      const text = draftMessage.value.trim();
+      if (!text) {
+        return;
+      }
+      const member = useTeamStore().members.find(
+        (item) => item.session_id === subTarget.sessionId
+      );
+      if (!member) {
+        runtimeStore.setSessionNotice("该队友已不在名册中，无法发送");
+        return;
+      }
+      await safeInvoke("team_send_message", {
+        sessionId: subTarget.parentSessionId,
+        target: member.target,
+        message: text
+      });
+      runtimeStore.setDraftMessage("");
+      runtimeStore.setSessionNotice(`已投递给 ${member.name}`);
+      return;
+    }
     // C-8：发送按钮同样走斜杠命令唯一入口（运行中拒绝执行的守卫在 executeSlashCommand 内）。
     const slashCommand = resolveSlashCommand();
     if (slashCommand) {

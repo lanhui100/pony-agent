@@ -1,5 +1,5 @@
 /**
- * 场景 6（task-1）· 并发与生命周期 + store 表面契约（83 state / 18 getters / 97 actions）
+ * 场景 6（task-1）· 并发与生命周期 + store 表面契约（84 state / 19 getters / 99 actions）
  *
  * 覆盖：
  * - 并发 `initializeTurnEvents()` 幂等（单例 initPromise，15 个监听器只注册一次）；
@@ -36,11 +36,12 @@ import { advance, BASE_TIME, drainMicrotasks, SESSION_ID, setupRuntimeHarness } 
 const harness = setupRuntimeHarness(tauriMocks);
 const TURN_ID = String(BASE_TIME);
 
-/** fact-map §1 的 83 状态键（按域排序，作为逐项对账基线）。 */
+/** fact-map §1 的 84 状态键（按域排序，作为逐项对账基线）。 */
 const STATE_KEYS = [
   // D1 会话目录与生命周期（11）
   "sessionId", "sessionList", "sessionOperation", "sessionHydrating", "deletingSessionSet",
   "sessionSwitchToken", "sessionError", "sessionNotice", "runningSessionMap", "completedSessionSet", "failedSessionSet",
+  "subSessionTarget",
   // D2 工作区树（5）
   "workspaceList", "workspaceListLoaded", "sidebarOpInflightSet", "activeWorkspaceId", "sessionWorkspaceId",
   // D3 轮次执行与流式传输（20）
@@ -66,13 +67,13 @@ const STATE_KEYS = [
   "health", "availableTools", "capabilitySources", "capabilities"
 ];
 
-/** fact-map §2 的 18 getter。 */
+/** fact-map §2 的 19 getter。 */
 const GETTER_NAMES = [
   "phaseLabel", "isHistoricalMode", "isSessionDeleting", "conversationCheckpointEntries", "isSessionRunning",
   "failedTurnRetry", "agentRuntimeStatus", "formattedSessionCost", "isCostBudgetExceeded",
   "costBudgetWarningMessage", "formattedGovernanceCost", "governanceBlockDetail",
   "activeTraceId", "sessionTotalCostUsd", "hasUnpricedTurns", "usageGovernanceSummary",
-  "canSubmitPrompt", "isInputDisabled"
+  "canSubmitPrompt", "isInputDisabled", "isInSubSession"
 ];
 
 /**
@@ -103,7 +104,8 @@ const ACTION_NAMES = [
   "removePendingAttachment", "addPendingAttachments", "fetchHealth", "fetchAvailableTools",
   "fetchCapabilitySources", "fetchCapabilities", "inspectCapability", "inspectCapabilitySource",
   "initializeTurnEvents", "disposeTurnEvents", "registerTurnEventListeners", "runBrowserPreviewTurn",
-  "stopTurn", "enterStoppingPhase", "setSessionNotice", "retryLastTurn", "submitTurn"
+  "stopTurn", "enterStoppingPhase", "setSessionNotice", "retryLastTurn", "submitTurn",
+  "openSubSessionView", "closeSubSessionView"
 ];
 
 /** 本套件实际驱动到的 action（直接调用，或由所驱动流程/事件必然触发）。 */
@@ -147,6 +149,8 @@ const UNCOVERED_ACTIONS: Array<{ name: string; reason: string }> = [
   { name: "restoreBranchHead", reason: "D1 恢复 branch head（需宿主历史写能力）" },
   { name: "resolveDerivedSessionRun", reason: "宿主 run 派生（同上）" },
   { name: "updatePersistedBackgroundSession", reason: "后台会话轮事件（需先切走后持续收流）" },
+  { name: "openSubSessionView", reason: "子会话视图契约，由 sub-session-view.spec.ts 覆盖（本文件不覆盖）" },
+  { name: "closeSubSessionView", reason: "子会话视图契约，由 sub-session-view.spec.ts 覆盖（本文件不覆盖）" },
 ];
 
 const EXPECTED_LISTENER_NAMES = [
@@ -172,7 +176,7 @@ function storeAsRecord(store: ReturnType<typeof harness.getStore>): Record<strin
 }
 
 describe("场景 6 · 并发与生命周期", () => {
-  it("store 表面契约：83 键 / 18 getters / 97 actions，且覆盖清单与 action 全集可机械对账", () => {
+  it("store 表面契约：84 键 / 19 getters / 99 actions，且覆盖清单与 action 全集可机械对账", () => {
     const store = harness.getStore();
     const record = storeAsRecord(store);
     const storeKeys = Object.keys(record).filter((key) => !key.startsWith("$") && !key.startsWith("_"));
@@ -183,21 +187,21 @@ describe("场景 6 · 并发与生命周期", () => {
     const actionKeys = fnKeys.filter((key) => !GETTER_NAMES.includes(key));
     const valueGetters = valueKeys.filter((key) => !stateKeys.includes(key));
 
-    // 状态键：与 fact-map §1 的 83 键（8 域）逐项一致。
+    // 状态键：与 fact-map §1 的 84 键（8 域）逐项一致。
     expect([...stateKeys].sort()).toEqual([...STATE_KEYS].sort());
-    expect(STATE_KEYS).toHaveLength(83);
-    // getter：16 个值式 + 2 个方法式（isSessionDeleting / isSessionRunning）= 18。
+    expect(STATE_KEYS).toHaveLength(84);
+    // getter：17 个值式 + 2 个方法式（isSessionDeleting / isSessionRunning）= 19。
     expect([...functionGetters, ...valueGetters].sort()).toEqual([...GETTER_NAMES].sort());
-    expect(GETTER_NAMES).toHaveLength(18);
-    // action：97（fact-map 记 96；差集 = performHistoryOperation — 见报告差异项）。
+    expect(GETTER_NAMES).toHaveLength(19);
+    // action：99（fact-map 记 96；差集 = performHistoryOperation + 本次新增的 2 个子会话动作）。
     expect([...actionKeys].sort()).toEqual([...ACTION_NAMES].sort());
-    expect(ACTION_NAMES).toHaveLength(97);
+    expect(ACTION_NAMES).toHaveLength(99);
     // 覆盖自评的完整性：已覆盖 ∪ 未覆盖 == 全部 action，且两侧不相交。
     const uncoveredNames = UNCOVERED_ACTIONS.map((item) => item.name);
     expect([...COVERED_ACTIONS, ...uncoveredNames].sort()).toEqual([...ACTION_NAMES].sort());
     expect(COVERED_ACTIONS.filter((name) => uncoveredNames.includes(name))).toEqual([]);
     expect(COVERED_ACTIONS).toHaveLength(90);
-    expect(uncoveredNames).toHaveLength(7);
+    expect(uncoveredNames).toHaveLength(9);
     // 每个 action 名字确实可调用（类型面契约，非行为门禁）。
     for (const name of ACTION_NAMES) {
       expect(typeof record[name], `action ${name} 应可调用`).toBe("function");

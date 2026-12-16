@@ -84,6 +84,30 @@ describe("subSessionTarget 生命周期（C3）", () => {
     expect(store.sessionId).toBe(PARENT_ID);
   });
 
+  it("C3 边界：从子会话切到别的会话时血缘条必须清空（不残留）", async () => {
+    const store = harness.getStore();
+    const backend = harness.backend();
+    backend.routeValue("load_session_runtime_view", {
+      session: { conversationId: "other-session", history: [], turnTraceHistory: [], attachmentAssets: [] },
+      messageState: { sessionId: "other-session", revision: "r1", messages: [] }
+    });
+    backend.routeValue("list_sessions", []);
+
+    store.subSessionTarget = {
+      sessionId: SUB_ID,
+      parentSessionId: PARENT_ID,
+      title: "子智能体分析",
+      kind: "subagent",
+      status: "running"
+    };
+    store.sessionId = SUB_ID;
+
+    await store.switchSession("other-session");
+
+    expect(store.subSessionTarget).toBeNull();
+    expect(store.isInSubSession).toBe(false);
+  });
+
   it("L2-AT：target 为 null 时 closeSubSessionView 幂等（不切换会话、不抛错）", async () => {
     const store = harness.getStore();
     store.sessionId = PARENT_ID;
@@ -113,10 +137,11 @@ describe("子会话实时渲染复用（C4）", () => {
       status: "running"
     });
 
-    store.registerTurnEventListeners?.();
-    // 注册是 async 的（listen 句柄需 await），这里只验证「事件归属判定」契约：
-    // 子会话为当前 sessionId 时，带同 sessionId 的事件必须被判为当前会话。
+    // C4 的事件归属判据由既有 `isEventForCurrentSession` 承载（payload.sessionId === sessionId），
+    // 这里验证它的**前置条件**成立：切入子会话后当前会话身份就是子会话 id。
+    // 不在本用例里驱动真实的 listen 注册（那属于 turn-events 订阅生命周期，与本次契约无关）。
     expect(store.sessionId).toBe(SUB_ID);
     expect(store.isInSubSession).toBe(true);
+    expect(store.subSessionTarget?.kind).toBe("subagent");
   });
 });

@@ -907,6 +907,11 @@ export const orchestrationActions = {
     if (nextSessionId === this.sessionId) {
       return;
     }
+    // 契约 C3 边界：用户从侧栏切到别的会话时，子会话血缘条不得残留（否则会出现
+    // 「看的是主会话却挂着子会话返回条」）。目标正是当前子会话时保留（open 路径依赖它）。
+    if (this.subSessionTarget && this.subSessionTarget.sessionId !== nextSessionId) {
+      this.subSessionTarget = null;
+    }
 
     // 切换会话时清空待发送附件，防跨会话携带
     this.clearPendingAttachments();
@@ -1099,6 +1104,8 @@ export const orchestrationActions = {
     ]);
 
     this.resetSessionRuntimeState();
+    // 契约 C3 边界：新建会话必然离开子会话视图，血缘条不得残留。
+    this.subSessionTarget = null;
     this.sessionId = nextSessionId;
     this.phase = "idle";
     this.sessionError = null;

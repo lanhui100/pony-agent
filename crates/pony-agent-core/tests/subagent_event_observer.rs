@@ -6,13 +6,23 @@
 //!
 //! 红相判据：实现前因找不到 `set_subagent_event_observer` 等符号而**编译失败**。
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use pony_agent_core::agent::runtime::TurnStreamEvent;
 use pony_agent_core::agent::subagent_runtime::{
     clear_subagent_event_observer, forward_subagent_event_to_observer, set_subagent_event_observer,
 };
 use pony_agent_core::agent::turn_flow::TurnEventSink;
+
+/// 串行化守卫：观察者槽是**进程级单点**（与 `SUBAGENT_ENGINE` 同构），
+/// 而 Rust 测试默认多线程并行 ⇒ 三个用例会互相 clear/set 踩踏。
+/// 这里用一把测试级互斥锁把本文件的用例串行化（不改任何断言）。
+fn observer_test_guard() -> MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// 记录型观察者：把收到的 `(事件名, sessionId)` 逐条存进共享向量。
 #[derive(Default)]
@@ -51,6 +61,7 @@ fn event(session_id: &str, text: &str) -> TurnStreamEvent {
 /// C2：注册观察者后，转发入口必须把 `(name, payload)` 原样送达。
 #[test]
 fn observer_receives_forwarded_subagent_events() {
+    let _guard = observer_test_guard();
     clear_subagent_event_observer();
     let sink = Arc::new(RecordingSink::default());
     set_subagent_event_observer(sink.clone());
@@ -73,6 +84,7 @@ fn observer_receives_forwarded_subagent_events() {
 /// C2 对抗注入（L2-AT-1）：未注册观察者时转发不得 panic（零开销静默丢弃）。
 #[test]
 fn forward_without_observer_is_silent_and_does_not_panic() {
+    let _guard = observer_test_guard();
     clear_subagent_event_observer();
     forward_subagent_event_to_observer("turn:delta", &event("subagent-c2-none", "无观察者"));
     forward_subagent_event_to_observer("turn:failed", &event("subagent-c2-none", "失败"));
@@ -84,6 +96,7 @@ fn forward_without_observer_is_silent_and_does_not_panic() {
 /// C2 对抗注入（L2-AT-2）：观察者替换后旧观察者不再收到事件（槽语义唯一）。
 #[test]
 fn replacing_observer_stops_old_delivery() {
+    let _guard = observer_test_guard();
     clear_subagent_event_observer();
     let first = Arc::new(RecordingSink::default());
     let second = Arc::new(RecordingSink::default());

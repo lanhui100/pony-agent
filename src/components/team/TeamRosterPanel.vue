@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { ChevronRight, Users, ExternalLink } from "lucide-vue-next";
 import { useTeamStore } from "@/stores/team";
+import { useRuntimeStore } from "@/stores/runtime";
 import { shouldUseTeamPreview, TEAM_PREVIEW_MEMBERS } from "@/components/team/team-preview-fixtures";
 import type { SubagentRunItem, SubagentRunStatus, TeammateMember, TeammateStatus } from "@/types/team";
 
@@ -9,6 +10,7 @@ defineProps<{ open: boolean }>();
 const emit = defineEmits<{ toggle: [] }>();
 
 const teamStore = useTeamStore();
+const runtimeStore = useRuntimeStore();
 const noticeText = ref<string | null>(null);
 
 // 浏览器 dev 预览兜底：仅当 store 无数据且无 Tauri 运行时时展示预览夹具。
@@ -71,6 +73,37 @@ function subagentDotClass(status: SubagentRunStatus) {
     default:
       return "bg-stone-300";
   }
+}
+
+function handleMemberClickFromMainView(member: TeammateMember) {
+  noticeText.value = null;
+  if (member.target === "lead") {
+    return;
+  }
+  if (!member.session_id) {
+    noticeText.value = `「${member.name}」尚无独立会话（未成功运行）`;
+    return;
+  }
+  const sameRole =
+    member.role && member.role.trim().toLowerCase() === member.name.trim().toLowerCase();
+  void runtimeStore.openSubSessionView({
+    sessionId: member.session_id,
+    parentSessionId: teamStore.currentSessionId ?? runtimeStore.sessionId,
+    title: sameRole || !member.role?.trim() ? member.name : `${member.name}（${member.role}）`,
+    kind: "teammate",
+    status: member.status
+  });
+}
+
+function handleSubagentClickFromMainView(run: SubagentRunItem) {
+  noticeText.value = null;
+  void runtimeStore.openSubSessionView({
+    sessionId: run.session_id,
+    parentSessionId: teamStore.currentSessionId ?? runtimeStore.sessionId,
+    title: run.description?.trim() || "子智能体",
+    kind: "subagent",
+    status: run.status
+  });
 }
 
 function handleMemberClick(member: TeammateMember) {
@@ -163,8 +196,8 @@ onUnmounted(() => {
                     ? 'cursor-default'
                     : 'cursor-pointer hover:bg-stone-200/50'
                 "
-                :title="member.session_id ? '点击查看队友会话' : member.target === 'lead' ? '主会话' : '尚无独立会话'"
-                @click="handleMemberClick(member)"
+                :title="member.session_id ? '点击在会话视图里查看该队友（与本会话同样的完整消息流）' : member.target === 'lead' ? '主会话' : '尚无独立会话'"
+                @click="handleMemberClickFromMainView(member)"
               >
                 <span
                   class="h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-200"
@@ -193,6 +226,16 @@ onUnmounted(() => {
                   class="h-2.5 w-2.5 shrink-0 text-stone-400"
                 />
               </button>
+              <button
+                v-if="member.session_id && member.target !== 'lead'"
+                type="button"
+                class="ml-1 shrink-0 rounded px-1 py-0.5 text-[9px] text-stone-400 transition hover:bg-stone-200/60 hover:text-stone-600"
+                title="在侧栏抽屉中快速预览"
+                data-testid="team-roster-drawer-preview"
+                @click="handleMemberClick(member)"
+              >
+                预览
+              </button>
             </li>
           </ul>
 
@@ -210,8 +253,8 @@ onUnmounted(() => {
                 <button
                   type="button"
                   class="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left transition hover:bg-stone-200/50"
-                  title="点击查看子智能体会话"
-                  @click="handleSubagentClick(run)"
+                  title="点击在会话视图里查看该子智能体（与本会话同样的完整消息流）"
+                  @click="handleSubagentClickFromMainView(run)"
                 >
                   <span
                     class="h-1.5 w-1.5 shrink-0 rounded-full transition-colors duration-200"
@@ -223,6 +266,15 @@ onUnmounted(() => {
                     {{ run.description?.trim() || "子智能体" }}
                   </span>
                   <ExternalLink class="h-2.5 w-2.5 shrink-0 text-stone-400" />
+                </button>
+                <button
+                  type="button"
+                  class="ml-1 shrink-0 rounded px-1 py-0.5 text-[9px] text-stone-400 transition hover:bg-stone-200/60 hover:text-stone-600"
+                  title="在侧栏抽屉中快速预览"
+                  data-testid="subagent-run-drawer-preview"
+                  @click="handleSubagentClick(run)"
+                >
+                  预览
                 </button>
               </li>
             </ul>

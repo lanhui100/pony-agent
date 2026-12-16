@@ -273,6 +273,55 @@ pub fn subagent_engine() -> Option<Arc<dyn SubagentTurnEngine>> {
     SUBAGENT_ENGINE.get().cloned()
 }
 
+/// 进程级子代理事件观察者槽（契约 C2）。
+///
+/// 为什么需要它：`SubagentStreamCollectorSink` 此前只把增量攒在自己肚子里等整轮结束，
+/// 没有任何外发出口 —— 于是「点开正在运行的子智能体/队友会话」在主视图里看不到任何
+/// 实时增量（只有等整轮落盘后重新拉历史才有内容）。桌面端因此无法像主会话那样实时渲染。
+///
+/// 语义：
+/// - **唯一槽**（后注册者替换先注册者），与 `SUBAGENT_ENGINE` 同属进程级单点；
+/// - 观察者缺失时转发路径零开销（只读一次锁后立刻返回）；
+/// - 转发在**锁外**执行（先 clone Arc 再释放锁），避免持锁回调引发死锁。
+static SUBAGENT_EVENT_OBSERVER: std::sync::Mutex<Option<SubagentEventObserver>> =
+    std::sync::Mutex::new(None);
+
+/// 观察者句柄类型别名：`TurnEventSink` 本身不带 `Send + Sync` 约束，
+/// 但静态槽要求 `Sync`，故在此收窄为 `Arc<dyn TurnEventSink + Send + Sync>`。
+pub type SubagentEventObserver = Arc<dyn crate::agent::turn_flow::TurnEventSink + Send + Sync>;
+
+/// 注册子代理事件观察者（宿主在启动时调用一次；重复调用替换旧观察者）。
+pub fn set_subagent_event_observer(observer: SubagentEventObserver) {
+    *SUBAGENT_EVENT_OBSERVER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(observer);
+}
+
+/// 清空子代理事件观察者（幂等；测试与宿主退出路径使用）。
+pub fn clear_subagent_event_observer() {
+    *SUBAGENT_EVENT_OBSERVER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+/// 把一条子代理事件原样转发给当前观察者（契约 C2 的唯一出口）。
+///
+/// 未注册观察者 ⇒ 静默返回（不得 panic、不得伪造事件）；转发在锁外执行。
+pub fn forward_subagent_event_to_observer(
+    name: &str,
+    payload: &crate::agent::runtime::TurnStreamEvent,
+) {
+    let observer = {
+        let guard = SUBAGENT_EVENT_OBSERVER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.clone()
+    };
+    if let Some(observer) = observer {
+        observer.emit(name, payload.clone());
+    }
+}
+
 // ==========================================
 // C3 错误契约常量（NFR 基线对齐）
 // ==========================================
@@ -1356,6 +1405,10 @@ impl SubagentStreamCollectorSink {
 
 impl crate::agent::turn_flow::TurnEventSink for SubagentStreamCollectorSink {
     fn emit(&self, name: &str, payload: crate::agent::runtime::TurnStreamEvent) {
+        // 契约 C2：先**原样**镜像给宿主观察者（桌面端据此实时渲染子会话），再做本地收集。
+        // 顺序不能反：收集分支会 `unwrap_or_default` / `mem::take` 消费 payload 里的文本，
+        // 放在后面转发就只能送出被掏空的事件。转发本身不改任何收集状态。
+        crate::agent::subagent_runtime::forward_subagent_event_to_observer(name, &payload);
         let mut state = self
             .state
             .lock()

@@ -34,7 +34,8 @@ import type {
   RuntimeStoreState,
   RuntimeStoreThis,
   SessionCatalogActions,
-  SessionCatalogGetters
+  SessionCatalogGetters,
+  SubSessionTarget
 } from "./types";
 
 /** D1 会话目录与生命周期 getters（键清单见 `types.ts` 的 `SessionCatalogGetters` 与事实图 §2）。 */
@@ -46,6 +47,10 @@ export const sessionCatalogGetters = {
   /** :655 */
   isSessionRunning(this: RuntimeStoreThis, state: RuntimeStoreState): (sessionId: string) => boolean {
     return (sessionId: string) => sessionId in state.runningSessionMap;
+  },
+  /** 契约 C3：主对话区是否处于子会话视图。 */
+  isInSubSession(this: RuntimeStoreThis, state: RuntimeStoreState): boolean {
+    return state.subSessionTarget !== null;
   }
 } as SessionCatalogGetters;
 
@@ -304,6 +309,40 @@ export const sessionCatalogActions = {
       }
       return { ok: true };
     },
+    /**
+     * 契约 C3：切入子会话主视图。
+     *
+     * 顺序契约：**先**写 `subSessionTarget`（它带着返回目标 `parentSessionId`），
+     * **再** `switchSession`。反了的话切换期间的渲染拿不到「这是谁的子会话」，
+     * 血缘条会闪断；而 `switchSession` 内部对 `subSessionTarget` 只读、不改写。
+     */
+    async openSubSessionView(this: RuntimeStoreThis, target: SubSessionTarget) {
+      this.subSessionTarget = {
+        sessionId: target.sessionId,
+        parentSessionId: target.parentSessionId,
+        title: target.title,
+        kind: target.kind,
+        status: target.status
+      };
+      await this.switchSession(target.sessionId);
+    },
+
+    /**
+     * 契约 C3：返回主会话。
+     *
+     * 幂等：`subSessionTarget === null` 时什么都不做（不切换会话、不抛错）——
+     * 用户可能在主会话里误触返回，此时静默无操作是正确的，绝不能把 `sessionId` 切到
+     * 空串或 `undefined`。
+     */
+    async closeSubSessionView(this: RuntimeStoreThis) {
+      const target = this.subSessionTarget;
+      if (!target) {
+        return;
+      }
+      this.subSessionTarget = null;
+      await this.switchSession(target.parentSessionId);
+    },
+
     /** C-9：设置/清空中性反馈文案（成功、空态提示等），由状态栏以 info 模式展示。 */
     setSessionNotice(this: RuntimeStoreThis, text: string | null) {
       const trimmed = typeof text === "string" ? text.trim() : "";
