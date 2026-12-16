@@ -10,6 +10,18 @@ pub const DEFAULT_PRUNE_TAIL_CHARS: usize = 1024;
 /// 修剪连接标记（对齐 DSH 格式）
 pub use crate::estimate::PRUNE_MARKER;
 
+/// 持久化 Stage-1 工具结果剪枝默认保护的最近工具输出条数（保证模型正在消费的尾部工具输出不被抹掉）。
+pub const DEFAULT_PERSISTENT_PROTECT_TAIL_MESSAGES: usize = 2;
+
+/// 持久化工具结果剪枝的统计结果。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PruneOutcome {
+    /// 实际被剪枝的工具结果条目数（OpenAI `tool` 消息数 + Anthropic `tool_result` 块数）。
+    pub pruned_count: usize,
+    /// 剪枝节省的字符总数（按 Unicode 标量值计数）。
+    pub chars_saved: usize,
+}
+
 /// 工具结果修剪预算（字符口径）的单一真源。
 ///
 /// 跨轮 native transcript 回放与 provider 同轮 follow-up 是同一语义的两次消费，
@@ -133,54 +145,134 @@ pub fn prune_older_tool_results_in_place(
     prune_native_messages_with_budget(&mut messages[..prune_end], budget)
 }
 
-fn prune_native_messages_with_budget(messages: &mut [Value], budget: PruneBudget) -> usize {
-    let mut pruned_count = 0usize;
-    for message in messages {
-        match message.get("role").and_then(Value::as_str) {
-            Some("tool") => {
-                if let Some(content_str) = message.get("content").and_then(Value::as_str) {
-                    if let Cow::Owned(pruned) = prune_tool_result_with_budget(content_str, budget) {
-                        if let Some(map) = message.as_object_mut() {
-                            map.insert("content".to_string(), Value::String(pruned));
-                            pruned_count += 1;
-                        }
+/// 判断一条原生消息是否携带工具输出（OpenAI `role == "tool"` 或 Anthropic `user` 内嵌 `tool_result` 块）。
+fn message_contains_tool_result(message: &Value) -> bool {
+    match message.get("role").and_then(Value::as_str) {
+        Some("tool") => true,
+        Some("user") => message
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|blocks| {
+                blocks
+                    .iter()
+                    .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+            }),
+        _ => false,
+    }
+}
+
+/// 两阶段持久化工具结果剪枝（覆盖全表面，包括保留尾部内早期的超大工具输出）：
+/// - 逆序识别最近 `protect_tail_tool_messages` 条**实际含工具输出的消息**予以保护（不被后续纯文本
+///   user/assistant 消息干扰保护窗口）；
+/// - 其余全部更早的超大工具结果就地按 `budget` 裁剪（已含 `PRUNE_MARKER` 的条目幂等跳过）；
+/// - 返回精确的 `PruneOutcome { pruned_count, chars_saved }`。
+pub fn prune_native_messages_persistent(
+    messages: &mut [Value],
+    protect_tail_tool_messages: usize,
+    budget: PruneBudget,
+) -> PruneOutcome {
+    if messages.is_empty() {
+        return PruneOutcome::default();
+    }
+    let mut protected_indices = std::collections::HashSet::with_capacity(protect_tail_tool_messages);
+    if protect_tail_tool_messages > 0 {
+        for (idx, msg) in messages.iter().enumerate().rev() {
+            if message_contains_tool_result(msg) {
+                protected_indices.insert(idx);
+                if protected_indices.len() >= protect_tail_tool_messages {
+                    break;
+                }
+            }
+        }
+    }
+    let mut outcome = PruneOutcome::default();
+    for (idx, message) in messages.iter_mut().enumerate() {
+        if protected_indices.contains(&idx) {
+            continue;
+        }
+        let delta = prune_single_native_message(message, budget);
+        outcome.pruned_count += delta.pruned_count;
+        outcome.chars_saved += delta.chars_saved;
+    }
+    outcome
+}
+
+fn prune_single_native_message(message: &mut Value, budget: PruneBudget) -> PruneOutcome {
+    match message.get("role").and_then(Value::as_str) {
+        Some("tool") => {
+            if let Some(content_str) = message.get("content").and_then(Value::as_str) {
+                if content_str.contains(PRUNE_MARKER) {
+                    return PruneOutcome::default();
+                }
+                let before_chars = content_str.chars().count();
+                if let Cow::Owned(pruned) = prune_tool_result_with_budget(content_str, budget) {
+                    let after_chars = pruned.chars().count();
+                    if let Some(map) = message.as_object_mut() {
+                        map.insert("content".to_string(), Value::String(pruned));
+                        return PruneOutcome {
+                            pruned_count: 1,
+                            chars_saved: before_chars.saturating_sub(after_chars),
+                        };
                     }
                 }
             }
-            Some("user") => {
-                pruned_count += prune_anthropic_user_tool_results(message, budget);
-            }
-            _ => {}
+            PruneOutcome::default()
         }
+        Some("user") => prune_anthropic_user_tool_results_with_stats(message, budget),
+        _ => PruneOutcome::default(),
+    }
+}
+
+fn prune_native_messages_with_budget(messages: &mut [Value], budget: PruneBudget) -> usize {
+    let mut pruned_count = 0usize;
+    for message in messages {
+        pruned_count += prune_single_native_message(message, budget).pruned_count;
     }
     pruned_count
 }
 
-fn prune_anthropic_user_tool_results(message: &mut Value, budget: PruneBudget) -> usize {
+fn prune_anthropic_user_tool_results_with_stats(
+    message: &mut Value,
+    budget: PruneBudget,
+) -> PruneOutcome {
     let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) else {
-        return 0;
+        return PruneOutcome::default();
     };
-    let mut pruned_count = 0usize;
+    let mut outcome = PruneOutcome::default();
     for block in blocks {
         if block.get("type").and_then(Value::as_str) != Some("tool_result") {
             continue;
         }
-        pruned_count += usize::from(prune_anthropic_tool_result_block(block, budget));
+        let delta = prune_anthropic_tool_result_block_with_stats(block, budget);
+        outcome.pruned_count += delta.pruned_count;
+        outcome.chars_saved += delta.chars_saved;
     }
-    pruned_count
+    outcome
 }
 
-fn prune_anthropic_tool_result_block(block: &mut Value, budget: PruneBudget) -> bool {
+fn prune_anthropic_tool_result_block_with_stats(
+    block: &mut Value,
+    budget: PruneBudget,
+) -> PruneOutcome {
     match block.get("content") {
         Some(Value::String(text)) => {
-            if let Cow::Owned(pruned) = prune_tool_result_with_budget(text, budget) {
-                block["content"] = Value::String(pruned);
-                return true;
+            if text.contains(PRUNE_MARKER) {
+                return PruneOutcome::default();
             }
-            false
+            let before_chars = text.chars().count();
+            if let Cow::Owned(pruned) = prune_tool_result_with_budget(text, budget) {
+                let after_chars = pruned.chars().count();
+                block["content"] = Value::String(pruned);
+                return PruneOutcome {
+                    pruned_count: 1,
+                    chars_saved: before_chars.saturating_sub(after_chars),
+                };
+            }
+            PruneOutcome::default()
         }
         Some(Value::Array(items)) => {
             let mut changed = false;
+            let mut chars_saved = 0usize;
             let mut updated = items.clone();
             for item in &mut updated {
                 if item.get("type").and_then(Value::as_str) != Some("text") {
@@ -189,24 +281,65 @@ fn prune_anthropic_tool_result_block(block: &mut Value, budget: PruneBudget) -> 
                 let Some(text) = item.get("text").and_then(Value::as_str) else {
                     continue;
                 };
+                if text.contains(PRUNE_MARKER) {
+                    continue;
+                }
+                let before_chars = text.chars().count();
                 if let Cow::Owned(pruned) = prune_tool_result_with_budget(text, budget) {
+                    let after_chars = pruned.chars().count();
                     item["text"] = Value::String(pruned);
+                    chars_saved += before_chars.saturating_sub(after_chars);
                     changed = true;
                 }
             }
             if changed {
                 block["content"] = Value::Array(updated);
+                return PruneOutcome {
+                    pruned_count: 1,
+                    chars_saved,
+                };
             }
-            changed
+            PruneOutcome::default()
         }
-        _ => false,
+        _ => PruneOutcome::default(),
     }
 }
+
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn test_prune_persistent_protects_last_tool_messages_across_trailing_text_and_is_idempotent() {
+        let big = "a".repeat(12_000);
+        let mut messages = vec![
+            json!({ "role": "tool", "tool_call_id": "c1", "content": big }),
+            json!({
+                "role": "user",
+                "content": [{ "type": "tool_result", "tool_use_id": "tu1", "content": big }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "c2", "content": big }),
+            json!({ "role": "assistant", "content": "final answer" }),
+            json!({ "role": "user", "content": "follow up" }),
+        ];
+        // 保护最近 1 条实际工具输出（c2），即便后面跟着 assistant/user 纯文本消息也不受影响
+        let first = prune_native_messages_persistent(&mut messages, 1, PruneBudget::TRANSCRIPT);
+        assert_eq!(first.pruned_count, 2);
+        assert!(first.chars_saved > 10_000);
+        assert!(messages[0]["content"].as_str().unwrap().contains(PRUNE_MARKER));
+        assert!(messages[1]["content"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(PRUNE_MARKER));
+        assert_eq!(messages[2]["content"].as_str().unwrap().len(), 12_000);
+
+        // 幂等性：再次执行应零修改
+        let second = prune_native_messages_persistent(&mut messages, 1, PruneBudget::TRANSCRIPT);
+        assert_eq!(second, PruneOutcome::default());
+    }
 
     #[test]
     fn test_prune_older_tool_results_protects_tail_and_supports_anthropic() {
