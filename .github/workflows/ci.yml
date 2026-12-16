@@ -208,7 +208,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS 暂挂（2026-12-15，ADR 2026-12-15-pause-macos-ci-matrix）：当前无 macOS 发版计划，
+        # 不为每轮 PR 付 macOS runner 排队与执行时间。恢复只需在仓库 Variables 新增
+        # CI_MACOS_ENABLED=true（零代码改动）；缺省或其他值一律只跑 ubuntu。
+        os: ${{ fromJSON(vars.CI_MACOS_ENABLED == 'true' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -262,6 +265,7 @@ jobs:
         run: npm run rust:lint:tauri
 
       # 全工作区 8 crate 分册（Linux/macOS 分册已齐备，与 Windows 分册同步看守）。
+      # macOS 暂挂期间 darwin 分册冻结在册但无 CI 值守（见 ADR 2026-12-15-pause-macos-ci-matrix）。
       - name: Clippy 棘轮门（全工作区 8 crate 分册；Linux/macOS 分册，B1795916673284）
         if: runner.os != 'Windows' && needs.changes.outputs.needs_rust == 'true'
         run: |

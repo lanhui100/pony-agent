@@ -122,6 +122,8 @@ jobs:
     permissions:
       contents: read
       issues: write
+      # 发布审核结论评论走 PR issue-comments，缺 pull-requests: write 会 403 Resource not accessible by integration
+      pull-requests: write
     outputs:
       merge_decision: ${{ steps.review.outputs.merge_decision }}
       reviewed_head: ${{ steps.review.outputs.reviewed_head }}
