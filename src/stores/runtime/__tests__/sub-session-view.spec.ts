@@ -89,7 +89,7 @@ describe("subSessionTarget 生命周期（C3）", () => {
     store.sessionId = PARENT_ID;
     store.subSessionTarget = null;
     // 模拟「另一个会话切换正在飞」：switchSession 会因 sessionOperation 直接 return。
-    store.sessionOperation = "creating";
+    store.sessionOperation = "deleting";
 
     await store.openSubSessionView({
       sessionId: SUB_ID,
@@ -113,7 +113,7 @@ describe("subSessionTarget 生命周期（C3）", () => {
       status: "running"
     };
     store.sessionId = SUB_ID;
-    store.sessionOperation = "creating";
+    store.sessionOperation = "deleting";
 
     await store.closeSubSessionView();
 
