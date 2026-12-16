@@ -944,7 +944,7 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "wait_ms": {
                         "type": "integer",
-                        "description": "可选等待毫秒数（10000-3600000）。省略则立即列举；给出时按团队、运行中子智能体或后台作业边沿事件驱动等待，超时后照常列举。"
+                        "description": "可选等待毫秒数（10000-3600000）。省略则立即列举；给出时按团队或运行中子智能体边沿等待，超时后照常列举。"
                     }
                 },
                 "additionalProperties": false

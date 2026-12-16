@@ -2697,4 +2697,142 @@ mod adversarial_lifecycle_regression_tests {
         );
         assert!(started_wait.elapsed() < std::time::Duration::from_millis(500));
     }
+
+    #[test]
+    fn wait_agent_for_session_isolates_teammates_across_sessions() {
+        let host_a = format!("wait-tm-host-a-{}", Uuid::new_v4());
+        let host_b = format!("wait-tm-host-b-{}", Uuid::new_v4());
+        let target_a = format!("tm-iso-a-{}", Uuid::new_v4());
+        {
+            let mut lock = TEAM_STATE.teammates();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                target_a.clone(),
+                TeammateMember {
+                    target: target_a.clone(),
+                    name: target_a.clone(),
+                    role: "executor".to_string(),
+                    status: TeammateStatus::Running,
+                    description: String::new(),
+                    is_driving: true,
+                    last_error: None,
+                    model: None,
+                    started_at_ms: Some(1),
+                    finished_at_ms: None,
+                },
+            );
+        }
+        {
+            let mut hosts = TEAM_STATE.teammate_host_sessions();
+            hosts
+                .get_or_insert_with(HashMap::new)
+                .insert(target_a.clone(), host_a.clone());
+        }
+
+        let started_wait = std::time::Instant::now();
+        let waited_b = wait_agent_for_session(
+            WaitAgentArgs {
+                timeout_ms: Some(15_000),
+            },
+            &TeamCaller::lead(),
+            Some(&host_b),
+        )
+        .expect("wait_agent_for_session for host_b");
+
+        if let Some(map) = TEAM_STATE.teammates().as_mut() {
+            map.remove(&target_a);
+        }
+        if let Some(map) = TEAM_STATE.teammate_host_sessions().as_mut() {
+            map.remove(&target_a);
+        }
+
+        assert!(!waited_b.timed_out);
+        assert_eq!(
+            waited_b.no_progress.as_ref().map(|p| p.reason.as_str()),
+            Some("no-active-peer"),
+            "其他会话的运行中队友不得阻塞当前空闲会话"
+        );
+        assert!(started_wait.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[test]
+    fn wait_agent_for_session_wakes_immediately_when_promoted_job_finishes() {
+        use pony_tools::tool_runtime::ProcessBackend;
+        ensure_job_settlement_bridge_installed();
+        let host_session = format!("wait-promoted-job-{}", Uuid::new_v4());
+        let manager = pony_tools::process::ProcessManager::new();
+        let sandbox = pony_tools::tool_runtime::SandboxRequest {
+            workspace_root: ".".to_string(),
+            allow_network: false,
+            environment_allowlist: Vec::new(),
+            isolate_environment: false,
+        };
+        #[cfg(unix)]
+        let (program, args) = (
+            "sh".to_string(),
+            vec!["-c".to_string(), "sleep 0.2; echo promoted-ok-99".to_string()],
+        );
+        #[cfg(windows)]
+        let (program, args) = (
+            "cmd".to_string(),
+            vec![
+                "/C".to_string(),
+                "ping -n 2 127.0.0.1 >nul & echo promoted-ok-99".to_string(),
+            ],
+        );
+
+        let handle = manager
+            .start(&pony_tools::tool_runtime::ProcessStartRequest {
+                session_id: host_session.clone(),
+                program,
+                arguments: args,
+                cwd: Some(".".to_string()),
+                sandbox,
+            })
+            .expect("start process for promoted job");
+
+        let job_id = pony_tools::jobs::register_promoted_with_description(
+            pony_tools::jobs::PromotedJobSpec {
+                manager,
+                session_id: host_session.clone(),
+                handle,
+                command_line: "promoted-test".to_string(),
+                first_stdout: String::new(),
+                first_stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                cancel: None,
+                owner: Some(host_session.clone()),
+                cleanup_script: None,
+                description: Some("转后台命令唤醒测试".to_string()),
+            },
+        )
+        .expect("register_promoted_with_description");
+
+        let started_wait = std::time::Instant::now();
+        let waited = wait_agent_for_session(
+            WaitAgentArgs {
+                timeout_ms: Some(15_000),
+            },
+            &TeamCaller::lead(),
+            Some(&host_session),
+        )
+        .expect("wait_agent_for_session");
+
+        assert!(!waited.timed_out, "promoted 作业结束后应立即唤醒");
+        assert!(waited.no_progress.is_none());
+        assert!(started_wait.elapsed() < std::time::Duration::from_secs(4));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut drained = Vec::new();
+        while std::time::Instant::now() < deadline {
+            drained = drain_subagent_settlements_for_session(&host_session);
+            if !drained.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].subagent_id, format!("job:{job_id}"));
+    }
 }

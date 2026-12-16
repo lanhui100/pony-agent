@@ -487,7 +487,7 @@ impl ToolRouter {
                                         "summary": {
                                             "text": format!(
                                                 "命令在 {} 执行超过超时上限 {} ms，已转为后台作业（jobId={}）：\
-作业结束后会自动向主会话上报结果（空闲时自动唤醒，运行中在下一跳步边界注入）；不要用 `sleep` 或忙轮询等待，如需本轮内事件驱动等待请用 `list_agents(wait_ms=...)`，按需用 `job_output` 续读增量输出、`job_kill` 终止；**不要重复执行同一命令**（它已在后台继续运行）。",
+作业结束后会自动向主会话上报结果（空闲时自动唤醒，运行中在下一跳步边界注入）；不要用 `sleep` 或忙轮询等待，如需本轮内事件驱动等待请用 `list_agents(wait_ms=...)`，按需用 `JobOutput` 续读增量输出、`JobKill` 终止；**不要重复执行同一命令**（它已在后台继续运行）。",
                                                 self.display_workspace_relative(&cwd),
                                                 timeout_ms,
                                                 job_id

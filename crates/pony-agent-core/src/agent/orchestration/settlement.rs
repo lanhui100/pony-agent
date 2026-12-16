@@ -408,25 +408,35 @@ pub(super) fn wait_agent_for_session_impl(
     let normalized_host = host_session_id.map(str::trim).filter(|s| !s.is_empty());
     let baseline = super::team_activity_version();
 
-    if normalized_host.is_some_and(has_pending_settlements_for_session) {
+    let is_lead = caller.name == super::LEAD_TARGET;
+    if is_lead && normalized_host.is_some_and(has_pending_settlements_for_session) {
         return super::WaitAgentResult {
             timed_out: false,
             no_progress: None,
         };
     }
 
-    let has_active_peer = {
+    let active_peer_targets: Vec<String> = {
         let lock = TEAM_STATE.teammates();
-        if let Some(ref map) = *lock {
-            map.iter().any(|(target, member)| {
-                target != "lead"
-                    && target != &caller.name
-                    && (member.status == super::TeammateStatus::Running
-                        || member.status == super::TeammateStatus::Provisioning)
+        lock.as_ref()
+            .map(|map| {
+                map.iter()
+                    .filter(|(target, member)| {
+                        target.as_str() != super::LEAD_TARGET
+                            && target.as_str() != caller.name
+                            && (member.status == super::TeammateStatus::Running
+                                || member.status == super::TeammateStatus::Provisioning)
+                    })
+                    .map(|(target, _)| target.clone())
+                    .collect()
             })
-        } else {
-            false
-        }
+            .unwrap_or_default()
+    };
+    let has_active_peer = match normalized_host {
+        Some(host) => active_peer_targets
+            .iter()
+            .any(|target| super::teammate_host_session(target).as_deref() == Some(host)),
+        None => !active_peer_targets.is_empty(),
     };
     let has_running_subagent = normalized_host.is_some_and(|host| {
         let lock = TEAM_STATE.subagent_runs();
@@ -438,7 +448,7 @@ pub(super) fn wait_agent_for_session_impl(
     });
     let has_running_job = normalized_host.is_some_and(pony_tools::jobs::has_running_jobs_for_session);
 
-    if normalized_host.is_some_and(has_pending_settlements_for_session) {
+    if is_lead && normalized_host.is_some_and(has_pending_settlements_for_session) {
         return super::WaitAgentResult {
             timed_out: false,
             no_progress: None,

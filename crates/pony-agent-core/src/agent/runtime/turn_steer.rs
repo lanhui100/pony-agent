@@ -608,5 +608,42 @@ mod tests {
             &mut results,
         );
         assert_eq!(drained_again, 0, "二次消费必须幂等返回 0");
+
+        // 空结果或缺失 session_id 不得提前消费队列；纯文本 ToolResult 走尾部追加兜底
+        record_subagent_settlement(SubagentSettlementNotice {
+            parent_session_id: sid.clone(),
+            subagent_id: "job:sync-job-plain".to_string(),
+            description: "纯文本回退测试".to_string(),
+            stop_reason: "failed".to_string(),
+            output_preview: None,
+            error: Some("exit_code=2".to_string()),
+            settled_at_ms: 43,
+            actor_kind: Some(SettlementActorKind::Job),
+        });
+        let mut empty_results: Vec<ToolResult> = Vec::new();
+        assert_eq!(
+            drain_and_apply_subagent_settlements_to_tool_results_sync(Some(&sid), &mut empty_results),
+            0,
+            "空工具结果集不得消费结算"
+        );
+        assert_eq!(
+            drain_and_apply_subagent_settlements_to_tool_results_sync(None, &mut results),
+            0,
+            "缺少 session_id 不得消费结算"
+        );
+        let mut plain_results = vec![ToolResult {
+            tool_name: "read_file".to_string(),
+            status: "ok".to_string(),
+            output: "plain text output".to_string(),
+            duration_ms: 5,
+        }];
+        let drained_plain = drain_and_apply_subagent_settlements_to_tool_results_sync(
+            Some(&sid),
+            &mut plain_results,
+        );
+        assert_eq!(drained_plain, 1);
+        assert!(plain_results[0].output.contains("plain text output"));
+        assert!(plain_results[0].output.contains("sync-job-plain"));
+        assert!(plain_results[0].output.contains("上述后台任务刚刚结束"));
     }
 }

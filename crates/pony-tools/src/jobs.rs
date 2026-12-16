@@ -814,7 +814,9 @@ impl JobRegistry {
             if let Some(old_id) = self.order.pop_front() {
                 // If it is dead/finished, remove it from active_jobs (non-blocking atomic check under registry lock)
                 if let Some(s) = self.active_jobs.get(&old_id) {
-                    if !s.is_alive.load(Ordering::Acquire) {
+                    if !s.is_alive.load(Ordering::Acquire)
+                        && s.settlement_delivered.load(Ordering::Acquire)
+                    {
                         self.active_jobs.remove(&old_id);
                     } else {
                         // Keep running jobs
