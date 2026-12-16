@@ -328,6 +328,57 @@ enum LeadInboxDelivery {
     TimelineOnly,
 }
 
+/// 宿主级后台结算就绪推送监听器：接收刚入队的 `parent_session_id`。
+///
+/// 返回 `true` 保持订阅；返回 `false`（如 TUI 通道已关闭、服务端已停机）时自动注销，避免泄漏。
+pub type SettlementSignalListener = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+type SignalListenerEntry = (u64, SettlementSignalListener);
+
+fn settlement_signal_listeners() -> &'static std::sync::Mutex<Vec<SignalListenerEntry>> {
+    static LISTENERS: std::sync::OnceLock<std::sync::Mutex<Vec<SignalListenerEntry>>> =
+        std::sync::OnceLock::new();
+    LISTENERS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// 注册后台结算就绪推送监听器（只传 `parent_session_id`，实际数据仍留在 `TEAM_STATE.subagent_settlements`）。
+pub fn register_settlement_signal_listener(listener: SettlementSignalListener) {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut guard = settlement_signal_listeners()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.push((id, listener));
+}
+
+fn notify_settlement_signal_listeners(parent_session_id: &str) {
+    let snapshot: Vec<SignalListenerEntry> = {
+        let guard = settlement_signal_listeners()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_empty() {
+            return;
+        }
+        guard.clone()
+    };
+    let mut dead_ids = Vec::new();
+    for (id, listener) in snapshot {
+        let keep = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            listener(parent_session_id)
+        }))
+        .unwrap_or(false);
+        if !keep {
+            dead_ids.push(id);
+        }
+    }
+    if !dead_ids.is_empty() {
+        let mut guard = settlement_signal_listeners()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|(id, _)| !dead_ids.contains(id));
+    }
+}
+
 fn record_settlement_inner(notice: SubagentSettlementNotice, delivery: LeadInboxDelivery) {
     let parent = notice.parent_session_id.trim().to_string();
     if parent.is_empty() {
@@ -338,7 +389,7 @@ fn record_settlement_inner(notice: SubagentSettlementNotice, delivery: LeadInbox
     {
         let mut lock = TEAM_STATE.subagent_settlements();
         let map = lock.get_or_insert_with(HashMap::new);
-        let deque = map.entry(parent).or_default();
+        let deque = map.entry(parent.clone()).or_default();
         while deque.len() >= MAX_SUBAGENT_SETTLEMENTS_PER_SESSION {
             deque.pop_front();
         }
@@ -355,6 +406,7 @@ fn record_settlement_inner(notice: SubagentSettlementNotice, delivery: LeadInbox
         });
     }
     bump_team_activity();
+    notify_settlement_signal_listeners(&parent);
 }
 
 /// 记录一条后台子智能体结算通知，同步写入父会话唤醒队列、`lead` 收件箱，并触发团队活动边沿。
@@ -372,6 +424,109 @@ pub(super) fn record_teammate_settlement(notice: SubagentSettlementNotice) {
 /// 记录一条后台作业结算通知，仅写入父会话唤醒/时间线队列并触发团队活动边沿（不污染全局 `lead` 收件箱）。
 fn record_job_settlement(notice: SubagentSettlementNotice) {
     record_settlement_inner(notice, LeadInboxDelivery::TimelineOnly);
+}
+
+/// 检查指定父会话名下是否存在尚未消费的后台子智能体/队友/作业结算通知（不消费队列）。
+pub fn has_pending_settlements_for_session(parent_session_id: &str) -> bool {
+    ensure_job_settlement_bridge_installed();
+    let parent = parent_session_id.trim();
+    if parent.is_empty() {
+        return false;
+    }
+    let lock = TEAM_STATE.subagent_settlements();
+    lock.as_ref()
+        .and_then(|map| map.get(parent))
+        .is_some_and(|deque| !deque.is_empty())
+}
+
+/// 按宿主会话上下文等待团队成员、运行中子智能体或后台作业的下一次边沿变化（`wait_agent_for_session` 核心实现）。
+///
+/// 零丢边沿顺序：
+/// 1. 前置捕获 `baseline = team_activity_version()`；
+/// 2. 若本会话已有未消费 settlement，立即返回（不阻塞、不误报 `no-active-peer`）；
+/// 3. 检查活跃队友、运行中子智能体、以及本会话运行中/结算在途的后台作业；
+/// 4. 二次检查未消费 settlement（承接步骤 3 刚触发的作业终态转换或并发入队）；
+/// 5. 无任何活跃对象则立即返回 `no-active-peer`，否则基于步骤 1 的 `baseline` 阻塞等待边沿。
+pub(super) fn wait_agent_for_session_impl(
+    args: &super::WaitAgentArgs,
+    caller: &super::TeamCaller,
+    host_session_id: Option<&str>,
+) -> super::WaitAgentResult {
+    const DEFAULT_WAIT_MS: u64 = 30_000;
+    const MIN_WAIT_MS: u64 = 10_000;
+    const MAX_WAIT_MS: u64 = 3_600_000;
+
+    ensure_job_settlement_bridge_installed();
+    let normalized_host = host_session_id.map(str::trim).filter(|s| !s.is_empty());
+    let baseline = super::team_activity_version();
+
+    let is_lead = caller.name == super::LEAD_TARGET;
+    if is_lead && normalized_host.is_some_and(has_pending_settlements_for_session) {
+        return super::WaitAgentResult {
+            timed_out: false,
+            no_progress: None,
+        };
+    }
+
+    let active_peer_targets: Vec<String> = {
+        let lock = TEAM_STATE.teammates();
+        lock.as_ref()
+            .map(|map| {
+                map.iter()
+                    .filter(|(target, member)| {
+                        target.as_str() != super::LEAD_TARGET
+                            && target.as_str() != caller.name
+                            && (member.status == super::TeammateStatus::Running
+                                || member.status == super::TeammateStatus::Provisioning)
+                    })
+                    .map(|(target, _)| target.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let has_active_peer = match normalized_host {
+        Some(host) => active_peer_targets
+            .iter()
+            .any(|target| super::teammate_host_session(target).as_deref() == Some(host)),
+        None => !active_peer_targets.is_empty(),
+    };
+    let has_running_subagent = normalized_host.is_some_and(|host| {
+        let lock = TEAM_STATE.subagent_runs();
+        lock.as_ref().is_some_and(|runs| {
+            runs.iter().any(|run| {
+                run.parent_session_id.as_deref() == Some(host) && run.status.is_running()
+            })
+        })
+    });
+    let has_running_job = normalized_host.is_some_and(pony_tools::jobs::has_running_jobs_for_session);
+
+    if is_lead && normalized_host.is_some_and(has_pending_settlements_for_session) {
+        return super::WaitAgentResult {
+            timed_out: false,
+            no_progress: None,
+        };
+    }
+
+    if !has_active_peer && !has_running_subagent && !has_running_job {
+        return super::WaitAgentResult {
+            timed_out: false,
+            no_progress: Some(super::WaitAgentNoProgress {
+                reason: "no-active-peer".to_string(),
+                message: "No active Team member, subagent, or background job is running."
+                    .to_string(),
+            }),
+        };
+    }
+
+    let timeout_ms = args
+        .timeout_ms
+        .unwrap_or(DEFAULT_WAIT_MS)
+        .clamp(MIN_WAIT_MS, MAX_WAIT_MS);
+    let resumed = super::wait_for_team_activity(baseline, std::time::Duration::from_millis(timeout_ms));
+    super::WaitAgentResult {
+        timed_out: !resumed,
+        no_progress: None,
+    }
 }
 
 pub fn drain_subagent_settlements_for_session(

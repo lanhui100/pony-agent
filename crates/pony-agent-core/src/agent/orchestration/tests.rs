@@ -2544,4 +2544,338 @@ mod adversarial_lifecycle_regression_tests {
             map.remove(target);
         }
     }
+
+    #[test]
+    fn wait_agent_for_session_wakes_immediately_when_background_job_finishes() {
+        ensure_job_settlement_bridge_installed();
+        let host_session = format!("wait-job-wakeup-{}", Uuid::new_v4());
+
+        #[cfg(unix)]
+        let (cmd, cmd_args) = (
+            "sh".to_string(),
+            Some(vec!["-c".to_string(), "sleep 0.2; echo job-done-42".to_string()]),
+        );
+        #[cfg(windows)]
+        let (cmd, cmd_args) = (
+            "cmd".to_string(),
+            Some(vec!["/C".to_string(), "ping -n 2 127.0.0.1 >nul & echo job-done-42".to_string()]),
+        );
+
+        let _started = crate::agent::jobs::job_start_scoped(
+            pony_tools::jobs::JobStartArgs {
+                command: cmd,
+                args: cmd_args,
+                cwd: None,
+                timeout_ms: Some(10_000),
+                description: Some("后台构建作业".to_string()),
+            },
+            None,
+            Some(&host_session),
+        )
+        .expect("start background job");
+
+        let started_wait = std::time::Instant::now();
+        let waited = wait_agent_for_session(
+            WaitAgentArgs {
+                timeout_ms: Some(15_000),
+            },
+            &TeamCaller::lead(),
+            Some(&host_session),
+        )
+        .expect("wait_agent_for_session");
+
+        assert!(!waited.timed_out, "后台作业结束后应立即唤醒而非等到 timeout");
+        assert!(
+            waited.no_progress.is_none(),
+            "存在运行中后台作业时不得误报 no-active-peer，实际：{:?}",
+            waited.no_progress
+        );
+        assert!(
+            started_wait.elapsed() < std::time::Duration::from_secs(4),
+            "唤醒耗时不应接近 timeout_ms，实际 {:?}",
+            started_wait.elapsed()
+        );
+        // 清理并验证结算已入队
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut drained = Vec::new();
+        while std::time::Instant::now() < deadline {
+            drained = drain_subagent_settlements_for_session(&host_session);
+            if !drained.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(drained.len(), 1, "后台作业退出后应已写入本会话 settlement 队列");
+    }
+
+    #[test]
+    fn wait_agent_for_session_short_circuits_when_settlement_already_pending() {
+        let host_session = format!("wait-pending-shortcircuit-{}", Uuid::new_v4());
+        record_subagent_settlement(SubagentSettlementNotice {
+            parent_session_id: host_session.clone(),
+            subagent_id: "job:pre-settled-1".to_string(),
+            description: "已完成的后台作业".to_string(),
+            stop_reason: "completed".to_string(),
+            output_preview: Some("all green".to_string()),
+            error: None,
+            settled_at_ms: 1,
+            actor_kind: Some(SettlementActorKind::Job),
+        });
+        assert!(has_pending_settlements_for_session(&host_session));
+
+        let started_wait = std::time::Instant::now();
+        let waited = wait_agent_for_session(
+            WaitAgentArgs {
+                timeout_ms: Some(15_000),
+            },
+            &TeamCaller::lead(),
+            Some(&host_session),
+        )
+        .expect("wait_agent_for_session");
+
+        assert!(!waited.timed_out);
+        assert!(waited.no_progress.is_none(), "已有未消费结算时不得返回 no-active-peer");
+        assert!(
+            started_wait.elapsed() < std::time::Duration::from_millis(500),
+            "已有未消费结算时必须立即返回，避免丢边沿死等"
+        );
+        let drained = drain_subagent_settlements_for_session(&host_session);
+        assert_eq!(drained.len(), 1);
+        assert!(!has_pending_settlements_for_session(&host_session));
+    }
+
+    #[test]
+    fn wait_agent_for_session_isolates_background_jobs_across_sessions() {
+        let other_session = format!("wait-iso-other-{}", Uuid::new_v4());
+        let my_session = format!("wait-iso-mine-{}", Uuid::new_v4());
+
+        #[cfg(unix)]
+        let (cmd, cmd_args) = ("sh".to_string(), Some(vec!["-c".to_string(), "sleep 5".to_string()]));
+        #[cfg(windows)]
+        let (cmd, cmd_args) = (
+            "cmd".to_string(),
+            Some(vec!["/C".to_string(), "ping -n 6 127.0.0.1 >nul".to_string()]),
+        );
+
+        let started = crate::agent::jobs::job_start_scoped(
+            pony_tools::jobs::JobStartArgs {
+                command: cmd,
+                args: cmd_args,
+                cwd: None,
+                timeout_ms: Some(10_000),
+                description: Some("其他会话作业".to_string()),
+            },
+            None,
+            Some(&other_session),
+        )
+        .expect("start other session job");
+
+        let started_wait = std::time::Instant::now();
+        let waited = wait_agent_for_session(
+            WaitAgentArgs {
+                timeout_ms: Some(15_000),
+            },
+            &TeamCaller::lead(),
+            Some(&my_session),
+        )
+        .expect("wait_agent_for_session");
+
+        let _ = crate::agent::jobs::job_kill_scoped(
+            pony_tools::jobs::JobKillArgs {
+                job_id: started.job_id,
+                reason: Some("test_cleanup".to_string()),
+            },
+            Some(&other_session),
+        );
+        let _ = drain_subagent_settlements_for_session(&other_session);
+
+        assert!(!waited.timed_out);
+        assert_eq!(
+            waited.no_progress.as_ref().map(|p| p.reason.as_str()),
+            Some("no-active-peer"),
+            "其他会话的后台作业不得阻塞当前会话"
+        );
+        assert!(started_wait.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[test]
+    fn wait_agent_for_session_isolates_teammates_across_sessions() {
+        let host_a = format!("wait-tm-host-a-{}", Uuid::new_v4());
+        let host_b = format!("wait-tm-host-b-{}", Uuid::new_v4());
+        let target_a = format!("tm-iso-a-{}", Uuid::new_v4());
+        {
+            let mut lock = TEAM_STATE.teammates();
+            let map = lock.get_or_insert_with(HashMap::new);
+            map.insert(
+                target_a.clone(),
+                TeammateMember {
+                    target: target_a.clone(),
+                    name: target_a.clone(),
+                    role: "executor".to_string(),
+                    status: TeammateStatus::Running,
+                    description: String::new(),
+                    is_driving: true,
+                    last_error: None,
+                    model: None,
+                    started_at_ms: Some(1),
+                    finished_at_ms: None,
+                },
+            );
+        }
+        {
+            let mut hosts = TEAM_STATE.teammate_host_sessions();
+            hosts
+                .get_or_insert_with(HashMap::new)
+                .insert(target_a.clone(), host_a.clone());
+        }
+
+        let started_wait = std::time::Instant::now();
+        let waited_b = wait_agent_for_session(
+            WaitAgentArgs {
+                timeout_ms: Some(15_000),
+            },
+            &TeamCaller::lead(),
+            Some(&host_b),
+        )
+        .expect("wait_agent_for_session for host_b");
+
+        if let Some(map) = TEAM_STATE.teammates().as_mut() {
+            map.remove(&target_a);
+        }
+        if let Some(map) = TEAM_STATE.teammate_host_sessions().as_mut() {
+            map.remove(&target_a);
+        }
+
+        assert!(!waited_b.timed_out);
+        assert_eq!(
+            waited_b.no_progress.as_ref().map(|p| p.reason.as_str()),
+            Some("no-active-peer"),
+            "其他会话的运行中队友不得阻塞当前空闲会话"
+        );
+        assert!(started_wait.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    #[test]
+    fn wait_agent_for_session_wakes_immediately_when_promoted_job_finishes() {
+        use pony_tools::tool_runtime::ProcessBackend;
+        ensure_job_settlement_bridge_installed();
+        let host_session = format!("wait-promoted-job-{}", Uuid::new_v4());
+        let manager = pony_tools::process::ProcessManager::new();
+        let sandbox = pony_tools::tool_runtime::SandboxRequest {
+            workspace_root: ".".to_string(),
+            allow_network: false,
+            environment_allowlist: Vec::new(),
+            isolate_environment: false,
+        };
+        #[cfg(unix)]
+        let (program, args) = (
+            "sh".to_string(),
+            vec!["-c".to_string(), "sleep 0.2; echo promoted-ok-99".to_string()],
+        );
+        #[cfg(windows)]
+        let (program, args) = (
+            "cmd".to_string(),
+            vec![
+                "/C".to_string(),
+                "ping -n 2 127.0.0.1 >nul & echo promoted-ok-99".to_string(),
+            ],
+        );
+
+        let handle = manager
+            .start(&pony_tools::tool_runtime::ProcessStartRequest {
+                session_id: host_session.clone(),
+                program,
+                arguments: args,
+                cwd: Some(".".to_string()),
+                sandbox,
+            })
+            .expect("start process for promoted job");
+
+        let job_id = pony_tools::jobs::register_promoted_with_description(
+            pony_tools::jobs::PromotedJobSpec {
+                manager,
+                session_id: host_session.clone(),
+                handle,
+                command_line: "promoted-test".to_string(),
+                first_stdout: String::new(),
+                first_stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
+                cancel: None,
+                owner: Some(host_session.clone()),
+                cleanup_script: None,
+                description: Some("转后台命令唤醒测试".to_string()),
+            },
+        )
+        .expect("register_promoted_with_description");
+
+        let started_wait = std::time::Instant::now();
+        let waited = wait_agent_for_session(
+            WaitAgentArgs {
+                timeout_ms: Some(15_000),
+            },
+            &TeamCaller::lead(),
+            Some(&host_session),
+        )
+        .expect("wait_agent_for_session");
+
+        assert!(!waited.timed_out, "promoted 作业结束后应立即唤醒");
+        assert!(waited.no_progress.is_none());
+        assert!(started_wait.elapsed() < std::time::Duration::from_secs(4));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut drained = Vec::new();
+        while std::time::Instant::now() < deadline {
+            drained = drain_subagent_settlements_for_session(&host_session);
+            if !drained.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].subagent_id, format!("job:{job_id}"));
+    }
+
+    #[test]
+    fn settlement_signal_listener_pushes_session_id_and_auto_unsubscribes_on_false() {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+        let target_session = format!("signal-push-{}", Uuid::new_v4());
+        let observed = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let observed_ref = Arc::clone(&observed);
+        let calls_ref = Arc::clone(&calls);
+        let target_clone = target_session.clone();
+        register_settlement_signal_listener(Arc::new(move |sid| {
+            if sid != target_clone {
+                return true;
+            }
+            calls_ref.fetch_add(1, Ordering::Relaxed);
+            observed_ref.lock().unwrap().push(sid.to_string());
+            // 首次返回 true，第二次返回 false 触发自动注销
+            calls_ref.load(Ordering::Relaxed) < 2
+        }));
+
+        let mk_notice = |idx: usize| SubagentSettlementNotice {
+            parent_session_id: target_session.clone(),
+            subagent_id: format!("job:sig-{idx}"),
+            description: "信号推送测试".to_string(),
+            stop_reason: "completed".to_string(),
+            output_preview: None,
+            error: None,
+            settled_at_ms: idx as u64,
+            actor_kind: Some(SettlementActorKind::Job),
+        };
+
+        record_subagent_settlement(mk_notice(1));
+        record_subagent_settlement(mk_notice(2));
+        record_subagent_settlement(mk_notice(3));
+
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "返回 false 后监听器应自动注销，不再接收第 3 次推送");
+        assert_eq!(
+            *observed.lock().unwrap(),
+            vec![target_session.clone(), target_session.clone()]
+        );
+        let _ = drain_subagent_settlements_for_session(&target_session);
+    }
 }

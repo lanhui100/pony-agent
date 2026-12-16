@@ -2689,63 +2689,13 @@ pub fn wait_agent_as(args: WaitAgentArgs, caller: &TeamCaller) -> Result<WaitAge
     wait_agent_for_session(args, caller, None)
 }
 
-/// 按宿主会话上下文等待团队或运行中子智能体的下一次边沿变化。
+/// 按宿主会话上下文等待团队、运行中子智能体或后台作业的下一次边沿变化。
 pub fn wait_agent_for_session(
     args: WaitAgentArgs,
     caller: &TeamCaller,
     host_session_id: Option<&str>,
 ) -> Result<WaitAgentResult, String> {
-    let has_active_peer = {
-        let lock = TEAM_STATE.teammates();
-        if let Some(ref map) = *lock {
-            map.iter().any(|(target, member)| {
-                target != "lead"
-                    && target != &caller.name
-                    && (member.status == TeammateStatus::Running
-                        || member.status == TeammateStatus::Provisioning)
-            })
-        } else {
-            false
-        }
-    };
-    let has_running_subagent = host_session_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_some_and(|host| {
-            let lock = TEAM_STATE.subagent_runs();
-            lock.as_ref().is_some_and(|runs| {
-                runs.iter().any(|run| {
-                    run.parent_session_id.as_deref() == Some(host) && run.status.is_running()
-                })
-            })
-        });
-
-    if !has_active_peer && !has_running_subagent {
-        return Ok(WaitAgentResult {
-            timed_out: false,
-            no_progress: Some(WaitAgentNoProgress {
-                reason: "no-active-peer".to_string(),
-                message: "No other Team member is running or provisioning.".to_string(),
-            }),
-        });
-    }
-
-    // 真等待：记录基线版本后阻塞，任一边沿（成员状态/消息入队出队/任务流转）即返回；
-    // 超时返回 `timed_out=true`。绝不返回"未超时且无进展"的假信号。
-    const DEFAULT_WAIT_MS: u64 = 30_000;
-    const MIN_WAIT_MS: u64 = 10_000;
-    const MAX_WAIT_MS: u64 = 3_600_000;
-
-    let timeout_ms = args
-        .timeout_ms
-        .unwrap_or(DEFAULT_WAIT_MS)
-        .clamp(MIN_WAIT_MS, MAX_WAIT_MS);
-    let baseline = team_activity_version();
-    let resumed = wait_for_team_activity(baseline, Duration::from_millis(timeout_ms));
-    Ok(WaitAgentResult {
-        timed_out: !resumed,
-        no_progress: None,
-    })
+    Ok(settlement::wait_agent_for_session_impl(&args, caller, host_session_id))
 }
 
 /// 自动驱动队员处理消息的循环执行回路：若在位真实引擎则驱动真实 Turn，并可回信给 sender/lead
@@ -2956,10 +2906,11 @@ pub(super) enum HostEnforcement {
 
 mod settlement;
 pub use settlement::{
-    ensure_job_settlement_bridge_installed,
-    drain_subagent_settlements_for_session, format_settlement_timeline_label,
-    format_subagent_settlement_message, record_subagent_settlement,
-    settlement_notices_need_lead_wakeup, SettlementActorKind, SubagentSettlementNotice,
+    drain_subagent_settlements_for_session, ensure_job_settlement_bridge_installed,
+    format_settlement_timeline_label, format_subagent_settlement_message,
+    has_pending_settlements_for_session, record_subagent_settlement,
+    register_settlement_signal_listener, settlement_notices_need_lead_wakeup,
+    SettlementActorKind, SettlementSignalListener, SubagentSettlementNotice,
     SUBAGENT_SETTLEMENT_HEADER,
 };
 use settlement::{

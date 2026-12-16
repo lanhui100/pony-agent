@@ -335,4 +335,49 @@ describe("subagent settlement timeline & idle wakeup", () => {
     expect(hydrated.some((m) => m.role === "system" && m.turnId === "turn-1")).toBe(true);
     expect(hydrated.some((m) => m.role === "system" && m.turnId === "turn-solo")).toBe(true);
   });
+
+  it("空闲态收到 session:settlement_ready 推送时立即唤醒当前会话（不依赖侧边栏轮询）", async () => {
+    configureProvider();
+    const store = harness.getStore();
+    const backend = harness.backend();
+    store.$patch({ sessionId: SESSION_ID, phase: "idle" });
+    await store.initializeTurnEvents();
+
+    backend
+      .routeValue("team_drain_settlements", {
+        notices: [
+          {
+            parent_session_id: SESSION_ID,
+            subagent_id: "job:push-job-1",
+            description: "后台推送测试作业",
+            stop_reason: "completed",
+            output_preview: "build ok",
+            error: null,
+            settled_at_ms: 100,
+            actor_kind: "job",
+          },
+        ],
+        message: "[子智能体结算通知]\n- job:push-job-1 已完成",
+        displayText: "✓︎ 后台作业「后台推送测试作业」任务完成，已报告 lead",
+        needsWakeup: true,
+      })
+      .routeValue("resolve_graph_run_submission_plan", { command: "start_graph_run_stream", runId: null })
+      .routeValue("start_graph_run_stream", { run: { id: "run-push-1" }, turnId: "turn-push-1" });
+
+    // 跨会话推送不得触发本会话 drain
+    backend.emit("session:settlement_ready", { sessionId: "other-session" });
+    await drainMicrotasks();
+    expect(backend.callsFor("team_drain_settlements")).toHaveLength(0);
+
+    // 本会话推送立即触发 drain 与唤醒
+    backend.emit("session:settlement_ready", { sessionId: SESSION_ID });
+    await drainMicrotasks();
+    expect(backend.callsFor("team_drain_settlements")).toHaveLength(1);
+    expect(backend.callsFor("start_graph_run_stream")).toHaveLength(1);
+    expect(
+      store.messages.some(
+        (m) => m.role === "system" && m.content.includes("后台推送测试作业")
+      )
+    ).toBe(true);
+  });
 });

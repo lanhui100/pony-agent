@@ -218,6 +218,28 @@ pub(super) fn drain_and_apply_subagent_settlements_to_tool_results(
     notices.len()
 }
 
+/// 同步 turn 路径在步边界消费待处理的后台子智能体/队友/作业结算通知（无流式事件 sink）。
+/// 与流式路径 [`drain_and_apply_subagent_settlements_to_tool_results`] 共用同一队列与格式化真源，
+/// 确保 CLI / 非流式 / 子智能体同步执行路径也能在下一跳 `ToolFollowup` 立即感知后台任务结束。
+pub(super) fn drain_and_apply_subagent_settlements_to_tool_results_sync(
+    session_id: Option<&str>,
+    results: &mut [ToolResult],
+) -> usize {
+    if results.is_empty() {
+        return 0;
+    }
+    let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return 0;
+    };
+    let notices = crate::agent::orchestration::drain_subagent_settlements_for_session(sid);
+    if notices.is_empty() {
+        return 0;
+    }
+    let model_message = crate::agent::orchestration::format_subagent_settlement_message(&notices);
+    append_settlement_to_tool_results(results, &model_message);
+    notices.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,5 +562,88 @@ mod tests {
         let model_msg = format_subagent_settlement_message(&batch);
         assert!(model_msg.contains("已达本批摘要上限"));
         assert!(model_msg.contains("sub-7"), "所有子任务条目标题仍应保留");
+    }
+
+    #[test]
+    fn drain_and_apply_subagent_settlements_to_tool_results_sync_injects_and_is_idempotent() {
+        use crate::agent::orchestration::{
+            record_subagent_settlement, SettlementActorKind, SubagentSettlementNotice,
+        };
+        let sid = format!("sync-settlement-test-{}", uuid::Uuid::new_v4());
+        record_subagent_settlement(SubagentSettlementNotice {
+            parent_session_id: sid.clone(),
+            subagent_id: "job:sync-job-99".to_string(),
+            description: "同步路径后台编译".to_string(),
+            stop_reason: "completed".to_string(),
+            output_preview: Some("Finished release target".to_string()),
+            error: None,
+            settled_at_ms: 42,
+            actor_kind: Some(SettlementActorKind::Job),
+        });
+
+        let mut results = vec![ToolResult {
+            tool_name: "workspace_run_command".to_string(),
+            status: "ok".to_string(),
+            output: json!({"ok": true, "summary": {"text": "前序命令完成"}}).to_string(),
+            duration_ms: 12,
+        }];
+        let drained = drain_and_apply_subagent_settlements_to_tool_results_sync(
+            Some(&sid),
+            &mut results,
+        );
+        assert_eq!(drained, 1, "同步路径应消费 1 条后台作业结算通知");
+        let parsed: Value = serde_json::from_str(&results[0].output).expect("output 必须保持合法 JSON");
+        let settlements = parsed["subagentSettlements"].as_str().unwrap_or("");
+        assert!(settlements.contains("sync-job-99"));
+        assert!(settlements.contains("Finished release target"));
+        assert!(
+            parsed["summary"]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("上述后台任务刚刚结束")
+        );
+
+        let drained_again = drain_and_apply_subagent_settlements_to_tool_results_sync(
+            Some(&sid),
+            &mut results,
+        );
+        assert_eq!(drained_again, 0, "二次消费必须幂等返回 0");
+
+        // 空结果或缺失 session_id 不得提前消费队列；纯文本 ToolResult 走尾部追加兜底
+        record_subagent_settlement(SubagentSettlementNotice {
+            parent_session_id: sid.clone(),
+            subagent_id: "job:sync-job-plain".to_string(),
+            description: "纯文本回退测试".to_string(),
+            stop_reason: "failed".to_string(),
+            output_preview: None,
+            error: Some("exit_code=2".to_string()),
+            settled_at_ms: 43,
+            actor_kind: Some(SettlementActorKind::Job),
+        });
+        let mut empty_results: Vec<ToolResult> = Vec::new();
+        assert_eq!(
+            drain_and_apply_subagent_settlements_to_tool_results_sync(Some(&sid), &mut empty_results),
+            0,
+            "空工具结果集不得消费结算"
+        );
+        assert_eq!(
+            drain_and_apply_subagent_settlements_to_tool_results_sync(None, &mut results),
+            0,
+            "缺少 session_id 不得消费结算"
+        );
+        let mut plain_results = vec![ToolResult {
+            tool_name: "read_file".to_string(),
+            status: "ok".to_string(),
+            output: "plain text output".to_string(),
+            duration_ms: 5,
+        }];
+        let drained_plain = drain_and_apply_subagent_settlements_to_tool_results_sync(
+            Some(&sid),
+            &mut plain_results,
+        );
+        assert_eq!(drained_plain, 1);
+        assert!(plain_results[0].output.contains("plain text output"));
+        assert!(plain_results[0].output.contains("sync-job-plain"));
+        assert!(plain_results[0].output.contains("上述后台任务刚刚结束"));
     }
 }

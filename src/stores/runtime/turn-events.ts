@@ -664,6 +664,15 @@ export const turnEventsActions = {
       this.updateActiveModelTraceFromAssistant(payload.turnId);
     });
 
+    await listen("session:settlement_ready", (payload) => {
+      if (!isEventForCurrentSession(payload)) {
+        return;
+      }
+      if (!this.isSubmitting && !this.activeTurnId) {
+        void drainIdleSubagentSettlements(this);
+      }
+    });
+
     await listen("turn:subagent_settled", (payload) => {
       if (!isEventForCurrentSession(payload)) {
         return;
@@ -1826,7 +1835,7 @@ export const turnEventsActions = {
       }, 0);
     });
 
-    // 12 个句柄已在各自注册成功时逐条入表（见上方 `listen` 辅助函数），此处只需置就绪位。
+    // 16 个句柄已在各自注册成功时逐条入表（见上方 `listen` 辅助函数），此处只需置就绪位。
     this.eventsReady = true;
   },
 } as TurnEventsActions;

@@ -377,6 +377,26 @@ fn update_task_for_session(
     .map_err(|e| e.to_string())
 }
 
+/// 安装桌面端进程级结算就绪推送桥接（`setup_desktop_app` 调用一次，幂等）。
+///
+/// 当任意后台子智能体/队友/作业写入结算队列后，立即向前端广播 `"session:settlement_ready"`，
+/// 让前端无需依赖侧边栏 2s 轮询即可实时唤醒空闲主会话。
+pub(crate) fn install_settlement_signal_bridge(app: tauri::AppHandle) {
+    use tauri::Emitter;
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        pony_agent_core::agent::orchestration::register_settlement_signal_listener(
+            std::sync::Arc::new(move |session_id| {
+                let _ = app.emit(
+                    "session:settlement_ready",
+                    serde_json::json!({ "sessionId": session_id }),
+                );
+                true
+            }),
+        );
+    });
+}
+
 /// 取走并清空本会话名下尚未消费的后台子智能体结算通知（与 TUI 同源）。
 ///
 /// 桌面端此前完全没有接入结算回传：后台子智能体跑完后，父会话只能靠轮询

@@ -199,6 +199,31 @@ where
     });
 
     let (internal_stop_tx, internal_stop_rx) = watch::channel(false);
+    let weak_plane = Arc::downgrade(&control_plane);
+    let shutdown_check = internal_stop_rx.clone();
+    pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
+        move |session_id| {
+            if *shutdown_check.borrow() {
+                return false;
+            }
+            let Some(plane) = weak_plane.upgrade() else {
+                return false;
+            };
+            let evt_id = plane
+                .event_bus()
+                .next_event_id(&format!("settlement:{session_id}"));
+            plane.event_bus().publish_control_event(
+                session_id,
+                "session:settlement_ready",
+                &evt_id,
+                EventAttentionTier::Milestone,
+                &json!({
+                    "sessionId": session_id,
+                }),
+            );
+            true
+        },
+    ));
     let state = Arc::new(AcpServerState {
         control_plane: Arc::clone(&control_plane),
         out_tx: out_tx.clone(),

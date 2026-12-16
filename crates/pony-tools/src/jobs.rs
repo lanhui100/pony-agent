@@ -314,6 +314,8 @@ struct JobSession {
     stderr_buffer: Arc<Mutex<RingBuffer>>,
     /// 终态结算通知一次性闸门（避免 update_status / watcher / kill 重复投递）。
     settlement_notified: AtomicBool,
+    /// `emit_job_settlement_event` 完成后置位，消除「终态已翻但结算尚未入队」之间的微小竞态窗口。
+    settlement_delivered: AtomicBool,
     /// Owned 作业 stdout/stderr 读取线程 EOF 完成标记（避免进程刚退出时漏读尾段输出）。
     stdout_done: Arc<AtomicBool>,
     stderr_done: Arc<AtomicBool>,
@@ -534,15 +536,23 @@ impl JobSession {
     }
 
     fn emit_settlement_if_needed(&self, status: &str, exit_code: Option<i32>) {
+        struct MarkDeliveredOnDrop<'a>(&'a AtomicBool);
+        impl Drop for MarkDeliveredOnDrop<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
         if status == "running" {
             return;
         }
         let Some(owner_session_id) = self.owner.clone() else {
+            self.settlement_delivered.store(true, Ordering::Release);
             return;
         };
         if self.settlement_notified.swap(true, Ordering::AcqRel) {
             return;
         }
+        let _delivered_guard = MarkDeliveredOnDrop(&self.settlement_delivered);
         let output_preview = {
             let (slice, truncated_head) = self
                 .buffer
@@ -804,7 +814,9 @@ impl JobRegistry {
             if let Some(old_id) = self.order.pop_front() {
                 // If it is dead/finished, remove it from active_jobs (non-blocking atomic check under registry lock)
                 if let Some(s) = self.active_jobs.get(&old_id) {
-                    if !s.is_alive.load(Ordering::Acquire) {
+                    if !s.is_alive.load(Ordering::Acquire)
+                        && s.settlement_delivered.load(Ordering::Acquire)
+                    {
                         self.active_jobs.remove(&old_id);
                     } else {
                         // Keep running jobs
@@ -1092,6 +1104,7 @@ pub fn job_start_scoped_with_env(
         buffer: ring_buffer,
         stderr_buffer,
         settlement_notified: AtomicBool::new(false),
+        settlement_delivered: AtomicBool::new(false),
         stdout_done,
         stderr_done,
         status: Mutex::new("running".to_string()),
@@ -1238,6 +1251,7 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
         buffer,
         stderr_buffer,
         settlement_notified: AtomicBool::new(false),
+        settlement_delivered: AtomicBool::new(false),
         stdout_done: Arc::new(AtomicBool::new(true)),
         stderr_done: Arc::new(AtomicBool::new(true)),
         status: Mutex::new("running".to_string()),
@@ -1447,6 +1461,44 @@ pub fn kill_jobs_for_session(session_id: &str, reason: Option<&str>) -> usize {
         }
     }
     killed_count
+}
+
+/// 检查指定会话名下是否仍有处于 `running` 态或终态结算尚在投递途中的后台作业（`Owned` 与 `Promoted` 均计入）。
+///
+/// 遵循与 [`kill_jobs_for_session`] / [`job_list_scoped`] 相同的锁序约束：
+/// 先在注册表锁内按归属收集 `Arc<JobSession>`，释放注册表锁后再逐一检查最新状态
+/// （顺带触发刚退出作业的终态转换与 settlement 钩子），避免持全局锁等待子进程或锁重入。
+pub fn has_running_jobs_for_session(session_id: &str) -> bool {
+    let target = session_id.trim();
+    if target.is_empty() {
+        return false;
+    }
+    let sessions: Vec<Arc<JobSession>> = {
+        let guard = registry()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .list()
+            .into_iter()
+            .filter(|session| is_visible_to_list_caller(session, Some(target)))
+            .collect()
+    };
+    let mut has_active = false;
+    for session in sessions {
+        if session.is_alive.load(Ordering::Acquire) {
+            let (status, _) = session.update_status();
+            if status == "running" {
+                has_active = true;
+                continue;
+            }
+        }
+        // 进程刚翻到终态、但后台 watcher 仍在等管道排空或派发 settlement 钩子时，
+        // 仍视作在途作业，避免调用方在结算尚未入队前误判为「无活跃作业」。
+        if !session.settlement_delivered.load(Ordering::Acquire) {
+            has_active = true;
+        }
+    }
+    has_active
 }
 
 /// 无归属过滤的 `job_list`（内部/单测直调路径，等价 `caller = None`）。
@@ -1973,5 +2025,54 @@ mod registry_handle_isolation_tests {
         let kill_res = job_kill_scoped(JobKillArgs { job_id: prefixed, reason: None }, Some(&owner))
             .expect("job_kill lookup should succeed");
         assert!(!kill_res.killed, "已退出作业不得重复执行 kill");
+    }
+
+    #[test]
+    fn has_running_jobs_for_session_tracks_lifecycle_and_isolates_owners() {
+        use super::*;
+        assert!(!has_running_jobs_for_session(""));
+        assert!(!has_running_jobs_for_session("   "));
+
+        let owner_a = format!("running-check-a-{}", uuid::Uuid::new_v4());
+        let owner_b = format!("running-check-b-{}", uuid::Uuid::new_v4());
+        assert!(!has_running_jobs_for_session(&owner_a));
+
+        #[cfg(unix)]
+        let (cmd, cmd_args) = ("sh".to_string(), Some(vec!["-c".to_string(), "sleep 5".to_string()]));
+        #[cfg(windows)]
+        let (cmd, cmd_args) = (
+            "cmd".to_string(),
+            Some(vec!["/C".to_string(), "ping -n 6 127.0.0.1 >nul".to_string()]),
+        );
+
+        let started = job_start_scoped(
+            JobStartArgs {
+                command: cmd,
+                args: cmd_args,
+                cwd: None,
+                timeout_ms: Some(10_000),
+                description: Some("running-job-check".to_string()),
+            },
+            None,
+            Some(&owner_a),
+        )
+        .expect("start running job");
+
+        assert!(has_running_jobs_for_session(&owner_a), "运行中作业应对归属会话可见");
+        assert!(!has_running_jobs_for_session(&owner_b), "无关会话不得看到他人运行中作业");
+
+        let killed = job_kill_scoped(
+            JobKillArgs {
+                job_id: started.job_id,
+                reason: Some("test_cleanup".to_string()),
+            },
+            Some(&owner_a),
+        )
+        .expect("kill running job");
+        assert!(killed.killed);
+        assert!(
+            !has_running_jobs_for_session(&owner_a),
+            "终止并完成结算投递后应返回 false"
+        );
     }
 }

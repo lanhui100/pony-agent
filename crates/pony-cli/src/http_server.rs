@@ -227,6 +227,32 @@ impl HttpControlPlaneServer {
         let active_turns = Arc::new(Mutex::new(HashSet::new()));
         let star_hub = Arc::new(StarNodeHub::default());
 
+        let weak_plane = Arc::downgrade(&control_plane);
+        let shutdown_check = shutdown_rx.clone();
+        pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
+            move |session_id| {
+                if *shutdown_check.borrow() {
+                    return false;
+                }
+                let Some(plane) = weak_plane.upgrade() else {
+                    return false;
+                };
+                let evt_id = plane
+                    .event_bus()
+                    .next_event_id(&format!("settlement:{session_id}"));
+                plane.event_bus().publish_control_event(
+                    session_id,
+                    "session:settlement_ready",
+                    &evt_id,
+                    EventAttentionTier::Milestone,
+                    &json!({
+                        "sessionId": session_id,
+                    }),
+                );
+                true
+            },
+        ));
+
         let state = Arc::new(ServerState {
             control_plane: Arc::clone(&control_plane),
             star_hub: Arc::clone(&star_hub),

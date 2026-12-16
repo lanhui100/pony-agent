@@ -103,6 +103,7 @@ pub(crate) fn tui_event_loop(
     // 契约 F-F：`NO_COLOR` 的进程级环境变量**只在单线程启动期改一次**（run_tui / demo 入口开头）。
     // 多线程环境里 `env::remove_var` 与 libc 读环境变量竞争是 UB（Rust 2024 起直接标 unsafe），
     // 故这里不再触碰进程环境。
+    register_tui_settlement_signal(tx.clone());
     let tx_events = tx.clone();
     std::thread::spawn(move || {
         loop {
@@ -341,9 +342,6 @@ pub(crate) fn tui_event_loop(
             let remaining = wake.saturating_sub(now_ms()).saturating_add(1);
             cap_poll_ms = Some(cap_poll_ms.map_or(remaining, |cap| cap.min(remaining)));
         }
-
-
-
         // 后台子智能体/队友结算通知消费：
         // - 运行中不抢占（交由 Core turn_stream 在步边界软注入并上抛时间线系统条目）；
         // - 空闲时直接写入面向用户的时间线系统条目并自动唤醒主会话（不再污染 Alt+S 人类排队队列）。
@@ -360,6 +358,7 @@ pub(crate) fn tui_event_loop(
             Ok(event) => {
                 ctx.dirty = true;
                 match event {
+                UiEvent::SettlementReady { session_id } => handle_settlement_ready_event(&mut ctx, &session_id),
                 UiEvent::Resized => {
                     // 契约（修订11 步骤2）：尺寸变化必须失效布局缓存。
                     ctx.state.invalidate_render_cache();
@@ -1387,6 +1386,23 @@ fn can_consume_idle_subagent_settlements(
         && !state.is_streaming
         && is_ui_idle_for_dispatch(state)
         && state.queued_user_messages.is_empty()
+}
+
+fn register_tui_settlement_signal(tx: Sender<UiEvent>) {
+    pony_agent_core::agent::orchestration::register_settlement_signal_listener(Arc::new(
+        move |session_id| {
+            tx.send(UiEvent::SettlementReady {
+                session_id: session_id.to_string(),
+            })
+            .is_ok()
+        },
+    ));
+}
+
+fn handle_settlement_ready_event(ctx: &mut EventLoopCtx<'_>, session_id: &str) {
+    if session_id == ctx.state.session_id && consume_subagent_settlements(ctx) {
+        ctx.dirty = true;
+    }
 }
 
 /// 消费后台子智能体/队友结算通知（仅在主会话空闲时消费；运行中交由 Core 步边界软注入）。
