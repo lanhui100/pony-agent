@@ -8,9 +8,9 @@ use super::{
     ProviderEventMeta, ProviderManager, ProviderRequest, SessionStore, TurnInput,
 };
 use crate::agent::compression::{
-    apply_compression, estimate_history_tokens, estimate_native_message_tokens,
-    estimate_native_transcript_tokens, is_session_summary_message,
-    trim_native_transcript_to_token_budget, wrap_summary_to_message,
+    apply_compression, compression_threshold_tokens, estimate_history_tokens,
+    estimate_native_message_tokens, estimate_native_transcript_tokens, is_session_summary_message,
+    trim_native_transcript_to_token_budget, wrap_summary_to_message, CompressionConfig,
 };
 use crate::agent::retry::{BackoffConfig, ProviderRetryPolicy};
 use crate::agent::session::TurnHistoryMessage;
@@ -30,6 +30,37 @@ pub(super) enum EmptyInputMode {
 impl EmptyInputMode {
     fn reject_empty(self) -> bool {
         matches!(self, Self::RejectEmpty)
+    }
+}
+
+/// 单轮 multi-hop ToolFollowup 的表面代数与压缩门控状态。
+///
+/// 用单调递增的 `SessionState::replace_generation` 替代裸布尔开关：
+/// - `surface_generation`：当前 `planning_request` 所基于的 Model Surface 代数；
+/// - `prestep_attempted_generation`：已执行过 hop-boundary `pre-step` 压缩检查的代数（防止 1-turn 会话每跳重复空转）；
+/// - `rescued_from_generation`：已从哪个代数触发过溢出自救（同代不重复自救，代数推进后允许后续超长 hop 再次受控自救）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct FollowupCompactionState {
+    pub surface_generation: u64,
+    pub prestep_attempted_generation: Option<u64>,
+    pub rescued_from_generation: Option<u64>,
+}
+
+impl FollowupCompactionState {
+    pub(super) fn new(surface_generation: u64) -> Self {
+        Self {
+            surface_generation,
+            prestep_attempted_generation: None,
+            rescued_from_generation: None,
+        }
+    }
+
+    pub(super) fn can_attempt_prestep(&self) -> bool {
+        self.prestep_attempted_generation != Some(self.surface_generation)
+    }
+
+    pub(super) fn can_rescue(&self) -> bool {
+        self.rescued_from_generation != Some(self.surface_generation)
     }
 }
 
@@ -65,7 +96,180 @@ pub(super) fn followup_overflow_error(
 }
 
 impl AgentRuntime {
-    /// 捕获溢出错误后执行一次会话瘦身并重建 `PreparedTurn`；未收缩则返回原错误。
+    /// 延迟系统提示词与 followup 状态重建：仅在会话 `replace_generation` 推进后调用，
+    /// 跳过冗余 `auto_compact_before_turn`，刷新 system prompt / `planning_request` / `accumulated_messages`。
+    #[expect(clippy::too_many_arguments, reason = "deferred rebuild updates planning request, meta, observation, and accumulated messages together")]
+    fn rebuild_followup_state_after_compaction(
+        &self,
+        input: &TurnInput,
+        empty_mode: EmptyInputMode,
+        ask_injection: Option<&GraphAskResumeInjection>,
+        prior_batches: &[(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)],
+        planning_request: &mut ProviderRequest,
+        provider_meta: &mut ProviderEventMeta,
+        context_observation: &mut BuildContextObservation,
+        tools: &[ToolDefinition],
+        accumulated_messages: &mut Vec<Value>,
+    ) -> Result<u64, String> {
+        let rebuilt = self.rebuild_prepared_turn_after_compaction(
+            input,
+            empty_mode.reject_empty(),
+            ask_injection,
+        )?;
+        let new_generation = rebuilt.surface_replace_generation;
+        *planning_request = rebuilt.planning_request;
+        *provider_meta = provider_event_meta(&rebuilt.provider);
+        *context_observation = build_context_observation(planning_request, tools);
+        if prior_batches.is_empty() {
+            accumulated_messages.clear();
+        } else {
+            *accumulated_messages = rebuilt
+                .provider
+                .rebuild_followup_messages_for_batches(planning_request, prior_batches)?;
+            super::tool_recovery::maybe_soft_trim_accumulated_followup_messages(
+                &rebuilt.provider,
+                accumulated_messages,
+            );
+        }
+        Ok(new_generation)
+    }
+
+    /// Hop-boundary `pre-step` 压缩检查（对齐 DSH pre-step 边界）：
+    /// 1. 先执行零 LLM 内存软剪枝（若已落回阈值以下，保留原 KV 前缀直接返回）；
+    /// 2. 仍超阈值且当前 `surface_generation` 尚未检查过时：
+    ///    - 若并发压缩已推进 `replace_generation`，直接延迟重建 `planning_request` 与 `accumulated_messages`；
+    ///    - 否则若存在可压缩的历史轮次，主动触发一次会话压缩并延迟重建系统提示词与 followup 消息；
+    /// 3. 失败/不可压缩一律 best-effort 降级放行，不阻塞当前 hop。
+    #[expect(clippy::too_many_arguments, reason = "hop-boundary pre-step compaction updates request, meta, observation, accumulated messages, and generation state")]
+    pub(super) fn prepare_hop_boundary_compaction(
+        &self,
+        input: &TurnInput,
+        empty_mode: EmptyInputMode,
+        ask_injection: Option<&GraphAskResumeInjection>,
+        prior_batches: &[(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)],
+        provider: &ProviderManager,
+        planning_request: &mut ProviderRequest,
+        provider_meta: &mut ProviderEventMeta,
+        context_observation: &mut BuildContextObservation,
+        tools: &[ToolDefinition],
+        accumulated_messages: &mut Vec<Value>,
+        compaction_state: &mut FollowupCompactionState,
+    ) -> bool {
+        super::tool_recovery::maybe_soft_trim_accumulated_followup_messages(
+            provider,
+            accumulated_messages,
+        );
+        let config = CompressionConfig::default();
+        let Some(threshold) = compression_threshold_tokens(provider, &config) else {
+            return false;
+        };
+        let hop_tokens = if !accumulated_messages.is_empty() {
+            estimate_native_transcript_tokens(accumulated_messages)
+        } else {
+            estimate_native_transcript_tokens(&planning_request.native_messages)
+        };
+        if hop_tokens <= threshold || !compaction_state.can_attempt_prestep() {
+            return false;
+        }
+        let Some(session_id) = input
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return false;
+        };
+
+        let base_generation = compaction_state.surface_generation;
+        compaction_state.prestep_attempted_generation = Some(base_generation);
+        let snapshot = read_session_snapshot(&self.sessions, session_id);
+
+        if snapshot.replace_generation > base_generation {
+            match self.rebuild_followup_state_after_compaction(
+                input,
+                empty_mode,
+                ask_injection,
+                prior_batches,
+                planning_request,
+                provider_meta,
+                context_observation,
+                tools,
+                accumulated_messages,
+            ) {
+                Ok(new_gen) => {
+                    compaction_state.surface_generation = new_gen;
+                    runtime_log(format!(
+                        "turn:hop-prestep-synced-generation session={session_id} gen={base_generation}->{new_gen} hop_tokens={hop_tokens} threshold={threshold}"
+                    ));
+                    return true;
+                }
+                Err(err) => {
+                    runtime_log(format!(
+                        "turn:hop-prestep-rebuild-failed session={session_id} err={err}"
+                    ));
+                    return false;
+                }
+            }
+        }
+
+        if snapshot.history.len() <= 2 && snapshot.provider_native_transcript.len() <= 2 {
+            return false;
+        }
+        let harness_mode = crate::agent::minimal_mode::resolve_turn_harness_mode(
+            Some(session_id),
+            input.harness_mode,
+        );
+        match compact_session_with_retain_override(
+            &self.sessions,
+            provider.clone(),
+            session_id,
+            CompactionMode::Forced,
+            None,
+            harness_mode,
+        ) {
+            Ok(outcome) if outcome.compacted => match self.rebuild_followup_state_after_compaction(
+                input,
+                empty_mode,
+                ask_injection,
+                prior_batches,
+                planning_request,
+                provider_meta,
+                context_observation,
+                tools,
+                accumulated_messages,
+            ) {
+                Ok(new_gen) => {
+                    compaction_state.surface_generation = new_gen;
+                    runtime_log(format!(
+                        "turn:hop-prestep-compacted session={session_id} gen={base_generation}->{new_gen} hop_tokens={hop_tokens} threshold={threshold} compressed={} kept={}",
+                        outcome.compressed_count, outcome.kept_count
+                    ));
+                    true
+                }
+                Err(err) => {
+                    runtime_log(format!(
+                        "turn:hop-prestep-rebuild-failed session={session_id} err={err}"
+                    ));
+                    false
+                }
+            },
+            Ok(outcome) => {
+                runtime_log(format!(
+                    "turn:hop-prestep-skipped session={session_id} reason={} hop_tokens={hop_tokens} threshold={threshold}",
+                    outcome.reason
+                ));
+                false
+            }
+            Err(err) => {
+                runtime_log(format!(
+                    "turn:hop-prestep-failed session={session_id} err={err}"
+                ));
+                false
+            }
+        }
+    }
+
+    /// 捕获溢出错误后执行一次受 `replace_generation` 门控的会话瘦身并延迟重建 `PreparedTurn`；未收缩则返回原错误。
     pub(super) fn rescue_prepared_after_overflow(
         &self,
         input: &TurnInput,
@@ -75,14 +279,19 @@ impl AgentRuntime {
         provider_meta: &mut ProviderEventMeta,
         error: String,
     ) -> Result<(), String> {
-        match rescue_session_after_context_overflow(
+        match rescue_session_after_context_overflow_for_generation(
             &self.sessions,
             &prepared.provider,
             input.session_id.as_deref(),
             prepared.harness_mode,
+            prepared.surface_replace_generation,
         ) {
             Ok(true) => {
-                *prepared = self.prepare_turn(input, empty_mode.reject_empty(), ask_injection)?;
+                *prepared = self.rebuild_prepared_turn_after_compaction(
+                    input,
+                    empty_mode.reject_empty(),
+                    ask_injection,
+                )?;
                 *provider_meta = provider_event_meta(&prepared.provider);
                 Ok(())
             }
@@ -115,9 +324,9 @@ impl AgentRuntime {
         }
     }
 
-    /// ToolFollowup 阶段的受控溢出自救：紧缩会话历史、重跑 `prepare_turn` 刷新
-    /// `planning_request`，并基于新请求与本轮前置已闭合批次重建干净 `accumulated_messages`。
-    #[expect(clippy::too_many_arguments, reason = "followup rescue updates planning request, meta, observation, and accumulated messages together")]
+    /// ToolFollowup 阶段的受控溢出自救：按 `replace_generation` 门控紧缩会话历史、
+    /// 延迟重建系统提示词与 `planning_request`，并基于本轮前置已闭合批次重建干净 `accumulated_messages`。
+    #[expect(clippy::too_many_arguments, reason = "followup rescue updates planning request, meta, observation, accumulated messages, and generation state")]
     pub(super) fn rescue_followup_after_overflow(
         &self,
         input: &TurnInput,
@@ -130,34 +339,44 @@ impl AgentRuntime {
         context_observation: &mut BuildContextObservation,
         tools: &[ToolDefinition],
         accumulated_messages: &mut Vec<Value>,
+        compaction_state: &mut FollowupCompactionState,
         error: String,
     ) -> Result<(), String> {
-        match rescue_session_after_context_overflow(
+        if !compaction_state.can_rescue() {
+            return Err(error);
+        }
+        let base_generation = compaction_state.surface_generation;
+        match rescue_session_after_context_overflow_for_generation(
             &self.sessions,
             provider,
             input.session_id.as_deref(),
-            crate::agent::minimal_mode::resolve_turn_harness_mode(input.session_id.as_deref(), input.harness_mode),
+            crate::agent::minimal_mode::resolve_turn_harness_mode(
+                input.session_id.as_deref(),
+                input.harness_mode,
+            ),
+            base_generation,
         ) {
             Ok(true) => {
-                let rebuilt =
-                    self.prepare_turn(input, empty_mode.reject_empty(), ask_injection)?;
-                *planning_request = rebuilt.planning_request;
-                *provider_meta = provider_event_meta(&rebuilt.provider);
-                *context_observation = build_context_observation(planning_request, tools);
-                if prior_batches.is_empty() {
-                    accumulated_messages.clear();
-                } else {
-                    *accumulated_messages = rebuilt
-                        .provider
-                        .rebuild_followup_messages_for_batches(planning_request, prior_batches)?;
-                }
+                let new_gen = self.rebuild_followup_state_after_compaction(
+                    input,
+                    empty_mode,
+                    ask_injection,
+                    prior_batches,
+                    planning_request,
+                    provider_meta,
+                    context_observation,
+                    tools,
+                    accumulated_messages,
+                )?;
+                compaction_state.rescued_from_generation = Some(base_generation);
+                compaction_state.surface_generation = new_gen;
                 Ok(())
             }
             _ => Err(error),
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "sync followup loop wraps provider dispatch and single overflow rescue")]
+    #[expect(clippy::too_many_arguments, reason = "sync followup loop wraps hop-boundary pre-step compaction, provider dispatch, and single overflow rescue")]
     pub(super) fn run_sync_tool_followup_with_rescue(
         &self,
         input: &TurnInput,
@@ -172,7 +391,7 @@ impl AgentRuntime {
         current_assistant_message: Option<&Value>,
         executed_calls: &[ToolCall],
         executed_results: &[ToolResult],
-        followup_overflow_rescued: &mut bool,
+        compaction_state: &mut FollowupCompactionState,
     ) -> Result<
         (
             crate::agent::provider::ProviderResponse,
@@ -180,11 +399,23 @@ impl AgentRuntime {
         ),
         (String, bool),
     > {
+        let mut hop_rescued = false;
         loop {
-            super::tool_recovery::maybe_soft_trim_accumulated_followup_messages(
-                provider,
-                accumulated_messages,
-            );
+            if !hop_rescued {
+                self.prepare_hop_boundary_compaction(
+                    input,
+                    EmptyInputMode::AllowEmpty,
+                    ask_injection,
+                    prior_batches,
+                    provider,
+                    planning_request,
+                    active_provider_meta,
+                    context_observation,
+                    tools,
+                    accumulated_messages,
+                    compaction_state,
+                );
+            }
             let started_at = crate::agent::retry::begin_provider_attempt_window();
             let followup_result = if executed_calls.len() == 1 {
                 super::provider_followup_with_mode(
@@ -213,7 +444,7 @@ impl AgentRuntime {
             match followup_result {
                 Ok(response) => {
                     if let Some(error) = followup_overflow_error(&response) {
-                        if !*followup_overflow_rescued
+                        if !hop_rescued
                             && self
                                 .rescue_followup_after_overflow(
                                     input,
@@ -226,21 +457,22 @@ impl AgentRuntime {
                                     context_observation,
                                     tools,
                                     accumulated_messages,
+                                    compaction_state,
                                     error.clone(),
                                 )
                                 .is_ok()
                         {
-                            *followup_overflow_rescued = true;
+                            hop_rescued = true;
                             continue;
                         }
-                        if *followup_overflow_rescued {
+                        if hop_rescued {
                             return Err((error, true));
                         }
                     }
                     return Ok((response, window));
                 }
                 Err(error) => {
-                    if !*followup_overflow_rescued
+                    if !hop_rescued
                         && is_context_overflow_error(&error)
                         && self
                             .rescue_followup_after_overflow(
@@ -254,11 +486,12 @@ impl AgentRuntime {
                                 context_observation,
                                 tools,
                                 accumulated_messages,
+                                compaction_state,
                                 error.clone(),
                             )
                             .is_ok()
                     {
-                        *followup_overflow_rescued = true;
+                        hop_rescued = true;
                         continue;
                     }
                     return Err((error, false));
@@ -281,7 +514,7 @@ impl AgentRuntime {
         context_observation: &mut BuildContextObservation,
         tools: &[ToolDefinition],
         accumulated_messages: &mut Vec<Value>,
-        followup_overflow_rescued: &mut bool,
+        compaction_state: &mut FollowupCompactionState,
         mut run_once: F,
     ) -> Result<crate::agent::provider::ProviderResponse, (String, bool)>
     where
@@ -290,12 +523,13 @@ impl AgentRuntime {
             &mut Vec<Value>,
         ) -> (Result<crate::agent::provider::ProviderResponse, String>, bool),
     {
+        let mut hop_rescued = false;
         loop {
             let (followup_result, emitted_visible) = run_once(planning_request, accumulated_messages);
             match followup_result {
                 Ok(response) => {
                     if let Some(error) = followup_overflow_error(&response) {
-                        if !*followup_overflow_rescued
+                        if !hop_rescued
                             && !self.should_cancel_turn(control, turn_id)
                             && !emitted_visible
                             && self
@@ -310,21 +544,22 @@ impl AgentRuntime {
                                     context_observation,
                                     tools,
                                     accumulated_messages,
+                                    compaction_state,
                                     error.clone(),
                                 )
                                 .is_ok()
                         {
-                            *followup_overflow_rescued = true;
+                            hop_rescued = true;
                             continue;
                         }
-                        if *followup_overflow_rescued {
+                        if hop_rescued {
                             return Err((error, true));
                         }
                     }
                     return Ok(response);
                 }
                 Err(error) => {
-                    if !*followup_overflow_rescued
+                    if !hop_rescued
                         && !self.should_cancel_turn(control, turn_id)
                         && !emitted_visible
                         && is_context_overflow_error(&error)
@@ -340,11 +575,12 @@ impl AgentRuntime {
                                 context_observation,
                                 tools,
                                 accumulated_messages,
+                                compaction_state,
                                 error.clone(),
                             )
                             .is_ok()
                     {
-                        *followup_overflow_rescued = true;
+                        hop_rescued = true;
                         continue;
                     }
                     return Err((error, false));
@@ -386,16 +622,49 @@ fn commit_fallback_trim(
 }
 
 /// 捕获 `RequiresRequestMutation` 后的单次受控瘦身入口（`Ok(true)` 表示会话已实质收缩）。
+#[cfg(test)]
 pub(super) fn rescue_session_after_context_overflow(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: &ProviderManager,
     session_id: Option<&str>,
     harness_mode: pony_protocol::harness_mode::HarnessMode,
 ) -> Result<bool, String> {
+    let base_generation = session_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|sid| read_session_snapshot(sessions, sid).replace_generation)
+        .unwrap_or(0);
+    rescue_session_after_context_overflow_for_generation(
+        sessions,
+        provider,
+        session_id,
+        harness_mode,
+        base_generation,
+    )
+}
+
+/// 受 `replace_generation` 门控的溢出自救入口：
+/// - 若 `session.replace_generation > base_replace_generation`，说明并发/先前压缩已替换 Model Surface，
+///   直接返回 `Ok(true)` 由调用方重建请求，避免重复压缩；
+/// - 否则执行标准摘要压缩或协议安全裁剪，并验证 `replace_generation` 确实单调推进后返回 `Ok(true)`。
+pub(super) fn rescue_session_after_context_overflow_for_generation(
+    sessions: &Arc<RwLock<SessionStore>>,
+    provider: &ProviderManager,
+    session_id: Option<&str>,
+    harness_mode: pony_protocol::harness_mode::HarnessMode,
+    base_replace_generation: u64,
+) -> Result<bool, String> {
     let Some(session_id) = session_id.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(false);
     };
     let initial = read_session_snapshot(sessions, session_id);
+    if initial.replace_generation > base_replace_generation {
+        runtime_log(format!(
+            "overflow_rescue:session={session_id} mode=reuse_newer_generation gen={base_replace_generation}->{}",
+            initial.replace_generation
+        ));
+        return Ok(true);
+    }
     let before_transcript_tokens =
         estimate_native_transcript_tokens(&initial.provider_native_transcript);
 
@@ -1417,5 +1686,272 @@ mod tests {
             2,
             "cancelled turn must not trigger rescue summary or followup retry"
         );
+    }
+
+    #[test]
+    fn followup_compaction_state_gates_prestep_and_rescue_by_generation() {
+        let mut state = FollowupCompactionState::new(3);
+        assert!(state.can_attempt_prestep());
+        assert!(state.can_rescue());
+
+        state.prestep_attempted_generation = Some(3);
+        assert!(!state.can_attempt_prestep(), "same generation must not re-attempt prestep");
+        assert!(state.can_rescue(), "rescue remains available on generation 3");
+
+        state.rescued_from_generation = Some(3);
+        assert!(!state.can_rescue(), "same generation must not double-rescue");
+
+        // Advancing surface_generation unlocks both gates for subsequent hops.
+        state.surface_generation = 4;
+        assert!(state.can_attempt_prestep());
+        assert!(state.can_rescue());
+    }
+
+    #[test]
+    fn rescue_session_fast_paths_when_replace_generation_already_advanced() {
+        let sessions = Arc::new(RwLock::new(SessionStore::memory_only()));
+        let sid = "rescue-reuse-newer-gen";
+        seed_overflow_session_history(&sessions, sid);
+        // Commit a compaction so replace_generation advances from 0 -> 1.
+        {
+            let mut store = sessions.write().unwrap();
+            let snap = store.snapshot_at_readonly(Some(sid), None, &[]);
+            store.commit_compaction(
+                Some(sid),
+                snap.history,
+                snap.provider_native_transcript,
+                "<session_summary>concurrent summary</session_summary>".to_string(),
+            );
+        }
+        let gen_after = read_session_snapshot(&sessions, sid).replace_generation;
+        assert!(gen_after >= 1);
+
+        // Provider points to an unreachable endpoint: if fast-path didn't trigger, LLM call would fail/block.
+        let selection = make_streaming_selection("http://127.0.0.1:9/v1".to_string());
+        let provider = ProviderManager::new(selection);
+        let rescued = rescue_session_after_context_overflow_for_generation(
+            &sessions,
+            &provider,
+            Some(sid),
+            pony_protocol::harness_mode::HarnessMode::Standard,
+            0,
+        )
+        .expect("must fast-path without network call");
+        assert!(rescued);
+        assert_eq!(
+            read_session_snapshot(&sessions, sid).replace_generation,
+            gen_after,
+            "fast-path must not double-compact or bump replace_generation again"
+        );
+    }
+
+    #[test]
+    fn hop_boundary_prestep_compaction_syncs_concurrent_generation_without_llm_call() {
+        let mut selection = make_streaming_selection("http://127.0.0.1:9/v1".to_string());
+        selection.capabilities.context_window_tokens = Some(16_000);
+        selection.max_output_tokens = 2048;
+
+        let runtime = AgentRuntimeBuilder::new()
+            .session_store(SessionStore::memory_only())
+            .provider_resolver(Box::new(DummyResolver(selection)))
+            .tool_executor(Box::new(NoopExecutor))
+            .build();
+        let sessions = runtime.sessions_handle();
+        let sid = "hop-prestep-sync-gen";
+        seed_overflow_session_history(&sessions, sid);
+
+        let input = test_turn_input(sid, "continue");
+        let mut prepared = runtime
+            .rebuild_prepared_turn_after_compaction(&input, true, None)
+            .expect("initial prepare");
+        let initial_gen = prepared.surface_replace_generation;
+
+        // Simulate a concurrent compaction advancing replace_generation while this hop was in flight.
+        {
+            let mut store = sessions.write().unwrap();
+            store.commit_compaction(
+                Some(sid),
+                vec![wrap_summary_to_message("<session_summary>compacted concurrently</session_summary>")],
+                vec![json!({
+                    "role": "user",
+                    "content": "<session_summary>compacted concurrently</session_summary>"
+                })],
+                "<session_summary>compacted concurrently</session_summary>".to_string(),
+            );
+            assert!(store.snapshot_at_readonly(Some(sid), None, &[]).replace_generation > initial_gen);
+        }
+
+        let mut provider_meta = provider_event_meta(&prepared.provider);
+        let mut context_obs = prepared.build_context_observation.clone();
+        // Push accumulated_messages above the 16k window threshold (protected tail keeps it > threshold after soft trim).
+        let mut accumulated = vec![
+            json!({ "role": "user", "content": "u".repeat(60_000) }),
+        ];
+        let mut state = FollowupCompactionState::new(initial_gen);
+
+        let compacted = runtime.prepare_hop_boundary_compaction(
+            &input,
+            EmptyInputMode::RejectEmpty,
+            None,
+            &[],
+            &prepared.provider,
+            &mut prepared.planning_request,
+            &mut provider_meta,
+            &mut context_obs,
+            &prepared.tools,
+            &mut accumulated,
+            &mut state,
+        );
+        assert!(compacted, "should sync to newer concurrent replace_generation");
+        assert!(state.surface_generation > initial_gen);
+        let in_native = prepared.planning_request.native_messages.iter().any(|m| {
+            m.get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|c| c.contains("compacted concurrently"))
+        });
+        let in_input = prepared
+            .planning_request
+            .input
+            .iter()
+            .any(|m| m.content.contains("compacted concurrently"));
+        assert!(
+            in_native || in_input,
+            "deferred rebuild must refresh planning_request with compacted surface"
+        );
+    }
+
+    #[test]
+    fn hop_boundary_prestep_compaction_triggers_proactively_and_rebuilds_system_prompt() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().expect("local_addr");
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_server = Arc::clone(&calls);
+
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 65536];
+                let _ = stream.read(&mut buf);
+                calls_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let sse = concat!(
+                    r#"data: {"choices":[{"delta":{"content":"<session_summary>hop prestep summary</session_summary>"},"finish_reason":"stop"}]}"#, "\n\n",
+                    "data: [DONE]\n\n",
+                );
+                let http = format!(
+                    "HTTP/1.1 200 OK
+Content-Type: text/event-stream
+Content-Length: {}
+Connection: close
+
+{sse}",
+                    sse.len()
+                );
+                stream.write_all(http.as_bytes()).expect("write sse");
+            }
+        });
+
+        let mut selection = make_streaming_selection(format!("http://{addr}/v1"));
+        selection.capabilities.context_window_tokens = Some(16_000);
+        selection.max_output_tokens = 2048;
+
+        let runtime = AgentRuntimeBuilder::new()
+            .session_store(SessionStore::memory_only())
+            .provider_resolver(Box::new(DummyResolver(selection)))
+            .tool_executor(Box::new(NoopExecutor))
+            .build();
+        let sessions = runtime.sessions_handle();
+        let sid = "hop-prestep-proactive";
+        seed_overflow_session_history(&sessions, sid);
+
+        let input = test_turn_input(sid, "next hop");
+        let mut prepared = runtime
+            .rebuild_prepared_turn_after_compaction(&input, true, None)
+            .expect("prepare");
+        let initial_gen = prepared.surface_replace_generation;
+        let mut provider_meta = provider_event_meta(&prepared.provider);
+        let mut context_obs = prepared.build_context_observation.clone();
+        // Oversized non-tool user message in accumulated_messages pushes hop > 16k threshold even after soft-trim.
+        let mut accumulated = vec![
+            json!({ "role": "user", "content": "x".repeat(60_000) }),
+        ];
+        let mut state = FollowupCompactionState::new(initial_gen);
+
+        let compacted = runtime.prepare_hop_boundary_compaction(
+            &input,
+            EmptyInputMode::RejectEmpty,
+            None,
+            &[],
+            &prepared.provider,
+            &mut prepared.planning_request,
+            &mut provider_meta,
+            &mut context_obs,
+            &prepared.tools,
+            &mut accumulated,
+            &mut state,
+        );
+        handle.join().expect("mock server join");
+
+        assert!(compacted, "hop-boundary prestep should proactively compact");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(state.surface_generation > initial_gen);
+        assert!(
+            prepared.planning_request.native_messages.iter().any(|m| {
+                m.get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| c.contains("hop prestep summary"))
+            }),
+            "rebuilt planning_request must contain the newly compacted summary"
+        );
+    }
+
+    #[test]
+    fn hop_boundary_prestep_skips_llm_when_soft_trim_brings_hop_below_threshold() {
+        let mut selection = make_streaming_selection("http://127.0.0.1:9/v1".to_string());
+        selection.capabilities.context_window_tokens = Some(32_000);
+        selection.max_output_tokens = 2048;
+
+        let runtime = AgentRuntimeBuilder::new()
+            .session_store(SessionStore::memory_only())
+            .provider_resolver(Box::new(DummyResolver(selection)))
+            .tool_executor(Box::new(NoopExecutor))
+            .build();
+        let sessions = runtime.sessions_handle();
+        let sid = "hop-prestep-soft-trim-only";
+        seed_overflow_session_history(&sessions, sid);
+
+        let input = test_turn_input(sid, "next hop");
+        let mut prepared = runtime
+            .rebuild_prepared_turn_after_compaction(&input, true, None)
+            .expect("prepare");
+        let initial_gen = prepared.surface_replace_generation;
+        let mut provider_meta = provider_event_meta(&prepared.provider);
+        let mut context_obs = prepared.build_context_observation.clone();
+        let mut accumulated = vec![
+            json!({ "role": "user", "content": "start" }),
+            json!({ "role": "tool", "tool_call_id": "t1", "content": "z".repeat(80_000) }),
+            json!({ "role": "assistant", "content": "mid" }),
+            json!({ "role": "tool", "tool_call_id": "t2", "content": "small" }),
+            json!({ "role": "assistant", "content": "done" }),
+        ];
+        let mut state = FollowupCompactionState::new(initial_gen);
+
+        let compacted = runtime.prepare_hop_boundary_compaction(
+            &input,
+            EmptyInputMode::RejectEmpty,
+            None,
+            &[],
+            &prepared.provider,
+            &mut prepared.planning_request,
+            &mut provider_meta,
+            &mut context_obs,
+            &prepared.tools,
+            &mut accumulated,
+            &mut state,
+        );
+        assert!(!compacted, "soft trim alone brought hop below threshold; must skip LLM compaction");
+        assert_eq!(state.surface_generation, initial_gen);
+        assert!(accumulated[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains(crate::agent::tool_pruner::PRUNE_MARKER));
     }
 }

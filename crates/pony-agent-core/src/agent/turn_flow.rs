@@ -48,6 +48,8 @@ pub struct PreparedTurn {
     /// D7：本轮点名但未加载的待发信息（`prepare_turn` 首步算出，成功终态单发）。
     pub skill_miss: Option<crate::agent::skill_invocation::SkillMiss>,
     pub harness_mode: pony_protocol::harness_mode::HarnessMode,
+    /// 本轮 `planning_request` 所基于的会话 `replace_generation`（用于 PR 4 溢出自救与 hop-boundary 压缩门控）。
+    pub surface_replace_generation: u64,
 }
 
 pub struct PlannedTurn {

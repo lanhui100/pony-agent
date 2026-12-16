@@ -65,7 +65,7 @@ impl AgentRuntime {
         let mut consecutive_failures = ConsecutiveFailureTracker::new();
         let mut accumulated_messages: Vec<Value> = Vec::new();
         let mut prior_batches: Vec<(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)> = Vec::new();
-        let mut followup_overflow_rescued = false;
+        let mut followup_compaction_state = super::overflow_rescue::FollowupCompactionState::new(self.current_session_replace_generation(input.session_id.as_deref()));
         // D4（W28b / B018 后续）：批内执行段规划见 `batch_plan`；开关 `PONY_AGENT_PARALLEL_TOOLS`
         // 默认关 ⇒ 每段都是「预阶段 → 执行 → 后阶段」的单调用段，逐调用交织语义与本波之前逐字一致。
         let mut executed_calls: Vec<ToolCall> = Vec::new();
@@ -379,7 +379,7 @@ impl AgentRuntime {
                 input, ask_injection, &prior_batches, provider, &mut planning_request,
                 &mut active_provider_meta, &mut context_observation, tools,
                 &mut accumulated_messages, current_assistant_message.as_ref(),
-                &executed_calls, &executed_results, &mut followup_overflow_rescued,
+                &executed_calls, &executed_results, &mut followup_compaction_state,
             ) {
                 Ok(pair) => pair,
                 Err((error, true)) => {

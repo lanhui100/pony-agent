@@ -104,7 +104,7 @@ impl AgentRuntime {
         let mut persisted_display = display_message.to_string();
         let mut accumulated_messages: Vec<Value> = Vec::new();
         let mut prior_batches: Vec<(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)> = Vec::new();
-        let mut followup_overflow_rescued = false;
+        let mut followup_compaction_state = super::overflow_rescue::FollowupCompactionState::new(self.current_session_replace_generation(input.session_id.as_deref()));
         // B017：本轮**已产出**的 assistant 正文累积器。每进入一次 hop 循环就把该 hop 的 assistant
         // 正文追加进来（`current_assistant_output_text` 只在新 hop 响应到达时更新，故不会重复计入）。
         // 用途：失败终态（hook 失败 / 熔断闸）把它交给 `emit_stream_failed`，避免 trace
@@ -833,7 +833,7 @@ impl AgentRuntime {
             let delta_turn_id = turn_id.to_string();
             let supports_true_streaming_followup = provider.supports_true_streaming_followup();
             // PA-095 #4：本次 followup call 的 hop 索引（Copy 捕获进 delta 闭包）。
-            maybe_soft_trim_accumulated_followup_messages(provider, &mut accumulated_messages);
+            self.prepare_hop_boundary_compaction(input, super::overflow_rescue::EmptyInputMode::RejectEmpty, ask_injection, &prior_batches, provider, &mut planning_request, &mut active_provider_meta, &mut context_observation, tools, &mut accumulated_messages, &mut followup_compaction_state);
             let followup_step = completed_hops as u32;
             let mut provider_call_first_token_latency = Rc::new(Cell::new(None));
             let mut reasoning_batcher = Rc::new(RefCell::new(StreamReasoningBatcher::default()));
@@ -856,7 +856,7 @@ impl AgentRuntime {
                 let followup_outcome = self.run_stream_tool_followup_with_rescue(
                     control, turn_id, input, ask_injection, &prior_batches, provider,
                     &mut planning_request, &mut active_provider_meta, &mut context_observation,
-                    tools, &mut accumulated_messages, &mut followup_overflow_rescued,
+                    tools, &mut accumulated_messages, &mut followup_compaction_state,
                     |req, acc| {
                         let first_token_latency_for_emit = Rc::clone(&first_token_latency);
                         let turn_started_at_for_latency = *turn_started_at;

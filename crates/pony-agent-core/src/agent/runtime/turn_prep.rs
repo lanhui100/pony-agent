@@ -9,6 +9,35 @@ impl AgentRuntime {
         reject_empty: bool,
         ask_injection: Option<&GraphAskResumeInjection>,
     ) -> Result<PreparedTurn, String> {
+        self.prepare_turn_with_options(input, reject_empty, ask_injection, true)
+    }
+
+    /// 压缩/溢出自救后的延迟系统提示词重建入口：跳过重复 `auto_compact_before_turn`，
+    /// 仅基于最新已压缩会话快照刷新 system prompt、`meter_line` 与 `planning_request`
+    /// （正常 intra-turn hop 不调用，确保 KV cache 前缀冻结不变）。
+    pub(super) fn rebuild_prepared_turn_after_compaction(
+        &self,
+        input: &TurnInput,
+        reject_empty: bool,
+        ask_injection: Option<&GraphAskResumeInjection>,
+    ) -> Result<PreparedTurn, String> {
+        self.prepare_turn_with_options(input, reject_empty, ask_injection, false)
+    }
+
+    pub(super) fn current_session_replace_generation(&self, session_id: Option<&str>) -> u64 {
+        let Some(session_id) = session_id.map(str::trim).filter(|value| !value.is_empty()) else {
+            return 0;
+        };
+        compaction_ops::read_session_snapshot(&self.sessions, session_id).replace_generation
+    }
+
+    fn prepare_turn_with_options(
+        &self,
+        input: &TurnInput,
+        reject_empty: bool,
+        ask_injection: Option<&GraphAskResumeInjection>,
+        run_auto_compact: bool,
+    ) -> Result<PreparedTurn, String> {
         let user_message = if reject_empty {
             let trimmed = input.message.trim();
             if trimmed.is_empty() {
@@ -21,7 +50,9 @@ impl AgentRuntime {
 
         let provider = self.resolve_provider(input);
         let workspace_mode = input.workspace_mode.as_deref();
-        self.auto_compact_before_turn(input, &provider);
+        if run_auto_compact {
+            self.auto_compact_before_turn(input, &provider);
+        }
 
         // 获取最终（可能已压缩）的快照
         let session = {
@@ -170,6 +201,7 @@ impl AgentRuntime {
             ask_resume_native_pair,
             skill_miss,
             harness_mode,
+            surface_replace_generation: session.replace_generation,
         })
     }
 
