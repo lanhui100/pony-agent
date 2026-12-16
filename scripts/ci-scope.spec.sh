@@ -302,6 +302,21 @@ assert_flag "W7 根 agents.md（大小写变体）必须审查" "$BASE_SHA" "$HE
 HEAD_LOWER_DOCS="$(commit_case docs-agents-lower docs/agents.md)"
 assert_flag "W8 docs/agents.md（大小写变体）必须审查" "$BASE_SHA" "$HEAD_LOWER_DOCS" needs_review true
 
+# W9–W11：常载文件是**递归**约定——子目录里的 AGENTS.md / CLAUDE.md 同样被 agent 自动加载。
+# 只登记根级那几条精确路径时，这几种会被「跳过前缀 + .md」判可跳过（第五轮审查 P1）。
+HEAD_SUB_CLAUDE="$(commit_case docs-claude docs/CLAUDE.md)"
+assert_flag "W9 docs/CLAUDE.md 必须审查（递归常载）" "$BASE_SHA" "$HEAD_SUB_CLAUDE" needs_review true
+
+HEAD_SUB_AGENTS="$(commit_case docs-arch-agents docs/architecture/AGENTS.md)"
+assert_flag "W10 docs/architecture/AGENTS.md 必须审查（递归常载）" "$BASE_SHA" "$HEAD_SUB_AGENTS" needs_review true
+
+HEAD_NOTES_CLAUDE="$(commit_case notes-claude .agents/notes/CLAUDE.md)"
+assert_flag "W11 .agents/notes/CLAUDE.md 必须审查（递归常载）" "$BASE_SHA" "$HEAD_NOTES_CLAUDE" needs_review true
+
+# W12：`.claude/CLAUDE.md` 是 Claude Code 的项目级布局，basename 仍命中。
+HEAD_DOTCLAUDE="$(commit_case dot-claude .claude/CLAUDE.md)"
+assert_flag "W12 .claude/CLAUDE.md 必须审查" "$BASE_SHA" "$HEAD_DOTCLAUDE" needs_review true
+
 if [ "$FAIL" -ne 0 ]; then
   echo "ci-scope.spec: 有断言失败" >&2
   exit 1

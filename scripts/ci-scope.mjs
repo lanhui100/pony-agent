@@ -118,18 +118,30 @@ const REVIEW_SKIP_PREFIXES = ["docs/", "backlog/", "openspec/", ".agents/notes/"
 //   - `docs/standards/`：工程 / 文档 / spec 三份编码前必读规范；
 //   - `CLAUDE.md`：指向 `AGENTS.md` 的被跟踪软链，Claude 类 agent 的常载入口。
 //     只改软链指向（不碰 `AGENTS.md`）同样能改变 agent 读到的指令，故必须单独登记。
-const REVIEW_ALWAYS_PATHS = ["AGENTS.md", "docs/AGENTS.md", "CLAUDE.md"];
+//
+// **为什么按 basename 全深度匹配，而不是列几条精确路径**：
+// `AGENTS.md` / `CLAUDE.md` 是 agent 的**递归**约定——Claude Code / Codex 会加载工作区内
+// 任一层的 `AGENTS.md` / `CLAUDE.md` / `.claude/CLAUDE.md`，不只根目录那一份。若只登记
+// `AGENTS.md`、`docs/AGENTS.md`，那么 `docs/architecture/AGENTS.md`、
+// `.agents/notes/CLAUDE.md` 这类「跳过前缀 + 常载文件名」的路径会被判可跳过：改它同样能
+// 改 agent 行为，却不进任何审查（红线清单也不覆盖 `docs/**.md`）。
+// 这违背本文件声明的不变量「判定依据是『谁会自动读它』，不是扩展名」。
+//
+// 代价是 `docs/` 下任意 `AGENTS.md` 都会被判必审——这是刻意保守：常载指令文件的杠杆
+// 远高于普通文档，多审一份的成本远低于漏审一次。
+const REVIEW_ALWAYS_BASENAMES = ["agents.md", "claude.md"];
 const REVIEW_ALWAYS_PREFIXES = ["docs/standards/"];
 
 function isReviewAlwaysRequired(file) {
-  // 一律小写比较：Windows/macOS 文件系统大小写不敏感，`agents.md` 与 `AGENTS.md` 是同一个文件。
-  // 若这里用大小写敏感的精确匹配，在 Linux 上提交一个只新增 `docs/agents.md` 的 PR 会被判
-  // 可跳过；而 Windows/macOS 检出会把未审内容写到 agent 自动加载的 `AGENTS.md` 上。
-  // 与 U1/U2 已收口的「重命名绕过」同属白名单别名绕过。
+  // 一律小写比较：Windows/macOS 文件系统大小写不敏感，`docs/agents.md` 与 `docs/AGENTS.md`
+  // 是同一个文件；若用大小写敏感匹配，在 Linux 上提交 `docs/agents.md` 会被判可跳过，
+  // 而 Windows/macOS 检出会把未审内容写到 agent 自动加载的 `AGENTS.md` 上
+  // （与 U1/U2 已收口的「重命名绕过」同属白名单别名绕过）。
   const low = file.toLowerCase();
+  const base = low.slice(low.lastIndexOf("/") + 1);
   return (
-    REVIEW_ALWAYS_PATHS.some((p) => low === p.toLowerCase()) ||
-    REVIEW_ALWAYS_PREFIXES.some((p) => low.startsWith(p.toLowerCase()))
+    REVIEW_ALWAYS_BASENAMES.includes(base) ||
+    REVIEW_ALWAYS_PREFIXES.some((p) => low.startsWith(p))
   );
 }
 
