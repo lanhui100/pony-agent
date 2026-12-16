@@ -34,6 +34,17 @@ pub fn is_permission_mode_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bo
     modifiers == KeyModifiers::CONTROL && code == KeyCode::Char('p')
 }
 
+/// 当前模态下是否应由全局分支消费 Ctrl+P（轮转权限模式）。
+///
+/// 模型面板（`SelectingModel`）内 Ctrl+P 专用于加入/移出「智选」，因此必须放行到模态分支。
+pub fn should_handle_global_permission_shortcut(
+    mode: &InteractionMode,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) -> bool {
+    *mode != InteractionMode::SelectingModel && is_permission_mode_shortcut(code, modifiers)
+}
+
 /// Ctrl+X 是否为「归档当前会话」快捷键（纯函数，便于在无 TTY 环境断言）。
 ///
 /// 契约真源 `.dev-team/contract-matrix-tui-resume-archive.md` **C6**，只认「**恰好**

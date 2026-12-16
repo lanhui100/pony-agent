@@ -219,6 +219,9 @@ fn roster_state_from_members(members: Result<Vec<TeammateMember>, String>) -> Ag
                 name: member.name,
                 role: member.role,
                 status: teammate_status_label(&member.status),
+                model: member.model,
+                started_at_ms: member.started_at_ms,
+                finished_at_ms: member.finished_at_ms,
             })
             .collect(),
         Err(error) => {
@@ -245,6 +248,7 @@ pub fn subagent_runs_from_runtime(host_session_id: &str) -> Vec<SubagentViewRow>
             started_at_ms: run.started_at_ms,
             finished_at_ms: run.finished_at_ms,
             error: run.error,
+            model: run.model,
         })
         .collect();
     rows.sort_by_key(|row| row.started_at_ms);

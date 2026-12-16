@@ -854,3 +854,83 @@ fn tab_view_switch_preserves_selected_model_anchor() {
     assert_eq!(current.provider_id, "prov-a");
     assert_eq!(current.id, "shared-model");
 }
+
+
+#[test]
+fn model_panel_ctrl_p_bypasses_global_permission_shortcut_and_toggles_smart_route() {
+    assert!(
+        !tui::should_handle_global_permission_shortcut(
+            &tui::InteractionMode::SelectingModel,
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL,
+        ),
+        "模型面板内 Ctrl+P 不得被全局权限切换快捷键拦截"
+    );
+    assert!(
+        tui::should_handle_global_permission_shortcut(
+            &tui::InteractionMode::Normal,
+            KeyCode::Char('p'),
+            KeyModifiers::CONTROL,
+        ),
+        "Normal 模式下 Ctrl+P 仍应触发权限模式轮转"
+    );
+
+    let path = std::env::temp_dir().join(format!(
+        "pony-tui-ctrl-p-smart-route-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let store = seed_test_registry(&path);
+
+    let mut state = tui::TuiState::default();
+    state.current_provider_id = "provider-test".to_string();
+    state.model_list = tui::model_items_for_provider(&store, "provider-test");
+    state.mode = tui::InteractionMode::SelectingModel;
+    state.selected_model_index = 0;
+
+    // 按 Ctrl+P 加入智选，状态提示与智选列表同步更新
+    assert!(tui::apply_model_panel_shortcut(
+        &mut state,
+        &key(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        &store,
+    ));
+    assert!(
+        state.status_text.contains("已加入智选"),
+        "应提示已加入智选，实际：{:?}",
+        state.status_text
+    );
+    assert!(
+        state
+            .delegation_pool
+            .iter()
+            .any(|id| id == "provider-test/alpha"),
+        "delegation_pool 应包含 provider-test/alpha：{:?}",
+        state.delegation_pool
+    );
+    assert_eq!(state.smart_route_items.len(), 1);
+
+    // 渲染模型面板帧，列表行必须出现「智选」徽章
+    let backend = ratatui::backend::TestBackend::new(100, 26);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| tui::ui(frame, &mut state))
+        .expect("draw");
+    let buf = terminal.backend().buffer();
+    let mut lines: Vec<String> = Vec::new();
+    for y in 0..buf.area.height {
+        let mut line = String::new();
+        for x in 0..buf.area.width {
+            let sym = buf[(x, y)].symbol();
+            if sym != " " {
+                line.push_str(sym);
+            }
+        }
+        lines.push(line);
+    }
+    assert!(
+        lines.iter().any(|l| l.contains("ModelAlpha") && l.contains("智选")),
+        "Model Alpha 列表行应渲染「智选」标识：{lines:#?}"
+    );
+
+    let _ = std::fs::remove_file(&path);
+}

@@ -42,6 +42,9 @@ fn roster_entry(target: &str, session_id: Option<&str>) -> tui::AgentRosterEntry
         pending_inbox: 0,
         driving: false,
         session_id: session_id.map(str::to_string),
+        model: None,
+        started_at_ms: None,
+        finished_at_ms: None,
     }
 }
 

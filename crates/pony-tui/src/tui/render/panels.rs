@@ -306,9 +306,9 @@ pub fn apply_model_panel_shortcut(
     if !key.modifiers.contains(KeyModifiers::CONTROL) {
         return false;
     }
-    let is_set_default = key.code == KeyCode::Char('d');
-    let is_toggle_preferred = key.code == KeyCode::Char('f');
-    let is_toggle_pool = key.code == KeyCode::Char('p');
+    let is_set_default = matches!(key.code, KeyCode::Char('d' | 'D'));
+    let is_toggle_preferred = matches!(key.code, KeyCode::Char('f' | 'F'));
+    let is_toggle_pool = matches!(key.code, KeyCode::Char('p' | 'P'));
     if !is_set_default && !is_toggle_preferred && !is_toggle_pool {
         return false;
     }

@@ -309,6 +309,7 @@ fn apply_subagent(snapshot: &mut SessionHistorySnapshot, activity: &TurnToolActi
                 started_at_ms: 0,
                 finished_at_ms: None,
                 error,
+                model: str_field(inner, "resolved_model").map(str::to_string),
             }
         }
         // 失败：`{ok:false, error:{...}}` 没有子会话 id，退回真实落库的 activity id。
@@ -326,6 +327,7 @@ fn apply_subagent(snapshot: &mut SessionHistorySnapshot, activity: &TurnToolActi
                 started_at_ms: 0,
                 finished_at_ms: None,
                 error: Some(error),
+                model: None,
             }
         }
         // `ok:true` 但没有 `result` 对象：字段不全 ⇒ 跳过（不造行）。

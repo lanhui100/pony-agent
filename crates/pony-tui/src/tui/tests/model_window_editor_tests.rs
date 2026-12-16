@@ -137,7 +137,6 @@ fn open_prefills_declared_value_and_reports_source() {
     assert_eq!(edit.effective, Some(200_000));
     assert_eq!(edit.effective_label(), "200K（声明）");
     assert_eq!(edit.max_output_buffer, "64000");
-    assert_eq!(edit.temperature_buffer, "0.2");
 }
 
 #[test]
@@ -336,8 +335,11 @@ fn editor_panel_render_makes_the_choice_explicit() {
     for preset in ["256K", "512K", "1M"] {
         assert!(text.contains(preset), "缺少规格 {preset}：{text}");
     }
-    for label in ["多模态输入", "核心能力", "多模态输出", "最大输出", "采样温度"] {
+    for label in ["多模态输入", "多模态输出", "最大输出", "能力等级", "简短备注"] {
         assert!(text.contains(label), "缺少字段 {label}：{text}");
+    }
+    for removed in ["核心能力", "采样温度"] {
+        assert!(!text.contains(removed), "不应再展示已移除字段 {removed}：{text}");
     }
     assert!(text.contains("图片"), "{text}");
     assert!(text.contains("↵ 保存"), "{text}");
@@ -422,12 +424,10 @@ fn up_down_and_tab_navigate_all_six_rows_without_changing_window_preset() {
     );
     assert_eq!(edit.focus, model_window_editor::CapabilityFocus::Inputs);
 
-    // 继续 ↓ 遍历剩余 4 行并回绕到上下文窗口。
+    // 继续 ↓ 遍历剩余 5 行并回绕到上下文窗口。
     for expected in [
-        model_window_editor::CapabilityFocus::Core,
         model_window_editor::CapabilityFocus::Outputs,
         model_window_editor::CapabilityFocus::MaxOutput,
-        model_window_editor::CapabilityFocus::Temperature,
         model_window_editor::CapabilityFocus::Tier,
         model_window_editor::CapabilityFocus::Note,
         model_window_editor::CapabilityFocus::Window,
@@ -453,22 +453,15 @@ fn up_down_and_tab_navigate_all_six_rows_without_changing_window_preset() {
 }
 
 #[test]
-fn core_and_output_capabilities_toggle_and_persist() {
+fn output_capabilities_toggle_and_persist_preserving_core() {
     let (path, provider_id) = fixture("core-output");
     let mut state = TuiState::default();
     state.provider_registry_path = Some(path);
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
 
-    // ↓ ↓ 到核心能力：→ 到「流式」关掉，→ 到「推理」打开。
+    // ↓ ↓ 到多模态输出：空格打开「图片」，← 回绕到「音频」并打开。
     state.handle_model_window_editor_key(&key(KeyCode::Down));
-    state.handle_model_window_editor_key(&key(KeyCode::Down));
-    state.handle_model_window_editor_key(&key(KeyCode::Right));
-    state.handle_model_window_editor_key(&key(KeyCode::Char(' ')));
-    state.handle_model_window_editor_key(&key(KeyCode::Right));
-    state.handle_model_window_editor_key(&key(KeyCode::Char(' ')));
-
-    // ↓ 到多模态输出：空格打开「图片」，← 回绕到「音频」并打开。
     state.handle_model_window_editor_key(&key(KeyCode::Down));
     state.handle_model_window_editor_key(&key(KeyCode::Char(' ')));
     state.handle_model_window_editor_key(&key(KeyCode::Left));
@@ -481,8 +474,8 @@ fn core_and_output_capabilities_toggle_and_persist() {
     assert_eq!(model["capabilityPreset"], serde_json::json!("custom"));
     let caps = &model["capabilities"];
     assert_eq!(caps["supportsTools"], serde_json::json!(true));
-    assert_eq!(caps["supportsStreaming"], serde_json::json!(false));
-    assert_eq!(caps["supportsReasoning"], serde_json::json!(true));
+    assert_eq!(caps["supportsStreaming"], serde_json::json!(true));
+    assert_eq!(caps["supportsReasoning"], serde_json::json!(false));
     assert_eq!(caps["supportsImageOutput"], serde_json::json!(true));
     assert_eq!(caps["supportsVideoOutput"], serde_json::json!(false));
     assert_eq!(caps["supportsAudioOutput"], serde_json::json!(true));
@@ -490,15 +483,15 @@ fn core_and_output_capabilities_toggle_and_persist() {
 }
 
 #[test]
-fn max_output_and_temperature_edit_without_freezing_custom_preset() {
+fn max_output_edit_without_freezing_custom_preset_or_touching_temperature() {
     let (path, provider_id) = fixture("max-output-temp");
     let mut state = TuiState::default();
     state.provider_registry_path = Some(path);
     open_panel(&mut state, &provider_id, "model-declared");
     state.open_model_window_editor().expect("open editor");
 
-    // 切到最大输出（↑ × 4，越过 备注/等级/温度）：原值 64000 → 按 → 快选到 128K。
-    for _ in 0..4 {
+    // 切到最大输出（↑ × 3，越过 备注/等级）：原值 64000 → 按 → 快选到 128K。
+    for _ in 0..3 {
         state.handle_model_window_editor_key(&key(KeyCode::Up));
     }
     state.handle_model_window_editor_key(&key(KeyCode::Right));
@@ -511,20 +504,6 @@ fn max_output_and_temperature_edit_without_freezing_custom_preset() {
         "128K"
     );
 
-    // ↓ 到采样温度：原值 0.2 → 按 → 两次到 0.4，再按 ← 一次到 0.3。
-    state.handle_model_window_editor_key(&key(KeyCode::Down));
-    state.handle_model_window_editor_key(&key(KeyCode::Right));
-    state.handle_model_window_editor_key(&key(KeyCode::Right));
-    state.handle_model_window_editor_key(&key(KeyCode::Left));
-    assert_eq!(
-        state
-            .model_window_edit
-            .as_ref()
-            .expect("edit")
-            .temperature_buffer,
-        "0.3"
-    );
-
     assert!(state.handle_model_window_editor_key(&key(KeyCode::Enter)));
 
     let raw = registry_json(&state);
@@ -532,42 +511,10 @@ fn max_output_and_temperature_edit_without_freezing_custom_preset() {
     assert_eq!(
         model["capabilityPreset"],
         serde_json::json!("open-ai-chat"),
-        "只改最大输出与采样温度时不得把 capabilityPreset 固化为 custom"
+        "只改最大输出时不得把 capabilityPreset 固化为 custom"
     );
     assert_eq!(model["maxOutputTokens"], serde_json::json!(128_000));
-    assert_eq!(model["temperature"], serde_json::json!(0.3));
-}
-
-#[test]
-fn invalid_temperature_keeps_editor_open_and_writes_nothing() {
-    let (path, provider_id) = fixture("invalid-temp");
-    let mut state = TuiState::default();
-    state.provider_registry_path = Some(path.clone());
-    open_panel(&mut state, &provider_id, "model-declared");
-    state.open_model_window_editor().expect("open editor");
-    let before = std::fs::read_to_string(&path).expect("read before");
-
-    // ↑ × 3 到采样温度（越过 备注/等级），清空并输入 2.5（超范围）。
-    for _ in 0..3 {
-        state.handle_model_window_editor_key(&key(KeyCode::Up));
-    }
-    state.handle_model_window_editor_key(&key(KeyCode::Delete));
-    for ch in "2.5".chars() {
-        state.handle_model_window_editor_key(&key(KeyCode::Char(ch)));
-    }
-    state.handle_model_window_editor_key(&key(KeyCode::Enter));
-
-    assert_eq!(state.mode, InteractionMode::EditingModelWindow);
-    let edit = state.model_window_edit.as_ref().expect("edit");
-    assert!(
-        edit.error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("0.0 ~ 2.0"),
-        "超范围温度必须提示有效范围：{:?}",
-        edit.error
-    );
-    assert_eq!(std::fs::read_to_string(&path).expect("read after"), before);
+    assert_eq!(model["temperature"], serde_json::json!(0.2));
 }
 
 #[test]
@@ -581,10 +528,10 @@ fn render_moves_focus_chevron_across_all_six_editable_rows() {
     let expected_labels = [
         "› 上下文窗口",
         "› 多模态输入",
-        "› 核心能力",
         "› 多模态输出",
         "› 最大输出",
-        "› 采样温度",
+        "› 能力等级",
+        "› 简短备注",
     ];
     for expected in expected_labels {
         let text = all_text(&screen(&mut state, 100, 30));
