@@ -129,7 +129,16 @@ const REVIEW_SKIP_PREFIXES = ["docs/", "backlog/", "openspec/", ".agents/notes/"
 //
 // 代价是 `docs/` 下任意 `AGENTS.md` 都会被判必审——这是刻意保守：常载指令文件的杠杆
 // 远高于普通文档，多审一份的成本远低于漏审一次。
-const REVIEW_ALWAYS_BASENAMES = ["agents.md", "claude.md"];
+// 与 crates/pony-tools/src/workspace_hotloader.rs 的 INSTRUCTION_CANDIDATES 对齐：
+// 除基础候选外还含 **local overlay**（`AGENTS.local.md` / `CLAUDE.local.md`），
+// 且覆盖层优先级**更高**（排基础候选之后加载 ⇒ 同目录内覆盖前者）。
+// 漏掉它们等于给了一条「把指令写进 .local.md 让它覆盖 AGENTS.md」的绕过路径。
+const REVIEW_ALWAYS_BASENAMES = [
+  "agents.md",
+  "claude.md",
+  "agents.local.md",
+  "claude.local.md",
+];
 const REVIEW_ALWAYS_PREFIXES = ["docs/standards/"];
 
 function isReviewAlwaysRequired(file) {

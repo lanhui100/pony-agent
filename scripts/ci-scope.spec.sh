@@ -317,6 +317,18 @@ assert_flag "W11 .agents/notes/CLAUDE.md 必须审查（递归常载）" "$BASE_
 HEAD_DOTCLAUDE="$(commit_case dot-claude .claude/CLAUDE.md)"
 assert_flag "W12 .claude/CLAUDE.md 必须审查" "$BASE_SHA" "$HEAD_DOTCLAUDE" needs_review true
 
+# W13–W15：local overlay 常载文件（AGENTS.local.md / CLAUDE.local.md）。
+# 它们排在基础候选之后加载 ⇒ 同目录内**优先级更高**，能覆盖 AGENTS.md 的指令。
+# 第六轮审查 P1：只登记 agents.md/claude.md 会留下「把指令写进 .local.md」的绕过路径。
+HEAD_LOCAL_ROOT="$(commit_case agents-local AGENTS.local.md)"
+assert_flag "W13 根 AGENTS.local.md 必须审查（覆盖层）" "$BASE_SHA" "$HEAD_LOCAL_ROOT" needs_review true
+
+HEAD_LOCAL_DOCS="$(commit_case docs-claude-local docs/CLAUDE.local.md)"
+assert_flag "W14 docs/CLAUDE.local.md 必须审查（覆盖层 + 递归）" "$BASE_SHA" "$HEAD_LOCAL_DOCS" needs_review true
+
+HEAD_LOCAL_NOTES="$(commit_case notes-agents-local .agents/notes/AGENTS.local.md)"
+assert_flag "W15 .agents/notes/AGENTS.local.md 必须审查（覆盖层 + 递归）" "$BASE_SHA" "$HEAD_LOCAL_NOTES" needs_review true
+
 if [ "$FAIL" -ne 0 ]; then
   echo "ci-scope.spec: 有断言失败" >&2
   exit 1

@@ -152,8 +152,22 @@ jobs:
         run: |
           set -euo pipefail
           # 新提交推上来先撤销旧 auto-merge，避免「上次 PASS 已武装、本次审核失败仍被合并」。
-          if ! gh pr merge "$PR_URL" --disable-auto; then
-            echo "::warning::未能撤销 auto-merge（可能尚未启用）；继续执行审核。"
+          #
+          # 这里**必须区分**两种失败：
+          #   a) 本来就没武装 auto-merge —— 撤销返回非零是正常的，放行；
+          #   b) 真的撤销失败（API/网络/权限）—— 旧提交的 auto-merge 会残留，
+          #      而 Pony Agent Review 不是 required check，残留武装可在新提交审核失败时
+          #      趁 verify/governance/release-check 通过合入。必须 fail-closed。
+          # 判据用「撤销前是否已武装」：已武装则撤销失败即致命。
+          armed="$(gh pr view "$PR_URL" --json autoMergeRequest --jq 'if .autoMergeRequest then "yes" else "no" end')"
+          if [ "$armed" = "yes" ]; then
+            if ! gh pr merge "$PR_URL" --disable-auto; then
+              echo "::error::auto-merge 已武装但撤销失败（fail-closed：拒绝在残留武装下继续）。"
+              exit 1
+            fi
+            echo "已撤销上一轮武装的 auto-merge。"
+          else
+            echo "当前未武装 auto-merge，无需撤销。"
           fi
 
   ponycli-review:
@@ -218,7 +232,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
-          path: trusted-base
+          # **必须落在 PR workspace 之外**：cargo 会沿父目录向上读 `.cargo/config.toml`。
+          # 若受信 base 检在 `$GITHUB_WORKSPACE/trusted-base`，PR 只需在根目录加一个
+          # `.cargo/config.toml` 写 `[build] rustc-wrapper = ...`，就能让「受信 base 构建」
+          # 执行 PR 控制的代码——那一步之后带着网关密钥跑，可伪造 exit_code=0 骗过 auto-merge。
+          # 放到 $RUNNER_TEMP 下，其父目录链里不存在 PR 可写的 .cargo/config.toml。
+          path: ${{ runner.temp }}/trusted-base
           fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -234,8 +253,21 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
       - name: Build ponycli from trusted base (Pony Agent Review runner)
         if: steps.secrets_check.outputs.configured == 'true'
-        working-directory: trusted-base
-        run: cargo build -p pony-cli --bin ponycli
+        env:
+          # 与上方 checkout 的 path 保持同一来源，避免两处漂移。
+          TRUSTED_BASE: ${{ runner.temp }}/trusted-base
+        run: |
+          set -euo pipefail
+          # 纵深防御：即便检出路径被人改回 workspace 内，这里也拒绝在 PR 可写的
+          # .cargo/config.toml 之下构建（cargo 会沿父目录读取它）。
+          case "$TRUSTED_BASE" in
+            "$GITHUB_WORKSPACE"/*)
+              echo "::error::受信 base 落在 PR workspace 内（fail-closed：cargo 会读到 PR 的 .cargo/config.toml）。"
+              exit 1
+              ;;
+          esac
+          cd "$TRUSTED_BASE"
+          cargo build -p pony-cli --bin ponycli
       - name: Run Pony Agent Review (ponyllm / deepseek-free)
         id: review
         if: steps.secrets_check.outputs.configured == 'true'
@@ -267,7 +299,7 @@ jobs:
             --head "$PR_HEAD_SHA" \
             --workspace "$GITHUB_WORKSPACE" \
             --redline-file "$TRUSTED_DIR/redline-paths.txt" \
-            --ponycli-bin "$GITHUB_WORKSPACE/trusted-base/target/debug/ponycli" \
+            --ponycli-bin "$RUNNER_TEMP/trusted-base/target/debug/ponycli" \
             --timeout-secs 1800 \
             --out-json "$RUNNER_TEMP/pr-review-result.json" \
             --out-markdown "$RUNNER_TEMP/pr-review-comment.md"

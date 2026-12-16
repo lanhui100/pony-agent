@@ -27,7 +27,7 @@ Status: implemented
    | 上述目录里的**非文案扩展名**（如 `docs/observability.yaml`、`openspec/**/config.yaml`） | `true` | 目录前缀不是证据：这些是声明/配置真值源 |
    | `docs/contracts/` | `true` | Rust 测试读盘事实源（与 `needs_rust` 同款排除） |
    | `.agents/skills/` | `true` | 喂给 agent 的**可执行契约**，改它即改行为，只是后缀恰好是 `.md` |
-   | 根 `AGENTS.md`、`docs/AGENTS.md`、`docs/standards/`、`CLAUDE.md` | `true` | 同上：agent **自动加载**的治理契约（常载 standing orders / 文档标准 / 编码前必读规范；`CLAUDE.md` 是指向 `AGENTS.md` 的**被跟踪软链**，只改指向同样能改 agent 读到的指令）。这些路径与 `docs/standards/` 一律**小写比较**——Windows/macOS 大小写不敏感，`docs/agents.md` 就是 `docs/AGENTS.md` |
+   | 任意层级的 `AGENTS.md` / `CLAUDE.md` / `AGENTS.local.md` / `CLAUDE.local.md`、`docs/standards/` | `true` | 同上：agent **自动加载**的治理契约（常载 standing orders / 文档标准 / 编码前必读规范；`CLAUDE.md` 是指向 `AGENTS.md` 的**被跟踪软链**，只改指向同样能改 agent 读到的指令）。这些路径与 `docs/standards/` 一律**小写比较**——Windows/macOS 大小写不敏感，`docs/agents.md` 就是 `docs/AGENTS.md` |
    | 代码面 / 前端面 / 未知路径 | `true` | fail-safe |
    | 空 diff | `false` | 没有东西可审 |
    | base 解析失败 / 脚本异常 | `true` | fail-safe：宁可多跑一次 |
@@ -128,6 +128,23 @@ Status: implemented
     `redline-gate` / `revoke-auto-merge` 红了 `auto-merge` 照样 `gh pr merge --auto` ——
     把 fail-closed 门禁改成 fail-open。修法：把上游门禁的显式成功判定逐条写回，
     并把 `redline-gate` 补进 `needs`。
+  第五轮 `review-skip-subdir-agent-memory-file`：`AGENTS.md` / `CLAUDE.md` 是 agent 的**递归**约定
+  （工作区任一层都会被加载），只登记根级三条精确路径时，`docs/CLAUDE.md`、
+  `docs/architecture/AGENTS.md` 这类「跳过前缀 + 常载文件名」路径会被判可跳过。
+  已改为按 basename 全深度匹配。
+  第六轮三条：
+  - `review-skip-local-overlay-instruction-bypass`：`INSTRUCTION_CANDIDATES` 里还有
+    **优先级更高的 local overlay**（`AGENTS.local.md` / `CLAUDE.local.md`），漏登记即等于
+    留一条「把指令写进 .local.md 覆盖 AGENTS.md」的绕过路径；
+  - `revoke-auto-merge-failure-swallowed`：撤销 auto-merge 失败只打 warning 就继续，
+    job result 恒为 success ⇒ 新增的 `needs.revoke-auto-merge.result == 'success'` 条件形同虚设。
+    改为「撤销前先查是否已武装，已武装而撤销失败即 fail-closed」；
+  - `trusted-base-under-pr-workspace-cargo-config`（P0，**既有设计缺陷、非本 PR 引入**）：
+    受信 base 检在 `$GITHUB_WORKSPACE/trusted-base`，而 cargo 会沿父目录读
+    `.cargo/config.toml` ⇒ PR 只需在根目录加一个 `[build] rustc-wrapper` 就能让
+    「受信 base 构建」执行 PR 控制的代码，而那一步之后带着网关密钥运行。
+    已把受信 base 移到 `$RUNNER_TEMP/trusted-base`（父目录链无可写配置），
+    并在构建步骤加纵深防御断言。
   第三轮又抓出一处**自相矛盾**（`review-skip-agent-contract-md`）：本记录一边以
   "skills 是 agent 可执行契约"为由把它排除在跳过面外，一边把根 `AGENTS.md`
   当成"根级 markdown 纯文案"跳过——而根 `AGENTS.md` 承载常载 standing orders 且由 agent 自动加载，
