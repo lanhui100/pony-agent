@@ -13,6 +13,8 @@ fn session_state_for_backend_keeps_legacy_blob_intact_under_write_separate() {
         ai_title: None,
         summary: "s".to_string(),
         history: Vec::new(),
+        display_history: Vec::new(),
+        replace_generation: 0,
         provider_native_transcript: Vec::new(),
         turn_trace_history: vec![TurnTraceRecord {
             turn_id: "turn-1".to_string(),
@@ -59,6 +61,8 @@ fn collect_trace_union_merges_top_level_and_node_traces() {
         ai_title: None,
         summary: "s".to_string(),
         history: Vec::new(),
+        display_history: Vec::new(),
+        replace_generation: 0,
         provider_native_transcript: Vec::new(),
         turn_trace_history: vec![TurnTraceRecord {
             turn_id: "turn-1".to_string(),

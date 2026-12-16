@@ -80,6 +80,8 @@ fn test_multi_turn_tool_transcript_retained_and_pruned_in_new_turn() {
     ];
 
     let session = SessionSnapshot {
+        display_history: Vec::new(),
+        replace_generation: 0,
         conversation_id: "test-session-multi-turn".to_string(),
         title: "多轮工具测试".to_string(),
         summary: "会话摘要".to_string(),
@@ -228,6 +230,8 @@ fn test_incomplete_tool_roundtrip_is_safely_recovered_not_wiped() {
     ];
 
     let session = SessionSnapshot {
+        display_history: Vec::new(),
+        replace_generation: 0,
         conversation_id: "test-session-incomplete".to_string(),
         title: "中断测试".to_string(),
         summary: "摘要".to_string(),

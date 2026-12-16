@@ -70,7 +70,7 @@ pub fn close_out_assistant_contents(
 ///   （按内容去重会把用户重复提问误合并）；
 /// - `turn_id` 缺失（旧事件/摘要行）⇒ 无轮次身份可判，一律保留；
 /// - 保留**第一条**（与写路径「幂等重放 = 不覆盖首次写入」同口径）。
-fn dedupe_user_messages_by_turn(messages: Vec<TurnHistoryMessage>) -> Vec<TurnHistoryMessage> {
+pub(crate) fn dedupe_user_messages_by_turn(messages: Vec<TurnHistoryMessage>) -> Vec<TurnHistoryMessage> {
     let mut seen_turn_ids: HashSet<String> = HashSet::new();
     let mut kept: Vec<TurnHistoryMessage> = Vec::with_capacity(messages.len());
     for message in messages {

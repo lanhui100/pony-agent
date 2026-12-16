@@ -7,8 +7,8 @@
 
 use super::super::backend::{PersistCommand, PersistCommandOutcome};
 use super::super::types::{
-    HistoryNodeKind, SessionState, TurnHistoryMessage, DEFAULT_HISTORY_BRANCH_ID,
-    DEFAULT_SESSION_ID,
+    HistoryMessageKind, HistoryNodeKind, SessionState, TurnHistoryMessage,
+    DEFAULT_HISTORY_BRANCH_ID, DEFAULT_SESSION_ID, DISPLAY_HISTORY_EMERGENCY_LIMIT,
 };
 use super::super::SessionStore;
 use super::{commit_history_node_from_live_state, refresh_session_metadata};
@@ -37,6 +37,21 @@ impl SessionStore {
     ) {
         let session_key = session_id.unwrap_or(DEFAULT_SESSION_ID).to_string();
         let mut staged = self.ensure_session(&session_key).clone();
+        if summary_message.trim().is_empty() {
+            // 遗留无摘要替换入口（replace_session_history）：不写入 HistorySquash，
+            // 同步清空旧 display_history，避免 UI 时间线与替换后的 history 脱节。
+            staged.display_history.clear();
+        } else {
+            staged.replace_generation = staged.replace_generation.saturating_add(1);
+            if let Some(updated_timeline) = merge_compaction_into_display_history(
+                &staged.history,
+                &staged.display_history,
+                &compacted_history,
+                &summary_message,
+            ) {
+                staged.display_history = updated_timeline;
+            }
+        }
         staged.history = compacted_history;
         staged.provider_native_transcript = compacted_transcript.clone();
         refresh_session_metadata(&mut staged, true);
@@ -96,13 +111,8 @@ impl SessionStore {
             // 不写空摘要事件（空摘要注入会污染历史）。
             return;
         }
-        // 入参契约：压缩后历史的第一条就是摘要本身，其余为保留窗口。
-        let retained_start = usize::from(
-            state
-                .history
-                .first()
-                .is_some_and(|message| message.content == summary_message),
-        );
+        // 入参契约：压缩后历史的第一条就是摘要本身，其余为保留窗口（与 UI 合入同源口径）。
+        let retained_start = compacted_retained_start(&state.history, summary_message);
         let retained = state.history.get(retained_start..).unwrap_or(&[]);
         let folded = self.folded_history_records(session_key, state);
         let base_seq = derive_squash_base_seq(&folded, retained);
@@ -173,5 +183,216 @@ impl SessionStore {
             .snapshot_at_readonly(session_id, None, &[])
             .provider_native_transcript;
         self.commit_compaction(session_id, new_history, transcript, String::new());
+    }
+}
+
+/// 将一次压缩合入 UI 时间线（双投影分离）：
+/// - 保留压缩前的全部历史消息（不清空会话视图）；
+/// - 在被压缩区间与保留窗口的边界处原位插入 `CompactionCheckpoint` 节点；
+/// - 仅当 `summary_message` 非空时激活（兼容无摘要的 `replace_session_history` 测试入口）。
+/// 统一计算压缩后 `history` 中保留窗口的起始下标（跳过首条摘要检查点）。
+fn compacted_retained_start(
+    compacted_history: &[TurnHistoryMessage],
+    summary_message: &str,
+) -> usize {
+    usize::from(compacted_history.first().is_some_and(|message| {
+        message.content == summary_message || message.is_compaction_checkpoint()
+    }))
+}
+
+fn merge_compaction_into_display_history(
+    previous_history: &[TurnHistoryMessage],
+    previous_display: &[TurnHistoryMessage],
+    compacted_history: &[TurnHistoryMessage],
+    summary_message: &str,
+) -> Option<Vec<TurnHistoryMessage>> {
+    if summary_message.trim().is_empty() {
+        return None;
+    }
+    let mut timeline = if previous_display.is_empty() {
+        previous_history.to_vec()
+    } else {
+        previous_display.to_vec()
+    };
+    let retained_start = compacted_retained_start(compacted_history, summary_message);
+    let retained = compacted_history.get(retained_start..).unwrap_or(&[]);
+    let mut checkpoint = compacted_history
+        .first()
+        .filter(|_| retained_start == 1)
+        .cloned()
+        .unwrap_or_else(|| TurnHistoryMessage {
+            role: "user".to_string(),
+            content: summary_message.to_string(),
+            ..Default::default()
+        });
+    checkpoint.kind = Some(HistoryMessageKind::CompactionCheckpoint);
+
+    if timeline.len() < retained.len() {
+        let mut rebuilt = Vec::with_capacity(1 + retained.len());
+        rebuilt.push(checkpoint);
+        rebuilt.extend_from_slice(retained);
+        return Some(rebuilt);
+    }
+
+    // 保证插入点不早于最后一个已有检查点，避免多次压缩顺序倒置。
+    let min_insert = timeline
+        .iter()
+        .rposition(TurnHistoryMessage::is_compaction_checkpoint)
+        .map_or(0, |idx| idx + 1);
+    let insert_at = timeline.len().saturating_sub(retained.len()).max(min_insert);
+    timeline.insert(insert_at, checkpoint);
+    if timeline.len() > DISPLAY_HISTORY_EMERGENCY_LIMIT {
+        let keep_from = timeline.len() - DISPLAY_HISTORY_EMERGENCY_LIMIT;
+        timeline.drain(..keep_from);
+    }
+    Some(timeline)
+}
+
+#[cfg(test)]
+mod dual_projection_tests {
+    use super::*;
+
+    fn msg(role: &str, content: &str) -> TurnHistoryMessage {
+        TurnHistoryMessage {
+            role: role.to_string(),
+            content: content.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn merge_compaction_preserves_pre_compaction_history_and_inserts_checkpoint() {
+        let prev = vec![
+            msg("user", "u1"),
+            msg("assistant", "a1"),
+            msg("user", "u2"),
+            msg("assistant", "a2"),
+        ];
+        let summary = "The following is a compressed summary of earlier conversation\n<session_summary>s1</session_summary>";
+        let compacted = vec![
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: summary.to_string(),
+                kind: Some(HistoryMessageKind::CompactionCheckpoint),
+                ..Default::default()
+            },
+            msg("user", "u2"),
+            msg("assistant", "a2"),
+        ];
+
+        let timeline =
+            merge_compaction_into_display_history(&prev, &[], &compacted, summary).unwrap();
+        let contents: Vec<&str> = timeline.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(contents, vec!["u1", "a1", summary, "u2", "a2"]);
+        assert_eq!(
+            timeline[2].kind,
+            Some(HistoryMessageKind::CompactionCheckpoint)
+        );
+    }
+
+    #[test]
+    fn merge_compaction_supports_chained_compactions_without_losing_earlier_turns() {
+        let prev_display = vec![
+            msg("user", "u1"),
+            msg("assistant", "a1"),
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "s1".to_string(),
+                kind: Some(HistoryMessageKind::CompactionCheckpoint),
+                ..Default::default()
+            },
+            msg("user", "u2"),
+            msg("assistant", "a2"),
+            msg("user", "u3"),
+            msg("assistant", "a3"),
+        ];
+        let compacted = vec![
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "s2".to_string(),
+                kind: Some(HistoryMessageKind::CompactionCheckpoint),
+                ..Default::default()
+            },
+            msg("user", "u3"),
+            msg("assistant", "a3"),
+        ];
+
+        let timeline =
+            merge_compaction_into_display_history(&[], &prev_display, &compacted, "s2").unwrap();
+        let contents: Vec<&str> = timeline.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(
+            contents,
+            vec!["u1", "a1", "s1", "u2", "a2", "s2", "u3", "a3"]
+        );
+        assert_eq!(
+            timeline[2].kind,
+            Some(HistoryMessageKind::CompactionCheckpoint)
+        );
+        assert_eq!(
+            timeline[5].kind,
+            Some(HistoryMessageKind::CompactionCheckpoint)
+        );
+    }
+
+    #[test]
+    fn merge_compaction_skips_empty_summary() {
+        let prev = vec![msg("user", "u1"), msg("assistant", "a1")];
+        assert!(merge_compaction_into_display_history(&prev, &[], &prev, "").is_none());
+    }
+
+    #[test]
+    fn merge_compaction_handles_retained_longer_than_timeline() {
+        let compacted = vec![
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "s1".to_string(),
+                kind: Some(HistoryMessageKind::CompactionCheckpoint),
+                ..Default::default()
+            },
+            msg("user", "u2"),
+            msg("assistant", "a2"),
+        ];
+        let timeline =
+            merge_compaction_into_display_history(&[], &[], &compacted, "s1").unwrap();
+        let contents: Vec<&str> = timeline.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(contents, vec!["s1", "u2", "a2"]);
+    }
+
+    #[test]
+    fn enrich_history_from_traces_skips_compaction_checkpoint_without_shifting_pairs() {
+        use crate::session::store::enrich_history_from_traces;
+        use pony_protocol::session_types::TurnTraceRecord;
+
+        let mut timeline = vec![
+            msg("user", "u1"),
+            msg("assistant", "a1"),
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "s1".to_string(),
+                kind: Some(HistoryMessageKind::CompactionCheckpoint),
+                ..Default::default()
+            },
+            msg("user", "u2"),
+            msg("assistant", "a2"),
+        ];
+        let traces = vec![
+            TurnTraceRecord {
+                turn_id: "turn-1".to_string(),
+                phase: "completed".to_string(),
+                ..Default::default()
+            },
+            TurnTraceRecord {
+                turn_id: "turn-2".to_string(),
+                phase: "completed".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        enrich_history_from_traces(&mut timeline, &traces);
+        assert_eq!(timeline[0].turn_id.as_deref(), Some("turn-1"));
+        assert_eq!(timeline[1].turn_id.as_deref(), Some("turn-1"));
+        assert_eq!(timeline[2].turn_id, None, "CompactionCheckpoint 不得被写入 turn_id");
+        assert_eq!(timeline[3].turn_id.as_deref(), Some("turn-2"));
+        assert_eq!(timeline[4].turn_id.as_deref(), Some("turn-2"));
     }
 }

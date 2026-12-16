@@ -426,9 +426,10 @@ Guidelines:
 /// 这个前缀将放在摘要之前，作为一条 user 消息注入历史，
 /// 告诉后续模型这是前一轮对话的压缩摘要。
 pub fn build_summary_prefix() -> String {
-    r#"The following is a compressed summary of earlier conversation that was compacted to save context space. Use this to understand what has been done and continue the work without repeating steps.
-
-<session_summary>"#.to_string()
+    format!(
+        "{} that was compacted to save context space. Use this to understand what has been done and continue the work without repeating steps.\n\n<session_summary>",
+        pony_protocol::session_types::COMPACTION_SUMMARY_PREFIX
+    )
 }
 
 /// 构建摘要后缀
@@ -453,6 +454,7 @@ pub fn wrap_summary_to_message(summary_text: &str) -> TurnHistoryMessage {
     TurnHistoryMessage {
         role: "user".to_string(),
         content,
+        kind: Some(pony_protocol::session_types::HistoryMessageKind::CompactionCheckpoint),
         ..Default::default()
     }
 }

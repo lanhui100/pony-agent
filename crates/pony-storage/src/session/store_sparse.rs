@@ -46,6 +46,8 @@ pub(super) fn default_sessions() -> SessionMap {
             ai_title: None,
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: Vec::new(),
+            display_history: Vec::new(),
+            replace_generation: 0,
             provider_native_transcript: Vec::new(),
             turn_trace_history: Vec::new(),
             trace_migration_state: TraceMigrationState::default(),

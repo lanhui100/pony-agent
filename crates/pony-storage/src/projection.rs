@@ -47,6 +47,9 @@ pub struct HistoryProjectionState {
     /// 当前 turn 的过程累积（chunk 文本 + 工具名），失败轮合成检查点用。
     #[serde(default)]
     pending: Option<PendingTurnArtifacts>,
+    /// 模型表面替换代数（每次 `HistorySquash` 单调 +1）。
+    #[serde(default)]
+    replace_generation: u64,
 }
 
 /// 一轮内已发生、但尚未成为「可见 assistant 消息」的过程事实。
@@ -146,7 +149,13 @@ impl HistoryProjectionState {
             limit,
             last_end_reason: None,
             pending: None,
+            replace_generation: 0,
         }
+    }
+
+    /// 返回模型上下文表面替换代数（0 表示尚未压缩）。
+    pub fn replace_generation(&self) -> u64 {
+        self.replace_generation
     }
 
     pub fn messages(&self) -> Vec<TurnHistoryMessage> {
@@ -440,15 +449,14 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                 base_seq,
                 summary_message,
             } => {
-                // 丢弃 base_seq 之前的事件并注入摘要（压缩不复活被压缩历史）。
-                // 摘要文本由 `wrap_summary_to_message` **预先包裹**（user 角色 + 前后缀）
-                // 后写进事件，因此这里原样注入，不再二次包裹——运行时历史里的摘要就是
-                // 这个形态，折叠必须与之一致，否则「压缩后重启」会换一种措辞。
-                state.messages.retain(|(msg_seq, _)| *msg_seq > *base_seq);
+                // 丢弃 base_seq 之前的事件并注入摘要（压缩不复活被压缩历史），同时递增替换代数。
+                // 摘要文本由 `wrap_summary_to_message` 预先包裹后写进事件，这里原样注入，
+                // 不再二次包裹，并打上 `HistoryMessageKind::CompactionCheckpoint` 结构化标记。
+                state.replace_generation = state.replace_generation.saturating_add(1);
+                if let Some(cut) = crate::projection_timeline::locate_squash_cut_index(&state.messages, *base_seq) { state.messages.drain(..=cut); }
                 // 被压缩区间里未结算的过程状态随边界一起丢弃（不得跨压缩边界复活）。
                 state.pending = None;
-                // **插到头部**：运行时压缩产物是 `[摘要] + 保留窗口`（`apply_compression`），
-                // 折叠必须同序，否则「压缩后重启」摘要会跑到最新位置，模型读到的时间线倒置。
+                // 插到头部：运行时压缩产物是 `[摘要] + 保留窗口`，折叠必须同序。
                 state.messages.insert(
                     0,
                     (
@@ -462,7 +470,7 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                             model_name: None,
                             token_count: None,
                             reasoning_content: None,
-                            kind: None,
+                            kind: Some(HistoryMessageKind::CompactionCheckpoint),
                         },
                     ),
                 );

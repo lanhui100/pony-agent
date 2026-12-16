@@ -248,6 +248,8 @@ mod tests {
             thinking_param_pattern: ThinkingParamPattern::None,
         });
         let session = SessionSnapshot {
+            display_history: Vec::new(),
+            replace_generation: 0,
             conversation_id: "session-minimal-1".to_string(),
             title: "Minimal Test".to_string(),
             summary: String::new(),

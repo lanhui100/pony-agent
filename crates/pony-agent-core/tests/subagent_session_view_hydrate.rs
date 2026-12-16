@@ -63,6 +63,8 @@ fn user_msg(content: &str, turn_id: &str) -> TurnHistoryMessage {
 
 fn subagent_session(id: &str, at: u64) -> SessionState {
     SessionState {
+        display_history: Vec::new(),
+        replace_generation: 0,
         conversation_id: id.to_string(),
         title: "子智能体会话".to_string(),
         ai_title: None,

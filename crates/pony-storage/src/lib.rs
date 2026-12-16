@@ -4,6 +4,7 @@ pub mod goal_command;
 pub mod goal_lease;
 pub mod goal_wrapup;
 pub mod projection;
+pub mod projection_timeline;
 pub mod retry_projection;
 pub mod session;
 pub mod sqlite_session;
