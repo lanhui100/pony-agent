@@ -830,3 +830,40 @@ fn strict_readonly_write_scopes_blocks_run_command_and_job_start() {
 
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+#[test]
+fn run_command_allows_single_file_rm_f_even_when_chained_or_with_long_flags() {
+    let safe_commands = [
+        "rm -f backlog/log/20261215T122410Z-agent-ec9c.jsonl && git merge --no-ff --no-commit --no-verify origin/main",
+        "rm -f --verbose /tmp/demo.txt",
+        "rm -f -- -r",
+        "rm -f foo.txt && git log --grep=test",
+    ];
+
+    for cmd in safe_commands {
+        assert_eq!(
+            crate::tools::run::denied_run_command_reason(cmd),
+            None,
+            "Single-file rm -f command should not be denied as rm -rf: {cmd}"
+        );
+    }
+}
+
+#[test]
+fn run_command_denies_recursive_force_rm_across_segments_and_flag_forms() {
+    let dangerous_commands = [
+        "rm -rf .",
+        "rm -fr /tmp/demo",
+        "rm -r -f /tmp/demo",
+        "rm --recursive --force /tmp/demo",
+        "cd /tmp && rm -rf demo",
+        "sudo rm -rf /tmp/demo",
+    ];
+
+    for cmd in dangerous_commands {
+        assert!(
+            crate::tools::run::denied_run_command_reason(cmd).is_some(),
+            "Destructive rm -rf command must be denied: {cmd}"
+        );
+    }
+}

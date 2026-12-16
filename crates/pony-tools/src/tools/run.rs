@@ -681,7 +681,7 @@ pub(super) fn denied_run_command_reason(command: &str) -> Option<String> {
         return None;
     }
 
-    if is_rm_destructive_command(&tokens) {
+    if is_rm_destructive_command(&normalized) {
         return Some("命令包含高风险删除模式 `rm -rf`，当前 runtime 已拒绝执行。".to_string());
     }
     if is_git_reset_hard_command(&tokens) {
@@ -1044,19 +1044,33 @@ pub(super) fn posix_inline_env_assignment_reason(command: &str) -> Option<String
     ))
 }
 
-pub(super) fn is_rm_destructive_command(tokens: &[&str]) -> bool {
-    if tokens.first().copied() != Some("rm") {
-        return false;
-    }
-    let mut has_recursive = false;
-    let mut has_force = false;
-    for token in tokens.iter().skip(1) {
-        if let Some(flags) = token.strip_prefix('-') {
-            has_recursive |= flags.contains('r');
-            has_force |= flags.contains('f');
+pub(super) fn is_rm_destructive_command(normalized: &str) -> bool {
+    for segment in split_shell_command_segments(normalized) {
+        let Some((cmd, args)) = extract_executable_command(&segment) else {
+            continue;
+        };
+        if command_basename(cmd) != "rm" {
+            continue;
+        }
+        let mut has_recursive = false;
+        let mut has_force = false;
+        for arg in args {
+            if arg == "--" {
+                break;
+            }
+            if arg.starts_with("--") {
+                has_recursive |= arg == "--recursive";
+                has_force |= arg == "--force";
+            } else if let Some(flags) = arg.strip_prefix('-') {
+                has_recursive |= flags.contains('r');
+                has_force |= flags.contains('f');
+            }
+        }
+        if has_recursive && has_force {
+            return true;
         }
     }
-    has_recursive && has_force
+    false
 }
 
 pub(super) fn is_git_reset_hard_command(tokens: &[&str]) -> bool {
