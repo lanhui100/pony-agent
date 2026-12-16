@@ -708,20 +708,11 @@ impl SessionStore {
         {
             ensure_history_graph(&mut staged_session);
             prepare_session_for_new_turn(&mut staged_session);
-            staged_session.history.push(TurnHistoryMessage {
-                role: super::host_resume::user_history_role(user_message).to_string(),
-                content: user_message.to_string(),
-                attachments: Vec::new(),
-                turn_id: turn_id.clone(),
-                ..Default::default()
-            });
-            staged_session.history.push(TurnHistoryMessage {
-                role: "assistant".to_string(),
-                content: assistant_message.to_string(),
-                attachments: Vec::new(),
-                turn_id,
-                ..Default::default()
-            });
+            let u_msg = TurnHistoryMessage { role: super::host_resume::user_history_role(user_message).to_string(), content: user_message.to_string(), attachments: Vec::new(), turn_id: turn_id.clone(), ..Default::default() };
+            let a_msg = TurnHistoryMessage { role: "assistant".to_string(), content: assistant_message.to_string(), attachments: Vec::new(), turn_id, ..Default::default() };
+            staged_session.append_turn_to_display_history(&u_msg, &a_msg);
+            staged_session.history.push(u_msg);
+            staged_session.history.push(a_msg);
             trace.updated_at = now_timestamp_ms();
             // wave-54 C3/C4：失败轮同样由 per-call 记录派生 provenance（与 live/fold 同口径）。
             trace.derive_usage_provenance_from_calls();
@@ -2046,6 +2037,7 @@ impl SessionStore {
                     ai_title: None,
                     summary: DEFAULT_SESSION_SUMMARY.to_string(),
                     history: Vec::new(),
+                    display_history: Vec::new(), replace_generation: 0,
                     provider_native_transcript: Vec::new(),
                     turn_trace_history: Vec::new(),
                     trace_migration_state: initial_trace_migration_state,
@@ -2068,6 +2060,7 @@ impl SessionStore {
                     workspace_id: None,
                     title_override: None,
                     archived: false,
+                    last_compacted_trace_turn_id: None,
                 },
             );
         }
@@ -2758,7 +2751,7 @@ impl SessionStore {
 }
 mod store_history_view;
 pub(in crate::session) use self::store_history_view::enrich_history_from_traces;
-use self::store_history_view::{default_snapshot_for_session, snapshot_env_info};
+use self::store_history_view::{default_snapshot_for_session, enriched_display_history, snapshot_env_info};
 
 
 fn snapshot_from_state(
@@ -2819,11 +2812,12 @@ fn snapshot_from_state(
         enrich_history_from_traces(&mut enriched_history, &selected_node.turn_trace_history);
         return SessionSnapshot {
             conversation_id: session.conversation_id.clone(),
-            // 顶层标题走单一投影点：override 优先于节点冻结的派生标题
-            // （历史节点列表本身仍保留提交时刻标题，见 project_lightweight_nodes）。
+            // 顶层标题走单一投影点（override 优先于节点冻结派生标题）。
             title: session.effective_title().to_string(),
             summary: selected_node.summary.clone(),
             history: enriched_history,
+            display_history: if latest_node_id.as_deref() == Some(selected_node.node_id.as_str()) { enriched_display_history(&session.display_history, &session.turn_trace_history) } else { Vec::new() },
+            replace_generation: if latest_node_id.as_deref() == Some(selected_node.node_id.as_str()) { session.replace_generation } else { 0 },
             attachment_assets,
             provider_native_transcript: selected_node.provider_native_transcript.clone(),
             turn_trace_history: selected_node.turn_trace_history.clone(),
@@ -2839,8 +2833,7 @@ fn snapshot_from_state(
             turn_count: selected_node.turn_count,
             last_referenced_file: selected_node.last_referenced_file.clone(),
             updated_at_ms: session.updated_at_ms,
-            // PA-088：轻量投影——节点不携带完整 trace（避免 IPC payload 膨胀导致前端
-            // JSON.parse 卡死）；选中节点的 trace 已放快照顶层 turn_trace_history。
+            // PA-088：轻量投影——节点不携带完整 trace，选中节点 trace 放快照顶层。
             history_nodes: project_lightweight_nodes(&session.history_nodes),
             history_branches: session.history_branches.clone(),
             history_cursor,
@@ -2848,6 +2841,7 @@ fn snapshot_from_state(
             latest_node_id,
             env_info: Some(snapshot_env_info(workspace_cwd.as_deref())),
             workspace_id: session.workspace_id.clone(),
+            last_compacted_trace_turn_id: session.last_compacted_trace_turn_id.clone(),
         };
     }
 
@@ -2858,6 +2852,8 @@ fn snapshot_from_state(
         title: session.effective_title().to_string(),
         summary: session.summary.clone(),
         history: enriched_history,
+        display_history: enriched_display_history(&session.display_history, &session.turn_trace_history),
+        replace_generation: session.replace_generation,
         attachment_assets,
         provider_native_transcript: session.provider_native_transcript.clone(),
         turn_trace_history: session.turn_trace_history.clone(),
@@ -2865,10 +2861,7 @@ fn snapshot_from_state(
         memory_write_evidence: session.memory_write_evidence.clone(),
         memory_write_hook_trace_records: session.memory_write_hook_trace_records.clone(),
         history_state_evidence: session.history_state_evidence.clone(),
-        history_state_audit_summary: build_history_state_audit_summary(
-            &session.history_cursor,
-            &session.history_state_evidence,
-        ),
+        history_state_audit_summary: build_history_state_audit_summary(&session.history_cursor, &session.history_state_evidence),
         run_control_audit_summary: build_missing_run_control_audit_summary(),
         turn_count: session.turn_count,
         last_referenced_file: session.last_referenced_file.clone(),
@@ -2881,6 +2874,7 @@ fn snapshot_from_state(
         latest_node_id,
         env_info: Some(snapshot_env_info(workspace_cwd.as_deref())),
         workspace_id: session.workspace_id.clone(),
+        last_compacted_trace_turn_id: session.last_compacted_trace_turn_id.clone(),
     }
 }
 
@@ -3470,6 +3464,7 @@ pub(in crate::session) fn hydrate_session_from_projection(
     session.title = node.title.clone();
     session.summary = node.summary.clone();
     session.history = history;
+    session.display_history.clear(); session.replace_generation = 0;
     session.provider_native_transcript = node.provider_native_transcript.clone();
     session.turn_trace_history = trace;
     session.long_term_memory_entries = node.long_term_memory_entries.clone();

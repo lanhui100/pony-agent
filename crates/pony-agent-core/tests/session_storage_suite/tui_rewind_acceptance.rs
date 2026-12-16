@@ -744,9 +744,12 @@ fn ensure_history_graph_does_not_resurrect_cancelled_head() {
     let node_1 = "node-turn-1".to_string();
     let node_2 = "node-turn-2".to_string();
     let mut session = SessionState {
+        display_history: Vec::new(),
+        replace_generation: 0,
         conversation_id: session_id.to_string(),
         title: "测试".to_string(),
         ai_title: None,
+        last_compacted_trace_turn_id: None,
         summary: "摘要".to_string(),
         history: Vec::new(),
         provider_native_transcript: Vec::new(),

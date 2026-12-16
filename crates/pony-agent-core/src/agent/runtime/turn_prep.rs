@@ -3,12 +3,57 @@
 use super::*;
 use crate::agent::capability_bridge::SkillDescriptor;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnPrepMode {
+    Initial,
+    PostCompactionRebuild,
+}
+
 impl AgentRuntime {
     pub(crate) fn prepare_turn(
         &self,
         input: &TurnInput,
         reject_empty: bool,
         ask_injection: Option<&GraphAskResumeInjection>,
+    ) -> Result<PreparedTurn, String> {
+        self.prepare_turn_with_options(
+            input,
+            reject_empty,
+            ask_injection,
+            TurnPrepMode::Initial,
+            None,
+        )
+    }
+
+    /// 压缩/溢出自救后的延迟系统提示词重建入口：跳过重复 `auto_compact_before_turn`、
+    /// `plan_mode::commit_pending` 及重复手势告警日志，且可固定当前 turn 的 `provider`，
+    /// 仅基于最新已压缩会话快照刷新 system prompt、`meter_line` 与 `planning_request`
+    /// （正常 intra-turn hop 不调用，确保 KV cache 前缀冻结不变）。
+    #[expect(clippy::fn_params_excessive_bools, reason = "mirrors prepare_turn reject_empty flag")]
+    pub(super) fn rebuild_prepared_turn_after_compaction(
+        &self,
+        input: &TurnInput,
+        reject_empty: bool,
+        ask_injection: Option<&GraphAskResumeInjection>,
+        pinned_provider: Option<&ProviderManager>,
+    ) -> Result<PreparedTurn, String> {
+        self.prepare_turn_with_options(
+            input,
+            reject_empty,
+            ask_injection,
+            TurnPrepMode::PostCompactionRebuild,
+            pinned_provider,
+        )
+    }
+
+    #[expect(clippy::fn_params_excessive_bools, reason = "mirrors prepare_turn reject_empty flag")]
+    fn prepare_turn_with_options(
+        &self,
+        input: &TurnInput,
+        reject_empty: bool,
+        ask_injection: Option<&GraphAskResumeInjection>,
+        mode: TurnPrepMode,
+        pinned_provider: Option<&ProviderManager>,
     ) -> Result<PreparedTurn, String> {
         let user_message = if reject_empty {
             let trimmed = input.message.trim();
@@ -20,9 +65,13 @@ impl AgentRuntime {
             normalize_user_message(&input.message)
         };
 
-        let provider = self.resolve_provider(input);
+        let provider = pinned_provider
+            .cloned()
+            .unwrap_or_else(|| self.resolve_provider(input));
         let workspace_mode = input.workspace_mode.as_deref();
-        self.auto_compact_before_turn(input, &provider);
+        if mode == TurnPrepMode::Initial {
+            self.auto_compact_before_turn(input, &provider);
+        }
 
         // 获取最终（可能已压缩）的快照
         let session = {
@@ -70,7 +119,7 @@ impl AgentRuntime {
         if harness_mode.is_minimal() {
             retrieved.turn_context.meter_line =
                 Some(crate::agent::minimal_mode::build_minimal_meter_line(&provider, &session));
-        } else {
+        } else if mode == TurnPrepMode::Initial {
             // P3：每轮 pre-step 边界（附件校验通过、组装请求前）提交待生效的 Plan 模式切换意图。
             let _ = crate::agent::plan_mode::commit_pending(&session.conversation_id);
         }
@@ -117,7 +166,9 @@ impl AgentRuntime {
                 budget_tokens,
             );
             // ADVISORY：告警落结构化日志（truncated / alias_conflict / disabled 可按 session 检索）。
-            crate::agent::skill_invocation::log_gesture_warnings(session_id, &gesture.warnings);
+            if mode == TurnPrepMode::Initial {
+                crate::agent::skill_invocation::log_gesture_warnings(session_id, &gesture.warnings);
+            }
             if let Some(assembly) = gesture.assembly.as_ref() {
                 crate::agent::skill_invocation::append_injection_as_user_tail(
                     &mut planning_request,
@@ -139,6 +190,7 @@ impl AgentRuntime {
             ask_resume_native_pair,
             skill_miss,
             harness_mode,
+            surface_replace_generation: session.replace_generation,
         })
     }
 
@@ -165,6 +217,15 @@ impl AgentRuntime {
             crate::agent::session::last_context_input_tokens(&snapshot)
                 .map(|tokens| tokens as usize),
         );
+        if pressure.is_measured_spike() {
+            runtime_log(format!(
+                "compact:measured_usage_spike session={} measured={:?} layered={} plausible_upper={}",
+                snapshot.conversation_id,
+                pressure.measured_input_tokens,
+                pressure.layered_tokens(),
+                pressure.plausible_measured_upper(),
+            ));
+        }
         if !crate::agent::compression::should_compress_pressure(pressure, provider, &config) {
             return;
         }
@@ -177,49 +238,50 @@ impl AgentRuntime {
         let outcome = if let Some(larger_provider) =
             self.previous_larger_window_provider(&snapshot, provider)
         {
-                let larger_ctx = self.compaction_prefix_context(
-                    &larger_provider,
-                    harness_mode,
-                    workspace_mode,
-                );
-                match compaction_ops::compact_session_with_sessions_for_mode(
-                    &self.sessions,
-                    larger_provider,
-                    &session_id,
-                    compaction_ops::CompactionMode::Forced,
-                    &larger_ctx,
-                ) {
-                    Ok(outcome) => Ok(outcome),
-                    Err(first_err) => {
-                        runtime_log(format!(
-                            "compact:model_switch_fallback session={session_id} err={first_err}"
-                        ));
-                        let prefix_ctx = self.compaction_prefix_context(
-                            provider,
-                            harness_mode,
-                            workspace_mode,
-                        );
-                        compaction_ops::compact_session_with_sessions_for_mode(
-                            &self.sessions,
-                            provider.clone(),
-                            &session_id,
-                            compaction_ops::CompactionMode::Forced,
-                            &prefix_ctx,
-                        )
-                    }
+            let larger_ctx =
+                self.compaction_prefix_context(&larger_provider, harness_mode, workspace_mode);
+            match compaction_ops::compact_session_with_sessions_for_mode_and_threshold(
+                &self.sessions,
+                larger_provider,
+                Some(provider),
+                &session_id,
+                compaction_ops::CompactionMode::Auto,
+                &larger_ctx,
+            ) {
+                Ok(outcome) => Ok(outcome),
+                Err(first_err) => {
+                    runtime_log(format!(
+                        "compact:model_switch_fallback session={session_id} err={first_err}"
+                    ));
+                    let prefix_ctx =
+                        self.compaction_prefix_context(provider, harness_mode, workspace_mode);
+                    compaction_ops::compact_session_with_sessions_for_mode(
+                        &self.sessions,
+                        provider.clone(),
+                        &session_id,
+                        compaction_ops::CompactionMode::Auto,
+                        &prefix_ctx,
+                    )
                 }
+            }
         } else {
-                let prefix_ctx =
-                    self.compaction_prefix_context(provider, harness_mode, workspace_mode);
-                compaction_ops::compact_session_with_sessions_for_mode(
-                    &self.sessions,
-                    provider.clone(),
-                    &session_id,
-                    compaction_ops::CompactionMode::Forced,
-                    &prefix_ctx,
-                )
+            let prefix_ctx =
+                self.compaction_prefix_context(provider, harness_mode, workspace_mode);
+            compaction_ops::compact_session_with_sessions_for_mode(
+                &self.sessions,
+                provider.clone(),
+                &session_id,
+                compaction_ops::CompactionMode::Auto,
+                &prefix_ctx,
+            )
         };
         match outcome {
+            Ok(outcome) if outcome.compacted && outcome.reason == "pruned_tool_results" => {
+                pony_observability::otel::log::emit_diagnostic_line(&format!(
+                    "[pony-agent] auto compaction completed (stage-1 pruner): pruned {} oversized tool results, kept {} messages",
+                    outcome.compressed_count, outcome.kept_count
+                ));
+            }
             Ok(outcome) if outcome.compacted => pony_observability::otel::log::emit_diagnostic_line(&format!(
                 "[pony-agent] auto compaction completed: compressed {} messages, kept {}",
                 outcome.compressed_count, outcome.kept_count

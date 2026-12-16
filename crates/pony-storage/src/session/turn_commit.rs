@@ -342,14 +342,14 @@ impl SessionStore {
             prepare_session_for_new_turn(&mut staged_session);
         }
         let history_len_before = staged_session.history.len();
-        staged_session.history.push(TurnHistoryMessage {
+        let user_entry = TurnHistoryMessage {
             role: host_resume::user_history_role(&user_content).to_string(),
             content: user_content,
             attachments,
             turn_id: turn_id.map(str::to_string),
             ..Default::default()
-        });
-        staged_session.history.push(TurnHistoryMessage {
+        };
+        let assistant_entry = TurnHistoryMessage {
             role: "assistant".to_string(),
             content: assistant_content,
             attachments: Vec::new(),
@@ -357,7 +357,10 @@ impl SessionStore {
             kind,
             turn_id: turn_id.map(str::to_string),
             ..Default::default()
-        });
+        };
+        staged_session.append_turn_to_display_history(&user_entry, &assistant_entry);
+        staged_session.history.push(user_entry);
+        staged_session.history.push(assistant_entry);
         if staged_session.history.len() > HISTORY_EMERGENCY_LIMIT {
             let keep_from = staged_session.history.len() - HISTORY_EMERGENCY_LIMIT;
             staged_session.history.drain(..keep_from);

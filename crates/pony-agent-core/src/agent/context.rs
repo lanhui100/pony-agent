@@ -1692,6 +1692,8 @@ mod tests {
             title: "New Chat".to_string(),
             summary: "Investigating provider behavior".to_string(),
             history,
+            display_history: Vec::new(),
+            replace_generation: 0,
             attachment_assets: Vec::new(),
             provider_native_transcript,
             turn_trace_history: Vec::new(),
@@ -1712,6 +1714,7 @@ mod tests {
             latest_node_id: None,
             env_info: None,
             workspace_id: None,
+            last_compacted_trace_turn_id: None,
         }
     }
 

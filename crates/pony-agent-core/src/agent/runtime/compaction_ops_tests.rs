@@ -691,3 +691,245 @@ fn summarize_with_deadline_rejects_preamble_plus_tool_call_and_retries_without_t
         "第 2 次重试请求必须清空 tools 防止再次触发工具调用"
     );
 }
+
+    #[test]
+    fn compact_message_pruned_tool_results_satisfies_c7_contract() {
+        let message = compact_outcome_message(&Ok(outcome(true, "pruned_tool_results")));
+        assert!(message.contains("已压缩"), "{message}");
+        assert!(message.contains("18"), "{message}");
+        assert!(message.contains("6"), "{message}");
+        assert!(message.contains("工具输出"), "{message}");
+    }
+
+    #[test]
+    fn stage1_persistent_pruner_short_circuits_llm_and_persists_transcript() {
+        let provider = unreachable_provider_with_window(32_000);
+        let sessions = Arc::new(RwLock::new(crate::agent::session::SessionStore::memory_only()));
+        let sid = "stage1-short-circuit";
+        let giant_tool = "z".repeat(48_000);
+        let transcript = vec![
+            serde_json::json!({ "role": "user", "content": "read 1" }),
+            serde_json::json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "c1", "type": "function", "function": { "name": "Read", "arguments": "{}" } }] }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c1", "content": giant_tool }),
+            serde_json::json!({ "role": "assistant", "content": "done 1" }),
+            serde_json::json!({ "role": "user", "content": "read 2" }),
+            serde_json::json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "c2", "type": "function", "function": { "name": "Read", "arguments": "{}" } }] }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c2", "content": giant_tool }),
+            serde_json::json!({ "role": "assistant", "content": "done 2" }),
+            serde_json::json!({ "role": "user", "content": "read 3" }),
+            serde_json::json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "c3", "type": "function", "function": { "name": "Read", "arguments": "{}" } }] }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c3", "content": "small recent output 1" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c4", "content": "small recent output 2" }),
+            serde_json::json!({ "role": "assistant", "content": "done 3" }),
+        ];
+        {
+            let mut store = sessions.write().unwrap();
+            let _ = store.append_turn_fallible(Some(sid), "read 1", "done 1", None, Vec::new());
+            let _ = store.append_turn_fallible(Some(sid), "read 2", "done 2", None, Vec::new());
+            let _ = store.append_turn_fallible(Some(sid), "read 3", "done 3", Some(transcript), Vec::new());
+        }
+        let prefix_ctx = CompactionPrefixContext::minimal_fallback(pony_protocol::harness_mode::HarnessMode::Standard);
+        let outcome = compact_session_with_sessions_for_mode(
+            &sessions,
+            provider,
+            sid,
+            CompactionMode::Auto,
+            &prefix_ctx,
+        )
+        .expect("Stage-1 应零 LLM 短路成功");
+        assert!(outcome.compacted);
+        assert_eq!(outcome.reason, "pruned_tool_results");
+        assert_eq!(outcome.compressed_count, 2);
+        assert!(outcome.after_tokens < outcome.before_tokens);
+        let after = read_session_snapshot(&sessions, sid);
+        assert_eq!(after.history.len(), 6);
+    }
+
+    fn spawn_fast_400_server() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
+        let addr = listener.local_addr().expect("local_addr");
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                use std::io::{Read, Write};
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let resp = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 28\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"nope\"}}";
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    fn provider_with_url_and_window(base_url: String, window: u32) -> ProviderManager {
+        let selection = crate::agent::config::ResolvedProviderSelection {
+            requested_name: "test".to_string(),
+            provider_name: "test".to_string(),
+            protocol: crate::agent::provider::ProviderProtocol::OpenAiCompletions,
+            base_url,
+            auth_type: crate::agent::provider::ProviderAuthType::Auto,
+            api_key_env_var: "TEST_KEY".to_string(),
+            api_key: Some("k".to_string()),
+            model: format!("test-{window}"),
+            temperature: 0.2,
+            max_output_tokens: 2048,
+            reasoning_effort: None,
+            reasoning_budget_tokens: None,
+            capabilities: crate::agent::config::ProviderModelCapabilities {
+                supports_tools: true,
+                context_window_tokens: Some(window),
+                ..Default::default()
+            },
+            thinking_param_pattern: crate::agent::config::ThinkingParamPattern::EffortStandard,
+        };
+        ProviderManager::new(selection)
+    }
+
+    fn unreachable_provider_with_window(window: u32) -> ProviderManager {
+        provider_with_url_and_window("http://127.0.0.1:9/v1".to_string(), window)
+    }
+
+    fn make_trace_with_measured(turn_id: &str, measured: u64) -> crate::agent::session::TurnTraceRecord {
+        serde_json::from_value(serde_json::json!({
+            "turnId": turn_id,
+            "title": "t",
+            "phase": "completed",
+            "inputTokens": measured,
+            "contextInputTokens": measured,
+            "outputTokens": 100,
+            "updatedAt": 1
+        }))
+        .expect("valid TurnTraceRecord json")
+    }
+
+    #[test]
+    fn stage1_model_switch_checks_target_threshold_not_larger_provider() {
+        let larger = provider_with_url_and_window(spawn_fast_400_server(), 200_000);
+        let target_small = unreachable_provider_with_window(16_000);
+        let sessions = Arc::new(RwLock::new(crate::agent::session::SessionStore::memory_only()));
+        let sid = "model-switch-target-threshold";
+        let giant_tool = "a".repeat(20_000);
+        let kept_large_tail = "b".repeat(52_000);
+        let transcript = vec![
+            serde_json::json!({ "role": "user", "content": "u1" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c1", "content": giant_tool }),
+            serde_json::json!({ "role": "assistant", "content": "a1" }),
+            serde_json::json!({ "role": "user", "content": "u2" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c2", "content": kept_large_tail }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c3", "content": "small" }),
+            serde_json::json!({ "role": "assistant", "content": "a2" }),
+        ];
+        {
+            let mut store = sessions.write().unwrap();
+            let _ = store.append_turn_fallible(Some(sid), "u1", "a1", None, Vec::new());
+            let _ = store.append_turn_fallible(Some(sid), "u2", "a2", Some(transcript), Vec::new());
+        }
+        let prefix_ctx = CompactionPrefixContext::minimal_fallback(pony_protocol::harness_mode::HarnessMode::Standard);
+        let result = compact_session_with_sessions_for_mode_and_threshold(
+            &sessions,
+            larger,
+            Some(&target_small),
+            sid,
+            CompactionMode::Auto,
+            &prefix_ctx,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn stage1_invalidates_stale_measured_usage_and_preserves_prior_summary() {
+        let provider = unreachable_provider_with_window(32_000);
+        let sessions = Arc::new(RwLock::new(crate::agent::session::SessionStore::memory_only()));
+        let sid = "stage1-watermark-and-summary";
+        let prior_summary = "<session_summary>previous stage-2 summary</session_summary>";
+        let giant_tool = "z".repeat(80_000);
+        let transcript = vec![
+            serde_json::json!({ "role": "user", "content": prior_summary }),
+            serde_json::json!({ "role": "user", "content": "read 1" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c1", "content": giant_tool }),
+            serde_json::json!({ "role": "assistant", "content": "done 1" }),
+            serde_json::json!({ "role": "user", "content": "read 2" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c2", "content": "ok 1" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c3", "content": "ok 2" }),
+            serde_json::json!({ "role": "assistant", "content": "done 2" }),
+        ];
+        {
+            let mut store = sessions.write().unwrap();
+            let _ = store.append_turn_fallible(Some(sid), prior_summary, "ack", None, Vec::new());
+            let _ = store.append_turn_fallible(Some(sid), "read 1", "done 1", None, Vec::new());
+            let _ = store.append_turn_fallible(Some(sid), "read 2", "done 2", Some(transcript), Vec::new());
+            store.record_turn_trace(Some(sid), make_trace_with_measured("turn-pre-compact", 28_000));
+        }
+        let prefix_ctx = CompactionPrefixContext::minimal_fallback(pony_protocol::harness_mode::HarnessMode::Standard);
+        let first = compact_session_with_sessions_for_mode(
+            &sessions,
+            provider.clone(),
+            sid,
+            CompactionMode::CheckThreshold,
+            &prefix_ctx,
+        )
+        .expect("first Stage-1 must short-circuit");
+        assert!(first.compacted);
+        assert_eq!(first.reason, "pruned_tool_results");
+        let snap = read_session_snapshot(&sessions, sid);
+        assert_eq!(snap.history[0].content, prior_summary);
+        assert_eq!(crate::agent::session::last_context_input_tokens(&snap), None);
+        let second = compact_session_with_sessions_for_mode(
+            &sessions,
+            provider,
+            sid,
+            CompactionMode::CheckThreshold,
+            &prefix_ctx,
+        )
+        .expect("re-entry after Stage-1 must not hit Stage-2");
+        assert!(!second.compacted);
+        assert_eq!(second.reason, "below_threshold");
+    }
+
+    #[test]
+    fn stage1_valid_measured_does_not_falsely_trip_post_prune_spike_guard() {
+        let provider = provider_with_url_and_window(spawn_fast_400_server(), 100_000);
+        let sessions = Arc::new(RwLock::new(crate::agent::session::SessionStore::memory_only()));
+        let sid = "stage1-valid-measured-no-false-spike";
+        let giant_old = "a".repeat(120_000);
+        let tail_payload = "b".repeat(20_000);
+        let transcript = vec![
+            serde_json::json!({ "role": "user", "content": "u1" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c1", "content": giant_old }),
+            serde_json::json!({ "role": "assistant", "content": "a1" }),
+            serde_json::json!({ "role": "user", "content": "u2" }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c2", "content": tail_payload }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "c3", "content": "ok" }),
+            serde_json::json!({ "role": "assistant", "content": "a2" }),
+        ];
+        {
+            let mut store = sessions.write().unwrap();
+            let _ = store.append_turn_fallible(Some(sid), "u1", "a1", None, Vec::new());
+            let _ = store.append_turn_fallible(Some(sid), "u2", "a2", Some(transcript), Vec::new());
+            store.record_turn_trace(Some(sid), make_trace_with_measured("turn-high-valid", 110_000));
+        }
+        let prefix_ctx = CompactionPrefixContext::minimal_fallback(pony_protocol::harness_mode::HarnessMode::Standard);
+        let result = compact_session_with_sessions_for_mode(
+            &sessions,
+            provider,
+            sid,
+            CompactionMode::Auto,
+            &prefix_ctx,
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn stage2_prune_retained_tail_transcript_handles_empty_short_and_long() {
+        let mut empty: Vec<Value> = Vec::new();
+        prune_retained_tail_transcript("s", &mut empty);
+        assert!(empty.is_empty());
+        let big = "k".repeat(12_000);
+        let mut long = vec![
+            serde_json::json!({ "role": "tool", "tool_call_id": "t1", "content": big }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "t2", "content": big }),
+            serde_json::json!({ "role": "tool", "tool_call_id": "t3", "content": big }),
+        ];
+        prune_retained_tail_transcript("s", &mut long);
+        assert!(long[0]["content"].as_str().unwrap().contains(crate::agent::tool_pruner::PRUNE_MARKER));
+    }

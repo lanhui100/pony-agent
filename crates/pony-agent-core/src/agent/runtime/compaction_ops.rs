@@ -75,7 +75,7 @@ impl CompactionPrefixContext {
 #[serde(rename_all = "camelCase")]
 pub struct ManualCompactionOutcome {
     pub compacted: bool,
-    /// "compacted" | "history_too_short" | "below_threshold"
+    /// "compacted" | "pruned_tool_results" | "history_too_short" | "below_threshold" | "summary_not_smaller"
     pub reason: String,
     pub compressed_count: usize,
     pub kept_count: usize,
@@ -104,6 +104,13 @@ impl ManualCompactionOutcome {
 /// - `Err`：含错误摘要，**不得**出现"已压缩"。
 pub fn compact_outcome_message(result: &Result<ManualCompactionOutcome, String>) -> String {
     match result {
+        Ok(outcome) if outcome.compacted && outcome.reason == "pruned_tool_results" => format!(
+            "已压缩（裁剪 {} 条过长工具输出），保留 {} 条（tokens {} → {}）",
+            outcome.compressed_count,
+            outcome.kept_count,
+            outcome.before_tokens,
+            outcome.after_tokens
+        ),
         Ok(outcome) if outcome.compacted => format!(
             "已压缩 {} 条消息，保留 {} 条（tokens {} → {}）",
             outcome.compressed_count,
@@ -202,7 +209,12 @@ impl AgentRuntime {
 
 #[derive(Clone, Copy)]
 pub(super) enum CompactionMode {
+    /// 先检查阈值；达标后优先 Stage-1 持久化工具剪枝，若压力已回落阈值以下则短路跳过 LLM 摘要。
     CheckThreshold,
+    /// 自动压缩（调用方已判定当前目标 provider 达到水位）：优先 Stage-1 持久化工具剪枝，
+    /// 若剪枝后压力回落阈值以下则零 LLM 调用短路；否则进入 Stage-2 摘要。
+    Auto,
+    /// 强制压缩（用户显式 `/compact` 或溢出自救）：必跑 Stage-2 摘要，回写时一并持久化修剪保留尾部的超大工具输出。
     Forced,
 }
 
@@ -235,12 +247,53 @@ pub(super) fn compact_session_with_sessions_for_mode(
     compact_session_with_retain_override(sessions, provider, session_id, mode, None, prefix_ctx)
 }
 
+/// 模型切换场景专用：用旧的更大窗口 `provider` 执行 Stage-2 摘要，同时按新目标 `threshold_provider`
+/// 判定 Stage-1 剪枝是否已足以回落到目标窗口阈值以下。
+pub(super) fn compact_session_with_sessions_for_mode_and_threshold(
+    sessions: &Arc<RwLock<SessionStore>>,
+    provider: ProviderManager,
+    threshold_provider: Option<&ProviderManager>,
+    session_id: &str,
+    mode: CompactionMode,
+    prefix_ctx: &CompactionPrefixContext,
+) -> Result<ManualCompactionOutcome, String> {
+    compact_session_with_options(
+        sessions,
+        provider,
+        threshold_provider,
+        session_id,
+        mode,
+        None,
+        prefix_ctx,
+    )
+}
+
 /// 压缩共享实现：支持常规自动/手动压缩（`retain_override = None`）以及溢出自救时的
 /// 收紧保留预算（`retain_override = Some(tokens)`）。
-#[expect(clippy::needless_pass_by_value, reason = "preserves existing signature for callers across runtime")]
 pub(super) fn compact_session_with_retain_override(
     sessions: &Arc<RwLock<SessionStore>>,
     provider: ProviderManager,
+    session_id: &str,
+    mode: CompactionMode,
+    retain_override: Option<usize>,
+    prefix_ctx: &CompactionPrefixContext,
+) -> Result<ManualCompactionOutcome, String> {
+    compact_session_with_options(
+        sessions,
+        provider,
+        None,
+        session_id,
+        mode,
+        retain_override,
+        prefix_ctx,
+    )
+}
+
+#[expect(clippy::needless_pass_by_value, reason = "preserves existing signature for callers across runtime")]
+fn compact_session_with_options(
+    sessions: &Arc<RwLock<SessionStore>>,
+    provider: ProviderManager,
+    threshold_provider: Option<&ProviderManager>,
     session_id: &str,
     mode: CompactionMode,
     retain_override: Option<usize>,
@@ -254,14 +307,23 @@ pub(super) fn compact_session_with_retain_override(
     let base_transcript = base.provider_native_transcript.clone();
     let before_tokens = estimate_history_tokens(&base_history)
         .max(estimate_native_transcript_tokens(&base_transcript));
+    let raw_measured =
+        crate::agent::session::last_context_input_tokens(&base).map(|tokens| tokens as usize);
+    let effective_threshold_provider = threshold_provider.unwrap_or(&provider);
     let pressure = ContextPressure::from_layers(&base_history, &base_transcript)
-        .with_measured_input_tokens(
-            crate::agent::session::last_context_input_tokens(&base).map(|tokens| tokens as usize),
-        );
+        .with_measured_input_tokens(raw_measured);
+    let pre_measured_spike = pressure.is_measured_spike();
+    if pre_measured_spike {
+        runtime_log(format!(
+            "compact:measured_usage_spike session={session_id} measured={raw_measured:?} layered={} plausible_upper={}",
+            pressure.layered_tokens(),
+            pressure.plausible_measured_upper(),
+        ));
+    }
 
     // 2) 非强制模式下未达水位：不改写历史，且**零 LLM 调用**。
     if matches!(mode, CompactionMode::CheckThreshold)
-        && !should_compress_pressure(pressure, &provider, &config)
+        && !should_compress_pressure(pressure, effective_threshold_provider, &config)
     {
         return Ok(ManualCompactionOutcome::untouched(
             "below_threshold",
@@ -270,10 +332,32 @@ pub(super) fn compact_session_with_retain_override(
         ));
     }
 
+    // 2.5) Stage-1 持久化 ToolResultPruner（覆盖全表面，仅保护最近 N 条工具输出）：
+    //      在 Auto / CheckThreshold 模式下，若仅靠持久化剪枝即可把压力降回目标阈值以下，
+    //      直接落盘并短路跳过 Stage-2 LLM 摘要（零 LLM 成本、零语义损失）。
+    if matches!(mode, CompactionMode::CheckThreshold | CompactionMode::Auto)
+        && retain_override.is_none()
+        && !base_transcript.is_empty()
+    {
+        let sanitized_measured = (!pre_measured_spike).then_some(raw_measured).flatten();
+        if let Some(short_circuited) = try_stage1_persistent_prune_short_circuit(
+            sessions,
+            effective_threshold_provider,
+            session_id,
+            &base_history,
+            &base_transcript,
+            sanitized_measured,
+            before_tokens,
+            &config,
+        )? {
+            return Ok(short_circuited);
+        }
+    }
+
     // 3) 按 **token 预算**（同时计入 `provider_native_transcript` 体积）切分；没有可压缩区间时
     //    同样不改写历史（也**零 LLM 调用**）。provider 未声明窗口时退回「当前体积 × retain_ratio」。
     let retain_tokens = retain_override.unwrap_or_else(|| {
-        retain_tokens_for(&provider, &config)
+        retain_tokens_for(effective_threshold_provider, &config)
             .unwrap_or_else(|| (before_tokens as f64 * config.retain_ratio) as usize)
     });
     let (to_compress, to_keep) =
@@ -371,6 +455,7 @@ pub(super) fn compact_session_with_retain_override(
         retained_user_turns,
         Some(&summary_for_log),
     );
+    prune_retained_tail_transcript(session_id, &mut new_transcript);
     new_transcript.extend(appended_transcript);
     let transcript_after_len = new_transcript.len();
     let after_tokens =
@@ -399,6 +484,94 @@ pub(super) fn compact_session_with_retain_override(
         before_tokens,
         after_tokens,
     })
+}
+
+/// Stage-1 持久化工具结果剪枝：覆盖整条 `provider_native_transcript`（仅保护最近 N 条工具输出）。
+/// 若剪枝后估算压力回落到阈值以下，则短写锁持久化剪枝结果并短路返回 `Ok(Some(outcome))`（零 LLM 调用）；
+/// 否则返回 `Ok(None)`，由调用方继续执行 Stage-2 LLM 摘要。
+#[expect(clippy::too_many_arguments, reason = "stage-1 short-circuit needs session store, provider, baseline layers, and threshold config")]
+fn try_stage1_persistent_prune_short_circuit(
+    sessions: &Arc<RwLock<SessionStore>>,
+    threshold_provider: &ProviderManager,
+    session_id: &str,
+    base_history: &[TurnHistoryMessage],
+    base_transcript: &[Value],
+    sanitized_measured: Option<usize>,
+    before_tokens: usize,
+    config: &CompressionConfig,
+) -> Result<Option<ManualCompactionOutcome>, String> {
+    let before_transcript_tokens = estimate_native_transcript_tokens(base_transcript);
+    let mut pruned_transcript = base_transcript.to_vec();
+    let prune_outcome = crate::agent::tool_pruner::prune_native_messages_persistent(
+        &mut pruned_transcript,
+        crate::agent::tool_pruner::DEFAULT_PERSISTENT_PROTECT_TAIL_MESSAGES,
+        crate::agent::tool_pruner::PruneBudget::TRANSCRIPT,
+    );
+    if prune_outcome.pruned_count == 0 {
+        return Ok(None);
+    }
+    let after_transcript_tokens = estimate_native_transcript_tokens(&pruned_transcript);
+    let saved_tokens = before_transcript_tokens.saturating_sub(after_transcript_tokens);
+    // 已在剪枝前判定并剥离毛刺：此处直接用 `adjusted_measured.max(post_layered)` 对比目标阈值，
+    // 既避免剪枝后 `3x` 上界收缩导致合法 `adjusted_measured` 被误杀为毛刺，也避免毛刺减去
+    // `saved_tokens` 后反向跌入合法区间导致假阳性。
+    let adjusted_measured = sanitized_measured.map(|m| m.saturating_sub(saved_tokens));
+    let post_layered = ContextPressure::from_layers(base_history, &pruned_transcript).layered_tokens();
+    let post_effective = adjusted_measured.unwrap_or(0).max(post_layered);
+    let still_over_threshold =
+        crate::agent::compression::compression_threshold_tokens(threshold_provider, config)
+            .is_some_and(|threshold| post_effective > threshold);
+    if still_over_threshold {
+        return Ok(None);
+    }
+
+    let mut store = sessions.write().unwrap_or_else(|e| {
+        tracing::warn!(target: "control_plane", error = %e, "[pony-agent] sessions rwlock poisoned");
+        e.into_inner()
+    });
+    let current = store.snapshot_at_readonly(Some(session_id), None, &[]);
+    let appended_history = concurrent_suffix(base_history, &current.history, "history")?;
+    let appended_transcript = concurrent_suffix(
+        base_transcript,
+        &current.provider_native_transcript,
+        "transcript",
+    )?;
+    let mut new_history = base_history.to_vec();
+    new_history.extend(appended_history);
+    pruned_transcript.extend(appended_transcript);
+    let after_tokens = estimate_history_tokens(&new_history)
+        .max(estimate_native_transcript_tokens(&pruned_transcript));
+    let kept_count = new_history.len();
+    // 传空摘要：仅持久化裁剪后的 native transcript，不改写对话历史也不写入 HistorySquash 事件。
+    store.commit_compaction(Some(session_id), new_history, pruned_transcript, String::new());
+    drop(store);
+
+    runtime_log(format!(
+        "compact:stage1_pruner_short_circuit session={session_id} pruned={} chars_saved={} before_tokens={before_tokens} after_tokens={after_tokens}",
+        prune_outcome.pruned_count, prune_outcome.chars_saved,
+    ));
+    Ok(Some(ManualCompactionOutcome {
+        compacted: true,
+        reason: "pruned_tool_results".to_string(),
+        compressed_count: prune_outcome.pruned_count,
+        kept_count,
+        before_tokens,
+        after_tokens,
+    }))
+}
+
+fn prune_retained_tail_transcript(session_id: &str, transcript: &mut [Value]) {
+    let tail_prune = crate::agent::tool_pruner::prune_native_messages_persistent(
+        transcript,
+        crate::agent::tool_pruner::DEFAULT_PERSISTENT_PROTECT_TAIL_MESSAGES,
+        crate::agent::tool_pruner::PruneBudget::TRANSCRIPT,
+    );
+    if tail_prune.pruned_count > 0 {
+        runtime_log(format!(
+            "compact:stage2_retained_tail_pruned session={session_id} pruned={} chars_saved={}",
+            tail_prune.pruned_count, tail_prune.chars_saved
+        ));
+    }
 }
 
 /// 读取会话快照（短读锁，锁毒化按既有惯例恢复）。

@@ -24,8 +24,11 @@ pub(super) fn materialized_history_session(
         conversation_id: session.conversation_id.clone(),
         title: DEFAULT_SESSION_TITLE.to_string(),
         ai_title: None,
+        last_compacted_trace_turn_id: None,
         summary: DEFAULT_SESSION_SUMMARY.to_string(),
         history,
+        display_history: Vec::new(),
+        replace_generation: 0,
         provider_native_transcript: if turn_index + 1 == user_index_total {
             session.provider_native_transcript.clone()
         } else {

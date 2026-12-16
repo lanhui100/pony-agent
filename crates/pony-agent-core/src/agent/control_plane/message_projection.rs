@@ -5,14 +5,55 @@ use super::*;
 impl HostControlPlane {
     pub(crate) fn project_message_state(snapshot: &SessionSnapshot) -> MessageStateSnapshot {
         let mut messages = Vec::new();
-        let mut trace_index = 0usize;
+        let trace_by_turn_id: std::collections::HashMap<&str, &crate::agent::session::TurnTraceRecord> =
+            snapshot
+                .turn_trace_history
+                .iter()
+                .map(|trace| (trace.turn_id.as_str(), trace))
+                .collect();
+        let timeline = snapshot.ui_timeline();
+        let logical_turns = timeline
+            .iter()
+            .filter(|msg| !msg.is_compaction_checkpoint() && msg.role == "user")
+            .count();
+        let trace_offset = snapshot
+            .turn_trace_history
+            .len()
+            .saturating_sub(logical_turns);
+        let mut trace_index = trace_offset;
         let mut turn_index = 0usize;
+        let mut checkpoint_index = 0usize;
         let mut current_turn_id: Option<String> = None;
 
-        for history_message in &snapshot.history {
+        for history_message in timeline {
+            if history_message.is_compaction_checkpoint() {
+                checkpoint_index += 1;
+                messages.push(MessageStateEntry {
+                    message_id: format!("compaction-checkpoint-{checkpoint_index}"),
+                    turn_id: format!("compaction-{checkpoint_index}"),
+                    role: "system".to_string(),
+                    content: "── 会话已压缩（以上历史已折叠为摘要供模型继续） ──".to_string(),
+                    attachments: Vec::new(),
+                    status: Some("done".to_string()),
+                    reasoning_content: None,
+                    model_name: None,
+                    token_count: None,
+                    tool_name: None,
+                    canonical_tool_name: None,
+                    display_name_zh: None,
+                    detail: None,
+                    duration_seconds: None,
+                    error_detail: None,
+                });
+                continue;
+            }
             if history_message.role == "user" {
                 turn_index += 1;
-                let trace = snapshot.turn_trace_history.get(trace_index);
+                let trace = history_message
+                    .turn_id
+                    .as_deref()
+                    .and_then(|id| trace_by_turn_id.get(id).copied())
+                    .or_else(|| snapshot.turn_trace_history.get(trace_index));
                 let turn_id = history_message
                     .turn_id
                     .clone()
@@ -43,7 +84,12 @@ impl HostControlPlane {
                 continue;
             }
 
-            let trace = snapshot.turn_trace_history.get(trace_index);
+            let trace = history_message
+                .turn_id
+                .as_deref()
+                .or(current_turn_id.as_deref())
+                .and_then(|id| trace_by_turn_id.get(id).copied())
+                .or_else(|| snapshot.turn_trace_history.get(trace_index));
             let turn_id = history_message
                 .turn_id
                 .clone()
