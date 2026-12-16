@@ -2541,3 +2541,7 @@ fn p1_second_hop_boundary_shrink_also_trims_outbound_request() {
         "P1-3: 收缩后本轮必须正常完成（未观察到 turn:completed）"
     );
 }
+
+/// 独立 Test Agent 编写的 P1 对抗回归（非执行者自证），作为本模块子模块挂载以复用夹具。
+#[path = "p1_independent_tests.rs"]
+mod p1_independent_tests;
