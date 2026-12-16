@@ -363,6 +363,8 @@ mod tests {
             title: String::new(),
             summary: String::new(),
             history: Vec::new(),
+            display_history: Vec::new(),
+            replace_generation: 0,
             attachment_assets: Vec::new(),
             provider_native_transcript: Vec::new(),
             turn_trace_history: vec![
@@ -430,6 +432,8 @@ mod tests {
             title: String::new(),
             summary: String::new(),
             history: Vec::new(),
+            display_history: Vec::new(),
+            replace_generation: 0,
             attachment_assets: Vec::new(),
             provider_native_transcript: Vec::new(),
             turn_trace_history: vec![trace(vec![record(Some(10), Some(5), Some(2))])],
@@ -460,6 +464,8 @@ mod tests {
             title: String::new(),
             summary: String::new(),
             history: Vec::new(),
+            display_history: Vec::new(),
+            replace_generation: 0,
             attachment_assets: Vec::new(),
             provider_native_transcript: Vec::new(),
             turn_trace_history: vec![

@@ -26,6 +26,8 @@ pub(super) fn materialized_history_session(
         ai_title: None,
         summary: DEFAULT_SESSION_SUMMARY.to_string(),
         history,
+        display_history: Vec::new(),
+        replace_generation: 0,
         provider_native_transcript: if turn_index + 1 == user_index_total {
             session.provider_native_transcript.clone()
         } else {

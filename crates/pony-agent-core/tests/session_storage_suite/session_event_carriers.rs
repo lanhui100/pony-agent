@@ -511,6 +511,8 @@ fn legacy_state_with_transcript(session_id: &str) -> SessionState {
         },
     ];
     SessionState {
+        display_history: Vec::new(),
+        replace_generation: 0,
         conversation_id: session_id.to_string(),
         title: "带 transcript 的老会话".to_string(),
         ai_title: None,

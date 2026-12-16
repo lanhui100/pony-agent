@@ -58,6 +58,8 @@ fn run_turn_fails_when_attachment_persistence_fails() {
 fn recent_image_recall_requires_latest_user_turn_to_have_attachments() {
     let builder = DefaultTurnContextBuilder;
     let session = SessionSnapshot {
+        display_history: Vec::new(),
+        replace_generation: 0,
         conversation_id: "recall-session".to_string(),
         title: "新对话".to_string(),
         summary: "".to_string(),
@@ -126,6 +128,8 @@ fn recent_image_recall_requires_latest_user_turn_to_have_attachments() {
 fn recent_image_recall_uses_retrieved_context_when_latest_user_turn_has_attachments() {
     let builder = DefaultTurnContextBuilder;
     let session = SessionSnapshot {
+        display_history: Vec::new(),
+        replace_generation: 0,
         conversation_id: "recall-session".to_string(),
         title: "新对话".to_string(),
         summary: "".to_string(),

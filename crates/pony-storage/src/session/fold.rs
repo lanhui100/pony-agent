@@ -703,6 +703,8 @@ impl Folder {
             title: DEFAULT_SESSION_TITLE.to_string(),
             summary: DEFAULT_SESSION_SUMMARY.to_string(),
             history: Vec::new(),
+            display_history: Vec::new(),
+            replace_generation: 0,
             provider_native_transcript: Vec::new(),
             turn_trace_history: Vec::new(),
             trace_migration_state: Default::default(),
@@ -1142,6 +1144,8 @@ pub(in crate::session) fn hydrate_session_from_node(
     session.title = node.title.clone();
     session.summary = node.summary.clone();
     session.history = node.history.clone();
+    session.display_history.clear();
+    session.replace_generation = 0;
     session.provider_native_transcript = node.provider_native_transcript.clone();
     session.turn_trace_history = node.turn_trace_history.clone();
     session.long_term_memory_entries = node.long_term_memory_entries.clone();
@@ -2559,6 +2563,8 @@ mod tests {
 
     fn index_state(session_id: &str, content: &str, updated_at_ms: u64) -> SessionState {
         SessionState {
+            display_history: Vec::new(),
+            replace_generation: 0,
             conversation_id: session_id.to_string(),
             title: "索引标题".to_string(),
             summary: String::new(),

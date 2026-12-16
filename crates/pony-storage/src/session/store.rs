@@ -708,20 +708,11 @@ impl SessionStore {
         {
             ensure_history_graph(&mut staged_session);
             prepare_session_for_new_turn(&mut staged_session);
-            staged_session.history.push(TurnHistoryMessage {
-                role: super::host_resume::user_history_role(user_message).to_string(),
-                content: user_message.to_string(),
-                attachments: Vec::new(),
-                turn_id: turn_id.clone(),
-                ..Default::default()
-            });
-            staged_session.history.push(TurnHistoryMessage {
-                role: "assistant".to_string(),
-                content: assistant_message.to_string(),
-                attachments: Vec::new(),
-                turn_id,
-                ..Default::default()
-            });
+            let u_msg = TurnHistoryMessage { role: super::host_resume::user_history_role(user_message).to_string(), content: user_message.to_string(), attachments: Vec::new(), turn_id: turn_id.clone(), ..Default::default() };
+            let a_msg = TurnHistoryMessage { role: "assistant".to_string(), content: assistant_message.to_string(), attachments: Vec::new(), turn_id, ..Default::default() };
+            staged_session.append_turn_to_display_history(&u_msg, &a_msg);
+            staged_session.history.push(u_msg);
+            staged_session.history.push(a_msg);
             trace.updated_at = now_timestamp_ms();
             // wave-54 C3/C4：失败轮同样由 per-call 记录派生 provenance（与 live/fold 同口径）。
             trace.derive_usage_provenance_from_calls();
@@ -2046,6 +2037,7 @@ impl SessionStore {
                     ai_title: None,
                     summary: DEFAULT_SESSION_SUMMARY.to_string(),
                     history: Vec::new(),
+                    display_history: Vec::new(), replace_generation: 0,
                     provider_native_transcript: Vec::new(),
                     turn_trace_history: Vec::new(),
                     trace_migration_state: initial_trace_migration_state,
@@ -2758,7 +2750,7 @@ impl SessionStore {
 }
 mod store_history_view;
 pub(in crate::session) use self::store_history_view::enrich_history_from_traces;
-use self::store_history_view::{default_snapshot_for_session, snapshot_env_info};
+use self::store_history_view::{default_snapshot_for_session, enriched_display_history, snapshot_env_info};
 
 
 fn snapshot_from_state(
@@ -2824,6 +2816,8 @@ fn snapshot_from_state(
             title: session.effective_title().to_string(),
             summary: selected_node.summary.clone(),
             history: enriched_history,
+            display_history: if latest_node_id.as_deref() == Some(selected_node.node_id.as_str()) { enriched_display_history(&session.display_history, &session.turn_trace_history) } else { Vec::new() },
+            replace_generation: if latest_node_id.as_deref() == Some(selected_node.node_id.as_str()) { session.replace_generation } else { 0 },
             attachment_assets,
             provider_native_transcript: selected_node.provider_native_transcript.clone(),
             turn_trace_history: selected_node.turn_trace_history.clone(),
@@ -2858,6 +2852,8 @@ fn snapshot_from_state(
         title: session.effective_title().to_string(),
         summary: session.summary.clone(),
         history: enriched_history,
+        display_history: enriched_display_history(&session.display_history, &session.turn_trace_history),
+        replace_generation: session.replace_generation,
         attachment_assets,
         provider_native_transcript: session.provider_native_transcript.clone(),
         turn_trace_history: session.turn_trace_history.clone(),
@@ -3470,6 +3466,7 @@ pub(in crate::session) fn hydrate_session_from_projection(
     session.title = node.title.clone();
     session.summary = node.summary.clone();
     session.history = history;
+    session.display_history.clear(); session.replace_generation = 0;
     session.provider_native_transcript = node.provider_native_transcript.clone();
     session.turn_trace_history = trace;
     session.long_term_memory_entries = node.long_term_memory_entries.clone();

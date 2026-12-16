@@ -76,6 +76,8 @@ fn rich_session(id: &str, title: &str, at: u64) -> SessionState {
             user_msg(&format!("{title}-hello"), "t1"),
             user_msg(&format!("{title}-world"), "t2"),
         ],
+        display_history: Vec::new(),
+        replace_generation: 0,
         provider_native_transcript: Vec::new(),
         turn_trace_history: vec![trace("t1", "first", at), trace("t2", "second", at)],
         trace_migration_state: TraceMigrationState::default(),

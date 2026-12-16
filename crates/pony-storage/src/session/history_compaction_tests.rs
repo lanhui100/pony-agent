@@ -351,3 +351,128 @@ fn materialize_last_turn_messages_picks_latest_turn() {
     // 无 turn 归属事件 → None（整体回退）。
     assert!(materialize_last_turn_messages(&[], 0).is_none());
 }
+
+/// P0-1 端到端回归：真实 SQLite 落盘后模拟进程重启（全量 load_store 与稀疏 open_lazy_at + hydrate_session），
+/// Model Surface (`history`)、UI Timeline (`display_history` / `ui_timeline()`) 与 `replace_generation` 必须全部完整恢复。
+#[test]
+fn sqlite_restart_preserves_dual_projection_and_replace_generation() {
+    use crate::session::types::{HistoryMessageKind, DEFAULT_HISTORY_BRANCH_ID};
+    use crate::sqlite_session::SqliteSessionBackend;
+    
+    let dir = std::env::temp_dir().join(format!(
+        "pony-dual-proj-restart-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("sessions.db");
+    let session_id = "dual-proj-restart-sess";
+    let summary = "The following is a compressed summary of earlier conversation\n\n<session_summary>t1 已完成</session_summary>";
+
+    {
+        let backend = Box::new(SqliteSessionBackend::new(db_path.clone()));
+        let mut store = SessionStore::with_backend(backend);
+        let branch = DEFAULT_HISTORY_BRANCH_ID.to_string();
+
+        // 写入两轮对话 + 对应 turn_events（模拟真实运行时）
+        store.append_turn(Some(session_id), "旧问题", "旧回答", None, Vec::new());
+        store.persist_events(
+            session_id,
+            "t1",
+            &branch,
+            vec![
+                TurnEvent::UserMessage {
+                    turn_id: "t1".to_string(),
+                    text: "旧问题".to_string(),
+                    attachments: Vec::new(),
+                },
+                TurnEvent::AssistantMessage {
+                    turn_id: "t1".to_string(),
+                    step: 0,
+                    text: "旧回答".to_string(),
+                    reasoning_content: None,
+                    usage: None,
+                    chunk_missing: None,
+                },
+            ],
+        );
+
+        store.append_turn(Some(session_id), "保留问题", "保留回答", None, Vec::new());
+        store.persist_events(
+            session_id,
+            "t2",
+            &branch,
+            vec![
+                TurnEvent::UserMessage {
+                    turn_id: "t2".to_string(),
+                    text: "保留问题".to_string(),
+                    attachments: Vec::new(),
+                },
+                TurnEvent::AssistantMessage {
+                    turn_id: "t2".to_string(),
+                    step: 0,
+                    text: "保留回答".to_string(),
+                    reasoning_content: None,
+                    usage: None,
+                    chunk_missing: None,
+                },
+            ],
+        );
+
+        let compacted_history = vec![
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: summary.to_string(),
+                kind: Some(HistoryMessageKind::CompactionCheckpoint),
+                ..Default::default()
+            },
+            history_message("user", "保留问题"),
+            history_message("assistant", "保留回答"),
+        ];
+        store.commit_compaction(
+            Some(session_id),
+            compacted_history,
+            Vec::new(),
+            summary.to_string(),
+        );
+    }
+
+    // 路径 A：全量重启装载（load_store）
+    {
+        let backend = Box::new(SqliteSessionBackend::new(db_path.clone()));
+        let store = SessionStore::with_backend(backend);
+        let snap = store.snapshot_at_readonly(Some(session_id), None, &[]);
+        assert_eq!(snap.replace_generation, 1, "全量重启后 replace_generation 必须恢复为 1");
+        let model_contents: Vec<&str> = snap.history.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(model_contents, vec![summary, "保留问题", "保留回答"]);
+        let ui_contents: Vec<&str> = snap.ui_timeline().iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(
+            ui_contents,
+            vec!["旧问题", "旧回答", summary, "保留问题", "保留回答"],
+            "全量重启后 UI 时间线必须保留压缩前前文并在中间插入 CompactionCheckpoint"
+        );
+        assert_eq!(
+            snap.ui_timeline()[2].kind,
+            Some(HistoryMessageKind::CompactionCheckpoint)
+        );
+    }
+
+    // 路径 B：稀疏懒加载 + 定向 hydrate_session（TUI/桌面端生产重启路径）
+    {
+        let mut store = SessionStore::open_lazy_at(&db_path);
+        assert!(store.hydrate_session(session_id), "hydrate_session 应成功装载会话");
+        let snap = store.snapshot_at_readonly(Some(session_id), None, &[]);
+        assert_eq!(snap.replace_generation, 1, "稀疏重启后 replace_generation 必须恢复为 1");
+        let ui_contents: Vec<&str> = snap.ui_timeline().iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(
+            ui_contents,
+            vec!["旧问题", "旧回答", summary, "保留问题", "保留回答"],
+            "稀疏定向重启后 UI 时间线同样必须完整保留前文与检查点"
+        );
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}

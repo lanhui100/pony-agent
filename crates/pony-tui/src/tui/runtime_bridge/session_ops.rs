@@ -1329,7 +1329,15 @@ pub(crate) fn hydrate_state_from_session(
         trace_map.insert(trace.turn_id.clone(), trace);
     }
 
-    for hist in &session_snapshot.history {
+    for hist in session_snapshot.ui_timeline() {
+        if hist.is_compaction_checkpoint() {
+            state.messages.push(ChatMessage {
+                role: MessageRole::System,
+                content: "── 会话已压缩（以上历史已折叠为摘要供模型继续） ──".to_string(),
+                timestamp_ms: now_epoch_ms(),
+            });
+            continue;
+        }
         match hist.role.as_str() {
             "user" => {
                 // wave-tui-session-resilience C2：历史回放与流式共用同一纯函数清洗，

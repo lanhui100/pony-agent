@@ -260,6 +260,26 @@ pub struct HistoryCursor {
 /// 认得旧句（见 `stripCancelledTurnSentinel` / `interrupted_record_status_line`）。
 pub const CANCELLED_TURN_SENTINEL: &str = "用户终止，发送消息可继续。";
 
+/// 压缩摘要前缀（唯一真源，与 `pony-provider::compression::build_summary_prefix` 对齐）。
+/// 供旧会话（无 `HistoryMessageKind::CompactionCheckpoint` 字段）做展示层兜底识别。
+pub const COMPACTION_SUMMARY_PREFIX: &str =
+    "The following is a compressed summary of earlier conversation";
+
+/// UI 时间线应急上限：防止超长多轮压缩会话无限膨胀导致内存/IPC 过大。
+pub const DISPLAY_HISTORY_EMERGENCY_LIMIT: usize = 2000;
+
+/// 判断一段消息文本是否为压缩摘要（兼容旧会话无 `kind` 标记时的兜底嗅探）。
+pub fn is_compaction_summary_text(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    trimmed.starts_with(COMPACTION_SUMMARY_PREFIX)
+        || (trimmed.starts_with("<session_summary>") && trimmed.contains("</session_summary>"))
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde skip_serializing_if requires &T")]
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 /// 历史行「载体种类」：区分**模型真实产出**与**运行时合成的中断记录**。
 ///
 /// 为什么需要它：中断/失败轮没有任何 `assistant/message`，历史里必须补一条 assistant 行
@@ -284,6 +304,9 @@ pub enum HistoryMessageKind {
     /// 读成「没跑完」，续跑判断被带偏。降级是「已交付但质量打折」，与「失败/中断」是三种
     /// 不同的续跑决策，必须在历史行种类上分开。
     Degraded,
+    /// 会话上下文压缩检查点：模型表面以 `role = "user"` 承接压缩摘要，
+    /// UI 时间线据此渲染「会话已压缩」分隔标记，不把它当成普通用户提问。
+    CompactionCheckpoint,
 }
 
 impl<'de> Deserialize<'de> for HistoryMessageKind {
@@ -296,6 +319,7 @@ impl<'de> Deserialize<'de> for HistoryMessageKind {
             "cancelled" => Self::Cancelled,
             "error" => Self::Error,
             "degraded" => Self::Degraded,
+            "compaction_checkpoint" => Self::CompactionCheckpoint,
             // `"interrupted"` 与**未知 wire 值**同桶，故不单列分支（`match_same_arms` 会判红）：
             // fail-soft 读与 `TurnEndReason` 同口径 —— `Interrupted` 是最保守的「非正常收口」
             // 桶，展示层据此给出一行状态，绝不让整条历史因一个新枚举值而反序列化失败。
@@ -340,6 +364,14 @@ impl TurnHistoryMessage {
             self.turn_id.as_deref().unwrap_or("unknown"),
             self.role
         )
+    }
+
+    /// 是否为会话压缩检查点（结构化 `kind` 优先，兼容旧会话摘要前缀兜底）。
+    pub fn is_compaction_checkpoint(&self) -> bool {
+        matches!(self.kind, Some(HistoryMessageKind::CompactionCheckpoint))
+            || (self.kind.is_none()
+                && self.role == "user"
+                && is_compaction_summary_text(&self.content))
     }
 }
 
@@ -437,6 +469,13 @@ pub struct SessionState {
     pub title: String,
     pub summary: String,
     pub history: Vec<TurnHistoryMessage>,
+    /// UI 时间线投影（双投影分离）：保留压缩前完整历史并在边界原位插入
+    /// `CompactionCheckpoint`。未发生压缩时为空，`ui_timeline()` 自动回退 `history`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub display_history: Vec<TurnHistoryMessage>,
+    /// 模型上下文表面替换代数（每次压缩单调 +1，用于溢出救援幂等门控与投影追踪）。
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub replace_generation: u64,
     #[serde(default)]
     pub provider_native_transcript: Vec<Value>,
     #[serde(default)]
@@ -514,6 +553,32 @@ impl SessionState {
             TitleSource::Ai
         } else {
             TitleSource::Derived
+        }
+    }
+
+    /// 面向 UI 展示的完整会话时间线（双投影分离）：
+    /// 未发生压缩时 `display_history` 为空，零拷贝回退 `history`。
+    pub fn ui_timeline(&self) -> &[TurnHistoryMessage] {
+        if self.display_history.is_empty() {
+            &self.history
+        } else {
+            &self.display_history
+        }
+    }
+
+    /// 新回合落盘后同步追加到 UI 时间线（仅当已激活双投影时写入，避免未压缩会话冗余）。
+    pub fn append_turn_to_display_history(
+        &mut self,
+        user: &TurnHistoryMessage,
+        assistant: &TurnHistoryMessage,
+    ) {
+        if !self.display_history.is_empty() {
+            self.display_history.push(user.clone());
+            self.display_history.push(assistant.clone());
+            if self.display_history.len() > DISPLAY_HISTORY_EMERGENCY_LIMIT {
+                let keep_from = self.display_history.len() - DISPLAY_HISTORY_EMERGENCY_LIMIT;
+                self.display_history.drain(..keep_from);
+            }
         }
     }
 }
@@ -653,6 +718,12 @@ pub struct SessionSnapshot {
     pub title: String,
     pub summary: String,
     pub history: Vec<TurnHistoryMessage>,
+    /// UI 时间线投影（双投影分离）：未压缩时为空，消费方经 `ui_timeline()` 回退 `history`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub display_history: Vec<TurnHistoryMessage>,
+    /// 模型上下文表面替换代数（每次压缩 +1）。
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub replace_generation: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachment_assets: Vec<AttachmentAsset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -685,6 +756,17 @@ pub struct SessionSnapshot {
     /// Workspace 归属投影（PA-079）：None → 默认 workspace。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
+}
+
+impl SessionSnapshot {
+    /// 面向 UI 展示的完整会话时间线（保留压缩前历史 + 原位压缩检查点）。
+    pub fn ui_timeline(&self) -> &[TurnHistoryMessage] {
+        if self.display_history.is_empty() {
+            &self.history
+        } else {
+            &self.display_history
+        }
+    }
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

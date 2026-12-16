@@ -193,6 +193,8 @@ fn legacy_reader_parses(raw: &str) -> SessionState {
 /// 只存在于索引里的会话（单行写 `upsert_session`：**不产生任何日志命令**）。
 fn index_only_session(session_id: &str, title: &str, contents: &[&str]) -> SessionState {
     SessionState {
+        display_history: Vec::new(),
+        replace_generation: 0,
         conversation_id: session_id.to_string(),
         title: title.to_string(),
         ai_title: None,
