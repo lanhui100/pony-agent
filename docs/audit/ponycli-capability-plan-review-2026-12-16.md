@@ -1,15 +1,20 @@
 # ponycli 组合式能力装配方案审阅报告（2026-12-16）
 
 > 审阅对象：[`2026-12-16-ponycli-composable-capability-refactoring-plan`](../../.agents/notes/proposed/architecture/2026-12-16-ponycli-composable-capability-refactoring-plan.md)（ADR，Status: proposed）与其配套设计稿 [`ponycli-composable-capability-refactoring-plan.md`](../architecture/ponycli-composable-capability-refactoring-plan.md)。
-> 审阅分支：`docs/ponycli-composable-capability-refactoring-plan` @ `94a34612`（基于 `f9396e54`），改动面 +245 行纯文档。
-> 审阅日期：2026-12-16。全部结论均为对仓库真实文件的实查，复现命令见文末附录。
-> 结论：**方向认可、事实引用准确率高（抽查 30+ 处行号/断言基本命中）；但有 3 处会直接让实施走错的机制性硬伤、7 处会让门禁"变绿但失效"的结构性漏洞，建议按 §五 清单修完再定稿。** 本报告作为该方案的审阅证据随分支留档。
+> 审阅分支：`docs/ponycli-composable-capability-refactoring-plan`，两轮对同一份方案：
+> - **第一轮** @ `94a34612`（基于 `f9396e54`，+245 行）→ 3 硬伤 + 7 结构性漏洞 + 13 细节，见 §一–§六；
+> - **第二轮** @ `03b9b432`（+261/−113 修订版）→ 上轮全部实质闭环，新发现 4 必修 + 3 建议，见 **§七**。
+>
+> 审阅日期：2026-12-16。全部结论均为对仓库真实文件的实查，复现命令见各轮附录。
+> 结论：**收敛通过（有条件）** —— 方向与修法均认可；第一轮清单已逐条核销，剩余 4 项（N1–N4）是「实施第一枪会打红」的口径问题，非方向问题，修完即可进入 Wave 1a。本报告作为该方案的审阅证据随分支留档。
 
 ---
 
 ## 一句话结论
 
-核心动作"按配方裁剪工具面"用错了机制：`ToolRegistrySnapshot::from_builtin_definitions` 不是"照抄传入集合"，而是**按传入集合重新计算产品名胜者**——子集配方会让被裁剪掉的工具名静默顶替到别的 primitive 上（`Run` 变成读时钟、`Read` 变成分段读取器）。方案 §四 的验收只覆盖全量 47 项，抓不到这类漂移。修好这一条 + 补齐 `Recipe` 定义 + 给冻结面换名字，方案即可进入实施。
+**第一轮（对 `94a34612`）**：核心动作「按配方裁剪工具面」用错了机制——`from_builtin_definitions` 不是「照抄传入集合」，而是**按传入集合重新计算产品名胜者**，子集配方会让被裁剪掉的工具名静默顶替到别的 primitive 上（`Run` 变成读时钟、`Read` 变成分段读取器）。
+
+**第二轮（对 `03b9b432`）**：该机制已被正确改为「先全量定胜者、后子集裁剪 + `from_descriptors`」，`Recipe` 契约与 5 配方矩阵补齐、冻结面改名避开 `TurnToolView`——**第一轮 3 硬伤 + 7 漏洞 + 13 细节全部实质闭环**。剩余 4 项（N1–N4，见 §七）是会让 Wave 首个 PR 直接打红的验收口径问题，修完即可开工。
 
 ---
 
@@ -167,7 +172,7 @@ Wave 4a「按 `--permission-mode` 选 Recipe」与 Wave 5「`SessionRolePreset` 
 
 ---
 
-## 五、定稿前的最小修订清单（按性价比排序）
+## 五、第一轮定稿前的最小修订清单（**已于 `03b9b432` 全部闭环，见 §七**）
 
 1. **改装配算法：先按全量定 winner/exposure，再裁剪**，Wave 2 验收加子集断言（H1，最关键的机制修正）。
 2. **补 `Recipe` 定义 + 5 个配方的模块对照表**（H2）。
@@ -188,6 +193,119 @@ Wave 4a「按 `--permission-mode` 选 Recipe」与 Wave 5「`SessionRolePreset` 
 - **拒绝让 `pony-protocol` 反向依赖 `pony-tools`**（Alternatives C），并给出 `scripts/check-crate-layering.mjs` 作为机械证据。
 - **Wave 4a/4b 拆开 + 缓存窗口说明**：准确捕捉到 `pr-review.yml:373-384` 的 trusted-base 缓存键包含 `crates/pony-cli/**`，同 PR 改两边会让审核自己崩。这条是踩过坑才写得出的。
 - **红线路径标注**与 `.github/redline-paths.txt` 逐条对得上，"需人工确认合并"的结论正确。
+
+---
+
+## 七、第二轮复审（对 `03b9b432`）：收敛结论
+
+> 复审对象：同一分支 `03b9b432`（`docs(architecture): revise ponycli capability plan & ADR per audit review`，+261/−113，纯文档）。
+> 复审日期：2026-12-16。方法同第一轮：全量重读两个文件 + 对每条修订做代码实查 + 机械核对（脚本见附录）。
+> 结论：**收敛通过（有条件）** —— 第一轮 3 项硬伤、7 项结构性漏洞、13 条细节**全部实质闭环**，无需再改这些条目；本轮新发现 **4 项必修 + 3 项建议**，全部是「实施第一枪会打红」级别的口径问题，不是方向问题。修完 N1–N4 即可进入 Wave 1a。
+
+### 7.1 第一轮清单的闭环核验
+
+| 第一轮编号 | 修订位置 | 实查判定 |
+| :--- | :--- | :--- |
+| **H1** 子集重算胜者漂移 | §2 不变量 2 + §3.2 Step 1/2/3 + ADR Alternatives C | ✅ **真闭环**。改为「先全量 `builtin()` 定 winner/exposure/slot，再按模块集合过滤 descriptors，最后 `from_descriptors(recipe:<id>@v1, …)` 建快照」。实查 `from_descriptors`（`contract.rs:366-408`）**只做身份/别名/复合依赖校验，不重算 exposure 与胜者**——这正是要害，修法对。且 `headless_readonly` 不挂 `ShellModule` 时，`time_now` 保留全量态的 `Internal` exposure，不会顶替成 `Run`。 |
+| **H2** `Recipe` 无定义 | §3.3.1 新增 `ModuleId` + `Recipe` 结构 + 5 配方 × 模块矩阵 | ✅ **真闭环**。矩阵与代码机械对齐（见 7.2），且 `interactive_full` 各模块 primitive 数相加**恰为 47**。 |
+| **H3** `TurnToolView` 撞名 | §3.2 Step 3/5、§2 不变量 4/6、ADR 验收 2 | ✅ 改名为 `TurnCapabilitySnapshot`，并显式声明 `pony_protocol::tool_contract::TurnToolView`（`contract.rs:734-756`）语义不动；且引用了真实存在的 `TurnToolView::from_registry`（`contract.rs:743`）。 |
+| §三-a TS1 锚旧壳 | §3.2 Step 2 + Wave 2 验收 1 | △ **改了但改出新矛盾**，见 N2。 |
+| §三-b `RecipeExtension` 接不上 | §3.2 Step 3（`from_descriptors` + 命名空间校验） | ✅ 闭环（`snapshot_id` 写法与 `register_tool_provider` 的 `split("::")` 兼容）；命名空间细节留 N5。 |
+| §三-c `PermissionProfile` 双源 | §3.1 改为 `pub type PermissionMode = PermissionProfile` 并保留全部 `FromStr` 别名 | ✅ 闭环（`headless.rs:232-276` 的 7 个别名逐一覆盖，`tool_authorization_mode()` 保留）。 |
+| §三-d `--max-tool-hops` 错绑 | §3.1 `ExecutionBudget` 保留两个独立字段 | ✅ 闭环（与 `limits.rs:261` / `:291` 及 `env-vars.json:77,85` 完全对应）。 |
+| §三-e `acp_delegate` 根因误判 | §1.4 改写为「受 hint 门控，但 hint 未与父 policy 求交」+ 不变量 5 | ✅ 闭环（`pony-acp/src/client.rs:364` 的 `caps = hint ∧ handler` 被正确引用）。 |
+| §三-f 缺 observability | ADR §4 全局不变量 2 + Wave 1a/1b/2/4a 验收 | ✅ 已纳入（调用口径问题见 N4）。 |
+| §三-g CLI 阻塞非 Review 成因 | ADR Problem 第 4 条 + §1.6 | ✅ 闭环（`pr-review.mjs:421-446` 的 `--timeout-secs` 与 `:739` 的 `stdio:["ignore",…]` 被正确引用）。 |
+| 13 条 P2 | ADR 链接 3→4 级、模块清单统一 `TOOL_*`、`DeferredBuiltIn`/`Composite` 描述、`DispatchContext` 线缆兼容、Wave 1 拆 1a/1b、状态改 `Proposed`、补 backlog、MCP 投影期过滤 | ✅ **逐条核过**：4 级链接 `normpath` 后指向真实文件；模块表 47 个 `TOOL_*` 与 `tool_ids.rs`、`builtin_tools()` **三向双射零差异**；`DeferredBuiltIn` 描述的 `tools/mod.rs:256/257` 行号精确；`Composite` 已改指真实存在的 `register_composite_handler_with_authority`（`dispatcher.rs:867`）。 |
+
+### 7.2 机械核对结果（可作为「事实引用已收敛」的证据）
+
+```text
+模块表引用 TOOL_* 常量 : 47 个
+tool_ids.rs 中不存在   : 0 个
+builtin_tools() 中未注册: 0 个
+注册了但模块表未覆盖    : 0 个        → 三向双射成立
+模块条目总数            : 48，并集去重 47（`TOOL_SUBAGENT` 在 ReadOnlySubagent 与 FullTeamOrchestration 双挂）
+interactive_full 项数   : 12+2+1+5+2+1+5+2+5+12 = 47  （不挂 ReadOnlySubagent，无重复）
+headless_readonly 项数  : FsRead12 + GoalTodo5 + CoreUtility5 + GitRead1 + ReadOnlySubagent1 = 24
+headless_workspace_write: 44（含 FullTeam，不含 AskUser/PlanMode/ReadOnlySubagent）
+readonly_auditor 项数   : FsRead12 + GitRead1 + CoreUtility5 = 18
+5 个配方的默认 interaction/profile 与 SessionRolePreset 现有 denied 清单一致（background_worker 不挂编排、readonly_auditor 不挂写/执行/编排）
+ADR 格式门：verify-note 1.1–1.10 全通过（exit 0）
+ADR 链接：../../../../docs/architecture/… → 真实存在
+```
+
+### 7.3 本轮新发现：4 项必修（不改会让 Wave 首个 PR 直接红）
+
+**N1（必修）矩阵里存在「挂模块但排除模块内某个 primitive」的需求，而 `Recipe.modules: &'static [ModuleId]` 表达不了**
+
+矩阵 `headless_workspace_write` 行写的是 `FullTeamOrchestration ✓（不含 acp_delegate 写提权）`，但 §3.2 的 `FullTeamOrchestrationModule` 定义里 `TOOL_ACP_DELEGATE` 是**模块内 primitive**。模块粒度 = 全挂或全不挂，无法表达"挂模块但去掉其中一个工具"。同一问题在 `GitRead` 行也存在（`interactive_full` 标"仅内建 `GitDiff`"，靠的是扩展走 `RecipeExtension` 侧而非模块内 primitive，勉强成立；`acp_delegate` 不成立）。
+
+**修法（二选一，都很小）**：把 `TOOL_ACP_DELEGATE` 拆成独立 `AcpDelegateModule`（推荐，语义清晰且正好可单独给 `background_worker` 收紧）；或在 `Recipe` 上加 `disabled_primitives: &'static [&'static str]` 并规定「装配期扣减、不参与 winner 计算」。
+
+同一处还有个更隐蔽的坑：`TOOL_SUBAGENT` 同时属于 `ReadOnlySubagentModule` 与 `FullTeamOrchestrationModule`（并集 47 但条目总数 48）。现有 5 个配方恰好互斥不撞，但 `from_descriptors` 对重复 descriptor id 是**硬错**（`contract.rs:378-383`）。装配器必须显式做「模块集合两两不重复挂载」的校验，别把正确性押在矩阵手抄不出错上。
+
+**N2（必修）Wave 2 验收 1「装配器输出 == TS1 47 项逐项含序」不成立——TS1 序与 Golden 序是两个不同的序**
+
+实查（脚本比对）：`FROZEN_BUILTIN_SURFACE_ORDER` 锚的是 `surface_tool_definitions()`（`mcp_config.rs:1215` → `builtin_tools()`），即**定义序**，首项 `time_now`；而 `tool_surface_singularity.rs` 的 `BUILTIN_GOLDEN` 锚的是 `registry.descriptors`，即**产品 slot 序**，首项 `workspace_run_command`。两者同为 47 条但**顺序不同**（实测 `golden != ts1`）。
+
+方案把「与 TS1 逐项含序相等」和「匹配 Golden Hash」写成同一条断言，实施时必然有一边红。
+
+**修法**：拆成两条并写明各自对应的投影——
+1. 「装配器产出的模型面 `Vec<ToolDefinition>`（按 `builtin_tools()` 定义序）== TS1 47 项，逐项含序」；
+2. 「装配器产出的 `ToolRegistrySnapshot.descriptors` == `BUILTIN_GOLDEN` 47 条，逐项含序含 hash」。
+
+**N3（必修）「装配期物理不存在」的模型面切换点在 Wave 3，但 Wave 2 验收已经断言它成立**
+
+实查：模型拿到的工具数组来自 `turn_prep.rs:319` 的 `crate::agent::mcp_config::surface_tool_definitions()`（= `builtin_tools()` 全量 47，连 `workflow` 这种 `Internal` 桩也在里面），**与装配器产出的 snapshot 无关**。方案的 Step 5（轮初冻结 `TurnCapabilitySnapshot`、`model_tools` 透传）在 §4 的 Wave 表里落在 Wave 3；但 Wave 2 验收 2 已要求「5 个 Recipe 子集里禁用工具物理不存在」。Wave 2 合入后、Wave 3 合入前，这个断言对模型面**恒不成立**（对 dispatcher 面成立）。
+
+**修法**：要么把 `turn_prep.rs` 的 tools 来源切到装配器成果一并放进 Wave 2（代价：Wave 2 变更面变大，但它是「物理不存在」的唯一兑现点）；要么把该断言拆成「Wave 2：dispatcher registry 不含禁用 descriptor」+「Wave 3：模型面不含禁用 Definition」，并接受 Wave 2→3 之间模型仍能看到全量面这一中间态（需在 Risks 里写明）。
+
+**N4（必修）observability 门禁的调用口径与口令缺失，Wave 1a 一改声明就红**
+
+`scripts/observability/gate.mjs` 的 D1 规则是：**只要 `docs/observability.yaml` 出现在变更里，最后一次实际产出声明内容的提交信息必须含 `[decl-change-approved]`**（`gate.mjs:41` `APPROVAL_TOKEN`），否则 exit 2。方案在 ADR §4 只说"同步更新声明并通过 gate"，没写口令；且本地直跑 `node scripts/observability/gate.mjs` 无 `GATE_BASE`/`GITHUB_BASE_REF` 时会回落 `HEAD~1`（`gate.mjs:61-71`），在本地验收里等于**只比对一个提交**，是假绿风险。
+
+**修法**：验收条目写成 `GATE_BASE=origin/main node scripts/observability/gate.mjs`，并在 Wave 1a/1b/2/4a 的提交纪律里写明该 Wave 的提交信息须带 `[decl-change-approved]`。
+
+### 7.4 本轮新发现：3 项建议（P2，可随后续 Wave 顺手收）
+
+- **N5 `RecipeExtension` 的 descriptor 身份未定**：`validate_descriptor_identity`（`contract.rs:557-630`）强制 `Builtin → builtin:` 前缀 + provenance 必须 `builtin-tools`；`Dynamic → dynamic:`；`Mcp/Skill → 前缀再拼 source_id`，且外部源不得使用保留内建别名（`is_reserved_builtin_alias`，`contract.rs:633`）。方案只写"按 `(source_id, model_name)` 追加"，没说 `GitReadModule` 的只读扩展用哪个 `ToolDescriptorSource` 与 id 命名空间——写错会直接被 `from_descriptors` 打成 `Err`。建议在 §3.2 Step 3 补一行示例 descriptor。
+- **N6 `headless_readonly` 挂 `GoalTodo` 与 ReadOnly 门禁冲突**：`TOOL_TODO_WRITE` 的 `ToolKind = Write`（`names.rs:379`），而 Stage-1 的 `ReadOnly` 闸门按 `ToolKind::Write|Execute` **或** 声明了 `WorkspaceWrite/WorkspaceExecute` scope 拦截（`governed_executor.rs:565-587`）。于是只读配方里 `TodoWrite` **挂着但永远被拒**——既是 token 浪费，也违背方案自己的「装配期消灭」原则。反过来 `create_goal`/`update_goal` 的 `ToolKind` 落在 `External`（`tool_kind_for_name` 未登记 goal 族）且 scope 为 `None`（`names.rs:541-575` 的 `_ => None`），**能过闸门**——同一 `GoalTodo` 模块内部出现「一半被拒一半放行」的不一致。建议把 `todo_write` 从只读配方的模块里拆出，或在矩阵注明该模块在 `ReadOnly` 下只挂 goal 三件。
+- **N7 composite authority 仍是硬编码常量**：`governed_executor.rs:56-64,889-892` 用 `READ_ONLY_PRIMITIVES` 这个**静态 7 项**构造 `workspace_batch`/`gather_context` 的子工具授权集。装配器裁剪后若某配方的 `FsRead` 子集不含这 7 项之一，authority 会指向不存在的 child。建议改为「从当前挂载集合派生 authority」，与 `register_composite_handler_with_authority` 的注入式签名对齐。
+
+### 7.5 复现命令（本轮新增部分）
+
+```bash
+git worktree add --detach /tmp/rev-r2 03b9b432 && cd /tmp/rev-r2
+
+# N2：TS1 序 vs Golden 序
+python3 - <<'EOF'
+import re
+t=open('crates/pony-agent-core/tests/tools_stop_suite/tool_surface_order_contract.rs').read()
+ts1=re.findall(r'"([^"]+)"', re.search(r'FROZEN_BUILTIN_SURFACE_ORDER[^=]*=\s*&\[(.*?)\];', t, re.S).group(1))
+s=open('crates/pony-agent-core/tests/tools_stop_suite/tool_surface_singularity.rs').read()
+golden=re.findall(r'\("builtin:([a-z_0-9]+)"', s)
+print(len(ts1), len(golden), ts1[:3], golden[:3], "same_order=", ts1==golden)
+EOF
+
+# N3：模型面来源并非装配器
+sed -n '317,322p' crates/pony-agent-core/src/agent/runtime/turn_prep.rs
+
+# N4：observability gate 的口令与 base 口径
+sed -n '20,26p;41p;58,72p' scripts/observability/gate.mjs
+
+# N5：descriptor 身份校验
+sed -n '557,600p' crates/pony-protocol/src/tool_contract/contract.rs
+
+# N6：todo_write 的 kind 与 ReadOnly 闸门
+grep -n "TOOL_TODO_WRITE =>" crates/pony-protocol/src/tool_contract/names.rs
+sed -n '575,590p' crates/pony-tools/src/governed_executor.rs
+
+# N7：composite authority 硬编码
+sed -n '56,66p;887,894p' crates/pony-tools/src/governed_executor.rs
+
+cd - && git worktree remove /tmp/rev-r2
+```
 
 ---
 
@@ -241,3 +359,5 @@ EOF
 # 收口
 cd - && git worktree remove /tmp/rev-ponycli
 ```
+
+---
