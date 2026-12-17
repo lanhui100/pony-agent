@@ -30,6 +30,12 @@ fn unpersisted_session_gets_no_resume_command_and_discloses_data_loss() {
         true,
         LOG_HINT,
     );
+    let lines: Vec<&str> = block.lines().collect();
+    assert_eq!(
+        lines.len(),
+        3,
+        "未落库且发生保存失败时必须保留 3 行完整披露，实际 = {lines:?}"
+    );
     assert!(
         !block.contains("pony resume"),
         "未落库的会话**不得**给出续接命令（那是假承诺，用户照做只会开一个空会话），实际 = {block:?}"
@@ -46,10 +52,29 @@ fn unpersisted_session_gets_no_resume_command_and_discloses_data_loss() {
         block.contains(LOG_HINT),
         "必须告诉用户去哪看原因（运行日志），实际 = {block:?}"
     );
+
+    let incomplete = tui::resume_hint_block_with_evidence(
+        "pa_01a1bfd4-nope",
+        true,
+        PersistenceEvidence::NotPersisted,
+        true,
+        LOG_HINT,
+    );
+    let incomplete_lines: Vec<&str> = incomplete.lines().collect();
+    assert_eq!(
+        incomplete_lines.len(),
+        4,
+        "NotPersisted + save_failure=true + restore_incomplete=true 必须恰好 4 行，实际 = {incomplete_lines:?}"
+    );
+    assert!(
+        incomplete_lines[3].contains("reset"),
+        "末行必须包含 `reset` 手工恢复命令，实际 = {:?}",
+        incomplete_lines[3]
+    );
 }
 
 #[test]
-fn unpersisted_without_save_failure_does_not_cry_data_loss() {
+fn unpersisted_without_save_failure_is_concise_and_user_facing() {
     let block = tui::resume_hint_block_with_evidence(
         "pa_zero_turn",
         false,
@@ -57,10 +82,48 @@ fn unpersisted_without_save_failure_does_not_cry_data_loss() {
         false,
         LOG_HINT,
     );
+    let lines: Vec<&str> = block.lines().collect();
+    assert_eq!(
+        lines,
+        vec!["本次未产生新会话，已退出。"],
+        "NotPersisted + save_failure=false + restore_incomplete=false 必须恰好 1 行简洁文案，实际 = {block:?}"
+    );
     assert!(!block.contains("pony resume"), "实际 = {block:?}");
     assert!(
         !block.contains("数据可能丢失"),
         "没有保存失败时不得乱报数据丢失（会制造假警报），实际 = {block:?}"
+    );
+    assert!(
+        !block.contains("pa_zero_turn"),
+        "未产生新会话的正常退出不得暴露内部 session_id，实际 = {block:?}"
+    );
+    assert!(
+        !block.contains(LOG_HINT),
+        "未产生新会话的正常退出不得暴露运行日志路径，实际 = {block:?}"
+    );
+
+    let incomplete = tui::resume_hint_block_with_evidence(
+        "pa_zero_turn",
+        true,
+        PersistenceEvidence::NotPersisted,
+        false,
+        LOG_HINT,
+    );
+    let incomplete_lines: Vec<&str> = incomplete.lines().collect();
+    assert_eq!(
+        incomplete_lines.len(),
+        2,
+        "NotPersisted + save_failure=false + restore_incomplete=true 必须恰好 2 行，实际 = {incomplete_lines:?}"
+    );
+    assert_eq!(
+        incomplete_lines[0], "本次未产生新会话，已退出。",
+        "首行必须为简洁退出文案，实际 = {:?}",
+        incomplete_lines[0]
+    );
+    assert!(
+        incomplete_lines[1].contains("reset"),
+        "第二行必须包含 `reset` 恢复命令，实际 = {:?}",
+        incomplete_lines[1]
     );
 }
 
@@ -73,18 +136,39 @@ fn persisted_session_gets_copy_pastable_resume_command() {
         false,
         LOG_HINT,
     );
-    assert!(
-        block.contains("继续该会话请运行：pony resume pa_real"),
-        "已落库必须给可直接复制的续接命令，实际 = {block:?}"
+    let lines: Vec<&str> = block.lines().collect();
+    assert_eq!(
+        lines,
+        vec!["继续该会话请运行：", "pony resume pa_real"],
+        "Persisted + restore_incomplete=false 必须恰好 2 行且第二行严格为纯命令，实际 = {block:?}"
     );
     assert!(
         !block.contains("数据可能丢失"),
         "没有保存失败时不得夹带数据丢失警告，实际 = {block:?}"
     );
+
+    let incomplete = tui::resume_hint_block_with_evidence(
+        "pa_real",
+        true,
+        PersistenceEvidence::Persisted,
+        false,
+        LOG_HINT,
+    );
+    let incomplete_lines: Vec<&str> = incomplete.lines().collect();
     assert_eq!(
-        block.lines().count(),
-        1,
-        "已落库且终端还原完整时恰好一行，实际 = {block:?}"
+        incomplete_lines.len(),
+        3,
+        "Persisted + restore_incomplete=true 必须恰好 3 行，实际 = {incomplete_lines:?}"
+    );
+    assert_eq!(
+        incomplete_lines[1], "pony resume pa_real",
+        "第二行必须严格为纯命令，实际 = {:?}",
+        incomplete_lines[1]
+    );
+    assert!(
+        incomplete_lines[2].contains("reset"),
+        "第三行必须包含 `reset` 恢复命令，实际 = {:?}",
+        incomplete_lines[2]
     );
 }
 
@@ -97,13 +181,21 @@ fn save_failure_is_disclosed_even_when_session_is_persisted() {
         true,
         LOG_HINT,
     );
-    assert!(
-        block.contains("pony resume pa_real"),
-        "已落库仍要给续接命令，实际 = {block:?}"
+    let lines: Vec<&str> = block.lines().collect();
+    assert_eq!(
+        lines.len(),
+        3,
+        "Persisted + save_failure=true + restore_incomplete=false 必须为 3 行，实际 = {lines:?}"
+    );
+    assert_eq!(
+        lines[1], "pony resume pa_real",
+        "已落库仍要给可整行复制的纯续接命令，实际 = {:?}",
+        lines[1]
     );
     assert!(
-        block.contains("数据可能丢失"),
-        "已落库但运行期保存失败时，必须说明「数据可能丢失」（最近几轮可能没落盘），实际 = {block:?}"
+        lines[2].contains("数据可能丢失"),
+        "已落库但运行期保存失败时，必须说明「数据可能丢失」（最近几轮可能没落盘），实际 = {:?}",
+        lines[2]
     );
 }
 
@@ -113,8 +205,7 @@ fn terminal_recovery_line_stays_last_in_both_branches() {
         PersistenceEvidence::Persisted,
         PersistenceEvidence::NotPersisted,
     ] {
-        let block =
-            tui::resume_hint_block_with_evidence("pa_x", true, evidence, true, LOG_HINT);
+        let block = tui::resume_hint_block_with_evidence("pa_x", true, evidence, true, LOG_HINT);
         let last = block.lines().last().unwrap_or_default();
         assert!(
             last.contains("reset"),
@@ -124,11 +215,11 @@ fn terminal_recovery_line_stays_last_in_both_branches() {
 }
 
 #[test]
-fn legacy_hint_block_contract_is_unchanged() {
+fn legacy_hint_block_contract_matches_two_line_format() {
     assert_eq!(
         tui::resume_hint_block("session-abcd1234", false),
-        "继续该会话请运行：pony resume session-abcd1234",
-        "老调用点的逐字契约不得被改写"
+        "继续该会话请运行：\npony resume session-abcd1234",
+        "老调用点契约应与两行续接格式保持一致"
     );
 }
 

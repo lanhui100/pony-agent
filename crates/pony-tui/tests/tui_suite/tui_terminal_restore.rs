@@ -276,9 +276,11 @@ fn c9_recovery_hint_is_single_line_and_copy_pastable() {
 #[test]
 fn c9_hint_block_appends_recovery_line_only_when_restore_incomplete() {
     let complete = tui::resume_hint_block("session-abcd1234", false);
-    assert!(
-        complete.contains("pony resume session-abcd1234"),
-        "C9: 续接行必须恒在，实际 = {complete:?}"
+    let complete_lines: Vec<&str> = complete.lines().collect();
+    assert_eq!(
+        complete_lines,
+        vec!["继续该会话请运行：", "pony resume session-abcd1234"],
+        "C9: 还原成功时必须恰好两行（说明行 + 纯命令行），实际 = {complete:?}"
     );
     assert!(
         !complete.contains("reset"),
@@ -292,18 +294,23 @@ fn c9_hint_block_appends_recovery_line_only_when_restore_incomplete() {
         .collect();
     assert_eq!(
         lines.len(),
-        2,
-        "C9: 还原不完整时必须恰好两行（续接 + 恢复），实际 = {lines:?}"
+        3,
+        "C9: 还原不完整时必须恰好三行（说明 + 纯命令 + 恢复），实际 = {lines:?}"
     );
-    assert!(
-        lines[0].contains("pony resume session-abcd1234"),
-        "C9: 续接行必须在首行（用户最先看到可复制的入口），实际 = {:?}",
+    assert_eq!(
+        lines[0], "继续该会话请运行：",
+        "C9: 首行必须为说明文案，实际 = {:?}",
         lines[0]
     );
-    assert!(
-        lines[1].contains("reset"),
-        "C9: 第二行必须是手工恢复命令，实际 = {:?}",
+    assert_eq!(
+        lines[1], "pony resume session-abcd1234",
+        "C9: 第二行必须严格为可整行复制的纯命令，实际 = {:?}",
         lines[1]
+    );
+    assert!(
+        lines[2].contains("reset"),
+        "C9: 第三行必须是手工恢复命令，实际 = {:?}",
+        lines[2]
     );
 }
 

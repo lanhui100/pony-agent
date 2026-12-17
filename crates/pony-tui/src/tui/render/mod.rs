@@ -997,6 +997,9 @@ fn running_status_icon(state: &TuiState, text: &str) -> &'static str {
     }
 }
 
+const MODEL_PANEL_SHORTCUT_HINT: &str =
+    " ↑↓ · ↵ 确认 · Tab 切视图 · t 等级 · ⌃P 智选 · ⌃D 默认 · ⌃F 优选 · e 编辑 · r 刷新 · Esc";
+
 fn render_model_selector_panel(
     f: &mut Frame<'_>,
     state: &TuiState,
@@ -1006,35 +1009,8 @@ fn render_model_selector_panel(
         let filter = state.model_panel_filter;
         let preferred_items = model_preferred_items(state);
         let pref_count = preferred_items.len();
-        let pool_count = state.smart_route_items.len();
         let total = crate::model_panel_len(state);
         let selected = state.selected_model_index.min(total.saturating_sub(1));
-
-        let view_label = match filter {
-            ModelPanelFilter::All => "全部",
-            ModelPanelFilter::Preferred => "仅看优选",
-            ModelPanelFilter::SmartRoute => "智选总览",
-        };
-        let pool_suffix = if pool_count > 0 {
-            format!(" · 智选 {pool_count}")
-        } else {
-            String::new()
-        };
-        let title = if total > 0 {
-            format!(
-                "模型 · {view_label} {}/{} · 优选 {}{}",
-                selected + 1,
-                total,
-                state.preferred_model_ids.len(),
-                pool_suffix
-            )
-        } else {
-            format!(
-                "模型 · {view_label} · 优选 {}{}",
-                state.preferred_model_ids.len(),
-                pool_suffix
-            )
-        };
 
         let tab_bar = model_selector_tab_bar(filter, pref_count, state.smart_route_items.len());
 
@@ -1043,10 +1019,10 @@ fn render_model_selector_panel(
             ModelPanelFilter::Preferred => pref_count,
             ModelPanelFilter::SmartRoute => state.smart_route_items.len(),
         };
-        let shown = list_len.min(12.min(max_rows.saturating_sub(2))).max(1);
+        let shown = list_len.min(12.min(max_rows.saturating_sub(4))).max(1);
         let extra_rows = match filter {
-            ModelPanelFilter::All if !preferred_items.is_empty() => preferred_items.len() + 5,
-            _ => 2,
+            ModelPanelFilter::All if !preferred_items.is_empty() => preferred_items.len() + 7,
+            _ => 4,
         };
         let rect = panel_rect(
             96,
@@ -1054,12 +1030,7 @@ fn render_model_selector_panel(
                 .unwrap_or(u16::MAX)
                 .saturating_add(4),
         );
-        let body = draw_panel(
-            f,
-            rect,
-            &title,
-            "↑↓ · ↵ 确认 · t 等级 · ⌃P 智选 · ⌃D 默认 · ⌃F 优选 · w 能力 · Esc",
-        );
+        let body = draw_panel(f, rect, "模型", "");
         let inner_w = usize::from(body.width);
         let mut lines_out: Vec<Line<'static>> = vec![tab_bar, Line::from("")];
 
@@ -1154,10 +1125,37 @@ fn render_model_selector_panel(
                 }
             }
         }
-        f.render_widget(
-            Paragraph::new(lines_out).style(Style::default().bg(theme::SURFACE)),
-            body,
-        );
+        if body.height >= 2 {
+            let content_area = Rect {
+                x: body.x,
+                y: body.y,
+                width: body.width,
+                height: body.height.saturating_sub(1),
+            };
+            let footer_area = Rect {
+                x: body.x,
+                y: body.y.saturating_add(body.height.saturating_sub(1)),
+                width: body.width,
+                height: 1,
+            };
+            f.render_widget(
+                Paragraph::new(lines_out).style(Style::default().bg(theme::SURFACE)),
+                content_area,
+            );
+            let footer = Line::from(Span::styled(
+                truncate_width(MODEL_PANEL_SHORTCUT_HINT, inner_w),
+                faint(),
+            ));
+            f.render_widget(
+                Paragraph::new(vec![footer]).style(Style::default().bg(theme::SURFACE)),
+                footer_area,
+            );
+        } else {
+            f.render_widget(
+                Paragraph::new(lines_out).style(Style::default().bg(theme::SURFACE)),
+                body,
+            );
+        }
 }
 
 fn model_selector_tab_bar(
@@ -1208,6 +1206,5 @@ fn model_selector_tab_bar(
                 faint()
             },
         ),
-        Span::styled("   (Tab 切视图 · r 刷新)", faint()),
     ])
 }

@@ -47,13 +47,21 @@ fn parse_resume_with_flag_like_id_is_invalid() {
 
 #[test]
 fn resume_hint_line_is_copy_pastable() {
-    let line = tui::resume_hint_line("session-abcd1234");
-    assert!(
-        line.contains("pony resume session-abcd1234"),
-        "退出提示必须包含可直接复制的 `pony resume session-abcd1234`，实际 = {line:?}"
+    let hint = tui::resume_hint_line("session-abcd1234");
+    let lines: Vec<&str> = hint.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "退出提示必须为两行（说明行 + 可整行复制的命令行），实际 = {hint:?}"
     );
-    assert!(
-        !line.contains('\n'),
-        "退出提示必须是单行（多行会被终端还原序列打散），实际 = {line:?}"
+    assert_eq!(
+        lines[0], "继续该会话请运行：",
+        "首行必须为面向用户的说明文案，实际 = {:?}",
+        lines[0]
+    );
+    assert_eq!(
+        lines[1], "pony resume session-abcd1234",
+        "第二行必须严格为可直接整行复制执行的纯命令，实际 = {:?}",
+        lines[1]
     );
 }

@@ -1,4 +1,4 @@
-//! `/models` 面板上下文窗口与模型能力编辑器（`w`）的验收测试。
+//! `/models` 面板模型编辑器（`e`）的验收测试。
 //!
 //! 覆盖用户可见承诺（ADR 2026-11-14-model-declared-window-tui-entry）：
 //! 1. **逐模型声明**：改一个模型的窗口不会动到别的模型，也不会把「未声明」固化成默认值；
@@ -169,6 +169,7 @@ fn commit_writes_only_the_edited_model_and_keeps_siblings_intact() {
     state.model = "model-undeclared".to_string();
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
 
     for ch in "200K".chars() {
         state.handle_model_window_editor_key(&key(KeyCode::Char(ch)));
@@ -209,6 +210,7 @@ fn clearing_declaration_restores_preset_inheritance_on_disk() {
     state.provider_registry_path = Some(path);
     open_panel(&mut state, &provider_id, "model-declared");
     state.open_model_window_editor().expect("open editor");
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
 
     // Delete 清空缓冲 = 恢复跟随预设。
     state.handle_model_window_editor_key(&key(KeyCode::Delete));
@@ -242,6 +244,7 @@ fn out_of_range_input_keeps_editor_open_with_error_and_writes_nothing() {
     state.open_model_window_editor().expect("open editor");
     let before = std::fs::read_to_string(&path).expect("read before");
 
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
     state.handle_model_window_editor_key(&key(KeyCode::Delete));
     // 9900 万 token：超过上限，必须拒绝而不是写进去。
     for ch in "99M".chars() {
@@ -288,6 +291,7 @@ fn typing_rejects_characters_that_cannot_be_part_of_a_window() {
     state.provider_registry_path = Some(path);
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
 
     for ch in ['2', 'x', '中', '0', '/'] {
         state.handle_model_window_editor_key(&key(KeyCode::Char(ch)));
@@ -314,7 +318,7 @@ fn model_panel_shows_window_and_its_source() {
         text.contains("1M·预设"),
         "预设补缺窗口必须标注来源：{text}"
     );
-    assert!(text.contains("w 能力"), "面板底栏必须给出入口提示：{text}");
+    assert!(text.contains("e 编辑"), "面板底栏必须给出入口提示：{text}");
 }
 
 #[test]
@@ -326,7 +330,8 @@ fn editor_panel_render_makes_the_choice_explicit() {
     state.open_model_window_editor().expect("open editor");
 
     let text = all_text(&screen(&mut state, 100, 30));
-    assert!(text.contains("模型能力"), "{text}");
+    assert!(text.contains("模型编辑"), "{text}");
+    assert!(text.contains("模型别名"), "{text}");
     assert!(text.contains("上下文窗口"), "{text}");
     assert!(text.contains("Undeclared"), "{text}");
     // 空缓冲时必须直接写出「后果」：跟随预设以及它当前解析成什么。
@@ -352,6 +357,7 @@ fn right_arrow_fills_common_preset_and_commit_writes_it() {
     state.provider_registry_path = Some(path);
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
 
     // 未声明 ⇒ 跟随预设 1M（档位表末项）；→ 从末项回绕到首项 256K（下限档位）。
     state.handle_model_window_editor_key(&key(KeyCode::Right));
@@ -378,7 +384,8 @@ fn modality_toggles_switch_to_custom_and_persist() {
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
 
-    // tab → 多模态输入焦点；默认高亮「图片」，空格关掉；→ 到「视频」，空格打开。
+    // tab × 2（别名 → 上下文窗口 → 多模态输入）；默认高亮「图片」，空格关掉；→ 到「视频」，空格打开。
+    state.handle_model_window_editor_key(&key(KeyCode::Tab));
     state.handle_model_window_editor_key(&key(KeyCode::Tab));
     state.handle_model_window_editor_key(&key(KeyCode::Char(' ')));
     state.handle_model_window_editor_key(&key(KeyCode::Right));
@@ -407,14 +414,23 @@ fn modality_toggles_switch_to_custom_and_persist() {
 }
 
 #[test]
-fn up_down_and_tab_navigate_all_six_rows_without_changing_window_preset() {
+fn up_down_and_tab_navigate_all_seven_rows_without_changing_window_preset() {
     let (path, provider_id) = fixture("nav-six-rows");
     let mut state = TuiState::default();
     state.provider_registry_path = Some(path);
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
 
-    // ↓ 应当把焦点从上下文窗口切到多模态输入，而不是改写上下文窗口缓冲。
+    // 初始焦点在模型别名；↓ 切到上下文窗口，再 ↓ 切到多模态输入且不改写上下文窗口缓冲。
+    assert_eq!(
+        state.model_window_edit.as_ref().expect("edit").focus,
+        model_window_editor::CapabilityFocus::Alias
+    );
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
+    assert_eq!(
+        state.model_window_edit.as_ref().expect("edit").focus,
+        model_window_editor::CapabilityFocus::Window
+    );
     state.handle_model_window_editor_key(&key(KeyCode::Down));
     let edit = state.model_window_edit.as_ref().expect("edit");
     assert!(
@@ -424,13 +440,13 @@ fn up_down_and_tab_navigate_all_six_rows_without_changing_window_preset() {
     );
     assert_eq!(edit.focus, model_window_editor::CapabilityFocus::Inputs);
 
-    // 继续 ↓ 遍历剩余 5 行并回绕到上下文窗口。
+    // 继续 ↓ 遍历剩余 5 行并回绕到模型别名。
     for expected in [
         model_window_editor::CapabilityFocus::Outputs,
         model_window_editor::CapabilityFocus::MaxOutput,
         model_window_editor::CapabilityFocus::Tier,
         model_window_editor::CapabilityFocus::Note,
-        model_window_editor::CapabilityFocus::Window,
+        model_window_editor::CapabilityFocus::Alias,
     ] {
         state.handle_model_window_editor_key(&key(KeyCode::Down));
         assert_eq!(
@@ -460,7 +476,8 @@ fn output_capabilities_toggle_and_persist_preserving_core() {
     open_panel(&mut state, &provider_id, "model-undeclared");
     state.open_model_window_editor().expect("open editor");
 
-    // ↓ ↓ 到多模态输出：空格打开「图片」，← 回绕到「音频」并打开。
+    // ↓ × 3 到多模态输出（别名 → 窗口 → 输入 → 输出）：空格打开「图片」，← 回绕到「音频」并打开。
+    state.handle_model_window_editor_key(&key(KeyCode::Down));
     state.handle_model_window_editor_key(&key(KeyCode::Down));
     state.handle_model_window_editor_key(&key(KeyCode::Down));
     state.handle_model_window_editor_key(&key(KeyCode::Char(' ')));
@@ -518,7 +535,7 @@ fn max_output_edit_without_freezing_custom_preset_or_touching_temperature() {
 }
 
 #[test]
-fn render_moves_focus_chevron_across_all_six_editable_rows() {
+fn render_moves_focus_chevron_across_all_seven_editable_rows() {
     let (path, provider_id) = fixture("render-focus");
     let mut state = TuiState::default();
     state.provider_registry_path = Some(path);
@@ -526,6 +543,7 @@ fn render_moves_focus_chevron_across_all_six_editable_rows() {
     state.open_model_window_editor().expect("open editor");
 
     let expected_labels = [
+        "› 模型别名",
         "› 上下文窗口",
         "› 多模态输入",
         "› 多模态输出",
@@ -579,3 +597,271 @@ fn tier_and_note_edit_and_persist_in_capability_editor() {
     assert_eq!(model["tier"], serde_json::json!("standard"));
     assert_eq!(model["note"], serde_json::json!("编码快、单测稳"));
 }
+
+
+#[test]
+fn model_panel_title_omits_tab_and_counts_and_renders_faint_shortcuts_at_bottom() {
+    let (path, provider_id) = fixture("panel-layout-clean");
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        ..Default::default()
+    };
+    open_panel(&mut state, &provider_id, "model-declared");
+
+    let buf = screen(&mut state, 100, 30);
+    let mut panel_rows: Vec<String> = Vec::new();
+    for y in 0..buf.area.height {
+        let mut row = String::new();
+        let mut x = 0u16;
+        while x < buf.area.width {
+            let sym = buf[(x, y)].symbol();
+            row.push_str(sym);
+            let w = crate::tui::str_width(sym).max(1) as u16;
+            x = x.saturating_add(w);
+        }
+        if row.contains('│') || row.contains('╭') || row.contains('╰') {
+            panel_rows.push(row);
+        }
+    }
+    assert!(panel_rows.len() >= 5, "模型面板应渲染完整边框：{panel_rows:?}");
+    let title_row = &panel_rows[1];
+    assert!(title_row.contains("模型"), "标题栏应包含「模型」：{title_row}");
+    for forbidden in ["全部", "仅看优选", "智选", "优选", "1/", "e 编辑", "w 能力", "Esc"] {
+        assert!(
+            !title_row.contains(forbidden),
+            "顶部标题栏不应包含重复 tab/计数或快捷键 `{forbidden}`：{title_row}"
+        );
+    }
+
+    // 底部倒数第二行（紧贴下边框之上）应承载弱显示的快捷键行
+    let footer_row = &panel_rows[panel_rows.len() - 2];
+    assert!(
+        footer_row.contains("e 编辑") && footer_row.contains("Tab 切视图") && footer_row.contains("Esc"),
+        "快捷键必须显示在模型面板最底部一行：{footer_row}"
+    );
+    assert!(!footer_row.contains("w 能力"), "旧文案 w 能力不应再出现：{footer_row}");
+}
+
+#[test]
+fn model_alias_persists_and_applies_to_status_bar_splash_and_agents_with_fallback() {
+    let (path, provider_id) = fixture("alias-display");
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        current_provider_id: provider_id.clone(),
+        model: "model-declared".to_string(),
+        ..Default::default()
+    };
+    open_panel(&mut state, &provider_id, "model-declared");
+    state.open_model_window_editor().expect("open editor");
+
+    // 初始焦点就在「模型别名」，直接输入别名并保存
+    for ch in "主力小马".chars() {
+        state.handle_model_window_editor_key(&key(KeyCode::Char(ch)));
+    }
+    assert!(state.handle_model_window_editor_key(&key(KeyCode::Enter)));
+
+    let raw = registry_json(&state);
+    assert_eq!(raw["providers"][0]["models"][0]["alias"], serde_json::json!("主力小马"));
+
+    // 1. 状态栏（输入框右下方）：优先显示别名，未设别名的模型兜底显示原名称
+    assert_eq!(state.resolve_model_display_label("model-declared"), "主力小马");
+    assert_eq!(state.resolve_model_display_label("model-undeclared"), "model-undeclared");
+    let status = crate::tui::status_bar::status_line(&state, 100).to_string();
+    assert!(status.contains("主力小马"), "输入框右下方状态栏应优先显示别名：{status}");
+
+    // 2. 模型面板列表行：同时展示别名与原名
+    let panel_text = all_text(&screen(&mut state, 100, 30));
+    assert!(panel_text.contains("主力小马"), "模型面板应展示别名：{panel_text}");
+
+    // 3. 子智能体 / 队友抽屉：有别名显示别名，无别名回退原名称
+    state.cancel_model_selector();
+    state.agent_roster_state = Some(crate::AgentRosterState::new(vec![crate::AgentRosterEntry {
+        target: "dev-1".to_string(),
+        name: "小李".to_string(),
+        role: "研发".to_string(),
+        status: "running".to_string(),
+        pending_inbox: 0,
+        driving: true,
+        session_id: Some("team-dev-1".to_string()),
+        model: Some("model-declared".to_string()),
+        started_at_ms: Some(1_000),
+        finished_at_ms: None,
+    }]));
+    state.subagent_runs = vec![
+        crate::SubagentViewRow {
+            session_id: "subagent-1".to_string(),
+            description: "代码审查".to_string(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
+            started_at_ms: 1_000,
+            finished_at_ms: None,
+            error: None,
+            model: Some("model-declared".to_string()),
+        },
+        crate::SubagentViewRow {
+            session_id: "subagent-2".to_string(),
+            description: "日志检索".to_string(),
+            status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+            started_at_ms: 2_000,
+            finished_at_ms: Some(3_000),
+            error: None,
+            model: Some("model-undeclared".to_string()),
+        },
+    ];
+    state.task_center = Some(crate::TaskCenterState {
+        tab: crate::TaskCenterTab::Agents,
+        selected_index: 0,
+        scroll: 0,
+    });
+    let drawer_text = all_text(&screen(&mut state, 100, 30));
+    assert!(
+        drawer_text.contains("小李（研发） 主力小马"),
+        "队友后方应优先显示模型别名：{drawer_text}"
+    );
+    assert!(
+        drawer_text.contains("代码审查 主力小马"),
+        "子智能体后方应优先显示模型别名：{drawer_text}"
+    );
+    assert!(
+        drawer_text.contains("日志检索 model-undeclared"),
+        "未配置别名的子智能体应以原名称兜底：{drawer_text}"
+    );
+
+    // 4. 启动页（Splash）应优先展示别名
+    state.task_center = None;
+    let splash_text = all_text(&screen(&mut state, 100, 30));
+    assert!(
+        splash_text.contains("主力小马"),
+        "启动页模型位置应优先显示别名：{splash_text}"
+    );
+
+    // 5. 历史子智能体分区同样优先显示别名，未设别名回退原名
+    state.agent_roster_state = None;
+    state.subagent_runs.clear();
+    state.history_snapshot = Some(crate::SessionHistorySnapshot {
+        subagents: vec![
+            crate::SubagentViewRow {
+                session_id: "subagent-hist-1".to_string(),
+                description: "历史审查".to_string(),
+                status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+                started_at_ms: 1_000,
+                finished_at_ms: Some(2_000),
+                error: None,
+                model: Some("model-declared".to_string()),
+            },
+            crate::SubagentViewRow {
+                session_id: "subagent-hist-2".to_string(),
+                description: "历史检索".to_string(),
+                status: pony_agent_core::agent::orchestration::SubagentRunStatus::Completed,
+                started_at_ms: 2_000,
+                finished_at_ms: Some(3_000),
+                error: None,
+                model: Some("model-undeclared".to_string()),
+            },
+        ],
+        ..Default::default()
+    });
+    state.task_center = Some(crate::TaskCenterState {
+        tab: crate::TaskCenterTab::Agents,
+        selected_index: 0,
+        scroll: 0,
+    });
+    let hist_text = all_text(&screen(&mut state, 100, 30));
+    assert!(hist_text.contains("历史审查 主力小马"), "历史子智能体应显示别名：{hist_text}");
+    assert!(hist_text.contains("历史检索 model-undeclared"), "历史子智能体未设别名应兜底原名：{hist_text}");
+
+    // 6. 在 TUI 编辑器中清空别名并保存后，缓存立即清理并回退原名称
+    state.task_center = None;
+    open_panel(&mut state, &provider_id, "model-declared");
+    state.open_model_window_editor().expect("reopen editor");
+    state.handle_model_window_editor_key(&key(KeyCode::Delete));
+    assert!(state.handle_model_window_editor_key(&key(KeyCode::Enter)));
+    let raw_after_clear = registry_json(&state);
+    assert!(raw_after_clear["providers"][0]["models"][0].get("alias").is_none());
+    assert_eq!(state.resolve_model_display_label("model-declared"), "model-declared");
+    let status_after_clear = crate::tui::status_bar::status_line(&state, 100).to_string();
+    assert!(status_after_clear.contains("model-declared"), "清空别名后状态栏应回退原名称：{status_after_clear}");
+}
+
+#[test]
+fn cross_provider_same_model_alias_does_not_leak_and_discovery_preserves_alias() {
+    let dir = std::env::temp_dir().join(format!(
+        "pony-alias-isolation-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("providers.json");
+    let body = serde_json::json!({
+        "providers": [
+            {
+                "id": "provider-a",
+                "name": "ProviderA",
+                "protocol": "openai-completions",
+                "base_url": "https://a.invalid/v1",
+                "api_key_env_var": "A_KEY",
+                "selected_model_id": "gpt-4",
+                "models": [
+                    {
+                        "id": "gpt-4",
+                        "name": "GPT-4 A",
+                        "model": "gpt-4",
+                        "alias": "A主力",
+                        "temperature": 0.2,
+                        "maxOutputTokens": 64000,
+                        "capabilityPreset": "open-ai-chat"
+                    }
+                ]
+            },
+            {
+                "id": "provider-b",
+                "name": "ProviderB",
+                "protocol": "openai-completions",
+                "base_url": "https://b.invalid/v1",
+                "api_key_env_var": "B_KEY",
+                "selected_model_id": "gpt-4",
+                "models": [
+                    {
+                        "id": "gpt-4",
+                        "name": "GPT-4 B",
+                        "model": "gpt-4",
+                        "temperature": 0.2,
+                        "maxOutputTokens": 64000,
+                        "capabilityPreset": "open-ai-chat"
+                    }
+                ]
+            }
+        ],
+        "selected_provider_id": "provider-b"
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&body).unwrap()).expect("write");
+
+    let store = ProviderRegistryStore::with_path(&path);
+    let mut view = store.load_view();
+    let mut state = TuiState {
+        provider_registry_path: Some(path),
+        current_provider_id: "provider-b".to_string(),
+        model: "gpt-4".to_string(),
+        ..Default::default()
+    };
+    crate::sync_model_preferences_from_view(&mut state, &view);
+
+    // 当前提供商 provider-b 下的 gpt-4 未设别名：不得串用 provider-a 的「A主力」
+    assert_eq!(state.resolve_model_display_label("gpt-4"), "gpt-4");
+    assert_eq!(state.resolve_model_display_label("provider-b/gpt-4"), "provider-b/gpt-4");
+    assert_eq!(state.resolve_model_display_label("provider-a/gpt-4"), "A主力");
+
+    // 模型发现刷新：已有模型保留 alias，新发现模型不得继承模板 alias
+    crate::tui::runtime_bridge::apply_models_discovered(
+        &mut view,
+        "provider-a",
+        &["gpt-4".to_string(), "gpt-4-new".to_string()],
+    )
+    .expect("apply discovery");
+    let prov_a = view.providers.iter().find(|p| p.id == "provider-a").unwrap();
+    assert_eq!(prov_a.models[0].alias.as_deref(), Some("A主力"));
+    assert_eq!(prov_a.models[1].alias, None);
+}
+

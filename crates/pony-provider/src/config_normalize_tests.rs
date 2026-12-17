@@ -33,6 +33,7 @@ fn normalize_storage_deduplicates_model_values_within_provider() {
                     base_url: None,
                     tier: None,
                     note: None,
+                    alias: None,
                     capabilities: ProviderModelCapabilities::default(),
                 },
                 ProviderModelConfig {
@@ -48,6 +49,7 @@ fn normalize_storage_deduplicates_model_values_within_provider() {
                     base_url: None,
                     tier: None,
                     note: None,
+                    alias: None,
                     capabilities: ProviderModelCapabilities::default(),
                 },
             ],

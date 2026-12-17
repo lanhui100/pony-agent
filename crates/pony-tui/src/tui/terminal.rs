@@ -369,12 +369,15 @@ pub fn write_restore_bytes(bytes: &[u8]) -> io::Result<()> {
     out.flush()
 }
 
-/// 退出后打印的会话续接提示（必须能整行复制执行）。
+/// 退出后打印的会话续接提示（两行：首行为说明，第二行为可整行复制执行的纯命令）。
+///
+/// 注意：返回值包含 `\n`（`继续该会话请运行：\npony resume <session_id>`），第二行为可整行
+/// 复制的纯命令；保留 `resume_hint_line` 函数名系历史 API 兼容。
 ///
 /// 只负责**文案**，写入通道由 [`print_resume_hint`] 负责：两者分离后，文案可被单测
 /// 直接断言，不必在无 TTY 环境里伪造终端。
 pub fn resume_hint_line(session_id: &str) -> String {
-    format!("继续该会话请运行：pony resume {session_id}")
+    format!("继续该会话请运行：\npony resume {session_id}")
 }
 
 /// ADR 0075 C9：还原不完整时追加的手工恢复提示（单行、可直接复制执行）。
@@ -412,8 +415,11 @@ pub fn resume_hint_block(session_id: &str, restore_incomplete: bool) -> String {
 
 /// 退出提示块（带持久化事实）：**只有真的已落库**才给 `pony resume <id>` 承诺。
 ///
-/// - `Persisted`：续接行照常；若运行期发生过保存失败，紧跟着如实说明「数据可能丢失」；
-/// - `NotPersisted`：不给续接命令（那条提示本来就会失效），改为明确说明未落库 + 日志位置；
+/// - `Persisted`：续接提示两行照常（第二行为可整行复制的纯命令）；若运行期发生过保存失败，
+///   紧跟着如实说明「数据可能丢失」；
+/// - `NotPersisted`：
+///   - `save_failure_observed == false`（未产生新会话的正常退出）：仅输出 1 行面向用户的简洁提示；
+///   - `save_failure_observed == true`：不给续接命令，完整输出 3 行诊断（未落库 + 数据可能丢失 + 日志位置）；
 /// - `restore_incomplete`：终端自救命令恒排在最后（它和会话内容无关）。
 ///
 /// 纯字符串函数：数据采集全部由调用点完成（本模块不碰 IO），因此可直接单测。
@@ -441,20 +447,22 @@ pub fn resume_hint_block_with_evidence(
             }
         }
         PersistenceEvidence::NotPersisted => {
-            lines.push(format!(
-                "本次会话没有可恢复历史：{session_id} 在会话库里没有可用记录（未落库或历史为空），无法续接。"
-            ));
             if save_failure_observed {
+                lines.push(format!(
+                    "本次会话没有可恢复历史：{session_id} 在会话库里没有可用记录（未落库或历史为空），无法续接。"
+                ));
                 lines.push(
                     "本次运行期间发生过保存失败：你输入的内容可能已经丢失（数据可能丢失）。"
                         .to_string(),
                 );
-            }
-            lines.push(if log_pointer.is_empty() {
-                "原因与退出信息见 pony TUI 运行日志。".to_string()
+                lines.push(if log_pointer.is_empty() {
+                    "原因与退出信息见 pony TUI 运行日志。".to_string()
+                } else {
+                    format!("原因与退出信息见 {log_pointer}")
+                });
             } else {
-                format!("原因与退出信息见 {log_pointer}")
-            });
+                lines.push("本次未产生新会话，已退出。".to_string());
+            }
         }
     }
     if restore_incomplete {
@@ -485,18 +493,37 @@ pub fn print_resume_hint_with_evidence(
     save_failure_observed: bool,
     runtime_log_display: &str,
 ) {
+    let restore_incomplete = terminal_restore_incomplete();
     let block = resume_hint_block_with_evidence(
         session_id,
-        terminal_restore_incomplete(),
+        restore_incomplete,
         evidence,
         save_failure_observed,
         runtime_log_display,
     );
-    write_hint_block(&block);
+    let line_ending = if restore_incomplete {
+        HintLineEnding::CrLf
+    } else {
+        HintLineEnding::Lf
+    };
+    write_hint_block(&block, line_ending);
 }
 
-fn write_hint_block(block: &str) {
-    let text = format!("\n{block}\n");
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HintLineEnding {
+    Lf,
+    CrLf,
+}
+
+fn format_hint_block_for_terminal(block: &str, line_ending: HintLineEnding) -> String {
+    match line_ending {
+        HintLineEnding::CrLf => format!("\r\n{}\r\n", block.replace('\n', "\r\n")),
+        HintLineEnding::Lf => format!("\n{block}\n"),
+    }
+}
+
+fn write_hint_block(block: &str, line_ending: HintLineEnding) {
+    let text = format_hint_block_for_terminal(block, line_ending);
     let _ = io::stdout().flush();
     if let Err(error) = write_restore_bytes(text.as_bytes()) {
         eprintln!("[pony-tui] 退出提示写入失败：{error}");
@@ -691,4 +718,22 @@ pub fn install_panic_restore_hook() {
         }
         previous(info);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_hint_block_normalizes_crlf_when_restore_incomplete() {
+        let block = "继续该会话请运行：\npony resume pa_123";
+        assert_eq!(
+            format_hint_block_for_terminal(block, HintLineEnding::Lf),
+            "\n继续该会话请运行：\npony resume pa_123\n"
+        );
+        assert_eq!(
+            format_hint_block_for_terminal(block, HintLineEnding::CrLf),
+            "\r\n继续该会话请运行：\r\npony resume pa_123\r\n"
+        );
+    }
 }
