@@ -322,7 +322,7 @@
       "wave-p2",
       "wave-p3"
     ],
-    "next": "Phase 6: dev-queue.py enqueue with final head; then update_goal complete",
+    "next": "completed: P1–P5 + Phase4/5 收口 + 元复盘 + 队列入队完成；本目标达成",
     "p1_review_receipt": ".dev-team/review-join-p1.json",
     "p1_nfr_report": "docs/release/evidence/wave-p1-single-binary-pony/nfr-report.md"
   },
@@ -367,5 +367,13 @@
       "note": "并发另一会话未提交改动，排除于本目标所有提交"
     },
     "temp_processes": "none (pgrep cargo/nextest/python server empty after verification)"
+  },
+  "phase6_queue": {
+    "status": "enqueued",
+    "session_id": "pa_01a282c5-c1bf-7681-b8eb-ec3dbcbe83ca",
+    "base": "1636e060aa952c755fdc660df37f53273ab2d258",
+    "head": "601219acb22a5dcc00a61f84826272b78faa71fb",
+    "tier": "C",
+    "result": "[OK] 已成功加入复盘队列 (pending)"
   }
 }
