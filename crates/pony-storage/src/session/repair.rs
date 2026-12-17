@@ -265,14 +265,10 @@ pub fn with_virtual_closures(
     for (_, tag, event) in events {
         if let Some(tid) = event.turn_id() {
             if !tag.is_empty() {
-                branch_by_turn.insert(tid, tag.as_str());
+                branch_by_turn.entry(tid).or_insert(tag.as_str());
             }
         }
     }
-    let default_tag = events
-        .last()
-        .map(|(_, tag, _)| tag.clone())
-        .unwrap_or_default();
     let mut result = events.to_vec();
     let mut next_seq = events
         .iter()
@@ -284,8 +280,8 @@ pub fn with_virtual_closures(
         let tag = event
             .turn_id()
             .and_then(|tid| branch_by_turn.get(tid).copied())
-            .map(str::to_string)
-            .unwrap_or_else(|| default_tag.clone());
+            .unwrap_or("")
+            .to_string();
         result.push((next_seq, tag, event));
         next_seq = next_seq.saturating_add(1);
     }

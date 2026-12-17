@@ -1,6 +1,6 @@
-# 会话日志单轨真源与中断轮次无损恢复架构（对齐 DSH）
+# Agent Note: 会话日志单轨真源与中断轮次无损恢复架构（对齐 DSH）
 
-- **状态**：implemented
+Status: implemented
 - **日期**：2026-12-17
 - **分支**：`refactor/session-log-single-source-of-truth`
 
@@ -14,7 +14,7 @@
 4. `HistoryProjectionState::apply` 在未收到 `TurnEnd` 时丢弃 `pending` 缓冲区；
 5. `TurnEvent` 缺少完整保真字段（如 `UserMessage.role`、`AssistantMessage.{tool_calls, interrupted, protocol_replay_state}`、`ToolResult.recovery_code`、`HookRecorded`）且落盘过晚。
 
-## 架构方案
+## Decision
 
 分四阶段落地，每个阶段均经过双路独立对抗审核并全部 `PASS`：
 
@@ -36,7 +36,7 @@
 
 1. **在 `turn_stream` / `turn_sync` 增加更多中途快照补丁**：仅能缓解特定挂起点，无法统一 `fold`、只读装载、定向装载与崩溃恢复的语义，双轨漂移问题持续恶化。
 2. **直接删除 `PersistCommand::AppendMessage` 与 `normalized_messages` 写入**：会破坏现有 `p0_log_first_durability`、`p1_multiprocess_writers` 以及存量 grandfather 会话兼容；保留索引作为派生读视图并在投影层统一由 `TurnEvent` 驱动恢复是更稳妥的渐进切换。
-3. **新增第二套 `SESSION_EVENT_SCHEMA_V2` 版本号常量**：会与 `pony_protocol::turn_event::EVENT_SCHEMA_VERSION` 冲突并破坏 `validate_event_schema`；改为保持单一版本号 + `needs_history_synthesis` 判定更简洁一致。
+3. **新增第二套 `SESSION_EVENT_SCHEMA_V2` 版本号常量**：会与 `pony_protocol::turn_event::EVENT_SCHEMA_VERSION` 冲突并破坏 `crates/pony-storage/src/session/{backend.rs,store.rs,store_sparse.rs}` 中的 `validate_event_schema`；改为保持单一版本号 + `needs_history_synthesis` 判定更简洁一致。
 
 ## 验证
 
