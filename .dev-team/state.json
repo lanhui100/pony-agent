@@ -96,10 +96,24 @@
       "members": [
         "P2:B1797495326495"
       ],
-      "status": "pending",
+      "status": "in_progress",
       "depends_on": [
         "wave-p1"
-      ]
+      ],
+      "tier": "A",
+      "tier_basis": "仅文案重锚 + tui-audit 审计谓词同步（3 个文件 + 1 个新验收测试文件）；不改公开接口/网络 IO/后台任务/锁/序列化；不触发 blast-keywords 新面；A 级标准路径（Test Agent 独立验收 + Executor 实施 + 1 路 L3 审查）",
+      "contract_matrix": ".dev-team/contract-matrix-wave-p2-pony-hint-reanchor.md",
+      "baseline_commit": "65bd8869",
+      "regression_baseline": {
+        "cmd": "node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-cli -p pony-tui --no-fail-fast",
+        "artifact": ".dev-team/state.json.waves.wave-p1.join_barrier",
+        "status": "passed",
+        "evidence": "65bd8869: 1078 passed / 0 failed (exit 0)"
+      },
+      "observability": {
+        "applicable": false,
+        "reason": "仅用户可见提示文案与 tui-audit 谓词调整；不新增对外接口/网络 IO/后台任务/LLM 调用/UI 交互面；docs/observability.yaml 不变，收口仍跑 audit-diff.sh 与 check-declaration.sh"
+      }
     },
     "wave-p3": {
       "members": [
@@ -142,7 +156,7 @@
     "completed_waves": [
       "wave-p1"
     ],
-    "next": "wave-p2（文案重锚 B1797495326495）",
+    "next": "wave-p2: 红相验收测试（test-agent-p2）",
     "p1_review_receipt": ".dev-team/review-join-p1.json",
     "p1_nfr_report": "docs/release/evidence/wave-p1-single-binary-pony/nfr-report.md"
   }
