@@ -575,14 +575,25 @@ impl ProviderManager {
                 hop_manager = hop_manager.with_cooldown_registry(std::sync::Arc::clone(reg));
             }
             // 换手到备用 provider 时重写请求模型为候选自身的 model，避免把主 provider 的
-            // 带前缀/专属模型名透传给备用 provider 导致 400/404 unknown model。
+            // 带前缀/专属模型名透传给备用 provider 导致 400/404 unknown model；
+            // 同时按候选 max_output_tokens 收紧上限，防止小上限备用上游返回 400。
             let mut hop_request = request.clone();
             let candidate_model = candidate.model.trim();
             if !candidate_model.is_empty() {
                 hop_request.model = candidate_model.to_string();
             }
+            if candidate.max_output_tokens > 0 {
+                hop_request.max_output_tokens = if hop_request.max_output_tokens == 0 {
+                    candidate.max_output_tokens
+                } else {
+                    hop_request.max_output_tokens.min(candidate.max_output_tokens)
+                };
+            }
             match hop_manager.decide_with_tools_single_hop(&hop_request, tools).0 {
-                Ok(decision) => {
+                Ok(mut decision) => {
+                    if !hop_request.model.trim().is_empty() {
+                        decision.served_model = Some(hop_request.model.clone());
+                    }
                     provider_log(format!(
                         "decision:failover-success hop={} from={} to={}",
                         hops, self.config.provider_name, candidate.provider_name
@@ -1875,6 +1886,7 @@ impl ProviderManager {
             provider_mode: "live".to_string(),
             fallback_reason: None,
             token_usage: Some(token_usage),
+            served_model: None,
         })
     }
 
@@ -1931,6 +1943,7 @@ impl ProviderManager {
                     provider_mode: "live".to_string(),
                     fallback_reason: None,
                     token_usage: Some(token_usage),
+                    served_model: None,
                 }
             },
         )
@@ -2473,6 +2486,7 @@ impl ProviderManager {
             provider_mode: "live".to_string(),
             fallback_reason: None,
             token_usage: Some(token_usage),
+            served_model: None,
         })
     }
 
@@ -2543,6 +2557,7 @@ impl ProviderManager {
                 extract_anthropic_usage(&payload)
                     .unwrap_or_else(|| estimate_token_usage(request, &output_text)),
             ),
+            served_model: None,
         })
     }
 

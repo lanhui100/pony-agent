@@ -971,6 +971,7 @@ fn failover_decide_with_tools_keeps_request_model_when_candidate_model_is_blank(
     backup_thread.join().expect("backup server thread finished");
 
     assert_eq!(decision.output_text, "kept-original-model");
+    assert_eq!(decision.served_model.as_deref(), Some("shared-model"));
     assert_eq!(
         *seen_model.lock().expect("lock seen_model"),
         "shared-model",

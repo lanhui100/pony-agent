@@ -330,12 +330,9 @@ pub(super) fn build_provider_call_cache_record(
     protocol_label: Option<&str>,
     // per-call 归因：本次调用**上游 wire 上真实发出的** provider 侧 model id。
     //
-    // 口径（2026-12-15 复核，结论：不变量成立，无需新增字段）：
-    // 全部 10 处 wire body 的 `"model"` 只读 `request.model`（`grep '"model": request.model'`），
-    // 全仓 **0 处** `body["model"] = ` 覆写 ⇒ 换手候选 provider 收到的是**同一个 request 对象**
-    // （`failover_decide_with_tools` 把原 `request` 直接交给 `hop_manager.decide_with_tools_single_hop`），
-    // `candidate.model` 只进日志字段、**从不进 wire**。因此 `request.model`（= 调用点的
-    // `provider.model()`）就是本次调用线上真实使用的模型，换手场景下同样是真值而非假真值。
+    // 口径：非换手调用与 `request.model` / `provider.model()` 一致；failover 换手时
+    // `failover_decide_with_tools` 会将 `hop_request.model` 重写为候选 provider 自身的
+    // `candidate.model` 并通过 `ProviderDecision.served_model` 回传，调用点优先取 `served_model`。
     // 未知时传 `None`（键缺席），禁止空串占位。
     provider_model: Option<&str>,
     token_usage: Option<&TokenUsage>,

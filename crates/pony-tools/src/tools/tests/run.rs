@@ -858,6 +858,18 @@ fn run_command_denies_recursive_force_rm_across_segments_and_flag_forms() {
         "rm --recursive --force /tmp/demo",
         "cd /tmp && rm -rf demo",
         "sudo rm -rf /tmp/demo",
+        "$(rm -rf /tmp/demo)",
+        "echo $(rm -rf /tmp/demo)",
+        "echo `rm -rf /tmp/demo`",
+        "( rm -rf /tmp/demo )",
+        "{ rm -rf /tmp/demo; }",
+        "if true; then rm -rf /tmp/demo; fi",
+        "for d in /tmp/demo; do rm -rf \"$d\"; done",
+        "! rm -rf /tmp/demo",
+        "env -C /tmp rm -rf demo",
+        "(rm /tmp/demo --recursive --force)",
+        "r\\m -rf /tmp/demo",
+        "rm --recur\\sive --force /tmp/demo",
     ];
 
     for cmd in dangerous_commands {

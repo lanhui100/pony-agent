@@ -807,11 +807,11 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     },
                     "wait": {
                         "type": "boolean",
-                        "description": "是否阻塞等待任务结束（可选，默认 false）"
+                        "description": "是否阻塞等待任务结束（可选；未传时若传入正数 timeoutMs 则默认阻塞等待，否则默认 false 立即返回）"
                     },
                     "timeoutMs": {
                         "type": "integer",
-                        "description": "等待超时毫秒数（可选）"
+                        "description": "等待超时毫秒数（可选；隐式等待上限 30000ms，显式 wait=true 上限 300000ms）"
                     },
                     "offset": {
                         "type": "integer",

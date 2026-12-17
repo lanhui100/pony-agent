@@ -8,13 +8,13 @@ use super::{
     to_key_values, tool_span_attributes_with_call_id, tool_span_bounds, AttrValue, KeyValue,
     LlmSpanInput, RefCell, Span, SystemTime, ToolSpanInput, ATTR_AGENT_TOOL_DURATION_MS,
     ATTR_AGENT_TOOL_ERROR, ATTR_AGENT_TOOL_STATUS, ATTR_AGENT_USAGE_ORIGIN, ATTR_GEN_AI_COMPLETION,
-    ATTR_GEN_AI_COST_USD, ATTR_GEN_AI_OPERATION_NAME, ATTR_GEN_AI_PROMPT,
+    ATTR_GEN_AI_COST_USD, ATTR_GEN_AI_OPERATION_NAME, ATTR_GEN_AI_PROMPT, ATTR_GEN_AI_REQUEST_MODEL,
     ATTR_GEN_AI_SPEED_TOKENS_PER_SECOND, ATTR_GEN_AI_TOOL_CALL_ID, ATTR_GEN_AI_TOOL_NAME,
     ATTR_GEN_AI_USAGE_CONTEXT_RATIO, ATTR_GEN_AI_USAGE_CONTEXT_WINDOW,
     ATTR_GEN_AI_USAGE_INPUT_TOKENS, ATTR_GEN_AI_USAGE_OUTPUT_TOKENS, ATTR_GOVERNANCE_DECISION,
     ATTR_GOVERNANCE_POLICY_VERSION, ATTR_GOVERNANCE_REASON, ATTR_GOVERNANCE_UNPRICED_TURNS,
     ATTR_GOVERNANCE_WINDOW, ATTR_LANGFUSE_OBSERVATION_COMPLETION_START_TIME,
-    ATTR_LANGFUSE_OBSERVATION_COST_DETAILS, ATTR_LANGFUSE_OBSERVATION_INPUT,
+    ATTR_LANGFUSE_OBSERVATION_COST_DETAILS, ATTR_LANGFUSE_OBSERVATION_INPUT, ATTR_LANGFUSE_OBSERVATION_MODEL_NAME,
     ATTR_LANGFUSE_OBSERVATION_OUTPUT, ATTR_LANGFUSE_OBSERVATION_TYPE,
     ATTR_LANGFUSE_OBSERVATION_USAGE_DETAILS, ATTR_LANGFUSE_SESSION_ID, ATTR_LLM_CALL_DURATION_MS,
     ATTR_LLM_CALL_GENERATION_MS, ATTR_LLM_CALL_TTFT_MS, ATTR_LLM_CONTEXT_CACHE_HIT_RATIO,
@@ -174,6 +174,21 @@ impl LlmSpanGuard {
     /// 记录响应侧 token 用量（`None` 表示缺失 → 不输出该键）。
     ///
     /// wave-53 C2：任一分量非 `None` 即视为「记录过 usage」，供 `pony.cost.priced` 三态判定。
+    /// 覆盖本次 span 实际服务模型名（failover 换手重写模型时保持 OTel/Langfuse 归因一致）。
+    pub fn record_served_model(&mut self, model: &str) {
+        let trimmed = model.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(span) = self.span.as_mut() {
+            span.set_attribute(KeyValue::new(ATTR_GEN_AI_REQUEST_MODEL, trimmed.to_string()));
+            span.set_attribute(KeyValue::new(
+                ATTR_LANGFUSE_OBSERVATION_MODEL_NAME,
+                trimmed.to_string(),
+            ));
+        }
+    }
+
     pub fn record_usage(&mut self, input_tokens: Option<u64>, output_tokens: Option<u64>) {
         self.input_tokens = input_tokens;
         self.output_tokens = output_tokens;

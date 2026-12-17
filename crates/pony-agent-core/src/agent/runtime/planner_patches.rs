@@ -187,6 +187,7 @@ pub(super) fn ensure_planner_decision(decision: &mut Option<ProviderDecision>) -
         provider_mode: "hook_transform".to_string(),
         fallback_reason: None,
         token_usage: None,
+        served_model: None,
     })
 }
 

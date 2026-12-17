@@ -1374,11 +1374,18 @@ pub fn job_output_scoped(
     ensure_owned(&session, caller)?;
 
     // 显式传入正数 timeout_ms 且未显式指定 wait=false 时默认开启阻塞等待，
-    // 避免模型只传 timeoutMs 期望等待却触发 0ms 空返轮询。
-    let should_wait = args
-        .wait
-        .unwrap_or_else(|| args.timeout_ms.is_some_and(|ms| ms > 0));
-    let timeout = Duration::from_millis(args.timeout_ms.unwrap_or(30_000));
+    // 避免模型只传 timeoutMs 期望等待却触发 0ms 空返轮询；
+    // 同时对隐式/显式等待分别施加硬上限，避免超大 timeoutMs 长时间卡住工具线程。
+    const MAX_IMPLICIT_WAIT_MS: u64 = 30_000;
+    const MAX_EXPLICIT_WAIT_MS: u64 = 300_000;
+    let implicit_wait = args.wait.is_none() && args.timeout_ms.is_some_and(|ms| ms > 0);
+    let should_wait = args.wait.unwrap_or(implicit_wait);
+    let max_wait_ms = if implicit_wait {
+        MAX_IMPLICIT_WAIT_MS
+    } else {
+        MAX_EXPLICIT_WAIT_MS
+    };
+    let timeout = Duration::from_millis(args.timeout_ms.unwrap_or(30_000).min(max_wait_ms));
     let offset = args.offset.unwrap_or(0);
     let start = Instant::now();
 
@@ -2083,9 +2090,25 @@ mod registry_handle_isolation_tests {
     #[test]
     fn job_output_waits_when_positive_timeout_ms_given_without_wait_flag() {
         use super::*;
+        #[cfg(unix)]
+        let (cmd, cmd_args) = (
+            "sh".to_string(),
+            Some(vec![
+                "-c".to_string(),
+                "sleep 0.15; echo done-after-wait".to_string(),
+            ]),
+        );
+        #[cfg(windows)]
+        let (cmd, cmd_args) = (
+            "cmd".to_string(),
+            Some(vec![
+                "/C".to_string(),
+                "ping -n 2 127.0.0.1 >nul && echo done-after-wait".to_string(),
+            ]),
+        );
         let started = job_start(JobStartArgs {
-            command: "sh".to_string(),
-            args: Some(vec!["-c".to_string(), "sleep 0.15; echo done-after-wait".to_string()]),
+            command: cmd,
+            args: cmd_args,
             cwd: None,
             timeout_ms: Some(5_000),
             description: Some("implicit-wait-test".to_string()),
@@ -2111,9 +2134,22 @@ mod registry_handle_isolation_tests {
     #[test]
     fn job_output_respects_explicit_wait_false_even_with_timeout_ms() {
         use super::*;
+        #[cfg(unix)]
+        let (cmd, cmd_args) = (
+            "sh".to_string(),
+            Some(vec!["-c".to_string(), "sleep 1; echo late".to_string()]),
+        );
+        #[cfg(windows)]
+        let (cmd, cmd_args) = (
+            "cmd".to_string(),
+            Some(vec![
+                "/C".to_string(),
+                "ping -n 3 127.0.0.1 >nul && echo late".to_string(),
+            ]),
+        );
         let started = job_start(JobStartArgs {
-            command: "sh".to_string(),
-            args: Some(vec!["-c".to_string(), "sleep 1; echo late".to_string()]),
+            command: cmd,
+            args: cmd_args,
             cwd: None,
             timeout_ms: Some(5_000),
             description: Some("explicit-no-wait-test".to_string()),

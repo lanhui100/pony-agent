@@ -767,7 +767,8 @@ fn split_shell_command_segments(input: &str) -> Vec<Vec<String>> {
         }
     };
 
-    for ch in input.chars() {
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
         if escaped {
             current_token.push(ch);
             escaped = false;
@@ -786,8 +787,22 @@ fn split_shell_command_segments(input: &str) -> Vec<Vec<String>> {
             in_double = !in_double;
             continue;
         }
+        // 双引号内和未引用态均允许命令替换 `$(...)` 与反引号，拆成独立子段以免绕过安全校验
+        if !in_single {
+            if ch == '$' && chars.peek() == Some(&'(') {
+                chars.next();
+                flush_token(&mut current_token, &mut current_segment);
+                flush_segment(&mut current_segment, &mut segments);
+                continue;
+            }
+            if ch == '`' {
+                flush_token(&mut current_token, &mut current_segment);
+                flush_segment(&mut current_segment, &mut segments);
+                continue;
+            }
+        }
         if !in_single && !in_double {
-            if matches!(ch, ';' | '|' | '&' | '\n' | '\r') {
+            if matches!(ch, ';' | '|' | '&' | '\n' | '\r' | '(' | ')' | '{' | '}') {
                 flush_token(&mut current_token, &mut current_segment);
                 flush_segment(&mut current_segment, &mut segments);
                 continue;
@@ -813,17 +828,25 @@ fn extract_executable_command(segment: &[String]) -> Option<(&str, &[String])> {
             idx += 1;
             continue;
         }
+        if matches!(
+            token,
+            "if" | "then" | "elif" | "else" | "do" | "while" | "until" | "!" | "{" | "}" | "(" | ")"
+        ) {
+            idx += 1;
+            continue;
+        }
         let base = command_basename(token);
         if matches!(
             base,
             "sudo" | "doas" | "env" | "command" | "exec" | "nohup" | "time"
         ) {
             idx += 1;
-            // 跳过包装器自身的 `-x` 选项（如 `sudo -n reboot` / `sudo -u root reboot`）
+            // 跳过包装器自身的 `-x` 选项（如 `sudo -n reboot` / `sudo -u root reboot` / `env -C /tmp ...`）
+            // 注意输入已由调用方转小写，此处统一按小写匹配。
             while idx < segment.len() && segment[idx].starts_with('-') {
                 let flag = segment[idx].as_str();
                 idx += 1;
-                if matches!(flag, "-u" | "-g" | "-h" | "-C" | "-p") && idx < segment.len() {
+                if matches!(flag, "-u" | "-g" | "-h" | "-c" | "-p") && idx < segment.len() {
                     idx += 1;
                 }
             }
@@ -1044,17 +1067,38 @@ pub(super) fn posix_inline_env_assignment_reason(command: &str) -> Option<String
     ))
 }
 
+fn unescape_posix_shell_token(token: &str) -> String {
+    if token.contains(":\\") || token.starts_with("\\\\") {
+        return token.to_string();
+    }
+    let mut out = String::with_capacity(token.len());
+    let mut chars = token.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub(super) fn is_rm_destructive_command(normalized: &str) -> bool {
     for segment in split_shell_command_segments(normalized) {
         let Some((cmd, args)) = extract_executable_command(&segment) else {
             continue;
         };
-        if command_basename(cmd) != "rm" {
+        let cmd_unescaped = unescape_posix_shell_token(cmd);
+        if command_basename(&cmd_unescaped) != "rm" {
             continue;
         }
         let mut has_recursive = false;
         let mut has_force = false;
-        for arg in args {
+        for raw_arg in args {
+            let unescaped = unescape_posix_shell_token(raw_arg);
+            let arg = unescaped.trim_end_matches(|ch: char| matches!(ch, ')' | '}' | '`'));
             if arg == "--" {
                 break;
             }

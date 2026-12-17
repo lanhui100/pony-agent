@@ -990,8 +990,8 @@ impl AgentRuntime {
             Some(first_decision.provider_mode.as_str()),
             // wave-54 C4：协议归一上下文输入口径（anthropic ⇒ input + cache_read）。
             Some(provider.protocol_label()),
-            // per-call 归因：本次首跳调用真实使用的模型。
-            Some(provider.model()),
+            // per-call 归因：本次首跳调用真实使用的模型（failover 换手时优先取 served_model）。
+            Some(first_decision.served_model.as_deref().unwrap_or(provider.model())),
             first_decision.token_usage.as_ref(),
             None,
             initial_decision_duration_ms,
@@ -1544,6 +1544,7 @@ mod b1796393376646_sync_trace_tests {
             fallback_reason: None,
             token_usage: None,
             assistant_message: None,
+            served_model: None,
         };
         let input: TurnInput = serde_json::from_value(serde_json::json!({
             "message": "run probe",
@@ -1618,6 +1619,7 @@ mod b1796393376646_sync_trace_tests {
             fallback_reason: None,
             token_usage: None,
             assistant_message: None,
+            served_model: None,
         };
         let input: TurnInput = serde_json::from_value(serde_json::json!({
             "message": "ask probe",

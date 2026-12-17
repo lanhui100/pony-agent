@@ -258,6 +258,9 @@ pub struct ProviderDecision {
     pub provider_mode: String,
     pub fallback_reason: Option<String>,
     pub token_usage: Option<TokenUsage>,
+    /// 实际响应本次调用的上游 wire 模型名（failover 换手改写模型时填入，供 per-call 归因与计费使用）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_model: Option<String>,
 }
 
 #[derive(Debug, Clone)]

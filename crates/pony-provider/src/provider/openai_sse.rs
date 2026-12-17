@@ -708,6 +708,7 @@ pub(super) fn parse_openai_sync_decision(
         provider_mode: "live".to_string(),
         fallback_reason: None,
         token_usage: Some(token_usage),
+        served_model: None,
     })
 }
 

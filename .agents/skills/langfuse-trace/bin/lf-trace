@@ -14,6 +14,8 @@
 import argparse
 import base64
 import gzip
+import time
+import zlib
 import http.client
 import ipaddress
 import json
@@ -252,26 +254,45 @@ class Client(object):
                 ("%s:%s" % (creds[0], creds[1])).encode("utf-8")
             ).decode("ascii")
             req.add_header("Authorization", "Basic " + token)
+        def _decode_body(raw_data, headers):
+            if not raw_data:
+                return b""
+            enc = (headers.get("Content-Encoding") or "") if headers else ""
+            tokens = [t.strip().lower() for t in enc.split(",") if t.strip()]
+            if any(t in ("gzip", "x-gzip") for t in tokens):
+                return gzip.decompress(raw_data)
+            return raw_data
+
         body = b""
         status = 0
+        retryable = (
+            http.client.IncompleteRead,
+            http.client.RemoteDisconnected,
+            ConnectionResetError,
+            EOFError,
+            zlib.error,
+            gzip.BadGzipFile,
+        )
         try:
             for attempt in range(3):
                 try:
                     with self._opener.open(req, timeout=self.timeout) as resp:
                         raw_body = resp.read()
                         status = resp.status
-                        if (resp.headers.get("Content-Encoding") or "").lower() == "gzip" and raw_body:
-                            body = gzip.decompress(raw_body)
-                        else:
-                            body = raw_body
+                        body = _decode_body(raw_body, resp.headers)
                     break
-                except (http.client.IncompleteRead, http.client.RemoteDisconnected, ConnectionResetError) as exc:
+                except retryable as exc:
                     if attempt < 2:
+                        time.sleep(0.2 * (attempt + 1))
                         continue
-                    die("响应被截断（重试 3 次后仍失败）%s：%s" % (self.host, exc), EXIT_UNREACHABLE)
+                    die("响应被截断或解压失败（重试 3 次后仍失败）%s：%s" % (self.host, exc), EXIT_UNREACHABLE)
         except urllib.error.HTTPError as exc:
-            body = exc.read()
             status = exc.code
+            try:
+                raw_err = exc.read()
+                body = _decode_body(raw_err, exc.headers)
+            except retryable as read_exc:
+                die("错误响应体读取或解压失败（HTTP %d）：%s" % (status, read_exc), EXIT_UNREACHABLE)
             text = body.decode("utf-8", "replace")
             if status in (401, 403):
                 die("认证失败（HTTP %d）：检查 key 是否属于该项目/是否已吊销。%s"

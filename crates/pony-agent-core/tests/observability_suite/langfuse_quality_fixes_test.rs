@@ -418,6 +418,7 @@ impl ProviderClient for MockStreamOrErrorProvider {
                 cache_creation_input_tokens: None,
                 origin: Some("provider"),
             }),
+            served_model: None,
         })
     }
     fn decide_with_tools_stream<F>(
@@ -470,6 +471,7 @@ impl ProviderClient for MockStreamOrErrorProvider {
                 cache_creation_input_tokens: None,
                 origin: Some("provider"),
             }),
+            served_model: None,
         })
     }
     fn continue_with_tool_result(
@@ -871,6 +873,7 @@ impl ProviderClient for MockAnthropicCacheProvider {
                 cache_creation_input_tokens: Some(50),
                 origin: Some("provider"),
             }),
+            served_model: None,
         })
     }
     fn decide_with_tools_stream<F>(

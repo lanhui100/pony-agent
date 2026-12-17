@@ -147,7 +147,7 @@ fn apply_tool_capability_strips_empty_serialized_tools_array() {
 
 #[test]
 fn external_tools_are_sorted_deterministically_for_prompt_cache_stability() {
-    let mut tools_a = vec![
+    let tools_a = vec![
         ToolDefinition {
             name: "workspace_run_command",
             description: "run",
@@ -164,7 +164,7 @@ fn external_tools_are_sorted_deterministically_for_prompt_cache_stability() {
             input_schema: serde_json::json!({ "type": "object" }),
         },
     ];
-    let mut tools_b = vec![tools_a[0].clone(), tools_a[2].clone(), tools_a[1].clone()];
+    let tools_b = vec![tools_a[0].clone(), tools_a[2].clone(), tools_a[1].clone()];
     let names_a: Vec<String> = anthropic_tools_payload(&tools_a)
         .into_iter()
         .filter_map(|v| v.get("name").and_then(serde_json::Value::as_str).map(str::to_string))
@@ -178,7 +178,6 @@ fn external_tools_are_sorted_deterministically_for_prompt_cache_stability() {
         names_a.iter().position(|n| n == "mcp__alpha__fetch")
             < names_a.iter().position(|n| n == "mcp__zeta__search")
     );
-    let _ = (&mut tools_a, &mut tools_b);
 }
 
 #[test]

@@ -99,8 +99,23 @@ pub(crate) fn finish_llm_span_decision_with_propagation<P: ProviderClient>(
                     llm_span.record_completion_preview(&completion);
                 }
             }
+            let effective_model = decision
+                .served_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|model| !model.is_empty());
+            if let Some(served_model) = effective_model {
+                llm_span.record_served_model(served_model);
+            }
             if let Some(usage) = decision.token_usage.as_ref() {
-                record_usage_and_cost(llm_span, provider, request, usage, elapsed_ms, ttft_ms);
+                record_usage_and_cost(
+                    llm_span,
+                    provider,
+                    effective_model.unwrap_or(request.model.as_str()),
+                    usage,
+                    elapsed_ms,
+                    ttft_ms,
+                );
             }
         }
         Err(error) => {
@@ -139,7 +154,14 @@ pub(crate) fn finish_llm_span_response<P: ProviderClient>(
                 }
             }
             if let Some(usage) = response.token_usage.as_ref() {
-                record_usage_and_cost(llm_span, provider, request, usage, elapsed_ms, ttft_ms);
+                record_usage_and_cost(
+                    llm_span,
+                    provider,
+                    request.model.as_str(),
+                    usage,
+                    elapsed_ms,
+                    ttft_ms,
+                );
             }
         }
         Err(error) => {
@@ -186,7 +208,7 @@ pub(crate) fn format_batch_followup_hint(
 fn record_usage_and_cost<P: ProviderClient>(
     llm_span: &mut LlmSpanGuard,
     provider: &P,
-    request: &ProviderRequest,
+    model_name: &str,
     usage: &TokenUsage,
     elapsed_ms: u64,
     ttft_ms: Option<u64>,
@@ -219,7 +241,7 @@ fn record_usage_and_cost<P: ProviderClient>(
     }
     record_llm_span_cost(
         llm_span,
-        request.model.as_str(),
+        model_name,
         provider.protocol_label(),
         usage,
     );
