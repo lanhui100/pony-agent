@@ -1877,6 +1877,40 @@
     }
 
     #[test]
+    fn openai_normalize_renames_duplicate_tool_call_ids_and_matching_results() {
+        let messages = vec![
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"call_dup","type":"function","function":{"name":"Ask","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"call_dup","content":"{\"pending\":true}"}),
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"call_dup","type":"function","function":{"name":"Ask","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"call_dup","content":"{\"answer\":\"ok\"}"}),
+            json!({"role":"user","content":"继续"}),
+        ];
+
+        let normalized = normalize_openai_messages(messages);
+
+        let first_id = normalized[0]["tool_calls"][0]["id"].as_str().unwrap();
+        let second_id = normalized[2]["tool_calls"][0]["id"].as_str().unwrap();
+        assert_eq!(first_id, "call_dup", "首次出现的调用 id 保持不变");
+        assert_eq!(second_id, "call_dup_r1", "重复 id 必须派生确定性唯一别名");
+        assert_eq!(normalized[1]["tool_call_id"], "call_dup");
+        assert_eq!(normalized[3]["tool_call_id"], second_id);
+        assert_eq!(normalized[4]["content"], "继续", "非工具消息不受影响");
+    }
+
+    #[test]
+    fn openai_normalize_keeps_unique_tool_call_ids_unchanged() {
+        let messages = vec![
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"call_a","type":"function","function":{"name":"Read","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"call_a","content":"ok"}),
+        ];
+
+        let normalized = normalize_openai_messages(messages);
+
+        assert_eq!(normalized[0]["tool_calls"][0]["id"], "call_a");
+        assert_eq!(normalized[1]["tool_call_id"], "call_a");
+    }
+
+    #[test]
     fn openai_tool_followup_truncates_large_tool_output() {
         let tool_call = ToolCall {
             call_id: Some("call_large".to_string()),
