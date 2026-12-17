@@ -298,10 +298,12 @@ impl PrimitiveToolHandler for ReadDocumentHandler {
             max_input_bytes: self.default_options.max_input_bytes,
         };
         let external_read =
-            if request.tool_authorization_mode.as_deref().map(str::trim) == Some("full_access")
-                || self
-                    .authorizations
-                    .has_session_external_read(request.session_id.as_deref())
+            if crate::path_permission::effective_external_read_allowed(
+                request.execution_policy.as_ref(),
+                request.tool_authorization_mode.as_deref(),
+            ) || self
+                .authorizations
+                .has_session_external_read(request.session_id.as_deref())
             {
                 crate::path_permission::ExternalRead::Allow
             } else {

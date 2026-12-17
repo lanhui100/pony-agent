@@ -52,16 +52,6 @@ pub const GUIDELINES: &[ToolGuideline] = &[
         primitive: "plan_control",
         text: "Plan mode: `{{tool}}` gates a plan for approval, never a task list; steps stay in Todo.",
     },
-    ToolGuideline {
-        key: "skill_catalog_boundary",
-        primitive: "skill_load",
-        text: "the catalog lists names and summaries only; never act on a skill whose body has not been loaded.",
-    },
-    ToolGuideline {
-        key: "skill_no_duplicate_loading",
-        primitive: "skill_load",
-        text: "if the skill body was already injected this turn (skill gesture or `/skill:`), do not reload it.",
-    },
 ];
 
 /// 提示词里**看起来像工具名、但不是工具**的 token 白名单（PT4 反扫的豁免表）。
@@ -311,6 +301,12 @@ fn render_line_with(
     visible: &impl Fn(&str) -> bool,
     strict_tool_lookup: bool,
 ) -> Option<String> {
+    // 0. 技能契约字面行门控：保留 BASE_PROMPT_TEMPLATE 原文语义，并在 `skill_load` 未装配时一同整行剔除。
+    if (line.contains("Skill catalog boundary:") || line.contains("No duplicate loading:"))
+        && !visible("skill_load")
+    {
+        return None;
+    }
     let mut rendered = line.to_string();
     // 1. 条款槽位：整行绑定唯一工具，工具不可见即整行删除。
     while let Some(key) = placeholder_value(&rendered, "guideline:") {

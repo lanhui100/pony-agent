@@ -40,6 +40,30 @@ fn existing_ancestor_path(path: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Wave 5：统一工作区外读取权限判定（取代散落的 `== Some("full_access")` 硬编码）。
+/// 若同时存在 `ExecutionPolicy` 与旧线缆 `tool_authorization_mode`，按 Stage-1 单调收紧求交。
+#[must_use]
+pub fn effective_external_read_allowed(
+    execution_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+    tool_authorization_mode: Option<&str>,
+) -> bool {
+    use pony_protocol::execution_policy::PermissionProfile;
+    let mode_profile = match tool_authorization_mode {
+        Some(raw) => match PermissionProfile::from_authorization_mode(raw) {
+            Some(profile) => Some(profile),
+            None => return false,
+        },
+        None => None,
+    };
+    let effective = match (execution_policy.map(|p| p.profile), mode_profile) {
+        (Some(p), Some(m)) => Some(p.narrow(m)),
+        (Some(p), None) => Some(p),
+        (None, Some(m)) => Some(m),
+        (None, None) => None,
+    };
+    effective.is_some_and(PermissionProfile::allows_external_read)
+}
+
 /// 可注入 canonicalizer 类型：`fn(&Path) -> io::Result<PathBuf>`。
 pub type Canonicalizer = dyn Fn(&Path) -> io::Result<PathBuf> + Send + Sync;
 
@@ -1305,5 +1329,40 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+}
+
+#[cfg(test)]
+mod external_read_policy_tests {
+    use super::effective_external_read_allowed;
+    use pony_protocol::execution_policy::{ExecutionPolicy, PermissionProfile};
+
+    #[test]
+    fn effective_external_read_uses_permission_profile_and_narrows_monotonically() {
+        let full = ExecutionPolicy::non_interactive(PermissionProfile::FullAccess);
+        let ws_write = ExecutionPolicy::non_interactive(PermissionProfile::WorkspaceWrite);
+        let ro = ExecutionPolicy::non_interactive(PermissionProfile::ReadOnly);
+
+        assert!(effective_external_read_allowed(Some(&full), None));
+        assert!(effective_external_read_allowed(Some(&full), Some("full_access")));
+        assert!(!effective_external_read_allowed(Some(&full), Some("workspace_write")));
+        assert!(!effective_external_read_allowed(Some(&full), Some("read_only")));
+
+        // Stricter ExecutionPolicy must NOT be bypassed by a looser wire string
+        assert!(!effective_external_read_allowed(Some(&ws_write), Some("full_access")));
+        assert!(!effective_external_read_allowed(Some(&ro), Some("full_access")));
+
+        // Legacy wire fallback when ExecutionPolicy is absent
+        assert!(effective_external_read_allowed(None, Some("full_access")));
+        assert!(effective_external_read_allowed(None, Some("full-access")));
+        assert!(!effective_external_read_allowed(None, Some("workspace_write")));
+        assert!(!effective_external_read_allowed(None, Some("read_only")));
+        assert!(!effective_external_read_allowed(None, None));
+
+        // Unrecognized wire mode must fail closed even under FullAccess ExecutionPolicy
+        assert!(!effective_external_read_allowed(Some(&full), Some("unknown")));
+        assert!(!effective_external_read_allowed(Some(&full), Some("readonly")));
+        assert!(!effective_external_read_allowed(Some(&full), Some("")));
+        assert!(!effective_external_read_allowed(None, Some("unknown")));
     }
 }

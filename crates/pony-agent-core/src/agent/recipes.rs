@@ -197,6 +197,43 @@ impl Recipe {
         }
     }
 
+    /// Wave 5：将既有 `SessionRolePreset` 映射至对应标准配方。
+    #[must_use]
+    pub fn from_role_preset(
+        preset: pony_tools::governed_executor::SessionRolePreset,
+    ) -> Self {
+        match preset {
+            pony_tools::governed_executor::SessionRolePreset::Interactive => {
+                Self::interactive_full()
+            }
+            pony_tools::governed_executor::SessionRolePreset::BackgroundWorker => {
+                Self::background_worker()
+            }
+            pony_tools::governed_executor::SessionRolePreset::ReadOnlyAuditor => {
+                Self::readonly_auditor()
+            }
+        }
+    }
+
+    /// Wave 5：按子智能体角色预设与已收紧的 `ExecutionPolicy` 选择最小能力配方（单调收紧）。
+    /// 只要生效策略为 `ReadOnly` 或显式指定 `ReadOnlyAuditor`，一律落入 `Recipe::readonly_auditor()`。
+    #[must_use]
+    pub fn for_subagent(
+        role_preset: Option<pony_tools::governed_executor::SessionRolePreset>,
+        effective_policy: &ExecutionPolicy,
+    ) -> Self {
+        if effective_policy.profile == PermissionProfile::ReadOnly
+            || matches!(
+                role_preset,
+                Some(pony_tools::governed_executor::SessionRolePreset::ReadOnlyAuditor)
+            )
+        {
+            Self::readonly_auditor()
+        } else {
+            Self::background_worker()
+        }
+    }
+
     /// 全部 5 个标准配方（便于契约门禁遍历验证）。
     #[must_use]
     pub fn all_standard() -> [Self; 5] {

@@ -513,8 +513,9 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
                 texts
             }
             None => {
+                let team_policy_enabled = agent_team_policy_enabled();
                 let mut texts = vec![base_system_prompt().to_string()];
-                if agent_team_policy_enabled() {
+                if team_policy_enabled {
                     texts.push(agent_team_policy_prompt().to_string());
                 }
                 texts

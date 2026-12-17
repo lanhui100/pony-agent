@@ -1126,7 +1126,6 @@ impl HostTurnEngine {
         // W3b：共享会话存储句柄在父线程克隆后 move 进 worker（`self` 不跨线程）。
         let shared_sessions = self.shared_sessions.clone();
         let effective_write_scopes = request.write_scopes.map(<[String]>::to_vec);
-        let tool_surface_policy = build_subagent_tool_surface_policy(request, effective_write_scopes.as_deref());
         let preset_policy = request.role_preset.map(pony_tools::governed_executor::SessionToolPolicy::from_preset);
         let max_tool_followups = request.max_tool_followups.or_else(|| preset_policy.as_ref().and_then(|p| p.max_tool_followups));
         let max_tokens = request.max_tokens.or_else(|| preset_policy.as_ref().and_then(|p| p.max_tokens));
@@ -1178,8 +1177,12 @@ impl HostTurnEngine {
             max_tool_followups,
             max_tokens,
         );
+        let subagent_recipe = crate::agent::recipes::Recipe::for_subagent(
+            request.role_preset,
+            &child_execution_policy,
+        );
         let worker_spec = SubagentWorkerSpec {
-            workspace_root: effective_workspace_root, effective_write_scopes, tool_surface_policy,
+            workspace_root: effective_workspace_root, effective_write_scopes, recipe: subagent_recipe,
             turn_cancel: Arc::clone(&worker_turn_cancel), control: control.clone(), turn_id: turn_id.clone(),
             max_tool_followups, max_tokens,
             cooldown: worker_cooldown, shared_sessions, selection, parent_traceparent,
@@ -1343,7 +1346,7 @@ struct FinalizeSubagentCtx<'a> {
 struct SubagentWorkerSpec {
     workspace_root: PathBuf,
     effective_write_scopes: Option<Vec<String>>,
-    tool_surface_policy: crate::agent::runtime::ToolSurfacePolicy,
+    recipe: crate::agent::recipes::Recipe,
     turn_cancel: Arc<pony_protocol::budget::CancellationToken>,
     control: pony_tools::execution_control::ExecutionControlRegistry,
     turn_id: String,
@@ -1523,12 +1526,12 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
         let mut builder = AgentRuntimeBuilder::new()
             .workspace_root(spec.workspace_root)
             .allowed_write_scopes(spec.effective_write_scopes)
-            .tool_surface_policy(spec.tool_surface_policy)
             .turn_cancellation(Some(spec.turn_cancel))
             .max_tool_followups(spec.execution_policy.budget.max_tool_followups)
             .max_tokens(spec.execution_policy.budget.max_tokens)
-            .execution_policy(spec.execution_policy.clone())
-            .enable_env_sanitization();
+            .enable_env_sanitization()
+            .recipe_with_policy(spec.recipe, spec.execution_policy.clone())
+            .map_err(|err| format!("subagent_recipe_assembly_failed: {err}"))?;
         if let Some(cooldown) = spec.cooldown { builder = builder.cooldown_registry(cooldown); }
         if let Some(shared_sessions) = spec.shared_sessions { builder = builder.shared_session_store(shared_sessions); }
         let selection_effort = spec.selection.as_ref().and_then(|s| s.reasoning_effort);
@@ -1557,49 +1560,15 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
                         .tool_authorization_mode()
                         .to_string(),
                 ),
-                // 子代理固定运行在 Standard 模式：由 `build_subagent_tool_surface_policy`
-                // 独立控制工具白/黑名单与协作能力，不随父会话的极简模式裁剪。
+                // Wave 5：子代理能力面由 `Recipe::for_subagent`（`background_worker` / `readonly_auditor`）
+                // 与单调收紧后的 `ExecutionPolicy` 统一决定，不再叠加冗余 `ToolSurfacePolicy`。
                 harness_mode: Some(pony_protocol::harness_mode::HarnessMode::Standard),
             },
         );
-        sink.into_turn_result(prompt_copy)
+        Ok(sink.into_turn_result(prompt_copy))
     })) {
-        Ok(turn_result) => Ok(turn_result),
+        Ok(result) => result,
         Err(_) => Err("subagent_engine_panicked".to_string()),
-    }
-}
-
-fn build_subagent_tool_surface_policy(
-    request: &SubagentRunRequest<'_>,
-    effective_write_scopes: Option<&[String]>,
-) -> crate::agent::runtime::ToolSurfacePolicy {
-    let mut denied: Vec<String> = match request.denied_tools {
-        Some(items) => items.to_vec(),
-        None => DEFAULT_SUBAGENT_DENIED_TOOLS.iter().map(|name| (*name).to_string()).collect(),
-    };
-    let mut allowed = request.allowed_tools.map(<[String]>::to_vec);
-    if let Some(preset) = request.role_preset {
-        let preset_policy = pony_tools::governed_executor::SessionToolPolicy::from_preset(preset);
-        for item in preset_policy.denied_tools {
-            if !denied.iter().any(|d| d.eq_ignore_ascii_case(&item)) {
-                denied.push(item);
-            }
-        }
-        if allowed.is_none() {
-            allowed = preset_policy.allowed_tools;
-        }
-    }
-    if effective_write_scopes.is_some() && !denied.iter().any(|item| item == "job_start") {
-        denied.push("job_start".to_string());
-    }
-    if effective_write_scopes == Some(&[]) {
-        for ro_denied in ["workspace_write_file", "workspace_edit_file", "workspace_run_command", "job_start"] {
-            if !denied.iter().any(|item| item == ro_denied) { denied.push(ro_denied.to_string()); }
-        }
-    }
-    crate::agent::runtime::ToolSurfacePolicy {
-        allowed_tools: allowed,
-        denied_tools: denied,
     }
 }
 
@@ -2456,20 +2425,51 @@ mod tests {
     }
 
     #[test]
-    fn build_subagent_tool_surface_policy_merges_role_preset_denies() {
-        let mut req = SubagentRunRequest::new("audit", 5_000);
-        req.role_preset = Some(pony_tools::governed_executor::SessionRolePreset::BackgroundWorker);
-        let policy = build_subagent_tool_surface_policy(&req, None);
-        assert!(!policy.is_allowed("ask_user"));
-        assert!(!policy.is_allowed("Ask"));
-        assert!(!policy.is_allowed("subagent"));
-        assert!(policy.is_allowed("workspace_read_file"));
+    fn subagent_role_presets_assemble_via_standard_recipes_and_narrow_monotonically() {
+        use pony_protocol::execution_policy::{ExecutionPolicy, PermissionProfile};
 
+        // 1. BackgroundWorker -> Recipe::background_worker
+        let mut req = SubagentRunRequest::new("work", 5_000);
+        req.role_preset = Some(pony_tools::governed_executor::SessionRolePreset::BackgroundWorker);
+        let worker_policy = derive_child_execution_policy(&req, Some(&["src/".to_string()]), None, None);
+        let worker_recipe = crate::agent::recipes::Recipe::for_subagent(req.role_preset, &worker_policy);
+        assert_eq!(worker_recipe.id, "background_worker");
+        assert!(worker_policy.disallowed_tools.iter().any(|p| p.matches("job_start", "job_start", "builtin.job_start")));
+        let worker_rt = AgentRuntimeBuilder::new()
+            .recipe_with_policy(worker_recipe, worker_policy)
+            .expect("assemble background_worker")
+            .build();
+        let worker_caps = worker_rt.assembled_capabilities().expect("worker capabilities");
+        for excluded in ["ask_user", "echo_input", "plan_control", "subagent", "spawn_teammate", "acp_delegate"] {
+            assert!(!worker_caps.active_primitives.contains(excluded), "background_worker must exclude {excluded}");
+        }
+        assert!(worker_caps.active_primitives.contains("workspace_read_file"));
+        assert!(worker_caps.active_primitives.contains("workspace_write_file"));
+
+        // 2. ReadOnlyAuditor -> Recipe::readonly_auditor
         req.role_preset = Some(pony_tools::governed_executor::SessionRolePreset::ReadOnlyAuditor);
-        let ro_policy = build_subagent_tool_surface_policy(&req, None);
-        assert!(!ro_policy.is_allowed("workspace_write_file"));
-        assert!(!ro_policy.is_allowed("workspace_run_command"));
-        assert!(ro_policy.is_allowed("workspace_read_file"));
+        let ro_policy = derive_child_execution_policy(&req, None, None, None);
+        let ro_recipe = crate::agent::recipes::Recipe::for_subagent(req.role_preset, &ro_policy);
+        assert_eq!(ro_recipe.id, "readonly_auditor");
+        let ro_rt = AgentRuntimeBuilder::new()
+            .recipe_with_policy(ro_recipe, ro_policy)
+            .expect("assemble readonly_auditor")
+            .build();
+        let ro_caps = ro_rt.assembled_capabilities().expect("ro capabilities");
+        for excluded in ["workspace_write_file", "workspace_edit_file", "workspace_run_command", "job_start", "ask_user", "subagent"] {
+            assert!(!ro_caps.active_primitives.contains(excluded), "readonly_auditor must exclude {excluded}");
+        }
+        assert!(ro_caps.active_primitives.contains("workspace_read_file"));
+
+        // 3. BackgroundWorker under ReadOnly parent narrows to readonly_auditor
+        let ro_parent = ExecutionPolicy::non_interactive(PermissionProfile::ReadOnly);
+        let mut escalated = SubagentRunRequest::new("escalate", 5_000);
+        escalated.role_preset = Some(pony_tools::governed_executor::SessionRolePreset::BackgroundWorker);
+        escalated.parent_execution_policy = Some(&ro_parent);
+        let narrowed_policy = derive_child_execution_policy(&escalated, None, None, None);
+        assert_eq!(narrowed_policy.profile, PermissionProfile::ReadOnly);
+        let narrowed_recipe = crate::agent::recipes::Recipe::for_subagent(escalated.role_preset, &narrowed_policy);
+        assert_eq!(narrowed_recipe.id, "readonly_auditor");
     }
 
     #[test]
@@ -2881,11 +2881,13 @@ pub fn derive_child_execution_policy(
         .denied_tools
         .map(|items| items.iter().map(ToolSpecPattern::tool_name).collect())
         .unwrap_or_default();
-    if let Some(preset) = request.role_preset {
-        let preset_policy = pony_tools::governed_executor::SessionToolPolicy::from_preset(preset);
-        for item in preset_policy.denied_tools {
-            disallowed_tools.push(ToolSpecPattern::tool_name(item));
-        }
+    // 写作用域受限时禁止通过后台作业（`job_start`）绕过写入范围约束。
+    if effective_write_scopes.is_some()
+        && !disallowed_tools
+            .iter()
+            .any(|p| p.matches("job_start", "job_start", "builtin.job_start"))
+    {
+        disallowed_tools.push(ToolSpecPattern::tool_name("job_start"));
     }
 
     let allowed_tools = request
