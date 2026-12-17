@@ -52,6 +52,7 @@ mod types;
 pub mod repair;
 // Phase 2：统一事件投影引擎（NativeTranscriptProjectionState + derive_session_projections）。
 pub mod event_projection;
+pub mod log_migrate_v2;
 pub mod interrupted_turn;
 pub mod usage;
 pub mod workspace_snapshot;
