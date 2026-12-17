@@ -287,7 +287,7 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                 text,
                 attachments,
                 turn_id,
-                ..
+                role,
             } => {
                 state.pending = Some(PendingTurnArtifacts::begin(turn_id));
                 // 空文本（含纯空白）不入历史：空历史项会污染下一轮 carry，且下游按
@@ -296,7 +296,7 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                     state.messages.push((
                         seq,
                         TurnHistoryMessage {
-                            role: "user".to_string(),
+                            role: role.clone().unwrap_or_else(|| "user".to_string()),
                             content: text.clone(),
                             attachments: attachments.clone(),
                             turn_id: Some(turn_id.clone()),
@@ -435,7 +435,7 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                 }
                 // turn/end → 标记最后一条 assistant 消息状态（design.md:29）。
                 if let Some((_, last)) = state.messages.last_mut() {
-                    if last.role == "assistant" {
+                    if last.role == "assistant" && last.turn_id.as_deref() == Some(turn_id.as_str()) {
                         last.status = Some(match reason {
                             TurnEndReason::Completed => crate::session::MessageStatus::Done,
                             _ => crate::session::MessageStatus::Error,

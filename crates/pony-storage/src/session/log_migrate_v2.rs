@@ -1,39 +1,36 @@
-//! Phase 3：单轨 `TurnEvent` 日志真源的 v1 → v2 迁移与兼容桥。
+//! Phase 3：单轨 `TurnEvent` 投影的存量历史合成与兼容桥。
 //!
-//! 职责边界：
-//! - 判定某段 `TurnEvent` 流是否仍停留在 v1（缺少 `UserMessage.role` / `AssistantMessage.tool_calls` 等
-//!   Phase 1 新增的完整保真字段，或存量会话完全没有事件流）；
-//! - 仅在存量会话**完全没有**原始过程事件流时，将既有 `SessionState.history` 幂等合成规范化的
-//!   v2 `TurnEvent` 序列（绝不覆盖真实的过程事件流）；
-//! - 为 Phase 4 清理双轨冗余快照命令提供可验证的等价回归基线。
+//! 与 [`super::log_migrate`] 的分工：
+//! - `log_migrate` 负责将旧 blob `SessionState` 合成为 `PersistCommand` 日志流（含 provenance 与 parity 校验）；
+//! - 本模块负责在**完全没有**原始 `TurnEvent` 流的存量会话上，将 `SessionState.history` 确定性地
+//!   合成为规范化 `TurnEvent` 序列（继续遵循唯一权威的 `pony_protocol::turn_event::EVENT_SCHEMA_VERSION`）。
+//! - 对于非空旧事件流（例如缺省 `UserMessage.role: None`），读路径通过
+//!   `role.as_deref().unwrap_or("user")` 直接兼容，**绝不重写**既有过程事件流。
 
-use pony_protocol::session_types::{SessionState, TurnHistoryMessage, MessageStatus};
+use pony_protocol::session_types::{MessageStatus, SessionState, TurnHistoryMessage};
 use pony_protocol::turn_event::{TurnEndReason, TurnEvent};
 
-/// Phase 1/2/3 单轨事件流真源的 schema 版本号。
-pub const SESSION_EVENT_SCHEMA_V2: u32 = 2;
-
-/// 判定一段事件流是否为旧版 v1 形态（需要兼容路径兜底或按需补齐）。
+/// 判断某个会话是否需要从 `SessionState.history` 合成事件流。
 ///
-/// - 空事件流视为无事件（需配合 `SessionState.history` 判断是否需要合成迁移）；
-/// - 非空事件流中若任意 `UserMessage` 缺省 `role`，视为 v1 写入产物。
-pub fn is_legacy_v1_event_stream(events: &[(u64, String, TurnEvent)]) -> bool {
-    if events.is_empty() {
-        return true;
-    }
-    events.iter().any(|(_, _, event)| match event {
-        TurnEvent::UserMessage { role, .. } => role.is_none(),
-        _ => false,
-    })
+/// 仅当 `events` 为空且 `history` 非空时返回 `true`；非空事件流（包括缺省 `role: None` 的
+/// 旧版 `UserMessage`）保持原样，由读路径兼容处理。
+pub fn needs_history_synthesis(
+    events: &[(u64, String, TurnEvent)],
+    history: &[TurnHistoryMessage],
+) -> bool {
+    events.is_empty() && !history.is_empty()
 }
 
-/// 将旧版 `SessionState.history` 确定性地合成为规范化的 v2 `TurnEvent` 序列。
+/// 将旧版 `SessionState.history` 确定性地合成为规范化 `TurnEvent` 序列。
 ///
 /// 设计约束：
-/// 1. 严格单调递增 `seq`（0-based）；
-/// 2. 所有用户/宿主消息显式写入 `role: Some(...)`，确保与 `derive_session_projections` 往返无损；
+/// 1. 严格单调递增 `seq`（0-based，饱和自增）；
+/// 2. 所有非 `assistant` 消息显式写入 `role: Some(...)`，与 `HistoryProjectionState` /
+///    `NativeTranscriptProjectionState` 往返一致；
 /// 3. 每个打开的 `turn_id` 在切换或流尾自动补齐配对的 `TurnEnd`，不留下悬空轮次；
-/// 4. 纯函数、不读时钟、不访问磁盘或数据库。
+/// 4. 若同一 `turn_id` 内出现 `MessageStatus::Error` 的助手消息且其后仍有消息，立即用
+///    `TurnEnd(Error)` 闭合该错误消息，防止后续消息覆盖其错误状态；
+/// 5. 纯函数、不读时钟、不访问磁盘或数据库。
 pub fn synthesize_v2_events_from_history(
     history: &[TurnHistoryMessage],
     branch_id: &str,
@@ -42,6 +39,7 @@ pub fn synthesize_v2_events_from_history(
     let mut next_seq: u64 = 0;
     let mut open_turn: Option<(String, TurnEndReason)> = None;
     let mut synthetic_turn_idx: u64 = 0;
+    let mut force_split_next = false;
 
     let close_turn = |out: &mut Vec<(u64, String, TurnEvent)>,
                       next_seq: &mut u64,
@@ -64,15 +62,21 @@ pub fn synthesize_v2_events_from_history(
     };
 
     for msg in history {
-        let turn_id = msg.turn_id.clone().unwrap_or_else(|| {
-            if msg.role == "assistant" {
+        let mut turn_id = msg.turn_id.clone().unwrap_or_else(|| {
+            if msg.role == "assistant" && !force_split_next {
                 if let Some((ref current, _)) = open_turn {
                     return current.clone();
                 }
             }
-            synthetic_turn_idx += 1;
+            synthetic_turn_idx = synthetic_turn_idx.saturating_add(1);
             format!("migrated-turn-{synthetic_turn_idx}")
         });
+
+        if force_split_next {
+            synthetic_turn_idx = synthetic_turn_idx.saturating_add(1);
+            turn_id = format!("{turn_id}-cont-{synthetic_turn_idx}");
+            force_split_next = false;
+        }
 
         let switching_turn = open_turn
             .as_ref()
@@ -98,7 +102,6 @@ pub fn synthesize_v2_events_from_history(
                 _ => TurnEndReason::Completed,
             };
             // 迁移的是已落盘的历史消息，保持 interrupted = None，避免投影器将其视为流式中间态丢弃。
-            let interrupted = None;
             out.push((
                 next_seq,
                 branch_id.to_string(),
@@ -110,13 +113,17 @@ pub fn synthesize_v2_events_from_history(
                     usage: None,
                     chunk_missing: None,
                     tool_calls: Vec::new(),
-                    interrupted,
+                    interrupted: None,
                     protocol_replay_state: None,
                 },
             ));
             next_seq = next_seq.saturating_add(1);
             if let Some((_, ref mut cur_reason)) = open_turn {
-                *cur_reason = reason;
+                *cur_reason = reason.clone();
+            }
+            if matches!(reason, TurnEndReason::Error) {
+                close_turn(&mut out, &mut next_seq, open_turn.take());
+                force_split_next = true;
             }
         } else {
             out.push((
@@ -140,12 +147,12 @@ pub fn synthesize_v2_events_from_history(
 /// 幂等升级入口：
 /// - 若 `existing_events` **非空**，绝不覆盖原始过程事件流，返回 `None`；
 /// - 若 `state.history` 为空，无需合成，返回 `None`；
-/// - 否则使用活动分支（缺省 `"main"`）合成规范化 v2 `TurnEvent` 序列。
+/// - 否则使用活动分支（缺省 `"main"`）合成规范化 `TurnEvent` 序列。
 pub fn upgrade_legacy_v1_session_state(
     state: &SessionState,
     existing_events: &[(u64, String, TurnEvent)],
 ) -> Option<Vec<(u64, String, TurnEvent)>> {
-    if !existing_events.is_empty() || state.history.is_empty() {
+    if !needs_history_synthesis(existing_events, &state.history) {
         return None;
     }
     let branch_id = state
@@ -217,15 +224,13 @@ mod tests {
         ];
         let state = sample_state(history);
         let events = upgrade_legacy_v1_session_state(&state, &[]).expect("should synthesize");
-        assert!(!is_legacy_v1_event_stream(&events));
+        assert!(!needs_history_synthesis(&events, &state.history));
 
-        // 严格单调递增 seq 且保留分支标签。
         for (idx, (seq, branch, _)) in events.iter().enumerate() {
             assert_eq!(*seq, idx as u64);
             assert_eq!(branch, "main");
         }
 
-        // 往返 derive_session_projections 无合成闭合事件且角色/内容完全一致。
         let derived = derive_session_projections(&events);
         assert_eq!(derived.synthesized_closer_count, 0);
         assert_eq!(derived.history.len(), 2);
@@ -236,39 +241,82 @@ mod tests {
     }
 
     #[test]
-    fn never_overwrites_existing_process_events() {
+    fn preserves_host_role_on_round_trip() {
         let history = vec![TurnHistoryMessage {
+            role: "host".into(),
+            content: "resume now".into(),
+            turn_id: Some("t-host".into()),
+            ..Default::default()
+        }];
+        let events = synthesize_v2_events_from_history(&history, "main");
+        let derived = derive_session_projections(&events);
+        assert_eq!(derived.synthesized_closer_count, 0);
+        assert_eq!(derived.history.len(), 1);
+        assert_eq!(derived.history[0].role, "host");
+        assert_eq!(derived.history[0].content, "resume now");
+        assert_eq!(
+            derived.provider_native_transcript[0]
+                .get("role")
+                .and_then(|v| v.as_str()),
+            Some("host")
+        );
+    }
+
+    #[test]
+    fn preserves_error_status_when_followed_by_another_message_in_same_turn() {
+        let history = vec![
+            TurnHistoryMessage {
+                role: "user".into(),
+                content: "run".into(),
+                turn_id: Some("t1".into()),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "assistant".into(),
+                content: "boom".into(),
+                turn_id: Some("t1".into()),
+                status: Some(MessageStatus::Error),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "assistant".into(),
+                content: "recovered".into(),
+                turn_id: Some("t1".into()),
+                status: Some(MessageStatus::Done),
+                ..Default::default()
+            },
+        ];
+        let events = synthesize_v2_events_from_history(&history, "main");
+        let derived = derive_session_projections(&events);
+        assert_eq!(derived.synthesized_closer_count, 0);
+        assert_eq!(derived.history.len(), 3);
+        assert_eq!(derived.history[1].content, "boom");
+        assert_eq!(derived.history[1].status, Some(MessageStatus::Error));
+        assert_eq!(derived.history[2].content, "recovered");
+    }
+
+    #[test]
+    fn never_overwrites_existing_process_events_and_skips_empty_history() {
+        let empty = sample_state(Vec::new());
+        assert!(upgrade_legacy_v1_session_state(&empty, &[]).is_none());
+
+        let state = sample_state(vec![TurnHistoryMessage {
             role: "user".into(),
             content: "legacy".into(),
             turn_id: Some("t1".into()),
             ..Default::default()
-        }];
-        let state = sample_state(history);
+        }]);
         let existing = vec![(
             0,
             "main".into(),
             TurnEvent::UserMessage {
                 turn_id: "t1".into(),
                 text: "live".into(),
-                role: Some("user".into()),
-                attachments: Vec::new(),
-            },
-        )];
-        assert!(upgrade_legacy_v1_session_state(&state, &existing).is_none());
-    }
-
-    #[test]
-    fn detects_v1_event_stream_missing_user_role() {
-        let v1 = vec![(
-            0,
-            "main".into(),
-            TurnEvent::UserMessage {
-                turn_id: "t1".into(),
-                text: "hi".into(),
                 role: None,
                 attachments: Vec::new(),
             },
         )];
-        assert!(is_legacy_v1_event_stream(&v1));
+        assert!(!needs_history_synthesis(&existing, &state.history));
+        assert!(upgrade_legacy_v1_session_state(&state, &existing).is_none());
     }
 }
