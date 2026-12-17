@@ -1,0 +1,96 @@
+{
+  "schema_version": 2,
+  "verdict": "PASS",
+  "audited_scopes": [
+    ".dev-team/contract-matrix-wave-p4-install-and-windows-update.md",
+    "crates/pony-agent-core/src/agent/updater.rs",
+    "crates/pony-agent-core/tests/updater_replace_suite.rs",
+    "crates/pony-agent-core/tests/updater_recovery_suite.rs",
+    "crates/pony-tui/src/tui/cli_commands.rs",
+    "crates/pony-tui/tests/p4_update_help_contract.rs",
+    "crates/pony-tui/tests/p4_install_docs_contract.rs",
+    "scripts/install.sh",
+    "scripts/install.ps1",
+    "scripts/install-script.spec.sh",
+    "scripts/install-script-adversarial.spec.sh",
+    "scripts/check-ps1-portability.sh",
+    "scripts/check-env-registry.mjs",
+    "package.json",
+    ".github/workflows/ci.yml",
+    ".github/workflows/ponygo-governance.yml",
+    "README.md",
+    "docs/architecture/system-design.md",
+    "docs/contracts/env-vars.json",
+    ".agents/notes/implemented/feature/2026-12-17-windows-cli-self-update-and-install-scripts.md",
+    ".agents/notes/implemented/feature/2026-11-07-cli-self-update.md"
+  ],
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "l3-p4-4way+recheck-20261217",
+    "fresh_context": true
+  },
+  "executed_by": "l3-p4-4way+recheck-20261217",
+  "reviewed_commit": "08879235",
+  "attestation": {
+    "self_signed": false,
+    "note": "wave-p4（C 级）4 路独立只读审查：L3a（updater 崩溃安全/回滚/Windows 策略）首轮 FAIL（回滚失败吞错+最后备份风险）→ FIX-1 修复后复验 PASS；L3b（安装脚本安全/ps1 可移植）PASS（ADVISORY）；L3c（CI/测试/治理）首轮 FAIL（L2-AT 未接线、蓝图仍写 helper、env 扫描缺 .ps1）→ FIX-2/3 + Lead 裁决（governance 接入两个 selftest、env 扫描 .ps1、蓝图改两段式、README 修正）后复验：三项均解除、剩余 CI 接线 BLOCKING 已由 Lead 接入 ponygo-governance.yml 解除；L3-P（生产就绪六问/NFR）PASS（安装脚本按一次性 CLI 结构性 N/A，ADVISORY 已修 TimeoutSec 300/wget 超时/ps1 清理）。Lead Join Barrier 独立复跑：install-script.spec PASS、install-script-adversarial PASS(135/135)、updater_replace_suite 10/10、updater_recovery_suite 7/7、updater lib 17/17、p4 tui 1+4、cli_self_update 19/19、nextest p-cli+p-tui 1091/1091、contract:cli、adr:check、version:check、portable:ps1+selftest、env:check+selftest、size:check、root:allowlist、secrets:check:all、verify:gate:selftest、actions:policy:selftest、ci:win-guard:check、rust:lint 2945/2945(新增 0)、cargo:check:release、YAML 解析、dev-docs-lint 全 exit 0；audit-diff --base 800c636d：无越界实现、收口点完整（OK）。已知限制：Windows cfg(windows) 分支与 PowerShell 实机无法在 Linux dev 服务器运行，以 PR verify-win（新增 updater_replace_suite 实跑 + install.ps1 本地 HTTP 夹具冒烟）为最终证据。"
+  },
+  "findings": [
+    {
+      "file": "crates/pony-agent-core/src/agent/updater.rs",
+      "line": 957,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：protect_manual_recovery_backup 改名失败时返回原 .old-<pid> 路径但文案仍写已移出清理范围；已在契约 v3 登记，后续可在消息上区分（不阻塞：此时错误消息仍给出真实保留路径）。",
+      "counterexample_cmd": "sed -n '945,975p' crates/pony-agent-core/src/agent/updater.rs"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/updater.rs",
+      "line": 963,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：回滚失败统一包装为 UpdateError::Io，NotWritable 分类丢失（退出码同为 4）；登记后续按 rollback_error 保留类别。",
+      "counterexample_cmd": "sed -n '945,975p' crates/pony-agent-core/src/agent/updater.rs"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/updater.rs",
+      "line": 937,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：首次安装（无旧二进制）回验失败时未清理未验证的新件，可能阻挡下次安装；登记后续处理。",
+      "counterexample_cmd": "sed -n '920,945p' crates/pony-agent-core/src/agent/updater.rs"
+    },
+    {
+      "file": "scripts/install-script-adversarial.spec.sh",
+      "line": 517,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：对抗 spec 只断言 install-script:selftest 接线，未断言自身 install-script-adversarial:selftest；已由 Lead 在 package.json 与 ponygo-governance.yml 双处接线并复跑通过，后续补断言。",
+      "counterexample_cmd": "grep -n install-script-adversarial package.json .github/workflows/ponygo-governance.yml"
+    },
+    {
+      "file": "scripts/check-env-registry.spec.mjs",
+      "line": 1,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：env 扫描面新增 .ps1 后缺针对 .ps1 的负样本；env:check/env:selftest 已通过，登记后续补负样本。",
+      "counterexample_cmd": "grep -n SCAN_EXTS scripts/check-env-registry.mjs"
+    },
+    {
+      "file": "README.md",
+      "line": 46,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：Windows PATH 提示同时写同步当前会话与重开终端，轻微冗余；不违反冻结契约测试。",
+      "counterexample_cmd": "sed -n '40,50p' README.md"
+    },
+    {
+      "file": "scripts/install.ps1",
+      "line": 1,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：Windows 实机执行与 cfg(windows) 分支无法在 Linux dev 服务器验证，靠 PR verify-win（新增两步）复核；契约/ADR/收据均诚实登记，不宣称本机实测。",
+      "counterexample_cmd": "grep -n 'updater_replace_suite\\|install.ps1 fixture\\|P4 install.ps1' .github/workflows/ci.yml"
+    }
+  ]
+}

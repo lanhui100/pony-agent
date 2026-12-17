@@ -200,7 +200,7 @@
       "members": [
         "P4:B1797495326730"
       ],
-      "status": "in_progress",
+      "status": "completed",
       "depends_on": [
         "wave-p1",
         "wave-p3"
@@ -233,7 +233,37 @@
       "observability": {
         "applicable": true,
         "reason": "install.sh/ps1 新增一次性网络下载（外部 IO）；不接入运行时 tracing/metrics/logs（N-A 结构性理由：用户态安装脚本，非常驻进程；不伪造 metrics）；收口跑 audit-diff/check-declaration，WARN 列明；如需改 docs/observability.yaml 提交带 [decl-change-approved]"
-      }
+      },
+      "green_commit": "08879235",
+      "red_commit": "d7bffc18",
+      "protocol_commit": "f9058837",
+      "join_barrier": {
+        "status": "passed",
+        "green_commit": "08879235",
+        "receipt": ".dev-team/review-join-p4.json",
+        "review_verdict": "PASS",
+        "reviews": [
+          "L3a FAIL→FIX-1→复验PASS",
+          "L3b PASS",
+          "L3c FAIL→FIX-2/3+Lead裁决→解除",
+          "L3-P PASS"
+        ],
+        "gates_summary": "install-script.spec PASS; install-script-adversarial 135/135; updater_replace_suite 10/10; updater_recovery_suite 7/7; updater lib 17/17; p4 tui 1+4; cli_self_update 19/19; nextest p-cli+p-tui 1091/1091; contract:cli; adr:check; version:check; portable:ps1+selftest; env:check+selftest; size:check; root:allowlist; secrets; verify:gate:selftest; actions:policy:selftest; ci:win-guard:check; rust:lint 2945/2945; cargo:check:release; YAML; dev-docs-lint 全 exit 0; audit-diff OK"
+      },
+      "nfr_report": "docs/release/evidence/wave-p4-install-and-update/nfr-report.md",
+      "backlog_resolve": {
+        "id": "B1797495326730",
+        "status": "done",
+        "evidence_commit": "08879235"
+      },
+      "incidents": [
+        "子代理误执行 git checkout main 导致红相测试一度提交到本地 main；已 cherry-pick 回特性分支并将本地 main 复位到 origin/main（未推送任何错误提交）。教训：派发子代理必须显式禁止 git checkout/reset/commit/push。"
+      ],
+      "known_limits": [
+        "Windows cfg(windows) 分支与 PowerShell 实机未在 Linux dev 服务器验证，靠 PR verify-win 两步复核",
+        "Windows 未签名 SmartScreen 已知"
+      ],
+      "advisories_accepted": 7
     },
     "wave-p5": {
       "members": [
@@ -262,7 +292,7 @@
       "wave-p2",
       "wave-p3"
     ],
-    "next": "wave-p4: Test Agent 红相验收 + L2-AT 对抗测试（test-agent-p4 + l2at subagent）",
+    "next": "wave-p5: 退役 ponycli 兼容壳（B1797495326833）——迁移 pr-review/audit/测试夹具/install-cli.mjs 对 ponycli 的依赖，删除 [[bin]] ponycli 与薄壳 main.rs，清理契约测试/门禁/文档引用",
     "p1_review_receipt": ".dev-team/review-join-p1.json",
     "p1_nfr_report": "docs/release/evidence/wave-p1-single-binary-pony/nfr-report.md"
   }
