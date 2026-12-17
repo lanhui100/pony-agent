@@ -5,6 +5,7 @@
 //! 不再用 `#[path = "../src/bin/cli.rs"]` 触发 bin-as-module 死代码掩蔽。
 
 pub mod acp_server;
+pub mod entry;
 pub mod format_text;
 pub mod headless_json;
 pub mod http_server;

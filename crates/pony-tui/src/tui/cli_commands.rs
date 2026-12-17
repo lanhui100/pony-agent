@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use crate::tui::{is_newer_semver, run_tui, run_tui_demo_ask};
 
 /// wave-34：非交互 CLI 入口。
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
     RunTui,
     /// `pony resume [<session-id>]`：恢复指定会话；`None` = 恢复最近一次会话。
@@ -89,6 +89,23 @@ pub fn parse_cli_action(args: &[String]) -> CliAction {
         a if a.starts_with('-') => CliAction::Invalid(a.to_string()),
         _ => CliAction::RunTui,
     }
+}
+
+/// 入口路由结果（纯契约面，见 `.dev-team/contract-matrix-single-binary-pony.md` C1/C2）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryRoute {
+    /// 无参数：进入交互 TUI。
+    Tui,
+    /// 首参数命中既有 TUI 动作集合：走既有 TUI 动作分发。
+    TuiAction(CliAction),
+    /// 其余任何非空参数：委托 `pony_cli::entry::run`。
+    Cli,
+}
+
+/// 入口路由纯函数（契约 C2；实现由 Executor 完成）。
+pub fn route_args(args: &[String]) -> EntryRoute {
+    let _ = args;
+    unimplemented!("route_args 契约空桩：由 Executor 按契约矩阵 C2 实现")
 }
 
 /// `pony resume [<id>]` 的解析结果。
