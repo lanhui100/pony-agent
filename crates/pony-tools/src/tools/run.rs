@@ -755,6 +755,9 @@ fn split_shell_command_segments(input: &str) -> Vec<Vec<String>> {
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
+    // 记录命令替换（`$(...)` / `` `...` ``）嵌套前的外层双引号状态，
+    // 保证双引号内的 `"$(rm -rf ...)"` 与 ``"`rm -rf ...`"`` 在内部按未引用态正常分词。
+    let mut cmdsub_stack: Vec<(char, bool)> = Vec::new();
 
     let flush_token = |token: &mut String, segment: &mut Vec<String>| {
         if !token.is_empty() {
@@ -787,21 +790,38 @@ fn split_shell_command_segments(input: &str) -> Vec<Vec<String>> {
             in_double = !in_double;
             continue;
         }
-        // 双引号内和未引用态均允许命令替换 `$(...)` 与反引号，拆成独立子段以免绕过安全校验
         if !in_single {
             if ch == '$' && chars.peek() == Some(&'(') {
                 chars.next();
                 flush_token(&mut current_token, &mut current_segment);
                 flush_segment(&mut current_segment, &mut segments);
+                cmdsub_stack.push((')', in_double));
+                in_double = false;
                 continue;
             }
             if ch == '`' {
                 flush_token(&mut current_token, &mut current_segment);
                 flush_segment(&mut current_segment, &mut segments);
+                if cmdsub_stack.last().is_some_and(|(close, _)| *close == '`') {
+                    if let Some((_, prev_double)) = cmdsub_stack.pop() {
+                        in_double = prev_double;
+                    }
+                } else {
+                    cmdsub_stack.push(('`', in_double));
+                    in_double = false;
+                }
                 continue;
             }
         }
         if !in_single && !in_double {
+            if ch == ')' && cmdsub_stack.last().is_some_and(|(close, _)| *close == ')') {
+                flush_token(&mut current_token, &mut current_segment);
+                flush_segment(&mut current_segment, &mut segments);
+                if let Some((_, prev_double)) = cmdsub_stack.pop() {
+                    in_double = prev_double;
+                }
+                continue;
+            }
             if matches!(ch, ';' | '|' | '&' | '\n' | '\r' | '(' | ')' | '{' | '}') {
                 flush_token(&mut current_token, &mut current_segment);
                 flush_segment(&mut current_segment, &mut segments);

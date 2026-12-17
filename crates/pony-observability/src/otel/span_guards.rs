@@ -171,9 +171,6 @@ pub struct LlmSpanGuard {
 }
 
 impl LlmSpanGuard {
-    /// 记录响应侧 token 用量（`None` 表示缺失 → 不输出该键）。
-    ///
-    /// wave-53 C2：任一分量非 `None` 即视为「记录过 usage」，供 `pony.cost.priced` 三态判定。
     /// 覆盖本次 span 实际服务模型名（failover 换手重写模型时保持 OTel/Langfuse 归因一致）。
     pub fn record_served_model(&mut self, model: &str) {
         let trimmed = model.trim();
@@ -189,6 +186,9 @@ impl LlmSpanGuard {
         }
     }
 
+    /// 记录响应侧 token 用量（`None` 表示缺失 → 不输出该键）。
+    ///
+    /// wave-53 C2：任一分量非 `None` 即视为「记录过 usage」，供 `pony.cost.priced` 三态判定。
     pub fn record_usage(&mut self, input_tokens: Option<u64>, output_tokens: Option<u64>) {
         self.input_tokens = input_tokens;
         self.output_tokens = output_tokens;

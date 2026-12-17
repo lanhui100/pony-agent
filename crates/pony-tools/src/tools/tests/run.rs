@@ -870,6 +870,9 @@ fn run_command_denies_recursive_force_rm_across_segments_and_flag_forms() {
         "(rm /tmp/demo --recursive --force)",
         "r\\m -rf /tmp/demo",
         "rm --recur\\sive --force /tmp/demo",
+        "echo \"$(rm -rf /tmp/demo)\"",
+        "x=\"$(rm -rf /tmp/demo)\"",
+        "echo \"`rm -rf /tmp/demo`\"",
     ];
 
     for cmd in dangerous_commands {
