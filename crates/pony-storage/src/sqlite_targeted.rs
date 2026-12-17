@@ -247,6 +247,9 @@ impl SqliteSessionBackend {
         // `tui_overlay_cancel_acceptance::j1_resume_summary_prefers_description_*`。
         let mut state = sessions.remove(session_id);
         if let Some(state) = state.as_mut() {
+            if let Ok(events) = self.load_turn_events_checked(session_id, None) {
+                let _ = crate::session::event_projection::merge_open_turn_projections_from_events(state, &events);
+            }
             if state.turn_trace_history.is_empty() {
                 let table_traces = self.load_session_trace_table(session_id);
                 if !table_traces.is_empty() {

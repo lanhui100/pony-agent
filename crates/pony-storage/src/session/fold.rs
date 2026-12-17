@@ -984,12 +984,14 @@ impl Folder {
 
         // 先取走 cursor（`state()` 借 `self` 期间不能再动其它字段）再填会话级水位。
         let cursor = self.cursor.take();
+        let event_records = std::mem::take(&mut self.event_records);
         let state = self.state();
         state.conversation_id = session_id.clone();
         state.history = history;
         state.turn_trace_history = turn_trace_history;
         state.history_nodes = nodes;
         state.history_branches = branches;
+        crate::session::event_projection::apply_folded_event_projections(state, &event_records);
         if let Some(mut cursor) = cursor {
             // 索引侧 cursor 行的 `session_id` 取自行键，不信任存储值；fold 同口径。
             cursor.session_id = session_id.clone();
@@ -1001,7 +1003,7 @@ impl Folder {
             state: self.state.take().expect("state initialized above"),
             deleted: self.deleted,
             event_rows: self.event_rows,
-            event_records: self.event_records,
+            event_records,
         })
     }
 }

@@ -2720,6 +2720,11 @@ impl SessionBackend for SqliteSessionBackend {
             let covered = std::collections::HashSet::new();
             self.fill_index_only_rows_from_index_projection(&mut store.sessions, &covered);
             self.rebuild_history_from_turn_events_when_projection_empty(&mut store.sessions);
+            for (sid, s) in store.sessions.iter_mut() {
+                if let Ok(ev) = self.load_turn_events_checked(sid, None) {
+                    let _ = crate::session::event_projection::merge_open_turn_projections_from_events(s, &ev);
+                }
+            }
             return Some(store);
         }
         let outcome = crate::session::fold::merge_log_truth_into_sessions(

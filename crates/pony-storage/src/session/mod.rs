@@ -48,6 +48,10 @@ pub mod host_resume;
 mod host_resume_tests;
 mod types;
 // 中断/失败轮次的闭合真值（补齐优先于截断；事故 pa_01a1ce16）：纯函数出口。
+// Phase 2：中断轮次自愈闭合器（对齐 DSH interruptedTurnClosers）。
+pub mod repair;
+// Phase 2：统一事件投影引擎（NativeTranscriptProjectionState + derive_session_projections）。
+pub mod event_projection;
 pub mod interrupted_turn;
 pub mod usage;
 pub mod workspace_snapshot;
