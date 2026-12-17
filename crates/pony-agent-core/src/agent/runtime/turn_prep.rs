@@ -1607,13 +1607,28 @@ fn ask_injection_wire_tool_name(raw: &str) -> String {
 
 /// Phase-4 P0 (design.md Decision 5): seed a consumed Ask resume injection into the provider
 /// request as a completed assistant tool-call + terminal tool-result pair, inserted immediately
-/// before the current user message. The model sees the host's answer keyed to the original
-/// tool-call id and continues, instead of a fresh user turn.
+/// before the current user message. The model sees the host's answer keyed to that tool-call id
+/// and continues, instead of a fresh user turn.
+///
+/// 若 `injection.call_id` 已出现在历史 native_messages 中（典型：Ask 挂起前的 pending 调用
+/// 仍在 `provider_native_transcript` 里），必须为新注入的合成 pair 派生唯一 id——复用同一 id
+/// 会让历史出现两个同 id 的 assistant `tool_calls`，严格 OpenAI 兼容上游（如 gemini-app2api）
+/// 会以 400 `INVALID_TOOL_CALL` 拒绝整轮请求。
 fn inject_ask_resume_into_planning_request(
     provider: &ProviderManager,
     injection: &GraphAskResumeInjection,
     request: &mut ProviderRequest,
 ) -> (Value, Value) {
+    // 若原请求 native_messages 为空（非 native_tool_flow 或首轮恢复），先从 request.input
+    // 物化完整上下文（system + history + User_N + reminder），再插入 Ask 问答对，
+    // 防止 provider/mod.rs 因 native_messages 非空而丢弃整个 request.input。
+    if request.native_messages.is_empty() && !request.input.is_empty() {
+        request.native_messages =
+            crate::agent::turn_prompt_content::native_messages_from_provider_input(
+                &request.input,
+            );
+    }
+
     // **出线缆前的最后一跳归一化（防线，不是唯一防线）**：注入对象的源头已在
     // `build_session_injection` 落模型可见名，但已落盘的注入（跨版本升级、崩溃恢复、
     // `sweep_unlanded_answer_landings` 重建）可能带着历史脏名（例如描述符 id
@@ -1622,8 +1637,9 @@ fn inject_ask_resume_into_planning_request(
     // `INVALID_TOOL_CALL` 拒绝整轮请求。因此在这里用单点真源收敛一次（含 `builtin:` 前缀
     // 剥离，见 `ask_injection_wire_tool_name`）；外部/动态工具名原样透传。
     let tool_name = ask_injection_wire_tool_name(&injection.tool_name);
+    let call_id = unique_ask_resume_call_id(&injection.call_id, &request.native_messages);
     let tool_call = ToolCall {
-        call_id: Some(injection.call_id.clone()),
+        call_id: Some(call_id),
         name: tool_name.clone(),
         arguments: injection
             .assistant_transcript
@@ -1644,16 +1660,6 @@ fn inject_ask_resume_into_planning_request(
     let tool_result_message =
         provider_native_tool_result_message_for_protocol(protocol, &tool_call, &tool_result);
 
-    // 若原请求 native_messages 为空（非 native_tool_flow 或首轮恢复），先从 request.input
-    // 物化完整上下文（system + history + User_N + reminder），再插入 Ask 问答对，
-    // 防止 provider/mod.rs 因 native_messages 非空而丢弃整个 request.input。
-        if request.native_messages.is_empty() && !request.input.is_empty() {
-            request.native_messages =
-                crate::agent::turn_prompt_content::native_messages_from_provider_input(
-                    &request.input,
-                );
-        }
-
     let insert_at = request
         .native_messages
         .iter()
@@ -1668,6 +1674,34 @@ fn inject_ask_resume_into_planning_request(
         .native_messages
         .insert(insert_at + 1, tool_result_message.clone());
     (assistant_message, tool_result_message)
+}
+
+/// 为 Ask 恢复注入 pair 生成不与历史冲突的 call_id（见 `inject_ask_resume_into_planning_request`）。
+fn unique_ask_resume_call_id(base: &str, native_messages: &[Value]) -> String {
+    let mut used = std::collections::BTreeSet::new();
+    for message in native_messages {
+        if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+            for call in calls {
+                if let Some(id) = call.get("id").and_then(Value::as_str) {
+                    used.insert(id.to_string());
+                }
+            }
+        }
+        if let Some(id) = message.get("tool_call_id").and_then(Value::as_str) {
+            used.insert(id.to_string());
+        }
+    }
+    if !used.contains(base) {
+        return base.to_string();
+    }
+    let base: String = base.chars().take(240).collect();
+    for suffix in 1u32.. {
+        let candidate = format!("{base}_r{suffix}");
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("bounded suffix space cannot be exhausted")
 }
 
 fn is_native_user_message(message: &Value) -> bool {
@@ -1730,4 +1764,40 @@ fn execution_policy_allows_tool(
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod ask_resume_call_id_tests {
+    use super::unique_ask_resume_call_id;
+    use serde_json::json;
+
+    #[test]
+    fn reuses_call_id_when_absent_from_history() {
+        let messages = vec![json!({"role": "user", "content": "继续"})];
+        assert_eq!(unique_ask_resume_call_id("call_ask", &messages), "call_ask");
+    }
+
+    #[test]
+    fn derives_unique_call_id_when_history_already_contains_it() {
+        let messages = vec![
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"call_ask","type":"function","function":{"name":"Ask","arguments":"{}"}}]}),
+            json!({"role":"tool","tool_call_id":"call_ask","content":"{\"pending\":true}"}),
+        ];
+        assert_eq!(
+            unique_ask_resume_call_id("call_ask", &messages),
+            "call_ask_r1"
+        );
+    }
+
+    #[test]
+    fn skips_already_taken_suffixes() {
+        let messages = vec![
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"call_ask","type":"function","function":{"name":"Ask","arguments":"{}"}}]}),
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"call_ask_r1","type":"function","function":{"name":"Ask","arguments":"{}"}}]}),
+        ];
+        assert_eq!(
+            unique_ask_resume_call_id("call_ask", &messages),
+            "call_ask_r2"
+        );
+    }
 }

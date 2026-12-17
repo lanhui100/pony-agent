@@ -4,6 +4,7 @@ use super::{
 };
 use crate::config::{ProviderReasoningEffort, ResolvedProviderSelection, ThinkingParamPattern};
 use crate::tool_pruner::{split_head_tail, PruneBudget};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use pony_protocol::input::TurnInputImage;
 use pony_protocol::provider_types::{
     ProviderAuthType, ProviderMessage, ProviderProtocol, ProviderRequest, ProviderRole,
@@ -427,16 +428,77 @@ pub(super) fn normalize_openai_assistant_message(message: &Value) -> Value {
 }
 
 pub(super) fn normalize_openai_messages(messages: Vec<Value>) -> Vec<Value> {
+    let mut seen_call_ids = BTreeSet::new();
+    let mut pending_renames: HashMap<String, VecDeque<String>> = HashMap::new();
     messages
         .into_iter()
         .map(|message| {
-            if message.get("role").and_then(Value::as_str) == Some("assistant") {
-                normalize_openai_assistant_message(&message)
+            let role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if role == "assistant" {
+                let mut normalized = normalize_openai_assistant_message(&message);
+                if let Some(calls) = normalized
+                    .get_mut("tool_calls")
+                    .and_then(Value::as_array_mut)
+                {
+                    for call in calls.iter_mut() {
+                        let Some(original_id) = call
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                        else {
+                            continue;
+                        };
+                        if seen_call_ids.insert(original_id.clone()) {
+                            continue;
+                        }
+                        // 历史里同一 tool_call id 出现第二次：严格 OpenAI 兼容上游（如
+                        // gemini-app2api）会以 400 INVALID_TOOL_CALL 拒绝整轮请求。重写重复
+                        // 调用的 id，并登记队列让其后的 tool 结果同步改 key。
+                        let renamed = unique_tool_call_id(&original_id, &seen_call_ids);
+                        call["id"] = Value::String(renamed.clone());
+                        seen_call_ids.insert(renamed.clone());
+                        pending_renames
+                            .entry(original_id)
+                            .or_default()
+                            .push_back(renamed);
+                    }
+                }
+                normalized
+            } else if role == "tool" {
+                let mut message = message;
+                if let Some(original_id) = message
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                {
+                    if let Some(renamed) = pending_renames
+                        .get_mut(&original_id)
+                        .and_then(VecDeque::pop_front)
+                    {
+                        message["tool_call_id"] = Value::String(renamed);
+                    }
+                }
+                message
             } else {
                 message
             }
         })
         .collect()
+}
+
+/// 为重复的 `tool_call` id 生成唯一别名（保持原 id 前缀与字符合法性，≤256 字符）。
+fn unique_tool_call_id(base: &str, seen: &BTreeSet<String>) -> String {
+    let base: String = base.chars().take(240).collect();
+    for suffix in 1u32.. {
+        let candidate = format!("{base}_r{suffix}");
+        if !seen.contains(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!("bounded suffix space cannot be exhausted")
 }
 
 pub(super) fn extract_openai_message_text(message: &Value) -> Option<String> {

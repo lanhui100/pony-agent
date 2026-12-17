@@ -12,7 +12,7 @@ use crate::tui::{
     model_panel_item_at, now_epoch_ms, panic_payload_message, projection, require_turn_session_id,
     resolve_active_provider_id, resolve_context_window_tokens, resume_goal_rounds_after_host_answer,
     should_fold_error_detail, sync_pending_control_request, sync_tasks_from_store,
-    tui_goal_from_goal, user_facing_error_summary,
+    tui_goal_from_goal, UserFacingError,
 };
 
 use super::{EventLoopCtx, KeyFlow};
@@ -185,19 +185,18 @@ UiEvent::StreamFailed(err) => {
     // 语义澄清：本事件由 `emit_stream_failed` 在 provider 重试预算**终止之后**
     // 发出 ⇒ 此处是终态，不存在任何进行中的重试。历史实现曾在此伪造
     // 「重试中（1/5）」，既误导用户（永不恢复），又是硬编码的假进度。
-    let summary = user_facing_error_summary(&err);
+    // 唯一分类：状态行与消息区失败终态行共用同一 `UserFacingError` 枚举与其文案。
+    let error = UserFacingError::from_error(&err);
+    let summary = error.summary().to_string();
     let folded = should_fold_error_detail(&err);
     eprintln!("[pony-tui] turn failed detail (folded={folded}): {err}");
-    // 2026-11-14（用户裁决）：错误**只在状态消息里出现一次**。
-    // 旧实现同时写 `status_text`（状态行）与消息区 System 消息（同一句摘要），
-    // 用户看到两遍，且消息区那份被 `severity_style` 额外加粗 —— 警示色（DANGER）
-    // 本身已足够醒目，不再叠加字重。故此处只保留状态行这一处可见载体
-    // （`RuntimeMode::Failed(summary)` 由 `status_word_base` 原样呈现），
-    // 不再向消息区推重复的 System 消息。
+    // 状态机状态仍保留受控摘要（其他界面状态消费者可读）。
     ctx.state.status_text.clone_from(&summary);
     ctx.state.transition_runtime_mode(RuntimeMode::Failed(summary));
-    // B216：失败轮只给终态摘要（不显示耗时，避免被读成正常完成）。
-    ctx.state.push_settled_turn_summary(SettledTurnOutcome::Failed);
+    // 2026-12-17 用户裁决：消息区失败终态行必须给出具体原因——`错误：XXX`（`✘ ` 由
+    // System 消息渲染层按受控前缀补），不再只留无信息量的「本轮失败」；耗时仍不显示。
+    ctx.state
+        .push_settled_turn_summary(SettledTurnOutcome::Failed(error));
 }
 UiEvent::ModelsDiscovered { provider_id, ids } => {
     // 契约 F-J：视图变换收敛进 `apply_models_discovered`（幂等、可单测）；

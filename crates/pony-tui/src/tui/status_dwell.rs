@@ -16,6 +16,8 @@
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use super::UserFacingError;
+
 /// 普通状态词的最小驻留时长：短于一帧的工具态（如 30ms 的 read_file）也能被看见。
 pub const STATUS_DWELL_MS: u64 = 1200;
 
@@ -327,14 +329,14 @@ pub fn followup_phase_text(phase: &pony_agent_core::agent::retry::ProviderPhase)
 }
 
 /// B216：轮末过程摘要的终态口径。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SettledTurnOutcome {
     /// 正常完成（显示耗时）。
     Completed,
     /// 用户停止（只给终态，不显示耗时）。
     Cancelled,
-    /// 失败（只给终态，不显示耗时）。
-    Failed,
+    /// 失败（携带面向用户的错误枚举；只给终态，不显示耗时）。
+    Failed(UserFacingError),
 }
 
 /// B216：轮末「过程摘要」一行（**持久信息**，独立于进行中的状态行）。
@@ -358,7 +360,9 @@ pub fn settled_turn_summary(
             None => "本轮完成".to_string(),
         },
         SettledTurnOutcome::Cancelled => "本轮已停止".to_string(),
-        SettledTurnOutcome::Failed => "本轮失败".to_string(),
+        SettledTurnOutcome::Failed(error) => {
+            format!("{}{}", super::ERROR_SUMMARY_PREFIX, error.summary())
+        }
     };
     if tool_calls == 0 {
         head
@@ -604,7 +608,10 @@ mod settled_turn_summary_tests {
 
     #[test]
     fn cancelled_and_failed_hide_duration() {
-        for outcome in [SettledTurnOutcome::Cancelled, SettledTurnOutcome::Failed] {
+        for outcome in [
+            SettledTurnOutcome::Cancelled,
+            SettledTurnOutcome::Failed(UserFacingError::Generic),
+        ] {
             let line = settled_turn_summary(outcome, Some(1_013_009), 3);
             assert!(
                 !line.contains("用时") && !line.contains("16分"),
@@ -612,6 +619,21 @@ mod settled_turn_summary_tests {
             );
             assert!(line.contains('3'), "非完成轮仍要保留已执行工具数，实际 = {line:?}");
         }
+    }
+
+    #[test]
+    fn failed_summary_uses_user_facing_error_enum_text() {
+        let line = settled_turn_summary(
+            SettledTurnOutcome::Failed(UserFacingError::InvalidToolCall),
+            Some(1_000),
+            0,
+        );
+        assert!(line.starts_with("错误："), "失败摘要必须以受控前缀开头：{line:?}");
+        assert!(
+            line.contains("工具调用记录无效"),
+            "失败摘要必须带枚举映射后的具体文案：{line:?}"
+        );
+        assert!(!line.contains("本轮失败"), "不得退回旧的无信息量占位词：{line:?}");
     }
 
     #[test]

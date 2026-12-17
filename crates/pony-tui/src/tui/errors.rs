@@ -102,6 +102,15 @@ pub const ERROR_SUMMARY_RATE_LIMITED: &str = "上游限流/配额受限";
 pub const ERROR_SUMMARY_RATE_LIMITED_NO_WINDOW: &str =
     "上游限流/配额受限，恢复时间未知，请稍后重试。";
 
+/// 消息区错误行统一前缀（`✘ ` 由 System 消息渲染层自动补）。
+pub const ERROR_SUMMARY_PREFIX: &str = "错误：";
+
+/// 请求被上游明确拒绝（400 / invalid_request）时的兜底摘要。
+pub const ERROR_SUMMARY_BAD_REQUEST: &str = "上游拒绝了本轮请求，请稍后重试或新开会话。";
+
+/// 历史里的工具调用记录不合法（例如重复 call_id）时的定向摘要。
+pub const ERROR_SUMMARY_INVALID_TOOL_CALL: &str = "请求中的工具调用记录无效，请新开会话后重试。";
+
 /// PA-171 C5-S2：限流/配额命中时的可读摘要（含恢复时间）。
 ///
 /// 恢复时间与冷却窗口同源（`retry::rate_limit_recovery_hint`，唯一解析点）；
@@ -161,7 +170,13 @@ pub fn system_message_severity(content: &str) -> SystemMessageSeverity {
             | ERROR_SUMMARY_AUTH
             | ERROR_SUMMARY_RATE_LIMITED
             | ERROR_SUMMARY_RATE_LIMITED_NO_WINDOW
+            | ERROR_SUMMARY_BAD_REQUEST
+            | ERROR_SUMMARY_INVALID_TOOL_CALL
     ) {
+        return SystemMessageSeverity::Error;
+    }
+    // `错误：xxx` 是消息区失败终态行的受控前缀（`✘` 随后由渲染层补）。
+    if trimmed.starts_with(ERROR_SUMMARY_PREFIX) {
         return SystemMessageSeverity::Error;
     }
     // 结构化来源优先：凡文案由领域枚举生成（goal 停止族），直接取枚举严重级，
@@ -256,31 +271,77 @@ pub fn user_facing_error_summary(error: &str) -> String {
     user_facing_error_summary_at(error, now_unix_ms())
 }
 
-/// PA-171 C5-S1：注入 `now` 的同一摘要入口（时钟可注入，避免测试等待真实窗口）。
+/// 面向用户的终态错误类型：错误原文 → 受控摘要的唯一枚举映射。
 ///
-/// 判定顺序冻结：`auth` → 限流/配额（`retry::classify_error_class` ∈
-/// {`rate_limited`,`quota`}）→ `is_transient_provider_error` → 通用文案。
-/// 限流分支必须早于 transient：否则 429 会被折叠成「重试已用尽」（历史缺陷 F13）。
+/// 每个变体对应一类面向用户文案；`RateLimited` 携带按恢复窗口算出的完整摘要
+/// （恢复时间仍由 `retry::rate_limit_recovery_hint_at` 单一解析，不在枚举里二次解析）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserFacingError {
+    Auth,
+    RateLimited(String),
+    InvalidToolCall,
+    BadRequest,
+    Transient,
+    Generic,
+}
+
+impl UserFacingError {
+    /// 文本 → 枚举（唯一分类入口，使用当前时刻）。
+    pub fn from_error(error: &str) -> Self {
+        Self::from_error_at(error, now_unix_ms())
+    }
+
+    /// 注入 `now` 的分类入口（时钟可注入，避免测试等待真实窗口）。
+    ///
+    /// 判定顺序：`INVALID_TOOL_CALL` 定向识别（早于其它分支，防被通用 400 文案吞掉）→
+    /// `auth` → 限流/配额（`retry::classify_error_class` ∈ {`rate_limited`,`quota`}）→
+    /// `is_transient_provider_error` → `bad_request` → 通用。限流分支必须早于 transient：
+    /// 否则 429 会被折叠成「重试已用尽」（历史缺陷 F13）。
+    pub fn from_error_at(error: &str, now_unix_ms: u64) -> Self {
+        // 上游（如 gemini-app2api）在历史工具调用非法时以 400 INVALID_TOOL_CALL 拒绝请求；
+        // 该原因有独立可行动文案，不能被 generic 吞掉。
+        if error.to_ascii_lowercase().contains("invalid_tool_call") {
+            return Self::InvalidToolCall;
+        }
+        // L3-B BLOCKING：auth 只认**头部段**（`；响应正文` 之前）的词边界判据，禁止裸
+        // `contains` 扫全文——`429 … 耗时=4031ms` / `… 耗时=401ms` / 正文含 "api key"
+        // 都会被裸 contains 误判成凭据错误（真因是限流/配额）。
+        if pony_agent_core::agent::retry::is_auth_error(error) {
+            return Self::Auth;
+        }
+        let class = pony_agent_core::agent::retry::classify_error_class(error);
+        if matches!(class, "rate_limited" | "quota") {
+            // PA-172 §5（遗留 #6）：`now` 是**真参数**——恢复提示按真实时刻折算剩余窗口
+            // （历史缺陷：形参被 `let _ = now_unix_ms;` 丢弃，文案不随时刻收敛）。
+            return Self::RateLimited(rate_limited_error_summary_at(error, now_unix_ms));
+        }
+        if is_transient_provider_error(error) {
+            return Self::Transient;
+        }
+        if class == "bad_request" {
+            return Self::BadRequest;
+        }
+        Self::Generic
+    }
+
+    /// 面向用户的一句话摘要（状态行直接使用；消息区会加 [`ERROR_SUMMARY_PREFIX`]）。
+    pub fn summary(&self) -> &str {
+        match self {
+            Self::Auth => ERROR_SUMMARY_AUTH,
+            Self::RateLimited(summary) => summary,
+            Self::InvalidToolCall => ERROR_SUMMARY_INVALID_TOOL_CALL,
+            Self::BadRequest => ERROR_SUMMARY_BAD_REQUEST,
+            Self::Transient => ERROR_SUMMARY_TRANSIENT,
+            Self::Generic => ERROR_SUMMARY_GENERIC,
+        }
+    }
+}
+
+/// PA-171 C5-S1：注入 `now` 的同一摘要入口（时钟可注入，避免测试等待真实窗口）。
 pub fn user_facing_error_summary_at(error: &str, now_unix_ms: u64) -> String {
-    // L3-B BLOCKING：auth 只认**头部段**（`；响应正文` 之前）的词边界判据，禁止裸
-    // `contains` 扫全文——`429 … 耗时=4031ms` / `… 耗时=401ms` / 正文含 "api key"
-    // 都会被裸 contains 误判成凭据错误（真因是限流/配额）。
-    if pony_agent_core::agent::retry::is_auth_error(error) {
-        return ERROR_SUMMARY_AUTH.to_string();
-    }
-    if matches!(
-        pony_agent_core::agent::retry::classify_error_class(error),
-        "rate_limited" | "quota"
-    ) {
-        // PA-172 §5（遗留 #6）：`now` 是**真参数**——恢复提示按真实时刻折算剩余窗口
-        // （历史缺陷：形参被 `let _ = now_unix_ms;` 丢弃，文案不随时刻收敛）。
-        return rate_limited_error_summary_at(error, now_unix_ms);
-    }
-    if is_transient_provider_error(error) {
-        ERROR_SUMMARY_TRANSIENT.to_string()
-    } else {
-        ERROR_SUMMARY_GENERIC.to_string()
-    }
+    UserFacingError::from_error_at(error, now_unix_ms)
+        .summary()
+        .to_string()
 }
 
 /// C4：判定错误详情是否应默认折叠（终态错误 true；面向用户摘要 false）。
@@ -512,5 +573,61 @@ mod interrupted_record_status_tests {
         );
         let unknown: HistoryMessageKind = serde_json::from_str("\"some_future_kind\"").unwrap();
         assert_eq!(unknown, HistoryMessageKind::Interrupted);
+    }
+}
+
+#[cfg(test)]
+mod user_facing_error_tests {
+    use super::*;
+
+    const INVALID_TOOL_CALL_ERROR: &str = "provider 返回错误状态：400 Bad Request；耗时=3194ms；响应正文：{\"error\":{\"message\":\"All candidate upstream providers exhausted for model 'gemini-app2api/gemini-neon'. Last error: Upstream error (status 400 Bad Request): {\\\"error\\\":{\\\"message\\\":\\\"INVALID_TOOL_CALL\\\",\\\"type\\\":\\\"invalid_request_error\\\",\\\"code\\\":\\\"INVALID_TOOL_CALL\\\"}}\"}}";
+
+    #[test]
+    fn invalid_tool_call_maps_to_dedicated_user_facing_error() {
+        let error = UserFacingError::from_error(INVALID_TOOL_CALL_ERROR);
+        assert_eq!(error, UserFacingError::InvalidToolCall);
+        assert_eq!(error.summary(), ERROR_SUMMARY_INVALID_TOOL_CALL);
+        assert_ne!(error.summary(), ERROR_SUMMARY_GENERIC);
+    }
+
+    #[test]
+    fn bad_request_maps_to_bad_request_copy() {
+        let error = UserFacingError::from_error("provider 返回错误状态：400 Bad Request；耗时=12ms");
+        assert_eq!(error, UserFacingError::BadRequest);
+        assert_eq!(error.summary(), ERROR_SUMMARY_BAD_REQUEST);
+    }
+
+    #[test]
+    fn existing_error_buckets_are_preserved() {
+        assert_eq!(
+            UserFacingError::from_error("provider 返回错误状态：401 Unauthorized；耗时=4ms"),
+            UserFacingError::Auth
+        );
+        assert_eq!(
+            UserFacingError::from_error(
+                "followup_sync:attempt=1/5 failed class=TransientRetryable timeout after 45001ms"
+            ),
+            UserFacingError::Transient
+        );
+        assert_eq!(
+            UserFacingError::from_error("boom: unexpected local invariant violation"),
+            UserFacingError::Generic
+        );
+        assert!(matches!(
+            UserFacingError::from_error(
+                "provider 返回错误状态：429 Too Many Requests；耗时=18ms；响应正文：{\"error\":{\"type\":\"exceeded_current_quota_error\",\"message\":\"You've reached your 5-hour usage limit, resets at 06:01 UTC\"}}"
+            ),
+            UserFacingError::RateLimited(_)
+        ));
+    }
+
+    #[test]
+    fn prefixed_error_line_is_rendered_as_error_severity() {
+        let line = format!("{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_INVALID_TOOL_CALL}");
+        assert_eq!(
+            system_message_severity(&line),
+            SystemMessageSeverity::Error,
+            "消息区错误终态行必须按受控前缀判为 Error（渲染层才会补 ✘）"
+        );
     }
 }

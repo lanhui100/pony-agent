@@ -153,21 +153,24 @@ fn goal_rounds_stopped_keeps_visibility_channels() {
     );
 }
 
-/// B276：失败轮同样只留一行——「本轮失败 · 工具 N 次」之后不得再跟一条「目标已暂停」。
+/// B276：失败轮同样只留一行——`错误：XXX` 之后不得再跟一条「目标已暂停」。
 ///
 /// 现场症状：重试 5 次后失败，消息区连续两行
 /// `✕ 本轮失败 · 工具 5 次` + `✕ 目标已暂停：本轮未成功｜首轮失败，自动续轮未启动｜发「继续」重试。`
-/// 后者把「未成功」与「本轮失败」同义复述。首轮门（`FirstRoundNotSucceeded`）是最容易
+/// 后者把「未成功」与失败终态同义复述。首轮门（`FirstRoundNotSucceeded`）是最容易
 /// 与摘要撞车的原因，故单独锁一条。
 #[test]
 fn failed_turn_keeps_single_row_even_for_first_round_gate() {
     let mut state = TuiState::default();
     state.turn_started_at = Some(std::time::Instant::now());
-    state.push_settled_turn_summary(SettledTurnOutcome::Failed);
+    state.push_settled_turn_summary(SettledTurnOutcome::Failed(
+        UserFacingError::InvalidToolCall,
+    ));
     assert_eq!(state.messages.len(), 1, "失败轮摘要必须落一行");
-    assert!(
-        state.messages[0].content.starts_with("本轮失败"),
-        "摘要首段必须是终态，实际 = {:?}",
+    assert_eq!(
+        state.messages[0].content,
+        format!("错误：{ERROR_SUMMARY_INVALID_TOOL_CALL}"),
+        "摘要必须带枚举映射后的具体错误文案，实际 = {:?}",
         state.messages[0].content
     );
 
