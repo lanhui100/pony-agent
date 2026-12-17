@@ -2720,12 +2720,8 @@ impl SessionBackend for SqliteSessionBackend {
             let covered = std::collections::HashSet::new();
             self.fill_index_only_rows_from_index_projection(&mut store.sessions, &covered);
             self.rebuild_history_from_turn_events_when_projection_empty(&mut store.sessions);
-            for (sid, s) in store.sessions.iter_mut() {
-                let ev = self.load_turn_events(sid, None);
-                if !ev.is_empty() {
-                    let _ = crate::session::event_projection::merge_open_turn_projections_from_events(s, &ev);
-                }
-            }
+            let ids = self.connection().ok().and_then(|c| c.as_ref().map(crate::session::event_projection::open_turn_session_ids_sql)).unwrap_or_default();
+            for sid in ids { if let Some(s) = store.sessions.get_mut(&sid) { let ev = self.load_turn_events(&sid, None); let _ = crate::session::event_projection::merge_open_turn_projections_from_events(s, &ev); } }
             return Some(store);
         }
         let outcome = crate::session::fold::merge_log_truth_into_sessions(
@@ -2746,6 +2742,8 @@ impl SessionBackend for SqliteSessionBackend {
             &covered,
             Self::startup_self_heal_deadline(),
         );
+        let ids = self.connection().ok().and_then(|c| c.as_ref().map(crate::session::event_projection::open_turn_session_ids_sql)).unwrap_or_default();
+        for sid in ids { if let Some(s) = store.sessions.get_mut(&sid) { let ev = self.load_turn_events(&sid, None); let _ = crate::session::event_projection::merge_open_turn_projections_from_events(s, &ev); } }
         Some(store)
     }
 

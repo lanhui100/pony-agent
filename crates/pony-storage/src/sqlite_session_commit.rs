@@ -702,6 +702,7 @@ impl SqliteSessionBackend {
             if raw_events.is_empty() {
                 continue;
             }
+            let raw_events = crate::session::repair::with_virtual_closures(&raw_events);
             let history = if has_lineage {
                 // 空 branch_id 是旧形态（无分支概念）⇒ 归入活动血缘。
                 let events: Vec<(u64, String, pony_protocol::turn_event::TurnEvent)> = raw_events

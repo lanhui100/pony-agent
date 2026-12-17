@@ -44,10 +44,14 @@ pub fn read_single_session_truth(
     match read_session_state(&store, session_id) {
         Ok(folded) if folded.deleted => SingleSessionTruth::Deleted,
         Ok(folded) => {
-            let state = match indexed {
+            let mut state = match indexed {
                 Some(indexed) => apply_index_projection(&indexed, folded.state),
                 None => folded.state,
             };
+            crate::session::event_projection::apply_folded_event_projections(
+                &mut state,
+                &folded.event_records,
+            );
             SingleSessionTruth::Merged(state)
         }
         Err(FoldError::SessionNotFound { .. }) => match indexed {
