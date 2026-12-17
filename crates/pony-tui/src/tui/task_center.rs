@@ -772,13 +772,18 @@ fn history_subagent_row(state: &TuiState, run: &SubagentViewRow) -> Row {
         let label = state.resolve_model_display_label(model);
         row.push(Span::styled(format!(" {label}"), style_faint()));
     }
-    if let Some(error) = run
-        .error
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        row.push(Span::styled(format!(" · {error}"), style_danger()));
+    if matches!(run.status, SubagentRunStatus::Failed) {
+        if let Some(error) = run
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            row.push(Span::styled(
+                format!(" · {}", format_user_facing_error_line(error)),
+                style_danger(),
+            ));
+        }
     }
     row
 }
@@ -857,7 +862,23 @@ fn teammate_row(
     if entry.session_id.as_deref() == Some(current_session_id) {
         row.push(Span::styled(" [当前]", style_accent()));
     }
-    row.push(Span::styled(format!(" · {status_label}"), status_style));
+    if entry.status.eq_ignore_ascii_case("failed") {
+        if let Some(error) = entry
+            .last_error
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            row.push(Span::styled(
+                format!(" · {}", format_user_facing_error_line(error)),
+                style_danger(),
+            ));
+        } else {
+            row.push(Span::styled(format!(" · {status_label}"), status_style));
+        }
+    } else {
+        row.push(Span::styled(format!(" · {status_label}"), status_style));
+    }
     let elapsed = teammate_elapsed(entry);
     let right = (!elapsed.is_empty()).then(|| Span::styled(elapsed, style_faint()));
     LayoutRow::with_right(row, right)
@@ -899,13 +920,18 @@ fn subagent_row(
     if run.session_id == current_session_id {
         row.push(Span::styled(" [当前]", style_accent()));
     }
-    if let Some(error) = run
-        .error
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        row.push(Span::styled(format!(" · {error}"), style_danger()));
+    if matches!(run.status, SubagentRunStatus::Failed) {
+        if let Some(error) = run
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            row.push(Span::styled(
+                format!(" · {}", format_user_facing_error_line(error)),
+                style_danger(),
+            ));
+        }
     }
     let elapsed = match run.status {
         SubagentRunStatus::Running => jobs_panel::format_elapsed_ms(run.started_at_ms),

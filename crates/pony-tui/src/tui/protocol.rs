@@ -472,6 +472,7 @@ pub struct AgentRosterEntry {
     pub model: Option<String>,
     pub started_at_ms: Option<u64>,
     pub finished_at_ms: Option<u64>,
+    pub last_error: Option<String>,
 }
 
 /// `/agents` 面板状态：条目快照 + 当前选择（`selected` 恒落在 `0..len`，空表时为 0）。

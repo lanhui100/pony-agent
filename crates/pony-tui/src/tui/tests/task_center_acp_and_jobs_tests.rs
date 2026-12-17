@@ -146,6 +146,7 @@ fn agents_tab_hides_lead_pseudo_member() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "worker-1".to_string(),
@@ -158,6 +159,7 @@ fn agents_tab_hides_lead_pseudo_member() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
     ]));
     let joined = task_center::content_lines(&state)
@@ -764,6 +766,7 @@ fn task_center_hit_map_maps_agents_teammates_and_subagents_and_skips_acp() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "worker-b".to_string(),
@@ -776,6 +779,7 @@ fn task_center_hit_map_maps_agents_teammates_and_subagents_and_skips_acp() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
     ]));
     state.subagent_runs = vec![SubagentViewRow {
@@ -1281,6 +1285,7 @@ fn sync_task_glance_refreshes_agent_roster_clamps_selection_and_reports_dirty() 
         model: None,
         started_at_ms: None,
         finished_at_ms: None,
+        last_error: None,
     }]));
     if let Some(center) = state.task_center.as_mut() {
         center.selected_index = 5;
@@ -1350,6 +1355,7 @@ fn teammate_six_status_glyphs_and_current_session_badge_render_accurately() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "tm-interrupted".to_string(),
@@ -1362,6 +1368,7 @@ fn teammate_six_status_glyphs_and_current_session_badge_render_accurately() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "tm-running".to_string(),
@@ -1374,6 +1381,7 @@ fn teammate_six_status_glyphs_and_current_session_badge_render_accurately() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "tm-prov".to_string(),
@@ -1386,6 +1394,7 @@ fn teammate_six_status_glyphs_and_current_session_badge_render_accurately() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "tm-active".to_string(),
@@ -1398,6 +1407,7 @@ fn teammate_six_status_glyphs_and_current_session_badge_render_accurately() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "tm-inactive".to_string(),
@@ -1410,6 +1420,7 @@ fn teammate_six_status_glyphs_and_current_session_badge_render_accurately() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
     ]));
     state.subagent_runs = vec![SubagentViewRow {
@@ -1474,6 +1485,7 @@ fn agents_sections_are_separated_by_gap_and_default_teammate_role_is_hidden() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "bob".to_string(),
@@ -1486,6 +1498,7 @@ fn agents_sections_are_separated_by_gap_and_default_teammate_role_is_hidden() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
     ]));
     state.subagent_runs = vec![SubagentViewRow {
@@ -1587,6 +1600,7 @@ fn teammate_glance_counts_match_six_status_semantics_and_teammate_current_badge(
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "tm-failed".to_string(),
@@ -1599,6 +1613,7 @@ fn teammate_glance_counts_match_six_status_semantics_and_teammate_current_badge(
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "tm-interrupted".to_string(),
@@ -1611,6 +1626,7 @@ fn teammate_glance_counts_match_six_status_semantics_and_teammate_current_badge(
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "tm-running".to_string(),
@@ -1623,6 +1639,7 @@ fn teammate_glance_counts_match_six_status_semantics_and_teammate_current_badge(
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "tm-prov".to_string(),
@@ -1635,6 +1652,7 @@ fn teammate_glance_counts_match_six_status_semantics_and_teammate_current_badge(
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "tm-active".to_string(),
@@ -1647,6 +1665,7 @@ fn teammate_glance_counts_match_six_status_semantics_and_teammate_current_badge(
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
         AgentRosterEntry {
             target: "tm-inactive".to_string(),
@@ -1659,6 +1678,7 @@ fn teammate_glance_counts_match_six_status_semantics_and_teammate_current_badge(
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         },
     ];
     // running(1) + provisioning(1) = 2 running；failed(1) = 1 attention；lead/interrupted/active/inactive 均不计入 running
@@ -1736,7 +1756,11 @@ fn enter_sub_session_notice_return_to_main_and_current_session_short_circuit() {
     assert_eq!(state.session_id, "subagent-failed-early");
     assert_eq!(state.return_session_id.as_deref(), Some(main_id.as_str()));
     assert!(
-        state.messages.iter().any(|m| m.content.contains("执行失败") && m.content.contains("provider timeout")),
+        state.messages.iter().any(|m| {
+            m.content.contains("执行失败")
+                && m.content.contains(&format!("错误：{ERROR_SUMMARY_TRANSIENT}"))
+                && !m.content.contains("provider timeout")
+        }),
         "失败态子代理详情页应展示错误原因: {:?}",
         state.messages
     );
@@ -2139,6 +2163,7 @@ fn switch_blocked_cleanup_preserves_unrelated_queue_notice_and_agents_hint_track
         model: None,
         started_at_ms: None,
         finished_at_ms: None,
+        last_error: None,
     }]));
     let drawer_lines = task_center::content_lines(&state);
     assert!(
@@ -2238,7 +2263,10 @@ fn pr252_adversarial_unpersisted_subsession_sync_return_and_running_guard() {
         &control_plane,
         &in_flight,
     ));
-    assert!(state.messages[0].content.contains("provider timeout"));
+    assert!(state.messages[0]
+        .content
+        .contains(&format!("错误：{ERROR_SUMMARY_TRANSIENT}")));
+    assert!(!state.messages[0].content.contains("provider timeout"));
     assert!(!crate::tui::runtime_bridge::active_sub_session_is_background_running(&state));
 
     // 3. 嵌套切换到第二个未落盘子会话后，return_session_id 仍保真为主会话，且即使主会话未落盘也能成功返回
