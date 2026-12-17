@@ -266,16 +266,15 @@
       "advisories_accepted": 7
     },
     "wave-p5": {
-      "members": [
-        "P5:B1797495326833"
-      ],
-      "status": "pending",
-      "depends_on": [
-        "wave-p1",
-        "wave-p2",
-        "wave-p3",
-        "wave-p4"
-      ]
+      "status": "in_progress",
+      "tier": "B",
+      "tier_basis": "跨模块删除 ponycli bin + CI pr-review.yml 迁移 + 协议描述文案 + 大量测试夹具/脚本迁移；无新增网络/IO/锁/注入面 → 2 路 L3 + 静态 L2-AT，不做 L3-P",
+      "contract_matrix": ".dev-team/contract-matrix-wave-p5-ponycli-retirement.md",
+      "baseline_commit": "fe086cbd",
+      "regression_baseline": {
+        "cmd": "nextest -p pony-cli -p pony-tui; node scripts/install-cli.spec.mjs; node --test scripts/pr-review.spec.mjs; bash scripts/audit/selftest.sh; npm run env:check",
+        "status": "pending(红相前采集)"
+      }
     }
   },
   "plan_review": {
@@ -292,7 +291,7 @@
       "wave-p2",
       "wave-p3"
     ],
-    "next": "wave-p5: 退役 ponycli 兼容壳（B1797495326833）——迁移 pr-review/audit/测试夹具/install-cli.mjs 对 ponycli 的依赖，删除 [[bin]] ponycli 与薄壳 main.rs，清理契约测试/门禁/文档引用",
+    "next": "wave-p5: 红相测试（test-agent-p5 + L2-AT）→ Executor 迁移/删除 → 2 路 L3 → 门禁收口",
     "p1_review_receipt": ".dev-team/review-join-p1.json",
     "p1_nfr_report": "docs/release/evidence/wave-p1-single-binary-pony/nfr-report.md"
   }
