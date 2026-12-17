@@ -1,12 +1,12 @@
-//! `ponycli plugin` 生产命令行入口（P2-C）。
+//! `pony plugin` 生产命令行入口（P2-C）。
 //!
 //! 子命令：
-//! - `ponycli plugin install <bundle-dir> [--force] [--registry-dir <dir>] [--json]`
-//! - `ponycli plugin list [--registry-dir <dir>] [--json]`
-//! - `ponycli plugin enable <name> [--registry-dir <dir>] [--json]`
-//! - `ponycli plugin disable <name> [--registry-dir <dir>] [--json]`
-//! - `ponycli plugin verify <name> [--registry-dir <dir>] [--json]`
-//! - `ponycli plugin remove <name> [--registry-dir <dir>] [--json]`
+//! - `pony plugin install <bundle-dir> [--force] [--registry-dir <dir>] [--json]`
+//! - `pony plugin list [--registry-dir <dir>] [--json]`
+//! - `pony plugin enable <name> [--registry-dir <dir>] [--json]`
+//! - `pony plugin disable <name> [--registry-dir <dir>] [--json]`
+//! - `pony plugin verify <name> [--registry-dir <dir>] [--json]`
+//! - `pony plugin remove <name> [--registry-dir <dir>] [--json]`
 
 use pony_agent_core::agent::plugin_host::bundle::{PluginInstallMode, PluginRegistry};
 use serde::Serialize;
@@ -36,10 +36,10 @@ pub fn run_plugin_subcommand_if_requested(argv: &[String], program_name: &str) -
     Some(execute_plugin_cli_with_program(&argv[2..], program_name))
 }
 
-/// 可测试的 `ponycli plugin ...` 纯入口（返回退出码，结构化输出走 stdout，错误走 stderr）。
+/// 可测试的 `pony plugin ...` 纯入口（返回退出码，结构化输出走 stdout，错误走 stderr）。
 #[must_use]
 pub fn execute_plugin_cli(args: &[String]) -> i32 {
-    execute_plugin_cli_with_program(args, crate::program_name::LEGACY_PROGRAM_NAME)
+    execute_plugin_cli_with_program(args, crate::program_name::program_label(""))
 }
 
 /// 同 [`execute_plugin_cli`]，但用户可见程序名按入口渲染（契约 C4）。

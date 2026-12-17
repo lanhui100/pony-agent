@@ -69,3 +69,8 @@ Status: implemented
   退出码仍为 2，但提示文案切换到 CLI usage（属已登记行为变化，由 P1 验收测试锚定）。
 - 本决策不产生新的外部网络 IO 或后台任务；`docs/observability.yaml` 四维归属沿用既有
   CLI/TUI 入口声明，P4 新增安装脚本与 Windows 更新面时再行登记。
+
+## P5 执行记录（2026-12-17）
+
+P5（B1797495326833）已执行：`ponycli` 兼容壳删除（`[[bin]] ponycli`/`src/main.rs`），CI 审查、安装、审计、评测与测试夹具迁移到 `pony`，残留引用由 `scripts/ponycli-retirement.spec.mjs` 守门。详见
+[退役 ponycli 兼容壳](2026-12-17-retire-ponycli-compat-shell.md)。

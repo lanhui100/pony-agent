@@ -28,7 +28,7 @@ pub(crate) fn build_control_plane(workspace: &std::path::Path, gateway_url: &str
     // 彻底复用桌面端体系：直接使用与桌面端相同的生产环境默认 SessionStore（默认加载与写入 ~/.pony-agent/sessions.sqlite 或 sessions.json）
     // 使得 TUI 创建和更新的会话在桌面端无缝可见与互通。
     // 网关 key 解析链（env > env 别名 > 遗留 ponyllm.toml）单源在 pony-provider：
-    // 与 `ponycli` 共用同一条链，避免两个 bin 同机同配置拿到不同的 key。
+    // 与 CLI 入口共用同一条链，避免两条入口同机同配置拿到不同的 key。
     let api_key = pony_agent_core::agent::config::gateway_api_key_from_env_or_legacy_config();
 
     let resolver = DynamicProviderResolver {

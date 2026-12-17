@@ -1,4 +1,4 @@
-//! Wave 1b 契约测试：`ponycli` 启动期交互与运行时交互解耦。
+//! Wave 1b 契约测试：`pony` 启动期交互与运行时交互解耦。
 //!
 //! 覆盖以下验收门禁：
 //! 1. PTY + `-p` 缺 Key（且本地 `providers.json` 真实存在已配置 provider，使 `!configured.is_empty()` 为真）
@@ -13,11 +13,8 @@ use std::time::{Duration, Instant};
 
 use pony_cli::invocation_mode::{build_cli_execution_policy, CliInvocationMode};
 use pony_cli::parse_cli_args;
+use pony_test_support::pony_bin;
 use pony_protocol::execution_policy::{HostInteraction, PermissionProfile};
-
-fn ponycli_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ponycli"))
-}
 
 fn isolated_temp_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -89,7 +86,7 @@ fn prompt_with_unclosed_pipe_stdin_does_not_block() {
     let ws = isolated_temp_dir("unclosed-pipe-ws");
     write_configured_providers_fixture(&home);
 
-    let mut cmd = Command::new(ponycli_bin());
+    let mut cmd = Command::new(pony_bin());
     cmd.arg("-p")
         .arg("hello from non-blocking test")
         .arg("-w")
@@ -114,7 +111,7 @@ fn prompt_with_unclosed_pipe_stdin_does_not_block() {
         .stderr(Stdio::piped());
 
     let started = Instant::now();
-    let mut child = cmd.spawn().expect("spawn ponycli");
+    let mut child = cmd.spawn().expect("spawn pony");
     // 刻意持有 stdin 写端不关闭，模拟宿主未关闭管道的真实场景。
     let _keep_stdin_open = child.stdin.take().expect("piped stdin handle");
 
@@ -125,7 +122,7 @@ fn prompt_with_unclosed_pipe_stdin_does_not_block() {
         }
         assert!(
             started.elapsed() < deadline,
-            "ponycli with `-p` blocked on unclosed piped stdin for > {}s",
+            "pony with `-p` blocked on unclosed piped stdin for > {}s",
             deadline.as_secs()
         );
         std::thread::sleep(Duration::from_millis(50));
@@ -232,7 +229,7 @@ finally:
     let output = Command::new("python3")
         .arg("-c")
         .arg(py_script)
-        .arg(ponycli_bin())
+        .arg(pony_bin())
         .arg(&ws)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
@@ -279,7 +276,7 @@ finally:
 #[test]
 fn invocation_mode_maps_headless_and_repl_to_non_interactive_and_server_to_interactive() {
     let args = parse_cli_args(&[
-        "ponycli".to_string(),
+        "pony".to_string(),
         "--permission-mode".to_string(),
         "deny".to_string(),
         "-p".to_string(),

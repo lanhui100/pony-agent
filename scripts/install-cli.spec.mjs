@@ -20,7 +20,7 @@ function check(name, cond, detail = "") {
   }
 }
 
-function runInstall(from, to, bins) {
+function runInstall(from, to, bins = []) {
   const args = [scriptPath, "--from", from, "--to", to, ...bins];
   const r = spawnSync(process.execPath, args, { encoding: "utf8" });
   return { code: r.status, out: `${r.stdout || ""}${r.stderr || ""}` };
@@ -34,13 +34,18 @@ fs.mkdirSync(from, { recursive: true });
 const running = [];
 
 try {
-  // P1：首次安装
+  // P1：首次安装（默认仅装 pony；同目录的其它旧产物不随默认参数安装）
   fs.writeFileSync(path.join(from, "pony"), "v1-binary");
-  fs.writeFileSync(path.join(from, "ponycli"), "v1-cli");
-  const r1 = runInstall(from, to, ["pony", "ponycli"]);
+  fs.writeFileSync(path.join(from, "legacy-extra"), "v1-extra");
+  const r1 = runInstall(from, to);
   check("P1 首次安装 exit 0", r1.code === 0, `exit=${r1.code}\n${r1.out}`);
   check("P1 内容一致", fs.readFileSync(path.join(to, "pony"), "utf8") === "v1-binary");
   check("P1 可执行位", (fs.statSync(path.join(to, "pony")).mode & 0o777) === 0o755);
+  check(
+    "P1 默认仅安装 pony（无额外入口）",
+    JSON.stringify(fs.readdirSync(to).sort()) === JSON.stringify(["pony"]),
+    `dir: [${fs.readdirSync(to).join(", ")}]`
+  );
   check(
     "P1 无临时文件残留",
     fs.readdirSync(to).every((name) => !name.includes(".new-")),
@@ -101,10 +106,10 @@ try {
   const { extractVersionToken } = await import(scriptPath);
   const p5cases = [
     ["pony 0.1.179 · linux-x86_64", "0.1.179"],
-    ["ponycli 0.1.179", "0.1.179"],
+    ["pony 0.1.184", "0.1.184"],
     ["pony 0.1.203 · darwin-aarch64", "0.1.203"],
     ["pony 1.0.0", "1.0.0"],
-    ["ponycli", null],
+    ["pony", null],
     ["", null],
     ["pony 0.1 · linux-x86_64", null]
   ];
@@ -117,19 +122,19 @@ try {
     );
   }
 
-  // P6：端到端——两 bin 同版本时不得误报漂移（原缺陷：pony 被判成 linux-x86_64）
+  // P6：端到端——显式多 bin 同版本时不得误报漂移（原缺陷：版本被判成 linux-x86_64）
   const fakeBin = (body) => `#!/usr/bin/env node\nconsole.log(${JSON.stringify(body)});\n`;
   fs.writeFileSync(path.join(from, "pony"), fakeBin("pony 0.1.179 · linux-x86_64"));
-  fs.writeFileSync(path.join(from, "ponycli"), fakeBin("ponycli 0.1.179"));
-  const r6 = runInstall(from, to, ["pony", "ponycli"]);
+  fs.writeFileSync(path.join(from, "pony-alt"), fakeBin("pony-alt 0.1.179"));
+  const r6 = runInstall(from, to, ["pony", "pony-alt"]);
   check("P6 同版本安装 exit 0", r6.code === 0, `exit=${r6.code}\n${r6.out}`);
   check("P6 不误报漂移", !r6.out.includes("版本漂移"), r6.out);
   check("P6 pony 版本正确", r6.out.includes("pony 0.1.179"), r6.out);
-  check("P6 ponycli 版本正确", r6.out.includes("ponycli 0.1.179"), r6.out);
+  check("P6 第二入口版本正确", r6.out.includes("pony-alt 0.1.179"), r6.out);
 
   // P7：真漂移仍须告警（守卫不能被改宽成「永不告警」）
-  fs.writeFileSync(path.join(from, "ponycli"), fakeBin("ponycli 0.1.178"));
-  const r7 = runInstall(from, to, ["pony", "ponycli"]);
+  fs.writeFileSync(path.join(from, "pony-alt"), fakeBin("pony-alt 0.1.178"));
+  const r7 = runInstall(from, to, ["pony", "pony-alt"]);
   check("P7 漂移仍告警", r7.code === 0 && r7.out.includes("版本漂移"), `exit=${r7.code}\n${r7.out}`);
 } catch (err) {
   failures++;

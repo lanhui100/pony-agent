@@ -23,9 +23,13 @@ export const EXEMPTIONS = [
   { file: "crates/pony-tui/tests/single_binary_entry.rs", contains: "ponycli" },
   { file: "crates/pony-tui/tests/single_binary_entry_adversarial.rs", contains: "ponycli" },
   { file: "crates/pony-tui/tests/p2_hint_reanchor.rs", contains: "ponycli" },
-  { file: "crates/pony-cli/src/program_name.rs", contains: "ponycli" },
-  { file: "docs/architecture/system-design.md", contains: "ponycli" },
   { file: "package.json", contains: "ponycli-retirement:selftest" },
+  { file: "package.json", contains: "ponycli-retirement-adversarial:selftest" },
+  { file: "package.json", contains: "ponycli-retirement.spec.mjs" },
+  { file: "package.json", contains: "ponycli-retirement-adversarial.spec.mjs" },
+  { file: "docs/contracts/env-vars.json", contains: "p5_ponycli_retired.rs" },
+  { file: ".github/workflows/ponygo-governance.yml", contains: "ponycli-retirement:selftest" },
+  { file: ".github/workflows/ponygo-governance.yml", contains: "ponycli-retirement-adversarial:selftest" },
 ];
 
 function parseArgs(argv) {
@@ -123,6 +127,9 @@ function collectScanFiles(root) {
   walkFiles(root, "tests", [".sh", ".mjs", ".ts"], files);
   add("docs/contracts/env-vars.json");
   add("docs/architecture/extension-points.md");
+  add("Cargo.toml");
+  add("src-tauri/Cargo.toml");
+  walkFiles(root, "src", [".ts", ".vue", ".js", ".mjs", ".json"], files);
   return new Set(files);
 }
 
@@ -159,6 +166,36 @@ function normalizeEntry(raw, origin) {
 function lineMatches(entry, text, lineNumber) {
   if (entry.line !== null) return lineNumber === entry.line;
   return entry.needle ? text.toLowerCase().includes(entry.needle) : false;
+}
+
+function stripNeedleCI(text, needle) {
+  const lower = text.toLowerCase();
+  let out = "";
+  let i = 0;
+  while (true) {
+    const idx = lower.indexOf(needle, i);
+    if (idx < 0) { out += text.slice(i); return out; }
+    out += text.slice(i, idx);
+    i = idx + needle.length;
+  }
+}
+
+// 豁免只消掉该豁免项自身命中的子串；同一行剩余内容若仍含 ponycli 则照样违规
+// （防止把活跃调用与豁免词拼在同一行夹带过关）。
+function stripExemptNeedles(rel, text, lineNumber, entries) {
+  let residue = text;
+  for (const e of entries) {
+    if (e.file !== rel || !e.needle) continue;
+    if (e.line !== null && e.line !== lineNumber) continue;
+    if (!text.toLowerCase().includes(e.needle)) continue;
+    residue = stripNeedleCI(residue, e.needle);
+  }
+  return residue;
+}
+
+function lineHasUnexemptHit(rel, text, lineNumber, entries) {
+  if (!HIT_RE.test(text)) return false;
+  return HIT_RE.test(stripExemptNeedles(rel, text, lineNumber, entries));
 }
 
 function evaluateExemptions(root, scanSet, isDefaultRoot, rawEnvEntries, initialErrors) {
@@ -211,9 +248,8 @@ function scanFace(root, scanSet, activeExemptions) {
   for (const rel of [...scanSet].sort()) {
     const lines = readLines(path.join(root, rel));
     for (const { n, text } of lines) {
-      if (!HIT_RE.test(text)) continue;
-      const exempt = activeExemptions.some((e) => e.file === rel && lineMatches(e, text, n));
-      if (!exempt) violations.push(`${rel}:${n}: ${text.trim().slice(0, 240)}`);
+      if (!lineHasUnexemptHit(rel, text, n, activeExemptions)) continue;
+      violations.push(`${rel}:${n}: ${text.trim().slice(0, 240)}`);
     }
   }
   return violations;
@@ -284,18 +320,21 @@ function checkHardRules(root, isDefaultRoot, violations) {
     if (!/["'`]pony["'`]/.test(prReview)) violations.push('[硬规则 c] scripts/pr-review.mjs 缺 "pony" 回退');
   }
 
-  // (d) 工作流不得引用 ponycli
+  // (d) 工作流不得引用 ponycli（豁免仅剥离豁免子串，行内其余 ponycli 照样违规）
   let wf = [];
   try {
     wf = fs.readdirSync(path.join(root, ".github/workflows")).sort();
   } catch {
     wf = [];
   }
+  const builtinExemptions = EXEMPTIONS.map((raw) => normalizeEntry(raw, "内置豁免")).filter((e) => !e.error);
   for (const name of wf) {
     if (!name.endsWith(".yml") && !name.endsWith(".yaml")) continue;
     const rel = `.github/workflows/${name}`;
     const text = readTextSafe(root, rel);
-    if (text !== null && HIT_RE.test(text)) {
+    if (text === null) continue;
+    const lines = text.split(/\r?\n/);
+    if (lines.some((line, idx) => lineHasUnexemptHit(rel, line, idx + 1, builtinExemptions))) {
       violations.push(`[硬规则 d] ${rel} 仍含 ponycli`);
     }
   }
@@ -350,6 +389,13 @@ function checkHardRules(root, isDefaultRoot, violations) {
     const verify = typeof scripts.verify === "string" ? scripts.verify : "";
     if (!verify.includes("ponycli-retirement:selftest")) {
       violations.push('[硬规则 h] package.json "verify" 未引用 ponycli-retirement:selftest');
+    }
+    const adv = scripts["ponycli-retirement-adversarial:selftest"];
+    if (typeof adv !== "string" || !adv.includes("ponycli-retirement-adversarial.spec.mjs")) {
+      violations.push('[硬规则 h] package.json 缺 "ponycli-retirement-adversarial:selftest"（指向对抗套件）');
+    }
+    if (!verify.includes("ponycli-retirement-adversarial:selftest")) {
+      violations.push('[硬规则 h] package.json "verify" 未引用 ponycli-retirement-adversarial:selftest');
     }
   }
 

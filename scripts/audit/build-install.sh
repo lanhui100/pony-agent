@@ -12,7 +12,7 @@
 #     等价序列任一步非零 ⇒ 整体红；不因「换了个跑法」判 pass，也绝不按平台自动降级。
 #
 # 用法：bash scripts/audit/build-install.sh [--dry-run] [--skip-verify] [--skip-install] [--verify-mode verify|fallback]
-#          [--manifest crates/pony-agent-core/Cargo.toml] [--bin pony --bin ponycli]
+#          [--manifest crates/pony-tui/Cargo.toml] [--bin pony]
 #
 # 退出码：0 = 构建与安装完成｜1 = 某步骤失败｜2 = 参数错误｜3 = 环境不可用（缺 npm/cargo）
 set -uo pipefail
@@ -22,8 +22,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib.sh"
 
 DRY_RUN=0; SKIP_VERIFY=0; SKIP_INSTALL=0; VERIFY_MODE=verify
-MANIFEST="crates/pony-agent-core/Cargo.toml"
-BINS=(pony ponycli)
+MANIFEST="crates/pony-tui/Cargo.toml"
+BINS=(pony)
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;

@@ -75,7 +75,7 @@ macro_rules! human_inline {
 
 // 早期拦截子命令 / 帮助与用法文案（从原 main.rs 迁出，纯搬迁）。
 mod intercepts;
-// ACP 宿主形态（`ponycli acp`）：文件仍在 crate 根 `acp.rs`，显式 `#[path]` 指回。
+// ACP 宿主形态（`pony acp`）：文件仍在 crate 根 `acp.rs`，显式 `#[path]` 指回。
 #[path = "../acp.rs"]
 mod acp;
 use acp::run_acp_subcommand_if_requested;
@@ -1062,7 +1062,7 @@ fn build_control_plane(
         .provider_resolver(Box::new(resolver))
         .workspace_root(args.workspace.clone())
         .recipe_with_policy(recipe, execution_policy)
-        .expect("standard ponycli recipe assembly must succeed");
+        .expect("standard pony recipe assembly must succeed");
 
     let control_plane = HostControlPlaneBuilder::new()
         .runtime_builder(runtime_builder)
@@ -1341,7 +1341,7 @@ fn install_early_observability(
     (early_format, obs)
 }
 
-/// `pony-cli` 库入口（契约矩阵 C3/C8）：由 `pony` / `ponycli` 宿主 bin 调用。
+/// `pony-cli` 库入口（契约矩阵 C3/C8）：由单二进制 `pony` 宿主调用。
 ///
 /// `args` **不含 argv[0]**；内部合成完整 argv `[program_name, ...args]` 后走既有解析/拦截链。
 /// 本函数不终止进程，全部早退路径（早期拦截、BrokenPipe、reject、单轮、REPL 等）一律返回退出码，
@@ -1590,7 +1590,7 @@ mod workspace_binding_tests {
     #[test]
     fn bind_workspace_id_maps_workspace_root_to_its_own_record() {
         let _guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
-        let raw = std::env::temp_dir().join(format!("ponycli-ws-bind-{}", std::process::id()));
+        let raw = std::env::temp_dir().join(format!("pony-ws-bind-{}", std::process::id()));
         std::fs::create_dir_all(&raw).expect("temp workspace");
         let root = std::fs::canonicalize(&raw).unwrap_or(raw);
 
@@ -1602,7 +1602,7 @@ mod workspace_binding_tests {
             .build();
         let control_plane = HostControlPlaneBuilder::new().runtime(runtime).build();
 
-        let bound = bind_workspace_id(&control_plane, &root, "ponycli")
+        let bound = bind_workspace_id(&control_plane, &root, "pony")
             .expect("`-w` 必须能登记为 workspace（失败即 F1 未修复）");
 
         let resolved = control_plane
@@ -1618,7 +1618,7 @@ mod workspace_binding_tests {
         );
 
         // 幂等：同一 root 再绑定一次必须得到同一个 id（不新增记录）。
-        let again = bind_workspace_id(&control_plane, &root, "ponycli").expect("重复绑定必须成功");
+        let again = bind_workspace_id(&control_plane, &root, "pony").expect("重复绑定必须成功");
         assert_eq!(again, bound, "同一 root 的绑定必须幂等");
 
         std::fs::remove_dir_all(&root).ok();
@@ -1630,7 +1630,7 @@ mod dynamic_provider_resolver_tests {
     #[test]
     fn apply_provider_choice_clears_stale_overrides_and_sets_model_id() {
         let mut args = super::parse_cli_args(&[
-            "ponycli".to_string(),
+            "pony".to_string(),
             "-g".to_string(),
             "http://127.0.0.1:8080".to_string(),
             "--api-key".to_string(),

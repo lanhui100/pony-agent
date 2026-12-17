@@ -12,8 +12,8 @@
  * 术语冻结（ADR 0108 决定 4）：
  *   - 「CLI 制品」指 `pony`（TUI 入口）二进制，资产名 `pony-tui_<ver>_<platform>`；
  *     Windows（`windows-x86_64`）产物为 `.exe`，资产名追加 `.exe` 后缀（自更新仍留 P4）；
- *   - 清单资产名 `pony-cli-latest.json` 里的 `cli` 指**命令行形态**，不是 `ponycli` 那个 bin；
- *   - `ponycli` 是仓库内无头工具，不产出公开制品（见 crates/pony-agent-core/README.md）。
+ *   - 清单资产名 `pony-cli-latest.json` 里的 `cli` 指**命令行形态**（`pony <子命令>`），不是独立二进制；
+ *   - 本仓只产出单二进制 `pony`（无头子命令由 `pony-cli` 库提供，不产出独立公开制品）。
  */
 
 /** 清单资产名：已烧进存量二进制，改名 = 老客户端永远发现不到更新。 */

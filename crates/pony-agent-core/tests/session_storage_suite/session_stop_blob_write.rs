@@ -16,7 +16,7 @@
 //!    `list_sessions()` 的排序、workspace 关联、标题（含重命名 override）仍正确；
 //! 5. [`grandfather_blob_write_path_is_unchanged`] —— 无日志的存量会话继续走老路径写整包
 //!    blob，内容与读取行为零变化；
-//! 6. [`rebuild_index_dry_run_on_a_copy_is_exit_zero_and_zero_write`] —— `ponycli sessions
+//! 6. [`rebuild_index_dry_run_on_a_copy_is_exit_zero_and_zero_write`] —— `pony sessions
 //!    rebuild-index --dry-run` 在**副本**上 EXIT=0、扫到真源会话、且零写入（sha256 不变）；
 //! 7. [`legacy_not_null_schema_still_accepts_new_writes`] —— 老库（`session_data NOT NULL`
 //!    形态）打开后写新会话不报错，老行原样保留。
@@ -691,14 +691,14 @@ fn rebuild_index_dry_run_on_a_copy_is_exit_zero_and_zero_write() {
     copy_tree(&fixture.log_root(), &session_log_root_for_db(&copy_db));
 
     let before = Fixture::db_fingerprint(&copy_db);
-    let output = std::process::Command::new(pony_test_support::ponycli_bin())
+    let output = std::process::Command::new(pony_test_support::pony_bin())
         .arg("sessions")
         .arg("rebuild-index")
         .arg("--dry-run")
         .arg("--db")
         .arg(&copy_db)
         .output()
-        .expect("run ponycli sessions rebuild-index --dry-run");
+        .expect("run pony sessions rebuild-index --dry-run");
     let after = Fixture::db_fingerprint(&copy_db);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -706,7 +706,7 @@ fn rebuild_index_dry_run_on_a_copy_is_exit_zero_and_zero_write() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "`ponycli sessions rebuild-index --dry-run` 必须 EXIT=0\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        "`pony sessions rebuild-index --dry-run` 必须 EXIT=0\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         stdout.contains("mode: dry-run"),

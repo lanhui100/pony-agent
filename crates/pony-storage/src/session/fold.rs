@@ -1582,7 +1582,7 @@ impl RebuildOptions {
     }
 }
 
-/// 索引重建报告（`ponycli sessions rebuild-index` 的输出契约）。
+/// 索引重建报告（`pony sessions rebuild-index` 的输出契约）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RebuildReport {
     /// 扫到的**有日志文件**的会话数（header 为 `current` 的会话目录）。

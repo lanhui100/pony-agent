@@ -267,11 +267,14 @@
     "PONY_BIN": {
       "domain": "test",
       "in_env_example": false,
-      "file_count": 3,
+      "file_count": 6,
       "sample_files": [
+        "crates/pony-test-support/src/lib.rs",
         "crates/pony-tui/tests/p2_hint_reanchor.rs",
         "crates/pony-tui/tests/p4_update_help_contract.rs",
-        "crates/pony-tui/tests/single_binary_entry.rs"
+        "crates/pony-tui/tests/p5_ponycli_retired.rs",
+        "crates/pony-tui/tests/single_binary_entry.rs",
+        "scripts/pr-review.mjs"
       ]
     },
     "PONY_BUILD_CGROUP": {
@@ -423,7 +426,7 @@
       "file_count": 2,
       "sample_files": [
         "crates/pony-cli/src/lib.rs",
-        "crates/pony-cli/tests/cli_suite/ponycli_e2e_regression_test.rs"
+        "crates/pony-cli/tests/cli_suite/pony_e2e_regression_test.rs"
       ]
     },
     "PONY_CONTRACTS_DIR": {

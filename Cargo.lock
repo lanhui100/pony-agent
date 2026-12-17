@@ -3850,7 +3850,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "mimalloc",
  "pony-agent-core",
  "pony-protocol",
  "pony-test-support",

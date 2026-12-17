@@ -34,7 +34,7 @@ use std::time::Duration;
 ///
 /// 消费方（禁止在别处再写字面量 120s）：
 /// - `agent/tools/names.rs`：`acp_delegate` 的 `ToolExecutionPolicy.default_timeout_ms`；
-/// - `bin/cli.rs`：`ponycli acp` 的 `--timeout-secs` 缺省值；
+/// - `bin/cli.rs`：`pony acp` 的 `--timeout-secs` 缺省值；
 /// - `agent/tools/orchestration.rs`：`acp_delegate` 工具入口缺省预算。
 ///
 /// 语义：这是**整轮**（一次 `session/prompt` 到 agent 收尾）的预算，不是单请求 5s

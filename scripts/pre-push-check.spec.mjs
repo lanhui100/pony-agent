@@ -131,7 +131,7 @@ test("6. 1-4 个 Rust crate 精准路由到 invoke-rust-target.mjs -p <crates> -
     exists: ["node_modules", "target-check"],
     diffMap: {
       [`${BASE}..${LOCAL}`]: [
-        "crates/pony-cli/src/main.rs",
+        "crates/pony-cli/src/lib.rs",
         "crates/pony-tui/src/app.rs",
       ],
     },
@@ -174,7 +174,7 @@ test("8. 修改根 Cargo.toml 降级执行 check:fast", () => {
   const h = makeHarness({
     exists: ["target-check"],
     diffMap: {
-      [`${REMOTE}..${LOCAL}`]: ["Cargo.toml", "crates/pony-cli/src/main.rs"],
+      [`${REMOTE}..${LOCAL}`]: ["Cargo.toml", "crates/pony-cli/src/lib.rs"],
     },
   });
   assert.equal(h.run(`refs/heads/feat/toml ${LOCAL} refs/heads/feat/toml ${REMOTE}\n`), 0);
@@ -186,7 +186,7 @@ test("9. 混合前端 + 单个 Rust crate：先 typecheck，再精准检查单�
   const h = makeHarness({
     exists: ["node_modules", "target-check"],
     diffMap: {
-      [`${REMOTE}..${LOCAL}`]: ["src/App.vue", "crates/pony-cli/src/main.rs"],
+      [`${REMOTE}..${LOCAL}`]: ["src/App.vue", "crates/pony-cli/src/lib.rs"],
     },
   });
   assert.equal(h.run(`refs/heads/feat/mix ${LOCAL} refs/heads/feat/mix ${REMOTE}\n`), 0);
@@ -210,7 +210,7 @@ test("10. fail-safe：新分支无 origin/main（merge-base 失败）显式告�
 test("11. 冷 worktree（无 target-check）跳过 Rust 检查并放行", () => {
   const h = makeHarness({
     exists: [],
-    diffMap: { [`${REMOTE}..${LOCAL}`]: ["crates/pony-cli/src/main.rs"] },
+    diffMap: { [`${REMOTE}..${LOCAL}`]: ["crates/pony-cli/src/lib.rs"] },
   });
   assert.equal(h.run(`refs/heads/feat/cold ${LOCAL} refs/heads/feat/cold ${REMOTE}\n`), 0);
   assert.equal(h.calls.length, 0);
@@ -221,7 +221,7 @@ test("12. PONY_SKIP_PUSH_RUST_CHECK=1 显式跳过 Rust 检查", () => {
   const h = makeHarness({
     exists: ["target-check"],
     env: { PONY_SKIP_PUSH_RUST_CHECK: "1" },
-    diffMap: { [`${REMOTE}..${LOCAL}`]: ["crates/pony-cli/src/main.rs"] },
+    diffMap: { [`${REMOTE}..${LOCAL}`]: ["crates/pony-cli/src/lib.rs"] },
   });
   assert.equal(h.run(`refs/heads/feat/skip ${LOCAL} refs/heads/feat/skip ${REMOTE}\n`), 0);
   assert.equal(h.calls.length, 0);
@@ -230,7 +230,7 @@ test("12. PONY_SKIP_PUSH_RUST_CHECK=1 显式跳过 Rust 检查", () => {
 test("13. 非阻塞锁忙/高负载（exit 75）打印告警并放行（不阻断 git push）", () => {
   const h = makeHarness({
     exists: ["target-check"],
-    diffMap: { [`${REMOTE}..${LOCAL}`]: ["crates/pony-cli/src/main.rs"] },
+    diffMap: { [`${REMOTE}..${LOCAL}`]: ["crates/pony-cli/src/lib.rs"] },
     cmdReturn: NON_BLOCKING_BUSY_EXIT,
   });
   assert.equal(h.run(`refs/heads/feat/busy ${LOCAL} refs/heads/feat/busy ${REMOTE}\n`), 0);
@@ -240,7 +240,7 @@ test("13. 非阻塞锁忙/高负载（exit 75）打印告警并放行（不阻�
 test("14. 真实编译错误（exit 101）必须阻断 git push", () => {
   const h = makeHarness({
     exists: ["target-check"],
-    diffMap: { [`${REMOTE}..${LOCAL}`]: ["crates/pony-cli/src/main.rs"] },
+    diffMap: { [`${REMOTE}..${LOCAL}`]: ["crates/pony-cli/src/lib.rs"] },
     cmdReturn: 101,
   });
   assert.equal(h.run(`refs/heads/feat/err ${LOCAL} refs/heads/feat/err ${REMOTE}\n`), 101);

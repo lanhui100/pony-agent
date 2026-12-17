@@ -1,4 +1,4 @@
-//! 无头 CLI（`ponycli`）契约面 —— PA-164 / wave-59。
+//! 无头 CLI（`pony`）契约面 —— PA-164 / wave-59。
 //!
 //! 本文件是 headless 交付形态的**生产实现**（wave-59 / T3 阶段）。
 //! 契约真值源：`.dev-team/contract-matrix-wave59-headless.md`（v4）。

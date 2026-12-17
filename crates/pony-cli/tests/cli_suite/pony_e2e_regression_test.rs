@@ -1,6 +1,6 @@
-//! `ponycli` 进程级端到端回归测试套件。
+//! `pony` 进程级端到端回归测试套件。
 //!
-//! 通过 `CARGO_BIN_EXE_ponycli` 在隔离临时目录下驱动真实二进制，覆盖：
+//! 通过 `pony_test_support::pony_bin()` 在隔离临时目录下驱动真实二进制，覆盖：
 //! - 顶层帮助与维护子命令（`sessions` / `config`）`--help` 与 fail-closed 契约
 //! - `text` 模式下真实 `turn:tool` 事件的工具调用/结果排版、错误展示、折叠、`-v` / `PONY_CLI_VERBOSE=1` 与降噪
 //! - 无头 `jsonl` 纯净 stdout、`--result-json` 原子落盘与权限、`--timeout-secs`、上游 500 退出码映射
@@ -50,7 +50,7 @@ fn isolated_cmd(root: &Path, args: &[&str]) -> Command {
     for d in [&home, &cfg, &state, &data, &ws] {
         let _ = fs::create_dir_all(d);
     }
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ponycli"));
+    let mut cmd = Command::new(pony_test_support::pony_bin());
     cmd.args(args)
         .current_dir(&ws)
         .env("HOME", &home)
@@ -74,7 +74,7 @@ fn isolated_cmd(root: &Path, args: &[&str]) -> Command {
 }
 
 fn run_isolated(root: &Path, args: &[&str]) -> Output {
-    isolated_cmd(root, args).output().expect("spawn ponycli")
+    isolated_cmd(root, args).output().expect("spawn pony")
 }
 
 /// 极简本地 Mock OpenAI 兼容 SSE 网关，用于确定性端到端验证。
@@ -298,16 +298,17 @@ fn handle_mock_http(stream: &mut std::net::TcpStream, stop: &AtomicBool) {
 #[test]
 fn help_lists_host_plugin_and_node_subcommands() {
     let root = TempDirGuard::new("help");
-    let out = run_isolated(root.path(), &["--help"]);
+    // `pony --help` 是 TUI 帮助（既有路由）；CLI 用法经 `pony init --help` 走 CLI 分支验证。
+    let out = run_isolated(root.path(), &["init", "--help"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "--help must exit 0");
+    assert!(out.status.success(), "init --help must exit 0");
     for expected in [
-        "Usage: ponycli",
+        "Usage: pony",
         "-v, --verbose",
-        "ponycli serve",
-        "ponycli acp-server",
-        "ponycli plugin",
-        "ponycli node connect",
+        "pony serve",
+        "pony acp-server",
+        "pony plugin",
+        "pony node connect",
         "Exit codes:",
     ] {
         assert!(
@@ -1017,7 +1018,7 @@ fn output_format_json_no_persist_and_acp_rejection_e2e() {
         "expected failure_reason to explain --no-persist conflict, got: {arg_env}"
     );
 
-    // 3) `ponycli acp --agent <id> --output-format json` must fail-closed with exit 2 BEFORE spawning agent
+    // 3) `pony acp --agent <id> --output-format json` must fail-closed with exit 2 BEFORE spawning agent
     let acp_out = run_isolated(
         root.path(),
         &["acp", "--agent", "opencode", "--output-format", "json", "-p", "hi"],
@@ -1026,14 +1027,14 @@ fn output_format_json_no_persist_and_acp_rejection_e2e() {
     assert_eq!(
         acp_out.status.code(),
         Some(2),
-        "ponycli acp --agent opencode --output-format json must reject fail-closed with exit 2, stderr: {acp_stderr}"
+        "pony acp --agent opencode --output-format json must reject fail-closed with exit 2, stderr: {acp_stderr}"
     );
     assert!(
         acp_stderr.contains("--output-format json") && !acp_stderr.contains("必须显式给出 --agent"),
         "ACP rejection must hit json guard rather than missing --agent guard, stderr: {acp_stderr}"
     );
     assert!(
-        !acp_stderr.contains("[ponycli] acp: agent="),
+        !acp_stderr.contains("[pony] acp: agent="),
         "ACP json rejection must happen before spawning any external agent, stderr: {acp_stderr}"
     );
 }
@@ -1245,7 +1246,7 @@ fn output_format_json_stdout_write_failure_dev_full_e2e() {
             .stdout(std::process::Stdio::from(dev_full))
             .stderr(std::process::Stdio::piped())
             .output()
-            .expect("run ponycli with stdout=/dev/full");
+            .expect("run pony with stdout=/dev/full");
         assert_eq!(
             full_out.status.code(),
             Some(1),
@@ -1271,7 +1272,7 @@ fn output_format_json_stdout_write_failure_dev_full_e2e() {
                 .stdout(std::process::Stdio::from(dev_full_early))
                 .stderr(std::process::Stdio::piped())
                 .output()
-                .expect("run early exit ponycli with stdout=/dev/full");
+                .expect("run early exit pony with stdout=/dev/full");
             assert_eq!(
                 early_full_out.status.code(),
                 Some(1),

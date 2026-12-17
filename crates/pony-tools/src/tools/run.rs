@@ -1183,12 +1183,10 @@ pub(super) fn is_host_termination_command(tokens: &[&str], normalized: &str) -> 
     const HOST_TARGETS: &[&str] = &[
         "pony",
         "pony-tui",
-        "ponycli",
         "ponygo",
         "ponyllm",
         "pony.exe",
         "pony-tui.exe",
-        "ponycli.exe",
         "ponygo.exe",
         "ponyllm.exe",
     ];

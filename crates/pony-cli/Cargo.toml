@@ -7,12 +7,7 @@ edition = "2021"
 name = "pony_cli"
 path = "src/lib.rs"
 
-[[bin]]
-name = "ponycli"
-path = "src/main.rs"
-
 [dependencies]
-mimalloc = { version = "0.1", default-features = false }
 pony-agent-core = { path = "../pony-agent-core" }
 pony-protocol = { path = "../pony-protocol" }
 bytes = "1"

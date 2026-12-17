@@ -3,7 +3,7 @@ name: PR Review & Redline Gate
 # 两段式触发（均仅执行受信默认分支 main 的 workflow 定义，PR 无法篡改审核或伪造自动合并）：
 # 1. pull_request_target：即时轻量段（0 token，<20s），负责红线路径检查与 fail-closed 撤销陈旧 auto-merge；
 # 2. workflow_run（监听 CI 成功）：高成本审核段，仅在 CI 全绿且非 Draft PR 时判定纯文案跳过（复用 ci-scope），
-#    需要审查时通过缓存复用/增量构建 trusted-base ponycli 二进制执行 Pony Agent Review，
+#    需要审查时通过缓存复用/增量构建 trusted-base pony 二进制执行 Pony Agent Review，
 #    审核 PASS 且未命中红线时锁定 head SHA 武装自动 Squash 合并。
 on:
   pull_request_target:
@@ -288,7 +288,7 @@ jobs:
             echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  ponycli-review:
+  pony-review:
     name: Pony Agent Review
     needs: resolve-review-target
     # 仅在 CI 全绿、非草稿、且「非纯文案 或 命中红线」时运行；纯文案且非红线跳过审查直接放行 auto-merge。
@@ -363,18 +363,19 @@ jobs:
         if: steps.secrets_check.outputs.configured == 'true'
         with:
           node-version: 22
-      - name: Restore cached ponycli binary (trusted base)
-        id: ponycli_cache
+      - name: Restore cached pony binary (trusted base)
+        id: pony_cache
         if: steps.secrets_check.outputs.configured == 'true'
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/ponycli-bin
+          path: ${{ runner.temp }}/pony-bin
           key: >-
-            ponycli-linux-x86_64-v1-${{ hashFiles(
+            pony-linux-x86_64-v1-${{ hashFiles(
               'trusted-base/Cargo.toml',
               'trusted-base/Cargo.lock',
               'trusted-base/rust-toolchain.toml',
               'trusted-base/crates/pony-cli/**',
+              'trusted-base/crates/pony-tui/**',
               'trusted-base/crates/pony-agent-core/**',
               'trusted-base/crates/pony-provider/**',
               'trusted-base/crates/pony-protocol/**',
@@ -384,14 +385,14 @@ jobs:
               'trusted-base/crates/pony-acp/**'
             ) }}
       - uses: actions-rust-lang/setup-rust-toolchain@v1
-        if: steps.secrets_check.outputs.configured == 'true' && steps.ponycli_cache.outputs.cache-hit != 'true'
+        if: steps.secrets_check.outputs.configured == 'true' && steps.pony_cache.outputs.cache-hit != 'true'
         with:
           toolchain: "1.91.1"
       - name: Linux system deps (dbus / openssl / pkg-config)
-        if: steps.secrets_check.outputs.configured == 'true' && steps.ponycli_cache.outputs.cache-hit != 'true'
+        if: steps.secrets_check.outputs.configured == 'true' && steps.pony_cache.outputs.cache-hit != 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
-      - name: Build ponycli from trusted base (cache miss only)
-        if: steps.secrets_check.outputs.configured == 'true' && steps.ponycli_cache.outputs.cache-hit != 'true'
+      - name: Build pony from trusted base (cache miss only)
+        if: steps.secrets_check.outputs.configured == 'true' && steps.pony_cache.outputs.cache-hit != 'true'
         working-directory: trusted-base
         run: |
           set -euo pipefail
@@ -406,16 +407,16 @@ jobs:
             echo "::error::workspace 根存在 .cargo 配置（fail-closed：cargo 会读到不可信配置）。"
             exit 1
           fi
-          cargo build -p pony-cli --bin ponycli
-          mkdir -p "$RUNNER_TEMP/ponycli-bin"
-          cp target/debug/ponycli "$RUNNER_TEMP/ponycli-bin/ponycli"
-          chmod +x "$RUNNER_TEMP/ponycli-bin/ponycli"
-      - name: Verify ponycli binary is runnable
+          cargo build -p pony-tui --bin pony
+          mkdir -p "$RUNNER_TEMP/pony-bin"
+          cp target/debug/pony "$RUNNER_TEMP/pony-bin/pony"
+          chmod +x "$RUNNER_TEMP/pony-bin/pony"
+      - name: Verify pony binary is runnable
         if: steps.secrets_check.outputs.configured == 'true'
         run: |
           set -euo pipefail
-          chmod +x "$RUNNER_TEMP/ponycli-bin/ponycli"
-          "$RUNNER_TEMP/ponycli-bin/ponycli" --version
+          chmod +x "$RUNNER_TEMP/pony-bin/pony"
+          "$RUNNER_TEMP/pony-bin/pony" --version
       - name: Run Pony Agent Review (ponyllm / deepseek-free)
         id: review
         if: steps.secrets_check.outputs.configured == 'true'
@@ -466,7 +467,7 @@ jobs:
             --head "$PR_HEAD_SHA" \
             --workspace "$TRUSTED_WS" \
             --redline-file "$TRUSTED_DIR/redline-paths.txt" \
-            --ponycli-bin "$RUNNER_TEMP/ponycli-bin/ponycli" \
+            --pony-bin "$RUNNER_TEMP/pony-bin/pony" \
             --timeout-secs 1800 \
             --github-output "$GITHUB_OUTPUT" \
             --out-json "$RUNNER_TEMP/pr-review-result.json" \
@@ -506,19 +507,19 @@ jobs:
 
   auto-merge:
     name: Auto-Merge (Squash)
-    needs: [resolve-review-target, ponycli-review]
+    needs: [resolve-review-target, pony-review]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # 只消费受信审核结果；本 job 不检出、不执行任何 PR 代码。
     # 通过形态只有两种：
-    #   a) 审查真跑了且 PASS 且未命中红线（ponycli-review == 'success' && merge_decision == 'auto_merge'）；
-    #   b) 审查因纯文案面被正当跳过（ponycli-review == 'skipped' && needs_review == 'false' && redline_hit == 'false'）。
+    #   a) 审查真跑了且 PASS 且未命中红线（pony-review == 'success' && merge_decision == 'auto_merge'）；
+    #   b) 审查因纯文案面被正当跳过（pony-review == 'skipped' && needs_review == 'false' && redline_hit == 'false'）。
     if: >-
       !cancelled()
       && needs.resolve-review-target.result == 'success'
       && needs.resolve-review-target.outputs.should_run == 'true'
-      && ((needs.ponycli-review.result == 'success' && needs.ponycli-review.outputs.merge_decision == 'auto_merge')
-          || (needs.ponycli-review.result == 'skipped'
+      && ((needs.pony-review.result == 'success' && needs.pony-review.outputs.merge_decision == 'auto_merge')
+          || (needs.pony-review.result == 'skipped'
               && needs.resolve-review-target.outputs.needs_review == 'false'
               && needs.resolve-review-target.outputs.redline_hit == 'false'))
     permissions:
@@ -529,8 +530,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ needs.resolve-review-target.outputs.pr_url }}
-          REVIEW_RESULT: ${{ needs.ponycli-review.result }}
-          REVIEWED_SHA: ${{ needs.ponycli-review.outputs.reviewed_head }}
+          REVIEW_RESULT: ${{ needs.pony-review.result }}
+          REVIEWED_SHA: ${{ needs.pony-review.outputs.reviewed_head }}
           NEEDS_REVIEW: ${{ needs.resolve-review-target.outputs.needs_review }}
           REDLINE_HIT: ${{ needs.resolve-review-target.outputs.redline_hit }}
           EVENT_HEAD_SHA: ${{ needs.resolve-review-target.outputs.head_sha }}

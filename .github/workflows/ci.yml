@@ -374,7 +374,8 @@ jobs:
             if (-not (Test-Path -LiteralPath $target)) { throw 'pony.exe was not installed' }
             $installedSha = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($installedSha -ne $sha) { throw "installed pony.exe sha256 mismatch: $installedSha != $sha" }
-            if (Test-Path -LiteralPath (Join-Path $installDir 'ponycli.exe')) { throw 'installer must not create ponycli.exe' }
+            $installedFiles = @(Get-ChildItem -LiteralPath $installDir -File | ForEach-Object { $_.Name })
+            if ($installedFiles.Count -ne 1 -or $installedFiles[0] -ne 'pony.exe') { throw "installer must create only pony.exe, got: $($installedFiles -join ', ')" }
           } finally {
             if ($null -ne $server) {
               Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
@@ -392,11 +393,11 @@ jobs:
           node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-tui --test tui_suite -E 'test(tui_dialog_wave39::) | test(tui_render_layout::)' --no-fail-fast
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: CLI Windows 专属测试面（ponycli_e2e_regression）
+      - name: CLI Windows 专属测试面（pony_e2e_regression）
         if: needs.changes.outputs.needs_cli != 'false'
         shell: pwsh
         run: |
-          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-cli --test cli_suite -E 'test(ponycli_e2e_regression_test::)' --no-fail-fast
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-cli --test cli_suite -E 'test(pony_e2e_regression_test::)' --no-fail-fast
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Tauri 宿主全量测试（Windows，src-tauri lib 单测 + 5 个集成回归）
@@ -493,7 +494,7 @@ jobs:
       - name: Linux 系统依赖（dbus / openssl / pkg-config）
         if: needs.changes.outputs.needs_rust != 'false'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
-      - name: release 面编译（可发布面 pony / ponycli，deny-warnings 与发版构建对齐）
+      - name: release 面编译（可发布面 pony，deny-warnings 与发版构建对齐）
         if: needs.changes.outputs.needs_rust != 'false'
         env:
           RUSTFLAGS: -D warnings

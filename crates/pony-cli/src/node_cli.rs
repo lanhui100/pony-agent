@@ -1,4 +1,4 @@
-//! P3-A：边缘节点客户端与 `ponycli node connect` 子命令入口。
+//! P3-A：边缘节点客户端与 `pony node connect` 子命令入口。
 //!
 //! 安全与可靠性设计：
 //! - 严格 URL 校验：仅允许 `http://`（不含 userinfo、非根路径、查询串或 fragment），非本机地址强制要求 Bearer Token；
@@ -501,9 +501,9 @@ impl fmt::Display for HttpCallError {
     }
 }
 
-/// 解析 `ponycli node connect ...` 参数。
+/// 解析 `pony node connect ...` 参数。
 pub fn parse_node_cli_args(args: &[String]) -> Result<EdgeNodeConfig, String> {
-    parse_node_cli_args_with_program(args, crate::program_name::LEGACY_PROGRAM_NAME)
+    parse_node_cli_args_with_program(args, crate::program_name::program_label(""))
 }
 
 /// 同 [`parse_node_cli_args`]，但错误文案中的程序名标签按入口渲染（契约 C4）。

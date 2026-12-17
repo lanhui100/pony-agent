@@ -4,7 +4,7 @@
 //! 覆盖映射：
 //! - C-P2-1：`c_p2_1_pony_non_tty_hint_reanchored`（`pony` 无参非 TTY → exit 1 + 新引导，无 `ponycli`）
 //! - C-P2-2：`c_p2_2_pony_doctor_non_tty_hint_reanchored`（`pony --doctor` 非 TTY → exit 1 + `[fail] stdio` 新引导）
-//! - C-P2-5：`c_p2_5_legacy_contracts_not_regressed`（`pony --help` / `ponycli --help` / `pony --bogus` 旧契约）
+//! - C-P2-5：`c_p2_5_legacy_contracts_not_regressed`（`pony --help` / `pony --bogus` 旧契约；兼容壳已退役）
 //!
 //! 子进程一律 `stdin(Stdio::null())`（非 TTY）+ `env_clear` 隔离最小环境，
 //! 所有断言均对真实输出/退出码做，无 `#[ignore]`、无恒真断言。
@@ -196,24 +196,6 @@ fn c_p2_5_legacy_contracts_not_regressed() {
     assert!(
         !pony_help_text.to_lowercase().contains("ponycli"),
         "[C-P2-5] `pony --help` 不得含旧程序名 `ponycli`，实际输出:\n{pony_help_text}"
-    );
-
-    // Act 2：`ponycli --help`（兼容壳）
-    let ponycli = pony_test_support::ponycli_bin();
-    let ponycli_help = run_non_tty_isolated(&ponycli, &["--help"], &root);
-    let ponycli_help_text = combined_text(&ponycli_help);
-
-    // Assert 2：exit 0 + 保持旧程序名 `Usage: ponycli `
-    assert_eq!(
-        exit_code(&ponycli_help),
-        0,
-        "[C-P2-5] `ponycli --help` 必须退出 0，实际输出:\n{ponycli_help_text}"
-    );
-    assert_contains(
-        &ponycli_help_text,
-        "Usage: ponycli ",
-        "C-P2-5 ponycli --help",
-        &ponycli_help,
     );
 
     // Act 3：`pony --bogus`（走 CLI 参数错误路径）

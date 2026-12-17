@@ -3,7 +3,7 @@
 基于 Langfuse v3（`lf trace` / `lf eval` 门面）的轻量 Harness 评估闭环：
 
 - **Langfuse 承担**：任务集（Datasets）、版本实验对比（Dataset Runs）、打分存储（Scores）与 L3 LLM-as-a-Judge。
-- **本目录承担**：无头驱动 `ponycli` 执行用例、L1 确定性规则体检（死循环、报错率、上下文峰值、缓存命中、Token、耗时）、L2 声明式任务验收，以及经由 `bin/lf` 回写 Run 绑定与分数。
+- **本目录承担**：无头驱动 `pony`（CLI 子命令）执行用例、L1 确定性规则体检（死循环、报错率、上下文峰值、缓存命中、Token、耗时）、L2 声明式任务验收，以及经由 `bin/lf` 回写 Run 绑定与分数。
 
 ## 文件说明
 

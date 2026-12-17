@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# acceptance: wave-59 / PA-164 无头 CLI（ponycli）真实二进制端到端验收
+# acceptance: wave-59 / PA-164 无头 CLI（pony <子命令>）真实二进制端到端验收
 # ticket: PA-164 | frozen acceptance test — verify-only, DO NOT MODIFY during fixes
 #
 # 真值源：.dev-team/contract-matrix-wave59-headless.md（Lead 冻结）
@@ -62,22 +62,22 @@ cleanup() {
 trap cleanup EXIT
 
 # ---------------------------------------------------------------------------
-# 0. 解析被测二进制（`[[bin]] name = "ponycli"`）
+# 0. 解析被测二进制（`[[bin]] name = "pony"`）
 # ---------------------------------------------------------------------------
 TARGET_DIR="${CARGO_TARGET_DIR:-$REPO/target}"
-BIN="$TARGET_DIR/debug/ponycli"
+BIN="$TARGET_DIR/debug/pony"
 if [ -x "$BIN" ]; then
   log "== reusing built binary: $BIN"
 else
-  log "== building ponycli (cold build may take minutes)..."
-  if ! ( cd "$REPO" && cargo build -p pony-agent-core --bin ponycli ) >"$RECEIPTS/build.log" 2>&1; then
-    log "FATAL: cargo build -p pony-agent-core --bin ponycli failed (see $RECEIPTS/build.log)"
+  log "== building pony (cold build may take minutes)..."
+  if ! ( cd "$REPO" && cargo build -p pony-tui --bin pony ) >"$RECEIPTS/build.log" 2>&1; then
+    log "FATAL: cargo build -p pony-tui --bin pony failed (see $RECEIPTS/build.log)"
     tail -30 "$RECEIPTS/build.log" | tee -a "$LOG"
     exit 2
   fi
 fi
 if [ ! -x "$BIN" ]; then
-  log "FATAL: no ponycli binary at $BIN"
+  log "FATAL: no pony binary at $BIN"
   exit 2
 fi
 {
@@ -103,7 +103,7 @@ fresh_env() { # $1 = tag → echo 出 HOME 目录
 }
 
 # 统一的调用封装：绝不继承开发机真实 provider 凭证
-run_cli() { # $1 = env root, 其余 = ponycli 参数
+run_cli() { # $1 = env root, 其余 = pony 参数
   local env_root="$1"
   shift
   ( cd "$ISO/project" && \

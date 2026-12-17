@@ -1,7 +1,7 @@
-//! `ponycli serve` 子命令入口：启动生产级 HTTP/SSE 控制面服务。
+//! `pony serve` 子命令入口：启动生产级 HTTP/SSE 控制面服务。
 //!
 //! 用法：
-//! `ponycli serve [--host 127.0.0.1] [--port 7878] [--token <secret>] [--workspace <dir>] [--data-dir <dir>]`
+//! `pony serve [--host 127.0.0.1] [--port 7878] [--token <secret>] [--workspace <dir>] [--data-dir <dir>]`
 
 use crate::http_server::{HttpControlPlaneServer, HttpServerConfig};
 use pony_agent_core::agent::control_plane::HostControlPlaneBuilder;
@@ -38,7 +38,7 @@ impl Default for ServeCliArgs {
 }
 
 pub fn parse_serve_cli_args(args: &[String]) -> Result<ServeCliArgs, String> {
-    parse_serve_cli_args_with_program(args, crate::program_name::LEGACY_PROGRAM_NAME)
+    parse_serve_cli_args_with_program(args, crate::program_name::program_label(""))
 }
 
 /// 同 [`parse_serve_cli_args`]，但错误文案中的程序名标签按入口渲染（契约 C4）。

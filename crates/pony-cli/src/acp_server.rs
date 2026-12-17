@@ -1,4 +1,4 @@
-//! P2-B：双向 ACP Server 入口（`ponycli acp-server`，JSON-RPC 2.0 over stdio）。
+//! P2-B：双向 ACP Server 入口（`pony acp-server`，JSON-RPC 2.0 over stdio）。
 //!
 //! 面向外部 IDE / 多语言宿主提供标准双向 JSON-RPC 2.0 协议入口，复刻并打通与 HTTP/SSE 同源的
 //! `HostControlPlane` 实例级原语：

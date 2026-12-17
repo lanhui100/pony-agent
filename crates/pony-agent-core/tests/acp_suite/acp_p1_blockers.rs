@@ -387,7 +387,7 @@ fn p1_11_tool_path_cancellation_aborts_acp_delegate() {
 //
 // [POST-HOC-GREEN: 实现先于用例，仅作回归守护]
 // 背景：Gate-1 r2 指出「红相只直调库 setter，绿 ≠ 交付可用」。本条改走**真实交付入口**
-// （`ponycli acp` 子进程），证明 `--timeout-secs` 确实进入整轮预算：
+// （`pony acp` 子进程），证明 `--timeout-secs` 确实进入整轮预算：
 // - 延迟 = baseline + 1500ms（> 5s 硬顶、< 30s 预算）→ EXIT 0 且 stdout 含 `turn:delta`；
 // - 同延迟、`--timeout-secs 1` → EXIT 7（Timeout 档，usage 契约）。
 
@@ -397,18 +397,18 @@ fn cli_timeout_for(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
 
-/// 有界执行 ponycli（stdin=null 防 REPL 挂死；超时 kill 并附原始输出）。
-fn run_ponycli(command: &mut Command, timeout: Duration) -> Output {
+/// 有界执行 pony（stdin=null 防 REPL 挂死；超时 kill 并附原始输出）。
+fn run_pony(command: &mut Command, timeout: Duration) -> Output {
     command.stdin(Stdio::null());
     let label = format!("{command:?}");
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("ponycli 必须可执行（CARGO_BIN_EXE_ponycli）");
+        .expect("pony 必须可执行（CARGO_BIN_EXE_pony）");
     let started = Instant::now();
     loop {
-        match child.try_wait().expect("try_wait ponycli") {
+        match child.try_wait().expect("try_wait pony") {
             Some(_) => break,
             None => {
                 if started.elapsed() >= timeout {
@@ -424,10 +424,10 @@ fn run_ponycli(command: &mut Command, timeout: Duration) -> Output {
             }
         }
     }
-    child.wait_with_output().expect("收集 ponycli 输出")
+    child.wait_with_output().expect("收集 pony 输出")
 }
 
-/// 隔离的 `ponycli acp` 入口（XDG_CONFIG_HOME 注入 fake spec；HOME/XDG_* 全隔离）。
+/// 隔离的 `pony acp` 入口（XDG_CONFIG_HOME 注入 fake spec；HOME/XDG_* 全隔离）。
 struct AcpCliEnv {
     root: PathBuf,
 }
@@ -447,7 +447,7 @@ impl AcpCliEnv {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(pony_test_support::ponycli_bin());
+        let mut command = Command::new(pony_test_support::pony_bin());
         command
             .env("HOME", self.root.join("home"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -483,7 +483,7 @@ fn p1_12_cli_timeout_secs_feeds_turn_budget() {
     let watchdog = cli_timeout_for(delay_ms + 2 * baseline_ms);
 
     // (a) 30s 预算：延迟 6.5s 的一轮必须成功，且 jsonl stdout 事件流含 turn:delta。
-    let ok_run = run_ponycli(
+    let ok_run = run_pony(
         env.command().args([
             "acp",
             "--agent",
@@ -522,7 +522,7 @@ fn p1_12_cli_timeout_secs_feeds_turn_budget() {
     );
 
     // (b) 1s 预算：同延迟必须 EXIT 7（Timeout 档），不得塌进 0/5。
-    let timeout_run = run_ponycli(
+    let timeout_run = run_pony(
         env.command().args([
             "acp",
             "--agent",

@@ -5,7 +5,7 @@
 职责边界：
   - 所有 Langfuse 读写全部经由 `.agents/skills/langfuse-eval/bin/lf`（`lf trace` / `lf eval`），
     本脚本不直接碰密钥、不直连 Langfuse HTTP API。
-  - 驱动真实 `ponycli` 无头模式（`--output-format jsonl --result-json <path>`）执行任务，
+  - 驱动真实 `pony` 无头模式（`--output-format jsonl --result-json <path>`）执行任务，
     结合 `lf trace` 拉回的真实观察树运行 L1 规则体检与 L2 声明式验收，最后通过 `lf eval`
     完成 `run bind` 与 `score batch` 落库。
 
@@ -143,7 +143,7 @@ def _resolve_trace_for_session(lf_bin, session_id, envelope=None, retries=5, wai
 def _run_agent_case(
     agent_bin, prompt, result_path, workspace, permission_mode, timeout_secs, force_otel=False
 ):
-    """调用无头 ponycli（或兼容自定义 agent）并返回 ResultEnvelope 字典。"""
+    """调用无头 pony（或兼容自定义 agent）并返回 ResultEnvelope 字典。"""
     argv = shlex.split(agent_bin) + [
         "-p",
         prompt,
@@ -510,11 +510,11 @@ def build_parser():
     p_st.add_argument("--push", action="store_true", help="将 L1 分数写回 Langfuse")
     p_st.add_argument("--fail-on-error", action="store_true", help="L1 verdict=fail 时返回 exit 1")
 
-    p_run = sub.add_parser("run", help="拉取数据集并驱动无头 ponycli 完成评估闭环")
+    p_run = sub.add_parser("run", help="拉取数据集并驱动无头 pony 完成评估闭环")
     p_run.add_argument("--dataset", help="Langfuse 数据集名称")
     p_run.add_argument("--cases-file", help="本地 JSON 用例文件（离线演练用）")
     p_run.add_argument("--run", help="本次实验 run 名称（默认 UTC 时间戳）")
-    p_run.add_argument("--agent-cmd", default="ponycli", help="无头执行命令（默认 ponycli）")
+    p_run.add_argument("--agent-cmd", default="pony", help="无头执行命令（默认 pony）")
     p_run.add_argument("--workspace", default=REPO_ROOT, help="传递给 agent 的工作目录")
     p_run.add_argument("--permission-mode", default="read-only", help="默认权限模式（read-only / workspace-write）")
     p_run.add_argument("--timeout-secs", type=int, default=120, help="单条用例超时秒数")

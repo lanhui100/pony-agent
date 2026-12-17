@@ -8,7 +8,7 @@
 //! - C5：`pony` 无参非 TTY 走 TUI 路径（exit 1 + 既有非 TTY 提示，不出现 CLI `Usage:`）；
 //! - C6：`pony --version` / `pony --help` 保持既有 TUI 契约；
 //! - C7：`pony -p` / `pony --bogus` 走 CLI 解析（exit 2 + CLI 错误语义，不出现 `TUI Error`）；
-//! - C9：`ponycli` 兼容壳旧契约（`--version` / `--help`）不被破坏。
+//! - C9（已退役，P5）：旧 `ponycli` 兼容壳不再保留契约；可见文本负向断言继续生效。
 //!
 //! 子进程一律 `stdin(Stdio::null())`（非 TTY）；所有断言均对真实输出/退出码做，
 //! 无 `#[ignore]`、无恒真断言。
@@ -365,61 +365,4 @@ fn c7_pony_missing_prompt_value_uses_cli_parser_and_exits_two() {
         stdout_text(&output)
     );
     assert_no_legacy_program_name(&output, "pony -p");
-}
-
-// ───────────────────────────── C9：ponycli 兼容壳旧契约 ─────────────────────────────
-
-/// `<major>.<minor>.<patch>` 形态校验（不写死版本号，避免跨 crate 版本耦合）。
-fn assert_semver(token: &str, context: &str) {
-    let core = token.split(['-', '+']).next().unwrap_or_default();
-    let parts: Vec<&str> = core.split('.').collect();
-    assert!(
-        parts.len() == 3
-            && parts
-                .iter()
-                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit())),
-        "{context}: 版本号必须是 semver 形态，实际 {token:?}"
-    );
-}
-
-#[test]
-fn c9_ponycli_compat_shell_keeps_legacy_version_and_help_contract() {
-    // Arrange
-    let bin = pony_test_support::ponycli_bin();
-
-    // Act：--version
-    let version = run_non_tty(&bin, &["--version"]);
-
-    // Assert：首行 `ponycli <semver>`（与既有 ponycli_version_test 同口径），exit 0
-    assert_eq!(
-        exit_code(&version),
-        0,
-        "ponycli --version 必须退出 0，stderr={}",
-        stderr_text(&version)
-    );
-    let stdout = stdout_text(&version);
-    let first_line = stdout
-        .lines()
-        .next()
-        .unwrap_or_else(|| panic!("ponycli --version 无 stdout 首行"));
-    let version_token = first_line
-        .strip_prefix("ponycli ")
-        .unwrap_or_else(|| panic!("ponycli --version 首行必须以 `ponycli ` 开头，实际 {first_line:?}"));
-    assert_semver(version_token.trim(), "ponycli --version");
-
-    // Act：--help
-    let help = run_non_tty(&bin, &["--help"]);
-    let help_text = combined_text(&help);
-
-    // Assert：exit 0 + 保持旧程序名 `Usage: ponycli`
-    assert_eq!(
-        exit_code(&help),
-        0,
-        "ponycli --help 必须退出 0，stderr={}",
-        stderr_text(&help)
-    );
-    assert!(
-        help_text.contains("Usage: ponycli "),
-        "ponycli --help 必须保持旧契约 `Usage: ponycli`，实际可见输出:\n{help_text}"
-    );
 }

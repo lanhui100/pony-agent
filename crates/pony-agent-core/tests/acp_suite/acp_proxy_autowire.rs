@@ -8,7 +8,7 @@
 //! - G3 deny 键拒绝（LD_* / SSH_AUTH_SOCK 等）；
 //! - G4 合并顺序：白色名单 < proxy.env < `spec.env` < `extra_env`（fake agent 回显实收 env）；
 //! - G5 `inheritProxyEnv=false` ⇒ 子进程完全看不到 proxy.env 的 `*_proxy`；
-//! - G6 工具描述与 `ponycli acp --list` 中的 agent id。
+//! - G6 工具描述与 `pony acp --list` 中的 agent id。
 //!
 //! 纪律：无 `#[ignore]`、无空断言；只碰 ACP 测试与夹具。
 
@@ -412,7 +412,7 @@ fn g5_inherit_proxy_env_false_disables_injection() {
 // ───────────────────────── G6 模型可见 agent id ─────────────────────────
 
 /// G6：`acp_delegate` 的工具 description 与 `agent` 参数 description 必须列出
-/// `opencode` / `antigravity` 与 `ponycli acp --list`；CLI `--list` 也真的能列出两者。
+/// `opencode` / `antigravity` 与 `pony acp --list`；CLI `--list` 也真的能列出两者。
 #[test]
 fn g6_acp_delegate_exposes_builtin_agent_ids() {
     let tools = builtin_tools();
@@ -421,7 +421,7 @@ fn g6_acp_delegate_exposes_builtin_agent_ids() {
         .find(|tool| tool.name == "acp_delegate")
         .unwrap_or_else(|| panic!("G6 违约：builtin_tools 必须含 acp_delegate"));
 
-    for needle in ["opencode", "antigravity", "ponycli acp --list"] {
+    for needle in ["opencode", "antigravity", "pony acp --list"] {
         assert!(
             definition.description.contains(needle),
             "G6 违约：acp_delegate description 必须含 `{needle}`，实际 {}",
@@ -438,8 +438,8 @@ fn g6_acp_delegate_exposes_builtin_agent_ids() {
         );
     }
     assert!(
-        agent_description.contains("ponycli acp --list"),
-        "G6 违约：agent 参数 description 必须指引 `ponycli acp --list`，实际 {agent_description}"
+        agent_description.contains("pony acp --list"),
+        "G6 违约：agent 参数 description 必须指引 `pony acp --list`，实际 {agent_description}"
     );
     // schema 形状不因描述改动而变化（required / additionalProperties 冻结）。
     assert_eq!(
@@ -458,11 +458,11 @@ fn g6_acp_delegate_exposes_builtin_agent_ids() {
         "G6：required 必须仍含 agent/prompt，实际 {required:?}"
     );
 
-    // 真实 CLI：`ponycli acp --list` 必须列出两个内置 id（隔离 XDG，不碰用户配置）。
+    // 真实 CLI：`pony acp --list` 必须列出两个内置 id（隔离 XDG，不碰用户配置）。
     let root = temp_dir("g6-cli");
     let config = root.join("config");
     std::fs::create_dir_all(&config).expect("创建隔离配置目录");
-    let output = std::process::Command::new(pony_test_support::ponycli_bin())
+    let output = std::process::Command::new(pony_test_support::pony_bin())
         .args(["acp", "--list"])
         .env("HOME", root.join("home"))
         .env("XDG_CONFIG_HOME", &config)
@@ -470,18 +470,18 @@ fn g6_acp_delegate_exposes_builtin_agent_ids() {
         .env("XDG_STATE_HOME", root.join("state"))
         .env("XDG_CACHE_HOME", root.join("cache"))
         .output()
-        .expect("ponycli 必须可执行");
+        .expect("pony 必须可执行");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(
         output.status.code(),
         Some(0),
-        "G6 违约：ponycli acp --list 必须 EXIT 0\nstdout:\n{stdout}\nstderr:\n{}",
+        "G6 违约：pony acp --list 必须 EXIT 0\nstdout:\n{stdout}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
     for id in ["opencode", "antigravity"] {
         assert!(
             stdout.contains(id),
-            "G6 违约：ponycli acp --list 必须列出 `{id}`，实际 {stdout}"
+            "G6 违约：pony acp --list 必须列出 `{id}`，实际 {stdout}"
         );
     }
     let _ = std::fs::remove_dir_all(&root);

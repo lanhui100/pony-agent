@@ -9,7 +9,7 @@ use std::io;
 
 /// 用户可见文案模板渲染宏（契约 C4）：模板中的程序名标签写作 `{prog}`，由 `format!`
 /// 在渲染时插入 [`crate::program_name::program_label`]；运行期数据只经格式参数原样插入，
-/// 绝不对格式化结果做整串替换（避免误改用户输入 / 工具输出里的 `ponycli` 字面量）。
+/// 绝不对格式化结果做整串替换（避免误改用户输入 / 工具输出里的程序名字面量）。
 macro_rules! pl {
     ($program_name:expr, $fmt:literal) => {
         format!($fmt, prog = crate::program_name::program_label($program_name))
@@ -420,7 +420,7 @@ fn print_usage_exit_codes(format: OutputFormat) {
 
 /// ADR 0099 阶段 0（E8 / I4）：孤儿会话回填维护入口。
 ///
-/// `ponycli sessions backfill [--dry-run] [--db <path>]`
+/// `pony sessions backfill [--dry-run] [--db <path>]`
 /// - 默认操作 `~/.local/share/PonyAgent/sessions.db`（`--db` 可指向副本）；
 /// - `--dry-run` 只报告影响面（`backfilled` / `retired` / `checksum_mismatch`），**不写库**；
 /// - 回填源只允许 `turn_events ∪ normalized_*`，绝不以 `sessions` 表为源。
@@ -493,7 +493,7 @@ fn run_sessions_backfill_if_requested(args: &[String], program_name: &str) -> Op
     }
 }
 
-/// `ponycli sessions rebuild-index [--dry-run | --explain <session-id>] [--db <path>]`
+/// `pony sessions rebuild-index [--dry-run | --explain <session-id>] [--db <path>]`
 ///
 /// ADR 0099 阶段 2：**从会话日志（真源）fold 出状态并重建 SQLite 索引**。
 /// - 只覆盖「有日志文件」的会话；索引里有、日志里没有的会话**原封不动**（计入
@@ -619,7 +619,7 @@ fn run_sessions_rebuild_index_if_requested(args: &[String], program_name: &str) 
 /// `migrate-logs`（阶段 3-B）、`config effective`（PA-174 F3 生效策略观测）。
 /// 参数里出现 `--help` / `-h` ⇒ 维护子命令必须让路（零写入、零副作用）。
 ///
-/// 事故现场（2026-11-10）：维护子命令在常规参数解析之前拦截，因此 `ponycli sessions vacuum --help`
+/// 事故现场（2026-11-10）：维护子命令在常规参数解析之前拦截，因此 `pony sessions vacuum --help`
 /// 曾**真的执行**了破坏性维护——实测把真实库 `~/.local/share/PonyAgent/sessions.db` 从 1144MB
 /// VACUUM 到 743MB（`integrity_check=ok`、行数不变，但不是用户意图）。
 fn is_help_request(args: &[String]) -> bool {
@@ -629,7 +629,7 @@ fn is_help_request(args: &[String]) -> bool {
 /// 维护子命令的统一入口。
 ///
 /// **安全护栏（2026-11-10 事故现场）**：维护子命令在常规参数解析之前拦截，因此
-/// `ponycli sessions vacuum --help` 曾经**真的执行**了破坏性维护（实测把真实库
+/// `pony sessions vacuum --help` 曾经**真的执行**了破坏性维护（实测把真实库
 /// `~/.local/share/PonyAgent/sessions.db` 从 1144MB VACUUM 到 743MB——数据完好，但不是用户意图）。
 /// 现在任何 `--help` / `-h` 一律不进维护分支：交回常规解析器打印用法，零写入、零副作用。
 pub(super) fn run_maintenance_subcommand_if_requested(argv: &[String], program_name: &str) -> Option<i32> {
@@ -677,7 +677,7 @@ pub(super) fn run_maintenance_subcommand_if_requested(argv: &[String], program_n
     }
 }
 
-/// `ponycli config effective`：打印**生效策略**报告（单行 JSON 到 stdout，exit 0）。
+/// `pony config effective`：打印**生效策略**报告（单行 JSON 到 stdout，exit 0）。
 ///
 /// PA-174 F3：`load_view()` 给磁盘原值（PA-173 D1 后越界值不再被改写），`upstream_policy()`
 /// 给钳制后的生效值；二者一起由 `upstream_policy_report` 暴露，让「配置被钳制」这件事可见，
@@ -708,8 +708,8 @@ fn run_config_effective_if_requested(args: &[String], program_name: &str) -> Opt
     }
 }
 
-/// `ponycli models list [--provider <id>]`
-/// `ponycli models set-window --provider <id> --model <id> --window <200K|1M|200000|clear>`
+/// `pony models list [--provider <id>]`
+/// `pony models set-window --provider <id> --model <id> --window <200K|1M|200000|clear>`
 ///
 /// 与 TUI `/models` 面板的 `w` 共用同一真源 `agent::model_window`：**定点**改
 /// `providers[].models[].capabilities.contextWindowTokens` 一个键，未声明的模型保持未声明
@@ -768,7 +768,7 @@ fn run_models_subcommand_if_requested(args: &[String], program_name: &str) -> Op
     Some(0)
 }
 
-/// `ponycli sessions migrate-logs [--dry-run] [--db <path>] [--force]`
+/// `pony sessions migrate-logs [--dry-run] [--db <path>] [--force]`
 ///
 /// ADR 0099 阶段 3-B（方案 A）：把**只有索引 blob、没有日志**的存量会话（grandfather）
 /// 转正为日志真源 —— 从 blob 状态合成事件流，写临时目录、`fold` 回来**逐字段比对**，
@@ -854,7 +854,7 @@ fn run_sessions_migrate_logs_if_requested(args: &[String], program_name: &str) -
     }
 }
 
-/// `ponycli sessions vacuum [--dry-run] [--db <path>]`
+/// `pony sessions vacuum [--dry-run] [--db <path>]`
 ///
 /// B046：会话库的**磁盘占用**回收（与启动性能无关，别拿「提速」当理由改它）：
 /// `DELETE` 一行大 trace 会一次性释放整块页（实测 +1066 页 / 4.2MB），而库是
@@ -968,7 +968,7 @@ fn run_sessions_vacuum_if_requested(args: &[String], program_name: &str) -> Opti
     }
 }
 
-/// `ponycli sessions export <session-id> --out <path> [--db <path>] [--format dir|tar]`
+/// `pony sessions export <session-id> --out <path> [--db <path>] [--format dir|tar]`
 ///
 /// ADR 0099 阶段 3-A（D5 传输格式的第一块）：把会话日志导出成**目录包**
 /// （`manifest.json` + `events.jsonl` + `attachments/`）或**单文件包**（最小 ustar `.tar`，
@@ -1064,12 +1064,12 @@ fn run_sessions_export_if_requested(args: &[String], program_name: &str) -> Opti
     }
 }
 
-/// `ponycli sessions import <path> [--db <path>] [--dry-run] [--force]`
+/// `pony sessions import <path> [--db <path>] [--dry-run] [--force]`
 ///
 /// ADR 0099 阶段 3-A：把会话包导入日志根（`<db 目录>/session-logs/`）。
 ///
 /// **只落日志文件与附件，不写 SQLite 索引** —— 索引是派生视图，导入后请运行
-/// `ponycli sessions rebuild-index` 补齐（这正是「索引可删可建」的兑现路径）。
+/// `pony sessions rebuild-index` 补齐（这正是「索引可删可建」的兑现路径）。
 ///
 /// 退出码：`0` 全成功 / `2` 包校验失败（manifest/format/version/sha256/header/seq，
 /// **零落盘**）/ `3` 目标会话已存在且未加 `--force` / `4` 事件导入成功但附件降级 /
@@ -1174,7 +1174,7 @@ fn validate_backfill_db(path: &std::path::Path) -> Result<(), String> {
     pony_agent_core::agent::verify_session_db_readable(path)
 }
 
-/// `ponycli --version` / `-V` 的唯一输出行。
+/// `pony --version` / `-V` 的唯一输出行。
 ///
 /// 版本真源是 workspace 的 `CARGO_PKG_VERSION`（与 `pony` 同一 workspace、同一 `Cargo.toml`），
 /// 与 `package.json` / `tauri.conf.json` / `.version.json` 的一致性由 `npm run version:check`
@@ -1207,10 +1207,10 @@ mod maintenance_help_guard_tests {
     fn help_flags_never_enter_maintenance_subcommands() {
         // 任一形态的 `--help` / `-h` 都必须让维护分支让路（否则会真的执行 VACUUM / rebuild）。
         for raw in [
-            vec!["ponycli", "sessions", "vacuum", "--help"],
-            vec!["ponycli", "sessions", "vacuum", "-h"],
-            vec!["ponycli", "--help", "sessions", "vacuum"],
-            vec!["ponycli", "sessions", "rebuild-index", "--db", "x.db", "-h"],
+            vec!["pony", "sessions", "vacuum", "--help"],
+            vec!["pony", "sessions", "vacuum", "-h"],
+            vec!["pony", "--help", "sessions", "vacuum"],
+            vec!["pony", "sessions", "rebuild-index", "--db", "x.db", "-h"],
         ] {
             assert!(
                 is_help_request(&argv(&raw)),
@@ -1222,9 +1222,9 @@ mod maintenance_help_guard_tests {
     #[test]
     fn normal_invocations_are_not_treated_as_help() {
         for raw in [
-            vec!["ponycli", "sessions", "vacuum", "--dry-run"],
-            vec!["ponycli", "sessions", "vacuum", "--db", "x.db"],
-            vec!["ponycli", "sessions", "rebuild-index"],
+            vec!["pony", "sessions", "vacuum", "--dry-run"],
+            vec!["pony", "sessions", "vacuum", "--db", "x.db"],
+            vec!["pony", "sessions", "rebuild-index"],
         ] {
             assert!(
                 !is_help_request(&argv(&raw)),
@@ -1236,7 +1236,7 @@ mod maintenance_help_guard_tests {
 
 /// B184：面向 stdout 的输出统一收口（EPIPE **方案②**：不恢复 SIGPIPE 默认处置）。
 ///
-/// 缘由：Rust 默认忽略 SIGPIPE，`ponycli ... | head -1` 提前关闭管道后 `println!` 会触发
+/// 缘由：Rust 默认忽略 SIGPIPE，`pony ... | head -1` 提前关闭管道后 `println!` 会触发
 /// `ErrorKind::BrokenPipe` 并从 print 宏 panic（实测 exit 101）。方案②比「恢复 SIG_DFL」
 /// 更可控：BrokenPipe ⇒ 返回 `true`，由调用方以退出码 0 优雅收尾（下游截断是正常用法，
 /// 不是错误）；其余 IO 错误照旧在 stderr 上报，不吞。覆盖输出点：`models list` /

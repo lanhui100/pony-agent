@@ -138,7 +138,7 @@ fn cli_capability_handlers(
             "acp capabilities 按真实 handler 装配推导（声明=可否决上限 ∧ handler 存在；permission 恒 fail-closed）",
             None,
             &[
-                ("scope", json!("ponycli-acp")),
+                ("scope", json!("pony-acp")),
                 ("fs", json!(fs_handler.is_some())),
                 ("terminal", json!(terminal_handler.is_some())),
             ],
@@ -598,7 +598,7 @@ impl AcpAgentSession {
         })
     }
 
-    /// B176：CLI 宿主形态（`ponycli acp`）的会话入口（additive）。
+    /// B176：CLI 宿主形态（`pony acp`）的会话入口（additive）。
     ///
     /// 与 [`Self::spawn`] 的唯一差别：按 `spec.capabilities_hint` 装配**真实可用**的
     /// fs/terminal handler 之后再握手 —— handler 存在性参与 [`capabilities_for`] 的推导，
@@ -643,7 +643,7 @@ impl AcpAgentSession {
     /// 3. **不得创建会话**（不调用 `session/new`、不调用 `session/load`）：本入口返回的会话对象
     ///    `session_id()` 为空串（未建会话占位），仅可安全用于不依赖会话 id 的方法
     ///    （`list_sessions` / 将来的 `close_session` 显式传 id）；
-    /// 4. 供 CLI `ponycli acp --list-sessions` 使用：只 connect → `session/list` → 输出 JSONL。
+    /// 4. 供 CLI `pony acp --list-sessions` 使用：只 connect → `session/list` → 输出 JSONL。
     #[allow(unused_variables)]
     pub fn connect_for_cli(
         spec: &AcpAgentSpec,
@@ -778,7 +778,7 @@ impl AcpAgentSession {
         self.client.install_terminal_handler(handler)
     }
 
-    /// B185：把 `session/list` 结果格式化为**冻结 JSONL 行**（`ponycli acp --list-sessions` 共用）。
+    /// B185：把 `session/list` 结果格式化为**冻结 JSONL 行**（`pony acp --list-sessions` 共用）。
     ///
     /// 形状（`.dev-team/contract-matrix-acp-list-sessions.md` §2）：
     /// - 每会话一行 `{sessionId, cwd, title?, updatedAt?, additionalDirectories?}`（缺省不写 null）；

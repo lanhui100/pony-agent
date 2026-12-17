@@ -19,7 +19,7 @@
 //! 这一层不做的事（明确边界，避免误读成"完整宿主运行时"）：
 //! - 不声明 `fs` / `terminal` 能力、不装配 `FsHandler` / `TerminalHandler`（B175 的装配面
 //!   在 `agent/tools/orchestration.rs`，需要授权清单与进程管理器上下文）；
-//! - 不实现 REPL / 会话复用（那是 `ponycli acp` 的形态）；一次调用 = 一次会话，结束即关闭。
+//! - 不实现 REPL / 会话复用（那是 `pony acp` 的形态）；一次调用 = 一次会话，结束即关闭。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

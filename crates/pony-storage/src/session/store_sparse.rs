@@ -74,7 +74,7 @@ pub(super) fn default_sessions() -> SessionMap {
 }
 
 impl SessionStore {
-    /// 生产入口：SQLite 库的**稀疏**装载（TUI 启动 / `pony resume` / `ponycli serve`）。
+    /// 生产入口：SQLite 库的**稀疏**装载（TUI 启动 / `pony resume` / `pony serve`）。
     ///
     /// 与 [`SessionStore::new`] 的唯一差别是「不装载会话内容」；ask store 仍按同一路径打开
     /// （未决 Ask 与会话同库，见 ADR 0074）。

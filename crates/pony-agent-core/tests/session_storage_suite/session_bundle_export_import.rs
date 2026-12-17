@@ -610,14 +610,14 @@ fn duplicate_import_is_refused_then_force_backs_up_the_old_copy() {
     assert!(matches!(error, BundleError::TargetExists { .. }));
 
     // CLI 端到端：同一条路径同样给 EXIT=3（证明 CLI 接线与退出码契约一致）。
-    let cli = std::process::Command::new(pony_test_support::ponycli_bin())
+    let cli = std::process::Command::new(pony_test_support::pony_bin())
         .arg("sessions")
         .arg("import")
         .arg(&bundle)
         .arg("--db")
         .arg(fixture.db(&target_app))
         .output()
-        .expect("run ponycli sessions import");
+        .expect("run pony sessions import");
     assert_eq!(
         cli.status.code(),
         Some(3),
@@ -797,7 +797,7 @@ fn cli_round_trip_and_attachment_degradation_is_exit_code_4() {
     let bundle = fixture.root.join("bundle-dir");
 
     // CLI export（目录形态）。
-    let export = std::process::Command::new(pony_test_support::ponycli_bin())
+    let export = std::process::Command::new(pony_test_support::pony_bin())
         .arg("sessions")
         .arg("export")
         .arg(SESSION_ID)
@@ -808,7 +808,7 @@ fn cli_round_trip_and_attachment_degradation_is_exit_code_4() {
         .arg("--format")
         .arg("dir")
         .output()
-        .expect("run ponycli sessions export");
+        .expect("run pony sessions export");
     let stdout = String::from_utf8_lossy(&export.stdout);
     assert_eq!(
         export.status.code(),
@@ -841,14 +841,14 @@ fn cli_round_trip_and_attachment_degradation_is_exit_code_4() {
 
     // CLI import：事件成功 + 附件降级 ⇒ EXIT=4（不是 0，也不是 2），且逐条报告。
     let target_app = fixture.app_dir("target");
-    let import = std::process::Command::new(pony_test_support::ponycli_bin())
+    let import = std::process::Command::new(pony_test_support::pony_bin())
         .arg("sessions")
         .arg("import")
         .arg(&bundle)
         .arg("--db")
         .arg(fixture.db(&target_app))
         .output()
-        .expect("run ponycli sessions import");
+        .expect("run pony sessions import");
     let stdout = String::from_utf8_lossy(&import.stdout);
     assert_eq!(
         import.status.code(),

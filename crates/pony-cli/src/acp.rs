@@ -1,4 +1,4 @@
-//! `ponycli acp` 宿主形态（B151/B161/B176/B178/B183/B184/B185）—— 从 `bin/cli.rs` **纯搬迁**。
+//! `pony acp` 宿主形态（B151/B161/B176/B178/B183/B184/B185）—— 从 `bin/cli.rs` **纯搬迁**。
 //!
 //! 目的：把 ACP-only 逻辑收进子模块，压回 `cli.rs` 的文件/函数规模门。行为与搬迁前逐字等价。
 //!
@@ -14,9 +14,9 @@ use crate::program_name::program_label;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// ───────────────────── B151/P2：ACP 宿主形态（`ponycli acp`） ─────────────────────
+// ───────────────────── B151/P2：ACP 宿主形态（`pony acp`） ─────────────────────
 
-/// `ponycli acp` 的冻结参数面（Lead 2026-11-14 冻结，不得夹带其它 flag）。
+/// `pony acp` 的冻结参数面（Lead 2026-11-14 冻结，不得夹带其它 flag）。
 struct AcpCliArgs {
     agent: Option<String>,
     list: bool,
@@ -70,12 +70,12 @@ fn acp_early_log_redirection(args: &[String]) {
     }
 }
 
-/// `ponycli acp [--agent <id>] [--list] [-p|--prompt <text>] [--output-format jsonl|sse]
+/// `pony acp [--agent <id>] [--list] [-p|--prompt <text>] [--output-format jsonl|sse]
 ///              [--workspace <dir>] [--timeout-secs <n>] [--resume <session-id>]`
 ///
 /// 失败一律「非 0 + stderr 带真源错误码」，绝不 panic、绝不在 stdin 上等输入（无 REPL）。
 fn run_acp_client_mode(args: &[String], program_name: &str) -> i32 {
-    // L3-P（wave-59 契约 C1）：`ponycli acp` 由 `main` 在本文件**之前**拦截，从未经过
+    // L3-P（wave-59 契约 C1）：`pony acp` 由 `main` 在本文件**之前**拦截，从未经过
     // `ObservabilityBootstrap` 的日志改道 ⇒ `jsonl/sse` 下 JSON 诊断会混入 stdout。
     // 必须在**任何** stdout 输出之前改道：包括 `--help` / 用法错误这类 parse 期输出。
     acp_early_log_redirection(args);
@@ -200,7 +200,7 @@ fn run_acp_client_mode(args: &[String], program_name: &str) -> i32 {
 }
 
 
-/// `ponycli acp` 的参数解析（逐字等价于搬迁前）：`Err(退出码)` = 已打印用法/帮助。
+/// `pony acp` 的参数解析（逐字等价于搬迁前）：`Err(退出码)` = 已打印用法/帮助。
 fn parse_acp_cli_args(args: &[String], program_name: &str) -> Result<AcpCliArgs, i32> {
     let mut parsed = AcpCliArgs {
         agent: None,
@@ -392,7 +392,7 @@ fn next_value(args: &[String], idx: &mut usize) -> Result<String, String> {
 ///
 /// 当前为契约桩：`AcpAgentSession::connect_for_cli` 在本批是签名空桩，执行链路由 B185-E 接线；
 /// 此处显式返回非 0，绝不 panic，也绝不伪造会话行。
-/// B185：`ponycli acp --list-sessions` 的 CLI 接线（JSONL 格式化在 `acp/session.rs`，单一真源）。
+/// B185：`pony acp --list-sessions` 的 CLI 接线（JSONL 格式化在 `acp/session.rs`，单一真源）。
 ///
 /// 契约：不建会话（`connect_for_cli` 只 initialize）；stdout 只有 JSONL；空列表 Exit 0 零行；
 /// `-32601` ⇒ stderr `acp_method_not_supported` + Exit 3 且 stdout 零行。
@@ -653,7 +653,7 @@ impl TurnEventSink for AcpTextSink<'_> {
     }
 }
 
-/// `ponycli acp --help` 的用法段（冻结拼写：`--agent` / `--list` / `--resume` 等）。
+/// `pony acp --help` 的用法段（冻结拼写：`--agent` / `--list` / `--resume` 等）。
 fn print_acp_usage(program_name: &str) {
     println!("\x1b[1;32m=== Pony Agent CLI — ACP agent host mode ===\x1b[0m");
     println!(

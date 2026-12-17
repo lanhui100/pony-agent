@@ -64,6 +64,8 @@ jobs:
           npm run install-cli:selftest
           npm run install-script:selftest
           npm run install-script-adversarial:selftest
+          npm run ponycli-retirement:selftest
+          npm run ponycli-retirement-adversarial:selftest
           npm run layering:selftest
           npm run layering:check
           npm run env:selftest

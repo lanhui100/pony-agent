@@ -1,6 +1,6 @@
 //! CLI 启动前 API Key 预检与交互式 Provider / Model 选择器。
 //!
-//! 当 `ponycli` 在 `text` 模式下解析出的目标 provider 缺少 API Key 时：
+//! 当 `pony` 在 `text` 模式下解析出的目标 provider 缺少 API Key 时：
 //! - 交互终端且存在已配置密钥的其他 provider ⇒ 弹出简洁的 provider / model 选择菜单，选完直接继续执行；
 //! - 非交互终端或全部 provider 均未配置密钥 ⇒ 立即给出清晰可操作提示并退出，不加载/写盘脏会话、不进入 runtime 空转。
 
@@ -160,7 +160,7 @@ pub fn format_missing_key_message(
     format_missing_key_message_with_program(
         selection,
         configured,
-        crate::program_name::LEGACY_PROGRAM_NAME,
+        crate::program_name::program_label(""),
     )
 }
 
@@ -518,7 +518,7 @@ mod tests {
         let msg = format_missing_key_message(&selection, &[&deepseek]);
         assert!(msg.contains("OPENAI_API_KEY"));
         assert!(msg.contains("provider-deepseek"));
-        assert!(msg.contains("ponycli --provider provider-deepseek"));
+        assert!(msg.contains("pony --provider provider-deepseek"));
     }
 
     #[test]

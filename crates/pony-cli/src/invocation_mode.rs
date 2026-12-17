@@ -1,11 +1,11 @@
-//! Wave 1b：`ponycli` 启动期终端交互模式（`CliInvocationMode`）与运行时宿主交互（`HostInteraction`）解耦。
+//! Wave 1b：`pony` 启动期终端交互模式（`CliInvocationMode`）与运行时宿主交互（`HostInteraction`）解耦。
 //!
 //! 严格区分两个正交维度：
 //! 1. **启动期终端交互模式（`CliInvocationMode`）**：
 //!    - `Headless`：满足 `-p`、`--output-format != text`、`--non-interactive`、`CI=true`、
 //!      `!stdin.is_terminal()` 或 `!stderr.is_terminal()` 任一条件即进入；
 //!    - `InteractiveRepl`：纯 `text` 且双端 TTY 且未触发上述无头条件；
-//!    - `Server`：`ponycli serve` / `ponycli acp-server`。
+//!    - `Server`：`pony serve` / `pony acp-server`。
 //! 2. **运行时宿主交互能力（`HostInteraction`）**：
 //!    - `Server` ⇒ `HostInteraction::Interactive`（HTTP SSE / ACP Server 具备宿主审批控制面）；
 //!    - `Headless` / `InteractiveRepl` ⇒ `HostInteraction::NonInteractive`（本地 CLI 无图形/协议审批弹窗，
@@ -20,14 +20,14 @@ use pony_protocol::execution_policy::{
 
 use crate::CliArgs;
 
-/// `ponycli` 启动期终端交互模式。
+/// `pony` 启动期终端交互模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CliInvocationMode {
     /// 非交互单发 / 机读 / CI / 非 TTY 调用。
     Headless,
     /// 双端 TTY 的本地交互式文本 REPL。
     InteractiveRepl,
-    /// 常驻服务模式（`ponycli serve` / `ponycli acp-server`）。
+    /// 常驻服务模式（`pony serve` / `pony acp-server`）。
     Server,
 }
 
@@ -262,21 +262,21 @@ mod tests {
     #[test]
     fn should_read_piped_stdin_is_false_when_prompt_is_present() {
         let with_prompt = parse_cli_args(&[
-            "ponycli".to_string(),
+            "pony".to_string(),
             "-p".to_string(),
             "hello".to_string(),
         ])
         .unwrap();
         assert!(!CliInvocationMode::should_read_piped_stdin(&with_prompt));
 
-        let without_prompt = parse_cli_args(&["ponycli".to_string()]).unwrap();
+        let without_prompt = parse_cli_args(&["pony".to_string()]).unwrap();
         assert!(CliInvocationMode::should_read_piped_stdin(&without_prompt));
     }
 
     #[test]
     fn build_cli_execution_policy_preserves_text_compat_and_fail_closed_structured_modes() {
         let text_default = parse_cli_args(&[
-            "ponycli".to_string(),
+            "pony".to_string(),
             "-p".to_string(),
             "hello".to_string(),
         ])
@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(p_text.profile, PermissionProfile::WorkspaceWrite);
 
         let jsonl_default = parse_cli_args(&[
-            "ponycli".to_string(),
+            "pony".to_string(),
             "--output-format".to_string(),
             "jsonl".to_string(),
             "-p".to_string(),
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(p_jsonl.profile, PermissionProfile::ReadOnly);
 
         let explicit_full = parse_cli_args(&[
-            "ponycli".to_string(),
+            "pony".to_string(),
             "--permission-mode".to_string(),
             "full-access".to_string(),
             "-p".to_string(),
