@@ -132,10 +132,10 @@ pub fn sync_model_preferences_from_view(
     state.preferred_model_ids.clone_from(&view.preferred_model_ids);
     state.delegation_pool.clone_from(&view.delegation_pool);
     state.model_aliases.clear();
-    let preferred_provider = if !state.current_provider_id.trim().is_empty() {
-        Some(state.current_provider_id.trim())
-    } else {
+    let preferred_provider = if state.current_provider_id.trim().is_empty() {
         state.default_provider_id.as_deref()
+    } else {
+        Some(state.current_provider_id.trim())
     };
     let mut insert_provider = |provider: &pony_agent_core::agent::config::ProviderConfigView| {
         let pid = provider.id.trim();
