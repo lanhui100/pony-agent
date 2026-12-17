@@ -113,13 +113,20 @@ impl ToolRouter {
     /// 判断当前工具执行上下文是否允许工作区外读取（`full_access` 模式或本会话已授权工作区外读取）。
     /// 2A：仅作用于读取路径，写入路径仍受工作区边界与 `read-write` 显式授权约束。
     fn allow_external_read(&self, context: &ToolExecutionContext) -> bool {
+        let execution_policy = context
+            .dispatch_context
+            .as_ref()
+            .and_then(|d| d.execution_policy.as_ref());
         let effective_mode = context.tool_authorization_mode.as_deref().or_else(|| {
             context
                 .dispatch_context
                 .as_ref()
                 .and_then(|d| d.tool_authorization_mode.as_deref())
         });
-        if effective_mode.map(str::trim) == Some("full_access") {
+        if crate::path_permission::effective_external_read_allowed(
+            execution_policy,
+            effective_mode,
+        ) {
             return true;
         }
         let effective_session = context.session_id.as_deref().or_else(|| {
@@ -157,9 +164,19 @@ impl ToolRouter {
         let mut last_error: Option<(String, String)> = None;
         let mut zones = vec![root.clone()];
         zones.extend(tmp_dirs.iter().cloned());
+        let allow_global_skill_symlink_escape = context
+            .dispatch_context
+            .as_ref()
+            .and_then(|dc| dc.execution_policy.as_ref())
+            .is_none_or(|p| p.allow_global_skill_symlink_escape);
+        let strict_checker = (!allow_global_skill_symlink_escape).then(|| {
+            crate::path_permission::PathPermissionChecker::with_default()
+                .with_global_skill_symlink_escape(false)
+        });
+        let active_checker = strict_checker.as_ref().unwrap_or(&self.path_checker);
         for zone_root in &zones {
             let tmp = zone_root.join(".tmp");
-            match self.path_checker.classify_with_options(
+            match active_checker.classify_with_options(
                 raw_path,
                 &root,
                 &tmp,

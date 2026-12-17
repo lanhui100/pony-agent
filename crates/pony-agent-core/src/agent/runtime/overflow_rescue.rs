@@ -40,20 +40,38 @@ impl EmptyInputMode {
 /// - `surface_generation`：当前 `planning_request` 所基于的 Model Surface 代数；
 /// - `prestep_attempted_generation`：已执行过 hop-boundary `pre-step` 压缩检查的代数（防止 1-turn 会话每跳重复空转）；
 /// - `rescued_from_generation`：已从哪个代数触发过溢出自救（同代不重复自救，代数推进后允许后续超长 hop 再次受控自救）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[expect(clippy::struct_field_names, reason = "explicit generation suffix distinguishes surface, prestep, and rescue generations")]
+#[derive(Clone, Debug, Default)]
 pub(super) struct FollowupCompactionState {
     pub surface_generation: u64,
     pub prestep_attempted_generation: Option<u64>,
     pub rescued_from_generation: Option<u64>,
+    pub capability_snapshot: Option<crate::agent::capabilities::TurnCapabilitySnapshot>,
+    pub planner_skills: Vec<crate::agent::capability_bridge::SkillDescriptor>,
 }
 
 impl FollowupCompactionState {
+    #[cfg(test)]
     pub(super) fn new(surface_generation: u64) -> Self {
         Self {
             surface_generation,
             prestep_attempted_generation: None,
             rescued_from_generation: None,
+            capability_snapshot: None,
+            planner_skills: Vec::new(),
+        }
+    }
+
+    pub(super) fn with_snapshot(
+        surface_generation: u64,
+        capability_snapshot: crate::agent::capabilities::TurnCapabilitySnapshot,
+        planner_skills: Vec<crate::agent::capability_bridge::SkillDescriptor>,
+    ) -> Self {
+        Self {
+            surface_generation,
+            prestep_attempted_generation: None,
+            rescued_from_generation: None,
+            capability_snapshot: Some(capability_snapshot),
+            planner_skills,
         }
     }
 
@@ -313,11 +331,19 @@ impl AgentRuntime {
             Some(session_id),
             input.harness_mode,
         );
-        let prefix_ctx = self.compaction_prefix_context(
-            provider,
-            harness_mode,
-            input.workspace_mode.as_deref(),
-        );
+        let prefix_ctx = match compaction_state.capability_snapshot.as_ref() {
+            Some(snap) => self.compaction_prefix_context_with_snapshot(
+                snap,
+                &compaction_state.planner_skills,
+                harness_mode,
+                input.workspace_mode.as_deref(),
+            ),
+            None => self.compaction_prefix_context(
+                provider,
+                harness_mode,
+                input.workspace_mode.as_deref(),
+            ),
+        };
         match compact_session_with_retain_override(
             &self.sessions,
             provider.clone(),
@@ -379,8 +405,9 @@ impl AgentRuntime {
         provider_meta: &mut ProviderEventMeta,
         error: String,
     ) -> Result<(), String> {
-        let prefix_ctx = self.compaction_prefix_context(
-            &prepared.provider,
+        let prefix_ctx = self.compaction_prefix_context_with_snapshot(
+            &prepared.capability_snapshot,
+            &prepared.planner_skills,
             prepared.harness_mode,
             input.workspace_mode.as_deref(),
         );
@@ -456,11 +483,19 @@ impl AgentRuntime {
             input.session_id.as_deref(),
             input.harness_mode,
         );
-        let prefix_ctx = self.compaction_prefix_context(
-            provider,
-            harness_mode,
-            input.workspace_mode.as_deref(),
-        );
+        let prefix_ctx = match compaction_state.capability_snapshot.as_ref() {
+            Some(snap) => self.compaction_prefix_context_with_snapshot(
+                snap,
+                &compaction_state.planner_skills,
+                harness_mode,
+                input.workspace_mode.as_deref(),
+            ),
+            None => self.compaction_prefix_context(
+                provider,
+                harness_mode,
+                input.workspace_mode.as_deref(),
+            ),
+        };
         match rescue_session_after_context_overflow_for_generation(
             &self.sessions,
             provider,

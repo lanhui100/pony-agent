@@ -1550,7 +1550,7 @@ impl AgentRuntime {
             }
             checkpoint.phase = phase.to_string();
             checkpoint.completed_hops = completed_hops;
-            checkpoint.max_hops = max_tool_hops_per_turn();
+            checkpoint.max_hops = self.effective_max_tool_hops();
             checkpoint.active_tool_name = active_tool_name.map(str::to_string);
             checkpoint.trace_steps = trace_steps.to_vec();
             checkpoint.tool_activities = tool_activities.to_vec();

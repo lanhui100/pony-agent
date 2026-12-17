@@ -91,22 +91,34 @@ pub(super) fn recover_tool_followup_completion<P: crate::agent::provider::Provid
 }
 
 
+pub(super) enum StreamToolRecoveryOutcome {
+    Recovered(Box<RecoveredToolFollowup>),
+    Cancelled { partial_text: String },
+}
+
+fn is_recovery_stream_cancelled(
+    control: &ExecutionControlRegistry,
+    turn_id: &str,
+    error: Option<&str>,
+) -> bool {
+    super::turn_runner::should_cancel_turn(control, turn_id)
+        || error.is_some_and(|e| {
+            e.starts_with(crate::agent::provider::ProviderStreamGuard::CANCELLED_ERROR_CODE)
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider::ProviderClient>(
-    sink: &impl TurnEventSink,
-    provider: &P,
-    planning_request: &ProviderRequest,
-    accumulated_messages: &mut Vec<Value>,
-    hop_records: &[ToolTurnHopRecord],
-    blocked_tool_call: &ToolCall,
-    blocked_assistant_message: Option<&Value>,
-    recovery_reason: &str,
-    context_observation: &BuildContextObservation,
-    turn_id: &str,
-    session_id: Option<String>,
-    first_token_latency: &Rc<Cell<Option<u64>>>,
-    turn_started_at: &Instant,
-) -> RecoveredToolFollowup {
+    sink: &impl TurnEventSink, control: &ExecutionControlRegistry, provider: &P,
+    planning_request: &ProviderRequest, accumulated_messages: &mut Vec<Value>,
+    hop_records: &[ToolTurnHopRecord], blocked_tool_call: &ToolCall,
+    blocked_assistant_message: Option<&Value>, recovery_reason: &str,
+    context_observation: &BuildContextObservation, turn_id: &str, session_id: Option<String>,
+    first_token_latency: &Rc<Cell<Option<u64>>>, turn_started_at: &Instant,
+) -> StreamToolRecoveryOutcome {
+    if is_recovery_stream_cancelled(control, turn_id, None) {
+        return StreamToolRecoveryOutcome::Cancelled { partial_text: String::new() };
+    }
     let recovery_request = build_tool_followup_recovery_request(planning_request);
     let synthetic_tool_result =
         build_tool_followup_recovery_tool_result(blocked_tool_call, hop_records, recovery_reason);
@@ -129,7 +141,7 @@ pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider:
     let delta_coalescer = Rc::new(RefCell::new(StreamDeltaCoalescer::new()));
     let delta_coalescer_for_emit = Rc::clone(&delta_coalescer);
 
-    let mut response = provider_followup_stream_with_mode(
+    let mut response = match provider_followup_stream_with_mode(
         provider,
         &recovery_request,
         &[],
@@ -221,10 +233,12 @@ pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider:
             }
         },
         crate::agent::turn_flow::LlmRequestMode::ToolRecovery,
-    )
-    .unwrap_or_else(|error| {
-        build_local_tool_followup_recovery_response(&synthetic_tool_result, hop_records, &error)
-    });
+    ) {
+        Ok(resp) if !is_recovery_stream_cancelled(control, turn_id, None) => resp,
+        Ok(_) => { let _ = delta_coalescer.borrow_mut().flush(0); return StreamToolRecoveryOutcome::Cancelled { partial_text: emitted_text_ref.borrow().clone() }; }
+        Err(err) if is_recovery_stream_cancelled(control, turn_id, Some(&err)) => { let _ = delta_coalescer.borrow_mut().flush(0); return StreamToolRecoveryOutcome::Cancelled { partial_text: emitted_text_ref.borrow().clone() }; }
+        Err(err) => build_local_tool_followup_recovery_response(&synthetic_tool_result, hop_records, &err),
+    };
 
     if let Some(buffered_reasoning) = reasoning_batcher.borrow_mut().flush() {
         delta_coalescer
@@ -320,7 +334,7 @@ pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider:
         });
     }
 
-    RecoveredToolFollowup {
+    StreamToolRecoveryOutcome::Recovered(Box::new(RecoveredToolFollowup {
         response,
         provider_call_record: build_provider_call_cache_record(
             ProviderRequestKind::ToolFollowup,
@@ -340,7 +354,7 @@ pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider:
             Some(context_observation),
             ProviderCallRetryMeta::from_window(pure_call_window.window.as_ref()),
         ),
-    }
+    }))
 }
 
 

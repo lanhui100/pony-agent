@@ -171,7 +171,10 @@ fn run_serve_mode(args: &[String]) -> i32 {
     }
 
     let store = resolve_session_store(&parsed);
-    let mut builder = AgentRuntimeBuilder::new().session_store(store);
+    let mut builder = AgentRuntimeBuilder::new()
+        .session_store(store)
+        .recipe(pony_agent_core::agent::recipes::Recipe::interactive_full())
+        .expect("interactive_full recipe assembly must succeed");
     if let Some(ws) = parsed.workspace {
         builder = builder.workspace_root(ws);
     }

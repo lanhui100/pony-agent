@@ -90,6 +90,36 @@ pub(super) fn teammate_allowed_tools(target: &str) -> Option<Vec<String>> {
         .and_then(|m| m.get(&target).cloned())
 }
 
+pub(super) fn set_teammate_parent_policy(
+    target: &str,
+    policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
+) {
+    let target = normalize_target(target);
+    if target.is_empty() {
+        return;
+    }
+    let mut g = TEAM_STATE.teammate_parent_policies();
+    let m = g.get_or_insert_with(HashMap::new);
+    if let Some(p) = policy {
+        m.insert(target, p);
+    } else {
+        m.remove(&target);
+    }
+}
+
+pub(super) fn teammate_parent_policy(
+    target: &str,
+) -> Option<pony_protocol::execution_policy::ExecutionPolicy> {
+    let target = normalize_target(target);
+    if target.is_empty() {
+        return None;
+    }
+    TEAM_STATE
+        .teammate_parent_policies()
+        .as_ref()
+        .and_then(|m| m.get(&target).cloned())
+}
+
 /// 记录 teammate 的最新活跃时间戳（毫秒），供 `peer_write_scopes_for_session` 判定与某轮是否重叠。
 pub(super) fn touch_teammate_activity(target: &str) {
     let target = normalize_target(target);

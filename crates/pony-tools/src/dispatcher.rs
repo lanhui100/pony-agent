@@ -99,6 +99,9 @@ pub struct DispatchContext {
     /// 当前 provider 视觉输入能力（仅同进程运行态，不进线缆）。
     #[serde(skip)]
     pub vision_input_support: pony_protocol::harness_mode::VisionInputSupport,
+    /// Wave 1a：统一执行策略契约（线缆可选，缺省 None 向后兼容）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
 }
 
 fn default_host_control_available() -> bool {
@@ -120,6 +123,7 @@ impl Default for DispatchContext {
             sanitize_env: false,
             harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
             vision_input_support: pony_protocol::harness_mode::VisionInputSupport::Unsupported,
+            execution_policy: None,
         }
     }
 }

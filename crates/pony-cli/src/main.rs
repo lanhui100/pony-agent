@@ -21,7 +21,7 @@ use pony_agent_core::agent::control_plane::{
 };
 use pony_agent_core::agent::graph::GraphRunStore;
 use pony_agent_core::agent::headless::{
-    self, ExitCode, HeadlessOptions, HeadlessOutcome, OutputFormat, PermissionMode, ResultEnvelope,
+    self, ExitCode, HeadlessOptions, HeadlessOutcome, OutputFormat, ResultEnvelope,
     ToolCallSummary, TurnStatus, UsageSummary, RESULT_ENVELOPE_SCHEMA,
 };
 use pony_agent_core::agent::runtime::{
@@ -46,7 +46,7 @@ use pony_cli::{
     SlashCommand, SubCommand, MAX_TIMEOUT_SECS,
 };
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -209,12 +209,12 @@ fn apply_provider_choice(
 fn validate_and_print_startup_banner(
     args: &mut CliArgs,
     format: OutputFormat,
+    invocation_mode: pony_cli::invocation_mode::CliInvocationMode,
 ) -> Result<(), StartupError> {
     use pony_cli::provider_preflight::{
         configured_providers, format_gateway_missing_key_message, format_missing_key_message,
         has_api_key, prompt_provider_and_model_styled, PromptColor,
     };
-    use std::io::IsTerminal;
 
     let startup_registry = ProviderRegistryStore::new();
     args.provider = resolve_explicit_provider(&startup_registry, args.provider.as_deref())
@@ -250,10 +250,8 @@ fn validate_and_print_startup_banner(
         }
         let view = startup_registry.load_view();
         let configured = configured_providers(&view);
-        let allow_interactive = args.timeout_secs.is_none()
-            && io::stdin().is_terminal()
-            && io::stderr().is_terminal()
-            && !configured.is_empty();
+        let allow_interactive =
+            invocation_mode.allows_startup_provider_prompt(args.timeout_secs, !configured.is_empty());
         if allow_interactive {
             let stdin = io::stdin();
             let stderr = io::stderr();
@@ -764,15 +762,6 @@ fn run_single_turn(
     }
 
     let authorization = effective_authorization_mode(args, options);
-    // 裁定 B5（v5 收窄）：只有用户**显式**指定了非 read_only 档位时才外显已知局限 ——
-    // text 模式默认传 `None`（向后兼容），为它刷 WARN 会误导；jsonl/sse 默认 read_only，
-    // 也不该刷屏。禁止静默的是「显式声明了未生效的收紧档位」这一种情况。
-    if args.permission_mode_explicit && args.permission_mode == PermissionMode::WorkspaceWrite {
-        let mode = args.permission_mode.tool_authorization_mode();
-        eprintln!(
-            "WARN permission-mode={mode}: workspace_write 与「不传」在运行时限内判定等价（已知局限，见 PA-167）"
-        );
-    }
 
     let cmd = StartTurnStreamCommand {
         turn_id: turn_id.clone(),
@@ -983,17 +972,6 @@ fn handle_init(workspace: &std::path::Path, format: OutputFormat) -> Result<(), 
     Ok(())
 }
 
-fn read_stdin_if_piped() -> Option<String> {
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
-        let mut buffer = String::new();
-        if std::io::stdin().read_to_string(&mut buffer).is_ok() && !buffer.trim().is_empty() {
-            return Some(buffer);
-        }
-    }
-    None
-}
-
 struct SessionTracker {
     last_session_file: PathBuf,
 }
@@ -1031,7 +1009,10 @@ fn new_cli_session_id(control_plane: &HostControlPlane) -> String {
     new_session_id_unless(|candidate| existing.contains(candidate)).unwrap_or_else(new_session_id)
 }
 
-fn build_control_plane(args: &CliArgs) -> (HostControlPlane, PathBuf) {
+fn build_control_plane(
+    args: &CliArgs,
+    invocation_mode: pony_cli::invocation_mode::CliInvocationMode,
+) -> (HostControlPlane, PathBuf) {
     let state_dir = dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".pony-agent")
@@ -1059,10 +1040,14 @@ fn build_control_plane(args: &CliArgs) -> (HostControlPlane, PathBuf) {
         )
     };
 
+    let (recipe, execution_policy) =
+        pony_cli::invocation_mode::select_cli_recipe_and_policy(args, invocation_mode);
     let runtime_builder = AgentRuntimeBuilder::new()
         .session_store(session_store)
         .provider_resolver(Box::new(resolver))
-        .workspace_root(args.workspace.clone());
+        .workspace_root(args.workspace.clone())
+        .recipe_with_policy(recipe, execution_policy)
+        .expect("standard ponycli recipe assembly must succeed");
 
     let control_plane = HostControlPlaneBuilder::new()
         .runtime_builder(runtime_builder)
@@ -1263,36 +1248,31 @@ fn print_usage_headless_section(format: OutputFormat) {
         format,
         "                             Default is MODE-DEPENDENT:"
     );
-    human!(format, "                               text      : NOT passed (None) — unrestricted, byte-compatible baseline");
+    human!(format, "                               text           : workspace-write (headless_workspace_write, NonInteractive)");
     human!(
         format,
-        "                               json/jsonl/sse : deny (read_only) — fail-closed"
+        "                               json/jsonl/sse : deny (read-only / headless_readonly) — fail-closed"
     );
+    human!(format, "  --non-interactive          Force headless non-interactive mode (no REPL, prompts, or TTY pickers)");
+    human!(format, "  --allowed-tools <csv>      Allowlist of exact tool names (comma-separated, repeatable; no wildcards)");
+    human!(format, "  --disallowed-tools <csv>   Denylist of exact tool names (comma-separated, repeatable; no wildcards)");
+    human!(format, "  --max-tool-hops <n>        Cap per-turn tool hops (1..=1000)");
     human!(format, "  --timeout-secs <n>         Bound the turn (0..=86400); expiry exits with code 7 (Timeout)");
     human!(format, "                             jsonl/sse: a `headless:timeout` marker line is emitted on expiry");
     human!(format, "  -h, --help                 Show this help");
     human!(format, "");
     human!(
         format,
-        "Machine-readable modes (json / jsonl / sse) require -p or piped stdin — no interactive REPL"
+        "Machine-readable modes (json / jsonl / sse) and --non-interactive require -p or piped stdin"
     );
-    human!(format, "(without either, the CLI exits 2 Usage).");
-    human!(format, "");
+    human!(format, "(without either, the CLI exits 2 Usage instead of entering interactive REPL).");
     human!(
         format,
-        "\x1b[33mKnown limitation (PA-167):\x1b[0m `workspace-write` / `full-access` are declared"
-    );
-    human!(
-        format,
-        "permission tiers that the host currently decides exactly like \"not passed\" — only"
+        "Permission tiers are enforced via Recipe + ExecutionPolicy: read-only/deny (headless_readonly),"
     );
     human!(
         format,
-        "`deny` (read_only) has an enforced branch. A WARN is printed to stderr only when one of"
-    );
-    human!(
-        format,
-        "the two non-enforcing tiers is passed EXPLICITLY (text mode default passes None)."
+        "workspace-write (headless_workspace_write), full-access (workspace write + external read)."
     );
     human!(format, "");
 }
@@ -1550,25 +1530,6 @@ fn resolve_cli_session_id(
     };
 
     session_id
-}
-
-/// 组装本轮输入：`-p` 与 stdin 管道文本按既有优先级合并（纯搬迁，行为逐字等价）。
-fn compose_final_prompt(args: &CliArgs, piped_input: Option<String>) -> Option<String> {
-    let final_prompt = match (args.prompt.clone(), piped_input) {
-        (Some(p), Some(pipe)) => Some(format!(
-            "Context piped from stdin:\n```\n{}\n```\n\nPrompt:\n{}",
-            pipe.trim(),
-            p
-        )),
-        (None, Some(pipe)) => Some(format!(
-            "Context piped from stdin:\n```\n{}\n```",
-            pipe.trim()
-        )),
-        (Some(p), None) => Some(p),
-        (None, None) => None,
-    };
-
-    final_prompt
 }
 
 /// 可观测性引导（Wave-5 P0 修复：CLI/TUI 交付形态此前**完全没有** tracing 与 issue 引导）。
@@ -2419,6 +2380,35 @@ fn reject_machine_readable_repl(format: OutputFormat, result_json_path: Option<&
     finish(exit_code, observability);
 }
 
+fn reject_non_interactive_repl(format: OutputFormat, result_json_path: Option<&Path>, observability: ObservabilityBootstrap) -> ! {
+    let msg = "--non-interactive requires -p <prompt> or piped stdin; interactive REPL is disabled (Usage, exit 2)";
+    let exit_code = emit_early_json_failure(format, ExitCode::Usage, msg, result_json_path, &OUTPUT_DEAD, mark_output_dead);
+    eprintln!("[pony-headless] {msg}");
+    finish(exit_code, observability);
+}
+
+fn install_early_observability(
+    raw_args: &[String],
+    parsed: &Result<CliArgs, String>,
+) -> (OutputFormat, ObservabilityBootstrap) {
+    let early_format = parsed.as_ref().map_or_else(|_| detect_early_output_format(raw_args), |a| a.output_format);
+    let early_verbosity = if parsed.as_ref().is_ok_and(|a| a.verbose) { Verbosity::Verbose } else { Verbosity::Normal };
+    let early_noise = if parsed.as_ref().map_or_else(|_| detect_early_flag(raw_args, &["-q", "--quiet"]), |a| a.quiet) {
+        NoisePreference::Quiet
+    } else if early_verbosity.is_verbose() {
+        NoisePreference::Verbose
+    } else {
+        NoisePreference::Default
+    };
+    let early_persist = if parsed.as_ref().map_or_else(|_| detect_early_flag(raw_args, &["--no-persist"]), |a| a.no_persist) {
+        PersistenceMode::NoPersist
+    } else {
+        PersistenceMode::Persist
+    };
+    let obs = ObservabilityBootstrap::install(early_format, early_verbosity, early_noise, early_persist);
+    (early_format, obs)
+}
+
 fn main() {
     if let Some(code) = run_early_intercept_subcommand() {
         std::process::exit(code);
@@ -2428,22 +2418,7 @@ fn main() {
     pony_agent_core::agent::ponysentry::install_panic_hook();
     let raw_args: Vec<String> = std::env::args().collect();
     let parsed = parse_cli_args(&raw_args);
-    // 非法 `--output-format` 会走到 Usage(2) 分支；此时先按 text 装配（改为 stderr 也无害）。
-    let early_format = parsed.as_ref().map_or_else(|_| detect_early_output_format(&raw_args), |a| a.output_format);
-    let early_verbosity = if parsed.as_ref().is_ok_and(|a| a.verbose) { Verbosity::Verbose } else { Verbosity::Normal };
-    let early_noise = if parsed.as_ref().map_or_else(|_| detect_early_flag(&raw_args, &["-q", "--quiet"]), |a| a.quiet) {
-        NoisePreference::Quiet
-    } else if early_verbosity.is_verbose() {
-        NoisePreference::Verbose
-    } else {
-        NoisePreference::Default
-    };
-    let early_persist = if parsed.as_ref().map_or_else(|_| detect_early_flag(&raw_args, &["--no-persist"]), |a| a.no_persist) {
-        PersistenceMode::NoPersist
-    } else {
-        PersistenceMode::Persist
-    };
-    let observability = ObservabilityBootstrap::install(early_format, early_verbosity, early_noise, early_persist);
+    let (early_format, observability) = install_early_observability(&raw_args, &parsed);
     let mut args = match parsed {
         Ok(a) => a,
         Err(err) => {
@@ -2475,7 +2450,8 @@ fn main() {
     };
     let format = options.output_format;
 
-    if let Err(err) = validate_and_print_startup_banner(&mut args, format) {
+    let invocation_mode = pony_cli::invocation_mode::CliInvocationMode::detect_from_process(&args, args.non_interactive);
+    if let Err(err) = validate_and_print_startup_banner(&mut args, format, invocation_mode) {
         match err {
             StartupError::Usage(msg) => {
                 let exit_code = emit_early_json_failure(format, ExitCode::Usage, &msg, args.result_json_path.as_deref(), &OUTPUT_DEAD, mark_output_dead);
@@ -2490,7 +2466,7 @@ fn main() {
         }
     }
 
-    let (control_plane, state_dir) = build_control_plane(&args);
+    let (control_plane, state_dir) = build_control_plane(&args, invocation_mode);
     let control_plane = Arc::new(control_plane);
     // r1-dim6 F1：把 `-w` 登记为 workspace 并作为会话归属的唯一来源（与 TUI 同构）。
     let bound_workspace_id = bind_workspace_id(&control_plane, &args.workspace);
@@ -2502,7 +2478,10 @@ fn main() {
         tracker.record(&session_id);
     }
 
-    let final_prompt = compose_final_prompt(&args, read_stdin_if_piped());
+    let piped_input = pony_cli::invocation_mode::CliInvocationMode::should_read_piped_stdin(&args)
+        .then(pony_cli::invocation_mode::read_stdin_if_piped)
+        .flatten();
+    let final_prompt = pony_cli::invocation_mode::compose_final_prompt(&args, piped_input);
 
     if let Some(prompt) = final_prompt {
         // 单发（无头）路径：退出码＝终态映射（契约 C2）。
@@ -2527,6 +2506,9 @@ fn main() {
 
     if format != OutputFormat::Text {
         reject_machine_readable_repl(format, options.result_json_path.as_deref(), observability);
+    }
+    if args.non_interactive {
+        reject_non_interactive_repl(format, options.result_json_path.as_deref(), observability);
     }
 
     human!(

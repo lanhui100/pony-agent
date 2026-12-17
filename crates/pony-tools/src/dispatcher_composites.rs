@@ -733,16 +733,38 @@ pub fn register_governed_composites(
     batch_authority: Vec<String>,
     gather_authority: Vec<String>,
 ) {
-    dispatcher.register_composite_handler_with_authority(
-        format!("builtin:{TOOL_WORKSPACE_BATCH}"),
+    register_governed_composites_selective(
+        dispatcher,
+        true,
+        true,
         batch_authority,
-        Arc::new(BatchExecuteComposite),
-    );
-    dispatcher.register_composite_handler_with_authority(
-        format!("builtin:{TOOL_WORKSPACE_GATHER_CONTEXT}"),
         gather_authority,
-        Arc::new(GatherContextComposite),
     );
+}
+
+/// Wave 2：按配方实际挂载的复合工具选择性注册并绑定动态派生的只读子权限集。
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
+pub fn register_governed_composites_selective(
+    dispatcher: &GovernedDispatcher,
+    mount_batch: bool,
+    mount_gather: bool,
+    batch_authority: Vec<String>,
+    gather_authority: Vec<String>,
+) {
+    if mount_batch {
+        dispatcher.register_composite_handler_with_authority(
+            format!("builtin:{TOOL_WORKSPACE_BATCH}"),
+            batch_authority,
+            Arc::new(BatchExecuteComposite),
+        );
+    }
+    if mount_gather {
+        dispatcher.register_composite_handler_with_authority(
+            format!("builtin:{TOOL_WORKSPACE_GATHER_CONTEXT}"),
+            gather_authority,
+            Arc::new(GatherContextComposite),
+        );
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -1079,6 +1101,7 @@ fn extract_top_matches_from_nested_result(result: &Value) -> Vec<Value> {
 // Plans (legacy shapes)
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
 fn build_batch_tool_plan(
     requests: &[ChildDispatchRequest],
     parallel: bool,
@@ -1207,6 +1230,7 @@ fn build_nested_gather_plan(
 
 /// Serial (non-parallel) batch execution with the legacy stop-on-failure semantics: once a child
 /// fails while `continueOnError` is false, every later sibling is aborted with `batch_aborted`.
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
 fn run_serial_batch(
     children: &ChildDispatch,
     requests: Vec<ChildDispatchRequest>,

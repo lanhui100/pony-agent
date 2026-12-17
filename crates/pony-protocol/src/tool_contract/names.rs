@@ -52,7 +52,7 @@ pub fn canonical_tool_name(name: &str) -> Option<&'static str> {
         }
         TOOL_PLAN_CONTROL | "plan.control" => Some(TOOL_PLAN_CONTROL),
         TOOL_VIEW_IMAGE | "view.image" => Some(TOOL_VIEW_IMAGE),
-        TOOL_WORKSPACE_READ_DOCUMENT | "workspace.read_document" => {
+        "ReadDocument" | TOOL_WORKSPACE_READ_DOCUMENT | "workspace.read_document" => {
             Some(TOOL_WORKSPACE_READ_DOCUMENT)
         }
         TOOL_SUBAGENT => Some(TOOL_SUBAGENT),

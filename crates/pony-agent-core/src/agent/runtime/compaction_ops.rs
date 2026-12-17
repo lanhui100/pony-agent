@@ -53,6 +53,8 @@ pub(crate) struct CompactionPrefixContext {
     pub planner_skills: Vec<SkillDescriptor>,
     pub harness_mode: pony_protocol::harness_mode::HarnessMode,
     pub workspace_mode: Option<String>,
+    /// Wave 3：与主对话共享的轮初冻结能力快照，保障 Prefix-Fork 前缀逐字节一致。
+    pub capability_snapshot: Option<crate::agent::capabilities::TurnCapabilitySnapshot>,
 }
 
 impl CompactionPrefixContext {
@@ -66,6 +68,7 @@ impl CompactionPrefixContext {
             planner_skills: Vec::new(),
             harness_mode,
             workspace_mode: None,
+            capability_snapshot: None,
         }
     }
 }
@@ -193,16 +196,35 @@ impl AgentRuntime {
         harness_mode: pony_protocol::harness_mode::HarnessMode,
         workspace_mode: Option<&str>,
     ) -> CompactionPrefixContext {
-        let (tools, planner_skills) = self.resolve_tool_surface_and_skills(provider, harness_mode);
+        let (capability_snapshot, planner_skills) =
+            self.resolve_capability_snapshot_and_skills(provider, harness_mode);
+        self.compaction_prefix_context_with_snapshot(
+            &capability_snapshot,
+            &planner_skills,
+            harness_mode,
+            workspace_mode,
+        )
+    }
+
+    /// Wave 3：复用本轮已冻结的 `TurnCapabilitySnapshot` 与 `planner_skills` 构造 Prefix-Fork 压缩上下文，
+    /// 避免 mid-turn 期间全局 MCP 通道变更导致主对话与压缩分支 KV-Cache 前缀漂移。
+    pub(crate) fn compaction_prefix_context_with_snapshot(
+        &self,
+        capability_snapshot: &crate::agent::capabilities::TurnCapabilitySnapshot,
+        planner_skills: &[crate::agent::capability_bridge::SkillDescriptor],
+        harness_mode: pony_protocol::harness_mode::HarnessMode,
+        workspace_mode: Option<&str>,
+    ) -> CompactionPrefixContext {
         CompactionPrefixContext {
             graph_name: self.graph.name().to_string(),
-            tools,
-            planner_skills,
+            tools: capability_snapshot.model_tools.clone(),
+            planner_skills: planner_skills.to_vec(),
             harness_mode,
             workspace_mode: workspace_mode
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
                 .map(str::to_string),
+            capability_snapshot: Some(capability_snapshot.clone()),
         }
     }
 }
@@ -691,13 +713,14 @@ fn build_compaction_request(
     let compaction_prompt = build_compression_system_prompt();
     let max_output_tokens = compaction_max_output_tokens(provider);
     let (stable_input_prefix, stable_native_prefix, stable_prefix_text, semi_stable_prefix_text) =
-        crate::agent::context::stable_compaction_prefix(
+        crate::agent::context::stable_compaction_prefix_with_snapshot(
             &prefix_ctx.graph_name,
             provider,
             session,
             prefix_ctx.harness_mode,
             &prefix_ctx.planner_skills,
             prefix_ctx.workspace_mode.as_deref(),
+            prefix_ctx.capability_snapshot.as_ref(),
         );
 
     let mut input_messages = Vec::with_capacity(stable_input_prefix.len() + to_compress.len() + 1);
@@ -768,10 +791,17 @@ fn build_compaction_request(
         volatile_input_text: compaction_prompt,
         ..Default::default()
     };
-    observation.note_dynamic_tool_surface(
-        !prefix_ctx.harness_mode.is_minimal()
-            && crate::agent::mcp_config::tool_surface_is_dynamic(),
-    );
+    let is_dynamic_surface = prefix_ctx
+        .capability_snapshot
+        .as_ref()
+        .map_or_else(
+            || {
+                !prefix_ctx.harness_mode.is_minimal()
+                    && crate::agent::mcp_config::tool_surface_is_dynamic()
+            },
+            |snap| snap.tool_surface_is_dynamic,
+        );
+    observation.note_dynamic_tool_surface(is_dynamic_surface);
 
     (
         ProviderRequest {

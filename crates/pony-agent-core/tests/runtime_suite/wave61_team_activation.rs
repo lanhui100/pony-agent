@@ -749,9 +749,9 @@ fn c8_subagent_turn_uses_parent_workspace_root() {
 fn c9_policy_gate_evaluated_once() {
     let src_root = crate_src_root();
     let context_src = read_src(&src_root, "agent/context.rs");
-    let body = function_body(&context_src, "fn build_layered_turn_context(").unwrap_or_else(|| {
+    let body = function_body(&context_src, "fn build_layered_turn_context_with_snapshot(").unwrap_or_else(|| {
         panic!(
-            "C9 失败：agent/context.rs 中找不到 `fn build_layered_turn_context(` —— \
+            "C9 失败：agent/context.rs 中找不到 `fn build_layered_turn_context_with_snapshot(` —— \
              组装入口被改名/移动，本断言必须随之迁移（不得跳过）"
         )
     });
@@ -760,7 +760,7 @@ fn c9_policy_gate_evaluated_once() {
     let direct_calls = body.matches("agent_team_policy_enabled()").count();
     assert!(
         direct_calls <= 1,
-        "C9 失败：`build_layered_turn_context` 函数体内 `agent_team_policy_enabled()` 出现 {direct_calls} 次，\
+        "C9 失败：`build_layered_turn_context_with_snapshot` 函数体内 `agent_team_policy_enabled()` 出现 {direct_calls} 次，\
          期望 ≤ 1（必须先 `let xxx = agent_team_policy_enabled();` 绑定一次，再在稳定层/原生层/观察层复用同一值）"
     );
 
@@ -774,7 +774,7 @@ fn c9_policy_gate_evaluated_once() {
     });
     assert!(
         has_binding,
-        "C9 失败：`build_layered_turn_context` 内不存在 `let <name> = agent_team_policy_enabled();` 形态的局部绑定，\
+        "C9 失败：`build_layered_turn_context_with_snapshot` 内不存在 `let <name> = agent_team_policy_enabled();` 形态的局部绑定，\
          门控未被固化为单一求值点"
     );
 }

@@ -1,4 +1,11 @@
+use crate::agent::capabilities::TurnCapabilitySnapshot;
 use crate::agent::capability_bridge::SkillDescriptor;
+#[cfg_attr(not(test), expect(unused_imports, reason = "re-exported for sibling runtime modules and integration tests"))]
+pub(crate) use crate::agent::context_compaction_prefix::{
+    build_request_observation_from_layered_context, flatten_layered_input_messages,
+    flatten_layered_native_messages, stable_compaction_prefix,
+    stable_compaction_prefix_with_snapshot,
+};
 use crate::agent::context_window;
 use crate::agent::context_window::should_use_native_tool_flow as native_tool_flow;
 use crate::agent::compression::{
@@ -10,7 +17,7 @@ use crate::agent::input::TurnInputImage;
 use crate::agent::provider::{
     sanitize_dsml_protocol_text, ContextRefreshReason, ConversationCarryMode,
     PrefixMutationReason, ProviderManager, ProviderMessage, ProviderRequest,
-    ProviderRequestObservation, ProviderRole,
+    ProviderRole,
 };
 use crate::agent::turn_prompt_content::{system_messages_of, TurnPromptContent};
 use crate::agent::session::{
@@ -242,6 +249,19 @@ pub trait TurnContextBuilder: Send + Sync {
         planner_skills: &[SkillDescriptor],
     ) -> ProviderRequest;
 
+    /// Wave 3：消费轮初冻结的 `TurnCapabilitySnapshot` 构建请求（默认委托 `build_request` 以兼容测试 mock）。
+    fn build_request_with_capability_snapshot(
+        &self,
+        graph_name: &str,
+        provider: &ProviderManager,
+        retrieved: &RetrievedContextState,
+        planner_skills: &[SkillDescriptor],
+        capability_snapshot: Option<&TurnCapabilitySnapshot>,
+    ) -> ProviderRequest {
+        let _ = capability_snapshot;
+        self.build_request(graph_name, provider, retrieved, planner_skills)
+    }
+
     fn build_session_summary(
         &self,
         graph_name: &str,
@@ -333,8 +353,30 @@ impl TurnContextBuilder for DefaultTurnContextBuilder {
         retrieved: &RetrievedContextState,
         planner_skills: &[SkillDescriptor],
     ) -> ProviderRequest {
-        let layered_context =
-            build_layered_turn_context(graph_name, provider, retrieved, planner_skills);
+        self.build_request_with_capability_snapshot(
+            graph_name,
+            provider,
+            retrieved,
+            planner_skills,
+            None,
+        )
+    }
+
+    fn build_request_with_capability_snapshot(
+        &self,
+        graph_name: &str,
+        provider: &ProviderManager,
+        retrieved: &RetrievedContextState,
+        planner_skills: &[SkillDescriptor],
+        capability_snapshot: Option<&TurnCapabilitySnapshot>,
+    ) -> ProviderRequest {
+        let layered_context = build_layered_turn_context_with_snapshot(
+            graph_name,
+            provider,
+            retrieved,
+            planner_skills,
+            capability_snapshot,
+        );
         let messages = flatten_layered_input_messages(&layered_context);
         let native_messages = flatten_layered_native_messages(&layered_context);
         let observation = build_request_observation_from_layered_context(&layered_context);
@@ -434,11 +476,12 @@ fn native_user_input(
     json!({ "role": "user", "content": content })
 }
 
-fn build_layered_turn_context(
+pub(crate) fn build_layered_turn_context_with_snapshot(
     graph_name: &str,
     provider: &ProviderManager,
     retrieved: &RetrievedContextState,
     planner_skills: &[SkillDescriptor],
+    capability_snapshot: Option<&TurnCapabilitySnapshot>,
 ) -> LayeredTurnContext {
     let effective_user_message_text =
         if !provider.supports_image_input() && !retrieved.turn_context.images.is_empty() {
@@ -452,15 +495,29 @@ fn build_layered_turn_context(
     let current_user_message = ProviderMessage::user(effective_user_message_text.clone());
     let input_budget_tokens = input_budget_tokens(provider);
     let image_note = image_capability_note(provider, retrieved);
-    let team_policy_injected = agent_team_policy_enabled();
     let content = if retrieved.turn_context.harness_mode.is_minimal() {
         crate::agent::minimal_mode::build_minimal_turn_prompt_content(provider, retrieved, image_note.as_deref(), retrieved.turn_context.meter_line.as_deref())
     } else {
-        let base_semistable_context = provider_semistable_context_note(graph_name, provider, retrieved);
-        let mut base_texts = vec![base_system_prompt().to_string()];
-        if team_policy_injected {
-            base_texts.push(agent_team_policy_prompt().to_string());
-        }
+        let base_semistable_context = provider_semistable_context_note(
+            graph_name,
+            provider,
+            retrieved,
+            capability_snapshot.map(|snap| &snap.active_primitives),
+        );
+        let base_texts = if let Some(snap) = capability_snapshot {
+            let mut texts = vec![snap.rendered_base_prompt.to_string()];
+            if let Some(team) = snap.rendered_team_policy.as_ref() {
+                texts.push(team.to_string());
+            }
+            texts
+        } else {
+                let team_policy_enabled = agent_team_policy_enabled();
+                let mut texts = vec![base_system_prompt().to_string()];
+                if team_policy_enabled {
+                    texts.push(agent_team_policy_prompt().to_string());
+                }
+                texts
+        };
         TurnPromptContent {
             base: base_texts,
             domain_profile: build_domain_profile_messages(provider, infer_domain_profile_prompt(graph_name, &retrieved.turn_context)).into_iter().map(|m| m.content).collect(),
@@ -611,117 +668,6 @@ fn build_layered_turn_context(
         context_refresh_reason: derive_context_refresh_reason(retrieved, planner_skills),
         instruction_scope_sources,
         conversation_carry_mode: Some(conversation_carry_mode),
-    }
-}
-
-fn flatten_layered_input_messages(context: &LayeredTurnContext) -> Vec<ProviderMessage> {
-    let mut messages = Vec::new();
-    // 稳定系统前缀 (System Prefix)
-    messages.extend(context.base_system_messages.clone());
-    messages.extend(context.domain_profile_messages.clone());
-    messages.extend(context.project_instruction_messages.clone());
-    messages.extend(context.memory_messages.clone());
-    // 单调历史对话 (Append-only Conversation Carry) 先行，确保长对话 KV Cache 稳定命中
-    messages.extend(context.conversation_carry_messages.clone());
-    // 当前轮次用户易变输入先于瞬态 <system-reminder>，确保 User_N 在下一轮落盘后仍复用前缀缓存
-    messages.extend(context.volatile_input_messages.clone());
-    // 易变上下文 (Volatile Context: 时间/Git分支/Focus/Goal/Skills) 作为尾部 <system-reminder>
-    messages.extend(context.volatile_context_messages.clone());
-    messages
-}
-
-fn flatten_layered_native_messages(context: &LayeredTurnContext) -> Vec<Value> {
-    let mut messages = Vec::new();
-    // 稳定系统前缀 (System Prefix)
-    messages.extend(context.native_base_system_messages.clone());
-    messages.extend(context.native_domain_profile_messages.clone());
-    messages.extend(context.native_project_instruction_messages.clone());
-    messages.extend(context.native_memory_messages.clone());
-    // 单调历史对话 (Append-only Conversation Carry) 先行，确保长对话 KV Cache 稳定命中
-    messages.extend(context.native_conversation_carry_messages.clone());
-    // 当前轮次用户易变输入先于瞬态 <system-reminder>，确保 User_N 与协议 system 前缀唯一性均不被破坏
-    messages.extend(context.native_volatile_input_messages.clone());
-    // 易变上下文 (Volatile Context) 以 role=user <system-reminder> 置于请求尾部
-    messages.extend(context.native_volatile_context_messages.clone());
-    messages
-}
-
-/// 为 Prefix-Fork 上下文压缩构建会话的稳定系统前缀与前缀观测文本（透传 `workspace_mode`，不含易变提醒）。
-pub(crate) fn stable_compaction_prefix(
-    graph_name: &str,
-    provider: &ProviderManager,
-    session: &SessionSnapshot,
-    harness_mode: pony_protocol::harness_mode::HarnessMode,
-    planner_skills: &[SkillDescriptor],
-    workspace_mode: Option<&str>,
-) -> (Vec<ProviderMessage>, Vec<Value>, String, String) {
-    let mut retrieved = DefaultTurnContextBuilder.retrieve_context_state("", &[], workspace_mode, session, None, None);
-    retrieved.turn_context.harness_mode = harness_mode;
-    let layered = build_layered_turn_context(graph_name, provider, &retrieved, planner_skills);
-    let stable_obs = build_request_observation_from_layered_context(&layered).stable_prefix_text;
-    let semi_obs = if !layered.native_project_instruction_messages.is_empty() || !layered.native_memory_messages.is_empty() {
-        join_non_empty_sections(&[render_native_messages_for_observation(&layered.native_project_instruction_messages), render_native_messages_for_observation(&layered.native_memory_messages)])
-    } else {
-        join_non_empty_sections(&[render_provider_messages_for_observation(&layered.project_instruction_messages), render_provider_messages_for_observation(&layered.memory_messages)])
-    };
-    let input_prefix = [layered.base_system_messages, layered.domain_profile_messages, layered.project_instruction_messages, layered.memory_messages].concat();
-    let native_prefix = [layered.native_base_system_messages, layered.native_domain_profile_messages, layered.native_project_instruction_messages, layered.native_memory_messages].concat();
-    (input_prefix, native_prefix, stable_obs, semi_obs)
-}
-
-fn build_request_observation_from_layered_context(
-    context: &LayeredTurnContext,
-) -> ProviderRequestObservation {
-    let stable_prefix_text = if !context.native_base_system_messages.is_empty()
-        || !context.native_domain_profile_messages.is_empty()
-    {
-        render_native_messages_for_observation(
-            &[
-                context.native_base_system_messages.clone(),
-                context.native_domain_profile_messages.clone(),
-            ]
-            .concat(),
-        )
-    } else {
-        render_provider_messages_for_observation(
-            &[
-                context.base_system_messages.clone(),
-                context.domain_profile_messages.clone(),
-            ]
-            .concat(),
-        )
-    };
-    let semi_stable_context_text = if !context.native_project_instruction_messages.is_empty()
-        || !context.native_conversation_carry_messages.is_empty()
-    {
-        join_non_empty_sections(&[
-            render_native_messages_for_observation(&context.native_project_instruction_messages),
-            render_native_messages_for_observation(&context.native_memory_messages),
-            render_native_messages_for_observation(&context.native_conversation_carry_messages),
-            render_native_messages_for_observation(&context.native_volatile_context_messages),
-        ])
-    } else {
-        join_non_empty_sections(&[
-            render_provider_messages_for_observation(&context.project_instruction_messages),
-            render_provider_messages_for_observation(&context.memory_messages),
-            render_provider_messages_for_observation(&context.conversation_carry_messages),
-            render_provider_messages_for_observation(&context.volatile_context_messages),
-        ])
-    };
-    let volatile_input_text = if !context.native_volatile_input_messages.is_empty() {
-        render_native_messages_for_observation(&context.native_volatile_input_messages)
-    } else {
-        context.volatile_input_observation_text.clone()
-    };
-
-    ProviderRequestObservation {
-        stable_prefix_text,
-        semi_stable_context_text,
-        volatile_input_text,
-        prefix_mutation_reasons: context.prefix_mutation_reasons.clone(),
-        context_refresh_reason: context.context_refresh_reason.clone(),
-        instruction_scope_sources: context.instruction_scope_sources.clone(),
-        conversation_carry_mode: context.conversation_carry_mode.clone(),
     }
 }
 
@@ -955,6 +901,7 @@ fn provider_semistable_context_note(
     graph_name: &str,
     provider: &ProviderManager,
     retrieved: &RetrievedContextState,
+    active_primitives: Option<&std::collections::BTreeSet<String>>,
 ) -> SemistableContextSection {
     let mut note = format!(
         "Session label: graph={} / session={}",
@@ -972,13 +919,14 @@ fn provider_semistable_context_note(
     // hotloader 的 `*_with_catalog` 入口统一渲染（单一实现）。
     let catalog_budget = skill_catalog_budget(provider);
     let (mut rendered, delta_notice) =
-        hotloader.resolve_session_prompt_context_with_budget_and_catalog(
+        hotloader.resolve_session_prompt_context_with_budget_and_catalog_for_primitives(
             &retrieved.session_context.conversation_id,
             retrieved.session_context.turn_count,
             &workspace_root,
             &global_homes,
             crate::agent::workspace_hotloader::InstructionBudget::default(),
             catalog_budget,
+            active_primitives,
         );
     // F1-2 格式兜底：块标量描述可能多行，压平后保证「一行一个技能」。
     // 预算裁剪（D5'）已由 hotloader 完成，这里只做幂等的格式归一。
@@ -1330,7 +1278,7 @@ fn image_capability_note(
     )
 }
 
-fn render_provider_messages_for_observation(messages: &[ProviderMessage]) -> String {
+pub(crate) fn render_provider_messages_for_observation(messages: &[ProviderMessage]) -> String {
     messages
         .iter()
         .enumerate()
@@ -1350,7 +1298,7 @@ fn render_provider_messages_for_observation(messages: &[ProviderMessage]) -> Str
         .join("\n\n")
 }
 
-fn render_native_messages_for_observation(messages: &[Value]) -> String {
+pub(crate) fn render_native_messages_for_observation(messages: &[Value]) -> String {
     messages
         .iter()
         .enumerate()
@@ -1398,7 +1346,7 @@ fn render_turn_input_for_observation(user_message: &str, images: &[TurnInputImag
     sections.join("\n\n")
 }
 
-fn join_non_empty_sections(sections: &[String]) -> String {
+pub(crate) fn join_non_empty_sections(sections: &[String]) -> String {
     sections
         .iter()
         .filter_map(|section| {

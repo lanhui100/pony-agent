@@ -24,6 +24,8 @@ pub struct AgentRuntimeBuilder {
     max_tool_followups: Option<usize>,
     max_tokens: Option<u64>,
     sanitize_env: bool,
+    execution_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
+    assembled_capabilities: Option<Arc<pony_tools::capabilities::AssembledCapabilities>>,
 }
 
 
@@ -50,6 +52,8 @@ impl AgentRuntimeBuilder {
             max_tool_followups: None,
             max_tokens: None,
             sanitize_env: false,
+            execution_policy: None,
+            assembled_capabilities: None,
         }
     }
 
@@ -186,6 +190,45 @@ impl AgentRuntimeBuilder {
         self
     }
 
+    /// Wave 1a：显式注入统一执行策略契约（缺省为 `None`，未注入时由单轮 `tool_authorization_mode` 决定 `profile` 且按交互态运行）。
+    #[must_use]
+    pub fn execution_policy(
+        mut self,
+        policy: pony_protocol::execution_policy::ExecutionPolicy,
+    ) -> Self {
+        self.execution_policy = Some(policy);
+        self
+    }
+
+    /// Wave 3：直接注入已装配的实例级 `AssembledCapabilities`。
+    #[must_use]
+    pub fn assembled_capabilities(
+        mut self,
+        assembled: Arc<pony_tools::capabilities::AssembledCapabilities>,
+    ) -> Self {
+        self.assembled_capabilities = Some(assembled);
+        self
+    }
+
+    /// Wave 3：按标准 `Recipe` 装配实例级能力包并同步注入配方的 `base_policy`。
+    pub fn recipe(self, recipe: crate::agent::recipes::Recipe) -> Result<Self, String> {
+        let policy = recipe.base_policy.clone();
+        self.recipe_with_policy(recipe, policy)
+    }
+
+    /// Wave 3：按指定 `Recipe` 与收紧/覆盖后的 `ExecutionPolicy` 装配实例级能力包。
+    #[expect(clippy::needless_pass_by_value, reason = "builder API takes owned Recipe by value for ergonomic chaining")]
+    pub fn recipe_with_policy(
+        mut self,
+        recipe: crate::agent::recipes::Recipe,
+        policy: pony_protocol::execution_policy::ExecutionPolicy,
+    ) -> Result<Self, String> {
+        let assembled = recipe.assemble_with_policy(&policy)?;
+        self.assembled_capabilities = Some(Arc::new(assembled));
+        self.execution_policy = Some(policy);
+        Ok(self)
+    }
+
     #[must_use]
     pub fn enable_env_sanitization(mut self) -> Self {
         self.sanitize_env = true;
@@ -228,14 +271,26 @@ impl AgentRuntimeBuilder {
             self.provider_resolver
                 .unwrap_or_else(|| Box::new(ProviderRegistryStore::new())),
             self.tool_executor.unwrap_or_else(|| {
-                Box::new(
-                    crate::agent::governed_executor::build_governed_executor_with_session_policies(
-                        self.workspace_root.clone(),
-                        Some(shared_authorizations),
-                        None,
-                        self.session_policies.clone(),
-                    ),
-                )
+                if let Some(assembled) = self.assembled_capabilities.as_ref() {
+                    Box::new(
+                        crate::agent::governed_executor::build_governed_executor_with_capabilities(
+                            self.workspace_root.clone(),
+                            Some(shared_authorizations),
+                            None,
+                            self.session_policies.clone(),
+                            assembled,
+                        ),
+                    )
+                } else {
+                    Box::new(
+                        crate::agent::governed_executor::build_governed_executor_with_session_policies(
+                            self.workspace_root.clone(),
+                            Some(shared_authorizations),
+                            None,
+                            self.session_policies.clone(),
+                        ),
+                    )
+                }
             }),
             self.planner.unwrap_or_else(|| Box::new(LocalTurnPlanner)),
             self.context_builder
@@ -256,9 +311,25 @@ impl AgentRuntimeBuilder {
             runtime.tool_surface_policy = policy;
         }
         runtime.turn_cancellation = self.turn_cancellation;
-        runtime.max_tool_followups = self.max_tool_followups;
-        runtime.max_tokens = self.max_tokens;
+        let policy_followups = self
+            .execution_policy
+            .as_ref()
+            .and_then(|p| p.budget.max_tool_followups);
+        let policy_tokens = self
+            .execution_policy
+            .as_ref()
+            .and_then(|p| p.budget.max_tokens);
+        runtime.max_tool_followups = match (self.max_tool_followups, policy_followups) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        runtime.max_tokens = match (self.max_tokens, policy_tokens) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         runtime.sanitize_env = self.sanitize_env;
+        runtime.execution_policy = self.execution_policy;
+        runtime.assembled_capabilities = self.assembled_capabilities;
         runtime
     }
 }

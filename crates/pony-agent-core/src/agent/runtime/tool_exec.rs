@@ -176,13 +176,20 @@ impl AgentRuntime {
         available_skills: &[crate::agent::capability_bridge::SkillDescriptor],
         provider_tool_call: Option<ToolCall>,
         allow_local_fallback: bool,
+        active_primitives: Option<&std::collections::BTreeSet<String>>,
     ) -> Option<ToolCall> {
         if allow_local_fallback {
-            self.planner.select_tool_call(
+            let fallback_primitives = active_primitives.or_else(|| {
+                self.assembled_capabilities
+                    .as_ref()
+                    .map(|cap| &cap.active_primitives)
+            });
+            self.planner.select_tool_call_for_tools(
                 user_message,
                 history,
                 available_skills,
                 provider_tool_call,
+                fallback_primitives,
             )
         } else {
             provider_tool_call
@@ -652,6 +659,68 @@ impl AgentRuntime {
         (tool_result, invocation_record)
     }
 
+    /// Wave 3：按实例 `AssembledCapabilities` + `ExecutionPolicy` + `ToolSurfacePolicy` 过滤 `ToolSearch` 候选。
+    fn capability_visible_in_tool_search(
+        &self,
+        capability: &crate::agent::capability_bridge::CapabilityView,
+    ) -> bool {
+        let label = capability.label.as_str();
+        let cap_id = capability.capability_id.as_str();
+        let canonical = crate::agent::tools::canonical_tool_name(label)
+            .or_else(|| crate::agent::tools::canonical_tool_name(cap_id))
+            .unwrap_or(label);
+
+        if !self.tool_surface_policy.is_unrestricted()
+            && !self.tool_surface_policy.is_allowed(label)
+            && !self.tool_surface_policy.is_allowed(cap_id)
+        {
+            return false;
+        }
+        if let Some(assembled) = self.assembled_capabilities.as_ref() {
+            if capability.source_kind.as_str() == "mcp" {
+                if !assembled.mounted_modules.contains("mcp_overlay") {
+                    return false;
+                }
+            } else if !assembled.active_primitives.contains(canonical)
+                && !assembled.active_primitives.contains(label)
+                && !assembled.active_primitives.contains(cap_id)
+            {
+                return false;
+            }
+        }
+        if let Some(policy) = self.execution_policy.as_ref() {
+            let model_name =
+                pony_protocol::tool_contract::names::model_visible_tool_name_opt(canonical)
+                    .unwrap_or(label);
+            if policy.is_tool_disallowed(model_name, canonical, cap_id)
+                || !policy.is_tool_in_allowed_set(model_name, canonical, cap_id)
+            {
+                return false;
+            }
+            if policy.profile == pony_protocol::execution_policy::PermissionProfile::ReadOnly {
+                let scope_lower = capability.permission_scope.to_ascii_lowercase();
+                let safety_lower = capability.safety_class.to_ascii_lowercase();
+                if scope_lower.contains("write")
+                    || scope_lower.contains("exec")
+                    || scope_lower.contains("shell")
+                    || scope_lower.contains("mutate")
+                    || scope_lower.contains("delete")
+                    || safety_lower.contains("write")
+                    || safety_lower.contains("exec")
+                {
+                    return false;
+                }
+            }
+            if policy.interaction == pony_protocol::execution_policy::HostInteraction::NonInteractive
+                && (capability.requires_approval
+                    || matches!(canonical, "ask_user" | "echo_input" | "plan_control"))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     pub(crate) fn execute_tool_search_registry_tool_call(
         &self,
         tool_call: &ToolCall,
@@ -685,6 +754,7 @@ impl AgentRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .list_capabilities(source_id, Some("tool"))
             .into_iter()
+            .filter(|capability| self.capability_visible_in_tool_search(capability))
             .filter(|capability| {
                 if normalized_query.is_empty() {
                     return true;
@@ -692,9 +762,15 @@ impl AgentRuntime {
                 let label = capability.label.to_ascii_lowercase();
                 let description = capability.description.to_ascii_lowercase();
                 let capability_id = capability.capability_id.to_ascii_lowercase();
+                let canonical = crate::agent::tools::canonical_tool_name(&capability.label)
+                    .unwrap_or(&capability.label);
+                let alias_match =
+                    pony_protocol::tool_contract::names::model_visible_tool_name_opt(canonical)
+                        .is_some_and(|m| m.to_ascii_lowercase().contains(&normalized_query));
                 label.contains(&normalized_query)
                     || description.contains(&normalized_query)
                     || capability_id.contains(&normalized_query)
+                    || alias_match
             })
             .take(limit)
             .map(|capability| {

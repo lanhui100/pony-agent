@@ -1,6 +1,7 @@
 pub mod app_settings;
 pub mod ask_control;
 pub mod attachment_import;
+pub mod capabilities;
 pub mod capability_bridge;
 pub mod child_dispatch;
 pub mod dispatcher;

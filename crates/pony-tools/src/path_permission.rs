@@ -40,6 +40,30 @@ fn existing_ancestor_path(path: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Wave 5：统一工作区外读取权限判定（取代散落的 `== Some("full_access")` 硬编码）。
+/// 若同时存在 `ExecutionPolicy` 与旧线缆 `tool_authorization_mode`，按 Stage-1 单调收紧求交。
+#[must_use]
+pub fn effective_external_read_allowed(
+    execution_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+    tool_authorization_mode: Option<&str>,
+) -> bool {
+    use pony_protocol::execution_policy::PermissionProfile;
+    let mode_profile = match tool_authorization_mode {
+        Some(raw) => match PermissionProfile::from_authorization_mode(raw) {
+            Some(profile) => Some(profile),
+            None => return false,
+        },
+        None => None,
+    };
+    let effective = match (execution_policy.map(|p| p.profile), mode_profile) {
+        (Some(p), Some(m)) => Some(p.narrow(m)),
+        (Some(p), None) => Some(p),
+        (None, Some(m)) => Some(m),
+        (None, None) => None,
+    };
+    effective.is_some_and(PermissionProfile::allows_external_read)
+}
+
 /// 可注入 canonicalizer 类型：`fn(&Path) -> io::Result<PathBuf>`。
 pub type Canonicalizer = dyn Fn(&Path) -> io::Result<PathBuf> + Send + Sync;
 
@@ -52,15 +76,27 @@ pub fn default_canonicalizer(path: &Path) -> io::Result<PathBuf> {
 /// 判定时传入会话级 root / tmp / 授权存储，不持有构造时固定的 workspace root。
 pub struct PathPermissionChecker {
     canonicalize: Arc<Canonicalizer>,
+    allow_global_skill_symlink_escape: bool,
 }
 
 impl PathPermissionChecker {
     pub fn new(canonicalize: Arc<Canonicalizer>) -> Self {
-        Self { canonicalize }
+        Self {
+            canonicalize,
+            allow_global_skill_symlink_escape: true,
+        }
     }
 
     pub fn with_default() -> Self {
         Self::new(Arc::new(default_canonicalizer))
+    }
+
+    /// Wave 2 M2：控制全局技能根是否允许经符号链接逃逸到根外（无头/非交互场景传 `false`）。
+    #[must_use]
+    #[expect(clippy::fn_params_excessive_bools, reason = "path permission policy helper accepts explicit boolean gate flags")]
+    pub fn with_global_skill_symlink_escape(mut self, allow: bool) -> Self {
+        self.allow_global_skill_symlink_escape = allow;
+        self
     }
 
     /// 核心判定。`root` 为调用时按会话 workspaceId 解析的 root；`tmp_dir` 为受控 tmp 布局
@@ -165,7 +201,7 @@ impl PathPermissionChecker {
                     });
                 }
                 if let Some(lexical) = read_lexical.as_deref() {
-                    if is_read_within_trusted_skill_roots(lexical, &canonical, Some(root)) {
+                    if is_read_within_trusted_skill_roots(lexical, &canonical, Some(root), self.allow_global_skill_symlink_escape) {
                         return Ok(PathPermission {
                             zone: PermissionZone::TrustedSkillRoot,
                             canonical,
@@ -410,12 +446,19 @@ pub struct SkillTrustRoot {
 ///   （`<ws>/.claude/skills -> /tmp/evil/skills` 不得让外部目录变成受信根）。
 ///
 /// 结果按词法路径去重并保持「全局在前、项目在后」的顺序。
-pub fn trusted_skill_roots_with_policy(workspace_root: Option<&Path>) -> Vec<SkillTrustRoot> {
+#[expect(clippy::fn_params_excessive_bools, reason = "path permission policy helper accepts explicit boolean gate flags")]
+pub fn trusted_skill_roots_with_policy(
+    workspace_root: Option<&Path>,
+    allow_global_skill_symlink_escape: bool,
+) -> Vec<SkillTrustRoot> {
     let mut roots: Vec<SkillTrustRoot> = Vec::new();
     for spec in skill_root_specs(workspace_root) {
         match spec.scope {
-            // 全局根（含 `~/.dsh/skills` 与 `PONY_AGENT_SKILL_DIRS` 自定义根）：用户自有域。
-            AgentScope::Global => push_trust_root(&mut roots, spec.dir, true),
+            // 全局根（含 `~/.dsh/skills` 与 `PONY_AGENT_SKILL_DIRS` 自定义根）：
+            // Wave 2 M2：由 `ExecutionPolicy.allow_global_skill_symlink_escape` 显式控制是否允许符号链接逃逸。
+            AgentScope::Global => {
+                push_trust_root(&mut roots, spec.dir, allow_global_skill_symlink_escape);
+            }
             AgentScope::Project => {
                 // 项目级：根自身不得经符号链接逃出所属项目域（否则外部目录会成为受信根）。
                 let Some(base) = spec.containment_base.as_deref() else {
@@ -437,6 +480,7 @@ pub fn trusted_skill_roots_with_policy(workspace_root: Option<&Path>) -> Vec<Ski
 }
 
 /// 追加策略根（按词法路径去重；重复出现时保留先入的较窄/较宽策略）。
+#[expect(clippy::fn_params_excessive_bools, reason = "path permission policy helper accepts explicit boolean gate flags")]
 fn push_trust_root(roots: &mut Vec<SkillTrustRoot>, root: PathBuf, allow_symlink_escape: bool) {
     if roots.iter().any(|existing| existing.root == root) {
         return;
@@ -490,15 +534,17 @@ pub fn is_within_trusted_skill_roots(path: &Path, workspace_root: Option<&Path>)
 ///   `<ws>/.claude/skills -> /tmp/evil` 不得把外部目录变成可默认读取的技能根。
 ///
 /// 只服务 `PathPurpose::Read`：写入仍按 workspace 边界拒绝（技能目录不是可写域）。
+#[expect(clippy::fn_params_excessive_bools, reason = "path permission policy helper accepts explicit boolean gate flags")]
 fn is_read_within_trusted_skill_roots(
     lexical: &Path,
     canonical: &Path,
     workspace_root: Option<&Path>,
+    allow_global_skill_symlink_escape: bool,
 ) -> bool {
     read_within_skill_roots(
         lexical,
         canonical,
-        &trusted_skill_roots_with_policy(workspace_root),
+        &trusted_skill_roots_with_policy(workspace_root, allow_global_skill_symlink_escape),
     )
 }
 
@@ -1287,5 +1333,40 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+}
+
+#[cfg(test)]
+mod external_read_policy_tests {
+    use super::effective_external_read_allowed;
+    use pony_protocol::execution_policy::{ExecutionPolicy, PermissionProfile};
+
+    #[test]
+    fn effective_external_read_uses_permission_profile_and_narrows_monotonically() {
+        let full = ExecutionPolicy::non_interactive(PermissionProfile::FullAccess);
+        let ws_write = ExecutionPolicy::non_interactive(PermissionProfile::WorkspaceWrite);
+        let ro = ExecutionPolicy::non_interactive(PermissionProfile::ReadOnly);
+
+        assert!(effective_external_read_allowed(Some(&full), None));
+        assert!(effective_external_read_allowed(Some(&full), Some("full_access")));
+        assert!(!effective_external_read_allowed(Some(&full), Some("workspace_write")));
+        assert!(!effective_external_read_allowed(Some(&full), Some("read_only")));
+
+        // Stricter ExecutionPolicy must NOT be bypassed by a looser wire string
+        assert!(!effective_external_read_allowed(Some(&ws_write), Some("full_access")));
+        assert!(!effective_external_read_allowed(Some(&ro), Some("full_access")));
+
+        // Legacy wire fallback when ExecutionPolicy is absent
+        assert!(effective_external_read_allowed(None, Some("full_access")));
+        assert!(effective_external_read_allowed(None, Some("full-access")));
+        assert!(!effective_external_read_allowed(None, Some("workspace_write")));
+        assert!(!effective_external_read_allowed(None, Some("read_only")));
+        assert!(!effective_external_read_allowed(None, None));
+
+        // Unrecognized wire mode must fail closed even under FullAccess ExecutionPolicy
+        assert!(!effective_external_read_allowed(Some(&full), Some("unknown")));
+        assert!(!effective_external_read_allowed(Some(&full), Some("readonly")));
+        assert!(!effective_external_read_allowed(Some(&full), Some("")));
+        assert!(!effective_external_read_allowed(None, Some("unknown")));
     }
 }

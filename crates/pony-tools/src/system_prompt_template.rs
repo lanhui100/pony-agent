@@ -13,9 +13,10 @@
 //! 契约面：`agent::context::{base_system_prompt, agent_team_policy_prompt}` 是本模块的再导出入口，
 //! 测试与审计仍从 context 读取（`.dev-team/contracts/system-prompt-v2.md` §1）。
 
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
-use crate::tools::prompt_contract::render_system_prompt;
+use crate::tools::prompt_contract::{render_system_prompt, render_system_prompt_for};
 
 /// 基座提示词模板（v2.5.0 全文，工具条款换为占位符）。
 pub const BASE_PROMPT_TEMPLATE: &str = r#"You are Pony Agent, an AI agent that collaborates with the user inside a shared workspace.
@@ -89,4 +90,39 @@ pub fn base_prompt_template() -> &'static str {
 /// 团队策略段模板原文（同上）。
 pub fn team_policy_template() -> &'static str {
     TEAM_POLICY_TEMPLATE
+}
+
+/// Wave 3：只读子智能体独立指引模板（仅在挂载 `ReadOnlySubagent` 而未挂载 `FullTeamOrchestration` 时注入）。
+pub const READONLY_SUBAGENT_POLICY_TEMPLATE: &str = r"Read-only subagent delegation is available in this session
+
+- Use `{{tool:subagent}}` to delegate bounded read-only inspection or parallel review tasks.
+- Subagents inherit strict read-only boundaries and cannot write files, run shell commands, or spawn nested agents.";
+
+/// Wave 3：按实例活跃 primitive 集合渲染基座系统提示词（未装配工具条款与悬空标题自动裁剪）。
+#[must_use]
+pub fn render_base_system_prompt_for(active_primitives: &BTreeSet<String>) -> String {
+    render_system_prompt_for(BASE_PROMPT_TEMPLATE, active_primitives).unwrap_or_default()
+}
+
+/// Wave 3：按实例活跃 primitive 集合与运行期接线状态渲染编排策略段。
+///
+/// - 仅当 `subagent_wired` 且挂载 `FullTeamOrchestration`（含 `spawn_teammate`）时注入 `TEAM_POLICY_TEMPLATE`；
+/// - 否则若 `subagent_wired` 且挂载 `ReadOnlySubagent`（含 `subagent`）时注入 `READONLY_SUBAGENT_POLICY_TEMPLATE`；
+/// - 其余情况返回 `None`（不注入任何团队/子智能体指引）。
+#[must_use]
+#[expect(clippy::fn_params_excessive_bools, reason = "prompt template selector accepts explicit boolean capability switches")]
+pub fn render_orchestration_policy_for(
+    active_primitives: &BTreeSet<String>,
+    subagent_wired: bool,
+) -> Option<String> {
+    if !subagent_wired {
+        return None;
+    }
+    if active_primitives.contains("spawn_teammate") {
+        render_system_prompt_for(TEAM_POLICY_TEMPLATE, active_primitives)
+    } else if active_primitives.contains("subagent") {
+        render_system_prompt_for(READONLY_SUBAGENT_POLICY_TEMPLATE, active_primitives)
+    } else {
+        None
+    }
 }

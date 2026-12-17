@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use crate::agent::orchestration::SUBAGENT_SETTLEMENT_HEADER;
 use crate::agent::provider::{ProviderMessage, ProviderRequest};
 use crate::agent::skill_body::{
-    load_skill_body_for_workspace, render_skill_content, MAX_SKILL_BODY_BYTES,
+    render_skill_content, MAX_SKILL_BODY_BYTES,
 };
 use crate::agent::workspace_hotloader::{parse_skill_extras, HotloadedSkill, WorkspaceHotloader};
 
@@ -511,11 +511,29 @@ pub(crate) fn emit_invocation_miss_once(
 /// runtime 入口（D3/D7）：算扫描、装配注入块，并给出本轮是否需要发 miss。
 ///
 /// 返回的 [`SkillGestureOutcome`] 里 `assembly=None` 且 `miss=None` 表示本轮无需任何动作。
+#[cfg_attr(not(test), expect(dead_code, reason = "legacy wrapper retained for unit tests"))]
 pub(crate) fn build_turn_injection(
     session_id: &str,
     user_message: &str,
     workspace_root: &Path,
     input_budget_tokens: usize,
+) -> SkillGestureOutcome {
+    build_turn_injection_with_policy(
+        session_id,
+        user_message,
+        workspace_root,
+        input_budget_tokens,
+        true,
+    )
+}
+
+#[expect(clippy::fn_params_excessive_bools, reason = "propagates allow_global_skill_symlink_escape policy boolean")]
+pub(crate) fn build_turn_injection_with_policy(
+    session_id: &str,
+    user_message: &str,
+    workspace_root: &Path,
+    input_budget_tokens: usize,
+    allow_global_skill_symlink_escape: bool,
 ) -> SkillGestureOutcome {
     let mut outcome = SkillGestureOutcome::default();
     let source = MessageSource::from_session_id(session_id);
@@ -567,9 +585,12 @@ pub(crate) fn build_turn_injection(
         let Some(skill) = skills.iter().find(|skill| &skill.name == name) else {
             continue;
         };
-        let Ok(body) =
-            load_skill_body_for_workspace(skill, MAX_SKILL_BODY_BYTES, Some(workspace_root))
-        else {
+        let Ok(body) = pony_tools::skill_body::load_skill_body_for_workspace_with_policy(
+            skill,
+            MAX_SKILL_BODY_BYTES,
+            Some(workspace_root),
+            allow_global_skill_symlink_escape,
+        ) else {
             continue;
         };
         blocks.push((skill.name.clone(), body.content));

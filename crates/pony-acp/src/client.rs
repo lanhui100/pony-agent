@@ -97,6 +97,11 @@ pub trait FsHandler: Send + Sync {
         &self,
         request: &WriteTextFileRequest,
     ) -> Result<WriteTextFileResponse, AcpHandlerError>;
+
+    /// 是否允许写文件（默认 `true`；只读父策略下 `WorkspaceFsHandler` 返回 `false`）。
+    fn allows_write(&self) -> bool {
+        true
+    }
 }
 
 /// `terminal/*` 反向请求的宿主实现（§3.2.5：落 `agent::process::ProcessManager`）。
@@ -205,10 +210,12 @@ impl AcpInboundRequestHandler for DelegatingRequestHandler {
                 None => capability_not_declared(&request.method),
             },
             method::FS_WRITE_TEXT_FILE => match fs {
-                Some(handler) => handler_dispatch(&request, |parsed: &WriteTextFileRequest| {
-                    handler.write_text_file(parsed).and_then(to_value)
-                }),
-                None => capability_not_declared(&request.method),
+                Some(handler) if handler.allows_write() => {
+                    handler_dispatch(&request, |parsed: &WriteTextFileRequest| {
+                        handler.write_text_file(parsed).and_then(to_value)
+                    })
+                }
+                Some(_) | None => capability_not_declared(&request.method),
             },
             method::TERMINAL_CREATE => match terminal {
                 Some(handler) => handler_dispatch(&request, |parsed: &CreateTerminalRequest| {
@@ -337,8 +344,10 @@ pub struct AcpAgentClient {
 /// 由 [`crate::session::AcpAgentSession::capabilities_for`] 与本结构取交集。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AcpClientCapabilities {
-    /// 声明 `clientCapabilities.fs.{readTextFile,writeTextFile}`（需实际装配 [`FsHandler`]）。
+    /// 声明 `clientCapabilities.fs.readTextFile`（需实际装配 [`FsHandler`]）。
     pub fs: bool,
+    /// 声明 `clientCapabilities.fs.writeTextFile`（需 `fs == true` 且 `FsHandler::allows_write()`）。
+    pub fs_write: bool,
     /// 声明 `clientCapabilities.terminal`（需实际装配 [`TerminalHandler`]）。
     pub terminal: bool,
 }
@@ -347,6 +356,7 @@ impl AcpClientCapabilities {
     /// 全 false（既有 [`AcpAgentClient::connect`] 的等价语义）。
     pub const NONE: Self = Self {
         fs: false,
+        fs_write: false,
         terminal: false,
     };
 }
@@ -412,7 +422,7 @@ impl AcpAgentClient {
         let wire_capabilities = ClientCapabilities {
             fs: capabilities.fs.then(|| FileSystemCapabilities {
                 read_text_file: true,
-                write_text_file: true,
+                write_text_file: capabilities.fs_write,
             }),
             terminal: capabilities.terminal.then_some(true),
             auth: Some(AuthCapabilities { terminal: false }),

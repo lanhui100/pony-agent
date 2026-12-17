@@ -288,8 +288,9 @@ impl AgentRuntime {
             Some(session.conversation_id.as_str()),
             input.harness_mode,
         );
-        let (tools, planner_skills) =
-            self.resolve_tool_surface_and_skills(&provider, harness_mode);
+        let (capability_snapshot, planner_skills) =
+            self.resolve_capability_snapshot_and_skills(&provider, harness_mode);
+        let tools = capability_snapshot.model_tools.clone();
         Self::freeze_turn_request_header(&preliminary_retrieved, &provider, &tools);
         let mut retrieved = if effective_images.is_empty() {
             preliminary_retrieved
@@ -311,16 +312,17 @@ impl AgentRuntime {
             // P3：每轮 pre-step 边界（附件校验通过、组装请求前）提交待生效的 Plan 模式切换意图。
             let _ = crate::agent::plan_mode::commit_pending(&session.conversation_id);
         }
-        let mut planning_request = self.context_builder.build_request(
+        let mut planning_request = self.context_builder.build_request_with_capability_snapshot(
             self.graph.name(),
             &provider,
             &retrieved,
             &planner_skills,
+            Some(&capability_snapshot),
         );
         // B144：工具面含跨 turn 可变来源时记账（幂等；只观测，不改请求内容）。
         planning_request
             .observation
-            .note_dynamic_tool_surface(!harness_mode.is_minimal() && crate::agent::mcp_config::tool_surface_is_dynamic());
+            .note_dynamic_tool_surface(capability_snapshot.tool_surface_is_dynamic);
         let build_context_observation = build_context_observation(&planning_request, &tools);
         let display_message = input
             .display_message
@@ -341,17 +343,21 @@ impl AgentRuntime {
         // D3：点名技能的手势注入——**只在本首步**装配一次（turn_stream 步进复用同一请求对象），
         // 以 user 角色尾巴落地（绝不进 developer `system-reminder`）；Ask 续轮不注入。
         let mut skill_miss = None;
-        if ask_resume_native_pair.is_none() && !harness_mode.is_minimal() {
+        let skill_load_active = capability_snapshot.active_primitives.contains("skill_load");
+        if ask_resume_native_pair.is_none() && !harness_mode.is_minimal() && skill_load_active {
             let session_id = input.session_id.as_deref().unwrap_or_default();
             let workspace_root =
                 crate::agent::context::resolve_session_instruction_root(&retrieved);
             let budget_tokens = crate::agent::context::input_budget_tokens(&provider)
                 .unwrap_or(crate::agent::compression::FALLBACK_INPUT_BUDGET_TOKENS);
-            let gesture = crate::agent::skill_invocation::build_turn_injection(
+            let gesture = crate::agent::skill_invocation::build_turn_injection_with_policy(
                 session_id,
                 &user_message,
                 &workspace_root,
                 budget_tokens,
+                self.execution_policy
+                    .as_ref()
+                    .is_none_or(|p| p.allow_global_skill_symlink_escape),
             );
             // ADVISORY：告警落结构化日志（truncated / alias_conflict / disabled 可按 session 检索）。
             if mode == TurnPrepMode::Initial {
@@ -372,6 +378,7 @@ impl AgentRuntime {
             retrieved,
             provider,
             tools,
+            capability_snapshot,
             planner_skills,
             planning_request,
             build_context_observation,
@@ -814,14 +821,18 @@ impl AgentRuntime {
         }
     }
 
-    /// 单一真相源：按 `provider` 视觉能力与 `harness_mode` 解析当前生效的工具面与 planner skills。
+    /// 单一真相源：按 `provider` 视觉能力、`harness_mode` 与实例 `AssembledCapabilities`/`ExecutionPolicy`
+    /// 一次性冻结 `TurnCapabilitySnapshot` 与过滤后的 `planner_skills`。
     ///
-    /// 主对话 `prepare_turn` 与 Prefix-Fork 压缩共用本函数，保证工具列表与系统前缀严格一致以复用 KV Cache。
-    pub(crate) fn resolve_tool_surface_and_skills(
+    /// 主对话 `prepare_turn` 与 Prefix-Fork 压缩共用本函数，保证工具列表与系统前缀逐字节一致以复用 KV Cache。
+    pub(crate) fn resolve_capability_snapshot_and_skills(
         &self,
         provider: &ProviderManager,
         harness_mode: pony_protocol::harness_mode::HarnessMode,
-    ) -> (Vec<ToolDefinition>, Vec<SkillDescriptor>) {
+    ) -> (
+        crate::agent::capabilities::TurnCapabilitySnapshot,
+        Vec<SkillDescriptor>,
+    ) {
         let vision_support =
             pony_protocol::harness_mode::VisionInputSupport::from(provider.supports_image_input());
         let effective_policy = crate::agent::minimal_mode::effective_tool_surface_policy(
@@ -829,17 +840,120 @@ impl AgentRuntime {
             harness_mode,
             vision_support,
         );
-        // ADR 0065 decision 8 / ADR 0066（T2）：Standard 模式 = 内建面 + 外部工具（MCP/插件）；
-        // Minimal 模式仅取内建面并按极简白名单过滤（跳过外部 MCP 工具注入）。
-        let mut tools = if harness_mode.is_minimal() {
-            crate::agent::tools::builtin_tools()
-        } else {
-            crate::agent::mcp_config::surface_tool_definitions()
+        let exec_policy = self.execution_policy.as_ref();
+        let policy_allows_tool = |name: &str| execution_policy_allows_tool(name, exec_policy);
+
+        let (tools, active_primitives, tool_surface_is_dynamic, rendered_base_prompt, rendered_team_policy) =
+            if let Some(assembled) = self.assembled_capabilities.as_ref() {
+                let mut tools = assembled.model_tools.clone();
+                let has_mcp_overlay = assembled.mounted_modules.contains("mcp_overlay");
+                let projected_external = if !harness_mode.is_minimal() && has_mcp_overlay {
+                    crate::agent::mcp_config::projected_external_tool_definitions(exec_policy)
+                } else {
+                    Vec::new()
+                };
+                let is_dynamic = !projected_external.is_empty();
+                tools.extend(projected_external);
+                if !effective_policy.is_unrestricted() {
+                    tools.retain(|tool| effective_policy.is_allowed(tool.name));
+                }
+                if exec_policy.is_some() {
+                    tools.retain(|tool| policy_allows_tool(tool.name));
+                }
+                let mut active_primitives: std::collections::BTreeSet<String> = assembled
+                    .active_primitives
+                    .iter()
+                    .filter(|primitive| {
+                        (effective_policy.is_unrestricted()
+                            || effective_policy.is_allowed(primitive.as_str()))
+                            && policy_allows_tool(primitive.as_str())
+                    })
+                    .cloned()
+                    .collect();
+                for tool in &tools {
+                    let key = crate::agent::tools::canonical_tool_name(tool.name)
+                        .unwrap_or(tool.name);
+                    active_primitives.insert(key.to_string());
+                }
+                let rendered_base = Arc::from(
+                    crate::agent::system_prompt_template::render_base_system_prompt_for(
+                        &active_primitives,
+                    ),
+                );
+                let rendered_team =
+                    crate::agent::system_prompt_template::render_orchestration_policy_for(
+                        &active_primitives,
+                        crate::agent::context::agent_team_policy_enabled(),
+                    )
+                    .map(Arc::from);
+                (tools, active_primitives, is_dynamic, rendered_base, rendered_team)
+            } else {
+                // 遗留未装配路径：保留既有行为（Standard = 内建 + 外部；Minimal = 极简内建白名单）。
+                let (mut tools, is_dynamic) = if harness_mode.is_minimal() {
+                    (crate::agent::tools::builtin_tools(), false)
+                } else if exec_policy.is_some() {
+                    let mut defs = crate::agent::tools::builtin_tools();
+                    let projected =
+                        crate::agent::mcp_config::projected_external_tool_definitions(exec_policy);
+                    let dynamic = !projected.is_empty();
+                    defs.extend(projected);
+                    (defs, dynamic)
+                } else {
+                    (
+                        crate::agent::mcp_config::surface_tool_definitions(),
+                        crate::agent::mcp_config::tool_surface_is_dynamic(),
+                    )
+                };
+                if !effective_policy.is_unrestricted() {
+                    tools.retain(|tool| effective_policy.is_allowed(tool.name));
+                }
+                if exec_policy.is_some() {
+                    tools.retain(|tool| policy_allows_tool(tool.name));
+                }
+                let active_primitives: std::collections::BTreeSet<String> = tools
+                    .iter()
+                    .map(|tool| {
+                        crate::agent::tools::canonical_tool_name(tool.name)
+                            .unwrap_or(tool.name)
+                            .to_string()
+                    })
+                    .collect();
+                let unrestricted_legacy =
+                    self.tool_surface_policy.is_unrestricted() && exec_policy.is_none();
+                let (rendered_base, rendered_team) = if unrestricted_legacy {
+                    (
+                        Arc::from(crate::agent::context::base_system_prompt()),
+                        crate::agent::context::agent_team_policy_enabled()
+                            .then(|| Arc::from(crate::agent::context::agent_team_policy_prompt())),
+                    )
+                } else {
+                    (
+                        Arc::from(
+                            crate::agent::system_prompt_template::render_base_system_prompt_for(
+                                &active_primitives,
+                            ),
+                        ),
+                        crate::agent::system_prompt_template::render_orchestration_policy_for(
+                            &active_primitives,
+                            crate::agent::context::agent_team_policy_enabled(),
+                        )
+                        .map(Arc::from),
+                    )
+                };
+                (tools, active_primitives, is_dynamic, rendered_base, rendered_team)
+            };
+
+        let snapshot = crate::agent::capabilities::TurnCapabilitySnapshot {
+            model_tools: tools,
+            active_primitives,
+            tool_surface_is_dynamic,
+            rendered_base_prompt,
+            rendered_team_policy,
         };
-        if !effective_policy.is_unrestricted() {
-            tools.retain(|tool| effective_policy.is_allowed(tool.name));
-        }
-        let mut planner_skills = if harness_mode.is_minimal() {
+
+        let mut planner_skills = if harness_mode.is_minimal()
+            || !snapshot.active_primitives.contains("skill_load")
+        {
             Vec::new()
         } else {
             self.capability_registry
@@ -856,8 +970,20 @@ impl AgentRuntime {
                         .all(|cap| effective_policy.is_allowed(cap))
             });
         }
-        (tools, planner_skills)
+        if self.assembled_capabilities.is_some() || exec_policy.is_some() {
+            planner_skills.retain(|skill| {
+                policy_allows_tool(&skill.skill_id)
+                    && skill.composed_capability_refs.iter().all(|cap| {
+                        policy_allows_tool(cap)
+                            && (self.assembled_capabilities.is_none()
+                                || snapshot.allows_tool_name(cap))
+                    })
+            });
+        }
+        (snapshot, planner_skills)
     }
+
+
 
     fn freeze_turn_request_header(
         retrieved: &RetrievedContextState,
@@ -914,10 +1040,11 @@ impl AgentRuntime {
     }
 
     pub(crate) fn plan_turn(&self, prepared: &PreparedTurn) -> Result<PlannedTurn, String> {
-        let preflight_decision = self.planner.preflight_decision(
+        let preflight_decision = self.planner.preflight_decision_for_tools(
             &prepared.user_message,
             prepared.retrieved.planner_history(),
             &prepared.planner_skills,
+            Some(&prepared.capability_snapshot.active_primitives),
         );
         let mut preflight_dispatch = self.dispatch_planner_hooks(
             PlannerHookPoint::TurnPreflight,
@@ -1023,6 +1150,7 @@ impl AgentRuntime {
             &prepared.planner_skills,
             first_decision.tool_call.clone(),
             !prepared.provider.requires_provider_native_tool_flow(),
+            Some(&prepared.capability_snapshot.active_primitives),
         );
         let mut tool_selection_dispatch = self.dispatch_planner_hooks(
             PlannerHookPoint::ToolSelection,
@@ -1551,4 +1679,55 @@ fn is_native_system_reminder_message(message: &Value) -> bool {
         .get("content")
         .and_then(Value::as_str)
         .is_some_and(crate::agent::turn_prompt_content::is_system_reminder_message)
+}
+
+fn execution_policy_allows_tool(
+    name: &str,
+    exec_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+) -> bool {
+    static WRITE_OR_EXEC: std::sync::OnceLock<std::collections::BTreeSet<String>> =
+        std::sync::OnceLock::new();
+    let Some(policy) = exec_policy else {
+        return true;
+    };
+    let builtin_write_or_exec = WRITE_OR_EXEC.get_or_init(|| {
+        let mut set = std::collections::BTreeSet::new();
+        if let Ok(snap) = crate::agent::tools::ToolRegistrySnapshot::builtin() {
+            for d in snap.descriptors {
+                let is_write_or_exec = matches!(
+                    d.kind,
+                    crate::agent::tools::ToolKind::Write | crate::agent::tools::ToolKind::Execute
+                ) || d.permission_declaration.scopes.iter().any(|scope| {
+                    matches!(
+                        scope,
+                        crate::agent::tools::ToolPermissionScope::WorkspaceWrite
+                            | crate::agent::tools::ToolPermissionScope::WorkspaceExecute
+                    )
+                });
+                if is_write_or_exec {
+                    set.insert(d.identity.primitive_name);
+                }
+            }
+        }
+        set
+    });
+    let primitive = crate::agent::tools::canonical_tool_name(name).unwrap_or(name);
+    let model_name =
+        pony_protocol::tool_contract::names::model_visible_tool_name_opt(primitive).unwrap_or(name);
+    if policy.is_tool_disallowed(model_name, primitive, name)
+        || !policy.is_tool_in_allowed_set(model_name, primitive, name)
+    {
+        return false;
+    }
+    if policy.profile == pony_protocol::execution_policy::PermissionProfile::ReadOnly
+        && builtin_write_or_exec.contains(primitive)
+    {
+        return false;
+    }
+    if policy.interaction == pony_protocol::execution_policy::HostInteraction::NonInteractive
+        && matches!(primitive, "ask_user" | "echo_input" | "plan_control")
+    {
+        return false;
+    }
+    true
 }

@@ -13,6 +13,7 @@ pub mod cost;
 pub mod delegation;
 pub mod error_code;
 pub mod event_bus;
+pub mod execution_policy;
 pub mod harness_mode;
 pub mod hooks;
 pub mod input;

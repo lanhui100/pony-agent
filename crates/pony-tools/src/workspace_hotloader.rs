@@ -1451,6 +1451,37 @@ impl WorkspaceHotloader {
         budget: InstructionBudget,
         catalog_budget: SkillCatalogBudget,
     ) -> (String, Option<String>) {
+        self.resolve_session_prompt_context_with_budget_and_catalog_for_primitives(
+            session_id,
+            turn_count,
+            workspace_root,
+            global_homes,
+            budget,
+            catalog_budget,
+            None,
+        )
+    }
+
+    /// Wave 3：按实例活跃 primitive 集合裁剪技能目录段（`skill_load` 未装配时跳过目录头，不留悬空标题）。
+    #[expect(clippy::too_many_arguments, reason = "mirrors legacy budget/catalog signature while adding active primitive filter")]
+    pub fn resolve_session_prompt_context_with_budget_and_catalog_for_primitives<P: AsRef<Path>>(
+        &self,
+        session_id: &str,
+        turn_count: usize,
+        workspace_root: P,
+        global_homes: &[PathBuf],
+        budget: InstructionBudget,
+        catalog_budget: SkillCatalogBudget,
+        active_primitives: Option<&std::collections::BTreeSet<String>>,
+    ) -> (String, Option<String>) {
+        let catalog_budget = if active_primitives.is_some_and(|set| !set.contains("skill_load")) {
+            SkillCatalogBudget {
+                max_bytes: 0,
+                max_entries: 0,
+            }
+        } else {
+            catalog_budget
+        };
         let workspace_root = workspace_root.as_ref();
         let (current_constitution, _) = self
             .resolve_constitution_with_budget(workspace_root, global_homes, budget)
@@ -1506,8 +1537,10 @@ impl WorkspaceHotloader {
         if let Some(entry) = replayed {
             // 非首轮：默认回放已固化的前缀字节（KV-Cache 头保护）。
             let baseline = entry.snapshot;
+            let skill_load_disabled =
+                active_primitives.is_some_and(|set| !set.contains("skill_load"));
             let const_changed = baseline.constitution_hash != const_hash;
-            let skills_changed = baseline.skills_hash != skills_hash;
+            let skills_changed = !skill_load_disabled && baseline.skills_hash != skills_hash;
             let budget_changed = baseline.budget != budget;
             // L3 裁决 A：清单预算不一致（如 provider 窗口切换）时不能用旧清单字节，
             // 必须用**基线内容**按**当前** catalog_budget 重渲染；宪法/技能正文仍取基线 ⇒ F1-3 不破。
@@ -1515,11 +1548,12 @@ impl WorkspaceHotloader {
             let catalog_changed = entry.catalog_budget != catalog_budget;
             let replay_prefix = if catalog_changed {
                 // F-3：omitted 取首轮存档（同一份诊断标记），而不是写死为空。
-                self.render_prompt_prefix_with_budget(
+                self.render_prompt_prefix_with_budget_for_primitives(
                     Some(&baseline.constitution_content),
                     &baseline.skills,
                     catalog_budget,
                     &entry.omitted,
+                    active_primitives,
                 )
             } else {
                 entry.prefix
@@ -1527,9 +1561,18 @@ impl WorkspaceHotloader {
             if !const_changed && !skills_changed && !budget_changed && !catalog_changed {
                 return (replay_prefix, None);
             }
+            let visible_skills = if skill_load_disabled {
+                Vec::new()
+            } else {
+                current_skills
+                    .iter()
+                    .filter(|s| s.model_invocable)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
             let delta_notice = build_session_delta_notice(
                 &baseline,
-                &current_skills.iter().filter(|s| s.model_invocable).cloned().collect::<Vec<_>>(),
+                &visible_skills,
                 const_changed,
                 skills_changed,
                 budget_changed,
@@ -1539,11 +1582,12 @@ impl WorkspaceHotloader {
         }
 
         // 需要（重新）固化基线：渲染在锁外完成，避免把全量渲染压进全局写锁。
-        let static_prefix = self.render_prompt_prefix_with_budget(
+        let static_prefix = self.render_prompt_prefix_with_budget_for_primitives(
             Some(&current_constitution),
             &current_skills,
             catalog_budget,
             &report.omitted,
+            active_primitives,
         );
         // L3 BLOCKING-2：中途未命中基线（LRU 淘汰 / 进程重启）必须可观测，不得静默改写前缀。
         //
@@ -1646,6 +1690,23 @@ impl WorkspaceHotloader {
         catalog_budget: SkillCatalogBudget,
         omitted: &[SkillOmission],
     ) -> String {
+        self.render_prompt_prefix_with_budget_for_primitives(
+            constitution_content,
+            skills,
+            catalog_budget,
+            omitted,
+            None,
+        )
+    }
+
+    fn render_prompt_prefix_with_budget_for_primitives(
+        &self,
+        constitution_content: Option<&str>,
+        skills: &[HotloadedSkill],
+        catalog_budget: SkillCatalogBudget,
+        omitted: &[SkillOmission],
+        active_primitives: Option<&std::collections::BTreeSet<String>>,
+    ) -> String {
         let mut prefix = String::with_capacity(4096);
 
         if let Some(const_text) = constitution_content {
@@ -1680,7 +1741,20 @@ impl WorkspaceHotloader {
                 "=== AVAILABLE REUSABLE SKILLS ===\n",
                 "清单只列名字与摘要；本轮要用某技能，先调用 `{{tool:skill_load}}` 取正文，不得凭摘要执行。\n",
             );
-            let header = crate::tools::prompt_contract::render_system_prompt(CATALOG_HEADER_TEMPLATE);
+            let header = match active_primitives {
+                Some(active) => {
+                    let Some(rendered_header) =
+                        crate::tools::prompt_contract::render_system_prompt_for(
+                            CATALOG_HEADER_TEMPLATE,
+                            active,
+                        )
+                    else {
+                        return prefix;
+                    };
+                    rendered_header
+                }
+                None => crate::tools::prompt_contract::render_system_prompt(CATALOG_HEADER_TEMPLATE),
+            };
             let header_bytes = header.len();
             if catalog_budget.max_bytes < header_bytes {
                 // 预算连标题都放不下：整段不渲染（宪法照旧），不输出半截清单。

@@ -6,8 +6,11 @@ use crate::agent::graph::{
 };
 use crate::agent::provider::ProviderDecision;
 use crate::agent::session::TurnHistoryMessage;
-use crate::agent::tools::{builtin_tool_surface, ToolCall, ToolPlan, ToolPlanStep};
+use crate::agent::tools::{
+    builtin_tool_surface, canonical_tool_name, ToolCall, ToolPlan, ToolPlanStep,
+};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 const MAX_LOCAL_BATCH_PATHS: usize = 6;
 
@@ -30,6 +33,72 @@ pub const MAX_CONSECUTIVE_AUTO_CONTINUES: usize =
 /// 旧语义（run 级 step 计数）仅保留在无 armed 目标的 `run.goal` 关键词回退路径上。
 pub const MAX_GRAPH_AUTO_CONTINUE_STEPS: usize = MAX_CONSECUTIVE_AUTO_CONTINUES;
 
+fn tool_name_allowed_by_primitives(name: &str, active_primitives: &BTreeSet<String>) -> bool {
+    if active_primitives.contains(name) {
+        return true;
+    }
+    canonical_tool_name(name).is_some_and(|canon| active_primitives.contains(canon))
+}
+
+pub(crate) fn tool_call_allowed_by_primitives(
+    call: &ToolCall,
+    active_primitives: &BTreeSet<String>,
+) -> bool {
+    if !tool_name_allowed_by_primitives(&call.name, active_primitives) {
+        return false;
+    }
+    if canonical_tool_name(&call.name) == Some("workspace_batch") {
+        if let Some(calls) = call.arguments.get("calls").and_then(serde_json::Value::as_array) {
+            for inner in calls {
+                if let Some(inner_name) = inner
+                    .get("name")
+                    .or_else(|| inner.get("tool"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    if !tool_name_allowed_by_primitives(inner_name, active_primitives) {
+                        return false;
+                    }
+                }
+            }
+        }
+        if let Some(steps) = call
+            .arguments
+            .get("plan")
+            .and_then(|plan| plan.get("steps"))
+            .and_then(serde_json::Value::as_array)
+        {
+            for step in steps {
+                if let Some(inner_name) = step
+                    .get("name")
+                    .or_else(|| step.get("tool"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    if !tool_name_allowed_by_primitives(inner_name, active_primitives) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+fn explicit_skill_call_allowed(
+    call: &ToolCall,
+    available_skills: &[SkillDescriptor],
+    active_primitives: &BTreeSet<String>,
+) -> bool {
+    available_skills.iter().any(|skill| {
+        (skill.label == call.name || skill.skill_id == call.name)
+            && (active_primitives.contains("skill_load")
+                || (!skill.composed_capability_refs.is_empty()
+                    && skill
+                        .composed_capability_refs
+                        .iter()
+                        .all(|cap| tool_name_allowed_by_primitives(cap, active_primitives))))
+    })
+}
+
 pub trait TurnPlanner: Send + Sync {
     fn preflight_decision(
         &self,
@@ -38,6 +107,34 @@ pub trait TurnPlanner: Send + Sync {
         available_skills: &[SkillDescriptor],
     ) -> Option<ProviderDecision>;
 
+    /// Wave 3：按 `active_primitives` 过滤本地 preflight 决策，禁止推荐未装配工具。
+    fn preflight_decision_for_tools(
+        &self,
+        user_message: &str,
+        history: &[TurnHistoryMessage],
+        available_skills: &[SkillDescriptor],
+        active_primitives: Option<&BTreeSet<String>>,
+    ) -> Option<ProviderDecision> {
+        let decision = self.preflight_decision(user_message, history, available_skills)?;
+        let Some(active) = active_primitives else {
+            return Some(decision);
+        };
+        if let Some(call) = decision.tool_call.as_ref() {
+            if !tool_call_allowed_by_primitives(call, active)
+                && !explicit_skill_call_allowed(call, available_skills, active)
+            {
+                return None;
+            }
+        }
+        if !decision.tool_calls.iter().all(|call| {
+            tool_call_allowed_by_primitives(call, active)
+                || explicit_skill_call_allowed(call, available_skills, active)
+        }) {
+            return None;
+        }
+        Some(decision)
+    }
+
     fn select_tool_call(
         &self,
         user_message: &str,
@@ -45,6 +142,37 @@ pub trait TurnPlanner: Send + Sync {
         available_skills: &[SkillDescriptor],
         provider_tool_call: Option<ToolCall>,
     ) -> Option<ToolCall>;
+
+    /// Wave 3：按 `active_primitives` 过滤本地启发式选出的工具调用，禁止回退到未装配工具。
+    fn select_tool_call_for_tools(
+        &self,
+        user_message: &str,
+        history: &[TurnHistoryMessage],
+        available_skills: &[SkillDescriptor],
+        provider_tool_call: Option<ToolCall>,
+        active_primitives: Option<&BTreeSet<String>>,
+    ) -> Option<ToolCall> {
+        let provider_fallback = provider_tool_call.clone();
+        let selected = self.select_tool_call(
+            user_message,
+            history,
+            available_skills,
+            provider_tool_call,
+        )?;
+        let Some(active) = active_primitives else {
+            return Some(selected);
+        };
+        if tool_call_allowed_by_primitives(&selected, active)
+            || explicit_skill_call_allowed(&selected, available_skills, active)
+        {
+            Some(selected)
+        } else {
+            provider_fallback.filter(|call| {
+                tool_call_allowed_by_primitives(call, active)
+                    || explicit_skill_call_allowed(call, available_skills, active)
+            })
+        }
+    }
 }
 
 pub struct GraphPlanningContext<'a> {

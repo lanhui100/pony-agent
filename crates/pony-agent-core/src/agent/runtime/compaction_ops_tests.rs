@@ -132,6 +132,7 @@ fn prefix_fork_preserves_unmutated_native_prefix_and_observation_within_budget()
         planner_skills: Vec::new(),
         harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
         workspace_mode: None,
+        capability_snapshot: None,
     };
 
     let (request, pruned_for_overflow) =
@@ -389,6 +390,7 @@ fn summarize_with_deadline_forwards_active_tools_in_http_payload() {
         planner_skills: Vec::new(),
         harness_mode: pony_protocol::harness_mode::HarnessMode::Minimal,
         workspace_mode: None,
+        capability_snapshot: None,
     };
     let (request, pruned) =
         build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx);
@@ -461,9 +463,11 @@ fn workspace_mode_work_propagates_to_compaction_stable_prefix() {
         planner_skills: Vec::new(),
         harness_mode: pony_protocol::harness_mode::HarnessMode::Standard,
         workspace_mode: Some("coding".to_string()),
+        capability_snapshot: None,
     };
     let work_ctx = CompactionPrefixContext {
         workspace_mode: Some("work".to_string()),
+        capability_snapshot: None,
         ..coding_ctx.clone()
     };
     let (coding_req, _) =
@@ -655,6 +659,7 @@ fn summarize_with_deadline_rejects_preamble_plus_tool_call_and_retries_without_t
         planner_skills: Vec::new(),
         harness_mode: pony_protocol::harness_mode::HarnessMode::Minimal,
         workspace_mode: None,
+        capability_snapshot: None,
     };
     let (request, _) =
         build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx);

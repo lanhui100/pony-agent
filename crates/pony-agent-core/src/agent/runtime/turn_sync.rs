@@ -40,7 +40,7 @@ impl AgentRuntime {
         first_token_latency_ms: Option<u64>,
         provider_call_records: &mut Vec<ProviderCallCacheRecord>,
         governed_context: Option<&DispatchContext>,
-        ask_resume_native_pair: Option<&(Value, Value)>, surface_replace_generation: u64,
+        ask_resume_native_pair: Option<&(Value, Value)>, mut followup_compaction_state: super::overflow_rescue::FollowupCompactionState,
     ) -> Result<SyncToolTurnOutcome, TurnResult> {
         let session_id = input.session_id.as_deref();
         let mut active_provider_meta = provider_meta.clone();
@@ -65,7 +65,6 @@ impl AgentRuntime {
         let mut consecutive_failures = ConsecutiveFailureTracker::new();
         let mut accumulated_messages: Vec<Value> = Vec::new();
         let mut prior_batches: Vec<(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)> = Vec::new();
-        let mut followup_compaction_state = super::overflow_rescue::FollowupCompactionState::new(surface_replace_generation);
         // D4（W28b / B018 后续）：批内执行段规划见 `batch_plan`；开关 `PONY_AGENT_PARALLEL_TOOLS`
         // 默认关 ⇒ 每段都是「预阶段 → 执行 → 后阶段」的单调用段，逐调用交织语义与本波之前逐字一致。
         let mut executed_calls: Vec<ToolCall> = Vec::new();
@@ -83,14 +82,14 @@ impl AgentRuntime {
                 let tool_call: &ToolCall = $tool_call;
                 // hop 限额仍按**调用**计数：批内任一调用将越过上限即硬停，
                 // 与批间同口径（不因批而放宽；批长 1 时该闸恒被批间闸先命中）。
-                if completed_hops >= max_tool_hops_per_turn() {
+                if completed_hops >= self.effective_max_tool_hops() {
                     return Err(self.fail_sync_turn_result(
                         Some(provider_meta),
                         display_message,
                         self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
                         tool_activities,
                         hook_trace_records,
-                        build_tool_hop_limit_error(max_tool_hops_per_turn()),
+                        build_tool_hop_limit_error(self.effective_max_tool_hops()),
                     ));
                 }
                 completed_hops += 1;
@@ -499,14 +498,14 @@ impl AgentRuntime {
                             &recovery.response,
                         );
                     response = recovery.response;
-                } else if completed_hops >= max_tool_hops_per_turn() {
+                } else if completed_hops >= self.effective_max_tool_hops() {
                     return Err(self.fail_sync_turn_result(
                         Some(provider_meta),
                         display_message,
                         self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
                         tool_activities,
                         hook_trace_records,
-                        build_tool_hop_limit_error(max_tool_hops_per_turn()),
+                        build_tool_hop_limit_error(self.effective_max_tool_hops()),
                     ));
                 } else {
                     // 重复调用闸：按**调用**判定（批内首个）、**只读**（不记账、不改状态）；
@@ -981,7 +980,7 @@ impl AgentRuntime {
             tools,
             planning_request,
             build_context_observation,
-            ask_resume_native_pair, surface_replace_generation,
+            capability_snapshot, planner_skills, ask_resume_native_pair, surface_replace_generation,
             ..
         } = prepared;
         let ask_pair = ask_resume_native_pair;
@@ -1076,7 +1075,7 @@ impl AgentRuntime {
                 &sync_turn_id, &input, ask_injection.as_ref(), user_message.clone(), display_message.clone(),
                 &provider, &provider_meta, &tools, planning_request, &first_decision, tool_calls,
                 planning_hook_trace_records.clone(), initial_visible_first_token_latency_ms,
-                &mut provider_call_records, governed_context.as_ref(), ask_pair.as_ref(), surface_replace_generation,
+                &mut provider_call_records, governed_context.as_ref(), ask_pair.as_ref(), super::overflow_rescue::FollowupCompactionState::with_snapshot(surface_replace_generation, capability_snapshot, planner_skills),
             ) {
                 Ok(outcome) => (
                     outcome.assistant_message,

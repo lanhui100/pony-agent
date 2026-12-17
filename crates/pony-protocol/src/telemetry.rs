@@ -1,6 +1,6 @@
 use crate::provider_types::PrefixMutationReason;
 use crate::tool_contract::{
-    model_visible_tool_name, product_canonical_tool_name, tool_display_metadata_for_name,
+    product_visible_tool_name, product_canonical_tool_name, tool_display_metadata_for_name,
     tool_error_from_output, ToolCall, ToolError, ToolPermissionFacts, ToolPlan, ToolPlanStep, ToolResult,
 };
 use serde::{Deserialize, Serialize};
@@ -425,7 +425,7 @@ fn trace_step(id: &str, label: &str, state: &str) -> TurnTraceStep {
 fn tool_activities_running(active_call: &ToolCall) -> Vec<TurnToolActivity> {
     let mut activities = vec![TurnToolActivity {
         id: tool_activity_id(active_call, None),
-        name: model_visible_tool_name(&active_call.name).to_string(),
+        name: product_visible_tool_name(&active_call.name),
         canonical_tool_name: Some(product_canonical_tool_name(&active_call.name).to_string()),
         display_name_zh: tool_display_metadata_for_name(&active_call.name).display_name_zh,
         status: "running".to_string(),
@@ -451,7 +451,7 @@ fn tool_activities_after_result(
     let parsed = parse_tool_output(&result.output);
     let mut activities = vec![TurnToolActivity {
         id: tool_activity_id(active_call, None),
-        name: model_visible_tool_name(&active_call.name).to_string(),
+        name: product_visible_tool_name(&active_call.name),
         canonical_tool_name: Some(product_canonical_tool_name(&active_call.name).to_string()),
         display_name_zh: tool_display_metadata_for_name(&active_call.name).display_name_zh,
         status: activity_status(result.status.as_str(), composite_result_status(&parsed)),
@@ -627,7 +627,7 @@ fn planned_child_activities(active_call: &ToolCall) -> Vec<TurnToolActivity> {
         .enumerate()
         .map(|(index, step)| TurnToolActivity {
             id: tool_activity_id(active_call, Some(&format!("planned-{}", index + 1))),
-            name: model_visible_tool_name(&step.name).to_string(),
+            name: product_visible_tool_name(&step.name),
             canonical_tool_name: Some(product_canonical_tool_name(&step.name).to_string()),
             display_name_zh: tool_display_metadata_for_name(&step.name).display_name_zh,
             status: "planned".to_string(),
@@ -695,7 +695,7 @@ fn nested_result_to_activity(
 
     TurnToolActivity {
         id: tool_activity_id(active_call, Some(&format!("child-{}", position + 1))),
-        name: model_visible_tool_name(tool_name).to_string(),
+        name: product_visible_tool_name(tool_name),
         canonical_tool_name: Some(product_canonical_tool_name(tool_name).to_string()),
         display_name_zh: tool_display_metadata_for_name(tool_name).display_name_zh,
         status: match aggregate_status {
@@ -1143,5 +1143,26 @@ mod upstream_status_tests {
             Some(429),
             "同一 call 内多次非 2xx 时，最后一次（真正上抛的那次）生效"
         );
+    }
+
+    #[test]
+    fn extension_tool_telemetry_preserves_product_name_instead_of_run() {
+        use super::{tool_activities_after_result, tool_activities_running, ToolCall, ToolResult};
+        let call = ToolCall {
+            call_id: Some("call-git-log-1".to_string()),
+            name: "GitLog".to_string(),
+            arguments: serde_json::json!({"limit": 5}),
+            plan: None,
+        };
+        let running = tool_activities_running(&call);
+        assert_eq!(running[0].name, "GitLog", "扩展工具在 running 遥测中必须保留真名而非回落为 Run");
+        let res = ToolResult {
+            tool_name: "GitLog".to_string(),
+            status: "ok".to_string(),
+            output: "{\"ok\":true}".to_string(),
+            duration_ms: 12,
+        };
+        let done = tool_activities_after_result(&call, &res);
+        assert_eq!(done[0].name, "GitLog", "扩展工具在 after_result 遥测中必须保留真名而非回落为 Run");
     }
 }
