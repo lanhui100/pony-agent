@@ -939,9 +939,7 @@ fn render_drawer_tab_bar_text(state: &TuiState) -> String {
     render_drawer_tab_bar_with_hit_map(state).0
 }
 
-/// Live 态各页签计数：Tasks 为 done/total、Agents 为 running/total（排除 lead 与返回主会话）、Jobs 为列出总数。
-#[test]
-fn d11_tab_badges_in_live_mode_and_agents_running_over_total() {
+fn build_live_drawer_badge_state() -> TuiState {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
 
     let mut state = TuiState::default();
@@ -1089,6 +1087,16 @@ fn d11_tab_badges_in_live_mode_and_agents_running_over_total() {
             },
         ],
     });
+
+    state
+}
+
+/// Live 态各页签计数：Tasks 为 done/total、Agents 为 running/total（排除 lead 与返回主会话）、Jobs 为列出总数。
+#[test]
+fn d11_tab_badges_in_live_mode_and_agents_running_over_total() {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    let mut state = build_live_drawer_badge_state();
 
     assert_eq!(
         task_center::tab_badge(&state, task_center::TaskCenterTab::Goal),
