@@ -55,3 +55,11 @@
 6. **测试约束（C-P4-9 修订）**：`p4_update_help_contract.rs` 必须用 `env!("CARGO_BIN_EXE_pony")`（不查 PATH）；Rust 集成测试禁止 `#[should_panic]`/`catch_unwind` 吞 `unimplemented!`（红相须以缺失/断言失败体现）；`install-script.spec.sh`/对抗夹具不得写裸 64 位 hex 常量（运行时计算 sha，或同行含 `sha256` 关键字避免撞 `secrets:check:all`）；新增测试文件同样受 `size:check`（文件 3000/函数 200/深度 8）约束。
 7. **环境变量注册与门禁（C-P4-10 修订）**：`docs/contracts/env-vars.json` 增登 `PONY_MANIFEST_URL`、`PONY_INSTALL_DIR`、`PONY_INSTALL_PLATFORM`（Lead 在实现落盘后按实际 file_count/sample_files 更新），`npm run env:check` 必须 exit 0；门禁清单追加 `env:check`、`env:selftest`、`nfr-lint`、Windows verify-win 两步 YAML 解析；`audit-diff.sh --base ad420a99` 若出现 WARN/越界，Lead 在收口说明逐条列明（必要时改 `docs/observability.yaml` 并携带 `[decl-change-approved]`）。
 8. **install-cli.mjs 边界**：`scripts/install-cli.mjs`（本地开发安装器，默认复制 `["pony","ponycli"]`）**保留至 P5**；「不创建 ponycli」只约束新 `install.sh`/`install.ps1`，`install-cli:selftest` 保持绿。
+
+## 6. v3 修复轮与复验裁决（Lead）
+
+- 首轮 L3：a FAIL（回滚失败吞错/最后备份风险）、b PASS（ADVISORY）、c FAIL（L2-AT 未接线、蓝图仍写 helper、env 扫描缺 .ps1）、L3-P PASS（NFR 结构性 N/A 成立 + 3 ADVISORY）。
+- FIX 轮（executor-p4）：回滚失败传播错误 + `.recover-manual-<pid>` 保护 + 目标缺失保留备份 + 恢复候选排除符号链接/目录；`package.json` 增 `install-script-adversarial:selftest` 并接入 `verify`；install.sh manifest 临时件入安装目录/wget 超时+https-only/覆盖 URL 形态校验；install.ps1 根路径保护/`[0-9]`+`\z`/`-TimeoutSec 300`/try-finally 清理/同步当前会话 PATH；ci.yml 冒烟步 ExecutionPolicy + `$LASTEXITCODE` 断言。
+- Lead 裁决修复：`ponygo-governance.yml` 接入 `install-script:selftest` + `install-script-adversarial:selftest`（解除复验 c 的 BLOCKING）；`check-env-registry.mjs` 扫描 `.ps1` + env 注册元数据补全；`docs/architecture/system-design.md` 改两段式 rename（去 helper 表述）；README 标题层级/PATH 提示/清理措辞；L2-AT 标签改「无新增常驻 HTTP 服务（CI 夹具含一次性本地 python http.server）」；新增独立测试 `crates/pony-agent-core/tests/updater_recovery_suite.rs`（7 条）。
+- 复验：L3a PASS（1 条文案/错误分类等 ADVISORY 接受登记）、L3c 剩余 CI 接线 BLOCKING 已由 governance 接入解除；L3-P PASS。
+- 登记接受的 ADVISORY：`protect_manual_recovery_backup` 改名失败文案微瑕；回滚错误统一 Io 分类；首次安装回验失败未清理新件；Windows 恢复失败消息 trash 路径重复；adversarial spec 未断言自身接线；env spec 缺 `.ps1` 负样本；README PATH 提示轻微冗余；Windows 实机行为以 PR `verify-win` 为准。

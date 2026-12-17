@@ -62,6 +62,8 @@ jobs:
           npm run git:prune:selftest
           npm run release:push:selftest
           npm run install-cli:selftest
+          npm run install-script:selftest
+          npm run install-script-adversarial:selftest
           npm run layering:selftest
           npm run layering:check
           npm run env:selftest

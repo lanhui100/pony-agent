@@ -14,6 +14,39 @@
 - `src/`：前端界面
 - `src-tauri/`：Tauri 配置与 Rust 核心
 
+## 安装 pony
+
+单二进制 `pony`：不带参数进入交互 TUI，带参数/子命令进入 CLI（无头模式等）；本安装方式**不会**创建 `ponycli`（旧版仓库内部兼容名，后续退役）。以下 `main` 分支链接在变更合入主干后生效。
+
+### Linux 一行安装
+
+（安装到 `~/.local/bin/pony`；可用 `PONY_INSTALL_DIR` 覆盖目录）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/lanhui100/pony-agent/main/scripts/install.sh | bash
+```
+
+### Windows 安装
+
+（PowerShell，安装到 `%LOCALAPPDATA%\Programs\pony\pony.exe` 并写入用户 PATH；可用 `PONY_INSTALL_DIR` 覆盖目录）：
+
+```powershell
+irm https://raw.githubusercontent.com/lanhui100/pony-agent/main/scripts/install.ps1 | iex
+```
+
+macOS CLI 制品当前暂未发布（运行安装脚本会 fail-closed 提示）。
+
+**给 Agent 的一句话安装**（可直接复制给编码 Agent）：
+
+```text
+请安装 pony CLI（单二进制，无参数进入 TUI、带参数走 CLI）：Linux 执行 `curl -fsSL https://raw.githubusercontent.com/lanhui100/pony-agent/main/scripts/install.sh | bash`；Windows PowerShell 执行 `irm https://raw.githubusercontent.com/lanhui100/pony-agent/main/scripts/install.ps1 | iex`。安装完成后运行 `pony --version` 验证。
+```
+
+- 验证与升级：`pony --version`、`pony --help`、`pony update`（Windows 自更新替换运行中的 `pony.exe`，旧文件由下一次 `pony update` 按 45 分钟陈旧阈值清理；升级后首次启动可能出现 SmartScreen 提示）。
+- 若安装目录还不在 PATH：Linux 执行 `export PATH="$HOME/.local/bin:$PATH"`（并写入 shell rc）；Windows 重新打开终端即可（安装脚本已写入用户 PATH 并同步当前会话）。
+- Windows 未签名提示：当前 `pony.exe` 未做代码签名，首次运行会出现 SmartScreen 提示，选择「更多信息 → 仍要运行」；安装脚本不会创建 `ponycli`。
+- 本仓开发（桌面端 / 前端）安装步骤见下方「安装建议」。
+
 ## 开发前提
 
 根据 Tauri v2 官方文档，Windows 开发至少需要：

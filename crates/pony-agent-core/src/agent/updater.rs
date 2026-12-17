@@ -74,7 +74,8 @@ const LOOPBACK_ALLOWED_HOSTS: [&str; 4] = ["127.0.0.1", "localhost", "::1", "[::
 /// 这里是**协议词表**（客户端认识的标识集合），不是「本轮已发布集合」：5 项
 /// `linux-x86_64` / `linux-aarch64` / `macos-x86_64` / `macos-aarch64` / `windows-x86_64`。
 /// 真正发布哪些平台由发布侧唯一真值源 `scripts/cli-platforms.mjs` 决定（ADR 0108；
-/// 其中 `windows-x86_64` 与 `macos-x86_64` 登记为刻意不发布，理由写在该文件里）。
+/// `linux-x86_64` / `linux-aarch64` / `windows-x86_64` 已发布并支持自更新，
+/// `macos-x86_64` / `macos-aarch64` 暂未发布）。
 ///
 /// 两侧对齐是机器门禁：`node scripts/check-cli-release-contract.mjs` 在「发布的平台不在本词表」时
 /// 非零退出（那种制品永远无人选中）。清单里没有本平台时，`plan_update` 返回
@@ -188,7 +189,7 @@ impl UpdateError {
     }
 
     /// 面向用户的单行/多行中文说明：必须给出可执行的出路（换 `--pin`、改
-    /// `PONY_UPDATE_INSTALL_PATH`、用 sudo、改用桌面安装包等），不得只回显内部错误。
+    /// `PONY_UPDATE_INSTALL_PATH`、用 sudo、核对发布清单等），不得只回显内部错误。
     pub fn user_message(&self) -> String {
         match self {
             UpdateError::Network(detail) => format!(
@@ -198,19 +199,19 @@ impl UpdateError {
                 "更新源返回 HTTP {status}（发布资产或清单缺失）。\n请稍后重试；若持续 404，可用 `pony update --pin <CLI 版本> --force` 指定已发布的 CLI 版本（注意：--pin 指 CLI 版本，不是 release tag；指定更旧版本需同时给 --force，否则会被降级闸拦下）。"
             ),
             UpdateError::Manifest(detail) => format!(
-                "更新清单不可用：{detail}\n请稍后重试；若清单持续损坏，请改用桌面端安装包，或从 Releases 页面手动下载。"
+                "更新清单不可用：{detail}\n请稍后重试；若清单持续损坏，请从 Releases 页面手动下载或重新运行安装脚本。"
             ),
             UpdateError::Signature(detail) => format!(
                 "校验失败，已放弃安装（原有二进制未改动）：{detail}\n请重试；若仍失败，可用 `pony update --pin <CLI 版本> --force` 指定其它已发布版本（指定更旧版本必须同时给 --force）。"
             ),
             UpdateError::NotWritable(detail) => format!(
-                "安装失败（目标不可写）：{detail}\n可尝试：① 用 `sudo pony update` 重跑；② 设置 PONY_UPDATE_INSTALL_PATH 指向可写目录；③ 改用桌面端安装包。"
+                "安装失败（目标不可写）：{detail}\n可尝试：① 用 `sudo pony update` 重跑；② 设置 PONY_UPDATE_INSTALL_PATH 指向可写目录；③ 重新运行安装脚本或从 Releases 页面手动安装。"
             ),
             UpdateError::Downgrade(detail) => format!(
                 "拒绝降级：{detail}\n如确认要降级，请加 `--force`；若要指定更旧的 CLI 版本，必须写成 `pony update --pin <版本> --force`（只给 --pin 仍会被降级闸拦下）。"
             ),
             UpdateError::UnsupportedPlatform(detail) => format!(
-                "当前平台不支持 CLI 自更新：{detail}\nWindows 请改用桌面端安装包（Pony.Agent_*_setup.exe）。"
+                "当前平台未在发布清单中提供可安装制品：{detail}\n请确认当前平台与发布清单一致后重试（已发布：linux-x86_64 / linux-aarch64 / windows-x86_64；macOS 暂未发布）。"
             ),
             UpdateError::MissingAsset(detail) => format!(
                 "未找到可用的发布资产：{detail}\n`--pin` 指 CLI 版本（core 版本线），不是 release tag；可先不带 `--pin` 重试。"
@@ -401,10 +402,7 @@ pub fn install_atomically(
 ) -> Result<InstallReceipt, UpdateError> {
     #[cfg(windows)]
     {
-        let _ = (downloaded, target_exe);
-        return Err(UpdateError::UnsupportedPlatform(
-            "Windows 运行中的 exe 无法被替换".to_string(),
-        ));
+        return install_via_two_step_rename(downloaded, target_exe);
     }
     #[cfg(not(windows))]
     {
@@ -439,28 +437,304 @@ pub fn install_atomically(
 /// 两段式替换（契约矩阵 P4 C-P4-2）：同目录临时件 copy → 旧 exe 改名备份 →
 /// 新件 rename 到目标；任一步失败必须回滚旧件并清理临时件。
 ///
-/// 纯契约空桩：由 Executor 实现（供 Windows 安装路径与跨平台单测共用）。
-///
 /// 失败条件：读取/复制/改名/回滚任一步失败 ⇒ `NotWritable` 或 `Io`；旧目标不得丢失。
 pub fn install_via_two_step_rename(
     downloaded: &Path,
     target_exe: &Path,
 ) -> Result<InstallReceipt, UpdateError> {
-    let _ = (downloaded, target_exe);
-    unimplemented!("install_via_two_step_rename 契约空桩：由 Executor 按 C-P4-2 实现")
+    let bytes = std::fs::metadata(downloaded)
+        .map_err(|error| {
+            UpdateError::Io(format!("无法读取下载产物 {}：{error}", downloaded.display()))
+        })?
+        .len();
+    let temp_path = sibling_path(target_exe, "new");
+    let copy_outcome = (|| -> Result<(), UpdateError> {
+        std::fs::copy(downloaded, &temp_path).map_err(|error| write_error(&temp_path, error))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o755))
+                .map_err(|error| write_error(&temp_path, error))?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = copy_outcome {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(error);
+    }
+
+    let target_present = std::fs::symlink_metadata(target_exe).is_ok();
+    if !target_present {
+        if let Err(error) = rename_with_retry(&temp_path, target_exe) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(write_error(target_exe, error));
+        }
+        return Ok(InstallReceipt {
+            target: target_exe.to_path_buf(),
+            bytes,
+        });
+    }
+
+    let prev_path = sibling_path(target_exe, "prev");
+    if let Err(error) = rename_with_retry(target_exe, &prev_path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(write_error(target_exe, error));
+    }
+    if let Err(error) = rename_with_retry(&temp_path, target_exe) {
+        let rollback_result = rename_with_retry(&prev_path, target_exe);
+        let _ = std::fs::remove_file(&temp_path);
+        let error = write_error(target_exe, error);
+        return Err(match rollback_result {
+            Ok(()) => error,
+            Err(rollback_error) => error_with_retained_backup(&error, &prev_path, &rollback_error),
+        });
+    }
+    // 成功后删除旧件；Windows 运行中的旧映像可能仍被占用，失败忽略（由 cleanup 兜底）。
+    let _ = std::fs::remove_file(&prev_path);
+    Ok(InstallReceipt {
+        target: target_exe.to_path_buf(),
+        bytes,
+    })
 }
 
-/// 从备份恢复目标（C-P4-2）：Windows 先移除目标再 rename；其余平台直接 rename 覆盖。
+/// 从备份恢复目标（C-P4-2）：非 Windows 直接原子 rename 覆盖（避免多余 trash 窗口）；
+/// Windows 先把现目标移到 `<exe>.trash-<pid>`（不是先 remove），再把备份 rename 回目标；
+/// 成功删除 trash，失败把 trash 改回目标并返回错误（恢复 trash 失败时错误含 trash 路径）。
 pub fn rollback_install_from_backup(backup: &Path, target_exe: &Path) -> Result<(), UpdateError> {
-    let _ = (backup, target_exe);
-    unimplemented!("rollback_install_from_backup 契约空桩：由 Executor 按 C-P4-2 实现")
+    #[cfg(not(windows))]
+    {
+        rename_with_retry(backup, target_exe).map_err(|error| write_error(target_exe, error))
+    }
+    #[cfg(windows)]
+    {
+        if std::fs::symlink_metadata(target_exe).is_err() {
+            return rename_with_retry(backup, target_exe)
+                .map_err(|error| write_error(target_exe, error));
+        }
+        let trash_path = sibling_path(target_exe, "trash");
+        rename_with_retry(target_exe, &trash_path)
+            .map_err(|error| write_error(target_exe, error))?;
+        if let Err(error) = rename_with_retry(backup, target_exe) {
+            let restore_result = rename_with_retry(&trash_path, target_exe);
+            let base = write_error(target_exe, error);
+            let is_not_writable = matches!(&base, UpdateError::NotWritable(_));
+            let base_detail = error_detail(&base);
+            let detail = match restore_result {
+                Ok(()) => format!(
+                    "{base_detail}；备份 {} 恢复到目标失败；原目标已从 {} 改回目标",
+                    backup.display(),
+                    trash_path.display()
+                ),
+                Err(restore_error) => format!(
+                    "{base_detail}；备份 {} 恢复到目标失败；且 {} 改回目标失败：{restore_error}；trash 备份保留于 {}",
+                    backup.display(),
+                    trash_path.display(),
+                    trash_path.display()
+                ),
+            };
+            return Err(if is_not_writable {
+                UpdateError::NotWritable(detail)
+            } else {
+                UpdateError::Io(detail)
+            });
+        }
+        let _ = std::fs::remove_file(&trash_path);
+        Ok(())
+    }
 }
 
-/// 清理同目录陈旧更新临时件（C-P4-2）：`<exe>.old-*` / `.prev-*` / `.new-*` / `.part`，
-/// 保留目标本体、`<exe>.update.lock` 与无关文件；失败静默（best-effort）。
+/// 清理同目录陈旧更新临时件（C-P4-2）：`<exe>.old-*` / `.prev-*` / `.new-*` / `.trash-*`
+/// 与精确 `<exe>.part`，保留目标本体、`<exe>.update.lock` 与无关文件；失败静默（best-effort）。
+///
+/// 恢复优先于删除：目标缺失且存在 `.prev-*` / `.old-*` 常规文件备份时，先把 mtime 最新的一份
+/// rename 回目标（符号链接不作为恢复源、不 rename）；恢复失败直接返回、不删除任何备份。
 pub fn cleanup_stale_update_files(target_exe: &Path) {
-    let _ = target_exe;
-    unimplemented!("cleanup_stale_update_files 契约空桩：由 Executor 按 C-P4-2 实现")
+    let Some(parent) = target_exe.parent() else {
+        return;
+    };
+    let dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let target_name = target_exe.file_name().map_or_else(
+        || "pony".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+
+    let mut backups: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        if !is_update_artifact_name(&name, &target_name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_dir() {
+            continue;
+        }
+        if is_backup_artifact_name(&name, &target_name) && meta.file_type().is_file() {
+            if let Ok(modified) = meta.modified() {
+                backups.push((modified, path.clone()));
+            }
+        }
+        candidates.push(path);
+    }
+
+    if std::fs::symlink_metadata(target_exe).is_err() {
+        let newest = backups
+            .into_iter()
+            .max_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        if let Some((_, backup_path)) = newest {
+            if rename_with_retry(&backup_path, target_exe).is_err() {
+                return;
+            }
+            candidates.retain(|candidate| candidate != &backup_path);
+        }
+    }
+
+    let now = std::time::SystemTime::now();
+    for path in candidates {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_dir() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age > STALE_UPDATE_ARTIFACT_AGE {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// 陈旧临时件阈值：45 分钟（2700s，与 `LOCK_STALE_AFTER_SECS` 对齐）。
+const STALE_UPDATE_ARTIFACT_AGE: Duration = Duration::from_secs(2_700);
+/// rename 冲突有界重试：最多 3 次尝试、退避 50ms（Windows 运行中映像/安全软件短暂占用）。
+const RENAME_RETRY_ATTEMPTS: usize = 3;
+const RENAME_RETRY_BACKOFF: Duration = Duration::from_millis(50);
+
+/// 匹配 `<target>.part` 或 `<target>.(old|prev|new|trash)-<digits>`（精确 tag、纯十进制序号）。
+fn is_update_artifact_name(candidate: &str, target_name: &str) -> bool {
+    if candidate == format!("{target_name}.part") {
+        return true;
+    }
+    let Some((tag, digits)) = artifact_tag_and_digits(candidate, target_name) else {
+        return false;
+    };
+    matches!(tag, "old" | "prev" | "new" | "trash")
+        && !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// 仅匹配可恢复备份：`<target>.(old|prev)-<digits>`。
+fn is_backup_artifact_name(candidate: &str, target_name: &str) -> bool {
+    let Some((tag, digits)) = artifact_tag_and_digits(candidate, target_name) else {
+        return false;
+    };
+    matches!(tag, "old" | "prev")
+        && !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn artifact_tag_and_digits<'a>(candidate: &'a str, target_name: &str) -> Option<(&'a str, &'a str)> {
+    let rest = candidate.strip_prefix(target_name)?;
+    let rest = rest.strip_prefix('.')?;
+    rest.split_once('-')
+}
+
+/// rename 有界重试：遇权限/共享冲突最多尝试 3 次，每次间隔 50ms。
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempt = 1;
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt < RENAME_RETRY_ATTEMPTS && is_retryable_rename_error(&error) => {
+                attempt += 1;
+                std::thread::sleep(RENAME_RETRY_BACKOFF);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn is_retryable_rename_error(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    // Windows 共享冲突：ERROR_ACCESS_DENIED(5) / ERROR_SHARING_VIOLATION(32) / ERROR_LOCK_VIOLATION(33)。
+    #[cfg(windows)]
+    {
+        if let Some(code) = error.raw_os_error() {
+            return matches!(code, 5 | 32 | 33);
+        }
+    }
+    false
+}
+
+/// 提取错误详情正文（字符串变体去掉固定前缀，供组合错误文案复用）。
+fn error_detail(error: &UpdateError) -> String {
+    match error {
+        UpdateError::Network(detail)
+        | UpdateError::Manifest(detail)
+        | UpdateError::Signature(detail)
+        | UpdateError::NotWritable(detail)
+        | UpdateError::Downgrade(detail)
+        | UpdateError::UnsupportedPlatform(detail)
+        | UpdateError::MissingAsset(detail)
+        | UpdateError::Io(detail) => detail.clone(),
+        UpdateError::HttpStatus(status) => format!("HTTP {status}"),
+        UpdateError::TooLarge(bytes) => format!("制品体积 {bytes} 字节超限"),
+    }
+}
+
+/// 两段式回滚失败时组合错误：保留原错误类别，并追加 prev 备份路径与回滚失败原因。
+fn error_with_retained_backup(
+    error: &UpdateError,
+    backup: &Path,
+    rollback_error: &std::io::Error,
+) -> UpdateError {
+    let is_not_writable = matches!(error, UpdateError::NotWritable(_));
+    let detail = format!(
+        "{}；回滚旧二进制失败：{rollback_error}；旧二进制备份未丢失，保留于 {}",
+        error_detail(error),
+        backup.display()
+    );
+    if is_not_writable {
+        UpdateError::NotWritable(detail)
+    } else {
+        UpdateError::Io(detail)
+    }
+}
+
+/// 回滚失败后的最后备份保护：尽量改名为 `<exe>.recover-manual-<pid>`（不在 cleanup 匹配正则内，
+/// 不会被 45 分钟陈旧清理误删）；改名失败则返回原备份路径（`.old-<pid>`）。
+fn protect_manual_recovery_backup(backup_path: &Path, target_exe: &Path) -> PathBuf {
+    let target_name = target_exe.file_name().map_or_else(
+        || "pony".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let recover_path = target_exe.with_file_name(format!(
+        "{target_name}.recover-manual-{}",
+        std::process::id()
+    ));
+    if rename_with_retry(backup_path, &recover_path).is_ok() {
+        recover_path
+    } else {
+        backup_path.to_path_buf()
+    }
 }
 
 /// 解析本次更新的目标可执行文件路径。
@@ -516,11 +790,6 @@ pub fn run_self_update(options: &UpdateOptions) -> Result<UpdateOutcome, UpdateE
 }
 
 async fn run_self_update_async(options: &UpdateOptions) -> Result<UpdateOutcome, UpdateError> {
-    if cfg!(windows) {
-        return Err(UpdateError::UnsupportedPlatform(
-            "Windows 运行中的 exe 无法被替换（自更新仅在 Linux/macOS 支持）".to_string(),
-        ));
-    }
     let config = UpdateConfig::from_env();
     let install_path = resolve_install_path()?;
     let current_version = env!("CARGO_PKG_VERSION").to_string();
@@ -597,6 +866,7 @@ async fn run_self_update_async(options: &UpdateOptions) -> Result<UpdateOutcome,
 
     // 锁：同目录 `<exe>.update.lock`（create_new ⇒ 原子互斥）；Drop 只删自己创建的锁。
     let _lock = UpdateLock::acquire(&install_path)?;
+    cleanup_stale_update_files(&install_path);
     let part_path = part_path(&install_path);
     let download_client = build_download_client(&config)?;
     if let Err(error) =
@@ -633,7 +903,8 @@ async fn run_self_update_async(options: &UpdateOptions) -> Result<UpdateOutcome,
         Ok(receipt) => receipt,
         Err(error) => {
             let _ = std::fs::remove_file(&part_path);
-            if had_existing {
+            // 目标缺失（安装器已移走旧件且未能回位）时保留备份，避免丢失最后可恢复副本。
+            if had_existing && install_path.exists() {
                 let _ = std::fs::remove_file(&backup_path);
             }
             phase_log("install", "fail", &format!("code={}", error.code()));
@@ -663,15 +934,41 @@ async fn run_self_update_async(options: &UpdateOptions) -> Result<UpdateOutcome,
             })
         }
         Err(error) => {
-            if had_existing {
-                let _ = std::fs::rename(&backup_path, &install_path);
+            if !had_existing {
+                phase_log(
+                    "verify_installed",
+                    "fail",
+                    &format!("code={}", error.code()),
+                );
+                return Err(error);
             }
-            phase_log(
-                "verify_installed",
-                "fail",
-                &format!("code={}", error.code()),
-            );
-            Err(error)
+            match rollback_install_from_backup(&backup_path, &install_path) {
+                Ok(()) => {
+                    phase_log(
+                        "verify_installed",
+                        "fail",
+                        &format!("code={}", error.code()),
+                    );
+                    Err(error)
+                }
+                Err(rollback_error) => {
+                    let preserved_backup =
+                        protect_manual_recovery_backup(&backup_path, &install_path);
+                    let detail = format!(
+                        "回验失败且旧二进制回滚失败（旧版本未恢复）：{}\n回滚失败原因：{}\n旧二进制备份保留于 {}（已移出临时件清理范围，未被删除，可手动恢复）",
+                        error_detail(&error),
+                        error_detail(&rollback_error),
+                        preserved_backup.display()
+                    );
+                    let fatal = UpdateError::Io(detail);
+                    phase_log(
+                        "verify_installed",
+                        "fail",
+                        &format!("code={}", fatal.code()),
+                    );
+                    Err(fatal)
+                }
+            }
         }
     }
 }

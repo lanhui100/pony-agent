@@ -14,7 +14,7 @@ import path from "node:path";
 import process from "node:process";
 
 const SCAN_ROOTS = ["crates", "src-tauri", "src", "scripts"];
-const SCAN_EXTS = new Set([".rs", ".ts", ".vue", ".mjs", ".js", ".sh"]);
+const SCAN_EXTS = new Set([".rs", ".ts", ".vue", ".mjs", ".js", ".sh", ".ps1"]);
 const SKIP_DIRS = new Set(["target", "node_modules", ".git", "dist", "coverage"]);
 const ENV_RE = /\bPONY_[A-Z0-9_]+\b/g;
 

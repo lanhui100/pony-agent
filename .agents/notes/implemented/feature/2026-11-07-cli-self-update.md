@@ -30,7 +30,9 @@ Status: implemented
    `release-assets.githubusercontent.com` / `objects.githubusercontent.com`）；控制面 5s、制品下载独立预算 300s。
 6. 安装：同目录 lock（`create_new` + `pid`/`started`；`started` 超 45 分钟判陈旧并接管一次）→ 下载到临时名 → `chmod 0755` → `rename` 覆盖 → 跑新二进制 `--version` 回验，
    不符或 10s 内不返回即回滚并退出 `1`；临时文件与 lock 在成功/失败路径都清理。Windows 上运行中 exe 不可替换 ⇒ 明确报
-   `UnsupportedPlatform` 并指引桌面端安装包。
+   `UnsupportedPlatform` 并指引桌面端安装包。（**2026-12-17 修订**：Windows 自更新已按
+   [Windows CLI 自更新与一键安装脚本](2026-12-17-windows-cli-self-update-and-install-scripts.md) 启用
+   ——运行中 exe 两段式 rename 替换，不再报 `UnsupportedPlatform`；安装入口见 `scripts/install.sh`/`install.ps1`。）
 7. 发布侧同批补齐：`release.yml` 新增 `build-cli-linux`（`needs: build-and-release`），用**构建出来的二进制自报版本**
    做一致性断言（只比 core），产出 `pony-tui_<ver>_linux-x86_64` + `.sha256` + `pony-cli-latest.json` 并上传，
    发布后用 API 断言清单真的在 release 上。

@@ -178,7 +178,7 @@ fn update_help_string() -> String {
 退出码: 0 成功（含「已是最新」）· 1 校验失败（sha256 / 回验 / 回验超时）· 2 用法错误（含拒绝降级）\n        3 网络 / HTTP / 清单 / 无可用平台资产 · 4 安装失败（目标不可写 / 并发锁 / rename 失败）\n\n\
 环境变量（非法值一律回退默认）:\n  PONY_UPDATE_API_BASE               默认 https://api.github.com\n  PONY_UPDATE_REPO                   默认 lanhui100/pony-agent\n  PONY_UPDATE_MANIFEST_URL           指定清单地址（镜像/测试；http 需同时设 ALLOW_INSECURE）\n  PONY_UPDATE_ALLOW_INSECURE=1       仅与 MANIFEST_URL 同时设置时放开 http/localhost\n  PONY_UPDATE_DOWNLOAD_BUDGET_SECS   制品下载预算，默认 300，范围 1..=1800\n  PONY_UPDATE_INSTALL_PATH           指定安装目标（测试/CI 用；默认当前可执行文件）\n\n\
 完整性: 强制校验清单 sha256 与字节数，失败不触碰现有二进制；安装后跑新二进制 --version 回验（10s 超时即回滚）。\n\
-平台: 当前仅发布 linux-x86_64；Windows 运行中 exe 无法替换，请用桌面端安装包。",
+平台: 已发布 linux-x86_64 / linux-aarch64 / windows-x86_64（macOS 暂未发布）；Windows 支持自更新（替换运行中的 pony.exe，首次首跑可能有 SmartScreen 提示，选择「更多信息→仍要运行」）。",
         env!("CARGO_PKG_VERSION")
     )
 }

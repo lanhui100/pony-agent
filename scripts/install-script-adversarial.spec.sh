@@ -8,7 +8,7 @@
 #   - 合法但对抗的输入（大写 sha256、含空格安装目录、1 字节 payload）不得被误杀；
 #   - install.ps1 / install.sh / package.json 的静态安全不变量逐条断言。
 # 约束：全部 sha256 运行时计算（不写裸 64 位 hex）；夹具在 mktemp 沙箱内，trap EXIT 清理。
-# 环境标注：[L2-AT DEGRADED: 无新增运行时注入面(无新HTTP服务/线程/锁)；对抗面=恶意清单/路径/哈希/脚本静态]
+# 环境标注：[L2-AT DEGRADED: 无新增运行时注入面(无新增常驻HTTP服务/线程/锁（CI 夹具含一次性本地 python http.server）)；对抗面=恶意清单/路径/哈希/脚本静态]
 #
 # 用法：bash scripts/install-script-adversarial.spec.sh
 # 退出码：0 全部通过 / 1 存在失败（红相：install.sh/install.ps1 未实现时必须非零）/ 2 夹具前置失败
@@ -527,7 +527,7 @@ esac
 
 # ── 收口摘要 ──────────────────────────────────────────────────────────────────
 printf -- '---\n'
-printf '%s\n' '[L2-AT DEGRADED: 无新增运行时注入面(无新HTTP服务/线程/锁)；对抗面=恶意清单/路径/哈希/脚本静态]'
+printf '%s\n' '[L2-AT DEGRADED: 无新增运行时注入面(无新增常驻HTTP服务/线程/锁（CI 夹具含一次性本地 python http.server）)；对抗面=恶意清单/路径/哈希/脚本静态]'
 printf 'install-script-adversarial.spec: PASSED=%d FAILED=%d\n' "$PASS_COUNT" "$FAIL_COUNT"
 if [ "$FAIL_COUNT" -ne 0 ]; then
   printf 'install-script-adversarial.spec: FAILED\n'

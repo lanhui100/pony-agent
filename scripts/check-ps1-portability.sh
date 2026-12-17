@@ -30,7 +30,11 @@ case "${1:-}" in
 esac
 
 # 白名单：改这里必须同时在 ADR 里说明理由（新增 Windows-only 脚本属技术债，不是默认选项）。
-WINDOWS_ONLY=""
+# `install`：P4 Windows 原生安装器（下载 windows-x86_64 资产、Get-FileHash 校验、原子替换
+#   pony.exe、注册表 PATH 更新），POSIX 落点 `scripts/install.sh` 已独立存在且自带平台检测，
+#   两者不是同一实现语义的镜像；非 Windows 主机走 `-WindowsOnly` fail-closed（exit 4）。
+#   ADR：2026-12-17-windows-cli-self-update-and-install-scripts。
+WINDOWS_ONLY="install"
 SELF_ADAPTING=""
 
 FAIL=0
