@@ -1,0 +1,84 @@
+{
+  "schema_version": 2,
+  "verdict": "PASS",
+  "audited_scopes": [
+    ".dev-team/contract-matrix-wave-p3-windows-cli-release.md",
+    "scripts/cli-platforms.mjs",
+    "scripts/build-cli-manifest.mjs",
+    "scripts/check-cli-release-contract.mjs",
+    ".github/workflows/release.yml",
+    "tests/cli-release-contract.spec.ts",
+    "tests/cli-release-contract-adversarial.spec.ts",
+    ".agents/notes/implemented/process/2026-12-17-windows-cli-artifact-and-exe-asset-naming.md",
+    ".agents/notes/implemented/process/2026-11-09-cli-release-platform-matrix.md"
+  ],
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "l3-p3-windows-release-a+b-20261217",
+    "fresh_context": true
+  },
+  "executed_by": "l3-p3-windows-release-a+b-20261217",
+  "reviewed_commit": "ad420a99",
+  "attestation": {
+    "self_signed": false,
+    "note": "wave-p3（B 级）2 路独立只读 L3 审查（a：契约符合/门禁正确性；b：发布安全/跨平台风险）均判 PASS（0 BLOCKING）。Lead Join Barrier 独立复跑：vitest 两份 spec 45/45 passed（31+14）、`npm run contract:cli` exit 0（发布平台 linux-x86_64 / linux-aarch64 / windows-x86_64）、YAML 解析 exit 0、version:check/size:check/crate-layering/bin-test-imports 全 exit 0、`npm run adr:check` 通过（2 条 ADR 校验）。审查员 1 条 ADVISORY 关于「updater 在下载后 install_atomically 才拒绝」经 Lead 实证驳回：`updater.rs:492-495` 在 `run_self_update_async` 入口即 `if cfg!(windows) return UnsupportedPlatform`（与 ADR 表述一致）。其余 ADVISORY 接受并登记（见 findings），不阻塞 P3。"
+  },
+  "findings": [
+    {
+      "file": "scripts/cli-platforms.mjs",
+      "line": 97,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：matrix 解析只认块式 `- platform:` 条目，YAML flow 风格重复条目不会被解析；仓库 workflow 统一块式且 L2-AT 覆盖块式篡改；后续可在门禁加 YAML 解析（不阻塞）。",
+      "counterexample_cmd": "sed -n '94,130p' scripts/cli-platforms.mjs"
+    },
+    {
+      "file": "scripts/build-cli-manifest.mjs",
+      "line": 102,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：`requirePlatform: []`（空数组）会静默跳过必需平台检查（契约只定义 `null` 关闭/数组逐项）；当前唯一调用方 `--no-required` 传 `null`，不影响本波；后续可对空数组抛错。",
+      "counterexample_cmd": "sed -n '98,118p' scripts/build-cli-manifest.mjs"
+    },
+    {
+      "file": "scripts/build-cli-manifest.mjs",
+      "line": 174,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "已改写为 CONTRACT_BREAK：`--no-required` CLI 参数分支未被直接测试（API `requirePlatform:null` 已测）；接受，后续可补 CLI 冒烟。",
+      "counterexample_cmd": "sed -n '168,182p' scripts/build-cli-manifest.mjs"
+    },
+    {
+      "file": ".github/workflows/release.yml",
+      "line": 577,
+      "rule": "SECURITY",
+      "severity": "ADVISORY",
+      "claim": "接受：`grep -qx \"$asset\"` 用正则语义比对资产名（`.` 通配）；清单由白名单脚本 `build-cli-manifest` 生成且 L2-AT 已拦截未登记平台；建议后续改 `grep -Fqx` 精确匹配（不阻塞）。",
+      "counterexample_cmd": "sed -n '570,585p' .github/workflows/release.yml"
+    },
+    {
+      "file": ".github/workflows/release.yml",
+      "line": 443,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：workflow 的 `ext=.exe` 推导链未被静态门禁锁定（只断言 pony.exe 存在与 outputs.asset）；下游 `collectArtifactEntries` 未登记资产检查会兜底失败，非静默发布；后续可加静态断言。",
+      "counterexample_cmd": "sed -n '432,462p' .github/workflows/release.yml"
+    },
+    {
+      "file": "crates/pony-tui/src/tui/cli_commands.rs",
+      "line": 181,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受（转 P4）：`pony update --help` 与 updater 注释仍写「仅 Linux 发布/Windows 走桌面端」；P3 契约 C-P3-8 禁止触碰 `crates/**`，随后 P4（Windows 自更新）同步更新用户可见文案；已 annotate 到 B1797495326730。",
+      "counterexample_cmd": "sed -n '148,158p' crates/pony-tui/src/tui/cli_commands.rs"
+    },
+    {
+      "file": "scripts/build-cli-manifest.mjs",
+      "line": 232,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "claim": "接受：Windows 本地直接跑脚本的 main 入口判定用 `new URL(import.meta.url).pathname`（既有缺陷，Windows 盘符路径会带前导斜杠）；发布侧 publish-cli 跑在 ubuntu，不在本波范围，登记遗留。",
+      "counterexample_cmd": "sed -n '228,238p' scripts/build-cli-manifest.mjs"
+    }
+  ]
+}

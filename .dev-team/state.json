@@ -144,7 +144,7 @@
       "members": [
         "P3:B1797495326626"
       ],
-      "status": "in_progress",
+      "status": "completed",
       "tier": "B",
       "tier_basis": "跨发布脚本/工作流/契约测试多文件；改发布语义（新增 windows-x86_64 进矩阵、资产 .exe 命名、双必需平台、门禁三方对齐）；无新增运行时 IO/锁/线程/NFR 外部调用面；B 级完整编排（红相锚定 + L2-AT + 2 路 L3 审查）",
       "baseline_commit": "9a83ffd4",
@@ -158,7 +158,43 @@
       "observability": {
         "applicable": false,
         "reason": "发布脚本/workflow/契约测试变更；不新增对外接口形态/网络 IO/后台任务/LLM 调用/UI 交互；docs/observability.yaml 不变，收口仍跑 audit-diff.sh/check-declaration.sh"
-      }
+      },
+      "green_commit": "ad420a99",
+      "join_barrier": {
+        "local_gates": {
+          "vitest_p3_specs": "45 passed (31+14) exit 0",
+          "contract_cli": "exit 0 (发布平台 linux-x86_64 / linux-aarch64 / windows-x86_64)",
+          "yaml_parse": "YAML_OK exit 0",
+          "version_check": "exit 0",
+          "size_check": "exit 0",
+          "crate_layering": "exit 0",
+          "bin_imports": "exit 0",
+          "adr_check": "exit 0 (2 ADR)",
+          "nfr_lint": "PASS exit 0"
+        },
+        "observability": {
+          "audit_diff_cumulative": "exit 0 无越界",
+          "audit_diff_wave_base_9a83ffd4": "exit 0 无越界",
+          "check_declaration": "PASS exit 0"
+        },
+        "review_receipt": ".dev-team/review-join-p3.json",
+        "review_verdict": "PASS (2 路 L3, 0 BLOCKING)",
+        "advisories_accepted": 7,
+        "rejected_advisory": 1
+      },
+      "backlog_resolved": {
+        "id": "B1797495326626",
+        "evidence": "ad420a99 + .dev-team/review-join-p3.json"
+      },
+      "artifacts": [
+        "scripts/cli-platforms.mjs",
+        "scripts/build-cli-manifest.mjs",
+        "scripts/check-cli-release-contract.mjs",
+        ".github/workflows/release.yml",
+        "tests/cli-release-contract.spec.ts",
+        "tests/cli-release-contract-adversarial.spec.ts",
+        ".agents/notes/implemented/process/2026-12-17-windows-cli-artifact-and-exe-asset-naming.md"
+      ]
     },
     "wave-p4": {
       "members": [
@@ -194,9 +230,10 @@
   "progress": {
     "completed_waves": [
       "wave-p1",
-      "wave-p2"
+      "wave-p2",
+      "wave-p3"
     ],
-    "next": "wave-p3: 红相验收与 L2-AT 对抗测试（test-agent-p3 + l2at subagent）",
+    "next": "wave-p4：install.sh/install.ps1 + README 一行 + Agent 一句话 + Windows 自更新（B1797495326730）",
     "p1_review_receipt": ".dev-team/review-join-p1.json",
     "p1_nfr_report": "docs/release/evidence/wave-p1-single-binary-pony/nfr-report.md"
   }
