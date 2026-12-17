@@ -33,3 +33,16 @@
 - 删除 bin 后 `cargo:check:release` 的 `--bins` 语义调整（改为仅 `-p pony-tui --lib --bins`）；`release.yml` 不变（已只构建 `--bin pony`）。
 - 无新增可观测性声明面（删除/迁移为主）；`docs/observability.yaml` 无需变更，收口跑 audit-diff/check-declaration 列明结果。
 - 历史文档（`docs/audit/*`、`.agents/notes/archived`、`docs/architecture/ponycli-composable-capability-refactoring-plan.md`、`.agents/notes/implemented/*` 旧决策、`.meta` 历史）保留 `ponycli` 字样不改（事实记录），由扫描豁免清单按精确路径登记。
+
+## 4. v2 修复轮与复验裁决（Lead）
+
+- 首轮 L3（B 级 2 路）均判 FAIL：
+  - L3a BLOCKING：`scripts/audit/build-install.sh` 默认 manifest 仍指 `crates/pony-agent-core/Cargo.toml`（无 pony bin），应改 `crates/pony-tui/Cargo.toml` 并同步帮助行。
+  - L3b BLOCKING：`scripts/ponycli-retirement.spec.mjs` 豁免按整行 `contains` 匹配过宽，允许在豁免行夹带活跃 ponycli；硬规则 (d)/(h) 复用同逻辑且 (h) 未强制 adversarial selftest；扫描面缺 root manifests/`src/**`。
+- FIX 轮（Lead 裁决执行，均在写域内）：
+  - `scripts/audit/build-install.sh` 默认/帮助 manifest 改 `crates/pony-tui/Cargo.toml`（dry-run：`cargo build --release --manifest-path crates/pony-tui/Cargo.toml --bin pony`）。
+  - `scripts/ponycli-retirement.spec.mjs`：新增 `stripNeedleCI`/`stripExemptNeedles`/`lineHasUnexemptHit`（豁免仅剥离豁免词本身，残余仍含 ponycli 即违规）；scanFace 与硬规则 (d) 复用；(h) 增查 `ponycli-retirement-adversarial:selftest` 在 scripts 与 verify 双登记；移除 `program_name.rs`/死条目 `docs/architecture/system-design.md` 豁免，package.json 增精确 token 豁免（含 adversarial 名与两个 spec 文件名），env-vars 增 `p5_ponycli_retired.rs` 精确豁免；扫描面新增 `Cargo.toml`/`src-tauri/Cargo.toml`/`src/**`。
+  - `program_name.rs` 测试改用运行时拼接去字面量并删恒真自比；`README.md` 兼容名改「已于 P5 退役」；`src/lib/runtime/acp-api.ts` 描述改 `pony acp --list`；ADR 用例数改 20；`env-vars.json` PONY_BIN 样本补 p5 测试；`scripts/audit/selftest.sh` 夹具路径改现存文件；`.github/workflows/ponygo-governance.yml` 接入两条 selftest。
+  - 核实审查员标注的「夹带文件」（provider/storage/tools/tui bootstrap 等）为 P5 注释/名称迁移（ponycli→pony/CLI），仅并发会话的 `plugin_host/loader.rs` 与 bug-fix ADR 真正不属于本波并排除。
+- 复验（2 路）：L3a PASS（BLOCKING 解除）；L3b PASS（夹带反例均被拦、豁免表精确、硬规则 fail-closed）。
+- 登记接受的 ADVISORY：scanner 自豁免/测试面 `contains:"ponycli"` 残余（生产面由硬规则 a/g/i + cargo metadata 封住）；env 豁免指向内置允许文件的极端注入（需篡改 CI 环境变量）；硬规则 h 未校验 governance yml 是否仍挂 selftest；`pr-review.spec.mjs` 未动态覆盖 `PONY_BIN` 环境回退；`docs/observability.yaml` 历史归属登记保留；`p5_ponycli_retired.rs` 静态断言为主；`audit/build-install.sh --bin pony` 与默认叠加重复 bin 名（cargo 去重）。

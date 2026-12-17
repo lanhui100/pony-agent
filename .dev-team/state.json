@@ -266,15 +266,46 @@
       "advisories_accepted": 7
     },
     "wave-p5": {
-      "status": "in_progress",
+      "status": "completed",
       "tier": "B",
       "tier_basis": "跨模块删除 ponycli bin + CI pr-review.yml 迁移 + 协议描述文案 + 大量测试夹具/脚本迁移；无新增网络/IO/锁/注入面 → 2 路 L3 + 静态 L2-AT，不做 L3-P",
       "contract_matrix": ".dev-team/contract-matrix-wave-p5-ponycli-retirement.md",
       "baseline_commit": "fe086cbd",
       "regression_baseline": {
-        "cmd": "nextest -p pony-cli -p pony-tui; node scripts/install-cli.spec.mjs; node --test scripts/pr-review.spec.mjs; bash scripts/audit/selftest.sh; npm run env:check",
-        "status": "pending(红相前采集)"
-      }
+        "cmd": "nextest -p pony-cli -p pony-tui; agent-core acp_suite+session_storage_suite; p5_ponycli_retired; ponycli-retirement specs; pr-review/install-cli/audit/eval selftest; env/ext/contract:cli/size/adr/version/portable:ps1/secrets/root/actions/ci-win-guard; rust:lint; cargo:check:release; workspace check",
+        "status": "passed",
+        "evidence": "58e6dfcc: 1102/1102 nextest; 333/333(4 skipped) core suites; p5_ponycli_retired 12; pony-cli lib 47; scanner PASS; adversarial 20(19p/0f/1a); audit selftest 49/49; rust:lint 2945/2945; release/workspace check 0"
+      },
+      "green_commit": "58e6dfcc",
+      "red_commit": "9ab85b18",
+      "protocol_commit": "e0cef517",
+      "join_barrier": {
+        "status": "passed",
+        "green_commit": "58e6dfcc",
+        "receipt": ".dev-team/review-join-p5.json",
+        "review_verdict": "PASS",
+        "reviews": [
+          "L3a FAIL(build-install manifest)→FIX→复验PASS",
+          "L3b FAIL(scanner豁免夹带/硬规则d,h/扫描面)→FIX→复验PASS"
+        ],
+        "gates_summary": "两路L3复验均PASS；Join Barrier 全部门禁与测试 exit 0；audit-diff OK；check-declaration PASS"
+      },
+      "nfr_report": "docs/release/evidence/wave-p5-ponycli-retirement/nfr-report.md",
+      "backlog_resolve": {
+        "id": "B1797495326833",
+        "status": "done",
+        "evidence_commit": "58e6dfcc"
+      },
+      "advisories_accepted": 7,
+      "known_limits": [
+        "真实 GitHub Actions workflow 未在本机远程验证（YAML 解析+脚本单测+本地门禁；PR 由 CI 实跑）",
+        "pr-review 受信 base 构建改 pony-tui --bin pony，首次冷编译变慢（ADR登记）",
+        "docs/observability.yaml 历史归属文案保留"
+      ],
+      "concurrent_workspace_excluded": [
+        "crates/pony-tools/src/plugin_host/loader.rs",
+        ".agents/notes/implemented/bug-fix/2026-12-18-plugin-sidecar-terminate-kill-minus-one.md"
+      ]
     }
   },
   "plan_review": {
@@ -291,8 +322,15 @@
       "wave-p2",
       "wave-p3"
     ],
-    "next": "wave-p5: 红相测试（test-agent-p5 + L2-AT）→ Executor 迁移/删除 → 2 路 L3 → 门禁收口",
+    "next": "Phase 4/5/6 最终收口：全量 verify/清盘/临时进程审计/元复盘 dev-meta-lint/queue enqueue/update_goal complete",
     "p1_review_receipt": ".dev-team/review-join-p1.json",
     "p1_nfr_report": "docs/release/evidence/wave-p1-single-binary-pony/nfr-report.md"
-  }
+  },
+  "completed_waves": [
+    "wave-p1",
+    "wave-p2",
+    "wave-p3",
+    "wave-p4",
+    "wave-p5"
+  ]
 }

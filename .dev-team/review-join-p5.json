@@ -1,0 +1,102 @@
+{
+  "schema_version": 2,
+  "verdict": "PASS",
+  "audited_scopes": [
+    ".dev-team/contract-matrix-wave-p5-ponycli-retirement.md",
+    "crates/pony-cli/Cargo.toml",
+    "crates/pony-cli/src/program_name.rs",
+    "crates/pony-test-support/src/lib.rs",
+    "crates/pony-cli/tests/cli_suite/**",
+    "crates/pony-tui/tests/p5_ponycli_retired.rs",
+    "crates/pony-tui/tests/single_binary_entry.rs",
+    "crates/pony-tui/tests/p2_hint_reanchor.rs",
+    "crates/pony-protocol/src/tool_contract/schema.rs",
+    "scripts/pr-review.mjs",
+    "scripts/pr-review.spec.mjs",
+    ".github/workflows/pr-review.yml",
+    ".github/workflows/ci.yml",
+    ".github/workflows/ponygo-governance.yml",
+    "package.json",
+    "scripts/install-cli.mjs",
+    "scripts/install-cli.spec.mjs",
+    "scripts/audit/*",
+    "scripts/eval/runner.py",
+    "scripts/eval/runner.spec.py",
+    "scripts/gen-extension-points.mjs",
+    "docs/architecture/extension-points.md",
+    "docs/architecture/system-design.md",
+    "docs/contracts/env-vars.json",
+    "scripts/ponycli-retirement.spec.mjs",
+    "scripts/ponycli-retirement-adversarial.spec.mjs",
+    ".agents/notes/implemented/architecture/2026-12-17-retire-ponycli-compat-shell.md"
+  ],
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "l3-p5-2way+fix-recheck-20261218",
+    "fresh_context": true
+  },
+  "executed_by": "l3-p5-2way+fix-recheck-20261218",
+  "reviewed_commit": "58e6dfcc",
+  "attestation": {
+    "self_signed": false,
+    "note": "wave-p5（B 级）2 路独立只读 L3（a：删除/迁移正确性与测试；b：门禁接线/防绕过/文档/安全）。首轮均 FAIL：a 报 build-install.sh 默认 manifest 错误；b 报扫描器豁免按行 contains 过宽可夹带活跃 ponycli、硬规则 d/h 同步缺陷与扫描面缺根清单/src。Lead 修复：build-install 默认 manifest 改 crates/pony-tui/Cargo.toml（dry-run 验证 build 命令为 -p pony-tui --bin pony）；扫描器改为 stripExemptNeedles 仅剥离豁免词本身、残余再判 HIT_RE，硬规则 d 复用，h 增查 adversarial selftest 双登记，移除过宽/死豁免并补精确 token 豁免，新增扫描面 Cargo.toml/src-tauri/Cargo.toml/src/**；program_name.rs 去 ponycli 字面量与恒真自比；README/ADR/acp-api/env 元数据/audit 夹具修正；ponygo-governance.yml 接入两条 selftest。复核确认标注的 provider/storage/tools/tui bootstrap 改动均为 P5 注释/名称迁移；仅并发另一会话的 plugin_host/loader.rs 与 bug-fix ADR 排除出本波。2 路复验均 PASS。Lead Join Barrier 独立复跑（绿相 58e6dfcc）：扫器 PASS、对抗 20(19 pass/0 fail/1 advisory)、pr-review spec PASS、install-cli spec PASS、audit selftest 49/49、eval/review:pr selftest PASS、env/ext/contract:cli/contract:check/size/adr/version/portable:ps1/secrets/root:allowlist/verify:gate:selftest/actions:policy:selftest/ci:win-guard:check 全 exit 0；nextest -p pony-cli -p pony-tui 1102/1102；agent-core acp_suite+session_storage_suite 333/333(4 skipped)；pony-cli lib 47 passed；p5_ponycli_retired 12 passed；program_name 2 passed；p4 docs 4 passed；rust:lint 2945/2945 新增 0；cargo:check:release exit 0；workspace check exit 0；dev-docs-lint PASS；YAML 解析 OK；audit-diff --base fe086cbd OK；check-declaration PASS。已知限制：未在真实 GitHub Actions 验证 workflow；pr-review 受信 base 构建改 pony-tui --bin pony 后首跑冷编译变慢（ADR 登记）；docs/observability.yaml 历史归属登记不改。"
+  },
+  "findings": [
+    {
+      "file": "scripts/ponycli-retirement.spec.mjs",
+      "line": 17,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：扫描器自身/对抗套件/安装脚本测试等测试面文件仍用 contains:\"ponycli\" 自豁免（行内理论残余）；生产面与二进制再引入由硬规则 a/g/i、cargo metadata 及非豁免扫描面封住。",
+      "counterexample_cmd": "sed -n '15,35p' scripts/ponycli-retirement.spec.mjs"
+    },
+    {
+      "file": "scripts/ponycli-retirement.spec.mjs",
+      "line": 210,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：环境豁免若被 CI 注入指向内置允许文件并给任意 contains 可能放宽（需改 CI 环境变量）；后续可禁止 env 条目指向内置允许文件。",
+      "counterexample_cmd": "sed -n '200,245p' scripts/ponycli-retirement.spec.mjs"
+    },
+    {
+      "file": "scripts/pr-review.spec.mjs",
+      "line": 402,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：pr-review e2e 用 --pony-bin 显式参数，未动态覆盖 PONY_BIN 环境回退与默认 \"pony\" 候选；静态硬规则 c 已断言 PONY_BIN 与 pony 回退存在。",
+      "counterexample_cmd": "grep -n 'PONY_BIN\\|resolvePonyBin' scripts/pr-review.spec.mjs scripts/pr-review.mjs"
+    },
+    {
+      "file": "scripts/audit/build-install.sh",
+      "line": 33,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：显式 --bin pony 会追加到默认 BINS=(pony) 后（重复 bin 名由 cargo 去重）；不影响默认构建。",
+      "counterexample_cmd": "sed -n '25,40p' scripts/audit/build-install.sh"
+    },
+    {
+      "file": "docs/observability.yaml",
+      "line": 1009,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：历史归属登记中的 ponycli 命令名与历史测试文件名保留不改（记录当时事实，非当前声明链路；改文件需 [decl-change-approved] 并无收益）；当前声明一致性 audit-diff/check-declaration 均 PASS。",
+      "counterexample_cmd": "grep -n ponycli docs/observability.yaml | head"
+    },
+    {
+      "file": "crates/pony-tui/tests/p5_ponycli_retired.rs",
+      "line": 253,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：P5 Rust 验收以静态源断言为主，2 条真实子进程断言 pony --version/--help 输出；pony_bin 解析与 program_label 有单测/脚本门禁覆盖。",
+      "counterexample_cmd": "grep -n '#\\[test\\]' crates/pony-tui/tests/p5_ponycli_retired.rs"
+    },
+    {
+      "file": ".github/workflows/pr-review.yml",
+      "line": 291,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：pr-review.yml 仅经 YAML 解析与脚本单测/门禁，未在真实 GitHub Actions 远程验证；受信 base 改构建 pony-tui --bin pony 后首次缓存冷编译变慢（ADR 已登记），PR 打开后由 CI 实跑复核。",
+      "counterexample_cmd": "grep -n 'pony-review\\|pony-bin\\|--bin pony' .github/workflows/pr-review.yml"
+    }
+  ]
+}
