@@ -290,6 +290,7 @@ fn completed_drawer_state(tab: task_center::TaskCenterTab) -> TuiState {
                 model: None,
                 started_at_ms: None,
                 finished_at_ms: None,
+                last_error: None,
             }]));
         }
         task_center::TaskCenterTab::Jobs => {
@@ -1011,6 +1012,7 @@ fn build_live_drawer_badge_state() -> TuiState {
                 model: None,
                 started_at_ms: None,
                 finished_at_ms: None,
+                last_error: None,
             },
             AgentRosterEntry {
                 target: "coder".to_string(),
@@ -1023,6 +1025,7 @@ fn build_live_drawer_badge_state() -> TuiState {
                 model: None,
                 started_at_ms: None,
                 finished_at_ms: None,
+                last_error: None,
             },
             AgentRosterEntry {
                 target: "reviewer".to_string(),
@@ -1035,6 +1038,7 @@ fn build_live_drawer_badge_state() -> TuiState {
                 model: None,
                 started_at_ms: None,
                 finished_at_ms: None,
+                last_error: None,
             },
         ],
     });
@@ -1202,6 +1206,7 @@ fn d12_tab_badges_in_resume_history_mode_never_disappear() {
             model: None,
             started_at_ms: None,
             finished_at_ms: None,
+            last_error: None,
         }],
     });
     if let Some(snapshot) = stale_running.history_snapshot.as_mut() {

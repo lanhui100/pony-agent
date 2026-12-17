@@ -686,6 +686,7 @@ fn model_alias_persists_and_applies_to_status_bar_splash_and_agents_with_fallbac
         model: Some("model-declared".to_string()),
         started_at_ms: Some(1_000),
         finished_at_ms: None,
+        last_error: None,
     }]));
     state.subagent_runs = vec![
         crate::SubagentViewRow {

@@ -15,6 +15,7 @@ fn roster_entry(target: &str, session: Option<&str>) -> AgentRosterEntry {
         model: None,
         started_at_ms: None,
         finished_at_ms: None,
+        last_error: None,
     }
 }
 
