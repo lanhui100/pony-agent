@@ -144,7 +144,21 @@
       "members": [
         "P3:B1797495326626"
       ],
-      "status": "pending"
+      "status": "in_progress",
+      "tier": "B",
+      "tier_basis": "跨发布脚本/工作流/契约测试多文件；改发布语义（新增 windows-x86_64 进矩阵、资产 .exe 命名、双必需平台、门禁三方对齐）；无新增运行时 IO/锁/线程/NFR 外部调用面；B 级完整编排（红相锚定 + L2-AT + 2 路 L3 审查）",
+      "baseline_commit": "9a83ffd4",
+      "contract_matrix": ".dev-team/contract-matrix-wave-p3-windows-cli-release.md",
+      "regression_baseline": {
+        "cmd": "npx vitest run tests/cli-release-contract.spec.ts && npm run contract:cli",
+        "artifact": ".dev-team/state.json.waves.wave-p2.join_barrier",
+        "status": "passed",
+        "evidence": "9a83ffd4: nextest 1081/1081; contract:cli exit 0; cli-release-contract.spec 16 passed"
+      },
+      "observability": {
+        "applicable": false,
+        "reason": "发布脚本/workflow/契约测试变更；不新增对外接口形态/网络 IO/后台任务/LLM 调用/UI 交互；docs/observability.yaml 不变，收口仍跑 audit-diff.sh/check-declaration.sh"
+      }
     },
     "wave-p4": {
       "members": [
@@ -182,7 +196,7 @@
       "wave-p1",
       "wave-p2"
     ],
-    "next": "wave-p3：Windows CLI/TUI 制品、.exe 资产命名与契约门禁对齐（B1797495326626）",
+    "next": "wave-p3: 红相验收与 L2-AT 对抗测试（test-agent-p3 + l2at subagent）",
     "p1_review_receipt": ".dev-team/review-join-p1.json",
     "p1_nfr_report": "docs/release/evidence/wave-p1-single-binary-pony/nfr-report.md"
   }
