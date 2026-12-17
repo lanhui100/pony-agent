@@ -93,6 +93,7 @@ fn derive_events_from_session(
                     turn_id: turn_id.clone(),
                     text: message.content.clone(),
                     attachments: message.attachments.clone(),
+                    role: None,
                 });
                 current_turn = Some(turn_id);
             }
@@ -107,6 +108,9 @@ fn derive_events_from_session(
                     reasoning_content: message.reasoning_content.clone(),
                     usage: None,
                     chunk_missing: Some(true),
+                    tool_calls: Vec::new(),
+                    interrupted: None,
+                    protocol_replay_state: None,
                 });
             }
             _ => {}
@@ -162,6 +166,7 @@ fn derive_events_from_session(
                     capability_invocation: activity.capability_invocation.clone(),
                     // wave-acp-delegate C1.1：回填为顶层活动（父活动透传由 W2b 决定）。
                     parent_activity_id: None,
+                    recovery_code: None,
                 });
             }
         }
@@ -5983,6 +5988,7 @@ mod tests {
                     capability_invocation: None,
                     // wave-acp-delegate C1.1：回填为顶层活动（父活动透传由 W2b 决定）。
                     parent_activity_id: None,
+                    recovery_code: None,
                 },
             ),
             (
@@ -6143,6 +6149,7 @@ mod tests {
                     capability_invocation: None,
                     // wave-acp-delegate C1.1：回填为顶层活动（父活动透传由 W2b 决定）。
                     parent_activity_id: None,
+                    recovery_code: None,
                 },
             ),
             (

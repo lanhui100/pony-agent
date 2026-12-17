@@ -220,31 +220,40 @@ fn wire_session_event_channels(
                 // 缓冲锁只覆盖入队/快照，提交（sessions.write）在锁外。
                 let produced_at_ms = now_event_ms();
                 let key = (session_id.to_string(), turn_id.to_string());
-                let flush_batch = event_buffer::enqueue(
+                let kind = if is_terminal {
+                    event_buffer::EventKind::Terminal
+                } else if event.requires_checkpoint_flush() {
+                    event_buffer::EventKind::Checkpoint
+                } else {
+                    event_buffer::EventKind::Delta
+                };
+                let mut next_batch = event_buffer::enqueue(
                     &buffer,
                     &key,
                     event,
                     produced_at_ms,
-                    if is_terminal {
-                        event_buffer::EventKind::Terminal
-                    } else {
-                        event_buffer::EventKind::Delta
-                    },
+                    kind,
                 );
-                if let Some(events) = flush_batch {
-                    let committed = events.len();
+                while let Some(batch) = next_batch {
+                    let committed = batch.events.len();
+                    let finalize = batch.finalize;
+                    let batch_finalize = if finalize {
+                        BatchFinalize::Terminal
+                    } else {
+                        BatchFinalize::Incremental
+                    };
                     let success = match sessions.upgrade() {
                         Some(sessions_strong) => {
-                            flush_events(&sessions_strong, &key.0, &key.1, events, BatchFinalize::Terminal)
+                            flush_events(&sessions_strong, &key.0, &key.1, batch.events, batch_finalize)
                         }
                         None => false,
                     };
-                    event_buffer::finish_commit(
+                    next_batch = event_buffer::finish_commit(
                         &buffer,
                         &key,
                         committed,
                         if success {
-                            event_buffer::CommitOutcome::Committed { finalize: true }
+                            event_buffer::CommitOutcome::Committed { finalize }
                         } else {
                             event_buffer::CommitOutcome::Failed
                         },
@@ -307,7 +316,7 @@ fn wire_session_event_channels(
                                 BatchFinalize::Incremental
                             },
                         );
-                    event_buffer::finish_commit(
+                    let mut tail = event_buffer::finish_commit(
                         &buffer_for_flush,
                         &key,
                         len,
@@ -317,9 +326,24 @@ fn wire_session_event_channels(
                             event_buffer::CommitOutcome::Failed
                         },
                     );
-                    if success {
+                    let mut key_ok = success;
+                    if key_ok {
                         committed += len;
-                    } else {
+                        while let Some(next) = tail {
+                            let nlen = next.events.len();
+                            let nfin = next.finalize;
+                            let ok = commit_event_batch(
+                                &mut sessions, &key.0, &key.1, next.events,
+                                if nfin { BatchFinalize::Terminal } else { BatchFinalize::Incremental },
+                            );
+                            tail = event_buffer::finish_commit(
+                                &buffer_for_flush, &key, nlen,
+                                if ok { event_buffer::CommitOutcome::Committed { finalize: nfin } } else { event_buffer::CommitOutcome::Failed },
+                            );
+                            if ok { committed += nlen; } else { key_ok = false; break; }
+                        }
+                    }
+                    if !key_ok {
                         event_buffer::release_in_flight(
                             &buffer_for_flush,
                             snapshots.iter().skip(index + 1).map(|(key, _, _)| key),
@@ -685,7 +709,7 @@ fn commit_event_batch(
         Vec<u64>,
     ) = batch
         .into_iter()
-        .map(|entry| (entry.event, entry.produced_at_ms))
+        .map(|entry| (strip_protocol_from_persisted_event(entry.event), entry.produced_at_ms))
         .unzip();
     if !sessions.persist_events_with_times(
         session_id,
@@ -742,13 +766,7 @@ fn flush_events(
     // 不能改（`tui_session_resilience_chunk_split.rs` / `tui_session_resilience_acceptance.rs`
     // 钉住该断言）。但事件是持久化真源（→ `normalized_messages` / 折叠历史 / 续跑上下文），
     // 因此在此处把 assistant 正文的协议文本按持久化口径整块剥离：事件里不留占位符与残片。
-    let batch = batch
-        .into_iter()
-        .map(|entry| BufferedTurnEvent {
-            event: strip_protocol_from_persisted_event(entry.event),
-            produced_at_ms: entry.produced_at_ms,
-        })
-        .collect();
+
     // PA-095 #3：阻塞式写锁（基线语义）——终态内联 flush 与 trace 持久化
     // worker 的毫秒级锁竞争等待即可；同线程自锁面已由 emit_global_event 改
     // 仅入缓冲（history 命令路径）结构性消除，此处不再需要 try_write。

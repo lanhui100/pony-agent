@@ -1577,7 +1577,7 @@ mod tests {
                 TurnEvent::UserMessage {
                     turn_id: "t1".into(),
                     text: "hello".into(),
-                    attachments: Vec::new(),
+                    attachments: Vec::new(), role: None,
                 },
             ),
             (
@@ -1597,6 +1597,7 @@ mod tests {
                     reasoning_content: None,
                     usage: None,
                     chunk_missing: None,
+                    tool_calls: Vec::new(), interrupted: None, protocol_replay_state: None,
                 },
             ),
             (
@@ -1736,7 +1737,7 @@ mod tests {
                 TurnEvent::UserMessage {
                     turn_id: "t9".into(),
                     text: "跑一下".into(),
-                    attachments: Vec::new(),
+                    attachments: Vec::new(), role: None,
                 },
             ),
             (
@@ -1854,7 +1855,7 @@ mod tests {
                 TurnEvent::UserMessage {
                     turn_id: format!("t{i}"),
                     text: format!("msg-{i}"),
-                    attachments: Vec::new(),
+                    attachments: Vec::new(), role: None,
                 },
             ));
         }
@@ -1919,7 +1920,7 @@ mod tests {
                     duration_ms: Some(500),
                     artifacts: None,
                     capability_invocation: None,
-                    parent_activity_id: None,
+                    parent_activity_id: None, recovery_code: None,
                 },
             ),
         ]);
@@ -2205,7 +2206,7 @@ mod tests {
                     duration_ms: Some(500),
                     artifacts: None,
                     capability_invocation: None,
-                    parent_activity_id: None,
+                    parent_activity_id: None, recovery_code: None,
                 },
             ),
             (
@@ -2480,7 +2481,7 @@ mod tests {
                     duration_ms: Some(500),
                     artifacts: None,
                     capability_invocation: None,
-                    parent_activity_id: None,
+                    parent_activity_id: None, recovery_code: None,
                 },
             ),
             (
@@ -2640,7 +2641,7 @@ mod tests {
                     duration_ms: Some(500),
                     artifacts: None,
                     capability_invocation: None,
-                    parent_activity_id: None,
+                    parent_activity_id: None, recovery_code: None,
                 },
             ),
             (

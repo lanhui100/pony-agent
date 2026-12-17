@@ -348,6 +348,15 @@ impl AgentRuntime {
             // 终态事件已由 C5 监督者派发：此处只落持久化，绝不派发第二条终态。
             return;
         }
+        if tool_activities.is_empty() && !partial_assistant_text.trim().is_empty() {
+            super::step_events::emit_interrupted_assistant_message(
+                session_id,
+                turn_id,
+                0,
+                partial_assistant_text,
+                None,
+            );
+        }
         emit_stream_cancelled(
             sink,
             turn_id.to_string(),

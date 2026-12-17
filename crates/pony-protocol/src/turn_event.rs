@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::provider_types::{BuildContextObservation, TokenUsage};
 use crate::session_types::AttachmentReference;
+use crate::hooks::HookTraceRecord;
 use crate::telemetry::{
     CapabilityInvocationRecord, ProviderLatencyKind, ProviderRequestKind,
 };
@@ -89,6 +90,26 @@ pub fn completed_turn_end_reason(fallback_reason: Option<&str>) -> TurnEndReason
     }
 }
 
+/// 助手单步消息中宣告的工具调用（随 `TurnEvent::AssistantMessage` 落盘，
+/// 供投影引擎重建 assistant(tool_calls) 与崩溃自愈补写 `TOOL_NOT_STARTED`）。
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct SerializedToolCall {
+    pub call_id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+/// 崩溃/中断自愈写入的合成工具结果错误码（对齐 DSH `interruptedTurnClosers`）。
+///
+/// - `ToolOutcomeUnknown`：已派发工具执行（存在 `tool/call`）但进程在结果落盘前中断；
+/// - `ToolNotStarted`：助手已宣告调用（存在于 `assistant/message.tool_calls`）但尚未派发执行。
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ToolRecoveryCode {
+    ToolOutcomeUnknown,
+    ToolNotStarted,
+}
+
 /// 一条 turn 内过程事件（append-only，落盘后不可变）。
 ///
 /// 事件携带 `branch_id`（阶段 3 起分支可见性推导的基石，阶段 1 默认 "main"）。
@@ -138,6 +159,9 @@ pub enum TurnEvent {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<AttachmentReference>,
+        /// 消息角色（`None` 等价于 `"user"`；支持 `"developer"` / `"steer"` / `"system"` 等）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
     },
     AssistantChunk {
         turn_id: String,
@@ -156,6 +180,16 @@ pub enum TurnEvent {
         /// 回填/降级标记：过程 chunk 不可恢复时置 true。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chunk_missing: Option<bool>,
+        /// 本步模型宣告的工具调用列表（工具派发前落盘，支撑单真源投影与崩溃自愈）。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tool_calls: Vec<SerializedToolCall>,
+        /// 流式生成中途被取消/中断时置 `Some(true)`，保留已送达前缀。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interrupted: Option<bool>,
+        /// Provider 协议原生回放载体（如 OpenAI/Anthropic/Gemini 原生 assistant 消息结构），
+        /// 供无损投影重建 `provider_native_transcript`。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protocol_replay_state: Option<Value>,
     },
     ToolCall {
         turn_id: String,
@@ -198,6 +232,9 @@ pub enum TurnEvent {
         /// 顶层工具活动 ⇒ `None`）。additive：旧日志无该键 ⇒ 顶层语义不变。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_activity_id: Option<String>,
+        /// 崩溃/中断自愈补写的合成结果错误码（正常工具结果恒为 `None`）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery_code: Option<ToolRecoveryCode>,
     },
     /// **已退役（retired，B1795824704407）**：Plan 收敛为会话级协作模式后
     /// （ADR 2026-11-27-plan-mode-dsh-alignment-and-task-count），Plan 状态一律经控制面
@@ -408,6 +445,12 @@ pub enum TurnEvent {
         )]
         turn_calls_ttft_missing: Option<u32>,
     },
+    /// Hook 执行轨迹事件化（单真源替代独立 `AppendHookRecords` 快照命令）。
+    HookRecorded {
+        turn_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        records: Vec<HookTraceRecord>,
+    },
 }
 
 impl TurnEvent {
@@ -434,6 +477,7 @@ impl TurnEvent {
             TurnEvent::LlmRetry { .. } => "llm/retry",
             TurnEvent::LlmRetryStarted { .. } => "llm/retry_started",
             TurnEvent::TurnSpeed { .. } => "turn/speed",
+            TurnEvent::HookRecorded { .. } => "hook/recorded",
         }
     }
 
@@ -453,6 +497,7 @@ impl TurnEvent {
             | TurnEvent::LlmRetry { turn_id, .. }
             | TurnEvent::LlmRetryStarted { turn_id, .. }
             | TurnEvent::TurnSpeed { turn_id, .. }
+            | TurnEvent::HookRecorded { turn_id, .. }
             | TurnEvent::ContextObservation { turn_id, .. } => Some(turn_id),
             TurnEvent::CorruptedEventTombstone { turn_id, .. } => turn_id.as_deref(),
             TurnEvent::PlanUpdate { .. }
@@ -460,6 +505,30 @@ impl TurnEvent {
             | TurnEvent::CheckpointCreated { .. }
             | TurnEvent::CheckpointCheckout { .. }
             | TurnEvent::ForkCreated { .. } => None,
+        }
+    }
+
+    /// 该事件是否需要**立即落盘屏障**（非终态增量 flush）。
+    ///
+    /// - `UserMessage` / `ToolCall` / `ToolResult` / 结构变更事件（`HistorySquash` / `Checkpoint*` / `ForkCreated`）：
+    ///   均是不可丢失的状态跃迁点，入队即触发增量 flush；
+    /// - `AssistantMessage`：带 `tool_calls`（工具派发前）或 `interrupted == Some(true)`（取消前缀）时
+    ///   触发增量 flush；普通终态 `AssistantMessage` 随同帧 `TurnEnd` 一并原子提交，不拆批。
+    pub fn requires_checkpoint_flush(&self) -> bool {
+        match self {
+            TurnEvent::UserMessage { .. }
+            | TurnEvent::ToolCall { .. }
+            | TurnEvent::ToolResult { .. }
+            | TurnEvent::HistorySquash { .. }
+            | TurnEvent::CheckpointCreated { .. }
+            | TurnEvent::CheckpointCheckout { .. }
+            | TurnEvent::ForkCreated { .. } => true,
+            TurnEvent::AssistantMessage {
+                tool_calls,
+                interrupted,
+                ..
+            } => !tool_calls.is_empty() || *interrupted == Some(true),
+            _ => false,
         }
     }
 }
@@ -529,6 +598,7 @@ mod tests {
                 turn_id: "t1".into(),
                 text: "hello".into(),
                 attachments: Vec::new(),
+                role: None,
             },
             TurnEvent::AssistantChunk {
                 turn_id: "t1".into(),
@@ -542,6 +612,9 @@ mod tests {
                 reasoning_content: None,
                 usage: Some(sample_usage()),
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
             TurnEvent::ToolCall {
                 turn_id: "t1".into(),
@@ -564,6 +637,7 @@ mod tests {
                 artifacts: None,
                 capability_invocation: None,
                 parent_activity_id: None,
+                recovery_code: None,
             },
             TurnEvent::PlanUpdate {
                 plan_state: serde_json::json!({"steps": ["a"]}),
@@ -763,5 +837,78 @@ mod tests {
         // type_name / turn_id 语义
         assert_eq!(ref_event.type_name(), "context/observation");
         assert_eq!(ref_event.turn_id(), Some("t1"));
+    }
+
+    #[test]
+    fn phase1_extended_fields_round_trip_and_legacy_compat() {
+        // 旧日志（无新字段）必须无损反序列化
+        let legacy_user = r#"{"type":"user_message","turn_id":"t1","text":"hi"}"#;
+        let parsed_user: TurnEvent = serde_json::from_str(legacy_user).expect("legacy user");
+        assert!(matches!(parsed_user, TurnEvent::UserMessage { role: None, .. }));
+
+        let legacy_asst = r#"{"type":"assistant_message","turn_id":"t1","step":0,"text":"ok"}"#;
+        let parsed_asst: TurnEvent = serde_json::from_str(legacy_asst).expect("legacy asst");
+        assert!(matches!(
+            parsed_asst,
+            TurnEvent::AssistantMessage {
+                ref tool_calls,
+                interrupted: None,
+                protocol_replay_state: None,
+                ..
+            } if tool_calls.is_empty()
+        ));
+
+        let legacy_tr = r#"{"type":"tool_result","turn_id":"t1","step":0,"call_id":"c1"}"#;
+        let parsed_tr: TurnEvent = serde_json::from_str(legacy_tr).expect("legacy tool_result");
+        assert!(matches!(
+            parsed_tr,
+            TurnEvent::ToolResult { recovery_code: None, .. }
+        ));
+
+        // 新字段往返与 wire 格式
+        let step_asst = TurnEvent::AssistantMessage {
+            turn_id: "t1".into(),
+            step: 1,
+            text: "checking".into(),
+            reasoning_content: Some("thought".into()),
+            usage: None,
+            chunk_missing: None,
+            tool_calls: vec![SerializedToolCall {
+                call_id: "call_1".into(),
+                name: "read_file".into(),
+                arguments: r#"{"path":"a.rs"}"#.into(),
+            }],
+            interrupted: None,
+            protocol_replay_state: Some(serde_json::json!({"role":"assistant"})),
+        };
+        assert!(step_asst.requires_checkpoint_flush());
+        let json = serde_json::to_string(&step_asst).expect("serialize");
+        let decoded: TurnEvent = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), json);
+
+        let recovery_tr = TurnEvent::ToolResult {
+            turn_id: "t1".into(),
+            step: 1,
+            call_id: "call_1".into(),
+            result: None,
+            error: Some("interrupted".into()),
+            status: Some("error".into()),
+            duration_ms: None,
+            artifacts: None,
+            capability_invocation: None,
+            parent_activity_id: None,
+            recovery_code: Some(ToolRecoveryCode::ToolOutcomeUnknown),
+        };
+        let tr_json = serde_json::to_value(&recovery_tr).expect("serialize tr");
+        assert_eq!(tr_json["recovery_code"], "TOOL_OUTCOME_UNKNOWN");
+        assert!(recovery_tr.requires_checkpoint_flush());
+
+        let hook_evt = TurnEvent::HookRecorded {
+            turn_id: "t1".into(),
+            records: Vec::new(),
+        };
+        assert_eq!(hook_evt.type_name(), "hook/recorded");
+        assert_eq!(hook_evt.turn_id(), Some("t1"));
+        assert!(!hook_evt.requires_checkpoint_flush());
     }
 }
