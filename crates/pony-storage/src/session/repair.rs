@@ -41,6 +41,8 @@ struct OpenTurnState {
     dispatched_keys: HashSet<CallKey>,
     /// 已有 `ToolResult` 的 `(step, call_id)` 集合。
     completed_keys: HashSet<CallKey>,
+    /// 是否已见过实质内容或执行活动（非空用户输入/附件、步骤、助手输出或工具事件）。
+    has_activity: bool,
     /// 是否已见过 `TurnEnd`。
     ended: bool,
 }
@@ -67,7 +69,7 @@ impl OpenTurnState {
     }
 
     fn close_events(&self) -> Vec<TurnEvent> {
-        if self.ended {
+        if self.ended || !self.has_activity {
             return Vec::new();
         }
         let mut closers = Vec::new();
@@ -171,9 +173,20 @@ pub fn interrupted_turn_closers_with_seqs(events: &[(u64, &TurnEvent)]) -> Vec<T
         let state = states.get_mut(turn_id).expect("inserted above");
         state.note_seq(seq);
         match event {
+            TurnEvent::UserMessage {
+                text, attachments, ..
+            } => {
+                if !text.trim().is_empty() || !attachments.is_empty() {
+                    state.has_activity = true;
+                }
+            }
             TurnEvent::StepStart { step, .. } => {
+                state.has_activity = true;
                 state.note_step(*step);
                 state.step_open = true;
+            }
+            TurnEvent::AssistantChunk { .. } => {
+                state.has_activity = true;
             }
             TurnEvent::StepEnd { step, .. } => {
                 if *step >= state.last_step {
@@ -184,6 +197,7 @@ pub fn interrupted_turn_closers_with_seqs(events: &[(u64, &TurnEvent)]) -> Vec<T
             TurnEvent::AssistantMessage {
                 step, tool_calls, ..
             } => {
+                state.has_activity = true;
                 state.note_step(*step);
                 for call in tool_calls {
                     let key = (*step, call.call_id.clone());
@@ -205,6 +219,7 @@ pub fn interrupted_turn_closers_with_seqs(events: &[(u64, &TurnEvent)]) -> Vec<T
                 if parent_activity_id.is_some() {
                     continue;
                 }
+                state.has_activity = true;
                 state.note_step(*step);
                 let key = (*step, call_id.clone());
                 if !call_id.is_empty() && state.dispatched_keys.insert(key) {
@@ -214,6 +229,7 @@ pub fn interrupted_turn_closers_with_seqs(events: &[(u64, &TurnEvent)]) -> Vec<T
                 }
             }
             TurnEvent::ToolResult { step, call_id, .. } => {
+                state.has_activity = true;
                 if !call_id.is_empty() {
                     state.completed_keys.insert((*step, call_id.clone()));
                 }
@@ -587,5 +603,21 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn blank_user_message_only_open_turn_produces_no_closer() {
+        let events = vec![
+            TurnEvent::TurnStart {
+                turn_id: "t-blank".into(),
+            },
+            TurnEvent::UserMessage {
+                turn_id: "t-blank".into(),
+                text: "   ".into(),
+                attachments: Vec::new(),
+                role: None,
+            },
+        ];
+        assert!(interrupted_turn_closers(&events).is_empty());
     }
 }

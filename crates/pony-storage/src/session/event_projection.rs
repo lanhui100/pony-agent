@@ -265,7 +265,27 @@ pub fn merge_open_turn_projections_from_events(
     if events.is_empty() || is_rewound_to_empty_root(state) {
         return 0;
     }
+    // 与 rebuild_history_from_turn_events_when_projection_empty 对齐（PA-174 B1）：
+    // 有分支元数据但 active_branch 不在分支表内 ⇒ 血缘不可判定，宁可不合并。
+    if let Some(active) = state.history_cursor.active_branch_id.as_deref() {
+        if !state.history_branches.is_empty()
+            && !state.history_branches.iter().any(|b| b.branch_id == active)
+        {
+            return 0;
+        }
+    }
     let allowed_branches = active_branch_lineage(state);
+    // 无血缘元数据且事件流存在多个非空 branch_id ⇒ 无法判定活动分支，绝不合并全分支。
+    if allowed_branches.is_none() {
+        let distinct: HashSet<&str> = events
+            .iter()
+            .map(|(_, branch_id, _)| branch_id.as_str())
+            .filter(|branch_id| !branch_id.is_empty())
+            .collect();
+        if distinct.len() > 1 {
+            return 0;
+        }
+    }
     let lineage_events: Vec<(u64, String, TurnEvent)> = events
         .iter()
         .filter(|(_, branch_id, _)| {
@@ -897,5 +917,35 @@ mod tests {
                     .and_then(|v| v.as_str())
                     .is_some_and(|c| c.contains("TOOL_OUTCOME_UNKNOWN"))
         }));
+    }
+
+    #[test]
+    fn merge_open_turn_without_lineage_does_not_merge_multi_branch_events() {
+        let mut state = empty_state();
+        let events = vec![
+            (
+                1,
+                "main".to_string(),
+                TurnEvent::UserMessage {
+                    turn_id: "turn-m1".into(),
+                    text: "Q1".into(),
+                    attachments: Vec::new(),
+                    role: None,
+                },
+            ),
+            (
+                2,
+                "fork-2".to_string(),
+                TurnEvent::UserMessage {
+                    turn_id: "turn-f2".into(),
+                    text: "Q2".into(),
+                    attachments: Vec::new(),
+                    role: None,
+                },
+            ),
+        ];
+        let closed = merge_open_turn_projections_from_events(&mut state, &events);
+        assert_eq!(closed, 0);
+        assert!(state.history.is_empty());
     }
 }

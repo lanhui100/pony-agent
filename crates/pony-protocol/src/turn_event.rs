@@ -445,7 +445,7 @@ pub enum TurnEvent {
         )]
         turn_calls_ttft_missing: Option<u32>,
     },
-    /// Hook 执行轨迹事件化（单真源替代独立 `AppendHookRecords` 快照命令）。
+    /// Hook 执行轨迹事件化（增量协议载体与读侧投影分支；生产写路径仍由 `AppendHookRecords` 承接，待独立后续 PR 切换）。
     HookRecorded {
         turn_id: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
