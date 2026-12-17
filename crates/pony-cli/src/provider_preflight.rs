@@ -157,6 +157,20 @@ pub fn format_missing_key_message(
     selection: &ResolvedProviderSelection,
     configured: &[&ProviderConfigView],
 ) -> String {
+    format_missing_key_message_with_program(
+        selection,
+        configured,
+        crate::program_name::LEGACY_PROGRAM_NAME,
+    )
+}
+
+/// 同 [`format_missing_key_message`]，但用户可见程序名按入口渲染（契约 C4）。
+#[must_use]
+pub fn format_missing_key_message_with_program(
+    selection: &ResolvedProviderSelection,
+    configured: &[&ProviderConfigView],
+    program_name: &str,
+) -> String {
     let mut lines = vec![format!(
         "provider `{}`（模型 `{}`）缺少 API Key（环境变量：`{}`）。",
         selection.requested_name, selection.model, selection.api_key_env_var
@@ -176,8 +190,9 @@ pub fn format_missing_key_message(
         lines.push(format!("已配置密钥的可用 provider：{available}"));
         if let Some(first) = configured.first() {
             lines.push(format!(
-                "可指定通道重试：ponycli --provider {} -p \"...\"",
-                first.id
+                "可指定通道重试：{prog} --provider {} -p \"...\"",
+                first.id,
+                prog = crate::program_name::program_label(program_name)
             ));
         }
     }

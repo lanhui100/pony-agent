@@ -503,13 +503,22 @@ impl fmt::Display for HttpCallError {
 
 /// 解析 `ponycli node connect ...` 参数。
 pub fn parse_node_cli_args(args: &[String]) -> Result<EdgeNodeConfig, String> {
+    parse_node_cli_args_with_program(args, crate::program_name::LEGACY_PROGRAM_NAME)
+}
+
+/// 同 [`parse_node_cli_args`]，但错误文案中的程序名标签按入口渲染（契约 C4）。
+fn parse_node_cli_args_with_program(
+    args: &[String],
+    program_name: &str,
+) -> Result<EdgeNodeConfig, String> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         return Ok(default_help_config());
     }
     if args[0] != "connect" {
         return Err(format!(
-            "unknown `ponycli node` subcommand `{}` (expected `connect`)",
-            args[0]
+            "unknown `{prog} node` subcommand `{}` (expected `connect`)",
+            args[0],
+            prog = crate::program_name::program_label(program_name)
         ));
     }
 
@@ -580,7 +589,10 @@ pub fn parse_node_cli_args(args: &[String]) -> Result<EdgeNodeConfig, String> {
                 i += 2;
             }
             other => {
-                return Err(format!("unknown flag for `ponycli node connect`: `{other}`"));
+                return Err(format!(
+                    "unknown flag for `{prog} node connect`: `{other}`",
+                    prog = crate::program_name::program_label(program_name)
+                ));
             }
         }
     }
@@ -616,24 +628,26 @@ fn default_help_config() -> EdgeNodeConfig {
     }
 }
 
-fn print_node_help() {
+fn print_node_help(program_name: &str) {
     eprintln!(
-        "Usage: ponycli node connect --hub <http://host:port> [--node-id <id>] [--hostname <name>] \
+        "Usage: {prog} node connect --hub <http://host:port> [--node-id <id>] [--hostname <name>] \
          [--token <secret>] [--label k=v] [--poll-ms <ms>] [--timeout-ms <ms>]\n\
          \n\
          Connects an edge node to a Pony Agent star-topology hub.\n\
-         Non-loopback hub addresses require --token or PONY_NODE_TOKEN."
+         Non-loopback hub addresses require --token or PONY_NODE_TOKEN.",
+        prog = crate::program_name::program_label(program_name)
     );
 }
 
 /// 若首参数为 `node`，接管执行并返回退出码；否则返回 `None`。
+///
+/// `argv` 为含 argv[0] 的完整注入参数（契约 C3：不直读进程 argv）。
 #[must_use]
-pub fn run_node_subcommand_if_requested() -> Option<i32> {
-    let argv: Vec<String> = std::env::args().collect();
+pub fn run_node_subcommand_if_requested(argv: &[String], program_name: &str) -> Option<i32> {
     if argv.get(1).map(String::as_str) != Some("node") {
         return None;
     }
-    Some(run_node_mode(&argv[2..]))
+    Some(run_node_mode(&argv[2..], program_name))
 }
 
 fn spawn_shutdown_watcher() -> watch::Receiver<bool> {
@@ -698,17 +712,17 @@ pub async fn run_edge_loop(
     }
 }
 
-fn run_node_mode(args: &[String]) -> i32 {
-    let config = match parse_node_cli_args(args) {
+fn run_node_mode(args: &[String], program_name: &str) -> i32 {
+    let config = match parse_node_cli_args_with_program(args, program_name) {
         Ok(v) => v,
         Err(err) => {
             eprintln!("[pony-node] usage error: {err}");
-            print_node_help();
+            print_node_help(program_name);
             return 2;
         }
     };
     if config.help_requested {
-        print_node_help();
+        print_node_help(program_name);
         return 0;
     }
 

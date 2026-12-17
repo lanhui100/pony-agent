@@ -102,10 +102,22 @@ pub enum EntryRoute {
     Cli,
 }
 
-/// 入口路由纯函数（契约 C2；实现由 Executor 完成）。
+/// 入口路由纯函数（契约 C2）。
+///
+/// 判定只按**首参数精确匹配**（大小写敏感、不允许前缀/夹带空白）：
+/// - 空 argv → [`EntryRoute::Tui`]；
+/// - 首参数 ∈ `{resume, update, --version, -V, --help, -h, --doctor, --demo-ask-user}`
+///   → [`EntryRoute::TuiAction`]，动作由 [`parse_cli_action`] 给出（既有行为逐字不变）；
+/// - 其余任何参数（含空串、`--`、未知 `-` 旗标、位置参数、子命令）→ [`EntryRoute::Cli`]。
 pub fn route_args(args: &[String]) -> EntryRoute {
-    let _ = args;
-    unimplemented!("route_args 契约空桩：由 Executor 按契约矩阵 C2 实现")
+    let Some(first) = args.first() else {
+        return EntryRoute::Tui;
+    };
+    match first.as_str() {
+        "resume" | "update" | "--version" | "-V" | "--help" | "-h" | "--doctor"
+        | "--demo-ask-user" => EntryRoute::TuiAction(parse_cli_action(args)),
+        _ => EntryRoute::Cli,
+    }
 }
 
 /// `pony resume [<id>]` 的解析结果。
@@ -446,10 +458,15 @@ pub(crate) fn run_update_action(check: bool, force: bool, pin: Option<String>, j
     }
 }
 
-pub fn run_main() {
+pub fn run_main() -> i32 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // 契约 C8：路由必须先于任何可观测性安装。CLI 委托路径不预先装 TUI bootstrap，
+    // 由 `pony_cli::entry::run` 按既有 CLI 顺序处理（早期拦截子命令不装 observability）。
+    if route_args(&args) == EntryRoute::Cli {
+        return pony_cli::entry::run("pony", &args);
+    }
     // Wave-5 P0：可观测性引导（panic hook + OTel provider；失败只降级 warn，不阻塞启动）。
     let _observability = ObservabilityBootstrap::install();
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let action = parse_cli_action(&args);
     // ADR 0107 §5 P1 取代 ADR 0106 的「单实例 fail-closed」：
     // 日常写不再抢 `<db>.lock`，多进程由 SQLite WAL 串行化，第二实例**正常可用**；
@@ -460,36 +477,33 @@ pub fn run_main() {
     match action {
         CliAction::Version => {
             println!("{}", cli_version_string());
-            std::process::exit(0);
+            0
         }
         CliAction::Help => {
             println!("{}", cli_help_string());
-            std::process::exit(0);
+            0
         }
-        CliAction::Doctor => {
-            std::process::exit(run_doctor());
-        }
+        CliAction::Doctor => run_doctor(),
         CliAction::UpdateHelp => {
             println!("{}", update_help_string());
-            std::process::exit(0);
+            0
         }
         CliAction::Update {
             check,
             force,
             pin,
             json,
-        } => {
-            std::process::exit(run_update_action(check, force, pin, json));
-        }
+        } => run_update_action(check, force, pin, json),
         CliAction::DemoAskUser => {
             let _guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
             if let Err(e) = run_tui_demo_ask() {
                 eprintln!("TUI Error: {e}");
-                // `process::exit` 不跑 Drop ⇒ 显式有界 flush + shutdown，保证末批 span 不丢。
+                // 返回前显式有界 flush + shutdown，保证末批 span 不丢。
                 pony_agent_core::agent::otel::flush_on_exit("tui-error-exit");
                 pony_agent_core::agent::otel::shutdown();
-                std::process::exit(1);
+                return 1;
             }
+            0
         }
         CliAction::ResumeTui(requested) => {
             // 目标解析必须在进入 raw mode 之前完成：空库/无参场景的错误要可见，而不是空屏。
@@ -497,33 +511,35 @@ pub fn run_main() {
                 Ok(target) => target,
                 Err(message) => {
                     eprintln!("pony resume: {message}");
-                    std::process::exit(2);
+                    return 2;
                 }
             };
             let _guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
             if let Err(e) = run_tui(Some(resume_target)) {
                 eprintln!("TUI Error: {e}");
-                // `process::exit` 不跑 Drop ⇒ 显式有界 flush + shutdown，保证末批 span 不丢。
+                // 返回前显式有界 flush + shutdown，保证末批 span 不丢。
                 pony_agent_core::agent::otel::flush_on_exit("tui-resume-error");
                 pony_agent_core::agent::otel::shutdown();
-                std::process::exit(1);
+                return 1;
             }
+            0
         }
         CliAction::Invalid(arg) => {
             eprintln!(
                 "pony: 未知参数 {arg}\n用法: pony [--version | --help | --doctor | resume [<session-id>] | update [--check] [--force] [--pin <ver>] [--json]]"
             );
-            std::process::exit(2);
+            2
         }
         CliAction::RunTui => {
             let _guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
             if let Err(e) = run_tui(None) {
                 eprintln!("TUI Error: {e}");
-                // `process::exit` 不跑 Drop ⇒ 显式有界 flush + shutdown，保证末批 span 不丢。
+                // 返回前显式有界 flush + shutdown，保证末批 span 不丢。
                 pony_agent_core::agent::otel::flush_on_exit("tui-error-exit");
                 pony_agent_core::agent::otel::shutdown();
-                std::process::exit(1);
+                return 1;
             }
+            0
         }
     }
 }

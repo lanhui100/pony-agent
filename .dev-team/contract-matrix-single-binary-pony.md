@@ -3,6 +3,10 @@
 > 真值源：本文件 + `.dev-team/state.json`。P1 冻结后修改须走契约演进门禁（Lead 裁决 → Protocol 新版 → 类型检查 → Test Agent 迁移 → 重锚红相）。
 > 设计依据：`docs/architecture/system-design.md`、`.agents/notes/implemented/architecture/2026-12-17-single-binary-pony-entry-and-staged-retirement.md`。
 > v2（2026-12-17）：Phase 1 方案逆向对抗审查 r1/r2 均判 FAIL；Lead 逐条裁决如下并冻结本版（裁决收据 `.dev-team/review-plan.json`）。
+> **v3（2026-12-17，实施后 L3 审查裁决）**：
+> 1. **C4 措辞校正**：旧 CLI 的 `Argument Error` 路径本就无程序名前缀（`git show adb45b44:crates/pony-cli/src/main.rs:2427`），C4 的「含 `pony`（程序名语义）」只适用于**模板里存在旧标签 `ponycli` 的文案位置**；`pony --bogus` 仅要求不含 `ponycli` 且保留 CLI 错误语义（冻结测试不变）。
+> 2. **C4 数据保护条款（必验）**：渲染只作用于**文案模板的标签位**，绝不改写用户输入或工具输出中出现的字面量 `ponycli`（反例：`pony sessions export s --format ponycli` 的错误文本必须保留 `--format ponycli`）。
+> 3. **C10 平台分册口径**：linux 分册在本机 `rust:lint:update` 重基线；`win32` / `darwin` 分册必须由仓库 `lint-baseline-bootstrap` 工作流在对应平台生成（禁止手抄或套用 linux 口径，`.meta/lints/README.md:111-118`），Lead 下载 artifact 合入后复验。
 
 ## 0. 范围与阶段
 

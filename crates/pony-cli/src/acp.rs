@@ -5,8 +5,14 @@
 //! 根模块（`bin/cli.rs`）保留：`mod acp;`、`use acp::run_acp_subcommand_if_requested;`（`main`
 //! 的既有拦截行不改），以及共享的 stdout 收口 helper（`emit_stdout_line`：`models list` 也在用）。
 
-use super::*;
+use super::intercepts::{emit_stdout_bytes, emit_stdout_line};
+use super::{
+    headless, Duration, ExitCode, OutputFormat, Path, PathBuf, TurnEventSink,
+    TurnStreamEvent, MAX_TIMEOUT_SECS,
+};
+use crate::program_name::program_label;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // ───────────────────── B151/P2：ACP 宿主形态（`ponycli acp`） ─────────────────────
 
@@ -27,13 +33,17 @@ struct AcpCliArgs {
     resume: Option<String>,
 }
 
-/// `acp` 子命令拦截：`main` 里只留一行（与 sessions/config 同一做法）。
-pub(crate) fn run_acp_subcommand_if_requested() -> Option<i32> {
-    let argv: Vec<String> = std::env::args().collect();
+/// `acp` 子命令拦截：入口只留一行（与 sessions/config 同一做法）。
+///
+/// `argv` 为含 argv[0] 的完整注入参数（契约 C3：不直读进程 argv）。
+pub(crate) fn run_acp_subcommand_if_requested(
+    argv: &[String],
+    program_name: &str,
+) -> Option<i32> {
     if argv.get(1).map(String::as_str) != Some("acp") {
         return None;
     }
-    Some(run_acp_client_mode(&argv[2..]))
+    Some(run_acp_client_mode(&argv[2..], program_name))
 }
 
 /// 早期日志改道（L3-P 复审）：在 `parse_acp_cli_args` **之前**探测输出格式，非 text 即把
@@ -64,51 +74,62 @@ fn acp_early_log_redirection(args: &[String]) {
 ///              [--workspace <dir>] [--timeout-secs <n>] [--resume <session-id>]`
 ///
 /// 失败一律「非 0 + stderr 带真源错误码」，绝不 panic、绝不在 stdin 上等输入（无 REPL）。
-fn run_acp_client_mode(args: &[String]) -> i32 {
+fn run_acp_client_mode(args: &[String], program_name: &str) -> i32 {
     // L3-P（wave-59 契约 C1）：`ponycli acp` 由 `main` 在本文件**之前**拦截，从未经过
     // `ObservabilityBootstrap` 的日志改道 ⇒ `jsonl/sse` 下 JSON 诊断会混入 stdout。
     // 必须在**任何** stdout 输出之前改道：包括 `--help` / 用法错误这类 parse 期输出。
     acp_early_log_redirection(args);
 
-    let parsed = match parse_acp_cli_args(args) {
+    let parsed = match parse_acp_cli_args(args, program_name) {
         Ok(parsed) => parsed,
         Err(code) => return code,
     };
 
     // 0) B185：`--list`（agent 清单）与 `--list-sessions`（会话清单）语义不同，不得混用。
     if parsed.list && parsed.list_sessions {
-        return acp_usage_error(
+        return acp_usage_error(program_name, 
             "--list 与 --list-sessions 互斥（前者列 agent 清单，后者列某 agent 的会话）",
         );
     }
 
     if parsed.output_format == OutputFormat::Json {
         return acp_usage_error(
-            "`ponycli acp` 暂不支持 `--output-format json`（请改用 `text` 或 `jsonl`）",
+            program_name,
+            &format!(
+                "`{prog} acp` 暂不支持 `--output-format json`（请改用 `text` 或 `jsonl`）",
+                prog = program_label(program_name)
+            ),
         );
     }
 
     // 1) `--list`：内置 + 用户清单逐行 JSON（缺文件回落内置两条默认）。
     if parsed.list {
-        return acp_list_agents();
+        return acp_list_agents(program_name);
     }
 
     // 2) 非 `--list` 必须显式 --agent（不静默进入默认流程）。
     let Some(agent_id) = parsed.agent.clone() else {
-        return acp_usage_error("acp 模式必须显式给出 --agent <id>（--list 除外）");
+        return acp_usage_error(program_name, "acp 模式必须显式给出 --agent <id>（--list 除外）");
     };
     let spec = match pony_agent_core::acp::config::resolve_agent(&agent_id) {
         Ok(spec) => spec,
         Err(error) => {
             // 保留清单层的真源错误码（`acp_config_agent_not_found` 等），不塌缩成通用错误。
-            eprintln!("[ponycli] {}: {error}", error.code());
+            eprintln!(
+                "[{prog}] {}: {error}",
+                error.code(),
+                prog = program_label(program_name)
+            );
             return ExitCode::Config.code();
         }
     };
     let workspace = match acp_workspace(parsed.workspace.as_deref()) {
         Ok(workspace) => workspace,
         Err(message) => {
-            eprintln!("[ponycli] acp_unavailable: {message}");
+            eprintln!(
+                "[{prog}] acp_unavailable: {message}",
+                prog = program_label(program_name)
+            );
             return ExitCode::Usage.code();
         }
     };
@@ -116,24 +137,28 @@ fn run_acp_client_mode(args: &[String]) -> i32 {
     // 2.5) B185 `--list-sessions`：只列会话，与单轮 `-p` 互斥（择一：**拒绝并给用法错误**）。
     if parsed.list_sessions {
         if parsed.prompt.is_some() {
-            return acp_usage_error(
+            return acp_usage_error(program_name, 
                 "--list-sessions 与 -p/--prompt 互斥（择一：列会话 或 跑一轮；不得混用）",
             );
         }
         if parsed.resume.is_some() {
-            eprintln!("[ponycli] 提示：--list-sessions 只列会话，忽略 --resume。");
+            eprintln!(
+                "[{prog}] 提示：--list-sessions 只列会话，忽略 --resume。",
+                prog = program_label(program_name)
+            );
         }
         return acp_list_sessions(
             &spec,
             &workspace,
             parsed.session_cursor.as_deref(),
             parsed.session_limit,
+            program_name,
         );
     }
 
     // 3) 单轮：无 `-p/--prompt` ⇒ 用法错误（本模式无 REPL，绝不在 stdin 上等输入）。
     let Some(prompt) = parsed.prompt.clone() else {
-        return acp_usage_error("acp 模式需要 -p/--prompt <text>（本模式无 REPL）");
+        return acp_usage_error(program_name, "acp 模式需要 -p/--prompt <text>（本模式无 REPL）");
     };
 
     // 4) `--resume` ⇒ `session/load` 接续既有会话（**跳过 `session/new`**，绝不静默新建）；
@@ -146,12 +171,12 @@ fn run_acp_client_mode(args: &[String]) -> i32 {
             &[],
         ) {
             Ok(session) => session,
-            Err(error) => return acp_resume_error(&spec, &session_id, error),
+            Err(error) => return acp_resume_error(&spec, &session_id, error, program_name),
         },
         None => match pony_agent_core::acp::session::AcpAgentSession::spawn_for_cli(&spec, &workspace)
         {
             Ok(session) => session,
-            Err(error) => return acp_session_error(error),
+            Err(error) => return acp_session_error(error, program_name),
         },
     };
     // 整轮预算：`--timeout-secs` 是用户显式预算；缺省用 `acp` 层**单一真源**
@@ -163,19 +188,20 @@ fn run_acp_client_mode(args: &[String]) -> i32 {
         .unwrap_or(pony_agent_core::acp::ACP_DEFAULT_TURN_BUDGET);
     session.set_turn_budget(budget);
     eprintln!(
-        "[ponycli] acp: agent={} session={} turn_budget={:?}",
+        "[{prog}] acp: agent={} session={} turn_budget={:?}",
         spec.id,
         session.session_id(),
-        budget
+        budget,
+        prog = program_label(program_name)
     );
-    let code = run_acp_single_turn(&session, prompt, parsed.output_format);
+    let code = run_acp_single_turn(&session, prompt, parsed.output_format, program_name);
     session.close();
     code
 }
 
 
 /// `ponycli acp` 的参数解析（逐字等价于搬迁前）：`Err(退出码)` = 已打印用法/帮助。
-fn parse_acp_cli_args(args: &[String]) -> Result<AcpCliArgs, i32> {
+fn parse_acp_cli_args(args: &[String], program_name: &str) -> Result<AcpCliArgs, i32> {
     let mut parsed = AcpCliArgs {
         agent: None,
         list: false,
@@ -192,29 +218,29 @@ fn parse_acp_cli_args(args: &[String]) -> Result<AcpCliArgs, i32> {
     while idx < args.len() {
         match args[idx].as_str() {
             "-h" | "--help" => {
-                print_acp_usage();
+                print_acp_usage(program_name);
                 return Err(ExitCode::Success.code());
             }
             "--list" => parsed.list = true,
             "--list-sessions" => parsed.list_sessions = true,
             "--session-cursor" => match next_value(args, &mut idx) {
                 Ok(value) => parsed.session_cursor = Some(value),
-                Err(message) => return Err(acp_usage_error(&message)),
+                Err(message) => return Err(acp_usage_error(program_name, &message)),
             },
             "--session-limit" => {
                 let value = match next_value(args, &mut idx) {
                     Ok(value) => value,
-                    Err(message) => return Err(acp_usage_error(&message)),
+                    Err(message) => return Err(acp_usage_error(program_name, &message)),
                 };
                 match value.parse::<u32>() {
                     Ok(0) => {
-                        return Err(acp_usage_error(
+                        return Err(acp_usage_error(program_name, 
                             "--session-limit 必须是 ≥1 的整数（0 不是合法页大小）",
                         ))
                     }
                     Ok(limit) => parsed.session_limit = Some(limit),
                     Err(_) => {
-                        return Err(acp_usage_error(&format!(
+                        return Err(acp_usage_error(program_name, &format!(
                             "--session-limit 需要 ≥1 的整数，实际 `{value}`"
                         )))
                     }
@@ -222,26 +248,30 @@ fn parse_acp_cli_args(args: &[String]) -> Result<AcpCliArgs, i32> {
             }
             "--agent" => match next_value(args, &mut idx) {
                 Ok(value) => parsed.agent = Some(value),
-                Err(message) => return Err(acp_usage_error(&message)),
+                Err(message) => return Err(acp_usage_error(program_name, &message)),
             },
             "-p" | "--prompt" => match next_value(args, &mut idx) {
                 Ok(value) => parsed.prompt = Some(value),
-                Err(message) => return Err(acp_usage_error(&message)),
+                Err(message) => return Err(acp_usage_error(program_name, &message)),
             },
             "--output-format" => {
                 let value = match next_value(args, &mut idx) {
                     Ok(value) => value,
-                    Err(message) => return Err(acp_usage_error(&message)),
+                    Err(message) => return Err(acp_usage_error(program_name, &message)),
                 };
                 parsed.output_format = match OutputFormat::from_str(&value) {
                     Ok(OutputFormat::Json) => {
                         return Err(acp_usage_error(
-                            "ponycli acp 暂不支持 --output-format json（acp 模式只接受 text|jsonl|sse，不得静默退化）",
+                            program_name,
+                            &format!(
+                                "{prog} acp 暂不支持 --output-format json（acp 模式只接受 text|jsonl|sse，不得静默退化）",
+                                prog = program_label(program_name)
+                            ),
                         ))
                     }
                     Ok(format) => format,
                     Err(error) => {
-                        return Err(acp_usage_error(&format!(
+                        return Err(acp_usage_error(program_name, &format!(
                             "{error}（acp 模式只接受 text|jsonl|sse，不得静默退化）"
                         )))
                     }
@@ -249,30 +279,30 @@ fn parse_acp_cli_args(args: &[String]) -> Result<AcpCliArgs, i32> {
             }
             "--workspace" => match next_value(args, &mut idx) {
                 Ok(value) => parsed.workspace = Some(PathBuf::from(value)),
-                Err(message) => return Err(acp_usage_error(&message)),
+                Err(message) => return Err(acp_usage_error(program_name, &message)),
             },
             "--timeout-secs" => {
                 let value = match next_value(args, &mut idx) {
                     Ok(value) => value,
-                    Err(message) => return Err(acp_usage_error(&message)),
+                    Err(message) => return Err(acp_usage_error(program_name, &message)),
                 };
                 match value.parse::<u64>() {
                     // ADVISORY#6：0 不是合法预算（会立即超时）；显式拒绝为用法错误，绝不静默。
                     Ok(0) => {
-                        return Err(acp_usage_error(
+                        return Err(acp_usage_error(program_name, 
                             "--timeout-secs 必须 ≥ 1（0 不是合法预算；缺省预算请省略该参数）",
                         ))
                     }
                     Ok(secs) if secs <= MAX_TIMEOUT_SECS => {
-                        parsed.timeout = Some(Duration::from_secs(secs))
+                        parsed.timeout = Some(Duration::from_secs(secs));
                     }
                     Ok(secs) => {
-                        return Err(acp_usage_error(&format!(
+                        return Err(acp_usage_error(program_name, &format!(
                             "--timeout-secs {secs} 超出上限 {MAX_TIMEOUT_SECS}（无上限的预算不可兑现）"
                         )))
                     }
                     Err(_) => {
-                        return Err(acp_usage_error(&format!(
+                        return Err(acp_usage_error(program_name, &format!(
                             "--timeout-secs 需要 0..={MAX_TIMEOUT_SECS} 的整数，实际 `{value}`"
                         )))
                     }
@@ -280,9 +310,9 @@ fn parse_acp_cli_args(args: &[String]) -> Result<AcpCliArgs, i32> {
             }
             "--resume" => match next_value(args, &mut idx) {
                 Ok(value) => parsed.resume = Some(value),
-                Err(message) => return Err(acp_usage_error(&message)),
+                Err(message) => return Err(acp_usage_error(program_name, &message)),
             },
-            other => return Err(acp_usage_error(&format!("acp 子命令不接受参数 `{other}`"))),
+            other => return Err(acp_usage_error(program_name, &format!("acp 子命令不接受参数 `{other}`"))),
         }
         idx += 1;
     }
@@ -294,31 +324,47 @@ fn run_acp_single_turn(
     session: &pony_agent_core::acp::session::AcpAgentSession,
     prompt: String,
     output_format: OutputFormat,
+    program_name: &str,
 ) -> i32 {
     let blocks = vec![pony_agent_core::acp::protocol::ContentBlock::Text { text: prompt }];
     match output_format {
         OutputFormat::Jsonl => {
             let sink = headless::JsonlSink::new();
-            let code = acp_run_prompt(session, blocks, &sink);
+            let code = acp_run_prompt(session, blocks, &sink, program_name);
             for line in sink.finish() {
-                emit_stdout_line(&line);
+                if emit_stdout_line(&line, program_name) {
+                    return ExitCode::Success.code();
+                }
             }
             code
         }
         OutputFormat::Sse => {
             let sink = headless::SseSink::new();
-            let code = acp_run_prompt(session, blocks, &sink);
+            let code = acp_run_prompt(session, blocks, &sink, program_name);
             for frame in sink.finish() {
-                emit_stdout_line(&frame);
+                if emit_stdout_line(&frame, program_name) {
+                    return ExitCode::Success.code();
+                }
             }
             code
         }
         OutputFormat::Text => {
-            let sink = AcpTextSink;
-            acp_run_prompt(session, blocks, &sink)
+            let sink = AcpTextSink {
+                program_name,
+                broken_pipe: AtomicBool::new(false),
+            };
+            let code = acp_run_prompt(session, blocks, &sink, program_name);
+            if sink.broken_pipe.load(Ordering::Relaxed) {
+                ExitCode::Success.code()
+            } else {
+                code
+            }
         }
         OutputFormat::Json => {
-            eprintln!("参数错误：ponycli acp 暂不支持 --output-format json（acp 模式只接受 text|jsonl|sse）");
+            eprintln!(
+                "参数错误：{prog} acp 暂不支持 --output-format json（acp 模式只接受 text|jsonl|sse）",
+                prog = program_label(program_name)
+            );
             2
         }
     }
@@ -355,12 +401,13 @@ fn acp_list_sessions(
     workspace: &Path,
     cursor: Option<&str>,
     limit: Option<u32>,
+    program_name: &str,
 ) -> i32 {
     use pony_agent_core::acp::protocol::ListSessionsRequest;
     let mut session =
         match pony_agent_core::acp::session::AcpAgentSession::connect_for_cli(spec, workspace, &[]) {
             Ok(session) => session,
-            Err(error) => return acp_session_error(error),
+            Err(error) => return acp_session_error(error, program_name),
         };
     let request = ListSessionsRequest {
         cwd: Some(workspace.to_string_lossy().into_owned()),
@@ -374,28 +421,37 @@ fn acp_list_sessions(
             // 错误发生在任何输出之前 ⇒ stdout 零行；Unsupported 由 acp_session_error 打
             // `acp_method_not_supported` + Exit 3。
             session.close();
-            return acp_session_error(error);
+            return acp_session_error(error, program_name);
         }
     };
     for line in lines {
-        emit_stdout_line(&line);
+        if emit_stdout_line(&line, program_name) {
+            break;
+        }
     }
     session.close();
     ExitCode::Success.code()
 }
 
-fn acp_usage_error(message: &str) -> i32 {
+fn acp_usage_error(program_name: &str, message: &str) -> i32 {
     eprintln!("\x1b[31mArgument Error:\x1b[0m {message}");
-    eprintln!("用法：ponycli acp [--agent <id>] [--list] [--list-sessions [--session-cursor <c>] [--session-limit <n>]] [-p|--prompt <text>] [--output-format jsonl|sse] [--workspace <dir>] [--timeout-secs <n>] [--resume <session-id>]");
+    eprintln!(
+        "用法：{prog} acp [--agent <id>] [--list] [--list-sessions [--session-cursor <c>] [--session-limit <n>]] [-p|--prompt <text>] [--output-format jsonl|sse] [--workspace <dir>] [--timeout-secs <n>] [--resume <session-id>]",
+        prog = program_label(program_name)
+    );
     ExitCode::Usage.code()
 }
 
 /// `--list`：逐行 JSON `{id,label,command,args,builtin}`（缺文件回落到内置两条默认）。
-fn acp_list_agents() -> i32 {
+fn acp_list_agents(program_name: &str) -> i32 {
     let agents = match pony_agent_core::acp::config::load_agents() {
         Ok(agents) => agents,
         Err(error) => {
-            eprintln!("[ponycli] {}: {error}", error.code());
+            eprintln!(
+                "[{prog}] {}: {error}",
+                error.code(),
+                prog = program_label(program_name)
+            );
             return ExitCode::Config.code();
         }
     };
@@ -409,9 +465,16 @@ fn acp_list_agents() -> i32 {
             "builtin": builtin,
         });
         match serde_json::to_string(&line) {
-            Ok(text) => emit_stdout_line(&text),
+            Ok(text) => {
+                if emit_stdout_line(&text, program_name) {
+                    return ExitCode::Success.code();
+                }
+            }
             Err(error) => {
-                eprintln!("[ponycli] acp_unavailable: --list 序列化失败：{error}");
+                eprintln!(
+                    "[{prog}] acp_unavailable: --list 序列化失败：{error}",
+                    prog = program_label(program_name)
+                );
                 return ExitCode::Internal.code();
             }
         }
@@ -449,39 +512,52 @@ fn acp_resume_error(
     spec: &pony_agent_core::acp::config::AcpAgentSpec,
     session_id: &str,
     error: pony_agent_core::acp::transport::AcpTransportError,
+    program_name: &str,
 ) -> i32 {
     use pony_agent_core::acp::transport::AcpTransportError;
     if let AcpTransportError::Unsupported(message) = &error {
         eprintln!(
-            "[ponycli] acp_unavailable: agent `{}` 无法恢复会话 `{session_id}`（{message}）；不静默新建会话。",
-            spec.id
+            "[{prog}] acp_unavailable: agent `{}` 无法恢复会话 `{session_id}`（{message}）；不静默新建会话。",
+            spec.id,
+            prog = program_label(program_name)
         );
         return ExitCode::Config.code();
     }
-    acp_session_error(error)
+    acp_session_error(error, program_name)
 }
 
 fn acp_run_prompt<S: TurnEventSink>(
     session: &pony_agent_core::acp::session::AcpAgentSession,
     blocks: Vec<pony_agent_core::acp::protocol::ContentBlock>,
     sink: &S,
+    program_name: &str,
 ) -> i32 {
     // 预算（`--timeout-secs` → `session.set_turn_budget`）与取消（宿主令牌 / `cancel()`）统一由
     // session 裁决；CLI 侧不再自建 `recv_timeout + cancel` 兜底（双份预算会与 session 抢发
     // session/cancel）。超预算由 session 归约为 `acp_timeout`，退出码见 `acp_result_exit_code`。
-    acp_result_exit_code(&session.prompt(blocks, sink))
+    acp_result_exit_code(&session.prompt(blocks, sink), program_name)
 }
 
 /// 归约 → 进程退出码（`ok` = 0；`aborted` = 6；其余 = 5 ToolFailure）。
-fn acp_result_exit_code(result: &pony_agent_core::agent::tools::ToolResult) -> i32 {
+fn acp_result_exit_code(result: &pony_agent_core::agent::tools::ToolResult, program_name: &str) -> i32 {
     match result.status.as_str() {
         "ok" => ExitCode::Success.code(),
         "aborted" => {
-            eprintln!("[ponycli] {}: {}", result.status, result.output);
+            eprintln!(
+                "[{prog}] {}: {}",
+                result.status,
+                result.output,
+                prog = program_label(program_name)
+            );
             ExitCode::PermissionDenied.code()
         }
         _ => {
-            eprintln!("[ponycli] {}: {}", result.status, result.output);
+            eprintln!(
+                "[{prog}] {}: {}",
+                result.status,
+                result.output,
+                prog = program_label(program_name)
+            );
             // 退出码契约：`acp_timeout`（传输层/整轮预算超时）属于 timeout 档 = 7，
             // 不得塌进通用 tool-failure(5)——否则 usage 文档「expiry = exit 7」与实现不符。
             if acp_result_error_code(result).as_deref() == Some("acp_timeout") {
@@ -514,9 +590,16 @@ fn acp_result_error_code(result: &pony_agent_core::agent::tools::ToolResult) -> 
 }
 
 /// 传输/会话层错误 → 退出码（保留 `acp_*` 错误码来源，不塌缩）。
-fn acp_session_error(error: pony_agent_core::acp::transport::AcpTransportError) -> i32 {
+fn acp_session_error(
+    error: pony_agent_core::acp::transport::AcpTransportError,
+    program_name: &str,
+) -> i32 {
     use pony_agent_core::acp::transport::AcpTransportError;
-    eprintln!("[ponycli] {}: {error}", error.code());
+    eprintln!(
+        "[{prog}] {}: {error}",
+        error.code(),
+        prog = program_label(program_name)
+    );
     match error {
         AcpTransportError::Spawn(_) | AcpTransportError::Initialize(_) => ExitCode::Config.code(),
         AcpTransportError::AuthRequired(_) => ExitCode::PermissionDenied.code(),
@@ -526,22 +609,30 @@ fn acp_session_error(error: pony_agent_core::acp::transport::AcpTransportError) 
             ExitCode::ToolFailure.code()
         }
         AcpTransportError::Unsupported(message) => {
-            eprintln!("[ponycli] acp_method_not_supported: {message}");
+            eprintln!(
+                "[{prog}] acp_method_not_supported: {message}",
+                prog = program_label(program_name)
+            );
             ExitCode::Config.code()
         }
     }
 }
 
 /// text 模式的 ACP sink：正文走 stdout，思考/工具活动走 stderr（stdout 只留人类可读正文）。
-struct AcpTextSink;
+struct AcpTextSink<'a> {
+    program_name: &'a str,
+    broken_pipe: AtomicBool,
+}
 
-impl TurnEventSink for AcpTextSink {
+impl TurnEventSink for AcpTextSink<'_> {
     fn emit(&self, name: &str, payload: TurnStreamEvent) {
         match name {
             "turn:delta" => {
                 if let Some(text) = payload.text.as_deref() {
-                    // text 模式同样收口：BrokenPipe ⇒ 安静退出（B184）。
-                    emit_stdout_bytes(text.as_bytes());
+                    // text 模式同样收口：BrokenPipe ⇒ 记为优雅退出（B184），由调用方返回 0。
+                    if emit_stdout_bytes(text.as_bytes(), self.program_name) {
+                        self.broken_pipe.store(true, Ordering::Relaxed);
+                    }
                 }
                 if let Some(reasoning) = payload.reasoning_content.as_deref() {
                     eprintln!("\x1b[2m[thinking] {reasoning}\x1b[0m");
@@ -563,9 +654,12 @@ impl TurnEventSink for AcpTextSink {
 }
 
 /// `ponycli acp --help` 的用法段（冻结拼写：`--agent` / `--list` / `--resume` 等）。
-fn print_acp_usage() {
+fn print_acp_usage(program_name: &str) {
     println!("\x1b[1;32m=== Pony Agent CLI — ACP agent host mode ===\x1b[0m");
-    println!("Usage: ponycli acp [OPTIONS]");
+    println!(
+        "Usage: {prog} acp [OPTIONS]",
+        prog = program_label(program_name)
+    );
     println!();
     println!("Options:");
     println!("  --agent <id>               ACP agent id from the acp-agents.json list (opencode | antigravity | ...)");

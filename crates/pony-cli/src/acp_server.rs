@@ -1022,13 +1022,14 @@ fn format_acp_recv(
 }
 
 /// 若首参数为 `acp-server`，接管执行双向 stdio JSON-RPC 2.0 ACP Server 并返回退出码。
+///
+/// `argv` 为含 argv[0] 的完整注入参数（契约 C3：不直读进程 argv）。
 #[must_use]
-pub fn run_acp_server_subcommand_if_requested() -> Option<i32> {
-    let argv: Vec<String> = std::env::args().collect();
+pub fn run_acp_server_subcommand_if_requested(argv: &[String], program_name: &str) -> Option<i32> {
     if argv.get(1).map(String::as_str) != Some("acp-server") {
         return None;
     }
-    Some(run_acp_server_cli(&argv[2..]))
+    Some(run_acp_server_cli(&argv[2..], program_name))
 }
 
 /// 按 `--data-dir` 以稀疏懒装载打开 SQLite 会话库（仅装载轻量索引 + 同库 `pending_asks` 持久化存储，避免大库全量 OOM）。
@@ -1040,7 +1041,7 @@ pub fn resolve_session_store(data_dir: Option<&std::path::Path>) -> SessionStore
     }
 }
 
-fn run_acp_server_cli(args: &[String]) -> i32 {
+fn run_acp_server_cli(args: &[String], program_name: &str) -> i32 {
     pony_agent_core::agent::otel::log::set_stderr_output(true);
     let mut workspace: Option<PathBuf> = None;
     let mut data_dir: Option<PathBuf> = None;
@@ -1048,7 +1049,10 @@ fn run_acp_server_cli(args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                eprintln!("Usage: ponycli acp-server [--workspace <dir>] [--data-dir <dir>]");
+                eprintln!(
+                    "Usage: {prog} acp-server [--workspace <dir>] [--data-dir <dir>]",
+                    prog = crate::program_name::program_label(program_name)
+                );
                 return 0;
             }
             "--workspace" => {

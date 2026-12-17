@@ -38,6 +38,14 @@ impl Default for ServeCliArgs {
 }
 
 pub fn parse_serve_cli_args(args: &[String]) -> Result<ServeCliArgs, String> {
+    parse_serve_cli_args_with_program(args, crate::program_name::LEGACY_PROGRAM_NAME)
+}
+
+/// 同 [`parse_serve_cli_args`]，但错误文案中的程序名标签按入口渲染（契约 C4）。
+fn parse_serve_cli_args_with_program(
+    args: &[String],
+    program_name: &str,
+) -> Result<ServeCliArgs, String> {
     let mut parsed = ServeCliArgs::default();
     let mut i = 0;
     while i < args.len() {
@@ -90,30 +98,35 @@ pub fn parse_serve_cli_args(args: &[String]) -> Result<ServeCliArgs, String> {
                 i += 2;
             }
             other => {
-                return Err(format!("unknown flag for `ponycli serve`: `{other}`"));
+                return Err(format!(
+                    "unknown flag for `{prog} serve`: `{other}`",
+                    prog = crate::program_name::program_label(program_name)
+                ));
             }
         }
     }
     Ok(parsed)
 }
 
-fn print_serve_help() {
+fn print_serve_help(program_name: &str) {
     eprintln!(
-        "Usage: ponycli serve [--host <ip>] [--port <port>] [--token <secret>] [--workspace <dir>] [--data-dir <dir>]\n\
+        "Usage: {prog} serve [--host <ip>] [--port <port>] [--token <secret>] [--workspace <dir>] [--data-dir <dir>]\n\
          \n\
          Starts the Pony Agent HTTP/SSE control plane server.\n\
-         Non-loopback bind addresses require --token or PONY_SERVE_TOKEN."
+         Non-loopback bind addresses require --token or PONY_SERVE_TOKEN.",
+        prog = crate::program_name::program_label(program_name)
     );
 }
 
 /// 若首参数为 `serve`，接管执行并返回退出码；否则返回 `None`。
+///
+/// `argv` 为含 argv[0] 的完整注入参数（契约 C3：不直读进程 argv）。
 #[must_use]
-pub fn run_serve_subcommand_if_requested() -> Option<i32> {
-    let argv: Vec<String> = std::env::args().collect();
+pub fn run_serve_subcommand_if_requested(argv: &[String], program_name: &str) -> Option<i32> {
     if argv.get(1).map(String::as_str) != Some("serve") {
         return None;
     }
-    Some(run_serve_mode(&argv[2..]))
+    Some(run_serve_mode(&argv[2..], program_name))
 }
 
 /// 按 `--data-dir` 以稀疏懒装载打开 SQLite 会话库（仅装载轻量索引 + 同库 `pending_asks` 持久化存储，避免大库全量 OOM）。
@@ -146,17 +159,17 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
-fn run_serve_mode(args: &[String]) -> i32 {
-    let parsed = match parse_serve_cli_args(args) {
+fn run_serve_mode(args: &[String], program_name: &str) -> i32 {
+    let parsed = match parse_serve_cli_args_with_program(args, program_name) {
         Ok(v) => v,
         Err(err) => {
             eprintln!("[pony-serve] usage error: {err}");
-            print_serve_help();
+            print_serve_help(program_name);
             return 2;
         }
     };
     if parsed.help_requested {
-        print_serve_help();
+        print_serve_help(program_name);
         return 0;
     }
 

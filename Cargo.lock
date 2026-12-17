@@ -3996,6 +3996,7 @@ dependencies = [
  "libc",
  "mimalloc",
  "pony-agent-core",
+ "pony-cli",
  "pony-test-support",
  "ratatui",
  "regex",
