@@ -111,30 +111,56 @@ pub fn is_ci_env() -> bool {
     })
 }
 
-/// 根据 CLI 参数与调用模式构造运行时 `ExecutionPolicy`。
+/// Wave 4a：按 `CliInvocationMode` 与 `--permission-mode` 三档映射表选择标准 `Recipe` 与 `ExecutionPolicy`。
 ///
-/// - `Headless` / `InteractiveRepl` 统一注入 `HostInteraction::NonInteractive`；
-/// - `text` 模式未显式传 `--permission-mode` 时保持历史兼容（`WorkspaceWrite`）；
-/// - 显式传 `--permission-mode` 或机读模式（`json`/`jsonl`/`sse`）按解析出的 `PermissionProfile` 收紧。
+/// - `Server` ⇒ `Recipe::interactive_full()`（`HostInteraction::Interactive`）；
+/// - `Headless` / `InteractiveRepl` ⇒ `HostInteraction::NonInteractive`：
+///   - `ReadOnly`（`read-only` / `read_only` / `deny`，以及 `json`/`jsonl`/`sse` 默认）⇒ `Recipe::headless_readonly()`；
+///   - `WorkspaceWrite`（`workspace-write` / `workspace_write`，以及 `text` 默认）⇒ `Recipe::headless_workspace_write()`；
+///   - `FullAccess`（`full-access` / `full_access`）⇒ `Recipe::headless_workspace_write()` 并覆写 `profile = PermissionProfile::FullAccess`（放开 `allows_external_read()`）。
 #[must_use]
-pub fn build_cli_execution_policy(args: &CliArgs, mode: CliInvocationMode) -> ExecutionPolicy {
+pub fn select_cli_recipe_and_policy(
+    args: &CliArgs,
+    mode: CliInvocationMode,
+) -> (pony_agent_core::agent::recipes::Recipe, ExecutionPolicy) {
     let profile = if args.permission_mode_explicit || args.output_format != OutputFormat::Text {
         args.permission_mode
     } else {
         PermissionProfile::WorkspaceWrite
     };
 
-    ExecutionPolicy {
+    let recipe = match mode {
+        CliInvocationMode::Server => pony_agent_core::agent::recipes::Recipe::interactive_full(),
+        CliInvocationMode::Headless | CliInvocationMode::InteractiveRepl => match profile {
+            PermissionProfile::ReadOnly => {
+                pony_agent_core::agent::recipes::Recipe::headless_readonly()
+            }
+            PermissionProfile::WorkspaceWrite | PermissionProfile::FullAccess => {
+                pony_agent_core::agent::recipes::Recipe::headless_workspace_write()
+            }
+        },
+    };
+
+    let policy = ExecutionPolicy {
         interaction: mode.host_interaction(),
         profile,
-        allowed_tools: None,
-        disallowed_tools: Vec::new(),
-        allow_global_skill_symlink_escape: false,
+        allowed_tools: args.allowed_tools.clone(),
+        disallowed_tools: args.disallowed_tools.clone(),
+        allow_global_skill_symlink_escape: recipe.base_policy.allow_global_skill_symlink_escape,
         budget: ExecutionBudget {
+            max_tool_hops: args.max_tool_hops,
             timeout_secs: args.timeout_secs,
             ..ExecutionBudget::default()
         },
-    }
+    };
+
+    (recipe, policy)
+}
+
+/// 根据 CLI 参数与调用模式构造运行时 `ExecutionPolicy`（委托至 [`select_cli_recipe_and_policy`]）。
+#[must_use]
+pub fn build_cli_execution_policy(args: &CliArgs, mode: CliInvocationMode) -> ExecutionPolicy {
+    select_cli_recipe_and_policy(args, mode).1
 }
 
 /// 读取非终端 stdin 管道内容（仅在 `CliInvocationMode::should_read_piped_stdin(args)` 为 `true` 时调用）。

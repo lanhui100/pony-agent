@@ -21,7 +21,7 @@ use pony_agent_core::agent::control_plane::{
 };
 use pony_agent_core::agent::graph::GraphRunStore;
 use pony_agent_core::agent::headless::{
-    self, ExitCode, HeadlessOptions, HeadlessOutcome, OutputFormat, PermissionMode, ResultEnvelope,
+    self, ExitCode, HeadlessOptions, HeadlessOutcome, OutputFormat, ResultEnvelope,
     ToolCallSummary, TurnStatus, UsageSummary, RESULT_ENVELOPE_SCHEMA,
 };
 use pony_agent_core::agent::runtime::{
@@ -762,15 +762,6 @@ fn run_single_turn(
     }
 
     let authorization = effective_authorization_mode(args, options);
-    // 裁定 B5（v5 收窄）：只有用户**显式**指定了非 read_only 档位时才外显已知局限 ——
-    // text 模式默认传 `None`（向后兼容），为它刷 WARN 会误导；jsonl/sse 默认 read_only，
-    // 也不该刷屏。禁止静默的是「显式声明了未生效的收紧档位」这一种情况。
-    if args.permission_mode_explicit && args.permission_mode == PermissionMode::WorkspaceWrite {
-        let mode = args.permission_mode.tool_authorization_mode();
-        eprintln!(
-            "WARN permission-mode={mode}: workspace_write 与「不传」在运行时限内判定等价（已知局限，见 PA-167）"
-        );
-    }
 
     let cmd = StartTurnStreamCommand {
         turn_id: turn_id.clone(),
@@ -1049,13 +1040,14 @@ fn build_control_plane(
         )
     };
 
-    let execution_policy =
-        pony_cli::invocation_mode::build_cli_execution_policy(args, invocation_mode);
+    let (recipe, execution_policy) =
+        pony_cli::invocation_mode::select_cli_recipe_and_policy(args, invocation_mode);
     let runtime_builder = AgentRuntimeBuilder::new()
         .session_store(session_store)
         .provider_resolver(Box::new(resolver))
         .workspace_root(args.workspace.clone())
-        .execution_policy(execution_policy);
+        .recipe_with_policy(recipe, execution_policy)
+        .expect("standard ponycli recipe assembly must succeed");
 
     let control_plane = HostControlPlaneBuilder::new()
         .runtime_builder(runtime_builder)
@@ -1256,36 +1248,31 @@ fn print_usage_headless_section(format: OutputFormat) {
         format,
         "                             Default is MODE-DEPENDENT:"
     );
-    human!(format, "                               text      : NOT passed (None) — unrestricted, byte-compatible baseline");
+    human!(format, "                               text           : workspace-write (headless_workspace_write, NonInteractive)");
     human!(
         format,
-        "                               json/jsonl/sse : deny (read_only) — fail-closed"
+        "                               json/jsonl/sse : deny (read-only / headless_readonly) — fail-closed"
     );
+    human!(format, "  --non-interactive          Force headless non-interactive mode (no REPL, prompts, or TTY pickers)");
+    human!(format, "  --allowed-tools <csv>      Allowlist of exact tool names (comma-separated, repeatable; no wildcards)");
+    human!(format, "  --disallowed-tools <csv>   Denylist of exact tool names (comma-separated, repeatable; no wildcards)");
+    human!(format, "  --max-tool-hops <n>        Cap per-turn tool hops (1..=1000)");
     human!(format, "  --timeout-secs <n>         Bound the turn (0..=86400); expiry exits with code 7 (Timeout)");
     human!(format, "                             jsonl/sse: a `headless:timeout` marker line is emitted on expiry");
     human!(format, "  -h, --help                 Show this help");
     human!(format, "");
     human!(
         format,
-        "Machine-readable modes (json / jsonl / sse) require -p or piped stdin — no interactive REPL"
+        "Machine-readable modes (json / jsonl / sse) and --non-interactive require -p or piped stdin"
     );
-    human!(format, "(without either, the CLI exits 2 Usage).");
-    human!(format, "");
+    human!(format, "(without either, the CLI exits 2 Usage instead of entering interactive REPL).");
     human!(
         format,
-        "\x1b[33mKnown limitation (PA-167):\x1b[0m `workspace-write` / `full-access` are declared"
-    );
-    human!(
-        format,
-        "permission tiers that the host currently decides exactly like \"not passed\" — only"
+        "Permission tiers are enforced via Recipe + ExecutionPolicy: read-only/deny (headless_readonly),"
     );
     human!(
         format,
-        "`deny` (read_only) has an enforced branch. A WARN is printed to stderr only when one of"
-    );
-    human!(
-        format,
-        "the two non-enforcing tiers is passed EXPLICITLY (text mode default passes None)."
+        "workspace-write (headless_workspace_write), full-access (workspace write + external read)."
     );
     human!(format, "");
 }
@@ -2393,6 +2380,13 @@ fn reject_machine_readable_repl(format: OutputFormat, result_json_path: Option<&
     finish(exit_code, observability);
 }
 
+fn reject_non_interactive_repl(format: OutputFormat, result_json_path: Option<&Path>, observability: ObservabilityBootstrap) -> ! {
+    let msg = "--non-interactive requires -p <prompt> or piped stdin; interactive REPL is disabled (Usage, exit 2)";
+    let exit_code = emit_early_json_failure(format, ExitCode::Usage, msg, result_json_path, &OUTPUT_DEAD, mark_output_dead);
+    eprintln!("[pony-headless] {msg}");
+    finish(exit_code, observability);
+}
+
 fn install_early_observability(
     raw_args: &[String],
     parsed: &Result<CliArgs, String>,
@@ -2456,7 +2450,7 @@ fn main() {
     };
     let format = options.output_format;
 
-    let invocation_mode = pony_cli::invocation_mode::CliInvocationMode::detect_from_process(&args, false);
+    let invocation_mode = pony_cli::invocation_mode::CliInvocationMode::detect_from_process(&args, args.non_interactive);
     if let Err(err) = validate_and_print_startup_banner(&mut args, format, invocation_mode) {
         match err {
             StartupError::Usage(msg) => {
@@ -2512,6 +2506,9 @@ fn main() {
 
     if format != OutputFormat::Text {
         reject_machine_readable_repl(format, options.result_json_path.as_deref(), observability);
+    }
+    if args.non_interactive {
+        reject_non_interactive_repl(format, options.result_json_path.as_deref(), observability);
     }
 
     human!(

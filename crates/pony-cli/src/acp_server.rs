@@ -1075,7 +1075,10 @@ fn run_acp_server_cli(args: &[String]) -> i32 {
     }
 
     let store = resolve_session_store(data_dir.as_deref());
-    let mut builder = AgentRuntimeBuilder::new().session_store(store);
+    let mut builder = AgentRuntimeBuilder::new()
+        .session_store(store)
+        .recipe(pony_agent_core::agent::recipes::Recipe::interactive_full())
+        .expect("interactive_full recipe assembly must succeed");
     if let Some(ws) = workspace {
         builder = builder.workspace_root(ws);
     }

@@ -61,6 +61,8 @@ impl SlashCommand {
 
 /// `--timeout-secs` 上限（24h）。超出即用法错误（exit 2）：无上限的预算不可兑现。
 pub const MAX_TIMEOUT_SECS: u64 = 86_400;
+/// `--max-tool-hops` CLI 上限（1000，位于核心 `pony_agent_core::agent::runtime::limits::MAX_ALLOWED_TOOL_HOPS_PER_TURN` (4096) 上限之内）。
+pub const MAX_CLI_TOOL_HOPS: usize = 1_000;
 
 #[derive(Debug, Clone)]
 #[expect(clippy::struct_excessive_bools, reason = "CLI 参数结构体承载多个独立布尔开关与显式传参标记")]
@@ -92,6 +94,14 @@ pub struct CliArgs {
     pub permission_mode_explicit: bool,
     /// 契约 C5：有界执行预算（秒）；`None` ⇒ 无界。
     pub timeout_secs: Option<u64>,
+    /// Wave 4a：`--non-interactive` 显式强制进入无头非交互模式。
+    pub non_interactive: bool,
+    /// Wave 4a：`--allowed-tools` 工具白名单（逗号分隔或重复传入）；`None` 表示不收窄白名单。
+    pub allowed_tools: Option<Vec<pony_protocol::execution_policy::ToolSpecPattern>>,
+    /// Wave 4a：`--disallowed-tools` 工具黑名单（逗号分隔或重复传入，优先生效）。
+    pub disallowed_tools: Vec<pony_protocol::execution_policy::ToolSpecPattern>,
+    /// Wave 4a：`--max-tool-hops` 单轮最大工具调用跳数上限（映射到 `ExecutionBudget.max_tool_hops`）。
+    pub max_tool_hops: Option<usize>,
     /// Harness 模式显式覆盖（`--harness-mode standard|minimal` 或 `--minimal`）；`None` 沿用会话/全局设置。
     pub harness_mode: Option<pony_protocol::harness_mode::HarnessMode>,
     /// `-v` / `--verbose`：展开完整工具输出并将诊断日志输出到 stderr。
@@ -135,6 +145,10 @@ impl Default for CliArgs {
             permission_mode: headless_defaults.permission_mode,
             permission_mode_explicit: false,
             timeout_secs: headless_defaults.timeout_secs,
+            non_interactive: false,
+            allowed_tools: None,
+            disallowed_tools: Vec::new(),
+            max_tool_hops: None,
             harness_mode: None,
             verbose: std::env::var("PONY_CLI_VERBOSE")
                 .ok()
@@ -234,35 +248,13 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
                 }
                 config.result_json_path = Some(PathBuf::from(&args[idx]));
             }
-            "--permission-mode" => {
-                idx += 1;
-                if idx >= args.len() {
-                    return Err(
-                        "--permission-mode requires a value (deny|workspace-write|full-access)"
-                            .to_string(),
-                    );
-                }
-                config.permission_mode = PermissionMode::from_str(&args[idx])?;
-                config.permission_mode_explicit = true;
-            }
-            "--timeout-secs" => {
-                idx += 1;
-                if idx >= args.len() {
-                    return Err("--timeout-secs requires a whole number of seconds".to_string());
-                }
-                let raw = &args[idx];
-                let secs = raw.parse::<u64>().map_err(|_| {
-                    format!(
-                        "invalid value `{raw}` for --timeout-secs: expected a whole number of seconds"
-                    )
-                })?;
-                // v5 B-ADV7：无上限的“有界”预算形同虚设（可填 u64::MAX 让 exit 7 永不发生）。
-                if secs > MAX_TIMEOUT_SECS {
-                    return Err(format!(
-                        "--timeout-secs {secs} 超出上限 {MAX_TIMEOUT_SECS}s（24h）；请给出真实可兑现的预算"
-                    ));
-                }
-                config.timeout_secs = Some(secs);
+            "--permission-mode"
+            | "--timeout-secs"
+            | "--non-interactive"
+            | "--allowed-tools"
+            | "--disallowed-tools"
+            | "--max-tool-hops" => {
+                parse_policy_and_budget_flag(args, &mut idx, &mut config)?;
             }
             "--harness-mode" => {
                 idx += 1;
@@ -423,6 +415,122 @@ pub fn execute_models_command(
             Ok(vec![model_window_report(&entry)])
         }
     }
+}
+
+
+
+fn parse_policy_and_budget_flag(
+    args: &[String],
+    idx: &mut usize,
+    config: &mut CliArgs,
+) -> Result<(), String> {
+    match args[*idx].as_str() {
+        "--permission-mode" => {
+            *idx += 1;
+            if *idx >= args.len() {
+                return Err(
+                    "--permission-mode requires a value (read-only|deny|workspace-write|full-access)"
+                        .to_string(),
+                );
+            }
+            config.permission_mode = PermissionMode::from_str(&args[*idx])?;
+            config.permission_mode_explicit = true;
+        }
+        "--timeout-secs" => {
+            *idx += 1;
+            if *idx >= args.len() {
+                return Err("--timeout-secs requires a whole number of seconds".to_string());
+            }
+            let raw = &args[*idx];
+            let secs = raw.parse::<u64>().map_err(|_| {
+                format!(
+                    "invalid value `{raw}` for --timeout-secs: expected a whole number of seconds"
+                )
+            })?;
+            // v5 B-ADV7：无上限的“有界”预算形同虚设（可填 u64::MAX 让 exit 7 永不发生）。
+            if secs > MAX_TIMEOUT_SECS {
+                return Err(format!(
+                    "--timeout-secs {secs} 超出上限 {MAX_TIMEOUT_SECS}s（24h）；请给出真实可兑现的预算"
+                ));
+            }
+            config.timeout_secs = Some(secs);
+        }
+        "--non-interactive" => {
+            config.non_interactive = true;
+        }
+        "--allowed-tools" => {
+            *idx += 1;
+            if *idx >= args.len() {
+                return Err(
+                    "--allowed-tools requires a comma-separated list of tool names".to_string(),
+                );
+            }
+            let parsed = parse_tool_spec_patterns("--allowed-tools", &args[*idx])?;
+            config
+                .allowed_tools
+                .get_or_insert_with(Vec::new)
+                .extend(parsed);
+        }
+        "--disallowed-tools" => {
+            *idx += 1;
+            if *idx >= args.len() {
+                return Err(
+                    "--disallowed-tools requires a comma-separated list of tool names".to_string(),
+                );
+            }
+            let parsed = parse_tool_spec_patterns("--disallowed-tools", &args[*idx])?;
+            config.disallowed_tools.extend(parsed);
+        }
+        "--max-tool-hops" => {
+            *idx += 1;
+            if *idx >= args.len() {
+                return Err(
+                    "--max-tool-hops requires a positive integer (1..=1000)".to_string(),
+                );
+            }
+            let raw = &args[*idx];
+            let hops = raw.parse::<usize>().map_err(|_| {
+                format!(
+                    "invalid value `{raw}` for --max-tool-hops: expected a positive integer (1..={MAX_CLI_TOOL_HOPS})"
+                )
+            })?;
+            if hops == 0 || hops > MAX_CLI_TOOL_HOPS {
+                return Err(format!(
+                    "--max-tool-hops {hops} out of range: expected 1..={MAX_CLI_TOOL_HOPS}"
+                ));
+            }
+            config.max_tool_hops = Some(hops);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn parse_tool_spec_patterns(
+    flag: &str,
+    raw: &str,
+) -> Result<Vec<pony_protocol::execution_policy::ToolSpecPattern>, String> {
+    let mut items = Vec::new();
+    for segment in raw.split(',') {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            return Err(format!(
+                "{flag} contains an empty tool name in `{raw}`: pass comma-separated exact tool names"
+            ));
+        }
+        if trimmed.contains('*') || trimmed.contains('?') {
+            return Err(format!(
+                "{flag} does not support wildcard/glob patterns (`{trimmed}`); pass exact tool names"
+            ));
+        }
+        items.push(pony_protocol::execution_policy::ToolSpecPattern::tool_name(
+            trimmed,
+        ));
+    }
+    if items.is_empty() {
+        return Err(format!("{flag} requires at least one non-empty tool name"));
+    }
+    Ok(items)
 }
 
 #[cfg(test)]

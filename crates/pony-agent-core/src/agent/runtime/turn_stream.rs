@@ -130,7 +130,7 @@ impl AgentRuntime {
                 let current_tool_call: ToolCall = $tool_call.clone();
                 // hop 限额仍按**调用**计数：批内任一调用将越过上限即硬停，与批间同口径
                 // （不因批而放宽；批长 1 时该闸恒被批间闸先命中，行为不变）。
-                if completed_hops >= max_tool_hops_per_turn() {
+                if completed_hops >= self.effective_max_tool_hops() {
                     self.fail_stream_turn_gated_dispatch(
                         sink,
                         control,
@@ -146,7 +146,7 @@ impl AgentRuntime {
                         first_token_latency.get(),
                         Some(turn_started_at.elapsed().as_millis() as u64),
                         completed_hops,
-                        build_tool_hop_limit_error(max_tool_hops_per_turn()),
+                        build_tool_hop_limit_error(self.effective_max_tool_hops()),
                         Some(accumulated_turn_text.clone()),
                         native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records),
                     );
@@ -1191,7 +1191,7 @@ impl AgentRuntime {
                         recovery.response.fallback_reason.clone(),
                     );
                     response = recovery.response;
-                } else if completed_hops >= max_tool_hops_per_turn() {
+                } else if completed_hops >= self.effective_max_tool_hops() {
                     self.fail_stream_turn_gated_dispatch(
                         sink,
                         control,
@@ -1207,7 +1207,7 @@ impl AgentRuntime {
                         first_token_latency.get(),
                         Some(turn_started_at.elapsed().as_millis() as u64),
                         completed_hops,
-                        build_tool_hop_limit_error(max_tool_hops_per_turn()),
+                        build_tool_hop_limit_error(self.effective_max_tool_hops()),
                         // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
                         Some(accumulated_turn_text.clone()),
                         native_transcript_for_failed_turn(

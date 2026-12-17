@@ -1744,3 +1744,14 @@ note: >-
       `tui_six_fixes_acceptance` 跨提供商 `Ctrl+D`/`Enter`/`Preferred` 钳位回归）及前端 `provider-tier.spec.ts` /
       `ProviderConfigPage.spec.ts`。
   提交信息须带 [decl-change-approved]。
+  【归属登记（2026-12-16）｜ponycli 可组合能力重构 Wave 4a（5 配方组合根、三档 --permission-mode 与新 CLI 标志）】
+  一行结论：四维归属不变，metrics / logs 维持结构性 N-A —— 本次在 `crates/pony-cli/` 接入 5 标准 `Recipe`
+  组合根（`headless_readonly` / `headless_workspace_write` / `interactive_full`）及 `--non-interactive` /
+  `--allowed-tools` / `--disallowed-tools` / `--max-tool-hops` 参数，并在 `pony-agent-core` 运行时落实
+  `ExecutionPolicy.budget.max_tool_hops` 单调上限；不新增网络出口、后台线程或新遥测收口点。
+  (1) 变更面：`crates/pony-cli/src/{lib.rs, invocation_mode.rs, main.rs, serve_cli.rs, acp_server.rs}`、
+      `crates/pony-agent-core/src/agent/runtime/{mod.rs, turn_stream.rs, turn_sync.rs, turn_persist.rs}`；
+      REPL 归入 `HostInteraction::NonInteractive`，显式收口移除 `AskUser` / `PlanMode` / `AcpDelegate`。
+  (2) 行为门落在测试层：`crates/pony-cli/tests/wave4a_recipes_and_cli_flags_contract.rs`、`cli_acceptance.rs`、
+      `ponycli_e2e_regression_test.rs` 与 `wave1b_invocation_mode_contract.rs`。
+  提交信息须带 [decl-change-approved]。

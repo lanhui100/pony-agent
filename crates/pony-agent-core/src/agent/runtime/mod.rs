@@ -241,6 +241,20 @@ impl AgentRuntime {
         self.assembled_capabilities.as_ref()
     }
 
+    /// Wave 4a：结合 `ExecutionPolicy.budget.max_tool_hops` 与进程环境上限计算生效的 tool hop 上限（单调取小）。
+    #[must_use]
+    pub(super) fn effective_max_tool_hops(&self) -> usize {
+        let env_cap = max_tool_hops_per_turn();
+        match self
+            .execution_policy
+            .as_ref()
+            .and_then(|policy| policy.budget.max_tool_hops)
+        {
+            Some(policy_cap) => env_cap.min(policy_cap),
+            None => env_cap,
+        }
+    }
+
     /// 当前 workspace root（PA-078 宿主 `get_workspace_root` 读取）。
 
     pub fn workspace_root(&self) -> Option<&str> {
@@ -821,5 +835,55 @@ impl Drop for ObservedDispatchTurnKindsGuard {
         OBSERVED_DISPATCH_TURN_KINDS.with(|slot| {
             *slot.borrow_mut() = None;
         });
+    }
+}
+
+#[cfg(test)]
+mod effective_hop_budget_tests {
+    use super::*;
+    use pony_protocol::execution_policy::{ExecutionBudget, ExecutionPolicy};
+
+    #[test]
+    fn effective_max_tool_hops_is_monotonically_narrowed_including_zero() {
+        let env_cap = max_tool_hops_per_turn();
+
+        let default_rt = AgentRuntimeBuilder::new().build();
+        assert_eq!(default_rt.effective_max_tool_hops(), env_cap);
+
+        let zero_policy = ExecutionPolicy {
+            budget: ExecutionBudget {
+                max_tool_hops: Some(0),
+                ..ExecutionBudget::default()
+            },
+            ..ExecutionPolicy::default()
+        };
+        let zero_rt = AgentRuntimeBuilder::new()
+            .execution_policy(zero_policy)
+            .build();
+        assert_eq!(zero_rt.effective_max_tool_hops(), 0);
+
+        let smaller_policy = ExecutionPolicy {
+            budget: ExecutionBudget {
+                max_tool_hops: Some(8),
+                ..ExecutionBudget::default()
+            },
+            ..ExecutionPolicy::default()
+        };
+        let smaller_rt = AgentRuntimeBuilder::new()
+            .execution_policy(smaller_policy)
+            .build();
+        assert_eq!(smaller_rt.effective_max_tool_hops(), env_cap.min(8));
+
+        let huge_policy = ExecutionPolicy {
+            budget: ExecutionBudget {
+                max_tool_hops: Some(usize::MAX),
+                ..ExecutionBudget::default()
+            },
+            ..ExecutionPolicy::default()
+        };
+        let huge_rt = AgentRuntimeBuilder::new()
+            .execution_policy(huge_policy)
+            .build();
+        assert_eq!(huge_rt.effective_max_tool_hops(), env_cap);
     }
 }

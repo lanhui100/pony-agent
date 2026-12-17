@@ -233,7 +233,7 @@ finally:
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("PONY_API_KEY")
-        .env_remove("PONY_GATEWAY_URL")
+        .env_remove("PONYLLM_GATEWAY_URL")
         .env_remove("CI")
         .output()
         .expect("run python3 pty harness");

@@ -326,6 +326,7 @@ pub fn update_execution_checkpoint(
     phase: &str,
     provider_meta: Option<&super::ProviderEventMeta>,
     completed_hops: usize,
+    max_hops: usize,
     active_tool_name: Option<&str>,
     trace_steps: &[TurnTraceStep],
     tool_activities: &[TurnToolActivity],
@@ -338,7 +339,7 @@ pub fn update_execution_checkpoint(
     control.update(turn_id, |checkpoint| {
         checkpoint.phase = phase.to_string();
         checkpoint.completed_hops = completed_hops;
-        checkpoint.max_hops = super::max_tool_hops_per_turn();
+        checkpoint.max_hops = max_hops;
         checkpoint.active_tool_name = active_tool_name.map(str::to_string);
         checkpoint.trace_steps = trace_steps.to_vec();
         checkpoint.tool_activities = tool_activities.to_vec();
