@@ -25,12 +25,18 @@
       "members": [
         "P1:B1797495316281"
       ],
-      "status": "ready_for_red",
-      "red_commit": null,
+      "status": "in_progress",
+      "red_commit": "7d2a981c",
       "green_commit": null,
       "contract_matrix": ".dev-team/contract-matrix-single-binary-pony.md",
       "protocol_commit": "adb45b44",
-      "plan_reviewed": true
+      "plan_reviewed": true,
+      "red_gate": {
+        "functional_tests": "crates/pony-tui/tests/single_binary_entry.rs (13)",
+        "adversarial_tests": "crates/pony-tui/tests/single_binary_entry_adversarial.rs (8)",
+        "cli_lib_test": "crates/pony-cli/tests/entry_lib_contract.rs (1)",
+        "red_evidence": "entry exit 101 (8 failed/5 passed); adversarial exit 101 (0/8); entry_lib exit 101 (0/1)"
+      }
     },
     "wave-p2": {
       "members": [
