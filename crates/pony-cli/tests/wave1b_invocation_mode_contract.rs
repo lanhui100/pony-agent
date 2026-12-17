@@ -209,6 +209,12 @@ try:
             chunks.append(data)
         except OSError:
             break
+    remaining = max(0.0, deadline - time.monotonic())
+    if proc.poll() is None and remaining > 0:
+        try:
+            proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            pass
     if proc.poll() is None:
         proc.kill()
         proc.wait()
