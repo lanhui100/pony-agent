@@ -101,6 +101,7 @@ mod builder;
 mod limits;
 mod otel_bridge;
 mod planner_patches;
+mod step_events;
 mod stream_support;
 mod tool_recovery;
 mod trace_timeline;

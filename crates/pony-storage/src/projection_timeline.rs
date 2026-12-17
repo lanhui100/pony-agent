@@ -232,6 +232,7 @@ mod tests {
                 turn_id: "t1".to_string(),
                 text: "旧问题".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
             TurnEvent::AssistantMessage {
                 turn_id: "t1".to_string(),
@@ -240,11 +241,15 @@ mod tests {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
             TurnEvent::UserMessage {
                 turn_id: "t2".to_string(),
                 text: "保留问题".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
             TurnEvent::HistorySquash {
                 // 1-based seq: t1 user=1, t1 assistant=2, t2 user=3
@@ -258,6 +263,9 @@ mod tests {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
         ]);
 
@@ -295,6 +303,7 @@ mod tests {
                     turn_id: "t1".to_string(),
                     text: "u1".to_string(),
                     attachments: Vec::new(),
+                    role: None,
                 },
             ),
             (
@@ -306,6 +315,9 @@ mod tests {
                     reasoning_content: None,
                     usage: None,
                     chunk_missing: None,
+                    tool_calls: Vec::new(),
+                    interrupted: None,
+                    protocol_replay_state: None,
                 },
             ),
             (
@@ -314,6 +326,7 @@ mod tests {
                     turn_id: "t2".to_string(),
                     text: "u2".to_string(),
                     attachments: Vec::new(),
+                    role: None,
                 },
             ),
             (
@@ -325,6 +338,9 @@ mod tests {
                     reasoning_content: None,
                     usage: None,
                     chunk_missing: None,
+                    tool_calls: Vec::new(),
+                    interrupted: None,
+                    protocol_replay_state: None,
                 },
             ),
             // 第一次压缩：压缩 [u1, a1]，保留 [u2, a2] ⇒ S1 seq = 5 > u2 seq = 3
@@ -372,6 +388,7 @@ mod tests {
                     turn_id: "t1".to_string(),
                     text: "u1".to_string(),
                     attachments: Vec::new(),
+                    role: None,
                 },
             ),
             (
@@ -383,6 +400,9 @@ mod tests {
                     reasoning_content: None,
                     usage: None,
                     chunk_missing: None,
+                    tool_calls: Vec::new(),
+                    interrupted: None,
+                    protocol_replay_state: None,
                 },
             ),
             (
@@ -391,6 +411,7 @@ mod tests {
                     turn_id: "t2".to_string(),
                     text: "u2".to_string(),
                     attachments: Vec::new(),
+                    role: None,
                 },
             ),
             (
@@ -402,6 +423,9 @@ mod tests {
                     reasoning_content: None,
                     usage: None,
                     chunk_missing: None,
+                    tool_calls: Vec::new(),
+                    interrupted: None,
+                    protocol_replay_state: None,
                 },
             ),
             (
@@ -441,6 +465,7 @@ mod tests {
                 turn_id: "t1".to_string(),
                 text: "第一问".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
             TurnEvent::AssistantMessage {
                 turn_id: "t1".to_string(),
@@ -449,6 +474,9 @@ mod tests {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
             TurnEvent::TurnEnd {
                 turn_id: "t1".to_string(),
@@ -466,6 +494,7 @@ mod tests {
                 turn_id: "t2".to_string(),
                 text: "第二问".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
             TurnEvent::AssistantMessage {
                 turn_id: "t2".to_string(),
@@ -474,6 +503,9 @@ mod tests {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
             TurnEvent::HistorySquash {
                 base_seq: 6,

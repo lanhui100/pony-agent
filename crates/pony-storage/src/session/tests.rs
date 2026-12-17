@@ -341,6 +341,7 @@ fn pa095_checkout_version_strictly_increases_with_watermark_no_aba() {
                 turn_id: "t1".into(),
                 text: "第一轮".into(),
                 attachments: Vec::new(),
+                role: None,
             },
             pony_protocol::turn_event::TurnEvent::AssistantMessage {
                 turn_id: "t1".into(),
@@ -349,6 +350,9 @@ fn pa095_checkout_version_strictly_increases_with_watermark_no_aba() {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
         ],
     );
@@ -377,6 +381,7 @@ fn pa095_checkout_version_strictly_increases_with_watermark_no_aba() {
             turn_id: "t2".into(),
             text: "第二轮".into(),
             attachments: Vec::new(),
+            role: None,
         }],
     );
     store.finalize_event_watermark("aba-s", "t2");
@@ -4497,6 +4502,7 @@ fn pa093_turn_events(turn_id: &str, user_text: &str, assistant_text: &str) -> Ve
             turn_id: turn_id.to_string(),
             text: user_text.to_string(),
             attachments: Vec::new(),
+            role: None,
         },
         TurnEvent::AssistantMessage {
             turn_id: turn_id.to_string(),
@@ -4505,6 +4511,9 @@ fn pa093_turn_events(turn_id: &str, user_text: &str, assistant_text: &str) -> Ve
             reasoning_content: None,
             usage: None,
             chunk_missing: None,
+            tool_calls: Vec::new(),
+            interrupted: None,
+            protocol_replay_state: None,
         },
         TurnEvent::TurnEnd {
             turn_id: turn_id.to_string(),
@@ -4801,6 +4810,7 @@ fn pa093_fold_10k_events_stays_under_budget() {
                 turn_id: tid.clone(),
                 text: format!("q{i}"),
                 attachments: Vec::new(),
+                role: None,
             },
         ));
         events.push((
@@ -4812,6 +4822,9 @@ fn pa093_fold_10k_events_stays_under_budget() {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
         ));
         events.push((
@@ -4869,6 +4882,7 @@ fn pa094_trace_and_message_views_same_source() {
                 turn_id: "turn-1".into(),
                 text: "hello".into(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
@@ -4908,6 +4922,7 @@ fn pa094_trace_and_message_views_same_source() {
                 artifacts: None,
                 capability_invocation: None,
                 parent_activity_id: None,
+                recovery_code: None,
             },
         ),
         (
@@ -4946,6 +4961,9 @@ fn pa094_trace_and_message_views_same_source() {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
         ),
         (

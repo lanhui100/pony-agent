@@ -298,6 +298,8 @@ fn read_log_events_from_path(path: &Path) -> Result<Vec<LogEvent>, FoldError> {
 pub struct FoldedTurnEvent {
     /// 事件所属轮次（`TurnEvent::turn_id`；无归属事件为空串）。
     pub turn_id: String,
+    /// 事件所属分支（来自 `FlushEvents.branchId`；旧日志缺省为空串）。
+    pub branch_id: String,
     pub event: TurnEvent,
     pub created_at_ms: u64,
 }
@@ -399,6 +401,7 @@ enum FoldCommand {
     },
     FlushEvents {
         session_id: String,
+        branch_id: String,
         events: Vec<TurnEvent>,
         /// B239：与 `events` 平行的逐事件产生时刻（已按批首时间补齐）。
         event_times_ms: Vec<u64>,
@@ -623,6 +626,11 @@ impl FoldCommand {
                 let events: Vec<TurnEvent> = payload(value, seq, kind, "events")?;
                 Self::FlushEvents {
                     session_id: required_str(value, seq, kind, "sessionId")?.to_string(),
+                    branch_id: value
+                        .get("branchId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                     event_times_ms: decode_event_times(value, &events, event.ts),
                     events,
                 }
@@ -915,6 +923,7 @@ impl Folder {
                 self.deleted = true;
             }
             FoldCommand::FlushEvents {
+                branch_id,
                 events,
                 event_times_ms,
                 ..
@@ -928,6 +937,7 @@ impl Folder {
                     let turn_id = event.turn_id().map(str::to_string).unwrap_or_default();
                     self.event_records.push(FoldedTurnEvent {
                         turn_id,
+                        branch_id: branch_id.clone(),
                         event,
                         created_at_ms,
                     });
@@ -984,6 +994,7 @@ impl Folder {
 
         // 先取走 cursor（`state()` 借 `self` 期间不能再动其它字段）再填会话级水位。
         let cursor = self.cursor.take();
+        let event_records = std::mem::take(&mut self.event_records);
         let state = self.state();
         state.conversation_id = session_id.clone();
         state.history = history;
@@ -997,11 +1008,12 @@ impl Folder {
             state.last_commit_watermark = cursor.event_watermark;
             state.history_cursor = cursor;
         }
+        crate::session::event_projection::apply_folded_event_projections(state, &event_records);
         Ok(FoldedSession {
             state: self.state.take().expect("state initialized above"),
             deleted: self.deleted,
             event_rows: self.event_rows,
-            event_records: self.event_records,
+            event_records,
         })
     }
 }

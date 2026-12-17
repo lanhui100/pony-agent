@@ -93,6 +93,7 @@ fn commit_compaction_appends_replayable_history_squash_event() {
                 turn_id: "t1".to_string(),
                 text: "旧问题".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
@@ -105,6 +106,9 @@ fn commit_compaction_appends_replayable_history_squash_event() {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
         ),
         (
@@ -114,6 +118,7 @@ fn commit_compaction_appends_replayable_history_squash_event() {
                 turn_id: "t2".to_string(),
                 text: "保留问题".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
@@ -126,6 +131,9 @@ fn commit_compaction_appends_replayable_history_squash_event() {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
         ),
     ];
@@ -282,6 +290,7 @@ fn materialize_last_turn_messages_picks_latest_turn() {
             turn_id: "t1".into(),
             text: "第一问".into(),
             attachments: Vec::new(),
+            role: None,
         },
         TurnEvent::AssistantMessage {
             turn_id: "t1".into(),
@@ -290,6 +299,9 @@ fn materialize_last_turn_messages_picks_latest_turn() {
             reasoning_content: None,
             usage: None,
             chunk_missing: None,
+            tool_calls: Vec::new(),
+            interrupted: None,
+            protocol_replay_state: None,
         },
         TurnEvent::TurnEnd {
             turn_id: "t1".into(),
@@ -306,6 +318,7 @@ fn materialize_last_turn_messages_picks_latest_turn() {
             turn_id: "t2".into(),
             text: "第二问".into(),
             attachments: Vec::new(),
+            role: None,
         },
         TurnEvent::AssistantMessage {
             turn_id: "t2".into(),
@@ -314,6 +327,9 @@ fn materialize_last_turn_messages_picks_latest_turn() {
             reasoning_content: Some("推理R".into()),
             usage: None,
             chunk_missing: None,
+            tool_calls: Vec::new(),
+            interrupted: None,
+            protocol_replay_state: None,
         },
     ]);
     let (user, assistant) = materialize_last_turn_messages(&two_turns, 0).expect("materialized");
@@ -334,6 +350,7 @@ fn materialize_last_turn_messages_picks_latest_turn() {
             turn_id: "t3".into(),
             text: "失败问".into(),
             attachments: Vec::new(),
+            role: None,
         },
         TurnEvent::TurnEnd {
             turn_id: "t3".into(),
@@ -388,6 +405,7 @@ fn sqlite_restart_preserves_dual_projection_and_replace_generation() {
                     turn_id: "t1".to_string(),
                     text: "旧问题".to_string(),
                     attachments: Vec::new(),
+                    role: None,
                 },
                 TurnEvent::AssistantMessage {
                     turn_id: "t1".to_string(),
@@ -396,6 +414,9 @@ fn sqlite_restart_preserves_dual_projection_and_replace_generation() {
                     reasoning_content: None,
                     usage: None,
                     chunk_missing: None,
+                    tool_calls: Vec::new(),
+                    interrupted: None,
+                    protocol_replay_state: None,
                 },
             ],
         );
@@ -410,6 +431,7 @@ fn sqlite_restart_preserves_dual_projection_and_replace_generation() {
                     turn_id: "t2".to_string(),
                     text: "保留问题".to_string(),
                     attachments: Vec::new(),
+                    role: None,
                 },
                 TurnEvent::AssistantMessage {
                     turn_id: "t2".to_string(),
@@ -418,6 +440,9 @@ fn sqlite_restart_preserves_dual_projection_and_replace_generation() {
                     reasoning_content: None,
                     usage: None,
                     chunk_missing: None,
+                    tool_calls: Vec::new(),
+                    interrupted: None,
+                    protocol_replay_state: None,
                 },
             ],
         );

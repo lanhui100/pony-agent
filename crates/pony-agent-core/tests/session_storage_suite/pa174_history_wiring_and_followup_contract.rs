@@ -489,6 +489,7 @@ fn p1_history_is_rebuilt_from_turn_events() {
             turn_id: "turn-1".to_string(),
             text: "问题一".to_string(),
             attachments: Vec::new(),
+            role: None,
         },
         TurnEvent::AssistantChunk {
             turn_id: "turn-1".to_string(),
@@ -506,6 +507,7 @@ fn p1_history_is_rebuilt_from_turn_events() {
             artifacts: None,
             capability_invocation: None,
             parent_activity_id: None,
+            recovery_code: None,
         },
         TurnEvent::AssistantMessage {
             turn_id: "turn-1".to_string(),
@@ -514,6 +516,9 @@ fn p1_history_is_rebuilt_from_turn_events() {
             reasoning_content: None,
             usage: None,
             chunk_missing: None,
+            tool_calls: Vec::new(),
+            interrupted: None,
+            protocol_replay_state: None,
         },
         TurnEvent::TurnStart {
             turn_id: "turn-2".to_string(),
@@ -522,11 +527,13 @@ fn p1_history_is_rebuilt_from_turn_events() {
             turn_id: "turn-2".to_string(),
             text: "   ".to_string(),
             attachments: Vec::new(),
+            role: None,
         },
         TurnEvent::UserMessage {
             turn_id: "turn-2".to_string(),
             text: "问题二".to_string(),
             attachments: Vec::new(),
+            role: None,
         },
         TurnEvent::AssistantMessage {
             turn_id: "turn-2".to_string(),
@@ -535,6 +542,9 @@ fn p1_history_is_rebuilt_from_turn_events() {
             reasoning_content: Some("思考".to_string()),
             usage: None,
             chunk_missing: None,
+            tool_calls: Vec::new(),
+            interrupted: None,
+            protocol_replay_state: None,
         },
     ]);
 
@@ -631,6 +641,7 @@ fn p1_rebuilt_history_reaches_request() {
             turn_id: "turn-1".to_string(),
             text: "上一轮问题".to_string(),
             attachments: Vec::new(),
+            role: None,
         },
         TurnEvent::AssistantMessage {
             turn_id: "turn-1".to_string(),
@@ -639,6 +650,9 @@ fn p1_rebuilt_history_reaches_request() {
             reasoning_content: None,
             usage: None,
             chunk_missing: None,
+            tool_calls: Vec::new(),
+            interrupted: None,
+            protocol_replay_state: None,
         },
     ]));
     assert_eq!(

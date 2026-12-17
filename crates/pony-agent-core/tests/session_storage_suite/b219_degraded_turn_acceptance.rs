@@ -105,6 +105,7 @@ fn b219_degraded_turn_has_checkpoint() {
                 turn_id: TURN_ID.to_string(),
                 text: "帮我看一下 8080 端口".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
