@@ -1,0 +1,16 @@
+{
+  "wave": "wave-p1",
+  "task": "B1797495316281",
+  "captured_at": "2026-12-17T08:54:00Z",
+  "branch": "refactor/single-binary-pony",
+  "base_commit": "adb45b44",
+  "regression_cmd": "node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-cli -p pony-tui --no-fail-fast",
+  "exit_code": 0,
+  "tests_run": 1054,
+  "passed": 1054,
+  "failed": 0,
+  "skipped": 0,
+  "summary_line": "Summary [  18.960s] 1054 tests run: 1054 passed, 0 skipped",
+  "evidence": "cargo-lane 包装（load 熔断通过、cgroup 护栏、隔离 PONY_AGENT_DATA_DIR）；Nextest run ID 034fe1c2-ee4b-4f63-8e8e-586dd37e6ad1；13 个测试二进制。",
+  "notes": "首轮在 Protocol 空桩落盘途中执行过一次，外部网络依赖用例 pony-cli::p2_a_http_sse_server::p2_a_serve_cli_lazy_store_direct_turn_hydrates_only_target_session 偶发失败（基线复核：在干净冻结提交 adb45b44 上同命令复跑 1054/1054 全过，以本轮为准）。改动后对照口径：无新增失败；若该用例再失败先单列并复跑确认是否环境性 flaky。"
+}

@@ -2,52 +2,77 @@
   "schema_version": 2,
   "verdict": "PASS",
   "audited_scopes": [
-    ".dev-team/design-skill-invocation.md",
-    ".dev-team/review-plan-v1.json",
-    ".dev-team/contract-matrix-skill-invocation.md",
-    "crates/pony-tools/src/workspace_hotloader.rs",
-    "crates/pony-tools/src/system_prompt_template.rs",
-    "crates/pony-agent-core/src/agent/context.rs",
-    "crates/pony-agent-core/src/agent/turn_prompt_content.rs",
-    "crates/pony-agent-core/src/agent/orchestration.rs",
-    "crates/pony-agent-core/src/agent/runtime/turn_prep.rs",
-    "crates/pony-tui/src/tui/event_loop/slash_dispatch.rs"
+    ".dev-team/contract-matrix-single-binary-pony.md",
+    ".agents/notes/implemented/architecture/2026-12-17-single-binary-pony-entry-and-staged-retirement.md",
+    "docs/architecture/system-design.md",
+    "crates/pony-cli/src/entry.rs",
+    "crates/pony-cli/src/lib.rs",
+    "crates/pony-cli/src/main.rs",
+    "crates/pony-tui/src/tui/cli_commands.rs",
+    "crates/pony-tui/src/main.rs",
+    "scripts/clippy-baseline-workspace.json",
+    "scripts/file-size-baseline.json",
+    "Cargo.lock"
   ],
   "reviewer": {
     "kind": "subagent",
-    "session_id": "gate1-plan-adversary-r1+r2-20261209T2040",
+    "session_id": "phase1-plan-adversary-r1r2-20261217-single-binary",
     "fresh_context": true
   },
-  "executed_by": "gate1-plan-adversary-r1+r2-20261209T2040",
-  "reviewed_commit": "a9a94e5d",
+  "executed_by": "phase1-plan-adversary-r1r2-20261217-single-binary",
+  "reviewed_commit": "adb45b44",
   "attestation": {
     "self_signed": false,
-    "note": "两轮独立只读对抗审查（r1 架构+安全双路，r2 复核）均判 FAIL，合计 9 条 BLOCKING：注入无预算计入 reserved_prefix、三处渲染形状冲突、developer 段可闭合注入、目录 header 小窗口不下发、来源判定漏 subagent-* 与结算通知、门控与 model_invocable 不一致、既有绿测断言冲突、64KiB 绝对上限在 32k 窗口占 71%、三字面黑名单漏闭标签变体。全部由 Lead 逐条裁决并写入设计稿 v3（D1 上移 BASE_PROMPT、D3 user 角色注入+相对预算+全标签中和、D4 扩来源与结算通知常量、D5 首行保留 `=== SKILL {name} ===`）。按 dev-team『最多 2 轮对抗 + Lead 一票裁决』收口，本文件即 Phase 1 放行收据；残留 3 条 ADVISORY 转实现期核对项。"
+    "note": "Phase 1 方案逆向对抗审查两路独立 subagent（r1 契约完备/可判定、r2 风险/门禁）在 commit adb45b44 上均判 FAIL，Lead 逐条裁决后冻结契约矩阵 v2，本文件为裁决后放行收据。已裁决 BLOCKING：(1) C11 基线失败用例冲突 → 干净冻结提交复跑 1054/1054 通过并落盘 regression-baseline JSON，口径「无新增失败」；(2) C4 覆盖漏 5 模块 ponycli 字面量 → C4 扩至 main/lib/acp/plugin_cli/serve_cli/node_cli/acp_server 全量渲染并配代表性 help 子进程断言；(3) Cargo.lock 未入写域 → C10/§3 加入 Cargo.lock 且 cargo:check:release --locked 必须通过；(4) clippy 基线路径键迁移 → C10 允许用 npm run rust:lint:update 纯搬迁重基线（零净增长，收据说明）；(5) C8 顺序/幂等事实与锚点错误 → C8 明确实际顺序（early intercept 不装 observability），降级为「结构不变量，靠 review + 冒烟」不再宣称机器充分判定；(6) C3 argv 契约含糊 → 明确合成 [program_name,...args]、全部拦截消费注入 argv、entry 模块树禁 process::exit 与 std::env::args、所有早退返回码；(7) §3 写域事实错误（pony-cli 测试无法拿到 CARGO_BIN_EXE_pony）→ 主验收放 crates/pony-tui/tests/single_binary_entry.rs，pony-cli 侧仅可选库级测试；(8) 空串/--/未知旗标等路由边界 → C2 矩阵补齐。残留 ADVISORY 项转实现期核对（见 findings）。"
   },
   "findings": [
     {
-      "file": "crates/pony-agent-core/src/agent/orchestration.rs",
-      "line": 880,
-      "rule": "SECURITY",
+      "file": "crates/pony-cli/src/acp.rs",
+      "line": 389,
+      "rule": "CONTRACT_BREAK",
       "severity": "ADVISORY",
-      "claim": "已裁决：结算通知的 header 常量须与 record_subagent_settlement 同源（orchestration.rs:880/894），实现期核对是否已在 core 抽出唯一常量；若否，本轮判定只用 team-*/subagent-* 前缀 + 成员登记，结算通知伪造风险写入 ADR 已知局限。",
-      "counterexample_cmd": "sed -n '878,915p' crates/pony-agent-core/src/agent/orchestration.rs"
+      "claim": "已裁决：用户可见 ponycli 字面量覆盖 acp.rs/plugin_cli.rs/serve_cli.rs/node_cli.rs/acp_server.rs；实现期须用统一 program_name 渲染并由 pony 子进程测试覆盖 acp/plugin/serve help（C4）。",
+      "counterexample_cmd": "sed -n '386,392p' crates/pony-cli/src/acp.rs"
     },
     {
-      "file": "crates/pony-tui/src/tui/event_loop/slash_dispatch.rs",
-      "line": 451,
+      "file": "crates/pony-cli/src/lib.rs",
+      "line": 164,
       "rule": "CORRECTNESS",
       "severity": "ADVISORY",
-      "claim": "已裁决：手势按 model_invocable 严格门控，user_invocable && !model_invocable 的技能人类须用 /skill:<name>；D7 告警以 mechanism=model_invocation_disabled 区分，不得计为模型漏加载。实现期需在告警字段中体现该枚举值。",
-      "counterexample_cmd": "sed -n '449,462p' crates/pony-tui/src/tui/event_loop/slash_dispatch.rs"
+      "claim": "已裁决：parse_cli_args 假定 args[0] 为程序名；entry::run 合成 [program_name,...args]，所有 early intercept 必须消费注入 argv（C3）。",
+      "counterexample_cmd": "sed -n '163,170p' crates/pony-cli/src/lib.rs"
     },
     {
-      "file": "crates/pony-tools/src/workspace_hotloader.rs",
-      "line": 1666,
+      "file": "crates/pony-cli/src/main.rs",
+      "line": 2412,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "claim": "已裁决：CLI 启动顺序为 early_intercept → TestRuntimeGuard → panic hook → parse_cli_args → install_early_observability；pony 的 CLI 委托路径不得先装 TUI ObservabilityBootstrap（C8 结构不变量，靠 review）。",
+      "counterexample_cmd": "sed -n '2412,2422p' crates/pony-cli/src/main.rs"
+    },
+    {
+      "file": "scripts/clippy-baseline-workspace.json",
+      "line": 1,
       "rule": "NFR_VIOLATION",
       "severity": "ADVISORY",
-      "claim": "已裁决：目录 header 与 BASE_PROMPT 内的工具名优先用 {{tool:skill_load}} 模板渲染；若该路径不支持模板，则登记进 crates/pony-tools/src/tools/prompt_contract.rs 白名单并在交付说明里点名，避免 B138 单一真源漂移。",
-      "counterexample_cmd": "sed -n '1659,1668p' crates/pony-tools/src/workspace_hotloader.rs; sed -n '244,253p' crates/pony-tools/src/tools/prompt_contract.rs"
+      "claim": "已裁决：入口下沉导致 clippy 基线路径键迁移时，允许 npm run rust:lint:update 重基线但必须零净增长并在收据声明纯搬迁；file-size 不新增基线条目（C10）。",
+      "counterexample_cmd": "sed -n '1,12p' scripts/clippy-baseline-workspace.json"
+    },
+    {
+      "file": "crates/pony-tui/src/tui/cli_commands.rs",
+      "line": 106,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "已裁决：pony 裸位置参数按用户『带参数走 CLI』规则进入 CLI 并作为 prompt（已登记行为变化）；误触发模型调用风险转 P2 增补显式 -p 保护，P1 不改路由。",
+      "counterexample_cmd": "sed -n '100,112p' crates/pony-tui/src/tui/cli_commands.rs"
+    },
+    {
+      "file": "Cargo.lock",
+      "line": 1,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "已裁决：pony-tui 新增对 pony-cli 路径依赖会改 Cargo.lock；C10/§3 已将 Cargo.lock 纳入写域并要求 cargo:check:release --locked 通过。",
+      "counterexample_cmd": "sed -n '1,12p' Cargo.lock"
     }
   ]
 }

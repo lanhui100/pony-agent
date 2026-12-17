@@ -13,7 +13,8 @@
   "regression_baseline": {
     "cmd": "node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-cli -p pony-tui --no-fail-fast",
     "artifact": ".dev-team/regression-baseline-single-binary-pony.json",
-    "status": "running"
+    "status": "passed",
+    "evidence": "adb45b44: 1054 tests run, 1054 passed, 0 failed, exit 0"
   },
   "observability": {
     "applicable": true,
@@ -21,30 +22,60 @@
   },
   "waves": {
     "wave-p1": {
-      "members": ["P1:B1797495316281"],
-      "status": "in_progress",
+      "members": [
+        "P1:B1797495316281"
+      ],
+      "status": "ready_for_red",
       "red_commit": null,
       "green_commit": null,
-      "contract_matrix": ".dev-team/contract-matrix-single-binary-pony.md"
+      "contract_matrix": ".dev-team/contract-matrix-single-binary-pony.md",
+      "protocol_commit": "adb45b44",
+      "plan_reviewed": true
     },
     "wave-p2": {
-      "members": ["P2:B1797495326495"],
+      "members": [
+        "P2:B1797495326495"
+      ],
       "status": "pending",
-      "depends_on": ["wave-p1"]
+      "depends_on": [
+        "wave-p1"
+      ]
     },
     "wave-p3": {
-      "members": ["P3:B1797495326626"],
+      "members": [
+        "P3:B1797495326626"
+      ],
       "status": "pending"
     },
     "wave-p4": {
-      "members": ["P4:B1797495326730"],
+      "members": [
+        "P4:B1797495326730"
+      ],
       "status": "pending",
-      "depends_on": ["wave-p1", "wave-p3"]
+      "depends_on": [
+        "wave-p1",
+        "wave-p3"
+      ]
     },
     "wave-p5": {
-      "members": ["P5:B1797495326833"],
+      "members": [
+        "P5:B1797495326833"
+      ],
       "status": "pending",
-      "depends_on": ["wave-p1", "wave-p2", "wave-p3", "wave-p4"]
+      "depends_on": [
+        "wave-p1",
+        "wave-p2",
+        "wave-p3",
+        "wave-p4"
+      ]
     }
+  },
+  "plan_review": {
+    "verdict": "PASS",
+    "artifact": ".dev-team/review-plan.json",
+    "lint_exit": 0,
+    "reviewed_commit": "adb45b44",
+    "reviewers": "r1(契约完备/可判定)+r2(风险/门禁) 均 FAIL → Lead 裁决入 contract v2",
+    "note": "C8 为结构不变量（靠 review + 冒烟）"
   }
 }
