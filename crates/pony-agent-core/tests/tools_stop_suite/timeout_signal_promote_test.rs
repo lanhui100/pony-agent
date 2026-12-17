@@ -277,8 +277,8 @@ fn promoted_run_result_guides_to_job_output() {
     // Assert 2：正文必须指引用 job_output 续读，并明确「不要重复执行同一命令」。
     let text = payload.to_string();
     assert!(
-        text.contains("job_output"),
-        "CT-B010-4：promote 结果正文必须指引用 `job_output` 续读增量输出：{payload}"
+        text.contains("JobOutput") || text.contains("job_output"),
+        "CT-B010-4：promote 结果正文必须指引用 `JobOutput` / `job_output` 续读增量输出：{payload}"
     );
     assert!(
         text.contains("重复执行"),

@@ -808,15 +808,14 @@ fn host_turn_engine_streaming_enforces_max_tokens_budget_on_single_hop() {
         max_tokens: Some(50),
         ..SubagentRunRequest::new("reply", 10_000)
     };
-    let outcome = engine
+    let err = engine
         .run_turn_request(&req)
-        .expect("failed turn returns outcome carrying token_budget_exceeded");
+        .expect_err("failed turn returns Err carrying token_budget_exceeded");
     server_handle.join().expect("server join");
 
     assert!(
-        outcome.final_text.contains("token_budget_exceeded"),
-        "expected token_budget_exceeded in outcome, got: {}",
-        outcome.final_text
+        err.contains("token_budget_exceeded"),
+        "expected token_budget_exceeded in error, got: {err}"
     );
     let _ = std::fs::remove_dir_all(&ws);
 }
