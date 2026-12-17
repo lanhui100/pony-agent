@@ -436,6 +436,33 @@ pub fn install_atomically(
     }
 }
 
+/// 两段式替换（契约矩阵 P4 C-P4-2）：同目录临时件 copy → 旧 exe 改名备份 →
+/// 新件 rename 到目标；任一步失败必须回滚旧件并清理临时件。
+///
+/// 纯契约空桩：由 Executor 实现（供 Windows 安装路径与跨平台单测共用）。
+///
+/// 失败条件：读取/复制/改名/回滚任一步失败 ⇒ `NotWritable` 或 `Io`；旧目标不得丢失。
+pub fn install_via_two_step_rename(
+    downloaded: &Path,
+    target_exe: &Path,
+) -> Result<InstallReceipt, UpdateError> {
+    let _ = (downloaded, target_exe);
+    unimplemented!("install_via_two_step_rename 契约空桩：由 Executor 按 C-P4-2 实现")
+}
+
+/// 从备份恢复目标（C-P4-2）：Windows 先移除目标再 rename；其余平台直接 rename 覆盖。
+pub fn rollback_install_from_backup(backup: &Path, target_exe: &Path) -> Result<(), UpdateError> {
+    let _ = (backup, target_exe);
+    unimplemented!("rollback_install_from_backup 契约空桩：由 Executor 按 C-P4-2 实现")
+}
+
+/// 清理同目录陈旧更新临时件（C-P4-2）：`<exe>.old-*` / `.prev-*` / `.new-*` / `.part`，
+/// 保留目标本体、`<exe>.update.lock` 与无关文件；失败静默（best-effort）。
+pub fn cleanup_stale_update_files(target_exe: &Path) {
+    let _ = target_exe;
+    unimplemented!("cleanup_stale_update_files 契约空桩：由 Executor 按 C-P4-2 实现")
+}
+
 /// 解析本次更新的目标可执行文件路径。
 ///
 /// 语义：默认 `std::env::current_exe()`；测试/CI 可由 `PONY_UPDATE_INSTALL_PATH` 覆盖。

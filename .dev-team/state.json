@@ -200,11 +200,40 @@
       "members": [
         "P4:B1797495326730"
       ],
-      "status": "pending",
+      "status": "in_progress",
       "depends_on": [
         "wave-p1",
         "wave-p3"
-      ]
+      ],
+      "tier": "C",
+      "tier_basis": "Windows 自更新（运行中 exe 替换/回滚/崩溃恢复，安全敏感）+ 新增网络下载安装脚本（外部 IO/exec/fs）+ 发布/文档契约；命中 blast-keywords(http/fs/exec/rename/lock 既有面) → C 级：3 路 L3 + L3-P + L2-AT + 生产态降级说明",
+      "contract_matrix": ".dev-team/contract-matrix-wave-p4-install-and-windows-update.md",
+      "baseline_commit": "ad420a99",
+      "regression_baseline": {
+        "cmd": "bash scripts/cargo-lane.sh test -p pony-agent-core --lib updater && bash scripts/cargo-lane.sh test -p pony-tui --lib cli_self_update && node scripts/install-cli.spec.mjs && bash scripts/check-ps1-portability.sh",
+        "status": "passed",
+        "evidence": "ad420a99: updater 17 passed; cli_self_update 19 passed; install-cli spec PASS; ps1 portability PASS (5 ps1)"
+      },
+      "protocol_stubs": {
+        "commit": "(pending)",
+        "file": "crates/pony-agent-core/src/agent/updater.rs",
+        "signatures": [
+          "install_via_two_step_rename",
+          "rollback_install_from_backup",
+          "cleanup_stale_update_files"
+        ],
+        "compile_check": "cargo check -p pony-agent-core exit 0",
+        "nfr_lint": "dev-nfr-lint PASS exit 0"
+      },
+      "plan_review": {
+        "r1": "FAIL (5 BLOCKING: 崩溃恢复/回滚缺窗/清理边界/陈旧锁/Windows 验证落点/install.ps1 规范)",
+        "r2": "FAIL (BLOCKING: env 注册表未接线、README macOS 矛盾、清单解析不可判定)",
+        "adjudication": "Lead 写入契约 v2 §5：崩溃恢复优先+严格产物正则+45min mtime+trash 回滚+重试；install.sh/ps1 校验规范与 stdin/iex 约束；README 仅 Linux；CI verify-win 增 Windows 测试与 install.ps1 夹具冒烟；env-vars 注册；测试约束"
+      },
+      "observability": {
+        "applicable": true,
+        "reason": "install.sh/ps1 新增一次性网络下载（外部 IO）；不接入运行时 tracing/metrics/logs（N-A 结构性理由：用户态安装脚本，非常驻进程；不伪造 metrics）；收口跑 audit-diff/check-declaration，WARN 列明；如需改 docs/observability.yaml 提交带 [decl-change-approved]"
+      }
     },
     "wave-p5": {
       "members": [
@@ -233,7 +262,7 @@
       "wave-p2",
       "wave-p3"
     ],
-    "next": "wave-p4：install.sh/install.ps1 + README 一行 + Agent 一句话 + Windows 自更新（B1797495326730）",
+    "next": "wave-p4: Test Agent 红相验收 + L2-AT 对抗测试（test-agent-p4 + l2at subagent）",
     "p1_review_receipt": ".dev-team/review-join-p1.json",
     "p1_nfr_report": "docs/release/evidence/wave-p1-single-binary-pony/nfr-report.md"
   }
