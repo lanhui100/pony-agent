@@ -736,3 +736,245 @@ fn b1797239629080_stream_failure_after_visible_text_does_not_log_deferred_failov
         capture.read_logs()
     );
 }
+
+/// 换手到备用 provider 时，HTTP 请求体里的 `model` 必须切换为候选自身的 `candidate.model`，
+/// 禁止把主 provider 的带前缀/专属模型名（例如 `workbuddy/deepseek-v4.1-flash`）透传给备用 provider。
+#[test]
+fn failover_decide_with_tools_rewrites_request_model_to_candidate_model() {
+    let runtime = tokio::runtime::Runtime::new().expect("create Tokio runtime");
+    let _guard = runtime.enter();
+
+    let backup_listener = TcpListener::bind("127.0.0.1:0").expect("bind backup mock server");
+    let backup_addr = backup_listener.local_addr().expect("backup addr");
+    let seen_model = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen_model_thread = Arc::clone(&seen_model);
+    let backup_thread = thread::spawn(move || {
+        let (mut stream, _) = backup_listener.accept().expect("accept backup request");
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+        let mut raw = Vec::new();
+        let mut buf = [0_u8; 4096];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&raw[..pos]);
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= pos + 4 + content_len {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let body_start = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|pos| pos + 4)
+            .unwrap_or(raw.len());
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&raw[body_start..]).expect("parse backup request json");
+        let model = parsed
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        *seen_model_thread.lock().expect("lock seen_model") = model.clone();
+
+        let (status, resp_body) = if model == "magpie/deepseek-v3" {
+            (
+                "200 OK",
+                json!({
+                    "id": "chatcmpl-remap-ok",
+                    "choices": [{
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "remapped-backup-ok"
+                        },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {
+                        "prompt_tokens": 5,
+                        "completion_tokens": 3,
+                        "total_tokens": 8
+                    }
+                })
+                .to_string(),
+            )
+        } else {
+            (
+                "400 Bad Request",
+                json!({
+                    "error": {
+                        "message": format!("magpie knows no model \"{model}\"")
+                    }
+                })
+                .to_string(),
+            )
+        };
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+            resp_body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    });
+
+    let mut primary_config =
+        make_test_selection("ponyllm", "http://127.0.0.1:9/v1".to_string());
+    primary_config.model = "workbuddy/deepseek-v4.1-flash".to_string();
+    let mut backup_config =
+        make_test_selection("magpie", format!("http://{backup_addr}/v1"));
+    backup_config.model = "magpie/deepseek-v3".to_string();
+
+    let registry = Arc::new(ProviderCooldownRegistry::new());
+    registry.enter(
+        &cooldown_key_for(&primary_config),
+        ProviderCooldownEntry {
+            until_unix_ms: now_unix_ms() + 60_000,
+            class: "quota",
+            retry_after_s: Some(60),
+        },
+    );
+
+    let manager = ProviderManager::new(primary_config)
+        .with_cooldown_registry(registry)
+        .with_failover(ProviderFailoverChain::new(vec![backup_config]));
+
+    let mut request = make_test_request();
+    request.model = "workbuddy/deepseek-v4.1-flash".to_string();
+    let decision = manager
+        .decide_with_tools(&request, &[])
+        .expect("failover must succeed when candidate model is remapped");
+    backup_thread.join().expect("backup server thread finished");
+
+    assert_eq!(decision.output_text, "remapped-backup-ok");
+    assert_eq!(
+        *seen_model.lock().expect("lock seen_model"),
+        "magpie/deepseek-v3",
+        "backup provider must receive its own configured model ID instead of primary model ID"
+    );
+}
+
+/// 候选 provider 的 `model` 为空或纯空白时，回退保留原 `request.model`，不得发出空字符串。
+#[test]
+fn failover_decide_with_tools_keeps_request_model_when_candidate_model_is_blank() {
+    let runtime = tokio::runtime::Runtime::new().expect("create Tokio runtime");
+    let _guard = runtime.enter();
+
+    let backup_listener = TcpListener::bind("127.0.0.1:0").expect("bind backup mock server");
+    let backup_addr = backup_listener.local_addr().expect("backup addr");
+    let seen_model = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen_model_thread = Arc::clone(&seen_model);
+    let backup_thread = thread::spawn(move || {
+        let (mut stream, _) = backup_listener.accept().expect("accept backup request");
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+        let mut raw = Vec::new();
+        let mut buf = [0_u8; 4096];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&raw[..pos]);
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= pos + 4 + content_len {
+                            break;
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let body_start = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|pos| pos + 4)
+            .unwrap_or(raw.len());
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&raw[body_start..]).expect("parse backup request json");
+        *seen_model_thread.lock().expect("lock seen_model") = parsed
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        let body = json!({
+            "id": "chatcmpl-blank-model-fallback",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "kept-original-model"
+                },
+                "finish_reason": "stop"
+            }],
+            "usage": {
+                "prompt_tokens": 5,
+                "completion_tokens": 3,
+                "total_tokens": 8
+            }
+        })
+        .to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    });
+
+    let primary_config = make_test_selection("primary-rl", "http://127.0.0.1:9/v1".to_string());
+    let mut backup_config =
+        make_test_selection("backup-blank-model", format!("http://{backup_addr}/v1"));
+    backup_config.model = "   ".to_string();
+
+    let registry = Arc::new(ProviderCooldownRegistry::new());
+    registry.enter(
+        &cooldown_key_for(&primary_config),
+        ProviderCooldownEntry {
+            until_unix_ms: now_unix_ms() + 60_000,
+            class: "rate_limited",
+            retry_after_s: Some(60),
+        },
+    );
+
+    let manager = ProviderManager::new(primary_config)
+        .with_cooldown_registry(registry)
+        .with_failover(ProviderFailoverChain::new(vec![backup_config]));
+
+    let mut request = make_test_request();
+    request.model = "shared-model".to_string();
+    let decision = manager
+        .decide_with_tools(&request, &[])
+        .expect("failover must keep original request.model when candidate.model is blank");
+    backup_thread.join().expect("backup server thread finished");
+
+    assert_eq!(decision.output_text, "kept-original-model");
+    assert_eq!(decision.served_model.as_deref(), Some("shared-model"));
+    assert_eq!(
+        *seen_model.lock().expect("lock seen_model"),
+        "shared-model",
+        "blank candidate model must not overwrite request.model with empty string"
+    );
+}

@@ -755,6 +755,7 @@ impl LocalTurnPlanner {
             provider_mode: "tool-first".to_string(),
             fallback_reason: None,
             token_usage: None,
+            served_model: None,
         })
     }
 

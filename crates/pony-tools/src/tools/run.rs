@@ -681,7 +681,7 @@ pub(super) fn denied_run_command_reason(command: &str) -> Option<String> {
         return None;
     }
 
-    if is_rm_destructive_command(&tokens) {
+    if is_rm_destructive_command(&normalized) {
         return Some("命令包含高风险删除模式 `rm -rf`，当前 runtime 已拒绝执行。".to_string());
     }
     if is_git_reset_hard_command(&tokens) {
@@ -755,6 +755,9 @@ fn split_shell_command_segments(input: &str) -> Vec<Vec<String>> {
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
+    // 记录命令替换（`$(...)` / `` `...` ``）嵌套前的外层双引号状态，
+    // 保证双引号内的 `"$(rm -rf ...)"` 与 ``"`rm -rf ...`"`` 在内部按未引用态正常分词。
+    let mut cmdsub_stack: Vec<(char, bool)> = Vec::new();
 
     let flush_token = |token: &mut String, segment: &mut Vec<String>| {
         if !token.is_empty() {
@@ -767,7 +770,8 @@ fn split_shell_command_segments(input: &str) -> Vec<Vec<String>> {
         }
     };
 
-    for ch in input.chars() {
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
         if escaped {
             current_token.push(ch);
             escaped = false;
@@ -786,8 +790,39 @@ fn split_shell_command_segments(input: &str) -> Vec<Vec<String>> {
             in_double = !in_double;
             continue;
         }
+        if !in_single {
+            if ch == '$' && chars.peek() == Some(&'(') {
+                chars.next();
+                flush_token(&mut current_token, &mut current_segment);
+                flush_segment(&mut current_segment, &mut segments);
+                cmdsub_stack.push((')', in_double));
+                in_double = false;
+                continue;
+            }
+            if ch == '`' {
+                flush_token(&mut current_token, &mut current_segment);
+                flush_segment(&mut current_segment, &mut segments);
+                if cmdsub_stack.last().is_some_and(|(close, _)| *close == '`') {
+                    if let Some((_, prev_double)) = cmdsub_stack.pop() {
+                        in_double = prev_double;
+                    }
+                } else {
+                    cmdsub_stack.push(('`', in_double));
+                    in_double = false;
+                }
+                continue;
+            }
+        }
         if !in_single && !in_double {
-            if matches!(ch, ';' | '|' | '&' | '\n' | '\r') {
+            if ch == ')' && cmdsub_stack.last().is_some_and(|(close, _)| *close == ')') {
+                flush_token(&mut current_token, &mut current_segment);
+                flush_segment(&mut current_segment, &mut segments);
+                if let Some((_, prev_double)) = cmdsub_stack.pop() {
+                    in_double = prev_double;
+                }
+                continue;
+            }
+            if matches!(ch, ';' | '|' | '&' | '\n' | '\r' | '(' | ')' | '{' | '}') {
                 flush_token(&mut current_token, &mut current_segment);
                 flush_segment(&mut current_segment, &mut segments);
                 continue;
@@ -813,17 +848,25 @@ fn extract_executable_command(segment: &[String]) -> Option<(&str, &[String])> {
             idx += 1;
             continue;
         }
+        if matches!(
+            token,
+            "if" | "then" | "elif" | "else" | "do" | "while" | "until" | "!" | "{" | "}" | "(" | ")"
+        ) {
+            idx += 1;
+            continue;
+        }
         let base = command_basename(token);
         if matches!(
             base,
             "sudo" | "doas" | "env" | "command" | "exec" | "nohup" | "time"
         ) {
             idx += 1;
-            // 跳过包装器自身的 `-x` 选项（如 `sudo -n reboot` / `sudo -u root reboot`）
+            // 跳过包装器自身的 `-x` 选项（如 `sudo -n reboot` / `sudo -u root reboot` / `env -C /tmp ...`）
+            // 注意输入已由调用方转小写，此处统一按小写匹配。
             while idx < segment.len() && segment[idx].starts_with('-') {
                 let flag = segment[idx].as_str();
                 idx += 1;
-                if matches!(flag, "-u" | "-g" | "-h" | "-C" | "-p") && idx < segment.len() {
+                if matches!(flag, "-u" | "-g" | "-h" | "-c" | "-p") && idx < segment.len() {
                     idx += 1;
                 }
             }
@@ -1044,19 +1087,54 @@ pub(super) fn posix_inline_env_assignment_reason(command: &str) -> Option<String
     ))
 }
 
-pub(super) fn is_rm_destructive_command(tokens: &[&str]) -> bool {
-    if tokens.first().copied() != Some("rm") {
-        return false;
+fn unescape_posix_shell_token(token: &str) -> String {
+    if token.contains(":\\") || token.starts_with("\\\\") {
+        return token.to_string();
     }
-    let mut has_recursive = false;
-    let mut has_force = false;
-    for token in tokens.iter().skip(1) {
-        if let Some(flags) = token.strip_prefix('-') {
-            has_recursive |= flags.contains('r');
-            has_force |= flags.contains('f');
+    let mut out = String::with_capacity(token.len());
+    let mut chars = token.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(ch);
         }
     }
-    has_recursive && has_force
+    out
+}
+
+pub(super) fn is_rm_destructive_command(normalized: &str) -> bool {
+    for segment in split_shell_command_segments(normalized) {
+        let Some((cmd, args)) = extract_executable_command(&segment) else {
+            continue;
+        };
+        let cmd_unescaped = unescape_posix_shell_token(cmd);
+        if command_basename(&cmd_unescaped) != "rm" {
+            continue;
+        }
+        let mut has_recursive = false;
+        let mut has_force = false;
+        for raw_arg in args {
+            let unescaped = unescape_posix_shell_token(raw_arg);
+            let arg = unescaped.trim_end_matches([')', '}', '`']);
+            if arg == "--" {
+                break;
+            }
+            if arg.starts_with("--") {
+                has_recursive |= arg == "--recursive";
+                has_force |= arg == "--force";
+            } else if let Some(flags) = arg.strip_prefix('-') {
+                has_recursive |= flags.contains('r');
+                has_force |= flags.contains('f');
+            }
+        }
+        if has_recursive && has_force {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn is_git_reset_hard_command(tokens: &[&str]) -> bool {

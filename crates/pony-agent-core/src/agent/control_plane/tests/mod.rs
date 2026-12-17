@@ -829,6 +829,7 @@ impl TurnPlanner for ForcedToolPlanner {
             provider_mode: "preflight".to_string(),
             fallback_reason: None,
             token_usage: None,
+            served_model: None,
         })
     }
 

@@ -1307,6 +1307,7 @@ fn wave2_turn_flow_calculates_and_records_speed() {
                     cache_creation_input_tokens: None,
                     origin: None,
                 }),
+                served_model: None,
             })
         }
         fn decide_with_tools_stream<F>(&self, _req: &ProviderRequest, _tools: &[ToolDefinition], mut on_delta: F) -> Result<ProviderDecision, String>
@@ -1335,6 +1336,7 @@ fn wave2_turn_flow_calculates_and_records_speed() {
                     cache_creation_input_tokens: None,
                     origin: None,
                 }),
+                served_model: None,
             })
         }
         fn continue_with_tool_result(&self, _req: &ProviderRequest, _tools: &[ToolDefinition], _acc: &mut Vec<serde_json::Value>, _asst: Option<&serde_json::Value>, _tc: &ToolCall, _tr: &ToolResult) -> Result<ProviderResponse, String> {

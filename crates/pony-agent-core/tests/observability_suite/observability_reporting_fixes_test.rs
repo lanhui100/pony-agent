@@ -1144,6 +1144,7 @@ impl ProviderClient for MockUsageProvider {
             provider_mode: "mock".to_string(),
             fallback_reason: None,
             token_usage: Some(self.usage.clone()),
+            served_model: None,
         })
     }
 

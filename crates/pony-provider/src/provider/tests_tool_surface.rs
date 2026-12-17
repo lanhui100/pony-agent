@@ -144,3 +144,56 @@ fn apply_tool_capability_strips_empty_serialized_tools_array() {
     assert!(anthropic_body.get("tools").is_none());
     assert!(anthropic_body.get("tool_choice").is_none());
 }
+
+#[test]
+fn external_tools_are_sorted_deterministically_for_prompt_cache_stability() {
+    let tools_a = vec![
+        ToolDefinition {
+            name: "workspace_run_command",
+            description: "run",
+            input_schema: serde_json::json!({ "type": "object" }),
+        },
+        ToolDefinition {
+            name: "mcp__zeta__search",
+            description: "zeta",
+            input_schema: serde_json::json!({ "type": "object" }),
+        },
+        ToolDefinition {
+            name: "mcp__alpha__fetch",
+            description: "alpha",
+            input_schema: serde_json::json!({ "type": "object" }),
+        },
+    ];
+    let tools_b = vec![tools_a[0].clone(), tools_a[2].clone(), tools_a[1].clone()];
+    let names_a: Vec<String> = anthropic_tools_payload(&tools_a)
+        .into_iter()
+        .filter_map(|v| v.get("name").and_then(serde_json::Value::as_str).map(str::to_string))
+        .collect();
+    let names_b: Vec<String> = anthropic_tools_payload(&tools_b)
+        .into_iter()
+        .filter_map(|v| v.get("name").and_then(serde_json::Value::as_str).map(str::to_string))
+        .collect();
+    assert_eq!(names_a, names_b, "外部 MCP 工具顺序不得受注册顺序影响");
+    assert!(
+        names_a.iter().position(|n| n == "mcp__alpha__fetch")
+            < names_a.iter().position(|n| n == "mcp__zeta__search")
+    );
+}
+
+#[test]
+fn anthropic_tools_payload_attaches_ephemeral_cache_control_only_to_last_tool() {
+    let tools = pony_protocol::tool_contract::builtin_tools();
+    let payload = anthropic_tools_payload(&tools);
+    assert!(!payload.is_empty());
+    for item in &payload[..payload.len() - 1] {
+        assert!(
+            item.get("cache_control").is_none(),
+            "仅最后一个工具应携带 cache_control 断点"
+        );
+    }
+    assert_eq!(
+        payload.last().and_then(|v| v.get("cache_control")),
+        Some(&serde_json::json!({ "type": "ephemeral" })),
+        "最后一个工具必须携带 ephemeral cache_control 断点"
+    );
+}
