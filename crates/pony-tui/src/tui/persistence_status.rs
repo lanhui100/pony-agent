@@ -60,13 +60,18 @@ pub struct SaveFailureWitness {
     offset: u64,
 }
 
-/// 提交/落盘失败在现场留下的字样（中文是 `commit_store` 的原文，英文是 SQLite 的原文）。
-const SAVE_FAILURE_MARKERS: [&str; 5] = [
+/// 提交/落盘失败在现场留下的字样（覆盖 `commit_store` 与 ADR 0107 `persist_commands_batch` 两条写路径）。
+const SAVE_FAILURE_MARKERS: [&str; 10] = [
     "数据可能丢失",
     "commit_boundary_failed",
     "attempt to write a readonly database",
     "single_instance_lock_denied",
     "save_to_backend 失败",
+    "append_turn batch persist failed",
+    "会话日志（真源）写入失败",
+    "epoch_precheck_unavailable",
+    "SQLite batch command busy 重试耗尽",
+    "session_writer_busy",
 ];
 
 /// 单次扫描上限：日志轮转异常时不要把退出流程拖成一次整文件读。
@@ -162,11 +167,32 @@ mod tests {
         assert!(segment_reports_save_failure(
             "single_instance_lock_denied: /x/sessions.db.lock holder pid=1 cmd=pony since=1"
         ));
+        assert!(segment_reports_save_failure(
+            "[pony-agent][session] append_turn_with_kind_and_trace error: BackendFailure(\"append_turn batch persist failed: Failed\")"
+        ));
+        assert!(segment_reports_save_failure(
+            "[pony-agent][session] 会话日志（真源）写入失败，SQLite 索引未改动：Permission denied"
+        ));
+        assert!(segment_reports_save_failure(
+            "[pony-agent][session] epoch_precheck_unavailable（fail-closed：不写日志、整批 Failed）：unable to open database"
+        ));
+        assert!(segment_reports_save_failure(
+            "[pony-agent][session] SQLite batch command busy 重试耗尽（attempt=2，共 15000ms）：database is locked"
+        ));
+        assert!(segment_reports_save_failure(
+            "[pony-agent][session] session_writer_busy: 同一会话正被另一个进程写，本次写入拒绝（不影响其它会话）：locked"
+        ));
         assert!(
             !segment_reports_save_failure(
                 "[pony-agent][session] commit_boundary_committed: label=save_to_backend session_count=1 elapsed_ms=3"
             ),
             "成功提交的日志不得被判成保存失败"
+        );
+        assert!(
+            !segment_reports_save_failure(
+                "[pony-agent][session] index_deferred: session=pa_1 outcome=LogPersisted total=1 （会话日志已落盘、SQLite 索引滞后）"
+            ),
+            "日志已落盘的索引滞后不得误报为数据丢失"
         );
     }
 

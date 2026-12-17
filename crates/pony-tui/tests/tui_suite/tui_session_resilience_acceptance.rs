@@ -246,9 +246,11 @@ fn c8_terminal_restore_bytes_and_resume_hint_order_are_statically_enforced() {
         "[RED DEGRADED: STATIC-ONLY] C8：屏幕字节必须含 ShowCursor（ESC[?25h）"
     );
     let hint = resume_hint_line("session-83e412b0");
-    assert!(
-        hint.contains("pony resume session-83e412b0") && !hint.contains('\n'),
-        "[RED DEGRADED: STATIC-ONLY] C8：退出提示必须是单行且可复制执行，实际 = {hint:?}"
+    let hint_lines: Vec<&str> = hint.lines().collect();
+    assert_eq!(
+        hint_lines,
+        vec!["继续该会话请运行：", "pony resume session-83e412b0"],
+        "[RED DEGRADED: STATIC-ONLY] C8：退出提示必须为两行且第二行严格为可整行复制执行的纯命令，实际 = {hint:?}"
     );
     let plan = exit_cleanup_plan(true, NFR_EXTERNAL_CALL_TIMEOUT_MS);
     let restore = plan.iter().position(|step| *step == "restore")
