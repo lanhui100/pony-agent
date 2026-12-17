@@ -101,7 +101,7 @@ fn view_workspace_image_with_options(
         return Err("image read byte budget cannot be zero".to_string());
     }
 
-    let canonical = resolve_inside_workspace(raw_path, root, authorizations, external_read)?;
+    let canonical = resolve_inside_workspace(raw_path, root, authorizations, external_read, true)?;
     let metadata = std::fs::metadata(&canonical)
         .map_err(|error| format!("cannot read image metadata for `{raw_path}`: {error}"))?;
     if !metadata.is_file() {
@@ -146,11 +146,30 @@ fn view_workspace_image_with_options(
 /// Canonicalize `raw_path` (absolute or relative to `root`) and fail closed when the result
 /// escapes the workspace. PA-080: the check goes through `classify_path(Read)` so an explicit
 /// authorization entry can allow an external image read; otherwise it fails closed.
+pub fn view_workspace_image_with_policy(
+    raw_path: &str,
+    root: &Path,
+    options: &ImageReadOptions,
+    authorizations: &crate::path_permission::AuthorizeStore,
+    external_read: crate::path_permission::ExternalRead,
+    allow_global_skill_symlink_escape: bool,
+) -> Result<ImageArtifact, String> {
+    let _canonical = resolve_inside_workspace(
+        raw_path,
+        root,
+        authorizations,
+        external_read,
+        allow_global_skill_symlink_escape,
+    )?;
+    view_workspace_image_with_options(raw_path, root, options, authorizations, external_read)
+}
+
 fn resolve_inside_workspace(
     raw_path: &str,
     root: &Path,
     authorizations: &crate::path_permission::AuthorizeStore,
     external_read: crate::path_permission::ExternalRead,
+    allow_global_skill_symlink_escape: bool,
 ) -> Result<PathBuf, String> {
     use crate::path_permission::{PathPermissionChecker, PathPurpose};
     let input = PathBuf::from(raw_path);
@@ -167,7 +186,8 @@ fn resolve_inside_workspace(
         .map_err(|error| format!("cannot resolve workspace root `{}`: {error}", root.display()))?;
     if !canonical.starts_with(&canonical_root) {
         // workspace 外：授权清单 / 会话或完全访问放行，否则 `requires_authorization`（审批语义入口）。
-        let checker = PathPermissionChecker::with_default();
+        let checker = PathPermissionChecker::with_default()
+            .with_global_skill_symlink_escape(allow_global_skill_symlink_escape);
         let tmp = root.join(".tmp");
         return match checker.classify_with_options(
             &canonical.display().to_string(),
@@ -445,12 +465,17 @@ impl PrimitiveToolHandler for ViewImageHandler {
             .workspace_root
             .as_deref()
             .map_or(self.root.as_path(), Path::new);
-        let artifact = view_workspace_image_with_options(
+        let allow_global_skill_symlink_escape = request
+            .execution_policy
+            .as_ref()
+            .is_none_or(|p| p.allow_global_skill_symlink_escape);
+        let artifact = view_workspace_image_with_policy(
             path,
             workspace_root,
             &options,
             &self.authorizations,
             external_read,
+            allow_global_skill_symlink_escape,
         )?;
         serde_json::to_value(&artifact)
             .map_err(|e| format!("handler_error: view_image artifact serialization failed: {e}"))
@@ -812,6 +837,7 @@ mod tests {
             tool_authorization_mode: None,
             allowed_write_scopes: None,
             sanitize_env: false,
+            execution_policy: None,
         }
     }
 
@@ -916,6 +942,7 @@ mod tests {
                 tool_authorization_mode: mode.map(str::to_string),
                 allowed_write_scopes: None,
                 sanitize_env: false,
+                execution_policy: None,
             }
         };
 

@@ -11,7 +11,9 @@ pub use pony_storage::session_lru;
 pub use pony_storage::storage_port;
 pub use pony_tools::attachment_import;
 pub use pony_protocol::budget;
+pub mod capabilities;
 pub use pony_tools::capability_bridge;
+pub mod recipes;
 pub use pony_tools::child_dispatch;
 pub use pony_provider::compression;
 pub use pony_provider::config;
@@ -83,6 +85,23 @@ pub mod governed_executor {
             authorize_store,
             sandbox_override,
             None,
+        )
+    }
+
+    pub fn build_governed_executor_with_capabilities(
+        workspace_root: Option<std::path::PathBuf>,
+        authorize_store: Option<std::sync::Arc<crate::agent::path_permission::AuthorizeStore>>,
+        sandbox_override: Option<std::sync::Arc<dyn crate::agent::tool_runtime::SandboxBackend>>,
+        session_policies: Option<std::sync::Arc<SessionPolicyRegistry>>,
+        assembled: &pony_tools::capabilities::AssembledCapabilities,
+    ) -> GovernedToolExecutor {
+        pony_tools::governed_executor::build_governed_executor_with_capabilities(
+            workspace_root,
+            authorize_store,
+            sandbox_override,
+            session_policies,
+            core_router_hooks(),
+            assembled,
         )
     }
 

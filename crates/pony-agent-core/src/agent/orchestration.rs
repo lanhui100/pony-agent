@@ -75,6 +75,9 @@ struct TeamState {
     teammate_use_worktree: Mutex<Option<HashMap<String, bool>>>,
     /// 每个 teammate 最近一次开始/结束运行态的时间戳（供并发写域活性窗判定）。
     teammate_last_active_ms: Mutex<Option<HashMap<String, u64>>>,
+    /// Wave 2：每个 teammate target 派生时捕获的父级 `ExecutionPolicy`，确保异步驱动单调收紧。
+    teammate_parent_policies:
+        Mutex<Option<HashMap<String, pony_protocol::execution_policy::ExecutionPolicy>>>,
 }
 
 impl TeamState {
@@ -97,6 +100,7 @@ impl TeamState {
             teammate_allowed_tools: Mutex::new(None),
             teammate_use_worktree: Mutex::new(None),
             teammate_last_active_ms: Mutex::new(None),
+            teammate_parent_policies: Mutex::new(None),
         }
     }
 
@@ -162,6 +166,13 @@ impl TeamState {
 
     fn teammate_allowed_tools(&self) -> MutexGuard<'_, Option<HashMap<String, Vec<String>>>> {
         recover(&self.teammate_allowed_tools)
+    }
+
+    fn teammate_parent_policies(
+        &self,
+    ) -> MutexGuard<'_, Option<HashMap<String, pony_protocol::execution_policy::ExecutionPolicy>>>
+    {
+        recover(&self.teammate_parent_policies)
     }
 
     fn teammate_use_worktree(&self) -> MutexGuard<'_, Option<HashMap<String, bool>>> {
@@ -1151,9 +1162,9 @@ fn default_subagent_denied_tools() -> Vec<String> { crate::agent::subagent_runti
 fn normalize_optional_allowed_tools(tools: Option<Vec<String>>) -> Option<Vec<String>> { tools.map(|v| v.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()) }
 pub(crate) use write_scope::peer_write_scopes_for_session;
 use write_scope::{
-    set_teammate_allowed_tools, set_teammate_use_worktree, set_teammate_write_scopes,
-    should_requeue_on_drive_error, teammate_allowed_tools, teammate_use_worktree,
-    teammate_write_scopes, touch_teammate_activity,
+    set_teammate_allowed_tools, set_teammate_parent_policy, set_teammate_use_worktree,
+    set_teammate_write_scopes, should_requeue_on_drive_error, teammate_allowed_tools,
+    teammate_parent_policy, teammate_use_worktree, teammate_write_scopes, touch_teammate_activity,
 };
 
 pub fn subagent_in_workspace_with_context(
@@ -1360,6 +1371,7 @@ pub fn subagent_in_workspace_with_cancellation(
         let bg_description = run_description;
         let inherited_scope = crate::agent::subagent_runtime::active_subagent_scope();
         let inherited_depth = crate::agent::subagent_runtime::current_subagent_depth();
+        let bg_parent_policy = crate::agent::subagent_runtime::current_parent_execution_policy();
         std::thread::spawn(move || {
             let _scope_ctx = inherited_scope
                 .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
@@ -1389,6 +1401,7 @@ pub fn subagent_in_workspace_with_cancellation(
                 worktree_reuse: false,
                 role_preset: None,
                 peer_write_scopes: None,
+                parent_execution_policy: bg_parent_policy.as_ref(),
             };
             let result = run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked");
             settle_background_subagent(&bg_id, bg_parent_session_id.as_deref(), &bg_description, result);
@@ -1429,6 +1442,7 @@ pub fn subagent_in_workspace_with_cancellation(
         worktree_reuse: false,
         role_preset: None,
         peer_write_scopes: None,
+        parent_execution_policy: None,
     };
     match run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked") {
         Ok(outcome) => {
@@ -1663,11 +1677,14 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     let prev_scopes = if pre_target.is_empty() { None } else { teammate_write_scopes(&pre_target) };
     let prev_tools = if pre_target.is_empty() { None } else { teammate_allowed_tools(&pre_target) };
     let prev_worktree = if pre_target.is_empty() { None } else { Some(teammate_use_worktree(&pre_target)) };
+    let prev_parent_policy = if pre_target.is_empty() { None } else { teammate_parent_policy(&pre_target) };
+    let captured_parent_policy = crate::agent::subagent_runtime::current_parent_execution_policy();
     let declared_use_worktree = args.use_worktree;
     if !pre_target.is_empty() {
         set_teammate_write_scopes(&pre_target, normalized_write_scopes.clone());
         set_teammate_allowed_tools(&pre_target, normalized_allowed_tools.clone());
         set_teammate_use_worktree(&pre_target, declared_use_worktree);
+        set_teammate_parent_policy(&pre_target, captured_parent_policy.clone());
     }
 
     let auto_drive = crate::agent::subagent_runtime::active_subagent_engine().is_some();
@@ -1678,6 +1695,7 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
                 set_teammate_write_scopes(&pre_target, prev_scopes);
                 set_teammate_allowed_tools(&pre_target, prev_tools);
                 set_teammate_use_worktree(&pre_target, prev_worktree);
+                set_teammate_parent_policy(&pre_target, prev_parent_policy);
             }
             return Err(err);
         }
@@ -1697,6 +1715,7 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
         set_teammate_write_scopes(&target, normalized_write_scopes);
         set_teammate_allowed_tools(&target, normalized_allowed_tools);
         set_teammate_use_worktree(&target, declared_use_worktree);
+        set_teammate_parent_policy(&target, captured_parent_policy);
     }
     // W3 trace：同名 target 再派生时覆盖（与 provider/会话登记同源语义）。
     if let Some(parent_traceparent) = parent_traceparent {
@@ -1947,6 +1966,8 @@ where
             let owner = workspace_root.map(std::path::Path::to_path_buf);
             let inherited_scope = crate::agent::subagent_runtime::active_subagent_scope();
             let inherited_depth = crate::agent::subagent_runtime::current_subagent_depth();
+            let inherited_parent_policy =
+                crate::agent::subagent_runtime::current_parent_execution_policy();
             // C10.3：进入驱动前先置 `Running`（`Active` 由入队/派生阶段给出，收口回 `Inactive`）。
             set_teammate_status(&drive_target, TeammateStatus::Running);
             std::thread::spawn(move || {
@@ -1954,6 +1975,9 @@ where
                     .map(crate::agent::subagent_runtime::enter_active_subagent_scope);
                 let _depth_ctx =
                     crate::agent::subagent_runtime::enter_subagent_depth(inherited_depth);
+                let _policy_ctx = crate::agent::subagent_runtime::enter_parent_execution_policy(
+                    inherited_parent_policy,
+                );
                 let mut active_guard = Some(guard);
                 while let Some(mut guard) = active_guard.take() {
                     let loop_res = drive_loop_in(&drive_target, owner.as_deref());
@@ -2782,6 +2806,15 @@ pub fn drive_teammate_turn_in(
             let teammate_session = teammate_session_id(target);
             let persisted_write_scopes = teammate_write_scopes(target);
             let persisted_allowed_tools = teammate_allowed_tools(target);
+            let effective_parent_policy = match (
+                teammate_parent_policy(target),
+                crate::agent::subagent_runtime::current_parent_execution_policy(),
+            ) {
+                (Some(a), Some(b)) => Some(a.narrow(&b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
             let denied_tools = default_subagent_denied_tools();
             let request = crate::agent::subagent_runtime::SubagentRunRequest {
                 prompt: &combined_prompt,
@@ -2806,6 +2839,7 @@ pub fn drive_teammate_turn_in(
                 worktree_reuse: true,
                 role_preset: None,
                 peer_write_scopes: None,
+                parent_execution_policy: effective_parent_policy.as_ref(),
             };
             match run_turn_request_catching_panic(engine.as_ref(), &request, "teammate_panicked") {
                 Ok(outcome) => {

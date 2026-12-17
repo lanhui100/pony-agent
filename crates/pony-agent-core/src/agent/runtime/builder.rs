@@ -268,8 +268,22 @@ impl AgentRuntimeBuilder {
             runtime.tool_surface_policy = policy;
         }
         runtime.turn_cancellation = self.turn_cancellation;
-        runtime.max_tool_followups = self.max_tool_followups;
-        runtime.max_tokens = self.max_tokens;
+        let policy_followups = self
+            .execution_policy
+            .as_ref()
+            .and_then(|p| p.budget.max_tool_followups);
+        let policy_tokens = self
+            .execution_policy
+            .as_ref()
+            .and_then(|p| p.budget.max_tokens);
+        runtime.max_tool_followups = match (self.max_tool_followups, policy_followups) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        runtime.max_tokens = match (self.max_tokens, policy_tokens) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         runtime.sanitize_env = self.sanitize_env;
         runtime.execution_policy = self.execution_policy;
         runtime

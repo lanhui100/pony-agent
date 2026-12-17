@@ -545,10 +545,16 @@ impl ToolRouter {
 
         // L3-B F4：项目层技能（workspace/.agents|.claude|.dsh/skills）同样可读，
         // 因此把会话 workspace root 传给白名单判定（全局根仍然受信）。
-        match crate::skill_body::load_skill_body_for_workspace(
+        let allow_global_symlink_escape = context
+            .dispatch_context
+            .as_ref()
+            .and_then(|dc| dc.execution_policy.as_ref())
+            .is_none_or(|p| p.allow_global_skill_symlink_escape);
+        match crate::skill_body::load_skill_body_for_workspace_with_policy(
             &skill,
             crate::skill_body::MAX_SKILL_BODY_BYTES,
             Some(workspace_root.as_path()),
+            allow_global_symlink_escape,
         ) {
             Ok(body) => {
                 // definition 检查：从读取的正文 frontmatter 二次确认是否禁用模型调用（双重检查）

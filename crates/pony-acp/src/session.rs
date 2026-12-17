@@ -63,9 +63,25 @@ pub fn capabilities_for(
     has_fs: bool,
     has_terminal: bool,
 ) -> AcpClientCapabilities {
+    let fs = spec.capabilities_hint.fs && has_fs;
     AcpClientCapabilities {
-        fs: spec.capabilities_hint.fs && has_fs,
+        fs,
+        fs_write: fs,
         terminal: spec.capabilities_hint.terminal && has_terminal,
+    }
+}
+
+pub fn capabilities_for_handlers(
+    spec: &AcpAgentSpec,
+    fs: Option<&Arc<dyn FsHandler>>,
+    terminal: Option<&Arc<dyn TerminalHandler>>,
+) -> AcpClientCapabilities {
+    let fs_enabled = spec.capabilities_hint.fs && fs.is_some();
+    let fs_write = fs_enabled && fs.is_some_and(|h| h.allows_write());
+    AcpClientCapabilities {
+        fs: fs_enabled,
+        fs_write,
+        terminal: spec.capabilities_hint.terminal && terminal.is_some(),
     }
 }
 
@@ -534,7 +550,7 @@ impl AcpAgentSession {
         additional_directories: &[PathBuf],
     ) -> Result<Self, AcpTransportError> {
         // 1) 握手前的能力推导（initialize 是第一条报文）。
-        let capabilities = capabilities_for(spec, fs.is_some(), terminal.is_some());
+        let capabilities = capabilities_for_handlers(spec, fs.as_ref(), terminal.as_ref());
         // 2) 声明与装配一致性：声明为 true 却没有 handler ⇒ fail-closed，绝不谎报。
         if capabilities.fs && fs.is_none() {
             return Err(AcpTransportError::Unavailable(

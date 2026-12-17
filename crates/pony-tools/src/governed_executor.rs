@@ -33,7 +33,7 @@ use crate::dispatcher::{
     ToolPolicyEvaluator,
 };
 use crate::dispatcher_composites::{
-    register_governed_composites, GovernedToolExecutor,
+    GovernedToolExecutor,
 };
 use crate::document_conversion::ReadDocumentHandler;
 use crate::image_artifact::ViewImageHandler;
@@ -256,6 +256,7 @@ pub struct GovernedPolicyEvaluator {
     pub rules: Vec<crate::app_settings::ToolRule>,
     pub authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
     pub session_policies: Option<Arc<SessionPolicyRegistry>>,
+    pub policy_hooks: Vec<Arc<dyn crate::capabilities::PolicyHook>>,
 }
 
 impl GovernedPolicyEvaluator {
@@ -264,7 +265,16 @@ impl GovernedPolicyEvaluator {
             rules,
             authorize_store: None,
             session_policies: None,
+            policy_hooks: Vec::new(),
         }
+    }
+
+    pub fn with_policy_hooks(
+        mut self,
+        hooks: Vec<Arc<dyn crate::capabilities::PolicyHook>>,
+    ) -> Self {
+        self.policy_hooks = hooks;
+        self
     }
 
     pub fn with_authorize_store(mut self, authorize_store: Arc<crate::path_permission::AuthorizeStore>) -> Self {
@@ -423,33 +433,14 @@ impl GovernedPolicyEvaluator {
         }
 
         // 7. app_settings::ToolRule（Deny 立即拦截；Ask/Allow 记录后继续接受 Plan 与 Path 门禁单调求交）
-        let mut matched_rule_ask: Option<Option<String>> = None;
-        let mut matched_rule_allow: Option<Option<String>> = None;
-        for rule in &self.rules {
-            if rule.matcher.matches(model_name)
-                || rule.matcher.matches(primitive_name)
-                || rule.matcher.matches(descriptor_id)
-            {
-                match rule.action {
-                    crate::app_settings::RuleAction::Deny => {
-                        return PermissionDecision {
-                            verdict: PermissionVerdict::Deny,
-                            decision_source: "tool_rule_deny".to_string(),
-                            reason: rule.reason.clone().or_else(|| {
-                                Some(format!("Tool `{model_name}` matched deny rule"))
-                            }),
-                        };
-                    }
-                    crate::app_settings::RuleAction::Ask => {
-                        matched_rule_ask = Some(rule.reason.clone());
-                    }
-                    crate::app_settings::RuleAction::Allow => {
-                        matched_rule_allow = Some(rule.reason.clone());
-                    }
-                }
-                break;
-            }
-        }
+        let (matched_rule_ask, matched_rule_allow) = match self.match_tool_rules(
+            model_name,
+            primitive_name,
+            descriptor_id,
+        ) {
+            Ok(pair) => pair,
+            Err(deny_decision) => return deny_decision,
+        };
 
         // 8. Plan 模式门禁（会话处于 Plan 模式时硬拦截写/执行类工具，仅豁免 ExitPlanMode）
         if is_write_or_exec && !is_exit_plan_mode {
@@ -468,52 +459,50 @@ impl GovernedPolicyEvaluator {
             }
         }
 
-        // 9. 路径安全门禁（PA-080 / 审批联动）：`FullAccess` 或本会话已授权外部读取时放行
+        // 9. 模块注入 PolicyHook（严格单调收紧：Deny 立即返回，Allow 绝不短路后续门禁）
+        let hook_approval = match self.evaluate_policy_hooks(
+            descriptor,
+            execution_policy,
+            session_id,
+            workspace_root,
+            json_arguments,
+            is_non_interactive,
+        ) {
+            Ok(pending) => pending,
+            Err(deny_decision) => return deny_decision,
+        };
+
+        // 10. 路径安全门禁（PA-080 / 审批联动）：`FullAccess` 或本会话已授权外部读取时放行
+        let allow_global_skill_symlink_escape =
+            execution_policy.is_none_or(|p| p.allow_global_skill_symlink_escape);
         if let Some(decision) = self.path_gate_decision(
             descriptor,
             session_id,
             workspace_root,
             effective_profile,
+            allow_global_skill_symlink_escape,
             json_arguments,
         ) {
             return Self::fold_non_interactive(decision, is_non_interactive);
         }
 
-        // 10. ToolRule::Ask 判定（本会话已授权则放行，否则 ApprovalRequired → Stage-2 归约）
+        if let Some(pending_approval) = hook_approval {
+            return pending_approval;
+        }
+
+        // 11. ToolRule::Ask 与外部来源 `requires_approval` 判定
         if let Some(reason) = matched_rule_ask {
             let decision = self.tool_rule_ask_decision(session_id, descriptor, reason);
             return Self::fold_non_interactive(decision, is_non_interactive);
         }
-
-        // 11. 外部来源尊重 `requires_approval`（若显式命中 ToolRule::Allow 或本会话已授权则放行）
-        if descriptor.handler_provenance.source_id != "builtin-tools"
-            && descriptor.permission_declaration.requires_approval
-        {
-            if let Some(reason) = matched_rule_allow {
-                return PermissionDecision {
-                    verdict: PermissionVerdict::Allow,
-                    decision_source: "tool_rule_allow".to_string(),
-                    reason,
-                };
-            }
-            if self.session_tool_approved(session_id, descriptor_id) {
-                return PermissionDecision {
-                    verdict: PermissionVerdict::Allow,
-                    decision_source: "session_tool_approval".to_string(),
-                    reason: None,
-                };
-            }
-            let decision = PermissionDecision {
-                verdict: PermissionVerdict::ApprovalRequired,
-                decision_source: "external_requires_approval".to_string(),
-                reason: Some(format!(
-                    "外部工具 `{model_name}`（来源 `{}`）声明需要审批，调用前需要宿主授权。",
-                    descriptor.handler_provenance.source_id
-                )),
-            };
-            return Self::fold_non_interactive(decision, is_non_interactive);
+        if let Some(decision) = self.external_approval_decision(
+            descriptor,
+            session_id,
+            &matched_rule_allow,
+            is_non_interactive,
+        ) {
+            return decision;
         }
-
         if let Some(reason) = matched_rule_allow {
             return PermissionDecision {
                 verdict: PermissionVerdict::Allow,
@@ -528,6 +517,121 @@ impl GovernedPolicyEvaluator {
             decision_source: "governed_default".to_string(),
             reason: None,
         }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn match_tool_rules(
+        &self,
+        model_name: &str,
+        primitive_name: &str,
+        descriptor_id: &str,
+    ) -> Result<(Option<Option<String>>, Option<Option<String>>), PermissionDecision> {
+        let mut matched_rule_ask: Option<Option<String>> = None;
+        let mut matched_rule_allow: Option<Option<String>> = None;
+        for rule in &self.rules {
+            if rule.matcher.matches(model_name)
+                || rule.matcher.matches(primitive_name)
+                || rule.matcher.matches(descriptor_id)
+            {
+                match rule.action {
+                    crate::app_settings::RuleAction::Deny => {
+                        return Err(PermissionDecision {
+                            verdict: PermissionVerdict::Deny,
+                            decision_source: "tool_rule_deny".to_string(),
+                            reason: rule.reason.clone().or_else(|| {
+                                Some(format!("Tool `{model_name}` matched deny rule"))
+                            }),
+                        });
+                    }
+                    crate::app_settings::RuleAction::Ask => {
+                        matched_rule_ask = Some(rule.reason.clone());
+                    }
+                    crate::app_settings::RuleAction::Allow => {
+                        matched_rule_allow = Some(rule.reason.clone());
+                    }
+                }
+                break;
+            }
+        }
+        Ok((matched_rule_ask, matched_rule_allow))
+    }
+
+    /// 严格单调收紧地评估全部 `PolicyHook`：
+    /// - 任一 hook 返回 `Deny`（或在非交互态下由 `ApprovalRequired`/`WaitingHost` 折叠为 `Deny`）时立即返回 `Err(decision)`；
+    /// - 交互态下遇到 `ApprovalRequired`/`WaitingHost` 暂存并继续检查剩余 hook 与后续 `Deny` 门禁；
+    /// - `Allow` 绝不短路返回，确保不绕过后续 hook、路径门禁或审批规则。
+    fn evaluate_policy_hooks(
+        &self,
+        descriptor: &crate::tools::ToolDescriptor,
+        execution_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+        session_id: Option<&str>,
+        workspace_root: Option<&str>,
+        json_arguments: &Value,
+        is_non_interactive: bool,
+    ) -> Result<Option<PermissionDecision>, PermissionDecision> {
+        if self.policy_hooks.is_empty() {
+            return Ok(None);
+        }
+        let hook_ctx = crate::capabilities::PolicyEvalContext {
+            descriptor,
+            policy: execution_policy,
+            session_id,
+            workspace_root,
+            arguments: json_arguments,
+        };
+        let mut pending_approval: Option<PermissionDecision> = None;
+        for hook in &self.policy_hooks {
+            if let Some(raw_decision) = hook.evaluate(&hook_ctx) {
+                let folded = Self::fold_non_interactive(raw_decision, is_non_interactive);
+                match folded.verdict {
+                    PermissionVerdict::Deny => return Err(folded),
+                    PermissionVerdict::ApprovalRequired | PermissionVerdict::WaitingHost => {
+                        if pending_approval.is_none() {
+                            pending_approval = Some(folded);
+                        }
+                    }
+                    PermissionVerdict::Allow => {}
+                }
+            }
+        }
+        Ok(pending_approval)
+    }
+
+    fn external_approval_decision(
+        &self,
+        descriptor: &crate::tools::ToolDescriptor,
+        session_id: Option<&str>,
+        matched_rule_allow: &Option<Option<String>>,
+        is_non_interactive: bool,
+    ) -> Option<PermissionDecision> {
+        if descriptor.handler_provenance.source_id == "builtin-tools"
+            || !descriptor.permission_declaration.requires_approval
+        {
+            return None;
+        }
+        if let Some(reason) = matched_rule_allow {
+            return Some(PermissionDecision {
+                verdict: PermissionVerdict::Allow,
+                decision_source: "tool_rule_allow".to_string(),
+                reason: reason.clone(),
+            });
+        }
+        if self.session_tool_approved(session_id, descriptor.identity.descriptor_id.as_str()) {
+            return Some(PermissionDecision {
+                verdict: PermissionVerdict::Allow,
+                decision_source: "session_tool_approval".to_string(),
+                reason: None,
+            });
+        }
+        let decision = PermissionDecision {
+            verdict: PermissionVerdict::ApprovalRequired,
+            decision_source: "external_requires_approval".to_string(),
+            reason: Some(format!(
+                "外部工具 `{}`（来源 `{}`）声明需要审批，调用前需要宿主授权。",
+                descriptor.identity.model_name, descriptor.handler_provenance.source_id
+            )),
+        };
+        Some(Self::fold_non_interactive(decision, is_non_interactive))
     }
 
     /// Stage-2 唯一出口归约器（Wave 1a）：
@@ -599,6 +703,7 @@ impl GovernedPolicyEvaluator {
         session_id: Option<&str>,
         workspace_root: Option<&str>,
         effective_profile: pony_protocol::execution_policy::PermissionProfile,
+        allow_global_skill_symlink_escape: bool,
         json_arguments: &Value,
     ) -> Option<PermissionDecision> {
         let auth_store = self.authorize_store.as_ref()?;
@@ -632,7 +737,7 @@ impl GovernedPolicyEvaluator {
             .or_else(crate::workspace::compute_default_workspace_root)
             .unwrap_or_else(|| PathBuf::from("."));
         let tmp = ws_root.join(".tmp");
-        let checker = crate::path_permission::PathPermissionChecker::with_default();
+        let checker = crate::path_permission::PathPermissionChecker::with_default().with_global_skill_symlink_escape(allow_global_skill_symlink_escape);
         let err = checker
             .classify_with_options(
                 raw_path,
@@ -724,6 +829,12 @@ impl PrimitiveToolHandler for RouterPrimitiveHandler {
             // W2：桥接层重建上下文时必须恢复宿主 provider 选择（线程局部作用域由
             // `GovernedToolExecutor::execute_with_context` 建立）。
             provider_selection: crate::dispatcher_composites::current_provider_selection(),
+            dispatch_context: request.execution_policy.as_ref().map(|policy| {
+                crate::dispatcher::DispatchContext {
+                    execution_policy: Some(policy.clone()),
+                    ..Default::default()
+                }
+            }),
             tool_authorization_mode: request.tool_authorization_mode.clone(),
             allowed_write_scopes: request.allowed_write_scopes.clone(),
             sanitize_env: request.sanitize_env,
@@ -863,9 +974,47 @@ pub fn build_governed_executor_with_hooks(
     session_policies: Option<Arc<SessionPolicyRegistry>>,
     hooks: GovernedRouterHooks,
 ) -> GovernedToolExecutor {
-    let registry = Arc::new(
-        ToolRegistrySnapshot::builtin().expect("builtin registry must validate"),
-    );
+    build_governed_executor_inner(
+        workspace_root,
+        authorize_store,
+        sandbox_override,
+        session_policies,
+        hooks,
+        None,
+    )
+}
+
+/// Wave 2：基于实例级 `AssembledCapabilities` 装配物理裁剪后的治理执行器。
+pub fn build_governed_executor_with_capabilities(
+    workspace_root: Option<PathBuf>,
+    authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
+    sandbox_override: Option<Arc<dyn SandboxBackend>>,
+    session_policies: Option<Arc<SessionPolicyRegistry>>,
+    hooks: GovernedRouterHooks,
+    assembled: &crate::capabilities::AssembledCapabilities,
+) -> GovernedToolExecutor {
+    build_governed_executor_inner(
+        workspace_root,
+        authorize_store,
+        sandbox_override,
+        session_policies,
+        hooks,
+        Some(assembled),
+    )
+}
+
+fn build_governed_executor_inner(
+    workspace_root: Option<PathBuf>,
+    authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
+    sandbox_override: Option<Arc<dyn SandboxBackend>>,
+    session_policies: Option<Arc<SessionPolicyRegistry>>,
+    hooks: GovernedRouterHooks,
+    assembled: Option<&crate::capabilities::AssembledCapabilities>,
+) -> GovernedToolExecutor {
+    let registry = Arc::new(match assembled {
+        Some(cap) => cap.snapshot.clone(),
+        None => ToolRegistrySnapshot::builtin().expect("builtin registry must validate"),
+    });
     let clock: Arc<dyn RuntimeClock> = Arc::new(SystemClock);
     let dispatcher = GovernedDispatcher::new(registry.clone(), clock);
     
@@ -887,6 +1036,11 @@ pub fn build_governed_executor_with_hooks(
         .with_authorize_store(Arc::clone(&shared_authorizations));
     if let Some(policies) = session_policies {
         evaluator = evaluator.with_session_policies(policies);
+    }
+    if let Some(cap) = assembled {
+        if !cap.policy_hooks.is_empty() {
+            evaluator = evaluator.with_policy_hooks(cap.policy_hooks.clone());
+        }
     }
     dispatcher.register_policy_evaluator(Arc::new(evaluator));
     let native_probe = NativeSandboxBackend::detect();
@@ -941,8 +1095,19 @@ pub fn build_governed_executor_with_hooks(
         ReadDocumentHandler::new(workspace.clone()).with_authorizations(Arc::clone(&shared_authorizations)),
     );
 
-    // Register every builtin primitive handler (composites are registered separately below).
+    // Register every primitive handler (composites are registered separately below).
     for descriptor in &registry.descriptors {
+        if descriptor.identity.source == pony_protocol::tool_contract::ToolDescriptorSource::Dynamic {
+            if let Some(handler) = assembled
+                .and_then(|cap| cap.extension_handlers.get(&descriptor.identity.descriptor_id))
+            {
+                dispatcher.register_handler(
+                    descriptor.identity.descriptor_id.clone(),
+                    Arc::clone(handler),
+                );
+            }
+            continue;
+        }
         let primitive = descriptor.identity.primitive_name.clone();
         if COMPOSITE_PRIMITIVES.contains(&primitive.as_str()) {
             continue;
@@ -982,12 +1147,30 @@ pub fn build_governed_executor_with_hooks(
         );
     }
 
-    // Register the governed composites with the read-only child authority matching the legacy gate.
-    let authority = READ_ONLY_PRIMITIVES
+    // Register governed composites: when assembled via Recipe, derive child read-only authority
+    // dynamically from `active_primitives ∩ READ_ONLY_PRIMITIVES` and only mount active composites.
+    let authority: Vec<String> = READ_ONLY_PRIMITIVES
         .iter()
+        .filter(|primitive| {
+            assembled.is_none_or(|cap| cap.active_primitives.contains(**primitive))
+        })
         .map(|primitive| format!("builtin:{primitive}"))
-        .collect::<Vec<_>>();
-    register_governed_composites(&dispatcher, authority.clone(), authority);
+        .collect();
+    let mount_batch = assembled.is_none_or(|cap| {
+        cap.active_primitives
+            .contains(pony_protocol::tool_contract::TOOL_WORKSPACE_BATCH)
+    });
+    let mount_gather = assembled.is_none_or(|cap| {
+        cap.active_primitives
+            .contains(pony_protocol::tool_contract::TOOL_WORKSPACE_GATHER_CONTEXT)
+    });
+    crate::dispatcher_composites::register_governed_composites_selective(
+        &dispatcher,
+        mount_batch,
+        mount_gather,
+        authority.clone(),
+        authority,
+    );
 
     GovernedToolExecutor::new(dispatcher)
 }

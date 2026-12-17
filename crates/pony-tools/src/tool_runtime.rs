@@ -68,6 +68,9 @@ pub struct PrimitiveToolHandlerRequest {
     /// 阶段 ③：子智能体子进程敏感环境变量清洗开关。
     #[serde(default)]
     pub sanitize_env: bool,
+    /// Wave 2：本轮生效的执行策略（运行时句柄，不进线缆），透传给路径权限与技能加载等底层检查。
+    #[serde(skip)]
+    pub execution_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
 }
 
 impl PrimitiveToolHandlerRequest {
@@ -92,6 +95,7 @@ impl PrimitiveToolHandlerRequest {
             tool_authorization_mode: context.tool_authorization_mode.clone(),
             allowed_write_scopes: context.allowed_write_scopes.clone(),
             sanitize_env: context.sanitize_env,
+            execution_policy: context.execution_policy.clone(),
         }
     }
 }

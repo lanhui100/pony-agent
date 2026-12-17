@@ -91,6 +91,16 @@ pub fn load_skill_body_for_workspace(
     max_bytes: usize,
     workspace_root: Option<&Path>,
 ) -> Result<SkillBody, SkillBodyError> {
+    load_skill_body_for_workspace_with_policy(skill, max_bytes, workspace_root, true)
+}
+
+/// Wave 2 M2：透传 `allow_global_skill_symlink_escape` 策略的技能正文加载入口。
+pub fn load_skill_body_for_workspace_with_policy(
+    skill: &HotloadedSkill,
+    max_bytes: usize,
+    workspace_root: Option<&Path>,
+    allow_global_skill_symlink_escape: bool,
+) -> Result<SkillBody, SkillBodyError> {
     if skill
         .path
         .components()
@@ -101,7 +111,8 @@ pub fn load_skill_body_for_workspace(
 
     // Wave-58 F2-3：分域策略受信根。无显式 workspace root 时只允许全局根（项目层必须显式
     // 传 root），杜绝 `*/.agents/skills/*/SKILL.md` 这类任意路径被结构判定放行（A7 fail-closed）。
-    let trusted_roots = trusted_skill_roots_with_policy(workspace_root);
+    let trusted_roots =
+        trusted_skill_roots_with_policy(workspace_root, allow_global_skill_symlink_escape);
     let Some(trusted_root) = trusted_roots
         .iter()
         .find(|root| matches_trust_root(&skill.path, root))

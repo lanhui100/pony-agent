@@ -157,9 +157,19 @@ impl ToolRouter {
         let mut last_error: Option<(String, String)> = None;
         let mut zones = vec![root.clone()];
         zones.extend(tmp_dirs.iter().cloned());
+        let allow_global_skill_symlink_escape = context
+            .dispatch_context
+            .as_ref()
+            .and_then(|dc| dc.execution_policy.as_ref())
+            .is_none_or(|p| p.allow_global_skill_symlink_escape);
+        let strict_checker = (!allow_global_skill_symlink_escape).then(|| {
+            crate::path_permission::PathPermissionChecker::with_default()
+                .with_global_skill_symlink_escape(false)
+        });
+        let active_checker = strict_checker.as_ref().unwrap_or(&self.path_checker);
         for zone_root in &zones {
             let tmp = zone_root.join(".tmp");
-            match self.path_checker.classify_with_options(
+            match active_checker.classify_with_options(
                 raw_path,
                 &root,
                 &tmp,

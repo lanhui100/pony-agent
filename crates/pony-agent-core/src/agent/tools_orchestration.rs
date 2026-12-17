@@ -15,6 +15,12 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         call: &ToolCall,
         context: &ToolExecutionContext,
     ) -> Option<ToolResult> {
+        let _parent_policy_guard = crate::agent::subagent_runtime::enter_parent_execution_policy(
+            context
+                .dispatch_context
+                .as_ref()
+                .and_then(|dc| dc.execution_policy.clone()),
+        );
         let res = match primitive {
             TOOL_SUBAGENT => execute_subagent(router, call, context),
             TOOL_ACP_DELEGATE => execute_acp_delegate(router, call, context),
@@ -210,22 +216,12 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         // 本层同时持有 `authorize_store`（PA-080 授权清单）与 `process_manager`（进程编排唯一口），
         // 因此可以真装配：`caps = hint ∧ handler 存在`（hint 只是上限；hint=false 时即使 handler
         // 可用也不声明）。绝不出现「声明了但没装」——缺失即由 session 侧 fail-closed。
-        let fs_handler: Option<Arc<dyn crate::acp::client::FsHandler>> =
-            spec.capabilities_hint.fs.then(|| {
-                Arc::new(crate::acp::handlers::WorkspaceFsHandler::new(
-                    cwd.clone(),
-                    Arc::clone(router.authorize_store()),
-                    // purpose 是审计标签；read/write 各自按自己的 PathPurpose 判定。
-                    crate::agent::path_permission::PathPurpose::Read,
-                )) as Arc<dyn crate::acp::client::FsHandler>
-            });
-        let terminal_handler: Option<Arc<dyn crate::acp::client::TerminalHandler>> =
-            spec.capabilities_hint.terminal.then(|| {
-                Arc::new(crate::acp::handlers::ManagedTerminalHandler::with_workspace_root(
-                    Arc::new(router.process_manager().clone()),
-                    cwd.clone(),
-                )) as Arc<dyn crate::acp::client::TerminalHandler>
-            });
+        let parent_policy = context
+            .dispatch_context
+            .as_ref()
+            .and_then(|dc| dc.execution_policy.as_ref());
+        let (fs_handler, terminal_handler) =
+            build_acp_capability_handlers(router, &spec, &cwd, parent_policy);
         let fs_declared = fs_handler.is_some();
         let terminal_declared = terminal_handler.is_some();
 
@@ -240,7 +236,12 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         // 每任务一个子进程（§3.2.1：不并发打同一 session）。
         // B161：把 turn 级 ACP 权限 handler 一并装配（`None` ⇒ 会话侧
         // FailClosedPermissionHandler 兜底，权限请求一律 cancelled）。
-        let permission = context.acp_permission.clone();
+        let permission = if parent_policy.is_some_and(|p| !p.is_interactive()) {
+            Some(Arc::new(pony_protocol::acp_protocol::FailClosedPermissionHandler)
+                as Arc<dyn pony_protocol::acp_protocol::PermissionHandler>)
+        } else {
+            context.acp_permission.clone()
+        };
         let mut session = match crate::acp::session::AcpAgentSession::spawn_with_full_options(
             &spec,
             &cwd,
@@ -955,4 +956,115 @@ fn run_delegate_prompt(
     // 会形成双重 session/cancel 竞态与双份预算（哪一份先生效不确定）。
     let sink = crate::agent::turn_flow::NoopTurnEventSink;
     session.prompt(blocks, &sink)
+}
+
+
+#[allow(clippy::type_complexity)]
+fn build_acp_capability_handlers(
+    router: &pony_tools::tools::ToolRouter,
+    spec: &crate::acp::config::AcpAgentSpec,
+    cwd: &std::path::Path,
+    parent_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+) -> (
+    Option<Arc<dyn crate::acp::client::FsHandler>>,
+    Option<Arc<dyn crate::acp::client::TerminalHandler>>,
+) {
+    let (allow_fs, allow_fs_write, allow_terminal) = intersect_acp_capabilities_detailed(
+        spec.capabilities_hint.fs,
+        spec.capabilities_hint.terminal,
+        parent_policy,
+    );
+    let allow_skill_symlink_escape =
+        parent_policy.is_none_or(|p| p.allow_global_skill_symlink_escape);
+    let fs_handler: Option<Arc<dyn crate::acp::client::FsHandler>> = allow_fs.then(|| {
+        Arc::new(
+            crate::acp::handlers::WorkspaceFsHandler::new(
+                cwd.to_path_buf(),
+                Arc::clone(router.authorize_store()),
+                crate::agent::path_permission::PathPurpose::Read,
+            )
+            .with_allow_write(allow_fs_write)
+            .with_global_skill_symlink_escape(allow_skill_symlink_escape),
+        ) as Arc<dyn crate::acp::client::FsHandler>
+    });
+    let terminal_handler: Option<Arc<dyn crate::acp::client::TerminalHandler>> =
+        allow_terminal.then(|| {
+            Arc::new(
+                crate::acp::handlers::ManagedTerminalHandler::with_workspace_root(
+                    Arc::new(router.process_manager().clone()),
+                    cwd.to_path_buf(),
+                ),
+            ) as Arc<dyn crate::acp::client::TerminalHandler>
+        });
+    (fs_handler, terminal_handler)
+}
+
+/// Wave 2：将 ACP agent 声明的 `capabilities_hint.{fs,terminal}` 与父级 `ExecutionPolicy` 求交。
+///
+/// 返回 `(allow_fs_read, allow_fs_write, allow_terminal)`：
+/// - `PermissionProfile::ReadOnly` 或禁用 `Run` 时强制关闭 `terminal`；
+/// - `PermissionProfile::ReadOnly` 或禁用 `Write`/`Edit` 时强制关闭 `fs_write`；
+/// - 父策略显式禁用 `Read`（`workspace_read_file`）时关闭 `fs_read` 与 `fs_write`。
+#[must_use]
+pub fn intersect_acp_capabilities_detailed(
+    hint_fs: bool,
+    hint_terminal: bool,
+    parent_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+) -> (bool, bool, bool) {
+    let Some(policy) = parent_policy else {
+        return (hint_fs, hint_fs, hint_terminal);
+    };
+    let fs_read_allowed = hint_fs
+        && !policy.is_tool_disallowed(
+            "Read",
+            "workspace_read_file",
+            "builtin:workspace_read_file",
+        )
+        && policy.is_tool_in_allowed_set(
+            "Read",
+            "workspace_read_file",
+            "builtin:workspace_read_file",
+        );
+    let fs_write_allowed = fs_read_allowed
+        && policy.profile != pony_protocol::execution_policy::PermissionProfile::ReadOnly
+        && !policy.is_tool_disallowed(
+            "Write",
+            "workspace_write_file",
+            "builtin:workspace_write_file",
+        )
+        && policy.is_tool_in_allowed_set(
+            "Write",
+            "workspace_write_file",
+            "builtin:workspace_write_file",
+        )
+        && !policy.is_tool_disallowed(
+            "Edit",
+            "workspace_edit_file",
+            "builtin:workspace_edit_file",
+        );
+    let terminal_allowed = hint_terminal
+        && policy.profile != pony_protocol::execution_policy::PermissionProfile::ReadOnly
+        && !policy.is_tool_disallowed(
+            "Run",
+            "workspace_run_command",
+            "builtin:workspace_run_command",
+        )
+        && policy.is_tool_in_allowed_set(
+            "Run",
+            "workspace_run_command",
+            "builtin:workspace_run_command",
+        );
+    (fs_read_allowed, fs_write_allowed, terminal_allowed)
+}
+
+/// 兼容简写：返回 `(allow_fs, allow_terminal)`。
+#[must_use]
+pub fn intersect_acp_capabilities(
+    hint_fs: bool,
+    hint_terminal: bool,
+    parent_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+) -> (bool, bool) {
+    let (fs, _fs_write, terminal) =
+        intersect_acp_capabilities_detailed(hint_fs, hint_terminal, parent_policy);
+    (fs, terminal)
 }

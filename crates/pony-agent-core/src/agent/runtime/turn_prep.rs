@@ -347,11 +347,14 @@ impl AgentRuntime {
                 crate::agent::context::resolve_session_instruction_root(&retrieved);
             let budget_tokens = crate::agent::context::input_budget_tokens(&provider)
                 .unwrap_or(crate::agent::compression::FALLBACK_INPUT_BUDGET_TOKENS);
-            let gesture = crate::agent::skill_invocation::build_turn_injection(
+            let gesture = crate::agent::skill_invocation::build_turn_injection_with_policy(
                 session_id,
                 &user_message,
                 &workspace_root,
                 budget_tokens,
+                self.execution_policy
+                    .as_ref()
+                    .is_none_or(|p| p.allow_global_skill_symlink_escape),
             );
             // ADVISORY：告警落结构化日志（truncated / alias_conflict / disabled 可按 session 检索）。
             if mode == TurnPrepMode::Initial {

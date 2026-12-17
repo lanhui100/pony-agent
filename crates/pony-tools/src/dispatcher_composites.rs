@@ -733,16 +733,37 @@ pub fn register_governed_composites(
     batch_authority: Vec<String>,
     gather_authority: Vec<String>,
 ) {
-    dispatcher.register_composite_handler_with_authority(
-        format!("builtin:{TOOL_WORKSPACE_BATCH}"),
+    register_governed_composites_selective(
+        dispatcher,
+        true,
+        true,
         batch_authority,
-        Arc::new(BatchExecuteComposite),
-    );
-    dispatcher.register_composite_handler_with_authority(
-        format!("builtin:{TOOL_WORKSPACE_GATHER_CONTEXT}"),
         gather_authority,
-        Arc::new(GatherContextComposite),
     );
+}
+
+/// Wave 2：按配方实际挂载的复合工具选择性注册并绑定动态派生的只读子权限集。
+pub fn register_governed_composites_selective(
+    dispatcher: &GovernedDispatcher,
+    mount_batch: bool,
+    mount_gather: bool,
+    batch_authority: Vec<String>,
+    gather_authority: Vec<String>,
+) {
+    if mount_batch {
+        dispatcher.register_composite_handler_with_authority(
+            format!("builtin:{TOOL_WORKSPACE_BATCH}"),
+            batch_authority,
+            Arc::new(BatchExecuteComposite),
+        );
+    }
+    if mount_gather {
+        dispatcher.register_composite_handler_with_authority(
+            format!("builtin:{TOOL_WORKSPACE_GATHER_CONTEXT}"),
+            gather_authority,
+            Arc::new(GatherContextComposite),
+        );
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────

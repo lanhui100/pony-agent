@@ -97,6 +97,8 @@ pub struct SubagentRunRequest<'a> {
     pub role_preset: Option<pony_tools::governed_executor::SessionRolePreset>,
     /// 共享工作区并发场景下，同期其他队友的合法写域（仅用于后置 git 快照去噪，不放宽本代理工具级写域拦截）。
     pub peer_write_scopes: Option<&'a [String]>,
+    /// Wave 2：父会话执行策略（子会话无条件执行 `parent.narrow(&child)`，只可收紧绝不可放宽）。
+    pub parent_execution_policy: Option<&'a pony_protocol::execution_policy::ExecutionPolicy>,
 }
 
 impl<'a> SubagentRunRequest<'a> {
@@ -124,6 +126,7 @@ impl<'a> SubagentRunRequest<'a> {
             worktree_reuse: false,
             role_preset: None,
             peer_write_scopes: None,
+            parent_execution_policy: None,
         }
     }
 }
@@ -1169,12 +1172,19 @@ impl HostTurnEngine {
             Arc::clone(&turn_cancel),
         );
         let (tx, rx) = mpsc::channel::<Result<crate::agent::runtime::TurnResult, String>>();
+        let child_execution_policy = derive_child_execution_policy(
+            request,
+            effective_write_scopes.as_deref(),
+            max_tool_followups,
+            max_tokens,
+        );
         let worker_spec = SubagentWorkerSpec {
             workspace_root: effective_workspace_root, effective_write_scopes, tool_surface_policy,
             turn_cancel: Arc::clone(&worker_turn_cancel), control: control.clone(), turn_id: turn_id.clone(),
             max_tool_followups, max_tokens,
             cooldown: worker_cooldown, shared_sessions, selection, parent_traceparent,
             prompt: prompt_owned, session_id: thread_session_id, history, workspace_id,
+            execution_policy: child_execution_policy,
         };
         let worker = std::thread::spawn(move || {
             let _scope_ctx = worker_scope.map(enter_active_subagent_scope);
@@ -1329,6 +1339,7 @@ struct FinalizeSubagentCtx<'a> {
     worktree_lease: Option<GitWorktreeLease>,
 }
 
+#[allow(dead_code)]
 struct SubagentWorkerSpec {
     workspace_root: PathBuf,
     effective_write_scopes: Option<Vec<String>>,
@@ -1346,6 +1357,7 @@ struct SubagentWorkerSpec {
     session_id: String,
     history: Vec<crate::agent::session::TurnHistoryMessage>,
     workspace_id: Option<String>,
+    execution_policy: pony_protocol::execution_policy::ExecutionPolicy,
 }
 
 #[derive(Default)]
@@ -1513,8 +1525,9 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
             .allowed_write_scopes(spec.effective_write_scopes)
             .tool_surface_policy(spec.tool_surface_policy)
             .turn_cancellation(Some(spec.turn_cancel))
-            .max_tool_followups(spec.max_tool_followups)
-            .max_tokens(spec.max_tokens)
+            .max_tool_followups(spec.execution_policy.budget.max_tool_followups)
+            .max_tokens(spec.execution_policy.budget.max_tokens)
+            .execution_policy(spec.execution_policy.clone())
             .enable_env_sanitization();
         if let Some(cooldown) = spec.cooldown { builder = builder.cooldown_registry(cooldown); }
         if let Some(shared_sessions) = spec.shared_sessions { builder = builder.shared_session_store(shared_sessions); }
@@ -1538,7 +1551,12 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
                 history: spec.history,
                 images: Vec::new(),
                 workspace_id: spec.workspace_id,
-                tool_authorization_mode: None,
+                tool_authorization_mode: Some(
+                    spec.execution_policy
+                        .profile
+                        .tool_authorization_mode()
+                        .to_string(),
+                ),
                 // 子代理固定运行在 Standard 模式：由 `build_subagent_tool_surface_policy`
                 // 独立控制工具白/黑名单与协作能力，不随父会话的极简模式裁剪。
                 harness_mode: Some(pony_protocol::harness_mode::HarnessMode::Standard),
@@ -2796,5 +2814,109 @@ mod tests {
             "回落 create 必须如实报 add 失败，实际：{err}"
         );
         let _ = std::fs::remove_dir_all(&repo);
+    }
+}
+
+
+thread_local! {
+    static ACTIVE_PARENT_EXECUTION_POLICY: std::cell::RefCell<Option<pony_protocol::execution_policy::ExecutionPolicy>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// RAII 作用域守卫：在编排工具调用期间传递父会话 `ExecutionPolicy`，退出时恢复原值。
+pub struct ParentExecutionPolicyGuard {
+    previous: Option<pony_protocol::execution_policy::ExecutionPolicy>,
+}
+
+impl Drop for ParentExecutionPolicyGuard {
+    fn drop(&mut self) {
+        let prev = self.previous.take();
+        ACTIVE_PARENT_EXECUTION_POLICY.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
+/// 在当前线程作用域内绑定父会话 `ExecutionPolicy`。
+#[must_use]
+pub fn enter_parent_execution_policy(
+    policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
+) -> ParentExecutionPolicyGuard {
+    let previous = ACTIVE_PARENT_EXECUTION_POLICY.with(|cell| {
+        std::mem::replace(&mut *cell.borrow_mut(), policy)
+    });
+    ParentExecutionPolicyGuard { previous }
+}
+
+/// 读取当前线程作用域内的父会话 `ExecutionPolicy`。
+#[must_use]
+pub fn current_parent_execution_policy() -> Option<pony_protocol::execution_policy::ExecutionPolicy> {
+    ACTIVE_PARENT_EXECUTION_POLICY.with(|cell| cell.borrow().clone())
+}
+
+/// Wave 2：派生子智能体/队友执行策略，并无条件对父策略执行单调收紧 `parent.narrow(&child)`。
+#[must_use]
+pub fn derive_child_execution_policy(
+    request: &SubagentRunRequest<'_>,
+    effective_write_scopes: Option<&[String]>,
+    max_tool_followups: Option<usize>,
+    max_tokens: Option<u64>,
+) -> pony_protocol::execution_policy::ExecutionPolicy {
+    use pony_protocol::execution_policy::{
+        ExecutionBudget, ExecutionPolicy, HostInteraction, PermissionProfile, ToolSpecPattern,
+    };
+
+    let is_readonly_child = matches!(
+        request.role_preset,
+        Some(pony_tools::governed_executor::SessionRolePreset::ReadOnlyAuditor)
+    ) || effective_write_scopes.is_some_and(|scopes| scopes.is_empty());
+
+    let profile = if is_readonly_child {
+        PermissionProfile::ReadOnly
+    } else {
+        PermissionProfile::WorkspaceWrite
+    };
+
+    let mut disallowed_tools: Vec<ToolSpecPattern> = request
+        .denied_tools
+        .map(|items| items.iter().map(ToolSpecPattern::tool_name).collect())
+        .unwrap_or_default();
+    if let Some(preset) = request.role_preset {
+        let preset_policy = pony_tools::governed_executor::SessionToolPolicy::from_preset(preset);
+        for item in preset_policy.denied_tools {
+            disallowed_tools.push(ToolSpecPattern::tool_name(item));
+        }
+    }
+
+    let allowed_tools = request
+        .allowed_tools
+        .map(|items| items.iter().map(ToolSpecPattern::tool_name).collect());
+
+    let child = ExecutionPolicy {
+        interaction: HostInteraction::NonInteractive,
+        profile,
+        allowed_tools,
+        disallowed_tools,
+        allow_global_skill_symlink_escape: false,
+        budget: ExecutionBudget {
+            timeout_secs: Some((request.timeout_ms / 1000).max(1)),
+            max_tool_hops: None,
+            max_tool_followups,
+            max_tokens,
+        },
+    };
+
+    let parent_owned;
+    let parent_ref = match request.parent_execution_policy {
+        Some(p) => Some(p),
+        None => {
+            parent_owned = current_parent_execution_policy();
+            parent_owned.as_ref()
+        }
+    };
+
+    match parent_ref {
+        Some(parent) => parent.narrow(&child),
+        None => child,
     }
 }

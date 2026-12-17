@@ -52,15 +52,26 @@ pub fn default_canonicalizer(path: &Path) -> io::Result<PathBuf> {
 /// 判定时传入会话级 root / tmp / 授权存储，不持有构造时固定的 workspace root。
 pub struct PathPermissionChecker {
     canonicalize: Arc<Canonicalizer>,
+    allow_global_skill_symlink_escape: bool,
 }
 
 impl PathPermissionChecker {
     pub fn new(canonicalize: Arc<Canonicalizer>) -> Self {
-        Self { canonicalize }
+        Self {
+            canonicalize,
+            allow_global_skill_symlink_escape: true,
+        }
     }
 
     pub fn with_default() -> Self {
         Self::new(Arc::new(default_canonicalizer))
+    }
+
+    /// Wave 2 M2：控制全局技能根是否允许经符号链接逃逸到根外（无头/非交互场景传 `false`）。
+    #[must_use]
+    pub fn with_global_skill_symlink_escape(mut self, allow: bool) -> Self {
+        self.allow_global_skill_symlink_escape = allow;
+        self
     }
 
     /// 核心判定。`root` 为调用时按会话 workspaceId 解析的 root；`tmp_dir` 为受控 tmp 布局
@@ -165,7 +176,7 @@ impl PathPermissionChecker {
                     });
                 }
                 if let Some(lexical) = read_lexical.as_deref() {
-                    if is_read_within_trusted_skill_roots(lexical, &canonical, Some(root)) {
+                    if is_read_within_trusted_skill_roots(lexical, &canonical, Some(root), self.allow_global_skill_symlink_escape) {
                         return Ok(PathPermission {
                             zone: PermissionZone::TrustedSkillRoot,
                             canonical,
@@ -410,12 +421,18 @@ pub struct SkillTrustRoot {
 ///   （`<ws>/.claude/skills -> /tmp/evil/skills` 不得让外部目录变成受信根）。
 ///
 /// 结果按词法路径去重并保持「全局在前、项目在后」的顺序。
-pub fn trusted_skill_roots_with_policy(workspace_root: Option<&Path>) -> Vec<SkillTrustRoot> {
+pub fn trusted_skill_roots_with_policy(
+    workspace_root: Option<&Path>,
+    allow_global_skill_symlink_escape: bool,
+) -> Vec<SkillTrustRoot> {
     let mut roots: Vec<SkillTrustRoot> = Vec::new();
     for spec in skill_root_specs(workspace_root) {
         match spec.scope {
-            // 全局根（含 `~/.dsh/skills` 与 `PONY_AGENT_SKILL_DIRS` 自定义根）：用户自有域。
-            AgentScope::Global => push_trust_root(&mut roots, spec.dir, true),
+            // 全局根（含 `~/.dsh/skills` 与 `PONY_AGENT_SKILL_DIRS` 自定义根）：
+            // Wave 2 M2：由 `ExecutionPolicy.allow_global_skill_symlink_escape` 显式控制是否允许符号链接逃逸。
+            AgentScope::Global => {
+                push_trust_root(&mut roots, spec.dir, allow_global_skill_symlink_escape)
+            }
             AgentScope::Project => {
                 // 项目级：根自身不得经符号链接逃出所属项目域（否则外部目录会成为受信根）。
                 let Some(base) = spec.containment_base.as_deref() else {
@@ -494,11 +511,12 @@ fn is_read_within_trusted_skill_roots(
     lexical: &Path,
     canonical: &Path,
     workspace_root: Option<&Path>,
+    allow_global_skill_symlink_escape: bool,
 ) -> bool {
     read_within_skill_roots(
         lexical,
         canonical,
-        &trusted_skill_roots_with_policy(workspace_root),
+        &trusted_skill_roots_with_policy(workspace_root, allow_global_skill_symlink_escape),
     )
 }
 

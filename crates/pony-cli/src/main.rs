@@ -2393,6 +2393,28 @@ fn reject_machine_readable_repl(format: OutputFormat, result_json_path: Option<&
     finish(exit_code, observability);
 }
 
+fn install_early_observability(
+    raw_args: &[String],
+    parsed: &Result<CliArgs, String>,
+) -> (OutputFormat, ObservabilityBootstrap) {
+    let early_format = parsed.as_ref().map_or_else(|_| detect_early_output_format(raw_args), |a| a.output_format);
+    let early_verbosity = if parsed.as_ref().is_ok_and(|a| a.verbose) { Verbosity::Verbose } else { Verbosity::Normal };
+    let early_noise = if parsed.as_ref().map_or_else(|_| detect_early_flag(raw_args, &["-q", "--quiet"]), |a| a.quiet) {
+        NoisePreference::Quiet
+    } else if early_verbosity.is_verbose() {
+        NoisePreference::Verbose
+    } else {
+        NoisePreference::Default
+    };
+    let early_persist = if parsed.as_ref().map_or_else(|_| detect_early_flag(raw_args, &["--no-persist"]), |a| a.no_persist) {
+        PersistenceMode::NoPersist
+    } else {
+        PersistenceMode::Persist
+    };
+    let obs = ObservabilityBootstrap::install(early_format, early_verbosity, early_noise, early_persist);
+    (early_format, obs)
+}
+
 fn main() {
     if let Some(code) = run_early_intercept_subcommand() {
         std::process::exit(code);
@@ -2402,22 +2424,7 @@ fn main() {
     pony_agent_core::agent::ponysentry::install_panic_hook();
     let raw_args: Vec<String> = std::env::args().collect();
     let parsed = parse_cli_args(&raw_args);
-    // 非法 `--output-format` 会走到 Usage(2) 分支；此时先按 text 装配（改为 stderr 也无害）。
-    let early_format = parsed.as_ref().map_or_else(|_| detect_early_output_format(&raw_args), |a| a.output_format);
-    let early_verbosity = if parsed.as_ref().is_ok_and(|a| a.verbose) { Verbosity::Verbose } else { Verbosity::Normal };
-    let early_noise = if parsed.as_ref().map_or_else(|_| detect_early_flag(&raw_args, &["-q", "--quiet"]), |a| a.quiet) {
-        NoisePreference::Quiet
-    } else if early_verbosity.is_verbose() {
-        NoisePreference::Verbose
-    } else {
-        NoisePreference::Default
-    };
-    let early_persist = if parsed.as_ref().map_or_else(|_| detect_early_flag(&raw_args, &["--no-persist"]), |a| a.no_persist) {
-        PersistenceMode::NoPersist
-    } else {
-        PersistenceMode::Persist
-    };
-    let observability = ObservabilityBootstrap::install(early_format, early_verbosity, early_noise, early_persist);
+    let (early_format, observability) = install_early_observability(&raw_args, &parsed);
     let mut args = match parsed {
         Ok(a) => a,
         Err(err) => {

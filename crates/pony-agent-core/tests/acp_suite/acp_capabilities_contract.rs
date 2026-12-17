@@ -254,7 +254,7 @@ fn g2_connect_with_capabilities_declares_exactly_caps() {
         let mut client = match AcpAgentClient::connect_with_capabilities(
             &spec,
             &cwd,
-            AcpClientCapabilities { fs: true, terminal: true },
+            AcpClientCapabilities { fs: true, fs_write: true, terminal: true },
         ) {
             Ok(client) => client,
             Err(error) => panic!("connect_with_capabilities 必须成功：{error:?}"),
