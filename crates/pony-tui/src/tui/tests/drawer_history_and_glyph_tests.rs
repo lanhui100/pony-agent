@@ -906,3 +906,333 @@ fn c10_duplicate_job_and_task_ids_upsert_with_later_winning() {
     assert_eq!(task.status, TuiTaskStatus::Completed, "后写的状态必须覆盖");
     assert_eq!(task.owner.as_deref(), Some("lead"), "后写的 owner 必须覆盖");
 }
+
+// -----------------------------------------------------------------------------
+// D 抽屉页签计数徽标（live / resume 历史态 / 空态 + Agents running/total）
+// -----------------------------------------------------------------------------
+
+fn render_drawer_tab_bar_with_hit_map(
+    state: &TuiState,
+) -> (String, task_center::TaskCenterHitMap) {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    let backend = TestBackend::new(100, 12);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let mut captured: Option<task_center::TaskCenterHitMap> = None;
+    terminal
+        .draw(|frame| {
+            let area = frame.area();
+            captured = task_center::render_with_hit_map(frame, area, state);
+        })
+        .expect("draw task center");
+    let buf = terminal.backend().buffer();
+    // 第 0 行是顶部分隔细线，第 1 行是页签栏。
+    let row = (0..100u16)
+        .map(|x| buf[(x, 1)].symbol())
+        .collect::<String>()
+        .trim_end()
+        .to_string();
+    (row, captured.expect("drawer hit map must be produced"))
+}
+
+fn render_drawer_tab_bar_text(state: &TuiState) -> String {
+    render_drawer_tab_bar_with_hit_map(state).0
+}
+
+/// Live 态各页签计数：Tasks 为 done/total、Agents 为 running/total（排除 lead 与返回主会话）、Jobs 为列出总数。
+#[test]
+fn d11_tab_badges_in_live_mode_and_agents_running_over_total() {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    let mut state = TuiState::default();
+    state.session_id = unique_session("drawer-badges-live");
+    state.return_session_id = Some("main-session".to_string());
+    state.task_center = Some(task_center::TaskCenterState::open_tab(
+        task_center::TaskCenterTab::Agents,
+    ));
+
+    // Tasks: 2 todos (1 done) + 2 team tasks (1 done) => 2/4
+    state.todos_state = Some(vec![
+        TuiTask {
+            id: "todo-1".to_string(),
+            subject: "已完成待办".to_string(),
+            status: TuiTaskStatus::Completed,
+            owner: None,
+            blocked_by: Vec::new(),
+            write_scopes: Vec::new(),
+        },
+        TuiTask {
+            id: "todo-2".to_string(),
+            subject: "进行中待办".to_string(),
+            status: TuiTaskStatus::InProgress,
+            owner: None,
+            blocked_by: Vec::new(),
+            write_scopes: Vec::new(),
+        },
+    ]);
+    state.task_board_state = Some(TaskBoardState {
+        is_collapsed: false,
+        selected_index: 0,
+        tasks: vec![
+            TuiTask {
+                id: "team-1".to_string(),
+                subject: "已完成团队任务".to_string(),
+                status: TuiTaskStatus::Completed,
+                owner: Some("coder".to_string()),
+                blocked_by: Vec::new(),
+                write_scopes: Vec::new(),
+            },
+            TuiTask {
+                id: "team-2".to_string(),
+                subject: "待处理团队任务".to_string(),
+                status: TuiTaskStatus::Pending,
+                owner: None,
+                blocked_by: Vec::new(),
+                write_scopes: Vec::new(),
+            },
+        ],
+    });
+
+    // Agents:
+    // - lead（宿主伪成员，必须排除）
+    // - 2 teammates: 1 running + 1 completed
+    // - 2 subagents: 1 Running + 1 Failed
+    // - 1 ACP delegate（live 恒 running）
+    // => running = 1 + 1 + 1 = 3, total = 2 + 2 + 1 = 5 => "3/5"
+    state.agent_roster_state = Some(AgentRosterState {
+        selected: 0,
+        entries: vec![
+            AgentRosterEntry {
+                target: "lead".to_string(),
+                name: "lead".to_string(),
+                role: "lead".to_string(),
+                status: "running".to_string(),
+                session_id: Some("main-session".to_string()),
+                driving: true,
+                pending_inbox: 0,
+                model: None,
+                started_at_ms: None,
+                finished_at_ms: None,
+            },
+            AgentRosterEntry {
+                target: "coder".to_string(),
+                name: "coder".to_string(),
+                role: "teammate".to_string(),
+                status: "running".to_string(),
+                session_id: Some("sess-coder".to_string()),
+                driving: true,
+                pending_inbox: 0,
+                model: None,
+                started_at_ms: None,
+                finished_at_ms: None,
+            },
+            AgentRosterEntry {
+                target: "reviewer".to_string(),
+                name: "reviewer".to_string(),
+                role: "teammate".to_string(),
+                status: "completed".to_string(),
+                session_id: Some("sess-reviewer".to_string()),
+                driving: false,
+                pending_inbox: 0,
+                model: None,
+                started_at_ms: None,
+                finished_at_ms: None,
+            },
+        ],
+    });
+    state.subagent_runs = vec![
+        SubagentViewRow {
+            session_id: "sub-1".to_string(),
+            description: "运行中子代理".to_string(),
+            status: SubagentRunStatus::Running,
+            started_at_ms: 1000,
+            finished_at_ms: None,
+            error: None,
+            model: None,
+        },
+        SubagentViewRow {
+            session_id: "sub-2".to_string(),
+            description: "已失败子代理".to_string(),
+            status: SubagentRunStatus::Failed,
+            started_at_ms: 1000,
+            finished_at_ms: Some(2000),
+            error: Some("timeout".to_string()),
+            model: None,
+        },
+    ];
+    state.acp_delegates = vec![AcpDelegateRow {
+        delegate_id: 1,
+        agent_id: "codex".to_string(),
+        acp_session_id: "acp-live-1".to_string(),
+        host_session_id: Some(state.session_id.clone()),
+        cwd: "/tmp/work".to_string(),
+        description: Some("外部代码审查".to_string()),
+        started_at_ms: 1000,
+    }];
+
+    // Jobs: 1 running + 1 completed => total = 2 => "2"
+    state.jobs_state = Some(jobs_panel::JobsViewState {
+        jobs: vec![
+            jobs_panel::JobViewRow {
+                id: "job-run".to_string(),
+                command: "cargo test".to_string(),
+                description: Some("运行测试".to_string()),
+                status: jobs_panel::JobStatus::Running,
+                started_at: 100,
+            },
+            jobs_panel::JobViewRow {
+                id: "job-done".to_string(),
+                command: "cargo fmt".to_string(),
+                description: Some("格式化检查".to_string()),
+                status: jobs_panel::JobStatus::Completed,
+                started_at: 90,
+            },
+        ],
+    });
+
+    assert_eq!(
+        task_center::tab_badge(&state, task_center::TaskCenterTab::Goal),
+        None
+    );
+    assert_eq!(
+        task_center::tab_badge(&state, task_center::TaskCenterTab::Tasks).as_deref(),
+        Some("2/4")
+    );
+    assert_eq!(
+        task_center::tab_badge(&state, task_center::TaskCenterTab::Agents).as_deref(),
+        Some("3/5")
+    );
+    assert_eq!(
+        task_center::tab_badge(&state, task_center::TaskCenterTab::Jobs).as_deref(),
+        Some("2")
+    );
+
+    let (tab_bar, hit_map) = render_drawer_tab_bar_with_hit_map(&state);
+    assert!(
+        tab_bar.contains("Tasks 2/4")
+            && tab_bar.contains("▸ Agents 3/5")
+            && tab_bar.contains("Jobs 2"),
+        "live 态页签栏必须渲染完整计数，实际 = {tab_bar:?}"
+    );
+    // 验证页签点击区间随 `Agents 3/5` 宽度自动右移：4 个页签非空且严格有序不重叠。
+    assert_eq!(hit_map.tabs.len(), 4, "页签 hit-map 必须包含 4 个页签");
+    for window in hit_map.tabs.windows(2) {
+        let (left_tab, left_start, left_end) = window[0];
+        let (right_tab, right_start, right_end) = window[1];
+        assert!(
+            left_start < left_end && right_start < right_end,
+            "页签区间必须非空：{left_tab:?}=({left_start}..{left_end}), {right_tab:?}=({right_start}..{right_end})"
+        );
+        assert!(
+            left_end < right_start,
+            "相邻页签 hit-map 不得重叠：{left_tab:?} end={left_end}, {right_tab:?} start={right_start}"
+        );
+    }
+
+    // Live 态 WaitingApproval 子智能体计为运行中且不得重复计入总数（1/2 而非 1/3）。
+    state.agent_roster_state = None;
+    state.acp_delegates.clear();
+    state.subagent_runs[0].status = SubagentRunStatus::WaitingApproval;
+    assert_eq!(
+        task_center::tab_badge(&state, task_center::TaskCenterTab::Agents).as_deref(),
+        Some("1/2")
+    );
+
+    // Live 态全部 agent 结束后仍应显示 0/N，不得消失。
+    state.subagent_runs[0].status = SubagentRunStatus::Completed;
+    assert_eq!(
+        task_center::tab_badge(&state, task_center::TaskCenterTab::Agents).as_deref(),
+        Some("0/2")
+    );
+}
+
+/// Resume / 历史态（live 表全空、仅 history_snapshot 非空）：各页签计数不得消失，且 Agents 恒为 0/总数。
+#[test]
+fn d12_tab_badges_in_resume_history_mode_never_disappear() {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    let state = history_only_state(task_center::TaskCenterTab::Tasks);
+    // full_history_traces: 3 todos (1 done) + 1 team task (in_progress) = 1/4;
+    // 2 subagents + 1 acp = 0/3; 1 job = 1.
+    assert_eq!(
+        task_center::tab_badge(&state, task_center::TaskCenterTab::Goal),
+        None
+    );
+    assert_eq!(
+        task_center::tab_badge(&state, task_center::TaskCenterTab::Tasks).as_deref(),
+        Some("1/4")
+    );
+    assert_eq!(
+        task_center::tab_badge(&state, task_center::TaskCenterTab::Agents).as_deref(),
+        Some("0/3")
+    );
+    assert_eq!(
+        task_center::tab_badge(&state, task_center::TaskCenterTab::Jobs).as_deref(),
+        Some("1")
+    );
+
+    let tab_bar = render_drawer_tab_bar_text(&state);
+    assert!(
+        tab_bar.contains("▸ Tasks 1/4")
+            && tab_bar.contains("Agents 0/3")
+            && tab_bar.contains("Jobs 1"),
+        "resume 历史态页签栏必须保留各页签计数，实际 = {tab_bar:?}"
+    );
+
+    // 即使历史子智能体落库状态残存 Running，且名册里只有 lead 伪成员，仍回落历史且运行中恒为 0。
+    let mut stale_running = history_only_state(task_center::TaskCenterTab::Agents);
+    stale_running.agent_roster_state = Some(AgentRosterState {
+        selected: 0,
+        entries: vec![AgentRosterEntry {
+            target: "lead".to_string(),
+            name: "lead".to_string(),
+            role: "lead".to_string(),
+            status: "running".to_string(),
+            session_id: Some("main".to_string()),
+            driving: true,
+            pending_inbox: 0,
+            model: None,
+            started_at_ms: None,
+            finished_at_ms: None,
+        }],
+    });
+    if let Some(snapshot) = stale_running.history_snapshot.as_mut() {
+        snapshot.subagents[0].status = SubagentRunStatus::Running;
+    }
+    assert_eq!(
+        task_center::tab_badge(&stale_running, task_center::TaskCenterTab::Agents).as_deref(),
+        Some("0/3"),
+        "历史快照中残存 Running 状态不得在 Agents 徽标里谎报运行中"
+    );
+}
+
+/// 0 条空态（live 与 history 均为空）：所有页签均不显示 0 或 0/0 噪声计数。
+#[test]
+fn d13_tab_badges_are_hidden_when_empty() {
+    let mut state = TuiState::default();
+    state.task_center = Some(task_center::TaskCenterState::open_tab(
+        task_center::TaskCenterTab::Goal,
+    ));
+    state.history_snapshot = Some(crate::SessionHistorySnapshot::default());
+
+    for tab in task_center::TaskCenterTab::ALL {
+        assert_eq!(
+            task_center::tab_badge(&state, tab),
+            None,
+            "空态下 {tab:?} 不应显示计数徽标"
+        );
+    }
+
+    let tab_bar = render_drawer_tab_bar_text(&state);
+    assert!(
+        tab_bar.contains("▸ Goal")
+            && tab_bar.contains("Tasks")
+            && tab_bar.contains("Agents")
+            && tab_bar.contains("Jobs"),
+        "空态页签栏必须完整显示四个页签名称，实际 = {tab_bar:?}"
+    );
+    assert!(
+        !tab_bar.contains("0/0") && !tab_bar.contains("Jobs 0") && !tab_bar.contains("Agents 0"),
+        "空态页签栏不得出现 0 或 0/0 噪声，实际 = {tab_bar:?}"
+    );
+}

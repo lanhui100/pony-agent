@@ -58,6 +58,15 @@ pub struct TaskGlance {
 pub(crate) const GLANCE_REFRESH_MS: u64 = 500;
 
 
+/// 队友在状态条与抽屉页签角标中的统一「运行中」判据（与 `failed`/`interrupted` 严格互斥）。
+fn is_teammate_glance_running(entry: &AgentRosterEntry) -> bool {
+    !entry.status.eq_ignore_ascii_case("failed")
+        && !entry.status.eq_ignore_ascii_case("interrupted")
+        && (entry.driving
+            || entry.status.eq_ignore_ascii_case("running")
+            || entry.status.eq_ignore_ascii_case("provisioning"))
+}
+
 /// 统计队友花名册的 `(running, attention)` 计数（与 `teammate_status_visual` 同口径，剔除宿主 `lead`）。
 pub(crate) fn count_teammate_glance(entries: &[AgentRosterEntry]) -> (usize, usize) {
     let mut agents_running = 0usize;
@@ -65,15 +74,24 @@ pub(crate) fn count_teammate_glance(entries: &[AgentRosterEntry]) -> (usize, usi
     for entry in entries.iter().filter(|entry| entry.target != "lead") {
         if entry.status.eq_ignore_ascii_case("failed") {
             agents_attention += 1;
-        } else if !entry.status.eq_ignore_ascii_case("interrupted")
-            && (entry.driving
-                || entry.status.eq_ignore_ascii_case("running")
-                || entry.status.eq_ignore_ascii_case("provisioning"))
-        {
+        } else if is_teammate_glance_running(entry) {
             agents_running += 1;
         }
     }
     (agents_running, agents_attention)
+}
+
+/// 单遍统计非 `lead` 队友的 `(running, total)`：与 [`count_teammate_glance`] 同源，结构上保证 `running <= total`。
+pub(crate) fn count_teammate_running_and_total(entries: &[AgentRosterEntry]) -> (usize, usize) {
+    let mut running = 0usize;
+    let mut total = 0usize;
+    for entry in entries.iter().filter(|entry| entry.target != "lead") {
+        total += 1;
+        if is_teammate_glance_running(entry) {
+            running += 1;
+        }
+    }
+    (running, total)
 }
 
 /// 刷新常驻任务摘要与抽屉 live 数据源：全部是**进程内**注册表（无网络、无 LLM、无磁盘）。
