@@ -60,8 +60,10 @@ pub(in crate::session) fn materialize_turn_messages(
             TurnEvent::AssistantMessage {
                 text,
                 reasoning_content,
+                tool_calls,
+                interrupted,
                 ..
-            } => {
+            } if tool_calls.is_empty() && *interrupted != Some(true) => {
                 assistant = Some((text.clone(), reasoning_content.clone()));
             }
             _ => {}
@@ -685,5 +687,36 @@ impl SessionStore {
         flush: Option<Arc<pony_protocol::turn_stream_types::EventFlushFn>>,
     ) {
         self.event_flush = flush;
+    }
+}
+
+#[cfg(test)]
+mod phase1_materialize_tests {
+    use super::*;
+    use pony_protocol::turn_event::{SerializedToolCall, TurnEvent};
+
+    #[test]
+    fn materialize_ignores_intermediate_tool_call_and_interrupted_assistant_messages() {
+        let events = vec![
+            (0, "t1".to_string(), TurnEvent::UserMessage {
+                turn_id: "t1".into(), text: "check file".into(), attachments: Vec::new(), role: None,
+            }),
+            (1, "t1".to_string(), TurnEvent::AssistantMessage {
+                turn_id: "t1".into(), step: 0, text: "let me inspect".into(), reasoning_content: None,
+                usage: None, chunk_missing: None,
+                tool_calls: vec![SerializedToolCall {
+                    call_id: "c1".into(), name: "read_file".into(), arguments: "{}".into(),
+                }],
+                interrupted: None, protocol_replay_state: None,
+            }),
+            (2, "t1".to_string(), TurnEvent::AssistantMessage {
+                turn_id: "t1".into(), step: 1, text: "partial".into(), reasoning_content: None,
+                usage: None, chunk_missing: None, tool_calls: Vec::new(),
+                interrupted: Some(true), protocol_replay_state: None,
+            }),
+        ];
+        let (user, assistant) = materialize_turn_messages(&events, 0, Some("t1")).expect("matched");
+        assert_eq!(user.as_deref(), Some("check file"));
+        assert!(assistant.is_none(), "intermediate/interrupted assistant messages must not override final answer");
     }
 }

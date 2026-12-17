@@ -770,6 +770,12 @@ fn flush_events(
     // PA-095 #3：阻塞式写锁（基线语义）——终态内联 flush 与 trace 持久化
     // worker 的毫秒级锁竞争等待即可；同线程自锁面已由 emit_global_event 改
     // 仅入缓冲（history 命令路径）结构性消除，此处不再需要 try_write。
+    if finalize == BatchFinalize::Incremental {
+        let Ok(mut sessions) = sessions.try_write() else {
+            return false;
+        };
+        return commit_event_batch(&mut sessions, session_id, turn_id, batch, finalize);
+    }
     let mut sessions = sessions.write().unwrap_or_else(|e| {
         tracing::warn!(target: "control_plane", error = %e, "[pony-agent][runtime] sessions lock poisoned");
         e.into_inner()

@@ -1202,6 +1202,7 @@ impl AgentRuntime {
                     ) {
                         StreamToolRecoveryOutcome::Recovered(recovery) => recovery,
                         StreamToolRecoveryOutcome::Cancelled { partial_text } => {
+                            super::step_events::emit_interrupted_assistant_message(input.session_id.as_deref(), turn_id, completed_hops as u32, &partial_text, None);
                             accumulated_turn_text.push_str(&partial_text);
                             self.cancel_stream_turn(
                                 sink, control, turn_id, input.session_id.as_deref(), persisted_display.as_str(),
@@ -1551,7 +1552,7 @@ impl AgentRuntime {
                 skill_miss,
                 tool_activities.iter().map(|activity| activity.name.as_str()),
             );
-            emit_stream_event(
+            emit_stream_event_with_step(
                 sink,
                 "turn:completed",
                 turn_id.to_string(),
@@ -1578,6 +1579,7 @@ impl AgentRuntime {
                 Some(terminal_hook_trace_records),
                 Some(persisted.session_summary),
                 input.session_id.clone(),
+                Some(completed_hops as u32),
             );
             return;
         }

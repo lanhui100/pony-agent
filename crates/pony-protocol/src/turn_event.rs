@@ -516,13 +516,12 @@ impl TurnEvent {
     ///   触发增量 flush；普通终态 `AssistantMessage` 随同帧 `TurnEnd` 一并原子提交，不拆批。
     pub fn requires_checkpoint_flush(&self) -> bool {
         match self {
+            // 结构变更事件（HistorySquash / Checkpoint* / ForkCreated）由 SessionStore 在持有
+            // sessions 写锁期间经 emit_session_event 入队，并由调用方在释锁后显式 flush；
+            // 不纳入检查点自动刷盘，避免持锁内同步重入。
             TurnEvent::UserMessage { .. }
             | TurnEvent::ToolCall { .. }
-            | TurnEvent::ToolResult { .. }
-            | TurnEvent::HistorySquash { .. }
-            | TurnEvent::CheckpointCreated { .. }
-            | TurnEvent::CheckpointCheckout { .. }
-            | TurnEvent::ForkCreated { .. } => true,
+            | TurnEvent::ToolResult { .. } => true,
             TurnEvent::AssistantMessage {
                 tool_calls,
                 interrupted,

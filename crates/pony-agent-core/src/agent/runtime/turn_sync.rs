@@ -1344,7 +1344,7 @@ impl AgentRuntime {
                         .map(|activity| activity.name.as_str()),
                 ),
             );
-            crate::agent::turn_flow::emit_stream_event(
+            crate::agent::turn_flow::emit_stream_event_with_step(
                 &sync_sink,
                 "turn:completed",
                 trace_turn_id.clone(),
@@ -1370,7 +1370,7 @@ impl AgentRuntime {
                 Some(provider_call_records.clone()),
                 Some(hook_trace_records.clone()),
                 Some(persisted.session_summary.clone()),
-                input.session_id.clone(),
+                input.session_id.clone(), Some(tool_activities.iter().filter(|a| a.parent_activity_id.is_none()).count() as u32),
             )
         };
         self.annotate_sync_terminal_trace_with_envelope(

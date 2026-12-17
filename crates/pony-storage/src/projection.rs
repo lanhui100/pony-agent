@@ -370,21 +370,20 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                 }
             }
             TurnEvent::AssistantMessage {
-                text,
-                reasoning_content,
-                turn_id,
-                usage,
-                ..
+                text, reasoning_content, turn_id, usage, tool_calls, interrupted, ..
             } => {
-                if let Some(pending) = state.pending.as_mut() {
-                    if pending.turn_id == *turn_id {
-                        pending.has_assistant_message = true;
+                if !tool_calls.is_empty() || *interrupted == Some(true) {
+                    if let Some(pending) = state.pending.as_mut() {
+                        if pending.turn_id == *turn_id && !text.trim().is_empty() && pending.chunks.is_empty() {
+                            pending.chunks.push_str(text);
+                        }
                     }
+                    return;
                 }
-                // 空文本且无推理内容 ⇒ 不落历史（与 PA-174 重建口径一致）。
-                let has_reasoning = reasoning_content
-                    .as_deref()
-                    .is_some_and(|reasoning| !reasoning.trim().is_empty());
+                if let Some(pending) = state.pending.as_mut() {
+                    if pending.turn_id == *turn_id { pending.has_assistant_message = true; }
+                }
+                let has_reasoning = reasoning_content.as_deref().is_some_and(|r| !r.trim().is_empty());
                 if !text.trim().is_empty() || has_reasoning {
                     state.messages.push((
                         seq,
