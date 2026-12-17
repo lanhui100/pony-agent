@@ -368,7 +368,7 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     ("builtin:fuzzy_file_search", "Find", "search", "model_visible", 0x0a29b307e2ebe54d),
     ("builtin:git_diff_remote", "GitDiff", "read", "model_visible", 0x701e2ff535594884),
     ("builtin:job_start", "JobStart", "execute", "model_visible", 0x93d777a699425df8),
-    ("builtin:job_output", "JobOutput", "execute", "model_visible", 0x983d0331bc8eea5d),
+    ("builtin:job_output", "JobOutput", "execute", "model_visible", 0xefbe12c5f778ae09),
     ("builtin:job_kill", "JobKill", "execute", "model_visible", 0x48dc1dc492ee2adc),
     ("builtin:job_list", "JobList", "execute", "model_visible", 0x439ad3b9da88d665),
     ("builtin:skill_load", "skill_load", "read", "model_visible", 0xe6650761f1de664f),
