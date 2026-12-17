@@ -1,326 +1,50 @@
 {
-  "wave": "runtime-store-split",
+  "wave": "single-binary-pony",
   "status": "in_progress",
-  "task_tier": "B",
-  "tier_basis": "跨文件多模块前端重构（src/stores/runtime.ts 6075 行 → 8 域模块 + 装配壳 + 编排层），涉及 96 个 action / 18 个 getter / 84 键的归属搬迁；无外部网络/IO 新增、无 lock/thread/exec/fs 变更面 ⇒ 按 skill 判 B 级；不启用 L2-AT 生产态注入与 L3-P 六问中的外部调用项（N/A 有结构性理由）",
-  "baseline_commit": "b3278e47",
-  "branch": "refactor/runtime-store-split",
-  "worktree": "/home/dm/pony-agent-worktrees/runtime-split（worktree 强隔离，主工作区被另一会话占用）",
-  "previous_wave_state": "上一波 wave=tui-resume-archive（feat/tui-resume-archive，已 green，保留于 waves[\"wave-tui-resume-archive\"]）",
+  "task_tier": "C",
+  "tier_basis": "跨 crate + 跨发布/安装/更新面的系统级重构（crates/pony-tui + crates/pony-cli + scripts/ + .github/workflows + tests）；命中 blast-keywords（http/io/fs/exec 既有面与 updater rename）；外部网络/IO（updater/serve）→ 按 C 级执行；子任务 P1 仅入口重组不新增 IO，NFR 适用性见 contract-matrix §4",
+  "baseline_commit": "7725575d",
+  "branch": "refactor/single-binary-pony",
+  "worktree": "主工作区（单会话串行；git worktree list 单条）",
+  "backlog_batch": "20261217T081516Z-cli-distribution-d146",
+  "blueprint": "docs/architecture/system-design.md",
+  "adr": ".agents/notes/implemented/architecture/2026-12-17-single-binary-pony-entry-and-staged-retirement.md",
+  "contract_matrix": ".dev-team/contract-matrix-single-binary-pony.md",
   "regression_baseline": {
-    "cmd": "npm test && npm run typecheck",
-    "artifact": ".dev-team/regression-baseline-runtime-store-split.json",
-    "status": "passed_with_1_preexisting_env_failure（169/170 文件；1567 通过；typecheck exit 0）"
-  },
-  "derivative_compilation_exemption": {
-    "note": "Executor 修复轮新增 bin 内单测模块 crates/pony-agent-core/src/bin/tui/tests/resume_row_layout_tests.rs（97 行，#[cfg(test)] 子模块，非 tests/** 冻结验收面）",
-    "authorized_by": "lead（R 轮 A4 可选单测，已登记为衍生写域）"
+    "cmd": "node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-cli -p pony-tui --no-fail-fast",
+    "artifact": ".dev-team/regression-baseline-single-binary-pony.json",
+    "status": "running"
   },
   "observability": {
-    "applicable": false,
-    "reason": "本波为纯前端 store 内部重构：不新增对外接口、不新增网络 IO、不新增后台任务、不新增 LLM 调用、不新增 UI 交互路径（14 个消费方零改动）；docs/observability.yaml 四维归属不变，收口仍跑 audit-diff.sh 取 Exit 0 或列明 WARN"
+    "applicable": true,
+    "reason": "触及 CLI 启动入口（对外接口面）与既有 CLI/TUI 可观测性 bootstrap 顺序；不新增对外接口/网络 IO 形态，沿用 docs/observability.yaml 既有归属，收口跑 audit-diff.sh + check-declaration.sh"
   },
   "waves": {
-    "wave-w1": {
-      "members": [
-        "task-1",
-        "task-2"
-      ],
-      "status": "completed",
-      "red_commit": "4bfda7ec",
-      "green_commit": null,
-      "protocol_commit": "8df162dc",
-      "receipts_commit": "1d77f9b1"
-    },
-    "wave-w2": {
-      "members": [
-        "task-3",
-        "task-4"
-      ],
-      "status": "completed",
-      "blocked_by": [
-        "wave-w1"
-      ],
-      "write_scope_overlaps": [],
-      "note": "test-agent-2 第二批 C1/C6 红相（task-8）进行中；executor-a/executor-b 已开工",
-      "green_status": "contract 12/12 + ACP 13 suites green；R3 迁移待产品侧诊断（executor-a 修补 bin/cli.rs）",
-      "green_commit": "fbde9fe7",
-      "test_commit": "7e853dc8"
-    },
-    "wave-w3": {
-      "members": [
-        "task-5"
-      ],
-      "status": "completed",
-      "blocked_by": [
-        "wave-w2"
-      ],
-      "write_scope_overlaps": [
-        "turn_flow.rs/turn_flow/ 与 wave-w2 串行（非并发波次），已显式记录"
-      ],
-      "green_commit": "fbde9fe7 (与 W2 同一绿色检查点，turn_flow/runtime 文件重叠无法无损拆分，显式记录)"
-    },
-    "wave-w4": {
-      "members": [
-        "task-6"
-      ],
-      "status": "completed",
-      "blocked_by": [
-        "wave-w3"
-      ]
-    },
-    "wave-tui-resume-archive": {
-      "members": [
-        "task-1",
-        "task-2",
-        "task-3",
-        "task-4",
-        "task-5"
-      ],
-      "status": "green",
-      "blocked_by": [],
-      "write_scope_overlaps": [
-        "task-1 与 task-3 均在 crates/pony-agent-core/src/bin/tui.rs 与 tui/input.rs：按 blocked_by 串行（非并发波次），已显式记录"
-      ],
-      "note": "B 级；单文件主战场（tui.rs）→ k=1 串行，无 worktree 强隔离；红相锚定后 Executor 才开工",
-      "receipts": {
-        "regression_baseline": ".dev-team/regression-baseline-tui-resume-archive.json",
-        "plan_review": ".dev-team/review-plan-tui-resume-archive.json",
-        "l3_review": ".dev-team/review-l3-tui-resume-archive.json",
-        "l3p_review": ".dev-team/review-l3p-tui-resume-archive.json",
-        "l3p_recheck": ".dev-team/review-l3p-tui-resume-archive-recheck.json",
-        "meta_retrospective": ".dev-team/meta-retrospective.md",
-        "pty_smoke": "docs/release/evidence/tui-resume-archive/"
-      },
-      "protocol_commit": "2ab07d00",
-      "red_commit": "d0bef489",
-      "green_commit": "381802f3",
-      "postfix_commit": "469d4c0c",
-      "contract_amend_commit": "8d8cbdc7"
-    },
-    "wave-runtime-store-split": {
-      "members": [
-        "lead",
-        "protocol-agent",
-        "test-agent",
-        "executor-a",
-        "executor-b"
-      ],
+    "wave-p1": {
+      "members": ["P1:B1797495316281"],
       "status": "in_progress",
-      "red_commit": "2f11dc2f",
+      "red_commit": null,
       "green_commit": null,
-      "protocol_commit": "51df4176",
-      "receipts_commit": null
-    }
-  },
-  "tasks": [
-    {
-      "id": "task-1",
-      "role": "test",
-      "owner": "test-agent",
-      "deliverable": "runtime store 行为等价测试 + golden fixtures + 变异红相收据"
+      "contract_matrix": ".dev-team/contract-matrix-single-binary-pony.md"
     },
-    {
-      "id": "task-2",
-      "role": "protocol",
-      "owner": "protocol-agent",
-      "deliverable": "types/state/装配壳 + 9 个空模块 + NFR baseline"
+    "wave-p2": {
+      "members": ["P2:B1797495326495"],
+      "status": "pending",
+      "depends_on": ["wave-p1"]
     },
-    {
-      "id": "task-3",
-      "role": "executor",
-      "owner": "executor-a",
-      "deliverable": "D1/D2/D7/D8 域模块搬迁（session-catalog/workspace/queue/catalog）"
+    "wave-p3": {
+      "members": ["P3:B1797495326626"],
+      "status": "pending"
     },
-    {
-      "id": "task-4",
-      "role": "executor",
-      "owner": "executor-b",
-      "deliverable": "D3/D4/D5/D6 + turn-events + orchestration 搬迁"
+    "wave-p4": {
+      "members": ["P4:B1797495326730"],
+      "status": "pending",
+      "depends_on": ["wave-p1", "wave-p3"]
+    },
+    "wave-p5": {
+      "members": ["P5:B1797495326833"],
+      "status": "pending",
+      "depends_on": ["wave-p1", "wave-p2", "wave-p3", "wave-p4"]
     }
-  ],
-  "counter": {
-    "functional_failures": {},
-    "adversarial_failures": {},
-    "reset_rule": "同一用例连续失败轮次合并计数；修复验证通过或红相重锚即清零"
-  },
-  "nfr_degraded": [],
-  "artifacts": {
-    "baseline": ".dev-team/regression-baseline-acp-delegate.json",
-    "contract_matrix": ".dev-team/contract-matrix-acp-delegate-p0p2.md",
-    "red_phase_logs": ".dev-team/red-phase/"
-  },
-  "build_lock_override": {
-    "env": "PONY_BUILD_LOCK=/tmp/pony-agent-build-acp-delegate.lock",
-    "reason": "全局 flock 被另一会话 tui_task_visibility 长测试占用（>12min），本波排队 lane 无法推进",
-    "scope": "仅限本 worktree 的 lane 构建；仍 max_jobs_per_lane=4 + nice 5；overload 判据不变",
-    "load_at_override": "5.8 / 16 cores（< 1.5× 上限）",
-    "recorded_at": "2026-11-17T19:52+08:00"
-  },
-  "backlog": "B264",
-  "frozen_test_drift": [
-    {
-      "file": "crates/pony-agent-core/tests/acp_delegate_adversarial.rs",
-      "at": "2026-11-17T20:01+08:00",
-      "writer": "l2-at",
-      "kind": "test-defect rewrite（删死代码字段 + at_03b 违例聚合，仅增断言）",
-      "lead_action": "accept as test-defect rewrite; re-anchor with final receipt",
-      "red_receipt": "4bfda7ec / .dev-team/red-phase/acp_delegate_adversarial.receipt.json"
-    }
-  ],
-  "acceptance": {
-    "0": "c",
-    "1": "r",
-    "2": "a",
-    "3": "t",
-    "4": "e",
-    "5": "s",
-    "6": "/",
-    "7": "p",
-    "8": "o",
-    "9": "n",
-    "10": "y",
-    "11": "-",
-    "12": "a",
-    "13": "g",
-    "14": "e",
-    "15": "n",
-    "16": "t",
-    "17": "-",
-    "18": "c",
-    "19": "o",
-    "20": "r",
-    "21": "e",
-    "22": "/",
-    "23": "t",
-    "24": "e",
-    "25": "s",
-    "26": "t",
-    "27": "s",
-    "28": "/",
-    "29": "t",
-    "30": "u",
-    "31": "i",
-    "32": "_",
-    "33": "r",
-    "34": "e",
-    "35": "s",
-    "36": "u",
-    "37": "m",
-    "38": "e",
-    "39": "_",
-    "40": "a",
-    "41": "r",
-    "42": "c",
-    "43": "h",
-    "44": "i",
-    "45": "v",
-    "46": "e",
-    "47": "_",
-    "48": "a",
-    "49": "c",
-    "50": "c",
-    "51": "e",
-    "52": "p",
-    "53": "t",
-    "54": "a",
-    "55": "n",
-    "56": "c",
-    "57": "e",
-    "58": ".",
-    "59": "r",
-    "60": "s",
-    "61": "（",
-    "62": "L",
-    "63": "2",
-    "64": "-",
-    "65": "T",
-    "66": " ",
-    "67": "+",
-    "68": " ",
-    "69": "L",
-    "70": "2",
-    "71": "-",
-    "72": "A",
-    "73": "T",
-    "74": " ",
-    "75": "对",
-    "76": "抗",
-    "77": "）",
-    "equivalence_tests": "7 files / 26 tests（含键集完整性门禁）",
-    "mutation_checks": "3/3 绿→红→回滚→绿",
-    "full_suite": "177 files / 1594 passed / 12 skipped EXIT 0",
-    "typecheck": "EXIT 0",
-    "build": "EXIT 0"
-  },
-  "observability_gate": {
-    "audit_diff": "exit 0",
-    "check_declaration": "PASS exit 0"
-  },
-  "l3p": "PASS（六问 4 PASS + 2 N-A 结构性；0 BLOCKING；1 ADVISORY：冷缓存首跑需 --no-file-parallelism）",
-  "join": "PASS（L3-A/L3-B/Gate-1 各 PASS，findings 全 ADVISORY，已转 B277/B278/B279/B280）",
-  "residual_advisories": [
-    "L3-A 7 条：dispose↔initialize TOCTOU、trace 节流无 session 守卫、hasCachedState 不 cancelStreamFlush、streamFlushFrameId 死码、TurnEventsThis 掩盖 、registry 私有面扩散、装配面 as 断言只保证齐全",
-    "L3-B 4 条：as 断言不抓缺失（已由 contract-surface.spec 补机械门禁）、registry export 面、9 处既有 as any、types.ts 4 处 any",
-    "Gate-1 10 条：单 store 类型层卡点、sidebarOpInflightSet 归属裂缝、编排集中化 63%、测试基线 48% 入口缺失、registry LEAK、死路径未登记",
-    "L3-P 1 条：冷缓存首跑 vitest 需 --no-file-parallelism"
-  ],
-  "final_head": null,
-  "history": [
-    {
-      "wave": "approval-resume-context",
-      "status": "done",
-      "task_tier": "A",
-      "baseline_commit": "c5761b27",
-      "branch": "fix/approval-resume-ctx",
-      "commit": "533bce0c",
-      "red_commits": [
-        "985d0e02",
-        "b51eaea7",
-        "2cfc6973"
-      ],
-      "regression_baseline": {
-        "cmd": "cargo check --bin pony; cargo test --bin pony approval (21) / running_status_visibility (23) / composer_history_recall (3)",
-        "result": "all exit 0",
-        "exit_code": 0
-      },
-      "artifacts": {
-        "contract_matrix": ".dev-team/contract-matrix-approval-resume-context.md",
-        "adr": ".agents/notes/implemented/bug-fix/2026-11-17-approval-resume-suspended-context.md",
-        "backlog": "B232",
-        "followups": [
-          "B233",
-          "B234",
-          "B235",
-          "B238"
-        ],
-        "state": ".dev-team/state-b232.json",
-        "meta": ".dev-team/meta-retrospective-b232.md",
-        "reviews": [
-          ".dev-team/review-plan-b232.json",
-          ".dev-team/review-join-b232.json"
-        ]
-      }
-    }
-  ],
-  "build_budget": {
-    "config": ".dev-team/build-budget.json",
-    "lane_wrapper_cmd": "bash scripts/cargo-lane.sh",
-    "note": "本波为纯前端，无 cargo 编译；vitest/tsc 不走 lane，但同一时刻只由 Lead 跑全量套件，Executor 只跑自身 scope 用例"
-  },
-  "gates": {
-    "baseline": "done",
-    "test_freeze": "done (2f11dc2f / tag wave-runtime-store-split-red)",
-    "protocol_freeze": "done (51df4176)",
-    "join_barrier": "done（177 files / 1594 passed / 12 skipped；tsc 0；build 0；audit-diff 0；declaration PASS）",
-    "l3p": "PASS（六问：2 N-A 结构性 / 4 PASS；receipt .dev-team/review-l3p-runtime-split.json）",
-    "observability": "done（audit-diff EXIT 0；check-declaration PASS）"
-  },
-  "review_adjudication": {
-    "plan_review": "FAIL → Lead 裁决 R1~R10 并原地改写契约（8d8cbdc7），6 BLOCKING 全部落地",
-    "l3_review": "FAIL ×2 BLOCKING（clippy 棘轮 / 流式期 /archive <id> 入队）→ 469d4c0c 修复",
-    "l3p_review": "FAIL ×1 BLOCKING（同 clippy 棘轮）→ 修复后复检",
-    "advisories_closed": "A1 show_archived 复位、A2 d/u 按 id 重锚、A3 窄面板短 hint、A4 行宽单测",
-    "advisories_accepted": "Enter 恢复归档会话保持 archived（契约未裁定，行为可预期）；既有 text.rs emoji 宽度偏差（存量，不在本任务）"
   }
 }
