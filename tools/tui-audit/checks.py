@@ -2122,9 +2122,18 @@ def check_non_tty(c: Checks, ctx: Ctx) -> None:
     )
     c.add(
         "non_tty.tty_hint",
-        "diagnostic points the user at a real terminal / ponycli",
-        "ponycli" in out or "真实终端" in out,
-        clip(next((ln for ln in out.splitlines() if "ponycli" in ln or "真实终端" in ln), "no hint")),
+        "diagnostic points the user at a real terminal / `pony -p` or `pony --help`",
+        ("pony -p" in out) or ("pony --help" in out) or ("真实终端" in out),
+        clip(
+            next(
+                (
+                    ln
+                    for ln in out.splitlines()
+                    if ("pony -p" in ln) or ("pony --help" in ln)
+                ),
+                next((ln for ln in out.splitlines() if "真实终端" in ln), "no hint"),
+            )
+        ),
     )
 
 

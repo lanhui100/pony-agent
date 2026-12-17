@@ -304,7 +304,7 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
     // 必须在 dup2 重定向之前提前优雅退出并直接向真实 stderr 打印诊断信息。
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         eprintln!(
-            "pony TUI: stdin/stdout 不是交互式终端，TUI 无法启动。\n请在真实终端中运行 `pony`，或使用 `ponycli`（非交互 CLI 入口）。"
+            "pony TUI: stdin/stdout 不是交互式终端，TUI 无法启动。\n请在真实终端中运行 `pony`，或使用 `pony -p \"<提示>\"` 进行非交互调用（`pony --help` 查看 CLI 用法）。"
         );
         std::process::exit(1);
     }

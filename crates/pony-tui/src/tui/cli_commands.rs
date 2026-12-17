@@ -194,7 +194,7 @@ fn run_doctor() -> i32 {
         (true, false) => println!("[warn] stdio: stdout 已重定向 · 报告可正常输出，TUI 内仍使用真实终端"),
         (false, _) => {
             fail += 1;
-            println!("[fail] stdio: stdin 非交互终端（TUI 需要 TTY；CLI 场景可用 ponycli）");
+            println!("[fail] stdio: stdin 非交互终端（TUI 需要 TTY；请用 `pony -p \"<提示>\"` 非交互调用，`pony --help` 查看 CLI 用法）");
         }
     }
 
