@@ -7,44 +7,56 @@
 //! - **只读观察**：在内存中拼接虚拟闭合事件，不修改磁盘。
 //!
 //! 闭合规则（与 DSH `packages/session/session/src/repair.ts` 严格对齐）：
-//! 1. 已派发（存在 `ToolCall`）但无 `ToolResult` 的 `call_id`
+//! 1. 已派发（存在 `ToolCall`）但无 `ToolResult` 的 `(step, call_id)`
 //!    → 补写 `ToolResult { recovery_code: Some(ToolOutcomeUnknown), status: Some("error"), .. }`
-//! 2. 助手已宣告（存在于 `AssistantMessage.tool_calls`）但既未派发也未返回的 `call_id`
+//! 2. 助手已宣告（存在于 `AssistantMessage.tool_calls`）但既未派发也未返回的 `(step, call_id)`
 //!    → 补写 `ToolResult { recovery_code: Some(ToolNotStarted), status: Some("error"), .. }`
 //! 3. 最后一个打开的 `step` 若未见 `StepEnd`
 //!    → 补写 `StepEnd { turn_id, step }`
 //! 4. 补写合成 `TurnEnd { turn_id, reason: TurnEndReason::Interrupted, .. }`
 //!
 //! 幂等性：对已闭合（含已运行过一次本函数）的事件流再次调用必然返回空 `Vec`。
+//! 压缩边界：`HistorySquash { base_seq, .. }` 之前的未闭合轮次被视为已压缩丢弃，不再补写或复活。
 
 use std::collections::{BTreeMap, HashSet};
 
-use pony_protocol::turn_event::{TurnEndReason, TurnEvent, ToolRecoveryCode};
+use pony_protocol::turn_event::{ToolRecoveryCode, TurnEndReason, TurnEvent};
+
+type CallKey = (u32, String);
 
 #[derive(Default)]
 struct OpenTurnState {
     turn_id: String,
+    /// 该轮次最新事件的序号（供 `HistorySquash { base_seq }` 裁剪判定）。
+    last_seq: u64,
     /// 当前活跃 step（来自最新 `StepStart` / `AssistantMessage` / `ToolCall`）。
     last_step: u32,
     /// 是否存在尚未配对 `StepEnd` 的 `StepStart`。
     step_open: bool,
     /// 已在 `AssistantMessage.tool_calls` 中宣告的 `(step, call_id, name)`（保持出现顺序）。
     declared_calls: Vec<(u32, String, String)>,
-    declared_ids: HashSet<String>,
+    declared_keys: HashSet<CallKey>,
     /// 已派发 `ToolCall` 的 `(step, call_id, name)`（保持出现顺序）。
     dispatched_calls: Vec<(u32, String, String)>,
-    dispatched_ids: HashSet<String>,
-    /// 已有 `ToolResult` 的 `call_id` 集合。
-    completed_ids: HashSet<String>,
+    dispatched_keys: HashSet<CallKey>,
+    /// 已有 `ToolResult` 的 `(step, call_id)` 集合。
+    completed_keys: HashSet<CallKey>,
     /// 是否已见过 `TurnEnd`。
     ended: bool,
 }
 
 impl OpenTurnState {
-    fn new(turn_id: String) -> Self {
+    fn new(turn_id: String, seq: u64) -> Self {
         Self {
             turn_id,
+            last_seq: seq,
             ..Self::default()
+        }
+    }
+
+    fn note_seq(&mut self, seq: u64) {
+        if seq >= self.last_seq {
+            self.last_seq = seq;
         }
     }
 
@@ -59,14 +71,15 @@ impl OpenTurnState {
             return Vec::new();
         }
         let mut closers = Vec::new();
-        let mut closed_ids: HashSet<&str> = self.completed_ids.iter().map(String::as_str).collect();
+        let mut closed_keys: HashSet<CallKey> = self.completed_keys.clone();
 
         // 1. 已派发但未返回的调用 → TOOL_OUTCOME_UNKNOWN
         for (step, call_id, name) in &self.dispatched_calls {
-            if closed_ids.contains(call_id.as_str()) {
+            let key = (*step, call_id.clone());
+            if closed_keys.contains(&key) {
                 continue;
             }
-            closed_ids.insert(call_id.as_str());
+            closed_keys.insert(key);
             closers.push(TurnEvent::ToolResult {
                 turn_id: self.turn_id.clone(),
                 step: *step,
@@ -86,16 +99,15 @@ impl OpenTurnState {
 
         // 2. 已宣告但从未派发的调用 → TOOL_NOT_STARTED
         for (step, call_id, name) in &self.declared_calls {
-            if self.dispatched_ids.contains(call_id.as_str())
-                || closed_ids.contains(call_id.as_str())
-            {
+            let key = (*step, call_id.clone());
+            if self.dispatched_keys.contains(&key) || closed_keys.contains(&key) {
                 continue;
             }
-            closed_ids.insert(call_id.as_str());
+            closed_keys.insert(key);
             closers.push(TurnEvent::ToolResult {
                 turn_id: self.turn_id.clone(),
                 step: *step,
-                call_id: call_id.as_str().to_string(),
+                call_id: call_id.clone(),
                 result: None,
                 error: Some(format!(
                     "Tool '{name}' was not started: process interrupted before dispatch"
@@ -131,14 +143,18 @@ impl OpenTurnState {
     }
 }
 
-/// 扫描事件流，返回所有未闭合轮次所需的合成闭合事件（按 turn 首次出现顺序）。
-///
-/// 对已完整闭合的事件流返回空 `Vec`（完全幂等）。
-pub fn interrupted_turn_closers(events: &[TurnEvent]) -> Vec<TurnEvent> {
+/// 序号感知版本：扫描 `(seq, event)` 序列，返回所有未被 `HistorySquash` 压缩且未闭合的轮次闭合事件。
+pub fn interrupted_turn_closers_with_seqs(events: &[(u64, &TurnEvent)]) -> Vec<TurnEvent> {
     let mut order: Vec<String> = Vec::new();
     let mut states: BTreeMap<String, OpenTurnState> = BTreeMap::new();
 
-    for event in events {
+    for &(seq, event) in events {
+        // 压缩事件：丢弃 `last_seq <= base_seq` 的所有打开轮次，绝不复活已压缩的历史。
+        if let TurnEvent::HistorySquash { base_seq, .. } = event {
+            states.retain(|_, state| state.ended || state.last_seq > *base_seq);
+            order.retain(|tid| states.contains_key(tid));
+            continue;
+        }
         let Some(turn_id) = event.turn_id() else {
             continue;
         };
@@ -147,9 +163,13 @@ pub fn interrupted_turn_closers(events: &[TurnEvent]) -> Vec<TurnEvent> {
         }
         if !states.contains_key(turn_id) {
             order.push(turn_id.to_string());
-            states.insert(turn_id.to_string(), OpenTurnState::new(turn_id.to_string()));
+            states.insert(
+                turn_id.to_string(),
+                OpenTurnState::new(turn_id.to_string(), seq),
+            );
         }
         let state = states.get_mut(turn_id).expect("inserted above");
+        state.note_seq(seq);
         match event {
             TurnEvent::TurnStart { .. } | TurnEvent::UserMessage { .. } => {}
             TurnEvent::StepStart { step, .. } => {
@@ -167,7 +187,8 @@ pub fn interrupted_turn_closers(events: &[TurnEvent]) -> Vec<TurnEvent> {
             } => {
                 state.note_step(*step);
                 for call in tool_calls {
-                    if !call.call_id.is_empty() && state.declared_ids.insert(call.call_id.clone()) {
+                    let key = (*step, call.call_id.clone());
+                    if !call.call_id.is_empty() && state.declared_keys.insert(key) {
                         state
                             .declared_calls
                             .push((*step, call.call_id.clone(), call.name.clone()));
@@ -186,15 +207,16 @@ pub fn interrupted_turn_closers(events: &[TurnEvent]) -> Vec<TurnEvent> {
                     continue;
                 }
                 state.note_step(*step);
-                if !call_id.is_empty() && state.dispatched_ids.insert(call_id.clone()) {
+                let key = (*step, call_id.clone());
+                if !call_id.is_empty() && state.dispatched_keys.insert(key) {
                     state
                         .dispatched_calls
                         .push((*step, call_id.clone(), name.clone()));
                 }
             }
-            TurnEvent::ToolResult { call_id, .. } => {
+            TurnEvent::ToolResult { step, call_id, .. } => {
                 if !call_id.is_empty() {
-                    state.completed_ids.insert(call_id.clone());
+                    state.completed_keys.insert((*step, call_id.clone()));
                 }
             }
             TurnEvent::TurnEnd { .. } => {
@@ -216,23 +238,60 @@ pub fn interrupted_turn_closers(events: &[TurnEvent]) -> Vec<TurnEvent> {
     out
 }
 
+/// 扫描无序号事件流，返回所有未闭合轮次所需的合成闭合事件（按 turn 首次出现顺序）。
+///
+/// 对已完整闭合的事件流返回空 `Vec`（完全幂等）。
+pub fn interrupted_turn_closers(events: &[TurnEvent]) -> Vec<TurnEvent> {
+    let indexed: Vec<(u64, &TurnEvent)> = events
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (i as u64, e))
+        .collect();
+    interrupted_turn_closers_with_seqs(&indexed)
+}
+
 /// 只读虚拟闭合：复制事件流并在尾部追加内存中合成的闭合事件（不落盘）。
+///
+/// 保持输入元组的 `.1` 标签（SQLite 读取端传入的是 `branch_id`，不得覆写为 `turn_id`）。
 pub fn with_virtual_closures(
     events: &[(u64, String, TurnEvent)],
 ) -> Vec<(u64, String, TurnEvent)> {
-    let raw: Vec<TurnEvent> = events.iter().map(|(_, _, e)| e.clone()).collect();
-    let closers = interrupted_turn_closers(&raw);
+    let indexed: Vec<(u64, &TurnEvent)> = events.iter().map(|(seq, _, e)| (*seq, e)).collect();
+    let closers = interrupted_turn_closers_with_seqs(&indexed);
     if closers.is_empty() {
         return events.to_vec();
     }
+    let default_tag = events
+        .last()
+        .map(|(_, tag, _)| tag.clone())
+        .unwrap_or_default();
     let mut result = events.to_vec();
-    let mut next_seq = events.last().map(|(seq, _, _)| seq + 1).unwrap_or(0);
+    let mut next_seq = events
+        .iter()
+        .map(|(seq, _, _)| *seq)
+        .max()
+        .map(|s| s.saturating_add(1))
+        .unwrap_or(0);
     for event in closers {
-        let turn_id = event.turn_id().unwrap_or_default().to_string();
-        result.push((next_seq, turn_id, event));
-        next_seq += 1;
+        result.push((next_seq, default_tag.clone(), event));
+        next_seq = next_seq.saturating_add(1);
     }
     result
+}
+
+/// 返回带序号事件流中未闭合（且未被 `HistorySquash` 压缩）轮次的 `turn_id` 列表。
+pub fn open_turn_ids_with_seqs(events: &[(u64, String, TurnEvent)]) -> Vec<String> {
+    let indexed: Vec<(u64, &TurnEvent)> = events.iter().map(|(seq, _, e)| (*seq, e)).collect();
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for closer in interrupted_turn_closers_with_seqs(&indexed) {
+        if let TurnEvent::TurnEnd { turn_id, .. } = closer {
+            if seen.insert(turn_id.clone()) {
+                ids.push(turn_id);
+            }
+        }
+    }
+    ids
 }
 
 /// 返回未闭合轮次的 `turn_id` 列表（按首次出现顺序）。
@@ -293,7 +352,6 @@ mod tests {
                 interrupted: None,
                 protocol_replay_state: None,
             },
-            // 仅 c1 已派发但未返回；c2 尚未派发
             TurnEvent::ToolCall {
                 turn_id: "t1".into(),
                 step: 0,
@@ -339,10 +397,85 @@ mod tests {
             } if turn_id == "t1"
         ));
 
-        // 幂等性：拼接闭合事件后再次调用必须返回空
         let mut closed = events;
         closed.extend(closers);
         assert!(interrupted_turn_closers(&closed).is_empty());
+    }
+
+    #[test]
+    fn duplicate_call_id_across_steps_still_closes_later_unanswered_call() {
+        let events = vec![
+            TurnEvent::ToolCall {
+                turn_id: "t1".into(),
+                step: 0,
+                call_id: "call_0".into(),
+                name: "bash".into(),
+                arguments: "{}".into(),
+                started_at_ms: Some(1),
+                description: None,
+                parent_activity_id: None,
+            },
+            TurnEvent::ToolResult {
+                turn_id: "t1".into(),
+                step: 0,
+                call_id: "call_0".into(),
+                result: Some("ok".into()),
+                error: None,
+                status: Some("ok".into()),
+                duration_ms: Some(5),
+                artifacts: None,
+                capability_invocation: None,
+                parent_activity_id: None,
+                recovery_code: None,
+            },
+            TurnEvent::ToolCall {
+                turn_id: "t1".into(),
+                step: 1,
+                call_id: "call_0".into(),
+                name: "bash".into(),
+                arguments: "{}".into(),
+                started_at_ms: Some(2),
+                description: None,
+                parent_activity_id: None,
+            },
+        ];
+        let closers = interrupted_turn_closers(&events);
+        assert_eq!(closers.len(), 2);
+        assert!(matches!(
+            &closers[0],
+            TurnEvent::ToolResult {
+                step: 1,
+                call_id,
+                recovery_code: Some(ToolRecoveryCode::ToolOutcomeUnknown),
+                ..
+            } if call_id == "call_0"
+        ));
+    }
+
+    #[test]
+    fn history_squash_drops_prior_open_turns() {
+        let e1 = TurnEvent::UserMessage {
+            turn_id: "t1".into(),
+            text: "old".into(),
+            attachments: Vec::new(),
+            role: None,
+        };
+        let squash = TurnEvent::HistorySquash {
+            base_seq: 5,
+            summary_message: "summary".into(),
+        };
+        let e2 = TurnEvent::UserMessage {
+            turn_id: "t2".into(),
+            text: "new".into(),
+            attachments: Vec::new(),
+            role: None,
+        };
+        let closers = interrupted_turn_closers_with_seqs(&[(1, &e1), (6, &squash), (7, &e2)]);
+        assert_eq!(closers.len(), 1);
+        assert!(matches!(
+            &closers[0],
+            TurnEvent::TurnEnd { turn_id, .. } if turn_id == "t2"
+        ));
     }
 
     #[test]
@@ -374,11 +507,11 @@ mod tests {
     }
 
     #[test]
-    fn with_virtual_closures_assigns_monotonic_seqs() {
+    fn with_virtual_closures_assigns_monotonic_seqs_and_preserves_branch_tag() {
         let events = vec![
             (
                 10,
-                "t2".to_string(),
+                "branch-main".to_string(),
                 TurnEvent::UserMessage {
                     turn_id: "t2".into(),
                     text: "hello".into(),
@@ -388,7 +521,7 @@ mod tests {
             ),
             (
                 11,
-                "t2".to_string(),
+                "branch-main".to_string(),
                 TurnEvent::StepStart {
                     turn_id: "t2".into(),
                     step: 0,
@@ -400,6 +533,8 @@ mod tests {
         assert_eq!(closed.len(), 4);
         assert_eq!(closed[2].0, 12);
         assert_eq!(closed[3].0, 13);
+        assert_eq!(closed[2].1, "branch-main");
+        assert_eq!(closed[3].1, "branch-main");
         assert!(matches!(closed[2].2, TurnEvent::StepEnd { step: 0, .. }));
         assert!(matches!(
             closed[3].2,

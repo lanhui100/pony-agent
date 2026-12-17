@@ -991,7 +991,6 @@ impl Folder {
         state.turn_trace_history = turn_trace_history;
         state.history_nodes = nodes;
         state.history_branches = branches;
-        crate::session::event_projection::apply_folded_event_projections(state, &event_records);
         if let Some(mut cursor) = cursor {
             // 索引侧 cursor 行的 `session_id` 取自行键，不信任存储值；fold 同口径。
             cursor.session_id = session_id.clone();
@@ -999,6 +998,7 @@ impl Folder {
             state.last_commit_watermark = cursor.event_watermark;
             state.history_cursor = cursor;
         }
+        crate::session::event_projection::apply_folded_event_projections(state, &event_records);
         Ok(FoldedSession {
             state: self.state.take().expect("state initialized above"),
             deleted: self.deleted,

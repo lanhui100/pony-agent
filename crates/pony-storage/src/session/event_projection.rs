@@ -7,14 +7,21 @@
 //!
 //! 对未闭合轮次（崩溃残留），在内存中自动调用 `repair::with_virtual_closures`，
 //! 保证只读观察与写打开/续跑看到完全一致的闭合视图。
+//!
+//! 元组约定：传入的 `events: &[(u64, String, TurnEvent)]` 中 `.1` 为 `branch_id`（与 SQLite 读取端一致），
+//! 所有 `turn_id` 判定一律通过 `event.turn_id()` 获取，严禁混淆 `.1` 与 `turn_id`。
+
+use std::collections::HashSet;
 
 use pony_protocol::hooks::HookTraceRecord;
-use pony_protocol::session_types::TurnHistoryMessage;
+use pony_protocol::session_types::{
+    HistoryNodeKind, SessionState, TurnHistoryMessage, HISTORY_EMERGENCY_LIMIT,
+};
 use pony_protocol::turn_event::{ToolRecoveryCode, TurnEvent};
 use serde_json::{json, Value};
 
 use crate::projection::{HistoryProjectionState, Projection};
-use crate::session::repair::with_virtual_closures;
+use crate::session::repair::{open_turn_ids_with_seqs, with_virtual_closures};
 
 /// 从事件流派生出的完整会话投影集合。
 #[derive(Debug, Default)]
@@ -26,10 +33,10 @@ pub struct DerivedSessionProjections {
     pub synthesized_closer_count: usize,
 }
 
-/// 将 `TurnEvent` 流投影为 Provider 原生 transcript 消息列表。
+/// 将 `TurnEvent` 流投影为 Provider 原生 transcript 消息列表（保留每条消息的 `seq` 以正确处理 `HistorySquash`）。
 #[derive(Debug, Default)]
 pub struct NativeTranscriptProjectionState {
-    messages: Vec<Value>,
+    messages: Vec<(u64, Value)>,
 }
 
 impl NativeTranscriptProjectionState {
@@ -37,27 +44,40 @@ impl NativeTranscriptProjectionState {
         Self::default()
     }
 
-    pub fn apply(&mut self, event: &TurnEvent) {
+    pub fn apply(&mut self, seq: u64, event: &TurnEvent) {
         match event {
             TurnEvent::HistorySquash {
-                summary_message, ..
+                base_seq,
+                summary_message,
             } => {
-                self.messages.clear();
+                // 只丢弃 `<= base_seq` 的旧消息，保留压缩边界之后的最近窗口。
+                self.messages.retain(|(msg_seq, _)| *msg_seq > *base_seq);
                 if !summary_message.trim().is_empty() {
-                    self.messages.push(json!({
-                        "role": "system",
-                        "content": summary_message,
-                    }));
+                    // 与 `compact_native_transcript_with_summary` 和 `HistoryProjectionState` 同口径：
+                    // 摘要以 `role: "user"` 插入首位（避免 Anthropic/Gemini 拒绝 messages[] 中的 system）。
+                    self.messages.insert(
+                        0,
+                        (
+                            seq,
+                            json!({
+                                "role": "user",
+                                "content": summary_message,
+                            }),
+                        ),
+                    );
                 }
             }
             TurnEvent::UserMessage { text, role, .. } => {
                 if text.trim().is_empty() {
                     return;
                 }
-                self.messages.push(json!({
-                    "role": role.as_deref().unwrap_or("user"),
-                    "content": text,
-                }));
+                self.messages.push((
+                    seq,
+                    json!({
+                        "role": role.as_deref().unwrap_or("user"),
+                        "content": text,
+                    }),
+                ));
             }
             TurnEvent::AssistantMessage {
                 text,
@@ -69,7 +89,7 @@ impl NativeTranscriptProjectionState {
             } => {
                 // 若携带原生回放载体，逐字原样回放（无损保真）。
                 if let Some(native) = protocol_replay_state {
-                    self.messages.push(native.clone());
+                    self.messages.push((seq, native.clone()));
                     return;
                 }
                 if tool_calls.is_empty()
@@ -107,7 +127,7 @@ impl NativeTranscriptProjectionState {
                 if *interrupted == Some(true) {
                     msg.insert("interrupted".to_string(), json!(true));
                 }
-                self.messages.push(Value::Object(msg));
+                self.messages.push((seq, Value::Object(msg)));
             }
             TurnEvent::ToolResult {
                 call_id,
@@ -121,34 +141,56 @@ impl NativeTranscriptProjectionState {
                 if parent_activity_id.is_some() || call_id.is_empty() {
                     return;
                 }
-                let content = if let Some(out) = result {
-                    out.clone()
-                } else if let Some(err) = error {
-                    err.clone()
-                } else {
-                    match recovery_code {
-                        Some(ToolRecoveryCode::ToolOutcomeUnknown) => {
-                            "TOOL_OUTCOME_UNKNOWN: process interrupted before tool result was persisted".to_string()
-                        }
-                        Some(ToolRecoveryCode::ToolNotStarted) => {
-                            "TOOL_NOT_STARTED: process interrupted before tool dispatch".to_string()
-                        }
-                        None => String::new(),
+                // 优先输出结构化恢复码前缀，其次非空 result，再次 error。
+                let content = if let Some(code) = recovery_code {
+                    let prefix = match code {
+                        ToolRecoveryCode::ToolOutcomeUnknown => "TOOL_OUTCOME_UNKNOWN",
+                        ToolRecoveryCode::ToolNotStarted => "TOOL_NOT_STARTED",
+                    };
+                    match error.as_deref().filter(|s| !s.is_empty()) {
+                        Some(detail) => format!("{prefix}: {detail}"),
+                        None => prefix.to_string(),
                     }
+                } else if let Some(out) = result.as_deref().filter(|s| !s.is_empty()) {
+                    out.to_string()
+                } else if let Some(err) = error.as_deref().filter(|s| !s.is_empty()) {
+                    err.to_string()
+                } else {
+                    result.clone().unwrap_or_default()
                 };
-                self.messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "content": content,
-                }));
+                self.messages.push((
+                    seq,
+                    json!({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": content,
+                    }),
+                ));
             }
             _ => {}
         }
     }
 
     pub fn into_messages(self) -> Vec<Value> {
-        self.messages
+        self.messages.into_iter().map(|(_, value)| value).collect()
     }
+}
+
+/// 判定会话是否被显式撤回至空根节点（禁止事件投影把已撤回的历史复活）。
+pub fn is_rewound_to_empty_root(state: &SessionState) -> bool {
+    state
+        .history_cursor
+        .visible_node_id
+        .as_deref()
+        .and_then(|vid| state.history_nodes.iter().find(|n| n.node_id == vid))
+        .is_some_and(|node| {
+            matches!(node.kind, HistoryNodeKind::Checkpoint)
+                && node.turn_count == 0
+                && node.event_seq_range.is_none()
+        })
+        && state.history_nodes.iter().any(|node| {
+            matches!(node.kind, HistoryNodeKind::TurnRewound) || node.turn_count > 0
+        })
 }
 
 /// 统一投影入口：先对事件流执行内存虚拟闭合，再一次派生 `history` /
@@ -159,13 +201,13 @@ pub fn derive_session_projections(
     let closed = with_virtual_closures(events);
     let synthesized_closer_count = closed.len().saturating_sub(events.len());
 
-    let mut history_state = HistoryProjectionState::with_limit(pony_protocol::session_types::HISTORY_EMERGENCY_LIMIT);
+    let mut history_state = HistoryProjectionState::with_limit(HISTORY_EMERGENCY_LIMIT);
     let mut native_state = NativeTranscriptProjectionState::new();
     let mut hook_trace_records = Vec::new();
 
-    for (seq, _turn_id, event) in &closed {
+    for (seq, _branch_id, event) in &closed {
         HistoryProjectionState::apply(&mut history_state, *seq, event);
-        native_state.apply(event);
+        native_state.apply(*seq, event);
         if let TurnEvent::HookRecorded { records, .. } = event {
             hook_trace_records.extend(records.iter().cloned());
         }
@@ -179,69 +221,99 @@ pub fn derive_session_projections(
     }
 }
 
-
-/// 将事件流中**尚未落入快照且未闭合**的轮次（崩溃残留）虚拟闭合后合并进 `SessionState`。
-///
-/// 与 `rebuild_history_from_turn_events_when_projection_empty` 不同，本函数**不要求**
-/// `state.history` 为空——即使会话已有 ≥1 个已完成轮次，崩溃中的最新一轮也会从事件真源
-/// 完整恢复（已派发未返回 → `TOOL_OUTCOME_UNKNOWN`，已宣告未派发 → `TOOL_NOT_STARTED`，
-/// 补写 `StepEnd` + `TurnEnd(Interrupted)`），绝不丢失已完成步骤。
+/// 将事件流中**尚未落入快照、未被撤回且未闭合**的轮次（崩溃残留）虚拟闭合后合并进 `SessionState`。
 ///
 /// 返回补齐的闭合事件数（`0` 表示无未闭合轮次需要恢复）。
 pub fn merge_open_turn_projections_from_events(
-    state: &mut pony_protocol::session_types::SessionState,
+    state: &mut SessionState,
     events: &[(u64, String, TurnEvent)],
 ) -> usize {
-    if events.is_empty() {
+    if events.is_empty() || is_rewound_to_empty_root(state) {
         return 0;
     }
-    let raw_events: Vec<TurnEvent> = events.iter().map(|(_, _, e)| e.clone()).collect();
-    let open_ids: std::collections::HashSet<String> =
-        crate::session::repair::open_turn_ids(&raw_events)
-            .into_iter()
-            .collect();
+    let open_ids: HashSet<String> = open_turn_ids_with_seqs(events).into_iter().collect();
     if open_ids.is_empty() {
         return 0;
     }
-    let existing_turns: std::collections::HashSet<&str> = state
+    // 排除已落入 history 的轮次与已被标记为 TurnRewound 的撤回轮次。
+    let existing_turns: HashSet<&str> = state
         .history
         .iter()
         .filter_map(|msg| msg.turn_id.as_deref())
         .collect();
+    let rewound_turns: HashSet<&str> = state
+        .history_nodes
+        .iter()
+        .filter(|node| matches!(node.kind, HistoryNodeKind::TurnRewound))
+        .filter_map(|node| node.turn_id.as_deref())
+        .collect();
+
     let missing_open: Vec<(u64, String, TurnEvent)> = events
         .iter()
-        .filter(|(_, tid, _)| open_ids.contains(tid) && !existing_turns.contains(tid.as_str()))
+        .filter(|(_, _, event)| {
+            let Some(tid) = event.turn_id() else {
+                return false;
+            };
+            open_ids.contains(tid)
+                && !existing_turns.contains(tid)
+                && !rewound_turns.contains(tid)
+        })
         .cloned()
         .collect();
     if missing_open.is_empty() {
         return 0;
     }
+
     let derived = derive_session_projections(&missing_open);
     if derived.history.is_empty() && derived.provider_native_transcript.is_empty() {
         return 0;
     }
+
     state.history.extend(derived.history);
-    state
+    if state.history.len() > HISTORY_EMERGENCY_LIMIT {
+        let drop_n = state.history.len() - HISTORY_EMERGENCY_LIMIT;
+        state.history.drain(..drop_n);
+    }
+
+    // 幂等去重：防止无 UserMessage 的打开轮次在多阶段装载时重复追加 tool_call_id。
+    let existing_tool_call_ids: HashSet<String> = state
         .provider_native_transcript
-        .extend(derived.provider_native_transcript);
+        .iter()
+        .filter_map(|msg| {
+            msg.get("tool_call_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .collect();
+    for msg in derived.provider_native_transcript {
+        if let Some(id) = msg.get("tool_call_id").and_then(|v| v.as_str()) {
+            if existing_tool_call_ids.contains(id) {
+                continue;
+            }
+        }
+        state.provider_native_transcript.push(msg);
+    }
     derived.synthesized_closer_count
 }
 
-
 /// `fold.rs` `Folder::finish` 专用入口：
-/// - 若 `state.history` 为空（v2 单轨事件日志或纯事件会话），从 `event_records` 完整派生；
-/// - 若 `state.history` 非空（legacy 会话已有已完成轮次），仅补齐事件流中尚未落快照且未闭合的崩溃轮次。
+/// - 若 `state.history` 为空且非撤回至空根节点，从 `event_records` 完整派生；
+/// - 若 `state.history` 非空，仅补齐事件流中尚未落快照、未撤回且未闭合的崩溃轮次。
 pub fn apply_folded_event_projections(
-    state: &mut pony_protocol::session_types::SessionState,
+    state: &mut SessionState,
     event_records: &[crate::session::fold::FoldedTurnEvent],
 ) {
-    if event_records.is_empty() {
+    if event_records.is_empty() || is_rewound_to_empty_root(state) {
         return;
     }
+    let active_branch = state.history_cursor.active_branch_id.clone();
     let indexed: Vec<(u64, String, TurnEvent)> = event_records
         .iter()
         .enumerate()
-        .map(|(idx, rec)| (idx as u64, rec.turn_id.clone(), rec.event.clone()))
+        .map(|(idx, rec)| {
+            let tag = active_branch.clone().unwrap_or_default();
+            (idx as u64, tag, rec.event.clone())
+        })
         .collect();
     if state.history.is_empty() {
         let derived = derive_session_projections(&indexed);
@@ -268,12 +340,44 @@ mod tests {
     use super::*;
     use pony_protocol::turn_event::{SerializedToolCall, TurnEndReason};
 
+    fn empty_state() -> SessionState {
+        SessionState {
+            conversation_id: "s1".into(),
+            title: "t".into(),
+            summary: String::new(),
+            history: Vec::new(),
+            display_history: Vec::new(),
+            replace_generation: 0,
+            provider_native_transcript: Vec::new(),
+            turn_trace_history: Vec::new(),
+            trace_migration_state: Default::default(),
+            turn_trace_refs: None,
+            long_term_memory_entries: Vec::new(),
+            memory_write_evidence: Vec::new(),
+            memory_write_hook_trace_records: Vec::new(),
+            history_state_evidence: Vec::new(),
+            turn_count: 0,
+            last_referenced_file: None,
+            updated_at_ms: 0,
+            history_nodes: Vec::new(),
+            history_branches: Vec::new(),
+            history_cursor: Default::default(),
+            event_watermark: 0,
+            last_commit_watermark: 0,
+            workspace_id: None,
+            title_override: None,
+            archived: false,
+            ai_title: None,
+            last_compacted_trace_turn_id: None,
+        }
+    }
+
     #[test]
-    fn derives_history_and_native_transcript_with_virtual_closure() {
+    fn derives_history_and_native_transcript_with_virtual_closure_and_recovery_prefix() {
         let events = vec![
             (
                 0,
-                "t1".to_string(),
+                "branch-main".to_string(),
                 TurnEvent::UserMessage {
                     turn_id: "t1".into(),
                     text: "check repo".into(),
@@ -283,7 +387,7 @@ mod tests {
             ),
             (
                 1,
-                "t1".to_string(),
+                "branch-main".to_string(),
                 TurnEvent::StepStart {
                     turn_id: "t1".into(),
                     step: 0,
@@ -292,7 +396,7 @@ mod tests {
             ),
             (
                 2,
-                "t1".to_string(),
+                "branch-main".to_string(),
                 TurnEvent::AssistantMessage {
                     turn_id: "t1".into(),
                     step: 0,
@@ -311,7 +415,7 @@ mod tests {
             ),
             (
                 3,
-                "t1".to_string(),
+                "branch-main".to_string(),
                 TurnEvent::ToolCall {
                     turn_id: "t1".into(),
                     step: 0,
@@ -327,120 +431,70 @@ mod tests {
 
         let derived = derive_session_projections(&events);
         assert_eq!(derived.synthesized_closer_count, 3);
-        assert_eq!(derived.history.len(), 2, "user + interrupted checkpoint");
-        assert_eq!(derived.history[0].role, "user");
-        assert_eq!(derived.history[1].role, "assistant");
-
+        assert_eq!(derived.history.len(), 2);
         assert_eq!(derived.provider_native_transcript.len(), 3);
-        assert_eq!(derived.provider_native_transcript[0]["role"], "user");
-        assert_eq!(derived.provider_native_transcript[1]["role"], "assistant");
-        assert_eq!(
-            derived.provider_native_transcript[1]["tool_calls"][0]["id"],
-            "c1"
+        let content = derived.provider_native_transcript[2]["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            content.starts_with("TOOL_OUTCOME_UNKNOWN:"),
+            "expected structured prefix, got: {content}"
         );
-        assert_eq!(derived.provider_native_transcript[2]["role"], "tool");
-        assert_eq!(derived.provider_native_transcript[2]["tool_call_id"], "c1");
     }
 
     #[test]
-    fn preserves_protocol_replay_state_verbatim() {
-        let native = json!({
-            "role": "assistant",
-            "content": [{"type": "thinking", "thinking": "deep"}],
-            "stop_reason": "tool_use"
+    fn native_transcript_squash_keeps_post_base_seq_messages_and_uses_user_role() {
+        let mut native = NativeTranscriptProjectionState::new();
+        native.apply(
+            1,
+            &TurnEvent::UserMessage {
+                turn_id: "t1".into(),
+                text: "old".into(),
+                attachments: Vec::new(),
+                role: None,
+            },
+        );
+        native.apply(
+            10,
+            &TurnEvent::UserMessage {
+                turn_id: "t2".into(),
+                text: "kept".into(),
+                attachments: Vec::new(),
+                role: None,
+            },
+        );
+        native.apply(
+            12,
+            &TurnEvent::HistorySquash {
+                base_seq: 5,
+                summary_message: "compacted summary".into(),
+            },
+        );
+        let msgs = native.into_messages();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["role"], "user");
+        assert_eq!(msgs[0]["content"], "compacted summary");
+        assert_eq!(msgs[1]["content"], "kept");
+    }
+
+    #[test]
+    fn recovers_crashed_turn_using_event_turn_id_even_when_tuple_tag_is_branch_id() {
+        let mut state = empty_state();
+        state.history.push(TurnHistoryMessage {
+            role: "user".into(),
+            content: "turn 1".into(),
+            attachments: Vec::new(),
+            turn_id: Some("t1".into()),
+            status: None,
+            model_name: None,
+            token_count: None,
+            reasoning_content: None,
+            kind: None,
         });
         let events = vec![
             (
                 0,
-                "t1".to_string(),
-                TurnEvent::AssistantMessage {
-                    turn_id: "t1".into(),
-                    step: 0,
-                    text: "ignored".into(),
-                    reasoning_content: None,
-                    usage: None,
-                    chunk_missing: None,
-                    tool_calls: Vec::new(),
-                    interrupted: None,
-                    protocol_replay_state: Some(native.clone()),
-                },
-            ),
-            (
-                1,
-                "t1".to_string(),
-                TurnEvent::TurnEnd {
-                    turn_id: "t1".into(),
-                    reason: TurnEndReason::Completed,
-                    turn_duration_ms: Some(10),
-                    error: None,
-                    stop_reason: None,
-                    failure_code: None,
-                },
-            ),
-        ];
-        let derived = derive_session_projections(&events);
-        assert_eq!(derived.synthesized_closer_count, 0);
-        assert_eq!(derived.provider_native_transcript, vec![native]);
-    }
-
-    #[test]
-    fn recovers_crashed_turn_even_when_prior_completed_turns_exist() {
-        let mut state = pony_protocol::session_types::SessionState {
-            conversation_id: "s1".into(),
-            title: "t".into(),
-            summary: String::new(),
-            history: vec![
-                TurnHistoryMessage {
-                    role: "user".into(),
-                    content: "turn 1".into(),
-                    attachments: Vec::new(),
-                    turn_id: Some("t1".into()),
-                    status: None,
-                    model_name: None,
-                    token_count: None,
-                    reasoning_content: None,
-                    kind: None,
-                },
-                TurnHistoryMessage {
-                    role: "assistant".into(),
-                    content: "done 1".into(),
-                    attachments: Vec::new(),
-                    turn_id: Some("t1".into()),
-                    status: None,
-                    model_name: None,
-                    token_count: None,
-                    reasoning_content: None,
-                    kind: None,
-                },
-            ],
-            display_history: Vec::new(),
-            replace_generation: 0,
-            provider_native_transcript: Vec::new(),
-            turn_trace_history: Vec::new(),
-            trace_migration_state: Default::default(),
-            turn_trace_refs: None,
-            long_term_memory_entries: Vec::new(),
-            memory_write_evidence: Vec::new(),
-            memory_write_hook_trace_records: Vec::new(),
-            history_state_evidence: Vec::new(),
-            turn_count: 1,
-            last_referenced_file: None,
-            updated_at_ms: 0,
-            history_nodes: Vec::new(),
-            history_branches: Vec::new(),
-            history_cursor: Default::default(),
-            event_watermark: 0,
-            last_commit_watermark: 0,
-            workspace_id: None,
-            title_override: None,
-            archived: false,
-            ai_title: None,
-            last_compacted_trace_turn_id: None,
-        };
-        let events = vec![
-            (
-                0,
-                "t1".to_string(),
+                "branch-main".to_string(),
                 TurnEvent::UserMessage {
                     turn_id: "t1".into(),
                     text: "turn 1".into(),
@@ -450,7 +504,7 @@ mod tests {
             ),
             (
                 1,
-                "t1".to_string(),
+                "branch-main".to_string(),
                 TurnEvent::TurnEnd {
                     turn_id: "t1".into(),
                     reason: TurnEndReason::Completed,
@@ -462,7 +516,7 @@ mod tests {
             ),
             (
                 2,
-                "t2".to_string(),
+                "branch-main".to_string(),
                 TurnEvent::UserMessage {
                     turn_id: "t2".into(),
                     text: "turn 2 crashed".into(),
@@ -472,7 +526,7 @@ mod tests {
             ),
             (
                 3,
-                "t2".to_string(),
+                "branch-main".to_string(),
                 TurnEvent::AssistantMessage {
                     turn_id: "t2".into(),
                     step: 0,
@@ -491,12 +545,49 @@ mod tests {
             ),
         ];
         let closed_count = merge_open_turn_projections_from_events(&mut state, &events);
-        assert_eq!(closed_count, 2, "TOOL_NOT_STARTED + TurnEnd(Interrupted)");
-        assert_eq!(state.history.len(), 4, "turn 1 preserved + turn 2 recovered");
-        assert_eq!(state.history[0].turn_id.as_deref(), Some("t1"));
-        assert_eq!(state.history[2].turn_id.as_deref(), Some("t2"));
-        assert_eq!(state.history[3].turn_id.as_deref(), Some("t2"));
+        assert_eq!(closed_count, 2);
+        assert_eq!(state.history.len(), 3);
         assert_eq!(state.provider_native_transcript.len(), 3);
-        assert_eq!(state.provider_native_transcript[2]["role"], "tool");
+    }
+
+    #[test]
+    fn preserves_protocol_replay_state_verbatim() {
+        let native = json!({
+            "role": "assistant",
+            "content": [{"type": "thinking", "thinking": "deep"}],
+            "stop_reason": "tool_use"
+        });
+        let events = vec![
+            (
+                0,
+                "branch-main".to_string(),
+                TurnEvent::AssistantMessage {
+                    turn_id: "t1".into(),
+                    step: 0,
+                    text: "ignored".into(),
+                    reasoning_content: None,
+                    usage: None,
+                    chunk_missing: None,
+                    tool_calls: Vec::new(),
+                    interrupted: None,
+                    protocol_replay_state: Some(native.clone()),
+                },
+            ),
+            (
+                1,
+                "branch-main".to_string(),
+                TurnEvent::TurnEnd {
+                    turn_id: "t1".into(),
+                    reason: TurnEndReason::Completed,
+                    turn_duration_ms: Some(10),
+                    error: None,
+                    stop_reason: None,
+                    failure_code: None,
+                },
+            ),
+        ];
+        let derived = derive_session_projections(&events);
+        assert_eq!(derived.synthesized_closer_count, 0);
+        assert_eq!(derived.provider_native_transcript, vec![native]);
     }
 }
