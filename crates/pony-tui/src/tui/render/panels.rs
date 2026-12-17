@@ -87,11 +87,24 @@ pub(crate) fn draw_panel(f: &mut Frame<'_>, area: Rect, title: &str, hint: &str)
 
 
 /// 家目录绝对路径快照（`$HOME` 优先，Windows 退回 `$USERPROFILE`），已去掉尾部路径分隔符。
-pub(crate) fn model_display_name(item: &ModelItem) -> String {
+fn model_original_name(item: &ModelItem) -> String {
     if item.name.trim().is_empty() || item.name == item.id {
         item.id.clone()
     } else {
         item.name.clone()
+    }
+}
+
+pub(crate) fn model_display_name(item: &ModelItem) -> String {
+    if let Some(alias) = item
+        .alias
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        alias.to_string()
+    } else {
+        model_original_name(item)
     }
 }
 
@@ -253,7 +266,19 @@ pub(crate) fn model_list_row(
         right_w += piece_w;
     }
 
-    let mut left_label = model_display_name(item);
+    let mut left_label = {
+        let orig = model_original_name(item);
+        match item
+            .alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            Some(alias) if alias != orig => format!("{alias} ({orig})"),
+            Some(alias) => alias.to_string(),
+            None => orig,
+        }
+    };
     if opts.show_provider && !item.provider_name.trim().is_empty() {
         left_label = format!("{} [{}]", left_label, item.provider_name);
     }
@@ -321,9 +346,13 @@ pub fn apply_model_panel_shortcut(
         let provider_id = (!target_pid.is_empty()).then_some(target_pid.as_str());
         match store.set_default_model(provider_id, &item.id) {
             Ok(view) => {
-                crate::sync_model_preferences_from_view(state, &view);
-                if !target_pid.is_empty() && target_pid != state.current_provider_id {
+                let switched_provider =
+                    !target_pid.is_empty() && target_pid != state.current_provider_id;
+                if switched_provider {
                     state.current_provider_id.clone_from(&target_pid);
+                }
+                crate::sync_model_preferences_from_view(state, &view);
+                if switched_provider {
                     state.model_list =
                         crate::tui::model_window_editor::model_items_for_provider(store, &target_pid);
                     state.smart_route_items =

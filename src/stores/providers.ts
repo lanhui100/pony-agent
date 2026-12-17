@@ -582,18 +582,28 @@ function isSmallParamToken(token: string): boolean {
   return Number.isFinite(value) && value > 0 && value <= 8.0;
 }
 
-export function normalizeModelNote(note: unknown): string | null {
-  if (typeof note !== "string") {
+export const MODEL_ALIAS_MAX_CHARS = 32;
+
+function normalizeSingleLineModelText(raw: unknown, maxChars: number): string | null {
+  if (typeof raw !== "string") {
     return null;
   }
-  const sanitized = note.replace(STRIPPED_MODEL_NOTE_CHARS_RE, "");
+  const sanitized = raw.replace(STRIPPED_MODEL_NOTE_CHARS_RE, "");
   // 显式将 U+0085 (NEL) 按空白折叠，并在折叠后 trim，与 Rust `split_whitespace` 完全一致
   const collapsed = sanitized.replace(/[\s\u0085]+/g, " ").trim();
   if (!collapsed) {
     return null;
   }
-  const truncated = Array.from(collapsed).slice(0, MODEL_NOTE_MAX_CHARS).join("").trim();
+  const truncated = Array.from(collapsed).slice(0, maxChars).join("").trim();
   return truncated || null;
+}
+
+export function normalizeModelNote(note: unknown): string | null {
+  return normalizeSingleLineModelText(note, MODEL_NOTE_MAX_CHARS);
+}
+
+export function normalizeModelAlias(alias: unknown): string | null {
+  return normalizeSingleLineModelText(alias, MODEL_ALIAS_MAX_CHARS);
 }
 
 export function inferModelTier(model: string): ProviderModelTier | null {
@@ -677,6 +687,7 @@ export function buildProviderModelConfig(
     baseUrl,
     tier: normalizeModelTier(identity.tier),
     note: normalizeModelNote(identity.note),
+    alias: normalizeModelAlias(identity.alias),
     ...declaration,
     ...userPolicy,
   };
@@ -856,6 +867,7 @@ function normalizeModel(
       baseUrl: model.baseUrl ?? null,
       tier: model.tier ?? null,
       note: model.note ?? null,
+      alias: model.alias ?? null,
     },
     declaration,
     userPolicy,

@@ -247,6 +247,7 @@ fn model(id: &str, temperature: f32, window: Option<u32>) -> ProviderModelConfig
         base_url: None,
         tier: None,
         note: None,
+        alias: None,
         capabilities: ProviderModelCapabilities {
             context_window_tokens: window,
             ..Default::default()

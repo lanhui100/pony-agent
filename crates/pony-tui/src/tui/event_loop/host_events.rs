@@ -209,7 +209,9 @@ UiEvent::ModelsDiscovered { provider_id, ids } => {
         Err(error) => Err(error),
     };
     match saved {
-        Ok(_saved) => {
+        Ok(saved_view) => {
+            crate::sync_model_preferences_from_view(&mut ctx.state, &saved_view);
+            ctx.state.smart_route_items = crate::smart_route_model_items(&registry);
             // 列表从**磁盘真值**重建（`saved` 的窗口已被预设补缺，
             // 无法区分「声明」与「补缺」；见 `model_items_for_provider`）。
             let items = model_items_for_provider(&registry, &provider_id);

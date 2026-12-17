@@ -642,7 +642,7 @@ fn agents_layout(state: &TuiState) -> Vec<(LayoutRow, Option<usize>)> {
                     RowSelection::from_match(selected, index)
                 });
                 out.push((
-                    teammate_row(entry, selection, current_session_id, state.spinner_tick),
+                    teammate_row(state, entry, selection, current_session_id, state.spinner_tick),
                     pick,
                 ));
             }
@@ -655,7 +655,7 @@ fn agents_layout(state: &TuiState) -> Vec<(LayoutRow, Option<usize>)> {
             pick_index += 1;
             let selection = RowSelection::from_match(selected, index);
             out.push((
-                subagent_row(run, selection, current_session_id, state.spinner_tick),
+                subagent_row(state, run, selection, current_session_id, state.spinner_tick),
                 Some(index),
             ));
         }
@@ -713,14 +713,14 @@ fn history_agent_section(state: &TuiState) -> Option<Vec<Row>> {
         .history_snapshot
         .as_ref()
         .filter(|snapshot| snapshot.has_agent_rows())?;
-    Some(history_agent_rows(snapshot))
+    Some(history_agent_rows(state, snapshot))
 }
 
 /// Agents 页签的历史兜底分区（契约 2.3）：`子智能体（历史）` / `ACP 委派（历史）`。
 ///
 /// 行一律不可选中：历史子会话未必还能加载，把不可进入的行算进 `pick_index` 会让
 /// `↑↓` 与鼠标命中指到一个按了没反应的行上（键位提示也就不该出现）。
-fn history_agent_rows(snapshot: &SessionHistorySnapshot) -> Vec<Row> {
+fn history_agent_rows(state: &TuiState, snapshot: &SessionHistorySnapshot) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     if !snapshot.subagents.is_empty() {
         rows.push(simple_row("子智能体（历史）", style_muted()));
@@ -728,7 +728,7 @@ fn history_agent_rows(snapshot: &SessionHistorySnapshot) -> Vec<Row> {
             snapshot
                 .subagents
                 .iter()
-                .map(|run| history_subagent_row(run)),
+                .map(|run| history_subagent_row(state, run)),
         );
     }
     if !snapshot.acp.is_empty() {
@@ -743,7 +743,7 @@ fn history_agent_rows(snapshot: &SessionHistorySnapshot) -> Vec<Row> {
 
 /// 历史子智能体行：与 live 同一套符号语法（行首图标已表达状态，行尾不再附带状态文字标签），
 /// 且**绝不含 `[当前]` 标记**（历史行不属于当前会话）。
-fn history_subagent_row(run: &SubagentViewRow) -> Row {
+fn history_subagent_row(state: &TuiState, run: &SubagentViewRow) -> Row {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
     let (glyph, status_style) = match run.status {
         SubagentRunStatus::Failed => (GLYPH_CROSS, style_danger()),
@@ -769,7 +769,8 @@ fn history_subagent_row(run: &SubagentViewRow) -> Row {
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        row.push(Span::styled(format!(" {model}"), style_faint()));
+        let label = state.resolve_model_display_label(model);
+        row.push(Span::styled(format!(" {label}"), style_faint()));
     }
     if let Some(error) = run
         .error
@@ -829,6 +830,7 @@ fn teammate_elapsed(entry: &AgentRosterEntry) -> String {
 }
 
 fn teammate_row(
+    state: &TuiState,
     entry: &AgentRosterEntry,
     selection: RowSelection,
     current_session_id: &str,
@@ -849,7 +851,8 @@ fn teammate_row(
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        row.push(Span::styled(format!(" {model}"), style_faint()));
+        let label = state.resolve_model_display_label(model);
+        row.push(Span::styled(format!(" {label}"), style_faint()));
     }
     if entry.session_id.as_deref() == Some(current_session_id) {
         row.push(Span::styled(" [当前]", style_accent()));
@@ -861,6 +864,7 @@ fn teammate_row(
 }
 
 fn subagent_row(
+    state: &TuiState,
     run: &SubagentViewRow,
     selection: RowSelection,
     current_session_id: &str,
@@ -889,7 +893,8 @@ fn subagent_row(
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        row.push(Span::styled(format!(" {model}"), style_faint()));
+        let label = state.resolve_model_display_label(model);
+        row.push(Span::styled(format!(" {label}"), style_faint()));
     }
     if run.session_id == current_session_id {
         row.push(Span::styled(" [当前]", style_accent()));

@@ -835,6 +835,7 @@ mod tests {
             base_url: None,
             tier,
             note: None,
+            alias: None,
             capabilities: caps,
         }
     }

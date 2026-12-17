@@ -131,6 +131,139 @@ pub fn sync_model_preferences_from_view(
     state.default_model_id = view.active_default_model_id().map(str::to_string);
     state.preferred_model_ids.clone_from(&view.preferred_model_ids);
     state.delegation_pool.clone_from(&view.delegation_pool);
+    state.model_aliases.clear();
+    let preferred_provider = if state.current_provider_id.trim().is_empty() {
+        state.default_provider_id.as_deref()
+    } else {
+        Some(state.current_provider_id.trim())
+    };
+    let mut insert_provider = |provider: &pony_agent_core::agent::config::ProviderConfigView| {
+        let pid = provider.id.trim();
+        let pname = provider.name.trim();
+        for model in &provider.models {
+            let alias = model
+                .alias
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string);
+            let mid = model.id.trim();
+            let upstream = model.model.trim();
+            if !mid.is_empty() {
+                state
+                    .model_aliases
+                    .entry(mid.to_string())
+                    .or_insert_with(|| alias.clone());
+                if !pid.is_empty() {
+                    state
+                        .model_aliases
+                        .insert(format!("{pid}/{mid}"), alias.clone());
+                }
+                if !pname.is_empty() {
+                    state
+                        .model_aliases
+                        .insert(format!("{pname}/{mid}"), alias.clone());
+                }
+            }
+            if !upstream.is_empty() && upstream != mid {
+                state
+                    .model_aliases
+                    .entry(upstream.to_string())
+                    .or_insert_with(|| alias.clone());
+                if !pid.is_empty() {
+                    state
+                        .model_aliases
+                        .insert(format!("{pid}/{upstream}"), alias.clone());
+                }
+                if !pname.is_empty() {
+                    state
+                        .model_aliases
+                        .insert(format!("{pname}/{upstream}"), alias.clone());
+                }
+            }
+        }
+    };
+    // 优先写入当前/默认提供商的裸键，跨提供商冲突时以当前提供商为准。
+    if let Some(target_pid) = preferred_provider {
+        if let Some(provider) = view.providers.iter().find(|p| p.id.trim() == target_pid) {
+            insert_provider(provider);
+        }
+    }
+    for provider in &view.providers {
+        if Some(provider.id.trim()) == preferred_provider {
+            continue;
+        }
+        insert_provider(provider);
+    }
+}
+
+impl TuiState {
+    /// 解析模型展示名：优先返回用户自定义的模型别名，未配置时回退原名称。
+    ///
+    /// 纯内存查表（渲染期零读盘）：
+    /// 1. 裸模型名优先按 `{current_provider_id}/{raw}` 查表；
+    /// 2. 直接按 `raw` 命中（支持 `provider/model` 或裸模型 ID/名）；
+    /// 3. 若含 `provider/model` 前缀，再查裸尾部；
+    /// 4. 兜底查 `model_list` 与 `smart_route_items`；
+    /// 5. 全部未命中则返回 `raw` 原名称。
+    #[must_use]
+    pub fn resolve_model_display_label(&self, raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let current_pid = self.current_provider_id.trim();
+        if !trimmed.contains('/') && !current_pid.is_empty() {
+            if let Some(entry) = self.model_aliases.get(&format!("{current_pid}/{trimmed}")) {
+                return entry
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| trimmed.to_string(), str::to_string);
+            }
+        }
+        if let Some(entry) = self.model_aliases.get(trimmed) {
+            return entry
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| trimmed.to_string(), str::to_string);
+        }
+        let find_in_items = |items: &[ModelItem], allow_bare_cross_provider: bool| -> Option<Option<String>> {
+            items.iter().find_map(|item| {
+                let item_pid = item.provider_id.trim();
+                let qualified_id = (!item_pid.is_empty())
+                    .then(|| format!("{item_pid}/{}", item.id.trim()));
+                let qualified_model = (!item_pid.is_empty())
+                    .then(|| format!("{item_pid}/{}", item.model.trim()));
+                let qualified_match = qualified_id.as_deref() == Some(trimmed)
+                    || qualified_model.as_deref() == Some(trimmed);
+                let bare_match = !trimmed.contains('/')
+                    && (item.id.trim() == trimmed || item.model.trim() == trimmed)
+                    && (allow_bare_cross_provider
+                        || current_pid.is_empty()
+                        || item_pid.is_empty()
+                        || item_pid == current_pid);
+                if qualified_match || bare_match {
+                    let alias = item
+                        .alias
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    Some(alias)
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(found) = find_in_items(&self.model_list, true)
+            .or_else(|| find_in_items(&self.smart_route_items, false))
+        {
+            return found.unwrap_or_else(|| trimmed.to_string());
+        }
+        trimmed.to_string()
+    }
 }
 
 /// C7 落盘：把选中的模型写回 `providers.json` 的 `selected_model_id`（当前 provider 槽位）。
@@ -297,14 +430,24 @@ impl TuiState {
     pub fn select_current_model(&mut self) -> Option<ModelItem> {
         let picked = model_panel_item_at(self, self.selected_model_index);
         if let Some(ref m) = picked {
-            if !m.provider_id.trim().is_empty() && m.provider_id != self.current_provider_id {
+            let switched_provider =
+                !m.provider_id.trim().is_empty() && m.provider_id != self.current_provider_id;
+            if switched_provider {
                 self.current_provider_id.clone_from(&m.provider_id);
+                let store = self.registry_store();
+                crate::sync_model_preferences_from_view(self, &store.load_view());
             }
             self.model.clone_from(&m.id);
             if let Some(tokens) = m.context_window_tokens {
                 self.context_window_tokens = tokens;
             }
-            self.status_text = format!("Switched model to {}", m.name);
+            let display_name = m
+                .alias
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&m.name);
+            self.status_text = format!("Switched model to {display_name}");
             // C7：落盘失败则不写会话级状态，避免「本次生效、重启回退」自相矛盾（契约 §1.2 / A1）。
             if persist_selected_model(self, &m.id) {
                 publish_session_model_selection(self, &m.id);

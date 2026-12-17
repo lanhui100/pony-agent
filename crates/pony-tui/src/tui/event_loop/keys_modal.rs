@@ -190,7 +190,7 @@ if ctx.state.mode == InteractionMode::SelectingProvider {
 }
 
 // 1c. Model 选择弹窗模式下的按键处理
-// 1c0. 上下文窗口编辑器（`/models` 面板内 `w` 打开）：
+// 1c0. 上下文窗口编辑器（`/models` 面板内 `e` 打开）：
 // 模态吸收全部按键，绝不漏进 Composer（否则数字会被当成用户消息发出去）。
 if ctx.state.mode == InteractionMode::EditingModelWindow {
     if ctx.state.handle_model_window_editor_key(&key) {
@@ -234,9 +234,10 @@ if ctx.state.mode == InteractionMode::SelectingModel {
         }
         KeyCode::Enter => {
             if ctx.state.select_current_model().is_some() {
+                let display_model = ctx.state.resolve_model_display_label(&ctx.state.model);
                 ctx.state.messages.push(ChatMessage {
                     role: MessageRole::System,
-                    content: format!("已切换模型为: {}", ctx.state.model),
+                    content: format!("已切换模型为: {display_model}"),
                     timestamp_ms: now_epoch_ms(),
                 });
             }
@@ -250,10 +251,14 @@ if ctx.state.mode == InteractionMode::SelectingModel {
             ctx.state.status_text = "正在拉取模型列表…".to_string();
             spawn_model_discovery(&ctx.state, &ctx.tx, &prov_id);
         }
-        // 逐模型上下文窗口：面板内唯一能写 providers.json 的入口。
-        // 保存走 `agent::model_window` 的**定点写入**（只改这一个键，
+        // 逐模型编辑（别名/上下文窗口/多模态/最大输出/等级/备注）：面板内唯一能写 providers.json 的入口。
+        // 保存走 `agent::model_window` 的**定点写入**（只改改动字段，
         // 未声明的模型保持未声明），不走 `save_view` 整份重写。
-        KeyCode::Char('w' | 'W') => {
+        KeyCode::Char('e' | 'E')
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
             if let Err(error) = ctx.state.open_model_window_editor() {
                 ctx.state.set_status_notice(error);
             }

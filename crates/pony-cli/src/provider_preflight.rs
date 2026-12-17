@@ -431,6 +431,7 @@ mod tests {
             base_url: None,
             tier: None,
             note: None,
+            alias: None,
             capabilities: ProviderModelCapabilities::default(),
         }
     }

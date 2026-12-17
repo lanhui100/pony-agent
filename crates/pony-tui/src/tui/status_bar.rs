@@ -555,9 +555,10 @@ fn truncate_queue_indicator(indicator: &str, queued: usize, max_width: usize) ->
 ///
 /// 与旧实现不同：两者**同时**在场，不再 3s/3s 交替；宽度不足时先丢权限。
 fn identity_segments(state: &TuiState) -> Vec<(String, Style)> {
+    let model_label = state.resolve_model_display_label(&state.model);
     let model = match state.reasoning_effort {
-        Some(_) => format!("{} · {}", state.model, state.reasoning_effort_label()),
-        None => state.model.clone(),
+        Some(_) => format!("{} · {}", model_label, state.reasoning_effort_label()),
+        None => model_label,
     };
     let (perm_text, perm_style) = match state.permission_mode {
         PermissionMode::ReadOnly => ("权限 · 只读".to_string(), Style::default().fg(theme::WARN)),

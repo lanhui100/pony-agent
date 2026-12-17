@@ -935,6 +935,7 @@ fn test_resolver_registry_first_for_ponyllm() {
             base_url: None,
             tier: None,
             note: None,
+            alias: None,
             capabilities: Default::default(),
         }],
         selected_model_id: Some("custom-model".to_string()),

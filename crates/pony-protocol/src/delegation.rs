@@ -12,6 +12,9 @@ use std::fmt;
 /// 模型简短备注的最大字符数（按 Unicode 标量值计数，中文/英文一致）。
 pub const MODEL_NOTE_MAX_CHARS: usize = 60;
 
+/// 模型别名的最大字符数（按 Unicode 标量值计数，中文/英文一致）。
+pub const MODEL_ALIAS_MAX_CHARS: usize = 32;
+
 /// 模型能力/智能等级（同维度三级）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -102,8 +105,7 @@ fn is_stripped_note_format_char(c: char) -> bool {
 /// 截断至 [`MODEL_NOTE_MAX_CHARS`] 个 Unicode 码点并修剪尾随空白。
 ///
 /// 空串或纯空白/格式符返回 `None`。
-#[must_use]
-pub fn normalize_model_note(raw: &str) -> Option<String> {
+fn normalize_single_line_text(raw: &str, max_chars: usize) -> Option<String> {
     let sanitized: String = raw
         .chars()
         .filter(|c| (!c.is_control() || c.is_whitespace()) && !is_stripped_note_format_char(*c))
@@ -112,13 +114,27 @@ pub fn normalize_model_note(raw: &str) -> Option<String> {
     if collapsed.is_empty() {
         return None;
     }
-    let truncated: String = collapsed.chars().take(MODEL_NOTE_MAX_CHARS).collect();
+    let truncated: String = collapsed.chars().take(max_chars).collect();
     let trimmed = truncated.trim();
     if trimmed.is_empty() {
         None
     } else {
         Some(trimmed.to_string())
     }
+}
+
+#[must_use]
+pub fn normalize_model_note(raw: &str) -> Option<String> {
+    normalize_single_line_text(raw, MODEL_NOTE_MAX_CHARS)
+}
+
+/// 规整模型别名：剔除控制字符与不可见格式符、合并空白为单空格、去首尾空白、
+/// 截断至 [`MODEL_ALIAS_MAX_CHARS`] 个 Unicode 码点并修剪尾随空白。
+///
+/// 空串或纯空白/格式符返回 `None`。
+#[must_use]
+pub fn normalize_model_alias(raw: &str) -> Option<String> {
+    normalize_single_line_text(raw, MODEL_ALIAS_MAX_CHARS)
 }
 
 /// 判断点分词 token 是否形如 `<num>b`（`^\d+(\.\d+)?b$`）且参数规模 `0 < value <= 8.0`。
@@ -162,6 +178,24 @@ where
         return Ok(None);
     };
     Ok(normalize_model_note(raw))
+}
+
+/// 宽容反序列化可选模型别名：非字符串或纯空白一律降级为 `None`，超长自动截断至 32 字符。
+///
+/// # Errors
+///
+/// 仅当底层 `Deserializer` 本身反序列化 JSON 值失败时返回错误。
+pub fn deserialize_option_model_alias_lenient<'de, D>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(raw) = value.as_ref().and_then(serde_json::Value::as_str) else {
+        return Ok(None);
+    };
+    Ok(normalize_model_alias(raw))
 }
 
 /// 基于常见模型命名规则的预设等级推断（仅用于未显式声明 `tier` 时的默认补缺）。
@@ -380,6 +414,18 @@ mod tests {
         let long = "测".repeat(80);
         let normalized = normalize_model_note(&long).unwrap();
         assert_eq!(normalized.chars().count(), MODEL_NOTE_MAX_CHARS);
+    }
+
+    #[test]
+    fn normalize_model_alias_collapses_whitespace_and_truncates_to_limit() {
+        assert_eq!(normalize_model_alias("   \n\t  "), None);
+        assert_eq!(
+            normalize_model_alias("  主力\n 模型  "),
+            Some("主力 模型".to_string())
+        );
+        let long = "a".repeat(MODEL_ALIAS_MAX_CHARS + 10);
+        let normalized = normalize_model_alias(&long).unwrap();
+        assert_eq!(normalized.chars().count(), MODEL_ALIAS_MAX_CHARS);
     }
 
     #[test]

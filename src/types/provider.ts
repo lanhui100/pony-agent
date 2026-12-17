@@ -64,6 +64,8 @@ export type ProviderModelIdentity = {
   tier?: ProviderModelTier | null;
   /** 用户填写的模型简短备注（单行、上限 60 字符），注入智选上下文供主模型参考。 */
   note?: string | null;
+  /** 用户自定义的模型别名（单行、上限 32 字符），用于界面展示（优先于原名称）。 */
+  alias?: string | null;
 };
 
 export type ProviderModelConfig = ProviderModelIdentity &
