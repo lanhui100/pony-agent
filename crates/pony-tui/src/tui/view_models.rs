@@ -95,6 +95,8 @@ pub struct ModelItem {
     pub tier: Option<super::ModelTier>,
     /// 用户填写的模型简短备注（≤60 字符）。
     pub note: Option<String>,
+    /// 用户自定义的模型别名（≤32 字符），展示优先于原名称。
+    pub alias: Option<String>,
 }
 
 impl ModelItem {
@@ -115,6 +117,7 @@ impl ModelItem {
             declared_tier: None,
             tier: None,
             note: None,
+            alias: None,
         }
     }
 }

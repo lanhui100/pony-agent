@@ -20,6 +20,7 @@ pub(super) fn default_deepseek_v4_pro_model() -> ProviderModelConfig {
         base_url: None,
         tier: None,
         note: None,
+        alias: None,
         capabilities: default_model_capabilities(&ProviderProtocol::OpenAiCompletions, "deepseek-v4-pro"),
     }
 }
@@ -37,44 +38,49 @@ pub(super) fn model_uniqueness_key(model_name: &str) -> String {
     }
 }
 
+fn default_ppx_provider_template() -> ProviderConfigStorage {
+    ProviderConfigStorage {
+        id: "provider-ppx".to_string(),
+        name: "ppx".to_string(),
+        protocol: ProviderProtocol::OpenAiCompletions,
+        base_url: "https://api.psydo.top/v1".to_string(),
+        auth_type: ProviderAuthType::Auto,
+        api_key_env_var: "PPX_API_KEY".to_string(),
+        secret_ref: default_secret_ref("provider-ppx"),
+        api_key_value: String::new(),
+        selected_model_id: Some("model-ppx-default".to_string()),
+        models: vec![ProviderModelConfig {
+            id: "model-ppx-default".to_string(),
+            name: "GPT 5.4".to_string(),
+            model: "gpt-5.4".to_string(),
+            temperature: 0.2,
+            max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
+            capability_preset: ProviderCapabilityPreset::OpenAiReasoning,
+            reasoning_effort: None,
+            reasoning_budget_tokens: None,
+            protocol: Some(ProviderProtocol::OpenAiCompletions),
+            base_url: None,
+            tier: None,
+            note: None,
+            alias: None,
+            capabilities: default_model_capabilities(&ProviderProtocol::OpenAiCompletions, "gpt-5.4"),
+        }],
+        supported_protocols: vec![ProviderProtocol::OpenAiCompletions],
+        endpoints: vec![
+            ProviderProtocolEndpoint {
+                protocol: ProviderProtocol::OpenAiCompletions,
+                enabled: true,
+                base_url: "https://api.psydo.top/v1".to_string(),
+                auth_type: ProviderAuthType::Auto,
+            },
+            default_protocol_endpoint(&ProviderProtocol::AnthropicMessages),
+        ],
+    }
+}
+
 pub(super) fn default_provider_templates() -> Vec<ProviderConfigStorage> {
     vec![
-        ProviderConfigStorage {
-            id: "provider-ppx".to_string(),
-            name: "ppx".to_string(),
-            protocol: ProviderProtocol::OpenAiCompletions,
-            base_url: "https://api.psydo.top/v1".to_string(),
-            auth_type: ProviderAuthType::Auto,
-            api_key_env_var: "PPX_API_KEY".to_string(),
-            secret_ref: default_secret_ref("provider-ppx"),
-            api_key_value: String::new(),
-            selected_model_id: Some("model-ppx-default".to_string()),
-            models: vec![ProviderModelConfig {
-                id: "model-ppx-default".to_string(),
-                name: "GPT 5.4".to_string(),
-                model: "gpt-5.4".to_string(),
-                temperature: 0.2,
-                max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
-                capability_preset: ProviderCapabilityPreset::OpenAiReasoning,
-                reasoning_effort: None,
-                reasoning_budget_tokens: None,
-                protocol: Some(ProviderProtocol::OpenAiCompletions),
-                base_url: None,
-                tier: None,
-                note: None,
-                capabilities: default_model_capabilities(&ProviderProtocol::OpenAiCompletions, "gpt-5.4"),
-            }],
-            supported_protocols: vec![ProviderProtocol::OpenAiCompletions],
-            endpoints: vec![
-                ProviderProtocolEndpoint {
-                    protocol: ProviderProtocol::OpenAiCompletions,
-                    enabled: true,
-                    base_url: "https://api.psydo.top/v1".to_string(),
-                    auth_type: ProviderAuthType::Auto,
-                },
-                default_protocol_endpoint(&ProviderProtocol::AnthropicMessages),
-            ],
-        },
+        default_ppx_provider_template(),
         ProviderConfigStorage {
             id: "provider-openai".to_string(),
             name: "openai".to_string(),
@@ -98,6 +104,7 @@ pub(super) fn default_provider_templates() -> Vec<ProviderConfigStorage> {
                 base_url: None,
                 tier: None,
                 note: None,
+                alias: None,
                 capabilities: default_model_capabilities(&ProviderProtocol::OpenAiCompletions, "gpt-4.1-mini"),
             }],
             supported_protocols: vec![ProviderProtocol::OpenAiCompletions],
@@ -134,6 +141,7 @@ pub(super) fn default_provider_templates() -> Vec<ProviderConfigStorage> {
                 base_url: None,
                 tier: None,
                 note: None,
+                alias: None,
                 capabilities: default_model_capabilities(
                     &ProviderProtocol::OpenAiCompletions,
                     "openai/gpt-4.1-mini",
@@ -174,6 +182,7 @@ pub(super) fn default_provider_templates() -> Vec<ProviderConfigStorage> {
                     base_url: None,
                     tier: None,
                     note: None,
+                    alias: None,
                     capabilities: default_model_capabilities(
                         &ProviderProtocol::OpenAiCompletions,
                         "deepseek-v4-flash",
@@ -215,6 +224,7 @@ pub(super) fn default_provider_templates() -> Vec<ProviderConfigStorage> {
                 base_url: None,
                 tier: None,
                 note: None,
+                alias: None,
                 capabilities: default_model_capabilities(
                     &ProviderProtocol::AnthropicMessages,
                     "claude-3-7-sonnet-latest",

@@ -1,4 +1,4 @@
-//! `/models` 面板的模型能力编辑器（面板内 `w`）。
+//! `/models` 面板的模型编辑器（面板内 `e`）。
 //!
 //! ## 为什么需要它
 //!
@@ -24,7 +24,8 @@
 
 use super::*;
 use pony_agent_core::agent::config::{
-    normalize_model_note, ModelTier, DEFAULT_CONTEXT_WINDOW_TOKENS, MODEL_NOTE_MAX_CHARS,
+    normalize_model_alias, normalize_model_note, ModelTier, DEFAULT_CONTEXT_WINDOW_TOKENS,
+    MODEL_ALIAS_MAX_CHARS, MODEL_NOTE_MAX_CHARS,
 };
 use pony_agent_core::agent::model_window::{
     find_context_window, format_context_window, list_context_windows, parse_context_window_input,
@@ -33,10 +34,11 @@ use pony_agent_core::agent::model_window::{
     CONTEXT_WINDOW_PRESETS, MAX_OUTPUT_TOKEN_PRESETS,
 };
 
-/// 编辑器内的字段焦点（6 行依次切换）：
-/// 上下文窗口 → 多模态输入 → 多模态输出 → 最大输出 → 能力等级 → 简短备注。
+/// 编辑器内的字段焦点（7 行依次切换）：
+/// 模型别名 → 上下文窗口 → 多模态输入 → 多模态输出 → 最大输出 → 能力等级 → 简短备注。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapabilityFocus {
+    Alias,
     Window,
     Inputs,
     Outputs,
@@ -48,18 +50,20 @@ pub(crate) enum CapabilityFocus {
 impl CapabilityFocus {
     const fn next(self) -> Self {
         match self {
+            Self::Alias => Self::Window,
             Self::Window => Self::Inputs,
             Self::Inputs => Self::Outputs,
             Self::Outputs => Self::MaxOutput,
             Self::MaxOutput => Self::Tier,
             Self::Tier => Self::Note,
-            Self::Note => Self::Window,
+            Self::Note => Self::Alias,
         }
     }
 
     const fn prev(self) -> Self {
         match self {
-            Self::Window => Self::Note,
+            Self::Alias => Self::Note,
+            Self::Window => Self::Alias,
             Self::Inputs => Self::Window,
             Self::Outputs => Self::Inputs,
             Self::MaxOutput => Self::Outputs,
@@ -104,6 +108,10 @@ pub struct ModelWindowEditState {
     pub declared_tier: Option<ModelTier>,
     /// 当前生效等级（含预设推断，供回显提示）。
     pub effective_tier: Option<ModelTier>,
+    /// 打开编辑器时的模型别名。
+    pub original_alias: Option<String>,
+    /// 模型别名输入缓冲（上限 32 字符）。
+    pub alias_buffer: String,
     /// 打开编辑器时的备注。
     pub original_note: Option<String>,
     /// 简短备注输入缓冲（上限 60 字符）。
@@ -193,6 +201,7 @@ impl ModelWindowEditState {
 
     fn active_text_buffer_mut(&mut self) -> Option<&mut String> {
         match self.focus {
+            CapabilityFocus::Alias => Some(&mut self.alias_buffer),
             CapabilityFocus::Window => Some(&mut self.buffer),
             CapabilityFocus::MaxOutput => Some(&mut self.max_output_buffer),
             CapabilityFocus::Note => Some(&mut self.note_buffer),
@@ -224,11 +233,23 @@ impl ModelWindowEditState {
             }
             CapabilityFocus::MaxOutput => self.cycle_max_output_preset(step),
             CapabilityFocus::Tier => self.cycle_tier(step),
-            CapabilityFocus::Note => {}
+            CapabilityFocus::Alias | CapabilityFocus::Note => {}
         }
     }
 
     fn push_typed_char(&mut self, ch: char) -> bool {
+        if self.focus == CapabilityFocus::Alias {
+            if ch.is_control() {
+                return false;
+            }
+            if self.alias_buffer.chars().count() >= MODEL_ALIAS_MAX_CHARS {
+                self.error = Some(format!("模型别名最多 {MODEL_ALIAS_MAX_CHARS} 个字符"));
+                return false;
+            }
+            self.alias_buffer.push(ch);
+            self.error = None;
+            return true;
+        }
         if self.focus == CapabilityFocus::Note {
             if ch.is_control() {
                 return false;
@@ -243,7 +264,8 @@ impl ModelWindowEditState {
         }
         let allowed = match self.focus {
             CapabilityFocus::Window | CapabilityFocus::MaxOutput => accepts_window_char(ch),
-            CapabilityFocus::Inputs
+            CapabilityFocus::Alias
+            | CapabilityFocus::Inputs
             | CapabilityFocus::Outputs
             | CapabilityFocus::Tier
             | CapabilityFocus::Note => false,
@@ -315,6 +337,7 @@ fn entry_to_model_item(
         declared_tier: entry.declared_tier,
         tier: entry.effective_tier,
         note: entry.note,
+        alias: entry.alias,
     }
 }
 
@@ -368,7 +391,7 @@ pub fn smart_route_model_items(store: &ProviderRegistryStore) -> Vec<ModelItem> 
 }
 
 impl TuiState {
-    /// 打开「模型能力」编辑器：目标 = 模型面板当前高亮项 + 当前活动 provider。
+    /// 打开「模型编辑」面板：目标 = 模型面板当前高亮项 + 当前活动 provider。
     ///
     /// 返回 `Err` 时面板保持原样（不进入编辑态），由调用方把原因写进状态提示。
     pub fn open_model_window_editor(&mut self) -> Result<(), String> {
@@ -407,9 +430,11 @@ impl TuiState {
             original_declared_tier: entry.declared_tier,
             declared_tier: entry.declared_tier,
             effective_tier: entry.effective_tier,
+            original_alias: entry.alias.clone(),
+            alias_buffer: entry.alias.unwrap_or_default(),
             original_note: entry.note.clone(),
             note_buffer: entry.note.unwrap_or_default(),
-            focus: CapabilityFocus::Window,
+            focus: CapabilityFocus::Alias,
             input_index: 0,
             output_index: 0,
             error: None,
@@ -522,6 +547,8 @@ impl TuiState {
         let original_max_output = edit.original_max_output_tokens;
         let original_declared_tier = edit.original_declared_tier;
         let desired_declared_tier = edit.declared_tier;
+        let original_alias = edit.original_alias.clone();
+        let desired_alias = normalize_model_alias(&edit.alias_buffer);
         let original_note = edit.original_note.clone();
         let desired_note = normalize_model_note(&edit.note_buffer);
 
@@ -539,6 +566,7 @@ impl TuiState {
         let max_output_changed = parsed_max_output != original_max_output;
         let tier_changed = desired_declared_tier != original_declared_tier;
         let note_changed = desired_note != original_note;
+        let alias_changed = desired_alias != original_alias;
 
         // 没有任何变化就不写盘（避免「打开即保存」把文件 mtime 与内容无谓地刷一遍，
         // 也避免把预设补缺固化成显式声明）。
@@ -547,6 +575,7 @@ impl TuiState {
             && !max_output_changed
             && !tier_changed
             && !note_changed
+            && !alias_changed
         {
             let window = edit
                 .effective
@@ -554,7 +583,8 @@ impl TuiState {
                 .unwrap_or_else(|| "—".to_string());
             self.model_window_edit = None;
             self.end_overlay();
-            self.set_status_notice(format!("模型能力未变化 · {model_name} · {window}"));
+            let display_name = desired_alias.as_deref().unwrap_or(&model_name);
+            self.set_status_notice(format!("模型设置未变化 · {display_name} · {window}"));
             return true;
         }
 
@@ -565,6 +595,7 @@ impl TuiState {
             temperature: None,
             tier: tier_changed.then_some(desired_declared_tier),
             note: note_changed.then_some(desired_note),
+            alias: alias_changed.then_some(desired_alias),
         };
 
         let store = self.registry_store();
@@ -580,6 +611,7 @@ impl TuiState {
         } else {
             self.current_provider_id.clone()
         };
+        crate::sync_model_preferences_from_view(self, &store.load_view());
         self.model_list = model_items_for_provider(&store, &list_provider_id);
         self.smart_route_items = smart_route_model_items(&store);
         self.selected_model_index =
@@ -599,8 +631,9 @@ impl TuiState {
             .effective
             .map(format_context_window)
             .unwrap_or_else(|| "—".to_string());
+        let display_name = entry.alias.as_deref().unwrap_or(&model_name);
         let notice = format!(
-            "模型能力已更新 · {model_name} · 上下文 {window} · 多模态 {}",
+            "模型设置已更新 · {display_name} · 上下文 {window} · 多模态 {}",
             entry.inputs.label()
         );
         self.model_window_edit = None;
@@ -725,11 +758,11 @@ pub fn render(f: &mut Frame, state: &TuiState) {
     let Some(edit) = state.model_window_edit.as_ref() else {
         return;
     };
-    let rect = editor_rect(f.area(), 82, 19);
+    let rect = editor_rect(f.area(), 82, 20);
     let body = draw_panel(
         f,
         rect,
-        "模型能力",
+        "模型编辑",
         "↑/↓/tab 切字段 · ←/→ 选规格/项 · 空格 开关 · ↵ 保存 · esc 取消",
     );
     let inner_w = body.width as usize;
@@ -749,6 +782,25 @@ pub fn render(f: &mut Frame, state: &TuiState) {
         ]),
         blank(),
     ];
+
+    // 0. 模型别名（≤32 字，留空回退原名称）
+    let alias_len = edit.alias_buffer.chars().count();
+    let alias_counter = format!("   ({alias_len}/{MODEL_ALIAS_MAX_CHARS})");
+    let alias_budget = inner_w.saturating_sub(17 + str_width(&alias_counter)).max(8);
+    let alias_value = if edit.alias_buffer.is_empty() {
+        Span::styled(
+            truncate_width("可选，如：主力 / 小模型（留空显示原名）", alias_budget),
+            faint(),
+        )
+    } else {
+        Span::styled(tail_truncate_width(&edit.alias_buffer, alias_budget), ink())
+    };
+    rows.push(Line::from(vec![
+        field_label_span("模型别名  ", edit.focus, CapabilityFocus::Alias),
+        alias_value,
+        caret_span(state.spinner_tick, edit.focus, CapabilityFocus::Alias),
+        Span::styled(alias_counter, faint()),
+    ]));
 
     // 1. 上下文窗口 + 常用规格
     let window_value = if edit.buffer.is_empty() {
@@ -940,6 +992,8 @@ mod unit_tests {
             original_declared_tier: None,
             declared_tier: None,
             effective_tier: None,
+            original_alias: None,
+            alias_buffer: String::new(),
             original_note: None,
             note_buffer: String::new(),
             focus: CapabilityFocus::Window,
@@ -1010,5 +1064,24 @@ mod unit_tests {
         assert!(edit.push_typed_char('x'));
         assert!(edit.error.is_none());
         assert_eq!(edit.note_buffer.chars().count(), MODEL_NOTE_MAX_CHARS);
+    }
+
+    #[test]
+    fn alias_input_over_limit_reports_error_without_mutating_buffer() {
+        let mut edit = sample_edit_state();
+        edit.focus = CapabilityFocus::Alias;
+        edit.alias_buffer = "别".repeat(MODEL_ALIAS_MAX_CHARS);
+        assert!(!edit.push_typed_char('x'));
+        assert_eq!(edit.alias_buffer.chars().count(), MODEL_ALIAS_MAX_CHARS);
+        assert_eq!(
+            edit.error.as_deref(),
+            Some("模型别名最多 32 个字符"),
+            "满 32 字符后继续输入必须给出可见错误提示"
+        );
+
+        edit.alias_buffer.pop();
+        assert!(edit.push_typed_char('x'));
+        assert!(edit.error.is_none());
+        assert_eq!(edit.alias_buffer.chars().count(), MODEL_ALIAS_MAX_CHARS);
     }
 }

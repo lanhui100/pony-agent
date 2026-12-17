@@ -24,7 +24,7 @@
 //! 两个入口共用 [`parse_context_window_input`] / [`format_context_window`]，口径与桌面端
 //! `ProviderConfigPage.vue` 的 `formatTokenUnit` 一致（十进制 1000 / 1_000_000）。
 
-use crate::config::{infer_model_tier, normalize_model_note, ModelTier, ProviderModelConfig, ProviderRegistryStore};
+use crate::config::{infer_model_tier, normalize_model_alias, normalize_model_note, ModelTier, ProviderModelConfig, ProviderRegistryStore};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -209,6 +209,8 @@ pub struct ModelCapabilitiesPatch {
     pub tier: Option<Option<ModelTier>>,
     /// `None` = 不动；`Some(None)` = 删键（清空备注）；`Some(Some(note))` = 规整后落盘（≤60 字）。
     pub note: Option<Option<String>>,
+    /// `None` = 不动；`Some(None)` = 删键（清空别名）；`Some(Some(alias))` = 规整后落盘（≤32 字）。
+    pub alias: Option<Option<String>>,
 }
 
 /// 一个模型的窗口与能力视图：声明值（磁盘真值）与生效值（声明 > 预设补缺）并列。
@@ -245,6 +247,8 @@ pub struct ModelContextWindow {
     pub effective_tier: Option<ModelTier>,
     /// 用户填写的模型简短备注（≤60 字符，注入智选上下文）。
     pub note: Option<String>,
+    /// 用户自定义的模型别名（≤32 字符，界面展示优先于原名称）。
+    pub alias: Option<String>,
 }
 
 impl ModelContextWindow {
@@ -307,6 +311,7 @@ pub fn list_context_windows(store: &ProviderRegistryStore) -> Vec<ModelContextWi
                 declared_tier: model.tier,
                 effective_tier: model.tier.or_else(|| infer_model_tier(&model.model)),
                 note: model.note.clone(),
+                alias: model.alias.clone(),
             });
         }
     }
@@ -360,6 +365,7 @@ pub fn set_model_capabilities(
             temperature: None,
             tier: None,
             note: None,
+            alias: None,
         },
     )
 }
@@ -467,6 +473,23 @@ pub fn update_model_capabilities(
             }
             None => {
                 if object.remove("note").is_some() {
+                    mutated = true;
+                }
+            }
+        }
+    }
+
+    if let Some(ref alias_patch) = patch.alias {
+        let object = model
+            .as_object_mut()
+            .ok_or_else(|| "模型条目不是 JSON 对象".to_string())?;
+        match alias_patch.as_deref().and_then(normalize_model_alias) {
+            Some(normalized) => {
+                object.insert("alias".to_string(), json!(normalized));
+                mutated = true;
+            }
+            None => {
+                if object.remove("alias").is_some() {
                     mutated = true;
                 }
             }
@@ -1159,6 +1182,7 @@ mod tests {
                 temperature: Some(0.7),
                 tier: None,
                 note: None,
+                alias: None,
             },
         )
         .expect("update policy");
@@ -1210,6 +1234,7 @@ mod tests {
                 temperature: Some(0.5),
                 tier: None,
                 note: None,
+                alias: None,
             },
         )
         .expect("update full flags");
@@ -1284,6 +1309,7 @@ mod tests {
             &ModelCapabilitiesPatch {
                 tier: Some(Some(ModelTier::Advanced)),
                 note: Some(Some("  架构设计强\n 复杂排错稳  ".to_string())),
+                alias: None,
                 ..Default::default()
             },
         )
@@ -1299,11 +1325,43 @@ mod tests {
             &ModelCapabilitiesPatch {
                 tier: Some(None),
                 note: Some(None),
+                alias: None,
                 ..Default::default()
             },
         )
         .expect("clear tier and note");
         assert_eq!(cleared.declared_tier, None);
         assert_eq!(cleared.note, None);
+    }
+
+    #[test]
+    fn updating_alias_persists_and_clears_surgically() {
+        let root = temp_root("alias-patch");
+        let path = write_fixture(&root);
+        let store = ProviderRegistryStore::with_path(path.clone());
+
+        let updated = update_model_capabilities(
+            &store,
+            "provider-demo",
+            "model-declared",
+            &ModelCapabilitiesPatch {
+                alias: Some(Some("  主力\n 模型  ".to_string())),
+                ..Default::default()
+            },
+        )
+        .expect("update alias");
+        assert_eq!(updated.alias.as_deref(), Some("主力 模型"));
+
+        let cleared = update_model_capabilities(
+            &store,
+            "provider-demo",
+            "model-declared",
+            &ModelCapabilitiesPatch {
+                alias: Some(None),
+                ..Default::default()
+            },
+        )
+        .expect("clear alias");
+        assert_eq!(cleared.alias, None);
     }
 }

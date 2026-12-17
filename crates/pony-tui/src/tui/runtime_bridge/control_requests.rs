@@ -65,6 +65,7 @@ pub fn apply_models_discovered(
                     model.capabilities.context_window_tokens = None;
                     model.tier = None;
                     model.note = None;
+                    model.alias = None;
                     model
                 }
                 None => ProviderModelConfig {
@@ -80,6 +81,7 @@ pub fn apply_models_discovered(
                     base_url: None,
                     tier: None,
                     note: None,
+                    alias: None,
                     capabilities: pony_agent_core::agent::config::ProviderModelCapabilities::default(),
                 },
             }

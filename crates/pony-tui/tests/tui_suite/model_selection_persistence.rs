@@ -60,6 +60,7 @@ impl Drop for TempDir {
 fn model_config(id: &str) -> ProviderModelConfig {
     ProviderModelConfig {
         note: None,
+        alias: None,
         id: id.to_string(),
         name: id.to_string(),
         model: id.to_string(),

@@ -307,13 +307,14 @@ fn pony_banner_lines_within(
     let model_label = "模型 · ";
     let model_budget = info_budget.saturating_sub(str_width(model_label));
     let provider_w = str_width(&provider_tag);
+    let display_model = state.resolve_model_display_label(&state.model);
     let (model_text, provider_text) = if model_budget > provider_w + 4 {
         (
-            ellipsize_width(&state.model, model_budget - provider_w),
+            ellipsize_width(&display_model, model_budget - provider_w),
             provider_tag,
         )
     } else {
-        (ellipsize_width(&state.model, model_budget), String::new())
+        (ellipsize_width(&display_model, model_budget), String::new())
     };
 
     let (perm_text, perm_style) = permission_mode_short_label(state.permission_mode);
