@@ -1061,3 +1061,160 @@ fn run_turn_stops_batch_at_interactive_ask_and_leaves_remaining_calls_unexecuted
         request_bodies.len()
     );
 }
+
+#[test]
+fn recover_tool_followup_stream_passes_cancellation_through_without_local_closeout_text() {
+    use crate::agent::provider::{ProviderClient, ProviderDecision, ProviderProtocol, ProviderRequest, ProviderResponse, ProviderStreamChunk};
+    use crate::agent::tools::{ToolCall, ToolDefinition, ToolResult};
+    use pony_tools::stop_escalation::StopReason;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    struct StubRecoveryProvider {
+        calls: AtomicUsize,
+        protocol: ProviderProtocol,
+        error_msg: String,
+    }
+    impl ProviderClient for StubRecoveryProvider {
+        fn requested_name(&self) -> &str { "stub" }
+        fn name(&self) -> &str { "stub" }
+        fn protocol(&self) -> &ProviderProtocol { &self.protocol }
+        fn protocol_label(&self) -> &'static str { "openai_responses" }
+        fn model(&self) -> &str { "stub-model" }
+        fn temperature(&self) -> f32 { 0.0 }
+        fn max_output_tokens(&self) -> u32 { 256 }
+        fn decide_with_tools(&self, _: &ProviderRequest, _: &[ToolDefinition]) -> Result<ProviderDecision, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(self.error_msg.clone())
+        }
+        fn decide_with_tools_stream<F>(&self, _: &ProviderRequest, _: &[ToolDefinition], _: F) -> Result<ProviderDecision, String>
+        where
+            F: FnMut(ProviderStreamChunk),
+        {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(self.error_msg.clone())
+        }
+        fn continue_with_tool_result(&self, _: &ProviderRequest, _: &[ToolDefinition], _: &mut Vec<Value>, _: Option<&Value>, _: &ToolCall, _: &ToolResult) -> Result<ProviderResponse, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(self.error_msg.clone())
+        }
+        fn continue_with_tool_result_stream<F>(&self, _: &ProviderRequest, _: &[ToolDefinition], _: &mut Vec<Value>, _: Option<&Value>, _: &ToolCall, _: &ToolResult, _: F) -> Result<ProviderResponse, String>
+        where
+            F: FnMut(ProviderStreamChunk),
+        {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(self.error_msg.clone())
+        }
+    }
+
+    let context_obs = BuildContextObservation {
+        request_format: "openai_responses".to_string(),
+        message_count: 1,
+        image_count: 0,
+        tool_count: 0,
+        temperature: 0.0,
+        max_output_tokens: 256,
+        stable_prefix_text: String::new(),
+        semi_stable_context_text: String::new(),
+        volatile_input_text: String::new(),
+        prefix_mutation_reasons: Vec::new(),
+        context_refresh_reason: None,
+        instruction_scope_sources: Vec::new(),
+        conversation_carry_mode: None,
+        request_messages_text: String::new(),
+        tool_definitions_text: String::new(),
+    };
+    let planning_request = ProviderRequest {
+        model: "stub-model".to_string(),
+        input: Vec::new(),
+        native_messages: Vec::new(),
+        images: Vec::new(),
+        observation: pony_protocol::provider_types::ProviderRequestObservation::default(),
+        temperature: 0.0,
+        max_output_tokens: 256,
+    };
+    let hop_records = vec![ToolTurnHopRecord {
+        assistant_message: None,
+        assistant_output_text: String::new(),
+        assistant_reasoning_content: None,
+        assistant_reasoning_content_value: None,
+        tool_call: ToolCall {
+            call_id: Some("call-1".to_string()),
+            name: "workspace_run_command".to_string(),
+            arguments: json!({"command": "echo hi"}),
+            plan: None,
+        },
+        tool_result: ToolResult {
+            tool_name: "workspace_run_command".to_string(),
+            status: "ok".to_string(),
+            output: "命令在 . 执行完成，退出码为 0。".to_string(),
+            duration_ms: 1,
+        },
+    }];
+    let blocked_call = hop_records[0].tool_call.clone();
+    let first_token = Rc::new(Cell::new(None));
+    let started = Instant::now();
+
+    // Case 1: provider returns provider_stream_cancelled -> Cancelled with zero closeout text
+    let sink_cancel = RecordingTurnEventSink::new();
+    let control_cancel = ExecutionControlRegistry::new();
+    let provider_cancel = StubRecoveryProvider {
+        calls: AtomicUsize::new(0),
+        protocol: ProviderProtocol::OpenAiResponses,
+        error_msg: "provider_stream_cancelled: followup_stream: retry aborted by cancellation".to_string(),
+    };
+    let mut acc_msgs = Vec::new();
+    let outcome = recover_tool_followup_completion_stream(
+        &sink_cancel, &control_cancel, &provider_cancel, &planning_request, &mut acc_msgs,
+        &hop_records, &blocked_call, None, "duplicate tool call", &context_obs,
+        "turn-cancel-1", Some("sess-1".to_string()), &first_token, &started,
+    );
+    assert!(matches!(outcome, StreamToolRecoveryOutcome::Cancelled { .. }), "取消错误必须透传为 Cancelled，不得合成兜底回复");
+    assert!(sink_cancel.events.borrow().is_empty(), "取消时不得向 TUI 发送任何本地收口 delta");
+
+    // Case 2: stop already requested before recovery -> immediate Cancelled without calling provider
+    let sink_pre = RecordingTurnEventSink::new();
+    let control_pre = ExecutionControlRegistry::new();
+    control_pre.register_turn("turn-cancel-2", None, None);
+    control_pre.request_stop("turn-cancel-2", StopReason::User);
+    let provider_pre = StubRecoveryProvider {
+        calls: AtomicUsize::new(0),
+        protocol: ProviderProtocol::OpenAiResponses,
+        error_msg: "should_not_be_called".to_string(),
+    };
+    let mut acc_msgs_pre = Vec::new();
+    let outcome_pre = recover_tool_followup_completion_stream(
+        &sink_pre, &control_pre, &provider_pre, &planning_request, &mut acc_msgs_pre,
+        &hop_records, &blocked_call, None, "duplicate tool call", &context_obs,
+        "turn-cancel-2", Some("sess-1".to_string()), &first_token, &started,
+    );
+    assert!(matches!(outcome_pre, StreamToolRecoveryOutcome::Cancelled { .. }));
+    assert_eq!(provider_pre.calls.load(Ordering::SeqCst), 0, "已请求停止时不应再发起 recovery 请求");
+    assert!(sink_pre.events.borrow().is_empty());
+
+    // Case 3 (control): real upstream failure without cancellation -> still falls back to local closeout
+    let sink_err = RecordingTurnEventSink::new();
+    let control_err = ExecutionControlRegistry::new();
+    let provider_err = StubRecoveryProvider {
+        calls: AtomicUsize::new(0),
+        protocol: ProviderProtocol::OpenAiResponses,
+        error_msg: "upstream 503 service unavailable".to_string(),
+    };
+    let mut acc_msgs_err = Vec::new();
+    let outcome_err = recover_tool_followup_completion_stream(
+        &sink_err, &control_err, &provider_err, &planning_request, &mut acc_msgs_err,
+        &hop_records, &blocked_call, None, "duplicate tool call", &context_obs,
+        "turn-err-1", Some("sess-1".to_string()), &first_token, &started,
+    );
+    match outcome_err {
+        StreamToolRecoveryOutcome::Recovered(recovered) => {
+            assert!(recovered.response.output_text.contains("已停止重复探索并进入本地收口"));
+            assert!(recovered.response.output_text.contains("upstream 503"));
+        }
+        StreamToolRecoveryOutcome::Cancelled { .. } => {
+            panic!("非取消的真实上游错误应继续保留本地收口兜底");
+        }
+    }
+}
