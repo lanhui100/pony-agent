@@ -87,6 +87,9 @@ impl CapabilityModule for AcpDelegateModule {
     }
 }
 
+pub mod snapshot;
+pub use snapshot::TurnCapabilitySnapshot;
+
 pub use crate::agent::tools_orchestration::{
     intersect_acp_capabilities, intersect_acp_capabilities_detailed,
 };

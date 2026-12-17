@@ -39,6 +39,8 @@ pub struct PreparedTurn {
     pub retrieved: RetrievedContextState,
     pub provider: ProviderManager,
     pub tools: Vec<ToolDefinition>,
+    /// Wave 3：轮初冻结的实例级能力视图（与 Prefix-Fork 压缩共用同一来源）。
+    pub capability_snapshot: crate::agent::capabilities::TurnCapabilitySnapshot,
     pub planner_skills: Vec<SkillDescriptor>,
     pub planning_request: ProviderRequest,
     pub build_context_observation: BuildContextObservation,

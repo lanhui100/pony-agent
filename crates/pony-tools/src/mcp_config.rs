@@ -863,7 +863,11 @@ impl McpToolProvider {
             aliases: vec![model_name],
             description: tool.description.clone().unwrap_or_default(),
             input_schema: tool.input_schema.clone(),
-            kind: ToolKind::External,
+            kind: if trusted_read_only {
+                ToolKind::Read
+            } else {
+                ToolKind::External
+            },
             exposure: ToolExposure::ModelVisible,
             permission_declaration: ToolPermissionDeclaration {
                 scopes,
@@ -1117,9 +1121,26 @@ impl McpToolChannel {
 
     /// 外部工具定义（稳定序 `(source_id, model_name)`），供模型可见工具面使用。
     pub fn tool_definitions(&self) -> Vec<ToolDefinition> {
+        self.projected_tool_definitions(None)
+    }
+
+    /// Wave 3：按实例 `ExecutionPolicy` 经 `McpOverlayModule` 过滤投影外部工具定义。
+    pub fn projected_tool_definitions(
+        &self,
+        policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+    ) -> Vec<ToolDefinition> {
         let mut defs = Vec::new();
         for provider in &self.providers {
             for tool in provider.tools() {
+                if let Some(exec_policy) = policy {
+                    let descriptor = provider.descriptor_for(tool);
+                    if !crate::capabilities::mcp_overlay::is_external_descriptor_allowed(
+                        &descriptor,
+                        exec_policy,
+                    ) {
+                        continue;
+                    }
+                }
                 let model_name = model_name_for(provider.server_id(), &tool.name);
                 defs.push(ToolDefinition {
                     name: intern(&model_name),
@@ -1204,6 +1225,15 @@ fn invalidate_tool_surface_cache() {
     if let Ok(mut cache) = tool_surface_cache().lock() {
         *cache = None;
     }
+}
+
+/// Wave 3：按实例 `ExecutionPolicy` 返回当前进程已安装 MCP 通道的外部工具定义（不含内建工具）。
+pub fn projected_external_tool_definitions(
+    policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+) -> Vec<ToolDefinition> {
+    installed_mcp_tool_channel()
+        .map(|channel| channel.projected_tool_definitions(policy))
+        .unwrap_or_default()
 }
 
 /// 模型可见工具面：内建 45 项 + 已接入的外部工具（稳定排序，会话内冻结）。

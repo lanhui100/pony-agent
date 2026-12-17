@@ -25,6 +25,7 @@ pub struct AgentRuntimeBuilder {
     max_tokens: Option<u64>,
     sanitize_env: bool,
     execution_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
+    assembled_capabilities: Option<Arc<pony_tools::capabilities::AssembledCapabilities>>,
 }
 
 
@@ -52,6 +53,7 @@ impl AgentRuntimeBuilder {
             max_tokens: None,
             sanitize_env: false,
             execution_policy: None,
+            assembled_capabilities: None,
         }
     }
 
@@ -198,6 +200,34 @@ impl AgentRuntimeBuilder {
         self
     }
 
+    /// Wave 3：直接注入已装配的实例级 `AssembledCapabilities`。
+    #[must_use]
+    pub fn assembled_capabilities(
+        mut self,
+        assembled: Arc<pony_tools::capabilities::AssembledCapabilities>,
+    ) -> Self {
+        self.assembled_capabilities = Some(assembled);
+        self
+    }
+
+    /// Wave 3：按标准 `Recipe` 装配实例级能力包并同步注入配方的 `base_policy`。
+    pub fn recipe(self, recipe: crate::agent::recipes::Recipe) -> Result<Self, String> {
+        let policy = recipe.base_policy.clone();
+        self.recipe_with_policy(recipe, policy)
+    }
+
+    /// Wave 3：按指定 `Recipe` 与收紧/覆盖后的 `ExecutionPolicy` 装配实例级能力包。
+    pub fn recipe_with_policy(
+        mut self,
+        recipe: crate::agent::recipes::Recipe,
+        policy: pony_protocol::execution_policy::ExecutionPolicy,
+    ) -> Result<Self, String> {
+        let assembled = recipe.assemble_with_policy(&policy)?;
+        self.assembled_capabilities = Some(Arc::new(assembled));
+        self.execution_policy = Some(policy);
+        Ok(self)
+    }
+
     #[must_use]
     pub fn enable_env_sanitization(mut self) -> Self {
         self.sanitize_env = true;
@@ -240,14 +270,26 @@ impl AgentRuntimeBuilder {
             self.provider_resolver
                 .unwrap_or_else(|| Box::new(ProviderRegistryStore::new())),
             self.tool_executor.unwrap_or_else(|| {
-                Box::new(
-                    crate::agent::governed_executor::build_governed_executor_with_session_policies(
-                        self.workspace_root.clone(),
-                        Some(shared_authorizations),
-                        None,
-                        self.session_policies.clone(),
-                    ),
-                )
+                if let Some(assembled) = self.assembled_capabilities.as_ref() {
+                    Box::new(
+                        crate::agent::governed_executor::build_governed_executor_with_capabilities(
+                            self.workspace_root.clone(),
+                            Some(shared_authorizations),
+                            None,
+                            self.session_policies.clone(),
+                            assembled,
+                        ),
+                    )
+                } else {
+                    Box::new(
+                        crate::agent::governed_executor::build_governed_executor_with_session_policies(
+                            self.workspace_root.clone(),
+                            Some(shared_authorizations),
+                            None,
+                            self.session_policies.clone(),
+                        ),
+                    )
+                }
             }),
             self.planner.unwrap_or_else(|| Box::new(LocalTurnPlanner)),
             self.context_builder
@@ -286,6 +328,7 @@ impl AgentRuntimeBuilder {
         };
         runtime.sanitize_env = self.sanitize_env;
         runtime.execution_policy = self.execution_policy;
+        runtime.assembled_capabilities = self.assembled_capabilities;
         runtime
     }
 }

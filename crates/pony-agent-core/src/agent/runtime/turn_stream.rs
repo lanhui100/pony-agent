@@ -81,7 +81,7 @@ impl AgentRuntime {
         ask_resume_native_pair: Option<&(Value, Value)>,
         skill_miss: Option<&crate::agent::skill_invocation::SkillMiss>,
         turn_start_selection: Option<crate::agent::model_selection::ModelSelection>,
-        surface_replace_generation: u64,
+        mut followup_compaction_state: super::overflow_rescue::FollowupCompactionState,
     ) {
         let mut active_provider_meta = provider_meta.clone();
         let mut context_observation = build_context_observation(&planning_request, tools);
@@ -107,7 +107,6 @@ impl AgentRuntime {
         let mut persisted_display = display_message.to_string();
         let mut accumulated_messages: Vec<Value> = Vec::new();
         let mut prior_batches: Vec<(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)> = Vec::new();
-        let mut followup_compaction_state = super::overflow_rescue::FollowupCompactionState::new(surface_replace_generation);
         // B017：本轮**已产出**的 assistant 正文累积器。每进入一次 hop 循环就把该 hop 的 assistant
         // 正文追加进来（`current_assistant_output_text` 只在新 hop 响应到达时更新，故不会重复计入）。
         // 用途：失败终态（hook 失败 / 熔断闸）把它交给 `emit_stream_failed`，避免 trace
@@ -1826,10 +1825,10 @@ impl AgentRuntime {
             return;
         }
 
-        let preflight_decision = self.planner.preflight_decision(
+        let preflight_decision = self.planner.preflight_decision_for_tools(
             &prepared.user_message,
             prepared.retrieved.planner_history(),
-            &prepared.planner_skills,
+            &prepared.planner_skills, Some(&prepared.capability_snapshot.active_primitives),
         );
         let mut preflight_dispatch = self.dispatch_planner_hooks(
             PlannerHookPoint::TurnPreflight,
@@ -2577,7 +2576,7 @@ impl AgentRuntime {
             prepared.retrieved.planner_history(),
             &prepared.planner_skills,
             first_decision.tool_call.clone(),
-            !prepared.provider.requires_provider_native_tool_flow(),
+            !prepared.provider.requires_provider_native_tool_flow(), Some(&prepared.capability_snapshot.active_primitives),
         );
         let mut tool_selection_dispatch = self.dispatch_planner_hooks(
             PlannerHookPoint::ToolSelection,
@@ -2739,7 +2738,7 @@ impl AgentRuntime {
             tools,
             planning_request,
             build_context_observation,
-            ask_resume_native_pair, turn_start_selection, surface_replace_generation, ..
+            capability_snapshot, planner_skills, ask_resume_native_pair, turn_start_selection, surface_replace_generation, ..
         } = prepared;
         let provider_meta = provider_event_meta(&provider);
         let mut provider_call_records = vec![build_provider_call_cache_record(
@@ -2884,7 +2883,7 @@ impl AgentRuntime {
                 &mut provider_call_records,
                 governed_context.as_ref(),
                 ask_resume_native_pair.as_ref(),
-                skill_miss.as_ref(), turn_start_selection, surface_replace_generation,
+                skill_miss.as_ref(), turn_start_selection, super::overflow_rescue::FollowupCompactionState::with_snapshot(surface_replace_generation, capability_snapshot, planner_skills),
             );
             // 工具子轮的成功/失败/取消都在 handle_stream_tool_turn 内部发射终态，外层拿不到
             // 返回值；这里按终态 checkpoint.status 回读相位（不改 helper 签名）。

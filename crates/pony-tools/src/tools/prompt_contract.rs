@@ -11,6 +11,7 @@
 //! 净增任何行都是新违规；按 `implemented/process/2026-11-12-file-size-gate-module-split-not-baseline-bump.md`
 //! 的先例拆模块，不抬基线。
 
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use super::names::{model_visible_tool_name_opt, tool_exposure_for_name};
@@ -50,6 +51,16 @@ pub const GUIDELINES: &[ToolGuideline] = &[
         key: "plan_mode_scope",
         primitive: "plan_control",
         text: "Plan mode: `{{tool}}` gates a plan for approval, never a task list; steps stay in Todo.",
+    },
+    ToolGuideline {
+        key: "skill_catalog_boundary",
+        primitive: "skill_load",
+        text: "the catalog lists names and summaries only; never act on a skill whose body has not been loaded.",
+    },
+    ToolGuideline {
+        key: "skill_no_duplicate_loading",
+        primitive: "skill_load",
+        text: "if the skill body was already injected this turn (skill gesture or `/skill:`), do not reload it.",
     },
 ];
 
@@ -139,18 +150,85 @@ enum PendingHeader {
 }
 
 pub fn render_system_prompt(template: &str) -> String {
-    render_system_prompt_with(template, is_model_visible)
+    render_system_prompt_with_mode(template, is_model_visible, true)
 }
 
+/// Wave 3：实例级模板渲染器（以 `active_primitives` 为唯一可见性真源）。
+///
+/// 与全局 `render_system_prompt` 的差异：
+/// - `{{guideline:<key>}}` 与 `{{tool:<primitive>}}` 统一按 `active_primitives`（支持 dotted/canonical 归一）判定可见性；
+/// - 遇到未装配的 primitive 绝不 panic，整行静默剔除；
+/// - 悬空父标题（`- ...:` 或 `=== ... ===` 段头）在其下子项全部被剔除时一并丢弃；
+/// - 若整段渲染后为空白，返回 `None` 供调用方整段跳过。
+#[must_use]
+pub fn render_system_prompt_for(
+    template: &str,
+    active_primitives: &BTreeSet<String>,
+) -> Option<String> {
+    let is_active = |primitive: &str| {
+        if !is_model_visible(primitive) {
+            return false;
+        }
+        if active_primitives.contains(primitive) {
+            return true;
+        }
+        canonical_tool_name(primitive).is_some_and(|canon| active_primitives.contains(canon))
+    };
+    let rendered = render_system_prompt_with_mode(template, is_active, false);
+    if rendered.trim().is_empty() {
+        None
+    } else {
+        Some(rendered)
+    }
+}
+
+#[cfg(test)]
 fn render_system_prompt_with(template: &str, visible: impl Fn(&str) -> bool) -> String {
+    render_system_prompt_with_mode(template, visible, true)
+}
+
+fn is_section_banner(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with("=== ") && trimmed.ends_with(" ===")
+}
+
+fn render_system_prompt_with_mode(
+    template: &str,
+    visible: impl Fn(&str) -> bool,
+    strict_tool_lookup: bool,
+) -> String {
     let mut out_lines: Vec<String> = Vec::new();
     let mut pending_header: Option<PendingHeader> = None;
+    let mut pending_banner: Option<PendingHeader> = None;
+    let mut pending_banner_blanks: Vec<String> = Vec::new();
+
+    let flush_banner = |out: &mut Vec<String>,
+                        banner: &mut Option<PendingHeader>,
+                        blanks: &mut Vec<String>| {
+        if let Some(PendingHeader::NoChildYet(b) | PendingHeader::AllChildrenDropped(b)) =
+            banner.take()
+        {
+            out.push(b);
+            out.append(blanks);
+            *banner = Some(PendingHeader::Emitted);
+        }
+    };
+    let mark_banner_child_dropped = |banner: &mut Option<PendingHeader>, blanks: &mut Vec<String>| {
+        if let Some(PendingHeader::NoChildYet(b)) = banner.take() {
+            *banner = Some(PendingHeader::AllChildrenDropped(b));
+        }
+        if matches!(banner, Some(PendingHeader::AllChildrenDropped(_))) {
+            blanks.clear();
+        }
+    };
+
     for line in template.split_inclusive('\n') {
         let is_child = line.starts_with("  * ");
         if let Some(state) = pending_header.take() {
             if is_child {
-                match render_line_with(line, &visible) {
+                match render_line_with(line, &visible, strict_tool_lookup) {
                     Some(text) => {
+                        flush_banner(&mut out_lines, &mut pending_banner, &mut pending_banner_blanks);
                         match state {
                             PendingHeader::NoChildYet(h) | PendingHeader::AllChildrenDropped(h) => {
                                 out_lines.push(h);
@@ -169,55 +247,109 @@ fn render_system_prompt_with(template: &str, visible: impl Fn(&str) -> bool) -> 
                 }
                 continue;
             }
-            if let PendingHeader::NoChildYet(h) = state {
-                out_lines.push(h);
+            match state {
+                PendingHeader::NoChildYet(h) => {
+                    flush_banner(&mut out_lines, &mut pending_banner, &mut pending_banner_blanks);
+                    out_lines.push(h);
+                }
+                PendingHeader::AllChildrenDropped(_) => {
+                    mark_banner_child_dropped(&mut pending_banner, &mut pending_banner_blanks);
+                }
+                PendingHeader::Emitted => {}
             }
         }
-        let Some(text) = render_line_with(line, &visible) else {
+        if is_section_banner(line) {
+            if let Some(PendingHeader::NoChildYet(b)) = pending_banner.take() {
+                out_lines.push(b);
+                out_lines.append(&mut pending_banner_blanks);
+            } else {
+                pending_banner_blanks.clear();
+            }
+            pending_banner = Some(PendingHeader::NoChildYet(line.to_string()));
+            continue;
+        }
+        let Some(text) = render_line_with(line, &visible, strict_tool_lookup) else {
+            mark_banner_child_dropped(&mut pending_banner, &mut pending_banner_blanks);
             continue;
         };
         if text.starts_with("- ") && text.trim_end().ends_with(':') {
             pending_header = Some(PendingHeader::NoChildYet(text));
+        } else if text.trim().is_empty()
+            && matches!(
+                pending_banner,
+                Some(PendingHeader::NoChildYet(_) | PendingHeader::AllChildrenDropped(_))
+            )
+        {
+            pending_banner_blanks.push(text);
         } else {
+            if !text.trim().is_empty() {
+                flush_banner(&mut out_lines, &mut pending_banner, &mut pending_banner_blanks);
+            }
             out_lines.push(text);
         }
     }
-    if let Some(PendingHeader::NoChildYet(h)) = pending_header {
-        out_lines.push(h);
+    match pending_header {
+        Some(PendingHeader::NoChildYet(h)) => {
+            flush_banner(&mut out_lines, &mut pending_banner, &mut pending_banner_blanks);
+            out_lines.push(h);
+        }
+        Some(PendingHeader::AllChildrenDropped(_)) => {
+            mark_banner_child_dropped(&mut pending_banner, &mut pending_banner_blanks);
+        }
+        Some(PendingHeader::Emitted) | None => {}
+    }
+    if let Some(PendingHeader::NoChildYet(b)) = pending_banner {
+        out_lines.push(b);
+        out_lines.append(&mut pending_banner_blanks);
     }
     out_lines.concat()
 }
 
-/// 渲染单行；`None` 表示该行依赖的条款所属工具不在模型可见面，整行删除。
-fn render_line_with(line: &str, visible: &impl Fn(&str) -> bool) -> Option<String> {
+/// 渲染单行；`None` 表示该行依赖的条款或工具不在模型可见面，整行删除。
+fn render_line_with(
+    line: &str,
+    visible: &impl Fn(&str) -> bool,
+    strict_tool_lookup: bool,
+) -> Option<String> {
     let mut rendered = line.to_string();
     // 1. 条款槽位：整行绑定唯一工具，工具不可见即整行删除。
-    if let Some(key) = placeholder_value(&rendered, "guideline:") {
-        let guideline = GUIDELINES
-            .iter()
-            .find(|entry| entry.key == key)
-            .unwrap_or_else(|| {
-                panic!(
-                    "提示词模板引用了未注册的工具条款 `{key}`：槽位必须在 tools::prompt_contract::GUIDELINES 里登记"
-                )
-            });
+    while let Some(key) = placeholder_value(&rendered, "guideline:") {
+        let guideline = match GUIDELINES.iter().find(|entry| entry.key == key) {
+            Some(entry) => entry,
+            None if strict_tool_lookup => panic!(
+                "提示词模板引用了未注册的工具条款 `{key}`：槽位必须在 tools::prompt_contract::GUIDELINES 里登记"
+            ),
+            None => return None,
+        };
         if !visible(guideline.primitive) {
             return None;
         }
-        let body = guideline
-            .text
-            .replace("{{tool}}", resolve_model_name(guideline.primitive));
+        let name = if strict_tool_lookup {
+            resolve_model_name(guideline.primitive)
+        } else {
+            model_visible_tool_name_opt(guideline.primitive)?
+        };
+        let body = guideline.text.replace("{{tool}}", name);
         rendered = rendered.replace(&format!("{{{{guideline:{key}}}}}"), &body);
     }
-    // 2. 工具名占位符：只能是已注册工具，否则宁可炸也不要让模型看见半截模板。
+    // 2. 工具名占位符：全局模式严格校验已注册；实例模式按 visible 判定，未装配静默丢弃整行不 panic。
     while let Some(primitive) = placeholder_value(&rendered, "tool:") {
-        let name = resolve_model_name(primitive);
+        let name = if strict_tool_lookup {
+            resolve_model_name(primitive)
+        } else {
+            if !visible(primitive) {
+                return None;
+            }
+            model_visible_tool_name_opt(primitive)?
+        };
         rendered = rendered.replace(&format!("{{{{tool:{primitive}}}}}"), name);
     }
-    assert!(
-        !rendered.contains("{{"),
-        "提示词模板渲染后仍残留占位符，说明模板语法写错：{rendered}"
-    );
+    if rendered.contains("{{") {
+        if strict_tool_lookup {
+            panic!("提示词模板渲染后仍残留占位符，说明模板语法写错：{rendered}");
+        }
+        return None;
+    }
     Some(rendered)
 }
 
@@ -319,5 +451,94 @@ mod tests {
         for name in refs {
             assert!(is_model_visible(name), "{name} should be ModelVisible");
         }
+    }
+
+    #[test]
+    fn render_system_prompt_for_drops_unmounted_tools_and_dangling_headers_without_panic() {
+        let active: BTreeSet<String> = ["workspace_read_file", "workspace_gather_context"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let rendered = render_system_prompt_for(
+            crate::system_prompt_template::BASE_PROMPT_TEMPLATE,
+            &active,
+        )
+        .expect("base prompt retains non-tool lines");
+        assert!(!rendered.contains("TodoWrite"));
+        assert!(!rendered.contains("ExitPlanMode"));
+        assert!(!rendered.contains("create_goal"));
+        assert!(!rendered.contains("update_goal"));
+        assert!(!rendered.contains("skill_load"));
+        assert!(!rendered.contains("- Goal & planning policy:"));
+        assert!(!rendered.contains("{{"));
+
+        // Unknown / unmounted primitive never panics in instance mode.
+        let unknown_tpl = "- Use {{tool:nonexistent_primitive_xyz}}.
+";
+        assert!(render_system_prompt_for(unknown_tpl, &active).is_none());
+
+        // Dangling === ... === banner is dropped when its body is filtered out.
+        let catalog_tpl = concat!(
+            "=== AVAILABLE REUSABLE SKILLS ===
+",
+            "清单只列名字与摘要；本轮要用某技能，先调用 `{{tool:skill_load}}` 取正文，不得凭摘要执行。
+",
+        );
+        assert!(render_system_prompt_for(catalog_tpl, &active).is_none());
+
+        let mut with_skill = active;
+        with_skill.insert("skill_load".to_string());
+        let rendered_catalog =
+            render_system_prompt_for(catalog_tpl, &with_skill).expect("catalog rendered");
+        assert!(rendered_catalog.contains("=== AVAILABLE REUSABLE SKILLS ==="));
+        assert!(rendered_catalog.contains("skill_load"));
+    }
+
+    #[test]
+    fn render_orchestration_policy_for_gates_full_team_vs_readonly_subagent() {
+        let mut readonly_subagent: BTreeSet<String> = BTreeSet::new();
+        readonly_subagent.insert("subagent".to_string());
+        let ro_policy = crate::system_prompt_template::render_orchestration_policy_for(
+            &readonly_subagent,
+            true,
+        )
+        .expect("readonly subagent gets standalone prompt");
+        assert!(ro_policy.contains("Read-only subagent delegation is available"));
+        assert!(ro_policy.contains("subagent"));
+        assert!(!ro_policy.contains("Agent Teams is available"));
+
+        let empty: BTreeSet<String> = BTreeSet::new();
+        assert!(
+            crate::system_prompt_template::render_orchestration_policy_for(&empty, true).is_none()
+        );
+        assert!(
+            crate::system_prompt_template::render_orchestration_policy_for(
+                &readonly_subagent,
+                false
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn render_system_prompt_for_drops_banner_with_only_dropped_nested_header_and_never_panics_on_malformed() {
+        let template = concat!(
+            "=== Empty Banner ===\n",
+            "\n",
+            "- Dropped Parent:\n",
+            "  * Child: {{tool:todo_write}}\n",
+            "=== Kept Banner ===\n",
+            "\n",
+            "- Kept line\n",
+            "- Unknown guideline: {{guideline:nonexistent_key}}\n",
+            "- Unclosed placeholder: {{tool:broken\n",
+        );
+        let active = BTreeSet::new();
+        let rendered = render_system_prompt_for(template, &active).expect("kept banner remains");
+        assert!(!rendered.contains("Empty Banner"));
+        assert!(!rendered.contains("Dropped Parent"));
+        assert!(!rendered.contains("Unknown guideline"));
+        assert!(!rendered.contains("Unclosed placeholder"));
+        assert_eq!(rendered, "=== Kept Banner ===\n\n- Kept line\n");
     }
 }

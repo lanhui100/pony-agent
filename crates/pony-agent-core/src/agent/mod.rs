@@ -19,6 +19,7 @@ pub use pony_provider::compression;
 pub use pony_provider::config;
 pub use pony_provider::delegation as provider_delegation;
 pub mod context;
+pub(crate) mod context_compaction_prefix;
 pub use pony_tools::system_prompt_template;
 pub(crate) mod turn_prompt_content;
 pub(crate) mod context_window;

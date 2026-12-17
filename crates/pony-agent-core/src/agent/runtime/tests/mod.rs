@@ -2872,3 +2872,5 @@ mod streaming_and_hops_a;
 mod streaming_and_hops_b;
 mod tools_and_approval_a;
 mod tools_and_approval_b;
+
+mod wave3_capability_snapshot;

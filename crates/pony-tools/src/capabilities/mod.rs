@@ -91,6 +91,7 @@ pub trait CapabilityModule: Send + Sync {
 /// 装配器最终产物：实例级快照、模型工具面（定义序）、活跃原语集、扩展 handler 与策略钩子。
 pub struct AssembledCapabilities {
     pub recipe_id: &'static str,
+    pub mounted_modules: BTreeSet<String>,
     pub snapshot: ToolRegistrySnapshot,
     pub model_tools: Vec<ToolDefinition>,
     pub active_primitives: BTreeSet<String>,
@@ -343,8 +344,10 @@ impl AgentAssembler {
         let snapshot_id = format!("recipe:{recipe_id}@v1");
         let snapshot = ToolRegistrySnapshot::from_descriptors(snapshot_id, descriptors)?;
 
+        let mounted_modules = seen_module_ids.into_iter().map(str::to_string).collect();
         Ok(AssembledCapabilities {
             recipe_id,
+            mounted_modules,
             snapshot,
             model_tools,
             active_primitives,
