@@ -1118,7 +1118,7 @@ pub(super) fn is_rm_destructive_command(normalized: &str) -> bool {
         let mut has_force = false;
         for raw_arg in args {
             let unescaped = unescape_posix_shell_token(raw_arg);
-            let arg = unescaped.trim_end_matches(|ch: char| matches!(ch, ')' | '}' | '`'));
+            let arg = unescaped.trim_end_matches([')', '}', '`']);
             if arg == "--" {
                 break;
             }

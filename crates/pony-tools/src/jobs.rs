@@ -1376,15 +1376,9 @@ pub fn job_output_scoped(
     // 显式传入正数 timeout_ms 且未显式指定 wait=false 时默认开启阻塞等待，
     // 避免模型只传 timeoutMs 期望等待却触发 0ms 空返轮询；
     // 同时对隐式/显式等待分别施加硬上限，避免超大 timeoutMs 长时间卡住工具线程。
-    const MAX_IMPLICIT_WAIT_MS: u64 = 30_000;
-    const MAX_EXPLICIT_WAIT_MS: u64 = 300_000;
     let implicit_wait = args.wait.is_none() && args.timeout_ms.is_some_and(|ms| ms > 0);
     let should_wait = args.wait.unwrap_or(implicit_wait);
-    let max_wait_ms = if implicit_wait {
-        MAX_IMPLICIT_WAIT_MS
-    } else {
-        MAX_EXPLICIT_WAIT_MS
-    };
+    let max_wait_ms: u64 = if implicit_wait { 30_000 } else { 300_000 };
     let timeout = Duration::from_millis(args.timeout_ms.unwrap_or(30_000).min(max_wait_ms));
     let offset = args.offset.unwrap_or(0);
     let start = Instant::now();
