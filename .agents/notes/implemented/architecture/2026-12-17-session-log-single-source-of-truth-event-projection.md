@@ -26,11 +26,12 @@ Status: implemented
    - 新增 `crates/pony-storage/src/session/event_projection.rs`（`NativeTranscriptProjectionState`、`derive_session_projections`、`merge_open_turn_projections_from_events`、`apply_folded_event_projections`、`open_turn_session_ids_sql`），支持活动分支血缘过滤、成组 `assistant.tool_calls` + `tool` 幂等去重与 `is_rewound_to_empty_root` 防复活守卫；
    - 接入 `fold.rs`、`fold_targeted.rs`、`sqlite_session.rs`（RO/RW 双路径单条 SQL 预过滤）、`sqlite_targeted.rs`、`sqlite_session_commit.rs`。
 3. **Phase 3 — 存量历史合成与 v1 读兼容桥**
-   - 新增 `crates/pony-storage/src/session/log_migrate_v2.rs`（`needs_history_synthesis`、`synthesize_v2_events_from_history`、`upgrade_legacy_v1_session_state`），遵循唯一权威的 `EVENT_SCHEMA_VERSION`，绝不重写非空旧过程事件流；
+   - 新增预留的纯函数迁移 API `crates/pony-storage/src/session/log_migrate_v2.rs`（`needs_history_synthesis`、`synthesize_v2_events_from_history`、`upgrade_legacy_v1_session_state`），遵循唯一权威的 `EVENT_SCHEMA_VERSION`，绝不重写非空旧过程事件流（当前作为已导出且经过往返单测的迁移能力保留，尚未接入启动自动重写路径）；
    - 在 `projection.rs` 透传 `UserMessage.role` 并为 `TurnEnd` 状态更新增加 `turn_id` 匹配守卫；在 `log_migrate_v2` 用 `closed_error_turn` 精确切分同轮次错误续接。
 4. **Phase 4 — 残留清理与验证**
-   - `with_virtual_closures` 按 `turn_id` 精确回填 `branch_id`（避免多分支流尾标签污染）；
-   - 保留 `interrupted_turn.rs`、`turn_closeout.rs` 及 SQLite `normalized_messages` 索引写路径（满足 `p0_log_first_durability`、`p1_multiprocess_writers` 与现有 UI 契约），在文档中明确其兼容定位与后续演进边界。
+   - 统一 `pony_protocol::telemetry::canonical_tool_call_id` 供 `tool_activity_id` 与 `step_events::serialize_tool_calls` 共享，确保 `call_id` 缺失/空白时 `AssistantMessage.tool_calls` 与 `ToolCall`/`ToolResult` 逐项对齐；
+   - `with_virtual_closures` 按 `turn_id` 精确回填首个非空 `branch_id`（避免多分支流尾标签污染）；
+   - `TurnEvent::HookRecorded` 已作为 additive 协议载体与 `event_projection.rs` 投影分支就绪，当前生产路径仍由 `PersistCommand::AppendHookRecords` 写入（待后续单独切轨）；保留 `interrupted_turn.rs`、`turn_closeout.rs` 及 SQLite `normalized_messages` 索引写路径以满足 `p0_log_first_durability`、`p1_multiprocess_writers` 与现有 UI 契约。
 
 ## Alternatives considered
 
@@ -41,4 +42,5 @@ Status: implemented
 ## 验证
 
 - `node scripts/check-file-size.mjs --baseline scripts/file-size-baseline.json`：0 new violation(s)。
+- `npm run rust:lint`：clippy 基线棘轮门禁通过（0 new/worsened warnings）。
 - `cargo test -p pony-protocol`、`cargo test -p pony-storage --lib` 及 `pony-agent-core` 相关定向测试全绿。

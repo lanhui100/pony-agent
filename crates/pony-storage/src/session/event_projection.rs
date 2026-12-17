@@ -156,7 +156,7 @@ impl NativeTranscriptProjectionState {
                 } else if let Some(err) = error.as_deref().filter(|s| !s.is_empty()) {
                     err.to_string()
                 } else {
-                    result.clone().unwrap_or_default()
+                    result.as_deref().unwrap_or_default().to_owned()
                 };
                 self.messages.push((
                     seq,
@@ -214,7 +214,7 @@ pub fn derive_session_projections(
     }
 
     DerivedSessionProjections {
-        history: history_state.messages().to_vec(),
+        history: history_state.messages(),
         provider_native_transcript: native_state.into_messages(),
         hook_trace_records,
         synthesized_closer_count,
@@ -410,7 +410,7 @@ pub fn apply_folded_event_projections(
                 None => true,
             }
         })
-        .map(|(idx, rec)| (idx as u64, rec.branch_id.clone(), rec.event.clone()))
+        .map(|(idx, rec)| (u64::try_from(idx).unwrap_or(u64::MAX), rec.branch_id.clone(), rec.event.clone()))
         .collect();
     if indexed.is_empty() {
         return;
@@ -832,5 +832,70 @@ mod tests {
         apply_folded_event_projections(&mut state, &records);
         assert!(state.history.is_empty());
         assert!(state.provider_native_transcript.is_empty());
+    }
+
+    #[test]
+    fn history_squash_coexists_with_later_crashed_open_turn_without_resurrecting_old_open_turn() {
+        let mut state = empty_state();
+        let events = vec![
+            (
+                1,
+                "main".to_string(),
+                TurnEvent::UserMessage {
+                    turn_id: "t-old-open".into(),
+                    text: "old crashed".into(),
+                    role: Some("user".into()),
+                    attachments: Vec::new(),
+                },
+            ),
+            (
+                2,
+                "main".to_string(),
+                TurnEvent::HistorySquash {
+                    base_seq: 1,
+                    summary_message: "compacted summary".into(),
+                },
+            ),
+            (
+                3,
+                "main".to_string(),
+                TurnEvent::UserMessage {
+                    turn_id: "t-new-open".into(),
+                    text: "new crashed".into(),
+                    role: Some("user".into()),
+                    attachments: Vec::new(),
+                },
+            ),
+            (
+                4,
+                "main".to_string(),
+                TurnEvent::ToolCall {
+                    turn_id: "t-new-open".into(),
+                    step: 0,
+                    call_id: "tool-shell".into(),
+                    name: "shell".into(),
+                    arguments: "{}".into(),
+                    started_at_ms: Some(0),
+                    description: None,
+                    parent_activity_id: None,
+                },
+            ),
+        ];
+        let closers = merge_open_turn_projections_from_events(&mut state, &events);
+        assert!(closers > 0);
+        assert!(state
+            .history
+            .iter()
+            .all(|m| m.turn_id.as_deref() != Some("t-old-open")));
+        assert!(state
+            .history
+            .iter()
+            .any(|m| m.turn_id.as_deref() == Some("t-new-open")));
+        assert!(state.provider_native_transcript.iter().any(|m| {
+            m.get("tool_call_id").and_then(|v| v.as_str()) == Some("tool-shell")
+                && m.get("content")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|c| c.contains("TOOL_OUTCOME_UNKNOWN"))
+        }));
     }
 }

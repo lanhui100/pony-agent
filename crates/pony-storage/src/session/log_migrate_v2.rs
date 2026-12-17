@@ -81,8 +81,7 @@ pub fn synthesize_v2_events_from_history(
 
         let switching_turn = open_turn
             .as_ref()
-            .map(|(cur, _)| cur != &turn_id)
-            .unwrap_or(true);
+            .is_none_or(|(cur, _)| cur != &turn_id);
 
         if switching_turn {
             close_turn(&mut out, &mut next_seq, open_turn.take());

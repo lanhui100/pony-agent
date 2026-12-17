@@ -171,7 +171,6 @@ pub fn interrupted_turn_closers_with_seqs(events: &[(u64, &TurnEvent)]) -> Vec<T
         let state = states.get_mut(turn_id).expect("inserted above");
         state.note_seq(seq);
         match event {
-            TurnEvent::TurnStart { .. } | TurnEvent::UserMessage { .. } => {}
             TurnEvent::StepStart { step, .. } => {
                 state.note_step(*step);
                 state.step_open = true;
@@ -245,7 +244,7 @@ pub fn interrupted_turn_closers(events: &[TurnEvent]) -> Vec<TurnEvent> {
     let indexed: Vec<(u64, &TurnEvent)> = events
         .iter()
         .enumerate()
-        .map(|(i, e)| (i as u64, e))
+        .map(|(i, e)| (u64::try_from(i).unwrap_or(u64::MAX), e))
         .collect();
     interrupted_turn_closers_with_seqs(&indexed)
 }
@@ -274,8 +273,7 @@ pub fn with_virtual_closures(
         .iter()
         .map(|(seq, _, _)| *seq)
         .max()
-        .map(|s| s.saturating_add(1))
-        .unwrap_or(0);
+        .map_or(0, |s| s.saturating_add(1));
     for event in closers {
         let tag = event
             .turn_id()

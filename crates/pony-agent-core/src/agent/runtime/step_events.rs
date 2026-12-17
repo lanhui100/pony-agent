@@ -1,24 +1,20 @@
-//! Phase 1：单步过程事件发射辅助（工具派发前落盘 `AssistantMessage`、取消中断前缀、Hook 轨迹）。
+//! Phase 1：单步过程事件发射辅助（工具派发前落盘 `AssistantMessage`、取消中断前缀）。
 //!
 //! 独立成窄模块，避免拉高 `turn_stream.rs` / `turn_sync.rs` 的文件行数基线。
 
-use crate::agent::hooks::HookTraceRecord;
 use crate::agent::tools::ToolCall;
 use crate::agent::turn_event::{SerializedToolCall, TurnEvent};
 use crate::agent::turn_flow::dispatch_event_persist;
+use pony_protocol::telemetry::canonical_tool_call_id;
 use serde_json::Value;
 
-/// 将运行时工具调用列表转为可序列化事件载荷（保留顺序与 call_id）。
+/// 将运行时工具调用列表转为可序列化事件载荷（复用 `canonical_tool_call_id`，
+/// 确保与 `ToolCall`/`ToolResult` 事件中的 `activity.id` 完全对齐）。
 pub(crate) fn serialize_tool_calls(calls: &[ToolCall]) -> Vec<SerializedToolCall> {
     calls
         .iter()
-        .enumerate()
-        .map(|(index, call)| {
-            let call_id = call
-                .call_id
-                .clone()
-                .filter(|id| !id.trim().is_empty())
-                .unwrap_or_else(|| format!("call_{index}"));
+        .map(|call| {
+            let call_id = canonical_tool_call_id(call);
             let arguments = match &call.arguments {
                 Value::String(raw) => raw.clone(),
                 other => serde_json::to_string(other).unwrap_or_default(),
@@ -36,7 +32,6 @@ pub(crate) fn serialize_tool_calls(calls: &[ToolCall]) -> Vec<SerializedToolCall
 ///
 /// 由 `event_buffer` 的检查点屏障立即增量 flush，确保进程在工具执行中崩溃时，
 /// 事件日志已完整记录模型在本步产出的正文、思考与宣告的工具调用列表。
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_step_assistant_message(
     session_id: Option<&str>,
     turn_id: &str,
@@ -89,19 +84,47 @@ pub(crate) fn emit_interrupted_assistant_message(
     dispatch_event_persist(session_id.unwrap_or(""), turn_id, event, false);
 }
 
-/// 将本轮 Hook 执行轨迹写入事件流（单真源替代独立 `AppendHookRecords`）。
-#[allow(dead_code)]
-pub(crate) fn emit_hook_recorded(
-    session_id: Option<&str>,
-    turn_id: &str,
-    records: &[HookTraceRecord],
-) {
-    if records.is_empty() {
-        return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pony_protocol::telemetry::{DefaultTurnTelemetryBuilder, TurnTelemetryBuilder};
+
+    #[test]
+    fn serialize_tool_calls_matches_telemetry_activity_id_when_call_id_missing_or_blank() {
+        let calls = vec![
+            ToolCall {
+                name: "fs.read_file".into(),
+                arguments: serde_json::json!({"path": "a.rs"}),
+                call_id: None,
+                plan: None,
+            },
+            ToolCall {
+                name: "shell.exec".into(),
+                arguments: serde_json::json!({"cmd": "ls"}),
+                call_id: Some("   ".into()),
+                plan: None,
+            },
+            ToolCall {
+                name: "grep".into(),
+                arguments: serde_json::json!({"q": "foo"}),
+                call_id: Some("call_explicit_1".into()),
+                plan: None,
+            },
+        ];
+
+        let serialized = serialize_tool_calls(&calls);
+        assert_eq!(serialized.len(), calls.len());
+
+        let builder = DefaultTurnTelemetryBuilder;
+        for (call, ser) in calls.iter().zip(serialized.iter()) {
+            let activities = builder.tool_activities_running(call);
+            assert_eq!(
+                ser.call_id, activities[0].id,
+                "AssistantMessage.tool_calls[].call_id must match ToolCall/ToolResult activity.id"
+            );
+        }
+        assert_eq!(serialized[0].call_id, "tool-fs-read_file");
+        assert_eq!(serialized[1].call_id, "tool-shell-exec");
+        assert_eq!(serialized[2].call_id, "call_explicit_1");
     }
-    let event = TurnEvent::HookRecorded {
-        turn_id: turn_id.to_string(),
-        records: records.to_vec(),
-    };
-    dispatch_event_persist(session_id.unwrap_or(""), turn_id, event, false);
 }

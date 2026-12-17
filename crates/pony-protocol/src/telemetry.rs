@@ -513,18 +513,28 @@ fn composite_error_from_children(parsed: &Value) -> Option<ToolError> {
     None
 }
 
-fn tool_activity_id(active_call: &ToolCall, suffix: Option<&str>) -> String {
-    if let Some(call_id) = active_call.call_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        match suffix {
-            Some(suffix) => format!("{}-{}", call_id, suffix),
-            None => call_id.to_string(),
-        }
+/// 生成单个工具调用的规范 `call_id`（优先使用非空 `active_call.call_id`，
+/// 否则回退为 `tool-{name}` 并将 `.` 替换为 `-`）。
+///
+/// 由 `tool_activity_id` 与 `step_events::serialize_tool_calls` 共用，确保
+/// `AssistantMessage.tool_calls` 与 `ToolCall`/`ToolResult` 的 `call_id` 始终对齐。
+pub fn canonical_tool_call_id(active_call: &ToolCall) -> String {
+    if let Some(call_id) = active_call
+        .call_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        call_id.to_string()
     } else {
-        let tool_name = &active_call.name;
-        match suffix {
-            Some(suffix) => format!("tool-{}-{}", tool_name.replace('.', "-"), suffix),
-            None => format!("tool-{}", tool_name.replace('.', "-")),
-        }
+        format!("tool-{}", active_call.name.replace('.', "-"))
+    }
+}
+
+fn tool_activity_id(active_call: &ToolCall, suffix: Option<&str>) -> String {
+    let base = canonical_tool_call_id(active_call);
+    match suffix {
+        Some(suffix) => format!("{base}-{suffix}"),
+        None => base,
     }
 }
 
