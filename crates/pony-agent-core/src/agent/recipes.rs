@@ -17,7 +17,7 @@ use pony_tools::capabilities::mcp_overlay::McpOverlayModule;
 use pony_tools::capabilities::{AgentAssembler, AssembledCapabilities, CapabilityModule};
 
 use crate::agent::capabilities::{
-    AcpDelegateModule, FullTeamOrchestrationModule, ReadOnlySubagentModule,
+    AcpDelegateModule, FullTeamOrchestrationModule, ReadOnlySubagentModule, TeammateCollaborationModule,
 };
 
 /// 15 个垂直能力模块枚举（§3.3.1）。
@@ -36,6 +36,7 @@ pub enum ModuleId {
     CoreUtility,
     ReadOnlySubagent,
     FullTeamOrchestration,
+    TeammateCollaboration,
     AcpDelegate,
     McpOverlay,
 }
@@ -57,6 +58,7 @@ impl ModuleId {
         static CORE_UTILITY: CoreUtilityModule = CoreUtilityModule;
         static READONLY_SUBAGENT: ReadOnlySubagentModule = ReadOnlySubagentModule;
         static FULL_TEAM: FullTeamOrchestrationModule = FullTeamOrchestrationModule;
+        static TEAMMATE_COLLABORATION: TeammateCollaborationModule = TeammateCollaborationModule;
         static ACP_DELEGATE: AcpDelegateModule = AcpDelegateModule;
         static MCP_OVERLAY: McpOverlayModule = McpOverlayModule;
 
@@ -76,6 +78,7 @@ impl ModuleId {
             Self::FullTeamOrchestration => &FULL_TEAM,
             Self::AcpDelegate => &ACP_DELEGATE,
             Self::McpOverlay => &MCP_OVERLAY,
+            Self::TeammateCollaboration => &TEAMMATE_COLLABORATION,
         }
     }
 }
@@ -144,6 +147,27 @@ const READONLY_AUDITOR_MODULES: &[ModuleId] = &[
     ModuleId::GitRead,
     ModuleId::GitReadExtensions,
     ModuleId::CoreUtility,
+];
+
+const TEAMMATE_WORKER_MODULES: &[ModuleId] = &[
+    ModuleId::FsRead,
+    ModuleId::FsWrite,
+    ModuleId::GitRead,
+    ModuleId::Shell,
+    ModuleId::Goal,
+    ModuleId::Todo,
+    ModuleId::Web,
+    ModuleId::CoreUtility,
+    ModuleId::TeammateCollaboration,
+    ModuleId::McpOverlay,
+];
+
+const TEAMMATE_READONLY_AUDITOR_MODULES: &[ModuleId] = &[
+    ModuleId::FsRead,
+    ModuleId::GitRead,
+    ModuleId::GitReadExtensions,
+    ModuleId::CoreUtility,
+    ModuleId::TeammateCollaboration,
 ];
 
 impl Recipe {
@@ -231,6 +255,34 @@ impl Recipe {
             Self::readonly_auditor()
         } else {
             Self::background_worker()
+        }
+    }
+
+    /// 队友回合专用配方：在最小子智能体能力面之上额外挂载 `TeammateCollaboration`
+    /// （`list_agents` / `send_message` / `drain_inbox` / `team_task_list` / `team_task_get` / `team_task_update`），
+    /// 保证队友可认领任务并向 Lead 回报，同时仍严禁嵌套派生。
+    #[must_use]
+    pub fn for_teammate(
+        role_preset: Option<pony_tools::governed_executor::SessionRolePreset>,
+        effective_policy: &ExecutionPolicy,
+    ) -> Self {
+        if effective_policy.profile == PermissionProfile::ReadOnly
+            || matches!(
+                role_preset,
+                Some(pony_tools::governed_executor::SessionRolePreset::ReadOnlyAuditor)
+            )
+        {
+            Self {
+                id: "teammate_readonly_auditor",
+                modules: TEAMMATE_READONLY_AUDITOR_MODULES,
+                base_policy: ExecutionPolicy::non_interactive(PermissionProfile::ReadOnly),
+            }
+        } else {
+            Self {
+                id: "teammate_worker",
+                modules: TEAMMATE_WORKER_MODULES,
+                base_policy: ExecutionPolicy::non_interactive(PermissionProfile::WorkspaceWrite),
+            }
         }
     }
 

@@ -217,6 +217,7 @@ impl AgentRuntimeBuilder {
     }
 
     /// Wave 3：按指定 `Recipe` 与收紧/覆盖后的 `ExecutionPolicy` 装配实例级能力包。
+    #[expect(clippy::needless_pass_by_value, reason = "builder API takes owned Recipe by value for ergonomic chaining")]
     pub fn recipe_with_policy(
         mut self,
         recipe: crate::agent::recipes::Recipe,

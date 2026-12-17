@@ -18,6 +18,7 @@ use pony_protocol::tool_contract::tool_ids::{
 use super::{AssemblyContext, CapabilityCategory, CapabilityModule, ToolBinding};
 
 /// 工作区只读文件、检索与批处理能力（12 项内建 primitive）。
+#[derive(Debug)]
 pub struct FsReadModule;
 
 impl CapabilityModule for FsReadModule {
@@ -54,6 +55,7 @@ impl CapabilityModule for FsReadModule {
 }
 
 /// 工作区文件写入与编辑能力（2 项内建 primitive）。
+#[derive(Debug)]
 pub struct FsWriteModule;
 
 impl CapabilityModule for FsWriteModule {
@@ -76,6 +78,7 @@ impl CapabilityModule for FsWriteModule {
 }
 
 /// 内建 Git 只读能力（1 项内建 primitive：`git_diff_remote`）。
+#[derive(Debug)]
 pub struct GitReadModule;
 
 impl CapabilityModule for GitReadModule {
@@ -95,6 +98,7 @@ impl CapabilityModule for GitReadModule {
 }
 
 /// Shell 命令与后台作业执行能力（5 项内建 primitive）。
+#[derive(Debug)]
 pub struct ShellModule;
 
 impl CapabilityModule for ShellModule {
@@ -120,6 +124,7 @@ impl CapabilityModule for ShellModule {
 }
 
 /// 宿主交互提问能力（2 项内建 primitive：`ask_user`、`echo_input`；仅 `Interactive` 宿主挂载）。
+#[derive(Debug)]
 pub struct AskUserModule;
 
 impl CapabilityModule for AskUserModule {
@@ -142,6 +147,7 @@ impl CapabilityModule for AskUserModule {
 }
 
 /// 规划模式退出门禁能力（1 项内建 primitive：`plan_control`；仅 `Interactive` 宿主挂载）。
+#[derive(Debug)]
 pub struct PlanModeModule;
 
 impl CapabilityModule for PlanModeModule {
@@ -161,6 +167,7 @@ impl CapabilityModule for PlanModeModule {
 }
 
 /// 目标管理能力（3 项内建 primitive：`create_goal`、`get_goal`、`update_goal`）。
+#[derive(Debug)]
 pub struct GoalModule;
 
 impl CapabilityModule for GoalModule {
@@ -180,6 +187,7 @@ impl CapabilityModule for GoalModule {
 }
 
 /// 待办清单能力（2 项内建 primitive：`todo_write`、`todo_list`；只读配方物理不挂载）。
+#[derive(Debug)]
 pub struct TodoModule;
 
 impl CapabilityModule for TodoModule {
@@ -202,6 +210,7 @@ impl CapabilityModule for TodoModule {
 }
 
 /// 网络检索与抓取能力（2 项内建 primitive：`web_fetch_url`、`web_search_query`）。
+#[derive(Debug)]
 pub struct WebModule;
 
 impl CapabilityModule for WebModule {
@@ -224,6 +233,7 @@ impl CapabilityModule for WebModule {
 }
 
 /// 核心基础工具能力（5 项内建 primitive：`time_now`、`present`、`skill_load`、`mcp_resource_read`、`tool_search`）。
+#[derive(Debug)]
 pub struct CoreUtilityModule;
 
 impl CapabilityModule for CoreUtilityModule {

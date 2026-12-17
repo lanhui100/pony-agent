@@ -47,6 +47,7 @@ impl ProviderSelectionResolver for FixedSelectionResolver {
 }
 
 /// 单个字代理 turn 的执行结果。
+#[derive(Debug)]
 pub struct SubagentRunOutcome {
     /// 子代理 turn 的最终文本输出。
     pub final_text: String,
@@ -58,6 +59,7 @@ pub struct SubagentRunOutcome {
 ///
 /// 新增字段全部可选，既有调用方经 [`SubagentRunRequest::new`] 构造后行为与旧
 /// `run_turn_with_selection_and_parent` 逐字一致。
+#[expect(clippy::struct_excessive_bools, reason = "subagent dispatch request carries orthogonal boolean mode flags")]
 pub struct SubagentRunRequest<'a> {
     pub prompt: &'a str,
     pub timeout_ms: u64,
@@ -99,6 +101,8 @@ pub struct SubagentRunRequest<'a> {
     pub peer_write_scopes: Option<&'a [String]>,
     /// Wave 2：父会话执行策略（子会话无条件执行 `parent.narrow(&child)`，只可收紧绝不可放宽）。
     pub parent_execution_policy: Option<&'a pony_protocol::execution_policy::ExecutionPolicy>,
+    /// 是否由 `spawn_teammate` 驱动的队友回合（为 true 时挂载 `TeammateCollaborationModule`）。
+    pub is_teammate: bool,
 }
 
 impl<'a> SubagentRunRequest<'a> {
@@ -127,6 +131,7 @@ impl<'a> SubagentRunRequest<'a> {
             role_preset: None,
             peer_write_scopes: None,
             parent_execution_policy: None,
+            is_teammate: false,
         }
     }
 }
@@ -1035,9 +1040,18 @@ impl HostTurnEngine {
                 }
             }
         }
-        let outcome = if ctx.turn_result.phase == crate::agent::runtime::SUSPENDED_TURN_PHASE { SubagentTrackingOutcome::WaitingApproval("subagent_waiting_approval") } else if ctx.turn_result.phase == "failed" { SubagentTrackingOutcome::Failed("subagent_turn_failed") } else { SubagentTrackingOutcome::Completed };
+        let is_failed = ctx.turn_result.phase == "failed";
+        let outcome = if ctx.turn_result.phase == crate::agent::runtime::SUSPENDED_TURN_PHASE { SubagentTrackingOutcome::WaitingApproval("subagent_waiting_approval") } else if is_failed { SubagentTrackingOutcome::Failed("subagent_turn_failed") } else { SubagentTrackingOutcome::Completed };
         self.finish_subagent_tracking(ctx.session_id, outcome);
         let mut final_text = if ctx.turn_result.assistant_message.trim().is_empty() { ctx.turn_result.session_summary } else { ctx.turn_result.assistant_message };
+        if is_failed {
+            let reason = if final_text.trim().is_empty() {
+                "subagent_turn_failed".to_string()
+            } else {
+                final_text
+            };
+            return Err(reason);
+        }
         if let Some(warning) = scope_warning {
             final_text.push_str(&warning);
         }
@@ -1177,10 +1191,17 @@ impl HostTurnEngine {
             max_tool_followups,
             max_tokens,
         );
-        let subagent_recipe = crate::agent::recipes::Recipe::for_subagent(
-            request.role_preset,
-            &child_execution_policy,
-        );
+        let subagent_recipe = if request.is_teammate {
+            crate::agent::recipes::Recipe::for_teammate(
+                request.role_preset,
+                &child_execution_policy,
+            )
+        } else {
+            crate::agent::recipes::Recipe::for_subagent(
+                request.role_preset,
+                &child_execution_policy,
+            )
+        };
         let worker_spec = SubagentWorkerSpec {
             workspace_root: effective_workspace_root, effective_write_scopes, recipe: subagent_recipe,
             turn_cancel: Arc::clone(&worker_turn_cancel), control: control.clone(), turn_id: turn_id.clone(),
@@ -1342,7 +1363,7 @@ struct FinalizeSubagentCtx<'a> {
     worktree_lease: Option<GitWorktreeLease>,
 }
 
-#[allow(dead_code)]
+#[expect(dead_code, reason = "internal worker spec fields are read selectively across spawn paths")]
 struct SubagentWorkerSpec {
     workspace_root: PathBuf,
     effective_write_scopes: Option<Vec<String>>,
@@ -2473,6 +2494,27 @@ mod tests {
     }
 
     #[test]
+    fn teammate_recipes_expose_team_collaboration_tools_without_nesting_escalation() {
+        use pony_protocol::execution_policy::{ExecutionPolicy, PermissionProfile};
+
+        for (profile, expected_id) in [
+            (PermissionProfile::WorkspaceWrite, "teammate_worker"),
+            (PermissionProfile::ReadOnly, "teammate_readonly_auditor"),
+        ] {
+            let policy = ExecutionPolicy::non_interactive(profile);
+            let recipe = crate::agent::recipes::Recipe::for_teammate(None, &policy);
+            assert_eq!(recipe.id, expected_id);
+            let caps = recipe.assemble_with_policy(&policy).expect("assemble teammate recipe");
+            for required in ["list_agents", "send_message", "drain_inbox", "team_task_list", "team_task_get", "team_task_update"] {
+                assert!(caps.active_primitives.contains(required), "{expected_id} 必须暴露队友协作工具 {required}");
+            }
+            for forbidden in ["spawn_teammate", "subagent", "workflow", "interrupt_agent", "acp_delegate"] {
+                assert!(!caps.active_primitives.contains(forbidden), "{expected_id} 禁止暴露高风险派生工具 {forbidden}");
+            }
+        }
+    }
+
+    #[test]
     fn finalize_subagent_ok_maps_suspended_phase_to_waiting_approval() {
         let tracker = Arc::new(crate::agent::agent_state_tracker::AgentStateTracker::new(30_000));
         let engine = HostTurnEngine::new().with_state_tracker(Arc::clone(&tracker));
@@ -2561,7 +2603,7 @@ mod tests {
                 post_check_root: &root,
                 worktree_lease: None,
             })
-            .expect("failed phase returns Ok outcome");
+            .expect_err("failed phase returns Err so orchestration marks teammate Failed instead of Inactive");
         assert_eq!(
             tracker
                 .snapshot_at(&fail_id, now_unix_ms_subagent())
@@ -2869,7 +2911,7 @@ pub fn derive_child_execution_policy(
     let is_readonly_child = matches!(
         request.role_preset,
         Some(pony_tools::governed_executor::SessionRolePreset::ReadOnlyAuditor)
-    ) || effective_write_scopes.is_some_and(|scopes| scopes.is_empty());
+    ) || effective_write_scopes.is_some_and(<[String]>::is_empty);
 
     let profile = if is_readonly_child {
         PermissionProfile::ReadOnly
@@ -2909,12 +2951,11 @@ pub fn derive_child_execution_policy(
     };
 
     let parent_owned;
-    let parent_ref = match request.parent_execution_policy {
-        Some(p) => Some(p),
-        None => {
-            parent_owned = current_parent_execution_policy();
-            parent_owned.as_ref()
-        }
+    let parent_ref = if let Some(p) = request.parent_execution_policy {
+        Some(p)
+    } else {
+        parent_owned = current_parent_execution_policy();
+        parent_owned.as_ref()
     };
 
     match parent_ref {

@@ -256,7 +256,6 @@ impl AgentRuntime {
     }
 
     /// 当前 workspace root（PA-078 宿主 `get_workspace_root` 读取）。
-
     pub fn workspace_root(&self) -> Option<&str> {
         self.workspace_root.as_deref()
     }
@@ -583,37 +582,35 @@ impl AgentRuntime {
             .tool_authorization_mode
             .as_deref()
             .and_then(pony_protocol::execution_policy::PermissionProfile::from_authorization_mode);
-        let effective_policy = match &self.execution_policy {
-            Some(runtime_policy) => {
-                let mut narrowed = runtime_policy.clone();
-                if let Some(p) = mode_profile {
-                    narrowed.profile = narrowed.profile.narrow(p);
-                }
-                narrowed
+        let effective_policy = if let Some(runtime_policy) = &self.execution_policy {
+            let mut narrowed = runtime_policy.clone();
+            if let Some(p) = mode_profile {
+                narrowed.profile = narrowed.profile.narrow(p);
             }
-            None => {
-                let mut policy = pony_protocol::execution_policy::ExecutionPolicy::interactive_default();
-                if let Some(p) = mode_profile {
-                    policy.profile = p;
-                }
-                policy
+            narrowed
+        } else {
+            let mut policy = pony_protocol::execution_policy::ExecutionPolicy::interactive_default();
+            if let Some(p) = mode_profile {
+                policy.profile = p;
             }
+            policy
         };
         let host_control_available = effective_policy.is_interactive();
-        let acp_permission = if host_control_available {
-            self.governed_dispatcher().map(|dispatcher| {
-                Arc::new(
-                    crate::acp::session::DispatcherPermissionHandler::without_pinned_authorization(
-                        dispatcher,
-                    ),
-                ) as Arc<dyn crate::acp::client::PermissionHandler>
-            })
-        } else {
-            Some(
-                Arc::new(pony_protocol::acp_protocol::FailClosedPermissionHandler)
-                    as Arc<dyn crate::acp::client::PermissionHandler>,
-            )
-        };
+        let acp_permission: Option<Arc<dyn crate::acp::client::PermissionHandler>> =
+            if host_control_available {
+                self.governed_dispatcher().map(|dispatcher| {
+                    let handler: Arc<dyn crate::acp::client::PermissionHandler> = Arc::new(
+                        crate::acp::session::DispatcherPermissionHandler::without_pinned_authorization(
+                            dispatcher,
+                        ),
+                    );
+                    handler
+                })
+            } else {
+                let handler: Arc<dyn crate::acp::client::PermissionHandler> =
+                    Arc::new(pony_protocol::acp_protocol::FailClosedPermissionHandler);
+                Some(handler)
+            };
         let dispatch_context = DispatchContext {
             session_id: input.session_id.clone(),
             run_id: facts.run_id.clone(),

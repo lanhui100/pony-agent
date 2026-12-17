@@ -33,6 +33,7 @@ pub enum CliInvocationMode {
 
 /// 纯函数判定上下文，便于单元测试无副作用覆盖全部矩阵。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "CLI mode classification input carries orthogonal boolean flags")]
 pub struct InvocationContext {
     pub has_prompt: bool,
     pub output_format: OutputFormat,
@@ -61,6 +62,7 @@ impl CliInvocationMode {
 
     /// 从当前进程环境与解析后的 CLI 参数检测模式。
     #[must_use]
+    #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
     pub fn detect_from_process(args: &CliArgs, non_interactive_flag: bool) -> Self {
         Self::detect(InvocationContext {
             has_prompt: args.prompt.is_some(),
@@ -74,6 +76,7 @@ impl CliInvocationMode {
 
     /// 启动期交互式 provider 选择菜单**仅在 `InteractiveRepl` 下允许**（修复 PTY + `-p` 缺 Key 卡死）。
     #[must_use]
+    #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
     pub const fn allows_startup_provider_prompt(
         self,
         timeout_secs: Option<u64>,

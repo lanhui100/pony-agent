@@ -93,6 +93,7 @@ impl PathPermissionChecker {
 
     /// Wave 2 M2：控制全局技能根是否允许经符号链接逃逸到根外（无头/非交互场景传 `false`）。
     #[must_use]
+    #[expect(clippy::fn_params_excessive_bools, reason = "path permission policy helper accepts explicit boolean gate flags")]
     pub fn with_global_skill_symlink_escape(mut self, allow: bool) -> Self {
         self.allow_global_skill_symlink_escape = allow;
         self
@@ -445,6 +446,7 @@ pub struct SkillTrustRoot {
 ///   （`<ws>/.claude/skills -> /tmp/evil/skills` 不得让外部目录变成受信根）。
 ///
 /// 结果按词法路径去重并保持「全局在前、项目在后」的顺序。
+#[expect(clippy::fn_params_excessive_bools, reason = "path permission policy helper accepts explicit boolean gate flags")]
 pub fn trusted_skill_roots_with_policy(
     workspace_root: Option<&Path>,
     allow_global_skill_symlink_escape: bool,
@@ -455,7 +457,7 @@ pub fn trusted_skill_roots_with_policy(
             // 全局根（含 `~/.dsh/skills` 与 `PONY_AGENT_SKILL_DIRS` 自定义根）：
             // Wave 2 M2：由 `ExecutionPolicy.allow_global_skill_symlink_escape` 显式控制是否允许符号链接逃逸。
             AgentScope::Global => {
-                push_trust_root(&mut roots, spec.dir, allow_global_skill_symlink_escape)
+                push_trust_root(&mut roots, spec.dir, allow_global_skill_symlink_escape);
             }
             AgentScope::Project => {
                 // 项目级：根自身不得经符号链接逃出所属项目域（否则外部目录会成为受信根）。
@@ -478,6 +480,7 @@ pub fn trusted_skill_roots_with_policy(
 }
 
 /// 追加策略根（按词法路径去重；重复出现时保留先入的较窄/较宽策略）。
+#[expect(clippy::fn_params_excessive_bools, reason = "path permission policy helper accepts explicit boolean gate flags")]
 fn push_trust_root(roots: &mut Vec<SkillTrustRoot>, root: PathBuf, allow_symlink_escape: bool) {
     if roots.iter().any(|existing| existing.root == root) {
         return;
@@ -531,6 +534,7 @@ pub fn is_within_trusted_skill_roots(path: &Path, workspace_root: Option<&Path>)
 ///   `<ws>/.claude/skills -> /tmp/evil` 不得把外部目录变成可默认读取的技能根。
 ///
 /// 只服务 `PathPurpose::Read`：写入仍按 workspace 边界拒绝（技能目录不是可写域）。
+#[expect(clippy::fn_params_excessive_bools, reason = "path permission policy helper accepts explicit boolean gate flags")]
 fn is_read_within_trusted_skill_roots(
     lexical: &Path,
     canonical: &Path,

@@ -146,6 +146,7 @@ fn view_workspace_image_with_options(
 /// Canonicalize `raw_path` (absolute or relative to `root`) and fail closed when the result
 /// escapes the workspace. PA-080: the check goes through `classify_path(Read)` so an explicit
 /// authorization entry can allow an external image read; otherwise it fails closed.
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
 pub fn view_workspace_image_with_policy(
     raw_path: &str,
     root: &Path,
@@ -164,6 +165,7 @@ pub fn view_workspace_image_with_policy(
     view_workspace_image_with_options(raw_path, root, options, authorizations, external_read)
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
 fn resolve_inside_workspace(
     raw_path: &str,
     root: &Path,
@@ -840,6 +842,7 @@ mod tests {
             allowed_write_scopes: None,
             sanitize_env: false,
             execution_policy: None,
+            ..Default::default()
         }
     }
 
@@ -945,6 +948,7 @@ mod tests {
                 allowed_write_scopes: None,
                 sanitize_env: false,
                 execution_policy: None,
+                ..Default::default()
             }
         };
 

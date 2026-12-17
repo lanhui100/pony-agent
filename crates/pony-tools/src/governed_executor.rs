@@ -269,6 +269,7 @@ impl GovernedPolicyEvaluator {
         }
     }
 
+    #[must_use]
     pub fn with_policy_hooks(
         mut self,
         hooks: Vec<Arc<dyn crate::capabilities::PolicyHook>>,
@@ -296,7 +297,7 @@ impl GovernedPolicyEvaluator {
     /// 解锁写权限的唯一路径是「用户批准 `ExitPlanMode` 提交的方案」或 `/plan off`
     /// （ADR 2026-11-27-plan-mode-dsh-alignment-and-task-count）。该形参保留是为了让
     /// `DispatchContext` 的既有字段与调用面零改动（线缆兼容），语义上已是惰性数据。
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "legacy context helper retained for unit test parity"))]
     fn decide_with_context(
         &self,
         descriptor: &crate::tools::ToolDescriptor,
@@ -318,6 +319,32 @@ impl GovernedPolicyEvaluator {
         )
     }
 
+    fn resolve_effective_profile(
+        execution_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
+        tool_authorization_mode: Option<&str>,
+    ) -> Result<pony_protocol::execution_policy::PermissionProfile, PermissionDecision> {
+        use pony_protocol::execution_policy::PermissionProfile;
+        let mode_profile = match tool_authorization_mode.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(PermissionProfile::from_authorization_mode(raw).ok_or_else(|| {
+                PermissionDecision {
+                    verdict: PermissionVerdict::Deny,
+                    decision_source: "tool_authorization_mode_unknown".to_string(),
+                    reason: Some(format!(
+                        "Unknown tool_authorization_mode `{raw}` rejected (fail-closed)."
+                    )),
+                }
+            })?),
+            None => None,
+        };
+        Ok(match (execution_policy.map(|p| p.profile), mode_profile) {
+            (Some(a), Some(b)) => a.narrow(b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => PermissionProfile::WorkspaceWrite,
+        })
+    }
+
+    #[expect(clippy::too_many_arguments, clippy::fn_params_excessive_bools, reason = "internal two-stage policy reducer receiving unpacked dispatch facts")]
     fn decide_with_policy(
         &self,
         descriptor: &crate::tools::ToolDescriptor,
@@ -334,14 +361,9 @@ impl GovernedPolicyEvaluator {
         let is_non_interactive = !host_control_available
             || execution_policy.is_some_and(|p| !p.is_interactive());
 
-        // 计算单调收紧后的有效权限档位（ExecutionPolicy.profile ∩ tool_authorization_mode）
-        let mode_profile = tool_authorization_mode
-            .and_then(PermissionProfile::from_authorization_mode);
-        let effective_profile = match (execution_policy.map(|p| p.profile), mode_profile) {
-            (Some(a), Some(b)) => a.narrow(b),
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
-            (None, None) => PermissionProfile::WorkspaceWrite,
+        let effective_profile = match Self::resolve_effective_profile(execution_policy, tool_authorization_mode) {
+            Ok(profile) => profile,
+            Err(deny) => return deny,
         };
 
         let model_name = descriptor.identity.model_name.as_str();
@@ -419,7 +441,17 @@ impl GovernedPolicyEvaluator {
             };
         }
 
-        // 6. Ask 类原语（Interactive 下挂起 WaitingHost，NonInteractive 下由 Stage-2 折叠为 Deny）
+        // 6. app_settings::ToolRule（Deny 优先于 Ask 立即拦截；Ask/Allow 记录后继续接受 Plan 与 Path 门禁单调求交）
+        let (matched_rule_ask, matched_rule_allow) = match self.match_tool_rules(
+            model_name,
+            primitive_name,
+            descriptor_id,
+        ) {
+            Ok(pair) => pair,
+            Err(deny_decision) => return deny_decision,
+        };
+
+        // 7. Ask 类原语（Interactive 下挂起 WaitingHost，NonInteractive 下由 Stage-2 折叠为 Deny）
         let is_ask = model_name == "Ask"
             || primitive_name == "echo_input"
             || primitive_name == TOOL_ASK_USER;
@@ -431,16 +463,6 @@ impl GovernedPolicyEvaluator {
             };
             return Self::fold_non_interactive(decision, is_non_interactive);
         }
-
-        // 7. app_settings::ToolRule（Deny 立即拦截；Ask/Allow 记录后继续接受 Plan 与 Path 门禁单调求交）
-        let (matched_rule_ask, matched_rule_allow) = match self.match_tool_rules(
-            model_name,
-            primitive_name,
-            descriptor_id,
-        ) {
-            Ok(pair) => pair,
-            Err(deny_decision) => return deny_decision,
-        };
 
         // 8. Plan 模式门禁（会话处于 Plan 模式时硬拦截写/执行类工具，仅豁免 ExitPlanMode）
         if is_write_or_exec && !is_exit_plan_mode {
@@ -498,7 +520,7 @@ impl GovernedPolicyEvaluator {
         if let Some(decision) = self.external_approval_decision(
             descriptor,
             session_id,
-            &matched_rule_allow,
+            matched_rule_allow.as_ref(),
             is_non_interactive,
         ) {
             return decision;
@@ -519,7 +541,7 @@ impl GovernedPolicyEvaluator {
         }
     }
 
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity, reason = "returns (ask_rule_reason, allow_rule_reason) pair from settings")]
     fn match_tool_rules(
         &self,
         model_name: &str,
@@ -560,6 +582,7 @@ impl GovernedPolicyEvaluator {
     /// - 任一 hook 返回 `Deny`（或在非交互态下由 `ApprovalRequired`/`WaitingHost` 折叠为 `Deny`）时立即返回 `Err(decision)`；
     /// - 交互态下遇到 `ApprovalRequired`/`WaitingHost` 暂存并继续检查剩余 hook 与后续 `Deny` 门禁；
     /// - `Allow` 绝不短路返回，确保不绕过后续 hook、路径门禁或审批规则。
+    #[expect(clippy::fn_params_excessive_bools, reason = "propagates non-interactive flag to policy hook reducer")]
     fn evaluate_policy_hooks(
         &self,
         descriptor: &crate::tools::ToolDescriptor,
@@ -597,11 +620,12 @@ impl GovernedPolicyEvaluator {
         Ok(pending_approval)
     }
 
+    #[expect(clippy::fn_params_excessive_bools, reason = "propagates non-interactive flag to external approval decision")]
     fn external_approval_decision(
         &self,
         descriptor: &crate::tools::ToolDescriptor,
         session_id: Option<&str>,
-        matched_rule_allow: &Option<Option<String>>,
+        matched_rule_allow: Option<&Option<String>>,
         is_non_interactive: bool,
     ) -> Option<PermissionDecision> {
         if descriptor.handler_provenance.source_id == "builtin-tools"
@@ -639,6 +663,7 @@ impl GovernedPolicyEvaluator {
     /// 强制折叠为 `PermissionVerdict::Deny`（`decision_source = "non_interactive_policy_fold"`），
     /// 彻底杜绝 `turn:suspended` 与 `PendingControlRequest` 持久化，同时保证 `workspace_batch` 中
     /// 单子项越界读仅该项失败而不污染同批合法只读子项。
+    #[expect(clippy::fn_params_excessive_bools, reason = "stage-2 non-interactive verdict fold")]
     fn fold_non_interactive(
         decision: PermissionDecision,
         is_non_interactive: bool,
@@ -697,6 +722,7 @@ impl GovernedPolicyEvaluator {
     ///
     /// `FullAccess` 模式或本会话已授予工作区外读取权限时直接放行（返回 `None`）；
     /// 非文件读类工具、无路径参数、已授权路径同样返回 `None`。
+    #[expect(clippy::fn_params_excessive_bools, reason = "forwards allow_global_skill_symlink_escape policy boolean to path gate")]
     fn path_gate_decision(
         &self,
         descriptor: &crate::tools::ToolDescriptor,
@@ -829,11 +855,20 @@ impl PrimitiveToolHandler for RouterPrimitiveHandler {
             // W2：桥接层重建上下文时必须恢复宿主 provider 选择（线程局部作用域由
             // `GovernedToolExecutor::execute_with_context` 建立）。
             provider_selection: crate::dispatcher_composites::current_provider_selection(),
-            dispatch_context: request.execution_policy.as_ref().map(|policy| {
-                crate::dispatcher::DispatchContext {
-                    execution_policy: Some(policy.clone()),
-                    ..Default::default()
-                }
+            dispatch_context: Some(crate::dispatcher::DispatchContext {
+                session_id: request.session_id.clone(),
+                turn_id: request.turn_id.clone(),
+                workspace_root: request.workspace_root.clone(),
+                host_control_available: request.host_control_available,
+                tool_authorization_mode: request.tool_authorization_mode.clone(),
+                turn_cancellation: request.cancellation.clone(),
+                steer_signal: request.steer_signal.clone(),
+                acp_permission: request.acp_permission.clone(),
+                turn_kind: request.turn_kind,
+                allowed_write_scopes: request.allowed_write_scopes.clone(),
+                sanitize_env: request.sanitize_env,
+                execution_policy: request.execution_policy.clone(),
+                ..Default::default()
             }),
             tool_authorization_mode: request.tool_authorization_mode.clone(),
             allowed_write_scopes: request.allowed_write_scopes.clone(),
@@ -2177,5 +2212,45 @@ mod tests {
         assert_eq!(min_decision.decision_source, "plan_mode_gate");
 
         crate::plan_mode::set_active(&session_id, crate::plan_mode::ModeToggle::Exit);
+    }
+
+    #[test]
+    fn governed_executor_preserves_turn_kind_and_blocks_non_direct_human_create_goal() {
+        let executor = build_governed_executor(None, None);
+        let call = ToolCall {
+            call_id: Some("call-goal-1".to_string()),
+            name: "create_goal".to_string(),
+            arguments: json!({
+                "objective": "Unauthorized goal",
+                "description": "Should be blocked for non-direct-human turns"
+            }),
+            plan: None,
+        };
+        for kind in [
+            crate::turn_kind::TurnKind::SubAgent,
+            crate::turn_kind::TurnKind::GoalRound,
+            crate::turn_kind::TurnKind::AskResume,
+        ] {
+            let ctx = DispatchContext {
+                session_id: Some("sess-o4-governed".to_string()),
+                turn_kind: kind,
+                execution_policy: Some(
+                    pony_protocol::execution_policy::ExecutionPolicy::interactive_default(),
+                ),
+                ..Default::default()
+            };
+            let exec_ctx = ToolExecutionContext { session_id: Some("sess-o4-governed".to_string()), dispatch_context: Some(ctx), ..Default::default() };
+            let result = executor.execute_with_context(&call, &exec_ctx);
+            assert_ne!(
+                result.status, "ok",
+                "governed 路径下 {kind:?} 轮次调用 create_goal 不得成功: {}",
+                result.output
+            );
+            assert!(
+                result.output.contains("goal_action_unauthorized"),
+                "governed 路径下 {kind:?} 必须透传 turn_kind 并触发 goal_action_unauthorized，实际输出: {}",
+                result.output
+            );
+        }
     }
 }

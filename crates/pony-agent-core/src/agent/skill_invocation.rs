@@ -511,7 +511,7 @@ pub(crate) fn emit_invocation_miss_once(
 /// runtime 入口（D3/D7）：算扫描、装配注入块，并给出本轮是否需要发 miss。
 ///
 /// 返回的 [`SkillGestureOutcome`] 里 `assembly=None` 且 `miss=None` 表示本轮无需任何动作。
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "legacy wrapper retained for unit tests"))]
 pub(crate) fn build_turn_injection(
     session_id: &str,
     user_message: &str,
@@ -527,6 +527,7 @@ pub(crate) fn build_turn_injection(
     )
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "propagates allow_global_skill_symlink_escape policy boolean")]
 pub(crate) fn build_turn_injection_with_policy(
     session_id: &str,
     user_message: &str,

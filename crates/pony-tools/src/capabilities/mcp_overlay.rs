@@ -12,6 +12,7 @@ use pony_protocol::tool_contract::{ToolDescriptor, ToolKind, ToolPermissionScope
 use super::{AssemblyContext, CapabilityCategory, CapabilityModule};
 
 /// MCP 外部工具投影覆盖模块（0 项内建 primitive；规则由实例 `ExecutionPolicy` 驱动）。
+#[derive(Debug)]
 pub struct McpOverlayModule;
 
 impl CapabilityModule for McpOverlayModule {

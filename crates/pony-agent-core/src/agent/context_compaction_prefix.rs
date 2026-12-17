@@ -46,7 +46,7 @@ pub(crate) fn flatten_layered_native_messages(context: &LayeredTurnContext) -> V
 }
 
 /// 为 Prefix-Fork 上下文压缩构建会话的稳定系统前缀与前缀观测文本（兼容旧调用方，不含能力快照覆盖）。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), expect(dead_code, reason = "legacy compaction prefix helper retained for test parity"))]
 pub(crate) fn stable_compaction_prefix(
     graph_name: &str,
     provider: &ProviderManager,
@@ -157,10 +157,10 @@ pub(crate) fn build_request_observation_from_layered_context(
             render_provider_messages_for_observation(&context.volatile_context_messages),
         ])
     };
-    let volatile_input_text = if !context.native_volatile_input_messages.is_empty() {
-        render_native_messages_for_observation(&context.native_volatile_input_messages)
-    } else {
+    let volatile_input_text = if context.native_volatile_input_messages.is_empty() {
         context.volatile_input_observation_text.clone()
+    } else {
+        render_native_messages_for_observation(&context.native_volatile_input_messages)
     };
 
     ProviderRequestObservation {

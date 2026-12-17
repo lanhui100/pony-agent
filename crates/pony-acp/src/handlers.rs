@@ -103,6 +103,7 @@ impl WorkspaceFsHandler {
 
     /// 配置是否允许文件写入（父策略为 `ReadOnly` 或禁用写工具时设为 `false`）。
     #[must_use]
+    #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
     pub fn with_allow_write(mut self, allow_write: bool) -> Self {
         self.allow_write = allow_write;
         self
@@ -110,6 +111,7 @@ impl WorkspaceFsHandler {
 
     /// 配置是否允许全局技能目录符号链接跳出工作区（M2 收口）。
     #[must_use]
+    #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
     pub fn with_global_skill_symlink_escape(mut self, allow: bool) -> Self {
         self.path_checker = self.path_checker.with_global_skill_symlink_escape(allow);
         self

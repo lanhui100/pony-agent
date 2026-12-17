@@ -101,6 +101,38 @@ pub struct AssembledCapabilities {
     pub policy_hooks: Vec<Arc<dyn PolicyHook>>,
 }
 
+
+impl std::fmt::Debug for ToolBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BuiltIn { primitive } => f.debug_struct("BuiltIn").field("primitive", primitive).finish(),
+            Self::Composite { primitive } => f.debug_struct("Composite").field("primitive", primitive).finish(),
+            Self::DeferredBuiltIn { primitive } => f.debug_struct("DeferredBuiltIn").field("primitive", primitive).finish(),
+            Self::RecipeExtension { descriptor, .. } => f
+                .debug_struct("RecipeExtension")
+                .field("descriptor_id", &descriptor.identity.descriptor_id)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+impl std::fmt::Debug for AssemblyContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssemblyContext")
+            .field("policy", &self.policy)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for AgentAssembler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentAssembler")
+            .field("builtin_count", &self.builtin_primitives.len())
+            .field("extension_count", &self.extensions.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for AssembledCapabilities {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AssembledCapabilities")
@@ -116,7 +148,7 @@ impl std::fmt::Debug for AssembledCapabilities {
                 &self.extension_handlers.keys().collect::<Vec<_>>(),
             )
             .field("policy_hook_count", &self.policy_hooks.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -277,17 +309,16 @@ impl AgentAssembler {
                     descriptor.identity.descriptor_id
                 ));
             }
-            let has_reserved_prefix = |name: &str| {
-                ["workspace_", "workspace.", "time.", "echo.", "web."]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
+            let is_reserved_name = |name: &str| {
+                reserved_builtin_names.contains(name)
+                    || pony_protocol::tool_contract::contract::is_reserved_builtin_alias(name)
+                    || ["workspace_", "workspace.", "time.", "echo.", "web.", "tool."]
+                        .iter()
+                        .any(|prefix| name.starts_with(prefix))
             };
-            if reserved_builtin_names.contains(&descriptor.identity.model_name)
-                || reserved_builtin_names.contains(&descriptor.identity.canonical_name)
-                || reserved_builtin_names.contains(&descriptor.identity.primitive_name)
-                || has_reserved_prefix(&descriptor.identity.model_name)
-                || has_reserved_prefix(&descriptor.identity.canonical_name)
-                || has_reserved_prefix(&descriptor.identity.primitive_name)
+            if is_reserved_name(&descriptor.identity.model_name)
+                || is_reserved_name(&descriptor.identity.canonical_name)
+                || is_reserved_name(&descriptor.identity.primitive_name)
             {
                 return Err(format!(
                     "recipe extension `{}` collides with a reserved builtin tool name or prefix",
@@ -364,7 +395,7 @@ fn intern_static_str(value: &str) -> &'static str {
     use std::sync::{Mutex, OnceLock};
     static INTERN: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let pool = INTERN.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(&existing) = guard.get(value) {
         return existing;
     }

@@ -1,6 +1,6 @@
 use crate::agent::capabilities::TurnCapabilitySnapshot;
 use crate::agent::capability_bridge::SkillDescriptor;
-#[allow(unused_imports)]
+#[cfg_attr(not(test), expect(unused_imports, reason = "re-exported for sibling runtime modules and integration tests"))]
 pub(crate) use crate::agent::context_compaction_prefix::{
     build_request_observation_from_layered_context, flatten_layered_input_messages,
     flatten_layered_native_messages, stable_compaction_prefix,
@@ -504,22 +504,19 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
             retrieved,
             capability_snapshot.map(|snap| &snap.active_primitives),
         );
-        let base_texts = match capability_snapshot {
-            Some(snap) => {
-                let mut texts = vec![snap.rendered_base_prompt.to_string()];
-                if let Some(team) = snap.rendered_team_policy.as_ref() {
-                    texts.push(team.to_string());
-                }
-                texts
+        let base_texts = if let Some(snap) = capability_snapshot {
+            let mut texts = vec![snap.rendered_base_prompt.to_string()];
+            if let Some(team) = snap.rendered_team_policy.as_ref() {
+                texts.push(team.to_string());
             }
-            None => {
+            texts
+        } else {
                 let team_policy_enabled = agent_team_policy_enabled();
                 let mut texts = vec![base_system_prompt().to_string()];
                 if team_policy_enabled {
                     texts.push(agent_team_policy_prompt().to_string());
                 }
                 texts
-            }
         };
         TurnPromptContent {
             base: base_texts,

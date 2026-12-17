@@ -280,7 +280,7 @@ fn build_safe_git_args(subcommand: GitReadSubcommand, args: &Value) -> Result<Ve
         }
     }
 
-    let mut argv = vec![
+    let mut cmd_args = vec![
         "--no-pager".to_string(),
         "-c".to_string(),
         "core.fsmonitor=false".to_string(),
@@ -298,17 +298,18 @@ fn build_safe_git_args(subcommand: GitReadSubcommand, args: &Value) -> Result<Ve
                 .and_then(Value::as_u64)
                 .unwrap_or(20)
                 .clamp(1, 200);
-            argv.push("log".to_string());
-            argv.push("--no-ext-diff".to_string());
-            argv.push("--no-textconv".to_string());
-            argv.push(format!("--max-count={max_count}"));
-            argv.push("--oneline".to_string());
+            cmd_args.push("log".to_string());
+            cmd_args.push("--no-ext-diff".to_string());
+            cmd_args.push("--no-show-signature".to_string());
+            cmd_args.push("--no-textconv".to_string());
+            cmd_args.push(format!("--max-count={max_count}"));
+            cmd_args.push("--oneline".to_string());
             if let Some(rev) = args.get("rev").and_then(Value::as_str) {
-                argv.push(validate_git_ref(rev)?);
+                cmd_args.push(validate_git_ref(rev)?);
             }
             if let Some(path) = args.get("path").and_then(Value::as_str) {
-                argv.push("--".to_string());
-                argv.push(validate_git_path(path)?);
+                cmd_args.push("--".to_string());
+                cmd_args.push(validate_git_path(path)?);
             }
         }
         GitReadSubcommand::Show => {
@@ -320,25 +321,26 @@ fn build_safe_git_args(subcommand: GitReadSubcommand, args: &Value) -> Result<Ve
                 .get("stat_only")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            argv.push("show".to_string());
-            argv.push("--no-ext-diff".to_string());
-            argv.push("--no-textconv".to_string());
+            cmd_args.push("show".to_string());
+            cmd_args.push("--no-ext-diff".to_string());
+            cmd_args.push("--no-show-signature".to_string());
+            cmd_args.push("--no-textconv".to_string());
             if stat_only {
-                argv.push("--stat".to_string());
+                cmd_args.push("--stat".to_string());
             }
-            argv.push(validate_git_ref(rev)?);
+            cmd_args.push(validate_git_ref(rev)?);
             if let Some(path) = args.get("path").and_then(Value::as_str) {
-                argv.push("--".to_string());
-                argv.push(validate_git_path(path)?);
+                cmd_args.push("--".to_string());
+                cmd_args.push(validate_git_path(path)?);
             }
         }
         GitReadSubcommand::Status => {
-            argv.push("status".to_string());
-            argv.push("--porcelain=v1".to_string());
-            argv.push("--untracked-files=normal".to_string());
+            cmd_args.push("status".to_string());
+            cmd_args.push("--porcelain=v1".to_string());
+            cmd_args.push("--untracked-files=normal".to_string());
             if let Some(path) = args.get("path").and_then(Value::as_str) {
-                argv.push("--".to_string());
-                argv.push(validate_git_path(path)?);
+                cmd_args.push("--".to_string());
+                cmd_args.push(validate_git_path(path)?);
             }
         }
         GitReadSubcommand::RevParse => {
@@ -346,9 +348,9 @@ fn build_safe_git_args(subcommand: GitReadSubcommand, args: &Value) -> Result<Ve
                 .get("rev")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing required argument `rev`".to_string())?;
-            argv.push("rev-parse".to_string());
-            argv.push("--verify".to_string());
-            argv.push(validate_git_ref(rev)?);
+            cmd_args.push("rev-parse".to_string());
+            cmd_args.push("--verify".to_string());
+            cmd_args.push(validate_git_ref(rev)?);
         }
         GitReadSubcommand::MergeBase => {
             let base = args
@@ -359,12 +361,12 @@ fn build_safe_git_args(subcommand: GitReadSubcommand, args: &Value) -> Result<Ve
                 .get("head")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing required argument `head`".to_string())?;
-            argv.push("merge-base".to_string());
-            argv.push(validate_git_ref(base)?);
-            argv.push(validate_git_ref(head)?);
+            cmd_args.push("merge-base".to_string());
+            cmd_args.push(validate_git_ref(base)?);
+            cmd_args.push(validate_git_ref(head)?);
         }
     }
-    Ok(argv)
+    Ok(cmd_args)
 }
 
 struct GitReadExtensionHandler {
@@ -410,6 +412,10 @@ impl PrimitiveToolHandler for GitReadExtensionHandler {
         ] {
             cmd.env_remove(var);
         }
+        let null_device = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        cmd.env("GIT_CONFIG_GLOBAL", null_device)
+            .env("GIT_CONFIG_SYSTEM", null_device)
+            .env("GIT_OPTIONAL_LOCKS", "0");
         if let Some(parent) = cwd.parent() {
             cmd.env("GIT_CEILING_DIRECTORIES", parent);
         }
@@ -422,25 +428,29 @@ impl PrimitiveToolHandler for GitReadExtensionHandler {
         let child_stderr = child.stderr.take();
 
         let stdout_handle = std::thread::spawn(move || -> (Vec<u8>, bool) {
-            let Some(reader) = child_stdout else {
+            let Some(mut reader) = child_stdout else {
                 return (Vec::new(), false);
             };
             let mut buf = Vec::new();
-            let _ = reader.take((MAX_OUTPUT_BYTES + 1) as u64).read_to_end(&mut buf);
+            let limit = u64::try_from(MAX_OUTPUT_BYTES + 1).unwrap_or(u64::MAX);
+            let _ = reader.by_ref().take(limit).read_to_end(&mut buf);
             let truncated = buf.len() > MAX_OUTPUT_BYTES;
             if truncated {
                 buf.truncate(MAX_OUTPUT_BYTES);
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
             }
             (buf, truncated)
         });
         let stderr_handle = std::thread::spawn(move || -> Vec<u8> {
-            let Some(reader) = child_stderr else {
+            let Some(mut reader) = child_stderr else {
                 return Vec::new();
             };
             let mut buf = Vec::new();
-            let _ = reader.take((MAX_STDERR_BYTES + 1) as u64).read_to_end(&mut buf);
+            let limit = u64::try_from(MAX_STDERR_BYTES + 1).unwrap_or(u64::MAX);
+            let _ = reader.by_ref().take(limit).read_to_end(&mut buf);
             if buf.len() > MAX_STDERR_BYTES {
                 buf.truncate(MAX_STDERR_BYTES);
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
             }
             buf
         });
@@ -501,6 +511,7 @@ impl PrimitiveToolHandler for GitReadExtensionHandler {
 }
 
 /// 独立只读 Git 扩展能力模块（仅通过 `RecipeExtension` 挂载，不进入 47 项内建冻结表）。
+#[derive(Debug)]
 pub struct GitReadExtensionsModule;
 
 impl CapabilityModule for GitReadExtensionsModule {

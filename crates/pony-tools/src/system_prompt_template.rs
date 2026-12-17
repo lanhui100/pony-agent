@@ -93,10 +93,10 @@ pub fn team_policy_template() -> &'static str {
 }
 
 /// Wave 3：只读子智能体独立指引模板（仅在挂载 `ReadOnlySubagent` 而未挂载 `FullTeamOrchestration` 时注入）。
-pub const READONLY_SUBAGENT_POLICY_TEMPLATE: &str = r#"Read-only subagent delegation is available in this session
+pub const READONLY_SUBAGENT_POLICY_TEMPLATE: &str = r"Read-only subagent delegation is available in this session
 
 - Use `{{tool:subagent}}` to delegate bounded read-only inspection or parallel review tasks.
-- Subagents inherit strict read-only boundaries and cannot write files, run shell commands, or spawn nested agents."#;
+- Subagents inherit strict read-only boundaries and cannot write files, run shell commands, or spawn nested agents.";
 
 /// Wave 3：按实例活跃 primitive 集合渲染基座系统提示词（未装配工具条款与悬空标题自动裁剪）。
 #[must_use]
@@ -110,6 +110,7 @@ pub fn render_base_system_prompt_for(active_primitives: &BTreeSet<String>) -> St
 /// - 否则若 `subagent_wired` 且挂载 `ReadOnlySubagent`（含 `subagent`）时注入 `READONLY_SUBAGENT_POLICY_TEMPLATE`；
 /// - 其余情况返回 `None`（不注入任何团队/子智能体指引）。
 #[must_use]
+#[expect(clippy::fn_params_excessive_bools, reason = "prompt template selector accepts explicit boolean capability switches")]
 pub fn render_orchestration_policy_for(
     active_primitives: &BTreeSet<String>,
     subagent_wired: bool,

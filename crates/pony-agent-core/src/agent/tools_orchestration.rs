@@ -236,12 +236,14 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
         // 每任务一个子进程（§3.2.1：不并发打同一 session）。
         // B161：把 turn 级 ACP 权限 handler 一并装配（`None` ⇒ 会话侧
         // FailClosedPermissionHandler 兜底，权限请求一律 cancelled）。
-        let permission = if parent_policy.is_some_and(|p| !p.is_interactive()) {
-            Some(Arc::new(pony_protocol::acp_protocol::FailClosedPermissionHandler)
-                as Arc<dyn pony_protocol::acp_protocol::PermissionHandler>)
-        } else {
-            context.acp_permission.clone()
-        };
+        let permission: Option<Arc<dyn pony_protocol::acp_protocol::PermissionHandler>> =
+            if parent_policy.is_some_and(|p| !p.is_interactive()) {
+                let handler: Arc<dyn pony_protocol::acp_protocol::PermissionHandler> =
+                    Arc::new(pony_protocol::acp_protocol::FailClosedPermissionHandler);
+                Some(handler)
+            } else {
+                context.acp_permission.clone()
+            };
         let mut session = match crate::acp::session::AcpAgentSession::spawn_with_full_options(
             &spec,
             &cwd,
@@ -959,7 +961,7 @@ fn run_delegate_prompt(
 }
 
 
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "returns optional (FsHandler, TerminalHandler) trait object pair")]
 fn build_acp_capability_handlers(
     router: &pony_tools::tools::ToolRouter,
     spec: &crate::acp::config::AcpAgentSpec,
@@ -977,7 +979,7 @@ fn build_acp_capability_handlers(
     let allow_skill_symlink_escape =
         parent_policy.is_none_or(|p| p.allow_global_skill_symlink_escape);
     let fs_handler: Option<Arc<dyn crate::acp::client::FsHandler>> = allow_fs.then(|| {
-        Arc::new(
+        let handler: Arc<dyn crate::acp::client::FsHandler> = Arc::new(
             crate::acp::handlers::WorkspaceFsHandler::new(
                 cwd.to_path_buf(),
                 Arc::clone(router.authorize_store()),
@@ -985,16 +987,18 @@ fn build_acp_capability_handlers(
             )
             .with_allow_write(allow_fs_write)
             .with_global_skill_symlink_escape(allow_skill_symlink_escape),
-        ) as Arc<dyn crate::acp::client::FsHandler>
+        );
+        handler
     });
     let terminal_handler: Option<Arc<dyn crate::acp::client::TerminalHandler>> =
         allow_terminal.then(|| {
-            Arc::new(
+            let handler: Arc<dyn crate::acp::client::TerminalHandler> = Arc::new(
                 crate::acp::handlers::ManagedTerminalHandler::with_workspace_root(
                     Arc::new(router.process_manager().clone()),
                     cwd.to_path_buf(),
                 ),
-            ) as Arc<dyn crate::acp::client::TerminalHandler>
+            );
+            handler
         });
     (fs_handler, terminal_handler)
 }
@@ -1006,6 +1010,7 @@ fn build_acp_capability_handlers(
 /// - `PermissionProfile::ReadOnly` 或禁用 `Write`/`Edit` 时强制关闭 `fs_write`；
 /// - 父策略显式禁用 `Read`（`workspace_read_file`）时关闭 `fs_read` 与 `fs_write`。
 #[must_use]
+#[expect(clippy::fn_params_excessive_bools, reason = "intersects hint_fs and hint_terminal boolean capabilities against parent policy")]
 pub fn intersect_acp_capabilities_detailed(
     hint_fs: bool,
     hint_terminal: bool,
@@ -1041,6 +1046,11 @@ pub fn intersect_acp_capabilities_detailed(
             "Edit",
             "workspace_edit_file",
             "builtin:workspace_edit_file",
+        )
+        && policy.is_tool_in_allowed_set(
+            "Edit",
+            "workspace_edit_file",
+            "builtin:workspace_edit_file",
         );
     let terminal_allowed = hint_terminal
         && policy.profile != pony_protocol::execution_policy::PermissionProfile::ReadOnly
@@ -1059,6 +1069,7 @@ pub fn intersect_acp_capabilities_detailed(
 
 /// 兼容简写：返回 `(allow_fs, allow_terminal)`。
 #[must_use]
+#[expect(clippy::fn_params_excessive_bools, reason = "shorthand wrapper intersecting hint_fs and hint_terminal booleans")]
 pub fn intersect_acp_capabilities(
     hint_fs: bool,
     hint_terminal: bool,

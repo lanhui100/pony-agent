@@ -92,7 +92,7 @@ pub(super) fn recover_tool_followup_completion<P: crate::agent::provider::Provid
 
 
 pub(super) enum StreamToolRecoveryOutcome {
-    Recovered(RecoveredToolFollowup),
+    Recovered(Box<RecoveredToolFollowup>),
     Cancelled { partial_text: String },
 }
 
@@ -334,7 +334,7 @@ pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider:
         });
     }
 
-    StreamToolRecoveryOutcome::Recovered(RecoveredToolFollowup {
+    StreamToolRecoveryOutcome::Recovered(Box::new(RecoveredToolFollowup {
         response,
         provider_call_record: build_provider_call_cache_record(
             ProviderRequestKind::ToolFollowup,
@@ -354,7 +354,7 @@ pub(super) fn recover_tool_followup_completion_stream<P: crate::agent::provider:
             Some(context_observation),
             ProviderCallRetryMeta::from_window(pure_call_window.window.as_ref()),
         ),
-    })
+    }))
 }
 
 

@@ -1401,7 +1401,7 @@ pub fn subagent_in_workspace_with_cancellation(
                 worktree_reuse: false,
                 role_preset: None,
                 peer_write_scopes: None,
-                parent_execution_policy: bg_parent_policy.as_ref(),
+                parent_execution_policy: bg_parent_policy.as_ref(), is_teammate: false,
             };
             let result = run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked");
             settle_background_subagent(&bg_id, bg_parent_session_id.as_deref(), &bg_description, result);
@@ -1442,7 +1442,7 @@ pub fn subagent_in_workspace_with_cancellation(
         worktree_reuse: false,
         role_preset: None,
         peer_write_scopes: None,
-        parent_execution_policy: None,
+        parent_execution_policy: None, is_teammate: false,
     };
     match run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked") {
         Ok(outcome) => {
@@ -2840,6 +2840,7 @@ pub fn drive_teammate_turn_in(
                 role_preset: None,
                 peer_write_scopes: None,
                 parent_execution_policy: effective_parent_policy.as_ref(),
+                is_teammate: true,
             };
             match run_turn_request_catching_panic(engine.as_ref(), &request, "teammate_panicked") {
                 Ok(outcome) => {

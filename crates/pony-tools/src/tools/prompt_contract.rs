@@ -182,6 +182,7 @@ fn is_section_banner(line: &str) -> bool {
     trimmed.starts_with("=== ") && trimmed.ends_with(" ===")
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "strict lookup mode boolean switch")]
 fn render_system_prompt_with_mode(
     template: &str,
     visible: impl Fn(&str) -> bool,
@@ -296,6 +297,7 @@ fn render_system_prompt_with_mode(
 }
 
 /// 渲染单行；`None` 表示该行依赖的条款或工具不在模型可见面，整行删除。
+#[expect(clippy::fn_params_excessive_bools, reason = "strict lookup mode boolean switch")]
 fn render_line_with(
     line: &str,
     visible: &impl Fn(&str) -> bool,
@@ -341,9 +343,7 @@ fn render_line_with(
         rendered = rendered.replace(&format!("{{{{tool:{primitive}}}}}"), name);
     }
     if rendered.contains("{{") {
-        if strict_tool_lookup {
-            panic!("提示词模板渲染后仍残留占位符，说明模板语法写错：{rendered}");
-        }
+        assert!(!strict_tool_lookup, "提示词模板渲染后仍残留占位符，说明模板语法写错：{rendered}");
         return None;
     }
     Some(rendered)

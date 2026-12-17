@@ -95,6 +95,7 @@ pub fn load_skill_body_for_workspace(
 }
 
 /// Wave 2 M2：透传 `allow_global_skill_symlink_escape` 策略的技能正文加载入口。
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
 pub fn load_skill_body_for_workspace_with_policy(
     skill: &HotloadedSkill,
     max_bytes: usize,

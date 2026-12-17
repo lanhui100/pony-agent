@@ -1685,11 +1685,11 @@ fn execution_policy_allows_tool(
     name: &str,
     exec_policy: Option<&pony_protocol::execution_policy::ExecutionPolicy>,
 ) -> bool {
+    static WRITE_OR_EXEC: std::sync::OnceLock<std::collections::BTreeSet<String>> =
+        std::sync::OnceLock::new();
     let Some(policy) = exec_policy else {
         return true;
     };
-    static WRITE_OR_EXEC: std::sync::OnceLock<std::collections::BTreeSet<String>> =
-        std::sync::OnceLock::new();
     let builtin_write_or_exec = WRITE_OR_EXEC.get_or_init(|| {
         let mut set = std::collections::BTreeSet::new();
         if let Ok(snap) = crate::agent::tools::ToolRegistrySnapshot::builtin() {

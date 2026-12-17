@@ -188,6 +188,7 @@ fn format_name(format: &anydoc::Format) -> String {
 /// Canonicalize `raw_path` (absolute or relative to `root`) and fail closed when the result
 /// escapes the workspace. PA-080: the check goes through `classify_path(Read)` so an explicit
 /// authorization entry can allow an external document read; otherwise it fails closed.
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
 pub fn read_workspace_document_with_policy(
     raw_path: &str,
     root: &Path,
@@ -206,6 +207,7 @@ pub fn read_workspace_document_with_policy(
     read_workspace_document_with_options(raw_path, root, options, authorizations, external_read)
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
 fn resolve_inside_workspace(
     raw_path: &str,
     root: &Path,
@@ -528,6 +530,7 @@ mod tests {
             allowed_write_scopes: None,
             sanitize_env: false,
             execution_policy: None,
+            ..Default::default()
         };
         let value = handler.execute(&request).expect("handler should convert");
         assert_eq!(value["format"], serde_json::json!("csv"));
@@ -546,6 +549,7 @@ mod tests {
             allowed_write_scopes: None,
             sanitize_env: false,
             execution_policy: None,
+            ..Default::default()
         };
         let error = handler.execute(&missing).expect_err("missing path must fail");
         assert!(error.contains("missing_argument"), "{error}");
@@ -573,6 +577,7 @@ mod tests {
             allowed_write_scopes: None,
             sanitize_env: false,
             execution_policy: None,
+            ..Default::default()
         };
 
         let denied = handler

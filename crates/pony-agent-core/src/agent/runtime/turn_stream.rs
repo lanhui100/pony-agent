@@ -297,11 +297,11 @@ impl AgentRuntime {
                         provider_call_records.clone(),
                         tool_start_hook_outcome.trace_records,
                         first_token_latency.get(),
-                        Some(turn_started_at.elapsed().as_millis() as u64),
+                        Some(u64::try_from(turn_started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
                         completed_hops,
                         error,
                         // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
-                        Some(accumulated_turn_text.clone()),
+                        Some(accumulated_turn_text),
                         native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records),
                     );
                     return;
@@ -1204,7 +1204,7 @@ impl AgentRuntime {
                             accumulated_turn_text.push_str(&partial_text);
                             self.cancel_stream_turn(
                                 sink, control, turn_id, input.session_id.as_deref(), persisted_display.as_str(),
-                                &input.images, Some(provider_meta), return_trace_steps.clone(),
+                                &input.images, Some(provider_meta), return_trace_steps,
                                 tool_activities.clone(), first_token_latency.get(),
                                 Some(turn_started_at.elapsed().as_millis() as u64), Some(context_observation.clone()),
                                 accumulated_turn_text.as_str(), cancelled_turn_native_transcript(provider, user_message, &hop_records), Vec::new(),
@@ -1242,15 +1242,15 @@ impl AgentRuntime {
                         Some(provider_meta),
                         Some(context_observation.clone()),
                         self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
-                        tool_activities.clone(),
+                        tool_activities,
                         provider_call_records.clone(),
-                        hook_trace_records.clone(),
+                        hook_trace_records,
                         first_token_latency.get(),
-                        Some(turn_started_at.elapsed().as_millis() as u64),
+                        Some(u64::try_from(turn_started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
                         completed_hops,
                         error,
                         // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
-                        Some(accumulated_turn_text.clone()),
+                        Some(accumulated_turn_text),
                         native_transcript_for_failed_turn(
                             provider.protocol(),
                             user_message,

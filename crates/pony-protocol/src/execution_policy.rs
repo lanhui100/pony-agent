@@ -255,7 +255,7 @@ fn min_opt_usize(a: Option<usize>, b: Option<usize>) -> Option<usize> {
 }
 
 fn default_allow_global_skill_symlink_escape() -> bool {
-    true
+    false
 }
 
 /// 统一执行策略契约：组合根注入，子会话 / 子智能体 / 队友 / workflow / ACP 强制单调收紧。

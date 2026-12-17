@@ -71,6 +71,15 @@ pub struct PrimitiveToolHandlerRequest {
     /// Wave 2：本轮生效的执行策略（运行时句柄，不进线缆），透传给路径权限与技能加载等底层检查。
     #[serde(skip)]
     pub execution_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
+    /// 本轮权威类别（透传自 DispatchContext，确保 goal 元工具在 governed 路径执行 O4 鉴权）。
+    #[serde(default)]
+    pub turn_kind: crate::turn_kind::TurnKind,
+    /// 宿主交互控制面可用性（透传自 DispatchContext）。
+    #[serde(default)]
+    pub host_control_available: bool,
+    /// 交互式 ACP 权限桥接句柄（透传自 DispatchContext，不进线缆）。
+    #[serde(skip)]
+    pub acp_permission: Option<Arc<dyn pony_protocol::acp_protocol::PermissionHandler>>,
 }
 
 impl PrimitiveToolHandlerRequest {
@@ -96,6 +105,9 @@ impl PrimitiveToolHandlerRequest {
             allowed_write_scopes: context.allowed_write_scopes.clone(),
             sanitize_env: context.sanitize_env,
             execution_policy: context.execution_policy.clone(),
+            turn_kind: context.turn_kind,
+            host_control_available: context.host_control_available,
+            acp_permission: context.acp_permission.clone(),
         }
     }
 }

@@ -13,6 +13,7 @@ use pony_tools::capabilities::{AssemblyContext, CapabilityCategory, CapabilityMo
 ///
 /// 专供 `headless_readonly` / PR Review 并行复核使用；与 `FullTeamOrchestrationModule` 互斥
 /// （同时挂载将在 `AgentAssembler` 装配期触发重复 primitive 硬错）。
+#[derive(Debug)]
 pub struct ReadOnlySubagentModule;
 
 impl CapabilityModule for ReadOnlySubagentModule {
@@ -34,6 +35,7 @@ impl CapabilityModule for ReadOnlySubagentModule {
 /// 完整团队编排能力（11 项内建 primitive，不含 `acp_delegate`）。
 ///
 /// 与 `ReadOnlySubagentModule` 互斥；所有子智能体/队友/workflow 派生链强制执行 `parent_policy.narrow(&child_policy)`。
+#[derive(Debug)]
 pub struct FullTeamOrchestrationModule;
 
 impl CapabilityModule for FullTeamOrchestrationModule {
@@ -69,6 +71,7 @@ impl CapabilityModule for FullTeamOrchestrationModule {
 /// 独立拆出以对齐模块级纯挂载粒度；仅 `interactive_full` 默认挂载；
 /// `NonInteractive` 下强制注入 `FailClosedPermissionHandler`，且 `capabilities_hint.{fs,terminal}`
 /// 强制与父 `ExecutionPolicy` 求交。
+#[derive(Debug)]
 pub struct AcpDelegateModule;
 
 impl CapabilityModule for AcpDelegateModule {
@@ -84,6 +87,37 @@ impl CapabilityModule for AcpDelegateModule {
         ctx.assembler.register(ToolBinding::BuiltIn {
             primitive: TOOL_ACP_DELEGATE,
         });
+    }
+}
+
+
+/// 队友协作能力（6 项非派生团队协作 primitive：收发消息、查成员、认领/更新共享任务）。
+///
+/// 专供 `spawn_teammate` 派生的队友回合使用：不暴露 `subagent` / `workflow` / `spawn_teammate` /
+/// `interrupt_agent` / `acp_delegate` / `team_task_create`，防止嵌套派生与越权控制。
+#[derive(Debug)]
+pub struct TeammateCollaborationModule;
+
+impl CapabilityModule for TeammateCollaborationModule {
+    fn id(&self) -> &'static str {
+        "teammate_collaboration"
+    }
+
+    fn category(&self) -> CapabilityCategory {
+        CapabilityCategory::Orchestration
+    }
+
+    fn register(&self, ctx: &mut AssemblyContext<'_>) {
+        for primitive in [
+            TOOL_LIST_AGENTS,
+            TOOL_SEND_MESSAGE,
+            TOOL_DRAIN_INBOX,
+            TOOL_TEAM_TASK_LIST,
+            TOOL_TEAM_TASK_GET,
+            TOOL_TEAM_TASK_UPDATE,
+        ] {
+            ctx.assembler.register(ToolBinding::BuiltIn { primitive });
+        }
     }
 }
 

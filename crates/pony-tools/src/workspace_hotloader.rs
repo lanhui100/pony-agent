@@ -1463,7 +1463,7 @@ impl WorkspaceHotloader {
     }
 
     /// Wave 3：按实例活跃 primitive 集合裁剪技能目录段（`skill_load` 未装配时跳过目录头，不留悬空标题）。
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "mirrors legacy budget/catalog signature while adding active primitive filter")]
     pub fn resolve_session_prompt_context_with_budget_and_catalog_for_primitives<P: AsRef<Path>>(
         &self,
         session_id: &str,

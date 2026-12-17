@@ -630,7 +630,7 @@ pub(super) fn validate_descriptor_identity(descriptor: &ToolDescriptor) -> Resul
     Ok(())
 }
 
-pub(super) fn is_reserved_builtin_alias(alias: &str) -> bool {
+pub fn is_reserved_builtin_alias(alias: &str) -> bool {
     matches!(
         alias.trim(),
         "Run"
