@@ -52,6 +52,7 @@
 - [CI 时间经济性 ADR 审阅报告（2026-12-16）](audit/adr-ci-pipeline-time-economics-review-2026-12-16.md)
 - [ponycli 组合式能力装配方案审阅报告（2026-12-16）](audit/ponycli-capability-plan-review-2026-12-16.md)
 - [ponycli 组合式能力装配实现对抗审查报告（PR #306，2026-12-17）](audit/ponycli-capability-implementation-review-2026-12-17.md)
+- [会话日志单轨真源与中断轮次恢复实现审核报告（PR #311，2026-12-17）](audit/session-log-single-source-of-truth-review-2026-12-17.md)
 - [Turn 完成时 UI 冻结：根因诊断与解决路径](analysis/turn-completion-ui-freeze-diagnosis-2026-06-16.md)
 - [Trace Redteam 审计 (2026-06-01)](analysis/trace-redteam-2026-06-01.md)
 - [上下文构建与缓存策略 canonical spec](../openspec/specs/context-assembly-and-cache-strategy/spec.md)
