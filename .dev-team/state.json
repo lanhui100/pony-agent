@@ -25,9 +25,9 @@
       "members": [
         "P1:B1797495316281"
       ],
-      "status": "in_progress",
+      "status": "green_pending_platform_baseline",
       "red_commit": "7d2a981c",
-      "green_commit": null,
+      "green_commit": "39cb7222",
       "contract_matrix": ".dev-team/contract-matrix-single-binary-pony.md",
       "protocol_commit": "adb45b44",
       "plan_reviewed": true,
@@ -36,7 +36,40 @@
         "adversarial_tests": "crates/pony-tui/tests/single_binary_entry_adversarial.rs (8)",
         "cli_lib_test": "crates/pony-cli/tests/entry_lib_contract.rs (1)",
         "red_evidence": "entry exit 101 (8 failed/5 passed); adversarial exit 101 (0/8); entry_lib exit 101 (0/1)"
-      }
+      },
+      "join_barrier": {
+        "local_gates": {
+          "nextest_ci": "1078 passed / 0 failed (exit 0)",
+          "single_binary_entry": "13/13",
+          "single_binary_entry_adversarial": "8/8",
+          "entry_lib_contract": "1/1",
+          "size:check": "exit 0",
+          "crate-layering": "exit 0",
+          "bin-test-imports": "exit 0",
+          "rust:lint": "2945/2945 exit 0",
+          "cargo:check:release": "exit 0",
+          "check --all-targets": "exit 0",
+          "contract:cli": "exit 0",
+          "version:check": "exit 0",
+          "root:allowlist": "exit 0",
+          "backlog:gate": "exit 0",
+          "adr:check": "exit 0"
+        },
+        "c3_c9_greps": {
+          "process::exit in entry*": 0,
+          "std::env::args in entry*": 0,
+          "global_allocator in entry*": 0,
+          "pony-cli main.rs lines": 16
+        },
+        "data_preservation_smoke": "pony sessions export s --out /tmp/x --format ponycli -> 保留 --format ponycli (exit 2); ponycli 同路径输出旧文案逐字节一致; pony node connect --bad-ponycli -> 保留 --bad-ponycli",
+        "l3_reviews": {
+          "L3a": "FAIL → C4 wording v3 + FIX-1 render data preservation",
+          "L3b": "FAIL(win32 baseline) + FIX-1 adopter",
+          "L3P": "PASS"
+        },
+        "pending": "win32/darwin clippy 分册由 lint-baseline-bootstrap workflow run 50025719112 生成后合入"
+      },
+      "platform_bootstrap_run": 50025719112
     },
     "wave-p2": {
       "members": [
