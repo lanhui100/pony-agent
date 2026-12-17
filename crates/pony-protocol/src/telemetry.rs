@@ -530,6 +530,56 @@ pub fn canonical_tool_call_id(active_call: &ToolCall) -> String {
     }
 }
 
+/// 在整批工具调用发射事件与执行前，原地为缺失或空白 `call_id` 分配批内唯一规范 ID。
+///
+/// - 已有非空 `call_id` 保持原样；
+/// - 批内仅出现一次且不与已有 ID 冲突时沿用 `tool-{name}`（向后兼容）；
+/// - 批内同名缺失出现多次或与已有 ID 冲突时分配 `tool-{name}-{n}`（从 1 起跳过已占用），
+///   防止事件投影、遥测活动与崩溃恢复 `(step, call_id)` 键发生碰撞折叠；
+/// - 对已完成分配的切片重复调用完全幂等。
+pub fn assign_missing_tool_call_ids(calls: &mut [ToolCall]) {
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut missing_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for call in calls.iter() {
+        if let Some(existing) = call.call_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            used.insert(existing.to_string());
+        } else {
+            let base = format!("tool-{}", call.name.replace('.', "-"));
+            *missing_counts.entry(base).or_insert(0) += 1;
+        }
+    }
+    if missing_counts.is_empty() {
+        return;
+    }
+    for call in calls.iter_mut() {
+        if call
+            .call_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            continue;
+        }
+        let base = format!("tool-{}", call.name.replace('.', "-"));
+        let assigned = if missing_counts.get(&base).copied().unwrap_or(0) == 1
+            && !used.contains(&base)
+        {
+            used.insert(base.clone());
+            base
+        } else {
+            let mut idx = 1usize;
+            loop {
+                let candidate = format!("{base}-{idx}");
+                if used.insert(candidate.clone()) {
+                    break candidate;
+                }
+                idx = idx.saturating_add(1);
+            }
+        };
+        call.call_id = Some(assigned);
+    }
+}
+
 fn tool_activity_id(active_call: &ToolCall, suffix: Option<&str>) -> String {
     let base = canonical_tool_call_id(active_call);
     match suffix {
@@ -1070,6 +1120,68 @@ mod tests {
 
         assert!(text.len() <= TOOL_RESULT_TEXT_MAX_CHARS + 64, "截断后长度受控");
         assert!(text.ends_with("...[truncated by pony-agent]"), "追加截断标记");
+    }
+
+    #[test]
+    fn assign_missing_tool_call_ids_keeps_single_compat_and_disambiguates_same_name_batch() {
+        let mut single = vec![ToolCall {
+            name: "fs.read_file".into(),
+            arguments: json!({"path": "a.rs"}),
+            call_id: None,
+            plan: None,
+        }];
+        assign_missing_tool_call_ids(&mut single);
+        assert_eq!(single[0].call_id.as_deref(), Some("tool-fs-read_file"));
+
+        let mut batch = vec![
+            ToolCall {
+                name: "fs.read_file".into(),
+                arguments: json!({"path": "a.rs"}),
+                call_id: Some("tool-fs-read_file-1".into()),
+                plan: None,
+            },
+            ToolCall {
+                name: "fs.read_file".into(),
+                arguments: json!({"path": "b.rs"}),
+                call_id: None,
+                plan: None,
+            },
+            ToolCall {
+                name: "fs.read_file".into(),
+                arguments: json!({"path": "c.rs"}),
+                call_id: Some("   ".into()),
+                plan: None,
+            },
+            ToolCall {
+                name: "shell.exec".into(),
+                arguments: json!({"cmd": "ls"}),
+                call_id: Some("tool-shell-exec".into()),
+                plan: None,
+            },
+            ToolCall {
+                name: "shell.exec".into(),
+                arguments: json!({"cmd": "pwd"}),
+                call_id: None,
+                plan: None,
+            },
+        ];
+        assign_missing_tool_call_ids(&mut batch);
+        let ids: Vec<Option<&str>> = batch.iter().map(|c| c.call_id.as_deref()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                Some("tool-fs-read_file-1"),
+                Some("tool-fs-read_file-2"),
+                Some("tool-fs-read_file-3"),
+                Some("tool-shell-exec"),
+                Some("tool-shell-exec-1"),
+            ]
+        );
+        // 幂等性：再次调用不改变已分配 ID。
+        let snapshot: Vec<Option<String>> = batch.iter().map(|c| c.call_id.clone()).collect();
+        assign_missing_tool_call_ids(&mut batch);
+        let after: Vec<Option<String>> = batch.iter().map(|c| c.call_id.clone()).collect();
+        assert_eq!(after, snapshot);
     }
 
     #[test]

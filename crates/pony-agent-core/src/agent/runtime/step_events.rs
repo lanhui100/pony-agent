@@ -127,4 +127,80 @@ mod tests {
         assert_eq!(serialized[1].call_id, "tool-shell-exec");
         assert_eq!(serialized[2].call_id, "call_explicit_1");
     }
+
+    #[test]
+    fn duplicate_same_name_missing_call_id_batch_stays_unique_through_telemetry_and_repair() {
+        let mut calls = vec![
+            ToolCall {
+                name: "fs.read_file".into(),
+                arguments: serde_json::json!({"path": "a.rs"}),
+                call_id: None,
+                plan: None,
+            },
+            ToolCall {
+                name: "fs.read_file".into(),
+                arguments: serde_json::json!({"path": "b.rs"}),
+                call_id: Some("   ".into()),
+                plan: None,
+            },
+        ];
+        pony_protocol::telemetry::assign_missing_tool_call_ids(&mut calls);
+
+        let serialized = serialize_tool_calls(&calls);
+        assert_eq!(serialized[0].call_id, "tool-fs-read_file-1");
+        assert_eq!(serialized[1].call_id, "tool-fs-read_file-2");
+
+        let builder = DefaultTurnTelemetryBuilder;
+        let act0 = builder.tool_activities_running(&calls[0]);
+        let act1 = builder.tool_activities_running(&calls[1]);
+        assert_eq!(act0[0].id, serialized[0].call_id);
+        assert_eq!(act1[0].id, serialized[1].call_id);
+
+        // 模拟第 1 次同名调用已完成、第 2 次尚未派发时崩溃：repair 必须为第 2 次补 ToolNotStarted。
+        let events = vec![
+            TurnEvent::AssistantMessage {
+                turn_id: "t-dup".into(),
+                step: 0,
+                text: String::new(),
+                reasoning_content: None,
+                usage: None,
+                chunk_missing: None,
+                tool_calls: serialized,
+                interrupted: None,
+                protocol_replay_state: None,
+            },
+            TurnEvent::ToolCall {
+                turn_id: "t-dup".into(),
+                step: 0,
+                call_id: act0[0].id.clone(),
+                name: calls[0].name.clone(),
+                arguments: "{}".into(),
+                started_at_ms: Some(1),
+                description: None,
+                parent_activity_id: None,
+            },
+            TurnEvent::ToolResult {
+                turn_id: "t-dup".into(),
+                step: 0,
+                call_id: act0[0].id.clone(),
+                result: Some("ok".into()),
+                error: None,
+                status: Some("ok".into()),
+                duration_ms: Some(1),
+                artifacts: None,
+                capability_invocation: None,
+                parent_activity_id: None,
+                recovery_code: None,
+            },
+        ];
+        let closers = pony_storage::session::repair::interrupted_turn_closers(&events);
+        assert!(closers.iter().any(|ev| matches!(
+            ev,
+            TurnEvent::ToolResult {
+                call_id,
+                recovery_code: Some(pony_protocol::turn_event::ToolRecoveryCode::ToolNotStarted),
+                ..
+            } if call_id == "tool-fs-read_file-2"
+        )));
+    }
 }
