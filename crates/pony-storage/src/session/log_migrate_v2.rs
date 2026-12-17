@@ -39,7 +39,7 @@ pub fn synthesize_v2_events_from_history(
     let mut next_seq: u64 = 0;
     let mut open_turn: Option<(String, TurnEndReason)> = None;
     let mut synthetic_turn_idx: u64 = 0;
-    let mut force_split_next = false;
+    let mut closed_error_turn: Option<String> = None;
 
     let close_turn = |out: &mut Vec<(u64, String, TurnEvent)>,
                       next_seq: &mut u64,
@@ -63,7 +63,7 @@ pub fn synthesize_v2_events_from_history(
 
     for msg in history {
         let mut turn_id = msg.turn_id.clone().unwrap_or_else(|| {
-            if msg.role == "assistant" && !force_split_next {
+            if msg.role == "assistant" && closed_error_turn.is_none() {
                 if let Some((ref current, _)) = open_turn {
                     return current.clone();
                 }
@@ -72,10 +72,11 @@ pub fn synthesize_v2_events_from_history(
             format!("migrated-turn-{synthetic_turn_idx}")
         });
 
-        if force_split_next {
-            synthetic_turn_idx = synthetic_turn_idx.saturating_add(1);
-            turn_id = format!("{turn_id}-cont-{synthetic_turn_idx}");
-            force_split_next = false;
+        if let Some(err_tid) = closed_error_turn.take() {
+            if turn_id == err_tid {
+                synthetic_turn_idx = synthetic_turn_idx.saturating_add(1);
+                turn_id = format!("{turn_id}-cont-{synthetic_turn_idx}");
+            }
         }
 
         let switching_turn = open_turn
@@ -123,7 +124,7 @@ pub fn synthesize_v2_events_from_history(
             }
             if matches!(reason, TurnEndReason::Error) {
                 close_turn(&mut out, &mut next_seq, open_turn.take());
-                force_split_next = true;
+                closed_error_turn = Some(turn_id.clone());
             }
         } else {
             out.push((
@@ -293,6 +294,45 @@ mod tests {
         assert_eq!(derived.history[1].content, "boom");
         assert_eq!(derived.history[1].status, Some(MessageStatus::Error));
         assert_eq!(derived.history[2].content, "recovered");
+    }
+
+    #[test]
+    fn preserves_next_distinct_turn_id_after_error_turn() {
+        let history = vec![
+            TurnHistoryMessage {
+                role: "user".into(),
+                content: "q1".into(),
+                turn_id: Some("t1".into()),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "assistant".into(),
+                content: "boom".into(),
+                turn_id: Some("t1".into()),
+                status: Some(MessageStatus::Error),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "user".into(),
+                content: "q2".into(),
+                turn_id: Some("t2".into()),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "assistant".into(),
+                content: "ok".into(),
+                turn_id: Some("t2".into()),
+                status: Some(MessageStatus::Done),
+                ..Default::default()
+            },
+        ];
+        let events = synthesize_v2_events_from_history(&history, "main");
+        let derived = derive_session_projections(&events);
+        assert_eq!(derived.synthesized_closer_count, 0);
+        assert_eq!(derived.history.len(), 4);
+        assert_eq!(derived.history[1].status, Some(MessageStatus::Error));
+        assert_eq!(derived.history[2].turn_id.as_deref(), Some("t2"));
+        assert_eq!(derived.history[3].turn_id.as_deref(), Some("t2"));
     }
 
     #[test]
