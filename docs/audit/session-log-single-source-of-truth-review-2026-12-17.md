@@ -6,6 +6,8 @@
 > 审阅日期：2026-12-17。
 >
 > **结论：不通过（Request changes）。** 本地定向测试、文件大小、敏感信息与 ADR 校验均通过，但 CI 的 `verify-linux` / `verify-win` 均因 clippy 棘轮门失败（聚合 `verify` 失败）；代码面另有 `call_id` 回退口径不一致这一 P1 逻辑缺陷，`HookRecorded` 单真源替代未接线，以及交接文档未按自身要求删除。
+>
+> **复审更新（2026-12-17，修复提交 `e3f59ade`）**：首轮 4 项 Blocker 已修复（`canonical_tool_call_id` 统一、clippy 棘轮门本地 exit 0、`HookRecorded` 死代码清理并修正 ADR、交接文档已删除）；但 CI 仍红——`verify-linux` 两个 PA-174 回归测试失败、`verify-win` 一个时序容差断言失败，结论维持**不通过**。详见 §五。
 
 ---
 
@@ -115,3 +117,51 @@
 4. 明确 Phase 3 `log_migrate_v2` 迁移桥定位（接线或修正交接/ADR 表述）；
 5. 删除交接文档；
 6. CI `verify` 全绿后合入。
+
+---
+
+## 五、复审记录（修复轮次 `e3f59ade`，2026-12-17）
+
+> 复审对象：`refactor/session-log-single-source-of-truth` @ `e3f59ade`（修复提交 `fix(session): address PR #311 audit findings (canonical call_id, clippy ratchet, cleanup)`），基线仍为 `origin/main@44bff247`。
+> 复审方式：逐提交 diff 复核 + 本地定向测试 / 门禁 + CI 失败日志核对；未修改源码。
+
+### 5.1 首轮 Blocker 修复确认
+
+- **`call-id-fallback-mismatch` 已修**：新增 `pony_protocol::telemetry::canonical_tool_call_id`，`step_events::serialize_tool_calls` 与 `tool_activity_id` 共用同一回退口径；新增 `serialize_tool_calls_matches_telemetry_activity_id_when_call_id_missing_or_blank` 测试并通过。
+- **`clippy-baseline-ratchet-growth` 已修**：本地 `npm run rust:lint` **exit 0**（实测 2948 / 基线 3684，新增/恶化 0）；CI 已越过 clippy 步骤，失败点后移到全量测试。
+- **`hook-recorded-not-wired` 已按降级方案收敛**：未接线的 `emit_hook_recorded` 已删除；ADR 改为明确 `TurnEvent::HookRecorded` 是 additive 协议载体、当前生产仍走 `PersistCommand::AppendHookRecords`，表述与现状一致。
+- **`handoff-note-not-removed` 已修**：`docs/handoff/2026-12-17-session-log-single-source-of-truth-event-projection-handoff.md` 已删除。
+- **Phase 3 迁移桥**：ADR 明确标注为“预留的纯函数迁移 API、尚未接入启动自动重写路径”，不再声称已接线。
+- 本地定向测试：`pony-protocol` 122 通过；`pony-storage --lib` 通过；`pony-agent-core --lib -- step_events event_buffer tests_flush_dedup history_and_session` 21 通过 / 643 filtered。
+- 轻量门禁：`check-file-size` 0 new violation、`check-secrets` 0 leaks、`npm run adr:check` exit 0。
+
+### 5.2 仍阻断（Blocker，`e3f59ade` CI 仍红）
+
+#### 1. `b1_rebuild_without_lineage_info_yields_empty_history` 失败（`verify-linux` 红，本地复现）
+
+- **现象**：日志先打印 `history_rebuild_skipped: session=pa174-b1-session reason=no_branch_lineage branches={"fork-2", "main"}`，但最终 `state.history` 仍被填入 `["Q1", "Q2"]`，触发 `PA-174 B1：索引无血缘信息 ⇒ 历史必须为空` 断言失败。
+- **根因**：`crates/pony-storage/src/sqlite_session.rs:2723-2724`（RO）/`2745-2746`（RW）在 `load_store` 末尾无条件对 `open_turn_session_ids_sql` 命中会话执行 `merge_open_turn_projections_from_events`；而 `crates/pony-storage/src/session/event_projection.rs:270-281` 在 `active_branch_lineage(state) == None` 时把所有分支事件都视为可见，绕过了 `rebuild_history_from_turn_events_when_projection_empty` 的“无血缘信息 ⇒ 宁可不重建、不得合并全分支”契约。
+- **最小修法**：`merge_open_turn_projections_from_events` 在 `active_branch_lineage(state) == None` 且事件流存在多个非空 `branch_id` 时直接返回 0（与 rebuild 路径同口径）；或 `load_store` 兜底循环只对可判定血缘/单分支会话执行。
+- **验收**：`cargo test -p pony-agent-core --test session_storage_suite b1_rebuild_without_lineage_info_yields_empty_history` 通过；`verify-linux` 转绿。
+
+#### 2. `p1_loader_rebuilds_history_from_turn_events_when_projection_is_empty` 失败（`verify-linux` 红，本地复现）
+
+- **现象**：重建历史多出 `("assistant", "[中断轮次检查点]\n失败原因：process_interrupted")`，期望仅 `user/上一轮问题` 与 `assistant/上一轮回答`。
+- **根因**：`crates/pony-storage/src/sqlite_session_commit.rs:705` 对原始事件调用 `with_virtual_closures`，把仅含空白 `user/message` 的 `turn-2` 也虚拟闭合为 `TurnEnd(Interrupted)`；`crates/pony-storage/src/projection.rs:405-435` → `settle_terminal_turn_message` 对空 pending 仍生成检查点文本。
+- **最小修法**：对无实质过程产物（无 assistant/chunk/tool 记录）的打开轮次不合成中断检查点，或虚拟闭合仅覆盖有实际活动的打开轮次。`pa174_history_wiring_and_followup_contract` 属冻结验收测试，应改实现侧，不改测试断言。
+- **验收**：`cargo test -p pony-agent-core --test session_storage_suite p1_loader_rebuilds_history_from_turn_events_when_projection_is_empty` 通过；`verify-linux` 转绿。
+
+#### 3. `parity_failed_sync_turn_and_last_hop_probe` 失败（`verify-win` 红）
+
+- **现象**：`crates/pony-agent-core/src/agent/runtime/tests/mod.rs:1593` 断言 `turn_duration_ms drift 262ms exceeds clock tolerance`（容差 250ms）。
+- **判断**：更像慢 runner 下的时序抖动而非本次改动逻辑错误，但当前 CI 事实为红；需重跑 `verify-win` 确认，或稳定该对拍计时断言后再合入。
+- **验收**：`verify-win` 转绿。
+
+### 5.3 残留 Non-blocker
+
+- `canonical_tool_call_id` 对 `call_id` 缺失的统一回退是 `tool-{name}`：若同一批出现多个**同名**工具且均缺 `call_id`，ID 会重复，`repair.rs` 的 `(step, call_id)` 键会把它们折叠成一个。建议生成时保证批内唯一（或一次性回写到 `ToolCall`），并补同名缺失 ID 用例。
+
+### 5.4 复审结论
+
+- PR #311 @ `e3f59ade`：`MERGEABLE` / `OPEN`；`verify-frontend`、`release-check`、`governance`、`enforcement`、`Redline Path Check` 通过；`verify-linux`、`verify-win` 失败，聚合 `verify` 失败。
+- **结论维持：不通过（Request changes）。** 首轮 4 项 Blocker 已闭环，但当前 CI 仍因两个确定性回归测试（Linux）与一个时序断言（Windows）失败；修完上述三项并使 `verify` 全绿后方可合入。
