@@ -1119,103 +1119,22 @@ impl AgentRuntime {
             hop_rebind.retire_applied(self, input);
 
             // 本 hop 之后是否还有调用：单值字段是总开关，复数位给出整批（D3b 口径，见 helper）。
-            let mut next_tool_calls = drain_next_tool_calls(&mut response);
+            let next_tool_calls = drain_next_tool_calls(&mut response);
 
             if let Some(next_tool_call) = next_tool_calls.first().cloned() {
-                let normalized = match normalize_tool_directive(
-                    next_tool_call,
-                    response.assistant_message.take(),
-                    &response.output_text,
-                    response.reasoning_content.as_deref(),
-                    response.reasoning_content_value.as_ref(),
-                ) {
-                    Ok(normalized) => normalized,
-                    Err(error) => {
-                        // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
-                        let transcript = native_transcript_for_failed_turn(
-                            provider.protocol(), user_message, &hop_records,
-                        );
-                        self.fail_stream_turn_gated_dispatch(
-                            sink, control, input.session_id.as_deref(), turn_id,
-                            persisted_display.as_str(), Some(provider_meta),
-                            Some(context_observation.clone()),
-                            self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
-                            tool_activities.clone(), provider_call_records.clone(),
-                            hook_trace_records.clone(), first_token_latency.get(),
-                            Some(turn_started_at.elapsed().as_millis() as u64), completed_hops,
-                            error, Some(accumulated_turn_text.clone()), transcript,
-                        );
-                        return;
-                    }
-                };
-                response.tool_call = normalized.tool_call.clone();
-                response.assistant_message = normalized.assistant_message;
-                match normalized.tool_call {
-                    Some(normalized_call) => next_tool_calls[0] = normalized_call,
-                    None => {
-                        // 空洞 tool call 已丢弃 ⇒ 整批作废：余下调用没有可回填的 assistant
-                        // 锚点，不能单独执行；用兜底文本继续本轮（不进工具执行）。
-                        next_tool_calls.clear();
-                        if response.output_text.trim().is_empty()
-                            && !normalized.output_text.trim().is_empty()
-                        {
-                            response.output_text = normalized.output_text;
-                        }
-                    }
-                }
-            }
-
-            if let Some(next_tool_call) = next_tool_calls.first().cloned() {
-                if completed_hops >= self.effective_max_tool_followups() {
-                    let recovery = recover_tool_followup_completion_stream(
-                        sink,
-                        provider,
-                        &planning_request,
-                        &mut accumulated_messages,
-                        &hop_records,
-                        &next_tool_call,
-                        response.assistant_message.as_ref(),
-                        &build_tool_followup_limit_error(self.effective_max_tool_followups()),
-                        &context_observation,
-                        turn_id,
-                        input.session_id.clone(),
-                        &first_token_latency,
-                        turn_started_at,
-                    );
-                    provider_call_records.push(recovery.provider_call_record);
-                    accumulated_token_usage = merge_token_usage(
-                        accumulated_token_usage,
-                        recovery.response.token_usage.as_ref(),
-                    );
-                    accumulated_fallback_reason = merge_fallback_reason(
-                        accumulated_fallback_reason,
-                        recovery.response.fallback_reason.clone(),
-                    );
-                    response = recovery.response;
+                let recovery_reason = if completed_hops >= self.effective_max_tool_followups() {
+                    Some(build_tool_followup_limit_error(self.effective_max_tool_followups()))
                 } else if completed_hops >= max_tool_hops_per_turn() {
                     self.fail_stream_turn_gated_dispatch(
-                        sink,
-                        control,
-                        input.session_id.as_deref(),
-                        turn_id,
-                        persisted_display.as_str(),
-                        Some(provider_meta),
-                        Some(context_observation.clone()),
+                        sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
+                        Some(provider_meta), Some(context_observation.clone()),
                         self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
-                        tool_activities.clone(),
-                        provider_call_records.clone(),
-                        hook_trace_records.clone(),
-                        first_token_latency.get(),
-                        Some(turn_started_at.elapsed().as_millis() as u64),
-                        completed_hops,
-                        build_tool_hop_limit_error(max_tool_hops_per_turn()),
+                        tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(),
+                        first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64),
+                        completed_hops, build_tool_hop_limit_error(max_tool_hops_per_turn()),
                         // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
                         Some(accumulated_turn_text.clone()),
-                        native_transcript_for_failed_turn(
-                            provider.protocol(),
-                            user_message,
-                            &hop_records,
-                        ),
+                        native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records),
                     );
                     return;
                 } else {
@@ -1225,50 +1144,44 @@ impl AgentRuntime {
                     let same_signature_limit = max_same_signature_occurrences_per_turn();
                     if same_signatures.is_exhausted(&next_signature, same_signature_limit) {
                         let occurrences = same_signatures.occurrence_count(&next_signature) + 1;
-                        let recovery = recover_tool_followup_completion_stream(
-                            sink,
-                            provider,
-                            &planning_request,
-                            &mut accumulated_messages,
-                            &hop_records,
-                            &next_tool_call,
-                            response.assistant_message.as_ref(),
-                            &build_duplicate_tool_call_error(
-                                &next_tool_call,
-                                occurrences,
-                                same_signature_limit,
-                            ),
-                            &context_observation,
-                            turn_id,
-                            input.session_id.clone(),
-                            &first_token_latency,
-                            turn_started_at,
-                        );
-                        provider_call_records.push(recovery.provider_call_record);
-                        accumulated_token_usage = merge_token_usage(
-                            accumulated_token_usage,
-                            recovery.response.token_usage.as_ref(),
-                        );
-                        accumulated_fallback_reason = merge_fallback_reason(
-                            accumulated_fallback_reason,
-                            recovery.response.fallback_reason.clone(),
-                        );
-                        response = recovery.response;
+                        Some(build_duplicate_tool_call_error(&next_tool_call, occurrences, same_signature_limit))
                     } else {
-                        prior_batches.push((
-                            current_assistant_message.clone(),
-                            executed_calls.clone(),
-                            executed_results.clone(),
-                        ));
-                        current_assistant_message = response.assistant_message.clone();
-                        current_assistant_output_text = response.output_text.clone();
-                        current_assistant_reasoning = response.reasoning_content.clone();
-                        current_assistant_reasoning_value =
-                            response.reasoning_content_value.clone();
-                        // D3b：下一 hop 的整批（保序；首元素已过 normalize_tool_directive）。
-                        current_tool_calls = next_tool_calls;
-                        continue;
+                        None
                     }
+                };
+                if let Some(reason) = recovery_reason {
+                    let recovery = match recover_tool_followup_completion_stream(
+                        sink, control, provider, &planning_request, &mut accumulated_messages,
+                        &hop_records, &next_tool_call, response.assistant_message.as_ref(),
+                        &reason, &context_observation, turn_id, input.session_id.clone(),
+                        &first_token_latency, turn_started_at,
+                    ) {
+                        StreamToolRecoveryOutcome::Recovered(recovery) => recovery,
+                        StreamToolRecoveryOutcome::Cancelled { partial_text } => {
+                            accumulated_turn_text.push_str(&partial_text);
+                            self.cancel_stream_turn(
+                                sink, control, turn_id, input.session_id.as_deref(), persisted_display.as_str(),
+                                &input.images, Some(provider_meta), return_trace_steps.clone(),
+                                tool_activities.clone(), first_token_latency.get(),
+                                Some(turn_started_at.elapsed().as_millis() as u64), Some(context_observation.clone()),
+                                accumulated_turn_text.as_str(), cancelled_turn_native_transcript(provider, user_message, &hop_records), Vec::new(),
+                            );
+                            return;
+                        }
+                    };
+                    provider_call_records.push(recovery.provider_call_record);
+                    accumulated_token_usage = merge_token_usage(accumulated_token_usage, recovery.response.token_usage.as_ref());
+                    accumulated_fallback_reason = merge_fallback_reason(accumulated_fallback_reason, recovery.response.fallback_reason.clone());
+                    response = recovery.response;
+                } else {
+                    prior_batches.push((current_assistant_message.clone(), executed_calls.clone(), executed_results.clone()));
+                    current_assistant_message = response.assistant_message.clone();
+                    current_assistant_output_text = response.output_text.clone();
+                    current_assistant_reasoning = response.reasoning_content.clone();
+                    current_assistant_reasoning_value = response.reasoning_content_value.clone();
+                    // D3b：下一 hop 的整批（保序；首元素已过 normalize_tool_directive）。
+                    current_tool_calls = next_tool_calls;
+                    continue;
                 }
             }
 
