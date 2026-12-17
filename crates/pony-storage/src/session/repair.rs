@@ -261,6 +261,14 @@ pub fn with_virtual_closures(
     if closers.is_empty() {
         return events.to_vec();
     }
+    let mut branch_by_turn: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for (_, tag, event) in events {
+        if let Some(tid) = event.turn_id() {
+            if !tag.is_empty() {
+                branch_by_turn.insert(tid, tag.as_str());
+            }
+        }
+    }
     let default_tag = events
         .last()
         .map(|(_, tag, _)| tag.clone())
@@ -273,7 +281,12 @@ pub fn with_virtual_closures(
         .map(|s| s.saturating_add(1))
         .unwrap_or(0);
     for event in closers {
-        result.push((next_seq, default_tag.clone(), event));
+        let tag = event
+            .turn_id()
+            .and_then(|tid| branch_by_turn.get(tid).copied())
+            .map(str::to_string)
+            .unwrap_or_else(|| default_tag.clone());
+        result.push((next_seq, tag, event));
         next_seq = next_seq.saturating_add(1);
     }
     result
@@ -504,6 +517,43 @@ mod tests {
             },
         ];
         assert!(interrupted_turn_closers(&events).is_empty());
+    }
+
+    #[test]
+    fn with_virtual_closures_preserves_per_turn_branch_tag_across_forks() {
+        let events = vec![
+            (
+                1,
+                "fork-a".to_string(),
+                TurnEvent::UserMessage {
+                    turn_id: "t-fork".into(),
+                    text: "fork prompt".into(),
+                    attachments: Vec::new(),
+                    role: None,
+                },
+            ),
+            (
+                2,
+                "main".to_string(),
+                TurnEvent::UserMessage {
+                    turn_id: "t-main".into(),
+                    text: "main prompt".into(),
+                    attachments: Vec::new(),
+                    role: None,
+                },
+            ),
+        ];
+        let closed = with_virtual_closures(&events);
+        let fork_end = closed
+            .iter()
+            .find(|(_, _, e)| matches!(e, TurnEvent::TurnEnd { turn_id, .. } if turn_id == "t-fork"))
+            .expect("fork closer");
+        let main_end = closed
+            .iter()
+            .find(|(_, _, e)| matches!(e, TurnEvent::TurnEnd { turn_id, .. } if turn_id == "t-main"))
+            .expect("main closer");
+        assert_eq!(fork_end.1, "fork-a");
+        assert_eq!(main_end.1, "main");
     }
 
     #[test]

@@ -321,6 +321,20 @@ pub fn merge_open_turn_projections_from_events(
         return 0;
     }
 
+    // 存量/压缩快照的保留窗口可能缺省 turn_id；若派生消息已完整存在于无 turn_id 的历史中，
+    // 跳过重复追加（避免 sqlite_restart_preserves_dual_projection_and_replace_generation 类重复）。
+    if !derived.history.is_empty()
+        && state.history.iter().any(|m| m.turn_id.is_none())
+        && derived.history.iter().all(|dm| {
+            state
+                .history
+                .iter()
+                .any(|em| em.turn_id.is_none() && em.role == dm.role && em.content == dm.content)
+        })
+    {
+        return 0;
+    }
+
     state.history.extend(derived.history);
     if state.history.len() > HISTORY_EMERGENCY_LIMIT {
         let drop_n = state.history.len() - HISTORY_EMERGENCY_LIMIT;
