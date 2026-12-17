@@ -96,7 +96,7 @@
       "members": [
         "P2:B1797495326495"
       ],
-      "status": "in_progress",
+      "status": "completed",
       "depends_on": [
         "wave-p1"
       ],
@@ -113,6 +113,31 @@
       "observability": {
         "applicable": false,
         "reason": "仅用户可见提示文案与 tui-audit 谓词调整；不新增对外接口/网络 IO/后台任务/LLM 调用/UI 交互面；docs/observability.yaml 不变，收口仍跑 audit-diff.sh 与 check-declaration.sh"
+      },
+      "red_commit": "(P2 red anchor)",
+      "green_commit": "7d6e8236",
+      "join_barrier": {
+        "local_gates": {
+          "p2_hint_reanchor": "3/3",
+          "nextest_ci": "1081 passed / 0 failed",
+          "size_check": "exit 0",
+          "crate_layering": "exit 0",
+          "bin_imports": "exit 0",
+          "rust_lint": "2945/2945 exit 0",
+          "cargo_check_release": "exit 0"
+        },
+        "observability": {
+          "audit_diff_cumulative": "exit 0 无越界",
+          "audit_diff_wave_base_89eb2c47": "exit 0 无越界",
+          "check_declaration": "PASS exit 0"
+        },
+        "review_receipt": ".dev-team/review-join-p2.json",
+        "review_verdict": "PASS (1 路 L3)",
+        "advisories_accepted": 2
+      },
+      "backlog_resolved": {
+        "id": "B1797495326495",
+        "evidence": "7d6e8236 + .dev-team/review-join-p2.json"
       }
     },
     "wave-p3": {
@@ -154,9 +179,10 @@
   },
   "progress": {
     "completed_waves": [
-      "wave-p1"
+      "wave-p1",
+      "wave-p2"
     ],
-    "next": "wave-p2: 红相验收测试（test-agent-p2）",
+    "next": "wave-p3：Windows CLI/TUI 制品、.exe 资产命名与契约门禁对齐（B1797495326626）",
     "p1_review_receipt": ".dev-team/review-join-p1.json",
     "p1_nfr_report": "docs/release/evidence/wave-p1-single-binary-pony/nfr-report.md"
   }
