@@ -1038,6 +1038,7 @@ mod tests {
                 text: "失败轮提问".to_string(),
                 attachments: vec![],
                 role: None,
+                display_text: None,
             }),
             (2, "main".to_string(), TurnEvent::RuntimeReminder {
                 turn_id: "t1".to_string(),
@@ -1052,6 +1053,7 @@ mod tests {
                 text: "新轮提问".to_string(),
                 attachments: vec![],
                 role: None,
+                display_text: None,
             }),
         ];
         let derived = derive_session_projections(&events);
