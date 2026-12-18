@@ -107,7 +107,12 @@ impl pony_tools::tools::OrchestrationToolBridge for CoreOrchestrationBridge {
                         "delegation_capability_unsatisfied"
                     } else if err.starts_with("delegation_no_eligible_model") {
                         "delegation_no_eligible_model"
-                    } else if err.starts_with("invalid_arguments") || err.contains("write scope") {
+                    } else if err.starts_with("subagent_not_found") {
+                        "subagent_not_found"
+                    } else if err.starts_with("invalid_arguments")
+                        || err.starts_with("subagent_invalid_mode")
+                        || err.contains("write scope")
+                    {
                         "invalid_arguments"
                     } else {
                         "subagent_failed"

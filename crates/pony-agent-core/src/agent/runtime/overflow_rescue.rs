@@ -396,15 +396,18 @@ impl AgentRuntime {
     }
 
     /// 捕获溢出错误后执行一次受 `replace_generation` 门控的会话瘦身并延迟重建 `PreparedTurn`；未收缩则返回原错误。
+    #[expect(clippy::too_many_arguments, reason = "overflow rescue coordinates turn input, prepared state, and mutable provider metadata")]
     pub(super) fn rescue_prepared_after_overflow(
         &self,
         input: &TurnInput,
+        turn_id: &str,
         empty_mode: EmptyInputMode,
         ask_injection: Option<&GraphAskResumeInjection>,
         prepared: &mut PreparedTurn,
         provider_meta: &mut ProviderEventMeta,
         error: String,
     ) -> Result<(), String> {
+        let previous_tail = prepared.post_user_native_tail.clone();
         let prefix_ctx = self.compaction_prefix_context_with_snapshot(
             &prepared.capability_snapshot,
             &prepared.planner_skills,
@@ -426,6 +429,12 @@ impl AgentRuntime {
                     Some(&prepared.provider),
                 )?;
                 *provider_meta = provider_event_meta(&prepared.provider);
+                super::turn_events::emit_added_runtime_reminders(
+                    input.session_id.as_deref(),
+                    turn_id,
+                    &previous_tail,
+                    &prepared.post_user_native_tail,
+                );
                 Ok(())
             }
             _ => Err(error),
@@ -436,6 +445,7 @@ impl AgentRuntime {
     pub(super) fn plan_turn_with_overflow_rescue(
         &self,
         input: &TurnInput,
+        turn_id: &str,
         empty_mode: EmptyInputMode,
         ask_injection: Option<&GraphAskResumeInjection>,
         prepared: &mut PreparedTurn,
@@ -445,6 +455,7 @@ impl AgentRuntime {
             Err(error) if is_context_overflow_error(&error) => {
                 self.rescue_prepared_after_overflow(
                     input,
+                    turn_id,
                     empty_mode,
                     ask_injection,
                     prepared,
@@ -868,7 +879,7 @@ pub(super) fn rescue_session_after_context_overflow_for_generation(
         let had_multi_user_turns = base
             .provider_native_transcript
             .iter()
-            .filter(|msg| msg.get("role").and_then(Value::as_str) == Some("user"))
+            .filter(|msg| pony_protocol::tool_pruner::is_real_native_user_message(msg))
             .count()
             > 1;
 

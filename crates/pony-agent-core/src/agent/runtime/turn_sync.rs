@@ -41,6 +41,7 @@ impl AgentRuntime {
         provider_call_records: &mut Vec<ProviderCallCacheRecord>,
         governed_context: Option<&DispatchContext>,
         ask_resume_native_pair: Option<&(Value, Value)>, mut followup_compaction_state: super::overflow_rescue::FollowupCompactionState,
+        post_user_native_tail: &[Value],
     ) -> Result<SyncToolTurnOutcome, TurnResult> {
         let session_id = input.session_id.as_deref();
         let mut active_provider_meta = provider_meta.clone();
@@ -188,7 +189,7 @@ impl AgentRuntime {
                         tool_activities.clone(), hook_trace_records, &suspension,
                     );
                     self.persist_pre_suspend_tool_hops(&PreSuspendHops {
-                        session_id, turn_id: None, user_message: &user_message, display_message: &display_message, provider_meta: Some(provider_meta), protocol: provider.protocol(), workspace_mode: None, partial_text: "", hop_records: &hop_records, tool_activities: &tool_activities, suspend_note: &suspended_result.assistant_message, ask_resume_native_pair,
+                        session_id, turn_id: None, user_message: &user_message, display_message: &display_message, provider_meta: Some(provider_meta), protocol: provider.protocol(), workspace_mode: None, partial_text: "", hop_records: &hop_records, tool_activities: &tool_activities, suspend_note: &suspended_result.assistant_message, ask_resume_native_pair, post_user_native_tail,
                     });
                     return Err(suspended_result);
                 }
@@ -557,13 +558,9 @@ impl AgentRuntime {
             return Ok(SyncToolTurnOutcome {
                 assistant_message: response.output_text.clone(),
                 assistant_reasoning_content: response.reasoning_content.clone(),
-                provider_native_transcript: prepend_ask_resume_native_pair(
-                    native_transcript_for_tool_turn(
-                        provider.protocol(),
-                        &user_message,
-                        &hop_records,
-                        &response,
-                    ),
+                provider_native_transcript: finalize_turn_native_transcript(
+                    native_transcript_for_tool_turn(provider.protocol(), &user_message, &hop_records, &response),
+                    post_user_native_tail,
                     ask_resume_native_pair,
                 ),
                 provider_source: response.provider_source,
@@ -933,6 +930,7 @@ impl AgentRuntime {
             &provider_meta,
             prepared.build_context_observation.clone(),
             input.session_id.clone(),
+            &prepared.post_user_native_tail,
         );
         let model_call_hook_outcome =
             self.dispatch_hook_trace_records(TurnHookPoint::ModelCallStart);
@@ -950,7 +948,7 @@ impl AgentRuntime {
             });
         }
         if self.is_turn_cancelled() { otel_turn_scope.set_phase("failed"); return self.fail_sync_early_boundary(EarlySyncBoundaryFail { sync_turn_id: &sync_turn_id, input: &input, turn_started_at: &turn_started_at, provider_meta: &provider_meta, display_message: prepared.display_message, hook_trace_records: initial_model_hook_trace_records, error: "turn_cancelled: turn was cancelled or timed out".to_string() }); }
-        let planned = match self.plan_turn_with_overflow_rescue(&input, super::overflow_rescue::EmptyInputMode::AllowEmpty, ask_injection.as_ref(), &mut prepared, &mut provider_meta) {
+        let planned = match self.plan_turn_with_overflow_rescue(&input, &sync_turn_id, super::overflow_rescue::EmptyInputMode::AllowEmpty, ask_injection.as_ref(), &mut prepared, &mut provider_meta) {
             Ok(planned) => planned,
             Err(error) => {
                 otel_turn_scope.set_phase("failed");
@@ -981,7 +979,7 @@ impl AgentRuntime {
             tools,
             planning_request,
             build_context_observation,
-            capability_snapshot, planner_skills, ask_resume_native_pair, surface_replace_generation,
+            capability_snapshot, planner_skills, ask_resume_native_pair, surface_replace_generation, post_user_native_tail,
             ..
         } = prepared;
         let ask_pair = ask_resume_native_pair;
@@ -1077,6 +1075,7 @@ impl AgentRuntime {
                 &provider, &provider_meta, &tools, planning_request, &first_decision, tool_calls,
                 planning_hook_trace_records.clone(), initial_visible_first_token_latency_ms,
                 &mut provider_call_records, governed_context.as_ref(), ask_pair.as_ref(), super::overflow_rescue::FollowupCompactionState::with_snapshot(surface_replace_generation, capability_snapshot, planner_skills),
+                &post_user_native_tail,
             ) {
                 Ok(outcome) => (
                     outcome.assistant_message,
@@ -1106,12 +1105,9 @@ impl AgentRuntime {
             (
                 first_decision.output_text.clone(),
                 first_decision.reasoning_content.clone(),
-                prepend_ask_resume_native_pair(
-                    native_transcript_for_completed_turn(
-                        &user_message,
-                        &first_decision,
-                        provider.persists_native_tool_transcript(),
-                    ),
+                finalize_turn_native_transcript(
+                    native_transcript_for_completed_turn(&user_message, &first_decision, provider.persists_native_tool_transcript()),
+                    &post_user_native_tail,
                     ask_pair.as_ref(),
                 ),
                 first_decision.provider_source.clone(),

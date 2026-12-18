@@ -137,6 +137,15 @@ fn format_single_settlement_line_with_budget(
         use std::fmt::Write;
         let _ = write!(detail, "\n  错误：{err}");
     }
+    if actor_kind == SettlementActorKind::Subagent
+        && !matches!(notice.stop_reason.as_str(), "completed" | "waiting_approval")
+    {
+        use std::fmt::Write;
+        let _ = write!(
+            detail,
+            "\n  恢复提示：如需沿用既有进度，可用 fork_from=\"{display_id}\" 派生新子智能体（可切换其他模型接力），或用 resume_subagent_id=\"{display_id}\" 原地继续。"
+        );
+    }
     if let Some(preview) = notice
         .output_preview
         .as_deref()
@@ -168,7 +177,7 @@ fn format_single_settlement_line_with_budget(
     detail
 }
 
-pub(super) fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
+pub(crate) fn format_single_settlement_line(notice: &SubagentSettlementNotice) -> String {
     format_single_settlement_line_with_budget(notice, None)
 }
 

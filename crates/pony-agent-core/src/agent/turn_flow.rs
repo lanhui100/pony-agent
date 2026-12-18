@@ -58,6 +58,9 @@ pub struct PreparedTurn {
     pub turn_start_selection: Option<crate::agent::model_selection::ModelSelection>,
     /// 本轮 `planning_request` 所基于的会话 `replace_generation`（用于 PR 4 溢出自救与 hop-boundary 压缩门控）。
     pub surface_replace_generation: u64,
+    /// 本轮追加在 `User_N` 之后的易变尾部原生消息（`<system-reminder>` 及点名技能手势注入），
+    /// 供事件溯源（`TurnEvent::RuntimeReminder`）与 `provider_native_transcript` 持久化原样落盘。
+    pub post_user_native_tail: Vec<serde_json::Value>,
 }
 
 pub struct PlannedTurn {

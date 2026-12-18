@@ -375,6 +375,8 @@ fn subargs(prompt: &str, timeout_ms: u64) -> SubagentArgs {
         prompt: prompt.to_string(),
         description: "wave37 red-phase".to_string(),
         run_in_background: Some(false),
+        fork_from: None,
+        resume_subagent_id: None,
         fork_context: None,
         provider_id: None,
         model_id: None,

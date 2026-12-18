@@ -873,7 +873,7 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: TOOL_SUBAGENT,
-            description: "派生聚焦的子智能体执行独立子任务，隔离上下文并返回聚合结果。run_in_background=true 时立即返回 subagent_id，结束后自动回传结算通知，可配合 list_agents/interrupt_agent 管理，无需用 sleep 轮询。",
+            description: "派生子智能体执行独立或延续性子任务并返回聚合结果。上下文模式三选一（按信息隔离、上下文依赖与任务连续性原则选择）：(1) 默认全新上下文（省略 fork_from 与 resume_subagent_id）：子任务边界清晰、仅凭 prompt 即可独立完成时使用，避免携带无关历史；(2) 分叉上下文（fork_from）：子任务强依赖既有对话进展时传 \"parent\" 继承父会话前缀（同模型可直接复用前缀缓存），或传既有 <subagent_id> 从该子智能体既有进度分支（含故障中断后切换模型接力）；(3) 原地续跑（resume_subagent_id）：需在同一子智能体既有状态与历史上继续跟进时使用。run_in_background=true 时立即返回 subagent_id，结束后自动回传结算通知，可配合 list_agents/interrupt_agent 管理，无需用 sleep 轮询。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {
@@ -886,7 +886,9 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                         "description": "本次子任务简述，用于跟踪与显示"
                     },
                     "run_in_background": { "type": "boolean", "description": "是否在后台执行" },
-                    "fork_context": { "type": "boolean", "description": "是否继承当前会话上下文" },
+                    "fork_from": { "type": "string", "description": "可选：分叉既有会话前缀创建新子智能体。传 \"parent\" 从当前父会话分叉（同模型可复用前缀缓存），或传既有 <subagent_id> 从其既有进度分叉（含异常中断后切换模型接力）。与 resume_subagent_id 互斥。" },
+                    "resume_subagent_id": { "type": "string", "description": "可选：原地续跑某个既有子智能体会话，沿用其完整历史与状态。与 fork_from / fork_context 互斥。" },
+                    "fork_context": { "type": "boolean", "description": "兼容别名：true 等价于 fork_from=\"parent\"；新调用优先使用 fork_from。" },
                     "timeout_ms": { "type": "integer", "description": "可选壁钟超时（毫秒）。省略或传 0 表示不设壁钟硬超时，由取消信号、步数与 Token 预算控制；传入正整数时达到上限即以 subagent_timeout 取消。" },
                     "write_scopes": { "type": "array", "items": { "type": "string" }, "description": "可选工作区相对写域白名单（支持目录前缀或结尾 /**，其他通配符将拒绝；省略则继承父工作区全写权限，空数组 [] 表示严格只读并禁止 Run/job_start）。文件写入实时硬拦截；共享工作区下终端命令写入仅触发后置告警，需要强隔离请启用 use_worktree" },
                     "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "可选工具白名单（支持规范名或模型可见名）；省略则沿用子智能体默认裁剪工具面" },
