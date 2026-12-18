@@ -386,12 +386,14 @@ pub(super) fn legacy_fallback_contract_views(
     tools: &[ToolDefinition],
 ) -> Vec<pony_protocol::tool_contract::ToolDefinitionContractView> {
     let mut seen_names = std::collections::HashSet::new();
-    tools
+    let mut views: Vec<_> = tools
         .iter()
         .filter(|tool| !tool.name.trim().is_empty() && !is_internal_builtin_tool_name(tool.name))
         .map(ToolDefinition::contract_view)
         .filter(|view| !view.name.trim().is_empty() && seen_names.insert(view.name.clone()))
-        .collect()
+        .collect();
+    views.sort_by(|a, b| a.name.cmp(&b.name));
+    views
 }
 
 pub(super) fn openai_tools_payload(tools: &[ToolDefinition]) -> Vec<Value> {

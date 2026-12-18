@@ -1793,7 +1793,8 @@ fn retrieved_state(cwd: &Path, conversation_id: &str) -> RetrievedContextState {
             recent_attachment_assets: Vec::new(),
             turn_count: 1,
             last_referenced_file: None,
-            env_info: Some(EnvironmentInfo {
+            last_compacted_trace_turn_id: None,
+                env_info: Some(EnvironmentInfo {
                 cwd: cwd.display().to_string(),
                 platform: std::env::consts::OS.to_string(),
                 shell: None,

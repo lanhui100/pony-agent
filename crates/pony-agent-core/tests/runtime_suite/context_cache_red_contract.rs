@@ -63,6 +63,7 @@ fn test_prefix_mutation_reasons_real_collection() {
         turn_count: 101,
         last_referenced_file: None,
         env_info: None,
+        last_compacted_trace_turn_id: None,
     };
     let retrieved = RetrievedContextState {
         turn_context: TurnContext {
@@ -547,4 +548,131 @@ fn phase1_system_reminder_deduplicates_when_unchanged_and_emits_on_change() {
         req3.native_messages.last().and_then(|m| m["content"].as_str()).is_some_and(|c| c.starts_with("<system-reminder>") && c.contains("feat/cache")),
         "git 分支变化时 Turn 3 应发射更新后的 <system-reminder>"
     );
+}
+
+#[test]
+fn phase4_mid_session_memory_addition_keeps_prefix_frozen_and_emits_volatile_delta() {
+    use pony_agent_core::agent::config::{ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern};
+    use pony_agent_core::agent::context::{DefaultTurnContextBuilder, TurnContextBuilder};
+    use pony_agent_core::agent::provider::ProviderManager;
+    use pony_agent_core::agent::session::SessionSnapshot;
+    use pony_protocol::provider_types::{ProviderAuthType, ProviderProtocol};
+
+    let builder = DefaultTurnContextBuilder;
+    let provider = ProviderManager::new(ResolvedProviderSelection {
+        requested_name: "deepseek".to_string(),
+        provider_name: "deepseek".to_string(),
+        protocol: ProviderProtocol::OpenAiCompletions,
+        base_url: "https://api.deepseek.com/v1".to_string(),
+        auth_type: ProviderAuthType::Auto,
+        api_key_env_var: "DEEPSEEK_API_KEY".to_string(),
+        api_key: Some("sk-test".to_string()),
+        model: "deepseek-reasoner".to_string(),
+        temperature: 0.2,
+        max_output_tokens: 4096,
+        reasoning_effort: None,
+        reasoning_budget_tokens: None,
+        capabilities: ProviderModelCapabilities {
+            supports_tools: true,
+            supports_streaming: true,
+            supports_reasoning: true,
+            context_window_tokens: Some(128_000),
+            ..Default::default()
+        },
+        thinking_param_pattern: ThinkingParamPattern::None,
+    });
+    let sid = format!("pa-phase4-e2e-{}", uuid::Uuid::new_v4());
+
+    let mut session = SessionSnapshot {
+        conversation_id: sid.clone(),
+        title: "Phase 4 Freeze E2E".to_string(),
+        summary: String::new(),
+        history: Vec::new(),
+        display_history: Vec::new(),
+        replace_generation: 0,
+        attachment_assets: Vec::new(),
+        provider_native_transcript: Vec::new(),
+        turn_trace_history: Vec::new(),
+        long_term_memory_entries: Vec::new(),
+        memory_write_evidence: Vec::new(),
+        memory_write_hook_trace_records: Vec::new(),
+        history_state_evidence: Vec::new(),
+        history_state_audit_summary: pony_agent_core::agent::session::HistoryStateAuditSummary::default(),
+        run_control_audit_summary: pony_agent_core::agent::session::build_missing_run_control_audit_summary(),
+        turn_count: 0,
+        last_referenced_file: None,
+        updated_at_ms: 0,
+        history_nodes: Vec::new(),
+        history_branches: Vec::new(),
+        history_cursor: Default::default(),
+        resolved_node_id: None,
+        latest_node_id: None,
+        env_info: None,
+        workspace_id: None,
+        last_compacted_trace_turn_id: None,
+    };
+
+    // Turn 0：无长期记忆，建立冻结基线
+    let r0 = builder.retrieve_context_state("hello", &[], None, &session, None, None);
+    let req0 = builder.build_request("main", &provider, &r0, &[]);
+    assert!(!req0.observation.semi_stable_context_text.contains("Long-term memory status: available."));
+
+    // Turn 1：会话中途新增一条长期记忆 -> 历史前 memory 前缀保持逐字节不变，新记忆落尾部 <system-reminder>
+    session.turn_count = 1;
+    session.long_term_memory_entries.push(pony_agent_core::agent::session::LongTermMemoryRecord {
+        kind: "user_preference".to_string(),
+        content: "Always answer in concise Chinese.".to_string(),
+        source: "explicit_user_message".to_string(),
+        updated_at_ms: 100,
+    });
+    let r1 = builder.retrieve_context_state("next step", &[], None, &session, None, None);
+    let req1 = builder.build_request("main", &provider, &r1, &[]);
+    let pre_user_input = |msgs: &[pony_agent_core::agent::provider::ProviderMessage]| {
+        msgs.iter()
+            .take_while(|m| !format!("{:?}", m.role).eq_ignore_ascii_case("user"))
+            .map(|m| m.content.clone())
+            .collect::<Vec<_>>()
+    };
+    let pre_user_native = |msgs: &[serde_json::Value]| {
+        msgs.iter()
+            .take_while(|m| m.get("role").and_then(|v| v.as_str()) != Some("user"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        pre_user_input(&req1.input),
+        pre_user_input(&req0.input),
+        "会话中途新增记忆不得改写历史前 normalized 系统/记忆前缀"
+    );
+    assert_eq!(
+        pre_user_native(&req1.native_messages),
+        pre_user_native(&req0.native_messages),
+        "会话中途新增记忆不得改写历史前 native 系统/记忆前缀"
+    );
+    let tail1 = req1.input.last().map(|m| m.content.as_str()).unwrap_or("");
+    assert!(
+        tail1.contains("[Session Memory Delta]")
+            && tail1.contains("+ [user_preference] Always answer in concise Chinese."),
+        "新增记忆必须通过尾部 volatile <system-reminder> 交付给模型，实际={tail1}"
+    );
+    let native_tail1 = req1
+        .native_messages
+        .last()
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    assert!(
+        native_tail1.contains("[Session Memory Delta]")
+            && native_tail1.contains("+ [user_preference] Always answer in concise Chinese."),
+        "native_messages 尾部同样必须交付新增记忆 delta，实际={native_tail1}"
+    );
+
+    // 发生压缩（last_compacted_trace_turn_id 变更）-> 前缀刷新包含长期记忆，尾部 delta 清空
+    session.turn_count = 2;
+    session.last_compacted_trace_turn_id = Some("turn-compact-1".to_string());
+    let r2 = builder.retrieve_context_state("after compact", &[], None, &session, None, None);
+    let req2 = builder.build_request("main", &provider, &r2, &[]);
+    assert!(req2.observation.semi_stable_context_text.contains("Long-term memory status: available."));
+    let tail2 = req2.input.last().map(|m| m.content.as_str()).unwrap_or("");
+    assert!(!tail2.contains("[Session Memory Delta]"));
 }

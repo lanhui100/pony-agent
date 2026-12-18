@@ -360,3 +360,39 @@ fn phase2_anthropic_request_options_places_single_ephemeral_breakpoint_on_histor
         assert!(blocks2[idx].get("cache_control").is_none());
     }
 }
+
+#[test]
+fn external_mcp_tools_are_permutation_invariant_across_openai_responses_and_anthropic_wire_builders() {
+    let ext_a = vec![
+        ToolDefinition { name: "mcp__zeta__run", description: "z", input_schema: json!({ "type": "object" }) },
+        ToolDefinition { name: "mcp.beta", description: "b", input_schema: json!({ "type": "object" }) },
+        ToolDefinition { name: "mcp__alpha__read", description: "a", input_schema: json!({ "type": "object" }) },
+    ];
+    let ext_b: Vec<ToolDefinition> = ext_a.iter().rev().cloned().collect();
+
+    // 1) External-only (legacy fallback) permutation invariance across all 3 wire builders
+    assert_eq!(openai_tools_payload(&ext_a), openai_tools_payload(&ext_b));
+    assert_eq!(anthropic_tools_payload(&ext_a), anthropic_tools_payload(&ext_b));
+    assert_eq!(
+        responses_api::responses_tools_payload(&ext_a),
+        responses_api::responses_tools_payload(&ext_b)
+    );
+    let oa_ext = openai_tools_payload(&ext_a);
+    let fallback_names: Vec<&str> = oa_ext
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    assert_eq!(fallback_names, vec!["mcp__dot__beta", "mcp__alpha__read", "mcp__zeta__run"]);
+
+    // 2) Mixed builtin + external permutation invariance across all 3 wire builders
+    let mut mixed_a = pony_protocol::tool_contract::builtin_tools();
+    mixed_a.extend(ext_a);
+    let mut mixed_b = pony_protocol::tool_contract::builtin_tools();
+    mixed_b.extend(ext_b);
+    assert_eq!(openai_tools_payload(&mixed_a), openai_tools_payload(&mixed_b));
+    assert_eq!(anthropic_tools_payload(&mixed_a), anthropic_tools_payload(&mixed_b));
+    assert_eq!(
+        responses_api::responses_tools_payload(&mixed_a),
+        responses_api::responses_tools_payload(&mixed_b)
+    );
+}

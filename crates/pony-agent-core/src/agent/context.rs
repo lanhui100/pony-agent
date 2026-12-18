@@ -144,6 +144,8 @@ pub struct SessionContext {
     pub last_referenced_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_info: Option<EnvironmentInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_compacted_trace_turn_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -501,12 +503,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     let content = if retrieved.turn_context.harness_mode.is_minimal() {
         crate::agent::minimal_mode::build_minimal_turn_prompt_content(provider, retrieved, image_note.as_deref(), retrieved.turn_context.meter_line.as_deref())
     } else {
-        let base_semistable_context = provider_semistable_context_note(
-            graph_name,
-            provider,
-            retrieved,
-            capability_snapshot.map(|snap| &snap.active_primitives),
-        );
+        let base_semistable_context = provider_semistable_context_note(graph_name, provider, retrieved, capability_snapshot.map(|snap| &snap.active_primitives));
         let base_texts = if let Some(snap) = capability_snapshot {
             let mut texts = vec![snap.rendered_base_prompt.to_string()];
             if let Some(team) = snap.rendered_team_policy.as_ref() {
@@ -521,13 +518,17 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
                 }
                 texts
         };
+        let (frozen_pool, frozen_memory, combined_delta) = crate::agent::session_prefix_freeze::freeze_prompt_memory_and_pool(
+            &retrieved.session_context, crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(),
+            build_memory_messages(retrieved).into_iter().map(|m| m.content).collect(), &retrieved.long_term_memory.entries, base_semistable_context.delta_notice.as_deref(),
+        );
         TurnPromptContent {
             base: base_texts,
             domain_profile: build_domain_profile_messages(provider, infer_domain_profile_prompt(graph_name, &retrieved.turn_context)).into_iter().map(|m| m.content).collect(),
             semistable: vec![base_semistable_context.note.clone()],
-            memory: build_memory_messages(retrieved).into_iter().map(|m| m.content).collect(),
-            volatile: volatile_context_notes(retrieved, planner_skills, image_note.as_deref(), base_semistable_context.delta_notice.as_deref()),
-        }.with_delegation_pool(crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context())
+            memory: frozen_memory,
+            volatile: volatile_context_notes(retrieved, planner_skills, image_note.as_deref(), combined_delta.as_deref()),
+        }.with_delegation_pool(frozen_pool)
     };
     let instruction_scope_sources = applicable_instruction_sources(retrieved);
     let raw_history = retrieved
@@ -786,6 +787,7 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
                 turn_count: query.session.turn_count,
                 last_referenced_file: query.session.last_referenced_file.clone(),
                 env_info: query.session.env_info.clone(),
+                last_compacted_trace_turn_id: query.session.last_compacted_trace_turn_id.clone(),
             },
             run_state: build_run_state(query.run, query.checkpoint),
             long_term_memory: build_long_term_memory(&query.session.long_term_memory_entries),
@@ -1884,6 +1886,7 @@ mod tests {
             Vec::new(),
             Some("artifacts/diagram.png"),
         );
+        session.conversation_id = format!("session-mem-{}", uuid::Uuid::new_v4());
         session.long_term_memory_entries = vec![LongTermMemoryRecord {
             kind: "user_preference".to_string(),
             content: "Reply in Chinese.".to_string(),
@@ -2094,6 +2097,7 @@ mod tests {
             },
         );
         let mut session = session_snapshot(Vec::new(), Vec::new(), None);
+        session.conversation_id = format!("session-mem-{}", uuid::Uuid::new_v4());
         session.long_term_memory_entries = vec![LongTermMemoryRecord {
             kind: "user_preference".to_string(),
             content: "Reply in Chinese.".to_string(),

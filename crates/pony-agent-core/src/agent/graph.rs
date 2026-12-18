@@ -1522,6 +1522,7 @@ mod tests {
                 turn_count: 1,
                 last_referenced_file: None,
                 env_info: None,
+                last_compacted_trace_turn_id: None,
             },
             run_state: RunState {
                 run_id: Some("run-1".to_string()),
