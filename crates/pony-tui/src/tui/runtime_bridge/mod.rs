@@ -45,9 +45,11 @@ pub use self::turn_sink::{
 };
 pub(crate) use self::turn_sink::{
     TuiTurnSink, TuiTurnSinkGuard, TurnLoopInFlightGuard, handle_approve_command,
-    install_tui_phase_observer, install_tui_retry_observer, panic_payload_message,
-    require_turn_session_id,
+    install_tui_phase_observer_for_session, install_tui_retry_observer_for_session,
+    panic_payload_message, register_tui_subagent_event_observer, require_turn_session_id,
 };
+#[cfg(test)]
+pub(crate) use self::turn_sink::install_tui_retry_observer;
 
 #[cfg(test)]
 pub(crate) use self::bootstrap::{TUI_RUNTIME_LOG_MAX_BYTES, rotate_runtime_log_if_oversized};

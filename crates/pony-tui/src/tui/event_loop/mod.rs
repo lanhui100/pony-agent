@@ -104,6 +104,8 @@ pub(crate) fn tui_event_loop(
     // 多线程环境里 `env::remove_var` 与 libc 读环境变量竞争是 UB（Rust 2024 起直接标 unsafe），
     // 故这里不再触碰进程环境。
     register_tui_settlement_signal(tx.clone());
+    let _subagent_observer_guard =
+        crate::tui::runtime_bridge::register_tui_subagent_event_observer(tx.clone());
     let tx_events = tx.clone();
     std::thread::spawn(move || {
         loop {
@@ -356,7 +358,13 @@ pub(crate) fn tui_event_loop(
         }
         match ctx.rx.recv_timeout(Duration::from_millis(poll_ms)) {
             Ok(event) => {
-                ctx.dirty = true;
+                let is_bg_stream = matches!(
+                    &event,
+                    UiEvent::SessionStream { session_id, .. } if session_id != &ctx.state.session_id
+                );
+                if !is_bg_stream {
+                    ctx.dirty = true;
+                }
                 match event {
                 UiEvent::SettlementReady { session_id } => handle_settlement_ready_event(&mut ctx, &session_id),
                 UiEvent::Resized => {

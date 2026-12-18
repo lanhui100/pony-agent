@@ -11,7 +11,8 @@ use crate::tui::{
     TuiTurnSink, TuiTurnSinkGuard, UiEvent, apply_archive_plan, apply_harness_mode_switch, apply_plan_mode_switch,
     apply_queue_feedback, archive_command_arg, build_turn_input, close_pending_request_overlay,
     first_round_stop_reason, gateway_display, goal_command, handle_approve_command, input_is_alias,
-    install_tui_phase_observer, install_tui_retry_observer, is_agent_roster_command,
+    install_tui_phase_observer_for_session, install_tui_retry_observer_for_session,
+    is_agent_roster_command,
     match_command_token, model_items_for_provider, new_session_id, now_epoch_ms,
     open_or_toggle_task_center_tab, return_to_main_session, panic_payload_message, parse_command_input,
     mode_command_arg, perform_update_check, persist_tui_preferences, plan_command_arg, projection, protocol_label,
@@ -550,7 +551,8 @@ if !input.is_empty() {
         turn_id: turn_id_str.clone(),
         user_message: input.clone(),
     });
-    let sink = Arc::new(TuiTurnSink::new(ctx.tx.clone()));
+    let active_sid = ctx.state.session_id.clone();
+    let sink = Arc::new(TuiTurnSink::for_session(ctx.tx.clone(), active_sid.clone()));
     let turn_sink_guard =
         TuiTurnSinkGuard::new(&ctx.control_plane, &turn_id_str, Arc::clone(&sink));
     let turn_control_plane = Arc::clone(&ctx.control_plane);
@@ -587,16 +589,20 @@ if !input.is_empty() {
     // `catch_unwind` 内执行，panic 时补发 `StreamFailed` 终态，
     // 杜绝 `is_streaming` 永真导致输入/排队派发永久失效。
     let tx_turn = ctx.tx.clone();
+    let sid_for_thread = active_sid;
     let turn_thread = std::thread::spawn(move || {
-      // 2026-11-14：本线程就是 provider 调用所在线程（库内同步执行），
-      // 故在此安装重试观察者 ⇒ 真实重试进度直达状态行。守卫随线程体
-      // drop，摘除观察者，不给后续线程留悬挂回调。
-      let _retry_observer = install_tui_retry_observer(tx_turn.clone());
-      // B198：阶段观察者与重试观察者成对安装（同一轮次线程）。
-      let _phase_observer = install_tui_phase_observer(tx_turn.clone());
+      let _retry_observer = install_tui_retry_observer_for_session(
+          tx_turn.clone(),
+          Some(sid_for_thread.clone()),
+      );
+      let _phase_observer = install_tui_phase_observer_for_session(
+          tx_turn.clone(),
+          Some(sid_for_thread.clone()),
+      );
       // 会话缺失的可见上报需要 sender；克隆一份，避免内层 move 闭包
       // 抢走 outer 的 `tx_turn`（panic 兜底还要用它）。
       let tx_session_fail = tx_turn.clone();
+      let sid_for_session_fail = sid_for_thread.clone();
       let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
         // 首轮 guard 在主事件分支创建并 move 到这里；本轮调用返回即回收，
@@ -607,7 +613,8 @@ if !input.is_empty() {
         let session_id = match require_turn_session_id(&turn_input) {
             Ok(session_id) => session_id,
             Err(reason) => {
-                let _ = tx_session_fail.send(UiEvent::StreamFailed(reason));
+                let _ = tx_session_fail
+                    .send(UiEvent::for_session(sid_for_session_fail, UiEvent::StreamFailed(reason)));
                 return;
             }
         };
@@ -677,10 +684,13 @@ if !input.is_empty() {
       }));
       if let Err(payload) = outcome {
           // panic 也是「终态」：必须让事件循环退出流式态（C11）。
-          let _ = tx_turn.send(UiEvent::StreamFailed(format!(
-              "轮次线程 panic: {}",
-              panic_payload_message(payload.as_ref())
-          )));
+          let _ = tx_turn.send(UiEvent::for_session(
+              sid_for_thread,
+              UiEvent::StreamFailed(format!(
+                  "轮次线程 panic: {}",
+                  panic_payload_message(payload.as_ref())
+              )),
+          ));
       }
     });
     // MutexGuard 必须在 turn_thread 移入前释放：临时量绑定后显式 drop。

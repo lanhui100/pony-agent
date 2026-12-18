@@ -76,32 +76,127 @@ impl ProviderSelectionResolver for DynamicProviderResolver {
     }
 }
 
+const SINK_TRACKING_MAX_ENTRIES: usize = 2048;
+
+/// 有界 FIFO 去重集合：超限时仅淘汰最旧单条，避免整表 `clear()` 导致热条目去重失效。
+#[derive(Debug)]
+pub(crate) struct BoundedDedupSet {
+    set: std::collections::HashSet<String>,
+    order: std::collections::VecDeque<String>,
+    max_entries: usize,
+}
+
+impl BoundedDedupSet {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            set: std::collections::HashSet::new(),
+            order: std::collections::VecDeque::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        self.set.contains(key)
+    }
+
+    fn insert(&mut self, key: String) -> bool {
+        if self.set.contains(&key) {
+            return false;
+        }
+        if self.order.len() >= self.max_entries {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.set.insert(key)
+    }
+}
+
 pub(crate) struct TuiTurnSink {
     pub(crate) tx: Sender<UiEvent>,
+    /// 缺省会话 id（生产轮次 sink 显式绑定，测试用 `TuiTurnSink::new` 为 `None`）。
+    pub(crate) default_session_id: Option<String>,
+    /// 是否强制要求 `payload.session_id` 非空（用于全局 `SubagentEventObserver`，fail-closed 防串台）。
+    pub(crate) require_payload_session_id: bool,
     /// B116：已计入「请求表面」估算的工具活动 id。
     ///
     /// 同一工具的完成态可能经多条事件名（`turn:tool` 完成相位 / 旧 `turn:tool_result`）
-    /// 抵达；按活动 id 去重，保证**每次真实工具往返只计一次**追加。
-    pub(crate) surface_counted: std::sync::Mutex<std::collections::HashSet<String>>,
-    /// 按 `turn_id` 作用域隔离的终态封口集合：收到 `turn:cancelled` / `turn:completed` / `turn:failed`
-    /// 后封口该 `turn_id`，丢弃同一轮后续迟到的 `turn:delta` 与工具事件，同时不误杀 goal 续轮的新 `turn_id`。
-    pub(crate) sealed_turn_ids: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// 抵达；按 `(session_id, activity_id)` 去重，保证**每次真实工具往返只计一次**追加。
+    pub(crate) surface_counted: std::sync::Mutex<BoundedDedupSet>,
+    /// 按 `(session_id, turn_id)` 作用域隔离的终态封口集合：收到 `turn:cancelled` / `turn:completed` / `turn:failed`
+    /// 后封口该轮，丢弃同一轮后续迟到的 `turn:delta` 与工具事件，同时不误杀其他会话或 goal 续轮的新 `turn_id`。
+    pub(crate) sealed_turn_ids: std::sync::Mutex<BoundedDedupSet>,
 }
 
 impl TuiTurnSink {
+    #[cfg(test)]
     pub(crate) fn new(tx: Sender<UiEvent>) -> Self {
         Self {
             tx,
-            surface_counted: std::sync::Mutex::new(std::collections::HashSet::new()),
-            sealed_turn_ids: std::sync::Mutex::new(std::collections::HashSet::new()),
+            default_session_id: None,
+            require_payload_session_id: false,
+            surface_counted: std::sync::Mutex::new(BoundedDedupSet::new(SINK_TRACKING_MAX_ENTRIES)),
+            sealed_turn_ids: std::sync::Mutex::new(BoundedDedupSet::new(SINK_TRACKING_MAX_ENTRIES)),
         }
+    }
+
+    /// 构造绑定到指定会话的流式 sink（所有外发流式事件自动带 `session_id` 信封）。
+    pub(crate) fn for_session(tx: Sender<UiEvent>, session_id: impl Into<String>) -> Self {
+        let trimmed = session_id.into().trim().to_string();
+        let default_session_id = (!trimmed.is_empty()).then_some(trimmed);
+        Self {
+            tx,
+            default_session_id,
+            require_payload_session_id: false,
+            surface_counted: std::sync::Mutex::new(BoundedDedupSet::new(SINK_TRACKING_MAX_ENTRIES)),
+            sealed_turn_ids: std::sync::Mutex::new(BoundedDedupSet::new(SINK_TRACKING_MAX_ENTRIES)),
+        }
+    }
+
+    /// 构造用于进程级 `SubagentEventObserver` 的多会话镜像 sink（严格要求载荷携带非空 `session_id`）。
+    pub(crate) fn for_subagent_observer(tx: Sender<UiEvent>) -> Self {
+        Self {
+            tx,
+            default_session_id: None,
+            require_payload_session_id: true,
+            surface_counted: std::sync::Mutex::new(BoundedDedupSet::new(SINK_TRACKING_MAX_ENTRIES)),
+            sealed_turn_ids: std::sync::Mutex::new(BoundedDedupSet::new(SINK_TRACKING_MAX_ENTRIES)),
+        }
+    }
+
+    fn resolve_event_session_id<'a>(&'a self, payload: &'a TurnStreamEvent) -> Option<&'a str> {
+        let from_payload = payload
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if self.require_payload_session_id {
+            return from_payload;
+        }
+        from_payload.or(self.default_session_id.as_deref())
+    }
+
+    fn send_ui_event(&self, session_id: Option<&str>, event: UiEvent) {
+        let wrapped = match session_id {
+            Some(sid) if !sid.trim().is_empty() => UiEvent::for_session(sid, event),
+            _ => event,
+        };
+        let _ = self.tx.send(wrapped);
     }
 
     /// B116：把「本次工具往返新追加的请求表面」投递给 UI 投影账本。
     ///
     /// 只认**完成态**（`running` / `planned` 尚无结果，下一跳还没成型）；估算口径统一由
     /// `agent::session::estimate_tool_roundtrip_surface_tokens` 出具，本函数不另算公式。
-    pub(crate) fn note_tool_surface(&self, id: &str, status: &str, arguments: Option<&str>, result: Option<&str>) {
+    pub(crate) fn note_tool_surface(
+        &self,
+        session_id: Option<&str>,
+        id: &str,
+        status: &str,
+        arguments: Option<&str>,
+        result: Option<&str>,
+    ) {
         if status == "running" || status == "planned" {
             return;
         }
@@ -109,50 +204,86 @@ impl TuiTurnSink {
         if tokens == 0 {
             return;
         }
+        let key = match session_id {
+            Some(sid) => format!("{sid}:{id}"),
+            None => id.to_string(),
+        };
         let mut counted = self
             .surface_counted
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !counted.insert(id.to_string()) {
+        if !counted.insert(key) {
             return;
         }
         drop(counted);
-        let _ = self.tx.send(UiEvent::StreamSurfaceAppend(tokens));
+        self.send_ui_event(session_id, UiEvent::StreamSurfaceAppend(tokens));
     }
 }
 
+/// TUI 进程级子代理实时事件观察者 RAII 守卫（退出事件循环时按对象身份安全摘除）。
+pub(crate) struct SubagentEventObserverGuard {
+    observer: pony_agent_core::agent::subagent_runtime::SubagentEventObserver,
+}
+
+impl Drop for SubagentEventObserverGuard {
+    fn drop(&mut self) {
+        let _ = pony_agent_core::agent::subagent_runtime::clear_subagent_event_observer_if_same(
+            &self.observer,
+        );
+    }
+}
+
+/// 将运行中的子智能体/队友流式事件镜像到 TUI 事件通道（对齐桌面端契约 C2）。
+pub(crate) fn register_tui_subagent_event_observer(
+    tx: Sender<UiEvent>,
+) -> SubagentEventObserverGuard {
+    let observer: pony_agent_core::agent::subagent_runtime::SubagentEventObserver =
+        Arc::new(TuiTurnSink::for_subagent_observer(tx));
+    pony_agent_core::agent::subagent_runtime::set_subagent_event_observer(Arc::clone(&observer));
+    SubagentEventObserverGuard { observer }
+}
+
 /// 2026-11-14：「上游重试进度 → 状态行」的**唯一装配点**。
-///
-/// 为什么不是第二条事件通道：provider 重试循环在库层深处，只经
-/// `agent::retry::install_retry_observer` 的线程局部观察者回报进度（一次 provider 调用
-/// 与其内部重试同步在同一线程执行）。本函数把通知转成 `UiEvent::ProviderRetry`，
-/// 走既有 UI 事件通道 —— 不新增线程、不新增通道、不伪造进度。
-///
-/// **必须**在轮次线程内调用（观察者是 thread_local），返回值守卫的生命周期 = 该轮次。
+#[cfg(test)]
 pub(crate) fn install_tui_retry_observer(
     tx: Sender<UiEvent>,
 ) -> pony_agent_core::agent::retry::RetryObserverGuard {
+    install_tui_retry_observer_for_session(tx, None)
+}
+
+/// 会话作用域重试观察者：将 `ProviderRetry` 包裹在 `SessionStream` 信封内，防止切入子会话时串台。
+pub(crate) fn install_tui_retry_observer_for_session(
+    tx: Sender<UiEvent>,
+    session_id: Option<String>,
+) -> pony_agent_core::agent::retry::RetryObserverGuard {
     pony_agent_core::agent::retry::install_retry_observer(Box::new(
         move |notice: &pony_agent_core::agent::retry::RetryNotice| {
-            let _ = tx.send(UiEvent::ProviderRetry {
+            let event = UiEvent::ProviderRetry {
                 attempt: notice.attempt,
                 max_attempts: notice.max_attempts,
-            });
+            };
+            let outbound = match session_id.as_deref() {
+                Some(sid) if !sid.trim().is_empty() => UiEvent::for_session(sid, event),
+                _ => event,
+            };
+            let _ = tx.send(outbound);
         },
     ))
 }
 
-/// B198：「followup 阶段 → 状态行」的**唯一装配点**（与重试观察者同构、同线程）。
-///
-/// 为什么必须成对安装：阶段通道覆盖「断流→首次同步→本地兜底」这些**没有重试计数**的
-/// 静默窗口；重试通道覆盖「已失败且即将重试」。缺任一条，followup 长静默就会出现盲区
-/// （B198 现场：约 190s 无任何阶段文案，用户读成「会话无故停止」）。
-pub(crate) fn install_tui_phase_observer(
+/// 会话作用域阶段观察者：将 `ProviderPhase` 包裹在 `SessionStream` 信封内，防止切入子会话时串台。
+pub(crate) fn install_tui_phase_observer_for_session(
     tx: Sender<UiEvent>,
+    session_id: Option<String>,
 ) -> pony_agent_core::agent::retry::PhaseObserverGuard {
     pony_agent_core::agent::retry::install_phase_observer(Box::new(
         move |phase: &pony_agent_core::agent::retry::ProviderPhase| {
-            let _ = tx.send(UiEvent::ProviderPhase(phase.clone()));
+            let event = UiEvent::ProviderPhase(phase.clone());
+            let outbound = match session_id.as_deref() {
+                Some(sid) if !sid.trim().is_empty() => UiEvent::for_session(sid, event),
+                _ => event,
+            };
+            let _ = tx.send(outbound);
         },
     ))
 }
@@ -253,17 +384,27 @@ impl Drop for TurnLoopInFlightGuard {
 
 impl TurnEventSink for TuiTurnSink {
     fn emit(&self, name: &str, payload: TurnStreamEvent) {
+        let session_id = self.resolve_event_session_id(&payload).map(str::to_string);
+        if self.require_payload_session_id && session_id.is_none() {
+            return;
+        }
+        let sid_ref = session_id.as_deref();
         let is_terminal = matches!(name, "turn:cancelled" | "turn:completed" | "turn:failed");
-        if !payload.turn_id.is_empty() {
+        let trimmed_turn_id = payload.turn_id.trim();
+        if !trimmed_turn_id.is_empty() {
+            let seal_key = match sid_ref {
+                Some(sid) => format!("{sid}:{trimmed_turn_id}"),
+                None => trimmed_turn_id.to_string(),
+            };
             let mut sealed = self
                 .sealed_turn_ids
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if is_terminal {
-                if !sealed.insert(payload.turn_id.clone()) {
+                if !sealed.insert(seal_key) {
                     return;
                 }
-            } else if sealed.contains(&payload.turn_id) {
+            } else if sealed.contains(&seal_key) {
                 return;
             }
         }
@@ -271,44 +412,37 @@ impl TurnEventSink for TuiTurnSink {
         // phase_changed …）都先投递快照，驱动指标行实时更新；`metrics` 为 `None` 时不投递，
         // 旧事件路径（I7）行为逐字不变。此处必须在 `match name` **之前**，否则会漏掉非 usage 事件。
         if let Some(metrics) = payload.metrics.as_ref() {
-            let _ = self.tx.send(UiEvent::StreamMetrics(metrics.clone()));
+            self.send_ui_event(sid_ref, UiEvent::StreamMetrics(metrics.clone()));
         }
         match name {
-            // `turn:trace` 此前被 `_ => {}` 丢弃。这里**只**取「模型调用开始」这一真实时刻
-            // （`turn_flow` 的 `phase=calling_model`），点亮等待响应窗口；
-            // 其余 trace 相位（executing_tool / response_ready …）与正文无关，一律不消费。
             "turn:trace" => {
                 if payload.phase.as_deref() == Some("calling_model") {
-                    let _ = self.tx.send(UiEvent::ModelCallStarted);
+                    self.send_ui_event(sid_ref, UiEvent::ModelCallStarted);
                 }
             }
-            // P0：轮次起点 ⇒ 事件驱动的复位（详见 `UiEvent::TurnStarted`）。
-            // 必须在轮内任何 `metrics` 事件之前投递：`turn:started` 是该轮首个事件。
             "turn:started" => {
-                let _ = self.tx.send(UiEvent::TurnStarted);
+                self.send_ui_event(sid_ref, UiEvent::TurnStarted);
             }
             "turn:subagent_settled" => {
                 if let Some(text) = payload.text.filter(|t| !t.trim().is_empty()) {
-                    let _ = self.tx.send(UiEvent::SubagentSettled(text));
+                    self.send_ui_event(sid_ref, UiEvent::SubagentSettled(text));
                 }
             }
             "turn:delta" => {
-                // 契约 C1（`.dev-team/contract-matrix-thinking-bottom-gap.md`）：取载口径唯一化到
-                // `stream_delta_ui_payload`，正文与思考两条通道都不许丢（thinking 先于正文投递）。
                 let ui = stream_delta_ui_payload(&payload);
                 if let Some(reasoning) = ui.reasoning {
-                    let _ = self.tx.send(UiEvent::StreamReasoning(reasoning));
+                    self.send_ui_event(sid_ref, UiEvent::StreamReasoning(reasoning));
                 }
                 if let Some(text) = ui.text {
-                    let _ = self.tx.send(UiEvent::StreamDelta(text));
+                    self.send_ui_event(sid_ref, UiEvent::StreamDelta(text));
                 }
             }
             "turn:tool" => {
                 if let Some(activities) = &payload.tool_activities {
                     if let Some(act) = activities.last() {
                         let is_running = act.status == "running" || act.status == "planned";
-                        // B116：完成态工具往返把参数/结果追加进下一跳请求表面（按 id 去重）。
                         self.note_tool_surface(
+                            sid_ref,
                             &act.id,
                             &act.status,
                             act.arguments_text.as_deref(),
@@ -337,16 +471,16 @@ impl TurnEventSink for TuiTurnSink {
                             Some(&act.status),
                         );
                         if is_running {
-                            let _ = self.tx.send(UiEvent::StreamToolCall(formatted));
+                            self.send_ui_event(sid_ref, UiEvent::StreamToolCall(formatted));
                         } else {
-                            let _ = self.tx.send(UiEvent::StreamToolResult(formatted));
+                            self.send_ui_event(sid_ref, UiEvent::StreamToolResult(formatted));
                         }
                         return;
                     }
                 }
                 if let Some(text) = payload.text {
                     let formatted = format_tool_display("Tool", None, Some(&text), None);
-                    let _ = self.tx.send(UiEvent::StreamToolCall(formatted));
+                    self.send_ui_event(sid_ref, UiEvent::StreamToolCall(formatted));
                 }
             }
             "turn:tool_call" => {
@@ -358,13 +492,13 @@ impl TurnEventSink for TuiTurnSink {
                             Some(&act.description),
                             Some(&act.status),
                         );
-                        let _ = self.tx.send(UiEvent::StreamToolCall(formatted));
+                        self.send_ui_event(sid_ref, UiEvent::StreamToolCall(formatted));
                         return;
                     }
                 }
                 if let Some(text) = payload.text {
                     let formatted = format_tool_display("Tool", None, Some(&text), None);
-                    let _ = self.tx.send(UiEvent::StreamToolCall(formatted));
+                    self.send_ui_event(sid_ref, UiEvent::StreamToolCall(formatted));
                 }
             }
             "turn:tool_result" => {
@@ -373,8 +507,8 @@ impl TurnEventSink for TuiTurnSink {
                     .as_ref()
                     .and_then(|activities| activities.last())
                 {
-                    // B116：旧结果事件路径同样计入请求表面（helper 按 id 去重，双通道不重复计）。
                     self.note_tool_surface(
+                        sid_ref,
                         &act.id,
                         &act.status,
                         act.arguments_text.as_deref(),
@@ -407,37 +541,37 @@ impl TurnEventSink for TuiTurnSink {
                     );
                 let short_detail = truncate_chars(&detail, 60);
                 let formatted = format_tool_display(&name, display_zh.as_deref(), Some(&short_detail), Some(&status));
-                let _ = self.tx.send(UiEvent::StreamToolResult(formatted));
+                self.send_ui_event(sid_ref, UiEvent::StreamToolResult(formatted));
             }
             "turn:suspended" => {
-                // wave-43：Ask/审批把轮次挂起——主循环据此拉取真实待决请求并打开对话框。
-                // run_id 以控制面快照为准（此处不猜），因此这里只发信号。
-                let _ = self.tx.send(UiEvent::TurnSuspended { run_id: None });
+                self.send_ui_event(sid_ref, UiEvent::TurnSuspended { run_id: None });
             }
             "turn:stop_requested" => {
-                // wave-60 §C2/C9：请求受理事件 ≠ 终态；只驱动「正在停止…」（不置 is_streaming=false）。
-                let _ = self.tx.send(UiEvent::StopRequested {
-                    turn_id: payload.turn_id,
-                });
+                self.send_ui_event(
+                    sid_ref,
+                    UiEvent::StopRequested {
+                        turn_id: payload.turn_id,
+                    },
+                );
             }
             "turn:cancelled" => {
-                // wave-60 §C9：终态由该事件驱动（此前被 `_ => {}` 静默丢弃 → 只能靠本地伪造终态）。
-                let _ = self.tx.send(UiEvent::StopTerminal {
-                    turn_id: payload.turn_id,
-                    stop_reason: payload.stop_reason,
-                });
+                self.send_ui_event(
+                    sid_ref,
+                    UiEvent::StopTerminal {
+                        turn_id: payload.turn_id,
+                        stop_reason: payload.stop_reason,
+                    },
+                );
             }
             "turn:completed" | "turn:output_end" => {
-                // wave-39 R8'（契约 v2）：usage 只由 turn:output_end 发射；turn:completed
-                // 仅收尾，避免同一 persisted token 值在新旧轮交叠时被二次 apply 而永久多算。
                 if let Some(event) = stream_usage_event(name, &payload) {
-                    let _ = self.tx.send(event);
+                    self.send_ui_event(sid_ref, event);
                 }
-                let _ = self.tx.send(UiEvent::StreamCompleted);
+                self.send_ui_event(sid_ref, UiEvent::StreamCompleted);
             }
             "turn:failed" => {
                 let err = payload.error.unwrap_or_else(|| "Unknown error".to_string());
-                let _ = self.tx.send(UiEvent::StreamFailed(err));
+                self.send_ui_event(sid_ref, UiEvent::StreamFailed(err));
             }
             _ => {}
         }
