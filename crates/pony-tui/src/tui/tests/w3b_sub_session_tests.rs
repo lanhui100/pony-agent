@@ -118,16 +118,32 @@ fn roster_command_accepts_agents_and_teams() {
 
 #[test]
 fn badge_render_survives_narrow_terminal() {
-    for width in [1u16, 2, 3, 8, 40, 120] {
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 1))
-            .expect("TestBackend 应可创建");
-        let ctx = context(Some((1, 2)));
-        terminal
-            .draw(|f| {
-                let area = f.area();
-                render_sub_session_badge(f, area, &ctx);
-            })
-            .expect("窄终端徽标渲染不得失败");
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    let mut state = TuiState {
+        session_id: "narrow-sub".to_string(),
+        model: "claude-sonnet-4".to_string(),
+        permission_mode: PermissionMode::WorkspaceWrite,
+        sub_session: Some(context(Some((1, 2)))),
+        ..Default::default()
+    };
+    state.subagent_runs.push(SubagentViewRow {
+        session_id: "narrow-sub".to_string(),
+        description: "Ada".to_string(),
+        status: SubagentRunStatus::WaitingApproval,
+        started_at_ms: 0,
+        finished_at_ms: None,
+        error: None,
+        model: None,
+    });
+    for width in [0usize, 1, 2, 3, 8, 10, 14, 16, 18, 20, 24, 40, 60, 80, 120] {
+        let line = status_bar::status_line(&state, width);
+        let rendered: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(
+            str_width(&rendered) <= width,
+            "width={width} 子会话状态条不得超宽（实测 {}）：{rendered}",
+            str_width(&rendered)
+        );
     }
 }
 
@@ -152,22 +168,140 @@ fn find_row(buf: &ratatui::buffer::Buffer, needle: &str) -> Option<u16> {
 #[test]
 fn badge_row_appears_only_in_sub_session() {
     let mut main_state = TuiState::default();
-    let main = render_ui(&mut main_state, 80, 24);
+    main_state.task_glance.team_open = 2;
+    main_state.task_glance.team_done = 1;
+    main_state.task_glance.team_total = 3;
+    let main = render_ui(&mut main_state, 100, 24);
     assert!(
         find_row(&main, "子智能体").is_none(),
-        "主会话不得出现子会话徽标（也不得留出空行）"
+        "主会话不得出现子会话徽标"
+    );
+    assert_eq!(
+        find_row(&main, "任务1/3"),
+        Some(main.area.height - 1),
+        "主会话底部状态行左槽应正常展示主会话任务摘要"
     );
 
     let mut sub_state = TuiState::default();
+    sub_state.task_glance.team_open = 2;
+    sub_state.task_glance.team_done = 1;
+    sub_state.task_glance.team_total = 3;
     sub_state.sub_session = Some(context(Some((1, 2))));
-    let sub = render_ui(&mut sub_state, 80, 24);
-    let row = find_row(&sub, "子智能体").expect("子会话必须渲染身份徽标");
+    let sub = render_ui(&mut sub_state, 100, 24);
+    let row = find_row(&sub, "子智能体").expect("子会话必须在底部状态行左槽渲染身份信息");
     assert_eq!(
         row,
-        sub.area.height - 2,
-        "徽标必须紧贴状态行上方（输入区正下方 1 行）"
+        sub.area.height - 1,
+        "子会话状态与快捷键必须合并进底部状态行（不再在输入框下方堆叠额外一行）"
     );
-    assert!(find_row(&sub, "◆").is_some(), "徽标必须有 `◆ ` 标记");
+    assert!(find_row(&sub, "»").is_some(), "子会话状态行必须有 `»` 标记");
+    let chevron_col = (0..sub.area.width)
+        .find(|&x| sub[(x, row)].symbol() == "»")
+        .expect("子会话状态行应包含 `»` 符号单元格");
+    assert_eq!(
+        sub[(chevron_col, row)].bg,
+        theme::SUB_PILL_BG,
+        "子会话底栏前缀应带有低饱和胶囊底色"
+    );
+    assert!(
+        find_row(&sub, "Ctrl+↑").is_some(),
+        "子会话状态行必须包含返回主会话快捷键提醒"
+    );
+    assert!(
+        find_row(&sub, "任务1/3").is_none(),
+        "进入子会话后底部左侧不得再堆叠或残留主会话任务摘要"
+    );
+}
+
+#[test]
+fn sub_session_status_bar_shows_live_status_and_progressive_shortcuts() {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    let mut state = TuiState {
+        session_id: "sub-sess-1".to_string(),
+        model: "mock-model".to_string(),
+        permission_mode: PermissionMode::WorkspaceWrite,
+        ..Default::default()
+    };
+    state.task_glance.team_open = 2;
+    state.task_glance.team_total = 3;
+    state.sub_session = Some(context(Some((1, 2))));
+    state.subagent_runs.push(SubagentViewRow {
+        session_id: "sub-sess-1".to_string(),
+        description: "Ada".to_string(),
+        status: SubagentRunStatus::Running,
+        started_at_ms: 0,
+        finished_at_ms: None,
+        error: None,
+        model: None,
+    });
+
+    for (status, expected, expected_bg) in [
+        (SubagentRunStatus::Running, "运行中", theme::SUB_PILL_BG),
+        (SubagentRunStatus::WaitingApproval, "待审批", theme::SUB_PILL_WARN_BG),
+        (SubagentRunStatus::Failed, "失败", theme::SUB_PILL_DANGER_BG),
+        (SubagentRunStatus::Completed, "已完成", theme::SURFACE_SEL),
+    ] {
+        state.subagent_runs[0].status = status;
+        let line = status_bar::status_line(&state, 120);
+        let pill_span = line
+            .spans
+            .iter()
+            .find(|span| span.content.contains("» 子智能体"))
+            .expect("子会话状态栏必须渲染 `» 子智能体` 胶囊");
+        assert_eq!(
+            pill_span.style.bg,
+            Some(expected_bg),
+            "状态 {expected} 应使用对应的低饱和胶囊底色"
+        );
+        let rendered: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(
+            rendered.contains(" » 子智能体  Ada（executor） 1/2")
+                && rendered.contains(expected)
+                && rendered.contains("Ctrl+↑ 返回主会话 · Ctrl+←/→ 切换"),
+            "120 列应完整展示子会话胶囊、身份、状态({expected})与快捷键：{rendered}"
+        );
+        assert!(
+            !rendered.contains("任务 0/3"),
+            "子会话状态行不得混入主会话任务摘要：{rendered}"
+        );
+    }
+
+    // 中等宽度（80 列）：先压缩权限与快捷键为紧凑档，仍保留子会话身份、状态、快捷键与模型。
+    state.subagent_runs[0].status = SubagentRunStatus::Running;
+    let mid = status_bar::status_line(&state, 80);
+    let mid_text: String = mid.spans.iter().map(|span| span.content.as_ref()).collect();
+    assert!(
+        mid_text.contains("» 子智能体") && mid_text.contains("Ada（executor） 1/2")
+            && mid_text.contains("运行中")
+            && mid_text.contains("Ctrl+↑")
+            && mid_text.contains("mock-model"),
+        "80 列应渐进压缩快捷键并同时保留身份、状态与模型：{mid_text}"
+    );
+    assert!(str_width(&mid_text) <= 80);
+
+    // 队友会话（不在 subagent_runs 中）流式期间显示「运行中」，空闲时不附加冗余状态词。
+    state.subagent_runs.clear();
+    state.is_streaming = true;
+    let teammate_running: String = status_bar::status_line(&state, 120)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        teammate_running.contains("运行中"),
+        "队友会话流式期间应展示运行中状态：{teammate_running}"
+    );
+    state.is_streaming = false;
+    let teammate_idle: String = status_bar::status_line(&state, 120)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert!(
+        teammate_idle.contains(" » 子智能体  Ada（executor） 1/2 · Ctrl+↑ 返回主会话"),
+        "队友空闲态应展示身份与快捷键提醒：{teammate_idle}"
+    );
 }
 
 /// 任务看板只展示状态符号与标题：内部 uuid 不得上屏，状态不用 `[x]` 方括号形态。
@@ -298,4 +432,227 @@ fn tasks_tab_and_board_hide_resolved_or_completed_blockers() {
     assert!(!row_has_blocker(y_t2), "TaskBoard 已完成任务不得显示阻塞计数");
     assert!(!row_has_blocker(y_t3), "TaskBoard 已解锁任务不得显示阻塞计数");
     assert!(row_has_blocker(y_t4), "TaskBoard 仍被阻塞任务必须显示阻塞计数");
+}
+
+#[test]
+fn sub_session_status_bar_preserves_middle_notice_and_queue_before_dropping() {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    let mut state = TuiState {
+        session_id: "sub-sess-notice".to_string(),
+        model: "gemini-3.8-flash".to_string(),
+        permission_mode: PermissionMode::WorkspaceWrite,
+        sub_session: Some(context(Some((1, 2)))),
+        ..Default::default()
+    };
+    state.subagent_runs.push(SubagentViewRow {
+        session_id: "sub-sess-notice".to_string(),
+        description: "Ada".to_string(),
+        status: SubagentRunStatus::Running,
+        started_at_ms: 0,
+        finished_at_ms: None,
+        error: None,
+        model: None,
+    });
+    state.set_status_notice("只有一个子智能体会话，无法切换");
+
+    let line = status_bar::status_line(&state, 120);
+    let rendered: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(
+        rendered.contains("只有一个子智能体会话，无法切换"),
+        "120 列下中槽瞬时提示必须保留（先压缩静态快捷键而非吞掉提示）：{rendered}"
+    );
+    assert!(
+        rendered.contains("» 子智能体") && rendered.contains("运行中"),
+        "保留中槽提示的同时仍应保留子会话胶囊与实时状态：{rendered}"
+    );
+    assert!(str_width(&rendered) <= 120);
+
+    // 排队计数在子会话流式期也必须可见
+    state.status_notice = None;
+    state.is_streaming = true;
+    state.queued_user_messages.push("next".to_string());
+    let q_line = status_bar::status_line(&state, 120);
+    let q_text: String = q_line.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(
+        q_text.contains("排队 1 条") && q_text.contains("» 子智能体"),
+        "子会话 120 列下排队计数必须可见：{q_text}"
+    );
+    assert!(str_width(&q_text) <= 120);
+}
+
+#[test]
+fn sub_session_long_name_preserves_status_tag_and_return_shortcut() {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    let mut state = TuiState {
+        session_id: "sub-sess-long".to_string(),
+        model: "claude-sonnet-4".to_string(),
+        permission_mode: PermissionMode::WorkspaceWrite,
+        sub_session: Some(SubSessionContext {
+        target: "sub-1".to_string(),
+        name: "分析 crates/pony-tui 状态条宽度预算与窄屏溢出问题 · Ctrl+fake".to_string(),
+        role: "subagent".to_string(),
+        position: Some((1, 2)),
+        showing_placeholder: false,
+        }),
+        ..Default::default()
+    };
+    state.subagent_runs.push(SubagentViewRow {
+        session_id: "sub-sess-long".to_string(),
+        description: "long".to_string(),
+        status: SubagentRunStatus::WaitingApproval,
+        started_at_ms: 0,
+        finished_at_ms: None,
+        error: None,
+        model: None,
+    });
+
+    for width in [80usize, 100, 120] {
+        let line = status_bar::status_line(&state, width);
+        let rendered: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            rendered.contains("» 子智能体")
+                && rendered.contains("待审批")
+                && rendered.contains("Ctrl+↑"),
+            "width={width} 超长名称应仅截断名称段，必须保留胶囊、待审批状态与 Ctrl+↑：{rendered}"
+        );
+        assert!(str_width(&rendered) <= width);
+    }
+}
+
+#[test]
+fn sub_session_narrow_pill_never_shears_bg_and_handles_followup_and_teammate_status() {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    // 1. 20..34 列窄屏：胶囊不被劈成有底色+无底色省略号，总宽严格不超限
+    let mut state = TuiState {
+        model: "claude-sonnet-4".to_string(),
+        permission_mode: PermissionMode::WorkspaceWrite,
+        sub_session: Some(context(Some((1, 2)))),
+        ..Default::default()
+    };
+    for width in 20usize..=34 {
+        let line = status_bar::status_line(&state, width);
+        let rendered: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(str_width(&rendered) <= width, "width={width} 超宽：{rendered}");
+        // 若渲染了胶囊，则必须保持完整 ` » 子智能体 `（不得把右缘劈裂成无底色 `…`）
+        if rendered.contains("»") {
+            assert!(
+                rendered.contains(" » 子智能体 "),
+                "width={width} 胶囊必须完整不被劈裂：{rendered:?}"
+            );
+        }
+    }
+
+    // 2. 已完成/失败子智能体收到追问流式输出时，优先显示「运行中」而非陈旧终态
+    state.session_id = "sub-followup".to_string();
+    state.subagent_runs.push(SubagentViewRow {
+        session_id: "sub-followup".to_string(),
+        description: "Ada".to_string(),
+        status: SubagentRunStatus::Completed,
+        started_at_ms: 0,
+        finished_at_ms: Some(10),
+        error: None,
+        model: None,
+    });
+    state.is_streaming = true;
+    let followup: String = status_bar::status_line(&state, 120)
+        .spans
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(
+        followup.contains("运行中") && !followup.contains("已完成"),
+        "已完成子智能体追问流式期间应显示运行中：{followup}"
+    );
+
+    // 3. 队友关闭抽屉后，通过 task_glance 同步的失败/中断/运行/未知态及 target 校验
+    state.subagent_runs.clear();
+    state.is_streaming = false;
+    state.turn_in_flight = false;
+    let target = state.sub_session.as_ref().unwrap().target.clone();
+
+    // target 不匹配时不得误读陈旧队友快照
+    state.task_glance.active_teammate_target = Some("other-teammate".to_string());
+    state.task_glance.active_teammate_status = Some("failed".to_string());
+    let mismatch_text: String = status_bar::status_line(&state, 120)
+        .spans
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(
+        !mismatch_text.contains("失败"),
+        "target 不匹配时不得复用旧队友失败状态：{mismatch_text}"
+    );
+
+    // target 匹配时准确反映 failed / interrupted / driving / unknown
+    state.task_glance.active_teammate_target = Some(target);
+    let failed_tm = status_bar::status_line(&state, 120);
+    let failed_text: String = failed_tm.spans.iter().map(|s| s.content.as_ref()).collect();
+    let failed_pill = failed_tm
+        .spans
+        .iter()
+        .find(|s| s.content.contains("» 子智能体"))
+        .expect("应含胶囊");
+    assert!(failed_text.contains("失败"), "失败队友应显示失败标签：{failed_text}");
+    assert_eq!(failed_pill.style.bg, Some(theme::SUB_PILL_DANGER_BG));
+
+    state.task_glance.active_teammate_status = Some("interrupted".to_string());
+    let interrupted_tm = status_bar::status_line(&state, 120);
+    let interrupted_text: String = interrupted_tm.spans.iter().map(|s| s.content.as_ref()).collect();
+    let interrupted_pill = interrupted_tm
+        .spans
+        .iter()
+        .find(|s| s.content.contains("» 子智能体"))
+        .expect("应含胶囊");
+    assert!(
+        interrupted_text.contains("已中断"),
+        "中断队友应显示已中断标签：{interrupted_text}"
+    );
+    assert_eq!(interrupted_pill.style.bg, Some(theme::SUB_PILL_WARN_BG));
+
+    state.task_glance.active_teammate_status = Some("idle".to_string());
+    state.task_glance.active_teammate_driving = true;
+    let driving_text: String = status_bar::status_line(&state, 120)
+        .spans
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(driving_text.contains("运行中"), "后台 driving 队友应显示运行中：{driving_text}");
+
+    state.task_glance.active_teammate_status = Some("mystery_state".to_string());
+    state.task_glance.active_teammate_driving = false;
+    let unknown_tm = status_bar::status_line(&state, 120);
+    let unknown_text: String = unknown_tm.spans.iter().map(|s| s.content.as_ref()).collect();
+    let unknown_pill = unknown_tm
+        .spans
+        .iter()
+        .find(|s| s.content.contains("» 子智能体"))
+        .expect("应含胶囊");
+    assert!(
+        !unknown_text.contains("失败")
+            && !unknown_text.contains("已中断")
+            && !unknown_text.contains("运行中"),
+        "未知队友状态应安全降级为无状态标签：{unknown_text}"
+    );
+    assert_eq!(unknown_pill.style.bg, Some(theme::SUB_PILL_BG));
+
+    // 4. sub_session_detail_text 去重与空字段安全边界
+    let dedup_ctx = SubSessionContext {
+        target: "sub-dedup".to_string(),
+        name: "子智能体".to_string(),
+        role: "subagent".to_string(),
+        position: Some((1, 2)),
+        showing_placeholder: false,
+    };
+    assert_eq!(sub_session_detail_text(&dedup_ctx), "（subagent） 1/2");
+    let empty_ctx = SubSessionContext {
+        target: "sub-empty".to_string(),
+        name: String::new(),
+        role: String::new(),
+        position: None,
+        showing_placeholder: false,
+    };
+    assert_eq!(sub_session_detail_text(&empty_ctx), "（）");
 }

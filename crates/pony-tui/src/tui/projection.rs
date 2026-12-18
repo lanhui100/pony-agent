@@ -347,15 +347,31 @@ pub fn step_sub_session_target<'a>(
     }
 }
 
-/// W3b：子会话身份徽标文案（**唯一真值**；渲染层只负责样式与截断）。
-pub fn sub_session_badge_text(context: &SubSessionContext) -> String {
+/// 子会话身份详情段（**唯一真值**；底栏左槽胶囊与纯文本徽标摘要共享此投影）。
+///
+/// 当子智能体无自定义描述而回退 `name == "子智能体"` 且 `role == "subagent"` 时省略重复名称，
+/// 避免拼出 `» 子智能体  子智能体（subagent）`。
+#[must_use]
+pub fn sub_session_detail_text(context: &SubSessionContext) -> String {
     let seq = match context.position {
         Some((index, total)) => format!(" {index}/{total}"),
         None => String::new(),
     };
+    if context.name.trim() == "子智能体" && context.role == "subagent" {
+        format!("（{}）{}", context.role, seq)
+    } else {
+        format!("{}（{}）{}", context.name, context.role, seq)
+    }
+}
+
+/// W3b：子会话身份纯文本摘要投影（复用 [`sub_session_detail_text`]）。
+///
+/// 实际 TUI 底栏左槽由 `status_bar::sub_session_status_spans` 渲染语义底色胶囊、
+/// 实时状态标签与自适应快捷键档位；本函数保留作为纯文本投影契约。
+pub fn sub_session_badge_text(context: &SubSessionContext) -> String {
     format!(
-        "子智能体 · {}（{}）{} · Ctrl+↑ 返回主会话 · Ctrl+←/→ 切换",
-        context.name, context.role, seq
+        "子智能体 · {} · Ctrl+↑ 返回主会话 · Ctrl+←/→ 切换",
+        sub_session_detail_text(context)
     )
 }
 
