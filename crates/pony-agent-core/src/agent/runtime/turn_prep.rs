@@ -71,6 +71,42 @@ fn explicit_allows_mid_turn_rebind(
     turn_start_selection != Some(selection)
 }
 
+/// 精准提取本轮运行时生成的尾部 `<system-reminder>`（最多 1 条），避免用户正文恰巧以
+/// `<system-reminder>` 开头时被误吞；并覆盖 Turn 1 `FullReplay` 切入 native 工具流的首轮。
+fn extract_initial_runtime_reminder_tail(
+    planning_request: &ProviderRequest,
+    provider: &ProviderManager,
+    user_message: &str,
+) -> Vec<Value> {
+    let is_wrapped_reminder = |text: &str| {
+        let trimmed = text.trim();
+        crate::agent::turn_prompt_content::is_system_reminder_message(trimmed)
+            && trimmed.ends_with(crate::agent::turn_prompt_content::SYSTEM_REMINDER_CLOSE)
+            && text != user_message
+    };
+    if let Some(last) = planning_request.native_messages.last() {
+        if last.get("role").and_then(Value::as_str) == Some("user")
+            && last
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(is_wrapped_reminder)
+        {
+            return vec![last.clone()];
+        }
+        return Vec::new();
+    }
+    if provider.persists_native_tool_transcript() {
+        if let Some(last) = planning_request.input.last() {
+            if matches!(last.role, crate::agent::provider::ProviderRole::Developer)
+                && is_wrapped_reminder(&last.content)
+            {
+                return vec![json!({ "role": "user", "content": last.content })];
+            }
+        }
+    }
+    Vec::new()
+}
+
 /// hop 边界换绑的入参打包（参数太多，逐个传会淹没调用点）。
 pub(crate) struct HopBoundaryCtx<'a, S: TurnEventSink> {
     pub runtime: &'a AgentRuntime,
@@ -319,6 +355,8 @@ impl AgentRuntime {
             &planner_skills,
             Some(&capability_snapshot),
         );
+        let mut post_user_native_tail =
+            extract_initial_runtime_reminder_tail(&planning_request, &provider, &user_message);
         // B144：工具面含跨 turn 可变来源时记账（幂等；只观测，不改请求内容）。
         planning_request
             .observation
@@ -368,6 +406,12 @@ impl AgentRuntime {
                     &mut planning_request,
                     &assembly.text,
                 );
+                if provider.persists_native_tool_transcript() {
+                    post_user_native_tail.push(json!({
+                        "role": "user",
+                        "content": assembly.text,
+                    }));
+                }
             }
             skill_miss = gesture.miss;
         }
@@ -387,6 +431,7 @@ impl AgentRuntime {
             harness_mode,
             turn_start_selection,
             surface_replace_generation: session.replace_generation,
+            post_user_native_tail,
         })
     }
 
@@ -1664,9 +1709,7 @@ fn inject_ask_resume_into_planning_request(
     let insert_at = request
         .native_messages
         .iter()
-        .rposition(|message| {
-            is_native_user_message(message) && !is_native_system_reminder_message(message)
-        })
+        .rposition(pony_protocol::tool_pruner::is_real_native_user_message)
         .unwrap_or(request.native_messages.len());
     request
         .native_messages
@@ -1703,17 +1746,6 @@ fn unique_ask_resume_call_id(base: &str, native_messages: &[Value]) -> String {
         }
     }
     unreachable!("bounded suffix space cannot be exhausted")
-}
-
-fn is_native_user_message(message: &Value) -> bool {
-    message.get("role").and_then(Value::as_str) == Some("user")
-}
-
-fn is_native_system_reminder_message(message: &Value) -> bool {
-    message
-        .get("content")
-        .and_then(Value::as_str)
-        .is_some_and(crate::agent::turn_prompt_content::is_system_reminder_message)
 }
 
 fn execution_policy_allows_tool(

@@ -269,7 +269,7 @@ fn transcript_tail_tokens_for_turns(transcript: &[Value], keep_user_turns: usize
     let mut seen = 0usize;
     let mut start = 0usize;
     for (index, message) in transcript.iter().enumerate().rev() {
-        if message.get("role").and_then(Value::as_str) == Some("user") {
+        if crate::tool_pruner::is_real_native_user_message(message) {
             seen += 1;
             if seen == keep_user_turns {
                 start = index;
@@ -339,7 +339,7 @@ pub fn compact_native_transcript(transcript: &[Value], keep_user_turns: usize) -
     let mut seen = 0usize;
     let mut start = 0usize;
     for (index, message) in transcript.iter().enumerate().rev() {
-        if message.get("role").and_then(Value::as_str) == Some("user") {
+        if crate::tool_pruner::is_real_native_user_message(message) {
             seen += 1;
             if seen == keep_user_turns {
                 start = index;
@@ -405,7 +405,7 @@ pub fn compressible_native_transcript(transcript: &[Value], keep_user_turns: usi
     let mut seen = 0usize;
     let mut start = 0usize;
     for (index, message) in transcript.iter().enumerate().rev() {
-        if message.get("role").and_then(Value::as_str) == Some("user") {
+        if crate::tool_pruner::is_real_native_user_message(message) {
             seen += 1;
             if seen == keep_user_turns {
                 start = index;
@@ -559,7 +559,7 @@ pub fn trim_native_transcript_to_token_budget(transcript: &[Value], max_tokens: 
 
     let anchor_idx = working
         .iter()
-        .rposition(|msg| msg.get("role").and_then(Value::as_str) == Some("user"));
+        .rposition(crate::tool_pruner::is_real_native_user_message);
     let existing_summary = match anchor_idx {
         Some(idx) if idx > 0 && is_session_summary_message(&working[0]) => Some(working[0].clone()),
         _ => None,

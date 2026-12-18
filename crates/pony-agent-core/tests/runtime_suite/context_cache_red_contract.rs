@@ -63,6 +63,7 @@ fn test_prefix_mutation_reasons_real_collection() {
         turn_count: 101,
         last_referenced_file: None,
         env_info: None,
+        last_compacted_trace_turn_id: None,
     };
     let retrieved = RetrievedContextState {
         turn_context: TurnContext {
@@ -308,7 +309,6 @@ fn prompt_cache_persisted_tail_reminder_preserves_full_turn1_prefix() {
 /// 工具输出长度处于 `8,193..=12,000` 区间时，轮内发送与跨轮 `prune_native_messages_in_place`
 /// 回放形态必须一致；Wave 1 统一 `PROVIDER_FOLLOWUP` 与 `TRANSCRIPT` 预算后去掉 `#[ignore]` 转绿。
 #[test]
-#[ignore = "Wave 1 red baseline: unify PruneBudget::PROVIDER_FOLLOWUP and PruneBudget::TRANSCRIPT"]
 fn red_wave1_tool_result_over_8192_stays_stable_between_followup_and_transcript_prune() {
     use pony_protocol::tool_pruner::{prune_native_messages_in_place, split_head_tail, PruneBudget};
     use serde_json::json;
@@ -332,11 +332,9 @@ fn red_wave1_tool_result_over_8192_stays_stable_between_followup_and_transcript_
     );
 }
 
-/// Wave 3 正向红基线（`#[ignore]`，不锁死缺陷）：
-/// 同工作区下不同 `session_id` 的请求在 `User_1` 之前必须共享完整系统前缀；
-/// Wave 3 将 `Session label` 移出 `semistable` 头部后去掉 `#[ignore]` 转绿。
+/// Wave 3 跨会话前缀共享契约：
+/// 同工作区下不同 `session_id` 的请求在 `User_1` 之前必须共享完整系统前缀（`semistable` 不嵌入 `session_id`）。
 #[test]
-#[ignore = "Wave 3 red baseline: move Session label out of semistable system header"]
 fn red_wave3_cross_session_same_workspace_shares_prefix_up_to_user1() {
     use pony_agent_core::agent::config::{
         ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern,
@@ -406,4 +404,275 @@ fn red_wave3_cross_session_same_workspace_shares_prefix_up_to_user1() {
         common_prefix >= u1_pos,
         "同工作区跨会话应在 User_1 之前共享完整系统前缀（common={common_prefix}, u1_pos={u1_pos}）"
     );
+}
+
+
+/// Phase 1 契约：TurnEvent::RuntimeReminder 仅投影进 `provider_native_transcript`（role=user），
+/// 绝不污染面向 UI 的 `history`。
+#[test]
+fn phase1_runtime_reminder_projects_to_native_transcript_without_ui_history_pollution() {
+    use pony_protocol::turn_event::TurnEvent;
+    use pony_storage::session::event_projection::derive_session_projections;
+
+    let reminder = "<system-reminder>\nEnvironment: cwd=/tmp/ws, git branch=main\n</system-reminder>";
+    let events = vec![
+        (1, "main".to_string(), TurnEvent::TurnStart { turn_id: "t1".to_string() }),
+        (2, "main".to_string(), TurnEvent::UserMessage {
+            turn_id: "t1".to_string(),
+            text: "排查缓存命中率".to_string(),
+            attachments: vec![],
+            role: None,
+        }),
+        (3, "main".to_string(), TurnEvent::RuntimeReminder {
+            turn_id: "t1".to_string(),
+            text: reminder.to_string(),
+        }),
+        (4, "main".to_string(), TurnEvent::AssistantMessage {
+            turn_id: "t1".to_string(),
+            step: 0,
+            text: "已定位根因".to_string(),
+            reasoning_content: None,
+            usage: None,
+            chunk_missing: None,
+            tool_calls: vec![],
+            interrupted: None,
+            protocol_replay_state: None,
+        }),
+        (5, "main".to_string(), TurnEvent::TurnEnd {
+            turn_id: "t1".to_string(),
+            reason: pony_protocol::turn_event::TurnEndReason::Completed,
+            stop_reason: None,
+            turn_duration_ms: None,
+            error: None,
+            failure_code: None,
+        }),
+    ];
+
+    let derived = derive_session_projections(&events);
+    // UI history must only have user + assistant (2 messages), zero <system-reminder>
+    assert_eq!(derived.history.len(), 2);
+    assert!(!derived.history.iter().any(|m| m.content.contains("<system-reminder>")));
+    // Native transcript must preserve [User_1, <system-reminder>, Assistant_1]
+    assert_eq!(derived.provider_native_transcript.len(), 3);
+    assert_eq!(derived.provider_native_transcript[0]["content"], "排查缓存命中率");
+    assert_eq!(derived.provider_native_transcript[1]["role"], "user");
+    assert_eq!(derived.provider_native_transcript[1]["content"], reminder);
+    assert_eq!(derived.provider_native_transcript[2]["role"], "assistant");
+}
+
+/// Phase 1 契约：相邻轮次 `<system-reminder>` 内容未变时自动去重，变更时追加新提醒，
+/// 两种情况均保持 Turn N 全量消息前缀在 Turn N+1 中 100% 逐字节一致。
+#[test]
+fn phase1_system_reminder_deduplicates_when_unchanged_and_emits_on_change() {
+    use pony_agent_core::agent::config::{
+        ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern,
+    };
+    use pony_agent_core::agent::context::{DefaultTurnContextBuilder, TurnContextBuilder};
+    use pony_agent_core::agent::provider::{ProviderAuthType, ProviderManager, ProviderProtocol};
+    use pony_agent_core::agent::session::{EnvironmentInfo, SessionStore};
+    use serde_json::json;
+
+    let provider = ProviderManager::new(ResolvedProviderSelection {
+        requested_name: "deepseek".to_string(),
+        provider_name: "deepseek".to_string(),
+        protocol: ProviderProtocol::OpenAiCompletions,
+        base_url: "https://example.invalid/v1".to_string(),
+        auth_type: ProviderAuthType::Auto,
+        api_key_env_var: "DEEPSEEK_API_KEY".to_string(),
+        api_key: Some("test-key".to_string()),
+        model: "deepseek-chat".to_string(),
+        temperature: 0.2,
+        max_output_tokens: 4096,
+        reasoning_effort: None,
+        reasoning_budget_tokens: None,
+        capabilities: ProviderModelCapabilities {
+            supports_tools: true,
+            supports_image_input: false,
+            supports_reasoning: true,
+            ..Default::default()
+        },
+        thinking_param_pattern: ThinkingParamPattern::EffortStandard,
+    });
+    let builder = DefaultTurnContextBuilder;
+    let store = SessionStore::memory_only();
+    let sid = "cache-phase1-dedup";
+
+    let mut snap = store.snapshot_at_readonly(Some(sid), None, &[]);
+    snap.env_info = Some(EnvironmentInfo {
+        cwd: "/tmp/ws".to_string(),
+        platform: "linux".to_string(),
+        shell: Some("bash".to_string()),
+        os_version: None,
+        current_date: "2026-12-18".to_string(),
+        timezone: Some("UTC".to_string()),
+        is_git_repo: true,
+        git_branch: Some("main".to_string()),
+    });
+    snap.turn_count = 1;
+
+    // Turn 1: emits <system-reminder>
+    let r1 = builder.retrieve_context_state("第一轮", &[], Some("coding"), &snap, None, None);
+    let req1 = builder.build_request("coding", &provider, &r1, &[]);
+    let reminder1 = req1.native_messages.last().expect("Turn 1 应有尾部 <system-reminder>").clone();
+    assert!(reminder1["content"].as_str().is_some_and(|c| c.starts_with("<system-reminder>")));
+
+    // Turn 2: same env -> deduplicated, no duplicate <system-reminder>, 100% prefix match on Turn 1
+    let mut snap2 = snap.clone();
+    snap2.provider_native_transcript = vec![
+        json!({ "role": "user", "content": "第一轮" }),
+        reminder1.clone(),
+        json!({ "role": "assistant", "content": "收到" }),
+    ];
+    snap2.turn_count = 2;
+    let r2 = builder.retrieve_context_state("第二轮", &[], Some("coding"), &snap2, None, None);
+    let req2 = builder.build_request("coding", &provider, &r2, &[]);
+    let common_1_2 = req1.native_messages.iter().zip(req2.native_messages.iter()).take_while(|(a, b)| a == b).count();
+    assert_eq!(common_1_2, req1.native_messages.len());
+    assert_eq!(
+        req2.native_messages.last().and_then(|m| m["content"].as_str()),
+        Some("第二轮"),
+        "环境未变时 Turn 2 应去重不重复发射 <system-reminder>"
+    );
+
+    // Turn 3: git branch changed -> emits updated <system-reminder>, 100% prefix match on Turn 2
+    let mut snap3 = snap2.clone();
+    snap3.env_info.as_mut().unwrap().git_branch = Some("feat/cache".to_string());
+    snap3.provider_native_transcript.push(json!({ "role": "user", "content": "第二轮" }));
+    snap3.provider_native_transcript.push(json!({ "role": "assistant", "content": "继续" }));
+    snap3.turn_count = 3;
+    let r3 = builder.retrieve_context_state("第三轮", &[], Some("coding"), &snap3, None, None);
+    let req3 = builder.build_request("coding", &provider, &r3, &[]);
+    let common_2_3 = req2.native_messages.iter().zip(req3.native_messages.iter()).take_while(|(a, b)| a == b).count();
+    assert_eq!(common_2_3, req2.native_messages.len());
+    assert!(
+        req3.native_messages.last().and_then(|m| m["content"].as_str()).is_some_and(|c| c.starts_with("<system-reminder>") && c.contains("feat/cache")),
+        "git 分支变化时 Turn 3 应发射更新后的 <system-reminder>"
+    );
+}
+
+#[test]
+fn phase4_mid_session_memory_addition_keeps_prefix_frozen_and_emits_volatile_delta() {
+    use pony_agent_core::agent::config::{ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern};
+    use pony_agent_core::agent::context::{DefaultTurnContextBuilder, TurnContextBuilder};
+    use pony_agent_core::agent::provider::ProviderManager;
+    use pony_agent_core::agent::session::SessionSnapshot;
+    use pony_protocol::provider_types::{ProviderAuthType, ProviderProtocol};
+
+    let builder = DefaultTurnContextBuilder;
+    let provider = ProviderManager::new(ResolvedProviderSelection {
+        requested_name: "deepseek".to_string(),
+        provider_name: "deepseek".to_string(),
+        protocol: ProviderProtocol::OpenAiCompletions,
+        base_url: "https://api.deepseek.com/v1".to_string(),
+        auth_type: ProviderAuthType::Auto,
+        api_key_env_var: "DEEPSEEK_API_KEY".to_string(),
+        api_key: Some("sk-test".to_string()),
+        model: "deepseek-reasoner".to_string(),
+        temperature: 0.2,
+        max_output_tokens: 4096,
+        reasoning_effort: None,
+        reasoning_budget_tokens: None,
+        capabilities: ProviderModelCapabilities {
+            supports_tools: true,
+            supports_streaming: true,
+            supports_reasoning: true,
+            context_window_tokens: Some(128_000),
+            ..Default::default()
+        },
+        thinking_param_pattern: ThinkingParamPattern::None,
+    });
+    let sid = format!("pa-phase4-e2e-{}", uuid::Uuid::new_v4());
+
+    let mut session = SessionSnapshot {
+        conversation_id: sid.clone(),
+        title: "Phase 4 Freeze E2E".to_string(),
+        summary: String::new(),
+        history: Vec::new(),
+        display_history: Vec::new(),
+        replace_generation: 0,
+        attachment_assets: Vec::new(),
+        provider_native_transcript: Vec::new(),
+        turn_trace_history: Vec::new(),
+        long_term_memory_entries: Vec::new(),
+        memory_write_evidence: Vec::new(),
+        memory_write_hook_trace_records: Vec::new(),
+        history_state_evidence: Vec::new(),
+        history_state_audit_summary: pony_agent_core::agent::session::HistoryStateAuditSummary::default(),
+        run_control_audit_summary: pony_agent_core::agent::session::build_missing_run_control_audit_summary(),
+        turn_count: 0,
+        last_referenced_file: None,
+        updated_at_ms: 0,
+        history_nodes: Vec::new(),
+        history_branches: Vec::new(),
+        history_cursor: Default::default(),
+        resolved_node_id: None,
+        latest_node_id: None,
+        env_info: None,
+        workspace_id: None,
+        last_compacted_trace_turn_id: None,
+    };
+
+    // Turn 0：无长期记忆，建立冻结基线
+    let r0 = builder.retrieve_context_state("hello", &[], None, &session, None, None);
+    let req0 = builder.build_request("main", &provider, &r0, &[]);
+    assert!(!req0.observation.semi_stable_context_text.contains("Long-term memory status: available."));
+
+    // Turn 1：会话中途新增一条长期记忆 -> 历史前 memory 前缀保持逐字节不变，新记忆落尾部 <system-reminder>
+    session.turn_count = 1;
+    session.long_term_memory_entries.push(pony_agent_core::agent::session::LongTermMemoryRecord {
+        kind: "user_preference".to_string(),
+        content: "Always answer in concise Chinese.".to_string(),
+        source: "explicit_user_message".to_string(),
+        updated_at_ms: 100,
+    });
+    let r1 = builder.retrieve_context_state("next step", &[], None, &session, None, None);
+    let req1 = builder.build_request("main", &provider, &r1, &[]);
+    let pre_user_input = |msgs: &[pony_agent_core::agent::provider::ProviderMessage]| {
+        msgs.iter()
+            .take_while(|m| !format!("{:?}", m.role).eq_ignore_ascii_case("user"))
+            .map(|m| m.content.clone())
+            .collect::<Vec<_>>()
+    };
+    let pre_user_native = |msgs: &[serde_json::Value]| {
+        msgs.iter()
+            .take_while(|m| m.get("role").and_then(|v| v.as_str()) != Some("user"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        pre_user_input(&req1.input),
+        pre_user_input(&req0.input),
+        "会话中途新增记忆不得改写历史前 normalized 系统/记忆前缀"
+    );
+    assert_eq!(
+        pre_user_native(&req1.native_messages),
+        pre_user_native(&req0.native_messages),
+        "会话中途新增记忆不得改写历史前 native 系统/记忆前缀"
+    );
+    let tail1 = req1.input.last().map(|m| m.content.as_str()).unwrap_or("");
+    assert!(
+        tail1.contains("[Session Memory Delta]")
+            && tail1.contains("+ [user_preference] Always answer in concise Chinese."),
+        "新增记忆必须通过尾部 volatile <system-reminder> 交付给模型，实际={tail1}"
+    );
+    let native_tail1 = req1
+        .native_messages
+        .last()
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    assert!(
+        native_tail1.contains("[Session Memory Delta]")
+            && native_tail1.contains("+ [user_preference] Always answer in concise Chinese."),
+        "native_messages 尾部同样必须交付新增记忆 delta，实际={native_tail1}"
+    );
+
+    // 发生压缩（last_compacted_trace_turn_id 变更）-> 前缀刷新包含长期记忆，尾部 delta 清空
+    session.turn_count = 2;
+    session.last_compacted_trace_turn_id = Some("turn-compact-1".to_string());
+    let r2 = builder.retrieve_context_state("after compact", &[], None, &session, None, None);
+    let req2 = builder.build_request("main", &provider, &r2, &[]);
+    assert!(req2.observation.semi_stable_context_text.contains("Long-term memory status: available."));
+    let tail2 = req2.input.last().map(|m| m.content.as_str()).unwrap_or("");
+    assert!(!tail2.contains("[Session Memory Delta]"));
 }

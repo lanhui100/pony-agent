@@ -23,8 +23,24 @@ fn cancelled_turn_native_transcript(
     provider: &ProviderManager,
     user_message: &str,
     hop_records: &[ToolTurnHopRecord],
+    post_user_native_tail: &[Value],
 ) -> Option<Vec<Value>> {
-    native_transcript_for_cancelled_turn(provider.protocol(), user_message, hop_records)
+    insert_post_user_native_tail(
+        native_transcript_for_cancelled_turn(provider.protocol(), user_message, hop_records),
+        post_user_native_tail,
+    )
+}
+
+fn failed_turn_native_transcript(
+    provider: &ProviderManager,
+    user_message: &str,
+    hop_records: &[ToolTurnHopRecord],
+    post_user_native_tail: &[Value],
+) -> Option<Vec<Value>> {
+    insert_post_user_native_tail(
+        native_transcript_for_failed_turn(provider.protocol(), user_message, hop_records),
+        post_user_native_tail,
+    )
 }
 
 /// R3（dsh 对齐）：批内取消时"**已宣告但未执行/未返回**"的调用列表。
@@ -82,6 +98,7 @@ impl AgentRuntime {
         skill_miss: Option<&crate::agent::skill_invocation::SkillMiss>,
         turn_start_selection: Option<crate::agent::model_selection::ModelSelection>,
         mut followup_compaction_state: super::overflow_rescue::FollowupCompactionState,
+        post_user_native_tail: &[Value],
     ) {
         let mut active_provider_meta = provider_meta.clone();
         let mut context_observation = build_context_observation(&planning_request, tools);
@@ -148,7 +165,7 @@ impl AgentRuntime {
                         completed_hops,
                         build_tool_hop_limit_error(self.effective_max_tool_hops()),
                         Some(accumulated_turn_text.clone()),
-                        native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records),
+                        failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
                     );
                     return;
                 }
@@ -187,7 +204,7 @@ impl AgentRuntime {
                         Some(turn_started_at.elapsed().as_millis() as u64),
                         Some(context_observation.clone()),
                         accumulated_turn_text.as_str(),
-                        cancelled_turn_native_transcript(provider, user_message, &hop_records),
+                        cancelled_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
                         pending_calls_after_batch_index(&current_tool_calls, executed_calls.len()));
                     return;
                 }
@@ -302,7 +319,7 @@ impl AgentRuntime {
                         error,
                         // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
                         Some(accumulated_turn_text),
-                        native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records),
+                        failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
                     );
                     return;
                 }
@@ -373,7 +390,7 @@ impl AgentRuntime {
                         Some(turn_started_at.elapsed().as_millis() as u64),
                         Some(context_observation.clone()),
                         accumulated_turn_text.as_str(),
-                        cancelled_turn_native_transcript(provider, user_message, &hop_records),
+                        cancelled_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
                         pending_calls_after_batch_index(&current_tool_calls, executed_calls.len() + 1));
                     return;
                 }
@@ -445,7 +462,7 @@ impl AgentRuntime {
                         error,
                         // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
                         Some(accumulated_turn_text.clone()),
-                        native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records),
+                        failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
                     );
                     return;
                 }
@@ -532,7 +549,7 @@ impl AgentRuntime {
                             // B017：本轮失败前已产出的正文必须保留。
                             Some(accumulated_turn_text.clone()),
 
-                            native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records),
+                            failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
                         );
                         return;
                     }
@@ -542,7 +559,7 @@ impl AgentRuntime {
                         self.ack_pending_ask_injection(lease, "suspended");
                     }
                     self.persist_pre_suspend_tool_hops(&PreSuspendHops {
-                        session_id: input.session_id.as_deref(), turn_id: Some(turn_id), user_message, display_message: persisted_display.as_str(), provider_meta: Some(provider_meta), protocol: provider.protocol(), workspace_mode: input.workspace_mode.as_deref(), partial_text: accumulated_turn_text.as_str(), hop_records: &hop_records, tool_activities: &tool_activities, suspend_note: &assistant_message, ask_resume_native_pair,
+                        session_id: input.session_id.as_deref(), turn_id: Some(turn_id), user_message, display_message: persisted_display.as_str(), provider_meta: Some(provider_meta), protocol: provider.protocol(), workspace_mode: input.workspace_mode.as_deref(), partial_text: accumulated_turn_text.as_str(), hop_records: &hop_records, tool_activities: &tool_activities, suspend_note: &assistant_message, ask_resume_native_pair, post_user_native_tail,
                     });
                     emit_stream_event(
                         sink,
@@ -607,7 +624,7 @@ impl AgentRuntime {
                             // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
                             Some(accumulated_turn_text.clone()),
 
-                            native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records),
+                            failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
                             pending_calls_after_batch_index(
                                 &current_tool_calls,
                                 executed_calls.len() + 1,
@@ -650,7 +667,7 @@ impl AgentRuntime {
                         ),
                         // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
                         Some(accumulated_turn_text.clone()),
-                        native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records),
+                        failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
                     );
                     return;
                 }
@@ -681,7 +698,7 @@ impl AgentRuntime {
                         ),
                         // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
                         Some(accumulated_turn_text.clone()),
-                        native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records),
+                        failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
                     );
                     return;
                 }
@@ -958,7 +975,7 @@ impl AgentRuntime {
                                 &input.images, Some(provider_meta), self.telemetry_builder.trace_return_active(all_tools_ok),
                                 tool_activities.clone(), first_token_latency.get(), Some(u64::try_from(turn_started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
                                 Some(context_obs_snapshot), accumulated_turn_text.as_str(),
-                                cancelled_turn_native_transcript(provider, user_message, &hop_records), Vec::new(),
+                                cancelled_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail), Vec::new(),
                             );
                             return;
                         }
@@ -970,7 +987,7 @@ impl AgentRuntime {
                             continue;
                         }
                         let duration_ms = u64::try_from(turn_started_at.elapsed().as_millis()).ok();
-                        let transcript = native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records);
+                        let transcript = failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail);
                         if tagged {
                             self.fail_stream_turn_gated_dispatch_tagged(
                                 sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
@@ -1083,7 +1100,7 @@ impl AgentRuntime {
                     Some(turn_started_at.elapsed().as_millis() as u64),
                     Some(context_observation.clone()),
                     accumulated_turn_text.as_str(),
-                    cancelled_turn_native_transcript(provider, user_message, &hop_records),
+                    cancelled_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
                     Vec::new(),
                 );
                 return;
@@ -1103,7 +1120,7 @@ impl AgentRuntime {
                     hook_trace_records.clone(),
                 );
                 let transcript =
-                    native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records);
+                    failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail);
                 self.fail_stream_turn_gated_dispatch_tagged(
                     sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(),
                     Some(provider_meta), Some(context_observation.clone()), trace, acts, calls, hooks,
@@ -1113,7 +1130,7 @@ impl AgentRuntime {
                 );
                 return;
             }
-            if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) { self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(), Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), Some(accumulated_turn_text.clone()), native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records)); return; }
+            if let Some((used, limit)) = self.token_budget_exceeded(accumulated_token_usage.as_ref()) { self.fail_stream_turn_gated_dispatch(sink, control, input.session_id.as_deref(), turn_id, persisted_display.as_str(), Some(provider_meta), Some(context_observation.clone()), self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities.clone(), provider_call_records.clone(), hook_trace_records.clone(), first_token_latency.get(), Some(turn_started_at.elapsed().as_millis() as u64), completed_hops, format!("token_budget_exceeded: used {used} tokens >= max_tokens {limit}"), Some(accumulated_turn_text.clone()), failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail)); return; }
 
             // W-B（B3）：响应已到手才退休；放在两条失败 return 之后，失败轮不会误退。
             hop_rebind.retire_applied(self, input);
@@ -1132,8 +1149,8 @@ impl AgentRuntime {
                     Ok(normalized) => normalized,
                     Err(error) => {
                         // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
-                        let transcript = native_transcript_for_failed_turn(
-                            provider.protocol(), user_message, &hop_records,
+                        let transcript = failed_turn_native_transcript(
+                            provider, user_message, &hop_records, post_user_native_tail,
                         );
                         self.fail_stream_turn_gated_dispatch(
                             sink, control, input.session_id.as_deref(), turn_id,
@@ -1178,7 +1195,7 @@ impl AgentRuntime {
                         completed_hops, build_tool_hop_limit_error(self.effective_max_tool_hops()),
                         // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
                         Some(accumulated_turn_text.clone()),
-                        native_transcript_for_failed_turn(provider.protocol(), user_message, &hop_records),
+                        failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail),
                     );
                     return;
                 } else {
@@ -1209,7 +1226,7 @@ impl AgentRuntime {
                                 &input.images, Some(provider_meta), return_trace_steps,
                                 tool_activities.clone(), first_token_latency.get(),
                                 Some(turn_started_at.elapsed().as_millis() as u64), Some(context_observation.clone()),
-                                accumulated_turn_text.as_str(), cancelled_turn_native_transcript(provider, user_message, &hop_records), Vec::new(),
+                                accumulated_turn_text.as_str(), cancelled_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail), Vec::new(),
                             );
                             return;
                         }
@@ -1253,10 +1270,11 @@ impl AgentRuntime {
                         error,
                         // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
                         Some(accumulated_turn_text),
-                        native_transcript_for_failed_turn(
-                            provider.protocol(),
+                        failed_turn_native_transcript(
+                            provider,
                             user_message,
                             &hop_records,
+                            post_user_native_tail,
                         ),
                     );
                     return;
@@ -1279,13 +1297,9 @@ impl AgentRuntime {
                 provider.name(),
                 &completed_mode,
                 accumulated_token_usage.as_ref(),
-                prepend_ask_resume_native_pair(
-                    native_transcript_for_tool_turn(
-                        provider.protocol(),
-                        user_message,
-                        &hop_records,
-                        &response,
-                    ),
+                finalize_turn_native_transcript(
+                    native_transcript_for_tool_turn(provider.protocol(), user_message, &hop_records, &response),
+                    post_user_native_tail,
                     ask_resume_native_pair,
                 ),
                 attachments,
@@ -1423,10 +1437,11 @@ impl AgentRuntime {
                     error,
                     // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
                     Some(accumulated_turn_text.clone()),
-                    native_transcript_for_failed_turn(
-                        provider.protocol(),
+                    failed_turn_native_transcript(
+                        provider,
                         user_message,
                         &hop_records,
+                        post_user_native_tail,
                     ),
                 );
                 return;
@@ -1456,10 +1471,11 @@ impl AgentRuntime {
                     error,
                     // B017：失败前已产出的正文（熔断 / hook 失败主路径必须保留）。
                     Some(accumulated_turn_text.clone()),
-                    native_transcript_for_failed_turn(
-                        provider.protocol(),
+                    failed_turn_native_transcript(
+                        provider,
                         user_message,
                         &hop_records,
+                        post_user_native_tail,
                     ),
                 );
                 return;
@@ -1762,6 +1778,7 @@ impl AgentRuntime {
             prepared.build_context_observation.clone(),
             start_trace_steps.clone(),
             input.session_id.clone(),
+            &prepared.post_user_native_tail,
         );
         if self.should_cancel_turn(control, &turn_id) {
             self.cancel_stream_turn(
@@ -2324,12 +2341,10 @@ impl AgentRuntime {
                     && super::overflow_rescue::is_context_overflow_error(&error) =>
             {
                 self.rescue_prepared_after_overflow(
-                    &input,
+                    &input, &turn_id,
                     super::overflow_rescue::EmptyInputMode::RejectEmpty,
                     ask_injection.as_ref(),
-                    &mut prepared,
-                    &mut prepared_provider_meta,
-                    error,
+                    &mut prepared, &mut prepared_provider_meta, error,
                 )
                 .and_then(|()| run_initial_once(&mut prepared, &prepared_provider_meta))
             }
@@ -2699,7 +2714,7 @@ impl AgentRuntime {
             tools,
             planning_request,
             build_context_observation,
-            capability_snapshot, planner_skills, ask_resume_native_pair, turn_start_selection, surface_replace_generation, ..
+            capability_snapshot, planner_skills, ask_resume_native_pair, turn_start_selection, surface_replace_generation, post_user_native_tail, ..
         } = prepared;
         let provider_meta = provider_event_meta(&provider);
         let mut provider_call_records = vec![build_provider_call_cache_record(
@@ -2845,6 +2860,7 @@ impl AgentRuntime {
                 governed_context.as_ref(),
                 ask_resume_native_pair.as_ref(),
                 skill_miss.as_ref(), turn_start_selection, super::overflow_rescue::FollowupCompactionState::with_snapshot(surface_replace_generation, capability_snapshot, planner_skills),
+                &post_user_native_tail,
             );
             // 工具子轮的成功/失败/取消都在 handle_stream_tool_turn 内部发射终态，外层拿不到
             // 返回值；这里按终态 checkpoint.status 回读相位（不改 helper 签名）。
@@ -3044,12 +3060,9 @@ impl AgentRuntime {
             provider.name(),
             &completed_mode,
             first_decision.token_usage.as_ref(),
-            prepend_ask_resume_native_pair(
-                native_transcript_for_completed_turn(
-                    &user_message,
-                    &first_decision,
-                    provider.persists_native_tool_transcript(),
-                ),
+            finalize_turn_native_transcript(
+                native_transcript_for_completed_turn(&user_message, &first_decision, provider.persists_native_tool_transcript()),
+                &post_user_native_tail,
                 ask_resume_native_pair.as_ref(),
             ),
             attachments,

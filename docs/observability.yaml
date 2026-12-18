@@ -612,6 +612,18 @@ note: >-
       `crates/pony-agent-core/tests/w3_sub_session_nav_test.rs` 的 a1–a4 / b1–b3 / c1–c3 / d1–d2 / e1 / f1
       共 14 个用例，以及 `bin/tui.rs` 的 `tui::w3b_sub_session_tests::shortcut_only_ctrl_arrows` /
       `badge_row_appears_only_in_sub_session`。
+  【wave-tui-subsession-status-bar-pill 归属登记（2026-12-18）｜TUI 子会话状态胶囊与快捷键收敛至底栏左槽（取代原独立徽标行）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次只改**终端底栏渲染、宽度让位与内存态状态投影**，
+  无新增对外接口、网络 IO、后台任务、LLM 调用或依赖；不新增收口点，不伪造 /metrics。
+  (1) 四维归属不变：tracing / issues 仍 applicable（落点不变），metrics / logs 维持结构性 N-A（理由与本文档维度声明同源）。
+  (2) 本轮 N-A 的结构性理由：变更是 `crates/pony-tui/src/tui/projection.rs`（`sub_session_detail_text` 唯一身份详情真值）、
+      `status_bar.rs`（低饱和语义胶囊 ` » 子智能体 `、实时状态优先序、响应式宽度让位与 `TaskGlance` 队友目标校验）、
+      `render/mod.rs` / `render/composer.rs`（移除 `badge_h` 与独立徽标行）及 `theme.rs`（胶囊底色 token）；
+      输入全部来自本地会话与花名册内存快照，不产生任何遥测事实。
+  (3) 变更性质（仅登记，非遥测变更）：取代 ADR 0083 §决策 7 的「输入框下方独立 1 行徽标行」，改为在底栏左槽替换主会话任务摘要，
+      统一主/子底部几何高度；新增 `.agents/notes/implemented/feature/2026-12-18-tui-subsession-status-bar-pill.md`。
+  (4) 收口点：不新增 enforcement_point；行为门机械收口在 `crates/pony-tui/tests/tui_suite/w3_sub_session_nav_test.rs`
+      与 `crates/pony-tui/src/tui/tests/w3b_sub_session_tests.rs`（覆盖胶囊底色、120 列保留中槽提示/排队计数、超长名称截断、窄屏不劈裂及追问/队友状态）。
   【wave-metrics-dual-caliber 归属登记（2026-11-07）｜TUI header 指标双口径：↑in 当前上下文、↓out 与缓存会话累计（ADR 0084）】
   一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次只改**本地计量合成与终端渲染**，
   无新增对外接口、网络 IO、后台任务、LLM 调用或依赖；不新增收口点，不伪造 /metrics。

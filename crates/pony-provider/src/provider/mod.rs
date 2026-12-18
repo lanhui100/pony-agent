@@ -1367,7 +1367,7 @@ impl ProviderManager {
                 messages.len(),
             ));
         }
-        let body = with_openai_request_options(
+        let body = with_openai_request_options_for_request(
             json!({
                 "model": request.model,
                 "messages": messages,
@@ -1377,7 +1377,7 @@ impl ProviderManager {
                 "tool_choice": "auto",
                 "tools": openai_tools_payload(tools)
             }),
-            &self.config,
+            &self.config, request.observation.prompt_cache_key.as_deref(),
         );
         let body = apply_openai_tool_capability(body, tools, &self.config);
         provider_log(format!(
@@ -1574,7 +1574,7 @@ impl ProviderManager {
                 messages.len(),
             ));
         }
-        let body = with_openai_request_options(
+        let body = with_openai_request_options_for_request(
             json!({
                 "model": request.model,
                 "messages": messages,
@@ -1584,7 +1584,7 @@ impl ProviderManager {
                 "tool_choice": "auto",
                 "tools": openai_tools_payload(tools)
             }),
-            &self.config,
+            &self.config, request.observation.prompt_cache_key.as_deref(),
         );
         let body = apply_openai_tool_capability(body, tools, &self.config);
         provider_log(format!(
@@ -1660,7 +1660,7 @@ impl ProviderManager {
                 messages.len(),
             ));
         }
-        let body = with_openai_request_options(
+        let body = with_openai_request_options_for_request(
             json!({
                 "model": request.model,
                 "messages": messages,
@@ -1673,7 +1673,7 @@ impl ProviderManager {
                 "tool_choice": "auto",
                 "tools": openai_tools_payload(tools)
             }),
-            &self.config,
+            &self.config, request.observation.prompt_cache_key.as_deref(),
         );
         let body = apply_openai_tool_capability(body, tools, &self.config);
         provider_log(format!(
@@ -2357,7 +2357,7 @@ impl ProviderManager {
                 .join(",")
         ));
         let messages = normalize_openai_messages(openai_request_messages(request));
-        let body = with_openai_request_options(
+        let body = with_openai_request_options_for_request(
             json!({
                 "model": request.model,
                 "messages": messages,
@@ -2367,7 +2367,7 @@ impl ProviderManager {
                 "tool_choice": "auto",
                 "tools": openai_tools_payload(tools)
             }),
-            &self.config,
+            &self.config, request.observation.prompt_cache_key.as_deref(),
         );
         let body = apply_openai_tool_capability(body, tools, &self.config);
         provider_log(format!(
@@ -2411,7 +2411,7 @@ impl ProviderManager {
                 .join(",")
         ));
         let messages = normalize_openai_messages(openai_request_messages(request));
-        let body = with_openai_request_options(
+        let body = with_openai_request_options_for_request(
             json!({
                 "model": request.model,
                 "messages": messages,
@@ -2424,7 +2424,7 @@ impl ProviderManager {
                 "tool_choice": "auto",
                 "tools": openai_tools_payload(tools)
             }),
-            &self.config,
+            &self.config, request.observation.prompt_cache_key.as_deref(),
         );
         let body = apply_openai_tool_capability(body, tools, &self.config);
         provider_log(format!(

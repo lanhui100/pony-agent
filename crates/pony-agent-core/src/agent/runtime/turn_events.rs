@@ -34,12 +34,15 @@ pub(super) fn emit_stream_turn_started<S: TurnEventSink>(
     build_context_observation: BuildContextObservation,
     start_trace_steps: Vec<TurnTraceStep>,
     session_id: Option<String>,
+    post_user_native_tail: &[Value],
 ) {
     let trace_timeline = build_stream_started_trace_timeline(
         user_message.as_str(),
         provider_meta,
         &build_context_observation,
     );
+    let turn_id_for_reminder = turn_id.clone();
+    let session_id_for_reminder = session_id.clone();
     let display_text = settlement_display_text(&user_message, display_message);
     crate::agent::turn_flow::emit_stream_event_with_step(
         sink,
@@ -71,6 +74,48 @@ pub(super) fn emit_stream_turn_started<S: TurnEventSink>(
         None,
         display_text,
     );
+    emit_runtime_reminders(session_id_for_reminder.as_deref(), &turn_id_for_reminder, post_user_native_tail);
+}
+
+/// 将本轮 `User_N` 之后的易变尾部消息（`<system-reminder>` / 技能尾注）以 `TurnEvent::RuntimeReminder`
+/// 落入事件流，保证事件投影重建的 `provider_native_transcript` 与在线请求逐字节一致，且不污染 UI 历史。
+pub(super) fn emit_runtime_reminders(
+    session_id: Option<&str>,
+    turn_id: &str,
+    post_user_native_tail: &[Value],
+) {
+    let sid = session_id.unwrap_or("");
+    for msg in post_user_native_tail {
+        if let Some(text) = msg.get("content").and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
+            crate::agent::turn_flow::dispatch_event_persist(
+                sid,
+                turn_id,
+                crate::agent::turn_event::TurnEvent::RuntimeReminder {
+                    turn_id: turn_id.to_string(),
+                    text: text.to_string(),
+                },
+                false,
+            );
+        }
+    }
+}
+
+/// 溢出救援重建 `PreparedTurn` 后，若新产生了此前未发射的 `post_user_native_tail`（例如原本被去重的
+/// `<system-reminder>` 在 squash 后重新发出），补发 `TurnEvent::RuntimeReminder` 以保持事件流与快照一致。
+pub(super) fn emit_added_runtime_reminders(
+    session_id: Option<&str>,
+    turn_id: &str,
+    previous_tail: &[Value],
+    current_tail: &[Value],
+) {
+    let added: Vec<Value> = current_tail
+        .iter()
+        .filter(|msg| !previous_tail.contains(*msg))
+        .cloned()
+        .collect();
+    if !added.is_empty() {
+        emit_runtime_reminders(session_id, turn_id, &added);
+    }
 }
 
 /// 同步入口的 `turn:started`（`run_turn_inner` 的发射点；无 trace timeline / trace steps）。
@@ -82,8 +127,11 @@ pub(super) fn emit_sync_turn_started(
     provider_meta: &ProviderEventMeta,
     build_context_observation: BuildContextObservation,
     session_id: Option<String>,
+    post_user_native_tail: &[Value],
 ) {
     let sync_sink = crate::agent::turn_flow::NoopTurnEventSink;
+    let turn_id_for_reminder = turn_id.clone();
+    let session_id_for_reminder = session_id.clone();
     let display_text = settlement_display_text(&user_message, display_message);
     crate::agent::turn_flow::emit_stream_event_with_step(
         &sync_sink,
@@ -115,6 +163,7 @@ pub(super) fn emit_sync_turn_started(
         None,
         display_text,
     );
+    emit_runtime_reminders(session_id_for_reminder.as_deref(), &turn_id_for_reminder, post_user_native_tail);
 }
 
 /// 流式 hop 的 `turn:hop_complete`（`handle_stream_tool_turn` 的发射点）。

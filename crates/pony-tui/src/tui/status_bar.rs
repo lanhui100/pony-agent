@@ -46,6 +46,12 @@ pub struct TaskGlance {
     pub subagents_attention: usize,
     /// 正在跑的外部 ACP 委派数。
     pub acp_running: usize,
+    /// 当前所在队友子会话对应的 target（用于防止切会话后误读陈旧队友状态快照）。
+    pub active_teammate_target: Option<String>,
+    /// 当前所在队友子会话的花名册状态（仅 `state.sub_session` 指向队友时由 `sync_task_glance` 刷新）。
+    pub active_teammate_status: Option<String>,
+    /// 当前所在队友子会话是否处于后台 `driving` 态。
+    pub active_teammate_driving: bool,
 }
 
 /// 摘要刷新周期（毫秒）。
@@ -178,6 +184,21 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
     let (agents_running, agents_attention) = count_teammate_glance(&roster.entries);
     state.task_glance.agents_running = agents_running;
     state.task_glance.agents_attention = agents_attention;
+    if let Some(sub) = state.sub_session.as_ref() {
+        if let Some(entry) = roster.entries.iter().find(|e| e.target == sub.target) {
+            state.task_glance.active_teammate_target = Some(entry.target.clone());
+            state.task_glance.active_teammate_status = Some(entry.status.clone());
+            state.task_glance.active_teammate_driving = entry.driving;
+        } else {
+            state.task_glance.active_teammate_target = None;
+            state.task_glance.active_teammate_status = None;
+            state.task_glance.active_teammate_driving = false;
+        }
+    } else {
+        state.task_glance.active_teammate_target = None;
+        state.task_glance.active_teammate_status = None;
+        state.task_glance.active_teammate_driving = false;
+    }
     if state.task_center.is_some() && state.mode != InteractionMode::AgentRoster {
         state.agent_roster_state = Some(roster);
     }
@@ -274,6 +295,152 @@ fn style_warn() -> Style {
 
 fn style_danger() -> Style {
     Style::default().fg(theme::DANGER)
+}
+
+fn style_bold(style: Style) -> Style {
+    style.add_modifier(Modifier::BOLD)
+}
+
+const SUB_PILL_TEXT: &str = " » 子智能体 ";
+const SUB_PILL_WIDTH: usize = 12;
+
+fn sub_session_hint_text(hint_tier: u8) -> &'static str {
+    match hint_tier {
+        0 => "Ctrl+↑ 返回主会话 · Ctrl+←/→ 切换",
+        1 => "Ctrl+↑ 主会话 · Ctrl+←/→",
+        2 => "Ctrl+↑ 返回",
+        _ => "",
+    }
+}
+
+/// 子会话（子智能体 / 队友）当前运行态视觉：决定左槽 ` » 子智能体 ` 低饱和胶囊配色与可选状态标签。
+///
+/// 优先级：
+/// - 子智能体：`WaitingApproval` > `Running` > 本视口追问流式(`is_streaming || turn_in_flight`) > `Failed` / `Completed`；
+/// - 队友：本视口流式 > 花名册实时状态（`agent_roster_state` 优先，抽屉关闭时回退 `task_glance` 快照）。
+fn sub_session_status_visual(state: &TuiState) -> (Style, Option<(&'static str, Style)>) {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+    let pill = |fg: ratatui::style::Color, bg: ratatui::style::Color| {
+        style_bold(Style::default().fg(fg).bg(bg))
+    };
+    if let Some(run) = state
+        .subagent_runs
+        .iter()
+        .find(|row| row.session_id == state.session_id)
+    {
+        return match (run.status, state.is_streaming || state.turn_in_flight) {
+            (SubagentRunStatus::WaitingApproval, _) => (
+                pill(theme::WARN, theme::SUB_PILL_WARN_BG),
+                Some(("待审批", style_warn())),
+            ),
+            (SubagentRunStatus::Running, _)
+            | (SubagentRunStatus::Failed | SubagentRunStatus::Completed, true) => (
+                pill(theme::ACCENT, theme::SUB_PILL_BG),
+                Some(("运行中", style_accent())),
+            ),
+            (SubagentRunStatus::Failed, false) => (
+                pill(theme::DANGER, theme::SUB_PILL_DANGER_BG),
+                Some(("失败", style_danger())),
+            ),
+            (SubagentRunStatus::Completed, false) => (
+                pill(theme::INK_SOFT, theme::SURFACE_SEL),
+                Some(("已完成", style_check())),
+            ),
+        };
+    }
+    if state.is_streaming || state.turn_in_flight {
+        return (
+            pill(theme::ACCENT, theme::SUB_PILL_BG),
+            Some(("运行中", style_accent())),
+        );
+    }
+    let teammate_status: Option<(&str, bool)> = state.sub_session.as_ref().and_then(|sub| {
+        state
+            .agent_roster_state
+            .as_ref()
+            .and_then(|roster| roster.entries.iter().find(|e| e.target == sub.target))
+            .map(|entry| (entry.status.as_str(), entry.driving))
+            .or_else(|| {
+                (state.task_glance.active_teammate_target.as_deref() == Some(sub.target.as_str()))
+                    .then(|| {
+                        state
+                            .task_glance
+                            .active_teammate_status
+                            .as_deref()
+                            .map(|status| (status, state.task_glance.active_teammate_driving))
+                    })
+                    .flatten()
+            })
+    });
+    if let Some((status, driving)) = teammate_status {
+        if status.eq_ignore_ascii_case("failed") {
+            return (
+                pill(theme::DANGER, theme::SUB_PILL_DANGER_BG),
+                Some(("失败", style_danger())),
+            );
+        }
+        if status.eq_ignore_ascii_case("interrupted") {
+            return (
+                pill(theme::WARN, theme::SUB_PILL_WARN_BG),
+                Some(("已中断", style_warn())),
+            );
+        }
+        if driving
+            || status.eq_ignore_ascii_case("running")
+            || status.eq_ignore_ascii_case("provisioning")
+        {
+            return (
+                pill(theme::ACCENT, theme::SUB_PILL_BG),
+                Some(("运行中", style_accent())),
+            );
+        }
+    }
+    (pill(theme::ACCENT, theme::SUB_PILL_BG), None)
+}
+
+/// 子会话底栏左槽：替代主会话任务摘要，以低饱和胶囊 ` » 子智能体 ` 起排，
+/// 展示当前子智能体/队友身份、实时状态与快捷键提醒。
+///
+/// 当 `max_left_width` 给定且总宽超限时，优先保留胶囊、实时状态标签与当前档位快捷键，
+/// 仅对名称/详情段做 `ellipsize_width` 截断，避免长描述把 `待审批`/`失败` 与 `Ctrl+↑` 挤掉。
+fn sub_session_status_spans(
+    state: &TuiState,
+    context: &SubSessionContext,
+    hint_tier: u8,
+    max_left_width: Option<usize>,
+) -> Vec<Span<'static>> {
+    let raw_detail = super::projection::sub_session_detail_text(context);
+    let (pill_style, status_tag) = sub_session_status_visual(state);
+    let hint = sub_session_hint_text(hint_tier);
+
+    let status_w = status_tag.map_or(0, |(label, _)| 3 + str_width(label));
+    let hint_w = if hint.is_empty() { 0 } else { 3 + str_width(hint) };
+    let fixed_w = SUB_PILL_WIDTH + status_w + hint_w;
+
+    let detail = if let Some(budget) = max_left_width {
+        if budget > fixed_w + 1 {
+            ellipsize_width(&raw_detail, budget - fixed_w - 1)
+        } else {
+            String::new()
+        }
+    } else {
+        raw_detail
+    };
+
+    let mut spans = vec![Span::styled(SUB_PILL_TEXT, pill_style)];
+    if !detail.is_empty() {
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(detail, style_muted()));
+    }
+    if let Some((label, label_style)) = status_tag {
+        spans.push(Span::styled(" · ", style_sep()));
+        spans.push(Span::styled(label, label_style));
+    }
+    if !hint.is_empty() {
+        spans.push(Span::styled(" · ", style_sep()));
+        spans.push(Span::styled(hint, faint()));
+    }
+    spans
 }
 
 fn style_sep() -> Style {
@@ -486,6 +653,7 @@ fn ellipsize_spans(spans: &[Span<'static>], max_width: usize) -> Vec<Span<'stati
     let limit = max_width - 1;
     let mut used = 0usize;
     let mut out: Vec<Span<'static>> = Vec::new();
+    let mut ellipsis_style = style_muted();
     'outer: for span in spans {
         let mut buf = String::new();
         for ch in span.content.chars() {
@@ -493,6 +661,9 @@ fn ellipsize_spans(spans: &[Span<'static>], max_width: usize) -> Vec<Span<'stati
             if used + w > limit {
                 if !buf.is_empty() {
                     out.push(Span::styled(buf, span.style));
+                }
+                if span.style.bg.is_some() {
+                    ellipsis_style = span.style;
                 }
                 break 'outer;
             }
@@ -503,7 +674,7 @@ fn ellipsize_spans(spans: &[Span<'static>], max_width: usize) -> Vec<Span<'stati
             out.push(Span::styled(buf, span.style));
         }
     }
-    out.push(Span::styled("…", style_muted()));
+    out.push(Span::styled("…", ellipsis_style));
     out
 }
 
@@ -594,19 +765,30 @@ fn identity_segments(state: &TuiState) -> Vec<(String, Style)> {
     ]
 }
 
-/// 状态条整行：左 = 任务摘要，中 = 提示/队列，右 = 模型·档位 + 权限。
+/// 状态条整行：左 = 主会话任务摘要（处于子智能体/队友会话时替换为子会话胶囊、实时状态与快捷键提醒），
+/// 中 = 提示/队列，右 = 模型·档位 + 权限。
 ///
-/// 让位顺序（宽度从紧到宽）：**右槽权限 → 中槽 → 左槽摘要 → 压缩模型**。
-/// 即模型身份最后退出（它是「我在用什么」的唯一家），任务摘要最先整段让位。
+/// 让位顺序（宽度从紧到宽）：
+/// - 主会话：**右槽权限 → 中槽 → 左槽摘要 → 压缩模型**；
+/// - 子会话：**右槽权限 → 渐进压缩静态快捷键提醒（保留中槽瞬时提示/队列）→ 按剩余宽度仅截断名称保留状态与 `Ctrl+↑` → 丢弃中槽并重算快捷键 → 极窄屏优先保留完整胶囊让位模型**。
 pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
-    let width = width.max(1);
+    if width == 0 {
+        return Line::default();
+    }
     let rail = RAIL.min(width);
     let content = width.saturating_sub(rail);
     let sep = " · ";
     let sep_w = str_width(sep);
 
-    let summary_spans = task_summary_spans(state);
-    let mut summary = (!summary_spans.is_empty()).then_some(summary_spans);
+    let sub_session_ctx = state.sub_session.as_ref();
+    let mut sub_hint_tier: u8 = 0;
+    let mut sub_detail_capped = false;
+    let mut summary = if let Some(ctx) = sub_session_ctx {
+        Some(sub_session_status_spans(state, ctx, sub_hint_tier, None))
+    } else {
+        let summary_spans = task_summary_spans(state);
+        (!summary_spans.is_empty()).then_some(summary_spans)
+    };
     let mut identity = identity_segments(state);
 
     let identity_width = |segments: &[(String, Style)]| -> usize {
@@ -614,9 +796,13 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
             + sep_w * segments.len().saturating_sub(1)
     };
 
-    // 动态中槽预算：宽屏下用足左右槽之间的真实剩余空间（避免 34 列过早半词截断），
-    // 窄屏保底 34 列并交由下方让位循环按「右槽权限 → 中槽 → 左槽摘要 → 压缩模型」裁决。
-    let initial_left_w = summary.as_ref().map_or(0, |spans| spans_width(spans));
+    // 动态中槽预算：宽屏下用足左右槽之间的真实剩余空间（避免 34 列过早半词截断）；
+    // 子会话以精简核心宽度（不含冗长静态快捷键）估算，确保 120 列下操作提示与排队计数可读。
+    let initial_left_w = if let Some(ctx) = sub_session_ctx {
+        spans_width(&sub_session_status_spans(state, ctx, 3, None))
+    } else {
+        summary.as_ref().map_or(0, |spans| spans_width(spans))
+    };
     let initial_right_w = identity_width(&identity);
     let middle_overhead = rail
         + initial_left_w
@@ -628,8 +814,7 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
         .max(MIDDLE_MIN_BUDGET);
     let mut middle = middle_segment(state, middle_budget);
 
-    // 让位循环：只做「整段丢弃」，压缩模型留给最后一步。
-    // `right_gap` 与下方渲染的右槽留白保持同口径，杜绝精确边界放行导致 +3 列溢出或误截左槽。
+    // 让位循环：`right_gap` 与下方渲染的右槽留白保持同口径，杜绝精确边界溢出。
     loop {
         let left_w = summary.as_ref().map_or(0, |spans| spans_width(spans));
         let mid_w = middle.as_ref().map_or(0, |(text, _)| str_width(text));
@@ -641,6 +826,83 @@ pub fn status_line(state: &TuiState, width: usize) -> Line<'static> {
         }
         if identity.len() > 1 {
             identity.pop();
+        } else if let Some(ctx) = sub_session_ctx {
+            let available_for_left = width.saturating_sub(
+                rail + mid_w + right_w + sep_w * usize::from(mid_w > 0) + usize::from(right_w > 0),
+            );
+            // 1) 优先压缩静态快捷键，尽量让活跃中槽提示/排队计数与子会话身份共存；
+            //    到 tier=2（`Ctrl+↑ 返回`）且名称超长时，先尝试仅截断名称段保留状态标签与返回键。
+            if sub_hint_tier < 2 {
+                sub_hint_tier += 1;
+                sub_detail_capped = false;
+                summary = Some(sub_session_status_spans(state, ctx, sub_hint_tier, None));
+                continue;
+            }
+            if sub_hint_tier == 2 && !sub_detail_capped {
+                let (_, status_tag) = sub_session_status_visual(state);
+                let status_w = status_tag.map_or(0, |(label, _)| 3 + str_width(label));
+                let hint_w = 3 + str_width(sub_session_hint_text(2));
+                let min_tier2 = SUB_PILL_WIDTH + status_w + hint_w + 1 + 8;
+                if available_for_left >= min_tier2 {
+                    sub_detail_capped = true;
+                    summary = Some(sub_session_status_spans(
+                        state,
+                        ctx,
+                        2,
+                        Some(available_for_left),
+                    ));
+                    continue;
+                }
+            }
+            if sub_hint_tier < 3 {
+                sub_hint_tier = 3;
+                sub_detail_capped = false;
+                summary = Some(sub_session_status_spans(state, ctx, 3, None));
+                continue;
+            }
+            if sub_hint_tier == 3 && !sub_detail_capped {
+                let (_, status_tag) = sub_session_status_visual(state);
+                let status_w = status_tag.map_or(0, |(label, _)| 3 + str_width(label));
+                let min_tier3 = SUB_PILL_WIDTH + status_w + 1 + 6;
+                if available_for_left >= min_tier3 {
+                    sub_detail_capped = true;
+                    summary = Some(sub_session_status_spans(
+                        state,
+                        ctx,
+                        3,
+                        Some(available_for_left),
+                    ));
+                    continue;
+                }
+            }
+            // 2) 中槽在最精简子会话核心下仍放不下时才丢弃中槽，并重置快捷键档位重新自适应。
+            if middle.take().is_some() {
+                sub_hint_tier = 0;
+                sub_detail_capped = false;
+                summary = Some(sub_session_status_spans(state, ctx, 0, None));
+                continue;
+            }
+            // 3) 无中槽的窄屏：若剩余宽度不足完整胶囊+身份（14 列），先让位右槽模型，避免劈裂胶囊。
+            if summary.is_some() {
+                if available_for_left >= SUB_PILL_WIDTH + 2 {
+                    break;
+                }
+                if !identity.is_empty() && content >= SUB_PILL_WIDTH + 2 {
+                    identity.clear();
+                    sub_detail_capped = false;
+                    summary = Some(sub_session_status_spans(state, ctx, 3, Some(content)));
+                    continue;
+                }
+                summary = None;
+                continue;
+            }
+            if let Some((model_text, _)) = identity.first_mut() {
+                *model_text = truncate_width(model_text, content);
+                if model_text.is_empty() {
+                    identity.clear();
+                }
+            }
+            break;
         } else if middle.take().is_some() || summary.take().is_some() {
             continue;
         } else {

@@ -72,8 +72,11 @@ pub struct SubagentRunRequest<'a> {
     pub parent_session_id: Option<&'a str>,
     /// 父会话 workspace id；`None` ⇒ 引擎从父会话快照 / workspace root 反查。
     pub workspace_id: Option<&'a str>,
-    /// 是否把父会话已完成历史带进子 turn 作为 seed。
+    /// 是否把父会话已完成历史带进子 turn 作为 seed（兼容别名）。
     pub fork_context: bool,
+    /// 可选分叉源会话 ID（`"parent"` 解析后的父会话 ID 或既有 `<subagent_id>`）。
+    pub fork_from_session_id: Option<&'a str>,
+    pub resume_existing: bool,
     /// P1-A：有界优先级队列调度优先级（默认 `Normal`）。
     pub priority: crate::agent::priority_queue::SubagentPriority,
     /// P1-A：队列等待超时覆写；`None` 时采用所属 `SubagentRuntimeScope` 的默认配置。
@@ -118,6 +121,8 @@ impl<'a> SubagentRunRequest<'a> {
             parent_session_id: None,
             workspace_id: None,
             fork_context: false,
+            fork_from_session_id: None,
+            resume_existing: false,
             priority: crate::agent::priority_queue::SubagentPriority::Normal,
             queue_wait: None,
             write_scopes: None,
@@ -839,36 +844,6 @@ impl HostTurnEngine {
     ///
     /// 只读快照：不创建父会话、不落盘、不占写锁。共享 store 缺失或父会话不存在时
     /// 返回 `(None, [])` —— 绝不伪造归属或上下文。
-    fn inherited_parent_context(
-        &self,
-        parent_session_id: Option<&str>,
-        fork_context: bool,
-    ) -> (
-        Option<String>,
-        Vec<crate::agent::session::TurnHistoryMessage>,
-    ) {
-        let Some(parent_session_id) = parent_session_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        else {
-            return (None, Vec::new());
-        };
-        let Some(shared) = self.shared_sessions.as_ref() else {
-            return (None, Vec::new());
-        };
-        let sessions = shared.read().unwrap_or_else(|poisoned| {
-            tracing::warn!(target: "control_plane", error = %poisoned, "[pony-agent] sessions rwlock poisoned");
-            poisoned.into_inner()
-        });
-        let snapshot = sessions.snapshot_at_readonly(Some(parent_session_id), None, &[]);
-        let history = if fork_context {
-            seed_completed_history(snapshot.history)
-        } else {
-            Vec::new()
-        };
-        (snapshot.workspace_id, history)
-    }
-
     /// 子会话 workspace 归属解析：显式 id → 父会话快照 → 按 root 反查已注册 workspace。
     ///
     /// 最后一步覆盖「父会话尚未盖章 workspace id，但调用方给了真实 root」的场景；
@@ -1103,6 +1078,21 @@ impl HostTurnEngine {
             .filter(|value| !value.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| format!("subagent-{}", Uuid::new_v4()));
+        let (inherited_workspace_id, history, forked_native_transcript) =
+            crate::agent::subagent_fork::load_validated_fork_context(
+                self.shared_sessions.as_deref(),
+                request.parent_session_id,
+                request.fork_from_session_id,
+                request.fork_context,
+                request.workspace_id,
+                request.provider_selection,
+                seed_completed_history,
+            )?;
+        if request.resume_existing {
+            crate::agent::subagent_fork::validate_resume_target_in_store(
+                self.shared_sessions.as_deref(), &session_id, request.workspace_id.or(inherited_workspace_id.as_deref()),
+            )?;
+        }
         let child_token = self.cancel_tree.as_ref().map(|tree| {
             if let Some(parent_id) = request
                 .parent_session_id
@@ -1148,9 +1138,7 @@ impl HostTurnEngine {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string);
-        // 父上下文在**父线程**读取（`self` / store 句柄不跨线程），worker 只收快照数据。
-        let (inherited_workspace_id, history) =
-            self.inherited_parent_context(request.parent_session_id, request.fork_context);
+
         let workspace_id =
             self.resolve_child_workspace_id(request.workspace_id, inherited_workspace_id, &workspace_root);
         // W3b：共享会话存储句柄在父线程克隆后 move 进 worker（`self` 不跨线程）。
@@ -1223,7 +1211,7 @@ impl HostTurnEngine {
             turn_cancel: Arc::clone(&worker_turn_cancel), control: control.clone(), turn_id: turn_id.clone(),
             max_tool_followups, max_tokens,
             cooldown: worker_cooldown, shared_sessions, selection, parent_traceparent,
-            prompt: prompt_owned, session_id: thread_session_id, history, workspace_id,
+            prompt: prompt_owned, session_id: thread_session_id, history, forked_native_transcript, workspace_id,
             execution_policy: child_execution_policy,
         };
         let worker = std::thread::spawn(move || {
@@ -1396,6 +1384,7 @@ struct SubagentWorkerSpec {
     prompt: String,
     session_id: String,
     history: Vec<crate::agent::session::TurnHistoryMessage>,
+    forked_native_transcript: Vec<serde_json::Value>,
     workspace_id: Option<String>,
     execution_policy: pony_protocol::execution_policy::ExecutionPolicy,
 }
@@ -1574,6 +1563,12 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
         let selection_effort = spec.selection.as_ref().and_then(|s| s.reasoning_effort);
         if let Some(selection) = spec.selection { builder = builder.provider_resolver(Box::new(FixedSelectionResolver::new(selection))); }
         let mut runtime = builder.build();
+        let turn_history = if spec.forked_native_transcript.is_empty() {
+            spec.history
+        } else {
+            runtime.seed_forked_session_prefix(&spec.session_id, spec.workspace_id.as_deref(), spec.history, spec.forked_native_transcript);
+            Vec::new()
+        };
         if let Some(parent_traceparent) = spec.parent_traceparent { runtime.set_parent_traceparent(Some(parent_traceparent)); }
         runtime.start_turn_stream_with_control(
             &sink,
@@ -1588,7 +1583,7 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
                 workspace_mode: None,
                 session_id: Some(spec.session_id),
                 node_id: None,
-                history: spec.history,
+                history: turn_history,
                 images: Vec::new(),
                 workspace_id: spec.workspace_id,
                 tool_authorization_mode: Some(

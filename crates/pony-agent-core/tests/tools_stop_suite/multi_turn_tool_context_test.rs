@@ -48,7 +48,7 @@ fn test_multi_turn_tool_transcript_retained_and_pruned_in_new_turn() {
     let retriever = DefaultContextStateRetriever;
 
     // 构造第 1 轮产生的原生工具交互流（带有超长输出）
-    let large_output = format!("file_head_info\n{}\nfile_tail_summary", "x".repeat(10000));
+    let large_output = format!("file_head_info\n{}\nfile_tail_summary", "x".repeat(13_000));
     let native_transcript = vec![
         json!({
             "role": "user",
@@ -181,7 +181,7 @@ fn test_multi_turn_tool_transcript_retained_and_pruned_in_new_turn() {
         "工具输出结尾必须保留"
     );
     assert!(
-        tool_content.len() < 10000,
+        tool_content.len() < 13_000,
         "修剪后的工具输出长度必须显著小于原始长度"
     );
 

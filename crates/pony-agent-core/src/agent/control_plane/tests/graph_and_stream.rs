@@ -989,6 +989,7 @@ fn graph_sync_run_turn_persists_event_stream_end_to_end() {
         "user/message",
         // PA-095 #4：初始 call 的 StepStart + usage 结算同点的 StepEnd。
         "step/start",
+        "runtime/reminder",
         "assistant/message",
         "provider/usage",
         "step/end",

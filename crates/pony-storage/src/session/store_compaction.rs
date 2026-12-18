@@ -98,6 +98,64 @@ impl SessionStore {
         }
     }
 
+    /// 为 `fork_from` 子代理新会话预灌注来自源会话的前缀（`history` + `provider_native_transcript`）。
+    /// 仅当目标会话尚无历史与原生 transcript 时生效（幂等、绝不覆盖既有会话）。
+    pub fn seed_forked_session_prefix(
+        &mut self,
+        target_session_id: &str,
+        workspace_id: Option<&str>,
+        history: Vec<TurnHistoryMessage>,
+        provider_native_transcript: Vec<Value>,
+    ) {
+        let session_key = target_session_id.trim();
+        if session_key.is_empty() || (history.is_empty() && provider_native_transcript.is_empty()) {
+            return;
+        }
+        let mut staged = self.ensure_session(session_key).clone();
+        if !staged.history.is_empty() || !staged.provider_native_transcript.is_empty() {
+            return;
+        }
+        if staged.workspace_id.is_none() {
+            staged.workspace_id = workspace_id.map(str::to_string);
+        }
+        staged.history.clone_from(&history);
+        staged.provider_native_transcript.clone_from(&provider_native_transcript);
+        refresh_session_metadata(&mut staged, true);
+        commit_history_node_from_live_state(&mut staged, HistoryNodeKind::TurnCommitted, None);
+        if self.backend.supports_turn_events() {
+            let mut commands = Vec::new();
+            if !history.is_empty() {
+                commands.push(PersistCommand::ReplaceHistory {
+                    epoch: 1,
+                    session_id: session_key.to_string(),
+                    messages: history,
+                });
+            }
+            if !provider_native_transcript.is_empty() {
+                commands.push(PersistCommand::AppendProviderTranscript {
+                    epoch: 1,
+                    session_id: session_key.to_string(),
+                    messages: provider_native_transcript,
+                });
+            }
+            if let Some(node) = staged.history_nodes.last().cloned() {
+                commands.push(PersistCommand::UpdateHistoryNode {
+                    epoch: 1,
+                    session_id: session_key.to_string(),
+                    node,
+                });
+            }
+            commands.push(PersistCommand::UpdateCursor {
+                epoch: 1,
+                session_id: session_key.to_string(),
+                cursor: staged.history_cursor.clone(),
+            });
+            let _ = self.backend.persist_commands_batch(commands);
+        }
+        self.sessions.insert(session_key.to_string(), staged.clone());
+        self.save_session_state_to_backend(session_key, &staged);
+    }
+
     /// ①压缩可重放：把「压缩边界 + 摘要」落成一条 append-only 的 `history/squash` 事件。
     ///
     /// 只写 blob/索引时，「压到哪」只有派生视图知道，事件日志不知道。一旦索引投影丢失
@@ -402,5 +460,66 @@ mod dual_projection_tests {
         assert_eq!(timeline[2].turn_id, None, "CompactionCheckpoint 不得被写入 turn_id");
         assert_eq!(timeline[3].turn_id.as_deref(), Some("turn-2"));
         assert_eq!(timeline[4].turn_id.as_deref(), Some("turn-2"));
+    }
+
+    #[test]
+    fn seed_forked_session_prefix_persists_across_reload_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("pony-seed-fork-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("sessions.db");
+        let mut store = SessionStore::open_lazy_at(&db_path);
+        let history = vec![
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "investigate latency".to_string(),
+                ..TurnHistoryMessage::default()
+            },
+            TurnHistoryMessage {
+                role: "assistant".to_string(),
+                content: "found root cause".to_string(),
+                ..TurnHistoryMessage::default()
+            },
+        ];
+        let native = vec![
+            serde_json::json!({"role": "user", "content": "investigate latency"}),
+            serde_json::json!({"role": "assistant", "content": "found root cause"}),
+        ];
+
+        // 空输入为 no-op
+        store.seed_forked_session_prefix("subagent-empty", Some("ws-1"), Vec::new(), Vec::new());
+        assert!(store.get_session("subagent-empty").is_none());
+
+        // 首次灌注写入 history + provider_native_transcript + workspace_id + 事件日志
+        store.seed_forked_session_prefix("subagent-fork-1", Some("ws-1"), history.clone(), native.clone());
+        let seeded = store.get_session("subagent-fork-1").expect("seeded session");
+        assert_eq!(seeded.workspace_id.as_deref(), Some("ws-1"));
+        assert_eq!(seeded.history.len(), 2);
+        assert_eq!(seeded.provider_native_transcript, native);
+        assert!(!seeded.history_nodes.is_empty());
+
+        // 二次调用幂等，不覆盖已有前缀
+        store.seed_forked_session_prefix(
+            "subagent-fork-1",
+            Some("ws-other"),
+            vec![TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "overwrite".to_string(),
+                ..TurnHistoryMessage::default()
+            }],
+            vec![serde_json::json!({"role": "user", "content": "overwrite"})],
+        );
+        let after_noop = store.get_session("subagent-fork-1").expect("after noop");
+        assert_eq!(after_noop.workspace_id.as_deref(), Some("ws-1"));
+        assert_eq!(after_noop.provider_native_transcript, native);
+
+        // 重启重载后，即使走事件日志/SQLite 投影，前缀仍完整保留
+        drop(store);
+        let mut reopened = SessionStore::open_lazy_at(&db_path);
+        assert!(reopened.hydrate_session("subagent-fork-1"), "sparse reload should hydrate seeded fork");
+        let reloaded = reopened.get_session("subagent-fork-1").expect("reloaded session");
+        assert_eq!(reloaded.workspace_id.as_deref(), Some("ws-1"));
+        assert_eq!(reloaded.history.len(), 2);
+        assert_eq!(reloaded.provider_native_transcript, native);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

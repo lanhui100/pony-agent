@@ -1617,6 +1617,8 @@ fn run_c8_body() {
         prompt: "c8 probe subagent".to_string(),
         description: "c8 probe".to_string(),
         run_in_background: Some(false),
+        fork_from: None,
+        resume_subagent_id: None,
         fork_context: None,
         provider_id: None,
         model_id: None,
@@ -1791,7 +1793,8 @@ fn retrieved_state(cwd: &Path, conversation_id: &str) -> RetrievedContextState {
             recent_attachment_assets: Vec::new(),
             turn_count: 1,
             last_referenced_file: None,
-            env_info: Some(EnvironmentInfo {
+            last_compacted_trace_turn_id: None,
+                env_info: Some(EnvironmentInfo {
                 cwd: cwd.display().to_string(),
                 platform: std::env::consts::OS.to_string(),
                 shell: None,

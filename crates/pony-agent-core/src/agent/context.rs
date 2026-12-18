@@ -144,6 +144,8 @@ pub struct SessionContext {
     pub last_referenced_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_info: Option<EnvironmentInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_compacted_trace_turn_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -379,7 +381,10 @@ impl TurnContextBuilder for DefaultTurnContextBuilder {
         );
         let messages = flatten_layered_input_messages(&layered_context);
         let native_messages = flatten_layered_native_messages(&layered_context);
-        let observation = build_request_observation_from_layered_context(&layered_context);
+        let mut observation = build_request_observation_from_layered_context(&layered_context);
+        observation.prompt_cache_key = pony_protocol::provider_types::derive_prompt_cache_key(
+            &retrieved.session_context.conversation_id,
+        );
 
         let images = if provider.supports_image_input() {
             retrieved.turn_context.images.clone()
@@ -409,7 +414,7 @@ impl TurnContextBuilder for DefaultTurnContextBuilder {
             .session_context
             .last_referenced_file
             .as_deref()
-            .map(|path| format!(" / focus={}", path))
+            .map(|path| format!(" / focus={path}"))
             .unwrap_or_default();
         format!(
             "{} / graph={} / session={} / turns={} / provider={} / mode={}{}",
@@ -498,12 +503,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     let content = if retrieved.turn_context.harness_mode.is_minimal() {
         crate::agent::minimal_mode::build_minimal_turn_prompt_content(provider, retrieved, image_note.as_deref(), retrieved.turn_context.meter_line.as_deref())
     } else {
-        let base_semistable_context = provider_semistable_context_note(
-            graph_name,
-            provider,
-            retrieved,
-            capability_snapshot.map(|snap| &snap.active_primitives),
-        );
+        let base_semistable_context = provider_semistable_context_note(graph_name, provider, retrieved, capability_snapshot.map(|snap| &snap.active_primitives));
         let base_texts = if let Some(snap) = capability_snapshot {
             let mut texts = vec![snap.rendered_base_prompt.to_string()];
             if let Some(team) = snap.rendered_team_policy.as_ref() {
@@ -518,13 +518,17 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
                 }
                 texts
         };
+        let (frozen_pool, frozen_memory, combined_delta) = crate::agent::session_prefix_freeze::freeze_prompt_memory_and_pool(
+            &retrieved.session_context, crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(),
+            build_memory_messages(retrieved).into_iter().map(|m| m.content).collect(), &retrieved.long_term_memory.entries, base_semistable_context.delta_notice.as_deref(),
+        );
         TurnPromptContent {
             base: base_texts,
             domain_profile: build_domain_profile_messages(provider, infer_domain_profile_prompt(graph_name, &retrieved.turn_context)).into_iter().map(|m| m.content).collect(),
-            semistable: vec![base_semistable_context.note.clone()],
-            memory: build_memory_messages(retrieved).into_iter().map(|m| m.content).collect(),
-            volatile: volatile_context_notes(retrieved, planner_skills, image_note.as_deref(), base_semistable_context.delta_notice.as_deref()),
-        }.with_delegation_pool(crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context())
+            semistable: vec![base_semistable_context.note],
+            memory: frozen_memory,
+            volatile: volatile_context_notes(retrieved, planner_skills, image_note.as_deref(), combined_delta.as_deref()),
+        }.with_delegation_pool(frozen_pool)
     };
     let instruction_scope_sources = applicable_instruction_sources(retrieved);
     let raw_history = retrieved
@@ -620,7 +624,10 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
         native_domain_profile_messages = system_messages_of(&content.domain_profile);
         native_project_instruction_messages = system_messages_of(&content.semistable);
         native_memory_messages = system_messages_of(&content.memory);
-        native_volatile_context_messages = content.native_volatile(native_transcript_note.as_deref());
+        native_volatile_context_messages = dedup_native_volatile_reminder(
+            content.native_volatile(native_transcript_note.as_deref()),
+            &native_transcript,
+        );
         native_volatile_input_messages =
             vec![native_user_input(provider, retrieved, &effective_user_message_text)];
         native_conversation_carry_messages = native_transcript;
@@ -668,6 +675,35 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
         context_refresh_reason: derive_context_refresh_reason(retrieved, planner_skills),
         instruction_scope_sources,
         conversation_carry_mode: Some(conversation_carry_mode),
+    }
+}
+
+/// 仅当 `native_transcript` 中最后一条已落盘 `<system-reminder>` 与本轮完全一致时去重，
+/// 保留归一化 `request.input` 不变（后者不包含已落盘的 `RuntimeReminder`）。
+fn dedup_native_volatile_reminder(
+    candidate: Vec<Value>,
+    native_transcript: &[Value],
+) -> Vec<Value> {
+    if candidate.len() != 1 {
+        return candidate;
+    }
+    let Some(candidate_text) = candidate[0].get("content").and_then(Value::as_str) else {
+        return candidate;
+    };
+    let last_persisted = native_transcript.iter().rev().find_map(|msg| {
+        if msg.get("role").and_then(Value::as_str) != Some("user") {
+            return None;
+        }
+        let text = msg.get("content").and_then(Value::as_str)?;
+        let trimmed = text.trim();
+        (crate::agent::turn_prompt_content::is_system_reminder_message(trimmed)
+            && trimmed.ends_with(crate::agent::turn_prompt_content::SYSTEM_REMINDER_CLOSE))
+        .then_some(text)
+    });
+    if last_persisted == Some(candidate_text) {
+        Vec::new()
+    } else {
+        candidate
     }
 }
 
@@ -751,6 +787,7 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
                 turn_count: query.session.turn_count,
                 last_referenced_file: query.session.last_referenced_file.clone(),
                 env_info: query.session.env_info.clone(),
+                last_compacted_trace_turn_id: query.session.last_compacted_trace_turn_id.clone(),
             },
             run_state: build_run_state(query.run, query.checkpoint),
             long_term_memory: build_long_term_memory(&query.session.long_term_memory_entries),
@@ -903,10 +940,8 @@ fn provider_semistable_context_note(
     retrieved: &RetrievedContextState,
     active_primitives: Option<&std::collections::BTreeSet<String>>,
 ) -> SemistableContextSection {
-    let mut note = format!(
-        "Session label: graph={} / session={}",
-        graph_name, retrieved.session_context.conversation_id
-    );
+    // Wave-3 缓存契约：semistable 段绝不嵌入 per-session conversation_id，保证同工作区跨会话/子代理在 User_1 前共享完整前缀。
+    let mut note = format!("Session label: graph={}", graph_name);
 
     // PA-148 / Wave-58 F1-1：以会话工作区根为指令与技能发现根。
     let workspace_root = resolve_session_instruction_root(retrieved);
@@ -1851,6 +1886,7 @@ mod tests {
             Vec::new(),
             Some("artifacts/diagram.png"),
         );
+        session.conversation_id = format!("session-mem-{}", uuid::Uuid::new_v4());
         session.long_term_memory_entries = vec![LongTermMemoryRecord {
             kind: "user_preference".to_string(),
             content: "Reply in Chinese.".to_string(),
@@ -1891,7 +1927,11 @@ mod tests {
         assert!(request
             .observation
             .semi_stable_context_text
-            .contains("Session label: graph=graph-a / session="));
+            .contains("Session label: graph=graph-a"));
+        assert!(!request
+            .observation
+            .semi_stable_context_text
+            .contains("/ session="));
         assert!(!request
             .observation
             .stable_prefix_text
@@ -2057,6 +2097,7 @@ mod tests {
             },
         );
         let mut session = session_snapshot(Vec::new(), Vec::new(), None);
+        session.conversation_id = format!("session-mem-{}", uuid::Uuid::new_v4());
         session.long_term_memory_entries = vec![LongTermMemoryRecord {
             kind: "user_preference".to_string(),
             content: "Reply in Chinese.".to_string(),

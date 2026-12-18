@@ -164,18 +164,10 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     } else {
         target_input_h
     };
-    // W3b：子会话身份徽标占 1 行（主会话 `badge_h = 0`，几何与改动前完全一致）。
-    // 只在真正绘制徽标的模式（Normal / Ask）占行，面板态不预留空行。
-    let badge_h = u16::from(
-        state.sub_session.is_some()
-            && matches!(
-                state.mode,
-                InteractionMode::Normal | InteractionMode::AskUserQuestion
-            ),
-    );
-    let band_h = input_h + 1 + badge_h;
+    // 子会话身份与快捷键已收敛至底部状态条左槽（替代主会话任务摘要），不再在输入框色带内堆叠独立徽标行。
+    let band_h = input_h + 1;
     // 底色基座 = 色带 + 状态条。自下而上：状态条 → 输入框色带 → 打断层 → 任务抽屉 → 正文。
-    let bottom_h = input_h + 2 + badge_h;
+    let bottom_h = input_h + 2;
     let bottom_top = area.y.saturating_add(area.height).saturating_sub(bottom_h);
     let chat_top = content.y + 3; // header + rule + 1 行呼吸
     let ask_inline_h = inline_ask_height(state, usize::from(content.width));
@@ -565,20 +557,6 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
             render_ask_band_hint(f, input_rect, state);
         } else {
             render_input(f, input_rect, state);
-        }
-
-        // W3b：子会话身份徽标（输入区正下方 1 行，与色带同一门）。
-        // 主会话 `badge_h = 0` ⇒ 不出现空行。
-        if badge_h > 0 {
-            if let Some(context) = state.sub_session.as_ref() {
-                let badge_rect = Rect {
-                    x: content.x,
-                    y: bottom_top.saturating_add(1).saturating_add(input_h),
-                    width: content.width,
-                    height: 1,
-                };
-                render_sub_session_badge(f, badge_rect, context);
-            }
         }
 
         // wave-39 v4 R13：状态行紧贴色带下方（删除 v3 独立 CANVAS 间距行）；

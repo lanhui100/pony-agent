@@ -37,7 +37,8 @@ pub struct DerivedSessionProjections {
 /// 将 `TurnEvent` 流投影为 Provider 原生 transcript 消息列表（保留每条消息的 `seq` 以正确处理 `HistorySquash`）。
 #[derive(Debug, Default)]
 pub struct NativeTranscriptProjectionState {
-    messages: Vec<(u64, Value)>,
+    /// `(seq, is_runtime_reminder, message)`：用于 `HistorySquash` 丢弃失去对应 `UserMessage` 的孤儿提醒。
+    messages: Vec<(u64, bool, Value)>,
 }
 
 impl NativeTranscriptProjectionState {
@@ -52,7 +53,12 @@ impl NativeTranscriptProjectionState {
                 summary_message,
             } => {
                 // 只丢弃 `<= base_seq` 的旧消息，保留压缩边界之后的最近窗口。
-                self.messages.retain(|(msg_seq, _)| *msg_seq > *base_seq);
+                self.messages.retain(|(msg_seq, _, _)| *msg_seq > *base_seq);
+                // 若被压掉的末轮没有 assistant 回复，`base_seq` 可能落在 UserMessage 上而留下
+                // 紧随其后的孤儿 RuntimeReminder；在插入摘要前清除前导孤儿提醒。
+                while self.messages.first().is_some_and(|(_, is_reminder, _)| *is_reminder) {
+                    self.messages.remove(0);
+                }
                 if !summary_message.trim().is_empty() {
                     // 与 `compact_native_transcript_with_summary` 和 `HistoryProjectionState` 同口径：
                     // 摘要以 `role: "user"` 插入首位（避免 Anthropic/Gemini 拒绝 messages[] 中的 system）。
@@ -60,6 +66,7 @@ impl NativeTranscriptProjectionState {
                         0,
                         (
                             seq,
+                            false,
                             json!({
                                 "role": "user",
                                 "content": summary_message,
@@ -74,8 +81,22 @@ impl NativeTranscriptProjectionState {
                 }
                 self.messages.push((
                     seq,
+                    false,
                     json!({
                         "role": role.as_deref().unwrap_or("user"),
+                        "content": text,
+                    }),
+                ));
+            }
+            TurnEvent::RuntimeReminder { text, .. } => {
+                if text.trim().is_empty() {
+                    return;
+                }
+                self.messages.push((
+                    seq,
+                    true,
+                    json!({
+                        "role": "user",
                         "content": text,
                     }),
                 ));
@@ -90,7 +111,7 @@ impl NativeTranscriptProjectionState {
             } => {
                 // 若携带原生回放载体，逐字原样回放（无损保真）。
                 if let Some(native) = protocol_replay_state {
-                    self.messages.push((seq, native.clone()));
+                    self.messages.push((seq, false, native.clone()));
                     return;
                 }
                 if tool_calls.is_empty()
@@ -128,7 +149,7 @@ impl NativeTranscriptProjectionState {
                 if *interrupted == Some(true) {
                     msg.insert("interrupted".to_string(), json!(true));
                 }
-                self.messages.push((seq, Value::Object(msg)));
+                self.messages.push((seq, false, Value::Object(msg)));
             }
             TurnEvent::ToolResult {
                 call_id,
@@ -161,6 +182,7 @@ impl NativeTranscriptProjectionState {
                 };
                 self.messages.push((
                     seq,
+                    false,
                     json!({
                         "role": "tool",
                         "tool_call_id": call_id,
@@ -173,7 +195,7 @@ impl NativeTranscriptProjectionState {
     }
 
     pub fn into_messages(self) -> Vec<Value> {
-        self.messages.into_iter().map(|(_, value)| value).collect()
+        self.messages.into_iter().map(|(_, _, value)| value).collect()
     }
 }
 
@@ -1008,4 +1030,37 @@ mod tests {
         assert_eq!(closed, 0);
         assert!(state.history.is_empty());
     }
+    #[test]
+    fn history_squash_drops_orphaned_runtime_reminder_after_base_seq() {
+        let events = vec![
+            (1, "main".to_string(), TurnEvent::UserMessage {
+                turn_id: "t1".to_string(),
+                text: "失败轮提问".to_string(),
+                attachments: vec![],
+                role: None,
+            }),
+            (2, "main".to_string(), TurnEvent::RuntimeReminder {
+                turn_id: "t1".to_string(),
+                text: "<system-reminder>\nenv\n</system-reminder>".to_string(),
+            }),
+            (3, "main".to_string(), TurnEvent::HistorySquash {
+                base_seq: 1,
+                summary_message: "<session_summary>old</session_summary>".to_string(),
+            }),
+            (4, "main".to_string(), TurnEvent::UserMessage {
+                turn_id: "t2".to_string(),
+                text: "新轮提问".to_string(),
+                attachments: vec![],
+                role: None,
+            }),
+        ];
+        let derived = derive_session_projections(&events);
+        assert_eq!(derived.provider_native_transcript.len(), 2);
+        assert_eq!(
+            derived.provider_native_transcript[0]["content"],
+            "<session_summary>old</session_summary>"
+        );
+        assert_eq!(derived.provider_native_transcript[1]["content"], "新轮提问");
+    }
+
 }

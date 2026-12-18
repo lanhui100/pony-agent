@@ -168,6 +168,13 @@ pub enum TurnEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display_text: Option<String>,
     },
+    /// 运行时易变上下文提醒（`<system-reminder>` 或点名技能尾注）：
+    /// 仅投影到 `provider_native_transcript`（`role: "user"`）以保持跨轮 KV Cache 前缀一致，
+    /// 不进入面向 UI 的 `HistoryProjectionState`。
+    RuntimeReminder {
+        turn_id: String,
+        text: String,
+    },
     AssistantChunk {
         turn_id: String,
         step: u32,
@@ -467,6 +474,7 @@ impl TurnEvent {
             TurnEvent::StepStart { .. } => "step/start",
             TurnEvent::StepEnd { .. } => "step/end",
             TurnEvent::UserMessage { .. } => "user/message",
+            TurnEvent::RuntimeReminder { .. } => "runtime/reminder",
             TurnEvent::AssistantChunk { .. } => "assistant/chunk",
             TurnEvent::AssistantMessage { .. } => "assistant/message",
             TurnEvent::ToolCall { .. } => "tool/call",
@@ -494,6 +502,7 @@ impl TurnEvent {
             | TurnEvent::StepStart { turn_id, .. }
             | TurnEvent::StepEnd { turn_id, .. }
             | TurnEvent::UserMessage { turn_id, .. }
+            | TurnEvent::RuntimeReminder { turn_id, .. }
             | TurnEvent::AssistantChunk { turn_id, .. }
             | TurnEvent::AssistantMessage { turn_id, .. }
             | TurnEvent::ToolCall { turn_id, .. }
@@ -916,4 +925,19 @@ mod tests {
         assert_eq!(hook_evt.turn_id(), Some("t1"));
         assert!(!hook_evt.requires_checkpoint_flush());
     }
+    #[test]
+    fn runtime_reminder_serde_and_metadata_contract() {
+        let evt = TurnEvent::RuntimeReminder {
+            turn_id: "t-rem".to_string(),
+            text: "<system-reminder>\nenv\n</system-reminder>".to_string(),
+        };
+        assert_eq!(evt.type_name(), "runtime/reminder");
+        assert_eq!(evt.turn_id(), Some("t-rem"));
+        assert!(!evt.requires_checkpoint_flush());
+        let json_str = serde_json::to_string(&evt).expect("serialize");
+        let parsed: TurnEvent = serde_json::from_str(&json_str).expect("deserialize");
+        assert_eq!(parsed.type_name(), "runtime/reminder");
+        assert_eq!(parsed.turn_id(), Some("t-rem"));
+    }
+
 }

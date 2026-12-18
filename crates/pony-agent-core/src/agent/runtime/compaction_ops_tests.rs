@@ -929,7 +929,7 @@ fn summarize_with_deadline_rejects_preamble_plus_tool_call_and_retries_without_t
         let mut empty: Vec<Value> = Vec::new();
         prune_retained_tail_transcript("s", &mut empty);
         assert!(empty.is_empty());
-        let big = "k".repeat(12_000);
+        let big = "k".repeat(13_000);
         let mut long = vec![
             serde_json::json!({ "role": "tool", "tool_call_id": "t1", "content": big }),
             serde_json::json!({ "role": "tool", "tool_call_id": "t2", "content": big }),

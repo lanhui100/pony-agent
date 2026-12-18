@@ -51,6 +51,25 @@ impl AgentRuntime {
         u64::try_from(count).unwrap_or(u64::MAX)
     }
 
+    /// 为 `fork_from` 子代理新会话预灌注源会话前缀（幂等，仅空会话生效）。
+    pub fn seed_forked_session_prefix(
+        &self,
+        target_session_id: &str,
+        workspace_id: Option<&str>,
+        history: Vec<TurnHistoryMessage>,
+        provider_native_transcript: Vec<serde_json::Value>,
+    ) {
+        self.sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .seed_forked_session_prefix(
+                target_session_id,
+                workspace_id,
+                history,
+                provider_native_transcript,
+            );
+    }
+
     pub fn load_session_snapshot(&self, session_id: Option<&str>) -> SessionSnapshot {
         self.load_session_snapshot_at(session_id, None)
     }

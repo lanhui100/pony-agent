@@ -582,6 +582,8 @@ pub(super) mod subagent_settlement_and_control_tests {
             prompt: "check".to_string(),
             description: "显式限时".to_string(),
             run_in_background: Some(false),
+            fork_from: None,
+            resume_subagent_id: None,
             fork_context: Some(false),
             provider_id: None,
             model_id: None,

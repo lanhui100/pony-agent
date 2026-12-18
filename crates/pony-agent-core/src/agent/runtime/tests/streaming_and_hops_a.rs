@@ -1183,6 +1183,7 @@ fn run_turn_and_start_turn_stream_produce_equivalent_event_sequences() {
             "user/message".to_string(),
             // PA-095 #4：初始 call 的 StepStart（turn:started 承担 step 0）。
             "step/start".to_string(),
+            "runtime/reminder".to_string(),
             "assistant/message".to_string(),
             "provider/usage".to_string(),
             // PA-095 #4：usage 结算同点的 StepEnd（单 call → 1 对）。
@@ -1628,16 +1629,20 @@ fn run_turn_completes_multi_hop_tool_followups_in_single_turn() {
     assert!(request_bodies[2].contains("\"tool_choice\":\"auto\""));
 
     let snapshot = runtime.load_session_snapshot(Some("sync-multi-hop"));
-    assert_eq!(snapshot.provider_native_transcript.len(), 6);
+    assert_eq!(snapshot.provider_native_transcript.len(), 7);
+    assert!(snapshot.provider_native_transcript[1]
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|c| c.starts_with("<system-reminder>")));
     assert_eq!(
-        snapshot.provider_native_transcript[1]
+        snapshot.provider_native_transcript[2]
             .get("tool_calls")
             .and_then(serde_json::Value::as_array)
             .map(|calls| calls.len()),
         Some(1)
     );
     assert_eq!(
-        snapshot.provider_native_transcript[3]
+        snapshot.provider_native_transcript[4]
             .get("tool_calls")
             .and_then(serde_json::Value::as_array)
             .map(|calls| calls.len()),
