@@ -162,7 +162,8 @@ fn handle_queued_auto_submit(ctx: &mut EventLoopCtx<'_>, session_id: &str) -> Ke
 }
 
 /// C27：收割过期孤儿派发载荷，回队到原会话并清理未偏离的残留输入。
-fn handle_orphan_dispatch_payload(ctx: &mut EventLoopCtx<'_>, dispatch_pending: bool) -> bool {
+fn handle_orphan_dispatch_payload(ctx: &mut EventLoopCtx<'_>) -> bool {
+    let dispatch_pending = queue_dispatch_latch_active(ctx.queue_dispatch_deadline);
     let Some(orphan) = orphan_dispatch_payload(
         ctx.queue_dispatch_payload
             .as_ref()
@@ -1388,7 +1389,7 @@ pub(crate) fn tui_event_loop(
             // C27：**孤儿载荷收割** —— 闩已过期但 payload 仍非空，说明上一条派发的 QAS 还在飞
             // （或已被 composer 变更吃掉）。此刻若继续取件会在下面覆盖单槽 payload ⇒ 上一条既未
             // 提交也未回队（静默丢正文）。故先回队该 payload、清输入框、清 payload，本轮不再派发。
-            if handle_orphan_dispatch_payload(&mut ctx, dispatch_pending) {
+            if handle_orphan_dispatch_payload(&mut ctx) {
                 continue;
             }
             // C25：派发前后队列深度（纯函数 `queue_dispatch_fields` 承载字段名）。
