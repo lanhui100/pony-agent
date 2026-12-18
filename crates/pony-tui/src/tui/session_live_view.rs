@@ -495,6 +495,7 @@ impl SessionLiveView {
         }
         self.is_streaming = false;
         self.turn_in_flight = false;
+        self.stopping_turn_id = None;
         self.lifecycle = BackgroundTurnLifecycle::Settled;
         self.upstream_idle.reset();
         self.clear_switch_blocked_notice();
@@ -691,6 +692,22 @@ pub fn prune_inactive_live_views(
             break;
         };
         views.remove(&sid);
+    }
+}
+
+impl crate::tui::UiEvent {
+    /// 将流式事件包裹为指定会话的信封；`session_id` 为空时原样返回。
+    pub fn for_session(session_id: impl Into<String>, event: Self) -> Self {
+        let sid = session_id.into();
+        let trimmed = sid.trim();
+        if trimmed.is_empty() {
+            event
+        } else {
+            Self::SessionStream {
+                session_id: trimmed.to_string(),
+                event: Box::new(event),
+            }
+        }
     }
 }
 

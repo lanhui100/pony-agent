@@ -9,7 +9,7 @@ use crate::tui::{
     StartTurnStreamCommand, TuiState, TurnInput, UiEvent, goal_rounds_must_yield_to_pending_requests, now_epoch_ms, tui_goal_from_goal,
 };
 
-use super::turn_sink::{CurrentTurnIdRegistry, TuiTurnSink, TuiTurnSinkGuard, set_current_turn_id};
+use super::turn_sink::{CurrentTurnIdGuard, CurrentTurnIdRegistry, TuiTurnSink, TuiTurnSinkGuard};
 
 /// C16：队列/派发路径的结构化运行日志（复用 `otel::log` 既有 JSON 通道，不另造轮子）。
 ///
@@ -294,7 +294,8 @@ pub(crate) fn run_goal_rounds(
         // 契约 F-G②：先注册 sink，再回写本轮 turn_id；续轮与首轮同一停止生命周期。
         let _next_turn_sink_guard =
             TuiTurnSinkGuard::new(turn_control_plane, &next_turn_id, Arc::clone(sink));
-        set_current_turn_id(current_turn, session_id, next_turn_id.clone());
+        let _next_turn_id_guard =
+            CurrentTurnIdGuard::new(current_turn, session_id, next_turn_id.clone());
         let mut next_input = turn_input.clone();
         next_input.message = msg;
         next_input.display_message = Some(format!(

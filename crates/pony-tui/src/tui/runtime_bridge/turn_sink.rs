@@ -370,6 +370,47 @@ pub(crate) fn take_current_turn_id(
         .remove(session_id)
 }
 
+pub(crate) fn clear_current_turn_id_if_matches(
+    registry: &CurrentTurnIdRegistry,
+    session_id: &str,
+    turn_id: &str,
+) {
+    let mut map = registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if map.get(session_id).is_some_and(|current| current == turn_id) {
+        map.remove(session_id);
+    }
+}
+
+/// 按会话分区的 `current_turn_id` RAII 守卫：注册即写入，线程正常退出、挂起、中止或 panic 时仅在匹配本轮 `turn_id` 时自动清理。
+pub(crate) struct CurrentTurnIdGuard {
+    registry: CurrentTurnIdRegistry,
+    session_id: String,
+    turn_id: String,
+}
+
+impl CurrentTurnIdGuard {
+    pub(crate) fn new(
+        registry: &CurrentTurnIdRegistry,
+        session_id: &str,
+        turn_id: String,
+    ) -> Self {
+        set_current_turn_id(registry, session_id, turn_id.clone());
+        Self {
+            registry: Arc::clone(registry),
+            session_id: session_id.to_string(),
+            turn_id,
+        }
+    }
+}
+
+impl Drop for CurrentTurnIdGuard {
+    fn drop(&mut self) {
+        clear_current_turn_id_if_matches(&self.registry, &self.session_id, &self.turn_id);
+    }
+}
+
 pub(crate) fn take_all_current_turn_ids(registry: &CurrentTurnIdRegistry) -> Vec<String> {
     registry
         .lock()

@@ -2752,3 +2752,125 @@ fn enter_sub_session_syncs_turn_in_flight_and_clears_stale_queue_notice() {
     assert!(state.queue_notice.is_some());
     assert!(state.status_notice.is_none());
 }
+
+
+#[test]
+fn clear_current_turn_id_if_matches_only_clears_matching_turn() {
+    use crate::tui::runtime_bridge::{
+        CurrentTurnIdRegistry, clear_current_turn_id_if_matches, get_current_turn_id,
+        set_current_turn_id,
+    };
+
+    let registry: CurrentTurnIdRegistry =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    set_current_turn_id(&registry, "sess-1", "turn-2".to_string());
+
+    // 迟到的旧轮次终态不会误清更新的 turn_id
+    clear_current_turn_id_if_matches(&registry, "sess-1", "turn-1");
+    assert_eq!(get_current_turn_id(&registry, "sess-1").as_deref(), Some("turn-2"));
+
+    // 精确匹配才清除
+    clear_current_turn_id_if_matches(&registry, "sess-1", "turn-2");
+    assert_eq!(get_current_turn_id(&registry, "sess-1"), None);
+}
+
+#[test]
+fn current_turn_id_guard_clears_matching_turn_on_drop_and_preserves_newer_turn() {
+    use crate::tui::runtime_bridge::{
+        CurrentTurnIdGuard, CurrentTurnIdRegistry, get_current_turn_id,
+    };
+    let registry: CurrentTurnIdRegistry =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    {
+        let _guard1 = CurrentTurnIdGuard::new(&registry, "sess-g", "turn-1".to_string());
+        assert_eq!(get_current_turn_id(&registry, "sess-g").as_deref(), Some("turn-1"));
+        // 模拟 goal 续轮在旧 guard drop 前覆盖为新 turn_id
+        let _guard2 = CurrentTurnIdGuard::new(&registry, "sess-g", "turn-2".to_string());
+        assert_eq!(get_current_turn_id(&registry, "sess-g").as_deref(), Some("turn-2"));
+        drop(_guard1);
+        // 旧 guard 退出不得误清 newer turn-2
+        assert_eq!(get_current_turn_id(&registry, "sess-g").as_deref(), Some("turn-2"));
+    }
+    // guard2 退出后自动清理
+    assert_eq!(get_current_turn_id(&registry, "sess-g"), None);
+}
+
+#[test]
+fn running_subagent_viewport_shows_live_readonly_composer_placeholder() {
+    fn render_first_row_compact(state: &mut TuiState, width: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, 3);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|f| {
+                crate::tui::render::composer::render_input(f, f.area(), state);
+            })
+            .expect("draw");
+        let buf = terminal.backend().buffer();
+        (0..width)
+            .map(|x| buf[(x, 0)].symbol())
+            .collect::<String>()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    let mut state = TuiState::default();
+    state.session_id = "subagent-live-ph".to_string();
+    state.return_session_id = Some("main-live-ph".to_string());
+    state.sub_session = Some(SubSessionContext {
+        target: "subagent-live-ph".to_string(),
+        name: "探索代理".to_string(),
+        role: "subagent".to_string(),
+        position: Some((1, 1)),
+        showing_placeholder: false,
+    });
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "subagent-live-ph".to_string(),
+        description: "探索代理".to_string(),
+        status: pony_agent_core::agent::tools::SubagentRunStatus::Running,
+        error: None,
+        started_at_ms: 1,
+        finished_at_ms: None,
+        model: None,
+    }];
+
+    let compact = render_first_row_compact(&mut state, 80);
+    assert!(
+        compact.contains("子智能体后台运行中（实时视图）"),
+        "运行中子智能体视口应展示实时只读占位提示，实际: {compact}"
+    );
+    // 极窄终端安全不 panic
+    let _ = render_first_row_compact(&mut state, 4);
+    let _ = render_first_row_compact(&mut state, 10);
+
+    // 非空输入抑制占位文案
+    state.set_input("draft");
+    let with_draft = render_first_row_compact(&mut state, 80);
+    assert!(with_draft.contains("draft"));
+    assert!(!with_draft.contains("子智能体后台运行中"));
+    state.clear_input();
+
+    // 已完成子智能体恢复默认占位文案
+    state.subagent_runs[0].status = pony_agent_core::agent::tools::SubagentRunStatus::Completed;
+    let completed = render_first_row_compact(&mut state, 80);
+    assert!(completed.contains("写下任务，或输入/查看命令"));
+
+    // 队友会话与主会话均保持默认占位文案
+    state.subagent_runs[0].status = pony_agent_core::agent::tools::SubagentRunStatus::Running;
+    state.session_id = "teammate-sess".to_string();
+    state.sub_session = Some(SubSessionContext {
+        target: "teammate-sess".to_string(),
+        name: "架构师".to_string(),
+        role: "teammate".to_string(),
+        position: Some((1, 1)),
+        showing_placeholder: false,
+    });
+    let teammate = render_first_row_compact(&mut state, 80);
+    assert!(teammate.contains("写下任务，或输入/查看命令"));
+
+    state.session_id = "main-live-ph".to_string();
+    state.return_session_id = None;
+    state.sub_session = None;
+    let main_view = render_first_row_compact(&mut state, 80);
+    assert!(main_view.contains("写下任务，或输入/查看命令"));
+}

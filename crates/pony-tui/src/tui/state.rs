@@ -212,22 +212,6 @@ pub enum UiEvent {
     GoalAutoStartAborted { session_id: String },
 }
 
-impl UiEvent {
-    /// 将流式事件包裹为指定会话的信封；`session_id` 为空时原样返回。
-    pub fn for_session(session_id: impl Into<String>, event: Self) -> Self {
-        let sid = session_id.into();
-        let trimmed = sid.trim();
-        if trimmed.is_empty() {
-            event
-        } else {
-            Self::SessionStream {
-                session_id: trimmed.to_string(),
-                event: Box::new(event),
-            }
-        }
-    }
-}
-
 
 
 /// Composer 编辑类快捷键的语义（Ctrl+U / Ctrl+J / Ctrl+W / Ctrl+A / Ctrl+E）。

@@ -368,32 +368,11 @@ if !input.is_empty() {
     // 正常路径已在上面的裁决面把流式期 Enter 分流（Forward 只可能是
     // 面板/只读命令，它们在下方分支各自 continue），这里兜住任何漏网路径：
     // 退回「排队」而不是撕裂会话历史。
-    if ctx.state.is_streaming {
-        if push_queued_message(
-            &mut ctx.state.queued_user_messages,
-            &input,
-        ) {
-            ctx.state.set_status_notice(format!(
-                "已排队 {} 条 · 本轮结束后自动发送",
-                ctx.state.queued_count()
-            ));
-        } else {
-            ctx.state.set_status_notice(
-                "本轮仍在进行中 · 该消息未排队，请稍后重试",
-            );
-        }
-        ctx.dirty = true;
+    if enqueue_if_streaming(ctx, &input) {
         return KeyFlow::ContinueLoop;
     }
 
-    // P1-3：当前停留在后台运行/待审批的子智能体会话详情页时，禁止提交普通文本，避免与后台子智能体并发写同一会话。
-    if crate::tui::runtime_bridge::active_sub_session_is_background_running(&ctx.state) {
-        ctx.state.set_input(&input);
-        ctx.state
-            .set_status_notice("该子智能体正在后台运行中，暂不可发送新消息");
-        ctx.queue_dispatch_deadline = None;
-        ctx.queue_dispatch_payload = None;
-        ctx.dirty = true;
+    if block_enter_in_running_sub_session(ctx, &input) {
         return KeyFlow::ContinueLoop;
     }
 
@@ -557,7 +536,7 @@ if !input.is_empty() {
         TuiTurnSinkGuard::new(&ctx.control_plane, &turn_id_str, Arc::clone(&sink));
     let turn_control_plane = Arc::clone(&ctx.control_plane);
     // 先注册 sink，再向事件循环发布当前 turn id，闭合停止请求的时序窗口。
-    crate::tui::runtime_bridge::set_current_turn_id(
+    let current_turn_guard = crate::tui::runtime_bridge::CurrentTurnIdGuard::new(
         &ctx.current_turn_ids,
         &active_sid,
         turn_id_str.clone(),
@@ -612,6 +591,7 @@ if !input.is_empty() {
         // 首轮 guard 在主事件分支创建并 move 到这里；本轮调用返回即回收，
         // 不得跨 goal 续轮驻留。
         let initial_turn_sink_guard = turn_sink_guard;
+        let _initial_current_turn_guard = current_turn_guard;
         // PA-172 §8 B3：**先**解析本线程所属会话，再 enter 在飞守卫
         //（旧实现 enter 在 session_id 计算之前 ⇒ 守卫不知道自己在哪个会话）。
         let session_id = match require_turn_session_id(&turn_input) {
@@ -775,4 +755,45 @@ fn handle_drawer_or_main_slash_command(
         return true;
     }
     false
+}
+
+/// 后台运行/待审批子智能体视口下拦截普通提交；若存在跨会话排队载荷则回队到来源会话。
+fn block_enter_in_running_sub_session(ctx: &mut EventLoopCtx<'_>, input: &str) -> bool {
+    if !crate::tui::runtime_bridge::active_sub_session_is_background_running(&ctx.state) {
+        return false;
+    }
+    if let Some((origin_sid, payload)) = ctx.queue_dispatch_payload.take() {
+        if origin_sid != ctx.state.session_id {
+            super::requeue_for_session(&mut ctx.state, &origin_sid, payload);
+        } else {
+            ctx.state.set_input(input);
+        }
+    } else {
+        ctx.state.set_input(input);
+    }
+    ctx.state
+        .set_status_notice("该子智能体正在后台运行中，暂不可发送新消息");
+    ctx.queue_dispatch_deadline = None;
+    ctx.dirty = true;
+    true
+}
+
+/// C2 兜底闸：流式期将漏网普通提交转入排队，不并发 spawn 第二个 turn。
+fn enqueue_if_streaming(ctx: &mut EventLoopCtx<'_>, input: &str) -> bool {
+    if !ctx.state.is_streaming {
+        return false;
+    }
+    if push_queued_message(&mut ctx.state.queued_user_messages, input) {
+        ctx.state.set_status_notice(format!(
+            "已排队 {} 条 · 本轮结束后自动发送",
+            ctx.state.queued_count()
+        ));
+    } else {
+        ctx.state
+            .set_status_notice("本轮仍在进行中 · 该消息未排队，请稍后重试");
+    }
+    ctx.queue_dispatch_payload = None;
+    ctx.queue_dispatch_deadline = None;
+    ctx.dirty = true;
+    true
 }

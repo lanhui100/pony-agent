@@ -73,15 +73,125 @@ pub(super) struct EventLoopCtx<'a> {
 }
 
 /// 将待回队消息按来源 `session_id` 放回对应会话队首（若来源会话已切入后台则写回其 `session_live_views`）。
-fn requeue_for_session(state: &mut TuiState, target_session_id: &str, message: String) {
+pub(super) fn requeue_for_session(state: &mut TuiState, target_session_id: &str, message: String) {
     if state.session_id == target_session_id {
         requeue_front(state, message);
-    } else if let Some(view) = state.session_live_views.get_mut(target_session_id) {
-        let trimmed = message.trim();
-        if !trimmed.is_empty() {
-            view.queued_user_messages.insert(0, trimmed.to_string());
-        }
+        return;
     }
+    let trimmed = message.trim();
+    if trimmed.is_empty() || target_session_id.trim().is_empty() {
+        return;
+    }
+    let view = state
+        .session_live_views
+        .entry(target_session_id.to_string())
+        .or_default();
+    view.queued_user_messages.insert(0, trimmed.to_string());
+    view.has_live_events = true;
+}
+
+/// C21/C26：处理排队自动提交。直接校验来源会话并原地提交（不二次回灌无标签 Enter），消除跨会话竞态窗口。
+fn handle_queued_auto_submit(ctx: &mut EventLoopCtx<'_>, session_id: &str) -> KeyFlow {
+    if session_id != ctx.state.session_id {
+        if let Some((origin_sid, payload)) = ctx.queue_dispatch_payload.take() {
+            if !queued_dispatch_diverged(Some(&payload), &ctx.state.input_buffer) {
+                ctx.state.clear_input();
+            }
+            requeue_for_session(&mut ctx.state, &origin_sid, payload);
+        }
+        ctx.queue_dispatch_deadline = None;
+        ctx.dirty = true;
+        return KeyFlow::ContinueLoop;
+    }
+    if queued_dispatch_diverged(
+        ctx.queue_dispatch_payload
+            .as_ref()
+            .map(|(_, text)| text.as_str()),
+        &ctx.state.input_buffer,
+    ) {
+        if let Some((origin_sid, payload)) = ctx.queue_dispatch_payload.take() {
+            requeue_for_session(&mut ctx.state, &origin_sid, payload);
+        }
+        ctx.queue_dispatch_deadline = None;
+        tui_queue_log(
+            "warn",
+            "composer_queue_dispatch_blocked",
+            &ctx.state,
+            &[
+                ("reason", serde_json::json!("composer_diverged")),
+                ("requeued", serde_json::json!(ctx.state.queued_count())),
+            ],
+        );
+        ctx.dirty = true;
+        return KeyFlow::ContinueLoop;
+    }
+    let mode_is_modal = is_modal_mode(&ctx.state.mode);
+    if should_reinject_auto_submit(
+        mode_is_modal,
+        ctx.state.pending_request.is_some(),
+        ctx.state.ask_user_state.is_some(),
+        ctx.state.permission_state.is_some(),
+    ) {
+        tui_queue_log("info", "composer_queue_autosubmit", &ctx.state, &[]);
+        let flow = slash_dispatch::handle_normal_enter(ctx);
+        ctx.dirty = true;
+        return match flow {
+            KeyFlow::ExitLoop => KeyFlow::ExitLoop,
+            KeyFlow::ContinueLoop | KeyFlow::Fallthrough => KeyFlow::ContinueLoop,
+        };
+    }
+    if let Some((origin_sid, pending)) = ctx.queue_dispatch_payload.take() {
+        requeue_for_session(&mut ctx.state, &origin_sid, pending);
+    } else {
+        let pending = ctx.state.input_buffer.trim().to_string();
+        requeue_front(&mut ctx.state, pending);
+    }
+    ctx.state.clear_input();
+    ctx.queue_dispatch_deadline = None;
+    tui_queue_log(
+        "warn",
+        "composer_queue_autosubmit_blocked",
+        &ctx.state,
+        &[
+            ("mode", serde_json::json!(format!("{:?}", ctx.state.mode))),
+            ("requeued", serde_json::json!(ctx.state.queued_count())),
+        ],
+    );
+    ctx.dirty = true;
+    KeyFlow::ContinueLoop
+}
+
+/// C27：收割过期孤儿派发载荷，回队到原会话并清理未偏离的残留输入。
+fn handle_orphan_dispatch_payload(ctx: &mut EventLoopCtx<'_>, dispatch_pending: bool) -> bool {
+    let Some(orphan) = orphan_dispatch_payload(
+        ctx.queue_dispatch_payload
+            .as_ref()
+            .map(|(_, text)| text.as_str()),
+        dispatch_pending,
+    ) else {
+        return false;
+    };
+    let origin_sid = ctx
+        .queue_dispatch_payload
+        .take()
+        .map_or_else(|| ctx.state.session_id.clone(), |(sid, _)| sid);
+    if origin_sid == ctx.state.session_id
+        || !queued_dispatch_diverged(Some(&orphan), &ctx.state.input_buffer)
+    {
+        ctx.state.clear_input();
+    }
+    requeue_for_session(&mut ctx.state, &origin_sid, orphan);
+    tui_queue_log(
+        "warn",
+        "composer_queue_dispatch_blocked",
+        &ctx.state,
+        &[
+            ("reason", serde_json::json!("orphan_payload_requeued")),
+            ("requeued", serde_json::json!(ctx.state.queued_count())),
+        ],
+    );
+    ctx.dirty = true;
+    true
 }
 
 pub(crate) fn tui_event_loop(
@@ -1224,81 +1334,10 @@ pub(crate) fn tui_event_loop(
                 //（极端情况甚至误触发「同意审批」）。被挡下时：释放单飞闩、正文留在输入框，
                 // 用户可见并可自行按 Enter，不会丢消息、也不会与新 run 交叠。
                 UiEvent::QueuedAutoSubmit { session_id } => {
-                    // 跨会话视口切换保护：派发来源会话已不再是当前活动视口 ⇒ 回队到原会话缓冲，绝不误发到当前视口。
-                    if session_id != ctx.state.session_id {
-                        if let Some((origin_sid, payload)) = ctx.queue_dispatch_payload.take() {
-                            requeue_for_session(&mut ctx.state, &origin_sid, payload);
-                        }
-                        ctx.queue_dispatch_deadline = None;
-                        ctx.dirty = true;
-                        continue;
+                    match handle_queued_auto_submit(&mut ctx, &session_id) {
+                        KeyFlow::ExitLoop => break,
+                        KeyFlow::ContinueLoop | KeyFlow::Fallthrough => continue,
                     }
-                    // C26④：**权威载荷比对**。回队/提交都必须用派发时刻的快照，而不是「此刻
-                    // 输入框里的字节」——用户可能在窗口内用 Ctrl+W / Backspace / Delete 改（甚至
-                    // 擦光）输入框，那时回队 `input_buffer` 会把已派发的正文静默丢掉。
-                    if queued_dispatch_diverged(
-                        ctx.queue_dispatch_payload
-                            .as_ref()
-                            .map(|(_, text)| text.as_str()),
-                        &ctx.state.input_buffer,
-                    ) {
-                        // 输入框已偏离派发快照：把**原 payload** 回队队首，保留用户当前输入不动，
-                        // 清闩 + 清 payload，等下一次空闲再重试（不得停摆）。
-                        if let Some((origin_sid, payload)) = ctx.queue_dispatch_payload.take() {
-                            requeue_for_session(&mut ctx.state, &origin_sid, payload);
-                        }
-                        ctx.queue_dispatch_deadline = None;
-                        tui_queue_log(
-                            "warn",
-                            "composer_queue_dispatch_blocked",
-                            &ctx.state,
-                            &[
-                                ("reason", serde_json::json!("composer_diverged")),
-                                ("requeued", serde_json::json!(ctx.state.queued_count())),
-                            ],
-                        );
-                        ctx.dirty = true;
-                        // C26⑤：消费点必须 `continue`，否则同一轮会继续落到派发闸门，
-                        // 在「composer 已空 + 闩已清」时二次派发（1 终态 2 派发）。
-                        continue;
-                    }
-                    let mode_is_modal = is_modal_mode(&ctx.state.mode);
-                    if should_reinject_auto_submit(
-                        mode_is_modal,
-                        ctx.state.pending_request.is_some(),
-                        ctx.state.ask_user_state.is_some(),
-                        ctx.state.permission_state.is_some(),
-                    ) {
-                        let _ = ctx.tx.send(UiEvent::InputKey(crossterm::event::KeyEvent::new(
-                            KeyCode::Enter,
-                            KeyModifiers::NONE,
-                        )));
-                        tui_queue_log("info", "composer_queue_autosubmit", &ctx.state, &[]);
-                    } else {
-                        // C24③：放弃本次回灌时**把消息回队队首**并清空输入框 + 清闩，
-                        // 待下一次空闲重试 —— 只留稿会让整个队列永久停摆（L3-A F6）。
-                        // C26⑦：优先回队权威 payload（无 payload 才回落到输入框内容）。
-                        if let Some((origin_sid, pending)) = ctx.queue_dispatch_payload.take() {
-                            requeue_for_session(&mut ctx.state, &origin_sid, pending);
-                        } else {
-                            let pending = ctx.state.input_buffer.trim().to_string();
-                            requeue_front(&mut ctx.state, pending);
-                        }
-                        ctx.state.clear_input();
-                        ctx.queue_dispatch_deadline = None;
-                        tui_queue_log(
-                            "warn",
-                            "composer_queue_autosubmit_blocked",
-                            &ctx.state,
-                            &[
-                                ("mode", serde_json::json!(format!("{:?}", ctx.state.mode))),
-                                ("requeued", serde_json::json!(ctx.state.queued_count())),
-                            ],
-                        );
-                    }
-                    ctx.dirty = true;
-                    // C26⑤：无论是否回灌，消费点都必须 `continue`（阻止同轮二次派发）。
-                    continue;
                 }
                 // 契约 F-C：粘贴只插入输入缓冲，**绝不提交**（提交仍由用户按 Enter 决定）。
                 // C9（`tui-streaming-input`）：流式期粘贴与键盘编辑同口径 —— 照样插入缓冲，
@@ -1349,30 +1388,7 @@ pub(crate) fn tui_event_loop(
             // C27：**孤儿载荷收割** —— 闩已过期但 payload 仍非空，说明上一条派发的 QAS 还在飞
             // （或已被 composer 变更吃掉）。此刻若继续取件会在下面覆盖单槽 payload ⇒ 上一条既未
             // 提交也未回队（静默丢正文）。故先回队该 payload、清输入框、清 payload，本轮不再派发。
-            if let Some(orphan) = orphan_dispatch_payload(
-                ctx.queue_dispatch_payload
-                    .as_ref()
-                    .map(|(_, text)| text.as_str()),
-                dispatch_pending,
-            ) {
-                let origin_sid = ctx
-                    .queue_dispatch_payload
-                    .take()
-                    .map_or_else(|| ctx.state.session_id.clone(), |(sid, _)| sid);
-                requeue_for_session(&mut ctx.state, &origin_sid, orphan);
-                if origin_sid == ctx.state.session_id {
-                    ctx.state.clear_input();
-                }
-                tui_queue_log(
-                    "warn",
-                    "composer_queue_dispatch_blocked",
-                    &ctx.state,
-                    &[
-                        ("reason", serde_json::json!("orphan_payload_requeued")),
-                        ("requeued", serde_json::json!(ctx.state.queued_count())),
-                    ],
-                );
-                ctx.dirty = true;
+            if handle_orphan_dispatch_payload(&mut ctx, dispatch_pending) {
                 continue;
             }
             // C25：派发前后队列深度（纯函数 `queue_dispatch_fields` 承载字段名）。
