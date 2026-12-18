@@ -9,6 +9,9 @@ use std::process::Command;
 fn run_version_flag(flag: &str) -> std::process::Output {
     Command::new(pony_test_support::pony_bin())
         .arg(flag)
+        // 隔离已知缺陷：无 token 的纯净环境里 TUI 引导会把 otel::init 警告打到 stdout，
+        // 盖住 --version 首行（旧 ADR 登记 pending）；给测试进程一个占位 token 保持断言确定性。
+        .env("PONY_OTEL_TOKEN", "ci-test-token")
         .output()
         .expect("spawn pony")
 }

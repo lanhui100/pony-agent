@@ -29,6 +29,9 @@ fn argv(items: &[&str]) -> Vec<String> {
 fn run_non_tty(bin: impl AsRef<Path>, args: &[&str]) -> Output {
     Command::new(bin.as_ref())
         .args(args)
+        // 隔离已知缺陷：纯净无 token 环境下 TUI 引导的 otel::init 警告走 stdout，给占位 token
+        // 避免版本/帮助首行断言被已知日志污染（不影响被测路由/文案语义）。
+        .env("PONY_OTEL_TOKEN", "ci-test-token")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
