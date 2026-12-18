@@ -1579,7 +1579,7 @@ impl AgentRuntime {
                 Some(terminal_hook_trace_records),
                 Some(persisted.session_summary),
                 input.session_id.clone(),
-                Some(completed_hops as u32),
+                Some(u32::try_from(completed_hops).unwrap_or(u32::MAX)),
             );
             return;
         }
