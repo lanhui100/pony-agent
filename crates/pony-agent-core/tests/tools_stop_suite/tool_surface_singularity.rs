@@ -375,7 +375,9 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     // B150/P1：acp_delegate 尾插在内建面（复合工具，模型面 38 → 39）；schema 由
     // tools/schema.rs:1130 的 definition 决定，逐字节冻结。
     // B237 委派结果/trace 波次给 acp_delegate schema 追加字段（additive）⇒ 同提交更新 golden hash。
-    ("builtin:acp_delegate", "acp_delegate", "composite", "model_visible", 0x84bcf7770aa9aa96),
+    // P5（B1797495326833）协议文案迁移：可用 agent id 提示由 `ponycli acp --list` 改为 `pony acp --list`
+    // （description 与 input_schema agent.description 两处）⇒ 同提交更新 golden hash。
+    ("builtin:acp_delegate", "acp_delegate", "composite", "model_visible", 0x31a6d76011df5c42),
     ("builtin:time_now", "Run", "read", "internal", 0x439ad3b9da88d665),
     ("builtin:echo_input", "Ask", "interactive", "internal", 0x71e16d17e1847e86),
     ("builtin:workspace_read_file", "Read", "read", "internal", 0xbdd5da7930910554),
