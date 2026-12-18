@@ -474,6 +474,7 @@ fn failed_turn_events(turn_id: &str, failure_reason: Option<&str>) -> Vec<(u64, 
                 text: "帮我探测端口".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (

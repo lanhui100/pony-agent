@@ -211,6 +211,7 @@ fn t3_sparse_new_session_marked_loaded_prevents_mid_turn_event_rehydration() {
             text: "turn 1 midflight".to_string(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         }],
         event_times_ms: vec![1_700_000_000_000],
     });
@@ -244,6 +245,7 @@ fn t4_materialize_turn_messages_is_scoped_by_turn_id() {
                 text: "next turn question".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (

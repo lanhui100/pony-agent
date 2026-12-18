@@ -15,7 +15,8 @@ use std::collections::HashSet;
 
 use pony_protocol::hooks::HookTraceRecord;
 use pony_protocol::session_types::{
-    HistoryNodeKind, SessionState, TurnHistoryMessage, HISTORY_EMERGENCY_LIMIT,
+    HistoryNodeKind, SessionState, TurnHistoryMessage, DISPLAY_HISTORY_EMERGENCY_LIMIT,
+    HISTORY_EMERGENCY_LIMIT,
 };
 use pony_protocol::turn_event::{ToolRecoveryCode, TurnEvent};
 use serde_json::{json, Value};
@@ -277,6 +278,47 @@ fn assistant_tool_call_ids(msg: &Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
+/// R6：open-turn 合并只写 `history` 会让活跃 `display_history` 会话看不到新合并轮次。
+/// `display_history` 非空时按同一展示覆盖口径（`UiTimelineProjectionState`）派生这些
+/// 事件的 UI 行并补齐（按 `turn_id` 幂等，不重复追加已在展示面的轮次）。
+fn sync_display_history_with_open_turns(
+    display_history: &mut Vec<TurnHistoryMessage>,
+    events: &[(u64, String, TurnEvent)],
+) {
+    if display_history.is_empty() || events.is_empty() {
+        return;
+    }
+    let existing_turns: HashSet<String> = display_history
+        .iter()
+        .filter_map(|message| message.turn_id.clone())
+        .collect();
+    // R15①：与 `derive_session_projections` 同输入——先补虚拟闭合，崩溃残留轮次的
+    // 合成 assistant 终态检查点才会与 history 侧 1:1 出现在展示面。
+    let virtualized = crate::session::repair::with_virtual_closures(events);
+    let seq_events: Vec<(u64, TurnEvent)> = virtualized
+        .iter()
+        .map(|(seq, _branch_id, event)| (*seq, event.clone()))
+        .collect();
+    let (ui_rows, _replace_gen) =
+        crate::projection_timeline::display_history_from_turn_events(&seq_events);
+    if ui_rows.is_empty() {
+        return;
+    }
+    for row in ui_rows {
+        let already_shown = row
+            .turn_id
+            .as_ref()
+            .is_some_and(|turn_id| existing_turns.contains(turn_id));
+        if !already_shown {
+            display_history.push(row);
+        }
+    }
+    if display_history.len() > DISPLAY_HISTORY_EMERGENCY_LIMIT {
+        let drop_n = display_history.len() - DISPLAY_HISTORY_EMERGENCY_LIMIT;
+        display_history.drain(..drop_n);
+    }
+}
+
 /// 将事件流中**尚未落入快照、未被撤回、位于活动分支血缘且未闭合**的轮次（崩溃残留）虚拟闭合后合并进 `SessionState`。
 ///
 /// 返回补齐的闭合事件数（`0` 表示无未闭合轮次需要恢复）。
@@ -379,6 +421,10 @@ pub fn merge_open_turn_projections_from_events(
             state.history.drain(..drop_n);
         }
     }
+    // R6：display_history 非空（活跃 UI 时间线）时同步补齐本轮 open-turn 的展示行。
+    if !state.display_history.is_empty() {
+        sync_display_history_with_open_turns(&mut state.display_history, &missing_open);
+    }
 
     // 成组幂等去重：防止无 UserMessage 的打开轮次在多阶段装载时重复追加 assistant(tool_calls) 或制造悬空调用。
     let pre_existing_tool_call_ids: HashSet<String> = state
@@ -461,6 +507,9 @@ pub fn apply_folded_event_projections(
         let derived = derive_session_projections(&indexed);
         if !derived.history.is_empty() {
             state.history = derived.history;
+        }
+        if !state.display_history.is_empty() {
+            sync_display_history_with_open_turns(&mut state.display_history, &indexed);
         }
         if state.provider_native_transcript.is_empty()
             && !derived.provider_native_transcript.is_empty()
@@ -545,6 +594,7 @@ mod tests {
                     text: "check repo".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -614,6 +664,7 @@ mod tests {
                 text: "old".into(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         );
         native.apply(
@@ -623,6 +674,7 @@ mod tests {
                 text: "kept".into(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         );
         native.apply(
@@ -662,6 +714,7 @@ mod tests {
                     text: "turn 1".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -684,6 +737,7 @@ mod tests {
                     text: "turn 2 crashed".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -787,6 +841,7 @@ mod tests {
                 text: "abandoned fork prompt".into(),
                 role: Some("user".into()),
                 attachments: Vec::new(),
+                display_text: None,
             },
         )];
         let added = merge_open_turn_projections_from_events(&mut state, &events);
@@ -858,6 +913,7 @@ mod tests {
                     text: "hello".into(),
                     role: Some("user".into()),
                     attachments: Vec::new(),
+                    display_text: None,
                 },
                 created_at_ms: 1,
             },
@@ -888,6 +944,7 @@ mod tests {
                     text: "old crashed".into(),
                     role: Some("user".into()),
                     attachments: Vec::new(),
+                    display_text: None,
                 },
             ),
             (
@@ -906,6 +963,7 @@ mod tests {
                     text: "new crashed".into(),
                     role: Some("user".into()),
                     attachments: Vec::new(),
+                    display_text: None,
                 },
             ),
             (
@@ -953,6 +1011,7 @@ mod tests {
                     text: "Q1".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -963,6 +1022,7 @@ mod tests {
                     text: "Q2".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
         ];
@@ -978,6 +1038,7 @@ mod tests {
                 text: "失败轮提问".to_string(),
                 attachments: vec![],
                 role: None,
+                display_text: None,
             }),
             (2, "main".to_string(), TurnEvent::RuntimeReminder {
                 turn_id: "t1".to_string(),
@@ -992,6 +1053,7 @@ mod tests {
                 text: "新轮提问".to_string(),
                 attachments: vec![],
                 role: None,
+                display_text: None,
             }),
         ];
         let derived = derive_session_projections(&events);

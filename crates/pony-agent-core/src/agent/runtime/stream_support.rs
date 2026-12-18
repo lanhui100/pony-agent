@@ -63,6 +63,7 @@ pub(super) fn flush_tail_delta_frames<S: TurnEventSink>(
                 None,
                 session_id.clone(),
                 Some(followup_step),
+                None,
             );
         }
     }

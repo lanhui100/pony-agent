@@ -469,6 +469,7 @@ mod tests {
             error_class: None,
         attention_tier: None,
         decision_summary: None,
+        display_text: None,
         };
 
         let frame = format_sse_event("turn:delta", &payload).expect("serialization should succeed");
@@ -569,6 +570,7 @@ mod tests {
             error_class: None,
         attention_tier: None,
         decision_summary: None,
+        display_text: None,
         };
 
         // Emit twice

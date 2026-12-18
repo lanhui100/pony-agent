@@ -134,6 +134,7 @@ pub fn synthesize_v2_events_from_history(
                     text: msg.content.clone(),
                     role: Some(msg.role.clone()),
                     attachments: msg.attachments.clone(),
+                    display_text: None,
                 },
             ));
             next_seq = next_seq.saturating_add(1);
@@ -353,6 +354,7 @@ mod tests {
                 text: "live".into(),
                 role: None,
                 attachments: Vec::new(),
+                display_text: None,
             },
         )];
         assert!(!needs_history_synthesis(&existing, &state.history));

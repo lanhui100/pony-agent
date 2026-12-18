@@ -693,6 +693,10 @@ struct TraceRow {
 struct Folder {
     session_id: Option<String>,
     deleted: bool,
+    /// 是否折叠到过 `AppendMessage` 命令（现代完成的轮次的 durable 日志形态）。
+    /// 仅该形态的日志 fold 才需要额外物化含结算行的 `display_history`（旧 `ReplaceHistory`
+    /// 形态由 TUI/桌面展示层按 C7 占位通告收敛，见契约 §7 R5 #1 / R3）。
+    saw_append_message: bool,
     state: Option<SessionState>,
     messages: Vec<MessageRow>,
     traces: Vec<TraceRow>,
@@ -761,6 +765,7 @@ impl Folder {
             FoldCommand::AppendMessage {
                 message, ordinal, ..
             } => {
+                self.saw_append_message = true;
                 // 与索引侧 `INSERT OR REPLACE INTO normalized_messages` 同一条去重键。
                 let message_id = match &message.turn_id {
                     Some(turn_id) if !turn_id.is_empty() => format!("{turn_id}-{}", message.role),
@@ -952,6 +957,7 @@ impl Folder {
 
     fn finish(mut self) -> Result<FoldedSession, FoldError> {
         let session_id = self.session_id.clone().unwrap_or_default();
+        let saw_append_message = self.saw_append_message;
         let mut messages = std::mem::take(&mut self.messages);
         messages.sort_by_key(|row| (row.ordinal, row.sequence));
         let history: Vec<TurnHistoryMessage> = messages.into_iter().map(|row| row.message).collect();
@@ -1007,6 +1013,19 @@ impl Folder {
             state.event_watermark = cursor.event_watermark;
             state.last_commit_watermark = cursor.event_watermark;
             state.history_cursor = cursor;
+        }
+        // R5 #1：现代 durable 日志（AppendMessage）fold 不恢复 `display_history`（日志只承载
+        // 模型面历史）。带 AppendMessage 的日志 fold 出含结算通知详情行的模型面 history 时，
+        // 按展示覆盖口径物化 UI 时间线（system 占位通告），避免 `ui_timeline()` 回退 history
+        // 把详情当 user 行回放；旧 `ReplaceHistory` 形态由 TUI/桌面展示层按 C7 占位通告收敛（R3）。
+        if saw_append_message && state.display_history.is_empty() {
+            if let Some(display_history) =
+                crate::projection_timeline::display_history_materialized_from_stored_history(
+                    &state.history,
+                )
+            {
+                state.display_history = display_history;
+            }
         }
         crate::session::event_projection::apply_folded_event_projections(state, &event_records);
         Ok(FoldedSession {
@@ -1135,7 +1154,19 @@ pub fn apply_index_projection(indexed: &SessionState, mut state: SessionState) -
             if !node.history.is_empty() || is_rewound_root {
                 // 复用写路径同一份 hydrate 语义（同模块可见），不另造一套投影规则；
                 // 撤回至根 Checkpoint（turn_count=0）时同样必须覆盖空视图，避免泄漏已撤回消息。
+                let had_display_history = !state.display_history.is_empty();
                 hydrate_session_from_node(&mut state, &node);
+                // R5 #1：日志 fold 已物化的 UI 时间线（含结算 system 行）不得被节点 hydrate
+                // 清空后回退到模型面详情；按可见节点 history 同口径重新物化。
+                if had_display_history {
+                    if let Some(display_history) =
+                        crate::projection_timeline::display_history_materialized_from_stored_history(
+                            &state.history,
+                        )
+                    {
+                        state.display_history = display_history;
+                    }
+                }
             }
         }
     }

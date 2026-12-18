@@ -490,6 +490,7 @@ fn p1_history_is_rebuilt_from_turn_events() {
             text: "问题一".to_string(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         },
         TurnEvent::AssistantChunk {
             turn_id: "turn-1".to_string(),
@@ -528,12 +529,14 @@ fn p1_history_is_rebuilt_from_turn_events() {
             text: "   ".to_string(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         },
         TurnEvent::UserMessage {
             turn_id: "turn-2".to_string(),
             text: "问题二".to_string(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         },
         TurnEvent::AssistantMessage {
             turn_id: "turn-2".to_string(),
@@ -642,6 +645,7 @@ fn p1_rebuilt_history_reaches_request() {
             text: "上一轮问题".to_string(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         },
         TurnEvent::AssistantMessage {
             turn_id: "turn-1".to_string(),

@@ -1,0 +1,75 @@
+{
+  "verdict": "FAIL",
+  "audited_scopes": [
+    "crates/pony-storage/src/projection_timeline.rs",
+    "crates/pony-storage/src/session/fold.rs",
+    "crates/pony-storage/src/session/event_projection.rs",
+    "crates/pony-storage/src/session/turn_commit.rs",
+    "crates/pony-storage/src/session/history.rs",
+    "crates/pony-storage/src/sqlite_session_commit.rs",
+    "crates/pony-storage/src/session/store.rs",
+    "crates/pony-storage/src/session/store_compaction.rs",
+    "crates/pony-agent-core/src/agent/runtime/turn_events.rs",
+    "crates/pony-agent-core/src/agent/turn_flow.rs",
+    "crates/pony-agent-core/src/agent/control_plane/message_projection.rs",
+    "crates/pony-tui/src/tui/runtime_bridge/session_ops.rs",
+    "src/types/runtime.ts",
+    "docs/contracts/ts-contract.snapshot.json"
+  ],
+  "findings": [
+    {
+      "file": "crates/pony-storage/src/session/fold.rs",
+      "line": 1021,
+      "rule": "CONTRACT_BREAK",
+      "severity": "P1",
+      "summary": "生产 resume 的日志 fold 路径把结算轮固化成语义错误的旧日志占位通告，并且因为 display_history 被占位行填满，启动自愈重建被 session_needs_history_rebuild 跳过，事件里真实存在的 display_text 摘要永远无法物化；C3/R5#1 要求的「加载后 ui_timeline system 摘要」在新会话每次重启后都退化成「旧日志未保存摘要」。",
+      "evidence": "fold.rs:1021-1028 在 saw_append_message（AppendMessage 是生产 durable 日志形态，fold.rs:768）且 display_history 为空时，仅凭模型面 history 调 display_history_materialized_from_stored_history → 结构签名命中即填 LEGACY_SETTLEMENT_NOTICE_TEXT（projection_timeline.rs:107-118）；append_turn 落盘日志只写 state.history（turn_commit.rs:547 附近与 fold.rs canonical_commands 逐消息 AppendMessage），不含 display_text。随后 load_store 走 apply_index_projection（fold.rs:1157-1168 had_display_history 再物化一次仍是占位），再走 run_budgeted_startup_self_heal → rebuild_history_from_turn_events_when_projection_empty_with_deadline（sqlite_session_commit.rs:467）但筛选条件 session_needs_history_rebuild（projection_timeline.rs:144-151）要求 display_history 为空，占位行使其返回 false，整条事件重建（含 display_texts_by_turn_from_events 可用摘要）被跳过。结果：新结算会话只要走 AppendMessage 日志，重启后 TUI/桌面看到的是占位通告而非 persisted display_text 摘要；R5#1 测试（settlement_display_leak_acceptance.rs:1139-1220）因夹具无 turn_events 且断言放宽为「system 摘要/占位通告」而假绿。"
+    },
+    {
+      "file": "crates/pony-storage/src/projection_timeline.rs",
+      "line": 43,
+      "rule": "LEAK",
+      "severity": "P1",
+      "summary": "strip_mailbox_prefix 在第一个 `\\n\\n` 处切分信箱块；只要被注入的信箱消息正文自身含空行（多段消息），剥离结果错位，is_settlement_notification_text 返回 false，结算唤醒轮 display_text 丢失且旧日志签名兜底也失配，结算详情会以 role=user 全文重新进入 TUI 气泡与桌面 user 条目（B0/L3P0 P0 详情泄漏在 mailbox 多行输入下复活）。",
+      "evidence": "inject_mailbox_into_turn_input（agent_state_commands.rs:417-446）把 drain_mailbox_context 生成的 `[Inbox Messages]\\n- (sender): {content}` 以 `\\n\\n` 拼到消息前；content 为自由文本可含 `\\n\\n`。projeciton_timeline.rs:43-58 的 strip_mailbox_prefix 用 `rest.split_once(\"\\n\\n\")` 取第一处分隔，示例输入 `[Inbox Messages]\\n- (mate): a\\n\\nb\\n\\n<detail>` 被剥成 `b\\n\\n<detail>`，首行 != header ⇒ is_settlement_notification_text（:63-73）false ⇒ turn_events.rs:12-31 settlement_display_text 返回 None 且 ui_system_display_for_user_row(text, None)（:75-85）也不命中 ⇒ HistoryProjectionState 落 role=user + 详情，TUI hydrate user 分支（session_ops.rs:1493）与桌面 message_projection 同判据也检测不到，详情直接呈现为用户气泡。R1/R9 的判据被 mailbox 解析耦合拖坏。"
+    },
+    {
+      "file": "crates/pony-storage/src/session/event_projection.rs",
+      "line": 262,
+      "rule": "CORRECTNESS",
+      "severity": "P2",
+      "summary": "R6 新增的 open-turn 展示面同步直接用未补虚拟闭合的 missing_open 事件派生 UI 行，而 history 侧 derive_session_projections 内部套了 with_virtual_closures；崩溃残留在 assistant 之前的未闭合轮，history 会多一条合成中断 assistant 检查点，display_history 只有 user 行，破坏双投影 1:1。",
+      "evidence": "derive_session_projections（event_projection.rs:199-223，:202 with_virtual_closures）为 history 合成 TurnEnd 终态消息并 settle_terminal_turn_message 追加 assistant 检查点；sync_display_history_with_open_turns（:262-295）直接 `display_history_from_turn_events(&seq_events)`（projection_timeline.rs:389，fold_all 无 virtual closure），同一 turn 只产出 user 行并追加到 display_history。merge_open_turn_projections_from_events 在 :401 与 apply_folded_event_projections :487 都调用它，活跃 display_history 会话在崩溃恢复后两投影行数/角色不一致（桌面 project_message_state 走 ui_timeline 会缺该 assistant 行）。"
+    },
+    {
+      "file": "crates/pony-storage/src/projection_timeline.rs",
+      "line": 356,
+      "rule": "CORRECTNESS",
+      "severity": "P2",
+      "summary": "事件派生 UI 时间线（压缩重建 replace_gen>0 与 R6 open-turn 同步）对同 turn 重复 UserMessage 按「保留第一条」去重，摘要沿用第一条事件的 display_text；而 R8 把写路径/有界映射统一成「最后一条非空 display_text 胜出」，同轮重复事件 display_text 不一致时 UI 摘要与 materialize/有界映射口径分裂。",
+      "evidence": "UiTimelineProjectionState::apply（projection_timeline.rs:356-380）按当前事件 system_display 逐条改写后，display_history_from_turn_events（:389-397）用 dedupe_user_messages_by_turn（history.rs:74-91）保留首条 system 行；而 materialize_turn_display_text（turn_commit.rs:89-118）与 display_texts_by_turn_from_events（projection_timeline.rs:154-172）都是 rev() last-wins。R8 单测只覆盖 turn_commit，未覆盖事件投影路径。"
+    },
+    {
+      "file": "crates/pony-storage/src/projection_timeline.rs",
+      "line": 107,
+      "rule": "NFR_VIOLATION",
+      "severity": "P2",
+      "summary": "display_history_materialized_from_stored_history 未按 DISPLAY_HISTORY_EMERGENCY_LIMIT 截断，旧库/旧 blob 若 history 行数超过 2000，日志 fold 与节点 hydrate 都会无条件物化无界 display_history（同类 L3P12 风险在 R5 路径复现）。",
+      "evidence": "projection_timeline.rs:107-118 对整份 history 做 1:1 map 返回 Some，无截断；调用点 fold.rs:1021-1028 与 fold.rs:1157-1168 直接赋给 state.display_history；对比 bounded_display_history_from_history（:187-215）与 trim_rebuilt_timeline_for_rewinds（:217-240）末尾都调 truncate_display_history_tail。当前写路径 history 上限 400 掩盖了该缺口，但旧会话/损坏 blob 可绕开。"
+    }
+  ],
+  "resolved": [
+    "R1: 闭环（主路径）——core settlement_display_text（turn_events.rs:12-31）先剥 mailbox 再与 storage 共用 is_settlement_notification_text（projection_timeline.rs:63-73）；core/storage 单一字面量真源（settlement.rs:291 re-export）；turn:started/事件 build_user_message_event 携带 display_text（turn_events.rs:46-75, turn_flow.rs:1103-1120）。残余边界见 finding#2（mailbox 消息含空行时剥离错位）。",
+    "R2: 闭环——dedupe_user_messages_by_turn（history.rs:74-91）role 槽扩展为 user|system 且按 turn_id 首条保留；UiTimelineProjectionState 先经 HistoryProjectionState 折叠再改写 system 并在 display_history_from_turn_events（projection_timeline.rs:389）统一去重；验收测试 duplicate_user_message_in_same_turn_keeps_model_and_ui_timeline_one_to_one 覆盖。",
+    "R3: 闭环——TUI hydrate_state_from_session 抽出 push_history_timeline_row（session_ops.rs:1472-1548）与 message_state fallback（:1628-1640）对旧日志结算 user 行渲染 MessageRole::System + LEGACY_SETTLEMENT_NOTICE_TEXT（常量来自 storage 真源，无复制字面量）；_ => 分支与 continue 语义迁移等价。",
+    "R4: 闭环——build_title（store.rs:4777-4786）过滤 is_settlement_notification_text 结算行；turn_count 按裁决保持计入真实轮次。",
+    "R5: 部分闭环——新增生产日志 fold 重载、mailbox、wire displayText、同轮重复去重用例均已落地；但 R5#1 断言放宽为「摘要/占位通告」且夹具无 turn_events，生产路径实际被占位行抢先物化并阻断事件重建（finding#1），故 R5#1 的生产语义未真正闭环。",
+    "R6: 部分闭环——open-turn 合并与 state.history 为空分支在 display_history 非空时调用 sync_display_history_with_open_turns（event_projection.rs:262-295、:401、:487）并按 DISPLAY_HISTORY_EMERGENCY_LIMIT 截断，且 no-shorten 守卫在 apply_rebuilt_history_and_timeline（projection_timeline.rs:243-262）保留现有更长 UI 时间线；但同步未套 with_virtual_closures 导致与 history 左侧 1:1 分叉（finding#3）。",
+    "R7: 闭环（主路径）——无压缩时改用基于有界 state.history 的行级映射 bounded_display_history_from_history（projection_timeline.rs:187-215）+ display_texts_by_turn_from_events（:154-172）；压缩路径保留事件 timeline 但经 trim_rebuilt_timeline_for_rewinds（:217-240）剔除 TurnRewound 轮并截断尾部；sqlite_session_commit.rs:743-746 统一经 apply_rebuilt_history_and_timeline。",
+    "R8: 闭环（写路径/有界映射）——materialize_turn_display_text（turn_commit.rs:89-118）改为 rev() 取同 turn 最后一条非空白 display_text，单测 r8_display_text_materialization_is_last_non_empty_wins 覆盖；事件派生投影路径仍首条保留（finding#4，P2）。",
+    "R9: 闭环——结构签名收紧为「剥 mailbox 后首行 == SUBAGENT_SETTLEMENT_HEADER 且含 SUBAGENT_SETTLEMENT_BODY_SIGNATURE（请根据结果继续处理或汇总：）」单一真源（projection_timeline.rs:63-73），core/storage/TUI/桌面/标题全部复用同 helper；普通用户消息以 header 开头不再被误伤。",
+    "R10: 闭环——append_failed_turn_fallible 迁到 turn_commit.rs:838 并按 turn_id 精确物化事件内容（resolve_turn_event_contents_for_turn + materialize_turn_display_text），history 写详情、display_history 按 ui_system_display_for_user_row 写 system 摘要/占位；store.rs:696 append_failed_turn 转发。",
+    "R11: 闭环——`node scripts/check-file-size.mjs --baseline scripts/file-size-baseline.json` EXIT=0（0 new violation / 3 shrunken）；`node scripts/check-ts-contract.mjs` EXIT=0（TurnStreamEvent 41/41 含 displayText）；ts_contract_snapshot.rs 改为 Some 上线缆、docs/contracts/ts-contract.snapshot.json 与 src/types/runtime.ts:1285-1291 同步镜像。"
+  ],
+  "notes": "A/B/L3P 的 P0/P1 主路径整改基本落地且门禁 size:check、contract:check 已绿。仍判 FAIL 的理由：1) finding#1 使新结算会话在生产 resume 日志 fold 后固定退化为「旧日志未保存摘要」占位，C3/R5#1 摘要语义在生产路径未闭环，且因 display_history 非空使事件重建永远不再触发；2) finding#2 中 strip_mailbox_prefix 依赖首个 `\\n\\n` 分隔，信箱消息含空行时结算详情会以 user 气泡回到 UI（P0 泄漏形态复现）。建议修法：#1 在 fold 物化时仅当事件不可用/无 display_text 才落占位，或让 session_needs_history_rebuild 识别「display_history 仅含占位或历史含结算行且事件可读」触发有界映射并用 display_texts_by_turn_from_events 覆盖摘要；#2 mailbox 剥离改为按注入固定行结构逐行消费（首行 `[Inbox Messages]` 后连续 `- (` 行直到空行分隔）或由 core 在注入时保留结构化标记/直接传入结算标记，不依赖内容内空行。其余为 P2 建议。"
+}

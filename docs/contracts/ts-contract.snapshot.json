@@ -106,6 +106,7 @@
         "buildContextObservation",
         "cacheHitInputTokens",
         "costUsd",
+        "displayText",
         "emittedAtMs",
         "error",
         "errorClass",

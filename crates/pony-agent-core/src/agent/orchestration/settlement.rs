@@ -292,7 +292,15 @@ pub fn settlement_notices_need_lead_wakeup(notices: &[SubagentSettlementNotice])
 /// 生成方（[`format_subagent_settlement_message`]）与手势来源判定
 /// （`skill_invocation::MessageSource`）同源引用：结算通知是模型撰写的 `description`
 /// 落成的主会话 user 消息，其文本里的 `/name` 绝不能被当成用户手势。
-pub const SUBAGENT_SETTLEMENT_HEADER: &str = "[子智能体结算通知]";
+///
+/// 真源在 `pony_storage::projection_timeline`（storage 不能反向依赖 core，故 UI 时间线/
+/// 桌面投影/标题派生与 core 共用同一常量与 mailbox 剥离判据）；此处 re-export 保持本模块
+/// 既有引用面。
+pub use pony_storage::projection_timeline::{
+    is_settlement_notification_text, settlement_notification_block,
+    LEGACY_SETTLEMENT_NOTICE_TEXT, SUBAGENT_SETTLEMENT_BODY_SIGNATURE,
+    SUBAGENT_SETTLEMENT_HEADER,
+};
 
 /// 将一条或多条子智能体/队友结算通知格式化为父会话可直接消费的通知消息（带合批字符预算上限）。
 pub fn format_subagent_settlement_message(notices: &[SubagentSettlementNotice]) -> String {

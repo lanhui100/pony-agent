@@ -94,6 +94,7 @@ fn commit_compaction_appends_replayable_history_squash_event() {
                 text: "旧问题".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -119,6 +120,7 @@ fn commit_compaction_appends_replayable_history_squash_event() {
                 text: "保留问题".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -291,6 +293,7 @@ fn materialize_last_turn_messages_picks_latest_turn() {
             text: "第一问".into(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         },
         TurnEvent::AssistantMessage {
             turn_id: "t1".into(),
@@ -319,6 +322,7 @@ fn materialize_last_turn_messages_picks_latest_turn() {
             text: "第二问".into(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         },
         TurnEvent::AssistantMessage {
             turn_id: "t2".into(),
@@ -351,6 +355,7 @@ fn materialize_last_turn_messages_picks_latest_turn() {
             text: "失败问".into(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         },
         TurnEvent::TurnEnd {
             turn_id: "t3".into(),
@@ -406,6 +411,7 @@ fn sqlite_restart_preserves_dual_projection_and_replace_generation() {
                     text: "旧问题".to_string(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
                 TurnEvent::AssistantMessage {
                     turn_id: "t1".to_string(),
@@ -432,6 +438,7 @@ fn sqlite_restart_preserves_dual_projection_and_replace_generation() {
                     text: "保留问题".to_string(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
                 TurnEvent::AssistantMessage {
                     turn_id: "t2".to_string(),

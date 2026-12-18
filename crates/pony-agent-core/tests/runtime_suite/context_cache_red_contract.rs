@@ -422,6 +422,7 @@ fn phase1_runtime_reminder_projects_to_native_transcript_without_ui_history_poll
             text: "排查缓存命中率".to_string(),
             attachments: vec![],
             role: None,
+            display_text: None,
         }),
         (3, "main".to_string(), TurnEvent::RuntimeReminder {
             turn_id: "t1".to_string(),

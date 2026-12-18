@@ -1,0 +1,64 @@
+{
+  "verdict": "PASS",
+  "audited_scopes": [
+    "crates/pony-storage/src/projection_timeline.rs",
+    "crates/pony-storage/src/session/fold.rs",
+    "crates/pony-storage/src/session/event_projection.rs",
+    "crates/pony-storage/src/session/history.rs",
+    "crates/pony-storage/src/session/turn_commit.rs",
+    "crates/pony-storage/src/sqlite_session_commit.rs",
+    "crates/pony-storage/src/sqlite_targeted.rs",
+    "crates/pony-storage/src/session/fold_read_view.rs",
+    "crates/pony-storage/src/session/store.rs",
+    "crates/pony-agent-core/src/agent/runtime/turn_events.rs",
+    "crates/pony-agent-core/src/agent/runtime/title_ops.rs",
+    "crates/pony-agent-core/src/agent/control_plane/message_projection.rs",
+    "crates/pony-agent-core/src/agent/orchestration/settlement.rs",
+    "crates/pony-tui/src/tui/runtime_bridge/session_ops.rs",
+    "crates/pony-agent-core/tests/settlement_display_leak_acceptance.rs",
+    "crates/pony-tui/src/tui/tests/settlement_history_display.rs",
+    "docs/observability.yaml"
+  ],
+  "findings": [
+    {
+      "file": "crates/pony-storage/src/projection_timeline.rs",
+      "line": 41,
+      "rule": "CORRECTNESS",
+      "severity": "P2",
+      "summary": "结构签名块改为在任意行命中（不要求消息首行），普通用户消息若在正文里引用一段「[子智能体结算通知] + 请根据结果继续处理或汇总：」文本会被误判为结算通知：UI 时间线降级为旧日志占位通告、标题路径跳过该轮。无详情泄漏，属 R14 裁决允许口径下的误伤边界。",
+      "evidence": "projection_timeline.rs:41-53 `settlement_notification_block` 逐行扫描并返回从任意命中行到文末的块；projection_timeline.rs:71-73、turn_events.rs:19、store.rs:2139/4787、title_ops.rs:93 全部复用同一判据。若要收紧可要求命中行位于消息起始或紧跟在 `[Inbox Messages]` 注入块之后，同时保留 mailbox 多段正文鲁棒性。"
+    },
+    {
+      "file": "crates/pony-storage/src/projection_timeline.rs",
+      "line": 163,
+      "rule": "NFR_VIOLATION",
+      "severity": "P2",
+      "summary": "R13 重建判定在 display_history 含任意一条历史占位行时每次都返回 true；若旧事件本身没有 display_text（重建后仍落占位行），该会话每次启动都会重复走事件读盘 + fold 重建（无进展性）。同时 apply_rebuilt_history_and_timeline 的 no-shorten 守卫在有占位行时被整体豁免，理论上会覆盖更长的已有真实 UI 时间线（当前 SQLite 装载不持久化 display_history，暂未观测到该形态）。",
+      "evidence": "projection_timeline.rs:152-166 `history_contains_settlement_detail && (display_history.is_empty() || display_history_has_legacy_settlement_placeholder)`；projection_timeline.rs:275-283 `keeps_existing_timeline` 条件含 `&& !existing_has_legacy_placeholder`；sqlite_session_commit.rs:638、743-745 每次 load_store 触发。建议仅在「占位行可被事件摘要替换（存在 display_text 或可确认事件缺失）且无更短风险」时触发，或对无 display_text 会话记忆已重建。"
+    },
+    {
+      "file": "crates/pony-storage/src/session/event_projection.rs",
+      "line": 286,
+      "rule": "CORRECTNESS",
+      "severity": "P2",
+      "summary": "open-turn 展示面补齐按 turn_id 判重：若 display_history 已含该未闭合轮的用户行（例如旧版本崩溃前同步过的展示行或外部注入状态），本次虚拟闭合成对的 assistant 检查点行因同 turn_id 也会被跳过，双投影仍非 1:1。",
+      "evidence": "event_projection.rs:269-293 `existing_turns` 由 display_history 的 turn_id 集合构成，循环中 `already_shown` 只比 turn_id 不比 role/kind；而 with_virtual_closures 生成的用户行与合成 assistant 检查点行共享同一 turn_id（event_projection.rs:275-281）。建议去重键改为 (turn_id, role, kind 是否合成检查点) 或按「本轮尚无 assistant 终态」判断。"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/runtime/title_ops.rs",
+      "line": 83,
+      "rule": "TEST_GAP",
+      "severity": "P2",
+      "summary": "R16 的生产逻辑（format_title_context / needs_ai_title / build_title）已排除结算行，但仓库内没有针对「仅结算行会话不得触发 AI 标题/不进入标题上下文」与「普通用户轮不被误伤」的专门断言测试。",
+      "evidence": "grep `format_title_context|needs_ai_title` 仅见 title_ops.rs:278-325 既有用例（空历史/assistant/续轮提示/普通用户）与 host_resume_tests.rs:106/137（续轮），无 settlement 行夹具；title_ops.rs:92-96、store.rs:2136-2142/4787-4788 的判据靠共享 helper 间接覆盖。建议补一条单测锁定 R16 行为。"
+    }
+  ],
+  "resolved": [
+    "R13: 闭环 —— fold.rs:1021-1029 仍为需证据载体生成占位行，但 projection_timeline.rs:152-166 已让「history 含结算详情且 display_history 为空/含旧日志占位」进入事件重建，sqlite_session_commit.rs:638/701-745 以 raw_events 的 display_texts（projection_timeline.rs:169-190）与 apply_rebuilt_history_and_timeline:258-285 把占位覆盖为真实摘要并向尾部截断（DISPLAY_HISTORY_EMERGENCY_LIMIT）；真旧日志（无事件/无 display_text）重建后仍保留 LEGACY_SETTLEMENT_NOTICE_TEXT。验收测试 settlement_display_leak_acceptance.rs:1256-1347（新日志→真实摘要）与 :1352-1418（无事件→占位）实跑 17/17 passed；顺序沿用 history 行序/事件 seq 序，无覆盖错位或截断错误。",
+    "R14: 闭环 —— strip_mailbox_prefix 已删除，改为 projection_timeline.rs:41-60 的逐行结构签名扫描（整行 == SUBAGENT_SETTLEMENT_HEADER 且其后块含 SUBAGENT_SETTLEMENT_BODY_SIGNATURE），不依赖内容内 `\\n\\n`；core turn_events.rs:12-24 调同一 settlement_notification_block（经 orchestration.rs:2949 re-export 单一真源），ui_system_display_for_user_row:67-75、桌面 message_projection.rs:92-115、TUI session_ops.rs:1493/1628、store.rs:2139/4787、title_ops.rs:93 共用同一判据；mailbox 正文含空行的验收用例 settlement_display_leak_acceptance.rs:1142-1245 实跑通过，断言事件 text 保留 mailbox+详情、display_text 与 turn:started.displayText 为摘要、ui_timeline 为 system 摘要且不泄漏「第一段/第二段」与详情关键字。",
+    "R15: ① 闭环 —— event_projection.rs:262-298 先 `with_virtual_closures(events)`（:275）再 `display_history_from_turn_events` 派生 UI 行，与 derive_session_projections（:199-223 同样 :202 虚拟闭合）同输入，崩溃残留未闭合轮双投影 1:1，并在尾部按 DISPLAY_HISTORY_EMERGENCY_LIMIT 截断；② 闭环 —— 事件派生 UI 时间线去重改为 projection_timeline.rs:425-444 的 last-wins（真实摘要 system > 占位 system > user，同优先级后者胜出），模型面 history.rs:75-92 也 last-wins，验收测试 settlement_display_leak_acceptance.rs:1479-1541 断言模型面取最后正文、UI 只 1 条 system 且摘要为 S2、assistant 不误删；③ 闭环 —— display_history_materialized_from_stored_history（projection_timeline.rs:97-112）末尾调用 truncate_display_history_tail（:110，定义 :192-197）按 DISPLAY_HISTORY_EMERGENCY_LIMIT 截断。",
+    "R16: 闭环 —— title_ops.rs:83-121 `format_title_context` 在 user 分支跳过 `is_settlement_notification_text` 行（:92-96，与宿主续轮提示并列），无真实用户轮时返回 None；store.rs:2130-2146 `needs_ai_title` 同样排除结算行（:2136-2142）；静态 build_title（store.rs:4781-4791）同口径。普通用户轮（含续轮提示/goal 提示之外的常规 user 行）判据不变，仅「正文任意行含完整结算签名块」的边界会误伤（见 P2 finding#1）。",
+    "Docs/Observability: docs/observability.yaml 末尾追加【归属登记（2026-12-18）｜TUI 后台结算…】块（含变更面/无新增取证面/四维归属不变/行为门），`python3 yaml.safe_load` 解析通过；只读门禁实测：`npm run size:check` exit 0（0 new violation）、`npm run contract:check` exit 0（TurnStreamEvent 41/41）、`npm run rust:lint` exit 0（新增/恶化 0）、`bash ~/.agents/skills/observability-onboarding/scripts/audit-diff.sh --base bbfa0f7d` exit 0（[OK] 无越界实现、收口点完整）；另跑 `cargo-lane test -p pony-agent-core --test settlement_display_leak_acceptance` 17 passed、`cargo-lane test -p pony-tui --lib hydrate_legacy_settlement` 4 passed。"
+  ],
+  "notes": "第三轮整改 R13–R16 均已在工作区落地并通过可复跑验证：R13 生产 resume 日志 fold 后会话进入事件重建得到真实 display_text 摘要、真旧日志保留占位；R14 mailbox 多段/含空行正文不再破坏结算判定且 core/TUI/桌面/标题共用同一行扫描判据；R15 三项均已按裁决修正；R16 标题路径排除结算行。无 P0/P1 阻断项（4 条 P2 为边界收紧/性能/测试补齐建议），故判 PASS。"
+}

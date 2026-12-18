@@ -293,7 +293,7 @@ impl AgentRuntime {
                     Some(tool_start_hook_trace_records),
                     None,
                     input.session_id.clone(),
-                    Some(completed_hops.saturating_sub(1) as u32),
+                    Some(completed_hops.saturating_sub(1) as u32), None,
                 );
                 if let Some(error) = tool_start_hook_outcome.fail_turn_error {
                     let trace_steps = self.telemetry_builder.failed_trace_after_tool(all_tools_ok);
@@ -440,7 +440,7 @@ impl AgentRuntime {
                     Some(tool_end_hook_trace_records),
                     None,
                     input.session_id.clone(),
-                    Some(completed_hops.saturating_sub(1) as u32),
+                    Some(completed_hops.saturating_sub(1) as u32), None,
                 );
                 if let Some(error) = tool_end_hook_outcome.fail_turn_error {
                     let trace_steps = self.telemetry_builder.failed_trace_after_tool(all_tools_ok);
@@ -849,7 +849,7 @@ impl AgentRuntime {
                 Some(followup_model_hook_trace_records),
                 None,
                 input.session_id.clone(),
-                Some(completed_hops as u32),
+                Some(completed_hops as u32), None,
             );
 
             // wave-acp-delegate C6.1：**step 边界增量落盘**——上一 hop（含其工具调用/结果
@@ -934,7 +934,7 @@ impl AgentRuntime {
                                         sink, "turn:delta", delta_turn_id_for_emit.clone(), "delta",
                                         Some("calling_model"), text, reasoning_content, None, None, None, None,
                                         None, None, None, None, None, None, latency, None, None, None, None,
-                                        None, None, None, delta_session_id_for_emit.clone(), Some(followup_step),
+                                        None, None, None, delta_session_id_for_emit.clone(), Some(followup_step), None,
                                     );
                                 };
                                 if supports_true_streaming_followup && provider_call_first_token_latency_for_emit.get().is_none() {
@@ -1595,7 +1595,7 @@ impl AgentRuntime {
                 Some(terminal_hook_trace_records),
                 Some(persisted.session_summary),
                 input.session_id.clone(),
-                Some(u32::try_from(completed_hops).unwrap_or(u32::MAX)),
+                Some(u32::try_from(completed_hops).unwrap_or(u32::MAX)), None,
             );
             return;
         }
@@ -1773,6 +1773,7 @@ impl AgentRuntime {
             sink,
             turn_id.clone(),
             prepared.user_message.clone(),
+            &prepared.display_message,
             &prepared_provider_meta,
             prepared.build_context_observation.clone(),
             start_trace_steps.clone(),

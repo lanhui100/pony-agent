@@ -1,0 +1,98 @@
+{
+ "task": "tui-settlement-history-display",
+ "branch": "fix/tui-settlement-history-display",
+ "grade": "B",
+ "grade_triggers": [
+  "跨 4+ crate（pony-protocol / pony-storage / pony-agent-core / pony-tui，桌面消息投影共享）",
+  "事件 schema additive 字段（TurnEvent::UserMessage.display_text / TurnStreamEvent.display_text）",
+  "命中 blast-keywords：lock / thread / spawn / fs"
+ ],
+ "baseline_commit": "bbfa0f7d",
+ "wave": 1,
+ "members": [
+  {
+   "name": "lead",
+   "role": "lead"
+  },
+  {
+   "name": "protocol-agent",
+   "role": "protocol-agent",
+   "task": "task-328b2c7e-252c-40c9-b0d3-fa8d15af142b",
+   "status": "completed"
+  },
+  {
+   "name": "test-agent",
+   "role": "test-agent",
+   "task": "task-efb90ebe-d8a9-4c5c-9137-a2e0a8a7f7f4",
+   "status": "completed"
+  },
+  {
+   "name": "test-agent-tui",
+   "role": "test-agent-tui",
+   "task": "task-1d2ee553-d3c7-40de-b860-83b286357727",
+   "status": "completed"
+  },
+  {
+   "name": "executor",
+   "role": "executor",
+   "task": "task-5bbb7fa2-8772-4345-81f6-81024634b52c",
+   "status": "completed"
+  },
+  {
+   "name": "protocol-agent-2",
+   "role": "protocol-agent",
+   "task": "task-876568db-c98b-4900-919c-99a6725653e3",
+   "status": "completed"
+  }
+ ],
+ "status": "green-phase-verified",
+ "build_budget": {
+  "max_jobs_per_lane": 8,
+  "lane_wrapper_cmd": "bash scripts/cargo-lane.sh",
+  "heavy_wrapper_cmd": "bash scripts/cargo-lane.sh --heavy",
+  "heavy_build_owner": "lead"
+ },
+ "red_phase": {
+  "status": "anchored",
+  "commit": "92712b75",
+  "receipt": ".dev-team/red-phase-settlement-history-display.log",
+  "summary": "core 10 用例 3 passed / 7 failed (exit 101)；TUI crate 内 4 用例 0 passed / 4 failed (exit 101)；tui_suite 护栏 4 passed (exit 0)"
+ },
+ "green_phase": {
+  "status": "implemented-verified",
+  "rounds": 3,
+  "reviews": {
+   "round1": [
+    "review-settlement-display-A.json (FAIL 2xP1+4xP2)",
+    "review-settlement-display-B.json (FAIL 1xP0+4xP2)",
+    "review-settlement-display-L3P.json (FAIL 1xP0+6xP1+7xP2)"
+   ],
+   "round2": [
+    "review-settlement-display-A2.json (FAIL 2xP1+3xP2)",
+    "review-settlement-display-B2.json (FAIL 1xP0+1xP1+4xP2)"
+   ],
+   "round3": "review-settlement-display-final.json"
+  },
+  "fixes": [
+   "R1-R12",
+   "R13-R16"
+  ],
+  "gates": {
+   "core_acceptance": "17 passed",
+   "tui_lib_settlement": "6 passed",
+   "tui_suite_settlement": "4 passed",
+   "storage": "419 passed",
+   "tui_lib": "468 passed",
+   "tui_suite": "526 passed",
+   "core_lib": "665 passed",
+   "core_session_storage_suite": "189 passed (4 ignored)",
+   "core_runtime_suite": "386 passed (2 ignored)",
+   "check_all_targets": "exit 0",
+   "size_check": "exit 0 (0 new violation)",
+   "contract_check": "exit 0 (TurnStreamEvent 41/41)",
+   "rust_lint": "exit 0 (0 new)",
+   "typecheck": "exit 0",
+   "vitest_subagent_settlement": "9 passed"
+  }
+ }
+}

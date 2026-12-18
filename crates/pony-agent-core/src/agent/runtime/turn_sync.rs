@@ -927,7 +927,7 @@ impl AgentRuntime {
         emit_sync_turn_started(
             sync_turn_id.clone(),
             prepared.user_message.clone(),
-            &provider_meta,
+            &prepared.display_message, &provider_meta,
             prepared.build_context_observation.clone(),
             input.session_id.clone(),
             &prepared.post_user_native_tail,
@@ -1366,7 +1366,7 @@ impl AgentRuntime {
                 Some(provider_call_records.clone()),
                 Some(hook_trace_records.clone()),
                 Some(persisted.session_summary.clone()),
-                input.session_id.clone(), Some(u32::try_from(tool_activities.iter().filter(|a| a.parent_activity_id.is_none()).count()).unwrap_or(u32::MAX)),
+                input.session_id.clone(), Some(u32::try_from(tool_activities.iter().filter(|a| a.parent_activity_id.is_none()).count()).unwrap_or(u32::MAX)), None,
             )
         };
         self.annotate_sync_terminal_trace_with_envelope(

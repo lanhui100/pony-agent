@@ -2,6 +2,45 @@
 // 由 control_plane/mod.rs 的 HostControlPlane 巨型 impl 拆分而来，行为与结构保持一致。
 use super::*;
 
+/// 结算展示行（`role = "system"` 或旧日志结算 user 行）→ 桌面 `MessageStateEntry(role="system")`。
+fn project_settlement_system_entry(
+    history_message: &crate::agent::session::TurnHistoryMessage,
+    content: String,
+    trace_by_turn_id: &std::collections::HashMap<&str, &crate::agent::session::TurnTraceRecord>,
+    trace_fallback: &[crate::agent::session::TurnTraceRecord],
+    trace_index: usize,
+    turn_index: usize,
+) -> (MessageStateEntry, String) {
+    let trace = history_message
+        .turn_id
+        .as_deref()
+        .and_then(|id| trace_by_turn_id.get(id).copied())
+        .or_else(|| trace_fallback.get(trace_index));
+    let turn_id = history_message
+        .turn_id
+        .clone()
+        .or_else(|| trace.map(|item| item.turn_id.clone()))
+        .unwrap_or_else(|| format!("history-turn-{turn_index}"));
+    let entry = MessageStateEntry {
+        message_id: format!("system-{turn_id}"),
+        turn_id: turn_id.clone(),
+        role: "system".to_string(),
+        content,
+        attachments: history_message.attachments.clone(),
+        status: Some("done".to_string()),
+        reasoning_content: None,
+        model_name: None,
+        token_count: history_message.token_count,
+        tool_name: None,
+        canonical_tool_name: None,
+        display_name_zh: None,
+        detail: None,
+        duration_seconds: None,
+        error_detail: None,
+    };
+    (entry, turn_id)
+}
+
 impl HostControlPlane {
     pub(crate) fn project_message_state(snapshot: &SessionSnapshot) -> MessageStateSnapshot {
         let mut messages = Vec::new();
@@ -14,7 +53,10 @@ impl HostControlPlane {
         let timeline = snapshot.ui_timeline();
         let logical_turns = timeline
             .iter()
-            .filter(|msg| !msg.is_compaction_checkpoint() && msg.role == "user")
+            .filter(|msg| {
+                !msg.is_compaction_checkpoint()
+                    && (msg.role == "user" || msg.role == "system")
+            })
             .count();
         let trace_offset = snapshot
             .turn_trace_history
@@ -45,6 +87,30 @@ impl HostControlPlane {
                     duration_seconds: None,
                     error_detail: None,
                 });
+                continue;
+            }
+            let legacy_settlement_content = if history_message.role == "user" {
+                pony_storage::projection_timeline::ui_system_display_for_user_row(
+                    &history_message.content,
+                    None,
+                )
+            } else {
+                None
+            };
+            if history_message.role == "system" || legacy_settlement_content.is_some() {
+                turn_index += 1;
+                let content =
+                    legacy_settlement_content.unwrap_or_else(|| history_message.content.clone());
+                let (entry, turn_id) = project_settlement_system_entry(
+                    history_message,
+                    content,
+                    &trace_by_turn_id,
+                    &snapshot.turn_trace_history,
+                    trace_index,
+                    turn_index,
+                );
+                current_turn_id = Some(turn_id);
+                messages.push(entry);
                 continue;
             }
             if history_message.role == "user" {

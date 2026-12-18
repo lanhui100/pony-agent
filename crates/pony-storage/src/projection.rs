@@ -288,6 +288,7 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                 attachments,
                 turn_id,
                 role,
+                ..
             } => {
                 state.pending = Some(PendingTurnArtifacts::begin(turn_id));
                 // 空文本（含纯空白）不入历史：空历史项会污染下一轮 carry，且下游按
@@ -1577,6 +1578,7 @@ mod tests {
                     turn_id: "t1".into(),
                     text: "hello".into(),
                     attachments: Vec::new(), role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -1737,6 +1739,7 @@ mod tests {
                     turn_id: "t9".into(),
                     text: "跑一下".into(),
                     attachments: Vec::new(), role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -1855,6 +1858,7 @@ mod tests {
                     turn_id: format!("t{i}"),
                     text: format!("msg-{i}"),
                     attachments: Vec::new(), role: None,
+                    display_text: None,
                 },
             ));
         }

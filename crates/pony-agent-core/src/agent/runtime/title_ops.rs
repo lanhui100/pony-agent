@@ -79,7 +79,7 @@ pub fn build_title_system_prompt() -> String {
 }
 
 /// 把会话历史压成一段喂给模型的对话片段。只取最早的若干真实用户轮与其后的助手回复；
-/// 若整段历史不含任何真实用户轮（只有宿主续轮提示 / 空），返回 `None`。
+/// 若整段历史不含任何真实用户轮（只有宿主续轮提示 / 结算通知详情 / 空），返回 `None`。
 pub fn format_title_context(history: &[crate::agent::session::TurnHistoryMessage]) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut saw_user = false;
@@ -89,7 +89,9 @@ pub fn format_title_context(history: &[crate::agent::session::TurnHistoryMessage
             continue;
         }
         if role == "user" {
-            if is_host_continuation_prompt(&message.content) {
+            if is_host_continuation_prompt(&message.content)
+                || crate::agent::orchestration::is_settlement_notification_text(&message.content)
+            {
                 continue;
             }
             saw_user = true;

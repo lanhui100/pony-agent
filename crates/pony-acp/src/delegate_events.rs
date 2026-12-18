@@ -112,6 +112,7 @@ fn parent_tool_event(parent: &ParentTurnRef, activity: TurnToolActivity) -> Turn
         error_class: None,
         attention_tier: None,
         decision_summary: None,
+        display_text: None,
     }
 }
 

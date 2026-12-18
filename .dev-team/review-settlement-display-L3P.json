@@ -1,0 +1,124 @@
+{
+  "verdict": "FAIL",
+  "audited_scopes": [
+    "crates/pony-agent-core/src",
+    "crates/pony-storage/src",
+    "crates/pony-tui/src",
+    "crates/pony-protocol/src"
+  ],
+  "findings": [
+    {
+      "file": "crates/pony-agent-core/src/agent/runtime/turn_events.rs",
+      "line": 18,
+      "rule": "LEAK",
+      "severity": "P0",
+      "summary": "mailbox 注入前缀会使结算唤醒轮丢失 display_text，存储/投影/TUI/桌面全线回落为 role=user + 结算详情全文，用户 resume/切会话后直接看到 [子智能体结算通知] 与输出摘要（违反 C1/C3/C5/C7，可稳定触发）。",
+      "evidence": "control_plane/mod.rs:1646,1673 在 prepare_turn 前调用 inject_mailbox_into_turn_input；agent_state_commands.rs:433-445 在 mailbox 非空时把 \"[Inbox Messages]\\n...\\n\\n{message}\" 拼到 input.message 且保留 display_message=摘要。settlement_display_text(turn_events.rs:12-22) 仅判 user_message.trim().starts_with(SUBAGENT_SETTLEMENT_HEADER)，加前缀后恒为 false ⇒ build_user_message_event 落 display_text=None；projection_timeline.rs:33-41 因 text 不以结算头开头保留 role=user 与详情全文；session_ops.rs:1525-1531 与 message_projection.rs:53-60 的 legacy 嗅探同样 starts_with 失败，结算详情按 User 气泡/桌面 user 条目呈现。现有验收测试无任何 mailbox 非空组合。"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/turn_flow.rs",
+      "line": 733,
+      "rule": "NFR_VIOLATION",
+      "severity": "P1",
+      "summary": "新增 emit_stream_event_with_step_and_display 把 turn_flow.rs 推到 3404 行，超过 file-size 基线 3359，size:check 退出码 1（CI ponygo-governance 必跑），当前绿相无法过门。",
+      "evidence": "node scripts/check-file-size.mjs --baseline scripts/file-size-baseline.json => `crates/pony-agent-core/src/agent/turn_flow.rs 文件行数=3404 超限（基线允许 ≤3359）`，EXIT=1；git show HEAD 文件 3327 行，绿相 +77 净行。"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/control_plane/message_projection.rs",
+      "line": 6,
+      "rule": "NFR_VIOLATION",
+      "severity": "P1",
+      "summary": "project_message_state 从 159 增至 203 行，超过默认函数上限 200 且基线无条目，size:check 判新增超限（EXIT=1）。",
+      "evidence": "size:check 原文：`crates/pony-agent-core/src/agent/control_plane/message_projection.rs:6 project_message_state 行数=203（基线无此条目，属新增超限）`。"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/runtime/turn_sync.rs",
+      "line": 933,
+      "rule": "NFR_VIOLATION",
+      "severity": "P1",
+      "summary": "为 emit_sync_turn_started 补传 prepared.display_message 使 run_turn_inner 从 599 行增至 600 行，越过该函数基线 599，size:check 失败。",
+      "evidence": "size:check 原文：`crates/pony-agent-core/src/agent/runtime/turn_sync.rs:843 run_turn_inner 行数=600（基线允许 ≤599）`；绿相在 933 行新增 1 行实参。"
+    },
+    {
+      "file": "crates/pony-storage/src/sqlite_session_commit.rs",
+      "line": 642,
+      "rule": "NFR_VIOLATION",
+      "severity": "P1",
+      "summary": "新增 legacy 结算行重建判定后文件达到 3008 行，超过 3000 行默认上限且基线无条目，size:check 失败。",
+      "evidence": "size:check 原文：`crates/pony-storage/src/sqlite_session_commit.rs 文件行数=3008 超限（基线无此条目，属新增超限）`；HEAD 为 2995 行。"
+    },
+    {
+      "file": "crates/pony-tui/src/tui/runtime_bridge/session_ops.rs",
+      "line": 1523,
+      "rule": "NFR_VIOLATION",
+      "severity": "P1",
+      "summary": "hydrate_state_from_session 因新增 user/system 兼容分支膨胀到 230 行，超过 200 行上限且基线无条目，size:check 失败。",
+      "evidence": "size:check 原文：`crates/pony-tui/src/tui/runtime_bridge/session_ops.rs:1471 hydrate_state_from_session 行数=230（基线无此条目，属新增超限）`；HEAD 函数 190 行、文件 1725 行。"
+    },
+    {
+      "file": "crates/pony-agent-core/tests/runtime_suite/ts_contract_snapshot.rs",
+      "line": 96,
+      "rule": "CONTRACT_BREAK",
+      "severity": "P1",
+      "summary": "新增线缆字段 TurnStreamEvent.display_text（displayText）未镜像到 src/types/runtime.ts，也未进入 docs/contracts/ts-contract.snapshot.json：夹具填 display_text: None 使其被 skip_serializing_if 跳过，contract:check 的 40/40 绿灯对新增字段失明，违反 C4 与「src/types 是 Rust 线缆 TS 镜像」治理契约。",
+      "evidence": "crates/pony-protocol/src/turn_stream_types.rs:89 `#[serde(default, skip_serializing_if = \"Option::is_none\")] pub display_text`；ts_contract_snapshot.rs:96 `display_text: None`（同文件 43-44 行注释明确要求 skip_serializing_if 字段必须填 Some 否则漏键）；src/types/runtime.ts:1215 TurnStreamEvent 无 displayText；node scripts/check-ts-contract.mjs 输出 Rust 40 键 / TS 40 键 OK。"
+    },
+    {
+      "file": "crates/pony-storage/src/projection_timeline.rs",
+      "line": 170,
+      "rule": "CORRECTNESS",
+      "severity": "P2",
+      "summary": "UI 时间线折叠时先把 user 行改写成 role=system，随后 dedupe_user_messages_by_turn 只对 role==\"user\" 去重，导致同一 turn 的重复 UserMessage 事件（B222 真实事故形态）不再被去重，会产出重复的 system 摘要/占位行与重复 messageId=system-{turn_id}；模型面 history 仍去重，双投影数量分歧。",
+      "evidence": "projection_timeline.rs:170-178 将新增 user 行直接改 role/content；投影入口 203/223/242 再调用 dedupe；crates/pony-storage/src/session/history.rs:77 `message.role == \"user\"` 才参与去重；message_projection.rs:61-79 会为两行生成相同 message_id。"
+    },
+    {
+      "file": "crates/pony-storage/src/session/store.rs",
+      "line": 713,
+      "rule": "CONTRACT_BREAK",
+      "severity": "P2",
+      "summary": "同步失败/取消轮仍走 append_failed_turn_fallible，绕过 resolve_turn_event_contents 与 ui_system_display_for_user_row：结算唤醒轮若在同步失败路径落盘，history/display_history 写入 user 角色摘要行，重启后 TUI 按 User 气泡而非 C3 要求的 System 摘要行呈现（无详情泄漏）。",
+      "evidence": "turn_persist.rs:1275 调 append_failed_turn；store.rs:711-713 直接构造 u_msg 并 append_turn_to_display_history，未接入 turn_commit.rs:428-457 的新转换；session_ops.rs:1523 只跳过以结算头开头的 user 行，摘要文本不命中。"
+    },
+    {
+      "file": "crates/pony-storage/src/session/store.rs",
+      "line": 4826,
+      "rule": "LEAK",
+      "severity": "P2",
+      "summary": "会话标题派生 build_title 对 role=user 且非宿主续轮的 history 行取首行作为标题；C2 下结算唤醒轮 history 只能保持 user+详情，若该轮成为首个非宿主 user 行，标题可被写成 `[子智能体结算通知]`（会话列表可见的内部详情前缀泄漏），turn_count 也把它计为用户轮。",
+      "evidence": "store.rs:4826-4831 `filter(message.role == \"user\" && !is_host_continuation_prompt(...)).find_map(normalize_title_candidate)`；store.rs:3970-3974 turn_count 同口径；turn_commit.rs:384/413-414 将事件详情写入 role=user 的 history 行。"
+    },
+    {
+      "file": "crates/pony-tui/src/tui/runtime_bridge/session_ops.rs",
+      "line": 1523,
+      "rule": "CONTRACT_BREAK",
+      "severity": "P2",
+      "summary": "TUI 对旧日志/回退 history 中以结算头开头的 user 行直接静默丢弃，未呈现 Protocol Agent 固化的 system 占位通告，与存储/桌面 C7 形态不一致；当 display_history 因预算跳过重建或 open-turn 合并且仅落 history 时，该结算轮在 TUI 完全消失。",
+      "evidence": "session_ops.rs:1525-1531 `continue` 丢弃；projection_timeline.rs:25-41 / store_compaction.rs:218-221 / message_projection.rs:53-78 均转 LEGACY_SETTLEMENT_NOTICE_TEXT system 占位；sqlite_session.rs:2725,2747 与 event_projection.rs 只合并 history。"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/runtime/turn_events.rs",
+      "line": 12,
+      "rule": "CORRECTNESS",
+      "severity": "P2",
+      "summary": "结算唤醒仅靠「模型文本以 [子智能体结算通知] 开头且 display_message 不同」启发式识别（无显式标记，又被 mailbox 前缀绕过）；普通用户消息/桌面附件轮若正文以该内部头开头会被误判写 display_text 或被 legacy 嗅探改写为 system 占位/回放跳过（模型面 history 不受影响，属展示面误伤）。",
+      "evidence": "turn_events.rs:12-22 仅判前缀+不等；projection_timeline.rs:33-41 无 display_text 时按前缀回落 system；session_ops.rs:1525-1531、message_projection.rs:53-60 同口径前缀嗅探；桌面附件轮 orchestration.ts:665-669 displayMessage != message。"
+    },
+    {
+      "file": "crates/pony-storage/src/session/turn_commit.rs",
+      "line": 447,
+      "rule": "CORRECTNESS",
+      "severity": "P2",
+      "summary": "display_history 首次激活分支未套用 DISPLAY_HISTORY_EMERGENCY_LIMIT 截断（另一分支 442-446 有），当前因 history 写入路径上限 400 实际不会越界，但旧库/旧 blob 若载入超 1998 行 history 会破坏该截断不变量。",
+      "evidence": "turn_commit.rs:447-457 激活时直接 push 两行结束，无 len > DISPLAY_HISTORY_EMERGENCY_LIMIT 的 drain；对比 439-446 与 store_compaction.rs:252-255 均有截断。"
+    },
+    {
+      "file": "crates/pony-storage/src/projection_timeline.rs",
+      "line": 24,
+      "rule": "CONTRACT_BREAK",
+      "severity": "P2",
+      "summary": "结算通知头在 storage 与 core 各有一份字面量且无机械一致性护栏，任一侧改文案会静默失去 legacy 识别（C7 fail-soft 失效）。",
+      "evidence": "projection_timeline.rs:24 `pub const LEGACY_SETTLEMENT_DETAIL_PREFIX: &str = \"[子智能体结算通知]\"`；crates/pony-agent-core/src/agent/orchestration/settlement.rs:286 `SUBAGENT_SETTLEMENT_HEADER`；现有测试未断言两者相等。"
+    }
+  ],
+  "notes": "六问结论（verdict=FAIL：存在 1 项 P0 详情泄漏 + 6 项 P1 门禁/契约阻断）。1) 失败模式：纯函数转换无 unwrap/panic；但 mailbox 前缀路径使结算唤醒轮 display_text 丢失，投影与 TUI/桌面 legacy 嗅探同用 starts_with 全部失配，详情以 User 气泡/桌面 user 条目重新出现（P0，已独立复现 control_plane/mod.rs:1673 → agent_state_commands.rs:433-445 → turn_events.rs:18 → projection_timeline.rs:33 → session_ops.rs:1525）；同步失败轮 append_failed_turn_fallible 未接入转换（P2）；畸形/空白 display_text 在投影层确定性回落，不产空白 system 行、不 panic。2) 回滚与兼容：协议字段均 Option+serde(default,skip_serializing_if=none)，旧日志缺键可读且不造键；新增 system 行旧读端按 _ 忽略，回滚只丢摘要展示、不改模型历史，改动可逆 additive；旧日志详情经占位/跳过 fail-soft（但 TUI 与桌面占位形态不一致，P2）。3) 迁移与边界：无需数据迁移；正常文本下普通轮/Ask/审批/goal./skill:/桌面附件不写 display_text，但缺显式结算标记且被 mailbox 包裹绕过（P0），另有用户消息以内部头开头被误伤（P2）；压缩/分支重放双投影在测试场景成立，但重复同轮事件绕过 B222 去重（P2），DISPLAY_HISTORY_EMERGENCY_LIMIT 激活分支缺截断（P2，受 400 上限保护）。4) 可观测性/NFR：无新增锁/线程/阻塞 IO、无新增静默吞错；但 5 项 file-size 新超限使 npm run size:check 退出 1，CI ponygo-governance（.github/workflows/ponygo-governance.yml:52）必挂；启动自愈对 legacy 结算行会话增加事件 fold 重建（受预算约束但长库重复成本需留意）；docs/observability.yaml 未登记新增 display_text/displayText 字段归属。5) 测试与证据：核心 10 例、TUI crate 内 4 例、tui_suite 4 例均为真实断言（夹具判别力、旧日志、畸形、压缩混合、桌面投影、hydrate），红相日志记录 exit 101（core 3 passed/7 failed；TUI 4 failed），92712b75 含测试与 state 账本，测试绿相修改仅 Lead 裁决的压缩模型面断言修正、未削弱语义；但全部验收夹具 mailbox 为空、未覆盖 [Inbox Messages] 包裹（P0 漏检），seed_sqlite_session 只写 turn_events 未走生产日志 fold 重载路径，RecordingSink 未断言 wire displayText，且日志只见核心绿相退 0、无 TUI crate 4 例绿相复跑收据；红相日志本体被 gitignore 未随锚定提交入库（磁盘存在，state 引用）。6) 范围与爆炸半径：10 个生产文件+1 测试均在契约写域，无无关重构；但 TurnStreamEvent.displayText 未同步 TS 镜像/契约快照（P1）；Lead 已补 ADR（.agents/notes/implemented/bug-fix/2026-12-18-tui-settlement-display-text-and-ui-timeline.md，含 Alternatives considered，尚未 git add）与 backlog record B1797581097347（尚未 start/resolve），docs/observability.yaml 与 scripts/file-size-baseline.json 未处理，state green_phase 仍 pending。优先修复：mailbox 路径的 display_text/投影 legacy 收口 + 补 mailbox/日志 fold/wire 断言；拆 helper 或经审批更新 baseline 过 size:check；补 TS 镜像/快照后复审。"
+}

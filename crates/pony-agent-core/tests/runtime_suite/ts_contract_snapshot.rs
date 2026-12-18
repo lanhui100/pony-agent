@@ -93,6 +93,9 @@ fn turn_stream_event_sample() -> Value {
         error_class: Some("rate_limited".to_string()),
         attention_tier: Some(pony_agent_core::agent::attention::EventAttentionTier::Detail),
         decision_summary: None,
+        // 展示摘要（wire `displayText`）：`#[serde(default, skip_serializing_if = "Option::is_none")]`
+        // ⇒ 必须填 Some 才真正上线缆，否则 `displayText` 落在契约门禁之外。
+        display_text: Some("contract display".to_string()),
     };
     serde_json::to_value(&event).expect("TurnStreamEvent must serialize")
 }

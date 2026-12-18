@@ -64,6 +64,7 @@ fn concurrent_flushes_commit_each_buffered_event_exactly_once() {
             text: "并发 flush 只能提交一次".to_string(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         },
         false,
     );

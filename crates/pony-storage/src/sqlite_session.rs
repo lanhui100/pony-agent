@@ -94,6 +94,7 @@ fn derive_events_from_session(
                     text: message.content.clone(),
                     attachments: message.attachments.clone(),
                     role: None,
+                    display_text: None,
                 });
                 current_turn = Some(turn_id);
             }

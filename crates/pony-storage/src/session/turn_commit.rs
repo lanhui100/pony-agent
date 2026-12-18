@@ -16,9 +16,18 @@ use super::{
     update_long_term_memory_from_user_message,
 };
 use crate::session::{fold, history, host_resume};
+use crate::projection_timeline::ui_system_display_for_user_row;
+use pony_protocol::session_types::DISPLAY_HISTORY_EMERGENCY_LIMIT;
 use pony_protocol::turn_event::TurnEvent;
 
 type MaterializedTurnMessages = (Option<String>, Option<(String, Option<String>)>);
+
+/// 事件物化的单轮内容（user 文本 / assistant 文本+推理 / additive `display_text`）。
+struct ResolvedTurnContents {
+    user: Option<String>,
+    assistant: Option<(String, Option<String>)>,
+    display_text: Option<String>,
+}
 
 /// 从事件流中按指定 `expected_turn_id`（精确隔离）或最近一个带归属的 turn 物化消息文本。
 ///
@@ -73,6 +82,41 @@ pub(in crate::session) fn materialize_turn_messages(
         return None;
     }
     Some((user_text, assistant))
+}
+
+/// 按 turn 物化 `UserMessage.display_text`（additive；只取非空白值，旧日志 ⇒ None）。
+/// 目标轮次口径与 [`materialize_turn_messages`] 完全一致（精确 `turn_id` 隔离）。
+fn materialize_turn_display_text(
+    events: &[(u64, String, TurnEvent)],
+    min_watermark: u64,
+    expected_turn_id: Option<&str>,
+) -> Option<String> {
+    let fresh_events: Vec<&(u64, String, TurnEvent)> = events
+        .iter()
+        .filter(|(seq, _, _)| *seq >= min_watermark)
+        .collect();
+    if fresh_events.is_empty() {
+        return None;
+    }
+    let target_turn_id = match expected_turn_id.filter(|tid| !tid.trim().is_empty()) {
+        Some(tid) => tid.to_string(),
+        None => fresh_events
+            .iter()
+            .rev()
+            .find_map(|(_, _, event)| event.turn_id().map(str::to_string))?,
+    };
+    fresh_events
+        .iter()
+        .rev()
+        .filter(|(_, _, event)| event.turn_id() == Some(target_turn_id.as_str()))
+        .find_map(|(_, _, event)| match event {
+            TurnEvent::UserMessage { display_text, .. } => display_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
+            _ => None,
+        })
 }
 
 /// 兼容旧签名的包装：无 `expected_turn_id` 时取最近一个带归属事件的 turn。
@@ -132,13 +176,17 @@ impl SessionStore {
         &self,
         session_key: &str,
         turn_id: Option<&str>,
-    ) -> Result<MaterializedTurnMessages, SessionError> {
+    ) -> Result<ResolvedTurnContents, SessionError> {
         let current_watermark = self
             .sessions
             .get(session_key)
             .map_or(0, |s| s.event_watermark);
         if !self.backend.supports_turn_events() {
-            return Ok((None, None));
+            return Ok(ResolvedTurnContents {
+                user: None,
+                assistant: None,
+                display_text: None,
+            });
         }
         match self.event_flush.as_ref().map_or(Ok(0), |flush| flush(session_key)) {
             Ok(_) => match self.load_turn_events_checked(session_key, None) {
@@ -146,12 +194,22 @@ impl SessionStore {
                     if let Some(materialized) =
                         materialize_turn_messages(&events, current_watermark, turn_id)
                     {
-                        Ok(materialized)
+                        let display_text =
+                            materialize_turn_display_text(&events, current_watermark, turn_id);
+                        Ok(ResolvedTurnContents {
+                            user: materialized.0,
+                            assistant: materialized.1,
+                            display_text,
+                        })
                     } else {
                         eprintln!(
                             "[pony-agent][session] append_turn: no turn-scoped events for session={session_key} (direct store usage?), falling back to caller text"
                         );
-                        Ok((None, None))
+                        Ok(ResolvedTurnContents {
+                            user: None,
+                            assistant: None,
+                            display_text: None,
+                        })
                     }
                 }
                 Err(error) => Err(SessionError::EventStreamDegraded(format!(
@@ -162,7 +220,53 @@ impl SessionStore {
                 eprintln!(
                     "[pony-agent][session] append_turn: buffered event flush failed ({error}); falling back to caller text"
                 );
-                Ok((None, None))
+                Ok(ResolvedTurnContents {
+                    user: None,
+                    assistant: None,
+                    display_text: None,
+                })
+            }
+        }
+    }
+
+    /// R10：失败轮收口专用事件解析——按精确 `turn_id` 隔离（不看轮次水位，避免同步失败时
+    /// 水位已推进导致本轮 `turn:started`/`user/message` 被 `seq >= watermark` 过滤掉）。
+    fn resolve_turn_event_contents_for_turn(
+        &self,
+        session_key: &str,
+        turn_id: &str,
+    ) -> Result<ResolvedTurnContents, SessionError> {
+        if !self.backend.supports_turn_events() {
+            return Ok(ResolvedTurnContents {
+                user: None,
+                assistant: None,
+                display_text: None,
+            });
+        }
+        match self.event_flush.as_ref().map_or(Ok(0), |flush| flush(session_key)) {
+            Ok(_) => match self.load_turn_events_checked(session_key, None) {
+                Ok(events) => {
+                    let materialized = materialize_turn_messages(&events, 0, Some(turn_id));
+                    let display_text = materialize_turn_display_text(&events, 0, Some(turn_id));
+                    Ok(ResolvedTurnContents {
+                        user: materialized.and_then(|(user, _assistant)| user),
+                        assistant: None,
+                        display_text,
+                    })
+                }
+                Err(error) => Err(SessionError::EventStreamDegraded(format!(
+                    "[pony-agent][session] append_failed_turn materialization: event read failed: {error}"
+                ))),
+            },
+            Err(error) => {
+                eprintln!(
+                    "[pony-agent][session] append_failed_turn: buffered event flush failed ({error}); falling back to caller text"
+                );
+                Ok(ResolvedTurnContents {
+                    user: None,
+                    assistant: None,
+                    display_text: None,
+                })
             }
         }
     }
@@ -314,8 +418,12 @@ impl SessionStore {
             return Ok(self.snapshot_for_session(&session_key));
         }
 
-        let (event_user, event_assistant) =
-            self.resolve_turn_event_contents(&session_key, turn_id)?;
+        let resolved = self.resolve_turn_event_contents(&session_key, turn_id)?;
+        let ResolvedTurnContents {
+            user: event_user,
+            assistant: event_assistant,
+            display_text: event_display_text,
+        } = resolved;
         let user_content = event_user.unwrap_or_else(|| user_message.to_string());
         let (assistant_content, assistant_reasoning) =
             history::close_out_assistant_contents(kind, event_assistant, assistant_message);
@@ -360,7 +468,41 @@ impl SessionStore {
             turn_id: turn_id.map(str::to_string),
             ..Default::default()
         };
-        staged_session.append_turn_to_display_history(&user_entry, &assistant_entry);
+        let display_user_entry = match ui_system_display_for_user_row(
+            &user_entry.content,
+            event_display_text.as_deref(),
+        ) {
+            Some(system_content) => TurnHistoryMessage {
+                role: "system".to_string(),
+                content: system_content,
+                ..user_entry.clone()
+            },
+            None => user_entry.clone(),
+        };
+        if !staged_session.display_history.is_empty() {
+            staged_session.display_history.push(display_user_entry);
+            staged_session.display_history.push(assistant_entry.clone());
+            if staged_session.display_history.len() > DISPLAY_HISTORY_EMERGENCY_LIMIT {
+                let keep_from =
+                    staged_session.display_history.len() - DISPLAY_HISTORY_EMERGENCY_LIMIT;
+                staged_session.display_history.drain(..keep_from);
+            }
+        } else if display_user_entry.role == "system" {
+            // 首次出现结算展示行：激活 UI 时间线（以模型面 `history` 为底，旧日志结算行
+            // 同口径收敛为 system 占位通告），不改模型面 `history`（C2）。
+            staged_session.display_history = staged_session
+                .history
+                .iter()
+                .map(crate::projection_timeline::ui_display_row_from_stored_history)
+                .collect();
+            staged_session.display_history.push(display_user_entry);
+            staged_session.display_history.push(assistant_entry.clone());
+            if staged_session.display_history.len() > DISPLAY_HISTORY_EMERGENCY_LIMIT {
+                let keep_from =
+                    staged_session.display_history.len() - DISPLAY_HISTORY_EMERGENCY_LIMIT;
+                staged_session.display_history.drain(..keep_from);
+            }
+        }
         staged_session.history.push(user_entry);
         staged_session.history.push(assistant_entry);
         if staged_session.history.len() > HISTORY_EMERGENCY_LIMIT {
@@ -688,6 +830,128 @@ impl SessionStore {
     ) {
         self.event_flush = flush;
     }
+
+    /// 失败轮收口写入（同步失败/取消路径）：R10 按 `turn_id` 从事件物化模型面详情与
+    /// `display_text`，`history` 保真详情（C2）；`display_history` 按同一 display/system 映射
+    /// （事件带 `display_text` 时按 append_turn 口径激活/追加 system 摘要行；旧日志结构签名
+    /// 仅在已激活展示面时映射为占位通告，不改变 history-only 夹具的空展示面）。
+    pub fn append_failed_turn_fallible(
+        &mut self,
+        session_id: Option<&str>,
+        user_message: &str,
+        assistant_message: &str,
+        mut trace: TurnTraceRecord,
+    ) -> Result<SessionSnapshot, SessionError> {
+        let session_key = session_id.unwrap_or(DEFAULT_SESSION_ID).to_string();
+        // A1：本路径同批写 trace + 历史，轮次身份直接取自 trace 行——历史消息必须同样
+        // 携带 `turn_id`，否则 `turn_outcome_persisted` 的历史腿会误判「未持久化」而重复写。
+        let turn_id = Some(trace.turn_id.clone());
+        let resolved = match self.resolve_turn_event_contents_for_turn(&session_key, &trace.turn_id) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                eprintln!(
+                    "[pony-agent][session] append_failed_turn materialization degraded for session={session_key}: {error}"
+                );
+                ResolvedTurnContents {
+                    user: None,
+                    assistant: None,
+                    display_text: None,
+                }
+            }
+        };
+        let had_event_materialization = resolved.user.is_some();
+        let user_content = resolved.user.unwrap_or_else(|| user_message.to_string());
+        let event_display_text = resolved.display_text;
+        let mut staged_session = self.ensure_session(&session_key).clone();
+        {
+            ensure_history_graph(&mut staged_session);
+            prepare_session_for_new_turn(&mut staged_session);
+            let u_msg = TurnHistoryMessage {
+                role: host_resume::user_history_role(&user_content).to_string(),
+                content: user_content,
+                attachments: Vec::new(),
+                turn_id: turn_id.clone(),
+                ..Default::default()
+            };
+            let a_msg = TurnHistoryMessage {
+                role: "assistant".to_string(),
+                content: assistant_message.to_string(),
+                attachments: Vec::new(),
+                turn_id,
+                ..Default::default()
+            };
+            let display_user_entry = match ui_system_display_for_user_row(
+                &u_msg.content,
+                event_display_text.as_deref(),
+            ) {
+                Some(system_content) => TurnHistoryMessage {
+                    role: "system".to_string(),
+                    content: system_content,
+                    ..u_msg.clone()
+                },
+                None => u_msg.clone(),
+            };
+            let event_has_display = event_display_text
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty());
+            let should_activate_display = staged_session.display_history.is_empty()
+                && display_user_entry.role == "system"
+                && (event_has_display || had_event_materialization);
+            if !staged_session.display_history.is_empty() || should_activate_display {
+                if should_activate_display {
+                    staged_session.display_history = staged_session
+                        .history
+                        .iter()
+                        .map(crate::projection_timeline::ui_display_row_from_stored_history)
+                        .collect();
+                }
+                staged_session.display_history.push(display_user_entry);
+                staged_session.display_history.push(a_msg.clone());
+                if staged_session.display_history.len() > DISPLAY_HISTORY_EMERGENCY_LIMIT {
+                    let keep_from =
+                        staged_session.display_history.len() - DISPLAY_HISTORY_EMERGENCY_LIMIT;
+                    staged_session.display_history.drain(..keep_from);
+                }
+            }
+            staged_session.history.push(u_msg);
+            staged_session.history.push(a_msg);
+            trace.updated_at = now_timestamp_ms();
+            // wave-54 C3/C4：失败轮同样由 per-call 记录派生 provenance（与 live/fold 同口径）。
+            trace.derive_usage_provenance_from_calls();
+            if let Some(existing) = staged_session
+                .turn_trace_history
+                .iter_mut()
+                .find(|item| item.turn_id == trace.turn_id)
+            {
+                *existing = trace;
+            } else {
+                staged_session.turn_trace_history.push(trace);
+            }
+            if staged_session.history.len() > HISTORY_EMERGENCY_LIMIT {
+                let keep_from = staged_session.history.len() - HISTORY_EMERGENCY_LIMIT;
+                staged_session.history.drain(..keep_from);
+            }
+            if staged_session.turn_trace_history.len() > DEFAULT_HISTORY_LIMIT {
+                let keep_from = staged_session.turn_trace_history.len() - DEFAULT_HISTORY_LIMIT;
+                staged_session.turn_trace_history =
+                    staged_session.turn_trace_history[keep_from..].to_vec();
+            }
+            refresh_session_metadata(&mut staged_session, true);
+            commit_history_node_from_live_state(
+                &mut staged_session,
+                super::classify_turn_node_kind(assistant_message),
+                None,
+            );
+        }
+        self.sessions.insert(session_key.clone(), staged_session.clone());
+        let mutation = SessionTraceMutation::ReplaceAll {
+            traces: staged_session.turn_trace_history.clone(),
+        };
+        self.save_session_state_to_backend(&session_key, &staged_session);
+        // ADR 0107 P0.1 / R6：索引失败（含 `LogPersisted`）在此打 `index_deferred` 告警。
+        self.persist_session_and_trace_change(&session_key, mutation);
+        Ok(self.snapshot_for_session(&session_key))
+    }
 }
 
 #[cfg(test)]
@@ -700,6 +964,7 @@ mod phase1_materialize_tests {
         let events = vec![
             (0, "t1".to_string(), TurnEvent::UserMessage {
                 turn_id: "t1".into(), text: "check file".into(), attachments: Vec::new(), role: None,
+                display_text: None,
             }),
             (1, "t1".to_string(), TurnEvent::AssistantMessage {
                 turn_id: "t1".into(), step: 0, text: "let me inspect".into(), reasoning_content: None,
@@ -718,5 +983,27 @@ mod phase1_materialize_tests {
         let (user, assistant) = materialize_turn_messages(&events, 0, Some("t1")).expect("matched");
         assert_eq!(user.as_deref(), Some("check file"));
         assert!(assistant.is_none(), "intermediate/interrupted assistant messages must not override final answer");
+    }
+
+    #[test]
+    fn r8_display_text_materialization_is_last_non_empty_wins() {
+        let events = vec![
+            (0, "t1".to_string(), TurnEvent::UserMessage {
+                turn_id: "t1".into(), text: "first".into(), attachments: Vec::new(), role: None,
+                display_text: Some("old".into()),
+            }),
+            (1, "t1".to_string(), TurnEvent::UserMessage {
+                turn_id: "t1".into(), text: "second".into(), attachments: Vec::new(), role: None,
+                display_text: None,
+            }),
+            (2, "t1".to_string(), TurnEvent::UserMessage {
+                turn_id: "t1".into(), text: "third".into(), attachments: Vec::new(), role: None,
+                display_text: Some("new".into()),
+            }),
+        ];
+        assert_eq!(materialize_turn_display_text(&events, 0, Some("t1")).as_deref(), Some("new"));
+        assert_eq!(materialize_turn_display_text(&events[..2], 0, Some("t1")).as_deref(), Some("old"));
+        let (user, _) = materialize_turn_messages(&events, 0, Some("t1")).expect("matched");
+        assert_eq!(user.as_deref(), Some("third"));
     }
 }
