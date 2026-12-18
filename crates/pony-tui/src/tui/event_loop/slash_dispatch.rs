@@ -103,7 +103,7 @@ if !input.is_empty() {
         &ctx.control_plane,
         &ctx.tx,
         &ctx.goal_round_cancel,
-        &ctx.current_turn_id,
+        &ctx.current_turn_ids,
         &ctx.goal_round_loop_lease,
         &ctx.inflight_turns,
         &ctx.turn_loop_in_flight,
@@ -557,7 +557,11 @@ if !input.is_empty() {
         TuiTurnSinkGuard::new(&ctx.control_plane, &turn_id_str, Arc::clone(&sink));
     let turn_control_plane = Arc::clone(&ctx.control_plane);
     // 先注册 sink，再向事件循环发布当前 turn id，闭合停止请求的时序窗口。
-    *ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(turn_id_str.clone());
+    crate::tui::runtime_bridge::set_current_turn_id(
+        &ctx.current_turn_ids,
+        &active_sid,
+        turn_id_str.clone(),
+    );
     // wave-60 §C9：新一轮开始必须**清掉上一轮遗留的 stopping 态**，
     // 否则新轮会误显「正在停止…」并拦掉 Esc/Ctrl+C（旧轮终态早已收口）。
     ctx.state.stopping_turn_id = None;
@@ -576,7 +580,7 @@ if !input.is_empty() {
     // 契约 F-G：把取消令牌与 ctx.current_turn_id 句柄带进轮次线程，
     // 使 Esc 能取消「下一轮」并把 stop_turn 打到**当前**轮。
     let cancel_for_rounds = ctx.goal_round_cancel.clone();
-    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_id);
+    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_ids);
     // PA-171 C1-T2：单循环所有权租约（同一时刻只允许一个续轮循环）。
     let lease_for_rounds = Arc::clone(&ctx.goal_round_loop_lease);
 

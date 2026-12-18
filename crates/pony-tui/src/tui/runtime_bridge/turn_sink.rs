@@ -334,6 +334,51 @@ pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> Str
 /// 排队消息被误派发（两个会话的轮交错）。
 pub type TurnLoopInFlightRegistry = Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
 
+/// 按 `session_id` 分区的活跃 `turn_id` 注册表（防止主会话与子会话并发流式时 Esc/Ctrl+C/steer 误操作跨会话 turn）。
+pub type CurrentTurnIdRegistry =
+    Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>;
+
+pub(crate) fn set_current_turn_id(
+    registry: &CurrentTurnIdRegistry,
+    session_id: &str,
+    turn_id: String,
+) {
+    registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(session_id.to_string(), turn_id);
+}
+
+pub(crate) fn get_current_turn_id(
+    registry: &CurrentTurnIdRegistry,
+    session_id: &str,
+) -> Option<String> {
+    registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(session_id)
+        .cloned()
+}
+
+pub(crate) fn take_current_turn_id(
+    registry: &CurrentTurnIdRegistry,
+    session_id: &str,
+) -> Option<String> {
+    registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(session_id)
+}
+
+pub(crate) fn take_all_current_turn_ids(registry: &CurrentTurnIdRegistry) -> Vec<String> {
+    registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain()
+        .map(|(_, turn_id)| turn_id)
+        .collect()
+}
+
 /// C10：轮次线程存活标志的 RAII 守卫（派发闸门的第 4 判据的真值）。
 ///
 /// 契约修订（2026-11-06 Lead）：判据是「**本会话是否真有一个轮次线程活着**」，

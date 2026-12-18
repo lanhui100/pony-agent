@@ -58,7 +58,7 @@ pub enum UiEvent {
     /// 不用裸 `InputKey(Enter)`：本变体在事件循环里会重新校验「界面此刻是否仍是空闲态」，
     /// 只有空闲才回灌真正的 Enter；否则放弃本次回灌并保留输入框正文（用户可见、可再按 Enter），
     /// 杜绝合成 Enter 被中途弹出的模态吃掉（甚至误触发审批同意）。
-    QueuedAutoSubmit,
+    QueuedAutoSubmit { session_id: String },
     InputMouse(crossterm::event::MouseEvent),
     /// 终端尺寸变化（SSH 初次上报晚到 / 用户拉伸窗口）：必须立即整屏重绘，否则保留旧尺寸画面。
     Resized,

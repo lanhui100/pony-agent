@@ -35,6 +35,16 @@ pub enum BackgroundTurnLifecycle {
     Settled,
 }
 
+/// 后台实时视图来源：区分「从完整视口换出」与「仅靠后台流事件增量累积」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LiveViewOrigin {
+    /// 仅由后台流事件增量累积（不含此前已落盘的历史轮次）。
+    #[default]
+    BackgroundOnly,
+    /// 由活动视口 `capture_from` 换出（已包含完整历史消息）。
+    CapturedFromViewport,
+}
+
 /// 单个会话的实时对话与流式视图状态快照。
 ///
 /// 主会话、子智能体会话、队友会话共用同一数据结构：
@@ -77,6 +87,8 @@ pub struct SessionLiveView {
     pub suspended_turn_context: Option<SuspendedTurnContext>,
     pub resume_instruction: Option<String>,
     pub goal_rounds_stopped: Option<GoalRoundStopReason>,
+    /// 视图来源（用于还原时决定是否前置已落盘历史轮次）。
+    pub origin: LiveViewOrigin,
     /// 是否已收到真实实时流事件（区别于仅占位或空初始态）。
     pub has_live_events: bool,
     pub last_updated_at: Instant,
@@ -119,6 +131,7 @@ impl Default for SessionLiveView {
             suspended_turn_context: None,
             resume_instruction: None,
             goal_rounds_stopped: None,
+            origin: LiveViewOrigin::BackgroundOnly,
             has_live_events: false,
             last_updated_at: Instant::now(),
         }
@@ -199,6 +212,7 @@ impl SessionLiveView {
             suspended_turn_context: state.suspended_turn_context.clone(),
             resume_instruction: state.resume_instruction.clone(),
             goal_rounds_stopped: state.goal_rounds_stopped.clone(),
+            origin: LiveViewOrigin::CapturedFromViewport,
             has_live_events: (!state.messages.is_empty() && !showing_placeholder)
                 || state.is_streaming
                 || state.turn_in_flight,

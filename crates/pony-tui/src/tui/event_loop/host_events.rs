@@ -212,10 +212,12 @@ UiEvent::StopRequested { turn_id } => {
 // wave-60 §C9：`turn:cancelled` 终态 ⇒ 事件驱动「已停止」并退出流式态。
 UiEvent::StopTerminal { turn_id, stop_reason } => {
     // 无在飞停止请求时，`apply_stop_terminal` 只认「当前流式轮」。主会话 goal 续轮在
-    // 轮次线程内换 turn_id（不经过事件循环），故仅在主会话时以 `ctx.current_turn_id` 兜底同步。
-    if ctx.state.sub_session.is_none() && ctx.state.stopping_turn_id.is_none() {
-        let active_turn = { ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() };
-        if let Some(active_turn) = active_turn {
+    // 轮次线程内换 turn_id（不经过事件循环），故按当前会话 id 从 `ctx.current_turn_ids` 兜底同步。
+    if ctx.state.stopping_turn_id.is_none() {
+        if let Some(active_turn) = crate::tui::runtime_bridge::get_current_turn_id(
+            &ctx.current_turn_ids,
+            &ctx.state.session_id,
+        ) {
             ctx.state.streaming_turn_id = Some(active_turn);
         }
     }
@@ -527,7 +529,7 @@ UiEvent::GoalAutoStartAborted { session_id } => {
         | UiEvent::ScrollWheel(_)
         | UiEvent::InputMouse(_)
         | UiEvent::InputKey(_)
-        | UiEvent::QueuedAutoSubmit
+        | UiEvent::QueuedAutoSubmit { .. }
         | UiEvent::InputPaste(_)
         | UiEvent::PermissionDecided { .. }
         | UiEvent::AskUserAnswered { .. }
@@ -585,8 +587,11 @@ fn handle_ask_resume_turn(ctx: &mut EventLoopCtx<'_>, run_id: &str) {
         TuiTurnSinkGuard::new(&ctx.control_plane, &turn_id_str, Arc::clone(&sink));
     let turn_control_plane = Arc::clone(&ctx.control_plane);
     // 先注册 sink，再向事件循环发布当前 turn id（与 composer 提交同序）。
-    *ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some(turn_id_str.clone());
+    crate::tui::runtime_bridge::set_current_turn_id(
+        &ctx.current_turn_ids,
+        &active_sid,
+        turn_id_str.clone(),
+    );
     ctx.state.stopping_turn_id = None;
     ctx.state.streaming_turn_id = Some(turn_id_str.clone());
 
@@ -598,7 +603,7 @@ fn handle_ask_resume_turn(ctx: &mut EventLoopCtx<'_>, run_id: &str) {
     // O1-B（2026-11-27）：作答后重入 goal 续轮所需的三个句柄（与 composer 提交分支
     // 同一套：取消令牌 / 当前 turn 槽 / 单循环租约），必须在本线程内可写。
     let cancel_for_rounds = ctx.goal_round_cancel.clone();
-    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_id);
+    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_ids);
     let lease_for_rounds = Arc::clone(&ctx.goal_round_loop_lease);
     let sid_for_thread = active_sid;
     let turn_thread = std::thread::spawn(move || {
@@ -745,8 +750,11 @@ fn handle_approval_resume_turn(
         TuiTurnSinkGuard::new(&ctx.control_plane, &turn_id_str, Arc::clone(&sink));
     let turn_control_plane = Arc::clone(&ctx.control_plane);
     // 先注册 sink，再向事件循环发布当前 turn id（与 composer 提交同序）。
-    *ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some(turn_id_str.clone());
+    crate::tui::runtime_bridge::set_current_turn_id(
+        &ctx.current_turn_ids,
+        &active_sid,
+        turn_id_str.clone(),
+    );
     ctx.state.stopping_turn_id = None;
     ctx.state.streaming_turn_id = Some(turn_id_str.clone());
 
@@ -755,7 +763,7 @@ fn handle_approval_resume_turn(
     let tx_turn = ctx.tx.clone();
     // O1-B（2026-11-27）：与 Ask 续轮同一套句柄，供审批决策后重入 goal 续轮。
     let cancel_for_rounds = ctx.goal_round_cancel.clone();
-    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_id);
+    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_ids);
     let lease_for_rounds = Arc::clone(&ctx.goal_round_loop_lease);
     let sid_for_thread = active_sid;
     let turn_thread = std::thread::spawn(move || {
@@ -897,9 +905,11 @@ pub(super) fn dispatch_subagent_settlement_wakeup(
     let turn_sink_guard =
         TuiTurnSinkGuard::new(&ctx.control_plane, &turn_id_str, Arc::clone(&sink));
     let turn_control_plane = Arc::clone(&ctx.control_plane);
-    *ctx.current_turn_id
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(turn_id_str.clone());
+    crate::tui::runtime_bridge::set_current_turn_id(
+        &ctx.current_turn_ids,
+        &active_sid,
+        turn_id_str.clone(),
+    );
     ctx.state.stopping_turn_id = None;
     ctx.state.streaming_turn_id = Some(turn_id_str.clone());
 

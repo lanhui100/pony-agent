@@ -9,7 +9,7 @@ use crate::tui::{
     StartTurnStreamCommand, TuiState, TurnInput, UiEvent, goal_rounds_must_yield_to_pending_requests, now_epoch_ms, tui_goal_from_goal,
 };
 
-use super::turn_sink::{TuiTurnSink, TuiTurnSinkGuard};
+use super::turn_sink::{CurrentTurnIdRegistry, TuiTurnSink, TuiTurnSinkGuard, set_current_turn_id};
 
 /// C16：队列/派发路径的结构化运行日志（复用 `otel::log` 既有 JSON 通道，不另造轮子）。
 ///
@@ -124,7 +124,7 @@ pub(crate) fn resume_goal_rounds_after_host_answer(
     turn_input: &TurnInput,
     session_id: &str,
     cancel: &GoalRoundCancelToken,
-    current_turn: &std::sync::Mutex<Option<String>>,
+    current_turn: &CurrentTurnIdRegistry,
     loop_lease: &GoalRoundLoopLeaseRegistry,
 ) {
     use pony_agent_core::agent::control_plane::TurnStreamOutcome;
@@ -200,7 +200,7 @@ pub(crate) fn run_goal_rounds(
     turn_input: &TurnInput,
     session_id: &str,
     cancel: &GoalRoundCancelToken,
-    current_turn: &std::sync::Mutex<Option<String>>,
+    current_turn: &CurrentTurnIdRegistry,
     loop_lease: &GoalRoundLoopLeaseRegistry,
 ) -> bool {
     use pony_agent_core::agent::goal::{
@@ -294,9 +294,7 @@ pub(crate) fn run_goal_rounds(
         // 契约 F-G②：先注册 sink，再回写本轮 turn_id；续轮与首轮同一停止生命周期。
         let _next_turn_sink_guard =
             TuiTurnSinkGuard::new(turn_control_plane, &next_turn_id, Arc::clone(sink));
-        *current_turn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(next_turn_id.clone());
+        set_current_turn_id(current_turn, session_id, next_turn_id.clone());
         let mut next_input = turn_input.clone();
         next_input.message = msg;
         next_input.display_message = Some(format!(

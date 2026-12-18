@@ -165,7 +165,7 @@ fn spawn_goal_auto_rounds(
     control_plane: &Arc<HostControlPlane>,
     tx: &std::sync::mpsc::Sender<UiEvent>,
     goal_round_cancel: &GoalRoundCancelToken,
-    current_turn_id: &Arc<std::sync::Mutex<Option<String>>>,
+    current_turn_ids: &crate::tui::runtime_bridge::CurrentTurnIdRegistry,
     goal_round_loop_lease: &GoalRoundLoopLeaseRegistry,
     inflight_turns: &Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     turn_loop_in_flight: &TurnLoopInFlightRegistry,
@@ -191,7 +191,7 @@ fn spawn_goal_auto_rounds(
     let sink = Arc::new(TuiTurnSink::for_session(tx.clone(), session_id.clone()));
     let turn_control_plane = Arc::clone(control_plane);
     let cancel_for_rounds = goal_round_cancel.clone();
-    let current_turn_for_rounds = Arc::clone(current_turn_id);
+    let current_turn_for_rounds = Arc::clone(current_turn_ids);
     let lease_for_rounds = Arc::clone(goal_round_loop_lease);
     let turn_loop_in_flight_for_thread = Arc::clone(turn_loop_in_flight);
     let tx_turn = tx.clone();
@@ -250,7 +250,7 @@ pub fn handle_goal_command_with_driver(
     control_plane: &Arc<HostControlPlane>,
     tx: &std::sync::mpsc::Sender<UiEvent>,
     goal_round_cancel: &GoalRoundCancelToken,
-    current_turn_id: &Arc<std::sync::Mutex<Option<String>>>,
+    current_turn_ids: &crate::tui::runtime_bridge::CurrentTurnIdRegistry,
     goal_round_loop_lease: &GoalRoundLoopLeaseRegistry,
     inflight_turns: &Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     turn_loop_in_flight: &TurnLoopInFlightRegistry,
@@ -264,12 +264,10 @@ pub fn handle_goal_command_with_driver(
 
     if outcome.should_cancel_in_flight() {
         goal_round_cancel.cancel_for(&state.session_id);
-        let stopping_turn = {
-            current_turn_id
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .take()
-        };
+        let stopping_turn = crate::tui::runtime_bridge::take_current_turn_id(
+            current_turn_ids,
+            &state.session_id,
+        );
         if let Some(turn_id) = stopping_turn {
             control_plane.stop_turn(StopTurnCommand {
                 turn_id: turn_id.clone(),
@@ -310,7 +308,7 @@ pub fn handle_goal_command_with_driver(
                         control_plane,
                         tx,
                         goal_round_cancel,
-                        current_turn_id,
+                        current_turn_ids,
                         goal_round_loop_lease,
                         inflight_turns,
                         turn_loop_in_flight,
@@ -461,7 +459,8 @@ mod tests {
         let control_plane = Arc::new(HostControlPlane::new());
         let (tx, _rx) = std::sync::mpsc::channel();
         let cancel = GoalRoundCancelToken::new();
-        let current_turn_id = Arc::new(std::sync::Mutex::new(None));
+        let current_turn_id: crate::tui::runtime_bridge::CurrentTurnIdRegistry =
+            Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let loop_lease = new_goal_round_loop_lease_registry();
         let inflight_turns = Arc::new(std::sync::Mutex::new(Vec::new()));
         let turn_loop_in_flight: TurnLoopInFlightRegistry =

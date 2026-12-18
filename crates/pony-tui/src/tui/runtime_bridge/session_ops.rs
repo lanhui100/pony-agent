@@ -43,12 +43,37 @@ pub(crate) fn sub_session_candidates_from_runtime(
 ) -> Vec<SubSessionCandidate> {
     let host = effective_host_session_id(state).to_string();
     let roster = agent_roster_state_for_session(&host);
+    let has_live_view = |session_id: &str| {
+        state
+            .session_live_views
+            .get(session_id)
+            .is_some_and(|view| view.has_live_events)
+    };
     let mut candidates = sub_session_candidates(&roster.entries, |session_id| {
-        session_is_loadable(control_plane, session_id)
+        session_is_loadable(control_plane, session_id) || has_live_view(session_id)
     });
     // Subagent：`target` 用会话 id（全局唯一）、`name` 用中文描述、`role` 用 `subagent`。
-    for run in subagent_runs_from_runtime(&host) {
-        if !session_is_loadable(control_plane, &run.session_id) {
+    // 同时合并运行时快照与当前 `state.subagent_runs`，并按 `session_id` 去重。
+    let mut seen_subagent_sids: std::collections::HashSet<String> = candidates
+        .iter()
+        .map(|candidate| candidate.session_id.clone())
+        .collect();
+    for run in subagent_runs_from_runtime(&host)
+        .into_iter()
+        .chain(state.subagent_runs.iter().cloned())
+    {
+        if !seen_subagent_sids.insert(run.session_id.clone()) {
+            continue;
+        }
+        let is_running = matches!(
+            run.status,
+            pony_agent_core::agent::orchestration::SubagentRunStatus::Running
+                | pony_agent_core::agent::orchestration::SubagentRunStatus::WaitingApproval
+        );
+        if !is_running
+            && !session_is_loadable(control_plane, &run.session_id)
+            && !has_live_view(&run.session_id)
+        {
             continue;
         }
         let name = if run.description.trim().is_empty() {
@@ -612,6 +637,83 @@ pub(crate) fn switch_session_scope(
     hydrate_goal_state(state, target_session_id);
 }
 
+/// 无损视口切换（主会话 ↔ 子智能体/队友会话专用）：
+/// 1. 将离开的活跃会话状态换出到 `state.session_live_views`（**不取消** `goal_cancel`，不打断在飞流）；
+/// 2. 复位活跃视口壳层并切换 `state.session_id`；
+/// 3. hydrate 目标会话元数据与持久化记录，若目标已有实时缓冲则无损还原。
+pub(crate) fn switch_viewport_session_non_destructive(
+    state: &mut TuiState,
+    control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
+    target_session_id: &str,
+) {
+    let previous = state.session_id.clone();
+    if previous == target_session_id {
+        return;
+    }
+    if !previous.trim().is_empty() {
+        let snapshot = crate::tui::SessionLiveView::capture_from(state);
+        if snapshot.has_live_events || state.session_live_views.contains_key(&previous) {
+            state.session_live_views.insert(previous, snapshot);
+            if state.session_live_views.len() > crate::tui::MAX_CACHED_SESSION_LIVE_VIEWS {
+                crate::tui::prune_inactive_live_views(
+                    &mut state.session_live_views,
+                    crate::tui::MAX_CACHED_SESSION_LIVE_VIEWS,
+                );
+            }
+        }
+    }
+    let cached = state.session_live_views.remove(target_session_id);
+    state.session_id = target_session_id.to_string();
+    state.reset_session_scope();
+    hydrate_state_from_session(state, control_plane, target_session_id);
+    if let Some(view) = cached {
+        if view.has_live_events {
+            match view.origin {
+                crate::tui::LiveViewOrigin::CapturedFromViewport => {
+                    let persisted_messages = if view.messages.is_empty() {
+                        Some(std::mem::take(&mut state.messages))
+                    } else {
+                        None
+                    };
+                    view.restore_into(state);
+                    if let Some(msgs) = persisted_messages {
+                        if !msgs.is_empty() {
+                            state.messages = msgs;
+                            state.invalidate_render_cache();
+                        }
+                    }
+                }
+                crate::tui::LiveViewOrigin::BackgroundOnly => {
+                    let persisted_messages = std::mem::take(&mut state.messages);
+                    let is_settled =
+                        view.lifecycle == crate::tui::BackgroundTurnLifecycle::Settled
+                            && !view.is_streaming
+                            && !view.turn_in_flight;
+                    view.restore_into(state);
+                    if is_settled && !persisted_messages.is_empty() {
+                        // 已收口的后台轮次已落盘：以持久化全量历史为准，避免重复拼接。
+                        state.messages = persisted_messages;
+                        state.active_assistant_index = None;
+                        state.invalidate_render_cache();
+                    } else if !persisted_messages.is_empty() {
+                        // 在飞的后台轮次：将持久化历史前置在实时增量消息之前，并偏移 active_assistant_index。
+                        let prefix_len = persisted_messages.len();
+                        let live_messages = std::mem::take(&mut state.messages);
+                        let mut merged = persisted_messages;
+                        merged.extend(live_messages);
+                        state.messages = merged;
+                        if let Some(idx) = state.active_assistant_index {
+                            state.active_assistant_index = Some(idx.saturating_add(prefix_len));
+                        }
+                        state.invalidate_render_cache();
+                    }
+                }
+            }
+        }
+    }
+    hydrate_goal_state(state, target_session_id);
+}
+
 /// W3b：子会话导航的统一提示出口（`status_text` + 一次性 notice 同写，两处可见性一致）。
 ///
 /// 流式期 `status_notice` 会被 `should_render_status_notice` 抑制（P-5 契约），
@@ -660,12 +762,52 @@ pub(crate) fn sub_session_switch_blocked(
 ///
 /// `return_session_id` **只在为 None 时写入**：从主会话第一次进入才记录主会话 id；
 /// 子会话之间切换必须保留最初的主会话 id，否则 Ctrl+↑ 会退回到上一个队友会话。
+/// 当进入的子会话尚无已落盘消息且尚未收到实时流事件时，注入可读占位摘要并置 `showing_placeholder = true`，
+/// 使 `sync_active_sub_session_detail` 能自动追踪落盘/状态跃迁（`enter_*` 与 `Ctrl+←/→` 共用）。
+fn apply_empty_sub_session_placeholder_if_needed(
+    state: &mut TuiState,
+    candidate: &SubSessionCandidate,
+) {
+    if !state.messages.is_empty() || state.is_streaming {
+        return;
+    }
+    let fallback = if candidate.role == "subagent" {
+        find_subagent_view_row(state, &candidate.session_id).map(|run| {
+            let label = if run.description.trim().is_empty() {
+                "子智能体"
+            } else {
+                run.description.trim()
+            };
+            format_subagent_detail_fallback(label, &run)
+        })
+    } else {
+        let host_sid = effective_host_session_id(state);
+        agent_roster_state_for_session(host_sid)
+            .entries
+            .into_iter()
+            .find(|entry| entry.target == candidate.target)
+            .map(|entry| format_teammate_detail_fallback(&entry))
+    };
+    if let Some(detail) = fallback {
+        state.messages.push(ChatMessage {
+            role: MessageRole::System,
+            content: detail,
+            timestamp_ms: now_epoch_ms(),
+        });
+        if let Some(sub) = state.sub_session.as_mut() {
+            sub.showing_placeholder = true;
+        }
+        state.invalidate_render_cache();
+    }
+}
+
 pub(crate) fn enter_sub_session_at(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
     candidates: &[SubSessionCandidate],
     index: usize,
     goal_cancel: &GoalRoundCancelToken,
+    turn_loop_in_flight: &TurnLoopInFlightRegistry,
 ) {
     let Some(candidate) = candidates.get(index) else {
         return;
@@ -683,17 +825,20 @@ pub(crate) fn enter_sub_session_at(
         showing_placeholder: false,
     };
 
+    let _ = goal_cancel;
     let preserved_subagent_runs = state.subagent_runs.clone();
     state.mode = InteractionMode::Normal;
     state.agent_roster_state = None;
-    // 统一收口：停旧会话续轮 → 复位作用域 → hydrate（含 goal）。
-    switch_session_scope(state, control_plane, &session_id, goal_cancel);
+    // 无损视口切换：换出主会话实时态到后台缓冲（不中断主会话流与 goal），还原或 hydrate 子会话。
+    switch_viewport_session_non_destructive(state, control_plane, &session_id);
     // 作用域复位会清空这些归属主会话的视图字段，故在其后写回（保留最初的主会话 id 与子智能体运行表）。
     state.return_session_id = Some(main_session_id);
     state.sub_session = Some(context);
     if state.subagent_runs.is_empty() && !preserved_subagent_runs.is_empty() {
         state.subagent_runs = preserved_subagent_runs;
     }
+    state.turn_in_flight = is_turn_loop_in_flight(turn_loop_in_flight, &state.session_id);
+    apply_empty_sub_session_placeholder_if_needed(state, candidate);
     // 契约 §6.2：换会话即重建面板 —— 旧会话的面板必须收掉，新会话的未决 Ask 必须立刻出现。
     let _ = sync_pending_control_request(state, control_plane);
     let is_subagent = candidate.role == "subagent";
@@ -710,8 +855,13 @@ pub(crate) fn enter_sub_session_at(
             format!("队友 {target} · {session_id}"),
         )
     };
-    state.status_text = status_text;
-    state.status_notice = Some((notice, std::time::Instant::now()));
+    if state.is_streaming || state.turn_in_flight {
+        sub_session_notice(state, &notice);
+    } else {
+        state.queue_notice = None;
+        state.status_text = status_text;
+        state.status_notice = Some((notice, std::time::Instant::now()));
+    }
 }
 
 /// W3b：`/agents` Enter —— 进入选中 teammate 的子会话。
@@ -766,14 +916,22 @@ fn enter_unpersisted_sub_session(
     candidate: SubSessionCandidate,
     fallback_detail: String,
     goal_cancel: &GoalRoundCancelToken,
+    turn_loop_in_flight: &TurnLoopInFlightRegistry,
 ) {
     let candidates = [candidate];
-    enter_sub_session_at(state, control_plane, &candidates, 0, goal_cancel);
+    enter_sub_session_at(
+        state,
+        control_plane,
+        &candidates,
+        0,
+        goal_cancel,
+        turn_loop_in_flight,
+    );
     // P2-1：未落盘入口不显示误导性的 `1/1` 序号徽标。
     if let Some(sub) = state.sub_session.as_mut() {
         sub.position = None;
     }
-    if state.messages.is_empty() {
+    if state.messages.is_empty() && !state.is_streaming {
         state.messages.push(ChatMessage {
             role: MessageRole::System,
             content: fallback_detail,
@@ -905,9 +1063,6 @@ pub(crate) fn enter_teammate_session(
     goal_cancel: &GoalRoundCancelToken,
     turn_loop_in_flight: &TurnLoopInFlightRegistry,
 ) -> bool {
-    if sub_session_switch_blocked(state, turn_loop_in_flight) {
-        return false;
-    }
     let host_sid = effective_host_session_id(state);
     let roster_entry = state
         .agent_roster_state
@@ -932,8 +1087,15 @@ pub(crate) fn enter_teammate_session(
         .iter()
         .position(|candidate| candidate.target == target)
     {
-        enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
-        if state.messages.is_empty() {
+        enter_sub_session_at(
+            state,
+            control_plane,
+            &candidates,
+            index,
+            goal_cancel,
+            turn_loop_in_flight,
+        );
+        if state.messages.is_empty() && !state.is_streaming {
             if let Some(entry) = roster_entry {
                 let detail = format_teammate_detail_fallback(&entry);
                 state.messages.push(ChatMessage {
@@ -957,7 +1119,14 @@ pub(crate) fn enter_teammate_session(
             role: entry.role,
             session_id,
         };
-        enter_unpersisted_sub_session(state, control_plane, candidate, detail, goal_cancel);
+        enter_unpersisted_sub_session(
+            state,
+            control_plane,
+            candidate,
+            detail,
+            goal_cancel,
+            turn_loop_in_flight,
+        );
         return true;
     }
     let message = match known_session_id {
@@ -983,9 +1152,6 @@ pub(crate) fn enter_subagent_session(
     goal_cancel: &GoalRoundCancelToken,
     turn_loop_in_flight: &TurnLoopInFlightRegistry,
 ) -> bool {
-    if sub_session_switch_blocked(state, turn_loop_in_flight) {
-        return false;
-    }
     let _ = control_plane.hydrate_session(session_id);
     let view_row = find_subagent_view_row(state, session_id);
     let candidates = sub_session_candidates_from_runtime(state, control_plane);
@@ -993,25 +1159,14 @@ pub(crate) fn enter_subagent_session(
         .iter()
         .position(|candidate| candidate.session_id == session_id)
     {
-        enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
-        if let Some(run) = view_row.as_ref() {
-            if state.messages.is_empty() {
-                let label = if run.description.trim().is_empty() {
-                    "子智能体"
-                } else {
-                    run.description.trim()
-                };
-                state.messages.push(ChatMessage {
-                    role: MessageRole::System,
-                    content: format_subagent_detail_fallback(label, run),
-                    timestamp_ms: now_epoch_ms(),
-                });
-                if let Some(sub) = state.sub_session.as_mut() {
-                    sub.showing_placeholder = true;
-                }
-                state.invalidate_render_cache();
-            }
-        }
+        enter_sub_session_at(
+            state,
+            control_plane,
+            &candidates,
+            index,
+            goal_cancel,
+            turn_loop_in_flight,
+        );
         return true;
     }
     if let Some(run) = view_row {
@@ -1033,6 +1188,7 @@ pub(crate) fn enter_subagent_session(
             candidate,
             fallback_detail,
             goal_cancel,
+            turn_loop_in_flight,
         );
         return true;
     }
@@ -1168,10 +1324,9 @@ pub(crate) fn enter_selected_agent_session(
         }
         _ => {}
     }
-    // 与 `Ctrl+←/→` 同一口径：进入子智能体 = **切换会话作用域**，落到与主会话一致的界面，
-    // 不再弹出只读预览面板。本轮在飞时不切（流式事件不带会话身份，切走会把在飞轮次内容
-    // 串进新会话），由 `enter_*` 内部的 `sub_session_switch_blocked` 给出可读提示。
-    // 仅在会话切换真正成功时才关闭抽屉；被流式态拦截或目标暂不可加载时保持抽屉打开并提示原因。
+    // 与 `Ctrl+←/→` 同一口径：进入子智能体/队友 = **无损切换会话视口**，落到与主会话一致的实时界面；
+    // 主会话在飞流式事件由 `session_live_views` 按 `session_id` 后台归约，切回主会话后无损恢复。
+    // 仅在会话切换真正成功时才关闭抽屉；目标暂不可加载时保持抽屉打开并提示原因。
     let switched = match pick {
         AgentPick::ReturnToMain => {
             return_to_main_session(state, control_plane, goal_cancel, turn_loop_in_flight)
@@ -1198,9 +1353,6 @@ pub(crate) fn switch_sub_session(
     goal_cancel: &GoalRoundCancelToken,
     turn_loop_in_flight: &TurnLoopInFlightRegistry,
 ) {
-    if sub_session_switch_blocked(state, turn_loop_in_flight) {
-        return;
-    }
     let candidates = sub_session_candidates_from_runtime(state, control_plane);
     if candidates.is_empty() {
         sub_session_notice(state, "没有可切换的子智能体会话");
@@ -1225,7 +1377,14 @@ pub(crate) fn switch_sub_session(
     else {
         return;
     };
-    enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
+    enter_sub_session_at(
+        state,
+        control_plane,
+        &candidates,
+        index,
+        goal_cancel,
+        turn_loop_in_flight,
+    );
 }
 
 /// W3b：Ctrl+↑（花名册内 `r` 同义）—— 返回进入队友会话前保存的主会话。
@@ -1238,9 +1397,7 @@ pub(crate) fn return_to_main_session(
     goal_cancel: &GoalRoundCancelToken,
     turn_loop_in_flight: &TurnLoopInFlightRegistry,
 ) -> bool {
-    if sub_session_switch_blocked(state, turn_loop_in_flight) {
-        return false;
-    }
+    let _ = goal_cancel;
     let Some(main_session_id) = state.return_session_id.clone() else {
         sub_session_notice(state, "没有可返回的主会话（当前已在主会话）");
         return false;
@@ -1252,18 +1409,27 @@ pub(crate) fn return_to_main_session(
     // P1-4：先 hydrate 主会话；即使主会话尚未落盘（例如首轮异常中止），也允许回到空主会话，避免锁死在子会话。
     let _ = control_plane.hydrate_session(&main_session_id);
 
+    let preserved_subagent_runs = state.subagent_runs.clone();
     state.mode = InteractionMode::Normal;
     state.agent_roster_state = None;
-    // 统一收口：停旧会话（子会话）续轮 → 复位作用域 → hydrate（含 goal）。
-    switch_session_scope(state, control_plane, &main_session_id, goal_cancel);
-    // 契约：成功则清空返回目标（`reset_session_scope` 已清，这里显式重申唯一真值，
-    // 避免后续改动把两处语义拆散）；子会话身份同属会话作用域一并归 None。
+    // 无损视口切换：换出当前子会话实时态到后台缓冲，并无损还原主会话（保留主会话在飞流式状态与排队消息）。
+    switch_viewport_session_non_destructive(state, control_plane, &main_session_id);
+    if state.subagent_runs.is_empty() && !preserved_subagent_runs.is_empty() {
+        state.subagent_runs = preserved_subagent_runs;
+    }
+    state.turn_in_flight = is_turn_loop_in_flight(turn_loop_in_flight, &main_session_id);
+    // 契约：成功则清空返回目标；子会话身份同属会话作用域一并归 None。
     state.return_session_id = None;
     state.sub_session = None;
     // 契约 §6.2：回到主会话同样重建面板（主会话可能仍有未决 Ask）。
     let _ = sync_pending_control_request(state, control_plane);
-    state.status_text = format!("已返回主会话 {main_session_id}");
-    state.status_notice = Some(("已返回主会话".to_string(), std::time::Instant::now()));
+    if state.is_streaming || state.turn_in_flight {
+        sub_session_notice(state, "已返回主会话");
+    } else {
+        state.queue_notice = None;
+        state.status_text = format!("已返回主会话 {main_session_id}");
+        state.status_notice = Some(("已返回主会话".to_string(), std::time::Instant::now()));
+    }
     true
 }
 

@@ -236,7 +236,7 @@ pub(crate) use self::session_history::SessionHistorySnapshot;
 #[path = "tui/session_live_view.rs"]
 mod session_live_view;
 pub use self::session_live_view::{
-    BackgroundTurnLifecycle, MAX_CACHED_SESSION_LIVE_VIEWS, SessionLiveView,
+    BackgroundTurnLifecycle, LiveViewOrigin, MAX_CACHED_SESSION_LIVE_VIEWS, SessionLiveView,
     prune_inactive_live_views,
 };
 #[path = "tui/permission_panel.rs"]
