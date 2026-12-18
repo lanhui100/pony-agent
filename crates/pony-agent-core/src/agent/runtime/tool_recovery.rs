@@ -373,7 +373,9 @@ pub(super) fn build_tool_followup_recovery_request(
     planning_request: &ProviderRequest,
 ) -> ProviderRequest {
     let mut request = planning_request.clone();
+    let cache_key = planning_request.observation.prompt_cache_key.clone();
     request.observation = Default::default();
+    request.observation.prompt_cache_key = cache_key;
     request
 }
 

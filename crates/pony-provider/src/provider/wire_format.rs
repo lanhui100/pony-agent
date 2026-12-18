@@ -61,6 +61,75 @@ pub(super) fn with_openai_request_options(mut body: Value, config: &ResolvedProv
     body
 }
 
+/// 判断当前 `OpenAiCompletions` 配置是否支持顶层 `prompt_cache_key` 字段。
+///
+/// 仅对已知支持或兼容该字段的供应商/网关放行（OpenAI / DeepSeek / WorkBuddy / OpenRouter /
+/// LiteLLM / PonyLLM / Azure OpenAI），避免严格校验未知字段的第三方 OpenAI 兼容网关返回 HTTP 400。
+fn extract_url_host(url: &str) -> &str {
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    host_port.split(':').next().unwrap_or("")
+}
+
+pub(super) fn supports_openai_completions_prompt_cache_key(
+    config: &ResolvedProviderSelection,
+) -> bool {
+    if config.protocol == ProviderProtocol::OpenAiResponses {
+        return true;
+    }
+    let provider = config.provider_name.to_ascii_lowercase();
+    let requested = config.requested_name.to_ascii_lowercase();
+    let host = extract_url_host(&config.base_url).to_ascii_lowercase();
+    let known_hosts = [
+        "api.openai.com",
+        ".openai.azure.com",
+        "api.deepseek.com",
+        "openrouter.ai",
+        "ponyjob.top",
+        "workbuddy",
+    ];
+    if known_hosts
+        .iter()
+        .any(|needle| host == *needle || host.ends_with(needle) || host.contains(needle))
+    {
+        return true;
+    }
+    let known_providers = [
+        "openai",
+        "deepseek",
+        "workbuddy",
+        "openrouter",
+        "litellm",
+        "ponyllm",
+        "ponyjob",
+        "azure",
+    ];
+    known_providers
+        .iter()
+        .any(|needle| provider.contains(needle) || requested.contains(needle))
+}
+
+pub(super) fn attach_prompt_cache_key(mut body: Value, prompt_cache_key: Option<&str>) -> Value {
+    if let Some(key) = prompt_cache_key.map(str::trim).filter(|k| !k.is_empty()) {
+        body["prompt_cache_key"] = Value::String(key.to_string());
+    }
+    body
+}
+
+pub(super) fn with_openai_request_options_for_request(
+    body: Value,
+    config: &ResolvedProviderSelection,
+    prompt_cache_key: Option<&str>,
+) -> Value {
+    let body = with_openai_request_options(body, config);
+    if supports_openai_completions_prompt_cache_key(config) {
+        attach_prompt_cache_key(body, prompt_cache_key)
+    } else {
+        body
+    }
+}
+
 /// Resolves the effective auth type for anthropic-protocol requests.
 ///
 /// `Auto` derives from the protocol: anthropic → x-api-key, openai → bearer.
@@ -80,6 +149,57 @@ pub(super) fn resolve_anthropic_auth_type(config: &ResolvedProviderSelection) ->
     }
 }
 
+/// 在 Anthropic 请求的 `messages` 尾部放置单个 `ephemeral` cache_control 断点：
+/// 先清除历史块中可能残留的旧断点（避免超过 Anthropic 4 断点上限），再为最后一条可缓存消息块加标记
+/// （跳过 `thinking` / `redacted_thinking` 及空文本块）。与 system(1) + tools(1) 合计最多 3 断点。
+pub(super) fn attach_anthropic_messages_cache_breakpoint(body: &mut Value) {
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for msg in messages.iter_mut() {
+        if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
+            for block in blocks.iter_mut() {
+                if let Some(obj) = block.as_object_mut() {
+                    obj.remove("cache_control");
+                }
+            }
+        }
+    }
+    let bp = json!({ "type": "ephemeral" });
+    for msg in messages.iter_mut().rev() {
+        match msg.get_mut("content") {
+            Some(Value::String(text)) if !text.is_empty() => {
+                let owned = std::mem::take(text);
+                msg["content"] = json!([{
+                    "type": "text",
+                    "text": owned,
+                    "cache_control": bp,
+                }]);
+                return;
+            }
+            Some(Value::Array(blocks)) => {
+                for block in blocks.iter_mut().rev() {
+                    let Some(obj) = block.as_object_mut() else {
+                        continue;
+                    };
+                    let block_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+                    if matches!(block_type, "thinking" | "redacted_thinking") {
+                        continue;
+                    }
+                    if block_type == "text"
+                        && obj.get("text").and_then(Value::as_str).unwrap_or("").is_empty()
+                    {
+                        continue;
+                    }
+                    obj.insert("cache_control".to_string(), bp);
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn with_anthropic_request_options(mut body: Value, config: &ResolvedProviderSelection) -> Value {
     if config.capabilities.supports_reasoning {
         if let Some(budget_tokens) = config.reasoning_budget_tokens.filter(|budget| *budget > 0) {
@@ -89,6 +209,7 @@ pub(super) fn with_anthropic_request_options(mut body: Value, config: &ResolvedP
             });
         }
     }
+    attach_anthropic_messages_cache_breakpoint(&mut body);
 
     body
 }

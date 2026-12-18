@@ -789,6 +789,9 @@ fn build_compaction_request(
         stable_prefix_text,
         semi_stable_context_text,
         volatile_input_text: compaction_prompt,
+        prompt_cache_key: pony_protocol::provider_types::derive_prompt_cache_key(
+            &session.conversation_id,
+        ),
         ..Default::default()
     };
     let is_dynamic_surface = prefix_ctx

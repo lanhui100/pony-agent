@@ -862,6 +862,10 @@ pub fn build_responses_request_body(
     body["tools"] = Value::Array(responses_tools_payload(tools));
     body["tool_choice"] = json!("auto");
 
+    let body = super::wire_format::attach_prompt_cache_key(
+        body,
+        request.observation.prompt_cache_key.as_deref(),
+    );
     apply_openai_tool_capability(body, tools, config)
 }
 

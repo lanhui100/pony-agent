@@ -1143,16 +1143,18 @@ fn run_turn_repairs_blank_tool_name_before_execution() {
         .any(|activity| activity.name == "Read"));
 
     let snapshot = runtime.load_session_snapshot(Some("repair-blank-tool-sync"));
-    assert_eq!(
-        snapshot.provider_native_transcript[3]
-            .get("tool_calls")
-            .and_then(serde_json::Value::as_array)
-            .and_then(|calls| calls.first())
-            .and_then(|call| call.get("function"))
-            .and_then(|function| function.get("name"))
-            .and_then(serde_json::Value::as_str),
-        Some("workspace_read_file")
-    );
+    let second_assistant_tool_name = snapshot
+        .provider_native_transcript
+        .iter()
+        .filter(|m| m.get("role").and_then(serde_json::Value::as_str) == Some("assistant"))
+        .nth(1)
+        .and_then(|m| m.get("tool_calls"))
+        .and_then(serde_json::Value::as_array)
+        .and_then(|calls| calls.first())
+        .and_then(|call| call.get("function"))
+        .and_then(|function| function.get("name"))
+        .and_then(serde_json::Value::as_str);
+    assert_eq!(second_assistant_tool_name, Some("workspace_read_file"));
 
     let _ = server.finish();
 }

@@ -331,11 +331,9 @@ fn red_wave1_tool_result_over_8192_stays_stable_between_followup_and_transcript_
     );
 }
 
-/// Wave 3 正向红基线（`#[ignore]`，不锁死缺陷）：
-/// 同工作区下不同 `session_id` 的请求在 `User_1` 之前必须共享完整系统前缀；
-/// Wave 3 将 `Session label` 移出 `semistable` 头部后去掉 `#[ignore]` 转绿。
+/// Wave 3 跨会话前缀共享契约：
+/// 同工作区下不同 `session_id` 的请求在 `User_1` 之前必须共享完整系统前缀（`semistable` 不嵌入 `session_id`）。
 #[test]
-#[ignore = "Wave 3 red baseline: move Session label out of semistable system header"]
 fn red_wave3_cross_session_same_workspace_shares_prefix_up_to_user1() {
     use pony_agent_core::agent::config::{
         ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern,

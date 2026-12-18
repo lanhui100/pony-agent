@@ -379,7 +379,10 @@ impl TurnContextBuilder for DefaultTurnContextBuilder {
         );
         let messages = flatten_layered_input_messages(&layered_context);
         let native_messages = flatten_layered_native_messages(&layered_context);
-        let observation = build_request_observation_from_layered_context(&layered_context);
+        let mut observation = build_request_observation_from_layered_context(&layered_context);
+        observation.prompt_cache_key = pony_protocol::provider_types::derive_prompt_cache_key(
+            &retrieved.session_context.conversation_id,
+        );
 
         let images = if provider.supports_image_input() {
             retrieved.turn_context.images.clone()
@@ -935,10 +938,8 @@ fn provider_semistable_context_note(
     retrieved: &RetrievedContextState,
     active_primitives: Option<&std::collections::BTreeSet<String>>,
 ) -> SemistableContextSection {
-    let mut note = format!(
-        "Session label: graph={} / session={}",
-        graph_name, retrieved.session_context.conversation_id
-    );
+    // Wave-3 缓存契约：semistable 段绝不嵌入 per-session conversation_id，保证同工作区跨会话/子代理在 User_1 前共享完整前缀。
+    let mut note = format!("Session label: graph={}", graph_name);
 
     // PA-148 / Wave-58 F1-1：以会话工作区根为指令与技能发现根。
     let workspace_root = resolve_session_instruction_root(retrieved);
@@ -1923,7 +1924,11 @@ mod tests {
         assert!(request
             .observation
             .semi_stable_context_text
-            .contains("Session label: graph=graph-a / session="));
+            .contains("Session label: graph=graph-a"));
+        assert!(!request
+            .observation
+            .semi_stable_context_text
+            .contains("/ session="));
         assert!(!request
             .observation
             .stable_prefix_text

@@ -112,6 +112,31 @@ pub struct ProviderRequestObservation {
     pub instruction_scope_sources: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_carry_mode: Option<ConversationCarryMode>,
+    /// 供 OpenAI / DeepSeek / Responses 上游做 KV Cache 副本亲和路由的确定性键（≤64 ASCII 字符）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_key: Option<String>,
+}
+
+/// 由 `session_id` 派生确定性、≤64 字符的 ASCII `prompt_cache_key`（防止多跳/多轮发生上游副本漂移）。
+pub fn derive_prompt_cache_key(session_id: &str) -> Option<String> {
+    let trimmed = session_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let is_safe_ascii = trimmed.len() <= 58
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'));
+    if is_safe_ascii {
+        return Some(format!("pony:{trimmed}"));
+    }
+    // FNV-1a 128-bit 确定性摘要（无额外依赖，恒定 37 字节 ASCII）
+    let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+    for byte in trimmed.as_bytes() {
+        hash ^= u128::from(*byte);
+        hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
+    }
+    Some(format!("pony:{hash:032x}"))
 }
 
 impl ProviderRequestObservation {
@@ -384,5 +409,49 @@ impl<'de> serde::Deserialize<'de> for TokenUsage {
             cache_creation_input_tokens: wire.cache_creation_input_tokens,
             origin: wire.origin.as_deref().and_then(usage_origin_from_label),
         })
+    }
+}
+
+#[cfg(test)]
+mod prompt_cache_key_tests {
+    use super::derive_prompt_cache_key;
+
+    #[test]
+    fn empty_and_whitespace_return_none() {
+        assert_eq!(derive_prompt_cache_key(""), None);
+        assert_eq!(derive_prompt_cache_key("   \t\n  "), None);
+    }
+
+    #[test]
+    fn trims_and_keeps_safe_ascii_up_to_58_chars() {
+        assert_eq!(
+            derive_prompt_cache_key("  pa_session-1.a:b  ").as_deref(),
+            Some("pony:pa_session-1.a:b")
+        );
+        let exact_58 = "a".repeat(58);
+        let key_58 = derive_prompt_cache_key(&exact_58).expect("58 chars key");
+        assert_eq!(key_58, format!("pony:{exact_58}"));
+        assert_eq!(key_58.len(), 63);
+        assert!(key_58.is_ascii());
+    }
+
+    #[test]
+    fn hashes_over_58_chars_non_ascii_and_disallowed_chars_deterministically() {
+        let len_59 = "a".repeat(59);
+        let key_59 = derive_prompt_cache_key(&len_59).expect("59 chars hashed");
+        assert_eq!(key_59.len(), 37);
+        assert!(key_59.starts_with("pony:"));
+        assert!(key_59.is_ascii());
+        assert_eq!(derive_prompt_cache_key(&len_59).as_deref(), Some(key_59.as_str()));
+
+        let key_unicode = derive_prompt_cache_key("会话_中文").expect("unicode hashed");
+        assert_eq!(key_unicode.len(), 37);
+        assert!(key_unicode.is_ascii());
+
+        let key_slash = derive_prompt_cache_key("org/session with space").expect("disallowed hashed");
+        assert_eq!(key_slash.len(), 37);
+        assert!(key_slash.is_ascii());
+        assert_ne!(key_59, key_unicode);
+        assert_ne!(key_unicode, key_slash);
     }
 }

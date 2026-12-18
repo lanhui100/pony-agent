@@ -1024,6 +1024,7 @@
                 context_refresh_reason: None,
                 instruction_scope_sources: Vec::new(),
                 conversation_carry_mode: None,
+                prompt_cache_key: None,
             },
             temperature: 0.2,
             max_output_tokens: 1024,
