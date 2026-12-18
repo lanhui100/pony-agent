@@ -647,95 +647,65 @@ pub(crate) fn tui_event_loop(
                         continue;
                     }
 
-                    // 1b. 任务抽屉是**非模态**覆盖层：←→/Tab 切页签、↑↓/PgUp/PgDn 滚动、Esc 关闭优先归抽屉，
+                    // 1b. 任务抽屉是**非模态**覆盖层：Tab/Shift+Tab 切页签、↑↓/PgUp/PgDn 滚动、Esc 关闭优先归抽屉，
                     //     其余按键照常落进 Composer（用户可在抽屉开着时继续输入）。
-                    //     `←→/↑↓` 只认**裸方向键**：带 Ctrl 的 `Ctrl+←/→`（切子会话）与 `Ctrl+↑`（返回主会话）
+                    //     裸 `←/→` 不归抽屉，留给 Composer 移动输入光标，避免与打字冲突；
+                    //     `↑↓` 只认**裸方向键**：带 Ctrl 的 `Ctrl+←/→`（切子会话）与 `Ctrl+↑`（返回主会话）
                     //     是子会话导航快捷键（W3b），不得被抽屉吞掉。
                     //
                     //     决策 1A（空输入优先）：当**输入框为空**且当前页签有可选行（Agents / Jobs）时，
                     //     `↑↓` 移动行焦点、`Enter`（Agents）进入会话、`x`/`Delete`（Jobs）终止作业；
                     //     输入框有字符或页签不可选时，`↑↓` 仍滚动抽屉、`Enter`/`x` 正常打字。
                     if ctx.state.task_center.is_some() {
-                        let bare_arrow = task_center_is_bare_arrow(&key);
                         let has_selectable = task_center::selectable_count(&ctx.state) > 0;
                         let input_empty = ctx.state.input_buffer.is_empty();
                         let list_focus = has_selectable && input_empty;
+                        let arrow_focus = if list_focus {
+                            TaskCenterArrowFocus::List
+                        } else {
+                            TaskCenterArrowFocus::Scroll
+                        };
+                        if let Some(action) = task_center_key_action(&key, arrow_focus) {
+                            match action {
+                                TaskCenterKeyAction::Close => ctx.state.close_task_center(),
+                                TaskCenterKeyAction::NextTab => {
+                                    if let Some(center) = ctx.state.task_center.as_mut() {
+                                        center.next_tab();
+                                    }
+                                }
+                                TaskCenterKeyAction::PrevTab => {
+                                    if let Some(center) = ctx.state.task_center.as_mut() {
+                                        center.prev_tab();
+                                    }
+                                }
+                                TaskCenterKeyAction::SelectPrev => {
+                                    task_center::move_selection(&mut ctx.state, -1);
+                                    reveal_task_center_selection(&mut ctx.state);
+                                }
+                                TaskCenterKeyAction::SelectNext => {
+                                    task_center::move_selection(&mut ctx.state, 1);
+                                    reveal_task_center_selection(&mut ctx.state);
+                                }
+                                TaskCenterKeyAction::ScrollLineUp => {
+                                    task_center::scroll_by(&mut ctx.state, -1);
+                                }
+                                TaskCenterKeyAction::ScrollLineDown => {
+                                    task_center::scroll_by(&mut ctx.state, 1);
+                                }
+                                TaskCenterKeyAction::ScrollPageUp => {
+                                    task_center::scroll_by(&mut ctx.state, -10);
+                                }
+                                TaskCenterKeyAction::ScrollPageDown => {
+                                    task_center::scroll_by(&mut ctx.state, 10);
+                                }
+                            }
+                            if action != TaskCenterKeyAction::Close {
+                                ctx.state.last_drawer_hit_map = None;
+                            }
+                            ctx.dirty = true;
+                            continue;
+                        }
                         match key.code {
-                            KeyCode::Esc => {
-                                ctx.state.close_task_center();
-                                ctx.dirty = true;
-                                continue;
-                            }
-                            KeyCode::Tab => {
-                                if let Some(center) = ctx.state.task_center.as_mut() {
-                                    center.next_tab();
-                                }
-                                ctx.state.last_drawer_hit_map = None;
-                                ctx.dirty = true;
-                                continue;
-                            }
-                            KeyCode::BackTab => {
-                                if let Some(center) = ctx.state.task_center.as_mut() {
-                                    center.prev_tab();
-                                }
-                                ctx.state.last_drawer_hit_map = None;
-                                ctx.dirty = true;
-                                continue;
-                            }
-                            KeyCode::Left if bare_arrow => {
-                                if let Some(center) = ctx.state.task_center.as_mut() {
-                                    center.prev_tab();
-                                }
-                                ctx.state.last_drawer_hit_map = None;
-                                ctx.dirty = true;
-                                continue;
-                            }
-                            KeyCode::Right if bare_arrow => {
-                                if let Some(center) = ctx.state.task_center.as_mut() {
-                                    center.next_tab();
-                                }
-                                ctx.state.last_drawer_hit_map = None;
-                                ctx.dirty = true;
-                                continue;
-                            }
-                            KeyCode::Up if bare_arrow && list_focus => {
-                                task_center::move_selection(&mut ctx.state, -1);
-                                reveal_task_center_selection(&mut ctx.state);
-                                ctx.state.last_drawer_hit_map = None;
-                                ctx.dirty = true;
-                                continue;
-                            }
-                            KeyCode::Down if bare_arrow && list_focus => {
-                                task_center::move_selection(&mut ctx.state, 1);
-                                reveal_task_center_selection(&mut ctx.state);
-                                ctx.state.last_drawer_hit_map = None;
-                                ctx.dirty = true;
-                                continue;
-                            }
-                            KeyCode::Up if bare_arrow => {
-                                task_center::scroll_by(&mut ctx.state, -1);
-                                ctx.state.last_drawer_hit_map = None;
-                                ctx.dirty = true;
-                                continue;
-                            }
-                            KeyCode::Down if bare_arrow => {
-                                task_center::scroll_by(&mut ctx.state, 1);
-                                ctx.state.last_drawer_hit_map = None;
-                                ctx.dirty = true;
-                                continue;
-                            }
-                            KeyCode::PageUp => {
-                                task_center::scroll_by(&mut ctx.state, -10);
-                                ctx.state.last_drawer_hit_map = None;
-                                ctx.dirty = true;
-                                continue;
-                            }
-                            KeyCode::PageDown => {
-                                task_center::scroll_by(&mut ctx.state, 10);
-                                ctx.state.last_drawer_hit_map = None;
-                                ctx.dirty = true;
-                                continue;
-                            }
                             // 决策 1A：Jobs 页签下 `Ctrl+K` 不受输入框内容限制（明确的终止手势）。
                             KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                                 if task_center_tab_is_jobs(&ctx.state) {
@@ -1548,20 +1518,62 @@ pub(crate) fn route_scroll_wheel(state: &mut TuiState, delta: isize) {
 }
 
 /// 抽屉方向键的修饰键守卫：仅放行裸方向键（不带 Ctrl / Alt / Shift），
-/// 确保 `Ctrl+↑`（返回主会话）与 `Ctrl+←/→`（切子会话）穿透到子会话导航分支。
+/// 确保 `Ctrl+↑`（返回主会话）等子会话导航快捷键不被抽屉的 `↑/↓` 滚动吞掉。
 pub(crate) fn task_center_is_bare_arrow(key: &crossterm::event::KeyEvent) -> bool {
     !key.modifiers.contains(KeyModifiers::CONTROL)
         && !key.modifiers.contains(KeyModifiers::ALT)
         && !key.modifiers.contains(KeyModifiers::SHIFT)
 }
 
-/// 判断抽屉打开时某方向键是否会被抽屉消费（供回归测试直接验证按键路由边界）。
-#[cfg(test)]
-pub(crate) fn task_center_consumes_arrow_key(key: &crossterm::event::KeyEvent) -> bool {
-    matches!(
-        key.code,
-        KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
-    ) && task_center_is_bare_arrow(key)
+/// 抽屉按键裁决（**唯一真源**）：事件循环与回归测试共用同一函数，
+/// 保证「测试锁的路由」就是「生产跑的路由」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskCenterKeyAction {
+    Close,
+    NextTab,
+    PrevTab,
+    SelectPrev,
+    SelectNext,
+    ScrollLineUp,
+    ScrollLineDown,
+    ScrollPageUp,
+    ScrollPageDown,
+}
+
+/// 抽屉 `↑/↓` 的落点：页签有可选行且输入框为空时归行焦点（`List`），否则滚动抽屉（`Scroll`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskCenterArrowFocus {
+    List,
+    Scroll,
+}
+
+/// 抽屉内按键 → 动作；`None` 表示不归抽屉、继续落进 Composer。
+///
+/// - 切页签只认 `Tab`（正向）与 `BackTab` / `Shift+Tab`（反向）；
+///   裸 `←/→` **不**归抽屉（留给 Composer 移动输入光标，避免与打字冲突）。
+/// - `↑/↓` 只认**裸方向键**（`Ctrl+↑` 返回主会话、`Ctrl+←/→` 切子会话不得被吞）：
+///   `focus == List` 时移动行焦点，否则滚动一行。
+pub(crate) fn task_center_key_action(
+    key: &crossterm::event::KeyEvent,
+    focus: TaskCenterArrowFocus,
+) -> Option<TaskCenterKeyAction> {
+    let bare_arrow = task_center_is_bare_arrow(key);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    let list_focus = focus == TaskCenterArrowFocus::List;
+    match key.code {
+        KeyCode::Esc => Some(TaskCenterKeyAction::Close),
+        // Kitty 协议下 `Shift+Tab` 可能上报为 `Tab + SHIFT` 而非 `BackTab`，两种都认。
+        KeyCode::BackTab => Some(TaskCenterKeyAction::PrevTab),
+        KeyCode::Tab if shift => Some(TaskCenterKeyAction::PrevTab),
+        KeyCode::Tab => Some(TaskCenterKeyAction::NextTab),
+        KeyCode::Up if bare_arrow && list_focus => Some(TaskCenterKeyAction::SelectPrev),
+        KeyCode::Down if bare_arrow && list_focus => Some(TaskCenterKeyAction::SelectNext),
+        KeyCode::Up if bare_arrow => Some(TaskCenterKeyAction::ScrollLineUp),
+        KeyCode::Down if bare_arrow => Some(TaskCenterKeyAction::ScrollLineDown),
+        KeyCode::PageUp => Some(TaskCenterKeyAction::ScrollPageUp),
+        KeyCode::PageDown => Some(TaskCenterKeyAction::ScrollPageDown),
+        _ => None,
+    }
 }
 
 fn running_clock_tick_ms(state: &TuiState) -> u64 {

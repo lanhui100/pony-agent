@@ -242,3 +242,16 @@ fn help_command_description_mentions_shortcuts() {
         entry.1
     );
 }
+
+#[test]
+fn task_drawer_shortcut_only_advertises_tab_switching() {
+    let desc = description_of("Ctrl+T / /panel");
+    assert!(
+        desc.contains("Tab 切页签"),
+        "快捷键帮助必须说明 Tab 切页签：{desc}"
+    );
+    assert!(
+        !desc.contains("←→") && !desc.contains("←/→"),
+        "快捷键帮助不得再说明左右键切页签（会与输入框光标冲突）：{desc}"
+    );
+}

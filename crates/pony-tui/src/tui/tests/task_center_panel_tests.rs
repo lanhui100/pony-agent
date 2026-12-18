@@ -2,7 +2,7 @@
 //!
 //! 只锁三件事，均可在无 TTY 环境断言：
 //! 1. 五个页签在「没有数据」时都是**恰好一行**空态（旧实现 2~3 行解释性长句）；
-//! 2. 页签切换支持 `←/→`（`prev_tab/next_tab` 环绕，且切页签滚动归零）；
+//! 2. 页签切换支持 `Tab/Shift+Tab`（`prev_tab/next_tab` 环绕，且切页签滚动归零）；
 //! 3. 底部状态栏的后台任务段用「后台任务」而非旧词「作业」，且计数旁不再带 `⚠`。
 //!
 //! 数据接线（Plan/Tasks/Goal 真实数据源）与归属（Jobs 会话过滤、ACP 名册）由后续批次
@@ -61,15 +61,15 @@ fn jobs_tab_synced_but_empty_is_one_line() {
 }
 
 #[test]
-fn arrows_cycle_tabs_with_wraparound_and_reset_scroll() {
+fn tabs_cycle_with_wraparound_and_reset_scroll() {
     let mut center = task_center::TaskCenterState::new();
     assert_eq!(center.tab, task_center::TaskCenterTab::Goal);
 
-    // ← 从首页签回绕到末页签。
+    // Shift+Tab 从首页签回绕到末页签。
     center.prev_tab();
     assert_eq!(center.tab, task_center::TaskCenterTab::Jobs);
 
-    // → 从末页签回绕到首页签。
+    // Tab 从末页签回绕到首页签。
     center.next_tab();
     assert_eq!(center.tab, task_center::TaskCenterTab::Goal);
 

@@ -1549,7 +1549,7 @@ fn tab_bar_with_bounds(
             bounds.push((*tab, x_start, x_end));
         }
     }
-    let hint = "←→ 切页签 · ↑↓ 滚动 · Esc 关闭";
+    let hint = "Tab 切页签 · ↑↓ 滚动 · Esc 关闭";
     let hint_w = str_width(hint);
     if used + hint_w + 2 <= width {
         spans.push(Span::raw(" ".repeat(width.saturating_sub(used + hint_w))));

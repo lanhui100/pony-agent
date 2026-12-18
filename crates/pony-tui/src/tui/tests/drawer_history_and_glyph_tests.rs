@@ -1249,3 +1249,22 @@ fn d13_tab_badges_are_hidden_when_empty() {
         "空态页签栏不得出现 0 或 0/0 噪声，实际 = {tab_bar:?}"
     );
 }
+
+#[test]
+fn drawer_tab_bar_hint_only_advertises_tab_switching() {
+    let mut state = TuiState::default();
+    state.task_center = Some(task_center::TaskCenterState::open_tab(
+        task_center::TaskCenterTab::Goal,
+    ));
+    let tab_bar = render_drawer_tab_bar_text(&state);
+    // TestBackend 逐 cell dump：宽字符 CJK 每字占两格，中间会夹填充空格，断言前先压掉空白。
+    let compact: String = tab_bar.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("Tab切页签"),
+        "页签栏提示必须只宣传 Tab 切页签，实际 = {tab_bar:?}"
+    );
+    assert!(
+        !compact.contains("←→") && !compact.contains("←/→"),
+        "页签栏提示不得再宣传左右键切页签（避免与输入框光标冲突），实际 = {tab_bar:?}"
+    );
+}
