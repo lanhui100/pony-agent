@@ -264,6 +264,19 @@
         "scripts/backlog.mjs"
       ]
     },
+    "PONY_BIN": {
+      "domain": "test",
+      "in_env_example": false,
+      "file_count": 6,
+      "sample_files": [
+        "crates/pony-test-support/src/lib.rs",
+        "crates/pony-tui/tests/p2_hint_reanchor.rs",
+        "crates/pony-tui/tests/p4_update_help_contract.rs",
+        "crates/pony-tui/tests/p5_ponycli_retired.rs",
+        "crates/pony-tui/tests/single_binary_entry.rs",
+        "scripts/pr-review.mjs"
+      ]
+    },
     "PONY_BUILD_CGROUP": {
       "domain": "build-test",
       "in_env_example": false,
@@ -413,7 +426,7 @@
       "file_count": 2,
       "sample_files": [
         "crates/pony-cli/src/lib.rs",
-        "crates/pony-cli/tests/cli_suite/ponycli_e2e_regression_test.rs"
+        "crates/pony-cli/tests/cli_suite/pony_e2e_regression_test.rs"
       ]
     },
     "PONY_CONTRACTS_DIR": {
@@ -466,6 +479,14 @@
         "scripts/desktop-e2e/run-suite.mjs"
       ]
     },
+    "PONY_FORCE_POSIX_DISPATCH": {
+      "domain": "process",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "scripts/lib/posix-dispatch.ps1"
+      ]
+    },
     "PONY_GUARD_ALLOW_MAIN_PUSH": {
       "domain": "git-release",
       "in_env_example": false,
@@ -491,6 +512,28 @@
         "crates/pony-tools/src/hook_commands.rs"
       ]
     },
+    "PONY_INSTALL_DIR": {
+      "domain": "install",
+      "in_env_example": false,
+      "file_count": 4,
+      "sample_files": [
+        "scripts/install-script-adversarial.spec.sh",
+        "scripts/install-script.spec.sh",
+        "scripts/install.ps1",
+        "scripts/install.sh"
+      ]
+    },
+    "PONY_INSTALL_PLATFORM": {
+      "domain": "install",
+      "in_env_example": false,
+      "file_count": 4,
+      "sample_files": [
+        "scripts/install-script-adversarial.spec.sh",
+        "scripts/install-script.spec.sh",
+        "scripts/install.ps1",
+        "scripts/install.sh"
+      ]
+    },
     "PONY_KEY": {
       "domain": "general",
       "in_env_example": false,
@@ -514,6 +557,17 @@
       "sample_files": [
         "crates/pony-agent-core/tests/runtime_suite/wave22_execution_invariants_contract.rs",
         "crates/pony-agent-core/tests/tools_stop_suite/permission_fail_closed_contract.rs"
+      ]
+    },
+    "PONY_MANIFEST_URL": {
+      "domain": "install",
+      "in_env_example": false,
+      "file_count": 4,
+      "sample_files": [
+        "scripts/install-script-adversarial.spec.sh",
+        "scripts/install-script.spec.sh",
+        "scripts/install.ps1",
+        "scripts/install.sh"
       ]
     },
     "PONY_MCP_": {

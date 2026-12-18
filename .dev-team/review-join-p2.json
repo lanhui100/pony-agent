@@ -1,0 +1,41 @@
+{
+  "schema_version": 2,
+  "verdict": "PASS",
+  "audited_scopes": [
+    ".dev-team/contract-matrix-wave-p2-pony-hint-reanchor.md",
+    "crates/pony-tui/src/tui/runtime_bridge/bootstrap.rs",
+    "crates/pony-tui/src/tui/cli_commands.rs",
+    "tools/tui-audit/checks.py",
+    "crates/pony-tui/tests/p2_hint_reanchor.rs",
+    ".dev-team/wave-p2-executor-receipt.md"
+  ],
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "l3-p2-hint-reanchor-20261217",
+    "fresh_context": true
+  },
+  "executed_by": "l3-p2-hint-reanchor-20261217",
+  "reviewed_commit": "7d6e8236",
+  "attestation": {
+    "self_signed": false,
+    "note": "wave-p2（A 级文案重锚）单路独立只读 L3 审查 PASS：C-P2-1 无问题（保留关键字/exit 1，含 pony -p 与 pony --help，无 ponycli，Rust 转义正确）；C-P2-2 无阻塞（[fail] stdio 前缀与 stdin 非交互终端保留，含新引导，run_doctor 其余逻辑/返回码未动）；C-P2-3 字符串字面量 grep 0 命中（仅 bootstrap.rs:31 注释）；C-P2-4 check_non_tty 无 ponycli 依赖，旧存档含真实终端仍通过，旧旧文本仅 ponycli 会判 false 不假绿；C-P2-5 未波及既有 P1/P2 测试断言；写域仅 3 文件+收据，未改冻结测试。Lead Join Barrier 独立复跑：p2_hint_reanchor 3/3、nextest 1081 passed/0 failed（基线 1078 +3）、size:check/layering/bin-imports/rust:lint(2945/2945)/cargo:check:release 全 exit 0；audit-diff（累计与波次基线 89eb2c47 均 exit 0，无越界）与 check-declaration PASS。残留 2 条 ADVISORY 接受登记，不阻塞。"
+  },
+  "findings": [
+    {
+      "file": "crates/pony-tui/tests/p2_hint_reanchor.rs",
+      "line": 160,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：C-P2-2 验收测试仅断言 doctor 行含 `pony -p`，未额外断言 `pony --help` 与 `stdin 非交互终端`；当前实现满足契约，冻结测试不改，后续可加严。",
+      "counterexample_cmd": "sed -n '155,170p' crates/pony-tui/tests/p2_hint_reanchor.rs"
+    },
+    {
+      "file": "crates/pony-tui/src/tui/runtime_bridge/bootstrap.rs",
+      "line": 496,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "claim": "接受：`run_tui_demo_ask`（--demo-ask-user 内部演示路径）非 TTY 短提示未加新引导；不在 P2 契约范围且不含 ponycli，保持最小改动。",
+      "counterexample_cmd": "sed -n '492,500p' crates/pony-tui/src/tui/runtime_bridge/bootstrap.rs"
+    }
+  ]
+}

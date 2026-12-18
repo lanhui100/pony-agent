@@ -311,6 +311,79 @@ jobs:
           node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent-core --test acp_suite -E 'test(acp_capabilities_contract::)' --no-fail-fast
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # wave-p4 C-P4-9/10（ADR 2026-12-17-windows-cli-self-update-and-install-scripts）：
+      # 真实 Windows 上编译并运行两段式替换/回滚/陈旧清理验收，再以本地 HTTP 夹具冒烟 install.ps1。
+      - name: P4 Windows 自更新替换/回滚/清理验收（updater_replace_suite）
+        if: needs.changes.outputs.needs_rust != 'false'
+        shell: pwsh
+        run: |
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent-core --test updater_replace_suite --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: P4 install.ps1 本地夹具冒烟（临时目录 + 本地 HTTP 清单/资产）
+        if: needs.changes.outputs.needs_rust != 'false'
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+          $ErrorActionPreference = 'Stop'
+          $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("pony-install-smoke-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+          $server = $null
+          try {
+            $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+            $asset = "pony-tui_${version}_windows-x86_64.exe"
+            $payload = Join-Path $tmp $asset
+            $payloadBytes = [System.Text.Encoding]::ASCII.GetBytes("MZ-PONY-INSTALL-SMOKE-$version`n")
+            [System.IO.File]::WriteAllBytes($payload, $payloadBytes)
+            $sha = (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash.ToLowerInvariant()
+            $size = (Get-Item -LiteralPath $payload).Length
+            $manifest = @{
+              schema = 'pony-cli-manifest'
+              version = $version
+              generated_at = '2026-12-17T00:00:00Z'
+              platforms = @{
+                'windows-x86_64' = @{
+                  asset = $asset
+                  sha256 = $sha
+                  size = $size
+                }
+              }
+            }
+            $manifestPath = Join-Path $tmp 'pony-cli-latest.json'
+            Set-Content -LiteralPath $manifestPath -Value ($manifest | ConvertTo-Json -Depth 6) -Encoding ASCII
+            $port = Get-Random -Minimum 20000 -Maximum 40000
+            $server = Start-Process -FilePath 'python' -ArgumentList @('-m', 'http.server', "$port", '--bind', '127.0.0.1', '--directory', $tmp) -PassThru -WindowStyle Hidden
+            $ready = $false
+            for ($i = 0; $i -lt 20; $i++) {
+              try {
+                $probe = Invoke-WebRequest -Uri "http://127.0.0.1:$port/pony-cli-latest.json" -UseBasicParsing -TimeoutSec 2
+                if ($probe.StatusCode -eq 200) { $ready = $true; break }
+              } catch {
+                Start-Sleep -Milliseconds 250
+              }
+            }
+            if (-not $ready) { throw 'fixture http server did not become ready' }
+            $installDir = Join-Path $tmp 'bin'
+            $env:PONY_MANIFEST_URL = "http://127.0.0.1:$port/pony-cli-latest.json"
+            $env:PONY_INSTALL_DIR = $installDir
+            Remove-Item Env:PONY_INSTALL_PLATFORM -ErrorAction SilentlyContinue
+            $global:LASTEXITCODE = 0
+            & ./scripts/install.ps1
+            if ($LASTEXITCODE -ne 0) { throw "install.ps1 exited with $LASTEXITCODE" }
+            $target = Join-Path $installDir 'pony.exe'
+            if (-not (Test-Path -LiteralPath $target)) { throw 'pony.exe was not installed' }
+            $installedSha = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($installedSha -ne $sha) { throw "installed pony.exe sha256 mismatch: $installedSha != $sha" }
+            $installedFiles = @(Get-ChildItem -LiteralPath $installDir -File | ForEach-Object { $_.Name })
+            if ($installedFiles.Count -ne 1 -or $installedFiles[0] -ne 'pony.exe') { throw "installer must create only pony.exe, got: $($installedFiles -join ', ')" }
+          } finally {
+            if ($null -ne $server) {
+              Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Milliseconds 200
+            }
+            Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
       - name: TUI Windows 专属测试面（lib + dialog/render_layout）
         if: needs.changes.outputs.needs_tui != 'false'
         shell: pwsh
@@ -320,11 +393,11 @@ jobs:
           node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-tui --test tui_suite -E 'test(tui_dialog_wave39::) | test(tui_render_layout::)' --no-fail-fast
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: CLI Windows 专属测试面（ponycli_e2e_regression）
+      - name: CLI Windows 专属测试面（pony_e2e_regression）
         if: needs.changes.outputs.needs_cli != 'false'
         shell: pwsh
         run: |
-          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-cli --test cli_suite -E 'test(ponycli_e2e_regression_test::)' --no-fail-fast
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-cli --test cli_suite -E 'test(pony_e2e_regression_test::)' --no-fail-fast
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Tauri 宿主全量测试（Windows，src-tauri lib 单测 + 5 个集成回归）
@@ -421,7 +494,7 @@ jobs:
       - name: Linux 系统依赖（dbus / openssl / pkg-config）
         if: needs.changes.outputs.needs_rust != 'false'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
-      - name: release 面编译（可发布面 pony / ponycli，deny-warnings 与发版构建对齐）
+      - name: release 面编译（可发布面 pony，deny-warnings 与发版构建对齐）
         if: needs.changes.outputs.needs_rust != 'false'
         env:
           RUSTFLAGS: -D warnings

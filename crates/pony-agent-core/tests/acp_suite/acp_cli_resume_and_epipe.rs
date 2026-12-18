@@ -5,7 +5,7 @@
 //! EPIPE 口径（Lead 2026-11-15 裁决）：实现选择「写入忽略 BrokenPipe、安静退出 0」，因此
 //! E1 断言退出码 **0**（修复前为 panic 101），不要求按信号终止（避免 141 语义歧义）。
 //!
-//! 断言全部走真实 `ponycli` 子进程 + fake agent 落盘的原始请求帧；
+//! 断言全部走真实 `pony` 子进程 + fake agent 落盘的原始请求帧；
 //! R1/R2 额外断言 agent 侧**没有** `session/new` 帧（防「先建后载」假绿）。
 
 use super::support;
@@ -54,7 +54,7 @@ fn watchdog() -> Duration {
     Duration::from_millis(nfr_acp_ms("request_timeout_ms") * 4)
 }
 
-/// 隔离的 ponycli 运行环境（独立 HOME/XDG；可注入 fake agent 清单）。
+/// 隔离的 pony 运行环境（独立 HOME/XDG；可注入 fake agent 清单）。
 struct IsolatedCli {
     root: PathBuf,
 }
@@ -85,7 +85,7 @@ impl IsolatedCli {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(pony_test_support::ponycli_bin());
+        let mut command = Command::new(pony_test_support::pony_bin());
         command
             .env("HOME", self.root.join("home"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -109,10 +109,10 @@ fn run_cli(command: &mut Command, timeout: Duration) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("ponycli 必须可执行");
+        .expect("pony 必须可执行");
     let started = Instant::now();
     loop {
-        match child.try_wait().expect("try_wait ponycli") {
+        match child.try_wait().expect("try_wait pony") {
             Some(_) => break,
             None => {
                 if started.elapsed() >= timeout {
@@ -128,7 +128,7 @@ fn run_cli(command: &mut Command, timeout: Duration) -> Output {
             }
         }
     }
-    child.wait_with_output().expect("收集 ponycli 输出")
+    child.wait_with_output().expect("收集 pony 输出")
 }
 
 fn captured_requests(path: &Path) -> Vec<Value> {
@@ -148,7 +148,7 @@ fn methods(path: &Path) -> Vec<String> {
 
 // ───────────────────────── E1 SIGPIPE（`| head -1`） ─────────────────────────
 
-/// 模拟 `ponycli <args> | head -1`：读一行后关闭读端（drop stdout），子进程必须安静退出 0。
+/// 模拟 `pony <args> | head -1`：读一行后关闭读端（drop stdout），子进程必须安静退出 0。
 fn early_close_pipe_exit_code(env: &IsolatedCli, args: &[&str]) -> Option<i32> {
     let mut child = env
         .command()
@@ -157,7 +157,7 @@ fn early_close_pipe_exit_code(env: &IsolatedCli, args: &[&str]) -> Option<i32> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("ponycli 必须可执行");
+        .expect("pony 必须可执行");
     let stdout = child.stdout.take().expect("stdout pipe");
     let mut reader = BufReader::new(stdout);
     let mut first_line = String::new();
@@ -170,11 +170,11 @@ fn early_close_pipe_exit_code(env: &IsolatedCli, args: &[&str]) -> Option<i32> {
         let mut sink = String::new();
         let _ = stderr_reader.read_to_string(&mut sink);
     }
-    let status = child.wait().expect("wait ponycli");
+    let status = child.wait().expect("wait pony");
     status.code()
 }
 
-/// E1：`ponycli models list | head -1` 与 `ponycli acp --list | head -1` 必须安静退出 0
+/// E1：`pony models list | head -1` 与 `pony acp --list | head -1` 必须安静退出 0
 ///（修复前：写 EPIPE 触发 panic ⇒ 退出码 101）。
 #[test]
 fn e1_early_pipe_close_exits_zero_not_panic() {
@@ -184,14 +184,14 @@ fn e1_early_pipe_close_exits_zero_not_panic() {
     assert_eq!(
         models_code,
         Some(0),
-        "E1 违约：`ponycli models list | head -1` 在 consumer 提前关管道时必须安静退出 0（修复前是 panic 101），实际 {models_code:?}"
+        "E1 违约：`pony models list | head -1` 在 consumer 提前关管道时必须安静退出 0（修复前是 panic 101），实际 {models_code:?}"
     );
 
     let acp_list_code = early_close_pipe_exit_code(&env, &["acp", "--list"]);
     assert_eq!(
         acp_list_code,
         Some(0),
-        "E1 违约：`ponycli acp --list | head -1` 必须安静退出 0（修复前是 panic 101），实际 {acp_list_code:?}"
+        "E1 违约：`pony acp --list | head -1` 必须安静退出 0（修复前是 panic 101），实际 {acp_list_code:?}"
     );
 }
 

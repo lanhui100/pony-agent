@@ -1,16 +1,15 @@
-# pony-cli（L5 无头 CLI 入口）
+# pony-cli（L5 无头 CLI 入口库）
 
-`ponycli` 二进制的参数解析与子命令执行核心。归属库模块（`src/lib.rs`）而非 `src/main.rs`：
-验收测试 `tests/cli_suite/` 与二进制通过**公共库契约**耦合，不再用 `#[path = "../src/main.rs"]`
-（那会触发 bin-as-module 死代码掩蔽门）。
+`pony` 单二进制无头子命令面（`pony <子命令>`）的参数解析与执行核心，纯库 crate（无独立 bin）。
+归属库模块（`src/lib.rs`）：验收测试 `tests/cli_suite/` 经 `pony_test_support::pony_bin()` 驱动真实 `pony` 二进制，通过**公共库契约**耦合。
 
 ## 配置与语义（Configuration & Semantics）
 
-- 入口 `src/main.rs`：`--version` 优先于一切（不装 observability、不解析参数、不读配置）；
+- 入口：由 `crates/pony-tui` 的 `pony` 二进制经 `pony_cli::entry::run` 调用；`pony --version` 由 TUI 既有路由输出；
   维护子命令（ADR 0099）在常规解析之前拦截。
 - stdout 契约：`--output-format jsonl/sse` 时 stdout **只**承载结构化事件；`text` 与基线逐字节兼容。
 - 权限档位默认 `read_only`：无头形态没人在环确认，所以默认最严；提权必须显式传参。
-- 子命令面（如 `ponycli models`）复用 `pony_agent_core::cli` 与 `agent::headless` 的公共类型，不在本 crate 复刻判据。
+- 子命令面（如 `pony models`）复用 `pony_agent_core::cli` 与 `agent::headless` 的公共类型，不在本 crate 复刻判据。
 
 ## 限制与边界（Limitations）
 
@@ -21,4 +20,4 @@
 ## 验证
 
 - `npm run rust:lint:cli`（基线 `scripts/clippy-baseline-cli.json`）
-- `cargo test -p pony-cli`（`tests/cli_suite/`：验收、`ponycli --version` 契约）
+- `cargo test -p pony-cli`（`tests/cli_suite/`：验收、`pony --version` 契约）

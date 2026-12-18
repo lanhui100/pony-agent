@@ -268,7 +268,7 @@ pub fn builtin_agent_specs() -> Vec<AcpAgentSpec> {
 
 /// 是否为内置默认项（id + 启动命令 + 参数三者都与 [`BUILTIN_AGENTS`] 一致才算）。
 ///
-/// 单一真源：`ponycli acp --list` 与 Tauri `acp_list_agents`（B163）共用本判定，
+/// 单一真源：`pony acp --list` 与 Tauri `acp_list_agents`（B163）共用本判定，
 /// 避免"两个宿主面各自比一遍"造成口径漂移。
 pub fn is_builtin_agent(spec: &AcpAgentSpec) -> bool {
     BUILTIN_AGENTS.iter().any(|builtin| {

@@ -6,7 +6,7 @@
 ## 配置与语义（Configuration & Semantics）
 
 - 独占备用屏（alternate screen）是**终端控制权契约**：TUI 期间 stdout 不承载结构化事件，
-  需要机器可读输出请用 `ponycli`（`pony-cli` crate），不要在本入口加 JSON 模式。
+  需要机器可读输出请用 `pony <子命令>`（由 `pony-cli` 库提供），不要在本入口加 JSON 模式。
 - `tui_enter_action`：进入 TUI 前的动作决策（如是否先执行 slash 命令）。
 - 交互面覆盖：Ask 面板、审批、计划模式、目标（goal）首轮暂停、slash 命令、错误文案。
   这些契约由 `tests/tui_suite/` 下的 `*_contract.rs` / `*_regression.rs` 用例锁定。

@@ -28,7 +28,7 @@ pub(crate) fn build_control_plane(workspace: &std::path::Path, gateway_url: &str
     // 彻底复用桌面端体系：直接使用与桌面端相同的生产环境默认 SessionStore（默认加载与写入 ~/.pony-agent/sessions.sqlite 或 sessions.json）
     // 使得 TUI 创建和更新的会话在桌面端无缝可见与互通。
     // 网关 key 解析链（env > env 别名 > 遗留 ponyllm.toml）单源在 pony-provider：
-    // 与 `ponycli` 共用同一条链，避免两个 bin 同机同配置拿到不同的 key。
+    // 与 CLI 入口共用同一条链，避免两条入口同机同配置拿到不同的 key。
     let api_key = pony_agent_core::agent::config::gateway_api_key_from_env_or_legacy_config();
 
     let resolver = DynamicProviderResolver {
@@ -304,7 +304,7 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
     // 必须在 dup2 重定向之前提前优雅退出并直接向真实 stderr 打印诊断信息。
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         eprintln!(
-            "pony TUI: stdin/stdout 不是交互式终端，TUI 无法启动。\n请在真实终端中运行 `pony`，或使用 `ponycli`（非交互 CLI 入口）。"
+            "pony TUI: stdin/stdout 不是交互式终端，TUI 无法启动。\n请在真实终端中运行 `pony`，或使用 `pony -p \"<提示>\"` 进行非交互调用（`pony --help` 查看 CLI 用法）。"
         );
         std::process::exit(1);
     }

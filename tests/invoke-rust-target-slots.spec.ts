@@ -112,7 +112,7 @@ describe('invoke-rust-target 槽位调用器', () => {
       expect(scripts[name]).not.toMatch(/powershell|pwsh/i);
     }
     expect(scripts['cli:build']).toBe(
-      'node scripts/invoke-rust-target.mjs release build --release -p pony-tui -p pony-cli --bin pony --bin ponycli && node scripts/install-cli.mjs'
+      'node scripts/invoke-rust-target.mjs release build --release -p pony-tui -p pony-cli --bin pony && node scripts/install-cli.mjs'
     );
   });
 

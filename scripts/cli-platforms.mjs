@@ -11,8 +11,9 @@
  *
  * 术语冻结（ADR 0108 决定 4）：
  *   - 「CLI 制品」指 `pony`（TUI 入口）二进制，资产名 `pony-tui_<ver>_<platform>`；
- *   - 清单资产名 `pony-cli-latest.json` 里的 `cli` 指**命令行形态**，不是 `ponycli` 那个 bin；
- *   - `ponycli` 是仓库内无头工具，不产出公开制品（见 crates/pony-agent-core/README.md）。
+ *     Windows（`windows-x86_64`）产物为 `.exe`，资产名追加 `.exe` 后缀（自更新仍留 P4）；
+ *   - 清单资产名 `pony-cli-latest.json` 里的 `cli` 指**命令行形态**（`pony <子命令>`），不是独立二进制；
+ *   - 本仓只产出单二进制 `pony`（无头子命令由 `pony-cli` 库提供，不产出独立公开制品）。
  */
 
 /** 清单资产名：已烧进存量二进制，改名 = 老客户端永远发现不到更新。 */
@@ -25,10 +26,10 @@ export const CLI_MANIFEST_SCHEMA = "pony-cli-manifest";
 export const CLI_ASSET_PREFIX = "pony-tui";
 
 /**
- * 本轮发布必须成功的平台：在本机与既有 release 上验证过的路径。
- * 缺失即 publish 失败，不允许「发布成功但一个 CLI 制品都没有」。
+ * 本轮发布必须成功的平台（双必需）：linux-x86_64 + windows-x86_64。
+ * 缺失即 publish 失败，不允许「发布成功但一个 CLI 制品都没有」或只带边缘平台。
  */
-export const REQUIRED_PLATFORM = "linux-x86_64";
+export const REQUIRED_PLATFORMS = ["linux-x86_64", "windows-x86_64"];
 
 /**
  * 发布矩阵。`required: false` 的平台走 `continue-on-error`：编译不过时本轮该平台的资产缺席，
@@ -50,6 +51,13 @@ export const CLI_PLATFORMS = [
     required: false,
     linuxDeps: true,
   },
+  {
+    id: "windows-x86_64",
+    runner: "windows-latest",
+    required: true,
+    linuxDeps: false,
+    assetExtension: ".exe",
+  },
 ];
 
 /**
@@ -57,10 +65,6 @@ export const CLI_PLATFORMS = [
  * 门禁要求「不发布集合 ∩ 发布集合 = ∅」。
  */
 export const NOT_PUBLISHED_PLATFORMS = [
-  {
-    id: "windows-x86_64",
-    reason: "运行中的 .exe 无法被自身替换（ADR 0087 决定 7）；Windows 走桌面端 NSIS 安装包",
-  },
   {
     id: "macos-x86_64",
     reason: "GitHub 已无 Intel macOS runner 稳定供给，存量 Intel Mac 趋零；用户从源码构建",
@@ -76,18 +80,17 @@ export const NOT_PUBLISHED_PLATFORMS = [
 
 export const PUBLISHED_PLATFORM_IDS = CLI_PLATFORMS.map((entry) => entry.id);
 
-/** 制品资产名：`pony-tui_<core 版本>_<平台标识>`。 */
+/** 制品资产名：`pony-tui_<core 版本>_<平台标识>`；Windows 追加 `.exe`。 */
 export function assetNameFor(platformId, version) {
-  return `${CLI_ASSET_PREFIX}_${version}_${platformId}`;
+  const platform = CLI_PLATFORMS.find((entry) => entry.id === platformId);
+  const extension = platform?.assetExtension ?? "";
+  return `${CLI_ASSET_PREFIX}_${version}_${platformId}${extension}`;
 }
 
 /** 从资产名反解平台标识；不合名的返回 null（fail-closed，不做宽容解析）。 */
 export function platformFromAssetName(assetName, version) {
-  const prefix = `${CLI_ASSET_PREFIX}_${version}_`;
-  if (!assetName.startsWith(prefix)) return null;
-  const suffix = assetName.slice(prefix.length);
-  const known = PUBLISHED_PLATFORM_IDS.find((id) => id === suffix);
-  return known ?? null;
+  if (typeof assetName !== "string") return null;
+  return PUBLISHED_PLATFORM_IDS.find((id) => assetName === assetNameFor(id, version)) ?? null;
 }
 
 /** 解析 release.yml 里 `matrix.include` 声明的 platform 标识集合。 */
@@ -99,10 +102,36 @@ export function parseWorkflowPlatformIds(workflowText) {
   return ids;
 }
 
+/** 解析 release.yml 里每个 `- platform:` 矩阵条目的 runner / required / linux_deps。 */
+export function parseWorkflowMatrix(workflowText) {
+  const lines = String(workflowText ?? "").split(/\r?\n/);
+  const entries = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const head = /^(\s*)-\s*platform:\s*([A-Za-z0-9_-]+)\s*$/.exec(lines[index]);
+    if (!head) continue;
+    const dashIndent = head[1].length;
+    const entry = { id: head[2], runner: "", required: false, linuxDeps: false };
+    for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
+      const line = lines[cursor];
+      if (line.trim() === "") continue;
+      const indent = /^(\s*)/.exec(line)[1].length;
+      if (indent <= dashIndent) break;
+      const runner = /^\s*runs_on:\s*(\S+)\s*$/.exec(line);
+      if (runner) entry.runner = runner[1];
+      const required = /^\s*required:\s*(true|false)\s*$/.exec(line);
+      if (required) entry.required = required[1] === "true";
+      const linuxDeps = /^\s*linux_deps:\s*(true|false)\s*$/.exec(line);
+      if (linuxDeps) entry.linuxDeps = linuxDeps[1] === "true";
+    }
+    entries.push(entry);
+  }
+  return entries;
+}
+
 /** 解析 updater.rs `current_platform()` 的 match 臂，取客户端认识的标识集合。 */
 export function parseClientPlatformVocabulary(sourceText) {
   const ids = new Set();
-  const pattern = /\("([a-z]+)",\s*"([A-Za-z0-9_]+)"\)\s*=>\s*Some\("([a-z]+-[A-Za-z0-9_]+)"\)/g;
+  const pattern = /\(\"([a-z]+)\",\s*\"([A-Za-z0-9_]+)\"\)\s*=>\s*Some\(\"([a-z]+-[A-Za-z0-9_]+)\"\)/g;
   for (const match of sourceText.matchAll(pattern)) {
     const [, os, arch, id] = match;
     // 只认 `os + arch => Some(id)` 且 id 必须由两者拼成的臂，避免把测试里手抄的期望表
@@ -114,7 +143,7 @@ export function parseClientPlatformVocabulary(sourceText) {
 
 /** 解析 updater.rs 里 `CLI_MANIFEST_ASSET` 的字符串字面量（找不到返回 null）。 */
 export function parseClientManifestAssetConstant(sourceText) {
-  const match = /pub const CLI_MANIFEST_ASSET:\s*&str\s*=\s*"([^"]+)"/.exec(sourceText);
+  const match = /pub const CLI_MANIFEST_ASSET:\s*&str\s*=\s*\"([^\"]+)\"/.exec(sourceText);
   return match ? match[1] : null;
 }
 
@@ -128,17 +157,35 @@ function sortedJson(values) {
  * 规则：
  *  1. workflow 矩阵的平台集合必须与真值源**完全相等**（多发一个 = 静默漏上传；少发一个 = 承诺落空）；
  *  2. 真值源发布的每个平台必须在客户端词表内，否则该平台的资产没有任何客户端能选中（死制品）；
- *  3. `REQUIRED_PLATFORM` 必须既在真值源又在 workflow；
- *  4. `NOT_PUBLISHED_PLATFORMS` 里的平台不得出现在发布集合（Windows 自更新是被明令否决的路径）；
- *  5. 客户端 `CLI_MANIFEST_ASSET` 字面量必须等于真值源常量（改名会让存量二进制静默断更）。
+ *  3. `REQUIRED_PLATFORMS` 每个平台必须既在真值源又在 workflow；
+ *  4. `NOT_PUBLISHED_PLATFORMS` 里的平台不得出现在发布集合；
+ *  5. 客户端 `CLI_MANIFEST_ASSET` 字面量必须等于真值源常量（改名会让存量二进制静默断更）；
+ *  6. 传入 `workflowMatrixEntries` 时，每个发布平台必须有唯一条目，且 runner / required /
+ *     linux_deps 与真值源逐项一致（防止矩阵条目漂移）。
  */
-export function evaluateReleaseContract({ clientVocabulary, workflowPlatformIds, assetConstant }) {
+export function evaluateReleaseContract({
+  clientVocabulary,
+  workflowPlatformIds,
+  workflowMatrixEntries,
+  assetConstant,
+}) {
   const problems = [];
   const published = PUBLISHED_PLATFORM_IDS;
+  const workflowIds =
+    workflowPlatformIds ??
+    (Array.isArray(workflowMatrixEntries)
+      ? workflowMatrixEntries.map((entry) => entry.id)
+      : undefined);
+  const declaredIds = new Set([
+    ...(workflowIds ?? []),
+    ...(Array.isArray(workflowMatrixEntries)
+      ? workflowMatrixEntries.map((entry) => entry.id)
+      : []),
+  ]);
 
-  if (sortedJson(workflowPlatformIds ?? []) !== sortedJson(published)) {
+  if (sortedJson(workflowIds ?? []) !== sortedJson(published)) {
     problems.push(
-      `release.yml 矩阵 ${JSON.stringify([...(workflowPlatformIds ?? [])].sort())} ` +
+      `release.yml 矩阵 ${JSON.stringify([...(workflowIds ?? [])].sort())} ` +
         `与真值源 scripts/cli-platforms.mjs ${JSON.stringify([...published].sort())} 不一致`
     );
   }
@@ -149,24 +196,29 @@ export function evaluateReleaseContract({ clientVocabulary, workflowPlatformIds,
       );
     }
   }
-  if (!published.includes(REQUIRED_PLATFORM)) {
-    problems.push(`必需平台 ${REQUIRED_PLATFORM} 不在发布矩阵里`);
-  }
-  if (!workflowPlatformIds?.includes(REQUIRED_PLATFORM)) {
-    problems.push(`release.yml 矩阵缺少必需平台 ${REQUIRED_PLATFORM}`);
+  for (const requiredId of REQUIRED_PLATFORMS) {
+    if (!published.includes(requiredId)) {
+      problems.push(`必需平台 ${requiredId} 不在发布矩阵里`);
+    }
+    if (!workflowIds?.includes(requiredId)) {
+      problems.push(`release.yml 矩阵缺少必需平台 ${requiredId}`);
+    }
   }
   for (const entry of NOT_PUBLISHED_PLATFORMS) {
     if (published.includes(entry.id)) {
       problems.push(`平台 ${entry.id} 已登记为「刻意不发布」（${entry.reason}），却出现在发布矩阵`);
     }
-    if (workflowPlatformIds?.includes(entry.id)) {
+    if (workflowIds?.includes(entry.id)) {
       problems.push(
         `release.yml 把 ${entry.id} 排进了 build 矩阵，但该平台已登记为刻意不发布：${entry.reason}`
       );
     }
   }
-  const knownIds = new Set([...published, ...NOT_PUBLISHED_PLATFORMS.map((entry) => entry.id)]);
-  for (const id of workflowPlatformIds ?? []) {
+  const knownIds = new Set([
+    ...published,
+    ...NOT_PUBLISHED_PLATFORMS.map((entry) => entry.id),
+  ]);
+  for (const id of declaredIds) {
     if (!knownIds.has(id)) {
       problems.push(`release.yml 声明了未登记的平台 ${id}：必须同步写进 cli-platforms.mjs`);
     }
@@ -176,6 +228,45 @@ export function evaluateReleaseContract({ clientVocabulary, workflowPlatformIds,
       `客户端清单资产名被改成 ${JSON.stringify(assetConstant)}；该常量已烧进存量二进制，` +
         `改名会让老客户端永远发现不到更新（冻结口径见 ADR 0108 决定 4）`
     );
+  }
+  if (Array.isArray(workflowMatrixEntries)) {
+    const counts = new Map();
+    for (const entry of workflowMatrixEntries) {
+      counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1);
+    }
+    for (const [id, count] of counts) {
+      if (count > 1) {
+        problems.push(`release.yml 矩阵中平台 ${id} 出现重复条目`);
+      }
+    }
+    for (const platform of CLI_PLATFORMS) {
+      const matches = workflowMatrixEntries.filter((entry) => entry.id === platform.id);
+      if (matches.length === 0) {
+        problems.push(
+          `release.yml 矩阵缺少平台 ${platform.id}：必须与真值源 scripts/cli-platforms.mjs 对齐`
+        );
+        continue;
+      }
+      const [entry] = matches;
+      if (entry.runner !== platform.runner) {
+        problems.push(
+          `release.yml 矩阵平台 ${platform.id} 的 runner 为 ${JSON.stringify(entry.runner)}，` +
+            `与真值源 scripts/cli-platforms.mjs 要求的 ${JSON.stringify(platform.runner)} 不一致`
+        );
+      }
+      if (entry.required !== platform.required) {
+        problems.push(
+          `release.yml 矩阵平台 ${platform.id} 的 required 为 ${JSON.stringify(entry.required)}，` +
+            `与真值源 scripts/cli-platforms.mjs 要求的 ${JSON.stringify(platform.required)} 不一致`
+        );
+      }
+      if (entry.linuxDeps !== platform.linuxDeps) {
+        problems.push(
+          `release.yml 矩阵平台 ${platform.id} 的 linux_deps 为 ${JSON.stringify(entry.linuxDeps)}，` +
+            `与真值源 scripts/cli-platforms.mjs 要求的 ${JSON.stringify(platform.linuxDeps)} 不一致`
+        );
+      }
+    }
   }
   return { ok: problems.length === 0, problems };
 }

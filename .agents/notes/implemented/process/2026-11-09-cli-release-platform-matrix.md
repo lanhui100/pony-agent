@@ -11,6 +11,10 @@ Status: implemented
 
 1. 发布平台矩阵唯一真值源 `scripts/cli-platforms.mjs`：`linux-x86_64`（必需）/ `linux-aarch64`（尽力）；
    `windows-x86_64`、`macos-x86_64`、`macos-aarch64` 登记在 `NOT_PUBLISHED_PLATFORMS` 并写理由。
+   > **2026-12-17 修订**：`windows-x86_64` 已按
+   > [Windows CLI/TUI 制品与 .exe 资产命名](2026-12-17-windows-cli-artifact-and-exe-asset-naming.md)
+   > 移出 `NOT_PUBLISHED_PLATFORMS` 并进入发布矩阵（`required:true`、资产名带 `.exe`，与
+   > `linux-x86_64` 同为必需平台）；`macos-x86_64` / `macos-aarch64` 仍刻意不发布。
    （`macos-aarch64` 原为尽力发布，2026-12-02 因 hosted runner 容量不可得暂停，见
    [2026-12-02-pause-macos-cli-release](2026-12-02-pause-macos-cli-release.md)；恢复条件写在该条 Consequences。）
 2. `.github/workflows/release.yml`：`build-cli-linux` → `build-cli`（平台矩阵，

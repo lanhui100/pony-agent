@@ -21,7 +21,7 @@
 //   needs_review=true|false
 //   scope_reason=code|docs-only|frontend-only|empty-diff|no-base|error
 //
-// needs_review：本次改动是否需要 **LLM 代码审查**（`ponycli Headless Review`）。
+// needs_review：本次改动是否需要 **LLM 代码审查**（`pony Headless Review`）。
 //   口径 = `isReviewSkippableFile` 对**全部**变更路径都返回 true 时才是 false，否则 true。
 //   **不是** `needs_rust || needs_frontend`：`.agents/skills/*.md` 两者皆 false（对 Rust 是文档面），
 //   却必须审查（它是 agent 的可执行契约）。同理根 `AGENTS.md`、`docs/AGENTS.md`、`docs/standards/`

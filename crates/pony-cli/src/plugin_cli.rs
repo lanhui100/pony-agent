@@ -1,12 +1,12 @@
-//! `ponycli plugin` 生产命令行入口（P2-C）。
+//! `pony plugin` 生产命令行入口（P2-C）。
 //!
 //! 子命令：
-//! - `ponycli plugin install <bundle-dir> [--force] [--registry-dir <dir>] [--json]`
-//! - `ponycli plugin list [--registry-dir <dir>] [--json]`
-//! - `ponycli plugin enable <name> [--registry-dir <dir>] [--json]`
-//! - `ponycli plugin disable <name> [--registry-dir <dir>] [--json]`
-//! - `ponycli plugin verify <name> [--registry-dir <dir>] [--json]`
-//! - `ponycli plugin remove <name> [--registry-dir <dir>] [--json]`
+//! - `pony plugin install <bundle-dir> [--force] [--registry-dir <dir>] [--json]`
+//! - `pony plugin list [--registry-dir <dir>] [--json]`
+//! - `pony plugin enable <name> [--registry-dir <dir>] [--json]`
+//! - `pony plugin disable <name> [--registry-dir <dir>] [--json]`
+//! - `pony plugin verify <name> [--registry-dir <dir>] [--json]`
+//! - `pony plugin remove <name> [--registry-dir <dir>] [--json]`
 
 use pony_agent_core::agent::plugin_host::bundle::{PluginInstallMode, PluginRegistry};
 use serde::Serialize;
@@ -26,24 +26,30 @@ enum ToggleAction {
 }
 
 /// 若首参数为 `plugin`，接管执行并返回退出码；否则返回 `None`。
+///
+/// `argv` 为含 argv[0] 的完整注入参数（契约 C3：不直读进程 argv）。
 #[must_use]
-pub fn run_plugin_subcommand_if_requested() -> Option<i32> {
-    let argv: Vec<String> = std::env::args().collect();
+pub fn run_plugin_subcommand_if_requested(argv: &[String], program_name: &str) -> Option<i32> {
     if argv.get(1).map(String::as_str) != Some("plugin") {
         return None;
     }
-    Some(execute_plugin_cli(&argv[2..]))
+    Some(execute_plugin_cli_with_program(&argv[2..], program_name))
 }
 
-/// 可测试的 `ponycli plugin ...` 纯入口（返回退出码，结构化输出走 stdout，错误走 stderr）。
+/// 可测试的 `pony plugin ...` 纯入口（返回退出码，结构化输出走 stdout，错误走 stderr）。
 #[must_use]
 pub fn execute_plugin_cli(args: &[String]) -> i32 {
+    execute_plugin_cli_with_program(args, crate::program_name::program_label(""))
+}
+
+/// 同 [`execute_plugin_cli`]，但用户可见程序名按入口渲染（契约 C4）。
+fn execute_plugin_cli_with_program(args: &[String], program_name: &str) -> i32 {
     let Some(action) = args.first().map(String::as_str) else {
-        print_plugin_help_stderr();
+        print_plugin_help_stderr(program_name);
         return 2;
     };
     if matches!(action, "-h" | "--help") {
-        print_plugin_help_stdout();
+        print_plugin_help_stdout(program_name);
         return 0;
     }
 
@@ -55,7 +61,7 @@ pub fn execute_plugin_cli(args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                print_plugin_help_stdout();
+                print_plugin_help_stdout(program_name);
                 return 0;
             }
             "--json" => {
@@ -99,15 +105,15 @@ pub fn execute_plugin_cli(args: &[String]) -> i32 {
     };
 
     match action {
-        "install" => handle_install(&registry, &positional, install_mode, output_mode),
+        "install" => handle_install(&registry, &positional, install_mode, output_mode, program_name),
         "list" => handle_list(&registry, &positional, output_mode),
-        "enable" => handle_toggle(&registry, &positional, ToggleAction::Enable, output_mode),
-        "disable" => handle_toggle(&registry, &positional, ToggleAction::Disable, output_mode),
-        "verify" => handle_verify(&registry, &positional, output_mode),
-        "remove" => handle_remove(&registry, &positional, output_mode),
+        "enable" => handle_toggle(&registry, &positional, ToggleAction::Enable, output_mode, program_name),
+        "disable" => handle_toggle(&registry, &positional, ToggleAction::Disable, output_mode, program_name),
+        "verify" => handle_verify(&registry, &positional, output_mode, program_name),
+        "remove" => handle_remove(&registry, &positional, output_mode, program_name),
         other => {
             eprintln!("[pony-plugin] unknown subcommand `{other}`");
-            print_plugin_help_stderr();
+            print_plugin_help_stderr(program_name);
             2
         }
     }
@@ -131,9 +137,13 @@ fn handle_install(
     positional: &[&str],
     mode: PluginInstallMode,
     out: OutputMode,
+    program_name: &str,
 ) -> i32 {
     if positional.len() != 1 {
-        eprintln!("[pony-plugin] usage: ponycli plugin install <bundle-dir> [--force]");
+        eprintln!(
+            "[pony-plugin] usage: {prog} plugin install <bundle-dir> [--force]",
+            prog = crate::program_name::program_label(program_name)
+        );
         return 2;
     }
     match registry.install_bundle(&PathBuf::from(positional[0]), mode) {
@@ -189,13 +199,17 @@ fn handle_toggle(
     positional: &[&str],
     action: ToggleAction,
     out: OutputMode,
+    program_name: &str,
 ) -> i32 {
     let verb = match action {
         ToggleAction::Enable => "enable",
         ToggleAction::Disable => "disable",
     };
     if positional.len() != 1 {
-        eprintln!("[pony-plugin] usage: ponycli plugin {verb} <name>");
+        eprintln!(
+            "[pony-plugin] usage: {prog} plugin {verb} <name>",
+            prog = crate::program_name::program_label(program_name)
+        );
         return 2;
     }
     let name = positional[0];
@@ -218,9 +232,17 @@ fn handle_toggle(
     }
 }
 
-fn handle_verify(registry: &PluginRegistry, positional: &[&str], out: OutputMode) -> i32 {
+fn handle_verify(
+    registry: &PluginRegistry,
+    positional: &[&str],
+    out: OutputMode,
+    program_name: &str,
+) -> i32 {
     if positional.len() != 1 {
-        eprintln!("[pony-plugin] usage: ponycli plugin verify <name>");
+        eprintln!(
+            "[pony-plugin] usage: {prog} plugin verify <name>",
+            prog = crate::program_name::program_label(program_name)
+        );
         return 2;
     }
     match registry.verify_plugin(positional[0]) {
@@ -247,9 +269,17 @@ fn handle_verify(registry: &PluginRegistry, positional: &[&str], out: OutputMode
     }
 }
 
-fn handle_remove(registry: &PluginRegistry, positional: &[&str], out: OutputMode) -> i32 {
+fn handle_remove(
+    registry: &PluginRegistry,
+    positional: &[&str],
+    out: OutputMode,
+    program_name: &str,
+) -> i32 {
     if positional.len() != 1 {
-        eprintln!("[pony-plugin] usage: ponycli plugin remove <name>");
+        eprintln!(
+            "[pony-plugin] usage: {prog} plugin remove <name>",
+            prog = crate::program_name::program_label(program_name)
+        );
         return 2;
     }
     let name = positional[0];
@@ -273,15 +303,17 @@ fn handle_remove(registry: &PluginRegistry, positional: &[&str], out: OutputMode
     }
 }
 
-const PLUGIN_HELP_TEXT: &str = "\
-Usage: ponycli plugin <install|list|enable|disable|verify|remove> [args] [--registry-dir <dir>] [--json]
-
-Manages Pony Agent plugin bundles with dual path + SHA-256 trust verification.";
-
-fn print_plugin_help_stdout() {
-    println!("{PLUGIN_HELP_TEXT}");
+fn plugin_help_text(program_name: &str) -> String {
+    format!(
+        "Usage: {prog} plugin <install|list|enable|disable|verify|remove> [args] [--registry-dir <dir>] [--json]\n\nManages Pony Agent plugin bundles with dual path + SHA-256 trust verification.",
+        prog = crate::program_name::program_label(program_name)
+    )
 }
 
-fn print_plugin_help_stderr() {
-    eprintln!("{PLUGIN_HELP_TEXT}");
+fn print_plugin_help_stdout(program_name: &str) {
+    println!("{}", plugin_help_text(program_name));
+}
+
+fn print_plugin_help_stderr(program_name: &str) {
+    eprintln!("{}", plugin_help_text(program_name));
 }

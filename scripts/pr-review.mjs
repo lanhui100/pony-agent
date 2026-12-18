@@ -4,7 +4,7 @@
  *
  * 职责：
  *   1) 读取 git diff（base..head）并对照 .github/redline-paths.txt 判定红线路径（缺失/空文件 Fail-Closed）；
- *   2) 默认调用 `ponycli --provider ponyllm -m deepseek-free --output-format json --quiet --no-persist`
+ *   2) 默认调用 `pony --provider ponyllm -m deepseek-free --output-format json --quiet --no-persist`
  *      （或经 --gateway 走直连网关）以只读无头零落盘模式执行 `.agents/skills/pr-review/SKILL.md`；
  *   3) 对 ResultEnvelope 终态与审核 JSON 执行严格 Fail-Closed 校验（P0/P1 排序、单块 JSON、字段完备、语义自洽）；
  *   4) 产出规范化 JSON 报告与可直贴 PR 的 Markdown 摘要（含空 diff 与 Fail-Closed 诊断）。
@@ -12,7 +12,7 @@
  * 退出码：
  *   0 = pass: true（审核通过；未命中红线为 auto_merge，命中红线为 needs_human_approval 不自动合并）
  *   1 = pass: false（存在 P0/P1 blockers，需 Coding Agent 修复）
- *   2 = Fail-Closed 错误（ponycli 异常/超时、JSON 解析或 Schema 失败、参数/红线文件/git 错误）
+ *   2 = Fail-Closed 错误（pony 异常/超时、JSON 解析或 Schema 失败、参数/红线文件/git 错误）
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -137,7 +137,7 @@ export function parseNonNegativeInt(flagName, rawValue, maxValue) {
   return parsed;
 }
 
-export function isRetryablePonycliExit(status) {
+export function isRetryablePonyExit(status) {
   return Number.isInteger(status) && RETRYABLE_EXIT_CODES.has(status);
 }
 
@@ -341,7 +341,7 @@ export function validateReviewReport(raw) {
 
 export function parseSingleResultEnvelopeFromStdout(rawStdout) {
   if (typeof rawStdout !== "string" || rawStdout.trim().length === 0) {
-    throw new Error("ponycli stdout 未产出 ResultEnvelope JSON（Fail-Closed）");
+    throw new Error("pony stdout 未产出 ResultEnvelope JSON（Fail-Closed）");
   }
   const lines = rawStdout
     .split(/\r?\n/)
@@ -349,7 +349,7 @@ export function parseSingleResultEnvelopeFromStdout(rawStdout) {
     .filter((line) => line.length > 0);
   if (lines.length !== 1) {
     throw new Error(
-      `ponycli --output-format json stdout 必须恰好包含 1 行 JSON 封套，实际为 ${lines.length} 行（Fail-Closed）`,
+      `pony --output-format json stdout 必须恰好包含 1 行 JSON 封套，实际为 ${lines.length} 行（Fail-Closed）`,
     );
   }
   let parsed;
@@ -357,11 +357,11 @@ export function parseSingleResultEnvelopeFromStdout(rawStdout) {
     parsed = JSON.parse(lines[0]);
   } catch (err) {
     throw new Error(
-      `ponycli stdout ResultEnvelope JSON 解析失败（Fail-Closed）：${err instanceof Error ? err.message : String(err)}`,
+      `pony stdout ResultEnvelope JSON 解析失败（Fail-Closed）：${err instanceof Error ? err.message : String(err)}`,
     );
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("ponycli stdout ResultEnvelope 必须是 JSON 对象（Fail-Closed）");
+    throw new Error("pony stdout ResultEnvelope 必须是 JSON 对象（Fail-Closed）");
   }
   return parsed;
 }
@@ -403,14 +403,14 @@ export function extractReviewTextFromEnvelope(envelope) {
   }
   if (envelope.status !== "completed") {
     throw new Error(
-      `ponycli 审核终态未完成（status=${JSON.stringify(envelope.status)}, failure_reason=${JSON.stringify(envelope.failure_reason ?? null)}）`,
+      `pony 审核终态未完成（status=${JSON.stringify(envelope.status)}, failure_reason=${JSON.stringify(envelope.failure_reason ?? null)}）`,
     );
   }
   if (envelope.exit_code !== 0) {
-    throw new Error(`ponycli 封套退出码非零（exit_code=${JSON.stringify(envelope.exit_code)}）`);
+    throw new Error(`pony 封套退出码非零（exit_code=${JSON.stringify(envelope.exit_code)}）`);
   }
   if (envelope.failure_reason !== undefined && envelope.failure_reason !== null) {
-    throw new Error(`ponycli 封套携带失败原因（failure_reason=${JSON.stringify(envelope.failure_reason)}）`);
+    throw new Error(`pony 封套携带失败原因（failure_reason=${JSON.stringify(envelope.failure_reason)}）`);
   }
   if (typeof envelope.final_text !== "string" || envelope.final_text.trim().length === 0) {
     throw new Error("result-json 封套中缺少非空 `final_text`");
@@ -418,7 +418,7 @@ export function extractReviewTextFromEnvelope(envelope) {
   return envelope.final_text;
 }
 
-export function buildPonycliArgs(opts) {
+export function buildPonyArgs(opts) {
   const timeoutSecs = parseTimeoutSecs(opts.timeoutSecs);
   const args = [];
   if (opts.gateway) {
@@ -537,19 +537,19 @@ function getChangedFiles(workspace, baseRef, headRef) {
   return out.split("\0").filter((s) => s.length > 0);
 }
 
-function resolvePonycliBin(explicitBin, workspace) {
+function resolvePonyBin(explicitBin, workspace) {
   if (explicitBin) return explicitBin;
-  if (process.env.PONYCLI_BIN) return process.env.PONYCLI_BIN;
+  if (process.env.PONY_BIN) return process.env.PONY_BIN;
   const candidates = [
-    path.join(workspace, "target", "release", "ponycli"),
-    path.join(workspace, "target", "debug", "ponycli"),
-    path.join(REPO_ROOT, "target", "release", "ponycli"),
-    path.join(REPO_ROOT, "target", "debug", "ponycli"),
+    path.join(workspace, "target", "release", "pony"),
+    path.join(workspace, "target", "debug", "pony"),
+    path.join(REPO_ROOT, "target", "release", "pony"),
+    path.join(REPO_ROOT, "target", "debug", "pony"),
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
-  return "ponycli";
+  return "pony";
 }
 
 function parseArgs(argv) {
@@ -562,7 +562,7 @@ function parseArgs(argv) {
     useGatewayEnv: process.env.PONY_REVIEW_USE_GATEWAY === "1",
     gateway: process.env.PONY_REVIEW_USE_GATEWAY === "1" ? (process.env.PONYLLM_GATEWAY_URL || "") : "",
     redlineFile: DEFAULT_REDLINE_FILE,
-    ponycliBin: "",
+    ponyBin: "",
     timeoutSecs: DEFAULT_TIMEOUT_SECS,
     maxRetries: DEFAULT_MAX_RETRIES,
     retryBaseDelaySecs: DEFAULT_RETRY_BASE_DELAY_SECS,
@@ -590,7 +590,7 @@ function parseArgs(argv) {
       case "-g":
       case "--gateway": opts.gateway = next(); break;
       case "--redline-file": opts.redlineFile = next(); break;
-      case "--ponycli-bin": opts.ponycliBin = next(); break;
+      case "--pony-bin": opts.ponyBin = next(); break;
       case "--timeout-secs": opts.timeoutSecs = parseTimeoutSecs(next()); break;
       case "--max-retries": opts.maxRetries = parseNonNegativeInt("--max-retries", next(), MAX_RETRIES_CAP); break;
       case "--retry-base-delay-secs": opts.retryBaseDelaySecs = parseNonNegativeInt("--retry-base-delay-secs", next(), MAX_RETRY_BASE_DELAY_SECS); break;
@@ -693,7 +693,7 @@ function main() {
     }
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pony-pr-review-"));
-    const stdoutLogPath = path.join(tmpDir, "ponycli-stdout.json");
+    const stdoutLogPath = path.join(tmpDir, "pony-stdout.json");
     let exitCode = 0;
     try {
       const prompt = buildReviewPrompt({
@@ -702,14 +702,14 @@ function main() {
         changedFiles,
         redlineMatched,
       });
-      const bin = resolvePonycliBin(opts.ponycliBin, opts.workspace);
+      const bin = resolvePonyBin(opts.ponyBin, opts.workspace);
       const totalAttempts = opts.maxRetries + 1;
       const overallStartMs = Date.now();
       const minRemainingForRetry = Math.min(
         MIN_RETRY_REMAINING_SECS,
         Math.max(1, Math.floor(opts.timeoutSecs / 2)),
       );
-      const stderrLogPath = path.join(tmpDir, "ponycli-stderr.log");
+      const stderrLogPath = path.join(tmpDir, "pony-stderr.log");
       // `--output-format json --quiet --no-persist` 仅在 stdout 输出单行 ResultEnvelope JSON；
       // 为彻底规避 spawnSync pipe 缓冲上限（ENOBUFS），stdout 与 stderr 均直写临时文件，
       // 成功时严格解析单行封套，失败时读取 stderr 末尾（若 quiet 下 stderr 为空则回退封套 failure_reason）。
@@ -721,7 +721,7 @@ function main() {
         }
         fs.rmSync(stdoutLogPath, { force: true });
         fs.rmSync(stderrLogPath, { force: true });
-        const cliArgs = buildPonycliArgs({
+        const cliArgs = buildPonyArgs({
           provider: opts.provider,
           model: opts.model,
           gateway: opts.gateway,
@@ -743,7 +743,7 @@ function main() {
           fs.closeSync(stderrFd);
         }
         if (run.error) {
-          throw new Error(`启动 ponycli 失败（${bin}）：${run.error.message}`);
+          throw new Error(`启动 pony 失败（${bin}）：${run.error.message}`);
         }
         if (run.status === 0) {
           break;
@@ -756,29 +756,29 @@ function main() {
             ? `${envelopeDiag} | stderr=${stderrTail}`
             : envelopeDiag)
           : stderrTail;
-        if (isRetryablePonycliExit(run.status) && attempt < totalAttempts) {
+        if (isRetryablePonyExit(run.status) && attempt < totalAttempts) {
           const delaySecs = computeRetryDelaySecs(attempt, opts.retryBaseDelaySecs);
           const elapsedAfterRunSecs = Math.floor((Date.now() - overallStartMs) / 1000);
           const remainingAfterSleep = opts.timeoutSecs - elapsedAfterRunSecs - delaySecs;
           if (remainingAfterSleep >= minRemainingForRetry) {
             console.error(
-              `[pr-review] ponycli 上游网络异常（exit=${run.status}，第 ${attempt}/${totalAttempts} 次尝试），` +
+              `[pr-review] pony 上游网络异常（exit=${run.status}，第 ${attempt}/${totalAttempts} 次尝试），` +
               `等待 ${delaySecs}s 后重试（剩余预算 ${remainingAfterSleep}s）...`,
             );
             sleepSync(delaySecs * 1000);
             continue;
           }
           throw new Error(
-            `ponycli 上游网络异常（exit=${run.status}，第 ${attempt}/${totalAttempts} 次尝试），` +
+            `pony 上游网络异常（exit=${run.status}，第 ${attempt}/${totalAttempts} 次尝试），` +
             `剩余超时预算不足以继续重试（需退避 ${delaySecs}s，总预算 ${opts.timeoutSecs}s）：${diagExcerpt}`,
           );
         }
         const attemptSuffix = totalAttempts > 1 ? `，已尝试 ${attempt}/${totalAttempts} 次` : "";
         const signalSuffix = run.status === null && run.signal ? `, signal=${run.signal}` : "";
-        throw new Error(`ponycli 异常退出（exit=${run.status}${signalSuffix}${attemptSuffix}）：${diagExcerpt}`);
+        throw new Error(`pony 异常退出（exit=${run.status}${signalSuffix}${attemptSuffix}）：${diagExcerpt}`);
       }
       if (!fs.existsSync(stdoutLogPath)) {
-        throw new Error("ponycli stdout 未产出 ResultEnvelope JSON（Fail-Closed）");
+        throw new Error("pony stdout 未产出 ResultEnvelope JSON（Fail-Closed）");
       }
       const envelope = parseSingleResultEnvelopeFromStdout(fs.readFileSync(stdoutLogPath, "utf8"));
       const replyText = extractReviewTextFromEnvelope(envelope);

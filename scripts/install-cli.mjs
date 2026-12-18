@@ -26,7 +26,7 @@ function parseArgs(argv) {
     else if (arg.startsWith("-")) throw new Error(`未知参数: ${arg}`);
     else opts.bins.push(arg);
   }
-  if (opts.bins.length === 0) opts.bins = ["pony", "ponycli"];
+  if (opts.bins.length === 0) opts.bins = ["pony"];
   return opts;
 }
 
@@ -97,11 +97,10 @@ function installOne(srcPath, destPath) {
 /**
  * B261 后半：读取已安装二进制的自报版本。
  *
- * 两 bin（`pony` / `ponycli`）同包发布，自更新后可能出现「一个更新了、另一个还是旧的」的静默漂移；
- * 安装收尾处打印两者版本并在一不一致时告警，是把「漂移」从事后猜测变成安装时可见的判据。
+ * 显式传入多个 bin 时，自更新后可能出现「一个更新了、另一个还是旧的」的静默漂移；
+ * 安装收尾处打印各 bin 版本并在一不一致时告警，是把「漂移」从事后猜测变成安装时可见的判据。
  *
- * 宽容语义：旧版本 `ponycli` 不支持 `--version`（B261 前半才补上），探测失败只提示不失败——
- * 安装本身已经成功，不能因为探测不了版本就把安装判红。
+ * 宽容语义：探测失败只提示不失败——安装本身已经成功，不能因为探测不了版本就把安装判红。
  */
 function probeVersion(binPath) {
   try {
@@ -122,8 +121,7 @@ function probeVersion(binPath) {
  *
  * 早期实现取「行尾 token」，但 `pony --version` 的首行是
  * `pony 0.1.179 · linux-x86_64`——行尾是平台三元组（含数字，故被判为合法版本），
- * 于是 `pony` 被判成 `linux-x86_64`、`ponycli` 被判成 `0.1.179`，
- * 每次安装收尾都误报「两 bin 版本漂移」。
+ * 于是 version token 被判成平台三元组 `linux-x86_64`，每次安装收尾都误报「版本漂移」。
  *
  * 现口径：首行里第一个匹配 `\d+\.\d+\.\d+` 的 token 才是版本号；取不到即视为不支持。
  * 只认三段式 semver（与 `version:check` 的四处同步口径一致），避免把 `2026-11-28` 之类当版本。
@@ -144,7 +142,7 @@ function reportInstalledVersions(bins, toDir) {
   const distinct = [...new Set(known.map((entry) => entry.version))];
   if (distinct.length > 1) {
     const detail = known.map((entry) => `${entry.bin} ${entry.version}`).join(" ≠ ");
-    console.warn(`[install-cli] 警告：两 bin 版本漂移（${detail}）—— 请重跑 npm run cli:install 使两者同步。`);
+    console.warn(`[install-cli] 警告：多 bin 版本漂移（${detail}）—— 请重跑 npm run cli:install 使各入口同步。`);
   }
 }
 

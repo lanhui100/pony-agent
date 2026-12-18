@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  buildPonycliArgs,
+  buildPonyArgs,
   computeRetryDelaySecs,
   embedReviewJsonComment,
   extractEmbeddedReviewJson,
@@ -17,7 +17,7 @@ import {
   normalizeBlockerPattern,
   extractReviewTextFromEnvelope,
   formatStderrExcerpt,
-  isRetryablePonycliExit,
+  isRetryablePonyExit,
   loadRedlinePatterns,
   matchRedlinePaths,
   parseNonNegativeInt,
@@ -263,9 +263,9 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   }
 }
 
-// 7. ponycli 参数装配（--output-format json --quiet --no-persist，不再使用 jsonl / --result-json）
+// 7. pony 参数装配（--output-format json --quiet --no-persist，不再使用 jsonl / --result-json）
 {
-  const providerArgs = buildPonycliArgs({
+  const providerArgs = buildPonyArgs({
     provider: "ponyllm",
     model: "deepseek-free",
     gateway: "",
@@ -284,7 +284,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.ok(!providerArgs.includes("--result-json"), "不得再传递 --result-json");
   assert.ok(!providerArgs.includes("jsonl"), "不得再使用 jsonl");
 
-  const gatewayArgs = buildPonycliArgs({
+  const gatewayArgs = buildPonyArgs({
     provider: "ponyllm",
     model: "deepseek-free",
     gateway: "https://gw.example.com",
@@ -301,7 +301,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
   assert.ok(!gatewayArgs.includes("--result-json"));
 }
 
-// 8. 端到端 CLI 执行自检（临时 git 仓库 + mock ponycli：stdout 单行 ResultEnvelope + 重试 + ENOBUFS + Fail-Closed）
+// 8. 端到端 CLI 执行自检（临时 git 仓库 + mock pony：stdout 单行 ResultEnvelope + 重试 + ENOBUFS + Fail-Closed）
 {
   const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "pr-review-e2e-"));
   const git = (...args) => {
@@ -345,8 +345,8 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
       '}',
     ];
 
-    // 构造 mock ponycli 可执行脚本：强制校验 --output-format json --quiet --no-persist，并从 stdout 输出单行 ResultEnvelope
-    const mockBin = path.join(tmpRepo, "mock-ponycli.mjs");
+    // 构造 mock pony 可执行脚本：强制校验 --output-format json --quiet --no-persist，并从 stdout 输出单行 ResultEnvelope
+    const mockBin = path.join(tmpRepo, "mock-pony.mjs");
     fs.writeFileSync(
       mockBin,
       [
@@ -399,7 +399,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
       process.execPath,
       [
         SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo,
-        "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd,
+        "--pony-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd,
         "--github-output", passGhOut,
       ],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "pass" } },
@@ -418,7 +418,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     // 8c. CHANGES_REQUESTED -> exit 1
     const blockRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd],
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--pony-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "block" } },
     );
     assert.equal(blockRun.status, 1, blockRun.stderr);
@@ -428,16 +428,16 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     // 8d. Timeout envelope -> Fail-Closed exit 2 + Fail-Closed Markdown
     const timeoutRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-markdown", outMd],
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--pony-bin", mockBin, "--out-markdown", outMd],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "timeout" } },
     );
     assert.equal(timeoutRun.status, 2);
     assert.match(fs.readFileSync(outMd, "utf8"), /FAIL-CLOSED/);
 
-    // 8e. ponycli crash -> Fail-Closed exit 2
+    // 8e. pony crash -> Fail-Closed exit 2
     const crashRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin],
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--pony-bin", mockBin],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "crash" } },
     );
     assert.equal(crashRun.status, 2);
@@ -446,7 +446,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     const quietFailMd = path.join(tmpRepo, "quiet-fail.md");
     const quietFailRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-markdown", quietFailMd],
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--pony-bin", mockBin, "--out-markdown", quietFailMd],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "quiet-fail" } },
     );
     assert.equal(quietFailRun.status, 2);
@@ -456,7 +456,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     const quietTimeoutMd = path.join(tmpRepo, "quiet-timeout.md");
     const quietTimeoutRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-markdown", quietTimeoutMd, "--max-retries", "0"],
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--pony-bin", mockBin, "--out-markdown", quietTimeoutMd, "--max-retries", "0"],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "quiet-timeout-null-reason" } },
     );
     assert.equal(quietTimeoutRun.status, 2);
@@ -470,7 +470,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     const bothFailMd = path.join(tmpRepo, "both-fail.md");
     const bothFailRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-markdown", bothFailMd],
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--pony-bin", mockBin, "--out-markdown", bothFailMd],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "both-stderr-and-envelope-fail" } },
     );
     assert.equal(bothFailRun.status, 2);
@@ -484,7 +484,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     const noiseMd = path.join(tmpRepo, "noise.md");
     const noiseRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", mockBin, "--out-markdown", noiseMd],
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--pony-bin", mockBin, "--out-markdown", noiseMd],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "multiline-noise" } },
     );
     assert.equal(noiseRun.status, 2);
@@ -540,7 +540,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
       process.execPath,
       [
         SCRIPT, "--base", "HEAD~1", "--head", "HEAD", "-w", tmpRepo,
-        "--ponycli-bin", mockBin, "--out-json", outJson,
+        "--pony-bin", mockBin, "--out-json", outJson,
       ],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "pass" } },
     );
@@ -561,7 +561,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
       process.execPath,
       [
         SCRIPT, "--base", "base-with-ci", "--head", "HEAD", "-w", tmpRepo,
-        "--ponycli-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd,
+        "--pony-bin", mockBin, "--out-json", outJson, "--out-markdown", outMd,
         "--github-output", redlineGhOut,
       ],
       { encoding: "utf8", env: { ...process.env, MOCK_MODE: "pass" } },
@@ -583,7 +583,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     assert.equal(valRun.status, 0, valRun.stderr);
 
     // 8j. 超大单行 stdout ResultEnvelope（> 6 MB，超过 Node spawnSync 默认 1 MB maxBuffer）不得触发 ENOBUFS
-    const largeStdoutBin = path.join(tmpRepo, "large-stdout-ponycli.mjs");
+    const largeStdoutBin = path.join(tmpRepo, "large-stdout-pony.mjs");
     fs.writeFileSync(
       largeStdoutBin,
       [
@@ -598,7 +598,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     fs.chmodSync(largeStdoutBin, 0o755);
     const largeStdoutRun = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", largeStdoutBin, "--out-json", outJson],
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--pony-bin", largeStdoutBin, "--out-json", outJson],
       { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
     );
     assert.equal(largeStdoutRun.status, 0, largeStdoutRun.stderr);
@@ -606,7 +606,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
 
     // 8k. exit=4（ProviderNetwork）自动重试并在第 3 次成功 -> exit 0
     const counterFile = path.join(tmpRepo, "retry-counter.txt");
-    const retryBin = path.join(tmpRepo, "retry-ponycli.mjs");
+    const retryBin = path.join(tmpRepo, "retry-pony.mjs");
     fs.writeFileSync(
       retryBin,
       [
@@ -635,7 +635,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
       process.execPath,
       [
         SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo,
-        "--ponycli-bin", retryBin, "--max-retries", "2", "--retry-base-delay-secs", "0",
+        "--pony-bin", retryBin, "--max-retries", "2", "--retry-base-delay-secs", "0",
         "--out-json", outJson,
       ],
       { encoding: "utf8", env: { ...process.env, RETRY_COUNTER_FILE: counterFile, RETRY_FAIL_COUNT: "2", RETRY_EXIT_CODE: "4" } },
@@ -651,7 +651,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
       process.execPath,
       [
         SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo,
-        "--ponycli-bin", retryBin, "--max-retries", "2", "--retry-base-delay-secs", "0",
+        "--pony-bin", retryBin, "--max-retries", "2", "--retry-base-delay-secs", "0",
         "--out-markdown", retryExhaustMd,
       ],
       { encoding: "utf8", env: { ...process.env, RETRY_COUNTER_FILE: counterFile, RETRY_FAIL_COUNT: "5", RETRY_EXIT_CODE: "4" } },
@@ -669,7 +669,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
         process.execPath,
         [
           SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo,
-          "--ponycli-bin", retryBin, "--max-retries", "2", "--retry-base-delay-secs", "0",
+          "--pony-bin", retryBin, "--max-retries", "2", "--retry-base-delay-secs", "0",
         ],
         { encoding: "utf8", env: { ...process.env, RETRY_COUNTER_FILE: counterFile, RETRY_FAIL_COUNT: "5", RETRY_EXIT_CODE: nonRetryableCode } },
       );
@@ -683,7 +683,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
       process.execPath,
       [
         SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo,
-        "--ponycli-bin", retryBin, "--timeout-secs", "5", "--max-retries", "2", "--retry-base-delay-secs", "10",
+        "--pony-bin", retryBin, "--timeout-secs", "5", "--max-retries", "2", "--retry-base-delay-secs", "10",
       ],
       { encoding: "utf8", env: { ...process.env, RETRY_COUNTER_FILE: counterFile, RETRY_FAIL_COUNT: "5", RETRY_EXIT_CODE: "4" } },
     );
@@ -692,7 +692,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     assert.match(budgetAbortRun.stderr, /剩余超时预算不足以继续重试/);
 
     // 8o. stderr 洪泛（8 MB 日志，超过原 4 MB maxBuffer）不得触发 ENOBUFS，且失败时尾部根因完整保留
-    const stderrFloodBin = path.join(tmpRepo, "stderr-flood-ponycli.mjs");
+    const stderrFloodBin = path.join(tmpRepo, "stderr-flood-pony.mjs");
     fs.writeFileSync(
       stderrFloodBin,
       [
@@ -711,7 +711,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
 
     const stderrFloodPass = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", stderrFloodBin, "--out-json", outJson],
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--pony-bin", stderrFloodBin, "--out-json", outJson],
       { encoding: "utf8" },
     );
     assert.equal(stderrFloodPass.status, 0, stderrFloodPass.stderr);
@@ -720,7 +720,7 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
     const stderrFloodFailMd = path.join(tmpRepo, "stderr-flood-fail.md");
     const stderrFloodFail = spawnSync(
       process.execPath,
-      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--ponycli-bin", stderrFloodBin, "--out-markdown", stderrFloodFailMd],
+      [SCRIPT, "--base", "main", "--head", "HEAD", "-w", tmpRepo, "--pony-bin", stderrFloodBin, "--out-markdown", stderrFloodFailMd],
       { encoding: "utf8", env: { ...process.env, STDERR_FLOOD_FAIL: "1" } },
     );
     assert.equal(stderrFloodFail.status, 2);
@@ -741,9 +741,9 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "pr-review.mjs");
 
 // 9. 重试判定、退避抖动与 stderr 尾部截取单测
 {
-  assert.equal(isRetryablePonycliExit(4), true);
+  assert.equal(isRetryablePonyExit(4), true);
   for (const code of [0, 1, 2, 3, 5, 6, 7, null, undefined]) {
-    assert.equal(isRetryablePonycliExit(code), false);
+    assert.equal(isRetryablePonyExit(code), false);
   }
   assert.equal(computeRetryDelaySecs(1, 0), 0);
   assert.equal(computeRetryDelaySecs(1, 15, () => 0), 15);

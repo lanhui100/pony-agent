@@ -26,7 +26,7 @@ fn parse(args: &[&str]) -> Result<pony_cli::CliArgs, String> {
 fn wave4a_permission_mode_three_tier_recipe_and_external_read_mapping() {
     // 1. read-only / read_only / deny -> headless_readonly + ReadOnly + !allows_external_read()
     for alias in ["read-only", "read_only", "deny"] {
-        let args = parse(&["ponycli", "-p", "audit", "--permission-mode", alias])
+        let args = parse(&["pony", "-p", "audit", "--permission-mode", alias])
             .expect("valid read-only alias");
         let (recipe, policy) = select_cli_recipe_and_policy(&args, CliInvocationMode::Headless);
         assert_eq!(recipe.id, "headless_readonly", "alias={alias}");
@@ -37,7 +37,7 @@ fn wave4a_permission_mode_three_tier_recipe_and_external_read_mapping() {
 
     // 2. workspace-write / workspace_write -> headless_workspace_write + WorkspaceWrite + !allows_external_read()
     for alias in ["workspace-write", "workspace_write"] {
-        let args = parse(&["ponycli", "-p", "fix", "--permission-mode", alias])
+        let args = parse(&["pony", "-p", "fix", "--permission-mode", alias])
             .expect("valid workspace-write alias");
         let (recipe, policy) = select_cli_recipe_and_policy(&args, CliInvocationMode::Headless);
         assert_eq!(recipe.id, "headless_workspace_write", "alias={alias}");
@@ -48,7 +48,7 @@ fn wave4a_permission_mode_three_tier_recipe_and_external_read_mapping() {
 
     // 3. full-access / full_access -> headless_workspace_write + FullAccess + allows_external_read()
     for alias in ["full-access", "full_access"] {
-        let args = parse(&["ponycli", "-p", "inspect", "--permission-mode", alias])
+        let args = parse(&["pony", "-p", "inspect", "--permission-mode", alias])
             .expect("valid full-access alias");
         let (recipe, policy) = select_cli_recipe_and_policy(&args, CliInvocationMode::Headless);
         assert_eq!(recipe.id, "headless_workspace_write", "alias={alias}");
@@ -61,7 +61,7 @@ fn wave4a_permission_mode_three_tier_recipe_and_external_read_mapping() {
     }
 
     // 4. Server -> interactive_full + Interactive
-    let server_args = parse(&["ponycli"]).expect("default args");
+    let server_args = parse(&["pony"]).expect("default args");
     let (server_recipe, server_policy) =
         select_cli_recipe_and_policy(&server_args, CliInvocationMode::Server);
     assert_eq!(server_recipe.id, "interactive_full");
@@ -75,7 +75,7 @@ fn wave4a_permission_mode_three_tier_recipe_and_external_read_mapping() {
 #[test]
 fn wave4a_new_cli_flags_parsing_and_policy_wiring() {
     let args = parse(&[
-        "ponycli",
+        "pony",
         "--non-interactive",
         "--permission-mode",
         "read-only",
@@ -128,39 +128,39 @@ fn wave4a_new_cli_flags_parsing_and_policy_wiring() {
     assert_eq!(policy.disallowed_tools, args.disallowed_tools);
 
     // 非法值必须被拒绝（含空 CSV 片段与通配符 fail-closed 拒绝）
-    assert!(parse(&["ponycli", "--max-tool-hops", "0"]).is_err());
-    assert!(parse(&["ponycli", "--max-tool-hops", "1001"]).is_err());
-    assert!(parse(&["ponycli", "--max-tool-hops", "abc"]).is_err());
-    assert!(parse(&["ponycli", "--allowed-tools", " , "]).is_err());
-    assert!(parse(&["ponycli", "--allowed-tools", "Read,,Write"]).is_err());
-    assert!(parse(&["ponycli", "--allowed-tools", ",Read"]).is_err());
-    assert!(parse(&["ponycli", "--allowed-tools", "Read,"]).is_err());
-    assert!(parse(&["ponycli", "--allowed-tools", "mcp__github__*"]).is_err());
-    assert!(parse(&["ponycli", "--disallowed-tools", ""]).is_err());
-    assert!(parse(&["ponycli", "--disallowed-tools", "Read,,Write"]).is_err());
-    assert!(parse(&["ponycli", "--disallowed-tools", "mcp:*"]).is_err());
-    assert!(parse(&["ponycli", "--disallowed-tools", "Read?"]).is_err());
+    assert!(parse(&["pony", "--max-tool-hops", "0"]).is_err());
+    assert!(parse(&["pony", "--max-tool-hops", "1001"]).is_err());
+    assert!(parse(&["pony", "--max-tool-hops", "abc"]).is_err());
+    assert!(parse(&["pony", "--allowed-tools", " , "]).is_err());
+    assert!(parse(&["pony", "--allowed-tools", "Read,,Write"]).is_err());
+    assert!(parse(&["pony", "--allowed-tools", ",Read"]).is_err());
+    assert!(parse(&["pony", "--allowed-tools", "Read,"]).is_err());
+    assert!(parse(&["pony", "--allowed-tools", "mcp__github__*"]).is_err());
+    assert!(parse(&["pony", "--disallowed-tools", ""]).is_err());
+    assert!(parse(&["pony", "--disallowed-tools", "Read,,Write"]).is_err());
+    assert!(parse(&["pony", "--disallowed-tools", "mcp:*"]).is_err());
+    assert!(parse(&["pony", "--disallowed-tools", "Read?"]).is_err());
 
     // 二进制入口对非法 `--max-tool-hops`、通配符 `--disallowed-tools` 及无输入 `--non-interactive` 均必须返回 Usage(2)
-    let bin = env!("CARGO_BIN_EXE_ponycli");
-    let output = Command::new(bin)
+    let bin = pony_test_support::pony_bin();
+    let output = Command::new(&bin)
         .args(["--max-tool-hops", "0", "-p", "hi"])
         .output()
-        .expect("spawn ponycli");
+        .expect("spawn pony");
     assert_eq!(output.status.code(), Some(2));
 
-    let glob_output = Command::new(bin)
+    let glob_output = Command::new(&bin)
         .args(["--disallowed-tools", "mcp__github__*", "-p", "hi"])
         .output()
-        .expect("spawn ponycli with glob");
+        .expect("spawn pony with glob");
     assert_eq!(glob_output.status.code(), Some(2));
 
     // `--non-interactive` 在默认 text 模式下无 `-p` 且无管道输入时禁止进入 REPL，必须立即 exit 2
-    let non_interactive_output = Command::new(bin)
+    let non_interactive_output = Command::new(&bin)
         .args(["--non-interactive", "--no-persist", "--api-key", "dummy-test-key"])
         .stdin(std::process::Stdio::null())
         .output()
-        .expect("spawn ponycli --non-interactive without prompt");
+        .expect("spawn pony --non-interactive without prompt");
     assert_eq!(
         non_interactive_output.status.code(),
         Some(2),
@@ -176,7 +176,7 @@ fn wave4a_new_cli_flags_parsing_and_policy_wiring() {
 
 #[test]
 fn wave4a_repl_tool_surface_explicitly_excludes_ask_plan_and_acp_delegate() {
-    let args = parse(&["ponycli"]).expect("default repl args");
+    let args = parse(&["pony"]).expect("default repl args");
     let (recipe, policy) = select_cli_recipe_and_policy(&args, CliInvocationMode::InteractiveRepl);
     assert_eq!(recipe.id, "headless_workspace_write");
     assert_eq!(policy.interaction, HostInteraction::NonInteractive);
@@ -204,7 +204,7 @@ fn wave4a_repl_tool_surface_explicitly_excludes_ask_plan_and_acp_delegate() {
 #[test]
 fn wave4a_headless_readonly_parallel_subagent_and_write_denial_contract() {
     let args = parse(&[
-        "ponycli",
+        "pony",
         "--non-interactive",
         "--permission-mode",
         "read-only",

@@ -3,17 +3,17 @@
 #
 # 契约：ADR 0101 §确定性节点 replay / §重放隔离（scratch worktree）。
 #   - 每臂固定一个提交，在**一次性 git worktree** 内执行，主仓零污染；
-#   - 每臂 ≥3 会话 × corpus 任务全集，`ponycli --output-format jsonl --result-json
+#   - 每臂 ≥3 会话 × corpus 任务全集，`pony --output-format jsonl --result-json
 #     --permission-mode read-only --timeout-secs`；
 #   - 产物不可变：臂目录带 attempt/commit 后缀，重复执行会拒绝覆盖（防止
 #     「同名重跑覆盖旧证据」这类假证据，r1-dim6 首轮已实测踩坑）。
 #
 # 用法：
 #   bash scripts/audit/replay.sh --arm base --commit <sha> [--sessions 3] \
-#        [--label <slug>] [--worktree <path>] [--bin <ponycli>] [--tasks t01,t02]
+#        [--label <slug>] [--worktree <path>] [--bin <pony>] [--tasks t01,t02]
 #
 # 退出码：0 = 全部会话退出码 0 且产物齐全｜1 = 存在非零会话或产物缺失
-#         2 = 参数错误｜3 = 环境不可用（缺 git/ponycli/corpus/凭据）
+#         2 = 参数错误｜3 = 环境不可用（缺 git/pony/corpus/凭据）
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,8 +48,8 @@ need_cmd python3 || exit 3
 git -C "$REPO_ROOT" cat-file -e "${COMMIT}^{commit}" 2>/dev/null \
   || { fail_msg "提交不存在：$COMMIT"; exit 3; }
 
-BIN="${BIN:-$REPO_ROOT/target/debug/ponycli}"
-[ -x "$BIN" ] || { fail_msg "ponycli 不可执行：$BIN（先构建；缺失属环境不可用，不是 pass）"; exit 3; }
+BIN="${BIN:-$REPO_ROOT/target/debug/pony}"
+[ -x "$BIN" ] || { fail_msg "pony 不可执行：$BIN（先构建；缺失属环境不可用，不是 pass）"; exit 3; }
 
 CORPUS="$AUDIT_ROOT/corpus"
 [ -d "$CORPUS/tasks" ] || { fail_msg "corpus 缺失：$CORPUS/tasks"; exit 3; }

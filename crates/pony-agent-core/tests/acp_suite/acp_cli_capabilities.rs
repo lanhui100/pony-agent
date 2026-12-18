@@ -1,4 +1,4 @@
-//! B176：`ponycli acp` 能力声明端到端（j2，POST-HOC 回归）。
+//! B176：`pony acp` 能力声明端到端（j2，POST-HOC 回归）。
 //!
 //! 契约：CLI 的 `acp` 子命令必须让 `AcpAgentSpec.capabilitiesHint` 真正生效 —— 当 hint.fs=true
 //! 且宿主能提供 fs handler 时，真实 `initialize` 报文必须声明
@@ -73,7 +73,7 @@ impl IsolatedCli {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(pony_test_support::ponycli_bin());
+        let mut command = Command::new(pony_test_support::pony_bin());
         command
             .env("HOME", self.root.join("home"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -97,10 +97,10 @@ fn run_cli(command: &mut Command, timeout: Duration) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("ponycli 必须可执行");
+        .expect("pony 必须可执行");
     let started = Instant::now();
     loop {
-        match child.try_wait().expect("try_wait ponycli") {
+        match child.try_wait().expect("try_wait pony") {
             Some(_) => break,
             None => {
                 if started.elapsed() >= timeout {
@@ -116,7 +116,7 @@ fn run_cli(command: &mut Command, timeout: Duration) -> Output {
             }
         }
     }
-    child.wait_with_output().expect("收集 ponycli 输出")
+    child.wait_with_output().expect("收集 pony 输出")
 }
 
 fn captured_client_capabilities(init_file: &Path) -> Value {

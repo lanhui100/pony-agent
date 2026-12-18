@@ -1,10 +1,11 @@
-//! CLI 参数与配置子命令（`ponycli models` 等）的纯解析与执行核心。
+//! CLI 参数与配置子命令（`pony models` 等）的纯解析与执行核心。
 //!
 //! 归属库模块（`pony_agent_core::cli`）而非 `src/bin/cli.rs`：
 //! 使验收测试（`tests/cli_acceptance.rs`）与 `bin/cli.rs` 通过公共库契约耦合，
 //! 不再用 `#[path = "../src/bin/cli.rs"]` 触发 bin-as-module 死代码掩蔽。
 
 pub mod acp_server;
+pub mod entry;
 pub mod format_text;
 pub mod headless_json;
 pub mod http_server;
@@ -12,6 +13,7 @@ pub mod invocation_mode;
 pub mod node_cli;
 pub mod node_hub_http;
 pub mod plugin_cli;
+pub mod program_name;
 pub mod provider_preflight;
 pub mod serve_cli;
 
@@ -324,7 +326,7 @@ pub fn flag_value(args: &[String], flag: &str) -> Option<String> {
     Some(value.clone())
 }
 
-/// `ponycli models` 的解析结果。
+/// `pony models` 的解析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelsCommand {
     List {
@@ -338,7 +340,7 @@ pub enum ModelsCommand {
     },
 }
 
-/// 解析 `ponycli models ...`：`Ok(None)` = 这不是 models 子命令。
+/// 解析 `pony models ...`：`Ok(None)` = 这不是 models 子命令。
 ///
 /// 拆成纯函数是为了可测（入口只负责取 argv → 执行 → 打印 → 退出码），
 /// 参数错误的文案与「缺哪个参数」也能被用例钉住。
@@ -540,7 +542,7 @@ mod provider_flag_tests {
     #[test]
     fn parse_cli_args_accepts_provider_and_tracks_explicit_overrides() {
         let args: Vec<String> = [
-            "ponycli",
+            "pony",
             "--provider",
             "anthropic",
             "-m",
@@ -561,7 +563,7 @@ mod provider_flag_tests {
 
     #[test]
     fn parse_cli_args_rejects_missing_provider_value() {
-        let args: Vec<String> = ["ponycli", "--provider"].into_iter().map(String::from).collect();
+        let args: Vec<String> = ["pony", "--provider"].into_iter().map(String::from).collect();
         let err = parse_cli_args(&args).expect_err("missing value must fail");
         assert!(err.contains("--provider"));
     }
@@ -569,7 +571,7 @@ mod provider_flag_tests {
     #[test]
     fn parse_cli_args_rejects_empty_or_whitespace_provider() {
         for bad in ["", "   "] {
-            let args: Vec<String> = ["ponycli", "--provider", bad]
+            let args: Vec<String> = ["pony", "--provider", bad]
                 .into_iter()
                 .map(String::from)
                 .collect();
@@ -581,7 +583,7 @@ mod provider_flag_tests {
     #[test]
     fn parse_cli_args_rejects_provider_combined_with_gateway_or_api_key() {
         let args_gw: Vec<String> = [
-            "ponycli",
+            "pony",
             "--provider",
             "anthropic",
             "--gateway",
@@ -594,7 +596,7 @@ mod provider_flag_tests {
         assert!(err_gw.contains("cannot be combined"));
 
         let args_key: Vec<String> = [
-            "ponycli",
+            "pony",
             "--provider",
             "anthropic",
             "--api-key",
@@ -619,21 +621,21 @@ mod harness_mode_cli_tests {
 
     #[test]
     fn parse_cli_args_supports_harness_mode_and_minimal_flag() {
-        let default_args = parse_cli_args(&argv(&["ponycli"])).expect("default");
+        let default_args = parse_cli_args(&argv(&["pony"])).expect("default");
         assert_eq!(default_args.harness_mode, None);
 
-        let minimal_flag = parse_cli_args(&argv(&["ponycli", "--minimal"])).expect("--minimal");
+        let minimal_flag = parse_cli_args(&argv(&["pony", "--minimal"])).expect("--minimal");
         assert_eq!(minimal_flag.harness_mode, Some(HarnessMode::Minimal));
 
         let explicit_std =
-            parse_cli_args(&argv(&["ponycli", "--harness-mode", "standard"])).expect("standard");
+            parse_cli_args(&argv(&["pony", "--harness-mode", "standard"])).expect("standard");
         assert_eq!(explicit_std.harness_mode, Some(HarnessMode::Standard));
 
         let explicit_min =
-            parse_cli_args(&argv(&["ponycli", "--harness-mode", "minimal"])).expect("minimal");
+            parse_cli_args(&argv(&["pony", "--harness-mode", "minimal"])).expect("minimal");
         assert_eq!(explicit_min.harness_mode, Some(HarnessMode::Minimal));
 
-        let invalid = parse_cli_args(&argv(&["ponycli", "--harness-mode", "turbo"]));
+        let invalid = parse_cli_args(&argv(&["pony", "--harness-mode", "turbo"]));
         assert!(invalid.is_err());
     }
 
@@ -662,7 +664,7 @@ mod json_quiet_no_persist_tests {
     #[test]
     fn parse_cli_args_supports_json_quiet_and_no_persist() {
         let parsed = parse_cli_args(&to_args(&[
-            "ponycli",
+            "pony",
             "--output-format",
             "json",
             "--quiet",
@@ -680,22 +682,22 @@ mod json_quiet_no_persist_tests {
 
     #[test]
     fn parse_cli_args_quiet_and_verbose_override_each_other_by_order() {
-        let quiet_wins = parse_cli_args(&to_args(&["ponycli", "-v", "-q"])).expect("parse -v -q");
+        let quiet_wins = parse_cli_args(&to_args(&["pony", "-v", "-q"])).expect("parse -v -q");
         assert!(quiet_wins.quiet);
         assert!(!quiet_wins.verbose);
 
-        let verbose_wins = parse_cli_args(&to_args(&["ponycli", "-q", "-v"])).expect("parse -q -v");
+        let verbose_wins = parse_cli_args(&to_args(&["pony", "-q", "-v"])).expect("parse -q -v");
         assert!(verbose_wins.verbose);
         assert!(!verbose_wins.quiet);
     }
 
     #[test]
     fn parse_cli_args_rejects_no_persist_combined_with_continue_or_resume() {
-        let err_c = parse_cli_args(&to_args(&["ponycli", "--no-persist", "-c"]))
+        let err_c = parse_cli_args(&to_args(&["pony", "--no-persist", "-c"]))
             .expect_err("--no-persist -c must fail closed");
         assert!(err_c.contains("--no-persist"));
 
-        let err_r = parse_cli_args(&to_args(&["ponycli", "--no-persist", "-r", "sess-1"]))
+        let err_r = parse_cli_args(&to_args(&["pony", "--no-persist", "-r", "sess-1"]))
             .expect_err("--no-persist -r must fail closed");
         assert!(err_r.contains("--no-persist"));
     }

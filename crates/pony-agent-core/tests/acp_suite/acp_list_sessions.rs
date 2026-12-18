@@ -1,7 +1,7 @@
-//! B185：`ponycli acp --list-sessions` JSONL 契约（L1–L7）。
+//! B185：`pony acp --list-sessions` JSONL 契约（L1–L7）。
 //!
 //! 真源：`.dev-team/contract-matrix-acp-list-sessions.md`。
-//! 断言全部走真实 `ponycli` 子进程 + fake agent 落盘的原始请求帧；
+//! 断言全部走真实 `pony` 子进程 + fake agent 落盘的原始请求帧；
 //! 输出面严格按冻结 JSONL：每会话一行、可选字段缺省不写 null、nextCursor 独立最后一行、空列表零行。
 //!
 //! 纪律：无 `#[ignore]`、无空断言；只碰 ACP 测试与夹具。
@@ -79,7 +79,7 @@ impl IsolatedCli {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(pony_test_support::ponycli_bin());
+        let mut command = Command::new(pony_test_support::pony_bin());
         command
             .env("HOME", self.root.join("home"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -103,10 +103,10 @@ fn run_cli(command: &mut Command, timeout: Duration) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("ponycli 必须可执行");
+        .expect("pony 必须可执行");
     let started = Instant::now();
     loop {
-        match child.try_wait().expect("try_wait ponycli") {
+        match child.try_wait().expect("try_wait pony") {
             Some(_) => break,
             None => {
                 if started.elapsed() >= timeout {
@@ -122,7 +122,7 @@ fn run_cli(command: &mut Command, timeout: Duration) -> Output {
             }
         }
     }
-    child.wait_with_output().expect("收集 ponycli 输出")
+    child.wait_with_output().expect("收集 pony 输出")
 }
 
 fn stdout_lines(output: &Output) -> Vec<String> {

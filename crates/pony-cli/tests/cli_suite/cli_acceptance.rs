@@ -73,7 +73,7 @@ fn test_slash_command_parsing() {
     assert_eq!(SlashCommand::parse("hello world"), None);
 }
 
-// ── `ponycli models`：逐模型上下文窗口配置面（与 TUI `/models` 的 `w` 同一真源）────────
+// ── `pony models`：逐模型上下文窗口配置面（与 TUI `/models` 的 `w` 同一真源）────────
 //
 // 纪律：用**真实** `ProviderRegistryStore`（临时目录）+ 真实落盘内容断言，
 // 不 mock 成功；「改一个不动别人」「清除=删键」是两条用户可见承诺，必须有反向看守。
@@ -132,16 +132,16 @@ fn argv(items: &[&str]) -> Vec<String> {
 fn test_models_command_is_opt_in_and_parses_both_actions() {
     // 不是 models 子命令 ⇒ 不拦截（其它命名空间照旧解析）。
     assert_eq!(
-        cli::parse_models_command(&argv(&["ponycli", "init"])).expect("not models"),
+        cli::parse_models_command(&argv(&["pony", "init"])).expect("not models"),
         None
     );
 
     assert_eq!(
-        cli::parse_models_command(&argv(&["ponycli", "models", "list"])).expect("list"),
+        cli::parse_models_command(&argv(&["pony", "models", "list"])).expect("list"),
         Some(cli::ModelsCommand::List { provider: None })
     );
     assert_eq!(
-        cli::parse_models_command(&argv(&["ponycli", "models", "list", "--provider", "p1"]))
+        cli::parse_models_command(&argv(&["pony", "models", "list", "--provider", "p1"]))
             .expect("list filtered"),
         Some(cli::ModelsCommand::List {
             provider: Some("p1".to_string())
@@ -149,7 +149,7 @@ fn test_models_command_is_opt_in_and_parses_both_actions() {
     );
     assert_eq!(
         cli::parse_models_command(&argv(&[
-            "ponycli",
+            "pony",
             "models",
             "set-window",
             "--provider",
@@ -169,7 +169,7 @@ fn test_models_command_is_opt_in_and_parses_both_actions() {
     // `clear` 是「删掉声明、恢复跟随预设」——不是写 0。
     assert_eq!(
         cli::parse_models_command(&argv(&[
-            "ponycli",
+            "pony",
             "models",
             "set-window",
             "--provider",
@@ -191,7 +191,7 @@ fn test_models_command_is_opt_in_and_parses_both_actions() {
 #[test]
 fn test_models_command_rejects_incomplete_or_unknown_arguments() {
     let missing = cli::parse_models_command(&argv(&[
-        "ponycli",
+        "pony",
         "models",
         "set-window",
         "--provider",
@@ -202,12 +202,12 @@ fn test_models_command_rejects_incomplete_or_unknown_arguments() {
     .expect_err("missing --window");
     assert!(missing.contains("--window"), "{missing}");
 
-    let unknown = cli::parse_models_command(&argv(&["ponycli", "models", "nope"]))
+    let unknown = cli::parse_models_command(&argv(&["pony", "models", "nope"]))
         .expect_err("unknown action");
     assert!(unknown.contains("未知"), "{unknown}");
 
     let invalid_window = cli::parse_models_command(&argv(&[
-        "ponycli",
+        "pony",
         "models",
         "set-window",
         "--provider",

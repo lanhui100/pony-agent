@@ -2,7 +2,7 @@
 # cross-target-status.sh —— 交叉编译可行性体检（只读，不装任何东西）。
 #
 # 为什么需要它：本仓产物有**三种平台边界完全不同**的目标，混在一起谈「交叉编译」只会得出错结论：
-#   1. 核心二进制 pony / ponycli（crates/pony-agent-core）—— 纯 Rust + 少量平台 FFI，
+#   1. 核心二进制 pony（crates/pony-tui；CLI 库在 crates/pony-cli）—— 纯 Rust + 少量平台 FFI，
 #      在 Linux 上装 mingw-w64 + `rustup target add x86_64-pc-windows-gnu` 即可产出 Windows 版；
 #   2. Tauri 桌面端（src-tauri）—— 依赖 WebView2 / MSVC 运行库 / 窗口特效，
 #      在 Linux 上**不能**直接交叉到 Windows（要 Windows SDK，通常用 cargo-xwin 或直接上 Windows 机）；
@@ -52,10 +52,10 @@ else
   printf '  %-30s %s\n' "rustup / mingw / cargo-xwin / zig" "$RUSTUP / $MINGW / $XWIN / $ZIG"
   echo "[cross-target] 按目标分层的事实："
   if [ "$MINGW" != "MISSING" ] && has_target x86_64-pc-windows-gnu; then
-    echo "  核心二进制（pony / ponycli）：✅ 可交叉到 Windows（mingw + windows-gnu 目标就绪）"
-    echo "    示例：bash scripts/cargo-lane.sh build --release --target x86_64-pc-windows-gnu --bin pony --bin ponycli"
+    echo "  核心二进制（pony）：✅ 可交叉到 Windows（mingw + windows-gnu 目标就绪）"
+    echo "    示例：bash scripts/cargo-lane.sh build --release --target x86_64-pc-windows-gnu --bin pony"
   else
-    echo "  核心二进制（pony / ponycli）：❌ 当前不可交叉到 Windows"
+    echo "  核心二进制（pony）：❌ 当前不可交叉到 Windows"
     echo "    需要：apt-get install mingw-w64  &&  rustup target add x86_64-pc-windows-gnu"
     [ "$RUSTUP" = "MISSING" ] && echo "    注意：本机没有 rustup（rustc 来自系统包），装 target 需与发行版工具链一致的方式"
   fi

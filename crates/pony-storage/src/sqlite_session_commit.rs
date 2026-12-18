@@ -763,7 +763,7 @@ impl SqliteSessionBackend {
 }
 
 impl SqliteSessionBackend {
-    /// ADR 0099 阶段 3-D：`ponycli sessions rebuild-index --explain <id>` 的只读诊断入口。
+    /// ADR 0099 阶段 3-D：`pony sessions rebuild-index --explain <id>` 的只读诊断入口。
     ///
     /// 返回**逐字段摘要**（`字段 | fold: … | index: …`；摘要 = 条数 + 首条前 80 字符，
     /// 绝不打印大字段全文）；无差异时返回恰好一行 `no difference`。
@@ -900,7 +900,7 @@ fn try_lock_exclusive(_file: &std::fs::File) -> bool {
 // 耗时差落在噪声内——SQLite 全表扫描只走 B-tree 页、从不访问 freelist。本条目是**磁盘
 // 占用**项，不是性能项。
 //
-// 因此这里只提供**显式**运维入口（`ponycli sessions vacuum`）：VACUUM 要独占 + 约 2 倍
+// 因此这里只提供**显式**运维入口（`pony sessions vacuum`）：VACUUM 要独占 + 约 2 倍
 // 临时空间，绝不挂在正常启动路径上（那等于把「打开应用」变成「可能失败的破坏性维护」）。
 //
 // 目标模式是 **`FULL`**，不是 `INCREMENTAL`：后者在真实形态下**收不动**（整表 DELETE 后
@@ -966,7 +966,7 @@ fn checkpoint_after_write_with_threshold(conn: &Connection, db_path: &Path, thre
     }
 }
 
-/// 库体占用快照（`ponycli sessions vacuum --dry-run` 的只读探针）。
+/// 库体占用快照（`pony sessions vacuum --dry-run` 的只读探针）。
 ///
 /// 只读连接 + `query_only`：**不建表、不迁移、不改 journal_mode**，`--dry-run` 对库文件零写入。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1020,7 +1020,7 @@ pub fn inspect_session_store(db_path: &Path) -> Result<StoreFootprint, String> {
     })
 }
 
-/// `ponycli sessions vacuum` 的输出真值（字段即用户看到的那几行）。
+/// `pony sessions vacuum` 的输出真值（字段即用户看到的那几行）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VacuumReport {
     pub db_path: PathBuf,
@@ -1840,7 +1840,7 @@ impl SqliteSessionBackend {
     }
 
     /// E8 的**只读预演**：与 [`Self::backfill_orphan_sessions`] 同判定口径，但**不写库**
-    /// （维护入口 `ponycli sessions backfill --dry-run`）。
+    /// （维护入口 `pony sessions backfill --dry-run`）。
     pub fn backfill_orphan_sessions_dry_run(&self) -> Result<BackfillReport, String> {
         self.backfill_orphans(true)
     }

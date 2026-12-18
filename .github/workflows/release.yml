@@ -389,6 +389,10 @@ jobs:
             runs_on: ubuntu-24.04-arm
             required: false
             linux_deps: true
+          - platform: windows-x86_64
+            runs_on: windows-latest
+            required: true
+            linux_deps: false
     runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 45
     continue-on-error: ${{ !matrix.required }}
@@ -428,24 +432,37 @@ jobs:
         id: ver
         env:
           TARGET_PLATFORM: ${{ matrix.platform }}
+        shell: bash
         run: |
           set -euo pipefail
+          # Windows runner 自带 Git Bash：产物是 target/release/pony.exe，Linux 是 pony。
+          # 存在 `.exe` 时用 pony.exe（跨平台解析，不硬编码 runner 判断）。
           # 使用 grep -m1 避免 `| head -1` 在 pipefail 下触发 SIGPIPE (141)
-          ver="$(./target/release/pony --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')"
+          if [ -f target/release/pony.exe ]; then
+            bin="target/release/pony.exe"
+            ext=".exe"
+            ver="$(./target/release/pony.exe --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')"
+          else
+            bin="target/release/pony"
+            ext=""
+            ver="$(./target/release/pony --version | grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+')"
+          fi
           core="$(grep -m1 '^version' crates/pony-agent-core/Cargo.toml | cut -d'"' -f2)"
           echo "cli_version=$ver core_version=$core platform=$TARGET_PLATFORM"
           if [ -z "$ver" ] || [ "$ver" != "$core" ]; then
             echo "::error::CLI 版本 ($ver) 与 crates/pony-agent-core/Cargo.toml ($core) 不一致（core 版本链 fail-closed）"
             exit 1
           fi
-          mv target/release/pony "pony-tui_${ver}_${TARGET_PLATFORM}"
+          asset="pony-tui_${ver}_${TARGET_PLATFORM}${ext}"
+          mv "$bin" "$asset"
           echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
 
       - name: Upload per-platform CLI artifact
         uses: actions/upload-artifact@v4
         with:
           name: cli-${{ matrix.platform }}
-          path: pony-tui_${{ steps.ver.outputs.ver }}_${{ matrix.platform }}
+          path: ${{ steps.ver.outputs.asset }}
           if-no-files-found: error
           retention-days: 7
 
@@ -550,12 +567,18 @@ jobs:
             echo "::error::清单 version ($manifest_ver) 与本轮 CLI 版本 ($ver) 不一致"
             exit 1
           fi
-          for platform in $(node -e 'const fs=require("fs");for(const k of Object.keys(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).platforms))console.log(k)' /tmp/pony-cli-latest.json); do
-            printf '%s\n' "$names" | grep -qx "pony-tui_${ver}_${platform}" || {
-              echo "::error::清单声明了 $platform，但 release 上没有 pony-tui_${ver}_${platform} 资产"
+          manifest_platforms="$(node -e 'const fs=require("fs");const m=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));for(const [id,p] of Object.entries(m.platforms||{}))console.log(`${id}\t${p.asset}`)' /tmp/pony-cli-latest.json)"
+          if [ -z "$manifest_platforms" ]; then
+            echo "::error::清单 .platforms 为空（客户端会判清单非法）"
+            exit 1
+          fi
+          while IFS=$'\t' read -r platform asset; do
+            [ -n "$platform" ] || continue
+            printf '%s\n' "$names" | grep -qx "$asset" || {
+              echo "::error::清单声明了平台 $platform 的资产 $asset，但 release 上没有该资产"
               exit 1
             }
-          done
+          done <<< "$manifest_platforms"
 
   # 原子公开门：仅当桌面端（build-and-release）与 CLI（publish-cli）全部上传校验通过后，
   # 才将 draft release 转为正式发布并设为 latest，消除「桌面端已公开、CLI 缺失」的半发布窗口。

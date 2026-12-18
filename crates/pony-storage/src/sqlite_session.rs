@@ -23,7 +23,7 @@ mod p1;
 #[path = "sqlite_targeted.rs"] mod targeted; // B148：轻量元数据索引 + 单会话定向装载（独立成文件，避免撑大已触棘轮的本文件）
 
 pub use commit::is_busy_error;
-// B046：库体回收（freelist 空洞）与只读占用探针 —— 供 `ponycli sessions vacuum` 与运维使用。
+// B046：库体回收（freelist 空洞）与只读占用探针 —— 供 `pony sessions vacuum` 与运维使用。
 // 破坏性维护（VACUUM）**只**经这个显式入口发生，正常启动路径不碰它。
 pub use commit::{
     inspect_session_store, reclaim_session_store_space, StoreFootprint, VacuumReport,
@@ -250,7 +250,7 @@ impl SqliteSessionBackend {
 
     /// ADR 0099 阶段 0（E8 维护入口）：存储级**只读**打开。
     ///
-    /// `ponycli sessions backfill --dry-run` 用它：`mode=ro` + `query_only=ON`，且跳过
+    /// `pony sessions backfill --dry-run` 用它：`mode=ro` + `query_only=ON`，且跳过
     /// `journal_mode`/建表/迁移——保证「预演」对库文件零写入（sha256 不变）。
     pub fn new_read_only(db_path: PathBuf) -> Self {
         Self::build(db_path, SeparateTraceTableMode::Off, true)

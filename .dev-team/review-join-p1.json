@@ -1,0 +1,76 @@
+{
+  "schema_version": 2,
+  "verdict": "PASS",
+  "audited_scopes": [
+    "crates/pony-tui/src/tui/cli_commands.rs",
+    "crates/pony-tui/src/main.rs",
+    "crates/pony-tui/Cargo.toml",
+    "crates/pony-cli/src/entry/mod.rs",
+    "crates/pony-cli/src/entry/intercepts.rs",
+    "crates/pony-cli/src/program_name.rs",
+    "crates/pony-cli/src/main.rs",
+    "crates/pony-cli/src/lib.rs",
+    "crates/pony-cli/src/acp.rs",
+    "crates/pony-cli/src/acp_server.rs",
+    "crates/pony-cli/src/plugin_cli.rs",
+    "crates/pony-cli/src/serve_cli.rs",
+    "crates/pony-cli/src/node_cli.rs",
+    "crates/pony-cli/src/provider_preflight.rs",
+    "Cargo.lock",
+    "scripts/clippy-baseline-workspace.json",
+    ".dev-team/contract-matrix-single-binary-pony.md"
+  ],
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "l3-a+b+p-20261217-p1-join",
+    "fresh_context": true
+  },
+  "executed_by": "l3-a+b+p-20261217-p1-join",
+  "reviewed_commit": "39cb7222",
+  "attestation": {
+    "self_signed": false,
+    "note": "Join Barrier 三路独立只读审查：L3a（契约/测试）FAIL、L3b（安全/回归）FAIL、L3-P（NFR 六问）PASS。Lead 逐条裁决并经 Executor 修复轮与真实平台自举后放行：(1) L3a/L3b BLOCKING「win32/darwin clippy 分册仍带旧 main.rs 键」→ 推送分支触发仓库 lint-baseline-bootstrap 工作流 run 50025719112（Windows/macOS 均 success），下载 artifact 合入 platforms.win32（1297→1205 键 / 3525→2923 条）与 platforms.darwin（1309→1218 键 / 3551→2948 条），commit e5000bf2；linux 分册 1216 键 / 2945 条；三平台均含 entry/* 且无 main.rs 旧键，rust:lint:coverage PASS。(2) L3a BLOCKING「C4 `pony --bogus` 输出不含 pony」→ 核对旧 CLI 该路径本无程序名前缀（git show adb45b44:crates/pony-cli/src/main.rs:2427），Lead 契约 v3 校正措辞（仅标签模板位渲染；冻结测试不变）。(3) L3b ADVISORY「render_program_name 对格式化结果整体替换，误改用户输入/工具输出」→ Lead 判定必修（FIX-1）：改为 program_label + 模板 {prog} 占位（47 处 pl! 模板 + 37 处调用点），生产 render_program_name 调用降为 0；Lead 手工冒烟 `pony sessions export s --out /tmp/x --format ponycli` 保留 `--format ponycli`，`pony node connect --bad-ponycli` 保留 `--bad-ponycli`，`ponycli` 输出旧文案逐字节一致。(4) L3b ADVISORY「基线 3684→2945 疑似误删」→ 复核为旧基线过松的纯收缩（151 键删除、9 键纯搬迁新增、无新 lint 名；live==基线 2945/2945，rust:lint PASS）。(5) L3-P PASS：nfr 基准字段全部 N-A/PASS（无新增外部 IO/超时/重试/锁；logging 顺序保持；resource release 与 BrokenPipe/exit 返回码化保持；team_tool_surface 39 未动）。(6) 剩余 ADVISORY 接受登记（见 findings），不阻塞 P1 验收。"
+  },
+  "findings": [
+    {
+      "file": "crates/pony-tui/src/tui/cli_commands.rs",
+      "line": 535,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "claim": "接受：TUI 错误返回路径先显式 flush_on_exit/shutdown，返回后 _observability Drop 再触发一次同调用（旧 process::exit 跳过 Drop）；L3b 已核 shutdown/flush 幂等有界，属退出时序微变。",
+      "counterexample_cmd": "sed -n '530,545p' crates/pony-tui/src/tui/cli_commands.rs"
+    },
+    {
+      "file": "crates/pony-tui/tests/single_binary_entry_adversarial.rs",
+      "line": 446,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：对 `pony hello` 对抗用例只断言退出码 0..=7（含 TUI 1）并辅以输出禁 TUI 文案约束，非最严精确退出码；冻结测试不改，后续契约演进再收紧。",
+      "counterexample_cmd": "sed -n '440,455p' crates/pony-tui/tests/single_binary_entry_adversarial.rs"
+    },
+    {
+      "file": "crates/pony-tui/tests/single_binary_entry.rs",
+      "line": 388,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "claim": "接受：C9 子进程测试经 pony_test_support::ponycli_bin() 可能命中过期 debug 二进制；验收/CI 统一以 `-p pony-cli -p pony-tui` 联合构建后运行规避，单包运行需先 build。",
+      "counterexample_cmd": "sed -n '380,395p' crates/pony-tui/tests/single_binary_entry.rs"
+    },
+    {
+      "file": "docs/observability.yaml",
+      "line": 5,
+      "rule": "NFR_VIOLATION",
+      "severity": "ADVISORY",
+      "claim": "接受：本波不新增对外接口形态/网络 IO/后台任务/LLM 调用/UI 交互，声明文件零改动；audit-diff.sh 与 check-declaration.sh 均 exit 0（无 WARN）。",
+      "counterexample_cmd": "sed -n '1,12p' docs/observability.yaml"
+    },
+    {
+      "file": "crates/pony-cli/src/entry/mod.rs",
+      "line": 1068,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "接受：内部 .expect 文案仍含 ponycli 字面量（非正常用户可见路径）；TUI 非 TTY/--doctor 提示中的 ponycli 引导转 P2 B1797495326495 文案重锚处理。",
+      "counterexample_cmd": "sed -n '1064,1072p' crates/pony-cli/src/entry/mod.rs"
+    }
+  ]
+}

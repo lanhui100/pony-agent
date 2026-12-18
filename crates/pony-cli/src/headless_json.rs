@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn detect_early_output_format_finds_json_even_with_invalid_other_flags() {
-        let raw = args(&["ponycli", "--output-format", "json", "--no-persist", "-c"]);
+        let raw = args(&["pony", "--output-format", "json", "--no-persist", "-c"]);
         assert_eq!(detect_early_output_format(&raw), OutputFormat::Json);
         assert!(detect_early_flag(&raw, &["--no-persist"]));
         assert!(!detect_early_flag(&raw, &["-q", "--quiet"]));

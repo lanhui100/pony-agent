@@ -492,15 +492,15 @@ fn p2_a_serve_cli_session_store_attaches_durable_ask_store() {
     let store = pony_cli::serve_cli::resolve_session_store(&args);
     assert!(
         store.is_sparse(),
-        "ponycli serve SQLite session store must open in sparse lazy mode"
+        "pony serve SQLite session store must open in sparse lazy mode"
     );
     assert!(
         store.loaded_session_ids().is_empty(),
-        "ponycli serve must not eagerly load session contents at startup"
+        "pony serve must not eagerly load session contents at startup"
     );
     assert!(
         store.ask_store().is_some(),
-        "ponycli serve SQLite session store must attach a durable ask_store"
+        "pony serve SQLite session store must attach a durable ask_store"
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }

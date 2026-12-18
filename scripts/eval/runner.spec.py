@@ -413,7 +413,7 @@ def main():
 
     try:
         with tempfile.TemporaryDirectory(prefix="pony-eval-spec-") as tmpdir:
-            agent_py = os.path.join(tmpdir, "mock_ponycli.py")
+            agent_py = os.path.join(tmpdir, "mock_pony.py")
             with open(agent_py, "w", encoding="utf-8") as fh:
                 fh.write(MOCK_AGENT_SCRIPT)
             os.chmod(agent_py, 0o755)

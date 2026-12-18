@@ -16,5 +16,5 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    pony_tui::run_main();
+    std::process::exit(pony_tui::run_main());
 }

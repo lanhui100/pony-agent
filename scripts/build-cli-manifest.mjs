@@ -24,11 +24,12 @@ import {
   CLI_MANIFEST_ASSET,
   CLI_MANIFEST_SCHEMA,
   PUBLISHED_PLATFORM_IDS,
-  REQUIRED_PLATFORM,
+  REQUIRED_PLATFORMS,
   assetNameFor,
 } from "./cli-platforms.mjs";
 
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+const STRICT_VERSION = /^\d+\.\d+\.\d+$/;
 
 /** 流式 sha256（制品是 30MB 级二进制，禁止整文件进内存）。 */
 export function sha256File(filePath) {
@@ -49,15 +50,23 @@ export function sidecarContent(assetName, sha256Hex) {
 /**
  * 纯装配：把每平台制品条目装配成清单对象。任何不合契约的输入都 throw（fail-closed）。
  * `entries` = `[{ platform, asset, sha256, size }]`。
+ * `requirePlatform` 缺省/数组 → 要求每个列出平台都在场；`null` → 关闭必需检查；
+ * 字符串为历史兼容（等价于单项数组）。
  */
 export function buildCliManifest({
   version,
   generatedAt,
   entries,
-  requirePlatform = REQUIRED_PLATFORM,
+  requirePlatform = REQUIRED_PLATFORMS,
 }) {
-  if (!parseCliVersion(version)) {
-    throw new Error(`core 版本非法：${JSON.stringify(version)}（清单 version 必须是 X.Y.Z）`);
+  if (
+    typeof version !== "string" ||
+    !STRICT_VERSION.test(version) ||
+    !parseCliVersion(version)
+  ) {
+    throw new Error(
+      `core 版本非法：${JSON.stringify(version)}（清单 version 必须是严格 X.Y.Z，不接受 v 前缀或尾空格）`
+    );
   }
   if (!RFC3339.test(String(generatedAt))) {
     throw new Error(`generated_at 非 RFC3339 UTC：${JSON.stringify(generatedAt)}`);
@@ -90,10 +99,18 @@ export function buildCliManifest({
     platforms.set(platform, { asset, sha256, size });
   }
 
-  if (requirePlatform && !platforms.has(requirePlatform)) {
-    throw new Error(
-      `必需平台 ${requirePlatform} 本轮无制品 —— 发布不得只带边缘平台（客户端发现会落到更旧 release）`
-    );
+  const requiredPlatforms =
+    requirePlatform == null
+      ? []
+      : Array.isArray(requirePlatform)
+        ? requirePlatform
+        : [requirePlatform];
+  for (const platform of requiredPlatforms) {
+    if (!platforms.has(platform)) {
+      throw new Error(
+        `必需平台 ${platform} 本轮无制品 —— 发布不得只带边缘平台（客户端发现会落到更旧 release）`
+      );
+    }
   }
 
   const sorted = {};
@@ -122,7 +139,7 @@ export async function collectArtifactEntries(dir, version) {
     if (!platform) {
       if (name.startsWith("pony-tui_")) {
         throw new Error(
-          `制品目录里有未登记的资产 ${name}：期望名 pony-tui_${version}_<平台>，` +
+          `制品目录里有未登记的资产 ${name}：期望名 pony-tui_${version}_<平台>（windows-x86_64 带 .exe 后缀），` +
             `平台 ∈ ${PUBLISHED_PLATFORM_IDS.join(" / ")}`
         );
       }
@@ -141,7 +158,13 @@ export async function collectArtifactEntries(dir, version) {
 }
 
 function parseArgs(argv) {
-  const options = { version: null, dir: null, out: null, generatedAt: null, require: REQUIRED_PLATFORM };
+  const options = {
+    version: null,
+    dir: null,
+    out: null,
+    generatedAt: null,
+    require: REQUIRED_PLATFORMS,
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     if (flag === "--version") options.version = argv[++index];
@@ -163,6 +186,7 @@ function usage() {
     "用法：node scripts/build-cli-manifest.mjs --version <core 版本> --dir <制品目录> --out <清单路径>",
     "  [--generated-at <RFC3339 UTC>] [--no-required]",
     `  发布矩阵真值源：scripts/cli-platforms.mjs（当前 ${PUBLISHED_PLATFORM_IDS.join(" / ")}）`,
+    `  必需平台（默认全部要求）：${REQUIRED_PLATFORMS.join(" / ")}（--no-required 关闭）`,
   ].join("\n");
 }
 

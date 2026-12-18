@@ -21,7 +21,7 @@ use super::{
 /// `~/.config/ponyllm/ponyllm.toml` 的 `api_key = "..."`。
 ///
 /// 为什么是单源：TUI（`build_control_plane`）与 CLI（`CliArgs::default`）此前各写一份
-/// 逐字相同的实现，两条链一旦漂移，同机同配置下 `pony` 与 `ponycli` 会拿不同的 key
+/// 逐字相同的实现，两条链一旦漂移，同机同配置下 TUI 与 CLI 会拿不同的 key
 /// （一个 401 一个 200），而没有任何测试会红。
 ///
 /// 语义边界：**只读**遗留 toml，不写回、不做迁移（迁移属配置面决策，须单独立项）；

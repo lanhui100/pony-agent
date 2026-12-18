@@ -130,7 +130,7 @@ make_metrics "$FX/metrics-other-arm.json" "0.1.158" "completed" "success" "other
 HEAD_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 cat > "$FX/state.json" <<JSON
 {"schema":1,"current":{"dimension":6,"round":"r1-dim6","phase":"verify","corpus_hash_frozen":false,
- "assertion_hashes":{},"write_scope":["crates/pony-agent-core/src/bin/cli.rs"],
+ "assertion_hashes":{},"write_scope":["crates/pony-tui/src/main.rs"],
  "baseline_commit":"$HEAD_SHA","candidate_commit":"$HEAD_SHA"},
  "lease":{"session_id":"selftest","expires_unix":9999999999}}
 JSON
@@ -264,8 +264,8 @@ say "== replay 参数与不可变性"
 expect 2 "缺 --commit" bash "$HERE/replay.sh" --arm base
 expect 3 "提交不存在" bash "$HERE/replay.sh" --arm base --commit deadbeef
 expect 2 "会话数 <3 被拒" bash "$HERE/replay.sh" --arm base --commit HEAD --sessions 2
-expect 3 "ponycli 缺失" \
-  bash "$HERE/replay.sh" --arm base --commit HEAD --bin /tmp/definitely-not-ponycli
+expect 3 "pony 缺失" \
+  bash "$HERE/replay.sh" --arm base --commit HEAD --bin /tmp/definitely-not-pony
 
 say "== fetch 的 UNKNOWN"
 mkdir -p "$FX/fetch-arm"

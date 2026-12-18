@@ -45,32 +45,41 @@ pub fn memory_only_session_store() -> SessionStore {
     SessionStore::memory_only()
 }
 
-/// 解析 `ponycli` 可执行文件路径（供跨 crate 集成测试复用，避免 `env!("CARGO_BIN_EXE_ponycli")` 编译期绑定）。
+/// 解析 `pony` 可执行文件路径（供跨 crate 集成测试复用，避免编译期绑定单一 crate 的 bin 环境变量）。
 ///
-/// 优先读取 `CARGO_BIN_EXE_ponycli`；其次检查当前测试二进制同级 target profile 目录；
-/// 若尚未构建则按当前 `target-dir` 触发一次 `cargo build -p pony-cli --bin ponycli`。
-pub fn ponycli_bin() -> PathBuf {
+/// 解析顺序：优先 `PONY_BIN` 环境变量 → 当前 target 目录的 `{debug,release}/pony[.exe]` →
+/// 若尚未构建则按当前 `target-dir` 触发一次 `cargo build -p pony-tui --bin pony` 后定位。
+/// 不复制、不硬链接。
+pub fn pony_bin() -> PathBuf {
     static BIN_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BIN_PATH
         .get_or_init(|| {
-            if let Some(explicit) = std::env::var_os("CARGO_BIN_EXE_ponycli") {
+            if let Some(explicit) = std::env::var_os("PONY_BIN") {
                 let p = PathBuf::from(explicit);
                 if p.exists() {
                     return p;
                 }
             }
-            let exe_name = if cfg!(windows) { "ponycli.exe" } else { "ponycli" };
+            let exe_name = if cfg!(windows) { "pony.exe" } else { "pony" };
             let current = std::env::current_exe().expect("resolve current_exe");
             // current_exe: <target-dir>/<profile>/deps/<test-bin>
             let profile_dir = current
                 .parent()
                 .and_then(|p| p.parent())
                 .expect("resolve target profile dir");
-            let candidate = profile_dir.join(exe_name);
-            if candidate.exists() {
-                return candidate;
-            }
             let target_dir = profile_dir.parent().expect("resolve target dir");
+            let mut candidates = vec![profile_dir.join(exe_name)];
+            for profile in ["debug", "release"] {
+                let candidate = target_dir.join(profile).join(exe_name);
+                if !candidates.contains(&candidate) {
+                    candidates.push(candidate);
+                }
+            }
+            for candidate in &candidates {
+                if candidate.exists() {
+                    return candidate.clone();
+                }
+            }
             let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
                 .and_then(|p| p.parent())
@@ -80,23 +89,24 @@ pub fn ponycli_bin() -> PathBuf {
                 .current_dir(workspace_root)
                 .arg("build")
                 .arg("--manifest-path")
-                .arg(workspace_root.join("crates/pony-cli/Cargo.toml"))
+                .arg(workspace_root.join("crates/pony-tui/Cargo.toml"))
                 .arg("--target-dir")
                 .arg(target_dir)
                 .arg("--bin")
-                .arg("ponycli")
+                .arg("pony")
                 .status()
-                .expect("spawn cargo build -p pony-cli --bin ponycli");
-            assert!(
-                status.success(),
-                "构建 ponycli 失败（status={status:?}）"
-            );
-            assert!(
-                candidate.exists(),
-                "构建后仍未找到 ponycli 二进制: {}",
-                candidate.display()
-            );
-            candidate
+                .expect("spawn cargo build -p pony-tui --bin pony");
+            assert!(status.success(), "构建 pony 失败（status={status:?}）");
+            candidates
+                .iter()
+                .find(|candidate| candidate.exists())
+                .cloned()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "构建后仍未找到 pony 二进制（target-dir={}）",
+                        target_dir.display()
+                    )
+                })
         })
         .clone()
 }

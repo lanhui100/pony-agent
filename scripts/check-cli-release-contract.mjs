@@ -21,6 +21,7 @@ import {
   evaluateReleaseContract,
   parseClientManifestAssetConstant,
   parseClientPlatformVocabulary,
+  parseWorkflowMatrix,
   parseWorkflowPlatformIds,
 } from "./cli-platforms.mjs";
 
@@ -35,6 +36,7 @@ export function checkCliReleaseContract(repoRoot = REPO_ROOT) {
   const verdict = evaluateReleaseContract({
     clientVocabulary: parseClientPlatformVocabulary(updaterSource),
     workflowPlatformIds: parseWorkflowPlatformIds(workflowText),
+    workflowMatrixEntries: parseWorkflowMatrix(workflowText),
     assetConstant: parseClientManifestAssetConstant(updaterSource),
   });
   const problems = [...verdict.problems];

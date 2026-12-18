@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 mimalloc = { version = "0.1", default-features = false }
 pony-agent-core = { path = "../pony-agent-core" }
+pony-cli = { path = "../pony-cli" }
 tracing = "0.1"
 ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
 crossterm = { version = "0.28", features = ["event-stream"] }

@@ -19,7 +19,7 @@
 //! ## 谁在用
 //!
 //! - TUI `/models` 面板的 `w`（`crates/pony-tui/src/tui/model_window_editor.rs`）；
-//! - CLI `ponycli models list` / `ponycli models set-window`（`crates/pony-cli/src/lib.rs`）。
+//! - CLI `pony models list` / `pony models set-window`（`crates/pony-cli/src/lib.rs`）。
 //!
 //! 两个入口共用 [`parse_context_window_input`] / [`format_context_window`]，口径与桌面端
 //! `ProviderConfigPage.vue` 的 `formatTokenUnit` 一致（十进制 1000 / 1_000_000）。

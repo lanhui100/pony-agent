@@ -287,15 +287,15 @@ async fn p2_b_acp_server_resolve_session_store_is_lazy_with_durable_ask_store() 
     let store = pony_cli::acp_server::resolve_session_store(Some(&tmp));
     assert!(
         store.is_sparse(),
-        "ponycli acp-server SQLite session store must open in sparse lazy mode"
+        "pony acp-server SQLite session store must open in sparse lazy mode"
     );
     assert!(
         store.loaded_session_ids().is_empty(),
-        "ponycli acp-server must not eagerly load session contents at startup"
+        "pony acp-server must not eagerly load session contents at startup"
     );
     assert!(
         store.ask_store().is_some(),
-        "ponycli acp-server SQLite session store must attach a durable ask_store"
+        "pony acp-server SQLite session store must attach a durable ask_store"
     );
 
     let runtime = AgentRuntimeBuilder::new().session_store(store).build();

@@ -774,7 +774,7 @@ static BASELINE_PERSISTENCE_DISABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// 禁用进程级 `session_baselines`（`baseline-*.json` / `header-*.json`）落盘，
-/// 供 `ponycli --no-persist` 零会话磁盘增长路径调用。
+/// 供 `pony --no-persist` 零会话磁盘增长路径调用。
 pub fn disable_baseline_persistence() {
     BASELINE_PERSISTENCE_DISABLED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
