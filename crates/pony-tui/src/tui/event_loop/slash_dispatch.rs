@@ -11,7 +11,8 @@ use crate::tui::{
     TuiTurnSink, TuiTurnSinkGuard, UiEvent, apply_archive_plan, apply_harness_mode_switch, apply_plan_mode_switch,
     apply_queue_feedback, archive_command_arg, build_turn_input, close_pending_request_overlay,
     first_round_stop_reason, gateway_display, goal_command, handle_approve_command, input_is_alias,
-    install_tui_phase_observer, install_tui_retry_observer, is_agent_roster_command,
+    install_tui_phase_observer_for_session, install_tui_retry_observer_for_session,
+    is_agent_roster_command,
     match_command_token, model_items_for_provider, new_session_id, now_epoch_ms,
     open_or_toggle_task_center_tab, return_to_main_session, panic_payload_message, parse_command_input,
     mode_command_arg, perform_update_check, persist_tui_preferences, plan_command_arg, projection, protocol_label,
@@ -102,7 +103,7 @@ if !input.is_empty() {
         &ctx.control_plane,
         &ctx.tx,
         &ctx.goal_round_cancel,
-        &ctx.current_turn_id,
+        &ctx.current_turn_ids,
         &ctx.goal_round_loop_lease,
         &ctx.inflight_turns,
         &ctx.turn_loop_in_flight,
@@ -367,32 +368,11 @@ if !input.is_empty() {
     // 正常路径已在上面的裁决面把流式期 Enter 分流（Forward 只可能是
     // 面板/只读命令，它们在下方分支各自 continue），这里兜住任何漏网路径：
     // 退回「排队」而不是撕裂会话历史。
-    if ctx.state.is_streaming {
-        if push_queued_message(
-            &mut ctx.state.queued_user_messages,
-            &input,
-        ) {
-            ctx.state.set_status_notice(format!(
-                "已排队 {} 条 · 本轮结束后自动发送",
-                ctx.state.queued_count()
-            ));
-        } else {
-            ctx.state.set_status_notice(
-                "本轮仍在进行中 · 该消息未排队，请稍后重试",
-            );
-        }
-        ctx.dirty = true;
+    if enqueue_if_streaming(ctx, &input) {
         return KeyFlow::ContinueLoop;
     }
 
-    // P1-3：当前停留在后台运行/待审批的子智能体会话详情页时，禁止提交普通文本，避免与后台子智能体并发写同一会话。
-    if crate::tui::runtime_bridge::active_sub_session_is_background_running(&ctx.state) {
-        ctx.state.set_input(&input);
-        ctx.state
-            .set_status_notice("该子智能体正在后台运行中，暂不可发送新消息");
-        ctx.queue_dispatch_deadline = None;
-        ctx.queue_dispatch_payload = None;
-        ctx.dirty = true;
+    if block_enter_in_running_sub_session(ctx, &input) {
         return KeyFlow::ContinueLoop;
     }
 
@@ -550,12 +530,17 @@ if !input.is_empty() {
         turn_id: turn_id_str.clone(),
         user_message: input.clone(),
     });
-    let sink = Arc::new(TuiTurnSink::new(ctx.tx.clone()));
+    let active_sid = ctx.state.session_id.clone();
+    let sink = Arc::new(TuiTurnSink::for_session(ctx.tx.clone(), active_sid.clone()));
     let turn_sink_guard =
         TuiTurnSinkGuard::new(&ctx.control_plane, &turn_id_str, Arc::clone(&sink));
     let turn_control_plane = Arc::clone(&ctx.control_plane);
     // 先注册 sink，再向事件循环发布当前 turn id，闭合停止请求的时序窗口。
-    *ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(turn_id_str.clone());
+    let current_turn_guard = crate::tui::runtime_bridge::CurrentTurnIdGuard::new(
+        &ctx.current_turn_ids,
+        &active_sid,
+        turn_id_str.clone(),
+    );
     // wave-60 §C9：新一轮开始必须**清掉上一轮遗留的 stopping 态**，
     // 否则新轮会误显「正在停止…」并拦掉 Esc/Ctrl+C（旧轮终态早已收口）。
     ctx.state.stopping_turn_id = None;
@@ -574,7 +559,7 @@ if !input.is_empty() {
     // 契约 F-G：把取消令牌与 ctx.current_turn_id 句柄带进轮次线程，
     // 使 Esc 能取消「下一轮」并把 stop_turn 打到**当前**轮。
     let cancel_for_rounds = ctx.goal_round_cancel.clone();
-    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_id);
+    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_ids);
     // PA-171 C1-T2：单循环所有权租约（同一时刻只允许一个续轮循环）。
     let lease_for_rounds = Arc::clone(&ctx.goal_round_loop_lease);
 
@@ -587,27 +572,33 @@ if !input.is_empty() {
     // `catch_unwind` 内执行，panic 时补发 `StreamFailed` 终态，
     // 杜绝 `is_streaming` 永真导致输入/排队派发永久失效。
     let tx_turn = ctx.tx.clone();
+    let sid_for_thread = active_sid;
     let turn_thread = std::thread::spawn(move || {
-      // 2026-11-14：本线程就是 provider 调用所在线程（库内同步执行），
-      // 故在此安装重试观察者 ⇒ 真实重试进度直达状态行。守卫随线程体
-      // drop，摘除观察者，不给后续线程留悬挂回调。
-      let _retry_observer = install_tui_retry_observer(tx_turn.clone());
-      // B198：阶段观察者与重试观察者成对安装（同一轮次线程）。
-      let _phase_observer = install_tui_phase_observer(tx_turn.clone());
+      let _retry_observer = install_tui_retry_observer_for_session(
+          tx_turn.clone(),
+          Some(sid_for_thread.clone()),
+      );
+      let _phase_observer = install_tui_phase_observer_for_session(
+          tx_turn.clone(),
+          Some(sid_for_thread.clone()),
+      );
       // 会话缺失的可见上报需要 sender；克隆一份，避免内层 move 闭包
       // 抢走 outer 的 `tx_turn`（panic 兜底还要用它）。
       let tx_session_fail = tx_turn.clone();
+      let sid_for_session_fail = sid_for_thread.clone();
       let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         let _guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
         // 首轮 guard 在主事件分支创建并 move 到这里；本轮调用返回即回收，
         // 不得跨 goal 续轮驻留。
         let initial_turn_sink_guard = turn_sink_guard;
+        let _initial_current_turn_guard = current_turn_guard;
         // PA-172 §8 B3：**先**解析本线程所属会话，再 enter 在飞守卫
         //（旧实现 enter 在 session_id 计算之前 ⇒ 守卫不知道自己在哪个会话）。
         let session_id = match require_turn_session_id(&turn_input) {
             Ok(session_id) => session_id,
             Err(reason) => {
-                let _ = tx_session_fail.send(UiEvent::StreamFailed(reason));
+                let _ = tx_session_fail
+                    .send(UiEvent::for_session(sid_for_session_fail, UiEvent::StreamFailed(reason)));
                 return;
             }
         };
@@ -677,10 +668,13 @@ if !input.is_empty() {
       }));
       if let Err(payload) = outcome {
           // panic 也是「终态」：必须让事件循环退出流式态（C11）。
-          let _ = tx_turn.send(UiEvent::StreamFailed(format!(
-              "轮次线程 panic: {}",
-              panic_payload_message(payload.as_ref())
-          )));
+          let _ = tx_turn.send(UiEvent::for_session(
+              sid_for_thread,
+              UiEvent::StreamFailed(format!(
+                  "轮次线程 panic: {}",
+                  panic_payload_message(payload.as_ref())
+              )),
+          ));
       }
     });
     // MutexGuard 必须在 turn_thread 移入前释放：临时量绑定后显式 drop。
@@ -761,4 +755,45 @@ fn handle_drawer_or_main_slash_command(
         return true;
     }
     false
+}
+
+/// 后台运行/待审批子智能体视口下拦截普通提交；若存在跨会话排队载荷则回队到来源会话。
+fn block_enter_in_running_sub_session(ctx: &mut EventLoopCtx<'_>, input: &str) -> bool {
+    if !crate::tui::runtime_bridge::active_sub_session_is_background_running(&ctx.state) {
+        return false;
+    }
+    if let Some((origin_sid, payload)) = ctx.queue_dispatch_payload.take() {
+        if origin_sid == ctx.state.session_id {
+            ctx.state.set_input(input);
+        } else {
+            super::requeue_for_session(&mut ctx.state, &origin_sid, payload);
+        }
+    } else {
+        ctx.state.set_input(input);
+    }
+    ctx.state
+        .set_status_notice("该子智能体正在后台运行中，暂不可发送新消息");
+    ctx.queue_dispatch_deadline = None;
+    ctx.dirty = true;
+    true
+}
+
+/// C2 兜底闸：流式期将漏网普通提交转入排队，不并发 spawn 第二个 turn。
+fn enqueue_if_streaming(ctx: &mut EventLoopCtx<'_>, input: &str) -> bool {
+    if !ctx.state.is_streaming {
+        return false;
+    }
+    if push_queued_message(&mut ctx.state.queued_user_messages, input) {
+        ctx.state.set_status_notice(format!(
+            "已排队 {} 条 · 本轮结束后自动发送",
+            ctx.state.queued_count()
+        ));
+    } else {
+        ctx.state
+            .set_status_notice("本轮仍在进行中 · 该消息未排队，请稍后重试");
+    }
+    ctx.queue_dispatch_payload = None;
+    ctx.queue_dispatch_deadline = None;
+    ctx.dirty = true;
+    true
 }

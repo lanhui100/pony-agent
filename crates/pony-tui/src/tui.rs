@@ -233,6 +233,12 @@ mod task_center;
 #[path = "tui/session_history.rs"]
 mod session_history;
 pub(crate) use self::session_history::SessionHistorySnapshot;
+#[path = "tui/session_live_view.rs"]
+mod session_live_view;
+pub use self::session_live_view::{
+    BackgroundTurnLifecycle, LiveViewOrigin, MAX_CACHED_SESSION_LIVE_VIEWS, SessionLiveView,
+    prune_inactive_live_views,
+};
 #[path = "tui/permission_panel.rs"]
 mod permission_panel;
 // 这些再导出服务于「测试以 `#[path] mod tui;` 内联本文件」的多个测试二进制：

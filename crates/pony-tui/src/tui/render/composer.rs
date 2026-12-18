@@ -469,7 +469,12 @@ pub(crate) fn render_input(f: &mut Frame<'_>, area: Rect, state: &mut TuiState) 
         if idx == active_line {
             if state.input_buffer.is_empty() {
                 // 块光标压在占位符首字上：光标与正文同列，一敲键不左跳。
-                let placeholder = truncate_width("写下任务，或输入 / 查看命令", text_width);
+                let placeholder_raw = if crate::tui::runtime_bridge::active_sub_session_is_background_running(state) {
+                    "子智能体后台运行中（实时视图）"
+                } else {
+                    "写下任务，或输入 / 查看命令"
+                };
+                let placeholder = truncate_width(placeholder_raw, text_width);
                 let mut ph = placeholder.chars();
                 if let Some(first) = ph.next() {
                     spans.push(Span::styled(

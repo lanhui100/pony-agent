@@ -34,19 +34,25 @@ pub(crate) use self::session_ops::{
     enter_selected_agent_session, enter_teammate_session, highlighted_session_id, hydrate_goal_state,
     hydrate_state_from_session, kill_selected_job, open_or_toggle_task_center_tab,
     plan_command_arg, refresh_session_selector, return_to_main_session,
-    reveal_task_center_selection, sub_session_switch_blocked, switch_session_scope,
+    reveal_task_center_selection, sub_session_notice, sub_session_switch_blocked, switch_session_scope,
     switch_sub_session, task_center_tab_is_agents, task_center_tab_is_jobs,
     toggle_archived_session, workspace_display_label,
 };
 pub use self::turn_sink::{
-    DeltaUiPayload, DynamicProviderResolver, TurnLoopInFlightRegistry, approve_pending_plan,
-    build_turn_input, resolve_active_provider_id, resolve_resumed_workspace_binding,
-    stream_delta_ui_payload, stream_usage_event,
+    CurrentTurnIdRegistry, DeltaUiPayload, DynamicProviderResolver, TurnLoopInFlightRegistry,
+    approve_pending_plan, build_turn_input, resolve_active_provider_id,
+    resolve_resumed_workspace_binding, stream_delta_ui_payload, stream_usage_event,
 };
 pub(crate) use self::turn_sink::{
-    TuiTurnSink, TuiTurnSinkGuard, TurnLoopInFlightGuard, handle_approve_command,
-    install_tui_phase_observer, install_tui_retry_observer, panic_payload_message,
-    require_turn_session_id,
+    CurrentTurnIdGuard, TuiTurnSink, TuiTurnSinkGuard, TurnLoopInFlightGuard,
+    get_current_turn_id, handle_approve_command, install_tui_phase_observer_for_session,
+    install_tui_retry_observer_for_session, panic_payload_message,
+    register_tui_subagent_event_observer, require_turn_session_id, take_all_current_turn_ids,
+    take_current_turn_id,
+};
+#[cfg(test)]
+pub(crate) use self::turn_sink::{
+    clear_current_turn_id_if_matches, install_tui_retry_observer, set_current_turn_id,
 };
 
 #[cfg(test)]
@@ -58,4 +64,4 @@ pub(crate) use self::control_requests::{
 };
 
 #[cfg(test)]
-pub(crate) use self::session_ops::{enter_sub_session_at, sub_session_notice};
+pub(crate) use self::session_ops::enter_sub_session_at;

@@ -312,6 +312,22 @@ pub fn clear_subagent_event_observer() {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
+/// 仅当当前槽内观察者与 `observer` 指向同一对象时才清空（防止旧守卫 drop 误清后注册的观察者）。
+pub fn clear_subagent_event_observer_if_same(observer: &SubagentEventObserver) -> bool {
+    let mut guard = SUBAGENT_EVENT_OBSERVER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if guard
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, observer))
+    {
+        *guard = None;
+        true
+    } else {
+        false
+    }
+}
+
 /// 把一条子代理事件原样转发给当前观察者（契约 C2 的唯一出口）。
 ///
 /// 未注册观察者 ⇒ 静默返回（不得 panic、不得伪造事件）；转发在锁外执行。

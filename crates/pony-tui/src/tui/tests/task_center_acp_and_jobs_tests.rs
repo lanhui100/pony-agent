@@ -1876,7 +1876,7 @@ fn enter_sub_session_notice_return_to_main_and_current_session_short_circuit() {
             session_id: tm_id.clone(),
         },
     ];
-    enter_sub_session_at(&mut state, &control_plane, &candidates, 0, &goal_cancel);
+    enter_sub_session_at(&mut state, &control_plane, &candidates, 0, &goal_cancel, &in_flight);
     assert_eq!(state.session_id, sub_id);
     assert_eq!(state.return_session_id.as_deref(), Some(main_id.as_str()));
     assert!(
@@ -1917,7 +1917,7 @@ fn enter_sub_session_notice_return_to_main_and_current_session_short_circuit() {
     assert_eq!(state.status_text, "已在当前会话");
 
     // 4. 切换到 teammate：文案应为队友且 return_session_id 仍指向最初主会话
-    enter_sub_session_at(&mut state, &control_plane, &candidates, 1, &goal_cancel);
+    enter_sub_session_at(&mut state, &control_plane, &candidates, 1, &goal_cancel, &in_flight);
     assert_eq!(state.session_id, tm_id);
     assert_eq!(state.return_session_id.as_deref(), Some(main_id.as_str()));
     assert!(
@@ -1952,20 +1952,17 @@ fn enter_sub_session_notice_return_to_main_and_current_session_short_circuit() {
     assert_eq!(parse_command_input("/main"), Some("/main"));
     assert!(input_is_alias("/BACK", "/back"));
     assert_eq!(unknown_slash_command("/back"), None);
-    assert!(is_session_mutating_command("/main"));
-    assert!(is_session_mutating_command("/back"));
+    assert!(!is_session_mutating_command("/main"));
+    assert!(!is_session_mutating_command("/back"));
 }
 
 
 
 #[test]
-fn streaming_enter_subagent_is_blocked_with_notice_and_keeps_drawer_open() {
+fn streaming_enter_subagent_switches_non_destructively_and_stashes_main_stream() {
     let main_id = format!("main-stream-p3-{}", uuid::Uuid::new_v4());
     let sub_id = format!("subagent-stream-p3-{}", uuid::Uuid::new_v4());
     let mut store = pony_test_support::memory_only_session_store();
-    store
-        .append_turn_fallible(Some(&main_id), "主任务", "主回复", None, Vec::new())
-        .expect("预置主会话");
     store
         .append_turn_fallible(Some(&sub_id), "排查抽屉 bug", "已定位", None, Vec::new())
         .expect("预置子智能体会话");
@@ -1975,10 +1972,15 @@ fn streaming_enter_subagent_is_blocked_with_notice_and_keeps_drawer_open() {
     let control_plane = HostControlPlaneBuilder::new().runtime(runtime).build();
     let goal_cancel = GoalRoundCancelToken::new();
     let in_flight = TurnLoopInFlightRegistry::default();
+    in_flight.lock().unwrap().insert(main_id.clone());
 
     let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
     state.session_id = main_id.clone();
     state.is_streaming = true;
+    state.turn_in_flight = true;
+    state.turn_lifecycle = crate::tui::BackgroundTurnLifecycle::Streaming;
+    state.append_assistant_chunk("主会话实时输出中");
+    state.queued_user_messages.push("主会话排队消息".to_string());
     state.subagent_runs = vec![SubagentViewRow {
         session_id: sub_id.clone(),
         description: "排查抽屉".to_string(),
@@ -1988,43 +1990,58 @@ fn streaming_enter_subagent_is_blocked_with_notice_and_keeps_drawer_open() {
         error: None,
         model: None,
     }];
+    // 预置子智能体在后台已累积的实时流式进展
+    let mut sub_live = crate::tui::SessionLiveView::default();
+    sub_live.apply_background_event(&crate::tui::UiEvent::TurnStarted);
+    sub_live.apply_background_event(&crate::tui::UiEvent::StreamToolCall("Read src/tui.rs".into()));
+    sub_live.apply_background_event(&crate::tui::UiEvent::StreamDelta("子智能体实时进展".into()));
+    state.session_live_views.insert(sub_id.clone(), sub_live);
 
-    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
-
-    // 与 `Ctrl+←/→` 同一口径：本轮在飞时不切会话（流式事件不带会话身份，切走会串流），
-    // 只给可读提示并保持抽屉打开；不再退化成只读预览面板。
-    assert_eq!(state.session_id, main_id, "流式期不得切走当前会话");
-    assert!(state.task_center.is_some(), "被拦截时抽屉应保持打开");
-    assert_eq!(state.mode, InteractionMode::Normal, "不得进入任何覆盖层");
-    assert!(
-        state.status_text.contains("本轮进行中"),
-        "应给出与 Ctrl+←/→ 一致的拦截提示：{}",
-        state.status_text
-    );
-    // 流式期 `status_notice` 被 P-5 抑制，拦截提示必须通过底栏每帧通道真正上屏，不得静默吞掉。
-    let rendered_bar: String = status_bar::status_line(&state, 120)
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
-    assert!(
-        rendered_bar.contains("本轮进行中"),
-        "流式期拦截提示必须在底栏可见，而非被静默抑制：{rendered_bar}"
-    );
+    // 流式期 Agents 页签底部应提示可直接进入实时视图
     let drawer_lines = task_center::content_lines(&state);
     assert!(
         drawer_lines
             .iter()
             .any(|(line, _)| line.contains(task_center::AGENTS_STREAMING_HINT)),
-        "流式期 Agents 页签底部应提示暂不可切换会话：{drawer_lines:?}"
+        "流式期 Agents 页签底部应提示可进入实时视图：{drawer_lines:?}"
+    );
+
+    enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
+
+    assert_eq!(state.session_id, sub_id, "流式期应无损切入子智能体实时视图");
+    assert_eq!(
+        state.return_session_id.as_deref(),
+        Some(main_id.as_str()),
+        "切入子会话必须保留主会话返回目标"
+    );
+    assert!(state.task_center.is_none(), "切换成功后抽屉应自动关闭");
+    assert!(!goal_cancel.is_cancelled_for(&main_id), "切入子会话不得取消主会话 goal 续轮");
+    assert!(state.is_streaming, "子智能体实时流式态应无损还原");
+    assert!(
+        state.messages.iter().any(|m| m.content.contains("子智能体实时进展")),
+        "应直接展示子智能体后台累积的实时消息：{:?}",
+        state.messages
+    );
+    let stashed_main = state
+        .session_live_views
+        .get(&main_id)
+        .expect("主会话实时态应被换出到 session_live_views");
+    assert!(stashed_main.is_streaming, "主会话流式标志应完整保留");
+    assert_eq!(
+        stashed_main.queued_user_messages,
+        vec!["主会话排队消息".to_string()],
+        "主会话排队消息不得丢失"
+    );
+    assert!(
+        stashed_main.messages.iter().any(|m| m.content.contains("主会话实时输出中")),
+        "主会话未落盘正文不得丢失"
     );
 }
 
 #[test]
-fn streaming_return_to_main_is_blocked_with_notice_and_keeps_return_target() {
+fn streaming_return_to_main_restores_stashed_main_stream_and_stashes_subagent() {
     let main_id = format!("main-return-p3-{}", uuid::Uuid::new_v4());
     let sub_id = format!("subagent-return-p3-{}", uuid::Uuid::new_v4());
-    // 主会话必须真实可加载：否则「主会话不可加载」分支也会拦住切换，用例就失去了判别力。
     let mut store = pony_test_support::memory_only_session_store();
     store
         .append_turn_fallible(Some(&main_id), "主任务", "主回复", None, Vec::new())
@@ -2038,11 +2055,14 @@ fn streaming_return_to_main_is_blocked_with_notice_and_keeps_return_target() {
     let control_plane = HostControlPlaneBuilder::new().runtime(runtime).build();
     let goal_cancel = GoalRoundCancelToken::new();
     let in_flight = TurnLoopInFlightRegistry::default();
+    in_flight.lock().unwrap().insert(main_id.clone());
 
     let mut state = drawer_state_on(task_center::TaskCenterTab::Agents);
     state.session_id = sub_id.clone();
     state.return_session_id = Some(main_id.clone());
     state.is_streaming = true;
+    state.turn_lifecycle = crate::tui::BackgroundTurnLifecycle::Streaming;
+    state.append_assistant_chunk("子会话流式内容");
     state.subagent_runs = vec![SubagentViewRow {
         session_id: sub_id.clone(),
         description: "排查抽屉".to_string(),
@@ -2052,35 +2072,82 @@ fn streaming_return_to_main_is_blocked_with_notice_and_keeps_return_target() {
         error: None,
         model: None,
     }];
+    // 主会话在后台继续流式推进
+    let mut main_live = crate::tui::SessionLiveView::default();
+    main_live.apply_background_event(&crate::tui::UiEvent::TurnStarted);
+    main_live.apply_background_event(&crate::tui::UiEvent::StreamDelta("主会话后台增量".into()));
+    state.session_live_views.insert(main_id.clone(), main_live);
     state.task_center.as_mut().expect("抽屉已打开").selected_index = 0;
 
     enter_selected_agent_session(&mut state, &control_plane, &goal_cancel, &in_flight);
 
-    // ReturnToMain 与 Teammate/Subagent 同一口径：本轮在飞时被 `sub_session_switch_blocked` 拦下。
-    // 主会话可加载 + 返回目标齐备 ⇒ 若守卫缺失，这里必然真的切回 main，断言随即失败。
-    assert_eq!(state.session_id, sub_id, "流式期 ReturnToMain 不得切走子会话");
-    assert_eq!(
-        state.return_session_id.as_deref(),
-        Some(main_id.as_str()),
-        "被拦截时返回目标必须保留"
-    );
-    assert!(state.task_center.is_some(), "被拦截时抽屉应保持打开");
+    assert_eq!(state.session_id, main_id, "流式期 ReturnToMain 应无损切回主会话");
+    assert!(state.return_session_id.is_none(), "回到主会话后应清空返回目标");
+    assert!(state.sub_session.is_none(), "回到主会话后应清空子会话身份");
+    assert!(state.task_center.is_none(), "返回成功后抽屉应自动关闭");
+    assert!(state.is_streaming, "主会话流式态应无损恢复");
+    assert!(state.turn_in_flight, "主会话在飞标志应与注册表同步");
     assert!(
-        state.status_text.contains("本轮进行中"),
-        "应给出与 Ctrl+←/→ 一致的拦截提示：{}",
-        state.status_text
+        state.messages.iter().any(|m| m.content.contains("主会话后台增量")),
+        "主会话在后台期间收到的增量必须完整呈现：{:?}",
+        state.messages
     );
-    let rendered_bar: String = status_bar::status_line(&state, 120)
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
+    let stashed_sub = state
+        .session_live_views
+        .get(&sub_id)
+        .expect("子会话实时态应换出到后台缓冲");
+    assert!(stashed_sub.is_streaming);
     assert!(
-        rendered_bar.contains("本轮进行中"),
-        "流式期 ReturnToMain 拦截提示必须在底栏可见：{rendered_bar}"
+        stashed_sub.messages.iter().any(|m| m.content.contains("子会话流式内容")),
+        "子会话实时内容应保留在后台缓冲"
     );
 }
 
+#[test]
+fn unpersisted_running_subagent_with_live_buffer_enters_without_placeholder() {
+    let main_id = format!("main-live-unpersisted-{}", uuid::Uuid::new_v4());
+    let sub_id = format!("subagent-live-unpersisted-{}", uuid::Uuid::new_v4());
+    let store = pony_test_support::memory_only_session_store();
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(store)
+        .build();
+    let control_plane = HostControlPlaneBuilder::new().runtime(runtime).build();
+    let goal_cancel = GoalRoundCancelToken::new();
+    let in_flight = TurnLoopInFlightRegistry::default();
+
+    let mut state = TuiState::default();
+    state.session_id = main_id.clone();
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: sub_id.clone(),
+        description: "深度分析".to_string(),
+        status: pony_agent_core::agent::orchestration::SubagentRunStatus::Running,
+        started_at_ms: 0,
+        finished_at_ms: None,
+        error: None,
+        model: None,
+    }];
+    let mut sub_live = crate::tui::SessionLiveView::default();
+    sub_live.apply_background_event(&crate::tui::UiEvent::TurnStarted);
+    sub_live.apply_background_event(&crate::tui::UiEvent::StreamReasoning("思考根因".into()));
+    sub_live.apply_background_event(&crate::tui::UiEvent::StreamDelta("正在验证".into()));
+    state.session_live_views.insert(sub_id.clone(), sub_live);
+
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &control_plane,
+        &sub_id,
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert_eq!(state.session_id, sub_id);
+    assert!(
+        !state.sub_session.as_ref().expect("应有子会话上下文").showing_placeholder,
+        "已有实时事件缓冲的子智能体不应退回占位文案"
+    );
+    assert!(state.is_streaming);
+    assert!(state.messages.iter().any(|m| m.role == MessageRole::Thinking && m.content.contains("思考根因")));
+    assert!(state.messages.iter().any(|m| m.role == MessageRole::Assistant && m.content.contains("正在验证")));
+}
 
 #[test]
 fn list_row_marked_matches_list_row_width_and_text() {
@@ -2323,7 +2390,7 @@ fn pr252_adversarial_unpersisted_subsession_sync_return_and_running_guard() {
         },
     ];
 
-    // 1. 进入未落盘 Running 子会话：不显示 1/1 序号徽标，且禁止并发提交普通消息
+    // 1. 进入未落盘 Running 子会话：两个运行中子代理均进入可切换候选（1/2），且禁止并发提交普通消息
     assert!(crate::tui::runtime_bridge::enter_subagent_session(
         &mut state,
         &control_plane,
@@ -2331,7 +2398,10 @@ fn pr252_adversarial_unpersisted_subsession_sync_return_and_running_guard() {
         &goal_cancel,
         &in_flight,
     ));
-    assert_eq!(state.sub_session.as_ref().and_then(|s| s.position), None);
+    assert_eq!(
+        state.sub_session.as_ref().and_then(|s| s.position),
+        Some((1, 2))
+    );
     assert!(crate::tui::runtime_bridge::active_sub_session_is_background_running(&state));
 
     // 2. 运行态跃迁为 Failed 后，sync_active_sub_session_detail 自动原地刷新占位摘要且解除运行锁
@@ -2519,4 +2589,367 @@ fn pr252_r3_sync_detail_skips_when_turn_loop_in_flight_even_if_not_streaming() {
     ));
     assert!(state.messages.iter().any(|m| m.content.contains("落盘快照消息")));
     assert!(!state.sub_session.as_ref().is_some_and(|s| s.showing_placeholder));
+}
+
+
+#[test]
+fn current_turn_ids_registry_isolates_sessions_and_drains_all_on_exit() {
+    use crate::tui::runtime_bridge::{
+        CurrentTurnIdRegistry, get_current_turn_id, set_current_turn_id,
+        take_all_current_turn_ids, take_current_turn_id,
+    };
+
+    let registry: CurrentTurnIdRegistry =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    set_current_turn_id(&registry, "main-sess", "turn-main-1".to_string());
+    set_current_turn_id(&registry, "teammate-sess", "turn-tm-1".to_string());
+
+    // 在子会话视角查找/摘取不会影响主会话
+    assert_eq!(get_current_turn_id(&registry, "subagent-bg"), None);
+    assert_eq!(take_current_turn_id(&registry, "subagent-bg"), None);
+    assert_eq!(
+        get_current_turn_id(&registry, "main-sess").as_deref(),
+        Some("turn-main-1")
+    );
+
+    // 摘取 teammate 仅影响 teammate
+    assert_eq!(
+        take_current_turn_id(&registry, "teammate-sess").as_deref(),
+        Some("turn-tm-1")
+    );
+    assert_eq!(
+        get_current_turn_id(&registry, "main-sess").as_deref(),
+        Some("turn-main-1")
+    );
+
+    // 退出清理全部排空
+    set_current_turn_id(&registry, "teammate-sess", "turn-tm-2".to_string());
+    let mut drained = take_all_current_turn_ids(&registry);
+    drained.sort();
+    assert_eq!(drained, vec!["turn-main-1".to_string(), "turn-tm-2".to_string()]);
+    assert!(take_all_current_turn_ids(&registry).is_empty());
+}
+
+#[test]
+fn background_only_live_view_merges_with_persisted_turn_1_without_dropping_history() {
+    let main_id = format!("main-merge-{}", uuid::Uuid::new_v4());
+    let sub_id = format!("subagent-merge-{}", uuid::Uuid::new_v4());
+    let mut store = pony_test_support::memory_only_session_store();
+    store
+        .append_turn_fallible(Some(&sub_id), "第一轮问题", "第一轮回答", None, Vec::new())
+        .expect("预置子会话第一轮持久化历史");
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(store)
+        .build();
+    let control_plane = HostControlPlaneBuilder::new().runtime(runtime).build();
+    let goal_cancel = GoalRoundCancelToken::new();
+    let in_flight = TurnLoopInFlightRegistry::default();
+
+    let mut state = TuiState::default();
+    state.session_id = main_id.clone();
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: sub_id.clone(),
+        description: "多轮子代理".to_string(),
+        status: pony_agent_core::agent::tools::SubagentRunStatus::Running,
+        error: None,
+        started_at_ms: 1,
+        finished_at_ms: None,
+        model: None,
+    }];
+
+    // 模拟子会话第二轮在后台仅通过流事件累积（origin == BackgroundOnly）
+    let mut live_view = crate::tui::SessionLiveView::default();
+    assert_eq!(live_view.origin, crate::tui::LiveViewOrigin::BackgroundOnly);
+    live_view.apply_background_event(&UiEvent::TurnStarted);
+    live_view.apply_background_event(&UiEvent::StreamDelta("第二轮流式增量".to_string()));
+    state.session_live_views.insert(sub_id.clone(), live_view);
+
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &control_plane,
+        &sub_id,
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert!(state.is_streaming);
+    // 持久化第一轮（用户+助手）应完整保留在前面，后面紧跟第二轮流式助手消息
+    assert!(
+        state.messages.iter().any(|m| m.content.contains("第一轮问题")),
+        "持久化第一轮用户消息不应丢失"
+    );
+    assert!(
+        state.messages.iter().any(|m| m.content.contains("第一轮回答")),
+        "持久化第一轮助手消息不应丢失"
+    );
+    let active_idx = state
+        .active_assistant_index
+        .expect("流式第二轮应保留偏移后的 active_assistant_index");
+    assert_eq!(state.messages[active_idx].content, "第二轮流式增量");
+
+    // 回到主会话后，再验证已 Settled 的 BackgroundOnly 视图优先使用持久化全量历史且不重复拼接
+    assert!(return_to_main_session(&mut state, &control_plane, &goal_cancel, &in_flight));
+    let mut settled_view = crate::tui::SessionLiveView::default();
+    settled_view.apply_background_event(&UiEvent::TurnStarted);
+    settled_view.apply_background_event(&UiEvent::StreamDelta("已落盘的旧增量".to_string()));
+    settled_view.apply_background_event(&UiEvent::StreamCompleted);
+    state.session_live_views.insert(sub_id.clone(), settled_view);
+
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &control_plane,
+        &sub_id,
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert!(!state.is_streaming);
+    assert!(state.messages.iter().any(|m| m.content.contains("第一轮回答")));
+    assert!(
+        !state.messages.iter().any(|m| m.content.contains("已落盘的旧增量")),
+        "Settled BackgroundOnly 视图不应把已落盘增量重复拼接到持久化历史之后"
+    );
+}
+
+#[test]
+fn switch_sub_session_ctrl_arrows_on_unpersisted_running_subagent_sets_placeholder() {
+    let main_id = format!("main-ctrl-arrow-{}", uuid::Uuid::new_v4());
+    let sub1 = format!("subagent-arrow-1-{}", uuid::Uuid::new_v4());
+    let sub2 = format!("subagent-arrow-2-{}", uuid::Uuid::new_v4());
+    let store = pony_test_support::memory_only_session_store();
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(store)
+        .build();
+    let control_plane = HostControlPlaneBuilder::new().runtime(runtime).build();
+    let goal_cancel = GoalRoundCancelToken::new();
+    let in_flight = TurnLoopInFlightRegistry::default();
+
+    let mut state = TuiState::default();
+    state.session_id = main_id;
+    state.subagent_runs = vec![
+        SubagentViewRow {
+            session_id: sub1.clone(),
+            description: "一号子代理".to_string(),
+            status: pony_agent_core::agent::tools::SubagentRunStatus::Running,
+            error: None,
+            started_at_ms: 1,
+            finished_at_ms: None,
+            model: None,
+        },
+        SubagentViewRow {
+            session_id: sub2.clone(),
+            description: "二号子代理".to_string(),
+            status: pony_agent_core::agent::tools::SubagentRunStatus::Running,
+            error: None,
+            started_at_ms: 2,
+            finished_at_ms: None,
+            model: None,
+        },
+    ];
+
+    // 先进入一号，再用 Ctrl+→ 切到二号（均未落盘且无实时事件）
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &control_plane,
+        &sub1,
+        &goal_cancel,
+        &in_flight,
+    ));
+    switch_sub_session(
+        &mut state,
+        &control_plane,
+        SubSessionStep::Next,
+        &goal_cancel,
+        &in_flight,
+    );
+    assert_eq!(state.session_id, sub2);
+    assert!(
+        state.sub_session.as_ref().is_some_and(|s| s.showing_placeholder),
+        "Ctrl+←/→ 切到未落盘无流事件的运行中子代理时应注入占位并置 showing_placeholder"
+    );
+    assert!(
+        state.messages.iter().any(|m| m.content.contains("二号子代理")),
+        "占位文案应包含目标子代理描述"
+    );
+}
+
+#[test]
+fn enter_sub_session_syncs_turn_in_flight_and_clears_stale_queue_notice() {
+    let main_id = format!("main-notice-clean-{}", uuid::Uuid::new_v4());
+    let sub_id = format!("subagent-notice-clean-{}", uuid::Uuid::new_v4());
+    let mut store = pony_test_support::memory_only_session_store();
+    store
+        .append_turn_fallible(Some(&sub_id), "hi", "ok", None, Vec::new())
+        .expect("预置子会话");
+    let runtime = pony_agent_core::agent::runtime::AgentRuntimeBuilder::new()
+        .session_store(store)
+        .build();
+    let control_plane = HostControlPlaneBuilder::new().runtime(runtime).build();
+    let goal_cancel = GoalRoundCancelToken::new();
+    let in_flight = TurnLoopInFlightRegistry::default();
+
+    let mut state = TuiState::default();
+    state.session_id = main_id.clone();
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: sub_id.clone(),
+        description: "清理提示测试".to_string(),
+        status: pony_agent_core::agent::tools::SubagentRunStatus::Completed,
+        error: None,
+        started_at_ms: 1,
+        finished_at_ms: Some(2),
+        model: None,
+    }];
+    // 在子会话缓存中预留一条陈旧 queue_notice（但子会话当前已非流式且不在飞）
+    let mut cached = crate::tui::SessionLiveView::default();
+    cached.origin = crate::tui::LiveViewOrigin::CapturedFromViewport;
+    cached.has_live_events = true;
+    cached.queue_notice = Some(("陈旧排队提示".to_string(), std::time::Instant::now()));
+    state.session_live_views.insert(sub_id.clone(), cached);
+
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &control_plane,
+        &sub_id,
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert!(
+        state.queue_notice.is_none(),
+        "进入非流式子会话时不应泄漏缓存中的旧 queue_notice"
+    );
+    assert!(state.status_notice.is_some());
+
+    // 若目标会话处于 turn_in_flight（跨轮间隙），进入后应立即同步 turn_in_flight 并走 queue_notice 通道
+    assert!(return_to_main_session(&mut state, &control_plane, &goal_cancel, &in_flight));
+    in_flight.lock().unwrap().insert(sub_id.clone());
+    assert!(crate::tui::runtime_bridge::enter_subagent_session(
+        &mut state,
+        &control_plane,
+        &sub_id,
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert!(state.turn_in_flight);
+    assert!(state.queue_notice.is_some());
+    assert!(state.status_notice.is_none());
+}
+
+
+#[test]
+fn clear_current_turn_id_if_matches_only_clears_matching_turn() {
+    use crate::tui::runtime_bridge::{
+        CurrentTurnIdRegistry, clear_current_turn_id_if_matches, get_current_turn_id,
+        set_current_turn_id,
+    };
+
+    let registry: CurrentTurnIdRegistry =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    set_current_turn_id(&registry, "sess-1", "turn-2".to_string());
+
+    // 迟到的旧轮次终态不会误清更新的 turn_id
+    clear_current_turn_id_if_matches(&registry, "sess-1", "turn-1");
+    assert_eq!(get_current_turn_id(&registry, "sess-1").as_deref(), Some("turn-2"));
+
+    // 精确匹配才清除
+    clear_current_turn_id_if_matches(&registry, "sess-1", "turn-2");
+    assert_eq!(get_current_turn_id(&registry, "sess-1"), None);
+}
+
+#[test]
+fn current_turn_id_guard_clears_matching_turn_on_drop_and_preserves_newer_turn() {
+    use crate::tui::runtime_bridge::{
+        CurrentTurnIdGuard, CurrentTurnIdRegistry, get_current_turn_id,
+    };
+    let registry: CurrentTurnIdRegistry =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    {
+        let _guard1 = CurrentTurnIdGuard::new(&registry, "sess-g", "turn-1".to_string());
+        assert_eq!(get_current_turn_id(&registry, "sess-g").as_deref(), Some("turn-1"));
+        // 模拟 goal 续轮在旧 guard drop 前覆盖为新 turn_id
+        let _guard2 = CurrentTurnIdGuard::new(&registry, "sess-g", "turn-2".to_string());
+        assert_eq!(get_current_turn_id(&registry, "sess-g").as_deref(), Some("turn-2"));
+        drop(_guard1);
+        // 旧 guard 退出不得误清 newer turn-2
+        assert_eq!(get_current_turn_id(&registry, "sess-g").as_deref(), Some("turn-2"));
+    }
+    // guard2 退出后自动清理
+    assert_eq!(get_current_turn_id(&registry, "sess-g"), None);
+}
+
+#[test]
+fn running_subagent_viewport_shows_live_readonly_composer_placeholder() {
+    fn render_first_row_compact(state: &mut TuiState, width: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, 3);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|f| {
+                crate::tui::render::composer::render_input(f, f.area(), state);
+            })
+            .expect("draw");
+        let buf = terminal.backend().buffer();
+        (0..width)
+            .map(|x| buf[(x, 0)].symbol())
+            .collect::<String>()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    }
+
+    let mut state = TuiState::default();
+    state.session_id = "subagent-live-ph".to_string();
+    state.return_session_id = Some("main-live-ph".to_string());
+    state.sub_session = Some(SubSessionContext {
+        target: "subagent-live-ph".to_string(),
+        name: "探索代理".to_string(),
+        role: "subagent".to_string(),
+        position: Some((1, 1)),
+        showing_placeholder: false,
+    });
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "subagent-live-ph".to_string(),
+        description: "探索代理".to_string(),
+        status: pony_agent_core::agent::tools::SubagentRunStatus::Running,
+        error: None,
+        started_at_ms: 1,
+        finished_at_ms: None,
+        model: None,
+    }];
+
+    let compact = render_first_row_compact(&mut state, 80);
+    assert!(
+        compact.contains("子智能体后台运行中（实时视图）"),
+        "运行中子智能体视口应展示实时只读占位提示，实际: {compact}"
+    );
+    // 极窄终端安全不 panic
+    let _ = render_first_row_compact(&mut state, 4);
+    let _ = render_first_row_compact(&mut state, 10);
+
+    // 非空输入抑制占位文案
+    state.set_input("draft");
+    let with_draft = render_first_row_compact(&mut state, 80);
+    assert!(with_draft.contains("draft"));
+    assert!(!with_draft.contains("子智能体后台运行中"));
+    state.clear_input();
+
+    // 已完成子智能体恢复默认占位文案
+    state.subagent_runs[0].status = pony_agent_core::agent::tools::SubagentRunStatus::Completed;
+    let completed = render_first_row_compact(&mut state, 80);
+    assert!(completed.contains("写下任务，或输入/查看命令"));
+
+    // 队友会话与主会话均保持默认占位文案
+    state.subagent_runs[0].status = pony_agent_core::agent::tools::SubagentRunStatus::Running;
+    state.session_id = "teammate-sess".to_string();
+    state.sub_session = Some(SubSessionContext {
+        target: "teammate-sess".to_string(),
+        name: "架构师".to_string(),
+        role: "teammate".to_string(),
+        position: Some((1, 1)),
+        showing_placeholder: false,
+    });
+    let teammate = render_first_row_compact(&mut state, 80);
+    assert!(teammate.contains("写下任务，或输入/查看命令"));
+
+    state.session_id = "main-live-ph".to_string();
+    state.return_session_id = None;
+    state.sub_session = None;
+    let main_view = render_first_row_compact(&mut state, 80);
+    assert!(main_view.contains("写下任务，或输入/查看命令"));
 }

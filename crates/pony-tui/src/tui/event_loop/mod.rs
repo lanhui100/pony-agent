@@ -58,18 +58,141 @@ pub(super) struct EventLoopCtx<'a> {
     pub(super) control_plane: Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
     pub(super) rx: Receiver<UiEvent>,
     pub(super) tx: Sender<UiEvent>,
-    pub(super) current_turn_id: Arc<std::sync::Mutex<Option<String>>>,
+    pub(super) current_turn_ids: crate::tui::runtime_bridge::CurrentTurnIdRegistry,
     pub(super) inflight_turns: Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
     pub(super) goal_round_cancel: GoalRoundCancelToken,
     pub(super) goal_round_loop_lease: GoalRoundLoopLeaseRegistry,
     pub(super) turn_loop_in_flight: TurnLoopInFlightRegistry,
     pub(super) dirty: bool,
     pub(super) queue_dispatch_deadline: Option<std::time::Instant>,
-    pub(super) queue_dispatch_payload: Option<QueuedUserMessage>,
+    pub(super) queue_dispatch_payload: Option<(String, QueuedUserMessage)>,
     pub(super) rewind_esc_arm: rewind::RewindEscArm,
     pub(super) stop_sequence: StopSequenceState,
     pub(super) stop_sequence_generation: u64,
     pub(super) stop_sequence_turn_id: Option<String>,
+}
+
+/// 将待回队消息按来源 `session_id` 放回对应会话队首（若来源会话已切入后台则写回其 `session_live_views`）。
+pub(super) fn requeue_for_session(state: &mut TuiState, target_session_id: &str, message: String) {
+    if state.session_id == target_session_id {
+        requeue_front(state, message);
+        return;
+    }
+    let trimmed = message.trim();
+    if trimmed.is_empty() || target_session_id.trim().is_empty() {
+        return;
+    }
+    let view = state
+        .session_live_views
+        .entry(target_session_id.to_string())
+        .or_default();
+    view.queued_user_messages.insert(0, trimmed.to_string());
+    view.has_live_events = true;
+}
+
+/// C21/C26：处理排队自动提交。直接校验来源会话并原地提交（不二次回灌无标签 Enter），消除跨会话竞态窗口。
+fn handle_queued_auto_submit(ctx: &mut EventLoopCtx<'_>, session_id: &str) -> KeyFlow {
+    if session_id != ctx.state.session_id {
+        if let Some((origin_sid, payload)) = ctx.queue_dispatch_payload.take() {
+            if !queued_dispatch_diverged(Some(&payload), &ctx.state.input_buffer) {
+                ctx.state.clear_input();
+            }
+            requeue_for_session(&mut ctx.state, &origin_sid, payload);
+        }
+        ctx.queue_dispatch_deadline = None;
+        ctx.dirty = true;
+        return KeyFlow::ContinueLoop;
+    }
+    if queued_dispatch_diverged(
+        ctx.queue_dispatch_payload
+            .as_ref()
+            .map(|(_, text)| text.as_str()),
+        &ctx.state.input_buffer,
+    ) {
+        if let Some((origin_sid, payload)) = ctx.queue_dispatch_payload.take() {
+            requeue_for_session(&mut ctx.state, &origin_sid, payload);
+        }
+        ctx.queue_dispatch_deadline = None;
+        tui_queue_log(
+            "warn",
+            "composer_queue_dispatch_blocked",
+            &ctx.state,
+            &[
+                ("reason", serde_json::json!("composer_diverged")),
+                ("requeued", serde_json::json!(ctx.state.queued_count())),
+            ],
+        );
+        ctx.dirty = true;
+        return KeyFlow::ContinueLoop;
+    }
+    let mode_is_modal = is_modal_mode(&ctx.state.mode);
+    if should_reinject_auto_submit(
+        mode_is_modal,
+        ctx.state.pending_request.is_some(),
+        ctx.state.ask_user_state.is_some(),
+        ctx.state.permission_state.is_some(),
+    ) {
+        tui_queue_log("info", "composer_queue_autosubmit", &ctx.state, &[]);
+        let flow = slash_dispatch::handle_normal_enter(ctx);
+        ctx.dirty = true;
+        return match flow {
+            KeyFlow::ExitLoop => KeyFlow::ExitLoop,
+            KeyFlow::ContinueLoop | KeyFlow::Fallthrough => KeyFlow::ContinueLoop,
+        };
+    }
+    if let Some((origin_sid, pending)) = ctx.queue_dispatch_payload.take() {
+        requeue_for_session(&mut ctx.state, &origin_sid, pending);
+    } else {
+        let pending = ctx.state.input_buffer.trim().to_string();
+        requeue_front(&mut ctx.state, pending);
+    }
+    ctx.state.clear_input();
+    ctx.queue_dispatch_deadline = None;
+    tui_queue_log(
+        "warn",
+        "composer_queue_autosubmit_blocked",
+        &ctx.state,
+        &[
+            ("mode", serde_json::json!(format!("{:?}", ctx.state.mode))),
+            ("requeued", serde_json::json!(ctx.state.queued_count())),
+        ],
+    );
+    ctx.dirty = true;
+    KeyFlow::ContinueLoop
+}
+
+/// C27：收割过期孤儿派发载荷，回队到原会话并清理未偏离的残留输入。
+fn handle_orphan_dispatch_payload(ctx: &mut EventLoopCtx<'_>) -> bool {
+    let dispatch_pending = queue_dispatch_latch_active(ctx.queue_dispatch_deadline);
+    let Some(orphan) = orphan_dispatch_payload(
+        ctx.queue_dispatch_payload
+            .as_ref()
+            .map(|(_, text)| text.as_str()),
+        dispatch_pending,
+    ) else {
+        return false;
+    };
+    let origin_sid = ctx
+        .queue_dispatch_payload
+        .take()
+        .map_or_else(|| ctx.state.session_id.clone(), |(sid, _)| sid);
+    if origin_sid == ctx.state.session_id
+        || !queued_dispatch_diverged(Some(&orphan), &ctx.state.input_buffer)
+    {
+        ctx.state.clear_input();
+    }
+    requeue_for_session(&mut ctx.state, &origin_sid, orphan);
+    tui_queue_log(
+        "warn",
+        "composer_queue_dispatch_blocked",
+        &ctx.state,
+        &[
+            ("reason", serde_json::json!("orphan_payload_requeued")),
+            ("requeued", serde_json::json!(ctx.state.queued_count())),
+        ],
+    );
+    ctx.dirty = true;
+    true
 }
 
 pub(crate) fn tui_event_loop(
@@ -79,7 +202,8 @@ pub(crate) fn tui_event_loop(
     rx: Receiver<UiEvent>,
     tx: Sender<UiEvent>,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    let current_turn_id: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+    let current_turn_ids: crate::tui::runtime_bridge::CurrentTurnIdRegistry =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     // wave-tui-session-resilience C7：在飞 turn 句柄按轮次线程收敛，退出时先取消再等待。
     let inflight_turns: Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -104,6 +228,8 @@ pub(crate) fn tui_event_loop(
     // 多线程环境里 `env::remove_var` 与 libc 读环境变量竞争是 UB（Rust 2024 起直接标 unsafe），
     // 故这里不再触碰进程环境。
     register_tui_settlement_signal(tx.clone());
+    let _subagent_observer_guard =
+        crate::tui::runtime_bridge::register_tui_subagent_event_observer(tx.clone());
     let tx_events = tx.clone();
     std::thread::spawn(move || {
         loop {
@@ -176,7 +302,7 @@ pub(crate) fn tui_event_loop(
     let queue_dispatch_deadline: Option<std::time::Instant> = None;
     // C26 权威载荷：派发时刻的正文快照。窗口内的撤销/回队**一律**用它（而不是此刻的
     // `input_buffer`）—— 用户可能在窗口内改过输入框，读字节会把已派发正文静默丢掉。
-    let queue_dispatch_payload: Option<QueuedUserMessage> = None;
+    let queue_dispatch_payload: Option<(String, QueuedUserMessage)> = None;
     // ADR 0113：非流式「双击 Esc 打开撤回」的上膛状态（会话作用域 + 700ms 窗口）。
     let rewind_esc_arm = rewind::RewindEscArm::default();
     // 信号处理器已在 run_tui 进入 raw mode 之前安装（启动期 SIGHUP 也要能还原终端）。
@@ -200,7 +326,7 @@ pub(crate) fn tui_event_loop(
         control_plane,
         rx,
         tx,
-        current_turn_id,
+        current_turn_ids,
         inflight_turns,
         goal_round_cancel,
         goal_round_loop_lease,
@@ -356,7 +482,13 @@ pub(crate) fn tui_event_loop(
         }
         match ctx.rx.recv_timeout(Duration::from_millis(poll_ms)) {
             Ok(event) => {
-                ctx.dirty = true;
+                let is_bg_stream = matches!(
+                    &event,
+                    UiEvent::SessionStream { session_id, .. } if session_id != &ctx.state.session_id
+                );
+                if !is_bg_stream {
+                    ctx.dirty = true;
+                }
                 match event {
                 UiEvent::SettlementReady { session_id } => handle_settlement_ready_event(&mut ctx, &session_id),
                 UiEvent::Resized => {
@@ -550,6 +682,20 @@ pub(crate) fn tui_event_loop(
                         // 有草稿 = 先清草稿（防误触丢输入）；否则才退出。
                         match ctrl_c_action(ctx.state.is_streaming, !ctx.state.input_buffer.is_empty()) {
                             CtrlCAction::InterruptTurn => {
+                                if ctx.state.sub_session.is_some()
+                                    && crate::tui::runtime_bridge::get_current_turn_id(
+                                        &ctx.current_turn_ids,
+                                        &ctx.state.session_id,
+                                    )
+                                    .is_none()
+                                {
+                                    crate::tui::runtime_bridge::sub_session_notice(
+                                        &mut ctx.state,
+                                        "后台子会话暂不支持在此中断，请按 Ctrl+↑ 返回主会话或等待完成",
+                                    );
+                                    ctx.dirty = true;
+                                    continue;
+                                }
                                 // wave-60 §C9：Ctrl+C 单按保留「立即中断」语义（不要求双击），
                                 // 但同样走「请求 → 事件驱动终态」：此处不置 `is_streaming=false`、
                                 // 不打印任何「已中断」类终态文案（防假终态）。
@@ -560,7 +706,11 @@ pub(crate) fn tui_event_loop(
                                     ctx.goal_round_cancel.cancel_for(&ctx.state.session_id);
                                     // NFR `lock_scope_bounded`：先取再放 —— 绝不在持锁期间调用
                                     // `stop_turn`（其会同步回调 sink.emit，存在锁重入/死锁风险）。
-                                    let stopping_turn = { ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() };
+                                    let stopping_turn =
+                                        crate::tui::runtime_bridge::take_current_turn_id(
+                                            &ctx.current_turn_ids,
+                                            &ctx.state.session_id,
+                                        );
                                     if let Some(turn_id) = stopping_turn {
                                         ctx.control_plane.stop_turn(StopTurnCommand {
                                             turn_id: turn_id.clone(),
@@ -605,7 +755,11 @@ pub(crate) fn tui_event_loop(
                             QueueImmediateAction::StopThenDispatch => {
                                 // 与 Esc 同一停止通道（先置取消令牌，再取 turn id，绝不持锁调 stop_turn）。
                                 ctx.goal_round_cancel.cancel_for(&ctx.state.session_id);
-                                let stopping_turn = { ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() };
+                                let stopping_turn =
+                                    crate::tui::runtime_bridge::take_current_turn_id(
+                                        &ctx.current_turn_ids,
+                                        &ctx.state.session_id,
+                                    );
                                 if let Some(turn_id) = stopping_turn {
                                     ctx.control_plane.stop_turn(StopTurnCommand {
                                         turn_id: turn_id.clone(),
@@ -626,7 +780,9 @@ pub(crate) fn tui_event_loop(
                                         std::time::Instant::now(),
                                     ));
                                 } else if let Some(next_message) = drain_next_queued(&mut ctx.state) {
-                                    ctx.queue_dispatch_payload = Some(next_message.clone());
+                                    let dispatch_sid = ctx.state.session_id.clone();
+                                    ctx.queue_dispatch_payload =
+                                        Some((dispatch_sid.clone(), next_message.clone()));
                                     // C14：写回经净化缓冲区（尾部空格），与自动派发逐字一致。
                                     ctx.state.set_input(&composer_buffer_for_dispatch(&next_message));
                                     ctx.state.selected_command_index = 0;
@@ -639,7 +795,9 @@ pub(crate) fn tui_event_loop(
                                     );
                                     ctx.state.queue_notice = None;
                                     // C21：不注入 Enter，由带标记事件在空闲态回灌。
-                                    let _ = ctx.tx.send(UiEvent::QueuedAutoSubmit);
+                                    let _ = ctx.tx.send(UiEvent::QueuedAutoSubmit {
+                                        session_id: dispatch_sid,
+                                    });
                                 }
                             }
                         }
@@ -743,6 +901,18 @@ pub(crate) fn tui_event_loop(
                     // 2. 流式态 Esc = 停止本轮（双击）；静态下 Esc 仅用于清空输入缓冲区，不退出程序
                     if key.code == KeyCode::Esc {
                         if ctx.state.is_streaming {
+                            let current_turn = crate::tui::runtime_bridge::get_current_turn_id(
+                                &ctx.current_turn_ids,
+                                &ctx.state.session_id,
+                            );
+                            if ctx.state.sub_session.is_some() && current_turn.is_none() {
+                                crate::tui::runtime_bridge::sub_session_notice(
+                                    &mut ctx.state,
+                                    "后台子会话暂不支持在此中断，请按 Ctrl+↑ 返回主会话或等待完成",
+                                );
+                                ctx.dirty = true;
+                                continue;
+                            }
                             // 已受理的停止请求在等终态 ⇒ 不重复派发（幂等），也不伪造终态。
                             // wave-63 §T3：此时按键**不得静默吞** —— `note_stopping_key` 置
                             // 「等待安全收口」提示（流式行可见）并返回 false。
@@ -750,7 +920,6 @@ pub(crate) fn tui_event_loop(
                                 // wave-60 §C8/C9：**双击** Esc（窗口 `stop_sequence_ms`=500，同身份）才发
                                 // **恰好一次**停止请求；第 1 次仅「上膛」。发出请求后只进「正在停止…」，
                                 // 终态一律由 `turn:cancelled` 事件驱动 —— 此处**不得**本地伪造终态。
-                                let current_turn = ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
                                 let identity = next_stop_identity(
                                     &mut ctx.stop_sequence_generation,
                                     &mut ctx.stop_sequence_turn_id,
@@ -763,7 +932,11 @@ pub(crate) fn tui_event_loop(
                                     ctx.goal_round_cancel.cancel_for(&ctx.state.session_id);
                                     // NFR `lock_scope_bounded`：先取再放 —— 绝不在持锁期间调用
                                     // `stop_turn`（其会同步回调 sink.emit，存在锁重入/死锁风险）。
-                                    let stopping_turn = { ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() };
+                                    let stopping_turn =
+                                        crate::tui::runtime_bridge::take_current_turn_id(
+                                            &ctx.current_turn_ids,
+                                            &ctx.state.session_id,
+                                        );
                                     if let Some(turn_id) = stopping_turn {
                                         ctx.control_plane.stop_turn(StopTurnCommand {
                                             turn_id: turn_id.clone(),
@@ -779,10 +952,12 @@ pub(crate) fn tui_event_loop(
                             // 再清空输入框，否则「remove(0) 已发生 + 输入框被清」会静默丢正文。
                             // C26⑥：回队**权威 payload**（窗口内输入框可能已被改，读字节会丢正文）。
                             if queue_dispatch_latch_active(ctx.queue_dispatch_deadline) {
-                                let pending = ctx.queue_dispatch_payload
-                                    .take()
-                                    .unwrap_or_else(|| ctx.state.input_buffer.trim().to_string());
-                                requeue_front(&mut ctx.state, pending);
+                                if let Some((origin_sid, pending)) = ctx.queue_dispatch_payload.take() {
+                                    requeue_for_session(&mut ctx.state, &origin_sid, pending);
+                                } else {
+                                    let pending = ctx.state.input_buffer.trim().to_string();
+                                    requeue_front(&mut ctx.state, pending);
+                                }
                                 ctx.queue_dispatch_deadline = None;
                             }
                             // ADR 0113：非流式「双击 Esc」= 打开撤回菜单（Claude Code 心智）。
@@ -867,6 +1042,7 @@ pub(crate) fn tui_event_loop(
                                         || archive_command_arg(&composer_text).is_some()
                                         || mode_command_arg(&composer_text).is_some()
                                         || parse_command_input(&composer_text).is_some()
+                                        || input_is_alias(&composer_text, "/back")
                                         || input_is_alias(&composer_text, "/exit")
                                         || input_is_alias(&composer_text, "/effort")
                                     {
@@ -901,14 +1077,27 @@ pub(crate) fn tui_event_loop(
                                     ctx.dirty = true;
                                     continue;
                                 }
-                                // 轮内插队发送（mid-turn steer）：不再排队，直接注入当前运行中的 turn
-                                // 并在 UI 乐观上屏用户消息（LLM 生成期软中断重算；长命令转后台交由 Agent 判断）。
-                                let active_turn = {
-                                    ctx.current_turn_id
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                        .clone()
-                                };
+                                if crate::tui::runtime_bridge::active_sub_session_is_background_running(&ctx.state) {
+                                    crate::tui::runtime_bridge::sub_session_notice(
+                                        &mut ctx.state,
+                                        "该子智能体正在后台运行中，暂不可发送新消息",
+                                    );
+                                    ctx.dirty = true;
+                                    continue;
+                                }
+                                // 轮内插队发送（mid-turn steer）：按当前会话查 turn_id，绝不跨会话 steer 主会话。
+                                let active_turn = crate::tui::runtime_bridge::get_current_turn_id(
+                                    &ctx.current_turn_ids,
+                                    &ctx.state.session_id,
+                                );
+                                if ctx.state.sub_session.is_some() && active_turn.is_none() {
+                                    crate::tui::runtime_bridge::sub_session_notice(
+                                        &mut ctx.state,
+                                        "该子智能体正在后台运行中，暂不可发送新消息",
+                                    );
+                                    ctx.dirty = true;
+                                    continue;
+                                }
                                 let steer_accepted = active_turn.as_deref().is_some_and(|turn_id| {
                                     ctx.control_plane
                                         .steer_turn(SteerTurnCommand {
@@ -997,10 +1186,12 @@ pub(crate) fn tui_event_loop(
                         if action == ComposerControlAction::ClearInput
                             && queue_dispatch_latch_active(ctx.queue_dispatch_deadline)
                         {
-                            let pending = ctx.queue_dispatch_payload
-                                .take()
-                                .unwrap_or_else(|| ctx.state.input_buffer.trim().to_string());
-                            requeue_front(&mut ctx.state, pending);
+                            if let Some((origin_sid, pending)) = ctx.queue_dispatch_payload.take() {
+                                requeue_for_session(&mut ctx.state, &origin_sid, pending);
+                            } else {
+                                let pending = ctx.state.input_buffer.trim().to_string();
+                                requeue_front(&mut ctx.state, pending);
+                            }
                             ctx.queue_dispatch_deadline = None;
                         }
                         ctx.state.apply_composer_control(action);
@@ -1113,69 +1304,11 @@ pub(crate) fn tui_event_loop(
                 // 派发与消费之间若弹出模态/待作答请求，回灌的 Enter 会被面板吃掉
                 //（极端情况甚至误触发「同意审批」）。被挡下时：释放单飞闩、正文留在输入框，
                 // 用户可见并可自行按 Enter，不会丢消息、也不会与新 run 交叠。
-                UiEvent::QueuedAutoSubmit => {
-                    // C26④：**权威载荷比对**。回队/提交都必须用派发时刻的快照，而不是「此刻
-                    // 输入框里的字节」——用户可能在窗口内用 Ctrl+W / Backspace / Delete 改（甚至
-                    // 擦光）输入框，那时回队 `input_buffer` 会把已派发的正文静默丢掉。
-                    if queued_dispatch_diverged(
-                        ctx.queue_dispatch_payload.as_deref(),
-                        &ctx.state.input_buffer,
-                    ) {
-                        // 输入框已偏离派发快照：把**原 payload** 回队队首，保留用户当前输入不动，
-                        // 清闩 + 清 payload，等下一次空闲再重试（不得停摆）。
-                        if let Some(payload) = ctx.queue_dispatch_payload.take() {
-                            requeue_front(&mut ctx.state, payload);
-                        }
-                        ctx.queue_dispatch_deadline = None;
-                        tui_queue_log(
-                            "warn",
-                            "composer_queue_dispatch_blocked",
-                            &ctx.state,
-                            &[
-                                ("reason", serde_json::json!("composer_diverged")),
-                                ("requeued", serde_json::json!(ctx.state.queued_count())),
-                            ],
-                        );
-                        ctx.dirty = true;
-                        // C26⑤：消费点必须 `continue`，否则同一轮会继续落到派发闸门，
-                        // 在「composer 已空 + 闩已清」时二次派发（1 终态 2 派发）。
-                        continue;
+                UiEvent::QueuedAutoSubmit { session_id } => {
+                    match handle_queued_auto_submit(&mut ctx, &session_id) {
+                        KeyFlow::ExitLoop => break,
+                        KeyFlow::ContinueLoop | KeyFlow::Fallthrough => continue,
                     }
-                    let mode_is_modal = is_modal_mode(&ctx.state.mode);
-                    if should_reinject_auto_submit(
-                        mode_is_modal,
-                        ctx.state.pending_request.is_some(),
-                        ctx.state.ask_user_state.is_some(),
-                        ctx.state.permission_state.is_some(),
-                    ) {
-                        let _ = ctx.tx.send(UiEvent::InputKey(crossterm::event::KeyEvent::new(
-                            KeyCode::Enter,
-                            KeyModifiers::NONE,
-                        )));
-                        tui_queue_log("info", "composer_queue_autosubmit", &ctx.state, &[]);
-                    } else {
-                        // C24③：放弃本次回灌时**把消息回队队首**并清空输入框 + 清闩，
-                        // 待下一次空闲重试 —— 只留稿会让整个队列永久停摆（L3-A F6）。
-                        // C26⑦：优先回队权威 payload（无 payload 才回落到输入框内容）。
-                        let pending = ctx.queue_dispatch_payload
-                            .take()
-                            .unwrap_or_else(|| ctx.state.input_buffer.trim().to_string());
-                        requeue_front(&mut ctx.state, pending);
-                        ctx.state.clear_input();
-                        ctx.queue_dispatch_deadline = None;
-                        tui_queue_log(
-                            "warn",
-                            "composer_queue_autosubmit_blocked",
-                            &ctx.state,
-                            &[
-                                ("mode", serde_json::json!(format!("{:?}", ctx.state.mode))),
-                                ("requeued", serde_json::json!(ctx.state.queued_count())),
-                            ],
-                        );
-                    }
-                    ctx.dirty = true;
-                    // C26⑤：无论是否回灌，消费点都必须 `continue`（阻止同轮二次派发）。
-                    continue;
                 }
                 // 契约 F-C：粘贴只插入输入缓冲，**绝不提交**（提交仍由用户按 Enter 决定）。
                 // C9（`tui-streaming-input`）：流式期粘贴与键盘编辑同口径 —— 照样插入缓冲，
@@ -1226,22 +1359,7 @@ pub(crate) fn tui_event_loop(
             // C27：**孤儿载荷收割** —— 闩已过期但 payload 仍非空，说明上一条派发的 QAS 还在飞
             // （或已被 composer 变更吃掉）。此刻若继续取件会在下面覆盖单槽 payload ⇒ 上一条既未
             // 提交也未回队（静默丢正文）。故先回队该 payload、清输入框、清 payload，本轮不再派发。
-            if let Some(orphan) =
-                orphan_dispatch_payload(ctx.queue_dispatch_payload.as_deref(), dispatch_pending)
-            {
-                requeue_front(&mut ctx.state, orphan);
-                ctx.state.clear_input();
-                ctx.queue_dispatch_payload = None;
-                tui_queue_log(
-                    "warn",
-                    "composer_queue_dispatch_blocked",
-                    &ctx.state,
-                    &[
-                        ("reason", serde_json::json!("orphan_payload_requeued")),
-                        ("requeued", serde_json::json!(ctx.state.queued_count())),
-                    ],
-                );
-                ctx.dirty = true;
+            if handle_orphan_dispatch_payload(&mut ctx) {
                 continue;
             }
             // C25：派发前后队列深度（纯函数 `queue_dispatch_fields` 承载字段名）。
@@ -1253,8 +1371,10 @@ pub(crate) fn tui_event_loop(
                 turn_in_flight,
                 dispatch_pending,
             ) {
+                let dispatch_sid = ctx.state.session_id.clone();
                 // C26②：先留**权威载荷快照**（撤销/回队/分歧比对一律用它，不读输入框字节）。
-                ctx.queue_dispatch_payload = Some(next_message.clone());
+                ctx.queue_dispatch_payload =
+                    Some((dispatch_sid.clone(), next_message.clone()));
                 // C14：写回经纯函数净化（正文 + 一个尾部空格）：既不覆盖正文，也不让
                 // `ends_with('\\')` 或 `/hel` 前缀劫持这次提交。
                 ctx.state.set_input(&composer_buffer_for_dispatch(&next_message));
@@ -1274,25 +1394,25 @@ pub(crate) fn tui_event_loop(
                 tui_queue_log("info", dispatch_event, &ctx.state, &dispatch_fields);
                 // C21：不直接注入 `InputKey(Enter)`，而是发**带标记的** `QueuedAutoSubmit`；
                 // 由事件循环在校验「此刻仍是空闲态」后才回灌真正的 Enter（见该变体分支）。
-                let _ = ctx.tx.send(UiEvent::QueuedAutoSubmit);
+                let _ = ctx.tx.send(UiEvent::QueuedAutoSubmit {
+                    session_id: dispatch_sid,
+                });
                 ctx.dirty = true;
             }
         }
     }
 
-    // wave-tui-session-resilience C7/C8：退出先取消在飞 turn、有界等待收敛，
+    // wave-tui-session-resilience C7/C8：退出先取消所有会话的在飞 turn、有界等待收敛，
     // 再交还终端。NFR external_call_timeout_ms ≤ 3000，绝不留下持有 tty 的活线程。
-    let inflight_turn_id = ctx.current_turn_id
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let cleanup_plan = exit_cleanup_plan(inflight_turn_id.is_some(), 3000);
+    let inflight_turn_ids =
+        crate::tui::runtime_bridge::take_all_current_turn_ids(&ctx.current_turn_ids);
+    let cleanup_plan = exit_cleanup_plan(!inflight_turn_ids.is_empty(), 3000);
     for step in cleanup_plan {
         match step {
             "cancel" => {
-                if let Some(turn_id) = inflight_turn_id.as_deref() {
+                for turn_id in &inflight_turn_ids {
                     ctx.control_plane.stop_turn(StopTurnCommand {
-                        turn_id: turn_id.to_string(),
+                        turn_id: turn_id.clone(),
                         stop_reason: Some(StopReason::User),
                     });
                 }

@@ -58,7 +58,7 @@ pub enum UiEvent {
     /// 不用裸 `InputKey(Enter)`：本变体在事件循环里会重新校验「界面此刻是否仍是空闲态」，
     /// 只有空闲才回灌真正的 Enter；否则放弃本次回灌并保留输入框正文（用户可见、可再按 Enter），
     /// 杜绝合成 Enter 被中途弹出的模态吃掉（甚至误触发审批同意）。
-    QueuedAutoSubmit,
+    QueuedAutoSubmit { session_id: String },
     InputMouse(crossterm::event::MouseEvent),
     /// 终端尺寸变化（SSH 初次上报晚到 / 用户拉伸窗口）：必须立即整屏重绘，否则保留旧尺寸画面。
     Resized,
@@ -93,6 +93,11 @@ pub enum UiEvent {
     /// 尝试总数。历史实现曾在 `StreamFailed` 里伪造「重试中（1/5）」（假进度、且那已是终态），
     /// 本变体替代该伪造路径：只有**真实发生**的重试才有事件。
     ProviderRetry { attempt: u32, max_attempts: u32 },
+    /// 会话作用域流式事件信封：携带明确 `session_id`，用于主会话与后台子智能体/队友并发流式路由。
+    SessionStream {
+        session_id: String,
+        event: Box<UiEvent>,
+    },
     /// B198：followup 阶段切换（流式失败 → 即将转同步兜底 / 同步请求已发出 / 落本地兜底）。
     ///
     /// 唯一真值来源：`agent::retry::notify_provider_phase`（经
@@ -196,6 +201,7 @@ pub enum UiEvent {
     },
     /// 首轮后自动生成标题的后台回执（`None` = 无需生成 / 静默跳过 / 失败已取证）。
     AutoTitleFinished {
+        session_id: String,
         outcome: Option<SessionTitleOutcome>,
     },
     /// `/update` 检查更新后台回执
@@ -781,6 +787,10 @@ pub struct TuiState {
     /// W3b：当前所处的子智能体会话身份（`None` = **主会话**；`Some` = 输入框下方显示身份徽标）。
     /// 与 `return_session_id` 同属会话作用域，`reset_session_scope` 一并清空。
     pub sub_session: Option<SubSessionContext>,
+    /// 按 `session_id` 分区的实时会话视口缓冲（主会话与后台子智能体/队友各自持续归约，
+    /// 支持流式期无损切换视口而不串台）。
+    pub turn_lifecycle: super::BackgroundTurnLifecycle,
+    pub session_live_views: std::collections::HashMap<String, super::SessionLiveView>,
     /// 契约（流式期输入）：流式期间提交的消息排队快照（FIFO）；`Vec::new()` = 空队列。
     /// 元素为提交时刻的输入正文，调度口径见 `drain_next_queued`。
     pub queued_user_messages: Vec<String>,
@@ -934,6 +944,8 @@ impl Default for TuiState {
             subagent_runs: Vec::new(),
             return_session_id: None,
             sub_session: None,
+            turn_lifecycle: super::BackgroundTurnLifecycle::Idle,
+            session_live_views: std::collections::HashMap::new(),
             queued_user_messages: Vec::new(),
             settlement_wakeup: SettlementAutoWakePolicy::Allowed,
             queue_notice: None,
@@ -1130,16 +1142,16 @@ impl TuiState {
     /// - `stop_reason == Some("user")` ⇒ 「已停止（用户中断）」；其余（watchdog/parent/hook/legacy/None）
     ///   一律中性「已停止」，不得冒充用户主动停止；
     /// - **不**吞掉已流式正文、**不**追加本地伪造的终态消息。
-    pub fn apply_stop_terminal(&mut self, turn_id: &str, stop_reason: Option<&str>) {
+    pub fn apply_stop_terminal(&mut self, turn_id: &str, stop_reason: Option<&str>) -> bool {
         match self.stopping_turn_id.as_deref() {
             // 在飞停止请求：只认同一轮。
-            Some(stopping) if stopping != turn_id => return,
+            Some(stopping) if stopping != turn_id => return false,
             Some(_) => {}
             // 无在飞停止请求：只认当前流式轮（old-turn 终态不得拆新轮）。
             None => {
                 if let Some(active) = self.streaming_turn_id.as_deref() {
                     if active != turn_id {
-                        return;
+                        return false;
                     }
                 }
             }
@@ -1148,6 +1160,7 @@ impl TuiState {
         self.streaming_turn_id = None;
         self.active_assistant_index = None;
         self.is_streaming = false;
+        self.turn_lifecycle = super::BackgroundTurnLifecycle::Settled;
         // 终态不再渲染流式状态行：驻留态一律清空，避免下一轮首帧闪出旧工具文案。
         self.status_dwell.reset();
         // 等待窗口同属本轮瞬时态，终态必须退出（不得跨轮残留等待词）。
@@ -1164,6 +1177,7 @@ impl TuiState {
         // 非流式期的可见性走既有一致性通道（P-5 一次性提示，受 `should_render_status_notice` 门禁）。
         let notice = self.status_text.clone();
         self.set_status_notice(notice);
+        true
     }
 
     /// F-12（C6 v2）：挂起时捕获本回合用户指令（一次性；无提交登记或轮次身份不符则保持 `None`）。
@@ -1229,6 +1243,7 @@ impl TuiState {
     /// 复位面覆盖本轮/本会话的一切瞬时态：正文、流式标志、用量与上下文计量、计划/任务板/目标、
     /// 待决请求、滚动与补全索引、各选择器索引、一次性提示。
     pub fn reset_session_scope(&mut self) {
+        self.turn_lifecycle = super::BackgroundTurnLifecycle::Idle;
         self.messages.clear();
         self.active_assistant_index = None;
         self.status_text = "Ready".to_string();
@@ -1529,6 +1544,7 @@ impl TuiState {
         // P0/P1：新轮开始**不清空**快照，只标 stale —— 轮首整行指标消失会造成视觉抖动，
         // 且上一轮末值是有信息量的参考；会话台账在此结算上一轮（`↓out` 继续累计）。
         // 新快照到达（`apply_live_metrics`）即复位 stale。
+        self.turn_lifecycle = super::BackgroundTurnLifecycle::Streaming;
         self.session_usage.begin_turn();
         self.live_metrics_stale = true;
         // 契约 C4a：`turn:started` 是本轮起点（用户提交 / Ask 回填 / 审批恢复 / goal 续轮都经此），
@@ -1554,6 +1570,7 @@ impl TuiState {
     /// 轮次终态（完成 / 失败）共用的流式与瞬时槽位收口复位。
     pub(crate) fn finish_streaming_turn(&mut self) {
         self.is_streaming = false;
+        self.turn_lifecycle = super::BackgroundTurnLifecycle::Settled;
         self.stopping_turn_id = None;
         self.streaming_turn_id = None;
         self.active_assistant_index = None;
@@ -2807,6 +2824,7 @@ impl TuiState {
     }
 
     pub fn clear_messages(&mut self) {
+        self.turn_lifecycle = super::BackgroundTurnLifecycle::Idle;
         self.messages.clear();
         self.active_assistant_index = None;
         self.session_id = new_session_id();

@@ -7,8 +7,9 @@ use crate::tui::{
     ProviderRegistryStore, RuntimeMode, SettledTurnOutcome, StartTurnStreamCommand,
     TurnLoopInFlightGuard, TuiTurnSink, TuiTurnSinkGuard, UiEvent, apply_models_discovered,
     build_approval_resume_turn_input, build_turn_input, clean_tool_name_display,
-    compact_outcome_message, format_update_feedback, install_tui_phase_observer,
-    install_tui_retry_observer, model_items_for_provider, model_panel_index_of,
+    MAX_CACHED_SESSION_LIVE_VIEWS, compact_outcome_message, format_update_feedback,
+    install_tui_phase_observer_for_session, install_tui_retry_observer_for_session,
+    model_items_for_provider, model_panel_index_of, prune_inactive_live_views,
     model_panel_item_at, now_epoch_ms, panic_payload_message, projection, require_turn_session_id,
     resolve_active_provider_id, resolve_context_window_tokens, resume_goal_rounds_after_host_answer,
     should_fold_error_detail, sync_pending_control_request, sync_tasks_from_store,
@@ -30,7 +31,124 @@ fn is_stale_non_streaming_event(state: &crate::tui::TuiState, event: &UiEvent) -
         )
 }
 
+fn clear_sub_session_placeholder_if_live(state: &mut crate::tui::TuiState, event: &UiEvent) {
+    let is_live_content = matches!(
+        event,
+        UiEvent::TurnStarted
+            | UiEvent::StreamDelta(_)
+            | UiEvent::StreamReasoning(_)
+            | UiEvent::StreamToolCall(_)
+            | UiEvent::StreamToolResult(_)
+            | UiEvent::StreamCompleted
+            | UiEvent::StreamFailed(_)
+            | UiEvent::StopTerminal { .. }
+    );
+    if !is_live_content {
+        return;
+    }
+    if let Some(sub) = state.sub_session.as_mut() {
+        if sub.showing_placeholder {
+            sub.showing_placeholder = false;
+            state.messages.clear();
+            state.invalidate_render_cache();
+        }
+    }
+}
+
+fn route_background_session_stream(
+    ctx: &mut EventLoopCtx<'_>,
+    session_id: String,
+    event: &UiEvent,
+) -> KeyFlow {
+    if !ctx.state.session_live_views.contains_key(&session_id)
+        && !crate::tui::SessionLiveView::is_routable_background_event(event)
+    {
+        return KeyFlow::ContinueLoop;
+    }
+    let is_terminal_or_suspended = matches!(
+        event,
+        UiEvent::StreamCompleted
+            | UiEvent::StreamFailed(_)
+            | UiEvent::StopTerminal { .. }
+            | UiEvent::TurnSuspended { .. }
+    );
+    let changed = if let Some(view) = ctx.state.session_live_views.get_mut(&session_id) {
+        view.apply_background_event(event)
+    } else {
+        let mut view = crate::tui::SessionLiveView::default();
+        let changed = view.apply_background_event(event);
+        if changed {
+            ctx.state.session_live_views.insert(session_id, view);
+        }
+        changed
+    };
+    if ctx.state.session_live_views.len() > MAX_CACHED_SESSION_LIVE_VIEWS {
+        prune_inactive_live_views(&mut ctx.state.session_live_views, MAX_CACHED_SESSION_LIVE_VIEWS);
+    }
+    if changed && (is_terminal_or_suspended || ctx.state.task_center.is_some()) {
+        ctx.dirty = true;
+    }
+    KeyFlow::ContinueLoop
+}
+
+fn unwrap_foreground_session_stream(
+    ctx: &mut EventLoopCtx<'_>,
+    event: UiEvent,
+) -> Result<UiEvent, KeyFlow> {
+    let UiEvent::SessionStream { session_id, event } = event else {
+        return Ok(event);
+    };
+    if session_id != ctx.state.session_id {
+        return Err(route_background_session_stream(ctx, session_id, &event));
+    }
+    clear_sub_session_placeholder_if_live(&mut ctx.state, &event);
+    if !ctx.state.is_streaming
+        && ctx.state.sub_session.is_some()
+        && ctx.state.turn_lifecycle == crate::tui::BackgroundTurnLifecycle::Idle
+        && crate::tui::runtime_bridge::active_sub_session_is_background_running(&ctx.state)
+        && matches!(
+            event.as_ref(),
+            UiEvent::StreamDelta(_)
+                | UiEvent::StreamReasoning(_)
+                | UiEvent::StreamToolCall(_)
+        )
+    {
+        ctx.state.is_streaming = true;
+        ctx.state.turn_lifecycle = crate::tui::BackgroundTurnLifecycle::Streaming;
+        if ctx.state.turn_started_at.is_none() {
+            ctx.state.turn_started_at = Some(std::time::Instant::now());
+        }
+    }
+    Ok(*event)
+}
+
+fn handle_stop_terminal_event(
+    ctx: &mut EventLoopCtx<'_>,
+    turn_id: &str,
+    stop_reason: Option<&str>,
+) {
+    if ctx.state.stopping_turn_id.is_none() {
+        if let Some(active_turn) = crate::tui::runtime_bridge::get_current_turn_id(
+            &ctx.current_turn_ids,
+            &ctx.state.session_id,
+        ) {
+            ctx.state.streaming_turn_id = Some(active_turn);
+        }
+    }
+    if ctx.state.apply_stop_terminal(turn_id, stop_reason) {
+        ctx.state.clear_provider_retry();
+        ctx.state.push_settled_turn_summary(SettledTurnOutcome::Cancelled);
+        if ctx.state.sub_session.is_none() {
+            ctx.stop_sequence.reset();
+        }
+    }
+}
+
 pub(super) fn handle_host_ui_event(ctx: &mut EventLoopCtx<'_>, event: UiEvent) -> KeyFlow {
+    let event = match unwrap_foreground_session_stream(ctx, event) {
+        Ok(inner) => inner,
+        Err(flow) => return flow,
+    };
     if is_stale_non_streaming_event(&ctx.state, &event) { return KeyFlow::ContinueLoop; }
     match event {
 UiEvent::ProviderRetry { attempt, max_attempts } => {
@@ -86,8 +204,10 @@ UiEvent::StreamSurfaceAppend(tokens) => {
 }
 UiEvent::StreamCompleted => {
     ctx.state.finish_streaming_turn();
-    // wave-60 §C8：本轮结束 ⇒ 双击 Esc 的上膛失效。
-    ctx.stop_sequence.reset();
+    // wave-60 §C8：主会话本轮结束 ⇒ 双击 Esc 的上膛失效。
+    if ctx.state.sub_session.is_none() {
+        ctx.stop_sequence.reset();
+    }
     ctx.state.transition_runtime_mode(RuntimeMode::Completed);
     ctx.state.status_text = "Turn completed".to_string();
     // B216：状态行随终态消失 ⇒ 轮末摘要落到消息区（耗时/工具数是可回看的持久信息）。
@@ -98,7 +218,7 @@ UiEvent::StreamCompleted => {
     // AI 标题：首轮完成后自动生成（仅当标题来源仍为「派生」）。后台线程发起，
     // 结果经事件回主循环；in-flight 旗标防止每轮重复并发（生成成功即置 ai_title，
     // 次轮 `needs_ai_title` 即返回 false）。
-    if !ctx.state.auto_title_in_flight {
+    if !ctx.state.auto_title_in_flight && ctx.state.sub_session.is_none() {
         ctx.state.auto_title_in_flight = true;
         let cp = Arc::clone(&ctx.control_plane);
         let auto_title_target = ctx.state.session_id.clone();
@@ -106,7 +226,10 @@ UiEvent::StreamCompleted => {
         std::thread::spawn(move || {
             let _guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
             let outcome = cp.maybe_generate_session_title(Some(auto_title_target.as_str()));
-            let _ = tx_title.send(UiEvent::AutoTitleFinished { outcome });
+            let _ = tx_title.send(UiEvent::AutoTitleFinished {
+                session_id: auto_title_target,
+                outcome,
+            });
         });
     }
 }
@@ -114,23 +237,8 @@ UiEvent::StreamCompleted => {
 UiEvent::StopRequested { turn_id } => {
     ctx.state.apply_stop_requested(&turn_id);
 }
-// wave-60 §C9：`turn:cancelled` 终态 ⇒ 事件驱动「已停止」并退出流式态。
 UiEvent::StopTerminal { turn_id, stop_reason } => {
-    // 无在飞停止请求时，`apply_stop_terminal` 只认「当前流式轮」。goal 续轮在
-    // 轮次线程内换 turn_id（不经过事件循环），故此处以 `ctx.current_turn_id` 兜底同步。
-    if ctx.state.stopping_turn_id.is_none() {
-        let active_turn = { ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone() };
-        if let Some(active_turn) = active_turn {
-            ctx.state.streaming_turn_id = Some(active_turn);
-        }
-    }
-    ctx.state.apply_stop_terminal(&turn_id, stop_reason.as_deref());
-    // 2026-11-14：取消是终态之一 ⇒ 重试进度位一并摘除（不得随停止残留）。
-    ctx.state.clear_provider_retry();
-    // B216：停止轮同样留一行终态摘要（不显示耗时）。
-    ctx.state.push_settled_turn_summary(SettledTurnOutcome::Cancelled);
-    // wave-60 §C8：turn 结束 ⇒ 双击 Esc 的上膛失效。
-    ctx.stop_sequence.reset();
+    handle_stop_terminal_event(ctx, &turn_id, stop_reason.as_deref());
 }
 // P0：轮次起点事件 ⇒ 与派发点**同一复位点** `begin_turn_usage()`
 //（legacy `turn_usage` / `turn_cache_hit_tokens` 与快照 `live_metrics` 同点清空）。
@@ -178,7 +286,9 @@ UiEvent::StreamUsage {
 UiEvent::StreamFailed(err) => {
     // wave-60 §C7/C9 与 F-12（C9/INV-5）：失败同为终态 ⇒ 共用收口复位。
     ctx.state.finish_streaming_turn();
-    ctx.stop_sequence.reset();
+    if ctx.state.sub_session.is_none() {
+        ctx.stop_sequence.reset();
+    }
     // wave-tui-session-resilience C3/C4：只显示一句话摘要，原始 400 字符
     // 响应体/堆栈默认折叠，仅留运行日志与 issue 上报通道。
     //
@@ -304,11 +414,13 @@ UiEvent::SessionTitleFinished { result } => {
         }
     }
 }
-UiEvent::AutoTitleFinished { outcome } => {
+UiEvent::AutoTitleFinished { session_id, outcome } => {
     ctx.state.auto_title_in_flight = false;
-    if let Some(outcome) = outcome {
-        if outcome.generated && !ctx.state.is_streaming {
-            ctx.state.status_text = format!("已生成会话标题：{}", outcome.title);
+    if session_id == ctx.state.session_id {
+        if let Some(outcome) = outcome {
+            if outcome.generated && !ctx.state.is_streaming {
+                ctx.state.status_text = format!("已生成会话标题：{}", outcome.title);
+            }
         }
     }
 }
@@ -397,6 +509,8 @@ UiEvent::TurnSuspended { .. } => {
     // `UiEvent::AskResumeTurn` 负责清理。
     ctx.state.capture_suspended_turn_context();
     ctx.state.is_streaming = false;
+    ctx.state.stopping_turn_id = None;
+    ctx.state.turn_lifecycle = crate::tui::BackgroundTurnLifecycle::Settled;
     ctx.state.status_text = "等待用户输入确认...".to_string();
     // B220：挂起期在等**用户**，不是在等上游 ⇒ 静默窗口退出（否则会误报上游告警）。
     ctx.state.upstream_idle.reset();
@@ -406,6 +520,7 @@ UiEvent::TurnSuspended { .. } => {
 UiEvent::GoalAutoStartAborted { session_id } => {
     if session_id == ctx.state.session_id {
         ctx.state.is_streaming = false;
+        ctx.state.turn_lifecycle = crate::tui::BackgroundTurnLifecycle::Idle;
         ctx.state.stopping_turn_id = None;
         ctx.state.streaming_turn_id = None;
         ctx.state.status_dwell.reset();
@@ -413,17 +528,22 @@ UiEvent::GoalAutoStartAborted { session_id } => {
         ctx.state.clear_switch_blocked_notice();
         ctx.stop_sequence.reset();
         ctx.state.transition_runtime_mode(RuntimeMode::Ready);
+    } else if let Some(view) = ctx.state.session_live_views.get_mut(&session_id) {
+        view.finish_turn();
+        view.lifecycle = crate::tui::BackgroundTurnLifecycle::Idle;
+        view.runtime_mode = RuntimeMode::Ready;
     }
 }
         UiEvent::Resized
         | UiEvent::ScrollWheel(_)
         | UiEvent::InputMouse(_)
         | UiEvent::InputKey(_)
-        | UiEvent::QueuedAutoSubmit
+        | UiEvent::QueuedAutoSubmit { .. }
         | UiEvent::InputPaste(_)
         | UiEvent::PermissionDecided { .. }
         | UiEvent::AskUserAnswered { .. }
-        | UiEvent::SettlementReady { .. } => {}
+        | UiEvent::SettlementReady { .. }
+        | UiEvent::SessionStream { .. } => {}
     }
     KeyFlow::Fallthrough
 }
@@ -470,13 +590,17 @@ fn handle_ask_resume_turn(ctx: &mut EventLoopCtx<'_>, run_id: &str) {
     // F-12（C9）：Ask 续轮自身也可能再次挂起 ⇒ 以本轮 turn_id 登记 pending。
     ctx.state.seed_pending_after_resume(&turn_id_str);
     let turn_id_for_log = turn_id_str.clone();
-    let sink = Arc::new(TuiTurnSink::new(ctx.tx.clone()));
+    let active_sid = ctx.state.session_id.clone();
+    let sink = Arc::new(TuiTurnSink::for_session(ctx.tx.clone(), active_sid.clone()));
     let resume_sink_guard =
         TuiTurnSinkGuard::new(&ctx.control_plane, &turn_id_str, Arc::clone(&sink));
     let turn_control_plane = Arc::clone(&ctx.control_plane);
     // 先注册 sink，再向事件循环发布当前 turn id（与 composer 提交同序）。
-    *ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some(turn_id_str.clone());
+    let current_turn_guard = crate::tui::runtime_bridge::CurrentTurnIdGuard::new(
+        &ctx.current_turn_ids,
+        &active_sid,
+        turn_id_str.clone(),
+    );
     ctx.state.stopping_turn_id = None;
     ctx.state.streaming_turn_id = Some(turn_id_str.clone());
 
@@ -488,26 +612,32 @@ fn handle_ask_resume_turn(ctx: &mut EventLoopCtx<'_>, run_id: &str) {
     // O1-B（2026-11-27）：作答后重入 goal 续轮所需的三个句柄（与 composer 提交分支
     // 同一套：取消令牌 / 当前 turn 槽 / 单循环租约），必须在本线程内可写。
     let cancel_for_rounds = ctx.goal_round_cancel.clone();
-    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_id);
+    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_ids);
     let lease_for_rounds = Arc::clone(&ctx.goal_round_loop_lease);
+    let sid_for_thread = active_sid;
     let turn_thread = std::thread::spawn(move || {
-        // 2026-11-14：本线程是 provider 调用所在线程 ⇒ 在此安装重试观察者
-        // （见 `install_tui_retry_observer`），让真实重试进度直达状态行。
-        let _retry_observer = install_tui_retry_observer(tx_turn.clone());
-        // B198：阶段观察者与重试观察者成对安装（同一轮次线程）。
-        let _phase_observer = install_tui_phase_observer(tx_turn.clone());
-        // 会话缺失的可见上报需要 sender；克隆一份，避免内层 move 闭包
-        // 抢走 outer 的 `tx_turn`（终态兜底还要用它）。
+        let _retry_observer = install_tui_retry_observer_for_session(
+            tx_turn.clone(),
+            Some(sid_for_thread.clone()),
+        );
+        let _phase_observer = install_tui_phase_observer_for_session(
+            tx_turn.clone(),
+            Some(sid_for_thread.clone()),
+        );
         let tx_session_fail = tx_turn.clone();
+        let sid_for_fail = sid_for_thread.clone();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let _guard =
                 pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
             let _turn_sink_guard = resume_sink_guard;
-            // PA-172 §8 B3：先取本线程所属会话，再 enter 在飞守卫（按会话分区）。
+            let _current_turn_guard = current_turn_guard;
             let session_id = match require_turn_session_id(&turn_input) {
                 Ok(session_id) => session_id,
                 Err(reason) => {
-                    let _ = tx_session_fail.send(UiEvent::StreamFailed(reason));
+                    let _ = tx_session_fail.send(UiEvent::for_session(
+                        sid_for_fail,
+                        UiEvent::StreamFailed(reason),
+                    ));
                     return Ok(());
                 }
             };
@@ -566,7 +696,7 @@ fn handle_ask_resume_turn(ctx: &mut EventLoopCtx<'_>, run_id: &str) {
             eprintln!(
                 "[pony-tui] ask_resume_turn_failed: run={resume_run_id} reason={reason}"
             );
-            let _ = tx_turn.send(UiEvent::StreamFailed(reason));
+            let _ = tx_turn.send(UiEvent::for_session(sid_for_thread, UiEvent::StreamFailed(reason)));
         }
     });
     let mut turns = inflight_for_turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -624,13 +754,17 @@ fn handle_approval_resume_turn(
     ctx.state.seed_pending_after_resume(&turn_id_str);
     let turn_id_for_log = turn_id_str.clone();
     let turn_id_for_failure = turn_id_str.clone();
-    let sink = Arc::new(TuiTurnSink::new(ctx.tx.clone()));
+    let active_sid = ctx.state.session_id.clone();
+    let sink = Arc::new(TuiTurnSink::for_session(ctx.tx.clone(), active_sid.clone()));
     let resume_sink_guard =
         TuiTurnSinkGuard::new(&ctx.control_plane, &turn_id_str, Arc::clone(&sink));
     let turn_control_plane = Arc::clone(&ctx.control_plane);
     // 先注册 sink，再向事件循环发布当前 turn id（与 composer 提交同序）。
-    *ctx.current_turn_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some(turn_id_str.clone());
+    let current_turn_guard = crate::tui::runtime_bridge::CurrentTurnIdGuard::new(
+        &ctx.current_turn_ids,
+        &active_sid,
+        turn_id_str.clone(),
+    );
     ctx.state.stopping_turn_id = None;
     ctx.state.streaming_turn_id = Some(turn_id_str.clone());
 
@@ -639,26 +773,32 @@ fn handle_approval_resume_turn(
     let tx_turn = ctx.tx.clone();
     // O1-B（2026-11-27）：与 Ask 续轮同一套句柄，供审批决策后重入 goal 续轮。
     let cancel_for_rounds = ctx.goal_round_cancel.clone();
-    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_id);
+    let current_turn_for_rounds = Arc::clone(&ctx.current_turn_ids);
     let lease_for_rounds = Arc::clone(&ctx.goal_round_loop_lease);
+    let sid_for_thread = active_sid;
     let turn_thread = std::thread::spawn(move || {
-        // 2026-11-14：本线程是 provider 调用所在线程 ⇒ 在此安装重试观察者
-        // （见 `install_tui_retry_observer`），让真实重试进度直达状态行。
-        let _retry_observer = install_tui_retry_observer(tx_turn.clone());
-        // B198：阶段观察者与重试观察者成对安装（同一轮次线程）。
-        let _phase_observer = install_tui_phase_observer(tx_turn.clone());
-        // 会话缺失的可见上报需要 sender；克隆一份，避免内层 move 闭包
-        // 抢走 outer 的 `tx_turn`（终态兜底还要用它）。
+        let _retry_observer = install_tui_retry_observer_for_session(
+            tx_turn.clone(),
+            Some(sid_for_thread.clone()),
+        );
+        let _phase_observer = install_tui_phase_observer_for_session(
+            tx_turn.clone(),
+            Some(sid_for_thread.clone()),
+        );
         let tx_session_fail = tx_turn.clone();
+        let sid_for_fail = sid_for_thread.clone();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let _guard =
                 pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
             let _turn_sink_guard = resume_sink_guard;
-            // PA-172 §8 B3：先取本线程所属会话，再 enter 在飞守卫（按会话分区）。
+            let _current_turn_guard = current_turn_guard;
             let session_id = match require_turn_session_id(&turn_input) {
                 Ok(session_id) => session_id,
                 Err(reason) => {
-                    let _ = tx_session_fail.send(UiEvent::StreamFailed(reason));
+                    let _ = tx_session_fail.send(UiEvent::for_session(
+                        sid_for_fail,
+                        UiEvent::StreamFailed(reason),
+                    ));
                     return Ok(());
                 }
             };
@@ -714,7 +854,7 @@ fn handle_approval_resume_turn(
             eprintln!(
                 "[pony-tui] approval_resume_turn_failed: turn={turn_id_for_failure} reason={reason}"
             );
-            let _ = tx_turn.send(UiEvent::StreamFailed(reason));
+            let _ = tx_turn.send(UiEvent::for_session(sid_for_thread, UiEvent::StreamFailed(reason)));
         }
     });
     let mut turns = inflight_for_turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -771,13 +911,16 @@ pub(super) fn dispatch_subagent_settlement_wakeup(
 
     let turn_id_str = format!("turn-subagent-wakeup-{}", uuid::Uuid::new_v4());
     let turn_id_for_failure = turn_id_str.clone();
-    let sink = Arc::new(TuiTurnSink::new(ctx.tx.clone()));
+    let active_sid = ctx.state.session_id.clone();
+    let sink = Arc::new(TuiTurnSink::for_session(ctx.tx.clone(), active_sid.clone()));
     let turn_sink_guard =
         TuiTurnSinkGuard::new(&ctx.control_plane, &turn_id_str, Arc::clone(&sink));
     let turn_control_plane = Arc::clone(&ctx.control_plane);
-    *ctx.current_turn_id
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(turn_id_str.clone());
+    let current_turn_guard = crate::tui::runtime_bridge::CurrentTurnIdGuard::new(
+        &ctx.current_turn_ids,
+        &active_sid,
+        turn_id_str.clone(),
+    );
     ctx.state.stopping_turn_id = None;
     ctx.state.streaming_turn_id = Some(turn_id_str.clone());
 
@@ -788,12 +931,20 @@ pub(super) fn dispatch_subagent_settlement_wakeup(
     let inflight_for_turn = Arc::clone(&ctx.inflight_turns);
     let turn_loop_in_flight_for_thread = Arc::clone(&ctx.turn_loop_in_flight);
     let tx_turn = ctx.tx.clone();
+    let sid_for_thread = active_sid;
     let turn_thread = std::thread::spawn(move || {
-        let _retry_observer = install_tui_retry_observer(tx_turn.clone());
-        let _phase_observer = install_tui_phase_observer(tx_turn.clone());
+        let _retry_observer = install_tui_retry_observer_for_session(
+            tx_turn.clone(),
+            Some(sid_for_thread.clone()),
+        );
+        let _phase_observer = install_tui_phase_observer_for_session(
+            tx_turn.clone(),
+            Some(sid_for_thread.clone()),
+        );
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> Result<(), String> {
             let _guard = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
             let _turn_sink_guard = turn_sink_guard;
+            let _current_turn_guard = current_turn_guard;
             let session_id = require_turn_session_id(&turn_input)?;
             let _in_flight_guard =
                 TurnLoopInFlightGuard::enter(turn_loop_in_flight_for_thread, &session_id);
@@ -821,7 +972,7 @@ pub(super) fn dispatch_subagent_settlement_wakeup(
             eprintln!(
                 "[pony-tui] subagent_wakeup_turn_failed: turn={turn_id_for_failure} reason={reason}"
             );
-            let _ = tx_turn.send(UiEvent::StreamFailed(reason));
+            let _ = tx_turn.send(UiEvent::for_session(sid_for_thread, UiEvent::StreamFailed(reason)));
         }
     });
     inflight_for_turn
