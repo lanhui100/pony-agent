@@ -287,7 +287,7 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                 text,
                 attachments,
                 turn_id,
-                ..
+                role,
             } => {
                 state.pending = Some(PendingTurnArtifacts::begin(turn_id));
                 // 空文本（含纯空白）不入历史：空历史项会污染下一轮 carry，且下游按
@@ -296,7 +296,7 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                     state.messages.push((
                         seq,
                         TurnHistoryMessage {
-                            role: "user".to_string(),
+                            role: role.clone().unwrap_or_else(|| "user".to_string()),
                             content: text.clone(),
                             attachments: attachments.clone(),
                             turn_id: Some(turn_id.clone()),
@@ -370,21 +370,20 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                 }
             }
             TurnEvent::AssistantMessage {
-                text,
-                reasoning_content,
-                turn_id,
-                usage,
-                ..
+                text, reasoning_content, turn_id, usage, tool_calls, interrupted, ..
             } => {
-                if let Some(pending) = state.pending.as_mut() {
-                    if pending.turn_id == *turn_id {
-                        pending.has_assistant_message = true;
+                if !tool_calls.is_empty() || *interrupted == Some(true) {
+                    if let Some(pending) = state.pending.as_mut() {
+                        if pending.turn_id == *turn_id && !text.trim().is_empty() && pending.chunks.is_empty() {
+                            pending.chunks.push_str(text);
+                        }
                     }
+                    return;
                 }
-                // 空文本且无推理内容 ⇒ 不落历史（与 PA-174 重建口径一致）。
-                let has_reasoning = reasoning_content
-                    .as_deref()
-                    .is_some_and(|reasoning| !reasoning.trim().is_empty());
+                if let Some(pending) = state.pending.as_mut() {
+                    if pending.turn_id == *turn_id { pending.has_assistant_message = true; }
+                }
+                let has_reasoning = reasoning_content.as_deref().is_some_and(|r| !r.trim().is_empty());
                 if !text.trim().is_empty() || has_reasoning {
                     state.messages.push((
                         seq,
@@ -436,7 +435,7 @@ impl Projection<HistoryProjectionState> for HistoryProjectionState {
                 }
                 // turn/end → 标记最后一条 assistant 消息状态（design.md:29）。
                 if let Some((_, last)) = state.messages.last_mut() {
-                    if last.role == "assistant" {
+                    if last.role == "assistant" && last.turn_id.as_deref() == Some(turn_id.as_str()) {
                         last.status = Some(match reason {
                             TurnEndReason::Completed => crate::session::MessageStatus::Done,
                             _ => crate::session::MessageStatus::Error,
@@ -1577,7 +1576,7 @@ mod tests {
                 TurnEvent::UserMessage {
                     turn_id: "t1".into(),
                     text: "hello".into(),
-                    attachments: Vec::new(),
+                    attachments: Vec::new(), role: None,
                 },
             ),
             (
@@ -1597,6 +1596,7 @@ mod tests {
                     reasoning_content: None,
                     usage: None,
                     chunk_missing: None,
+                    tool_calls: Vec::new(), interrupted: None, protocol_replay_state: None,
                 },
             ),
             (
@@ -1736,7 +1736,7 @@ mod tests {
                 TurnEvent::UserMessage {
                     turn_id: "t9".into(),
                     text: "跑一下".into(),
-                    attachments: Vec::new(),
+                    attachments: Vec::new(), role: None,
                 },
             ),
             (
@@ -1854,7 +1854,7 @@ mod tests {
                 TurnEvent::UserMessage {
                     turn_id: format!("t{i}"),
                     text: format!("msg-{i}"),
-                    attachments: Vec::new(),
+                    attachments: Vec::new(), role: None,
                 },
             ));
         }
@@ -1919,7 +1919,7 @@ mod tests {
                     duration_ms: Some(500),
                     artifacts: None,
                     capability_invocation: None,
-                    parent_activity_id: None,
+                    parent_activity_id: None, recovery_code: None,
                 },
             ),
         ]);
@@ -2205,7 +2205,7 @@ mod tests {
                     duration_ms: Some(500),
                     artifacts: None,
                     capability_invocation: None,
-                    parent_activity_id: None,
+                    parent_activity_id: None, recovery_code: None,
                 },
             ),
             (
@@ -2480,7 +2480,7 @@ mod tests {
                     duration_ms: Some(500),
                     artifacts: None,
                     capability_invocation: None,
-                    parent_activity_id: None,
+                    parent_activity_id: None, recovery_code: None,
                 },
             ),
             (
@@ -2640,7 +2640,7 @@ mod tests {
                     duration_ms: Some(500),
                     artifacts: None,
                     capability_invocation: None,
-                    parent_activity_id: None,
+                    parent_activity_id: None, recovery_code: None,
                 },
             ),
             (

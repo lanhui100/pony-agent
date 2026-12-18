@@ -291,6 +291,7 @@ impl AgentRuntime {
 
         loop {
             if self.is_turn_cancelled() { return Err(self.fail_sync_turn_result(Some(provider_meta), display_message, self.telemetry_builder.failed_trace_after_tool(all_tools_ok), tool_activities, hook_trace_records, "turn_cancelled: turn was cancelled or timed out".to_string())); }
+            pony_protocol::telemetry::assign_missing_tool_call_ids(&mut current_tool_calls); super::step_events::emit_step_assistant_message(session_id, sync_turn_id, u32::try_from(completed_hops).unwrap_or(u32::MAX), &current_assistant_output_text, current_assistant_reasoning.as_deref(), &current_tool_calls, current_assistant_message.as_ref());
             // ── 1) 执行本 hop 的**整批**调用（段内可并发；规划与引擎接线见 `batch_plan`）──
             executed_calls.clear();
             executed_results.clear();
@@ -1343,7 +1344,7 @@ impl AgentRuntime {
                         .map(|activity| activity.name.as_str()),
                 ),
             );
-            crate::agent::turn_flow::emit_stream_event(
+            crate::agent::turn_flow::emit_stream_event_with_step(
                 &sync_sink,
                 "turn:completed",
                 trace_turn_id.clone(),
@@ -1369,7 +1370,7 @@ impl AgentRuntime {
                 Some(provider_call_records.clone()),
                 Some(hook_trace_records.clone()),
                 Some(persisted.session_summary.clone()),
-                input.session_id.clone(),
+                input.session_id.clone(), Some(u32::try_from(tool_activities.iter().filter(|a| a.parent_activity_id.is_none()).count()).unwrap_or(u32::MAX)),
             )
         };
         self.annotate_sync_terminal_trace_with_envelope(

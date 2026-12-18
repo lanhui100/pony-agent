@@ -628,6 +628,7 @@ fn agents_tab_animates_4dot_braille_hides_inbox_emoji_and_uses_trailing_labels()
         model: None,
         started_at_ms: None,
         finished_at_ms: None,
+        last_error: None,
     }]));
     state.subagent_runs = vec![SubagentViewRow {
         session_id: "sub-done".into(),
@@ -783,6 +784,7 @@ fn drawer_running_clock_excludes_waiting_approval_and_failed_driving_teammates()
         model: None,
         started_at_ms: None,
         finished_at_ms: None,
+        last_error: None,
     }]));
     state.subagent_runs = vec![SubagentViewRow {
         session_id: "sub-wait".into(),
@@ -815,6 +817,7 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
         model: None,
         started_at_ms: None,
         finished_at_ms: None,
+        last_error: None,
     }]));
     state.subagent_runs = vec![
         SubagentViewRow {
@@ -864,7 +867,11 @@ fn agents_tab_covers_error_completed_teammate_and_acp_braille_labels() {
     );
     let failed_with_err = find("拉取代码");
     assert!(failed_with_err.starts_with("✘ "), "{failed_with_err}");
-    assert!(failed_with_err.ends_with(" · timeout"), "{failed_with_err}");
+    assert!(
+        failed_with_err.ends_with(&format!(" · 错误：{ERROR_SUMMARY_TRANSIENT}")),
+        "{failed_with_err}"
+    );
+    assert!(!failed_with_err.contains("timeout"), "不得直接透出原始错误文本：{failed_with_err}");
     assert!(!failed_with_err.contains("失败"), "子智能体行尾不再重复「失败」标签：{failed_with_err}");
     let failed_empty = find("空错误失败");
     assert!(failed_empty.starts_with("✘ "), "{failed_empty}");
@@ -1059,6 +1066,7 @@ fn agents_tab_renders_faint_model_name_and_right_aligned_elapsed_for_teammates_a
                 model: Some("claude-sonnet-4".into()),
                 started_at_ms: Some(ten_secs_ago),
                 finished_at_ms: None,
+                last_error: None,
             },
             AgentRosterEntry {
                 target: "bob".into(),
@@ -1071,6 +1079,7 @@ fn agents_tab_renders_faint_model_name_and_right_aligned_elapsed_for_teammates_a
                 model: Some("gpt-5-mini".into()),
                 started_at_ms: Some(two_hours_ago),
                 finished_at_ms: Some(two_hours_ago + 35_000),
+                last_error: None,
             },
         ],
     });
@@ -1208,4 +1217,354 @@ fn agents_tab_narrow_width_wraps_right_aligned_timer_and_preserves_offset() {
         .expect("窄屏折行后 42s 仍应右对齐渲染");
     assert_eq!(timer_line.width(), width);
     assert_eq!(timer_line.spans.last().unwrap().style.fg, Some(theme::GHOST));
+}
+
+#[test]
+fn drawer_live_subagent_errors_render_user_facing_enum_without_raw_leak() {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    let cases: [(&str, &str, &str, &[&str]); 6] = [
+        (
+            "鉴权失败子代理",
+            "provider 返回错误状态：401 Unauthorized；耗时=4ms",
+            ERROR_SUMMARY_AUTH,
+            &["401", "Unauthorized"],
+        ),
+        (
+            "限流失败子代理",
+            r#"provider 返回错误状态：429 Too Many Requests；耗时=18ms；响应正文：{"error":{"type":"exceeded_current_quota_error","message":"You've reached your 5-hour usage limit, resets at 06:01 UTC"}}"#,
+            ERROR_SUMMARY_RATE_LIMITED,
+            &["429", "Too Many Requests", "exceeded_current_quota_error"],
+        ),
+        (
+            "非法工具调用子代理",
+            r#"provider 返回错误状态：400 Bad Request；耗时=3194ms；响应正文：{"error":{"code":"INVALID_TOOL_CALL"}}"#,
+            ERROR_SUMMARY_INVALID_TOOL_CALL,
+            &["400", "INVALID_TOOL_CALL", "{\"error\""],
+        ),
+        (
+            "错误请求子代理",
+            "provider 返回错误状态：400 Bad Request；耗时=12ms",
+            ERROR_SUMMARY_BAD_REQUEST,
+            &["400", "Bad Request"],
+        ),
+        (
+            "超时失败子代理",
+            "followup_sync:attempt=1/5 failed class=TransientRetryable timeout after 45001ms",
+            ERROR_SUMMARY_TRANSIENT,
+            &["timeout", "TransientRetryable", "45001ms"],
+        ),
+        (
+            "未知异常子代理",
+            "panic at provider::stream stacktrace: unexpected invariant violation",
+            ERROR_SUMMARY_GENERIC,
+            &["panic", "stacktrace", "provider::stream"],
+        ),
+    ];
+
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    state.subagent_runs = cases
+        .iter()
+        .enumerate()
+        .map(|(idx, (desc, raw, _, _))| SubagentViewRow {
+            session_id: format!("sub-enum-{idx}"),
+            description: (*desc).to_string(),
+            status: SubagentRunStatus::Failed,
+            started_at_ms: 0,
+            finished_at_ms: None,
+            error: Some((*raw).to_string()),
+            model: None,
+        })
+        .collect();
+
+    let lines = task_center::content_lines(&state);
+    for (desc, _, expected_summary, forbidden) in cases {
+        let line = lines
+            .iter()
+            .find(|(text, _)| text.contains(desc))
+            .map(|(text, _)| text.as_str())
+            .unwrap_or_else(|| panic!("未找到子智能体行 {desc}: {lines:?}"));
+        let expected_fragment = format!(" · {ERROR_SUMMARY_PREFIX}{expected_summary}");
+        assert!(
+            line.contains(&expected_fragment),
+            "子智能体行应展示主消息同源错误枚举文案（期望含 {expected_fragment:?}），实际：{line:?}"
+        );
+        for raw_token in forbidden {
+            assert!(
+                !line.contains(raw_token),
+                "子智能体行不得泄露底层原始报错片段 {raw_token:?}：{line:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn drawer_history_subagent_errors_render_user_facing_enum_without_raw_leak() {
+    use pony_agent_core::agent::session::TurnTraceRecord;
+    use pony_agent_core::agent::telemetry::TurnToolActivity;
+
+    let make_activity = |id: &str, desc: &str, result: &str| TurnToolActivity {
+        id: id.to_string(),
+        name: "subagent".to_string(),
+        canonical_tool_name: Some("subagent".to_string()),
+        display_name_zh: None,
+        status: "done".to_string(),
+        description: String::new(),
+        arguments_text: Some(format!(r#"{{"description":"{desc}","prompt":"x"}}"#)),
+        result_text: Some(result.to_string()),
+        duration_seconds: None,
+        parent_activity_id: None,
+        artifacts: None,
+        error: None,
+        capability_invocation: None,
+    };
+
+    let traces = vec![TurnTraceRecord {
+        turn_id: "turn-hist-err".to_string(),
+        title: String::new(),
+        phase: "completed".to_string(),
+        tool_activities: vec![
+            make_activity(
+                "act-auth",
+                "历史鉴权子代理",
+                r#"{"ok":false,"error":{"message":"provider 返回错误状态：401 Unauthorized；耗时=9ms"}}"#,
+            ),
+            make_activity(
+                "act-rate",
+                "历史限流子代理",
+                r#"{"ok":true,"result":{"subagent_id":"sub-hist-429","status":"failed","error":"provider 返回错误状态：429 Too Many Requests；耗时=18ms"}}"#,
+            ),
+        ],
+        ..TurnTraceRecord::default()
+    }];
+
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    state.history_snapshot = Some(session_history::from_traces(&traces));
+
+    let lines = task_center::content_lines(&state);
+    let auth_line = lines
+        .iter()
+        .find(|(text, _)| text.contains("历史鉴权子代理"))
+        .map(|(text, _)| text.as_str())
+        .expect("应渲染历史鉴权失败子代理");
+    assert!(
+        auth_line.contains(&format!(" · {ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_AUTH}")),
+        "历史子代理应复用权威错误枚举映射：{auth_line:?}"
+    );
+    assert!(!auth_line.contains("401") && !auth_line.contains("Unauthorized"));
+
+    let rate_line = lines
+        .iter()
+        .find(|(text, _)| text.contains("历史限流子代理"))
+        .map(|(text, _)| text.as_str())
+        .expect("应渲染历史限流失败子代理");
+    assert!(
+        rate_line.contains(&format!(" · {ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_RATE_LIMITED}")),
+        "历史子代理限流错误应复用权威错误枚举映射：{rate_line:?}"
+    );
+    assert!(!rate_line.contains("429") && !rate_line.contains("Too Many Requests"));
+}
+
+#[test]
+fn drawer_failed_teammate_renders_user_facing_enum_and_preserves_none_fallback() {
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    state.agent_roster_state = Some(AgentRosterState::new(vec![
+        AgentRosterEntry {
+            target: "tm-auth-fail".into(),
+            name: "鉴权队友".into(),
+            role: "reviewer".into(),
+            status: "failed".into(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("sess-tm-auth".into()),
+            model: None,
+            started_at_ms: None,
+            finished_at_ms: None,
+            last_error: Some("provider 返回错误状态：401 Unauthorized；耗时=4ms".into()),
+        },
+        AgentRosterEntry {
+            target: "tm-no-err".into(),
+            name: "无详情队友".into(),
+            role: "worker".into(),
+            status: "failed".into(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("sess-tm-none".into()),
+            model: None,
+            started_at_ms: None,
+            finished_at_ms: None,
+            last_error: None,
+        },
+    ]));
+
+    let lines = task_center::content_lines(&state);
+    let auth_line = lines
+        .iter()
+        .find(|(text, _)| text.contains("鉴权队友"))
+        .map(|(text, _)| text.as_str())
+        .expect("应渲染带 last_error 的失败队友");
+    assert!(
+        auth_line.ends_with(&format!(" · {ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_AUTH}")),
+        "失败队友有 last_error 时应渲染映射后的错误枚举文案：{auth_line:?}"
+    );
+    assert!(!auth_line.contains("401") && !auth_line.contains("Unauthorized"));
+
+    let fallback_line = lines
+        .iter()
+        .find(|(text, _)| text.contains("无详情队友"))
+        .map(|(text, _)| text.as_str())
+        .expect("应渲染无 last_error 的失败队友");
+    assert!(
+        fallback_line.ends_with(" · 失败"),
+        "无 last_error 时保留「失败」状态词：{fallback_line:?}"
+    );
+}
+
+#[test]
+fn drawer_agent_error_rendering_is_idempotent_for_pre_mapped_text() {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    let mapped_auth = format!("{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_AUTH}");
+    let double_transient = format!("{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_TRANSIENT}");
+
+    let mut state = TuiState::default();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+        target: "tm-mapped".into(),
+        name: "幂等队友".into(),
+        role: "worker".into(),
+        status: "failed".into(),
+        pending_inbox: 0,
+        driving: false,
+        session_id: Some("sess-tm-mapped".into()),
+        model: None,
+        started_at_ms: None,
+        finished_at_ms: None,
+        last_error: Some(mapped_auth.clone()),
+    }]));
+    state.subagent_runs = vec![SubagentViewRow {
+        session_id: "sub-mapped".into(),
+        description: "幂等子代理".into(),
+        status: SubagentRunStatus::Failed,
+        started_at_ms: 0,
+        finished_at_ms: None,
+        error: Some(double_transient),
+        model: None,
+    }];
+
+    let lines = task_center::content_lines(&state);
+    let tm_line = lines
+        .iter()
+        .find(|(text, _)| text.contains("幂等队友"))
+        .map(|(text, _)| text.as_str())
+        .expect("幂等队友行");
+    assert!(tm_line.ends_with(&format!(" · {mapped_auth}")), "{tm_line:?}");
+    assert!(!tm_line.contains("错误：错误："), "{tm_line:?}");
+
+    let sub_line = lines
+        .iter()
+        .find(|(text, _)| text.contains("幂等子代理"))
+        .map(|(text, _)| text.as_str())
+        .expect("幂等子代理行");
+    assert!(
+        sub_line.ends_with(&format!(" · {ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_TRANSIENT}")),
+        "{sub_line:?}"
+    );
+    assert!(!sub_line.contains("错误：错误："), "{sub_line:?}");
+    assert!(!sub_line.contains(ERROR_SUMMARY_GENERIC), "{sub_line:?}");
+}
+
+#[test]
+fn enter_unpersisted_failed_teammate_maps_last_error_without_raw_leak() {
+    let control_plane = pony_agent_core::agent::control_plane::HostControlPlane::new();
+    let goal_cancel = crate::GoalRoundCancelToken::new();
+    let in_flight = crate::tui::runtime_bridge::TurnLoopInFlightRegistry::default();
+    let mut state = TuiState::default();
+    state.session_id = "main-tm-err".to_string();
+    state.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+        target: "tm-failed-detail".into(),
+        name: "鉴权失败队友".into(),
+        role: "reviewer".into(),
+        status: "failed".into(),
+        pending_inbox: 0,
+        driving: false,
+        session_id: Some("sess-tm-unpersisted".into()),
+        model: None,
+        started_at_ms: None,
+        finished_at_ms: None,
+        last_error: Some("provider 返回错误状态：401 Unauthorized；耗时=4ms".into()),
+    }]));
+
+    assert!(crate::tui::runtime_bridge::enter_teammate_session(
+        &mut state,
+        &control_plane,
+        "tm-failed-detail",
+        &goal_cancel,
+        &in_flight,
+    ));
+    assert!(
+        state.messages.iter().any(|m| {
+            m.content.contains("执行失败")
+                && m.content.contains(&format!("{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_AUTH}"))
+                && !m.content.contains("401")
+                && !m.content.contains("Unauthorized")
+        }),
+        "未落盘失败队友详情回退应展示映射后的错误枚举文案且不泄露原文: {:?}",
+        state.messages
+    );
+}
+
+
+#[test]
+fn drawer_non_failed_subagent_ignores_stale_error_in_live_and_history_modes() {
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    let mut live = TuiState::default();
+    live.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    live.subagent_runs = vec![SubagentViewRow {
+        session_id: "sub-done-stale".into(),
+        description: "已完成子代理".into(),
+        status: SubagentRunStatus::Completed,
+        started_at_ms: 0,
+        finished_at_ms: None,
+        error: Some("provider 返回错误状态：401 Unauthorized；耗时=4ms".into()),
+        model: None,
+    }];
+    let live_line = task_center::content_lines(&live)
+        .into_iter()
+        .find(|(text, _)| text.contains("已完成子代理"))
+        .map(|(text, _)| text)
+        .expect("live 已完成子代理行");
+    assert!(
+        !live_line.contains(ERROR_SUMMARY_PREFIX) && !live_line.contains("401"),
+        "非 Failed 子代理不得显示错误后缀: {live_line:?}"
+    );
+
+    let mut hist = TuiState::default();
+    hist.task_center = Some(TaskCenterState::open_tab(TaskCenterTab::Agents));
+    hist.history_snapshot = Some(session_history::SessionHistorySnapshot {
+        subagents: vec![SubagentViewRow {
+            session_id: "sub-hist-done".into(),
+            description: "历史已完成子代理".into(),
+            status: SubagentRunStatus::Completed,
+            started_at_ms: 0,
+            finished_at_ms: None,
+            error: Some("timeout".into()),
+            model: None,
+        }],
+        ..session_history::SessionHistorySnapshot::default()
+    });
+    let hist_line = task_center::content_lines(&hist)
+        .into_iter()
+        .find(|(text, _)| text.contains("历史已完成子代理"))
+        .map(|(text, _)| text)
+        .expect("历史已完成子代理行");
+    assert!(
+        !hist_line.contains(ERROR_SUMMARY_PREFIX) && !hist_line.contains("timeout"),
+        "历史非 Failed 子代理不得显示错误后缀: {hist_line:?}"
+    );
 }

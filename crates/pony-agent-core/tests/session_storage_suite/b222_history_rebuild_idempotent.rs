@@ -28,6 +28,7 @@ fn duplicate_user_turn_events() -> Vec<(u64, TurnEvent)> {
                 turn_id: "t1".to_string(),
                 text: "一直收到报警".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
@@ -36,6 +37,7 @@ fn duplicate_user_turn_events() -> Vec<(u64, TurnEvent)> {
                 turn_id: "t1".to_string(),
                 text: "一直收到报警".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
@@ -47,6 +49,9 @@ fn duplicate_user_turn_events() -> Vec<(u64, TurnEvent)> {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
         ),
         (
@@ -134,6 +139,7 @@ fn b222_distinct_turns_each_keep_one_user() {
                 turn_id: "t1".to_string(),
                 text: "一直收到报警".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
@@ -159,6 +165,7 @@ fn b222_distinct_turns_each_keep_one_user() {
                 turn_id: "t2".to_string(),
                 text: "一直收到报警".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
@@ -235,6 +242,7 @@ fn b222_single_user_unchanged() {
                 turn_id: "t-single".to_string(),
                 text: TEXT.to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
@@ -378,6 +386,7 @@ fn b222_distinct_turns_assistants_not_merged() {
                 turn_id: "t1".to_string(),
                 text: "查一下端口".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
@@ -389,6 +398,9 @@ fn b222_distinct_turns_assistants_not_merged() {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
         ),
         (
@@ -414,6 +426,7 @@ fn b222_distinct_turns_assistants_not_merged() {
                 turn_id: "t2".to_string(),
                 text: "查一下端口".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
@@ -425,6 +438,9 @@ fn b222_distinct_turns_assistants_not_merged() {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
         ),
         (

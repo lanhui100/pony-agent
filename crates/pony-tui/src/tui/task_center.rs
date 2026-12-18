@@ -772,13 +772,18 @@ fn history_subagent_row(state: &TuiState, run: &SubagentViewRow) -> Row {
         let label = state.resolve_model_display_label(model);
         row.push(Span::styled(format!(" {label}"), style_faint()));
     }
-    if let Some(error) = run
-        .error
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        row.push(Span::styled(format!(" · {error}"), style_danger()));
+    if matches!(run.status, SubagentRunStatus::Failed) {
+        if let Some(error) = run
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            row.push(Span::styled(
+                format!(" · {}", format_user_facing_error_line(error)),
+                style_danger(),
+            ));
+        }
     }
     row
 }
@@ -857,7 +862,23 @@ fn teammate_row(
     if entry.session_id.as_deref() == Some(current_session_id) {
         row.push(Span::styled(" [当前]", style_accent()));
     }
-    row.push(Span::styled(format!(" · {status_label}"), status_style));
+    if entry.status.eq_ignore_ascii_case("failed") {
+        if let Some(error) = entry
+            .last_error
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            row.push(Span::styled(
+                format!(" · {}", format_user_facing_error_line(error)),
+                style_danger(),
+            ));
+        } else {
+            row.push(Span::styled(format!(" · {status_label}"), status_style));
+        }
+    } else {
+        row.push(Span::styled(format!(" · {status_label}"), status_style));
+    }
     let elapsed = teammate_elapsed(entry);
     let right = (!elapsed.is_empty()).then(|| Span::styled(elapsed, style_faint()));
     LayoutRow::with_right(row, right)
@@ -899,13 +920,18 @@ fn subagent_row(
     if run.session_id == current_session_id {
         row.push(Span::styled(" [当前]", style_accent()));
     }
-    if let Some(error) = run
-        .error
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        row.push(Span::styled(format!(" · {error}"), style_danger()));
+    if matches!(run.status, SubagentRunStatus::Failed) {
+        if let Some(error) = run
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            row.push(Span::styled(
+                format!(" · {}", format_user_facing_error_line(error)),
+                style_danger(),
+            ));
+        }
     }
     let elapsed = match run.status {
         SubagentRunStatus::Running => jobs_panel::format_elapsed_ms(run.started_at_ms),
@@ -1360,32 +1386,116 @@ pub fn scroll_by(state: &mut TuiState, delta: isize) {
     center.scroll = next;
 }
 
-fn tab_badge(state: &TuiState, tab: TaskCenterTab) -> Option<String> {
+/// Tasks 页签徽标口径（与 [`tasks_rows`] 同源：live 优先，两源全空时回落 `history_snapshot`）。
+fn tasks_badge_counts(state: &TuiState) -> Option<(usize, usize)> {
+    let todos = state.todos_state.as_deref().unwrap_or(&[]);
+    let team = state
+        .task_board_state
+        .as_ref()
+        .map_or(&[][..], |board| board.tasks.as_slice());
+    let (todos, team) = if !todos.is_empty() || !team.is_empty() {
+        (todos, team)
+    } else if let Some(snapshot) = state
+        .history_snapshot
+        .as_ref()
+        .filter(|snapshot| snapshot.has_task_rows())
+    {
+        (snapshot.todos.as_slice(), snapshot.team_tasks.as_slice())
+    } else {
+        let done = state.task_glance.todos_done + state.task_glance.team_done;
+        let total = state.task_glance.todos_total + state.task_glance.team_total;
+        return (total > 0).then_some((done, total));
+    };
+    let total = todos.len() + team.len();
+    if total == 0 {
+        return None;
+    }
+    let done = todos
+        .iter()
+        .chain(team.iter())
+        .filter(|task| task.status == TuiTaskStatus::Completed)
+        .count();
+    Some((done, total))
+}
+
+/// Agents 页签徽标口径（与 [`agents_layout`] 同源）：返回 `(running, listed_total)`。
+///
+/// - live 态：剔除宿主伪成员 `lead` 与「返回主会话」导航行，统计队友 + 子智能体 + ACP 委派；
+/// - 历史态（live 三源全空时回落 `history_snapshot`）：历史进程均已结束，运行中恒为 `0`，
+///   总数为历史子智能体 + 历史 ACP 委派之和。
+fn agents_badge_counts(state: &TuiState) -> Option<(usize, usize)> {
+    if has_non_main_agent_sections(state) {
+        let (teammates_running, teammates_total) = state
+            .agent_roster_state
+            .as_ref()
+            .map_or((0, 0), |roster| {
+                status_bar::count_teammate_running_and_total(&roster.entries)
+            });
+        let subagents_total = state.subagent_runs.len();
+        let subagents_running = state
+            .subagent_runs
+            .iter()
+            .filter(|run| run.is_running())
+            .count();
+        // 不变量：`AcpDelegateRow` 无状态字段，`state.acp_delegates` 由 `pony-acp` RAII 注册表
+        // 仅保存当前活跃委派（结束即注销），故 live 态下 `acp_delegates` 全部处于运行中。
+        let acp_total = state.acp_delegates.len();
+        let total = teammates_total + subagents_total + acp_total;
+        let running = teammates_running + subagents_running + acp_total;
+        return (total > 0).then_some((running, total));
+    }
+    if let Some(snapshot) = state
+        .history_snapshot
+        .as_ref()
+        .filter(|snapshot| snapshot.has_agent_rows())
+    {
+        let total = snapshot.subagents.len() + snapshot.acp.len();
+        return (total > 0).then_some((0, total));
+    }
+    // 兜底：首次打开抽屉尚未拉取 `agent_roster_state` 或仅构造 `task_glance` 的测试路径。
+    // 注：生产路径中 `sync_task_glance` 无条件写入 `state.subagent_runs`，故 `WaitingApproval`
+    // 不会落入本分支造成重复计数；本分支仍恒满足 `running <= total`，且 `total == 0` 返回 `None`。
+    let running = state.task_glance.agents_running
+        + state.task_glance.subagents_running
+        + state.task_glance.acp_running;
+    let total =
+        running + state.task_glance.agents_attention + state.task_glance.subagents_attention;
+    (total > 0).then_some((running, total))
+}
+
+/// Jobs 页签徽标口径（与 [`jobs_panel::styled_lines`] 同源）：live 优先，空时回落 `history_snapshot`。
+fn jobs_badge_count(state: &TuiState) -> Option<usize> {
+    if let Some(view) = state
+        .jobs_state
+        .as_ref()
+        .filter(|view| !view.jobs.is_empty())
+    {
+        return Some(view.jobs.len());
+    }
+    let jobs = state
+        .history_snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.jobs.as_slice())
+        .filter(|jobs| !jobs.is_empty())?;
+    Some(jobs.len())
+}
+
+pub(crate) fn tab_badge(state: &TuiState, tab: TaskCenterTab) -> Option<String> {
     match tab {
         TaskCenterTab::Goal => None,
         TaskCenterTab::Tasks => {
-            let done = state.task_glance.todos_done + state.task_glance.team_done;
-            let total = state.task_glance.todos_total + state.task_glance.team_total;
-            (total > 0).then(|| format!("{done}/{total}"))
+            let (done, total) = tasks_badge_counts(state)?;
+            Some(format!("{done}/{total}"))
         }
         TaskCenterTab::Agents => {
-            let active = state.task_glance.agents_running
-                + state.task_glance.subagents_running
-                + state.task_glance.acp_running
-                + state.task_glance.agents_attention
-                + state.task_glance.subagents_attention;
-            (active > 0).then(|| active.to_string())
+            let (running, total) = agents_badge_counts(state)?;
+            Some(format!("{running}/{total}"))
         }
-        TaskCenterTab::Jobs => {
-            let view = state.jobs_state.as_ref()?;
-            let (running, attention) = view.counts();
-            let active = running + attention;
-            (active > 0).then(|| active.to_string())
-        }
+        TaskCenterTab::Jobs => jobs_badge_count(state).map(|total| total.to_string()),
     }
 }
 
-/// 页签栏：`▸ Goal  Tasks 2/5  Agents 1  Jobs 2` + 右侧键位提示，同时返回每个页签的屏幕列区间。
+/// 页签栏：`▸ Goal  Tasks 2/5  Agents 1/3  Jobs 2` + 右侧键位提示，同时返回每个页签的屏幕列区间。
 fn tab_bar_with_bounds(
     state: &TuiState,
     width: usize,

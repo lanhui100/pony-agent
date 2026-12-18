@@ -193,6 +193,7 @@ mod tests {
                 turn_id: "turn-1".to_string(),
                 text: "问".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
             TurnEvent::AssistantChunk {
                 turn_id: "turn-1".to_string(),
@@ -206,6 +207,9 @@ mod tests {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
             TurnEvent::TurnEnd {
                 turn_id: "turn-1".to_string(),
@@ -235,6 +239,7 @@ mod tests {
                 turn_id: "t1".to_string(),
                 text: "旧问题".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
             TurnEvent::AssistantMessage {
                 turn_id: "t1".to_string(),
@@ -243,11 +248,15 @@ mod tests {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
             TurnEvent::UserMessage {
                 turn_id: "t2".to_string(),
                 text: "保留问题".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
             TurnEvent::HistorySquash {
                 // 压缩点落在 t2 之前 ⇒ 只有 t1 被压缩。
@@ -278,6 +287,7 @@ mod tests {
                 turn_id: "t1".to_string(),
                 text: "搜索并总结".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
             TurnEvent::AssistantChunk {
                 turn_id: "t1".to_string(),
@@ -335,6 +345,7 @@ mod tests {
                 turn_id: "t1".to_string(),
                 text: "问".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
             TurnEvent::AssistantChunk {
                 turn_id: "t1".to_string(),
@@ -348,6 +359,9 @@ mod tests {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
             TurnEvent::TurnEnd {
                 turn_id: "t1".to_string(),

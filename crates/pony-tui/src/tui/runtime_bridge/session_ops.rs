@@ -728,15 +728,18 @@ fn format_subagent_detail_fallback(label: &str, run: &crate::SubagentViewRow) ->
         SubagentRunStatus::WaitingApproval => format!(
             "子智能体「{label}」正在等待审批（尚无已落盘对话轮次）。"
         ),
-        SubagentRunStatus::Failed => {
-            let reason = run
-                .error
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("未提供错误详情");
-            format!("子智能体「{label}」执行失败：{reason}")
-        }
+        SubagentRunStatus::Failed => match run
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => format!(
+                "子智能体「{label}」执行失败 · {}",
+                crate::tui::format_user_facing_error_line(raw)
+            ),
+            None => format!("子智能体「{label}」执行失败：未提供错误详情"),
+        },
         SubagentRunStatus::Completed => format!(
             "子智能体「{label}」已完成（暂无已落盘对话记录）。"
         ),
@@ -868,6 +871,33 @@ pub(crate) fn sync_active_sub_session_detail(
     false
 }
 
+fn format_teammate_detail_fallback(entry: &crate::AgentRosterEntry) -> String {
+    if entry.status.eq_ignore_ascii_case("failed") {
+        if let Some(raw) = entry
+            .last_error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return format!(
+                "队友 {}（{}）执行失败 · {}",
+                entry.target,
+                entry.role,
+                crate::tui::format_user_facing_error_line(raw)
+            );
+        }
+    }
+    let status_label = entry.status.trim();
+    if status_label.is_empty() {
+        format!("队友 {}（{}）当前暂无已落盘对话记录。", entry.target, entry.role)
+    } else {
+        format!(
+            "队友 {}（{}）当前状态：{}（暂无已落盘对话记录）。",
+            entry.target, entry.role, status_label
+        )
+    }
+}
+
 pub(crate) fn enter_teammate_session(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
@@ -905,15 +935,7 @@ pub(crate) fn enter_teammate_session(
         enter_sub_session_at(state, control_plane, &candidates, index, goal_cancel);
         if state.messages.is_empty() {
             if let Some(entry) = roster_entry {
-                let status_label = entry.status.trim();
-                let detail = if status_label.is_empty() {
-                    format!("队友 {}（{}）当前暂无已落盘对话记录。", entry.target, entry.role)
-                } else {
-                    format!(
-                        "队友 {}（{}）当前状态：{}（暂无已落盘对话记录）。",
-                        entry.target, entry.role, status_label
-                    )
-                };
+                let detail = format_teammate_detail_fallback(&entry);
                 state.messages.push(ChatMessage {
                     role: MessageRole::System,
                     content: detail,
@@ -928,15 +950,7 @@ pub(crate) fn enter_teammate_session(
         return true;
     }
     if let (Some(entry), Some(session_id)) = (roster_entry, known_session_id.clone()) {
-        let status_label = entry.status.trim();
-        let detail = if status_label.is_empty() {
-            format!("队友 {}（{}）当前暂无已落盘对话记录。", entry.target, entry.role)
-        } else {
-            format!(
-                "队友 {}（{}）当前状态：{}（暂无已落盘对话记录）。",
-                entry.target, entry.role, status_label
-            )
-        };
+        let detail = format_teammate_detail_fallback(&entry);
         let candidate = SubSessionCandidate {
             target: entry.target,
             name: entry.name,

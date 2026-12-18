@@ -222,6 +222,7 @@ fn roster_state_from_members(members: Result<Vec<TeammateMember>, String>) -> Ag
                 model: member.model,
                 started_at_ms: member.started_at_ms,
                 finished_at_ms: member.finished_at_ms,
+                last_error: member.last_error,
             })
             .collect(),
         Err(error) => {

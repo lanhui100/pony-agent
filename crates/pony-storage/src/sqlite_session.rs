@@ -93,6 +93,7 @@ fn derive_events_from_session(
                     turn_id: turn_id.clone(),
                     text: message.content.clone(),
                     attachments: message.attachments.clone(),
+                    role: None,
                 });
                 current_turn = Some(turn_id);
             }
@@ -107,6 +108,9 @@ fn derive_events_from_session(
                     reasoning_content: message.reasoning_content.clone(),
                     usage: None,
                     chunk_missing: Some(true),
+                    tool_calls: Vec::new(),
+                    interrupted: None,
+                    protocol_replay_state: None,
                 });
             }
             _ => {}
@@ -162,6 +166,7 @@ fn derive_events_from_session(
                     capability_invocation: activity.capability_invocation.clone(),
                     // wave-acp-delegate C1.1：回填为顶层活动（父活动透传由 W2b 决定）。
                     parent_activity_id: None,
+                    recovery_code: None,
                 });
             }
         }
@@ -2715,6 +2720,8 @@ impl SessionBackend for SqliteSessionBackend {
             let covered = std::collections::HashSet::new();
             self.fill_index_only_rows_from_index_projection(&mut store.sessions, &covered);
             self.rebuild_history_from_turn_events_when_projection_empty(&mut store.sessions);
+            let ids = self.connection().ok().and_then(|c| c.as_ref().map(crate::session::event_projection::open_turn_session_ids_sql)).unwrap_or_default();
+            for sid in ids { if let Some(s) = store.sessions.get_mut(&sid) { let ev = self.load_turn_events(&sid, None); let _ = crate::session::event_projection::merge_open_turn_projections_from_events(s, &ev); } }
             return Some(store);
         }
         let outcome = crate::session::fold::merge_log_truth_into_sessions(
@@ -2735,6 +2742,8 @@ impl SessionBackend for SqliteSessionBackend {
             &covered,
             Self::startup_self_heal_deadline(),
         );
+        let ids = self.connection().ok().and_then(|c| c.as_ref().map(crate::session::event_projection::open_turn_session_ids_sql)).unwrap_or_default();
+        for sid in ids { if let Some(s) = store.sessions.get_mut(&sid) { let ev = self.load_turn_events(&sid, None); let _ = crate::session::event_projection::merge_open_turn_projections_from_events(s, &ev); } }
         Some(store)
     }
 
@@ -5983,6 +5992,7 @@ mod tests {
                     capability_invocation: None,
                     // wave-acp-delegate C1.1：回填为顶层活动（父活动透传由 W2b 决定）。
                     parent_activity_id: None,
+                    recovery_code: None,
                 },
             ),
             (
@@ -6143,6 +6153,7 @@ mod tests {
                     capability_invocation: None,
                     // wave-acp-delegate C1.1：回填为顶层活动（父活动透传由 W2b 决定）。
                     parent_activity_id: None,
+                    recovery_code: None,
                 },
             ),
             (

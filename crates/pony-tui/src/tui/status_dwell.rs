@@ -360,9 +360,7 @@ pub fn settled_turn_summary(
             None => "本轮完成".to_string(),
         },
         SettledTurnOutcome::Cancelled => "本轮已停止".to_string(),
-        SettledTurnOutcome::Failed(error) => {
-            format!("{}{}", super::ERROR_SUMMARY_PREFIX, error.summary())
-        }
+        SettledTurnOutcome::Failed(error) => error.prefixed_summary(),
     };
     if tool_calls == 0 {
         head

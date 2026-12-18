@@ -291,13 +291,68 @@ impl UserFacingError {
         Self::from_error_at(error, now_unix_ms())
     }
 
+    /// 严格校验一条文本是否为受控的限流/配额摘要（防止原始错误拼接 URL/JSON/堆栈借前缀绕过脱敏）。
+    fn is_controlled_rate_limited_summary(text: &str) -> bool {
+        if text == ERROR_SUMMARY_RATE_LIMITED_NO_WINDOW {
+            return true;
+        }
+        let Some(rest) = text.strip_prefix(ERROR_SUMMARY_RATE_LIMITED) else {
+            return false;
+        };
+        if !rest.starts_with('，') || !text.ends_with('。') || text.chars().count() > 80 {
+            return false;
+        }
+        if text.contains('\n')
+            || text.contains('\r')
+            || text.contains('{')
+            || text.contains('}')
+            || text.contains("响应正文")
+            || should_fold_error_detail(text)
+        {
+            return false;
+        }
+        let lower = text.to_ascii_lowercase();
+        !lower.contains("http://")
+            && !lower.contains("https://")
+            && !lower.contains("stacktrace")
+            && !lower.contains("response body")
+            && !lower.contains("panic")
+            && !lower.contains("at provider::")
+    }
+
+    /// 幂等识别：若输入本身已是映射后的受控摘要（带或不带 `错误：` 前缀），
+    /// 直接还原对应枚举，避免二次映射时降级为 `Generic` 或叠加 `错误：错误：…`。
+    fn from_already_mapped(error: &str) -> Option<Self> {
+        let mut normalized = error.trim();
+        while let Some(rest) = normalized.strip_prefix(ERROR_SUMMARY_PREFIX) {
+            normalized = rest.trim();
+        }
+        match normalized {
+            ERROR_SUMMARY_AUTH => Some(Self::Auth),
+            ERROR_SUMMARY_INVALID_TOOL_CALL => Some(Self::InvalidToolCall),
+            ERROR_SUMMARY_BAD_REQUEST => Some(Self::BadRequest),
+            ERROR_SUMMARY_TRANSIENT => Some(Self::Transient),
+            ERROR_SUMMARY_GENERIC => Some(Self::Generic),
+            ERROR_SUMMARY_RATE_LIMITED => Some(Self::RateLimited(
+                ERROR_SUMMARY_RATE_LIMITED_NO_WINDOW.to_string(),
+            )),
+            other if Self::is_controlled_rate_limited_summary(other) => {
+                Some(Self::RateLimited(other.to_string()))
+            }
+            _ => None,
+        }
+    }
+
     /// 注入 `now` 的分类入口（时钟可注入，避免测试等待真实窗口）。
     ///
-    /// 判定顺序：`INVALID_TOOL_CALL` 定向识别（早于其它分支，防被通用 400 文案吞掉）→
+    /// 判定顺序：已映射受控摘要幂等识别 → `INVALID_TOOL_CALL` 定向识别（早于其它分支，防被通用 400 文案吞掉）→
     /// `auth` → 限流/配额（`retry::classify_error_class` ∈ {`rate_limited`,`quota`}）→
     /// `is_transient_provider_error` → `bad_request` → 通用。限流分支必须早于 transient：
     /// 否则 429 会被折叠成「重试已用尽」（历史缺陷 F13）。
     pub fn from_error_at(error: &str, now_unix_ms: u64) -> Self {
+        if let Some(mapped) = Self::from_already_mapped(error) {
+            return mapped;
+        }
         // 上游（如 gemini-app2api）在历史工具调用非法时以 400 INVALID_TOOL_CALL 拒绝请求；
         // 该原因有独立可行动文案，不能被 generic 吞掉。
         if error.to_ascii_lowercase().contains("invalid_tool_call") {
@@ -335,6 +390,11 @@ impl UserFacingError {
             Self::Generic => ERROR_SUMMARY_GENERIC,
         }
     }
+
+    /// 面向用户的完整错误行（统一带 [`ERROR_SUMMARY_PREFIX`]，主消息与 Ctrl+T 抽屉共用单一真源）。
+    pub fn prefixed_summary(&self) -> String {
+        format!("{ERROR_SUMMARY_PREFIX}{}", self.summary())
+    }
 }
 
 /// PA-171 C5-S1：注入 `now` 的同一摘要入口（时钟可注入，避免测试等待真实窗口）。
@@ -342,6 +402,18 @@ pub fn user_facing_error_summary_at(error: &str, now_unix_ms: u64) -> String {
     UserFacingError::from_error_at(error, now_unix_ms)
         .summary()
         .to_string()
+}
+
+/// 把原始错误文本（或已映射的受控错误行）映射为带统一前缀的「错误：XXX」文案。
+///
+/// 主消息终态、Ctrl+T 抽屉子智能体/队友错误行及详情回退共用本入口（幂等）。
+pub fn format_user_facing_error_line(error: &str) -> String {
+    UserFacingError::from_error(error).prefixed_summary()
+}
+
+/// 注入 `now` 的同一「错误：XXX」映射入口（时钟可注入，避免测试等待真实窗口）。
+pub fn format_user_facing_error_line_at(error: &str, now_unix_ms: u64) -> String {
+    UserFacingError::from_error_at(error, now_unix_ms).prefixed_summary()
 }
 
 /// C4：判定错误详情是否应默认折叠（终态错误 true；面向用户摘要 false）。
@@ -629,5 +701,97 @@ mod user_facing_error_tests {
             SystemMessageSeverity::Error,
             "消息区错误终态行必须按受控前缀判为 Error（渲染层才会补 ✘）"
         );
+    }
+
+    #[test]
+    fn user_facing_error_mapping_is_idempotent_across_all_variants() {
+        let rate_limited_with_window = format!("{ERROR_SUMMARY_RATE_LIMITED}，预计 06:01 UTC 后恢复。");
+        let cases = [
+            (UserFacingError::Auth, ERROR_SUMMARY_AUTH.to_string()),
+            (
+                UserFacingError::RateLimited(rate_limited_with_window.clone()),
+                rate_limited_with_window,
+            ),
+            (
+                UserFacingError::RateLimited(ERROR_SUMMARY_RATE_LIMITED_NO_WINDOW.to_string()),
+                ERROR_SUMMARY_RATE_LIMITED_NO_WINDOW.to_string(),
+            ),
+            (
+                UserFacingError::InvalidToolCall,
+                ERROR_SUMMARY_INVALID_TOOL_CALL.to_string(),
+            ),
+            (
+                UserFacingError::BadRequest,
+                ERROR_SUMMARY_BAD_REQUEST.to_string(),
+            ),
+            (
+                UserFacingError::Transient,
+                ERROR_SUMMARY_TRANSIENT.to_string(),
+            ),
+            (UserFacingError::Generic, ERROR_SUMMARY_GENERIC.to_string()),
+        ];
+        for (expected_variant, bare_summary) in cases {
+            let prefixed = format!("{ERROR_SUMMARY_PREFIX}{bare_summary}");
+            let double_prefixed = format!("{ERROR_SUMMARY_PREFIX}{prefixed}");
+
+            assert_eq!(
+                UserFacingError::from_error(&bare_summary),
+                expected_variant,
+                "裸受控摘要二次映射不得降级: {bare_summary}"
+            );
+            assert_eq!(
+                UserFacingError::from_error(&prefixed),
+                expected_variant,
+                "带前缀错误行二次映射不得降级: {prefixed}"
+            );
+            assert_eq!(
+                format_user_facing_error_line(&prefixed),
+                prefixed,
+                "格式化后的错误行再次格式化必须完全幂等"
+            );
+            assert_eq!(
+                format_user_facing_error_line(&double_prefixed),
+                prefixed,
+                "重复前缀必须收敛为单前缀"
+            );
+        }
+        assert_eq!(
+            format_user_facing_error_line(&format!("{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_RATE_LIMITED}")),
+            format!("{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_RATE_LIMITED_NO_WINDOW}")
+        );
+    }
+
+    #[test]
+    fn rate_limited_prefix_with_raw_payload_is_sanitized_not_passed_through() {
+        let raw_samples = [
+            "上游限流/配额受限: https://internal/v1 {\"error\":\"quota\"}\nstacktrace",
+            "错误：上游限流/配额受限: https://internal/v1 {\"error\":\"quota\"}\nstacktrace",
+            "错误：上游限流/配额受限，https://internal/v1 {\"error\":\"quota\"}。",
+        ];
+        let expected = format!("{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_RATE_LIMITED_NO_WINDOW}");
+        for raw in raw_samples {
+            let line = format_user_facing_error_line(raw);
+            assert_eq!(line, expected, "原始限流拼接必须清洗为受控摘要: {raw:?}");
+            assert!(!line.contains("https://") && !line.contains('{') && !line.contains('\n'));
+        }
+    }
+
+    #[test]
+    fn already_mapped_whitespace_boundary_and_clock_injected_format_work() {
+        let padded = format!("  {ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_AUTH}\n");
+        assert_eq!(UserFacingError::from_error(&padded), UserFacingError::Auth);
+        assert_eq!(
+            format_user_facing_error_line(&padded),
+            format!("{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_AUTH}")
+        );
+
+        let raw_rate_limit = r#"provider 返回错误状态：429 Too Many Requests；耗时=18ms；响应正文：{"error":{"type":"exceeded_current_quota_error","message":"You've reached your 5-hour usage limit, resets at 06:01 UTC"}}"#;
+        let line = format_user_facing_error_line_at(raw_rate_limit, 1_700_000_000_000);
+        assert!(
+            line.starts_with(&format!("{ERROR_SUMMARY_PREFIX}{ERROR_SUMMARY_RATE_LIMITED}，")),
+            "时钟注入入口应产出带受控前缀的限流摘要: {line:?}"
+        );
+        assert!(line.ends_with('。'), "{line:?}");
+        assert!(!line.contains("429") && !line.contains("Too Many Requests"));
     }
 }

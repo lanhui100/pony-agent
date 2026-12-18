@@ -210,6 +210,7 @@ fn t3_sparse_new_session_marked_loaded_prevents_mid_turn_event_rehydration() {
             turn_id: "turn-live-1".to_string(),
             text: "turn 1 midflight".to_string(),
             attachments: Vec::new(),
+            role: None,
         }],
         event_times_ms: vec![1_700_000_000_000],
     });
@@ -242,6 +243,7 @@ fn t4_materialize_turn_messages_is_scoped_by_turn_id() {
                 turn_id: "turn-next".to_string(),
                 text: "next turn question".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
         ),
         (
@@ -254,6 +256,9 @@ fn t4_materialize_turn_messages_is_scoped_by_turn_id() {
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
         ),
     ];

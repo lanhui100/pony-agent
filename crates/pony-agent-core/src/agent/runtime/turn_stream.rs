@@ -717,6 +717,7 @@ impl AgentRuntime {
             let provider: &ProviderManager = hop_rebind.provider();
             accumulated_turn_text.push_str(&current_assistant_output_text);
             control.set_turn_partial_text(turn_id, accumulated_turn_text.as_str());
+            pony_protocol::telemetry::assign_missing_tool_call_ids(&mut current_tool_calls); super::step_events::emit_step_assistant_message(input.session_id.as_deref(), turn_id, u32::try_from(completed_hops).unwrap_or(u32::MAX), &current_assistant_output_text, current_assistant_reasoning.as_deref(), &current_tool_calls, current_assistant_message.as_ref());
             // ── 1) 执行本 hop 的**整批**调用（段内可并发；规划与引擎接线见 `batch_plan`）──
             executed_calls.clear();
             executed_results.clear();
@@ -1201,6 +1202,7 @@ impl AgentRuntime {
                     ) {
                         StreamToolRecoveryOutcome::Recovered(recovery) => recovery,
                         StreamToolRecoveryOutcome::Cancelled { partial_text } => {
+                            super::step_events::emit_interrupted_assistant_message(input.session_id.as_deref(), turn_id, u32::try_from(completed_hops).unwrap_or(u32::MAX), &partial_text, None);
                             accumulated_turn_text.push_str(&partial_text);
                             self.cancel_stream_turn(
                                 sink, control, turn_id, input.session_id.as_deref(), persisted_display.as_str(),
@@ -1550,7 +1552,7 @@ impl AgentRuntime {
                 skill_miss,
                 tool_activities.iter().map(|activity| activity.name.as_str()),
             );
-            emit_stream_event(
+            emit_stream_event_with_step(
                 sink,
                 "turn:completed",
                 turn_id.to_string(),
@@ -1577,6 +1579,7 @@ impl AgentRuntime {
                 Some(terminal_hook_trace_records),
                 Some(persisted.session_summary),
                 input.session_id.clone(),
+                Some(completed_hops as u32),
             );
             return;
         }

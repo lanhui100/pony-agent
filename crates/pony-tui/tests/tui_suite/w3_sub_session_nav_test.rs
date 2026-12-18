@@ -45,6 +45,7 @@ fn roster_entry(target: &str, session_id: Option<&str>) -> tui::AgentRosterEntry
         model: None,
         started_at_ms: None,
         finished_at_ms: None,
+        last_error: None,
     }
 }
 

@@ -115,6 +115,7 @@ fn flush_events(backend: &SqliteSessionBackend, session_id: &str, turn_id: &str)
                 turn_id: turn_id.to_string(),
                 text: "事件侧用户消息".to_string(),
                 attachments: Vec::new(),
+                role: None,
             },
             TurnEvent::AssistantMessage {
                 turn_id: turn_id.to_string(),
@@ -123,6 +124,9 @@ fn flush_events(backend: &SqliteSessionBackend, session_id: &str, turn_id: &str)
                 reasoning_content: None,
                 usage: None,
                 chunk_missing: None,
+                tool_calls: Vec::new(),
+                interrupted: None,
+                protocol_replay_state: None,
             },
         ],
     });

@@ -63,6 +63,7 @@ fn concurrent_flushes_commit_each_buffered_event_exactly_once() {
             turn_id: turn_id.to_string(),
             text: "并发 flush 只能提交一次".to_string(),
             attachments: Vec::new(),
+            role: None,
         },
         false,
     );
@@ -76,6 +77,9 @@ fn concurrent_flushes_commit_each_buffered_event_exactly_once() {
             reasoning_content: None,
             usage: None,
             chunk_missing: None,
+            tool_calls: Vec::new(),
+            interrupted: None,
+            protocol_replay_state: None,
         },
         false,
     );
@@ -102,11 +106,12 @@ fn concurrent_flushes_commit_each_buffered_event_exactly_once() {
         .collect();
     committed.sort_unstable();
 
-    // Assert 1：恰好一路提交整批（3 条），另一路看到 in-flight/空批返回 0。
+    // Assert 1：UserMessage 检查点已于入队时即时落盘前 2 条，剩余 1 条未落盘缓冲由两路并发 flush 竞争：
+    // 恰好一路提交剩余 1 条，另一路看到 in-flight/空批返回 0。
     assert_eq!(
         committed,
-        vec![0, 3],
-        "两路并发 flush 不得重复提交同一批事件（允许的提交分布只有 [0,3]）"
+        vec![0, 1],
+        "两路并发 flush 不得重复提交同一批事件（允许的提交分布只有 [0,1]）"
     );
 
     // Assert 2：落库行数与事件数一致，没有重复行。

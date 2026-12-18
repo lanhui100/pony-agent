@@ -1096,6 +1096,7 @@ fn build_user_message_event(
         turn_id: payload.turn_id.clone(),
         text,
         attachments: Vec::new(),
+        role: None,
     })
 }
 
@@ -1381,11 +1382,14 @@ fn build_turn_event(
         }
         "turn:completed" => Some(TurnEvent::AssistantMessage {
             turn_id: payload.turn_id.clone(),
-            step: 0,
+            step: payload.step.unwrap_or(0),
             text: payload.text.clone().unwrap_or_default(),
             reasoning_content: payload.reasoning_content.clone(),
             usage: payload_usage(payload),
             chunk_missing: None,
+            tool_calls: Vec::new(),
+            interrupted: None,
+            protocol_replay_state: None,
         }),
         "turn:failed" => Some(TurnEvent::TurnEnd {
             turn_id: payload.turn_id.clone(),
@@ -1481,6 +1485,7 @@ fn build_tool_event(payload: &TurnStreamEvent) -> Option<crate::agent::turn_even
             capability_invocation: activity.capability_invocation.clone(),
             // wave-acp-delegate C1.1：同 ToolCall（子活动必须带父活动 id）。
             parent_activity_id: activity.parent_activity_id.clone(),
+            recovery_code: None,
         })
     }
 }
@@ -1951,6 +1956,7 @@ mod tests {
                 turn_id,
                 text,
                 attachments,
+                ..
             } => {
                 assert_eq!(turn_id, "turn-1");
                 assert_eq!(text, "hello world");
