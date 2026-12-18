@@ -8,6 +8,10 @@ pub const SURFACE: Color = Color::Rgb(27, 25, 22);
 pub const SURFACE_SEL: Color = Color::Rgb(40, 37, 32);
 /// 代码块材质底色：加强深沉温暖的陶土黑底，对比鲜明同时与整套陶土暖黑画布自然呼应。
 pub const CODE_FILL: Color = Color::Rgb(36, 25, 22);
+/// 子会话底栏低饱和胶囊底色：按语义态轻微着色，与主会话纯画布底栏形成清晰区隔而不刺眼。
+pub const SUB_PILL_BG: Color = Color::Rgb(46, 32, 26);
+pub const SUB_PILL_WARN_BG: Color = Color::Rgb(46, 40, 26);
+pub const SUB_PILL_DANGER_BG: Color = Color::Rgb(48, 30, 30);
 pub const INK: Color = Color::Rgb(232, 229, 224);
 pub const INK_SOFT: Color = Color::Rgb(203, 200, 195);
 pub const MUTED: Color = Color::Rgb(162, 155, 146);

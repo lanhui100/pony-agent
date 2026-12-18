@@ -7,10 +7,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::tui::{
-    CollapsedPasteSpan, ComposerVerticalDirection, LineCopyMeta, PlanModeState, SubSessionContext,
-    TuiState, apply_selection_highlight_with_col_offset, char_width, ellipsize_width, faint, ink,
-    layout_input, layout_input_with_breaks, str_width, sub_session_badge_text, theme,
-    truncate_width,
+    CollapsedPasteSpan, ComposerVerticalDirection, LineCopyMeta, PlanModeState, TuiState,
+    apply_selection_highlight_with_col_offset, char_width, faint, ink, layout_input,
+    layout_input_with_breaks, str_width, theme, truncate_width,
 };
 
 pub const MAX_COMPOSER_ROWS: u16 = 8;
@@ -332,51 +331,6 @@ pub fn vertical_cursor_target(
 }
 
 pub const INPUT_LINE_BASE: usize = 1_000_000;
-
-/// W3b：子会话身份徽标行（输入区正下方 1 行）。
-///
-/// 文案真值来自 [`sub_session_badge_text`]，这里只负责分段配色与按内容宽截断：
-/// 极限窄终端先截断 `◆ ` 标记、再吃身份段、最后给快捷键段 `…` 收尾，绝不越界、不 panic。
-pub(crate) fn render_sub_session_badge(f: &mut Frame<'_>, area: Rect, context: &SubSessionContext) {
-    const MARKER: &str = "◆ ";
-    // 快捷键段固定以 ` · Ctrl+` 起（与 `sub_session_badge_text` 的格式契约一一对应）；
-    // 这里只借它分段配色，身份文案仍以徽标文案为唯一真值。
-    const HINT_MARK: &str = " · Ctrl+";
-    if area.width == 0 {
-        return;
-    }
-    let width = usize::from(area.width);
-    let marker = truncate_width(MARKER, width);
-    let identity = sub_session_badge_text(context);
-    let (head, hint) = match identity.split_once(HINT_MARK) {
-        Some((head, tail)) => (head.to_string(), format!("{HINT_MARK}{tail}")),
-        None => (identity, String::new()),
-    };
-    let head = truncate_width(&head, width.saturating_sub(str_width(&marker)));
-    let hint = ellipsize_width(
-        &hint,
-        width.saturating_sub(str_width(&marker) + str_width(&head)),
-    );
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    if !marker.is_empty() {
-        spans.push(Span::styled(
-            marker,
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-    if !head.is_empty() {
-        spans.push(Span::styled(head, ink()));
-    }
-    if !hint.is_empty() {
-        spans.push(Span::styled(hint, faint()));
-    }
-    f.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(theme::SURFACE)),
-        area,
-    );
-}
 
 /// 渲染带光标的多行输入区（⌘ 提示符 + 软折行 + 细竖线光标 + 长粘贴折叠预览）。
 pub(crate) fn render_input(f: &mut Frame<'_>, area: Rect, state: &mut TuiState) {

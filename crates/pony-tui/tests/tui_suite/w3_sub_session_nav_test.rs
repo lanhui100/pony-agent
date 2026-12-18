@@ -18,7 +18,7 @@ use ratatui::style::Color;
 use ratatui::Terminal;
 
 /// 主题字面值（`tui::theme` 为私有模块，无法从测试引用；按现实现值冻结）。
-/// COMposer 色带 / 徽标行背景 = SURFACE，画布 = CANVAS。
+/// Composer 色带背景 = SURFACE，画布（含底栏子会话胶囊行）= CANVAS。
 const CANVAS: Color = Color::Rgb(18, 16, 14);
 const SURFACE: Color = Color::Rgb(27, 25, 22);
 
@@ -218,32 +218,39 @@ fn w3b_a3_sub_session_renders_badge_row_and_main_session_does_not() {
     );
     let main_prompt_row = find_row(&main, "›").expect("主会话必须渲染输入提示符");
 
-    // 子会话：徽标占 1 行，紧贴状态行（最后一行）上方 ⇒ 行号 height-2。
+    // 子会话：状态与快捷键合并进底部状态行左槽（替代主会话任务摘要），不额外堆叠新行 ⇒ 行号 height-1。
     let mut sub_state = tui::TuiState::default();
+    sub_state.task_glance.team_open = 2;
+    sub_state.task_glance.team_done = 1;
+    sub_state.task_glance.team_total = 3;
     sub_state.sub_session = Some(context(Some((1, 2))));
-    let sub = render(&mut sub_state, 80, 24);
-    let badge_row = find_row(&sub, "子智能体").expect("子会话必须渲染身份徽标");
+    let sub = render(&mut sub_state, 100, 24);
+    let badge_row = find_row(&sub, "子智能体").expect("子会话必须在底部状态行渲染身份信息");
     assert_eq!(
         badge_row,
-        sub.area.height - 2,
-        "徽标必须占「输入区正下方 1 行」（ADR 0083 §决策 7），实际 y={badge_row}"
+        sub.area.height - 1,
+        "子会话状态与快捷键必须收敛进底部状态行左槽（不再堆叠独立徽标行），实际 y={badge_row}"
     );
     let badge_text: String = row_text(&sub, badge_row)
         .chars()
         .filter(|c| !c.is_whitespace())
         .collect();
     assert!(
-        badge_text.starts_with("◆"),
-        "徽标行必须以 `◆` 标记起排：{badge_text:?}"
+        badge_text.starts_with("»"),
+        "子会话状态行必须以 `»` 标记起排：{badge_text:?}"
     );
     for needle in ["子智能体", "Ada", "executor", "1/2", "返回主会话"] {
         assert!(
             badge_text.contains(needle),
-            "徽标行必须含 {needle:?}，实际 {badge_text:?}"
+            "子会话状态行必须含 {needle:?}，实际 {badge_text:?}"
         );
     }
+    assert!(
+        !badge_text.contains("任务1/3"),
+        "进入子会话后底部左侧不得残留主会话任务摘要，实际 {badge_text:?}"
+    );
 
-    // 恰好 +1 行：主会话输入行 height-3，子会话 height-4（徽标不多占、不少占）。
+    // 几何与主会话完全一致（输入行均在 height-3，无多余堆叠行）。
     let sub_prompt_row = find_row(&sub, "›").expect("子会话必须渲染输入提示符");
     assert_eq!(
         main_prompt_row,
@@ -252,32 +259,31 @@ fn w3b_a3_sub_session_renders_badge_row_and_main_session_does_not() {
     );
     assert_eq!(
         sub_prompt_row,
-        sub.area.height - 4,
-        "徽标把输入区整体上移恰好 1 行，实际 y={sub_prompt_row}"
+        sub.area.height - 3,
+        "子会话不再堆叠独立徽标行，输入行应与主会话保持同一高度，实际 y={sub_prompt_row}"
     );
     assert_eq!(
-        sub_prompt_row + 3,
-        badge_row + 1,
-        "徽标行与输入区之间只允许 1 行呼吸行（输入行 → 呼吸行 → 徽标行 → 状态行）"
+        sub_prompt_row + 2,
+        badge_row,
+        "输入行与状态行之间保持 1 行色带内呼吸行（输入行 → 呼吸行 → 状态行）"
     );
 
-    // 徽标行落在 composer 色带（SURFACE）上，左右外沟槽仍是画布（CANVAS）。
+    // 状态行落在画布底（CANVAS），其上方的色带呼吸行保持 SURFACE。
     let content_x = 3;
     assert_eq!(
-        sub[(content_x, badge_row)].bg,
+        sub[(content_x, badge_row - 1)].bg,
         SURFACE,
-        "徽标行必须落在色带底（ADR 0083 §决策 7 与 ADR 0042 R7）"
+        "输入区下方呼吸行必须落在色带底"
+    );
+    assert_eq!(
+        sub[(content_x, badge_row)].bg,
+        CANVAS,
+        "底部状态行必须落在画布底（CANVAS）"
     );
     assert_eq!(
         sub[(0, badge_row)].bg,
         CANVAS,
-        "徽标不得写出内容列（左右沟槽保持画布底）"
-    );
-    // 最后一行（状态行）不得残留徽标身份：身份只在徽标行出现一次。
-    let status_row = row_text(&sub, sub.area.height - 1);
-    assert!(
-        !status_row.contains("子智能体"),
-        "状态行不得重复徽标身份，实际 {status_row:?}"
+        "状态行不得写出内容列（左右沟槽保持画布底）"
     );
 }
 
@@ -337,18 +343,18 @@ fn w3b_a4_badge_survives_extremely_narrow_terminal() {
         );
     }
 
-    // 刚过阈值（≥24 列、≥10 行）就必须渲染徽标，且截断保留头部（`◆` + 身份），
+    // 刚过阈值（≥24 列、≥10 行）就必须渲染徽标，且截断保留头部（`»` + 身份），
     // 不得把整块徽标丢弃，也不得写出画布。
     for width in [24u16, 28, 34, 40, 80] {
         let mut state = tui::TuiState::default();
         state.sub_session = Some(context(Some((3, 7))));
         let buf = render(&mut state, width, 12);
-        let badge_row = find_row(&buf, "◆").expect("宽度 ≥24 时必须渲染徽标标记");
+        let badge_row = find_row(&buf, "»").expect("宽度 ≥24 时必须渲染徽标标记");
         let raw = row_text(&buf, badge_row);
         let trimmed = raw.trim_start();
         assert!(
-            trimmed.starts_with('◆'),
-            "宽度 {width} 时徽标必须仍以 `◆` 起排，实际 {raw:?}"
+            trimmed.starts_with('»'),
+            "宽度 {width} 时徽标必须仍以 `»` 起排，实际 {raw:?}"
         );
         assert!(
             trimmed.contains('子'),
