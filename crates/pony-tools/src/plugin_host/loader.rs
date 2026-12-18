@@ -221,13 +221,15 @@ fn terminate_and_reap(sidecar: &mut RunningSidecar) {
     #[cfg(unix)]
     {
         if let Ok(pgid) = i32::try_from(sidecar.pid) {
-            if pgid > 0 {
-                let _ = Command::new("kill")
-                    .args(["-9", &format!("-{pgid}")])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+            // 必须确保 pgid > 1：Sidecar 启动时通过 process_group(0) 建立独立进程组（pgid == pid），
+            // 直接调用 libc::kill(-pgid, SIGKILL) 严格定向该进程组，避免外部 `kill -9 -<pid>`
+            // 因缺少 `--` 被 procps-ng 解析成 `kill(-1, SIGKILL)` 误杀当前 UID 全部进程。
+            if pgid > 1 {
+                // SAFETY: pgid > 1 来自本管理器以 process_group(0) 启动的子进程，
+                // `-pgid <= -2` 只向该子进程组投递 SIGKILL，不读写任何内存。
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
             }
         }
     }
