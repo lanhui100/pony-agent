@@ -1755,3 +1755,19 @@ note: >-
   (2) 行为门落在测试层：`crates/pony-cli/tests/wave4a_recipes_and_cli_flags_contract.rs`、`cli_acceptance.rs`、
       `ponycli_e2e_regression_test.rs` 与 `wave1b_invocation_mode_contract.rs`。
   提交信息须带 [decl-change-approved]。
+
+  【归属登记（2026-12-18）｜Ctrl+T 抽屉切页签收敛为仅 Tab/Shift+Tab（ADR：.agents/notes/implemented/bug-fix/2026-12-18-tui-drawer-tab-only-switching.md；backlog: B1797559443564）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次只改**本地 TUI 键位路由与文案**，
+  无新增对外接口、无网络 IO、无新增后台任务、无 LLM 调用、无新增环境变量或依赖。
+  (1) 变更面（全部本地）：`crates/pony-tui/src/tui/event_loop/mod.rs`（新增 `TaskCenterKeyAction` /
+  `TaskCenterArrowFocus` / `task_center_key_action` 作为唯一判据，移除裸 ←/→ 切页签、兼容 `Shift+Tab`）、
+  `tui/task_center.rs`（页签栏提示改「Tab 切页签」）、`tui/shortcuts.rs`（快捷键帮助同口径）、
+  `tui.rs`（测试模块文档注释）与旧 ADR `2026-11-22-tui-task-drawer-visibility.md` 链回。
+  (2) 无新增取证面：不新增日志事件、不新增 span / metric；键位不落库、不落日志。
+  (3) 四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`、
+  `crates/pony-observability/src/ponysentry/client.rs`）；metrics / logs 维持结构性 N-A（桌面/TUI 无常驻监听地址、
+  无 `/metrics`、Prometheus pull 模型不成立）。不新增 applicable 判定、不新增 enforcement_point。
+  (4) 行为门落在测试层：`crates/pony-tui/src/tui/tests/task_center_acp_and_jobs_tests.rs`
+  （`task_center_key_action_routes_only_tab_and_bare_up_down` 键位路由矩阵）、`task_center_panel_tests.rs`
+  （页签环绕与滚动归零）、`drawer_history_and_glyph_tests.rs` 与 `shortcuts_help_tests.rs`（文案防回流断言）。
+  提交信息须带 [decl-change-approved]。

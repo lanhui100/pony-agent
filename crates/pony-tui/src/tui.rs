@@ -927,7 +927,7 @@ mod resume_workspace_scope_tests;
 #[path = "tui/tests/turn_end_status_noise_tests.rs"]
 mod turn_end_status_noise_tests;
 
-/// Ctrl+T 任务抽屉表现层（2026-11-22 批次 A）：页签空态单行、`←/→` 切页签、
+/// Ctrl+T 任务抽屉表现层（2026-11-22 批次 A）：页签空态单行、`Tab` 切页签、
 /// 状态栏「后台任务」措辞且计数旁无警告图标。
 #[cfg(test)]
 #[path = "tui/tests/task_center_panel_tests.rs"]

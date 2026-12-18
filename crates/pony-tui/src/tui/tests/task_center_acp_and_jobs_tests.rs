@@ -1246,27 +1246,106 @@ fn jobs_detail_p1_regressions_unicode_cjk_pan_narrow_search_and_malformed_sgr() 
 
 
 #[test]
-fn task_center_arrow_guard_lets_ctrl_up_reach_return_to_main() {
+fn task_center_key_action_routes_only_tab_and_bare_up_down() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    let bare_up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
-    let bare_down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
-    let ctrl_up = KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL);
-    let ctrl_down = KeyEvent::new(KeyCode::Down, KeyModifiers::CONTROL);
-    let alt_up = KeyEvent::new(KeyCode::Up, KeyModifiers::ALT);
-    let shift_up = KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT);
-    let ctrl_left = KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL);
+    use event_loop::TaskCenterArrowFocus::{List, Scroll};
+    use event_loop::TaskCenterKeyAction as Action;
+    let key = |code, modifiers| KeyEvent::new(code, modifiers);
 
-    assert!(event_loop::task_center_consumes_arrow_key(&bare_up));
-    assert!(event_loop::task_center_consumes_arrow_key(&bare_down));
-    assert!(!event_loop::task_center_consumes_arrow_key(&ctrl_up));
-    assert!(!event_loop::task_center_consumes_arrow_key(&ctrl_down));
-    assert!(!event_loop::task_center_consumes_arrow_key(&alt_up));
-    assert!(!event_loop::task_center_consumes_arrow_key(&shift_up));
-    assert!(!event_loop::task_center_consumes_arrow_key(&ctrl_left));
+    // 切页签只认 Tab（正向）与 BackTab / Shift+Tab（反向）。
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Tab, KeyModifiers::NONE), Scroll),
+        Some(Action::NextTab)
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::BackTab, KeyModifiers::NONE), Scroll),
+        Some(Action::PrevTab)
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Tab, KeyModifiers::SHIFT), Scroll),
+        Some(Action::PrevTab),
+        "Kitty 协议下 Shift+Tab 上报为 Tab+SHIFT 时仍须反向切页签"
+    );
+
+    // 裸 ←/→ 不归抽屉（无论 List/Scroll）：留给 Composer 移动输入光标。
+    for focus in [Scroll, List] {
+        assert_eq!(
+            event_loop::task_center_key_action(&key(KeyCode::Left, KeyModifiers::NONE), focus),
+            None,
+            "裸 ← 不得被抽屉消费，须留给 Composer 移动光标"
+        );
+        assert_eq!(
+            event_loop::task_center_key_action(&key(KeyCode::Right, KeyModifiers::NONE), focus),
+            None,
+            "裸 → 不得被抽屉消费，须留给 Composer 移动光标"
+        );
+    }
+
+    // ↑↓：List 时移行焦点，Scroll 时滚动一行；带修饰键一律不归抽屉。
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Up, KeyModifiers::NONE), List),
+        Some(Action::SelectPrev)
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Down, KeyModifiers::NONE), List),
+        Some(Action::SelectNext)
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Up, KeyModifiers::NONE), Scroll),
+        Some(Action::ScrollLineUp)
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Down, KeyModifiers::NONE), Scroll),
+        Some(Action::ScrollLineDown)
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::PageUp, KeyModifiers::NONE), Scroll),
+        Some(Action::ScrollPageUp)
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::PageDown, KeyModifiers::NONE), Scroll),
+        Some(Action::ScrollPageDown)
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Esc, KeyModifiers::NONE), Scroll),
+        Some(Action::Close)
+    );
+    let ctrl_up = key(KeyCode::Up, KeyModifiers::CONTROL);
+    assert_eq!(event_loop::task_center_key_action(&ctrl_up, Scroll), None);
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Down, KeyModifiers::CONTROL), Scroll),
+        None
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Up, KeyModifiers::ALT), Scroll),
+        None
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Up, KeyModifiers::SHIFT), Scroll),
+        None
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Left, KeyModifiers::CONTROL), Scroll),
+        None
+    );
+    assert_eq!(
+        event_loop::task_center_key_action(&key(KeyCode::Right, KeyModifiers::CONTROL), Scroll),
+        None
+    );
+
+    // 穿透抽屉后子会话导航快捷键仍完整命中。
     assert_eq!(
         sub_session_shortcut(&ctrl_up),
         Some(SubSessionShortcut::ReturnToMain),
         "Ctrl+↑ 穿透抽屉后必须命中 ReturnToMain 快捷键"
+    );
+    assert_eq!(
+        sub_session_shortcut(&key(KeyCode::Left, KeyModifiers::CONTROL)),
+        Some(SubSessionShortcut::Switch(SubSessionStep::Prev))
+    );
+    assert_eq!(
+        sub_session_shortcut(&key(KeyCode::Right, KeyModifiers::CONTROL)),
+        Some(SubSessionShortcut::Switch(SubSessionStep::Next))
     );
 }
 
