@@ -58,7 +58,11 @@ pub(crate) fn message_lines_and_meta_with_ctx(
     let rail_blank = || blank_rail(Style::default());
     // 契约 C9：过程隐藏只作用于**渲染层**（`messages` 与持久化历史保持完整），
     // 因此这里直接返回空块：布局缓存仍与消息一一对齐，窗口切片/选区映射不受影响。
-    if should_hide_message(&message.role, ctx.hide_process) {
+    // 2026-12-18：`thinking_collapsed` 语义改为「思考块完全不显示」（不再渲染单行摘要），
+    // 同样在渲染层早退、数据保留。
+    if should_hide_message(&message.role, ctx.hide_process)
+        || (ctx.thinking_collapsed && matches!(message.role, MessageRole::Thinking))
+    {
         return out;
     }
     let prev_is_tool = matches!(
@@ -123,29 +127,6 @@ pub(crate) fn message_lines_and_meta_with_ctx(
             );
         }
         MessageRole::Thinking => {
-            if ctx.thinking_collapsed {
-                if ctx.prev_role.is_some()
-                    && !matches!(
-                        ctx.prev_role,
-                        Some(MessageRole::Thinking | MessageRole::User)
-                    )
-                {
-                    out.push_blank_line();
-                }
-                let label = thinking_fold_label(&message.content);
-                let body = label.strip_prefix("✻ ").unwrap_or(&label).to_string();
-                let head_span = [Span::styled("✻ ", Style::default().fg(theme::ACCENT_DIM))];
-                let rail = rail_blank();
-                push_prefixed_with_meta(
-                    &mut out,
-                    &head_span,
-                    &rail,
-                    &Line::from(Span::styled(body, faint())),
-                    width.saturating_sub(RAIL),
-                );
-                out.push_blank_line();
-                return out;
-            }
             if ctx.prev_role.is_some()
                 && !matches!(
                     ctx.prev_role,
@@ -389,11 +370,6 @@ pub fn should_hide_message(role: &MessageRole, hide_process: bool) -> bool {
             role,
             MessageRole::Thinking | MessageRole::ToolCall | MessageRole::ToolResult
         )
-}
-
-/// 契约 C4：折叠态摘要文案（含 `✻ ` 前缀字形；渲染层拆出 `${RAIL}` 缩进与样式）。
-pub fn thinking_fold_label(content: &str) -> String {
-    format!("✻ 思考 · {} 行 · 已折叠", content.lines().count())
 }
 
 /// 契约 C1：滚动条几何（相对消息视口行号）。`None` ⇒ 内容未溢出，不绘制滚动条。

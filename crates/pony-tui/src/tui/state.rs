@@ -577,7 +577,7 @@ pub struct TuiState {
     /// 默认值语义见契约 C11：`Default` 保持旧行为（可见），产品默认「隐藏」由
     /// `TuiPreferences::default()` 在启动时 apply 体现。
     pub hide_process: bool,
-    /// 思考块折叠：`true` ⇒ `MessageRole::Thinking` 只渲染一行摘要（行数 + 已折叠）。
+    /// 思考块隐藏：`true` ⇒ `MessageRole::Thinking` 完全不渲染（零行；原文仍保留在会话历史）。
     pub thinking_collapsed: bool,
     /// 宽松行距（`/settings` 可切换）：`true` ⇒ 正文相邻行之间插 1 行呼吸。
     /// 终端没有行高概念，插空行是唯一的「行距」手段；代码块 / 表格 / 连续列表项
@@ -1910,13 +1910,13 @@ impl TuiState {
         }
     }
 
-    /// 契约 C8：思考折叠开关（同上，只改内存）。
+    /// 契约 C8：隐藏思考开关（同上，只改内存）。
     #[expect(clippy::fn_params_excessive_bools, reason = "保持既有状态切换接口")]
     pub fn set_thinking_collapsed(&mut self, value: bool) {
         if self.thinking_collapsed != value {
             self.thinking_collapsed = value;
             self.invalidate_render_cache();
-            // 折叠/展开同样整体重排行数 ⇒ 同口径瞬时贴底。
+            // 隐藏/显示同样整体重排行数 ⇒ 同口径瞬时贴底。
             self.snap_to_bottom_if_following();
         }
     }
@@ -1967,9 +1967,9 @@ impl TuiState {
             ),
             (
                 "thinking_collapsed",
-                "折叠思考",
+                "隐藏思考",
                 self.thinking_collapsed,
-                "思考块折叠为一行摘要（原文仍保留在会话历史）",
+                "思考块不显示（原文仍保留在会话历史）",
             ),
             (
                 "relaxed_spacing",
@@ -2040,7 +2040,7 @@ impl TuiState {
                             if enabled { "已开启" } else { "已关闭" }
                         ),
                         "thinking_collapsed" => format!(
-                            "折叠思考：{}",
+                            "隐藏思考：{}",
                             if enabled { "已开启" } else { "已关闭" }
                         ),
                         "relaxed_spacing" => format!(

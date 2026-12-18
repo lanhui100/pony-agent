@@ -1,4 +1,4 @@
-//! 独立验收测试：TUI 右侧滚动条 + 思考折叠 + `/settings` 面板 + Agent 过程隐藏。
+//! 独立验收测试：TUI 右侧滚动条 + 思考块隐藏 + `/settings` 面板 + Agent 过程隐藏。
 //!
 //! 契约真值源：`.dev-team/contract-matrix-tui-process-fold-scroll-settings.md`（C1–C12）。
 //! 本文件是**唯一**验收载体；契约冻结后只读，不得为让测试变绿而放宽断言。
@@ -7,8 +7,8 @@
 //! （`#[path = "../src/bin/tui.rs"] mod tui;` + ratatui `TestBackend` + `row_text`/`all_text`）。
 //!
 //! 断言分层（全部确定性、无 sleep、无真实终端）：
-//! - 纯函数层：`scrollbar_thumb` / `should_hide_message` / `thinking_fold_label`；
-//! - 渲染层：`ui()` 画进 `TestBackend` 后逐格断言（滚动条列 / 折叠行 / 隐藏后不可见）；
+//! - 纯函数层：`scrollbar_thumb` / `should_hide_message`；
+//! - 渲染层：`ui()` 画进 `TestBackend` 后逐格断言（滚动条列 / 隐藏后不可见）；
 //! - 状态机层：`/settings` 的打开/选择/切换/关闭与按键吸收（`handle_settings_key`）；
 //! - 持久化层：`TuiPreferencesStore` 的默认值、缺失/损坏/字段缺失回落。
 
@@ -255,61 +255,43 @@ fn a3_no_scrollbar_when_content_fits() {
     );
 }
 
-// ── A4：C4 思考折叠 = 单行摘要 + 行数 N ─────────────────────────────────────
+// ── A4：C4 隐藏思考 = 零行（不显示任何占位摘要）──────────────────────────────
 
 #[test]
-fn a4_thinking_fold_label_and_single_line() {
+fn a4_thinking_hidden_renders_zero_lines() {
     let content = "第一行\n第二行\n第三行";
-    assert_eq!(
-        tui::thinking_fold_label(content),
-        "✻ 思考 · 3 行 · 已折叠",
-        "C4：摘要文案必须是 `✻ 思考 · N 行 · 已折叠`，N = lines().count()"
-    );
-    assert_eq!(
-        tui::thinking_fold_label(""),
-        "✻ 思考 · 0 行 · 已折叠",
-        "C4：空内容 ⇒ N = 0（不得 panic、不得写成 1）"
-    );
-    assert_eq!(
-        tui::thinking_fold_label("只有一行"),
-        "✻ 思考 · 1 行 · 已折叠",
-        "C4：单行内容 ⇒ N = 1"
-    );
-
-    // 折叠态块：1 行摘要 + 1 行尾部呼吸（C6/C7 轮间距不变），正文任何一行都不得出现。
-    let lines = tui::message_lines_for_with_flags(
-        &msg(tui::MessageRole::Thinking, content),
-        60,
-        false,
-        true,
-    );
-    let rendered: Vec<String> = lines
-        .iter()
-        .map(|line| {
-            line.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
-        })
-        .collect();
-    let non_empty: Vec<&String> = rendered.iter().filter(|line| !line.trim().is_empty()).collect();
-    assert_eq!(
-        non_empty.len(),
-        1,
-        "C4：折叠态思考块只允许 1 行非空摘要，实际 = {rendered:?}"
-    );
-    assert!(
-        squeeze(non_empty[0]).contains(&squeeze("✻ 思考 · 3 行 · 已折叠")),
-        "C4：折叠行必须是摘要文案，实际 = {:?}",
-        non_empty[0]
-    );
-    let joined = squeeze(&rendered.join("\n"));
-    for body in ["第一行", "第二行", "第三行"] {
+    // 隐藏态块：0 行，既无摘要行也无正文（空内容同样 0 行，不得 panic）。
+    for text in [content, "", "只有一行"] {
+        let lines = tui::message_lines_for_with_flags(
+            &msg(tui::MessageRole::Thinking, text),
+            60,
+            false,
+            true,
+        );
         assert!(
-            !joined.contains(&squeeze(body)),
-            "C4：折叠态不得泄漏思考正文 `{body}`，实际 = {joined}"
+            lines.is_empty(),
+            "C4：thinking_collapsed = true 时思考块必须渲染 0 行，实际 = {} 行",
+            lines.len()
         );
     }
+
+    // 屏幕层：隐藏思考但过程可见 ⇒ 思考正文与旧摘要文案都不得出现在画面上。
+    let mut state = tui::TuiState::default();
+    state.set_thinking_collapsed(true);
+    state.add_user_message("问题");
+    state.messages.push(msg(tui::MessageRole::Thinking, content));
+    state.messages.push(msg(tui::MessageRole::Assistant, "答案"));
+    let text = all_text(&screen(&mut state, 80, 24));
+    for needle in ["已折叠", "第一行", "第二行", "第三行"] {
+        assert!(
+            !squeeze(&text).contains(&squeeze(needle)),
+            "C4：隐藏思考后屏幕不得出现 `{needle}`，实际屏幕 = {text}"
+        );
+    }
+    assert!(
+        squeeze(&text).contains(&squeeze("答案")),
+        "C4：隐藏思考不得牵连助手正文，实际屏幕 = {text}"
+    );
 }
 
 // ── A5：C5 展开态逐行渲染（回归守卫）────────────────────────────────────────
@@ -330,7 +312,7 @@ fn a5_thinking_expanded_keeps_legacy_behavior() {
         .join("\n");
     assert!(
         expanded.len() > 2,
-        "C5：展开态必须逐行渲染（> 折叠态的 2 行），实际 = {} 行",
+        "C5：展开态必须逐行渲染（三行正文 + 轨道前缀），实际 = {} 行",
         expanded.len()
     );
     for body in ["第一行", "第二行", "第三行"] {
@@ -426,11 +408,11 @@ fn a7_settings_panel_rows_and_render() {
         "设置",
         "↑↓ 选择",
         "隐藏 Agent 过程",
-        "折叠思考",
+        "隐藏思考",
         "宽松行距",
         "默认权限模式",
         "轮次间只保留状态消息",
-        "思考块折叠为一行摘要",
+        "思考块不显示",
         "段落与标题前后留白加厚 1 行",
     ] {
         assert!(
@@ -495,7 +477,7 @@ fn a8_settings_key_state_machine() {
         state
             .status_notice
             .as_ref()
-            .map(|(text, _)| text.contains("折叠思考：已开启"))
+            .map(|(text, _)| text.contains("隐藏思考：已开启"))
             .unwrap_or(false),
         "C7：切换后必须给出一次性状态提示，实际 = {:?}",
         state.status_notice
@@ -568,7 +550,7 @@ fn a8_settings_key_state_machine() {
 fn a9_preferences_store_defaults_and_fallbacks() {
     let default = TuiPreferences::default();
     assert!(default.hide_process, "C11：产品默认必须隐藏 Agent 过程");
-    assert!(default.thinking_collapsed, "C11：产品默认必须折叠思考");
+    assert!(default.thinking_collapsed, "C11：产品默认必须隐藏思考");
 
     // ① 缺失 ⇒ 默认。
     let path = temp_prefs_path("missing");
@@ -666,7 +648,7 @@ fn a11_hide_process_leaves_dialogue_visible() {
         );
     }
 
-    // 关闭隐藏 ⇒ 过程三件套逐条可见（不得「关也关不掉」）。
+    // 关闭隐藏且展开思考 ⇒ 过程三件套逐条可见（不得「关也关不掉」）。
     for role in [
         tui::MessageRole::Thinking,
         tui::MessageRole::ToolCall,
@@ -676,10 +658,34 @@ fn a11_hide_process_leaves_dialogue_visible() {
             !tui::should_hide_message(&role, false),
             "C9：hide_process = false 时 {role:?} 不得被隐藏"
         );
-        let lines = tui::message_lines_for_with_flags(&msg(role.clone(), "过程内容"), 60, false, true);
+        let lines =
+            tui::message_lines_for_with_flags(&msg(role.clone(), "过程内容"), 60, false, false);
         assert!(
             !lines.is_empty(),
-            "C9：hide_process = false 时 {role:?} 必须逐条可见"
+            "C9：hide_process = false 且展开思考时 {role:?} 必须逐条可见"
+        );
+    }
+
+    // 2026-12-18：`thinking_collapsed = true` 只隐藏思考块，工具调用/结果照常显示。
+    let thinking = tui::message_lines_for_with_flags(
+        &msg(tui::MessageRole::Thinking, "过程内容"),
+        60,
+        false,
+        true,
+    );
+    assert!(
+        thinking.is_empty(),
+        "C4：hide_process = false 且 thinking_collapsed = true 时思考块必须为 0 行"
+    );
+    for role in [
+        tui::MessageRole::ToolCall,
+        tui::MessageRole::ToolResult,
+    ] {
+        let lines =
+            tui::message_lines_for_with_flags(&msg(role.clone(), "过程内容"), 60, false, true);
+        assert!(
+            !lines.is_empty(),
+            "C9：thinking_collapsed = true 不得连带隐藏 {role:?}"
         );
     }
 }
@@ -739,7 +745,7 @@ fn a12_hidden_status_line_shows_current_tool() {
 // ── A13：C11 默认隐藏（启动加载点）+ Default 基线不回退 ─────────────────────
 
 #[test]
-fn a13_product_default_hides_process_and_folds_thinking() {
+fn a13_product_default_hides_process_and_thinking() {
     // ① Default 保持既有基线（契约修订 R1）：不做 IO、过程可见、思考展开。
     let baseline = tui::TuiState::default();
     assert!(!baseline.hide_process, "C11-R1：TuiState::default 必须保持过程可见基线");
@@ -748,14 +754,14 @@ fn a13_product_default_hides_process_and_folds_thinking() {
         "C11-R1：TuiState::default 必须保持思考展开基线"
     );
 
-    // ② 启动加载点（run_tui 调用 apply_tui_preferences）⇒ 产品默认：隐藏 + 折叠。
+    // ② 启动加载点（run_tui 调用 apply_tui_preferences）⇒ 产品默认：隐藏过程 + 隐藏思考。
     let mut state = tui::TuiState::default();
     state.add_user_message("问题");
     state.messages.push(msg(tui::MessageRole::Thinking, "思考一行\n思考二行"));
     state.add_tool_event(true, "shell · ls");
     state.apply_tui_preferences(&TuiPreferences::default());
     assert!(state.hide_process, "C11：启动后必须默认隐藏过程");
-    assert!(state.thinking_collapsed, "C11：启动后必须默认折叠思考");
+    assert!(state.thinking_collapsed, "C11：启动后必须默认隐藏思考");
 
     let buf = screen(&mut state, 100, 30);
     let text = all_text(&buf);
@@ -791,7 +797,7 @@ fn a13_product_default_hides_process_and_folds_thinking() {
     );
     assert!(
         squeeze(&text).contains(&squeeze("思考一行")),
-        "C11：偏好关闭折叠后思考正文必须重新可见，实际屏幕 = {text}"
+        "C11：偏好关闭隐藏思考后思考正文必须重新可见，实际屏幕 = {text}"
     );
 }
 
@@ -836,6 +842,10 @@ fn a14_toggle_shortcut_shares_same_field() {
     assert!(
         squeeze(&visible).contains(&squeeze("shell · git status --short")),
         "C14 harness：关闭隐藏时工具行必须可见，实际屏幕 = {visible}"
+    );
+    assert!(
+        !squeeze(&visible).contains(&squeeze("先核对工作区改动")),
+        "C4：thinking_collapsed = true 时思考正文必须不显示（工具行照常），实际屏幕 = {visible}"
     );
     state.toggle_hide_process();
     let hidden = all_text(&screen(&mut state, 100, 30));
