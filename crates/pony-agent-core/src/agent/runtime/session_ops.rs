@@ -61,7 +61,7 @@ impl AgentRuntime {
     ) {
         self.sessions
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .seed_forked_session_prefix(
                 target_session_id,
                 workspace_id,

@@ -396,6 +396,7 @@ impl AgentRuntime {
     }
 
     /// 捕获溢出错误后执行一次受 `replace_generation` 门控的会话瘦身并延迟重建 `PreparedTurn`；未收缩则返回原错误。
+    #[expect(clippy::too_many_arguments, reason = "overflow rescue coordinates turn input, prepared state, and mutable provider metadata")]
     pub(super) fn rescue_prepared_after_overflow(
         &self,
         input: &TurnInput,

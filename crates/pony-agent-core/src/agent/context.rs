@@ -414,7 +414,7 @@ impl TurnContextBuilder for DefaultTurnContextBuilder {
             .session_context
             .last_referenced_file
             .as_deref()
-            .map(|path| format!(" / focus={}", path))
+            .map(|path| format!(" / focus={path}"))
             .unwrap_or_default();
         format!(
             "{} / graph={} / session={} / turns={} / provider={} / mode={}{}",
@@ -525,7 +525,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
         TurnPromptContent {
             base: base_texts,
             domain_profile: build_domain_profile_messages(provider, infer_domain_profile_prompt(graph_name, &retrieved.turn_context)).into_iter().map(|m| m.content).collect(),
-            semistable: vec![base_semistable_context.note.clone()],
+            semistable: vec![base_semistable_context.note],
             memory: frozen_memory,
             volatile: volatile_context_notes(retrieved, planner_skills, image_note.as_deref(), combined_delta.as_deref()),
         }.with_delegation_pool(frozen_pool)

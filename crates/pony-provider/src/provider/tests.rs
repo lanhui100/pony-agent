@@ -961,13 +961,13 @@
 
         let payload = openai_tools_payload(&decoys);
         assert_eq!(payload.len(), decoys.len());
-        assert!(payload.iter().enumerate().all(|(index, entry)| {
-            entry
-                .get("function")
-                .and_then(|function| function.get("name"))
-                .and_then(Value::as_str)
-                == Some(format!("decoy_{index}").as_str())
-        }));
+        let mut expected: Vec<String> = (0..decoys.len()).map(|index| format!("decoy_{index}")).collect();
+        expected.sort();
+        let actual: Vec<&str> = payload
+            .iter()
+            .filter_map(|entry| entry.get("function")?.get("name")?.as_str())
+            .collect();
+        assert_eq!(actual, expected.iter().map(String::as_str).collect::<Vec<_>>());
     }
 
     /// ADR 0065 decision 4：集合身份来自 registry 快照事实，不再来自数组长度/内容比对。

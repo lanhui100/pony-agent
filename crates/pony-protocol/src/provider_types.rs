@@ -131,10 +131,10 @@ pub fn derive_prompt_cache_key(session_id: &str) -> Option<String> {
         return Some(format!("pony:{trimmed}"));
     }
     // FNV-1a 128-bit 确定性摘要（无额外依赖，恒定 37 字节 ASCII）
-    let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+    let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     for byte in trimmed.as_bytes() {
         hash ^= u128::from(*byte);
-        hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
+        hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
     }
     Some(format!("pony:{hash:032x}"))
 }

@@ -118,8 +118,8 @@ impl SessionStore {
         if staged.workspace_id.is_none() {
             staged.workspace_id = workspace_id.map(str::to_string);
         }
-        staged.history = history.clone();
-        staged.provider_native_transcript = provider_native_transcript.clone();
+        staged.history.clone_from(&history);
+        staged.provider_native_transcript.clone_from(&provider_native_transcript);
         refresh_session_metadata(&mut staged, true);
         commit_history_node_from_live_state(&mut staged, HistoryNodeKind::TurnCommitted, None);
         if self.backend.supports_turn_events() {

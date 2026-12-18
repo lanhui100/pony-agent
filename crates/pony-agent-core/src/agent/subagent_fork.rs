@@ -7,7 +7,7 @@ use serde_json::Value;
 
 /// 子智能体上下文模式（领域无关、按信息隔离与上下文依赖第一性原理划分）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SubagentContextMode {
+pub(crate) enum SubagentContextMode {
     /// 默认全新上下文：子任务边界清晰、仅凭 prompt 即可独立完成。
     Fresh,
     /// 分叉已有会话前缀创建新子智能体（`"parent"` 或既有 `<subagent_id>`）。
@@ -23,7 +23,7 @@ pub enum SubagentContextMode {
 /// 2. `fork_from = "parent"` 解析为当前父会话 ID（缺失父会话时 fail-closed）；
 /// 3. `fork_from = "<subagent_id>"` 直接作为分叉源会话 ID；
 /// 4. 仅传旧字段 `fork_context: Some(true)` 且无父会话时沿用历史无操作语义返回 `Fresh`。
-pub fn resolve_subagent_context_mode(
+pub(crate) fn resolve_subagent_context_mode(
     fork_from: Option<&str>,
     fork_context: Option<bool>,
     resume_subagent_id: Option<&str>,
@@ -78,16 +78,17 @@ pub fn resolve_subagent_context_mode(
 
 /// 子智能体目标会话解析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubagentSessionPlan {
-    pub session_id: String,
-    pub fork_from_session_id: Option<String>,
-    pub worktree_reuse: bool,
-    pub resume_existing: bool,
+pub(crate) struct SubagentSessionPlan {
+    pub(crate) session_id: String,
+    pub(crate) fork_from_session_id: Option<String>,
+    pub(crate) worktree_reuse: bool,
+    pub(crate) resume_existing: bool,
 }
 
 /// 解析子智能体目标会话 ID、分叉源会话 ID 以及是否复用 worktree。
 /// `resume_subagent_id` 必须指向 `subagent-` 前缀的子智能体会话，防止劫持主会话或 teammate 会话。
-pub fn plan_subagent_session_target(
+#[expect(clippy::fn_params_excessive_bools, reason = "single boolean flag mirrors tool schema use_worktree")]
+pub(crate) fn plan_subagent_session_target(
     fork_from: Option<&str>,
     fork_context: Option<bool>,
     resume_subagent_id: Option<&str>,
@@ -229,11 +230,11 @@ fn repair_anthropic_tool_roundtrips(transcript: Vec<Value>) -> Vec<Value> {
     result
 }
 
-pub fn seed_completed_native_transcript(transcript: Vec<Value>) -> Vec<Value> {
+pub(crate) fn seed_completed_native_transcript(transcript: &[Value]) -> Vec<Value> {
     if transcript.is_empty() {
         return Vec::new();
     }
-    let repaired = repair_anthropic_tool_roundtrips(recover_incomplete_tool_roundtrips(&transcript));
+    let repaired = repair_anthropic_tool_roundtrips(recover_incomplete_tool_roundtrips(transcript));
     let Some(last_progress_idx) = repaired.iter().rposition(|msg| {
         matches!(
             msg.get("role").and_then(Value::as_str),
@@ -280,6 +281,7 @@ fn detect_transcript_wire_shape(transcript: &[Value]) -> TranscriptWireShape {
     TranscriptWireShape::Neutral
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "single boolean selects Anthropic vs OpenAI wire stripping")]
 fn strip_cross_model_thinking_blocks(transcript: Vec<Value>, is_anthropic_target: bool) -> Vec<Value> {
     let mut cleaned = Vec::with_capacity(transcript.len());
     for mut msg in transcript {
@@ -309,7 +311,7 @@ fn strip_cross_model_thinking_blocks(transcript: Vec<Value>, is_anthropic_target
 /// - 跨协议（OpenAI <-> Anthropic）：返回空向量，由上层无缝回退到归一化 `history`；
 /// - 同协议跨模型或源/目标模型元信息未知（fail-closed）：剥离模型绑定的 thinking/signature 与 reasoning 字段，
 ///   避免目标模型因异构签名返回 HTTP 400，同时保留已完成的工具调用与结果上下文。
-pub fn sanitize_forked_native_transcript(
+pub(crate) fn sanitize_forked_native_transcript(
     transcript: Vec<Value>,
     source_provider: Option<&str>,
     source_model: Option<&str>,
@@ -351,17 +353,17 @@ fn hydrate_if_needed(
     session_id: &str,
 ) {
     let needs = {
-        let guard = shared.read().unwrap_or_else(|p| p.into_inner());
+        let guard = shared.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.needs_hydration(session_id)
     };
     if needs {
-        let mut guard = shared.write().unwrap_or_else(|p| p.into_inner());
+        let mut guard = shared.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = guard.hydrate_session(session_id);
     }
 }
 
 /// 在 `HostTurnEngine` 启动前对 `resume_subagent_id` 做存储层存在性与 workspace 隔离校验（fail-closed）。
-pub fn validate_resume_target_in_store(
+pub(crate) fn validate_resume_target_in_store(
     shared: Option<&std::sync::RwLock<pony_storage::session::SessionStore>>,
     target_session_id: &str,
     caller_workspace_id: Option<&str>,
@@ -370,7 +372,7 @@ pub fn validate_resume_target_in_store(
         return Ok(());
     };
     hydrate_if_needed(shared, target_session_id);
-    let guard = shared.read().unwrap_or_else(|p| p.into_inner());
+    let guard = shared.read().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(existing) = guard.get_session(target_session_id) else {
         return Err(format!(
             "subagent_not_found: resume_subagent_id `{target_session_id}` 不存在，无法原地续跑"
@@ -390,7 +392,14 @@ pub fn validate_resume_target_in_store(
 }
 
 /// 在 `HostTurnEngine` 启动前为 `fork_from` / `fork_context` 拉取并校验源会话快照（支持 sparse hydration + workspace 隔离）。
-pub fn load_validated_fork_context(
+pub(crate) type ValidatedForkContext = (
+    Option<String>,
+    Vec<pony_storage::session::TurnHistoryMessage>,
+    Vec<Value>,
+);
+
+#[expect(clippy::fn_params_excessive_bools, reason = "single boolean carries legacy fork_context compatibility flag")]
+pub(crate) fn load_validated_fork_context(
     shared: Option<&std::sync::RwLock<pony_storage::session::SessionStore>>,
     parent_session_id: Option<&str>,
     explicit_fork_source_id: Option<&str>,
@@ -398,7 +407,7 @@ pub fn load_validated_fork_context(
     caller_workspace_id: Option<&str>,
     target_selection: Option<&ResolvedProviderSelection>,
     seed_history_fn: impl FnOnce(Vec<pony_storage::session::TurnHistoryMessage>) -> Vec<pony_storage::session::TurnHistoryMessage>,
-) -> Result<(Option<String>, Vec<pony_storage::session::TurnHistoryMessage>, Vec<Value>), String> {
+) -> Result<ValidatedForkContext, String> {
     let Some(shared) = shared else {
         return Ok((None, Vec::new(), Vec::new()));
     };
@@ -415,7 +424,7 @@ pub fn load_validated_fork_context(
             hydrate_if_needed(shared, src_id);
         }
     }
-    let sessions = shared.read().unwrap_or_else(|p| p.into_inner());
+    let sessions = shared.read().unwrap_or_else(std::sync::PoisonError::into_inner);
     let parent_ws = parent_id.and_then(|pid| sessions.snapshot_at_readonly(Some(pid), None, &[]).workspace_id);
     let Some(src_id) = fork_src else {
         return Ok((parent_ws, Vec::new(), Vec::new()));
@@ -451,7 +460,7 @@ pub fn load_validated_fork_context(
         .iter()
         .rev()
         .find(|t| t.provider_model.is_some() || t.provider_name.is_some());
-    let seeded_native = seed_completed_native_transcript(snap.provider_native_transcript);
+    let seeded_native = seed_completed_native_transcript(&snap.provider_native_transcript);
     let native = sanitize_forked_native_transcript(
         seeded_native,
         last_trace.and_then(|t| t.provider_name.as_deref()),
@@ -464,7 +473,7 @@ pub fn load_validated_fork_context(
 
 
 /// 校验 `resume_subagent_id` / `fork_from="<subagent_id>"` 的父会话归属与活跃态，防跨父会话越权与并发踩踏。
-pub fn validate_subagent_target_ownership<'a>(
+pub(crate) fn validate_subagent_target_ownership<'a>(
     parent_session_id: Option<&str>,
     plan: &SubagentSessionPlan,
     runs: impl IntoIterator<Item = &'a crate::agent::orchestration::SubagentRunRecord>,
@@ -673,7 +682,7 @@ mod tests {
             json!({"role": "tool", "tool_call_id": "c1", "content": "result 1"}),
             json!({"role": "user", "content": "unanswered trailing prompt"}),
         ];
-        let seeded = seed_completed_native_transcript(transcript);
+        let seeded = seed_completed_native_transcript(&transcript);
         assert_eq!(seeded.len(), 3);
         assert_eq!(seeded[2]["role"], "tool");
     }
@@ -690,7 +699,7 @@ mod tests {
                 ]
             }),
         ];
-        let seeded = seed_completed_native_transcript(transcript);
+        let seeded = seed_completed_native_transcript(&transcript);
         assert_eq!(seeded.len(), 3, "必须为悬空 tool_use 补齐合成 tool_result");
         assert_eq!(seeded[2]["role"], "user");
         assert_eq!(seeded[2]["content"][0]["type"], "tool_result");

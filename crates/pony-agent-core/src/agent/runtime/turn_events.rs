@@ -25,6 +25,7 @@ pub(super) fn emit_stream_turn_started<S: TurnEventSink>(
         &build_context_observation,
     );
     let turn_id_for_reminder = turn_id.clone();
+    let session_id_for_reminder = session_id.clone();
     emit_stream_event(
         sink,
         "turn:started",
@@ -51,9 +52,9 @@ pub(super) fn emit_stream_turn_started<S: TurnEventSink>(
         None,
         None,
         None,
-        session_id.clone(),
+        session_id,
     );
-    emit_runtime_reminders(session_id.as_deref(), &turn_id_for_reminder, post_user_native_tail);
+    emit_runtime_reminders(session_id_for_reminder.as_deref(), &turn_id_for_reminder, post_user_native_tail);
 }
 
 /// 将本轮 `User_N` 之后的易变尾部消息（`<system-reminder>` / 技能尾注）以 `TurnEvent::RuntimeReminder`
@@ -109,6 +110,7 @@ pub(super) fn emit_sync_turn_started(
 ) {
     let sync_sink = crate::agent::turn_flow::NoopTurnEventSink;
     let turn_id_for_reminder = turn_id.clone();
+    let session_id_for_reminder = session_id.clone();
     emit_stream_event(
         &sync_sink,
         "turn:started",
@@ -135,9 +137,9 @@ pub(super) fn emit_sync_turn_started(
         None,
         None,
         None,
-        session_id.clone(),
+        session_id,
     );
-    emit_runtime_reminders(session_id.as_deref(), &turn_id_for_reminder, post_user_native_tail);
+    emit_runtime_reminders(session_id_for_reminder.as_deref(), &turn_id_for_reminder, post_user_native_tail);
 }
 
 /// 流式 hop 的 `turn:hop_complete`（`handle_stream_tool_turn` 的发射点）。

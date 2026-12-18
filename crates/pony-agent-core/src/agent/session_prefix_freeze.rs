@@ -137,7 +137,7 @@ pub(crate) fn resolve_frozen_session_prefix(
         .map(str::to_string);
     let live_keys: Vec<MemoryEntryKey> = live_memory_entries.iter().map(MemoryEntryKey::from).collect();
 
-    let mut guard = registry().lock().unwrap_or_else(|p| p.into_inner());
+    let mut guard = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let tick = guard.next_tick();
 
     // 同压缩纪元且 turn_count 未回退（含同轮重复调用如 Prefix-Fork 压缩或重试）=> 复用冻结基线。

@@ -1547,11 +1547,11 @@ fn run_subagent_worker_turn(spec: SubagentWorkerSpec) -> Result<crate::agent::ru
         let selection_effort = spec.selection.as_ref().and_then(|s| s.reasoning_effort);
         if let Some(selection) = spec.selection { builder = builder.provider_resolver(Box::new(FixedSelectionResolver::new(selection))); }
         let mut runtime = builder.build();
-        let turn_history = if !spec.forked_native_transcript.is_empty() {
+        let turn_history = if spec.forked_native_transcript.is_empty() {
+            spec.history
+        } else {
             runtime.seed_forked_session_prefix(&spec.session_id, spec.workspace_id.as_deref(), spec.history, spec.forked_native_transcript);
             Vec::new()
-        } else {
-            spec.history
         };
         if let Some(parent_traceparent) = spec.parent_traceparent { runtime.set_parent_traceparent(Some(parent_traceparent)); }
         runtime.start_turn_stream_with_control(
