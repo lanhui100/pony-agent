@@ -213,6 +213,7 @@ pub(super) fn drain_and_apply_subagent_settlements_to_tool_results(
             error_class: None,
             attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
             decision_summary: None,
+            display_text: None,
         },
     );
     notices.len()

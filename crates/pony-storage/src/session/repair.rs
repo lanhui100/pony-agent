@@ -347,6 +347,7 @@ mod tests {
                 text: "run tools".into(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             TurnEvent::StepStart {
                 turn_id: "t1".into(),
@@ -482,6 +483,7 @@ mod tests {
             text: "old".into(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         };
         let squash = TurnEvent::HistorySquash {
             base_seq: 5,
@@ -492,6 +494,7 @@ mod tests {
             text: "new".into(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         };
         let closers = interrupted_turn_closers_with_seqs(&[(1, &e1), (6, &squash), (7, &e2)]);
         assert_eq!(closers.len(), 1);
@@ -540,6 +543,7 @@ mod tests {
                     text: "fork prompt".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -550,6 +554,7 @@ mod tests {
                     text: "main prompt".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
         ];
@@ -577,6 +582,7 @@ mod tests {
                     text: "hello".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -616,6 +622,7 @@ mod tests {
                 text: "   ".into(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ];
         assert!(interrupted_turn_closers(&events).is_empty());

@@ -162,6 +162,11 @@ pub enum TurnEvent {
         /// 消息角色（`None` 等价于 `"user"`；支持 `"developer"` / `"steer"` / `"system"` 等）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<String>,
+        /// UI 展示文案（additive）：承载人与 UI 可见的短摘要（如结算时间线标签）；
+        /// 缺省（`None`）回退 `text`。`text` 始终是模型面真源，不得为 UI 改写。
+        /// 旧日志无该键 ⇒ `None`（fail-soft 回放既有形态）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_text: Option<String>,
     },
     AssistantChunk {
         turn_id: String,
@@ -598,6 +603,7 @@ mod tests {
                 text: "hello".into(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             TurnEvent::AssistantChunk {
                 turn_id: "t1".into(),

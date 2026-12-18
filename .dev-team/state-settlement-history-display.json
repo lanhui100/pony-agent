@@ -1,0 +1,27 @@
+{
+  "task": "tui-settlement-history-display",
+  "branch": "fix/tui-settlement-history-display",
+  "grade": "B",
+  "grade_triggers": [
+    "跨 4+ crate（pony-protocol / pony-storage / pony-agent-core / pony-tui，桌面消息投影共享）",
+    "事件 schema additive 字段（TurnEvent::UserMessage.display_text / TurnStreamEvent.display_text）",
+    "命中 blast-keywords：lock / thread / spawn / fs"
+  ],
+  "baseline_commit": "bbfa0f7d",
+  "wave": 1,
+  "members": [
+    { "name": "lead", "role": "lead" },
+    { "name": "protocol-agent", "role": "protocol-agent", "task": "task-328b2c7e-252c-40c9-b0d3-fa8d15af142b" },
+    { "name": "test-agent", "role": "test-agent", "task": "task-efb90ebe-d8a9-4c5c-9137-a2e0a8a7f7f4" },
+    { "name": "executor", "role": "executor", "task": "pending" }
+  ],
+  "status": "protocol-and-test-write-red-phase",
+  "build_budget": {
+    "max_jobs_per_lane": 8,
+    "lane_wrapper_cmd": "bash scripts/cargo-lane.sh",
+    "heavy_wrapper_cmd": "bash scripts/cargo-lane.sh --heavy",
+    "heavy_build_owner": "lead"
+  },
+  "red_phase": { "status": "pending", "commit": null },
+  "green_phase": { "status": "pending" }
+}

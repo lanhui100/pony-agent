@@ -874,6 +874,12 @@ mod provider_retry_status_tests;
 #[path = "tui/tests/running_status_visibility_tests.rs"]
 mod running_status_visibility_tests;
 
+/// 2026-12-18：结算唤醒轮详情不得进入 TUI 消息流/历史加载（契约真源
+/// `.dev-team/contract-matrix-settlement-history-display.md` §3 C3/C7、§4.3）。
+#[cfg(test)]
+#[path = "tui/tests/settlement_history_display.rs"]
+mod settlement_history_display;
+
 /// 2026-11-19：用户可见文案禁用技术词（backlog:B254 C5；Test Agent 冻结）。
 #[cfg(test)]
 #[path = "tui/tests/b254_plain_copy.rs"]

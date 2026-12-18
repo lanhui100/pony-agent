@@ -194,6 +194,7 @@ mod tests {
                 text: "问".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             TurnEvent::AssistantChunk {
                 turn_id: "turn-1".to_string(),
@@ -240,6 +241,7 @@ mod tests {
                 text: "旧问题".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             TurnEvent::AssistantMessage {
                 turn_id: "t1".to_string(),
@@ -257,6 +259,7 @@ mod tests {
                 text: "保留问题".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             TurnEvent::HistorySquash {
                 // 压缩点落在 t2 之前 ⇒ 只有 t1 被压缩。
@@ -288,6 +291,7 @@ mod tests {
                 text: "搜索并总结".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             TurnEvent::AssistantChunk {
                 turn_id: "t1".to_string(),
@@ -346,6 +350,7 @@ mod tests {
                 text: "问".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             TurnEvent::AssistantChunk {
                 turn_id: "t1".to_string(),

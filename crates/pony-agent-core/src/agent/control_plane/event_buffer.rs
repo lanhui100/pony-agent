@@ -263,6 +263,7 @@ mod tests {
                 text: "hi".into(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             11,
             EventKind::Checkpoint,

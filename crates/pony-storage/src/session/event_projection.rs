@@ -523,6 +523,7 @@ mod tests {
                     text: "check repo".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -592,6 +593,7 @@ mod tests {
                 text: "old".into(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         );
         native.apply(
@@ -601,6 +603,7 @@ mod tests {
                 text: "kept".into(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         );
         native.apply(
@@ -640,6 +643,7 @@ mod tests {
                     text: "turn 1".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -662,6 +666,7 @@ mod tests {
                     text: "turn 2 crashed".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -765,6 +770,7 @@ mod tests {
                 text: "abandoned fork prompt".into(),
                 role: Some("user".into()),
                 attachments: Vec::new(),
+                display_text: None,
             },
         )];
         let added = merge_open_turn_projections_from_events(&mut state, &events);
@@ -836,6 +842,7 @@ mod tests {
                     text: "hello".into(),
                     role: Some("user".into()),
                     attachments: Vec::new(),
+                    display_text: None,
                 },
                 created_at_ms: 1,
             },
@@ -866,6 +873,7 @@ mod tests {
                     text: "old crashed".into(),
                     role: Some("user".into()),
                     attachments: Vec::new(),
+                    display_text: None,
                 },
             ),
             (
@@ -884,6 +892,7 @@ mod tests {
                     text: "new crashed".into(),
                     role: Some("user".into()),
                     attachments: Vec::new(),
+                    display_text: None,
                 },
             ),
             (
@@ -931,6 +940,7 @@ mod tests {
                     text: "Q1".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -941,6 +951,7 @@ mod tests {
                     text: "Q2".into(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
         ];

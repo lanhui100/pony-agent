@@ -233,6 +233,7 @@ mod tests {
                 text: "旧问题".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             TurnEvent::AssistantMessage {
                 turn_id: "t1".to_string(),
@@ -250,6 +251,7 @@ mod tests {
                 text: "保留问题".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             TurnEvent::HistorySquash {
                 // 1-based seq: t1 user=1, t1 assistant=2, t2 user=3
@@ -304,6 +306,7 @@ mod tests {
                     text: "u1".to_string(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -327,6 +330,7 @@ mod tests {
                     text: "u2".to_string(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -389,6 +393,7 @@ mod tests {
                     text: "u1".to_string(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -412,6 +417,7 @@ mod tests {
                     text: "u2".to_string(),
                     attachments: Vec::new(),
                     role: None,
+                    display_text: None,
                 },
             ),
             (
@@ -466,6 +472,7 @@ mod tests {
                 text: "第一问".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             TurnEvent::AssistantMessage {
                 turn_id: "t1".to_string(),
@@ -495,6 +502,7 @@ mod tests {
                 text: "第二问".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             TurnEvent::AssistantMessage {
                 turn_id: "t2".to_string(),

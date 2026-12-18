@@ -29,6 +29,7 @@ fn duplicate_user_turn_events() -> Vec<(u64, TurnEvent)> {
                 text: "一直收到报警".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -38,6 +39,7 @@ fn duplicate_user_turn_events() -> Vec<(u64, TurnEvent)> {
                 text: "一直收到报警".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -140,6 +142,7 @@ fn b222_distinct_turns_each_keep_one_user() {
                 text: "一直收到报警".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -166,6 +169,7 @@ fn b222_distinct_turns_each_keep_one_user() {
                 text: "一直收到报警".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -243,6 +247,7 @@ fn b222_single_user_unchanged() {
                 text: TEXT.to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -387,6 +392,7 @@ fn b222_distinct_turns_assistants_not_merged() {
                 text: "查一下端口".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -427,6 +433,7 @@ fn b222_distinct_turns_assistants_not_merged() {
                 text: "查一下端口".to_string(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (

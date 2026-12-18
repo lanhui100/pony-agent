@@ -1514,6 +1514,7 @@ fn turn_stream_event_step_serde_roundtrip() {
         error_class: None,
         attention_tier: None,
         decision_summary: None,
+        display_text: None,
     };
     let json = serde_json::to_string(&payload).expect("serialize");
     assert!(json.contains(r#""step":2"#), "step serializes: {json}");

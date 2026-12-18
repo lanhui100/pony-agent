@@ -1396,6 +1396,7 @@ impl AcpAgentSession {
             error_class: None,
         attention_tier: None,
         decision_summary: None,
+        display_text: None,
         }
     }
 

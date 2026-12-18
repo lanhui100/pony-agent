@@ -93,6 +93,7 @@ fn turn_stream_event_sample() -> Value {
         error_class: Some("rate_limited".to_string()),
         attention_tier: Some(pony_agent_core::agent::attention::EventAttentionTier::Detail),
         decision_summary: None,
+        display_text: None,
     };
     serde_json::to_value(&event).expect("TurnStreamEvent must serialize")
 }

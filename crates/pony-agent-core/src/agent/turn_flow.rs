@@ -395,6 +395,7 @@ pub fn emit_stream_failed_attributed(
             metrics: None,
             error_class, attention_tier: Some(crate::agent::attention::EventAttentionTier::Decision),
         decision_summary: None,
+        display_text: None,
         },
     )
 }
@@ -469,6 +470,7 @@ pub fn emit_stream_cancelled(
             metrics: None,
             error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
         decision_summary: None,
+        display_text: None,
         },
     );
 }
@@ -529,6 +531,7 @@ pub fn emit_stream_stop_requested(
             metrics: None,
             error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
         decision_summary: None,
+        display_text: None,
         },
     )
 }
@@ -589,6 +592,7 @@ pub fn emit_supervisor_cancelled(
             metrics: None,
             error_class: None, attention_tier: Some(crate::agent::attention::EventAttentionTier::Milestone),
         decision_summary: None,
+        display_text: None,
         },
     );
 }
@@ -798,6 +802,7 @@ pub fn emit_stream_event_with_step(
             // 从不出 `turn:failed`：其 `error` 恒为 None），故此处键缺席。
             error_class: None, attention_tier: None,
         decision_summary: None,
+        display_text: None,
         },
     )
 }
@@ -1097,6 +1102,7 @@ fn build_user_message_event(
         text,
         attachments: Vec::new(),
         role: None,
+        display_text: None,
     })
 }
 
@@ -1844,6 +1850,7 @@ mod tests {
             metrics: None,
             error_class: None, attention_tier: None,
         decision_summary: None,
+        display_text: None,
         }
     }
 

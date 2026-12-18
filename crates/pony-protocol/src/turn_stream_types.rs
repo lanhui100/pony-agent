@@ -82,6 +82,11 @@ pub struct TurnStreamEvent {
     /// P1-2：审批与高风险决策事件的结构化决策摘要（wire `decisionSummary`，additive）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_summary: Option<crate::attention::DecisionSummary>,
+    /// UI 展示文案（wire `displayText`，additive）：承载 `turn:started` 等事件的
+    /// 面向用户短摘要（如结算时间线标签）；缺省回退 `text`。模型面文本仍走 `text`。
+    /// 旧消费者不读即行为不变。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_text: Option<String>,
 }
 
 

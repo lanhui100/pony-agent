@@ -700,6 +700,7 @@ mod phase1_materialize_tests {
         let events = vec![
             (0, "t1".to_string(), TurnEvent::UserMessage {
                 turn_id: "t1".into(), text: "check file".into(), attachments: Vec::new(), role: None,
+                display_text: None,
             }),
             (1, "t1".to_string(), TurnEvent::AssistantMessage {
                 turn_id: "t1".into(), step: 0, text: "let me inspect".into(), reasoning_content: None,

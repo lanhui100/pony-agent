@@ -342,6 +342,7 @@ fn pa095_checkout_version_strictly_increases_with_watermark_no_aba() {
                 text: "第一轮".into(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
             pony_protocol::turn_event::TurnEvent::AssistantMessage {
                 turn_id: "t1".into(),
@@ -382,6 +383,7 @@ fn pa095_checkout_version_strictly_increases_with_watermark_no_aba() {
             text: "第二轮".into(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         }],
     );
     store.finalize_event_watermark("aba-s", "t2");
@@ -4503,6 +4505,7 @@ fn pa093_turn_events(turn_id: &str, user_text: &str, assistant_text: &str) -> Ve
             text: user_text.to_string(),
             attachments: Vec::new(),
             role: None,
+            display_text: None,
         },
         TurnEvent::AssistantMessage {
             turn_id: turn_id.to_string(),
@@ -4811,6 +4814,7 @@ fn pa093_fold_10k_events_stays_under_budget() {
                 text: format!("q{i}"),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ));
         events.push((
@@ -4883,6 +4887,7 @@ fn pa094_trace_and_message_views_same_source() {
                 text: "hello".into(),
                 attachments: Vec::new(),
                 role: None,
+                display_text: None,
             },
         ),
         (

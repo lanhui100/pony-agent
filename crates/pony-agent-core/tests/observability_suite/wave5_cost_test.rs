@@ -173,6 +173,7 @@ fn k2_event_cost_usd_camel_case_and_skip_serializing_none() {
         error_class: None,
         attention_tier: None,
         decision_summary: None,
+        display_text: None,
     };
 
     let serialized = serde_json::to_string(&event).expect("序列化必须成功");
