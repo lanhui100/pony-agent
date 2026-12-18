@@ -53,6 +53,8 @@ fn test_ac01_subagent_dispatch() {
         prompt: "Analyze rust codebase".to_string(),
         description: "Codebase analysis".to_string(),
         run_in_background: Some(false),
+        fork_from: None,
+        resume_subagent_id: None,
         fork_context: Some(false),
         provider_id: None,
         model_id: None,

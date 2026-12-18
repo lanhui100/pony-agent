@@ -1617,6 +1617,8 @@ fn run_c8_body() {
         prompt: "c8 probe subagent".to_string(),
         description: "c8 probe".to_string(),
         run_in_background: Some(false),
+        fork_from: None,
+        resume_subagent_id: None,
         fork_context: None,
         provider_id: None,
         model_id: None,

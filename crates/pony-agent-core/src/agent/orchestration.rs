@@ -214,6 +214,10 @@ pub struct SubagentArgs {
     pub prompt: String,
     pub description: String,
     pub run_in_background: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_subagent_id: Option<String>,
     pub fork_context: Option<bool>,
     /// W2（additive）：可选 provider 覆盖；`None` = 继承宿主 provider。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -917,7 +921,12 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
     {
         let mut lock = TEAM_STATE.subagent_runs();
         let runs = lock.get_or_insert_with(VecDeque::new);
-        runs.push_back(record);
+        if let Some(existing) = runs.iter_mut().find(|r| r.session_id == session_id) {
+            let preserved_parent = existing.parent_session_id.clone().or(record.parent_session_id);
+            *existing = SubagentRunRecord { parent_session_id: preserved_parent, ..record };
+        } else {
+            runs.push_back(record);
+        }
         // 淘汰：只在超过上限时移除**最早的终态**记录；全是运行中则保留（宁可多留几行）。
         while runs.len() > MAX_SUBAGENT_RUNS {
             match runs.iter().position(|run| !run.status.is_running()) {
@@ -930,6 +939,7 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
     }
     bump_team_activity();
 }
+
 
 /// 为已登记的子代理运行补充实际解析出的模型名（未知 id 或空白静默忽略）。
 pub fn set_subagent_run_model(session_id: &str, model: Option<&str>) {
@@ -1036,7 +1046,7 @@ pub fn rebind_subagent_run(from_session_id: &str, to_session_id: &str) {
 
 /// 单次持锁原子完成：rebind session_id + 检查既有态（保留 `WaitingApproval` / `Failed`）
 /// + 写入终态与 `output_preview`，消除读-改-写之间的 TOCTOU 覆盖窗口。
-fn settle_subagent_run_ok(
+pub(crate) fn settle_subagent_run_ok(
     from_session_id: &str,
     to_session_id: &str,
     output_preview: Option<&str>,
@@ -1297,10 +1307,13 @@ pub fn subagent_in_workspace_with_cancellation(
         ));
     }
     // 写域白名单校验前置（fail-fast，绝不先起线程或占许可再报错）。
-    let normalized_write_scopes = match args.write_scopes {
-        Some(scopes) => Some(normalize_write_scopes(scopes)?),
-        None => None,
-    };
+    let normalized_write_scopes = args.write_scopes.map(normalize_write_scopes).transpose()?;
+    let use_worktree = args.use_worktree.unwrap_or(false);
+    let plan = crate::agent::subagent_fork::plan_subagent_session_target(
+        args.fork_from.as_deref(), args.fork_context, args.resume_subagent_id.as_deref(), parent_session_id, use_worktree,
+    )?;
+    { let lock = TEAM_STATE.subagent_runs(); if let Some(runs) = lock.as_ref() { crate::agent::subagent_fork::validate_subagent_target_ownership(parent_session_id, &plan, runs.iter())?; } }
+    let (subagent_id, fork_from_session_id, worktree_reuse, resume_existing) = (plan.session_id, plan.fork_from_session_id, plan.worktree_reuse, plan.resume_existing);
     let normalized_allowed_tools = normalize_optional_allowed_tools(args.allowed_tools);
     let denied_tools = default_subagent_denied_tools();
 
@@ -1340,19 +1353,11 @@ pub fn subagent_in_workspace_with_cancellation(
     } else if let Some(scope) = crate::agent::subagent_runtime::active_subagent_scope() {
         (Some(scope.gate_enter(&args.prompt)?), None)
     } else {
-        (
-            None,
-            Some(crate::agent::subagent_runtime::subagent_gate_enter(
-                &args.prompt,
-            )?),
-        )
+        (None, Some(crate::agent::subagent_runtime::subagent_gate_enter(&args.prompt)?))
     };
     let effective_timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_SUBAGENT_TURN_TIMEOUT_MS);
-    // P2：会话 id 只在这里生成一次，引擎必须复用；后台路径无 outcome 时也返回同一个 id。
-    let subagent_id = format!("subagent-{}", Uuid::new_v4());
     let is_bg = args.run_in_background.unwrap_or(false);
-    let fork_context = args.fork_context.unwrap_or(false);
-    let use_worktree = args.use_worktree.unwrap_or(false);
+    let fork_context = fork_from_session_id.is_some();
     // TUI Agents 页签的可见性来源：预分配 id 之后立即登记「运行中」，两条路径收尾时更新终态。
     let run_description = args.description.clone();
     register_subagent_run(&subagent_id, &run_description, parent_session_id);
@@ -1388,6 +1393,8 @@ pub fn subagent_in_workspace_with_cancellation(
                 parent_session_id: bg_parent_session_id.as_deref(),
                 workspace_id: bg_workspace_id.as_deref(),
                 fork_context,
+                fork_from_session_id: fork_from_session_id.as_deref(),
+                resume_existing,
                 priority: crate::agent::priority_queue::SubagentPriority::Normal,
                 queue_wait: None,
                 write_scopes: bg_write_scopes.as_deref(),
@@ -1397,8 +1404,7 @@ pub fn subagent_in_workspace_with_cancellation(
                 max_tokens: None,
                 cancellation: bg_cancellation.as_ref(),
                 use_worktree,
-                // 子智能体每轮一个新 session_id，路径天然不冲突 ⇒ 保持既有「每轮新建」语义。
-                worktree_reuse: false,
+                worktree_reuse,
                 role_preset: None,
                 peer_write_scopes: None,
                 parent_execution_policy: bg_parent_policy.as_ref(), is_teammate: false,
@@ -1429,6 +1435,8 @@ pub fn subagent_in_workspace_with_cancellation(
         parent_session_id,
         workspace_id,
         fork_context,
+        fork_from_session_id: fork_from_session_id.as_deref(),
+        resume_existing,
         priority: crate::agent::priority_queue::SubagentPriority::Normal,
         queue_wait: None,
         write_scopes: normalized_write_scopes.as_deref(),
@@ -1438,8 +1446,7 @@ pub fn subagent_in_workspace_with_cancellation(
         max_tokens: None,
         cancellation: parent_cancellation,
         use_worktree,
-        // 同上：子智能体保持每轮新建语义。
-        worktree_reuse: false,
+        worktree_reuse,
         role_preset: None,
         peer_write_scopes: None,
         parent_execution_policy: None, is_teammate: false,
@@ -2826,6 +2833,8 @@ pub fn drive_teammate_turn_in(
                 parent_session_id: None,
                 workspace_id: None,
                 fork_context: false,
+                fork_from_session_id: None,
+                resume_existing: false,
                 priority: crate::agent::priority_queue::SubagentPriority::Normal,
                 queue_wait: None,
                 write_scopes: persisted_write_scopes.as_deref(),
@@ -2939,7 +2948,7 @@ pub(super) enum HostEnforcement {
     Unchecked,
 }
 
-mod settlement;
+pub(crate) mod settlement;
 pub use settlement::{
     drain_subagent_settlements_for_session, ensure_job_settlement_bridge_installed,
     format_settlement_timeline_label, format_subagent_settlement_message,
