@@ -1,5 +1,5 @@
 use crate::provider::{
-    is_system_reminder_message, normalize_token_usage, surface_contract_views, to_chat_role,
+    normalize_token_usage, surface_contract_views, to_chat_role,
     USAGE_ORIGIN_ESTIMATED_CHARS,
 };
 use pony_protocol::provider_types::{
@@ -235,13 +235,7 @@ pub(super) fn derive_native_request_observation(messages: &[Value]) -> ProviderR
         .min(messages.len().saturating_sub(1));
     let volatile_input_start = messages
         .iter()
-        .rposition(|message| {
-            message.get("role").and_then(Value::as_str) == Some("user")
-                && !message
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .is_some_and(is_system_reminder_message)
-        })
+        .rposition(pony_protocol::tool_pruner::is_real_native_user_message)
         .unwrap_or_else(|| {
             messages
                 .iter()

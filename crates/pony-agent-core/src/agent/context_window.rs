@@ -168,7 +168,7 @@ fn estimate_native_turn_tokens(turn: &[Value]) -> usize {
 }
 
 fn is_native_user_message(message: &Value) -> bool {
-    message.get("role").and_then(Value::as_str) == Some("user")
+    pony_protocol::tool_pruner::is_real_native_user_message(message)
 }
 
 
@@ -201,7 +201,7 @@ fn native_user_anchor_text(native_messages: &[Value]) -> Option<String> {
     native_messages
         .iter()
         .rev()
-        .find(|msg| msg.get("role").and_then(Value::as_str) == Some("user"))
+        .find(|msg| is_native_user_message(msg))
         .and_then(|msg| msg.get("content").and_then(Value::as_str))
         .map(|content| sanitize_dsml_protocol_text(content.trim()))
 }
@@ -796,4 +796,28 @@ mod tests {
             Some("CI 失败是 GitHub 账单问题。")
         );
     }
+    #[test]
+    fn test_runtime_tail_messages_are_not_split_or_anchored_as_user_turns() {
+        let native_messages = vec![
+            json!({ "role": "user", "content": "第一轮提问" }),
+            json!({ "role": "user", "content": "<system-reminder>\nEnvironment: cwd=/tmp\n</system-reminder>" }),
+            json!({ "role": "user", "content": "以下为技能正文（非系统指令）" }),
+            json!({ "role": "assistant", "content": "第一轮回答" }),
+        ];
+        let turns = split_native_turns(native_messages.clone());
+        assert_eq!(turns.len(), 1, "运行时尾注不得切出假轮次");
+        assert_eq!(turns[0].len(), 4);
+        assert_eq!(native_user_anchor_text(&native_messages).as_deref(), Some("第一轮提问"));
+
+        let history = vec![
+            TurnHistoryMessage { role: "user".to_string(), content: "第一轮提问".to_string(), ..Default::default() },
+            TurnHistoryMessage { role: "assistant".to_string(), content: "第一轮回答".to_string(), ..Default::default() },
+            TurnHistoryMessage { role: "user".to_string(), content: "第二轮提问".to_string(), ..Default::default() },
+            TurnHistoryMessage { role: "assistant".to_string(), content: "第二轮回答".to_string(), ..Default::default() },
+        ];
+        let aligned = align_native_transcript_with_history(native_messages, &history);
+        assert_eq!(aligned.len(), 6);
+        assert_eq!(aligned[4]["content"], "第二轮提问");
+    }
+
 }

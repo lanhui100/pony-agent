@@ -1935,33 +1935,67 @@
             .get("content")
             .and_then(Value::as_str)
             .expect("content string");
-        let payload: Value = serde_json::from_str(content).expect("compressed json payload");
 
         assert!(content.chars().count() < large_output.chars().count());
-        assert_eq!(
-            payload
-                .get("compression")
-                .and_then(|value| value.get("applied"))
-                .and_then(Value::as_bool),
-            Some(true)
+        assert!(content.contains(pony_protocol::tool_pruner::PRUNE_MARKER));
+        let expected = pony_protocol::tool_pruner::prune_tool_result_with_budget(
+            &large_output,
+            PruneBudget::TRANSCRIPT,
         );
-        assert_eq!(
-            payload
-                .get("summary")
-                .and_then(|value| value.get("kind"))
-                .and_then(Value::as_str),
-            Some("json_object")
-        );
-        assert_eq!(
-            payload
-                .get("summary")
-                .and_then(|value| value.get("keys"))
-                .and_then(Value::as_array)
-                .map(Vec::len),
-            Some(2)
-        );
-        assert!(payload.get("head").and_then(Value::as_str).is_some());
-        assert!(payload.get("tail").and_then(Value::as_str).is_some());
+        assert_eq!(content, expected.as_ref());
+        // Anthropic follow-up uses the exact same pruning contract
+        let anth = anthropic_tool_result_content(&tool_result);
+        assert_eq!(anth[0]["text"].as_str(), Some(expected.as_ref()));
+    }
+
+    #[test]
+    fn anthropic_coalesce_adjacent_user_messages_handles_reminder_and_multimodal_deterministically() {
+        let mk_req = |native_messages: Vec<Value>| ProviderRequest {
+            model: "claude-sonnet-4".to_string(),
+            input: vec![],
+            native_messages,
+            images: vec![],
+            observation: ProviderRequestObservation::default(),
+            temperature: 0.0,
+            max_output_tokens: 1024,
+        };
+        let reminder = "<system-reminder>cwd=/tmp</system-reminder>";
+        let req_turn1 = mk_req(vec![
+            json!({"role": "user", "content": "Hello"}),
+            json!({"role": "user", "content": reminder}),
+        ]);
+        let msgs_t1 = anthropic_conversation_messages(&req_turn1);
+        assert_eq!(msgs_t1.len(), 1);
+        assert_eq!(msgs_t1[0]["role"], "user");
+        assert_eq!(msgs_t1[0]["content"], format!("Hello\n\n{reminder}"));
+
+        // Turn 2 replays Turn 1's [User_1, reminder, Assistant_1] + User_2: prefix up to Assistant_1 stays byte-identical
+        let req_turn2 = mk_req(vec![
+            json!({"role": "user", "content": "Hello"}),
+            json!({"role": "user", "content": reminder}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "Hi"}]}),
+            json!({"role": "user", "content": "Follow up"}),
+        ]);
+        let msgs_t2 = anthropic_conversation_messages(&req_turn2);
+        assert_eq!(msgs_t2.len(), 3);
+        assert_eq!(msgs_t2[0], msgs_t1[0]);
+
+        // Multimodal array user content + string reminder coalesces into a single user array
+        let req_mm = mk_req(vec![
+            json!({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Inspect image"},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}
+                ]
+            }),
+            json!({"role": "user", "content": reminder}),
+        ]);
+        let msgs_mm = anthropic_conversation_messages(&req_mm);
+        assert_eq!(msgs_mm.len(), 1);
+        let blocks = msgs_mm[0]["content"].as_array().expect("array blocks");
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[2]["text"], reminder);
     }
 
     #[test]

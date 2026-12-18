@@ -1,17 +1,36 @@
 use serde_json::Value;
 use std::borrow::Cow;
 
-/// 默认修剪阈值（字符数）：超过此长度的工具结果将被裁剪。对齐 DSH 默认 8192。
-pub const DEFAULT_PRUNE_THRESHOLD_CHARS: usize = 8192;
-/// 默认头部保留字符数：对齐 DSH 默认 4096。
-pub const DEFAULT_PRUNE_HEAD_CHARS: usize = 4096;
-/// 默认尾部保留字符数：对齐 DSH 默认 1024。
-pub const DEFAULT_PRUNE_TAIL_CHARS: usize = 1024;
+/// 默认修剪阈值（字符数）：与同轮 provider follow-up 共享 12,000 字符口径，避免跨轮回放改写破坏 KV Cache 前缀。
+pub const DEFAULT_PRUNE_THRESHOLD_CHARS: usize = 12_000;
+/// 默认头部保留字符数：与同轮 provider follow-up 共享 4,500 字符口径。
+pub const DEFAULT_PRUNE_HEAD_CHARS: usize = 4_500;
+/// 默认尾部保留字符数：与同轮 provider follow-up 共享 2,500 字符口径。
+pub const DEFAULT_PRUNE_TAIL_CHARS: usize = 2_500;
 /// 修剪连接标记（对齐 DSH 格式）
 pub use crate::estimate::PRUNE_MARKER;
 
 /// 持久化 Stage-1 工具结果剪枝默认保护的最近工具输出条数（保证模型正在消费的尾部工具输出不被抹掉）。
 pub const DEFAULT_PERSISTENT_PROTECT_TAIL_MESSAGES: usize = 2;
+
+/// 判断 `role: "user"` 文本是否属于运行时尾部注入（`<system-reminder>` 或点名技能手势尾注），
+/// 而非真实的用户轮次起点。供 `context_window` / `compression` / `overflow_rescue` 共用。
+pub fn is_runtime_injected_user_tail_text(content: &str) -> bool {
+    let trimmed = content.trim();
+    (trimmed.starts_with("<system-reminder>") && trimmed.ends_with("</system-reminder>"))
+        || trimmed.starts_with("以下为技能正文")
+}
+
+/// 判断原生 transcript 消息是否为真实用户轮次消息（排除 `<system-reminder>` 与技能手势尾注）。
+pub fn is_real_native_user_message(message: &Value) -> bool {
+    if message.get("role").and_then(Value::as_str) != Some("user") {
+        return false;
+    }
+    !message
+        .get("content")
+        .and_then(Value::as_str)
+        .is_some_and(is_runtime_injected_user_tail_text)
+}
 
 /// 持久化工具结果剪枝的统计结果。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -41,12 +60,8 @@ impl PruneBudget {
         tail_chars: DEFAULT_PRUNE_TAIL_CHARS,
     };
 
-    /// provider 同轮 follow-up 的内联工具结果上限（保持既有 12k / 4.5k / 2.5k 契约）。
-    pub const PROVIDER_FOLLOWUP: Self = Self {
-        threshold_chars: 12_000,
-        head_chars: 4_500,
-        tail_chars: 2_500,
-    };
+    /// provider 同轮 follow-up 的内联工具结果上限（与 `TRANSCRIPT` 严格一致，消除跨轮前缀断裂）。
+    pub const PROVIDER_FOLLOWUP: Self = Self::TRANSCRIPT;
 }
 
 /// 字符安全的首尾切片原语。
@@ -314,7 +329,7 @@ mod tests {
 
     #[test]
     fn test_prune_persistent_protects_last_tool_messages_across_trailing_text_and_is_idempotent() {
-        let big = "a".repeat(12_000);
+        let big = "a".repeat(13_000);
         let mut messages = vec![
             json!({ "role": "tool", "tool_call_id": "c1", "content": big }),
             json!({
@@ -334,7 +349,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains(PRUNE_MARKER));
-        assert_eq!(messages[2]["content"].as_str().unwrap().len(), 12_000);
+        assert_eq!(messages[2]["content"].as_str().unwrap().len(), 13_000);
 
         // 幂等性：再次执行应零修改
         let second = prune_native_messages_persistent(&mut messages, 1, PruneBudget::TRANSCRIPT);
@@ -343,7 +358,7 @@ mod tests {
 
     #[test]
     fn test_prune_older_tool_results_protects_tail_and_supports_anthropic() {
-        let big = "x".repeat(10_000);
+        let big = "x".repeat(13_000);
         let mut messages = vec![
             json!({ "role": "tool", "tool_call_id": "c1", "content": big }),
             json!({
@@ -360,7 +375,7 @@ mod tests {
             .unwrap()
             .contains(PRUNE_MARKER));
         // 受保护的最新一条工具输出不得被修剪
-        assert_eq!(messages[2]["content"].as_str().unwrap().len(), 10_000);
+        assert_eq!(messages[2]["content"].as_str().unwrap().len(), 13_000);
     }
 
     #[test]
@@ -403,7 +418,7 @@ mod tests {
 
     #[test]
     fn test_prune_native_messages_in_place_only_touches_oversized_tool_messages() {
-        let large_output = "a".repeat(10000);
+        let large_output = "a".repeat(13_000);
         let mut messages = vec![
             json!({
                 "role": "tool",
@@ -429,7 +444,7 @@ mod tests {
         // 非 tool 消息不受影响
         assert_eq!(
             messages[1].get("content").unwrap().as_str().unwrap().len(),
-            10000
+            13_000
         );
     }
 
@@ -557,12 +572,12 @@ mod tests {
             PruneOutcome::default()
         );
 
-        let big = "x".repeat(12_000);
+        let big = "x".repeat(13_000);
         let mut msgs = vec![json!({ "role": "tool", "tool_call_id": "t1", "content": big })];
         // protect_tail_tool_messages >= total_tool_messages (including usize::MAX) must not panic or prune.
         let kept = prune_native_messages_persistent(&mut msgs, usize::MAX, PruneBudget::TRANSCRIPT);
         assert_eq!(kept, PruneOutcome::default());
-        assert_eq!(msgs[0]["content"].as_str().unwrap().len(), 12_000);
+        assert_eq!(msgs[0]["content"].as_str().unwrap().len(), 13_000);
 
         // protect_tail_tool_messages == 0 prunes every oversized tool message.
         let pruned = prune_native_messages_persistent(&mut msgs, 0, PruneBudget::TRANSCRIPT);
@@ -573,7 +588,7 @@ mod tests {
     #[test]
     fn test_prune_persistent_handles_anthropic_and_openai_array_content_and_utf8() {
         // Multi-byte CJK + emoji content exceeding TRANSCRIPT threshold.
-        let cjk_big = "中🚀".repeat(5_000);
+        let cjk_big = "中🚀".repeat(7_000);
         let mut msgs = vec![
             json!({
                 "role": "user",
@@ -590,13 +605,13 @@ mod tests {
                 "role": "tool",
                 "tool_call_id": "o1",
                 "content": [
-                    { "type": "text", "text": "y".repeat(12_000) }
+                    { "type": "text", "text": "y".repeat(13_000) }
                 ]
             }),
             json!({
                 "role": "tool",
                 "tool_call_id": "tail",
-                "content": "z".repeat(12_000)
+                "content": "z".repeat(13_000)
             }),
         ];
 
@@ -615,7 +630,7 @@ mod tests {
         let oai_text = msgs[1]["content"][0]["text"].as_str().unwrap();
         assert!(oai_text.contains(PRUNE_MARKER));
         // Protected tail untouched.
-        assert_eq!(msgs[2]["content"].as_str().unwrap().len(), 12_000);
+        assert_eq!(msgs[2]["content"].as_str().unwrap().len(), 13_000);
     }
 
     #[test]

@@ -620,7 +620,10 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
         native_domain_profile_messages = system_messages_of(&content.domain_profile);
         native_project_instruction_messages = system_messages_of(&content.semistable);
         native_memory_messages = system_messages_of(&content.memory);
-        native_volatile_context_messages = content.native_volatile(native_transcript_note.as_deref());
+        native_volatile_context_messages = dedup_native_volatile_reminder(
+            content.native_volatile(native_transcript_note.as_deref()),
+            &native_transcript,
+        );
         native_volatile_input_messages =
             vec![native_user_input(provider, retrieved, &effective_user_message_text)];
         native_conversation_carry_messages = native_transcript;
@@ -668,6 +671,35 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
         context_refresh_reason: derive_context_refresh_reason(retrieved, planner_skills),
         instruction_scope_sources,
         conversation_carry_mode: Some(conversation_carry_mode),
+    }
+}
+
+/// 仅当 `native_transcript` 中最后一条已落盘 `<system-reminder>` 与本轮完全一致时去重，
+/// 保留归一化 `request.input` 不变（后者不包含已落盘的 `RuntimeReminder`）。
+fn dedup_native_volatile_reminder(
+    candidate: Vec<Value>,
+    native_transcript: &[Value],
+) -> Vec<Value> {
+    if candidate.len() != 1 {
+        return candidate;
+    }
+    let Some(candidate_text) = candidate[0].get("content").and_then(Value::as_str) else {
+        return candidate;
+    };
+    let last_persisted = native_transcript.iter().rev().find_map(|msg| {
+        if msg.get("role").and_then(Value::as_str) != Some("user") {
+            return None;
+        }
+        let text = msg.get("content").and_then(Value::as_str)?;
+        let trimmed = text.trim();
+        (crate::agent::turn_prompt_content::is_system_reminder_message(trimmed)
+            && trimmed.ends_with(crate::agent::turn_prompt_content::SYSTEM_REMINDER_CLOSE))
+        .then_some(text)
+    });
+    if last_persisted == Some(candidate_text) {
+        Vec::new()
+    } else {
+        candidate
     }
 }
 

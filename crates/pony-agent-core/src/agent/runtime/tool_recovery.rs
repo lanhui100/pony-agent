@@ -554,6 +554,36 @@ pub(super) fn native_transcript_for_tool_turn(
     Some(transcript)
 }
 
+/// 将本轮 `User_N` 之后的易变尾部消息（`<system-reminder>` / 技能尾注）插入到本轮落盘的
+/// `provider_native_transcript` 索引 1 处（紧跟 `User_N`、早于首个 assistant），保证跨轮 KV Cache 前缀一致。
+pub(super) fn insert_post_user_native_tail(
+    transcript: Option<Vec<Value>>,
+    post_user_native_tail: &[Value],
+) -> Option<Vec<Value>> {
+    if post_user_native_tail.is_empty() {
+        return transcript;
+    }
+    let mut messages = transcript?;
+    if messages.is_empty() {
+        return Some(messages);
+    }
+    messages.splice(1..1, post_user_native_tail.iter().cloned());
+    Some(messages)
+}
+
+/// 收口本轮落盘的 `provider_native_transcript`：先在 `User_N` 后插入 `post_user_native_tail`，
+/// 再在队首前置 Ask 恢复问答对（若有）。
+pub(super) fn finalize_turn_native_transcript(
+    transcript: Option<Vec<Value>>,
+    post_user_native_tail: &[Value],
+    ask_pair: Option<&(Value, Value)>,
+) -> Option<Vec<Value>> {
+    prepend_ask_resume_native_pair(
+        insert_post_user_native_tail(transcript, post_user_native_tail),
+        ask_pair,
+    )
+}
+
 /// 将本次消费的 Ask 恢复问答对 `[assistant(tool_call), tool(answer)]` 前置于本轮落盘的
 /// `provider_native_transcript`（位于本轮 `user_message` 之前），使下一轮原生回放保留完整问诊轨迹。
 pub(super) fn prepend_ask_resume_native_pair(
@@ -592,6 +622,7 @@ pub(super) struct PreSuspendHops<'a> {
     pub(super) tool_activities: &'a [TurnToolActivity],
     pub(super) suspend_note: &'a str,
     pub(super) ask_resume_native_pair: Option<&'a (Value, Value)>,
+    pub(super) post_user_native_tail: &'a [Value],
 }
 
 impl AgentRuntime {
@@ -602,13 +633,14 @@ impl AgentRuntime {
         }
         let pre_suspend_activities =
             ctx.tool_activities[..ctx.tool_activities.len().saturating_sub(1)].to_vec();
-        let suspend_transcript = prepend_ask_resume_native_pair(
+        let suspend_transcript = finalize_turn_native_transcript(
             native_transcript_for_suspended_turn(
                 ctx.protocol,
                 ctx.user_message,
                 pre_suspend_hops,
                 ctx.suspend_note,
             ),
+            ctx.post_user_native_tail,
             ctx.ask_resume_native_pair,
         );
         let _ = self.persist_cancelled_turn_outcome(

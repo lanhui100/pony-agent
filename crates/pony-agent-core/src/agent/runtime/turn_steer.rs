@@ -33,7 +33,7 @@ pub(super) fn apply_steers_to_provider_request(req: &mut ProviderRequest, steers
         .native_messages
         .iter_mut()
         .rev()
-        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+        .find(|m| pony_protocol::tool_pruner::is_real_native_user_message(m))
     {
         match last_native_user.get_mut("content") {
             Some(Value::String(s)) => s.push_str(&suffix),

@@ -1,9 +1,9 @@
 use super::{
-    normalize_token_usage, openai_safe_tool_name, preview_text, provider_log,
+    normalize_token_usage, openai_safe_tool_name, provider_log,
     USAGE_ORIGIN_PROVIDER,
 };
 use crate::config::{ProviderReasoningEffort, ResolvedProviderSelection, ThinkingParamPattern};
-use crate::tool_pruner::{split_head_tail, PruneBudget};
+use crate::tool_pruner::PruneBudget;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use pony_protocol::input::TurnInputImage;
 use pony_protocol::provider_types::{
@@ -725,7 +725,7 @@ pub(super) fn anthropic_conversation_messages(request: &ProviderRequest) -> Vec<
                 && message.get("reasoning_content").is_none()
         })
     {
-        return request.native_messages.clone();
+        return coalesce_adjacent_user_messages(request.native_messages.clone());
     }
 
     let user_indexes: Vec<usize> = request
@@ -770,7 +770,64 @@ pub(super) fn anthropic_conversation_messages(request: &ProviderRequest) -> Vec<
             }
         }
     }
-    messages
+    coalesce_adjacent_user_messages(messages)
+}
+
+/// 确定性合并相邻 `role: "user"` 消息（如 `[User_N, <system-reminder>, SkillInjection]`）：
+/// 满足 Anthropic / 严格交替网关的 `user`/`assistant` 轮次约束，且 Turn N 与 Turn N+1 逐字节一致。
+fn coalesce_adjacent_user_messages(messages: Vec<Value>) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::with_capacity(messages.len());
+    for msg in messages {
+        let is_user = msg.get("role").and_then(Value::as_str) == Some("user");
+        let prev_is_user = out
+            .last()
+            .and_then(|m| m.get("role").and_then(Value::as_str))
+            == Some("user");
+        if is_user && prev_is_user {
+            if let Some(prev) = out.last_mut() {
+                merge_user_content(prev, &msg);
+                continue;
+            }
+        }
+        out.push(msg);
+    }
+    out
+}
+
+fn merge_user_content(target: &mut Value, next: &Value) {
+    let Some(next_content) = next.get("content") else {
+        return;
+    };
+    let Some(target_obj) = target.as_object_mut() else {
+        return;
+    };
+    match (target_obj.get_mut("content"), next_content) {
+        (Some(Value::String(prev_s)), Value::String(next_s)) => {
+            if !next_s.is_empty() {
+                if !prev_s.is_empty() {
+                    prev_s.push_str("\n\n");
+                }
+                prev_s.push_str(next_s);
+            }
+        }
+        (Some(Value::Array(prev_arr)), Value::String(next_s)) => {
+            if !next_s.is_empty() {
+                prev_arr.push(json!({ "type": "text", "text": next_s }));
+            }
+        }
+        (Some(Value::String(prev_s)), Value::Array(next_arr)) => {
+            let mut blocks = Vec::with_capacity(next_arr.len() + 1);
+            if !prev_s.is_empty() {
+                blocks.push(json!({ "type": "text", "text": prev_s.clone() }));
+            }
+            blocks.extend(next_arr.iter().cloned());
+            target_obj.insert("content".to_string(), Value::Array(blocks));
+        }
+        (Some(Value::Array(prev_arr)), Value::Array(next_arr)) => {
+            prev_arr.extend(next_arr.iter().cloned());
+        }
+        _ => {}
+    }
 }
 
 pub(super) fn extract_anthropic_text_blocks(content: &[Value]) -> String {
@@ -1274,15 +1331,19 @@ pub(super) fn anthropic_native_assistant_message_from_parts(
 }
 
 pub(super) fn anthropic_tool_result_content(tool_result: &ToolResult) -> Value {
+    let content = pony_protocol::tool_pruner::prune_tool_result_with_budget(
+        &tool_result.output,
+        PruneBudget::PROVIDER_FOLLOWUP,
+    );
     json!([{
         "type": "text",
-        "text": tool_result.output
+        "text": content
     }])
 }
 
-// 工具结果修剪预算的单一真源在 `crate::tool_pruner::PruneBudget`（ADR 0123），
-// provider 同轮 follow-up 复用其 `PROVIDER_FOLLOWUP` 预设，禁止在此重复硬编码阈值。
-pub(super) const OPENAI_TOOL_RESULT_SUMMARY_PREVIEW_CHARS: usize = 240;
+// 工具结果修剪预算与格式单一真源在 `pony_protocol::tool_pruner`（ADR 0123）：
+// provider 同轮 follow-up 与跨轮 transcript 回放共享同一 `PRUNE_MARKER` 首尾修剪原语，
+// 确保字节级前缀稳定。
 /// DeepSeek thinking 模式要求带 tool_calls 的 assistant 消息回传非空
 /// reasoning_content（实测 API 只校验非空，不校验内容一致性）。
 /// 本地 planner 决策等来源没有该字段时用此占位文本兜底。
@@ -1296,41 +1357,11 @@ pub(super) fn openai_followup_tool_result_message(tool_call: &ToolCall, tool_res
 }
 
 pub(super) fn openai_followup_tool_result_content(tool_result: &ToolResult) -> String {
-    let Some((head, tail, original_chars)) =
-        split_head_tail(&tool_result.output, PruneBudget::PROVIDER_FOLLOWUP)
-    else {
-        return tool_result.output.clone();
-    };
-
-    let included_head_chars = head.chars().count();
-    let included_tail_chars = tail.chars().count();
-    let total_lines = tool_result.output.lines().count();
-    let payload = json!({
-        "tool_name": tool_result.tool_name,
-        "status": tool_result.status,
-        "compression": {
-            "applied": true,
-            "strategy": "head_tail_excerpt",
-            "reason": "provider_followup_size_guard",
-            "original_chars": original_chars,
-            "original_lines": total_lines,
-            "included_head_chars": included_head_chars,
-            "included_tail_chars": included_tail_chars,
-            "omitted_chars": original_chars.saturating_sub(included_head_chars + included_tail_chars)
-        },
-        "summary": summarize_large_tool_output(&tool_result.output),
-        "head": head,
-        "tail": tail
-    });
-
-    serde_json::to_string(&payload).unwrap_or_else(|_| {
-        format!(
-            "{{\"tool_name\":\"{}\",\"status\":\"{}\",\"compression\":{{\"applied\":true,\"reason\":\"provider_followup_size_guard\",\"original_chars\":{}}}}}",
-            escape_json_fragment(&tool_result.tool_name),
-            escape_json_fragment(&tool_result.status),
-            original_chars
-        )
-    })
+    pony_protocol::tool_pruner::prune_tool_result_with_budget(
+        &tool_result.output,
+        PruneBudget::PROVIDER_FOLLOWUP,
+    )
+    .into_owned()
 }
 
 pub(super) fn local_tool_followup_summary(tool_result: &ToolResult) -> String {
@@ -1362,23 +1393,6 @@ pub(super) fn local_tool_followup_summary(tool_result: &ToolResult) -> String {
     )
 }
 
-pub(super) fn summarize_large_tool_output(output: &str) -> Value {
-    if let Ok(value) = serde_json::from_str::<Value>(output) {
-        return summarize_json_value(&value);
-    }
-
-    let first_non_empty_line = output
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("");
-
-    json!({
-        "kind": "text",
-        "first_line_preview": preview_text(first_non_empty_line, OPENAI_TOOL_RESULT_SUMMARY_PREVIEW_CHARS)
-    })
-}
-
 pub(super) fn summarize_json_value(value: &Value) -> Value {
     match value {
         Value::Object(map) => json!({
@@ -1407,10 +1421,6 @@ pub(super) fn json_value_kind(value: &Value) -> &'static str {
         Value::Bool(_) => "boolean",
         Value::Null => "null",
     }
-}
-
-pub(super) fn escape_json_fragment(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 pub(super) fn anthropic_messages_with_tool_result(
