@@ -763,10 +763,10 @@ fn block_enter_in_running_sub_session(ctx: &mut EventLoopCtx<'_>, input: &str) -
         return false;
     }
     if let Some((origin_sid, payload)) = ctx.queue_dispatch_payload.take() {
-        if origin_sid != ctx.state.session_id {
-            super::requeue_for_session(&mut ctx.state, &origin_sid, payload);
-        } else {
+        if origin_sid == ctx.state.session_id {
             ctx.state.set_input(input);
+        } else {
+            super::requeue_for_session(&mut ctx.state, &origin_sid, payload);
         }
     } else {
         ctx.state.set_input(input);

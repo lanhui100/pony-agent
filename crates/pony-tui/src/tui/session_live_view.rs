@@ -678,8 +678,8 @@ impl SessionLiveView {
 }
 
 /// 淘汰超限的非活跃会话缓存（仅淘汰 `!is_streaming && !turn_in_flight` 的最旧条目）。
-pub fn prune_inactive_live_views(
-    views: &mut HashMap<String, SessionLiveView>,
+pub fn prune_inactive_live_views<S: std::hash::BuildHasher>(
+    views: &mut HashMap<String, SessionLiveView, S>,
     max_entries: usize,
 ) {
     while views.len() > max_entries {
