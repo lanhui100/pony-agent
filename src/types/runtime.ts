@@ -1282,6 +1282,12 @@ export type TurnStreamEvent = {
    * `turn:cancelled` 携带该轮原因，`turn:completed`/`turn:failed` ⇒ `null`。
    */
   stopReason?: StopReason | null;
+  /**
+   * 展示摘要文案（wire 对齐 Rust `TurnStreamEvent.display_text`，camelCase `displayText`；
+   * `#[serde(default, skip_serializing_if = "Option::is_none")]` ⇒ 缺省时键缺席）。
+   * 承载面向用户的短摘要（如结算时间线标签）；缺省回退 `text`，模型面文本仍走 `text`。
+   */
+  displayText?: string;
 };
 
 /**

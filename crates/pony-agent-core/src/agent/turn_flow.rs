@@ -654,12 +654,17 @@ pub fn emit_stream_event(
         session_summary,
         session_id,
         None,
+        None,
     )
 }
 
 /// PA-095 #4：携带逻辑 hop step 的事件发射（delta/chunk 归属 hop、
-/// turn:trace(calling_model) 触发 StepStart）。
-#[allow(clippy::too_many_arguments)]
+/// turn:trace(calling_model) 触发 StepStart）。`display_text` 承载面向用户的 additive
+/// 展示文案（`turn:started` 的 `displayText`，结算唤醒轮摘要）；模型面文本仍走 `text`。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "事件发射参数与既有 emit_stream_event_with_step 契约逐字对齐"
+)]
 pub fn emit_stream_event_with_step(
     sink: &impl TurnEventSink,
     name: &str,
@@ -688,6 +693,7 @@ pub fn emit_stream_event_with_step(
     session_summary: Option<String>,
     session_id: Option<String>,
     step: Option<u32>,
+    display_text: Option<String>,
 ) -> TurnEventEnvelope {
     let is_delta_event = name == "turn:delta";
     // P0 指标快照的唯一附着点（裁决 A6）：仅当事件携带非空 `provider_call_records` 时写入，
@@ -802,7 +808,7 @@ pub fn emit_stream_event_with_step(
             // 从不出 `turn:failed`：其 `error` 恒为 None），故此处键缺席。
             error_class: None, attention_tier: None,
         decision_summary: None,
-        display_text: None,
+        display_text,
         },
     )
 }
@@ -1097,12 +1103,18 @@ fn build_user_message_event(
     if text.is_empty() {
         return None;
     }
+    let display_text = payload
+        .display_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
     Some(crate::agent::turn_event::TurnEvent::UserMessage {
         turn_id: payload.turn_id.clone(),
         text,
         attachments: Vec::new(),
         role: None,
-        display_text: None,
+        display_text,
     })
 }
 

@@ -1,0 +1,99 @@
+{
+  "verdict": "FAIL",
+  "audited_scopes": [
+    "crates/pony-protocol/src",
+    "crates/pony-agent-core/src",
+    "crates/pony-storage/src",
+    "crates/pony-tui/src",
+    "crates/pony-agent-core/tests/settlement_display_leak_acceptance.rs",
+    "crates/pony-agent-core/tests/runtime_suite/ts_contract_snapshot.rs",
+    "crates/pony-tui/src/tui/tests/settlement_history_display.rs",
+    "src/types/runtime.ts",
+    "docs/contracts/ts-contract.snapshot.json",
+    "docs/observability.yaml",
+    ".dev-team/contract-matrix-settlement-history-display.md",
+    ".agents/notes/implemented/bug-fix/2026-12-18-tui-settlement-display-text-and-ui-timeline.md"
+  ],
+  "findings": [
+    {
+      "file": "crates/pony-storage/src/projection_timeline.rs",
+      "line": 51,
+      "rule": "LEAK",
+      "severity": "P0",
+      "summary": "mailbox 多段消息（正文含空行）时 strip_mailbox_prefix 仍按首个 \\n\\n 切分而错位，结算判定失配 ⇒ display_text 丢失、legacy 兜底同时失配，结算详情以 User 气泡回到 TUI/桌面消息流与历史加载（即 A2/R14 已指出的 P0 形态仍存在，属 R1 未闭环）",
+      "evidence": "`inject_mailbox_into_turn_input`（crates/pony-agent-core/src/agent/control_plane/agent_state_commands.rs:443-445）注入格式为 `{prefix}\\n\\n{message}`，`drain_mailbox_context`（:417-429）把任意内容 `msg.content` 原样拼进 `- (sender): {content}` 行（HTTP/ACP 投递内容为任意客户端文本：pony-cli/src/http_server.rs:735-742、acp_server.rs:752-759）。`strip_mailbox_prefix`（projection_timeline.rs:43-57）在 `rest.split_once(\"\\n\\n\")`（:51）处切分；当信箱内容自身含空行（如 `- (mate): 第一段\\n\\n第二段`）时，切分点落在信箱内容内部，返回的『原消息』首行为 `第二段` 而非 `[子智能体结算通知]`；`is_settlement_notification_text`（:63-70）要求首行 == header ⇒ false；`settlement_display_text`（crates/pony-agent-core/src/agent/runtime/turn_events.rs:12-29，:23 调同一 helper）返回 None ⇒ `TurnEvent::UserMessage.display_text=None`（turn_events.rs / turn_flow.rs:1106-1118）；随后 `ui_system_display_for_user_row`（projection_timeline.rs:77-85）、TUI `push_history_timeline_row`（crates/pony-tui/src/tui/runtime_bridge/session_ops.rs:1490-1525）、桌面 `project_message_state`（crates/pony-agent-core/src/agent/control_plane/message_projection.rs:92-115）全部同因失配，`role=user` 保留完整详情（含 `[子智能体结算通知]`/`输出摘要`/子任务 ID）。按当前算法精确复算：单行信箱 `- (mate): 一条信箱消息` ⇒ is_settlement=True；多段信箱 `- (mate): 第一段\\n\\n第二段` ⇒ is_settlement=False，stripped 首行=`第二段`。现有新增用例只用了单行信箱内容（settlement_display_leak_acceptance.rs:1052 `let mailbox_prefix = \"[Inbox Messages]\\n- (mate): 一条信箱消息\\n\\n\";`），未覆盖含空行组合。"
+    },
+    {
+      "file": "crates/pony-storage/src/session/fold.rs",
+      "line": 1021,
+      "rule": "CONTRACT_BREAK",
+      "severity": "P1",
+      "summary": "生产 resume 的 AppendMessage 日志 fold 先以占位通告填满 display_history，导致 session_needs_history_rebuild=false，turn_events 里真实存在的 display_text 摘要永远无法物化，新结算会话加载后固定退化为『旧日志未保存摘要』占位（A2/R13 未闭环，C3/R5#1 摘要语义未落地）",
+      "evidence": "`Folder::finish`（crates/pony-storage/src/session/fold.rs:1021-1029）在 `saw_append_message && state.display_history.is_empty()` 时调用 `display_history_materialized_from_stored_history`（projection_timeline.rs:107-117）把含结算 user 行的 history 整体映射成 `LEGACY_SETTLEMENT_NOTICE_TEXT` 占位行并写入 `display_history`；而 `session_needs_history_rebuild`（projection_timeline.rs:144-151）要求 `state.display_history.is_empty()` 才触发重建，`sqlite_session_commit.rs:635-641`（真实条件 :638）据此过滤会话 ⇒ 已存在 turn_events（含 display_text 摘要）的新结算会话直接跳过启动自愈重建；即使进入 `apply_rebuilt_history_and_timeline`（projection_timeline.rs:247-265）本可用 `display_texts_by_turn_from_events`（:153-175）覆盖为真实摘要。新增用例 `resume_log_fold_reload_keeps_model_detail_and_ui_system_notice`（settlement_display_leak_acceptance.rs:1145-1217）只写 AppendMessage、断言占位行非空，未注入带 display_text 的 turn_events，因此未暴露该退化。"
+    },
+    {
+      "file": "crates/pony-storage/src/session/event_projection.rs",
+      "line": 262,
+      "rule": "CORRECTNESS",
+      "severity": "P2",
+      "summary": "R6 open-turn 展示面同步直接用未补虚拟闭合的 missing_open 事件派生 UI 行，与 history 侧（derive_session_projections 内部套 with_virtual_closures）口径不一致，崩溃残留未闭合轮会双投影不 1:1（A2/R15① 未闭环）",
+      "evidence": "`sync_display_history_with_open_turns`（event_projection.rs:262-296）对传入 `missing_open` 调 `display_history_from_turn_events(&seq_events)`（:278）；而 history 侧 `derive_session_projections`（:199-223）在 `:202` 先 `let closed = with_virtual_closures(events);`。`merge_open_turn_projections_from_events`（:378-402）把 `missing_open` 同时送给两者 ⇒ 未闭合崩溃轮的合成 assistant 检查点只出现在 history，display_history 仅得 user 行。"
+    },
+    {
+      "file": "crates/pony-storage/src/session/history.rs",
+      "line": 74,
+      "rule": "CORRECTNESS",
+      "severity": "P2",
+      "summary": "事件派生 UI 时间线对同轮重复 UserMessage 按『保留第一条』去重并沿用首条 display_text，与 R8 写路径/有界映射的『最后一条非空 display_text 胜出』口径分裂（A2/R15② 未闭环）",
+      "evidence": "`dedupe_user_messages_by_turn`（history.rs:74-89）对重复 `user/system` 槽保留第一条（seen_turn_ids 首次插入即 kept）；`display_history_from_turn_events`（projection_timeline.rs:389-397）与 branches/DAG 变体（:401-436）在其后调用去重；而写路径 `materialize_turn_display_text`（turn_commit.rs:89-120，`:108-119` reverse + find_map）与 `display_texts_by_turn_from_events`（projection_timeline.rs:153-175）均为 last-wins ⇒ 同轮两条 display_text 不同的 UserMessage 时，history 正文取最后一条、UI 摘要取第一条。"
+    },
+    {
+      "file": "crates/pony-storage/src/projection_timeline.rs",
+      "line": 107,
+      "rule": "NFR_VIOLATION",
+      "severity": "P2",
+      "summary": "display_history_materialized_from_stored_history 未按 DISPLAY_HISTORY_EMERGENCY_LIMIT 截断，旧库/旧 blob 行数超限时会物化无界 display_history（A2/R15③ 未闭环）",
+      "evidence": "`display_history_materialized_from_stored_history`（projection_timeline.rs:107-117）直接 `history.iter().map(...).collect()` 返回，无 `DISPLAY_HISTORY_EMERGENCY_LIMIT` 尾部截断；调用点 `session/fold.rs:1021-1029` 与 `apply_index_projection`（fold.rs:1157-1168）均无条件接受该结果。对比同文件有界映射已用 `truncate_display_history_tail`（:177-182，调用 :211）。"
+    },
+    {
+      "file": "crates/pony-agent-core/src/agent/runtime/title_ops.rs",
+      "line": 83,
+      "rule": "LEAK",
+      "severity": "P2",
+      "summary": "R4 只修了静态 build_title，运行时 AI 标题派生仍把结算详情行当真实用户轮送入标题模型并可能落成会话标题（R4 部分闭环）",
+      "evidence": "静态 `build_title`（crates/pony-storage/src/session/store.rs:4777-4785）已用 `is_settlement_notification_text` 跳过结算行；但 `format_title_context`（title_ops.rs:83-120）只过滤 `role != user && role != assistant` 与 host 续轮提示（:88-94），结算 user 行被标成『用户：<详情开头>』进入标题请求；`generate_session_title_with_sessions`（:243-274）直接对其建 prompt。准入 `needs_ai_title`（store.rs:2130-2142，:2136-2138）也把结算 user 行当作真实用户轮。触发条件较窄（标题来源仍为 Derived 且结算轮完成后自动/手动生成标题），故列 P2 而非阻断。"
+    },
+    {
+      "file": "docs/observability.yaml",
+      "line": 1,
+      "rule": "NFR_VIOLATION",
+      "severity": "P2",
+      "summary": "未按 AGENTS.md『新增/修改对外接口或 UI 交互前先更新可观测性归属』追加本次归属/N-A 登记（审计门禁本身为绿，属流程文档缺口）",
+      "evidence": "git diff 范围不含 docs/observability.yaml；`bash ~/.agents/skills/observability-onboarding/scripts/audit-diff.sh --base bbfa0f7d` => `[OK] audit-diff: 无越界实现、收口点完整`（实测 exit 0），`check-declaration.sh --project .` => `结论: PASS (exit=0)`；无机械门禁失败，但本次新增 wire 字段 `displayText` 与 TUI/桌面历史渲染变更未留归属登记块（同类变更在 yaml 末尾有逐次『归属登记』块）。"
+    }
+  ],
+  "resolved": [
+    "R2: crates/pony-storage/src/session/history.rs:74-89 去重覆盖 role=user|system 按 turn_id；验收 settlement_display_leak_acceptance.rs:1221-1273 断言同轮重复 UserMessage 模型面/UI 均 1 条且无详情泄漏",
+    "R3: crates/pony-tui/src/tui/runtime_bridge/session_ops.rs:1490-1525（ui_timeline 旧日志 user 行转 MessageRole::System + LEGACY_SETTLEMENT_NOTICE_TEXT）与 :1628-1660（message_state fallback 同口径），常量经 pony_agent_core::agent::orchestration 再导出；TUI 用例 crates/pony-tui/src/tui/tests/settlement_history_display.rs:602,670 断言占位通告且不静默丢弃",
+    "R5: 新增 mailbox 包裹（settlement_display_leak_acceptance.rs:1041-1135，单行信箱）、turn:started wire displayText 断言（:1092-1101，RecordingSink::payload_for :1300）、日志 fold 重载（:1145-1217）、同轮重复去重（:1221-1273）、常量一致（:318-324）；注：fold 重载用例当前只断言占位，见 R13 finding",
+    "R6(主体): 不得缩短已有 UI 时间线保护 crates/pony-storage/src/projection_timeline.rs:247-265（keeps_existing_timeline）；open-turn 同步 event_projection.rs:260-296,399-402；残余 P2 见 R15①② findings",
+    "R7: projection_timeline.rs:184-212 以有界 history 行级映射（无压缩路径）、:215-233 trim_rebuilt_timeline_for_rewinds（剔 TurnRewound + 截断）、:247-265 应用；单元测试 :808-867",
+    "R8: turn_commit.rs:89-120 materialize_turn_display_text 改为逆序取最后一条非空；单测 :989 附近 r8_display_text_materialization_is_last_non_empty_wins",
+    "R9: 结构签名收口到 storage 真源 projection_timeline.rs:28-36,59-70（首行==header 且含『请根据结果继续处理或汇总：』，剥 mailbox），core orchestration/settlement.rs:290-293 re-export 同一常量/helper，无第二份字面量",
+    "R10: append_failed_turn_fallible 迁至 turn_commit.rs:838-954，按精确 turn_id 读事件物化模型面详情（:234-272）并按 ui_system_display_for_user_row 映射/激活 display_history（:883-915）；store.rs:696-710 委派该实现",
+    "L3P P1（size:check）: npm run size:check 实测 exit 0：`FILE-SIZE GATE: 0 new violation(s) / 54 over limit / 54 grandfathered / 3 shrunken baseline entr(ies)`（message_projection 拆出 project_settlement_system_entry、session_ops 拆出 push_history_timeline_row、turn_sync 折叠实参）",
+    "L3P P1（TS 镜像/契约快照）: src/types/runtime.ts:1285-1291 新增 displayText?: string；docs/contracts/ts-contract.snapshot.json:109 新增 displayText；ts_contract_snapshot.rs:96-98 夹具改 Some；npm run contract:check 实测 exit 0（TurnStreamEvent: Rust 41 键 / TS 声明 41 键 OK）",
+    "L3P P2（常量一致/激活截断）: LEGACY_SETTLEMENT_DETAIL_PREFIX 为 SUBAGENT_SETTLEMENT_HEADER 别名（projection_timeline.rs:30）+ 单测 :318；turn_commit.rs:482-505 两分支均按 DISPLAY_HISTORY_EMERGENCY_LIMIT 截断",
+    "L3P P2（同步失败收口）: R10 已覆盖（事件可用时 C2 详情取自事件，展示面落 system 摘要/占位）；事件降级时回退调用方文本为摘要（见 notes 残余）",
+    "L3P P2（TUI 旧日志占位/桌面投影）: 桌面 message_projection.rs:92-115 旧日志 user 结算行转 system；TUI 见 R3；projection_timeline.rs:77-85 统一判定"
+  ],
+  "six_questions": {
+    "failure_modes": "结论：仍有 1 条 P0 泄漏失败模式（mailbox 内容含空行）与 1 条 P1 生产加载退化（fold 占位阻断事件摘要重建）。其余转换路径为纯函数/无 unwrap panic：空白/超长 display_text 在 ui_system_display_for_user_row（projection_timeline.rs:77-85）过滤空白、TUI system 分支（session_ops.rs:1514-1525,1649-1660）清洗后空串跳过；压缩/rewind/同步失败收口/R10 有界且 fail-soft。",
+    "rollback_compatibility": "结论：协议 additive 可回滚。TurnEvent::UserMessage.display_text（pony-protocol turn_event.rs:165-169）与 TurnStreamEvent.display_text（turn_stream_types.rs:85-89）均 Option+serde(default, skip_serializing_if=none)；旧事件/旧日志缺键 fail-soft（acceptance :300-313 断言不造键）；回滚只丢 UI 摘要、模型面 history 不被改写（C2 保持 role=user 详情，turn_commit.rs:455-470）。",
+    "boundary_migration": "结论：无需数据迁移；旧库/旧日志走占位或 TUI/桌面 legacy 判定，但受上述两处 finding 影响：多段 mailbox 旧日志识别失效（P0）、AppendMessage 现代日志在 fold 后占位化且事件重建被跳过（P1）；R15③ 显示面物化未截断仅旧库超限时越界（P2，受 history 400 上限实践约束）。",
+    "observability_nfr": "结论：三条只读门禁全绿——size:check exit 0（0 new / 54 grandfathered）、contract:check exit 0（TurnStreamEvent 41/41）、rust:lint exit 0（实测 2941 / 基线 2945，新增/恶化 0，可瘦身 4）；observability audit-diff exit 0、check-declaration PASS exit 0。缺口：docs/observability.yaml 未追加本次归属/N-A 登记块（P2，非机械门禁项）；无新增锁/线程/阻塞 IO。",
+    "tests_and_evidence": "结论：核心新增用例覆盖 R5 要求的 mailbox（单行）、日志 fold 重载、wire displayText、重复事件去重与常量一致；TUI 新增 R3 占位用例；未发现削弱既有断言（唯一删改为 Lead 裁决的压缩模型面断言修正）。缺口：无『信箱内容含空行』用例（导致 P0 漏检）；fold 重载用例未注入带 display_text 的 turn_events（R13 摘要语义未验证）；本次只读复审未执行测试，.dev-team/state-settlement-history-display.json 的 green_phase 仍为 pending。",
+    "scope_blast_radius": "结论：改动集中在契约写域（pony-protocol/storage/core/tui + src/types + 快照 + 验收测试），未发现无关重构；核泄漏面覆盖 turn:started 事件、双投影、fold、open-turn 合并、压缩、rewind、TUI/桌面 hydrate 与同步失败收口；模型面 history 写入点（turn_commit.rs:455/869、HistoryProjectionState projection.rs:286-311）均为 user/host，无 system 角色注入（history_to_native_messages 原样透传 system 的风险未被引入）。"
+  },
+  "notes": "B2 视角复审结论 FAIL：R1 的 mailbox 鲁棒判定未闭环（多段信箱内容含空行时仍把结算详情当 User 气泡泄漏，与第一轮 P0 同形态，已在 §8 R14 立案但工作区未实现）；R13（fold 占位行阻断事件 display_text 摘要重建）与 R15 三项 P2 亦未落地。上述 §8 裁决项在 .dev-team/contract-matrix-settlement-history-display.md §8（R13–R15）已有记录，本次复核确认代码仍是 A2 审查时的实现。其余 §7 R2/R3/R5/R6/R7/R8/R9/R10 与 L3P 全部 P1 门禁项已闭环（size:check / contract:check / rust:lint 实测 exit 0）。另记非阻断残余：R4 仅覆盖 build_title，title_ops.rs:83 的 AI 标题上下文仍读结算行（P2）；全事件持久化降级时 sync 失败收口回退调用方 display_message（摘要而非详情），仅破坏 C2 不泄漏；ADR 决策 §5 仍写 TUI 旧日志『跳过』且 test 数量 10/3 已过时（文档漂移，Lead 收口时更新）；状态账本 green_phase 仍 pending。"
+}

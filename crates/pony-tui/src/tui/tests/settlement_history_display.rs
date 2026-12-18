@@ -15,6 +15,8 @@
 //! | C3 / §4.3 历史加载（仅结算轮、无普通轮） | `hydrate_settlement_only_session_restores_system_summary_without_detail_leak` |
 //! | C7 / §4.7 旧日志兼容（无 display_text + assistant 正文） | `hydrate_legacy_settlement_keeps_assistant_reply_without_detail_leak` |
 //! | C7 / §4.7 旧日志兼容（仅旧结算轮，覆盖 message_state fallback 风险面） | `hydrate_legacy_settlement_only_session_never_leaks_detail` |
+//! | §7 R3 旧日志不得静默丢弃（仅旧结算轮 ⇒ System 占位通告） | `hydrate_legacy_settlement_only_session_renders_system_placeholder_notice` |
+//! | §7 R3 旧日志不得静默丢弃（history-only 折叠回落路径 + assistant 保留） | `hydrate_legacy_settlement_with_assistant_renders_system_placeholder_and_keeps_reply` |
 //!
 //! ## 未覆盖（如实记录）
 //! `consume_subagent_settlements`（`crate::tui::event_loop`）是模块私有 `fn`，且签名接收
@@ -30,14 +32,17 @@
 use super::*;
 use crate::tui::runtime_bridge::hydrate_state_from_session;
 
-use pony_agent_core::agent::control_plane::{HostControlPlane, HostControlPlaneBuilder};
+use pony_agent_core::agent::control_plane::{
+    HostControlPlane, HostControlPlaneBuilder, SessionRuntimeView, SessionRuntimeViewQuery,
+};
 use pony_agent_core::agent::graph::GraphRunStore;
 use pony_agent_core::agent::orchestration::{
-    format_settlement_timeline_label, format_subagent_settlement_message, SettlementActorKind,
-    SubagentSettlementNotice, SUBAGENT_SETTLEMENT_HEADER,
+    format_settlement_timeline_label, format_subagent_settlement_message,
+    SettlementActorKind, SubagentSettlementNotice, LEGACY_SETTLEMENT_NOTICE_TEXT,
+    SUBAGENT_SETTLEMENT_HEADER,
 };
 use pony_agent_core::agent::runtime::AgentRuntimeBuilder;
-use pony_agent_core::agent::session::SessionStore;
+use pony_agent_core::agent::session::{SessionStore, TurnTraceRecord};
 use pony_agent_core::agent::turn_event::TurnEvent;
 
 use serde_json::{json, Value};
@@ -470,5 +475,261 @@ fn hydrate_legacy_settlement_only_session_never_leaks_detail() {
             .all(|message| message.role != MessageRole::User),
         "C7：旧结算轮不得呈现为 User 气泡，实际消息 = {}",
         render_messages(&state)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §7 R3 / R5（对抗审查整改）：旧日志结算 user 行必须渲染为 System 占位通告，不得静默丢弃
+// ---------------------------------------------------------------------------
+
+/// 驱动真实历史加载并取同一会话的公共 runtime view（含 `message_state` 投影）。
+fn hydrate_with_runtime_view(db_path: &Path, session_id: &str) -> (TuiState, SessionRuntimeView) {
+    let store = SessionStore::open_lazy_at(db_path);
+    let control_plane = control_plane_with_store(store);
+    let mut state = TuiState::default();
+    state.session_id = session_id.to_string();
+    hydrate_state_from_session(&mut state, &control_plane, session_id);
+    let view = control_plane.load_session_runtime_view(SessionRuntimeViewQuery {
+        session_id: Some(session_id.to_string()),
+        turn_id: None,
+        node_id: None,
+        run_id: None,
+    });
+    (state, view)
+}
+
+/// 「history-only 旧日志」夹具：内存会话库里用失败轮直连写入（`append_failed_turn_fallible`）
+/// 只落模型面 `history`、不激活 `display_history`，再把同一 store 交给 runtime/control plane
+/// （`sessions_handle` 共享同一 map，无装载侧事件重建）。此时 `snapshot.ui_timeline()` 回落
+/// `history`，旧日志结算行以 `role == "user"` + 详情原文出现——正是 §7 R3 描述的
+/// 「重建预算跳过 / open-turn 合并回退」缺陷形状。
+fn hydrate_preloaded_history_only_legacy_session(
+    session_id: &str,
+    detail: &str,
+    reply: &str,
+) -> (TuiState, SessionRuntimeView) {
+    let mut store = SessionStore::memory_only();
+    store.stamp_workspace_id(session_id, "default");
+    let trace = TurnTraceRecord {
+        turn_id: "turn-legacy".to_string(),
+        ..Default::default()
+    };
+    let snapshot = store
+        .append_failed_turn_fallible(Some(session_id), detail, reply, trace)
+        .expect("append_failed_turn_fallible 必须成功（history-only 夹具）");
+    assert!(
+        snapshot.display_history.is_empty(),
+        "前置：history-only 夹具不得有 display_history，实际 = {:?}",
+        snapshot.display_history
+    );
+    assert!(
+        snapshot
+            .history
+            .iter()
+            .any(|message| message.role == "user" && message.content == detail),
+        "前置：模型面 history 必须保留旧日志结算 user 详情行，实际 = {:?}",
+        snapshot.history
+    );
+
+    let runtime = AgentRuntimeBuilder::new().session_store(store).build();
+    let control_plane = HostControlPlaneBuilder::new()
+        .runtime(runtime)
+        .graph_run_store(GraphRunStore::new())
+        .build();
+    let mut state = TuiState::default();
+    state.session_id = session_id.to_string();
+    hydrate_state_from_session(&mut state, &control_plane, session_id);
+    let view = control_plane.load_session_runtime_view(SessionRuntimeViewQuery {
+        session_id: Some(session_id.to_string()),
+        turn_id: None,
+        node_id: None,
+        run_id: None,
+    });
+    (state, view)
+}
+
+fn assert_no_detail_needle_text(content: &str, ctx: &str) {
+    for needle in detail_leak_needles() {
+        assert!(
+            !content.contains(needle),
+            "{ctx}: 详情关键字 {needle:?} 泄漏进正文 {content:?}"
+        );
+    }
+}
+
+/// 旧日志占位通告（§7 R3）的单一真源常量（`pony_storage::projection_timeline::
+/// LEGACY_SETTLEMENT_NOTICE_TEXT`，经 `pony_agent_core::agent::orchestration` 再导出，
+/// 测试不复制字面量）；同时交叉校验同一会话的公共 `message_state` 投影与常量逐字一致。
+fn legacy_settlement_placeholder(view: &SessionRuntimeView) -> String {
+    let entries = &view.message_state.messages;
+    for entry in entries {
+        assert_no_detail_needle_text(
+            &entry.content,
+            &format!("message_state(role={})", entry.role),
+        );
+    }
+    assert!(
+        entries.iter().all(|entry| entry.role != "user"),
+        "§7 R3：旧日志结算行在 message_state 不得以 user 条目呈现，实际 = {entries:?}"
+    );
+    let system_contents: Vec<&str> = entries
+        .iter()
+        .filter(|entry| entry.role == "system")
+        .map(|entry| entry.content.as_str())
+        .collect();
+    assert_eq!(
+        system_contents.len(),
+        1,
+        "§7 R3：旧日志结算行在 message_state 必须收敛为唯一 system 占位条目，实际 = {entries:?}"
+    );
+    assert!(
+        !system_contents[0].trim().is_empty(),
+        "§7 R3：旧日志占位通告不得为空白，实际 = {:?}",
+        system_contents[0]
+    );
+    assert_eq!(
+        system_contents[0], LEGACY_SETTLEMENT_NOTICE_TEXT,
+        "§7 R3：message_state 旧日志占位必须与单一真源常量逐字一致（勿复制字面量）"
+    );
+    LEGACY_SETTLEMENT_NOTICE_TEXT.to_string()
+}
+
+/// §7 R3：**只有**旧日志结算轮（无 assistant 回复）的会话——旧实现经 `ui_timeline`
+/// 跳过该行后落入 `message_state` fallback；目标不变量是该轮必须渲染为一条
+/// `MessageRole::System` 占位通告（= `LEGACY_SETTLEMENT_NOTICE_TEXT`），不得静默丢弃、
+/// 不得当 `User` 气泡、不得泄漏详情。
+#[test]
+fn hydrate_legacy_settlement_only_session_renders_system_placeholder_notice() {
+    // Arrange
+    let sandbox = TempDb::new("legacy-only-placeholder");
+    let session_id = "tui-hydrate-legacy-only-placeholder";
+    let detail = settlement_detail(session_id);
+    let summary = settlement_summary(session_id);
+    assert_fixture_discriminates(&detail, &summary);
+    seed_sqlite_session(
+        &sandbox.db_path(),
+        session_id,
+        &[(
+            "turn-legacy",
+            vec![
+                user_event_value("turn-legacy", &detail, None),
+                turn_end_completed_event_value("turn-legacy"),
+            ],
+        )],
+    );
+
+    // Act
+    let (state, view) = hydrate_with_runtime_view(&sandbox.db_path(), session_id);
+
+    // Assert —— 占位通告（单一真源取样，非字面量）
+    let expected_placeholder = legacy_settlement_placeholder(&view);
+    assert_ne!(
+        expected_placeholder, detail,
+        "§7 R3：占位通告不得等于旧日志详情"
+    );
+    let system_contents: Vec<&str> = state
+        .messages
+        .iter()
+        .filter(|message| message.role == MessageRole::System)
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(
+        system_contents,
+        vec![expected_placeholder.as_str()],
+        "§7 R3：旧日志结算轮必须渲染为唯一 System 占位通告（不得静默丢弃），实际消息 = {}",
+        render_messages(&state)
+    );
+    assert_eq!(
+        state.messages.len(),
+        1,
+        "§7 R3：仅旧结算轮会话只应产出该条 System 占位通告，实际消息 = {}",
+        render_messages(&state)
+    );
+
+    // Assert —— 不得呈现为 User 气泡、不得泄漏详情
+    assert!(
+        state
+            .messages
+            .iter()
+            .all(|message| message.role != MessageRole::User),
+        "§7 R3：旧日志结算轮不得呈现为 User 气泡，实际消息 = {}",
+        render_messages(&state)
+    );
+    assert_no_detail_leak(&state, "hydrate 仅旧结算轮（占位通告）");
+    assert_eq!(
+        state.status_text,
+        format!("Resumed {session_id}"),
+        "hydrate 必须完整跑完（状态行可证）"
+    );
+}
+
+/// §7 R3：旧日志结算轮 + assistant 回复的会话（`ui_timeline` 回放非空，不进
+/// `message_state` fallback）——旧实现 `continue` 会静默丢弃该轮；目标必须渲染为
+/// System 占位通告并保留 assistant 正文。
+#[test]
+fn hydrate_legacy_settlement_with_assistant_renders_system_placeholder_and_keeps_reply() {
+    // Arrange：history-only 形状（无 display_history ⇒ ui_timeline 回落模型面 history，
+    // 旧日志结算行此时是 role=="user" 的详情原文）。
+    let session_id = "tui-hydrate-legacy-placeholder-with-reply";
+    let detail = settlement_detail(session_id);
+    let summary = settlement_summary(session_id);
+    assert_fixture_discriminates(&detail, &summary);
+
+    // Act
+    let (state, view) =
+        hydrate_preloaded_history_only_legacy_session(session_id, &detail, "旧日志回答");
+
+    // Assert —— 前提：本次确实走 hydrate 的旧日志 user 行分支（R3 缺陷面）
+    assert!(
+        view.session
+            .ui_timeline()
+            .iter()
+            .any(|message| message.role == "user" && message.content == detail),
+        "前置：history-only 形态下 ui_timeline 必须回落模型面 user 详情行，实际 = {:?}",
+        view.session.ui_timeline()
+    );
+
+    // Assert —— 占位通告（单一真源取样）
+    let expected_placeholder = legacy_settlement_placeholder(&view);
+    assert_ne!(
+        expected_placeholder, detail,
+        "§7 R3：占位通告不得等于旧日志详情"
+    );
+    let system_contents: Vec<&str> = state
+        .messages
+        .iter()
+        .filter(|message| message.role == MessageRole::System)
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(
+        system_contents,
+        vec![expected_placeholder.as_str()],
+        "§7 R3：旧日志结算轮不得因 assistant 行存在而被静默丢弃，必须还原 System 占位通告，实际消息 = {}",
+        render_messages(&state)
+    );
+
+    // Assert —— assistant 正文保留、不得 User 气泡、不得泄漏详情
+    assert!(
+        state
+            .messages
+            .iter()
+            .any(|message| message.role == MessageRole::Assistant
+                && message.content == "旧日志回答"),
+        "旧日志 assistant 正文必须保留，实际消息 = {}",
+        render_messages(&state)
+    );
+    assert!(
+        state
+            .messages
+            .iter()
+            .all(|message| message.role != MessageRole::User),
+        "§7 R3：旧日志结算轮不得呈现为 User 气泡，实际消息 = {}",
+        render_messages(&state)
+    );
+    assert_no_detail_leak(&state, "hydrate 旧日志+assistant（占位通告）");
+    assert_eq!(
+        state.status_text,
+        format!("Resumed {session_id}"),
+        "hydrate 必须完整跑完（状态行可证）"
     );
 }

@@ -312,6 +312,17 @@ fn legacy_event_without_display_text_deserializes_fail_soft() {
     );
 }
 
+/// R12（审查 L3-P）：storage 的旧日志结算前缀与 core 的结算 header 是两份字面量——
+/// 必须机械锁定逐字一致，防止文案漂移后 legacy 识别（C7 fail-soft）静默失效。
+#[test]
+fn legacy_settlement_detail_prefix_matches_core_settlement_header() {
+    assert_eq!(
+        pony_storage::projection_timeline::LEGACY_SETTLEMENT_DETAIL_PREFIX,
+        SUBAGENT_SETTLEMENT_HEADER,
+        "R12：storage 旧日志结算前缀必须与 core SUBAGENT_SETTLEMENT_HEADER 逐字一致（防文案漂移）"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // §4.2 / C5 / §4.5：双投影（模型面 vs UI 时间线）
 // ---------------------------------------------------------------------------
@@ -423,11 +434,35 @@ fn dual_projection_after_compaction_keeps_settlement_system_invariants() {
         settlement_detail("compaction-proj-2"),
         "C2/C5：压缩后模型面仍必须是详情原文"
     );
+    // C5：被压缩掉的旧结算轮（turn-settle）不得在模型面复活——按轮次身份判，
+    // 不用共享的输出摘要关键字（新轮 turn-settle-2 的详情同样含它）。
     assert!(
         model
             .iter()
-            .all(|message| !message.content.contains(SETTLEMENT_OUTPUT_MARKER)),
-        "C5：被压缩掉的旧结算详情不得在模型面复活：{model:?}"
+            .all(|message| message.turn_id.as_deref() != Some("turn-settle")),
+        "C5：被压缩掉的旧结算轮 turn-settle 不得在模型面复活：{model:?}"
+    );
+    assert!(
+        model
+            .iter()
+            .all(|message| message.content != "已汇总结算结果"),
+        "C5：被压缩掉的旧结算轮 assistant 正文不得在模型面复活：{model:?}"
+    );
+    let model_settlement_rows: Vec<_> = model
+        .iter()
+        .filter(|message| {
+            message.role == "user" && message.content.contains(SUBAGENT_SETTLEMENT_HEADER)
+        })
+        .collect();
+    assert_eq!(
+        model_settlement_rows.len(),
+        1,
+        "C5：压缩后模型面只应保留一条结算详情行（turn-settle-2），实际 = {model:?}"
+    );
+    assert_eq!(
+        model_settlement_rows[0].turn_id.as_deref(),
+        Some("turn-settle-2"),
+        "C5：模型面保留的结算详情行必须属于压缩后的新轮"
     );
 
     // Assert —— UI 时间线（保留压缩前前文 + 原位检查点）
@@ -863,6 +898,23 @@ fn runtime_settlement_wakeup_turn_persists_detail_and_summary_display_text() {
         "C4/§4.1：结算唤醒轮事件必须携带 display_text=展示摘要，实际事件 = {user_json}"
     );
 
+    // R5 #3：wire `displayText`——turn:started 载荷同样必须携带展示摘要。
+    let started = sink
+        .payload_for("turn:started", "turn-settle-1")
+        .expect("必须捕获结算唤醒轮的 turn:started 事件");
+    let started_json =
+        serde_json::to_value(&started).expect("turn:started 载荷必须可序列化为 JSON");
+    assert_eq!(
+        started.display_text.as_deref(),
+        Some(summary.as_str()),
+        "R5 #3：turn:started 载荷 display_text 必须为展示摘要，实际 wire = {started_json}"
+    );
+    assert_eq!(
+        started_json.get("displayText").and_then(Value::as_str),
+        Some(summary.as_str()),
+        "R5 #3：turn:started wire 键 displayText 必须为展示摘要，实际 = {started_json}"
+    );
+
     // Assert —— 模型面 / UI 时间线（C2/C5）
     let view = runtime_view(&control_plane, session_id);
     let model_user = view
@@ -942,6 +994,19 @@ fn runtime_normal_user_turn_persists_no_display_text() {
         user_json.get("display_text").is_none(),
         "C6：普通用户轮不得写入 display_text，实际事件 = {user_json}"
     );
+    let started = sink
+        .payload_for("turn:started", "turn-normal-1")
+        .expect("必须捕获普通用户轮的 turn:started 事件");
+    let started_json =
+        serde_json::to_value(&started).expect("turn:started 载荷必须可序列化为 JSON");
+    assert_eq!(
+        started.display_text, None,
+        "R5 #3/C6：普通用户轮 turn:started display_text 必须缺省，实际 wire = {started_json}"
+    );
+    assert!(
+        started_json.get("displayText").is_none(),
+        "C6：普通用户轮 wire 不得出现 displayText，实际 = {started_json}"
+    );
 
     // Assert —— 双投影零回归
     let view = runtime_view(&control_plane, session_id);
@@ -960,6 +1025,519 @@ fn runtime_normal_user_turn_persists_no_display_text() {
         .unwrap_or_else(|| panic!("UI 时间线必须含普通用户行，实际 = {:?}", view.session.ui_timeline()));
     assert_eq!(ui_user.role, "user", "C6：普通用户轮 UI 时间线必须保持 role=user");
     assert_eq!(ui_user.content, "普通提问");
+}
+
+// ---------------------------------------------------------------------------
+// R5（对抗审查 .dev-team/review-settlement-display-B.json）新增盲区用例
+// ---------------------------------------------------------------------------
+
+/// R1/R5 #2：mailbox 前缀包裹的结算唤醒轮（`inject_mailbox_into_turn_input` 生产形态）。
+///
+/// `TurnInput.message = "[Inbox Messages]\n- (mate): 一条信箱消息\n\n" + 结算详情`，
+/// `display_message = 展示摘要`。事件层 `text` 必须原样保留「mailbox 前缀 + 详情」（C2 不改写）
+/// 且仍判为结算轮携带 `display_text = Some(摘要)`；模型面 `session.history` 保详情 user 行；
+/// UI 时间线为 system 摘要行且不含任何详情关键字。
+#[test]
+fn runtime_mailbox_prefixed_settlement_wakeup_keeps_display_text_and_ui_summary() {
+    let _env_guard = pony_test_support::env_lock();
+    let _rt = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
+    let _data_guard = DataDirGuard::new("runtime-mailbox");
+    let sandbox = TempSandbox::new("runtime-mailbox-db");
+    let workspace = sandbox.dir.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("create workspace");
+    let db_path = sandbox.db_path();
+    let session_id = "runtime-mailbox-settlement-session";
+    let detail = settlement_detail(session_id);
+    let summary = settlement_summary(session_id);
+    let mailbox_prefix = "[Inbox Messages]\n- (mate): 一条信箱消息\n\n";
+    let prefixed_detail = format!("{mailbox_prefix}{detail}");
+
+    let server = MockProviderServer::start(vec!["已汇总结算结果".to_string()]);
+    let control_plane =
+        control_plane_with_mock_provider(server.base_url.clone(), &workspace, &db_path);
+    let sink = RecordingSink::new();
+
+    // Act：真实 turn 链路（mailbox 前缀已按生产注入形态拼在模型面 message 前）。
+    let mut input = turn_input(session_id, &prefixed_detail);
+    input.display_message = Some(summary.clone());
+    run_turn(&control_plane, &sink, session_id, "turn-mailbox-1", input);
+
+    // Assert —— 事件层（R1：带 mailbox 前缀仍必须识别为结算唤醒轮）
+    let events = control_plane
+        .load_turn_events_checked(session_id, None)
+        .expect("读取已落盘事件流不得失败");
+    let user_event = events
+        .iter()
+        .find(|(_, _, event)| {
+            matches!(
+                event,
+                TurnEvent::UserMessage { turn_id, .. } if turn_id == "turn-mailbox-1"
+            )
+        })
+        .map(|(_, _, event)| event)
+        .unwrap_or_else(|| panic!("必须落盘 mailbox 结算唤醒轮的 user_message 事件，实际 = {events:?}"));
+    let user_json = event_json(user_event);
+    assert_eq!(
+        user_json.get("text").and_then(Value::as_str),
+        Some(prefixed_detail.as_str()),
+        "C2：事件 text 必须原样保留 mailbox 前缀 + 详情（不改写），实际事件 = {user_json}"
+    );
+    assert_eq!(
+        user_json.get("display_text").and_then(Value::as_str),
+        Some(summary.as_str()),
+        "R1：mailbox 前缀包裹的结算唤醒轮必须仍携带 display_text=展示摘要，实际事件 = {user_json}"
+    );
+
+    // Assert —— wire `turn:started` 同样携带 displayText（R5 #3）
+    let started = sink
+        .payload_for("turn:started", "turn-mailbox-1")
+        .expect("必须捕获 mailbox 结算轮的 turn:started 事件");
+    let started_json =
+        serde_json::to_value(&started).expect("turn:started 载荷必须可序列化为 JSON");
+    assert_eq!(
+        started_json.get("displayText").and_then(Value::as_str),
+        Some(summary.as_str()),
+        "R1/R5 #3：mailbox 结算轮 turn:started wire displayText 必须为展示摘要，实际 = {started_json}"
+    );
+
+    // Assert —— 模型面 / UI 时间线（C2/C5）
+    let view = runtime_view(&control_plane, session_id);
+    let model_user = view
+        .session
+        .history
+        .iter()
+        .find(|message| message.role == "user")
+        .unwrap_or_else(|| panic!("模型面必须含 mailbox 结算轮 user 行，实际 = {:?}", view.session.history));
+    assert_eq!(
+        model_user.content, prefixed_detail,
+        "C2：session.history（模型面）必须原样保留 mailbox 前缀 + 详情"
+    );
+    let timeline = view.session.ui_timeline();
+    let ui_settlement = timeline
+        .iter()
+        .find(|message| message.turn_id.as_deref() == Some("turn-mailbox-1"))
+        .unwrap_or_else(|| panic!("UI 时间线必须含 mailbox 结算轮行，实际 = {timeline:?}"));
+    assert_eq!(
+        ui_settlement.role, "system",
+        "R1/C5：UI 时间线结算轮必须是 system 摘要行，实际 = {ui_settlement:?}"
+    );
+    assert_eq!(
+        ui_settlement.content, summary,
+        "R1/C5：UI 时间线结算行正文必须是展示摘要"
+    );
+    for message in timeline {
+        assert_no_detail_leak(&message.content, "mailbox ui_timeline");
+        assert!(
+            !message.content.contains("一条信箱消息"),
+            "UI 时间线结算摘要不得泄漏 mailbox 前缀正文：{message:?}"
+        );
+    }
+}
+
+/// R14：信箱消息正文**含空行**（多段消息）时，结算唤醒仍必须被正确识别：
+/// `TurnInput.message = "[Inbox Messages]\n- (mate): 第一段\n\n第二段\n\n" + 结算详情`，
+/// 事件层 `display_text == Some(摘要)`（模型面 `text` 原样含 mailbox 前缀），
+/// `ui_timeline()` 为 system 摘要行且不泄漏任何详情/信箱正文关键字。
+#[test]
+fn runtime_mailbox_multiline_body_settlement_wakeup_keeps_display_text_and_ui_summary() {
+    let _env_guard = pony_test_support::env_lock();
+    let _rt = pony_agent_core::agent::runtime_helper::TestRuntimeGuard::new();
+    let _data_guard = DataDirGuard::new("runtime-mailbox-multiline");
+    let sandbox = TempSandbox::new("runtime-mailbox-multiline-db");
+    let workspace = sandbox.dir.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("create workspace");
+    let db_path = sandbox.db_path();
+    let session_id = "runtime-mailbox-multiline-session";
+    let detail = settlement_detail(session_id);
+    let summary = settlement_summary(session_id);
+    let mailbox_prefix = "[Inbox Messages]\n- (mate): 第一段\n\n第二段\n\n";
+    let prefixed_detail = format!("{mailbox_prefix}{detail}");
+
+    let server = MockProviderServer::start(vec!["已汇总结算结果".to_string()]);
+    let control_plane =
+        control_plane_with_mock_provider(server.base_url.clone(), &workspace, &db_path);
+    let sink = RecordingSink::new();
+
+    // Act：真实 turn 链路（信箱正文含空行，依赖鲁棒结构判定而非首个 \n\n 切分）。
+    let mut input = turn_input(session_id, &prefixed_detail);
+    input.display_message = Some(summary.clone());
+    run_turn(
+        &control_plane,
+        &sink,
+        session_id,
+        "turn-mailbox-multiline-1",
+        input,
+    );
+
+    // Assert —— 事件层（R14：多段信箱正文含空行仍须判为结算唤醒轮）
+    let events = control_plane
+        .load_turn_events_checked(session_id, None)
+        .expect("读取已落盘事件流不得失败");
+    let user_event = events
+        .iter()
+        .find(|(_, _, event)| {
+            matches!(
+                event,
+                TurnEvent::UserMessage { turn_id, .. } if turn_id == "turn-mailbox-multiline-1"
+            )
+        })
+        .map(|(_, _, event)| event)
+        .unwrap_or_else(|| {
+            panic!("必须落盘多段 mailbox 结算唤醒轮的 user_message 事件，实际 = {events:?}")
+        });
+    let user_json = event_json(user_event);
+    assert_eq!(
+        user_json.get("text").and_then(Value::as_str),
+        Some(prefixed_detail.as_str()),
+        "C2：事件 text 必须原样保留 mailbox 前缀 + 详情（不改写），实际事件 = {user_json}"
+    );
+    assert_eq!(
+        user_json.get("display_text").and_then(Value::as_str),
+        Some(summary.as_str()),
+        "R14：信箱正文含空行时 display_text 必须仍为展示摘要，实际事件 = {user_json}"
+    );
+
+    let started = sink
+        .payload_for("turn:started", "turn-mailbox-multiline-1")
+        .expect("必须捕获多段 mailbox 结算轮的 turn:started 事件");
+    let started_json =
+        serde_json::to_value(&started).expect("turn:started 载荷必须可序列化为 JSON");
+    assert_eq!(
+        started_json.get("displayText").and_then(Value::as_str),
+        Some(summary.as_str()),
+        "R14：多段 mailbox 结算轮 turn:started wire displayText 必须为展示摘要，实际 = {started_json}"
+    );
+
+    // Assert —— 模型面 / UI 时间线
+    let view = runtime_view(&control_plane, session_id);
+    let model_user = view
+        .session
+        .history
+        .iter()
+        .find(|message| message.role == "user")
+        .unwrap_or_else(|| panic!("模型面必须含多段 mailbox 结算轮 user 行，实际 = {:?}", view.session.history));
+    assert_eq!(
+        model_user.content, prefixed_detail,
+        "C2：session.history（模型面）必须原样保留 mailbox 前缀 + 详情"
+    );
+    let timeline = view.session.ui_timeline();
+    let ui_settlement = timeline
+        .iter()
+        .find(|message| message.turn_id.as_deref() == Some("turn-mailbox-multiline-1"))
+        .unwrap_or_else(|| panic!("UI 时间线必须含多段 mailbox 结算轮行，实际 = {timeline:?}"));
+    assert_eq!(
+        ui_settlement.role, "system",
+        "R14/C5：UI 时间线结算轮必须是 system 摘要行，实际 = {ui_settlement:?}"
+    );
+    assert_eq!(
+        ui_settlement.content, summary,
+        "R14/C5：UI 时间线结算行正文必须是展示摘要"
+    );
+    for message in timeline {
+        assert_no_detail_leak(&message.content, "mailbox multiline ui_timeline");
+        for mailbox_body in ["第一段", "第二段"] {
+            assert!(
+                !message.content.contains(mailbox_body),
+                "UI 时间线结算摘要不得泄漏 mailbox 正文 {mailbox_body:?}：{message:?}"
+            );
+        }
+    }
+}
+
+/// R5 #1 / R13：生产 resume 的**会话日志 fold 重载路径**（新日志：会话日志 + turn_events 都有）。
+///
+/// 落盘会话同时写 `AppendMessage` 会话日志（history 为结算详情 user 行）与 `turn_events`
+/// （`UserMessage` 带 `display_text = Some(摘要)`）。`SessionStore::open_lazy_at` + `runtime_view`
+/// 装载后：
+/// - `session.history`（模型面）保留详情 user 行；
+/// - `session.ui_timeline()`（展示面）必须是**真实摘要** system 行（不是旧日志占位通告），
+///   且不含任何详情关键字。
+#[test]
+fn resume_log_fold_reload_keeps_model_detail_and_ui_system_notice() {
+    let _env_guard = pony_test_support::env_lock();
+    let _data_guard = DataDirGuard::new("resume-log-fold");
+    let sandbox = TempSandbox::new("resume-log-fold-db");
+    let db_path = sandbox.db_path();
+    let session_id = "resume-log-fold-settlement";
+    let detail = settlement_detail(session_id);
+    let summary = settlement_summary(session_id);
+
+    // Arrange：AppendMessage 会话日志 + turn_events（UserMessage 带 display_text）同时落盘。
+    {
+        let mut store = SessionStore::open_sqlite_at(&db_path);
+        store.stamp_workspace_id(session_id, "default");
+        let snapshot = store.append_turn_with_kind(
+            Some(session_id),
+            &detail,
+            "已汇总结算结果",
+            None,
+            Vec::new(),
+            None,
+            Some("turn-settle"),
+        );
+        assert_eq!(
+            snapshot.history.first().map(|message| message.content.as_str()),
+            Some(detail.as_str()),
+            "前提：append_turn 落盘模型面 history 必须含结算详情 user 行"
+        );
+        let branch = store
+            .session_active_branch_id(session_id)
+            .unwrap_or_else(|| "main".to_string());
+        let events: Vec<TurnEvent> = vec![
+            parse_event(user_event_value("turn-settle", &detail, Some(&summary))),
+            parse_event(assistant_event_value("turn-settle", "已汇总结算结果")),
+        ];
+        assert!(
+            store.persist_events(session_id, "turn-settle", &branch, events),
+            "前提：turn_events（含 display_text）必须成功落盘"
+        );
+        store.release_log_writers_for_test();
+    }
+
+    // Act：生产稀疏装载路径（日志 fold 为真源 + 事件重建摘要）。
+    let store = SessionStore::open_lazy_at(&db_path);
+    let control_plane = control_plane_with_store(store);
+    let view = runtime_view(&control_plane, session_id);
+
+    // Assert —— 模型面（C2/C5）：history 必须保留详情 user 行
+    let model_user = view
+        .session
+        .history
+        .iter()
+        .find(|message| message.role == "user")
+        .unwrap_or_else(|| panic!("重载后模型面必须含结算详情 user 行，实际 = {:?}", view.session.history));
+    assert_eq!(
+        model_user.content, detail,
+        "C2/C5：日志 fold 重载后 session.history（模型面）必须保留详情原文"
+    );
+
+    // Assert —— UI 时间线（C5/R13）：必须为**真实摘要** system 行，不得退化为占位通告
+    let timeline = view.session.ui_timeline();
+    assert!(
+        !timeline
+            .iter()
+            .any(|message| message.role == "user"
+                && detail_leak_needles(SETTLEMENT_OUTPUT_MARKER)
+                    .iter()
+                    .any(|needle| message.content.contains(needle))),
+        "R5 #1/C7：日志 fold 重载后结算详情不得作为 user 行进入 ui_timeline，实际 = {timeline:?}"
+    );
+    let ui_settlement = timeline
+        .iter()
+        .find(|message| message.role == "system")
+        .unwrap_or_else(|| panic!("R13/C5：ui_timeline 必须给出 system 摘要行，实际 = {timeline:?}"));
+    assert_eq!(
+        ui_settlement.content, summary,
+        "R13：有 turn_events（带 display_text）的新日志重载后 ui_timeline 必须是真实摘要，实际 = {timeline:?}"
+    );
+    assert_ne!(
+        ui_settlement.content,
+        pony_storage::projection_timeline::LEGACY_SETTLEMENT_NOTICE_TEXT,
+        "R13：新日志不得退化成旧日志占位通告"
+    );
+    for message in timeline {
+        assert_no_detail_leak(&message.content, "resume log fold ui_timeline");
+    }
+    assert!(
+        timeline
+            .iter()
+            .any(|message| message.role == "assistant" && message.content == "已汇总结算结果"),
+        "重载后 assistant 正文不得丢失，实际 = {timeline:?}"
+    );
+}
+
+/// R13 / C7：**真旧日志**（只有 AppendMessage 会话日志、无 turn_events）→
+/// 加载后 UI 时间线为 system 固定占位通告且不含详情；模型面 history 仍保留详情 user 行。
+#[test]
+fn resume_log_fold_without_turn_events_renders_legacy_system_notice() {
+    let _env_guard = pony_test_support::env_lock();
+    let _data_guard = DataDirGuard::new("resume-log-fold-legacy");
+    let sandbox = TempSandbox::new("resume-log-fold-legacy-db");
+    let db_path = sandbox.db_path();
+    let session_id = "resume-log-fold-legacy-settlement";
+    let detail = settlement_detail(session_id);
+
+    // Arrange：只落 AppendMessage 会话日志（无 turn_events，无 display_text 载体）。
+    {
+        let mut store = SessionStore::open_sqlite_at(&db_path);
+        store.stamp_workspace_id(session_id, "default");
+        let snapshot = store.append_turn_with_kind(
+            Some(session_id),
+            &detail,
+            "已汇总结算结果",
+            None,
+            Vec::new(),
+            None,
+            Some("turn-legacy"),
+        );
+        assert_eq!(
+            snapshot.history.first().map(|message| message.content.as_str()),
+            Some(detail.as_str()),
+            "前提：基础场景 history 必须含结算详情 user 行"
+        );
+        store.release_log_writers_for_test();
+    }
+
+    // Act
+    let store = SessionStore::open_lazy_at(&db_path);
+    let control_plane = control_plane_with_store(store);
+    let view = runtime_view(&control_plane, session_id);
+
+    // Assert —— 模型面仍保详情
+    let model_user = view
+        .session
+        .history
+        .iter()
+        .find(|message| message.role == "user")
+        .unwrap_or_else(|| panic!("旧日志重载后模型面必须含结算详情 user 行，实际 = {:?}", view.session.history));
+    assert_eq!(model_user.content, detail, "C7：旧日志模型面 history 保详情原文");
+
+    // Assert —— UI 时间线为固定占位通告且不含详情
+    let timeline = view.session.ui_timeline();
+    assert!(
+        !timeline
+            .iter()
+            .any(|message| message.role == "user"
+                && detail_leak_needles(SETTLEMENT_OUTPUT_MARKER)
+                    .iter()
+                    .any(|needle| message.content.contains(needle))),
+        "R13/C7：真旧日志结算详情不得作为 user 行进入 ui_timeline，实际 = {timeline:?}"
+    );
+    let ui_settlement = timeline
+        .iter()
+        .find(|message| message.role == "system")
+        .unwrap_or_else(|| panic!("R13/C7：真旧日志 ui_timeline 必须给出 system 占位通告，实际 = {timeline:?}"));
+    assert_eq!(
+        ui_settlement.content,
+        pony_storage::projection_timeline::LEGACY_SETTLEMENT_NOTICE_TEXT,
+        "R13/C7：无 turn_events 的真旧日志必须回落固定占位通告，实际 = {timeline:?}"
+    );
+    for message in timeline {
+        assert_no_detail_leak(&message.content, "legacy resume log fold ui_timeline");
+    }
+}
+
+/// R2/R5 #4：同一 turn 的重复 `UserMessage` 事件（带 display_text）——
+/// 模型面按 turn 去重为 1 条详情 user 行，UI 时间线必须 1:1 只保留 1 条 system 摘要行。
+#[test]
+fn duplicate_user_message_in_same_turn_keeps_model_and_ui_timeline_one_to_one() {
+    // Arrange：同 turn 两条 UserMessage（B222 真实场景）+ 一条 assistant。
+    let detail = settlement_detail("dup-turn");
+    let summary = settlement_summary("dup-turn");
+    let events = seq_events(vec![
+        user_event_value("turn-dup", &detail, Some(&summary)),
+        user_event_value("turn-dup", &detail, Some(&summary)),
+        assistant_event_value("turn-dup", "已汇总结算结果"),
+    ]);
+
+    // Act
+    let model = history_from_turn_events(&events);
+    let (timeline, _generation) = display_history_from_turn_events(&events);
+
+    // Assert —— 模型面：1 条详情 user 行（按 turn_id 幂等）
+    let model_users: Vec<_> = model.iter().filter(|message| message.role == "user").collect();
+    assert_eq!(
+        model_users.len(),
+        1,
+        "模型面同轮重复 UserMessage 必须按 turn 去重为 1 条 user 行，实际 = {model:?}"
+    );
+    assert_eq!(model_users[0].content, detail, "模型面保留详情原文");
+
+    // Assert —— UI 时间线：1 条 system 摘要行（不得重复），与模型面 1:1
+    let system_rows: Vec<_> = timeline
+        .iter()
+        .filter(|message| message.role == "system")
+        .collect();
+    assert_eq!(
+        system_rows.len(),
+        1,
+        "R2/R5 #4：同轮重复 UserMessage 不得产生重复 system 摘要行，实际 = {timeline:?}"
+    );
+    assert_eq!(
+        system_rows[0].content, summary,
+        "R2：保留的 system 行正文必须是展示摘要"
+    );
+    assert_eq!(
+        timeline.len(),
+        2,
+        "UI 时间线应为 1 条 system 摘要 + 1 条 assistant，实际 = {timeline:?}"
+    );
+    for message in &timeline {
+        assert_no_detail_leak(&message.content, "duplicate turn ui_timeline");
+    }
+    assert!(
+        timeline
+            .iter()
+            .any(|message| message.role == "assistant" && message.content == "已汇总结算结果"),
+        "assistant 行不得被去重误删，实际 = {timeline:?}"
+    );
+}
+
+/// R15 #2 / R8 同口径：同轮重复 `UserMessage` 且 `display_text` 不同（先 S1 后 S2）——
+/// last-wins：UI 时间线仅 1 条 system 行且内容为 S2；模型面 1 条 user 详情行（取最后正文）。
+#[test]
+fn duplicate_user_message_same_turn_is_last_wins_for_display_text_and_detail() {
+    // Arrange
+    let parent = "dup-last-wins";
+    let notice_v1 = notice(parent, "sub-v1", "第一版结算任务", "第一版输出关键字");
+    let notice_v2 = notice(parent, "sub-v2", "第二版结算任务", "第二版输出关键字");
+    let detail1 = format_subagent_settlement_message(&[notice_v1.clone()]);
+    let summary1 = format_settlement_timeline_label(&[notice_v1]);
+    let detail2 = format_subagent_settlement_message(&[notice_v2.clone()]);
+    let summary2 = format_settlement_timeline_label(&[notice_v2]);
+    assert_ne!(summary1, summary2, "前提：两版摘要必须不同（用于区分 last-wins）");
+    assert_ne!(detail1, detail2, "前提：两版正文必须不同");
+
+    let events = seq_events(vec![
+        user_event_value("turn-dup-last", &detail1, Some(&summary1)),
+        user_event_value("turn-dup-last", &detail2, Some(&summary2)),
+        assistant_event_value("turn-dup-last", "已汇总结算结果"),
+    ]);
+
+    // Act
+    let model = history_from_turn_events(&events);
+    let (timeline, _generation) = display_history_from_turn_events(&events);
+
+    // Assert —— 模型面：1 条 user 详情行且取最后正文（detail2）
+    let model_users: Vec<_> = model.iter().filter(|message| message.role == "user").collect();
+    assert_eq!(
+        model_users.len(),
+        1,
+        "模型面同轮重复 UserMessage 必须去重为 1 条 user 行，实际 = {model:?}"
+    );
+    assert_eq!(
+        model_users[0].content, detail2,
+        "R15 #2/R8：模型面必须取最后正文（last-wins），实际 = {model:?}"
+    );
+
+    // Assert —— UI 时间线：1 条 system 行且内容为 S2（last-wins）
+    let system_rows: Vec<_> = timeline
+        .iter()
+        .filter(|message| message.role == "system")
+        .collect();
+    assert_eq!(
+        system_rows.len(),
+        1,
+        "R15 #2：同轮重复 UserMessage 只应保留 1 条 system 行，实际 = {timeline:?}"
+    );
+    assert_eq!(
+        system_rows[0].content, summary2,
+        "R15 #2/R8：UI 摘要必须 last-wins 取 S2，实际 = {timeline:?}"
+    );
+    assert_eq!(
+        timeline.len(),
+        2,
+        "UI 时间线应为 1 条 system 摘要 + 1 条 assistant，实际 = {timeline:?}"
+    );
+    for message in &timeline {
+        assert_no_detail_leak(&message.content, "duplicate last-wins ui_timeline");
+    }
+    assert!(
+        timeline
+            .iter()
+            .any(|message| message.role == "assistant" && message.content == "已汇总结算结果"),
+        "assistant 行不得被去重误删，实际 = {timeline:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -984,6 +1562,16 @@ impl RecordingSink {
             .iter()
             .map(|(name, _)| name.clone())
             .collect()
+    }
+
+    /// 取指定 `(事件名, turn_id)` 的已捕获事件载荷（用于 wire 字段断言，如 `turn:started`）。
+    fn payload_for(&self, name: &str, turn_id: &str) -> Option<TurnStreamEvent> {
+        self.captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(event_name, payload)| event_name == name && payload.turn_id == turn_id)
+            .map(|(_, payload)| payload.clone())
     }
 }
 

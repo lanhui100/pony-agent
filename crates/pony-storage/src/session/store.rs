@@ -693,55 +693,6 @@ impl SessionStore {
         }
     }
 
-    pub fn append_failed_turn_fallible(
-        &mut self,
-        session_id: Option<&str>,
-        user_message: &str,
-        assistant_message: &str,
-        mut trace: TurnTraceRecord,
-    ) -> Result<SessionSnapshot, SessionError> {
-        let session_key = session_id.unwrap_or(DEFAULT_SESSION_ID).to_string();
-        // A1：本路径同批写 trace + 历史，轮次身份直接取自 trace 行——历史消息必须同样
-        // 携带 `turn_id`，否则 `turn_outcome_persisted` 的历史腿会误判「未持久化」而重复写。
-        let turn_id = Some(trace.turn_id.clone());
-        let mut staged_session = self.ensure_session(&session_key).clone();
-        {
-            ensure_history_graph(&mut staged_session);
-            prepare_session_for_new_turn(&mut staged_session);
-            let u_msg = TurnHistoryMessage { role: super::host_resume::user_history_role(user_message).to_string(), content: user_message.to_string(), attachments: Vec::new(), turn_id: turn_id.clone(), ..Default::default() };
-            let a_msg = TurnHistoryMessage { role: "assistant".to_string(), content: assistant_message.to_string(), attachments: Vec::new(), turn_id, ..Default::default() };
-            staged_session.append_turn_to_display_history(&u_msg, &a_msg);
-            staged_session.history.push(u_msg);
-            staged_session.history.push(a_msg);
-            trace.updated_at = now_timestamp_ms();
-            // wave-54 C3/C4：失败轮同样由 per-call 记录派生 provenance（与 live/fold 同口径）。
-            trace.derive_usage_provenance_from_calls();
-            if let Some(existing) = staged_session.turn_trace_history.iter_mut().find(|item| item.turn_id == trace.turn_id) { *existing = trace; } else { staged_session.turn_trace_history.push(trace); }
-            if staged_session.history.len() > HISTORY_EMERGENCY_LIMIT {
-                let keep_from = staged_session.history.len() - HISTORY_EMERGENCY_LIMIT;
-                staged_session.history.drain(..keep_from);
-            }
-            if staged_session.turn_trace_history.len() > DEFAULT_HISTORY_LIMIT {
-                let keep_from = staged_session.turn_trace_history.len() - DEFAULT_HISTORY_LIMIT;
-                staged_session.turn_trace_history = staged_session.turn_trace_history[keep_from..].to_vec();
-            }
-            refresh_session_metadata(&mut staged_session, true);
-            commit_history_node_from_live_state(
-                &mut staged_session,
-                classify_turn_node_kind(assistant_message),
-                None,
-            );
-        }
-        self.sessions.insert(session_key.clone(), staged_session.clone());
-        let mutation = SessionTraceMutation::ReplaceAll {
-            traces: staged_session.turn_trace_history.clone(),
-        };
-        self.save_session_state_to_backend(&session_key, &staged_session);
-        // ADR 0107 P0.1 / R6：索引失败（含 `LogPersisted`）在此打 `index_deferred` 告警。
-        self.persist_session_and_trace_change(&session_key, mutation);
-        Ok(self.snapshot_for_session(&session_key))
-    }
-
     pub fn append_failed_turn(
         &mut self,
         session_id: Option<&str>,
@@ -2183,7 +2134,11 @@ impl SessionStore {
                 session.title_source() == crate::session::TitleSource::Derived
                     && session.turn_count >= 1
                     && session.history.iter().any(|message| {
-                        message.role == "user" && !is_host_continuation_prompt(&message.content)
+                        message.role == "user"
+                            && !is_host_continuation_prompt(&message.content)
+                            && !crate::projection_timeline::is_settlement_notification_text(
+                                &message.content,
+                            )
                     })
             }
             None => false,
@@ -4826,7 +4781,11 @@ pub fn is_host_continuation_prompt(text: &str) -> bool {
 fn build_title(history: &[TurnHistoryMessage]) -> String {
     history
         .iter()
-        .filter(|message| message.role == "user" && !is_host_continuation_prompt(&message.content))
+        .filter(|message| {
+            message.role == "user"
+                && !is_host_continuation_prompt(&message.content)
+                && !crate::projection_timeline::is_settlement_notification_text(&message.content)
+        })
         .find_map(|message| normalize_title_candidate(&message.content))
         .unwrap_or_else(|| DEFAULT_SESSION_TITLE.to_string())
 }

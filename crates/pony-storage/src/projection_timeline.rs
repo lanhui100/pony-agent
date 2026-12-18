@@ -15,9 +15,274 @@ use serde::{Deserialize, Serialize};
 use crate::projection::{
     fold_all, fold_all_with_branches, fold_all_with_dag, HistoryProjectionState, Projection,
 };
-use crate::session::dedupe_user_messages_by_turn;
 use crate::session::{HistoryBranch, HistoryMessageKind, HistoryNode, TurnHistoryMessage};
+use pony_protocol::session_types::DISPLAY_HISTORY_EMERGENCY_LIMIT;
 use pony_protocol::turn_event::TurnEvent;
+
+/// 后台结算通知（子智能体/队友/作业）消息的**唯一 header 前缀**（durable 文本契约）。
+///
+/// 真源落在 `pony-storage`（storage 不依赖 core，core 以
+/// `agent::orchestration::SUBAGENT_SETTLEMENT_HEADER` re-export 同一常量）；UI 时间线/
+/// 桌面投影/标题派生共用本常量判定，禁止复制第二份字面量。
+pub const SUBAGENT_SETTLEMENT_HEADER: &str = "[子智能体结算通知]";
+/// 旧名兼容别名（值与 [`SUBAGENT_SETTLEMENT_HEADER`] 逐字相同）。
+pub const LEGACY_SETTLEMENT_DETAIL_PREFIX: &str = SUBAGENT_SETTLEMENT_HEADER;
+/// 旧日志结算行在 UI 时间线的占位通告（不含详情与输出摘要，fail-soft）。
+pub const LEGACY_SETTLEMENT_NOTICE_TEXT: &str = "── 后台任务已结算（旧日志未保存摘要） ──";
+/// 结算通知主题行特征（`format_subagent_settlement_message` 固定输出
+/// `以下…，请根据结果继续处理或汇总：`）。与首行 header 共同构成结构签名（R9），避免真实
+/// 用户消息恰好以 header 开头时被误改写/丢弃；core `is_settlement_notification_text` 共用本判据。
+pub const SUBAGENT_SETTLEMENT_BODY_SIGNATURE: &str = "请根据结果继续处理或汇总：";
+
+/// R14：逐行扫描结算通知结构签名块（首行 == `SUBAGENT_SETTLEMENT_HEADER` 且其后的正文块
+/// 含 [`SUBAGENT_SETTLEMENT_BODY_SIGNATURE`]），返回到文末的块视图。**不再按 `\n\n` 等
+/// 分隔符切分自由文本**：mailbox 消息正文可含空行，任何按首个空行切分的做法都会错位。
+/// core / storage / TUI / 桌面 / 标题共用本 helper（唯一结构判据）。
+pub fn settlement_notification_block(text: &str) -> Option<&str> {
+    let mut offset = 0usize;
+    for line in text.split_inclusive('\n') {
+        if line.trim_end() == SUBAGENT_SETTLEMENT_HEADER {
+            let block = text[offset..].trim_end();
+            if block.contains(SUBAGENT_SETTLEMENT_BODY_SIGNATURE) {
+                return Some(block);
+            }
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// 一段模型面/历史面文本是否为「结算通知详情」（R14：逐行扫描结构签名块；mailbox 前缀行可
+/// 出现在块前，块自身首行必须恰为 [`SUBAGENT_SETTLEMENT_HEADER`] 且正文含主题行特征）。
+/// 与 core `turn_events::settlement_display_text` 同口径（存储/桌面/标题共用的唯一判据）。
+pub fn is_settlement_notification_text(text: &str) -> bool {
+    settlement_notification_block(text).is_some()
+}
+
+/// 单行 user 消息的 UI 展示覆盖判定：`Some(content)` ⇒ UI 时间线用 `role = "system"` + content。
+///
+/// - `display_text` 非空白（新日志，结算唤醒轮摘要）⇒ 摘要；
+/// - `display_text` 缺省/空白且正文（剥离 mailbox 前缀后）以结算通知头开头（旧日志）⇒ 固定占位通告；
+/// - 其余 `None`（普通用户消息按现状回落 `role = "user"`）。
+pub fn ui_system_display_for_user_row(text: &str, display_text: Option<&str>) -> Option<String> {
+    if let Some(summary) = display_text.map(str::trim).filter(|value| !value.is_empty()) {
+        return Some(summary.to_string());
+    }
+    if is_settlement_notification_text(text) {
+        return Some(LEGACY_SETTLEMENT_NOTICE_TEXT.to_string());
+    }
+    None
+}
+
+/// 把模型面历史行收敛为 UI 展示行：旧日志结算详情行（`role = "user"` 且正文以结算
+/// 通知头开头）⇒ `role = "system"` 固定占位通告；其余行原样保留。
+pub(crate) fn ui_display_row_from_stored_history(
+    message: &TurnHistoryMessage,
+) -> TurnHistoryMessage {
+    if message.role == "user" {
+        if let Some(content) = ui_system_display_for_user_row(&message.content, None) {
+            return TurnHistoryMessage {
+                role: "system".to_string(),
+                content,
+                ..message.clone()
+            };
+        }
+    }
+    message.clone()
+}
+
+/// 只有模型面 `history` 的载体（会话日志 fold / 节点快照）物化 UI 时间线：含结算通知
+/// 详情行时按同一展示覆盖口径收敛为 system 占位通告；否则 `None`（调用方保持
+/// `display_history` 为空，继续走 `ui_timeline()` 的 history 回退）。
+pub fn display_history_materialized_from_stored_history(
+    history: &[TurnHistoryMessage],
+) -> Option<Vec<TurnHistoryMessage>> {
+    let has_settlement_row = history
+        .iter()
+        .any(|message| message.role == "user" && is_settlement_notification_text(&message.content));
+    if !has_settlement_row {
+        return None;
+    }
+    let mut rows: Vec<TurnHistoryMessage> = history
+        .iter()
+        .map(ui_display_row_from_stored_history)
+        .collect();
+    truncate_display_history_tail(&mut rows);
+    Some(rows)
+}
+
+fn ui_system_display_for_event(event: &TurnEvent) -> Option<String> {
+    let TurnEvent::UserMessage {
+        text,
+        display_text,
+        role,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if role.as_deref().is_some_and(|role| role != "user") {
+        return None;
+    }
+    ui_system_display_for_user_row(text, display_text.as_deref())
+}
+
+/// 模型面历史是否含结算通知详情 user 行（同展示覆盖鲁棒判据）。
+pub(crate) fn history_contains_settlement_detail(history: &[TurnHistoryMessage]) -> bool {
+    history
+        .iter()
+        .any(|message| message.role == "user" && is_settlement_notification_text(&message.content))
+}
+
+/// `display_history` 是否含旧日志结算占位通告行（R13：日志 fold 先填占位后仍需事件重建）。
+pub(crate) fn display_history_has_legacy_settlement_placeholder(
+    display_history: &[TurnHistoryMessage],
+) -> bool {
+    display_history.iter().any(|message| {
+        message.role == "system" && message.content == LEGACY_SETTLEMENT_NOTICE_TEXT
+    })
+}
+
+/// 会话是否需要由 `turn_events` 重建双投影（R13 扩展）：
+/// - 历史空；
+/// - `display_history` 空且模型面历史含压缩检查点；
+/// - 模型面历史含结算通知详情行，且 `display_history` 为空 **或含旧日志占位通告行**
+///   （后者由 fold 先行物化占位，仍需事件重建用真实 `display_text` 摘要覆盖；无事件时
+///   重建循环直接跳过，占位通告保留）。
+pub(crate) fn session_needs_history_rebuild(
+    state: &pony_protocol::session_types::SessionState,
+) -> bool {
+    if state.history.is_empty() {
+        return true;
+    }
+    if state.display_history.is_empty()
+        && state.history.iter().any(TurnHistoryMessage::is_compaction_checkpoint)
+    {
+        return true;
+    }
+    history_contains_settlement_detail(&state.history)
+        && (state.display_history.is_empty()
+            || display_history_has_legacy_settlement_placeholder(&state.display_history))
+}
+
+/// R7/R8：按事件流收集每轮**最后一条非空** `UserMessage.display_text`（与正文 last-wins 同口径）。
+pub(crate) fn display_texts_by_turn_from_events(
+    events: &[(u64, String, TurnEvent)],
+) -> HashMap<String, String> {
+    let mut by_turn: HashMap<String, String> = HashMap::new();
+    for (_, _, event) in events {
+        if let TurnEvent::UserMessage {
+            turn_id,
+            display_text,
+            ..
+        } = event
+        {
+            if let Some(text) = display_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                by_turn.insert(turn_id.clone(), text.to_string());
+            }
+        }
+    }
+    by_turn
+}
+
+fn truncate_display_history_tail(rows: &mut Vec<TurnHistoryMessage>) {
+    if rows.len() > DISPLAY_HISTORY_EMERGENCY_LIMIT {
+        let keep_from = rows.len() - DISPLAY_HISTORY_EMERGENCY_LIMIT;
+        rows.drain(..keep_from);
+    }
+}
+
+/// R7：以有界模型面 `history` 为底物化 UI 时间线（与 `history` 1:1、天然 bounded、rewind-safe）：
+/// 按 `turn_id` 取该轮 `display_text` 摘要，缺省时按结算通知结构签名兜底，把对应用户行改写为
+/// system 展示行；结果按 `DISPLAY_HISTORY_EMERGENCY_LIMIT` 截断（保留尾部）。
+fn bounded_display_history_from_history(
+    history: &[TurnHistoryMessage],
+    display_texts: &HashMap<String, String>,
+) -> Vec<TurnHistoryMessage> {
+    let mut rows: Vec<TurnHistoryMessage> = history
+        .iter()
+        .map(|message| {
+            if message.role != "user" {
+                return message.clone();
+            }
+            let display_text = message
+                .turn_id
+                .as_deref()
+                .and_then(|turn_id| display_texts.get(turn_id).map(String::as_str));
+            match ui_system_display_for_user_row(&message.content, display_text) {
+                Some(content) => TurnHistoryMessage {
+                    role: "system".to_string(),
+                    content,
+                    ..message.clone()
+                },
+                None => message.clone(),
+            }
+        })
+        .collect();
+    truncate_display_history_tail(&mut rows);
+    rows
+}
+
+/// R7：压缩路径保留压缩前前文的事件全量时间线时，必须剔除同分支 `TurnRewound` 轮次
+/// （避免已撤回轮次在 UI 复活），并按展示上限截断（避免长会话每次装载读放大）。
+fn trim_rebuilt_timeline_for_rewinds(
+    nodes: &[HistoryNode],
+    timeline: Vec<TurnHistoryMessage>,
+) -> Vec<TurnHistoryMessage> {
+    let rewound_turns: std::collections::HashSet<&str> = nodes
+        .iter()
+        .filter(|node| matches!(node.kind, crate::session::HistoryNodeKind::TurnRewound))
+        .filter_map(|node| node.turn_id.as_deref())
+        .collect();
+    let mut rows: Vec<TurnHistoryMessage> = timeline
+        .into_iter()
+        .filter(|message| match message.turn_id.as_deref() {
+            Some(turn_id) => !rewound_turns.contains(turn_id),
+            None => true,
+        })
+        .collect();
+    truncate_display_history_tail(&mut rows);
+    rows
+}
+
+/// 事件重建结果落到会话双投影：模型面仅在空时回填；展示面按替换代数物化，
+/// 且**不得缩短已有 UI 时间线**（R6：事件流可能只是已有展示面的子集）。
+///
+/// R7：无压缩时不再用未裁剪的事件全量 timeline 覆盖展示面（会复活 rewind 轮次且无界），改用
+/// 基于有界 `state.history` 的行级展示映射；仅压缩（`replace_gen > 0`）保留事件时间线以维持
+/// 压缩前前文，并剔除 `TurnRewound` 轮次 + 截断展示上限。
+pub(crate) fn apply_rebuilt_history_and_timeline(
+    state: &mut pony_protocol::session_types::SessionState,
+    history: Vec<TurnHistoryMessage>,
+    timeline: Vec<TurnHistoryMessage>,
+    replace_gen: u64,
+    display_texts: &HashMap<String, String>,
+) {
+    if state.history.is_empty() {
+        state.history = history;
+    }
+    state.replace_generation = state.replace_generation.max(replace_gen);
+    let candidate = if replace_gen > 0 {
+        trim_rebuilt_timeline_for_rewinds(&state.history_nodes, timeline)
+    } else {
+        bounded_display_history_from_history(&state.history, display_texts)
+    };
+    let overrides = replace_gen > 0 || candidate.iter().any(|message| message.role == "system");
+    let existing_has_legacy_placeholder =
+        display_history_has_legacy_settlement_placeholder(&state.display_history);
+    // R13：占位→真实摘要（即便长度变化）不得被 no-shorten 守卫拦截；仅当现有展示面更长
+    // 且不含旧日志占位通告（真实 UI 时间线）时保守保留。
+    let keeps_existing_timeline = !state.display_history.is_empty()
+        && candidate.len() < state.display_history.len()
+        && !existing_has_legacy_placeholder;
+    if overrides && !keeps_existing_timeline {
+        state.display_history = candidate;
+    }
+}
 
 /// UI 时间线投影状态（保留压缩前消息 + 原位插入压缩检查点）。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -108,35 +373,83 @@ impl Projection<UiTimelineProjectionState> for UiTimelineProjectionState {
         }
 
         let before_len = state.shadow.messages_with_seq().len();
+        let system_display = ui_system_display_for_event(event);
         HistoryProjectionState::apply(&mut state.shadow, seq, event);
         let after = state.shadow.messages_with_seq();
 
         if after.len() > before_len {
-            for entry in &after[before_len..] {
-                state.messages.push(entry.clone());
+            for (entry_seq, message) in &after[before_len..] {
+                let mut ui_entry = message.clone();
+                if let Some(content) = &system_display {
+                    if ui_entry.role == "user" {
+                        ui_entry.role = "system".to_string();
+                        ui_entry.content.clone_from(content);
+                    }
+                }
+                state.messages.push((*entry_seq, ui_entry));
             }
         } else if let Some((last_seq, last_msg)) = after.last() {
-            // TurnEnd 等事件可能就地更新末条 assistant 消息的 status / kind；
-            // 显式跳过检查点，防止任何同 seq 情况误覆写检查点。
-            if let Some((_, target)) = state
-                .messages
-                .iter_mut()
-                .rev()
-                .find(|(msg_seq, msg)| msg_seq == last_seq && !msg.is_compaction_checkpoint())
-            {
-                *target = last_msg.clone();
+            // 仅 assistant 行允许被非追加事件就地更新（TurnEnd 状态回填）；user 行在 UI
+            // 时间线可能已收敛为 system 摘要行，不得被 shadow 的原文覆盖。
+            if last_msg.role == "assistant" {
+                if let Some((_, target)) = state
+                    .messages
+                    .iter_mut()
+                    .rev()
+                    .find(|(msg_seq, msg)| msg_seq == last_seq && !msg.is_compaction_checkpoint())
+                {
+                    *target = last_msg.clone();
+                }
             }
         }
     }
 }
 
-/// 从单分支事件流重建 UI 时间线与替换代数（复用 B222 按 `turn_id` 幂等去重口径）。
+fn display_slot_priority(message: &TurnHistoryMessage) -> u8 {
+    if message.role != "system" {
+        return 0;
+    }
+    if message.content == LEGACY_SETTLEMENT_NOTICE_TEXT {
+        1
+    } else {
+        2
+    }
+}
+
+/// R15②：事件派生 UI 时间线的同轮 user 槽去重（1:1 不变），摘要口径与 R8 写路径 /
+/// [`display_texts_by_turn_from_events`] 的「最后一条非空 `display_text` 胜出」对齐：
+/// - 同一 `turn_id` 的 user/system 槽只保留一条（首槽位序不变，与模型面 `history` 对齐）；
+/// - 真实 summary system 行 > 旧日志占位 system 行 > 普通 user 行；同优先级后者胜出；
+/// - 模型面 `history` 由 `dedupe_user_messages_by_turn` 同样 last-wins 去重（首槽位序）；
+///   本函数额外对 UI 展示 system 槽加权，避免缺摘要的重复事件抹掉已有真实摘要。
+fn dedupe_display_slots_by_turn(messages: Vec<TurnHistoryMessage>) -> Vec<TurnHistoryMessage> {
+    let mut slot_index_by_turn: HashMap<String, usize> = HashMap::new();
+    let mut kept: Vec<TurnHistoryMessage> = Vec::with_capacity(messages.len());
+    for message in messages {
+        let is_slot = message.role == "user" || message.role == "system";
+        if is_slot {
+            if let Some(turn_id) = message.turn_id.as_deref() {
+                if let Some(&idx) = slot_index_by_turn.get(turn_id) {
+                    if display_slot_priority(&message) >= display_slot_priority(&kept[idx]) {
+                        kept[idx] = message;
+                    }
+                    continue;
+                }
+                slot_index_by_turn.insert(turn_id.to_string(), kept.len());
+            }
+        }
+        kept.push(message);
+    }
+    kept
+}
+
+/// 从单分支事件流重建 UI 时间线与替换代数（R15②：同轮展示槽按 last-wins 摘要去重）。
 pub fn display_history_from_turn_events(
     events: &[(u64, TurnEvent)],
 ) -> (Vec<TurnHistoryMessage>, u64) {
     let state = fold_all::<_, UiTimelineProjectionState>(events);
     (
-        dedupe_user_messages_by_turn(state.messages()),
+        dedupe_display_slots_by_turn(state.messages()),
         state.replace_generation(),
     )
 }
@@ -156,7 +469,7 @@ pub fn display_history_from_turn_events_with_branches(
         history_branches,
     );
     (
-        dedupe_user_messages_by_turn(state.messages()),
+        dedupe_display_slots_by_turn(state.messages()),
         state.replace_generation(),
     )
 }
@@ -175,7 +488,7 @@ pub fn display_history_from_dag_events(
         branches,
     );
     (
-        dedupe_user_messages_by_turn(state.messages()),
+        dedupe_display_slots_by_turn(state.messages()),
         state.replace_generation(),
     )
 }
@@ -536,5 +849,78 @@ mod tests {
             timeline[5].kind,
             Some(HistoryMessageKind::CompactionCheckpoint)
         );
+    }
+
+    #[test]
+    fn r9_settlement_signature_requires_header_line_and_body_signature() {
+        let header_only = format!("{SUBAGENT_SETTLEMENT_HEADER}\n普通用户正文");
+        assert!(!is_settlement_notification_text(&header_only));
+        assert!(ui_system_display_for_user_row(&header_only, None).is_none());
+        let detail = format!(
+            "{SUBAGENT_SETTLEMENT_HEADER}\n以下后台子智能体已结束，请根据结果继续处理或汇总：\n- x"
+        );
+        assert!(is_settlement_notification_text(&detail));
+    }
+
+    #[test]
+    fn r7_bounded_display_mapping_is_one_to_one_and_rewind_trimmed() {
+        let detail = format!(
+            "{SUBAGENT_SETTLEMENT_HEADER}\n以下后台子智能体已结束，请根据结果继续处理或汇总：\n- x"
+        );
+        let history = vec![
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: detail,
+                turn_id: Some("t1".to_string()),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "assistant".to_string(),
+                content: "done".to_string(),
+                turn_id: Some("t1".to_string()),
+                ..Default::default()
+            },
+        ];
+        let mut texts = HashMap::new();
+        texts.insert("t1".to_string(), "摘要".to_string());
+        let mapped = bounded_display_history_from_history(&history, &texts);
+        assert_eq!(mapped.len(), 2);
+        assert_eq!(mapped[0].role, "system");
+        assert_eq!(mapped[0].content, "摘要");
+        assert_eq!(mapped[1].role, "assistant");
+
+        let big = vec![
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "hi".to_string(),
+                ..Default::default()
+            };
+            DISPLAY_HISTORY_EMERGENCY_LIMIT + 10
+        ];
+        assert_eq!(
+            bounded_display_history_from_history(&big, &HashMap::new()).len(),
+            DISPLAY_HISTORY_EMERGENCY_LIMIT
+        );
+
+        let mut rewound = HistoryNode::default();
+        rewound.kind = crate::session::HistoryNodeKind::TurnRewound;
+        rewound.turn_id = Some("t0".to_string());
+        let timeline = vec![
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "old".to_string(),
+                turn_id: Some("t0".to_string()),
+                ..Default::default()
+            },
+            TurnHistoryMessage {
+                role: "user".to_string(),
+                content: "live".to_string(),
+                turn_id: Some("t1".to_string()),
+                ..Default::default()
+            },
+        ];
+        let trimmed = trim_rebuilt_timeline_for_rewinds(&[rewound], timeline);
+        assert_eq!(trimmed.len(), 1);
+        assert_eq!(trimmed[0].turn_id.as_deref(), Some("t1"));
     }
 }

@@ -114,6 +114,7 @@ TUI 中「后台结算 / 子智能体 / 队友结算」的**详情**不能在消
 - L2-AT 对抗用例（至少 1 类）：
   - 超长/畸形：`display_text` 为空串/超长/含换行/仅空白时行为确定（不产生空白 system 行，回落 user 或保留详情按契约 fail-soft）。
   - 压缩/多轮/分支重放：含压缩检查点 + 结算唤醒轮 + 旧日志混合事件流 fold 后双投影各自正确、不串位。
+- **Lead 裁决（2026-12-18，压缩后模型面断言修正）**：`dual_projection_after_compaction_keeps_settlement_system_invariants` 中「被压缩掉的旧结算详情不得在模型面复活」的判定**不得**用共享夹具关键字 `SETTLEMENT_OUTPUT_MARKER`（新结算轮 `turn-settle-2` 的详情同样含该关键字，与新轮「模型面保详情」断言自相矛盾）。正确口径：**被压缩掉的旧轮（`turn-settle`）不得在模型面出现**（按 `turn_id != Some("turn-settle")` 判定，或断言模型面 detail 行仅 1 条且属于 `turn-settle-2`），同时保留「压缩后模型面 `turn-settle-2` 详情原文」断言。该修正由 Test Agent 在原验收文件内完成（红相锚定后的用例缺陷修正，不改变契约语义）。
 - 红相：上述测试在未实现前必须**编译通过且断言失败**（先跑出红相退出码收据，由 Lead 锚定提交）。
 
 ## 5. 写域（正交）
@@ -130,3 +131,26 @@ TUI 中「后台结算 / 子智能体 / 队友结算」的**详情**不能在消
 - Rust lint：`npm run rust:lint`（或分册 `npm run rust:lint:tui` 等）
 - 前端（如动桌面端）：`npx vitest run src/stores/runtime/__tests__/subagent-settlement.spec.ts`
 - 收口：`npm run verify`（或按改动面等价门禁）
+
+## 7. 对抗审查整改（2026-12-18，Lead 裁决，第二轮绿相）
+
+审查产物：`.dev-team/review-settlement-display-B.json`（FAIL，1×P0 + 4×P2）、`review-settlement-display-A.json`、`review-settlement-display-L3P.json`。
+
+- **R1（P0，必须修）mailbox 前缀使判定失效**：`inject_mailbox_into_turn_input` 把 `[Inbox Messages]\n- (sender): …\n\n` 拼在模型面 `input.message` 前（`display_message` 仍为展示摘要），结算唤醒轮若该会话有积压信箱消息，`model_text.starts_with(SUBAGENT_SETTLEMENT_HEADER)` 失效 ⇒ `display_text` 丢失 ⇒ 各层 legacy 兜底同时失效 ⇒ 详情以 user 气泡泄漏。**裁决**：结算判定必须对 mailbox 前缀结构鲁棒——先剥离固定格式的 `[Inbox Messages]` 块（首行 `[Inbox Messages]` + 行项，空行 `\n\n` 后为原消息）再判 `starts_with(SUBAGENT_SETTLEMENT_HEADER)`；core `settlement_display_text` 与 storage `ui_system_display_for_user_row` 必须同口径（storage 不依赖 core，注释互相指向）。验收测试必须新增「mailbox 前缀包裹的结算唤醒轮」用例。
+- **R2（P2，修）system 结算行按轮去重失效**：`dedupe_user_messages_by_turn`（`session/history.rs`）只去重 `role == "user"`；UI 时间线的结算行已是 `role = "system"`，同轮重复 `UserMessage` 事件会产生重复 system 摘要行 / 重复 `system-{turn_id}`。**裁决**：去重口径覆盖 system 结算展示行（按 turn_id），保持模型面与 UI 时间线 1:1。
+- **R3（P2，修）TUI 旧日志行静默丢弃**：TUI `hydrate_state_from_session` 对旧日志结算 user 行直接 `continue`，与 storage/桌面的 system 占位通告不一致（重建预算跳过/open-turn 合并回退时该轮消失）。**裁决**：TUI 同样渲染 `MessageRole::System` + `LEGACY_SETTLEMENT_NOTICE_TEXT` 占位通告（常量单一真源，勿复制字面量）。
+- **R4（P2，修）标题/元数据派生读模型面详情**：`build_title`（`session/store.rs`）对 `role == "user"` 取首行，结算轮若成为首个非宿主 user 行会让会话标题变成 `[子智能体结算通知]`。**裁决**：标题派生跳过结算通知行（同 R1 鲁棒判据）；`turn_count` 不变（结算唤醒轮是真实一轮）。
+- **R5（P2，修）验收测试假绿风险**：补测 ① 生产 resume 的日志 fold 重载路径（`AppendMessage` 非空 history + `display_history` 空 → 加载后 `ui_timeline` system 摘要 + `history` 详情）；② mailbox 前缀包裹组合；③ `turn:started` wire `displayText` 断言；④ 同轮重复 UserMessage 去重。由 Test Agent 追加用例（可新增测试函数，不改既有断言）。
+- **R6（残余风险，评估后最小修）**：`sqlite_session_commit.rs` 对「日志 fold 得非空 history」的会话直接 `state.display_history = timeline` 可能缩短 UI 时间线（事件流子集时）；open-turn 合并只写 `history` 不写 `display_history`，活跃 `display_history` 会话看不到新合并轮次。**裁决**：不得缩短已有 UI 时间线；open-turn 合并路径在 `display_history` 非空时同步投影（或按同一 display 覆盖口径重算）。
+- **R7（P1，来自审查 A）`timeline_overrides_display` 复活已 rewind 轮次 + 时间线无界**：用「事件全量重建 timeline」覆盖 `display_history` 不识别同分支 `TurnRewound`（已撤回轮次在 UI 复活，而 `history` 已截断 ⇒ 双投影分叉），且重建 timeline 未按 `DISPLAY_HISTORY_EMERGENCY_LIMIT` 截断（长会话每次装载读放大）。**裁决**：优先改用**基于有界 `state.history` 的行级展示映射**（按 turn_id 从事件取 `display_text` / legacy 签名 → 把对应用户行改写为 system 摘要行），而不是用事件全量 timeline 覆盖；这样天然 bounded、rewind-safe、与 `history` 行数 1:1。若保留事件投影路径，必须按可见节点/血缘裁剪并截断到上限。
+- **R8（P2，来自审查 A）`materialize_turn_display_text` first-wins 与正文 last-wins 不一致**：改为与 `materialize_turn_messages` 同口径（取同 turn 最后一条非空 display_text）。
+- **R9（P2，来自审查 A）前缀启发式误伤真实用户消息**：旧日志/兜底判定收紧为结算详情结构签名（剥 mailbox 后首行 == `SUBAGENT_SETTLEMENT_HEADER` 且含 `请根据结果继续处理或汇总：` 主题行；或等价更严判据），避免真实用户消息恰以 `[子智能体结算通知]` 开头时被静默改写/丢弃；core 与 storage 判据保持同口径。
+- **R10（P2，来自审查 A）`append_failed_turn` 同步失败路径绕过物化**：同步入口失败收口（`session/store.rs::append_failed_turn` ← `turn_persist.rs::persist_failed_sync_turn_trace_with_hooks`，调用方传 `display_message`）在结算唤醒轮会写摘要进 `history`（破坏 C2）且 `display_history` 落成 user 摘要行。**裁决**：该路径同样按事件物化详情（或至少复用同一 display/system 映射与模型面详情取值），保持 C2/C5。
+
+## 8. 整改复审 A2 裁决（2026-12-18，第三轮绿相）
+
+审查产物：`.dev-team/review-settlement-display-A2.json`（FAIL：2×P1 + 3×P2，R1–R11 主路径已闭环）。
+
+- **R13（P1）日志 fold 占位行阻断事件摘要重建**：`session/fold.rs` 在生产 `AppendMessage` 日志 fold 时用 `display_history_materialized_from_stored_history` 先填占位通告，`display_history` 非空 ⇒ `session_needs_history_rebuild` 返回 false ⇒ 启动自愈的 `turn_events` 重建被跳过，新结算会话每次重启固定退化成「旧日志未保存摘要」占位而非 `display_text` 摘要（C3/R5#1 生产语义未闭环）。**裁决**：`session_needs_history_rebuild` / fold 物化必须让「display_history 仅由占位行组成（或 history 含结算行且事件可读）」的会话进入事件重建并允许用 `display_texts_by_turn_from_events` 覆盖为真实摘要；无事件（真旧日志）时占位通告保留。验收测试 `resume_log_fold_reload_keeps_model_detail_and_ui_system_notice` 夹具须补 `turn_events`（带 `display_text`）以断言真实摘要（由 test-agent 更新）。
+- **R14（P1）`strip_mailbox_prefix` 依赖首个 `\n\n` 切分**：信箱消息正文含空行（多段消息）时剥离错位 ⇒ `is_settlement_notification_text` false ⇒ `display_text` 丢失 + legacy 兜底失配 ⇒ 详情以 user 气泡泄漏（B/L3P 的 P0 形态在 mailbox 多行下复活）。**裁决**：改为不依赖内容内空行的鲁棒结构判定（如逐行扫描「整行 == `SUBAGENT_SETTLEMENT_HEADER` 且其后正文块含 `SUBAGENT_SETTLEMENT_BODY_SIGNATURE`」的签名块；core/storage/投影/TUI/桌面/标题共用同一 helper），禁止用不可靠分隔符切分自由文本。验收测试补「信箱消息含空行 + 结算唤醒」用例（test-agent）。
+- **R15（P2，三处，修）**：① `event_projection.rs::sync_display_history_with_open_turns` 未套 `with_virtual_closures`，崩溃残留轮次 history 有合成 assistant 检查点而 display_history 只有 user 行 ⇒ 双投影不 1:1（改为与 `derive_session_projections` 同输入）；② 事件派生 UI 时间线对同轮重复 `UserMessage` 保留首条摘要（`dedupe_user_messages_by_turn`），与 R8 写路径/有界映射的 last-wins 口径分裂（统一 last-wins，1:1 不变）；③ `display_history_materialized_from_stored_history` 未按 `DISPLAY_HISTORY_EMERGENCY_LIMIT` 截断（补截断尾部）。

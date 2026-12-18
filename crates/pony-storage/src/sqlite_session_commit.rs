@@ -635,11 +635,7 @@ impl SqliteSessionBackend {
         }
         let empty_ids: Vec<String> = sessions
             .iter()
-            .filter(|(_, state)| {
-                state.history.is_empty()
-                    || (state.display_history.is_empty()
-                        && state.history.iter().any(pony_protocol::session_types::TurnHistoryMessage::is_compaction_checkpoint))
-            })
+            .filter(|(_, state)| crate::projection_timeline::session_needs_history_rebuild(state))
             .map(|(session_id, _)| session_id.clone())
             .collect();
         if empty_ids.is_empty() {
@@ -703,6 +699,8 @@ impl SqliteSessionBackend {
                 continue;
             }
             let raw_events = crate::session::repair::with_virtual_closures(&raw_events);
+            let display_texts =
+                crate::projection_timeline::display_texts_by_turn_from_events(&raw_events);
             let history = if has_lineage {
                 // 空 branch_id 是旧形态（无分支概念）⇒ 归入活动血缘。
                 let events: Vec<(u64, String, pony_protocol::turn_event::TurnEvent)> = raw_events
@@ -742,9 +740,9 @@ impl SqliteSessionBackend {
             let (history, timeline, replace_gen) = history;
             if history.is_empty() { continue; }
             if let Some(state) = sessions.get_mut(session_id.as_str()) {
-                if state.history.is_empty() { state.history = history; }
-                state.replace_generation = replace_gen;
-                if replace_gen > 0 { state.display_history = timeline; }
+                crate::projection_timeline::apply_rebuilt_history_and_timeline(
+                    state, history, timeline, replace_gen, &display_texts,
+                );
                 rebuilt += 1;
             }
         }

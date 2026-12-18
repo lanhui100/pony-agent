@@ -1468,6 +1468,86 @@ fn push_trace_tool_messages(
     }
 }
 
+/// 历史会话单条 `ui_timeline` 行 → `TuiState.messages`（C3/C7：结算展示行只以 System
+/// 摘要/占位通告呈现；旧日志 user 行不静默丢弃且绝不当气泡，详情零泄漏）。
+fn push_history_timeline_row(
+    state: &mut TuiState,
+    hist: &pony_agent_core::agent::session::TurnHistoryMessage,
+    trace_map: &std::collections::HashMap<
+        String,
+        &pony_agent_core::agent::session::TurnTraceRecord,
+    >,
+) {
+        if hist.is_compaction_checkpoint() {
+            state.messages.push(ChatMessage {
+                role: MessageRole::System,
+                content: "── 会话已压缩（以上历史已折叠为摘要供模型继续） ──".to_string(),
+                timestamp_ms: now_epoch_ms(),
+            });
+            return;
+        }
+        match hist.role.as_str() {
+            "user" => {
+                // C7 fail-soft：旧日志把结算详情存成 user 行（可能带 mailbox 前缀）时，历史回放
+                // 不得把它当气泡呈现；与存储/桌面同口径渲染 system 占位通告（常量单一真源）。
+                if pony_agent_core::agent::orchestration::is_settlement_notification_text(
+                    &hist.content,
+                ) {
+                    state.messages.push(ChatMessage {
+                        role: MessageRole::System,
+                        content:
+                            pony_agent_core::agent::orchestration::LEGACY_SETTLEMENT_NOTICE_TEXT
+                                .to_string(),
+                        timestamp_ms: now_epoch_ms(),
+                    });
+                    return;
+                }
+                // wave-tui-session-resilience C2：历史回放与流式共用同一纯函数清洗，
+                // 阻断已持久化的 DSML 原文再次进入 provider 上下文。
+                let (content, _) = sanitize_model_protocol_text(&hist.content);
+                state.messages.push(ChatMessage {
+                    role: MessageRole::User,
+                    content,
+                    timestamp_ms: now_epoch_ms(),
+                });
+            }
+            "system" => {
+                // C3/C5：结算唤醒轮（展示摘要 system 行）还原为 System 消息，视觉与实时一致。
+                let (content, _) = sanitize_model_protocol_text(&hist.content);
+                if content.trim().is_empty() {
+                    return;
+                }
+                state.messages.push(ChatMessage {
+                    role: MessageRole::System,
+                    content,
+                    timestamp_ms: now_epoch_ms(),
+                });
+            }
+            "assistant" => {
+                // 如果该轮包含工具调用，先将该轮的工具执行结果反显在 Assistant 之前
+                if let Some(trace) = hist.turn_id.as_ref().and_then(|id| trace_map.get(id)) {
+                    push_trace_tool_messages(state, trace);
+                }
+
+                // wave-tui-session-resilience C2：assistant 历史同样经 S1 清洗。
+                //
+                // L2（dsh 对齐）：合成中断记录（取消/失败轮）的落库文本是**模型上下文载体**
+                // （已渲染正文 + 过程清单），不是给人看的正文——跳过它，只由末尾的单行状态
+                // 承载展示；步骤明细已由上方 trace 工具行逐条渲染。
+                if interrupted_record_status_line(&hist.content, hist.kind).is_some() {
+                    return;
+                }
+                let (content, _) = sanitize_model_protocol_text(&hist.content);
+                state.messages.push(ChatMessage {
+                    role: MessageRole::Assistant,
+                    content,
+                    timestamp_ms: now_epoch_ms(),
+                });
+            }
+            _ => {}
+        }
+}
+
 pub(crate) fn hydrate_state_from_session(
     state: &mut TuiState,
     control_plane: &pony_agent_core::agent::control_plane::HostControlPlane,
@@ -1510,48 +1590,7 @@ pub(crate) fn hydrate_state_from_session(
     }
 
     for hist in session_snapshot.ui_timeline() {
-        if hist.is_compaction_checkpoint() {
-            state.messages.push(ChatMessage {
-                role: MessageRole::System,
-                content: "── 会话已压缩（以上历史已折叠为摘要供模型继续） ──".to_string(),
-                timestamp_ms: now_epoch_ms(),
-            });
-            continue;
-        }
-        match hist.role.as_str() {
-            "user" => {
-                // wave-tui-session-resilience C2：历史回放与流式共用同一纯函数清洗，
-                // 阻断已持久化的 DSML 原文再次进入 provider 上下文。
-                let (content, _) = sanitize_model_protocol_text(&hist.content);
-                state.messages.push(ChatMessage {
-                    role: MessageRole::User,
-                    content,
-                    timestamp_ms: now_epoch_ms(),
-                });
-            }
-            "assistant" => {
-                // 如果该轮包含工具调用，先将该轮的工具执行结果反显在 Assistant 之前
-                if let Some(trace) = hist.turn_id.as_ref().and_then(|id| trace_map.get(id)) {
-                    push_trace_tool_messages(state, trace);
-                }
-
-                // wave-tui-session-resilience C2：assistant 历史同样经 S1 清洗。
-                //
-                // L2（dsh 对齐）：合成中断记录（取消/失败轮）的落库文本是**模型上下文载体**
-                // （已渲染正文 + 过程清单），不是给人看的正文——跳过它，只由末尾的单行状态
-                // 承载展示；步骤明细已由上方 trace 工具行逐条渲染。
-                if interrupted_record_status_line(&hist.content, hist.kind).is_some() {
-                    continue;
-                }
-                let (content, _) = sanitize_model_protocol_text(&hist.content);
-                state.messages.push(ChatMessage {
-                    role: MessageRole::Assistant,
-                    content,
-                    timestamp_ms: now_epoch_ms(),
-                });
-            }
-            _ => {}
-        }
+        push_history_timeline_row(state, hist, &trace_map);
     }
 
     // L2（dsh 对齐）：中断轮只留**一行状态**（"上一轮已停止/中断"），不再把检查点原文
@@ -1586,11 +1625,35 @@ pub(crate) fn hydrate_state_from_session(
         for entry in runtime_view.message_state.messages {
             match entry.role.as_str() {
                 "user" => {
+                    if pony_agent_core::agent::orchestration::is_settlement_notification_text(
+                        &entry.content,
+                    ) {
+                        state.messages.push(ChatMessage {
+                            role: MessageRole::System,
+                            content:
+                                pony_agent_core::agent::orchestration::LEGACY_SETTLEMENT_NOTICE_TEXT
+                                    .to_string(),
+                            timestamp_ms: now_epoch_ms(),
+                        });
+                        continue;
+                    }
                     // wave-3 L3-B：message_state fallback 与 session.history 回放同口径清洗。
                     let (content, _) =
                         sanitize_model_protocol_text(&entry.content);
                     state.messages.push(ChatMessage {
                         role: MessageRole::User,
+                        content,
+                        timestamp_ms: now_epoch_ms(),
+                    });
+                }
+                "system" => {
+                    let (content, _) =
+                        sanitize_model_protocol_text(&entry.content);
+                    if content.trim().is_empty() {
+                        continue;
+                    }
+                    state.messages.push(ChatMessage {
+                        role: MessageRole::System,
                         content,
                         timestamp_ms: now_epoch_ms(),
                     });

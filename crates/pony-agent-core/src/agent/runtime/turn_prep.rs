@@ -644,6 +644,7 @@ impl AgentRuntime {
             None,
             session_id,
             u32::try_from(completed_hops).ok(),
+            None,
         );
     }
 

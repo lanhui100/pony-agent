@@ -1,0 +1,53 @@
+{
+  "verdict": "FAIL",
+  "audited_scopes": [
+    "crates/pony-protocol/src",
+    "crates/pony-agent-core/src",
+    "crates/pony-storage/src",
+    "crates/pony-tui/src",
+    "crates/pony-agent-core/tests/settlement_display_leak_acceptance.rs"
+  ],
+  "findings": [
+    {
+      "file": "crates/pony-agent-core/src/agent/runtime/turn_events.rs",
+      "line": 18,
+      "rule": "LEAK",
+      "severity": "P0",
+      "summary": "mailbox 注入前缀会使结算唤醒轮丢失 display_text，存储投影随即回落为 role=user + 详情全文，TUI/桌面把结算详情当 User 气泡渲染（违反 C1/C3/C5/C7）",
+      "evidence": "`inject_mailbox_into_turn_input`（crates/pony-agent-core/src/agent/control_plane/agent_state_commands.rs:433-445）在 `start_turn_stream`/`start_turn_stream_checked`（control_plane/mod.rs:1646,1673）进入 prepare_turn 前把 `[Inbox Messages]` 前缀拼到 `input.message`（保留 display_message 为展示摘要）。`settlement_display_text`（turn_events.rs:12-21）只认 `model_text.starts_with(SUBAGENT_SETTLEMENT_HEADER)`，加前缀后返回 None；`build_user_message_event` 落 `display_text: None`（turn_flow.rs:1158-1178）。随后 UI 时间线投影 `ui_system_display_for_event`/`ui_system_display_for_user_row`（crates/pony-storage/src/projection_timeline.rs:28-41,45-75）因 display_text=None 且 `text.trim_start().starts_with(LEGACY_SETTLEMENT_DETAIL_PREFIX)` 为假，保留 role=\"user\" 与完整详情；TUI hydrate 的 user 跳过判据（crates/pony-tui/src/tui/runtime_bridge/session_ops.rs:1524-1528 及 message_state fallback:1610-1618）与桌面 `project_message_state` 的 legacy 判据（crates/pony-agent-core/src/agent/control_plane/message_projection.rs:53-59 调同一 helper）同样 starts_with 失败，详情（`[子智能体结算通知]`、`输出摘要`、子任务 ID）进入 TUI User 气泡与桌面 user 消息。验收测试全程无 mailbox 非空组合（grep 验收文件无 `[Inbox Messages]`/mailbox）。"
+    },
+    {
+      "file": "crates/pony-storage/src/session/history.rs",
+      "line": 76,
+      "rule": "CORRECTNESS",
+      "severity": "P2",
+      "summary": "结算行转为 role=system 后按 turn_id 去重失效：同轮重复 UserMessage 事件在 UI 时间线产生重复 system 摘要行，桌面投影产生重复 messageId",
+      "evidence": "`dedupe_user_messages_by_turn`（history.rs:73-87）只对 `message.role == \"user\"` 去重；`UiTimelineProjectionState::apply` 把带 display_text 的 UserMessage 行改写为 role=\"system\"（crates/pony-storage/src/projection_timeline.rs:162-187），而 `display_history_from_turn_events` 仍调用该去重（projection_timeline.rs:198-205）。B222 已记录的真实场景「同一 turn 两条 user/message」（history.rs:59-64）在模型面仍合并为 1 条详情，但 UI 时间线保留 2 条 system 摘要；`project_message_state` 两条都会生成 `message_id=system-{turn_id}`（message_projection.rs:61-79），造成前端重复键。"
+    },
+    {
+      "file": "crates/pony-tui/src/tui/runtime_bridge/session_ops.rs",
+      "line": 1523,
+      "rule": "CONTRACT_BREAK",
+      "severity": "P2",
+      "summary": "TUI 对旧日志/回退 user 结算行静默丢弃，未呈现 Protocol Agent 固化的 system 占位通告，与存储/桌面 C7 形态不一致",
+      "evidence": "C7 固化形态为 `LEGACY_SETTLEMENT_NOTICE_TEXT`（crates/pony-storage/src/projection_timeline.rs:25-41；store_compaction.rs:218-221、session/turn_commit.rs:378-436、message_projection.rs:53-78 均转 system 占位）。TUI `hydrate_state_from_session` 的 user 分支（session_ops.rs:1523-1531）直接 `continue` 丢弃该行。当 display_history 为空且 rebuild 因预算跳过（sqlite_session_commit.rs:645-690）或仅 open-turn 合并回退到 history（sqlite_session.rs:2725,2747；session/event_projection.rs:380-398 只写 state.history 不写 display_history）时，该结算轮在 TUI 完全消失，而桌面显示占位通告，C3/C7 体验分叉。"
+    },
+    {
+      "file": "crates/pony-storage/src/session/store.rs",
+      "line": 4819,
+      "rule": "LEAK",
+      "severity": "P2",
+      "summary": "模型面 history 按 C2 以 role=user 保存结算详情，标题/轮次派生仍按 role=user 读正文，残留详情进入会话标题/计数的路径",
+      "evidence": "`build_title`（store.rs:4819-4824）对 role==\"user\" 且非宿主续轮的 history 行取首行作为标题，`refresh_session_metadata` 的 turn_count（store.rs:3970-3974）同口径；C2 下结算唤醒轮 user_entry 内容为事件详情（session/turn_commit.rs:385-427，role=user），若该行成为首个非宿主 user 行（历史裁剪/仅唤醒轮/宿主组合正文后），会话列表标题可为 `[子智能体结算通知]`，与契约 P3「title 不受影响」的结论不符（该结论假设结算行在 history 中为 system，但双投影实现刻意保持 history 为 user+详情）。本次 diff 未在标题派生处加结算前缀判定。"
+    },
+    {
+      "file": "crates/pony-agent-core/tests/settlement_display_leak_acceptance.rs",
+      "line": 224,
+      "rule": "NFR_VIOLATION",
+      "severity": "P2",
+      "summary": "验收测试绕开生产 resume 的日志 fold 路径且未覆盖 mailbox 前缀；TurnStreamEvent.displayText 未断言",
+      "evidence": "`seed_sqlite_session`（settlement_display_leak_acceptance.rs:224-237；TUI 同形 crates/pony-tui/src/tui/tests/settlement_history_display.rs:199-210）只调 `persist_events`（仅写 turn_events，不写 AppendMessage 会话日志），装载总是命中 `state.history.is_empty()` 分支，未覆盖生产重载的「日志 fold 得到非空 history + display_history 为空 → 新增 sqlite_session_commit.rs:638-651 第二触发条件与 :752-758 timeline_overrides_display 覆盖」；runtime 用例（:843-918）只读同一 control_plane 内存 runtime_view，未做落盘重载。`RecordingSink` 捕获了 turn:started 的 TurnStreamEvent（:993-1025）但断言仅检查持久化 TurnEvent，未验证 wire `displayText`（crates/pony-protocol/src/turn_stream_types.rs:85-89）；畸形用例未覆盖 `[Inbox Messages]` 前缀包裹的结算文本（即 F1 泄漏路径）。测试未证明红相到绿相覆盖了这两条生产主路径，存在『只测事件重建 happy path』的假绿风险。"
+    }
+  ],
+  "notes": "已核对 C1–C7：C4 协议 additive（TurnEvent::UserMessage.display_text / TurnStreamEvent.display_text，serde default + skip_serializing_if=none，TurnStreamEvent camelCase）与旧日志反序列化 fail-soft 正确；C2 模型面保留详情；C6 普通轮/Ask/审批/goal 续轮的 display_text 门控（settlement_display_text 双条件 + 仅结算 header）对无 mailbox 路径成立，/skill: 与附件轮 message 不以结算 header 开头故不写入；C5 双投影与压缩重建、legacy notice、桌面 system 投影在事件与日志重建路径基本闭合；hydrate 对 system 行与空白内容的守卫正确；测试沙箱隔离（DataDirGuard+TempDb/TempSandbox、内存 GraphRunStore）未发现触碰真实用户数据或 panic/unwrap 风险。阻断问题为 F1：mailbox 前缀使 display_text 丢失且前后端 legacy 侦测都用 starts_with，导致结算详情真实泄漏为 User 气泡，需在 turn_events 的判定（例如按 display_message 语义/显式标记，或对包裹文本更稳健判定）以及投影/TUI/桌面 legacy 侦测处一并收口，并补 mailbox 组合与日志 fold 重载用例。另附残余风险提示（非 finding）：sqlite_session_commit.rs:755-759 对日志 fold 得到非空 history 的会话直接 `state.display_history = timeline`（事件流为子集时会缩短 UI 时间线）且无条件重置 replace_generation；增量加载路径的 open-turn 合并只写 history 不写 display_history，导致活跃 display_history 会话看不到新合并轮次。"
+}

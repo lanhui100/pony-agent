@@ -215,7 +215,10 @@ fn merge_compaction_into_display_history(
         return None;
     }
     let mut timeline = if previous_display.is_empty() {
-        previous_history.to_vec()
+        previous_history
+            .iter()
+            .map(crate::projection_timeline::ui_display_row_from_stored_history)
+            .collect()
     } else {
         previous_display.to_vec()
     };

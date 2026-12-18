@@ -7,12 +7,29 @@
 
 use super::*;
 
+/// 结算唤醒轮的展示摘要判定（C6：只认「模型面文本是结算通知、展示文案与之不同
+/// 且非空白」——`/skill:` 手势、桌面附件轮、goal 续轮等一律不写 `display_text`）。
+fn settlement_display_text(user_message: &str, display_message: &str) -> Option<String> {
+    // R14：判定不依赖 mailbox 分隔符/空行切分——逐行扫描结构签名块（与 storage 共用
+    // `settlement_notification_block`）；模型面原文不改写（C2）。
+    let summary = display_message.trim();
+    if summary.is_empty() {
+        return None;
+    }
+    let block = crate::agent::orchestration::settlement_notification_block(user_message)?;
+    if summary == block {
+        return None;
+    }
+    Some(summary.to_string())
+}
+
 /// 流式入口的 `turn:started`（`start_turn_stream_with_control_and_facts` 的发射点）。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_stream_turn_started<S: TurnEventSink>(
     sink: &S,
     turn_id: String,
     user_message: String,
+    display_message: &str,
     provider_meta: &ProviderEventMeta,
     build_context_observation: BuildContextObservation,
     start_trace_steps: Vec<TurnTraceStep>,
@@ -23,7 +40,8 @@ pub(super) fn emit_stream_turn_started<S: TurnEventSink>(
         provider_meta,
         &build_context_observation,
     );
-    emit_stream_event(
+    let display_text = settlement_display_text(&user_message, display_message);
+    crate::agent::turn_flow::emit_stream_event_with_step(
         sink,
         "turn:started",
         turn_id,
@@ -50,6 +68,8 @@ pub(super) fn emit_stream_turn_started<S: TurnEventSink>(
         None,
         None,
         session_id,
+        None,
+        display_text,
     );
 }
 
@@ -58,12 +78,14 @@ pub(super) fn emit_stream_turn_started<S: TurnEventSink>(
 pub(super) fn emit_sync_turn_started(
     turn_id: String,
     user_message: String,
+    display_message: &str,
     provider_meta: &ProviderEventMeta,
     build_context_observation: BuildContextObservation,
     session_id: Option<String>,
 ) {
     let sync_sink = crate::agent::turn_flow::NoopTurnEventSink;
-    emit_stream_event(
+    let display_text = settlement_display_text(&user_message, display_message);
+    crate::agent::turn_flow::emit_stream_event_with_step(
         &sync_sink,
         "turn:started",
         turn_id,
@@ -90,6 +112,8 @@ pub(super) fn emit_sync_turn_started(
         None,
         None,
         session_id,
+        None,
+        display_text,
     );
 }
 

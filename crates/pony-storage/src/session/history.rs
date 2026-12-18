@@ -21,7 +21,7 @@
 //! `projection::fold_all_with_branches`（既有唯一判据：血缘链 + `checkpoint/checkout` 重放），
 //! 本模块只提供「事件流 → 消息历史」这一层的入口，不复制第二套血缘逻辑。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::projection::{fold_all_with_branches, HistoryProjectionState, Projection};
 use crate::session::{HistoryBranch, HistoryMessageKind, TurnHistoryMessage};
@@ -60,28 +60,33 @@ pub fn close_out_assistant_contents(
     }
 }
 
-/// B222：重建按 `turn_id` 幂等 —— 同一轮**重复的 user 行**只保留第一条。
+/// B222 / R15②：重建按 `turn_id` 幂等 —— 同一轮**重复的 user 槽行**只保留一条。
 ///
 /// 现场：写路径对同一 turn 二次 push（`session/store.rs:748` 一带）+ 事件层同一 turn 的两条
 /// `user/message`，重建后界面与请求携带里出现「同一句话问两遍」，模型据此重复作答。
 /// 口径（严格最小）：
-/// - 只作用于 `role == "user"`：assistant 行是模型真实产出，不参与去重（去重不得连带吞掉回复）；
+/// - 作用于 user 槽：`role == "user"` 与 UI 时间线的结算展示行 `role == "system"`
+///   （同一 `UserMessage` 事件在双投影下的两种身份，R2）；assistant 行是模型真实产出，不参与去重；
 /// - 判据**只认轮次身份**（`turn_id`），不按内容：不同轮次即使文本相同也各留一条
 ///   （按内容去重会把用户重复提问误合并）；
 /// - `turn_id` 缺失（旧事件/摘要行）⇒ 无轮次身份可判，一律保留；
-/// - 保留**第一条**（与写路径「幂等重放 = 不覆盖首次写入」同口径）。
+/// - **R15② last-wins**：重复槽以同轮最后一条事件内容覆盖、槽位仍为首现位置（与 R8 写路径 /
+///   `materialize_turn_messages` 正文 last-wins 口径统一；1:1 行数不变）。
 pub(crate) fn dedupe_user_messages_by_turn(messages: Vec<TurnHistoryMessage>) -> Vec<TurnHistoryMessage> {
-    let mut seen_turn_ids: HashSet<String> = HashSet::new();
+    let mut slot_index_by_turn: HashMap<String, usize> = HashMap::new();
     let mut kept: Vec<TurnHistoryMessage> = Vec::with_capacity(messages.len());
     for message in messages {
-        let duplicate_user = message.role == "user"
-            && message
-                .turn_id
-                .as_deref()
-                .is_some_and(|turn_id| !seen_turn_ids.insert(turn_id.to_string()));
-        if !duplicate_user {
-            kept.push(message);
+        let is_turn_slot = message.role == "user" || message.role == "system";
+        if is_turn_slot {
+            if let Some(turn_id) = message.turn_id.as_deref() {
+                if let Some(&idx) = slot_index_by_turn.get(turn_id) {
+                    kept[idx] = message;
+                    continue;
+                }
+                slot_index_by_turn.insert(turn_id.to_string(), kept.len());
+            }
         }
+        kept.push(message);
     }
     kept
 }

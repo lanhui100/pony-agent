@@ -1771,3 +1771,25 @@ note: >-
   （`task_center_key_action_routes_only_tab_and_bare_up_down` 键位路由矩阵）、`task_center_panel_tests.rs`
   （页签环绕与滚动归零）、`drawer_history_and_glyph_tests.rs` 与 `shortcuts_help_tests.rs`（文案防回流断言）。
   提交信息须带 [decl-change-approved]。
+
+  【归属登记（2026-12-18）｜TUI 后台结算/子智能体/队友结算详情不得进入消息流或历史加载（ADR：.agents/notes/implemented/bug-fix/2026-12-18-tui-settlement-display-text-and-ui-timeline.md）】
+  一行结论：四维归属不变，metrics / logs 结构性 N-A —— 本次新增 additive wire 字段
+  `TurnStreamEvent.displayText`（Rust `display_text`，`#[serde(default, skip_serializing_if = "Option::is_none")]`）
+  承载面向用户的短摘要，并让 TUI/桌面历史渲染把结算唤醒轮的详情收敛为 system 摘要行（详情只留模型面，
+  不进消息流/历史）；纯展示与投影语义，无新增网络出口、无新增后台任务、无新增 LLM 调用通道、
+  无新增环境变量或依赖、不新增遥测收口点。
+  (1) 变更面：`crates/pony-protocol/src/turn_stream_types.rs`（additive 字段定义）、`src/types/runtime.ts`
+  （TS 镜像 `displayText?: string`）、`docs/contracts/ts-contract.snapshot.json`（契约快照重新生成），
+  以及 `crates/pony-agent-core`、`crates/pony-storage`、`crates/pony-tui` 的结算展示摘要投影与
+  历史渲染（role=system 摘要行语义）；不改遥测出口、不上新增 trace 属性或 issue 字段。
+  (2) 无新增取证面：不新增日志事件名、不新增 span / metric / enforcement_point；
+  `displayText` 仅用于 UI 展示，不写入 trace 属性、不落库为独立遥测字段。
+  (3) 四维归属不变：tracing / issues 仍 applicable（落点不变 `crates/pony-observability/src/otel/mod.rs`、
+  `crates/pony-observability/src/ponysentry/client.rs`）；metrics / logs 维持结构性 N-A（桌面/TUI 无常驻
+  监听地址、无 `/metrics`，Prometheus pull 模型不成立；日志仍为容器外本地取证面、不上送 Loki）。
+  不新增 applicable 判定、不新增 enforcement_point。
+  (4) 行为门落在测试层：`crates/pony-agent-core/tests/runtime_suite/ts_contract_snapshot.rs`（夹具填
+  `Some` 使 `displayText` 进入契约快照）、`docs/contracts/ts-contract.snapshot.json` + `npm run contract:check`、
+  `crates/pony-agent-core/tests/settlement_display_leak_acceptance.rs` 与
+  `crates/pony-tui/src/tui/tests/settlement_history_display.rs`。
+  提交信息须带 [decl-change-approved]。

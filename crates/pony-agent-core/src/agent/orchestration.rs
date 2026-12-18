@@ -2946,7 +2946,8 @@ pub use settlement::{
     has_pending_settlements_for_session, record_subagent_settlement,
     register_settlement_signal_listener, settlement_notices_need_lead_wakeup,
     SettlementActorKind, SettlementSignalListener, SubagentSettlementNotice,
-    SUBAGENT_SETTLEMENT_HEADER,
+    is_settlement_notification_text, settlement_notification_block,
+    LEGACY_SETTLEMENT_NOTICE_TEXT, SUBAGENT_SETTLEMENT_BODY_SIGNATURE, SUBAGENT_SETTLEMENT_HEADER,
 };
 use settlement::{
     classify_subagent_stop_reason, format_panic_error, record_teammate_settlement,
