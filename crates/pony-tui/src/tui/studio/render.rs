@@ -651,15 +651,12 @@ fn render_studio_composer(
         return;
     }
 
-    let cursor_byte = display
-        .char_indices()
-        .nth(cursor_char)
-        .map_or(display.len(), |(b, _)| b);
+    let chars: Vec<char> = display.chars().collect();
     let cursor_row = wrapped_ranges
         .iter()
         .enumerate()
         .find_map(|(idx, &(b_start, b_end))| {
-            (cursor_byte >= b_start && cursor_byte <= b_end).then_some(idx)
+            (cursor_char >= b_start && cursor_char <= b_end).then_some(idx)
         })
         .unwrap_or_else(|| wrapped_ranges.len().saturating_sub(1));
     let max_start = wrapped_ranges.len().saturating_sub(inner_h);
@@ -674,13 +671,16 @@ fn render_studio_composer(
         .iter()
         .enumerate()
         .map(|(idx, &(b_start, b_end))| {
-            let line_text = display.get(b_start..b_end).unwrap_or("");
+            let line_text: String = chars
+                .get(b_start..b_end)
+                .map(|slice| slice.iter().collect())
+                .unwrap_or_default();
             let prefix = if start + idx == 0 { " › " } else { "   " };
             let mut spans = vec![Span::styled(
                 prefix,
                 Style::default().fg(theme::INK).bg(theme::SURFACE),
             )];
-            spans.extend(style_composer_line_with_mentions(line_text));
+            spans.extend(style_composer_line_with_mentions(&line_text));
             Line::from(spans)
         })
         .collect();
@@ -692,8 +692,8 @@ fn render_studio_composer(
     let rel_row = cursor_row.saturating_sub(start).min(visible.len().saturating_sub(1));
     let col_w = visible
         .get(rel_row)
-        .and_then(|&(a, b)| display.get(a..cursor_byte.clamp(a, b)))
-        .map_or(0, str_width);
+        .and_then(|&(a, b)| chars.get(a..cursor_char.clamp(a, b)))
+        .map_or(0, |slice| str_width(&slice.iter().collect::<String>()));
     let cx = area
         .x
         .saturating_add(3)

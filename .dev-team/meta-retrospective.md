@@ -1,31 +1,30 @@
-# 元复盘 · 单二进制 pony 收敛与 ponycli 兼容壳有序退役（refactor/single-binary-pony）
+# 元复盘 · TUI 工坊模式（Studio）输入框无法正常输入信息（tui-studio-composer-input）
 
 ## 1. 通信拓扑与信噪比（Topology & Noise）
 
-- 拓扑：Phase 0 三视角参谋（产品/架构/风险）+ Explorer 侦察 → 蓝图 `docs/architecture/system-design.md` 重写与 P1–P5 backlog 拆分；每波按 dev-team 派生独立 Test/Executor，P4（C 级）加 3 路 L3 + L3-P、Phase 1 2 路方案对抗审查，P5（B 级）2 路 L3 + 2 路修复复验；收口由 Lead Join Barrier 独立复跑门禁并落 `review-join-p*.json`。子代理 prompt 均带契约矩阵、写域、基线命令与禁止 git 写操作的边界；实现/测试/收据分别落盘 `.dev-team/wave-p*-*`，状态锚点 `.dev-team/state.json`。
-- 信噪比：多数子代理首轮读契约与冻结测试后直接落盘，无需寒暄；Lead 只对裁决点做定点复读（role/命令/断言）。真实噪声来自会话中断/上下文压缩与并发会话：`git` 状态一度显示 80+ 改动、测试日志被截断，需要以 `state.json`、收据、`git status/diff` 交叉复原进度（P5 impl 已完成但 executor 收据缺失，由 Lead 复跑重建并标注来源）。恢复原则「以工作区与工具结果为准」有效。
-- 重复劳动：因会话重置与中断，`nextest`/门禁在 P4、P5 各多跑 1–2 次（每次均有真实新增修复或收口复验目的，非空跑）；同一门禁复跑前先查日志尾部避免误判；不再重复读取长历史文档。
+- 拓扑：Lead 只读侦察（初始根因定位）→ Protocol Agent 冻结契约矩阵（`.dev-team/contract-matrix-studio-composer-input.md`）与 NFR 基准 → 独立 Test Agent 写红相验收测试（7 用例，黑盒 TestBackend）→ Lead 锚定红相提交 c1ffcc9a → Executor 在 `crates/pony-tui/src/tui/studio/render.rs` 的 `render_studio_composer` 做最小修复 → Lead Join Barrier 复跑全量测试/体积/clippy → 独立 L3 subagent 复核 → 收口。
+- 信噪比：子代理交付均为可直接核验的文件与摘要（路径 + 退出码 + 通过数），无寒暄；Lead 对关键断言做过定点复核（`render_text.rs:345` 的字符索引注释、红相日志的失败摘要）。过程中一度出现 Test Agent 按契约重写测试（5→7 用例）与 Executor 修复并发，导致红相日志被覆盖，由 Lead 用修复前源码临时复跑重新取得 1 passed/6 failed (exit 101) 的物理红相并恢复修复版。
+- 重复劳动：因为共享工作区同时存在另一会话的未提交改动（`event_loop/host_events.rs`、`render/metrics.rs`、`studio/model.rs`），所有 git 暂存均按 hunk 拆分，只提交本方 3 个文件；未发生跨会话串改。全量 `cargo test -p pony-tui` 复跑 2 次（均为门禁确认目的）。
 
 ## 2. 门禁穿透与误杀率（Gate Penetration / False Negatives & Positives）
 
-- **真实拦下缺陷（正收益）**：① P4 首轮 L3a 抓到回验失败回滚错误被 `let _ =` 吞掉 + 最后备份可能被 45 分钟清理删掉的 BLOCKING，促成 `.recover-manual-<pid>` 保留与目标缺失不删备份；② P4 L3c 抓到 L2-AT 套件未接 `verify`、蓝图仍写 helper、env 扫描缺 `.ps1`，促成 `package.json`/`ponygo-governance.yml` 双接线与 `SCAN_EXTS` 补 `.ps1`；③ P5 首轮 L3 抓到 `build-install.sh` 默认 manifest 指向无 bin 的 `pony-agent-core`，以及扫描器豁免按整行 `contains` 匹配导致「豁免行夹带活跃 ponycli」漏洞，复验确认修复后残余命中会报错；④ 红相锚定（P1/P2/P3/P4/P5 各自 `test(wave-N-...)` 提交）防止测试被回滚误删，且冻结测试让实现缺口按预期变红。
-- **误杀/无效告警**：① P4 审查员把跨波共享实现误判为「必须 Windows 实机才可验收」，按「跨平台共享核心 + Linux 单测 + PR `verify-win` 两步」裁决并接受为已知限制；② P5 审查员把 P5 的注释/名迁移（provider/storage/tools/bootstrap）误标为夹带，经 `git diff` 核实为 P5 改动，仅并发会话的 `plugin_host/loader.rs` 与 bug-fix ADR 排除；③ 部分 ADVISORY 属文风/理论极端场景（scanner 自豁免、历史 observability 文案），登记接受而不空耗；④ `dev-meta-lint`/`dev-review-lint`/`adr:check` 均通过，`docs/observability.yaml` 历史记录不改避免触发额外治理审批。
-- **门禁穿透风险（已登记）**：真实 GitHub Actions（`pr-review.yml` 改名与受信 base 改构建 `pony-tui --bin pony`、governance 新 selftest 接线）未在远端实跑；Windows PowerShell 实机与 `#[cfg(windows)]` 分支只靠 Linux 逻辑单测+静态断言+YAML 解析，PR 打开后由 CI 复核；`nextest` 等本地结果依赖 dev 容器工具链（rustc 1.91）。
+- 红相真实拦截：7 用例在修复前 1 passed / 6 failed（exit 101），CJK 输入不可见、混排截断、软折行只显 3 行、光标列断言失败；修复后 7 passed / 0 failed（exit 0）——红→绿可归因。
+- 独立 L3 审查 PASS + 2 条 ADVISORY（state 账本在提交时未更新、测试文件为 Test Agent 重写后随修复提交）；方案对抗审查 PASS + 4 条 ADVISORY（契约 80x24 示例低于 STUDIO_MIN_WIDTH=100、C2(b) 宽度与算术示例偏差、NFR 文本同；实际测试已用 120x32 修正）。
+- 未误杀：修复面仅 `render_studio_composer` 18 行（9 insertions/9 deletions），未改 `layout_input` 语义；全量 `cargo test -p pony-tui` 全绿（509 lib + 529 integration + 其余套件，0 failed），`check-file-size` 0 new violation，clippy-baseline PASS（2937/2945，0 new）。
 
 ## 3. 分工契约与隔离有效性（Contract Isolation）
 
-- 写域正交：P4 的 Test Agent / L2-AT / Executor 写域互不重叠（仅 Lead 在 updater.rs 落三个契约空桩签名后交 Executor 实现，并在 `updater.rs` 中不再由 Lead 改业务逻辑）；P5 实现与测试分离（Test Agent 冻结扫描器/Rust 验收，Executor 迁移，Lead 只做裁决修复与收口文档）。Lead 的文档写权限用于 README、ADR、蓝图、契约矩阵与 state，并在 P5 修复轮中做扫描器/文档小补丁，未越界写业务逻辑（>50 行）。
-- 并发隔离事故与恢复：P4 期间子代理误执行 `git checkout main` 并把红相测试提交到本地 `main`；通过 reflog 发现后 cherry-pick 回特性分支并将本地 `main` 复位到 `origin/main`，未推送错误提交；此后在子代理 prompt 明确「禁止 git checkout/reset/commit/push」。P5 期间另一会话在共享工作区修改 `plugin_host/loader.rs` 与 bug-fix ADR：通过 mtime/`git diff` 识别并阶段性排除（`git add -- . ':(exclude)…'`），未污染 P1–P5 提交；该残留仍留工作区，已在 NFR 报告与 state 记录。
-- 证据完整性：各波绿/红相、契约、审查、NFR 报告、backlog resolve 与 state 同步更新；P5 executor 收据因会话中断由 Lead 重建并诚实标注「实现由 Executor 落盘、Lead 逐条实测」，未伪装成 Executor 自签。
+- 写域正交：Protocol Agent 仅 `.dev-team/contract-matrix-studio-composer-input.md` + `.dev-team/nfr-baseline-studio-composer-input.json`；Test Agent 仅 `crates/pony-tui/tests/studio_composer_input_contract.rs` + `.dev-team/red-phase-studio-composer-input.log`；Executor 仅 `crates/pony-tui/src/tui/studio/render.rs`。Lead 只写 `.dev-team/` 规划产物与提交（唯一 git 写主）。
+- 共享工作区隔离：另一并发会话正在改 `studio/model.rs` 等 4 个文件（未提交）。Lead 用 `git diff` 的 hunk 头区分归属，用 `git apply --cached` 仅暂存本方 `render_studio_composer` 的 3 个 hunk（18 行），测试/状态文件定向 `git add`，提交前 `git diff --cached --stat` 物理复核（3 文件）。未 `git add .`。
+- 证据完整性：红相日志 `.dev-team/red-phase-studio-composer-input.log`（复跑版）、`.dev-team/review-l3-studio-composer-input.json`（dev-review-lint exit 0）、`.dev-team/review-plan-studio-composer-input.json`（exit 0）、`.dev-team/state-studio-composer-input.json` 齐备。
 
 ## 4. 元协议迭代建议（Meta-Protocol）
 
-- 子代理派发模板应默认写入三条硬约束：禁止 `git checkout/reset/commit/push/stash`；共享工作区须检查并发未提交文件的 mtime/diff 并排除；测试/门禁输出必须写文件并 `tail`，防止长输出被截断误判。
-- 契约矩阵中「门禁接线」应显式包含 governance workflow 的 selftest 接入项（不仅 `verify`），并在 P 级规划时列清「工程脚本默认 manifest/bin」这类易随删除 bin 漂移的点；验收扫描器的豁免应默认「剥离豁免词后重判剩余」，禁止整行/整文件 contains 豁免。
-- 跨平台（Windows）类目标建议在 PR 打开后安排一次 `verify-win` 实跑作为后续强制收口门，本次已在 CI 增两步但未远程验证；可在下次发版前补一条真实验证记录。
-- 长期运行会话因上下文压缩丢失时，`state.json` + `.dev-team/wave-*` 收据 + backlog ledger 足以复原；建议每个收口结束立即写 `progress.next` 与关键命令退出码，减少重建成本。
-- 共享开发机多会话并发是常态：root `git status` 清理检查需区分「本目标提交面」与「他会话残留」，不越权提交/删除；应在 state 登记排除清单，由各 owner 自行收口。
+- 红相日志必须由 Lead 在锚定后立即快照留档（`cp` 到日期戳），避免 Test Agent 后续重写/重跑覆盖；测试 Agent 重写后须由 Lead 重新确认红相并重新锚定。
+- 契约矩阵里的示例尺寸必须写入前先按 `studio::is_active_for_size` 的门槛（≥100×12）机械校验，避免 80x24 这种不可达示例（本轮 4 条 ADVISORY 全源于此）。
+- 并发工作区的 hunk 归属拆分可用「按 diff hunk 头文本过滤 + git apply --cached」的标准脚本化流程（本轮手工完成），建议沉淀成脚本。
+- 共享工作区下 `git stash --keep-index` 会连别会话改动一起 stash，禁止使用；改用 hunk 级暂存 + 提交前 `git diff --cached --stat` 机器收据。
 
 ## 5. 结论
 
-- P1–P5 全部完成并推送；最终 `npm run verify` exit 0；可观测性 audit-diff/check-declaration PASS；无阻塞遗留、无未豁免 NFR-DEGRADED；已知限制均为 Windows 实机/真实 Actions 远程验证及已登记 ADVISORY。
+- 任务达成：studio composer 的字符/字节索引混用已修复（`render_studio_composer` 统一 `Vec<char>` 字符索引），红转绿，全量测试/体积/clippy 门禁通过，独立 L3 审查 PASS。无阻塞遗留。

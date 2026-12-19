@@ -1,0 +1,74 @@
+{
+  "task": "tui-studio-composer-input",
+  "branch": "fix/tui-studio-composer-input",
+  "grade": "B",
+  "grade_triggers": [
+    "命中 .dev-team/blast-keywords.txt: saturating_add（crates/pony-tui/src/tui/studio/render.rs render_studio_composer 内多处）",
+    "涉 TUI 渲染 + 输入光标映射两个关注面（studio composer 渲染段）"
+  ],
+  "baseline_commit": "f87d929c",
+  "wave": 1,
+  "members": [
+    {
+      "name": "lead",
+      "role": "lead"
+    },
+    {
+      "name": "protocol-agent",
+      "role": "protocol-agent",
+      "task": "task-04b6127d-1705-4561-ba9d-9bc4bc65a462"
+    },
+    {
+      "name": "test-agent",
+      "role": "test-agent",
+      "task": "task-4568c7bc-40f2-41fc-a3cf-1fb7d102d235"
+    },
+    {
+      "name": "executor",
+      "role": "executor",
+      "task": "task-774a69ed-0df6-4eec-a64f-3ed2e2495ab9"
+    }
+  ],
+  "build_budget": {
+    "max_jobs_per_lane": 8,
+    "lane_wrapper_cmd": "bash scripts/cargo-lane.sh",
+    "heavy_wrapper_cmd": "bash scripts/cargo-lane.sh --heavy",
+    "heavy_build_owner": "lead"
+  },
+  "status": "green-phase-verified",
+  "red_phase": {
+    "status": "anchored",
+    "commit": "c1ffcc9a",
+    "receipt": ".dev-team/red-phase-studio-composer-input.log",
+    "summary": "红相复跑（修复前源码 + 7 用例版）：1 passed / 6 failed（exit 101）；CJK 输入空行、混排截断、软折行只显 3 行、光标列断言失败"
+  },
+  "green_phase": {
+    "status": "implemented-verified",
+    "commit": "5ba1ddc1",
+    "rounds": 1,
+    "reviews": [
+      ".dev-team/review-l3-studio-composer-input.json (PASS, 2 ADVISORY)"
+    ],
+    "plan_review": ".dev-team/review-plan-studio-composer-input.json (PASS, 4 ADVISORY)",
+    "gates": {
+      "studio_composer_input_contract": "7 passed; 0 failed; exit 0",
+      "pony_tui_full": "exit 0; 509 lib tests + 529 integration tests + 其余套件全部通过; 0 failed",
+      "size_check": "exit 0 (0 new violation)",
+      "clippy_baseline": "PASS (2937 / 2945, 0 new)"
+    }
+  },
+  "evidence": {
+    "root_cause": [
+      "crates/pony-tui/src/tui/studio/render.rs:163 layout_input(&display, inner_w) 返回字符索引区间",
+      "crates/pony-tui/src/tui/render_text.rs:345 layout_input_with_breaks 文档：(char_start, char_end)",
+      "crates/pony-tui/src/tui/studio/render.rs:655-657 cursor_byte 用 char_indices().nth(cursor_char) 得字节偏移",
+      "crates/pony-tui/src/tui/studio/render.rs:677 display.get(b_start..b_end).unwrap_or(\"\") 把字符区间当字节区间 → CJK 返回 None → 空行",
+      "crates/pony-tui/src/tui/studio/render.rs:695 display.get(a..cursor_byte.clamp(a,b)) 混用字符索引与字节偏移 → 光标列错"
+    ]
+  },
+  "phase4_closure": {
+    "status": "closed",
+    "meta_retrospective": ".dev-team/meta-retrospective.md",
+    "meta_lint": "exit 0"
+  }
+}

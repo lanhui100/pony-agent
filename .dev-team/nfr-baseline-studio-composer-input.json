@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "feature": "tui-studio-composer-input",
+  "task_level": "B",
+  "owner": "protocol-agent",
+  "generated_at": "2026-12-19",
+  "contract": ".dev-team/contract-matrix-studio-composer-input.md",
+  "surface": {
+    "entry": "crates/pony-tui/src/tui/studio/render.rs:621",
+    "call_site": "crates/pony-tui/src/tui/studio/render.rs:227",
+    "pure_local_render": true,
+    "external_io": []
+  },
+  "nfr": {
+    "external_call_timeout_ms": {
+      "applicable": false,
+      "reason": "render_studio_composer 是纯本地内存渲染函数（入参 display/wrapped_ranges/cursor_char，仅调用 ratatui Frame 绘制），全链路无网络、无子进程、无磁盘 IO，不存在外部调用超时预算。"
+    },
+    "external_call_retry": {
+      "applicable": false,
+      "reason": "无外部调用即无可重试对象；失败模式是渲染输出缺失/错位（用户可见），由黑盒渲染断言直接验收，不引入重试语义。"
+    },
+    "concurrency": {
+      "applicable": false,
+      "reason": "单线程 UI 绘制路径，由 TUI 事件循环同步调用 render::ui，函数内无共享状态写入、无锁、无后台任务/线程派生，不存在并发预算或竞态面。"
+    },
+    "rate_limit": {
+      "applicable": false,
+      "reason": "无外部依赖入口，不存在限流/配额语义。"
+    },
+    "structured_logging": {
+      "applicable": "N/A",
+      "reason": "纯展示层不新增结构化日志埋点；渲染正确性以 TestBackend 黑盒输出与光标位置断言为准（C1–C4），修复不引入日志字段契约。"
+    },
+    "tracing": {
+      "applicable": "N/A",
+      "reason": "同上，本地同步绘制不产生 span/链路追踪需求。"
+    },
+    "resource_bounds": {
+      "applicable": false,
+      "reason": "计算量为对输入字符与折行区间的一次线性扫描（O(input chars + wrapped lines)），无额外分配上限争议；本批不设数值时延门禁，单帧 80x24 TestBackend 即验收。"
+    }
+  },
+  "verification": {
+    "commands": [
+      "bash scripts/cargo-lane.sh test -p pony-tui --test studio_composer_input_contract",
+      "bash scripts/cargo-lane.sh test -p pony-tui"
+    ],
+    "red_phase_evidence": ".dev-team/red-phase-studio-composer-input.log",
+    "expected": "红相 C1–C3 失败（C4 回归守卫可绿），修复后两条命令 exit 0"
+  }
+}
