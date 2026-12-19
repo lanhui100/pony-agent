@@ -7,6 +7,7 @@
 //! - 配色零蓝色，全屏仅 8×8 半块真彩头像与告警文案承载语义色。
 
 pub mod avatar;
+pub mod interaction;
 pub mod model;
 pub mod render;
 pub mod state;

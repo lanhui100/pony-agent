@@ -1,0 +1,674 @@
+//! 工坊模式（Studio Mode）交互逻辑：`@搭档` 插队补全与派发、右栏网格/详情键盘导航与 500ms 头像节拍。
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use pony_agent_core::agent::control_plane::{HostControlPlane, SessionRuntimeViewQuery};
+use pony_agent_core::agent::orchestration::{
+    MessageDeliveryMode, SendMessageArgs, is_settlement_notification_text,
+    send_message_in_workspace_for_host,
+};
+
+use crate::tui::studio::model::{
+    has_any_animating_agent, matching_mention_targets, project_lead_card, project_right_cards,
+};
+use crate::tui::studio::state::{MentionPickerState, StudioFocus, ViewMode};
+use crate::tui::{
+    ChatMessage, InteractionMode, MAX_CACHED_SESSION_LIVE_VIEWS, MessageRole,
+    TuiState, effective_host_session_id, now_epoch_ms, prune_inactive_live_views,
+    sanitize_model_protocol_text, truncate_width,
+};
+
+/// 当前是否处于实际生效的工坊双栏视图（Normal 模式、无抽屉、终端宽高达标）。
+#[must_use]
+pub fn is_studio_active(state: &TuiState, term_w: u16, term_h: u16) -> bool {
+    state.studio.is_active_for_size(term_w, term_h)
+        && state.mode == InteractionMode::Normal
+        && state.task_center.is_none()
+}
+
+/// 将 `TuiState::input_cursor`（按 char 计数的字符下标）换算为合法 UTF-8 字节偏移。
+#[must_use]
+pub fn char_index_to_byte(input: &str, char_idx: usize) -> usize {
+    input
+        .char_indices()
+        .nth(char_idx)
+        .map_or(input.len(), |(byte_idx, _)| byte_idx)
+}
+
+/// 查找光标处正在输入的 `@query` 片段（`cursor_char` 为字符下标；`@` 须在行首或空白之后）。
+/// 返回 `(at_byte_pos, cursor_byte_pos, query)`。
+#[must_use]
+pub fn extract_active_mention_query(
+    input: &str,
+    cursor_char: usize,
+) -> Option<(usize, usize, String)> {
+    let cursor_byte = char_index_to_byte(input, cursor_char);
+    let before_cursor = &input[..cursor_byte];
+    let at_pos = before_cursor.rfind('@')?;
+    let prefix = &before_cursor[..at_pos];
+    if !prefix.is_empty() && !prefix.ends_with(char::is_whitespace) {
+        return None;
+    }
+    let query = &before_cursor[at_pos + 1..];
+    if query.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some((at_pos, cursor_byte, query.to_string()))
+}
+
+/// 按当前输入缓冲与光标同步 `@搭档` 补全浮层状态（非工坊模式或无匹配时自动收起）。
+pub fn sync_mention_picker(state: &mut TuiState) {
+    if state.studio.mode != ViewMode::Studio || state.mode != InteractionMode::Normal {
+        state.studio.mention_picker = None;
+        return;
+    }
+    let Some((_, _, query)) =
+        extract_active_mention_query(&state.input_buffer, state.input_cursor)
+    else {
+        state.studio.mention_picker = None;
+        return;
+    };
+    let candidates = matching_mention_targets(state, &query);
+    if candidates.is_empty() {
+        state.studio.mention_picker = None;
+        return;
+    }
+    let prev_selected = state
+        .studio
+        .mention_picker
+        .as_ref()
+        .map_or(0, |picker| picker.selected);
+    state.studio.mention_picker = Some(MentionPickerState {
+        query,
+        selected: prev_selected.min(candidates.len().saturating_sub(1)),
+    });
+}
+
+/// 将光标处的 `@query` 替换为 `@{target} `，并按字符下标精确回写 `state.input_cursor`。
+fn apply_mention_completion(state: &mut TuiState, target: &str) -> bool {
+    let Some((at_byte, cursor_byte, _)) =
+        extract_active_mention_query(&state.input_buffer, state.input_cursor)
+    else {
+        state.studio.mention_picker = None;
+        return false;
+    };
+    let replacement = format!("@{target} ");
+    state
+        .input_buffer
+        .replace_range(at_byte..cursor_byte, &replacement);
+    let new_cursor_byte = at_byte + replacement.len();
+    state.input_cursor = state.input_buffer[..new_cursor_byte].chars().count();
+    state.studio.mention_picker = None;
+    true
+}
+
+/// 匹配名册中非 `lead` 的常驻搭档 target（支持 target 或展示名大小写不敏感匹配）。
+fn resolve_teammate_target(raw_target: &str, state: &TuiState) -> Option<String> {
+    if raw_target.is_empty() {
+        return None;
+    }
+    let roster = state.agent_roster_state.as_ref()?;
+    roster
+        .entries
+        .iter()
+        .find(|e| {
+            !e.target.eq_ignore_ascii_case("lead")
+                && (e.target.eq_ignore_ascii_case(raw_target)
+                    || e.name.eq_ignore_ascii_case(raw_target))
+        })
+        .map(|e| e.target.clone())
+}
+
+/// 解析 `@<搭档target> <正文>` 插队指令；仅命中名册中非 `lead` 的常驻搭档且正文非空时返回。
+#[must_use]
+pub fn parse_teammate_mention_command(input: &str, state: &TuiState) -> Option<(String, String)> {
+    let trimmed = input.trim();
+    let rest = trimmed.strip_prefix('@')?;
+    let split_idx = rest.find(char::is_whitespace)?;
+    let raw_target = &rest[..split_idx];
+    let body = rest[split_idx..].trim();
+    if body.is_empty() {
+        return None;
+    }
+    let canonical = resolve_teammate_target(raw_target, state)?;
+    Some((canonical, body.to_string()))
+}
+
+/// 检测仅输入了 `@<搭档target>`（无正文）的裸提及其规范 target。
+#[must_use]
+fn parse_bare_teammate_mention(input: &str, state: &TuiState) -> Option<String> {
+    let trimmed = input.trim();
+    let rest = trimmed.strip_prefix('@')?;
+    if rest.chars().any(char::is_whitespace) {
+        return None;
+    }
+    resolve_teammate_target(rest, state)
+}
+
+/// 尝试将 `@搭档 <消息>` 以插队模式直接投递给目标搭档（不打断主理主会话）。
+/// 返回 `true` 表示已拦截处理（含空正文提醒与投递失败，均不再误发给主理）。
+pub fn try_dispatch_teammate_mention(state: &mut TuiState, raw_input: &str) -> bool {
+    if let Some(target) = parse_bare_teammate_mention(raw_input, state) {
+        state.set_input(&format!("@{target} "));
+        state.studio.mention_picker = None;
+        state.set_status_notice(format!("请在 @{target} 后输入要发送的内容"));
+        return true;
+    }
+    let Some((target, body)) = parse_teammate_mention_command(raw_input, state) else {
+        return false;
+    };
+    let host_sid = effective_host_session_id(state).to_string();
+    let args = SendMessageArgs {
+        target: target.clone(),
+        message: body.clone(),
+        mode: Some(MessageDeliveryMode::Steer),
+    };
+    match send_message_in_workspace_for_host(
+        args,
+        Some(state.workspace.as_path()),
+        Some(host_sid.as_str()),
+    ) {
+        Ok(_) => {
+            state.clear_input();
+            state.selected_command_index = 0;
+            state.studio.mention_picker = None;
+            state.refresh_agent_roster();
+            state.set_status_notice(format!(
+                "已插队通知 @{target}：{}",
+                truncate_width(&body, 36)
+            ));
+        }
+        Err(err) => {
+            state.set_input(raw_input);
+            state.studio.mention_picker = None;
+            state.set_status_notice(format!("插队通知 @{target} 失败：{err}"));
+        }
+    }
+    true
+}
+
+/// 若右栏详情目标会话尚未有 live 缓存，则从 `HostControlPlane` 补载纯轮次历史消息并遵守缓存上限。
+pub fn hydrate_studio_detail_if_needed(
+    state: &mut TuiState,
+    control_plane: &HostControlPlane,
+    session_id: &str,
+) {
+    let already_has_messages = state
+        .session_live_views
+        .get(session_id)
+        .is_some_and(|view| !view.messages.is_empty());
+    if already_has_messages {
+        return;
+    }
+    let _ = control_plane.hydrate_session(session_id);
+    let runtime_view = control_plane.load_session_runtime_view(SessionRuntimeViewQuery {
+        session_id: Some(session_id.to_string()),
+        turn_id: None,
+        node_id: None,
+        run_id: None,
+    });
+    let mut messages = Vec::new();
+    for hist in runtime_view.session.ui_timeline() {
+        if hist.is_compaction_checkpoint() {
+            continue;
+        }
+        match hist.role.as_str() {
+            "user" => {
+                if is_settlement_notification_text(&hist.content) {
+                    continue;
+                }
+                let (content, _) = sanitize_model_protocol_text(&hist.content);
+                if !content.trim().is_empty() {
+                    messages.push(ChatMessage {
+                        role: MessageRole::User,
+                        content,
+                        timestamp_ms: now_epoch_ms(),
+                    });
+                }
+            }
+            "assistant" => {
+                let (content, _) = sanitize_model_protocol_text(&hist.content);
+                if !content.trim().is_empty() {
+                    messages.push(ChatMessage {
+                        role: MessageRole::Assistant,
+                        content,
+                        timestamp_ms: now_epoch_ms(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if messages.is_empty() {
+        for entry in runtime_view.message_state.messages {
+            match entry.role.as_str() {
+                "user" => {
+                    if is_settlement_notification_text(&entry.content) {
+                        continue;
+                    }
+                    let (content, _) = sanitize_model_protocol_text(&entry.content);
+                    if !content.trim().is_empty() {
+                        messages.push(ChatMessage {
+                            role: MessageRole::User,
+                            content,
+                            timestamp_ms: now_epoch_ms(),
+                        });
+                    }
+                }
+                "assistant" => {
+                    let (content, _) = sanitize_model_protocol_text(&entry.content);
+                    if !content.trim().is_empty() {
+                        messages.push(ChatMessage {
+                            role: MessageRole::Assistant,
+                            content,
+                            timestamp_ms: now_epoch_ms(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if !messages.is_empty() {
+        let entry = state
+            .session_live_views
+            .entry(session_id.to_string())
+            .or_default();
+        if entry.messages.is_empty() {
+            entry.messages = messages;
+        }
+        if state.session_live_views.len() > MAX_CACHED_SESSION_LIVE_VIEWS {
+            prune_inactive_live_views(
+                &mut state.session_live_views,
+                MAX_CACHED_SESSION_LIVE_VIEWS,
+            );
+        }
+    }
+}
+
+fn handle_mention_picker_key(state: &mut TuiState, key: &KeyEvent) -> bool {
+    let Some(picker) = state.studio.mention_picker.clone() else {
+        return false;
+    };
+    let candidates = matching_mention_targets(state, &picker.query);
+    if candidates.is_empty() {
+        state.studio.mention_picker = None;
+        return false;
+    }
+    let no_mod = !key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT)
+        && !key.modifiers.contains(KeyModifiers::SHIFT);
+    match key.code {
+        KeyCode::Esc => {
+            state.studio.mention_picker = None;
+            true
+        }
+        KeyCode::Up if no_mod => {
+            if let Some(p) = state.studio.mention_picker.as_mut() {
+                p.selected = p.selected.saturating_sub(1);
+            }
+            true
+        }
+        KeyCode::Down if no_mod => {
+            if let Some(p) = state.studio.mention_picker.as_mut() {
+                p.selected = (p.selected + 1).min(candidates.len().saturating_sub(1));
+            }
+            true
+        }
+        KeyCode::Tab | KeyCode::Enter if no_mod => {
+            let idx = picker.selected.min(candidates.len().saturating_sub(1));
+            apply_mention_completion(state, &candidates[idx])
+        }
+        _ => false,
+    }
+}
+
+/// 处理工坊模式 Normal 态专属按键：
+/// 1. `@搭档` 补全浮层导航/确认/关闭；
+/// 2. `Esc` 优先退出右栏详情（不中断主理流式输出）；
+/// 3. 输入框为空时，方向键导航右栏网格或滚动右栏详情（`PageUp`/`PageDown` 仍留给左栏主理对话），`Enter` 原地展开选中智能体详情。
+pub fn handle_studio_normal_key(
+    state: &mut TuiState,
+    control_plane: &HostControlPlane,
+    key: &KeyEvent,
+    term_w: u16,
+    term_h: u16,
+) -> bool {
+    if !is_studio_active(state, term_w, term_h) {
+        return false;
+    }
+
+    if handle_mention_picker_key(state, key) {
+        return true;
+    }
+
+    if key.code == KeyCode::Esc && state.studio.exit_detail() {
+        return true;
+    }
+
+    if !state.input_buffer.is_empty()
+        || key.modifiers.contains(KeyModifiers::CONTROL)
+        || key.modifiers.contains(KeyModifiers::ALT)
+    {
+        return false;
+    }
+
+    match &mut state.studio.focus {
+        StudioFocus::Detail { scroll_offset, .. } => match key.code {
+            KeyCode::Up => {
+                *scroll_offset = scroll_offset.saturating_sub(2);
+                true
+            }
+            KeyCode::Down => {
+                *scroll_offset = scroll_offset.saturating_add(2);
+                true
+            }
+            KeyCode::Left | KeyCode::Right => true,
+            _ => false,
+        },
+        StudioFocus::Grid => {
+            let cards = project_right_cards(state, now_epoch_ms());
+            if cards.is_empty() {
+                return false;
+            }
+            let cols = state.studio.effective_grid_cols();
+            match key.code {
+                KeyCode::Left => {
+                    state.studio.move_selection(-1, 0, cards.len(), cols);
+                    true
+                }
+                KeyCode::Right => {
+                    state.studio.move_selection(1, 0, cards.len(), cols);
+                    true
+                }
+                KeyCode::Up => {
+                    state.studio.move_selection(0, -1, cards.len(), cols);
+                    true
+                }
+                KeyCode::Down => {
+                    state.studio.move_selection(0, 1, cards.len(), cols);
+                    true
+                }
+                KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    state.studio.clamp_selection(cards.len());
+                    if let Some(card) = cards.get(state.studio.selected_index) {
+                        if let Some(sid) = card.session_id.as_deref() {
+                            hydrate_studio_detail_if_needed(state, control_plane, sid);
+                        }
+                        state.studio.enter_detail(card.key.clone());
+                        return true;
+                    }
+                    false
+                }
+                _ => false,
+            }
+        }
+    }
+}
+
+/// 按 500ms 节拍推进工坊像素头像动效；全员空闲/异常或非工坊模式时严格返回 `false`（零重绘）。
+pub fn tick_studio_avatar_animation(
+    state: &mut TuiState,
+    elapsed_ms: u64,
+    term_w: u16,
+    term_h: u16,
+) -> bool {
+    if !is_studio_active(state, term_w, term_h) {
+        return false;
+    }
+    let lead = project_lead_card(state);
+    let right = project_right_cards(state, now_epoch_ms());
+    let animating = has_any_animating_agent(&lead, &right);
+    state
+        .studio
+        .advance_avatar_frame_if_due(elapsed_ms, animating)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::protocol::{AgentRosterEntry, AgentRosterState};
+
+    fn state_with_teammates() -> TuiState {
+        let mut state = TuiState::default();
+        state.studio.mode = ViewMode::Studio;
+        state.studio.last_grid_cols = 2;
+        state.agent_roster_state = Some(AgentRosterState::new(vec![
+            AgentRosterEntry {
+                target: "lead".into(),
+                name: "Lead".into(),
+                role: "lead".into(),
+                status: "idle".into(),
+                pending_inbox: 0,
+                driving: false,
+                session_id: Some("sess-lead".into()),
+                model: None,
+                started_at_ms: None,
+                finished_at_ms: None,
+                last_error: None,
+            },
+            AgentRosterEntry {
+                target: "frontend".into(),
+                name: "Frontend".into(),
+                role: "ui".into(),
+                status: "idle".into(),
+                pending_inbox: 0,
+                driving: false,
+                session_id: Some("sess-fe".into()),
+                model: None,
+                started_at_ms: None,
+                finished_at_ms: None,
+                last_error: None,
+            },
+            AgentRosterEntry {
+                target: "backend".into(),
+                name: "Backend".into(),
+                role: "api".into(),
+                status: "idle".into(),
+                pending_inbox: 0,
+                driving: false,
+                session_id: Some("sess-be".into()),
+                model: None,
+                started_at_ms: None,
+                finished_at_ms: None,
+                last_error: None,
+            },
+            AgentRosterEntry {
+                target: "qa".into(),
+                name: "qa".into(),
+                role: "test".into(),
+                status: "idle".into(),
+                pending_inbox: 0,
+                driving: false,
+                session_id: Some("sess-qa".into()),
+                model: None,
+                started_at_ms: None,
+                finished_at_ms: None,
+                last_error: None,
+            },
+        ]));
+        state
+    }
+
+    #[test]
+    fn extract_active_mention_query_respects_cjk_char_cursor_and_boundaries() {
+        assert_eq!(extract_active_mention_query("@fr", 3), Some((0, 3, "fr".into())));
+        let cjk = "先看 @ba";
+        assert_eq!(
+            extract_active_mention_query(cjk, cjk.chars().count()),
+            Some(("先看 ".len(), cjk.len(), "ba".into()))
+        );
+        assert_eq!(extract_active_mention_query("user@host.com", 9), None);
+        assert_eq!(
+            extract_active_mention_query("@frontend 已完成", "@frontend 已完成".chars().count()),
+            None
+        );
+    }
+
+    #[test]
+    fn mention_picker_cjk_prefix_completion_keeps_char_cursor_invariant() {
+        let mut state = state_with_teammates();
+        state.set_input("先看 @ba");
+        sync_mention_picker(&mut state);
+        assert_eq!(
+            state.studio.mention_picker,
+            Some(MentionPickerState {
+                query: "ba".into(),
+                selected: 0,
+            })
+        );
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        assert!(handle_mention_picker_key(&mut state, &tab));
+        assert_eq!(state.input_buffer, "先看 @backend ");
+        assert_eq!(state.input_cursor, "先看 @backend ".chars().count());
+        assert!(state.studio.mention_picker.is_none());
+    }
+
+    #[test]
+    fn mention_picker_sync_navigate_complete_and_esc_dismiss() {
+        let mut state = state_with_teammates();
+        state.set_input("@");
+        sync_mention_picker(&mut state);
+        assert_eq!(
+            state.studio.mention_picker,
+            Some(MentionPickerState {
+                query: String::new(),
+                selected: 0,
+            })
+        );
+
+        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        assert!(handle_mention_picker_key(&mut state, &down));
+        assert_eq!(state.studio.mention_picker.as_ref().unwrap().selected, 1);
+
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        assert!(handle_mention_picker_key(&mut state, &tab));
+        assert_eq!(state.input_buffer, "@backend ");
+        assert_eq!(state.input_cursor, "@backend ".chars().count());
+        assert!(state.studio.mention_picker.is_none());
+
+        state.set_input("@q");
+        sync_mention_picker(&mut state);
+        assert!(state.studio.mention_picker.is_some());
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(handle_mention_picker_key(&mut state, &esc));
+        assert!(state.studio.mention_picker.is_none());
+        assert_eq!(state.input_buffer, "@q");
+    }
+
+    #[test]
+    fn bare_teammate_mention_is_intercepted_without_sending_to_lead() {
+        let mut state = state_with_teammates();
+        assert!(try_dispatch_teammate_mention(&mut state, "@frontend"));
+        assert_eq!(state.input_buffer, "@frontend ");
+        assert!(
+            state
+                .status_notice
+                .as_ref()
+                .is_some_and(|(msg, _)| msg.contains("@frontend"))
+        );
+    }
+
+    #[test]
+    fn parse_teammate_mention_command_validates_target_and_body() {
+        let state = state_with_teammates();
+        assert_eq!(
+            parse_teammate_mention_command("@FRONTEND 修一下配色", &state),
+            Some(("frontend".into(), "修一下配色".into()))
+        );
+        assert_eq!(parse_teammate_mention_command("@lead 你好", &state), None);
+        assert_eq!(parse_teammate_mention_command("@unknown 你好", &state), None);
+        assert_eq!(parse_teammate_mention_command("@frontend   ", &state), None);
+    }
+
+    #[test]
+    fn studio_grid_navigation_detail_enter_scroll_and_esc_return() {
+        let mut state = state_with_teammates();
+        let cp = HostControlPlane::default();
+
+        assert!(handle_studio_normal_key(
+            &mut state,
+            &cp,
+            &KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+            120,
+            32
+        ));
+        assert_eq!(state.studio.selected_index, 1);
+        assert!(handle_studio_normal_key(
+            &mut state,
+            &cp,
+            &KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            120,
+            32
+        ));
+        assert_eq!(state.studio.selected_index, 2);
+
+        assert!(handle_studio_normal_key(
+            &mut state,
+            &cp,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            120,
+            32
+        ));
+        assert!(state.studio.is_in_detail());
+
+        assert!(handle_studio_normal_key(
+            &mut state,
+            &cp,
+            &KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            120,
+            32
+        ));
+        assert!(matches!(
+            state.studio.focus,
+            StudioFocus::Detail { scroll_offset: 2, .. }
+        ));
+        // PageUp/PageDown 留给左栏主理对话滚动
+        assert!(!handle_studio_normal_key(
+            &mut state,
+            &cp,
+            &KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
+            120,
+            32
+        ));
+
+        assert!(handle_studio_normal_key(
+            &mut state,
+            &cp,
+            &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            120,
+            32
+        ));
+        assert_eq!(state.studio.focus, StudioFocus::Grid);
+    }
+
+    #[test]
+    fn solo_mode_arrow_keys_fall_through_to_left_stream() {
+        let mut state = TuiState::default();
+        state.studio.mode = ViewMode::Studio;
+        let cp = HostControlPlane::default();
+        assert!(!handle_studio_normal_key(
+            &mut state,
+            &cp,
+            &KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            120,
+            32
+        ));
+    }
+
+    #[test]
+    fn avatar_tick_zero_redraw_when_all_idle_and_ticks_when_busy() {
+        let mut state = state_with_teammates();
+        assert!(!tick_studio_avatar_animation(&mut state, 600, 120, 32));
+        assert_eq!(state.studio.avatar_frame, 0);
+
+        state.is_streaming = true;
+        assert!(tick_studio_avatar_animation(&mut state, 600, 120, 32));
+        assert_eq!(state.studio.avatar_frame, 1);
+        assert!(!tick_studio_avatar_animation(&mut state, 900, 120, 32));
+        assert!(tick_studio_avatar_animation(&mut state, 1100, 120, 32));
+        assert_eq!(state.studio.avatar_frame, 2);
+
+        assert!(!tick_studio_avatar_animation(&mut state, 2000, 80, 32));
+        assert_eq!(state.studio.avatar_frame, 2);
+    }
+}

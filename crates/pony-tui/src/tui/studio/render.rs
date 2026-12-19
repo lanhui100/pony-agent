@@ -28,6 +28,10 @@ const GRID_COLS: usize = 2;
 /// 工坊左栏输入框最大可见正文行数。
 const STUDIO_COMPOSER_MAX_LINES: u16 = 4;
 
+fn to_u16(n: usize) -> u16 {
+    u16::try_from(n).unwrap_or(u16::MAX)
+}
+
 fn fill_rect(f: &mut Frame<'_>, rect: Rect, color: Color) {
     if rect.width == 0 || rect.height == 0 {
         return;
@@ -55,7 +59,7 @@ pub fn render_studio_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState
     let body_h = footer_y.saturating_sub(body_y);
 
     // 左栏 ~46%，中间 1 列极细垂直发丝线 + 左右各 1 列留白，右栏 ~54%。
-    let left_w = ((u32::from(content.width) * 46) / 100).max(34) as u16;
+    let left_w = u16::try_from(((u32::from(content.width) * 46) / 100).max(34)).unwrap_or(content.width);
     let divider_x = content.x.saturating_add(left_w).saturating_add(1);
     let right_x = divider_x.saturating_add(2);
     let right_w = content
@@ -158,7 +162,7 @@ fn render_left_column(
     let inner_w = usize::from(area.width).saturating_sub(4).max(4);
     let wrapped_lines = layout_input(&display, inner_w);
     let max_composer_h = bottom_y.saturating_sub(cursor_y).max(3);
-    let visible_text_lines = (wrapped_lines.len().max(1) as u16)
+    let visible_text_lines = to_u16(wrapped_lines.len().max(1))
         .min(STUDIO_COMPOSER_MAX_LINES)
         .min(max_composer_h.saturating_sub(2).max(1));
     let composer_h = visible_text_lines.saturating_add(2).min(max_composer_h);
@@ -168,13 +172,12 @@ fn render_left_column(
         .studio
         .mention_picker
         .as_ref()
-        .map(|p| matching_mention_targets(state, &p.query))
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |p| matching_mention_targets(state, &p.query));
     let avail_above_composer = composer_y.saturating_sub(cursor_y);
     let desired_picker_h: u16 = if mention_candidates.is_empty() {
         0
     } else {
-        (mention_candidates.len().min(4) as u16) + 1
+        to_u16(mention_candidates.len().min(4)) + 1
     };
     let picker_h = desired_picker_h.min(avail_above_composer);
 
@@ -211,8 +214,7 @@ fn render_left_column(
             .studio
             .mention_picker
             .as_ref()
-            .map(|p| p.selected)
-            .unwrap_or(0);
+            .map_or(0, |p| p.selected);
         render_mention_picker(f, picker_rect, &mention_candidates, sel);
     }
 
@@ -222,7 +224,7 @@ fn render_left_column(
         width: area.width,
         height: composer_h,
     };
-    render_studio_composer(f, composer_rect, &display, &wrapped_lines);
+    render_studio_composer(f, composer_rect, &display, &wrapped_lines, state.input_cursor);
 }
 
 fn render_task_progress(f: &mut Frame<'_>, area: Rect, progress: &StudioTaskProgress) {
@@ -255,6 +257,7 @@ fn render_task_progress(f: &mut Frame<'_>, area: Rect, progress: &StudioTaskProg
 }
 
 /// 统一的克制智能体卡片：中性哑光底色、零顶部彩线、零操作按钮、仅 8×8 头像与告警文案带颜色。
+#[expect(clippy::fn_params_excessive_bools, reason = "selected 单布尔高亮开关直观清晰")]
 pub fn render_agent_card(
     f: &mut Frame<'_>,
     area: Rect,
@@ -276,14 +279,14 @@ pub fn render_agent_card(
     let avatar_rect = Rect {
         x: area.x.saturating_add(1),
         y: area.y.saturating_add(1),
-        width: AVATAR_COLS as u16,
-        height: AVATAR_ROWS as u16,
+        width: to_u16(AVATAR_COLS),
+        height: to_u16(AVATAR_ROWS),
     };
     let avatar_lines = render_avatar_lines(card.sprite, card.tone, card.state, avatar_frame, bg);
     f.render_widget(Paragraph::new(avatar_lines.to_vec()), avatar_rect);
 
     // 右侧文字区：第 1 行「名称 + 身份角标」，第 3 行「极简状态摘要」
-    let text_x = area.x.saturating_add(AVATAR_COLS as u16 + 3);
+    let text_x = area.x.saturating_add(to_u16(AVATAR_COLS) + 3);
     let text_w = usize::from(
         area.x
             .saturating_add(area.width)
@@ -338,7 +341,7 @@ pub fn render_agent_card(
     let text_rect = Rect {
         x: text_x,
         y: area.y.saturating_add(1),
-        width: text_w as u16,
+        width: to_u16(text_w),
         height: 4,
     };
     f.render_widget(
@@ -362,13 +365,23 @@ fn render_right_column(
         return;
     }
 
+    let cols = if area.width >= RIGHT_TWO_COL_MIN_WIDTH {
+        GRID_COLS
+    } else {
+        1
+    };
+    state.studio.last_grid_cols = cols;
+
     if let StudioFocus::Detail {
         ref agent_key,
         scroll_offset,
     } = state.studio.focus
     {
         if let Some(card) = cards.iter().find(|c| c.key == *agent_key) {
-            render_agent_detail(f, area, state, card, u32::from(scroll_offset));
+            let effective = render_agent_detail(f, area, state, card, u32::from(scroll_offset));
+            if let StudioFocus::Detail { scroll_offset: ref mut off, .. } = state.studio.focus {
+                *off = u16::try_from(effective).unwrap_or(u16::MAX);
+            }
             return;
         }
         // 目标外援已退场时自动回到网格
@@ -385,11 +398,6 @@ fn render_right_column(
         return;
     }
 
-    let cols = if area.width >= RIGHT_TWO_COL_MIN_WIDTH {
-        GRID_COLS
-    } else {
-        1
-    };
     let h_gap: u16 = 2;
     let card_w = if cols == 2 {
         area.width.saturating_sub(h_gap) / 2
@@ -416,7 +424,7 @@ fn render_right_column(
         let r = start_row + vis_r;
         let y = area
             .y
-            .saturating_add((vis_r as u16).saturating_mul(row_stride));
+            .saturating_add(to_u16(vis_r).saturating_mul(row_stride));
         if y + CARD_HEIGHT > area.y.saturating_add(area.height) {
             break;
         }
@@ -427,7 +435,7 @@ fn render_right_column(
             };
             let x = area
                 .x
-                .saturating_add((c as u16).saturating_mul(card_w.saturating_add(h_gap)));
+                .saturating_add(to_u16(c).saturating_mul(card_w.saturating_add(h_gap)));
             let rect = Rect {
                 x,
                 y,
@@ -452,7 +460,7 @@ fn render_agent_detail(
     state: &TuiState,
     card: &StudioAgentCard,
     scroll_offset: u32,
-) {
+) -> u32 {
     let header_rect = Rect {
         x: area.x,
         y: area.y,
@@ -463,7 +471,7 @@ fn render_agent_detail(
 
     let sep_y = area.y.saturating_add(CARD_HEIGHT);
     if sep_y + 2 >= area.y.saturating_add(area.height) {
-        return;
+        return 0;
     }
     f.render_widget(
         Paragraph::new(hairline(usize::from(area.width))),
@@ -488,8 +496,7 @@ fn render_agent_detail(
         .session_id
         .as_deref()
         .and_then(|sid| state.session_live_views.get(sid))
-        .map(|view| extract_turn_only_messages(&view.messages))
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |view| extract_turn_only_messages(&view.messages));
 
     if turns.is_empty() {
         let placeholder = vec![
@@ -497,11 +504,15 @@ fn render_agent_detail(
             Line::from(Span::styled("暂无轮次消息", muted())),
         ];
         f.render_widget(Paragraph::new(placeholder), body_rect);
+        0
     } else {
-        let _ = render_turn_stream(f, body_rect, &turns, &card.display_name, scroll_offset, false);
+        let (_, effective) =
+            render_turn_stream(f, body_rect, &turns, &card.display_name, scroll_offset, false);
+        effective
     }
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "stick_to_bottom 单布尔滚动锚定开关")]
 fn render_turn_stream(
     f: &mut Frame<'_>,
     area: Rect,
@@ -612,6 +623,7 @@ fn render_studio_composer(
     area: Rect,
     display: &str,
     wrapped_ranges: &[(usize, usize)],
+    cursor_char: usize,
 ) {
     fill_rect(f, area, theme::SURFACE);
     let inner_h = usize::from(area.height.saturating_sub(2)).max(1);
@@ -620,7 +632,7 @@ fn render_studio_composer(
         x: area.x,
         y: area.y.saturating_add(1),
         width: area.width,
-        height: inner_h as u16,
+        height: to_u16(inner_h),
     };
 
     if display.is_empty() {
@@ -639,8 +651,25 @@ fn render_studio_composer(
         return;
     }
 
-    let start = wrapped_ranges.len().saturating_sub(inner_h);
-    let visible = &wrapped_ranges[start..];
+    let cursor_byte = display
+        .char_indices()
+        .nth(cursor_char)
+        .map_or(display.len(), |(b, _)| b);
+    let cursor_row = wrapped_ranges
+        .iter()
+        .enumerate()
+        .find_map(|(idx, &(b_start, b_end))| {
+            (cursor_byte >= b_start && cursor_byte <= b_end).then_some(idx)
+        })
+        .unwrap_or_else(|| wrapped_ranges.len().saturating_sub(1));
+    let max_start = wrapped_ranges.len().saturating_sub(inner_h);
+    let start = if cursor_row >= inner_h {
+        (cursor_row + 1 - inner_h).min(max_start)
+    } else {
+        0
+    };
+    let end = (start + inner_h).min(wrapped_ranges.len());
+    let visible = &wrapped_ranges[start..end];
     let lines: Vec<Line<'static>> = visible
         .iter()
         .enumerate()
@@ -660,23 +689,38 @@ fn render_studio_composer(
         inner_rect,
     );
 
-    let last_idx = visible.len().saturating_sub(1);
-    let last_w = visible.last().and_then(|&(a, b)| display.get(a..b)).map(str_width).unwrap_or(0);
+    let rel_row = cursor_row.saturating_sub(start).min(visible.len().saturating_sub(1));
+    let col_w = visible
+        .get(rel_row)
+        .and_then(|&(a, b)| display.get(a..cursor_byte.clamp(a, b)))
+        .map_or(0, str_width);
     let cx = area
         .x
         .saturating_add(3)
-        .saturating_add((last_w.min(inner_w)) as u16)
+        .saturating_add(to_u16(col_w.min(inner_w)))
         .min(area.x.saturating_add(area.width).saturating_sub(1));
-    let cy = area.y.saturating_add(1).saturating_add(last_idx as u16);
+    let cy = area.y.saturating_add(1).saturating_add(to_u16(rel_row));
     f.set_cursor_position((cx, cy));
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "has_needs_you 单布尔提示开关")]
 fn render_studio_footer(f: &mut Frame<'_>, area: Rect, state: &TuiState, has_needs_you: bool) {
-    let left_text = match (state.studio.is_in_detail(), has_needs_you) {
-        (true, true) => "↑↓ 滚动   Esc 返回网格   Y/N 拍板   @ 搭档插队",
-        (true, false) => "↑↓ 滚动   Esc 返回网格   @ 搭档插队",
-        (false, true) => "↑↓←→ 选卡   Enter 轮次详情   Y/N 拍板   @ 搭档插队",
-        (false, false) => "↑↓←→ 选卡   Enter 轮次详情   @ 搭档插队",
+    let active_notice = state
+        .status_notice
+        .as_ref()
+        .filter(|(_, at)| at.elapsed().as_millis() < u128::from(crate::tui::STATUS_NOTICE_TTL_MS))
+        .map(|(text, _)| text.as_str())
+        .filter(|s| !s.trim().is_empty());
+    let (left_text, left_style) = if let Some(notice) = active_notice {
+        (notice, Style::default().fg(theme::INK_SOFT))
+    } else {
+        let hints = match (state.studio.is_in_detail(), has_needs_you) {
+            (true, true) => "↑↓ 滚动   Esc 返回网格   Y/N 拍板   @ 搭档插队",
+            (true, false) => "↑↓ 滚动   Esc 返回网格   @ 搭档插队",
+            (false, true) => "↑↓←→ 选卡   Enter 轮次详情   Y/N 拍板   @ 搭档插队",
+            (false, false) => "↑↓←→ 选卡   Enter 轮次详情   @ 搭档插队",
+        };
+        (hints, faint())
     };
     let right_text = format!("Ctrl+L {}", state.studio.mode.toggle_target_label());
     let w = usize::from(area.width);
@@ -685,7 +729,7 @@ fn render_studio_footer(f: &mut Frame<'_>, area: Rect, state: &TuiState, has_nee
     let left_clipped = truncate_width(left_text, left_budget);
     let gap = w.saturating_sub(str_width(&left_clipped) + right_w);
     let line = Line::from(vec![
-        Span::styled(left_clipped, faint()),
+        Span::styled(left_clipped, left_style),
         Span::raw(" ".repeat(gap)),
         Span::styled(right_text, faint()),
     ]);

@@ -76,7 +76,8 @@ pub fn sprite_for_agent(role: AgentRoleKind, agent_key: &str) -> AvatarSpriteKin
     if role == AgentRoleKind::Lead {
         return AvatarSpriteKind::Crown;
     }
-    let idx = (stable_hash(agent_key) as usize) % NON_LEAD_SPRITES.len();
+    let len = u32::try_from(NON_LEAD_SPRITES.len()).unwrap_or(1);
+    let idx = usize::try_from(stable_hash(agent_key) % len).unwrap_or(0);
     NON_LEAD_SPRITES[idx]
 }
 
@@ -86,7 +87,8 @@ pub fn tone_for_agent(role: AgentRoleKind, agent_key: &str) -> AvatarTone {
     if role == AgentRoleKind::Lead {
         return AvatarTone::Jade;
     }
-    let idx = ((stable_hash(agent_key) >> 8) as usize) % NON_LEAD_TONES.len();
+    let len = u32::try_from(NON_LEAD_TONES.len()).unwrap_or(1);
+    let idx = usize::try_from((stable_hash(agent_key) >> 8) % len).unwrap_or(0);
     NON_LEAD_TONES[idx]
 }
 
@@ -216,6 +218,7 @@ fn apply_headgear(
     }
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "内部渲染辅助：单布尔眨眼态开关")]
 fn draw_eyes(
     grid: &mut PixelGrid,
     sprite: AvatarSpriteKind,

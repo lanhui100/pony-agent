@@ -253,11 +253,13 @@ fn project_subagent_card(row: &SubagentViewRow, now_ms: u64) -> Option<StudioAge
         .split_whitespace()
         .next()
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            let tail: String = row.session_id.chars().rev().take(6).collect();
-            tail.chars().rev().collect()
-        });
+        .map_or_else(
+            || {
+                let tail: String = row.session_id.chars().rev().take(6).collect();
+                tail.chars().rev().collect()
+            },
+            str::to_string,
+        );
 
     Some(StudioAgentCard {
         sprite: sprite_for_agent(AgentRoleKind::Subagent, &key),
@@ -342,8 +344,12 @@ pub fn matching_mention_targets(state: &TuiState, query: &str) -> Vec<String> {
         .entries
         .iter()
         .filter(|e| !e.target.eq_ignore_ascii_case("lead"))
+        .filter(|e| {
+            q.is_empty()
+                || e.target.to_ascii_lowercase().starts_with(&q)
+                || e.name.to_ascii_lowercase().starts_with(&q)
+        })
         .map(|e| e.target.clone())
-        .filter(|t| q.is_empty() || t.to_ascii_lowercase().starts_with(&q))
         .collect()
 }
 

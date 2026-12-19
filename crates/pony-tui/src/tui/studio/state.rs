@@ -72,7 +72,12 @@ pub enum AgentVisualState {
 impl AgentVisualState {
     #[must_use]
     pub const fn sort_rank(self) -> u8 {
-        self as u8
+        match self {
+            Self::NeedsYou => 0,
+            Self::Busy => 1,
+            Self::Error => 2,
+            Self::Idle => 3,
+        }
     }
 
     /// 该状态是否需要定时推进头像动效帧（异常与空闲静默，0 重绘）。
@@ -118,6 +123,7 @@ pub struct StudioState {
     pub mention_picker: Option<MentionPickerState>,
     pub last_avatar_tick_ms: u64,
     pub avatar_frame: u8,
+    pub last_grid_cols: usize,
 }
 
 impl StudioState {
@@ -143,6 +149,12 @@ impl StudioState {
         self.is_active_for_width(terminal_width) && terminal_height >= STUDIO_MIN_HEIGHT
     }
 
+    /// 最近一次渲染采用的右栏网格列数（未渲染过时回退为 1）。
+    #[must_use]
+    pub const fn effective_grid_cols(&self) -> usize {
+        if self.last_grid_cols == 0 { 1 } else { self.last_grid_cols }
+    }
+
     /// 右栏当前是否处于原地轮次详情视图。
     #[must_use]
     pub const fn is_in_detail(&self) -> bool {
@@ -166,11 +178,11 @@ impl StudioState {
             return;
         }
         self.clamp_selection(card_count);
-        let row = (self.selected_index / cols) as isize;
-        let col = (self.selected_index % cols) as isize;
-        let max_row = ((card_count - 1) / cols) as isize;
-        let next_row = row.saturating_add(dy).clamp(0, max_row) as usize;
-        let next_col = col.saturating_add(dx).clamp(0, (cols - 1) as isize) as usize;
+        let row = self.selected_index / cols;
+        let col = self.selected_index % cols;
+        let max_row = (card_count - 1) / cols;
+        let next_row = row.saturating_add_signed(dy).min(max_row);
+        let next_col = col.saturating_add_signed(dx).min(cols - 1);
         let candidate = next_row * cols + next_col;
         self.selected_index = candidate.min(card_count - 1);
     }
@@ -194,6 +206,7 @@ impl StudioState {
     }
 
     /// 按 500ms 节拍推进像素头像动效帧；仅在存在需要动效的智能体时推进并返回 `true`。
+    #[expect(clippy::fn_params_excessive_bools, reason = "单布尔动画门控参数语义明确")]
     pub fn advance_avatar_frame_if_due(&mut self, now_ms: u64, has_animating_agent: bool) -> bool {
         if !has_animating_agent {
             return false;
