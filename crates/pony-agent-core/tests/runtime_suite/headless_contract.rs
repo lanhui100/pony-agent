@@ -113,6 +113,7 @@ fn envelope_with_reason(
         usage: UsageSummary {
             input_tokens: 11,
             output_tokens: 22,
+            cache_hit_input_tokens: None,
         },
         tool_calls: vec![ToolCallSummary {
             name: "Read".to_string(),
@@ -1004,4 +1005,16 @@ fn c5_timeout_outcome_maps_to_exit_code_7() {
     assert_eq!(exit, ExitCode::Timeout, "Timeout 终态必须映射 ExitCode::Timeout");
     assert_eq!(exit.code(), 7, "Timeout 的退出码必须为 7");
     assert_ne!(exit, ExitCode::Success, "超时绝不能以 0 退出");
+}
+
+#[test]
+fn usage_summary_serializes_cache_hit_input_tokens_only_when_present() {
+    let mut with_cache = envelope(TurnStatus::Completed, 0);
+    with_cache.usage.cache_hit_input_tokens = Some(70);
+    let val_with = serde_json::to_value(&with_cache).expect("serialize with cache");
+    assert_eq!(val_with["usage"]["cache_hit_input_tokens"], serde_json::json!(70));
+
+    let without_cache = envelope(TurnStatus::Completed, 0);
+    let val_without = serde_json::to_value(&without_cache).expect("serialize without cache");
+    assert!(val_without["usage"].get("cache_hit_input_tokens").is_none());
 }

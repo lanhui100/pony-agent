@@ -115,6 +115,7 @@ pub fn build_early_failure_envelope(code: ExitCode, reason: &str) -> ResultEnvel
         usage: UsageSummary {
             input_tokens: 0,
             output_tokens: 0,
+            cache_hit_input_tokens: None,
         },
         tool_calls: Vec::new(),
         duration_ms: 0,
@@ -348,6 +349,7 @@ mod tests {
             usage: UsageSummary {
                 input_tokens: 1,
                 output_tokens: 2,
+                cache_hit_input_tokens: None,
             },
             tool_calls: Vec::new(),
             duration_ms: 10,

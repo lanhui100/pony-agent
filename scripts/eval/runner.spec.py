@@ -401,6 +401,21 @@ def run_scoring_unit_tests():
     ok_re, reason_re = verify_l2({"metadata": {"verify": {"regex": ["[unclosed"]}}}, {"final_text": "x"})
     assert ok_re is False and "regex_invalid" in reason_re
 
+    # 7) 离线 envelope.usage.cache_hit_input_tokens 计算 cache_hit_ratio
+    cache_env = {
+        "status": "completed",
+        "exit_code": 0,
+        "tool_calls": [],
+        "usage": {"input_tokens": 1000, "output_tokens": 100, "cache_hit_input_tokens": 800},
+        "duration_ms": 300,
+    }
+    cache_res = evaluate_l1("local:cache", envelope=cache_env, trace=None)
+    assert cache_res["metrics"].get("cache_hit_ratio") == 0.8, cache_res
+
+    # 8) verify.regex 传入裸字符串时报错，不按字符逐个拆开匹配
+    ok_str_re, reason_str_re = verify_l2({"metadata": {"verify": {"regex": "foo"}}}, {"final_text": "f o"})
+    assert ok_str_re is False and "必须是列表" in reason_str_re, (ok_str_re, reason_str_re)
+
 
 def main():
     run_scoring_unit_tests()
@@ -522,7 +537,7 @@ def main():
             assert st_out["pushed"] is True and st_out["verdict"] == "fail", st_out
             assert st_out["metrics"]["exit_ok"] is False, st_out
 
-            print("EVAL_RUNNER_E2E_SELFTEST_OK (unit=6, configs=9, bound=2, scores=%d)" % len(state.scores))
+            print("EVAL_RUNNER_E2E_SELFTEST_OK (unit=8, configs=9, bound=2, scores=%d)" % len(state.scores))
     finally:
         server.shutdown()
 

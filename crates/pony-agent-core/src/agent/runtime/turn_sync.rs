@@ -64,6 +64,7 @@ impl AgentRuntime {
         // 双重计数，默认 limit=2 时第 2 次即熔断，直接违反「前 2 次放行」契约。
         let mut same_signatures = SameSignatureTracker::new();
         let mut consecutive_failures = ConsecutiveFailureTracker::new();
+        let mut empty_search_guard = ConsecutiveEmptySearchGuard::new();
         let mut accumulated_messages: Vec<Value> = Vec::new();
         let mut prior_batches: Vec<(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)> = Vec::new();
         // D4（W28b / B018 后续）：批内执行段规划见 `batch_plan`；开关 `PONY_AGENT_PARALLEL_TOOLS`
@@ -121,7 +122,7 @@ impl AgentRuntime {
             ($tool_call:expr, $outcome:expr) => {{
                 let tool_call: &ToolCall = $tool_call;
                 let tool_outcome = $outcome;
-                let tool_result = tool_outcome.result;
+                let mut tool_result = tool_outcome.result;
                 let invocation_record = tool_outcome.invocation_record;
                 hook_trace_records.extend(tool_outcome.capability_hook_trace_records);
                 runtime_log(format!(
@@ -269,6 +270,7 @@ impl AgentRuntime {
                 }
                 // 逐调用记录（供批后一次性回填）+ 同签名计数在**执行点**记账（闸点只读；
                 // 被拦下的调用不记账，否则收尾后的重试会被自己推高计数）。
+                empty_search_guard.observe_and_annotate(tool_call, &mut tool_result);
                 record_tool_execution_for_same_signature(
                     &mut same_signatures,
                     tool_call,

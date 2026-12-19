@@ -210,13 +210,17 @@ def _extract_llm_metrics(envelope, trace):
         if saw_usage:
             total_tokens = obs_in + obs_out
 
-    if total_tokens is None and isinstance(envelope, dict):
+    if isinstance(envelope, dict):
         usage = envelope.get("usage")
         if isinstance(usage, dict):
             i_tok = _as_float(usage.get("input_tokens"))
             o_tok = _as_float(usage.get("output_tokens"))
-            if i_tok is not None or o_tok is not None:
+            if total_tokens is None and (i_tok is not None or o_tok is not None):
                 total_tokens = int((i_tok or 0) + (o_tok or 0))
+            if not cache_ratios and i_tok is not None and i_tok > 0:
+                c_tok = _as_float(usage.get("cache_hit_input_tokens"))
+                if c_tok is not None and 0.0 <= c_tok <= i_tok:
+                    cache_ratios.append(c_tok / i_tok)
 
     context_peak = max(context_ratios) if context_ratios else None
     cache_avg = (sum(cache_ratios) / len(cache_ratios)) if cache_ratios else None
@@ -426,18 +430,25 @@ def verify_l2(item, envelope):
             got_st = str(env.get("status") or "").lower()
             ok = got_st == want_st
             checks.append((ok, f"status({got_st}=={want_st})={'OK' if ok else 'FAIL'}"))
-        for needle in verify.get("contains") or []:
-            ok = str(needle) in final_text
-            checks.append((ok, f"contains({needle!r})={'OK' if ok else 'MISS'}"))
-        for needle in verify.get("not_contains") or []:
-            ok = str(needle) not in final_text
-            checks.append((ok, f"not_contains({needle!r})={'OK' if ok else 'HIT'}"))
-        for pattern in verify.get("regex") or []:
-            try:
-                ok = re.search(str(pattern), final_text, re.MULTILINE) is not None
-                checks.append((ok, f"regex({pattern!r})={'OK' if ok else 'MISS'}"))
-            except re.error as exc:
-                checks.append((False, f"regex_invalid({pattern!r}: {exc})"))
+        for list_key in ("contains", "not_contains", "regex"):
+            raw_val = verify.get(list_key)
+            if raw_val is not None and not isinstance(raw_val, list):
+                checks.append((False, f"verify.{list_key} 必须是列表，不能是 {type(raw_val).__name__}"))
+        if isinstance(verify.get("contains"), list):
+            for needle in verify["contains"]:
+                ok = str(needle) in final_text
+                checks.append((ok, f"contains({needle!r})={'OK' if ok else 'MISS'}"))
+        if isinstance(verify.get("not_contains"), list):
+            for needle in verify["not_contains"]:
+                ok = str(needle) not in final_text
+                checks.append((ok, f"not_contains({needle!r})={'OK' if ok else 'HIT'}"))
+        if isinstance(verify.get("regex"), list):
+            for pattern in verify["regex"]:
+                try:
+                    ok = re.search(str(pattern), final_text, re.MULTILINE) is not None
+                    checks.append((ok, f"regex({pattern!r})={'OK' if ok else 'MISS'}"))
+                except re.error as exc:
+                    checks.append((False, f"regex_invalid({pattern!r}: {exc})"))
 
     if expected is not None:
         if isinstance(expected, str):

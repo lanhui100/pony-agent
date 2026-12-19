@@ -797,6 +797,78 @@ pub(super) struct ConsecutiveFailureTracker {
     pub(super) tool_count: usize,
 }
 
+/// 单轮（per-turn）连续空命中搜索软护栏：当 `workspace_search_text` / `workspace_glob_files`
+/// （及其模型面别名 `Search` / `Glob`）在同一 turn 内连续返回 `matchCount == 0` 达到阈值时，
+/// 在工具结果 JSON 中附加非阻塞的 `emptySearchGuard` 提示，不阻断工具执行、不修改全局系统提示词，
+/// 保持多 Agent / Bot 无值守自动化的连续性；一旦命中非空结果或切到其它工具即重置计数。
+#[derive(Clone, Debug, Default)]
+pub(super) struct ConsecutiveEmptySearchGuard {
+    consecutive_empty: usize,
+}
+
+impl ConsecutiveEmptySearchGuard {
+    pub(super) const THRESHOLD: usize = 2;
+
+    pub(super) fn new() -> Self {
+        Self {
+            consecutive_empty: 0,
+        }
+    }
+
+    pub(super) fn observe_and_annotate(
+        &mut self,
+        tool_call: &ToolCall,
+        tool_result: &mut ToolResult,
+    ) {
+        let is_search_tool = matches!(
+            tool_call.name.as_str(),
+            "Search" | "Glob" | "workspace_search_text" | "workspace_glob_files"
+        ) || matches!(
+            tool_result.tool_name.as_str(),
+            "Search" | "Glob" | "workspace_search_text" | "workspace_glob_files"
+        );
+
+        if !is_search_tool {
+            if tool_result.status == "ok" {
+                self.consecutive_empty = 0;
+            }
+            return;
+        }
+
+        if tool_result.status != "ok" {
+            return;
+        }
+
+        let Ok(mut payload) = serde_json::from_str::<Value>(&tool_result.output) else {
+            return;
+        };
+        let Some(match_count) = payload.get("matchCount").and_then(Value::as_u64) else {
+            return;
+        };
+
+        if match_count > 0 {
+            self.consecutive_empty = 0;
+            return;
+        }
+
+        self.consecutive_empty += 1;
+        if self.consecutive_empty >= Self::THRESHOLD {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert(
+                    "emptySearchGuard".to_string(),
+                    serde_json::json!({
+                        "consecutiveEmptyCount": self.consecutive_empty,
+                        "hint": "Recent searches returned 0 matches. Consider checking workspace structure (e.g. List) or, if the requested target does not exist in this workspace, state that clearly instead of continuing empty searches."
+                    }),
+                );
+                if let Ok(updated) = serde_json::to_string(&payload) {
+                    tool_result.output = updated;
+                }
+            }
+        }
+    }
+}
+
 /// 同一 turn 内的「同签名执行次数」计数器（契约矩阵 C2）：把既有的 `BTreeSet` 判重升级为
 /// 计数判重，使同一工具 + 同一归一化参数可以**有限次**执行，而不是第 2 次即被拒。
 ///
@@ -1559,5 +1631,65 @@ mod w1_pending_control_match_tests {
             match_pending_control_request(&[], &tool_call(None)).is_none(),
             "契约 C6：无待定请求时必须返回 None"
         );
+    }
+
+    #[test]
+    fn consecutive_empty_search_guard_annotates_on_second_empty_and_resets_on_hit() {
+        let mut guard = ConsecutiveEmptySearchGuard::new();
+        let search_call = ToolCall {
+            call_id: Some("c1".to_string()),
+            name: "Search".to_string(),
+            arguments: serde_json::json!({ "query": "nonexistent" }),
+            plan: None,
+        };
+        let glob_call = ToolCall {
+            call_id: Some("c2".to_string()),
+            name: "Glob".to_string(),
+            arguments: serde_json::json!({ "pattern": "**/nope*" }),
+            plan: None,
+        };
+
+        // 第 1 次空命中：不注入护栏
+        let mut res1 = ToolResult {
+            tool_name: "workspace_search_text".to_string(),
+            status: "ok".to_string(),
+            output: serde_json::json!({ "matchCount": 0, "matches": [] }).to_string(),
+            duration_ms: 5,
+        };
+        guard.observe_and_annotate(&search_call, &mut res1);
+        let p1: serde_json::Value = serde_json::from_str(&res1.output).unwrap();
+        assert!(p1.get("emptySearchGuard").is_none());
+        assert_eq!(res1.status, "ok");
+
+        // 第 2 次连续空命中：注入非阻塞软护栏，保持 status == "ok"
+        let mut res2 = ToolResult {
+            tool_name: "workspace_glob_files".to_string(),
+            status: "ok".to_string(),
+            output: serde_json::json!({ "matchCount": 0, "matches": [] }).to_string(),
+            duration_ms: 4,
+        };
+        guard.observe_and_annotate(&glob_call, &mut res2);
+        let p2: serde_json::Value = serde_json::from_str(&res2.output).unwrap();
+        assert_eq!(res2.status, "ok");
+        assert_eq!(p2["emptySearchGuard"]["consecutiveEmptyCount"], serde_json::json!(2));
+        assert!(p2["emptySearchGuard"]["hint"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // 命中非空结果后计数归零，下一次空命中不应立即再次注入
+        let mut res_hit = ToolResult {
+            tool_name: "workspace_search_text".to_string(),
+            status: "ok".to_string(),
+            output: serde_json::json!({ "matchCount": 3, "matches": ["a", "b", "c"] }).to_string(),
+            duration_ms: 4,
+        };
+        guard.observe_and_annotate(&search_call, &mut res_hit);
+        let mut res_after = ToolResult {
+            tool_name: "workspace_search_text".to_string(),
+            status: "ok".to_string(),
+            output: serde_json::json!({ "matchCount": 0, "matches": [] }).to_string(),
+            duration_ms: 4,
+        };
+        guard.observe_and_annotate(&search_call, &mut res_after);
+        let p_after: serde_json::Value = serde_json::from_str(&res_after.output).unwrap();
+        assert!(p_after.get("emptySearchGuard").is_none());
     }
 }

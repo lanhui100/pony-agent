@@ -121,6 +121,7 @@ impl AgentRuntime {
         // 最初的 `from_batch`），预置 1 次 + 执行点再记 1 次构成双重计数，默认 limit=2 时第 2 次即熔断。
         let mut same_signatures = SameSignatureTracker::new();
         let mut consecutive_failures = ConsecutiveFailureTracker::new();
+        let mut empty_search_guard = ConsecutiveEmptySearchGuard::new();
         let mut persisted_display = display_message.to_string();
         let mut accumulated_messages: Vec<Value> = Vec::new();
         let mut prior_batches: Vec<(Option<Value>, Vec<ToolCall>, Vec<ToolResult>)> = Vec::new();
@@ -332,7 +333,7 @@ impl AgentRuntime {
             ($tool_call:expr, $outcome:expr) => {{
                 let current_tool_call: ToolCall = $tool_call.clone();
                 let tool_outcome = $outcome;
-                let tool_result = tool_outcome.result;
+                let mut tool_result = tool_outcome.result;
                 let invocation_record = tool_outcome.invocation_record;
                 hook_trace_records.extend(tool_outcome.capability_hook_trace_records);
                 all_tools_ok &= tool_result.status == "ok";
@@ -710,6 +711,7 @@ impl AgentRuntime {
                     &current_tool_call,
                     &tool_result,
                 );
+                empty_search_guard.observe_and_annotate(&current_tool_call, &mut tool_result);
                 executed_calls.push(current_tool_call.clone());
                 executed_results.push(tool_result.clone());
                 // 批终止符：交互类工具（Ask / Permission…）执行完即停批，后续调用不执行。
