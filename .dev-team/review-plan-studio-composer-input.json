@@ -1,0 +1,59 @@
+{
+  "schema_version": 2,
+  "verdict": "PASS",
+  "audited_scopes": [
+    ".dev-team/contract-matrix-studio-composer-input.md",
+    ".dev-team/nfr-baseline-studio-composer-input.json",
+    ".dev-team/red-phase-studio-composer-input.log",
+    "crates/pony-tui/src/tui/studio/render.rs",
+    "crates/pony-tui/src/tui/render_text.rs",
+    "crates/pony-tui/src/tui/studio/state.rs",
+    "crates/pony-tui/src/tui/render/mod.rs",
+    "crates/pony-tui/tests/studio_composer_input_contract.rs"
+  ],
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "subagent-338ca479-51b5-4201-a4fc-eaf038de2670",
+    "fresh_context": true
+  },
+  "executed_by": "subagent-338ca479-51b5-4201-a4fc-eaf038de2670",
+  "reviewed_commit": "c1ffcc9a",
+  "attestation": {
+    "self_signed": false,
+    "note": "独立方案逆向对抗审查 subagent（fresh context）复核契约矩阵：verdict PASS，4 条均为 ADVISORY（契约里的 80x24 示例与 Studio 最小宽度 100 冲突等，实际测试已用 120x32 修正）。无 BLOCKING。"
+  },
+  "findings": [
+    {
+      "file": ".dev-team/contract-matrix-studio-composer-input.md",
+      "line": 44,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "claim": "契约 C1/C2(a)/C4 的 80x24 示例宽度 80 低于 STUDIO_MIN_WIDTH=100，is_active_for_size 为 false 会回退消息流单栏渲染，根本不触达 render_studio_composer（实际测试已改 120x32）。",
+      "counterexample_cmd": "sed -n '142,150p' crates/pony-tui/src/tui/studio/state.rs && sed -n '146,153p' crates/pony-tui/src/tui/render/mod.rs"
+    },
+    {
+      "file": ".dev-team/contract-matrix-studio-composer-input.md",
+      "line": 45,
+      "rule": "CONTRACT_BREAK",
+      "severity": "ADVISORY",
+      "claim": "C2(b) 的字面用例（TestBackend 宽 20）不可满足：width<24 先在 render::ui 降级为终端窗口过小。",
+      "counterexample_cmd": "sed -n '64,78p' crates/pony-tui/src/tui/render/mod.rs && sed -n '43,46p' crates/pony-tui/src/tui/studio/render.rs"
+    },
+    {
+      "file": ".dev-team/contract-matrix-studio-composer-input.md",
+      "line": 45,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "claim": "C2(b) 的「你好世界你好世界」显示宽 24 列算术错误：8 个 CJK 字符显示宽仅 16 列，inner_w=16 下恰好单行不触发软折行（实际测试用 80 字）。",
+      "counterexample_cmd": "python3 -c \"print(sum(2 for _ in '你好世界你好世界'))\" && sed -n '345,371p' crates/pony-tui/src/tui/render_text.rs"
+    },
+    {
+      "file": ".dev-team/nfr-baseline-studio-composer-input.json",
+      "line": 41,
+      "rule": "CORRECTNESS",
+      "severity": "ADVISORY",
+      "claim": "NFR resource_bounds 仍写单帧 80x24 TestBackend 即验收，与 Studio 最小宽度 100 及实际 120x32 测试口径冲突。",
+      "counterexample_cmd": "sed -n '39,42p' .dev-team/nfr-baseline-studio-composer-input.json && sed -n '2,6p' crates/pony-tui/src/tui/studio/state.rs"
+    }
+  ]
+}
