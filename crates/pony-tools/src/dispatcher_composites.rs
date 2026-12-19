@@ -209,12 +209,12 @@ fn normalize_batch_single_file_read_child(
     let seg_keys = ["startLine", "start_line", "lineCount", "line_count", "maxLines", "max_lines", "offset", "limit"];
     let is_seg = seg_keys.iter().any(|k| object.get(*k).is_some_and(|v| !v.is_null()));
     if is_seg {
-        if object.get("startLine").map_or(true, Value::is_null) {
+        if object.get("startLine").is_none_or(Value::is_null) {
             if let Some(v) = object.get("start_line").or_else(|| object.get("offset")).cloned() {
                 object.insert("startLine".to_string(), v);
             }
         }
-        if object.get("lineCount").map_or(true, Value::is_null) {
+        if object.get("lineCount").is_none_or(Value::is_null) {
             if let Some(v) = ["line_count", "maxLines", "max_lines", "limit"].iter().find_map(|k| object.get(*k)).cloned() {
                 object.insert("lineCount".to_string(), v);
             }

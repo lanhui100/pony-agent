@@ -4,10 +4,51 @@
 //! 为支持的源码文件追加紧凑的 `L<line>: <signature>` 索引，帮助模型直接按行段跳转，
 //! 避免反复 `Search` + 小窗口 `Read` 造成的上下文与 Token 膨胀。
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 const MAX_OUTLINE_ENTRIES: usize = 60;
 const MAX_LINE_CHARS: usize = 100;
+
+const RUST_PREFIXES: &[&str] = &[
+    "fn ",
+    "pub fn ",
+    "pub(crate) fn ",
+    "pub(super) fn ",
+    "async fn ",
+    "pub async fn ",
+    "pub(crate) async fn ",
+    "pub(super) async fn ",
+    "struct ",
+    "pub struct ",
+    "pub(crate) struct ",
+    "pub(super) struct ",
+    "enum ",
+    "pub enum ",
+    "pub(crate) enum ",
+    "pub(super) enum ",
+    "trait ",
+    "pub trait ",
+    "pub(crate) trait ",
+    "impl ",
+    "impl<",
+    "mod ",
+    "pub mod ",
+];
+
+const JSTS_PREFIXES: &[&str] = &[
+    "export function ",
+    "export async function ",
+    "export default function ",
+    "export class ",
+    "export interface ",
+    "export type ",
+    "function ",
+    "async function ",
+    "class ",
+    "interface ",
+    "type ",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OutlineLang {
@@ -31,7 +72,7 @@ impl FileOutlineCollector {
         let ext = path
             .extension()
             .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase());
+            .map(str::to_ascii_lowercase);
         let lang = match ext.as_deref() {
             Some("rs") => Some(OutlineLang::Rust),
             Some("py") => Some(OutlineLang::Python),
@@ -89,19 +130,20 @@ impl FileOutlineCollector {
             return None;
         }
         let mut out = String::new();
-        out.push_str(&format!(
-            "\n\n[文件符号大纲（共 {} 项，可用 Read(startLine, lineCount) 直接按行段跳转）]\n",
-            self.total_found
-        ));
+        let total_found = self.total_found;
+        let _ = write!(
+            out,
+            "\n\n[文件符号大纲（共 {total_found} 项，可用 Read(startLine, lineCount) 直接按行段跳转）]\n"
+        );
         for (idx, (line_no, sig)) in self.entries.iter().enumerate() {
             if idx > 0 {
                 out.push('\n');
             }
-            out.push_str(&format!("L{}: {}", line_no, sig));
+            let _ = write!(out, "L{line_no}: {sig}");
         }
         let omitted = self.total_found.saturating_sub(self.entries.len());
         if omitted > 0 {
-            out.push_str(&format!("\n... (+{} more symbols)", omitted));
+            let _ = write!(out, "\n... (+{omitted} more symbols)");
         }
         Some(out)
     }
@@ -109,62 +151,14 @@ impl FileOutlineCollector {
 
 fn is_symbol_declaration(lang: OutlineLang, trimmed: &str, indent: usize) -> bool {
     match lang {
-        OutlineLang::Rust => {
-            if indent > 4 {
-                return false;
-            }
-            const PREFIXES: &[&str] = &[
-                "fn ",
-                "pub fn ",
-                "pub(crate) fn ",
-                "pub(super) fn ",
-                "async fn ",
-                "pub async fn ",
-                "pub(crate) async fn ",
-                "pub(super) async fn ",
-                "struct ",
-                "pub struct ",
-                "pub(crate) struct ",
-                "pub(super) struct ",
-                "enum ",
-                "pub enum ",
-                "pub(crate) enum ",
-                "pub(super) enum ",
-                "trait ",
-                "pub trait ",
-                "pub(crate) trait ",
-                "impl ",
-                "impl<",
-                "mod ",
-                "pub mod ",
-            ];
-            PREFIXES.iter().any(|p| trimmed.starts_with(p))
-        }
+        OutlineLang::Rust => indent <= 4 && RUST_PREFIXES.iter().any(|p| trimmed.starts_with(p)),
         OutlineLang::Python => {
             indent <= 4
                 && (trimmed.starts_with("def ")
                     || trimmed.starts_with("async def ")
                     || trimmed.starts_with("class "))
         }
-        OutlineLang::JsTs => {
-            if indent > 4 {
-                return false;
-            }
-            const PREFIXES: &[&str] = &[
-                "export function ",
-                "export async function ",
-                "export default function ",
-                "export class ",
-                "export interface ",
-                "export type ",
-                "function ",
-                "async function ",
-                "class ",
-                "interface ",
-                "type ",
-            ];
-            PREFIXES.iter().any(|p| trimmed.starts_with(p))
-        }
+        OutlineLang::JsTs => indent <= 4 && JSTS_PREFIXES.iter().any(|p| trimmed.starts_with(p)),
         OutlineLang::Go => {
             indent == 0 && (trimmed.starts_with("func ") || trimmed.starts_with("type "))
         }
@@ -186,7 +180,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let truncated: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
-        format!("{}...", truncated)
+        format!("{truncated}...")
     } else {
         truncated
     }
