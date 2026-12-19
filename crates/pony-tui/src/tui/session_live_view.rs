@@ -376,6 +376,9 @@ impl SessionLiveView {
     fn begin_turn(&mut self) {
         self.is_streaming = true;
         self.lifecycle = BackgroundTurnLifecycle::Streaming;
+        // 与主视口派发点同源：轮次起点即进入 Connecting，等待模型首字节期才会落到
+        // 「连接中 → 等待响应中…」，而不是残留上一轮终态（卡片会在整段等待期无运行摘要）。
+        self.runtime_mode = RuntimeMode::Connecting;
         self.provider_retry = None;
         self.provider_phase = None;
         self.upstream_idle.reset();
@@ -497,6 +500,11 @@ impl SessionLiveView {
         self.turn_in_flight = false;
         self.stopping_turn_id = None;
         self.lifecycle = BackgroundTurnLifecycle::Settled;
+        // 挂起在等用户：与主视口 TurnSuspended 同口径落到终态并清空覆盖位，
+        // 避免切回主视口 / 卡片摘要时残留「思考中/运行中」。
+        self.runtime_mode = RuntimeMode::WaitingApproval;
+        self.provider_retry = None;
+        self.provider_phase = None;
         self.upstream_idle.reset();
         self.clear_switch_blocked_notice();
         self.status_text = "等待用户输入确认...".to_string();
@@ -531,6 +539,9 @@ impl SessionLiveView {
                 if !self.allow_or_activate_streaming() {
                     return Some(false);
                 }
+                // 工具调用 = 上游已恢复产出（与增量/思考同口径）⇒ 摘除重试与阶段覆盖位。
+                self.provider_retry = None;
+                self.provider_phase = None;
                 let tool_name = clean_tool_name_display(call);
                 self.runtime_mode = RuntimeMode::ExecutingTool(tool_name);
                 self.add_or_update_tool_event(call, ToolEventPhase::Call);
@@ -566,6 +577,13 @@ impl SessionLiveView {
                     true
                 }
                 UiEvent::ModelCallStarted => {
+                    if self.lifecycle == BackgroundTurnLifecycle::Settled {
+                        return false;
+                    }
+                    // 中途接入（未见 TurnStarted）：进入连接态，运行摘要才能落到等待响应中。
+                    if self.lifecycle == BackgroundTurnLifecycle::Idle {
+                        self.runtime_mode = RuntimeMode::Connecting;
+                    }
                     self.upstream_idle.note_request_sent();
                     true
                 }
@@ -831,6 +849,9 @@ mod tests {
         view.is_streaming = true;
         view.turn_in_flight = true;
         view.streaming_turn_id = Some("t-9".into());
+        view.runtime_mode = RuntimeMode::ExecutingTool("运行".into());
+        view.provider_retry = Some((1, 3));
+        view.provider_phase = Some(pony_agent_core::agent::retry::ProviderPhase::LocalFallback);
         view.pending_user_turn = Some(SuspendedTurnContext {
             turn_id: "t-9".into(),
             user_message: "请执行部署".into(),
@@ -841,6 +862,9 @@ mod tests {
         }));
         assert!(!view.is_streaming);
         assert!(!view.turn_in_flight);
+        assert_eq!(view.runtime_mode, RuntimeMode::WaitingApproval);
+        assert_eq!(view.provider_retry, None);
+        assert_eq!(view.provider_phase, None);
         assert_eq!(view.status_text, "等待用户输入确认...");
         assert_eq!(
             view.suspended_turn_context

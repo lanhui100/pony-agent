@@ -215,6 +215,18 @@ pub(crate) fn format_running_tool_status(detail: &str) -> String {
     format!("运行中 · {normalized}")
 }
 
+/// 协议层在工具未携带 `description` 时写入的兜底句（见 `pony-protocol/src/telemetry.rs`
+/// 的 `running_summary` / `completed_summary`）：不是面向用户的动作摘要，不得冒充描述展示。
+///
+/// 判定须对「条目已被截断加省略号」鲁棒：`当前待执行 … 个子调用` 成对出现才是复合工具
+/// 兜底句；只看 `当前待执行` 会误杀真实描述（如「查看当前待执行任务」）。
+pub(crate) fn is_placeholder_tool_description(detail: &str) -> bool {
+    let detail = detail.trim();
+    detail.eq_ignore_ascii_case("Tool call in progress.")
+        || detail.starts_with("Tool call finished with status")
+        || (detail.contains("当前待执行") && detail.contains("个子调用"))
+}
+
 impl ToolActivity {
     /// 记录一次工具调用（`StreamToolCall` 的唯一写入点）。
     pub fn record_call(&mut self, label: &str) {
@@ -255,6 +267,23 @@ impl ToolActivity {
     /// 执行期文案：`运行中 · {当前工具}`；无运行中工具 ⇒ `None`。
     pub fn running_label(&self) -> Option<String> {
         self.running.as_deref().map(format_running_tool_status)
+    }
+
+    /// 当前运行工具的面向用户动作摘要（工具调用 `description`）。
+    ///
+    /// 标签形如 `工具标题 · 描述`（`format_tool_display` 产物）：取描述部分；
+    /// 无描述分隔、空描述或协议兜底占位句 ⇒ `None`，由调用方回落工具名状态词。
+    pub fn running_description(&self) -> Option<&str> {
+        let label = self.running.as_deref()?;
+        let (title, detail) = label.split_once(" · ")?;
+        let detail = detail.trim();
+        if detail.is_empty()
+            || detail.eq_ignore_ascii_case(title)
+            || is_placeholder_tool_description(detail)
+        {
+            return None;
+        }
+        Some(detail)
     }
 
     /// 生成 / 思考期的聚合文案；本轮回合尚无工具 ⇒ `None`。
@@ -516,6 +545,45 @@ mod tests {
         activity.reset();
         assert_eq!(activity.call_count(), 0);
         assert_eq!(activity.summary(), None);
+    }
+
+    #[test]
+    fn tool_activity_running_description_reads_user_description_and_clears_after_result() {
+        let mut activity = ToolActivity::default();
+        assert_eq!(activity.running_description(), None);
+
+        activity.record_call("读取 · 查看卡片摘要实现");
+        assert_eq!(activity.running_description(), Some("查看卡片摘要实现"));
+
+        activity.complete("读取 · 查看卡片摘要实现");
+        assert_eq!(
+            activity.running_description(),
+            None,
+            "工具收口后不得残留上一调用描述"
+        );
+
+        activity.record_call("外部工具 · Tool call in progress.");
+        assert_eq!(
+            activity.running_description(),
+            None,
+            "协议兜底占位句不得冒充用户描述"
+        );
+
+        activity.record_call("批量执行 · 计划摘要很长很长 当前待执行 3 个子调用…");
+        assert_eq!(
+            activity.running_description(),
+            None,
+            "截断后的复合工具兜底占位句也必须过滤"
+        );
+        activity.record_call("读取 · 查看当前待执行任务");
+        assert_eq!(
+            activity.running_description(),
+            Some("查看当前待执行任务"),
+            "含特征词的真实用户描述不得被误杀"
+        );
+
+        activity.record_call("读取");
+        assert_eq!(activity.running_description(), None, "无描述分隔时回落");
     }
 
     #[test]

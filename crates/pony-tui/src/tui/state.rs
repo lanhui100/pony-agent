@@ -2956,7 +2956,8 @@ pub fn history_tool_detail(
     let description_is_placeholder = description.is_empty()
         || description.eq_ignore_ascii_case(name)
         || display_zh
-            .is_some_and(|display| description.eq_ignore_ascii_case(display.trim()));
+            .is_some_and(|display| description.eq_ignore_ascii_case(display.trim()))
+        || crate::tui::is_placeholder_tool_description(description);
     if !description_is_placeholder {
         return Some(description.to_string());
     }
