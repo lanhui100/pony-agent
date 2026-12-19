@@ -174,6 +174,9 @@ pub(crate) fn blank_rail(style: Style) -> Vec<Span<'static>> {
 
 
 /// 工具行分层：动作名保留可读性，参数/结果退到次级墨色。
+///
+/// 高频默认工具「运行」在带有非空摘要时省略冗余的 `运行 · ` 前缀，
+/// 仅非运行工具（或无摘要兜底）保留动作标签，避免连续刷屏造成视觉疲劳。
 pub(crate) fn tool_line_spans(
     glyph: &str,
     glyph_style: Style,
@@ -184,14 +187,20 @@ pub(crate) fn tool_line_spans(
     let cleaned = content.replace('`', "").replace("**", "");
     let (head, detail) = cleaned
         .split_once(" · ")
-        .or_else(|| content.split_once("  "))
-        .map(|(h, d)| (h.to_string(), d.to_string()))
-        .unwrap_or_else(|| (content.to_string(), String::new()));
-    let prefix = vec![Span::styled(format!("{} ", glyph), glyph_style)];
+        .or_else(|| cleaned.split_once("  "))
+        .map_or_else(
+            || (cleaned.clone(), String::new()),
+            |(h, d)| (h.to_string(), d.to_string()),
+        );
+    let prefix = vec![Span::styled(format!("{glyph} "), glyph_style)];
+    let trimmed_detail = detail.trim();
+    if head.trim() == "运行" && !trimmed_detail.is_empty() {
+        return (prefix, vec![Span::styled(trimmed_detail.to_string(), head_style)]);
+    }
     let mut body = vec![Span::styled(head, head_style)];
-    if !detail.is_empty() {
+    if !trimmed_detail.is_empty() {
         // 参数/结果属于中间过程，压到最暗一档。
-        body.push(Span::styled(format!(" · {}", detail), faint()));
+        body.push(Span::styled(format!(" · {detail}"), faint()));
     }
     (prefix, body)
 }
@@ -368,4 +377,45 @@ pub(crate) fn layout_input(text: &str, width: usize) -> Vec<(usize, usize)> {
         .into_iter()
         .map(|(s, e, _)| (s, e))
         .collect()
+}
+
+#[cfg(test)]
+mod tool_line_tests {
+    use super::*;
+
+    fn rendered_body(content: &str) -> String {
+        let (_prefix, body) = tool_line_spans("✓", Style::default(), faint(), content);
+        body.into_iter().map(|span| span.content.into_owned()).collect()
+    }
+
+    #[test]
+    fn omits_default_run_prefix_when_summary_is_present() {
+        assert_eq!(rendered_body("运行 · 检查门禁拦截结果"), "检查门禁拦截结果");
+        assert_eq!(
+            rendered_body("运行 · 复跑前端 `streamStore` 测试"),
+            "复跑前端 streamStore 测试"
+        );
+    }
+
+    #[test]
+    fn keeps_run_label_when_summary_is_empty() {
+        assert_eq!(rendered_body("运行"), "运行");
+        assert_eq!(rendered_body("运行 ·   "), "运行");
+    }
+
+    #[test]
+    fn preserves_non_run_tool_prefixes() {
+        assert_eq!(
+            rendered_body("后台任务 · 真实运行验证入布局门禁拦截"),
+            "后台任务 · 真实运行验证入布局门禁拦截"
+        );
+        assert_eq!(
+            rendered_body("任务输出 · 查找布局回传日志"),
+            "任务输出 · 查找布局回传日志"
+        );
+        assert_eq!(
+            rendered_body("读取 · Cargo.toml"),
+            "读取 · Cargo.toml"
+        );
+    }
 }
