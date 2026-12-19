@@ -465,6 +465,8 @@ pub struct RenderCache {
     pub(crate) cache_hide_process: bool,
     pub(crate) cache_thinking_collapsed: bool,
     pub(crate) cache_relaxed_spacing: bool,
+    /// B1797654294417：增量脏起算下标（`Some(idx)` 表示 `idx..` 需重排，`0..idx` 可直接复用）。
+    pub(crate) dirty_from: Option<usize>,
     pub(crate) stats: RenderCacheStats,
 }
 
@@ -478,6 +480,7 @@ impl Default for RenderCache {
             cache_hide_process: false,
             cache_thinking_collapsed: false,
             cache_relaxed_spacing: false,
+            dirty_from: None,
             stats: RenderCacheStats::default(),
         }
     }
@@ -1245,6 +1248,7 @@ impl TuiState {
     pub fn reset_session_scope(&mut self) {
         self.turn_lifecycle = super::BackgroundTurnLifecycle::Idle;
         self.messages.clear();
+        self.invalidate_render_cache();
         self.active_assistant_index = None;
         self.status_text = "Ready".to_string();
         self.is_streaming = false;
@@ -1350,6 +1354,7 @@ impl TuiState {
         self.render_cache.cache_lines.clear();
         self.render_cache.cache_msg_count = usize::MAX;
         self.render_cache.cache_width = 0;
+        self.render_cache.dirty_from = None;
         self.render_cache.stats = RenderCacheStats::default();
         self.render_cache.cache_copy_meta.clear();
         // 全量文本与缓存同源，必须一起失效（否则复制路径会拿到旧文本）。
@@ -1397,78 +1402,78 @@ impl TuiState {
         self.rendered_lines_meta = metas;
     }
 
-    /// 契约（修订11 步骤2）：保证布局缓存与「宽度 + 消息列表」一致。
-    ///
-    /// - 宽度或消息条数变化 ⇒ 全量重建；
-    /// - 否则复用 `0..n-1`，只重算最后一条（流式追加 / 工具动效 / `is_last` 都只影响末条）。
+    /// 标记从 `idx` 起的渲染缓存脏（`0..idx` 保持复用），用于非末尾消息原位更新或插入。
+    pub(crate) fn mark_render_cache_dirty_from(&mut self, idx: usize) {
+        self.render_cache.dirty_from = Some(
+            self.render_cache
+                .dirty_from
+                .map_or(idx, |prev| prev.min(idx)),
+        );
+    }
+
+    /// 契约（修订11 步骤2 + B1797654294417）：增量维护消息布局缓存（宽度/开关变化全量重建，追加/局部脏仅重排受影响后缀）。
     pub(crate) fn ensure_render_cache(&mut self, width: usize, spinner_tick: usize) {
         let message_count = self.messages.len();
         let width_u16 = u16::try_from(width).unwrap_or(u16::MAX);
-        let must_rebuild = self.render_cache.cache_width != width_u16
-            || self.render_cache.cache_msg_count != message_count
-            || self.render_cache.cache_lines.len() != message_count
+        let old_count = self.render_cache.cache_lines.len();
+        let must_full_rebuild = self.render_cache.cache_width != width_u16
+            || self.render_cache.cache_msg_count != old_count
             || self.render_cache.cache_hide_process != self.hide_process
             || self.render_cache.cache_thinking_collapsed != self.thinking_collapsed
-            || self.render_cache.cache_relaxed_spacing != self.relaxed_spacing;
+            || self.render_cache.cache_relaxed_spacing != self.relaxed_spacing
+            || message_count < old_count
+            || self.render_cache.cache_copy_meta.len() != old_count;
 
-        if must_rebuild {
+        let start_idx = if must_full_rebuild || message_count == 0 {
             self.render_cache.cache_width = width_u16;
-            self.render_cache.cache_msg_count = message_count;
             self.render_cache.cache_hide_process = self.hide_process;
             self.render_cache.cache_thinking_collapsed = self.thinking_collapsed;
             self.render_cache.cache_relaxed_spacing = self.relaxed_spacing;
-            self.render_cache.cache_lines = Vec::with_capacity(message_count);
-            self.render_cache.cache_copy_meta = Vec::with_capacity(message_count);
-            let mut rebuilt_lines = 0usize;
-            let mut prev_role: Option<MessageRole> = None;
-            let mut prev_trailing_blanks = 0usize;
-            let mut has_preceding_lines = false;
-            for (idx, message) in self.messages.iter().enumerate() {
-                let rendered = message_lines_and_meta_with_ctx(
-                    message,
-                    width,
-                    &MessageRenderCtx {
-                        prev_role: prev_role.clone(),
-                        prev_trailing_blanks,
-                        is_last: idx + 1 == message_count,
-                        has_preceding_lines,
-                        spinner_tick,
-                        hide_process: self.hide_process,
-                        thinking_collapsed: self.thinking_collapsed,
-                        relaxed_spacing: self.relaxed_spacing,
-                    },
-                );
-                if !rendered.lines.is_empty() {
-                    has_preceding_lines = true;
-                    prev_role = Some(message.role.clone());
-                    prev_trailing_blanks = trailing_blank_lines(&rendered.lines);
-                }
-                rebuilt_lines += rendered.lines.len();
-                self.render_cache.cache_lines.push(rendered.lines);
-                self.render_cache.cache_copy_meta.push(rendered.metas);
-            }
-            self.render_cache.stats.rebuilt_messages = message_count;
-            self.render_cache.stats.reused_messages = 0;
-            self.render_cache.stats.laid_out_lines = rebuilt_lines;
-        } else if message_count > 0 {
-            let idx = message_count - 1;
-            let prev_visible = self.render_cache.cache_lines[..idx]
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, block)| !block.is_empty());
-            let has_preceding_lines = prev_visible.is_some();
-            let (prev_role, prev_trailing_blanks) =
-                prev_visible.map_or((None, 0), |(i, block)| {
-                    (Some(self.messages[i].role.clone()), trailing_blank_lines(block))
-                });
+            self.render_cache.cache_lines.clear();
+            self.render_cache.cache_copy_meta.clear();
+            0
+        } else {
+            let tail_start = if message_count > old_count {
+                old_count.saturating_sub(1)
+            } else {
+                message_count - 1
+            };
+            let start = self
+                .render_cache
+                .dirty_from
+                .map_or(tail_start, |df| df.min(tail_start))
+                .min(message_count - 1);
+            self.render_cache.cache_lines.truncate(start);
+            self.render_cache.cache_copy_meta.truncate(start);
+            start
+        };
+        self.render_cache.cache_msg_count = message_count;
+        self.render_cache.dirty_from = None;
+
+        if message_count == 0 {
+            self.render_cache.stats = RenderCacheStats::default();
+            return;
+        }
+        let prev_visible = self.render_cache.cache_lines[..start_idx]
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, block)| !block.is_empty());
+        let mut has_preceding_lines = prev_visible.is_some();
+        let (mut prev_role, mut prev_trailing_blanks) =
+            prev_visible.map_or((None, 0), |(i, block)| {
+                (Some(self.messages[i].role.clone()), trailing_blank_lines(block))
+            });
+        let mut rebuilt_lines = 0usize;
+        for idx in start_idx..message_count {
+            let message = &self.messages[idx];
             let rendered = message_lines_and_meta_with_ctx(
-                &self.messages[idx],
+                message,
                 width,
                 &MessageRenderCtx {
-                    prev_role,
+                    prev_role: prev_role.clone(),
                     prev_trailing_blanks,
-                    is_last: true,
+                    is_last: idx + 1 == message_count,
                     has_preceding_lines,
                     spinner_tick,
                     hide_process: self.hide_process,
@@ -1476,20 +1481,18 @@ impl TuiState {
                     relaxed_spacing: self.relaxed_spacing,
                 },
             );
-            let laid_out_lines = rendered.lines.len();
-            self.render_cache.cache_lines[idx] = rendered.lines;
-            if self.render_cache.cache_copy_meta.len() == self.render_cache.cache_lines.len() {
-                self.render_cache.cache_copy_meta[idx] = rendered.metas;
-            } else {
-                self.render_cache.cache_copy_meta.resize_with(self.render_cache.cache_lines.len(), Vec::new);
-                self.render_cache.cache_copy_meta[idx] = rendered.metas;
+            if !rendered.lines.is_empty() {
+                has_preceding_lines = true;
+                prev_role = Some(message.role.clone());
+                prev_trailing_blanks = trailing_blank_lines(&rendered.lines);
             }
-            self.render_cache.stats.rebuilt_messages = 1;
-            self.render_cache.stats.reused_messages = idx;
-            self.render_cache.stats.laid_out_lines = laid_out_lines;
-        } else {
-            self.render_cache.stats = RenderCacheStats::default();
+            rebuilt_lines += rendered.lines.len();
+            self.render_cache.cache_lines.push(rendered.lines);
+            self.render_cache.cache_copy_meta.push(rendered.metas);
         }
+        self.render_cache.stats.rebuilt_messages = message_count - start_idx;
+        self.render_cache.stats.reused_messages = start_idx;
+        self.render_cache.stats.laid_out_lines = rebuilt_lines;
         self.render_cache.stats.total_lines = self
             .render_cache
             .cache_lines
@@ -2764,8 +2767,8 @@ impl TuiState {
             }) {
                 if idx > 0 && self.messages[idx - 1].role == MessageRole::Thinking && !turn_closed {
                     self.messages[idx - 1].content.push_str(chunk);
-                    // 改写了非末尾消息，主动失效渲染缓存，避免 `ensure_render_cache` 只重算末条。
-                    self.render_cache.cache_msg_count = usize::MAX;
+                    // 改写了非末尾消息，仅标记从该条起增量重排。
+                    self.mark_render_cache_dirty_from(idx - 1);
                 } else {
                     self.messages.insert(
                         idx,
@@ -2775,6 +2778,7 @@ impl TuiState {
                             timestamp_ms: now_epoch_ms(),
                         },
                     );
+                    self.mark_render_cache_dirty_from(idx.saturating_sub(1));
                     self.active_assistant_index = Some(idx + 1);
                 }
                 self.reasoning_turn_closed = false;
@@ -2798,18 +2802,24 @@ impl TuiState {
     pub fn add_or_update_tool_event(&mut self, desc: &str, is_done: bool) {
         self.active_assistant_index = None;
         // 如果末尾就是当前工具条目，直接原位更新状态与文本，彻底解决上下产生两条重复消息的困扰
-        for msg in self.messages.iter_mut().rev() {
+        let mut updated_idx = None;
+        for (idx, msg) in self.messages.iter_mut().enumerate().rev() {
             match msg.role {
                 MessageRole::ToolCall => {
                     msg.content = desc.to_string();
                     if is_done {
                         msg.role = MessageRole::ToolResult;
                     }
-                    return;
+                    updated_idx = Some(idx);
+                    break;
                 }
                 MessageRole::User if is_done => {}
                 _ => break,
             }
+        }
+        if let Some(idx) = updated_idx {
+            self.mark_render_cache_dirty_from(idx);
+            return;
         }
         self.messages.push(ChatMessage {
             role: if is_done { MessageRole::ToolResult } else { MessageRole::ToolCall },
@@ -2849,6 +2859,7 @@ impl TuiState {
         self.last_drawer_height = None;
         self.task_glance = TaskGlance::default();
         self.last_glance_sync = None;
+        self.invalidate_render_cache();
     }
 }
 

@@ -86,7 +86,11 @@ fn route_background_session_stream(
         prune_inactive_live_views(&mut ctx.state.session_live_views, MAX_CACHED_SESSION_LIVE_VIEWS);
     }
     if changed && (is_terminal_or_suspended || ctx.state.task_center.is_some()) {
-        ctx.dirty = true;
+        if is_terminal_or_suspended {
+            ctx.mark_immediate();
+        } else {
+            ctx.mark_coalesced();
+        }
     }
     KeyFlow::ContinueLoop
 }
@@ -153,12 +157,12 @@ pub(super) fn handle_host_ui_event(ctx: &mut EventLoopCtx<'_>, event: UiEvent) -
     match event {
 UiEvent::ProviderRetry { attempt, max_attempts } => {
     ctx.state.note_provider_retry(attempt, max_attempts);
-    ctx.dirty = true;
+    ctx.mark_coalesced();
 }
 // B198：阶段切换只更新状态位（不进消息流）——它是「当前卡在哪」而非历史事实。
 UiEvent::ProviderPhase(phase) => {
     ctx.state.note_provider_phase(phase);
-    ctx.dirty = true;
+    ctx.mark_coalesced();
 }
 UiEvent::StreamDelta(delta) => {
     // 上游已开始产出 ⇒ 重试真的恢复了，进度位立即摘除（不留假状态）。
@@ -169,6 +173,7 @@ UiEvent::StreamDelta(delta) => {
     if !matches!(ctx.state.runtime_mode, RuntimeMode::ExecutingTool(_)) {
         ctx.state.transition_runtime_mode(RuntimeMode::Responding);
     }
+    ctx.mark_coalesced();
 }
 UiEvent::StreamReasoning(delta) => {
     // 契约 C1/C5：思考增量走独立入库面（末条 Thinking 续写 + 运行态推进）。
@@ -177,6 +182,7 @@ UiEvent::StreamReasoning(delta) => {
     // 思考增量同样是上游产出（推理模型可能长时间只有 reasoning）⇒ 同退等待窗口。
     ctx.state.upstream_idle.note_delta();
     ctx.state.apply_stream_reasoning(&delta);
+    ctx.mark_coalesced();
 }
 UiEvent::StreamToolCall(call) => {
     let tool_name = clean_tool_name_display(&call);
@@ -187,12 +193,14 @@ UiEvent::StreamToolCall(call) => {
     // 工具执行期不等待上游 ⇒ 退出等待窗口（否则「运行中 · 工具」的状态词
     // 会被残留的等待态覆盖成一条与当前事实无关的等待文案）。
     ctx.state.upstream_idle.reset();
+    ctx.mark_coalesced();
 }
 UiEvent::StreamToolResult(res) => {
     ctx.state.add_or_update_tool_event(&res, true);
     // 状态行聚合的唯一写入点②：工具收口为「最近完成」，不重置轮内计数。
     ctx.state.tool_activity.complete(&res);
     ctx.state.transition_runtime_mode(RuntimeMode::Responding);
+    ctx.mark_coalesced();
 }
 UiEvent::SubagentSettled(text) => {
     ctx.state.push_subagent_settled_notice(text);
@@ -420,6 +428,7 @@ UiEvent::AutoTitleFinished { session_id, outcome } => {
         if let Some(outcome) = outcome {
             if outcome.generated && !ctx.state.is_streaming {
                 ctx.state.status_text = format!("已生成会话标题：{}", outcome.title);
+                ctx.mark_immediate();
             }
         }
     }
@@ -463,6 +472,7 @@ UiEvent::GoalUpdated { goal, session_id } => {
         return KeyFlow::ContinueLoop;
     }
     ctx.state.set_goal(goal);
+    ctx.mark_immediate();
 }
 // PA-171 C1/C2：续轮停止可见化（旧实现静默 break，横幅仍显示「进行中」）。
 UiEvent::GoalRoundsStopped {
@@ -502,6 +512,7 @@ UiEvent::GoalRoundsStopped {
     {
         ctx.state.set_goal(tui_goal_from_goal(&goal_data));
     }
+    ctx.mark_immediate();
 }
 UiEvent::TurnSuspended { .. } => {
     // F-12：挂起瞬间捕获本回合原用户指令（被挂起回合从不 commit ⇒ 续轮
