@@ -95,7 +95,7 @@ impl ToolRouter {
                             "path": display_path,
                             "recoveryHint": {
                                 "action": "read_then_write",
-                                "instruction": "请先调用 workspace_read_file 读取当前文件内容并取其 contentHash，随后携带该 expectedHash 重试写入；或显式设置环境变量 PONY_ALLOW_UNOBSERVED_EDIT=1 豁免本门。"
+                                "instruction": "请先调用 Read 读取当前文件内容并取其 content_hash，随后携带该 expectedHash 重试写入；或显式设置环境变量 PONY_ALLOW_UNOBSERVED_EDIT=1 豁免本门。"
                             }
                         }
                     })),
@@ -303,7 +303,7 @@ impl ToolRouter {
                 TOOL_WORKSPACE_EDIT_FILE,
                 "fs_not_observed",
                 format!("文件 {} 尚未被观察（未传入 expectedHash），禁止直接编辑覆盖。", self.display_workspace_relative(&target)),
-                Some("请先调用 workspace_read_file 读取文件并传入预期的内容 hash，确保在最新版本上进行编辑。".to_string()),
+                Some("请先调用 Read 读取文件并传入返回的 content_hash 作为 expectedHash，确保在最新版本上进行编辑。".to_string()),
             );
         }
 
@@ -557,10 +557,14 @@ impl ToolRouter {
         };
 
         match read_file_lines(&resolved, start_line, line_count) {
-            Ok(FileSegment::Empty) => ToolResult {
+            Ok(FileSegment::Empty { content_hash }) => ToolResult {
                 tool_name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
                 status: "ok".to_string(),
-                output: format!("文件 {} 为空。", self.display_resolved_workspace_relative(&resolved, context, ws_id)),
+                output: format!(
+                    "文件 {} 为空 (content_hash: {})。",
+                    self.display_resolved_workspace_relative(&resolved, context, ws_id),
+                    content_hash
+                ),
                 duration_ms: 0,
             },
             Ok(FileSegment::Range {
@@ -568,6 +572,7 @@ impl ToolRouter {
                 end_line,
                 lines,
                 total_lines,
+                content_hash,
             }) => {
                 let segment = lines
                     .iter()
@@ -579,11 +584,12 @@ impl ToolRouter {
                     tool_name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
                     status: "ok".to_string(),
                     output: format!(
-                        "文件 {} 读取成功（第 {} - {} 行，共 {} 行）：\n\n{}",
+                        "文件 {} 读取成功（第 {} - {} 行，共 {} 行，content_hash: {}）：\n\n{}",
                         self.display_resolved_workspace_relative(&resolved, context, ws_id),
                         start_line,
                         end_line,
                         total_lines,
+                        content_hash,
                         segment
                     ),
                     duration_ms: 0,
@@ -1120,12 +1126,13 @@ pub fn explicit_gather_start_line(arguments: &Value) -> Option<usize> {
 // `requestedStartLine`（`with_requested_start_line`），`startLine: applied` 不变。
 
 pub(super) enum FileSegment {
-    Empty,
+    Empty { content_hash: String },
     Range {
         start_line: usize,
         end_line: usize,
         lines: Vec<(usize, String)>,
         total_lines: usize,
+        content_hash: String,
     },
 }
 
@@ -1140,39 +1147,38 @@ pub(super) fn read_file_lines(
     line_count: usize,
 ) -> Result<FileSegment, ReadSegmentError> {
     let file = File::open(path).map_err(ReadSegmentError::Io)?;
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file);
+    let mut hasher = Sha256::new();
     let mut lines = Vec::new();
     let mut total_lines = 0usize;
+    let mut buf = String::new();
 
-    for (index, line) in reader.lines().enumerate() {
-        let line_number = index + 1;
-        total_lines = line_number;
-        let line = line.map_err(ReadSegmentError::Io)?;
-        if line_number < start_line {
-            continue;
+    loop {
+        buf.clear();
+        let read_bytes = reader.read_line(&mut buf).map_err(ReadSegmentError::Io)?;
+        if read_bytes == 0 {
+            break;
         }
-        if lines.len() < line_count {
-            lines.push((line_number, line));
+        hasher.update(buf.as_bytes());
+        total_lines += 1;
+        if total_lines >= start_line && lines.len() < line_count {
+            if buf.ends_with('\n') {
+                buf.pop();
+                if buf.ends_with('\r') {
+                    buf.pop();
+                }
+            }
+            lines.push((total_lines, buf.clone()));
         }
     }
 
+    let content_hash = format!("{:x}", hasher.finalize());
     if total_lines == 0 {
-        return Ok(FileSegment::Empty);
+        return Ok(FileSegment::Empty { content_hash });
     }
-
     if start_line > total_lines {
         return Err(ReadSegmentError::StartOutOfRange { total_lines });
     }
-
-    let end_line = lines
-        .last()
-        .map(|(line_number, _)| *line_number)
-        .unwrap_or(start_line);
-
-    Ok(FileSegment::Range {
-        start_line,
-        end_line,
-        lines,
-        total_lines,
-    })
+    let end_line = lines.last().map(|(n, _)| *n).unwrap_or(start_line);
+    Ok(FileSegment::Range { start_line, end_line, lines, total_lines, content_hash })
 }

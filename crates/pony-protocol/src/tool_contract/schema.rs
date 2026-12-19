@@ -369,7 +369,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     },
                     "expectedHash": {
                         "type": "string",
-                        "description": "可选。CAS 乐观并发守卫：当前文件的预期 SHA-256 哈希值。若磁盘文件哈希不匹配，则拒绝写入并提供自愈指引。"
+                        "description": "覆盖已存在文件时必填（新建文件勿传）。传入 Read 返回的 content_hash（SHA-256）作为 CAS 乐观并发守卫；哈希不匹配则拒绝写入。"
                     }
                 },
                 "required": ["path", "content"],
@@ -400,7 +400,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
                     },
                     "expectedHash": {
                         "type": "string",
-                        "description": "可选。CAS 乐观并发守卫：当前文件的预期 SHA-256 哈希值。若磁盘文件哈希不匹配，则拒绝编辑并提供自愈指引。"
+                        "description": "必填。传入 Read 返回的 content_hash（SHA-256）作为 CAS 乐观并发守卫；未传或哈希不匹配则拒绝编辑。"
                     }
                 },
                 "required": ["path", "oldText", "newText"],
