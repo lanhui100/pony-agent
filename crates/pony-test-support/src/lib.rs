@@ -1,6 +1,8 @@
 //! 共享测试夹具与内存存储桩（供工作区各 crate 集成测试复用，避免 `pony-agent-core`
 //! 通过 dev-dependencies 自引用 `test-support` 特性触发二次编译）。
 
+pub mod cassette_replay;
+
 use pony_storage::session::SessionStore;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};

@@ -3951,6 +3951,8 @@ version = "0.1.0"
 dependencies = [
  "pony-protocol",
  "pony-storage",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

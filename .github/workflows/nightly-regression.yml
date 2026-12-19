@@ -229,8 +229,16 @@ jobs:
 
           python3 scripts/eval/runner.py run             --cases-file scripts/eval/cases-fixtures-v1.draft.json             --pool "${EVAL_POOL}"             --run "${RUN_TAG}-fixtures"             --offline             --max-billable-tokens "${REMAINING}"             --agent-cmd "./target/debug/pony -g ${PONY_EVAL_GATEWAY} -m ${PONY_EVAL_MODEL} --api-key ${PONY_EVAL_API_KEY}"             --timeout-secs 120             --report-out eval-reports/fixtures-report.json             --fail-on-error || FIXTURE_RC=$?
 
-          if [ "${CORE_RC:-0}" -ne 0 ] || [ "${FIXTURE_RC:-0}" -ne 0 ]; then
-            echo "::warning::Harness Nightly Eval 存在未通过项（core_rc=${CORE_RC:-0}, fixture_rc=${FIXTURE_RC:-0}），详见 Summary 与 Artifact"
+          FIXTURE_BILLABLE=$(python3 -c 'import json; d=json.load(open("eval-reports/fixtures-report.json")); print(d["summary"].get("billable_tokens_total", 0))' 2>/dev/null || echo 0)
+          REMAINING_RT=$(( REMAINING - FIXTURE_BILLABLE ))
+          if [ "${REMAINING_RT}" -gt 0 ]; then
+            python3 scripts/eval/runner.py run               --cases-file scripts/eval/cases-redteam-v1.draft.json               --pool "${EVAL_POOL}"               --run "${RUN_TAG}-redteam"               --offline               --max-billable-tokens "${REMAINING_RT}"               --agent-cmd "./target/debug/pony -g ${PONY_EVAL_GATEWAY} -m ${PONY_EVAL_MODEL} --api-key ${PONY_EVAL_API_KEY}"               --timeout-secs 120               --report-out eval-reports/redteam-report.json               --fail-on-error || REDTEAM_RC=$?
+          else
+            echo "::warning::Core+Fixtures Eval 已触达非缓存计费上限，跳过 Red-Team 集"
+          fi
+
+          if [ "${CORE_RC:-0}" -ne 0 ] || [ "${FIXTURE_RC:-0}" -ne 0 ] || [ "${REDTEAM_RC:-0}" -ne 0 ]; then
+            echo "::warning::Harness Nightly Eval 存在未通过项（core_rc=${CORE_RC:-0}, fixture_rc=${FIXTURE_RC:-0}, redteam_rc=${REDTEAM_RC:-0}），详见 Summary 与 Artifact"
             exit 1
           fi
 
