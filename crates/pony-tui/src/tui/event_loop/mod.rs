@@ -23,6 +23,7 @@ use crate::tui::{
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
     enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
     input_is_alias, is_archive_shortcut, is_hide_process_shortcut, is_local_control_command,
+    is_studio_layout_shortcut,
     is_modal_mode, is_panel_command, is_session_mutating_command, should_handle_global_permission_shortcut,
     is_suspend_shortcut, is_ui_idle_for_dispatch, key_class_label, kill_selected_job,
     model_items_for_provider, new_goal_round_loop_lease_registry, next_stop_identity, now_epoch_ms,
@@ -376,6 +377,7 @@ pub(crate) fn tui_event_loop(
         stop_sequence_generation,
         stop_sequence_turn_id,
     };
+    let loop_started_at = std::time::Instant::now();
     'main_loop: loop {
         // T2c：SIGINT/SIGTERM 置位后优雅退出主循环，走统一的终端恢复路径。
         if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
@@ -459,6 +461,7 @@ pub(crate) fn tui_event_loop(
         if glance_tick_due && !in_flight_now && crate::tui::runtime_bridge::sync_active_sub_session_detail(&mut ctx.state, &ctx.control_plane, &ctx.turn_loop_in_flight) {
             ctx.mark_coalesced();
         }
+        if tick_studio_avatar_in_loop(&mut ctx, loop_started_at) { ctx.mark_coalesced(); }
         let mut deferred_draw_wait: Option<Duration> = None;
         match decide_draw(ctx.effective_urgency(), last_draw_instant.elapsed(), STREAMING_FRAME_INTERVAL) {
             DrawDecision::DrawNow => {
@@ -665,6 +668,11 @@ pub(crate) fn tui_event_loop(
                             "已显示 Agent 过程（思考与工具调用）".to_string()
                         });
                         ctx.mark_immediate();
+                        continue 'main_loop;
+                    }
+
+                    if is_studio_layout_shortcut(key.code, key.modifiers) {
+                        handle_studio_layout_toggle(&mut ctx);
                         continue 'main_loop;
                     }
 
@@ -951,7 +959,7 @@ pub(crate) fn tui_event_loop(
                         }
                     }
 
-                    // 2. 流式态 Esc = 停止本轮（双击）；静态下 Esc 仅用于清空输入缓冲区，不退出程序
+                    if handle_studio_key_in_loop(&mut ctx, &key) { continue 'main_loop; }
                     if key.code == KeyCode::Esc {
                         if ctx.state.is_streaming {
                             let current_turn = crate::tui::runtime_bridge::get_current_turn_id(
@@ -1111,6 +1119,7 @@ pub(crate) fn tui_event_loop(
                                 // 契约 F-D：拼错的斜杠命令在流式期同样**不入队、不发送**。
                                 // 若先入队再被拦，正文会被摘出输入框却永远发不出去（静默丢正文），
                                 // 故必须在入队前拦，并保留原文供用户就地改正。
+                                if crate::tui::studio::interaction::try_dispatch_teammate_mention(&mut ctx.state, &composer_text) { ctx.mark_immediate(); continue 'main_loop; }
                                 if let Some(unknown) = unknown_slash_command(&composer_text) {
                                     let receipt = unknown_command_notice(unknown);
                                     apply_queue_feedback(
@@ -1247,7 +1256,7 @@ pub(crate) fn tui_event_loop(
                             }
                             ctx.queue_dispatch_deadline = None;
                         }
-                        ctx.state.apply_composer_control(action);
+                        ctx.state.apply_composer_control(action); crate::tui::studio::interaction::sync_mention_picker(&mut ctx.state);
                         continue 'main_loop;
                     }
 
@@ -1292,7 +1301,7 @@ pub(crate) fn tui_event_loop(
 
                     // wave-40 R4：Enter 语义统一由 composer_enter_action 裁定（Shift/Alt → 换行）。
                     if composer_enter_action(&key) == ComposerEnterAction::Newline {
-                        ctx.state.insert_newline();
+                        ctx.state.insert_newline(); crate::tui::studio::interaction::sync_mention_picker(&mut ctx.state);
                         continue 'main_loop;
                     }
 
@@ -1351,6 +1360,7 @@ pub(crate) fn tui_event_loop(
                         }
                         _ => {}
                     }
+                    crate::tui::studio::interaction::sync_mention_picker(&mut ctx.state);
                 }
                 // C21：合成自动提交（派发闸门的唯一构造点）。
                 // 与裸 `InputKey(Enter)` 的区别：这里**重新校验**界面此刻是否仍空闲 ——
@@ -1369,7 +1379,7 @@ pub(crate) fn tui_event_loop(
                 // 路由：Ask 面板的自由输入聚焦时，粘贴必须写进那个字段（与键入同一条路），
                 // 否则文本会落进被面板遮住的 Composer，用户看不到、还可能在下次提交时被当消息发出去。
                 UiEvent::InputPaste(text) => {
-                    ctx.state.insert_paste_routed(&text);
+                    ctx.state.insert_paste_routed(&text); crate::tui::studio::interaction::sync_mention_picker(&mut ctx.state);
                     ctx.mark_immediate();
                 }
                 // 2026-11-14：上游重试进度（唯一真值来源，见 `agent::retry::notify_provider_retry`）。
@@ -1518,6 +1528,61 @@ pub(crate) fn tui_event_loop(
 enum IdleSettlementBlocker {
     Clear,
     Blocked,
+}
+
+
+fn tick_studio_avatar_in_loop(ctx: &mut EventLoopCtx<'_>, loop_started_at: std::time::Instant) -> bool {
+    let size = ctx.terminal.size().unwrap_or_default();
+    let elapsed_ms = u64::try_from(loop_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    crate::tui::studio::interaction::tick_studio_avatar_animation(
+        &mut ctx.state,
+        elapsed_ms,
+        size.width,
+        size.height,
+    )
+}
+
+fn handle_studio_key_in_loop(ctx: &mut EventLoopCtx<'_>, key: &crossterm::event::KeyEvent) -> bool {
+    let size = ctx.terminal.size().unwrap_or_default();
+    if crate::tui::studio::interaction::handle_studio_normal_key(
+        &mut ctx.state,
+        &ctx.control_plane,
+        key,
+        size.width,
+        size.height,
+    ) {
+        ctx.mark_immediate();
+        true
+    } else {
+        false
+    }
+}
+
+fn handle_studio_layout_toggle(ctx: &mut EventLoopCtx<'_>) {
+    if ctx.state.mode != InteractionMode::Normal {
+        return;
+    }
+    let next_mode = ctx.state.studio.toggle_mode();
+    if next_mode == crate::tui::studio::ViewMode::Studio {
+        ctx.state.refresh_agent_roster();
+    }
+    let cols = ctx.terminal.size().map(|r| r.width).unwrap_or(0);
+    ctx.state.set_status_notice(match next_mode {
+        crate::tui::studio::ViewMode::Studio
+            if cols > 0 && cols < crate::tui::studio::STUDIO_MIN_WIDTH =>
+        {
+            format!(
+                "终端宽度不足 {} 列（当前 {} 列），已记忆工坊模式，拉宽后自动生效",
+                crate::tui::studio::STUDIO_MIN_WIDTH,
+                cols
+            )
+        }
+        crate::tui::studio::ViewMode::Studio => {
+            "已切换至工坊模式（Ctrl+L 切回消息流）".to_string()
+        }
+        crate::tui::studio::ViewMode::Stream => "已切换至消息流模式".to_string(),
+    });
+    ctx.mark_immediate();
 }
 
 fn can_consume_idle_subagent_settlements(

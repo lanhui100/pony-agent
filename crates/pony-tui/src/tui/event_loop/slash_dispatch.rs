@@ -53,6 +53,7 @@ if !input.is_empty() {
     // 契约 F-B：分发口径 = **整串**匹配（大小写不敏感）。
     // `/clear 这个需求怎么拆` 这类「命令 + 正文」不再被当成命令吞掉，
     // 而是整串作为普通消息发送给模型。
+    if crate::tui::studio::interaction::try_dispatch_teammate_mention(&mut ctx.state, &input) { ctx.dirty = true; return KeyFlow::ContinueLoop; }
     let known_command = parse_command_input(&input);
 
     // 契约 F-D：拼错的斜杠命令（`/cleer`、`/thikning`…）**不得**作为

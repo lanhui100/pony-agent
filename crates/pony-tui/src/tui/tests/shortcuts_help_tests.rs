@@ -117,9 +117,10 @@ fn shortcut_catalog_keeps_minimum_structure() {
 fn shortcut_tokens_stay_in_sync_with_predicates() {
     // 不变量：清单里的「Ctrl+H / Ctrl+G」字面量必须真的能被对应判定函数命中。
     // 若有人改了判定（如改成 `contains` 或换键位）却忘了改清单，帮助面板就会说谎。
-    let predicates: [(&str, fn(KeyCode, KeyModifiers) -> bool); 2] = [
+    let predicates: [(&str, fn(KeyCode, KeyModifiers) -> bool); 3] = [
         ("Ctrl+H", shortcuts::is_shortcuts_help_shortcut),
         ("Ctrl+G", shortcuts::is_goal_panel_shortcut),
+        ("Ctrl+L", input::is_studio_layout_shortcut),
     ];
     for (token, predicate) in predicates {
         let items = flat_items();

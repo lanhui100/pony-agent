@@ -34,6 +34,22 @@ pub fn is_permission_mode_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bo
     modifiers == KeyModifiers::CONTROL && code == KeyCode::Char('p')
 }
 
+/// Ctrl+L 是否为「切换消息流 / 工坊模式」全局快捷键。
+///
+/// 只认「恰好 CONTROL + `Char('l')`」，全仓无冲突；窄终端下切入工坊模式会自动回退渲染。
+pub fn is_studio_layout_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
+    modifiers == KeyModifiers::CONTROL && code == KeyCode::Char('l')
+}
+
+/// 当前模态下是否应切换工坊模式：仅 `Normal` 生效，审批/问答/选择器模态只吞键不翻转后台视图。
+pub fn should_handle_studio_layout_shortcut(
+    mode: &InteractionMode,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) -> bool {
+    *mode == InteractionMode::Normal && is_studio_layout_shortcut(code, modifiers)
+}
+
 /// 当前模态下是否应由全局分支消费 Ctrl+P（轮转权限模式）。
 ///
 /// 模型面板（`SelectingModel`）内 Ctrl+P 专用于加入/移出「智选」，因此必须放行到模态分支。

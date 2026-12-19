@@ -113,10 +113,12 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
     state.last_glance_sync = Some(std::time::Instant::now());
     let prev_glance = state.task_glance.clone();
     let drawer_open = state.task_center.is_some();
-    let prev_roster = drawer_open
+    let studio_active = state.studio.mode == crate::tui::studio::ViewMode::Studio;
+    let track_agents = drawer_open || studio_active;
+    let prev_roster = track_agents
         .then(|| state.agent_roster_state.clone())
         .flatten();
-    let prev_subagents = drawer_open.then(|| state.subagent_runs.clone());
+    let prev_subagents = track_agents.then(|| state.subagent_runs.clone());
     let prev_acp = drawer_open.then(|| state.acp_delegates.clone());
     let prev_center = state.task_center.clone();
 
@@ -199,7 +201,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
         state.task_glance.active_teammate_status = None;
         state.task_glance.active_teammate_driving = false;
     }
-    if state.task_center.is_some() && state.mode != InteractionMode::AgentRoster {
+    if (state.task_center.is_some() || state.studio.mode == crate::tui::studio::ViewMode::Studio) && state.mode != InteractionMode::AgentRoster {
         state.agent_roster_state = Some(roster);
     }
 
@@ -262,12 +264,15 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
     // goal 的安全刷新：只认 `Ok`（瞬时错误不得清横幅），与「打开抽屉」的全量同步区分开。
     projection::sync_goal_state_lossless(state);
     let glance_changed = state.task_glance != prev_glance;
+    let studio_agents_changed = studio_active
+        && (state.agent_roster_state != prev_roster
+            || prev_subagents.as_ref() != Some(&state.subagent_runs));
     let drawer_changed = drawer_open
         && (state.agent_roster_state != prev_roster
             || prev_subagents.as_ref() != Some(&state.subagent_runs)
             || prev_acp.as_ref() != Some(&state.acp_delegates)
             || state.task_center != prev_center);
-    job_detail_dirty || glance_changed || drawer_changed
+    job_detail_dirty || glance_changed || drawer_changed || studio_agents_changed
 }
 
 type StyledSegment = Vec<Span<'static>>;

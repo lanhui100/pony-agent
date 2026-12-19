@@ -85,7 +85,7 @@ fn route_background_session_stream(
     if ctx.state.session_live_views.len() > MAX_CACHED_SESSION_LIVE_VIEWS {
         prune_inactive_live_views(&mut ctx.state.session_live_views, MAX_CACHED_SESSION_LIVE_VIEWS);
     }
-    if changed && (is_terminal_or_suspended || ctx.state.task_center.is_some()) {
+    if changed && (is_terminal_or_suspended || ctx.state.task_center.is_some() || ctx.state.studio.is_in_detail()) {
         if is_terminal_or_suspended {
             ctx.mark_immediate();
         } else {
