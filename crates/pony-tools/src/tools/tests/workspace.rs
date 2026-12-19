@@ -1066,3 +1066,60 @@ fn read_file_segment_returns_content_hash_usable_for_edit_and_write_cas() {
 
     let _ = fs::remove_dir_all(&workspace);
 }
+
+#[test]
+fn read_file_segment_appends_symbol_outline_only_on_truncated_initial_read() {
+    let workspace = temp_workspace();
+    let target = workspace.join("big.rs");
+    let content = [
+        "pub struct Demo {",
+        "    x: i32,",
+        "}",
+        "impl Demo {",
+        "    pub fn alpha(&self) -> i32 {",
+        "        self.x",
+        "    }",
+        "    pub fn beta(&self) -> i32 {",
+        "        self.x + 1",
+        "    }",
+        "}",
+    ]
+    .join("\n")
+        + "\n";
+    fs::write(&target, content).expect("write big.rs");
+    let router = ToolRouter::with_workspace_root(workspace.clone());
+
+    // 1) startLine=1 且被截断 -> 附带符号大纲
+    let trunc = router.execute(&ToolCall {
+        call_id: None,
+        name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
+        arguments: json!({ "path": "big.rs", "startLine": 1, "lineCount": 4 }),
+        plan: None,
+    });
+    assert_eq!(trunc.status, "ok");
+    assert!(trunc.output.contains("[文件符号大纲"), "{}", trunc.output);
+    assert!(trunc.output.contains("L5: pub fn alpha"), "{}", trunc.output);
+    assert!(trunc.output.contains("L8: pub fn beta"), "{}", trunc.output);
+
+    // 2) startLine > 1 -> 不重复附带符号大纲
+    let mid = router.execute(&ToolCall {
+        call_id: None,
+        name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
+        arguments: json!({ "path": "big.rs", "startLine": 5, "lineCount": 4 }),
+        plan: None,
+    });
+    assert_eq!(mid.status, "ok");
+    assert!(!mid.output.contains("[文件符号大纲"), "{}", mid.output);
+
+    // 3) 整文件读完（未截断） -> 不附带符号大纲
+    let full = router.execute(&ToolCall {
+        call_id: None,
+        name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
+        arguments: json!({ "path": "big.rs", "startLine": 1, "lineCount": 40 }),
+        plan: None,
+    });
+    assert_eq!(full.status, "ok");
+    assert!(!full.output.contains("[文件符号大纲"), "{}", full.output);
+
+    let _ = fs::remove_dir_all(&workspace);
+}

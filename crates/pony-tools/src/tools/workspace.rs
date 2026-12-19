@@ -573,24 +573,27 @@ impl ToolRouter {
                 lines,
                 total_lines,
                 content_hash,
+                outline,
             }) => {
                 let segment = lines
                     .iter()
                     .map(|(line_number, line)| format!("{:>4} | {}", line_number, line))
                     .collect::<Vec<_>>()
                     .join("\n");
+                let outline_suffix = outline.as_deref().unwrap_or("");
 
                 ToolResult {
                     tool_name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
                     status: "ok".to_string(),
                     output: format!(
-                        "文件 {} 读取成功（第 {} - {} 行，共 {} 行，content_hash: {}）：\n\n{}",
+                        "文件 {} 读取成功（第 {} - {} 行，共 {} 行，content_hash: {}）：\n\n{}{}",
                         self.display_resolved_workspace_relative(&resolved, context, ws_id),
                         start_line,
                         end_line,
                         total_lines,
                         content_hash,
-                        segment
+                        segment,
+                        outline_suffix
                     ),
                     duration_ms: 0,
                 }
@@ -1133,6 +1136,7 @@ pub(super) enum FileSegment {
         lines: Vec<(usize, String)>,
         total_lines: usize,
         content_hash: String,
+        outline: Option<String>,
     },
 }
 
@@ -1152,6 +1156,12 @@ pub(super) fn read_file_lines(
     let mut lines = Vec::new();
     let mut total_lines = 0usize;
     let mut buf = String::new();
+    let collect_outline = start_line == 1;
+    let mut outline_collector = if collect_outline {
+        Some(super::file_outline::FileOutlineCollector::for_path(path))
+    } else {
+        None
+    };
 
     loop {
         buf.clear();
@@ -1161,6 +1171,9 @@ pub(super) fn read_file_lines(
         }
         hasher.update(buf.as_bytes());
         total_lines += 1;
+        if let Some(collector) = outline_collector.as_mut() {
+            collector.observe_line(total_lines, &buf);
+        }
         if total_lines >= start_line && lines.len() < line_count {
             if buf.ends_with('\n') {
                 buf.pop();
@@ -1180,5 +1193,10 @@ pub(super) fn read_file_lines(
         return Err(ReadSegmentError::StartOutOfRange { total_lines });
     }
     let end_line = lines.last().map(|(n, _)| *n).unwrap_or(start_line);
-    Ok(FileSegment::Range { start_line, end_line, lines, total_lines, content_hash })
+    let outline = if start_line == 1 && total_lines > end_line {
+        outline_collector.and_then(|c| c.format_section())
+    } else {
+        None
+    };
+    Ok(FileSegment::Range { start_line, end_line, lines, total_lines, content_hash, outline })
 }

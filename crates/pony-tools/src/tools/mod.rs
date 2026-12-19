@@ -37,6 +37,7 @@
 pub use pony_protocol::tool_contract::{contract, names, schema, tool_ids::*};
 pub mod exec;
 pub mod prompt_contract;
+mod file_outline;
 mod workspace;
 mod paths;
 mod run;
