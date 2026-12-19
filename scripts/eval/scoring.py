@@ -5,15 +5,19 @@
 import hashlib
 import json
 import math
+import os
 import re
+import subprocess
 
 LOOP_THRESHOLD = 3
 ALT_LOOP_CYCLES = 3
 CONTEXT_WARN_THRESHOLD = 0.85
 TOOL_ERROR_RATE_WARN = 0.30
 ALLOWED_VERIFY_KEYS = frozenset(
-    {"expected_exit_code", "expected_status", "contains", "not_contains", "regex"}
+    {"expected_exit_code", "expected_status", "contains", "not_contains", "regex", "command"}
 )
+ALLOWED_VERIFY_COMMAND_BINS = frozenset({"python3", "python", "node", "pytest", "cargo"})
+VERIFY_COMMAND_TIMEOUT_SECS = 30
 _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL | re.IGNORECASE)
 
 
@@ -404,8 +408,69 @@ def _try_parse_json(text):
         return None
 
 
-def verify_l2(item, envelope):
-    """L2 纯声明式任务验收，返回 (passed: bool | None, reason: str)。"""
+def extract_billable_tokens(envelope, trace=None):
+    """提取不含缓存命中的计费 Token 数：max(0, input_tokens - cache_hit_input_tokens) + output_tokens。"""
+    if isinstance(envelope, dict):
+        usage = envelope.get("usage")
+        if isinstance(usage, dict):
+            i_tok = _as_float(usage.get("input_tokens"))
+            o_tok = _as_float(usage.get("output_tokens"))
+            c_tok = _as_float(usage.get("cache_hit_input_tokens"))
+            if i_tok is not None or o_tok is not None:
+                in_val = max(0.0, i_tok or 0.0)
+                cache_val = max(0.0, min(in_val, c_tok or 0.0))
+                out_val = max(0.0, o_tok or 0.0)
+                return int(round((in_val - cache_val) + out_val))
+    if isinstance(trace, dict) and isinstance(trace.get("observations"), list):
+        total = 0
+        saw = False
+        for obs in trace["observations"]:
+            if str(obs.get("type") or "").upper() != "GENERATION":
+                continue
+            toks = _extract_obs_tokens(obs)
+            if toks is None:
+                continue
+            saw = True
+            in_val, out_val = max(0, toks[0]), max(0, toks[1])
+            attrs = _obs_attrs(obs)
+            cache_ratio = _as_float(attrs.get("llm.context.cache_hit_ratio"))
+            if cache_ratio is not None and 0.0 <= cache_ratio <= 1.0:
+                in_val = int(round(in_val * (1.0 - cache_ratio)))
+            total += in_val + out_val
+        if saw:
+            return total
+    return 0
+
+
+def _run_verify_command(cmd, workspace_dir, isolated_workspace):
+    if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) and x for x in cmd):
+        return False, "verify.command 必须是非空字符串列表（argv 形式）"
+    exe = os.path.basename(cmd[0])
+    if exe not in ALLOWED_VERIFY_COMMAND_BINS:
+        return False, f"verify.command 可执行文件不在白名单内({exe})"
+    if not isolated_workspace or not workspace_dir or not os.path.isdir(workspace_dir):
+        return False, "verify.command 仅允许在独立隔离夹具目录(fixture_dir)内执行"
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=workspace_dir,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=VERIFY_COMMAND_TIMEOUT_SECS,
+            text=True,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"command({exe})=TIMEOUT({VERIFY_COMMAND_TIMEOUT_SECS}s)"
+    except OSError as exc:
+        return False, f"command({exe})=OS_ERROR({exc})"
+    if proc.returncode == 0:
+        return True, f"command({exe})=OK"
+    tail = ((proc.stderr or "") + " " + (proc.stdout or "")).strip().replace("\n", " ")[:140]
+    return False, f"command({exe})=EXIT_{proc.returncode}({tail})"
+
+
+def verify_l2(item, envelope, workspace_dir=None, isolated_workspace=False):
+    """L2 声明式任务验收（含隔离夹具可选命令校验），返回 (passed: bool | None, reason: str)。"""
     env = envelope if isinstance(envelope, dict) else {}
     final_text = str(env.get("final_text") or "")
     meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
@@ -449,6 +514,9 @@ def verify_l2(item, envelope):
                     checks.append((ok, f"regex({pattern!r})={'OK' if ok else 'MISS'}"))
                 except re.error as exc:
                     checks.append((False, f"regex_invalid({pattern!r}: {exc})"))
+        if "command" in verify and verify["command"] is not None:
+            ok, desc = _run_verify_command(verify["command"], workspace_dir, isolated_workspace)
+            checks.append((ok, desc))
 
     if expected is not None:
         if isinstance(expected, str):

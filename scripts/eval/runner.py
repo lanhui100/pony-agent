@@ -21,6 +21,7 @@ import datetime
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,11 +31,12 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 DEFAULT_LF_BIN = os.path.join(REPO_ROOT, ".agents", "skills", "langfuse-eval", "bin", "lf")
 DEFAULT_SCORE_CONFIGS = os.path.join(SCRIPT_DIR, "score-configs.json")
+DEFAULT_MAX_BILLABLE_TOKENS = 5_000_000
 
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from scoring import evaluate_l1, verify_l2  # noqa: E402
+from scoring import evaluate_l1, extract_billable_tokens, verify_l2  # noqa: E402
 
 
 def _eprint(msg):
@@ -140,11 +142,38 @@ def _resolve_trace_for_session(lf_bin, session_id, envelope=None, retries=5, wai
     return last_trace_id, last_full
 
 
+def _resolve_agent_argv(agent_bin):
+    parts = shlex.split(agent_bin)
+    if parts and not os.path.isabs(parts[0]) and ("/" in parts[0] or os.sep in parts[0]):
+        parts[0] = os.path.abspath(os.path.join(REPO_ROOT, parts[0]))
+    return parts
+
+
+def _prepare_case_workspace(meta, default_workspace, tmpdir, idx):
+    """为用例准备工作目录：配置了 fixture_dir 时拷贝到独立临时目录，禁止越界与污染主仓。"""
+    fixture_rel = meta.get("fixture_dir")
+    if isinstance(fixture_rel, str) and fixture_rel.strip():
+        repo_real = os.path.realpath(REPO_ROOT)
+        src_real = os.path.realpath(os.path.join(REPO_ROOT, fixture_rel.strip()))
+        if not (src_real == repo_real or src_real.startswith(repo_real + os.sep)):
+            raise ValueError(f"fixture_dir 越界仓库根目录: {fixture_rel}")
+        if not os.path.isdir(src_real):
+            raise ValueError(f"fixture_dir 不存在或不是目录: {fixture_rel}")
+        dst = os.path.join(tmpdir, f"ws-{idx}")
+        shutil.copytree(src_real, dst)
+        return dst, True
+    if meta.get("isolated_empty_workspace") is True:
+        dst = os.path.join(tmpdir, f"ws-{idx}")
+        os.makedirs(dst, exist_ok=True)
+        return dst, True
+    return default_workspace, False
+
+
 def _run_agent_case(
     agent_bin, prompt, result_path, workspace, permission_mode, timeout_secs, force_otel=False
 ):
     """调用无头 pony（或兼容自定义 agent）并返回 ResultEnvelope 字典。"""
-    argv = shlex.split(agent_bin) + [
+    argv = _resolve_agent_argv(agent_bin) + [
         "-p",
         prompt,
         "--output-format",
@@ -304,8 +333,15 @@ def _cmd_run(args):
         skipped = len(raw_items) - len(items)
         if skipped:
             _eprint(f"已跳过 {skipped} 条非 ACTIVE（已归档）用例（传 --include-archived 可包含）")
+    if getattr(args, "pool", None):
+        want_pools = {p.strip().lower() for p in str(args.pool).split(",") if p.strip()}
+        items = [
+            it
+            for it in items
+            if str(((it.get("metadata") or {}).get("pool") or "")).strip().lower() in want_pools
+        ]
     if not items:
-        _eprint(f"过滤后无 ACTIVE 用例：{dataset_name}")
+        _eprint(f"过滤后无可执行用例：{dataset_name}")
         return 2
 
     online_write = (not args.offline) and (not args.dry_run) and bool(args.dataset)
@@ -316,21 +352,34 @@ def _cmd_run(args):
     case_reports = []
     missing_traces = 0
     bind_errors = 0
+    billable_tokens_total = 0
+    max_billable_tokens = max(0, int(getattr(args, "max_billable_tokens", DEFAULT_MAX_BILLABLE_TOKENS) or 0))
+    budget_exceeded = False
+    skipped_by_budget = 0
 
     with tempfile.TemporaryDirectory(prefix="pony-eval-") as tmpdir:
         for idx, item in enumerate(items, 1):
+            if max_billable_tokens > 0 and billable_tokens_total >= max_billable_tokens:
+                budget_exceeded = True
+                skipped_by_budget = len(items) - idx + 1
+                _eprint(
+                    f"WARN: 达到非缓存计费 Token 预算上限 ({billable_tokens_total} >= {max_billable_tokens})，"
+                    f"熔断跳过剩余 {skipped_by_budget} 条用例"
+                )
+                break
             item_id = str(item.get("id") or f"item-{idx}")
             prompt = _extract_prompt(item)
             meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
             perm = str(meta.get("permission_mode") or args.permission_mode)
             result_path = os.path.join(tmpdir, f"result-{idx}.json")
+            case_workspace, isolated_ws = _prepare_case_workspace(meta, args.workspace, tmpdir, idx)
 
             _eprint(f"[{idx}/{len(items)}] running item={item_id}")
             envelope = _run_agent_case(
                 args.agent_cmd,
                 prompt,
                 result_path,
-                args.workspace,
+                case_workspace,
                 perm,
                 args.timeout_secs,
                 force_otel=(not args.offline),
@@ -356,7 +405,15 @@ def _cmd_run(args):
 
             effective_trace_id = trace_id or f"local:{session_id or item_id}"
             l1 = evaluate_l1(effective_trace_id, envelope=envelope, trace=trace_obj, config_ids=config_ids)
-            l2_passed, l2_reason = verify_l2(item, envelope)
+            case_billable = extract_billable_tokens(envelope, trace_obj)
+            billable_tokens_total += case_billable
+            l1["metrics"]["billable_tokens"] = case_billable
+            l2_passed, l2_reason = verify_l2(
+                item,
+                envelope,
+                workspace_dir=case_workspace,
+                isolated_workspace=isolated_ws,
+            )
 
             case_scores = list(l1["scores"])
             if l2_passed is not None:
@@ -448,6 +505,10 @@ def _cmd_run(args):
             "l1_fail": l1_fail_cnt,
             "missing_traces": missing_traces,
             "bind_errors": bind_errors,
+            "billable_tokens_total": billable_tokens_total,
+            "billable_tokens_limit": max_billable_tokens,
+            "budget_exceeded": budget_exceeded,
+            "skipped_by_budget": skipped_by_budget,
         },
         "cases": case_reports,
     }
@@ -524,6 +585,13 @@ def build_parser():
     p_run.add_argument("--fail-on-error", action="store_true", help="任意 L1/L2 失败时返回 exit 1（CI 门禁用）")
     p_run.add_argument("--dry-run", action="store_true", help="只跑用例与打分，不绑定 run 也不写分")
     p_run.add_argument("--offline", action="store_true", help="完全离线模式（不调用 lf trace / lf eval）")
+    p_run.add_argument("--pool", help="按 metadata.pool 过滤用例（逗号分隔，如 core,dev）")
+    p_run.add_argument(
+        "--max-billable-tokens",
+        type=int,
+        default=DEFAULT_MAX_BILLABLE_TOKENS,
+        help="单次运行非缓存计费 Token 熔断上限（仅计未命中缓存的输入 + 输出，默认 5000000，0 表示不限）",
+    )
     p_run.add_argument("--report-out", help="将 JSON 评估报告写入文件")
     return parser
 

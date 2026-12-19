@@ -677,3 +677,105 @@ fn phase4_mid_session_memory_addition_keeps_prefix_frozen_and_emits_volatile_del
     let tail2 = req2.input.last().map(|m| m.content.as_str()).unwrap_or("");
     assert!(!tail2.contains("[Session Memory Delta]"));
 }
+
+
+/// Phase 2 PR 确定性门禁：同一工作区下不同会话、不同用户输入，
+/// 静态系统前缀、半稳定上下文、User_1 之前的 native_messages 以及工具列表序列化顺序必须逐字节一致，
+/// 防止无意引入时间戳、UUID 或 HashMap 乱序导致全局 Prompt Cache 击穿。
+#[test]
+fn phase2_prompt_prefix_and_tool_surface_are_deterministic_across_different_prompts_and_sessions() {
+    use pony_agent_core::agent::config::{
+        ProviderModelCapabilities, ResolvedProviderSelection, ThinkingParamPattern,
+    };
+    use pony_agent_core::agent::context::{DefaultTurnContextBuilder, TurnContextBuilder};
+    use pony_agent_core::agent::provider::{ProviderAuthType, ProviderManager, ProviderProtocol};
+    use pony_agent_core::agent::session::{EnvironmentInfo, SessionStore};
+    let provider = ProviderManager::new(ResolvedProviderSelection {
+        requested_name: "deepseek".to_string(),
+        provider_name: "deepseek".to_string(),
+        protocol: ProviderProtocol::OpenAiCompletions,
+        base_url: "https://example.invalid/v1".to_string(),
+        auth_type: ProviderAuthType::Auto,
+        api_key_env_var: "DEEPSEEK_API_KEY".to_string(),
+        api_key: Some("test-key".to_string()),
+        model: "deepseek-chat".to_string(),
+        temperature: 0.2,
+        max_output_tokens: 4096,
+        reasoning_effort: None,
+        reasoning_budget_tokens: None,
+        capabilities: ProviderModelCapabilities {
+            supports_tools: true,
+            supports_image_input: false,
+            supports_reasoning: true,
+            ..Default::default()
+        },
+        thinking_param_pattern: ThinkingParamPattern::EffortStandard,
+    });
+    let builder = DefaultTurnContextBuilder;
+    let store = SessionStore::memory_only();
+    let make_env = || EnvironmentInfo {
+        cwd: "/tmp/ws-cache-gate".to_string(),
+        platform: "linux".to_string(),
+        shell: Some("bash".to_string()),
+        os_version: None,
+        current_date: "2026-12-18".to_string(),
+        timezone: Some("UTC".to_string()),
+        is_git_repo: true,
+        git_branch: Some("main".to_string()),
+    };
+
+    let mut snap_a = store.snapshot_at_readonly(Some("sess-det-a"), None, &[]);
+    snap_a.env_info = Some(make_env());
+    snap_a.turn_count = 1;
+    let r_a = builder.retrieve_context_state("问题 A：解释分页逻辑", &[], Some("coding"), &snap_a, None, None);
+    let req_a = builder.build_request("coding", &provider, &r_a, &[]);
+
+    let mut snap_b = store.snapshot_at_readonly(Some("sess-det-b"), None, &[]);
+    snap_b.env_info = Some(make_env());
+    snap_b.turn_count = 1;
+    let r_b = builder.retrieve_context_state("问题 B：检查缓存命中", &[], Some("coding"), &snap_b, None, None);
+    let req_b = builder.build_request("coding", &provider, &r_b, &[]);
+
+    assert_eq!(
+        req_a.observation.stable_prefix_text,
+        req_b.observation.stable_prefix_text,
+        "静态系统前缀必须跨会话逐字节一致"
+    );
+    assert_eq!(
+        req_a.observation.semi_stable_context_text,
+        req_b.observation.semi_stable_context_text,
+        "半稳定上下文不得夹带 session_id 或易变时间戳"
+    );
+    assert_eq!(
+        req_a.observation.prompt_cache_key.as_deref(),
+        Some("pony:sess-det-a"),
+        "prompt_cache_key 必须按 session 稳定派生供副本亲和路由"
+    );
+    assert_eq!(
+        req_b.observation.prompt_cache_key.as_deref(),
+        Some("pony:sess-det-b"),
+        "prompt_cache_key 必须按 session 稳定派生供副本亲和路由"
+    );
+    assert!(
+        req_a.observation.prefix_mutation_reasons.is_empty()
+            && req_b.observation.prefix_mutation_reasons.is_empty(),
+        "首次干净构建不应出现意外的 prefix_mutation_reasons"
+    );
+
+    let u1_a = req_a
+        .native_messages
+        .iter()
+        .position(|m| m["content"] == "问题 A：解释分页逻辑")
+        .expect("req_a 必须包含 User_1");
+    let u1_b = req_b
+        .native_messages
+        .iter()
+        .position(|m| m["content"] == "问题 B：检查缓存命中")
+        .expect("req_b 必须包含 User_1");
+    assert_eq!(u1_a, u1_b, "User_1 之前的系统/前缀消息条数必须一致");
+    assert_eq!(
+        &req_a.native_messages[..u1_a],
+        &req_b.native_messages[..u1_b],
+        "User_1 之前的 native_messages 前缀必须逐字节一致"
+    );
+}

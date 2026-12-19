@@ -30,7 +30,7 @@ LF_BIN = os.path.join(REPO_ROOT, ".agents", "skills", "langfuse-eval", "bin", "l
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from scoring import evaluate_l1, verify_l2  # noqa: E402
+from scoring import evaluate_l1, extract_billable_tokens, verify_l2  # noqa: E402
 
 TEST_DATASET = "eval-selftest-20261211T000000"
 TEST_PUB = "pk-mock-selftest"
@@ -416,6 +416,28 @@ def run_scoring_unit_tests():
     ok_str_re, reason_str_re = verify_l2({"metadata": {"verify": {"regex": "foo"}}}, {"final_text": "f o"})
     assert ok_str_re is False and "必须是列表" in reason_str_re, (ok_str_re, reason_str_re)
 
+    # 9) extract_billable_tokens 仅计未命中缓存的输入 + 输出（排除 cache_hit_input_tokens）
+    b_tok = extract_billable_tokens(
+        {"usage": {"input_tokens": 10000, "cache_hit_input_tokens": 9500, "output_tokens": 200}}
+    )
+    assert b_tok == 700, b_tok
+
+    # 10) verify.command 拒绝白名单外可执行文件（如 bash）与非隔离工作区
+    ok_cmd_deny, reason_cmd_deny = verify_l2(
+        {"metadata": {"verify": {"command": ["bash", "-c", "true"]}}},
+        {"final_text": "ok"},
+        workspace_dir="/tmp",
+        isolated_workspace=True,
+    )
+    assert ok_cmd_deny is False and "不在白名单内" in reason_cmd_deny, (ok_cmd_deny, reason_cmd_deny)
+    ok_cmd_noiso, reason_cmd_noiso = verify_l2(
+        {"metadata": {"verify": {"command": ["python3", "-c", "pass"]}}},
+        {"final_text": "ok"},
+        workspace_dir="/tmp",
+        isolated_workspace=False,
+    )
+    assert ok_cmd_noiso is False and "独立隔离夹具目录" in reason_cmd_noiso, (ok_cmd_noiso, reason_cmd_noiso)
+
 
 def main():
     run_scoring_unit_tests()
@@ -537,7 +559,105 @@ def main():
             assert st_out["pushed"] is True and st_out["verdict"] == "fail", st_out
             assert st_out["metrics"]["exit_ok"] is False, st_out
 
-            print("EVAL_RUNNER_E2E_SELFTEST_OK (unit=8, configs=9, bound=2, scores=%d)" % len(state.scores))
+            # 4) fixture_dir 隔离拷贝 + verify.command 沙箱验收 + --max-billable-tokens 非缓存计费熔断 + --pool 过滤
+            fx_agent = os.path.join(tmpdir, "mock_fx_agent.py")
+            with open(fx_agent, "w", encoding="utf-8") as fh:
+                fh.write(r'''#!/usr/bin/env python3
+import argparse, json, os, sys
+p = argparse.ArgumentParser()
+p.add_argument("-p", required=True)
+p.add_argument("--output-format", default="jsonl")
+p.add_argument("--result-json", required=True)
+p.add_argument("--permission-mode", default="workspace-write")
+p.add_argument("--timeout-secs", default="60")
+p.add_argument("--workspace", default=".")
+args, _ = p.parse_known_args()
+# 仅在隔离工作区内修复 paginate.py
+pag = os.path.join(args.workspace, "paginate.py")
+if os.path.exists(pag):
+    with open(pag, "w", encoding="utf-8") as f:
+        f.write("import math\ndef paginate(items, page, page_size):\n    start=(page-1)*page_size\n    tp=math.ceil(len(items)/page_size) if items else 0\n    return {'items':items[start:start+page_size],'page':page,'page_size':page_size,'total':len(items),'total_pages':tp,'has_next':page<tp}\n")
+env = {
+    "schema": "pony.headless.result.v1",
+    "session_id": "sess_fx",
+    "turn_id": "t_fx",
+    "status": "completed",
+    "exit_code": 0,
+    "final_text": "fixed",
+    "usage": {"input_tokens": 10000, "cache_hit_input_tokens": 9500, "output_tokens": 100},
+    "tool_calls": [],
+    "duration_ms": 200,
+    "failure_reason": None,
+}
+with open(args.result_json, "w", encoding="utf-8") as f:
+    json.dump(env, f)
+''')
+            os.chmod(fx_agent, 0o755)
+            fx_cases = os.path.join(tmpdir, "fx_cases.json")
+            with open(fx_cases, "w", encoding="utf-8") as fh:
+                json.dump(
+                    [
+                        {
+                            "id": "fx-core-1",
+                            "input": {"prompt": "fix pagination"},
+                            "metadata": {
+                                "pool": "core",
+                                "fixture_dir": "scripts/eval/fixtures/py-pagination",
+                                "verify": {"command": ["python3", "-m", "unittest", "test_paginate.py"]},
+                            },
+                        },
+                        {
+                            "id": "fx-core-2",
+                            "input": {"prompt": "should be skipped by billable cap"},
+                            "metadata": {"pool": "core"},
+                        },
+                        {
+                            "id": "fx-holdout-3",
+                            "input": {"prompt": "should be filtered out by --pool core"},
+                            "metadata": {"pool": "holdout"},
+                        },
+                    ],
+                    fh,
+                )
+            src_pag_before = open(
+                os.path.join(REPO_ROOT, "scripts/eval/fixtures/py-pagination/paginate.py"), encoding="utf-8"
+            ).read()
+            p_fx = subprocess.run(
+                [
+                    sys.executable,
+                    RUNNER_PY,
+                    "run",
+                    "--cases-file",
+                    fx_cases,
+                    "--offline",
+                    "--pool",
+                    "core",
+                    "--max-billable-tokens",
+                    "600",
+                    "--agent-cmd",
+                    f"{sys.executable} {fx_agent}",
+                    "--json",
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=True,
+            )
+            fx_rep = json.loads(p_fx.stdout)
+            # billable = (10000 - 9500) + 100 = 600 >= 600 -> 第 1 题执行且通过，第 2 题被预算熔断跳过，第 3 题被 --pool 过滤
+            assert fx_rep["summary"]["total"] == 1, fx_rep
+            assert fx_rep["summary"]["l2_passed"] == 1, fx_rep
+            assert fx_rep["summary"]["billable_tokens_total"] == 600, fx_rep
+            assert fx_rep["summary"]["budget_exceeded"] is True, fx_rep
+            assert fx_rep["summary"]["skipped_by_budget"] == 1, fx_rep
+            # 源夹具文件未被污染
+            src_pag_after = open(
+                os.path.join(REPO_ROOT, "scripts/eval/fixtures/py-pagination/paginate.py"), encoding="utf-8"
+            ).read()
+            assert src_pag_before == src_pag_after, "source fixture must not be mutated!"
+
+            print("EVAL_RUNNER_E2E_SELFTEST_OK (unit=10, configs=9, bound=2, scores=%d)" % len(state.scores))
     finally:
         server.shutdown()
 
