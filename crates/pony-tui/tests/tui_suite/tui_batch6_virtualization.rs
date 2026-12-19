@@ -502,3 +502,207 @@ fn r6_lazy_full_text_keeps_selection_extraction_intact() {
         "R6: 跨行选区提取结果必须保留换行（否则复制出来会粘成一行）"
     );
 }
+
+// ── B1797654294417：聊天记录增量排版契约 ─────────────────────────────────────────
+
+#[test]
+fn b1797654294417_append_message_reuses_history_and_matches_full_rebuild() {
+    let mut state = tui::TuiState::default();
+    state.auto_scroll = false;
+    state.messages = (0..60)
+        .map(|i| {
+            if i % 3 == 0 {
+                message(tui::MessageRole::User, &format!("用户提问 #{i}"))
+            } else if i % 3 == 1 {
+                message(tui::MessageRole::ToolCall, &format!("read_file src/f{i}.rs"))
+            } else {
+                message(
+                    tui::MessageRole::Assistant,
+                    &format!("回复 #{i}
+```rust
+fn f_{i}() {{}}
+```"),
+                )
+            }
+        })
+        .collect();
+
+    // 首帧全量构建
+    let _ = screen(&mut state, 80, 30);
+    assert_eq!(state.render_cache_stats().rebuilt_messages, 60);
+    assert_eq!(state.render_cache_stats().reused_messages, 0);
+
+    // 追加一条新 ToolCall：仅重排旧末条（is_last 翻转）与新增条，复用前 59 条
+    state
+        .messages
+        .push(message(tui::MessageRole::ToolCall, "run_command cargo test"));
+    let buf_inc = screen(&mut state, 80, 30);
+    let stats_inc = state.render_cache_stats();
+    assert_eq!(
+        stats_inc.rebuilt_messages, 2,
+        "追加 1 条消息仅应重排旧末条 + 新末条"
+    );
+    assert_eq!(stats_inc.reused_messages, 59, "前 59 条历史必须直接复用");
+
+    // 对比全量重建：总行数与屏幕内容必须逐字一致
+    let mut fresh = state.clone();
+    fresh.invalidate_render_cache();
+    let buf_full = screen(&mut fresh, 80, 30);
+    assert_eq!(stats_inc.total_lines, fresh.render_cache_stats().total_lines);
+    assert_eq!(chat_rows(&state, &buf_inc), chat_rows(&fresh, &buf_full));
+}
+
+#[test]
+fn b1797654294417_interleaved_reasoning_and_nontail_tool_update_stay_consistent() {
+    let mut state = tui::TuiState::default();
+    state.auto_scroll = false;
+    state.thinking_collapsed = false;
+    state.hide_process = false;
+    for i in 0..20 {
+        state
+            .messages
+            .push(message(tui::MessageRole::User, &format!("历史问题 #{i}")));
+        state
+            .messages
+            .push(message(tui::MessageRole::Assistant, &format!("历史回复 #{i}")));
+    }
+    state.messages.push(message(tui::MessageRole::User, "本轮新问题"));
+    state.append_assistant_chunk("正在流式的正文");
+    let _ = screen(&mut state, 80, 30);
+
+    // 流式正文中途穿插思考块：只重排受影响后缀，不重排前 39 条历史
+    state.apply_stream_reasoning("补充推理步骤");
+    let buf_inc = screen(&mut state, 80, 30);
+    let stats = state.render_cache_stats();
+    assert!(
+        stats.reused_messages >= 39,
+        "穿插思考块不应全量重排历史，实际 reused={}",
+        stats.reused_messages
+    );
+    let mut fresh = state.clone();
+    fresh.invalidate_render_cache();
+    let buf_full = screen(&mut fresh, 80, 30);
+    assert_eq!(stats.total_lines, fresh.render_cache_stats().total_lines);
+    assert_eq!(chat_rows(&state, &buf_inc), chat_rows(&fresh, &buf_full));
+
+    // 工具调用后紧跟一条用户消息，工具完成原位更新非末条 ToolCall -> ToolResult
+    state.add_or_update_tool_event("read_file Cargo.toml", false);
+    state
+        .messages
+        .push(message(tui::MessageRole::User, "顺便看下依赖"));
+    let _ = screen(&mut state, 80, 30);
+    state.add_or_update_tool_event("read_file Cargo.toml (ok)", true);
+    let buf_after_tool = screen(&mut state, 80, 30);
+    let stats_tool = state.render_cache_stats();
+    assert!(
+        stats_tool.reused_messages >= 39,
+        "非末条工具原位更新应复用前缀历史，实际 reused={}",
+        stats_tool.reused_messages
+    );
+    let mut fresh_tool = state.clone();
+    fresh_tool.invalidate_render_cache();
+    let buf_fresh_tool = screen(&mut fresh_tool, 80, 30);
+    assert_eq!(
+        stats_tool.total_lines,
+        fresh_tool.render_cache_stats().total_lines
+    );
+    assert_eq!(
+        chat_rows(&state, &buf_after_tool),
+        chat_rows(&fresh_tool, &buf_fresh_tool)
+    );
+}
+
+#[test]
+fn b1797654294417_hidden_process_collapsed_thinking_shrink_idx0_and_full_text_alignment() {
+    // 1) hide_process = true + 增量追加（前序块被隐藏、渲染 0 行）
+    let mut state = tui::TuiState::default();
+    state.auto_scroll = false;
+    state.hide_process = true;
+    state.thinking_collapsed = true;
+    state.messages = vec![
+        message(tui::MessageRole::User, "问题 1"),
+        message(tui::MessageRole::Thinking, "隐藏思考 1"),
+        message(tui::MessageRole::ToolCall, "read_file a.rs"),
+        message(tui::MessageRole::Assistant, "第一段回答"),
+    ];
+    let _ = screen(&mut state, 80, 24);
+    state.messages.push(message(tui::MessageRole::ToolCall, "read_file b.rs"));
+    state.messages.push(message(tui::MessageRole::Assistant, "第二段回答"));
+    let buf_inc = screen(&mut state, 80, 24);
+    assert!(
+        state.render_cache_stats().reused_messages >= 3,
+        "hide_process=true 追加消息应复用前缀"
+    );
+    let mut fresh = state.clone();
+    fresh.invalidate_render_cache();
+    let buf_full = screen(&mut fresh, 80, 24);
+    assert_eq!(
+        state.render_cache_stats().total_lines,
+        fresh.render_cache_stats().total_lines
+    );
+    assert_eq!(chat_rows(&state, &buf_inc), chat_rows(&fresh, &buf_full));
+
+    // 2) ensure_full_text 与 cache_copy_meta 对齐校验
+    state.ensure_full_text();
+    assert_eq!(
+        state.rendered_lines_text.len(),
+        state.render_cache_stats().total_lines
+    );
+    assert_eq!(
+        state.rendered_lines_meta.len(),
+        state.render_cache_stats().total_lines
+    );
+
+    // 3) thinking_collapsed = true + dirty_from（流式正文穿插思考块）
+    state.append_assistant_chunk("续写");
+    let _ = screen(&mut state, 80, 24);
+    state.apply_stream_reasoning("折叠态思考增量");
+    let buf_collapsed = screen(&mut state, 80, 24);
+    let mut fresh_collapsed = state.clone();
+    fresh_collapsed.invalidate_render_cache();
+    let buf_collapsed_full = screen(&mut fresh_collapsed, 80, 24);
+    assert_eq!(
+        chat_rows(&state, &buf_collapsed),
+        chat_rows(&fresh_collapsed, &buf_collapsed_full)
+    );
+
+    // 4) 消息缩减（rollback_streaming_message）触发安全全量重建
+    state.rollback_streaming_message();
+    let buf_shrunk = screen(&mut state, 80, 24);
+    assert_eq!(state.render_cache_stats().reused_messages, 0);
+    let mut fresh_shrunk = state.clone();
+    fresh_shrunk.invalidate_render_cache();
+    let buf_shrunk_full = screen(&mut fresh_shrunk, 80, 24);
+    assert_eq!(
+        chat_rows(&state, &buf_shrunk),
+        chat_rows(&fresh_shrunk, &buf_shrunk_full)
+    );
+
+    // 5) idx == 0 处穿插思考块（active_assistant_index == Some(0)）
+    let mut idx0 = tui::TuiState::default();
+    idx0.auto_scroll = false;
+    idx0.hide_process = false;
+    idx0.thinking_collapsed = false;
+    idx0.append_assistant_chunk("首条即正文");
+    let _ = screen(&mut idx0, 80, 20);
+    idx0.apply_stream_reasoning("前置思考");
+    let buf_idx0 = screen(&mut idx0, 80, 20);
+    let mut fresh_idx0 = idx0.clone();
+    fresh_idx0.invalidate_render_cache();
+    let buf_idx0_full = screen(&mut fresh_idx0, 80, 20);
+    assert_eq!(chat_rows(&idx0, &buf_idx0), chat_rows(&fresh_idx0, &buf_idx0_full));
+
+    // 6) clear_messages 后缓存同步清空，避免后续追加复用旧会话块
+    idx0.clear_messages();
+    idx0.messages.push(message(tui::MessageRole::User, "新会话消息"));
+    idx0.messages.push(message(tui::MessageRole::Assistant, "新会话回复"));
+    let buf_cleared = screen(&mut idx0, 80, 20);
+    assert_eq!(idx0.render_cache_stats().reused_messages, 0);
+    let mut fresh_cleared = idx0.clone();
+    fresh_cleared.invalidate_render_cache();
+    let buf_cleared_full = screen(&mut fresh_cleared, 80, 20);
+    assert_eq!(
+        chat_rows(&idx0, &buf_cleared),
+        chat_rows(&fresh_cleared, &buf_cleared_full)
+    );
+}

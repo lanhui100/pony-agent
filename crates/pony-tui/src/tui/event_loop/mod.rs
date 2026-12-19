@@ -8,8 +8,6 @@ use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyModifiers,
 };
 use crossterm::execute;
-use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
 
 use std::sync::atomic::Ordering;
 
@@ -19,7 +17,7 @@ use crate::tui::{
     MessageRole, ProviderRegistryStore, QUEUE_DISPATCH_LATCH_MS, QueueFeedbackChannel,
     QueueFeedbackKind, QueueImmediateAction, QueuedUserMessage, SHUTDOWN_REQUESTED,
     STOP_SEQUENCE_MS, StopReason, StopSequenceState, SteerTurnCommand, StopTurnCommand, SubSessionShortcut,
-    TurnLoopInFlightRegistry, TuiState, UiEvent, apply_archive_plan, apply_queue_feedback,
+    TurnLoopInFlightRegistry, TuiState, TuiTerminal, UiEvent, draw_synchronized, apply_archive_plan, apply_queue_feedback,
     apply_terminal_reentry, archive_command_arg, mode_command_arg, classify_input_poll, composer_buffer_for_dispatch,
     composer_control_action, composer_enter_action, composer_history_recall,
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
@@ -41,9 +39,15 @@ use crate::tui::{
     StreamingEnterPre, StreamingKeyDisposition,
 };
 
+mod frame_pacing;
 mod host_events;
 mod keys_modal;
 mod slash_dispatch;
+
+use frame_pacing::{
+    DrawDecision, MAX_EVENT_DRAIN_PER_TICK, RedrawUrgency, STREAMING_FRAME_INTERVAL,
+    classify_ui_event_urgency, decide_draw, should_forward_mouse_event,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum KeyFlow {
@@ -53,7 +57,7 @@ pub(super) enum KeyFlow {
 }
 
 pub(super) struct EventLoopCtx<'a> {
-    pub(super) terminal: &'a mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    pub(super) terminal: &'a mut TuiTerminal,
     pub(super) state: TuiState,
     pub(super) control_plane: Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
     pub(super) rx: Receiver<UiEvent>,
@@ -64,12 +68,38 @@ pub(super) struct EventLoopCtx<'a> {
     pub(super) goal_round_loop_lease: GoalRoundLoopLeaseRegistry,
     pub(super) turn_loop_in_flight: TurnLoopInFlightRegistry,
     pub(super) dirty: bool,
+    pub(super) redraw_urgency: RedrawUrgency,
     pub(super) queue_dispatch_deadline: Option<std::time::Instant>,
     pub(super) queue_dispatch_payload: Option<(String, QueuedUserMessage)>,
     pub(super) rewind_esc_arm: rewind::RewindEscArm,
     pub(super) stop_sequence: StopSequenceState,
     pub(super) stop_sequence_generation: u64,
     pub(super) stop_sequence_turn_id: Option<String>,
+}
+
+impl EventLoopCtx<'_> {
+    pub(super) fn mark_immediate(&mut self) {
+        self.dirty = true;
+        self.redraw_urgency = self.redraw_urgency.merge(RedrawUrgency::Immediate);
+    }
+
+    pub(super) fn mark_coalesced(&mut self) {
+        self.dirty = true;
+        self.redraw_urgency = self.redraw_urgency.merge(RedrawUrgency::Coalesced);
+    }
+
+    pub(super) fn effective_urgency(&self) -> RedrawUrgency {
+        if self.dirty && self.redraw_urgency == RedrawUrgency::None {
+            RedrawUrgency::Immediate
+        } else {
+            self.redraw_urgency
+        }
+    }
+
+    pub(super) fn clear_dirty(&mut self) {
+        self.dirty = false;
+        self.redraw_urgency = RedrawUrgency::None;
+    }
 }
 
 /// 将待回队消息按来源 `session_id` 放回对应会话队首（若来源会话已切入后台则写回其 `session_live_views`）。
@@ -100,7 +130,7 @@ fn handle_queued_auto_submit(ctx: &mut EventLoopCtx<'_>, session_id: &str) -> Ke
             requeue_for_session(&mut ctx.state, &origin_sid, payload);
         }
         ctx.queue_dispatch_deadline = None;
-        ctx.dirty = true;
+        ctx.mark_immediate();
         return KeyFlow::ContinueLoop;
     }
     if queued_dispatch_diverged(
@@ -122,7 +152,7 @@ fn handle_queued_auto_submit(ctx: &mut EventLoopCtx<'_>, session_id: &str) -> Ke
                 ("requeued", serde_json::json!(ctx.state.queued_count())),
             ],
         );
-        ctx.dirty = true;
+        ctx.mark_immediate();
         return KeyFlow::ContinueLoop;
     }
     let mode_is_modal = is_modal_mode(&ctx.state.mode);
@@ -134,7 +164,7 @@ fn handle_queued_auto_submit(ctx: &mut EventLoopCtx<'_>, session_id: &str) -> Ke
     ) {
         tui_queue_log("info", "composer_queue_autosubmit", &ctx.state, &[]);
         let flow = slash_dispatch::handle_normal_enter(ctx);
-        ctx.dirty = true;
+        ctx.mark_immediate();
         return match flow {
             KeyFlow::ExitLoop => KeyFlow::ExitLoop,
             KeyFlow::ContinueLoop | KeyFlow::Fallthrough => KeyFlow::ContinueLoop,
@@ -157,7 +187,7 @@ fn handle_queued_auto_submit(ctx: &mut EventLoopCtx<'_>, session_id: &str) -> Ke
             ("requeued", serde_json::json!(ctx.state.queued_count())),
         ],
     );
-    ctx.dirty = true;
+    ctx.mark_immediate();
     KeyFlow::ContinueLoop
 }
 
@@ -191,12 +221,12 @@ fn handle_orphan_dispatch_payload(ctx: &mut EventLoopCtx<'_>) -> bool {
             ("requeued", serde_json::json!(ctx.state.queued_count())),
         ],
     );
-    ctx.dirty = true;
+    ctx.mark_immediate();
     true
 }
 
 pub(crate) fn tui_event_loop(
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    terminal: &mut TuiTerminal,
     state: TuiState,
     control_plane: Arc<pony_agent_core::agent::control_plane::HostControlPlane>,
     rx: Receiver<UiEvent>,
@@ -256,10 +286,14 @@ pub(crate) fn tui_event_loop(
                 Ok(Event::Paste(text)) => Some(UiEvent::InputPaste(text)),
                 Ok(Event::Mouse(mouse)) => {
                     use crossterm::event::MouseEventKind;
-                    match mouse.kind {
-                        MouseEventKind::ScrollUp => Some(UiEvent::ScrollWheel(true)),
-                        MouseEventKind::ScrollDown => Some(UiEvent::ScrollWheel(false)),
-                        _ => Some(UiEvent::InputMouse(mouse)),
+                    if should_forward_mouse_event(mouse.kind) {
+                        match mouse.kind {
+                            MouseEventKind::ScrollUp => Some(UiEvent::ScrollWheel(true)),
+                            MouseEventKind::ScrollDown => Some(UiEvent::ScrollWheel(false)),
+                            _ => Some(UiEvent::InputMouse(mouse)),
+                        }
+                    } else {
+                        None
                     }
                 }
                 // FocusGained/FocusLost 等事件：无 UI 语义，忽略。
@@ -319,7 +353,9 @@ pub(crate) fn tui_event_loop(
     let stop_sequence_turn_id: Option<String> = None;
 
     // 事件驱动重绘：无输入、无流式时不做无意义的 60fps 全屏重绘（省 CPU / 省电）。
-    let dirty = true;
+    let mut last_draw_instant = std::time::Instant::now()
+        .checked_sub(STREAMING_FRAME_INTERVAL)
+        .unwrap_or_else(std::time::Instant::now);
     let mut ctx = EventLoopCtx {
         terminal,
         state,
@@ -331,7 +367,8 @@ pub(crate) fn tui_event_loop(
         goal_round_cancel,
         goal_round_loop_lease,
         turn_loop_in_flight,
-        dirty,
+        dirty: true,
+        redraw_urgency: RedrawUrgency::Immediate,
         queue_dispatch_deadline,
         queue_dispatch_payload,
         rewind_esc_arm,
@@ -339,7 +376,7 @@ pub(crate) fn tui_event_loop(
         stop_sequence_generation,
         stop_sequence_turn_id,
     };
-    loop {
+    'main_loop: loop {
         // T2c：SIGINT/SIGTERM 置位后优雅退出主循环，走统一的终端恢复路径。
         if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
             break;
@@ -355,7 +392,7 @@ pub(crate) fn tui_event_loop(
                 eprintln!("[pony-tui] 终端重入重建失败（继续尝试重绘）：{error}");
             }
             ctx.state.invalidate_render_cache();
-            ctx.dirty = true;
+            ctx.mark_immediate();
         }
         // 流式态 160ms 驱动动效；运行期静默段 / 问答等待期用 450ms 低频呼吸（不闪、不抢注意力）。
         // 门与状态行渲染门同源（`should_drive_running_clock`）：goal 自动续轮等入口
@@ -372,20 +409,20 @@ pub(crate) fn tui_event_loop(
         {
             ctx.state.spinner_tick = ctx.state.spinner_tick.wrapping_add(1);
             last_tick_instant = std::time::Instant::now();
-            ctx.dirty = true;
+            ctx.mark_coalesced();
         }
 
         // 空闲或间隔约 500ms 时，轮询一次待决的宿主请求
         if last_poll_instant.elapsed() >= Duration::from_millis(500) {
             if sync_pending_control_request(&mut ctx.state, &ctx.control_plane) {
-                ctx.dirty = true;
+                ctx.mark_immediate();
             }
             last_poll_instant = std::time::Instant::now();
         }
 
         // 存在平滑阻尼过渡（Composer 柔和收拢或平滑滚动追赶）时持续刷新下一帧
         if ctx.state.has_pending_animation() {
-            ctx.dirty = true;
+            ctx.mark_coalesced();
         }
 
         // 信号处理器只置位、不就地还原终端：退出前必须在**画帧之前**再查一次，
@@ -401,7 +438,7 @@ pub(crate) fn tui_event_loop(
             .next_wake_ms()
             .is_some_and(|wake| now_ms() >= wake)
         {
-            ctx.dirty = true;
+            ctx.mark_immediate();
         }
         let in_flight_now =
             crate::tui::runtime_bridge::is_turn_loop_in_flight(&ctx.turn_loop_in_flight, &ctx.state.session_id);
@@ -410,21 +447,29 @@ pub(crate) fn tui_event_loop(
             if !in_flight_now && !ctx.state.is_streaming {
                 ctx.state.clear_switch_blocked_notice();
             }
-            ctx.dirty = true;
+            ctx.mark_immediate();
         }
         // 常驻任务摘要 + 后台作业快照 + 抽屉 live 数据源（plan/todo）以及未落盘子会话详情同步：
         // 必须在 terminal.draw 之前执行，确保列表/滚动更新后当帧立刻重绘并刷新 last_drawer_hit_map，
         // 既不吞点击，也不留 120ms 错位点击窗口。
         let glance_tick_due = ctx.state.last_glance_sync.is_none_or(|last| last.elapsed().as_millis() >= u128::from(status_bar::GLANCE_REFRESH_MS));
         if status_bar::sync_task_glance(&mut ctx.state, &ctx.control_plane) {
-            ctx.dirty = true;
+            ctx.mark_coalesced();
         }
         if glance_tick_due && !in_flight_now && crate::tui::runtime_bridge::sync_active_sub_session_detail(&mut ctx.state, &ctx.control_plane, &ctx.turn_loop_in_flight) {
-            ctx.dirty = true;
+            ctx.mark_coalesced();
         }
-        if ctx.dirty {
-            ctx.terminal.draw(|f| ui(f, &mut ctx.state))?;
-            ctx.dirty = false;
+        let mut deferred_draw_wait: Option<Duration> = None;
+        match decide_draw(ctx.effective_urgency(), last_draw_instant.elapsed(), STREAMING_FRAME_INTERVAL) {
+            DrawDecision::DrawNow => {
+                draw_synchronized(ctx.terminal, |f| ui(f, &mut ctx.state))?;
+                last_draw_instant = std::time::Instant::now();
+                ctx.clear_dirty();
+            }
+            DrawDecision::Defer(remaining) => {
+                deferred_draw_wait = Some(remaining);
+            }
+            DrawDecision::Skip => {}
         }
 
         // 检查鼠标选区防抖与复制
@@ -450,13 +495,11 @@ pub(crate) fn tui_event_loop(
                         );
                         if !selected_text.is_empty() && selected_text.len() <= 1_000_000 {
                             let osc_seq = encode_osc52_copy(&selected_text);
-                            let mut stdout = std::io::stdout();
-                            let _ = std::io::Write::write_all(&mut stdout, osc_seq.as_bytes());
-                            let _ = std::io::Write::flush(&mut stdout);
-                            let _ = ctx.terminal.backend_mut();
+                            let _ = std::io::Write::write_all(ctx.terminal.backend_mut(), osc_seq.as_bytes());
+                            let _ = std::io::Write::flush(ctx.terminal.backend_mut());
                             ctx.state.mouse_selection.copied_range = Some(normalized);
                             ctx.state.set_status_notice("已复制到剪贴板");
-                            ctx.dirty = true;
+                            ctx.mark_immediate();
                         }
                     }
                 }
@@ -472,7 +515,7 @@ pub(crate) fn tui_event_loop(
         // - 运行中不抢占（交由 Core turn_stream 在步边界软注入并上抛时间线系统条目）；
         // - 空闲时直接写入面向用户的时间线系统条目并自动唤醒主会话（不再污染 Alt+S 人类排队队列）。
         if consume_subagent_settlements(&mut ctx) {
-            ctx.dirty = true;
+            ctx.mark_immediate();
         }
 
         let mut poll_ms = if ctx.state.is_streaming || ctx.state.has_pending_animation() { 16 } else { 120 };
@@ -480,23 +523,32 @@ pub(crate) fn tui_event_loop(
             poll_ms = poll_ms.min(cap.max(30));
             cap_poll_ms = None;
         }
-        match ctx.rx.recv_timeout(Duration::from_millis(poll_ms)) {
-            Ok(event) => {
-                let is_bg_stream = matches!(
-                    &event,
-                    UiEvent::SessionStream { session_id, .. } if session_id != &ctx.state.session_id
-                );
-                if !is_bg_stream {
-                    ctx.dirty = true;
-                }
-                match event {
+        let mut poll_timeout = Duration::from_millis(poll_ms);
+        if let Some(wait) = deferred_draw_wait {
+            poll_timeout = poll_timeout.min(wait.max(Duration::from_millis(1)));
+        }
+        let mut pending_event = match ctx.rx.recv_timeout(poll_timeout) {
+            Ok(event) => Some(event),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break 'main_loop,
+        };
+        let mut drained_count = 0usize;
+        while let Some(event) = pending_event.take() {
+            drained_count += 1;
+            let stop_drain_after = matches!(event, UiEvent::InputKey(_));
+            match classify_ui_event_urgency(&event, &ctx.state.session_id) {
+                RedrawUrgency::Immediate => ctx.mark_immediate(),
+                RedrawUrgency::Coalesced => ctx.mark_coalesced(),
+                RedrawUrgency::None => {}
+            }
+            match event {
                 UiEvent::SettlementReady { session_id } => handle_settlement_ready_event(&mut ctx, &session_id),
                 UiEvent::Resized => {
                     // 契约（修订11 步骤2）：尺寸变化必须失效布局缓存。
                     ctx.state.invalidate_render_cache();
                     // 尺寸变化后先清空物理终端，避免旧尺寸余晖与新画面叠加成「乱排」。
                     let _ = ctx.terminal.clear();
-                    ctx.dirty = true;
+                    ctx.mark_immediate();
                 }
                 UiEvent::ScrollWheel(is_up) => {
                     route_scroll_wheel(&mut ctx.state, if is_up { -3 } else { 3 });
@@ -506,11 +558,11 @@ pub(crate) fn tui_event_loop(
                     if crate::tui::queue::is_modal_mode(&ctx.state.mode) {
                         // 模态覆盖层（Ask / JobDetail / GoalDetail 等）禁止穿透点击抽屉或正文。
                         if ctx.state.scrollbar_drag.take().is_some() {
-                            ctx.dirty = true;
+                            ctx.mark_immediate();
                         }
                         if ctx.state.mouse_selection.active || ctx.state.mouse_selection.anchor.is_some() {
                             ctx.state.mouse_selection.clear();
-                            ctx.dirty = true;
+                            ctx.mark_immediate();
                         }
                     } else {
                         let x = mouse.column;
@@ -521,24 +573,24 @@ pub(crate) fn tui_event_loop(
                                 if handle_drawer_mouse_down(&mut ctx, x, y)
                                     || scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y)
                                 {
-                                    ctx.dirty = true;
+                                    ctx.mark_immediate();
                                 } else if let Some(coord) = selection_point_at(&ctx.state, x, y) {
                                     ctx.state.mouse_selection.active = true;
                                     ctx.state.mouse_selection.anchor = Some(coord);
                                     ctx.state.mouse_selection.head = Some(coord);
                                     ctx.state.mouse_selection.copied_range = None;
                                     ctx.state.mouse_selection.debounce_until = None;
-                                    ctx.dirty = true;
+                                    ctx.mark_immediate();
                                 } else if ctx.state.mouse_selection.active
                                     || ctx.state.mouse_selection.anchor.is_some()
                                 {
                                     ctx.state.mouse_selection.clear();
-                                    ctx.dirty = true;
+                                    ctx.mark_immediate();
                                 }
                             }
                             MouseEventKind::Drag(MouseButton::Left) => {
                                 if scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y) {
-                                    ctx.dirty = true;
+                                    ctx.mark_immediate();
                                 } else if ctx.state.mouse_selection.active {
                                     // 拖出正文矩形时吸附到边缘行列：继续拖仍能连续扩选，而不是断在半路。
                                     if let Some(coord) = selection_drag_point(&ctx.state, x, y) {
@@ -548,13 +600,13 @@ pub(crate) fn tui_event_loop(
                                                 std::time::Instant::now() + Duration::from_millis(200),
                                             );
                                         }
-                                        ctx.dirty = true;
+                                        ctx.mark_immediate();
                                     }
                                 }
                             }
                             MouseEventKind::Up(MouseButton::Left) => {
                                 if scrollbar_mouse_event(&mut ctx.state, mouse.kind, x, y) {
-                                    ctx.dirty = true;
+                                    ctx.mark_immediate();
                                 } else if ctx.state.mouse_selection.active {
                                     ctx.state.mouse_selection.active = false;
                                     if ctx.state.mouse_selection.anchor == ctx.state.mouse_selection.head {
@@ -563,7 +615,7 @@ pub(crate) fn tui_event_loop(
                                         ctx.state.mouse_selection.debounce_until =
                                             Some(std::time::Instant::now() + Duration::from_millis(200));
                                     }
-                                    ctx.dirty = true;
+                                    ctx.mark_immediate();
                                 }
                             }
                             _ => {}
@@ -584,8 +636,8 @@ pub(crate) fn tui_event_loop(
                             let _ = execute!(ctx.terminal.backend_mut(), DisableMouseCapture);
                             ctx.state.status_text = "鼠标捕获已关闭 · 可选择文本".to_string();
                         }
-                        ctx.dirty = true;
-                        continue;
+                        ctx.mark_immediate();
+                        continue 'main_loop;
                     }
 
                     // F3 快捷键：顶层免冲突快速切换思考强度档位
@@ -596,8 +648,8 @@ pub(crate) fn tui_event_loop(
                             content: format!("已设置思考强度为: {}", ctx.state.reasoning_effort_display()),
                             timestamp_ms: now_epoch_ms(),
                         });
-                        ctx.dirty = true;
-                        continue;
+                        ctx.mark_immediate();
+                        continue 'main_loop;
                     }
 
                     // 全局快捷键（任意模态可用）：Ctrl+O 切换「隐藏 Agent 过程」。
@@ -612,8 +664,8 @@ pub(crate) fn tui_event_loop(
                         } else {
                             "已显示 Agent 过程（思考与工具调用）".to_string()
                         });
-                        ctx.dirty = true;
-                        continue;
+                        ctx.mark_immediate();
+                        continue 'main_loop;
                     }
 
                     // 全局快捷键（模型面板除外，面板内 Ctrl+P 用于加入/移出智选）：Ctrl+P 轮转切换工具执行权限。
@@ -635,8 +687,8 @@ pub(crate) fn tui_event_loop(
                             ),
                             timestamp_ms: now_epoch_ms(),
                         });
-                        ctx.dirty = true;
-                        continue;
+                        ctx.mark_immediate();
+                        continue 'main_loop;
                     }
 
                     // 契约 C6（Lead 裁决）：Ctrl+X = 无参归档当前会话，**只在 Normal 模式生效**
@@ -652,29 +704,30 @@ pub(crate) fn tui_event_loop(
                                 &ctx.turn_loop_in_flight,
                                 None,
                             );
-                            ctx.dirty = true;
+                            ctx.mark_immediate();
                         }
-                        continue;
+                        continue 'main_loop;
                     }
 
                     // Ctrl+H / Ctrl+G 覆盖层开关（转换规则唯一真源：`tui/shortcuts.rs`）。
                     if let Some(target) = shortcuts::overlay_target(key.code, key.modifiers) {
                         if let Some(next) = shortcuts::toggled_mode(&ctx.state.mode, target) {
                             ctx.state.mode = next;
-                            ctx.dirty = true;
+                            ctx.mark_immediate();
                         }
-                        continue;
+                        continue 'main_loop;
                     }
 
                     // Ctrl+Z 挂起：raw mode 清掉了 ISIG，Ctrl+Z 不会产生 SIGTSTP，
                     // 只能由按键路径主动交还终端再 raise(SIGSTOP)（见 suspend_tui）。
                     if is_suspend_shortcut(key.code, key.modifiers) {
+                        let _ = std::io::Write::flush(ctx.terminal.backend_mut());
                         suspend_tui();
                         // `fg` 之后从这里继续：SIGCONT 处理器已置位重建请求；这里再置一次
                         // 兜住「SIGCONT 处理器被外部替换 / 信号被吞」的情形（重建幂等）。
                         request_terminal_refresh();
-                        ctx.dirty = true;
-                        continue;
+                        ctx.mark_immediate();
+                        continue 'main_loop;
                     }
 
                     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
@@ -693,8 +746,8 @@ pub(crate) fn tui_event_loop(
                                         &mut ctx.state,
                                         "后台子会话暂不支持在此中断，请按 Ctrl+↑ 返回主会话或等待完成",
                                     );
-                                    ctx.dirty = true;
-                                    continue;
+                                    ctx.mark_immediate();
+                                    continue 'main_loop;
                                 }
                                 // wave-60 §C9：Ctrl+C 单按保留「立即中断」语义（不要求双击），
                                 // 但同样走「请求 → 事件驱动终态」：此处不置 `is_streaming=false`、
@@ -719,21 +772,21 @@ pub(crate) fn tui_event_loop(
                                         ctx.state.apply_stop_requested(&turn_id);
                                     }
                                 }
-                                ctx.dirty = true;
-                                continue;
+                                ctx.mark_immediate();
+                                continue 'main_loop;
                             }
                             CtrlCAction::ClearDraft => {
                                 ctx.state.clear_input();
-                                continue;
+                                continue 'main_loop;
                             }
-                            CtrlCAction::Exit => break,
+                            CtrlCAction::Exit => break 'main_loop,
                         }
                     }
 
                     // 1. 会话选择弹窗模式下的按键处理
                     match keys_modal::handle_modal_key(&mut ctx, key) {
-                        KeyFlow::ContinueLoop => continue,
-                        KeyFlow::ExitLoop => break,
+                        KeyFlow::ContinueLoop => continue 'main_loop,
+                        KeyFlow::ExitLoop => break 'main_loop,
                         KeyFlow::Fallthrough => {}
                     }
                     if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::ALT) {
@@ -801,8 +854,8 @@ pub(crate) fn tui_event_loop(
                                 }
                             }
                         }
-                        ctx.dirty = true;
-                        continue;
+                        ctx.mark_immediate();
+                        continue 'main_loop;
                     }
 
                     // 1b. 任务抽屉是**非模态**覆盖层：Tab/Shift+Tab 切页签、↑↓/PgUp/PgDn 滚动、Esc 关闭优先归抽屉，
@@ -860,16 +913,16 @@ pub(crate) fn tui_event_loop(
                             if action != TaskCenterKeyAction::Close {
                                 ctx.state.last_drawer_hit_map = None;
                             }
-                            ctx.dirty = true;
-                            continue;
+                            ctx.mark_immediate();
+                            continue 'main_loop;
                         }
                         match key.code {
                             // 决策 1A：Jobs 页签下 `Ctrl+K` 不受输入框内容限制（明确的终止手势）。
                             KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                                 if task_center_tab_is_jobs(&ctx.state) {
                                     kill_selected_job(&mut ctx.state);
-                                    ctx.dirty = true;
-                                    continue;
+                                    ctx.mark_immediate();
+                                    continue 'main_loop;
                                 }
                             }
                             KeyCode::Enter if list_focus && task_center_tab_is_agents(&ctx.state) => {
@@ -879,19 +932,19 @@ pub(crate) fn tui_event_loop(
                                     &ctx.goal_round_cancel,
                                     &ctx.turn_loop_in_flight,
                                 );
-                                ctx.dirty = true;
-                                continue;
+                                ctx.mark_immediate();
+                                continue 'main_loop;
                             }
                             KeyCode::Enter if list_focus && task_center_tab_is_jobs(&ctx.state) => {
                                 crate::tui::jobs_panel::open_selected_job_detail(&mut ctx.state);
-                                ctx.dirty = true;
-                                continue;
+                                ctx.mark_immediate();
+                                continue 'main_loop;
                             }
                             KeyCode::Char('x') | KeyCode::Delete if list_focus => {
                                 if task_center_tab_is_jobs(&ctx.state) {
                                     kill_selected_job(&mut ctx.state);
-                                    ctx.dirty = true;
-                                    continue;
+                                    ctx.mark_immediate();
+                                    continue 'main_loop;
                                 }
                             }
                             _ => {}
@@ -910,8 +963,8 @@ pub(crate) fn tui_event_loop(
                                     &mut ctx.state,
                                     "后台子会话暂不支持在此中断，请按 Ctrl+↑ 返回主会话或等待完成",
                                 );
-                                ctx.dirty = true;
-                                continue;
+                                ctx.mark_immediate();
+                                continue 'main_loop;
                             }
                             // 已受理的停止请求在等终态 ⇒ 不重复派发（幂等），也不伪造终态。
                             // wave-63 §T3：此时按键**不得静默吞** —— `note_stopping_key` 置
@@ -947,7 +1000,7 @@ pub(crate) fn tui_event_loop(
                                 }
                             }
                         } else {
-                            if ctx.state.splash_recent_selected.take().is_some() { ctx.dirty = true; continue; }
+                            if ctx.state.splash_recent_selected.take().is_some() { ctx.mark_immediate(); continue 'main_loop; }
                             // C24：闩窗口内 Esc = 显式撤销本次派发 ⇒ 已写回的正文**回队队首**
                             // 再清空输入框，否则「remove(0) 已发生 + 输入框被清」会静默丢正文。
                             // C26⑥：回队**权威 payload**（窗口内输入框可能已被改，读字节会丢正文）。
@@ -970,13 +1023,13 @@ pub(crate) fn tui_event_loop(
                             ) {
                                 ctx.state.clear_input();
                                 rewind::open(&mut ctx.state, &ctx.control_plane);
-                                ctx.dirty = true;
-                                continue;
+                                ctx.mark_immediate();
+                                continue 'main_loop;
                             }
                             // 静态时不退出，只清空输入框
                             ctx.state.clear_input();
                         }
-                        continue;
+                        continue 'main_loop;
                     }
 
                     // W3b：子会话内 Ctrl+↑ 返回主会话 / Ctrl+←/→ 切换子智能体。
@@ -1003,15 +1056,15 @@ pub(crate) fn tui_event_loop(
                                     );
                                 }
                             }
-                            ctx.dirty = true;
-                            continue;
+                            ctx.mark_immediate();
+                            continue 'main_loop;
                         }
                     }
 
                     // ── C1–C4 裁决面：流式期按键不再被吞 ─────────────────────────────
                     // 优先级不变：面板/模态分支、双击 Esc 停止、Ctrl+C 三态、F2/F3 都在**本裁决之前**
                     // 已经生效（上面的分支各自 `continue`），故面板内按键不会被吞。
-                    // 旧实现是 `if ctx.state.is_streaming && should_skip_while_streaming(&key) { continue; }`
+                    // 旧实现是 `if ctx.state.is_streaming && should_skip_while_streaming(&key) { continue 'main_loop; }`
                     // ⇒ 流式中除 Ctrl+U/J/W/A/E 外全部按键被静默丢弃。
                     if ctx.state.is_streaming {
                         let composer_text = ctx.state.input_buffer.trim().to_string();
@@ -1074,16 +1127,16 @@ pub(crate) fn tui_event_loop(
                                             serde_json::json!("unknown_slash_command"),
                                         )],
                                     );
-                                    ctx.dirty = true;
-                                    continue;
+                                    ctx.mark_immediate();
+                                    continue 'main_loop;
                                 }
                                 if crate::tui::runtime_bridge::active_sub_session_is_background_running(&ctx.state) {
                                     crate::tui::runtime_bridge::sub_session_notice(
                                         &mut ctx.state,
                                         "该子智能体正在后台运行中，暂不可发送新消息",
                                     );
-                                    ctx.dirty = true;
-                                    continue;
+                                    ctx.mark_immediate();
+                                    continue 'main_loop;
                                 }
                                 // 轮内插队发送（mid-turn steer）：按当前会话查 turn_id，绝不跨会话 steer 主会话。
                                 let active_turn = crate::tui::runtime_bridge::get_current_turn_id(
@@ -1095,8 +1148,8 @@ pub(crate) fn tui_event_loop(
                                         &mut ctx.state,
                                         "该子智能体正在后台运行中，暂不可发送新消息",
                                     );
-                                    ctx.dirty = true;
-                                    continue;
+                                    ctx.mark_immediate();
+                                    continue 'main_loop;
                                 }
                                 let steer_accepted = active_turn.as_deref().is_some_and(|turn_id| {
                                     ctx.control_plane
@@ -1131,8 +1184,8 @@ pub(crate) fn tui_event_loop(
                                     // 极短竞态窗口（turn 刚收口尚未切回非流式）：保留输入，提示重试或交给下一帧。
                                     ctx.state.set_status_notice("本轮正在收口，请稍候再发送".to_string());
                                 }
-                                ctx.dirty = true;
-                                continue;
+                                ctx.mark_immediate();
+                                continue 'main_loop;
                             }
                             StreamingKeyDisposition::Reject => {
                                 // C2/C4：无正文可提交、或会撕裂在飞轮次的会话变更命令 ⇒
@@ -1173,8 +1226,8 @@ pub(crate) fn tui_event_loop(
                                         ],
                                     );
                                 }
-                                ctx.dirty = true;
-                                continue;
+                                ctx.mark_immediate();
+                                continue 'main_loop;
                             }
                         }
                     }
@@ -1195,7 +1248,7 @@ pub(crate) fn tui_event_loop(
                             ctx.queue_dispatch_deadline = None;
                         }
                         ctx.state.apply_composer_control(action);
-                        continue;
+                        continue 'main_loop;
                     }
 
                     // 面板类快捷键（Ctrl+T 任务看板 / Ctrl+R 模型面板）在流式期同样可用（C3）。
@@ -1208,7 +1261,7 @@ pub(crate) fn tui_event_loop(
                                 // （旧实现只同步团队看板 ⇒ 抽屉里 Plan/Tasks/Goal 页签永远空）。
                                 projection::sync_drawer_sources(&mut ctx.state, &ctx.control_plane);
                                 ctx.state.toggle_task_center();
-                                continue;
+                                continue 'main_loop;
                             }
                             // wave-35b：Ctrl+R 打开模型面板并远程刷新（与 /models 同路径）。
                             // 不占用裸 `r`，避免无法输入以 r 开头的消息。
@@ -1231,7 +1284,7 @@ pub(crate) fn tui_event_loop(
                                     ctx.state.status_text = "正在拉取模型列表…".to_string();
                                     spawn_model_discovery(&ctx.state, &ctx.tx, &p.id);
                                 }
-                                continue;
+                                continue 'main_loop;
                             }
                             _ => {}
                         }
@@ -1240,7 +1293,7 @@ pub(crate) fn tui_event_loop(
                     // wave-40 R4：Enter 语义统一由 composer_enter_action 裁定（Shift/Alt → 换行）。
                     if composer_enter_action(&key) == ComposerEnterAction::Newline {
                         ctx.state.insert_newline();
-                        continue;
+                        continue 'main_loop;
                     }
 
                     match key.code {
@@ -1254,8 +1307,8 @@ pub(crate) fn tui_event_loop(
                         }
                         KeyCode::Enter => {
                             match slash_dispatch::handle_normal_enter(&mut ctx) {
-                                KeyFlow::ContinueLoop => continue,
-                                KeyFlow::ExitLoop => break,
+                                KeyFlow::ContinueLoop => continue 'main_loop,
+                                KeyFlow::ExitLoop => break 'main_loop,
                                 KeyFlow::Fallthrough => {}
                             }
                         }
@@ -1306,33 +1359,33 @@ pub(crate) fn tui_event_loop(
                 // 用户可见并可自行按 Enter，不会丢消息、也不会与新 run 交叠。
                 UiEvent::QueuedAutoSubmit { session_id } => {
                     match handle_queued_auto_submit(&mut ctx, &session_id) {
-                        KeyFlow::ExitLoop => break,
-                        KeyFlow::ContinueLoop | KeyFlow::Fallthrough => continue,
+                        KeyFlow::ExitLoop => break 'main_loop,
+                        KeyFlow::ContinueLoop | KeyFlow::Fallthrough => continue 'main_loop,
                     }
                 }
                 // 契约 F-C：粘贴只插入输入缓冲，**绝不提交**（提交仍由用户按 Enter 决定）。
                 // C9（`tui-streaming-input`）：流式期粘贴与键盘编辑同口径 —— 照样插入缓冲，
-                // 不再早退（旧实现 `if ctx.state.is_streaming { continue; }` 让流式中粘贴被静默丢弃）。
+                // 不再早退（旧实现 `if ctx.state.is_streaming { continue 'main_loop; }` 让流式中粘贴被静默丢弃）。
                 // 路由：Ask 面板的自由输入聚焦时，粘贴必须写进那个字段（与键入同一条路），
                 // 否则文本会落进被面板遮住的 Composer，用户看不到、还可能在下次提交时被当消息发出去。
                 UiEvent::InputPaste(text) => {
                     ctx.state.insert_paste_routed(&text);
-                    ctx.dirty = true;
+                    ctx.mark_immediate();
                 }
                 // 2026-11-14：上游重试进度（唯一真值来源，见 `agent::retry::notify_provider_retry`）。
                 // 只落到状态行的一个进度位，不往消息流里追加行 —— 重试是「当前状态」而非
                 // 「历史事实」，堆 9 行会让消息流被噪音占满。
                 other => {
                     match host_events::handle_host_ui_event(&mut ctx, other) {
-                        KeyFlow::ContinueLoop => continue,
-                        KeyFlow::ExitLoop => break,
+                        KeyFlow::ContinueLoop => continue 'main_loop,
+                        KeyFlow::ExitLoop => break 'main_loop,
                         KeyFlow::Fallthrough => {}
                     }
                 }
-                }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            if !stop_drain_after && drained_count < MAX_EVENT_DRAIN_PER_TICK {
+                pending_event = ctx.rx.try_recv().ok();
+            }
         }
 
         // ── C5/C10/C15/C17：排队消息自动派发闸门（单点、单飞、事件回灌）─────────────
@@ -1397,7 +1450,7 @@ pub(crate) fn tui_event_loop(
                 let _ = ctx.tx.send(UiEvent::QueuedAutoSubmit {
                     session_id: dispatch_sid,
                 });
-                ctx.dirty = true;
+                ctx.mark_immediate();
             }
         }
     }
@@ -1491,7 +1544,7 @@ fn register_tui_settlement_signal(tx: Sender<UiEvent>) {
 
 fn handle_settlement_ready_event(ctx: &mut EventLoopCtx<'_>, session_id: &str) {
     if session_id == ctx.state.session_id && consume_subagent_settlements(ctx) {
-        ctx.dirty = true;
+        ctx.mark_immediate();
     }
 }
 

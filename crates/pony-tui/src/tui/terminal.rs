@@ -45,8 +45,8 @@ pub static TERMINAL_RESTORE_INCOMPLETE: AtomicBool = AtomicBool::new(false);
 pub const TERMINAL_INPUT_MODES_RESET: &[u8] =
     b"\x1b[<1u\x1b[<1u\x1b[<1u\x1b[<u\x1b[=0u\x1b[>4;0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l\x1b[?2004l";
 
-/// 终端**输出侧**还原串：退出备用屏 + 显示光标。
-pub const TERMINAL_SCREEN_RESET: &[u8] = b"\x1b[?1049l\x1b[?25h";
+/// 终端**输出侧**还原串：关闭 DEC 同步输出（`?2026l`）+ 退出备用屏 + 显示光标。
+pub const TERMINAL_SCREEN_RESET: &[u8] = b"\x1b[?2026l\x1b[?1049l\x1b[?25h";
 
 /// 进入 raw mode 之前快照 termios 并预打开 `/dev/tty`。
 ///
@@ -720,6 +720,46 @@ pub fn install_panic_restore_hook() {
     }));
 }
 
+/// 终端标准输出写缓冲容量（64 KiB）：合并单帧内多次 ANSI 序列写出，减少 tty/SSH write syscall。
+pub const TUI_STDOUT_BUF_CAPACITY: usize = 64 * 1024;
+
+/// 带用户态缓冲的标准输出句柄。
+pub type TuiStdout = std::io::BufWriter<std::io::Stdout>;
+
+/// 生产 TUI 使用的终端实例类型（缓冲 stdout 后端）。
+pub type TuiTerminal = Terminal<ratatui::backend::CrosstermBackend<TuiStdout>>;
+
+/// 创建带 64 KiB 缓冲后端的 TUI 终端实例。
+pub fn new_tui_terminal(stdout: std::io::Stdout) -> io::Result<TuiTerminal> {
+    let buffered = std::io::BufWriter::with_capacity(TUI_STDOUT_BUF_CAPACITY, stdout);
+    let backend = ratatui::backend::CrosstermBackend::new(buffered);
+    Terminal::new(backend)
+}
+
+/// 以 DEC Synchronized Output（`ESC[?2026h` .. `ESC[?2026l`）包裹单帧绘制。
+///
+/// - 支持 `?2026` 的终端（Ghostty / Kitty / WezTerm / iTerm2 / Foot / 新版 tmux 等）会把整帧作为原子更新提交，消除撕裂与中间态闪烁；
+/// - 不支持该私有模式的终端按 ECMA-48 静默忽略；
+/// - 即使 `terminal.draw` 返回错误，也无条件补发 `EndSynchronizedUpdate` 并 flush，防止终端停留在冻结态。
+pub fn draw_synchronized<B, F>(terminal: &mut Terminal<B>, f: F) -> io::Result<()>
+where
+    B: ratatui::backend::Backend + io::Write,
+    F: FnOnce(&mut ratatui::Frame<'_>),
+{
+    crossterm::queue!(
+        terminal.backend_mut(),
+        crossterm::terminal::BeginSynchronizedUpdate
+    )?;
+    let draw_result = terminal.draw(f).map(|_| ());
+    let end_result = crossterm::execute!(
+        terminal.backend_mut(),
+        crossterm::terminal::EndSynchronizedUpdate
+    );
+    draw_result?;
+    end_result?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,6 +774,40 @@ mod tests {
         assert_eq!(
             format_hint_block_for_terminal(block, HintLineEnding::CrLf),
             "\r\n继续该会话请运行：\r\npony resume pa_123\r\n"
+        );
+    }
+
+    #[test]
+    fn draw_synchronized_wraps_frame_with_dec_2026_markers() {
+        let mut sink: Vec<u8> = Vec::new();
+        {
+            let backend = ratatui::backend::CrosstermBackend::new(&mut sink);
+            let options = ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 20, 4)),
+            };
+            let mut terminal = Terminal::with_options(backend, options).expect("in-memory terminal");
+            draw_synchronized(&mut terminal, |frame| {
+                let area = frame.area();
+                frame.render_widget(ratatui::widgets::Paragraph::new("hello"), area);
+            })
+            .expect("draw_synchronized");
+        }
+        let begin = b"\x1b[?2026h";
+        let end = b"\x1b[?2026l";
+        let begin_pos = sink
+            .windows(begin.len())
+            .position(|w| w == begin)
+            .expect("must emit BeginSynchronizedUpdate");
+        let end_pos = sink
+            .windows(end.len())
+            .rposition(|w| w == end)
+            .expect("must emit EndSynchronizedUpdate");
+        assert!(begin_pos < end_pos, "BeginSynchronizedUpdate must precede EndSynchronizedUpdate");
+        assert!(
+            TERMINAL_SCREEN_RESET
+                .windows(end.len())
+                .any(|w| w == end),
+            "TERMINAL_SCREEN_RESET must defensively close ?2026l"
         );
     }
 }

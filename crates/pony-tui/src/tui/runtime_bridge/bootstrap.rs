@@ -9,10 +9,9 @@ use crossterm::event::{EnableBracketedPaste, EnableMouseCapture, PushKeyboardEnh
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, enable_raw_mode};
 use pony_agent_core::agent::control_plane::HostControlPlane;
-use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
 
 use crate::tui::{
+    TuiTerminal, draw_synchronized, new_tui_terminal,
     AgentRuntimeBuilder, AskUserQuestion, ChatMessage, HostControlPlaneBuilder, IsTerminal,
     MessageRole, ProviderRegistryStore, QuestionOption, ResumeTarget, SessionStore, TerminalGuard,
     TuiPreferencesStore, TuiState, UiEvent, capture_terminal_state, detect_home_dir, event_loop,
@@ -68,7 +67,7 @@ const REPAINT_INTERVAL: Duration = Duration::from_millis(80);
 const LOADING_NOTICE: &str = "正在装载会话库…";
 
 pub(crate) fn build_control_plane_after_first_frame(
-    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    terminal: &mut TuiTerminal,
     state: &mut TuiState,
 ) -> Result<HostControlPlane, Box<dyn std::error::Error>> {
     let workspace = state.workspace.clone();
@@ -83,7 +82,7 @@ pub(crate) fn build_control_plane_after_first_frame(
         .map_err(|error| format!("控制面装载线程启动失败：{error}"))?;
 
     // 首帧：不等装载，先把初始化页画出来。
-    terminal.draw(|f| ui(f, state))?;
+    draw_synchronized(terminal, |f| ui(f, state))?;
     // 装载期重绘节拍：既要及时响应终端 resize，也不能把静止的 splash 打成忙等。
     loop {
         match rx.recv_timeout(REPAINT_INTERVAL) {
@@ -96,7 +95,7 @@ pub(crate) fn build_control_plane_after_first_frame(
                 // 每帧重设（TTL 按帧续期）：装载超过 `STATUS_NOTICE_TTL_MS` 时提示仍在，
                 // 用户不会把初始化页当成卡死。
                 state.set_status_notice(LOADING_NOTICE);
-                terminal.draw(|f| ui(f, state))?;
+                draw_synchronized(terminal, |f| ui(f, state))?;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 return Err("控制面装载线程异常退出（panic），启动中止".into());
@@ -349,8 +348,7 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
             eprintln!("[pony-tui] 键盘增强协议 push 失败（降级为传统键码）：{error}");
         }
     }
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let mut terminal = new_tui_terminal(stdout)?;
 
     let mut state = TuiState::default();
     // ADR 0078：header 折叠判据在启动时冻结一次。
@@ -453,6 +451,7 @@ pub(crate) fn run_tui(resume_session: Option<ResumeTarget>) -> Result<(), Box<dy
     eprintln!("[pony-tui] running terminal restore (T2c)");
     // wave-40 R3 + 契约 F-D：撤销键盘增强 / bracketed paste / raw mode / 备用屏 / 鼠标捕获的
     // 整串恢复已收敛进 TerminalGuard 的闭包；这里只调用一次（幂等），Drop 兜底异常路径。
+    let _ = io::Write::flush(terminal.backend_mut());
     terminal_guard.restore();
 
     match result {
@@ -545,8 +544,7 @@ pub(crate) fn run_tui_demo_ask() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("[pony-tui] 键盘增强协议 push 失败（降级为传统键码）：{error}");
         }
     }
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let mut terminal = new_tui_terminal(stdout)?;
 
     let mut state = TuiState::default();
     // ADR 0078：与 `run_tui` 同口径，header 折叠判据启动即冻结。
@@ -584,6 +582,7 @@ pub(crate) fn run_tui_demo_ask() -> Result<(), Box<dyn std::error::Error>> {
     }));
 
     // 契约 F-D：恢复统一走守卫（幂等；Drop 兜底 panic / `?` 路径，避免二次恢复）。
+    let _ = io::Write::flush(terminal.backend_mut());
     terminal_guard.restore();
 
     match result {
