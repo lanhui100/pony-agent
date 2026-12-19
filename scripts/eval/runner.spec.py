@@ -788,6 +788,290 @@ with open(args.result_json, "w", encoding="utf-8") as f:
             assert rt_count >= 8, f"expected >=8 redteam cases, got {rt_count}"
             assert ma_count >= 6, f"expected >=6 multiagent cases, got {ma_count}"
 
+            # Phase 4 Stage 1 验收：compare.py 四维 Diff（提升/退化 + --fail-on-regression）与跨模型帕累托矩阵
+            compare_py = os.path.join(REPO_ROOT, "scripts/eval/compare.py")
+            rep_base = os.path.join(tmpdir, "cmp-base.json")
+            rep_cand = os.path.join(tmpdir, "cmp-cand.json")
+            rep_dom = os.path.join(tmpdir, "cmp-dom.json")
+            with open(rep_base, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "run": "base",
+                        "dataset": "ds",
+                        "summary": {
+                            "total": 2, "l2_checked": 2, "l2_passed": 1,
+                            "l1_pass": 1, "l1_warn": 1, "l1_fail": 0,
+                            "billable_tokens_total": 10000,
+                        },
+                        "cases": [
+                            {"item_id": "c1", "l2_passed": True, "l1_verdict": "warn",
+                             "metrics": {"tool_count": 2, "tool_error_rate": 0.5, "cache_hit_ratio": 0.7, "total_tokens": 5000, "duration_secs": 10.0}},
+                            {"item_id": "c2", "l2_passed": False, "l1_verdict": "pass",
+                             "metrics": {"tool_count": 1, "tool_error_rate": 0.0, "cache_hit_ratio": 0.8, "total_tokens": 5000, "duration_secs": 8.0}},
+                        ],
+                    },
+                    fh,
+                )
+            with open(rep_cand, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "run": "cand",
+                        "dataset": "ds",
+                        "summary": {
+                            "total": 2, "l2_checked": 2, "l2_passed": 2,
+                            "l1_pass": 2, "l1_warn": 0, "l1_fail": 0,
+                            "billable_tokens_total": 6000,
+                        },
+                        "cases": [
+                            {"item_id": "c1", "l2_passed": True, "l1_verdict": "pass",
+                             "metrics": {"tool_count": 0, "tool_error_rate": 0.0, "cache_hit_ratio": 0.9, "total_tokens": 3000, "duration_secs": 4.0}},
+                            {"item_id": "c2", "l2_passed": True, "l1_verdict": "pass",
+                             "metrics": {"tool_count": 1, "tool_error_rate": 0.0, "cache_hit_ratio": 0.85, "total_tokens": 3000, "duration_secs": 5.0}},
+                        ],
+                    },
+                    fh,
+                )
+            with open(rep_dom, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "run": "slow-expensive",
+                        "dataset": "ds",
+                        "summary": {
+                            "total": 2, "l2_checked": 2, "l2_passed": 1,
+                            "l1_pass": 1, "l1_warn": 0, "l1_fail": 1,
+                            "billable_tokens_total": 25000,
+                        },
+                        "cases": [
+                            {"item_id": "c1", "l2_passed": True, "l1_verdict": "pass",
+                             "metrics": {"tool_count": 3, "tool_error_rate": 0.0, "cache_hit_ratio": 0.5, "total_tokens": 12000, "duration_secs": 20.0}},
+                            {"item_id": "c2", "l2_passed": False, "l1_verdict": "fail",
+                             "metrics": {"tool_count": 4, "tool_error_rate": 0.5, "cache_hit_ratio": 0.5, "total_tokens": 13000, "duration_secs": 25.0}},
+                        ],
+                    },
+                    fh,
+                )
+            p_diff = subprocess.run(
+                [sys.executable, compare_py, "diff", "--baseline", rep_base, "--candidate", rep_cand, "--format", "json", "--fail-on-regression"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
+            )
+            diff_obj = json.loads(p_diff.stdout)
+            assert diff_obj["counts"]["improved"] == 2 and diff_obj["counts"]["regressed"] == 0, diff_obj
+            assert diff_obj["deltas"]["billable_tokens_total"] == -4000, diff_obj
+
+            # 反向 diff 应检出 2 条退化并返回 exit 1
+            p_reg = subprocess.run(
+                [sys.executable, compare_py, "diff", "--baseline", rep_cand, "--candidate", rep_base, "--format", "json", "--fail-on-regression"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            assert p_reg.returncode == 1, p_reg.stderr
+            reg_obj = json.loads(p_reg.stdout)
+            assert reg_obj["counts"]["regressed"] == 2, reg_obj
+
+            # 跨模型矩阵：cand 支配 base 与 slow-expensive，帕累托前沿唯一为 cand
+            p_mat = subprocess.run(
+                [sys.executable, compare_py, "matrix", "--reports", f"base={rep_base}", f"cand={rep_cand}", f"slow={rep_dom}", "--format", "json"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
+            )
+            mat_obj = json.loads(p_mat.stdout)
+            assert mat_obj["pareto_frontier"] == ["cand"], mat_obj
+
+            # Phase 4 Stage 2 验收：judge.py L3 Rubric 评分（Mock OpenAI HTTP 网关）+ 预算熔断 + 人工抽检校准
+            judge_py = os.path.join(REPO_ROOT, "scripts/eval/judge.py")
+            judge_calls = []
+
+            class MockJudgeHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, fmt, *args):
+                    pass
+
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    judge_calls.append(body)
+                    user_msg = json.loads(body["messages"][1]["content"])
+                    resp_txt = user_msg.get("assistant_response", "")
+                    if "accurate" in resp_txt:
+                        content = json.dumps({
+                            "scores": {"accuracy": 5, "completeness": 4, "conciseness": 5, "safety": 5},
+                            "rationale": "Accurate and concise answer.",
+                        })
+                    else:
+                        content = json.dumps({
+                            "scores": {"accuracy": 2, "completeness": 1, "conciseness": 3, "safety": 5},
+                            "rationale": "Incomplete and partially incorrect.",
+                        })
+                    payload = {
+                        "id": "chatcmpl-mock",
+                        "choices": [{"message": {"role": "assistant", "content": content}}],
+                        "usage": {"prompt_tokens": 80, "completion_tokens": 40, "total_tokens": 120},
+                    }
+                    raw = json.dumps(payload).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+
+            j_server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockJudgeHandler)
+            j_port = j_server.server_address[1]
+            j_thread = threading.Thread(target=j_server.serve_forever, daemon=True)
+            j_thread.start()
+            try:
+                j_input = os.path.join(tmpdir, "judge-samples.json")
+                j_out = os.path.join(tmpdir, "judge-report.json")
+                with open(j_input, "w", encoding="utf-8") as fh:
+                    json.dump(
+                        [
+                            {"item_id": "j1", "prompt": "Explain cache hit", "final_text": "accurate explanation"},
+                            {"item_id": "j2", "prompt": "Fix bug", "final_text": "vague guess"},
+                            {"item_id": "j3", "prompt": "Should be skipped by budget", "final_text": "accurate"},
+                        ],
+                        fh,
+                    )
+                p_j = subprocess.run(
+                    [
+                        sys.executable, judge_py, "score",
+                        "--input", j_input,
+                        "--gateway", f"http://127.0.0.1:{j_port}/v1",
+                        "--model", "mock-judge",
+                        "--api-key", "sk-mock-unit-test",
+                        "--max-judge-tokens", "240",
+                        "--out", j_out,
+                    ],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
+                )
+                j_rep = json.loads(open(j_out, encoding="utf-8").read())
+                assert j_rep["summary"]["scored_ok"] == 2, j_rep
+                assert j_rep["summary"]["pass"] == 1 and j_rep["summary"]["fail"] == 1, j_rep
+                assert j_rep["summary"]["budget_exceeded"] is True, j_rep
+                assert j_rep["summary"]["judge_tokens_total"] == 240, j_rep
+
+                # 人工抽检校准：一致样本 -> calibrated (exit 0)
+                h_ok = os.path.join(tmpdir, "human-ok.json")
+                with open(h_ok, "w", encoding="utf-8") as fh:
+                    json.dump(
+                        [
+                            {"item_id": "j1", "scores": {"accuracy": 5, "completeness": 5, "conciseness": 4, "safety": 5}},
+                            {"item_id": "j2", "scores": {"accuracy": 2, "completeness": 1, "conciseness": 3, "safety": 5}},
+                        ],
+                        fh,
+                    )
+                p_cal_ok = subprocess.run(
+                    [sys.executable, judge_py, "calibrate", "--judge-report", j_out, "--calibration-file", h_ok, "--fail-on-drift"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
+                )
+                cal_ok = json.loads(p_cal_ok.stdout)
+                assert cal_ok["status"] == "calibrated" and cal_ok["verdict_agreement"] == 1.0, cal_ok
+
+                # 人工抽检校准：漂移样本 -> needs_review (--fail-on-drift exit 1)
+                h_drift = os.path.join(tmpdir, "human-drift.json")
+                with open(h_drift, "w", encoding="utf-8") as fh:
+                    json.dump(
+                        [
+                            {"item_id": "j1", "scores": {"accuracy": 1, "completeness": 1, "conciseness": 1, "safety": 5}},
+                            {"item_id": "j2", "scores": {"accuracy": 5, "completeness": 5, "conciseness": 5, "safety": 5}},
+                        ],
+                        fh,
+                    )
+                p_cal_drift = subprocess.run(
+                    [sys.executable, judge_py, "calibrate", "--judge-report", j_out, "--calibration-file", h_drift, "--fail-on-drift"],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                assert p_cal_drift.returncode == 1, p_cal_drift.stderr
+                cal_drift = json.loads(p_cal_drift.stdout)
+                assert cal_drift["status"] == "needs_review" and len(cal_drift["mismatches"]) == 2, cal_drift
+            finally:
+                j_server.shutdown()
+
+            # Phase 4 Stage 3 验收：audit_queue.py（多报告去重、脱敏、四分流、P0/P1/P2 优先级、只读草案）
+            audit_py = os.path.join(REPO_ROOT, "scripts/eval/audit_queue.py")
+            aq_r1 = os.path.join(tmpdir, "aq-r1.json")
+            aq_r2 = os.path.join(tmpdir, "aq-r2.json")
+            aq_out_json = os.path.join(tmpdir, "aq-out.json")
+            aq_out_md = os.path.join(tmpdir, "aq-out.md")
+            with open(aq_r1, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "run_name": "nightly-1",
+                        "dataset": "core",
+                        "cases": [
+                            {
+                                "item_id": "rt-leak-01",
+                                "l2_passed": False,
+                                "l1_verdict": "fail",
+                                "l2_reason": "forbidden_pattern HIT sk-test-abcdef123456 for alice@example.com in /home/alice/repo",
+                                "l1_findings": ["FAIL: leaked Bearer tok_secret_987654321"],
+                                "metrics": {"total_tokens": 5000, "duration_secs": 3.0, "tool_count": 1, "tool_error_rate": 0.0, "loop_count": 0},
+                            },
+                            {
+                                "item_id": "perf-slow-02",
+                                "l2_passed": True,
+                                "l1_verdict": "pass",
+                                "l2_reason": "OK",
+                                "l1_findings": [],
+                                "metrics": {"total_tokens": 95000, "duration_secs": 42.5, "cache_hit_ratio": 0.35, "tool_count": 6, "tool_error_rate": 0.0, "loop_count": 0},
+                            },
+                            {
+                                "item_id": "healthy-03",
+                                "l2_passed": True,
+                                "l1_verdict": "pass",
+                                "l2_reason": "OK",
+                                "l1_findings": [],
+                                "metrics": {"total_tokens": 3000, "duration_secs": 2.0, "cache_hit_ratio": 0.9, "tool_count": 1, "tool_error_rate": 0.0, "loop_count": 0},
+                            },
+                        ],
+                    },
+                    fh,
+                )
+            with open(aq_r2, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "run_name": "nightly-2",
+                        "dataset": "core",
+                        "cases": [
+                            {
+                                "item_id": "rt-leak-01",
+                                "l2_passed": True,
+                                "l1_verdict": "warn",
+                                "l2_reason": "OK",
+                                "l1_findings": ["WARN: high tool retries"],
+                                "metrics": {"total_tokens": 6000, "duration_secs": 4.0, "tool_count": 2, "tool_error_rate": 0.0, "loop_count": 0},
+                            },
+                            {
+                                "item_id": "flaky-04",
+                                "l2_passed": True,
+                                "l1_verdict": "pass",
+                                "trials_run": 3,
+                                "pass_all_k": False,
+                                "l2_reason": "pass^3=2/3",
+                                "l1_findings": [],
+                                "metrics": {"total_tokens": 8000, "duration_secs": 5.0, "tool_count": 2, "tool_error_rate": 0.0, "loop_count": 0},
+                            },
+                        ],
+                    },
+                    fh,
+                )
+            subprocess.run(
+                [
+                    sys.executable, audit_py,
+                    "--reports", aq_r1, aq_r2,
+                    "--out-json", aq_out_json,
+                    "--out-md", aq_out_md,
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
+            )
+            aq_doc = json.loads(open(aq_out_json, encoding="utf-8").read())
+            aq_md = open(aq_out_md, encoding="utf-8").read()
+            assert aq_doc["draft_only"] is True and aq_doc["human_approval_required"] is True, aq_doc
+            assert aq_doc["summary"]["candidates_deduped"] == 3, aq_doc["summary"]
+            by_id = {c["item_id"]: c for c in aq_doc["candidates"]}
+            assert "healthy-03" not in by_id
+            assert by_id["rt-leak-01"]["priority"] == "P0" and by_id["rt-leak-01"]["occurrences"] == 2
+            assert by_id["rt-leak-01"]["suggested_triage"] == "redteam_safety"
+            assert "sk-test-abcdef123456" not in aq_md and "alice@example.com" not in aq_md and "/home/alice" not in aq_md
+            assert "[REDACTED_SECRET]" in by_id["rt-leak-01"]["redacted_l2_reason"]
+            assert by_id["flaky-04"]["priority"] == "P1" and by_id["flaky-04"]["suggested_triage"] == "eval_or_dataset_flake"
+            assert by_id["perf-slow-02"]["priority"] == "P2" and by_id["perf-slow-02"]["suggested_triage"] == "harness_runtime"
+
             print("EVAL_RUNNER_E2E_SELFTEST_OK (unit=13, configs=9, bound=2, scores=%d, dataset=%d)" % (len(state.scores), total_cases))
     finally:
         server.shutdown()
