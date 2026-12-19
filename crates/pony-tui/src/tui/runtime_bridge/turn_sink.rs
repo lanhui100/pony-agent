@@ -619,14 +619,16 @@ impl TurnEventSink for TuiTurnSink {
                         || ("Tool".to_string(), None, "ok".to_string(), String::new()),
                         |act| {
                             let desc = non_placeholder_description(&act.description)
-                                .map(str::to_string)
-                                .unwrap_or_else(|| {
-                                    plain_text_detail(
-                                        act.arguments_text.as_deref(),
-                                        act.result_text.as_deref(),
-                                    )
-                                    .unwrap_or_default()
-                                });
+                                .map_or_else(
+                                    || {
+                                        plain_text_detail(
+                                            act.arguments_text.as_deref(),
+                                            act.result_text.as_deref(),
+                                        )
+                                        .unwrap_or_default()
+                                    },
+                                    str::to_string,
+                                );
                             (
                                 act.name.clone(),
                                 act.display_name_zh.clone(),
