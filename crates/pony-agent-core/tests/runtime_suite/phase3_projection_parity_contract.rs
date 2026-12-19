@@ -29,6 +29,7 @@ fn sample_multi_hop_stream() -> Vec<(u64, TurnEvent)> {
                 text: "检查 Cargo.toml 版本号".into(),
                 attachments: vec![],
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -334,6 +335,7 @@ fn phase3_parity_unclosed_crash_and_failed_turn_recovery_stay_aligned() {
                 text: "运行测试".into(),
                 attachments: vec![],
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -405,6 +407,7 @@ fn phase3_parity_unclosed_crash_and_failed_turn_recovery_stay_aligned() {
                 text: "分析日志".into(),
                 attachments: vec![],
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -455,6 +458,7 @@ fn phase3_parity_history_squash_aligns_ui_history_and_native_transcript() {
                 text: "旧问题".into(),
                 attachments: vec![],
                 role: None,
+                display_text: None,
             },
         ),
         (
@@ -484,6 +488,7 @@ fn phase3_parity_history_squash_aligns_ui_history_and_native_transcript() {
                 text: "继续下一步".into(),
                 attachments: vec![],
                 role: None,
+                display_text: None,
             },
         ),
         (
