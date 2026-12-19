@@ -9,10 +9,25 @@
   "baseline_commit": "f87d929c",
   "wave": 1,
   "members": [
-    { "name": "lead", "role": "lead" },
-    { "name": "protocol-agent", "role": "protocol-agent", "task": "task-04b6127d-1705-4561-ba9d-9bc4bc65a462" },
-    { "name": "test-agent", "role": "test-agent", "task": "task-4568c7bc-40f2-41fc-a3cf-1fb7d102d235" },
-    { "name": "executor", "role": "executor", "task": "task-774a69ed-0df6-4eec-a64f-3ed2e2495ab9" }
+    {
+      "name": "lead",
+      "role": "lead"
+    },
+    {
+      "name": "protocol-agent",
+      "role": "protocol-agent",
+      "task": "task-04b6127d-1705-4561-ba9d-9bc4bc65a462"
+    },
+    {
+      "name": "test-agent",
+      "role": "test-agent",
+      "task": "task-4568c7bc-40f2-41fc-a3cf-1fb7d102d235"
+    },
+    {
+      "name": "executor",
+      "role": "executor",
+      "task": "task-774a69ed-0df6-4eec-a64f-3ed2e2495ab9"
+    }
   ],
   "build_budget": {
     "max_jobs_per_lane": 8,
@@ -20,9 +35,16 @@
     "heavy_wrapper_cmd": "bash scripts/cargo-lane.sh --heavy",
     "heavy_build_owner": "lead"
   },
-  "status": "wave-1-starting",
-  "red_phase": { "status": "pending" },
-  "green_phase": { "status": "pending" },
+  "status": "wave-1-red-anchored",
+  "red_phase": {
+    "status": "anchored",
+    "commit": "c1ffcc9a",
+    "receipt": ".dev-team/red-phase-studio-composer-input.log",
+    "summary": "红相验收 5 用例：1 passed / 4 failed (exit 101)；CJK 输入渲染为空行、混合文本被截断、软折行只显 3 行、光标列断言失败"
+  },
+  "green_phase": {
+    "status": "pending"
+  },
   "evidence": {
     "root_cause": [
       "crates/pony-tui/src/tui/studio/render.rs:163 layout_input(&display, inner_w) 返回字符索引区间",
