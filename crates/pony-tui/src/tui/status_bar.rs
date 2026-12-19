@@ -199,7 +199,7 @@ pub(crate) fn sync_task_glance(state: &mut TuiState, control_plane: &HostControl
         state.task_glance.active_teammate_status = None;
         state.task_glance.active_teammate_driving = false;
     }
-    if state.task_center.is_some() && state.mode != InteractionMode::AgentRoster {
+    if (state.task_center.is_some() || state.studio.mode == crate::tui::studio::ViewMode::Studio) && state.mode != InteractionMode::AgentRoster {
         state.agent_roster_state = Some(roster);
     }
 

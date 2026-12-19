@@ -2,6 +2,8 @@
 
 /// 双栏工坊模式的最小终端宽度；低于此宽度自动回退为消息流模式。
 pub const STUDIO_MIN_WIDTH: u16 = 100;
+/// 双栏工坊模式的最小终端高度；低于此高度自动回退为消息流模式。
+pub const STUDIO_MIN_HEIGHT: u16 = 12;
 
 /// 忙碌/待拍板头像微动效节拍（毫秒）：复用主循环帧节拍，全员空闲时 0 重绘。
 pub const STUDIO_AVATAR_TICK_MS: u64 = 500;
@@ -133,6 +135,12 @@ impl StudioState {
     #[must_use]
     pub const fn is_active_for_width(&self, terminal_width: u16) -> bool {
         matches!(self.mode, ViewMode::Studio) && terminal_width >= STUDIO_MIN_WIDTH
+    }
+
+    /// 当前终端宽高下是否实际按工坊双栏渲染（过窄或过矮自动回退消息流）。
+    #[must_use]
+    pub const fn is_active_for_size(&self, terminal_width: u16, terminal_height: u16) -> bool {
+        self.is_active_for_width(terminal_width) && terminal_height >= STUDIO_MIN_HEIGHT
     }
 
     /// 右栏当前是否处于原地轮次详情视图。

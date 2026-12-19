@@ -7,6 +7,8 @@
 //! - 配色零蓝色，全屏仅 8×8 半块真彩头像与告警文案承载语义色。
 
 pub mod avatar;
+pub mod model;
+pub mod render;
 pub mod state;
 
 pub use self::avatar::{
@@ -14,6 +16,6 @@ pub use self::avatar::{
     AvatarTone, render_avatar_lines, sprite_for_agent, tone_for_agent,
 };
 pub use self::state::{
-    AgentRoleKind, AgentVisualState, MentionPickerState, STUDIO_AVATAR_TICK_MS, STUDIO_MIN_WIDTH,
+    AgentRoleKind, AgentVisualState, MentionPickerState, STUDIO_AVATAR_TICK_MS, STUDIO_MIN_HEIGHT, STUDIO_MIN_WIDTH,
     StudioFocus, StudioState, ViewMode,
 };

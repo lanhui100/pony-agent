@@ -1,0 +1,862 @@
+//! 工坊模式（Studio Mode）双栏渲染器（复用顶部 Header，卡片零操作按钮，Footer 统一快捷键）。
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+use crate::tui::render::composer::composer_display_text;
+use crate::tui::studio::avatar::{AVATAR_COLS, AVATAR_ROWS, render_avatar_lines};
+use crate::tui::studio::model::{
+    StudioAgentCard, StudioTaskProgress, TurnMessageItem, TurnMessageKind,
+    extract_turn_only_messages, matching_mention_targets, project_lead_card, project_right_cards,
+    project_task_progress,
+};
+use crate::tui::studio::state::{AgentVisualState, StudioFocus};
+use crate::tui::{
+    TuiState, faint, hairline, ink, layout_input, muted, now_epoch_ms, str_width, theme,
+    truncate_width, wrap_line,
+};
+
+/// 单张智能体卡片固定高度：顶部 1 行留白 + 4 行 8×8 像素头像 + 底部 1 行留白。
+const CARD_HEIGHT: u16 = 6;
+/// 右栏双列卡片的最小可用宽度（确保每张卡至少 27 列，中文名与摘要不挤压）。
+const RIGHT_TWO_COL_MIN_WIDTH: u16 = 56;
+/// 右栏最大网格列数。
+const GRID_COLS: usize = 2;
+/// 工坊左栏输入框最大可见正文行数。
+const STUDIO_COMPOSER_MAX_LINES: u16 = 4;
+
+fn fill_rect(f: &mut Frame<'_>, rect: Rect, color: Color) {
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
+    f.render_widget(Paragraph::new("").style(Style::default().bg(color)), rect);
+}
+
+/// 渲染工坊模式主体（位于统一 Header + Hairline 之下，包含左栏、垂直分隔线、右栏与统一 Footer）。
+pub fn render_studio_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState) {
+    if content.height < 12 || content.width < 40 {
+        return;
+    }
+
+    let now_ms = now_epoch_ms();
+    let lead_card = project_lead_card(state);
+    let right_cards = project_right_cards(state, now_ms);
+    state.studio.clamp_selection(right_cards.len());
+
+    // 底部 1 行统一 Footer，上方为双栏主区域（y = content.y + 3 起，与消息流模式一致留 1 行呼吸）。
+    let body_y = content.y.saturating_add(3);
+    let footer_y = content.y.saturating_add(content.height).saturating_sub(1);
+    if footer_y <= body_y + 4 {
+        return;
+    }
+    let body_h = footer_y.saturating_sub(body_y);
+
+    // 左栏 ~46%，中间 1 列极细垂直发丝线 + 左右各 1 列留白，右栏 ~54%。
+    let left_w = ((u32::from(content.width) * 46) / 100).max(34) as u16;
+    let divider_x = content.x.saturating_add(left_w).saturating_add(1);
+    let right_x = divider_x.saturating_add(2);
+    let right_w = content
+        .x
+        .saturating_add(content.width)
+        .saturating_sub(right_x);
+
+    let left_rect = Rect {
+        x: content.x,
+        y: body_y,
+        width: left_w,
+        height: body_h,
+    };
+    let right_rect = Rect {
+        x: right_x,
+        y: body_y,
+        width: right_w,
+        height: body_h,
+    };
+
+    render_left_column(f, left_rect, state, &lead_card);
+    render_vertical_divider(f, divider_x, body_y, body_h);
+    render_right_column(f, right_rect, state, &right_cards);
+
+    let has_needs_you = lead_card.state == AgentVisualState::NeedsYou
+        || right_cards
+            .iter()
+            .any(|c| c.state == AgentVisualState::NeedsYou);
+    let footer_rect = Rect {
+        x: content.x,
+        y: footer_y,
+        width: content.width,
+        height: 1,
+    };
+    render_studio_footer(f, footer_rect, state, has_needs_you);
+}
+
+fn render_vertical_divider(f: &mut Frame<'_>, x: u16, y: u16, height: u16) {
+    let lines: Vec<Line<'static>> = (0..height)
+        .map(|_| Line::from(Span::styled("│", Style::default().fg(theme::HAIRLINE))))
+        .collect();
+    f.render_widget(
+        Paragraph::new(lines),
+        Rect {
+            x,
+            y,
+            width: 1,
+            height,
+        },
+    );
+}
+
+/// 左栏四段纵向结构：条件任务进度条 → 固定主理卡 → 可滚动用户↔主理纯轮次对话 → 多行输入框。
+fn render_left_column(
+    f: &mut Frame<'_>,
+    area: Rect,
+    state: &mut TuiState,
+    lead_card: &StudioAgentCard,
+) {
+    let mut cursor_y = area.y;
+    let bottom_y = area.y.saturating_add(area.height);
+
+    // 1. 条件任务进度条（仅有任务时渲染，无任务时完全收起，不占行）
+    if let Some(progress) = project_task_progress(state) {
+        if cursor_y + 3 < bottom_y {
+            let prog_rect = Rect {
+                x: area.x,
+                y: cursor_y,
+                width: area.width,
+                height: 2,
+            };
+            render_task_progress(f, prog_rect, &progress);
+            cursor_y = cursor_y.saturating_add(3);
+        }
+    }
+
+    // 2. 固定主理卡片（与右侧完全同款，零顶部彩线，零操作按钮）
+    if cursor_y + CARD_HEIGHT + 4 < bottom_y {
+        let lead_rect = Rect {
+            x: area.x,
+            y: cursor_y,
+            width: area.width,
+            height: CARD_HEIGHT,
+        };
+        render_agent_card(f, lead_rect, lead_card, false, state.studio.avatar_frame);
+        cursor_y = cursor_y.saturating_add(CARD_HEIGHT);
+
+        let sep_rect = Rect {
+            x: area.x,
+            y: cursor_y,
+            width: area.width,
+            height: 1,
+        };
+        f.render_widget(Paragraph::new(hairline(usize::from(area.width))), sep_rect);
+        cursor_y = cursor_y.saturating_add(1);
+    }
+
+    // 3. 动态多行输入框高度（1..=4 行正文 + 上下各 1 行内边距）
+    let display = composer_display_text(state);
+    let inner_w = usize::from(area.width).saturating_sub(4).max(4);
+    let wrapped_lines = layout_input(&display, inner_w);
+    let max_composer_h = bottom_y.saturating_sub(cursor_y).max(3);
+    let visible_text_lines = (wrapped_lines.len().max(1) as u16)
+        .min(STUDIO_COMPOSER_MAX_LINES)
+        .min(max_composer_h.saturating_sub(2).max(1));
+    let composer_h = visible_text_lines.saturating_add(2).min(max_composer_h);
+    let composer_y = bottom_y.saturating_sub(composer_h);
+
+    let mention_candidates = state
+        .studio
+        .mention_picker
+        .as_ref()
+        .map(|p| matching_mention_targets(state, &p.query))
+        .unwrap_or_default();
+    let avail_above_composer = composer_y.saturating_sub(cursor_y);
+    let desired_picker_h: u16 = if mention_candidates.is_empty() {
+        0
+    } else {
+        (mention_candidates.len().min(4) as u16) + 1
+    };
+    let picker_h = desired_picker_h.min(avail_above_composer);
+
+    let chat_bottom = composer_y.saturating_sub(picker_h);
+    if chat_bottom > cursor_y {
+        let chat_rect = Rect {
+            x: area.x,
+            y: cursor_y,
+            width: area.width,
+            height: chat_bottom.saturating_sub(cursor_y),
+        };
+        state.last_chat_rect = Some(chat_rect);
+        let turns = extract_turn_only_messages(&state.messages);
+        let (max_scroll, effective) = render_turn_stream(
+            f,
+            chat_rect,
+            &turns,
+            "主理",
+            state.scroll_offset,
+            state.auto_scroll,
+        );
+        state.max_scroll_offset = max_scroll;
+        state.effective_scroll_offset = effective;
+    }
+
+    if picker_h >= 2 {
+        let picker_rect = Rect {
+            x: area.x,
+            y: composer_y.saturating_sub(picker_h),
+            width: area.width,
+            height: picker_h,
+        };
+        let sel = state
+            .studio
+            .mention_picker
+            .as_ref()
+            .map(|p| p.selected)
+            .unwrap_or(0);
+        render_mention_picker(f, picker_rect, &mention_candidates, sel);
+    }
+
+    let composer_rect = Rect {
+        x: area.x,
+        y: composer_y,
+        width: area.width,
+        height: composer_h,
+    };
+    render_studio_composer(f, composer_rect, &display, &wrapped_lines);
+}
+
+fn render_task_progress(f: &mut Frame<'_>, area: Rect, progress: &StudioTaskProgress) {
+    let w = usize::from(area.width);
+    let counter = progress.counter_label();
+    let counter_w = str_width(&counter);
+    let title_budget = w.saturating_sub(counter_w + 2);
+    let title = truncate_width(&progress.title, title_budget);
+    let pad = w.saturating_sub(str_width(&title) + counter_w);
+    let top_line = Line::from(vec![
+        Span::styled(title, ink()),
+        Span::raw(" ".repeat(pad)),
+        Span::styled(counter, muted()),
+    ]);
+
+    let filled = progress.filled_cols(w);
+    let empty = w.saturating_sub(filled);
+    let bar_line = Line::from(vec![
+        Span::styled(
+            "━".repeat(filled),
+            Style::default().fg(theme::STUDIO_PROG_FILL),
+        ),
+        Span::styled(
+            "─".repeat(empty),
+            Style::default().fg(theme::STUDIO_PROG_TRACK),
+        ),
+    ]);
+
+    f.render_widget(Paragraph::new(vec![top_line, bar_line]), area);
+}
+
+/// 统一的克制智能体卡片：中性哑光底色、零顶部彩线、零操作按钮、仅 8×8 头像与告警文案带颜色。
+pub fn render_agent_card(
+    f: &mut Frame<'_>,
+    area: Rect,
+    card: &StudioAgentCard,
+    selected: bool,
+    avatar_frame: u8,
+) {
+    if area.width < 16 || area.height < CARD_HEIGHT {
+        return;
+    }
+    let bg = if selected {
+        theme::SURFACE_SEL
+    } else {
+        theme::SURFACE
+    };
+    fill_rect(f, area, bg);
+
+    // 左侧 8×8 半块真彩头像（4 行 × 8 列，垂直居中于卡片内部）
+    let avatar_rect = Rect {
+        x: area.x.saturating_add(1),
+        y: area.y.saturating_add(1),
+        width: AVATAR_COLS as u16,
+        height: AVATAR_ROWS as u16,
+    };
+    let avatar_lines = render_avatar_lines(card.sprite, card.tone, card.state, avatar_frame, bg);
+    f.render_widget(Paragraph::new(avatar_lines.to_vec()), avatar_rect);
+
+    // 右侧文字区：第 1 行「名称 + 身份角标」，第 3 行「极简状态摘要」
+    let text_x = area.x.saturating_add(AVATAR_COLS as u16 + 3);
+    let text_w = usize::from(
+        area.x
+            .saturating_add(area.width)
+            .saturating_sub(text_x)
+            .saturating_sub(1),
+    );
+    if text_w < 4 {
+        return;
+    }
+
+    let name_style = if selected {
+        Style::default()
+            .fg(theme::INK)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::INK).bg(bg)
+    };
+    let badge = format!(" {} ", card.role.badge_label());
+    let badge_w = str_width(&badge);
+    let header_line = if text_w >= badge_w + 3 {
+        let name_budget = text_w.saturating_sub(badge_w + 1);
+        let name = truncate_width(&card.display_name, name_budget);
+        let gap = text_w.saturating_sub(str_width(&name) + badge_w);
+        Line::from(vec![
+            Span::styled(name, name_style),
+            Span::styled(" ".repeat(gap), Style::default().bg(bg)),
+            Span::styled(
+                badge,
+                Style::default().fg(theme::MUTED).bg(theme::STUDIO_BADGE_BG),
+            ),
+        ])
+    } else {
+        Line::from(Span::styled(
+            truncate_width(&card.display_name, text_w),
+            name_style,
+        ))
+    };
+
+    let summary_color = match card.state {
+        AgentVisualState::NeedsYou => theme::WARN,
+        AgentVisualState::Error => theme::DANGER,
+        AgentVisualState::Busy => theme::MUTED,
+        AgentVisualState::Idle => theme::FAINT,
+    };
+    let summary_text = truncate_width(&card.summary, text_w);
+    let summary_line = Line::from(Span::styled(
+        summary_text,
+        Style::default().fg(summary_color).bg(bg),
+    ));
+
+    let text_rect = Rect {
+        x: text_x,
+        y: area.y.saturating_add(1),
+        width: text_w as u16,
+        height: 4,
+    };
+    f.render_widget(
+        Paragraph::new(vec![
+            header_line,
+            Line::from(Span::styled("", Style::default().bg(bg))),
+            summary_line,
+        ])
+        .style(Style::default().bg(bg)),
+        text_rect,
+    );
+}
+
+fn render_right_column(
+    f: &mut Frame<'_>,
+    area: Rect,
+    state: &mut TuiState,
+    cards: &[StudioAgentCard],
+) {
+    if area.width < 18 || area.height < 6 {
+        return;
+    }
+
+    if let StudioFocus::Detail {
+        ref agent_key,
+        scroll_offset,
+    } = state.studio.focus
+    {
+        if let Some(card) = cards.iter().find(|c| c.key == *agent_key) {
+            render_agent_detail(f, area, state, card, u32::from(scroll_offset));
+            return;
+        }
+        // 目标外援已退场时自动回到网格
+        state.studio.focus = StudioFocus::Grid;
+    }
+
+    if cards.is_empty() {
+        let empty = vec![
+            Line::from(""),
+            Line::from(Span::styled("当前为单人模式", muted())),
+            Line::from(Span::styled("派发搭档或外援后将在此实时呈现", faint())),
+        ];
+        f.render_widget(Paragraph::new(empty), area);
+        return;
+    }
+
+    let cols = if area.width >= RIGHT_TWO_COL_MIN_WIDTH {
+        GRID_COLS
+    } else {
+        1
+    };
+    let h_gap: u16 = 2;
+    let card_w = if cols == 2 {
+        area.width.saturating_sub(h_gap) / 2
+    } else {
+        area.width
+    };
+    let row_stride = CARD_HEIGHT + 1;
+    let visible_rows = usize::from((area.height + 1) / row_stride).max(1);
+    let total_rows = cards.len().div_ceil(cols);
+    let selected_row = state.studio.selected_index / cols;
+
+    if selected_row < state.studio.grid_scroll_row {
+        state.studio.grid_scroll_row = selected_row;
+    } else if selected_row >= state.studio.grid_scroll_row + visible_rows {
+        state.studio.grid_scroll_row = selected_row + 1 - visible_rows;
+    }
+    let max_scroll = total_rows.saturating_sub(visible_rows);
+    if state.studio.grid_scroll_row > max_scroll {
+        state.studio.grid_scroll_row = max_scroll;
+    }
+
+    let start_row = state.studio.grid_scroll_row;
+    for vis_r in 0..visible_rows {
+        let r = start_row + vis_r;
+        let y = area
+            .y
+            .saturating_add((vis_r as u16).saturating_mul(row_stride));
+        if y + CARD_HEIGHT > area.y.saturating_add(area.height) {
+            break;
+        }
+        for c in 0..cols {
+            let idx = r * cols + c;
+            let Some(card) = cards.get(idx) else {
+                break;
+            };
+            let x = area
+                .x
+                .saturating_add((c as u16).saturating_mul(card_w.saturating_add(h_gap)));
+            let rect = Rect {
+                x,
+                y,
+                width: card_w,
+                height: CARD_HEIGHT,
+            };
+            render_agent_card(
+                f,
+                rect,
+                card,
+                idx == state.studio.selected_index,
+                state.studio.avatar_frame,
+            );
+        }
+    }
+}
+
+/// 右栏原地轮次消息详情：仅展示任务起点与轮次回复，彻底隐藏工具调用与思考详情。
+fn render_agent_detail(
+    f: &mut Frame<'_>,
+    area: Rect,
+    state: &TuiState,
+    card: &StudioAgentCard,
+    scroll_offset: u32,
+) {
+    let header_rect = Rect {
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: CARD_HEIGHT,
+    };
+    render_agent_card(f, header_rect, card, true, state.studio.avatar_frame);
+
+    let sep_y = area.y.saturating_add(CARD_HEIGHT);
+    if sep_y + 2 >= area.y.saturating_add(area.height) {
+        return;
+    }
+    f.render_widget(
+        Paragraph::new(hairline(usize::from(area.width))),
+        Rect {
+            x: area.x,
+            y: sep_y,
+            width: area.width,
+            height: 1,
+        },
+    );
+
+    let body_rect = Rect {
+        x: area.x,
+        y: sep_y + 1,
+        width: area.width,
+        height: area
+            .y
+            .saturating_add(area.height)
+            .saturating_sub(sep_y + 1),
+    };
+    let turns = card
+        .session_id
+        .as_deref()
+        .and_then(|sid| state.session_live_views.get(sid))
+        .map(|view| extract_turn_only_messages(&view.messages))
+        .unwrap_or_default();
+
+    if turns.is_empty() {
+        let placeholder = vec![
+            Line::from(""),
+            Line::from(Span::styled("暂无轮次消息", muted())),
+        ];
+        f.render_widget(Paragraph::new(placeholder), body_rect);
+    } else {
+        let _ = render_turn_stream(f, body_rect, &turns, &card.display_name, scroll_offset, false);
+    }
+}
+
+fn render_turn_stream(
+    f: &mut Frame<'_>,
+    area: Rect,
+    turns: &[TurnMessageItem],
+    agent_label: &str,
+    scroll_offset: u32,
+    stick_to_bottom: bool,
+) -> (u32, u32) {
+    let w = usize::from(area.width).max(12);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (idx, item) in turns.iter().enumerate() {
+        if idx > 0 {
+            lines.push(Line::from(""));
+        }
+        let (speaker, speaker_style, body_style) = match item.kind {
+            TurnMessageKind::User => ("你", faint(), Style::default().fg(theme::INK)),
+            TurnMessageKind::Agent => (agent_label, muted(), Style::default().fg(theme::INK_SOFT)),
+        };
+        lines.push(Line::from(Span::styled(speaker.to_string(), speaker_style)));
+        for raw_line in item.content.lines() {
+            let line = Line::from(Span::styled(raw_line.to_string(), body_style));
+            lines.extend(wrap_line(&line, w));
+        }
+    }
+
+    let visible = usize::from(area.height);
+    let max_scroll = lines.len().saturating_sub(visible);
+    let scroll = if stick_to_bottom {
+        max_scroll
+    } else {
+        usize::try_from(scroll_offset).unwrap_or(max_scroll).min(max_scroll)
+    };
+    let clamped_u16 = u16::try_from(scroll).unwrap_or(u16::MAX);
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(theme::CANVAS))
+            .scroll((clamped_u16, 0)),
+        area,
+    );
+    (
+        u32::try_from(max_scroll).unwrap_or(u32::MAX),
+        u32::try_from(scroll).unwrap_or(u32::MAX),
+    )
+}
+
+fn render_mention_picker(f: &mut Frame<'_>, area: Rect, targets: &[String], selected: usize) {
+    fill_rect(f, area, theme::SURFACE);
+    let max_items = usize::from(area.height.saturating_sub(1)).min(4);
+    let w = usize::from(area.width).saturating_sub(2).max(4);
+    let mut lines = vec![Line::from(Span::styled(
+        truncate_width(" @ 搭档插队", w),
+        faint(),
+    ))];
+    for (i, target) in targets.iter().take(max_items).enumerate() {
+        let is_sel = i == selected.min(targets.len().saturating_sub(1));
+        let style = if is_sel {
+            Style::default()
+                .fg(theme::INK)
+                .bg(theme::SURFACE_SEL)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::MUTED).bg(theme::SURFACE)
+        };
+        lines.push(Line::from(Span::styled(
+            truncate_width(&format!(" @{target}"), w),
+            style,
+        )));
+    }
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+/// 将单行输入拆分为普通正文与 `@搭档` 粗体高亮片段（零蓝色）。
+fn style_composer_line_with_mentions(text: &str) -> Vec<Span<'static>> {
+    let base = Style::default().fg(theme::INK).bg(theme::SURFACE);
+    let mention_style = Style::default()
+        .fg(theme::INK)
+        .bg(theme::STUDIO_BADGE_BG)
+        .add_modifier(Modifier::BOLD);
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(at_pos) = rest.find('@') {
+        let before = &rest[..at_pos];
+        let valid_boundary = before.is_empty() || before.ends_with(char::is_whitespace);
+        if !before.is_empty() {
+            spans.push(Span::styled(before.to_string(), base));
+        }
+        let after_at = &rest[at_pos + 1..];
+        let token_len = after_at
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(after_at.len());
+        if valid_boundary && token_len > 0 {
+            let token = &rest[at_pos..at_pos + 1 + token_len];
+            spans.push(Span::styled(token.to_string(), mention_style));
+            rest = &rest[at_pos + 1 + token_len..];
+        } else {
+            spans.push(Span::styled("@".to_string(), base));
+            rest = after_at;
+        }
+    }
+    if !rest.is_empty() {
+        spans.push(Span::styled(rest.to_string(), base));
+    }
+    spans
+}
+
+fn render_studio_composer(
+    f: &mut Frame<'_>,
+    area: Rect,
+    display: &str,
+    wrapped_ranges: &[(usize, usize)],
+) {
+    fill_rect(f, area, theme::SURFACE);
+    let inner_h = usize::from(area.height.saturating_sub(2)).max(1);
+    let inner_w = usize::from(area.width).saturating_sub(4).max(4);
+    let inner_rect = Rect {
+        x: area.x,
+        y: area.y.saturating_add(1),
+        width: area.width,
+        height: inner_h as u16,
+    };
+
+    if display.is_empty() {
+        let line = Line::from(vec![
+            Span::styled(" › ", Style::default().fg(theme::MUTED).bg(theme::SURFACE)),
+            Span::styled(
+                truncate_width("发给主理，或 @搭档 插队…", inner_w),
+                Style::default().fg(theme::FAINT).bg(theme::SURFACE),
+            ),
+        ]);
+        f.render_widget(
+            Paragraph::new(line).style(Style::default().bg(theme::SURFACE)),
+            inner_rect,
+        );
+        f.set_cursor_position((area.x.saturating_add(3), area.y.saturating_add(1)));
+        return;
+    }
+
+    let start = wrapped_ranges.len().saturating_sub(inner_h);
+    let visible = &wrapped_ranges[start..];
+    let lines: Vec<Line<'static>> = visible
+        .iter()
+        .enumerate()
+        .map(|(idx, &(b_start, b_end))| {
+            let line_text = display.get(b_start..b_end).unwrap_or("");
+            let prefix = if start + idx == 0 { " › " } else { "   " };
+            let mut spans = vec![Span::styled(
+                prefix,
+                Style::default().fg(theme::INK).bg(theme::SURFACE),
+            )];
+            spans.extend(style_composer_line_with_mentions(line_text));
+            Line::from(spans)
+        })
+        .collect();
+    f.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(theme::SURFACE)),
+        inner_rect,
+    );
+
+    let last_idx = visible.len().saturating_sub(1);
+    let last_w = visible.last().and_then(|&(a, b)| display.get(a..b)).map(str_width).unwrap_or(0);
+    let cx = area
+        .x
+        .saturating_add(3)
+        .saturating_add((last_w.min(inner_w)) as u16)
+        .min(area.x.saturating_add(area.width).saturating_sub(1));
+    let cy = area.y.saturating_add(1).saturating_add(last_idx as u16);
+    f.set_cursor_position((cx, cy));
+}
+
+fn render_studio_footer(f: &mut Frame<'_>, area: Rect, state: &TuiState, has_needs_you: bool) {
+    let left_text = match (state.studio.is_in_detail(), has_needs_you) {
+        (true, true) => "↑↓ 滚动   Esc 返回网格   Y/N 拍板   @ 搭档插队",
+        (true, false) => "↑↓ 滚动   Esc 返回网格   @ 搭档插队",
+        (false, true) => "↑↓←→ 选卡   Enter 轮次详情   Y/N 拍板   @ 搭档插队",
+        (false, false) => "↑↓←→ 选卡   Enter 轮次详情   @ 搭档插队",
+    };
+    let right_text = format!("Ctrl+L {}", state.studio.mode.toggle_target_label());
+    let w = usize::from(area.width);
+    let right_w = str_width(&right_text);
+    let left_budget = w.saturating_sub(right_w + 2);
+    let left_clipped = truncate_width(left_text, left_budget);
+    let gap = w.saturating_sub(str_width(&left_clipped) + right_w);
+    let line = Line::from(vec![
+        Span::styled(left_clipped, faint()),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(right_text, faint()),
+    ]);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use crate::tui::protocol::{
+        AgentRosterEntry, AgentRosterState, SubagentViewRow, TuiTask, TuiTaskStatus,
+    };
+    use crate::tui::studio::state::{StudioFocus, ViewMode};
+    use crate::tui::{ChatMessage, MessageRole, SessionLiveView, TuiState, render};
+    use pony_agent_core::agent::orchestration::SubagentRunStatus;
+
+    fn render_to_string(state: &mut TuiState, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        terminal
+            .draw(|f| render::ui(f, state))
+            .expect("draw studio ui");
+        let buf = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..height {
+            let mut x = 0u16;
+            while x < width {
+                let sym = buf[(x, y)].symbol();
+                out.push_str(sym);
+                let adv = crate::tui::str_width(sym).max(1) as u16;
+                x = x.saturating_add(adv);
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn studio_renders_dual_columns_progress_avatars_and_filters_process_noise() {
+        let mut state = TuiState::default();
+        state.studio.mode = ViewMode::Studio;
+        state.todos_state = Some(vec![
+            TuiTask {
+                id: "1".into(),
+                subject: "完成工坊布局".into(),
+                status: TuiTaskStatus::Completed,
+                owner: None,
+                blocked_by: vec![],
+                write_scopes: vec![],
+            },
+            TuiTask {
+                id: "2".into(),
+                subject: "端到端验证".into(),
+                status: TuiTaskStatus::InProgress,
+                owner: None,
+                blocked_by: vec![],
+                write_scopes: vec![],
+            },
+        ]);
+        state.messages.push(ChatMessage {
+            role: MessageRole::User,
+            content: "开始实施工坊模式".into(),
+            timestamp_ms: 1,
+        });
+        state.messages.push(ChatMessage {
+            role: MessageRole::Thinking,
+            content: "SECRET_THINKING_MUST_HIDE".into(),
+            timestamp_ms: 2,
+        });
+        state.messages.push(ChatMessage {
+            role: MessageRole::ToolCall,
+            content: "SECRET_TOOL_CALL_MUST_HIDE".into(),
+            timestamp_ms: 3,
+        });
+        state.messages.push(ChatMessage {
+            role: MessageRole::Assistant,
+            content: "已分工推进。".into(),
+            timestamp_ms: 4,
+        });
+        state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+            target: "frontend".into(),
+            name: "frontend".into(),
+            role: "ui".into(),
+            status: "running".into(),
+            pending_inbox: 0,
+            driving: true,
+            session_id: Some("sess-fe".into()),
+            model: None,
+            started_at_ms: Some(1_000),
+            finished_at_ms: None,
+            last_error: None,
+        }]));
+        state.subagent_runs = vec![SubagentViewRow {
+            session_id: "sess-sub".into(),
+            description: "cargo-test".into(),
+            status: SubagentRunStatus::Running,
+            started_at_ms: 1_000,
+            finished_at_ms: None,
+            error: None,
+            model: None,
+        }];
+
+        let screen = render_to_string(&mut state, 120, 32);
+        assert!(screen.contains("PONY"), "应复用消息流顶部 Header");
+        assert!(screen.contains("任务 1/2"), "有任务时应展示 任务 x/y");
+        assert!(!screen.contains("50%"), "任务进度条禁止显示百分比");
+        assert!(screen.contains("主理"), "左栏应固定主理卡");
+        assert!(screen.contains("搭档"), "右栏应显示搭档角标");
+        assert!(screen.contains("外援"), "右栏应显示外援角标");
+        assert!(screen.contains("Ctrl+L 消息流"), "Footer 应展示切换回消息流");
+        assert!(screen.contains("开始实施工坊模式"), "左栏应保留用户轮次消息");
+        assert!(screen.contains("已分工推进。"), "左栏应保留主理轮次消息");
+        assert!(!screen.contains("SECRET_THINKING_MUST_HIDE"), "左栏不得显示思考");
+        assert!(!screen.contains("SECRET_TOOL_CALL_MUST_HIDE"), "左栏不得显示工具调用");
+        assert!(!screen.contains("已收口"), "不得保留已移除的底部已收口行");
+    }
+
+    #[test]
+    fn studio_detail_replaces_only_right_column_with_turn_only_messages() {
+        let mut state = TuiState::default();
+        state.studio.mode = ViewMode::Studio;
+        state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+            target: "frontend".into(),
+            name: "frontend".into(),
+            role: "ui".into(),
+            status: "idle".into(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("sess-fe".into()),
+            model: None,
+            started_at_ms: None,
+            finished_at_ms: None,
+            last_error: None,
+        }]));
+        let mut live = SessionLiveView::default();
+        live.messages.push(ChatMessage {
+            role: MessageRole::User,
+            content: "更新卡片布局".into(),
+            timestamp_ms: 1,
+        });
+        live.messages.push(ChatMessage {
+            role: MessageRole::ToolCall,
+            content: "HIDDEN_SUB_TOOL".into(),
+            timestamp_ms: 2,
+        });
+        live.messages.push(ChatMessage {
+            role: MessageRole::Assistant,
+            content: "已完成卡片布局更新。".into(),
+            timestamp_ms: 3,
+        });
+        state.session_live_views.insert("sess-fe".into(), live);
+        state.studio.focus = StudioFocus::Detail {
+            agent_key: "teammate:frontend".into(),
+            scroll_offset: 0,
+        };
+
+        let screen = render_to_string(&mut state, 120, 32);
+        assert!(screen.contains("更新卡片布局"));
+        assert!(screen.contains("已完成卡片布局更新。"));
+        assert!(!screen.contains("HIDDEN_SUB_TOOL"));
+        assert!(screen.contains("Esc 返回网格"));
+    }
+
+    #[test]
+    fn studio_falls_back_cleanly_on_short_terminal_without_blank_screen() {
+        let mut state = TuiState::default();
+        state.studio.mode = ViewMode::Studio;
+        let screen = render_to_string(&mut state, 120, 11);
+        assert!(screen.contains("PONY"));
+        assert!(!screen.contains("Ctrl+L 消息流"), "过矮终端应回退消息流模式");
+    }
+}

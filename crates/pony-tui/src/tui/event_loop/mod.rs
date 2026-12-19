@@ -1532,6 +1532,9 @@ fn handle_studio_layout_toggle(ctx: &mut EventLoopCtx<'_>) {
         return;
     }
     let next_mode = ctx.state.studio.toggle_mode();
+    if next_mode == crate::tui::studio::ViewMode::Studio {
+        ctx.state.refresh_agent_roster();
+    }
     let cols = ctx.terminal.size().map(|r| r.width).unwrap_or(0);
     ctx.state.set_status_notice(match next_mode {
         crate::tui::studio::ViewMode::Studio

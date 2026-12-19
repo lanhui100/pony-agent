@@ -143,6 +143,15 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     let rule_rect = Rect { y: content.y + 1, height: 1, ..content };
     f.render_widget(Paragraph::new(hairline(usize::from(content.width))), rule_rect);
 
+    // 工坊模式（Studio）：复用统一 Header 与 Hairline，宽屏（≥100 列）且无模态打断时渲染双栏视图。
+    if state.studio.is_active_for_size(area.width, area.height)
+        && state.mode == InteractionMode::Normal
+        && state.task_center.is_none()
+    {
+        crate::tui::studio::render::render_studio_body(f, content, state);
+        return;
+    }
+
     // ── 底部区块尺寸：色带（1 行顶部内边距 + 输入区）+ 紧贴的指标行 ──────────
     let composer_text_width = usize::from(content.width.saturating_sub(3).max(1));
     let composer_display = composer::composer_display_text(state);
