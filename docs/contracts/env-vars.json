@@ -420,6 +420,14 @@
         "scripts/invoke-rust-target.mjs"
       ]
     },
+    "PONY_CASSETTE_REPLAY_KEY": {
+      "domain": "test",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-agent-core/tests/runtime_suite/phase3_cassette_replay_contract.rs"
+      ]
+    },
     "PONY_CLI_VERBOSE": {
       "domain": "general",
       "in_env_example": false,

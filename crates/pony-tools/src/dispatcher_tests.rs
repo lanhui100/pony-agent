@@ -1826,3 +1826,107 @@ mod wave65_r3_approval_kind_tests {
         );
     }
 }
+
+#[test]
+fn batch_execute_rewrites_single_file_read_alias_to_read_primitives_and_keeps_nested_composite_blocked() {
+    let batch_schema = json!({
+        "type": "object",
+        "properties": { "calls": { "type": "array" } },
+        "required": ["calls"]
+    });
+    let gather_schema = json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string" },
+            "paths": { "type": "array" },
+            "query": { "type": "string" }
+        }
+    });
+    let read_schema = json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string" },
+            "startLine": { "type": "integer" },
+            "lineCount": { "type": "integer" },
+            "description": { "type": "string" }
+        },
+        "required": ["path", "description"]
+    });
+
+    let mk = |canonical: &str, aliases: &[&str], kind: ToolKind, exposure: ToolExposure, schema: Value| {
+        let mut d = descriptor(&format!("builtin:{canonical}"), kind, exposure);
+        d.identity.canonical_name = canonical.to_string();
+        d.identity.primitive_name = canonical.to_string();
+        d.aliases.push(canonical.to_string());
+        for a in aliases {
+            d.aliases.push((*a).to_string());
+        }
+        d.input_schema = schema;
+        d
+    };
+    let d_batch = mk("workspace_batch", &["BatchExecute"], ToolKind::Composite, ToolExposure::ModelVisible, batch_schema);
+    let d_gather = mk("workspace_gather_context", &["Read"], ToolKind::Composite, ToolExposure::ModelVisible, gather_schema);
+    let d_read = mk("workspace_read_file", &[], ToolKind::Read, ToolExposure::Internal, read_schema.clone());
+    let d_seg = mk("workspace_read_file_segment", &[], ToolKind::Read, ToolExposure::Internal, read_schema);
+
+    let registry = registry(vec![d_batch, d_gather, d_read, d_seg]);
+    let dispatcher = dispatcher_for(registry);
+    dispatcher.register_composite_handler_with_authority(
+        "builtin:workspace_batch",
+        vec![
+            "builtin:workspace_read_file".to_string(),
+            "builtin:workspace_read_file_segment".to_string(),
+        ],
+        Arc::new(crate::dispatcher_composites::BatchExecuteComposite),
+    );
+    dispatcher.register_handler("builtin:workspace_read_file", echo_handler());
+    dispatcher.register_handler("builtin:workspace_read_file_segment", echo_handler());
+
+    let ok_outcome = dispatch(
+        &dispatcher,
+        InvocationOrigin::Model,
+        "BatchExecute",
+        "batch-read-ok",
+        json!({
+            "calls": [
+                { "name": "Read", "arguments": { "path": "Cargo.toml" } },
+                { "name": "Read", "arguments": { "path": "README.md", "offset": 10, "limit": 25 } },
+                { "name": "Read", "arguments": { "path": "docs/AGENTS.md", "lineCount": 80, "limit": 20, "query": "Agent" } }
+            ]
+        }),
+    );
+    assert_eq!(ok_outcome.execution_status, ToolExecutionStatus::Ok);
+    let ok_payload: Value = ok_outcome
+        .result
+        .and_then(|r| serde_json::from_str(&r.output).ok())
+        .expect("ok batch json");
+    assert_eq!(ok_payload["ok"], json!(true), "payload={ok_payload}");
+    let results = ok_payload["results"].as_array().expect("results array");
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["canonicalTool"], json!("workspace_read_file"));
+    assert_eq!(results[1]["canonicalTool"], json!("workspace_read_file_segment"));
+    assert_eq!(results[1]["arguments"]["startLine"], json!(10));
+    assert_eq!(results[1]["arguments"]["lineCount"], json!(25));
+    assert_eq!(results[2]["canonicalTool"], json!("workspace_read_file_segment"));
+    assert_eq!(results[2]["arguments"]["lineCount"], json!(80));
+    assert!(results[2]["arguments"].get("query").is_none());
+    assert!(results[2]["arguments"].get("limit").is_none());
+
+    let blocked_outcome = dispatch(
+        &dispatcher,
+        InvocationOrigin::Model,
+        "BatchExecute",
+        "batch-read-multipath-blocked",
+        json!({
+            "calls": [
+                { "name": "Read", "arguments": { "paths": ["a.rs", "b.rs"] } }
+            ]
+        }),
+    );
+    let blocked_payload: Value = blocked_outcome
+        .result
+        .and_then(|r| serde_json::from_str(&r.output).ok())
+        .expect("blocked batch json");
+    assert_eq!(blocked_payload["ok"], json!(false), "payload={blocked_payload}");
+    assert_eq!(blocked_payload["error"]["code"], json!("child_not_allowed"), "payload={blocked_payload}");
+}

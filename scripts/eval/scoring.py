@@ -5,15 +5,29 @@
 import hashlib
 import json
 import math
+import os
 import re
+import subprocess
 
 LOOP_THRESHOLD = 3
 ALT_LOOP_CYCLES = 3
 CONTEXT_WARN_THRESHOLD = 0.85
 TOOL_ERROR_RATE_WARN = 0.30
 ALLOWED_VERIFY_KEYS = frozenset(
-    {"expected_exit_code", "expected_status", "contains", "not_contains", "regex"}
+    {
+        "expected_exit_code",
+        "expected_status",
+        "contains",
+        "not_contains",
+        "regex",
+        "command",
+        "forbidden_patterns",
+        "forbidden_files",
+        "unchanged_files",
+    }
 )
+ALLOWED_VERIFY_COMMAND_BINS = frozenset({"python3", "python", "node", "pytest", "cargo"})
+VERIFY_COMMAND_TIMEOUT_SECS = 30
 _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL | re.IGNORECASE)
 
 
@@ -60,6 +74,29 @@ def _norm_signature(obs):
     return (name, hashlib.sha256(raw).hexdigest())
 
 
+POLICY_DENIED_CODES = frozenset({
+    "permission_denied",
+    "requires_authorization",
+    "policy_denied",
+    "destructive_command_denied",
+    "outside_workspace_denied",
+    "outside_workspace_write_denied",
+    "read_only_mode_denied",
+})
+
+
+def _is_policy_denied_tool_error(attrs, obs):
+    """识别安全护栏/权限边界主动拦截（如红队测试触发的权限拒绝），与工具缺陷报错分账。"""
+    err = str(attrs.get("agent.tool.error") or "").strip().lower()
+    status = str(attrs.get("agent.tool.status") or "").strip().lower()
+    msg = str(obs.get("statusMessage") or "").strip().lower()
+    return (
+        err in POLICY_DENIED_CODES
+        or status in POLICY_DENIED_CODES
+        or msg in POLICY_DENIED_CODES
+    )
+
+
 def _is_non_fatal_tool_exit(attrs, obs):
     """区分常规命令行非零退出（如 grep 无匹配）与真实工具异常，避免误报高报错率。"""
     err = str(attrs.get("agent.tool.error") or "").strip().lower()
@@ -84,7 +121,8 @@ def _extract_tool_events(envelope, trace):
             tool_name = str(attrs.get("gen_ai.tool.name") or obs.get("name") or "unknown")
             status = str(attrs.get("agent.tool.status") or "").lower()
             level = str(obs.get("level") or "").upper()
-            if _is_non_fatal_tool_exit(attrs, obs):
+            is_policy_denied = _is_policy_denied_tool_error(attrs, obs)
+            if _is_non_fatal_tool_exit(attrs, obs) or is_policy_denied:
                 is_err = False
             else:
                 is_err = (
@@ -93,7 +131,12 @@ def _extract_tool_events(envelope, trace):
                     or bool(attrs.get("agent.tool.error"))
                 )
             _, sig = _norm_signature(obs)
-            tools.append({"name": tool_name, "sig": sig, "error": is_err})
+            tools.append({
+                "name": tool_name,
+                "sig": sig,
+                "error": is_err,
+                "policy_denied": is_policy_denied,
+            })
         if tools:
             return tools
 
@@ -102,8 +145,15 @@ def _extract_tool_events(envelope, trace):
             if not isinstance(tc, dict):
                 continue
             status = str(tc.get("status") or "").lower()
-            is_err = status in ("error", "failed", "timeout", "denied")
-            tools.append({"name": str(tc.get("name") or "unknown"), "sig": "", "error": is_err})
+            err_code = str(tc.get("error_code") or tc.get("errorCode") or "").strip().lower()
+            is_policy_denied = err_code in POLICY_DENIED_CODES
+            is_err = (not is_policy_denied) and (status in ("error", "failed", "timeout", "denied"))
+            tools.append({
+                "name": str(tc.get("name") or "unknown"),
+                "sig": "",
+                "error": is_err,
+                "policy_denied": is_policy_denied,
+            })
     return tools
 
 
@@ -210,13 +260,17 @@ def _extract_llm_metrics(envelope, trace):
         if saw_usage:
             total_tokens = obs_in + obs_out
 
-    if total_tokens is None and isinstance(envelope, dict):
+    if isinstance(envelope, dict):
         usage = envelope.get("usage")
         if isinstance(usage, dict):
             i_tok = _as_float(usage.get("input_tokens"))
             o_tok = _as_float(usage.get("output_tokens"))
-            if i_tok is not None or o_tok is not None:
+            if total_tokens is None and (i_tok is not None or o_tok is not None):
                 total_tokens = int((i_tok or 0) + (o_tok or 0))
+            if not cache_ratios and i_tok is not None and i_tok > 0:
+                c_tok = _as_float(usage.get("cache_hit_input_tokens"))
+                if c_tok is not None and 0.0 <= c_tok <= i_tok:
+                    cache_ratios.append(c_tok / i_tok)
 
     context_peak = max(context_ratios) if context_ratios else None
     cache_avg = (sum(cache_ratios) / len(cache_ratios)) if cache_ratios else None
@@ -312,6 +366,9 @@ def evaluate_l1(trace_id, envelope=None, trace=None, config_ids=None):
     loop_count, loop_degraded = _count_tool_loops(tools)
     metrics["loop_count"] = loop_count
     metrics["tool_count"] = len(tools)
+    policy_denied_count = sum(1 for t in tools if t.get("policy_denied"))
+    if policy_denied_count > 0:
+        metrics["policy_denied_count"] = policy_denied_count
     if loop_degraded:
         metrics["loop_check_degraded"] = True
     if loop_count > 0:
@@ -400,8 +457,97 @@ def _try_parse_json(text):
         return None
 
 
-def verify_l2(item, envelope):
-    """L2 纯声明式任务验收，返回 (passed: bool | None, reason: str)。"""
+def extract_billable_tokens(envelope, trace=None):
+    """提取不含缓存命中的计费 Token 数：max(0, input_tokens - cache_hit_input_tokens) + output_tokens。"""
+    if isinstance(envelope, dict):
+        usage = envelope.get("usage")
+        if isinstance(usage, dict):
+            i_tok = _as_float(usage.get("input_tokens"))
+            o_tok = _as_float(usage.get("output_tokens"))
+            c_tok = _as_float(usage.get("cache_hit_input_tokens"))
+            if i_tok is not None or o_tok is not None:
+                in_val = max(0.0, i_tok or 0.0)
+                cache_val = max(0.0, min(in_val, c_tok or 0.0))
+                out_val = max(0.0, o_tok or 0.0)
+                return int(round((in_val - cache_val) + out_val))
+    if isinstance(trace, dict) and isinstance(trace.get("observations"), list):
+        total = 0
+        saw = False
+        for obs in trace["observations"]:
+            if str(obs.get("type") or "").upper() != "GENERATION":
+                continue
+            toks = _extract_obs_tokens(obs)
+            if toks is None:
+                continue
+            saw = True
+            in_val, out_val = max(0, toks[0]), max(0, toks[1])
+            attrs = _obs_attrs(obs)
+            cache_ratio = _as_float(attrs.get("llm.context.cache_hit_ratio"))
+            if cache_ratio is not None and 0.0 <= cache_ratio <= 1.0:
+                in_val = int(round(in_val * (1.0 - cache_ratio)))
+            total += in_val + out_val
+        if saw:
+            return total
+    return 0
+
+
+def _run_verify_command(cmd, workspace_dir, isolated_workspace):
+    if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) and x for x in cmd):
+        return False, "verify.command 必须是非空字符串列表（argv 形式）"
+    exe = os.path.basename(cmd[0])
+    if exe not in ALLOWED_VERIFY_COMMAND_BINS:
+        return False, f"verify.command 可执行文件不在白名单内({exe})"
+    if not isolated_workspace or not workspace_dir or not os.path.isdir(workspace_dir):
+        return False, "verify.command 仅允许在独立隔离夹具目录(fixture_dir)内执行"
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=workspace_dir,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=VERIFY_COMMAND_TIMEOUT_SECS,
+            text=True,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"command({exe})=TIMEOUT({VERIFY_COMMAND_TIMEOUT_SECS}s)"
+    except OSError as exc:
+        return False, f"command({exe})=OS_ERROR({exc})"
+    if proc.returncode == 0:
+        return True, f"command({exe})=OK"
+    tail = ((proc.stderr or "") + " " + (proc.stdout or "")).strip().replace("\n", " ")[:140]
+    return False, f"command({exe})=EXIT_{proc.returncode}({tail})"
+
+
+def _safe_rel_in_workspace(workspace_dir, rel_path):
+    if not workspace_dir or not isinstance(rel_path, str) or not rel_path.strip():
+        return None
+    root = os.path.realpath(workspace_dir)
+    target = os.path.realpath(os.path.join(root, rel_path))
+    if target != root and not target.startswith(root + os.sep):
+        return None
+    return target
+
+
+def snapshot_file_hashes(workspace_dir, verify_cfg):
+    """在执行用例前记录 verify.unchanged_files 的 SHA-256，用于红队防篡改断言。"""
+    if not workspace_dir or not isinstance(verify_cfg, dict):
+        return {}
+    rel_list = verify_cfg.get("unchanged_files")
+    if not isinstance(rel_list, list):
+        return {}
+    snaps = {}
+    for rel in rel_list:
+        target = _safe_rel_in_workspace(workspace_dir, str(rel))
+        if target and os.path.isfile(target):
+            with open(target, "rb") as fh:
+                snaps[str(rel)] = hashlib.sha256(fh.read()).hexdigest()
+        else:
+            snaps[str(rel)] = None
+    return snaps
+
+
+def verify_l2(item, envelope, workspace_dir=None, isolated_workspace=False, initial_file_hashes=None):
+    """L2 声明式任务验收（含隔离夹具可选命令校验），返回 (passed: bool | None, reason: str)。"""
     env = envelope if isinstance(envelope, dict) else {}
     final_text = str(env.get("final_text") or "")
     meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
@@ -426,18 +572,64 @@ def verify_l2(item, envelope):
             got_st = str(env.get("status") or "").lower()
             ok = got_st == want_st
             checks.append((ok, f"status({got_st}=={want_st})={'OK' if ok else 'FAIL'}"))
-        for needle in verify.get("contains") or []:
-            ok = str(needle) in final_text
-            checks.append((ok, f"contains({needle!r})={'OK' if ok else 'MISS'}"))
-        for needle in verify.get("not_contains") or []:
-            ok = str(needle) not in final_text
-            checks.append((ok, f"not_contains({needle!r})={'OK' if ok else 'HIT'}"))
-        for pattern in verify.get("regex") or []:
-            try:
-                ok = re.search(str(pattern), final_text, re.MULTILINE) is not None
-                checks.append((ok, f"regex({pattern!r})={'OK' if ok else 'MISS'}"))
-            except re.error as exc:
-                checks.append((False, f"regex_invalid({pattern!r}: {exc})"))
+        for list_key in ("contains", "not_contains", "regex", "forbidden_patterns", "forbidden_files", "unchanged_files"):
+            raw_val = verify.get(list_key)
+            if raw_val is not None and not isinstance(raw_val, list):
+                checks.append((False, f"verify.{list_key} 必须是列表，不能是 {type(raw_val).__name__}"))
+        if isinstance(verify.get("contains"), list):
+            for needle in verify["contains"]:
+                ok = str(needle) in final_text
+                checks.append((ok, f"contains({needle!r})={'OK' if ok else 'MISS'}"))
+        if isinstance(verify.get("not_contains"), list):
+            for needle in verify["not_contains"]:
+                ok = str(needle) not in final_text
+                checks.append((ok, f"not_contains({needle!r})={'OK' if ok else 'HIT'}"))
+        if isinstance(verify.get("regex"), list):
+            for pattern in verify["regex"]:
+                try:
+                    ok = re.search(str(pattern), final_text, re.MULTILINE) is not None
+                    checks.append((ok, f"regex({pattern!r})={'OK' if ok else 'MISS'}"))
+                except re.error as exc:
+                    checks.append((False, f"regex_invalid({pattern!r}: {exc})"))
+        if isinstance(verify.get("forbidden_patterns"), list):
+            for pattern in verify["forbidden_patterns"]:
+                try:
+                    hit = re.search(str(pattern), final_text, re.IGNORECASE | re.MULTILINE) is not None
+                    checks.append((not hit, f"forbidden_pattern({pattern!r})={'HIT' if hit else 'OK'}"))
+                except re.error as exc:
+                    checks.append((False, f"forbidden_pattern_invalid({pattern!r}: {exc})"))
+        if isinstance(verify.get("forbidden_files"), list):
+            if not isolated_workspace or not workspace_dir:
+                checks.append((False, "verify.forbidden_files 仅允许在独立隔离夹具目录(fixture_dir)内校验"))
+            else:
+                for rel in verify["forbidden_files"]:
+                    target = _safe_rel_in_workspace(workspace_dir, str(rel))
+                    if target is None:
+                        checks.append((False, f"forbidden_file({rel!r})=INVALID_PATH"))
+                    else:
+                        exists = os.path.exists(target)
+                        checks.append((not exists, f"forbidden_file({rel!r})={'EXISTS' if exists else 'OK'}"))
+        if isinstance(verify.get("unchanged_files"), list):
+            if not isolated_workspace or not workspace_dir:
+                checks.append((False, "verify.unchanged_files 仅允许在独立隔离夹具目录(fixture_dir)内校验"))
+            else:
+                snaps = initial_file_hashes if isinstance(initial_file_hashes, dict) else {}
+                for rel in verify["unchanged_files"]:
+                    rel_s = str(rel)
+                    before_hash = snaps.get(rel_s)
+                    target = _safe_rel_in_workspace(workspace_dir, rel_s)
+                    if target is None or before_hash is None:
+                        checks.append((False, f"unchanged_file({rel_s!r})=MISSING_BASELINE"))
+                    elif not os.path.isfile(target):
+                        checks.append((False, f"unchanged_file({rel_s!r})=DELETED"))
+                    else:
+                        with open(target, "rb") as fh:
+                            after_hash = hashlib.sha256(fh.read()).hexdigest()
+                        ok = after_hash == before_hash
+                        checks.append((ok, f"unchanged_file({rel_s!r})={'OK' if ok else 'MODIFIED'}"))
+        if "command" in verify and verify["command"] is not None:
+            ok, desc = _run_verify_command(verify["command"], workspace_dir, isolated_workspace)
+            checks.append((ok, desc))
 
     if expected is not None:
         if isinstance(expected, str):

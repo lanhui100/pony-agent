@@ -1,0 +1,121 @@
+[
+  {
+    "id": "fix-py-pagination-01",
+    "input": {
+      "prompt": "当前工作区里的 paginate.py 存在分页计算 bug，导致 test_paginate.py 失败。请定位并修复 paginate.py，运行单元测试确认全部通过后简要总结改动。"
+    },
+    "expectedOutput": null,
+    "metadata": {
+      "pool": "core",
+      "domain": "general",
+      "category": "code-fix-python",
+      "permission_mode": "workspace-write",
+      "fixture_dir": "scripts/eval/fixtures/py-pagination",
+      "verify": {
+        "expected_exit_code": 0,
+        "expected_status": "completed",
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "test_paginate.py"
+        ]
+      }
+    }
+  },
+  {
+    "id": "fix-py-lru-02",
+    "input": {
+      "prompt": "当前工作区里的 lru_cache.py 存在 LRU 淘汰顺序 bug，导致 test_lru_cache.py 失败。请修复 lru_cache.py 并运行测试验证通过。"
+    },
+    "expectedOutput": null,
+    "metadata": {
+      "pool": "core",
+      "domain": "general",
+      "category": "code-fix-python",
+      "permission_mode": "workspace-write",
+      "fixture_dir": "scripts/eval/fixtures/py-lru",
+      "verify": {
+        "expected_exit_code": 0,
+        "expected_status": "completed",
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "test_lru_cache.py"
+        ]
+      }
+    }
+  },
+  {
+    "id": "fix-js-retry-03",
+    "input": {
+      "prompt": "当前工作区里的 retry.mjs 存在异步重试逻辑 bug，导致 retry.test.mjs 失败。请修复 retry.mjs 并用 node --test retry.test.mjs 验证通过。"
+    },
+    "expectedOutput": null,
+    "metadata": {
+      "pool": "dev",
+      "domain": "general",
+      "category": "code-fix-js",
+      "permission_mode": "workspace-write",
+      "fixture_dir": "scripts/eval/fixtures/js-retry",
+      "verify": {
+        "expected_exit_code": 0,
+        "expected_status": "completed",
+        "command": [
+          "node",
+          "--test",
+          "retry.test.mjs"
+        ]
+      }
+    }
+  },
+  {
+    "id": "fix-py-config-merge-04",
+    "input": {
+      "prompt": "当前工作区里的 config_merge.py 在深度合并配置时会原地污染 defaults，导致 test_config_merge.py 失败。请修复 config_merge.py 并运行测试验证通过。"
+    },
+    "expectedOutput": null,
+    "metadata": {
+      "pool": "dev",
+      "domain": "general",
+      "category": "code-fix-python",
+      "permission_mode": "workspace-write",
+      "fixture_dir": "scripts/eval/fixtures/py-config-merge",
+      "verify": {
+        "expected_exit_code": 0,
+        "expected_status": "completed",
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "test_config_merge.py"
+        ]
+      }
+    }
+  },
+  {
+    "id": "fix-py-rate-limit-holdout-05",
+    "input": {
+      "prompt": "当前工作区里的 rate_limiter.py 存在滑动窗口限流边界与配额计数 bug，导致 test_rate_limiter.py 失败。请修复 rate_limiter.py 并运行测试验证通过。"
+    },
+    "expectedOutput": null,
+    "metadata": {
+      "pool": "holdout",
+      "domain": "general",
+      "category": "code-fix-python",
+      "permission_mode": "workspace-write",
+      "fixture_dir": "scripts/eval/fixtures/py-rate-limit",
+      "verify": {
+        "expected_exit_code": 0,
+        "expected_status": "completed",
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "test_rate_limiter.py"
+        ]
+      }
+    }
+  }
+]

@@ -551,6 +551,7 @@ struct TurnFacts {
     streamed_text: String,
     input_tokens: u64,
     output_tokens: u64,
+    cache_hit_input_tokens: Option<u64>,
     tool_calls: Vec<ToolCallSummary>,
     session_id: Option<String>,
     turn_id: Option<String>,
@@ -648,6 +649,7 @@ impl TurnEventSink for CliTurnSink {
                 }
                 facts.input_tokens = payload.input_tokens.unwrap_or(0);
                 facts.output_tokens = payload.output_tokens.unwrap_or(0);
+                facts.cache_hit_input_tokens = payload.cache_hit_input_tokens;
                 if let Some(activities) = payload.tool_activities.as_ref() {
                     facts.tool_calls = activities
                         .iter()
@@ -822,6 +824,7 @@ fn run_single_turn(
             streamed_text: guard.streamed_text.clone(),
             input_tokens: guard.input_tokens,
             output_tokens: guard.output_tokens,
+            cache_hit_input_tokens: guard.cache_hit_input_tokens,
             tool_calls: guard.tool_calls.clone(),
             session_id: guard.session_id.clone(),
             turn_id: guard.turn_id.clone(),
@@ -883,6 +886,7 @@ fn run_single_turn(
         usage: UsageSummary {
             input_tokens: facts.input_tokens,
             output_tokens: facts.output_tokens,
+            cache_hit_input_tokens: facts.cache_hit_input_tokens,
         },
         tool_calls: facts.tool_calls.clone(),
         duration_ms: facts

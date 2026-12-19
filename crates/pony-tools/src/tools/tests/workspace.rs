@@ -996,3 +996,130 @@ fn normalize_if_verbatim_is_identity_without_ws_prefix_and_strips_it_with() {
         "归一结果必须与 plain root 字面同形（否则 Windows 上 strip_prefix 失配）: {normalized:?}"
     );
 }
+
+#[test]
+fn read_file_segment_returns_content_hash_usable_for_edit_and_write_cas() {
+    let workspace = temp_workspace();
+    let target = workspace.join("sample.py");
+    let initial = "def add(a, b):\n    return a - b\n";
+    fs::write(&target, initial).expect("write initial file");
+    let empty_target = workspace.join("empty.txt");
+    fs::write(&empty_target, "").expect("write empty file");
+
+    let router = ToolRouter::with_workspace_root(workspace.clone());
+
+    // 1) Non-empty segment read returns exact SHA-256 content_hash
+    let seg_result = router.execute(&ToolCall {
+        call_id: None,
+        name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
+        arguments: json!({ "path": "sample.py", "startLine": 1, "lineCount": 1 }),
+        plan: None,
+    });
+    assert_eq!(seg_result.status, "ok", "segment read failed: {}", seg_result.output);
+    let expected_hash = compute_content_sha256(initial);
+    assert!(
+        seg_result.output.contains(&format!("content_hash: {expected_hash}")),
+        "segment read must include full-file content_hash: {}",
+        seg_result.output
+    );
+
+    // 2) Returned hash is accepted directly by workspace_edit_file CAS gate
+    let edit_result = router.execute(&ToolCall {
+        call_id: None,
+        name: TOOL_WORKSPACE_EDIT_FILE.to_string(),
+        arguments: json!({
+            "path": "sample.py",
+            "oldText": "return a - b",
+            "newText": "return a + b",
+            "expectedHash": expected_hash
+        }),
+        plan: None,
+    });
+    assert_eq!(edit_result.status, "ok", "edit with segment content_hash failed: {}", edit_result.output);
+
+    // 3) Empty file segment read also returns empty SHA-256 usable by workspace_write_file CAS gate
+    let empty_seg = router.execute(&ToolCall {
+        call_id: None,
+        name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
+        arguments: json!({ "path": "empty.txt", "startLine": 1, "lineCount": 10 }),
+        plan: None,
+    });
+    assert_eq!(empty_seg.status, "ok");
+    let empty_hash = compute_content_sha256("");
+    assert!(
+        empty_seg.output.contains(&format!("content_hash: {empty_hash}")),
+        "empty segment read must include content_hash: {}",
+        empty_seg.output
+    );
+    let write_result = router.execute(&ToolCall {
+        call_id: None,
+        name: TOOL_WORKSPACE_WRITE_FILE.to_string(),
+        arguments: json!({
+            "path": "empty.txt",
+            "content": "filled\n",
+            "overwrite": true,
+            "expectedHash": empty_hash
+        }),
+        plan: None,
+    });
+    assert_eq!(write_result.status, "ok", "write with empty segment content_hash failed: {}", write_result.output);
+
+    let _ = fs::remove_dir_all(&workspace);
+}
+
+#[test]
+fn read_file_segment_appends_symbol_outline_only_on_truncated_initial_read() {
+    let workspace = temp_workspace();
+    let target = workspace.join("big.rs");
+    let content = [
+        "pub struct Demo {",
+        "    x: i32,",
+        "}",
+        "impl Demo {",
+        "    pub fn alpha(&self) -> i32 {",
+        "        self.x",
+        "    }",
+        "    pub fn beta(&self) -> i32 {",
+        "        self.x + 1",
+        "    }",
+        "}",
+    ]
+    .join("\n")
+        + "\n";
+    fs::write(&target, content).expect("write big.rs");
+    let router = ToolRouter::with_workspace_root(workspace.clone());
+
+    // 1) startLine=1 且被截断 -> 附带符号大纲
+    let trunc = router.execute(&ToolCall {
+        call_id: None,
+        name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
+        arguments: json!({ "path": "big.rs", "startLine": 1, "lineCount": 4 }),
+        plan: None,
+    });
+    assert_eq!(trunc.status, "ok");
+    assert!(trunc.output.contains("[文件符号大纲"), "{}", trunc.output);
+    assert!(trunc.output.contains("L5: pub fn alpha"), "{}", trunc.output);
+    assert!(trunc.output.contains("L8: pub fn beta"), "{}", trunc.output);
+
+    // 2) startLine > 1 -> 不重复附带符号大纲
+    let mid = router.execute(&ToolCall {
+        call_id: None,
+        name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
+        arguments: json!({ "path": "big.rs", "startLine": 5, "lineCount": 4 }),
+        plan: None,
+    });
+    assert_eq!(mid.status, "ok");
+    assert!(!mid.output.contains("[文件符号大纲"), "{}", mid.output);
+
+    // 3) 整文件读完（未截断） -> 不附带符号大纲
+    let full = router.execute(&ToolCall {
+        call_id: None,
+        name: TOOL_WORKSPACE_READ_FILE_SEGMENT.to_string(),
+        arguments: json!({ "path": "big.rs", "startLine": 1, "lineCount": 40 }),
+        plan: None,
+    });
+    assert_eq!(full.status, "ok");
+    assert!(!full.output.contains("[文件符号大纲"), "{}", full.output);
+
+    let _ = fs::remove_dir_all(&workspace);
+}

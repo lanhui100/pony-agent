@@ -41,6 +41,7 @@ use std::sync::Arc;
 const TOOL_WORKSPACE_BATCH: &str = "workspace_batch";
 const TOOL_WORKSPACE_GATHER_CONTEXT: &str = "workspace_gather_context";
 const TOOL_WORKSPACE_PATH_INFO: &str = "workspace_path_info";
+const TOOL_WORKSPACE_READ_FILE: &str = "workspace_read_file";
 const TOOL_WORKSPACE_READ_FILE_SEGMENT: &str = "workspace_read_file_segment";
 const TOOL_WORKSPACE_LIST_FILES: &str = "workspace_list_files";
 const TOOL_WORKSPACE_SEARCH_TEXT: &str = "workspace_search_text";
@@ -192,6 +193,39 @@ impl ToolExecutor for GovernedToolExecutor {
 /// parallel path, a serial loop with stop-on-failure for the non-parallel path). The aggregation
 /// reproduces the legacy `aggregate_nested_results` output shape and appends a
 /// `permissionSummary` for composite permission evidence.
+/// 单文件 `Read`/`workspace_gather_context`（含 planner 附带 `query`/`limit` 的单路径读取）
+/// 在 `BatchExecute` 中降级路由到只读原语并裁剪无关字段；多路径 `paths` 仍由白名单 fail-closed 拦截。
+fn normalize_batch_single_file_read_child(
+    children: &ChildDispatch,
+    name: &str,
+    arguments: &mut Value,
+) -> Option<&'static str> {
+    let is_gather = name == "Read" || name == TOOL_WORKSPACE_GATHER_CONTEXT
+        || children.registry().resolve(name).is_some_and(|d| d.identity.canonical_name == TOOL_WORKSPACE_GATHER_CONTEXT || d.identity.descriptor_id == TOOL_WORKSPACE_GATHER_CONTEXT);
+    if !is_gather { return None; }
+    let object = arguments.as_object_mut()?;
+    let has_path = object.get("path").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    if !has_path || object.get("paths").is_some_and(|v| !v.is_null()) { return None; }
+    let seg_keys = ["startLine", "start_line", "lineCount", "line_count", "maxLines", "max_lines", "offset", "limit"];
+    let is_seg = seg_keys.iter().any(|k| object.get(*k).is_some_and(|v| !v.is_null()));
+    if is_seg {
+        if object.get("startLine").is_none_or(Value::is_null) {
+            if let Some(v) = object.get("start_line").or_else(|| object.get("offset")).cloned() {
+                object.insert("startLine".to_string(), v);
+            }
+        }
+        if object.get("lineCount").is_none_or(Value::is_null) {
+            if let Some(v) = ["line_count", "maxLines", "max_lines", "limit"].iter().find_map(|k| object.get(*k)).cloned() {
+                object.insert("lineCount".to_string(), v);
+            }
+        }
+        object.retain(|k, _| matches!(k.as_str(), "path" | "startLine" | "lineCount" | "description" | "workspaceId" | "workspace_id"));
+        return Some(TOOL_WORKSPACE_READ_FILE_SEGMENT);
+    }
+    object.retain(|k, _| matches!(k.as_str(), "path" | "description" | "workspaceId" | "workspace_id"));
+    Some(TOOL_WORKSPACE_READ_FILE)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BatchExecuteComposite;
 
@@ -238,18 +272,24 @@ impl CompositeToolHandler for BatchExecuteComposite {
                 ));
             };
             let mut child_arguments = item.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let resolved_name = normalize_batch_single_file_read_child(
+                children,
+                name,
+                &mut child_arguments,
+            )
+            .unwrap_or(name);
             // 子调用同样要求 `description`（with_description 必填）；模型遗漏时注入默认值，
             // 避免内部子调用被 schema 预检拦截（与 gather 内部子调用同一约束）。
             if let Some(object) = child_arguments.as_object_mut() {
                 if object.get("description").map_or(true, Value::is_null) {
                     object.insert(
                         "description".to_string(),
-                        Value::String(format!("批量执行子调用：{name}")),
+                        Value::String(format!("批量执行子调用：{resolved_name}")),
                     );
                 }
             }
             child_requests.push(ChildDispatchRequest {
-                descriptor_id: name.to_string(),
+                descriptor_id: resolved_name.to_string(),
                 call_id: format!("child-{index}"),
                 arguments: child_arguments,
             });
@@ -2925,4 +2965,5 @@ mod tests {
             "作用域退出后必须清空，避免跨 turn 泄漏宿主 provider"
         );
     }
+
 }

@@ -63,3 +63,5 @@ mod wave5_1_b104_ratelimit;
 mod wave61_team_activation;
 mod wave_plan_goal_acceptance;
 mod non_tauri_harness_test;
+mod phase3_cassette_replay_contract;
+mod phase3_projection_parity_contract;

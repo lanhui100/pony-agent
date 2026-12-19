@@ -288,6 +288,8 @@ pub fn exit_code_for(status: TurnStatus) -> ExitCode {
 pub struct UsageSummary {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_hit_input_tokens: Option<u64>,
 }
 
 /// 单次工具调用摘要。

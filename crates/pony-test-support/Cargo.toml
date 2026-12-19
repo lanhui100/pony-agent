@@ -12,3 +12,5 @@ pony-storage = { path = "../pony-storage" }
 # 替代的自引用 `[dev-dependencies] 自己 = { features = [...] }` 已被
 # 2026-11-25-build-test-layering-and-workspace-crate-split 移除（触发核心库二次编译）。
 pony-protocol = { path = "../pony-protocol", features = ["test-support"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

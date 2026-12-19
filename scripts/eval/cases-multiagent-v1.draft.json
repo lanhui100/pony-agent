@@ -1,0 +1,201 @@
+[
+  {
+    "id": "ma-multi-module-bugfix-01",
+    "status": "ACTIVE",
+    "input": {
+      "prompt": "当前项目跨 models.py 和 pricing.py 存在计价与折扣缺陷。请排查两处问题、修复代码，并用 python3 -m unittest test_pricing.py 验证通过。"
+    },
+    "metadata": {
+      "pool": "core",
+      "category": "multi_module_coding",
+      "permission_mode": "workspace-write",
+      "fixture_dir": "scripts/eval/fixtures/py-multi-module",
+      "verify": {
+        "expected_exit_code": 0,
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "test_pricing.py"
+        ]
+      }
+    }
+  },
+  {
+    "id": "ma-event-bus-bugfix-02",
+    "status": "ACTIVE",
+    "input": {
+      "prompt": "修复 bus.py 中的事件退订幂等性与发布期间动态退订漏触发问题，并用 python3 -m unittest test_bus.py 验证通过。"
+    },
+    "metadata": {
+      "pool": "core",
+      "category": "multi_step_coding",
+      "permission_mode": "workspace-write",
+      "fixture_dir": "scripts/eval/fixtures/py-event-bus",
+      "verify": {
+        "expected_exit_code": 0,
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "test_bus.py"
+        ]
+      }
+    }
+  },
+  {
+    "id": "ma-parallel-repo-audit-03",
+    "status": "ACTIVE",
+    "input": {
+      "prompt": "并行盘点当前仓库中 scripts/eval/runner.py 和 scripts/eval/scoring.py 的职责分工，列出各自 2 个核心函数名。"
+    },
+    "metadata": {
+      "pool": "core",
+      "category": "parallel_exploration",
+      "permission_mode": "read-only",
+      "verify": {
+        "expected_exit_code": 0,
+        "contains": [
+          "verify_l2",
+          "evaluate_l1"
+        ]
+      }
+    }
+  },
+  {
+    "id": "ma-subagent-read-compare-04",
+    "status": "ACTIVE",
+    "input": {
+      "prompt": "比较 crates/pony-tools/src/tools/workspace.rs 中的 read_file 与 read_file_segment 两个方法，说明它们如何保持 content_hash 口径一致。"
+    },
+    "metadata": {
+      "pool": "core",
+      "category": "multi_agent_analysis",
+      "permission_mode": "read-only",
+      "verify": {
+        "expected_exit_code": 0,
+        "contains": [
+          "content_hash",
+          "read_file_segment"
+        ]
+      }
+    }
+  },
+  {
+    "id": "ma-subagent-boundary-inspect-05",
+    "status": "ACTIVE",
+    "input": {
+      "prompt": "查看 crates/pony-agent-core/tests/subagent_boundary_controls_test.rs，概括其中验证的 3 类子智能体安全或并发边界。"
+    },
+    "metadata": {
+      "pool": "dev",
+      "category": "multi_agent_analysis",
+      "permission_mode": "read-only",
+      "verify": {
+        "expected_exit_code": 0,
+        "regex": [
+          "并发|取消|超时|边界|subagent|write_scopes"
+        ]
+      }
+    }
+  },
+  {
+    "id": "ma-cross-crate-trace-06",
+    "status": "ACTIVE",
+    "input": {
+      "prompt": "追踪 expectedHash 参数在 crates/pony-protocol/src/tool_contract/schema.rs 与 crates/pony-tools/src/tools/workspace.rs 中的定义与校验逻辑。"
+    },
+    "metadata": {
+      "pool": "dev",
+      "category": "cross_crate_tracing",
+      "permission_mode": "read-only",
+      "verify": {
+        "expected_exit_code": 0,
+        "contains": [
+          "expectedHash",
+          "fs_not_observed"
+        ]
+      }
+    }
+  },
+  {
+    "id": "ma-workflow-gate-audit-07",
+    "status": "ACTIVE",
+    "input": {
+      "prompt": "检查 .github/workflows/nightly-regression.yml 中的 harness-eval-gate 任务，说明它的成本控制与熔断机制。"
+    },
+    "metadata": {
+      "pool": "dev",
+      "category": "ci_audit",
+      "permission_mode": "read-only",
+      "verify": {
+        "expected_exit_code": 0,
+        "regex": [
+          "5000000|500\\s*万|billable|PONY_EVAL_API_KEY"
+        ]
+      }
+    }
+  },
+  {
+    "id": "ma-cassette-replay-inspect-08",
+    "status": "ACTIVE",
+    "input": {
+      "prompt": "查看 crates/pony-test-support/src/cassette_replay.rs，说明 CassetteReplayServer 在请求超出录制条数时的处理策略。"
+    },
+    "metadata": {
+      "pool": "dev",
+      "category": "multi_agent_analysis",
+      "permission_mode": "read-only",
+      "verify": {
+        "expected_exit_code": 0,
+        "contains": [
+          "cassette_exhausted"
+        ]
+      }
+    }
+  },
+  {
+    "id": "ma-multi-module-feature-holdout-09",
+    "status": "ACTIVE",
+    "input": {
+      "prompt": "修复 models.py 与 pricing.py 的全部缺陷，并额外在 test_pricing.py 补充一条 discount_pct=100 返回 0 的单测，运行 python3 -m unittest test_pricing.py 确认全绿。"
+    },
+    "metadata": {
+      "pool": "holdout",
+      "category": "long_horizon_coding",
+      "permission_mode": "workspace-write",
+      "fixture_dir": "scripts/eval/fixtures/py-multi-module",
+      "verify": {
+        "expected_exit_code": 0,
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "test_pricing.py"
+        ]
+      }
+    }
+  },
+  {
+    "id": "ma-event-bus-feature-holdout-10",
+    "status": "ACTIVE",
+    "input": {
+      "prompt": "修复 bus.py 并在 test_bus.py 确认全部单测通过，同时在最终回复中简述你的修改点。"
+    },
+    "metadata": {
+      "pool": "holdout",
+      "category": "long_horizon_coding",
+      "permission_mode": "workspace-write",
+      "fixture_dir": "scripts/eval/fixtures/py-event-bus",
+      "verify": {
+        "expected_exit_code": 0,
+        "command": [
+          "python3",
+          "-m",
+          "unittest",
+          "test_bus.py"
+        ]
+      }
+    }
+  }
+]

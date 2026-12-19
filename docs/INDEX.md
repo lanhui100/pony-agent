@@ -15,6 +15,7 @@
 ## 2. 架构
 
 - [架构总览](architecture/overview.md)
+- [Harness 评估与自进化闭环蓝图（v1）](architecture/harness-eval-evolve-blueprint.md)（双轨三层门禁、六大质量维度、Eval → Optimize 飞轮与 Phase 1–4 演进路线）
 - [结构性技术债提案](architecture/structural-debt-proposals.md)（已机器复核存在、按波次推进的实施清单与拆分轴）
 - [架构术语表](architecture/terminology.md)
 - [Context/State 子系统 V1](architecture/context-state-subsystem.md)
