@@ -23,6 +23,7 @@ use crate::tui::{
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
     enter_selected_agent_session, exit_cleanup_plan, extract_selection_across_with_meta,
     input_is_alias, is_archive_shortcut, is_hide_process_shortcut, is_local_control_command,
+    is_studio_layout_shortcut,
     is_modal_mode, is_panel_command, is_session_mutating_command, should_handle_global_permission_shortcut,
     is_suspend_shortcut, is_ui_idle_for_dispatch, key_class_label, kill_selected_job,
     model_items_for_provider, new_goal_round_loop_lease_registry, next_stop_identity, now_epoch_ms,
@@ -665,6 +666,11 @@ pub(crate) fn tui_event_loop(
                             "已显示 Agent 过程（思考与工具调用）".to_string()
                         });
                         ctx.mark_immediate();
+                        continue 'main_loop;
+                    }
+
+                    if is_studio_layout_shortcut(key.code, key.modifiers) {
+                        handle_studio_layout_toggle(&mut ctx);
                         continue 'main_loop;
                     }
 
@@ -1518,6 +1524,31 @@ pub(crate) fn tui_event_loop(
 enum IdleSettlementBlocker {
     Clear,
     Blocked,
+}
+
+
+fn handle_studio_layout_toggle(ctx: &mut EventLoopCtx<'_>) {
+    if ctx.state.mode != InteractionMode::Normal {
+        return;
+    }
+    let next_mode = ctx.state.studio.toggle_mode();
+    let cols = ctx.terminal.size().map(|r| r.width).unwrap_or(0);
+    ctx.state.set_status_notice(match next_mode {
+        crate::tui::studio::ViewMode::Studio
+            if cols > 0 && cols < crate::tui::studio::STUDIO_MIN_WIDTH =>
+        {
+            format!(
+                "终端宽度不足 {} 列（当前 {} 列），已记忆工坊模式，拉宽后自动生效",
+                crate::tui::studio::STUDIO_MIN_WIDTH,
+                cols
+            )
+        }
+        crate::tui::studio::ViewMode::Studio => {
+            "已切换至工坊模式（Ctrl+L 切回消息流）".to_string()
+        }
+        crate::tui::studio::ViewMode::Stream => "已切换至消息流模式".to_string(),
+    });
+    ctx.mark_immediate();
 }
 
 fn can_consume_idle_subagent_settlements(

@@ -612,6 +612,7 @@ pub struct TuiState {
     pub provider_phase: Option<pony_agent_core::agent::retry::ProviderPhase>,
     /// wave-36b：鼠标捕获开关（默认开，F2 切换）。
     pub mouse_capture: bool,
+    pub studio: super::studio::StudioState,
     pub mouse_selection: MouseSelectionState,
     pub scroll_offset: u32,
     /// 最近一次渲染可滚动到的最大偏移；事件循环据此判断「是否已回到底部」，
@@ -866,6 +867,7 @@ impl Default for TuiState {
             provider_retry: None,
             provider_phase: None,
             mouse_capture: true,
+            studio: super::studio::StudioState::default(),
             mouse_selection: MouseSelectionState::default(),
             scroll_offset: 0,
             max_scroll_offset: 0,

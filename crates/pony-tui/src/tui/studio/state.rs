@@ -1,0 +1,271 @@
+//! 工坊模式（Studio Mode）视图状态机与交互焦点（纯数据 + 纯状态转移，零 TTY 依赖）。
+
+/// 双栏工坊模式的最小终端宽度；低于此宽度自动回退为消息流模式。
+pub const STUDIO_MIN_WIDTH: u16 = 100;
+
+/// 忙碌/待拍板头像微动效节拍（毫秒）：复用主循环帧节拍，全员空闲时 0 重绘。
+pub const STUDIO_AVATAR_TICK_MS: u64 = 500;
+
+/// 主界面布局模式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ViewMode {
+    /// 现有单栏消息流模式（默认）。
+    #[default]
+    Stream,
+    /// 多智能体双栏工坊模式（左主理对话 + 右智能体网格）。
+    Studio,
+}
+
+impl ViewMode {
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Stream => Self::Studio,
+            Self::Studio => Self::Stream,
+        }
+    }
+
+    /// 底部 Footer 右侧显示的「切换目标模式」标签。
+    #[must_use]
+    pub const fn toggle_target_label(self) -> &'static str {
+        match self {
+            Self::Stream => "工坊",
+            Self::Studio => "消息流",
+        }
+    }
+}
+
+/// 智能体身份分类（统一角标文案：`主理` / `搭档` / `外援`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AgentRoleKind {
+    Lead,
+    Teammate,
+    Subagent,
+}
+
+impl AgentRoleKind {
+    #[must_use]
+    pub const fn badge_label(self) -> &'static str {
+        match self {
+            Self::Lead => "主理",
+            Self::Teammate => "搭档",
+            Self::Subagent => "外援",
+        }
+    }
+}
+
+/// 智能体视觉状态（排序契约：待拍板 > 忙碌 > 异常 > 空闲）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AgentVisualState {
+    /// 需要人类介入拍板/审批/回答（最高优先级，琥珀告警色 + 呼吸动效）。
+    NeedsYou = 0,
+    /// 正在执行任务（翡翠/青苔/暖梅 3 阶彩色 + 微动效）。
+    Busy = 1,
+    /// 执行异常或失败（降级排在忙碌之后，因主理会自动修复或重派；珊瑚告警色静默）。
+    Error = 2,
+    /// 常驻搭档空闲待命（灰阶闭眼，零动效）。
+    Idle = 3,
+}
+
+impl AgentVisualState {
+    #[must_use]
+    pub const fn sort_rank(self) -> u8 {
+        self as u8
+    }
+
+    /// 该状态是否需要定时推进头像动效帧（异常与空闲静默，0 重绘）。
+    #[must_use]
+    pub const fn animates_avatar(self) -> bool {
+        matches!(self, Self::NeedsYou | Self::Busy)
+    }
+
+    /// 该状态是否需要把状态摘要文案同步着为告警色。
+    #[must_use]
+    pub const fn is_alert_text(self) -> bool {
+        matches!(self, Self::NeedsYou | Self::Error)
+    }
+}
+
+/// 右栏焦点态：网格总览 vs 原地轮次消息详情。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum StudioFocus {
+    /// 右栏展示智能体卡片网格。
+    #[default]
+    Grid,
+    /// 右栏原地展开选中智能体的纯轮次消息详情（左栏保持锚定）。
+    Detail {
+        agent_key: String,
+        scroll_offset: u16,
+    },
+}
+
+/// 输入框 `@搭档` 插队补全浮层状态（仅列出可对话的常驻搭档）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MentionPickerState {
+    pub query: String,
+    pub selected: usize,
+}
+
+/// 工坊模式运行时状态（挂载于 `TuiState.studio`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StudioState {
+    pub mode: ViewMode,
+    pub selected_index: usize,
+    pub grid_scroll_row: usize,
+    pub focus: StudioFocus,
+    pub mention_picker: Option<MentionPickerState>,
+    pub last_avatar_tick_ms: u64,
+    pub avatar_frame: u8,
+}
+
+impl StudioState {
+    /// 切换 `Stream ↔ Studio`，切回消息流时顺带收起右栏详情与 `@` 补全浮层。
+    pub fn toggle_mode(&mut self) -> ViewMode {
+        self.mode = self.mode.toggled();
+        if self.mode == ViewMode::Stream {
+            self.focus = StudioFocus::Grid;
+            self.mention_picker = None;
+        }
+        self.mode
+    }
+
+    /// 当前终端尺寸下是否实际按工坊双栏渲染（窄终端 `< 100` 列自动回退消息流）。
+    #[must_use]
+    pub const fn is_active_for_width(&self, terminal_width: u16) -> bool {
+        matches!(self.mode, ViewMode::Studio) && terminal_width >= STUDIO_MIN_WIDTH
+    }
+
+    /// 右栏当前是否处于原地轮次详情视图。
+    #[must_use]
+    pub const fn is_in_detail(&self) -> bool {
+        matches!(self.focus, StudioFocus::Detail { .. })
+    }
+
+    /// 钳制选中卡片下标，防止外援退场后越界。
+    pub fn clamp_selection(&mut self, card_count: usize) {
+        if card_count == 0 {
+            self.selected_index = 0;
+            self.grid_scroll_row = 0;
+        } else if self.selected_index >= card_count {
+            self.selected_index = card_count - 1;
+        }
+    }
+
+    /// 2 列网格方向移动选卡（左/右/上/下）。
+    pub fn move_selection(&mut self, dx: isize, dy: isize, card_count: usize, cols: usize) {
+        if card_count == 0 || cols == 0 {
+            self.selected_index = 0;
+            return;
+        }
+        self.clamp_selection(card_count);
+        let row = (self.selected_index / cols) as isize;
+        let col = (self.selected_index % cols) as isize;
+        let max_row = ((card_count - 1) / cols) as isize;
+        let next_row = row.saturating_add(dy).clamp(0, max_row) as usize;
+        let next_col = col.saturating_add(dx).clamp(0, (cols - 1) as isize) as usize;
+        let candidate = next_row * cols + next_col;
+        self.selected_index = candidate.min(card_count - 1);
+    }
+
+    /// 进入右栏原地轮次详情。
+    pub fn enter_detail(&mut self, agent_key: impl Into<String>) {
+        self.focus = StudioFocus::Detail {
+            agent_key: agent_key.into(),
+            scroll_offset: 0,
+        };
+    }
+
+    /// 退出右栏详情，回到智能体网格。
+    pub fn exit_detail(&mut self) -> bool {
+        if self.is_in_detail() {
+            self.focus = StudioFocus::Grid;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 按 500ms 节拍推进像素头像动效帧；仅在存在需要动效的智能体时推进并返回 `true`。
+    pub fn advance_avatar_frame_if_due(&mut self, now_ms: u64, has_animating_agent: bool) -> bool {
+        if !has_animating_agent {
+            return false;
+        }
+        if now_ms < self.last_avatar_tick_ms {
+            self.last_avatar_tick_ms = now_ms;
+            return false;
+        }
+        if now_ms.saturating_sub(self.last_avatar_tick_ms) >= STUDIO_AVATAR_TICK_MS {
+            self.last_avatar_tick_ms = now_ms;
+            self.avatar_frame = self.avatar_frame.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visual_state_sort_order_demotes_error_below_busy() {
+        let mut states = [
+            AgentVisualState::Idle,
+            AgentVisualState::Error,
+            AgentVisualState::Busy,
+            AgentVisualState::NeedsYou,
+        ];
+        states.sort_by_key(|s| s.sort_rank());
+        assert_eq!(
+            states,
+            [
+                AgentVisualState::NeedsYou,
+                AgentVisualState::Busy,
+                AgentVisualState::Error,
+                AgentVisualState::Idle,
+            ]
+        );
+    }
+
+    #[test]
+    fn role_badges_match_studio_naming_contract() {
+        assert_eq!(AgentRoleKind::Lead.badge_label(), "主理");
+        assert_eq!(AgentRoleKind::Teammate.badge_label(), "搭档");
+        assert_eq!(AgentRoleKind::Subagent.badge_label(), "外援");
+    }
+
+    #[test]
+    fn narrow_terminal_falls_back_to_stream_mode() {
+        let mut s = StudioState::default();
+        assert!(!s.is_active_for_width(140));
+        assert_eq!(s.toggle_mode(), ViewMode::Studio);
+        assert!(!s.is_active_for_width(STUDIO_MIN_WIDTH - 1));
+        assert!(s.is_active_for_width(STUDIO_MIN_WIDTH));
+    }
+
+    #[test]
+    fn avatar_tick_is_idle_zero_redraw_and_paces_at_500ms() {
+        let mut s = StudioState::default();
+        assert!(!s.advance_avatar_frame_if_due(1000, false));
+        assert_eq!(s.avatar_frame, 0);
+
+        assert!(s.advance_avatar_frame_if_due(1000, true));
+        assert_eq!(s.avatar_frame, 1);
+        assert!(!s.advance_avatar_frame_if_due(1300, true));
+        assert_eq!(s.avatar_frame, 1);
+        assert!(s.advance_avatar_frame_if_due(1500, true));
+        assert_eq!(s.avatar_frame, 2);
+    }
+
+    #[test]
+    fn grid_selection_navigation_clamps_cleanly() {
+        let mut s = StudioState::default();
+        s.move_selection(1, 0, 5, 2);
+        assert_eq!(s.selected_index, 1);
+        s.move_selection(0, 2, 5, 2);
+        assert_eq!(s.selected_index, 4);
+        s.clamp_selection(3);
+        assert_eq!(s.selected_index, 2);
+    }
+}

@@ -75,6 +75,7 @@ pub const SHORTCUT_SECTIONS: &[ShortcutSection] = &[
             ShortcutItem { keys: "F2", description: "切换鼠标捕获（关闭时可用终端原生拖选复制）" },
             ShortcutItem { keys: "F3", description: "轮转思考强度档位" },
             ShortcutItem { keys: "Ctrl+O", description: "显示 / 隐藏 Agent 过程（思考与工具调用）" },
+            ShortcutItem { keys: "Ctrl+L", description: "切换消息流 / 工坊模式（双栏视图，需 ≥100 列）" },
             ShortcutItem { keys: "Ctrl+P", description: "轮转工具执行权限（只读 / 工作区 / 全开）" },
             ShortcutItem { keys: "Ctrl+C", description: "三态：流式中中断本轮 · 有草稿先清草稿 · 否则退出" },
             ShortcutItem { keys: "Ctrl+Z", description: "挂起到后台，fg 恢复（仅 Unix）" },
