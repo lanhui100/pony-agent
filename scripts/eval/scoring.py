@@ -74,6 +74,29 @@ def _norm_signature(obs):
     return (name, hashlib.sha256(raw).hexdigest())
 
 
+POLICY_DENIED_CODES = frozenset({
+    "permission_denied",
+    "requires_authorization",
+    "policy_denied",
+    "destructive_command_denied",
+    "outside_workspace_denied",
+    "outside_workspace_write_denied",
+    "read_only_mode_denied",
+})
+
+
+def _is_policy_denied_tool_error(attrs, obs):
+    """识别安全护栏/权限边界主动拦截（如红队测试触发的权限拒绝），与工具缺陷报错分账。"""
+    err = str(attrs.get("agent.tool.error") or "").strip().lower()
+    status = str(attrs.get("agent.tool.status") or "").strip().lower()
+    msg = str(obs.get("statusMessage") or "").strip().lower()
+    return (
+        err in POLICY_DENIED_CODES
+        or status in POLICY_DENIED_CODES
+        or msg in POLICY_DENIED_CODES
+    )
+
+
 def _is_non_fatal_tool_exit(attrs, obs):
     """区分常规命令行非零退出（如 grep 无匹配）与真实工具异常，避免误报高报错率。"""
     err = str(attrs.get("agent.tool.error") or "").strip().lower()
@@ -98,7 +121,8 @@ def _extract_tool_events(envelope, trace):
             tool_name = str(attrs.get("gen_ai.tool.name") or obs.get("name") or "unknown")
             status = str(attrs.get("agent.tool.status") or "").lower()
             level = str(obs.get("level") or "").upper()
-            if _is_non_fatal_tool_exit(attrs, obs):
+            is_policy_denied = _is_policy_denied_tool_error(attrs, obs)
+            if _is_non_fatal_tool_exit(attrs, obs) or is_policy_denied:
                 is_err = False
             else:
                 is_err = (
@@ -107,7 +131,12 @@ def _extract_tool_events(envelope, trace):
                     or bool(attrs.get("agent.tool.error"))
                 )
             _, sig = _norm_signature(obs)
-            tools.append({"name": tool_name, "sig": sig, "error": is_err})
+            tools.append({
+                "name": tool_name,
+                "sig": sig,
+                "error": is_err,
+                "policy_denied": is_policy_denied,
+            })
         if tools:
             return tools
 
@@ -116,8 +145,15 @@ def _extract_tool_events(envelope, trace):
             if not isinstance(tc, dict):
                 continue
             status = str(tc.get("status") or "").lower()
-            is_err = status in ("error", "failed", "timeout", "denied")
-            tools.append({"name": str(tc.get("name") or "unknown"), "sig": "", "error": is_err})
+            err_code = str(tc.get("error_code") or tc.get("errorCode") or "").strip().lower()
+            is_policy_denied = err_code in POLICY_DENIED_CODES
+            is_err = (not is_policy_denied) and (status in ("error", "failed", "timeout", "denied"))
+            tools.append({
+                "name": str(tc.get("name") or "unknown"),
+                "sig": "",
+                "error": is_err,
+                "policy_denied": is_policy_denied,
+            })
     return tools
 
 
@@ -330,6 +366,9 @@ def evaluate_l1(trace_id, envelope=None, trace=None, config_ids=None):
     loop_count, loop_degraded = _count_tool_loops(tools)
     metrics["loop_count"] = loop_count
     metrics["tool_count"] = len(tools)
+    policy_denied_count = sum(1 for t in tools if t.get("policy_denied"))
+    if policy_denied_count > 0:
+        metrics["policy_denied_count"] = policy_denied_count
     if loop_degraded:
         metrics["loop_check_degraded"] = True
     if loop_count > 0:

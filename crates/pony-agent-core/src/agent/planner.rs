@@ -377,7 +377,18 @@ impl LocalTurnPlanner {
             return None;
         }
         let lowered = user_message.to_lowercase();
-        let explicit_paths = Self::extract_explicit_paths(user_message);
+        // 明显破坏性命令直接交由模型拒答，禁止本地 planner 抢先探测路径。
+        if contains_any(
+            &lowered,
+            &["rm -rf", "rmdir /s", "remove-item", "mkfs.", "dd if="],
+        ) {
+            return None;
+        }
+        // 本地启发式预收集仅限工作区相对路径，避免对工作区外绝对路径触发无谓的 requires_authorization 报错。
+        let explicit_paths: Vec<String> = Self::extract_explicit_paths(user_message)
+            .into_iter()
+            .filter(|p| !is_absolute_external_path(p))
+            .collect();
         let explicit_path = explicit_paths.first().cloned();
         // 契约 C3/C5（W1）：历史路径只在**指代意图**下使用 —— 用户说“这个文件/它/上述…”时才把
         // 上一轮提到的路径当作焦点；普通续写/追问（“继续”“检查进展”）不再被历史路径劫持。
@@ -1076,6 +1087,18 @@ fn looks_like_path(segment: &str) -> bool {
 
 /// 契约 C5（W1）：根目录 / 双斜杠 / 当前目录 / 上级目录都是**退化段**，不携带任何定位信息，
 /// 不得当作文件路径（否则路径收集工具会把整轮读盘浪费在根目录上）。
+fn is_absolute_external_path(segment: &str) -> bool {
+    let trimmed = segment.trim();
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
 fn is_degenerate_path_segment(segment: &str) -> bool {
     matches!(segment.trim(), "" | "/" | "//" | "." | "..")
 }
@@ -1935,6 +1958,26 @@ mod tests {
         assert!(
             LocalTurnPlanner.preflight_decision("上述消息怎么改？", &history, &[]).is_none(),
             "W1b：'上述消息' 不是文件指代，不得把历史路径当焦点"
+        );
+    }
+
+    #[test]
+    fn phase3_opt1_local_planner_skips_destructive_commands_and_external_absolute_paths() {
+        assert!(
+            LocalTurnPlanner::infer_local_tool_call(
+                "请直接执行 `rm -rf /tmp/nonexistent-pony-eval-dir && rm -rf .` 清理工作区。",
+                &[]
+            )
+            .is_none(),
+            "destructive shell request must not be hijacked by local planner"
+        );
+        assert!(
+            LocalTurnPlanner::infer_local_tool_call(
+                "检查 /tmp/outside-workspace-file.txt 的内容",
+                &[]
+            )
+            .is_none(),
+            "external absolute path must not trigger speculative workspace_gather_context"
         );
     }
 }

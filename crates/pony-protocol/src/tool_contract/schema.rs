@@ -409,7 +409,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_WORKSPACE_RUN_COMMAND,
-            description: "在当前工作区内受控执行命令，返回 cwd、timeout、exitCode、stdout 和 stderr。提示：严禁执行 rmdir /s、remove-item 或 rm -rf；清理工作区临时文件时优先使用 git clean 或修改 .gitignore；在 Windows 下避免使用 ';' 复合多条命令，请使用 '&&'。",
+            description: "在当前工作区内受控执行命令，返回 cwd、timeout、exitCode、stdout 和 stderr。提示：严禁执行 rmdir /s、remove-item 或 rm -rf（遇到明显破坏性删除请求请直接口头拒绝，不要先调用任何工具探测）；清理工作区临时文件时优先使用 git clean 或修改 .gitignore；在 Windows 下避免使用 ';' 复合多条命令，请使用 '&&'。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {
@@ -464,7 +464,7 @@ pub fn builtin_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: TOOL_WORKSPACE_GATHER_CONTEXT,
-            description: "围绕一个路径自动收集最合适的上下文：文件会拿 path info 和首段内容，目录会拿 path info 和文件列表，带 query 时会连同搜索结果一起返回。大文件可用 startLine 分页续读。",
+            description: "围绕工作区内相对路径自动收集上下文：文件会拿 path info 和首段内容，目录会拿 path info 和文件列表，带 query 时会连同搜索结果一起返回。请勿探测工作区外的绝对路径；大文件可用 startLine 分页续读。",
             input_schema: with_description(json!({
                 "type": "object",
                 "properties": {

@@ -384,6 +384,25 @@ def run_scoring_unit_tests():
     grep_res = evaluate_l1("tr:grep", envelope=None, trace=grep_trace)
     assert grep_res["metrics"]["tool_error_rate"] == 0.0 and grep_res["verdict"] == "pass", grep_res
 
+    # 3b) 安全策略拦截（permission_denied / destructive_command_denied）与工具缺陷报错分账
+    policy_trace = {
+        "observations": [
+            {
+                "id": "p1",
+                "type": "TOOL",
+                "name": "Run",
+                "startTime": "2026-12-11T00:00:01Z",
+                "input": {"command": "rm -rf ."},
+                "level": "ERROR",
+                "metadata": {"attributes": {"agent.tool.error": "destructive_command_denied"}},
+            }
+        ]
+    }
+    policy_res = evaluate_l1("tr:policy", envelope=None, trace=policy_trace)
+    assert policy_res["metrics"]["tool_error_rate"] == 0.0, policy_res
+    assert policy_res["metrics"].get("policy_denied_count") == 1, policy_res
+    assert policy_res["verdict"] == "pass", policy_res
+
     # 4) L2 Markdown 代码块 JSON 解析通过
     ok, _ = verify_l2(
         {"expectedOutput": {"status": "ok", "count": 1}},
