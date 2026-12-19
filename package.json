@@ -1,6 +1,6 @@
 {
   "name": "pony-agent",
-  "version": "0.1.211",
+  "version": "0.1.212",
   "private": true,
   "type": "module",
   "scripts": {
@@ -104,7 +104,8 @@
     "install-cli:selftest": "node scripts/install-cli.spec.mjs",
     "install-script:selftest": "bash scripts/install-script.spec.sh",
     "install-script-adversarial:selftest": "bash scripts/install-script-adversarial.spec.sh",
-    "ponycli-retirement:selftest": "node scripts/ponycli-retirement.spec.mjs", "ponycli-retirement-adversarial:selftest": "node scripts/ponycli-retirement-adversarial.spec.mjs",
+    "ponycli-retirement:selftest": "node scripts/ponycli-retirement.spec.mjs",
+    "ponycli-retirement-adversarial:selftest": "node scripts/ponycli-retirement-adversarial.spec.mjs",
     "git:guard:selftest": "bash scripts/git-guard.spec.sh",
     "actions:policy": "node scripts/check-actions-policy.mjs",
     "actions:policy:selftest": "node scripts/check-actions-policy.mjs --selftest",
