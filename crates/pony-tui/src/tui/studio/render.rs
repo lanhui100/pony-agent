@@ -256,6 +256,19 @@ fn render_task_progress(f: &mut Frame<'_>, area: Rect, progress: &StudioTaskProg
     f.render_widget(Paragraph::new(vec![top_line, bar_line]), area);
 }
 
+/// 卡片摘要是窄栏单行文本：超宽时截断并以省略号收尾，且先清理尾部悬空的 `·` 分隔符。
+fn ellipsize_card_summary(text: &str, width: usize) -> String {
+    if str_width(text) <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let truncated = truncate_width(text, width.saturating_sub(1));
+    let cleaned = truncated.trim_end().trim_end_matches('·').trim_end();
+    format!("{cleaned}…")
+}
+
 /// 统一的克制智能体卡片：中性哑光底色、零顶部彩线、零操作按钮、仅 8×8 头像与告警文案带颜色。
 #[expect(clippy::fn_params_excessive_bools, reason = "selected 单布尔高亮开关直观清晰")]
 pub fn render_agent_card(
@@ -332,7 +345,7 @@ pub fn render_agent_card(
         AgentVisualState::Busy => theme::MUTED,
         AgentVisualState::Idle => theme::FAINT,
     };
-    let summary_text = truncate_width(&card.summary, text_w);
+    let summary_text = ellipsize_card_summary(&card.summary, text_w);
     let summary_line = Line::from(Span::styled(
         summary_text,
         Style::default().fg(summary_color).bg(bg),
@@ -741,6 +754,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
+    use super::ellipsize_card_summary;
     use crate::tui::protocol::{
         AgentRosterEntry, AgentRosterState, SubagentViewRow, TuiTask, TuiTaskStatus,
     };
@@ -902,5 +916,98 @@ mod tests {
         let screen = render_to_string(&mut state, 120, 11);
         assert!(screen.contains("PONY"));
         assert!(!screen.contains("Ctrl+L 消息流"), "过矮终端应回退消息流模式");
+    }
+
+    #[test]
+    fn studio_cards_show_running_tool_description_instead_of_raw_thinking_text() {
+        let mut state = TuiState::default();
+        state.studio.mode = ViewMode::Studio;
+        state.is_streaming = true;
+        state.status_text = "Thinking...".to_string();
+        state.runtime_mode = crate::tui::RuntimeMode::ExecutingTool("运行".into());
+        state.tool_activity.record_call("运行 · 跑一遍单元测试");
+        state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+            target: "frontend".into(),
+            name: "frontend".into(),
+            role: "ui".into(),
+            status: "running".into(),
+            pending_inbox: 0,
+            driving: true,
+            session_id: Some("sess-fe".into()),
+            model: None,
+            started_at_ms: None,
+            finished_at_ms: None,
+            last_error: None,
+        }]));
+        let mut live = SessionLiveView::default();
+        assert!(live.apply_background_event(&crate::tui::UiEvent::TurnStarted));
+        assert!(
+            live.apply_background_event(&crate::tui::UiEvent::StreamToolCall(
+                "读取 · 查看卡片".into()
+            ))
+        );
+        state.session_live_views.insert("sess-fe".into(), live);
+
+        let screen = render_to_string(&mut state, 160, 32);
+        assert!(!screen.contains("Thinking..."), "卡片不得滞留原始 Thinking 文案");
+        assert!(
+            screen.contains("跑一遍单元测试"),
+            "主理卡应展示工具 description，实际屏幕:\n{screen}"
+        );
+        assert!(
+            screen.contains("查看卡片"),
+            "搭档卡应展示工具 description，实际屏幕:\n{screen}"
+        );
+        assert!(
+            !screen.contains("读取 · 查看卡片"),
+            "卡片应只展示 description，不重复工具标题"
+        );
+    }
+
+    #[test]
+    fn card_summary_ellipsizes_without_dangling_separator() {
+        assert_eq!(ellipsize_card_summary("查看卡片 · 4s", 18), "查看卡片 · 4s");
+        assert_eq!(
+            ellipsize_card_summary("查看卡片摘要实现 · 12s", 18),
+            "查看卡片摘要实现…"
+        );
+        assert_eq!(ellipsize_card_summary("查看卡片 · 12s", 11), "查看卡片…");
+    }
+
+    #[test]
+    fn studio_narrow_card_ellipsizes_long_running_description() {
+        let mut state = TuiState::default();
+        state.studio.mode = ViewMode::Studio;
+        state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+            target: "frontend".into(),
+            name: "frontend".into(),
+            role: "ui".into(),
+            status: "running".into(),
+            pending_inbox: 0,
+            driving: true,
+            session_id: Some("sess-fe".into()),
+            model: None,
+            started_at_ms: Some(crate::tui::now_epoch_ms().saturating_sub(4_000)),
+            finished_at_ms: None,
+            last_error: None,
+        }]));
+        let mut live = SessionLiveView::default();
+        assert!(live.apply_background_event(&crate::tui::UiEvent::TurnStarted));
+        assert!(
+            live.apply_background_event(&crate::tui::UiEvent::StreamToolCall(
+                "读取 · 检查工具路由配置与卡片摘要投影实现".into()
+            ))
+        );
+        state.session_live_views.insert("sess-fe".into(), live);
+
+        let screen = render_to_string(&mut state, 120, 32);
+        assert!(
+            screen.contains("检查工具路由配…"),
+            "窄卡超宽描述应以省略号收尾，实际屏幕:\n{screen}"
+        );
+        assert!(
+            !screen.contains("投影实现"),
+            "超宽描述不得越界，实际屏幕:\n{screen}"
+        );
     }
 }

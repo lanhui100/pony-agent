@@ -85,7 +85,13 @@ fn route_background_session_stream(
     if ctx.state.session_live_views.len() > MAX_CACHED_SESSION_LIVE_VIEWS {
         prune_inactive_live_views(&mut ctx.state.session_live_views, MAX_CACHED_SESSION_LIVE_VIEWS);
     }
-    if changed && (is_terminal_or_suspended || ctx.state.task_center.is_some() || ctx.state.studio.is_in_detail()) {
+    // 工坊模式（网格或详情）卡片摘要来自各会话实时视图，后台事件必须触发重绘；
+    // 其他模式仍按原口径（仅抽屉/详情）避免无谓刷新。
+    let studio_shows_agents = ctx.state.studio.mode == crate::tui::studio::ViewMode::Studio
+        || ctx.state.studio.is_in_detail();
+    if changed
+        && (is_terminal_or_suspended || ctx.state.task_center.is_some() || studio_shows_agents)
+    {
         if is_terminal_or_suspended {
             ctx.mark_immediate();
         } else {
@@ -148,6 +154,21 @@ fn handle_stop_terminal_event(
     }
 }
 
+/// `UiEvent::TurnSuspended` 的纯状态迁移：挂起在等用户（Ask/审批），落终态并清空运行期
+/// 覆盖位，避免作答与续轮之间的窗口里卡片/状态行残留陈旧「思考中/工具描述」。
+fn reset_state_after_turn_suspended(state: &mut crate::tui::TuiState) {
+    state.capture_suspended_turn_context();
+    state.is_streaming = false;
+    state.stopping_turn_id = None;
+    state.turn_lifecycle = crate::tui::BackgroundTurnLifecycle::Settled;
+    state.clear_provider_retry();
+    state.transition_runtime_mode(RuntimeMode::WaitingApproval);
+    state.status_text = "等待用户输入确认...".to_string();
+    // B220：挂起期在等**用户**，不是在等上游 ⇒ 静默窗口退出（否则会误报上游告警）。
+    state.upstream_idle.reset();
+    state.clear_switch_blocked_notice();
+}
+
 pub(super) fn handle_host_ui_event(ctx: &mut EventLoopCtx<'_>, event: UiEvent) -> KeyFlow {
     let event = match unwrap_foreground_session_stream(ctx, event) {
         Ok(inner) => inner,
@@ -186,6 +207,9 @@ UiEvent::StreamReasoning(delta) => {
 }
 UiEvent::StreamToolCall(call) => {
     let tool_name = clean_tool_name_display(&call);
+    // 工具调用是上游已恢复产出的真实信号（与增量/思考同口径）⇒ 重试与阶段覆盖位作废，
+    // 否则卡片摘要会被残留的「正在重试 / 阶段」压住，看不到刚启动的工具描述。
+    ctx.state.clear_provider_retry();
     ctx.state.transition_runtime_mode(RuntimeMode::ExecutingTool(tool_name));
     ctx.state.add_or_update_tool_event(&call, false);
     // 状态行聚合的唯一写入点①：记录本轮工具调用（折叠态下「刚做了什么」）。
@@ -256,6 +280,9 @@ UiEvent::TurnStarted => {
     // 2026-11-14：新一轮起点 ⇒ 上一轮遗留的重试进度必须摘除（含 goal 续轮
     // 这种绕过派发点开轮的入口，本事件是它们的唯一复位点）。
     ctx.state.clear_provider_retry();
+    // 与派发点/后台实时视图同源：轮次起点即进入 Connecting，避免绕过派发点的开轮
+    // 入口（如 goal 自动续轮）残留上一轮终态导致运行摘要整段缺席。
+    ctx.state.transition_runtime_mode(RuntimeMode::Connecting);
     ctx.state.begin_turn_usage();
     // B218：轮次起点是**所有**开轮入口的公共时间锚。派发点之外的入口
     // （goal 自动续轮 / Ask 续轮）此前不写 `turn_started_at` ⇒ 状态行的已耗时
@@ -515,17 +542,8 @@ UiEvent::GoalRoundsStopped {
     ctx.mark_immediate();
 }
 UiEvent::TurnSuspended { .. } => {
-    // F-12：挂起瞬间捕获本回合原用户指令（被挂起回合从不 commit ⇒ 续轮
-    // 只能靠这里把意图带回模型面）。Ask 与 Approval 共用本事件，Ask 侧由
-    // `UiEvent::AskResumeTurn` 负责清理。
-    ctx.state.capture_suspended_turn_context();
-    ctx.state.is_streaming = false;
-    ctx.state.stopping_turn_id = None;
-    ctx.state.turn_lifecycle = crate::tui::BackgroundTurnLifecycle::Settled;
-    ctx.state.status_text = "等待用户输入确认...".to_string();
-    // B220：挂起期在等**用户**，不是在等上游 ⇒ 静默窗口退出（否则会误报上游告警）。
-    ctx.state.upstream_idle.reset();
-    ctx.state.clear_switch_blocked_notice();
+    // F-12：挂起在等用户（Ask/审批），状态落到终态并清空运行期覆盖位。
+    reset_state_after_turn_suspended(&mut ctx.state);
     let _ = sync_pending_control_request(&mut ctx.state, &ctx.control_plane);
 }
 UiEvent::GoalAutoStartAborted { session_id } => {

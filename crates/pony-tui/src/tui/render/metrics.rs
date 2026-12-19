@@ -1,14 +1,15 @@
 //! 顶部指标条、运行态状态词与耗时标签渲染（Wave B：从 `tui.rs` 外移）。
 
+use pony_agent_core::agent::retry::ProviderPhase;
 use ratatui::style::Style;
 use ratatui::text::Line;
 
 use crate::tui::{
-    MessageRole, RuntimeMode, StatusCandidate, StatusTone, StatusUrgency, SystemMessageSeverity,
-    ToolActivity, TuiState, TurnLifecycle, TurnSpeedBasis, clean_tool_name_display,
-    context_ratio_for_window, ellipsize_width, faint, fmt_token_count, followup_phase_text,
-    format_elapsed_seconds, format_unit_fraction_percent, muted, now_ms, status_bar, str_width,
-    system_message_severity, theme, truncate_chars, truncate_width,
+    MessageRole, RuntimeMode, SessionLiveView, StatusCandidate, StatusTone, StatusUrgency,
+    SystemMessageSeverity, ToolActivity, TuiState, TurnLifecycle, TurnSpeedBasis, UpstreamIdle,
+    clean_tool_name_display, context_ratio_for_window, ellipsize_width, faint, fmt_token_count,
+    followup_phase_text, format_elapsed_seconds, format_unit_fraction_percent, muted, now_ms,
+    status_bar, str_width, system_message_severity, theme, truncate_chars, truncate_width,
 };
 
 pub(crate) fn detect_home_dir() -> Option<String> {
@@ -407,23 +408,65 @@ pub(crate) fn runtime_mode_lifecycle(mode: &RuntimeMode) -> TurnLifecycle {
     }
 }
 
+/// 运行态状态词所需的会话字段切片（`TuiState` 与后台 `SessionLiveView` 共用同一状态词真源）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RunningStatusFields<'a> {
+    runtime_mode: &'a RuntimeMode,
+    stopping_turn_id: Option<&'a str>,
+    status_text: &'a str,
+    provider_retry: Option<(u32, u32)>,
+    provider_phase: Option<&'a ProviderPhase>,
+    upstream_idle: UpstreamIdle,
+}
+
+impl<'a> RunningStatusFields<'a> {
+    pub(crate) fn from_state(state: &'a TuiState) -> Self {
+        Self {
+            runtime_mode: &state.runtime_mode,
+            stopping_turn_id: state.stopping_turn_id.as_deref(),
+            status_text: &state.status_text,
+            provider_retry: state.provider_retry,
+            provider_phase: state.provider_phase.as_ref(),
+            upstream_idle: state.upstream_idle,
+        }
+    }
+
+    pub(crate) fn from_live_view(view: &'a SessionLiveView) -> Self {
+        Self {
+            runtime_mode: &view.runtime_mode,
+            stopping_turn_id: view.stopping_turn_id.as_deref(),
+            status_text: &view.status_text,
+            provider_retry: view.provider_retry,
+            provider_phase: view.provider_phase.as_ref(),
+            upstream_idle: view.upstream_idle,
+        }
+    }
+
+    /// 轮次是否处于进行中：停止受理 / 重试 / 阶段 / 等待首字节覆盖基态生命周期。
+    pub(crate) fn is_running(&self) -> bool {
+        self.stopping_turn_id.is_some()
+            || self.provider_retry.is_some()
+            || self.provider_phase.is_some()
+            || self.upstream_idle.awaiting_first_byte()
+            || runtime_mode_lifecycle(self.runtime_mode) == TurnLifecycle::Running
+    }
+}
+
 /// 轮次生命周期（**唯一**真源，B218）。
 ///
-/// - `stopping_turn_id` / `provider_retry` 存在 ⇒ `Running`：停止请求受理与重试进度都是
-///   「轮次仍在收口 / 仍在重试」，此时模型未必在产出，但界面必须持续给出反馈
+/// - `stopping_turn_id` / `provider_retry` / `provider_phase` 存在 ⇒ `Running`：停止请求受理与
+///   重试进度都是「轮次仍在收口 / 仍在重试」，此时模型未必在产出，但界面必须持续给出反馈
 ///   （B197 现场：一次 provider follow-up 连续失败 75s+，界面整段无反馈被读成「无故停止」）；
 /// - 其余按 [`runtime_mode_lifecycle`]。
 ///
 /// 不拿 `is_streaming` 当门：该标志由**派发点**置位，而 goal 自动续轮等入口在轮次线程内
 /// 直接开轮，以它作门会让这些轮次整段没有「进行中」反馈。
 pub(crate) fn turn_lifecycle(state: &TuiState) -> TurnLifecycle {
-    if state.stopping_turn_id.is_some()
-        || state.provider_retry.is_some()
-        || state.provider_phase.is_some()
-    {
-        return TurnLifecycle::Running;
+    if RunningStatusFields::from_state(state).is_running() {
+        TurnLifecycle::Running
+    } else {
+        runtime_mode_lifecycle(&state.runtime_mode)
     }
-    runtime_mode_lifecycle(&state.runtime_mode)
 }
 
 /// 运行期动效与「已耗时」刷新的**唯一**驱动门（每帧节拍是否推进）。
@@ -472,12 +515,16 @@ pub(crate) fn status_urgency(state: &TuiState) -> StatusUrgency {
 }
 
 pub(crate) fn status_word_base(state: &TuiState) -> (String, StatusTone) {
+    status_word_base_for(&RunningStatusFields::from_state(state))
+}
+
+fn status_word_base_for(fields: &RunningStatusFields<'_>) -> (String, StatusTone) {
     // wave-60 §C9：停止请求受理后，**流式行**优先呈现「正在停止…」（终态未到前不得伪造）。
     // 走本通道而非 `status_notice`：后者被 `should_render_status_notice` 在流式期抑制（P-5 契约）。
-    if state.stopping_turn_id.is_some() {
+    if fields.stopping_turn_id.is_some() {
         // wave-63 §T3：stopping 期间若用户再次按键，`status_text` 被换成「等待安全收口」提示，
         // 该提示必须在流式行可见 —— 故 stopping 分支优先透出它，否则回落「正在停止…」。
-        let transient = compact_status(&state.status_text);
+        let transient = compact_status(fields.status_text);
         let word = if transient.contains("等待安全收口") {
             transient
         } else {
@@ -493,7 +540,7 @@ pub(crate) fn status_word_base(state: &TuiState) -> (String, StatusTone) {
     // 不拿 `is_streaming` 当门：goal 自动续轮等入口在轮次线程内直接开轮，`is_streaming`
     // 未必为真；进度位的生命周期由「写入 = 真发生重试」「清空 = 增量/终态/新轮」两端钉死，
     // 不靠派生标志猜测。
-    if let Some((attempt, max_attempts)) = state.provider_retry {
+    if let Some((attempt, max_attempts)) = fields.provider_retry {
         return (
             format!("正在重试（{attempt}/{max_attempts}）…"),
             StatusTone::Warn,
@@ -502,17 +549,17 @@ pub(crate) fn status_word_base(state: &TuiState) -> (String, StatusTone) {
     // B198：followup 阶段（断流转同步 / 首次同步尝试 / 本地兜底）此前整段无文案——
     // 一次交互可静默 ~190s，用户据此判定「无故停止」。阶段事实优先于「生成中」含糊短语；
     // 重试计数仍在时以计数为准（它是更精确的进度），故本分支排在 retry 之后。
-    if let Some(phase) = state.provider_phase.as_ref() {
+    if let Some(phase) = fields.provider_phase {
         return (followup_phase_text(phase), StatusTone::Warn);
     }
     // 等待首字节：请求已发出、但还没有任何增量 ⇒ 状态词直接说「等待响应中」。
     // 用户只需要「在等」这一事实；「上游 / 首字节 / 已静默 Ns」属于工程细节（归运行日志与
     // trace），不得出现在状态消息里。等待时长由既有 elapsed 承担，不另造静默附注。
-    if state.upstream_idle.awaiting_first_byte() {
+    if fields.upstream_idle.awaiting_first_byte() {
         return ("等待响应中…".to_string(), StatusTone::Muted);
     }
-    let transient = compact_status(&state.status_text);
-    match &state.runtime_mode {
+    let transient = compact_status(fields.status_text);
+    match fields.runtime_mode {
         RuntimeMode::Ready => {
             if transient.is_empty() {
                 ("就绪".to_string(), StatusTone::Faint)
@@ -544,6 +591,38 @@ pub(crate) fn status_word_base(state: &TuiState) -> (String, StatusTone) {
         // 彻底消失（只剩运行日志）。配色仍是 DANGER，且不再额外加粗（警示色已足够）。
         RuntimeMode::Failed(summary) => (summary.clone(), StatusTone::Danger),
     }
+}
+
+/// 智能体卡片的运行态摘要（工坊等过程区缺位场景的唯一合成点，面向用户的「在做什么」）。
+///
+/// - 覆盖态（停止 / 重试 / 阶段 / 等首字节）⇒ 状态词本身；
+/// - 工具执行期 ⇒ 工具调用 `description` 摘要（无描述时回落 `运行中 · 工具名`）；
+/// - 思考 / 生成期 ⇒ 状态词本身（`思考中` / `生成中`，不追加工具计数）；
+/// - 工具收口后转入生成期即撤下描述（描述只在工具真正执行期展示，生命周期与工具调用一致）。
+///
+/// 非运行态返回 `None`，由调用方回落静态摘要（空闲 / 异常等）。
+pub(crate) fn running_agent_summary(
+    fields: &RunningStatusFields<'_>,
+    tool_activity: &ToolActivity,
+) -> Option<String> {
+    if !fields.is_running() {
+        return None;
+    }
+    let (base, _tone) = status_word_base_for(fields);
+    let has_override = fields.stopping_turn_id.is_some()
+        || fields.provider_retry.is_some()
+        || fields.provider_phase.is_some()
+        || fields.upstream_idle.awaiting_first_byte();
+    if has_override {
+        return Some(base);
+    }
+    Some(match fields.runtime_mode {
+        RuntimeMode::ExecutingTool(_) => match tool_activity.running_description() {
+            Some(description) => description.to_string(),
+            None => base,
+        },
+        _ => base,
+    })
 }
 
 /// 装配状态行候选（**唯一**候选组装点）。

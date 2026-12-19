@@ -13,6 +13,16 @@ use crate::tui::{
     plain_text_detail, sanitize_model_protocol_text, truncate_chars,
 };
 
+/// 工具活动的面向用户描述：空串或协议兜底占位句（无 description 时的默认句）⇒ `None`。
+fn non_placeholder_description(description: &str) -> Option<&str> {
+    let trimmed = description.trim();
+    if trimmed.is_empty() || crate::tui::is_placeholder_tool_description(trimmed) {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 pub struct DynamicProviderResolver {
     pub gateway_url: String,
     pub api_key: Option<String>,
@@ -534,14 +544,14 @@ impl TurnEventSink for TuiTurnSink {
                             act.arguments_text.as_deref(),
                             act.result_text.as_deref(),
                         );
-                        let desc_text = if act.description.trim().is_empty() {
-                            plain_text_detail(
-                                act.arguments_text.as_deref(),
-                                act.result_text.as_deref(),
-                            )
-                        } else {
-                            Some(act.description.trim().to_string())
-                        };
+                        let desc_text = non_placeholder_description(&act.description)
+                            .map(str::to_string)
+                            .or_else(|| {
+                                plain_text_detail(
+                                    act.arguments_text.as_deref(),
+                                    act.result_text.as_deref(),
+                                )
+                            });
                         let short_desc = desc_text.and_then(|d| {
                             let t = d.trim();
                             if t.is_empty() {
@@ -575,7 +585,7 @@ impl TurnEventSink for TuiTurnSink {
                         let formatted = format_tool_display(
                             &act.name,
                             act.display_name_zh.as_deref(),
-                            Some(&act.description),
+                            non_placeholder_description(&act.description),
                             Some(&act.status),
                         );
                         self.send_ui_event(sid_ref, UiEvent::StreamToolCall(formatted));
@@ -608,15 +618,15 @@ impl TurnEventSink for TuiTurnSink {
                     .map_or_else(
                         || ("Tool".to_string(), None, "ok".to_string(), String::new()),
                         |act| {
-                            let desc = if act.description.trim().is_empty() {
-                                plain_text_detail(
-                                    act.arguments_text.as_deref(),
-                                    act.result_text.as_deref(),
-                                )
-                                .unwrap_or_default()
-                            } else {
-                                act.description.clone()
-                            };
+                            let desc = non_placeholder_description(&act.description)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| {
+                                    plain_text_detail(
+                                        act.arguments_text.as_deref(),
+                                        act.result_text.as_deref(),
+                                    )
+                                    .unwrap_or_default()
+                                });
                             (
                                 act.name.clone(),
                                 act.display_name_zh.clone(),
@@ -1046,5 +1056,23 @@ mod terminal_seal_tests {
             state.settlement_wakeup,
             crate::tui::SettlementAutoWakePolicy::Allowed
         );
+    }
+
+    #[test]
+    fn placeholder_descriptions_are_not_treated_as_user_summaries() {
+        assert_eq!(
+            non_placeholder_description(" 查看配置 "),
+            Some("查看配置")
+        );
+        assert_eq!(non_placeholder_description("Tool call in progress."), None);
+        assert_eq!(
+            non_placeholder_description("Tool call finished with status: ok."),
+            None
+        );
+        assert_eq!(
+            non_placeholder_description("汇总项目结构 当前待执行 3 个子调用。"),
+            None
+        );
+        assert_eq!(non_placeholder_description("   "), None);
     }
 }
