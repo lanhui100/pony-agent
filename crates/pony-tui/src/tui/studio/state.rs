@@ -1,5 +1,7 @@
 //! 工坊模式（Studio Mode）视图状态机与交互焦点（纯数据 + 纯状态转移，零 TTY 依赖）。
 
+use crate::tui::studio::avatar_native::{NativeAvatarPlacement, NativeGraphicsProtocol};
+
 /// 双栏工坊模式的最小终端宽度；低于此宽度自动回退为消息流模式。
 pub const STUDIO_MIN_WIDTH: u16 = 100;
 /// 双栏工坊模式的最小终端高度；低于此高度自动回退为消息流模式。
@@ -129,6 +131,12 @@ pub struct StudioState {
     pub last_avatar_tick_ms: u64,
     pub avatar_frame: u8,
     pub last_grid_cols: usize,
+    /// 探测到的现代终端原生像素协议（默认 `None` 走通用四分块，生产事件循环入口按环境启用）。
+    pub native_graphics: NativeGraphicsProtocol,
+    /// 当帧渲染阶段收集的原生 16×16 头像放置列表（由同步帧后置钩子原子提交）。
+    pub pending_native_avatars: Vec<NativeAvatarPlacement>,
+    /// 上一帧已提交至终端的原生头像放置列表（用于增量对比与切出清理）。
+    pub last_native_avatars: Vec<NativeAvatarPlacement>,
 }
 
 impl StudioState {

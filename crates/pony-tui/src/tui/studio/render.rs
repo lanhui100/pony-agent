@@ -10,6 +10,9 @@ use crate::tui::protocol::{TuiTask, TuiTaskStatus};
 use crate::tui::render::composer::composer_display_text;
 use crate::tui::render::messages::message_lines_for_with_flags;
 use crate::tui::studio::avatar::{AVATAR_COLS, AVATAR_ROWS, render_avatar_lines};
+use crate::tui::studio::avatar_native::{
+    NATIVE_AVATAR_COLS, NATIVE_AVATAR_ROWS, NativeAvatarPlacement,
+};
 use crate::tui::studio::model::{
     StudioAgentCard, StudioTaskProgress, TurnMessageItem, TurnMessageKind,
     extract_turn_only_messages, matching_mention_targets, project_goal_tasks, project_lead_card,
@@ -21,8 +24,10 @@ use crate::tui::{
     layout_input, muted, now_epoch_ms, str_width, theme, truncate_width, wrap_line,
 };
 
-/// 单张智能体卡片固定高度：顶部 1 行留白 + 3 行 6×6 像素头像 + 底部 1 行留白。
+/// 单张智能体卡片固定高度：5 行（四分块头像占满 5 行自带上下半行留白；右侧文字居中占 3 行）。
 const CARD_HEIGHT: u16 = 5;
+/// 卡片右侧文字区域固定高度（标题行 + 空行 + 摘要行）。
+const CARD_TEXT_ROWS: u16 = 3;
 /// 右栏双列卡片的最小可用宽度（确保每张卡至少 27 列，中文名与摘要不挤压）。
 const RIGHT_TWO_COL_MIN_WIDTH: u16 = 56;
 /// 右栏最大网格列数。
@@ -143,7 +148,12 @@ fn render_left_column(
             width: area.width,
             height: CARD_HEIGHT,
         };
-        render_agent_card(f, lead_rect, lead_card, false, state.studio.avatar_frame);
+        let native_out = state
+            .studio
+            .native_graphics
+            .is_enabled()
+            .then_some(&mut state.studio.pending_native_avatars);
+        render_agent_card(f, lead_rect, lead_card, false, state.studio.avatar_frame, native_out);
         cursor_y = cursor_y.saturating_add(CARD_HEIGHT);
 
         let sep_rect = Rect {
@@ -431,6 +441,7 @@ pub fn render_agent_card(
     card: &StudioAgentCard,
     selected: bool,
     avatar_frame: u8,
+    native_out: Option<&mut Vec<NativeAvatarPlacement>>,
 ) {
     if area.width < 16 || area.height < CARD_HEIGHT {
         return;
@@ -442,18 +453,35 @@ pub fn render_agent_card(
     };
     fill_rect(f, area, bg);
 
-    // 左侧 6×6 半块真彩头像（3 行 × 6 列，垂直居中于 5 行卡片内部）
-    let avatar_rect = Rect {
-        x: area.x.saturating_add(1),
-        y: area.y.saturating_add(1),
-        width: to_u16(AVATAR_COLS),
-        height: to_u16(AVATAR_ROWS),
-    };
-    let avatar_lines = render_avatar_lines(card.sprite, card.tone, card.state, avatar_frame, bg);
-    f.render_widget(Paragraph::new(avatar_lines.to_vec()), avatar_rect);
+    // 左侧高密像素头像：现代终端登记 16×16 原生放置（6×3 正方形居中于 8×5 槽内），
+    // 通用终端直接渲染 16×8 四分块字符（8 列 × 5 行，自带上下半行透明留白）。
+    if let Some(placements) = native_out {
+        let native_rect = Rect {
+            x: area.x.saturating_add(2),
+            y: area.y.saturating_add(1),
+            width: NATIVE_AVATAR_COLS,
+            height: NATIVE_AVATAR_ROWS,
+        };
+        placements.push(NativeAvatarPlacement {
+            rect: native_rect,
+            sprite: card.sprite,
+            tone: card.tone,
+            state: card.state,
+            frame: avatar_frame,
+        });
+    } else {
+        let avatar_rect = Rect {
+            x: area.x.saturating_add(1),
+            y: area.y,
+            width: to_u16(AVATAR_COLS),
+            height: to_u16(AVATAR_ROWS),
+        };
+        let avatar_lines = render_avatar_lines(card.sprite, card.tone, card.state, avatar_frame, bg);
+        f.render_widget(Paragraph::new(avatar_lines.to_vec()), avatar_rect);
+    }
 
     // 右侧文字区：第 1 行「名字 + 耗时 + 身份角标」，第 3 行「面向用户的状态摘要」
-    let text_x = area.x.saturating_add(to_u16(AVATAR_COLS) + 3);
+    let text_x = area.x.saturating_add(to_u16(AVATAR_COLS) + 2);
     let text_w = usize::from(
         area.x
             .saturating_add(area.width)
@@ -535,7 +563,7 @@ pub fn render_agent_card(
         x: text_x,
         y: area.y.saturating_add(1),
         width: to_u16(text_w),
-        height: to_u16(AVATAR_ROWS),
+        height: CARD_TEXT_ROWS,
     };
     f.render_widget(
         Paragraph::new(vec![
@@ -651,12 +679,18 @@ fn render_right_column(
                 width: card_w,
                 height: CARD_HEIGHT,
             };
+            let native_out = state
+                .studio
+                .native_graphics
+                .is_enabled()
+                .then_some(&mut state.studio.pending_native_avatars);
             render_agent_card(
                 f,
                 rect,
                 card,
                 idx == state.studio.selected_index,
                 state.studio.avatar_frame,
+                native_out,
             );
         }
     }
@@ -667,7 +701,7 @@ fn render_right_column(
 fn render_agent_detail(
     f: &mut Frame<'_>,
     area: Rect,
-    state: &TuiState,
+    state: &mut TuiState,
     card: &StudioAgentCard,
     scroll_offset: u32,
     stick_to_bottom: bool,
@@ -678,7 +712,12 @@ fn render_agent_detail(
         width: area.width,
         height: CARD_HEIGHT,
     };
-    render_agent_card(f, header_rect, card, true, state.studio.avatar_frame);
+    let native_out = state
+        .studio
+        .native_graphics
+        .is_enabled()
+        .then_some(&mut state.studio.pending_native_avatars);
+    render_agent_card(f, header_rect, card, true, state.studio.avatar_frame, native_out);
 
     let sep_y = area.y.saturating_add(CARD_HEIGHT);
     if sep_y + 2 >= area.y.saturating_add(area.height) {
@@ -1313,12 +1352,34 @@ mod tests {
 
         let screen = render_to_string(&mut state, 120, 32);
         assert!(
-            screen.contains("检查工具路由配置…"),
+            screen.contains("检查工具路由配…") || screen.contains("检查工具路由配置…"),
             "窄卡超宽描述应以省略号收尾，实际屏幕:\n{screen}"
         );
         assert!(
             !screen.contains("投影实现"),
             "超宽描述不得越界，实际屏幕:\n{screen}"
+        );
+    }
+
+    #[test]
+    fn native_graphics_records_placements_in_studio_and_clears_in_stream() {
+        let mut state = TuiState::default();
+        state.studio.mode = ViewMode::Studio;
+        state.studio.native_graphics = crate::tui::studio::NativeGraphicsProtocol::Kitty;
+        let _ = render_to_string(&mut state, 120, 32);
+        assert!(
+            !state.studio.pending_native_avatars.is_empty(),
+            "启用 Kitty 协议时应收集主理原生头像放置"
+        );
+        assert_eq!(state.studio.pending_native_avatars[0].rect.width, 6);
+        assert_eq!(state.studio.pending_native_avatars[0].rect.height, 3);
+
+        // 切回消息流模式后必须清空 pending 队列，触发后置钩子清理屏幕残留
+        state.studio.toggle_mode();
+        let _ = render_to_string(&mut state, 120, 32);
+        assert!(
+            state.studio.pending_native_avatars.is_empty(),
+            "切出工坊模式后待提交原生头像队列必须为空"
         );
     }
 }
