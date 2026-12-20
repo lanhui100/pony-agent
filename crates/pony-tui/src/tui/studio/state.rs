@@ -50,10 +50,16 @@ pub enum AgentRoleKind {
 impl AgentRoleKind {
     #[must_use]
     pub const fn badge_label(self) -> &'static str {
+        self.badge_label_for(crate::tui::i18n::Locale::ZhCn)
+    }
+
+    #[must_use]
+    pub const fn badge_label_for(self, locale: crate::tui::i18n::Locale) -> &'static str {
+        let roles = crate::tui::i18n::ui_strings(locale).roles;
         match self {
-            Self::Lead => "主理",
-            Self::Teammate => "搭档",
-            Self::Subagent => "外援",
+            Self::Lead => roles.lead,
+            Self::Teammate => roles.teammate,
+            Self::Subagent => roles.subagent,
         }
     }
 }

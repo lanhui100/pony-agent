@@ -215,7 +215,9 @@ fn resolve_teammate_target(raw_target: &str, state: &TuiState) -> Option<String>
         .find(|e| {
             !e.target.eq_ignore_ascii_case("lead")
                 && (e.target.eq_ignore_ascii_case(raw_target)
-                    || e.name.eq_ignore_ascii_case(raw_target))
+                    || e.name.eq_ignore_ascii_case(raw_target)
+                    || crate::tui::studio::model::localized_teammate_display_name(e)
+                        .eq_ignore_ascii_case(raw_target))
         })
         .map(|e| e.target.clone())
 }
@@ -670,6 +672,29 @@ mod tests {
                 .status_notice
                 .as_ref()
                 .is_some_and(|(msg, _)| msg.contains("@frontend"))
+        );
+    }
+
+    #[test]
+    fn localized_chinese_teammate_name_matches_mention_picker_and_dispatch() {
+        let mut state = TuiState::default();
+        state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+            target: "frontend".into(),
+            name: "frontend".into(),
+            role: "ui".into(),
+            status: "idle".into(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("sess-fe".into()),
+            model: None,
+            started_at_ms: None,
+            finished_at_ms: None,
+            last_error: None,
+        }]));
+        assert_eq!(matching_mention_targets(&state, "前"), vec!["frontend"]);
+        assert_eq!(
+            parse_teammate_mention_command("@前端 修一下配色", &state),
+            Some(("frontend".to_string(), "修一下配色".to_string()))
         );
     }
 

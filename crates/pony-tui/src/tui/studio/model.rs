@@ -6,6 +6,7 @@ use crate::tui::protocol::{AgentRosterEntry, GoalPhase, SubagentViewRow, TuiTask
 use crate::tui::render::metrics::{
     RunningStatusFields, elapsed_label, running_agent_summary, turn_lifecycle,
 };
+use crate::tui::i18n::{Locale, localize_agent_name, ui_strings};
 use crate::tui::studio::avatar::{AvatarSpriteKind, AvatarTone, sprite_for_agent, tone_for_agent};
 use crate::tui::studio::state::{AgentRoleKind, AgentVisualState};
 use crate::tui::{
@@ -228,7 +229,7 @@ pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
 
     StudioAgentCard {
         key: "lead".to_string(),
-        display_name: "Lead".to_string(),
+        display_name: localize_agent_name(Locale::default(), "Lead", ui_strings(Locale::default()).roles.lead, true),
         elapsed,
         mention_target: None,
         session_id: Some(state.session_id.clone()),
@@ -383,11 +384,7 @@ fn project_teammate_card(
     };
 
     let key = format!("teammate:{}", entry.target);
-    let display_name = if entry.name.trim().is_empty() {
-        entry.target.clone()
-    } else {
-        entry.name.clone()
-    };
+    let display_name = localized_teammate_display_name(entry);
 
     StudioAgentCard {
         sprite: sprite_for_agent(AgentRoleKind::Teammate, &key),
@@ -457,7 +454,7 @@ fn project_subagent_card(
     };
 
     let key = format!("subagent:{}", row.session_id);
-    let display_name = row
+    let raw_name = row
         .description
         .split_whitespace()
         .next()
@@ -469,6 +466,12 @@ fn project_subagent_card(
             },
             str::to_string,
         );
+    let display_name = localize_agent_name(
+        Locale::default(),
+        &raw_name,
+        ui_strings(Locale::default()).roles.subagent,
+        false,
+    );
 
     Some(StudioAgentCard {
         sprite: sprite_for_agent(AgentRoleKind::Subagent, &key),
@@ -547,7 +550,23 @@ pub fn extract_turn_only_messages(messages: &[ChatMessage]) -> Vec<TurnMessageIt
         .collect()
 }
 
-/// 收集可 `@搭档` 插队补全的常驻搭档 target 列表（按输入前缀过滤）。
+/// 计算常驻搭档的本地化展示名（保留内部 `target` 不变，仅用于卡片展示与 `@` 匹配）。
+#[must_use]
+pub fn localized_teammate_display_name(entry: &AgentRosterEntry) -> String {
+    let raw_name = if entry.name.trim().is_empty() {
+        entry.target.as_str()
+    } else {
+        entry.name.as_str()
+    };
+    localize_agent_name(
+        Locale::default(),
+        raw_name,
+        ui_strings(Locale::default()).roles.teammate,
+        false,
+    )
+}
+
+/// 收集可 `@搭档` 插队补全的常驻搭档 target 列表（同时支持 target、原名与本地化中文名前缀匹配）。
 #[must_use]
 pub fn matching_mention_targets(state: &TuiState, query: &str) -> Vec<String> {
     let q = query.trim().to_ascii_lowercase();
@@ -562,6 +581,9 @@ pub fn matching_mention_targets(state: &TuiState, query: &str) -> Vec<String> {
             q.is_empty()
                 || e.target.to_ascii_lowercase().starts_with(&q)
                 || e.name.to_ascii_lowercase().starts_with(&q)
+                || localized_teammate_display_name(e)
+                    .to_ascii_lowercase()
+                    .starts_with(&q)
         })
         .map(|e| e.target.clone())
         .collect()
@@ -783,7 +805,7 @@ mod tests {
 
         let cards = project_right_cards(&state, 13_000);
         let names: Vec<&str> = cards.iter().map(|c| c.display_name.as_str()).collect();
-        assert_eq!(names, vec!["tester", "cargo-test", "reviewer", "docs"]);
+        assert_eq!(names, vec!["测试", "cargo-test", "审查员", "文档"]);
         assert_eq!(cards[0].state, AgentVisualState::Busy);
         assert_eq!(cards[1].state, AgentVisualState::Busy);
         assert_eq!(cards[2].state, AgentVisualState::Error);
@@ -964,7 +986,7 @@ mod tests {
         let cards = project_right_cards(&state, 13_000);
         let frontend = cards
             .iter()
-            .find(|card| card.display_name == "frontend")
+            .find(|card| card.display_name == "前端")
             .expect("frontend card");
         assert_eq!(frontend.state, AgentVisualState::Busy);
         assert_eq!(frontend.summary, "查看卡片渲染");
@@ -994,7 +1016,7 @@ mod tests {
         let summary = |state: &TuiState| {
             project_right_cards(state, 2_000)
                 .into_iter()
-                .find(|card| card.display_name == "frontend")
+                .find(|card| card.display_name == "前端")
                 .map(|card| card.summary)
                 .expect("frontend card")
         };
@@ -1039,7 +1061,7 @@ mod tests {
         );
         let suspended = project_right_cards(&state, 2_000)
             .into_iter()
-            .find(|card| card.display_name == "frontend")
+            .find(|card| card.display_name == "前端")
             .expect("frontend card");
         assert_eq!(suspended.state, AgentVisualState::NeedsYou);
 
@@ -1053,7 +1075,7 @@ mod tests {
         assert!(view.apply_background_event(&UiEvent::StreamCompleted));
         let card = project_right_cards(&state, 2_000)
             .into_iter()
-            .find(|card| card.display_name == "frontend")
+            .find(|card| card.display_name == "前端")
             .expect("frontend card");
         assert!(!card.summary.contains("查看卡片渲染"));
     }

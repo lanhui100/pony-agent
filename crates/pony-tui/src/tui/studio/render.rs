@@ -229,7 +229,7 @@ fn render_left_column(
             .mention_picker
             .as_ref()
             .map_or(0, |p| p.selected);
-        render_mention_picker(f, picker_rect, &mention_candidates, sel);
+        render_mention_picker(f, picker_rect, state, &mention_candidates, sel);
     }
 
     let composer_rect = Rect {
@@ -501,7 +501,12 @@ pub fn render_agent_card(
         Style::default().fg(theme::INK).bg(bg)
     };
     let elapsed_style = Style::default().fg(theme::MUTED).bg(bg);
-    let badge = format!(" {} ", card.role.badge_label());
+    let show_badge = card.display_name.trim() != card.role.badge_label();
+    let badge = if show_badge {
+        format!(" {} ", card.role.badge_label())
+    } else {
+        String::new()
+    };
     let badge_w = str_width(&badge);
     let elapsed_str = card
         .elapsed
@@ -509,7 +514,7 @@ pub fn render_agent_card(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let header_line = if text_w >= badge_w + 3 {
+    let header_line = if show_badge && text_w >= badge_w + 3 {
         let left_budget = text_w.saturating_sub(badge_w + 1);
         let mut left_spans: Vec<Span<'static>> = Vec::new();
         let left_used = if let Some(el) = elapsed_str {
@@ -540,6 +545,21 @@ pub fn render_agent_card(
             Style::default().fg(theme::MUTED).bg(theme::STUDIO_BADGE_BG),
         ));
         Line::from(left_spans)
+    } else if let Some(el) = elapsed_str {
+        let el_tag = format!(" {el}");
+        let el_w = str_width(&el_tag);
+        if text_w > el_w + 2 {
+            let name = truncate_width(&card.display_name, text_w - el_w);
+            Line::from(vec![
+                Span::styled(name, name_style),
+                Span::styled(el_tag, elapsed_style),
+            ])
+        } else {
+            Line::from(Span::styled(
+                truncate_width(&card.display_name, text_w),
+                name_style,
+            ))
+        }
     } else {
         Line::from(Span::styled(
             truncate_width(&card.display_name, text_w),
@@ -840,7 +860,13 @@ fn render_turn_stream(
     )
 }
 
-fn render_mention_picker(f: &mut Frame<'_>, area: Rect, targets: &[String], selected: usize) {
+fn render_mention_picker(
+    f: &mut Frame<'_>,
+    area: Rect,
+    state: &TuiState,
+    targets: &[String],
+    selected: usize,
+) {
     fill_rect(f, area, theme::SURFACE);
     let max_items = usize::from(area.height.saturating_sub(1)).min(4);
     let w = usize::from(area.width).saturating_sub(2).max(4);
@@ -858,10 +884,17 @@ fn render_mention_picker(f: &mut Frame<'_>, area: Rect, targets: &[String], sele
         } else {
             Style::default().fg(theme::MUTED).bg(theme::SURFACE)
         };
-        lines.push(Line::from(Span::styled(
-            truncate_width(&format!(" @{target}"), w),
-            style,
-        )));
+        let label = state
+            .agent_roster_state
+            .as_ref()
+            .and_then(|r| r.entries.iter().find(|e| e.target == *target))
+            .map(crate::tui::studio::model::localized_teammate_display_name)
+            .filter(|loc| !loc.eq_ignore_ascii_case(target))
+            .map_or_else(
+                || format!(" @{target}"),
+                |loc| format!(" @{target} · {loc}"),
+            );
+        lines.push(Line::from(Span::styled(truncate_width(&label, w), style)));
     }
     f.render_widget(Paragraph::new(lines), area);
 }
