@@ -746,16 +746,38 @@ where
     B: ratatui::backend::Backend + io::Write,
     F: FnOnce(&mut ratatui::Frame<'_>),
 {
+    let mut unit = ();
+    draw_synchronized_with_post(terminal, &mut unit, |frame, ()| f(frame), |_, ()| Ok(()))
+}
+
+/// 与 [`draw_synchronized`] 相同，但允许在 `EndSynchronizedUpdate` 之前向同一后端写入后置图形序列（如 Kitty / iTerm2 像素覆盖层）。
+pub fn draw_synchronized_with_post<B, S, F, P>(
+    terminal: &mut Terminal<B>,
+    state: &mut S,
+    f: F,
+    post_draw: P,
+) -> io::Result<()>
+where
+    B: ratatui::backend::Backend + io::Write,
+    F: FnOnce(&mut ratatui::Frame<'_>, &mut S),
+    P: FnOnce(&mut B, &mut S) -> io::Result<()>,
+{
     crossterm::queue!(
         terminal.backend_mut(),
         crossterm::terminal::BeginSynchronizedUpdate
     )?;
-    let draw_result = terminal.draw(f).map(|_| ());
+    let draw_result = terminal.draw(|frame| f(frame, state)).map(|_| ());
+    let post_result = if draw_result.is_ok() {
+        post_draw(terminal.backend_mut(), state)
+    } else {
+        Ok(())
+    };
     let end_result = crossterm::execute!(
         terminal.backend_mut(),
         crossterm::terminal::EndSynchronizedUpdate
     );
     draw_result?;
+    post_result?;
     end_result?;
     Ok(())
 }

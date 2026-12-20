@@ -17,7 +17,7 @@ use crate::tui::{
     MessageRole, ProviderRegistryStore, QUEUE_DISPATCH_LATCH_MS, QueueFeedbackChannel,
     QueueFeedbackKind, QueueImmediateAction, QueuedUserMessage, SHUTDOWN_REQUESTED,
     STOP_SEQUENCE_MS, StopReason, StopSequenceState, SteerTurnCommand, StopTurnCommand, SubSessionShortcut,
-    TurnLoopInFlightRegistry, TuiState, TuiTerminal, UiEvent, draw_synchronized, apply_archive_plan, apply_queue_feedback,
+    TurnLoopInFlightRegistry, TuiState, TuiTerminal, UiEvent, apply_archive_plan, apply_queue_feedback,
     apply_terminal_reentry, archive_command_arg, mode_command_arg, classify_input_poll, composer_buffer_for_dispatch,
     composer_control_action, composer_enter_action, composer_history_recall,
     composer_vertical_navigation, ctrl_c_action, drain_next_queued, encode_osc52_copy,
@@ -377,7 +377,7 @@ pub(crate) fn tui_event_loop(
         stop_sequence_generation,
         stop_sequence_turn_id,
     };
-    let loop_started_at = std::time::Instant::now();
+    init_studio_native_graphics(&mut ctx); let loop_started_at = std::time::Instant::now();
     'main_loop: loop {
         // T2c：SIGINT/SIGTERM 置位后优雅退出主循环，走统一的终端恢复路径。
         if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
@@ -393,7 +393,7 @@ pub(crate) fn tui_event_loop(
             {
                 eprintln!("[pony-tui] 终端重入重建失败（继续尝试重绘）：{error}");
             }
-            ctx.state.invalidate_render_cache();
+            ctx.state.invalidate_render_cache(); ctx.state.studio.last_native_avatars.clear();
             ctx.mark_immediate();
         }
         // 流式态 160ms 驱动动效；运行期静默段 / 问答等待期用 450ms 低频呼吸（不闪、不抢注意力）。
@@ -435,9 +435,7 @@ pub(crate) fn tui_event_loop(
         }
         // 状态行有被 min-dwell 压制的候选 ⇒ 到点必须重绘：否则只能等下一次 spinner tick，
         // 切换最多迟 160ms（工具态可见时长的下界会被刷新精度吃掉）。
-        if ctx.state
-            .status_dwell
-            .next_wake_ms()
+        if next_tui_dwell_wake_ms(&ctx)
             .is_some_and(|wake| now_ms() >= wake)
         {
             ctx.mark_immediate();
@@ -465,7 +463,7 @@ pub(crate) fn tui_event_loop(
         let mut deferred_draw_wait: Option<Duration> = None;
         match decide_draw(ctx.effective_urgency(), last_draw_instant.elapsed(), STREAMING_FRAME_INTERVAL) {
             DrawDecision::DrawNow => {
-                draw_synchronized(ctx.terminal, |f| ui(f, &mut ctx.state))?;
+                draw_frame_with_studio_avatars(&mut ctx)?;
                 last_draw_instant = std::time::Instant::now();
                 ctx.clear_dirty();
             }
@@ -510,7 +508,7 @@ pub(crate) fn tui_event_loop(
         }
 
         // 状态行驻留到点唤醒：与 goal 相位共用 `cap_poll_ms`（取最小，互不吞掉）。
-        if let Some(wake) = ctx.state.status_dwell.next_wake_ms() {
+        if let Some(wake) = next_tui_dwell_wake_ms(&ctx) {
             let remaining = wake.saturating_sub(now_ms()).saturating_add(1);
             cap_poll_ms = Some(cap_poll_ms.map_or(remaining, |cap| cap.min(remaining)));
         }
@@ -1460,6 +1458,8 @@ pub(crate) fn tui_event_loop(
         }
     }
 
+    clear_studio_avatars_on_exit(&mut ctx);
+
     // wave-tui-session-resilience C7/C8：退出先取消所有会话的在飞 turn、有界等待收敛，
     // 再交还终端。NFR external_call_timeout_ms ≤ 3000，绝不留下持有 tty 的活线程。
     let inflight_turn_ids =
@@ -1525,6 +1525,53 @@ enum IdleSettlementBlocker {
     Blocked,
 }
 
+
+fn init_studio_native_graphics(ctx: &mut EventLoopCtx<'_>) {
+    ctx.state.studio.native_graphics = crate::tui::studio::NativeGraphicsProtocol::detect_from_env();
+}
+
+fn draw_frame_with_studio_avatars(ctx: &mut EventLoopCtx<'_>) -> std::io::Result<()> {
+    crate::tui::terminal::draw_synchronized_with_post(
+        ctx.terminal,
+        &mut ctx.state,
+        ui,
+        |backend, state| {
+            let _ = crate::tui::studio::flush_native_avatars(
+                backend,
+                state.studio.native_graphics,
+                &state.studio.pending_native_avatars,
+                &mut state.studio.last_native_avatars,
+            )?;
+            Ok(())
+        },
+    )
+}
+
+fn clear_studio_avatars_on_exit(ctx: &mut EventLoopCtx<'_>) {
+    let _ = crate::tui::studio::clear_native_avatars(
+        ctx.terminal.backend_mut(),
+        ctx.state.studio.native_graphics,
+        &mut ctx.state.studio.last_native_avatars,
+    );
+}
+
+fn next_tui_dwell_wake_ms(ctx: &EventLoopCtx<'_>) -> Option<u64> {
+    let stream_wake = ctx.state.status_dwell.next_wake_ms();
+    let size = ctx.terminal.size().unwrap_or_default();
+    let studio_wake = if crate::tui::studio::interaction::is_studio_active(
+        &ctx.state,
+        size.width,
+        size.height,
+    ) {
+        ctx.state.studio.next_detail_dwell_wake_ms()
+    } else {
+        None
+    };
+    match (stream_wake, studio_wake) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
 
 fn tick_studio_avatar_in_loop(ctx: &mut EventLoopCtx<'_>, loop_started_at: std::time::Instant) -> bool {
     let size = ctx.terminal.size().unwrap_or_default();

@@ -3,14 +3,14 @@
 use std::collections::HashMap;
 
 use crate::tui::protocol::{AgentRosterEntry, GoalPhase, SubagentViewRow, TuiTask, TuiTaskStatus};
-use crate::tui::render::metrics::{
-    RunningStatusFields, elapsed_label, running_agent_summary, turn_lifecycle,
-};
+use crate::tui::i18n::{Locale, localize_agent_name, localize_lead_name, ui_strings};
+use crate::tui::render::metrics::{RunningStatusFields, elapsed_label, turn_lifecycle};
+use crate::tui::status_dwell::{StatusCandidate, StatusTone, ToolActivity, followup_phase_text};
 use crate::tui::studio::avatar::{AvatarSpriteKind, AvatarTone, sprite_for_agent, tone_for_agent};
 use crate::tui::studio::state::{AgentRoleKind, AgentVisualState};
 use crate::tui::{
     ChatMessage, InteractionMode, MessageRole, RuntimeMode, SessionLiveView, TuiState,
-    TurnLifecycle, format_elapsed_seconds,
+    TurnLifecycle, clean_tool_name_display, format_elapsed_seconds,
 };
 
 /// 左栏顶部任务进度条数据：仅当会话存在至少 1 条任务（团队任务或会话待办）时构造，展示 `任务 x/y`（不展示百分比）。
@@ -54,6 +54,45 @@ pub struct StudioGoalTasksView {
     pub session_todos: Vec<TuiTask>,
 }
 
+/// 智能体卡片首行实时运行阶段（与第二行工具调用/错误详情严格解耦）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AgentLivePhase {
+    NeedsYou,
+    Thinking,
+    WaitingResponse,
+    Generating,
+    ExecutingTool,
+    Preparing,
+    Stopping,
+    Error,
+    Interrupted,
+    Idle,
+}
+
+impl AgentLivePhase {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        self.label_for(Locale::ZhCn)
+    }
+
+    #[must_use]
+    pub const fn label_for(self, locale: Locale) -> &'static str {
+        let s = ui_strings(locale).agent_state;
+        match self {
+            Self::NeedsYou => s.needs_you,
+            Self::Thinking => s.thinking,
+            Self::WaitingResponse => s.waiting_response,
+            Self::Generating => s.generating,
+            Self::ExecutingTool => s.running,
+            Self::Preparing => s.preparing,
+            Self::Stopping => s.stopping,
+            Self::Error => s.error,
+            Self::Interrupted => s.interrupted,
+            Self::Idle => s.idle,
+        }
+    }
+}
+
 /// 统一的智能体卡片视图模型（主理 / 搭档 / 外援完全同构）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StudioAgentCard {
@@ -61,7 +100,7 @@ pub struct StudioAgentCard {
     pub key: String,
     /// 展示名（卡片第一行左侧主标题）。
     pub display_name: String,
-    /// 运行耗时（卡片第一行名字旁，空闲时为 `None`）。
+    /// 运行耗时（卡片第一行状态旁，空闲时为 `None`）。
     pub elapsed: Option<String>,
     /// 若为常驻搭档，保存可用于 `@搭档` 插队投递的 target 名；主理与外援为 `None`。
     pub mention_target: Option<String>,
@@ -69,8 +108,10 @@ pub struct StudioAgentCard {
     pub session_id: Option<String>,
     pub role: AgentRoleKind,
     pub state: AgentVisualState,
-    /// 卡片第二行：面向用户的实时状态摘要（思考中 / 生成中 / 工具 description 摘要等）。
-    pub summary: String,
+    /// 卡片首行：实时运行阶段（思考中 / 等待响应 / 生成中 / 执行中 / 异常 / 空闲等）。
+    pub phase: AgentLivePhase,
+    /// 卡片第二行候选：工具调用 `description` 摘要或错误信息（交由每卡 `StatusDwell` 防闪烁驻留）。
+    pub detail: StatusCandidate,
     pub sprite: AvatarSpriteKind,
     pub tone: AvatarTone,
 }
@@ -80,6 +121,8 @@ pub struct StudioAgentCard {
 pub enum TurnMessageKind {
     User,
     Agent,
+    /// 子智能体/搭档完成、失败或待确认后向主理汇报的系统提示条目。
+    SubagentReport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,7 +221,137 @@ pub fn project_task_progress(state: &TuiState) -> Option<StudioTaskProgress> {
     Some(StudioTaskProgress { title, done, total })
 }
 
-/// 提取主理运行态的面向用户状态摘要（与消息流 `hide_process = true` 口径同源）。
+fn empty_detail() -> StatusCandidate {
+    StatusCandidate::normal("", StatusTone::Faint)
+}
+
+/// 终态（空闲 / 已中断 / 常规收口）立刻清空第二行，避免残留上一轮工具旋转图标。
+fn clear_detail_immediately() -> StatusCandidate {
+    StatusCandidate::immediate("", StatusTone::Faint)
+}
+
+fn clean_raw_tool_label(raw: &str) -> Option<String> {
+    if let Some((title, detail)) = raw.split_once(" · ") {
+        let detail = detail.trim();
+        if detail.is_empty() || crate::tui::status_dwell::is_placeholder_tool_description(detail) {
+            let title = title.trim();
+            return (!title.is_empty()).then(|| title.to_string());
+        }
+        return Some(detail.to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || crate::tui::status_dwell::is_placeholder_tool_description(trimmed) {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn running_tool_detail(tool_activity: &ToolActivity, fallback_tool_name: &str) -> String {
+    if let Some(desc) = tool_activity.running_description() {
+        return desc.to_string();
+    }
+    if let Some(clean) = tool_activity.running().and_then(clean_raw_tool_label) {
+        return clean;
+    }
+    let clean = clean_tool_name_display(fallback_tool_name);
+    if clean.is_empty() {
+        "工具调用".to_string()
+    } else {
+        clean
+    }
+}
+
+fn last_tool_detail(tool_activity: &ToolActivity) -> Option<String> {
+    if let Some(desc) = tool_activity.last_description() {
+        return Some(desc.to_string());
+    }
+    tool_activity.last().and_then(clean_raw_tool_label)
+}
+
+/// 将运行时字段与工具活动拆分为：首行实时阶段 `AgentLivePhase` + 第二行单行候选 `StatusCandidate`。
+fn project_running_phase_and_detail(
+    fields: &RunningStatusFields<'_>,
+    tool_activity: &ToolActivity,
+) -> (AgentLivePhase, StatusCandidate) {
+    if fields.stopping_turn_id.is_some() {
+        let trimmed = fields.status_text.trim();
+        let detail = if trimmed.contains("等待安全收口") {
+            StatusCandidate::immediate(trimmed, StatusTone::Warn)
+        } else {
+            clear_detail_immediately()
+        };
+        return (AgentLivePhase::Stopping, detail);
+    }
+    if let Some((attempt, max_attempts)) = fields.provider_retry {
+        return (
+            AgentLivePhase::WaitingResponse,
+            StatusCandidate::normal(
+                format!("正在重试（{attempt}/{max_attempts}）…"),
+                StatusTone::Warn,
+            ),
+        );
+    }
+    if let Some(phase) = fields.provider_phase {
+        return (
+            AgentLivePhase::WaitingResponse,
+            StatusCandidate::normal(followup_phase_text(phase), StatusTone::Warn),
+        );
+    }
+    if fields.upstream_idle.awaiting_first_byte() {
+        let detail = last_tool_detail(tool_activity)
+            .map_or_else(empty_detail, |d| StatusCandidate::normal(d, StatusTone::Success));
+        return (AgentLivePhase::WaitingResponse, detail);
+    }
+    match fields.runtime_mode {
+        RuntimeMode::ExecutingTool(name) => (
+            AgentLivePhase::ExecutingTool,
+            StatusCandidate::normal(running_tool_detail(tool_activity, name.as_str()), StatusTone::Muted),
+        ),
+        RuntimeMode::Thinking => {
+            let detail = last_tool_detail(tool_activity)
+                .map_or_else(empty_detail, |d| StatusCandidate::normal(d, StatusTone::Success));
+            (AgentLivePhase::Thinking, detail)
+        }
+        RuntimeMode::Responding => {
+            let detail = last_tool_detail(tool_activity)
+                .map_or_else(empty_detail, |d| StatusCandidate::normal(d, StatusTone::Success));
+            (AgentLivePhase::Generating, detail)
+        }
+        RuntimeMode::Connecting => (AgentLivePhase::WaitingResponse, empty_detail()),
+        RuntimeMode::WaitingApproval => (
+            AgentLivePhase::NeedsYou,
+            StatusCandidate::immediate("等待确认", StatusTone::Warn),
+        ),
+        RuntimeMode::Failed(msg) => {
+            let err = if msg.trim().is_empty() {
+                "执行异常"
+            } else {
+                msg.trim()
+            };
+            (
+                AgentLivePhase::Error,
+                StatusCandidate::immediate(err, StatusTone::Danger),
+            )
+        }
+        RuntimeMode::Ready | RuntimeMode::Completed => {
+            if let Some(desc) = tool_activity.running_description() {
+                (
+                    AgentLivePhase::ExecutingTool,
+                    StatusCandidate::normal(desc, StatusTone::Muted),
+                )
+            } else if let Some(last) = last_tool_detail(tool_activity) {
+                (
+                    AgentLivePhase::WaitingResponse,
+                    StatusCandidate::normal(last, StatusTone::Success),
+                )
+            } else {
+                (AgentLivePhase::WaitingResponse, empty_detail())
+            }
+        }
+    }
+}
+
 /// 投影左栏固定锚定的主理（Lead）卡片（状态与消息流唯一生命周期真源对齐）。
 #[must_use]
 pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
@@ -198,22 +371,31 @@ pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
     };
     let is_error = !needs_you && !busy && failed_msg.is_some();
 
-    let (visual_state, summary) = if needs_you {
-        (AgentVisualState::NeedsYou, "待拍板 · 等待你的确认".to_string())
-    } else if state.stopping_turn_id.is_some() {
-        (AgentVisualState::Busy, "正在收口本轮…".to_string())
-    } else if busy {
+    let (visual_state, phase, detail) = if needs_you {
+        (
+            AgentVisualState::NeedsYou,
+            AgentLivePhase::NeedsYou,
+            StatusCandidate::immediate("等待你的确认", StatusTone::Warn),
+        )
+    } else if busy || state.stopping_turn_id.is_some() {
         let fields = RunningStatusFields::from_state(state);
-        let summary = running_agent_summary(&fields, &state.tool_activity)
-            .unwrap_or_else(|| "编排中…".to_string());
-        (AgentVisualState::Busy, summary)
+        let (phase, detail) = project_running_phase_and_detail(&fields, &state.tool_activity);
+        (AgentVisualState::Busy, phase, detail)
     } else if is_error {
         let err = failed_msg
             .filter(|s| !s.is_empty())
             .unwrap_or("执行异常");
-        (AgentVisualState::Error, err.to_string())
+        (
+            AgentVisualState::Error,
+            AgentLivePhase::Error,
+            StatusCandidate::immediate(err, StatusTone::Danger),
+        )
     } else {
-        (AgentVisualState::Idle, "空闲".to_string())
+        (
+            AgentVisualState::Idle,
+            AgentLivePhase::Idle,
+            clear_detail_immediately(),
+        )
     };
 
     let elapsed = if matches!(
@@ -228,13 +410,14 @@ pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
 
     StudioAgentCard {
         key: "lead".to_string(),
-        display_name: "Lead".to_string(),
+        display_name: localize_lead_name(Locale::default()),
         elapsed,
         mention_target: None,
         session_id: Some(state.session_id.clone()),
         role: AgentRoleKind::Lead,
         state: visual_state,
-        summary,
+        phase,
+        detail,
         sprite: sprite_for_agent(AgentRoleKind::Lead, "lead"),
         tone: tone_for_agent(AgentRoleKind::Lead, "lead"),
     }
@@ -253,21 +436,22 @@ fn live_view_elapsed(live: &SessionLiveView) -> Option<String> {
     })
 }
 
-fn waiting_approval_summary(description: &str) -> String {
+fn waiting_approval_detail(description: &str) -> StatusCandidate {
     let description = description.trim();
-    if description.is_empty() {
-        "待拍板 · 等待确认".to_string()
+    let text = if description.is_empty() {
+        "等待确认"
     } else {
-        format!("待拍板 · {description}")
-    }
+        description
+    };
+    StatusCandidate::immediate(text, StatusTone::Warn)
 }
 
-/// 从对应会话的后台实时视图取运行过程摘要（思考中 / 工具 description / 生成中）；
+/// 从对应会话的后台实时视图取运行阶段与工具详情；
 /// 轮次已收口、无缓存或处于失败终态 ⇒ `None`，防止陈旧摘要污染卡片。
-fn live_running_summary(
+fn live_running_phase_and_detail(
     live_views: &HashMap<String, SessionLiveView>,
     session_id: Option<&str>,
-) -> Option<String> {
+) -> Option<(AgentLivePhase, StatusCandidate)> {
     let view = session_id.and_then(|sid| live_views.get(sid))?;
     if view.lifecycle == crate::tui::BackgroundTurnLifecycle::Settled {
         return None;
@@ -276,7 +460,10 @@ fn live_running_summary(
         return None;
     }
     let fields = RunningStatusFields::from_live_view(view);
-    running_agent_summary(&fields, &view.tool_activity)
+    if !fields.is_running() {
+        return None;
+    }
+    Some(project_running_phase_and_detail(&fields, &view.tool_activity))
 }
 
 fn live_view_waiting_approval(
@@ -312,10 +499,10 @@ fn project_teammate_card(
             status_lower.as_str(),
             "waiting_user" | "needs_you" | "waiting_approval" | "approval"
         );
-    let live_summary = if roster_terminal {
+    let live_running = if roster_terminal {
         None
     } else {
-        live_running_summary(live_views, entry.session_id.as_deref())
+        live_running_phase_and_detail(live_views, entry.session_id.as_deref())
     };
     let live_failed = if roster_completed {
         None
@@ -330,24 +517,28 @@ fn project_teammate_card(
         && (entry.driving
             || status.eq_ignore_ascii_case("running")
             || status.eq_ignore_ascii_case("provisioning")
-            || live_summary.is_some());
+            || live_running.is_some());
     let is_error = !needs_you
         && !is_busy
         && !roster_completed
         && !roster_interrupted
         && (live_failed.is_some() || roster_failed || entry.last_error.is_some());
 
-    let (visual_state, summary) = if needs_you {
-        (AgentVisualState::NeedsYou, "待拍板 · 等待确认".to_string())
+    let (visual_state, phase, detail) = if needs_you {
+        (
+            AgentVisualState::NeedsYou,
+            AgentLivePhase::NeedsYou,
+            StatusCandidate::immediate("等待确认", StatusTone::Warn),
+        )
     } else if is_busy {
-        let text = live_summary.unwrap_or_else(|| {
+        let (phase, detail) = live_running.unwrap_or_else(|| {
             if status.eq_ignore_ascii_case("provisioning") {
-                "准备中…".to_string()
+                (AgentLivePhase::Preparing, empty_detail())
             } else {
-                "运行中".to_string()
+                (AgentLivePhase::ExecutingTool, empty_detail())
             }
         });
-        (AgentVisualState::Busy, text)
+        (AgentVisualState::Busy, phase, detail)
     } else if is_error {
         let err = live_failed
             .filter(|s| !s.is_empty())
@@ -358,16 +549,24 @@ fn project_teammate_card(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             })
-            .unwrap_or(if roster_interrupted {
-                "已中断"
-            } else {
-                "执行异常 · 待重派"
-            });
-        (AgentVisualState::Error, err.to_string())
+            .unwrap_or("执行异常 · 待重派");
+        (
+            AgentVisualState::Error,
+            AgentLivePhase::Error,
+            StatusCandidate::immediate(err, StatusTone::Danger),
+        )
     } else if roster_interrupted {
-        (AgentVisualState::Idle, "已中断".to_string())
+        (
+            AgentVisualState::Idle,
+            AgentLivePhase::Interrupted,
+            clear_detail_immediately(),
+        )
     } else {
-        (AgentVisualState::Idle, "空闲".to_string())
+        (
+            AgentVisualState::Idle,
+            AgentLivePhase::Idle,
+            clear_detail_immediately(),
+        )
     };
 
     let elapsed = if matches!(
@@ -383,11 +582,7 @@ fn project_teammate_card(
     };
 
     let key = format!("teammate:{}", entry.target);
-    let display_name = if entry.name.trim().is_empty() {
-        entry.target.clone()
-    } else {
-        entry.name.clone()
-    };
+    let display_name = localized_teammate_display_name(entry);
 
     StudioAgentCard {
         sprite: sprite_for_agent(AgentRoleKind::Teammate, &key),
@@ -399,7 +594,8 @@ fn project_teammate_card(
         session_id: entry.session_id.clone(),
         role: AgentRoleKind::Teammate,
         state: visual_state,
-        summary,
+        phase,
+        detail,
     }
 }
 
@@ -410,28 +606,36 @@ fn project_subagent_card(
 ) -> Option<StudioAgentCard> {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
     // 已完成的外援自动退场。
-    let (visual_state, summary) = match row.status {
+    let (visual_state, phase, detail) = match row.status {
         SubagentRunStatus::WaitingApproval => (
             AgentVisualState::NeedsYou,
-            waiting_approval_summary(&row.description),
+            AgentLivePhase::NeedsYou,
+            waiting_approval_detail(&row.description),
         ),
         SubagentRunStatus::Running => {
             let desc = row.description.trim();
             if live_view_waiting_approval(live_views, Some(row.session_id.as_str())) {
                 (
                     AgentVisualState::NeedsYou,
-                    waiting_approval_summary(&row.description),
+                    AgentLivePhase::NeedsYou,
+                    waiting_approval_detail(&row.description),
                 )
+            } else if let Some((live_phase, live_detail)) =
+                live_running_phase_and_detail(live_views, Some(row.session_id.as_str()))
+            {
+                let detail = if live_detail.text.is_empty() && !desc.is_empty() {
+                    StatusCandidate::normal(desc, StatusTone::Muted)
+                } else {
+                    live_detail
+                };
+                (AgentVisualState::Busy, live_phase, detail)
             } else {
-                let text = live_running_summary(live_views, Some(row.session_id.as_str()))
-                    .unwrap_or_else(|| {
-                        if desc.is_empty() {
-                            "运行中".to_string()
-                        } else {
-                            desc.to_string()
-                        }
-                    });
-                (AgentVisualState::Busy, text)
+                let detail = if desc.is_empty() {
+                    empty_detail()
+                } else {
+                    StatusCandidate::normal(desc, StatusTone::Muted)
+                };
+                (AgentVisualState::Busy, AgentLivePhase::ExecutingTool, detail)
             }
         }
         SubagentRunStatus::Failed => {
@@ -441,7 +645,11 @@ fn project_subagent_card(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("执行异常 · 待重派");
-            (AgentVisualState::Error, err.to_string())
+            (
+                AgentVisualState::Error,
+                AgentLivePhase::Error,
+                StatusCandidate::immediate(err, StatusTone::Danger),
+            )
         }
         SubagentRunStatus::Completed => return None,
     };
@@ -457,7 +665,7 @@ fn project_subagent_card(
     };
 
     let key = format!("subagent:{}", row.session_id);
-    let display_name = row
+    let raw_name = row
         .description
         .split_whitespace()
         .next()
@@ -469,6 +677,11 @@ fn project_subagent_card(
             },
             str::to_string,
         );
+    let display_name = localize_agent_name(
+        Locale::default(),
+        &raw_name,
+        ui_strings(Locale::default()).roles.subagent,
+    );
 
     Some(StudioAgentCard {
         sprite: sprite_for_agent(AgentRoleKind::Subagent, &key),
@@ -480,7 +693,8 @@ fn project_subagent_card(
         session_id: Some(row.session_id.clone()),
         role: AgentRoleKind::Subagent,
         state: visual_state,
-        summary,
+        phase,
+        detail,
     })
 }
 
@@ -519,9 +733,39 @@ pub fn project_right_cards(state: &TuiState, now_ms: u64) -> Vec<StudioAgentCard
     cards
 }
 
-/// 提取纯轮次消息（仅保留用户任务起点与智能体轮次回复，彻底过滤工具调用与思考过程）。
+/// 判定一条 `MessageRole::System` 是否为子智能体/搭档汇报提示条目（复用消息流统一图标契约）。
+#[must_use]
+pub fn is_subagent_report_notice(content: &str) -> bool {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    crate::tui::render::messages::split_leading_system_status_glyph(trimmed).is_some()
+        || pony_agent_core::agent::orchestration::is_settlement_notification_text(trimmed)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnFilterMode {
+    TurnOnly,
+    LeadWithReports,
+}
+
+/// 提取纯轮次消息（仅保留用户任务起点与智能体轮次回复，彻底过滤工具调用、思考过程与系统消息）。
 #[must_use]
 pub fn extract_turn_only_messages(messages: &[ChatMessage]) -> Vec<TurnMessageItem> {
+    extract_messages_with_mode(messages, TurnFilterMode::TurnOnly)
+}
+
+/// 提取主理左栏对话消息（保留用户、主理回复与子智能体/搭档汇报提示，过滤工具调用、思考与普通系统提示）。
+#[must_use]
+pub fn extract_lead_turn_messages(messages: &[ChatMessage]) -> Vec<TurnMessageItem> {
+    extract_messages_with_mode(messages, TurnFilterMode::LeadWithReports)
+}
+
+fn extract_messages_with_mode(
+    messages: &[ChatMessage],
+    mode: TurnFilterMode,
+) -> Vec<TurnMessageItem> {
     messages
         .iter()
         .filter_map(|m| {
@@ -538,6 +782,12 @@ pub fn extract_turn_only_messages(messages: &[ChatMessage]) -> Vec<TurnMessageIt
                     kind: TurnMessageKind::Agent,
                     content: trimmed.to_string(),
                 }),
+                MessageRole::System if mode == TurnFilterMode::LeadWithReports && is_subagent_report_notice(trimmed) => {
+                    Some(TurnMessageItem {
+                        kind: TurnMessageKind::SubagentReport,
+                        content: trimmed.to_string(),
+                    })
+                }
                 MessageRole::ToolCall
                 | MessageRole::ToolResult
                 | MessageRole::Thinking
@@ -547,7 +797,22 @@ pub fn extract_turn_only_messages(messages: &[ChatMessage]) -> Vec<TurnMessageIt
         .collect()
 }
 
-/// 收集可 `@搭档` 插队补全的常驻搭档 target 列表（按输入前缀过滤）。
+/// 计算常驻搭档的本地化展示名（保留内部 `target` 不变，仅用于卡片展示与 `@` 匹配）。
+#[must_use]
+pub fn localized_teammate_display_name(entry: &AgentRosterEntry) -> String {
+    let raw_name = if entry.name.trim().is_empty() {
+        entry.target.as_str()
+    } else {
+        entry.name.as_str()
+    };
+    localize_agent_name(
+        Locale::default(),
+        raw_name,
+        ui_strings(Locale::default()).roles.teammate,
+    )
+}
+
+/// 收集可 `@搭档` 插队补全的常驻搭档 target 列表（同时支持 target、原名与本地化中文名前缀匹配）。
 #[must_use]
 pub fn matching_mention_targets(state: &TuiState, query: &str) -> Vec<String> {
     let q = query.trim().to_ascii_lowercase();
@@ -562,6 +827,9 @@ pub fn matching_mention_targets(state: &TuiState, query: &str) -> Vec<String> {
             q.is_empty()
                 || e.target.to_ascii_lowercase().starts_with(&q)
                 || e.name.to_ascii_lowercase().starts_with(&q)
+                || localized_teammate_display_name(e)
+                    .to_ascii_lowercase()
+                    .starts_with(&q)
         })
         .map(|e| e.target.clone())
         .collect()
@@ -617,23 +885,28 @@ mod tests {
         state.runtime_mode = RuntimeMode::Thinking;
         let card = project_lead_card(&state);
         assert_eq!(card.state, AgentVisualState::Busy);
-        assert_eq!(card.summary, "思考中");
+        assert_eq!(card.phase, AgentLivePhase::Thinking);
+        assert_eq!(card.phase.label(), "思考中");
 
         state.runtime_mode = RuntimeMode::Responding;
         let card = project_lead_card(&state);
         assert_eq!(card.state, AgentVisualState::Busy);
-        assert_eq!(card.summary, "生成中");
+        assert_eq!(card.phase, AgentLivePhase::Generating);
+        assert_eq!(card.phase.label(), "生成中");
 
         state.runtime_mode = RuntimeMode::ExecutingTool("Read".into());
         state.tool_activity.record_call("Read · 读取头像代码");
         let card = project_lead_card(&state);
         assert_eq!(card.state, AgentVisualState::Busy);
-        assert!(card.summary.contains("读取头像代码"));
+        assert_eq!(card.phase, AgentLivePhase::ExecutingTool);
+        assert!(card.detail.text.contains("读取头像代码"));
 
         state.runtime_mode = RuntimeMode::Failed("上游超时".into());
         let card = project_lead_card(&state);
         assert_eq!(card.state, AgentVisualState::Error);
-        assert_eq!(card.summary, "上游超时");
+        assert_eq!(card.phase, AgentLivePhase::Error);
+        assert_eq!(card.detail.text, "上游超时");
+        assert_eq!(card.detail.tone, StatusTone::Danger);
     }
 
     #[test]
@@ -670,7 +943,7 @@ mod tests {
         let cards = project_right_cards(&state, 10_000);
         assert_eq!(cards.len(), 2);
         assert!(cards.iter().all(|c| c.state == AgentVisualState::Idle));
-        assert!(cards.iter().all(|c| c.summary == "空闲"));
+        assert!(cards.iter().all(|c| c.phase == AgentLivePhase::Idle && c.detail.text.is_empty()));
         assert!(cards.iter().all(|c| c.elapsed.is_none()));
     }
 
@@ -700,7 +973,8 @@ mod tests {
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].state, AgentVisualState::Busy);
         assert_eq!(cards[0].elapsed.as_deref(), Some("12秒"));
-        assert!(cards[0].summary.contains("运行前端单测"));
+        assert_eq!(cards[0].phase, AgentLivePhase::ExecutingTool);
+        assert!(cards[0].detail.text.contains("运行前端单测"));
     }
 
     #[test]
@@ -783,7 +1057,7 @@ mod tests {
 
         let cards = project_right_cards(&state, 13_000);
         let names: Vec<&str> = cards.iter().map(|c| c.display_name.as_str()).collect();
-        assert_eq!(names, vec!["tester", "cargo-test", "reviewer", "docs"]);
+        assert_eq!(names, vec!["测试", "cargo-test", "审查员", "文档"]);
         assert_eq!(cards[0].state, AgentVisualState::Busy);
         assert_eq!(cards[1].state, AgentVisualState::Busy);
         assert_eq!(cards[2].state, AgentVisualState::Error);
@@ -858,6 +1132,40 @@ mod tests {
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].kind, TurnMessageKind::User);
         assert_eq!(turns[1].kind, TurnMessageKind::Agent);
+
+        let with_reports = vec![
+            ChatMessage {
+                role: MessageRole::User,
+                content: "并行检查前后端".into(),
+                timestamp_ms: 1,
+            },
+            ChatMessage {
+                role: MessageRole::System,
+                content: "✓ 「前端」已完成，结果已交给主会话".into(),
+                timestamp_ms: 2,
+            },
+            ChatMessage {
+                role: MessageRole::System,
+                content: "✘ 「测试」执行失败：用例超时".into(),
+                timestamp_ms: 3,
+            },
+            ChatMessage {
+                role: MessageRole::System,
+                content: "普通系统提示".into(),
+                timestamp_ms: 4,
+            },
+            ChatMessage {
+                role: MessageRole::Assistant,
+                content: "已汇总各方结果。".into(),
+                timestamp_ms: 5,
+            },
+        ];
+        let lead_turns = extract_lead_turn_messages(&with_reports);
+        assert_eq!(lead_turns.len(), 4);
+        assert_eq!(lead_turns[0].kind, TurnMessageKind::User);
+        assert_eq!(lead_turns[1].kind, TurnMessageKind::SubagentReport);
+        assert_eq!(lead_turns[2].kind, TurnMessageKind::SubagentReport);
+        assert_eq!(lead_turns[3].kind, TurnMessageKind::Agent);
     }
 
     fn roster_entry(target: &str, status: &str) -> AgentRosterEntry {
@@ -884,27 +1192,30 @@ mod tests {
         state.transition_runtime_mode(RuntimeMode::Thinking);
         let card = project_lead_card(&state);
         assert_eq!(card.state, AgentVisualState::Busy);
-        assert_eq!(card.summary, "思考中");
+        assert_eq!(card.phase, AgentLivePhase::Thinking);
+        assert_eq!(card.phase.label(), "思考中");
 
         state.transition_runtime_mode(RuntimeMode::ExecutingTool("运行".into()));
         state
             .tool_activity
             .record_call("运行 · 跑一遍单元测试");
         let card = project_lead_card(&state);
-        assert_eq!(card.summary, "跑一遍单元测试", "工具期应只展示面向用户的 description");
-        assert!(!card.summary.contains("Thinking"), "实际 = {:?}", card.summary);
+        assert_eq!(card.phase, AgentLivePhase::ExecutingTool);
+        assert_eq!(card.detail.text, "跑一遍单元测试", "工具期第二行应展示面向用户的 description");
+        assert!(!card.detail.text.contains("Thinking"), "实际 = {:?}", card.detail.text);
 
         // 无 description 的兜底（含协议占位句）回落工具名状态词。
         state.transition_runtime_mode(RuntimeMode::ExecutingTool("外部工具".into()));
         state.tool_activity.record_call("外部工具 · Tool call in progress.");
         let card = project_lead_card(&state);
-        assert_eq!(card.summary, "运行中 · 外部工具");
+        assert_eq!(card.phase, AgentLivePhase::ExecutingTool);
+        assert_eq!(card.detail.text, "外部工具");
 
         state.tool_activity.record_call("运行 · 跑一遍单元测试");
         state.transition_runtime_mode(RuntimeMode::Responding);
         state.tool_activity.complete("运行 · 跑一遍单元测试");
         let card = project_lead_card(&state);
-        assert_eq!(card.summary, "生成中", "工具收口后不得回显工具计数或旧描述");
+        assert_eq!(card.phase, AgentLivePhase::Generating, "工具收口后首行应切回生成中");
     }
 
     #[test]
@@ -923,10 +1234,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing card {name}"))
         };
         assert_eq!(find("inactive_one").state, AgentVisualState::Idle);
-        assert_eq!(find("inactive_one").summary, "空闲");
+        assert_eq!(find("inactive_one").phase, AgentLivePhase::Idle);
         assert_eq!(find("active_one").state, AgentVisualState::Idle);
         assert_eq!(find("interrupted_one").state, AgentVisualState::Idle);
-        assert_eq!(find("interrupted_one").summary, "已中断");
+        assert_eq!(find("interrupted_one").phase, AgentLivePhase::Interrupted);
     }
 
     #[test]
@@ -964,10 +1275,11 @@ mod tests {
         let cards = project_right_cards(&state, 13_000);
         let frontend = cards
             .iter()
-            .find(|card| card.display_name == "frontend")
+            .find(|card| card.display_name == "前端")
             .expect("frontend card");
         assert_eq!(frontend.state, AgentVisualState::Busy);
-        assert_eq!(frontend.summary, "查看卡片渲染");
+        assert_eq!(frontend.phase, AgentLivePhase::ExecutingTool);
+        assert_eq!(frontend.detail.text, "查看卡片渲染");
         assert_eq!(frontend.elapsed.as_deref(), Some("12秒"));
 
         let subagent = cards
@@ -975,7 +1287,7 @@ mod tests {
             .find(|card| card.display_name == "修复卡片摘要")
             .expect("subagent card");
         assert_eq!(subagent.state, AgentVisualState::Busy);
-        assert_eq!(subagent.summary, "思考中");
+        assert_eq!(subagent.phase, AgentLivePhase::Thinking);
         assert_eq!(subagent.elapsed.as_deref(), Some("12秒"));
     }
 
@@ -994,68 +1306,77 @@ mod tests {
         let summary = |state: &TuiState| {
             project_right_cards(state, 2_000)
                 .into_iter()
-                .find(|card| card.display_name == "frontend")
-                .map(|card| card.summary)
+                .find(|card| card.display_name == "前端")
+                .map(|card| (card.phase, card.detail.text))
                 .expect("frontend card")
         };
 
-        assert_eq!(summary(&state), "连接中");
+        assert_eq!(summary(&state), (AgentLivePhase::WaitingResponse, String::new()));
 
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(view.apply_background_event(&UiEvent::ModelCallStarted));
-        assert_eq!(summary(&state), "等待响应中…");
+        assert_eq!(summary(&state), (AgentLivePhase::WaitingResponse, String::new()));
 
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(view.apply_background_event(&UiEvent::StreamReasoning("分析卡片".into())));
-        assert_eq!(summary(&state), "思考中");
+        assert_eq!(summary(&state), (AgentLivePhase::Thinking, String::new()));
 
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(
             view.apply_background_event(&UiEvent::StreamToolCall("读取 · 查看卡片渲染".into()))
         );
-        assert_eq!(summary(&state), "查看卡片渲染");
+        assert_eq!(
+            summary(&state),
+            (AgentLivePhase::ExecutingTool, "查看卡片渲染".to_string())
+        );
 
-        // 工具结果回来 → 生成期只显示「生成中」，撤下已收口的工具描述。
+        // 工具结果回来 → 首行切回「生成中」，二行携带刚完成的工具描述以待 dwell 自然衔接。
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(
             view.apply_background_event(&UiEvent::StreamToolResult("读取 · 查看卡片渲染".into()))
         );
-        assert_eq!(summary(&state), "生成中");
+        assert_eq!(
+            summary(&state),
+            (AgentLivePhase::Generating, "查看卡片渲染".to_string())
+        );
 
         // 再次进入工具执行后挂起（等待用户作答/审批）：不得残留工具描述或运行态。
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(
             view.apply_background_event(&UiEvent::StreamToolCall("运行 · 整理待办清单".into()))
         );
-        assert_eq!(summary(&state), "整理待办清单");
+        assert_eq!(
+            summary(&state),
+            (AgentLivePhase::ExecutingTool, "整理待办清单".to_string())
+        );
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(view.apply_background_event(&UiEvent::TurnSuspended {
             run_id: Some("req-1".into()),
         }));
         assert_eq!(
             summary(&state),
-            "待拍板 · 等待确认",
+            (AgentLivePhase::NeedsYou, "等待确认".to_string()),
             "挂起后不得残留运行态或旧描述"
         );
         let suspended = project_right_cards(&state, 2_000)
             .into_iter()
-            .find(|card| card.display_name == "frontend")
+            .find(|card| card.display_name == "前端")
             .expect("frontend card");
         assert_eq!(suspended.state, AgentVisualState::NeedsYou);
 
-        // 续轮开启后恢复连接态摘要。
+        // 续轮开启后恢复等待响应态。
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(view.apply_background_event(&UiEvent::TurnStarted));
-        assert_eq!(summary(&state), "连接中");
+        assert_eq!(summary(&state), (AgentLivePhase::WaitingResponse, String::new()));
 
         // 轮次收口 → 不再输出运行摘要（回落搭档静态摘要口径）。
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(view.apply_background_event(&UiEvent::StreamCompleted));
         let card = project_right_cards(&state, 2_000)
             .into_iter()
-            .find(|card| card.display_name == "frontend")
+            .find(|card| card.display_name == "前端")
             .expect("frontend card");
-        assert!(!card.summary.contains("查看卡片渲染"));
+        assert!(!card.detail.text.contains("查看卡片渲染"));
     }
 
     #[test]
@@ -1104,6 +1425,6 @@ mod tests {
 
         let rerun_card = cards.iter().find(|c| c.display_name == "rerun-tm").unwrap();
         assert_eq!(rerun_card.state, AgentVisualState::Busy);
-        assert_eq!(rerun_card.summary, "运行中");
+        assert_eq!(rerun_card.phase, AgentLivePhase::ExecutingTool);
     }
 }

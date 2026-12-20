@@ -411,12 +411,12 @@ pub(crate) fn runtime_mode_lifecycle(mode: &RuntimeMode) -> TurnLifecycle {
 /// 运行态状态词所需的会话字段切片（`TuiState` 与后台 `SessionLiveView` 共用同一状态词真源）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RunningStatusFields<'a> {
-    runtime_mode: &'a RuntimeMode,
-    stopping_turn_id: Option<&'a str>,
-    status_text: &'a str,
-    provider_retry: Option<(u32, u32)>,
-    provider_phase: Option<&'a ProviderPhase>,
-    upstream_idle: UpstreamIdle,
+    pub(crate) runtime_mode: &'a RuntimeMode,
+    pub(crate) stopping_turn_id: Option<&'a str>,
+    pub(crate) status_text: &'a str,
+    pub(crate) provider_retry: Option<(u32, u32)>,
+    pub(crate) provider_phase: Option<&'a ProviderPhase>,
+    pub(crate) upstream_idle: UpstreamIdle,
 }
 
 impl<'a> RunningStatusFields<'a> {
@@ -592,38 +592,6 @@ fn status_word_base_for(fields: &RunningStatusFields<'_>) -> (String, StatusTone
         // 彻底消失（只剩运行日志）。配色仍是 DANGER，且不再额外加粗（警示色已足够）。
         RuntimeMode::Failed(summary) => (summary.clone(), StatusTone::Danger),
     }
-}
-
-/// 智能体卡片的运行态摘要（工坊等过程区缺位场景的唯一合成点，面向用户的「在做什么」）。
-///
-/// - 覆盖态（停止 / 重试 / 阶段 / 等首字节）⇒ 状态词本身；
-/// - 工具执行期 ⇒ 工具调用 `description` 摘要（无描述时回落 `运行中 · 工具名`）；
-/// - 思考 / 生成期 ⇒ 状态词本身（`思考中` / `生成中`，不追加工具计数）；
-/// - 工具收口后转入生成期即撤下描述（描述只在工具真正执行期展示，生命周期与工具调用一致）。
-///
-/// 非运行态返回 `None`，由调用方回落静态摘要（空闲 / 异常等）。
-pub(crate) fn running_agent_summary(
-    fields: &RunningStatusFields<'_>,
-    tool_activity: &ToolActivity,
-) -> Option<String> {
-    if !fields.is_running() {
-        return None;
-    }
-    let (base, _tone) = status_word_base_for(fields);
-    let has_override = fields.stopping_turn_id.is_some()
-        || fields.provider_retry.is_some()
-        || fields.provider_phase.is_some()
-        || fields.upstream_idle.awaiting_first_byte();
-    if has_override {
-        return Some(base);
-    }
-    Some(match fields.runtime_mode {
-        RuntimeMode::ExecutingTool(_) => match tool_activity.running_description() {
-            Some(description) => description.to_string(),
-            None => base,
-        },
-        _ => base,
-    })
 }
 
 /// 装配状态行候选（**唯一**候选组装点）。

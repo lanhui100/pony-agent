@@ -52,6 +52,7 @@ pub const DRAWER_INPUT_GAP: u16 = 1;
 /// 口径：输入框最多占 8 行；正文可视行 = `MAX_COMPOSER_ROWS - 1` 时开始出现呼吸行，
 pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     const MAX_CONTENT_WIDTH: u16 = 120;
+    const STUDIO_MAX_CONTENT_WIDTH: u16 = 168;
     const HEADER_BRAND: &str = "PONY";
     let area = f.area();
     fill(f, area, theme::CANVAS);
@@ -77,11 +78,16 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
         return;
     }
 
-    // 超宽终端下限制正文行宽（约 120 列），并把内容列居中：
-    let content_w = area
-        .width
-        .saturating_sub(GUTTER * 2)
-        .min(MAX_CONTENT_WIDTH);
+    // 超宽终端下消息流限制正文行宽（约 120 列），工坊双栏模式放宽至 168 列以释放 6:4 主理阅读区与右栏双列网格：
+    let studio_wide = state.studio.is_active_for_size(area.width, area.height)
+        && state.mode == InteractionMode::Normal
+        && state.task_center.is_none();
+    let max_width = if studio_wide {
+        STUDIO_MAX_CONTENT_WIDTH
+    } else {
+        MAX_CONTENT_WIDTH
+    };
+    let content_w = area.width.saturating_sub(GUTTER * 2).min(max_width);
     let content = Rect {
         x: area.x + area.width.saturating_sub(content_w) / 2,
         y: area.y,
@@ -142,6 +148,9 @@ pub fn ui(f: &mut Frame<'_>, state: &mut TuiState) {
     // ── 发丝线 + 呼吸留白 ─────────────────────────────────────────────────
     let rule_rect = Rect { y: content.y + 1, height: 1, ..content };
     f.render_widget(Paragraph::new(hairline(usize::from(content.width))), rule_rect);
+
+    // 每帧开始清空待提交的原生像素头像队列：若本帧退出工坊模式或被模态打断，同步帧后置钩子将自动清除旧图像。
+    state.studio.pending_native_avatars.clear();
 
     // 工坊模式（Studio）：复用统一 Header 与 Hairline，宽屏（≥100 列）且无模态打断时渲染双栏视图。
     if state.studio.is_active_for_size(area.width, area.height)
