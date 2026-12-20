@@ -1,5 +1,8 @@
 //! 工坊模式（Studio Mode）视图状态机与交互焦点（纯数据 + 纯状态转移，零 TTY 依赖）。
 
+use std::collections::HashMap;
+
+use crate::tui::status_dwell::{StatusCandidate, StatusDwell, StatusTone};
 use crate::tui::studio::avatar_native::{NativeAvatarPlacement, NativeGraphicsProtocol};
 
 /// 双栏工坊模式的最小终端宽度；低于此宽度自动回退为消息流模式。
@@ -143,6 +146,8 @@ pub struct StudioState {
     pub pending_native_avatars: Vec<NativeAvatarPlacement>,
     /// 上一帧已提交至终端的原生头像放置列表（用于增量对比与切出清理）。
     pub last_native_avatars: Vec<NativeAvatarPlacement>,
+    /// 各智能体卡片第二行（工具描述/错误）独立防闪烁状态机：每卡单槽覆盖、零排队积压。
+    pub card_detail_dwells: HashMap<String, StatusDwell>,
 }
 
 impl StudioState {
@@ -154,6 +159,7 @@ impl StudioState {
             self.mention_picker = None;
             self.show_goal_tasks = false;
             self.goal_tasks_scroll = 0;
+            self.card_detail_dwells.clear();
         }
         self.mode
     }
@@ -267,6 +273,41 @@ impl StudioState {
             false
         }
     }
+
+    /// 喂入单张卡片第二行的最新候选，返回受 min-dwell 约束的当前可见 `(text, tone)`。
+    ///
+    /// 复用全局 [`StatusDwell`]：普通工具摘要驻留满 `STATUS_DWELL_MS` 防一闪而过，
+    /// 高频新候选覆盖单槽 pending（零排队积压），错误/待拍板走 `Immediate` 立刻抢占。
+    pub fn observe_card_detail(
+        &mut self,
+        agent_key: &str,
+        now_ms: u64,
+        candidate: StatusCandidate,
+    ) -> (String, StatusTone) {
+        let dwell = self
+            .card_detail_dwells
+            .entry(agent_key.to_string())
+            .or_default();
+        dwell.observe(now_ms, candidate);
+        let text = dwell.visible_text().unwrap_or_default().to_string();
+        let tone = dwell.visible_tone().unwrap_or(StatusTone::Faint);
+        (text, tone)
+    }
+
+    /// 清理已退场外援的 dwell 状态，避免长会话内存累积。
+    pub fn prune_card_detail_dwells(&mut self, active_keys: &[&str]) {
+        self.card_detail_dwells
+            .retain(|key, _| active_keys.iter().any(|active| active == key));
+    }
+
+    /// 所有工坊卡片中最早需要唤醒重绘的 dwell 到点时刻（全员无 pending 时返回 `None`，0 唤醒）。
+    #[must_use]
+    pub fn next_detail_dwell_wake_ms(&self) -> Option<u64> {
+        self.card_detail_dwells
+            .values()
+            .filter_map(StatusDwell::next_wake_ms)
+            .min()
+    }
 }
 
 #[cfg(test)]
@@ -343,5 +384,63 @@ mod tests {
         assert_eq!(s.selected_index, 4);
         s.clamp_selection(3);
         assert_eq!(s.selected_index, 2);
+    }
+
+    #[test]
+    fn card_detail_dwell_prevents_flash_drops_backlog_and_preempts_errors() {
+        use crate::tui::status_dwell::STATUS_DWELL_MS;
+
+        let mut s = StudioState::default();
+        let (t0, tone0) = s.observe_card_detail(
+            "lead",
+            100,
+            StatusCandidate::normal("读取路由配置", StatusTone::Muted),
+        );
+        assert_eq!(t0, "读取路由配置");
+        assert_eq!(tone0, StatusTone::Muted);
+        assert_eq!(s.next_detail_dwell_wake_ms(), None);
+
+        // 高频工具连续到达：被 min-dwell 保护不闪过，且单槽覆盖不积压。
+        let (t1, _) = s.observe_card_detail(
+            "lead",
+            150,
+            StatusCandidate::normal("检索单测用例", StatusTone::Muted),
+        );
+        assert_eq!(t1, "读取路由配置");
+        let (t2, _) = s.observe_card_detail(
+            "lead",
+            200,
+            StatusCandidate::normal("运行 cargo test", StatusTone::Muted),
+        );
+        assert_eq!(t2, "读取路由配置");
+        assert_eq!(s.next_detail_dwell_wake_ms(), Some(100 + STATUS_DWELL_MS));
+
+        // 满 min-dwell 直接同步到最新候选，不为中间被覆盖的“检索单测用例”补帧。
+        let (t3, _) = s.observe_card_detail(
+            "lead",
+            100 + STATUS_DWELL_MS,
+            StatusCandidate::normal("运行 cargo test", StatusTone::Muted),
+        );
+        assert_eq!(t3, "运行 cargo test");
+        assert_eq!(s.next_detail_dwell_wake_ms(), None);
+
+        // 错误走 Immediate 立即抢占。
+        let (t4, tone4) = s.observe_card_detail(
+            "lead",
+            100 + STATUS_DWELL_MS + 30,
+            StatusCandidate::immediate("上游连接超时", StatusTone::Danger),
+        );
+        assert_eq!(t4, "上游连接超时");
+        assert_eq!(tone4, StatusTone::Danger);
+
+        // 退场清理不漏键。
+        s.observe_card_detail(
+            "subagent:s1",
+            2000,
+            StatusCandidate::normal("检查日志", StatusTone::Muted),
+        );
+        s.prune_card_detail_dwells(&["lead"]);
+        assert!(s.card_detail_dwells.contains_key("lead"));
+        assert!(!s.card_detail_dwells.contains_key("subagent:s1"));
     }
 }

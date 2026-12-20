@@ -435,9 +435,7 @@ pub(crate) fn tui_event_loop(
         }
         // 状态行有被 min-dwell 压制的候选 ⇒ 到点必须重绘：否则只能等下一次 spinner tick，
         // 切换最多迟 160ms（工具态可见时长的下界会被刷新精度吃掉）。
-        if ctx.state
-            .status_dwell
-            .next_wake_ms()
+        if next_tui_dwell_wake_ms(&ctx)
             .is_some_and(|wake| now_ms() >= wake)
         {
             ctx.mark_immediate();
@@ -510,7 +508,7 @@ pub(crate) fn tui_event_loop(
         }
 
         // 状态行驻留到点唤醒：与 goal 相位共用 `cap_poll_ms`（取最小，互不吞掉）。
-        if let Some(wake) = ctx.state.status_dwell.next_wake_ms() {
+        if let Some(wake) = next_tui_dwell_wake_ms(&ctx) {
             let remaining = wake.saturating_sub(now_ms()).saturating_add(1);
             cap_poll_ms = Some(cap_poll_ms.map_or(remaining, |cap| cap.min(remaining)));
         }
@@ -1555,6 +1553,24 @@ fn clear_studio_avatars_on_exit(ctx: &mut EventLoopCtx<'_>) {
         ctx.state.studio.native_graphics,
         &mut ctx.state.studio.last_native_avatars,
     );
+}
+
+fn next_tui_dwell_wake_ms(ctx: &EventLoopCtx<'_>) -> Option<u64> {
+    let stream_wake = ctx.state.status_dwell.next_wake_ms();
+    let size = ctx.terminal.size().unwrap_or_default();
+    let studio_wake = if crate::tui::studio::interaction::is_studio_active(
+        &ctx.state,
+        size.width,
+        size.height,
+    ) {
+        ctx.state.studio.next_detail_dwell_wake_ms()
+    } else {
+        None
+    };
+    match (stream_wake, studio_wake) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 fn tick_studio_avatar_in_loop(ctx: &mut EventLoopCtx<'_>, loop_started_at: std::time::Instant) -> bool {

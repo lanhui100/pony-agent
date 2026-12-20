@@ -91,7 +91,7 @@ pub struct VisibleStatus {
 }
 
 /// min-dwell 状态机。
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct StatusDwell {
     visible: Option<VisibleStatus>,
     pending: Option<StatusCandidate>,
@@ -273,8 +273,7 @@ impl ToolActivity {
     ///
     /// 标签形如 `工具标题 · 描述`（`format_tool_display` 产物）：取描述部分；
     /// 无描述分隔、空描述或协议兜底占位句 ⇒ `None`，由调用方回落工具名状态词。
-    pub fn running_description(&self) -> Option<&str> {
-        let label = self.running.as_deref()?;
+    fn extract_description(label: &str) -> Option<&str> {
         let (title, detail) = label.split_once(" · ")?;
         let detail = detail.trim();
         if detail.is_empty()
@@ -284,6 +283,15 @@ impl ToolActivity {
             return None;
         }
         Some(detail)
+    }
+
+    pub fn running_description(&self) -> Option<&str> {
+        self.running.as_deref().and_then(Self::extract_description)
+    }
+
+    /// 最近一次已完成工具的面向用户动作摘要（用于卡片二行驻留衔接，避免工具收口瞬间闪空）。
+    pub fn last_description(&self) -> Option<&str> {
+        self.last.as_deref().and_then(Self::extract_description)
     }
 
     /// 生成 / 思考期的聚合文案；本轮回合尚无工具 ⇒ `None`。

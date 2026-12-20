@@ -13,15 +13,20 @@ use crate::tui::studio::avatar::{AVATAR_COLS, AVATAR_ROWS, render_avatar_lines};
 use crate::tui::studio::avatar_native::{
     NATIVE_AVATAR_COLS, NATIVE_AVATAR_ROWS, NativeAvatarPlacement,
 };
+use crate::tui::scroll_motion::{
+    agent_running_frame, executing_tool_frame, mode_status_icon, spinner_frame,
+};
+use crate::tui::status_dwell::StatusTone;
 use crate::tui::studio::model::{
-    StudioAgentCard, StudioTaskProgress, TurnMessageItem, TurnMessageKind,
+    AgentLivePhase, StudioAgentCard, StudioTaskProgress, TurnMessageItem, TurnMessageKind,
     extract_turn_only_messages, matching_mention_targets, project_goal_tasks, project_lead_card,
     project_right_cards, project_task_progress,
 };
-use crate::tui::studio::state::{AgentVisualState, StudioFocus};
+use crate::tui::studio::state::StudioFocus;
 use crate::tui::{
-    ChatMessage, GLYPH_BLOCKED, GLYPH_CHECK, MessageRole, TuiState, faint, hairline, ink,
-    layout_input, muted, now_epoch_ms, str_width, theme, truncate_width, wrap_line,
+    ChatMessage, GLYPH_BLOCKED, GLYPH_CHECK, GLYPH_DONE, GLYPH_FAIL, GLYPH_PAUSED, MessageRole,
+    RuntimeMode, TuiState, faint, hairline, ink, layout_input, muted, now_epoch_ms, now_ms,
+    str_width, theme, truncate_width, wrap_line,
 };
 
 /// 单张智能体卡片固定高度：5 行（四分块头像占满 5 行自带上下半行留白；右侧文字居中占 3 行）。
@@ -52,10 +57,26 @@ pub fn render_studio_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState
         return;
     }
 
-    let now_ms = now_epoch_ms();
+    let epoch_ms = now_epoch_ms();
+    let dwell_now = now_ms();
     let lead_card = project_lead_card(state);
-    let right_cards = project_right_cards(state, now_ms);
+    let right_cards = project_right_cards(state, epoch_ms);
     state.studio.clamp_selection(right_cards.len());
+    let lead_detail = state
+        .studio
+        .observe_card_detail(&lead_card.key, dwell_now, lead_card.detail.clone());
+    let right_details: Vec<(String, StatusTone)> = right_cards
+        .iter()
+        .map(|card| {
+            state
+                .studio
+                .observe_card_detail(&card.key, dwell_now, card.detail.clone())
+        })
+        .collect();
+    let mut active_keys: Vec<&str> = Vec::with_capacity(right_cards.len() + 1);
+    active_keys.push(lead_card.key.as_str());
+    active_keys.extend(right_cards.iter().map(|c| c.key.as_str()));
+    state.studio.prune_card_detail_dwells(&active_keys);
 
     // 底部 1 行统一 Footer，上方为双栏主区域（y = content.y + 3 起，与消息流模式一致留 1 行呼吸）。
     let body_y = content.y.saturating_add(3);
@@ -88,9 +109,9 @@ pub fn render_studio_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState
         height: body_h,
     };
 
-    render_left_column(f, left_rect, state, &lead_card);
+    render_left_column(f, left_rect, state, &lead_card, (&lead_detail.0, lead_detail.1));
     render_vertical_divider(f, divider_x, body_y, body_h);
-    render_right_column(f, right_rect, state, &right_cards);
+    render_right_column(f, right_rect, state, &right_cards, &right_details);
 
     let footer_rect = Rect {
         x: content.x,
@@ -122,6 +143,7 @@ fn render_left_column(
     area: Rect,
     state: &mut TuiState,
     lead_card: &StudioAgentCard,
+    lead_detail: (&str, StatusTone),
 ) {
     let mut cursor_y = area.y;
     let bottom_y = area.y.saturating_add(area.height);
@@ -153,7 +175,16 @@ fn render_left_column(
             .native_graphics
             .is_enabled()
             .then_some(&mut state.studio.pending_native_avatars);
-        render_agent_card(f, lead_rect, lead_card, false, state.studio.avatar_frame, native_out);
+        render_agent_card(
+            f,
+            lead_rect,
+            lead_card,
+            false,
+            state.studio.avatar_frame,
+            state.spinner_tick,
+            lead_detail,
+            native_out,
+        );
         cursor_y = cursor_y.saturating_add(CARD_HEIGHT);
 
         let sep_rect = Rect {
@@ -432,15 +463,172 @@ fn render_goal_tasks_panel(f: &mut Frame<'_>, area: Rect, state: &TuiState) -> u
     clamped
 }
 
-/// 统一的克制智能体卡片：中性哑光底色、6×6 紧凑像素头像；
-/// 第一行「名字 + 耗时 + 身份角标」，第二行「面向用户的实时状态摘要」。
-#[expect(clippy::fn_params_excessive_bools, reason = "selected 单布尔高亮开关直观清晰")]
+fn phase_icon_and_color(phase: AgentLivePhase, spinner_tick: usize) -> (&'static str, Color) {
+    match phase {
+        AgentLivePhase::NeedsYou => (GLYPH_PAUSED, theme::WARN),
+        AgentLivePhase::Thinking => (
+            mode_status_icon(&RuntimeMode::Thinking, spinner_tick),
+            theme::MUTED,
+        ),
+        AgentLivePhase::WaitingResponse | AgentLivePhase::Preparing => {
+            (spinner_frame(spinner_tick), theme::MUTED)
+        }
+        AgentLivePhase::Generating | AgentLivePhase::ExecutingTool => {
+            (agent_running_frame(spinner_tick), theme::ACCENT)
+        }
+        AgentLivePhase::Stopping => (spinner_frame(spinner_tick), theme::WARN),
+        AgentLivePhase::Error => (GLYPH_FAIL, theme::DANGER),
+        AgentLivePhase::Interrupted => (GLYPH_PAUSED, theme::MUTED),
+        AgentLivePhase::Idle => ("·", theme::FAINT),
+    }
+}
+
+fn build_card_header_line(
+    card: &StudioAgentCard,
+    selected: bool,
+    spinner_tick: usize,
+    text_w: usize,
+    bg: Color,
+) -> Line<'static> {
+    let name_style = if selected {
+        Style::default()
+            .fg(theme::INK)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme::INK).bg(bg)
+    };
+    let (phase_icon, phase_color) = phase_icon_and_color(card.phase, spinner_tick);
+    let phase_icon_style = Style::default().fg(phase_color).bg(bg);
+    let phase_text_color = match card.phase {
+        AgentLivePhase::NeedsYou => theme::WARN,
+        AgentLivePhase::Error => theme::DANGER,
+        AgentLivePhase::Idle => theme::FAINT,
+        _ => theme::MUTED,
+    };
+    let phase_text_style = Style::default().fg(phase_text_color).bg(bg);
+    let elapsed_style = Style::default().fg(theme::FAINT).bg(bg);
+
+    let phase_full = format!(" {phase_icon} {}", card.phase.label());
+    let phase_full_w = str_width(&phase_full);
+    let phase_icon_only = format!(" {phase_icon}");
+    let phase_icon_only_w = str_width(&phase_icon_only);
+
+    let show_badge_candidate = card.display_name.trim() != card.role.badge_label();
+    let badge = if show_badge_candidate {
+        format!(" {} ", card.role.badge_label())
+    } else {
+        String::new()
+    };
+    let badge_w = str_width(&badge);
+    let show_badge = show_badge_candidate && text_w >= badge_w + phase_icon_only_w + 4;
+    let left_budget = if show_badge {
+        text_w.saturating_sub(badge_w + 1)
+    } else {
+        text_w
+    };
+
+    let elapsed_str = card
+        .elapsed
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut left_used = 0usize;
+
+    if left_budget >= phase_full_w + 4 {
+        let el_tag = elapsed_str.map(|el| format!(" {el}"));
+        let el_w = el_tag.as_deref().map_or(0, str_width);
+        let show_elapsed = el_tag.is_some() && left_budget >= phase_full_w + el_w + 5;
+        let name_budget = left_budget
+            .saturating_sub(phase_full_w)
+            .saturating_sub(if show_elapsed { el_w } else { 0 });
+        let name = truncate_width(&card.display_name, name_budget);
+        left_used += str_width(&name) + phase_full_w;
+        spans.push(Span::styled(name, name_style));
+        spans.push(Span::styled(format!(" {phase_icon} "), phase_icon_style));
+        spans.push(Span::styled(card.phase.label().to_string(), phase_text_style));
+        if show_elapsed {
+            if let Some(tag) = el_tag {
+                left_used += el_w;
+                spans.push(Span::styled(tag, elapsed_style));
+            }
+        }
+    } else if left_budget >= phase_icon_only_w + 3 {
+        let name = truncate_width(&card.display_name, left_budget - phase_icon_only_w);
+        left_used += str_width(&name) + phase_icon_only_w;
+        spans.push(Span::styled(name, name_style));
+        spans.push(Span::styled(phase_icon_only, phase_icon_style));
+    } else {
+        let name = truncate_width(&card.display_name, left_budget);
+        left_used += str_width(&name);
+        spans.push(Span::styled(name, name_style));
+    }
+
+    if show_badge {
+        let gap = text_w.saturating_sub(left_used + badge_w);
+        spans.push(Span::styled(" ".repeat(gap), Style::default().bg(bg)));
+        spans.push(Span::styled(
+            badge,
+            Style::default().fg(theme::MUTED).bg(theme::STUDIO_BADGE_BG),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn build_card_detail_line(
+    phase: AgentLivePhase,
+    detail_text: &str,
+    tone: StatusTone,
+    spinner_tick: usize,
+    text_w: usize,
+    bg: Color,
+) -> Line<'static> {
+    let trimmed = detail_text.trim();
+    if trimmed.is_empty() {
+        return Line::from(Span::styled("", Style::default().bg(bg)));
+    }
+    let (icon, icon_color, text_color) = match tone {
+        StatusTone::Muted => (
+            executing_tool_frame(spinner_tick),
+            theme::ACCENT,
+            theme::MUTED,
+        ),
+        StatusTone::Success => (GLYPH_DONE, theme::CHECK, theme::FAINT),
+        StatusTone::Warn => {
+            let warn_icon = if phase == AgentLivePhase::WaitingResponse {
+                spinner_frame(spinner_tick)
+            } else {
+                GLYPH_PAUSED
+            };
+            (warn_icon, theme::WARN, theme::WARN)
+        }
+        StatusTone::Danger => (GLYPH_FAIL, theme::DANGER, theme::DANGER),
+        StatusTone::Faint => ("·", theme::FAINT, theme::FAINT),
+    };
+    let prefix = format!("{icon} ");
+    let prefix_w = str_width(&prefix);
+    let body_budget = text_w.saturating_sub(prefix_w);
+    let body = ellipsize_card_summary(trimmed, body_budget);
+    Line::from(vec![
+        Span::styled(prefix, Style::default().fg(icon_color).bg(bg)),
+        Span::styled(body, Style::default().fg(text_color).bg(bg)),
+    ])
+}
+
+/// 统一的克制智能体卡片：中性哑光底色、高密像素头像；
+/// 第一行「名字 + 实时状态（动效图标+文字）+ 耗时 + 身份角标」，
+/// 第二行「工具调用状态图标 + description 摘要 / 错误信息」（经每卡 `StatusDwell` 防闪烁驻留）。
+#[expect(clippy::too_many_arguments, reason = "卡片绘制需帧、区域、模型、选中态、双动效节拍、驻留详情与原生放置输出")]
 pub fn render_agent_card(
     f: &mut Frame<'_>,
     area: Rect,
     card: &StudioAgentCard,
     selected: bool,
     avatar_frame: u8,
+    spinner_tick: usize,
+    resolved_detail: (&str, StatusTone),
     native_out: Option<&mut Vec<NativeAvatarPlacement>>,
 ) {
     if area.width < 16 || area.height < CARD_HEIGHT {
@@ -480,7 +668,6 @@ pub fn render_agent_card(
         f.render_widget(Paragraph::new(avatar_lines.to_vec()), avatar_rect);
     }
 
-    // 右侧文字区：第 1 行「名字 + 耗时 + 身份角标」，第 3 行「面向用户的状态摘要」
     let text_x = area.x.saturating_add(to_u16(AVATAR_COLS) + 2);
     let text_w = usize::from(
         area.x
@@ -492,92 +679,15 @@ pub fn render_agent_card(
         return;
     }
 
-    let name_style = if selected {
-        Style::default()
-            .fg(theme::INK)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(theme::INK).bg(bg)
-    };
-    let elapsed_style = Style::default().fg(theme::MUTED).bg(bg);
-    let show_badge = card.display_name.trim() != card.role.badge_label();
-    let badge = if show_badge {
-        format!(" {} ", card.role.badge_label())
-    } else {
-        String::new()
-    };
-    let badge_w = str_width(&badge);
-    let elapsed_str = card
-        .elapsed
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let header_line = if show_badge && text_w >= badge_w + 3 {
-        let left_budget = text_w.saturating_sub(badge_w + 1);
-        let mut left_spans: Vec<Span<'static>> = Vec::new();
-        let left_used = if let Some(el) = elapsed_str {
-            let el_tag = format!(" {el}");
-            let el_w = str_width(&el_tag);
-            if left_budget > el_w + 2 {
-                let name = truncate_width(&card.display_name, left_budget - el_w);
-                let used = str_width(&name) + el_w;
-                left_spans.push(Span::styled(name, name_style));
-                left_spans.push(Span::styled(el_tag, elapsed_style));
-                used
-            } else {
-                let name = truncate_width(&card.display_name, left_budget);
-                let used = str_width(&name);
-                left_spans.push(Span::styled(name, name_style));
-                used
-            }
-        } else {
-            let name = truncate_width(&card.display_name, left_budget);
-            let used = str_width(&name);
-            left_spans.push(Span::styled(name, name_style));
-            used
-        };
-        let gap = text_w.saturating_sub(left_used + badge_w);
-        left_spans.push(Span::styled(" ".repeat(gap), Style::default().bg(bg)));
-        left_spans.push(Span::styled(
-            badge,
-            Style::default().fg(theme::MUTED).bg(theme::STUDIO_BADGE_BG),
-        ));
-        Line::from(left_spans)
-    } else if let Some(el) = elapsed_str {
-        let el_tag = format!(" {el}");
-        let el_w = str_width(&el_tag);
-        if text_w > el_w + 2 {
-            let name = truncate_width(&card.display_name, text_w - el_w);
-            Line::from(vec![
-                Span::styled(name, name_style),
-                Span::styled(el_tag, elapsed_style),
-            ])
-        } else {
-            Line::from(Span::styled(
-                truncate_width(&card.display_name, text_w),
-                name_style,
-            ))
-        }
-    } else {
-        Line::from(Span::styled(
-            truncate_width(&card.display_name, text_w),
-            name_style,
-        ))
-    };
-
-    let summary_color = match card.state {
-        AgentVisualState::NeedsYou => theme::WARN,
-        AgentVisualState::Error => theme::DANGER,
-        AgentVisualState::Busy => theme::MUTED,
-        AgentVisualState::Idle => theme::FAINT,
-    };
-    let summary_text = ellipsize_card_summary(&card.summary, text_w);
-    let summary_line = Line::from(Span::styled(
-        summary_text,
-        Style::default().fg(summary_color).bg(bg),
-    ));
+    let header_line = build_card_header_line(card, selected, spinner_tick, text_w, bg);
+    let detail_line = build_card_detail_line(
+        card.phase,
+        resolved_detail.0,
+        resolved_detail.1,
+        spinner_tick,
+        text_w,
+        bg,
+    );
 
     let text_rect = Rect {
         x: text_x,
@@ -589,7 +699,7 @@ pub fn render_agent_card(
         Paragraph::new(vec![
             header_line,
             Line::from(Span::styled("", Style::default().bg(bg))),
-            summary_line,
+            detail_line,
         ])
         .style(Style::default().bg(bg)),
         text_rect,
@@ -601,6 +711,7 @@ fn render_right_column(
     area: Rect,
     state: &mut TuiState,
     cards: &[StudioAgentCard],
+    details: &[(String, StatusTone)],
 ) {
     if area.width < 18 || area.height < CARD_HEIGHT {
         return;
@@ -619,12 +730,16 @@ fn render_right_column(
         stick_to_bottom,
     } = state.studio.focus
     {
-        if let Some(card) = cards.iter().find(|c| c.key == *agent_key) {
+        if let Some((idx, card)) = cards.iter().enumerate().find(|(_, c)| c.key == *agent_key) {
+            let detail = details
+                .get(idx)
+                .map_or(("", StatusTone::Faint), |(t, tone)| (t.as_str(), *tone));
             let (max_scroll, effective) = render_agent_detail(
                 f,
                 area,
                 state,
                 card,
+                detail,
                 u32::from(scroll_offset),
                 stick_to_bottom,
             );
@@ -704,12 +819,17 @@ fn render_right_column(
                 .native_graphics
                 .is_enabled()
                 .then_some(&mut state.studio.pending_native_avatars);
+            let detail = details
+                .get(idx)
+                .map_or(("", StatusTone::Faint), |(t, tone)| (t.as_str(), *tone));
             render_agent_card(
                 f,
                 rect,
                 card,
                 idx == state.studio.selected_index,
                 state.studio.avatar_frame,
+                state.spinner_tick,
+                detail,
                 native_out,
             );
         }
@@ -723,6 +843,7 @@ fn render_agent_detail(
     area: Rect,
     state: &mut TuiState,
     card: &StudioAgentCard,
+    resolved_detail: (&str, StatusTone),
     scroll_offset: u32,
     stick_to_bottom: bool,
 ) -> (u32, u32) {
@@ -737,7 +858,16 @@ fn render_agent_detail(
         .native_graphics
         .is_enabled()
         .then_some(&mut state.studio.pending_native_avatars);
-    render_agent_card(f, header_rect, card, true, state.studio.avatar_frame, native_out);
+    render_agent_card(
+        f,
+        header_rect,
+        card,
+        true,
+        state.studio.avatar_frame,
+        state.spinner_tick,
+        resolved_detail,
+        native_out,
+    );
 
     let sep_y = area.y.saturating_add(CARD_HEIGHT);
     if sep_y + 2 >= area.y.saturating_add(area.height) {
@@ -1414,5 +1544,44 @@ mod tests {
             state.studio.pending_native_avatars.is_empty(),
             "切出工坊模式后待提交原生头像队列必须为空"
         );
+    }
+
+    #[test]
+    fn agent_card_separates_header_live_phase_from_second_line_tool_and_error() {
+        let mut state = TuiState::default();
+        state.studio.mode = ViewMode::Studio;
+        state.is_streaming = true;
+        state.transition_runtime_mode(RuntimeMode::ExecutingTool("读取".into()));
+        state.tool_activity.record_call("读取 · 检查状态驻留逻辑");
+        state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+            target: "tester".into(),
+            name: "tester".into(),
+            role: "qa".into(),
+            status: "failed".into(),
+            pending_inbox: 0,
+            driving: false,
+            session_id: Some("s-tester".into()),
+            model: None,
+            started_at_ms: Some(1_000),
+            finished_at_ms: Some(2_000),
+            last_error: Some("上游连接中断".into()),
+        }]));
+
+        let rendered = render_to_string(&mut state, 130, 28);
+        let rows: Vec<&str> = rendered.lines().collect();
+        let lead_header = rows.iter().find(|r| r.contains("主理") && r.contains("执行中"));
+        assert!(lead_header.is_some(), "主理卡片首行应展示实时阶段“执行中”与动效图标:\n{rendered}");
+        let lead_detail = rows.iter().find(|r| r.contains("检查状态驻留逻辑"));
+        assert!(lead_detail.is_some(), "主理卡片第二行应展示工具调用 description:\n{rendered}");
+        assert_ne!(
+            lead_header, lead_detail,
+            "首行状态与二行工具摘要必须分行展示"
+        );
+        let err_header = rows.iter().find(|r| r.contains("测试") && r.contains("异常"));
+        assert!(err_header.is_some(), "异常卡片首行应展示“异常”状态:\n{rendered}");
+        let err_detail = rows
+            .iter()
+            .find(|r| r.contains(crate::tui::GLYPH_FAIL) && r.contains("上游连接中断"));
+        assert!(err_detail.is_some(), "异常卡片第二行应以错误图标展示错误信息:\n{rendered}");
     }
 }
