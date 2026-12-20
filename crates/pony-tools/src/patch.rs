@@ -128,6 +128,46 @@ enum FileAction {
     Delete { path: String },
 }
 
+/// C23/C24：工作区内目标路径的统一边界校验（fail-closed）。
+///
+/// - 拒绝空路径、`..` 穿越、绝对路径与非 Normal 组件；
+/// - 目标存在时直接 `canonicalize` 后要求 `starts_with(canonical_workspace)`；
+/// - 目标尚不存在时逐级向上找最近已存在的祖先做 canonical 校验，
+///   符号链接父目录逃逸（`ws/link -> outside`）在这一步被截住。
+fn resolve_contained_target(
+    workspace_root: &std::path::Path,
+    canonical_workspace: &std::path::Path,
+    rel: &str,
+) -> Result<PathBuf, String> {
+    if rel.is_empty() || rel.contains("..") {
+        return Err(format!("Path traversal rejected: {rel}"));
+    }
+    let relative = std::path::Path::new(rel);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+    {
+        return Err(format!("Path traversal rejected: {rel}"));
+    }
+    let full_target = workspace_root.join(rel);
+    let mut ancestor = full_target.as_path();
+    loop {
+        match ancestor.canonicalize() {
+            Ok(canonical_ancestor) => {
+                if !canonical_ancestor.starts_with(canonical_workspace) {
+                    return Err(format!("Path escapes workspace: {rel}"));
+                }
+                return Ok(full_target);
+            }
+            Err(_) => match ancestor.parent() {
+                Some(parent) if parent != ancestor => ancestor = parent,
+                _ => return Err(format!("Path escapes workspace: {rel}")),
+            },
+        }
+    }
+}
+
 pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
     let workspace_root = if let Some(ref cwd) = args.cwd {
         PathBuf::from(cwd)
@@ -152,17 +192,9 @@ pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
         let new_clean = clean_path(&fp.new_file);
 
         if old_clean.is_none() && new_clean.is_some() {
-            // 新增文件
+            // 新增文件（C24：父目录不存在时逐级解析最近已存在祖先做 canonical 校验）
             let rel = new_clean.unwrap();
-            if rel.contains("..") {
-                return Err(format!("Path traversal rejected: {}", rel));
-            }
-            let full_target = workspace_root.join(&rel);
-            let target_parent = full_target.parent().unwrap_or(&workspace_root);
-            let canonical_parent = target_parent.canonicalize().unwrap_or_else(|_| target_parent.to_path_buf());
-            if !canonical_parent.starts_with(&canonical_workspace) {
-                return Err(format!("Target parent path escapes workspace: {}", rel));
-            }
+            resolve_contained_target(&workspace_root, &canonical_workspace, &rel)?;
 
             let mut new_lines = Vec::new();
             for hunk in fp.hunks {
@@ -195,15 +227,10 @@ pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
             actions.push(FileAction::Delete { path: rel.clone() });
             files_deleted.push(rel);
         } else if let (Some(old_rel), Some(new_rel)) = (old_clean, new_clean) {
-            // 修改文件
-            if old_rel.contains("..") || new_rel.contains("..") {
-                return Err(format!("Path traversal rejected: {}", old_rel));
-            }
-            let full_target = workspace_root.join(&old_rel);
-            let canonical_target = full_target.canonicalize().map_err(|e| e.to_string())?;
-            if !canonical_target.starts_with(&canonical_workspace) {
-                return Err(format!("Path escapes workspace: {}", old_rel));
-            }
+            // 修改文件（C23：old_rel / new_rel 同口径校验，绝对路径与符号链接逃逸均拒绝）
+            let full_target =
+                resolve_contained_target(&workspace_root, &canonical_workspace, &old_rel)?;
+            resolve_contained_target(&workspace_root, &canonical_workspace, &new_rel)?;
 
             let raw_content = fs::read_to_string(&full_target).map_err(|e| e.to_string())?;
             let original_crlf = raw_content.contains("\r\n");

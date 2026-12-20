@@ -818,9 +818,32 @@ impl AgentRuntime {
             let provider_meta: &ProviderEventMeta = hop_rebind.meta();
 
             // ── 2) 批后**一次** followup：N==1 逐字走既有 1:1 流式入口，N>1 走 D2 批量入口 ──
-            let followup_model_hook_trace_records = self
-                .dispatch_hook_trace_records(TurnHookPoint::ModelCallStart)
-                .trace_records;
+            let followup_model_hook_outcome = self.dispatch_hook_trace_records(TurnHookPoint::ModelCallStart);
+            let followup_model_hook_trace_records = followup_model_hook_outcome.trace_records.clone();
+            hook_trace_records.extend(followup_model_hook_trace_records.clone());
+            if let Some(error) = followup_model_hook_outcome.fail_turn_error {
+                let transcript = failed_turn_native_transcript(provider, user_message, &hop_records, post_user_native_tail);
+                self.fail_stream_turn_gated_dispatch(
+                    sink,
+                    control,
+                    input.session_id.as_deref(),
+                    turn_id,
+                    persisted_display.as_str(),
+                    Some(provider_meta),
+                    Some(context_observation.clone()),
+                    self.telemetry_builder.failed_trace_after_tool(all_tools_ok),
+                    tool_activities.clone(),
+                    provider_call_records.clone(),
+                    hook_trace_records.clone(),
+                    first_token_latency.get(),
+                    Some(u64::try_from(turn_started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                    completed_hops,
+                    error,
+                    Some(accumulated_turn_text.clone()),
+                    transcript,
+                );
+                return;
+            }
             // PA-095 #4：followup call 的 step/start——payload.step 携带即将发起
             // 的 hop 索引（completed_hops 在循环头已自增，初始 call=0、首个
             // followup=1），经 build_step_start_event 映射为 StepStart 事件。

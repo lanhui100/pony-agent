@@ -30,8 +30,8 @@
 //! 接线：`build_default_hook_executor()` 在 `PONY_HOOKS_FILE` 或 `<cwd>/.pony/hooks.json`
 //! 存在时加载配置，否则返回空执行器（Noop 等价）。
 
-use std::collections::BTreeMap;
-use std::io::Write;
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -62,6 +62,12 @@ const KILLED_READER_DRAIN_BUDGET: Duration = Duration::from_secs(1);
 /// 审计事件环形缓冲上限（进程内可观测面；持久化审计总线不在本批范围）。
 const HOOK_AUDIT_BUFFER_LIMIT: usize = 256;
 
+/// hook stdout 读取上限（超过即截断并标记 `truncated`，仍持续排空管道避免子进程阻塞）。
+const HOOK_STDOUT_LIMIT: usize = 256 * 1024;
+
+/// hook stderr 读取上限（超过即截断并标记 `truncated`，仍持续排空管道避免子进程阻塞）。
+const HOOK_STDERR_LIMIT: usize = 64 * 1024;
+
 /// hook 执行审计事件。
 ///
 /// 只承载**元数据**（事件名 / hook 名 / 结构性细节），绝不含 stdin payload 或命令输出内容
@@ -79,13 +85,13 @@ pub struct HookAuditEvent {
 
 // 全局审计缓冲是**进程级诊断面**（不是按 hook 隔离的）：并发的用例/轮次共享同一缓冲，
 // 因此用例断言必须按 hook 名过滤，否则会互相污染（曾踩坑：argv 用例误判"记了 legacy 事件"）。
-static HOOK_AUDIT_BUFFER: Mutex<Vec<HookAuditEvent>> = Mutex::new(Vec::new());
+static HOOK_AUDIT_BUFFER: Mutex<VecDeque<HookAuditEvent>> = Mutex::new(VecDeque::new());
 
 /// 读取进程内审计事件快照（诊断/验收用）。
 pub fn hook_audit_events() -> Vec<HookAuditEvent> {
     HOOK_AUDIT_BUFFER
         .lock()
-        .map(|buffer| buffer.clone())
+        .map(|buffer| buffer.iter().cloned().collect())
         .unwrap_or_default()
 }
 
@@ -103,9 +109,9 @@ fn record_hook_audit(event: &str, hook_name: &str, detail: impl Into<String>) {
         detail: detail.into(),
     };
     if let Ok(mut buffer) = HOOK_AUDIT_BUFFER.lock() {
-        buffer.push(record.clone());
-        if buffer.len() > HOOK_AUDIT_BUFFER_LIMIT {
-            buffer.remove(0);
+        buffer.push_back(record.clone());
+        while buffer.len() > HOOK_AUDIT_BUFFER_LIMIT {
+            buffer.pop_front();
         }
     }
     if let Ok(line) = serde_json::to_string(&json!({
@@ -163,11 +169,13 @@ impl HookSpec {
         }
     }
 
+    #[must_use]
     pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = timeout_ms;
         self
     }
 
+    #[must_use]
     pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
         self.cwd = Some(cwd.into());
         self
@@ -179,12 +187,16 @@ impl HookSpec {
     }
 
     fn effective_timeout(&self) -> Duration {
-        let ms = if self.timeout_ms == 0 {
-            DEFAULT_HOOK_TIMEOUT_MS
-        } else {
-            self.timeout_ms
-        };
+        let ms = normalized_timeout_ms(Some(self.timeout_ms));
         Duration::from_millis(ms)
+    }
+}
+
+/// 超时归一化：0/缺省 → 默认值；超过 schema 上限（[`DEFAULT_HOOK_TIMEOUT_MS`]）按上限生效。
+fn normalized_timeout_ms(raw: Option<u64>) -> u64 {
+    match raw.unwrap_or(DEFAULT_HOOK_TIMEOUT_MS) {
+        0 => DEFAULT_HOOK_TIMEOUT_MS,
+        value => value.min(DEFAULT_HOOK_TIMEOUT_MS),
     }
 }
 
@@ -211,6 +223,9 @@ struct RawHookSpec {
     timeout_ms: Option<u64>,
     #[serde(default)]
     cwd: Option<String>,
+    /// 类别（`guard|observe|transform|side_effect`；缺省 guard）。
+    #[serde(default)]
+    class: Option<String>,
     /// 注册用（`build_hooks_from_json_str` 消费）：缺省 = ToolCallStart + ToolCallEnd。
     #[serde(default, rename = "hookPoints")]
     hook_points: Vec<String>,
@@ -233,7 +248,7 @@ struct RawHooksConfig {
 impl RawHookSpec {
     /// 归一化为 [`HookSpec`]（两种形态都校验，失败闭合）。
     fn into_spec(self, name: &str) -> Result<HookSpec, String> {
-        let timeout_ms = self.timeout_ms.unwrap_or(DEFAULT_HOOK_TIMEOUT_MS);
+        let timeout_ms = normalized_timeout_ms(self.timeout_ms);
         let cwd = self.cwd.map(PathBuf::from);
         match (self.command, self.argv) {
             (Some(_), Some(_)) => Err(format!(
@@ -278,14 +293,13 @@ fn hook_workspace_root() -> PathBuf {
 }
 
 /// 解析 hook 的工作目录：显式 `cwd` 必须落在工作区内；缺省 = 工作区根。
-fn resolve_hook_cwd(hook_name: &str, cwd: Option<&Path>) -> Result<PathBuf, String> {
-    let root = hook_workspace_root();
+fn resolve_hook_cwd(root: &Path, hook_name: &str, cwd: Option<&Path>) -> Result<PathBuf, String> {
     match cwd {
-        Some(cwd) => confine_dir(&root, cwd).map_err(|err| {
+        Some(cwd) => confine_dir(root, cwd).map_err(|err| {
             record_hook_audit("hook_cwd_denied", hook_name, err.clone());
             format!("hook `{hook_name}` 的工作目录被拒绝：{err}")
         }),
-        None => Ok(root),
+        None => Ok(root.to_path_buf()),
     }
 }
 
@@ -306,6 +320,7 @@ impl CommandHookSpec {
         }
     }
 
+    #[must_use]
     pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = timeout_ms;
         self
@@ -317,6 +332,8 @@ impl CommandHookSpec {
 /// 按 hook 名索引的命令钩子执行器。
 pub struct CommandHookExecutor {
     specs: BTreeMap<String, HookSpec>,
+    /// 构造期绑定的会话工作区根（cwd 限定基准，不随执行期 env/cwd 漂移）。
+    workspace_root: PathBuf,
     fallback: NoopHookExecutor,
 }
 
@@ -327,11 +344,22 @@ impl CommandHookExecutor {
     }
 
     /// 从归一化 spec 表构造（支持 argv 形态与 cwd 限定）。
+    ///
+    /// 工作区根在**构造期**从 `PONY_WORKSPACE_ROOT`（未设则进程 cwd）快照；之后执行期环境变化
+    /// 不再影响已构造的 executor。需要显式注入会话根时用 [`Self::with_workspace_root`]。
     pub fn from_specs(specs: BTreeMap<String, HookSpec>) -> Self {
         Self {
             specs,
+            workspace_root: hook_workspace_root(),
             fallback: NoopHookExecutor,
         }
+    }
+
+    /// 注入会话工作区根作为 hook cwd 基准（覆盖构造期的环境快照）。
+    #[must_use]
+    pub fn with_workspace_root(mut self, workspace_root: impl Into<PathBuf>) -> Self {
+        self.workspace_root = workspace_root.into();
+        self
     }
 
     /// 从 JSON 文本加载：`{"hooks":{"<name>":{"command":"...","timeoutMs":2000}}}`。
@@ -382,44 +410,11 @@ impl CommandHookExecutor {
         })
         .to_string();
 
-        let mut command = match &spec.invocation {
-            HookInvocation::Shell { command: shell_command } => {
-                // legacy 形态：记审计事件，供后续 minor 周期评估弃用（本批不拒绝旧配置）。
-                record_hook_audit(
-                    "hook_deprecated_shell",
-                    &descriptor.name,
-                    "legacy `command`（sh -c / cmd /C）形态；建议迁移到 argv 形态",
-                );
-                #[cfg(windows)]
-                {
-                    let mut cmd = Command::new("cmd");
-                    cmd.arg("/C").arg(shell_command);
-                    cmd
-                }
-                #[cfg(not(windows))]
-                {
-                    let mut cmd = Command::new("sh");
-                    cmd.arg("-c").arg(shell_command);
-                    cmd
-                }
-            }
-            HookInvocation::Argv { argv } => {
-                // v1 形态：直接 exec，不经 shell。argv[0] 缺失已在校验阶段拒绝。
-                let mut cmd = Command::new(&argv[0]);
-                cmd.args(&argv[1..]);
-                cmd
-            }
-        };
-
-        // Unix：独立进程组，超时时可连同 shell/子命令派生的孙进程一起回收（对齐 MCP 客户端做法）。
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
+        let mut command = build_hook_command(descriptor, spec);
 
         // 沙箱 1/2：cwd 限定在会话工作区内（显式 cwd 越界即失败闭合）。
-        let hook_cwd = resolve_hook_cwd(&descriptor.name, spec.cwd.as_deref())?;
+        let hook_cwd =
+            resolve_hook_cwd(&self.workspace_root, &descriptor.name, spec.cwd.as_deref())?;
         command.current_dir(hook_cwd);
 
         // 沙箱 2/2：env_clear + F8a 白名单（不再全量继承宿主环境）。
@@ -443,161 +438,279 @@ impl CommandHookExecutor {
         // 被误判为超时并 kill。
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
-        let stdout_reader = std::thread::spawn(move || read_all(stdout_pipe));
-        let stderr_reader = std::thread::spawn(move || read_all(stderr_pipe));
+        let mut stdout_reader =
+            Some(std::thread::spawn(move || read_all(stdout_pipe, HOOK_STDOUT_LIMIT)));
+        let mut stderr_reader =
+            Some(std::thread::spawn(move || read_all(stderr_pipe, HOOK_STDERR_LIMIT)));
 
-        let timeout = spec.effective_timeout();
-        let deadline = Instant::now() + timeout;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        kill_process_tree(&mut child, child_pid);
-                        // 有界等待：Unix 上进程组已被 SIGKILL、管道立即 EOF；Windows 上孙进程
-                        // 可能仍持有管道写端，此时宁可放弃诊断输出也要守住超时上限。
-                        // 两条流共用一个截止时间，保证总增量不超过 KILLED_READER_DRAIN_BUDGET。
-                        let drain_deadline = Instant::now() + KILLED_READER_DRAIN_BUDGET;
-                        let _ = join_reader_until(stdout_reader, drain_deadline);
-                        let _ = join_reader_until(stderr_reader, drain_deadline);
-                        record_hook_audit(
-                            "hook_timeout",
-                            &descriptor.name,
-                            format!("{}ms 超时，已终止进程组", timeout.as_millis()),
-                        );
-                        return Err(format!(
-                            "hook `{}` 执行超时（{timeout:?}），已终止子进程（含子进程组）。",
-                            descriptor.name
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(err) => {
-                    kill_process_tree(&mut child, child_pid);
-                    // 同上：等待失败路径同样不得被残留管道阻塞（共享同一份预算）。
+        let captured = collect_hook_process_output(
+            &mut child,
+            child_pid,
+            &descriptor.name,
+            spec.effective_timeout(),
+            &mut stdout_reader,
+            &mut stderr_reader,
+            started,
+        )?;
+        parse_hook_result(descriptor, hook_point, &captured)
+    }
+}
+
+/// 构造 hook 子进程命令（legacy shell / argv 双形态 + Unix 独立进程组）。
+fn build_hook_command(descriptor: &AgentHookDescriptor, spec: &HookSpec) -> Command {
+    let mut command = match &spec.invocation {
+        HookInvocation::Shell { command: shell_command } => {
+            // legacy 形态：记审计事件，供后续 minor 周期评估弃用（本批不拒绝旧配置）。
+            record_hook_audit(
+                "hook_deprecated_shell",
+                &descriptor.name,
+                "legacy `command`（sh -c / cmd /C）形态；建议迁移到 argv 形态",
+            );
+            #[cfg(windows)]
+            {
+                let mut cmd = Command::new("cmd");
+                cmd.arg("/C").arg(shell_command);
+                cmd
+            }
+            #[cfg(not(windows))]
+            {
+                let mut cmd = Command::new("sh");
+                cmd.arg("-c").arg(shell_command);
+                cmd
+            }
+        }
+        HookInvocation::Argv { argv } => {
+            // v1 形态：直接 exec，不经 shell。argv[0] 缺失已在校验阶段拒绝。
+            let mut cmd = Command::new(&argv[0]);
+            cmd.args(&argv[1..]);
+            cmd
+        }
+    };
+    // Unix：独立进程组，超时时可连同 shell/子命令派生的孙进程一起回收（对齐 MCP 客户端做法）。
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+}
+
+/// 子进程已退出并通过退出码/截断校验后的捕获输出。
+struct HookProcessOutput {
+    stdout: Vec<u8>,
+    stderr_truncated: bool,
+    elapsed_ms: u64,
+}
+
+/// 等待 hook 子进程退出并收集输出：超时/等待失败/管道未关闭均有界返回并对进程组补杀。
+fn collect_hook_process_output(
+    child: &mut std::process::Child,
+    child_pid: u32,
+    hook_name: &str,
+    timeout: Duration,
+    stdout_reader: &mut Option<std::thread::JoinHandle<CapturedOutput>>,
+    stderr_reader: &mut Option<std::thread::JoinHandle<CapturedOutput>>,
+    started: Instant,
+) -> Result<HookProcessOutput, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    kill_process_tree(child, child_pid);
+                    // 有界等待：Unix 上进程组已被 SIGKILL、管道立即 EOF；Windows 上孙进程
+                    // 可能仍持有管道写端，此时宁可放弃诊断输出也要守住超时上限。
+                    // 两条流共用一个截止时间，保证总增量不超过 KILLED_READER_DRAIN_BUDGET。
                     let drain_deadline = Instant::now() + KILLED_READER_DRAIN_BUDGET;
                     let _ = join_reader_until(stdout_reader, drain_deadline);
                     let _ = join_reader_until(stderr_reader, drain_deadline);
-                    return Err(format!("hook `{}` 等待子进程失败：{err}", descriptor.name));
+                    record_hook_audit(
+                        "hook_timeout",
+                        hook_name,
+                        format!("{}ms 超时，已终止进程组", timeout.as_millis()),
+                    );
+                    return Err(format!(
+                        "hook `{hook_name}` 执行超时（{timeout:?}），已终止子进程（含子进程组）。"
+                    ));
                 }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => {
+                kill_process_tree(child, child_pid);
+                // 同上：等待失败路径同样不得被残留管道阻塞（共享同一份预算）。
+                let drain_deadline = Instant::now() + KILLED_READER_DRAIN_BUDGET;
+                let _ = join_reader_until(stdout_reader, drain_deadline);
+                let _ = join_reader_until(stderr_reader, drain_deadline);
+                return Err(format!("hook `{hook_name}` 等待子进程失败：{err}"));
             }
         }
-
-        // 进程已退出：等读线程收尾（EOF 后自然结束），再取回 status。
-        let stdout_bytes = stdout_reader.join().unwrap_or_default();
-        let stderr_bytes = stderr_reader.join().unwrap_or_default();
-        let status = child
-            .wait()
-            .map_err(|err| format!("等待 hook `{}` 进程失败：{err}", descriptor.name))?;
-        let output = std::process::Output {
-            status,
-            stdout: stdout_bytes,
-            stderr: stderr_bytes,
-        };
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "hook `{}` 退出码非零（{:?}）：{}",
-                descriptor.name,
-                output.status.code(),
-                stderr.trim()
-            ));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let decision: Value = serde_json::from_str(stdout.trim()).map_err(|err| {
-            format!(
-                "hook `{}` 输出不是合法 JSON（{err}）：{}",
-                descriptor.name,
-                stdout.trim()
-            )
-        })?;
-
-        let kind = decision
-            .get("decision")
-            .and_then(Value::as_str)
-            .map(|raw| raw.trim().to_ascii_lowercase())
-            .ok_or_else(|| format!("hook `{}` 输出缺少 decision 字段。", descriptor.name))?;
-        let kind = kind.as_str();
-
-        let (result_kind, structured_result, blocked, trace_summary) = match kind {
-            "allow" => {
-                let summary = decision
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .unwrap_or("allow")
-                    .to_string();
-                (
-                    HookResultKind::Allow,
-                    HookStructuredResult::Allow {
-                        summary: summary.clone(),
-                    },
-                    false,
-                    format!("command hook `{}` allowed: {summary}", descriptor.name),
-                )
-            }
-            "deny" => {
-                let reason = decision
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("denied by command hook")
-                    .to_string();
-                (
-                    HookResultKind::Deny,
-                    HookStructuredResult::Deny(HookDenyDecision {
-                        reason_code: format!("command_hook_{}", descriptor.name),
-                        message: reason.clone(),
-                    }),
-                    true,
-                    format!("command hook `{}` denied: {reason}", descriptor.name),
-                )
-            }
-            "observe" => {
-                let summary = decision
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .unwrap_or("observe")
-                    .to_string();
-                (
-                    HookResultKind::Observe,
-                    HookStructuredResult::Observe {
-                        summary: summary.clone(),
-                    },
-                    false,
-                    format!("command hook `{}` observed: {summary}", descriptor.name),
-                )
-            }
-            other => {
-                return Err(format!(
-                    "hook `{}` 返回未知 decision `{other}`（支持 allow/deny/observe）。",
-                    descriptor.name
-                ))
-            }
-        };
-
-        if !descriptor.allowed_result_kinds.contains(&result_kind) {
-            return Err(format!(
-                "hook `{}` 不允许 result kind `{result_kind:?}`。",
-                descriptor.name
-            ));
-        }
-
-        Ok(HookExecutionResult {
-            hook_name: descriptor.name.clone(),
-            hook_class: descriptor.class.clone(),
-            hook_point,
-            hook_order: 0,
-            result_kind,
-            structured_result,
-            blocked,
-            elapsed_ms,
-            input_summary: Some(format!("command hook stdin payload for `{}`", descriptor.name)),
-            persistence_evidence_ref: None,
-            trace_summary,
-        })
     }
+
+    // 进程已退出：等读线程收尾，但**有界**——子进程被立即回收而孙进程仍持有管道写端时，
+    // 无界 join 会把 timeoutMs 语义整个作废（P0-2/C6）。共用原始超时截止时间，超预算后
+    // 立即对进程组补 SIGKILL 并再做一次有界 drain。
+    let stdout_capture = join_reader_until(stdout_reader, deadline);
+    let stderr_capture = join_reader_until(stderr_reader, deadline);
+    let (Some(stdout_capture), Some(stderr_capture)) = (stdout_capture, stderr_capture) else {
+        kill_process_tree(child, child_pid);
+        let drain_deadline = Instant::now() + KILLED_READER_DRAIN_BUDGET;
+        let _ = join_reader_until(stdout_reader, drain_deadline);
+        let _ = join_reader_until(stderr_reader, drain_deadline);
+        record_hook_audit(
+            "hook_timeout",
+            hook_name,
+            format!(
+                "{}ms 内输出管道未关闭（残留子进程持有管道），已终止进程组",
+                timeout.as_millis()
+            ),
+        );
+        return Err(format!(
+            "hook `{hook_name}` 子进程已退出但输出管道未在超时预算内结束（残留子进程持有管道），已终止进程组并截断输出。"
+        ));
+    };
+    let status = child
+        .wait()
+        .map_err(|err| format!("等待 hook `{hook_name}` 进程失败：{err}"))?;
+    let stdout_truncated = stdout_capture.truncated;
+    let stderr_truncated = stderr_capture.truncated;
+    let output = std::process::Output {
+        status,
+        stdout: stdout_capture.bytes,
+        stderr: stderr_capture.bytes,
+    };
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let truncation_note = if stderr_truncated {
+            format!("（stderr 超过 {HOOK_STDERR_LIMIT} 字节上限，已截断/truncated）")
+        } else {
+            String::new()
+        };
+        return Err(format!(
+            "hook `{hook_name}` 退出码非零（{:?}）：{}{truncation_note}",
+            output.status.code(),
+            stderr.trim()
+        ));
+    }
+    if stdout_truncated {
+        return Err(format!(
+            "hook `{hook_name}` stdout 超过 {HOOK_STDOUT_LIMIT} 字节上限，已截断（truncated），输出不完整无法解析。"
+        ));
+    }
+    Ok(HookProcessOutput {
+        stdout: output.stdout,
+        stderr_truncated,
+        elapsed_ms,
+    })
+}
+
+/// 解码 stdout 决策 JSON 并组装 [`HookExecutionResult`]（截断/协议/类别校验集中在此）。
+fn parse_hook_result(
+    descriptor: &AgentHookDescriptor,
+    hook_point: TurnHookPoint,
+    captured: &HookProcessOutput,
+) -> Result<HookExecutionResult, String> {
+    let elapsed_ms = captured.elapsed_ms;
+    let stderr_truncated = captured.stderr_truncated;
+    let stdout = String::from_utf8_lossy(&captured.stdout);
+    let decision: Value = serde_json::from_str(stdout.trim()).map_err(|err| {
+        format!(
+            "hook `{}` 输出不是合法 JSON（{err}）：{}",
+            descriptor.name,
+            stdout.trim()
+        )
+    })?;
+
+    let kind = decision
+        .get("decision")
+        .and_then(Value::as_str)
+        .map(|raw| raw.trim().to_ascii_lowercase())
+        .ok_or_else(|| format!("hook `{}` 输出缺少 decision 字段。", descriptor.name))?;
+    let kind = kind.as_str();
+
+    let (result_kind, structured_result, blocked, trace_summary) = match kind {
+        "allow" => {
+            let summary = decision
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("allow")
+                .to_string();
+            (
+                HookResultKind::Allow,
+                HookStructuredResult::Allow {
+                    summary: summary.clone(),
+                },
+                false,
+                format!("command hook `{}` allowed: {summary}", descriptor.name),
+            )
+        }
+        "deny" => {
+            let reason = decision
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("denied by command hook")
+                .to_string();
+            (
+                HookResultKind::Deny,
+                HookStructuredResult::Deny(HookDenyDecision {
+                    reason_code: format!("command_hook_{}", descriptor.name),
+                    message: reason.clone(),
+                }),
+                true,
+                format!("command hook `{}` denied: {reason}", descriptor.name),
+            )
+        }
+        "observe" => {
+            let summary = decision
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("observe")
+                .to_string();
+            (
+                HookResultKind::Observe,
+                HookStructuredResult::Observe {
+                    summary: summary.clone(),
+                },
+                false,
+                format!("command hook `{}` observed: {summary}", descriptor.name),
+            )
+        }
+        other => {
+            return Err(format!(
+                "hook `{}` 返回未知 decision `{other}`（支持 allow/deny/observe）。",
+                descriptor.name
+            ))
+        }
+    };
+
+    let trace_summary = if stderr_truncated {
+        format!("{trace_summary} [stderr truncated at {HOOK_STDERR_LIMIT} bytes]")
+    } else {
+        trace_summary
+    };
+
+    if !descriptor.allowed_result_kinds.contains(&result_kind) {
+        return Err(format!(
+            "hook `{}` 不允许 result kind `{result_kind:?}`。",
+            descriptor.name
+        ));
+    }
+
+    Ok(HookExecutionResult {
+        hook_name: descriptor.name.clone(),
+        hook_class: descriptor.class.clone(),
+        hook_point,
+        hook_order: 0,
+        result_kind,
+        structured_result,
+        blocked,
+        elapsed_ms,
+        input_summary: Some(format!("command hook stdin payload for `{}`", descriptor.name)),
+        persistence_evidence_ref: None,
+        trace_summary,
+    })
 }
 
 impl AgentHookExecutor for CommandHookExecutor {
@@ -614,43 +727,67 @@ impl AgentHookExecutor for CommandHookExecutor {
     }
 }
 
-/// 读完一个管道（用于后台 drain 线程）。
-fn read_all(pipe: Option<impl std::io::Read>) -> Vec<u8> {
-    let mut buffer = Vec::new();
-    if let Some(mut pipe) = pipe {
-        let _ = pipe.read_to_end(&mut buffer);
-    }
-    buffer
+/// 单条管道的有界捕获结果。
+struct CapturedOutput {
+    bytes: Vec<u8>,
+    truncated: bool,
 }
 
-/// 有界等待一个 drain 读线程结束（到 `deadline` 仍未结束就放弃取回内容，返回 `None`）。
+/// 读完一个管道（用于后台 drain 线程）：最多保留 `limit` 字节，超出即截断并置 `truncated`，
+/// 但**继续排空**管道直到 EOF，避免子进程因写满管道缓冲而阻塞。
+fn read_all(mut pipe: Option<impl Read>, limit: usize) -> CapturedOutput {
+    let mut buffer = Vec::new();
+    let mut truncated = false;
+    if let Some(pipe) = pipe.as_mut() {
+        let mut chunk = [0_u8; 8 * 1024];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    let remaining = limit.saturating_sub(buffer.len());
+                    if read > remaining {
+                        buffer.extend_from_slice(&chunk[..remaining]);
+                        truncated = true;
+                    } else {
+                        buffer.extend_from_slice(&chunk[..read]);
+                    }
+                }
+            }
+        }
+    }
+    CapturedOutput {
+        bytes: buffer,
+        truncated,
+    }
+}
+
+/// 有界等待一个 drain 读线程结束（到 `deadline` 仍未结束返回 `None`，句柄保留以便后续重试）。
 ///
-/// 为什么必须有界：超时路径 kill 之后**不能**假设管道立刻 EOF。Windows 上
-/// [`kill_process_tree`] 只能杀掉直接子进程（`cmd /C <command>`）；若该命令又派生了孙进程
-/// （如测试脚本里的 `ping.exe`），孙进程继承了同一组 stdout/stderr 管道写端并继续持有，
-/// 父进程已死后管道仍不 EOF，`read_all` 的 `join()` 会一直阻塞到孙进程自然退出（约 5s），
-/// 把 200ms 的 hook 超时拖成"假超时"，直接违反超时上限语义。
-/// 这里按 `runtime/tests.rs::wait_for_mock_thread` 的写法用 `JoinHandle::is_finished()`
-/// 轮询实现有界等待。
-///
-/// 语义变化：超时/等待失败路径的 stdout/stderr 降级为 **best-effort**（仅可能用于诊断，
-/// 不参与任何判定，也不会因取不到而改变返回的错误）。正常退出路径不走本函数——那时子进程
-/// 已退出、管道已 EOF，直接 `join()` 不会阻塞，保持原样以便完整取回输出。
+/// 为什么必须有界：子进程退出**不等于**管道 EOF——若它派生了孙进程（如 `sh -c 'sleep 6 &'`
+/// 或 Windows `cmd /C ping`），孙进程继承了 stdout/stderr 管道写端并继续持有，无界 `join()`
+/// 会一直阻塞到孙进程自然退出，把 timeoutMs 语义整个作废（P0-2/C6）。正常退出与超时路径
+/// 统一走这里，共用绝对截止时间。
 ///
 /// 已知遗留（本轮不修）：Windows 上孙进程（如残留的 `ping.exe`）可能继续运行至自然结束。
 /// 彻底回收需要 Job Object，`agent/process/windows_job.rs` 的可见性已放开到 crate 级（B165），
 /// 但本钩子命令路径尚未接线，属后续范围。
 fn join_reader_until(
-    handle: std::thread::JoinHandle<Vec<u8>>,
+    handle: &mut Option<std::thread::JoinHandle<CapturedOutput>>,
     deadline: Instant,
-) -> Option<Vec<u8>> {
-    while !handle.is_finished() {
+) -> Option<CapturedOutput> {
+    let Some(join_handle) = handle.as_ref() else {
+        return Some(CapturedOutput {
+            bytes: Vec::new(),
+            truncated: false,
+        });
+    };
+    while !join_handle.is_finished() {
         if Instant::now() >= deadline {
             return None;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    handle.join().ok()
+    handle.take().and_then(|join_handle| join_handle.join().ok())
 }
 
 /// 终止 hook 子进程树：Unix 对进程组发 SIGKILL（覆盖 shell 派生的孙进程），其它平台 kill 子进程。
@@ -681,18 +818,23 @@ pub fn hook_point_label(hook_point: &TurnHookPoint) -> String {
         .unwrap_or_else(|| format!("{hook_point:?}"))
 }
 
-/// 默认 hooks 配置路径：`PONY_HOOKS_FILE` 优先；否则 `<PONY_WORKSPACE_ROOT 或 cwd>/.pony/hooks.json`。
+/// 默认 hooks 配置路径：`PONY_HOOKS_FILE` 优先；否则 `<注入 workspace root / PONY_WORKSPACE_ROOT / cwd>/.pony/hooks.json`。
 pub fn default_hooks_config_path() -> std::path::PathBuf {
+    default_hooks_config_path_for(None)
+}
+
+fn default_hooks_config_path_for(workspace_root: Option<&Path>) -> std::path::PathBuf {
     if let Some(explicit) = std::env::var_os("PONY_HOOKS_FILE") {
         return std::path::PathBuf::from(explicit);
     }
-    workspace_hooks_path()
+    match workspace_root {
+        Some(root) => root.join(".pony").join("hooks.json"),
+        None => workspace_hooks_path(),
+    }
 }
 
 fn workspace_hooks_path() -> std::path::PathBuf {
-    let root = std::env::var_os("PONY_WORKSPACE_ROOT")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+    let root = hook_workspace_root();
     root.join(".pony").join("hooks.json")
 }
 
@@ -744,12 +886,33 @@ fn parse_hook_point(value: &str) -> Result<TurnHookPoint, String> {
         .ok_or_else(|| format!("未知 hook point `{value}`。"))
 }
 
+/// 解析配置 `class`（缺省 guard）。
+fn parse_hook_class(name: &str, raw: Option<&str>) -> Result<HookClass, String> {
+    match raw {
+        None | Some("guard") => Ok(HookClass::Guard),
+        Some("observe") => Ok(HookClass::Observe),
+        Some("transform") => Ok(HookClass::Transform),
+        Some("side_effect") => Ok(HookClass::SideEffect),
+        Some(other) => Err(format!(
+            "hook `{name}` 的 class=`{other}` 不受支持（可选 guard|observe|transform|side_effect）。"
+        )),
+    }
+}
+
 /// 从配置文本构建（注册表 + 执行器）。
 ///
 /// 这是 A07 闭环的关键：执行器必须与**注册表描述符**同时构建，否则钩子点永远不会触发
 /// （有执行器无描述符 = 空转）。返回的 registry 已注册配置里的每个 hook。
 pub fn build_hooks_from_json_str(
     json_text: &str,
+) -> Result<(pony_protocol::hooks::AgentHookRegistry, CommandHookExecutor), String> {
+    build_hooks_from_json_str_with_workspace_root(json_text, None)
+}
+
+/// 同 [`build_hooks_from_json_str`]，但把 hook cwd 基准显式绑定到给定的会话工作区根。
+pub fn build_hooks_from_json_str_with_workspace_root(
+    json_text: &str,
+    workspace_root: Option<&Path>,
 ) -> Result<(pony_protocol::hooks::AgentHookRegistry, CommandHookExecutor), String> {
     let config: RawHooksConfig = serde_json::from_str(json_text)
         .map_err(|err| format!("hooks 配置不是合法 JSON：{err}"))?;
@@ -778,18 +941,23 @@ pub fn build_hooks_from_json_str(
             Some("degrade") => HookFailurePolicy::Degrade,
             Some(other) => return Err(format!("hook `{name}` 的 onFailure=`{other}` 不受支持。")),
         };
-
-        // Guard 类只允许 Allow/Deny（Observe 属 Observe 类，注册校验会拒绝）。
+        let hook_class = parse_hook_class(&name, raw.class.as_deref())?;
+        let (allowed_result_kinds, can_block) = match hook_class {
+            HookClass::Guard => (vec![HookResultKind::Allow, HookResultKind::Deny], true),
+            HookClass::Observe => (vec![HookResultKind::Observe], false),
+            HookClass::Transform => (vec![HookResultKind::Patch], false),
+            HookClass::SideEffect => (vec![HookResultKind::SideEffectRequest], false),
+        };
         let descriptor = AgentHookDescriptor {
             contract_version: "v1".to_string(),
             name: name.clone(),
-            class: HookClass::Guard,
+            class: hook_class,
             priority: 0,
-            timeout_ms: raw.timeout_ms.unwrap_or(DEFAULT_HOOK_TIMEOUT_MS),
+            timeout_ms: normalized_timeout_ms(raw.timeout_ms),
             // 注：`raw` 在下方 `into_spec` 时被消费，因此上面的注册字段必须先取值。
             allowed_hook_points: hook_points,
-            allowed_result_kinds: vec![HookResultKind::Allow, HookResultKind::Deny],
-            can_block: true,
+            allowed_result_kinds,
+            can_block,
             default_failure_policy: failure_policy.clone(),
             allowed_failure_policies: vec![failure_policy],
             default_recovery_mode: HookRecoveryMode::ReplayRequired,
@@ -816,13 +984,27 @@ pub fn build_hooks_from_json_str(
         specs.insert(name, spec);
     }
 
-    Ok((registry, CommandHookExecutor::from_specs(specs)))
+    let mut executor = CommandHookExecutor::from_specs(specs);
+    if let Some(root) = workspace_root {
+        executor = executor.with_workspace_root(root);
+    }
+    Ok((registry, executor))
 }
 
 /// 默认（注册表 + 执行器）：配置存在且被允许加载时启用命令钩子，否则空注册表 + Noop。
 ///
 /// 触发条件：`PONY_HOOKS_FILE` 显式指定，或 `PONY_HOOKS_ENABLE=1` 且工作区存在 `.pony/hooks.json`。
 pub fn build_default_hooks() -> (
+    pony_protocol::hooks::AgentHookRegistry,
+    Box<dyn AgentHookExecutor>,
+) {
+    build_default_hooks_with_workspace_root(None)
+}
+
+/// 同 [`build_default_hooks`]，但把 hook cwd 与默认配置路径基准绑定到会话工作区根。
+pub fn build_default_hooks_with_workspace_root(
+    workspace_root: Option<&Path>,
+) -> (
     pony_protocol::hooks::AgentHookRegistry,
     Box<dyn AgentHookExecutor>,
 ) {
@@ -834,7 +1016,7 @@ pub fn build_default_hooks() -> (
         );
     }
 
-    let candidate = default_hooks_config_path();
+    let candidate = default_hooks_config_path_for(workspace_root);
     let text = match std::fs::read_to_string(&candidate) {
         Ok(text) => text,
         Err(err) => {
@@ -851,7 +1033,7 @@ pub fn build_default_hooks() -> (
         }
     };
 
-    match build_hooks_from_json_str(&text) {
+    match build_hooks_from_json_str_with_workspace_root(&text, workspace_root) {
         Ok((registry, executor)) if !executor.is_empty() => (registry, Box::new(executor)),
         Ok((registry, _)) => (registry, Box::new(NoopHookExecutor)),
         Err(err) => {

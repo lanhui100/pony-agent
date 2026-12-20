@@ -124,6 +124,11 @@ impl ChildDispatch {
     /// return a `not_started` outcome (no un-started sibling may run while approval is pending).
     pub fn dispatch(&self, request: ChildDispatchRequest) -> Result<ToolOutcome, String> {
         let started = Instant::now();
+        if is_child_cancelled(&self.context) {
+            let outcome = cancelled_child_outcome(&request.descriptor_id);
+            self.emit_child_record(&request, &outcome, None, started);
+            return Ok(outcome);
+        }
         if self.context.suspended.load(Ordering::Acquire) {
             let outcome = not_started_outcome(&request);
             self.emit_child_record(&request, &outcome, None, started);
@@ -160,6 +165,26 @@ impl ChildDispatch {
         let count = requests.len();
         let mut slots: Vec<Option<ChildDispatchResult>> = (0..count).map(|_| None).collect();
 
+        // C15: a cancelled turn (or local token) fails every child closed before preflight,
+        // so no handler runs and no pending control request is persisted.
+        if is_child_cancelled(&self.context) {
+            for (index, request) in requests.into_iter().enumerate() {
+                let started = Instant::now();
+                let outcome = cancelled_child_outcome(&request.descriptor_id);
+                self.emit_child_record(&request, &outcome, None, started);
+                slots[index] = Some(ChildDispatchResult {
+                    index,
+                    request,
+                    outcome,
+                    started: false,
+                });
+            }
+            return Ok(slots
+                .into_iter()
+                .map(|slot| slot.expect("every dispatch_many slot is filled"))
+                .collect());
+        }
+
         // Pass 1: sequential preflight for every child, stopping preflight once a pending
         // control child is found so later siblings are never started.
         let mut first_pending: Option<usize> = None;
@@ -186,11 +211,29 @@ impl ChildDispatch {
         }
 
         let mut launch: Vec<(usize, ChildDispatchRequest, PreflightedChild)> = Vec::new();
+        if is_child_cancelled(&self.context) {
+            for (index, request) in requests.iter().enumerate() {
+                let started = Instant::now();
+                let outcome = cancelled_child_outcome(&request.descriptor_id);
+                self.emit_child_record(request, &outcome, None, started);
+                slots[index] = Some(ChildDispatchResult {
+                    index,
+                    request: request.clone(),
+                    outcome,
+                    started: false,
+                });
+            }
+            return Ok(slots
+                .into_iter()
+                .map(|slot| slot.expect("every dispatch_many slot is filled"))
+                .collect());
+        }
         for (index, request) in requests.into_iter().enumerate() {
             let started = Instant::now();
             let slot = match preflights.get(index).cloned().flatten() {
                 None => {
                     let outcome = not_started_outcome(&request);
+                    self.emit_child_record(&request, &outcome, None, started);
                     ChildDispatchResult {
                         index,
                         request,
@@ -225,6 +268,17 @@ impl ChildDispatch {
                     } else if ready.decision.verdict == PermissionVerdict::Deny {
                         let outcome =
                             invoke_child_shared(&self.runner, &self.context, &request, ready.clone());
+                        self.emit_child_record(&request, &outcome, Some(&ready), started);
+                        ChildDispatchResult {
+                            index,
+                            request,
+                            outcome,
+                            started: false,
+                        }
+                    } else if first_pending.is_some_and(|pending| index < pending) {
+                        // C13 (Decision 2): a sibling that passed preflight with Allow must not
+                        // start once a later sibling entered a pending control state.
+                        let outcome = not_started_outcome(&request);
                         self.emit_child_record(&request, &outcome, Some(&ready), started);
                         ChildDispatchResult {
                             index,
@@ -293,7 +347,7 @@ impl ChildDispatch {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.context.cancellation.is_cancelled()
+        is_child_cancelled(&self.context)
     }
 
     /// Remaining time until the shared deadline, or `None` when there is no duration limit.
@@ -343,6 +397,21 @@ impl ChildDispatch {
     }
 }
 
+/// C15: child dispatch observes both the composite-local cancellation token and the enclosing
+/// turn's cancellation token (same union gate as the top-level pipeline).
+pub fn is_child_cancelled(context: &ChildDispatchContext) -> bool {
+    context.cancellation.is_cancelled()
+        || context
+            .context
+            .turn_cancellation
+            .as_ref()
+            .is_some_and(|token| token.is_cancelled())
+}
+
+fn cancelled_child_outcome(descriptor_id: &str) -> ToolOutcome {
+    DispatchError::cancelled("tool invocation cancelled").into_outcome(descriptor_id)
+}
+
 /// Shared decision + execution dispatch used by both the single and batch child paths.
 fn invoke_child_shared(
     runner: &Arc<dyn ChildDispatchRunner>,
@@ -350,6 +419,9 @@ fn invoke_child_shared(
     request: &ChildDispatchRequest,
     ready: PreflightedChild,
 ) -> ToolOutcome {
+    if is_child_cancelled(context) {
+        return cancelled_child_outcome(&request.descriptor_id);
+    }
     match ready.decision.verdict {
         PermissionVerdict::Deny => deny_outcome(&request.descriptor_id, &ready),
         PermissionVerdict::ApprovalRequired | PermissionVerdict::WaitingHost => {
@@ -377,6 +449,9 @@ fn execute_composite_shared(
     request: &ChildDispatchRequest,
     ready: PreflightedChild,
 ) -> ToolOutcome {
+    if is_child_cancelled(context) {
+        return cancelled_child_outcome(&request.descriptor_id);
+    }
     if let Err(error) = check_budget_gates(
         &context.cancellation,
         &context.ledger,

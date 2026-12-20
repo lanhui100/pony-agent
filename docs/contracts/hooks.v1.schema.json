@@ -31,11 +31,15 @@
           "items": { "type": "string", "minLength": 1 },
           "description": "argv 形态：不经 shell 拼接，argv[0] 为可执行体。"
         },
+        "class": {
+          "enum": ["guard", "observe", "transform", "side_effect"],
+          "description": "hook 类别；缺省 guard。guard 产生 allow/deny，observe 产生 observe（不阻断），transform/side_effect 为保留类。"
+        },
         "timeoutMs": {
           "type": "integer",
           "minimum": 1,
           "maximum": 5000,
-          "description": "单次 hook 超时；缺省 5000ms（DEFAULT_HOOK_TIMEOUT_MS，hook_commands.rs:35）。本地子进程预算，不属于 NFR external_call_timeout_ms 的请求级外部往返预算；该例外已登记于 .dev-team/nfr-baseline.json 的 external_call_timeout_exceptions（2026-11-05 裁决 C），网络类出网仍以 3000ms 为上限。"
+          "description": "单次 hook 超时；缺省 5000ms（DEFAULT_HOOK_TIMEOUT_MS，hook_commands.rs:35），超过 5000 按 5000 单调收敛。本地子进程预算，不属于 NFR external_call_timeout_ms 的请求级外部往返预算；该例外已登记于 .dev-team/nfr-baseline.json 的 external_call_timeout_exceptions（2026-11-05 裁决 C），网络类出网仍以 3000ms 为上限。"
         },
         "cwd": {
           "type": "string",

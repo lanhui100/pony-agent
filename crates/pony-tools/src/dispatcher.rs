@@ -25,8 +25,8 @@
 use pony_storage::ask_persistence::{AskPersistenceStore, PersistedAsk};
 use pony_protocol::budget::{BudgetLedger, CancellationToken, DispatchBudgetConfig};
 use crate::child_dispatch::{
-    check_budget_gates, ChildDispatch, ChildDispatchContext, ChildDispatchRequest,
-    ChildDispatchRunner, PreflightedChild,
+    check_budget_gates, is_child_cancelled, ChildDispatch, ChildDispatchContext,
+    ChildDispatchRequest, ChildDispatchRunner, PreflightedChild,
 };
 use crate::timed_ask::TimedAskSignal;
 use crate::tool_runtime::{
@@ -2163,6 +2163,10 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
         request: &ChildDispatchRequest,
         ready: PreflightedChild,
     ) -> ToolOutcome {
+        if is_child_cancelled(ctx) {
+            return DispatchError::cancelled("tool invocation cancelled")
+                .into_outcome(&request.descriptor_id);
+        }
         if let Err(error) = check_budget_gates(&ctx.cancellation, &ctx.ledger, ctx.clock.as_ref())
         {
             return error.into_outcome(&request.descriptor_id);
@@ -2213,7 +2217,7 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
                 })
             }
             Err(message) => {
-                DispatchError::new("handler_error", message).into_outcome(&request.descriptor_id)
+                handler_failure(message).into_outcome(&request.descriptor_id)
             }
         }
     }
@@ -2230,7 +2234,20 @@ impl ChildDispatchRunner for PinnedSurfaceRunner {
             call_id: request.call_id.clone(),
             arguments: ready.final_arguments.clone(),
         };
-        match self.persist_pending_request(&ctx.context, &top_request, &ready, &self.surface, &ctx.cancellation, &|| false) {
+        let turn_cancellation = ctx.context.turn_cancellation.clone();
+        let turn_cancelled = move || {
+            turn_cancellation
+                .as_ref()
+                .is_some_and(|token| token.is_cancelled())
+        };
+        match self.persist_pending_request(
+            &ctx.context,
+            &top_request,
+            &ready,
+            &self.surface,
+            &ctx.cancellation,
+            &turn_cancelled,
+        ) {
             Ok(outcome) => outcome,
             Err(error) => error.into_outcome(&request.descriptor_id),
         }

@@ -2,6 +2,17 @@
 // 由 runtime/mod.rs 的 AgentRuntime 巨型 impl 拆分而来，行为与结构保持一致。
 use super::*;
 
+/// 失败策略在 trace summary 上的稳定区分口径：
+/// `Degrade` 必须带 `degraded` 标记（与 `Ignore` 可区分），其余策略保留原 Debug 形态。
+fn hook_failure_summary(policy: &HookFailurePolicy, error: &str) -> String {
+    match policy {
+        HookFailurePolicy::Degrade => {
+            format!("hook execution failed under Degrade (degraded): {error}")
+        }
+        other => format!("hook execution failed under {other:?}: {error}"),
+    }
+}
+
 impl AgentRuntime {
     pub fn apply_mcp_source_snapshot(&mut self, snapshot: McpSourceSnapshot) {
         let snapshot = enrich_mcp_source_snapshot(snapshot);
@@ -127,7 +138,17 @@ impl AgentRuntime {
             match self.hook_executor.execute(descriptor, hook_point.clone()) {
                 Ok(mut result) => {
                     result.hook_order = (index + 1) as u32;
+                    let blocked = result.blocked
+                        || matches!(result.structured_result, HookStructuredResult::Deny(_));
+                    let summary = result.trace_summary.clone();
                     records.push(result.to_trace_record());
+                    if blocked {
+                        fail_turn_error = Some(format!(
+                            "hook `{}` blocked `{:?}`: {summary}",
+                            descriptor.name, hook_point
+                        ));
+                        break;
+                    }
                 }
                 Err(error) => {
                     let (result_kind, structured_result) =
@@ -146,9 +167,9 @@ impl AgentRuntime {
                         elapsed_ms: 0,
                         input_summary: Some(format!("hook executor failed: {error}")),
                         persistence_evidence_ref: None,
-                        summary: format!(
-                            "hook execution failed under {:?}: {error}",
-                            descriptor.default_failure_policy
+                        summary: hook_failure_summary(
+                            &descriptor.default_failure_policy,
+                            &error,
                         ),
                     });
                     if matches!(
@@ -220,9 +241,9 @@ impl AgentRuntime {
                         elapsed_ms: 0,
                         input_summary: Some(format!("hook executor failed: {error}")),
                         persistence_evidence_ref: None,
-                        summary: format!(
-                            "hook execution failed under {:?}: {error}",
-                            descriptor.default_failure_policy
+                        summary: hook_failure_summary(
+                            &descriptor.default_failure_policy,
+                            &error,
                         ),
                     });
                     if matches!(
@@ -311,9 +332,9 @@ impl AgentRuntime {
                         elapsed_ms: 0,
                         input_summary: Some(format!("hook executor failed: {error}")),
                         persistence_evidence_ref: None,
-                        summary: format!(
-                            "hook execution failed under {:?}: {error}",
-                            descriptor.default_failure_policy
+                        summary: hook_failure_summary(
+                            &descriptor.default_failure_policy,
+                            &error,
                         ),
                     });
                     if matches!(
@@ -404,9 +425,9 @@ impl AgentRuntime {
                         elapsed_ms: 0,
                         input_summary: Some(format!("hook executor failed: {error}")),
                         persistence_evidence_ref: None,
-                        summary: format!(
-                            "hook execution failed under {:?}: {error}",
-                            descriptor.default_failure_policy
+                        summary: hook_failure_summary(
+                            &descriptor.default_failure_policy,
+                            &error,
                         ),
                     });
                     if matches!(
