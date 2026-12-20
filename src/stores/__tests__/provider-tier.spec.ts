@@ -28,12 +28,15 @@ afterEach(() => {
 });
 
 describe("provider model tier normalization", () => {
-  it("normalizes valid tiers and degrades unknown values to null", () => {
-    expect(normalizeModelTier("light")).toBe("light");
-    expect(normalizeModelTier("standard")).toBe("standard");
-    expect(normalizeModelTier("advanced")).toBe("advanced");
+  it("normalizes valid tiers (including legacy aliases) and degrades unknown values to null", () => {
+    expect(normalizeModelTier("workhorse")).toBe("workhorse");
+    expect(normalizeModelTier("flagship")).toBe("flagship");
+    expect(normalizeModelTier("light")).toBe("workhorse");
+    expect(normalizeModelTier("standard")).toBe("workhorse");
+    expect(normalizeModelTier("advanced")).toBe("flagship");
     expect(normalizeModelTier("frontier")).toBeNull();
-    expect(normalizeModelTier("LIGHT")).toBeNull();
+    expect(normalizeModelTier("  WORKHORSE  ")).toBe("workhorse");
+    expect(normalizeModelTier(" Flagship ")).toBe("flagship");
     expect(normalizeModelTier("")).toBeNull();
     expect(normalizeModelTier(undefined)).toBeNull();
   });
@@ -50,12 +53,12 @@ describe("provider model tier normalization", () => {
         id: "model-adv",
         name: "Advanced Reasoning",
         model: "gpt-6.3-astra",
-        tier: "advanced",
+        tier: "flagship",
       },
       decl,
       policy,
     );
-    expect(model.tier).toBe("advanced");
+    expect(model.tier).toBe("flagship");
 
     const untiered = buildProviderModelConfig(
       {
@@ -168,38 +171,38 @@ describe("delegation pool management", () => {
   });
 
   it("infers preset model tiers aligned with Rust infer_model_tier", () => {
-    expect(inferModelTier("gpt-4.1-mini")).toBe("light");
-    expect(inferModelTier("openai/gpt-5-nano")).toBe("light");
-    expect(inferModelTier("claude-3-5-haiku")).toBe("light");
-    expect(inferModelTier("gemini-2.5-flash")).toBe("light");
-    expect(inferModelTier("gemini-2.5-flash-lite")).toBe("light");
-    expect(inferModelTier("o4-mini")).toBe("light");
-    expect(inferModelTier("qwen3-turbo")).toBe("light");
-    expect(inferModelTier("qwen2.5-turbo")).toBe("light");
-    expect(inferModelTier("qwen2.5-1.5b")).toBe("light");
-    expect(inferModelTier("qwen2.5-0.5b")).toBe("light");
+    expect(inferModelTier("gpt-4.1-mini")).toBe("workhorse");
+    expect(inferModelTier("openai/gpt-5-nano")).toBe("workhorse");
+    expect(inferModelTier("claude-3-5-haiku")).toBe("workhorse");
+    expect(inferModelTier("gemini-2.5-flash")).toBe("workhorse");
+    expect(inferModelTier("gemini-2.5-flash-lite")).toBe("workhorse");
+    expect(inferModelTier("o4-mini")).toBe("workhorse");
+    expect(inferModelTier("qwen3-turbo")).toBe("workhorse");
+    expect(inferModelTier("qwen2.5-turbo")).toBe("workhorse");
+    expect(inferModelTier("qwen2.5-1.5b")).toBe("workhorse");
+    expect(inferModelTier("qwen2.5-0.5b")).toBe("workhorse");
 
-    expect(inferModelTier("claude-sonnet-4")).toBe("standard");
-    expect(inferModelTier("gpt-4.1")).toBe("standard");
-    expect(inferModelTier("deepseek-chat")).toBe("standard");
-    expect(inferModelTier("qwen3-coder")).toBe("standard");
-    expect(inferModelTier("qwen3-32b")).toBe("standard");
-    expect(inferModelTier("qwen2.5-72b-instruct")).toBe("standard");
-    expect(inferModelTier("llama3.1-70b")).toBe("standard");
+    expect(inferModelTier("claude-sonnet-4")).toBe("workhorse");
+    expect(inferModelTier("gpt-4.1")).toBe("workhorse");
+    expect(inferModelTier("deepseek-chat")).toBe("workhorse");
+    expect(inferModelTier("qwen3-coder")).toBe("workhorse");
+    expect(inferModelTier("qwen3-32b")).toBe("workhorse");
+    expect(inferModelTier("qwen2.5-72b-instruct")).toBe("workhorse");
+    expect(inferModelTier("llama3.1-70b")).toBe("workhorse");
 
-    expect(inferModelTier("claude-opus-4-6")).toBe("advanced");
-    expect(inferModelTier("gemini-2.5-pro")).toBe("advanced");
-    expect(inferModelTier("gemini-2.5-flash-thinking")).toBe("advanced");
-    expect(inferModelTier("deepseek-r1")).toBe("advanced");
-    expect(inferModelTier("o3")).toBe("advanced");
-    expect(inferModelTier("gpt-5.4")).toBe("advanced");
-    expect(inferModelTier("openai:gpt-5")).toBe("advanced");
-    expect(inferModelTier("deepseek/deepseek-r1:free")).toBe("advanced");
-    expect(inferModelTier("google/gemini-2.5-flash:free")).toBe("light");
-    expect(inferModelTier("openai/gpt-4.1-mini:online")).toBe("light");
-    expect(inferModelTier("azure-gpt-5")).toBe("advanced");
-    expect(inferModelTier("openai/gpt-5/")).toBe("advanced");
-    expect(inferModelTier("deepseek-v4-pro")).toBe("advanced");
+    expect(inferModelTier("claude-opus-4-6")).toBe("flagship");
+    expect(inferModelTier("gemini-2.5-pro")).toBe("flagship");
+    expect(inferModelTier("gemini-2.5-flash-thinking")).toBe("flagship");
+    expect(inferModelTier("deepseek-r1")).toBe("flagship");
+    expect(inferModelTier("o3")).toBe("flagship");
+    expect(inferModelTier("gpt-5.4")).toBe("flagship");
+    expect(inferModelTier("openai:gpt-5")).toBe("flagship");
+    expect(inferModelTier("deepseek/deepseek-r1:free")).toBe("flagship");
+    expect(inferModelTier("google/gemini-2.5-flash:free")).toBe("workhorse");
+    expect(inferModelTier("openai/gpt-4.1-mini:online")).toBe("workhorse");
+    expect(inferModelTier("azure-gpt-5")).toBe("flagship");
+    expect(inferModelTier("openai/gpt-5/")).toBe("flagship");
+    expect(inferModelTier("deepseek-v4-pro")).toBe("flagship");
 
     expect(inferModelTier("custom-private-model")).toBeNull();
     expect(inferModelTier("   ")).toBeNull();
@@ -207,7 +210,8 @@ describe("delegation pool management", () => {
 
   it("matches shared smart-route-parity.json fixture for tier and note", () => {
     const fixture = parityFixture as {
-      tier: Array<{ model: string; expected: "light" | "standard" | "advanced" | null }>;
+      tier: Array<{ model: string; expected: "workhorse" | "flagship" | null }>;
+      tierParse: Array<{ input: string; expected: "workhorse" | "flagship" | null }>;
       note: Array<{ input: string; expected: string | null }>;
     };
     expect(fixture.tier.length).toBeGreaterThan(0);
@@ -215,6 +219,10 @@ describe("delegation pool management", () => {
 
     for (const item of fixture.tier) {
       expect(inferModelTier(item.model), `tier mismatch for ${item.model}`).toBe(item.expected);
+    }
+    expect(fixture.tierParse.length).toBeGreaterThan(0);
+    for (const item of fixture.tierParse) {
+      expect(normalizeModelTier(item.input), `tierParse mismatch for ${item.input}`).toBe(item.expected);
     }
     for (const item of fixture.note) {
       expect(normalizeModelNote(item.input), `note mismatch for ${JSON.stringify(item.input)}`).toBe(

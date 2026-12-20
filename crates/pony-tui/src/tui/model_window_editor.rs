@@ -8,7 +8,7 @@
 //! - 多模态输入（图片 / 视频 / 音频）
 //! - 多模态输出（图片 / 视频 / 音频）
 //! - 最大输出（常用规格快选 + `8000` / `64K` 手输）
-//! - 能力等级（智选分层：自动 / 轻量 / 标准 / 高阶）
+//! - 算力定位（智选分层：自动 / 主力 / 旗舰）
 //! - 简短备注（≤60 字，注入智选上下文）
 //!
 //! ## 纪律
@@ -210,11 +210,10 @@ impl ModelWindowEditState {
     }
 
     fn cycle_tier(&mut self, step: isize) {
-        const TIER_CYCLE: [Option<ModelTier>; 4] = [
+        const TIER_CYCLE: [Option<ModelTier>; 3] = [
             None,
-            Some(ModelTier::Light),
-            Some(ModelTier::Standard),
-            Some(ModelTier::Advanced),
+            Some(ModelTier::Workhorse),
+            Some(ModelTier::Flagship),
         ];
         let idx = TIER_CYCLE
             .iter()
@@ -355,14 +354,13 @@ pub fn model_items_for_provider(
 
 fn smart_route_display_rank(tier: Option<ModelTier>) -> u8 {
     match tier {
-        Some(ModelTier::Advanced) => 0,
-        Some(ModelTier::Standard) => 1,
-        Some(ModelTier::Light) => 2,
-        None => 3,
+        Some(ModelTier::Flagship) => 0,
+        Some(ModelTier::Workhorse) => 1,
+        None => 2,
     }
 }
 
-/// 跨所有提供商汇总已加入智选（Smart Route）的模型，按「高阶 → 标准 → 轻量 → 未分级」排序。
+/// 跨所有提供商汇总已加入智选（Smart Route）的模型，按「旗舰 → 主力 → 未分级」排序。
 ///
 /// 直接复用核心路由 `build_delegation_pool_entries` 作为单一真源，避免 TUI 与路由匹配口径漂移。
 pub fn smart_route_model_items(store: &ProviderRegistryStore) -> Vec<ModelItem> {
@@ -933,7 +931,7 @@ fn append_tier_and_note_rows(
                 ink()
             },
         ),
-        Span::styled("   (←/→ 切换：自动/轻量/标准/高阶)", faint()),
+        Span::styled("   (←/→ 切换：自动/主力/旗舰)", faint()),
     ]));
 
     // 8. 简短备注（≤60 字，注入智选上下文；CJK 超宽时尾部滑动窗口显示）

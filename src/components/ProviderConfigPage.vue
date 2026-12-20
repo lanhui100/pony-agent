@@ -455,7 +455,7 @@ defineExpose({
                 >
                   <div class="flex items-center justify-between text-[11px] font-medium text-stone-700">
                     <span>跨提供商智选（Smart Route）阵容</span>
-                    <span class="text-stone-400">按 高阶 → 标准 → 轻量 排序</span>
+                    <span class="text-stone-400">按 旗舰 → 主力 排序</span>
                   </div>
                   <p v-if="smartRouteEntries.length === 0" class="py-1 text-[11px] text-stone-500">
                     尚未加入任何智选模型；点击任意模型行右侧的「智选」按钮即可纳入。
@@ -641,7 +641,7 @@ defineExpose({
                     <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
                       <div class="flex items-center gap-2 text-sm font-medium text-stone-900">
                         模型等级
-                        <InfoTip text="用于 Lead 智选（Smart Route）按任务复杂度分流：轻量（探索检索）、标准（常规编码）、高阶（架构规划/疑难诊断）。" />
+                        <InfoTip text="用于 Lead 智选（Smart Route）按算力定位分流：主力（workhorse，默认执行/编码/测试与并行队友）、旗舰（flagship，稀缺配额，仅限顶层规划/深度评审/疑难升级）。" />
                       </div>
                       <div class="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="模型等级">
                         <Tooltip
@@ -1107,7 +1107,7 @@ defineExpose({
                 <section class="rounded-[0.45rem] bg-white/72 px-3.5 py-2">
                   <div class="flex items-center gap-2 text-sm font-medium text-stone-900">
                     模型等级
-                    <InfoTip text="用于 Lead 智选（Smart Route）按任务复杂度分流：轻量（探索检索）、标准（常规编码）、高阶（架构规划/疑难诊断）。" />
+                    <InfoTip text="用于 Lead 智选（Smart Route）按算力定位分流：主力（workhorse，默认执行/编码/测试与并行队友）、旗舰（flagship，稀缺配额，仅限顶层规划/深度评审/疑难升级）。" />
                   </div>
                   <div class="mt-2 flex flex-wrap gap-1.5" role="radiogroup" aria-label="模型等级">
                     <Tooltip

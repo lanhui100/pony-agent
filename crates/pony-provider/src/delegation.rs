@@ -1,4 +1,4 @@
-//! 模型委派池、三级分层路由与思考强度门控。
+//! 模型委派池、两级算力分层路由（workhorse / flagship）与思考强度门控。
 //!
 //! 职责：
 //! 1. 根据 `ProviderRegistryView.delegation_pool` 构建确定性排序的委派池视图；
@@ -32,6 +32,16 @@ pub struct DelegationPoolEntry {
     pub api_key_present: bool,
 }
 
+/// 未显式指定 `model` / `tier` / `required_capabilities` 时的默认路由策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DelegationDefaultPolicy {
+    /// 保留宿主模型（用于未配置智选池，或 `fork_from` / `context="fork"` / `resume` 复用前缀缓存）。
+    #[default]
+    PreserveHostSelection,
+    /// 已配置智选池的常规 fresh 派发：默认优先路由至池内可用 `workhorse`（主力），避免误继承 Lead 旗舰模型。
+    PreferWorkhorsePool,
+}
+
 /// 派发子智能体或队友时的模型与思考强度目标请求。
 #[derive(Debug, Clone, Default)]
 pub struct DelegationTargetRequest {
@@ -39,6 +49,7 @@ pub struct DelegationTargetRequest {
     pub tier: Option<ModelTier>,
     pub required_capabilities: Vec<ModelCapabilityTag>,
     pub reasoning_effort: Option<ProviderReasoningEffort>,
+    pub default_policy: DelegationDefaultPolicy,
 }
 
 impl DelegationTargetRequest {
@@ -166,10 +177,9 @@ pub fn capability_tags_of(caps: &ProviderModelCapabilities) -> Vec<ModelCapabili
 
 fn tier_sort_key(tier: Option<ModelTier>) -> u8 {
     match tier {
-        Some(ModelTier::Light) => 0,
-        Some(ModelTier::Standard) => 1,
-        Some(ModelTier::Advanced) => 2,
-        None => 3,
+        Some(ModelTier::Workhorse) => 0,
+        Some(ModelTier::Flagship) => 1,
+        None => 2,
     }
 }
 
@@ -306,7 +316,7 @@ pub fn render_delegation_pool_context(entries: &[DelegationPoolEntry]) -> Option
     let mut lines = Vec::with_capacity(available.len() + 3);
     lines.push("[Smart Route Pool]".to_string());
     lines.push(
-        "Calling `subagent` or `spawn_teammate` supports optional `model`, `tier` (`light` | `standard` | `advanced`), `required_capabilities`, and `reasoning_effort` (`low` | `medium` | `high` | `max`, effective only when `reason` is listed):"
+        "Calling `subagent` or `spawn_teammate` supports optional `model`, `tier` (`workhorse` | `flagship`), `required_capabilities`, and `reasoning_effort` (`low` | `medium` | `high` | `max`, effective only when `reason` is listed):"
             .to_string(),
     );
     for entry in &available {
@@ -332,7 +342,7 @@ pub fn render_delegation_pool_context(entries: &[DelegationPoolEntry]) -> Option
         ));
     }
     lines.push(
-        "Guidelines: match task complexity & effort — exploration/search/summary -> `light` + `low`; guided coding/tests/refactor -> `standard` + `medium`; architecture/planning/hard debugging -> `advanced` + `high` (or `max`). For image/video/audio tasks, pass `required_capabilities` and pick a capable model (without `tier`, preferred capable models are chosen first, otherwise the lowest-tier capable model); honor user `note` hints when choosing among peers."
+        "Guidelines: default to `tier=workhorse` for all parallel teammates (`spawn_teammate`) and routine subagents (omitting `tier` on fresh tasks prefers pool `workhorse` over the host Lead model, falling back only if no workhorse is available). Match `reasoning_effort` to task depth: exploration/search/summary -> `workhorse` + `low`; coding/tests/refactor -> `workhorse` + `medium`; single-agent architecture review, hard debugging, or escalation after a `workhorse` failure -> `flagship` + `high` (`max` only as last resort). `flagship` models are quota-scarce: NEVER fan out `flagship` across parallel teammates, and avoid `high`/`max` effort on routine worker tasks. For image/video/audio tasks, pass `required_capabilities` (without `tier`, preferred capable models are chosen first, otherwise the lowest-tier capable model); honor user `note` hints when choosing among peers."
             .to_string(),
     );
     Some(lines.join("\n"))
@@ -625,6 +635,29 @@ where
             ));
         }
         let miss_reason = format!("tier_unavailable:{}", target_tier.as_str());
+        if target_tier == ModelTier::Flagship {
+            if let Some(downgrade) = eligible
+                .iter()
+                .copied()
+                .find(|e| e.tier == Some(ModelTier::Workhorse))
+            {
+                return Ok(finalize_from_entry(
+                    downgrade,
+                    request.reasoning_effort,
+                    Some(format!("{miss_reason}->workhorse_pool")),
+                    resolve_fn,
+                ));
+            }
+        } else if target_tier == ModelTier::Workhorse {
+            if let Some(unclassified) = eligible.iter().copied().find(|e| e.tier.is_none()) {
+                return Ok(finalize_from_entry(
+                    unclassified,
+                    request.reasoning_effort,
+                    Some(format!("{miss_reason}->unclassified_pool")),
+                    resolve_fn,
+                ));
+            }
+        }
         if let Some(res) = try_global_default_fallback(
             all_entries,
             registry,
@@ -634,7 +667,9 @@ where
             is_selection_available,
             resolve_fn,
         ) {
-            return Ok(res);
+            if !(target_tier == ModelTier::Workhorse && res.tier == Some(ModelTier::Flagship)) {
+                return Ok(res);
+            }
         }
         if let Some(res) = try_host_fallback(
             host_selection,
@@ -644,7 +679,14 @@ where
             HostAvailabilityCheck::Required,
             is_selection_available,
         ) {
-            return Ok(res);
+            let host_tier = all_entries
+                .iter()
+                .find(|e| e.model == res.model_id || e.model_id == res.model_id)
+                .and_then(|e| e.tier)
+                .or_else(|| infer_model_tier(&res.model_id));
+            if !(target_tier == ModelTier::Workhorse && host_tier == Some(ModelTier::Flagship)) {
+                return Ok(res);
+            }
         }
         if !request.required_capabilities.is_empty() {
             return Err(DelegationError::CapabilityUnsatisfied {
@@ -700,37 +742,65 @@ where
     })
 }
 
-/// 无显式 `model` / `tier` / `required_capabilities`（仅默认继承或携带 `reasoning_effort` 等弱指令）时的默认目标解析。
+/// 无显式 `model` / `tier` / `required_capabilities`（仅默认派发或携带 `reasoning_effort` 等弱指令）时的默认目标解析。
 ///
-/// 设计语义：优先直接继承当前宿主模型，且采用 [`HostAvailabilityCheck::Skip`]，
-/// 因为宿主会话此刻已在运行（避免因冷却/凭据探测与当前宿主执行态不一致而误切走）；
-/// 仅在无宿主选择时回落到全局默认模型。
-fn resolve_default_target(
-    all_entries: &[DelegationPoolEntry],
-    registry: &ProviderRegistryView,
-    host_selection: Option<&ResolvedProviderSelection>,
+/// 设计语义：
+/// - `PreferWorkhorsePool` 且已配置智选池：优先选取池内可用 `workhorse`（主力），其次池内未分级条目；
+///   若均不可用再显式标记 `workhorse_pool_unavailable->host` 回落宿主模型或全局默认模型；
+/// - `PreserveHostSelection`（或未配置智选池）：优先直接继承当前宿主模型（`HostAvailabilityCheck::Skip`），
+///   确保 fork/resume 复用前缀缓存且不因冷却探测误切走。
+fn resolve_default_target<F, R>(
+    ctx: &DelegationRoutingCtx<'_, F, R>,
     request: &DelegationTargetRequest,
-    is_selection_available: &impl Fn(&ResolvedProviderSelection) -> bool,
-    resolve_fn: &impl Fn(&str, &str) -> ResolvedProviderSelection,
-) -> Result<DelegationResolution, DelegationError> {
+) -> Result<DelegationResolution, DelegationError>
+where
+    F: Fn(&ResolvedProviderSelection) -> bool,
+    R: Fn(&str, &str) -> ResolvedProviderSelection,
+{
+    let mut host_fallback_reason: Option<String> = None;
+    if request.default_policy == DelegationDefaultPolicy::PreferWorkhorsePool && ctx.has_pool() {
+        if let Some(matched) = ctx.pool_entries.iter().find(|e| {
+            e.tier == Some(ModelTier::Workhorse)
+                && entry_is_available(e, ctx.is_selection_available, ctx.resolve_fn)
+        }) {
+            return Ok(finalize_from_entry(
+                matched,
+                request.reasoning_effort,
+                None,
+                ctx.resolve_fn,
+            ));
+        }
+        if let Some(unclassified) = ctx.pool_entries.iter().find(|e| {
+            e.tier.is_none()
+                && entry_is_available(e, ctx.is_selection_available, ctx.resolve_fn)
+        }) {
+            return Ok(finalize_from_entry(
+                unclassified,
+                request.reasoning_effort,
+                Some("workhorse_pool_unavailable->unclassified_pool".to_string()),
+                ctx.resolve_fn,
+            ));
+        }
+        host_fallback_reason = Some("workhorse_pool_unavailable->host".to_string());
+    }
     if let Some(res) = try_host_fallback(
-        host_selection,
+        ctx.host_selection,
         &[],
         request.reasoning_effort,
-        None,
+        host_fallback_reason,
         HostAvailabilityCheck::Skip,
-        is_selection_available,
+        ctx.is_selection_available,
     ) {
         return Ok(res);
     }
     if let Some(res) = try_global_default_fallback(
-        all_entries,
-        registry,
+        ctx.all_entries,
+        ctx.registry,
         &[],
         request.reasoning_effort,
         "no_host_selection->global_default".to_string(),
-        is_selection_available,
-        resolve_fn,
+        ctx.is_selection_available,
+        ctx.resolve_fn,
     ) {
         return Ok(res);
     }
@@ -771,14 +841,7 @@ pub fn resolve_delegation_selection(
         return resolve_declarative_target(&ctx, request);
     }
 
-    resolve_default_target(
-        &all_entries,
-        registry,
-        host_selection,
-        request,
-        &is_selection_available,
-        &resolve_fn,
-    )
+    resolve_default_target(&ctx, request)
 }
 
 /// 按 PA-171/PA-172 四段冷却键判定目标选择当前是否可用（未处于冷却窗口）。
@@ -922,7 +985,7 @@ mod tests {
                     vec![make_model(
                         "m-light",
                         "fast-mini",
-                        Some(ModelTier::Light),
+                        Some(ModelTier::Workhorse),
                         caps_text_only(),
                     )],
                 ),
@@ -933,7 +996,7 @@ mod tests {
                     vec![make_model(
                         "m-std",
                         "coder-std",
-                        Some(ModelTier::Standard),
+                        Some(ModelTier::Workhorse),
                         caps_std_reasoning(),
                     )],
                 ),
@@ -944,7 +1007,7 @@ mod tests {
                     vec![make_model(
                         "m-std-peer",
                         "coder-std-peer",
-                        Some(ModelTier::Standard),
+                        Some(ModelTier::Workhorse),
                         caps_std_reasoning(),
                     )],
                 ),
@@ -955,7 +1018,7 @@ mod tests {
                     vec![make_model(
                         "m-adv",
                         "gpt-6.3-astra",
-                        Some(ModelTier::Advanced),
+                        Some(ModelTier::Flagship),
                         caps_multimodal_advanced(),
                     )],
                 ),
@@ -966,7 +1029,7 @@ mod tests {
                     vec![make_model(
                         "m-default",
                         "global-default-model",
-                        Some(ModelTier::Standard),
+                        Some(ModelTier::Workhorse),
                         caps_std_reasoning(),
                     )],
                 ),
@@ -1034,14 +1097,14 @@ mod tests {
         let mut entries = build_delegation_pool_entries(&registry);
         assert_eq!(
             entries.iter().map(|e| e.model.as_str()).collect::<Vec<_>>(),
-            vec!["fast-mini", "coder-std", "gpt-6.3-astra"]
+            vec!["coder-std", "fast-mini", "gpt-6.3-astra"]
         );
         entries.reverse();
         let ctx = render_delegation_pool_context(&entries).expect("context should render");
-        let pos_light = ctx.find("tier=light").unwrap();
-        let pos_std = ctx.find("tier=standard").unwrap();
-        let pos_adv = ctx.find("tier=advanced").unwrap();
-        assert!(pos_light < pos_std && pos_std < pos_adv);
+        let pos_coder = ctx.find("- `coder-std` | tier=workhorse").unwrap();
+        let pos_mini = ctx.find("- `fast-mini` | tier=workhorse").unwrap();
+        let pos_flagship = ctx.find("- `gpt-6.3-astra` | tier=flagship").unwrap();
+        assert!(pos_coder < pos_mini && pos_mini < pos_flagship);
         assert!(ctx.contains("vid,aud"));
     }
 
@@ -1056,7 +1119,7 @@ mod tests {
                     vec![make_model(
                         "model-openai-default",
                         "gpt-4.1-mini",
-                        Some(ModelTier::Light),
+                        Some(ModelTier::Workhorse),
                         caps_text_only(),
                     )],
                 ),
@@ -1067,7 +1130,7 @@ mod tests {
                     vec![make_model(
                         "model-openrouter-default",
                         "openai/gpt-4.1-mini",
-                        Some(ModelTier::Standard),
+                        Some(ModelTier::Workhorse),
                         caps_std_reasoning(),
                     )],
                 ),
@@ -1109,7 +1172,7 @@ mod tests {
                     vec![make_model(
                         "m-forb",
                         "shared-model",
-                        Some(ModelTier::Standard),
+                        Some(ModelTier::Workhorse),
                         caps_std_reasoning(),
                     )],
                 ),
@@ -1120,7 +1183,7 @@ mod tests {
                     vec![make_model(
                         "m-allow",
                         "shared-model",
-                        Some(ModelTier::Standard),
+                        Some(ModelTier::Workhorse),
                         caps_std_reasoning(),
                     )],
                 ),
@@ -1253,7 +1316,7 @@ mod tests {
             &registry,
             None,
             &DelegationTargetRequest {
-                tier: Some(ModelTier::Advanced),
+                tier: Some(ModelTier::Flagship),
                 required_capabilities: vec![ModelCapabilityTag::AudioInput],
                 ..Default::default()
             },
@@ -1317,7 +1380,7 @@ mod tests {
         registry.selected_provider_id = None;
         registry.delegation_pool = vec!["fast-mini".to_string()];
         let req = DelegationTargetRequest {
-            tier: Some(ModelTier::Light),
+            tier: Some(ModelTier::Workhorse),
             reasoning_effort: Some(ProviderReasoningEffort::Low),
             ..Default::default()
         };
@@ -1361,9 +1424,9 @@ mod tests {
     fn smart_route_pool_infers_tier_includes_note_and_prefers_starred_peer() {
         let mut mini = make_model("m-mini", "gpt-4.1-mini", None, caps_text_only());
         mini.note = Some("检索极快、成本低".to_string());
-        let mut alpha = make_model("m-alpha", "alpha-light", Some(ModelTier::Light), caps_text_only());
+        let mut alpha = make_model("m-alpha", "alpha-light", Some(ModelTier::Workhorse), caps_text_only());
         alpha.note = None;
-        let mut zeta = make_model("m-zeta", "zeta-light", Some(ModelTier::Light), caps_text_only());
+        let mut zeta = make_model("m-zeta", "zeta-light", Some(ModelTier::Workhorse), caps_text_only());
         zeta.note = Some("用户优选轻量模型".to_string());
 
         let mut reg = sample_registry();
@@ -1379,20 +1442,20 @@ mod tests {
         assert_eq!(entries.len(), 3);
         // m-mini has tier: None but auto-infers Light; m-zeta is preferred so ranks first within Light.
         assert_eq!(entries[0].model_id, "m-zeta");
-        assert!(entries.iter().all(|e| e.tier == Some(ModelTier::Light)));
+        assert!(entries.iter().all(|e| e.tier == Some(ModelTier::Workhorse)));
 
         let rendered = render_delegation_pool_context(&entries).expect("rendered");
         assert!(rendered.contains("[Smart Route Pool]"));
         assert!(rendered.contains("| note=检索极快、成本低"));
         assert!(rendered.contains("| note=用户优选轻量模型"));
-        assert!(!rendered.contains("alpha-light | tier=light | caps=tools | ctx=default | provider=OpenAI | note="));
+        assert!(!rendered.contains("alpha-light | tier=workhorse | caps=tools | ctx=default | provider=OpenAI | note="));
     }
 
     #[test]
     fn capability_only_delegation_prefers_preferred_model_otherwise_lowest_tier() {
-        let mut light_img = make_model("m-light-img", "vision-light", Some(ModelTier::Light), caps_std_reasoning());
+        let mut light_img = make_model("m-light-img", "vision-light", Some(ModelTier::Workhorse), caps_std_reasoning());
         light_img.capabilities.supports_reasoning = false;
-        let adv_img = make_model("m-adv-img", "vision-adv", Some(ModelTier::Advanced), caps_multimodal_advanced());
+        let adv_img = make_model("m-adv-img", "vision-adv", Some(ModelTier::Flagship), caps_multimodal_advanced());
 
         let mut reg = sample_registry();
         reg.providers = vec![make_provider("p1", "OpenAI", true, vec![light_img, adv_img])];
@@ -1415,7 +1478,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(res_no_pref.model_id, "vision-light");
-        assert_eq!(res_no_pref.tier, Some(ModelTier::Light));
+        assert_eq!(res_no_pref.tier, Some(ModelTier::Workhorse));
 
         // advanced 标记为 preferred 时，未指定 tier 的能力约束请求优先选 preferred advanced
         reg.preferred_model_ids = vec!["m-adv-img".to_string()];
@@ -1428,6 +1491,81 @@ mod tests {
         )
         .unwrap();
         assert_eq!(res_pref.model_id, "vision-adv");
-        assert_eq!(res_pref.tier, Some(ModelTier::Advanced));
+        assert_eq!(res_pref.tier, Some(ModelTier::Flagship));
+    }
+
+    #[test]
+    fn default_policy_prefer_workhorse_pool_avoids_inheriting_flagship_host() {
+        let mut reg = sample_registry();
+        reg.delegation_pool = vec!["gpt-6.3-astra".to_string(), "coder-std".to_string()];
+        let adv_pid = reg
+            .providers
+            .iter()
+            .find(|p| p.models.iter().any(|m| m.id == "m-adv"))
+            .unwrap()
+            .id
+            .clone();
+        let host = fake_resolve(&reg)(&adv_pid, "m-adv");
+        let req = DelegationTargetRequest {
+            default_policy: DelegationDefaultPolicy::PreferWorkhorsePool,
+            ..Default::default()
+        };
+        let res = resolve_delegation_selection(&reg, Some(&host), &req, |_| true, fake_resolve(&reg))
+            .expect("prefer workhorse pool");
+        assert_eq!(res.tier, Some(ModelTier::Workhorse));
+        assert_eq!(res.model_id, "coder-std");
+    }
+
+    #[test]
+    fn flagship_unavailable_gracefully_downgrades_to_workhorse_pool() {
+        let mut reg = sample_registry();
+        reg.delegation_pool = vec!["gpt-6.3-astra".to_string(), "coder-std".to_string()];
+        let req = DelegationTargetRequest {
+            tier: Some(ModelTier::Flagship),
+            reasoning_effort: Some(ProviderReasoningEffort::High),
+            ..Default::default()
+        };
+        let res = resolve_delegation_selection(
+            &reg,
+            None,
+            &req,
+            |sel| sel.model != "gpt-6.3-astra",
+            fake_resolve(&reg),
+        )
+        .expect("flagship cooldown should downgrade to workhorse pool");
+        assert_eq!(res.tier, Some(ModelTier::Workhorse));
+        assert_eq!(res.model_id, "coder-std");
+        assert_eq!(
+            res.fallback_reason.as_deref(),
+            Some("tier_unavailable:flagship->workhorse_pool")
+        );
+    }
+
+    #[test]
+    fn workhorse_unavailable_does_not_silently_escalate_to_flagship() {
+        let mut reg = sample_registry();
+        reg.delegation_pool = vec!["gpt-6.3-astra".to_string(), "coder-std".to_string()];
+        let adv_pid = reg
+            .providers
+            .iter()
+            .find(|p| p.models.iter().any(|m| m.id == "m-adv"))
+            .unwrap()
+            .id
+            .clone();
+        reg.selected_provider_id = Some(adv_pid.clone());
+        let host = fake_resolve(&reg)(&adv_pid, "m-adv");
+        let req = DelegationTargetRequest {
+            tier: Some(ModelTier::Workhorse),
+            ..Default::default()
+        };
+        let err = resolve_delegation_selection(
+            &reg,
+            Some(&host),
+            &req,
+            |sel| sel.model != "coder-std",
+            fake_resolve(&reg),
+        )
+        .expect_err("workhorse cooldown must not silently escalate to flagship");
+        assert_eq!(err.code(), "delegation_no_eligible_model");
     }
 }

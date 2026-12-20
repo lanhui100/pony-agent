@@ -62,7 +62,7 @@ export function useProviderConfigEditor() {
     protocol: ProviderProtocol;
     /** 高级设置：模型级 Base URL 覆盖；空串 = 继承提供商该协议 endpoint。 */
     baseUrlOverride: string;
-    /** 模型分层等级：light | standard | advanced | null（自动/未分级）。 */
+    /** 模型算力定位等级：workhorse | flagship | null（自动/未分级）。 */
     tier: ProviderModelTier | null;
     /** 用户简短备注（≤60 字符）。 */
     note: string;
@@ -259,19 +259,16 @@ export function useProviderConfigEditor() {
     hint: string;
   }> = [
     { value: null, label: "自动", hint: "按常见模型名预设自动推断；未命中时为未分级" },
-    { value: "light", label: "轻量 (light)", hint: "探索、检索、轻量摘要" },
-    { value: "standard", label: "标准 (standard)", hint: "常规编码与测试执行" },
-    { value: "advanced", label: "高阶 (advanced)", hint: "架构设计、规划与疑难诊断" },
+    { value: "workhorse", label: "主力 (workhorse)", hint: "日常主力：探索检索、常规编码、测试重构与并行队友默认档位" },
+    { value: "flagship", label: "旗舰 (flagship)", hint: "稀缺旗舰：顶层架构规划、复杂编排、深度评审与疑难升级" },
   ];
 
   function formatModelTierLabel(tier?: ProviderModelTier | null): string {
     switch (tier) {
-      case "light":
-        return "轻量";
-      case "standard":
-        return "标准";
-      case "advanced":
-        return "高阶";
+      case "workhorse":
+        return "主力";
+      case "flagship":
+        return "旗舰";
       default:
         return "未分级";
     }
@@ -291,14 +288,12 @@ export function useProviderConfigEditor() {
     const providers = providerStore.registry?.providers ?? [];
     const rank = (tier: ProviderModelTier | null): number => {
       switch (tier) {
-        case "advanced":
+        case "flagship":
           return 0;
-        case "standard":
+        case "workhorse":
           return 1;
-        case "light":
-          return 2;
         default:
-          return 3;
+          return 2;
       }
     };
     const items: Array<{

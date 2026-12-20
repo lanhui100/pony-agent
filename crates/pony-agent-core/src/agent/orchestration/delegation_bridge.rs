@@ -12,9 +12,12 @@ use crate::agent::config::{
 };
 use pony_provider::delegation::{
     build_delegation_pool_entries, is_selection_available_in_cooldown,
-    render_delegation_pool_context, resolve_delegation_selection, DelegationTargetRequest,
+    render_delegation_pool_context, resolve_delegation_selection, DelegationDefaultPolicy,
+    DelegationTargetRequest,
 };
 use pony_provider::provider::ProviderCooldownRegistry;
+
+pub(crate) use pony_provider::delegation::DelegationDefaultPolicy as OrchestrationDelegationDefaultPolicy;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DelegationArgsOverlay<'a> {
@@ -24,6 +27,7 @@ pub(crate) struct DelegationArgsOverlay<'a> {
     pub tier: Option<&'a str>,
     pub required_capabilities: Option<&'a [String]>,
     pub reasoning_effort: Option<&'a str>,
+    pub default_policy: DelegationDefaultPolicy,
 }
 
 impl DelegationArgsOverlay<'_> {
@@ -137,6 +141,7 @@ fn parse_target_request(
         tier,
         required_capabilities,
         reasoning_effort,
+        default_policy: overlay.default_policy,
     })
 }
 
@@ -172,13 +177,17 @@ pub(crate) fn resolve_orchestration_delegation_with(
 /// 判定是否必须走委派池路由：
 /// 1. 存在任意新委派参数（`model` / `tier` / `required_capabilities` / `reasoning_effort`）；
 /// 2. 或用户已配置非空 `delegation_pool` 且调用方传入了 `provider_id` / `model_id` 覆盖
-///    （防止经由旧字段绕过委派池白名单）。
+///    （防止经由旧字段绕过委派池白名单）；
+/// 3. 或用户已配置非空 `delegation_pool` 且本次为 fresh 常规派发（`PreferWorkhorsePool`），
+///    默认路由至池内 `workhorse` 主力模型而非隐式继承 Lead 旗舰模型。
 pub(crate) fn should_use_delegation_router(
     registry: &ProviderRegistryView,
     overlay: &DelegationArgsOverlay<'_>,
 ) -> bool {
     overlay.has_delegation_directives()
-        || (!registry.delegation_pool.is_empty() && overlay.has_legacy_provider_or_model_override())
+        || (!registry.delegation_pool.is_empty()
+            && (overlay.has_legacy_provider_or_model_override()
+                || overlay.default_policy == DelegationDefaultPolicy::PreferWorkhorsePool))
 }
 
 /// 编排层默认入口（接入 PA-171 全局冷却注册表）。
@@ -313,7 +322,7 @@ mod tests {
                             reasoning_budget_tokens: None,
                             protocol: Some(ProviderProtocol::OpenAiResponses),
                             base_url: None,
-                            tier: Some(ModelTier::Light),
+                            tier: Some(ModelTier::Workhorse),
                             note: None,
                             alias: None,
                             capabilities: make_caps(false, false, false),
@@ -329,7 +338,7 @@ mod tests {
                             reasoning_budget_tokens: None,
                             protocol: Some(ProviderProtocol::OpenAiResponses),
                             base_url: None,
-                            tier: Some(ModelTier::Advanced),
+                            tier: Some(ModelTier::Flagship),
                             note: None,
                             alias: None,
                             capabilities: make_caps(true, true, true),
@@ -350,7 +359,7 @@ mod tests {
                         reasoning_budget_tokens: None,
                         protocol: Some(ProviderProtocol::OpenAiResponses),
                         base_url: None,
-                        tier: Some(ModelTier::Standard),
+                        tier: Some(ModelTier::Workhorse),
                         note: None,
                         alias: None,
                         capabilities: make_caps(true, false, false),
@@ -370,7 +379,7 @@ mod tests {
                         reasoning_budget_tokens: None,
                         protocol: Some(ProviderProtocol::OpenAiResponses),
                         base_url: None,
-                        tier: Some(ModelTier::Light),
+                        tier: Some(ModelTier::Workhorse),
                         note: None,
                         alias: None,
                         capabilities: make_caps(false, false, false),
@@ -390,7 +399,7 @@ mod tests {
                         reasoning_budget_tokens: None,
                         protocol: Some(ProviderProtocol::OpenAiResponses),
                         base_url: None,
-                        tier: Some(ModelTier::Standard),
+                        tier: Some(ModelTier::Workhorse),
                         note: None,
                         alias: None,
                         capabilities: make_caps(true, false, false),
@@ -434,7 +443,7 @@ mod tests {
         reg.delegation_pool = vec!["fast-light".to_string(), "gpt-6.3-astra".to_string()];
         let caps = vec!["vid".to_string(), "aud".to_string()];
         let overlay = DelegationArgsOverlay {
-            tier: Some("advanced"),
+            tier: Some("flagship"),
             required_capabilities: Some(&caps),
             reasoning_effort: Some("high"),
             ..Default::default()
@@ -449,7 +458,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(out.resolved_model, "gpt-6.3-astra");
-        assert_eq!(out.resolved_tier.as_deref(), Some("advanced"));
+        assert_eq!(out.resolved_tier.as_deref(), Some("flagship"));
         assert_eq!(out.applied_reasoning_effort.as_deref(), Some("high"));
         assert_eq!(
             out.selection.reasoning_effort,
@@ -546,7 +555,7 @@ mod tests {
         );
 
         let overlay = DelegationArgsOverlay {
-            tier: Some("light"),
+            tier: Some("workhorse"),
             ..Default::default()
         };
         let out = resolve_orchestration_delegation_with(
@@ -561,7 +570,7 @@ mod tests {
         assert_eq!(out.resolved_model, "global-default");
         assert_eq!(
             out.fallback_reason.as_deref(),
-            Some("tier_unavailable:light->global_default")
+            Some("tier_unavailable:workhorse->global_default")
         );
     }
 

@@ -134,9 +134,8 @@ pub(crate) fn is_item_in_delegation_pool(state: &TuiState, item: &ModelItem) -> 
 
 fn format_model_tier_badge(tier: super::super::ModelTier) -> &'static str {
     match tier {
-        super::super::ModelTier::Light => "轻量",
-        super::super::ModelTier::Standard => "标准",
-        super::super::ModelTier::Advanced => "高阶",
+        super::super::ModelTier::Workhorse => "主力",
+        super::super::ModelTier::Flagship => "旗舰",
     }
 }
 
@@ -151,29 +150,21 @@ fn tier_badge_text(
     membership: PoolMembership,
 ) -> Option<(String, ratatui::style::Color)> {
     match item.tier {
-        Some(super::super::ModelTier::Advanced) => {
+        Some(super::super::ModelTier::Flagship) => {
             let label = if item.declared_tier.is_some() {
-                "高阶".to_string()
+                "旗舰".to_string()
             } else {
-                "高阶·推断".to_string()
+                "旗舰·推断".to_string()
             };
             Some((label, theme::EMPHASIS))
         }
-        Some(super::super::ModelTier::Standard) => {
+        Some(super::super::ModelTier::Workhorse) => {
             let label = if item.declared_tier.is_some() {
-                "标准".to_string()
+                "主力".to_string()
             } else {
-                "标准·推断".to_string()
+                "主力·推断".to_string()
             };
             Some((label, theme::SUCCESS))
-        }
-        Some(super::super::ModelTier::Light) => {
-            let label = if item.declared_tier.is_some() {
-                "轻量".to_string()
-            } else {
-                "轻量·推断".to_string()
-            };
-            Some((label, theme::INK_SOFT))
         }
         None if membership == PoolMembership::InPool => Some(("未分级".to_string(), theme::WARN)),
         None => None,
@@ -452,7 +443,7 @@ fn apply_model_panel_pool_toggle(
     }
 }
 
-/// 模型面板 `t` 键快速循环切换当前高亮模型的等级：自动（清除声明）→ 轻量 → 标准 → 高阶 → 自动。
+/// 模型面板 `t` 键快速循环切换当前高亮模型的等级：自动（清除声明）→ 主力 → 旗舰 → 自动。
 pub fn apply_model_panel_tier_cycle(
     state: &mut TuiState,
     store: &ProviderRegistryStore,
@@ -466,10 +457,9 @@ pub fn apply_model_panel_tier_cycle(
         return true;
     }
     let next_tier = match item.declared_tier {
-        None => Some(super::super::ModelTier::Light),
-        Some(super::super::ModelTier::Light) => Some(super::super::ModelTier::Standard),
-        Some(super::super::ModelTier::Standard) => Some(super::super::ModelTier::Advanced),
-        Some(super::super::ModelTier::Advanced) => None,
+        None => Some(super::super::ModelTier::Workhorse),
+        Some(super::super::ModelTier::Workhorse) => Some(super::super::ModelTier::Flagship),
+        Some(super::super::ModelTier::Flagship) => None,
     };
     let patch = pony_agent_core::agent::model_window::ModelCapabilitiesPatch {
         tier: Some(next_tier),
