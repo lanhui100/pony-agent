@@ -344,10 +344,10 @@ const BUILTIN_GOLDEN: &[(&str, &str, &str, &str, u64)] = &[
     // 属**已批准**变更（[decl-change-approved]），golden 随之同步；日后再变必须重新评审。
     ("builtin:plan_control", "ExitPlanMode", "write", "model_visible", 0x6f4b8041524c0cf7),
     ("builtin:view_image", "ViewImage", "read", "model_visible", 0x2e5e324a17a5cab2),
-    // subagent 增领域无关三模式（`fork_from` / `resume_subagent_id` + `fork_context` 兼容说明）⇒ 同提交更新 golden hash。
-    ("builtin:subagent", "subagent", "composite", "model_visible", 0xa5fa4243f23b049e),
-    // spawn_teammate 增可选 `write_scopes` / `allowed_tools` / `use_worktree` + Smart Route 文案对齐（#285）⇒ 更新 golden hash。
-    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0xb8040541ed56595e),
+    // subagent 增领域无关三模式 + workhorse/flagship 二级路由与 reasoning_effort 契约更新 ⇒ 同提交更新 golden hash。
+    ("builtin:subagent", "subagent", "composite", "model_visible", 0x9f03acd702881a4b),
+    // spawn_teammate 增可选 `write_scopes` / `allowed_tools` / `use_worktree` + workhorse/flagship 二级路由与 reasoning_effort 契约更新 ⇒ 同提交更新 golden hash。
+    ("builtin:spawn_teammate", "spawn_teammate", "interactive", "model_visible", 0x236dd2c9ac00b240),
     // B246 + subagent-settlement：list_agents 增可选 `wait_ms` 并纳管运行中子智能体边沿说明 ⇒ 同提交更新 golden hash。
     ("builtin:list_agents", "list_agents", "interactive", "model_visible", 0xd4a2f51d9a2cf61f),
     ("builtin:send_message", "send_message", "interactive", "model_visible", 0xd06e563247ae205e),
