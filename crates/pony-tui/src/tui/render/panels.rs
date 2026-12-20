@@ -273,9 +273,6 @@ pub(crate) fn model_list_row(
     if opts.show_provider && !item.provider_name.trim().is_empty() {
         left_label = format!("{} [{}]", left_label, item.provider_name);
     }
-    if let Some(note) = item.note.as_deref().filter(|s| !s.trim().is_empty()) {
-        left_label = format!("{left_label} — {note}");
-    }
 
     let left_w = width.saturating_sub(3 + right_w);
     let left_txt = pad_display(&truncate_width(&left_label, left_w), left_w);
