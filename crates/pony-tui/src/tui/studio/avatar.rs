@@ -1,10 +1,11 @@
-//! 8×4 四分块字符（`▘▝▖▗▚▞▛▜▙▟▀▄▌▐█`）紧凑大头贴像素头像引擎（全终端通用回退版）。
+//! 6×6 半块字符（`▀` U+2580）真彩像素头像引擎（全终端通用回退版）。
 //!
-//! 终端每个字符格用 Unicode 1.1 标准 Block Elements（U+2580..U+259F）切分为 `2×2` 共 4 个子像素：
-//! - 每格支持 2 种独立真彩（`fg` + `bg`）；
-//! - 画布尺寸为 **8×4 逻辑像素**（占用 **4 列 × 2 行** 字符格，居中于 `CARD_HEIGHT = 4` 卡片内），
-//!   与现代终端 `24×24` 原生头像保持完全一致的 `4×2` 槽位尺寸；
-//! - 支持 4 帧微动效（`Busy` 眼神偏移/眨眼/小手微动，`NeedsYou` 右上角 `!` 呼吸闪烁）；
+//! 终端每个字符格用 Unicode 1.1 标准上半块（`▀`）切分为 `1×2` 共 2 个子像素：
+//! - 每像素独立 24-bit 真彩（`fg` = 上像素，`bg` = 下像素），零 2 色量化串色；
+//! - 单像素在常规 `1:2` 等宽字体下天然呈 `1:1` 正方形，无四分块纵向拉扁畸变；
+//! - 画布尺寸为 **6×6 逻辑像素**（占用 **6 列 × 3 行** 字符格，与 4 行卡片内 3 行文字完全齐平），
+//!   与现代终端 `16×16`（6× 最近邻放大至 `96×96`）原生头像保持完全一致的 `6×3` 正方形槽位；
+//! - 支持 4 帧微动效（`Busy` 眼神偏移/轻眨眼/小手微动，`NeedsYou` 右上角 `!` 呼吸与招手）；
 //! - 100% 兼容 SSH / tmux / macOS Terminal / Windows Terminal，零图片协议依赖；
 //! - 所有颜色均来自 [`crate::tui::theme`]（零蓝色）。
 
@@ -14,19 +15,14 @@ use ratatui::text::{Line, Span};
 use crate::tui::studio::state::{AgentRoleKind, AgentVisualState};
 use crate::tui::theme;
 
-/// 头像逻辑像素宽度（列，必须为偶数以便两两合成四分块字符）。
-pub const AVATAR_PIXEL_WIDTH: usize = 8;
-/// 头像逻辑像素高度（行，必须为偶数）。
-pub const AVATAR_PIXEL_HEIGHT: usize = 4;
-/// 头像在终端中占用的显示列数（每列 2 子像素）。
-pub const AVATAR_COLS: usize = AVATAR_PIXEL_WIDTH / 2;
-/// 头像在终端中占用的显示行数（每行 2 子像素，居中于 4 行卡片正中）。
+/// 头像逻辑像素宽度（列，半块模式下 1 像素 = 1 列）。
+pub const AVATAR_PIXEL_WIDTH: usize = 6;
+/// 头像逻辑像素高度（行，必须为偶数以便上下两两合成半块字符 `▀`）。
+pub const AVATAR_PIXEL_HEIGHT: usize = 6;
+/// 头像在终端中占用的显示列数（与 `1:2` 字符格配对成 `6×3` 近似 `1:1` 正方形）。
+pub const AVATAR_COLS: usize = AVATAR_PIXEL_WIDTH;
+/// 头像在终端中占用的显示行数（每行 2 子像素，与 4 行卡片内 3 行文本齐平）。
 pub const AVATAR_ROWS: usize = AVATAR_PIXEL_HEIGHT / 2;
-
-/// Unicode 1.1 标准四分块查找表：bit0=左上(TL), bit1=右上(TR), bit2=左下(BL), bit3=右下(BR)。
-const QUADRANT_CHARS: [&str; 16] = [
-    " ", "▘", "▝", "▀", "▖", "▌", "▞", "▛", "▗", "▚", "▐", "▜", "▄", "▙", "▟", "█",
-];
 
 /// 6 套同一几何家族的像素剪影，用于区分个体。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -98,7 +94,7 @@ pub fn tone_for_agent(role: AgentRoleKind, agent_key: &str) -> AvatarTone {
     NON_LEAD_TONES[idx]
 }
 
-/// 3 阶像素调色板 + 点睛色（四分块与原生 24×24 精灵共用单一真值源）。
+/// 3 阶像素调色板 + 点睛色（半块字符与原生 16×16 精灵共用单一真值源）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PixelPalette {
     pub(crate) dark: Color,
@@ -164,10 +160,10 @@ fn fill_row(grid: &mut PixelGrid, y: usize, x0: usize, x1_excl: usize, color: Co
     }
 }
 
-/// 构建 `8×4` 紧凑大头贴逻辑像素矩阵（纯函数，便于单测逐像素校验）。
+/// 构建 `6×6` 正方形半块像素大头贴矩阵（纯函数，便于单测逐像素校验）。
 ///
-/// 布局：`y = 0` 头饰，`y = 1..=3` 大头剪影与眼神；
-/// `Busy` 4 帧循环驱动眨眼与侧边小手微动；`NeedsYou` 2 帧呼吸 `!`。
+/// 布局：`y = 0` 头饰，`y = 1..=4` 圆润大头剪影与眼神，`y = 5` 紧凑小脚；
+/// `Busy` 4 帧循环驱动眼神偏移/轻眨眼与侧边微动，`NeedsYou` 2 帧呼吸 `!` 与招手。
 #[must_use]
 pub fn build_avatar_grid(
     sprite: AvatarSpriteKind,
@@ -185,12 +181,25 @@ pub fn build_avatar_grid(
 
     let mut grid: PixelGrid = [[None; AVATAR_PIXEL_WIDTH]; AVATAR_PIXEL_HEIGHT];
 
-    // 1. 圆润大头底形（x=1..7, y=1..=3）
-    fill_row(&mut grid, 1, 1, 7, pal.light);
-    fill_row(&mut grid, 2, 1, 7, pal.mid);
-    fill_row(&mut grid, 3, 1, 7, pal.dark);
+    // 1. 圆润大头底形（y=1..=4）+ 紧凑双脚（y=5）
+    fill_row(&mut grid, 1, 1, 5, pal.light);
+    fill_row(&mut grid, 2, 0, 6, pal.mid);
+    set_px(&mut grid, 0, 2, pal.light);
+    set_px(&mut grid, 5, 2, pal.dark);
+    fill_row(&mut grid, 3, 0, 6, pal.mid);
+    set_px(&mut grid, 0, 3, pal.light);
+    set_px(&mut grid, 5, 3, pal.dark);
+    fill_row(&mut grid, 4, 1, 5, pal.dark);
 
-    // 2. 6 套可明确区分的头饰与轮廓
+    if state == AgentVisualState::Busy && busy_phase == 2 {
+        set_px(&mut grid, 2, 5, pal.dark);
+        set_px(&mut grid, 3, 5, pal.dark);
+    } else {
+        set_px(&mut grid, 1, 5, pal.dark);
+        set_px(&mut grid, 4, 5, pal.dark);
+    }
+
+    // 2. 6 套可明确区分的头饰与轮廓（刻意预留 (5, 0) 避免与 NeedsYou `!` 重叠）
     match sprite {
         AvatarSpriteKind::Crown => {
             let crown_c = if state == AgentVisualState::Busy {
@@ -201,212 +210,146 @@ pub fn build_avatar_grid(
             let tip_c = if state == AgentVisualState::Busy {
                 theme::AVATAR_AMBER_3
             } else {
-                pal.light
+                pal.accent
             };
-            set_px(&mut grid, 1, 0, crown_c);
-            set_px(&mut grid, 3, 0, tip_c);
-            set_px(&mut grid, 4, 0, tip_c);
-            set_px(&mut grid, 6, 0, crown_c);
+            set_px(&mut grid, 0, 0, crown_c);
+            set_px(&mut grid, 2, 0, tip_c);
+            set_px(&mut grid, 4, 0, crown_c);
         }
         AvatarSpriteKind::Antenna => {
+            set_px(&mut grid, 2, 0, pal.accent);
             set_px(&mut grid, 3, 0, pal.accent);
-            set_px(&mut grid, 4, 0, pal.accent);
         }
         AvatarSpriteKind::TwinEar => {
             set_px(&mut grid, 1, 0, pal.light);
-            set_px(&mut grid, 6, 0, pal.light);
+            set_px(&mut grid, 4, 0, pal.light);
         }
         AvatarSpriteKind::Dome => {
-            fill_row(&mut grid, 0, 2, 6, pal.light);
-            grid[1][1] = None;
-            grid[1][6] = None;
+            fill_row(&mut grid, 0, 1, 5, pal.light);
+            set_px(&mut grid, 2, 0, theme::AVATAR_IVORY);
         }
         AvatarSpriteKind::Visor => {
-            fill_row(&mut grid, 0, 2, 6, pal.light);
-            fill_row(&mut grid, 1, 1, 7, pal.dark);
+            fill_row(&mut grid, 0, 1, 5, pal.mid);
+            fill_row(&mut grid, 1, 1, 5, pal.dark);
         }
         AvatarSpriteKind::Square => {
-            fill_row(&mut grid, 0, 1, 7, pal.light);
-            set_px(&mut grid, 0, 2, pal.dark);
-            set_px(&mut grid, 7, 2, pal.dark);
+            fill_row(&mut grid, 0, 0, 5, pal.light);
+            set_px(&mut grid, 0, 1, pal.light);
+            set_px(&mut grid, 5, 1, pal.dark);
         }
     }
 
     // 3. 眼部表情与微动效
     if sprite == AvatarSpriteKind::Visor {
-        fill_row(&mut grid, 2, 1, 7, theme::AVATAR_PUPIL);
+        fill_row(&mut grid, 2, 0, 6, theme::AVATAR_PUPIL);
         match state {
             AgentVisualState::Idle => {
-                fill_row(&mut grid, 2, 3, 5, pal.dark);
+                fill_row(&mut grid, 2, 2, 4, pal.dark);
             }
             AgentVisualState::Error => {
-                set_px(&mut grid, 2, 2, pal.light);
-                set_px(&mut grid, 5, 2, pal.light);
+                set_px(&mut grid, 1, 2, pal.light);
+                set_px(&mut grid, 4, 2, pal.light);
             }
             AgentVisualState::Busy => match busy_phase {
                 1 => {
-                    set_px(&mut grid, 3, 2, pal.light);
-                    set_px(&mut grid, 6, 2, theme::AVATAR_IVORY);
-                }
-                2 => {
-                    fill_row(&mut grid, 2, 2, 6, pal.light);
-                }
-                3 => {
-                    set_px(&mut grid, 1, 2, theme::AVATAR_IVORY);
-                    set_px(&mut grid, 4, 2, pal.light);
-                }
-                _ => {
                     set_px(&mut grid, 2, 2, pal.light);
                     set_px(&mut grid, 5, 2, theme::AVATAR_IVORY);
+                    set_px(&mut grid, 5, 4, pal.accent);
+                }
+                2 => {
+                    fill_row(&mut grid, 2, 1, 5, pal.light);
+                }
+                3 => {
+                    set_px(&mut grid, 0, 2, theme::AVATAR_IVORY);
+                    set_px(&mut grid, 3, 2, pal.light);
+                    set_px(&mut grid, 0, 4, pal.accent);
+                }
+                _ => {
+                    set_px(&mut grid, 1, 2, pal.light);
+                    set_px(&mut grid, 4, 2, theme::AVATAR_IVORY);
                 }
             },
             AgentVisualState::NeedsYou => {
-                set_px(&mut grid, 2, 2, pal.light);
-                set_px(&mut grid, 5, 2, theme::AVATAR_IVORY);
+                set_px(&mut grid, 1, 2, pal.light);
+                set_px(&mut grid, 4, 2, theme::AVATAR_IVORY);
             }
         }
     } else {
         match state {
             AgentVisualState::Idle => {
-                set_px(&mut grid, 2, 2, theme::AVATAR_PUPIL);
-                set_px(&mut grid, 5, 2, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 1, 2, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 4, 2, theme::AVATAR_PUPIL);
             }
             AgentVisualState::Error => {
-                set_px(&mut grid, 2, 1, theme::AVATAR_PUPIL);
-                set_px(&mut grid, 5, 1, theme::AVATAR_PUPIL);
-                set_px(&mut grid, 3, 2, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 1, 2, theme::AVATAR_PUPIL);
                 set_px(&mut grid, 4, 2, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 2, 3, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 3, 3, theme::AVATAR_PUPIL);
             }
             AgentVisualState::Busy => match busy_phase {
                 1 => {
                     // 眼神右偏 + 右小手微抬
-                    set_px(&mut grid, 3, 2, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 6, 2, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 7, 3, pal.accent);
+                    set_px(&mut grid, 2, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 5, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 5, 4, pal.accent);
                 }
                 2 => {
                     // 轻眨眼
-                    set_px(&mut grid, 2, 2, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 5, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 1, 3, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 4, 3, theme::AVATAR_PUPIL);
                 }
                 3 => {
                     // 眼神左偏 + 左小手微抬
-                    set_px(&mut grid, 1, 2, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 4, 2, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 0, 3, pal.accent);
+                    set_px(&mut grid, 0, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 3, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 0, 4, pal.accent);
                 }
                 _ => {
-                    set_px(&mut grid, 2, 1, theme::AVATAR_IVORY);
-                    set_px(&mut grid, 5, 1, theme::AVATAR_IVORY);
-                    set_px(&mut grid, 2, 2, theme::AVATAR_PUPIL);
-                    set_px(&mut grid, 5, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 1, 1, theme::AVATAR_IVORY);
+                    set_px(&mut grid, 4, 1, theme::AVATAR_IVORY);
+                    set_px(&mut grid, 1, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 4, 2, theme::AVATAR_PUPIL);
                 }
             },
             AgentVisualState::NeedsYou => {
-                set_px(&mut grid, 2, 1, theme::AVATAR_IVORY);
-                set_px(&mut grid, 5, 1, theme::AVATAR_IVORY);
-                set_px(&mut grid, 2, 2, theme::AVATAR_PUPIL);
-                set_px(&mut grid, 5, 2, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 1, 1, theme::AVATAR_IVORY);
+                set_px(&mut grid, 4, 1, theme::AVATAR_IVORY);
+                set_px(&mut grid, 1, 2, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 4, 2, theme::AVATAR_PUPIL);
             }
         }
     }
 
-    // 4. NeedsYou 右上角呼吸 `!`
+    // 4. NeedsYou 右上角呼吸 `!` 与右侧招手
     if state == AgentVisualState::NeedsYou {
         let mark_c = if warn_alt {
             theme::AVATAR_IVORY
         } else {
             theme::AVATAR_AMBER_3
         };
-        set_px(&mut grid, 7, 0, mark_c);
-        set_px(&mut grid, 7, 1, mark_c);
+        set_px(&mut grid, 5, 0, mark_c);
+        set_px(&mut grid, 5, 1, mark_c);
+        if warn_alt {
+            set_px(&mut grid, 5, 4, pal.light);
+        }
     }
 
     grid
 }
 
-fn color_dist_sq(a: Color, b: Color) -> u32 {
-    match (a, b) {
-        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
-            let dr = i32::from(r1) - i32::from(r2);
-            let dg = i32::from(g1) - i32::from(g2);
-            let db = i32::from(b1) - i32::from(b2);
-            u32::try_from(dr * dr + dg * dg + db * db).unwrap_or(u32::MAX)
-        }
-        _ => u32::from(a != b),
-    }
-}
-
-/// 将单个 `2×2` 子像素块编码为 `(四分块字符, fg, bg)`。
+/// 将上下两个逻辑像素无损编码为单个半块字符格 `(glyph, fg, bg)`。
 ///
-/// - 1 色或 2 色块完全无损映射；
-/// - 若出现 3–4 色，按频次优先保留 2 个代表色并将其余子像素归入欧氏距离更近的颜色。
-fn encode_quadrant_cell(pts: [Color; 4], card_bg: Color) -> (&'static str, Color, Color) {
-    let mut uniq = [card_bg; 4];
-    let mut counts = [0u8; 4];
-    let mut uniq_len = 0usize;
-
-    for c in pts {
-        if let Some(pos) = uniq[..uniq_len].iter().position(|&u| u == c) {
-            counts[pos] += 1;
-        } else {
-            uniq[uniq_len] = c;
-            counts[uniq_len] = 1;
-            uniq_len += 1;
-        }
-    }
-
-    if uniq_len == 1 {
-        let c = uniq[0];
-        return (" ", c, c);
-    }
-
-    let (bg_c, fg_c) = if uniq_len == 2 {
-        if uniq[0] == card_bg {
-            (uniq[0], uniq[1])
-        } else if uniq[1] == card_bg {
-            (uniq[1], uniq[0])
-        } else if counts[0] >= counts[1] {
-            (uniq[0], uniq[1])
-        } else {
-            (uniq[1], uniq[0])
-        }
+/// - 上下同色时输出空格（`bg = top`），消除不同字体下半块字符可能出现的细微接缝；
+/// - 上下异色时输出上半块 `▀`（`fg = top`, `bg = bot`），100% 保留每像素独立 24-bit 真彩。
+fn encode_halfblock_cell(top: Color, bot: Color) -> (&'static str, Color, Color) {
+    if top == bot {
+        (" ", top, top)
     } else {
-        let mut order: Vec<usize> = (0..uniq_len).collect();
-        order.sort_by(|&a, &b| {
-            counts[b]
-                .cmp(&counts[a])
-                .then_with(|| (uniq[a] == card_bg).cmp(&(uniq[b] == card_bg)))
-        });
-        let c0 = uniq[order[0]];
-        let c1 = uniq[order[1]];
-        if c0 == card_bg {
-            (c0, c1)
-        } else if c1 == card_bg {
-            (c1, c0)
-        } else {
-            (c0, c1)
-        }
-    };
-
-    let mut mask = 0usize;
-    for (bit, &c) in pts.iter().enumerate() {
-        let pick_fg = if c == fg_c {
-            true
-        } else if c == bg_c {
-            false
-        } else {
-            color_dist_sq(c, fg_c) <= color_dist_sq(c, bg_c)
-        };
-        if pick_fg {
-            mask |= 1 << bit;
-        }
+        ("▀", top, bot)
     }
-
-    (QUADRANT_CHARS[mask], fg_c, bg_c)
 }
 
-/// 将 8×4 像素矩阵编码为 2 行 × 4 列四分块真彩 `Line`。
+/// 将 6×6 像素矩阵编码为 3 行 × 6 列半块真彩 `Line`。
 #[must_use]
 pub fn render_avatar_lines(
     sprite: AvatarSpriteKind,
@@ -421,15 +364,9 @@ pub fn render_avatar_lines(
         let bot_y = top_y + 1;
         let spans: Vec<Span<'static>> = (0..AVATAR_COLS)
             .map(|col_idx| {
-                let left_x = col_idx * 2;
-                let right_x = left_x + 1;
-                let pts = [
-                    grid[top_y][left_x].unwrap_or(card_bg),
-                    grid[top_y][right_x].unwrap_or(card_bg),
-                    grid[bot_y][left_x].unwrap_or(card_bg),
-                    grid[bot_y][right_x].unwrap_or(card_bg),
-                ];
-                let (glyph, fg, bg) = encode_quadrant_cell(pts, card_bg);
+                let top = grid[top_y][col_idx].unwrap_or(card_bg);
+                let bot = grid[bot_y][col_idx].unwrap_or(card_bg);
+                let (glyph, fg, bg) = encode_halfblock_cell(top, bot);
                 Span::styled(glyph, Style::default().fg(fg).bg(bg))
             })
             .collect();
@@ -489,9 +426,9 @@ mod tests {
     }
 
     #[test]
-    fn render_avatar_always_produces_2_rows_by_4_columns() {
-        assert_eq!(AVATAR_ROWS, 2);
-        assert_eq!(AVATAR_COLS, 4);
+    fn render_avatar_always_produces_3_rows_by_6_columns() {
+        assert_eq!(AVATAR_ROWS, 3);
+        assert_eq!(AVATAR_COLS, 6);
         for sprite in ALL_SPRITES {
             for state in [
                 AgentVisualState::NeedsYou,
@@ -509,17 +446,13 @@ mod tests {
     }
 
     #[test]
-    fn encode_quadrant_cell_maps_exact_two_color_masks() {
+    fn encode_halfblock_cell_preserves_independent_truecolor_pixels() {
         let bg = theme::SURFACE;
         let fg = theme::AVATAR_JADE_2;
-        assert_eq!(encode_quadrant_cell([bg, bg, bg, bg], bg), (" ", bg, bg));
-        assert_eq!(encode_quadrant_cell([fg, bg, bg, bg], bg), ("▘", fg, bg));
-        assert_eq!(encode_quadrant_cell([bg, fg, bg, bg], bg), ("▝", fg, bg));
-        assert_eq!(encode_quadrant_cell([fg, fg, bg, bg], bg), ("▀", fg, bg));
-        assert_eq!(encode_quadrant_cell([bg, bg, fg, fg], bg), ("▄", fg, bg));
-        assert_eq!(encode_quadrant_cell([fg, bg, bg, fg], bg), ("▚", fg, bg));
-        assert_eq!(encode_quadrant_cell([bg, fg, fg, bg], bg), ("▞", fg, bg));
-        assert_eq!(encode_quadrant_cell([fg, fg, fg, fg], bg), (" ", fg, fg));
+        assert_eq!(encode_halfblock_cell(bg, bg), (" ", bg, bg));
+        assert_eq!(encode_halfblock_cell(fg, fg), (" ", fg, fg));
+        assert_eq!(encode_halfblock_cell(fg, bg), ("▀", fg, bg));
+        assert_eq!(encode_halfblock_cell(bg, fg), ("▀", bg, fg));
     }
 
     #[test]
