@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::tui::protocol::{AgentRosterEntry, GoalPhase, SubagentViewRow, TuiTask, TuiTaskStatus};
-use crate::tui::i18n::{Locale, localize_agent_name, ui_strings};
+use crate::tui::i18n::{Locale, localize_agent_name, localize_lead_name, ui_strings};
 use crate::tui::render::metrics::{RunningStatusFields, elapsed_label, turn_lifecycle};
 use crate::tui::status_dwell::{StatusCandidate, StatusTone, ToolActivity, followup_phase_text};
 use crate::tui::studio::avatar::{AvatarSpriteKind, AvatarTone, sprite_for_agent, tone_for_agent};
@@ -410,12 +410,7 @@ pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
 
     StudioAgentCard {
         key: "lead".to_string(),
-        display_name: localize_agent_name(
-            Locale::default(),
-            "Lead",
-            ui_strings(Locale::default()).roles.lead,
-            true,
-        ),
+        display_name: localize_lead_name(Locale::default()),
         elapsed,
         mention_target: None,
         session_id: Some(state.session_id.clone()),
@@ -686,7 +681,6 @@ fn project_subagent_card(
         Locale::default(),
         &raw_name,
         ui_strings(Locale::default()).roles.subagent,
-        false,
     );
 
     Some(StudioAgentCard {
@@ -815,7 +809,6 @@ pub fn localized_teammate_display_name(entry: &AgentRosterEntry) -> String {
         Locale::default(),
         raw_name,
         ui_strings(Locale::default()).roles.teammate,
-        false,
     )
 }
 

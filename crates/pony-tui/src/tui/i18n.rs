@@ -137,8 +137,13 @@ fn builtin_role_zh(token: &str) -> Option<&'static str> {
     }
 }
 
+/// 返回当前语言区域下的主理角色展示名（中文「主理」/ 英文 `Lead`）。
+#[must_use]
+pub fn localize_lead_name(locale: Locale) -> String {
+    ui_strings(locale).roles.lead.to_string()
+}
+
 /// 将智能体展示名按当前语言区域本地化：
-/// - `is_lead = true` 时直接返回当前语言的主理角色名（中文「主理」/ 英文 `Lead`）；
 /// - 简体中文下，若原始名为内置英文角色词（或带 `-1`/`_2` 编号后缀，如 `researcher-1`），
 ///   映射为中文名（`研究员-1`）；用户自定义名称或中文名称原样保留。
 #[must_use]
@@ -146,12 +151,7 @@ pub fn localize_agent_name(
     locale: Locale,
     raw_name: &str,
     fallback_role: &'static str,
-    is_lead: bool,
 ) -> String {
-    let strings = ui_strings(locale);
-    if is_lead {
-        return strings.roles.lead.to_string();
-    }
     let trimmed = raw_name.trim();
     if trimmed.is_empty() {
         return fallback_role.to_string();
@@ -195,31 +195,31 @@ mod tests {
     #[test]
     fn localize_agent_name_maps_lead_and_builtin_roles_without_clobbering_custom_names() {
         assert_eq!(
-            localize_agent_name(Locale::ZhCn, "Lead", "搭档", true),
+            localize_lead_name(Locale::ZhCn),
             "主理"
         );
         assert_eq!(
-            localize_agent_name(Locale::EnUs, "Lead", "Teammate", true),
+            localize_lead_name(Locale::EnUs),
             "Lead"
         );
         assert_eq!(
-            localize_agent_name(Locale::ZhCn, "frontend", "搭档", false),
+            localize_agent_name(Locale::ZhCn, "frontend", "搭档"),
             "前端"
         );
         assert_eq!(
-            localize_agent_name(Locale::ZhCn, "researcher-2", "外援", false),
+            localize_agent_name(Locale::ZhCn, "researcher-2", "外援"),
             "研究员-2"
         );
         assert_eq!(
-            localize_agent_name(Locale::ZhCn, "订单专家", "搭档", false),
+            localize_agent_name(Locale::ZhCn, "订单专家", "搭档"),
             "订单专家"
         );
         assert_eq!(
-            localize_agent_name(Locale::ZhCn, "alpha", "搭档", false),
+            localize_agent_name(Locale::ZhCn, "alpha", "搭档"),
             "alpha"
         );
         assert_eq!(
-            localize_agent_name(Locale::EnUs, "frontend", "Teammate", false),
+            localize_agent_name(Locale::EnUs, "frontend", "Teammate"),
             "frontend"
         );
     }

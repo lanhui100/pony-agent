@@ -188,7 +188,7 @@ fn render_left_column(
             f,
             lead_rect,
             lead_card,
-            false,
+            CardSelection::Unselected,
             state.studio.avatar_frame,
             state.spinner_tick,
             lead_detail,
@@ -492,14 +492,21 @@ fn phase_icon_and_color(phase: AgentLivePhase, spinner_tick: usize) -> (&'static
     }
 }
 
+/// 智能体卡片高亮选中态（避免布尔参数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardSelection {
+    Unselected,
+    Selected,
+}
+
 fn build_card_header_line(
     card: &StudioAgentCard,
-    selected: bool,
+    selection: CardSelection,
     spinner_tick: usize,
     text_w: usize,
     bg: Color,
 ) -> Line<'static> {
-    let name_style = if selected {
+    let name_style = if selection == CardSelection::Selected {
         Style::default()
             .fg(theme::INK)
             .bg(bg)
@@ -634,7 +641,7 @@ pub fn render_agent_card(
     f: &mut Frame<'_>,
     area: Rect,
     card: &StudioAgentCard,
-    selected: bool,
+    selection: CardSelection,
     avatar_frame: u8,
     spinner_tick: usize,
     resolved_detail: (&str, StatusTone),
@@ -643,7 +650,7 @@ pub fn render_agent_card(
     if area.width < 16 || area.height < CARD_HEIGHT {
         return;
     }
-    let bg = if selected {
+    let bg = if selection == CardSelection::Selected {
         theme::SURFACE_SEL
     } else {
         theme::SURFACE
@@ -688,7 +695,7 @@ pub fn render_agent_card(
         return;
     }
 
-    let header_line = build_card_header_line(card, selected, spinner_tick, text_w, bg);
+    let header_line = build_card_header_line(card, selection, spinner_tick, text_w, bg);
     let detail_line = build_card_detail_line(
         card.phase,
         resolved_detail.0,
@@ -835,7 +842,7 @@ fn render_right_column(
                 f,
                 rect,
                 card,
-                idx == state.studio.selected_index,
+                if idx == state.studio.selected_index { CardSelection::Selected } else { CardSelection::Unselected },
                 state.studio.avatar_frame,
                 state.spinner_tick,
                 detail,
@@ -871,7 +878,7 @@ fn render_agent_detail(
         f,
         header_rect,
         card,
-        true,
+        CardSelection::Selected,
         state.studio.avatar_frame,
         state.spinner_tick,
         resolved_detail,
