@@ -664,6 +664,12 @@ describe("ProviderConfigPage hierarchical layout (ADR 0013)", () => {
     const inputs = region.findAll('input[type="number"]');
     expect((inputs[0]!.element as HTMLInputElement).value).toBe("1000000");
 
+    expect(region.find('[data-testid="output-preset-16K"]').exists()).toBe(false);
+    for (const label of ["32K", "64K", "128K", "256K", "512K"]) {
+      expect(region.find(`[data-testid="output-preset-${label}"]`).exists()).toBe(true);
+    }
+    await region.get('[data-testid="output-preset-512K"]').trigger("click");
+    expect((inputs[1]!.element as HTMLInputElement).value).toBe("512000");
     await region.get('[data-testid="output-preset-128K"]').trigger("click");
     expect((inputs[1]!.element as HTMLInputElement).value).toBe("128000");
   });
@@ -729,6 +735,9 @@ describe("ProviderConfigPage hierarchical layout (ADR 0013)", () => {
     const store = useProviderStore();
     const updated = store.registry?.providers[0]?.models.find((m) => m.id === "model-a1");
     expect(updated?.note).toBe("🚀 前端与样式强，响应快");
+    expect(wrapper.get('[data-testid="model-list-item-model-a1"]').text()).not.toContain(
+      "前端与样式强，响应快",
+    );
   });
 
   it("rejects saving model note longer than 60 code points instead of silently truncating", async () => {

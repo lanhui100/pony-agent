@@ -875,7 +875,7 @@ defineExpose({
                             </span>
                           </span>
                           <span class="mt-0.5 block truncate font-mono text-[11px] text-stone-500">
-                            {{ model.protocol || detailProvider?.protocol }} · {{ model.model || "未填写模型 ID" }}<template v-if="model.note"> · {{ model.note }}</template>
+                            {{ model.protocol || detailProvider?.protocol }} · {{ model.model || "未填写模型 ID" }}
                           </span>
                         </span>
                       </button>

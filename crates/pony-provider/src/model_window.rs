@@ -56,7 +56,7 @@ pub const TEMPERATURE_STEP: f32 = 0.1;
 pub const CONTEXT_WINDOW_PRESETS: &[u32] = &[256_000, 512_000, 1_000_000];
 
 /// 常用最大输出长度规格（token，十进制，与桌面端 `MAX_OUTPUT_TOKEN_PRESETS` 对齐）。
-pub const MAX_OUTPUT_TOKEN_PRESETS: &[u32] = &[4_000, 8_000, 16_000, 32_000, 64_000, 128_000];
+pub const MAX_OUTPUT_TOKEN_PRESETS: &[u32] = &[32_000, 64_000, 128_000, 256_000, 512_000];
 
 /// 模型**核心能力**（工具 / 流式 / 推理）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1084,6 +1084,10 @@ mod tests {
                 "{label} 必须能原样解析回 {preset}"
             );
         }
+        assert_eq!(
+            MAX_OUTPUT_TOKEN_PRESETS,
+            &[32_000, 64_000, 128_000, 256_000, 512_000]
+        );
         for preset in MAX_OUTPUT_TOKEN_PRESETS {
             let label = format_context_window(*preset);
             assert_eq!(
