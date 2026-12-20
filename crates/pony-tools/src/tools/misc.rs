@@ -4,6 +4,7 @@ use super::exec::error_result;
 use super::exec::fill_session_from_context;
 use super::exec::job_tool_error;
 use super::exec::json_string;
+use super::run::{denied_run_command_reason, run_sandbox_request};
 
 impl ToolRouter {
     pub(super) fn execute_todo_write(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
@@ -114,19 +115,25 @@ impl ToolRouter {
     }
 
     pub(super) fn execute_create_goal(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
-        if let Some(dispatch_ctx) = context.dispatch_context.as_ref() {
-            // O4：权威只看结构化类别（`TurnKind::DirectHuman`），不再读推导布尔。
-            if !dispatch_ctx.turn_kind.is_direct_human() {
-                return error_result(
-                    TOOL_CREATE_GOAL,
-                    "goal_action_unauthorized",
-                    format!(
-                        "create_goal requires direct human authority (turn kind `{}`)",
-                        dispatch_ctx.turn_kind.code()
-                    ),
-                    None,
-                );
-            }
+        let Some(dispatch_ctx) = context.dispatch_context.as_ref() else {
+            return error_result(
+                TOOL_CREATE_GOAL,
+                "goal_action_unauthorized",
+                "create_goal requires dispatch_context with direct human authority (missing dispatch_context)".to_string(),
+                None,
+            );
+        };
+        // O4：权威只看结构化类别（`TurnKind::DirectHuman`），不再读推导布尔。
+        if !dispatch_ctx.turn_kind.is_direct_human() {
+            return error_result(
+                TOOL_CREATE_GOAL,
+                "goal_action_unauthorized",
+                format!(
+                    "create_goal requires direct human authority (turn kind `{}`)",
+                    dispatch_ctx.turn_kind.code()
+                ),
+                None,
+            );
         }
         let mut args: Result<CreateGoalArgs, _> = serde_json::from_value(call.arguments.clone());
         if let Ok(parsed) = args.as_mut() {
@@ -200,7 +207,15 @@ impl ToolRouter {
             }
         };
 
-        if let Some(dispatch_ctx) = context.dispatch_context.as_ref() {
+        let Some(dispatch_ctx) = context.dispatch_context.as_ref() else {
+            return error_result(
+                TOOL_UPDATE_GOAL,
+                "goal_action_unauthorized",
+                "update_goal requires dispatch_context (missing dispatch_context)".to_string(),
+                None,
+            );
+        };
+        {
             match args.action {
                 UpdateGoalAction::Pause | UpdateGoalAction::Edit => {
                     if !dispatch_ctx.turn_kind.is_direct_human() {
@@ -402,10 +417,49 @@ impl ToolRouter {
                 )
             }
         };
+        let combined_command = match args.args.as_deref() {
+            Some(cmd_args) if !cmd_args.is_empty() => {
+                format!("{} {}", args.command, cmd_args.join(" "))
+            }
+            _ => args.command.clone(),
+        };
+        if let Some(reason) = denied_run_command_reason(&combined_command)
+            .or_else(|| denied_run_command_reason(&args.command))
+        {
+            return error_result(
+                TOOL_JOB_START,
+                "command_denied",
+                reason,
+                Some("请改用只读、非破坏性的工作区内命令。".to_string()),
+            );
+        }
         // 必须把会话 workspace root 传给 lib 层做 cwd 解析与 fail-closed 校验。
-        let root = self
+        let root = match self
             .resolved_workspace_root(context, self.extract_call_workspace_id(call, context))
-            .ok();
+        {
+            Ok(root) => root,
+            Err((code, message)) => {
+                return error_result(TOOL_JOB_START, &code, message, None);
+            }
+        };
+        // 与 Run 共用同一沙箱门禁，避免后台作业绕过沙箱策略。
+        let sandbox_request = run_sandbox_request(
+            &root,
+            self.git_identity_allowlist(context.session_id.as_deref()),
+        );
+        let backend: &dyn SandboxBackend = match &self.sandbox_backend {
+            Some(backend) => backend.as_ref(),
+            None => &NoSandboxBackend,
+        };
+        if let Err(reason) = enforce_sandbox(backend, &sandbox_request) {
+            return error_result(
+                TOOL_JOB_START,
+                "sandbox_denied",
+                reason,
+                Some("后台作业需要可用的沙箱；请通过 host 审批显式允许。".to_string()),
+            );
+        }
+        let root = Some(root);
         // 契约 B012：作业归属取会话上下文（`None` = 无上下文，对任意 caller 放行）。
         let owner = context.session_id.as_deref();
         let _sanitize_guard = context.sanitize_env.then(crate::process::enter_sensitive_env_sanitization);

@@ -73,21 +73,15 @@ pub struct ToolExecutionContext {
     pub vision_input_support: pony_protocol::harness_mode::VisionInputSupport,
 }
 
-/// wave-1 C5：工具参数未显式给 session 时回退到执行上下文注入的会话 id。
+/// 权威会话边界：执行上下文注入了非空 session_id 时强制覆盖模型传入的 session_id，
+/// 防止模型通过工具参数跨会话读写他人 todo/goal。
 pub(super) fn fill_session_from_context(
     session_id: &mut Option<String>,
     context: &ToolExecutionContext,
 ) {
-    let explicit = session_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_some();
-    if !explicit {
-        if let Some(context_session) = context.session_id.as_deref().map(str::trim) {
-            if !context_session.is_empty() {
-                *session_id = Some(context_session.to_string());
-            }
+    if let Some(context_session) = context.session_id.as_deref().map(str::trim) {
+        if !context_session.is_empty() {
+            *session_id = Some(context_session.to_string());
         }
     }
 }

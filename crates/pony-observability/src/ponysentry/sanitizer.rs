@@ -45,13 +45,13 @@ static RE_BASIC: LazyLock<Option<Regex>> =
 /// 由 [`is_metric_or_token_count_key`] 在匹配前白名单直通，避免误伤诊断数据。
 static SENSITIVE_KEY_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(token|secret|password|passwd|credential|api_?key|apikey|authorization|cookie|private_?key)",
+        r"(?i)(^key$|token|secret|password|passwd|credential|api_?key|apikey|service_?key|authorization|cookie|private_?key)",
     )
     .ok()
 });
 
 static RE_KEY_VALUE_SECRET: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r#"(?i)"(token|password|passwd|secret|api_key|apikey|access_token|refresh_token|authorization|credential)"\s*:\s*"[^"]+""#).ok()
+    Regex::new(r#"(?i)"(key|token|password|passwd|secret|api_key|apikey|service_key|access_token|refresh_token|authorization|credential)"\s*:\s*"[^"]+""#).ok()
 });
 
 /// 计量/用量键**精确白名单**（Wave-4.1 H2）。
@@ -310,5 +310,16 @@ mod tests {
         assert!(RE_BASIC.is_some());
         assert!(SENSITIVE_KEY_PATTERN.is_some());
         assert!(RE_KEY_VALUE_SECRET.is_some());
+    }
+
+    #[test]
+    fn bare_key_field_is_redacted_for_exa_uuid() {
+        let input = serde_json::json!({
+            "service": "exa",
+            "key": "550e8400-e29b-41d4-a716-446655440000"
+        });
+        let sanitized = sanitize_json_depth(&input, 0);
+        assert_eq!(sanitized["service"], "exa");
+        assert_eq!(sanitized["key"], "[REDACTED_SECRET]");
     }
 }

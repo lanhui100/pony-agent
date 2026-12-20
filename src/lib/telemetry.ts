@@ -214,7 +214,7 @@ export function generateEventId(): string {
 
 // ---- 零信任脱敏规则 (客户端脱敏双保险) ----
 const SENSITIVE_KEYS =
-  /(token|password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|private[_-]?key|credential)/i;
+  /(^key$|token|password|passwd|secret|api[_-]?key|service[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|private[_-]?key|credential)/i;
 
 export function sanitizeString(value: string): string {
   if (typeof value !== "string") return String(value);

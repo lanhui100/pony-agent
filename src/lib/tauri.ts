@@ -38,21 +38,51 @@ export function isTauriAvailable() {
 }
 
 const SENSITIVE_IPC_KEYS =
-  /(token|secret|password|credential|authorization|api[_-]?key)/i;
+  /(^key$|token|secret|password|passwd|credential|authorization|api[_-]?key|service[_-]?key|private[_-]?key)/i;
+
+const BINARY_IPC_KEYS = /(bytes[_-]?b64|base64|raw[_-]?bytes)/i;
+
+const SENSITIVE_IPC_COMMANDS = new Set([
+  "set_service_api_key",
+  "save_provider_registry",
+  "save_provider_registry_without_env_sync",
+  "save_delegation_pool",
+]);
+
+const MAX_TELEMETRY_ARG_STRING_CHARS = 256;
+const MAX_TELEMETRY_ARRAY_ITEMS = 16;
+
+function truncateTelemetryString(value: string): string {
+  const sanitized = sanitizeString(value);
+  if (sanitized.length <= MAX_TELEMETRY_ARG_STRING_CHARS) {
+    return sanitized;
+  }
+  return `${sanitized.slice(0, MAX_TELEMETRY_ARG_STRING_CHARS)}...[TRUNCATED:${sanitized.length} chars]`;
+}
 
 export function redactIpcArgs(obj: unknown, depth = 0): unknown {
   if (depth > 16) return "[MAX_DEPTH_EXCEEDED]";
   if (obj === null || obj === undefined) return obj;
 
   if (typeof obj === "string") {
-    return sanitizeString(obj);
+    return truncateTelemetryString(obj);
   }
 
   if (typeof obj === "number" || typeof obj === "boolean") {
     return obj;
   }
 
+  if (obj instanceof ArrayBuffer || ArrayBuffer.isView(obj)) {
+    return `[PRUNED_BINARY: ${obj.byteLength} bytes]`;
+  }
+
   if (Array.isArray(obj)) {
+    if (obj.length > MAX_TELEMETRY_ARRAY_ITEMS) {
+      return [
+        ...obj.slice(0, MAX_TELEMETRY_ARRAY_ITEMS).map((item) => redactIpcArgs(item, depth + 1)),
+        `[PRUNED_ARRAY: ${obj.length} items]`,
+      ];
+    }
     return obj.map((item) => redactIpcArgs(item, depth + 1));
   }
 
@@ -61,6 +91,8 @@ export function redactIpcArgs(obj: unknown, depth = 0): unknown {
     for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
       if (SENSITIVE_IPC_KEYS.test(k)) {
         out[k] = "[REDACTED]";
+      } else if (BINARY_IPC_KEYS.test(k) && typeof v === "string") {
+        out[k] = `[PRUNED_BINARY: ${v.length} chars]`;
       } else {
         out[k] = redactIpcArgs(v, depth + 1);
       }
@@ -68,10 +100,16 @@ export function redactIpcArgs(obj: unknown, depth = 0): unknown {
     return out;
   }
 
-  return sanitizeString(String(obj));
+  return truncateTelemetryString(String(obj));
 }
 
-export function sanitizeIpcArgsForTelemetry(args?: Record<string, unknown>): unknown {
+export function sanitizeIpcArgsForTelemetry(
+  args?: Record<string, unknown>,
+  command?: string,
+): unknown {
+  if (command && SENSITIVE_IPC_COMMANDS.has(command)) {
+    return { redactedCommandArgs: true };
+  }
   if (!args || typeof args !== "object") {
     return args;
   }
@@ -132,7 +170,7 @@ export async function safeInvoke<T>(command: string, args?: Record<string, unkno
         trace_id: activeTraceId,
         extra: {
           command,
-          args: sanitizeIpcArgsForTelemetry(args) as Record<string, unknown>,
+          args: sanitizeIpcArgsForTelemetry(args, command) as Record<string, unknown>,
           error: errStr,
         },
         tags: {

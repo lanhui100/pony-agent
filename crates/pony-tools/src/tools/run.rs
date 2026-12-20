@@ -1292,7 +1292,7 @@ pub(super) fn poll_run_child(
 /// 否则 `git commit` 的 author 恒为宿主配置，`git log` 分不出 Lead 与队友产出。身份唯一真源是
 /// `teammate_identity::git_identity_allowlist_for_session`（宿主/未知会话 ⇒ 空表，行为不变）。
 /// 抽成模块级函数是为了让 `run_command` 不因这条注释与调用而越过文件规模基线。
-fn run_sandbox_request(execution_root: &Path, environment_allowlist: Vec<String>) -> SandboxRequest {
+pub(super) fn run_sandbox_request(execution_root: &Path, environment_allowlist: Vec<String>) -> SandboxRequest {
     SandboxRequest {
         workspace_root: execution_root.display().to_string(),
         allow_network: false,
