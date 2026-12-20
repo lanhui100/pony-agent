@@ -525,7 +525,7 @@ fn model_panel_ctrl_p_toggles_delegation_pool_and_renders_tier_badge() {
     let mut state = tui::TuiState::default();
     state.current_provider_id = "provider-openai".to_string();
     let mut light_model = model("gpt-mini", "GPT Mini");
-    light_model.tier = Some(pony_agent_core::agent::delegation::ModelTier::Light);
+    light_model.tier = Some(pony_agent_core::agent::delegation::ModelTier::Workhorse);
     state.model_list = vec![light_model];
     state.mode = tui::InteractionMode::SelectingModel;
     state.selected_model_index = 0;
@@ -545,10 +545,10 @@ fn model_panel_ctrl_p_toggles_delegation_pool_and_renders_tier_badge() {
         vec!["provider-openai/gpt-mini".to_string()]
     );
 
-    // 渲染应同时展示等级徽标「轻量」和「智选」徽标
+    // 渲染应同时展示等级徽标「主力」和「智选」徽标
     let buf = screen(&mut state, 120, 40);
     let rendered = line_texts(&buf).join("\n");
-    assert!(rendered.contains("轻量"), "模型面板应展示分层等级徽标");
+    assert!(rendered.contains("主力"), "模型面板应展示分层等级徽标");
     assert!(rendered.contains("智选"), "模型面板应展示智选徽标");
 
     // 模拟外部同时存在裸名与限定名，再次 Ctrl+P 移出时两类条目应一并清理
@@ -644,7 +644,7 @@ fn smart_route_view_ctrl_d_sets_target_provider_default_and_enter_updates_window
     state.mode = tui::InteractionMode::SelectingModel;
     state.model_panel_filter = tui::ModelPanelFilter::SmartRoute;
 
-    // SmartRoute 按高阶(prov-b/gpt-5.4) -> 轻量(prov-a/gpt-4.1-mini) 排序，索引 0 为 prov-b
+    // SmartRoute 按旗舰(prov-b/gpt-5.4) -> 主力(prov-a/gpt-4.1-mini) 排序，索引 0 为 prov-b
     assert_eq!(state.smart_route_items.len(), 2);
     assert_eq!(state.smart_route_items[0].provider_id, "prov-b");
     state.selected_model_index = 0;
@@ -745,7 +745,7 @@ fn apply_models_discovered_does_not_clone_template_tier_or_note() {
         .iter_mut()
         .find(|p| p.id == "provider-test")
         .expect("provider-test");
-    provider.models[0].tier = Some(pony_agent_core::agent::delegation::ModelTier::Light);
+    provider.models[0].tier = Some(pony_agent_core::agent::delegation::ModelTier::Workhorse);
     provider.models[0].note = Some("前端样式强，响应快".to_string());
 
     tui::apply_models_discovered(
@@ -763,7 +763,7 @@ fn apply_models_discovered_does_not_clone_template_tier_or_note() {
     let existing = provider.models.iter().find(|m| m.id == "alpha").expect("alpha");
     assert_eq!(
         existing.tier,
-        Some(pony_agent_core::agent::delegation::ModelTier::Light),
+        Some(pony_agent_core::agent::delegation::ModelTier::Workhorse),
         "已登记模型的 tier 必须保留"
     );
     assert_eq!(

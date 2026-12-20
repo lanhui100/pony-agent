@@ -557,8 +557,15 @@ export function resolveModelUserPolicy(
 export function normalizeModelTier(
   tier: unknown,
 ): ProviderModelTier | null {
-  if (tier === "light" || tier === "standard" || tier === "advanced") {
-    return tier;
+  if (typeof tier !== "string") {
+    return null;
+  }
+  const normalized = tier.trim().toLowerCase();
+  if (normalized === "workhorse" || normalized === "light" || normalized === "standard") {
+    return "workhorse";
+  }
+  if (normalized === "flagship" || normalized === "advanced") {
+    return "flagship";
   }
   return null;
 }
@@ -647,7 +654,7 @@ export function inferModelTier(model: string): ProviderModelTier | null {
   const isReasoningFlag = hasAny(["r1", "reasoner", "thinking"]);
 
   if (isLightCore || (has("flash") && !isReasoningFlag)) {
-    return "light";
+    return "workhorse";
   }
   if (
     hasAny(["opus", "pro", "ultra", "max", "heavy", "large", "o1", "o3", "o4", "codex"]) ||
@@ -656,7 +663,7 @@ export function inferModelTier(model: string): ProviderModelTier | null {
     segment.startsWith("gpt-5") ||
     segment.startsWith("chatgpt-5")
   ) {
-    return "advanced";
+    return "flagship";
   }
   if (
     hasAny(["sonnet", "plus", "coder", "chat", "medium", "gpt4", "gpt4o", "chatgpt4", "chatgpt4o"]) ||
@@ -667,7 +674,7 @@ export function inferModelTier(model: string): ProviderModelTier | null {
     (hasFamily("deepseek") && hasAny(["v3", "v4", "v2"])) ||
     ["kimi", "glm", "doubao", "grok", "llama", "mistral", "qwen"].some((f) => hasFamily(f))
   ) {
-    return "standard";
+    return "workhorse";
   }
   return null;
 }

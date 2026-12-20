@@ -1307,15 +1307,15 @@ mod tests {
             "provider-demo",
             "model-declared",
             &ModelCapabilitiesPatch {
-                tier: Some(Some(ModelTier::Advanced)),
+                tier: Some(Some(ModelTier::Flagship)),
                 note: Some(Some("  架构设计强\n 复杂排错稳  ".to_string())),
                 alias: None,
                 ..Default::default()
             },
         )
         .expect("update tier and note");
-        assert_eq!(updated.declared_tier, Some(ModelTier::Advanced));
-        assert_eq!(updated.effective_tier, Some(ModelTier::Advanced));
+        assert_eq!(updated.declared_tier, Some(ModelTier::Flagship));
+        assert_eq!(updated.effective_tier, Some(ModelTier::Flagship));
         assert_eq!(updated.note.as_deref(), Some("架构设计强 复杂排错稳"));
 
         let cleared = update_model_capabilities(

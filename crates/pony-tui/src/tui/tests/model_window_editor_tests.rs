@@ -575,14 +575,18 @@ fn tier_and_note_edit_and_persist_in_capability_editor() {
     open_panel(&mut state, &provider_id, "model-declared");
     state.open_model_window_editor().expect("open editor");
 
-    // ↑ × 2 到能力等级，按 → 选「轻量」，再按 → 选「标准」
+    // ↑ × 2 到能力等级，按 → 选「主力」，再按 → 选「旗舰」
     state.handle_model_window_editor_key(&key(KeyCode::Up));
     state.handle_model_window_editor_key(&key(KeyCode::Up));
-    state.handle_model_window_editor_key(&key(KeyCode::Right));
     state.handle_model_window_editor_key(&key(KeyCode::Right));
     assert_eq!(
         state.model_window_edit.as_ref().expect("edit").declared_tier,
-        Some(ModelTier::Standard)
+        Some(ModelTier::Workhorse)
+    );
+    state.handle_model_window_editor_key(&key(KeyCode::Right));
+    assert_eq!(
+        state.model_window_edit.as_ref().expect("edit").declared_tier,
+        Some(ModelTier::Flagship)
     );
 
     // ↓ 到简短备注，输入中文备注
@@ -594,7 +598,7 @@ fn tier_and_note_edit_and_persist_in_capability_editor() {
 
     let raw = registry_json(&state);
     let model = &raw["providers"][0]["models"][0];
-    assert_eq!(model["tier"], serde_json::json!("standard"));
+    assert_eq!(model["tier"], serde_json::json!("flagship"));
     assert_eq!(model["note"], serde_json::json!("编码快、单测稳"));
 }
 

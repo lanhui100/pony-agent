@@ -1318,17 +1318,11 @@ pub fn subagent_in_workspace_with_cancellation(
     let denied_tools = default_subagent_denied_tools();
 
     // W2 失败前置：**先解析**，解析失败立即返回 —— 绝不先起后台线程再异步失败。
-    let delegation = delegation_bridge::resolve_orchestration_delegation(
-        host_selection,
-        &delegation_bridge::DelegationArgsOverlay {
-            provider_id: args.provider_id.as_deref(),
-            model_id: args.model_id.as_deref(),
-            model: args.model.as_deref(),
-            tier: args.tier.as_deref(),
-            required_capabilities: args.required_capabilities.as_deref(),
-            reasoning_effort: args.reasoning_effort.as_deref(),
-        },
-    )?;
+    let default_policy = if fork_from_session_id.is_some() || resume_existing { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreserveHostSelection } else { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreferWorkhorsePool };
+    let delegation = delegation_bridge::resolve_orchestration_delegation(host_selection, &delegation_bridge::DelegationArgsOverlay {
+        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: args.model.as_deref(),
+        tier: args.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: args.reasoning_effort.as_deref(), default_policy,
+    })?;
     let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = match delegation {
         Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason),
         None => (None, None, None, None, None),
@@ -1660,18 +1654,12 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     };
     let normalized_allowed_tools = normalize_optional_allowed_tools(args.allowed_tools.clone());
 
-    // 1) 失败前置：先解析（无 host 且无显式覆盖时允许 None，保持 legacy 语义）。
-    let delegation = delegation_bridge::resolve_orchestration_delegation(
-        host_selection,
-        &delegation_bridge::DelegationArgsOverlay {
-            provider_id: args.provider_id.as_deref(),
-            model_id: args.model_id.as_deref(),
-            model: args.model.as_deref(),
-            tier: args.tier.as_deref(),
-            required_capabilities: args.required_capabilities.as_deref(),
-            reasoning_effort: args.reasoning_effort.as_deref(),
-        },
-    )?;
+    // 1) 失败前置：先解析（fresh 队友在已配置智选池时默认优先路由至主力池 workhorse；fork 队友保留宿主前缀缓存）。
+    let default_policy = if args.context.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case("fork")) { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreserveHostSelection } else { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreferWorkhorsePool };
+    let delegation = delegation_bridge::resolve_orchestration_delegation(host_selection, &delegation_bridge::DelegationArgsOverlay {
+        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: args.model.as_deref(),
+        tier: args.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: args.reasoning_effort.as_deref(), default_policy,
+    })?;
     let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = match delegation {
         Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason),
         None => (None, None, None, None, None),

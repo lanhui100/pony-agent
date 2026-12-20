@@ -7,7 +7,7 @@ export type ProviderAuthType = "auto" | "bearer" | "x-api-key";
 
 export type ProviderReasoningEffort = "low" | "medium" | "high" | "max";
 
-export type ProviderModelTier = "light" | "standard" | "advanced";
+export type ProviderModelTier = "workhorse" | "flagship";
 
 export type ProviderCapabilityPresetId =
   | "auto"
@@ -60,7 +60,7 @@ export type ProviderModelIdentity = {
   protocol?: ProviderProtocol | null;
   /** 模型级 Base URL 覆盖；空串/空白在规范化时折叠为 null（= 继承提供商解析值）。 */
   baseUrl?: string | null;
-  /** 模型能力/智能等级（最多 3 级：light | standard | advanced）；缺席/null 表示按预设自动推断（未命中时未分级）。 */
+  /** 模型算力定位等级（两级：workhorse 主力 | flagship 旗舰，兼容旧别名 light/standard/advanced）；缺席/null 表示按预设自动推断（未命中时未分级）。 */
   tier?: ProviderModelTier | null;
   /** 用户填写的模型简短备注（单行、上限 60 字符），注入智选上下文供主模型参考。 */
   note?: string | null;

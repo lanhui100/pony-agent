@@ -1,6 +1,7 @@
-//! 模型分层（最多 3 级）、能力标签与简短备注协议定义，供模型注册、智选（Smart Route）与工具契约共用。
+//! 模型分层（两级角色定位）、能力标签与简短备注协议定义，供模型注册、智选（Smart Route）与工具契约共用。
 //!
-//! - [`ModelTier`]：同一维度（能力/智能档位）的三级划分：`light`（轻量）、`standard`（标准）、`advanced`（高阶）。
+//! - [`ModelTier`]：面向多 Agent 编排的两级算力定位：`workhorse`（主力）、`flagship`（旗舰）；
+//!   向后兼容历史三级序列化别名（`light`/`standard` → `workhorse`，`advanced` → `flagship`）。
 //! - [`infer_model_tier`]：按常见模型名规则提供预设等级推断（声明值优先，未声明时作为补缺）。
 //! - [`normalize_model_note`]：规范化用户填写的模型简短备注（单行、去首尾空白、上限 60 字符）。
 //! - [`ModelCapabilityTag`]：面向多模态与推理演进的可扩展能力标签（含图像/视频/音频输入输出、推理、工具调用），
@@ -15,45 +16,42 @@ pub const MODEL_NOTE_MAX_CHARS: usize = 60;
 /// 模型别名的最大字符数（按 Unicode 标量值计数，中文/英文一致）。
 pub const MODEL_ALIAS_MAX_CHARS: usize = 32;
 
-/// 模型能力/智能等级（同维度三级）。
+/// 模型算力定位等级（面向多 Agent 编排的两级划分）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelTier {
-    /// 轻量级：代码库探索、检索、摘要、简单分类等低成本任务。
-    Light,
-    /// 标准级：方案明确时的编码实现、单测编写、常规重构等任务。
-    Standard,
-    /// 高阶级：复杂架构设计、整体方案规划、疑难问题诊断等任务。
-    Advanced,
+    /// 主力级（高频默认）：常规编码、测试、重构、探索检索、摘要与并行队友执行。
+    #[serde(alias = "light", alias = "standard")]
+    Workhorse,
+    /// 旗舰级（稀缺升级）：顶层架构规划、复杂任务编排、深度评审与疑难问题诊断。
+    #[serde(alias = "advanced")]
+    Flagship,
 }
 
 impl ModelTier {
-    pub const ALL: [ModelTier; 3] = [ModelTier::Light, ModelTier::Standard, ModelTier::Advanced];
+    pub const ALL: [ModelTier; 2] = [ModelTier::Workhorse, ModelTier::Flagship];
 
     pub fn as_str(self) -> &'static str {
         match self {
-            ModelTier::Light => "light",
-            ModelTier::Standard => "standard",
-            ModelTier::Advanced => "advanced",
+            ModelTier::Workhorse => "workhorse",
+            ModelTier::Flagship => "flagship",
         }
     }
 
     pub fn display_label_zh(self) -> &'static str {
         match self {
-            ModelTier::Light => "轻量",
-            ModelTier::Standard => "标准",
-            ModelTier::Advanced => "高阶",
+            ModelTier::Workhorse => "主力",
+            ModelTier::Flagship => "旗舰",
         }
     }
 
-    /// 宽松解析（忽略大小写与首尾空白），非法值返回明确错误。
+    /// 宽松解析（忽略大小写与首尾空白，兼容历史别名 `light`/`standard`→`workhorse`、`advanced`→`flagship`），非法值返回明确错误。
     pub fn parse_str(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "light" => Ok(ModelTier::Light),
-            "standard" => Ok(ModelTier::Standard),
-            "advanced" => Ok(ModelTier::Advanced),
+            "workhorse" | "light" | "standard" => Ok(ModelTier::Workhorse),
+            "flagship" | "advanced" => Ok(ModelTier::Flagship),
             other => Err(format!(
-                "无效的模型等级 '{other}'，仅支持 light | standard | advanced"
+                "无效的模型等级 '{other}'，仅支持 workhorse | flagship"
             )),
         }
     }
@@ -200,7 +198,7 @@ where
 
 /// 基于常见模型命名规则的预设等级推断（仅用于未显式声明 `tier` 时的默认补缺）。
 ///
-/// 判定优先级：轻量标识（含 `mini`/`nano`/`haiku`/非推理 `flash`/≤8B 参数量等）→ 高阶标识（`opus`/`pro`/`large`/`o1`/`o3`/`r1`/`thinking`/`gpt-5`/`chatgpt-5` 等）→ 标准标识（`sonnet`/`gpt-4`/`chatgpt-4`/`gpt-oss`/`deepseek-v3`/主流家族等）。
+/// 判定优先级：轻快主力标识（含 `mini`/`nano`/`haiku`/非推理 `flash`/≤8B 参数量等）→ 旗舰标识（`opus`/`pro`/`large`/`o1`/`o3`/`r1`/`thinking`/`gpt-5`/`chatgpt-5` 等）→ 常规主力标识（`sonnet`/`gpt-4`/`chatgpt-4`/`gpt-oss`/`deepseek-v3`/主流家族等）。
 #[must_use]
 pub fn infer_model_tier(model: &str) -> Option<ModelTier> {
     let trimmed = model.trim().trim_matches('/');
@@ -253,7 +251,7 @@ pub fn infer_model_tier(model: &str) -> Option<ModelTier> {
     let is_reasoning_flag = has_any(&["r1", "reasoner", "thinking"]);
 
     if is_light_core || (has("flash") && !is_reasoning_flag) {
-        return Some(ModelTier::Light);
+        return Some(ModelTier::Workhorse);
     }
 
     if has_any(&[
@@ -263,7 +261,7 @@ pub fn infer_model_tier(model: &str) -> Option<ModelTier> {
         || name.starts_with("gpt-5")
         || name.starts_with("chatgpt-5")
     {
-        return Some(ModelTier::Advanced);
+        return Some(ModelTier::Flagship);
     }
 
     if has_any(&[
@@ -277,7 +275,7 @@ pub fn infer_model_tier(model: &str) -> Option<ModelTier> {
             .iter()
             .any(|f| has_family(f))
     {
-        return Some(ModelTier::Standard);
+        return Some(ModelTier::Workhorse);
     }
 
     None
@@ -374,14 +372,29 @@ mod tests {
 
     #[test]
     fn model_tier_round_trip_and_ordering() {
-        assert!(ModelTier::Light < ModelTier::Standard);
-        assert!(ModelTier::Standard < ModelTier::Advanced);
+        assert!(ModelTier::Workhorse < ModelTier::Flagship);
         for tier in ModelTier::ALL {
             let json = serde_json::to_string(&tier).unwrap();
             let parsed: ModelTier = serde_json::from_str(&json).unwrap();
             assert_eq!(parsed, tier);
             assert_eq!(ModelTier::parse_str(tier.as_str()).unwrap(), tier);
         }
+        // Legacy 3-tier aliases map cleanly to the 2-tier system
+        assert_eq!(ModelTier::parse_str("light").unwrap(), ModelTier::Workhorse);
+        assert_eq!(ModelTier::parse_str("standard").unwrap(), ModelTier::Workhorse);
+        assert_eq!(ModelTier::parse_str("advanced").unwrap(), ModelTier::Flagship);
+        assert_eq!(
+            serde_json::from_str::<ModelTier>(r#""light""#).unwrap(),
+            ModelTier::Workhorse
+        );
+        assert_eq!(
+            serde_json::from_str::<ModelTier>(r#""standard""#).unwrap(),
+            ModelTier::Workhorse
+        );
+        assert_eq!(
+            serde_json::from_str::<ModelTier>(r#""advanced""#).unwrap(),
+            ModelTier::Flagship
+        );
         assert!(ModelTier::parse_str("frontier").is_err());
     }
 
@@ -392,8 +405,14 @@ mod tests {
             #[serde(default, deserialize_with = "deserialize_option_model_tier_lenient")]
             tier: Option<ModelTier>,
         }
-        let ok: Wrapper = serde_json::from_str(r#"{"tier":"ADVANCED"}"#).unwrap();
-        assert_eq!(ok.tier, Some(ModelTier::Advanced));
+        let ok_flagship: Wrapper = serde_json::from_str(r#"{"tier":"FLAGSHIP"}"#).unwrap();
+        assert_eq!(ok_flagship.tier, Some(ModelTier::Flagship));
+        let legacy_adv: Wrapper = serde_json::from_str(r#"{"tier":"ADVANCED"}"#).unwrap();
+        assert_eq!(legacy_adv.tier, Some(ModelTier::Flagship));
+        let legacy_std: Wrapper = serde_json::from_str(r#"{"tier":"standard"}"#).unwrap();
+        assert_eq!(legacy_std.tier, Some(ModelTier::Workhorse));
+        let legacy_light: Wrapper = serde_json::from_str(r#"{"tier":"light"}"#).unwrap();
+        assert_eq!(legacy_light.tier, Some(ModelTier::Workhorse));
         let unknown: Wrapper = serde_json::from_str(r#"{"tier":"frontier"}"#).unwrap();
         assert_eq!(unknown.tier, None);
         let missing: Wrapper = serde_json::from_str(r#"{}"#).unwrap();
@@ -430,38 +449,38 @@ mod tests {
 
     #[test]
     fn infer_model_tier_handles_common_families() {
-        assert_eq!(infer_model_tier("gpt-4.1-mini"), Some(ModelTier::Light));
-        assert_eq!(infer_model_tier("openai/gpt-5-nano"), Some(ModelTier::Light));
-        assert_eq!(infer_model_tier("claude-3-5-haiku"), Some(ModelTier::Light));
-        assert_eq!(infer_model_tier("gemini-2.5-flash"), Some(ModelTier::Light));
-        assert_eq!(infer_model_tier("gemini-2.5-flash-lite"), Some(ModelTier::Light));
-        assert_eq!(infer_model_tier("o4-mini"), Some(ModelTier::Light));
-        assert_eq!(infer_model_tier("qwen3-turbo"), Some(ModelTier::Light));
-        assert_eq!(infer_model_tier("qwen2.5-turbo"), Some(ModelTier::Light));
-        assert_eq!(infer_model_tier("qwen2.5-1.5b"), Some(ModelTier::Light));
-        assert_eq!(infer_model_tier("qwen2.5-0.5b"), Some(ModelTier::Light));
+        assert_eq!(infer_model_tier("gpt-4.1-mini"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("openai/gpt-5-nano"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("claude-3-5-haiku"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("gemini-2.5-flash"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("gemini-2.5-flash-lite"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("o4-mini"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("qwen3-turbo"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("qwen2.5-turbo"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("qwen2.5-1.5b"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("qwen2.5-0.5b"), Some(ModelTier::Workhorse));
 
-        assert_eq!(infer_model_tier("claude-sonnet-4"), Some(ModelTier::Standard));
-        assert_eq!(infer_model_tier("gpt-4.1"), Some(ModelTier::Standard));
-        assert_eq!(infer_model_tier("deepseek-chat"), Some(ModelTier::Standard));
-        assert_eq!(infer_model_tier("qwen3-coder"), Some(ModelTier::Standard));
-        assert_eq!(infer_model_tier("qwen3-32b"), Some(ModelTier::Standard));
-        assert_eq!(infer_model_tier("qwen2.5-72b-instruct"), Some(ModelTier::Standard));
-        assert_eq!(infer_model_tier("llama3.1-70b"), Some(ModelTier::Standard));
+        assert_eq!(infer_model_tier("claude-sonnet-4"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("gpt-4.1"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("deepseek-chat"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("qwen3-coder"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("qwen3-32b"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("qwen2.5-72b-instruct"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("llama3.1-70b"), Some(ModelTier::Workhorse));
 
-        assert_eq!(infer_model_tier("claude-opus-4-6"), Some(ModelTier::Advanced));
-        assert_eq!(infer_model_tier("gemini-2.5-pro"), Some(ModelTier::Advanced));
-        assert_eq!(infer_model_tier("gemini-2.5-flash-thinking"), Some(ModelTier::Advanced));
-        assert_eq!(infer_model_tier("deepseek-r1"), Some(ModelTier::Advanced));
-        assert_eq!(infer_model_tier("o3"), Some(ModelTier::Advanced));
-        assert_eq!(infer_model_tier("gpt-5.4"), Some(ModelTier::Advanced));
-        assert_eq!(infer_model_tier("openai:gpt-5"), Some(ModelTier::Advanced));
-        assert_eq!(infer_model_tier("deepseek/deepseek-r1:free"), Some(ModelTier::Advanced));
-        assert_eq!(infer_model_tier("google/gemini-2.5-flash:free"), Some(ModelTier::Light));
-        assert_eq!(infer_model_tier("openai/gpt-4.1-mini:online"), Some(ModelTier::Light));
-        assert_eq!(infer_model_tier("azure-gpt-5"), Some(ModelTier::Advanced));
-        assert_eq!(infer_model_tier("openai/gpt-5/"), Some(ModelTier::Advanced));
-        assert_eq!(infer_model_tier("deepseek-v4-pro"), Some(ModelTier::Advanced));
+        assert_eq!(infer_model_tier("claude-opus-4-6"), Some(ModelTier::Flagship));
+        assert_eq!(infer_model_tier("gemini-2.5-pro"), Some(ModelTier::Flagship));
+        assert_eq!(infer_model_tier("gemini-2.5-flash-thinking"), Some(ModelTier::Flagship));
+        assert_eq!(infer_model_tier("deepseek-r1"), Some(ModelTier::Flagship));
+        assert_eq!(infer_model_tier("o3"), Some(ModelTier::Flagship));
+        assert_eq!(infer_model_tier("gpt-5.4"), Some(ModelTier::Flagship));
+        assert_eq!(infer_model_tier("openai:gpt-5"), Some(ModelTier::Flagship));
+        assert_eq!(infer_model_tier("deepseek/deepseek-r1:free"), Some(ModelTier::Flagship));
+        assert_eq!(infer_model_tier("google/gemini-2.5-flash:free"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("openai/gpt-4.1-mini:online"), Some(ModelTier::Workhorse));
+        assert_eq!(infer_model_tier("azure-gpt-5"), Some(ModelTier::Flagship));
+        assert_eq!(infer_model_tier("openai/gpt-5/"), Some(ModelTier::Flagship));
+        assert_eq!(infer_model_tier("deepseek-v4-pro"), Some(ModelTier::Flagship));
 
         assert_eq!(infer_model_tier("custom-private-model"), None);
         assert_eq!(infer_model_tier("   "), None);
@@ -480,8 +499,15 @@ mod tests {
             expected: Option<String>,
         }
         #[derive(Deserialize)]
+        struct TierParseCase {
+            input: String,
+            expected: Option<ModelTier>,
+        }
+        #[derive(Deserialize)]
         struct ParityFixture {
             tier: Vec<TierCase>,
+            #[serde(rename = "tierParse")]
+            tier_parse: Vec<TierParseCase>,
             note: Vec<NoteCase>,
         }
 
@@ -489,7 +515,17 @@ mod tests {
         let fixture: ParityFixture =
             serde_json::from_str(raw).expect("valid smart-route-parity.json fixture");
         assert!(!fixture.tier.is_empty());
+        assert!(!fixture.tier_parse.is_empty());
         assert!(!fixture.note.is_empty());
+
+        for case in &fixture.tier_parse {
+            assert_eq!(
+                ModelTier::parse_str(&case.input).ok(),
+                case.expected,
+                "tierParse mismatch for input `{}`",
+                case.input
+            );
+        }
 
         for case in &fixture.tier {
             assert_eq!(
