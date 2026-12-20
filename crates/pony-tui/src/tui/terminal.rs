@@ -747,7 +747,7 @@ where
     F: FnOnce(&mut ratatui::Frame<'_>),
 {
     let mut unit = ();
-    draw_synchronized_with_post(terminal, &mut unit, |frame, _| f(frame), |_, _| Ok(()))
+    draw_synchronized_with_post(terminal, &mut unit, |frame, ()| f(frame), |_, ()| Ok(()))
 }
 
 /// 与 [`draw_synchronized`] 相同，但允许在 `EndSynchronizedUpdate` 之前向同一后端写入后置图形序列（如 Kitty / iTerm2 像素覆盖层）。
