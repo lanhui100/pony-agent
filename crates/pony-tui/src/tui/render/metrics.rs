@@ -480,6 +480,7 @@ pub(crate) fn should_drive_running_clock(state: &TuiState, awaiting_answer: bool
         || should_render_running_status(state)
         || crate::tui::status_bar::has_running_background_jobs(state)
         || crate::tui::task_center::has_running_agents_in_drawer(state)
+        || crate::tui::studio::interaction::has_active_studio_animation(state)
 }
 
 /// 底部状态词：克制到只有一个短语（耗时与动画只在正文活动行出现一次）。

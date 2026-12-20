@@ -2,16 +2,18 @@
 
 use std::collections::HashMap;
 
-use crate::tui::protocol::{AgentRosterEntry, SubagentViewRow, TuiTask, TuiTaskStatus};
-use crate::tui::render::metrics::{RunningStatusFields, running_agent_summary, turn_lifecycle};
+use crate::tui::protocol::{AgentRosterEntry, GoalPhase, SubagentViewRow, TuiTask, TuiTaskStatus};
+use crate::tui::render::metrics::{
+    RunningStatusFields, elapsed_label, running_agent_summary, turn_lifecycle,
+};
 use crate::tui::studio::avatar::{AvatarSpriteKind, AvatarTone, sprite_for_agent, tone_for_agent};
 use crate::tui::studio::state::{AgentRoleKind, AgentVisualState};
 use crate::tui::{
     ChatMessage, InteractionMode, MessageRole, RuntimeMode, SessionLiveView, TuiState,
-    TurnLifecycle,
+    TurnLifecycle, format_elapsed_seconds,
 };
 
-/// 左栏顶部任务进度条数据：仅当会话存在至少 1 条任务时构造，展示 `任务 x/y`（不展示百分比）。
+/// 左栏顶部任务进度条数据：仅当会话存在至少 1 条任务（团队任务或会话待办）时构造，展示 `任务 x/y`（不展示百分比）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StudioTaskProgress {
     pub title: String,
@@ -36,20 +38,38 @@ impl StudioTaskProgress {
     }
 }
 
+/// 左栏 `Ctrl+O` 目标与任务面板投影（目标 + 团队任务 + 会话待办）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StudioGoalSummary {
+    pub objective: String,
+    pub phase_label: &'static str,
+    pub rounds_label: String,
+    pub stop_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StudioGoalTasksView {
+    pub goal: Option<StudioGoalSummary>,
+    pub team_tasks: Vec<TuiTask>,
+    pub session_todos: Vec<TuiTask>,
+}
+
 /// 统一的智能体卡片视图模型（主理 / 搭档 / 外援完全同构）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StudioAgentCard {
     /// 稳定唯一键（用于焦点保持、详情匹配与确定性头像分配）。
     pub key: String,
-    /// 展示名（卡片主标题）。
+    /// 展示名（卡片第一行左侧主标题）。
     pub display_name: String,
+    /// 运行耗时（卡片第一行名字旁，空闲时为 `None`）。
+    pub elapsed: Option<String>,
     /// 若为常驻搭档，保存可用于 `@搭档` 插队投递的 target 名；主理与外援为 `None`。
     pub mention_target: Option<String>,
     /// 关联的真实会话 ID（用于 Enter 展开右栏纯轮次消息详情）。
     pub session_id: Option<String>,
     pub role: AgentRoleKind,
     pub state: AgentVisualState,
-    /// 克制的一句话状态摘要（禁止放操作按钮/快捷键提示）。
+    /// 卡片第二行：面向用户的实时状态摘要（思考中 / 生成中 / 工具 description 摘要等）。
     pub summary: String,
     pub sprite: AvatarSpriteKind,
     pub tone: AvatarTone,
@@ -68,24 +88,75 @@ pub struct TurnMessageItem {
     pub content: String,
 }
 
-/// 从 `TuiState` 投影任务进度条：仅存在任务时返回 `Some`，无任务时返回 `None`（界面隐藏进度条）。
+fn goal_phase_label(phase: GoalPhase) -> &'static str {
+    match phase {
+        GoalPhase::Active => "进行中",
+        GoalPhase::Completed => "已完成",
+        GoalPhase::Blocked => "已阻塞",
+        GoalPhase::Paused => "已暂停",
+    }
+}
+
+/// 投影左栏 `Ctrl+O` 目标与任务视图（同时汇聚目标、团队任务与会话待办）。
+#[must_use]
+pub fn project_goal_tasks(state: &TuiState) -> StudioGoalTasksView {
+    let goal = state.goal_state.as_ref().map(|g| {
+        let objective = g.objective.trim();
+        let objective_str = if objective.is_empty() {
+            "（目标描述为空）".to_string()
+        } else {
+            objective.to_string()
+        };
+        let rounds_label = match g.max_rounds {
+            Some(max) => format!("轮次 {} / {}", g.round_count, max),
+            None => format!("轮次 {}（无上限）", g.round_count),
+        };
+        let stop_reason = if matches!(g.phase, GoalPhase::Active | GoalPhase::Blocked) {
+            state
+                .goal_rounds_stopped
+                .as_ref()
+                .map(pony_agent_core::agent::goal::GoalRoundStopReason::visible_line)
+        } else {
+            None
+        };
+        StudioGoalSummary {
+            objective: objective_str,
+            phase_label: goal_phase_label(g.phase),
+            rounds_label,
+            stop_reason,
+        }
+    });
+
+    let team_tasks = state
+        .task_board_state
+        .as_ref()
+        .map_or_else(Vec::new, |b| b.tasks.clone());
+    let session_todos = state.todos_state.clone().unwrap_or_default();
+
+    StudioGoalTasksView {
+        goal,
+        team_tasks,
+        session_todos,
+    }
+}
+
+/// 从 `TuiState` 投影任务进度条：合并团队任务与会话待办，仅存在任务时返回 `Some`。
 #[must_use]
 pub fn project_task_progress(state: &TuiState) -> Option<StudioTaskProgress> {
-    let tasks: &[TuiTask] = if let Some(board) = state.task_board_state.as_ref() {
-        &board.tasks
-    } else if let Some(todos) = state.todos_state.as_ref() {
-        todos
-    } else {
-        return None;
-    };
+    let team_tasks: &[TuiTask] = state
+        .task_board_state
+        .as_ref()
+        .map_or(&[], |board| board.tasks.as_slice());
+    let todos: &[TuiTask] = state.todos_state.as_deref().unwrap_or(&[]);
 
-    if tasks.is_empty() {
+    let total = team_tasks.len() + todos.len();
+    if total == 0 {
         return None;
     }
 
-    let total = tasks.len();
-    let done = tasks
+    let done = team_tasks
         .iter()
+        .chain(todos.iter())
         .filter(|t| t.status == TuiTaskStatus::Completed)
         .count();
     let title = state
@@ -95,10 +166,11 @@ pub fn project_task_progress(state: &TuiState) -> Option<StudioTaskProgress> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| {
-            tasks
+            team_tasks
                 .iter()
+                .chain(todos.iter())
                 .find(|t| t.status == TuiTaskStatus::InProgress)
-                .or_else(|| tasks.first())
+                .or_else(|| team_tasks.first().or_else(|| todos.first()))
                 .map(|t| t.subject.clone())
         })
         .unwrap_or_else(|| "当前任务".to_string());
@@ -106,34 +178,58 @@ pub fn project_task_progress(state: &TuiState) -> Option<StudioTaskProgress> {
     Some(StudioTaskProgress { title, done, total })
 }
 
-/// 投影左栏固定锚定的主理（Lead）卡片。
+/// 提取主理运行态的面向用户状态摘要（与消息流 `hide_process = true` 口径同源）。
+/// 投影左栏固定锚定的主理（Lead）卡片（状态与消息流唯一生命周期真源对齐）。
 #[must_use]
 pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
     let needs_you = state.pending_request.is_some()
         || matches!(
             state.mode,
             InteractionMode::AskUserQuestion | InteractionMode::PermissionApproval
-        );
-    let running = state.is_streaming || turn_lifecycle(state) == TurnLifecycle::Running;
+        )
+        || matches!(state.runtime_mode, RuntimeMode::WaitingApproval);
+    let busy = !needs_you
+        && (turn_lifecycle(state) == TurnLifecycle::Running
+            || state.is_streaming
+            || state.turn_in_flight);
+    let failed_msg = match &state.runtime_mode {
+        RuntimeMode::Failed(msg) => Some(msg.trim()),
+        _ => None,
+    };
+    let is_error = !needs_you && !busy && failed_msg.is_some();
 
     let (visual_state, summary) = if needs_you {
         (AgentVisualState::NeedsYou, "待拍板 · 等待你的确认".to_string())
     } else if state.stopping_turn_id.is_some() {
         (AgentVisualState::Busy, "正在收口本轮…".to_string())
-    } else if running {
-        // 运行期摘要必须来自状态词 + 工具活动的唯一真源（与折叠态状态行同口径）：
-        // `status_text` 在开轮时被写成「Thinking...」后整轮不再更新，直接读它会让卡片钉死。
+    } else if busy {
         let fields = RunningStatusFields::from_state(state);
         let summary = running_agent_summary(&fields, &state.tool_activity)
             .unwrap_or_else(|| "编排中…".to_string());
         (AgentVisualState::Busy, summary)
+    } else if is_error {
+        let err = failed_msg
+            .filter(|s| !s.is_empty())
+            .unwrap_or("执行异常");
+        (AgentVisualState::Error, err.to_string())
     } else {
         (AgentVisualState::Idle, "空闲".to_string())
+    };
+
+    let elapsed = if matches!(
+        visual_state,
+        AgentVisualState::Busy | AgentVisualState::NeedsYou
+    ) {
+        let label = elapsed_label(state);
+        (!label.is_empty()).then_some(label)
+    } else {
+        None
     };
 
     StudioAgentCard {
         key: "lead".to_string(),
         display_name: "Lead".to_string(),
+        elapsed,
         mention_target: None,
         session_id: Some(state.session_id.clone()),
         role: AgentRoleKind::Lead,
@@ -144,30 +240,17 @@ pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
     }
 }
 
-fn format_elapsed_compact(started_at_ms: u64, now_ms: u64) -> String {
+fn format_elapsed_compact(started_at_ms: u64, now_ms: u64) -> Option<String> {
     if started_at_ms == 0 || now_ms <= started_at_ms {
-        return String::new();
+        return None;
     }
-    format_elapsed_compact_ms(now_ms - started_at_ms)
+    Some(format_elapsed_seconds(now_ms.saturating_sub(started_at_ms)))
 }
 
-fn format_elapsed_compact_ms(elapsed_ms: u64) -> String {
-    let secs = elapsed_ms / 1000;
-    if secs < 60 {
-        format!("{secs}s")
-    } else {
-        let mins = secs / 60;
-        let rem_secs = secs % 60;
-        format!("{mins}m{rem_secs}s")
-    }
-}
-
-fn with_compact_elapsed(summary: &str, elapsed: &str) -> String {
-    if elapsed.is_empty() {
-        summary.to_string()
-    } else {
-        format!("{summary} · {elapsed}")
-    }
+fn live_view_elapsed(live: &SessionLiveView) -> Option<String> {
+    live.turn_started_at.map(|t| {
+        format_elapsed_seconds(u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX))
+    })
 }
 
 fn waiting_approval_summary(description: &str) -> String {
@@ -179,22 +262,23 @@ fn waiting_approval_summary(description: &str) -> String {
     }
 }
 
-/// 从对应会话的后台实时视图取运行过程摘要（思考中 / 工具调用 / 生成中）；
-/// 无缓存或该会话未在运行 ⇒ `None`，由卡片回落既有静态摘要。
+/// 从对应会话的后台实时视图取运行过程摘要（思考中 / 工具 description / 生成中）；
+/// 轮次已收口、无缓存或处于失败终态 ⇒ `None`，防止陈旧摘要污染卡片。
 fn live_running_summary(
     live_views: &HashMap<String, SessionLiveView>,
     session_id: Option<&str>,
 ) -> Option<String> {
     let view = session_id.and_then(|sid| live_views.get(sid))?;
-    // 挂起/收口后 runtime_mode 可能仍停在思考或工具执行态，必须以轮次生命周期收口为准。
     if view.lifecycle == crate::tui::BackgroundTurnLifecycle::Settled {
+        return None;
+    }
+    if matches!(view.runtime_mode, RuntimeMode::Failed(_)) {
         return None;
     }
     let fields = RunningStatusFields::from_live_view(view);
     running_agent_summary(&fields, &view.tool_activity)
 }
 
-/// 对应会话的后台实时视图是否正处于「挂起等待用户拍板/作答」。
 fn live_view_waiting_approval(
     live_views: &HashMap<String, SessionLiveView>,
     session_id: Option<&str>,
@@ -206,59 +290,96 @@ fn live_view_waiting_approval(
 
 fn project_teammate_card(
     entry: &AgentRosterEntry,
-    now_ms: u64,
     live_views: &HashMap<String, SessionLiveView>,
+    now_ms: u64,
 ) -> StudioAgentCard {
+    let live = entry
+        .session_id
+        .as_deref()
+        .and_then(|sid| live_views.get(sid));
     let status = entry.status.trim();
     let status_lower = status.to_ascii_lowercase();
-    let live_waiting = live_view_waiting_approval(live_views, entry.session_id.as_deref());
+    let roster_failed = status.eq_ignore_ascii_case("failed");
+    let roster_interrupted = status.eq_ignore_ascii_case("interrupted");
+    let roster_completed =
+        status.eq_ignore_ascii_case("completed") || status.eq_ignore_ascii_case("done");
+    let roster_terminal = roster_failed || roster_interrupted || roster_completed;
+
+    let live_waiting =
+        !roster_terminal && live_view_waiting_approval(live_views, entry.session_id.as_deref());
     let needs_you = live_waiting
         || matches!(
             status_lower.as_str(),
             "waiting_user" | "needs_you" | "waiting_approval" | "approval"
         );
-    // 状态是受控枚举标签（running / active / inactive / failed / interrupted / provisioning），
-    // 必须整词匹配：子串匹配会把 `inactive` 误判为 `active`（空闲搭档永远「运行中」）、
-    // 把 `interrupted` 误判为含 `err` 的异常。
-    let is_failed = status.eq_ignore_ascii_case("failed");
-    let is_interrupted = status.eq_ignore_ascii_case("interrupted");
-    let live_summary = live_running_summary(live_views, entry.session_id.as_deref());
+    let live_summary = if roster_terminal {
+        None
+    } else {
+        live_running_summary(live_views, entry.session_id.as_deref())
+    };
+    let live_failed = if roster_completed {
+        None
+    } else {
+        live.and_then(|v| match &v.runtime_mode {
+            RuntimeMode::Failed(err) => Some(err.trim()),
+            _ => None,
+        })
+    };
     let is_busy = !needs_you
-        && !is_failed
-        && !is_interrupted
+        && !roster_terminal
         && (entry.driving
             || status.eq_ignore_ascii_case("running")
             || status.eq_ignore_ascii_case("provisioning")
             || live_summary.is_some());
-    let is_error = !needs_you && !is_busy && (is_failed || entry.last_error.is_some());
+    let is_error = !needs_you
+        && !is_busy
+        && !roster_completed
+        && !roster_interrupted
+        && (live_failed.is_some() || roster_failed || entry.last_error.is_some());
 
     let (visual_state, summary) = if needs_you {
         (AgentVisualState::NeedsYou, "待拍板 · 等待确认".to_string())
     } else if is_busy {
-        let elapsed = entry
-            .started_at_ms
-            .map(|s| format_elapsed_compact(s, now_ms))
-            .filter(|t| !t.is_empty());
-        let role = entry.role.as_str();
-        let label = match (live_summary, elapsed) {
-            (Some(summary), Some(t)) => with_compact_elapsed(&summary, &t),
-            (Some(summary), None) => summary,
-            (None, Some(t)) => format!("{role} · {t}"),
-            (None, None) => format!("{role} · 运行中"),
-        };
-        (AgentVisualState::Busy, label)
+        let text = live_summary.unwrap_or_else(|| {
+            if status.eq_ignore_ascii_case("provisioning") {
+                "准备中…".to_string()
+            } else {
+                "运行中".to_string()
+            }
+        });
+        (AgentVisualState::Busy, text)
     } else if is_error {
-        let err = entry
-            .last_error
-            .as_deref()
-            .map(str::trim)
+        let err = live_failed
             .filter(|s| !s.is_empty())
-            .unwrap_or("执行异常 · 待重派");
+            .or_else(|| {
+                entry
+                    .last_error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(if roster_interrupted {
+                "已中断"
+            } else {
+                "执行异常 · 待重派"
+            });
         (AgentVisualState::Error, err.to_string())
-    } else if is_interrupted {
+    } else if roster_interrupted {
         (AgentVisualState::Idle, "已中断".to_string())
     } else {
         (AgentVisualState::Idle, "空闲".to_string())
+    };
+
+    let elapsed = if matches!(
+        visual_state,
+        AgentVisualState::Busy | AgentVisualState::NeedsYou
+    ) {
+        entry
+            .started_at_ms
+            .and_then(|s| format_elapsed_compact(s, now_ms))
+            .or_else(|| live.and_then(live_view_elapsed))
+    } else {
+        None
     };
 
     let key = format!("teammate:{}", entry.target);
@@ -273,6 +394,7 @@ fn project_teammate_card(
         tone: tone_for_agent(AgentRoleKind::Teammate, &key),
         key,
         display_name,
+        elapsed,
         mention_target: Some(entry.target.clone()),
         session_id: entry.session_id.clone(),
         role: AgentRoleKind::Teammate,
@@ -283,11 +405,11 @@ fn project_teammate_card(
 
 fn project_subagent_card(
     row: &SubagentViewRow,
-    now_ms: u64,
     live_views: &HashMap<String, SessionLiveView>,
+    now_ms: u64,
 ) -> Option<StudioAgentCard> {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
-    // 已完成的外援自动退场（不保留底部「已收口」行，历史记录由 Ctrl+T 抽屉兜底）。
+    // 已完成的外援自动退场。
     let (visual_state, summary) = match row.status {
         SubagentRunStatus::WaitingApproval => (
             AgentVisualState::NeedsYou,
@@ -301,16 +423,14 @@ fn project_subagent_card(
                     waiting_approval_summary(&row.description),
                 )
             } else {
-                let elapsed = format_elapsed_compact(row.started_at_ms, now_ms);
-                let text = match live_running_summary(live_views, Some(row.session_id.as_str())) {
-                    Some(summary) => with_compact_elapsed(&summary, &elapsed),
-                    None => match (desc.is_empty(), elapsed.is_empty()) {
-                        (false, false) => format!("{desc} · {elapsed}"),
-                        (false, true) => desc.to_string(),
-                        (true, false) => format!("运行中 · {elapsed}"),
-                        (true, true) => "运行中".to_string(),
-                    },
-                };
+                let text = live_running_summary(live_views, Some(row.session_id.as_str()))
+                    .unwrap_or_else(|| {
+                        if desc.is_empty() {
+                            "运行中".to_string()
+                        } else {
+                            desc.to_string()
+                        }
+                    });
                 (AgentVisualState::Busy, text)
             }
         }
@@ -324,6 +444,16 @@ fn project_subagent_card(
             (AgentVisualState::Error, err.to_string())
         }
         SubagentRunStatus::Completed => return None,
+    };
+
+    let elapsed = if matches!(
+        visual_state,
+        AgentVisualState::Busy | AgentVisualState::NeedsYou
+    ) {
+        format_elapsed_compact(row.started_at_ms, now_ms)
+            .or_else(|| live_views.get(&row.session_id).and_then(live_view_elapsed))
+    } else {
+        None
     };
 
     let key = format!("subagent:{}", row.session_id);
@@ -345,6 +475,7 @@ fn project_subagent_card(
         tone: tone_for_agent(AgentRoleKind::Subagent, &key),
         key,
         display_name,
+        elapsed,
         mention_target: None,
         session_id: Some(row.session_id.clone()),
         role: AgentRoleKind::Subagent,
@@ -364,12 +495,13 @@ pub fn project_right_cards(state: &TuiState, now_ms: u64) -> Vec<StudioAgentCard
             if entry.target.eq_ignore_ascii_case("lead") {
                 continue;
             }
-            cards.push(project_teammate_card(entry, now_ms, live_views));
+            cards.push(project_teammate_card(entry, live_views, now_ms));
         }
     }
 
     for row in &state.subagent_runs {
-        if let Some(card) = project_subagent_card(row, now_ms, live_views) {
+        if let Some(card) = project_subagent_card(row, live_views, now_ms) {
+
             cards.push(card);
         }
     }
@@ -378,7 +510,9 @@ pub fn project_right_cards(state: &TuiState, now_ms: u64) -> Vec<StudioAgentCard
         a.state
             .sort_rank()
             .cmp(&b.state.sort_rank())
-            .then_with(|| (a.role != AgentRoleKind::Teammate).cmp(&(b.role != AgentRoleKind::Teammate)))
+            .then_with(|| {
+                (a.role != AgentRoleKind::Teammate).cmp(&(b.role != AgentRoleKind::Teammate))
+            })
             .then_with(|| a.display_name.cmp(&b.display_name))
     });
 
@@ -442,15 +576,17 @@ pub fn has_any_animating_agent(lead: &StudioAgentCard, right: &[StudioAgentCard]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::protocol::{AgentRosterState, TaskBoardState};
     use crate::tui::{RuntimeMode, UiEvent};
-    use crate::tui::protocol::AgentRosterState;
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
 
     #[test]
-    fn task_progress_is_none_without_tasks_and_uses_xy_without_percent() {
+    fn task_progress_merges_team_board_and_session_todos() {
         let mut state = TuiState::default();
         assert!(project_task_progress(&state).is_none());
 
+        // 空团队看板不应屏蔽会话待办
+        state.task_board_state = Some(TaskBoardState::new(vec![]));
         state.todos_state = Some(vec![
             TuiTask {
                 id: "1".into(),
@@ -473,6 +609,98 @@ mod tests {
         assert_eq!(prog.counter_label(), "任务 1/2");
         assert!(!prog.counter_label().contains('%'));
         assert_eq!(prog.filled_cols(20), 10);
+    }
+
+    #[test]
+    fn lead_card_tracks_runtime_mode_thinking_generating_tool_and_error() {
+        let mut state = TuiState::default();
+        state.runtime_mode = RuntimeMode::Thinking;
+        let card = project_lead_card(&state);
+        assert_eq!(card.state, AgentVisualState::Busy);
+        assert_eq!(card.summary, "思考中");
+
+        state.runtime_mode = RuntimeMode::Responding;
+        let card = project_lead_card(&state);
+        assert_eq!(card.state, AgentVisualState::Busy);
+        assert_eq!(card.summary, "生成中");
+
+        state.runtime_mode = RuntimeMode::ExecutingTool("Read".into());
+        state.tool_activity.record_call("Read · 读取头像代码");
+        let card = project_lead_card(&state);
+        assert_eq!(card.state, AgentVisualState::Busy);
+        assert!(card.summary.contains("读取头像代码"));
+
+        state.runtime_mode = RuntimeMode::Failed("上游超时".into());
+        let card = project_lead_card(&state);
+        assert_eq!(card.state, AgentVisualState::Error);
+        assert_eq!(card.summary, "上游超时");
+    }
+
+    #[test]
+    fn inactive_or_idle_active_teammate_is_not_misclassified_as_busy() {
+        let mut state = TuiState::default();
+        state.agent_roster_state = Some(AgentRosterState::new(vec![
+            AgentRosterEntry {
+                target: "docs".into(),
+                name: "docs".into(),
+                role: "writer".into(),
+                status: "active".into(),
+                pending_inbox: 0,
+                driving: false,
+                session_id: Some("s-docs".into()),
+                model: None,
+                started_at_ms: None,
+                finished_at_ms: None,
+                last_error: None,
+            },
+            AgentRosterEntry {
+                target: "arch".into(),
+                name: "arch".into(),
+                role: "architect".into(),
+                status: "inactive".into(),
+                pending_inbox: 0,
+                driving: false,
+                session_id: Some("s-arch".into()),
+                model: None,
+                started_at_ms: None,
+                finished_at_ms: None,
+                last_error: None,
+            },
+        ]));
+        let cards = project_right_cards(&state, 10_000);
+        assert_eq!(cards.len(), 2);
+        assert!(cards.iter().all(|c| c.state == AgentVisualState::Idle));
+        assert!(cards.iter().all(|c| c.summary == "空闲"));
+        assert!(cards.iter().all(|c| c.elapsed.is_none()));
+    }
+
+    #[test]
+    fn teammate_card_fuses_live_view_status_and_puts_elapsed_on_header() {
+        let mut state = TuiState::default();
+        state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
+            target: "frontend".into(),
+            name: "frontend".into(),
+            role: "ui".into(),
+            status: "running".into(),
+            pending_inbox: 0,
+            driving: true,
+            session_id: Some("s-fe".into()),
+            model: None,
+            started_at_ms: Some(1_000),
+            finished_at_ms: None,
+            last_error: None,
+        }]));
+        let mut live = SessionLiveView::default();
+        live.is_streaming = true;
+        live.runtime_mode = RuntimeMode::ExecutingTool("Bash".into());
+        live.tool_activity.record_call("Bash · 运行前端单测");
+        state.session_live_views.insert("s-fe".into(), live);
+
+        let cards = project_right_cards(&state, 13_000);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].state, AgentVisualState::Busy);
+        assert_eq!(cards[0].elapsed.as_deref(), Some("12秒"));
+        assert!(cards[0].summary.contains("运行前端单测"));
     }
 
     #[test]
@@ -739,14 +967,16 @@ mod tests {
             .find(|card| card.display_name == "frontend")
             .expect("frontend card");
         assert_eq!(frontend.state, AgentVisualState::Busy);
-        assert_eq!(frontend.summary, "查看卡片渲染 · 12s");
+        assert_eq!(frontend.summary, "查看卡片渲染");
+        assert_eq!(frontend.elapsed.as_deref(), Some("12秒"));
 
         let subagent = cards
             .iter()
             .find(|card| card.display_name == "修复卡片摘要")
             .expect("subagent card");
         assert_eq!(subagent.state, AgentVisualState::Busy);
-        assert_eq!(subagent.summary, "思考中 · 12s");
+        assert_eq!(subagent.summary, "思考中");
+        assert_eq!(subagent.elapsed.as_deref(), Some("12秒"));
     }
 
     #[test]
@@ -769,35 +999,35 @@ mod tests {
                 .expect("frontend card")
         };
 
-        assert_eq!(summary(&state), "连接中 · 1s");
+        assert_eq!(summary(&state), "连接中");
 
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(view.apply_background_event(&UiEvent::ModelCallStarted));
-        assert_eq!(summary(&state), "等待响应中… · 1s");
+        assert_eq!(summary(&state), "等待响应中…");
 
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(view.apply_background_event(&UiEvent::StreamReasoning("分析卡片".into())));
-        assert_eq!(summary(&state), "思考中 · 1s");
+        assert_eq!(summary(&state), "思考中");
 
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(
             view.apply_background_event(&UiEvent::StreamToolCall("读取 · 查看卡片渲染".into()))
         );
-        assert_eq!(summary(&state), "查看卡片渲染 · 1s");
+        assert_eq!(summary(&state), "查看卡片渲染");
 
         // 工具结果回来 → 生成期只显示「生成中」，撤下已收口的工具描述。
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(
             view.apply_background_event(&UiEvent::StreamToolResult("读取 · 查看卡片渲染".into()))
         );
-        assert_eq!(summary(&state), "生成中 · 1s");
+        assert_eq!(summary(&state), "生成中");
 
         // 再次进入工具执行后挂起（等待用户作答/审批）：不得残留工具描述或运行态。
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(
             view.apply_background_event(&UiEvent::StreamToolCall("运行 · 整理待办清单".into()))
         );
-        assert_eq!(summary(&state), "整理待办清单 · 1s");
+        assert_eq!(summary(&state), "整理待办清单");
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(view.apply_background_event(&UiEvent::TurnSuspended {
             run_id: Some("req-1".into()),
@@ -816,7 +1046,7 @@ mod tests {
         // 续轮开启后恢复连接态摘要。
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
         assert!(view.apply_background_event(&UiEvent::TurnStarted));
-        assert_eq!(summary(&state), "连接中 · 1s");
+        assert_eq!(summary(&state), "连接中");
 
         // 轮次收口 → 不再输出运行摘要（回落搭档静态摘要口径）。
         let view = state.session_live_views.get_mut("sess-frontend").unwrap();
@@ -826,5 +1056,54 @@ mod tests {
             .find(|card| card.display_name == "frontend")
             .expect("frontend card");
         assert!(!card.summary.contains("查看卡片渲染"));
+    }
+
+    #[test]
+    fn stale_live_view_cannot_override_roster_terminal_state_or_leak_old_error_into_busy() {
+        let mut state = TuiState::default();
+        state.agent_roster_state = Some(AgentRosterState::new(vec![
+            AgentRosterEntry {
+                target: "done-tm".into(),
+                name: "done-tm".into(),
+                role: "qa".into(),
+                status: "completed".into(),
+                pending_inbox: 0,
+                driving: false,
+                session_id: Some("s-done".into()),
+                model: None,
+                started_at_ms: Some(1_000),
+                finished_at_ms: Some(5_000),
+                last_error: Some("陈旧错误".into()),
+            },
+            AgentRosterEntry {
+                target: "rerun-tm".into(),
+                name: "rerun-tm".into(),
+                role: "dev".into(),
+                status: "running".into(),
+                pending_inbox: 0,
+                driving: true,
+                session_id: Some("s-rerun".into()),
+                model: None,
+                started_at_ms: Some(1_000),
+                finished_at_ms: None,
+                last_error: None,
+            },
+        ]));
+        let mut stale_busy = SessionLiveView::default();
+        stale_busy.is_streaming = true;
+        stale_busy.runtime_mode = RuntimeMode::Thinking;
+        state.session_live_views.insert("s-done".into(), stale_busy);
+
+        let mut stale_err = SessionLiveView::default();
+        stale_err.runtime_mode = RuntimeMode::Failed("上一轮超时".into());
+        state.session_live_views.insert("s-rerun".into(), stale_err);
+
+        let cards = project_right_cards(&state, 10_000);
+        let done_card = cards.iter().find(|c| c.display_name == "done-tm").unwrap();
+        assert_eq!(done_card.state, AgentVisualState::Idle);
+
+        let rerun_card = cards.iter().find(|c| c.display_name == "rerun-tm").unwrap();
+        assert_eq!(rerun_card.state, AgentVisualState::Busy);
+        assert_eq!(rerun_card.summary, "运行中");
     }
 }

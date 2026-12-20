@@ -103,6 +103,7 @@ pub enum StudioFocus {
     Detail {
         agent_key: String,
         scroll_offset: u16,
+        stick_to_bottom: bool,
     },
 }
 
@@ -121,20 +122,44 @@ pub struct StudioState {
     pub grid_scroll_row: usize,
     pub focus: StudioFocus,
     pub mention_picker: Option<MentionPickerState>,
+    /// 左栏 `Ctrl+O` 目标与任务面板开关（展示目标 + 团队任务 + 会话待办）。
+    pub show_goal_tasks: bool,
+    /// 左栏目标与任务面板滚动偏移。
+    pub goal_tasks_scroll: u16,
     pub last_avatar_tick_ms: u64,
     pub avatar_frame: u8,
     pub last_grid_cols: usize,
 }
 
 impl StudioState {
-    /// 切换 `Stream ↔ Studio`，切回消息流时顺带收起右栏详情与 `@` 补全浮层。
+    /// 切换 `Stream ↔ Studio`，切回消息流时顺带收起右栏详情、左栏目标任务与 `@` 补全浮层。
     pub fn toggle_mode(&mut self) -> ViewMode {
         self.mode = self.mode.toggled();
         if self.mode == ViewMode::Stream {
             self.focus = StudioFocus::Grid;
             self.mention_picker = None;
+            self.show_goal_tasks = false;
+            self.goal_tasks_scroll = 0;
         }
         self.mode
+    }
+
+    /// 切换左栏目标与任务视图（`Ctrl+O`），返回切换后的开启状态。
+    pub fn toggle_goal_tasks(&mut self) -> bool {
+        self.show_goal_tasks = !self.show_goal_tasks;
+        self.goal_tasks_scroll = 0;
+        self.show_goal_tasks
+    }
+
+    /// 关闭左栏目标与任务视图，若原本开启则返回 `true`。
+    pub fn close_goal_tasks(&mut self) -> bool {
+        if self.show_goal_tasks {
+            self.show_goal_tasks = false;
+            self.goal_tasks_scroll = 0;
+            true
+        } else {
+            false
+        }
     }
 
     /// 当前终端尺寸下是否实际按工坊双栏渲染（窄终端 `< 100` 列自动回退消息流）。
@@ -152,7 +177,11 @@ impl StudioState {
     /// 最近一次渲染采用的右栏网格列数（未渲染过时回退为 1）。
     #[must_use]
     pub const fn effective_grid_cols(&self) -> usize {
-        if self.last_grid_cols == 0 { 1 } else { self.last_grid_cols }
+        if self.last_grid_cols == 0 {
+            1
+        } else {
+            self.last_grid_cols
+        }
     }
 
     /// 右栏当前是否处于原地轮次详情视图。
@@ -187,11 +216,12 @@ impl StudioState {
         self.selected_index = candidate.min(card_count - 1);
     }
 
-    /// 进入右栏原地轮次详情。
+    /// 进入右栏原地轮次详情（默认吸附底部展示最新轮次）。
     pub fn enter_detail(&mut self, agent_key: impl Into<String>) {
         self.focus = StudioFocus::Detail {
             agent_key: agent_key.into(),
             scroll_offset: 0,
+            stick_to_bottom: true,
         };
     }
 
@@ -263,6 +293,17 @@ mod tests {
         assert_eq!(s.toggle_mode(), ViewMode::Studio);
         assert!(!s.is_active_for_width(STUDIO_MIN_WIDTH - 1));
         assert!(s.is_active_for_width(STUDIO_MIN_WIDTH));
+    }
+
+    #[test]
+    fn goal_tasks_toggle_resets_when_leaving_studio() {
+        let mut s = StudioState::default();
+        s.toggle_mode();
+        assert!(s.toggle_goal_tasks());
+        s.goal_tasks_scroll = 5;
+        assert_eq!(s.toggle_mode(), ViewMode::Stream);
+        assert!(!s.show_goal_tasks);
+        assert_eq!(s.goal_tasks_scroll, 0);
     }
 
     #[test]
