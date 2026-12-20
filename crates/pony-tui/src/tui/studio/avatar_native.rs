@@ -400,9 +400,10 @@ fn draw_native_hands(
     grid: &mut NativeGrid,
     pal: PixelPalette,
     state: AgentVisualState,
-    busy_phase: u8,
-    warn_alt: bool,
+    frame: u8,
 ) {
+    let busy_phase = frame % 4;
+    let warn_alt = frame % 2 == 1;
     match state {
         AgentVisualState::Busy => match busy_phase {
             1 => {
@@ -490,7 +491,7 @@ pub(crate) fn build_native_grid(
     draw_native_eyes(&mut grid, sprite, pal, state, busy_phase);
 
     // 4. 两侧小手微动效
-    draw_native_hands(&mut grid, pal, state, busy_phase, warn_alt);
+    draw_native_hands(&mut grid, pal, state, frame);
 
     // 5. 自动 1px 深色轮廓描边
     let mut out = apply_outline(&grid, outline_color_for(pal.dark));
