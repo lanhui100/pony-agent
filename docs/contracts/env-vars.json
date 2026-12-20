@@ -567,6 +567,14 @@
         "crates/pony-agent-core/tests/tools_stop_suite/permission_fail_closed_contract.rs"
       ]
     },
+    "PONY_LOCALE": {
+      "domain": "tui",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tui/src/tui/i18n.rs"
+      ]
+    },
     "PONY_MANIFEST_URL": {
       "domain": "install",
       "in_env_example": false,
@@ -925,6 +933,14 @@
       "file_count": 1,
       "sample_files": [
         "crates/pony-provider/src/config.rs"
+      ]
+    },
+    "PONY_TUI_AVATAR_PROTOCOL": {
+      "domain": "tui",
+      "in_env_example": false,
+      "file_count": 1,
+      "sample_files": [
+        "crates/pony-tui/src/tui/studio/avatar_native.rs"
       ]
     },
     "PONY_TUI_RUNTIME_LOG": {
