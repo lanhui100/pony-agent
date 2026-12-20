@@ -19,7 +19,8 @@ use crate::tui::scroll_motion::{
 use crate::tui::status_dwell::StatusTone;
 use crate::tui::studio::model::{
     AgentLivePhase, StudioAgentCard, StudioTaskProgress, TurnMessageItem, TurnMessageKind,
-    extract_turn_only_messages, matching_mention_targets, project_goal_tasks, project_lead_card,
+    extract_lead_turn_messages, extract_turn_only_messages, matching_mention_targets,
+    project_goal_tasks, project_lead_card,
     project_right_cards, project_task_progress,
 };
 use crate::tui::studio::state::StudioFocus;
@@ -49,6 +50,21 @@ fn fill_rect(f: &mut Frame<'_>, rect: Rect, color: Color) {
         return;
     }
     f.render_widget(Paragraph::new("").style(Style::default().bg(color)), rect);
+}
+
+/// 计算工坊双栏 6:4 横向布局（左主理 60% / 中间 3 列发丝线留白 / 右子智能体 40%）。
+pub(crate) fn studio_column_geometry(origin_x: u16, total_width: u16) -> (u16, u16, u16, u16) {
+    let usable_w = total_width.saturating_sub(3);
+    let max_left = usable_w.saturating_sub(22);
+    let left_w = u16::try_from((u32::from(usable_w) * 60) / 100)
+        .unwrap_or(max_left)
+        .min(max_left);
+    let divider_x = origin_x.saturating_add(left_w).saturating_add(1);
+    let right_x = divider_x.saturating_add(2);
+    let right_w = origin_x
+        .saturating_add(total_width)
+        .saturating_sub(right_x);
+    (left_w, divider_x, right_x, right_w)
 }
 
 /// 渲染工坊模式主体（位于统一 Header + Hairline 之下，包含左栏、垂直分隔线、右栏与统一 Footer）。
@@ -86,15 +102,8 @@ pub fn render_studio_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState
     }
     let body_h = footer_y.saturating_sub(body_y);
 
-    // 左栏 ~46%，中间 1 列极细垂直发丝线 + 左右各 1 列留白，右栏 ~54%。
-    let left_w =
-        u16::try_from(((u32::from(content.width) * 46) / 100).max(34)).unwrap_or(content.width);
-    let divider_x = content.x.saturating_add(left_w).saturating_add(1);
-    let right_x = divider_x.saturating_add(2);
-    let right_w = content
-        .x
-        .saturating_add(content.width)
-        .saturating_sub(right_x);
+    // 左栏 60% / 右栏 40%（6/4 比例，扣减中间 3 列发丝线留白，保证右栏至少 22 列可用）。
+    let (left_w, divider_x, right_x, right_w) = studio_column_geometry(content.x, content.width);
 
     let left_rect = Rect {
         x: content.x,
@@ -234,7 +243,7 @@ fn render_left_column(
             let effective = render_goal_tasks_panel(f, chat_rect, state);
             state.studio.goal_tasks_scroll = effective;
         } else {
-            let turns = extract_turn_only_messages(&state.messages);
+            let turns = extract_lead_turn_messages(&state.messages);
             let (max_scroll, effective) = render_turn_stream(
                 f,
                 chat_rect,
@@ -942,17 +951,54 @@ fn render_turn_stream(
         }
         match item.kind {
             TurnMessageKind::User => {
-                lines.push(Line::from(Span::styled("你", faint())));
+                let rail_style = Style::default().fg(theme::ACCENT);
                 let body_style = Style::default().fg(theme::INK);
+                let body_w = w.saturating_sub(2).max(8);
+                lines.push(Line::from(vec![
+                    Span::styled("┃ ", rail_style),
+                    Span::styled(
+                        "你",
+                        Style::default()
+                            .fg(theme::MUTED)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
                 for raw_line in item.content.lines() {
-                    let line = Line::from(Span::styled(raw_line.to_string(), body_style));
-                    lines.extend(wrap_line(&line, w));
+                    let wrapped = wrap_line(&Line::from(Span::styled(raw_line.to_string(), body_style)), body_w);
+                    for wl in wrapped {
+                        let mut spans = vec![Span::styled("┃ ", rail_style)];
+                        spans.extend(wl.spans);
+                        lines.push(Line::from(spans));
+                    }
                 }
             }
             TurnMessageKind::Agent => {
-                lines.push(Line::from(Span::styled(agent_label.to_string(), muted())));
+                lines.push(Line::from(vec![
+                    Span::styled("● ", Style::default().fg(theme::ACCENT)),
+                    Span::styled(
+                        agent_label.to_string(),
+                        Style::default()
+                            .fg(theme::INK)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
                 let msg = ChatMessage {
                     role: MessageRole::Assistant,
+                    content: item.content.clone(),
+                    timestamp_ms: 0,
+                };
+                let mut rendered = message_lines_for_with_flags(&msg, w, false, false);
+                while rendered.first().is_some_and(is_blank_canvas_line) {
+                    rendered.remove(0);
+                }
+                while rendered.last().is_some_and(is_blank_canvas_line) {
+                    rendered.pop();
+                }
+                lines.extend(rendered);
+            }
+            TurnMessageKind::SubagentReport => {
+                let msg = ChatMessage {
+                    role: MessageRole::System,
                     content: item.content.clone(),
                     timestamp_ms: 0,
                 };
@@ -1508,14 +1554,14 @@ mod tests {
         assert!(live.apply_background_event(&crate::tui::UiEvent::TurnStarted));
         assert!(
             live.apply_background_event(&crate::tui::UiEvent::StreamToolCall(
-                "读取 · 检查工具路由配置与卡片摘要投影实现".into()
+                "读取 · 检查工具路由配置与卡片摘要投影实现以及超宽边界截断回归校验".into()
             ))
         );
         state.session_live_views.insert("sess-fe".into(), live);
 
         let screen = render_to_string(&mut state, 120, 32);
         assert!(
-            screen.contains("检查工具路由配…") || screen.contains("检查工具路由配置…"),
+            screen.contains("检查工具路由") && screen.contains('…'),
             "窄卡超宽描述应以省略号收尾，实际屏幕:\n{screen}"
         );
         assert!(
@@ -1583,5 +1629,47 @@ mod tests {
             .iter()
             .find(|r| r.contains(crate::tui::GLYPH_FAIL) && r.contains("上游连接中断"));
         assert!(err_detail.is_some(), "异常卡片第二行应以错误图标展示错误信息:\n{rendered}");
+    }
+
+    #[test]
+    fn studio_uses_six_to_four_split_and_renders_subagent_report_notices_in_lead_stream() {
+        let (left_w, _, _, right_w) = super::studio_column_geometry(0, 140);
+        assert_eq!(left_w, 82, "140 列下左栏应占约 60% (usable 137 * 60% = 82)");
+        assert_eq!(right_w, 55, "140 列下右栏应占约 40% (137 - 82 = 55)");
+        assert!(left_w > right_w, "主理左栏宽度必须大于子智能体右栏");
+
+        let mut state = TuiState::default();
+        state.studio.mode = ViewMode::Studio;
+        state.messages = vec![
+            ChatMessage {
+                role: MessageRole::User,
+                content: "请安排前后端并行联调".into(),
+                timestamp_ms: 1,
+            },
+            ChatMessage {
+                role: MessageRole::System,
+                content: "✓ 「前端」已完成页面重构，结果已汇报主理".into(),
+                timestamp_ms: 2,
+            },
+            ChatMessage {
+                role: MessageRole::Assistant,
+                content: "已收到前端汇报，继续收尾。".into(),
+                timestamp_ms: 3,
+            },
+        ];
+
+        let rendered = render_to_string(&mut state, 160, 28);
+        assert_eq!(
+            state.studio.last_grid_cols, 2,
+            "160 列宽终端下工坊放宽至 168 列上限后右栏应恢复双列网格"
+        );
+        assert!(
+            rendered.contains("「前端」已完成页面重构"),
+            "主理消息流中应展示子智能体汇报提示:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("┃ ") && rendered.contains("● 主理"),
+            "主理消息流应采用清晰的对话层级标识:\n{rendered}"
+        );
     }
 }

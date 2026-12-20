@@ -209,7 +209,7 @@ pub(crate) fn message_lines_and_meta_with_ctx(
 /// 系统消息正文已自带行首状态图标（如子智能体/队友结算条目）时，直接提取该图标作为轨道前缀
 /// 并以图标语义权威决定正文颜色（避免全文关键词猜测把「排查失败原因」的完成条目误染红、或把超时条目降成灰）；
 /// 兼容旧格式 `"⏳ "` 并归一化为单宽纯文本 `GLYPH_PAUSED`（`‖`），保证严格契合 2 列轨道对齐。
-fn split_leading_system_status_glyph(content: &str) -> Option<(&'static str, Style, Style, &str)> {
+pub(crate) fn split_leading_system_status_glyph(content: &str) -> Option<(&'static str, Style, Style, &str)> {
     if let Some(rest) = content
         .strip_prefix("✓\u{fe0e} ")
         .or_else(|| content.strip_prefix("✓ "))

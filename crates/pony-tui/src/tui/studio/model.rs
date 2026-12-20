@@ -121,6 +121,8 @@ pub struct StudioAgentCard {
 pub enum TurnMessageKind {
     User,
     Agent,
+    /// 子智能体/搭档完成、失败或待确认后向主理汇报的系统提示条目。
+    SubagentReport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -737,9 +739,39 @@ pub fn project_right_cards(state: &TuiState, now_ms: u64) -> Vec<StudioAgentCard
     cards
 }
 
-/// 提取纯轮次消息（仅保留用户任务起点与智能体轮次回复，彻底过滤工具调用与思考过程）。
+/// 判定一条 `MessageRole::System` 是否为子智能体/搭档汇报提示条目（复用消息流统一图标契约）。
+#[must_use]
+pub fn is_subagent_report_notice(content: &str) -> bool {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    crate::tui::render::messages::split_leading_system_status_glyph(trimmed).is_some()
+        || pony_agent_core::agent::orchestration::is_settlement_notification_text(trimmed)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnFilterMode {
+    TurnOnly,
+    LeadWithReports,
+}
+
+/// 提取纯轮次消息（仅保留用户任务起点与智能体轮次回复，彻底过滤工具调用、思考过程与系统消息）。
 #[must_use]
 pub fn extract_turn_only_messages(messages: &[ChatMessage]) -> Vec<TurnMessageItem> {
+    extract_messages_with_mode(messages, TurnFilterMode::TurnOnly)
+}
+
+/// 提取主理左栏对话消息（保留用户、主理回复与子智能体/搭档汇报提示，过滤工具调用、思考与普通系统提示）。
+#[must_use]
+pub fn extract_lead_turn_messages(messages: &[ChatMessage]) -> Vec<TurnMessageItem> {
+    extract_messages_with_mode(messages, TurnFilterMode::LeadWithReports)
+}
+
+fn extract_messages_with_mode(
+    messages: &[ChatMessage],
+    mode: TurnFilterMode,
+) -> Vec<TurnMessageItem> {
     messages
         .iter()
         .filter_map(|m| {
@@ -756,6 +788,12 @@ pub fn extract_turn_only_messages(messages: &[ChatMessage]) -> Vec<TurnMessageIt
                     kind: TurnMessageKind::Agent,
                     content: trimmed.to_string(),
                 }),
+                MessageRole::System if mode == TurnFilterMode::LeadWithReports && is_subagent_report_notice(trimmed) => {
+                    Some(TurnMessageItem {
+                        kind: TurnMessageKind::SubagentReport,
+                        content: trimmed.to_string(),
+                    })
+                }
                 MessageRole::ToolCall
                 | MessageRole::ToolResult
                 | MessageRole::Thinking
@@ -1101,6 +1139,40 @@ mod tests {
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].kind, TurnMessageKind::User);
         assert_eq!(turns[1].kind, TurnMessageKind::Agent);
+
+        let with_reports = vec![
+            ChatMessage {
+                role: MessageRole::User,
+                content: "并行检查前后端".into(),
+                timestamp_ms: 1,
+            },
+            ChatMessage {
+                role: MessageRole::System,
+                content: "✓ 「前端」已完成，结果已交给主会话".into(),
+                timestamp_ms: 2,
+            },
+            ChatMessage {
+                role: MessageRole::System,
+                content: "✘ 「测试」执行失败：用例超时".into(),
+                timestamp_ms: 3,
+            },
+            ChatMessage {
+                role: MessageRole::System,
+                content: "普通系统提示".into(),
+                timestamp_ms: 4,
+            },
+            ChatMessage {
+                role: MessageRole::Assistant,
+                content: "已汇总各方结果。".into(),
+                timestamp_ms: 5,
+            },
+        ];
+        let lead_turns = extract_lead_turn_messages(&with_reports);
+        assert_eq!(lead_turns.len(), 4);
+        assert_eq!(lead_turns[0].kind, TurnMessageKind::User);
+        assert_eq!(lead_turns[1].kind, TurnMessageKind::SubagentReport);
+        assert_eq!(lead_turns[2].kind, TurnMessageKind::SubagentReport);
+        assert_eq!(lead_turns[3].kind, TurnMessageKind::Agent);
     }
 
     fn roster_entry(target: &str, status: &str) -> AgentRosterEntry {
