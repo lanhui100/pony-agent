@@ -1495,7 +1495,7 @@ impl SqliteSessionBackend {
                         return CommitOutcome::Failed;
                     }
                 };
-                let conn = slot.as_ref().expect("connection initialized");
+                let Some(conn) = slot.as_ref() else { return CommitOutcome::Failed; };
                 let _ = conn.busy_timeout(std::time::Duration::from_millis(LOCK_WAIT_BUDGET_MS));
                 self.commit_store_once(conn, store)
             };

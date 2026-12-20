@@ -276,6 +276,12 @@ impl AgentRuntime {
                     tool_call,
                     &tool_result,
                 );
+                annotate_repeat_tool_soft_reminder(
+                    &same_signatures,
+                    tool_call,
+                    &mut tool_result,
+                    max_same_signature_occurrences_per_turn(),
+                );
                 executed_results.push(tool_result.clone());
                 executed_calls.push(tool_call.clone());
                 // 批终止符：交互类工具（Ask / Permission…）执行完即停批，后续调用不执行。

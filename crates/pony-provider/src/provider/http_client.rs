@@ -456,7 +456,11 @@ where
                         } else if let Some(event_name) = trimmed.strip_prefix("event:") {
                             current_event = event_name.trim().to_string();
                         } else if let Some(data_str) = trimmed.strip_prefix("data:") {
-                            current_data = data_str.trim().to_string();
+                            let piece = data_str.trim();
+                            if !current_data.is_empty() {
+                                current_data.push('\n');
+                            }
+                            current_data.push_str(piece);
                         }
 
                         line_buf.clear();
@@ -484,6 +488,22 @@ where
             }
             Ok(None) => break,
         }
+    }
+
+    // Flush any trailing line without a final newline before dispatching the remaining event
+    if !line_buf.is_empty() {
+        let line_str = String::from_utf8_lossy(&line_buf);
+        let trimmed = line_str.trim();
+        if let Some(event_name) = trimmed.strip_prefix("event:") {
+            current_event = event_name.trim().to_string();
+        } else if let Some(data_str) = trimmed.strip_prefix("data:") {
+            let piece = data_str.trim();
+            if !current_data.is_empty() {
+                current_data.push('\n');
+            }
+            current_data.push_str(piece);
+        }
+        line_buf.clear();
     }
 
     // Process any remaining event at end of stream

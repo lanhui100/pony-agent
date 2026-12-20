@@ -566,13 +566,16 @@ impl GovernedPolicyEvaluator {
                         });
                     }
                     crate::app_settings::RuleAction::Ask => {
-                        matched_rule_ask = Some(rule.reason.clone());
+                        if matched_rule_ask.is_none() {
+                            matched_rule_ask = Some(rule.reason.clone());
+                        }
                     }
                     crate::app_settings::RuleAction::Allow => {
-                        matched_rule_allow = Some(rule.reason.clone());
+                        if matched_rule_allow.is_none() {
+                            matched_rule_allow = Some(rule.reason.clone());
+                        }
                     }
                 }
-                break;
             }
         }
         Ok((matched_rule_ask, matched_rule_allow))
@@ -2252,5 +2255,51 @@ mod tests {
                 result.output
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod wave2_tool_rule_precedence_tests {
+    use super::*;
+    use crate::app_settings::{RuleAction, ToolRule, ToolRuleMatcher};
+
+    #[test]
+    fn wave2_tool_rules_enforce_deny_over_allow_regardless_of_order() {
+        let engine = GovernedPolicyEvaluator::new(vec![
+            ToolRule {
+                matcher: ToolRuleMatcher::Exact("Run".to_string()),
+                action: RuleAction::Allow,
+                reason: Some("allow run".to_string()),
+            },
+            ToolRule {
+                matcher: ToolRuleMatcher::Exact("Run".to_string()),
+                action: RuleAction::Deny,
+                reason: Some("deny run".to_string()),
+            },
+        ]);
+        let result = engine.match_tool_rules("Run", "run", "core.run");
+        assert!(result.is_err(), "Deny rule after Allow rule must still win");
+        let decision = result.unwrap_err();
+        assert_eq!(decision.verdict, PermissionVerdict::Deny);
+        assert_eq!(decision.reason.as_deref(), Some("deny run"));
+    }
+
+    #[test]
+    fn wave2_tool_rules_enforce_ask_over_allow_regardless_of_order() {
+        let engine = GovernedPolicyEvaluator::new(vec![
+            ToolRule {
+                matcher: ToolRuleMatcher::Exact("Run".to_string()),
+                action: RuleAction::Allow,
+                reason: Some("allow run".to_string()),
+            },
+            ToolRule {
+                matcher: ToolRuleMatcher::Exact("Run".to_string()),
+                action: RuleAction::Ask,
+                reason: Some("ask run".to_string()),
+            },
+        ]);
+        let (ask, allow) = engine.match_tool_rules("Run", "run", "core.run").expect("no deny");
+        assert_eq!(ask, Some(Some("ask run".to_string())));
+        assert_eq!(allow, Some(Some("allow run".to_string())));
     }
 }
