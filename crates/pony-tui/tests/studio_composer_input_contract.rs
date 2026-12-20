@@ -22,10 +22,10 @@
 //! `StudioState::is_active_for_size` 又要求宽度 ≥ `STUDIO_MIN_WIDTH`(100) 且高度 ≥ 12
 //! （`studio/state.rs:148`），否则回退为消息流渲染。本文件真实命中 `render_studio_composer`
 //! 的入口条件是 **120×32**（Studio 激活）；C2(b) 的窄宽软折行改为「120×32 + 长 CJK 文本
-//! 超出左栏输入区 `inner_w = 48`」触发，不依赖窄终端降级路径。
+//! 超出左栏输入区 `inner_w = 62`」触发，不依赖窄终端降级路径。
 //!
 //! 几何口径（120×32，`TuiState::default()` + Studio + Normal）：
-//! - content.x = 3；左栏宽 = (114 * 46) / 100 = 52；输入框 `area.x = 3`、`inner_w = 48`。
+//! - content.x = 3；content.width = 114，usable_w = 111；左栏 6:4 占比宽 = (111 * 60) / 100 = 66；输入框 `area.x = 3`、`inner_w = 62`。
 //! - 前缀「 › 」占 3 列，输入正文起点 `body_x = 6`（由 buffer 中 `›` 单元格列 + 2 实测）。
 //! - 单行输入：`composer_y = 28`，正文首行（含前缀）y = 29；
 //!   4 行输入：`composer_y = 25`，可见正文行 y = 26..=29。
@@ -185,8 +185,8 @@ fn c2a_mixed_ascii_cjk_input_is_visible() {
 
 #[test]
 fn c2b_soft_wrap_keeps_all_characters() {
-    // Arrange: 80 个 CJK 字符 = 160 列；inner_w = 48 ⇒ 每行 24 字，共 4 个可视行（上限 4）。
-    let text = "你好世界".repeat(20);
+    // Arrange: 100 个 CJK 字符 = 200 列；inner_w = 62 ⇒ 每行 31 字，共 4 个可视行（31+31+31+7，上限 4）。
+    let text = "你好世界".repeat(25);
     let mut state = studio_state(&text);
 
     // Act
@@ -201,8 +201,8 @@ fn c2b_soft_wrap_keeps_all_characters() {
         output.screen
     );
     assert!(
-        lines.iter().all(|line| str_width(line) <= 48),
-        "C2(b)：可视正文行宽不得超过输入区 inner_w=48，实际={:?}",
+        lines.iter().all(|line| str_width(line) <= 62),
+        "C2(b)：可视正文行宽不得超过输入区 inner_w=62，实际={:?}",
         lines.iter().map(|l| str_width(l)).collect::<Vec<_>>()
     );
     let rebuilt = lines.concat();
@@ -211,8 +211,8 @@ fn c2b_soft_wrap_keeps_all_characters() {
         "C2(b)：按行序拼接各可视行正文必须逐字符等于原始输入（不得丢字/乱序），实际 {rebuilt:?}\n{}",
         output.screen
     );
-    // 末行剩余 8 字 = 16 列；光标在末尾应落在第 4 个可视行（offset 3）、列偏移 16。
-    assert_cursor_at(&output, 3, 16, "C2(b) 软折行末尾光标");
+    // 末行剩余 7 字 = 14 列；光标在末尾应落在第 4 个可视行（offset 3）、列偏移 14。
+    assert_cursor_at(&output, 3, 14, "C2(b) 软折行末尾光标");
 }
 
 // ── C3 ────────────────────────────────────────────────────────────────────────
@@ -262,13 +262,13 @@ fn c3b_cursor_at_end_counts_cjk_width() {
 
 #[test]
 fn c3c_cursor_on_wrapped_second_line() {
-    // Arrange: 24 个 CJK 占满首行 48 列，续行为 "ab你好"（6 列）；
-    // 光标停在续行 "ab" 之后（char 下标 26）。
-    let text = format!("{}ab你好", "你".repeat(24));
+    // Arrange: 31 个 CJK 占满首行 62 列，续行为 "ab你好"（6 列）；
+    // 光标停在续行 "ab" 之后（char 下标 33）。
+    let text = format!("{}ab你好", "你".repeat(31));
     let mut state = studio_state(&text);
     state.move_cursor_left();
     state.move_cursor_left();
-    assert_eq!(state.input_cursor, 26, "夹具：光标须停在续行 ab|你好");
+    assert_eq!(state.input_cursor, 33, "夹具：光标须停在续行 ab|你好");
 
     // Act
     let output = render_studio(&mut state);
@@ -279,8 +279,8 @@ fn c3c_cursor_on_wrapped_second_line() {
     let line1 = body_line(&output, 1);
     assert_eq!(
         line0,
-        "你".repeat(24),
-        "C3(c)：首行应为 24 个 CJK 字符\n{}",
+        "你".repeat(31),
+        "C3(c)：首行应为 31 个 CJK 字符\n{}",
         output.screen
     );
     assert_eq!(
