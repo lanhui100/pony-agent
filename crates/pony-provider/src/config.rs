@@ -1297,7 +1297,8 @@ fn build_view_from_storage(
             .providers
             .into_iter()
             .map(|provider| {
-                let api_key_value = provider.api_key_value.clone();
+                // S-P2-2：禁止明文 API Key 跨 IPC 回传 WebView；仅通过 api_key_present 表达配置状态。
+                let api_key_value = String::new();
                 let api_key_present = resolve_provider_api_key(&provider, secret_store).is_some();
 
                 ProviderConfigView {
@@ -1345,11 +1346,28 @@ fn sync_registry_secrets(
 ) -> Result<(), String> {
     for provider in &next.providers {
         let value = provider.api_key_value.trim();
-        if value.is_empty() {
+        if !value.is_empty() {
+            secret_store.set(&provider.secret_ref, value)?;
             continue;
         }
-
-        secret_store.set(&provider.secret_ref, value)?;
+        // S-P2-2 迁移兜底：若视图因脱敏回传空串，但旧盘仍存有未迁移的明文 api_key_value 且
+        // secret_store 尚无记录，则在落盘清空明文前顺手迁入 secret_store，防止静默丢失。
+        if let Some(prev_value) = previous
+            .providers
+            .iter()
+            .find(|item| item.secret_ref == provider.secret_ref)
+            .map(|item| item.api_key_value.trim())
+            .filter(|v| !v.is_empty())
+        {
+            let already_stored = secret_store
+                .get(&provider.secret_ref)
+                .ok()
+                .flatten()
+                .is_some_and(|v| !v.trim().is_empty());
+            if !already_stored {
+                secret_store.set(&provider.secret_ref, prev_value)?;
+            }
+        }
     }
 
     for provider in &previous.providers {
@@ -2879,5 +2897,51 @@ mod tests {
         );
         assert!(custom_caps.supports_reasoning);
         assert!(custom_caps.supports_image_input);
+    }
+}
+
+#[cfg(test)]
+mod wave3_provider_ipc_redaction_tests {
+    use super::*;
+
+    struct EmptySecretStore;
+    impl SecretStore for EmptySecretStore {
+        fn get(&self, _key: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn set(&self, _key: &str, _value: &str) -> Result<(), String> { Ok(()) }
+        fn delete(&self, _key: &str) -> Result<(), String> { Ok(()) }
+    }
+
+    #[test]
+    fn wave3_view_never_leaks_plaintext_api_key_value() {
+        let storage = serde_json::from_str::<ProviderRegistryStorage>(
+            r#"
+            {
+              "providers": [
+                {
+                  "id": "prov_secret_test",
+                  "name": "Secret Test",
+                  "protocol": "openai",
+                  "base_url": "https://api.example.com/v1",
+                  "api_key_env_var": "",
+                  "api_key_value": "sk-live-super-secret-token-12345",
+                  "models": []
+                }
+              ],
+              "selected_provider_id": "prov_secret_test"
+            }
+            "#,
+        )
+        .expect("storage should deserialize");
+        let view = build_view_from_storage(storage, &EmptySecretStore);
+        let prov = view
+            .providers
+            .iter()
+            .find(|p| p.id == "prov_secret_test")
+            .expect("provider present");
+        assert!(prov.api_key_present, "api_key_present must still be true");
+        assert!(
+            prov.api_key_value.is_empty(),
+            "plaintext api_key_value must never cross IPC view"
+        );
     }
 }

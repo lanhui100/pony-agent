@@ -87,6 +87,12 @@ pub const SPAWN_REAP_GRACE: Duration = Duration::from_millis(500);
 /// stderr 环形缓冲保留行数（对齐 `plugin_host::transport`）。
 pub const STDERR_TAIL_LINES: usize = 32;
 
+/// S-P2-4：stdout JSON-RPC 单行字节上限（4 MiB），防止恶意/失控子进程无换行流式写导致 OOM。
+pub const MAX_ACP_STDOUT_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+/// S-P2-4：stderr 诊断单行字节上限（64 KiB），超长行截断并丢弃同行余量。
+pub const MAX_ACP_STDERR_LINE_BYTES: usize = 64 * 1024;
+
 /// 迟到响应的有界暂存上限（与 `plugin_host::transport` 的 `pending` 同口径：32 条）。
 const LATE_RESPONSE_CAPACITY: usize = 32;
 
@@ -444,9 +450,17 @@ impl AcpTransport {
             .spawn({
                 let tail = Arc::clone(&stderr_tail);
                 move || {
-                    let reader = BufReader::new(stderr);
-                    for line in reader.lines().map_while(Result::ok) {
-                        push_bounded(&tail, line);
+                    let mut reader = BufReader::new(stderr);
+                    let mut line = String::new();
+                    loop {
+                        match read_bounded_line(&mut reader, MAX_ACP_STDERR_LINE_BYTES, true, &mut line) {
+                            Ok(BoundedLineStatus::Eof) | Err(_) => break,
+                            Ok(BoundedLineStatus::Line) => push_bounded(&tail, line.clone()),
+                            Ok(BoundedLineStatus::ExceededLimit) => {
+                                line.push_str("…[truncated]");
+                                push_bounded(&tail, line.clone());
+                            }
+                        }
                     }
                 }
             });
@@ -919,12 +933,18 @@ fn read_loop(
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
+        match read_bounded_line(&mut reader, MAX_ACP_STDOUT_LINE_BYTES, false, &mut line) {
             // EOF：agent 自行退出/崩溃（挂起的请求由 `request` 以管道断开报错）。
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => break,
+            Ok(BoundedLineStatus::Eof) | Err(_) => break,
+            Ok(BoundedLineStatus::Line) => {}
+            Ok(BoundedLineStatus::ExceededLimit) => {
+                let err = AcpTransportError::Protocol(format!(
+                    "stdout 单行超过上限 {MAX_ACP_STDOUT_LINE_BYTES} 字节，传输层 fail-closed。"
+                ));
+                push_bounded(&stderr_tail, err.to_string());
+                record_fatal(&fatal, err);
+                break;
+            }
         }
 
         let trimmed = line.trim();
@@ -1287,5 +1307,99 @@ mod tests {
         transport.close();
         // Drop 会再调一次 close()：走到这里不 panic 即满足幂等契约。
         drop(transport);
+    }
+}
+
+/// S-P2-4：有界单行读取状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoundedLineStatus {
+    Eof,
+    Line,
+    ExceededLimit,
+}
+
+/// 以 `max_bytes` 为硬上限读取一行（含 `\n` 截断与丢弃同行余量），避免无换行超长输入导致 OOM。
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+    drain_rest: bool,
+    out: &mut String,
+) -> std::io::Result<BoundedLineStatus> {
+    out.clear();
+    let mut raw = Vec::new();
+    let cap = max_bytes.saturating_add(1) as u64;
+    let n = std::io::Read::take(&mut *reader, cap).read_until(b'\n', &mut raw)?;
+    if n == 0 {
+        return Ok(BoundedLineStatus::Eof);
+    }
+    if raw.len() > max_bytes && !raw.ends_with(b"\n") {
+        if drain_rest {
+            // 仅在 stderr 诊断路径丢弃同行余量直至换行或 EOF；stdout 传 false 立即 fail-closed。
+            loop {
+                let buf = match reader.fill_buf() {
+                    Ok(buf) => buf,
+                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                };
+                if buf.is_empty() {
+                    break;
+                }
+                if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                    reader.consume(pos + 1);
+                    break;
+                }
+                let len = buf.len();
+                reader.consume(len);
+            }
+        }
+        raw.truncate(max_bytes);
+        *out = String::from_utf8_lossy(&raw)
+            .trim_end_matches(&['\r', '\n'][..])
+            .to_string();
+        return Ok(BoundedLineStatus::ExceededLimit);
+    }
+    if raw.len() > max_bytes {
+        raw.truncate(max_bytes);
+        *out = String::from_utf8_lossy(&raw)
+            .trim_end_matches(&['\r', '\n'][..])
+            .to_string();
+        return Ok(BoundedLineStatus::ExceededLimit);
+    }
+    *out = String::from_utf8_lossy(&raw)
+        .trim_end_matches(&['\r', '\n'][..])
+        .to_string();
+    Ok(BoundedLineStatus::Line)
+}
+
+#[cfg(test)]
+mod wave3_bounded_line_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_bounded_line_reads_normal_lines_and_eof() {
+        let mut reader = BufReader::new(Cursor::new(b"hello\nworld".as_slice()));
+        let mut line = String::new();
+        assert_eq!(read_bounded_line(&mut reader, 16, true, &mut line).unwrap(), BoundedLineStatus::Line);
+        assert_eq!(line, "hello");
+        assert_eq!(read_bounded_line(&mut reader, 16, true, &mut line).unwrap(), BoundedLineStatus::Line);
+        assert_eq!(line, "world");
+        assert_eq!(read_bounded_line(&mut reader, 16, true, &mut line).unwrap(), BoundedLineStatus::Eof);
+    }
+
+    #[test]
+    fn read_bounded_line_caps_oversized_line_and_drains_to_next_newline() {
+        let mut payload = vec![b'a'; 100];
+        payload.push(b'\n');
+        payload.extend_from_slice(b"next\n");
+        let mut reader = BufReader::new(Cursor::new(payload));
+        let mut line = String::new();
+        assert_eq!(
+            read_bounded_line(&mut reader, 16, true, &mut line).unwrap(),
+            BoundedLineStatus::ExceededLimit
+        );
+        assert_eq!(line.len(), 16);
+        assert_eq!(read_bounded_line(&mut reader, 16, true, &mut line).unwrap(), BoundedLineStatus::Line);
+        assert_eq!(line, "next");
     }
 }
