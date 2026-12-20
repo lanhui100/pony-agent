@@ -35,6 +35,8 @@ struct TeamState {
     /// `Inactive`，两者混用会让驱动循环把「本轮刚结束」误判成「被中断」而提前退出，导致 turn
     /// 在途期间到达的消息滞留（C10-A2 缺陷）。故用独立的一次性标记。
     interrupted: Mutex<Option<HashSet<String>>>,
+    /// 每个在飞 teammate turn 的真取消令牌（`interrupt_agent` 触发时立刻取消，不再等到 turn 自然结束）。
+    teammate_cancel_tokens: Mutex<Option<HashMap<String, std::sync::Arc<pony_protocol::budget::CancellationToken>>>>,
     tasks: Mutex<Option<HashMap<String, TeamTaskItem>>>,
     teammates: Mutex<Option<HashMap<String, TeammateMember>>>,
     /// 每个 Teammate 对应的优先级双端信箱（双端队列支持普通排队 `push_back` 与插队
@@ -85,6 +87,7 @@ impl TeamState {
         Self {
             driving: Mutex::new(None),
             interrupted: Mutex::new(None),
+            teammate_cancel_tokens: Mutex::new(None),
             tasks: Mutex::new(None),
             teammates: Mutex::new(None),
             inboxes: Mutex::new(None),
@@ -110,6 +113,12 @@ impl TeamState {
 
     fn interrupted(&self) -> MutexGuard<'_, Option<HashSet<String>>> {
         recover(&self.interrupted)
+    }
+
+    fn teammate_cancel_tokens(
+        &self,
+    ) -> MutexGuard<'_, Option<HashMap<String, std::sync::Arc<pony_protocol::budget::CancellationToken>>>> {
+        recover(&self.teammate_cancel_tokens)
     }
 
     fn tasks(&self) -> MutexGuard<'_, Option<HashMap<String, TeamTaskItem>>> {
@@ -519,12 +528,62 @@ fn begin_driving(target: &str) -> Option<DrivingGuard> {
     })
 }
 
-/// 标记某队友被中断（由 `interrupt_agent` 调用）。
+/// 标记某队友被中断（由 `interrupt_agent` 调用），并立即触发该队友在飞 turn 的取消令牌。
+/// 固定锁序：`interrupted` → `teammate_cancel_tokens`，消除与 `TeammateCancelGuard::register` 的 TOCTOU 竞态，
+/// 并在释放全部锁后再调用 `token.cancel()`。
 fn mark_interrupted(target: &str) {
-    TEAM_STATE
-        .interrupted()
-        .get_or_insert_with(std::collections::HashSet::new)
-        .insert(target.to_string());
+    let active_token = {
+        let mut interrupted = TEAM_STATE.interrupted();
+        interrupted
+            .get_or_insert_with(std::collections::HashSet::new)
+            .insert(target.to_string());
+        let tokens = TEAM_STATE.teammate_cancel_tokens();
+        tokens.as_ref().and_then(|map| map.get(target).cloned())
+    };
+    if let Some(token) = active_token {
+        token.cancel();
+    }
+}
+
+struct TeammateCancelGuard {
+    target: String,
+    token: std::sync::Arc<pony_protocol::budget::CancellationToken>,
+}
+
+impl TeammateCancelGuard {
+    fn register(target: &str) -> Self {
+        let token = std::sync::Arc::new(pony_protocol::budget::CancellationToken::new());
+        let already_interrupted = {
+            let interrupted = TEAM_STATE.interrupted();
+            let mut tokens = TEAM_STATE.teammate_cancel_tokens();
+            tokens
+                .get_or_insert_with(HashMap::new)
+                .insert(target.to_string(), token.clone());
+            interrupted
+                .as_ref()
+                .is_some_and(|set| set.contains(target))
+        };
+        if already_interrupted {
+            token.cancel();
+        }
+        Self {
+            target: target.to_string(),
+            token,
+        }
+    }
+}
+
+impl Drop for TeammateCancelGuard {
+    fn drop(&mut self) {
+        if let Some(map) = TEAM_STATE.teammate_cancel_tokens().as_mut() {
+            if map
+                .get(&self.target)
+                .is_some_and(|existing| std::sync::Arc::ptr_eq(existing, &self.token))
+            {
+                map.remove(&self.target);
+            }
+        }
+    }
 }
 
 /// 消费中断标记：返回 `true` 表示该 target 已被中断且标记 hereby 清除。
@@ -2811,6 +2870,7 @@ pub fn drive_teammate_turn_in(
                 (None, None) => None,
             };
             let denied_tools = default_subagent_denied_tools();
+            let cancel_guard = TeammateCancelGuard::register(target);
             let request = crate::agent::subagent_runtime::SubagentRunRequest {
                 prompt: &combined_prompt,
                 timeout_ms: DEFAULT_SUBAGENT_TURN_TIMEOUT_MS,
@@ -2830,7 +2890,7 @@ pub fn drive_teammate_turn_in(
                 denied_tools: Some(denied_tools.as_slice()),
                 max_tool_followups: None,
                 max_tokens: None,
-                cancellation: None,
+                cancellation: Some(&cancel_guard.token),
                 // P2-5：队友可声明独立 worktree；跨轮 session_id 固定 ⇒ 必须复用而非新建。
                 use_worktree: teammate_use_worktree(target),
                 worktree_reuse: true,
@@ -2847,6 +2907,10 @@ pub fn drive_teammate_turn_in(
                     outcome.final_text
                 }
                 Err(err) => {
+                    if cancel_guard.token.is_cancelled() || take_interrupted(target) {
+                        set_teammate_status(target, TeammateStatus::Interrupted);
+                        return Ok(None);
+                    }
                     // Wave-61 C10.2 失败补偿：仅可重试/未执行失败放回队首；后置校验或确定性策略拒绝禁止重放。
                     let requeued = should_requeue_on_drive_error(&err);
                     if requeued {
@@ -2975,3 +3039,20 @@ use tasks::{
 mod tests;
 
 mod write_scope;
+
+#[cfg(test)]
+mod wave1_teammate_cancel_tests {
+    use super::*;
+
+    #[test]
+    fn mark_interrupted_cancels_registered_teammate_token() {
+        let target = "wave1-cancel-test-worker";
+        let _ = take_interrupted(target);
+        let guard = TeammateCancelGuard::register(target);
+        assert!(!guard.token.is_cancelled());
+        mark_interrupted(target);
+        assert!(guard.token.is_cancelled());
+        drop(guard);
+        let _ = take_interrupted(target);
+    }
+}

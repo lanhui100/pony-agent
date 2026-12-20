@@ -179,43 +179,75 @@ fn sidecar_loaded() -> &'static Mutex<bool> {
     LOADED.get_or_init(|| Mutex::new(false))
 }
 
-/// 首次访问时把 sidecar 读进进程内注册表；解析失败降级为空（不得 panic）。
+fn lock_loaded() -> std::sync::MutexGuard<'static, bool> {
+    sidecar_loaded()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn lock_store() -> std::sync::MutexGuard<'static, BTreeMap<String, PlanModeState>> {
+    store()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// 首次访问时把 sidecar 读进进程内注册表；仅在明确 NotFound 或解析成功后置位 loaded，
+/// 避免瞬时 IO/解析失败导致整个进程生命周期内永久 fail-open。
 fn ensure_loaded() {
-    let mut loaded = sidecar_loaded().lock().expect("plan mode loader poisoned");
+    let mut loaded = lock_loaded();
     if *loaded {
         return;
     }
-    *loaded = true;
     let path = plan_mode_store_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return;
-    };
-    let Ok(parsed) = serde_json::from_str::<BTreeMap<String, PlanModeState>>(&text) else {
-        return;
-    };
-    let mut map = store().lock().expect("plan mode store poisoned");
-    map.extend(parsed);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<BTreeMap<String, PlanModeState>>(&text) {
+            Ok(parsed) => {
+                let mut map = lock_store();
+                map.extend(parsed);
+                *loaded = true;
+            }
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "plan mode sidecar JSON parse failed; will retry on next access");
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            *loaded = true;
+        }
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "plan mode sidecar read failed; will retry on next access");
+        }
+    }
 }
 
 /// 原子写：`*.tmp` + rename（沿用 goal sidecar 的写入纪律）。
 fn persist(map: &BTreeMap<String, PlanModeState>) {
     let path = plan_mode_store_path();
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            tracing::warn!(path = %parent.display(), error = %err, "plan mode persist create_dir_all failed");
+            return;
+        }
     }
-    let Ok(body) = serde_json::to_string_pretty(map) else {
-        return;
+    let body = match serde_json::to_string_pretty(map) {
+        Ok(body) => body,
+        Err(err) => {
+            tracing::warn!(error = %err, "plan mode persist serialize failed");
+            return;
+        }
     };
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, body).is_err() {
+    if let Err(err) = std::fs::write(&tmp, body) {
+        tracing::warn!(path = %tmp.display(), error = %err, "plan mode persist temp write failed");
         return;
     }
-    let _ = std::fs::rename(&tmp, &path);
+    if let Err(err) = std::fs::rename(&tmp, &path) {
+        tracing::warn!(from = %tmp.display(), to = %path.display(), error = %err, "plan mode persist rename failed");
+    }
 }
 
 fn mutate<F: FnOnce(&mut PlanModeState)>(session_id: &str, apply: F) -> PlanModeState {
     ensure_loaded();
-    let mut map = store().lock().expect("plan mode store poisoned");
+    let mut map = lock_store();
     let entry = map.entry(session_id.to_string()).or_default();
     apply(entry);
     entry.revision = entry.revision.saturating_add(1);
@@ -227,7 +259,7 @@ fn mutate<F: FnOnce(&mut PlanModeState)>(session_id: &str, apply: F) -> PlanMode
 /// 读取一条会话的 Plan 模式状态（未知会话返回缺省值，不写盘）。
 pub fn plan_mode_state(session_id: &str) -> PlanModeState {
     ensure_loaded();
-    let map = store().lock().expect("plan mode store poisoned");
+    let map = lock_store();
     map.get(session_id).cloned().unwrap_or_default()
 }
 
@@ -306,7 +338,7 @@ pub fn resolve_review_if_current(
     expected_revision: Option<u64>,
 ) -> bool {
     ensure_loaded();
-    let mut map = store().lock().expect("plan mode store poisoned");
+    let mut map = lock_store();
     let Some(entry) = map.get_mut(session_id) else {
         return false;
     };
@@ -333,7 +365,7 @@ pub fn resolve_review_if_current(
 /// 持久化失败时的状态补偿：将指定会话回滚至提交前快照。
 pub fn restore_state(session_id: &str, previous: PlanModeState) {
     ensure_loaded();
-    let mut map = store().lock().expect("plan mode store poisoned");
+    let mut map = lock_store();
     map.insert(session_id.to_string(), previous);
     persist(&map);
 }

@@ -33,7 +33,7 @@ const B012_MARKER_WAIT_BUDGET: Duration = Duration::from_secs(B012_JOB_LIFETIME_
 #[test]
 fn job_tools_enforce_session_ownership_b012() {
     let workspace = temp_workspace();
-    let router = ToolRouter::with_workspace_root(workspace.clone());
+    let router = ToolRouter::with_workspace_root(workspace.clone()).with_sandbox_backend(pony_tools::sandbox::HostApprovedUnsandboxedBackend::new());
     let owner_ctx = ToolExecutionContext {
         workspace_root: Some(workspace.clone()),
         session_id: Some("sess-A".to_string()),

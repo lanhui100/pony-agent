@@ -88,3 +88,24 @@ describe("telemetry reportError test environment suppression", () => {
     ).toBe(true);
   });
 });
+
+describe("wave1 telemetry credential & payload hardening", () => {
+  it("redacts bare key, credential commands, bytesB64, and oversized strings", async () => {
+    const { sanitizeIpcArgsForTelemetry } = await import("@/lib/tauri");
+    const cmdRedacted = sanitizeIpcArgsForTelemetry(
+      { service: "exa", key: "550e8400-e29b-41d4-a716-446655440000" },
+      "set_service_api_key",
+    ) as Record<string, unknown>;
+    expect(cmdRedacted).toEqual({ redactedCommandArgs: true });
+
+    const argRedacted = sanitizeIpcArgsForTelemetry({
+      service: "exa",
+      key: "550e8400-e29b-41d4-a716-446655440000",
+      bytesB64: "A".repeat(4096),
+      message: "M".repeat(600),
+    }) as Record<string, unknown>;
+    expect(argRedacted.key).toBe("[REDACTED]");
+    expect(argRedacted.bytesB64).toBe("[PRUNED_BINARY: 4096 chars]");
+    expect(String(argRedacted.message)).toContain("...[TRUNCATED:600 chars]");
+  });
+});

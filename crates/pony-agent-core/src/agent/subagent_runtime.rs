@@ -429,6 +429,54 @@ impl Drop for InflightGuard {
     }
 }
 
+
+static ORPHAN_SUBAGENT_WORKERS: std::sync::OnceLock<
+    std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
+> = std::sync::OnceLock::new();
+
+fn orphan_workers_registry() -> &'static std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> {
+    ORPHAN_SUBAGENT_WORKERS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn reap_finished_orphan_workers(list: &mut Vec<std::thread::JoinHandle<()>>) {
+    let mut still_running = Vec::with_capacity(list.len());
+    for handle in list.drain(..) {
+        if handle.is_finished() {
+            let _ = handle.join();
+        } else {
+            still_running.push(handle);
+        }
+    }
+    *list = still_running;
+}
+
+fn reap_or_track_worker(handle: std::thread::JoinHandle<()>, session_id: &str, reason: &str) {
+    if handle.is_finished() {
+        let _ = handle.join();
+        return;
+    }
+    let mut list = orphan_workers_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reap_finished_orphan_workers(&mut list);
+    list.push(handle);
+    tracing::warn!(
+        session_id = session_id,
+        reason = reason,
+        active_orphan_workers = list.len(),
+        "subagent worker did not exit within 500ms grace period; tracked in orphan reaper"
+    );
+}
+
+/// 当前仍在后台滞留、尚未回收的子代理 worker 线程数（供诊断与测试断言）。
+pub fn active_orphan_subagent_worker_count() -> usize {
+    let mut list = orphan_workers_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reap_finished_orphan_workers(&mut list);
+    list.len()
+}
+
 #[cfg(test)]
 static SUBAGENT_TEST_READERS: (std::sync::Mutex<(bool, usize)>, std::sync::Condvar) =
     (std::sync::Mutex::new((false, 0)), std::sync::Condvar::new());
@@ -1279,9 +1327,7 @@ impl HostTurnEngine {
                 );
                 ctx.turn_cancel.cancel();
                 let _ = ctx.rx.recv_timeout(Duration::from_millis(500));
-                if ctx.worker.is_finished() {
-                    let _ = ctx.worker.join();
-                }
+                reap_or_track_worker(ctx.worker, ctx.session_id, "cancelled");
                 self.finish_subagent_tracking(ctx.session_id, SubagentTrackingOutcome::Cancelled);
                 return Err("subagent_cancelled".to_string());
             }
@@ -1293,9 +1339,7 @@ impl HostTurnEngine {
                     );
                     ctx.turn_cancel.cancel();
                     let _ = ctx.rx.recv_timeout(Duration::from_millis(500));
-                    if ctx.worker.is_finished() {
-                        let _ = ctx.worker.join();
-                    }
+                    reap_or_track_worker(ctx.worker, ctx.session_id, "timeout");
                     self.finish_subagent_tracking(
                         ctx.session_id,
                         SubagentTrackingOutcome::Failed("subagent_timeout"),
