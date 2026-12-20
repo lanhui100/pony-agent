@@ -1,6 +1,6 @@
 {
   "wave": "tools-hooks-audit-fix",
-  "status": "in_progress",
+  "status": "completed",
   "task_tier": "C",
   "tier_basis": "跨 crate（pony-tools + pony-agent-core）+ 安全敏感（路径/环境边界、权限归约、进程终止）+ 命中 blast-keywords（lock/thread/Command::new/fs/unsafe）+ union diff 1138 行 > 100",
   "baseline_commit": "775bf918",
@@ -317,7 +317,7 @@
         "B1797781388894",
         "B1797781388964"
       ],
-      "status": "green_pending_review",
+      "status": "completed",
       "red_commit": "1222c852",
       "red_tag": "wave-1-hooks-audit-red",
       "contract_matrix": ".dev-team/contract-matrix-tools-hooks-fix.md",
@@ -343,7 +343,15 @@
       "blast_radius": {
         "union_diff_lines": 1138,
         "triggered": true,
-        "reviews": "pending"
+        "reviews": "L3-A (concurrency) FAIL -> 1 BLOCKING closed; L3-B (security) FAIL -> 2 BLOCKING closed; L3 recheck PASS"
+      },
+      "green_commit": "7c8e01aa",
+      "l3_commit": "d27cbcb1",
+      "green_tag": "wave-1-hooks-audit-green",
+      "l3_reviews": {
+        "concurrency": ".dev-team/review-concurrency.json",
+        "security": ".dev-team/review-security.json",
+        "recheck": ".dev-team/review-recheck.json"
       }
     }
   },
@@ -414,5 +422,6 @@
     "head": "601219acb22a5dcc00a61f84826272b78faa71fb",
     "tier": "C",
     "result": "[OK] 已成功加入复盘队列 (pending)"
-  }
+  },
+  "meta_retrospective": ".dev-team/meta-retrospective.md"
 }
