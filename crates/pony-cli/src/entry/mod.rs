@@ -872,6 +872,14 @@ fn run_single_turn(
     } else {
         facts.final_text
     };
+    let effective_harness_mode = args
+        .harness_mode
+        .or_else(|| pony_agent_core::agent::harness_mode::session_harness_mode(session_id))
+        .unwrap_or_else(|| {
+            pony_agent_core::agent::app_settings::AppSettingsStore::new()
+                .load_view()
+                .harness_mode
+        });
     let envelope = ResultEnvelope {
         schema: RESULT_ENVELOPE_SCHEMA.to_string(),
         session_id: facts
@@ -893,6 +901,7 @@ fn run_single_turn(
             .duration_ms
             .unwrap_or_else(|| started.elapsed().as_millis() as u64),
         failure_reason: facts.failure_reason.clone(),
+        harness_mode: Some(effective_harness_mode.as_str().to_string()),
     };
 
     TurnExecution {

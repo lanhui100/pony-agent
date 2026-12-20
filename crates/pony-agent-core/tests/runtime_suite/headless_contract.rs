@@ -121,6 +121,7 @@ fn envelope_with_reason(
         }],
         duration_ms: 1234,
         failure_reason: failure_reason.map(str::to_string),
+        harness_mode: None,
     }
 }
 
@@ -1017,4 +1018,24 @@ fn usage_summary_serializes_cache_hit_input_tokens_only_when_present() {
     let without_cache = envelope(TurnStatus::Completed, 0);
     let val_without = serde_json::to_value(&without_cache).expect("serialize without cache");
     assert!(val_without["usage"].get("cache_hit_input_tokens").is_none());
+}
+
+#[test]
+fn c3_result_envelope_harness_mode_optional_wire_compat() {
+    let mut env_none = envelope(TurnStatus::Completed, 0);
+    env_none.harness_mode = None;
+    let val_none = serde_json::to_value(&env_none).expect("serialize envelope without harness_mode");
+    assert!(
+        val_none.get("harness_mode").is_none(),
+        "harness_mode=None 应省略键以保持 wire 向后兼容：{val_none}"
+    );
+
+    let mut env_min = envelope(TurnStatus::Completed, 0);
+    env_min.harness_mode = Some("minimal".to_string());
+    let val_min = serde_json::to_value(&env_min).expect("serialize envelope with harness_mode");
+    assert_eq!(
+        val_min.get("harness_mode").and_then(Value::as_str),
+        Some("minimal"),
+        "harness_mode=Some 应按字符串透传：{val_min}"
+    );
 }

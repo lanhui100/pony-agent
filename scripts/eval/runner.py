@@ -190,7 +190,14 @@ def _prepare_case_workspace(meta, default_workspace, tmpdir, idx):
 
 
 def _run_agent_case(
-    agent_bin, prompt, result_path, workspace, permission_mode, timeout_secs, force_otel=False
+    agent_bin,
+    prompt,
+    result_path,
+    workspace,
+    permission_mode,
+    timeout_secs,
+    force_otel=False,
+    harness_mode=None,
 ):
     """调用无头 pony（或兼容自定义 agent）并返回 ResultEnvelope 字典。"""
     argv = _resolve_agent_argv(agent_bin) + [
@@ -207,6 +214,8 @@ def _run_agent_case(
     ]
     if workspace:
         argv.extend(["--workspace", workspace])
+    if harness_mode:
+        argv.extend(["--harness-mode", str(harness_mode)])
 
     child_env = dict(os.environ)
     if force_otel:
@@ -375,6 +384,7 @@ def _cmd_run(args):
     billable_tokens_total = 0
     max_billable_tokens = max(0, int(getattr(args, "max_billable_tokens", DEFAULT_MAX_BILLABLE_TOKENS) or 0))
     trials = max(1, int(getattr(args, "trials", 1) or 1))
+    cli_harness_mode = str(getattr(args, "harness_mode", None) or "").strip() or None
     budget_exceeded = False
     skipped_by_budget = 0
 
@@ -392,6 +402,9 @@ def _cmd_run(args):
             prompt = _extract_prompt(item)
             meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
             perm = str(meta.get("permission_mode") or args.permission_mode)
+            case_harness_mode = (
+                str(cli_harness_mode or meta.get("harness_mode") or "").strip() or None
+            )
             trial_records = []
             for trial_idx in range(1, trials + 1):
                 if trial_idx > 1 and max_billable_tokens > 0 and billable_tokens_total >= max_billable_tokens:
@@ -419,6 +432,10 @@ def _cmd_run(args):
                     perm,
                     args.timeout_secs,
                     force_otel=(not args.offline),
+                    harness_mode=case_harness_mode,
+                )
+                effective_harness_mode = (
+                    str(envelope.get("harness_mode") or case_harness_mode or "").strip() or None
                 )
                 session_id = str(envelope.get("session_id") or "")
                 trace_id = None
@@ -468,9 +485,14 @@ def _cmd_run(args):
                 bound = False
                 bind_error = None
                 if online_write and trace_id:
-                    bind_meta = json.dumps(
-                        {"runner": "scripts/eval/runner.py", "session_id": session_id, "trial": trial_idx}
-                    )
+                    bind_meta_obj = {
+                        "runner": "scripts/eval/runner.py",
+                        "session_id": session_id,
+                        "trial": trial_idx,
+                    }
+                    if effective_harness_mode:
+                        bind_meta_obj["harness_mode"] = effective_harness_mode
+                    bind_meta = json.dumps(bind_meta_obj)
                     try:
                         _run_lf(
                             args.lf_bin,
@@ -503,6 +525,7 @@ def _cmd_run(args):
                         "trial": trial_idx,
                         "session_id": session_id,
                         "trace_id": trace_id,
+                        "harness_mode": effective_harness_mode,
                         "bound": bound,
                         "bind_error": bind_error,
                         "l1_verdict": l1["verdict"],
@@ -521,6 +544,7 @@ def _cmd_run(args):
                     "item_id": item_id,
                     "session_id": last_tr["session_id"],
                     "trace_id": last_tr["trace_id"],
+                    "harness_mode": last_tr["harness_mode"],
                     "bound": last_tr["bound"],
                     "bind_error": last_tr["bind_error"],
                     "l1_verdict": last_tr["l1_verdict"],
@@ -540,6 +564,7 @@ def _cmd_run(args):
                     "item_id": item_id,
                     "session_id": last_tr["session_id"],
                     "trace_id": last_tr["trace_id"],
+                    "harness_mode": last_tr["harness_mode"],
                     "bound": any(tr["bound"] for tr in trial_records),
                     "bind_error": next((tr["bind_error"] for tr in trial_records if tr["bind_error"]), None),
                     "l1_verdict": agg_l1,
@@ -577,6 +602,7 @@ def _cmd_run(args):
     report = {
         "dataset": dataset_name,
         "run_name": run_name,
+        "harness_mode": cli_harness_mode,
         "dry_run": bool(args.dry_run or args.offline),
         "pushed_scores": pushed_scores,
         "score_push_error": score_push_error,
@@ -668,6 +694,12 @@ def build_parser():
     p_run.add_argument("--agent-cmd", default="pony", help="无头执行命令（默认 pony）")
     p_run.add_argument("--workspace", default=REPO_ROOT, help="传递给 agent 的工作目录")
     p_run.add_argument("--permission-mode", default="read-only", help="默认权限模式（read-only / workspace-write）")
+    p_run.add_argument(
+        "--harness-mode",
+        choices=["standard", "minimal"],
+        default=None,
+        help="显式指定无头 pony 的 harness 模式（standard / minimal），覆盖用例 metadata.harness_mode",
+    )
     p_run.add_argument("--timeout-secs", type=int, default=120, help="单条用例超时秒数")
     p_run.add_argument("--trace-retries", type=int, default=5, help="按 session 查 trace 的重试次数")
     p_run.add_argument("--trace-wait-secs", type=float, default=1.5, help="重试间隔秒数")

@@ -1072,7 +1072,83 @@ with open(args.result_json, "w", encoding="utf-8") as f:
             assert by_id["flaky-04"]["priority"] == "P1" and by_id["flaky-04"]["suggested_triage"] == "eval_or_dataset_flake"
             assert by_id["perf-slow-02"]["priority"] == "P2" and by_id["perf-slow-02"]["suggested_triage"] == "harness_runtime"
 
-            print("EVAL_RUNNER_E2E_SELFTEST_OK (unit=13, configs=9, bound=2, scores=%d, dataset=%d)" % (len(state.scores), total_cases))
+            # 6) harness_mode 透传与 ResultEnvelope 记录测试（Wave 4 H-P0-2）
+            hm_agent = os.path.join(tmpdir, "hm_agent.py")
+            with open(hm_agent, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "import json, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "rp = args[args.index('--result-json') + 1]\n"
+                    "hm = args[args.index('--harness-mode') + 1] if '--harness-mode' in args else None\n"
+                    "env = {\n"
+                    "  'schema': 'pony.headless.result.v1',\n"
+                    "  'session_id': 'sess-hm',\n"
+                    "  'turn_id': 'turn-hm',\n"
+                    "  'status': 'completed',\n"
+                    "  'exit_code': 0,\n"
+                    "  'final_text': f'mode={hm}',\n"
+                    "  'usage': {'input_tokens': 10, 'output_tokens': 5},\n"
+                    "  'tool_calls': [],\n"
+                    "  'duration_ms': 10,\n"
+                    "  'failure_reason': None,\n"
+                    "}\n"
+                    "if hm is not None:\n"
+                    "  env['harness_mode'] = hm\n"
+                    "with open(rp, 'w', encoding='utf-8') as out:\n"
+                    "  json.dump(env, out)\n"
+                )
+            hm_cases = os.path.join(tmpdir, "hm_cases.json")
+            with open(hm_cases, "w", encoding="utf-8") as fh:
+                json.dump(
+                    [
+                        {
+                            "id": "hm-meta-minimal",
+                            "input": {"prompt": "hi"},
+                            "metadata": {"harness_mode": "minimal", "verify": {"contains": ["mode=minimal"]}},
+                        },
+                        {
+                            "id": "hm-default",
+                            "input": {"prompt": "hi"},
+                            "metadata": {"verify": {"contains": ["mode=None"]}},
+                        },
+                    ],
+                    fh,
+                )
+            hm_report_meta = os.path.join(tmpdir, "hm-report-meta.json")
+            subprocess.run(
+                [
+                    sys.executable, RUNNER_PY, "run",
+                    "--cases-file", hm_cases,
+                    "--offline",
+                    "--agent-cmd", f"{sys.executable} {hm_agent}",
+                    "--report-out", hm_report_meta,
+                    "--fail-on-error",
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
+            )
+            hm_doc_meta = json.loads(open(hm_report_meta, encoding="utf-8").read())
+            assert hm_doc_meta["harness_mode"] is None, hm_doc_meta
+            hm_by_id = {c["item_id"]: c for c in hm_doc_meta["cases"]}
+            assert hm_by_id["hm-meta-minimal"]["harness_mode"] == "minimal", hm_by_id
+            assert hm_by_id["hm-default"]["harness_mode"] is None, hm_by_id
+
+            hm_report_cli = os.path.join(tmpdir, "hm-report-cli.json")
+            subprocess.run(
+                [
+                    sys.executable, RUNNER_PY, "run",
+                    "--cases-file", hm_cases,
+                    "--offline",
+                    "--harness-mode", "standard",
+                    "--agent-cmd", f"{sys.executable} {hm_agent}",
+                    "--report-out", hm_report_cli,
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=True,
+            )
+            hm_doc_cli = json.loads(open(hm_report_cli, encoding="utf-8").read())
+            assert hm_doc_cli["harness_mode"] == "standard", hm_doc_cli
+            assert all(c["harness_mode"] == "standard" for c in hm_doc_cli["cases"]), hm_doc_cli["cases"]
+
+            print("EVAL_RUNNER_E2E_SELFTEST_OK (unit=14, configs=9, bound=2, scores=%d, dataset=%d)" % (len(state.scores), total_cases))
     finally:
         server.shutdown()
 

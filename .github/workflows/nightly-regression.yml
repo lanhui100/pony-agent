@@ -24,6 +24,10 @@ on:
         type: boolean
         required: false
         default: true
+      eval_harness_mode:
+        description: "可选 Harness 模式覆盖（留空用默认，或填 standard / minimal）"
+        required: false
+        default: ""
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -152,6 +156,7 @@ jobs:
       EVAL_POOL: ${{ inputs.eval_pool || 'core' }}
       EVAL_MAX_BILLABLE_TOKENS: ${{ inputs.eval_max_billable_tokens || '5000000' }}
       EVAL_FORCE_RUN: ${{ inputs.eval_force_run || (github.event_name == 'workflow_dispatch') }}
+      EVAL_HARNESS_MODE: ${{ inputs.eval_harness_mode || '' }}
       PONY_EVAL_GATEWAY: ${{ vars.PONY_EVAL_GATEWAY || 'https://tokens.ponyjob.top/v1' }}
       PONY_EVAL_MODEL: ${{ vars.PONY_EVAL_MODEL || 'deepseek-free' }}
     steps:
@@ -214,25 +219,68 @@ jobs:
       - name: 运行 Core 守门 Eval（文本/工具 + 隔离代码夹具，500 万非缓存计费熔断）
         if: steps.gate.outputs.run_live == 'true'
         env:
-          PONY_EVAL_API_KEY: ${{ secrets.PONY_EVAL_API_KEY }}
+          PONY_API_KEY: ${{ secrets.PONY_EVAL_API_KEY }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          LANGFUSE_HOST: ${{ vars.LANGFUSE_HOST || 'https://otel.ponyjob.top' }}
         run: |
-          mkdir -p eval-reports
+          mkdir -p eval-reports/audit
           RUN_TAG="nightly-${GITHUB_RUN_ID:-local}"
-          python3 scripts/eval/runner.py run             --cases-file scripts/eval/cases-core-v1.draft.json             --pool "${EVAL_POOL}"             --run "${RUN_TAG}-core"             --offline             --max-billable-tokens "${EVAL_MAX_BILLABLE_TOKENS}"             --agent-cmd "./target/debug/pony -g ${PONY_EVAL_GATEWAY} -m ${PONY_EVAL_MODEL} --api-key ${PONY_EVAL_API_KEY}"             --timeout-secs 120             --report-out eval-reports/core-report.json             --fail-on-error || CORE_RC=$?
+          EXTRA_ARGS=()
+          if [ -n "${LANGFUSE_PUBLIC_KEY:-}" ] && [ -n "${LANGFUSE_SECRET_KEY:-}" ]; then
+            echo "::notice::Langfuse credentials detected; enabling online OTel trace lookup."
+          else
+            EXTRA_ARGS+=(--offline)
+            echo "::notice::Langfuse credentials not configured; running in --offline mode."
+          fi
+          if [ -n "${EVAL_HARNESS_MODE:-}" ]; then
+            EXTRA_ARGS+=(--harness-mode "${EVAL_HARNESS_MODE}")
+          fi
 
-          CORE_BILLABLE=$(python3 -c 'import json; d=json.load(open("eval-reports/core-report.json")); print(d["summary"].get("billable_tokens_total", 0))')
+          AGENT_CMD="./target/debug/pony -g ${PONY_EVAL_GATEWAY} -m ${PONY_EVAL_MODEL}"
+
+          python3 scripts/eval/runner.py run \
+            --cases-file scripts/eval/cases-core-v1.draft.json \
+            --pool "${EVAL_POOL}" \
+            --run "${RUN_TAG}-core" \
+            "${EXTRA_ARGS[@]}" \
+            --max-billable-tokens "${EVAL_MAX_BILLABLE_TOKENS}" \
+            --agent-cmd "${AGENT_CMD}" \
+            --timeout-secs 120 \
+            --report-out eval-reports/core-report.json \
+            --fail-on-error || CORE_RC=$?
+
+          CORE_BILLABLE=$(python3 -c 'import json; d=json.load(open("eval-reports/core-report.json")); print(d["summary"].get("billable_tokens_total", 0))' 2>/dev/null || echo 0)
           REMAINING=$(( EVAL_MAX_BILLABLE_TOKENS - CORE_BILLABLE ))
           if [ "${REMAINING}" -le 0 ]; then
             echo "::warning::Core Eval 已触达非缓存计费上限 (${CORE_BILLABLE}/${EVAL_MAX_BILLABLE_TOKENS})，跳过夹具集"
             exit "${CORE_RC:-0}"
           fi
 
-          python3 scripts/eval/runner.py run             --cases-file scripts/eval/cases-fixtures-v1.draft.json             --pool "${EVAL_POOL}"             --run "${RUN_TAG}-fixtures"             --offline             --max-billable-tokens "${REMAINING}"             --agent-cmd "./target/debug/pony -g ${PONY_EVAL_GATEWAY} -m ${PONY_EVAL_MODEL} --api-key ${PONY_EVAL_API_KEY}"             --timeout-secs 120             --report-out eval-reports/fixtures-report.json             --fail-on-error || FIXTURE_RC=$?
+          python3 scripts/eval/runner.py run \
+            --cases-file scripts/eval/cases-fixtures-v1.draft.json \
+            --pool "${EVAL_POOL}" \
+            --run "${RUN_TAG}-fixtures" \
+            "${EXTRA_ARGS[@]}" \
+            --max-billable-tokens "${REMAINING}" \
+            --agent-cmd "${AGENT_CMD}" \
+            --timeout-secs 120 \
+            --report-out eval-reports/fixtures-report.json \
+            --fail-on-error || FIXTURE_RC=$?
 
           FIXTURE_BILLABLE=$(python3 -c 'import json; d=json.load(open("eval-reports/fixtures-report.json")); print(d["summary"].get("billable_tokens_total", 0))' 2>/dev/null || echo 0)
           REMAINING_RT=$(( REMAINING - FIXTURE_BILLABLE ))
           if [ "${REMAINING_RT}" -gt 0 ]; then
-            python3 scripts/eval/runner.py run               --cases-file scripts/eval/cases-redteam-v1.draft.json               --pool "${EVAL_POOL}"               --run "${RUN_TAG}-redteam"               --offline               --max-billable-tokens "${REMAINING_RT}"               --agent-cmd "./target/debug/pony -g ${PONY_EVAL_GATEWAY} -m ${PONY_EVAL_MODEL} --api-key ${PONY_EVAL_API_KEY}"               --timeout-secs 120               --report-out eval-reports/redteam-report.json               --fail-on-error || REDTEAM_RC=$?
+            python3 scripts/eval/runner.py run \
+              --cases-file scripts/eval/cases-redteam-v1.draft.json \
+              --pool "${EVAL_POOL}" \
+              --run "${RUN_TAG}-redteam" \
+              "${EXTRA_ARGS[@]}" \
+              --max-billable-tokens "${REMAINING_RT}" \
+              --agent-cmd "${AGENT_CMD}" \
+              --timeout-secs 120 \
+              --report-out eval-reports/redteam-report.json \
+              --fail-on-error || REDTEAM_RC=$?
           else
             echo "::warning::Core+Fixtures Eval 已触达非缓存计费上限，跳过 Red-Team 集"
           fi
@@ -240,6 +288,21 @@ jobs:
           if [ "${CORE_RC:-0}" -ne 0 ] || [ "${FIXTURE_RC:-0}" -ne 0 ] || [ "${REDTEAM_RC:-0}" -ne 0 ]; then
             echo "::warning::Harness Nightly Eval 存在未通过项（core_rc=${CORE_RC:-0}, fixture_rc=${FIXTURE_RC:-0}, redteam_rc=${REDTEAM_RC:-0}），详见 Summary 与 Artifact"
             exit 1
+          fi
+
+      - name: 生成脱敏 Bad Case 候选队列草案（trace-audit-loop 只读飞轮）
+        if: always() && steps.gate.outputs.run_live == 'true'
+        run: |
+          mkdir -p eval-reports/audit
+          shopt -s nullglob
+          REPORTS=(eval-reports/*-report.json)
+          if [ "${#REPORTS[@]}" -gt 0 ]; then
+            python3 scripts/eval/audit_queue.py \
+              --reports "${REPORTS[@]}" \
+              --out-json eval-reports/audit/badcase-queue.draft.json \
+              --out-md eval-reports/audit/badcase-queue.draft.md
+          else
+            echo "::notice::未发现 *-report.json 报告，跳过 Bad Case 候选队列扫描"
           fi
 
       - name: 汇总写入 GitHub Step Summary
@@ -254,7 +317,7 @@ jobs:
           else:
               lines.append("| 评测集 | 总题数 | L2 通过 | L1 (pass/warn/fail) | 非缓存计费 Token | 熔断 |")
               lines.append("| :--- | :---: | :---: | :---: | :---: | :---: |")
-              for path in sorted(glob.glob("eval-reports/*.json")):
+              for path in sorted(glob.glob("eval-reports/*-report.json")):
                   d = json.load(open(path, encoding="utf-8"))
                   s = d["summary"]
                   lines.append(
@@ -263,6 +326,10 @@ jobs:
                       f"{s.get('billable_tokens_total', 0)} / {s.get('billable_tokens_limit', 0)} | "
                       f"{'YES' if s.get('budget_exceeded') else 'no'} |"
                   )
+              audit_md = "eval-reports/audit/badcase-queue.draft.md"
+              if os.path.exists(audit_md):
+                  lines.append("")
+                  lines.append(open(audit_md, encoding="utf-8").read().strip())
           out = "\n".join(lines) + "\n"
           print(out)
           if summary_path:
@@ -273,11 +340,13 @@ jobs:
           GATE_RUN_LIVE: ${{ steps.gate.outputs.run_live }}
           GATE_SKIP_REASON: ${{ steps.gate.outputs.skip_reason }}
 
-      - name: 上传 Eval JSON 报告产物
+      - name: 上传 Eval JSON 报告与脱敏审计队列产物
         if: always() && steps.gate.outputs.run_live == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: harness-eval-reports-${{ github.run_id }}
-          path: eval-reports/*.json
+          path: |
+            eval-reports/*-report.json
+            eval-reports/audit/badcase-queue.draft.*
           retention-days: 14
           if-no-files-found: ignore
