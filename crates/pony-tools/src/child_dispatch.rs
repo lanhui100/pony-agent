@@ -162,28 +162,22 @@ impl ChildDispatch {
                 requests.len()
             ));
         }
-        let count = requests.len();
-        let mut slots: Vec<Option<ChildDispatchResult>> = (0..count).map(|_| None).collect();
-
         // C15: a cancelled turn (or local token) fails every child closed before preflight,
         // so no handler runs and no pending control request is persisted.
         if is_child_cancelled(&self.context) {
-            for (index, request) in requests.into_iter().enumerate() {
-                let started = Instant::now();
-                let outcome = cancelled_child_outcome(&request.descriptor_id);
-                self.emit_child_record(&request, &outcome, None, started);
-                slots[index] = Some(ChildDispatchResult {
-                    index,
-                    request,
-                    outcome,
-                    started: false,
-                });
-            }
-            return Ok(slots
-                .into_iter()
-                .map(|slot| slot.expect("every dispatch_many slot is filled"))
-                .collect());
+            return Ok(self.finish_batch_without_start(requests, |request| {
+                cancelled_child_outcome(&request.descriptor_id)
+            }));
         }
+
+        // Suspended context: an earlier sibling (a prior `dispatch` or another batch) already
+        // entered a pending control state, so no child in this batch may start.
+        if self.context.suspended.load(Ordering::Acquire) {
+            return Ok(self.finish_batch_without_start(requests, not_started_outcome));
+        }
+
+        let count = requests.len();
+        let mut slots: Vec<Option<ChildDispatchResult>> = (0..count).map(|_| None).collect();
 
         // Pass 1: sequential preflight for every child, stopping preflight once a pending
         // control child is found so later siblings are never started.
@@ -212,21 +206,9 @@ impl ChildDispatch {
 
         let mut launch: Vec<(usize, ChildDispatchRequest, PreflightedChild)> = Vec::new();
         if is_child_cancelled(&self.context) {
-            for (index, request) in requests.iter().enumerate() {
-                let started = Instant::now();
-                let outcome = cancelled_child_outcome(&request.descriptor_id);
-                self.emit_child_record(request, &outcome, None, started);
-                slots[index] = Some(ChildDispatchResult {
-                    index,
-                    request: request.clone(),
-                    outcome,
-                    started: false,
-                });
-            }
-            return Ok(slots
-                .into_iter()
-                .map(|slot| slot.expect("every dispatch_many slot is filled"))
-                .collect());
+            return Ok(self.finish_batch_without_start(requests, |request| {
+                cancelled_child_outcome(&request.descriptor_id)
+            }));
         }
         for (index, request) in requests.into_iter().enumerate() {
             let started = Instant::now();
@@ -254,18 +236,10 @@ impl ChildDispatch {
                 Some(Ok(ready)) => {
                     if matches!(
                         ready.decision.verdict,
-                        PermissionVerdict::ApprovalRequired | PermissionVerdict::WaitingHost
+                        PermissionVerdict::ApprovalRequired
+                            | PermissionVerdict::WaitingHost
+                            | PermissionVerdict::Deny
                     ) {
-                        let outcome =
-                            invoke_child_shared(&self.runner, &self.context, &request, ready.clone());
-                        self.emit_child_record(&request, &outcome, Some(&ready), started);
-                        ChildDispatchResult {
-                            index,
-                            request,
-                            outcome,
-                            started: false,
-                        }
-                    } else if ready.decision.verdict == PermissionVerdict::Deny {
                         let outcome =
                             invoke_child_shared(&self.runner, &self.context, &request, ready.clone());
                         self.emit_child_record(&request, &outcome, Some(&ready), started);
@@ -293,6 +267,22 @@ impl ChildDispatch {
                 }
             };
             slots[index] = Some(slot);
+        }
+
+        // A sibling may have suspended this context during preflight: re-check before launching
+        // any approved child so no un-started sibling runs while a pending request is outstanding.
+        if !launch.is_empty() && self.context.suspended.load(Ordering::Acquire) {
+            for (index, request, ready) in launch.drain(..) {
+                let started = Instant::now();
+                let outcome = not_started_outcome(&request);
+                self.emit_child_record(&request, &outcome, Some(&ready), started);
+                slots[index] = Some(ChildDispatchResult {
+                    index,
+                    request,
+                    outcome,
+                    started: false,
+                });
+            }
         }
 
         // Pass 2: launch the approved children concurrently. The shared ledger keeps call and
@@ -394,6 +384,29 @@ impl ChildDispatch {
     ) {
         let record = build_child_record(request, outcome, ready, &self.context, started);
         self.runner.emit(&record);
+    }
+
+    /// Build and emit a batch where no child started (cancelled, suspended, or not started).
+    fn finish_batch_without_start(
+        &self,
+        requests: Vec<ChildDispatchRequest>,
+        outcome_for: impl Fn(&ChildDispatchRequest) -> ToolOutcome,
+    ) -> Vec<ChildDispatchResult> {
+        requests
+            .into_iter()
+            .enumerate()
+            .map(|(index, request)| {
+                let started = Instant::now();
+                let outcome = outcome_for(&request);
+                self.emit_child_record(&request, &outcome, None, started);
+                ChildDispatchResult {
+                    index,
+                    request,
+                    outcome,
+                    started: false,
+                }
+            })
+            .collect()
     }
 }
 
@@ -503,7 +516,16 @@ fn execute_composite_shared(
         arguments: ready.final_arguments.clone(),
     };
 
-    match handler.execute(&composite_request, &child_dispatch) {
+    let handler_result = handler
+        .execute(&composite_request, &child_dispatch)
+        .map_err(handler_failure);
+    if is_child_cancelled(context) {
+        return match handler_result {
+            Err(error) if error.cancelled => error.into_outcome(&request.descriptor_id),
+            _ => cancelled_child_outcome(&request.descriptor_id),
+        };
+    }
+    match handler_result {
         Ok(value) => {
             let output = render_output(&value);
             if let Err(message) = context.ledger.reserve_bytes(output.len() as u64) {
@@ -517,9 +539,7 @@ fn execute_composite_shared(
                 duration_ms: started.elapsed().as_millis() as u64,
             })
         }
-        Err(message) => {
-            handler_failure(message).into_outcome(&request.descriptor_id)
-        }
+        Err(error) => error.into_outcome(&request.descriptor_id),
     }
 }
 

@@ -223,7 +223,7 @@ struct RawHookSpec {
     timeout_ms: Option<u64>,
     #[serde(default)]
     cwd: Option<String>,
-    /// 类别（`guard|observe|transform|side_effect`；缺省 guard）。
+    /// 类别（`guard|observe`；缺省 guard）。
     #[serde(default)]
     class: Option<String>,
     /// 注册用（`build_hooks_from_json_str` 消费）：缺省 = ToolCallStart + ToolCallEnd。
@@ -548,10 +548,13 @@ fn collect_hook_process_output(
     }
 
     // 进程已退出：等读线程收尾，但**有界**——子进程被立即回收而孙进程仍持有管道写端时，
-    // 无界 join 会把 timeoutMs 语义整个作废（P0-2/C6）。共用原始超时截止时间，超预算后
-    // 立即对进程组补 SIGKILL 并再做一次有界 drain。
-    let stdout_capture = join_reader_until(stdout_reader, deadline);
-    let stderr_capture = join_reader_until(stderr_reader, deadline);
+    // 无界 join 会把 timeoutMs 语义整个作废（P0-2/C6）。给读线程**独立**的有界宽限，
+    // 不复用等待循环的绝对 deadline（否则进程在截止点附近正常退出时，即使 exit 0 + 合法
+    // JSON 也会因 `is_finished()` 尚未置位被误判成管道超时）；超预算后立即对进程组补
+    // SIGKILL 并再做一次有界 drain。
+    let reader_deadline = Instant::now() + KILLED_READER_DRAIN_BUDGET;
+    let stdout_capture = join_reader_until(stdout_reader, reader_deadline);
+    let stderr_capture = join_reader_until(stderr_reader, reader_deadline);
     let (Some(stdout_capture), Some(stderr_capture)) = (stdout_capture, stderr_capture) else {
         kill_process_tree(child, child_pid);
         let drain_deadline = Instant::now() + KILLED_READER_DRAIN_BUDGET;
@@ -797,9 +800,13 @@ fn join_reader_until(
 fn kill_process_tree(child: &mut std::process::Child, pid: u32) {
     #[cfg(unix)]
     {
-        // safety: 子进程以 process_group(0) 启动，pgid == 子进程 pid。
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
+        // pid<=1 时拒绝，避免 `kill(-1, ...)` 波及调用者自身及无关进程
+        // （对照 ADR 2026-12-18-plugin-sidecar-terminate-kill-minus-one）。
+        if pid > 1 {
+            // safety: 子进程以 process_group(0) 启动，pgid == 子进程 pid。
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
         }
     }
     #[cfg(not(unix))]
@@ -886,15 +893,17 @@ fn parse_hook_point(value: &str) -> Result<TurnHookPoint, String> {
         .ok_or_else(|| format!("未知 hook point `{value}`。"))
 }
 
-/// 解析配置 `class`（缺省 guard）。
+/// 解析配置 `class`（缺省 guard）。命令钩子脚本协议只产出 allow/deny/observe，
+/// 因此加载期即拒绝 transform/side_effect（否则每次触发都因 result kind 不允许失败）。
 fn parse_hook_class(name: &str, raw: Option<&str>) -> Result<HookClass, String> {
     match raw {
         None | Some("guard") => Ok(HookClass::Guard),
         Some("observe") => Ok(HookClass::Observe),
-        Some("transform") => Ok(HookClass::Transform),
-        Some("side_effect") => Ok(HookClass::SideEffect),
+        Some(other) if other == "transform" || other == "side_effect" => Err(format!(
+            "hook `{name}` 的 class=`{other}` 不受支持：命令钩子仅支持 guard|observe。"
+        )),
         Some(other) => Err(format!(
-            "hook `{name}` 的 class=`{other}` 不受支持（可选 guard|observe|transform|side_effect）。"
+            "hook `{name}` 的 class=`{other}` 不受支持（可选 guard|observe）。"
         )),
     }
 }

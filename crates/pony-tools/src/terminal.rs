@@ -463,6 +463,10 @@ pub fn terminal_open_with_workspace_root(
 
     if let Some(env_map) = &args.env {
         for (k, v) in env_map {
+            // C21：显式 env 也按同一敏感键口径过滤（宿主不存在该键时 sanitize 遍历覆盖不到）。
+            if crate::process::is_sensitive_env_key(k) {
+                continue;
+            }
             command.env(k, v);
         }
     }
@@ -472,8 +476,7 @@ pub fn terminal_open_with_workspace_root(
     command.env("COLUMNS", cols.to_string());
     command.env("LINES", rows.to_string());
     command.env("TERM", "xterm-256color");
-    // C21：spawn 前清洗宿主敏感环境变量（provider key / *_API_KEY / SSH_AUTH_SOCK 等），
-    // 放在 args.env 叠加之后，显式传入的敏感键同样被移除。
+    // C21：spawn 前清洗宿主敏感环境变量（provider key / *_API_KEY / SSH_AUTH_SOCK 等）。
     crate::process::apply_sensitive_env_sanitization(&mut command);
 
     #[cfg(unix)]

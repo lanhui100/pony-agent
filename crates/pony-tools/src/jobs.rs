@@ -686,10 +686,15 @@ impl JobSession {
 
         #[cfg(unix)]
         {
+            // ADR 2026-12-18：pid/pgid ≤ 1 时 killpg/kill 会误伤 init 或整个调用方进程组。
             let pgid = self.pid as i32;
             unsafe {
-                let _ = libc::killpg(pgid, libc::SIGKILL);
-                let _ = libc::kill(self.pid as i32, libc::SIGKILL);
+                if pgid > 1 {
+                    let _ = libc::killpg(pgid, libc::SIGKILL);
+                }
+                if pgid > 1 {
+                    let _ = libc::kill(pgid, libc::SIGKILL);
+                }
             }
         }
 

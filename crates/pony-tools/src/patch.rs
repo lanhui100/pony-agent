@@ -131,9 +131,10 @@ enum FileAction {
 /// C23/C24：工作区内目标路径的统一边界校验（fail-closed）。
 ///
 /// - 拒绝空路径、`..` 穿越、绝对路径与非 Normal 组件；
+/// - 对工作区内每一级组件做 `symlink_metadata`（lstat）：任一路径组件是符号链接即拒绝
+///   —— 悬空符号链接的 `canonicalize` 会失败，不能以「canonicalize 失败 ⇒ 不存在」推断；
 /// - 目标存在时直接 `canonicalize` 后要求 `starts_with(canonical_workspace)`；
-/// - 目标尚不存在时逐级向上找最近已存在的祖先做 canonical 校验，
-///   符号链接父目录逃逸（`ws/link -> outside`）在这一步被截住。
+/// - 目标尚不存在时逐级向上找最近已存在的祖先做 canonical 校验。
 fn resolve_contained_target(
     workspace_root: &std::path::Path,
     canonical_workspace: &std::path::Path,
@@ -149,6 +150,24 @@ fn resolve_contained_target(
             .any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
     {
         return Err(format!("Path traversal rejected: {rel}"));
+    }
+    // 逐级 lstat：悬空符号链接（target 不存在）与指向外部的符号链接都要截住。
+    let mut probe = workspace_root.to_path_buf();
+    for component in relative.components() {
+        if let std::path::Component::Normal(part) = component {
+            probe.push(part);
+            match std::fs::symlink_metadata(&probe) {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(format!("Symlink escape rejected: {rel}"));
+                }
+                Ok(_) => {}
+                // 仅「该级不存在」可停（更深必然不存在）；EACCES/EIO 等真实错误 fail-closed。
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => {
+                    return Err(format!("Failed to stat `{}`: {error}", probe.display()));
+                }
+            }
+        }
     }
     let full_target = workspace_root.join(rel);
     let mut ancestor = full_target.as_path();
@@ -214,15 +233,12 @@ pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
             });
             files_created.push(rel);
         } else if old_clean.is_some() && new_clean.is_none() {
-            // 删除文件
+            // 删除文件（与改/建分支同口径：绝对路径、符号链接组件与工作区外路径一律拒绝）
             let rel = old_clean.unwrap();
-            if rel.contains("..") {
-                return Err(format!("Path traversal rejected: {}", rel));
-            }
-            let full_target = workspace_root.join(&rel);
-            let canonical_target = full_target.canonicalize().map_err(|e| e.to_string())?;
-            if !canonical_target.starts_with(&canonical_workspace) {
-                return Err(format!("Path escapes workspace: {}", rel));
+            let full_target =
+                resolve_contained_target(&workspace_root, &canonical_workspace, &rel)?;
+            if !full_target.exists() {
+                return Err(format!("Target file does not exist: {rel}"));
             }
             actions.push(FileAction::Delete { path: rel.clone() });
             files_deleted.push(rel);

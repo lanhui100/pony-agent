@@ -1,0 +1,112 @@
+{
+  "schema_version": 2,
+  "verdict": "FAIL",
+  "mechanical_lint": {
+    "command": "python3 /home/dm/.agents/skills/dev-team/scripts/dev-review-lint.py .dev-team/review-security.json --scopes \"crates/pony-tools/src,docs/contracts\"",
+    "exit_code": 0
+  },
+  "reviewed_commit": "7c8e01aa",
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "l3-b-security-6f2c9a41",
+    "fresh_context": true
+  },
+  "executed_by": "l3-b-security-6f2c9a41",
+  "attestation": {
+    "self_signed": false
+  },
+  "audited_scopes": [
+    "crates/pony-tools/src,docs/contracts",
+    "crates/pony-tools/src",
+    "crates/pony-tools/src/patch.rs",
+    "crates/pony-tools/src/terminal.rs",
+    "crates/pony-tools/src/process/env_sanitize.rs",
+    "crates/pony-tools/src/plugin_host/loader.rs",
+    "crates/pony-tools/src/plugin_host/capability.rs",
+    "crates/pony-tools/src/hook_commands.rs",
+    "crates/pony-tools/src/governed_executor.rs",
+    "crates/pony-tools/src/path_permission.rs",
+    "crates/pony-tools/src/jobs.rs",
+    "crates/pony-tools/src/app_settings.rs",
+    "crates/pony-tools/src/dispatcher.rs",
+    "crates/pony-tools/src/child_dispatch.rs",
+    "crates/pony-tools/tests/process_patch_plugin_audit_fix_test.rs",
+    "docs/contracts",
+    "docs/contracts/hooks.v1.schema.json"
+  ],
+  "findings": [
+    {
+      "file": "crates/pony-tools/src/patch.rs",
+      "line": 163,
+      "rule": "SECURITY",
+      "counterexample_cmd": "mkdir -p /tmp/ws /tmp/outside; ln -s /tmp/outside/pwned.txt /tmp/ws/link; # dangling symlink; apply_patch(ApplyPatchArgs{patch:\"--- /dev/null\\n+++ b/link\\n@@ -0,0 +1,1 @@\\n+pwned\\n\", cwd:Some(\"/tmp/ws\")}) returns Ok(files_created:[\"link\"]) and creates /tmp/outside/pwned.txt",
+      "severity": "BLOCKING",
+      "note": "resolve_contained_target 把 canonicalize 的任意 Err 当成路径不存在并回退到父目录校验，悬空符号链接（link -> 工作区外不存在的文件）因此通过校验，随后 fs::write(workspace_root.join(rel)) 跟随该链接在工作区外创建文件；已用真实编译的 pony_tools::patch::apply_patch 复现（返回 Ok 且 outside 文件生成）。修复需对目标与每一级祖先做 symlink_metadata/lstat 检查（或 O_NOFOLLOW 逐段打开），拒绝任何符号链接组件，不能仅凭 canonicalize 失败推断不存在。"
+    },
+    {
+      "file": "crates/pony-tools/src/terminal.rs",
+      "line": 477,
+      "rule": "SECURITY",
+      "counterexample_cmd": "D=$(mktemp -d); rustc probe: terminal_open_with_workspace_root(TerminalOpenArgs{command:Some(\"sh\"),args:Some([\"-c\",\"env\"]),env:Some({PONY_TEST_CUSTOM_API_KEY:explicit-leak-value})},Some(D)) -> child env prints PONY_TEST_CUSTOM_API_KEY=explicit-leak-value (host env lacks the key)",
+      "severity": "BLOCKING",
+      "note": "apply_sensitive_env_sanitization（process/env_sanitize.rs:100）只遍历 std::env::vars() 并对宿主存在的键调用 env_remove：若宿主恰好有同名键，后写 env_remove 确会覆盖先前 args.env（Rust 实测），但显式 args.env 中宿主不存在的敏感键（*_API_KEY/NPM_TOKEN/SSH_AUTH_SOCK 等）根本不会进入循环，不被剥离；已用真实 terminal_open 探针复现（契约矩阵 C21 结论与代码注释“显式传入的敏感键同样被移除”不成立，现有 C21 用例只测宿主 env、env:None）。需同时按 is_sensitive_env_key 过滤显式 env（或遍历 Command::get_envs）并补充 LD_PRELOAD/PONY_* 内部变量的处理策略。"
+    },
+    {
+      "file": "crates/pony-tools/tests/process_patch_plugin_audit_fix_test.rs",
+      "line": 137,
+      "rule": "CONTRACT_BREAK",
+      "counterexample_cmd": "git diff --stat 1222c852 7c8e01aa -- crates/pony-tools/tests/process_patch_plugin_audit_fix_test.rs  # 715 lines changed in green fix commit",
+      "severity": "BLOCKING",
+      "note": "绿相实现提交改写了红相冻结测试文件（C19-C22 测试在绿相被重写为 cfg 拆分/平台跳过证据形态）。契约矩阵明确测试写域为 Test Agent 独占、Executor 只读，红相锚定提交 1222c852 的冻结测试不应在 7c8e01aa 被修改；否则红相失败证据与验收断言失去防篡改锚点。"
+    },
+    {
+      "file": "crates/pony-tools/src/patch.rs",
+      "line": 216,
+      "rule": "CONTRACT_BREAK",
+      "counterexample_cmd": "printf -- '--- /tmp/ws/victim.txt\\n+++ /dev/null\\n@@ -1,1 +0,0 @@\\n-x\\n'  # delete branch accepts absolute in-workspace path while modify/create reject absolute paths via resolve_contained_target",
+      "severity": "ADVISORY",
+      "note": "解析器一致性：修改/新建分支统一走 resolve_contained_target，删除分支仍保留旧的内联 canonicalize+starts_with 实现且不做 is_absolute 拒绝（工作区内绝对路径可删除、改/建分支拒绝），未来两边行为容易漂移。"
+    },
+    {
+      "file": "crates/pony-tools/src/hook_commands.rs",
+      "line": 948,
+      "rule": "CONTRACT_BREAK",
+      "counterexample_cmd": "grep -n 'HookClass::Transform' crates/pony-tools/src/hook_commands.rs  # class accepted at load, but parse_hook_result only handles allow/deny/observe -> every transform invocation returns Err",
+      "severity": "ADVISORY",
+      "note": "配置面放开 class=transform/side_effect 并注册 allowed_result_kinds=[Patch]/[SideEffectRequest]，但 CommandHookExecutor 的脚本协议只产出 allow/deny/observe：两类钩子每次触发都因 result kind 不允许返回 Err（默认 fail_turn 直接打断回合，onFailure=ignore 才被跳过），不是静默降级为 Allow 但配置不可用；应在加载期拒绝或明确报错，而不是注册成功后每次运行失败。observe 类因 allowed_result_kinds 只含 Observe，无法产生 Deny（已确认无提权面）。"
+    },
+    {
+      "file": "docs/contracts/hooks.v1.schema.json",
+      "line": 40,
+      "rule": "CONTRACT_BREAK",
+      "counterexample_cmd": "grep -n '\"minimum\": 1' docs/contracts/hooks.v1.schema.json; grep -n 'normalized_timeout_ms' crates/pony-tools/src/hook_commands.rs  # code accepts timeoutMs=0 -> default 5000; parser also lacks deny_unknown_fields despite additionalProperties:false",
+      "severity": "ADVISORY",
+      "note": "schema 与解析器漂移：class enum 与 parse_hook_class 一致、timeoutMs maximum 5000 与 clamp 上限一致（C8 成立）；但 schema minimum=1 而实现接受 timeoutMs=0 并回落 5000；schema additionalProperties:false 在运行时不被强制（RawHooksConfig/RawHookSpec 无 deny_unknown_fields），拼错字段名（如 timeoutMS）会被静默忽略而非拒绝。"
+    },
+    {
+      "file": "crates/pony-tools/src/jobs.rs",
+      "line": 691,
+      "rule": "SECURITY",
+      "counterexample_cmd": "grep -n 'libc::killpg(pgid, libc::SIGKILL)' crates/pony-tools/src/jobs.rs; grep -n 'libc::kill(-(pid as i32)' crates/pony-tools/src/hook_commands.rs  # both lack the pgid > 1 guard required by ADR 2026-12-18",
+      "severity": "ADVISORY",
+      "note": "Windows 分支用 TerminateJobObject(handle) 不涉及 pid，本身无 pid<=1 风险；但同函数 Unix 分支直接 libc::killpg(pgid)/libc::kill(self.pid) 且 hook_commands.rs:802 直接 libc::kill(-(pid as i32)) 均无 ADR 2026-12-18 要求的 pgid/pid > 1 守卫（loader.rs:223 有）。当前 pid 来自 spawn 子进程实际不为 0/1，属纵深防御缺口。"
+    },
+    {
+      "file": "crates/pony-tools/src/app_settings.rs",
+      "line": 288,
+      "rule": "CONTRACT_BREAK",
+      "counterexample_cmd": "sed -n '288,299p' crates/pony-tools/src/app_settings.rs  # load_view has no validate; invalid Regex rule loaded from edited settings.json silently never matches",
+      "severity": "ADVISORY",
+      "note": "C18 契约要求“加载期报错”，实现只在 save_view 调用 ToolRuleMatcher::validate；load_view/load_storage 不校验，手工编辑或历史遗留的非法 Regex Deny 规则仍被静默接受并在 matches() 恒 false（Deny 规则失效即放行）。"
+    }
+  ],
+  "checklist": [
+    "1 patch.rs：绝对路径/上跳/指向已存在外部目标的符号链接与 Windows 前缀均被拒；但悬空符号链接仍绕过 resolve_contained_target（BLOCKING），且删除分支未与修改/新建共用同一解析函数（ADVISORY）。",
+    "2 terminal.rs：宿主存在的敏感键会被 env_remove 覆盖剥离；显式 args.env 中宿主不存在的敏感键不会被剥离（已实测，BLOCKING）；*_API_KEY 通配只在宿主变量循环内生效，LD_PRELOAD 与 PONY_HOOKS_*/PONY_WORKSPACE_ROOT 等内部变量不在清洗名单。",
+    "3 plugin_host/loader.rs：apply_child_env 内部先 env_clear 再白名单透传（capability.rs:189），PONY_PLUGIN_NAME/PONY_SIDECAR_PORT 在其后注入，均保留且不被误删；代理 userinfo 经 child_env 剥离。",
+    "4 hook_commands.rs：observe 类 allowed_result_kinds=[Observe] 所以无法产生 Deny；transform/side_effect 被接受但命令执行器无法满足其 result kind，每次调用 Err（非静默 Allow，属契约不可用）；timeoutMs 上限 clamp 5000 与 schema maximum 一致。",
+    "5 governed_executor.rs：match_tool_rules 全扫，Deny 在任何位置立即返回且先于 Ask/Allow（Ask 也先于 Allow）；缺 authorize_store 时空 store 的 has_session_external_read(None) 返回 false（path_auth.rs:415），工作区外读落 RequiresAuthorization，无 None==None 误放行。",
+    "6 jobs.rs：Windows TerminateJobObject 走句柄无需 pid/pgid 守卫；Assign 失败路径 kill_and_reap_job_child 做 TerminateJobObject+child.kill+wait 后才返回 Err 无孤儿；但 Unix killpg 与 hook_commands.rs:802 缺 pgid>1 守卫（ADVISORY）。",
+    "7 hooks.v1.schema.json：class enum 与 parse_hook_class 一致；timeoutMs maximum 5000 一致；偏差为 minimum 1 vs 代码接受 0，以及 additionalProperties:false 仅在 schema 层生效、运行时 parser 静默忽略未知字段。"
+  ]
+}
