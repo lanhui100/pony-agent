@@ -380,7 +380,7 @@ fn push_task_section(
     }
 }
 
-/// 左栏 `Ctrl+O` 目标与任务面板（展示目标、团队任务、会话待办）。
+/// 左栏 `Ctrl+O` 目标与任务面板（展示目标、会话任务、团队任务）。
 fn render_goal_tasks_panel(f: &mut Frame<'_>, area: Rect, state: &TuiState) -> u16 {
     let w = usize::from(area.width).max(16);
     let view = project_goal_tasks(state);
@@ -442,16 +442,16 @@ fn render_goal_tasks_panel(f: &mut Frame<'_>, area: Rect, state: &TuiState) -> u
         )));
     }
 
-    // 2. 团队任务区
-    if !view.team_tasks.is_empty() {
-        lines.push(Line::from(""));
-        push_task_section(&mut lines, "团队任务", &view.team_tasks, w);
-    }
-
-    // 3. 会话待办区
+    // 2. 会话任务区（位于团队任务上方，与任务抽屉排序一致）
     if !view.session_todos.is_empty() {
         lines.push(Line::from(""));
         push_task_section(&mut lines, "会话任务", &view.session_todos, w);
+    }
+
+    // 3. 团队任务区（位于会话任务下方）
+    if !view.team_tasks.is_empty() {
+        lines.push(Line::from(""));
+        push_task_section(&mut lines, "团队任务", &view.team_tasks, w);
     }
 
     if view.team_tasks.is_empty() && view.session_todos.is_empty() {
@@ -1412,10 +1412,16 @@ mod tests {
         let screen = render_to_string(&mut state, 120, 32);
         assert!(screen.contains("目标与任务"));
         assert!(screen.contains("完成工坊模式体验打磨"));
+        assert!(screen.contains("会话任务"));
         assert!(screen.contains("团队任务"));
+        let session_pos = screen.find("会话任务").expect("session tasks section");
+        let team_pos = screen.find("团队任务").expect("team tasks section");
+        assert!(
+            session_pos < team_pos,
+            "Ctrl+O 面板中团队任务必须位于会话任务下方:\n{screen}"
+        );
         assert!(screen.contains("修复像素头像尺寸"));
         assert!(screen.contains("@frontend"));
-        assert!(screen.contains("会话任务"));
         assert!(screen.contains("核对底部模型别名"));
         assert!(screen.contains("Ctrl+O 返回对话"));
     }
