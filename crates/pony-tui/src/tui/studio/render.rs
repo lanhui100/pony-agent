@@ -1,4 +1,4 @@
-//! 工坊模式（Studio Mode）双栏渲染器（复用顶部 Header，卡片零操作按钮，Footer 统一快捷键）。
+//! 工坊模式（Studio Mode）双栏渲染器（复用顶部 Header，6×6 像素头像，Markdown 轮次渲染，Footer 统一快捷键与模型别名）。
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -6,21 +6,23 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use crate::tui::protocol::{TuiTask, TuiTaskStatus};
 use crate::tui::render::composer::composer_display_text;
+use crate::tui::render::messages::message_lines_for_with_flags;
 use crate::tui::studio::avatar::{AVATAR_COLS, AVATAR_ROWS, render_avatar_lines};
 use crate::tui::studio::model::{
     StudioAgentCard, StudioTaskProgress, TurnMessageItem, TurnMessageKind,
-    extract_turn_only_messages, matching_mention_targets, project_lead_card, project_right_cards,
-    project_task_progress,
+    extract_turn_only_messages, matching_mention_targets, project_goal_tasks, project_lead_card,
+    project_right_cards, project_task_progress,
 };
 use crate::tui::studio::state::{AgentVisualState, StudioFocus};
 use crate::tui::{
-    TuiState, faint, hairline, ink, layout_input, muted, now_epoch_ms, str_width, theme,
-    truncate_width, wrap_line,
+    ChatMessage, GLYPH_BLOCKED, GLYPH_CHECK, MessageRole, TuiState, faint, hairline, ink,
+    layout_input, muted, now_epoch_ms, str_width, theme, truncate_width, wrap_line,
 };
 
-/// 单张智能体卡片固定高度：顶部 1 行留白 + 4 行 8×8 像素头像 + 底部 1 行留白。
-const CARD_HEIGHT: u16 = 6;
+/// 单张智能体卡片固定高度：顶部 1 行留白 + 3 行 6×6 像素头像 + 底部 1 行留白。
+const CARD_HEIGHT: u16 = 5;
 /// 右栏双列卡片的最小可用宽度（确保每张卡至少 27 列，中文名与摘要不挤压）。
 const RIGHT_TWO_COL_MIN_WIDTH: u16 = 56;
 /// 右栏最大网格列数。
@@ -59,7 +61,8 @@ pub fn render_studio_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState
     let body_h = footer_y.saturating_sub(body_y);
 
     // 左栏 ~46%，中间 1 列极细垂直发丝线 + 左右各 1 列留白，右栏 ~54%。
-    let left_w = u16::try_from(((u32::from(content.width) * 46) / 100).max(34)).unwrap_or(content.width);
+    let left_w =
+        u16::try_from(((u32::from(content.width) * 46) / 100).max(34)).unwrap_or(content.width);
     let divider_x = content.x.saturating_add(left_w).saturating_add(1);
     let right_x = divider_x.saturating_add(2);
     let right_w = content
@@ -84,17 +87,13 @@ pub fn render_studio_body(f: &mut Frame<'_>, content: Rect, state: &mut TuiState
     render_vertical_divider(f, divider_x, body_y, body_h);
     render_right_column(f, right_rect, state, &right_cards);
 
-    let has_needs_you = lead_card.state == AgentVisualState::NeedsYou
-        || right_cards
-            .iter()
-            .any(|c| c.state == AgentVisualState::NeedsYou);
     let footer_rect = Rect {
         x: content.x,
         y: footer_y,
         width: content.width,
         height: 1,
     };
-    render_studio_footer(f, footer_rect, state, has_needs_you);
+    render_studio_footer(f, footer_rect, state);
 }
 
 fn render_vertical_divider(f: &mut Frame<'_>, x: u16, y: u16, height: u16) {
@@ -112,7 +111,7 @@ fn render_vertical_divider(f: &mut Frame<'_>, x: u16, y: u16, height: u16) {
     );
 }
 
-/// 左栏四段纵向结构：条件任务进度条 → 固定主理卡 → 可滚动用户↔主理纯轮次对话 → 多行输入框。
+/// 左栏四段纵向结构：条件任务进度条 → 固定主理卡 → 主理对话（或 Ctrl+O 目标与任务面板）→ 多行输入框。
 fn render_left_column(
     f: &mut Frame<'_>,
     area: Rect,
@@ -190,17 +189,22 @@ fn render_left_column(
             height: chat_bottom.saturating_sub(cursor_y),
         };
         state.last_chat_rect = Some(chat_rect);
-        let turns = extract_turn_only_messages(&state.messages);
-        let (max_scroll, effective) = render_turn_stream(
-            f,
-            chat_rect,
-            &turns,
-            "主理",
-            state.scroll_offset,
-            state.auto_scroll,
-        );
-        state.max_scroll_offset = max_scroll;
-        state.effective_scroll_offset = effective;
+        if state.studio.show_goal_tasks {
+            let effective = render_goal_tasks_panel(f, chat_rect, state);
+            state.studio.goal_tasks_scroll = effective;
+        } else {
+            let turns = extract_turn_only_messages(&state.messages);
+            let (max_scroll, effective) = render_turn_stream(
+                f,
+                chat_rect,
+                &turns,
+                "主理",
+                state.scroll_offset,
+                state.auto_scroll,
+            );
+            state.max_scroll_offset = max_scroll;
+            state.effective_scroll_offset = effective;
+        }
     }
 
     if picker_h >= 2 {
@@ -269,7 +273,157 @@ fn ellipsize_card_summary(text: &str, width: usize) -> String {
     format!("{cleaned}…")
 }
 
-/// 统一的克制智能体卡片：中性哑光底色、零顶部彩线、零操作按钮、仅 8×8 头像与告警文案带颜色。
+fn push_task_section(
+    lines: &mut Vec<Line<'static>>,
+    title: &str,
+    tasks: &[TuiTask],
+    width: usize,
+) {
+    let done = tasks
+        .iter()
+        .filter(|t| t.status == TuiTaskStatus::Completed)
+        .count();
+    lines.push(Line::from(vec![
+        Span::styled(
+            title.to_string(),
+            Style::default()
+                .fg(theme::INK)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!("  {done}/{}", tasks.len()), muted()),
+    ]));
+    for task in tasks {
+        let (glyph, glyph_style, text_style) = match task.status {
+            TuiTaskStatus::Completed => (
+                GLYPH_CHECK,
+                Style::default().fg(theme::CHECK),
+                Style::default().fg(theme::FAINT),
+            ),
+            TuiTaskStatus::InProgress => (
+                "◐",
+                Style::default().fg(theme::ACCENT),
+                Style::default().fg(theme::INK),
+            ),
+            TuiTaskStatus::Blocked => (
+                GLYPH_BLOCKED,
+                Style::default().fg(theme::DANGER),
+                Style::default().fg(theme::WARN),
+            ),
+            TuiTaskStatus::Pending => ("○", faint(), Style::default().fg(theme::INK_SOFT)),
+        };
+        let mut suffix = String::new();
+        if let Some(owner) = task.owner.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            suffix.push_str(" @");
+            suffix.push_str(owner);
+        }
+        if !task.blocked_by.is_empty() && task.status != TuiTaskStatus::Completed {
+            suffix.push_str(" [阻塞:");
+            suffix.push_str(&task.blocked_by.join(","));
+            suffix.push(']');
+        }
+        let body = format!("{}{}", task.subject.trim(), suffix);
+        let row = Line::from(vec![
+            Span::styled(format!(" {glyph} "), glyph_style),
+            Span::styled(body, text_style),
+        ]);
+        lines.extend(wrap_line(&row, width));
+    }
+}
+
+/// 左栏 `Ctrl+O` 目标与任务面板（展示目标、团队任务、会话待办）。
+fn render_goal_tasks_panel(f: &mut Frame<'_>, area: Rect, state: &TuiState) -> u16 {
+    let w = usize::from(area.width).max(16);
+    let view = project_goal_tasks(state);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    // 标题行
+    let left_title = "目标与任务";
+    let right_hint = "Ctrl+O 返回对话";
+    let gap = w.saturating_sub(str_width(left_title) + str_width(right_hint));
+    lines.push(Line::from(vec![
+        Span::styled(
+            left_title,
+            Style::default()
+                .fg(theme::INK)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(right_hint, faint()),
+    ]));
+    lines.push(Line::from(""));
+
+    // 1. 目标区
+    lines.push(Line::from(Span::styled(
+        "目标",
+        Style::default()
+            .fg(theme::INK)
+            .add_modifier(Modifier::BOLD),
+    )));
+    if let Some(goal) = view.goal.as_ref() {
+        for raw in goal.objective.lines() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                lines.extend(wrap_line(
+                    &Line::from(Span::styled(
+                        format!(" {trimmed}"),
+                        Style::default().fg(theme::INK_SOFT),
+                    )),
+                    w,
+                ));
+            }
+        }
+        lines.push(Line::from(Span::styled(
+            format!(" 阶段 {} · {}", goal.phase_label, goal.rounds_label),
+            muted(),
+        )));
+        if let Some(reason) = goal.stop_reason.as_deref() {
+            lines.extend(wrap_line(
+                &Line::from(Span::styled(
+                    format!(" {reason}"),
+                    Style::default().fg(theme::WARN),
+                )),
+                w,
+            ));
+        }
+    } else {
+        lines.push(Line::from(Span::styled(
+            " 当前会话暂无目标（可用 /goal <目标> 创建）",
+            faint(),
+        )));
+    }
+
+    // 2. 团队任务区
+    if !view.team_tasks.is_empty() {
+        lines.push(Line::from(""));
+        push_task_section(&mut lines, "团队任务", &view.team_tasks, w);
+    }
+
+    // 3. 会话待办区
+    if !view.session_todos.is_empty() {
+        lines.push(Line::from(""));
+        push_task_section(&mut lines, "会话任务", &view.session_todos, w);
+    }
+
+    if view.team_tasks.is_empty() && view.session_todos.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(" 暂无进行中或待办任务", faint())));
+    }
+
+    let visible = usize::from(area.height);
+    let max_scroll = lines.len().saturating_sub(visible);
+    let scroll = usize::from(state.studio.goal_tasks_scroll).min(max_scroll);
+    let clamped = u16::try_from(scroll).unwrap_or(u16::MAX);
+    f.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(theme::CANVAS))
+            .scroll((clamped, 0)),
+        area,
+    );
+    clamped
+}
+
+/// 统一的克制智能体卡片：中性哑光底色、6×6 紧凑像素头像；
+/// 第一行「名字 + 耗时 + 身份角标」，第二行「面向用户的实时状态摘要」。
 #[expect(clippy::fn_params_excessive_bools, reason = "selected 单布尔高亮开关直观清晰")]
 pub fn render_agent_card(
     f: &mut Frame<'_>,
@@ -288,7 +442,7 @@ pub fn render_agent_card(
     };
     fill_rect(f, area, bg);
 
-    // 左侧 8×8 半块真彩头像（4 行 × 8 列，垂直居中于卡片内部）
+    // 左侧 6×6 半块真彩头像（3 行 × 6 列，垂直居中于 5 行卡片内部）
     let avatar_rect = Rect {
         x: area.x.saturating_add(1),
         y: area.y.saturating_add(1),
@@ -298,7 +452,7 @@ pub fn render_agent_card(
     let avatar_lines = render_avatar_lines(card.sprite, card.tone, card.state, avatar_frame, bg);
     f.render_widget(Paragraph::new(avatar_lines.to_vec()), avatar_rect);
 
-    // 右侧文字区：第 1 行「名称 + 身份角标」，第 3 行「极简状态摘要」
+    // 右侧文字区：第 1 行「名字 + 耗时 + 身份角标」，第 3 行「面向用户的状态摘要」
     let text_x = area.x.saturating_add(to_u16(AVATAR_COLS) + 3);
     let text_w = usize::from(
         area.x
@@ -318,20 +472,46 @@ pub fn render_agent_card(
     } else {
         Style::default().fg(theme::INK).bg(bg)
     };
+    let elapsed_style = Style::default().fg(theme::MUTED).bg(bg);
     let badge = format!(" {} ", card.role.badge_label());
     let badge_w = str_width(&badge);
+    let elapsed_str = card
+        .elapsed
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let header_line = if text_w >= badge_w + 3 {
-        let name_budget = text_w.saturating_sub(badge_w + 1);
-        let name = truncate_width(&card.display_name, name_budget);
-        let gap = text_w.saturating_sub(str_width(&name) + badge_w);
-        Line::from(vec![
-            Span::styled(name, name_style),
-            Span::styled(" ".repeat(gap), Style::default().bg(bg)),
-            Span::styled(
-                badge,
-                Style::default().fg(theme::MUTED).bg(theme::STUDIO_BADGE_BG),
-            ),
-        ])
+        let left_budget = text_w.saturating_sub(badge_w + 1);
+        let mut left_spans: Vec<Span<'static>> = Vec::new();
+        let left_used = if let Some(el) = elapsed_str {
+            let el_tag = format!(" {el}");
+            let el_w = str_width(&el_tag);
+            if left_budget > el_w + 2 {
+                let name = truncate_width(&card.display_name, left_budget - el_w);
+                let used = str_width(&name) + el_w;
+                left_spans.push(Span::styled(name, name_style));
+                left_spans.push(Span::styled(el_tag, elapsed_style));
+                used
+            } else {
+                let name = truncate_width(&card.display_name, left_budget);
+                let used = str_width(&name);
+                left_spans.push(Span::styled(name, name_style));
+                used
+            }
+        } else {
+            let name = truncate_width(&card.display_name, left_budget);
+            let used = str_width(&name);
+            left_spans.push(Span::styled(name, name_style));
+            used
+        };
+        let gap = text_w.saturating_sub(left_used + badge_w);
+        left_spans.push(Span::styled(" ".repeat(gap), Style::default().bg(bg)));
+        left_spans.push(Span::styled(
+            badge,
+            Style::default().fg(theme::MUTED).bg(theme::STUDIO_BADGE_BG),
+        ));
+        Line::from(left_spans)
     } else {
         Line::from(Span::styled(
             truncate_width(&card.display_name, text_w),
@@ -355,7 +535,7 @@ pub fn render_agent_card(
         x: text_x,
         y: area.y.saturating_add(1),
         width: to_u16(text_w),
-        height: 4,
+        height: to_u16(AVATAR_ROWS),
     };
     f.render_widget(
         Paragraph::new(vec![
@@ -374,7 +554,7 @@ fn render_right_column(
     state: &mut TuiState,
     cards: &[StudioAgentCard],
 ) {
-    if area.width < 18 || area.height < 6 {
+    if area.width < 18 || area.height < CARD_HEIGHT {
         return;
     }
 
@@ -388,12 +568,28 @@ fn render_right_column(
     if let StudioFocus::Detail {
         ref agent_key,
         scroll_offset,
+        stick_to_bottom,
     } = state.studio.focus
     {
         if let Some(card) = cards.iter().find(|c| c.key == *agent_key) {
-            let effective = render_agent_detail(f, area, state, card, u32::from(scroll_offset));
-            if let StudioFocus::Detail { scroll_offset: ref mut off, .. } = state.studio.focus {
+            let (max_scroll, effective) = render_agent_detail(
+                f,
+                area,
+                state,
+                card,
+                u32::from(scroll_offset),
+                stick_to_bottom,
+            );
+            if let StudioFocus::Detail {
+                scroll_offset: ref mut off,
+                stick_to_bottom: ref mut stick,
+                ..
+            } = state.studio.focus
+            {
                 *off = u16::try_from(effective).unwrap_or(u16::MAX);
+                if effective >= max_scroll {
+                    *stick = true;
+                }
             }
             return;
         }
@@ -466,14 +662,16 @@ fn render_right_column(
     }
 }
 
-/// 右栏原地轮次消息详情：仅展示任务起点与轮次回复，彻底隐藏工具调用与思考详情。
+/// 右栏原地轮次消息详情：仅展示任务起点与轮次回复（支持 Markdown），彻底隐藏工具调用与思考详情。
+#[expect(clippy::fn_params_excessive_bools, reason = "stick_to_bottom 单布尔滚动锚定开关")]
 fn render_agent_detail(
     f: &mut Frame<'_>,
     area: Rect,
     state: &TuiState,
     card: &StudioAgentCard,
     scroll_offset: u32,
-) -> u32 {
+    stick_to_bottom: bool,
+) -> (u32, u32) {
     let header_rect = Rect {
         x: area.x,
         y: area.y,
@@ -484,7 +682,7 @@ fn render_agent_detail(
 
     let sep_y = area.y.saturating_add(CARD_HEIGHT);
     if sep_y + 2 >= area.y.saturating_add(area.height) {
-        return 0;
+        return (0, 0);
     }
     f.render_widget(
         Paragraph::new(hairline(usize::from(area.width))),
@@ -517,12 +715,25 @@ fn render_agent_detail(
             Line::from(Span::styled("暂无轮次消息", muted())),
         ];
         f.render_widget(Paragraph::new(placeholder), body_rect);
-        0
+        (0, 0)
     } else {
-        let (_, effective) =
-            render_turn_stream(f, body_rect, &turns, &card.display_name, scroll_offset, false);
-        effective
+        render_turn_stream(
+            f,
+            body_rect,
+            &turns,
+            &card.display_name,
+            scroll_offset,
+            stick_to_bottom,
+        )
     }
+}
+
+fn is_blank_canvas_line(line: &Line<'_>) -> bool {
+    line.style.bg.is_none()
+        && line
+            .spans
+            .iter()
+            .all(|s| s.style.bg.is_none() && s.content.trim().is_empty())
 }
 
 #[expect(clippy::fn_params_excessive_bools, reason = "stick_to_bottom 单布尔滚动锚定开关")]
@@ -540,14 +751,31 @@ fn render_turn_stream(
         if idx > 0 {
             lines.push(Line::from(""));
         }
-        let (speaker, speaker_style, body_style) = match item.kind {
-            TurnMessageKind::User => ("你", faint(), Style::default().fg(theme::INK)),
-            TurnMessageKind::Agent => (agent_label, muted(), Style::default().fg(theme::INK_SOFT)),
-        };
-        lines.push(Line::from(Span::styled(speaker.to_string(), speaker_style)));
-        for raw_line in item.content.lines() {
-            let line = Line::from(Span::styled(raw_line.to_string(), body_style));
-            lines.extend(wrap_line(&line, w));
+        match item.kind {
+            TurnMessageKind::User => {
+                lines.push(Line::from(Span::styled("你", faint())));
+                let body_style = Style::default().fg(theme::INK);
+                for raw_line in item.content.lines() {
+                    let line = Line::from(Span::styled(raw_line.to_string(), body_style));
+                    lines.extend(wrap_line(&line, w));
+                }
+            }
+            TurnMessageKind::Agent => {
+                lines.push(Line::from(Span::styled(agent_label.to_string(), muted())));
+                let msg = ChatMessage {
+                    role: MessageRole::Assistant,
+                    content: item.content.clone(),
+                    timestamp_ms: 0,
+                };
+                let mut rendered = message_lines_for_with_flags(&msg, w, false, false);
+                while rendered.first().is_some_and(is_blank_canvas_line) {
+                    rendered.remove(0);
+                }
+                while rendered.last().is_some_and(is_blank_canvas_line) {
+                    rendered.pop();
+                }
+                lines.extend(rendered);
+            }
         }
     }
 
@@ -556,7 +784,9 @@ fn render_turn_stream(
     let scroll = if stick_to_bottom {
         max_scroll
     } else {
-        usize::try_from(scroll_offset).unwrap_or(max_scroll).min(max_scroll)
+        usize::try_from(scroll_offset)
+            .unwrap_or(max_scroll)
+            .min(max_scroll)
     };
     let clamped_u16 = u16::try_from(scroll).unwrap_or(u16::MAX);
     f.render_widget(
@@ -702,7 +932,9 @@ fn render_studio_composer(
         inner_rect,
     );
 
-    let rel_row = cursor_row.saturating_sub(start).min(visible.len().saturating_sub(1));
+    let rel_row = cursor_row
+        .saturating_sub(start)
+        .min(visible.len().saturating_sub(1));
     let col_w = visible
         .get(rel_row)
         .and_then(|&(a, b)| chars.get(a..cursor_char.clamp(a, b)))
@@ -716,8 +948,7 @@ fn render_studio_composer(
     f.set_cursor_position((cx, cy));
 }
 
-#[expect(clippy::fn_params_excessive_bools, reason = "has_needs_you 单布尔提示开关")]
-fn render_studio_footer(f: &mut Frame<'_>, area: Rect, state: &TuiState, has_needs_you: bool) {
+fn render_studio_footer(f: &mut Frame<'_>, area: Rect, state: &TuiState) {
     let active_notice = state
         .status_notice
         .as_ref()
@@ -727,26 +958,52 @@ fn render_studio_footer(f: &mut Frame<'_>, area: Rect, state: &TuiState, has_nee
     let (left_text, left_style) = if let Some(notice) = active_notice {
         (notice, Style::default().fg(theme::INK_SOFT))
     } else {
-        let hints = match (state.studio.is_in_detail(), has_needs_you) {
-            (true, true) => "↑↓ 滚动   Esc 返回网格   Y/N 拍板   @ 搭档插队",
-            (true, false) => "↑↓ 滚动   Esc 返回网格   @ 搭档插队",
-            (false, true) => "↑↓←→ 选卡   Enter 轮次详情   Y/N 拍板   @ 搭档插队",
-            (false, false) => "↑↓←→ 选卡   Enter 轮次详情   @ 搭档插队",
+        let hints = match (state.studio.is_in_detail(), state.studio.show_goal_tasks) {
+            (true, true) => "Ctrl+↑↓ 滚动   Esc 返回网格   Ctrl+O 返回对话   @ 搭档插队",
+            (true, false) => "Ctrl+↑↓ 滚动   Esc 返回网格   Ctrl+O 目标任务   @ 搭档插队",
+            (false, true) => "Ctrl+↑↓←→ 选卡   Ctrl+O 返回对话   PgUp/Dn 滚动   @ 搭档插队",
+            (false, false) => "Ctrl+↑↓←→ 选卡   Enter 详情   Ctrl+O 目标任务   @ 搭档插队",
         };
         (hints, faint())
     };
-    let right_text = format!("Ctrl+L {}", state.studio.mode.toggle_target_label());
+
+    // 右下角：当前模型（优先显示别名） + Ctrl+L 切换提示
+    let model_label = state.resolve_model_display_label(&state.model);
+    let toggle_label = format!("Ctrl+L {}", state.studio.mode.toggle_target_label());
     let w = usize::from(area.width);
-    let right_w = str_width(&right_text);
+
+    let mut right_spans: Vec<Span<'static>> = Vec::new();
+    let right_w = if model_label.is_empty() {
+        let tw = str_width(&toggle_label);
+        right_spans.push(Span::styled(toggle_label, faint()));
+        tw
+    } else {
+        let sep = " · ";
+        let toggle_w = str_width(&toggle_label);
+        let sep_w = str_width(sep);
+        let model_budget = w.saturating_sub(toggle_w + sep_w + 10);
+        if model_budget >= 6 {
+            let shown_model = truncate_width(&model_label, model_budget);
+            let total_w = str_width(&shown_model) + sep_w + toggle_w;
+            right_spans.push(Span::styled(shown_model, muted()));
+            right_spans.push(Span::styled(sep, faint()));
+            right_spans.push(Span::styled(toggle_label, faint()));
+            total_w
+        } else {
+            right_spans.push(Span::styled(toggle_label, faint()));
+            toggle_w
+        }
+    };
+
     let left_budget = w.saturating_sub(right_w + 2);
     let left_clipped = truncate_width(left_text, left_budget);
     let gap = w.saturating_sub(str_width(&left_clipped) + right_w);
-    let line = Line::from(vec![
+    let mut spans = vec![
         Span::styled(left_clipped, left_style),
         Span::raw(" ".repeat(gap)),
-        Span::styled(right_text, faint()),
-    ]);
-    f.render_widget(Paragraph::new(line), area);
+    ];
+    spans.extend(right_spans);
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 #[cfg(test)]
@@ -756,10 +1013,11 @@ mod tests {
 
     use super::ellipsize_card_summary;
     use crate::tui::protocol::{
-        AgentRosterEntry, AgentRosterState, SubagentViewRow, TuiTask, TuiTaskStatus,
+        AgentRosterEntry, AgentRosterState, GoalActivation, GoalPhase, TuiGoal, SubagentViewRow, TaskBoardState,
+        TuiTask, TuiTaskStatus,
     };
     use crate::tui::studio::state::{StudioFocus, ViewMode};
-    use crate::tui::{ChatMessage, MessageRole, SessionLiveView, TuiState, render};
+    use crate::tui::{ChatMessage, MessageRole, RuntimeMode, SessionLiveView, TuiState, render};
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
 
     fn render_to_string(state: &mut TuiState, width: u16, height: u16) -> String {
@@ -784,9 +1042,14 @@ mod tests {
     }
 
     #[test]
-    fn studio_renders_dual_columns_progress_avatars_and_filters_process_noise() {
+    fn studio_renders_dual_columns_markdown_alias_and_ctrl_arrow_hints() {
         let mut state = TuiState::default();
         state.studio.mode = ViewMode::Studio;
+        state.model = "anthropic/claude-opus-4".into();
+        state
+            .model_aliases
+            .insert("anthropic/claude-opus-4".into(), Some("Opus 4".into()));
+        state.runtime_mode = RuntimeMode::Thinking;
         state.todos_state = Some(vec![
             TuiTask {
                 id: "1".into(),
@@ -822,7 +1085,7 @@ mod tests {
         });
         state.messages.push(ChatMessage {
             role: MessageRole::Assistant,
-            content: "已分工推进。".into(),
+            content: "## 进展\n\n已分工 **推进**。".into(),
             timestamp_ms: 4,
         });
         state.agent_roster_state = Some(AgentRosterState::new(vec![AgentRosterEntry {
@@ -853,14 +1116,60 @@ mod tests {
         assert!(screen.contains("任务 1/2"), "有任务时应展示 任务 x/y");
         assert!(!screen.contains("50%"), "任务进度条禁止显示百分比");
         assert!(screen.contains("主理"), "左栏应固定主理卡");
+        assert!(screen.contains("思考中"), "主理卡第二行应显示运行态状态");
         assert!(screen.contains("搭档"), "右栏应显示搭档角标");
         assert!(screen.contains("外援"), "右栏应显示外援角标");
+        assert!(screen.contains("Opus 4"), "右下角应优先显示模型别名");
         assert!(screen.contains("Ctrl+L 消息流"), "Footer 应展示切换回消息流");
+        assert!(screen.contains("Ctrl+↑↓←→ 选卡"), "Footer 应提示 Ctrl+方向键选卡");
         assert!(screen.contains("开始实施工坊模式"), "左栏应保留用户轮次消息");
-        assert!(screen.contains("已分工推进。"), "左栏应保留主理轮次消息");
+        assert!(screen.contains("进展"), "Markdown 标题应被渲染");
+        assert!(screen.contains("推进"), "Markdown 粗体文本应被渲染");
+        assert!(!screen.contains("**推进**"), "Markdown 星号标记不应裸露");
         assert!(!screen.contains("SECRET_THINKING_MUST_HIDE"), "左栏不得显示思考");
         assert!(!screen.contains("SECRET_TOOL_CALL_MUST_HIDE"), "左栏不得显示工具调用");
-        assert!(!screen.contains("已收口"), "不得保留已移除的底部已收口行");
+    }
+
+    #[test]
+    fn studio_ctrl_o_renders_goal_and_team_tasks_in_lead_column() {
+        let mut state = TuiState::default();
+        state.studio.mode = ViewMode::Studio;
+        state.studio.show_goal_tasks = true;
+        state.goal_state = Some(TuiGoal {
+            id: "goal-1".into(),
+            objective: "完成工坊模式体验打磨".into(),
+            phase: GoalPhase::Active,
+            activation: GoalActivation::Armed,
+            round_count: 2,
+            max_rounds: Some(5),
+            revision: 1,
+        });
+        state.task_board_state = Some(TaskBoardState::new(vec![TuiTask {
+            id: "t1".into(),
+            subject: "修复像素头像尺寸".into(),
+            status: TuiTaskStatus::InProgress,
+            owner: Some("frontend".into()),
+            blocked_by: vec![],
+            write_scopes: vec![],
+        }]));
+        state.todos_state = Some(vec![TuiTask {
+            id: "s1".into(),
+            subject: "核对底部模型别名".into(),
+            status: TuiTaskStatus::Completed,
+            owner: None,
+            blocked_by: vec![],
+            write_scopes: vec![],
+        }]);
+
+        let screen = render_to_string(&mut state, 120, 32);
+        assert!(screen.contains("目标与任务"));
+        assert!(screen.contains("完成工坊模式体验打磨"));
+        assert!(screen.contains("团队任务"));
+        assert!(screen.contains("修复像素头像尺寸"));
+        assert!(screen.contains("@frontend"));
+        assert!(screen.contains("会话任务"));
+        assert!(screen.contains("核对底部模型别名"));
+        assert!(screen.contains("Ctrl+O 返回对话"));
     }
 
     #[test]
@@ -893,18 +1202,20 @@ mod tests {
         });
         live.messages.push(ChatMessage {
             role: MessageRole::Assistant,
-            content: "已完成卡片布局更新。".into(),
+            content: "已完成 **卡片布局** 更新。".into(),
             timestamp_ms: 3,
         });
         state.session_live_views.insert("sess-fe".into(), live);
         state.studio.focus = StudioFocus::Detail {
             agent_key: "teammate:frontend".into(),
             scroll_offset: 0,
+            stick_to_bottom: true,
         };
 
         let screen = render_to_string(&mut state, 120, 32);
         assert!(screen.contains("更新卡片布局"));
-        assert!(screen.contains("已完成卡片布局更新。"));
+        assert!(screen.contains("卡片布局"));
+        assert!(!screen.contains("**卡片布局**"));
         assert!(!screen.contains("HIDDEN_SUB_TOOL"));
         assert!(screen.contains("Esc 返回网格"));
     }
@@ -1002,7 +1313,7 @@ mod tests {
 
         let screen = render_to_string(&mut state, 120, 32);
         assert!(
-            screen.contains("检查工具路由配…"),
+            screen.contains("检查工具路由配置…"),
             "窄卡超宽描述应以省略号收尾，实际屏幕:\n{screen}"
         );
         assert!(

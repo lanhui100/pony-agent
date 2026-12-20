@@ -643,6 +643,10 @@ pub(crate) fn tui_event_loop(
                         continue 'main_loop;
                     }
 
+                    if handle_studio_top_level_key_in_loop(&mut ctx, &key) {
+                        continue 'main_loop;
+                    }
+
                     // F3 快捷键：顶层免冲突快速切换思考强度档位
                     if key.code == KeyCode::F(3) {
                         ctx.state.cycle_reasoning_effort();
@@ -668,11 +672,6 @@ pub(crate) fn tui_event_loop(
                             "已显示 Agent 过程（思考与工具调用）".to_string()
                         });
                         ctx.mark_immediate();
-                        continue 'main_loop;
-                    }
-
-                    if is_studio_layout_shortcut(key.code, key.modifiers) {
-                        handle_studio_layout_toggle(&mut ctx);
                         continue 'main_loop;
                     }
 
@@ -1024,11 +1023,7 @@ pub(crate) fn tui_event_loop(
                             // ADR 0113：非流式「双击 Esc」= 打开撤回菜单（Claude Code 心智）。
                             // 第一次 Esc 仍保持既有语义（撤销本次派发 / 清空草稿）并上膛；
                             // 同会话 700ms 内的第二次才开面板（不跨会话、不跨长时间）。
-                            if ctx.rewind_esc_arm.press(
-                                &ctx.state.session_id,
-                                now_epoch_ms(),
-                                rewind::REWIND_ESC_WINDOW_MS,
-                            ) {
+                            if should_open_rewind_on_esc(&mut ctx) {
                                 ctx.state.clear_input();
                                 rewind::open(&mut ctx.state, &ctx.control_plane);
                                 ctx.mark_immediate();
@@ -1542,6 +1537,46 @@ fn tick_studio_avatar_in_loop(ctx: &mut EventLoopCtx<'_>, loop_started_at: std::
     )
 }
 
+fn should_open_rewind_on_esc(ctx: &mut EventLoopCtx<'_>) -> bool {
+    let size = ctx.terminal.size().unwrap_or_default();
+    if crate::tui::studio::interaction::is_studio_active(&ctx.state, size.width, size.height) {
+        return false;
+    }
+    ctx.rewind_esc_arm.press(
+        &ctx.state.session_id,
+        now_epoch_ms(),
+        rewind::REWIND_ESC_WINDOW_MS,
+    )
+}
+
+/// 工坊模式（Studio Mode）顶层快捷键分发：
+/// - Ctrl+L 切换消息流/工坊；
+/// - Ctrl+O 切换主理栏「目标与任务（含团队任务）」面板；
+/// - Ctrl+↑↓←→ 选卡/滚动详情（避免与输入框裸方向键冲突）；
+/// - 屏蔽消息流专属快捷键（F3 / Ctrl+P / Ctrl+X / Ctrl+G / Ctrl+H / Ctrl+T / Ctrl+R / Ctrl+M / Alt+S）。
+fn handle_studio_top_level_key_in_loop(
+    ctx: &mut EventLoopCtx<'_>,
+    key: &crossterm::event::KeyEvent,
+) -> bool {
+    if is_studio_layout_shortcut(key.code, key.modifiers) {
+        handle_studio_layout_toggle(ctx);
+        return true;
+    }
+    let size = ctx.terminal.size().unwrap_or_default();
+    if crate::tui::studio::interaction::handle_studio_top_level_shortcut(
+        &mut ctx.state,
+        &ctx.control_plane,
+        key,
+        size.width,
+        size.height,
+    ) {
+        ctx.mark_immediate();
+        true
+    } else {
+        false
+    }
+}
+
 fn handle_studio_key_in_loop(ctx: &mut EventLoopCtx<'_>, key: &crossterm::event::KeyEvent) -> bool {
     let size = ctx.terminal.size().unwrap_or_default();
     if crate::tui::studio::interaction::handle_studio_normal_key(
@@ -1564,6 +1599,9 @@ fn handle_studio_layout_toggle(ctx: &mut EventLoopCtx<'_>) {
     }
     let next_mode = ctx.state.studio.toggle_mode();
     if next_mode == crate::tui::studio::ViewMode::Studio {
+        // 工坊模式与消息流任务抽屉互斥，进入工坊时先关闭任务抽屉并同步目标/任务/花名册。
+        ctx.state.task_center = None;
+        projection::sync_drawer_sources(&mut ctx.state, &ctx.control_plane);
         ctx.state.refresh_agent_roster();
     }
     let cols = ctx.terminal.size().map(|r| r.width).unwrap_or(0);
