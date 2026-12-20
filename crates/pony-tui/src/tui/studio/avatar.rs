@@ -1,13 +1,11 @@
-//! 16×8 四分块字符（`▘▝▖▗▚▞▛▜▙▟▀▄▌▐█`）逐格高密像素头像引擎（路线 1B：全终端通用版）。
+//! 8×4 四分块字符（`▘▝▖▗▚▞▛▜▙▟▀▄▌▐█`）紧凑大头贴像素头像引擎（全终端通用回退版）。
 //!
 //! 终端每个字符格用 Unicode 1.1 标准 Block Elements（U+2580..U+259F）切分为 `2×2` 共 4 个子像素：
-//! - 每格支持 2 种独立真彩（`fg` + `bg`），精灵设计按 `2×2` 格边界对齐以消除串色；
-//! - 画布尺寸为 **16×10 逻辑像素**（占用 **8 列 × 5 行** 字符格，与 `CARD_HEIGHT = 5` 完全契合），
-//!   常规帧精灵落在 `y = 1..=8`（有效高度 8px），顶部与底部各保留 1px（半行）透明留白，
-//!   既保持卡片呼吸感，又将细节密度相对原 `6×6` 提升近 3 倍；
+//! - 每格支持 2 种独立真彩（`fg` + `bg`）；
+//! - 画布尺寸为 **8×4 逻辑像素**（占用 **4 列 × 2 行** 字符格，居中于 `CARD_HEIGHT = 4` 卡片内），
+//!   与现代终端 `24×24` 原生头像保持完全一致的 `4×2` 槽位尺寸；
+//! - 支持 4 帧微动效（`Busy` 眼神偏移/眨眼/小手微动，`NeedsYou` 右上角 `!` 呼吸闪烁）；
 //! - 100% 兼容 SSH / tmux / macOS Terminal / Windows Terminal，零图片协议依赖；
-//! - 在支持 Kitty / iTerm2 图形协议的现代终端中，会由 [`super::avatar_native`] 自动升级为
-//!   `16×16` 原生真彩像素精灵，本模块作为零降级成本的通用回退层。
 //! - 所有颜色均来自 [`crate::tui::theme`]（零蓝色）。
 
 use ratatui::style::{Color, Style};
@@ -17,12 +15,12 @@ use crate::tui::studio::state::{AgentRoleKind, AgentVisualState};
 use crate::tui::theme;
 
 /// 头像逻辑像素宽度（列，必须为偶数以便两两合成四分块字符）。
-pub const AVATAR_PIXEL_WIDTH: usize = 16;
-/// 头像逻辑像素高度（行，必须为偶数；上下各留 1px 透明半行边距，有效精灵高 8px）。
-pub const AVATAR_PIXEL_HEIGHT: usize = 10;
+pub const AVATAR_PIXEL_WIDTH: usize = 8;
+/// 头像逻辑像素高度（行，必须为偶数）。
+pub const AVATAR_PIXEL_HEIGHT: usize = 4;
 /// 头像在终端中占用的显示列数（每列 2 子像素）。
 pub const AVATAR_COLS: usize = AVATAR_PIXEL_WIDTH / 2;
-/// 头像在终端中占用的显示行数（每行 2 子像素，占满 5 行卡片并以透明边留白）。
+/// 头像在终端中占用的显示行数（每行 2 子像素，居中于 4 行卡片正中）。
 pub const AVATAR_ROWS: usize = AVATAR_PIXEL_HEIGHT / 2;
 
 /// Unicode 1.1 标准四分块查找表：bit0=左上(TL), bit1=右上(TR), bit2=左下(BL), bit3=右下(BR)。
@@ -100,7 +98,7 @@ pub fn tone_for_agent(role: AgentRoleKind, agent_key: &str) -> AvatarTone {
     NON_LEAD_TONES[idx]
 }
 
-/// 3 阶像素调色板 + 点睛色（四分块与原生 16×16 精灵共用单一真值源）。
+/// 3 阶像素调色板 + 点睛色（四分块与原生 24×24 精灵共用单一真值源）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PixelPalette {
     pub(crate) dark: Color,
@@ -160,28 +158,39 @@ fn set_px(grid: &mut PixelGrid, x: usize, y: usize, color: Color) {
     }
 }
 
-fn clear_px(grid: &mut PixelGrid, x: usize, y: usize) {
-    if x < AVATAR_PIXEL_WIDTH && y < AVATAR_PIXEL_HEIGHT {
-        grid[y][x] = None;
-    }
-}
-
 fn fill_row(grid: &mut PixelGrid, y: usize, x0: usize, x1_excl: usize, color: Color) {
     for x in x0..x1_excl.min(AVATAR_PIXEL_WIDTH) {
         set_px(grid, x, y, color);
     }
 }
 
-/// 在躯干绘制完成后叠加头饰与顶轮廓削角，确保 6 套造型在 16×10 画布全状态下均可清晰分辨。
-fn apply_headgear(
-    grid: &mut PixelGrid,
+/// 构建 `8×4` 紧凑大头贴逻辑像素矩阵（纯函数，便于单测逐像素校验）。
+///
+/// 布局：`y = 0` 头饰，`y = 1..=3` 大头剪影与眼神；
+/// `Busy` 4 帧循环驱动眨眼与侧边小手微动；`NeedsYou` 2 帧呼吸 `!`。
+#[must_use]
+pub fn build_avatar_grid(
     sprite: AvatarSpriteKind,
-    pal: PixelPalette,
+    tone: AvatarTone,
     state: AgentVisualState,
-    body_y: usize,
-) {
-    let top_1 = body_y.saturating_sub(1);
-    let top_2 = body_y.saturating_sub(2);
+    frame: u8,
+) -> PixelGrid {
+    let pal = palette_for(tone, state);
+    let busy_phase = if state == AgentVisualState::Busy {
+        frame % 4
+    } else {
+        0
+    };
+    let warn_alt = state == AgentVisualState::NeedsYou && (frame % 2 == 1);
+
+    let mut grid: PixelGrid = [[None; AVATAR_PIXEL_WIDTH]; AVATAR_PIXEL_HEIGHT];
+
+    // 1. 圆润大头底形（x=1..7, y=1..=3）
+    fill_row(&mut grid, 1, 1, 7, pal.light);
+    fill_row(&mut grid, 2, 1, 7, pal.mid);
+    fill_row(&mut grid, 3, 1, 7, pal.dark);
+
+    // 2. 6 套可明确区分的头饰与轮廓
     match sprite {
         AvatarSpriteKind::Crown => {
             let crown_c = if state == AgentVisualState::Busy {
@@ -194,168 +203,123 @@ fn apply_headgear(
             } else {
                 pal.light
             };
-            // 三尖皇冠：顶尖落在 top_2，冠座落在 top_1
-            set_px(grid, 3, top_2, crown_c);
-            set_px(grid, 7, top_2, tip_c);
-            set_px(grid, 8, top_2, tip_c);
-            set_px(grid, 12, top_2, crown_c);
-            fill_row(grid, top_1, 3, 13, crown_c);
-            // 躯干顶缘略收圆角
-            clear_px(grid, 2, body_y);
-            clear_px(grid, 13, body_y);
+            set_px(&mut grid, 1, 0, crown_c);
+            set_px(&mut grid, 3, 0, tip_c);
+            set_px(&mut grid, 4, 0, tip_c);
+            set_px(&mut grid, 6, 0, crown_c);
         }
         AvatarSpriteKind::Antenna => {
-            // 居中天线球 + 细杆 + 圆润肩角
-            set_px(grid, 7, top_2, pal.accent);
-            set_px(grid, 8, top_2, pal.accent);
-            set_px(grid, 7, top_1, pal.dark);
-            set_px(grid, 8, top_1, pal.dark);
-            clear_px(grid, 2, body_y);
-            clear_px(grid, 13, body_y);
+            set_px(&mut grid, 3, 0, pal.accent);
+            set_px(&mut grid, 4, 0, pal.accent);
         }
         AvatarSpriteKind::TwinEar => {
-            // 左右尖耳 + 中部平缓额头
-            set_px(grid, 1, top_2, pal.light);
-            set_px(grid, 14, top_2, pal.light);
-            fill_row(grid, top_1, 1, 3, pal.light);
-            fill_row(grid, top_1, 13, 15, pal.light);
-            fill_row(grid, top_1, 4, 12, pal.light);
-            set_px(grid, 1, body_y, pal.dark);
-            set_px(grid, 14, body_y, pal.dark);
+            set_px(&mut grid, 1, 0, pal.light);
+            set_px(&mut grid, 6, 0, pal.light);
         }
         AvatarSpriteKind::Dome => {
-            // 顶部圆拱 + 两侧渐进削角，与 Square 形成明显圆润差异
-            fill_row(grid, top_1, 5, 11, pal.light);
-            clear_px(grid, 2, body_y);
-            clear_px(grid, 3, body_y);
-            clear_px(grid, 12, body_y);
-            clear_px(grid, 13, body_y);
+            fill_row(&mut grid, 0, 2, 6, pal.light);
+            grid[1][1] = None;
+            grid[1][6] = None;
         }
         AvatarSpriteKind::Visor => {
-            // 顶部头盔弧顶 + 压暗宽额帽檐
-            fill_row(grid, top_1, 4, 12, pal.light);
-            fill_row(grid, body_y, 2, 14, pal.dark);
+            fill_row(&mut grid, 0, 2, 6, pal.light);
+            fill_row(&mut grid, 1, 1, 7, pal.dark);
         }
         AvatarSpriteKind::Square => {
-            // 经典平顶方框 + 两侧耳钉
-            set_px(grid, 1, body_y + 1, pal.dark);
-            set_px(grid, 14, body_y + 1, pal.dark);
+            fill_row(&mut grid, 0, 1, 7, pal.light);
+            set_px(&mut grid, 0, 2, pal.dark);
+            set_px(&mut grid, 7, 2, pal.dark);
         }
     }
-}
 
-#[expect(clippy::fn_params_excessive_bools, reason = "内部渲染辅助：单布尔眨眼态开关")]
-fn draw_eyes(
-    grid: &mut PixelGrid,
-    sprite: AvatarSpriteKind,
-    pal: PixelPalette,
-    state: AgentVisualState,
-    blink: bool,
-    body_y: usize,
-) {
-    let eye_top = body_y + 1;
-    let eye_bot = body_y + 2;
+    // 3. 眼部表情与微动效
     if sprite == AvatarSpriteKind::Visor {
-        // 宽护目镜横带覆盖 x=2..14、两行高，保留外框明暗对比
-        fill_row(grid, eye_top, 2, 14, theme::AVATAR_PUPIL);
-        fill_row(grid, eye_bot, 2, 14, theme::AVATAR_PUPIL);
+        fill_row(&mut grid, 2, 1, 7, theme::AVATAR_PUPIL);
         match state {
             AgentVisualState::Idle => {
-                fill_row(grid, eye_top, 5, 11, pal.dark);
+                fill_row(&mut grid, 2, 3, 5, pal.dark);
             }
             AgentVisualState::Error => {
-                fill_row(grid, eye_top, 3, 6, pal.light);
-                fill_row(grid, eye_top, 10, 13, pal.light);
+                set_px(&mut grid, 2, 2, pal.light);
+                set_px(&mut grid, 5, 2, pal.light);
             }
-            AgentVisualState::Busy | AgentVisualState::NeedsYou => {
-                if blink {
-                    fill_row(grid, eye_top, 3, 13, pal.light);
-                } else {
-                    fill_row(grid, eye_top, 4, 7, pal.light);
-                    set_px(grid, 11, eye_top, theme::AVATAR_IVORY);
+            AgentVisualState::Busy => match busy_phase {
+                1 => {
+                    set_px(&mut grid, 3, 2, pal.light);
+                    set_px(&mut grid, 6, 2, theme::AVATAR_IVORY);
                 }
+                2 => {
+                    fill_row(&mut grid, 2, 2, 6, pal.light);
+                }
+                3 => {
+                    set_px(&mut grid, 1, 2, theme::AVATAR_IVORY);
+                    set_px(&mut grid, 4, 2, pal.light);
+                }
+                _ => {
+                    set_px(&mut grid, 2, 2, pal.light);
+                    set_px(&mut grid, 5, 2, theme::AVATAR_IVORY);
+                }
+            },
+            AgentVisualState::NeedsYou => {
+                set_px(&mut grid, 2, 2, pal.light);
+                set_px(&mut grid, 5, 2, theme::AVATAR_IVORY);
             }
         }
-        return;
-    }
-
-    // 眼部对齐到 2×2 字符格边界（x=4..6 与 x=10..12），确保零串色
-    match state {
-        AgentVisualState::Idle => {
-            fill_row(grid, eye_bot, 4, 6, theme::AVATAR_PUPIL);
-            fill_row(grid, eye_bot, 10, 12, theme::AVATAR_PUPIL);
-        }
-        AgentVisualState::Error => {
-            set_px(grid, 4, eye_top, theme::AVATAR_PUPIL);
-            set_px(grid, 5, eye_bot, theme::AVATAR_PUPIL);
-            set_px(grid, 11, eye_top, theme::AVATAR_PUPIL);
-            set_px(grid, 10, eye_bot, theme::AVATAR_PUPIL);
-            fill_row(grid, eye_bot + 1, 6, 10, theme::AVATAR_PUPIL);
-        }
-        AgentVisualState::Busy | AgentVisualState::NeedsYou => {
-            if blink {
-                fill_row(grid, eye_bot, 4, 6, theme::AVATAR_PUPIL);
-                fill_row(grid, eye_bot, 10, 12, theme::AVATAR_PUPIL);
-            } else {
-                fill_row(grid, eye_top, 4, 6, theme::AVATAR_IVORY);
-                fill_row(grid, eye_bot, 4, 6, theme::AVATAR_PUPIL);
-                fill_row(grid, eye_top, 10, 12, theme::AVATAR_IVORY);
-                fill_row(grid, eye_bot, 10, 12, theme::AVATAR_PUPIL);
+    } else {
+        match state {
+            AgentVisualState::Idle => {
+                set_px(&mut grid, 2, 2, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 5, 2, theme::AVATAR_PUPIL);
+            }
+            AgentVisualState::Error => {
+                set_px(&mut grid, 2, 1, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 5, 1, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 3, 2, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 4, 2, theme::AVATAR_PUPIL);
+            }
+            AgentVisualState::Busy => match busy_phase {
+                1 => {
+                    // 眼神右偏 + 右小手微抬
+                    set_px(&mut grid, 3, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 6, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 7, 3, pal.accent);
+                }
+                2 => {
+                    // 轻眨眼
+                    set_px(&mut grid, 2, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 5, 2, theme::AVATAR_PUPIL);
+                }
+                3 => {
+                    // 眼神左偏 + 左小手微抬
+                    set_px(&mut grid, 1, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 4, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 0, 3, pal.accent);
+                }
+                _ => {
+                    set_px(&mut grid, 2, 1, theme::AVATAR_IVORY);
+                    set_px(&mut grid, 5, 1, theme::AVATAR_IVORY);
+                    set_px(&mut grid, 2, 2, theme::AVATAR_PUPIL);
+                    set_px(&mut grid, 5, 2, theme::AVATAR_PUPIL);
+                }
+            },
+            AgentVisualState::NeedsYou => {
+                set_px(&mut grid, 2, 1, theme::AVATAR_IVORY);
+                set_px(&mut grid, 5, 1, theme::AVATAR_IVORY);
+                set_px(&mut grid, 2, 2, theme::AVATAR_PUPIL);
+                set_px(&mut grid, 5, 2, theme::AVATAR_PUPIL);
             }
         }
     }
-}
 
-/// 构建 16×10 逻辑像素矩阵（纯函数，便于单测逐像素校验）。
-///
-/// 纵向布局：`hop = 0` 时 `body_y = 3`，头饰占 `y = 1..=2`，躯干占 `y = 3..=7`，
-/// 脚部落在 `y = 8`，`y = 0` 与 `y = 9` 保持透明（半行呼吸留白）；
-/// `Busy` 奇数帧 `hop = 1`，整体轻跳 1px 至 `body_y = 2`、`foot_y = 7`。
-#[must_use]
-pub fn build_avatar_grid(
-    sprite: AvatarSpriteKind,
-    tone: AvatarTone,
-    state: AgentVisualState,
-    frame: u8,
-) -> PixelGrid {
-    let pal = palette_for(tone, state);
-    let active_phase = state.animates_avatar() && (frame % 2 == 1);
-    let hop = usize::from(state == AgentVisualState::Busy && active_phase);
-    let blink = state == AgentVisualState::Busy && active_phase;
-
-    let mut grid: PixelGrid = [[None; AVATAR_PIXEL_WIDTH]; AVATAR_PIXEL_HEIGHT];
-
-    // 1. 躯干 3 阶着色（5 行高：顶高光 / 2 行中主体 / 2 行底阴影）
-    let body_y = 3usize.saturating_sub(hop);
-    fill_row(&mut grid, body_y, 2, 14, pal.light);
-    fill_row(&mut grid, body_y + 1, 2, 14, pal.mid);
-    fill_row(&mut grid, body_y + 2, 2, 14, pal.mid);
-    fill_row(&mut grid, body_y + 3, 2, 14, pal.dark);
-    fill_row(&mut grid, body_y + 4, 3, 13, pal.dark);
-
-    // 2. 头饰与顶轮廓削角
-    apply_headgear(&mut grid, sprite, pal, state, body_y);
-
-    // 3. 眼部表情
-    draw_eyes(&mut grid, sprite, pal, state, blink, body_y);
-
-    // 4. 双脚（对齐 2×2 格边界 x=4..6, x=10..12）
-    let foot_y = (body_y + 5).min(AVATAR_PIXEL_HEIGHT - 1);
-    fill_row(&mut grid, foot_y, 4, 6, pal.dark);
-    fill_row(&mut grid, foot_y, 10, 12, pal.dark);
-
-    // 5. 动态点缀：Busy 右下角微闪点 / NeedsYou 右上角呼吸 `!`
-    if state == AgentVisualState::Busy && active_phase {
-        set_px(&mut grid, 15, 8, pal.accent);
-    } else if state == AgentVisualState::NeedsYou {
-        let mark_c = if active_phase {
+    // 4. NeedsYou 右上角呼吸 `!`
+    if state == AgentVisualState::NeedsYou {
+        let mark_c = if warn_alt {
             theme::AVATAR_IVORY
         } else {
             theme::AVATAR_AMBER_3
         };
-        set_px(&mut grid, 15, 1, mark_c);
-        set_px(&mut grid, 15, 2, mark_c);
-        set_px(&mut grid, 15, 4, mark_c);
+        set_px(&mut grid, 7, 0, mark_c);
+        set_px(&mut grid, 7, 1, mark_c);
     }
 
     grid
@@ -377,10 +341,7 @@ fn color_dist_sq(a: Color, b: Color) -> u32 {
 ///
 /// - 1 色或 2 色块完全无损映射；
 /// - 若出现 3–4 色，按频次优先保留 2 个代表色并将其余子像素归入欧氏距离更近的颜色。
-fn encode_quadrant_cell(
-    pts: [Color; 4],
-    card_bg: Color,
-) -> (&'static str, Color, Color) {
+fn encode_quadrant_cell(pts: [Color; 4], card_bg: Color) -> (&'static str, Color, Color) {
     let mut uniq = [card_bg; 4];
     let mut counts = [0u8; 4];
     let mut uniq_len = 0usize;
@@ -411,7 +372,6 @@ fn encode_quadrant_cell(
             (uniq[1], uniq[0])
         }
     } else {
-        // 3–4 色时取频次最高的两种色（同频优先保留非 card_bg 色）
         let mut order: Vec<usize> = (0..uniq_len).collect();
         order.sort_by(|&a, &b| {
             counts[b]
@@ -446,7 +406,7 @@ fn encode_quadrant_cell(
     (QUADRANT_CHARS[mask], fg_c, bg_c)
 }
 
-/// 将 16×10 像素矩阵编码为 5 行 × 8 列四分块真彩 `Line`。
+/// 将 8×4 像素矩阵编码为 2 行 × 4 列四分块真彩 `Line`。
 #[must_use]
 pub fn render_avatar_lines(
     sprite: AvatarSpriteKind,
@@ -510,7 +470,7 @@ mod tests {
             AgentVisualState::Error,
             AgentVisualState::Idle,
         ] {
-            for frame in [0u8, 1u8] {
+            for frame in 0u8..4 {
                 let grids: Vec<PixelGrid> = ALL_SPRITES
                     .iter()
                     .map(|&s| build_avatar_grid(s, AvatarTone::Jade, state, frame))
@@ -529,9 +489,9 @@ mod tests {
     }
 
     #[test]
-    fn render_avatar_always_produces_5_rows_by_8_columns() {
-        assert_eq!(AVATAR_ROWS, 5);
-        assert_eq!(AVATAR_COLS, 8);
+    fn render_avatar_always_produces_2_rows_by_4_columns() {
+        assert_eq!(AVATAR_ROWS, 2);
+        assert_eq!(AVATAR_COLS, 4);
         for sprite in ALL_SPRITES {
             for state in [
                 AgentVisualState::NeedsYou,
@@ -592,19 +552,12 @@ mod tests {
         );
         assert_eq!(err_0, err_1, "异常态必须静默不闪烁");
 
-        let busy_0 = build_avatar_grid(
-            AvatarSpriteKind::TwinEar,
-            AvatarTone::Moss,
-            AgentVisualState::Busy,
-            0,
-        );
-        let busy_1 = build_avatar_grid(
-            AvatarSpriteKind::TwinEar,
-            AvatarTone::Moss,
-            AgentVisualState::Busy,
-            1,
-        );
-        assert_ne!(busy_0, busy_1, "忙碌态应有帧间微动效");
+        let busy_frames: Vec<PixelGrid> = (0u8..4)
+            .map(|f| build_avatar_grid(AvatarSpriteKind::TwinEar, AvatarTone::Moss, AgentVisualState::Busy, f))
+            .collect();
+        assert_ne!(busy_frames[0], busy_frames[1], "忙碌态第 0/1 帧应有微动效");
+        assert_ne!(busy_frames[1], busy_frames[2], "忙碌态第 1/2 帧应有微动效");
+        assert_ne!(busy_frames[2], busy_frames[3], "忙碌态第 2/3 帧应有微动效");
 
         let warn_0 = build_avatar_grid(
             AvatarSpriteKind::Antenna,

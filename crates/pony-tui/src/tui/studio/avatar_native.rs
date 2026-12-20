@@ -1,14 +1,16 @@
-//! 现代终端 `16×16` 原生真彩像素精灵引擎（路线 3：Kitty Graphics / iTerm2 Inline Images）。
+//! 现代终端 `24×24` 精绘原生真彩像素精灵引擎（Kitty Graphics / iTerm2 Inline Images）。
 //!
 //! 设计契约：
-//! - 零新增第三方 crate 依赖：Kitty 走原始 RGBA (`f=32,s=16,v=16`)，iTerm2 内置极简无压缩
+//! - 零新增第三方 crate 依赖：Kitty 走原始 RGBA (`f=32,s=24,v=24`)，iTerm2 内置极简无压缩
 //!   PNG 编码器（CRC-32 + Adler-32 + stored DEFLATE），复用已有的 `base64` crate；
+//! - 紧凑高精尺寸：在终端中仅占 **`4×2` 字符格**（居中于 `CARD_HEIGHT = 4` 卡片左侧），
+//!   源画布升级为 `24×24` 并自动生成 1px 深色轮廓描边与 4 阶光影；
+//! - 细腻多帧微动效：`Busy` 态 4 帧循环驱动眼神左右微看、轻眨眼与两侧小手微挥，
+//!   `NeedsYou` 态右手招手 + 右上角 `!` 呼吸提示，`Idle` / `Error` 保持静默；
 //! - 自动环境探测：在 Ghostty / Kitty / `WezTerm` 启用 Kitty 协议，在 iTerm2 启用 OSC 1337，
 //!   在 tmux / GNU screen / macOS Terminal / 通用 SSH 等环境自动回退为 [`super::avatar`] 的
-//!   `16×8` 四分块方案；亦支持通过 `PONY_TUI_AVATAR_PROTOCOL`（`auto|kitty|iterm2|quadrant|off`）显式覆写；
-//! - 与 DEC 2026 同步输出（`draw_synchronized_with_post`）协同：在单帧内先绘制 TUI 文本缓冲，
-//!   再原子写入原生像素覆盖层，并用 `DECSC/DECRC`（`\x1b7` / `\x1b8`）保护光标位置；
-//! - 零残留契约：切出工坊模式、弹出模态层、终端缩窄或退出 TUI 时，自动清理已放置的 Kitty 图像。
+//!   `4×2` 紧凑四分块大头贴；亦支持通过 `PONY_TUI_AVATAR_PROTOCOL` 显式覆写；
+//! - 与 DEC 2026 同步输出（`draw_synchronized_with_post`）协同，切出工坊或退出时零残留。
 
 use std::io;
 
@@ -20,17 +22,17 @@ use crate::tui::studio::avatar::{AvatarSpriteKind, AvatarTone, PixelPalette, pal
 use crate::tui::studio::state::AgentVisualState;
 use crate::tui::theme;
 
-/// 原生像素精灵边长（16×16 正方形真彩像素）。
-pub const NATIVE_AVATAR_SIZE: usize = 16;
-/// 原生精灵在终端中占用的显示列数（居中于 `8×5` 头像槽内，6×3 呈 1:1 正方形）。
-pub const NATIVE_AVATAR_COLS: u16 = 6;
+/// 原生像素精灵边长（24×24 正方形真彩像素，含 1px 深色轮廓描边）。
+pub const NATIVE_AVATAR_SIZE: usize = 24;
+/// 原生精灵在终端中占用的显示列数（4×2 呈 1:1 正方形，居中于 4 行卡片左侧）。
+pub const NATIVE_AVATAR_COLS: u16 = 4;
 /// 原生精灵在终端中占用的显示行数。
-pub const NATIVE_AVATAR_ROWS: u16 = 3;
+pub const NATIVE_AVATAR_ROWS: u16 = 2;
 
 /// 终端原生图形协议类型。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum NativeGraphicsProtocol {
-    /// 不启用原生图形协议，走通用 `16×8` 四分块字符渲染。
+    /// 不启用原生图形协议，走通用 `4×2` 紧凑四分块字符渲染。
     #[default]
     None,
     /// Kitty Graphics Protocol（Ghostty / Kitty / `WezTerm`）。
@@ -139,155 +141,306 @@ fn fill_row(grid: &mut NativeGrid, y: usize, x0: usize, x1_excl: usize, color: C
     }
 }
 
+/// 由主色暗阶派生柔和 1px 深描边色（压暗约 44%，零纯黑生硬感）。
+fn outline_color_for(dark: Color) -> Color {
+    match dark {
+        Color::Rgb(r, g, b) => Color::Rgb(
+            u8::try_from((u16::from(r) * 44) / 100).unwrap_or(20),
+            u8::try_from((u16::from(g) * 44) / 100).unwrap_or(20),
+            u8::try_from((u16::from(b) * 44) / 100).unwrap_or(20),
+        ),
+        _ => theme::AVATAR_PUPIL,
+    }
+}
+
+/// 由中阶与高光阶混色得到柔和腮红/颊影色。
+fn blush_color_for(mid: Color, light: Color) -> Color {
+    match (mid, light) {
+        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => Color::Rgb(
+            u8::try_from((u16::from(r1) * 6 + u16::from(r2) * 4) / 10).unwrap_or(r1),
+            u8::try_from((u16::from(g1) * 6 + u16::from(g2) * 4) / 10).unwrap_or(g1),
+            u8::try_from((u16::from(b1) * 6 + u16::from(b2) * 4) / 10).unwrap_or(b1),
+        ),
+        _ => mid,
+    }
+}
+
+/// 4-连通 1px 深色轮廓描边，保留圆角像素画柔和过渡。
+fn apply_outline(grid: &NativeGrid, outline: Color) -> NativeGrid {
+    let mut out = *grid;
+    for y in 0..NATIVE_AVATAR_SIZE {
+        for x in 0..NATIVE_AVATAR_SIZE {
+            if grid[y][x].is_some() {
+                continue;
+            }
+            let touches_body = (x > 0 && grid[y][x - 1].is_some())
+                || (x + 1 < NATIVE_AVATAR_SIZE && grid[y][x + 1].is_some())
+                || (y > 0 && grid[y - 1][x].is_some())
+                || (y + 1 < NATIVE_AVATAR_SIZE && grid[y + 1][x].is_some());
+            if touches_body {
+                out[y][x] = Some(outline);
+            }
+        }
+    }
+    out
+}
+
 fn apply_native_headgear(
     grid: &mut NativeGrid,
     sprite: AvatarSpriteKind,
     pal: PixelPalette,
     state: AgentVisualState,
-    body_y: usize,
 ) {
-    let top_1 = body_y.saturating_sub(1);
-    let top_2 = body_y.saturating_sub(2);
-    let top_3 = body_y.saturating_sub(3);
     match sprite {
         AvatarSpriteKind::Crown => {
-            let crown_c = if state == AgentVisualState::Busy {
-                theme::AVATAR_AMBER_2
+            let (c1, c2, c3) = if state == AgentVisualState::Busy {
+                (
+                    theme::AVATAR_AMBER_1,
+                    theme::AVATAR_AMBER_2,
+                    theme::AVATAR_AMBER_3,
+                )
             } else {
-                pal.light
+                (pal.dark, pal.mid, pal.light)
             };
-            let tip_c = if state == AgentVisualState::Busy {
-                theme::AVATAR_AMBER_3
-            } else {
-                pal.light
-            };
-            set_px(grid, 4, top_3, crown_c);
-            set_px(grid, 8, top_3, tip_c);
-            set_px(grid, 12, top_3, crown_c);
-            fill_row(grid, top_2, 4, 6, crown_c);
-            fill_row(grid, top_2, 7, 10, tip_c);
-            fill_row(grid, top_2, 11, 13, crown_c);
-            fill_row(grid, top_1, 4, 13, crown_c);
+            set_px(grid, 6, 2, c3);
+            set_px(grid, 11, 1, c3);
+            set_px(grid, 12, 1, c3);
+            set_px(grid, 17, 2, c3);
+            fill_row(grid, 3, 6, 8, c2);
+            fill_row(grid, 3, 10, 14, c3);
+            fill_row(grid, 3, 16, 18, c2);
+            fill_row(grid, 4, 6, 18, c2);
+            set_px(grid, 8, 4, c1);
+            set_px(grid, 15, 4, c1);
+            fill_row(grid, 5, 6, 18, c1);
+            set_px(grid, 11, 5, theme::AVATAR_IVORY);
+            set_px(grid, 12, 5, c3);
+            fill_row(grid, 6, 6, 18, c2);
         }
         AvatarSpriteKind::Antenna => {
-            fill_row(grid, top_3, 7, 9, pal.accent);
-            fill_row(grid, top_2, 7, 9, pal.accent);
-            fill_row(grid, top_1, 7, 9, pal.dark);
+            fill_row(grid, 2, 10, 14, pal.accent);
+            fill_row(grid, 3, 10, 14, pal.accent);
+            set_px(grid, 11, 2, theme::AVATAR_IVORY);
+            fill_row(grid, 4, 11, 13, pal.dark);
+            fill_row(grid, 5, 11, 13, pal.dark);
+            fill_row(grid, 6, 10, 14, pal.light);
         }
         AvatarSpriteKind::TwinEar => {
-            fill_row(grid, top_3, 2, 4, pal.light);
-            fill_row(grid, top_3, 12, 14, pal.light);
-            fill_row(grid, top_2, 2, 5, pal.light);
-            fill_row(grid, top_2, 11, 14, pal.light);
-            set_px(grid, 2, top_1, pal.light);
-            set_px(grid, 3, top_1, pal.mid);
-            fill_row(grid, top_1, 4, 6, pal.light);
-            fill_row(grid, top_1, 10, 12, pal.light);
-            set_px(grid, 12, top_1, pal.mid);
-            set_px(grid, 13, top_1, pal.light);
-            set_px(grid, 2, body_y, pal.dark);
-            set_px(grid, 13, body_y, pal.dark);
+            fill_row(grid, 3, 5, 7, pal.light);
+            fill_row(grid, 3, 17, 19, pal.light);
+            fill_row(grid, 4, 5, 8, pal.light);
+            set_px(grid, 6, 4, pal.dark);
+            fill_row(grid, 4, 16, 19, pal.light);
+            set_px(grid, 17, 4, pal.dark);
+            fill_row(grid, 5, 5, 9, pal.mid);
+            set_px(grid, 5, 5, pal.light);
+            set_px(grid, 6, 5, pal.dark);
+            set_px(grid, 7, 5, pal.dark);
+            fill_row(grid, 5, 15, 19, pal.mid);
+            set_px(grid, 18, 5, pal.light);
+            set_px(grid, 16, 5, pal.dark);
+            set_px(grid, 17, 5, pal.dark);
+            fill_row(grid, 6, 5, 19, pal.light);
         }
         AvatarSpriteKind::Dome => {
-            fill_row(grid, top_2, 5, 11, pal.light);
-            fill_row(grid, top_1, 4, 12, pal.light);
-            fill_row(grid, top_1, 5, 11, pal.mid);
+            fill_row(grid, 4, 9, 15, pal.light);
+            fill_row(grid, 5, 7, 17, pal.light);
+            fill_row(grid, 6, 6, 18, pal.mid);
+            fill_row(grid, 5, 9, 12, theme::AVATAR_IVORY);
+            set_px(grid, 8, 6, theme::AVATAR_IVORY);
         }
         AvatarSpriteKind::Visor => {
-            fill_row(grid, top_2, 4, 12, pal.light);
-            fill_row(grid, top_1, 3, 13, pal.light);
-            fill_row(grid, top_1, 5, 11, pal.mid);
-            fill_row(grid, body_y, 2, 14, pal.dark);
+            fill_row(grid, 4, 8, 16, pal.light);
+            fill_row(grid, 5, 6, 18, pal.light);
+            fill_row(grid, 6, 5, 19, pal.mid);
+            fill_row(grid, 7, 4, 20, pal.dark);
+            for y in 10..15 {
+                set_px(grid, 3, y, pal.dark);
+                set_px(grid, 20, y, pal.dark);
+                if y == 11 || y == 12 {
+                    set_px(grid, 3, y, pal.accent);
+                    set_px(grid, 20, y, pal.accent);
+                }
+            }
         }
         AvatarSpriteKind::Square => {
-            fill_row(grid, top_1, 2, 14, pal.light);
-            fill_row(grid, body_y, 2, 14, pal.light);
-            // 两侧机器人耳钉
-            set_px(grid, 1, body_y + 2, pal.dark);
-            set_px(grid, 1, body_y + 3, pal.dark);
-            set_px(grid, 14, body_y + 2, pal.dark);
-            set_px(grid, 14, body_y + 3, pal.dark);
+            fill_row(grid, 6, 5, 19, pal.light);
+            fill_row(grid, 7, 4, 20, pal.light);
+            fill_row(grid, 7, 6, 18, pal.mid);
+            set_px(grid, 3, 11, pal.dark);
+            set_px(grid, 3, 12, pal.light);
+            set_px(grid, 20, 11, pal.dark);
+            set_px(grid, 20, 12, pal.dark);
         }
     }
 }
 
-#[expect(clippy::fn_params_excessive_bools, reason = "内部渲染辅助：单布尔眨眼态开关")]
 fn draw_native_eyes(
     grid: &mut NativeGrid,
     sprite: AvatarSpriteKind,
     pal: PixelPalette,
     state: AgentVisualState,
-    blink: bool,
-    body_y: usize,
+    busy_phase: u8,
 ) {
+    let blush = blush_color_for(pal.mid, pal.light);
     if sprite == AvatarSpriteKind::Visor {
-        // 4px 高的宽护目镜面罩
-        for y in (body_y + 1)..=(body_y + 4) {
-            fill_row(grid, y, 3, 13, theme::AVATAR_PUPIL);
-            set_px(grid, 2, y, pal.dark);
-            set_px(grid, 13, y, pal.dark);
+        for y in 10..15 {
+            fill_row(grid, y, 5, 19, theme::AVATAR_PUPIL);
         }
         match state {
             AgentVisualState::Idle => {
-                fill_row(grid, body_y + 2, 5, 11, pal.dark);
+                fill_row(grid, 12, 8, 16, pal.dark);
             }
             AgentVisualState::Error => {
-                fill_row(grid, body_y + 2, 4, 6, pal.light);
-                fill_row(grid, body_y + 2, 10, 12, pal.light);
-                fill_row(grid, body_y + 3, 5, 7, pal.light);
-                fill_row(grid, body_y + 3, 9, 11, pal.light);
-            }
-            AgentVisualState::Busy | AgentVisualState::NeedsYou => {
-                if blink {
-                    fill_row(grid, body_y + 2, 4, 12, pal.light);
-                } else {
-                    fill_row(grid, body_y + 2, 4, 6, pal.light);
-                    fill_row(grid, body_y + 3, 4, 6, pal.light);
-                    set_px(grid, 10, body_y + 2, theme::AVATAR_IVORY);
+                for d in 0..3 {
+                    set_px(grid, 7 + d, 11 + d, pal.light);
+                    set_px(grid, 9 - d, 11 + d, pal.light);
+                    set_px(grid, 14 + d, 11 + d, pal.light);
+                    set_px(grid, 16 - d, 11 + d, pal.light);
                 }
+            }
+            AgentVisualState::Busy => match busy_phase {
+                1 => {
+                    // 护目镜光斑轻微右移
+                    set_px(grid, 8, 11, theme::AVATAR_IVORY);
+                    set_px(grid, 9, 11, pal.light);
+                    fill_row(grid, 12, 10, 12, pal.light);
+                    fill_row(grid, 12, 14, 16, pal.light);
+                    set_px(grid, 17, 11, theme::AVATAR_IVORY);
+                }
+                2 => {
+                    // 护目镜横向微闪扫描线
+                    fill_row(grid, 12, 7, 17, pal.light);
+                    set_px(grid, 11, 12, theme::AVATAR_IVORY);
+                    set_px(grid, 12, 12, theme::AVATAR_IVORY);
+                }
+                3 => {
+                    // 护目镜光斑轻微左移
+                    set_px(grid, 6, 11, theme::AVATAR_IVORY);
+                    fill_row(grid, 12, 8, 10, pal.light);
+                    fill_row(grid, 12, 12, 14, pal.light);
+                    set_px(grid, 15, 11, theme::AVATAR_IVORY);
+                }
+                _ => {
+                    set_px(grid, 7, 11, theme::AVATAR_IVORY);
+                    set_px(grid, 8, 11, pal.light);
+                    set_px(grid, 7, 12, pal.light);
+                    fill_row(grid, 12, 9, 11, pal.light);
+                    fill_row(grid, 12, 13, 15, pal.light);
+                    set_px(grid, 16, 11, theme::AVATAR_IVORY);
+                }
+            },
+            AgentVisualState::NeedsYou => {
+                set_px(grid, 7, 11, theme::AVATAR_IVORY);
+                set_px(grid, 8, 11, pal.light);
+                fill_row(grid, 12, 9, 11, pal.light);
+                fill_row(grid, 12, 13, 15, pal.light);
+                set_px(grid, 16, 11, theme::AVATAR_IVORY);
             }
         }
         return;
     }
 
-    let eye_y = body_y + 2;
     match state {
         AgentVisualState::Idle => {
-            fill_row(grid, eye_y + 1, 5, 7, theme::AVATAR_PUPIL);
-            fill_row(grid, eye_y + 1, 9, 11, theme::AVATAR_PUPIL);
+            fill_row(grid, 12, 7, 10, theme::AVATAR_PUPIL);
+            fill_row(grid, 12, 14, 17, theme::AVATAR_PUPIL);
+            set_px(grid, 8, 13, pal.dark);
+            set_px(grid, 15, 13, pal.dark);
         }
         AgentVisualState::Error => {
-            set_px(grid, 5, eye_y, theme::AVATAR_PUPIL);
-            set_px(grid, 6, eye_y + 1, theme::AVATAR_PUPIL);
-            set_px(grid, 6, eye_y, theme::AVATAR_PUPIL);
-            set_px(grid, 5, eye_y + 1, theme::AVATAR_PUPIL);
-            set_px(grid, 9, eye_y, theme::AVATAR_PUPIL);
-            set_px(grid, 10, eye_y + 1, theme::AVATAR_PUPIL);
-            set_px(grid, 10, eye_y, theme::AVATAR_PUPIL);
-            set_px(grid, 9, eye_y + 1, theme::AVATAR_PUPIL);
-            fill_row(grid, eye_y + 3, 6, 10, theme::AVATAR_PUPIL);
+            for ox in [7usize, 14] {
+                set_px(grid, ox, 10, theme::AVATAR_PUPIL);
+                set_px(grid, ox + 2, 10, theme::AVATAR_PUPIL);
+                set_px(grid, ox + 1, 11, theme::AVATAR_PUPIL);
+                set_px(grid, ox, 12, theme::AVATAR_PUPIL);
+                set_px(grid, ox + 2, 12, theme::AVATAR_PUPIL);
+            }
+            fill_row(grid, 14, 10, 14, theme::AVATAR_PUPIL);
+        }
+        AgentVisualState::Busy if busy_phase == 2 => {
+            // 第 2 帧轻眨眼
+            fill_row(grid, 12, 7, 10, theme::AVATAR_PUPIL);
+            fill_row(grid, 12, 14, 17, theme::AVATAR_PUPIL);
+            set_px(grid, 11, 14, pal.dark);
+            set_px(grid, 12, 14, pal.dark);
+            set_px(grid, 6, 13, blush);
+            set_px(grid, 17, 13, blush);
         }
         AgentVisualState::Busy | AgentVisualState::NeedsYou => {
-            if blink {
-                fill_row(grid, eye_y + 1, 5, 7, theme::AVATAR_PUPIL);
-                fill_row(grid, eye_y + 1, 9, 11, theme::AVATAR_PUPIL);
+            // 眼神微动：phase 1 右偏 1px，phase 3 左偏 1px，其余居中
+            let (left_ox, right_ox) = if state == AgentVisualState::Busy {
+                match busy_phase {
+                    1 => (8usize, 15usize),
+                    3 => (6usize, 13usize),
+                    _ => (7usize, 14usize),
+                }
             } else {
-                // 2×3 灵动像素眼（顶行高光眼白 + 侧瞳孔 + 下瞳孔）
-                fill_row(grid, eye_y, 5, 7, theme::AVATAR_IVORY);
-                set_px(grid, 5, eye_y + 1, theme::AVATAR_IVORY);
-                set_px(grid, 6, eye_y + 1, theme::AVATAR_PUPIL);
-                fill_row(grid, eye_y + 2, 5, 7, theme::AVATAR_PUPIL);
-
-                fill_row(grid, eye_y, 9, 11, theme::AVATAR_IVORY);
-                set_px(grid, 9, eye_y + 1, theme::AVATAR_IVORY);
-                set_px(grid, 10, eye_y + 1, theme::AVATAR_PUPIL);
-                fill_row(grid, eye_y + 2, 9, 11, theme::AVATAR_PUPIL);
+                (7usize, 14usize)
+            };
+            for ox in [left_ox, right_ox] {
+                for y in 10..=13 {
+                    fill_row(grid, y, ox, ox + 3, theme::AVATAR_PUPIL);
+                }
+                set_px(grid, ox, 10, theme::AVATAR_IVORY);
+                set_px(grid, ox + 1, 10, theme::AVATAR_IVORY);
+                set_px(grid, ox, 11, theme::AVATAR_IVORY);
+                set_px(grid, ox + 2, 13, pal.dark);
             }
+            set_px(grid, 11, 14, pal.dark);
+            set_px(grid, 12, 14, pal.dark);
+            set_px(grid, 6, 13, blush);
+            set_px(grid, 17, 13, blush);
         }
     }
 }
 
-/// 构建 `16×16` 原生像素画布（透明背景为 `None`）。
+/// 绘制两侧小手微动效（Busy 交替轻抬挥手；NeedsYou 右手举起招手）。
+fn draw_native_hands(
+    grid: &mut NativeGrid,
+    pal: PixelPalette,
+    state: AgentVisualState,
+    frame: u8,
+) {
+    let busy_phase = frame % 4;
+    let warn_alt = frame % 2 == 1;
+    match state {
+        AgentVisualState::Busy => match busy_phase {
+            1 => {
+                // 右手微抬轻挥
+                set_px(grid, 19, 17, pal.light);
+                set_px(grid, 20, 16, pal.light);
+                set_px(grid, 20, 17, pal.mid);
+                // 左手自然垂放
+                set_px(grid, 5, 18, pal.dark);
+            }
+            3 => {
+                // 左手微抬轻挥
+                set_px(grid, 4, 17, pal.light);
+                set_px(grid, 3, 16, pal.light);
+                set_px(grid, 3, 17, pal.mid);
+                // 右手自然垂放
+                set_px(grid, 18, 18, pal.dark);
+            }
+            _ => {
+                // 双手自然垂放于躯干两侧
+                set_px(grid, 5, 18, pal.dark);
+                set_px(grid, 18, 18, pal.dark);
+            }
+        },
+        AgentVisualState::NeedsYou => {
+            // 右手轻举招手吸引注意
+            let lift = usize::from(warn_alt);
+            let hand_y = 16usize.saturating_sub(lift);
+            set_px(grid, 19, hand_y + 1, pal.mid);
+            set_px(grid, 20, hand_y, pal.light);
+            set_px(grid, 20, hand_y + 1, pal.mid);
+        }
+        AgentVisualState::Idle | AgentVisualState::Error => {}
+    }
+}
+
+/// 构建 `24×24` 精绘原生像素画布（透明背景为 `None`，自动带 1px 深色轮廓描边）。
 #[must_use]
 pub(crate) fn build_native_grid(
     sprite: AvatarSpriteKind,
@@ -296,60 +449,75 @@ pub(crate) fn build_native_grid(
     frame: u8,
 ) -> NativeGrid {
     let pal = palette_for(tone, state);
-    let active_phase = state.animates_avatar() && (frame % 2 == 1);
-    let hop = usize::from(state == AgentVisualState::Busy && active_phase);
-    let blink = state == AgentVisualState::Busy && active_phase;
+    let busy_phase = if state == AgentVisualState::Busy {
+        frame % 4
+    } else {
+        0
+    };
+    let warn_alt = state == AgentVisualState::NeedsYou && (frame % 2 == 1);
 
     let mut grid: NativeGrid = [[None; NATIVE_AVATAR_SIZE]; NATIVE_AVATAR_SIZE];
 
-    // 1. 圆角 3 阶躯干（body_y = 4 - hop，躯干高 9px，双脚高 2px）
-    let body_y = 4usize.saturating_sub(hop);
-    fill_row(&mut grid, body_y, 3, 13, pal.light);
-    fill_row(&mut grid, body_y + 1, 2, 14, pal.light);
-    fill_row(&mut grid, body_y + 1, 4, 12, pal.mid);
-    for dy in 2..=5 {
-        fill_row(&mut grid, body_y + dy, 2, 14, pal.mid);
-        set_px(&mut grid, 2, body_y + dy, pal.light);
-        set_px(&mut grid, 13, body_y + dy, pal.light);
+    // 1. 圆润 Chibi 头部（y=7..=16）+ 紧凑小躯干与小脚（y=17..=20）
+    fill_row(&mut grid, 7, 6, 18, pal.light);
+    fill_row(&mut grid, 8, 5, 19, pal.light);
+    fill_row(&mut grid, 8, 7, 17, pal.mid);
+    for y in 9..15 {
+        fill_row(&mut grid, y, 4, 20, pal.mid);
+        set_px(&mut grid, 4, y, pal.light);
+        if y < 12 {
+            set_px(&mut grid, 5, y, pal.light);
+        }
+        set_px(&mut grid, 19, y, pal.dark);
     }
-    fill_row(&mut grid, body_y + 6, 2, 14, pal.mid);
-    set_px(&mut grid, 2, body_y + 6, pal.dark);
-    set_px(&mut grid, 13, body_y + 6, pal.dark);
-    fill_row(&mut grid, body_y + 7, 2, 14, pal.dark);
-    set_px(&mut grid, 4, body_y + 7, pal.mid);
-    set_px(&mut grid, 11, body_y + 7, pal.mid);
-    fill_row(&mut grid, body_y + 8, 3, 13, pal.dark);
+    fill_row(&mut grid, 15, 5, 19, pal.mid);
+    set_px(&mut grid, 5, 15, pal.dark);
+    set_px(&mut grid, 18, 15, pal.dark);
+    fill_row(&mut grid, 16, 6, 18, pal.dark);
+
+    // 紧凑小躯干与小脚
+    fill_row(&mut grid, 17, 7, 17, pal.dark);
+    fill_row(&mut grid, 18, 6, 18, pal.mid);
+    set_px(&mut grid, 6, 18, pal.dark);
+    set_px(&mut grid, 17, 18, pal.dark);
+    fill_row(&mut grid, 19, 6, 18, pal.dark);
+    fill_row(&mut grid, 20, 7, 10, pal.dark);
+    fill_row(&mut grid, 20, 14, 17, pal.dark);
 
     // 2. 头饰
-    apply_native_headgear(&mut grid, sprite, pal, state, body_y);
+    apply_native_headgear(&mut grid, sprite, pal, state);
 
-    // 3. 眼部表情
-    draw_native_eyes(&mut grid, sprite, pal, state, blink, body_y);
+    // 3. 眼部微动效
+    draw_native_eyes(&mut grid, sprite, pal, state, busy_phase);
 
-    // 4. 双脚
-    let foot_y = (body_y + 9).min(NATIVE_AVATAR_SIZE - 2);
-    fill_row(&mut grid, foot_y, 4, 7, pal.dark);
-    fill_row(&mut grid, foot_y, 9, 12, pal.dark);
-    fill_row(&mut grid, foot_y + 1, 4, 7, pal.dark);
-    fill_row(&mut grid, foot_y + 1, 9, 12, pal.dark);
+    // 4. 两侧小手微动效
+    draw_native_hands(&mut grid, pal, state, frame);
 
-    // 5. 动态点缀：Busy 右下角星芒 / NeedsYou 右上角呼吸 `!`
-    if state == AgentVisualState::Busy && active_phase {
-        set_px(&mut grid, 14, 13, pal.accent);
-        set_px(&mut grid, 15, 14, pal.accent);
+    // 5. 自动 1px 深色轮廓描边
+    let mut out = apply_outline(&grid, outline_color_for(pal.dark));
+
+    // 6. 描边外状态微点缀（Busy 右下角小星芒呼吸 / NeedsYou 右上角 `!`）
+    if state == AgentVisualState::Busy && (busy_phase == 0 || busy_phase == 2) {
+        set_px(&mut out, 21, 20, pal.accent);
+        set_px(&mut out, 20, 21, pal.accent);
+        set_px(&mut out, 21, 21, theme::AVATAR_IVORY);
+        set_px(&mut out, 22, 21, pal.accent);
+        set_px(&mut out, 21, 22, pal.accent);
     } else if state == AgentVisualState::NeedsYou {
-        let mark_c = if active_phase {
-            theme::AVATAR_IVORY
+        let (c_left, c_right) = if warn_alt {
+            (theme::AVATAR_IVORY, theme::AVATAR_AMBER_3)
         } else {
-            theme::AVATAR_AMBER_3
+            (theme::AVATAR_AMBER_3, theme::AVATAR_AMBER_2)
         };
-        fill_row(&mut grid, 0, 14, 16, mark_c);
-        fill_row(&mut grid, 1, 14, 16, mark_c);
-        fill_row(&mut grid, 2, 14, 16, mark_c);
-        fill_row(&mut grid, 4, 14, 16, mark_c);
+        for y in 1..=4 {
+            set_px(&mut out, 21, y, c_left);
+            set_px(&mut out, 22, y, c_right);
+        }
+        set_px(&mut out, 21, 6, c_left);
+        set_px(&mut out, 22, 6, c_right);
     }
 
-    grid
+    out
 }
 
 fn color_to_rgba(color: Option<Color>) -> [u8; 4] {
@@ -359,7 +527,7 @@ fn color_to_rgba(color: Option<Color>) -> [u8; 4] {
     }
 }
 
-/// 将 `16×16` 像素画布编码为原始 32 位 RGBA 字节（共 `1024` 字节）。
+/// 将 `24×24` 像素画布编码为原始 32 位 RGBA 字节（共 `2304` 字节）。
 #[must_use]
 pub fn build_native_rgba(
     sprite: AvatarSpriteKind,
@@ -431,9 +599,9 @@ fn push_png_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
-/// 零依赖无压缩 PNG 编码器（RFC 2083 + RFC 1950 stored DEFLATE block，专供 `16×16` RGBA）。
+/// 零依赖无压缩 PNG 编码器（RFC 2083 + RFC 1950 stored DEFLATE block，专供 `24×24` RGBA）。
 #[must_use]
-pub fn encode_rgba_png_16x16(rgba: &[u8; NATIVE_AVATAR_SIZE * NATIVE_AVATAR_SIZE * 4]) -> Vec<u8> {
+pub fn encode_rgba_png(rgba: &[u8; NATIVE_AVATAR_SIZE * NATIVE_AVATAR_SIZE * 4]) -> Vec<u8> {
     let stride = NATIVE_AVATAR_SIZE * 4;
     let mut raw = Vec::with_capacity(NATIVE_AVATAR_SIZE * (stride + 1));
     for y in 0..NATIVE_AVATAR_SIZE {
@@ -442,7 +610,7 @@ pub fn encode_rgba_png_16x16(rgba: &[u8; NATIVE_AVATAR_SIZE * NATIVE_AVATAR_SIZE
         raw.extend_from_slice(&rgba[start..start + stride]);
     }
 
-    // Stored zlib block (1040 bytes < 65535)
+    // Stored zlib block (2328 bytes < 65535)
     let raw_len = u16::try_from(raw.len()).unwrap_or(0);
     let mut zlib = Vec::with_capacity(2 + 5 + raw.len() + 4);
     zlib.extend_from_slice(&[0x78, 0x01]); // CMF=8, FLG=1 (valid FCHECK)
@@ -456,7 +624,7 @@ pub fn encode_rgba_png_16x16(rgba: &[u8; NATIVE_AVATAR_SIZE * NATIVE_AVATAR_SIZE
     png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
 
     let mut ihdr = [0u8; 13];
-    let dim = u32::try_from(NATIVE_AVATAR_SIZE).unwrap_or(16).to_be_bytes();
+    let dim = u32::try_from(NATIVE_AVATAR_SIZE).unwrap_or(24).to_be_bytes();
     ihdr[0..4].copy_from_slice(&dim);
     ihdr[4..8].copy_from_slice(&dim);
     ihdr[8] = 8; // bit depth
@@ -474,7 +642,7 @@ pub fn encode_rgba_png_16x16(rgba: &[u8; NATIVE_AVATAR_SIZE * NATIVE_AVATAR_SIZE
 #[must_use]
 pub fn encode_iterm2_placement(p: &NativeAvatarPlacement) -> String {
     let rgba = build_native_rgba(p.sprite, p.tone, p.state, p.frame);
-    let png = encode_rgba_png_16x16(&rgba);
+    let png = encode_rgba_png(&rgba);
     let payload = base64::engine::general_purpose::STANDARD.encode(png);
     let row = p.rect.y.saturating_add(1);
     let col = p.rect.x.saturating_add(1);
@@ -576,17 +744,14 @@ mod tests {
             NativeGraphicsProtocol::detect_from_vars(None, None, None, None, Some("iTerm.app"), None, None),
             NativeGraphicsProtocol::ITerm2
         );
-        // tmux 下默认安全回退为通用四分块
         assert_eq!(
             NativeGraphicsProtocol::detect_from_vars(None, Some("/tmp/tmux-1000/default"), None, None, Some("ghostty"), None, None),
             NativeGraphicsProtocol::None
         );
-        // macOS Terminal.app 自动回退
         assert_eq!(
             NativeGraphicsProtocol::detect_from_vars(None, None, None, None, Some("Apple_Terminal"), Some("xterm-256color"), None),
             NativeGraphicsProtocol::None
         );
-        // 显式环境变量覆写优先级最高
         assert_eq!(
             NativeGraphicsProtocol::detect_from_vars(Some("quadrant"), None, None, Some("1"), Some("ghostty"), None, None),
             NativeGraphicsProtocol::None
@@ -605,7 +770,7 @@ mod tests {
             AgentVisualState::Error,
             AgentVisualState::Idle,
         ] {
-            for frame in [0u8, 1u8] {
+            for frame in 0u8..4 {
                 let grids: Vec<NativeGrid> = ALL_SPRITES
                     .iter()
                     .map(|&s| build_native_grid(s, AvatarTone::Jade, state, frame))
@@ -614,13 +779,40 @@ mod tests {
                     for j in (i + 1)..grids.len() {
                         assert_ne!(
                             grids[i], grids[j],
-                            "原生 16×16 造型 {:?} 与 {:?} 在 {:?} 状态第 {frame} 帧撞图",
+                            "原生 24×24 造型 {:?} 与 {:?} 在 {:?} 状态第 {frame} 帧撞图",
                             ALL_SPRITES[i], ALL_SPRITES[j], state
                         );
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn busy_and_needs_you_animate_eyes_and_hands_while_idle_error_stay_static() {
+        let busy_frames: Vec<NativeGrid> = (0u8..4)
+            .map(|f| build_native_grid(AvatarSpriteKind::Crown, AvatarTone::Jade, AgentVisualState::Busy, f))
+            .collect();
+        for i in 0..4 {
+            for j in (i + 1)..4 {
+                assert_ne!(busy_frames[i], busy_frames[j], "Busy 第 {i} 帧与第 {j} 帧应存在微动效差异");
+            }
+        }
+
+        let warn_0 = build_native_grid(AvatarSpriteKind::Visor, AvatarTone::Mauve, AgentVisualState::NeedsYou, 0);
+        let warn_1 = build_native_grid(AvatarSpriteKind::Visor, AvatarTone::Mauve, AgentVisualState::NeedsYou, 1);
+        assert_ne!(warn_0, warn_1, "NeedsYou 应有招手与感叹号呼吸动效");
+
+        assert_eq!(
+            build_native_grid(AvatarSpriteKind::Dome, AvatarTone::Moss, AgentVisualState::Idle, 0),
+            build_native_grid(AvatarSpriteKind::Dome, AvatarTone::Moss, AgentVisualState::Idle, 1),
+            "Idle 应保持静默"
+        );
+        assert_eq!(
+            build_native_grid(AvatarSpriteKind::Square, AvatarTone::Moss, AgentVisualState::Error, 0),
+            build_native_grid(AvatarSpriteKind::Square, AvatarTone::Moss, AgentVisualState::Error, 1),
+            "Error 应保持静默"
+        );
     }
 
     #[test]
@@ -631,7 +823,7 @@ mod tests {
             AgentVisualState::Busy,
             0,
         );
-        let png = encode_rgba_png_16x16(&rgba);
+        let png = encode_rgba_png(&rgba);
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(png.windows(4).any(|w| w == b"IHDR"));
         assert!(png.windows(4).any(|w| w == b"IDAT"));
@@ -650,24 +842,21 @@ mod tests {
         let mut sink = Vec::new();
         let mut last = Vec::new();
 
-        // 首次绘制：发送清屏 + 放置序列并包裹光标保存/恢复
         let wrote = flush_native_avatars(&mut sink, NativeGraphicsProtocol::Kitty, &[placement], &mut last)
             .expect("flush first frame");
         assert!(wrote);
         let first_out = String::from_utf8(sink.clone()).expect("utf8");
         assert!(first_out.starts_with("\x1b7"));
         assert!(first_out.contains("\x1b_Ga=d,d=A,q=2\x1b\\"));
-        assert!(first_out.contains("a=T,f=32,s=16,v=16,c=6,r=3,C=1,q=2;"));
+        assert!(first_out.contains("a=T,f=32,s=24,v=24,c=4,r=2,C=1,q=2;"));
         assert!(first_out.ends_with("\x1b8"));
 
-        // 相同帧：零写入
         sink.clear();
         let wrote_again = flush_native_avatars(&mut sink, NativeGraphicsProtocol::Kitty, &[placement], &mut last)
             .expect("flush unchanged");
         assert!(!wrote_again);
         assert!(sink.is_empty());
 
-        // 切出工坊模式（pending 为空）：自动发送清屏指令清除残留
         let cleared = flush_native_avatars(&mut sink, NativeGraphicsProtocol::Kitty, &[], &mut last)
             .expect("flush empty");
         assert!(cleared);

@@ -110,10 +110,30 @@ pub struct StudioAgentCard {
     pub state: AgentVisualState,
     /// 卡片首行：实时运行阶段（思考中 / 等待响应 / 生成中 / 执行中 / 异常 / 空闲等）。
     pub phase: AgentLivePhase,
+    /// 执行工具时首行展示的映射中文工具名（如「读取」「运行」「编辑」）；非工具态为 `None`。
+    pub active_tool_label: Option<String>,
     /// 卡片第二行候选：工具调用 `description` 摘要或错误信息（交由每卡 `StatusDwell` 防闪烁驻留）。
     pub detail: StatusCandidate,
     pub sprite: AvatarSpriteKind,
     pub tone: AvatarTone,
+}
+
+impl StudioAgentCard {
+    /// 首行极简状态标签：执行工具时优先展示映射中文工具名，其余阶段展示阶段文案。
+    #[must_use]
+    pub fn phase_display_label(&self) -> std::borrow::Cow<'_, str> {
+        if self.phase == AgentLivePhase::ExecutingTool {
+            if let Some(tool) = self
+                .active_tool_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return std::borrow::Cow::Borrowed(tool);
+            }
+        }
+        std::borrow::Cow::Borrowed(self.phase.label())
+    }
 }
 
 /// 纯轮次消息条（彻底剔除工具调用与思考过程）。
@@ -247,6 +267,46 @@ fn clean_raw_tool_label(raw: &str) -> Option<String> {
     }
 }
 
+/// 将原始工具名（英文产品名/primitive/已中文名）映射为卡片首行极简中文工具名。
+#[must_use]
+pub fn localize_tool_phase_label(raw: &str) -> Option<String> {
+    let cleaned = clean_tool_name_display(raw);
+    if cleaned.is_empty() {
+        return None;
+    }
+    // 已是本地化中文名（含非 ASCII 字符）时原样保留，避免落入协议层默认 `"Run"` 回退导致失真。
+    if !cleaned.is_ascii() {
+        return Some(cleaned);
+    }
+    let mapped = match cleaned.to_ascii_lowercase().as_str() {
+        "bash" | "shell" | "sh" | "exec" | "execute_bash" | "run_command" | "terminal" => {
+            Some("运行")
+        }
+        "read" | "read_file" | "view_file" | "cat" => Some("读取"),
+        "write" | "write_file" | "write_to_file" => Some("写入"),
+        "edit" | "edit_file" | "apply_patch" | "replace_file" => Some("编辑"),
+        "grep" | "grep_search" | "ripgrep" | "rg" | "search" => Some("搜索"),
+        "glob" | "find_files" | "find" => Some("找文件"),
+        "list" | "list_dir" | "list_files" | "ls" => Some("列表"),
+        "web_search" | "websearch" => Some("外搜"),
+        "web_fetch" | "webfetch" | "fetch_url" => Some("抓取"),
+        "ask_user" | "ask" => Some("提问"),
+        "subagent" | "delegate" => Some("子代理"),
+        _ => None,
+    };
+    if let Some(zh) = mapped {
+        return Some(zh.to_string());
+    }
+    if pony_agent_core::agent::tools::model_visible_tool_name_opt(&cleaned).is_some() {
+        if let Some(zh) =
+            pony_agent_core::agent::tools::tool_display_metadata_for_name(&cleaned).display_name_zh
+        {
+            return Some(zh);
+        }
+    }
+    Some(cleaned)
+}
+
 fn running_tool_detail(tool_activity: &ToolActivity, fallback_tool_name: &str) -> String {
     if let Some(desc) = tool_activity.running_description() {
         return desc.to_string();
@@ -269,11 +329,11 @@ fn last_tool_detail(tool_activity: &ToolActivity) -> Option<String> {
     tool_activity.last().and_then(clean_raw_tool_label)
 }
 
-/// 将运行时字段与工具活动拆分为：首行实时阶段 `AgentLivePhase` + 第二行单行候选 `StatusCandidate`。
+/// 将运行时字段与工具活动拆分为：首行实时阶段 `AgentLivePhase` + 映射中文工具名 + 第二行候选 `StatusCandidate`。
 fn project_running_phase_and_detail(
     fields: &RunningStatusFields<'_>,
     tool_activity: &ToolActivity,
-) -> (AgentLivePhase, StatusCandidate) {
+) -> (AgentLivePhase, Option<String>, StatusCandidate) {
     if fields.stopping_turn_id.is_some() {
         let trimmed = fields.status_text.trim();
         let detail = if trimmed.contains("等待安全收口") {
@@ -281,11 +341,12 @@ fn project_running_phase_and_detail(
         } else {
             clear_detail_immediately()
         };
-        return (AgentLivePhase::Stopping, detail);
+        return (AgentLivePhase::Stopping, None, detail);
     }
     if let Some((attempt, max_attempts)) = fields.provider_retry {
         return (
             AgentLivePhase::WaitingResponse,
+            None,
             StatusCandidate::normal(
                 format!("正在重试（{attempt}/{max_attempts}）…"),
                 StatusTone::Warn,
@@ -295,32 +356,42 @@ fn project_running_phase_and_detail(
     if let Some(phase) = fields.provider_phase {
         return (
             AgentLivePhase::WaitingResponse,
+            None,
             StatusCandidate::normal(followup_phase_text(phase), StatusTone::Warn),
         );
     }
     if fields.upstream_idle.awaiting_first_byte() {
         let detail = last_tool_detail(tool_activity)
             .map_or_else(empty_detail, |d| StatusCandidate::normal(d, StatusTone::Success));
-        return (AgentLivePhase::WaitingResponse, detail);
+        return (AgentLivePhase::WaitingResponse, None, detail);
     }
     match fields.runtime_mode {
-        RuntimeMode::ExecutingTool(name) => (
-            AgentLivePhase::ExecutingTool,
-            StatusCandidate::normal(running_tool_detail(tool_activity, name.as_str()), StatusTone::Muted),
-        ),
+        RuntimeMode::ExecutingTool(name) => {
+            let tool_label = localize_tool_phase_label(name.as_str())
+                .or_else(|| tool_activity.running().and_then(localize_tool_phase_label));
+            (
+                AgentLivePhase::ExecutingTool,
+                tool_label,
+                StatusCandidate::normal(
+                    running_tool_detail(tool_activity, name.as_str()),
+                    StatusTone::Muted,
+                ),
+            )
+        }
         RuntimeMode::Thinking => {
             let detail = last_tool_detail(tool_activity)
                 .map_or_else(empty_detail, |d| StatusCandidate::normal(d, StatusTone::Success));
-            (AgentLivePhase::Thinking, detail)
+            (AgentLivePhase::Thinking, None, detail)
         }
         RuntimeMode::Responding => {
             let detail = last_tool_detail(tool_activity)
                 .map_or_else(empty_detail, |d| StatusCandidate::normal(d, StatusTone::Success));
-            (AgentLivePhase::Generating, detail)
+            (AgentLivePhase::Generating, None, detail)
         }
-        RuntimeMode::Connecting => (AgentLivePhase::WaitingResponse, empty_detail()),
+        RuntimeMode::Connecting => (AgentLivePhase::WaitingResponse, None, empty_detail()),
         RuntimeMode::WaitingApproval => (
             AgentLivePhase::NeedsYou,
+            None,
             StatusCandidate::immediate("等待确认", StatusTone::Warn),
         ),
         RuntimeMode::Failed(msg) => {
@@ -331,22 +402,26 @@ fn project_running_phase_and_detail(
             };
             (
                 AgentLivePhase::Error,
+                None,
                 StatusCandidate::immediate(err, StatusTone::Danger),
             )
         }
         RuntimeMode::Ready | RuntimeMode::Completed => {
             if let Some(desc) = tool_activity.running_description() {
+                let tool_label = tool_activity.running().and_then(localize_tool_phase_label);
                 (
                     AgentLivePhase::ExecutingTool,
+                    tool_label,
                     StatusCandidate::normal(desc, StatusTone::Muted),
                 )
             } else if let Some(last) = last_tool_detail(tool_activity) {
                 (
                     AgentLivePhase::WaitingResponse,
+                    None,
                     StatusCandidate::normal(last, StatusTone::Success),
                 )
             } else {
-                (AgentLivePhase::WaitingResponse, empty_detail())
+                (AgentLivePhase::WaitingResponse, None, empty_detail())
             }
         }
     }
@@ -371,16 +446,18 @@ pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
     };
     let is_error = !needs_you && !busy && failed_msg.is_some();
 
-    let (visual_state, phase, detail) = if needs_you {
+    let (visual_state, phase, active_tool_label, detail) = if needs_you {
         (
             AgentVisualState::NeedsYou,
             AgentLivePhase::NeedsYou,
+            None,
             StatusCandidate::immediate("等待你的确认", StatusTone::Warn),
         )
     } else if busy || state.stopping_turn_id.is_some() {
         let fields = RunningStatusFields::from_state(state);
-        let (phase, detail) = project_running_phase_and_detail(&fields, &state.tool_activity);
-        (AgentVisualState::Busy, phase, detail)
+        let (phase, tool_label, detail) =
+            project_running_phase_and_detail(&fields, &state.tool_activity);
+        (AgentVisualState::Busy, phase, tool_label, detail)
     } else if is_error {
         let err = failed_msg
             .filter(|s| !s.is_empty())
@@ -388,12 +465,14 @@ pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
         (
             AgentVisualState::Error,
             AgentLivePhase::Error,
+            None,
             StatusCandidate::immediate(err, StatusTone::Danger),
         )
     } else {
         (
             AgentVisualState::Idle,
             AgentLivePhase::Idle,
+            None,
             clear_detail_immediately(),
         )
     };
@@ -417,6 +496,7 @@ pub fn project_lead_card(state: &TuiState) -> StudioAgentCard {
         role: AgentRoleKind::Lead,
         state: visual_state,
         phase,
+        active_tool_label,
         detail,
         sprite: sprite_for_agent(AgentRoleKind::Lead, "lead"),
         tone: tone_for_agent(AgentRoleKind::Lead, "lead"),
@@ -451,7 +531,7 @@ fn waiting_approval_detail(description: &str) -> StatusCandidate {
 fn live_running_phase_and_detail(
     live_views: &HashMap<String, SessionLiveView>,
     session_id: Option<&str>,
-) -> Option<(AgentLivePhase, StatusCandidate)> {
+) -> Option<(AgentLivePhase, Option<String>, StatusCandidate)> {
     let view = session_id.and_then(|sid| live_views.get(sid))?;
     if view.lifecycle == crate::tui::BackgroundTurnLifecycle::Settled {
         return None;
@@ -524,21 +604,22 @@ fn project_teammate_card(
         && !roster_interrupted
         && (live_failed.is_some() || roster_failed || entry.last_error.is_some());
 
-    let (visual_state, phase, detail) = if needs_you {
+    let (visual_state, phase, active_tool_label, detail) = if needs_you {
         (
             AgentVisualState::NeedsYou,
             AgentLivePhase::NeedsYou,
+            None,
             StatusCandidate::immediate("等待确认", StatusTone::Warn),
         )
     } else if is_busy {
-        let (phase, detail) = live_running.unwrap_or_else(|| {
+        let (phase, tool_label, detail) = live_running.unwrap_or_else(|| {
             if status.eq_ignore_ascii_case("provisioning") {
-                (AgentLivePhase::Preparing, empty_detail())
+                (AgentLivePhase::Preparing, None, empty_detail())
             } else {
-                (AgentLivePhase::ExecutingTool, empty_detail())
+                (AgentLivePhase::ExecutingTool, None, empty_detail())
             }
         });
-        (AgentVisualState::Busy, phase, detail)
+        (AgentVisualState::Busy, phase, tool_label, detail)
     } else if is_error {
         let err = live_failed
             .filter(|s| !s.is_empty())
@@ -553,18 +634,21 @@ fn project_teammate_card(
         (
             AgentVisualState::Error,
             AgentLivePhase::Error,
+            None,
             StatusCandidate::immediate(err, StatusTone::Danger),
         )
     } else if roster_interrupted {
         (
             AgentVisualState::Idle,
             AgentLivePhase::Interrupted,
+            None,
             clear_detail_immediately(),
         )
     } else {
         (
             AgentVisualState::Idle,
             AgentLivePhase::Idle,
+            None,
             clear_detail_immediately(),
         )
     };
@@ -595,6 +679,7 @@ fn project_teammate_card(
         role: AgentRoleKind::Teammate,
         state: visual_state,
         phase,
+        active_tool_label,
         detail,
     }
 }
@@ -606,10 +691,11 @@ fn project_subagent_card(
 ) -> Option<StudioAgentCard> {
     use pony_agent_core::agent::orchestration::SubagentRunStatus;
     // 已完成的外援自动退场。
-    let (visual_state, phase, detail) = match row.status {
+    let (visual_state, phase, active_tool_label, detail) = match row.status {
         SubagentRunStatus::WaitingApproval => (
             AgentVisualState::NeedsYou,
             AgentLivePhase::NeedsYou,
+            None,
             waiting_approval_detail(&row.description),
         ),
         SubagentRunStatus::Running => {
@@ -618,9 +704,10 @@ fn project_subagent_card(
                 (
                     AgentVisualState::NeedsYou,
                     AgentLivePhase::NeedsYou,
+                    None,
                     waiting_approval_detail(&row.description),
                 )
-            } else if let Some((live_phase, live_detail)) =
+            } else if let Some((live_phase, tool_label, live_detail)) =
                 live_running_phase_and_detail(live_views, Some(row.session_id.as_str()))
             {
                 let detail = if live_detail.text.is_empty() && !desc.is_empty() {
@@ -628,14 +715,19 @@ fn project_subagent_card(
                 } else {
                     live_detail
                 };
-                (AgentVisualState::Busy, live_phase, detail)
+                (AgentVisualState::Busy, live_phase, tool_label, detail)
             } else {
                 let detail = if desc.is_empty() {
                     empty_detail()
                 } else {
                     StatusCandidate::normal(desc, StatusTone::Muted)
                 };
-                (AgentVisualState::Busy, AgentLivePhase::ExecutingTool, detail)
+                (
+                    AgentVisualState::Busy,
+                    AgentLivePhase::ExecutingTool,
+                    None,
+                    detail,
+                )
             }
         }
         SubagentRunStatus::Failed => {
@@ -648,6 +740,7 @@ fn project_subagent_card(
             (
                 AgentVisualState::Error,
                 AgentLivePhase::Error,
+                None,
                 StatusCandidate::immediate(err, StatusTone::Danger),
             )
         }
@@ -694,6 +787,7 @@ fn project_subagent_card(
         role: AgentRoleKind::Subagent,
         state: visual_state,
         phase,
+        active_tool_label,
         detail,
     })
 }
