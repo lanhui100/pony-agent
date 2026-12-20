@@ -177,6 +177,7 @@ fn replay_single_turn_record(
             &mut span,
             record.input_text.as_deref(),
             record.output_text.as_deref(),
+            true,
         );
     }
 

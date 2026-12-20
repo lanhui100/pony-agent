@@ -903,7 +903,13 @@ impl SessionLogStore {
         session_id: &str,
         meta: &SessionLogMeta,
     ) -> Result<LogWriter, LogStoreError> {
-        let path = self.log_path(session_id, &meta.cwd)?;
+        // C-P2-5c：跨 cwd 续聊时复用已有会话日志目录，避免在不同 cwd 分组下创建第二个目录
+        // 导致后续 open_read 触发 SessionDirAmbiguous。
+        let path = match self.resolve_session_dir(session_id) {
+            Ok(existing_dir) => existing_dir.join(SESSION_LOG_FILE_NAME),
+            Err(LogStoreError::SessionNotFound { .. }) => self.log_path(session_id, &meta.cwd)?,
+            Err(other) => return Err(other),
+        };
         let dir = path
             .parent()
             .ok_or_else(|| LogStoreError::InvalidSessionId {
@@ -1387,5 +1393,46 @@ mod unit_tests {
         assert_eq!(normalize_cwd_segment("/Users/dm/Code"), "--Users-dm-Code--");
         assert_eq!(normalize_cwd_segment("/"), "--root--");
         assert_eq!(normalize_cwd_segment(".hidden"), "--~2ehidden--");
+    }
+}
+
+#[cfg(test)]
+mod wave2_cross_cwd_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn wave2_open_write_reuses_existing_dir_across_cwds() {
+        let root = std::env::temp_dir().join(format!(
+            "pony-log-store-wave2-cross-cwd-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = SessionLogStore::new(&root);
+        let sid = "sess_cross_cwd_001";
+
+        let meta_a = SessionLogMeta::new(sid, "/workspace/project-a");
+        let path_a = {
+            let mut w1 = store.open_write(sid, &meta_a).expect("open_write cwd A");
+            w1.append_commands(1000, &[json!({"op": "a"})]).expect("append A");
+            w1.path().to_path_buf()
+        };
+
+        let meta_b = SessionLogMeta::new(sid, "/workspace/project-b");
+        let path_b = {
+            let mut w2 = store.open_write(sid, &meta_b).expect("open_write cwd B must reuse A");
+            w2.append_commands(2000, &[json!({"op": "b"})]).expect("append B");
+            w2.path().to_path_buf()
+        };
+
+        assert_eq!(path_a, path_b, "cross-cwd open_write must reuse existing session log path");
+        // open_read must succeed without SessionDirAmbiguous
+        assert!(store.open_read(sid, None).is_ok(), "open_read must not hit SessionDirAmbiguous");
+        let lines = std::fs::read_to_string(&path_a).expect("read log").lines().count();
+        assert_eq!(lines, 3, "1 header + 2 command records expected");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

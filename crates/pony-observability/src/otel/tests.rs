@@ -121,6 +121,7 @@ fn concurrent_turns_do_not_share_parent_span() {
                 &format!("sess-{index}"),
                 expected.clone(),
                 true,
+                false,
             );
             assert!(slot.is_some(), "活动 turn 必须登记成功");
             assert!(
@@ -1124,7 +1125,7 @@ fn turn_error_aggregation_first_wins_and_take_clears() {
     mark_active_turn_error(TURN_ERROR_PREFIX_TOOL_FAILED);
     assert_eq!(take_active_turn_error(), None, "无活动 turn 时不得产生聚合");
 
-    let slot = register_active_turn("turn-err", "sess-err", span_context(0x2000), true);
+    let slot = register_active_turn("turn-err", "sess-err", span_context(0x2000), true, false);
     mark_active_turn_error(TURN_ERROR_PREFIX_TOOL_FAILED);
     mark_active_turn_error(TURN_ERROR_PREFIX_QUOTA_BLOCKED);
     assert_eq!(
@@ -1683,4 +1684,21 @@ fn force_export_replay_returns_fresh_trace_ids_and_emits_child_spans() {
     assert!(wire.contains(ATTR_LANGFUSE_RELEASE), "必须写入 langfuse.release");
     assert!(wire.contains(ATTR_GEN_AI_COST_USD), "必须写入 gen_ai.cost.usd");
     assert!(wire.contains("gpt-4.1-mini"), "llm.chat 必须携带模型名");
+}
+
+#[test]
+fn wave2_child_turn_uses_pony_child_session_id_instead_of_langfuse_session_id() {
+    let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let _guard = begin_turn_trace_with_parent("child-sess-99", "turn-child-1", 1, Some(parent));
+    let mut attrs = Vec::new();
+    push_active_session_attribute(&mut attrs);
+    assert!(
+        attrs.iter().all(|kv| kv.key.as_str() != ATTR_LANGFUSE_SESSION_ID),
+        "child turn must never emit langfuse.session.id on child spans"
+    );
+    let child_attr = attrs
+        .iter()
+        .find(|kv| kv.key.as_str() == ATTR_PONY_CHILD_SESSION_ID)
+        .expect("child turn must emit pony.child_session.id");
+    assert_eq!(child_attr.value.as_str().as_ref(), "child-sess-99");
 }

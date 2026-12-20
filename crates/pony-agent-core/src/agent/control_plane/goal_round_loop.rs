@@ -108,30 +108,32 @@ where
     };
 
     // 本轮终态归约：失败轮**不推进预算**（C2），挂起轮是「暂停」而不是「终止」。
-    match goal::goal_round_outcome_gate(outcome) {
+    let active_goal = match goal::goal_round_outcome_gate(outcome) {
         GoalRoundGateDecision::Continue => {
             state.consecutive_failures = 0;
-            if let Err(error) =
-                goal::advance_goal_round_for_outcome(&active_goal.id, GoalRoundOutcome::Succeeded)
+            match goal::advance_goal_round_for_outcome(&active_goal.id, GoalRoundOutcome::Succeeded)
             {
-                // 预算推进落盘失败 ⇒ 停（不得让「轮次已跑完但预算没记」演变成无限续轮）。
-                log_json(
-                    "warn",
-                    "goal_round_advance_failed",
-                    &[
-                        ("stage", serde_json::json!("after_turn")),
-                        ("session_id", serde_json::json!(&session_id)),
-                        ("goal_id", serde_json::json!(&active_goal.id)),
-                        ("error", serde_json::json!(error)),
-                    ],
-                );
-                report_stopped(
-                    &session_id,
-                    &active_goal,
-                    &GoalRoundStopReason::BudgetPersistFailed,
-                    state.consecutive_failures,
-                );
-                return Advance::Stop;
+                Ok(updated) => updated,
+                Err(error) => {
+                    // 预算推进落盘失败 ⇒ 停（不得让「轮次已跑完但预算没记」演变成无限续轮）。
+                    log_json(
+                        "warn",
+                        "goal_round_advance_failed",
+                        &[
+                            ("stage", serde_json::json!("after_turn")),
+                            ("session_id", serde_json::json!(&session_id)),
+                            ("goal_id", serde_json::json!(&active_goal.id)),
+                            ("error", serde_json::json!(error)),
+                        ],
+                    );
+                    report_stopped(
+                        &session_id,
+                        &active_goal,
+                        &GoalRoundStopReason::BudgetPersistFailed,
+                        state.consecutive_failures,
+                    );
+                    return Advance::Stop;
+                }
             }
         }
         GoalRoundGateDecision::Pause => {
@@ -151,8 +153,9 @@ where
                 return Advance::Stop;
             }
             state.consecutive_failures = state.consecutive_failures.saturating_add(1);
+            active_goal
         }
-    }
+    };
 
     // 边界判定走**唯一** gate（含待作答让位 / 连续失败熔断 / 目标预算 / 每线程预算）。
     let Some(updated_goal) = plan_continuation(
@@ -169,7 +172,7 @@ where
     Advance::Continue(Box::new(build_continuation_input(
         &session_id,
         &updated_goal,
-        updated_goal.rounds_started,
+        updated_goal.rounds_started.saturating_add(1),
         inherited_authorization_mode,
     )))
 }
@@ -243,7 +246,9 @@ fn plan_continuation(
         max_auto_continues: u32::try_from(crate::agent::planner::MAX_CONSECUTIVE_AUTO_CONTINUES)
             .unwrap_or(u32::MAX),
     });
-    let reason = decision.stop_reason()?;
+    let Some(reason) = decision.stop_reason() else {
+        return Some(goal.clone());
+    };
     report_stopped(session_id, goal, &reason, consecutive_failures);
     // O5：预算耗尽 ⇒ 落 blocked（否则目标永久 active+Armed：UI 说谎且 `resume` 无解释地拒绝）。
     if matches!(reason, GoalRoundStopReason::BudgetExhausted { .. }) {
@@ -312,4 +317,39 @@ fn report_stopped(
 
 fn log_json(level: &str, event: &str, fields: &[(&str, serde_json::Value)]) {
     crate::agent::otel::log::log_json_with_fields(level, event, None, fields);
+}
+
+#[cfg(test)]
+mod wave2_goal_round_loop_tests {
+    use super::*;
+    use crate::agent::goal::GoalActivation;
+
+    fn sample_goal(rounds_started: u32, max_goal_rounds: u32) -> GoalData {
+        GoalData {
+            id: "goal_wave2_test".to_string(),
+            session_id: "sess_wave2_test".to_string(),
+            objective: "verify continuation".to_string(),
+            phase: "active".to_string(),
+            activation: GoalActivation::Armed,
+            max_goal_rounds,
+            rounds_started,
+            blocked_reason: None,
+            revision: 1,
+        }
+    }
+
+    #[test]
+    fn plan_continuation_returns_some_goal_when_gate_allows_continue() {
+        let g = sample_goal(1, 5);
+        let planned = plan_continuation("sess_wave2_test", &g, 0, 0, (0, 0));
+        assert!(planned.is_some(), "Continue gate must return Some(goal) instead of stopping");
+        assert_eq!(planned.unwrap().rounds_started, 1);
+    }
+
+    #[test]
+    fn plan_continuation_stops_when_pending_host_request_exists() {
+        let g = sample_goal(1, 5);
+        let planned = plan_continuation("sess_wave2_test", &g, 0, 0, (1, 0));
+        assert!(planned.is_none(), "Pending Ask must pause continuation");
+    }
 }

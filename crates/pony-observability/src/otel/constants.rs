@@ -189,6 +189,8 @@ pub const ATTR_GEN_AI_OPERATION_NAME: &str = "gen_ai.operation.name";
 
 /// Langfuse 会话 id：同一会话的多轮 turn 聚合到一条 Langfuse session。
 pub const ATTR_LANGFUSE_SESSION_ID: &str = "langfuse.session.id";
+/// 子 turn（teammate/subagent）所属会话 id；避免覆写父 trace 的 `langfuse.session.id`。
+pub const ATTR_PONY_CHILD_SESSION_ID: &str = "pony.child_session.id";
 
 /// Langfuse 用户 id：有则带，无则**不输出该键**。
 pub const ATTR_LANGFUSE_USER_ID: &str = "langfuse.user.id";

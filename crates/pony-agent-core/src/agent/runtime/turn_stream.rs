@@ -706,12 +706,18 @@ impl AgentRuntime {
 
                 // 逐调用记录（供批后**一次**回填）：同签名计数亦按 per-call 口径在**执行点**记账
                 // （闸点只读；被拦下的调用不记账，否则收尾后的重试会被自己推高计数）。
+                empty_search_guard.observe_and_annotate(&current_tool_call, &mut tool_result);
                 record_tool_execution_for_same_signature(
                     &mut same_signatures,
                     &current_tool_call,
                     &tool_result,
                 );
-                empty_search_guard.observe_and_annotate(&current_tool_call, &mut tool_result);
+                annotate_repeat_tool_soft_reminder(
+                    &same_signatures,
+                    &current_tool_call,
+                    &mut tool_result,
+                    max_same_signature_occurrences_per_turn(),
+                );
                 executed_calls.push(current_tool_call.clone());
                 executed_results.push(tool_result.clone());
                 // 批终止符：交互类工具（Ask / Permission…）执行完即停批，后续调用不执行。

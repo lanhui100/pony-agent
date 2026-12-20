@@ -1052,6 +1052,70 @@ pub(super) fn record_tool_execution_for_same_signature(
     }
 }
 
+/// DSH 借鉴（`repeat-tool-reminder`）：非阻断软提醒阈值。
+/// 当同签名调用达到软提醒阈值（2、3、5、8 或已触达本轮同签名上限）时，向本次工具输出追加
+/// `<system_reminder>` 引导模型调整参数或进入汇总，避免长程运行中毫无预警地撞上硬熔断墙。
+pub(super) fn build_repeat_tool_soft_reminder(
+    tool_name: &str,
+    occurrences: usize,
+    limit: usize,
+) -> Option<String> {
+    if occurrences < 2 || limit == 0 {
+        return None;
+    }
+    let at_milestone = matches!(occurrences, 2 | 3 | 5 | 8);
+    let at_limit = occurrences >= limit;
+    if !at_milestone && !at_limit {
+        return None;
+    }
+    if at_limit {
+        Some(format!(
+            "You have now called `{tool_name}` with identical arguments {occurrences} times (limit: {limit}). Repeating the exact same call again will trigger a loop guard and force turn wrap-up. Change parameters, inspect different evidence, or synthesize your answer now."
+        ))
+    } else {
+        Some(format!(
+            "You have called `{tool_name}` with identical arguments {occurrences} times in this turn. Avoid repeating identical calls without new state changes; adjust arguments or move to the next step."
+        ))
+    }
+}
+
+/// 在同签名记账之后按需向 `tool_result.output` 注入非阻断重复调用软提醒。
+/// - 跳过已产生状态变更（`changed_world == true`）的写入调用；
+/// - 若 `tool_result.output` 为 JSON 对象，注入 `repeat_tool_reminder` 字段保真 JSON 结构；
+///   仅对纯文本输出追加 `<system_reminder>` 尾注。
+pub(super) fn annotate_repeat_tool_soft_reminder(
+    tracker: &SameSignatureTracker,
+    tool_call: &ToolCall,
+    tool_result: &mut ToolResult,
+    limit: usize,
+) {
+    if !should_count_same_signature_execution(tool_call, tool_result)
+        || tool_execution_changed_world(tool_call, tool_result)
+    {
+        return;
+    }
+    let signature = tool_call_signature(tool_call);
+    let occurrences = tracker.occurrence_count(&signature);
+    let Some(reminder) = build_repeat_tool_soft_reminder(&tool_call.name, occurrences, limit) else {
+        return;
+    };
+    if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&tool_result.output) {
+        if let Some(obj) = parsed.as_object_mut() {
+            obj.insert(
+                "repeat_tool_reminder".to_string(),
+                serde_json::Value::String(reminder.clone()),
+            );
+            if let Ok(serialized) = serde_json::to_string(&parsed) {
+                tool_result.output = serialized;
+                return;
+            }
+        }
+    }
+    tool_result
+        .output
+        .push_str(&format!("\n\n<system_reminder>{reminder}</system_reminder>"));
+}
+
 /// Match the dispatcher's persisted `PendingControlRequest` to the originating tool call. The
 /// request's `call_id` is the dispatch call id the executor persisted, which equals the original
 /// assistant tool-call id when one was supplied; a missing call id falls back to the most recent
