@@ -59,7 +59,12 @@ impl TempDir {
             std::process::id()
         ));
         fs::create_dir_all(&dir).expect("创建 hooks 验收临时目录失败");
-        let root = dir.canonicalize().unwrap_or(dir);
+        // canonicalize 用于消解 macOS `/var` → `/private/var` 这类软链（否则 workspace 根
+        // 与工具侧解析结果不一致）。但 Windows 上它会产出 `\\?\C:\...` verbatim 形态：
+        // cmd.exe 既打不开这种路径的 `.cmd` 脚本，`type nul > "\\?\…"` / `if exist "\\?\…"`
+        // 也会静默失效（钩子照常 exit 0，marker 却不落盘）。故统一去掉前缀，夹具全程用
+        // 普通绝对路径——与 B230 / B1795482668208 同源处置。
+        let root = strip_verbatim_prefix(dir.canonicalize().unwrap_or(dir));
         Self { root }
     }
 
@@ -128,22 +133,28 @@ fn output_file_command(path: &Path) -> String {
     }
 }
 
-/// 传给 `cmd.exe` / `sh` 的路径必须是**非 verbatim** 形态。
+/// 去掉 Windows 的 `\\?\` / `\\?\UNC\` verbatim 前缀；Unix 下为恒等变换。
 ///
-/// Windows 的 `std::fs::canonicalize` 产出 `\\?\C:\...`，cmd.exe 的重定向（`type nul > "\\?\…"`）
-/// 与 `if exist "\\?\…"` 对 verbatim 前缀并不可靠：文件不会被创建，脚本仍以 exit 0 正常结束，
-/// 于是「状态化钩子」的 marker 静默缺失（C4 在 windows-latest 上正是这样失败的）。
-/// 与 B230 / B1795482668208 同源，处置口径一致：去前缀后交给 shell。
-/// Unix 下为恒等变换。
-fn shell_path_text(path: &Path) -> String {
+/// 为什么必须去：Windows 的 `std::fs::canonicalize` 产出 `\\?\C:\...`，而 cmd.exe 打不开
+/// 该形态的 `.cmd` 脚本，`type nul > "\\?\…"`、`if exist "\\?\…"` 也会静默无效。夹具的钩子
+/// 全是 cmd 脚本，路径一旦带前缀，钩子既跑不起来、状态文件也写不出。与仓库既有 B230 /
+/// B1795482668208 的 `shell_path` 同源处置。
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     let raw = path.to_string_lossy().into_owned();
     if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
+        PathBuf::from(format!(r"\\{rest}"))
     } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_string()
+        PathBuf::from(rest)
     } else {
-        raw
+        path
     }
+}
+
+/// 把路径渲染成可安全嵌入 sh / cmd 脚本的文本（见 [`strip_verbatim_prefix`]）。
+fn shell_path_text(path: &Path) -> String {
+    strip_verbatim_prefix(path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// 状态化钩子：首次调用放行（创建 marker），之后一律拒绝。
