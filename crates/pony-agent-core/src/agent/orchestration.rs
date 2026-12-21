@@ -1419,6 +1419,7 @@ pub fn subagent_in_workspace_with_cancellation(
 
     // 同步路径：许可 guard 活到本次调用结束（仅非自持引擎会携带 Some）。
     let _gate = gate;
+    let sync_parent_policy = crate::agent::subagent_runtime::current_parent_execution_policy();
     let request = crate::agent::subagent_runtime::SubagentRunRequest {
         prompt: &args.prompt,
         timeout_ms: effective_timeout_ms,
@@ -1443,7 +1444,7 @@ pub fn subagent_in_workspace_with_cancellation(
         worktree_reuse,
         role_preset: None,
         peer_write_scopes: None,
-        parent_execution_policy: None, is_teammate: false,
+        parent_execution_policy: sync_parent_policy.as_ref(), is_teammate: false,
     };
     match run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked") {
         Ok(outcome) => {

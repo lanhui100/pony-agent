@@ -140,7 +140,7 @@ fn resolve_contained_target(
     canonical_workspace: &std::path::Path,
     rel: &str,
 ) -> Result<PathBuf, String> {
-    if rel.is_empty() || rel.contains("..") {
+    if rel.is_empty() {
         return Err(format!("Path traversal rejected: {rel}"));
     }
     let relative = std::path::Path::new(rel);
@@ -188,7 +188,34 @@ fn resolve_contained_target(
 }
 
 pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
-    let workspace_root = if let Some(ref cwd) = args.cwd {
+    apply_patch_in_workspace(args, None)
+}
+
+/// 带会话工作区锚点的安全入口：当提供 `session_workspace_root` 时，`args.cwd` 只能落在其内部。
+pub fn apply_patch_in_workspace(
+    args: ApplyPatchArgs,
+    session_workspace_root: Option<&std::path::Path>,
+) -> Result<ApplyPatchResult, String> {
+    let workspace_root = if let Some(session_root) = session_workspace_root {
+        let canonical_session = session_root.canonicalize().map_err(|e| e.to_string())?;
+        if let Some(ref cwd) = args.cwd {
+            let candidate = PathBuf::from(cwd);
+            let joined = if candidate.is_absolute() {
+                candidate
+            } else {
+                canonical_session.join(candidate)
+            };
+            let canonical_cwd = joined
+                .canonicalize()
+                .map_err(|e| format!("Invalid patch cwd `{cwd}`: {e}"))?;
+            if !canonical_cwd.starts_with(&canonical_session) {
+                return Err(format!("Patch cwd escapes workspace: {cwd}"));
+            }
+            canonical_cwd
+        } else {
+            canonical_session
+        }
+    } else if let Some(ref cwd) = args.cwd {
         PathBuf::from(cwd)
     } else {
         std::env::current_dir().map_err(|e| e.to_string())?

@@ -20,9 +20,25 @@ static RE_WIN_HOME: LazyLock<Option<Regex>> =
 /// OpenAI / Anthropic 形态（含 `sk-ant-`、`sk-proj-` 等变体）：`sk-` 后 ≥16 个 token 字符。
 static RE_SK_TOKEN: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\bsk-[A-Za-z0-9_-]{16,}").ok());
-/// GitHub 形态：`ghp_` / `gho_` / `ghs_` / `ghu_` + ≥20 位。
+/// GitHub 形态：`ghp_` / `gho_` / `ghs_` / `ghu_` / `ghr_` + ≥20 位，以及 `github_pat_` 细粒度 PAT。
 static RE_GITHUB_TOKEN: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"\bgh[pous]_[A-Za-z0-9]{20,}").ok());
+    LazyLock::new(|| Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})").ok());
+/// JWT 形态：三段 base64url（以 `eyJ` 开头）。
+static RE_JWT_TOKEN: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b").ok());
+/// PEM 私钥块（含单行或多行形态）。
+static RE_PEM_PRIVATE_KEY: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----").ok());
+/// HuggingFace / npm / PyPI 常见包管理与平台裸 Token。
+static RE_PKG_TOKEN: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\b(?:hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,})").ok());
+/// 非 JSON 形态敏感键值：`key=value` / YAML `key: value` / URL query `?api_key=...`。
+static RE_PLAIN_KV_SECRET: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(password|passwd|pwd|api_key|apikey|access_token|refresh_token|auth_token|client_secret|secret_key|private_key|credential)\s*([=:])\s*(?:"([^"\r\n]{4,})"|'([^'\r\n]{4,})'|([^\s'"&,;\]\}\)\[]{6,}))"#).ok()
+});
+/// 常见邮箱 PII 脱敏。
+static RE_EMAIL_PII: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b").ok());
 /// Slack 形态：`xox[abposr]-` + ≥10 位。
 static RE_SLACK_TOKEN: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\bxox[abposr]-[A-Za-z0-9-]{10,}").ok());
@@ -98,12 +114,17 @@ pub fn sanitize(input: &str) -> String {
 
     // 2b. 裸 token 形态（P0-1）：无键名/无 `Bearer` 前缀也要脱敏。
     // 顺序放在 Bearer/Basic 之后：带前缀的形态已整体替换，此处只兜裸 token。
+    if let Some(re) = RE_PEM_PRIVATE_KEY.as_ref() {
+        s = re.replace_all(&s, "[REDACTED_PRIVATE_KEY]").into_owned();
+    }
     for re in [
         &*RE_SK_TOKEN,
         &*RE_GITHUB_TOKEN,
         &*RE_SLACK_TOKEN,
         &*RE_AWS_ACCESS_KEY_ID,
         &*RE_GOOGLE_API_KEY,
+        &*RE_JWT_TOKEN,
+        &*RE_PKG_TOKEN,
     ]
     .into_iter()
     .flatten()
@@ -117,6 +138,41 @@ pub fn sanitize(input: &str) -> String {
             .replace_all(&s, |caps: &regex::Captures| {
                 let key = &caps[1];
                 format!(r#""{key}": "[REDACTED_SECRET]""#)
+            })
+            .into_owned();
+    }
+    // 3b. Plain/YAML/URL query key-value secrets (key=value / key: value, including quoted values with spaces)
+    if let Some(re) = RE_PLAIN_KV_SECRET.as_ref() {
+        s = re
+            .replace_all(&s, |caps: &regex::Captures| {
+                let key = &caps[1];
+                let sep = &caps[2];
+                let val = caps
+                    .get(3)
+                    .or_else(|| caps.get(4))
+                    .or_else(|| caps.get(5))
+                    .map(|m| m.as_str())
+                    .unwrap_or("");
+                if val.starts_with("[REDACTED")
+                    || matches!(val, "String" | "Option" | "bool" | "usize" | "null" | "None" | "true" | "false")
+                {
+                    caps[0].to_string()
+                } else {
+                    format!("{key}{sep}[REDACTED_SECRET]")
+                }
+            })
+            .into_owned();
+    }
+    // 4. Email PII redaction (skip SSH git remotes like git@github.com)
+    if let Some(re) = RE_EMAIL_PII.as_ref() {
+        s = re
+            .replace_all(&s, |caps: &regex::Captures| {
+                let m = &caps[0];
+                if m.to_ascii_lowercase().starts_with("git@") {
+                    m.to_string()
+                } else {
+                    "[REDACTED_EMAIL]".to_string()
+                }
             })
             .into_owned();
     }

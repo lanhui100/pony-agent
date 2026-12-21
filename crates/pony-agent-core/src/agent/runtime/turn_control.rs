@@ -168,12 +168,10 @@ pub(crate) fn claim_terminal_status(
     if matches!(status.as_str(), "completed" | "failed" | "cancelled") {
         return false;
     }
-    if status != "running" {
-        return true;
-    }
     let mut claimed = false;
     control.update(turn_id, |checkpoint| {
-        if checkpoint.status.trim().eq_ignore_ascii_case("running") {
+        let cur = checkpoint.status.trim().to_ascii_lowercase();
+        if !matches!(cur.as_str(), "completed" | "failed" | "cancelled") {
             checkpoint.status = target.to_string();
             checkpoint.phase = target.to_string();
             claimed = true;

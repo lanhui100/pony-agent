@@ -81,17 +81,22 @@ pub(super) fn supports_openai_completions_prompt_cache_key(
     let provider = config.provider_name.to_ascii_lowercase();
     let requested = config.requested_name.to_ascii_lowercase();
     let host = extract_url_host(&config.base_url).to_ascii_lowercase();
-    let known_hosts = [
+    let known_domains = [
         "api.openai.com",
-        ".openai.azure.com",
+        "openai.azure.com",
         "api.deepseek.com",
         "openrouter.ai",
         "ponyjob.top",
-        "workbuddy",
+        "workbuddy.cn",
+        "workbuddy.ai",
     ];
-    if known_hosts
-        .iter()
-        .any(|needle| host == *needle || host.ends_with(needle) || host.contains(needle))
+    if !host.is_empty()
+        && known_domains.iter().any(|domain| {
+            host == *domain
+                || host
+                    .strip_suffix(domain)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        })
     {
         return true;
     }
@@ -207,6 +212,17 @@ pub(super) fn with_anthropic_request_options(mut body: Value, config: &ResolvedP
                 "type": "enabled",
                 "budget_tokens": budget_tokens
             });
+            // Anthropic extended thinking forbids explicit temperature and requires max_tokens > budget_tokens.
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("temperature");
+                let current_max = obj.get("max_tokens").and_then(Value::as_u64).unwrap_or(0);
+                if current_max <= budget_tokens as u64 {
+                    obj.insert(
+                        "max_tokens".to_string(),
+                        json!((budget_tokens as u64).saturating_add(1024)),
+                    );
+                }
+            }
         }
     }
     attach_anthropic_messages_cache_breakpoint(&mut body);
@@ -937,6 +953,7 @@ fn merge_user_content(target: &mut Value, next: &Value) {
             if !next_s.is_empty() {
                 prev_arr.push(json!({ "type": "text", "text": next_s }));
             }
+            ensure_tool_results_first(prev_arr);
         }
         (Some(Value::String(prev_s)), Value::Array(next_arr)) => {
             let mut blocks = Vec::with_capacity(next_arr.len() + 1);
@@ -944,13 +961,36 @@ fn merge_user_content(target: &mut Value, next: &Value) {
                 blocks.push(json!({ "type": "text", "text": prev_s.clone() }));
             }
             blocks.extend(next_arr.iter().cloned());
+            ensure_tool_results_first(&mut blocks);
             target_obj.insert("content".to_string(), Value::Array(blocks));
         }
         (Some(Value::Array(prev_arr)), Value::Array(next_arr)) => {
             prev_arr.extend(next_arr.iter().cloned());
+            ensure_tool_results_first(prev_arr);
         }
         _ => {}
     }
+}
+
+
+fn ensure_tool_results_first(blocks: &mut Vec<Value>) {
+    let has_tool_result = blocks
+        .iter()
+        .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"));
+    if !has_tool_result {
+        return;
+    }
+    let mut tool_results = Vec::new();
+    let mut others = Vec::new();
+    for block in blocks.drain(..) {
+        if block.get("type").and_then(Value::as_str) == Some("tool_result") {
+            tool_results.push(block);
+        } else {
+            others.push(block);
+        }
+    }
+    blocks.extend(tool_results);
+    blocks.extend(others);
 }
 
 pub(super) fn extract_anthropic_text_blocks(content: &[Value]) -> String {

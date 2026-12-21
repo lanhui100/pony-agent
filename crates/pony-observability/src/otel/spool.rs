@@ -115,7 +115,8 @@ pub fn failure_record_line(
     error: &str,
     now_ms: u64,
 ) -> String {
-    let preview = truncate_chars(error, ERROR_PREVIEW_CHARS);
+    let sanitized = crate::ponysentry::sanitize(error);
+    let preview = truncate_chars(&sanitized, ERROR_PREVIEW_CHARS);
     serde_json::json!({
         "ts_ms": now_ms,
         "kind": kind.as_str(),
@@ -206,8 +207,10 @@ pub fn record_export_failure(
     lines.push(failure_record_line(kind, span_count, error, now_ms));
     let lines = prune_records(lines, now_ms, SPOOL_TTL_MS, SPOOL_MAX_LINES);
 
-    // 原子替换：避免并发/崩溃留下半行 JSON。
-    let tmp = path.with_extension("jsonl.tmp");
+    // 原子替换：按 PID + 原子序号生成唯一临时文件，避免多进程并发互覆。
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("jsonl.{}.{}.tmp", std::process::id(), seq));
     {
         let mut file = std::fs::File::create(&tmp).ok()?;
         for line in &lines {

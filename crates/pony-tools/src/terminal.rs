@@ -212,12 +212,15 @@ impl TerminalSession {
                 TerminalSignal::Sigkill => libc::SIGKILL,
                 TerminalSignal::Break => libc::SIGINT,
             };
-            // Kill entire process group
+            // Kill entire process group (guard pgid > 1 to never signal pid 0/1)
             let pgid = self.pid as i32;
+            if pgid <= 1 {
+                return Err(format!("Refusing to signal invalid terminal pid {pgid}"));
+            }
             let ret = unsafe { libc::killpg(pgid, sig_num) };
             if ret != 0 {
                 // Fallback to single process kill
-                let ret2 = unsafe { libc::kill(self.pid as i32, sig_num) };
+                let ret2 = unsafe { libc::kill(pgid, sig_num) };
                 if ret2 != 0 {
                     return Err(format!("Failed to send signal: {}", std::io::Error::last_os_error()));
                 }
@@ -257,17 +260,26 @@ impl TerminalSession {
         #[cfg(unix)]
         {
             let pgid = self.pid as i32;
-            if force {
-                let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
-                let _ = unsafe { libc::kill(self.pid as i32, libc::SIGKILL) };
-            } else {
-                let _ = unsafe { libc::killpg(pgid, libc::SIGTERM) };
-                let _ = unsafe { libc::kill(self.pid as i32, libc::SIGTERM) };
+            if pgid > 1 {
+                if force {
+                    let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
+                    let _ = unsafe { libc::kill(pgid, libc::SIGKILL) };
+                } else {
+                    let _ = unsafe { libc::killpg(pgid, libc::SIGTERM) };
+                    let _ = unsafe { libc::kill(pgid, libc::SIGTERM) };
+                }
             }
         }
 
         #[cfg(windows)]
         {
+            if let Some(job_handle) = &self.job {
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+                unsafe {
+                    let _ = TerminateJobObject(job_handle.as_raw_handle(), 1);
+                }
+            }
             let mut child_guard = self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(child) = child_guard.as_mut() {
                 let _ = child.kill();
@@ -461,23 +473,22 @@ pub fn terminal_open_with_workspace_root(
     #[cfg(windows)]
     crate::process::hide_console_window(&mut command);
 
+    // 统一收口到白名单子进程环境（env_clear + 代理 userinfo 剥离 + 拦截加载器劫持键与凭据键）。
+    let cols = args.cols.unwrap_or(80);
+    let rows = args.rows.unwrap_or(24);
+    let mut extra_env: Vec<(String, String)> = Vec::new();
     if let Some(env_map) = &args.env {
         for (k, v) in env_map {
-            // C21：显式 env 也按同一敏感键口径过滤（宿主不存在该键时 sanitize 遍历覆盖不到）。
             if crate::process::is_sensitive_env_key(k) {
                 continue;
             }
-            command.env(k, v);
+            extra_env.push((k.clone(), v.clone()));
         }
     }
-    // Set terminal sizing env variables
-    let cols = args.cols.unwrap_or(80);
-    let rows = args.rows.unwrap_or(24);
-    command.env("COLUMNS", cols.to_string());
-    command.env("LINES", rows.to_string());
-    command.env("TERM", "xterm-256color");
-    // C21：spawn 前清洗宿主敏感环境变量（provider key / *_API_KEY / SSH_AUTH_SOCK 等）。
-    crate::process::apply_sensitive_env_sanitization(&mut command);
+    extra_env.push(("COLUMNS".to_string(), cols.to_string()));
+    extra_env.push(("LINES".to_string(), rows.to_string()));
+    extra_env.push(("TERM".to_string(), "xterm-256color".to_string()));
+    crate::plugin_host::capability::apply_child_env(&mut command, &extra_env);
 
     #[cfg(unix)]
     unsafe {
@@ -490,30 +501,37 @@ pub fn terminal_open_with_workspace_root(
 
     #[cfg(windows)]
     let job = {
-        use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, SetInformationJobObject,
-            JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
         use std::os::windows::io::FromRawHandle;
-
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
         let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if !raw.is_null() && raw != INVALID_HANDLE_VALUE {
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            unsafe {
-                SetInformationJobObject(
-                    raw,
-                    JobObjectExtendedLimitInformation,
-                    &info as *const _ as *const _,
-                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                );
-            }
-            Some(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) })
-        } else {
-            None
+        if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+            return Err(format!(
+                "Failed to create Windows Job Object for terminal: {}",
+                std::io::Error::last_os_error()
+            ));
         }
+        let owned = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) };
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = unsafe {
+            SetInformationJobObject(
+                raw,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(format!(
+                "Failed to configure Windows Job Object for terminal: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Some(owned)
     };
 
     let mut child = command.spawn().map_err(|e| format!("Failed to spawn `{cmd_str}`: {e}"))?;
@@ -522,8 +540,16 @@ pub fn terminal_open_with_workspace_root(
     #[cfg(windows)]
     if let Some(job_handle) = &job {
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        unsafe {
-            AssignProcessToJobObject(job_handle.as_raw_handle(), child.as_raw_handle());
+        let assigned = unsafe {
+            AssignProcessToJobObject(job_handle.as_raw_handle(), child.as_raw_handle())
+        };
+        if assigned == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "Failed to assign terminal process to Windows Job Object: {err}"
+            ));
         }
     }
 

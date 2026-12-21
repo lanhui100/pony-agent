@@ -257,6 +257,7 @@ pub struct GovernedPolicyEvaluator {
     pub authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
     pub session_policies: Option<Arc<SessionPolicyRegistry>>,
     pub policy_hooks: Vec<Arc<dyn crate::capabilities::PolicyHook>>,
+    pub settings_load_error: Option<String>,
 }
 
 impl GovernedPolicyEvaluator {
@@ -266,7 +267,14 @@ impl GovernedPolicyEvaluator {
             authorize_store: None,
             session_policies: None,
             policy_hooks: Vec::new(),
+            settings_load_error: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_settings_load_error(mut self, err: impl Into<String>) -> Self {
+        self.settings_load_error = Some(err.into());
+        self
     }
 
     #[must_use]
@@ -438,6 +446,17 @@ impl GovernedPolicyEvaluator {
                 reason: Some(
                     "ExitPlanMode is unavailable in non-interactive execution mode.".to_string(),
                 ),
+            };
+        }
+
+        // 5b. Fail-closed：若持久化 app_settings（含 toolRules）损坏或正则非法，一律拒绝工具执行，防止 Deny 规则静默失效。
+        if let Some(ref load_err) = self.settings_load_error {
+            return PermissionDecision {
+                verdict: PermissionVerdict::Deny,
+                decision_source: "app_settings_load_failed".to_string(),
+                reason: Some(format!(
+                    "Tool execution denied (fail-closed) because app settings failed to load: {load_err}"
+                )),
             };
         }
 
@@ -1077,9 +1096,14 @@ fn build_governed_executor_inner(
         .unwrap_or_else(|| Arc::new(crate::path_permission::AuthorizeStore::new()));
 
     // W30b：加载并注册基于规则与真实共享 Plan 状态以及路径授权状态的策略评估器
-    let settings = crate::app_settings::AppSettingsStore::new().load_view();
-    let mut evaluator = GovernedPolicyEvaluator::new(settings.tool_rules)
-        .with_authorize_store(Arc::clone(&shared_authorizations));
+    let mut evaluator = match crate::app_settings::AppSettingsStore::new().try_load_view() {
+        Ok(settings) => GovernedPolicyEvaluator::new(settings.tool_rules),
+        Err(error) => {
+            eprintln!("[pony-agent] app settings load rejected (fail-closed): {error}");
+            GovernedPolicyEvaluator::new(Vec::new()).with_settings_load_error(error)
+        }
+    }
+    .with_authorize_store(Arc::clone(&shared_authorizations));
     if let Some(policies) = session_policies {
         evaluator = evaluator.with_session_policies(policies);
     }
