@@ -235,7 +235,9 @@ export const useTeamStore = defineStore("team", {
     /**
      * 契约 3：历史会话只读智能体行的幂等拉取（仅 live 全空才拉）。
      *
-     * 幂等：同一 sessionId 只拉一次（由 `historyAgentsSessionId` 守卫），失败静默；
+     * 幂等：同一 sessionId 只**成功**拉一次（由 `historyAgentsSessionId` 守卫）；
+     * 失败必须回退守卫（`historyAgentsSessionId = null`），否则一次瞬时失败会让该会话
+     * 在后续每次 `fetchTeamOverview` 都被守卫挡掉、永久不再重试（L3-ADVISORY 实测）。
      * 仅在 `members`（过滤 lead 后）与 `subagentRuns` 皆空时调用 `team_get_history_agents`；
      * 会话切换时由 `fetchTeamOverview` 一并清空，允许重新拉取；不得进入 2s 轮询。
      */
@@ -254,6 +256,10 @@ export const useTeamStore = defineStore("team", {
         if (this.historyAgentsSessionId !== sid) return;
         this.historyAgents = Array.isArray(rows) ? rows : [];
       } catch (error) {
+        // 失败回退守卫：只让「成功」占用幂等位，瞬时失败仍可在下一轮轮询重试。
+        if (this.historyAgentsSessionId === sid) {
+          this.historyAgentsSessionId = null;
+        }
         console.warn("Failed to load history agents for session:", error);
       }
     },
