@@ -147,8 +147,7 @@ pub struct MergedPresetOverlay {
 fn canonical_tool_key(raw: &str) -> String {
     let trimmed = raw.trim();
     crate::agent::tools::canonical_tool_name(trimmed)
-        .map(str::to_string)
-        .unwrap_or_else(|| trimmed.to_ascii_lowercase())
+        .map_or_else(|| trimmed.to_ascii_lowercase(), str::to_string)
 }
 
 /// 复用 `ExecutionPolicy::narrow` 的 `ToolSpecPattern` 收紧语义计算工具白名单交集，
@@ -388,10 +387,10 @@ pub fn filter_rendered_skill_catalog(
     rendered: &str,
     policy: Option<&ExecutionPolicy>,
 ) -> String {
+    const HEADER: &str = "=== AVAILABLE REUSABLE SKILLS ===";
     let Some(policy) = policy.filter(|p| p.has_skill_restrictions()) else {
         return rendered.to_string();
     };
-    const HEADER: &str = "=== AVAILABLE REUSABLE SKILLS ===";
     let Some(header_pos) = rendered.find(HEADER) else {
         return rendered.to_string();
     };

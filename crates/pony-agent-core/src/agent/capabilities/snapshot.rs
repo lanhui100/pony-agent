@@ -42,6 +42,8 @@ impl std::fmt::Debug for TurnCapabilitySnapshot {
             .field("tool_surface_is_dynamic", &self.tool_surface_is_dynamic)
             .field("rendered_base_prompt_len", &self.rendered_base_prompt.len())
             .field("has_team_policy", &self.rendered_team_policy.is_some())
+            .field("has_preset_persona", &self.rendered_preset_persona.is_some())
+            .field("has_execution_policy", &self.execution_policy.is_some())
             .finish()
     }
 }

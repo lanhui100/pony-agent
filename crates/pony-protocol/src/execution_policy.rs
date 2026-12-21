@@ -11,6 +11,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::subagent_preset::normalize_skill_name;
 use crate::tool_contract::names::{canonical_tool_name, model_visible_tool_name_opt};
 
 /// 宿主交互能力：区分可人工响应审批/提问的交互式宿主与无应答方的非交互宿主。
@@ -369,7 +370,6 @@ impl ExecutionPolicy {
     /// `allowed_skills` 为 `Some([])` 时拒绝全部技能；统一经 `normalize_skill_name` 比对）。
     #[must_use]
     pub fn is_skill_allowed(&self, skill_name: &str) -> bool {
-        use crate::subagent_preset::normalize_skill_name;
         let norm = normalize_skill_name(skill_name);
         if norm.is_empty() {
             return false;
@@ -439,7 +439,6 @@ impl ExecutionPolicy {
         };
 
         // disallowed_skills 取并集（按归一化名去重）
-        use crate::subagent_preset::normalize_skill_name;
         let mut seen_disallowed_skills = HashSet::new();
         let mut disallowed_skills = Vec::new();
         for raw in self
