@@ -2,7 +2,12 @@ import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
 import type { SessionRuntimeView } from "@/types/runtime";
 import { setTeamSubSessionOpen } from "@/stores/runtime/subagent-settlement-policy";
-import type { SubagentRunItem, TeammateMember, TeamTaskItem } from "@/types/team";
+import type {
+  HistoryAgentRow,
+  SubagentRunItem,
+  TeammateMember,
+  TeamTaskItem,
+} from "@/types/team";
 
 export type TeamSortMode = "created" | "progress";
 
@@ -18,6 +23,10 @@ interface TeamState {
   members: TeammateMember[];
   subagentRuns: SubagentRunItem[];
   tasks: TeamTaskItem[];
+  /** 历史会话只读智能体行（不可进入、不可发送；仅 live 全空时由 ensureHistoryAgents 幂等拉取一次）。 */
+  historyAgents: HistoryAgentRow[];
+  /** 已为哪个会话拉过历史智能体行（幂等守卫与切会话清空判据）。 */
+  historyAgentsSessionId: string | null;
   activeSubSession: ActiveSubSessionTarget | null;
   loading: boolean;
   error: string | null;
@@ -51,6 +60,8 @@ export const useTeamStore = defineStore("team", {
     members: [],
     subagentRuns: [],
     tasks: [],
+    historyAgents: [],
+    historyAgentsSessionId: null,
     activeSubSession: null,
     loading: false,
     error: null,
@@ -136,6 +147,8 @@ export const useTeamStore = defineStore("team", {
           this.members = [];
           this.tasks = [];
           this.subagentRuns = [];
+          this.historyAgents = [];
+          this.historyAgentsSessionId = null;
           this.activeSubSession = null;
           setTeamSubSessionOpen(false);
           this.error = null;
@@ -214,6 +227,16 @@ export const useTeamStore = defineStore("team", {
         }
       }
     },
+
+    /**
+     * 契约 3：历史会话只读智能体行的幂等拉取（仅 live 全空才拉）。
+     *
+     * 幂等：同一 sessionId 只拉一次（由 `historyAgentsSessionId` 守卫），失败静默；
+     * 仅在 `members`（过滤 lead 后）与 `subagentRuns` 皆空时调用 `team_get_history_agents`；
+     * 会话切换时由 `fetchTeamOverview` 一并清空，允许重新拉取；不得进入 2s 轮询。
+     * 空实现占位：实现由 Executor-Desktop 补齐。
+     */
+    async ensureHistoryAgents(_sessionId: string): Promise<void> {},
 
     /**
      * 契约 C5：中断一个**子智能体**（按子会话 id 精确取消）。

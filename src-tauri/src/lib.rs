@@ -117,6 +117,7 @@ pub fn run() {
             team::team_get_roster,
             team::team_get_subagent_runs,
             team::team_get_tasks,
+            team::team_get_history_agents,
             team::team_claim_task,
             team::team_complete_task,
             team::team_release_task,

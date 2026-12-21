@@ -46,6 +46,18 @@ pub(crate) fn team_get_tasks(session_id: Option<String>) -> Result<Value, String
     serde_json::to_value(res.tasks).map_err(|e| e.to_string())
 }
 
+/// 契约 3：返回历史会话的只读在场智能体行（队友 / 子智能体 / ACP 委派）。
+///
+/// 口径：经 `HostControlPlane::load_session_runtime_view` 取 `session.turn_trace_history`，交由
+/// `pony_agent_core::agent::history_agents::agents_from_turn_traces` 唯一解析器重建；
+/// `session_id` 空白 ⇒ 返回空数组（fail-closed，不暴露他人会话）。
+/// 空实现占位：实现由 Executor-Desktop 补齐。
+#[tauri::command]
+pub(crate) fn team_get_history_agents(session_id: String) -> Result<Value, String> {
+    let _ = session_id;
+    Ok(Value::Array(Vec::new()))
+}
+
 #[tauri::command]
 pub(crate) fn team_claim_task(
     session_id: Option<String>,

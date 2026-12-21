@@ -16,7 +16,11 @@
 //! - 同一 `task_id` / `job_id` / 子会话 id 重复出现 ⇒ upsert 去重（后者覆盖）；
 //! - 历史作业一律 [`JobStatus::Completed`]（进程已结束，**严禁**标成 Running）；
 //! - 不编造时刻：历史 activity 没有起始时间戳，故 `started_at(_ms)` 一律 `0`
-//!   （渲染层的时长函数对 `0` 返回空串，即「不显示时长」，而不是显示一个假时长）。
+//!   （渲染层的时长函数对 `0` 返回空串，即「不显示时长」，而不是显示一个假时长）；
+//! - 队友历史行来自 `pony_agent_core::agent::history_agents` 的唯一解析器。
+//!
+//! （历史队友 / 子智能体 / ACP 三集合的唯一解析口径由
+//! `pony_agent_core::agent::history_agents::agents_from_turn_traces` 提供。）
 
 use serde_json::Value;
 
@@ -26,6 +30,18 @@ use pony_agent_core::agent::telemetry::TurnToolActivity;
 
 use super::jobs_panel::{JobStatus, JobViewRow};
 use super::{tui_task_status_from_team_status, AcpDelegateRow, SubagentViewRow, TuiTask, TuiTaskStatus};
+
+/// 历史会话里一个队友的只读行（来自 core 唯一解析器，不可进入、不可选中）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryTeammateRow {
+    pub target: String,
+    pub name: String,
+    pub role: Option<String>,
+    pub description: String,
+    pub status: String,
+    pub model: Option<String>,
+    pub error: Option<String>,
+}
 
 /// 一次历史会话的抽屉视图快照（**只读**：不参与 live 刷新、不可进入、不可选中）。
 ///
@@ -38,6 +54,8 @@ pub struct SessionHistorySnapshot {
     pub todos: Vec<TuiTask>,
     /// 团队任务的最后一次已知状态（`team_task_create` / `team_task_update` 按 `task_id` upsert）。
     pub team_tasks: Vec<TuiTask>,
+    /// 队友（`spawn_teammate`，由 core 唯一解析器重建，留给 Executor 接线填充）。
+    pub teammates: Vec<HistoryTeammateRow>,
     /// 子智能体运行记录（`subagent` 按子会话 id upsert）。
     pub subagents: Vec<SubagentViewRow>,
     /// ACP 外部委派（`acp_delegate` 按 ACP 会话 id upsert）。
@@ -51,6 +69,7 @@ impl SessionHistorySnapshot {
     pub fn is_empty(&self) -> bool {
         self.todos.is_empty()
             && self.team_tasks.is_empty()
+            && self.teammates.is_empty()
             && self.subagents.is_empty()
             && self.acp.is_empty()
             && self.jobs.is_empty()
@@ -63,7 +82,7 @@ impl SessionHistorySnapshot {
 
     /// 是否有**智能体面**历史条目（`agents_rows` 的历史兜底判据）。
     pub fn has_agent_rows(&self) -> bool {
-        !self.subagents.is_empty() || !self.acp.is_empty()
+        !self.teammates.is_empty() || !self.subagents.is_empty() || !self.acp.is_empty()
     }
 }
 
