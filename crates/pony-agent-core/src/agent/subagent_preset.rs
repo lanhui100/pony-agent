@@ -193,14 +193,15 @@ pub fn merge_preset_with_call(
     call: PresetCallOverlay,
 ) -> Result<MergedPresetOverlay, String> {
     let Some(preset) = preset else {
-        let write_scopes = match call.write_scopes {
-            Some(scopes) => {
-                pony_tools::write_scope_match::intersect_write_scopes(None, Some(&scopes))?
+        if let Some(scopes) = &call.write_scopes {
+            for raw in scopes {
+                if pony_tools::write_scope_match::normalize_write_scope(raw)?.is_none() {
+                    return Err(format!("invalid write scope `{raw}`: must be a valid workspace-relative path"));
+                }
             }
-            None => None,
-        };
+        }
         return Ok(MergedPresetOverlay {
-            write_scopes,
+            write_scopes: call.write_scopes,
             use_worktree: call.use_worktree.unwrap_or(false),
             allowed_tools: call.allowed_tools,
             denied_tools: default_denied_tools,
