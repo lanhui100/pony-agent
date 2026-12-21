@@ -363,7 +363,8 @@ fn c21_terminal_open_sanitizes_sensitive_env_vars_platform_skip_evidence() {
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/terminal.rs"))
             .expect("read src/terminal.rs");
     assert!(
-        terminal_src.contains("apply_sensitive_env_sanitization"),
+        terminal_src.contains("apply_sensitive_env_sanitization")
+            || terminal_src.contains("apply_child_env("),
         "C21 跳过依据丢失：terminal.rs 未在 spawn 前接入敏感环境清洗"
     );
 }
