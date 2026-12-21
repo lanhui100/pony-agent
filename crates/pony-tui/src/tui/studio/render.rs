@@ -651,7 +651,7 @@ fn build_card_detail_lines(
     lines
 }
 
-/// 统一的克制智能体卡片（方案 A：4 行呼吸卡）：中性哑光底色、4×2 高密像素头像；
+/// 统一的克制智能体卡片（方案 A：4 行呼吸卡）：中性哑光底色、6×3 正方形高密像素头像；
 /// 第一行「名字 + 极简状态（工具显示映射中文名）+ 耗时（右对齐）」（零身份角标），
 /// 第二行起「工具调用状态图标 + description 摘要 / 错误信息」（最多 2 行自动换行，经 `StatusDwell` 防闪烁驻留）。
 #[expect(clippy::too_many_arguments, reason = "卡片绘制需帧、区域、模型、选中态、双动效节拍、驻留详情与原生放置输出")]
@@ -675,8 +675,8 @@ pub fn render_agent_card(
     };
     fill_rect(f, area, bg);
 
-    // 左侧 4×2 紧凑像素头像（居中于 4 行卡片 y+1..=y+2）：
-    // 现代终端登记 24×24 原生放置，通用终端渲染 8×4 四分块大头贴，槽位完全统一。
+    // 左侧 6×3 正方形像素头像（与 4 行卡片内 3 行文字 y+1..=y+3 完全齐平）：
+    // 现代终端登记 16×16（6× 最近邻预放大至 96×96）原生放置，通用终端渲染 6×6 半块真彩大头贴，槽位完全统一。
     if let Some(placements) = native_out {
         let native_rect = Rect {
             x: area.x.saturating_add(1),
@@ -1581,7 +1581,7 @@ mod tests {
 
         let screen = render_to_string(&mut state, 120, 32);
         assert!(
-            screen.contains("检查工具路由") && screen.contains("投影实现"),
+            screen.contains("检查工具路由") && screen.contains("超宽边界截断回归校验"),
             "窄卡长描述应自动换行展示第 2 行，实际屏幕:\n{screen}"
         );
         // 超出 2 行的超长描述在第 2 行末尾省略号截断
@@ -1617,8 +1617,8 @@ mod tests {
             !state.studio.pending_native_avatars.is_empty(),
             "启用 Kitty 协议时应收集主理原生头像放置"
         );
-        assert_eq!(state.studio.pending_native_avatars[0].rect.width, 4);
-        assert_eq!(state.studio.pending_native_avatars[0].rect.height, 2);
+        assert_eq!(state.studio.pending_native_avatars[0].rect.width, 6);
+        assert_eq!(state.studio.pending_native_avatars[0].rect.height, 3);
 
         // 切回消息流模式后必须清空 pending 队列，触发后置钩子清理屏幕残留
         state.studio.toggle_mode();
