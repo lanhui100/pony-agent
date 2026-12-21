@@ -287,7 +287,9 @@ fn c21_terminal_open_sanitizes_sensitive_env_vars() {
     let _terminal_lock = terminal_test_lock();
     let env_guard = EnvVarGuard::apply(&[
         ("OPENAI_API_KEY", "leak-me-provider-key"),
-        ("PONY_TEST_CUSTOM_API_KEY", "leak-me-custom-api-key"),
+        // 用不带 `PONY_` 前缀的等价键：注册表门禁（scripts/check-env-registry.mjs）会把所有
+        // 未登记的 `PONY_*` 标识符判红，而本用例只需命中 `_API_KEY` 子串规则。
+        ("CUSTOM_SERVICE_API_KEY", "leak-me-custom-api-key"),
         ("SSH_AUTH_SOCK", "/tmp/leak-me-ssh-agent.sock"),
     ]);
 

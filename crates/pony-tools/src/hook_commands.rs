@@ -487,13 +487,21 @@ fn build_hook_command(descriptor: &AgentHookDescriptor, spec: &HookSpec) -> Comm
         }
     };
     // Unix：独立进程组，超时时可连同 shell/子命令派生的孙进程一起回收（对齐 MCP 客户端做法）。
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    // 用辅助函数而非 `#[cfg]` 块：Windows 上 `mut` 会变成未使用，`-D warnings` 直接判红。
+    apply_process_group(&mut command);
     command
 }
+
+/// Unix：把子进程放进独立进程组（pgid == pid），便于超时后整组回收。
+#[cfg(unix)]
+fn apply_process_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+/// 非 Unix：无进程组概念，保持空实现（仍接收 `&mut` 以保持调用点形状一致）。
+#[cfg(not(unix))]
+fn apply_process_group(_command: &mut Command) {}
 
 /// 子进程已退出并通过退出码/截断校验后的捕获输出。
 struct HookProcessOutput {
