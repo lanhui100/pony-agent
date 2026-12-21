@@ -297,7 +297,7 @@ impl AppSettingsStore {
 
     /// C18: fallible load path that validates persisted `ToolRule` regexes before returning them.
     pub fn try_load_view(&self) -> Result<AppSettings, String> {
-        let storage = self.load_storage();
+        let storage = self.load_storage_checked()?;
         validate_tool_rules(&storage.tool_rules)?;
         Ok(storage.into())
     }
@@ -317,28 +317,59 @@ impl AppSettingsStore {
         Ok(storage.into())
     }
 
-    fn load_storage(&self) -> AppSettingsStorage {
-        if let Ok(content) = fs::read_to_string(&self.path) {
-            if let Ok(storage) = serde_json::from_str::<AppSettingsStorage>(&content) {
-                return storage;
+    fn load_storage_checked(&self) -> Result<AppSettingsStorage, String> {
+        match fs::read_to_string(&self.path) {
+            Ok(content) => serde_json::from_str::<AppSettingsStorage>(&content).map_err(|error| {
+                format!(
+                    "parse app settings `{}` failed (fail-closed to protect toolRules): {error}",
+                    self.path.display()
+                )
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(AppSettingsStorage::default())
             }
+            Err(error) => Err(format!(
+                "read app settings `{}` failed: {error}",
+                self.path.display()
+            )),
         }
-
-        // 文件缺失/损坏 ⇒ 全字段缺省（workspaceMode=coding、toolRules 空、上报关、otel 四项未配置）。
-        AppSettingsStorage::default()
     }
 
     fn write_storage(&self, storage: &AppSettingsStorage) -> Result<(), String> {
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|error| format!("create app settings directory failed: {}", error))?;
+                .map_err(|error| format!("create app settings directory failed: {error}"))?;
         }
 
         let json = serde_json::to_string_pretty(storage)
-            .map_err(|error| format!("serialize app settings failed: {}", error))?;
+            .map_err(|error| format!("serialize app settings failed: {error}"))?;
 
-        fs::write(&self.path, json)
-            .map_err(|error| format!("write app settings failed: {}", error))?;
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = self
+            .path
+            .with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
+        {
+            use std::io::Write;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts
+                .open(&tmp_path)
+                .map_err(|error| format!("create temp app settings failed: {error}"))?;
+            file.write_all(json.as_bytes())
+                .map_err(|error| format!("write temp app settings failed: {error}"))?;
+            file.sync_all()
+                .map_err(|error| format!("sync temp app settings failed: {error}"))?;
+        }
+        fs::rename(&tmp_path, &self.path).map_err(|error| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("commit app settings failed: {error}")
+        })?;
 
         // Wave-4.1 L3-B #3：文件含凭据时收紧为仅属主可读写 0600。
         // task-14：`ponysentryClientToken` 与 `otelToken` 同属凭据，必须一并触发收紧。
@@ -665,6 +696,19 @@ mod tests {
             "None 不应写出键：{raw}"
         );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn try_load_view_fails_closed_on_corrupt_json() {
+        let dir = temp_settings_dir("corrupt-json");
+        let path = dir.join("settings.json");
+        fs::write(&path, "{ invalid json").expect("write corrupt settings");
+        let store = AppSettingsStore::with_path(path);
+        let err = store
+            .try_load_view()
+            .expect_err("corrupt settings.json must fail closed");
+        assert!(err.contains("fail-closed"), "unexpected error: {err}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

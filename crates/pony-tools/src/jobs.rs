@@ -497,7 +497,7 @@ impl JobSession {
         // `kill_if_exists` 可能仍走「running ⇒ 保留条目」分支，导致条目泄漏（CI Windows 实测
         // `tracked=true`）。故做有界重试；最终仍失败只 warn，不改变作业语义。
         let mut released = false;
-        for _ in 0..20 {
+        for _ in 0..5 {
             if let Err(error) = manager.kill_if_exists(session_id, handle) {
                 tracing::error!(target: "pony_core", error = %error, "[jobs] promoted entry release failed for `{handle}`");
             }
@@ -644,8 +644,13 @@ impl JobSession {
             if *status_guard != "running" {
                 return false;
             }
-            let _ = manager.cancel(session_id, handle);
-            // 取一次终态与残余输出作证据（进程已被终止；错误忽略，状态由下面强制收敛）。
+            if let Err(error) = manager.cancel(session_id, handle) {
+                if manager.is_tracked(session_id, handle) {
+                    tracing::error!(target: "pony_core", error = %error, "[jobs] promoted job cancel failed for `{handle}`");
+                    return false;
+                }
+            }
+            // 取一次终态与残余输出作证据（进程已被终止；状态由下面收敛）。
             if let Ok(result) = manager.poll(session_id, handle) {
                 self.append_poll_output(&result);
                 *self.exit_code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = result.exit_code;

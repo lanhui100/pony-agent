@@ -296,12 +296,10 @@ impl ToolRouter {
                 )
             }
         };
-        // 未显式提供 cwd 时，用会话 workspace root，避免回退到进程 cwd。
-        if args.cwd.is_none() {
-            if let Ok(root) = self.resolved_workspace_root(context, ws_id) {
-                args.cwd = Some(root.display().to_string());
-            }
-        }
+        args.cwd = match self.confine_cwd_to_workspace(context, ws_id, args.cwd.as_deref()) {
+            Ok(cwd) => cwd,
+            Err(err) => return error_result(TOOL_PRESENT, "present_failed", err, None),
+        };
         match present(args) {
             Ok(res) => ToolResult {
                 tool_name: TOOL_PRESENT.to_string(),
@@ -317,6 +315,37 @@ impl ToolRouter {
         }
     }
 
+    /// 统一工作区锚点校验：将模型可选传入的 `args.cwd` 严格约束在会话 `workspace_root` 内部。
+    fn confine_cwd_to_workspace(
+        &self,
+        context: &ToolExecutionContext,
+        ws_id: Option<&str>,
+        requested_cwd: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let root = self
+            .resolved_workspace_root(context, ws_id)
+            .map_err(|(code, msg)| format!("Unable to resolve workspace root for cwd confinement ({code}): {msg}"))?;
+        let canonical_root = root
+            .canonicalize()
+            .map_err(|err| format!("Unable to canonicalize workspace root `{}`: {err}", root.display()))?;
+        let Some(raw) = requested_cwd.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(Some(canonical_root.display().to_string()));
+        };
+        let candidate = std::path::PathBuf::from(raw);
+        let joined = if candidate.is_absolute() {
+            candidate
+        } else {
+            canonical_root.join(candidate)
+        };
+        let canonical_target = joined
+            .canonicalize()
+            .map_err(|err| format!("Invalid cwd `{raw}`: {err}"))?;
+        if !canonical_target.starts_with(&canonical_root) {
+            return Err(format!("cwd `{raw}` escapes workspace root"));
+        }
+        Ok(Some(canonical_target.display().to_string()))
+    }
+
     pub(super) fn execute_find(&self, call: &ToolCall, context: &ToolExecutionContext) -> ToolResult {
         let ws_id = self.extract_call_workspace_id(call, context);
         let mut args: FuzzyFileSearchArgs = match serde_json::from_value(call.arguments.clone()) {
@@ -330,11 +359,10 @@ impl ToolRouter {
                 )
             }
         };
-        if args.cwd.is_none() {
-            if let Ok(root) = self.resolved_workspace_root(context, ws_id) {
-                args.cwd = Some(root.display().to_string());
-            }
-        }
+        args.cwd = match self.confine_cwd_to_workspace(context, ws_id, args.cwd.as_deref()) {
+            Ok(cwd) => cwd,
+            Err(err) => return error_result(TOOL_FUZZY_FILE_SEARCH, "find_failed", err, None),
+        };
         match fuzzy_file_search(args) {
             Ok(res) => ToolResult {
                 tool_name: TOOL_FUZZY_FILE_SEARCH.to_string(),
@@ -363,11 +391,10 @@ impl ToolRouter {
                 )
             }
         };
-        if args.cwd.is_none() {
-            if let Ok(root) = self.resolved_workspace_root(context, ws_id) {
-                args.cwd = Some(root.display().to_string());
-            }
-        }
+        args.cwd = match self.confine_cwd_to_workspace(context, ws_id, args.cwd.as_deref()) {
+            Ok(cwd) => cwd,
+            Err(err) => return error_result(TOOL_GIT_DIFF_REMOTE, "git_diff_failed", err, None),
+        };
         match git_diff_remote(args) {
             Ok(res) => ToolResult {
                 tool_name: TOOL_GIT_DIFF_REMOTE.to_string(),

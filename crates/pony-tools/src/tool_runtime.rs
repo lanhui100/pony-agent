@@ -334,6 +334,10 @@ pub struct SandboxRequest {
 pub trait SandboxBackend: Send + Sync {
     fn availability(&self) -> SandboxAvailability;
     fn validate(&self, request: &SandboxRequest) -> Result<(), String>;
+    /// Whether this backend enforces real OS-level isolation (e.g., Linux bubblewrap) on spawned commands.
+    fn enforces_os_sandbox(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

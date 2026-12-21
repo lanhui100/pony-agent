@@ -18,7 +18,8 @@ use std::path::PathBuf;
 ///
 /// 取值依据：一次导出失败通常对应一批 1–8 个 span，单行 ≤ ~400 字节；200 行 ≈ 80KB 量级，
 /// 足以覆盖一整天的抖动期，又不会让 `PonyAgent/` 数据目录膨胀。
-pub const SPOOL_MAX_LINES: usize = 200;
+pub static SPOOL_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const SPOOL_MAX_LINES: usize = 200;
 
 /// 单条记录的保留时长（24h）：跨天排查仍可读，过期即剪枝。
 pub const SPOOL_TTL_MS: u64 = 24 * 60 * 60 * 1000;
@@ -115,7 +116,8 @@ pub fn failure_record_line(
     error: &str,
     now_ms: u64,
 ) -> String {
-    let preview = truncate_chars(error, ERROR_PREVIEW_CHARS);
+    let sanitized = crate::ponysentry::sanitize(error);
+    let preview = truncate_chars(&sanitized, ERROR_PREVIEW_CHARS);
     serde_json::json!({
         "ts_ms": now_ms,
         "kind": kind.as_str(),
@@ -206,8 +208,9 @@ pub fn record_export_failure(
     lines.push(failure_record_line(kind, span_count, error, now_ms));
     let lines = prune_records(lines, now_ms, SPOOL_TTL_MS, SPOOL_MAX_LINES);
 
-    // 原子替换：避免并发/崩溃留下半行 JSON。
-    let tmp = path.with_extension("jsonl.tmp");
+    // 原子替换：按 PID + 原子序号生成唯一临时文件，避免多进程并发互覆。
+    let seq = SPOOL_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("jsonl.{}.{}.tmp", std::process::id(), seq));
     {
         let mut file = std::fs::File::create(&tmp).ok()?;
         for line in &lines {
