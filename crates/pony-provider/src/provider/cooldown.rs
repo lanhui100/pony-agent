@@ -6,6 +6,17 @@ pub(super) const COOLDOWN_DEFAULT_MS: u64 = 60_000;
 pub(super) const COOLDOWN_MAX_MS: u64 = 6 * 60 * 60 * 1_000;
 
 pub(super) const COOLDOWN_REGISTRY_CAPACITY: usize = 64;
+/// 会话级故障转移粘性 TTL（10 分钟滑动窗口，> 5 分钟 KV Cache TTL）：
+/// 活跃会话在故障转移到备用模型后持续钉住该模型，避免 60s 冷却一过立即回切主模型触发乒乓、击穿 KV Cache；
+/// 空闲超过 10 分钟后 KV Cache 已自然过期，自动失效回归主模型。
+pub(super) const SESSION_AFFINITY_TTL_MS: u64 = 10 * 60 * 1_000;
+pub(super) const SESSION_AFFINITY_CAPACITY: usize = 256;
+
+#[derive(Debug, Clone)]
+struct SessionFailoverAffinity {
+    target: ResolvedProviderSelection,
+    expires_at_unix_ms: u64,
+}
 
 /// 单条 provider 冷却记录（纯内存态，无 wire 语义）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +33,8 @@ pub struct ProviderCooldownEntry {
 #[derive(Debug)]
 pub struct ProviderCooldownRegistry {
     entries: std::sync::Mutex<std::collections::HashMap<String, ProviderCooldownEntry>>,
+    session_affinities:
+        std::sync::Mutex<std::collections::HashMap<String, SessionFailoverAffinity>>,
 }
 
 impl Default for ProviderCooldownRegistry {
@@ -35,6 +48,7 @@ impl ProviderCooldownRegistry {
     pub fn new() -> Self {
         Self {
             entries: std::sync::Mutex::new(std::collections::HashMap::new()),
+            session_affinities: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -104,8 +118,126 @@ impl ProviderCooldownRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let cleared = guard.len();
         guard.clear();
+        drop(guard);
+        let mut aff = self
+            .session_affinities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        aff.clear();
         cleared
     }
+
+    /// 登记或刷新会话级故障转移粘性钉住（默认 10 分钟滑动 TTL）。
+    pub fn pin_session_failover(
+        &self,
+        prompt_cache_key: &str,
+        primary: &ResolvedProviderSelection,
+        target: &ResolvedProviderSelection,
+    ) {
+        self.pin_session_failover_with_ttl(
+            prompt_cache_key,
+            primary,
+            target,
+            SESSION_AFFINITY_TTL_MS,
+        );
+    }
+
+    /// 以显式 TTL 登记/刷新会话级故障转移粘性钉住（便于单测确定性验证过期回收）。
+    pub fn pin_session_failover_with_ttl(
+        &self,
+        prompt_cache_key: &str,
+        primary: &ResolvedProviderSelection,
+        target: &ResolvedProviderSelection,
+        ttl_ms: u64,
+    ) {
+        let key = session_affinity_key(prompt_cache_key, primary);
+        let now = now_unix_ms();
+        let entry = SessionFailoverAffinity {
+            target: target.clone(),
+            expires_at_unix_ms: now.saturating_add(ttl_ms),
+        };
+        let mut guard = self
+            .session_affinities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|_, v| v.expires_at_unix_ms > now);
+        if guard.len() >= SESSION_AFFINITY_CAPACITY && !guard.contains_key(&key) {
+            if let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, v)| v.expires_at_unix_ms)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
+        guard.insert(key, entry);
+    }
+
+    /// 查询当前会话是否存在仍有效、仍在当前 failover 链内且自身未冷却的粘性目标。
+    /// 若已过期或已不在链内，顺手淘汰并返回 `None`；若用户显式切换了主模型，因 `primary` 键变化自动失效。
+    pub fn pinned_session_failover(
+        &self,
+        prompt_cache_key: &str,
+        primary: &ResolvedProviderSelection,
+        chain: Option<&ProviderFailoverChain>,
+    ) -> Option<ResolvedProviderSelection> {
+        let Some(chain) = chain.filter(|c| !c.is_empty()) else {
+            self.clear_session_failover(prompt_cache_key, primary);
+            return None;
+        };
+        let key = session_affinity_key(prompt_cache_key, primary);
+        let now = now_unix_ms();
+        let candidate = {
+            let mut guard = self
+                .session_affinities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(entry) = guard.get(&key) else {
+                return None;
+            };
+            if entry.expires_at_unix_ms <= now {
+                guard.remove(&key);
+                return None;
+            }
+            entry.target.clone()
+        };
+        let target_key = cooldown_key_for(&candidate);
+        let in_chain = chain
+            .selections
+            .iter()
+            .find(|sel| cooldown_key_for(sel) == target_key)
+            .cloned();
+        let Some(fresh_target) = in_chain else {
+            self.clear_session_failover(prompt_cache_key, primary);
+            return None;
+        };
+        if self.remaining(&target_key).is_some() {
+            return None;
+        }
+        Some(fresh_target)
+    }
+
+    /// 清除指定会话在当前主模型下的粘性钉住。
+    pub fn clear_session_failover(
+        &self,
+        prompt_cache_key: &str,
+        primary: &ResolvedProviderSelection,
+    ) {
+        let key = session_affinity_key(prompt_cache_key, primary);
+        let mut guard = self
+            .session_affinities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.remove(&key);
+    }
+}
+
+fn session_affinity_key(prompt_cache_key: &str, primary: &ResolvedProviderSelection) -> String {
+    format!(
+        "{}||{}",
+        escape_cooldown_segment(prompt_cache_key.trim()),
+        cooldown_key_for(primary)
+    )
 }
 
 /// PA-172 §5 R2（遗留 #4）：冷却复位**生产入口**——清空进程级全表并返回被清条目数。

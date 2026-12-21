@@ -54,6 +54,7 @@ pub use pony_protocol::provider_types::{
 };
 
 mod cooldown;
+mod failover;
 pub use self::cooldown::*;
 mod observation;
 pub use self::observation::*;
@@ -462,173 +463,35 @@ impl ProviderManager {
         request: &ProviderRequest,
         tools: &[ToolDefinition],
     ) -> Result<ProviderDecision, String> {
+        // 会话级粘性路由：若该会话已故障转移至健康备用模型，直接复用以保护 KV Cache 前缀。
+        let mut skip_candidate_key: Option<String> = None;
+        let mut sticky_failure_error: Option<String> = None;
+        if let Some((sticky_result, failed_key)) =
+            self.try_pinned_session_decide_with_tools(request, tools)
+        {
+            match sticky_result {
+                Ok(decision) => return Ok(decision),
+                Err(err) if failed_key.is_none() => return Err(err),
+                Err(err) => {
+                    skip_candidate_key = failed_key;
+                    sticky_failure_error = Some(err);
+                }
+            }
+        }
         // PA-174 F2：同步决策注入跨 attempt 总 deadline（`aggregate_sync_call_budget_ms`）。
-        // 换手候选自带 `FAILOVER_BUDGET_MS` deadline，`with_aggregate_sync_deadline`
-        // 对已带 deadline 的实例原样返回 ⇒ 换手语义与既有预算零改动。
         let executor = self.with_aggregate_sync_deadline();
         let (result, raw_error) = executor.decide_with_tools_single_hop(request, tools);
         match result {
             Ok(decision) => Ok(decision),
-            Err(detail) => self.failover_decide_with_tools(detail, raw_error, request, tools),
+            Err(detail) => self.failover_decide_with_tools(
+                detail,
+                raw_error,
+                request,
+                tools,
+                skip_candidate_key.as_deref(),
+                sticky_failure_error.as_deref(),
+            ),
         }
-    }
-
-    /// PA-172 §3.3 F-a..F-h：有界换手编排（**只在 `decide_with_tools` 之后调用**）。
-    ///
-    /// 返回最后一次真实失败（G4：任何路径都不得把失败改写成成功）。
-    fn failover_decide_with_tools(
-        &self,
-        primary_detail: String,
-        primary_raw: Option<String>,
-        request: &ProviderRequest,
-        tools: &[ToolDefinition],
-    ) -> Result<ProviderDecision, String> {
-        // 未装链 ⇒ 与基线逐字一致（G2：默认零行为变更），返回既有
-        // `extract_provider_error_detail` 处理后的文本。
-        //
-        // PA-174 B2：但**原始错误优先**——聚合预算耗尽时若只剩正文预览，用户就看不到
-        // 真实状态码（503/timeout），且「预算耗尽」的合成错误会顶替真实失败。
-        let Some(chain) = self.failover.as_ref() else {
-            return Err(primary_raw.unwrap_or(primary_detail));
-        };
-        // 装链后：**不换手**的路径必须"原样上抛"主 provider 的错误（§3.2 反向钉子：
-        // 400/500 不得被换手层改写，也不得只剩响应正文）。主 provider 无 key 属配置
-        // 错误 ⇒ 快速失败、不换手（F-h，保持既有文案）。
-        let verbatim = |detail: String| primary_raw.clone().unwrap_or(detail);
-        if self.config.api_key.is_none() {
-            return Err(verbatim(primary_detail));
-        }
-        // §3.2 触发类封闭值域：不在码表内（bad_request / other / HTTP 500）一律不换手。
-        //
-        // L3-B BLOCKING-2（合入审查）：判定必须喂**原始错误**（含 `provider 返回错误状态：<code>` 状态行），
-        // 不能喂 `extract_provider_error_detail` 的正文预览 —— 后者丢掉了状态码，会让「HTTP 500 不换手」
-        // 变成由上游正文决定（500 正文含 rate limit 即换手），并让真正的 429（正文无关键词）静默不换手。
-        let verdict_source = primary_raw.as_deref().unwrap_or(primary_detail.as_str());
-        if !crate::retry::failover_eligible(verdict_source) {
-            return Err(verbatim(primary_detail));
-        }
-        let primary_error = primary_detail;
-        // F-c：换手预算从**第一次换手**开始计时，且是逐 attempt 的 deadline。
-        let budget_started = Instant::now();
-        let deadline = budget_started + Duration::from_millis(FAILOVER_BUDGET_MS);
-        let mut last_error = primary_error;
-        let mut hops = 0usize;
-        let mut attempted: Vec<String> = vec![self.config.provider_name.clone()];
-        for candidate in &chain.selections {
-            if hops >= MAX_FAILOVER_HOPS {
-                break;
-            }
-            // F-b：候选处于冷却期 ⇒ 跳过、**0 次 HTTP**（不得先发请求再判冷却）。
-            if let Some(remaining) =
-                self.cooldown_registry().remaining(&cooldown_key_for(candidate))
-            {
-                pony_observability::otel::log::log_json_with_fields(
-                    "warn",
-                    "provider_failover_skipped_cooldown",
-                    None,
-                    &[
-                        ("provider_name", serde_json::json!(candidate.provider_name)),
-                        ("model", serde_json::json!(candidate.model)),
-                        ("remaining_ms", serde_json::json!(remaining.as_millis() as u64)),
-                        ("hop", serde_json::json!(hops + 1)),
-                    ],
-                );
-                continue;
-            }
-            // F-c：预算耗尽 ⇒ 立即结束换手（0 次 HTTP）。这里只是"整条链还要不要继续"
-            // 的快速判定；**每次 attempt** 的请求超时由 `effective_attempt_timeout_ms`
-            // 在发请求前重算（逐 attempt deadline，唯一 `min` 出口在 retry 侧）。
-            if deadline.saturating_duration_since(Instant::now()).is_zero() {
-                break;
-            }
-            hops += 1;
-            pony_observability::otel::log::log_json_with_fields(
-                "warn",
-                "provider_failover_switched",
-                None,
-                &[
-                    ("from_provider", serde_json::json!(self.config.provider_name)),
-                    ("to_provider", serde_json::json!(candidate.provider_name)),
-                    (
-                        "error_class",
-                        serde_json::json!(crate::retry::classify_error_class(
-                            &last_error
-                        )),
-                    ),
-                    ("hop", serde_json::json!(hops)),
-                    (
-                        "elapsed_ms",
-                        serde_json::json!(
-                            budget_started.elapsed().as_millis().min(u128::from(u64::MAX))
-                                as u64
-                        ),
-                    ),
-                ],
-            );
-            // F-d：每个候选一个**独立** ProviderManager（独立 RetryBudget），且不带链
-            // （候选自身失败不再递归换手 —— hop 上限由本循环统一控制）；策略逐字继承，
-            // 只额外带绝对截止时刻（每次 attempt 再按剩余量收紧）。
-            let mut hop_manager = ProviderManager::new(candidate.clone())
-                .with_policy(self.policy.clone())
-                .with_attempt_deadline(deadline);
-            if let Some(reg) = &self.cooldown_registry {
-                hop_manager = hop_manager.with_cooldown_registry(std::sync::Arc::clone(reg));
-            }
-            // 换手到备用 provider 时重写请求模型为候选自身的 model，避免把主 provider 的
-            // 带前缀/专属模型名透传给备用 provider 导致 400/404 unknown model；
-            // 同时按候选 max_output_tokens 收紧上限，防止小上限备用上游返回 400。
-            let mut hop_request = request.clone();
-            let candidate_model = candidate.model.trim();
-            if !candidate_model.is_empty() {
-                hop_request.model = candidate_model.to_string();
-            }
-            if candidate.max_output_tokens > 0 {
-                hop_request.max_output_tokens = if hop_request.max_output_tokens == 0 {
-                    candidate.max_output_tokens
-                } else {
-                    hop_request.max_output_tokens.min(candidate.max_output_tokens)
-                };
-            }
-            match hop_manager.decide_with_tools_single_hop(&hop_request, tools).0 {
-                Ok(mut decision) => {
-                    if !hop_request.model.trim().is_empty() {
-                        decision.served_model = Some(hop_request.model.clone());
-                    }
-                    provider_log(format!(
-                        "decision:failover-success hop={} from={} to={}",
-                        hops, self.config.provider_name, candidate.provider_name
-                    ));
-                    return Ok(decision);
-                }
-                Err(error) => {
-                    last_error = error;
-                    attempted.push(candidate.provider_name.clone());
-                }
-            }
-        }
-        if hops == 0 {
-            // 全链候选都在冷却期被跳过 ⇒ 没有发生换手，"耗尽"不成立：只保留逐条
-            // `provider_failover_skipped_cooldown` 留痕，**不**发 `provider_failover_exhausted`
-            // 也不给错误加 `failover_exhausted=` 标记（事件与标记必须同真同假，
-            // 禁止"事件说耗尽、错误说没换手"）。
-            return Err(last_error);
-        }
-        pony_observability::otel::log::log_json_with_fields(
-            "warn",
-            "provider_failover_exhausted",
-            None,
-            &[
-                ("hops", serde_json::json!(hops)),
-                (
-                    "last_error_class",
-                    serde_json::json!(crate::retry::classify_error_class(&last_error)),
-                ),
-                ("attempted_providers", serde_json::json!(attempted)),
-            ],
-        );
-        Err(crate::retry::append_failover_exhausted_marker(
-            &last_error, hops,
-        ))
     }
 
     /// B1797239629080：按 ADR `2026-11-09-provider-failover-and-upstream-policy`，
@@ -766,8 +629,62 @@ impl ProviderManager {
         guard: &ProviderStreamGuard<'_>,
         request: &ProviderRequest,
         tools: &[ToolDefinition],
-        on_delta: F,
+        mut on_delta: F,
     ) -> Result<ProviderDecision, String>
+    where
+        F: FnMut(ProviderStreamChunk),
+    {
+        // 会话级粘性路由（流式路径）：已钉住健康备用模型时直接复用以保持 KV Cache 热态；
+        // 若用户取消，保留钉住并直接上抛；若在未输出任何可见 Text 增量前发生可换手失败，解除钉住并回落主链。
+        if let Some((cache_key, pinned)) = self.pinned_session_target(request) {
+            let (hop_manager, hop_request) = self.build_failover_hop(&pinned, request, None);
+            let mut saw_visible = false;
+            let (sticky_res, raw_error) = hop_manager.decide_with_tools_stream_bounded_inner(
+                guard,
+                &hop_request,
+                tools,
+                |chunk| {
+                    if matches!(chunk, ProviderStreamChunk::Text(_)) {
+                        saw_visible = true;
+                    }
+                    on_delta(chunk);
+                },
+            );
+            match sticky_res {
+                Ok(mut decision) => {
+                    self.cooldown_registry()
+                        .pin_session_failover(cache_key, &self.config, &pinned);
+                    if !hop_request.model.trim().is_empty() {
+                        decision.served_model = Some(hop_request.model.clone());
+                    }
+                    return Ok(decision);
+                }
+                Err(err) => {
+                    let cancelled = guard.cancel_requested()
+                        || err.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE);
+                    if cancelled {
+                        return Err(err);
+                    }
+                    self.cooldown_registry()
+                        .clear_session_failover(cache_key, &self.config);
+                    let verdict_source = raw_error.as_deref().unwrap_or(err.as_str());
+                    if saw_visible || !crate::retry::failover_eligible(verdict_source) {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        self.decide_with_tools_stream_bounded_inner(guard, request, tools, on_delta)
+            .0
+    }
+
+    fn decide_with_tools_stream_bounded_inner<F>(
+        &self,
+        guard: &ProviderStreamGuard<'_>,
+        request: &ProviderRequest,
+        tools: &[ToolDefinition],
+        on_delta: F,
+    ) -> (Result<ProviderDecision, String>, Option<String>)
     where
         F: FnMut(ProviderStreamChunk),
     {
@@ -788,7 +705,7 @@ impl ProviderManager {
                 self.config.provider_name, self.config.api_key_env_var
             );
             provider_log(format!("decision:error {}", error));
-            return Err(error);
+            return (Err(error), None);
         }
 
         let on_delta_cell = std::cell::RefCell::new(on_delta);
@@ -846,7 +763,7 @@ impl ProviderManager {
                         .unwrap_or("none"),
                     preview_text(&decision.output_text, 120)
                 ));
-                Ok(decision)
+                (Ok(decision), None)
             }
             Err(error) => {
                 let cancelled = guard.cancel_requested()
@@ -859,7 +776,7 @@ impl ProviderManager {
                     );
                 }
                 provider_log(format!("decision:error {}", error));
-                Err(error)
+                (Err(error), raw_error)
             }
         }
     }
@@ -873,6 +790,38 @@ impl ProviderManager {
         tool_call: &ToolCall,
         tool_result: &ToolResult,
     ) -> Result<ProviderResponse, String> {
+        // 会话级粘性路由（同步 1:1 工具跟进）：保持同回合内与 decide 一致的目标模型。
+        if let Some((cache_key, pinned)) = self.pinned_session_target(request) {
+            let base_messages = accumulated_messages.clone();
+            let (hop_manager, hop_request) = self.build_failover_hop(&pinned, request, None);
+            match hop_manager.continue_with_tool_result(
+                &hop_request,
+                tools,
+                accumulated_messages,
+                assistant_message,
+                tool_call,
+                tool_result,
+            ) {
+                Ok(response) if response.provider_mode != "fallback" => {
+                    self.cooldown_registry()
+                        .pin_session_failover(cache_key, &self.config, &pinned);
+                    return Ok(response);
+                }
+                Ok(_) => {
+                    self.cooldown_registry()
+                        .clear_session_failover(cache_key, &self.config);
+                    *accumulated_messages = base_messages;
+                }
+                Err(err) => {
+                    self.cooldown_registry()
+                        .clear_session_failover(cache_key, &self.config);
+                    *accumulated_messages = base_messages;
+                    if !crate::retry::failover_eligible(&err) {
+                        return Err(err);
+                    }
+                }
+            }
+        }
         // PA-174 F2：同步（1:1）followup 注入跨 attempt 总 deadline；协议分支内的所有
         // 真实请求都经 `executor` 发出（日志/策略仍读 `self`，取值逐字相同）。
         let executor = self.with_aggregate_sync_deadline();
@@ -1136,7 +1085,33 @@ impl ProviderManager {
             );
         }
 
-        // 3) N>1：批量回填。
+        // 3) N>1：批量回填（先检查会话粘性路由，避免同回合内主备乒乓）。
+        if let Some((cache_key, pinned)) = self.pinned_session_target(request) {
+            let base_messages = accumulated_messages.clone();
+            let (hop_manager, hop_request) = self.build_failover_hop(&pinned, request, None);
+            match hop_manager.continue_with_tool_results(
+                &hop_request,
+                tools,
+                accumulated_messages,
+                assistant_message,
+                calls,
+                results,
+            ) {
+                Ok(response) => {
+                    self.cooldown_registry()
+                        .pin_session_failover(cache_key, &self.config, &pinned);
+                    return Ok(response);
+                }
+                Err(err) => {
+                    self.cooldown_registry()
+                        .clear_session_failover(cache_key, &self.config);
+                    *accumulated_messages = base_messages;
+                    if !crate::retry::failover_eligible(&err) {
+                        return Err(err);
+                    }
+                }
+            }
+        }
         // PA-174 F2：同步批量 followup 同样注入跨 attempt 总 deadline（所有真实请求经
         // `executor` 发出）；N=1 分支已委派 1:1 入口，其自身注入同一预算。
         let executor = self.with_aggregate_sync_deadline();
