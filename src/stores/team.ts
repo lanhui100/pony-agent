@@ -2,7 +2,12 @@ import { defineStore } from "pinia";
 import { isTauriAvailable, safeInvoke } from "@/lib/tauri";
 import type { SessionRuntimeView } from "@/types/runtime";
 import { setTeamSubSessionOpen } from "@/stores/runtime/subagent-settlement-policy";
-import type { SubagentRunItem, TeammateMember, TeamTaskItem } from "@/types/team";
+import type {
+  HistoryAgentRow,
+  SubagentRunItem,
+  TeammateMember,
+  TeamTaskItem,
+} from "@/types/team";
 
 export type TeamSortMode = "created" | "progress";
 
@@ -18,6 +23,10 @@ interface TeamState {
   members: TeammateMember[];
   subagentRuns: SubagentRunItem[];
   tasks: TeamTaskItem[];
+  /** 历史会话只读智能体行（不可进入、不可发送；仅 live 全空时由 ensureHistoryAgents 幂等拉取一次）。 */
+  historyAgents: HistoryAgentRow[];
+  /** 已为哪个会话拉过历史智能体行（幂等守卫与切会话清空判据）。 */
+  historyAgentsSessionId: string | null;
   activeSubSession: ActiveSubSessionTarget | null;
   loading: boolean;
   error: string | null;
@@ -51,6 +60,8 @@ export const useTeamStore = defineStore("team", {
     members: [],
     subagentRuns: [],
     tasks: [],
+    historyAgents: [],
+    historyAgentsSessionId: null,
     activeSubSession: null,
     loading: false,
     error: null,
@@ -136,6 +147,8 @@ export const useTeamStore = defineStore("team", {
           this.members = [];
           this.tasks = [];
           this.subagentRuns = [];
+          this.historyAgents = [];
+          this.historyAgentsSessionId = null;
           this.activeSubSession = null;
           setTeamSubSessionOpen(false);
           this.error = null;
@@ -147,6 +160,8 @@ export const useTeamStore = defineStore("team", {
         this.members = [];
         this.tasks = [];
         this.subagentRuns = [];
+        this.historyAgents = [];
+        this.historyAgentsSessionId = null;
         this.activeSubSession = null;
         setTeamSubSessionOpen(false);
         this.loading = false;
@@ -176,6 +191,8 @@ export const useTeamStore = defineStore("team", {
         if (Array.isArray(subagentsRes)) {
           this.subagentRuns = subagentsRes;
         }
+        // 历史会话兜底：live 全空时非阻塞幂等拉一次历史智能体行（不进 2s 轮询）。
+        void this.ensureHistoryAgents(sid);
         // 若当前正打开某子会话抽屉，同步刷新其状态标签（例如 running -> completed）。
         if (this.activeSubSession) {
           const activeId = this.activeSubSession.sessionId;
@@ -212,6 +229,38 @@ export const useTeamStore = defineStore("team", {
         if (seq === overviewRequestSeq) {
           this.loading = false;
         }
+      }
+    },
+
+    /**
+     * 契约 3：历史会话只读智能体行的幂等拉取（仅 live 全空才拉）。
+     *
+     * 幂等：同一 sessionId 只**成功**拉一次（由 `historyAgentsSessionId` 守卫）；
+     * 失败必须回退守卫（`historyAgentsSessionId = null`），否则一次瞬时失败会让该会话
+     * 在后续每次 `fetchTeamOverview` 都被守卫挡掉、永久不再重试（L3-ADVISORY 实测）。
+     * 仅在 `members`（过滤 lead 后）与 `subagentRuns` 皆空时调用 `team_get_history_agents`；
+     * 会话切换时由 `fetchTeamOverview` 一并清空，允许重新拉取；不得进入 2s 轮询。
+     */
+    async ensureHistoryAgents(sessionId: string): Promise<void> {
+      const sid = sessionId?.trim();
+      if (!sid) return;
+      if (this.historyAgentsSessionId === sid) return;
+      const liveTeammates = this.members.filter((m) => m.target !== "lead");
+      if (liveTeammates.length > 0 || this.subagentRuns.length > 0) return;
+      if (!isTauriAvailable()) return;
+      this.historyAgentsSessionId = sid;
+      try {
+        const rows = await safeInvoke<HistoryAgentRow[]>("team_get_history_agents", {
+          sessionId: sid,
+        });
+        if (this.historyAgentsSessionId !== sid) return;
+        this.historyAgents = Array.isArray(rows) ? rows : [];
+      } catch (error) {
+        // 失败回退守卫：只让「成功」占用幂等位，瞬时失败仍可在下一轮轮询重试。
+        if (this.historyAgentsSessionId === sid) {
+          this.historyAgentsSessionId = null;
+        }
+        console.warn("Failed to load history agents for session:", error);
       }
     },
 

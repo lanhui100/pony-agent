@@ -16,7 +16,10 @@
 //! - 同一 `task_id` / `job_id` / 子会话 id 重复出现 ⇒ upsert 去重（后者覆盖）；
 //! - 历史作业一律 [`JobStatus::Completed`]（进程已结束，**严禁**标成 Running）；
 //! - 不编造时刻：历史 activity 没有起始时间戳，故 `started_at(_ms)` 一律 `0`
-//!   （渲染层的时长函数对 `0` 返回空串，即「不显示时长」，而不是显示一个假时长）。
+//!   （渲染层的时长函数对 `0` 返回空串，即「不显示时长」，而不是显示一个假时长）；
+//! - 队友 / 子智能体 / ACP 委派三集合**统一**来自 `pony_agent_core::agent::history_agents`
+//!   的唯一解析器（`from_traces` 只调用一次 `agents_from_turn_traces` 后按 kind 分组映射）；
+//!   本模块只保留 todo / 团队任务 / 作业三类抽屉解析，禁止在此复制智能体 JSON 解析。
 
 use serde_json::Value;
 
@@ -26,6 +29,18 @@ use pony_agent_core::agent::telemetry::TurnToolActivity;
 
 use super::jobs_panel::{JobStatus, JobViewRow};
 use super::{tui_task_status_from_team_status, AcpDelegateRow, SubagentViewRow, TuiTask, TuiTaskStatus};
+
+/// 历史会话里一个队友的只读行（来自 core 唯一解析器，不可进入、不可选中）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryTeammateRow {
+    pub target: String,
+    pub name: String,
+    pub role: Option<String>,
+    pub description: String,
+    pub status: String,
+    pub model: Option<String>,
+    pub error: Option<String>,
+}
 
 /// 一次历史会话的抽屉视图快照（**只读**：不参与 live 刷新、不可进入、不可选中）。
 ///
@@ -38,6 +53,8 @@ pub struct SessionHistorySnapshot {
     pub todos: Vec<TuiTask>,
     /// 团队任务的最后一次已知状态（`team_task_create` / `team_task_update` 按 `task_id` upsert）。
     pub team_tasks: Vec<TuiTask>,
+    /// 队友（`spawn_teammate`，由 core 唯一解析器重建）。
+    pub teammates: Vec<HistoryTeammateRow>,
     /// 子智能体运行记录（`subagent` 按子会话 id upsert）。
     pub subagents: Vec<SubagentViewRow>,
     /// ACP 外部委派（`acp_delegate` 按 ACP 会话 id upsert）。
@@ -51,6 +68,7 @@ impl SessionHistorySnapshot {
     pub fn is_empty(&self) -> bool {
         self.todos.is_empty()
             && self.team_tasks.is_empty()
+            && self.teammates.is_empty()
             && self.subagents.is_empty()
             && self.acp.is_empty()
             && self.jobs.is_empty()
@@ -63,7 +81,7 @@ impl SessionHistorySnapshot {
 
     /// 是否有**智能体面**历史条目（`agents_rows` 的历史兜底判据）。
     pub fn has_agent_rows(&self) -> bool {
-        !self.subagents.is_empty() || !self.acp.is_empty()
+        !self.teammates.is_empty() || !self.subagents.is_empty() || !self.acp.is_empty()
     }
 }
 
@@ -81,15 +99,77 @@ pub(crate) fn from_traces(traces: &[TurnTraceRecord]) -> SessionHistorySnapshot 
             match tool_key(activity).as_str() {
                 "todowrite" => apply_todo_write(&mut snapshot, activity),
                 "teamtaskcreate" | "teamtaskupdate" => apply_team_task(&mut snapshot, activity),
-                "subagent" => apply_subagent(&mut snapshot, activity),
-                "acpdelegate" => apply_acp_delegate(&mut snapshot, activity),
                 "jobstart" => apply_job_start(&mut snapshot, activity),
-                // 未知工具名：历史抽屉不关心，静默忽略。
+                // 队友 / 子智能体 / ACP 三集合由 core 唯一解析器重建（见 `apply_history_agents`）。
                 _ => {}
             }
         }
     }
+    apply_history_agents(&mut snapshot, traces);
     snapshot
+}
+
+/// 用 core 唯一解析器**一次**重建历史智能体三集合（队友 / 子智能体 / ACP 委派）。
+///
+/// 为什么不在这里再解析一遍 JSON：TUI 与桌面端（`team_get_history_agents`）必须对同一条
+/// 落库记录给出同一份结果；复制解析会让两侧口径漂移。
+fn apply_history_agents(snapshot: &mut SessionHistorySnapshot, traces: &[TurnTraceRecord]) {
+    use pony_agent_core::agent::history_agents::{agents_from_turn_traces, HistoryAgentKind};
+
+    let mut acp_delegate_seq: u64 = 0;
+    for row in agents_from_turn_traces(traces) {
+        match row.kind {
+            HistoryAgentKind::Teammate => snapshot.teammates.push(HistoryTeammateRow {
+                target: row.name.clone(),
+                name: row.name,
+                role: row.role,
+                description: row.description,
+                status: row.status,
+                model: row.model,
+                error: row.error,
+            }),
+            HistoryAgentKind::Subagent => {
+                // 未知 wire 状态 ⇒ 跳过该条（不猜成功/失败）；失败路径 core 已写成 `failed`。
+                let Some(status) = subagent_status_from_wire(&row.status) else {
+                    continue;
+                };
+                // 失败子代理没有真实子会话 id：退回 core 行名（即落库 `activity.id`），不编造 UUID。
+                let session_id = row.session_id.unwrap_or_else(|| row.name.clone());
+                if session_id.trim().is_empty() {
+                    continue;
+                }
+                snapshot.subagents.push(SubagentViewRow {
+                    session_id,
+                    description: row.description,
+                    status,
+                    started_at_ms: 0,
+                    finished_at_ms: None,
+                    error: row.error,
+                    model: row.model,
+                });
+            }
+            HistoryAgentKind::AcpDelegate => {
+                let Some(acp_session_id) = row.identity else {
+                    continue;
+                };
+                if acp_session_id.trim().is_empty() || row.name.trim().is_empty() {
+                    continue;
+                }
+                acp_delegate_seq = acp_delegate_seq.saturating_add(1);
+                snapshot.acp.push(AcpDelegateRow {
+                    delegate_id: acp_delegate_seq,
+                    agent_id: row.name,
+                    acp_session_id,
+                    // 历史 activity 不记录宿主会话归属：`None`（渲染层不依赖它做任何判定）。
+                    host_session_id: None,
+                    cwd: row.cwd.unwrap_or_default(),
+                    started_at_ms: 0,
+                    description: (!row.description.trim().is_empty())
+                        .then(|| row.description.trim().to_string()),
+                });
+            }
+        }
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -167,15 +247,6 @@ fn string_list(value: &Value, key: &str) -> Vec<String> {
 /// 包装结果的成败判定：`{"ok": true, ...}` 才算成功。
 fn is_ok(result: &Value) -> bool {
     result.get("ok").and_then(Value::as_bool).unwrap_or(false)
-}
-
-/// 失败信息提取（`{"error":{"message":..}}` 或 `{"error":".."}` 两种形态）。
-fn error_message(value: &Value) -> Option<String> {
-    let error = value.get("error")?;
-    if let Some(text) = error.as_str().map(str::trim).filter(|text| !text.is_empty()) {
-        return Some(text.to_string());
-    }
-    str_field(error, "message").map(str::to_string)
 }
 
 /// 命令拼装：`command` + 逐个参数（参数项非字符串 / 空白 ⇒ 跳过）。
@@ -273,76 +344,6 @@ fn apply_team_task(snapshot: &mut SessionHistorySnapshot, activity: &TurnToolAct
     }
 }
 
-/// `subagent`：`arguments_text.description` + `result_text`（`ok` / `result.status` / `error.message`）。
-///
-/// 两种形态都要回填，否则用户看不到「某个子代理失败了」这条真实事实：
-/// - 成功（`ok == true`）：`session_id` 取真实 `result.subagent_id`，状态取 `result.status`；
-/// - 失败（`ok == false`）：没有 `subagent_id`，`session_id` 退回**真实落库的 activity id**
-///   （不编造 UUID），状态记 [`SubagentRunStatus::Failed`]，`error` 取 `error.message`。
-///   该 id 不是会话 id，渲染层据此判「不可进入」（历史行本来也不可选中）。
-fn apply_subagent(snapshot: &mut SessionHistorySnapshot, activity: &TurnToolActivity) {
-    let Some(result) = parse_result(activity) else {
-        return;
-    };
-    let description = parse_arguments(activity)
-        .as_ref()
-        .and_then(|args| str_field(args, "description"))
-        .unwrap_or_default()
-        .to_string();
-    let inner = result.get("result");
-    let view = match (is_ok(&result), inner) {
-        // 成功：`result` 里带真实子会话 id 与落库状态。
-        (true, Some(inner)) => {
-            let (Some(session_id), Some(status)) = (
-                str_field(inner, "subagent_id"),
-                str_field(inner, "status").and_then(subagent_status_from_wire),
-            ) else {
-                return;
-            };
-            let error = matches!(status, SubagentRunStatus::Failed)
-                .then(|| error_message(&result).or_else(|| error_message(inner)))
-                .flatten();
-            SubagentViewRow {
-                session_id: session_id.to_string(),
-                description,
-                status,
-                started_at_ms: 0,
-                finished_at_ms: None,
-                error,
-                model: str_field(inner, "resolved_model").map(str::to_string),
-            }
-        }
-        // 失败：`{ok:false, error:{...}}` 没有子会话 id，退回真实落库的 activity id。
-        //
-        // 为什么**不**造一个 UUID：行身份只需「稳定 + 可追溯」，而历史行本就不可进入会话；
-        // 造 UUID 会凭空多出一个看起来合法的 `subagent-*` 会话 id，反而让「能否进入」的判定误判。
-        (false, _) => {
-            let Some(error) = error_message(&result) else {
-                return;
-            };
-            SubagentViewRow {
-                session_id: activity.id.clone(),
-                description,
-                status: SubagentRunStatus::Failed,
-                started_at_ms: 0,
-                finished_at_ms: None,
-                error: Some(error),
-                model: None,
-            }
-        }
-        // `ok:true` 但没有 `result` 对象：字段不全 ⇒ 跳过（不造行）。
-        (true, None) => return,
-    };
-    match snapshot
-        .subagents
-        .iter_mut()
-        .find(|existing| existing.session_id == view.session_id)
-    {
-        Some(existing) => *existing = view,
-        None => snapshot.subagents.push(view),
-    }
-}
-
 /// 子代理落库状态 → 视图枚举；未知值跳过（不猜成功/失败）。
 fn subagent_status_from_wire(status: &str) -> Option<SubagentRunStatus> {
     match status.trim().to_ascii_lowercase().as_str() {
@@ -353,59 +354,6 @@ fn subagent_status_from_wire(status: &str) -> Option<SubagentRunStatus> {
         "completed" | "complete" | "done" | "success" => Some(SubagentRunStatus::Completed),
         "failed" | "error" => Some(SubagentRunStatus::Failed),
         _ => None,
-    }
-}
-
-/// `acp_delegate`：`arguments_text` 的 `agent`/`cwd`/`description` + `result_text.sessionId`。
-///
-/// `delegate_id` 在历史里没有真实数值口径（live 侧是活跃注册表的自增号），这里给快照内序号：
-/// 它只作展示身份的占位，不参与任何跳转/注册表查询。
-fn apply_acp_delegate(snapshot: &mut SessionHistorySnapshot, activity: &TurnToolActivity) {
-    let Some(result) = parse_result(activity) else {
-        return;
-    };
-    if !is_ok(&result) {
-        return;
-    }
-    let Some(acp_session_id) = str_field(&result, "sessionId")
-        .or_else(|| str_field(&result, "session_id"))
-    else {
-        return;
-    };
-    let args = parse_arguments(activity);
-    let agent_id = str_field(&result, "agent")
-        .or_else(|| args.as_ref().and_then(|args| str_field(args, "agent")));
-    let Some(agent_id) = agent_id else {
-        return;
-    };
-    let cwd = args
-        .as_ref()
-        .and_then(|args| str_field(args, "cwd"))
-        .unwrap_or_default()
-        .to_string();
-    let description = args
-        .as_ref()
-        .and_then(|args| str_field(args, "description"))
-        .map(str::to_string);
-    let view = AcpDelegateRow {
-        delegate_id: u64::try_from(snapshot.acp.len())
-            .unwrap_or(u64::MAX)
-            .saturating_add(1),
-        agent_id: agent_id.to_string(),
-        acp_session_id: acp_session_id.to_string(),
-        // 历史 activity 不记录宿主会话归属：`None`（渲染层不依赖它做任何判定）。
-        host_session_id: None,
-        cwd,
-        started_at_ms: 0,
-        description,
-    };
-    match snapshot
-        .acp
-        .iter_mut()
-        .find(|existing| existing.acp_session_id == view.acp_session_id)
-    {
-        Some(existing) => *existing = view,
-        None => snapshot.acp.push(view),
     }
 }
 

@@ -46,6 +46,44 @@ pub(crate) fn team_get_tasks(session_id: Option<String>) -> Result<Value, String
     serde_json::to_value(res.tasks).map_err(|e| e.to_string())
 }
 
+/// 契约 3：返回历史会话的只读在场智能体行（队友 / 子智能体 / ACP 委派）。
+///
+/// 口径：经 `HostControlPlane::load_session_runtime_view` 取 `session.turn_trace_history`，交由
+/// `pony_agent_core::agent::history_agents::agents_from_turn_traces` 唯一解析器重建；
+/// `session_id` 空白 ⇒ 返回空数组（fail-closed，不暴露他人会话）。
+///
+/// 为什么 async + `BlockingHelper::spawn`：底层 `load_session_runtime_view` 同步读 SQLite 并组装
+/// 快照（含 hydrate），在主线程内联执行会在切会话时卡住 UI（ADR-0032；与 `history::load_session_runtime_view`
+/// 同口径）。`State` 无法跨线程，故在阻塞闭包内用 `AppHandle::state` 现取。
+#[tauri::command]
+pub(crate) async fn team_get_history_agents(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<Value, String> {
+    let trimmed = session_id.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(Value::Array(Vec::new()));
+    }
+    crate::blocking_helper::BlockingHelper::spawn(move || {
+        use tauri::Manager;
+        let view = app
+            .state::<crate::agent::control_plane::HostControlPlane>()
+            .load_session_runtime_view(
+                crate::agent::control_plane::SessionRuntimeViewQuery {
+                    turn_id: None,
+                    session_id: Some(trimmed),
+                    node_id: None,
+                    run_id: None,
+                },
+            );
+        let rows = pony_agent_core::agent::history_agents::agents_from_turn_traces(
+            &view.session.turn_trace_history,
+        );
+        serde_json::to_value(rows).map_err(|e| e.to_string())
+    })
+    .await?
+}
+
 #[tauri::command]
 pub(crate) fn team_claim_task(
     session_id: Option<String>,
