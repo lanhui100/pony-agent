@@ -81,17 +81,22 @@ pub(super) fn supports_openai_completions_prompt_cache_key(
     let provider = config.provider_name.to_ascii_lowercase();
     let requested = config.requested_name.to_ascii_lowercase();
     let host = extract_url_host(&config.base_url).to_ascii_lowercase();
-    let known_hosts = [
+    let known_domains = [
         "api.openai.com",
-        ".openai.azure.com",
+        "openai.azure.com",
         "api.deepseek.com",
         "openrouter.ai",
         "ponyjob.top",
-        "workbuddy",
+        "workbuddy.cn",
+        "workbuddy.ai",
     ];
-    if known_hosts
-        .iter()
-        .any(|needle| host == *needle || host.ends_with(needle) || host.contains(needle))
+    if !host.is_empty()
+        && known_domains.iter().any(|domain| {
+            host == *domain
+                || host
+                    .strip_suffix(domain)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        })
     {
         return true;
     }
@@ -151,7 +156,7 @@ pub(super) fn resolve_anthropic_auth_type(config: &ResolvedProviderSelection) ->
 
 /// 在 Anthropic 请求的 `messages` 尾部放置单个 `ephemeral` cache_control 断点：
 /// 先清除历史块中可能残留的旧断点（避免超过 Anthropic 4 断点上限），再为最后一条可缓存消息块加标记
-/// （跳过 `thinking` / `redacted_thinking` 及空文本块）。与 system(1) + tools(1) 合计最多 3 断点。
+/// （跳过 `thinking` / `redacted_thinking` 及空文本块）。与 system(最多 2: System + Developer) + tools(1) 合计最多 4 断点（严守 Anthropic 4 断点上限）。
 pub(super) fn attach_anthropic_messages_cache_breakpoint(body: &mut Value) {
     let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
@@ -207,6 +212,18 @@ pub(super) fn with_anthropic_request_options(mut body: Value, config: &ResolvedP
                 "type": "enabled",
                 "budget_tokens": budget_tokens
             });
+            // Anthropic extended thinking forbids explicit temperature and requires max_tokens > budget_tokens.
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("temperature");
+                let current_max = obj.get("max_tokens").and_then(Value::as_u64).unwrap_or(0);
+                let budget_u64 = u64::from(budget_tokens);
+                if current_max <= budget_u64 {
+                    obj.insert(
+                        "max_tokens".to_string(),
+                        json!(budget_u64.saturating_add(1024)),
+                    );
+                }
+            }
         }
     }
     attach_anthropic_messages_cache_breakpoint(&mut body);
@@ -775,36 +792,50 @@ pub(super) fn is_system_reminder_message(content: &str) -> bool {
     trimmed.starts_with("<system-reminder>")
 }
 
-pub(super) fn anthropic_system_text(input: &[ProviderMessage]) -> String {
-    input
-        .iter()
-        .filter(|message| matches!(message.role, ProviderRole::System | ProviderRole::Developer))
-        // 过滤掉 Previous assistant reply（assistant 轮次）与尾部 <system-reminder>（易变提醒进 user 消息，避免打穿 Anthropic system 缓存）
-        .filter(|message| {
-            !message.content.starts_with("Previous assistant reply:")
-                && (!matches!(message.role, ProviderRole::Developer)
-                    || !is_system_reminder_message(&message.content))
-        })
-        .map(|message| message.content.clone())
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
 pub fn anthropic_system_payload(input: &[ProviderMessage]) -> Value {
-    let text = anthropic_system_text(input);
-    if text.trim().is_empty() {
+    // Phase 2C：将稳定静态 System 基础指令与半动态 Developer 上下文拆分为独立 cache_control 断点，
+    // 这样仅变更 Developer 段落（工作区/技能动态提示）时不会打穿第一段 System KV Cache。
+    let system_part = input
+        .iter()
+        .filter(|m| matches!(m.role, ProviderRole::System))
+        .filter(|m| !m.content.starts_with("Previous assistant reply:"))
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("
+
+");
+    let developer_part = input
+        .iter()
+        .filter(|m| matches!(m.role, ProviderRole::Developer))
+        .filter(|m| {
+            !m.content.starts_with("Previous assistant reply:")
+                && !is_system_reminder_message(&m.content)
+        })
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("
+
+");
+
+    let mut blocks = Vec::new();
+    if !system_part.trim().is_empty() {
+        blocks.push(json!({
+            "type": "text",
+            "text": system_part,
+            "cache_control": { "type": "ephemeral" }
+        }));
+    }
+    if !developer_part.trim().is_empty() {
+        blocks.push(json!({
+            "type": "text",
+            "text": developer_part,
+            "cache_control": { "type": "ephemeral" }
+        }));
+    }
+    if blocks.is_empty() {
         Value::String(String::new())
     } else {
-        // 声明 cache_control 断点，触发 Anthropic Prompt Caching
-        json!([
-            {
-                "type": "text",
-                "text": text,
-                "cache_control": {
-                    "type": "ephemeral"
-                }
-            }
-        ])
+        Value::Array(blocks)
     }
 }
 
@@ -886,7 +917,7 @@ pub(super) fn anthropic_conversation_messages(request: &ProviderRequest) -> Vec<
                         "content": message.content
                     }));
                 }
-                // 其他稳定 Developer 消息继续留在 system text 中（由 anthropic_system_text 处理）
+                // 其他稳定 Developer 消息继续留在 system text 中（由 anthropic_system_payload 处理）
             }
             ProviderRole::System => {
                 // System 消息留在 system text 中
@@ -937,6 +968,7 @@ fn merge_user_content(target: &mut Value, next: &Value) {
             if !next_s.is_empty() {
                 prev_arr.push(json!({ "type": "text", "text": next_s }));
             }
+            ensure_tool_results_first(prev_arr);
         }
         (Some(Value::String(prev_s)), Value::Array(next_arr)) => {
             let mut blocks = Vec::with_capacity(next_arr.len() + 1);
@@ -944,13 +976,36 @@ fn merge_user_content(target: &mut Value, next: &Value) {
                 blocks.push(json!({ "type": "text", "text": prev_s.clone() }));
             }
             blocks.extend(next_arr.iter().cloned());
+            ensure_tool_results_first(&mut blocks);
             target_obj.insert("content".to_string(), Value::Array(blocks));
         }
         (Some(Value::Array(prev_arr)), Value::Array(next_arr)) => {
             prev_arr.extend(next_arr.iter().cloned());
+            ensure_tool_results_first(prev_arr);
         }
         _ => {}
     }
+}
+
+
+fn ensure_tool_results_first(blocks: &mut Vec<Value>) {
+    let has_tool_result = blocks
+        .iter()
+        .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"));
+    if !has_tool_result {
+        return;
+    }
+    let mut tool_results = Vec::new();
+    let mut others = Vec::new();
+    for block in blocks.drain(..) {
+        if block.get("type").and_then(Value::as_str) == Some("tool_result") {
+            tool_results.push(block);
+        } else {
+            others.push(block);
+        }
+    }
+    blocks.extend(tool_results);
+    blocks.extend(others);
 }
 
 pub(super) fn extract_anthropic_text_blocks(content: &[Value]) -> String {
@@ -2044,4 +2099,47 @@ pub(super) fn extract_anthropic_delta_text(payload: &Value) -> Option<String> {
         .get("text")
         .and_then(Value::as_str)
         .map(ToString::to_string)
+}
+
+#[cfg(test)]
+mod phase3_wire_format_tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_payload_never_exceeds_four_cache_control_breakpoints() {
+        fn count_cache_control(v: &Value) -> usize {
+            match v {
+                Value::Object(map) => {
+                    let own = usize::from(map.contains_key("cache_control"));
+                    own + map.values().map(count_cache_control).sum::<usize>()
+                }
+                Value::Array(arr) => arr.iter().map(count_cache_control).sum(),
+                _ => 0,
+            }
+        }
+        let msgs = vec![
+            ProviderMessage::system("static base system"),
+            ProviderMessage::developer("dynamic developer context"),
+        ];
+        let system = anthropic_system_payload(&msgs);
+        assert_eq!(system.as_array().unwrap().len(), 2, "System and Developer should be split into 2 blocks");
+
+        let mut body = json!({
+            "model": "claude-sonnet-4-5",
+            "system": system,
+            "tools": [{ "name": "ls", "input_schema": { "type": "object" }, "cache_control": { "type": "ephemeral" } }],
+            "messages": [
+                { "role": "user", "content": [{ "type": "text", "text": "hi", "cache_control": { "type": "ephemeral" } }] },
+                { "role": "assistant", "content": "hello" },
+                { "role": "user", "content": "next" }
+            ]
+        });
+        attach_anthropic_messages_cache_breakpoint(&mut body);
+        assert!(
+            body["messages"][0]["content"][0].get("cache_control").is_none(),
+            "stale cache_control on earlier message must be stripped"
+        );
+        let total = count_cache_control(&body);
+        assert!(total <= 4, "Anthropic enforces max 4 cache_control breakpoints, got {total}");
+    }
 }

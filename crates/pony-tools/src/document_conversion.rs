@@ -82,15 +82,18 @@ pub fn read_workspace_document(
         options,
         authorizations,
         crate::path_permission::ExternalRead::Deny,
+        true,
     )
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
 fn read_workspace_document_with_options(
     path: &str,
     root: &Path,
     options: &DocumentReadOptions,
     authorizations: &crate::path_permission::AuthorizeStore,
     external_read: crate::path_permission::ExternalRead,
+    allow_global_skill_symlink_escape: bool,
 ) -> Result<DocumentConversion, String> {
     let raw_path = path.trim();
     if raw_path.is_empty() {
@@ -100,7 +103,13 @@ fn read_workspace_document_with_options(
         return Err("document read byte budgets cannot be zero".to_string());
     }
 
-    let canonical = resolve_inside_workspace(raw_path, root, authorizations, external_read, true)?;
+    let canonical = resolve_inside_workspace(
+        raw_path,
+        root,
+        authorizations,
+        external_read,
+        allow_global_skill_symlink_escape,
+    )?;
     let metadata = std::fs::metadata(&canonical)
         .map_err(|error| format!("cannot read document metadata for `{raw_path}`: {error}"))?;
     if !metadata.is_file() {
@@ -197,14 +206,14 @@ pub fn read_workspace_document_with_policy(
     external_read: crate::path_permission::ExternalRead,
     allow_global_skill_symlink_escape: bool,
 ) -> Result<DocumentConversion, String> {
-    let _canonical = resolve_inside_workspace(
+    read_workspace_document_with_options(
         raw_path,
         root,
+        options,
         authorizations,
         external_read,
         allow_global_skill_symlink_escape,
-    )?;
-    read_workspace_document_with_options(raw_path, root, options, authorizations, external_read)
+    )
 }
 
 #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]

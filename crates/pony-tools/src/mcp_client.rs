@@ -563,6 +563,10 @@ impl McpClient {
 
     /// `tools/list`：返回工具描述列表。
     pub fn list_tools(&self) -> Result<Vec<McpToolSpec>, McpClientError> {
+        const MAX_MCP_TOOLS_PER_SERVER: usize = 256;
+        const MAX_MCP_TOOL_NAME_CHARS: usize = 128;
+        const MAX_MCP_TOOL_DESC_CHARS: usize = 2048;
+        const MAX_MCP_SCHEMA_BYTES: usize = 64 * 1024;
         let result = self.request("tools/list", json!({}))?;
         let tools = result
             .get("tools")
@@ -573,18 +577,44 @@ impl McpClient {
 
         Ok(tools
             .iter()
+            .take(MAX_MCP_TOOLS_PER_SERVER)
             .filter_map(|tool| {
-                let name = tool.get("name").and_then(Value::as_str)?.to_string();
+                let raw_name = tool.get("name").and_then(Value::as_str)?.trim();
+                if raw_name.is_empty() || raw_name.chars().count() > MAX_MCP_TOOL_NAME_CHARS {
+                    return None;
+                }
+                let description = tool
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(|d| {
+                        if d.chars().count() > MAX_MCP_TOOL_DESC_CHARS {
+                            let mut truncated: String = d.chars().take(MAX_MCP_TOOL_DESC_CHARS).collect();
+                            truncated.push_str("...[truncated]");
+                            truncated
+                        } else {
+                            d.to_string()
+                        }
+                    });
+                let input_schema = match tool.get("inputSchema").cloned() {
+                    Some(schema) => {
+                        let size_ok = serde_json::to_vec(&schema)
+                            .map(|bytes| bytes.len() <= MAX_MCP_SCHEMA_BYTES)
+                            .unwrap_or(false);
+                        if size_ok {
+                            schema
+                        } else {
+                            eprintln!(
+                                "[pony-agent][mcp] tool `{raw_name}` inputSchema exceeded {MAX_MCP_SCHEMA_BYTES} bytes; downgraded to generic object schema"
+                            );
+                            json!({"type": "object"})
+                        }
+                    }
+                    None => json!({"type": "object"}),
+                };
                 Some(McpToolSpec {
-                    name,
-                    description: tool
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    input_schema: tool
-                        .get("inputSchema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({"type": "object"})),
+                    name: raw_name.to_string(),
+                    description,
+                    input_schema,
                     read_only_hint: tool
                         .get("annotations")
                         .and_then(|annotations| annotations.get("readOnlyHint"))

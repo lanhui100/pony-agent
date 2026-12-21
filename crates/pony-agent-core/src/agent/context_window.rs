@@ -47,8 +47,29 @@ pub(super) fn recent_attachment_assets(assets: &[AttachmentAsset], limit: usize)
     recent
 }
 
+/// 分块滞回淘汰（Phase 2C）：当 transcript 超出 `limit` 时按固定步长（`limit/4`，至少 4 条）
+/// 整块前移起点，而非每多 1 条消息就逐条滑动，避免长对话进入窗口上限后每轮都 100% 打穿 KV Cache。
 fn recent_transcript_slice(transcript: &[Value], limit: usize) -> Vec<Value> {
-    let start = transcript.len().saturating_sub(limit);
+    if limit == 0 {
+        return Vec::new();
+    }
+    if transcript.len() <= limit {
+        return trim_native_to_turn_boundary(transcript.to_vec());
+    }
+    let start = if limit < 8 {
+        transcript.len() - limit
+    } else {
+        let stride = (limit / 4).max(4).min(limit);
+        let excess = transcript.len() - limit;
+        let chunks = excess.div_ceil(stride);
+        let candidate = (chunks * stride).min(transcript.len() - 1);
+        // 绝不跨过最后一条 user 消息，避免单轮超长 tool_use 被 chunk 步长整轮切空。
+        if let Some(last_user) = transcript.iter().rposition(is_native_user_message) {
+            candidate.min(last_user)
+        } else {
+            candidate
+        }
+    };
     trim_native_to_turn_boundary(transcript[start..].to_vec())
 }
 
@@ -820,4 +841,26 @@ mod tests {
         assert_eq!(aligned[4]["content"], "第二轮提问");
     }
 
+
+    #[test]
+    fn recent_transcript_slice_chunked_eviction_preserves_small_limit_and_last_user_turn() {
+        let small = vec![
+            json!({ "role": "user", "content": "u1" }),
+            json!({ "role": "assistant", "content": "a1" }),
+            json!({ "role": "user", "content": "u2" }),
+        ];
+        let sliced = recent_transcript_slice(&small, 2);
+        assert!(!sliced.is_empty(), "small limit must never return empty");
+        assert_eq!(sliced.last().unwrap()["content"], "u2");
+
+        // Chunked eviction stability: with limit=12 (stride=4), lengths 13..=16 share the exact same prefix start
+        let mut long = Vec::new();
+        for i in 0..8 {
+            long.push(json!({ "role": "user", "content": format!("u{i}") }));
+            long.push(json!({ "role": "assistant", "content": format!("a{i}") }));
+        }
+        let s13 = recent_transcript_slice(&long[..13], 12);
+        let s15 = recent_transcript_slice(&long[..15], 12);
+        assert_eq!(s13[0], s15[0], "chunked eviction must keep prefix stable within stride");
+    }
 }

@@ -681,7 +681,18 @@ where
         ) {
             let host_tier = all_entries
                 .iter()
-                .find(|e| e.model == res.model_id || e.model_id == res.model_id)
+                .find(|e| {
+                    let provider_matches = match res.provider_id.as_deref() {
+                        Some(pid) => e.provider_id == pid,
+                        None => e.provider_name == res.selection.provider_name,
+                    };
+                    provider_matches && (e.model == res.model_id || e.model_id == res.model_id)
+                })
+                .or_else(|| {
+                    all_entries
+                        .iter()
+                        .find(|e| e.model == res.model_id || e.model_id == res.model_id)
+                })
                 .and_then(|e| e.tier)
                 .or_else(|| infer_model_tier(&res.model_id));
             if !(target_tier == ModelTier::Workhorse && host_tier == Some(ModelTier::Flagship)) {

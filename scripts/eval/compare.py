@@ -82,7 +82,7 @@ def summarize_report(report, label=None):
     pass_all_k = s.get("pass_all_k_count")
 
     return {
-        "label": label or str(report.get("run") or "unknown"),
+        "label": label or str(report.get("run_name") or report.get("run") or "unknown"),
         "dataset": str(report.get("dataset") or "-"),
         "total": total,
         "trials": trials,
@@ -122,6 +122,22 @@ def _case_status_delta(base_case, cand_case):
         return "regressed"
     if c_l1 > b_l1:
         return "improved"
+
+    # 4D 性能/成本/稳定性显著退化检测（不误伤微小波动）
+    bm = base_case.get("metrics") or {}
+    cm = cand_case.get("metrics") or {}
+    b_cache = bm.get("cache_hit_ratio")
+    c_cache = cm.get("cache_hit_ratio")
+    if isinstance(b_cache, (int, float)) and not isinstance(b_cache, bool) and isinstance(c_cache, (int, float)) and not isinstance(c_cache, bool) and (b_cache - c_cache) >= 0.25:
+        return "regressed"
+    b_err = bm.get("tool_error_rate")
+    c_err = cm.get("tool_error_rate")
+    if isinstance(b_err, (int, float)) and not isinstance(b_err, bool) and isinstance(c_err, (int, float)) and not isinstance(c_err, bool) and (c_err - b_err) >= 0.25:
+        return "regressed"
+    b_tok = bm.get("total_tokens")
+    c_tok = cm.get("total_tokens")
+    if isinstance(b_tok, (int, float)) and not isinstance(b_tok, bool) and isinstance(c_tok, (int, float)) and not isinstance(c_tok, bool) and b_tok >= 2000 and c_tok >= b_tok * 2.0:
+        return "regressed"
     return "unchanged"
 
 

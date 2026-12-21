@@ -257,6 +257,7 @@ pub struct GovernedPolicyEvaluator {
     pub authorize_store: Option<Arc<crate::path_permission::AuthorizeStore>>,
     pub session_policies: Option<Arc<SessionPolicyRegistry>>,
     pub policy_hooks: Vec<Arc<dyn crate::capabilities::PolicyHook>>,
+    pub settings_load_error: Option<String>,
 }
 
 impl GovernedPolicyEvaluator {
@@ -266,7 +267,14 @@ impl GovernedPolicyEvaluator {
             authorize_store: None,
             session_policies: None,
             policy_hooks: Vec::new(),
+            settings_load_error: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_settings_load_error(mut self, err: impl Into<String>) -> Self {
+        self.settings_load_error = Some(err.into());
+        self
     }
 
     #[must_use]
@@ -287,6 +295,17 @@ impl GovernedPolicyEvaluator {
     pub fn with_session_policies(mut self, session_policies: Arc<SessionPolicyRegistry>) -> Self {
         self.session_policies = Some(session_policies);
         self
+    }
+
+    fn settings_load_error_decision(&self) -> Option<PermissionDecision> {
+        let load_err = self.settings_load_error.as_deref()?;
+        Some(PermissionDecision {
+            verdict: PermissionVerdict::Deny,
+            decision_source: "app_settings_load_failed".to_string(),
+            reason: Some(format!(
+                "Tool execution denied (fail-closed) because app settings failed to load: {load_err}"
+            )),
+        })
     }
 
     /// 裁定核心：`session_id` 是**运行时注入**的权威会话（`DispatchContext.session_id`）：
@@ -439,6 +458,10 @@ impl GovernedPolicyEvaluator {
                     "ExitPlanMode is unavailable in non-interactive execution mode.".to_string(),
                 ),
             };
+        }
+
+        if let Some(decision) = self.settings_load_error_decision() {
+            return decision;
         }
 
         // 6. app_settings::ToolRule（Deny 优先于 Ask 立即拦截；Ask/Allow 记录后继续接受 Plan 与 Path 门禁单调求交）
@@ -785,14 +808,42 @@ impl GovernedPolicyEvaluator {
                 external_read,
             )
             .err()?;
-        if err.code != crate::path_permission::PermissionErrorCode::RequiresAuthorization {
-            return None;
+        match err.code {
+            crate::path_permission::PermissionErrorCode::RequiresAuthorization => {
+                Some(PermissionDecision {
+                    verdict: PermissionVerdict::ApprovalRequired,
+                    decision_source: "path_permission_requires_authorization".to_string(),
+                    reason: Some(err.message),
+                })
+            }
+            crate::path_permission::PermissionErrorCode::PermissionDenied => {
+                // 若是工作区内普通相对路径且目标文件不存在，交由工具 handler 返回标准 file-not-found 错误，
+                // 避免把正常拼写错误误判为安全策略 Deny；其余越界/符号链接逃逸/绝对路径错误一律 fail-closed 拒绝。
+                let candidate = std::path::Path::new(raw_path);
+                let benign_missing_inside_ws = !raw_path.trim().is_empty()
+                    && !candidate.is_absolute()
+                    && !candidate
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    && !ws_root.join(candidate).exists();
+                if benign_missing_inside_ws {
+                    None
+                } else {
+                    Some(PermissionDecision {
+                        verdict: PermissionVerdict::Deny,
+                        decision_source: "path_permission_denied".to_string(),
+                        reason: Some(err.message),
+                    })
+                }
+            }
+            crate::path_permission::PermissionErrorCode::OutsideWorkspaceWriteDenied => {
+                Some(PermissionDecision {
+                    verdict: PermissionVerdict::Deny,
+                    decision_source: "path_permission_denied".to_string(),
+                    reason: Some(err.message),
+                })
+            }
         }
-        Some(PermissionDecision {
-            verdict: PermissionVerdict::ApprovalRequired,
-            decision_source: "path_permission_requires_authorization".to_string(),
-            reason: Some(err.message),
-        })
     }
 }
 
@@ -1077,9 +1128,14 @@ fn build_governed_executor_inner(
         .unwrap_or_else(|| Arc::new(crate::path_permission::AuthorizeStore::new()));
 
     // W30b：加载并注册基于规则与真实共享 Plan 状态以及路径授权状态的策略评估器
-    let settings = crate::app_settings::AppSettingsStore::new().load_view();
-    let mut evaluator = GovernedPolicyEvaluator::new(settings.tool_rules)
-        .with_authorize_store(Arc::clone(&shared_authorizations));
+    let mut evaluator = match crate::app_settings::AppSettingsStore::new().try_load_view() {
+        Ok(settings) => GovernedPolicyEvaluator::new(settings.tool_rules),
+        Err(error) => {
+            eprintln!("[pony-agent] app settings load rejected (fail-closed): {error}");
+            GovernedPolicyEvaluator::new(Vec::new()).with_settings_load_error(error)
+        }
+    }
+    .with_authorize_store(Arc::clone(&shared_authorizations));
     if let Some(policies) = session_policies {
         evaluator = evaluator.with_session_policies(policies);
     }
@@ -1089,7 +1145,7 @@ fn build_governed_executor_inner(
         }
     }
     dispatcher.register_policy_evaluator(Arc::new(evaluator));
-    let native_probe = NativeSandboxBackend::detect();
+    let native_probe = NativeSandboxBackend::detect_for_workspace(workspace.clone());
     let native_available = native_probe.availability() == SandboxAvailability::Available;
     match &sandbox_override {
         Some(backend) => dispatcher.register_sandbox_backend(Arc::clone(backend)),

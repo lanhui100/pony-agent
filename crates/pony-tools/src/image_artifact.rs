@@ -83,15 +83,18 @@ pub fn view_workspace_image(
         options,
         authorizations,
         crate::path_permission::ExternalRead::Deny,
+        true,
     )
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
 fn view_workspace_image_with_options(
     path: &str,
     root: &Path,
     options: &ImageReadOptions,
     authorizations: &crate::path_permission::AuthorizeStore,
     external_read: crate::path_permission::ExternalRead,
+    allow_global_skill_symlink_escape: bool,
 ) -> Result<ImageArtifact, String> {
     let raw_path = path.trim();
     if raw_path.is_empty() {
@@ -101,7 +104,13 @@ fn view_workspace_image_with_options(
         return Err("image read byte budget cannot be zero".to_string());
     }
 
-    let canonical = resolve_inside_workspace(raw_path, root, authorizations, external_read, true)?;
+    let canonical = resolve_inside_workspace(
+        raw_path,
+        root,
+        authorizations,
+        external_read,
+        allow_global_skill_symlink_escape,
+    )?;
     let metadata = std::fs::metadata(&canonical)
         .map_err(|error| format!("cannot read image metadata for `{raw_path}`: {error}"))?;
     if !metadata.is_file() {
@@ -155,14 +164,14 @@ pub fn view_workspace_image_with_policy(
     external_read: crate::path_permission::ExternalRead,
     allow_global_skill_symlink_escape: bool,
 ) -> Result<ImageArtifact, String> {
-    let _canonical = resolve_inside_workspace(
+    view_workspace_image_with_options(
         raw_path,
         root,
+        options,
         authorizations,
         external_read,
         allow_global_skill_symlink_escape,
-    )?;
-    view_workspace_image_with_options(raw_path, root, options, authorizations, external_read)
+    )
 }
 
 #[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]

@@ -68,7 +68,7 @@ pub use crate::terminal::{
     TerminalReadArgs, TerminalReadResult, TerminalSendArgs, TerminalSendResult,
     TerminalSignal, TerminalSignalArgs, TerminalSignalResult,
 };
-pub use crate::patch::{apply_patch, ApplyPatchArgs, ApplyPatchResult};
+pub use crate::patch::{apply_patch, apply_patch_in_workspace, ApplyPatchArgs, ApplyPatchResult};
 pub use crate::lsp::{
     lsp_definition, lsp_diagnostics, lsp_hover, lsp_references, LspDefinitionArgs,
     LspDefinitionResult, LspDiagnosticItem, LspDiagnosticsArgs, LspDiagnosticsResult,

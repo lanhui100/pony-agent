@@ -314,9 +314,12 @@ pub fn capture_llm_payloads_enabled() -> bool {
         "1" | "true" | "on" | "yes" => true,
         "0" | "false" | "off" | "no" => false,
         _ => {
-            eprintln!(
-                "[otel] unrecognized {ENV_CAPTURE_LLM_PAYLOADS}={value:?}; falling back to default (llm payload capture enabled)"
-            );
+            static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+            WARN_ONCE.call_once(|| {
+                eprintln!(
+                    "[otel] unrecognized {ENV_CAPTURE_LLM_PAYLOADS}={value:?}; falling back to default (llm payload capture enabled)"
+                );
+            });
             true
         }
     }
@@ -386,9 +389,12 @@ pub(super) fn capture_tool_payloads_enabled() -> bool {
         "1" | "true" | "on" | "yes" => true,
         "0" | "false" | "off" | "no" => false,
         _ => {
-            eprintln!(
-                "[otel] unrecognized {ENV_CAPTURE_TOOL_PAYLOADS}={value:?}; falling back to default (tool payload capture enabled)"
-            );
+            static WARN_ONCE: std::sync::Once = std::sync::Once::new();
+            WARN_ONCE.call_once(|| {
+                eprintln!(
+                    "[otel] unrecognized {ENV_CAPTURE_TOOL_PAYLOADS}={value:?}; falling back to default (tool payload capture enabled)"
+                );
+            });
             true
         }
     }
