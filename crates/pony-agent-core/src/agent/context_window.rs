@@ -47,12 +47,6 @@ pub(super) fn recent_attachment_assets(assets: &[AttachmentAsset], limit: usize)
     recent
 }
 
-fn recent_transcript_slice(transcript: &[Value], limit: usize) -> Vec<Value> {
-    let start = transcript.len().saturating_sub(limit);
-    trim_native_to_turn_boundary(transcript[start..].to_vec())
-}
-
-
 pub(super) fn truncate_native_messages(
     transcript: Vec<Value>,
     reserved_messages: &[Value],
@@ -274,7 +268,7 @@ fn is_final_assistant_reply(message: &Value) -> bool {
 /// 3. 若锚定在 user 上且 native 尾轮未以终态 assistant 回复闭合（如停在 tool 结果），而 history
 ///    该轮已有最终 assistant 回复，则补齐该条最终回复；
 /// 4. 仅当定位成功且锚点之后存在未落入 native 的尾部新轮次时，才截取并追加；
-/// 5. 天然免疫 400 条滑动窗口截断（不会因绝对轮次计数偏小而误重复注入）；
+/// 5. 天然免疫前缀截断/压缩（不会因绝对轮次计数偏小而误重复注入）；
 /// 6. 多模态/结构异常无法文本锚定时，已有工具交互必须原样保留，绝不整体替换。
 fn align_native_transcript_with_history(
     native_messages: Vec<Value>,
@@ -380,13 +374,12 @@ fn align_native_transcript_with_history(
     merged
 }
 
-/// 读侧唯一入口（ADR 0123）：滑动切窗 → 就地修剪 → 脏数据自愈 → 与纯文本历史尾部对齐。
+/// 读侧唯一入口（ADR 0123）：整段轮次边界对齐（追加只增，不做固定条数滑窗）→ 就地修剪 → 脏数据自愈 → 与纯文本历史尾部对齐。
 pub(super) fn load_native_transcript_messages(
     transcript: &[Value],
-    limit: usize,
     recent_history: &[TurnHistoryMessage],
 ) -> Vec<Value> {
-    let mut messages = recent_transcript_slice(transcript, limit);
+    let mut messages = trim_native_to_turn_boundary(transcript.to_vec());
     crate::agent::tool_pruner::prune_native_messages_in_place(&mut messages);
     let recovered = if crate::agent::tool_pruner::needs_tool_roundtrip_repair(&messages) {
         crate::agent::tool_pruner::recover_incomplete_tool_roundtrips(&messages)
@@ -818,6 +811,29 @@ mod tests {
         let aligned = align_native_transcript_with_history(native_messages, &history);
         assert_eq!(aligned.len(), 6);
         assert_eq!(aligned[4]["content"], "第二轮提问");
+    }
+
+    #[test]
+    fn load_native_transcript_preserves_prefix_beyond_400_messages_without_sliding_eviction() {
+        let mut transcript = Vec::new();
+        for idx in 0..250 {
+            transcript.push(serde_json::json!({"role": "user", "content": format!("u{idx}")}));
+            transcript.push(serde_json::json!({"role": "assistant", "content": format!("a{idx}")}));
+        }
+        assert_eq!(transcript.len(), 500);
+
+        let loaded = load_native_transcript_messages(&transcript, &[]);
+        assert_eq!(loaded.len(), 500);
+        assert_eq!(loaded[0]["content"], "u0");
+        assert_eq!(loaded[499]["content"], "a249");
+
+        // 再追加一轮，前缀头部依然严格锁定 u0，不会发生滑窗驱逐导致 KV Cache 失效
+        transcript.push(serde_json::json!({"role": "user", "content": "u250"}));
+        transcript.push(serde_json::json!({"role": "assistant", "content": "a250"}));
+        let loaded_next = load_native_transcript_messages(&transcript, &[]);
+        assert_eq!(loaded_next.len(), 502);
+        assert_eq!(loaded_next[0], loaded[0]);
+        assert_eq!(loaded_next[..500], loaded[..]);
     }
 
 }

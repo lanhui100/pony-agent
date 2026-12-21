@@ -96,12 +96,6 @@ pub fn prompt_layers_are_ordered(messages: &[ProviderMessage]) -> bool {
 }
 
 const SESSION_CONTEXT_ATTACHMENT_LIMIT: usize = 8;
-/// 原生 transcript 送进 prompt 的**紧急上限**（条消息）。
-///
-/// 正常会话由压缩（token 预算）治理，不再靠条数滑窗：曾经的 24 条在多轮工具会话里
-/// 意味着「每次请求窗口都滑动一格」，provider 前缀缓存全灭（ADR 0007 的一等指标）；
-/// 单个 90 hop 的长轮次本身就有约 200 条消息，24 条连一轮都装不下。
-const TRANSCRIPT_CONTEXT_MESSAGE_LIMIT: usize = 400;
 const CODING_DOMAIN_PROFILE_PROMPT: &str = r#"Active domain profile: coding.
 
 - Trace root causes from error output and call sites before proposing fixes.
@@ -752,10 +746,9 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
         {
             context_window::history_to_native_messages(&recent_history)
         } else {
-            // ADR 0123：切窗 → 就地修剪 → 脏数据自愈 → 与纯文本历史尾部对齐
+            // 追加只增加载（由 token 压缩与超窗预算兜底，不再用固定条数滑窗驱逐前缀）→ 就地修剪 → 脏数据自愈 → 与纯文本历史尾部对齐
             context_window::load_native_transcript_messages(
                 &query.session.provider_native_transcript,
-                TRANSCRIPT_CONTEXT_MESSAGE_LIMIT,
                 &recent_history,
             )
         };
