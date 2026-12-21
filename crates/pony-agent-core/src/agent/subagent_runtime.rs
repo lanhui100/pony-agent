@@ -2952,6 +2952,8 @@ pub fn derive_child_execution_policy(
         profile,
         allowed_tools,
         disallowed_tools,
+        allowed_skills: None,
+        disallowed_skills: Vec::new(),
         allow_global_skill_symlink_escape: false,
         budget: ExecutionBudget {
             timeout_secs: Some((request.timeout_ms / 1000).max(1)),

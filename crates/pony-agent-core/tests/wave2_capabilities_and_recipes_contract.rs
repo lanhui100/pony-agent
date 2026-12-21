@@ -258,6 +258,8 @@ fn subagent_and_acp_delegate_enforce_monotonic_policy_narrowing() {
             ToolSpecPattern::tool_name("Search"),
         ]),
         disallowed_tools: vec![ToolSpecPattern::tool_name("Run")],
+        allowed_skills: None,
+        disallowed_skills: Vec::new(),
         allow_global_skill_symlink_escape: false,
         budget: Default::default(),
     };
@@ -545,6 +547,8 @@ fn subagent_budget_narrows_monotonically_under_parent_policy() {
         profile: PermissionProfile::WorkspaceWrite,
         allowed_tools: None,
         disallowed_tools: Vec::new(),
+        allowed_skills: None,
+        disallowed_skills: Vec::new(),
         allow_global_skill_symlink_escape: false,
         budget: ExecutionBudget {
             max_tool_followups: Some(3),

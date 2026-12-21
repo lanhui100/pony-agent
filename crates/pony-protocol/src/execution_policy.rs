@@ -272,6 +272,12 @@ pub struct ExecutionPolicy {
     /// 最高优先级拒绝黑名单。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disallowed_tools: Vec<ToolSpecPattern>,
+    /// 技能前置准入白名单：`None` = 不限；`Some([])` = 禁止全部技能；`Some([...])` = 仅允许命中集合（按归一化名比对）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_skills: Option<Vec<String>>,
+    /// 最高优先级技能黑名单（按归一化名比对）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disallowed_skills: Vec<String>,
     /// 全局技能根是否允许符号链接越界（桌面交互默认 `true`，`NonInteractive` 默认 `false`）。
     #[serde(default = "default_allow_global_skill_symlink_escape")]
     pub allow_global_skill_symlink_escape: bool,
@@ -293,6 +299,8 @@ impl ExecutionPolicy {
             profile: PermissionProfile::WorkspaceWrite,
             allowed_tools: None,
             disallowed_tools: Vec::new(),
+            allowed_skills: None,
+            disallowed_skills: Vec::new(),
             allow_global_skill_symlink_escape: true,
             budget: ExecutionBudget::default(),
         }
@@ -305,6 +313,8 @@ impl ExecutionPolicy {
             profile,
             allowed_tools: None,
             disallowed_tools: Vec::new(),
+            allowed_skills: None,
+            disallowed_skills: Vec::new(),
             allow_global_skill_symlink_escape: false,
             budget: ExecutionBudget::default(),
         }
@@ -346,6 +356,36 @@ impl ExecutionPolicy {
             Some(allowed) => allowed
                 .iter()
                 .any(|p| p.matches(model_name, primitive_name, descriptor_id)),
+        }
+    }
+
+    /// 是否存在技能准入或黑名单限制。
+    #[must_use]
+    pub fn has_skill_restrictions(&self) -> bool {
+        self.allowed_skills.is_some() || !self.disallowed_skills.is_empty()
+    }
+
+    /// 判定指定技能名是否被当前执行策略允许（`disallowed_skills` 最高优先级拒绝，
+    /// `allowed_skills` 为 `Some([])` 时拒绝全部技能；统一经 `normalize_skill_name` 比对）。
+    #[must_use]
+    pub fn is_skill_allowed(&self, skill_name: &str) -> bool {
+        use crate::subagent_preset::normalize_skill_name;
+        let norm = normalize_skill_name(skill_name);
+        if norm.is_empty() {
+            return false;
+        }
+        if self
+            .disallowed_skills
+            .iter()
+            .any(|d| normalize_skill_name(d) == norm)
+        {
+            return false;
+        }
+        match self.allowed_skills.as_deref() {
+            None => true,
+            Some(allowed) => allowed
+                .iter()
+                .any(|a| normalize_skill_name(a) == norm),
         }
     }
 
@@ -398,11 +438,54 @@ impl ExecutionPolicy {
             }
         };
 
+        // disallowed_skills 取并集（按归一化名去重）
+        use crate::subagent_preset::normalize_skill_name;
+        let mut seen_disallowed_skills = HashSet::new();
+        let mut disallowed_skills = Vec::new();
+        for raw in self
+            .disallowed_skills
+            .iter()
+            .chain(child.disallowed_skills.iter())
+        {
+            let key = normalize_skill_name(raw);
+            if !key.is_empty() && seen_disallowed_skills.insert(key.clone()) {
+                disallowed_skills.push(key);
+            }
+        }
+
+        // allowed_skills 取交集（不相交收敛为 Some(vec![]) 即全拒，绝不放宽为 None）
+        let norm_dedup = |list: &[String]| -> Vec<String> {
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for raw in list {
+                let key = normalize_skill_name(raw);
+                if !key.is_empty() && seen.insert(key.clone()) {
+                    out.push(key);
+                }
+            }
+            out
+        };
+        let allowed_skills = match (&self.allowed_skills, &child.allowed_skills) {
+            (None, None) => None,
+            (Some(a), None) => Some(norm_dedup(a)),
+            (None, Some(b)) => Some(norm_dedup(b)),
+            (Some(a), Some(b)) => {
+                let set_b: HashSet<String> = norm_dedup(b).into_iter().collect();
+                let intersected = norm_dedup(a)
+                    .into_iter()
+                    .filter(|k| set_b.contains(k))
+                    .collect();
+                Some(intersected)
+            }
+        };
+
         Self {
             interaction,
             profile,
             allowed_tools,
             disallowed_tools,
+            allowed_skills,
+            disallowed_skills,
             allow_global_skill_symlink_escape: self.allow_global_skill_symlink_escape
                 && child.allow_global_skill_symlink_escape,
             budget: self.budget.narrow(&child.budget),
@@ -464,6 +547,8 @@ mod tests {
                 ToolSpecPattern::tool_name("Search"),
             ]),
             disallowed_tools: vec![ToolSpecPattern::tool_name("Run")],
+            allowed_skills: None,
+            disallowed_skills: Vec::new(),
             allow_global_skill_symlink_escape: false,
             budget: ExecutionBudget {
                 timeout_secs: Some(120),
@@ -480,6 +565,8 @@ mod tests {
                 ToolSpecPattern::tool_name("Write"),
             ]),
             disallowed_tools: vec![ToolSpecPattern::tool_name("WebFetch")],
+            allowed_skills: None,
+            disallowed_skills: Vec::new(),
             allow_global_skill_symlink_escape: true,
             budget: ExecutionBudget {
                 timeout_secs: Some(300),
@@ -557,5 +644,40 @@ mod tests {
             "workspace_read_file_segment",
             "builtin:workspace_read_file_segment"
         ));
+    }
+
+    #[test]
+    fn narrow_intersects_allowed_skills_and_unions_disallowed_skills() {
+        let mut parent = ExecutionPolicy::interactive_default();
+        parent.allowed_skills = Some(vec!["Code_Review".to_string(), "docs".to_string()]);
+        parent.disallowed_skills = vec!["deploy_prod".to_string()];
+
+        let mut child = ExecutionPolicy::interactive_default();
+        child.allowed_skills = Some(vec!["code-review".to_string(), "testing".to_string()]);
+        child.disallowed_skills = vec!["secrets".to_string()];
+
+        let narrowed = parent.narrow(&child);
+        assert_eq!(narrowed.allowed_skills, Some(vec!["code-review".to_string()]));
+        assert_eq!(
+            narrowed.disallowed_skills,
+            vec!["deploy-prod".to_string(), "secrets".to_string()]
+        );
+        assert!(narrowed.is_skill_allowed("Code Review"));
+        assert!(!narrowed.is_skill_allowed("docs"));
+        assert!(!narrowed.is_skill_allowed("deploy-prod"));
+        assert!(!narrowed.is_skill_allowed("SECRETS"));
+    }
+
+    #[test]
+    fn narrow_disjoint_allowed_skills_becomes_deny_all_not_unrestricted() {
+        let mut parent = ExecutionPolicy::interactive_default();
+        parent.allowed_skills = Some(vec!["alpha".to_string()]);
+        let mut child = ExecutionPolicy::interactive_default();
+        child.allowed_skills = Some(vec!["beta".to_string()]);
+
+        let narrowed = parent.narrow(&child);
+        assert_eq!(narrowed.allowed_skills, Some(vec![]));
+        assert!(!narrowed.is_skill_allowed("alpha"));
+        assert!(!narrowed.is_skill_allowed("beta"));
     }
 }

@@ -501,17 +501,9 @@ fn escape_attribute_value(name: &str) -> String {
     neutralize_tag_prefixes(name).replace('"', "&quot;")
 }
 
-/// D6 技能名归一：lowercase，空白与 `_` → `-`（字符数 1:1，用户写法差异收敛到同一形态）。
+/// D6 技能名归一：复用 `pony_protocol::subagent_preset::normalize_skill_name` 单一真源。
 pub fn normalize_skill_name(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch.is_whitespace() || ch == '_' {
-            out.push('-');
-        } else {
-            out.extend(ch.to_lowercase());
-        }
-    }
-    out
+    pony_protocol::subagent_preset::normalize_skill_name(name)
 }
 
 /// 剥离开头的 YAML frontmatter 块（`---` … `---`）；没有则原样返回。
