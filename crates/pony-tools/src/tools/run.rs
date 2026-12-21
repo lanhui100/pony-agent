@@ -1454,6 +1454,10 @@ impl Drop for CommandCancelWatcher {
     }
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(clippy::unnecessary_wraps, reason = "returns Result on Linux when wrapping command with bwrap")
+)]
 #[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
 fn maybe_wrap_linux_sandbox(
     backend: &dyn SandboxBackend,

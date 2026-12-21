@@ -276,6 +276,7 @@ impl TerminalSession {
             if let Some(job_handle) = &self.job {
                 use std::os::windows::io::AsRawHandle;
                 use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+                // SAFETY: `job_handle` is a live `OwnedHandle` created via `CreateJobObjectW`.
                 unsafe {
                     let _ = TerminateJobObject(job_handle.as_raw_handle(), 1);
                 }
