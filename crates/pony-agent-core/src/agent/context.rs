@@ -96,12 +96,6 @@ pub fn prompt_layers_are_ordered(messages: &[ProviderMessage]) -> bool {
 }
 
 const SESSION_CONTEXT_ATTACHMENT_LIMIT: usize = 8;
-/// 原生 transcript 送进 prompt 的**紧急上限**（条消息）。
-///
-/// 正常会话由压缩（token 预算）治理，不再靠条数滑窗：曾经的 24 条在多轮工具会话里
-/// 意味着「每次请求窗口都滑动一格」，provider 前缀缓存全灭（ADR 0007 的一等指标）；
-/// 单个 90 hop 的长轮次本身就有约 200 条消息，24 条连一轮都装不下。
-const TRANSCRIPT_CONTEXT_MESSAGE_LIMIT: usize = 400;
 const CODING_DOMAIN_PROFILE_PROMPT: &str = r#"Active domain profile: coding.
 
 - Trace root causes from error output and call sites before proposing fixes.
@@ -623,10 +617,12 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
         native_domain_profile_messages = system_messages_of(&content.domain_profile);
         native_project_instruction_messages = system_messages_of(&content.semistable);
         native_memory_messages = system_messages_of(&content.memory);
-        native_volatile_context_messages = dedup_native_volatile_reminder(
-            content.native_volatile(native_transcript_note.as_deref()),
-            &native_transcript,
-        );
+        native_volatile_context_messages =
+            crate::agent::volatile_reminder_diff::diff_native_volatile_reminder(
+                &content.volatile,
+                native_transcript_note.as_deref(),
+                &native_transcript,
+            );
         native_volatile_input_messages =
             vec![native_user_input(provider, retrieved, &effective_user_message_text)];
         native_conversation_carry_messages = native_transcript;
@@ -677,35 +673,6 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     }
 }
 
-/// 仅当 `native_transcript` 中最后一条已落盘 `<system-reminder>` 与本轮完全一致时去重，
-/// 保留归一化 `request.input` 不变（后者不包含已落盘的 `RuntimeReminder`）。
-fn dedup_native_volatile_reminder(
-    candidate: Vec<Value>,
-    native_transcript: &[Value],
-) -> Vec<Value> {
-    if candidate.len() != 1 {
-        return candidate;
-    }
-    let Some(candidate_text) = candidate[0].get("content").and_then(Value::as_str) else {
-        return candidate;
-    };
-    let last_persisted = native_transcript.iter().rev().find_map(|msg| {
-        if msg.get("role").and_then(Value::as_str) != Some("user") {
-            return None;
-        }
-        let text = msg.get("content").and_then(Value::as_str)?;
-        let trimmed = text.trim();
-        (crate::agent::turn_prompt_content::is_system_reminder_message(trimmed)
-            && trimmed.ends_with(crate::agent::turn_prompt_content::SYSTEM_REMINDER_CLOSE))
-        .then_some(text)
-    });
-    if last_persisted == Some(candidate_text) {
-        Vec::new()
-    } else {
-        candidate
-    }
-}
-
 fn infer_domain_profile_prompt(_graph_name: &str, turn_context: &TurnContext) -> &'static str {
     if let Some(workspace_mode) = turn_context.workspace_mode.as_deref() {
         match workspace_mode {
@@ -752,10 +719,9 @@ impl ContextStateRetriever for DefaultContextStateRetriever {
         {
             context_window::history_to_native_messages(&recent_history)
         } else {
-            // ADR 0123：切窗 → 就地修剪 → 脏数据自愈 → 与纯文本历史尾部对齐
+            // 追加只增加载（由 token 压缩与超窗预算兜底，不再用固定条数滑窗驱逐前缀）→ 就地修剪 → 脏数据自愈 → 与纯文本历史尾部对齐
             context_window::load_native_transcript_messages(
                 &query.session.provider_native_transcript,
-                TRANSCRIPT_CONTEXT_MESSAGE_LIMIT,
                 &recent_history,
             )
         };
@@ -1009,16 +975,29 @@ pub(crate) struct VolatileNotes {
 
 impl VolatileNotes {
     pub(crate) fn from_parts(body: Vec<String>, delta: Option<String>) -> Self { Self { body, delta } }
-    /// 按视图渲染：`body… + truncation_note? + delta?`，与历史实现的拼接顺序逐字一致。
+    pub(crate) fn body_sections(&self) -> &[String] { &self.body }
+    pub(crate) fn delta_section(&self) -> Option<&str> { self.delta.as_deref() }
+    /// 按视图渲染：`body… + truncation_note? + delta?`，段间以 `\n\n` 分隔以支持结构化去重。
     pub(crate) fn render(&self, truncation_note: Option<&str>) -> String {
-        let mut notes: Vec<&str> = self.body.iter().map(String::as_str).collect();
+        let mut notes: Vec<String> = self
+            .body
+            .iter()
+            .map(|s| crate::agent::volatile_reminder_diff::normalize_section_text(s))
+            .filter(|s| !s.is_empty())
+            .collect();
         if let Some(note) = truncation_note {
-            notes.push(note);
+            let normalized = crate::agent::volatile_reminder_diff::normalize_section_text(note);
+            if !normalized.is_empty() {
+                notes.push(normalized);
+            }
         }
         if let Some(delta) = self.delta.as_deref() {
-            notes.push(delta);
+            let normalized = crate::agent::volatile_reminder_diff::normalize_section_text(delta);
+            if !normalized.is_empty() {
+                notes.push(normalized);
+            }
         }
-        notes.join(" ")
+        notes.join("\n\n")
     }
 }
 

@@ -22,6 +22,7 @@ pub mod context;
 pub(crate) mod context_compaction_prefix;
 pub use pony_tools::system_prompt_template;
 pub(crate) mod turn_prompt_content;
+pub(crate) mod volatile_reminder_diff;
 pub(crate) mod context_window;
 pub mod control_plane;
 pub mod cost;

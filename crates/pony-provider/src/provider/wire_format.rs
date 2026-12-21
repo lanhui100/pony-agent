@@ -135,6 +135,105 @@ pub(super) fn with_openai_request_options_for_request(
     }
 }
 
+struct AffinityIdentity {
+    host: String,
+    provider: String,
+    requested: String,
+    model: String,
+}
+
+impl AffinityIdentity {
+    fn from_config(config: &ResolvedProviderSelection) -> Self {
+        Self {
+            host: extract_url_host(&config.base_url).to_ascii_lowercase(),
+            provider: config.provider_name.to_ascii_lowercase(),
+            requested: config.requested_name.to_ascii_lowercase(),
+            model: config.model.to_ascii_lowercase(),
+        }
+    }
+
+    fn is_local_host(&self) -> bool {
+        matches!(self.host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
+    }
+
+    fn is_deepseek_family(&self) -> bool {
+        const NEEDLES: [&str; 4] = ["deepseek", "ponyllm", "ponyjob", "workbuddy"];
+        NEEDLES.iter().any(|needle| {
+            self.host.contains(needle)
+                || self.provider.contains(needle)
+                || self.requested.contains(needle)
+                || self.model.contains(needle)
+        })
+    }
+}
+
+/// 判断当前 provider/网关是否支持 HTTP Header 级会话亲和路由键（对齐 DSH `x-deepseek-harness-session-id`）。
+pub(super) fn supports_prompt_cache_affinity_headers(
+    config: &ResolvedProviderSelection,
+) -> bool {
+    if supports_openai_completions_prompt_cache_key(config) {
+        return true;
+    }
+    let id = AffinityIdentity::from_config(config);
+    if id.is_local_host() && id.is_deepseek_family() {
+        return true;
+    }
+    if config.protocol == ProviderProtocol::AnthropicMessages {
+        const KNOWN: [&str; 7] = [
+            "anthropic.com",
+            "ponyjob.top",
+            "ponyllm",
+            "workbuddy",
+            "deepseek",
+            "openrouter",
+            "litellm",
+        ];
+        return KNOWN.iter().any(|needle| {
+            id.host.contains(needle)
+                || id.provider.contains(needle)
+                || id.requested.contains(needle)
+        });
+    }
+    false
+}
+
+/// 为当前请求计算应附加的 HTTP 粘性路由头列表；严格未知第三方网关、空键或非法 Header 字符返回空列表。
+pub(super) fn prompt_cache_affinity_headers(
+    config: &ResolvedProviderSelection,
+    prompt_cache_key: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let Some(key) = prompt_cache_key.map(str::trim).filter(|k| !k.is_empty()) else {
+        return Vec::new();
+    };
+    if reqwest::header::HeaderValue::from_str(key).is_err() {
+        return Vec::new();
+    }
+    if !supports_prompt_cache_affinity_headers(config) {
+        return Vec::new();
+    }
+    let mut headers = vec![
+        ("x-session-id", key.to_string()),
+        ("x-prompt-cache-key", key.to_string()),
+    ];
+    let id = AffinityIdentity::from_config(config);
+    if id.is_deepseek_family() {
+        headers.push(("x-deepseek-harness-session-id", key.to_string()));
+    }
+    headers
+}
+
+/// 将会话亲和 HTTP Header 附加到 `reqwest::RequestBuilder`（无键、非法字符或非白名单网关原样透传）。
+pub(super) fn attach_prompt_cache_headers(
+    mut request: reqwest::RequestBuilder,
+    config: &ResolvedProviderSelection,
+    prompt_cache_key: Option<&str>,
+) -> reqwest::RequestBuilder {
+    for (name, value) in prompt_cache_affinity_headers(config, prompt_cache_key) {
+        request = request.header(name, value);
+    }
+    request
+}
+
 /// Resolves the effective auth type for anthropic-protocol requests.
 ///
 /// `Auto` derives from the protocol: anthropic → x-api-key, openai → bearer.

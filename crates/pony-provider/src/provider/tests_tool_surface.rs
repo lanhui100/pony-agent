@@ -396,3 +396,237 @@ fn external_mcp_tools_are_permutation_invariant_across_openai_responses_and_anth
         responses_api::responses_tools_payload(&mixed_b)
     );
 }
+
+
+#[test]
+fn prompt_cache_affinity_headers_emit_sticky_session_headers_for_known_gateways() {
+    let base_cfg = ResolvedProviderSelection {
+        requested_name: "ponyllm".to_string(),
+        provider_name: "ponyllm".to_string(),
+        protocol: ProviderProtocol::OpenAiCompletions,
+        base_url: "https://llm.ponyjob.top/v1".to_string(),
+        auth_type: ProviderAuthType::Auto,
+        api_key_env_var: "PONYLLM_API_KEY".to_string(),
+        api_key: Some("k".to_string()),
+        model: "deepseek-free".to_string(),
+        temperature: 0.2,
+        max_output_tokens: 1024,
+        reasoning_effort: None,
+        reasoning_budget_tokens: None,
+        capabilities: ProviderModelCapabilities::default(),
+        thinking_param_pattern: ThinkingParamPattern::None,
+    };
+
+    // PonyLLM / DeepSeek family emits x-session-id, x-prompt-cache-key, and x-deepseek-harness-session-id
+    let pony_headers = prompt_cache_affinity_headers(&base_cfg, Some("pony:pa_12345"));
+    assert_eq!(
+        pony_headers,
+        vec![
+            ("x-session-id", "pony:pa_12345".to_string()),
+            ("x-prompt-cache-key", "pony:pa_12345".to_string()),
+            ("x-deepseek-harness-session-id", "pony:pa_12345".to_string()),
+        ]
+    );
+
+    // OpenAI emits x-session-id and x-prompt-cache-key without DSH-specific header
+    let mut openai_cfg = base_cfg.clone();
+    openai_cfg.requested_name = "openai".to_string();
+    openai_cfg.provider_name = "openai".to_string();
+    openai_cfg.base_url = "https://api.openai.com/v1".to_string();
+    openai_cfg.model = "gpt-5.4".to_string();
+    let openai_headers = prompt_cache_affinity_headers(&openai_cfg, Some("pony:pa_12345"));
+    assert_eq!(
+        openai_headers,
+        vec![
+            ("x-session-id", "pony:pa_12345".to_string()),
+            ("x-prompt-cache-key", "pony:pa_12345".to_string()),
+        ]
+    );
+
+    // AnthropicMessages on ponyjob.top emits sticky headers without touching JSON body
+    let mut anthropic_pony_cfg = base_cfg.clone();
+    anthropic_pony_cfg.protocol = ProviderProtocol::AnthropicMessages;
+    let anthropic_headers =
+        prompt_cache_affinity_headers(&anthropic_pony_cfg, Some("pony:pa_12345"));
+    assert_eq!(anthropic_headers.len(), 3);
+
+    // Strict third-party OpenAI-compat omits all affinity headers
+    let mut mistral_cfg = base_cfg.clone();
+    mistral_cfg.requested_name = "mistral".to_string();
+    mistral_cfg.provider_name = "mistral".to_string();
+    mistral_cfg.base_url = "https://api.mistral.ai/v1".to_string();
+    mistral_cfg.model = "mistral-large-latest".to_string();
+    assert!(prompt_cache_affinity_headers(&mistral_cfg, Some("pony:pa_12345")).is_empty());
+
+    // None or blank key emits no headers
+    assert!(prompt_cache_affinity_headers(&base_cfg, None).is_empty());
+    assert!(prompt_cache_affinity_headers(&base_cfg, Some("   ")).is_empty());
+}
+
+fn affinity_test_config(
+    name: &str,
+    url: &str,
+    model: &str,
+    protocol: ProviderProtocol,
+) -> ResolvedProviderSelection {
+    ResolvedProviderSelection {
+        requested_name: name.to_string(),
+        provider_name: name.to_string(),
+        protocol,
+        base_url: url.to_string(),
+        auth_type: ProviderAuthType::Auto,
+        api_key_env_var: "PONYLLM_API_KEY".to_string(),
+        api_key: Some("test-key".to_string()),
+        model: model.to_string(),
+        temperature: 0.2,
+        max_output_tokens: 1024,
+        reasoning_effort: None,
+        reasoning_budget_tokens: None,
+        capabilities: ProviderModelCapabilities::default(),
+        thinking_param_pattern: ThinkingParamPattern::None,
+    }
+}
+
+#[test]
+fn prompt_cache_affinity_headers_validate_header_values_and_gateways() {
+    // 非法 Header 字符（CR/LF/控制字符）必须被安全跳过，不能污染 reqwest 请求
+    let ponyllm = affinity_test_config(
+        "ponyllm",
+        "https://llm.ponyjob.top/v1",
+        "deepseek-free",
+        ProviderProtocol::OpenAiCompletions,
+    );
+    assert!(
+        prompt_cache_affinity_headers(&ponyllm, Some("pony:abc\r\nx-evil: 1")).is_empty()
+    );
+    assert!(prompt_cache_affinity_headers(&ponyllm, Some("pony:abc\nfoo")).is_empty());
+    assert!(prompt_cache_affinity_headers(&ponyllm, Some("   ")).is_empty());
+
+    // OpenRouter 路由 DeepSeek 模型时应识别 model 中的 deepseek 家族并附带 x-deepseek-harness-session-id
+    let openrouter_ds = affinity_test_config(
+        "openrouter",
+        "https://openrouter.ai/api/v1",
+        "deepseek/deepseek-chat",
+        ProviderProtocol::OpenAiCompletions,
+    );
+    assert_eq!(
+        prompt_cache_affinity_headers(&openrouter_ds, Some("pony:sess-or")),
+        vec![
+            ("x-session-id", "pony:sess-or".to_string()),
+            ("x-prompt-cache-key", "pony:sess-or".to_string()),
+            ("x-deepseek-harness-session-id", "pony:sess-or".to_string()),
+        ]
+    );
+
+    // 本地代理 127.0.0.1 路由 workbuddy/deepseek 模型即使通用 provider 名也支持粘性路由头
+    let local_proxy = affinity_test_config(
+        "custom-local",
+        "http://127.0.0.1:8080/v1",
+        "workbuddy/deepseek-v4.1-flash",
+        ProviderProtocol::OpenAiCompletions,
+    );
+    assert_eq!(
+        prompt_cache_affinity_headers(&local_proxy, Some("pony:sess-local")),
+        vec![
+            ("x-session-id", "pony:sess-local".to_string()),
+            ("x-prompt-cache-key", "pony:sess-local".to_string()),
+            (
+                "x-deepseek-harness-session-id",
+                "pony:sess-local".to_string()
+            ),
+        ]
+    );
+
+    // 严格第三方网关即使挂 deepseek 模型也不注入未知头，避免 HTTP 400 / WAF 拒绝
+    for (name, url, model) in [
+        (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-2.5-pro",
+        ),
+        ("groq", "https://api.groq.com/openai/v1", "llama-3.3-70b"),
+        (
+            "dashscope",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "deepseek-r1",
+        ),
+        ("zhipu", "https://open.bigmodel.cn/api/paas/v4", "glm-4.5"),
+        (
+            "bedrock",
+            "https://bedrock-runtime.us-east-1.amazonaws.com",
+            "deepseek.r1-v1:0",
+        ),
+    ] {
+        let strict = affinity_test_config(name, url, model, ProviderProtocol::OpenAiCompletions);
+        assert!(
+            prompt_cache_affinity_headers(&strict, Some("pony:sess-strict")).is_empty(),
+            "strict third-party gateway {name} must not receive custom affinity headers"
+        );
+    }
+}
+
+#[test]
+fn prompt_cache_affinity_headers_are_sent_on_wire_for_openai_and_anthropic() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    fn run_wire_capture(protocol: ProviderProtocol, response_json: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock wire server");
+        let addr = listener.local_addr().expect("mock addr");
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept connection");
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).expect("read request");
+            let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = tx.send(raw);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_json.len(),
+                response_json
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        });
+
+        let config = affinity_test_config(
+            "custom-local",
+            &format!("http://{addr}/v1"),
+            "workbuddy/deepseek-v4.1-flash",
+            protocol,
+        );
+        let provider = ProviderManager::new(config);
+        let mut request = ProviderRequest {
+            model: "workbuddy/deepseek-v4.1-flash".to_string(),
+            input: vec![ProviderMessage::user("hello".to_string())],
+            images: Vec::new(),
+            native_messages: Vec::new(),
+            temperature: 0.2,
+            max_output_tokens: 1024,
+            observation: ProviderRequestObservation::default(),
+        };
+        request.observation.prompt_cache_key = Some("pony:wire-check-001".to_string());
+        let _ = provider.decide_with_tools(&request, &[]);
+        let raw_http = rx.recv().expect("receive raw http request");
+        handle.join().expect("join mock server");
+        raw_http.to_ascii_lowercase()
+    }
+
+    let openai_raw = run_wire_capture(
+        ProviderProtocol::OpenAiCompletions,
+        r#"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#,
+    );
+    assert!(openai_raw.contains("x-session-id: pony:wire-check-001"));
+    assert!(openai_raw.contains("x-prompt-cache-key: pony:wire-check-001"));
+    assert!(openai_raw.contains("x-deepseek-harness-session-id: pony:wire-check-001"));
+    // OpenAI local generic proxy must NOT require prompt_cache_key in JSON body to emit HTTP headers
+    assert!(!openai_raw.contains("\"prompt_cache_key\""));
+
+    let anthropic_raw = run_wire_capture(
+        ProviderProtocol::AnthropicMessages,
+        r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}"#,
+    );
+    assert!(anthropic_raw.contains("x-session-id: pony:wire-check-001"));
+    assert!(anthropic_raw.contains("x-prompt-cache-key: pony:wire-check-001"));
+    assert!(anthropic_raw.contains("x-deepseek-harness-session-id: pony:wire-check-001"));
+}

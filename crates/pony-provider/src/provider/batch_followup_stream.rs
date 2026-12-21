@@ -148,6 +148,79 @@ impl ProviderManager {
     where
         F: FnMut(ProviderStreamChunk),
     {
+        // 会话级粘性路由（流式工具跟进）：保持同回合内与 decide 一致的目标模型。
+        if let Some((cache_key, pinned)) = self.pinned_session_target(request) {
+            let base_messages = accumulated_messages.clone();
+            let (hop_manager, hop_request) = self.build_failover_hop(&pinned, request, None);
+            let mut saw_visible = false;
+            let (sticky_res, raw_error) = hop_manager.dispatch_followup_stream_bounded_inner(
+                guard,
+                &hop_request,
+                tools,
+                accumulated_messages,
+                assistant_message,
+                calls,
+                results,
+                |chunk| {
+                    if matches!(chunk, ProviderStreamChunk::Text(_)) {
+                        saw_visible = true;
+                    }
+                    on_delta(chunk);
+                },
+            );
+            match sticky_res {
+                Ok(response) => {
+                    self.cooldown_registry()
+                        .pin_session_failover(cache_key, &self.config, &pinned);
+                    return Ok(response);
+                }
+                Err(err) => {
+                    let cancelled = guard.cancel_requested()
+                        || err.starts_with(ProviderStreamGuard::CANCELLED_ERROR_CODE);
+                    if cancelled {
+                        return Err(err);
+                    }
+                    self.cooldown_registry()
+                        .clear_session_failover(cache_key, &self.config);
+                    let verdict_source = raw_error.as_deref().unwrap_or(err.as_str());
+                    if saw_visible || !crate::retry::failover_eligible(verdict_source) {
+                        return Err(err);
+                    }
+                    *accumulated_messages = base_messages;
+                }
+            }
+        }
+        self.dispatch_followup_stream_bounded_inner(
+            guard,
+            request,
+            tools,
+            accumulated_messages,
+            assistant_message,
+            calls,
+            results,
+            on_delta,
+        )
+        .0
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "沿用 provider tool followup 既有签名形状"
+    )]
+    fn dispatch_followup_stream_bounded_inner<F>(
+        &self,
+        guard: &ProviderStreamGuard<'_>,
+        request: &ProviderRequest,
+        tools: &[ToolDefinition],
+        accumulated_messages: &mut Vec<Value>,
+        assistant_message: Option<&Value>,
+        calls: &[ToolCall],
+        results: &[ToolResult],
+        mut on_delta: F,
+    ) -> (Result<ProviderResponse, String>, Option<String>)
+    where
+        F: FnMut(ProviderStreamChunk),
+    {
         if calls.len() == 1 && results.len() == 1 {
             let tool_call = &calls[0];
             let tool_result = &results[0];
@@ -177,7 +250,7 @@ impl ProviderManager {
                 self.config.provider_name, self.config.api_key_env_var
             );
             provider_log(format!("followup:error {error}"));
-            return Err(error);
+            return (Err(error), None);
         }
 
         let entry = if calls.len() == 1 && results.len() == 1 {
@@ -266,7 +339,7 @@ impl ProviderManager {
                 self.maybe_log_deferred_stream_failover(entry, verdict_source);
             }
         }
-        result
+        (result, raw_error)
     }
 }
 
