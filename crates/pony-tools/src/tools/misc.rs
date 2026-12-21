@@ -559,6 +559,22 @@ impl ToolRouter {
             );
         };
 
+        // 预设子 Agent / ExecutionPolicy 技能白黑名单硬拦截（按归一化名双重校验，防别名绕过）
+        if let Some(policy) = context
+            .dispatch_context
+            .as_ref()
+            .and_then(|dc| dc.execution_policy.as_ref())
+        {
+            if !policy.is_skill_allowed(name) || !policy.is_skill_allowed(&skill.name) {
+                return error_result(
+                    TOOL_SKILL_LOAD,
+                    "skill_disallowed_by_policy",
+                    format!("当前会话执行策略不允许加载技能 `{}`。", skill.name),
+                    Some("该技能不在当前预设的 allowed_skills 白名单内，或位于 disallowed_skills 黑名单中。".to_string()),
+                );
+            }
+        }
+
         // 四象限策略拦截（ISSUE-20261111-008 / PLAN-20261111-02 Step 3）：
         // summary 检查：技能声明 disable-model-invocation: true 时禁止模型端工具加载
         if !skill.model_invocable || skill.disable_model_invocation {

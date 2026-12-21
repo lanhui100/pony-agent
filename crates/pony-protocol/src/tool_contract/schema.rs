@@ -896,7 +896,8 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                     "model": { "type": "string", "description": "可选目标模型名称（来自智选池 Smart Route，支持 model 或 provider/model）" },
                     "tier": { "type": "string", "enum": ["workhorse", "flagship"], "description": "可选模型等级：workhorse（主力，默认：探索/检索/编码/测试/重构等日常子任务）| flagship（旗舰，配额稀缺：仅用于复杂架构规划/深度评审/疑难诊断或 workhorse 失败后升级接力）。已配置智选池且非 fork 续跑时省略默认优先路由至 workhorse（无可用 workhorse 时回落宿主/全局默认）" },
                     "required_capabilities": { "type": "array", "items": { "type": "string" }, "description": "可选必需能力标签（如 image_input/img, video_input/vid, audio_input/aud, reasoning/reason, tools）；不满足时严格失败拒绝" },
-                    "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "max"], "description": "可选思考强度（仅对支持推理的模型生效，非推理模型自动忽略）：low（探索/检索/摘要）| medium（常规编码/测试/重构，推荐）| high（复杂根因诊断/深度评审）| max（极难问题兜底）" }
+                    "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "max"], "description": "可选思考强度（仅对支持推理的模型生效，非推理模型自动忽略）：low（探索/检索/摘要）| medium（常规编码/测试/重构，推荐）| high（复杂根因诊断/深度评审）| max（极难问题兜底）" },
+                    "preset": { "type": "string", "description": "可选预设子智能体 ID（来自 subagent-presets.json）；命中后自动应用其职责提示词、工具/技能限制、写域与默认路由，与 fork_from 互斥" }
                 },
                 "required": ["prompt", "description"],
                 "additionalProperties": false
@@ -932,7 +933,8 @@ fn team_agent_tool_definitions() -> Vec<ToolDefinition> {
                     "model": { "type": "string", "description": "可选目标模型名称（来自智选池 Smart Route，支持 model 或 provider/model）" },
                     "tier": { "type": "string", "enum": ["workhorse", "flagship"], "description": "可选模型等级：workhorse（主力，默认：所有并行队友的编码/测试/调研/执行任务）| flagship（旗舰，配额稀缺：禁止批量分配给并行队友，仅限单点架构评审或疑难升级）。已配置智选池且为 fresh 上下文时省略默认优先路由至 workhorse（无可用 workhorse 时回落宿主/全局默认）" },
                     "required_capabilities": { "type": "array", "items": { "type": "string" }, "description": "可选必需能力标签（如 image_input/img, video_input/vid, audio_input/aud, reasoning/reason, tools）；不满足时严格失败拒绝" },
-                    "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "max"], "description": "可选思考强度（仅对支持推理的模型生效，非推理模型自动忽略）：low（探索/检索/摘要）| medium（常规编码/测试/重构，推荐）| high（复杂根因诊断/深度评审）| max（极难问题兜底）。并行队友常规任务优先 low 或 medium" }
+                    "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "max"], "description": "可选思考强度（仅对支持推理的模型生效，非推理模型自动忽略）：low（探索/检索/摘要）| medium（常规编码/测试/重构，推荐）| high（复杂根因诊断/深度评审）| max（极难问题兜底）。并行队友常规任务优先 low 或 medium" },
+                    "preset": { "type": "string", "description": "可选预设子智能体 ID（来自 subagent-presets.json）；命中后自动应用其职责提示词、工具/技能限制、写域与默认路由，与 context=fork 互斥" }
                 },
                 "required": ["name", "description", "prompt"],
                 "additionalProperties": false

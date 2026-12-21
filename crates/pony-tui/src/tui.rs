@@ -970,3 +970,8 @@ mod drawer_history_and_glyph_tests;
 #[cfg(test)]
 #[path = "tui/tests/ask_resume_decision_tests.rs"]
 mod ask_resume_decision_tests;
+
+/// 历史会话的队友 / 子智能体 / ACP 回填（契约真值 `.dev-team/contract-history-agents-backfill.md` 契约 2 / 4.2）。
+#[cfg(test)]
+#[path = "tui/tests/history_agents_backfill_tests.rs"]
+mod history_agents_backfill_tests;

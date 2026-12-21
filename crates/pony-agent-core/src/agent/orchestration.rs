@@ -245,6 +245,8 @@ pub struct SubagentArgs {
     pub required_capabilities: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,6 +333,8 @@ pub struct TeammateMember {
     /// 最近一轮驱动结束时刻（Unix 毫秒；运行中为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -365,6 +369,8 @@ pub struct SpawnTeammateArgs {
     pub required_capabilities: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -891,6 +897,8 @@ pub struct SubagentRunRecord {
     /// 该子智能体实际使用的模型名（来自路由解析结果）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
 }
 
 /// 子智能体运行记录的保留上限：超出后淘汰**最早的非运行中**记录。
@@ -916,7 +924,7 @@ pub fn register_subagent_run(session_id: &str, description: &str, parent_session
         error: None,
         finished_at_ms: None,
         output_preview: None,
-        model: None,
+        model: None, preset_id: None,
     };
     {
         let mut lock = TEAM_STATE.subagent_runs();
@@ -1306,22 +1314,21 @@ pub fn subagent_in_workspace_with_cancellation(
             crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
         ));
     }
-    // 写域白名单校验前置（fail-fast，绝不先起线程或占许可再报错）。
-    let normalized_write_scopes = args.write_scopes.map(normalize_write_scopes).transpose()?;
-    let use_worktree = args.use_worktree.unwrap_or(false);
     let plan = crate::agent::subagent_fork::plan_subagent_session_target(
-        args.fork_from.as_deref(), args.fork_context, args.resume_subagent_id.as_deref(), parent_session_id, use_worktree,
+        args.fork_from.as_deref(), args.fork_context, args.resume_subagent_id.as_deref(), parent_session_id, args.use_worktree.unwrap_or(false),
     )?;
-    { let lock = TEAM_STATE.subagent_runs(); if let Some(runs) = lock.as_ref() { crate::agent::subagent_fork::validate_subagent_target_ownership(parent_session_id, &plan, runs.iter())?; } }
-    let (subagent_id, fork_from_session_id, worktree_reuse, resume_existing) = (plan.session_id, plan.fork_from_session_id, plan.worktree_reuse, plan.resume_existing);
-    let normalized_allowed_tools = normalize_optional_allowed_tools(args.allowed_tools);
-    let denied_tools = default_subagent_denied_tools();
-
-    // W2 失败前置：**先解析**，解析失败立即返回 —— 绝不先起后台线程再异步失败。
+    let in_mem_bound_preset = { let lock = TEAM_STATE.subagent_runs(); if let Some(runs) = lock.as_ref() { crate::agent::subagent_fork::validate_subagent_target_ownership(parent_session_id, &plan, runs.iter())?; runs.iter().find(|r| r.session_id == plan.session_id).and_then(|r| r.preset_id.clone()) } else { None } };
+    let (subagent_id, fork_from_session_id, mut worktree_reuse, resume_existing) = (plan.session_id, plan.fork_from_session_id, plan.worktree_reuse, plan.resume_existing);
+    let resume_bound_preset = if resume_existing { in_mem_bound_preset.or_else(|| crate::agent::subagent_runtime::active_subagent_engine().and_then(|e| e.bound_preset_id(&subagent_id))) } else { None };
+    let call_mode = if fork_from_session_id.is_some() { crate::agent::subagent_preset::SubagentCallMode::Fork } else if resume_existing { crate::agent::subagent_preset::SubagentCallMode::Resume { bound_preset_id: resume_bound_preset.as_deref() } } else { crate::agent::subagent_preset::SubagentCallMode::Fresh };
+    let resolved_preset = crate::agent::subagent_preset::resolve_subagent_call_preset(workspace_root, args.preset.as_deref(), call_mode)?;
+    let merged = crate::agent::subagent_preset::merge_preset_with_call(resolved_preset.as_ref(), default_subagent_denied_tools(), crate::agent::subagent_preset::PresetCallOverlay { write_scopes: args.write_scopes, use_worktree: args.use_worktree, allowed_tools: normalize_optional_allowed_tools(args.allowed_tools), model: args.model, tier: args.tier, reasoning_effort: args.reasoning_effort, max_tool_followups: None })?;
+    let (normalized_write_scopes, use_worktree, normalized_allowed_tools, denied_tools, effective_max_followups) = (merged.write_scopes, merged.use_worktree, merged.allowed_tools, merged.denied_tools, merged.max_tool_followups);
+    if resume_existing { worktree_reuse = use_worktree; }
     let default_policy = if fork_from_session_id.is_some() || resume_existing { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreserveHostSelection } else { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreferWorkhorsePool };
     let delegation = delegation_bridge::resolve_orchestration_delegation(host_selection, &delegation_bridge::DelegationArgsOverlay {
-        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: args.model.as_deref(),
-        tier: args.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: args.reasoning_effort.as_deref(), default_policy,
+        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: merged.model.as_deref(),
+        tier: merged.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: merged.reasoning_effort.as_deref(), default_policy,
     })?;
     let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = match delegation {
         Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason),
@@ -1356,6 +1363,7 @@ pub fn subagent_in_workspace_with_cancellation(
     let run_description = args.description.clone();
     register_subagent_run(&subagent_id, &run_description, parent_session_id);
     set_subagent_run_model(&subagent_id, resolved_model.as_deref());
+    if let Some(p) = resolved_preset.as_ref() { if let Some(runs) = TEAM_STATE.subagent_runs().as_mut() { if let Some(r) = runs.iter_mut().find(|r| r.session_id == subagent_id) { r.preset_id = Some(p.id.clone()); } } }
 
     if is_bg {
         let bg_id = subagent_id.clone();
@@ -1394,14 +1402,14 @@ pub fn subagent_in_workspace_with_cancellation(
                 write_scopes: bg_write_scopes.as_deref(),
                 allowed_tools: bg_allowed_tools.as_deref(),
                 denied_tools: Some(bg_denied_tools.as_slice()),
-                max_tool_followups: None,
+                max_tool_followups: effective_max_followups,
                 max_tokens: None,
                 cancellation: bg_cancellation.as_ref(),
                 use_worktree,
                 worktree_reuse,
                 role_preset: None,
                 peer_write_scopes: None,
-                parent_execution_policy: bg_parent_policy.as_ref(), is_teammate: false,
+                parent_execution_policy: bg_parent_policy.as_ref(), is_teammate: false, preset: resolved_preset.as_ref(),
             };
             let result = run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked");
             settle_background_subagent(&bg_id, bg_parent_session_id.as_deref(), &bg_description, result);
@@ -1437,14 +1445,14 @@ pub fn subagent_in_workspace_with_cancellation(
         write_scopes: normalized_write_scopes.as_deref(),
         allowed_tools: normalized_allowed_tools.as_deref(),
         denied_tools: Some(denied_tools.as_slice()),
-        max_tool_followups: None,
+        max_tool_followups: effective_max_followups,
         max_tokens: None,
         cancellation: parent_cancellation,
         use_worktree,
         worktree_reuse,
         role_preset: None,
         peer_write_scopes: None,
-        parent_execution_policy: sync_parent_policy.as_ref(), is_teammate: false,
+        parent_execution_policy: sync_parent_policy.as_ref(), is_teammate: false, preset: resolved_preset.as_ref(),
     };
     match run_turn_request_catching_panic(engine.as_ref(), &request, "subagent_panicked") {
         Ok(outcome) => {
@@ -1649,17 +1657,14 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
             crate::agent::subagent_runtime::SUBAGENT_RECURSION_DEPTH_LIMIT
         ));
     }
-    let normalized_write_scopes = match args.write_scopes.clone() {
-        Some(scopes) => Some(normalize_write_scopes(scopes)?),
-        None => None,
-    };
-    let normalized_allowed_tools = normalize_optional_allowed_tools(args.allowed_tools.clone());
-
-    // 1) 失败前置：先解析（fresh 队友在已配置智选池时默认优先路由至主力池 workhorse；fork 队友保留宿主前缀缓存）。
+    let tm_mode = if args.context.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case("fork")) { crate::agent::subagent_preset::SubagentCallMode::Fork } else { crate::agent::subagent_preset::SubagentCallMode::Fresh };
+    let resolved_preset = crate::agent::subagent_preset::resolve_subagent_call_preset(workspace_root, args.preset.as_deref(), tm_mode)?;
+    let merged = crate::agent::subagent_preset::merge_preset_with_call(resolved_preset.as_ref(), default_subagent_denied_tools(), crate::agent::subagent_preset::PresetCallOverlay { write_scopes: args.write_scopes.clone(), use_worktree: args.use_worktree, allowed_tools: normalize_optional_allowed_tools(args.allowed_tools.clone()), model: args.model.clone(), tier: args.tier.clone(), reasoning_effort: args.reasoning_effort.clone(), max_tool_followups: None })?;
+    let (normalized_write_scopes, normalized_allowed_tools) = (merged.write_scopes, merged.allowed_tools);
     let default_policy = if args.context.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case("fork")) { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreserveHostSelection } else { delegation_bridge::OrchestrationDelegationDefaultPolicy::PreferWorkhorsePool };
     let delegation = delegation_bridge::resolve_orchestration_delegation(host_selection, &delegation_bridge::DelegationArgsOverlay {
-        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: args.model.as_deref(),
-        tier: args.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: args.reasoning_effort.as_deref(), default_policy,
+        provider_id: args.provider_id.as_deref(), model_id: args.model_id.as_deref(), model: merged.model.as_deref(),
+        tier: merged.tier.as_deref(), required_capabilities: args.required_capabilities.as_deref(), reasoning_effort: merged.reasoning_effort.as_deref(), default_policy,
     })?;
     let (selection, resolved_model, resolved_tier, applied_effort, fallback_reason) = match delegation {
         Some(d) => (Some(d.selection), Some(d.resolved_model), d.resolved_tier, d.applied_reasoning_effort, d.fallback_reason),
@@ -1675,7 +1680,7 @@ pub fn spawn_teammate_in_workspace_with_provider_for_host_as(
     let prev_worktree = if pre_target.is_empty() { None } else { Some(teammate_use_worktree(&pre_target)) };
     let prev_parent_policy = if pre_target.is_empty() { None } else { teammate_parent_policy(&pre_target) };
     let captured_parent_policy = crate::agent::subagent_runtime::current_parent_execution_policy();
-    let declared_use_worktree = args.use_worktree;
+    let declared_use_worktree = if merged.use_worktree { Some(true) } else { args.use_worktree };
     if !pre_target.is_empty() {
         set_teammate_write_scopes(&pre_target, normalized_write_scopes.clone());
         set_teammate_allowed_tools(&pre_target, normalized_allowed_tools.clone());
@@ -1794,7 +1799,7 @@ fn register_teammate(
         last_error: None,
         model: None,
         started_at_ms: None,
-        finished_at_ms: None,
+        finished_at_ms: None, preset_id: args.preset.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
     };
 
     // 1. 在独立的作用域内先完成 `TEAM_STATE.teammates` 登记，立即释放锁
@@ -1811,7 +1816,7 @@ fn register_teammate(
             last_error: None,
             model: None,
             started_at_ms: None,
-            finished_at_ms: None,
+            finished_at_ms: None, preset_id: None,
         });
         if map.contains_key(&target) {
             return Err(format!(
@@ -1887,7 +1892,7 @@ pub fn list_agents() -> Result<ListAgentsResult, String> {
                 last_error: None,
                 model: None,
                 started_at_ms: None,
-                finished_at_ms: None,
+                finished_at_ms: None, preset_id: None,
             },
         );
         *lock = Some(map);
@@ -2811,34 +2816,24 @@ pub fn drive_teammate_turn_in(
                 (None, Some(b)) => Some(b),
                 (None, None) => None,
             };
-            let denied_tools = default_subagent_denied_tools();
+            let tm_preset_id = TEAM_STATE.teammates().as_ref().and_then(|m| m.get(target)).and_then(|m| m.preset_id.clone());
+            let resolved_preset = match tm_preset_id.as_deref().map(|id| crate::agent::subagent_preset::resolve_preset(workspace_root, id)).transpose() {
+                Ok(p) => p,
+                Err(err) => { set_teammate_status(target, TeammateStatus::Failed); set_teammate_error(target, Some(err.clone())); return Err(err); }
+            };
+            let mut denied_tools = default_subagent_denied_tools();
+            if let Some(p) = resolved_preset.as_ref() { for t in &p.disallowed_tools { if !denied_tools.contains(t) { denied_tools.push(t.clone()); } } }
             let request = crate::agent::subagent_runtime::SubagentRunRequest {
-                prompt: &combined_prompt,
-                timeout_ms: DEFAULT_SUBAGENT_TURN_TIMEOUT_MS,
-                workspace_root,
-                provider_selection: selection.as_ref(),
-                parent_traceparent: parent_traceparent.as_deref(),
-                session_id: teammate_session.as_deref(),
-                parent_session_id: None,
-                workspace_id: None,
-                fork_context: false,
-                fork_from_session_id: None,
-                resume_existing: false,
-                priority: crate::agent::priority_queue::SubagentPriority::Normal,
-                queue_wait: None,
-                write_scopes: persisted_write_scopes.as_deref(),
-                allowed_tools: persisted_allowed_tools.as_deref(),
-                denied_tools: Some(denied_tools.as_slice()),
-                max_tool_followups: None,
-                max_tokens: None,
-                cancellation: None,
-                // P2-5：队友可声明独立 worktree；跨轮 session_id 固定 ⇒ 必须复用而非新建。
-                use_worktree: teammate_use_worktree(target),
-                worktree_reuse: true,
-                role_preset: None,
-                peer_write_scopes: None,
-                parent_execution_policy: effective_parent_policy.as_ref(),
-                is_teammate: true,
+                prompt: &combined_prompt, timeout_ms: DEFAULT_SUBAGENT_TURN_TIMEOUT_MS, workspace_root,
+                provider_selection: selection.as_ref(), parent_traceparent: parent_traceparent.as_deref(),
+                session_id: teammate_session.as_deref(), parent_session_id: None, workspace_id: None,
+                fork_context: false, fork_from_session_id: None, resume_existing: false,
+                priority: crate::agent::priority_queue::SubagentPriority::Normal, queue_wait: None,
+                write_scopes: persisted_write_scopes.as_deref(), allowed_tools: persisted_allowed_tools.as_deref(),
+                denied_tools: Some(denied_tools.as_slice()), max_tool_followups: resolved_preset.as_ref().and_then(|p| p.max_tool_followups),
+                max_tokens: None, cancellation: None, use_worktree: teammate_use_worktree(target), worktree_reuse: true,
+                role_preset: None, peer_write_scopes: None, parent_execution_policy: effective_parent_policy.as_ref(),
+                is_teammate: true, preset: resolved_preset.as_ref(),
             };
             match run_turn_request_catching_panic(engine.as_ref(), &request, "teammate_panicked") {
                 Ok(outcome) => {
@@ -2954,6 +2949,8 @@ use settlement::{
 #[cfg(test)]
 use settlement::format_single_settlement_line;
 mod tasks;
+#[cfg(test)]
+use tasks::normalize_write_scopes;
 pub(crate) mod delegation_bridge;
 pub use tasks::{
     set_team_task_host_session, task_write_scope_overlap_warnings,
@@ -2963,7 +2960,6 @@ pub use tasks::{
     team_task_update, team_task_update_as, team_task_update_as_for_host, TeamTaskAction,
     TeamTaskCreateArgs, TeamTaskGetArgs, TeamTaskItem, TeamTaskListResult, TeamTaskUpdateArgs,
 };
-use tasks::normalize_write_scopes;
 #[cfg(test)]
 use tasks::{
     authorize_task, has_dependency_cycle, task_ready, validate_dependencies, validate_task_text,

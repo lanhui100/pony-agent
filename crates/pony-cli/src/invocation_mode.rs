@@ -149,6 +149,8 @@ pub fn select_cli_recipe_and_policy(
         profile,
         allowed_tools: args.allowed_tools.clone(),
         disallowed_tools: args.disallowed_tools.clone(),
+        allowed_skills: None,
+        disallowed_skills: Vec::new(),
         allow_global_skill_symlink_escape: recipe.base_policy.allow_global_skill_symlink_escape,
         budget: ExecutionBudget {
             max_tool_hops: args.max_tool_hops,

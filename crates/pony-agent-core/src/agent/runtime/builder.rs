@@ -25,6 +25,7 @@ pub struct AgentRuntimeBuilder {
     max_tokens: Option<u64>,
     sanitize_env: bool,
     execution_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
+    preset_persona_prompt: Option<Arc<str>>,
     assembled_capabilities: Option<Arc<pony_tools::capabilities::AssembledCapabilities>>,
 }
 
@@ -53,6 +54,7 @@ impl AgentRuntimeBuilder {
             max_tokens: None,
             sanitize_env: false,
             execution_policy: None,
+            preset_persona_prompt: None,
             assembled_capabilities: None,
         }
     }
@@ -200,6 +202,13 @@ impl AgentRuntimeBuilder {
         self
     }
 
+    /// 注入预设子智能体的追加角色提示词块（永不替换基座安全规则）。
+    #[must_use]
+    pub fn preset_persona_prompt(mut self, prompt: Option<String>) -> Self {
+        self.preset_persona_prompt = prompt.map(Arc::<str>::from);
+        self
+    }
+
     /// Wave 3：直接注入已装配的实例级 `AssembledCapabilities`。
     #[must_use]
     pub fn assembled_capabilities(
@@ -333,6 +342,7 @@ impl AgentRuntimeBuilder {
         };
         runtime.sanitize_env = self.sanitize_env;
         runtime.execution_policy = self.execution_policy;
+        runtime.preset_persona_prompt = self.preset_persona_prompt;
         runtime.assembled_capabilities = self.assembled_capabilities;
         runtime
     }

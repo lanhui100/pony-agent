@@ -27,6 +27,7 @@ pub mod speed;
 pub mod spill;
 pub mod sqlite_paths;
 pub mod stop_sequence;
+pub mod subagent_preset;
 pub mod telemetry;
 pub mod todo;
 pub mod tool_contract;

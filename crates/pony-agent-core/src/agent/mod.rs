@@ -182,6 +182,7 @@ pub mod model_selection;
 pub use model_selection::{ModelSelection, ModelSelectionState, SessionModelSelectionRegistry};
 pub use pony_provider::model_window;
 pub mod orchestration;
+pub mod history_agents;
 pub use pony_observability::otel;
 pub mod planner;
 pub use pony_tools::plugin_host;
@@ -211,6 +212,7 @@ pub use pony_protocol::spill;
 pub(crate) mod session_prefix_freeze;
 mod subagent_fork;
 pub mod subagent_runtime;
+pub mod subagent_preset;
 pub mod sse_adapter;
 pub mod star_node;
 pub use pony_tools::stop_escalation;
@@ -236,3 +238,7 @@ pub use pony_tools::web_access;
 pub use pony_tools::workspace;
 pub use pony_tools::workspace_hotloader;
 pub(crate) mod tools_orchestration;
+
+#[cfg(test)]
+#[path = "history_agents_tests.rs"]
+mod history_agents_tests;
