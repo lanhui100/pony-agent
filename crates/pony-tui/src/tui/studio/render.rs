@@ -240,13 +240,7 @@ fn render_left_column(
 
     let chat_bottom_limit = composer_y.saturating_sub(picker_h);
     let avail_chat_h = chat_bottom_limit.saturating_sub(cursor_y);
-    let bottom_gap = if avail_chat_h > CHAT_BOTTOM_GAP {
-        CHAT_BOTTOM_GAP
-    } else if avail_chat_h > 1 {
-        1
-    } else {
-        0
-    };
+    let bottom_gap = avail_chat_h.saturating_sub(1).min(CHAT_BOTTOM_GAP);
     let chat_h = avail_chat_h.saturating_sub(bottom_gap);
     let chat_w = area
         .width
