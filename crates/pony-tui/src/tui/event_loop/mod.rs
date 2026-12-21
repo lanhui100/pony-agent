@@ -479,12 +479,18 @@ pub(crate) fn tui_event_loop(
                 ctx.state.mouse_selection.debounce_until = None;
                 if let Some(normalized) = ctx.state.mouse_selection.normalized_range() {
                     if ctx.state.mouse_selection.copied_range != Some(normalized) {
-                        // 契约（修订11 步骤3）：全量纯文本只在复制/选区路径按需重建。
-                        ctx.state.ensure_full_text();
-                        let lines = if ctx.state.rendered_lines_text.is_empty() {
-                            extract_current_rendered_lines(&ctx.state)
-                        } else {
+                        // 契约（修订11 步骤3）：全量纯文本只在复制/选区路径按需重建；
+                        // 工坊模式下已由左栏消息流直接回写 `rendered_lines_text`/`rendered_lines_meta`，
+                        // 既不得被消息流缓存覆盖，也不得在空流/目标面板态回退到原始 `state.messages`。
+                        let lines = if ctx.state.studio.last_frame_rendered_studio {
                             ctx.state.rendered_lines_text.clone()
+                        } else {
+                            ctx.state.ensure_full_text();
+                            if ctx.state.rendered_lines_text.is_empty() {
+                                extract_current_rendered_lines(&ctx.state)
+                            } else {
+                                ctx.state.rendered_lines_text.clone()
+                            }
                         };
                         let selected_text = extract_selection_across_with_meta(
                             &lines,
@@ -1645,6 +1651,7 @@ fn handle_studio_layout_toggle(ctx: &mut EventLoopCtx<'_>) {
         return;
     }
     let next_mode = ctx.state.studio.toggle_mode();
+    ctx.state.mouse_selection.clear();
     if next_mode == crate::tui::studio::ViewMode::Studio {
         // 工坊模式与消息流任务抽屉互斥，进入工坊时先关闭任务抽屉并同步目标/任务/花名册。
         ctx.state.task_center = None;
