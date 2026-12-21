@@ -111,7 +111,7 @@ fn body_line(output: &StudioRender, offset: usize) -> String {
 
 fn assert_studio_branch_active(output: &StudioRender) {
     assert!(
-        output.screen.contains("主理") && output.screen.contains("Ctrl+L 消息流"),
+        output.screen.contains("主管") && output.screen.contains("Ctrl+L 消息流"),
         "夹具必须落在 Studio 双栏分支（否则本文件断言无意义）：\n{}",
         output.screen
     );
@@ -307,7 +307,7 @@ fn c4_empty_input_placeholder_regression() {
     assert_studio_branch_active(&output);
     let line0 = body_line(&output, 0);
     assert!(
-        line0.contains("发给主理，或 @搭档 插队"),
+        line0.contains("发给主管，或 @搭档 插队"),
         "C4：空输入 placeholder 回归不得被破坏，实际正文行={line0:?}\n{}",
         output.screen
     );

@@ -148,6 +148,8 @@ pub struct StudioState {
     pub last_native_avatars: Vec<NativeAvatarPlacement>,
     /// 各智能体卡片第二行（工具描述/错误）独立防闪烁状态机：每卡单槽覆盖、零排队积压。
     pub card_detail_dwells: HashMap<String, StatusDwell>,
+    /// 最近一帧是否实际按工坊双栏渲染（用于选区命中与自动复制区分工坊/消息流数据源）。
+    pub last_frame_rendered_studio: bool,
 }
 
 impl StudioState {
@@ -336,7 +338,7 @@ mod tests {
 
     #[test]
     fn role_badges_match_studio_naming_contract() {
-        assert_eq!(AgentRoleKind::Lead.badge_label(), "主理");
+        assert_eq!(AgentRoleKind::Lead.badge_label(), "主管");
         assert_eq!(AgentRoleKind::Teammate.badge_label(), "搭档");
         assert_eq!(AgentRoleKind::Subagent.badge_label(), "外援");
     }
