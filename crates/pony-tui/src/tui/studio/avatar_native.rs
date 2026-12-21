@@ -59,8 +59,10 @@ impl NativeGraphicsProtocol {
     #[must_use]
     pub fn detect_from_env() -> Self {
         let override_val = std::env::var("PONY_TUI_AVATAR_PROTOCOL").ok();
-        let in_multiplexer = std::env::var("TMUX").ok().is_some_and(|v| !v.is_empty())
-            || std::env::var("STY").ok().is_some_and(|v| !v.is_empty());
+        let multiplexer = std::env::var("TMUX")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var("STY").ok().filter(|v| !v.is_empty()));
         let kitty_win = std::env::var("KITTY_WINDOW_ID").ok();
         let term_program = std::env::var("TERM_PROGRAM").ok();
         let term = std::env::var("TERM").ok();
@@ -68,7 +70,7 @@ impl NativeGraphicsProtocol {
         let wt_session = std::env::var("WT_SESSION").ok();
         Self::detect_from_vars(
             override_val.as_deref(),
-            in_multiplexer,
+            multiplexer.as_deref(),
             kitty_win.as_deref(),
             term_program.as_deref(),
             term.as_deref(),
@@ -81,7 +83,7 @@ impl NativeGraphicsProtocol {
     #[must_use]
     pub fn detect_from_vars(
         override_val: Option<&str>,
-        in_multiplexer: bool,
+        multiplexer: Option<&str>,
         kitty_window_id: Option<&str>,
         term_program: Option<&str>,
         term: Option<&str>,
@@ -99,7 +101,7 @@ impl NativeGraphicsProtocol {
         }
 
         // 多路复用器（tmux / screen）默认回退通用半块真彩，避免 passthrough 关闭或分屏错位。
-        if in_multiplexer {
+        if multiplexer.is_some_and(|v| !v.is_empty()) {
             return Self::None;
         }
 
@@ -821,47 +823,47 @@ mod tests {
     #[test]
     fn protocol_detection_handles_modern_sixel_multiplexer_and_overrides() {
         assert_eq!(
-            NativeGraphicsProtocol::detect_from_vars(None, false, None, Some("ghostty"), None, None, None),
+            NativeGraphicsProtocol::detect_from_vars(None, None, None, Some("ghostty"), None, None, None),
             NativeGraphicsProtocol::Kitty
         );
         assert_eq!(
-            NativeGraphicsProtocol::detect_from_vars(None, false, Some("1"), None, None, None, None),
+            NativeGraphicsProtocol::detect_from_vars(None, None, Some("1"), None, None, None, None),
             NativeGraphicsProtocol::Kitty
         );
         assert_eq!(
-            NativeGraphicsProtocol::detect_from_vars(None, false, None, Some("WezTerm"), None, None, None),
+            NativeGraphicsProtocol::detect_from_vars(None, None, None, Some("WezTerm"), None, None, None),
             NativeGraphicsProtocol::Kitty
         );
         assert_eq!(
-            NativeGraphicsProtocol::detect_from_vars(None, false, None, Some("iTerm.app"), None, None, None),
+            NativeGraphicsProtocol::detect_from_vars(None, None, None, Some("iTerm.app"), None, None, None),
             NativeGraphicsProtocol::ITerm2
         );
         assert_eq!(
-            NativeGraphicsProtocol::detect_from_vars(None, false, None, None, Some("foot"), None, None),
+            NativeGraphicsProtocol::detect_from_vars(None, None, None, None, Some("foot"), None, None),
             NativeGraphicsProtocol::Sixel
         );
         assert_eq!(
-            NativeGraphicsProtocol::detect_from_vars(None, false, None, None, Some("xterm-256color"), None, Some("wt-1")),
+            NativeGraphicsProtocol::detect_from_vars(None, None, None, None, Some("xterm-256color"), None, Some("wt-1")),
             NativeGraphicsProtocol::Sixel
         );
         assert_eq!(
-            NativeGraphicsProtocol::detect_from_vars(None, true, None, Some("ghostty"), None, None, None),
+            NativeGraphicsProtocol::detect_from_vars(None, Some("/tmp/tmux-1000/default"), None, Some("ghostty"), None, None, None),
             NativeGraphicsProtocol::None
         );
         assert_eq!(
-            NativeGraphicsProtocol::detect_from_vars(None, false, None, Some("Apple_Terminal"), Some("xterm-256color"), None, None),
+            NativeGraphicsProtocol::detect_from_vars(None, None, None, Some("Apple_Terminal"), Some("xterm-256color"), None, None),
             NativeGraphicsProtocol::None
         );
         assert_eq!(
-            NativeGraphicsProtocol::detect_from_vars(Some("halfblock"), false, Some("1"), Some("ghostty"), None, None, None),
+            NativeGraphicsProtocol::detect_from_vars(Some("halfblock"), None, Some("1"), Some("ghostty"), None, None, None),
             NativeGraphicsProtocol::None
         );
         assert_eq!(
-            NativeGraphicsProtocol::detect_from_vars(Some("sixel"), true, None, None, None, None, None),
+            NativeGraphicsProtocol::detect_from_vars(Some("sixel"), Some("1"), None, None, None, None, None),
             NativeGraphicsProtocol::Sixel
         );
         assert_eq!(
-            NativeGraphicsProtocol::detect_from_vars(Some("kitty"), true, None, None, None, None, None),
+            NativeGraphicsProtocol::detect_from_vars(Some("kitty"), Some("1"), None, None, None, None, None),
             NativeGraphicsProtocol::Kitty
         );
     }
