@@ -1,7 +1,8 @@
 # Prompt Cache DeepSeek Harness Parity (5-Item Optimization)
 
+Status: implemented
+
 - **Date**: 2026-12-21
-- **Status**: Implemented
 - **Branch**: `perf/prompt-cache-dsh-parity`
 
 ## Context

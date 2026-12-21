@@ -31,6 +31,7 @@ enum StatefulSectionKey {
     PlanMode,
     RunGoal,
     PlannerSkills,
+    ImageCapability,
 }
 
 impl StatefulSectionKey {
@@ -42,6 +43,7 @@ impl StatefulSectionKey {
         "Plan mode ",
         "Run goal:",
         "Available executable skills",
+        "supportsImageInput=",
     ];
 
     fn classify(section: &str) -> Option<Self> {
@@ -60,6 +62,8 @@ impl StatefulSectionKey {
             Some(Self::RunGoal)
         } else if trimmed.starts_with("Available executable skills") {
             Some(Self::PlannerSkills)
+        } else if trimmed.starts_with("supportsImageInput=") {
+            Some(Self::ImageCapability)
         } else {
             None
         }
@@ -74,6 +78,7 @@ impl StatefulSectionKey {
             Self::PlanMode => "Plan mode is inactive.",
             Self::RunGoal => "Run goal: none.",
             Self::PlannerSkills => "Available executable skills: none.",
+            Self::ImageCapability => "supportsImageInput=true for this model.",
         }
     }
 
