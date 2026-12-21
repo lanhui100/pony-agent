@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    cooldown_key_for, provider_log, Duration, Instant, ProviderDecision, ProviderManager,
+    ProviderRequest, ResolvedProviderSelection, ToolDefinition, FAILOVER_BUDGET_MS,
+    MAX_FAILOVER_HOPS,
+};
 
 impl ProviderManager {
     /// 构建指向候选 provider 的单跳执行器与对齐后的请求副本（重写 `model` 并收紧 `max_output_tokens`）。
@@ -69,7 +73,7 @@ impl ProviderManager {
                 self.cooldown_registry()
                     .pin_session_failover(cache_key, &self.config, &pinned);
                 if !hop_request.model.trim().is_empty() {
-                    decision.served_model = Some(hop_request.model.clone());
+                    decision.served_model = Some(hop_request.model);
                 }
                 pony_observability::otel::log::log_json_with_fields(
                     "info",
@@ -152,7 +156,7 @@ impl ProviderManager {
                     &[
                         ("provider_name", serde_json::json!(candidate.provider_name)),
                         ("model", serde_json::json!(candidate.model)),
-                        ("remaining_ms", serde_json::json!(remaining.as_millis() as u64)),
+                        ("remaining_ms", serde_json::json!(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX))),
                         ("hop", serde_json::json!(hops + 1)),
                     ],
                 );
@@ -177,7 +181,7 @@ impl ProviderManager {
                     (
                         "elapsed_ms",
                         serde_json::json!(
-                            budget_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+                            u64::try_from(budget_started.elapsed().as_millis()).unwrap_or(u64::MAX)
                         ),
                     ),
                 ],
@@ -187,7 +191,7 @@ impl ProviderManager {
             match hop_manager.decide_with_tools_single_hop(&hop_request, tools).0 {
                 Ok(mut decision) => {
                     if !hop_request.model.trim().is_empty() {
-                        decision.served_model = Some(hop_request.model.clone());
+                        decision.served_model = Some(hop_request.model);
                     }
                     if let Some(cache_key) = request
                         .observation

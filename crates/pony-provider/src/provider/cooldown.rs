@@ -192,9 +192,7 @@ impl ProviderCooldownRegistry {
                 .session_affinities
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(entry) = guard.get(&key) else {
-                return None;
-            };
+            let entry = guard.get(&key)?;
             if entry.expires_at_unix_ms <= now {
                 guard.remove(&key);
                 return None;

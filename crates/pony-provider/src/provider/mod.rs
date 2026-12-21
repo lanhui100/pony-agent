@@ -655,7 +655,7 @@ impl ProviderManager {
                     self.cooldown_registry()
                         .pin_session_failover(cache_key, &self.config, &pinned);
                     if !hop_request.model.trim().is_empty() {
-                        decision.served_model = Some(hop_request.model.clone());
+                        decision.served_model = Some(hop_request.model);
                     }
                     return Ok(decision);
                 }

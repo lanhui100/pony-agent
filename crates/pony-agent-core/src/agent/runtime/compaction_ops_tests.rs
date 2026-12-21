@@ -136,7 +136,7 @@ fn prefix_fork_preserves_unmutated_native_prefix_and_observation_within_budget()
     };
 
     let (request, pruned_for_overflow) =
-        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, false);
+        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, PrefixForkPruneMode::VerbatimFirst);
     assert!(!pruned_for_overflow, "窗口充足时不得改写原生前缀以保 KV Cache");
     assert!(
         !request.native_messages.is_empty(),
@@ -181,7 +181,7 @@ fn prefix_fork_falls_back_to_pruning_only_when_exceeding_safe_window() {
         CompactionPrefixContext::minimal_fallback(pony_protocol::harness_mode::HarnessMode::Standard);
 
     let (request, pruned_for_overflow) =
-        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, false);
+        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, PrefixForkPruneMode::VerbatimFirst);
     assert!(pruned_for_overflow, "超出模型安全窗口时必须回退剪枝避免压缩调用自身溢出");
     assert!(request
         .native_messages
@@ -393,7 +393,7 @@ fn summarize_with_deadline_forwards_active_tools_in_http_payload() {
         capability_snapshot: None,
     };
     let (request, pruned) =
-        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, false);
+        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, PrefixForkPruneMode::VerbatimFirst);
     assert!(!pruned);
 
     let summary = summarize_with_deadline("http-prefix-fork", &provider, &request, prefix_ctx.tools.clone())
@@ -471,9 +471,9 @@ fn workspace_mode_work_propagates_to_compaction_stable_prefix() {
         ..coding_ctx.clone()
     };
     let (coding_req, _) =
-        build_compaction_request(&provider, &session, &to_compress, &[], &coding_ctx, None, false);
+        build_compaction_request(&provider, &session, &to_compress, &[], &coding_ctx, None, PrefixForkPruneMode::VerbatimFirst);
     let (work_req, _) =
-        build_compaction_request(&provider, &session, &to_compress, &[], &work_ctx, None, false);
+        build_compaction_request(&provider, &session, &to_compress, &[], &work_ctx, None, PrefixForkPruneMode::VerbatimFirst);
     assert_ne!(
         coding_req.observation.stable_prefix_text,
         work_req.observation.stable_prefix_text,
@@ -662,7 +662,7 @@ fn summarize_with_deadline_rejects_preamble_plus_tool_call_and_retries_without_t
         capability_snapshot: None,
     };
     let (request, _) =
-        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, false);
+        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, PrefixForkPruneMode::VerbatimFirst);
 
     let summary = summarize_with_deadline(
         "tool-call-guard",
@@ -965,7 +965,7 @@ fn prepare_prefix_fork_preserves_verbatim_prefix_when_measured_usage_fits_budget
         &[],
         4_096,
         Some(90_000),
-        false,
+        PrefixForkPruneMode::VerbatimFirst,
     );
     assert!(!pruned_with_measured);
     assert_eq!(verbatim[2]["content"], raw_native[2]["content"]);
@@ -979,7 +979,7 @@ fn prepare_prefix_fork_preserves_verbatim_prefix_when_measured_usage_fits_budget
         &[],
         4_096,
         None,
-        false,
+        PrefixForkPruneMode::VerbatimFirst,
     );
     assert!(did_prune_fallback);
     assert_ne!(pruned_fallback[2]["content"], raw_native[2]["content"]);
@@ -992,7 +992,7 @@ fn prepare_prefix_fork_preserves_verbatim_prefix_when_measured_usage_fits_budget
         &[],
         4_096,
         Some(90_000),
-        true,
+        PrefixForkPruneMode::ForcePrune,
     );
     assert!(did_prune_forced);
     assert_ne!(pruned_forced[2]["content"], raw_native[2]["content"]);
@@ -1023,7 +1023,7 @@ fn prepare_prefix_fork_guards_against_huge_post_measurement_growth() {
         &[],
         4_096,
         Some(20_000),
-        false,
+        PrefixForkPruneMode::VerbatimFirst,
     );
     assert!(did_prune);
 }

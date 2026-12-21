@@ -330,7 +330,7 @@ fn compact_session_with_options(
     let before_tokens = estimate_history_tokens(&base_history)
         .max(estimate_native_transcript_tokens(&base_transcript));
     let raw_measured =
-        crate::agent::session::last_context_input_tokens(&base).map(|tokens| tokens as usize);
+        crate::agent::session::last_context_input_tokens(&base).and_then(|tokens| usize::try_from(tokens).ok());
     let effective_threshold_provider = threshold_provider.unwrap_or(&provider);
     let pressure = ContextPressure::from_layers(&base_history, &base_transcript)
         .with_measured_input_tokens(raw_measured);
@@ -404,61 +404,15 @@ fn compact_session_with_options(
     let sanitized_measured = (!pre_measured_spike)
         .then(|| measured_input_for_provider(&base, &provider))
         .flatten();
-    let (request, mut pruned_for_overflow) = build_compaction_request(
+    let (summary_text, pruned_for_overflow) = run_prefix_fork_summarization(
+        session_id,
         &provider,
         &base,
         &to_compress,
         &raw_compressible_native,
         prefix_ctx,
         sanitized_measured,
-        false,
-    );
-    let compaction_started_at = std::time::Instant::now();
-    let total_compaction_deadline = Duration::from_secs(COMPACTION_TIMEOUT_SECS);
-    let summary_text = match summarize_with_deadline_budget(
-        session_id,
-        &provider,
-        &request,
-        prefix_ctx.tools.clone(),
-        total_compaction_deadline,
-    ) {
-        Ok(text) => text,
-        Err(err)
-            if !pruned_for_overflow
-                && !raw_compressible_native.is_empty()
-                && is_context_overflow_error(&err) =>
-        {
-            let remaining = total_compaction_deadline
-                .saturating_sub(compaction_started_at.elapsed());
-            if remaining < Duration::from_secs(1) {
-                return Err(err);
-            }
-            runtime_log(format!(
-                "compact:prefix_fork_overflow_fallback session={session_id} err={err}"
-            ));
-            let (pruned_req, did_prune) = build_compaction_request(
-                &provider,
-                &base,
-                &to_compress,
-                &raw_compressible_native,
-                prefix_ctx,
-                sanitized_measured,
-                true,
-            );
-            if !did_prune {
-                return Err(err);
-            }
-            pruned_for_overflow = true;
-            summarize_with_deadline_budget(
-                session_id,
-                &provider,
-                &pruned_req,
-                prefix_ctx.tools.clone(),
-                remaining,
-            )?
-        }
-        Err(err) => return Err(err),
-    };
+    )?;
     let summary_message = wrap_summary_to_message(&summary_text);
     // F3：空摘要（空串/仅空白/仅有 `<session_summary></session_summary>` 壳）一律中止，
     // 不得用空摘要替换历史，也不得报成功。
@@ -555,6 +509,74 @@ fn compact_session_with_options(
         before_tokens,
         after_tokens,
     })
+}
+
+/// 执行 True Prefix-Fork 摘要请求：优先保持前缀原样以命中 KV Cache，仅在上下文溢出时
+/// 在共享总超时预算内回退至剪枝请求重试。
+fn run_prefix_fork_summarization(
+    session_id: &str,
+    provider: &ProviderManager,
+    base: &SessionSnapshot,
+    to_compress: &[TurnHistoryMessage],
+    raw_compressible_native: &[serde_json::Value],
+    prefix_ctx: &CompactionPrefixContext,
+    sanitized_measured: Option<usize>,
+) -> Result<(String, bool), String> {
+    let (request, pruned_for_overflow) = build_compaction_request(
+        provider,
+        base,
+        to_compress,
+        raw_compressible_native,
+        prefix_ctx,
+        sanitized_measured,
+        PrefixForkPruneMode::VerbatimFirst,
+    );
+    let compaction_started_at = std::time::Instant::now();
+    let total_compaction_deadline = Duration::from_secs(COMPACTION_TIMEOUT_SECS);
+    match summarize_with_deadline_budget(
+        session_id,
+        provider,
+        &request,
+        prefix_ctx.tools.clone(),
+        total_compaction_deadline,
+    ) {
+        Ok(text) => Ok((text, pruned_for_overflow)),
+        Err(err)
+            if !pruned_for_overflow
+                && !raw_compressible_native.is_empty()
+                && is_context_overflow_error(&err) =>
+        {
+            let remaining = total_compaction_deadline
+                .saturating_sub(compaction_started_at.elapsed());
+            if remaining < Duration::from_secs(1) {
+                return Err(err);
+            }
+            runtime_log(format!(
+                "compact:prefix_fork_overflow_fallback session={session_id} err={err}"
+            ));
+            let (pruned_req, did_prune) = build_compaction_request(
+                provider,
+                base,
+                to_compress,
+                raw_compressible_native,
+                prefix_ctx,
+                sanitized_measured,
+                PrefixForkPruneMode::ForcePrune,
+            );
+            if !did_prune {
+                return Err(err);
+            }
+            let text = summarize_with_deadline_budget(
+                session_id,
+                provider,
+                &pruned_req,
+                prefix_ctx.tools.clone(),
+                remaining,
+            )?;
+            Ok((text, true))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Stage-1 持久化工具结果剪枝：覆盖整条 `provider_native_transcript`（仅保护最近 N 条工具输出）。
@@ -708,9 +730,9 @@ fn prefix_fork_safe_input_budget(
 /// - 默认保持前缀**原样不修改**（仅在存在未闭合/孤儿工具往返时做协议闭合），以最大化 KV Cache 命中率；
 /// - 若有经过毛刺防护的上轮真实 `sanitized_measured_input_tokens`，优先以「真实输入 + 压缩指令」对照安全预算，
 ///   避免本地 `chars/3` 启发式高估导致在摘要前误触发 `prune_native_messages_in_place` 破坏 500K+ KV Cache 前缀；
-/// - 仅在 `force_prune == true`（真实溢出回退）或确已超出安全预算时才回退执行就地剪枝；
+/// - 仅在 `matches!(prune_mode, PrefixForkPruneMode::ForcePrune) == true`（真实溢出回退）或确已超出安全预算时才回退执行就地剪枝；
 /// - 返回 `(prepared_native, pruned_for_overflow)`，其中 `pruned_for_overflow` 仅在剪枝实际改写内容时为 `true`。
-#[expect(clippy::too_many_arguments, reason = "prefix-fork slice preparation needs provider, prefix, transcript, prompt, tools, measured usage, and force_prune flag")]
+#[expect(clippy::too_many_arguments, reason = "prefix-fork slice preparation needs provider, prefix, transcript, prompt, tools, measured usage, and matches!(prune_mode, PrefixForkPruneMode::ForcePrune) flag")]
 fn prepare_prefix_fork_native_slice(
     provider: &ProviderManager,
     stable_native_prefix: &[Value],
@@ -719,14 +741,14 @@ fn prepare_prefix_fork_native_slice(
     tools: &[ToolDefinition],
     max_output_tokens: u32,
     sanitized_measured_input_tokens: Option<usize>,
-    force_prune: bool,
+    prune_mode: PrefixForkPruneMode,
 ) -> (Vec<Value>, bool) {
     if raw_compressible_native.is_empty() {
         return (Vec::new(), false);
     }
     let (repaired, _) =
         crate::agent::tool_pruner::repair_and_filter_tool_roundtrips(raw_compressible_native);
-    if !force_prune {
+    if !matches!(prune_mode, PrefixForkPruneMode::ForcePrune) {
         let Some(safe_budget) = prefix_fork_safe_input_budget(provider, max_output_tokens) else {
             return (repaired, false);
         };
@@ -768,6 +790,12 @@ fn prepare_prefix_fork_native_slice(
 ///   `user`/`assistant`/`tool` 往返（仅超窗或溢出回退时剪枝），并在尾部以 `user` 消息追加压缩指令以复用 KV Cache；
 /// - 同步基于实际下发段构建精确的 `ProviderRequestObservation`（含动态工具面标记）；
 /// - 采样温度与输出上限均与 `provider` 配置对齐，避免破坏缓存键或触发 Anthropic thinking 400。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrefixForkPruneMode {
+    VerbatimFirst,
+    ForcePrune,
+}
+
 fn build_compaction_request(
     provider: &ProviderManager,
     session: &crate::agent::session::SessionSnapshot,
@@ -775,7 +803,7 @@ fn build_compaction_request(
     raw_compressible_native: &[Value],
     prefix_ctx: &CompactionPrefixContext,
     sanitized_measured_input_tokens: Option<usize>,
-    force_prune: bool,
+    prune_mode: PrefixForkPruneMode,
 ) -> (ProviderRequest, bool) {
     let compaction_prompt = build_compression_system_prompt();
     let max_output_tokens = compaction_max_output_tokens(provider);
@@ -824,7 +852,7 @@ fn build_compaction_request(
                 &prefix_ctx.tools,
                 max_output_tokens,
                 sanitized_measured_input_tokens,
-                force_prune,
+                prune_mode,
             );
             let native_body = prepared_native
                 .iter()
