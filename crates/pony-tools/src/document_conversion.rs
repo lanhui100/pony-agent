@@ -86,7 +86,6 @@ pub fn read_workspace_document(
     )
 }
 
-#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
 fn read_workspace_document_with_options(
     path: &str,
     root: &Path,

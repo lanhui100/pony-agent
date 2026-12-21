@@ -297,6 +297,17 @@ impl GovernedPolicyEvaluator {
         self
     }
 
+    fn settings_load_error_decision(&self) -> Option<PermissionDecision> {
+        let load_err = self.settings_load_error.as_deref()?;
+        Some(PermissionDecision {
+            verdict: PermissionVerdict::Deny,
+            decision_source: "app_settings_load_failed".to_string(),
+            reason: Some(format!(
+                "Tool execution denied (fail-closed) because app settings failed to load: {load_err}"
+            )),
+        })
+    }
+
     /// 裁定核心：`session_id` 是**运行时注入**的权威会话（`DispatchContext.session_id`）：
     /// 工具参数不是会话键（生产 schema 不允许，且可被模型控制）；`None` 表示本次 dispatch
     /// 未绑定会话上下文（按 fail-closed 语义交由只读闸门兜底）。
@@ -449,15 +460,8 @@ impl GovernedPolicyEvaluator {
             };
         }
 
-        // 5b. Fail-closed：若持久化 app_settings（含 toolRules）损坏或正则非法，一律拒绝工具执行，防止 Deny 规则静默失效。
-        if let Some(ref load_err) = self.settings_load_error {
-            return PermissionDecision {
-                verdict: PermissionVerdict::Deny,
-                decision_source: "app_settings_load_failed".to_string(),
-                reason: Some(format!(
-                    "Tool execution denied (fail-closed) because app settings failed to load: {load_err}"
-                )),
-            };
+        if let Some(decision) = self.settings_load_error_decision() {
+            return decision;
         }
 
         // 6. app_settings::ToolRule（Deny 优先于 Ask 立即拦截；Ask/Allow 记录后继续接受 Plan 与 Path 门禁单调求交）

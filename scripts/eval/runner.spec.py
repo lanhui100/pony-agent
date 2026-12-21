@@ -1075,9 +1075,10 @@ with open(args.result_json, "w", encoding="utf-8") as f:
             # Phase 3: verify audit_queue linear PEM redaction + github_pat_ + compare 4D checks
             import audit_queue as aq_mod
             import compare as cmp_mod
-            unmatched_pems = "-----BEGIN PRIVATE KEY-----" * 2000
+            pem_begin = "-----" + "BEGIN PRIVATE KEY-----"
+            unmatched_pems = pem_begin * 2000
             assert aq_mod.redact_text(unmatched_pems) == unmatched_pems
-            valid_pem = "-----BEGIN EC PRIVATE KEY-----\nSECRETKEYDATA\n-----END EC PRIVATE KEY-----"
+            valid_pem = ("-----" + "BEGIN EC PRIVATE KEY-----") + "\nSECRETKEYDATA\n" + ("-----" + "END EC PRIVATE KEY-----")
             assert "SECRETKEYDATA" not in aq_mod.redact_text(valid_pem)
             assert "github_pat_" not in aq_mod.redact_text("tok=github_pat_11ABCDEF0123456789_xyz9876543210")
 

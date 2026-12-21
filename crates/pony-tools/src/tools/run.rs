@@ -165,18 +165,8 @@ impl ToolRouter {
             // std 以引号包裹该参数，cmd 的 /C 引号算法规则 1 按"可执行文件路径"保留引号。
             // `cmd /C` 行只允许路径，命令体绝不允许回到 `/C` 行（不做 caret 转义）。
             let path_text = batch_path.display().to_string();
-            let rejected = ['"', '&', '|', '<', '>', '(', ')', '@', '^']
-                .iter()
-                .any(|metachar| path_text.contains(*metachar));
-            if rejected {
-                return error_result(
-                    TOOL_WORKSPACE_RUN_COMMAND,
-                    "spawn_failed",
-                    format!("命令临时目录路径包含 cmd 无法安全引用的特殊字符：{path_text}。"),
-                    Some(
-                        "请将工作区移动到不含 & | < > ( ) @ ^ 的路径后重试。".to_string(),
-                    ),
-                );
+            if ['"', '&', '|', '<', '>', '(', ')', '@', '^'].iter().any(|c| path_text.contains(*c)) {
+                return error_result(TOOL_WORKSPACE_RUN_COMMAND, "spawn_failed", format!("命令临时目录路径包含 cmd 无法安全引用的特殊字符：{path_text}。"), Some("请将工作区移动到不含 & | < > ( ) @ ^ 的路径后重试。".to_string()));
             }
             if let Err(error) = fs::create_dir_all(&tmp_dir) {
                 return error_result(
@@ -199,33 +189,11 @@ impl ToolRouter {
         } else {
             None
         };
-        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-        let (mut program, mut arguments) =
-            workspace_command_parts_with_batch(command, &cwd, batch_script_path.as_deref());
-        // Phase 2A 真实强制隔离：当后端声明强制 OS 沙箱（如 Linux NativeSandboxBackend bwrap）时，
-        // 必须真正用 wrap_command_with_bwrap 包装命令，履行 T2-2 诚实性契约。
-        #[cfg(target_os = "linux")]
-        if backend.enforces_os_sandbox() {
-            match crate::sandbox::wrap_command_with_bwrap(
-                &program,
-                &arguments,
-                &execution_root,
-                sandbox_request.allow_network,
-            ) {
-                Ok(spec) => {
-                    program = spec.program;
-                    arguments = spec.args;
-                }
-                Err(reason) => {
-                    return error_result(
-                        TOOL_WORKSPACE_RUN_COMMAND,
-                        "sandbox_denied",
-                        reason,
-                        Some("原生 Linux bwrap 沙箱包装失败（fail-closed）。".to_string()),
-                    );
-                }
-            }
-        }
+        let parts = workspace_command_parts_with_batch(command, &cwd, batch_script_path.as_deref());
+        let (program, arguments) = match maybe_wrap_linux_sandbox(backend, parts, &execution_root, sandbox_request.allow_network) {
+            Ok(pair) => pair,
+            Err(reason) => return error_result(TOOL_WORKSPACE_RUN_COMMAND, "sandbox_denied", reason, Some("原生 Linux bwrap 沙箱包装失败（fail-closed）。".to_string())),
+        };
         let _sanitize_guard = context.sanitize_env.then(crate::process::enter_sensitive_env_sanitization); let handle = match self.process_manager.start(&ProcessStartRequest {
             session_id: session_id.clone(),
             program,
@@ -1484,4 +1452,25 @@ impl Drop for CommandCancelWatcher {
             let _ = join.join();
         }
     }
+}
+
+fn maybe_wrap_linux_sandbox(
+    backend: &dyn SandboxBackend,
+    parts: (String, Vec<String>),
+    execution_root: &Path,
+    allow_network: bool,
+) -> Result<(String, Vec<String>), String> {
+    #[cfg(target_os = "linux")]
+    if backend.enforces_os_sandbox() {
+        let spec = crate::sandbox::wrap_command_with_bwrap(
+            &parts.0,
+            &parts.1,
+            execution_root,
+            allow_network,
+        )?;
+        return Ok((spec.program, spec.args));
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (backend, execution_root, allow_network);
+    Ok(parts)
 }

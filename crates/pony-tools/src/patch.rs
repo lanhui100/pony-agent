@@ -374,118 +374,115 @@ pub fn apply_patch_in_workspace(
         }
     }
 
-    // 第二阶段：真实原子提交与失败回滚 (Atomic Commit + Rollback Phase)
-    fn atomic_write_file(target: &std::path::Path, content: &[u8]) -> Result<(), String> {
-        use std::io::Write;
-        static PATCH_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let seq = PATCH_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let file_name = target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("patch");
-        let tmp_path = target.with_file_name(format!(
-            ".{file_name}.pony_patch.{}.{}.tmp",
-            std::process::id(),
-            seq
-        ));
-        let existing_perms = fs::metadata(target).ok().map(|m| m.permissions());
-        {
-            let mut f = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)
-                .map_err(|e| format!("create temp patch file `{}` failed: {e}", tmp_path.display()))?;
-            f.write_all(content)
-                .map_err(|e| format!("write temp patch file `{}` failed: {e}", tmp_path.display()))?;
-            f.sync_all()
-                .map_err(|e| format!("sync temp patch file `{}` failed: {e}", tmp_path.display()))?;
-        }
-        if let Some(perms) = existing_perms {
-            let _ = fs::set_permissions(&tmp_path, perms);
-        }
-        #[cfg(windows)]
-        {
-            if target.exists() {
-                let bak_path = target.with_file_name(format!(
-                    ".{file_name}.pony_patch_bak.{}.{}.tmp",
-                    std::process::id(),
-                    seq
-                ));
-                fs::rename(target, &bak_path).map_err(|e| {
-                    let _ = fs::remove_file(&tmp_path);
-                    format!("stage backup for `{}` failed: {e}", target.display())
-                })?;
-                if let Err(e) = fs::rename(&tmp_path, target) {
-                    let _ = fs::rename(&bak_path, target);
-                    let _ = fs::remove_file(&tmp_path);
-                    return Err(format!("commit patch file `{}` failed: {e}", target.display()));
-                }
-                let _ = fs::remove_file(&bak_path);
-                return Ok(());
-            }
-        }
-        fs::rename(&tmp_path, target).map_err(|e| {
-            let _ = fs::remove_file(&tmp_path);
-            format!("commit patch file `{}` failed: {e}", target.display())
-        })
-    }
+    commit_patch_actions(&workspace_root, actions)?;
 
-    fn refers_to_same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-        if a == b {
-            return true;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) {
-                return ma.dev() == mb.dev() && ma.ino() == mb.ino();
-            }
-        }
-        if let (Ok(ca), Ok(cb)) = (a.canonicalize(), b.canonicalize()) {
-            return ca == cb;
-        }
-        false
-    }
+    Ok(ApplyPatchResult {
+        success: true,
+        files_modified,
+        files_created,
+        files_deleted,
+    })
+}
 
+
+fn atomic_write_file(target: &std::path::Path, content: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    static PATCH_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let seq = PATCH_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("patch");
+    let tmp_path = target.with_file_name(format!(
+        ".{file_name}.pony_patch.{}.{}.tmp",
+        std::process::id(),
+        seq
+    ));
+    let existing_perms = fs::metadata(target).ok().map(|m| m.permissions());
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("create temp patch file `{}` failed: {e}", tmp_path.display()))?;
+        f.write_all(content)
+            .map_err(|e| format!("write temp patch file `{}` failed: {e}", tmp_path.display()))?;
+        f.sync_all()
+            .map_err(|e| format!("sync temp patch file `{}` failed: {e}", tmp_path.display()))?;
+    }
+    if let Some(perms) = existing_perms {
+        let _ = fs::set_permissions(&tmp_path, perms);
+    }
+    #[cfg(windows)]
+    {
+        if target.exists() {
+            let bak_path = target.with_file_name(format!(
+                ".{file_name}.pony_patch_bak.{}.{}.tmp",
+                std::process::id(),
+                seq
+            ));
+            fs::rename(target, &bak_path).map_err(|e| {
+                let _ = fs::remove_file(&tmp_path);
+                format!("stage backup for `{}` failed: {e}", target.display())
+            })?;
+            if let Err(e) = fs::rename(&tmp_path, target) {
+                let _ = fs::rename(&bak_path, target);
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("commit patch file `{}` failed: {e}", target.display()));
+            }
+            let _ = fs::remove_file(&bak_path);
+            return Ok(());
+        }
+    }
+    fs::rename(&tmp_path, target).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("commit patch file `{}` failed: {e}", target.display())
+    })
+}
+
+fn refers_to_same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) {
+            return ma.dev() == mb.dev() && ma.ino() == mb.ino();
+        }
+    }
+    if let (Ok(ca), Ok(cb)) = (a.canonicalize(), b.canonicalize()) {
+        return ca == cb;
+    }
+    false
+}
+
+fn commit_patch_actions(workspace_root: &std::path::Path, actions: Vec<FileAction>) -> Result<(), String> {
     enum RollbackOp {
         RestoreFile { path: PathBuf, original: Vec<u8> },
         RemoveCreated { path: PathBuf },
     }
     let mut rollback_log: Vec<RollbackOp> = Vec::new();
-
     let commit_result: Result<(), String> = (|| {
         for action in actions {
             match action {
-                FileAction::Modify {
-                    old_path,
-                    path,
-                    new_content,
-                    ..
-                } => {
+                FileAction::Modify { old_path, path, new_content, .. } => {
                     let target = workspace_root.join(&path);
                     if target.exists() {
                         let orig = fs::read(&target).map_err(|e| e.to_string())?;
-                        rollback_log.push(RollbackOp::RestoreFile {
-                            path: target.clone(),
-                            original: orig,
-                        });
+                        rollback_log.push(RollbackOp::RestoreFile { path: target.clone(), original: orig });
                     } else {
-                        rollback_log.push(RollbackOp::RemoveCreated {
-                            path: target.clone(),
-                        });
+                        rollback_log.push(RollbackOp::RemoveCreated { path: target.clone() });
                     }
                     atomic_write_file(&target, new_content.as_bytes())?;
                     if let Some(old_rel) = old_path {
                         let old_target = workspace_root.join(&old_rel);
                         if old_target.exists() && !refers_to_same_file(&old_target, &target) {
                             let orig_old = fs::read(&old_target).map_err(|e| e.to_string())?;
-                            rollback_log.push(RollbackOp::RestoreFile {
-                                path: old_target.clone(),
-                                original: orig_old,
-                            });
+                            rollback_log.push(RollbackOp::RestoreFile { path: old_target.clone(), original: orig_old });
                             fs::remove_file(&old_target).map_err(|e| e.to_string())?;
                         }
                     }
@@ -494,14 +491,9 @@ pub fn apply_patch_in_workspace(
                     let target = workspace_root.join(&path);
                     if target.exists() {
                         let orig = fs::read(&target).map_err(|e| e.to_string())?;
-                        rollback_log.push(RollbackOp::RestoreFile {
-                            path: target.clone(),
-                            original: orig,
-                        });
+                        rollback_log.push(RollbackOp::RestoreFile { path: target.clone(), original: orig });
                     } else {
-                        rollback_log.push(RollbackOp::RemoveCreated {
-                            path: target.clone(),
-                        });
+                        rollback_log.push(RollbackOp::RemoveCreated { path: target.clone() });
                     }
                     atomic_write_file(&target, new_content.as_bytes())?;
                 }
@@ -509,10 +501,7 @@ pub fn apply_patch_in_workspace(
                     let target = workspace_root.join(&path);
                     if target.exists() {
                         let orig = fs::read(&target).map_err(|e| e.to_string())?;
-                        rollback_log.push(RollbackOp::RestoreFile {
-                            path: target.clone(),
-                            original: orig,
-                        });
+                        rollback_log.push(RollbackOp::RestoreFile { path: target.clone(), original: orig });
                         fs::remove_file(&target).map_err(|e| e.to_string())?;
                     }
                 }
@@ -520,27 +509,16 @@ pub fn apply_patch_in_workspace(
         }
         Ok(())
     })();
-
     if let Err(err) = commit_result {
         for op in rollback_log.into_iter().rev() {
             match op {
-                RollbackOp::RestoreFile { path, original } => {
-                    let _ = atomic_write_file(&path, &original);
-                }
-                RollbackOp::RemoveCreated { path } => {
-                    let _ = fs::remove_file(&path);
-                }
+                RollbackOp::RestoreFile { path, original } => { let _ = atomic_write_file(&path, &original); }
+                RollbackOp::RemoveCreated { path } => { let _ = fs::remove_file(&path); }
             }
         }
         return Err(err);
     }
-
-    Ok(ApplyPatchResult {
-        success: true,
-        files_modified,
-        files_created,
-        files_deleted,
-    })
+    Ok(())
 }
 
 #[cfg(test)]
