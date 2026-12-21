@@ -14,6 +14,7 @@ mod dispatcher_matrix;
 mod graph_run_lock_concurrency_red;
 mod graph_run_submission_plan_deadlock;
 mod harness_optimizations_test;
+mod hooks_audit_fix_test;
 mod hotloader_and_mcp_contract;
 mod job_session_scope_test;
 mod mcp_channel_closure;

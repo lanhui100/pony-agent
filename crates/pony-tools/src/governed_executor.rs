@@ -572,7 +572,6 @@ impl GovernedPolicyEvaluator {
                         matched_rule_allow = Some(rule.reason.clone());
                     }
                 }
-                break;
             }
         }
         Ok((matched_rule_ask, matched_rule_allow))
@@ -732,14 +731,6 @@ impl GovernedPolicyEvaluator {
         allow_global_skill_symlink_escape: bool,
         json_arguments: &Value,
     ) -> Option<PermissionDecision> {
-        let auth_store = self.authorize_store.as_ref()?;
-        let external_read = if effective_profile.allows_external_read()
-            || auth_store.has_session_external_read(session_id)
-        {
-            crate::path_permission::ExternalRead::Allow
-        } else {
-            crate::path_permission::ExternalRead::Deny
-        };
         let prim = descriptor.identity.primitive_name.as_str();
         let model = descriptor.identity.model_name.as_str();
         let is_file_read_tool = prim == "workspace_read_file"
@@ -750,7 +741,27 @@ impl GovernedPolicyEvaluator {
             || model == "Read"
             || model == "ReadDocument"
             || model == "ViewImage";
-        if !is_file_read_tool || external_read.is_allowed() {
+        if !is_file_read_tool {
+            return None;
+        }
+        // C17: a missing authorize store must fail closed for out-of-workspace reads instead of
+        // skipping the path gate. Classify against an empty store (no persisted grants, no
+        // session grants) so only workspace/tmp reads pass.
+        let empty_store;
+        let auth_store = if let Some(store) = self.authorize_store.as_deref() {
+            store
+        } else {
+            empty_store = crate::path_permission::AuthorizeStore::new();
+            &empty_store
+        };
+        let external_read = if effective_profile.allows_external_read()
+            || auth_store.has_session_external_read(session_id)
+        {
+            crate::path_permission::ExternalRead::Allow
+        } else {
+            crate::path_permission::ExternalRead::Deny
+        };
+        if external_read.is_allowed() {
             return None;
         }
         let raw_path = json_arguments

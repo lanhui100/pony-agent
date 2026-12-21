@@ -357,6 +357,15 @@ impl AgentRuntime {
         self.parent_traceparent = parent_traceparent;
     }
 
+    /// P1-7：把默认 hooks 的 cwd 基准与默认配置路径绑定到会话 workspace_root
+    /// （不再依赖进程 cwd / 运行期 `PONY_WORKSPACE_ROOT` 漂移）。
+    pub(crate) fn rebind_default_hooks_workspace_root(&mut self, workspace_root: &Path) {
+        let (hook_registry, hook_executor) = crate::agent::hook_commands::
+            build_default_hooks_with_workspace_root(Some(workspace_root));
+        self.hook_registry = hook_registry;
+        self.hook_executor = hook_executor;
+    }
+
     pub fn allowed_write_scopes(&self) -> Option<&[String]> {
         self.allowed_write_scopes.as_deref()
     }

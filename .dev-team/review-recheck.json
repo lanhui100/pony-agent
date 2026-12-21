@@ -1,0 +1,67 @@
+{
+  "schema_version": 2,
+  "gate": "l3-recheck",
+  "verdict": "PASS",
+  "reviewed_commit": "7c8e01aa",
+  "reviewed_state": "fix/tools-hooks-audit working tree (uncommitted git diff on top of 7c8e01aa), read-only recheck of the 3 BLOCKING findings from review-concurrency.json + review-security.json plus 2 ADVISORY spot checks",
+  "reviewer": {
+    "kind": "subagent",
+    "session_id": "pa_01a29398-bd8e-7d30-b59b-bfb9832c1e09",
+    "fresh_context": true,
+    "lens": "L3 recheck: closing verification of child_dispatch suspended gate, patch dangling-symlink escape, terminal explicit-env sensitive filter; advisory spot-check of hook_commands drain budget and app_settings load-time regex validation"
+  },
+  "executed_by": "pa_01a29398-bd8e-7d30-b59b-bfb9832c1e09",
+  "attestation": {
+    "self_signed": false,
+    "note": "Read-only recheck; no source files modified. Only .dev-team/review-recheck.json written."
+  },
+  "audited_scopes": [
+    "crates/pony-tools/src",
+    "crates/pony-tools/src/child_dispatch.rs",
+    "crates/pony-tools/src/patch.rs",
+    "crates/pony-tools/src/terminal.rs",
+    "crates/pony-tools/src/process/env_sanitize.rs",
+    "crates/pony-tools/src/hook_commands.rs",
+    "crates/pony-tools/src/app_settings.rs",
+    "crates/pony-tools/tests/dispatch_governance_audit_fix_test.rs",
+    "crates/pony-tools/tests/process_patch_plugin_audit_fix_test.rs"
+  ],
+  "verification": {
+    "command": "bash scripts/cargo-lane.sh test -p pony-tools --test dispatch_governance_audit_fix_test --test process_patch_plugin_audit_fix_test",
+    "exit_code": 0,
+    "summary": "dispatch_governance_audit_fix_test 6 passed (c13/c14/c15/c16/c17/c18); process_patch_plugin_audit_fix_test 7 passed (c19-c25，含 c21/c23/c24)"
+  },
+  "checklist": {
+    "1_child_dispatch_suspended": "CLOSED. dispatch_many 入口 175-177 复检 self.context.suspended（先于 slots/preflight），命中时走 finish_batch_without_start(requests, not_started_outcome)（390-410：逐项 emit_child_record + 填满等长 Vec<ChildDispatchResult>，没有 slots/expect 路径）。Pass 1 之后、Pass 2 之前 274-288 再复检 suspended，把已进入 launch 的 Allow 兄弟 drain 成 not_started，逐项 emit_child_record 并写回 slots[index]。全部退出路径都填满 slots（循环或 join 外层赋值），expect(\"every dispatch_many slot is filled\") 不可能 panic。C13 验收测试通过。",
+    "2_patch_dangling_symlink": "CLOSED. resolve_contained_target（138-180）对 rel 每一级 Normal 组件做 symlink_metadata：is_symlink() 即返回 Err（160-162）；悬空链接 link -> /outside/pwned.txt 的 lstat 成功且是 symlink，因此被拒。新建（212）、删除（232-236）、修改 old_rel/new_rel（244-245）均走同一函数，绝对路径/.. /非 Normal 组件首先拒绝。关于 Err(_) => break（164）：在 ws/a 为普通目录、ws/a/b 为悬空链接场景中，探测 a 时 lstat Ok(dir) 不会 break，继续探测 b 得 Ok(symlink) 并拒绝 —— 不会漏检。理论残余：非 NotFound 错误（EACCES/EIO）被当成『不存在』break，属错误分类 fail-open，但同进程随后 canonicalize 祖先与写入也会被同一权限拒绝，不构成逃逸；建议收窄为 Err(e) if e.kind()==NotFound => break, 其余 return Err（ADVISORY）。",
+    "3_terminal_explicit_env": "CLOSED. terminal.rs 464-470 叠加 args.env 时先按 crate::process::is_sensitive_env_key(k) 过滤（continue），480 行仍对宿主 env 调 apply_sensitive_env_sanitization。复现反例（宿主无 PONY_TEST_CUSTOM_API_KEY、args.env 显式传该键）已被 '_API_KEY' 子串覆盖而剥离。env_sanitize.rs 清单覆盖情况：SSH_AUTH_SOCK 命中 EXACT_SENSITIVE_KEYS（65）；LD_PRELOAD 未覆盖（既不在 EXACT 也不匹配 SUBSTRINGS）；PONY_* 仅含敏感子串者覆盖（如 PONY_API_KEY、PONY_X_TOKEN/PONY_X_SECRET），PONY_HOOKS_ENABLE/PONY_HOOKS_FILE/PONY_WORKSPACE_ROOT/PONY_PLUGIN_NAME/PONY_SIDECAR_PORT/PONY_AGENT_DATA_DIR 等内部配置变量未覆盖；另有 LD_LIBRARY_PATH/DYLD_INSERT_LIBRARIES/NODE_OPTIONS/BASH_ENV/ENV/PYTHONSTARTUP 未覆盖。回归测试 c21 只测宿主 env（env: None），未覆盖显式 args.env 反例（ADVISORY）。",
+    "advisory_hook_commands_drain": "CLOSED. hook_commands.rs 555-557 给正常退出后的读线程独立宽限 reader_deadline = Instant::now() + KILLED_READER_DRAIN_BUDGET，不再复用等待循环的绝对 deadline；超预算后 558-573 补杀进程组并返回有界错误。",
+    "advisory_app_settings_regex": "CLOSED. app_settings.rs 288-297 load_view 改为委托 try_load_view（299-304）并调用 validate_tool_rules（367-374）；save_view 复用同一校验。注：任一非法规则会导致 load_view 整体回落 AppSettings::default()（仅 stderr 留痕），属可接受但较激进的降级，非阻塞。"
+  },
+  "findings": [
+    {
+      "file": "crates/pony-tools/src/patch.rs",
+      "line": 164,
+      "rule": "SECURITY",
+      "counterexample_cmd": "grep -n 'Err(_) => break' crates/pony-tools/src/patch.rs",
+      "severity": "ADVISORY",
+      "note": "resolve_contained_target 的组件探测把任何 symlink_metadata Err 都当『该级不存在』break（含 EACCES/EIO/ENAMETOOLONG）。悬空符号链接本身 lstat 成功，因此已修复目标场景不受影响；但错误分类是 fail-open。建议改为 Err(e) if e.kind() == NotFound => break, Err(_) => return Err(...)，并保持现有消融测试（c23/c24）全绿。"
+    },
+    {
+      "file": "crates/pony-tools/src/process/env_sanitize.rs",
+      "line": 72,
+      "rule": "SECURITY",
+      "counterexample_cmd": "grep -n 'EXACT_SENSITIVE_KEYS\\|SENSITIVE_KEY_SUBSTRINGS' crates/pony-tools/src/process/env_sanitize.rs",
+      "severity": "ADVISORY",
+      "note": "敏感键清单未覆盖 LD_PRELOAD / LD_LIBRARY_PATH / DYLD_INSERT_LIBRARIES / NODE_OPTIONS / BASH_ENV / ENV / PYTHONSTARTUP 等加载器与解释器注入向量，也未覆盖 PONY_HOOKS_ENABLE / PONY_HOOKS_FILE / PONY_WORKSPACE_ROOT / PONY_PLUGIN_NAME / PONY_SIDECAR_PORT 等 PONY_* 内部变量。SSH_AUTH_SOCK 已由 EXACT_SENSITIVE_KEYS:65 覆盖；PONY_* 仅含 _API_KEY/_TOKEN/_SECRET 等子串者覆盖。terminal_open 仍为继承宿主 env + 黑名单剥离模式而非白名单 env_clear；显式 args.env 与宿主 env 均受同一 is_sensitive_env_key 过滤，但上述键会透传。属纵深防御缺口（terminal 本身已允许执行任意命令，无提权），建议补入注入向量或在 terminal 侧改走 apply_child_env 白名单。"
+    },
+    {
+      "file": "crates/pony-tools/tests/process_patch_plugin_audit_fix_test.rs",
+      "line": 305,
+      "rule": "CONTRACT_BREAK",
+      "counterexample_cmd": "grep -n 'env: None' crates/pony-tools/tests/process_patch_plugin_audit_fix_test.rs",
+      "severity": "ADVISORY",
+      "note": "C21 验收测试只断言宿主环境变量被清洗（env: None，行 305），未覆盖上一轮 BLOCKING 的真实反例：宿主不存在该键、args.env 显式传入 *_API_KEY。实现已修复（terminal.rs:467），但缺一条『显式 args.env 敏感键被剥离』回归断言，后续重构回退时无机器门禁。"
+    }
+  ]
+}

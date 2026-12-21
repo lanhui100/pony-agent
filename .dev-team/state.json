@@ -1,15 +1,15 @@
 {
-  "wave": "single-binary-pony",
-  "status": "in_progress",
+  "wave": "tools-hooks-audit-fix",
+  "status": "completed",
   "task_tier": "C",
-  "tier_basis": "跨 crate + 跨发布/安装/更新面的系统级重构（crates/pony-tui + crates/pony-cli + scripts/ + .github/workflows + tests）；命中 blast-keywords（http/io/fs/exec 既有面与 updater rename）；外部网络/IO（updater/serve）→ 按 C 级执行；子任务 P1 仅入口重组不新增 IO，NFR 适用性见 contract-matrix §4",
-  "baseline_commit": "7725575d",
-  "branch": "refactor/single-binary-pony",
+  "tier_basis": "跨 crate（pony-tools + pony-agent-core）+ 安全敏感（路径/环境边界、权限归约、进程终止）+ 命中 blast-keywords（lock/thread/Command::new/fs/unsafe）+ union diff 1138 行 > 100",
+  "baseline_commit": "775bf918",
+  "branch": "fix/tools-hooks-audit",
   "worktree": "主工作区（单会话串行；git worktree list 单条）",
-  "backlog_batch": "20261217T081516Z-cli-distribution-d146",
+  "backlog_batch": "20261220T154214Z-core-16ea",
   "blueprint": "docs/architecture/system-design.md",
-  "adr": ".agents/notes/implemented/architecture/2026-12-17-single-binary-pony-entry-and-staged-retirement.md",
-  "contract_matrix": ".dev-team/contract-matrix-single-binary-pony.md",
+  "adr": ".agents/notes/implemented/bug-fix/2026-12-20-tools-hooks-audit-remediation.md",
+  "contract_matrix": ".dev-team/contract-matrix-tools-hooks-fix.md",
   "regression_baseline": {
     "cmd": "node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-cli -p pony-tui --no-fail-fast",
     "artifact": ".dev-team/regression-baseline-single-binary-pony.json",
@@ -18,7 +18,7 @@
   },
   "observability": {
     "applicable": true,
-    "reason": "触及 CLI 启动入口（对外接口面）与既有 CLI/TUI 可观测性 bootstrap 顺序；不新增对外接口/网络 IO 形态，沿用 docs/observability.yaml 既有归属，收口跑 audit-diff.sh + check-declaration.sh"
+    "reason": "触及 hook 执行器（对外命令边界）与 runtime hook 分发；无新增可观测性收口点，沿用现有 hook audit diagnostic line；audit-diff/check-declaration 待 Phase4 跑"
   },
   "waves": {
     "wave-p1": {
@@ -306,6 +306,53 @@
         "crates/pony-tools/src/plugin_host/loader.rs",
         ".agents/notes/implemented/bug-fix/2026-12-18-plugin-sidecar-terminate-kill-minus-one.md"
       ]
+    },
+    "wave-1-hooks-audit": {
+      "members": [
+        "B1797781355791",
+        "B1797781380505",
+        "B1797781380578",
+        "B1797781380650",
+        "B1797781388825",
+        "B1797781388894",
+        "B1797781388964"
+      ],
+      "status": "completed",
+      "red_commit": "1222c852",
+      "red_tag": "wave-1-hooks-audit-red",
+      "contract_matrix": ".dev-team/contract-matrix-tools-hooks-fix.md",
+      "write_scopes": [
+        "crates/pony-agent-core/src/agent/runtime/{ingress_mediation.rs,turn_runner.rs,turn_stream.rs,tool_exec.rs,mod.rs,builder.rs}",
+        "crates/pony-tools/src/{hook_commands.rs,child_dispatch.rs,dispatcher.rs,governed_executor.rs,app_settings.rs,jobs.rs,terminal.rs,patch.rs,plugin_host/loader.rs}",
+        "docs/contracts/hooks.v1.schema.json"
+      ],
+      "red_gate": {
+        "tests": [
+          "crates/pony-tools/tests/hooks_audit_fix_test.rs",
+          "crates/pony-tools/tests/dispatch_governance_audit_fix_test.rs",
+          "crates/pony-tools/tests/process_patch_plugin_audit_fix_test.rs",
+          "crates/pony-agent-core/tests/tools_stop_suite/hooks_audit_fix_test.rs"
+        ],
+        "red_evidence": "pony-tools hooks 0/5, dispatch 1/6, proc 2/5; core hooks 0/5 (21 failed; 3 pass = Windows-only platform-skip)"
+      },
+      "green_gate": {
+        "acceptance": "7/7 + 6/6 + 7/7 + 5/5 (25/25)",
+        "regression": "pony-tools --lib 560; tools_stop_suite 427; runtime_suite 401; pony-agent-core --lib 685",
+        "gates": "size:check 0 new violation; placeholder:check PASS; rust:lint 0 new (2908/2945); contract:check PASS"
+      },
+      "blast_radius": {
+        "union_diff_lines": 1138,
+        "triggered": true,
+        "reviews": "L3-A (concurrency) FAIL -> 1 BLOCKING closed; L3-B (security) FAIL -> 2 BLOCKING closed; L3 recheck PASS"
+      },
+      "green_commit": "7c8e01aa",
+      "l3_commit": "d27cbcb1",
+      "green_tag": "wave-1-hooks-audit-green",
+      "l3_reviews": {
+        "concurrency": ".dev-team/review-concurrency.json",
+        "security": ".dev-team/review-security.json",
+        "recheck": ".dev-team/review-recheck.json"
+      }
     }
   },
   "plan_review": {
@@ -375,5 +422,6 @@
     "head": "601219acb22a5dcc00a61f84826272b78faa71fb",
     "tier": "C",
     "result": "[OK] 已成功加入复盘队列 (pending)"
-  }
+  },
+  "meta_retrospective": ".dev-team/meta-retrospective.md"
 }

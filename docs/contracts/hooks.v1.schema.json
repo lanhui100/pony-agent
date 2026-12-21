@@ -3,7 +3,7 @@
   "$id": "https://pony-agent.local/contracts/hooks.v1.schema.json",
   "version": "agent-hooks-v1",
   "title": "Pony Agent Hooks Configuration v1",
-  "description": "ADR 0067 决策 5 的 hooks 配置契约（载体 <workspace>/.pony/hooks.json，可用 PONY_HOOKS_FILE 覆盖；默认关闭，仅 PONY_HOOKS_ENABLE=1 时加载）。两种形态二选一：legacy shell 形态 {command}（Unix sh -c / Windows cmd /C，记 hook_deprecated_shell 审计）与 argv 形态 {argv,cwd}。两形态都受 env 白名单、cwd 限定与进程组回收约束。hookPoints 取值为 hooks.rs TurnHookPoint 的 snake_case 序列化名；缺省 = [tool_call_start, tool_call_end]。",
+  "description": "ADR 0067 决策 5 的 hooks 配置契约（载体 <workspace>/.pony/hooks.json，可用 PONY_HOOKS_FILE 覆盖；默认关闭，仅 PONY_HOOKS_ENABLE=1 时加载）。两种形态二选一：legacy shell 形态 {command}（Unix sh -c / Windows cmd /C，记 hook_deprecated_shell 审计）与 argv 形态 {argv,cwd}。两形态都受 env 白名单、cwd 限定与进程组回收约束。hookPoints 取值为 hooks.rs TurnHookPoint 的 snake_case 序列化名；缺省 = [tool_call_start, tool_call_end]。运行时解析器刻意不启用 deny_unknown_fields：未知字段在加载时被忽略（additionalProperties:false 仅作静态契约/编辑器校验口径）。",
   "type": "object",
   "additionalProperties": false,
   "required": ["hooks"],
@@ -31,11 +31,15 @@
           "items": { "type": "string", "minLength": 1 },
           "description": "argv 形态：不经 shell 拼接，argv[0] 为可执行体。"
         },
+        "class": {
+          "enum": ["guard", "observe"],
+          "description": "hook 类别；缺省 guard。guard 产生 allow/deny，observe 产生 observe（不阻断）。命令钩子仅支持 guard/observe；transform/side_effect 在加载期显式拒绝。"
+        },
         "timeoutMs": {
           "type": "integer",
-          "minimum": 1,
+          "minimum": 0,
           "maximum": 5000,
-          "description": "单次 hook 超时；缺省 5000ms（DEFAULT_HOOK_TIMEOUT_MS，hook_commands.rs:35）。本地子进程预算，不属于 NFR external_call_timeout_ms 的请求级外部往返预算；该例外已登记于 .dev-team/nfr-baseline.json 的 external_call_timeout_exceptions（2026-11-05 裁决 C），网络类出网仍以 3000ms 为上限。"
+          "description": "单次 hook 超时；0 或未声明 = 5000ms（DEFAULT_HOOK_TIMEOUT_MS，hook_commands.rs:35），超过 5000 按 5000 单调收敛。本地子进程预算，不属于 NFR external_call_timeout_ms 的请求级外部往返预算；该例外已登记于 .dev-team/nfr-baseline.json 的 external_call_timeout_exceptions（2026-11-05 裁决 C），网络类出网仍以 3000ms 为上限。"
         },
         "cwd": {
           "type": "string",

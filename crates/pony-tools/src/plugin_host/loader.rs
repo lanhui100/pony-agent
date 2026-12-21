@@ -5,7 +5,8 @@
 //!    未通过校验的插件 fail-closed 跳过并记录在 [`PluginLoadReport::skipped`]，绝不 spawn。
 //! 2. 工具插件经 `PluginSupervisor::spawn` → `initialize()` → `PluginHostProvider` →
 //!    `GovernedDispatcher::register_tool_provider` 接入唯一治理管线（ADR 0065）。
-//! 3. Sidecar 服务由 [`PluginSidecarManager`] 统一托管：`env_clear()` + `ENV_ALLOWLIST` + 独立进程组，
+//! 3. Sidecar 服务由 [`PluginSidecarManager`] 统一托管：统一环境入口 `apply_child_env`
+//!    （白名单 + 代理 userinfo 剥离）+ 独立进程组，
 //!    宿主 `Drop` 或显式 `stop_all()` 时同步终止并回收，不留孤儿进程。
 
 use std::collections::BTreeMap;
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dispatcher::GovernedDispatcher;
 use crate::plugin_host::bundle::{InstalledPluginRecord, PluginRegistry};
-use crate::plugin_host::capability::ENV_ALLOWLIST;
+use crate::plugin_host::capability::apply_child_env;
 use crate::plugin_host::manifest::PluginManifest;
 use crate::plugin_host::{PluginHostConfig, PluginHostProvider, PluginSupervisor};
 
@@ -119,14 +120,9 @@ impl PluginSidecarManager {
             .current_dir(&canonical_root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .env_clear();
-
-        for key in ENV_ALLOWLIST {
-            if let Ok(val) = std::env::var(key) {
-                cmd.env(key, val);
-            }
-        }
+            .stderr(Stdio::null());
+        // 统一环境入口（F8a）：env_clear + 白名单透传 + 代理 userinfo 剥离。
+        apply_child_env(&mut cmd, &[]);
         cmd.env("PONY_PLUGIN_NAME", &record.name);
         if let Some(port) = spec.port {
             cmd.env("PONY_SIDECAR_PORT", port.to_string());

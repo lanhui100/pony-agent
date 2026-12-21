@@ -378,6 +378,58 @@ fn resolve_cwd_anchor(workspace_root: Option<&Path>) -> Result<(PathBuf, PathBuf
     Ok((current_dir, canonical_workspace))
 }
 
+/// C22：spawn 前占用的并发名额（统一锁序：registry → reserved）。
+static RESERVED_TERMINAL_SLOTS: OnceLock<Mutex<usize>> = OnceLock::new();
+
+fn reserved_terminal_slots() -> &'static Mutex<usize> {
+    RESERVED_TERMINAL_SLOTS.get_or_init(|| Mutex::new(0))
+}
+
+/// C22：先占位再 spawn。名额检查与占位在同一临界区完成，杜绝并发超卖与
+/// 「已 spawn 后才发现超限」的子进程泄漏；未 commit 即 Drop 时归还名额。
+struct ReservedTerminalSlot {
+    committed: bool,
+}
+
+impl ReservedTerminalSlot {
+    fn acquire() -> Result<Self, String> {
+        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active_count = cleanup_dead_sessions(&mut reg);
+        let mut reserved = reserved_terminal_slots()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let occupied = active_count.saturating_add(*reserved);
+        if occupied >= MAX_ACTIVE_TERMINALS {
+            return Err(format!(
+                "Maximum active terminal limit reached ({occupied}/{MAX_ACTIVE_TERMINALS})"
+            ));
+        }
+        *reserved += 1;
+        Ok(Self { committed: false })
+    }
+
+    fn commit(mut self, terminal_id: String, session: Arc<TerminalSession>) {
+        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        reg.insert(terminal_id, session);
+        let mut reserved = reserved_terminal_slots()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *reserved = (*reserved).saturating_sub(1);
+        self.committed = true;
+    }
+}
+
+impl Drop for ReservedTerminalSlot {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut reserved = reserved_terminal_slots()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *reserved = (*reserved).saturating_sub(1);
+        }
+    }
+}
+
 pub fn terminal_open(args: TerminalOpenArgs) -> Result<TerminalOpenResult, String> {
     terminal_open_with_workspace_root(args, None)
 }
@@ -390,16 +442,8 @@ pub fn terminal_open_with_workspace_root(
 ) -> Result<TerminalOpenResult, String> {
     let cwd = validate_and_resolve_cwd_with_root(args.cwd.as_deref(), workspace_root)?;
 
-    {
-        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let active_count = cleanup_dead_sessions(&mut reg);
-        if active_count >= MAX_ACTIVE_TERMINALS {
-            return Err(format!(
-                "Maximum active terminal limit reached ({}/{})",
-                active_count, MAX_ACTIVE_TERMINALS
-            ));
-        }
-    }
+    // C22：先占位再 spawn（名额检查与占位同一临界区），失败路径由 Drop 归还名额。
+    let slot = ReservedTerminalSlot::acquire()?;
 
     let default_cmd = if cfg!(windows) { "powershell.exe" } else { "sh" };
     let cmd_str = args.command.as_deref().unwrap_or(default_cmd);
@@ -419,6 +463,10 @@ pub fn terminal_open_with_workspace_root(
 
     if let Some(env_map) = &args.env {
         for (k, v) in env_map {
+            // C21：显式 env 也按同一敏感键口径过滤（宿主不存在该键时 sanitize 遍历覆盖不到）。
+            if crate::process::is_sensitive_env_key(k) {
+                continue;
+            }
             command.env(k, v);
         }
     }
@@ -428,6 +476,8 @@ pub fn terminal_open_with_workspace_root(
     command.env("COLUMNS", cols.to_string());
     command.env("LINES", rows.to_string());
     command.env("TERM", "xterm-256color");
+    // C21：spawn 前清洗宿主敏感环境变量（provider key / *_API_KEY / SSH_AUTH_SOCK 等）。
+    crate::process::apply_sensitive_env_sanitization(&mut command);
 
     #[cfg(unix)]
     unsafe {
@@ -537,17 +587,7 @@ pub fn terminal_open_with_workspace_root(
         job,
     });
 
-    {
-        let mut reg = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        cleanup_dead_sessions(&mut reg);
-        if reg.len() >= MAX_ACTIVE_TERMINALS {
-            return Err(format!(
-                "Maximum active terminal limit reached ({}/{})",
-                reg.len(), MAX_ACTIVE_TERMINALS
-            ));
-        }
-        reg.insert(terminal_id.clone(), session);
-    }
+    slot.commit(terminal_id.clone(), session);
 
     Ok(TerminalOpenResult { terminal_id, pid })
 }

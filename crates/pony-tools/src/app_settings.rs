@@ -45,6 +45,28 @@ impl ToolRuleMatcher {
             }
         }
     }
+
+    /// C18: reject invalid or over-long regex patterns at load/construction time so a broken
+    /// `Deny`/`Ask` rule is surfaced as an error instead of silently never matching.
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Regex(pattern) => {
+                if pattern.trim().is_empty() {
+                    return Err("invalid tool rule regex: pattern is empty".to_string());
+                }
+                if pattern.len() > 256 {
+                    return Err(format!(
+                        "invalid tool rule regex: pattern length {} exceeds 256",
+                        pattern.len()
+                    ));
+                }
+                regex::Regex::new(pattern)
+                    .map(|_| ())
+                    .map_err(|error| format!("invalid tool rule regex `{pattern}`: {error}"))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -264,10 +286,26 @@ impl AppSettingsStore {
     }
 
     pub fn load_view(&self) -> AppSettings {
-        self.load_storage().into()
+        match self.try_load_view() {
+            Ok(view) => view,
+            Err(error) => {
+                eprintln!("[pony-agent] app settings load rejected: {error}");
+                AppSettings::default()
+            }
+        }
+    }
+
+    /// C18: fallible load path that validates persisted `ToolRule` regexes before returning them.
+    pub fn try_load_view(&self) -> Result<AppSettings, String> {
+        let storage = self.load_storage();
+        validate_tool_rules(&storage.tool_rules)?;
+        Ok(storage.into())
     }
 
     pub fn save_view(&self, mut view: AppSettings) -> Result<AppSettings, String> {
+        // C18: reject invalid/over-long tool rule regexes instead of persisting a rule that can
+        // never match (a silent Deny bypass).
+        validate_tool_rules(&view.tool_rules)?;
         // B125：并发上限在落盘前规范化（单一真源 = `subagent_runtime`），读回即生效值。
         // 越界值不拒绝整包保存：clamp 到 `1..=硬顶`，避免「输入 0/99 导致所有设置存不进去」。
         view.subagent_max_concurrent =
@@ -323,6 +361,16 @@ impl AppSettingsStore {
 
         Ok(())
     }
+}
+
+/// C18: shared validation for persisted/incoming `ToolRule` regexes.
+fn validate_tool_rules(rules: &[ToolRule]) -> Result<(), String> {
+    for (index, rule) in rules.iter().enumerate() {
+        rule.matcher
+            .validate()
+            .map_err(|message| format!("tool_rules[{index}]: {message}"))?;
+    }
+    Ok(())
 }
 
 /// 把文件权限收紧到仅属主可读写（unix 0600）；非 unix 或失败时静默降级。

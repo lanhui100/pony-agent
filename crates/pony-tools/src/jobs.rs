@@ -342,9 +342,9 @@ struct JobSession {
     /// 返回被 drop，用户 Stop 就再也停不下这条命令；watcher 线程改由此字段判定取消。
     cancel: Option<Arc<CancellationToken>>,
     kind: JobKind,
+    /// C19：Owned 作业的 Job Object 句柄（kill/timeout 时 `TerminateJobObject` + drop 走 kill-on-close）。
     #[cfg(windows)]
-    #[allow(dead_code)]
-    job: Option<std::os::windows::io::OwnedHandle>,
+    job: Mutex<Option<std::os::windows::io::OwnedHandle>>,
 }
 
 impl JobSession {
@@ -686,15 +686,35 @@ impl JobSession {
 
         #[cfg(unix)]
         {
+            // ADR 2026-12-18：pid/pgid ≤ 1 时 killpg/kill 会误伤 init 或整个调用方进程组。
             let pgid = self.pid as i32;
             unsafe {
-                let _ = libc::killpg(pgid, libc::SIGKILL);
-                let _ = libc::kill(self.pid as i32, libc::SIGKILL);
+                if pgid > 1 {
+                    let _ = libc::killpg(pgid, libc::SIGKILL);
+                }
+                if pgid > 1 {
+                    let _ = libc::kill(pgid, libc::SIGKILL);
+                }
             }
         }
 
         #[cfg(windows)]
         {
+            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+            // C19：先整体终止 Job（含孙进程），再 drop 句柄走 kill-on-close 兜底。
+            let job_handle = self
+                .job
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(job_handle) = job_handle {
+                // SAFETY: `job_handle` 是本会话持有的有效作业对象句柄（刚刚 take 出来、尚未 drop），
+                // `TerminateJobObject` 只对该句柄管理的进程生效；失败以返回值表示，不会产生 UB。
+                unsafe {
+                    let _ = TerminateJobObject(job_handle.as_raw_handle(), 1);
+                }
+                drop(job_handle);
+            }
             if let Some(child) = child_guard.as_mut() {
                 let _ = child.kill();
             }
@@ -908,6 +928,78 @@ fn resolve_cwd_anchor(workspace_root: Option<&Path>) -> Result<(PathBuf, PathBuf
     Ok((current_dir, canonical_workspace))
 }
 
+/// C19/C20：创建带 kill-on-close 的私有 Job Object；创建或配置失败一律 fail-closed。
+#[cfg(windows)]
+fn create_job_object() -> Result<std::os::windows::io::OwnedHandle, String> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    // SAFETY: 两个参数都是 `null`，Windows 会创建匿名（未命名）作业对象；失败时返回
+    // null 或 INVALID_HANDLE_VALUE，下面立即判空并返回 Err，不把无效句柄传给后续调用。
+    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "Failed to create job object: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `raw` 已在上一行确认为有效的非空、非 INVALID_HANDLE_VALUE 句柄，且本函数独占
+    // 其所有权（没有任何其它地方持有同一 raw），交给 `OwnedHandle` 后由它负责关闭。
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` 是 POD 结构体，全零位模式合法
+    // （对应「所有 LimitFlags 关闭、所有计数为 0」的默认作业配置）。
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: `handle` 是有效的作业对象句柄；`&info` 指向本地已初始化的结构体，长度按
+    // `size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()` 精确传入，与 InfoClass 匹配。
+    let configured = unsafe {
+        SetInformationJobObject(
+            handle.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if configured == 0 {
+        return Err(format!(
+            "Failed to configure job object: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(handle)
+}
+
+/// C20：Assign/resume 失败后的 fail-closed 清理：终止整个 Job，再 kill + reap 直系子进程。
+#[cfg(windows)]
+fn kill_and_reap_job_child(
+    job: std::os::windows::io::RawHandle,
+    child: &mut Child,
+) -> String {
+    use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+
+    let mut failures = Vec::new();
+    // SAFETY: `job` 是本模块 `create_job_object()` 返回并持有所有权的有效作业对象句柄，
+    // 调用期间调用方仍持有该句柄（未关闭）；退出码 1 由 Windows 写入被终止进程。
+    if unsafe { TerminateJobObject(job, 1) } == 0 {
+        failures.push(format!(
+            "TerminateJobObject failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if let Err(error) = child.kill() {
+        failures.push(format!("child kill failed: {error}"));
+    }
+    match child.wait() {
+        Ok(status) => failures.push(format!("reaped status={status}")),
+        Err(error) => failures.push(format!("child wait failed: {error}")),
+    }
+    failures.join("; ")
+}
+
 pub fn job_start(args: JobStartArgs) -> Result<JobStartResult, String> {
     job_start_with_workspace_root(args, None)
 }
@@ -972,9 +1064,16 @@ pub fn job_start_scoped_with_env(
         command.env(key, value);
     }
 
-    // Windows 弹窗修复：控制台子进程不得弹出可见控制台窗口（与 Run/ProcessManager 一致）。
+    // Windows：P2-1/C20 以 CREATE_SUSPENDED 创建子进程，使 Job 纳管严格先于子进程执行，
+    // 并同时带 CREATE_NO_WINDOW（无可见控制台窗口，与 Run/ProcessManager 一致）。
     #[cfg(windows)]
-    crate::process::hide_console_window(&mut command);
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(
+            windows_sys::Win32::System::Threading::CREATE_NO_WINDOW
+                | windows_sys::Win32::System::Threading::CREATE_SUSPENDED,
+        );
+    }
 
     #[cfg(unix)]
     unsafe {
@@ -986,43 +1085,38 @@ pub fn job_start_scoped_with_env(
     }
 
     #[cfg(windows)]
-    let job = {
-        use windows_sys::Win32::System::JobObjects::{
-            CreateJobObjectW, SetInformationJobObject,
-            JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        };
-        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-        use std::os::windows::io::FromRawHandle;
-
-        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if !raw.is_null() && raw != INVALID_HANDLE_VALUE {
-            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            unsafe {
-                SetInformationJobObject(
-                    raw,
-                    JobObjectExtendedLimitInformation,
-                    &info as *const _ as *const _,
-                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                );
-            }
-            Some(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(raw) })
-        } else {
-            None
-        }
-    };
+    let job = create_job_object()?;
 
     let mut child = command
         .spawn()
         .map_err(|e| format!("Failed to spawn `{}`: {e}", args.command))?;
     let pid = child.id();
 
+    // C20：检查 AssignProcessToJobObject 返回值；纳管或恢复失败一律 fail-closed
+    // （TerminateJobObject + kill + reap + 返回 Err），绝不静默继续。
     #[cfg(windows)]
-    if let Some(job_handle) = &job {
+    {
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-        unsafe {
-            AssignProcessToJobObject(job_handle.as_raw_handle(), child.as_raw_handle());
+        // SAFETY: `job` 与 `child` 两个句柄在本次调用期间都有效（`job` 由本函数持有、
+        // `child` 刚刚 spawn 且以 CREATE_SUSPENDED 启动尚未执行用户代码），因此纳管先于子进程运行；
+        // 返回值为 0 表示失败，下面按 fail-closed 清理。
+        let assign_ok = unsafe {
+            AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle())
+        };
+        if assign_ok == 0 {
+            let assign_error = std::io::Error::last_os_error();
+            let cleanup = kill_and_reap_job_child(job.as_raw_handle(), &mut child);
+            return Err(format!(
+                "Failed to assign `{}` to job object: {assign_error}; cleanup={cleanup}",
+                args.command
+            ));
+        }
+        if let Err(resume_error) = crate::process::resume_process(child.as_raw_handle()) {
+            let cleanup = kill_and_reap_job_child(job.as_raw_handle(), &mut child);
+            return Err(format!(
+                "Failed to resume suspended child for `{}`: {resume_error}; cleanup={cleanup}",
+                args.command
+            ));
         }
     }
 
@@ -1120,7 +1214,7 @@ pub fn job_start_scoped_with_env(
         cancel: None,
         kind: JobKind::Owned,
         #[cfg(windows)]
-        job,
+        job: Mutex::new(Some(job)),
     });
 
     registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(job_id.clone(), Arc::clone(&session));
@@ -1272,7 +1366,7 @@ fn register_promoted_spec(spec: PromotedJobSpec) -> String {
             handle: spec.handle,
         },
         #[cfg(windows)]
-        job: None,
+        job: Mutex::new(None),
     });
 
     registry()

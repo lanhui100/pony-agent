@@ -310,6 +310,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-agent-core --test acp_suite -E 'test(acp_capabilities_contract::)' --no-fail-fast
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # tools/hooks 审核修复验收（含 C19/C20 Windows 专属契约）：
+          node scripts/invoke-rust-target.mjs test nextest run --profile ci -p pony-tools --test process_patch_plugin_audit_fix_test --no-fail-fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # wave-p4 C-P4-9/10（ADR 2026-12-17-windows-cli-self-update-and-install-scripts）：
       # 真实 Windows 上编译并运行两段式替换/回滚/陈旧清理验收，再以本地 HTTP 夹具冒烟 install.ps1。

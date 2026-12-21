@@ -298,9 +298,13 @@ impl AgentRuntimeBuilder {
             self.telemetry_builder
                 .unwrap_or_else(|| Box::new(DefaultTurnTelemetryBuilder)),
         );
+        let hooks_workspace_root = self.workspace_root.clone();
         runtime.workspace_root = self
             .workspace_root
             .map(|path| path.display().to_string());
+        if let Some(root) = hooks_workspace_root.as_deref() {
+            runtime.rebind_default_hooks_workspace_root(root);
+        }
         // wave-65 C1：能力位透传（默认 `false` ⇒ 既有宿主行为逐字不变）。
         runtime.host_approval_resume = self.host_approval_resume;
         if let Some(cooldown_registry) = self.cooldown_registry {
