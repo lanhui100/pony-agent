@@ -122,9 +122,27 @@ fn write_hook_response(dir: &TempDir, name: &str, body: &str) -> PathBuf {
 
 fn output_file_command(path: &Path) -> String {
     if cfg!(windows) {
-        format!("type \"{}\"\r\n", path.display())
+        format!("type \"{}\"\r\n", shell_path_text(path))
     } else {
-        format!("cat '{}'\n", path.display())
+        format!("cat '{}'\n", shell_path_text(path))
+    }
+}
+
+/// 传给 `cmd.exe` / `sh` 的路径必须是**非 verbatim** 形态。
+///
+/// Windows 的 `std::fs::canonicalize` 产出 `\\?\C:\...`，cmd.exe 的重定向（`type nul > "\\?\…"`）
+/// 与 `if exist "\\?\…"` 对 verbatim 前缀并不可靠：文件不会被创建，脚本仍以 exit 0 正常结束，
+/// 于是「状态化钩子」的 marker 静默缺失（C4 在 windows-latest 上正是这样失败的）。
+/// 与 B230 / B1795482668208 同源，处置口径一致：去前缀后交给 shell。
+/// Unix 下为恒等变换。
+fn shell_path_text(path: &Path) -> String {
+    let raw = path.to_string_lossy().into_owned();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw
     }
 }
 
@@ -136,15 +154,15 @@ fn allow_once_then_deny_script(
 ) -> (String, String) {
     let unix_body = format!(
         "if [ -f '{marker}' ]; then cat '{deny}'; else : > '{marker}'; cat '{allow}'; fi\n",
-        marker = marker.display(),
-        allow = allow_file.display(),
-        deny = deny_file.display(),
+        marker = shell_path_text(marker),
+        allow = shell_path_text(allow_file),
+        deny = shell_path_text(deny_file),
     );
     let windows_body = format!(
         "@echo off\r\nif exist \"{marker}\" (\r\n  type \"{deny}\"\r\n) else (\r\n  type nul > \"{marker}\"\r\n  type \"{allow}\"\r\n)\r\n",
-        marker = marker.display(),
-        allow = allow_file.display(),
-        deny = deny_file.display(),
+        marker = shell_path_text(marker),
+        allow = shell_path_text(allow_file),
+        deny = shell_path_text(deny_file),
     );
     (unix_body, windows_body)
 }
