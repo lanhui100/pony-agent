@@ -1385,7 +1385,7 @@ impl ProviderManager {
             preview_json(&body, 1600)
         ));
         // 与 `send_openai_tool_followup_request` **同一** post 通道与解析尾巴。
-        let payload = self.post_openai_json(&endpoint, &body)?;
+        let payload = self.post_openai_json(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
         let message = first_openai_message(&payload)?;
         parse_openai_sync_response(request, &payload, message, "openai followup-sync-batch")
     }
@@ -1422,7 +1422,7 @@ impl ProviderManager {
             "request:responses followup-sync-batch body_preview={}",
             preview_json(&body, 1600)
         ));
-        let payload = self.post_openai_json(&endpoint, &body)?;
+        let payload = self.post_openai_json(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
         let parsed = parse_responses_output(&payload)?;
         if parsed.dropped_function_calls > 0 {
             provider_log(format!(
@@ -1503,7 +1503,7 @@ impl ProviderManager {
             preview_json(&body, 1600)
         ));
         // 与 `send_anthropic_tool_followup_request` **同一** post 通道与解析尾巴。
-        let payload = self.post_anthropic_json(&endpoint, &body)?;
+        let payload = self.post_anthropic_json(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
 
         let output_text = extract_anthropic_output_text(&payload).unwrap_or_default();
         let content = payload
@@ -1591,7 +1591,7 @@ impl ProviderManager {
             "request:openai followup-sync body_preview={}",
             preview_json(&body, 1600)
         ));
-        let payload = self.post_openai_json(&endpoint, &body)?;
+        let payload = self.post_openai_json(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
         let message = first_openai_message(&payload)?;
         parse_openai_sync_response(request, &payload, message, "openai followup-sync")
     }
@@ -1722,7 +1722,7 @@ impl ProviderManager {
                 .unwrap_or(0),
             preview_json(&body, 1600)
         ));
-        let payload = self.post_anthropic_json(&endpoint, &body)?;
+        let payload = self.post_anthropic_json(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
 
         let output_text = extract_anthropic_output_text(&payload).unwrap_or_default();
         let content = payload
@@ -1861,7 +1861,7 @@ impl ProviderManager {
             "request:responses decision body_preview={}",
             preview_json(&body, 1200)
         ));
-        let payload = self.post_openai_json(&endpoint, &body)?;
+        let payload = self.post_openai_json(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
         let parsed = parse_responses_output(&payload)?;
         if parsed.dropped_function_calls > 0 {
             provider_log(format!(
@@ -1911,7 +1911,7 @@ impl ProviderManager {
             preview_json(&body, 1200)
         ));
 
-        let response = self.post_openai_stream_response(&endpoint, &body)?;
+        let response = self.post_openai_stream_response(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
         let message = collect_responses_sse_message_from_response(
             response,
             Instant::now(),
@@ -1990,7 +1990,7 @@ impl ProviderManager {
             "request:responses followup-sync body_preview={}",
             preview_json(&body, 1600)
         ));
-        let payload = self.post_openai_json(&endpoint, &body)?;
+        let payload = self.post_openai_json(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
         let parsed = parse_responses_output(&payload)?;
         if parsed.dropped_function_calls > 0 {
             provider_log(format!(
@@ -2063,7 +2063,7 @@ impl ProviderManager {
         conversion_request.native_messages = messages;
         let body = build_responses_request_body(&conversion_request, tools, &self.config, true);
 
-        let response = self.post_openai_stream_response(&endpoint, &body)?;
+        let response = self.post_openai_stream_response(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
         let message = collect_responses_sse_message_from_response(
             response,
             Instant::now(),
@@ -2107,7 +2107,7 @@ impl ProviderManager {
     where
         F: FnMut(ProviderStreamChunk),
     {
-        let response = self.post_openai_stream_response(endpoint, body)?;
+        let response = self.post_openai_stream_response(endpoint, body, request.observation.prompt_cache_key.as_deref())?;
         let message =
             collect_openai_sse_message_from_response(
                 response,
@@ -2148,6 +2148,7 @@ impl ProviderManager {
         &self,
         endpoint: &str,
         body: &Value,
+        prompt_cache_key: Option<&str>,
     ) -> Result<reqwest::Response, String> {
         // PA-171 C3-P1：冷却期在发送前短路（0 次 HTTP）。
         self.ensure_not_cooling()?;
@@ -2165,8 +2166,12 @@ impl ProviderManager {
                 .as_deref()
                 .ok_or_else(|| "provider 缺少 API Key".to_string())?,
         );
-        // Wave-4 C3：outbound 级联注入 traceparent（无活跃 turn 时原样透传，零改动）。
-        let request = pony_observability::otel::with_current_traceparent(request);
+        // Wave-4 C3：outbound 级联注入 traceparent 与会话亲和路由头。
+        let request = wire_format::attach_prompt_cache_headers(
+            pony_observability::otel::with_current_traceparent(request),
+            &self.config,
+            prompt_cache_key,
+        );
         // B1795506800002：请求体字节闸门（0 HTTP Fail-Closed）。序列化一次并复用，
         // 与 `.json(body)` 逐字节等价；超限则在此返回，不发任何网络包。
         let request_body_bytes = serialize_request_body_with_size_gate(body)?;
@@ -2208,6 +2213,7 @@ impl ProviderManager {
         &self,
         endpoint: &str,
         body: &Value,
+        prompt_cache_key: Option<&str>,
     ) -> Result<reqwest::Response, String> {
         // PA-171 C3-P1：冷却期在发送前短路（0 次 HTTP）。
         self.ensure_not_cooling()?;
@@ -2236,8 +2242,12 @@ impl ProviderManager {
                     .header("anthropic-version", "2023-06-01");
             }
         }
-        // Wave-4 C3：outbound 级联注入 traceparent。
-        let request = pony_observability::otel::with_current_traceparent(request);
+        // Wave-4 C3：outbound 级联注入 traceparent 与会话亲和路由头。
+        let request = wire_format::attach_prompt_cache_headers(
+            pony_observability::otel::with_current_traceparent(request),
+            &self.config,
+            prompt_cache_key,
+        );
         // B1795506800002：请求体字节闸门（0 HTTP Fail-Closed）。序列化一次并复用，
         // 与 `.json(body)` 逐字节等价；超限则在此返回，不发任何网络包。
         let request_body_bytes = serialize_request_body_with_size_gate(body)?;
@@ -2287,7 +2297,7 @@ impl ProviderManager {
         F: FnMut(ProviderStreamChunk),
     {
         let started_at = Instant::now();
-        let response = self.post_anthropic_stream_response(endpoint, body)?;
+        let response = self.post_anthropic_stream_response(endpoint, body, request.observation.prompt_cache_key.as_deref())?;
         let message =
             collect_anthropic_sse_message_from_response(
                 response,
@@ -2381,7 +2391,7 @@ impl ProviderManager {
             body.to_string().chars().count(),
             preview_json(&body, 900)
         ));
-        let payload = self.post_openai_json(&endpoint, &body)?;
+        let payload = self.post_openai_json(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
         let message = first_openai_message(&payload)?;
         parse_openai_sync_decision(request, &payload, message)
     }
@@ -2439,7 +2449,7 @@ impl ProviderManager {
             preview_json(&body, 900)
         ));
 
-        let response = self.post_openai_stream_response(&endpoint, &body)?;
+        let response = self.post_openai_stream_response(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
         let message = collect_openai_sse_message_from_response(
             response,
             Instant::now(),
@@ -2533,7 +2543,7 @@ impl ProviderManager {
             body.to_string().chars().count(),
             preview_json(&body, 900)
         ));
-        let payload = self.post_anthropic_json(&endpoint, &body)?;
+        let payload = self.post_anthropic_json(&endpoint, &body, request.observation.prompt_cache_key.as_deref())?;
         let content = payload
             .get("content")
             .and_then(Value::as_array)
@@ -2563,15 +2573,15 @@ impl ProviderManager {
 
     /// PA-174 B2：`post_openai_json` 的收口包装——真实失败逐次记录（合成预算错误除外），
     /// 预算耗尽时由 [`Self::budget_exhausted_error`] 交付最后一次真实错误。
-    fn post_openai_json(&self, endpoint: &str, body: &Value) -> Result<Value, String> {
-        let result = self.post_openai_json_impl(endpoint, body);
+    fn post_openai_json(&self, endpoint: &str, body: &Value, prompt_cache_key: Option<&str>) -> Result<Value, String> {
+        let result = self.post_openai_json_impl(endpoint, body, prompt_cache_key);
         if let Err(error) = &result {
             self.record_provider_error(error);
         }
         result
     }
 
-    fn post_openai_json_impl(&self, endpoint: &str, body: &Value) -> Result<Value, String> {
+    fn post_openai_json_impl(&self, endpoint: &str, body: &Value, prompt_cache_key: Option<&str>) -> Result<Value, String> {
         // PA-171 C3-P1：冷却期在发送前短路（0 次 HTTP）。
         self.ensure_not_cooling()?;
         // PA-172 §2.1/§3.3：单次 attempt 总超时配置化（默认 45s，与基线逐字节等价）；
@@ -2589,8 +2599,12 @@ impl ProviderManager {
                 .as_deref()
                 .ok_or_else(|| "provider 缺少 API Key".to_string())?,
         );
-        // Wave-4 C3：outbound 级联注入 traceparent（无活跃 turn 时原样透传，零改动）。
-        let request = pony_observability::otel::with_current_traceparent(request);
+        // Wave-4 C3：outbound 级联注入 traceparent 与会话亲和路由头。
+        let request = wire_format::attach_prompt_cache_headers(
+            pony_observability::otel::with_current_traceparent(request),
+            &self.config,
+            prompt_cache_key,
+        );
         // B1795506800002：请求体字节闸门（0 HTTP Fail-Closed）。序列化一次并复用，
         // 与 `.json(body)` 逐字节等价；超限则在此返回，不发任何网络包。
         let request_body_bytes = serialize_request_body_with_size_gate(body)?;
@@ -2637,15 +2651,15 @@ impl ProviderManager {
 
     /// PA-174 B2：`post_anthropic_json` 的收口包装——真实失败逐次记录（合成预算错误除外），
     /// 预算耗尽时由 [`Self::budget_exhausted_error`] 交付最后一次真实错误。
-    fn post_anthropic_json(&self, endpoint: &str, body: &Value) -> Result<Value, String> {
-        let result = self.post_anthropic_json_impl(endpoint, body);
+    fn post_anthropic_json(&self, endpoint: &str, body: &Value, prompt_cache_key: Option<&str>) -> Result<Value, String> {
+        let result = self.post_anthropic_json_impl(endpoint, body, prompt_cache_key);
         if let Err(error) = &result {
             self.record_provider_error(error);
         }
         result
     }
 
-    fn post_anthropic_json_impl(&self, endpoint: &str, body: &Value) -> Result<Value, String> {
+    fn post_anthropic_json_impl(&self, endpoint: &str, body: &Value, prompt_cache_key: Option<&str>) -> Result<Value, String> {
         // PA-171 C3-P1：冷却期在发送前短路（0 次 HTTP）。
         self.ensure_not_cooling()?;
         // PA-172 §2.1/§3.3：单次 attempt 总超时配置化（默认 45s，与基线逐字节等价）；
@@ -2674,8 +2688,12 @@ impl ProviderManager {
                     .header("anthropic-version", "2023-06-01");
             }
         }
-        // Wave-4 C3：outbound 级联注入 traceparent。
-        let request = pony_observability::otel::with_current_traceparent(request);
+        // Wave-4 C3：outbound 级联注入 traceparent 与会话亲和路由头。
+        let request = wire_format::attach_prompt_cache_headers(
+            pony_observability::otel::with_current_traceparent(request),
+            &self.config,
+            prompt_cache_key,
+        );
         // B1795506800002：请求体字节闸门（0 HTTP Fail-Closed）。序列化一次并复用，
         // 与 `.json(body)` 逐字节等价；超限则在此返回，不发任何网络包。
         let request_body_bytes = serialize_request_body_with_size_gate(body)?;
