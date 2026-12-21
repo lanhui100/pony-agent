@@ -708,6 +708,8 @@ impl JobSession {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
             if let Some(job_handle) = job_handle {
+                // SAFETY: `job_handle` 是本会话持有的有效作业对象句柄（刚刚 take 出来、尚未 drop），
+                // `TerminateJobObject` 只对该句柄管理的进程生效；失败以返回值表示，不会产生 UB。
                 unsafe {
                     let _ = TerminateJobObject(job_handle.as_raw_handle(), 1);
                 }
@@ -936,6 +938,8 @@ fn create_job_object() -> Result<std::os::windows::io::OwnedHandle, String> {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
 
+    // SAFETY: 两个参数都是 `null`，Windows 会创建匿名（未命名）作业对象；失败时返回
+    // null 或 INVALID_HANDLE_VALUE，下面立即判空并返回 Err，不把无效句柄传给后续调用。
     let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         return Err(format!(
@@ -943,9 +947,15 @@ fn create_job_object() -> Result<std::os::windows::io::OwnedHandle, String> {
             std::io::Error::last_os_error()
         ));
     }
+    // SAFETY: `raw` 已在上一行确认为有效的非空、非 INVALID_HANDLE_VALUE 句柄，且本函数独占
+    // 其所有权（没有任何其它地方持有同一 raw），交给 `OwnedHandle` 后由它负责关闭。
     let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` 是 POD 结构体，全零位模式合法
+    // （对应「所有 LimitFlags 关闭、所有计数为 0」的默认作业配置）。
     let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: `handle` 是有效的作业对象句柄；`&info` 指向本地已初始化的结构体，长度按
+    // `size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()` 精确传入，与 InfoClass 匹配。
     let configured = unsafe {
         SetInformationJobObject(
             handle.as_raw_handle(),
@@ -972,6 +982,8 @@ fn kill_and_reap_job_child(
     use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 
     let mut failures = Vec::new();
+    // SAFETY: `job` 是本模块 `create_job_object()` 返回并持有所有权的有效作业对象句柄，
+    // 调用期间调用方仍持有该句柄（未关闭）；退出码 1 由 Windows 写入被终止进程。
     if unsafe { TerminateJobObject(job, 1) } == 0 {
         failures.push(format!(
             "TerminateJobObject failed: {}",
@@ -1085,6 +1097,9 @@ pub fn job_start_scoped_with_env(
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        // SAFETY: `job` 与 `child` 两个句柄在本次调用期间都有效（`job` 由本函数持有、
+        // `child` 刚刚 spawn 且以 CREATE_SUSPENDED 启动尚未执行用户代码），因此纳管先于子进程运行；
+        // 返回值为 0 表示失败，下面按 fail-closed 清理。
         let assign_ok = unsafe {
             AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle())
         };
