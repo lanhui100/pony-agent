@@ -65,7 +65,7 @@ fn test_ac01_subagent_dispatch() {
         model: None,
         tier: None,
         required_capabilities: None,
-        reasoning_effort: None,
+        reasoning_effort: None, preset: None,
     };
     let res = subagent(args).expect("subagent call should succeed");
     assert!(!res.subagent_id.is_empty());
@@ -177,7 +177,7 @@ fn test_ac04_agent_teams_roster_and_mailbox() {
         model: None,
         tier: None,
         required_capabilities: None,
-        reasoning_effort: None,
+        reasoning_effort: None, preset: None,
     }).expect("spawn_teammate should succeed");
 
     assert_eq!(spawn_res.member.target, "test-evaluator");
@@ -237,7 +237,7 @@ fn test_ac05_message_queuing_and_steering() {
         model: None,
         tier: None,
         required_capabilities: None,
-        reasoning_effort: None,
+        reasoning_effort: None, preset: None,
     }).unwrap();
 
     // 1. 发送普通排队消息 (Queue / FIFO)

@@ -69,7 +69,7 @@ fn d2_tool_drain_is_scoped_to_caller_inbox() {
         model: None,
         tier: None,
         required_capabilities: None,
-        reasoning_effort: None,
+        reasoning_effort: None, preset: None,
     })
     .expect("spawn 必须成功");
     let target = spawned.member.target.clone();

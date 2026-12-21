@@ -548,7 +548,7 @@ impl ToolRouter {
 
     /// 技能读路径门禁（Preset Subagent Phase 1）：当 `ExecutionPolicy` 配置了技能白/黑名单时，
     /// 拦截通过文件读取工具直接读取被禁技能的 `SKILL.md` 及同目录文件。
-    fn enforce_skill_read_policy(
+    pub(super) fn enforce_skill_read_policy(
         lexical: &Path,
         canonical: &Path,
         root: &Path,

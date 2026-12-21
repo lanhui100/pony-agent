@@ -221,6 +221,7 @@ pub struct AgentRuntime {
     model_selection: Option<Arc<crate::agent::model_selection::SessionModelSelectionRegistry>>,
     /// Wave 1a：显式注入的执行策略上限（`None` = 未显式配置，由当轮 `tool_authorization_mode` 决定 profile，保持既有宿主兼容）。
     execution_policy: Option<pony_protocol::execution_policy::ExecutionPolicy>,
+    preset_persona_prompt: Option<Arc<str>>,
     /// Wave 3：经 `Recipe` / `AgentAssembler` 装配的实例级能力包（`None` = 遗留全量路径）。
     assembled_capabilities: Option<Arc<pony_tools::capabilities::AssembledCapabilities>>,
 }
@@ -341,6 +342,7 @@ impl AgentRuntime {
             sanitize_env: false,
             model_selection: None,
             execution_policy: None,
+            preset_persona_prompt: None,
             assembled_capabilities: None,
         }
     }

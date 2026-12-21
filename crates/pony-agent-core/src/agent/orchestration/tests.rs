@@ -359,7 +359,7 @@ pub(super) mod subagent_and_host_session_tests {
             last_error: None,
             model: None,
             started_at_ms: None,
-            finished_at_ms: None,
+            finished_at_ms: None, preset_id: None,
         };
         {
             let mut lock = TEAM_STATE.teammates();
@@ -594,7 +594,7 @@ pub(super) mod subagent_settlement_and_control_tests {
             model: None,
             tier: None,
             required_capabilities: None,
-            reasoning_effort: None,
+            reasoning_effort: None, preset: None,
         };
         let _ = subagent_in_workspace_with_context(
             explicit_args,
@@ -921,6 +921,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                 tier: None,
                 required_capabilities: None,
                 reasoning_effort: None,
+                preset: None,
             },
             &TeamCaller::lead(),
         )
@@ -996,7 +997,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                     model: None,
                     tier: None,
                     required_capabilities: None,
-                    reasoning_effort: None,
+                    reasoning_effort: None, preset: None,
                 },
                 &TeamCaller::lead(),
             )
@@ -1059,7 +1060,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                     model: None,
                     tier: None,
                     required_capabilities: None,
-                    reasoning_effort: None,
+                    reasoning_effort: None, preset: None,
                 },
                 &TeamCaller::lead(),
             )
@@ -1112,6 +1113,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                 tier: None,
                 required_capabilities: None,
                 reasoning_effort: None,
+                preset: None,
             },
             None,
             None,
@@ -1156,6 +1158,7 @@ pub(super) mod subagent_settlement_and_control_tests {
                 tier: None,
                 required_capabilities: None,
                 reasoning_effort: None,
+                preset: None,
             },
             None,
             None,
@@ -1206,6 +1209,7 @@ pub(super) mod cross_session_authorization_tests {
                     model: None,
                     started_at_ms: None,
                     finished_at_ms: None,
+                    preset_id: None,
                 },
             );
         }
@@ -1289,6 +1293,7 @@ pub(super) mod cross_session_authorization_tests {
                     model: None,
                     started_at_ms: None,
                     finished_at_ms: None,
+                    preset_id: None,
                 },
             );
         }
@@ -1521,6 +1526,7 @@ pub(super) mod task_reopen_reassign_tests {
                     model: None,
                     started_at_ms: None,
                     finished_at_ms: None,
+                    preset_id: None,
                 },
             );
         }
@@ -1700,6 +1706,7 @@ pub(super) mod task_reopen_reassign_tests {
                     model: None,
                     started_at_ms: None,
                     finished_at_ms: None,
+                    preset_id: None,
                 },
             );
         }
@@ -2203,6 +2210,7 @@ mod adversarial_lifecycle_regression_tests {
                 tier: None,
                 required_capabilities: None,
                 reasoning_effort: None,
+                preset: None,
             },
             &TeamCaller::lead(),
         )
@@ -2245,6 +2253,7 @@ mod adversarial_lifecycle_regression_tests {
                 tier: None,
                 required_capabilities: None,
                 reasoning_effort: None,
+                preset: None,
             },
             &TeamCaller::lead(),
         )
@@ -2456,6 +2465,7 @@ mod adversarial_lifecycle_regression_tests {
                     model: None,
                     started_at_ms: None,
                     finished_at_ms: None,
+                    preset_id: None,
                 },
             );
         }
@@ -2721,6 +2731,7 @@ mod adversarial_lifecycle_regression_tests {
                     model: None,
                     started_at_ms: Some(1),
                     finished_at_ms: None,
+                    preset_id: None,
                 },
             );
         }

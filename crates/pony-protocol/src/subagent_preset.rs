@@ -170,6 +170,18 @@ impl SubagentPresetSpec {
                 ));
             }
         }
+        if let Some(scopes) = self.write_scopes.as_deref() {
+            for scope in scopes {
+                if scope.trim().is_empty()
+                    || scope.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | '`'))
+                {
+                    return Err(format!(
+                        "{ERR_SUBAGENT_PRESET_INVALID}: preset `{}` contains invalid writeScopes entry",
+                        self.id
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 }

@@ -25,6 +25,10 @@ pub struct TurnCapabilitySnapshot {
     pub rendered_base_prompt: Arc<str>,
     /// 轮初冻结的实例级编排策略段（`FullTeamOrchestration` 或 `ReadOnlySubagent`，否则 `None`）。
     pub rendered_team_policy: Option<Arc<str>>,
+    /// 轮初冻结的预设子智能体追加角色块（仅预设子会话存在）。
+    pub rendered_preset_persona: Option<Arc<str>>,
+    /// 轮初冻结的执行策略（供技能目录后置过滤，不污染全局 hotloader）。
+    pub execution_policy: Option<Arc<pony_protocol::execution_policy::ExecutionPolicy>>,
 }
 
 impl std::fmt::Debug for TurnCapabilitySnapshot {

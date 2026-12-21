@@ -995,6 +995,8 @@ impl AgentRuntime {
             tool_surface_is_dynamic,
             rendered_base_prompt,
             rendered_team_policy,
+            rendered_preset_persona: self.preset_persona_prompt.clone(),
+            execution_policy: exec_policy.cloned().map(std::sync::Arc::new),
         };
 
         let mut planner_skills = if harness_mode.is_minimal()
@@ -1019,6 +1021,7 @@ impl AgentRuntime {
         if self.assembled_capabilities.is_some() || exec_policy.is_some() {
             planner_skills.retain(|skill| {
                 policy_allows_tool(&skill.skill_id)
+                    && exec_policy.is_none_or(|p| p.is_skill_allowed(&skill.skill_id))
                     && skill.composed_capability_refs.iter().all(|cap| {
                         policy_allows_tool(cap)
                             && (self.assembled_capabilities.is_none()

@@ -936,6 +936,10 @@ impl ToolRouter {
                 return error_result(TOOL_WORKSPACE_SEARCH_TEXT, &code, message, None)
             }
         };
+        let ws_root_for_skill_gate = self.resolved_workspace_root(context, ws_id).ok();
+        if let Some((code, msg)) = ws_root_for_skill_gate.as_deref().and_then(|r| Self::enforce_skill_read_policy(&root_entry, &root_entry, r, context).err()) {
+            return error_result(TOOL_WORKSPACE_SEARCH_TEXT, &code, msg, None);
+        }
 
         let searched_path = self.display_resolved_workspace_relative(&root_entry, context, ws_id);
         let path_kind = if root_entry.is_file() {
@@ -992,15 +996,11 @@ impl ToolRouter {
 
         // Re-map engine-relative match paths to workspace-relative paths (the legacy output
         // contract and what `first_search_match_line`/consumers branch on).
-        let mut matches = result
-            .matches
-            .into_iter()
-            .map(|mut matched| {
-                let absolute = search_root.join(&matched.path);
-                matched.path = self.display_workspace_relative(&absolute);
-                matched
-            })
-            .collect::<Vec<_>>();
+        let mut matches = result.matches.into_iter().filter_map(|mut m| {
+            let abs = search_root.join(&m.path);
+            if ws_root_for_skill_gate.as_deref().is_some_and(|r| Self::enforce_skill_read_policy(&abs, &abs, r, context).is_err()) { return None; }
+            m.path = self.display_workspace_relative(&abs); Some(m)
+        }).collect::<Vec<_>>();
 
         // Post-filter when a file root scoped the scan with the basename glob and the user also
         // supplied a filePattern: both must hold.

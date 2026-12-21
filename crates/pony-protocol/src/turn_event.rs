@@ -18,7 +18,7 @@ pub const EVENT_SCHEMA_VERSION: u64 = 1;
 /// （`type` 字段精确匹配）。当前为空：所有事件均为必需，未知/坏 payload
 /// 一律 fail loud。读取路径（`load_turn_events_checked`）消费该清单：
 /// 解析失败的事件若 type 在清单内则跳过，否则标记会话 degraded 并上抛。
-pub const IGNORABLE_EVENT_TYPES: &[&str] = &[];
+pub const IGNORABLE_EVENT_TYPES: &[&str] = &["subagent_preset_bound"];
 
 /// turn 结束原因（turn/end 事件的 reason）。
 ///
@@ -463,6 +463,11 @@ pub enum TurnEvent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         records: Vec<HookTraceRecord>,
     },
+    /// 子智能体会话绑定预设 ID（供 `resume_subagent_id` 跨重启校验与审计，旧读取端可安全忽略）。
+    SubagentPresetBound {
+        turn_id: String,
+        preset_id: String,
+    },
 }
 
 impl TurnEvent {
@@ -491,6 +496,7 @@ impl TurnEvent {
             TurnEvent::LlmRetryStarted { .. } => "llm/retry_started",
             TurnEvent::TurnSpeed { .. } => "turn/speed",
             TurnEvent::HookRecorded { .. } => "hook/recorded",
+            TurnEvent::SubagentPresetBound { .. } => "subagent/preset_bound",
         }
     }
 
@@ -512,6 +518,7 @@ impl TurnEvent {
             | TurnEvent::LlmRetryStarted { turn_id, .. }
             | TurnEvent::TurnSpeed { turn_id, .. }
             | TurnEvent::HookRecorded { turn_id, .. }
+            | TurnEvent::SubagentPresetBound { turn_id, .. }
             | TurnEvent::ContextObservation { turn_id, .. } => Some(turn_id),
             TurnEvent::CorruptedEventTombstone { turn_id, .. } => turn_id.as_deref(),
             TurnEvent::PlanUpdate { .. }
@@ -938,6 +945,22 @@ mod tests {
         let parsed: TurnEvent = serde_json::from_str(&json_str).expect("deserialize");
         assert_eq!(parsed.type_name(), "runtime/reminder");
         assert_eq!(parsed.turn_id(), Some("t-rem"));
+    }
+
+    #[test]
+    fn subagent_preset_bound_is_ignorable_and_round_trips() {
+        let preset_evt = TurnEvent::SubagentPresetBound {
+            turn_id: "t-preset".to_string(),
+            preset_id: "reviewer".to_string(),
+        };
+        assert_eq!(preset_evt.type_name(), "subagent/preset_bound");
+        assert_eq!(preset_evt.turn_id(), Some("t-preset"));
+        assert!(!preset_evt.requires_checkpoint_flush());
+        assert!(IGNORABLE_EVENT_TYPES.contains(&"subagent_preset_bound"));
+        let raw = serde_json::to_string(&preset_evt).expect("serialize preset_evt");
+        let parsed: TurnEvent = serde_json::from_str(&raw).expect("deserialize preset_evt");
+        assert_eq!(parsed.type_name(), "subagent/preset_bound");
+        assert_eq!(parsed.turn_id(), Some("t-preset"));
     }
 
 }
