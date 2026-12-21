@@ -415,7 +415,7 @@ pub fn validate_and_resolve_file_in_workspace(
             };
             let canonical_cwd = joined.canonicalize().map_err(|e| e.to_string())?;
             if !canonical_cwd.starts_with(&canonical_session) {
-                return Err(format!("LSP cwd escapes workspace: {}", dir));
+                return Err(format!("LSP cwd escapes workspace: {dir}"));
             }
             canonical_cwd
         } else {

@@ -336,15 +336,15 @@ impl AppSettingsStore {
     }
 
     fn write_storage(&self, storage: &AppSettingsStorage) -> Result<(), String> {
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|error| format!("create app settings directory failed: {}", error))?;
+                .map_err(|error| format!("create app settings directory failed: {error}"))?;
         }
 
         let json = serde_json::to_string_pretty(storage)
-            .map_err(|error| format!("serialize app settings failed: {}", error))?;
+            .map_err(|error| format!("serialize app settings failed: {error}"))?;
 
-        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp_path = self
             .path
@@ -360,15 +360,15 @@ impl AppSettingsStore {
             }
             let mut file = opts
                 .open(&tmp_path)
-                .map_err(|error| format!("create temp app settings failed: {}", error))?;
+                .map_err(|error| format!("create temp app settings failed: {error}"))?;
             file.write_all(json.as_bytes())
-                .map_err(|error| format!("write temp app settings failed: {}", error))?;
+                .map_err(|error| format!("write temp app settings failed: {error}"))?;
             file.sync_all()
-                .map_err(|error| format!("sync temp app settings failed: {}", error))?;
+                .map_err(|error| format!("sync temp app settings failed: {error}"))?;
         }
         fs::rename(&tmp_path, &self.path).map_err(|error| {
             let _ = fs::remove_file(&tmp_path);
-            format!("commit app settings failed: {}", error)
+            format!("commit app settings failed: {error}")
         })?;
 
         // Wave-4.1 L3-B #3：文件含凭据时收紧为仅属主可读写 0600。

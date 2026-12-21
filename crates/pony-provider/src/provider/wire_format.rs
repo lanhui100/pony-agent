@@ -216,10 +216,11 @@ pub(super) fn with_anthropic_request_options(mut body: Value, config: &ResolvedP
             if let Some(obj) = body.as_object_mut() {
                 obj.remove("temperature");
                 let current_max = obj.get("max_tokens").and_then(Value::as_u64).unwrap_or(0);
-                if current_max <= budget_tokens as u64 {
+                let budget_u64 = u64::from(budget_tokens);
+                if current_max <= budget_u64 {
                     obj.insert(
                         "max_tokens".to_string(),
-                        json!((budget_tokens as u64).saturating_add(1024)),
+                        json!(budget_u64.saturating_add(1024)),
                     );
                 }
             }

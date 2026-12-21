@@ -1454,6 +1454,7 @@ impl Drop for CommandCancelWatcher {
     }
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
 fn maybe_wrap_linux_sandbox(
     backend: &dyn SandboxBackend,
     parts: (String, Vec<String>),

@@ -563,6 +563,10 @@ impl McpClient {
 
     /// `tools/list`：返回工具描述列表。
     pub fn list_tools(&self) -> Result<Vec<McpToolSpec>, McpClientError> {
+        const MAX_MCP_TOOLS_PER_SERVER: usize = 256;
+        const MAX_MCP_TOOL_NAME_CHARS: usize = 128;
+        const MAX_MCP_TOOL_DESC_CHARS: usize = 2048;
+        const MAX_MCP_SCHEMA_BYTES: usize = 64 * 1024;
         let result = self.request("tools/list", json!({}))?;
         let tools = result
             .get("tools")
@@ -570,11 +574,6 @@ impl McpClient {
             .ok_or_else(|| {
                 McpClientError::Protocol("tools/list 结果缺少 tools 数组。".to_string())
             })?;
-
-        const MAX_MCP_TOOLS_PER_SERVER: usize = 256;
-        const MAX_MCP_TOOL_NAME_CHARS: usize = 128;
-        const MAX_MCP_TOOL_DESC_CHARS: usize = 2048;
-        const MAX_MCP_SCHEMA_BYTES: usize = 64 * 1024;
 
         Ok(tools
             .iter()
@@ -605,8 +604,7 @@ impl McpClient {
                             schema
                         } else {
                             eprintln!(
-                                "[pony-agent][mcp] tool `{raw_name}` inputSchema exceeded {} bytes; downgraded to generic object schema",
-                                MAX_MCP_SCHEMA_BYTES
+                                "[pony-agent][mcp] tool `{raw_name}` inputSchema exceeded {MAX_MCP_SCHEMA_BYTES} bytes; downgraded to generic object schema"
                             );
                             json!({"type": "object"})
                         }

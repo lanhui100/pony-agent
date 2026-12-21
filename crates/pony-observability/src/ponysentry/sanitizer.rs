@@ -135,7 +135,7 @@ pub fn sanitize(input: &str) -> String {
     // 3. Key-Value secrets in JSON strings like {"apiKey": "xxx"}
     if let Some(re) = RE_KEY_VALUE_SECRET.as_ref() {
         s = re
-            .replace_all(&s, |caps: &regex::Captures| {
+            .replace_all(&s, |caps: &regex::Captures<'_>| {
                 let key = &caps[1];
                 format!(r#""{key}": "[REDACTED_SECRET]""#)
             })
@@ -144,15 +144,14 @@ pub fn sanitize(input: &str) -> String {
     // 3b. Plain/YAML/URL query key-value secrets (key=value / key: value, including quoted values with spaces)
     if let Some(re) = RE_PLAIN_KV_SECRET.as_ref() {
         s = re
-            .replace_all(&s, |caps: &regex::Captures| {
+            .replace_all(&s, |caps: &regex::Captures<'_>| {
                 let key = &caps[1];
                 let sep = &caps[2];
                 let val = caps
                     .get(3)
                     .or_else(|| caps.get(4))
                     .or_else(|| caps.get(5))
-                    .map(|m| m.as_str())
-                    .unwrap_or("");
+                    .map_or("", |m| m.as_str());
                 if val.starts_with("[REDACTED")
                     || matches!(val, "String" | "Option" | "bool" | "usize" | "null" | "None" | "true" | "false")
                 {
@@ -166,7 +165,7 @@ pub fn sanitize(input: &str) -> String {
     // 4. Email PII redaction (skip SSH git remotes like git@github.com)
     if let Some(re) = RE_EMAIL_PII.as_ref() {
         s = re
-            .replace_all(&s, |caps: &regex::Captures| {
+            .replace_all(&s, |caps: &regex::Captures<'_>| {
                 let m = &caps[0];
                 if m.to_ascii_lowercase().starts_with("git@") {
                     m.to_string()

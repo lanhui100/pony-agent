@@ -215,6 +215,7 @@ pub fn probe_linux_bwrap() -> bool {
 /// - 根文件系统只读挂载（`--ro-bind / /`）
 /// - 仅将规范化后的 `workspace_root` 以可写绑定挂载（`--bind <ws> <ws>`）
 /// - 独立 `/tmp` tmpfs、`--die-with-parent`、以及在 `!allow_network` 时 `--unshare-net`
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit allow_network sandbox flag")]
 pub fn wrap_command_with_bwrap(
     program: &str,
     args: &[String],

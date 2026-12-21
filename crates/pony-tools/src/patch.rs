@@ -193,6 +193,14 @@ pub fn apply_patch(args: ApplyPatchArgs) -> Result<ApplyPatchResult, String> {
 }
 
 /// 带会话工作区锚点的安全入口：当提供 `session_workspace_root` 时，`args.cwd` 只能落在其内部。
+fn shift_line_index(base: usize, offset: isize) -> Option<usize> {
+    if offset >= 0 {
+        base.checked_add(offset.unsigned_abs())
+    } else {
+        base.checked_sub(offset.unsigned_abs())
+    }
+}
+
 pub fn apply_patch_in_workspace(
     args: ApplyPatchArgs,
     session_workspace_root: Option<&std::path::Path>,
@@ -303,20 +311,22 @@ pub fn apply_patch_in_workspace(
 
                 // 尝试在 current_lines 中匹配 old_ctx（跟踪同一文件内前序 hunk 的累计行偏移）
                 let match_pos = if old_ctx.is_empty() {
-                    let base = hunk.old_start.saturating_sub(1) as isize + line_offset;
-                    Some(base.clamp(0, current_lines.len() as isize) as usize)
+                    let base = hunk.old_start.saturating_sub(1);
+                    let pos = if line_offset >= 0 {
+                        base.saturating_add(line_offset.unsigned_abs())
+                    } else {
+                        base.saturating_sub(line_offset.unsigned_abs())
+                    };
+                    Some(pos.min(current_lines.len()))
                 } else if hunk.old_start > 0 {
-                    let shifted = (hunk.old_start - 1) as isize + line_offset;
                     let try_at = |idx: usize| {
                         idx + old_ctx.len() <= current_lines.len()
                             && current_lines[idx..idx + old_ctx.len()] == old_ctx[..]
                     };
-                    if shifted >= 0 && try_at(shifted as usize) {
-                        Some(shifted as usize)
-                    } else if try_at(hunk.old_start - 1) {
-                        Some(hunk.old_start - 1)
-                    } else {
-                        None
+                    match shift_line_index(hunk.old_start - 1, line_offset) {
+                        Some(shifted) if try_at(shifted) => Some(shifted),
+                        _ if try_at(hunk.old_start - 1) => Some(hunk.old_start - 1),
+                        _ => None,
                     }
                 } else {
                     None
@@ -342,9 +352,11 @@ pub fn apply_patch_in_workspace(
                 };
 
                 if let Some(idx) = pos {
-                    let delta = new_ctx.len() as isize - old_ctx.len() as isize;
+                    let new_len = isize::try_from(new_ctx.len()).unwrap_or(isize::MAX);
+                    let old_len = isize::try_from(old_ctx.len()).unwrap_or(isize::MAX);
+                    let delta = new_len.saturating_sub(old_len);
                     current_lines.splice(idx..idx + old_ctx.len(), new_ctx);
-                    line_offset += delta;
+                    line_offset = line_offset.saturating_add(delta);
                 } else {
                     return Err(format!(
                         "Hunk failed to match context in file {}: {:?}",
@@ -359,10 +371,10 @@ pub fn apply_patch_in_workspace(
                 final_content.push_str(delimiter);
             }
 
-            let renamed_from = if old_rel != new_rel {
-                Some(old_rel.clone())
-            } else {
+            let renamed_from = if old_rel == new_rel {
                 None
+            } else {
+                Some(old_rel.clone())
             };
             actions.push(FileAction::Modify {
                 old_path: renamed_from,

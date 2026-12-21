@@ -87,6 +87,7 @@ pub fn view_workspace_image(
     )
 }
 
+#[expect(clippy::fn_params_excessive_bools, reason = "explicit boolean policy/flag parameter")]
 fn view_workspace_image_with_options(
     path: &str,
     root: &Path,
