@@ -503,12 +503,11 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
     let content = if retrieved.turn_context.harness_mode.is_minimal() {
         crate::agent::minimal_mode::build_minimal_turn_prompt_content(provider, retrieved, image_note.as_deref(), retrieved.turn_context.meter_line.as_deref())
     } else {
-        let base_semistable_context = provider_semistable_context_note(graph_name, provider, retrieved, capability_snapshot.map(|snap| &snap.active_primitives));
+        let base_semistable_context = provider_semistable_context_note(graph_name, provider, retrieved, capability_snapshot);
         let base_texts = if let Some(snap) = capability_snapshot {
             let mut texts = vec![snap.rendered_base_prompt.to_string()];
-            if let Some(team) = snap.rendered_team_policy.as_ref() {
-                texts.push(team.to_string());
-            }
+            if let Some(team) = snap.rendered_team_policy.as_ref() { texts.push(team.to_string()); }
+            if let Some(persona) = snap.rendered_preset_persona.as_ref() { texts.push(persona.to_string()); }
             texts
         } else {
                 let team_policy_enabled = agent_team_policy_enabled();
@@ -519,7 +518,7 @@ pub(crate) fn build_layered_turn_context_with_snapshot(
                 texts
         };
         let (frozen_pool, frozen_memory, combined_delta) = crate::agent::session_prefix_freeze::freeze_prompt_memory_and_pool(
-            &retrieved.session_context, crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(),
+            &retrieved.session_context, crate::agent::subagent_preset::augment_lead_delegation_pool(crate::agent::orchestration::delegation_bridge::render_lead_delegation_pool_context(), &resolve_session_instruction_root(retrieved)),
             build_memory_messages(retrieved).into_iter().map(|m| m.content).collect(), &retrieved.long_term_memory.entries, base_semistable_context.delta_notice.as_deref(),
         );
         TurnPromptContent {
@@ -938,7 +937,7 @@ fn provider_semistable_context_note(
     graph_name: &str,
     provider: &ProviderManager,
     retrieved: &RetrievedContextState,
-    active_primitives: Option<&std::collections::BTreeSet<String>>,
+    capability_snapshot: Option<&TurnCapabilitySnapshot>,
 ) -> SemistableContextSection {
     // Wave-3 缓存契约：semistable 段绝不嵌入 per-session conversation_id，保证同工作区跨会话/子代理在 User_1 前共享完整前缀。
     let mut note = format!("Session label: graph={}", graph_name);
@@ -961,11 +960,12 @@ fn provider_semistable_context_note(
             &global_homes,
             crate::agent::workspace_hotloader::InstructionBudget::default(),
             catalog_budget,
-            active_primitives,
+            capability_snapshot.map(|snap| &snap.active_primitives),
         );
     // F1-2 格式兜底：块标量描述可能多行，压平后保证「一行一个技能」。
     // 预算裁剪（D5'）已由 hotloader 完成，这里只做幂等的格式归一。
     rendered = flatten_skill_catalog_lines(&rendered);
+    rendered = crate::agent::subagent_preset::filter_rendered_skill_catalog(&rendered, capability_snapshot.and_then(|s| s.execution_policy.as_deref()));
     if !rendered.trim().is_empty() {
         note.push_str("\n\n");
         note.push_str(rendered.trim_end());

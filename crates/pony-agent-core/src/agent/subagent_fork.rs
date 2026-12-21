@@ -905,6 +905,7 @@ mod tests {
                 tier: None,
                 required_capabilities: None,
                 reasoning_effort: None,
+                preset: None,
                 run_in_background: Some(false),
                 fork_from: fork_from.map(str::to_string),
                 resume_subagent_id: resume_id.map(str::to_string),

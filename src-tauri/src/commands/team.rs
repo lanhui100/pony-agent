@@ -305,6 +305,7 @@ pub(crate) fn team_spawn_teammate(
         write_scopes,
         allowed_tools,
         use_worktree,
+        preset: None,
     };
     spawn_teammate_for_session(session_id.as_deref(), workspace_root, args)
 }
@@ -695,6 +696,7 @@ mod tests {
             write_scopes: None,
             allowed_tools: None,
             use_worktree: None,
+            preset: None,
         };
 
         // 未登记 team-* 伪造会话不得派生

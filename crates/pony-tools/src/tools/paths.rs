@@ -31,8 +31,15 @@ impl ToolRouter {
 
         let canonical = match self.canonicalize_workspace_target(trimmed, context, ws_id) {
             Ok(canonical) => canonical,
+            Err(primary_error) if primary_error.0 == "skill_disallowed_by_policy" => {
+                return Err(primary_error);
+            }
             Err(primary_error) => match self.try_repair_file_path(trimmed, context, ws_id) {
-                Ok(Some(repaired)) => repaired,
+                Ok(Some(repaired)) => {
+                    let root = self.resolved_workspace_root(context, ws_id)?;
+                    Self::enforce_skill_read_policy(&repaired, &repaired, &root, context)?;
+                    repaired
+                }
                 Ok(None) => return Err(primary_error),
                 Err(repair_error) => return Err(repair_error),
             },
@@ -196,6 +203,17 @@ impl ToolRouter {
                                 &permission.canonical,
                                 &root,
                                 permission.zone,
+                                context,
+                            )?;
+                        } else {
+                            let lexical = {
+                                let raw = Path::new(raw_path);
+                                if raw.is_absolute() { raw.to_path_buf() } else { root.join(raw) }
+                            };
+                            Self::enforce_skill_read_policy(
+                                &lexical,
+                                &permission.canonical,
+                                &root,
                                 context,
                             )?;
                         }
@@ -508,7 +526,7 @@ impl ToolRouter {
             return self
                 .classify_workspace_path(&display, PathPurpose::Read, context, ws_id)
                 .map_err(|(code, message)| {
-                    if code == "requires_authorization" {
+                    if code == "requires_authorization" || code == "skill_disallowed_by_policy" {
                         (code, message)
                     } else {
                         (code, format!("只允许访问当前工作区内的相对路径。{message}"))
@@ -523,7 +541,54 @@ impl ToolRouter {
         // 退化成绝对路径、再经 `replace('\\', "/")` 变成 `//?/C:/...` —— Windows 上
         // `search_text` 的路径契约（workspace 相对）就是这样被打破的。
         // 结论：**边界判定用归一形态（保留 Windows 修复），返回值用归一形态（保持对外语义）**。
-        Ok(normalize_if_verbatim(&canonical))
+        let plain_canonical = normalize_if_verbatim(&canonical);
+        Self::enforce_skill_read_policy(&candidate, &plain_canonical, &root_for_within, context)?;
+        Ok(plain_canonical)
+    }
+
+    /// 技能读路径门禁（Preset Subagent Phase 1）：当 `ExecutionPolicy` 配置了技能白/黑名单时，
+    /// 拦截通过文件读取工具直接读取被禁技能的 `SKILL.md` 及同目录文件。
+    pub(super) fn enforce_skill_read_policy(
+        lexical: &Path,
+        canonical: &Path,
+        root: &Path,
+        context: &ToolExecutionContext,
+    ) -> Result<(), (String, String)> {
+        let Some(policy) = context
+            .dispatch_context
+            .as_ref()
+            .and_then(|dc| dc.execution_policy.as_ref())
+            .filter(|p| p.has_skill_restrictions())
+        else {
+            return Ok(());
+        };
+        if let Some((skill_dir, folder_name)) =
+            crate::path_permission::skill_target_from_trusted_skill_path(
+                lexical,
+                canonical,
+                Some(root),
+                policy.allow_global_skill_symlink_escape,
+            )
+        {
+            if !policy.is_skill_allowed(&folder_name) {
+                return Err((
+                    "skill_disallowed_by_policy".to_string(),
+                    format!("当前会话执行策略不允许读取技能 `{folder_name}` 的文件。"),
+                ));
+            }
+            let skill_md = skill_dir.join(crate::path_permission::SKILL_BODY_FILE_NAME);
+            if let Some(fm_name) =
+                crate::workspace_hotloader::skill_name_from_frontmatter_prefix(&skill_md)
+            {
+                if !policy.is_skill_allowed(&fm_name) {
+                    return Err((
+                        "skill_disallowed_by_policy".to_string(),
+                        format!("当前会话执行策略不允许读取技能 `{fm_name}` 的文件。"),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn canonical_resolved_root(

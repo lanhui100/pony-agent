@@ -159,6 +159,62 @@ pub fn write_scopes_overlap(a: &[String], b: &[String]) -> bool {
     })
 }
 
+
+/// 计算两组写域的单调交集（只收紧、绝不放宽）。
+///
+/// - `(None, x) | (x, None)` ⇒ 保留已约束侧（经校验归一化）
+/// - 任一侧为 `Some([])` ⇒ `Ok(Some([]))`（严格只读）
+/// - 两侧均非空 ⇒ 两两前缀包含取较窄者（如 `src/**` ∩ `src/ui/**` → `["src/ui"]`）；
+///   完全不相交（如 `docs/**` ∩ `src/**`）收敛为 `Ok(Some([]))`（严格只读，绝不放宽为 `None`）。
+pub fn intersect_write_scopes(
+    parent: Option<&[String]>,
+    child: Option<&[String]>,
+) -> Result<Option<Vec<String>>, String> {
+    let normalize_list = |scopes: &[String]| -> Result<Vec<String>, String> {
+        validate_write_scopes(scopes)?;
+        let mut out = Vec::new();
+        for raw in scopes {
+            let norm = normalize_write_scope(raw)?.ok_or_else(|| {
+                format!("write scope `{raw}` is not a valid workspace-relative directory")
+            })?;
+            if !out.contains(&norm) {
+                out.push(norm);
+            }
+        }
+        Ok(out)
+    };
+    match (parent, child) {
+        (None, None) => Ok(None),
+        (Some(a), None) => Ok(Some(normalize_list(a)?)),
+        (None, Some(b)) => Ok(Some(normalize_list(b)?)),
+        (Some(a), Some(b)) => {
+            let left = normalize_list(a)?;
+            let right = normalize_list(b)?;
+            if left.is_empty() || right.is_empty() {
+                return Ok(Some(Vec::new()));
+            }
+            let mut out = Vec::new();
+            for l in &left {
+                for r in &right {
+                    let narrower = if Path::new(l).starts_with(Path::new(r)) {
+                        Some(l)
+                    } else if Path::new(r).starts_with(Path::new(l)) {
+                        Some(r)
+                    } else {
+                        None
+                    };
+                    if let Some(n) = narrower {
+                        if !out.contains(n) {
+                            out.push(n.clone());
+                        }
+                    }
+                }
+            }
+            Ok(Some(out))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +351,29 @@ mod tests {
             ".tmp/worktrees/wt-1/x.rs",
             &allowed
         ));
+    }
+
+    #[test]
+    fn intersect_write_scopes_narrows_monotonically_and_disjoint_is_readonly() {
+        assert_eq!(intersect_write_scopes(None, None).unwrap(), None);
+        assert_eq!(
+            intersect_write_scopes(None, Some(&scopes(&["src/**"]))).unwrap(),
+            Some(scopes(&["src"]))
+        );
+        assert_eq!(
+            intersect_write_scopes(Some(&scopes(&["src/**"])), Some(&scopes(&["src/ui/**"])))
+                .unwrap(),
+            Some(scopes(&["src/ui"]))
+        );
+        assert_eq!(
+            intersect_write_scopes(Some(&scopes(&["docs/**"])), Some(&scopes(&["src/**"])))
+                .unwrap(),
+            Some(vec![])
+        );
+        assert_eq!(
+            intersect_write_scopes(Some(&scopes(&[])), Some(&scopes(&["src/**"]))).unwrap(),
+            Some(vec![])
+        );
+        assert!(intersect_write_scopes(Some(&scopes(&["../outside"])), None).is_err());
     }
 }

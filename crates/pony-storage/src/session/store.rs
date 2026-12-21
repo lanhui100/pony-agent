@@ -2287,6 +2287,38 @@ impl SessionStore {
     /// PA-095：带契约校验的事件加载（坏 payload / 版本不匹配 fail loud）。
     /// 失败时标记会话 event-stream-degraded（宿主可经 `is_event_stream_degraded`
     /// 查询），错误经宿主 load API 上抛——不静默跳过。
+    /// 记录子智能体会话绑定的预设 ID（事件化落盘，供 `resume_subagent_id` 跨重启校验）。
+    pub fn record_subagent_preset_bound(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        preset_id: &str,
+    ) {
+        let Some(persist) = self.event_persist.as_ref() else {
+            return;
+        };
+        turn_commit::emit_session_event(
+            Some(persist),
+            session_id,
+            "subagent_preset_bound",
+            pony_protocol::turn_event::TurnEvent::SubagentPresetBound {
+                turn_id: turn_id.to_string(),
+                preset_id: preset_id.to_string(),
+            },
+        );
+    }
+
+    /// 读取子智能体会话历史上绑定的预设 ID（优先取最新 `SubagentPresetBound` 事件）。
+    pub fn bound_subagent_preset_id(&self, session_id: &str) -> Option<String> {
+        let events = self.backend.load_turn_events(session_id, None);
+        events.into_iter().rev().find_map(|(_, _, event)| match event {
+            pony_protocol::turn_event::TurnEvent::SubagentPresetBound { preset_id, .. } => {
+                Some(preset_id)
+            }
+            _ => None,
+        })
+    }
+
     pub fn load_turn_events_checked(
         &self,
         session_id: &str,
