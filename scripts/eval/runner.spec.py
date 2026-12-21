@@ -1072,7 +1072,37 @@ with open(args.result_json, "w", encoding="utf-8") as f:
             assert by_id["flaky-04"]["priority"] == "P1" and by_id["flaky-04"]["suggested_triage"] == "eval_or_dataset_flake"
             assert by_id["perf-slow-02"]["priority"] == "P2" and by_id["perf-slow-02"]["suggested_triage"] == "harness_runtime"
 
-            print("EVAL_RUNNER_E2E_SELFTEST_OK (unit=13, configs=9, bound=2, scores=%d, dataset=%d)" % (len(state.scores), total_cases))
+            # Phase 3: verify audit_queue linear PEM redaction + github_pat_ + compare 4D checks
+            import audit_queue as aq_mod
+            import compare as cmp_mod
+            unmatched_pems = "-----BEGIN PRIVATE KEY-----" * 2000
+            assert aq_mod.redact_text(unmatched_pems) == unmatched_pems
+            valid_pem = "-----BEGIN EC PRIVATE KEY-----\nSECRETKEYDATA\n-----END EC PRIVATE KEY-----"
+            assert "SECRETKEYDATA" not in aq_mod.redact_text(valid_pem)
+            assert "github_pat_" not in aq_mod.redact_text("tok=github_pat_11ABCDEF0123456789_xyz9876543210")
+
+            base_4d = {
+                "run_name": "base",
+                "cases": [
+                    {"item_id": "c_cache", "l2_passed": True, "l1_verdict": "PASS", "metrics": {"cache_hit_ratio": 0.9, "tool_error_rate": 0.0, "total_tokens": 3000}},
+                    {"item_id": "c_err", "l2_passed": True, "l1_verdict": "PASS", "metrics": {"cache_hit_ratio": 0.9, "tool_error_rate": 0.0, "total_tokens": 3000}},
+                    {"item_id": "c_tok", "l2_passed": True, "l1_verdict": "PASS", "metrics": {"cache_hit_ratio": 0.9, "tool_error_rate": 0.0, "total_tokens": 3000}},
+                ],
+            }
+            cand_4d = {
+                "run_name": "cand",
+                "cases": [
+                    {"item_id": "c_cache", "l2_passed": True, "l1_verdict": "PASS", "metrics": {"cache_hit_ratio": 0.4, "tool_error_rate": 0.0, "total_tokens": 3000}},
+                    {"item_id": "c_err", "l2_passed": True, "l1_verdict": "PASS", "metrics": {"cache_hit_ratio": 0.9, "tool_error_rate": 0.4, "total_tokens": 3000}},
+                    {"item_id": "c_tok", "l2_passed": True, "l1_verdict": "PASS", "metrics": {"cache_hit_ratio": 0.9, "tool_error_rate": 0.0, "total_tokens": 7000}},
+                ],
+            }
+            assert cmp_mod.summarize_report(base_4d)["label"] == "base"
+            diff_4d = cmp_mod.compute_diff(base_4d, cand_4d)
+            reg_ids = {r["item_id"] for r in diff_4d["regressed"]}
+            assert reg_ids == {"c_cache", "c_err", "c_tok"}, f"4D regressions incomplete: {diff_4d}"
+
+            print("EVAL_RUNNER_E2E_SELFTEST_OK (unit=15, configs=9, bound=2, scores=%d, dataset=%d)" % (len(state.scores), total_cases))
     finally:
         server.shutdown()
 

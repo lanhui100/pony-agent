@@ -841,4 +841,26 @@ mod tests {
         assert_eq!(aligned[4]["content"], "第二轮提问");
     }
 
+
+    #[test]
+    fn recent_transcript_slice_chunked_eviction_preserves_small_limit_and_last_user_turn() {
+        let small = vec![
+            json!({ "role": "user", "content": "u1" }),
+            json!({ "role": "assistant", "content": "a1" }),
+            json!({ "role": "user", "content": "u2" }),
+        ];
+        let sliced = recent_transcript_slice(&small, 2);
+        assert!(!sliced.is_empty(), "small limit must never return empty");
+        assert_eq!(sliced.last().unwrap()["content"], "u2");
+
+        // Chunked eviction stability: with limit=12 (stride=4), lengths 13..=16 share the exact same prefix start
+        let mut long = Vec::new();
+        for i in 0..8 {
+            long.push(json!({ "role": "user", "content": format!("u{i}") }));
+            long.push(json!({ "role": "assistant", "content": format!("a{i}") }));
+        }
+        let s13 = recent_transcript_slice(&long[..13], 12);
+        let s15 = recent_transcript_slice(&long[..15], 12);
+        assert_eq!(s13[0], s15[0], "chunked eviction must keep prefix stable within stride");
+    }
 }

@@ -804,14 +804,42 @@ impl GovernedPolicyEvaluator {
                 external_read,
             )
             .err()?;
-        if err.code != crate::path_permission::PermissionErrorCode::RequiresAuthorization {
-            return None;
+        match err.code {
+            crate::path_permission::PermissionErrorCode::RequiresAuthorization => {
+                Some(PermissionDecision {
+                    verdict: PermissionVerdict::ApprovalRequired,
+                    decision_source: "path_permission_requires_authorization".to_string(),
+                    reason: Some(err.message),
+                })
+            }
+            crate::path_permission::PermissionErrorCode::PermissionDenied => {
+                // 若是工作区内普通相对路径且目标文件不存在，交由工具 handler 返回标准 file-not-found 错误，
+                // 避免把正常拼写错误误判为安全策略 Deny；其余越界/符号链接逃逸/绝对路径错误一律 fail-closed 拒绝。
+                let candidate = std::path::Path::new(raw_path);
+                let benign_missing_inside_ws = !raw_path.trim().is_empty()
+                    && !candidate.is_absolute()
+                    && !candidate
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    && !ws_root.join(candidate).exists();
+                if benign_missing_inside_ws {
+                    None
+                } else {
+                    Some(PermissionDecision {
+                        verdict: PermissionVerdict::Deny,
+                        decision_source: "path_permission_denied".to_string(),
+                        reason: Some(err.message),
+                    })
+                }
+            }
+            crate::path_permission::PermissionErrorCode::OutsideWorkspaceWriteDenied => {
+                Some(PermissionDecision {
+                    verdict: PermissionVerdict::Deny,
+                    decision_source: "path_permission_denied".to_string(),
+                    reason: Some(err.message),
+                })
+            }
         }
-        Some(PermissionDecision {
-            verdict: PermissionVerdict::ApprovalRequired,
-            decision_source: "path_permission_requires_authorization".to_string(),
-            reason: Some(err.message),
-        })
     }
 }
 

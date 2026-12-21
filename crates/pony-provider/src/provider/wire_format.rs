@@ -2099,3 +2099,46 @@ pub(super) fn extract_anthropic_delta_text(payload: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .map(ToString::to_string)
 }
+
+#[cfg(test)]
+mod phase3_wire_format_tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_payload_never_exceeds_four_cache_control_breakpoints() {
+        fn count_cache_control(v: &Value) -> usize {
+            match v {
+                Value::Object(map) => {
+                    let own = usize::from(map.contains_key("cache_control"));
+                    own + map.values().map(count_cache_control).sum::<usize>()
+                }
+                Value::Array(arr) => arr.iter().map(count_cache_control).sum(),
+                _ => 0,
+            }
+        }
+        let msgs = vec![
+            ProviderMessage::system("static base system"),
+            ProviderMessage::developer("dynamic developer context"),
+        ];
+        let system = anthropic_system_payload(&msgs);
+        assert_eq!(system.as_array().unwrap().len(), 2, "System and Developer should be split into 2 blocks");
+
+        let mut body = json!({
+            "model": "claude-sonnet-4-5",
+            "system": system,
+            "tools": [{ "name": "ls", "input_schema": { "type": "object" }, "cache_control": { "type": "ephemeral" } }],
+            "messages": [
+                { "role": "user", "content": [{ "type": "text", "text": "hi", "cache_control": { "type": "ephemeral" } }] },
+                { "role": "assistant", "content": "hello" },
+                { "role": "user", "content": "next" }
+            ]
+        });
+        attach_anthropic_messages_cache_breakpoint(&mut body);
+        assert!(
+            body["messages"][0]["content"][0].get("cache_control").is_none(),
+            "stale cache_control on earlier message must be stripped"
+        );
+        let total = count_cache_control(&body);
+        assert!(total <= 4, "Anthropic enforces max 4 cache_control breakpoints, got {total}");
+    }
+}

@@ -542,3 +542,83 @@ pub fn apply_patch_in_workspace(
         files_deleted,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempPatchDir(PathBuf);
+    impl Drop for TempPatchDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    impl std::ops::Deref for TempPatchDir {
+        type Target = PathBuf;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+    fn temp_patch_dir(label: &str) -> TempPatchDir {
+        let dir = std::env::temp_dir().join(format!(
+            "pony-patch-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp patch dir");
+        TempPatchDir(dir)
+    }
+
+    #[test]
+    fn apply_patch_rename_removes_old_file_and_allows_double_dot_filename() {
+        let dir = temp_patch_dir("rename-and-dots");
+        fs::write(dir.join("foo..bar.txt"), "hello\nworld\n").unwrap();
+        let diff = "--- a/foo..bar.txt
++++ b/renamed..bar.txt
+@@ -1,2 +1,2 @@
+ hello
+-world
++pony
+";
+        let res = apply_patch_in_workspace(
+            ApplyPatchArgs {
+                patch: diff.to_string(),
+                cwd: None,
+            },
+            Some(&dir),
+        )
+        .expect("rename patch should succeed");
+        assert!(res.success);
+        assert!(!dir.join("foo..bar.txt").exists(), "old file must be removed on rename");
+        assert_eq!(
+            fs::read_to_string(dir.join("renamed..bar.txt")).unwrap(),
+            "hello\npony\n"
+        );
+    }
+
+    #[test]
+    fn apply_patch_rejects_ambiguous_fallback_hunk() {
+        let dir = temp_patch_dir("ambiguous");
+        fs::write(dir.join("dup.txt"), "dup\nline\ndup\nline\n").unwrap();
+        let diff = "--- a/dup.txt
++++ b/dup.txt
+@@ -99,2 +99,2 @@
+ dup
+-line
++changed
+";
+        let err = apply_patch_in_workspace(
+            ApplyPatchArgs {
+                patch: diff.to_string(),
+                cwd: None,
+            },
+            Some(&dir),
+        )
+        .expect_err("ambiguous hunk must fail");
+        assert!(err.contains("Ambiguous hunk match"), "unexpected err: {err}");
+        assert_eq!(fs::read_to_string(dir.join("dup.txt")).unwrap(), "dup\nline\ndup\nline\n");
+    }
+}

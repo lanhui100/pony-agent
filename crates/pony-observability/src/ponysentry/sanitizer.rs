@@ -367,4 +367,25 @@ mod tests {
         assert!(SENSITIVE_KEY_PATTERN.is_some());
         assert!(RE_KEY_VALUE_SECRET.is_some());
     }
+
+    #[test]
+    fn sanitize_covers_github_pat_jwt_pem_kv_and_skips_git_ssh_remote() {
+        let raw = concat!(
+            "pat=github_pat_11ABCDEF0123456789_xyz9876543210 ",
+            "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789 ",
+            r#"password="my secret pass" "#,
+            "mailto=alice@example.com ",
+            "remote=git@github.com:lanhui100/pony-agent.git"
+        );
+        let out = sanitize(raw);
+        assert!(!out.contains("github_pat_"), "github_pat leaked: {out}");
+        assert!(!out.contains("eyJhbGci"), "JWT leaked: {out}");
+        assert!(!out.contains("my secret pass"), "quoted password leaked: {out}");
+        assert!(!out.contains("alice@example.com"), "email PII leaked: {out}");
+        assert!(out.contains("git@github.com:lanhui100/pony-agent.git"), "SSH remote mangled: {out}");
+
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA123456\n-----END RSA PRIVATE KEY-----";
+        let pem_out = sanitize(pem);
+        assert!(!pem_out.contains("MIIEowIBAAKCAQEA"), "PEM key leaked: {pem_out}");
+    }
 }
