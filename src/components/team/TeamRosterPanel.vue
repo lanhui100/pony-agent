@@ -24,7 +24,36 @@ const members = computed(() =>
 
 const subagentRuns = computed(() => teamStore.subagentRuns);
 
-const totalCount = computed(() => members.value.length + subagentRuns.value.length);
+const historyAgents = computed(() => teamStore.historyAgents);
+const liveMembers = computed(() => members.value.filter((m) => m.target !== "lead"));
+const historyTeammates = computed(() =>
+  historyAgents.value.filter((row) => row.kind === "teammate")
+);
+const historySubagents = computed(() =>
+  historyAgents.value.filter((row) => row.kind === "subagent")
+);
+const historyAcpDelegates = computed(() =>
+  historyAgents.value.filter((row) => row.kind === "acpDelegate")
+);
+const historyOnly = computed(
+  () =>
+    liveMembers.value.length === 0 &&
+    subagentRuns.value.length === 0 &&
+    historyAgents.value.length > 0
+);
+
+const totalCount = computed(
+  () => members.value.length + subagentRuns.value.length + historyAgents.value.length
+);
+
+function historyDescription(row: { description?: string | null; name: string }): string {
+  return row.description?.trim() || row.name;
+}
+
+function historyTeammateRole(row: { role?: string | null; name: string }): string {
+  const role = row.role?.trim() ?? "";
+  return role && role.toLowerCase() !== row.name.trim().toLowerCase() ? role : "";
+}
 
 function memberDotClass(status: TeammateStatus) {
   switch (status) {
@@ -280,6 +309,97 @@ onUnmounted(() => {
               </li>
             </ul>
           </div>
+
+          <template v-if="historyOnly">
+            <div
+              v-if="historyTeammates.length > 0"
+              class="space-y-1"
+              data-testid="team-history-teammates"
+            >
+              <div class="px-1.5 text-[9px] uppercase tracking-[0.12em] text-stone-400">
+                队友（历史）
+              </div>
+              <ul class="space-y-1">
+                <li
+                  v-for="row in historyTeammates"
+                  :key="`teammate-${row.name}`"
+                  class="flex items-center gap-1.5 rounded px-1.5 py-1"
+                  :data-status="row.status"
+                >
+                  <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-stone-300" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
+                    {{ historyDescription(row) }}
+                  </span>
+                  <span
+                    v-if="historyTeammateRole(row)"
+                    class="shrink-0 text-[9px] uppercase tracking-[0.1em] text-stone-400"
+                  >
+                    （{{ historyTeammateRole(row) }}）
+                  </span>
+                  <span
+                    v-if="row.status === 'failed' && row.error?.trim()"
+                    class="min-w-0 shrink truncate text-[10px] leading-4 text-rose-500"
+                    :title="row.error"
+                  >
+                    {{ row.error }}
+                  </span>
+                </li>
+              </ul>
+            </div>
+
+            <div
+              v-if="historySubagents.length > 0"
+              class="space-y-1"
+              data-testid="team-history-subagents"
+            >
+              <div class="px-1.5 text-[9px] uppercase tracking-[0.12em] text-stone-400">
+                子智能体（历史）
+              </div>
+              <ul class="space-y-1">
+                <li
+                  v-for="row in historySubagents"
+                  :key="`subagent-${row.name}`"
+                  class="flex items-center gap-1.5 rounded px-1.5 py-1"
+                  :data-status="row.status"
+                >
+                  <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-stone-300" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
+                    {{ historyDescription(row) }}
+                  </span>
+                  <span
+                    v-if="row.status === 'failed' && row.error?.trim()"
+                    class="min-w-0 shrink truncate text-[10px] leading-4 text-rose-500"
+                    :title="row.error"
+                  >
+                    {{ row.error }}
+                  </span>
+                </li>
+              </ul>
+            </div>
+
+            <div
+              v-if="historyAcpDelegates.length > 0"
+              class="space-y-1"
+              data-testid="team-history-acp"
+            >
+              <div class="px-1.5 text-[9px] uppercase tracking-[0.12em] text-stone-400">
+                ACP 委派（历史）
+              </div>
+              <ul class="space-y-1">
+                <li
+                  v-for="row in historyAcpDelegates"
+                  :key="`acp-${row.name}`"
+                  class="flex items-center gap-1.5 rounded px-1.5 py-1"
+                  :data-status="row.status"
+                >
+                  <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-stone-300" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate text-[11px] leading-4 text-stone-700">
+                    {{ historyDescription(row) }}
+                  </span>
+                </li>
+              </ul>
+            </div>
+          </template>
         </div>
 
         <p

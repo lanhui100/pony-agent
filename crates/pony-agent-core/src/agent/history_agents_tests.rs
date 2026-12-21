@@ -56,268 +56,277 @@ const SUBAGENT_OK_DESC: &str = "重派 Lane A 窄范围后端审核";
 const SUBAGENT_FAIL_DESC: &str = "失败的探索子代理";
 const ACP_DESC: &str = "外部 agent 审核 PR";
 
-/// 完整真实形状夹具：队友同名二次派生、子代理成功/失败、ACP 成功、planned、未知工具、坏 JSON。
-fn real_shape_traces() -> Vec<TurnTraceRecord> {
+/// turn-1 前半：队友派生成功 / 同名覆盖 / 失败跳过。
+fn turn_one_spawn_activities() -> Vec<TurnToolActivity> {
     vec![
-        trace(
-            "turn-1",
-            vec![
-                // 队友第 1 次派生：protocol-agent（active，旧 description）。
-                activity(
-                    "call_spawn_1",
-                    "spawn_teammate",
-                    None,
-                    "done",
-                    Some(&json!({
-                        "name": "protocol-agent",
+        // 队友第 1 次派生：protocol-agent（active，旧 description）。
+        activity(
+            "call_spawn_1",
+            "spawn_teammate",
+            None,
+            "done",
+            Some(&json!({
+                "name": "protocol-agent",
+                "role": "coder",
+                "description": PROTOCOL_FIRST_DESC,
+                "prompt": "读契约"
+            })
+            .to_string()),
+            Some(&json!({
+                "ok": true,
+                "tool": "spawn_teammate",
+                "result": {
+                    "member": {
+                        "target": "protocol-agent",
+                        "name": "协议代理",
                         "role": "coder",
+                        "status": "active",
                         "description": PROTOCOL_FIRST_DESC,
-                        "prompt": "读契约"
-                    })
-                    .to_string()),
-                    Some(&json!({
-                        "ok": true,
-                        "tool": "spawn_teammate",
-                        "result": {
-                            "member": {
-                                "target": "protocol-agent",
-                                "name": "协议代理",
-                                "role": "coder",
-                                "status": "active",
-                                "description": PROTOCOL_FIRST_DESC,
-                                "started_at_ms": 1_700_000_000_000u64
-                            },
-                            "delivery_state": "driving",
-                            "resolved_model": "model-first"
-                        }
-                    })
-                    .to_string()),
-                ),
-                // 队友第 2 次派生：同名 protocol-agent（running，新 description）⇒ 只留后者。
-                // 这里走 `canonicalToolName` 优先于 `name`，同时验证工具名归一化。
-                activity(
-                    "call_spawn_2",
-                    "SpawnTeammate",
-                    Some("spawn_teammate"),
-                    "done",
-                    Some(&json!({
-                        "name": "protocol-agent",
-                        "role": "coder",
-                        "description": PROTOCOL_SECOND_DESC,
-                        "prompt": "落解析器"
-                    })
-                    .to_string()),
-                    Some(&json!({
-                        "ok": true,
-                        "tool": "spawn_teammate",
-                        "result": {
-                            "member": {
-                                "target": "protocol-agent",
-                                "name": "协议代理",
-                                "role": "coder",
-                                "status": "running",
-                                "description": PROTOCOL_SECOND_DESC,
-                                "started_at_ms": 1_700_000_001_000u64
-                            },
-                            "delivery_state": "driving",
-                            "resolved_model": "model-second"
-                        }
-                    })
-                    .to_string()),
-                ),
-                // 队友失败：`{ok:false,error:{...}}` 没有成员身份 ⇒ 跳过、不产行。
-                activity(
-                    "call_spawn_fail",
-                    "spawn_teammate",
-                    None,
-                    "error",
-                    Some(&json!({
-                        "name": "ghost-agent",
-                        "role": "coder",
-                        "description": "不该出现的失败队友",
-                        "prompt": "x"
-                    })
-                    .to_string()),
-                    Some(
-                        &json!({
-                            "ok": false,
-                            "tool": "spawn_teammate",
-                            "error": {"code": "spawn_failed", "message": "engine unavailable"}
-                        })
-                        .to_string(),
-                    ),
-                ),
-                // 另一名队友：test-agent 成功。
-                activity(
-                    "call_spawn_3",
-                    "spawn_teammate",
-                    None,
-                    "done",
-                    Some(&json!({
-                        "name": "test-agent",
-                        "role": "tester",
-                        "description": TEST_AGENT_DESC,
-                        "prompt": "写测试"
-                    })
-                    .to_string()),
-                    Some(&json!({
-                        "ok": true,
-                        "tool": "spawn_teammate",
-                        "result": {
-                            "member": {
-                                "target": "test-agent",
-                                "name": "测试专员",
-                                "role": "tester",
-                                "status": "completed",
-                                "description": TEST_AGENT_DESC,
-                                "started_at_ms": 1_700_000_002_000u64
-                            },
-                            "delivery_state": "driving",
-                            "resolved_model": "m-test"
-                        }
-                    })
-                    .to_string()),
-                ),
-                // planned：只是计划、没有执行 ⇒ 跳过（即便字段齐全）。
-                activity(
-                    "call_planned",
-                    "spawn_teammate",
-                    None,
-                    "planned",
-                    Some(&json!({"name": "planned-agent", "description": "不该出现"}).to_string()),
-                    Some(&json!({
-                        "ok": true,
-                        "tool": "spawn_teammate",
-                        "result": {
-                            "member": {
-                                "target": "planned-agent",
-                                "name": "计划代理",
-                                "role": "coder",
-                                "status": "active",
-                                "description": "不该出现"
-                            },
-                            "delivery_state": "not_started"
-                        }
-                    })
-                    .to_string()),
-                ),
-                // 未知工具名：静默忽略。
-                activity(
-                    "call_unknown",
-                    "web_search",
-                    None,
-                    "done",
-                    Some(r#"{"query":"什么都能搜"}"#),
-                    Some(r#"{"ok":true,"tool":"web_search","result":{"hits":1}}"#),
-                ),
-                // 坏 JSON（arguments / result 均非法）：不 panic、不产行。
-                activity(
-                    "call_bad_json",
-                    "spawn_teammate",
-                    None,
-                    "done",
-                    Some("{not json"),
-                    Some("{\"ok\":true, broken"),
-                ),
-                // 字段缺失（member 无 target）：fail-soft 跳过，绝不造行。
-                activity(
-                    "call_missing_target",
-                    "spawn_teammate",
-                    None,
-                    "done",
-                    Some(&json!({"name": "no-target", "description": "缺 target"}).to_string()),
-                    Some(&json!({
-                        "ok": true,
-                        "tool": "spawn_teammate",
-                        "result": {
-                            "member": {
-                                "name": "无目标",
-                                "role": "coder",
-                                "status": "active",
-                                "description": "缺 target"
-                            },
-                            "delivery_state": "driving"
-                        }
-                    })
-                    .to_string()),
-                ),
-            ],
+                        "started_at_ms": 1_700_000_000_000u64
+                    },
+                    "delivery_state": "driving",
+                    "resolved_model": "model-first"
+                }
+            })
+            .to_string()),
         ),
-        trace(
-            "turn-2",
-            vec![
-                // 子代理成功：带真实子会话 id（唯一应当产出 session_id Some 的路径）。
-                activity(
-                    "call_sub_ok",
-                    "subagent",
-                    None,
-                    "done",
-                    Some(&json!({"description": SUBAGENT_OK_DESC, "prompt": "审 PR"}).to_string()),
-                    Some(&json!({
-                        "ok": true,
-                        "tool": "subagent",
-                        "result": {
-                            "subagent_id": "subagent-ok",
-                            "status": "completed",
-                            "resolved_model": "m-x",
-                            "output": "审查完毕"
-                        }
-                    })
-                    .to_string()),
-                ),
-                // 子代理失败：`{ok:false,error:{message}}`，无子会话 id ⇒ name = activity id。
-                activity(
-                    "call_fail_1",
-                    "subagent",
-                    None,
-                    "error",
-                    Some(&json!({"description": SUBAGENT_FAIL_DESC, "prompt": "跑"}).to_string()),
-                    Some(&json!({
-                        "ok": false,
-                        "tool": "subagent",
-                        "error": {"code": "subagent_timeout", "message": "subagent_timeout: exceeded 300s"}
-                    })
-                    .to_string()),
-                ),
-                // ACP 外部委派成功：实测落库形状是 `sessionId` / `agent` 在 result 根上。
-                activity(
-                    "call_acp",
-                    "acp_delegate",
-                    None,
-                    "done",
-                    Some(&json!({
-                        "agent": "antigravity",
-                        "cwd": "/tmp/work",
-                        "description": ACP_DESC,
-                        "prompt": "审 PR"
-                    })
-                    .to_string()),
-                    Some(&json!({
-                        "ok": true,
-                        "tool": "acp_delegate",
-                        "sessionId": "acp-1",
-                        "agent": "antigravity",
-                        "stopReason": "end_turn"
-                    })
-                    .to_string()),
-                ),
-                // ACP 失败：契约要求跳过。
-                activity(
-                    "call_acp_fail",
-                    "acp_delegate",
-                    None,
-                    "error",
-                    Some(&json!({"agent": "broken-acp", "cwd": "/tmp/work", "description": "失败委派"}).to_string()),
-                    Some(&json!({
-                        "ok": false,
-                        "tool": "acp_delegate",
-                        "error": {"code": "acp_failed", "message": "acp delegate failed"}
-                    })
-                    .to_string()),
-                ),
-            ],
+        // 队友第 2 次派生：同名 protocol-agent（running，新 description）⇒ 只留后者。
+        // 这里走 `canonicalToolName` 优先于 `name`，同时验证工具名归一化。
+        activity(
+            "call_spawn_2",
+            "SpawnTeammate",
+            Some("spawn_teammate"),
+            "done",
+            Some(&json!({
+                "name": "protocol-agent",
+                "role": "coder",
+                "description": PROTOCOL_SECOND_DESC,
+                "prompt": "落解析器"
+            })
+            .to_string()),
+            Some(&json!({
+                "ok": true,
+                "tool": "spawn_teammate",
+                "result": {
+                    "member": {
+                        "target": "protocol-agent",
+                        "name": "协议代理",
+                        "role": "coder",
+                        "status": "running",
+                        "description": PROTOCOL_SECOND_DESC,
+                        "started_at_ms": 1_700_000_001_000u64
+                    },
+                    "delivery_state": "driving",
+                    "resolved_model": "model-second"
+                }
+            })
+            .to_string()),
+        ),
+        // 队友失败：`{ok:false,error:{...}}` 没有成员身份 ⇒ 跳过、不产行。
+        activity(
+            "call_spawn_fail",
+            "spawn_teammate",
+            None,
+            "error",
+            Some(&json!({
+                "name": "ghost-agent",
+                "role": "coder",
+                "description": "不该出现的失败队友",
+                "prompt": "x"
+            })
+            .to_string()),
+            Some(
+                &json!({
+                    "ok": false,
+                    "tool": "spawn_teammate",
+                    "error": {"code": "spawn_failed", "message": "engine unavailable"}
+                })
+                .to_string(),
+            ),
         ),
     ]
+}
+
+/// turn-1 后半：另一名队友 / planned / 未知工具 / 坏 JSON / 缺字段。
+fn turn_one_misc_activities() -> Vec<TurnToolActivity> {
+    vec![
+        // 另一名队友：test-agent 成功。
+        activity(
+            "call_spawn_3",
+            "spawn_teammate",
+            None,
+            "done",
+            Some(&json!({
+                "name": "test-agent",
+                "role": "tester",
+                "description": TEST_AGENT_DESC,
+                "prompt": "写测试"
+            })
+            .to_string()),
+            Some(&json!({
+                "ok": true,
+                "tool": "spawn_teammate",
+                "result": {
+                    "member": {
+                        "target": "test-agent",
+                        "name": "测试专员",
+                        "role": "tester",
+                        "status": "completed",
+                        "description": TEST_AGENT_DESC,
+                        "started_at_ms": 1_700_000_002_000u64
+                    },
+                    "delivery_state": "driving",
+                    "resolved_model": "m-test"
+                }
+            })
+            .to_string()),
+        ),
+        // planned：只是计划、没有执行 ⇒ 跳过（即便字段齐全）。
+        activity(
+            "call_planned",
+            "spawn_teammate",
+            None,
+            "planned",
+            Some(&json!({"name": "planned-agent", "description": "不该出现"}).to_string()),
+            Some(&json!({
+                "ok": true,
+                "tool": "spawn_teammate",
+                "result": {
+                    "member": {
+                        "target": "planned-agent",
+                        "name": "计划代理",
+                        "role": "coder",
+                        "status": "active",
+                        "description": "不该出现"
+                    },
+                    "delivery_state": "not_started"
+                }
+            })
+            .to_string()),
+        ),
+        // 未知工具名：静默忽略。
+        activity(
+            "call_unknown",
+            "web_search",
+            None,
+            "done",
+            Some(r#"{"query":"什么都能搜"}"#),
+            Some(r#"{"ok":true,"tool":"web_search","result":{"hits":1}}"#),
+        ),
+        // 坏 JSON（arguments / result 均非法）：不 panic、不产行。
+        activity(
+            "call_bad_json",
+            "spawn_teammate",
+            None,
+            "done",
+            Some("{not json"),
+            Some("{\"ok\":true, broken"),
+        ),
+        // 字段缺失（member 无 target）：fail-soft 跳过，绝不造行。
+        activity(
+            "call_missing_target",
+            "spawn_teammate",
+            None,
+            "done",
+            Some(&json!({"name": "no-target", "description": "缺 target"}).to_string()),
+            Some(&json!({
+                "ok": true,
+                "tool": "spawn_teammate",
+                "result": {
+                    "member": {
+                        "name": "无目标",
+                        "role": "coder",
+                        "status": "active",
+                        "description": "缺 target"
+                    },
+                    "delivery_state": "driving"
+                }
+            })
+            .to_string()),
+        ),
+    ]
+}
+
+/// turn-2：子代理成功 / 子代理失败 / ACP 成功 / ACP 失败。
+fn turn_two_activities() -> Vec<TurnToolActivity> {
+    vec![
+        // 子代理成功：带真实子会话 id（唯一应当产出 session_id Some 的路径）。
+        activity(
+            "call_sub_ok",
+            "subagent",
+            None,
+            "done",
+            Some(&json!({"description": SUBAGENT_OK_DESC, "prompt": "审 PR"}).to_string()),
+            Some(&json!({
+                "ok": true,
+                "tool": "subagent",
+                "result": {
+                    "subagent_id": "subagent-ok",
+                    "status": "completed",
+                    "resolved_model": "m-x",
+                    "output": "审查完毕"
+                }
+            })
+            .to_string()),
+        ),
+        // 子代理失败：`{ok:false,error:{message}}`，无子会话 id ⇒ name = activity id。
+        activity(
+            "call_fail_1",
+            "subagent",
+            None,
+            "error",
+            Some(&json!({"description": SUBAGENT_FAIL_DESC, "prompt": "跑"}).to_string()),
+            Some(&json!({
+                "ok": false,
+                "tool": "subagent",
+                "error": {"code": "subagent_timeout", "message": "subagent_timeout: exceeded 300s"}
+            })
+            .to_string()),
+        ),
+        // ACP 外部委派成功：实测落库形状是 `sessionId` / `agent` 在 result 根上。
+        activity(
+            "call_acp",
+            "acp_delegate",
+            None,
+            "done",
+            Some(&json!({
+                "agent": "antigravity",
+                "cwd": "/tmp/work",
+                "description": ACP_DESC,
+                "prompt": "审 PR"
+            })
+            .to_string()),
+            Some(&json!({
+                "ok": true,
+                "tool": "acp_delegate",
+                "sessionId": "acp-1",
+                "agent": "antigravity",
+                "stopReason": "end_turn"
+            })
+            .to_string()),
+        ),
+        // ACP 失败：契约要求跳过。
+        activity(
+            "call_acp_fail",
+            "acp_delegate",
+            None,
+            "error",
+            Some(&json!({"agent": "broken-acp", "cwd": "/tmp/work", "description": "失败委派"}).to_string()),
+            Some(&json!({
+                "ok": false,
+                "tool": "acp_delegate",
+                "error": {"code": "acp_failed", "message": "acp delegate failed"}
+            })
+            .to_string()),
+        ),
+    ]
+}
+
+/// 完整真实形状夹具：队友同名二次派生、子代理成功/失败、ACP 成功、planned、未知工具、坏 JSON。
+fn real_shape_traces() -> Vec<TurnTraceRecord> {
+    let mut turn_one = turn_one_spawn_activities();
+    turn_one.extend(turn_one_misc_activities());
+    vec![trace("turn-1", turn_one), trace("turn-2", turn_two_activities())]
 }
 
 #[test]

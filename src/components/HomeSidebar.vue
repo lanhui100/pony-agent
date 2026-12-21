@@ -40,12 +40,13 @@ const hasPlanOrTasks = computed(
     planStore.todos.length > 0
 );
 
-// 团队在有队友或子智能体运行时显示（含成员数 > 1 或存在本会话 subagentRuns）
+// 团队在有队友或子智能体运行时显示（含成员数 > 1 或存在本会话 subagentRuns；历史会话也能展开团队面板）
 const hasSubagents = computed(() => {
   return (
     teamStore.members.some((m) => m.target !== "lead") ||
     teamStore.members.length > 1 ||
-    teamStore.subagentRuns.length > 0
+    teamStore.subagentRuns.length > 0 ||
+    teamStore.historyAgents.length > 0
   );
 });
 

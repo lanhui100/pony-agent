@@ -160,6 +160,8 @@ export const useTeamStore = defineStore("team", {
         this.members = [];
         this.tasks = [];
         this.subagentRuns = [];
+        this.historyAgents = [];
+        this.historyAgentsSessionId = null;
         this.activeSubSession = null;
         setTeamSubSessionOpen(false);
         this.loading = false;
@@ -189,6 +191,8 @@ export const useTeamStore = defineStore("team", {
         if (Array.isArray(subagentsRes)) {
           this.subagentRuns = subagentsRes;
         }
+        // 历史会话兜底：live 全空时非阻塞幂等拉一次历史智能体行（不进 2s 轮询）。
+        void this.ensureHistoryAgents(sid);
         // 若当前正打开某子会话抽屉，同步刷新其状态标签（例如 running -> completed）。
         if (this.activeSubSession) {
           const activeId = this.activeSubSession.sessionId;
@@ -234,9 +238,25 @@ export const useTeamStore = defineStore("team", {
      * 幂等：同一 sessionId 只拉一次（由 `historyAgentsSessionId` 守卫），失败静默；
      * 仅在 `members`（过滤 lead 后）与 `subagentRuns` 皆空时调用 `team_get_history_agents`；
      * 会话切换时由 `fetchTeamOverview` 一并清空，允许重新拉取；不得进入 2s 轮询。
-     * 空实现占位：实现由 Executor-Desktop 补齐。
      */
-    async ensureHistoryAgents(_sessionId: string): Promise<void> {},
+    async ensureHistoryAgents(sessionId: string): Promise<void> {
+      const sid = sessionId?.trim();
+      if (!sid) return;
+      if (this.historyAgentsSessionId === sid) return;
+      const liveTeammates = this.members.filter((m) => m.target !== "lead");
+      if (liveTeammates.length > 0 || this.subagentRuns.length > 0) return;
+      if (!isTauriAvailable()) return;
+      this.historyAgentsSessionId = sid;
+      try {
+        const rows = await safeInvoke<HistoryAgentRow[]>("team_get_history_agents", {
+          sessionId: sid,
+        });
+        if (this.historyAgentsSessionId !== sid) return;
+        this.historyAgents = Array.isArray(rows) ? rows : [];
+      } catch (error) {
+        console.warn("Failed to load history agents for session:", error);
+      }
+    },
 
     /**
      * 契约 C5：中断一个**子智能体**（按子会话 id 精确取消）。

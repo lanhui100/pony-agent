@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::tui::protocol::{AgentRosterEntry, GoalPhase, SubagentViewRow, TuiTask, TuiTaskStatus};
+use crate::tui::session_history::SessionHistorySnapshot;
 use crate::tui::i18n::{Locale, localize_agent_name, localize_lead_name, ui_strings};
 use crate::tui::render::metrics::{RunningStatusFields, elapsed_label, turn_lifecycle};
 use crate::tui::status_dwell::{StatusCandidate, StatusTone, ToolActivity, followup_phase_text};
@@ -824,7 +825,90 @@ pub fn project_right_cards(state: &TuiState, now_ms: u64) -> Vec<StudioAgentCard
             .then_with(|| a.display_name.cmp(&b.display_name))
     });
 
+    // 历史兜底：live 三源（非 lead 名册 / 子智能体运行表 / ACP 活跃注册表）全空时才补历史卡片，
+    // 保证历史会话切到工坊不整栏空白；追加在 live 卡片之后，不参与 live 排序语义。
+    if live_agent_sources_are_empty(state) {
+        if let Some(snapshot) = state
+            .history_snapshot
+            .as_ref()
+            .filter(|snapshot| snapshot.has_agent_rows())
+        {
+            cards.extend(project_history_agent_cards(snapshot));
+        }
+    }
+
     cards
+}
+
+/// live 三源是否全空（与 [`project_right_cards`] 的 live 遍历判据同源：名册排除 `lead` 伪成员）。
+fn live_agent_sources_are_empty(state: &TuiState) -> bool {
+    let has_live_teammates = state.agent_roster_state.as_ref().is_some_and(|roster| {
+        roster
+            .entries
+            .iter()
+            .any(|entry| !entry.target.eq_ignore_ascii_case("lead"))
+    });
+    !has_live_teammates && state.subagent_runs.is_empty() && state.acp_delegates.is_empty()
+}
+
+/// 历史智能体的只读卡片：一律 `Idle`、无动效、无 `session_id`、无 `mention_target`（历史进程已结束）。
+fn project_history_agent_cards(snapshot: &SessionHistorySnapshot) -> Vec<StudioAgentCard> {
+    let mut cards = Vec::new();
+    for teammate in &snapshot.teammates {
+        cards.push(history_agent_card(
+            "history-teammate",
+            &teammate.name,
+            &teammate.description,
+            AgentRoleKind::Teammate,
+        ));
+    }
+    for run in &snapshot.subagents {
+        cards.push(history_agent_card(
+            "history-subagent",
+            &run.session_id,
+            &run.description,
+            AgentRoleKind::Subagent,
+        ));
+    }
+    for delegate in &snapshot.acp {
+        let description = delegate.description.as_deref().unwrap_or_default();
+        cards.push(history_agent_card(
+            "history-acp",
+            &delegate.agent_id,
+            description,
+            AgentRoleKind::Subagent,
+        ));
+    }
+    cards
+}
+
+fn history_agent_card(
+    key_prefix: &str,
+    name: &str,
+    description: &str,
+    role: AgentRoleKind,
+) -> StudioAgentCard {
+    let key = format!("{key_prefix}:{name}");
+    let description = description.trim();
+    let display_name = if description.is_empty() {
+        name.to_string()
+    } else {
+        description.to_string()
+    };
+    StudioAgentCard {
+        sprite: sprite_for_agent(role, &key),
+        tone: tone_for_agent(role, &key),
+        key,
+        display_name,
+        elapsed: None,
+        mention_target: None,
+        session_id: None,
+        role,
+        state: AgentVisualState::Idle,
+        phase: AgentLivePhase::Idle,
+        active_tool_label: None,
+        detail: clear_detail_immediately(),
+    }
 }
 
 /// 判定一条 `MessageRole::System` 是否为子智能体/搭档汇报提示条目（复用消息流统一图标契约）。
