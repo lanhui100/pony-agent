@@ -119,6 +119,7 @@ fn clean_path(p: &str) -> Option<String> {
 
 enum FileAction {
     Modify {
+        old_path: Option<String>,
         path: String,
         #[allow(dead_code)]
         original_crlf: bool,
@@ -284,6 +285,7 @@ pub fn apply_patch_in_workspace(
                 .collect();
 
             let mut current_lines = target_lines;
+            let mut line_offset: isize = 0;
             for hunk in fp.hunks {
                 let mut old_ctx = Vec::new();
                 let mut new_ctx = Vec::new();
@@ -299,13 +301,20 @@ pub fn apply_patch_in_workspace(
                     }
                 }
 
-                // 尝试在 current_lines 中匹配 old_ctx
-                let match_pos = if hunk.old_start > 0 && hunk.old_start <= current_lines.len() + 1 {
-                    let expected_idx = hunk.old_start - 1;
-                    if expected_idx + old_ctx.len() <= current_lines.len()
-                        && current_lines[expected_idx..expected_idx + old_ctx.len()] == old_ctx[..]
-                    {
-                        Some(expected_idx)
+                // 尝试在 current_lines 中匹配 old_ctx（跟踪同一文件内前序 hunk 的累计行偏移）
+                let match_pos = if old_ctx.is_empty() {
+                    let base = hunk.old_start.saturating_sub(1) as isize + line_offset;
+                    Some(base.clamp(0, current_lines.len() as isize) as usize)
+                } else if hunk.old_start > 0 {
+                    let shifted = (hunk.old_start - 1) as isize + line_offset;
+                    let try_at = |idx: usize| {
+                        idx + old_ctx.len() <= current_lines.len()
+                            && current_lines[idx..idx + old_ctx.len()] == old_ctx[..]
+                    };
+                    if shifted >= 0 && try_at(shifted as usize) {
+                        Some(shifted as usize)
+                    } else if try_at(hunk.old_start - 1) {
+                        Some(hunk.old_start - 1)
                     } else {
                         None
                     }
@@ -313,13 +322,29 @@ pub fn apply_patch_in_workspace(
                     None
                 };
 
-                let pos = match_pos.or_else(|| {
-                    (0..=current_lines.len().saturating_sub(old_ctx.len()))
-                        .find(|&idx| current_lines[idx..idx + old_ctx.len()] == old_ctx[..])
-                });
+                let pos = if let Some(exact) = match_pos {
+                    Some(exact)
+                } else if old_ctx.is_empty() {
+                    Some(0)
+                } else {
+                    let matches: Vec<usize> = (0..=current_lines.len().saturating_sub(old_ctx.len()))
+                        .filter(|&idx| current_lines[idx..idx + old_ctx.len()] == old_ctx[..])
+                        .collect();
+                    if matches.len() > 1 {
+                        return Err(format!(
+                            "Ambiguous hunk match in file {} (found {} candidate positions for context at line {})",
+                            old_rel,
+                            matches.len(),
+                            hunk.old_start
+                        ));
+                    }
+                    matches.into_iter().next()
+                };
 
                 if let Some(idx) = pos {
+                    let delta = new_ctx.len() as isize - old_ctx.len() as isize;
                     current_lines.splice(idx..idx + old_ctx.len(), new_ctx);
+                    line_offset += delta;
                 } else {
                     return Err(format!(
                         "Hunk failed to match context in file {}: {:?}",
@@ -334,7 +359,13 @@ pub fn apply_patch_in_workspace(
                 final_content.push_str(delimiter);
             }
 
+            let renamed_from = if old_rel != new_rel {
+                Some(old_rel.clone())
+            } else {
+                None
+            };
             actions.push(FileAction::Modify {
+                old_path: renamed_from,
                 path: new_rel.clone(),
                 original_crlf,
                 new_content: final_content,
@@ -343,27 +374,165 @@ pub fn apply_patch_in_workspace(
         }
     }
 
-    // 第二阶段：真实原子提交 (Commit Phase)
-    for action in actions {
-        match action {
-            FileAction::Modify { path, new_content, .. } => {
-                let target = workspace_root.join(&path);
-                fs::write(target, new_content).map_err(|e| e.to_string())?;
-            }
-            FileAction::Create { path, new_content } => {
-                let target = workspace_root.join(&path);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    // 第二阶段：真实原子提交与失败回滚 (Atomic Commit + Rollback Phase)
+    fn atomic_write_file(target: &std::path::Path, content: &[u8]) -> Result<(), String> {
+        use std::io::Write;
+        static PATCH_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let seq = PATCH_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file_name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("patch");
+        let tmp_path = target.with_file_name(format!(
+            ".{file_name}.pony_patch.{}.{}.tmp",
+            std::process::id(),
+            seq
+        ));
+        let existing_perms = fs::metadata(target).ok().map(|m| m.permissions());
+        {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+                .map_err(|e| format!("create temp patch file `{}` failed: {e}", tmp_path.display()))?;
+            f.write_all(content)
+                .map_err(|e| format!("write temp patch file `{}` failed: {e}", tmp_path.display()))?;
+            f.sync_all()
+                .map_err(|e| format!("sync temp patch file `{}` failed: {e}", tmp_path.display()))?;
+        }
+        if let Some(perms) = existing_perms {
+            let _ = fs::set_permissions(&tmp_path, perms);
+        }
+        #[cfg(windows)]
+        {
+            if target.exists() {
+                let bak_path = target.with_file_name(format!(
+                    ".{file_name}.pony_patch_bak.{}.{}.tmp",
+                    std::process::id(),
+                    seq
+                ));
+                fs::rename(target, &bak_path).map_err(|e| {
+                    let _ = fs::remove_file(&tmp_path);
+                    format!("stage backup for `{}` failed: {e}", target.display())
+                })?;
+                if let Err(e) = fs::rename(&tmp_path, target) {
+                    let _ = fs::rename(&bak_path, target);
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(format!("commit patch file `{}` failed: {e}", target.display()));
                 }
-                fs::write(target, new_content).map_err(|e| e.to_string())?;
+                let _ = fs::remove_file(&bak_path);
+                return Ok(());
             }
-            FileAction::Delete { path } => {
-                let target = workspace_root.join(&path);
-                if target.exists() {
-                    fs::remove_file(target).map_err(|e| e.to_string())?;
+        }
+        fs::rename(&tmp_path, target).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("commit patch file `{}` failed: {e}", target.display())
+        })
+    }
+
+    fn refers_to_same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+        if a == b {
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) {
+                return ma.dev() == mb.dev() && ma.ino() == mb.ino();
+            }
+        }
+        if let (Ok(ca), Ok(cb)) = (a.canonicalize(), b.canonicalize()) {
+            return ca == cb;
+        }
+        false
+    }
+
+    enum RollbackOp {
+        RestoreFile { path: PathBuf, original: Vec<u8> },
+        RemoveCreated { path: PathBuf },
+    }
+    let mut rollback_log: Vec<RollbackOp> = Vec::new();
+
+    let commit_result: Result<(), String> = (|| {
+        for action in actions {
+            match action {
+                FileAction::Modify {
+                    old_path,
+                    path,
+                    new_content,
+                    ..
+                } => {
+                    let target = workspace_root.join(&path);
+                    if target.exists() {
+                        let orig = fs::read(&target).map_err(|e| e.to_string())?;
+                        rollback_log.push(RollbackOp::RestoreFile {
+                            path: target.clone(),
+                            original: orig,
+                        });
+                    } else {
+                        rollback_log.push(RollbackOp::RemoveCreated {
+                            path: target.clone(),
+                        });
+                    }
+                    atomic_write_file(&target, new_content.as_bytes())?;
+                    if let Some(old_rel) = old_path {
+                        let old_target = workspace_root.join(&old_rel);
+                        if old_target.exists() && !refers_to_same_file(&old_target, &target) {
+                            let orig_old = fs::read(&old_target).map_err(|e| e.to_string())?;
+                            rollback_log.push(RollbackOp::RestoreFile {
+                                path: old_target.clone(),
+                                original: orig_old,
+                            });
+                            fs::remove_file(&old_target).map_err(|e| e.to_string())?;
+                        }
+                    }
+                }
+                FileAction::Create { path, new_content } => {
+                    let target = workspace_root.join(&path);
+                    if target.exists() {
+                        let orig = fs::read(&target).map_err(|e| e.to_string())?;
+                        rollback_log.push(RollbackOp::RestoreFile {
+                            path: target.clone(),
+                            original: orig,
+                        });
+                    } else {
+                        rollback_log.push(RollbackOp::RemoveCreated {
+                            path: target.clone(),
+                        });
+                    }
+                    atomic_write_file(&target, new_content.as_bytes())?;
+                }
+                FileAction::Delete { path } => {
+                    let target = workspace_root.join(&path);
+                    if target.exists() {
+                        let orig = fs::read(&target).map_err(|e| e.to_string())?;
+                        rollback_log.push(RollbackOp::RestoreFile {
+                            path: target.clone(),
+                            original: orig,
+                        });
+                        fs::remove_file(&target).map_err(|e| e.to_string())?;
+                    }
                 }
             }
         }
+        Ok(())
+    })();
+
+    if let Err(err) = commit_result {
+        for op in rollback_log.into_iter().rev() {
+            match op {
+                RollbackOp::RestoreFile { path, original } => {
+                    let _ = atomic_write_file(&path, &original);
+                }
+                RollbackOp::RemoveCreated { path } => {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+        return Err(err);
     }
 
     Ok(ApplyPatchResult {

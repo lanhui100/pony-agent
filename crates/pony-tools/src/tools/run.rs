@@ -199,8 +199,33 @@ impl ToolRouter {
         } else {
             None
         };
-        let (program, arguments) =
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let (mut program, mut arguments) =
             workspace_command_parts_with_batch(command, &cwd, batch_script_path.as_deref());
+        // Phase 2A 真实强制隔离：当后端声明强制 OS 沙箱（如 Linux NativeSandboxBackend bwrap）时，
+        // 必须真正用 wrap_command_with_bwrap 包装命令，履行 T2-2 诚实性契约。
+        #[cfg(target_os = "linux")]
+        if backend.enforces_os_sandbox() {
+            match crate::sandbox::wrap_command_with_bwrap(
+                &program,
+                &arguments,
+                &execution_root,
+                sandbox_request.allow_network,
+            ) {
+                Ok(spec) => {
+                    program = spec.program;
+                    arguments = spec.args;
+                }
+                Err(reason) => {
+                    return error_result(
+                        TOOL_WORKSPACE_RUN_COMMAND,
+                        "sandbox_denied",
+                        reason,
+                        Some("原生 Linux bwrap 沙箱包装失败（fail-closed）。".to_string()),
+                    );
+                }
+            }
+        }
         let _sanitize_guard = context.sanitize_env.then(crate::process::enter_sensitive_env_sanitization); let handle = match self.process_manager.start(&ProcessStartRequest {
             session_id: session_id.clone(),
             program,

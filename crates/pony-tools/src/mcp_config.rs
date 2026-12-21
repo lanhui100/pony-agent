@@ -34,7 +34,7 @@ use serde_json::Value;
 
 use crate::mcp_client::{
     is_denied_spec_env_key, McpClient, McpClientError, McpServerSpec, McpToolSpec,
-    DEFAULT_TIMEOUT, DEFAULT_CONNECT_TIMEOUT,
+    DEFAULT_TIMEOUT,
 };
 use crate::tools::{
     ToolDefinition, ToolDescriptor, ToolDescriptorSource, ToolDisplayMetadata, ToolExecutionPolicy,
@@ -732,7 +732,7 @@ impl McpToolProvider {
         let timeout = timeout.max(Duration::from_millis(1));
         let client = McpClient::connect_with_timeouts(
             &entry.spec,
-            timeout.max(DEFAULT_CONNECT_TIMEOUT.min(timeout)),
+            timeout,
             timeout,
         )
         .map_err(|err| provider_error_string(&err))?;
@@ -1053,12 +1053,36 @@ pub struct McpToolChannel {
 impl McpToolChannel {
     /// 按配置连接所有 server。单条失败只记录，不影响其它 server。
     pub fn connect(load: &McpConfigLoad, timeout: Duration) -> Self {
+        const MAX_PARALLEL_CONNECT: usize = 8;
         let mut providers = Vec::new();
         let mut failures = Vec::new();
-        for entry in &load.servers {
-            match McpToolProvider::connect(entry, timeout) {
-                Ok(provider) => providers.push(Arc::new(provider)),
-                Err(error) => failures.push(McpServerHealth::failed(entry, &error)),
+        for chunk in load.servers.chunks(MAX_PARALLEL_CONNECT) {
+            let chunk_results: Vec<(&McpServerEntry, Result<McpToolProvider, String>)> =
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = chunk
+                        .iter()
+                        .map(|entry| {
+                            scope.spawn(move || (entry, McpToolProvider::connect(entry, timeout)))
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .zip(chunk.iter())
+                        .map(|(handle, entry)| match handle.join() {
+                            Ok(pair) => pair,
+                            Err(_) => (
+                                entry,
+                                Err("mcp_connect_panicked: worker thread panicked during connect"
+                                    .to_string()),
+                            ),
+                        })
+                        .collect()
+                });
+            for (entry, outcome) in chunk_results {
+                match outcome {
+                    Ok(provider) => providers.push(Arc::new(provider)),
+                    Err(error) => failures.push(McpServerHealth::failed(entry, &error)),
+                }
             }
         }
         Self {

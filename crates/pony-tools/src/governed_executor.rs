@@ -1113,7 +1113,7 @@ fn build_governed_executor_inner(
         }
     }
     dispatcher.register_policy_evaluator(Arc::new(evaluator));
-    let native_probe = NativeSandboxBackend::detect();
+    let native_probe = NativeSandboxBackend::detect_for_workspace(workspace.clone());
     let native_available = native_probe.availability() == SandboxAvailability::Available;
     match &sandbox_override {
         Some(backend) => dispatcher.register_sandbox_backend(Arc::clone(backend)),

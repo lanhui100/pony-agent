@@ -156,7 +156,7 @@ pub(super) fn resolve_anthropic_auth_type(config: &ResolvedProviderSelection) ->
 
 /// 在 Anthropic 请求的 `messages` 尾部放置单个 `ephemeral` cache_control 断点：
 /// 先清除历史块中可能残留的旧断点（避免超过 Anthropic 4 断点上限），再为最后一条可缓存消息块加标记
-/// （跳过 `thinking` / `redacted_thinking` 及空文本块）。与 system(1) + tools(1) 合计最多 3 断点。
+/// （跳过 `thinking` / `redacted_thinking` 及空文本块）。与 system(最多 2: System + Developer) + tools(1) 合计最多 4 断点（严守 Anthropic 4 断点上限）。
 pub(super) fn attach_anthropic_messages_cache_breakpoint(body: &mut Value) {
     let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
@@ -791,36 +791,50 @@ pub(super) fn is_system_reminder_message(content: &str) -> bool {
     trimmed.starts_with("<system-reminder>")
 }
 
-pub(super) fn anthropic_system_text(input: &[ProviderMessage]) -> String {
-    input
-        .iter()
-        .filter(|message| matches!(message.role, ProviderRole::System | ProviderRole::Developer))
-        // 过滤掉 Previous assistant reply（assistant 轮次）与尾部 <system-reminder>（易变提醒进 user 消息，避免打穿 Anthropic system 缓存）
-        .filter(|message| {
-            !message.content.starts_with("Previous assistant reply:")
-                && (!matches!(message.role, ProviderRole::Developer)
-                    || !is_system_reminder_message(&message.content))
-        })
-        .map(|message| message.content.clone())
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
 pub fn anthropic_system_payload(input: &[ProviderMessage]) -> Value {
-    let text = anthropic_system_text(input);
-    if text.trim().is_empty() {
+    // Phase 2C：将稳定静态 System 基础指令与半动态 Developer 上下文拆分为独立 cache_control 断点，
+    // 这样仅变更 Developer 段落（工作区/技能动态提示）时不会打穿第一段 System KV Cache。
+    let system_part = input
+        .iter()
+        .filter(|m| matches!(m.role, ProviderRole::System))
+        .filter(|m| !m.content.starts_with("Previous assistant reply:"))
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("
+
+");
+    let developer_part = input
+        .iter()
+        .filter(|m| matches!(m.role, ProviderRole::Developer))
+        .filter(|m| {
+            !m.content.starts_with("Previous assistant reply:")
+                && !is_system_reminder_message(&m.content)
+        })
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("
+
+");
+
+    let mut blocks = Vec::new();
+    if !system_part.trim().is_empty() {
+        blocks.push(json!({
+            "type": "text",
+            "text": system_part,
+            "cache_control": { "type": "ephemeral" }
+        }));
+    }
+    if !developer_part.trim().is_empty() {
+        blocks.push(json!({
+            "type": "text",
+            "text": developer_part,
+            "cache_control": { "type": "ephemeral" }
+        }));
+    }
+    if blocks.is_empty() {
         Value::String(String::new())
     } else {
-        // 声明 cache_control 断点，触发 Anthropic Prompt Caching
-        json!([
-            {
-                "type": "text",
-                "text": text,
-                "cache_control": {
-                    "type": "ephemeral"
-                }
-            }
-        ])
+        Value::Array(blocks)
     }
 }
 
@@ -902,7 +916,7 @@ pub(super) fn anthropic_conversation_messages(request: &ProviderRequest) -> Vec<
                         "content": message.content
                     }));
                 }
-                // 其他稳定 Developer 消息继续留在 system text 中（由 anthropic_system_text 处理）
+                // 其他稳定 Developer 消息继续留在 system text 中（由 anthropic_system_payload 处理）
             }
             ProviderRole::System => {
                 // System 消息留在 system text 中
