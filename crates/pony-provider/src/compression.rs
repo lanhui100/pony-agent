@@ -41,7 +41,9 @@ impl Default for CompressionConfig {
     fn default() -> Self {
         Self {
             trigger_threshold: 0.8,
-            headroom_tokens: 16_384,
+            // 对齐 DeepSeek-Harness 默认 65,536 headroom_tokens（floor(min(W * 0.8, W - O - 65536))），
+            // 为 Prefix-Fork 摘要请求留出充足净空，避免临近上限时被迫就地剪枝破坏 KV Cache 前缀。
+            headroom_tokens: 65_536,
             reserved_completion_tokens: 4_096,
             retain_ratio: 0.16,
             summary_role: "user".to_string(),
@@ -69,7 +71,12 @@ pub fn calculate_threshold_tokens(
     config: &CompressionConfig,
 ) -> usize {
     let message_budget = context_window.saturating_sub(reserved_completion_tokens);
-    let pressure_budget = message_budget.saturating_sub(config.headroom_tokens);
+    // 连续单调小窗口防护：将有效 headroom 平滑钳制在 `message_budget / 2` 以内，
+    // 使 `pressure_budget = max(mb - headroom, ceil(mb / 2))` 对窗口单调不减，
+    // 既在大窗口下与 DSH 65,536 headroom 逐 token 一致，又保证任意有效窗口下
+    // 均无非单调陡崖且严格满足 `retain_tokens (16%) < threshold_tokens`。
+    let effective_headroom = config.headroom_tokens.min(message_budget / 2);
+    let pressure_budget = message_budget.saturating_sub(effective_headroom);
     let ratio_threshold = (context_window as f64 * config.trigger_threshold) as usize;
     std::cmp::min(ratio_threshold, pressure_budget)
 }
@@ -831,6 +838,50 @@ mod tests {
         // min(80_000, 68_000) = 68_000
         let threshold2 = calculate_threshold_tokens(100_000, 2_000, &high_headroom_config);
         assert_eq!(threshold2, 68_000);
+
+        // 默认配置对齐 DSH 65,536 headroom：
+        let dsh_default = CompressionConfig::default();
+        assert_eq!(dsh_default.headroom_tokens, 65_536);
+        // 1M 窗口 + 64K 输出：min(800_000, 1_000_000 - 65_536 - 65_536) = 800_000
+        assert_eq!(calculate_threshold_tokens(1_000_000, 65_536, &dsh_default), 800_000);
+        // 256K 窗口 + 64K 输出：min(204_800, 256_000 - 65_536 - 65_536) = 124_928
+        assert_eq!(calculate_threshold_tokens(256_000, 65_536, &dsh_default), 124_928);
+        // 128K 窗口 + 16K 输出：mb = 111_616, mb/2 = 55_808 < 65_536 ⇒ eff_headroom = 55_808, threshold = 55_808
+        assert_eq!(calculate_threshold_tokens(128_000, 16_384, &dsh_default), 55_808);
+        // 32K 小窗口平滑钳制：mb = 28_672 ⇒ eff_headroom = 14_336, threshold = 14_336 > retain (4_587)
+        assert_eq!(calculate_threshold_tokens(32_768, 4_096, &dsh_default), 14_336);
+        // 边界单调性与 retain < threshold 不变量校验（覆盖 65,536 < W - O <= 78,019 敏感区间）：
+        let boundary_cases = [
+            (32_768usize, 4_096usize),
+            (65_536, 8_192),
+            (128_000, 64_000),
+            (131_072, 65_536),
+            (131_072, 65_535),
+            (131_072, 64_000),
+            (128_000, 50_000),
+            (128_000, 8_192),
+            (256_000, 65_536),
+            (1_000_000, 65_536),
+        ];
+        let mut prev_mb_and_thresh: Option<(usize, usize)> = None;
+        for (w, o) in boundary_cases {
+            let thresh = calculate_threshold_tokens(w, o, &dsh_default);
+            let retain = dsh_default.retain_tokens(w, o);
+            assert!(
+                retain < thresh,
+                "invariant violated for W={w}, O={o}: retain={retain} >= thresh={thresh}"
+            );
+            let mb = w - o;
+            if let Some((prev_mb, prev_thresh)) = prev_mb_and_thresh {
+                if mb >= prev_mb {
+                    assert!(
+                        thresh >= prev_thresh,
+                        "non-monotonic cliff: mb {prev_mb}->{mb} dropped thresh {prev_thresh}->{thresh}"
+                    );
+                }
+            }
+            prev_mb_and_thresh = Some((mb, thresh));
+        }
     }
 
     #[test]
@@ -1119,7 +1170,7 @@ Some trailing text"#;
         let threshold = calculate_threshold_tokens(window, 64_000, &CompressionConfig::default());
         assert_eq!(
             threshold, 800_000,
-            "1M 默认下水位取触发比例 0.8（压力预算 919_616 更晚），实际 {threshold}"
+            "1M 默认下水位取触发比例 0.8（压力预算 870_464 更晚），实际 {threshold}"
         );
         assert!(threshold < window, "水位必须严格早于窗口硬顶");
     }

@@ -136,7 +136,7 @@ fn prefix_fork_preserves_unmutated_native_prefix_and_observation_within_budget()
     };
 
     let (request, pruned_for_overflow) =
-        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx);
+        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, false);
     assert!(!pruned_for_overflow, "窗口充足时不得改写原生前缀以保 KV Cache");
     assert!(
         !request.native_messages.is_empty(),
@@ -181,7 +181,7 @@ fn prefix_fork_falls_back_to_pruning_only_when_exceeding_safe_window() {
         CompactionPrefixContext::minimal_fallback(pony_protocol::harness_mode::HarnessMode::Standard);
 
     let (request, pruned_for_overflow) =
-        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx);
+        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, false);
     assert!(pruned_for_overflow, "超出模型安全窗口时必须回退剪枝避免压缩调用自身溢出");
     assert!(request
         .native_messages
@@ -393,7 +393,7 @@ fn summarize_with_deadline_forwards_active_tools_in_http_payload() {
         capability_snapshot: None,
     };
     let (request, pruned) =
-        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx);
+        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, false);
     assert!(!pruned);
 
     let summary = summarize_with_deadline("http-prefix-fork", &provider, &request, prefix_ctx.tools.clone())
@@ -471,9 +471,9 @@ fn workspace_mode_work_propagates_to_compaction_stable_prefix() {
         ..coding_ctx.clone()
     };
     let (coding_req, _) =
-        build_compaction_request(&provider, &session, &to_compress, &[], &coding_ctx);
+        build_compaction_request(&provider, &session, &to_compress, &[], &coding_ctx, None, false);
     let (work_req, _) =
-        build_compaction_request(&provider, &session, &to_compress, &[], &work_ctx);
+        build_compaction_request(&provider, &session, &to_compress, &[], &work_ctx, None, false);
     assert_ne!(
         coding_req.observation.stable_prefix_text,
         work_req.observation.stable_prefix_text,
@@ -662,7 +662,7 @@ fn summarize_with_deadline_rejects_preamble_plus_tool_call_and_retries_without_t
         capability_snapshot: None,
     };
     let (request, _) =
-        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx);
+        build_compaction_request(&provider, &session, &to_compress, &raw_native, &prefix_ctx, None, false);
 
     let summary = summarize_with_deadline(
         "tool-call-guard",
@@ -938,3 +938,214 @@ fn summarize_with_deadline_rejects_preamble_plus_tool_call_and_retries_without_t
         prune_retained_tail_transcript("s", &mut long);
         assert!(long[0]["content"].as_str().unwrap().contains(crate::agent::tool_pruner::PRUNE_MARKER));
     }
+
+#[test]
+fn prepare_prefix_fork_preserves_verbatim_prefix_when_measured_usage_fits_budget() {
+    // 窗口 128K、输出 4K ⇒ safe_budget = min(121_600, 124_000) = 121_600
+    let provider = make_test_provider(Some(128_000));
+    // 构造超大工具输出，使本地 chars/3 启发式超过 121_600 tokens（> 380K 字符）
+    let huge_tool_output = "x".repeat(600_000);
+    let raw_native = vec![
+        serde_json::json!({"role": "user", "content": "inspect logs"}),
+        serde_json::json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "Read", "arguments": "{}"}}]
+        }),
+        serde_json::json!({"role": "tool", "tool_call_id": "call_1", "content": huge_tool_output}),
+        serde_json::json!({"role": "assistant", "content": "done"}),
+    ];
+
+    // 1) 若有真实上轮 measured_input_tokens = 90_000（在 safe_budget 内），绝不因启发式高估就地剪枝破坏 KV Cache
+    let (verbatim, pruned_with_measured) = prepare_prefix_fork_native_slice(
+        &provider,
+        &[],
+        &raw_native,
+        "summarize",
+        &[],
+        4_096,
+        Some(90_000),
+        false,
+    );
+    assert!(!pruned_with_measured);
+    assert_eq!(verbatim[2]["content"], raw_native[2]["content"]);
+
+    // 2) 若无 measured_input_tokens（回退启发式）且估算超窗，或 force_prune = true，则回退就地剪枝
+    let (pruned_fallback, did_prune_fallback) = prepare_prefix_fork_native_slice(
+        &provider,
+        &[],
+        &raw_native,
+        "summarize",
+        &[],
+        4_096,
+        None,
+        false,
+    );
+    assert!(did_prune_fallback);
+    assert_ne!(pruned_fallback[2]["content"], raw_native[2]["content"]);
+
+    let (pruned_forced, did_prune_forced) = prepare_prefix_fork_native_slice(
+        &provider,
+        &[],
+        &raw_native,
+        "summarize",
+        &[],
+        4_096,
+        Some(90_000),
+        true,
+    );
+    assert!(did_prune_forced);
+    assert_ne!(pruned_forced[2]["content"], raw_native[2]["content"]);
+}
+
+#[test]
+fn prepare_prefix_fork_guards_against_huge_post_measurement_growth() {
+    let provider = make_test_provider(Some(128_000));
+    let huge_tool_output = "x".repeat(600_000); // ~150K estimated tokens
+    let raw_native = vec![
+        serde_json::json!({"role": "user", "content": "inspect logs"}),
+        serde_json::json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "Read", "arguments": "{}"}}]
+        }),
+        serde_json::json!({"role": "tool", "tool_call_id": "call_1", "content": huge_tool_output}),
+        serde_json::json!({"role": "assistant", "content": "done"}),
+    ];
+
+    // 上轮 measured 只有 20_000，而当前本地估算已 150_000（> 20_000*2 + 16_384 = 56_384），
+    // 说明测后新追加了巨量工具结果，不能盲信旧 measured，必须回退就地剪枝。
+    let (_, did_prune) = prepare_prefix_fork_native_slice(
+        &provider,
+        &[],
+        &raw_native,
+        "summarize",
+        &[],
+        4_096,
+        Some(20_000),
+        false,
+    );
+    assert!(did_prune);
+}
+
+#[test]
+fn compact_session_retries_with_pruning_on_verbatim_prefix_fork_overflow() {
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock overflow server");
+    let addr = listener.local_addr().expect("local addr");
+    let request_bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let bodies_for_server = Arc::clone(&request_bodies);
+
+    let server_handle = std::thread::spawn(move || {
+        // 第 1 次请求（原样 Prefix-Fork）：模拟上游返回 400 context overflow
+        if let Ok((mut stream, _)) = listener.accept() {
+            bodies_for_server
+                .lock()
+                .unwrap()
+                .push(read_http_request_body(&mut stream));
+            let body = r#"{"error":{"message":"This model's maximum context length is 128000 tokens. Please reduce the length of the messages."}}"#;
+            let resp = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+        // 第 2 次请求（overflow 回退 force_prune = true）：返回合法摘要
+        if let Ok((mut stream, _)) = listener.accept() {
+            bodies_for_server
+                .lock()
+                .unwrap()
+                .push(read_http_request_body(&mut stream));
+            let sse = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"<session_summary>recovered after prune</session_summary>\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5000,\"completion_tokens\":20}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let selection = crate::agent::config::ResolvedProviderSelection {
+        requested_name: "mock-overflow".to_string(),
+        provider_name: "mock-overflow".to_string(),
+        protocol: crate::agent::provider::ProviderProtocol::OpenAiCompletions,
+        base_url: format!("http://{addr}/v1"),
+        auth_type: crate::agent::provider::ProviderAuthType::Auto,
+        api_key_env_var: "MOCK_API_KEY".to_string(),
+        api_key: Some("test-key".to_string()),
+        model: "mock-model".to_string(),
+        temperature: 0.2,
+        max_output_tokens: 4_096,
+        reasoning_effort: None,
+        reasoning_budget_tokens: None,
+        capabilities: crate::agent::config::ProviderModelCapabilities {
+            supports_tools: true,
+            context_window_tokens: Some(128_000),
+            ..Default::default()
+        },
+        thinking_param_pattern: crate::agent::config::ThinkingParamPattern::EffortStandard,
+    };
+    let provider = ProviderManager::new(selection);
+    let sessions = Arc::new(RwLock::new(crate::agent::session::SessionStore::memory_only()));
+    let sid = "overflow-fallback-session";
+    let huge_tool = "y".repeat(40_000);
+    {
+        let mut store = sessions.write().unwrap();
+        let history = vec![
+            turn("user", "turn 1"),
+            turn("assistant", "reply 1"),
+            turn("user", "turn 2"),
+            turn("assistant", "reply 2"),
+        ];
+        let transcript = vec![
+            serde_json::json!({"role": "user", "content": "turn 1"}),
+            serde_json::json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{"id": "call_ovf", "type": "function", "function": {"name": "Read", "arguments": "{}"}}]
+            }),
+            serde_json::json!({"role": "tool", "tool_call_id": "call_ovf", "content": huge_tool}),
+            serde_json::json!({"role": "assistant", "content": "reply 1"}),
+            serde_json::json!({"role": "user", "content": "turn 2"}),
+            serde_json::json!({"role": "assistant", "content": "reply 2"}),
+        ];
+        store.commit_compaction(Some(sid), history, transcript, String::new());
+    }
+
+    let prefix_ctx = CompactionPrefixContext {
+        graph_name: "coding".to_string(),
+        harness_mode: crate::agent::harness_mode::HarnessMode::default(),
+        planner_skills: Vec::new(),
+        workspace_mode: None,
+        tools: Vec::new(),
+        capability_snapshot: None,
+    };
+
+    let outcome = compact_session_with_options(
+        &sessions,
+        provider,
+        None,
+        sid,
+        CompactionMode::Forced,
+        Some(10),
+        &prefix_ctx,
+    )
+    .expect("overflow fallback should recover with pruned retry");
+    server_handle.join().expect("join mock server");
+
+    assert!(outcome.compacted);
+    let captured = request_bodies.lock().unwrap();
+    assert_eq!(captured.len(), 2, "expected verbatim attempt + pruned retry");
+    assert!(
+        captured[0].len() > captured[1].len(),
+        "second attempt must be smaller after force_prune"
+    );
+}

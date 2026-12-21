@@ -401,15 +401,64 @@ fn compact_session_with_options(
     } else {
         estimate_native_transcript_tokens(&raw_compressible_native)
     };
-    let (request, pruned_for_overflow) = build_compaction_request(
+    let sanitized_measured = (!pre_measured_spike)
+        .then(|| measured_input_for_provider(&base, &provider))
+        .flatten();
+    let (request, mut pruned_for_overflow) = build_compaction_request(
         &provider,
         &base,
         &to_compress,
         &raw_compressible_native,
         prefix_ctx,
+        sanitized_measured,
+        false,
     );
-    let summary_text =
-        summarize_with_deadline(session_id, &provider, &request, prefix_ctx.tools.clone())?;
+    let compaction_started_at = std::time::Instant::now();
+    let total_compaction_deadline = Duration::from_secs(COMPACTION_TIMEOUT_SECS);
+    let summary_text = match summarize_with_deadline_budget(
+        session_id,
+        &provider,
+        &request,
+        prefix_ctx.tools.clone(),
+        total_compaction_deadline,
+    ) {
+        Ok(text) => text,
+        Err(err)
+            if !pruned_for_overflow
+                && !raw_compressible_native.is_empty()
+                && is_context_overflow_error(&err) =>
+        {
+            let remaining = total_compaction_deadline
+                .saturating_sub(compaction_started_at.elapsed());
+            if remaining < Duration::from_secs(1) {
+                return Err(err);
+            }
+            runtime_log(format!(
+                "compact:prefix_fork_overflow_fallback session={session_id} err={err}"
+            ));
+            let (pruned_req, did_prune) = build_compaction_request(
+                &provider,
+                &base,
+                &to_compress,
+                &raw_compressible_native,
+                prefix_ctx,
+                sanitized_measured,
+                true,
+            );
+            if !did_prune {
+                return Err(err);
+            }
+            pruned_for_overflow = true;
+            summarize_with_deadline_budget(
+                session_id,
+                &provider,
+                &pruned_req,
+                prefix_ctx.tools.clone(),
+                remaining,
+            )?
+        }
+        Err(err) => return Err(err),
+    };
     let summary_message = wrap_summary_to_message(&summary_text);
     // F3：空摘要（空串/仅空白/仅有 `<session_summary></session_summary>` 壳）一律中止，
     // 不得用空摘要替换历史，也不得报成功。
@@ -644,24 +693,24 @@ fn estimate_tools_tokens(tools: &[ToolDefinition]) -> usize {
     (total_chars / 3).max(1)
 }
 
-/// 计算安全 Prefix-Fork 摘要输入预算（为摘要输出预留足够余量，避免压缩请求本身溢出）。
+/// 计算安全 Prefix-Fork 摘要输入预算：为摘要输出预留 `max_output_tokens`，并设 95% 窗口上限。
 fn prefix_fork_safe_input_budget(
     provider: &ProviderManager,
     max_output_tokens: u32,
 ) -> Option<usize> {
     let window = usize::try_from(provider.context_window_tokens()?).unwrap_or(usize::MAX);
-    let reserve_output = usize::try_from(max_output_tokens)
-        .unwrap_or(usize::MAX)
-        .saturating_mul(2);
-    let ninety_pct = window.saturating_mul(90) / 100;
-    Some(ninety_pct.min(window.saturating_sub(reserve_output)))
+    let reserve_output = usize::try_from(max_output_tokens).unwrap_or(usize::MAX);
+    let ninety_five_pct = window.saturating_mul(95) / 100;
+    Some(ninety_five_pct.min(window.saturating_sub(reserve_output)))
 }
 
 /// 准备 Prefix-Fork 原生消息片段：
 /// - 默认保持前缀**原样不修改**（仅在存在未闭合/孤儿工具往返时做协议闭合），以最大化 KV Cache 命中率；
-/// - 仅当整条请求估算 token（含 `tools` schema 开销）超出安全输入预算时，才回退执行
-///   `prune_native_messages_in_place` 降体积；
+/// - 若有经过毛刺防护的上轮真实 `sanitized_measured_input_tokens`，优先以「真实输入 + 压缩指令」对照安全预算，
+///   避免本地 `chars/3` 启发式高估导致在摘要前误触发 `prune_native_messages_in_place` 破坏 500K+ KV Cache 前缀；
+/// - 仅在 `force_prune == true`（真实溢出回退）或确已超出安全预算时才回退执行就地剪枝；
 /// - 返回 `(prepared_native, pruned_for_overflow)`，其中 `pruned_for_overflow` 仅在剪枝实际改写内容时为 `true`。
+#[expect(clippy::too_many_arguments, reason = "prefix-fork slice preparation needs provider, prefix, transcript, prompt, tools, measured usage, and force_prune flag")]
 fn prepare_prefix_fork_native_slice(
     provider: &ProviderManager,
     stable_native_prefix: &[Value],
@@ -669,25 +718,41 @@ fn prepare_prefix_fork_native_slice(
     compaction_prompt: &str,
     tools: &[ToolDefinition],
     max_output_tokens: u32,
+    sanitized_measured_input_tokens: Option<usize>,
+    force_prune: bool,
 ) -> (Vec<Value>, bool) {
     if raw_compressible_native.is_empty() {
         return (Vec::new(), false);
     }
     let (repaired, _) =
         crate::agent::tool_pruner::repair_and_filter_tool_roundtrips(raw_compressible_native);
-    let Some(safe_budget) = prefix_fork_safe_input_budget(provider, max_output_tokens) else {
-        return (repaired, false);
-    };
-    let prompt_tokens = estimate_native_message_tokens(&serde_json::json!({
-        "role": "user",
-        "content": compaction_prompt,
-    }));
-    let total_tokens = estimate_native_transcript_tokens(stable_native_prefix)
-        .saturating_add(estimate_native_transcript_tokens(&repaired))
-        .saturating_add(prompt_tokens)
-        .saturating_add(estimate_tools_tokens(tools));
-    if total_tokens <= safe_budget {
-        return (repaired, false);
+    if !force_prune {
+        let Some(safe_budget) = prefix_fork_safe_input_budget(provider, max_output_tokens) else {
+            return (repaired, false);
+        };
+        let prompt_tokens = estimate_native_message_tokens(&serde_json::json!({
+            "role": "user",
+            "content": compaction_prompt,
+        }));
+        let total_tokens = estimate_native_transcript_tokens(stable_native_prefix)
+            .saturating_add(estimate_native_transcript_tokens(&repaired))
+            .saturating_add(prompt_tokens)
+            .saturating_add(estimate_tools_tokens(tools));
+        if total_tokens <= safe_budget {
+            return (repaired, false);
+        }
+        // 当存在同 provider/model 的真实上轮输入计数时：若 `measured + prompt <= safe_budget`
+        // 且本地估算未大幅甩开 `measured`（排除测后新追加巨量工具输出），则保持前缀原样以保 KV Cache。
+        if let Some(measured) = sanitized_measured_input_tokens {
+            let post_measurement_growth_guard = measured
+                .saturating_mul(2)
+                .saturating_add(16_384);
+            if measured.saturating_add(prompt_tokens) <= safe_budget
+                && total_tokens <= post_measurement_growth_guard
+            {
+                return (repaired, false);
+            }
+        }
     }
     let before_prune = repaired.clone();
     let mut pruned = repaired;
@@ -700,7 +765,7 @@ fn prepare_prefix_fork_native_slice(
 
 /// 构建 True Prefix-Fork 摘要请求：
 /// - 若存在原生 transcript，在 `native_messages` 中复用与主对话一致的稳定系统前缀 + 未修改的真实
-///   `user`/`assistant`/`tool` 往返（仅超窗时回退剪枝），并在尾部以 `user` 消息追加压缩指令以复用 KV Cache；
+///   `user`/`assistant`/`tool` 往返（仅超窗或溢出回退时剪枝），并在尾部以 `user` 消息追加压缩指令以复用 KV Cache；
 /// - 同步基于实际下发段构建精确的 `ProviderRequestObservation`（含动态工具面标记）；
 /// - 采样温度与输出上限均与 `provider` 配置对齐，避免破坏缓存键或触发 Anthropic thinking 400。
 fn build_compaction_request(
@@ -709,6 +774,8 @@ fn build_compaction_request(
     to_compress: &[TurnHistoryMessage],
     raw_compressible_native: &[Value],
     prefix_ctx: &CompactionPrefixContext,
+    sanitized_measured_input_tokens: Option<usize>,
+    force_prune: bool,
 ) -> (ProviderRequest, bool) {
     let compaction_prompt = build_compression_system_prompt();
     let max_output_tokens = compaction_max_output_tokens(provider);
@@ -756,6 +823,8 @@ fn build_compaction_request(
                 &compaction_prompt,
                 &prefix_ctx.tools,
                 max_output_tokens,
+                sanitized_measured_input_tokens,
+                force_prune,
             );
             let native_body = prepared_native
                 .iter()
@@ -939,13 +1008,69 @@ fn unexpected_tool_call_names(decision: &crate::agent::provider::ProviderDecisio
 /// - 首次请求传入与主对话一致的 `tools` 数组维持 Prefix-Fork KV Cache；
 /// - 若模型在 `tool_choice: "auto"` 下仍输出工具调用（含「前言文本 + tool_call」），绝不把前言当作摘要写入历史，
 ///   而是记录告警并在剩余预算内以空工具表 `&[]` 自动重试一次，确保不静默丢历史。
+fn is_context_overflow_error(err: &str) -> bool {
+    matches!(
+        pony_provider::retry::ProviderRetryPolicy::new(
+            pony_provider::retry::BackoffConfig::default()
+        )
+        .classify(err),
+        pony_provider::retry::FailureKind::RequiresRequestMutation { .. }
+    )
+}
+
+/// 仅当最近一次已结算的 turn trace 与当前压缩 `provider`/`model` 匹配时才采信其 `context_input_tokens`，
+/// 避免跨模型切换后将旧模型的 token 计数误用于新模型预算判定。
+fn measured_input_for_provider(
+    snapshot: &crate::agent::session::SessionSnapshot,
+    provider: &ProviderManager,
+) -> Option<usize> {
+    let measured = crate::agent::session::last_context_input_tokens(snapshot)? as usize;
+    let invalidated_turn_id = snapshot.last_compacted_trace_turn_id.as_deref();
+    let trace = snapshot
+        .turn_trace_history
+        .iter()
+        .rev()
+        .take_while(|t| invalidated_turn_id != Some(t.turn_id.as_str()))
+        .find(|t| {
+            t.provider_call_records
+                .last()
+                .and_then(|c| c.input_tokens)
+                .or(t.context_input_tokens)
+                .or(t.input_tokens)
+                .is_some_and(|tokens| tokens > 0)
+        })?;
+    let trace_provider = trace.provider_name.as_deref()?;
+    let trace_model = trace.provider_model.as_deref()?;
+    if trace_provider == provider.name() && trace_model == provider.model() {
+        Some(measured)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
 fn summarize_with_deadline(
     session_id: &str,
     provider: &ProviderManager,
     request: &ProviderRequest,
     tools: Vec<ToolDefinition>,
 ) -> Result<String, String> {
-    let total_deadline = Duration::from_secs(COMPACTION_TIMEOUT_SECS);
+    summarize_with_deadline_budget(
+        session_id,
+        provider,
+        request,
+        tools,
+        Duration::from_secs(COMPACTION_TIMEOUT_SECS),
+    )
+}
+
+fn summarize_with_deadline_budget(
+    session_id: &str,
+    provider: &ProviderManager,
+    request: &ProviderRequest,
+    tools: Vec<ToolDefinition>,
+    total_deadline: Duration,
+) -> Result<String, String> {
     let overall_start = std::time::Instant::now();
     let had_tools = !tools.is_empty();
     let first =
