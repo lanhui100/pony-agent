@@ -41,6 +41,12 @@ pub(crate) fn llm_followup_request_shape(
 }
 
 /// 按统一口径开启 `llm.chat` span，并填充请求形状与 Prompt 预览。
+#[derive(Clone, Copy)]
+struct LlmRequestShape {
+    messages: usize,
+    has_system_prefix: bool,
+}
+
 pub(crate) fn start_llm_span_for_request<P: ProviderClient>(
     provider: &P,
     request: &ProviderRequest,
@@ -48,14 +54,16 @@ pub(crate) fn start_llm_span_for_request<P: ProviderClient>(
     transport: &'static str,
     followup_hint: Option<String>,
 ) -> LlmSpanGuard {
-    let (request_messages, request_has_system_prefix) = llm_request_shape(request);
+    let (messages, has_system_prefix) = llm_request_shape(request);
     start_llm_span_with_shape(
         provider,
         request,
         request_mode,
         transport,
-        request_messages,
-        request_has_system_prefix,
+        LlmRequestShape {
+            messages,
+            has_system_prefix,
+        },
         followup_hint,
     )
 }
@@ -70,7 +78,7 @@ pub(crate) fn start_llm_span_for_followup<P: ProviderClient>(
     transport: &'static str,
     followup_hint: Option<String>,
 ) -> LlmSpanGuard {
-    let (request_messages, request_has_system_prefix) = llm_followup_request_shape(
+    let (messages, has_system_prefix) = llm_followup_request_shape(
         request,
         accumulated_messages,
         tool_results_count,
@@ -81,8 +89,10 @@ pub(crate) fn start_llm_span_for_followup<P: ProviderClient>(
         request,
         request_mode,
         transport,
-        request_messages,
-        request_has_system_prefix,
+        LlmRequestShape {
+            messages,
+            has_system_prefix,
+        },
         followup_hint,
     )
 }
@@ -92,10 +102,11 @@ fn start_llm_span_with_shape<P: ProviderClient>(
     request: &ProviderRequest,
     request_mode: LlmRequestMode,
     transport: &'static str,
-    request_messages: usize,
-    request_has_system_prefix: bool,
+    shape: LlmRequestShape,
     followup_hint: Option<String>,
 ) -> LlmSpanGuard {
+    let request_messages = shape.messages;
+    let request_has_system_prefix = shape.has_system_prefix;
     let mut llm_span = crate::agent::otel::start_llm_span_with_provider(
         provider.protocol_label(),
         Some(provider.name()),

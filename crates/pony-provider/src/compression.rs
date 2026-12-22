@@ -125,6 +125,13 @@ impl CompressionConfig {
                     return 0;
                 }
                 let ratio_scale = self.retain_ratio / self.trigger_threshold.max(0.01);
+                #[expect(
+                    clippy::as_conversions,
+                    clippy::cast_possible_truncation,
+                    clippy::cast_precision_loss,
+                    clippy::cast_sign_loss,
+                    reason = "proportional retain cap mirrors base_retain f64 scaling; cap > 0 and ratio_scale >= 0"
+                )]
                 let proportional_cap = (cap as f64 * ratio_scale) as usize;
                 return base_retain
                     .min(proportional_cap)
