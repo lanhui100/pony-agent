@@ -14,6 +14,32 @@ use crate::agent::turn_flow::{
 };
 use pony_protocol::speed::calculate_call_generation_speed;
 
+/// 计算工具续跑请求的真实消息数（避免 `tool_followup` 始终冻结在首跳 `request.native_messages.len()`）。
+///
+/// 当 `accumulated_messages` 非空时以它为基线，否则以 `llm_request_shape(request).0` 为基线：
+/// - Anthropic 协议批量续跑固定追加 1 条 assistant（含全部 tool_use）+ 1 条 user（含全部 tool_result）= +2；
+/// - OpenAI 兼容协议追加 1 条 assistant + `tool_results_count` 条 tool 消息 = +(1 + N)。
+pub(crate) fn llm_followup_request_shape(
+    request: &ProviderRequest,
+    accumulated_messages: &[Value],
+    tool_results_count: usize,
+    protocol_label: &str,
+) -> (usize, bool) {
+    let (base_messages, has_system_prefix) = llm_request_shape(request);
+    let prefix_len = if accumulated_messages.is_empty() {
+        base_messages
+    } else {
+        accumulated_messages.len()
+    };
+    let delta = if protocol_label.starts_with("anthropic") {
+        2
+    } else {
+        1usize.saturating_add(tool_results_count)
+    };
+    let effective_messages = prefix_len.saturating_add(delta);
+    (effective_messages, has_system_prefix)
+}
+
 /// 按统一口径开启 `llm.chat` span，并填充请求形状与 Prompt 预览。
 pub(crate) fn start_llm_span_for_request<P: ProviderClient>(
     provider: &P,
@@ -22,13 +48,60 @@ pub(crate) fn start_llm_span_for_request<P: ProviderClient>(
     transport: &'static str,
     followup_hint: Option<String>,
 ) -> LlmSpanGuard {
+    let (request_messages, request_has_system_prefix) = llm_request_shape(request);
+    start_llm_span_with_shape(
+        provider,
+        request,
+        request_mode,
+        transport,
+        request_messages,
+        request_has_system_prefix,
+        followup_hint,
+    )
+}
+
+/// 为工具续跑（`tool_followup`）开启 `llm.chat` span，按真实 `accumulated_messages` 长度记录 `llm.request.messages`。
+pub(crate) fn start_llm_span_for_followup<P: ProviderClient>(
+    provider: &P,
+    request: &ProviderRequest,
+    accumulated_messages: &[Value],
+    tool_results_count: usize,
+    request_mode: LlmRequestMode,
+    transport: &'static str,
+    followup_hint: Option<String>,
+) -> LlmSpanGuard {
+    let (request_messages, request_has_system_prefix) = llm_followup_request_shape(
+        request,
+        accumulated_messages,
+        tool_results_count,
+        provider.protocol_label(),
+    );
+    start_llm_span_with_shape(
+        provider,
+        request,
+        request_mode,
+        transport,
+        request_messages,
+        request_has_system_prefix,
+        followup_hint,
+    )
+}
+
+fn start_llm_span_with_shape<P: ProviderClient>(
+    provider: &P,
+    request: &ProviderRequest,
+    request_mode: LlmRequestMode,
+    transport: &'static str,
+    request_messages: usize,
+    request_has_system_prefix: bool,
+    followup_hint: Option<String>,
+) -> LlmSpanGuard {
     let mut llm_span = crate::agent::otel::start_llm_span_with_provider(
         provider.protocol_label(),
         Some(provider.name()),
         Some(request.model.as_str()),
         "chat",
     );
-    let (request_messages, request_has_system_prefix) = llm_request_shape(request);
     llm_span.record_request_shape(
         request_mode.as_str(),
         request_messages,
@@ -247,8 +320,15 @@ fn record_usage_and_cost<P: ProviderClient>(
     );
 }
 
-fn extract_request_prompt_preview(request: &ProviderRequest) -> Option<String> {
+fn is_system_reminder_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with("<system-reminder>") && trimmed.ends_with("</system-reminder>")
+}
+
+pub(crate) fn extract_request_prompt_preview(request: &ProviderRequest) -> Option<String> {
     if !request.native_messages.is_empty() {
+        let mut non_reminder_fallback: Option<String> = None;
+        let mut reminder_fallback: Option<String> = None;
         for message in request.native_messages.iter().rev() {
             let role = message
                 .get("role")
@@ -260,9 +340,23 @@ fn extract_request_prompt_preview(request: &ProviderRequest) -> Option<String> {
                     other => serde_json::to_string(other).unwrap_or_default(),
                 };
                 if !text.trim().is_empty() {
-                    return Some(format!("[{role}] {text}"));
+                    let formatted = format!("[{role}] {text}");
+                    if !is_system_reminder_text(&text) {
+                        // 优先命中非 <system-reminder> 的真实 user 消息，避免误抓 assistant/tool/system。
+                        if role == "user" {
+                            return Some(formatted);
+                        }
+                        if non_reminder_fallback.is_none() {
+                            non_reminder_fallback = Some(formatted);
+                        }
+                    } else if reminder_fallback.is_none() {
+                        reminder_fallback = Some(formatted);
+                    }
                 }
             }
+        }
+        if let Some(found) = non_reminder_fallback.or(reminder_fallback) {
+            return Some(found);
         }
     }
     if let Some(user_msg) = request
@@ -299,4 +393,101 @@ fn format_completion_preview(
 fn format_tool_call_summary(call: &ToolCall) -> String {
     let args = serde_json::to_string(&call.arguments).unwrap_or_else(|_| "{}".to_string());
     format!("{}({})", call.name, args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn prompt_preview_skips_trailing_system_reminder_and_picks_user_message() {
+        let mut req = ProviderRequest {
+            model: "deepseek-chat".to_string(),
+            input: vec![],
+            images: vec![],
+            native_messages: vec![],
+            observation: Default::default(),
+            temperature: 0.0,
+            max_output_tokens: 4096,
+        };
+        req.native_messages = vec![
+            json!({"role": "system", "content": "You are Pony."}),
+            json!({"role": "user", "content": "拉取远程更新"}),
+            json!({"role": "user", "content": "<system-reminder>\nEnvironment: cwd=/tmp\n</system-reminder>"}),
+        ];
+        assert_eq!(
+            extract_request_prompt_preview(&req).as_deref(),
+            Some("[user] 拉取远程更新")
+        );
+    }
+
+    #[test]
+    fn prompt_preview_falls_back_to_system_reminder_when_only_reminders_exist() {
+        let mut req = ProviderRequest {
+            model: "deepseek-chat".to_string(),
+            input: vec![],
+            images: vec![],
+            native_messages: vec![],
+            observation: Default::default(),
+            temperature: 0.0,
+            max_output_tokens: 4096,
+        };
+        req.native_messages = vec![
+            json!({"role": "user", "content": "<system-reminder>only reminder</system-reminder>"}),
+        ];
+        assert_eq!(
+            extract_request_prompt_preview(&req).as_deref(),
+            Some("[user] <system-reminder>only reminder</system-reminder>")
+        );
+    }
+
+    #[test]
+    fn prompt_preview_prefers_user_over_assistant_when_skipping_system_reminder() {
+        let mut req = ProviderRequest {
+            model: "deepseek-chat".to_string(),
+            input: vec![],
+            images: vec![],
+            native_messages: vec![],
+            observation: Default::default(),
+            temperature: 0.0,
+            max_output_tokens: 4096,
+        };
+        req.native_messages = vec![
+            json!({"role": "user", "content": "修复编译错误"}),
+            json!({"role": "assistant", "content": "正在检查"}),
+            json!({"role": "user", "content": "<system-reminder>cwd=/tmp</system-reminder>"}),
+        ];
+        assert_eq!(
+            extract_request_prompt_preview(&req).as_deref(),
+            Some("[user] 修复编译错误")
+        );
+    }
+
+    #[test]
+    fn followup_request_shape_reflects_protocol_and_accumulated_messages_growth() {
+        let mut req = ProviderRequest {
+            model: "deepseek-chat".to_string(),
+            input: vec![],
+            images: vec![],
+            native_messages: vec![],
+            observation: Default::default(),
+            temperature: 0.0,
+            max_output_tokens: 4096,
+        };
+        req.native_messages = vec![
+            json!({"role": "system", "content": "sys"}),
+            json!({"role": "user", "content": "hi"}),
+        ];
+        // OpenAI 首跳续跑（accumulated 为空，1 个 tool result）：2 + 1 + 1 = 4
+        assert_eq!(llm_followup_request_shape(&req, &[], 1, "openai"), (4, true));
+        // OpenAI 二跳续跑（accumulated 已有 4 条，本跳 4 个 tool results）：4 + 1 + 4 = 9
+        let acc = vec![json!({}), json!({}), json!({}), json!({})];
+        assert_eq!(llm_followup_request_shape(&req, &acc, 4, "openai"), (9, true));
+        // Anthropic 批量续跑（accumulated 已有 4 条，本跳 4 个 tool results 合并为 1 assistant + 1 user）：4 + 2 = 6
+        assert_eq!(
+            llm_followup_request_shape(&req, &acc, 4, "anthropic"),
+            (6, true)
+        );
+    }
 }
